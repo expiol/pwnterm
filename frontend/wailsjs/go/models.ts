@@ -95,6 +95,7 @@ export namespace main {
 	    toolName?: string;
 	    toolInput?: string;
 	    phase?: string;
+	    mode?: string;
 	    duration?: number;
 	    timestamp: number;
 	
@@ -113,6 +114,7 @@ export namespace main {
 	        this.toolName = source["toolName"];
 	        this.toolInput = source["toolInput"];
 	        this.phase = source["phase"];
+	        this.mode = source["mode"];
 	        this.duration = source["duration"];
 	        this.timestamp = source["timestamp"];
 	    }

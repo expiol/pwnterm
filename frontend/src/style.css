@@ -829,6 +829,139 @@ svg {
   background: #d75d5d;
 }
 
+.activity-card {
+  --activity-accent: #0fa779;
+  --activity-soft: #e6f8f1;
+  --activity-border: #b9ddd4;
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  gap: 12px;
+  max-width: 940px;
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid #cfe2dc;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 94%);
+  box-shadow: 0 14px 32px rgb(25 39 45 / 6%);
+}
+
+.activity-card.attack {
+  --activity-accent: #d86d28;
+  --activity-soft: #fff1e6;
+  --activity-border: #efc29f;
+}
+
+.activity-card.audit {
+  --activity-accent: #4078c0;
+  --activity-soft: #eaf2ff;
+  --activity-border: #bdd2f0;
+}
+
+.activity-card.triage {
+  --activity-accent: #c14663;
+  --activity-soft: #fff0f3;
+  --activity-border: #efbbc7;
+}
+
+.activity-card.report {
+  --activity-accent: #7f62c9;
+  --activity-soft: #f2edff;
+  --activity-border: #d2c5f3;
+}
+
+.activity-signal {
+  display: grid;
+  grid-template-columns: repeat(3, 5px);
+  align-items: end;
+  justify-content: center;
+  gap: 4px;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--activity-border);
+  border-radius: 8px;
+  color: var(--activity-accent);
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 70%), transparent),
+    var(--activity-soft);
+}
+
+.activity-signal span {
+  display: block;
+  width: 5px;
+  height: 12px;
+  border-radius: 5px;
+  background: currentColor;
+  animation: signalScan 0.9s ease-in-out infinite;
+}
+
+.activity-signal span:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.activity-signal span:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+.activity-body {
+  min-width: 0;
+}
+
+.activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #2c3b40;
+}
+
+.activity-head strong {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-head span {
+  flex: 0 0 auto;
+  color: var(--activity-accent);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.activity-meter {
+  height: 4px;
+  margin: 10px 0 11px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: #e5ece9;
+}
+
+.activity-meter span {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, var(--activity-accent), transparent);
+  animation: meterSweep 1.45s ease-in-out infinite;
+}
+
+.activity-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.activity-steps span {
+  min-height: 24px;
+  padding: 4px 8px;
+  border: 1px solid var(--activity-border);
+  border-radius: 7px;
+  color: #3f5357;
+  background: var(--activity-soft);
+  font-size: 12px;
+}
+
 .tool-card {
   display: grid;
   grid-template-columns: 38px minmax(0, 1fr);
@@ -894,8 +1027,10 @@ svg {
 }
 
 .composer {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 104px;
+  align-items: end;
   gap: 10px;
   margin: 0 28px 18px;
   padding: 10px;
@@ -903,6 +1038,129 @@ svg {
   border-radius: 8px;
   background: rgb(255 255 255 / 94%);
   box-shadow: 0 18px 46px rgb(25 39 45 / 9%);
+}
+
+.composer-input {
+  position: relative;
+  min-width: 0;
+}
+
+.composer-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin: 0 0 5px;
+  color: #697b77;
+  font-size: 12px;
+}
+
+.composer-hint strong {
+  color: #0c7257;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+.composer-hint.active {
+  color: #293b40;
+}
+
+.command-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px);
+  left: 0;
+  z-index: 5;
+  display: grid;
+  gap: 6px;
+  max-height: min(312px, 45vh);
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid #cbdad6;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 98%);
+  box-shadow: 0 18px 44px rgb(25 39 45 / 14%);
+}
+
+.command-option {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 52px;
+  padding: 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #26373c;
+  background: transparent;
+  text-align: left;
+}
+
+.command-option:hover,
+.command-option.active {
+  border-color: #b9ddd4;
+  background: #f0fbf7;
+}
+
+.command-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.command-copy strong,
+.command-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-copy strong {
+  font-size: 13px;
+}
+
+.command-copy small {
+  color: #71817e;
+  font-size: 12px;
+}
+
+.command-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 78px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid #b9ddd4;
+  border-radius: 7px;
+  color: #0b6b55;
+  background: #e7f8f1;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.command-badge.attack {
+  border-color: #efc29f;
+  color: #9a4c17;
+  background: #fff1e6;
+}
+
+.command-badge.audit {
+  border-color: #bdd2f0;
+  color: #285f9f;
+  background: #eaf2ff;
+}
+
+.command-badge.triage {
+  border-color: #efbbc7;
+  color: #9c304c;
+  background: #fff0f3;
+}
+
+.command-badge.report {
+  border-color: #d2c5f3;
+  color: #684bb0;
+  background: #f2edff;
 }
 
 .composer textarea,
@@ -919,7 +1177,7 @@ svg {
 .composer textarea {
   min-height: 48px;
   max-height: 120px;
-  padding: 11px 12px;
+  padding: 10px 12px;
   border-color: transparent;
   resize: vertical;
   line-height: 1.5;
@@ -1061,6 +1319,29 @@ svg {
   }
 }
 
+@keyframes signalScan {
+  0%,
+  100% {
+    height: 10px;
+    opacity: 0.58;
+  }
+
+  45% {
+    height: 28px;
+    opacity: 1;
+  }
+}
+
+@keyframes meterSweep {
+  from {
+    transform: translateX(-110%);
+  }
+
+  to {
+    transform: translateX(270%);
+  }
+}
+
 @media (max-width: 1080px) {
   .shell {
     grid-template-columns: 64px minmax(0, 1fr);
@@ -1125,6 +1406,18 @@ svg {
 
   .composer {
     margin: 0 14px 14px;
+  }
+
+  .command-option {
+    grid-template-columns: 1fr;
+  }
+
+  .command-badge {
+    justify-self: start;
+  }
+
+  .send-button {
+    width: 100%;
   }
 
   .span-2 {

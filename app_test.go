@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"claude-code-go/pkg/api"
@@ -61,5 +62,67 @@ func TestDesktopAppDefaultsProviderFields(t *testing.T) {
 	}
 	if got.Cwd == "" {
 		t.Fatal("cwd is empty")
+	}
+}
+
+func TestParseDesktopPromptMode(t *testing.T) {
+	tests := []struct {
+		name       string
+		prompt     string
+		wantMode   string
+		wantPrompt string
+	}{
+		{
+			name:       "attack command",
+			prompt:     "/attack 梳理登录接口攻击面",
+			wantMode:   "attack",
+			wantPrompt: "梳理登录接口攻击面",
+		},
+		{
+			name:       "analysis default",
+			prompt:     "分析最近的错误日志",
+			wantMode:   "analysis",
+			wantPrompt: "分析最近的错误日志",
+		},
+		{
+			name:       "unknown command stays in prompt",
+			prompt:     "/unknown keep literal",
+			wantMode:   "analysis",
+			wantPrompt: "/unknown keep literal",
+		},
+		{
+			name:     "empty command asks for context",
+			prompt:   "/audit",
+			wantMode: "audit",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mode, gotPrompt := parseDesktopPromptMode(tt.prompt)
+			if mode.Name != tt.wantMode {
+				t.Fatalf("mode = %q, want %q", mode.Name, tt.wantMode)
+			}
+			if tt.wantPrompt != "" && gotPrompt != tt.wantPrompt {
+				t.Fatalf("prompt = %q, want %q", gotPrompt, tt.wantPrompt)
+			}
+			if strings.TrimSpace(gotPrompt) == "" {
+				t.Fatal("prompt is empty")
+			}
+		})
+	}
+}
+
+func TestDesktopSystemPromptIncludesWorkflow(t *testing.T) {
+	mode, _ := parseDesktopPromptMode("/attack check scope")
+	got := desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, mode)
+	if !strings.Contains(got, "Current working directory: /tmp/project") {
+		t.Fatalf("system prompt missing cwd: %s", got)
+	}
+	if !strings.Contains(got, "Active workflow: 攻击面验证") {
+		t.Fatalf("system prompt missing workflow: %s", got)
+	}
+	if !strings.Contains(got, "authorized penetration-testing planner") {
+		t.Fatalf("system prompt missing attack instructions: %s", got)
 	}
 }

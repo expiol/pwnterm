@@ -19,7 +19,48 @@ const state = {
   streamingMessageId: '',
   activeTab: 'chat',
   status: '',
+  composerText: '',
+  commandMenuOpen: false,
+  commandIndex: 0,
 };
+
+const slashCommands = [
+  {
+    id: 'analysis',
+    command: '/analysis',
+    label: '态势分析',
+    detail: '从告警、日志、代码和证据链做蓝队研判',
+    accent: 'analysis',
+  },
+  {
+    id: 'attack',
+    command: '/attack',
+    label: '攻击面验证',
+    detail: '在授权范围内构造攻击路径和验证清单',
+    accent: 'attack',
+  },
+  {
+    id: 'audit',
+    command: '/audit',
+    label: '代码审计',
+    detail: '聚焦入口、数据流、权限边界和漏洞根因',
+    accent: 'audit',
+  },
+  {
+    id: 'triage',
+    command: '/triage',
+    label: '应急研判',
+    detail: '快速判断影响范围、处置优先级和下一步取证',
+    accent: 'triage',
+  },
+  {
+    id: 'report',
+    command: '/report',
+    label: '报告输出',
+    detail: '整理风险、证据、复现边界和修复建议',
+    accent: 'report',
+  },
+];
 
 const app = document.querySelector('#app');
 
@@ -209,7 +250,11 @@ function renderChat() {
       </div>
     </section>
     <form class="composer" id="composer">
-      <textarea id="prompt" rows="2" placeholder="描述要验证的安全问题..." ${state.busy ? 'disabled' : ''}></textarea>
+      <div class="composer-input">
+        <div class="command-menu-slot">${renderCommandMenu()}</div>
+        <div class="composer-hint-slot">${renderCommandHint()}</div>
+        <textarea id="prompt" rows="2" placeholder="输入 / 选择任务模式，或直接描述要验证的目标、日志、代码路径..." ${state.busy ? 'disabled' : ''}>${escapeHtml(state.composerText)}</textarea>
+      </div>
       <button class="send-button" type="submit" ${state.busy ? 'disabled' : ''}>
         ${state.busy ? `${iconSpinner()} 执行中` : `${iconSend()} 运行`}
       </button>
@@ -221,12 +266,12 @@ function renderEmptyState() {
   return `
     <section class="empty-state">
       <div class="empty-icon">${iconShield()}</div>
-      <h2>开启一次安全验证</h2>
-      <p>提交目标现象、代码路径或日志片段，系统会把模型推理、工具调用、回显结果和后续判断实时写入时间线。</p>
+      <h2>启动一条验证链路</h2>
+      <p>用 slash 命令选择研判模式，再提交资产线索、漏洞现象、日志片段或代码路径。模型推理、工具调用、证据回显和结论边界会进入同一条时间线。</p>
       <div class="prompt-samples">
-        <button type="button" data-sample="分析当前项目中可能的命令执行风险，并说明需要重点查看哪些文件。">命令执行风险</button>
-        <button type="button" data-sample="读取最近修改的认证相关代码，检查是否存在鉴权绕过。">鉴权绕过检查</button>
-        <button type="button" data-sample="帮我梳理这个项目的攻击面，并给出优先验证清单。">攻击面梳理</button>
+        <button type="button" data-sample="/analysis 分析当前项目中可能的命令执行风险，并说明需要重点查看哪些文件。">/analysis 命令执行风险</button>
+        <button type="button" data-sample="/audit 读取最近修改的认证相关代码，检查是否存在鉴权绕过。">/audit 鉴权绕过检查</button>
+        <button type="button" data-sample="/attack 帮我梳理这个项目的攻击面，并给出优先验证清单。">/attack 攻击面梳理</button>
       </div>
     </section>
   `;
@@ -235,7 +280,7 @@ function renderEmptyState() {
 function renderMessage(message) {
   const type = message.type || 'message';
   if (type === 'assistant_start') {
-    return renderTrace(message, '安全助手开始研判', message.phase || '');
+    return renderAssistantActivity(message);
   }
   if (type === 'tool_call') {
     return renderToolCall(message);
@@ -262,6 +307,66 @@ function renderMessage(message) {
           <span>${formatTime(message.timestamp)}</span>
         </div>
         <div class="message-text">${formatContent(message.content || '')}${streaming ? '<span class="cursor"></span>' : ''}</div>
+      </div>
+    </article>
+  `;
+}
+
+function renderCommandMenu() {
+  const matches = filteredSlashCommands();
+  if (!state.commandMenuOpen || state.busy || !matches.length) return '';
+  return `
+    <div class="command-menu" role="listbox" aria-label="安全任务模式">
+      ${matches.map((command, index) => `
+        <button class="command-option ${index === state.commandIndex ? 'active' : ''}" type="button" data-command="${escapeAttr(command.command)}" role="option" aria-selected="${index === state.commandIndex ? 'true' : 'false'}">
+          <span class="command-badge ${escapeAttr(command.accent)}">${escapeHtml(command.command)}</span>
+          <span class="command-copy">
+            <strong>${escapeHtml(command.label)}</strong>
+            <small>${escapeHtml(command.detail)}</small>
+          </span>
+        </button>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderCommandHint() {
+  const command = selectedSlashCommand(state.composerText);
+  if (!command) {
+    return '';
+  }
+  return `
+    <div class="composer-hint active">
+      <span class="command-badge ${escapeAttr(command.accent)}">${escapeHtml(command.command)}</span>
+      <span>${escapeHtml(command.label)}模式已装载：${escapeHtml(command.detail)}</span>
+    </div>
+  `;
+}
+
+function renderAssistantActivity(message) {
+  const command = slashCommandById(message.mode || '') || slashCommandByPhase(message.phase || '') || {
+    label: '安全研判',
+    command: '/analysis',
+    detail: '正在构建证据链与验证路径',
+    accent: 'analysis',
+  };
+  const steps = activityStepsForCommand(command.id);
+  return `
+    <article class="activity-card ${escapeAttr(command.accent)}">
+      <div class="activity-signal" aria-hidden="true">
+        <span></span>
+        <span></span>
+        <span></span>
+      </div>
+      <div class="activity-body">
+        <div class="activity-head">
+          <strong>${escapeHtml(command.label)}引擎运行中</strong>
+          <span>${escapeHtml(command.command)}</span>
+        </div>
+        <div class="activity-meter" aria-hidden="true"><span></span></div>
+        <div class="activity-steps">
+          ${steps.map((step) => `<span>${escapeHtml(step)}</span>`).join('')}
+        </div>
       </div>
     </article>
   `;
@@ -441,11 +546,30 @@ function bindChatEvents() {
     await sendPrompt();
   });
 
-  document.querySelector('#prompt')?.addEventListener('keydown', async (event) => {
+  const promptEl = document.querySelector('#prompt');
+  promptEl?.addEventListener('input', (event) => {
+    state.composerText = event.target.value;
+    updateCommandState();
+    updateComposerAssist();
+  });
+
+  promptEl?.addEventListener('keydown', async (event) => {
+    if (handleCommandKeydown(event)) {
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       await sendPrompt();
     }
+  });
+
+  document.querySelectorAll('[data-command]').forEach((button) => {
+    button.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+    });
+    button.addEventListener('click', () => {
+      applySlashCommand(button.dataset.command || '');
+    });
   });
 
   document.querySelectorAll('[data-sample]').forEach((button) => {
@@ -453,6 +577,9 @@ function bindChatEvents() {
       const promptEl = document.querySelector('#prompt');
       if (!promptEl || state.busy) return;
       promptEl.value = button.dataset.sample || '';
+      state.composerText = promptEl.value;
+      updateCommandState();
+      updateComposerAssist();
       promptEl.focus();
     });
   });
@@ -464,6 +591,9 @@ async function startEmptyConversation() {
   state.messages = [];
   state.activeSessionId = '';
   state.streamingMessageId = '';
+  state.composerText = '';
+  state.commandMenuOpen = false;
+  state.commandIndex = 0;
   state.busy = false;
   state.activeTab = 'chat';
   await refreshSessions();
@@ -477,6 +607,9 @@ async function sendPrompt() {
 
   state.busy = true;
   state.streamingMessageId = '';
+  state.commandMenuOpen = false;
+  state.commandIndex = 0;
+  state.composerText = '';
   promptEl.value = '';
   render({ stickToBottom: true });
   try {
@@ -616,6 +749,129 @@ function updateStreamingMessageElement(id, content) {
   if (!textEl) return false;
   textEl.innerHTML = `${formatContent(content || '')}<span class="cursor"></span>`;
   return true;
+}
+
+function handleCommandKeydown(event) {
+  if (!state.commandMenuOpen) return false;
+  const matches = filteredSlashCommands();
+  if (!matches.length) return false;
+
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    state.commandIndex = (state.commandIndex + 1) % matches.length;
+    updateComposerAssist();
+    return true;
+  }
+  if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    state.commandIndex = (state.commandIndex - 1 + matches.length) % matches.length;
+    updateComposerAssist();
+    return true;
+  }
+  if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
+    event.preventDefault();
+    applySlashCommand(matches[state.commandIndex]?.command || matches[0].command);
+    return true;
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    state.commandMenuOpen = false;
+    updateComposerAssist();
+    return true;
+  }
+  return false;
+}
+
+function updateCommandState() {
+  const query = slashCommandQuery(state.composerText);
+  state.commandMenuOpen = query !== null && !selectedSlashCommand(state.composerText);
+  const matches = filteredSlashCommands();
+  if (state.commandIndex >= matches.length) {
+    state.commandIndex = Math.max(0, matches.length - 1);
+  }
+}
+
+function updateComposerAssist() {
+  const menuSlot = document.querySelector('.command-menu-slot');
+  if (menuSlot) {
+    menuSlot.innerHTML = renderCommandMenu();
+    menuSlot.querySelectorAll('[data-command]').forEach((button) => {
+      button.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+      });
+      button.addEventListener('click', () => {
+        applySlashCommand(button.dataset.command || '');
+      });
+    });
+  }
+  const hintSlot = document.querySelector('.composer-hint-slot');
+  if (hintSlot) {
+    hintSlot.innerHTML = renderCommandHint();
+  }
+}
+
+function applySlashCommand(commandText) {
+  const promptEl = document.querySelector('#prompt');
+  if (!promptEl || !commandText) return;
+  const current = promptEl.value || '';
+  const withoutQuery = current.replace(/^\/[a-z-]*\s*/i, '');
+  const next = `${commandText} ${withoutQuery}`.replace(/\s+$/, ' ');
+  promptEl.value = next;
+  state.composerText = next;
+  state.commandMenuOpen = false;
+  state.commandIndex = 0;
+  updateComposerAssist();
+  promptEl.focus();
+  const position = promptEl.value.length;
+  promptEl.setSelectionRange(position, position);
+}
+
+function filteredSlashCommands() {
+  const query = slashCommandQuery(state.composerText);
+  if (query === null) return [];
+  const normalized = query.toLowerCase();
+  const matches = slashCommands.filter((command) => {
+    return command.command.slice(1).startsWith(normalized) || command.label.toLowerCase().includes(normalized);
+  });
+  return matches.length ? matches : slashCommands;
+}
+
+function slashCommandQuery(value) {
+  const text = String(value || '');
+  const match = text.match(/^\/([a-z-]*)$/i);
+  return match ? match[1] : null;
+}
+
+function selectedSlashCommand(value) {
+  const text = String(value || '').trimStart();
+  const match = text.match(/^\/([a-z-]+)(?:\s|$)/i);
+  if (!match) return null;
+  return slashCommands.find((command) => command.command === `/${match[1].toLowerCase()}`) || null;
+}
+
+function slashCommandById(id) {
+  return slashCommands.find((command) => command.id === id) || null;
+}
+
+function slashCommandByPhase(phase) {
+  const normalized = String(phase || '').replace(/^mode-/, '');
+  return slashCommandById(normalized);
+}
+
+function activityStepsForCommand(id) {
+  switch (id) {
+    case 'attack':
+      return ['枚举入口', '建立攻击路径', '校验可利用边界'];
+    case 'audit':
+      return ['追踪数据流', '定位信任边界', '沉淀漏洞证据'];
+    case 'triage':
+      return ['收敛告警', '评估影响面', '生成处置优先级'];
+    case 'report':
+      return ['归档证据', '组织风险叙事', '生成修复建议'];
+    case 'analysis':
+    default:
+      return ['聚合上下文', '识别风险信号', '规划验证动作'];
+  }
 }
 
 function prettyJSON(value) {
