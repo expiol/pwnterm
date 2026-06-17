@@ -137,21 +137,41 @@ func TestNormalizeMaxToolTurnsBounds(t *testing.T) {
 	}
 }
 
-func TestParseToolTurnPlan(t *testing.T) {
-	plan, err := parseToolTurnPlan("```json\n{\"maxTurns\":85,\"reason\":\"需要较多文件验证\"}\n```")
-	if err != nil {
-		t.Fatalf("parseToolTurnPlan() error = %v", err)
+func TestNewStreamTurnBudgetUsesRuntimeModeAndSafetyLimit(t *testing.T) {
+	budget := newStreamTurnBudget(AppSettings{
+		MaxTurns:     85,
+		MaxTurnsMode: maxTurnsModeAuto,
+	})
+	if budget.Mode() != maxTurnsModeAuto {
+		t.Fatalf("mode = %q, want auto", budget.Mode())
 	}
-	if plan.MaxTurns != 85 || plan.Reason != "需要较多文件验证" {
-		t.Fatalf("plan = %#v", plan)
+	if budget.MaxTurns() != 85 {
+		t.Fatalf("max turns = %d, want 85", budget.MaxTurns())
 	}
+	if !budget.CanContinue(84) || budget.CanContinue(85) {
+		t.Fatalf("CanContinue boundary failed")
+	}
+	if !strings.Contains(budget.FinalInstruction(), "实时自适应") {
+		t.Fatalf("final instruction = %q, want adaptive wording", budget.FinalInstruction())
+	}
+	if !strings.Contains(budget.LimitSummary(), "实时自适应") {
+		t.Fatalf("limit summary = %q, want adaptive wording", budget.LimitSummary())
+	}
+}
 
-	plan, err = parseToolTurnPlan("建议 200 轮")
-	if err != nil {
-		t.Fatalf("parseToolTurnPlan(number) error = %v", err)
+func TestNewStreamTurnBudgetFixedModeKeepsHardLimit(t *testing.T) {
+	budget := newStreamTurnBudget(AppSettings{
+		MaxTurns:     200,
+		MaxTurnsMode: maxTurnsModeFixed,
+	})
+	if budget.Mode() != maxTurnsModeFixed {
+		t.Fatalf("mode = %q, want fixed", budget.Mode())
 	}
-	if plan.MaxTurns != maxMaxToolTurnsPerMessage {
-		t.Fatalf("clamped plan = %#v", plan)
+	if budget.MaxTurns() != maxMaxToolTurnsPerMessage {
+		t.Fatalf("max turns = %d, want clamped max", budget.MaxTurns())
+	}
+	if !strings.Contains(budget.LimitSummary(), "工具轮次已达上限") {
+		t.Fatalf("limit summary = %q, want fixed limit wording", budget.LimitSummary())
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +35,6 @@ const (
 	maxMaxToolTurnsPerMessage     = 120
 	maxTurnsModeAuto              = "auto"
 	maxTurnsModeFixed             = "fixed"
-	turnPlannerTimeout            = 12 * time.Second
 )
 
 const (
@@ -208,9 +206,9 @@ type ChatSession struct {
 	APIMessages []api.Message `json:"apiMessages"`
 }
 
-type toolTurnPlan struct {
-	MaxTurns int    `json:"maxTurns"`
-	Reason   string `json:"reason"`
+type streamTurnBudget struct {
+	mode     string
+	maxTurns int
 }
 
 // NewDesktopApp creates the Wails backend.
@@ -799,20 +797,20 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (
 		Timestamp: time.Now().UnixMilli(),
 	})
 
-	maxTurns, maxTurnsReason := a.resolveStreamMaxTurns(ctx, client, settings, mode, modelPrompt)
-	if maxTurnsReason != "" {
+	budget := newStreamTurnBudget(settings)
+	if budget.Mode() == maxTurnsModeAuto {
 		a.emitChatEvent(ChatMessage{
 			Type:      "system",
 			ID:        turnID + "-turn-budget",
 			TurnID:    turnID,
 			Role:      "system",
-			Content:   maxTurnsReason,
+			Content:   "工具轮次：实时自适应判断，按任务进展决定是否继续调用工具。",
 			Phase:     "planning",
 			Timestamp: time.Now().UnixMilli(),
 		})
 	}
 
-	for turn := 0; turn < maxTurns; turn++ {
+	for turn := 0; budget.CanContinue(turn); turn++ {
 		assistantID := fmt.Sprintf("%s-assistant-%d", turnID, turn)
 		var text strings.Builder
 		var toolBlocks []api.ContentBlock
@@ -913,7 +911,7 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (
 		a.mu.Unlock()
 	}
 
-	limitText := fmt.Sprintf("本次消息的工具调用轮次上限（%d 轮）已用完。请不要再调用工具，基于已经得到的工具结果和已知上下文给出最终答复；如果信息不足，请说明结论边界和建议的下一步。", maxTurns)
+	limitText := budget.FinalInstruction()
 	finalMessages := append([]api.Message(nil), messages...)
 	finalMessages = append(finalMessages, api.Message{
 		Role: "user",
@@ -1003,7 +1001,7 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (
 		})
 	}
 
-	summary := fmt.Sprintf("验证完成：%d 轮 · 工具轮次已达上限", maxTurns)
+	summary := fmt.Sprintf("验证完成：%d 轮 · %s", budget.MaxTurns(), budget.LimitSummary())
 	if strings.TrimSpace(finalText) != "" {
 		summary += "，已基于现有结果总结"
 	} else {
@@ -2160,71 +2158,45 @@ func resultSummary(msg query.ResultMessage) string {
 	return fmt.Sprintf("Completed in %d turns · %d input / %d output tokens", msg.NumTurns, msg.Usage.InputTokens, msg.Usage.OutputTokens)
 }
 
-func (a *DesktopApp) resolveStreamMaxTurns(ctx context.Context, client *api.Client, settings AppSettings, mode desktopPromptMode, prompt string) (int, string) {
-	fallback := normalizeMaxToolTurns(settings.MaxTurns)
-	if normalizeMaxTurnsMode(settings.MaxTurnsMode) != maxTurnsModeAuto {
-		return fallback, ""
-	}
-	planned, err := a.planStreamMaxTurns(ctx, client, settings, mode, prompt, fallback)
-	if err != nil || planned.MaxTurns <= 0 {
-		return fallback, fmt.Sprintf("工具轮次：自动规划失败，使用默认上限 %d 轮。", fallback)
-	}
-	turns := normalizeMaxToolTurns(planned.MaxTurns)
-	reason := strings.TrimSpace(planned.Reason)
-	if reason == "" {
-		reason = "任务复杂度自动评估完成"
-	}
-	return turns, fmt.Sprintf("工具轮次：自动规划为 %d 轮。%s", turns, reason)
-}
-
-func (a *DesktopApp) planStreamMaxTurns(ctx context.Context, client *api.Client, settings AppSettings, mode desktopPromptMode, prompt string, fallback int) (toolTurnPlan, error) {
-	planCtx, cancel := context.WithTimeout(ctx, turnPlannerTimeout)
-	defer cancel()
-	response, err := client.CreateMessage(planCtx, api.MessageRequest{
-		Model:     settings.Model,
-		MaxTokens: 256,
-		System:    fmt.Sprintf("You are a tool-budget planner for AutoPentest Go. Choose a safe max tool-turn budget from %d to %d. Respond only with JSON: {\"maxTurns\": number, \"reason\": \"short Chinese reason\"}.", minMaxToolTurnsPerMessage, maxMaxToolTurnsPerMessage),
-		Messages: []api.Message{{
-			Role: "user",
-			Content: []api.ContentBlock{{
-				Type: "text",
-				Text: fmt.Sprintf("Workflow: %s\nDefault: %d\nRequest:\n%s", mode.DisplayName, fallback, prompt),
-			}},
-		}},
-	})
-	if err != nil {
-		return toolTurnPlan{}, err
-	}
-	return parseToolTurnPlan(responseText(response))
-}
-
-func parseToolTurnPlan(text string) (toolTurnPlan, error) {
-	cleaned := strings.TrimSpace(text)
-	cleaned = strings.TrimPrefix(cleaned, "```json")
-	cleaned = strings.TrimPrefix(cleaned, "```")
-	cleaned = strings.TrimSuffix(cleaned, "```")
-	cleaned = strings.TrimSpace(cleaned)
-	var plan toolTurnPlan
-	if err := json.Unmarshal([]byte(cleaned), &plan); err == nil {
-		plan.MaxTurns = normalizeMaxToolTurns(plan.MaxTurns)
-		return plan, nil
-	}
-	fields := regexp.MustCompile(`\d+`).FindString(cleaned)
-	if fields == "" {
-		return toolTurnPlan{}, fmt.Errorf("turn plan did not include a number")
-	}
-	turns, err := strconv.Atoi(fields)
-	if err != nil {
-		return toolTurnPlan{}, err
-	}
-	return toolTurnPlan{MaxTurns: normalizeMaxToolTurns(turns)}, nil
-}
-
 func streamResultSummary(turns int, stopReason string) string {
 	if stopReason == "" {
 		stopReason = "stop"
 	}
 	return fmt.Sprintf("验证完成：%d 轮 · %s", turns, stopReason)
+}
+
+func newStreamTurnBudget(settings AppSettings) streamTurnBudget {
+	mode := normalizeMaxTurnsMode(settings.MaxTurnsMode)
+	return streamTurnBudget{
+		mode:     mode,
+		maxTurns: normalizeMaxToolTurns(settings.MaxTurns),
+	}
+}
+
+func (b streamTurnBudget) Mode() string {
+	return b.mode
+}
+
+func (b streamTurnBudget) MaxTurns() int {
+	return b.maxTurns
+}
+
+func (b streamTurnBudget) CanContinue(turn int) bool {
+	return turn < b.maxTurns
+}
+
+func (b streamTurnBudget) FinalInstruction() string {
+	if b.mode == maxTurnsModeAuto {
+		return fmt.Sprintf("本次消息已达到实时自适应工具调用的安全保护上限（%d 轮）。请不要再调用工具，基于已经得到的工具结果和已知上下文给出最终答复；如果信息不足，请说明结论边界和建议的下一步。", b.maxTurns)
+	}
+	return fmt.Sprintf("本次消息的工具调用轮次上限（%d 轮）已用完。请不要再调用工具，基于已经得到的工具结果和已知上下文给出最终答复；如果信息不足，请说明结论边界和建议的下一步。", b.maxTurns)
+}
+
+func (b streamTurnBudget) LimitSummary() string {
+	if b.mode == maxTurnsModeAuto {
+		return "实时自适应安全保护已触发"
+	}
+	return "工具轮次已达上限"
 }
 
 func normalizeMaxToolTurns(turns int) int {

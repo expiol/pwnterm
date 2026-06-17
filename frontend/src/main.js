@@ -509,12 +509,12 @@ function renderSettings() {
             <label>
               <span>工具轮次策略</span>
               <select name="maxTurnsMode">
-                <option value="auto" ${s.maxTurnsMode !== 'fixed' ? 'selected' : ''}>自动规划</option>
+                <option value="auto" ${s.maxTurnsMode !== 'fixed' ? 'selected' : ''}>实时判断</option>
                 <option value="fixed" ${s.maxTurnsMode === 'fixed' ? 'selected' : ''}>固定上限</option>
               </select>
             </label>
             <label>
-              <span>${s.maxTurnsMode === 'fixed' ? '工具轮次上限' : '自动规划回退上限'}</span>
+              <span data-max-turns-label>${s.maxTurnsMode === 'fixed' ? '工具轮次上限' : '自动模式安全上限'}</span>
               <input name="maxTurns" type="number" min="4" max="120" step="1" value="${escapeAttr(normalizeMaxTurns(s.maxTurns))}" />
             </label>
             <label class="span-2">
@@ -893,6 +893,13 @@ function bindSettingsEvents() {
     });
   });
 
+  document.querySelector('select[name="maxTurnsMode"]')?.addEventListener('change', (event) => {
+    const label = document.querySelector('[data-max-turns-label]');
+    if (label) {
+      label.textContent = event.target.value === 'fixed' ? '工具轮次上限' : '自动模式安全上限';
+    }
+  });
+
   document.querySelector('#test-connection')?.addEventListener('click', async () => {
     state.status = '正在探测模型链路...';
     render();
@@ -1096,12 +1103,14 @@ function applyChatEvent(message) {
       state.messages.push(current);
     }
     current.content += message.content || '';
+    const removedActivity = removeAssistantActivity(id, message.turnId);
     if (updateStreamingMessageElement(id, current.content)) {
       followChatOutputIfNeeded();
-      return;
+      if (!removedActivity) return;
     }
   } else if (message.type === 'assistant_start') {
     state.streamingMessageId = message.id || '';
+    removeAssistantActivity('', message.turnId);
     if (!state.messages.some((item) => item.id === message.id)) {
       state.messages.push(message);
     }
@@ -1116,7 +1125,7 @@ function applyChatEvent(message) {
       state.messages.push(message);
     }
   } else {
-    if (message.type === 'result' || message.type === 'error') {
+    if (message.type === 'tool_call' || message.type === 'result' || message.type === 'error') {
       removeAssistantActivity('', message.turnId);
     }
     state.messages.push(message);
@@ -1138,12 +1147,14 @@ function applyPermissionRequest(request) {
 }
 
 function removeAssistantActivity(id = '', turnId = '') {
+  const previousLength = state.messages.length;
   state.messages = state.messages.filter((item) => {
     if (item.type !== 'assistant_start') return true;
     if (id && item.id === id) return false;
     if (turnId && item.turnId === turnId) return false;
     return true;
   });
+  return state.messages.length !== previousLength;
 }
 
 function applyToolRepositoryProgress(event = {}) {
