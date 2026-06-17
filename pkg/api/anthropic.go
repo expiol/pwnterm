@@ -68,6 +68,62 @@ func (p *AnthropicProvider) CreateMessage(ctx context.Context, req MessageReques
 
 // StreamMessage sends a message request with streaming.
 func (p *AnthropicProvider) StreamMessage(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {
+	return p.streamEvents(ctx, req, onEvent)
+}
+
+// StreamChunks sends a message request with provider-neutral streaming chunks.
+func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest, onChunk func(chunk StreamChunk) error) error {
+	toolInputs := make(map[int]struct {
+		id      string
+		name    string
+		partial string
+	})
+	return p.streamEvents(ctx, req, func(event StreamEvent) error {
+		switch event.Type {
+		case "message_start":
+			return onChunk(StreamChunk{Type: "start", Role: "assistant"})
+		case "content_block_start":
+			if event.ContentBlock != nil && event.ContentBlock.Type == "tool_use" {
+				toolInputs[event.Index] = struct {
+					id      string
+					name    string
+					partial string
+				}{id: event.ContentBlock.ID, name: event.ContentBlock.Name}
+			}
+		case "content_block_delta":
+			if event.Delta == nil {
+				return nil
+			}
+			if event.Delta.Text != "" {
+				return onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: event.Delta.Text})
+			}
+			if event.Delta.PartialJSON != "" {
+				item := toolInputs[event.Index]
+				item.partial += event.Delta.PartialJSON
+				toolInputs[event.Index] = item
+			}
+		case "content_block_stop":
+			if item, ok := toolInputs[event.Index]; ok {
+				return onChunk(StreamChunk{
+					Type:      "tool_use",
+					Role:      "assistant",
+					ToolID:    item.id,
+					ToolName:  item.name,
+					ToolInput: json.RawMessage(defaultJSON(item.partial)),
+				})
+			}
+		case "message_delta":
+			if event.Delta != nil && event.Delta.StopReason != "" {
+				return onChunk(StreamChunk{Type: "stop", Role: "assistant", StopReason: event.Delta.StopReason})
+			}
+		case "message_stop":
+			return onChunk(StreamChunk{Type: "stop", Role: "assistant"})
+		}
+		return nil
+	})
+}
+
+func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {
 	req.Stream = true
 
 	body, err := json.Marshal(req)
@@ -96,9 +152,6 @@ func (p *AnthropicProvider) StreamMessage(ctx context.Context, req MessageReques
 		var event StreamEvent
 		if err := json.Unmarshal(data, &event); err != nil {
 			return fmt.Errorf("failed to decode event: %w", err)
-		}
-		if event.Type == "message_stop" {
-			return errStopStream
 		}
 		return onEvent(event)
 	})

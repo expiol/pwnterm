@@ -13,6 +13,7 @@ import (
 type Provider interface {
 	CreateMessage(ctx context.Context, req MessageRequest) (*MessageResponse, error)
 	StreamMessage(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error
+	StreamChunks(ctx context.Context, req MessageRequest, onChunk func(chunk StreamChunk) error) error
 	CountTokens(ctx context.Context, req MessageRequest) (int, error)
 	SetAPIKey(apiKey string)
 	SetBaseURL(baseURL string)
@@ -94,6 +95,14 @@ func (c *Client) StreamMessage(ctx context.Context, req MessageRequest, onEvent 
 		return fmt.Errorf("API provider not configured")
 	}
 	return c.provider.StreamMessage(ctx, req, onEvent)
+}
+
+// StreamChunks sends a message request with provider-neutral streaming chunks.
+func (c *Client) StreamChunks(ctx context.Context, req MessageRequest, onChunk func(chunk StreamChunk) error) error {
+	if c.provider == nil {
+		return fmt.Errorf("API provider not configured")
+	}
+	return c.provider.StreamChunks(ctx, req, onChunk)
 }
 
 // CountTokens counts tokens for a message.

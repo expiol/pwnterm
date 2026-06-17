@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -71,6 +72,22 @@ func (p *OpenAIProvider) CreateMessage(ctx context.Context, req MessageRequest) 
 
 // StreamMessage sends a message request with streaming.
 func (p *OpenAIProvider) StreamMessage(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {
+	return p.StreamChunks(ctx, req, func(chunk StreamChunk) error {
+		event := StreamEvent{Type: chunk.Type}
+		switch chunk.Type {
+		case "text_delta":
+			event.Type = "content_block_delta"
+			event.Delta = &EventDelta{Type: "text_delta", Text: chunk.Text}
+		case "stop":
+			event.Type = "message_delta"
+			event.Delta = &EventDelta{StopReason: chunk.StopReason}
+		}
+		return onEvent(event)
+	})
+}
+
+// StreamChunks sends a message request with provider-neutral streaming chunks.
+func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, onChunk func(chunk StreamChunk) error) error {
 	req.Stream = true
 	openAIReq := convertToOpenAIRequest(req)
 
@@ -96,6 +113,7 @@ func (p *OpenAIProvider) StreamMessage(ctx context.Context, req MessageRequest, 
 		return parseAPIError("OpenAI API", resp.Status, respBody)
 	}
 
+	toolCalls := make(map[int]*openAIStreamToolCall)
 	return readServerSentEvents(resp.Body, func(data []byte) error {
 		var event openAIStreamResponse
 		if err := json.Unmarshal(data, &event); err != nil {
@@ -106,22 +124,53 @@ func (p *OpenAIProvider) StreamMessage(ctx context.Context, req MessageRequest, 
 		}
 
 		choice := event.Choices[0]
-		if choice.FinishReason != "" {
-			return onEvent(StreamEvent{
-				Type: "message_delta",
-				Delta: &EventDelta{
-					StopReason: openAIStopReason(choice.FinishReason),
-				},
-			})
+		if choice.Delta.Role != "" {
+			if err := onChunk(StreamChunk{Type: "start", Role: choice.Delta.Role}); err != nil {
+				return err
+			}
 		}
 		if choice.Delta.Content != "" {
-			return onEvent(StreamEvent{
-				Type:  "content_block_delta",
-				Index: choice.Index,
-				Delta: &EventDelta{
-					Type: "text_delta",
-					Text: choice.Delta.Content,
-				},
+			if err := onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: choice.Delta.Content}); err != nil {
+				return err
+			}
+		}
+		for _, toolCall := range choice.Delta.ToolCalls {
+			item := toolCalls[toolCall.Index]
+			if item == nil {
+				item = &openAIStreamToolCall{}
+				toolCalls[toolCall.Index] = item
+			}
+			if toolCall.ID != "" {
+				item.ID = toolCall.ID
+			}
+			if toolCall.Function.Name != "" {
+				item.Name = toolCall.Function.Name
+			}
+			item.Arguments += toolCall.Function.Arguments
+		}
+		if choice.FinishReason != "" {
+			indexes := make([]int, 0, len(toolCalls))
+			for index := range toolCalls {
+				indexes = append(indexes, index)
+			}
+			sort.Ints(indexes)
+			for _, index := range indexes {
+				toolCall := toolCalls[index]
+				input := json.RawMessage(defaultJSON(toolCall.Arguments))
+				if err := onChunk(StreamChunk{
+					Type:      "tool_use",
+					Role:      "assistant",
+					ToolID:    toolCall.ID,
+					ToolName:  toolCall.Name,
+					ToolInput: input,
+				}); err != nil {
+					return err
+				}
+			}
+			return onChunk(StreamChunk{
+				Type:       "stop",
+				Role:       "assistant",
+				StopReason: openAIStopReason(choice.FinishReason),
 			})
 		}
 		return nil
@@ -180,9 +229,16 @@ type openAIFunction struct {
 }
 
 type openAIToolCall struct {
+	Index    int                `json:"index,omitempty"`
 	ID       string             `json:"id"`
 	Type     string             `json:"type"`
 	Function openAIToolFunction `json:"function"`
+}
+
+type openAIStreamToolCall struct {
+	ID        string
+	Name      string
+	Arguments string
 }
 
 type openAIToolFunction struct {

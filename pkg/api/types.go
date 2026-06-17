@@ -97,11 +97,12 @@ type Usage struct {
 
 // StreamEvent represents a streaming event.
 type StreamEvent struct {
-	Type    string           `json:"type"`
-	Index   int              `json:"index,omitempty"`
-	Delta   *EventDelta      `json:"delta,omitempty"`
-	Message *MessageResponse `json:"message,omitempty"`
-	Usage   *Usage           `json:"usage,omitempty"`
+	Type         string           `json:"type"`
+	Index        int              `json:"index,omitempty"`
+	Delta        *EventDelta      `json:"delta,omitempty"`
+	ContentBlock *ContentBlock    `json:"content_block,omitempty"`
+	Message      *MessageResponse `json:"message,omitempty"`
+	Usage        *Usage           `json:"usage,omitempty"`
 }
 
 // EventDelta contains the delta for streaming events.
@@ -113,4 +114,16 @@ type EventDelta struct {
 	Input       json.RawMessage `json:"input,omitempty"`
 	PartialJSON string          `json:"partial_json,omitempty"`
 	Thinking    string          `json:"thinking,omitempty"`
+}
+
+// StreamChunk is a provider-neutral incremental stream callback.
+type StreamChunk struct {
+	Type       string          `json:"type"`
+	Role       string          `json:"role,omitempty"`
+	Text       string          `json:"text,omitempty"`
+	ToolID     string          `json:"toolId,omitempty"`
+	ToolName   string          `json:"toolName,omitempty"`
+	ToolInput  json.RawMessage `json:"toolInput,omitempty"`
+	StopReason string          `json:"stopReason,omitempty"`
+	Usage      *Usage          `json:"usage,omitempty"`
 }

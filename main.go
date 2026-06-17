@@ -1,9 +1,35 @@
 package main
 
-// This is a simple wrapper to run the CLI.
-// The actual entry point is in cmd/cli/main.go
-// To run: go run ./cmd/cli
+import (
+	"embed"
+
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+)
+
+//go:embed all:frontend/dist
+var assets embed.FS
+
 func main() {
-	// See cmd/cli/main.go for the actual implementation
-	println("Please run: go run ./cmd/cli")
+	app := NewDesktopApp()
+
+	err := wails.Run(&options.App{
+		Title:     "AutoPentest Go",
+		Width:     1180,
+		Height:    760,
+		MinWidth:  980,
+		MinHeight: 640,
+		AssetServer: &assetserver.Options{
+			Assets: assets,
+		},
+		BackgroundColour: options.NewRGB(248, 250, 252),
+		OnStartup:        app.Startup,
+		Bind: []interface{}{
+			app,
+		},
+	})
+	if err != nil {
+		println("Error:", err.Error())
+	}
 }
