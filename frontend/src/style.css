@@ -1456,6 +1456,7 @@ svg {
 }
 
 .tool-repo {
+  position: relative;
   display: grid;
   grid-template-columns: 54px minmax(0, 1fr) auto;
   gap: 12px;
@@ -1466,11 +1467,28 @@ svg {
   border: 1px solid #d7e1de;
   border-radius: 8px;
   background: #fff;
+  overflow: hidden;
 }
 
 .tool-repo.enabled {
   border-color: #b9ddd4;
   background: #f4fbf8;
+}
+
+.tool-repo.is-working {
+  border-color: #86cdb9;
+  box-shadow: 0 0 0 3px rgb(22 163 122 / 10%);
+}
+
+.tool-repo.is-working::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #16a37a, #58c3df, transparent);
+  content: "";
+  animation: toolProgressScan 1.15s linear infinite;
 }
 
 .tool-repo-icon {
@@ -1539,6 +1557,40 @@ svg {
   font-size: 12px;
 }
 
+.tool-repo-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tool-repo-status i {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #b9d8d0;
+  border-top-color: #16a37a;
+  border-radius: 999px;
+}
+
+.tool-repo-status.running i {
+  animation: rotate 0.85s linear infinite;
+}
+
+.tool-repo-status.complete i {
+  border-color: #16a37a;
+  background: #16a37a;
+}
+
+.tool-repo-status.error i {
+  border-color: #cf4f4f;
+  background: #cf4f4f;
+}
+
+.tool-repo-status.error span {
+  color: #b34343;
+}
+
 .tool-repo-actions {
   display: flex;
   align-items: center;
@@ -1586,6 +1638,11 @@ svg {
 
 .switch input:checked + span::after {
   transform: translateX(18px);
+}
+
+.switch.disabled {
+  cursor: default;
+  opacity: 0.62;
 }
 
 .settings-actions {
@@ -1729,6 +1786,16 @@ svg {
 @keyframes rotate {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes toolProgressScan {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(100%);
   }
 }
 

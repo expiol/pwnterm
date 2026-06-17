@@ -124,6 +124,18 @@ type ToolRepository struct {
 	Error       string `json:"error,omitempty"`
 }
 
+// ToolRepositoryProgressEvent is emitted while a repository is being cloned,
+// updated, or persisted so the settings UI can show live progress.
+type ToolRepositoryProgressEvent struct {
+	ID         string          `json:"id"`
+	Phase      string          `json:"phase"`
+	Message    string          `json:"message"`
+	Running    bool            `json:"running"`
+	Repository *ToolRepository `json:"repository,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	Timestamp  int64           `json:"timestamp"`
+}
+
 // ToolRepositoryInput is used when adding a new external tool repository.
 type ToolRepositoryInput struct {
 	Name       string `json:"name"`
@@ -539,7 +551,8 @@ func (a *DesktopApp) AddToolRepository(input ToolRepositoryInput) (ToolRepositor
 		Enabled:    true,
 	}
 
-	if err := a.installOrUpdateToolRepository(&repo); err != nil {
+	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备下载工具仓库...", true, nil, nil)
+	if err := a.installOrUpdateToolRepositoryWithProgress(&repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
 		repo.Error = err.Error()
 	} else {
 		repo.Installed = true
@@ -547,17 +560,23 @@ func (a *DesktopApp) AddToolRepository(input ToolRepositoryInput) (ToolRepositor
 	}
 
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	repositories := upsertToolRepository(a.settings.ToolRepositories, repo)
 	a.settings.ToolRepositories = normalizeToolRepositories(repositories, a.toolsDir)
 	if err := a.saveSettings(a.settings); err != nil {
+		a.mu.Unlock()
 		return ToolRepository{}, err
+	}
+	a.mu.Unlock()
+	if repo.Error != "" {
+		a.emitToolRepositoryProgress(repo.ID, "error", "工具仓库下载失败", false, &repo, errors.New(repo.Error))
+	} else {
+		a.emitToolRepositoryProgress(repo.ID, "complete", "工具仓库已添加", false, &repo, nil)
 	}
 	return repo, nil
 }
 
 // SetToolRepositoryEnabled toggles an installed external tool repository.
-func (a *DesktopApp) SetToolRepositoryEnabled(id string, enabled bool) error {
+func (a *DesktopApp) SetToolRepositoryEnabled(id string, enabled bool) (ToolRepository, error) {
 	a.mu.Lock()
 	index := -1
 	for i := range a.settings.ToolRepositories {
@@ -568,7 +587,7 @@ func (a *DesktopApp) SetToolRepositoryEnabled(id string, enabled bool) error {
 	}
 	if index == -1 {
 		a.mu.Unlock()
-		return fmt.Errorf("tool repository not found")
+		return ToolRepository{}, fmt.Errorf("tool repository not found")
 	}
 	repo := a.settings.ToolRepositories[index]
 	repo.Enabled = enabled
@@ -576,12 +595,16 @@ func (a *DesktopApp) SetToolRepositoryEnabled(id string, enabled bool) error {
 	if !enabled {
 		err := a.saveSettings(a.settings)
 		a.mu.Unlock()
-		return err
+		if err == nil {
+			a.emitToolRepositoryProgress(repo.ID, "complete", "工具插件已关闭", false, &repo, nil)
+		}
+		return repo, err
 	}
 	a.mu.Unlock()
 
+	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备启用工具插件...", true, nil, nil)
 	if !repo.Installed {
-		if err := a.installOrUpdateToolRepository(&repo); err != nil {
+		if err := a.installOrUpdateToolRepositoryWithProgress(&repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
 			repo.Error = err.Error()
 			repo.Installed = false
 		} else {
@@ -589,6 +612,9 @@ func (a *DesktopApp) SetToolRepositoryEnabled(id string, enabled bool) error {
 			repo.Installed = true
 			repo.LastUpdated = time.Now().UnixMilli()
 		}
+	} else {
+		repo.Error = ""
+		a.emitToolRepositoryProgress(repo.ID, "state", "正在保存启用状态...", true, nil, nil)
 	}
 
 	a.mu.Lock()
@@ -600,7 +626,15 @@ func (a *DesktopApp) SetToolRepositoryEnabled(id string, enabled bool) error {
 	}
 	err := a.saveSettings(a.settings)
 	a.mu.Unlock()
-	return err
+	if err != nil {
+		return repo, err
+	}
+	if repo.Error != "" {
+		a.emitToolRepositoryProgress(repo.ID, "error", "工具插件安装失败", false, &repo, errors.New(repo.Error))
+	} else {
+		a.emitToolRepositoryProgress(repo.ID, "complete", "工具插件已启用", false, &repo, nil)
+	}
+	return repo, nil
 }
 
 // RemoveToolRepository unregisters an external tool repository.
@@ -652,7 +686,8 @@ func (a *DesktopApp) RefreshToolRepository(id string) (ToolRepository, error) {
 	repo := a.settings.ToolRepositories[index]
 	a.mu.Unlock()
 
-	if err := a.installOrUpdateToolRepository(&repo); err != nil {
+	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备更新工具仓库...", true, nil, nil)
+	if err := a.installOrUpdateToolRepositoryWithProgress(&repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
 		repo.Error = err.Error()
 		repo.Installed = false
 	} else {
@@ -665,6 +700,13 @@ func (a *DesktopApp) RefreshToolRepository(id string) (ToolRepository, error) {
 	a.settings.ToolRepositories[index] = repo
 	err := a.saveSettings(a.settings)
 	a.mu.Unlock()
+	if err == nil {
+		if repo.Error != "" {
+			a.emitToolRepositoryProgress(repo.ID, "error", "工具仓库更新失败", false, &repo, errors.New(repo.Error))
+		} else {
+			a.emitToolRepositoryProgress(repo.ID, "complete", "工具仓库已更新", false, &repo, nil)
+		}
+	}
 	return repo, err
 }
 
@@ -1342,7 +1384,50 @@ func (a *DesktopApp) appendAuditEvent(event desktopAuditEvent) {
 	_, _ = f.Write(append(data, '\n'))
 }
 
+type toolRepositoryProgressFunc func(phase, message string)
+
+func (a *DesktopApp) toolRepositoryProgressEmitter(id string) toolRepositoryProgressFunc {
+	return func(phase, message string) {
+		a.emitToolRepositoryProgress(id, phase, message, true, nil, nil)
+	}
+}
+
+func (a *DesktopApp) emitToolRepositoryProgress(id, phase, message string, running bool, repo *ToolRepository, eventErr error) {
+	if a.ctx == nil {
+		return
+	}
+	event := ToolRepositoryProgressEvent{
+		ID:        id,
+		Phase:     phase,
+		Message:   message,
+		Running:   running,
+		Timestamp: time.Now().UnixMilli(),
+	}
+	if repo != nil {
+		copyRepo := *repo
+		event.Repository = &copyRepo
+	}
+	if eventErr != nil {
+		event.Error = eventErr.Error()
+		if event.Message == "" {
+			event.Message = event.Error
+		}
+	}
+	wailsruntime.EventsEmit(a.ctx, "tool-repository:progress", event)
+}
+
+func emitToolRepositoryStep(progress toolRepositoryProgressFunc, phase, message string) {
+	if progress != nil {
+		progress(phase, message)
+	}
+}
+
 func (a *DesktopApp) installOrUpdateToolRepository(repo *ToolRepository) error {
+	return a.installOrUpdateToolRepositoryWithProgress(repo, nil)
+}
+
+func (a *DesktopApp) installOrUpdateToolRepositoryWithProgress(repo *ToolRepository, progress toolRepositoryProgressFunc) error {
+	emitToolRepositoryStep(progress, "prepare", "正在检查工具仓库配置...")
 	repo.Repository = strings.TrimSpace(repo.Repository)
 	if repo.Repository == "" {
 		return fmt.Errorf("repository URL is required")
@@ -1353,15 +1438,18 @@ func (a *DesktopApp) installOrUpdateToolRepository(repo *ToolRepository) error {
 	if !isPathInsideDir(repo.LocalPath, a.toolsDir) {
 		return fmt.Errorf("tool repository path must stay inside the managed tools directory")
 	}
+	emitToolRepositoryStep(progress, "directory", "正在准备工具目录...")
 	if err := os.MkdirAll(a.toolsDir, 0755); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(repo.LocalPath, ".git")); err == nil {
+		emitToolRepositoryStep(progress, "git-fetch", "发现已安装仓库，正在同步远端...")
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if err := updateManagedGitRepository(ctx, repo); err != nil {
+		if err := updateManagedGitRepositoryWithProgress(ctx, repo, progress); err != nil {
 			return err
 		}
+		emitToolRepositoryStep(progress, "icon", "正在刷新工具图标...")
 		_ = a.ensureToolIcon(repo)
 		return nil
 	}
@@ -1371,34 +1459,45 @@ func (a *DesktopApp) installOrUpdateToolRepository(repo *ToolRepository) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	args := []string{"clone", "--depth", "1", "--single-branch"}
+	emitToolRepositoryStep(progress, "git-remote", "正在解析远端默认分支...")
 	if branch, err := remoteDefaultGitBranch(ctx, repo.Repository); err == nil && branch != "" {
 		args = append(args, "--branch", branch)
 	}
 	args = append(args, repo.Repository, repo.LocalPath)
+	emitToolRepositoryStep(progress, "git-clone", "正在执行 git clone...")
 	if err := runGitCommand(ctx, args...); err != nil {
 		return fmt.Errorf("git clone failed: %w", err)
 	}
+	emitToolRepositoryStep(progress, "icon", "正在获取工具图标...")
 	_ = a.ensureToolIcon(repo)
 	return nil
 }
 
 func updateManagedGitRepository(ctx context.Context, repo *ToolRepository) error {
+	return updateManagedGitRepositoryWithProgress(ctx, repo, nil)
+}
+
+func updateManagedGitRepositoryWithProgress(ctx context.Context, repo *ToolRepository, progress toolRepositoryProgressFunc) error {
+	emitToolRepositoryStep(progress, "git-remote", "正在更新 git remote...")
 	if err := runGitCommand(ctx, "-C", repo.LocalPath, "remote", "set-url", "origin", repo.Repository); err != nil {
 		if addErr := runGitCommand(ctx, "-C", repo.LocalPath, "remote", "add", "origin", repo.Repository); addErr != nil {
 			return fmt.Errorf("git remote update failed: %w", err)
 		}
 	}
 
+	emitToolRepositoryStep(progress, "git-branch", "正在确认默认分支...")
 	branches := uniqueStrings(remoteDefaultGitBranchOrEmpty(ctx, repo.Repository), currentGitBranchOrEmpty(ctx, repo.LocalPath), "main", "master")
 	var lastErr error
 	for _, branch := range branches {
 		if branch == "" {
 			continue
 		}
+		emitToolRepositoryStep(progress, "git-fetch", fmt.Sprintf("正在执行 git fetch origin %s...", branch))
 		if err := runGitCommand(ctx, "-C", repo.LocalPath, "fetch", "--depth", "1", "origin", branch); err != nil {
 			lastErr = fmt.Errorf("git fetch failed: %w", err)
 			continue
 		}
+		emitToolRepositoryStep(progress, "git-merge", "正在快进合并 FETCH_HEAD...")
 		if err := runGitCommand(ctx, "-C", repo.LocalPath, "merge", "--ff-only", "FETCH_HEAD"); err != nil {
 			lastErr = fmt.Errorf("git fast-forward failed: %w", err)
 			continue

@@ -30,6 +30,13 @@ const state = {
   composerText: '',
   commandMenuOpen: false,
   commandIndex: 0,
+  toolRepositoryOperations: {},
+  scroll: {
+    settingsTop: 0,
+    messagesTop: 0,
+    messagesHeight: 0,
+    chatAutoFollow: true,
+  },
 };
 
 const slashCommands = [
@@ -75,8 +82,10 @@ const app = document.querySelector('#app');
 let renderScheduled = false;
 let scheduledStickToBottom = false;
 let scrollScheduled = false;
+const bottomFollowThreshold = 96;
 
 function render(options = {}) {
+  rememberScrollPositions({ preserveChatFollow: options.stickToBottom === true });
   app.innerHTML = `
     <main class="shell">
       <aside class="rail" aria-label="快捷导航">
@@ -104,11 +113,10 @@ function render(options = {}) {
   bindShellEvents();
   if (state.activeTab === 'settings') {
     bindSettingsEvents();
+    restoreSettingsScroll();
   } else {
     bindChatEvents();
-    if (options.stickToBottom) {
-      scrollMessagesToBottom();
-    }
+    restoreChatScroll(options.stickToBottom);
   }
 }
 
@@ -557,8 +565,13 @@ function renderToolRepositories() {
   if (!repos.length) {
     return '<p class="tool-empty">尚未添加外部安全工具仓库</p>';
   }
-  return repos.map((repo) => `
-    <article class="tool-repo ${repo.enabled ? 'enabled' : ''}">
+  return repos.map((repo) => {
+    const operation = state.toolRepositoryOperations[repo.id] || {};
+    const isWorking = operation.running === true;
+    const operationState = isWorking ? 'running' : operation.error || repo.error ? 'error' : operation.phase === 'complete' ? 'complete' : '';
+    const statusText = toolRepositoryStatus(repo, operation);
+    return `
+    <article class="tool-repo ${repo.enabled ? 'enabled' : ''} ${isWorking ? 'is-working' : ''}">
       <div class="tool-repo-icon">
         ${repo.iconData ? `<img src="${escapeAttr(repo.iconData)}" alt="" />` : defaultToolIcon(repo.name)}
       </div>
@@ -568,18 +581,64 @@ function renderToolRepositories() {
           ${repo.builtIn ? '<em>Built-in</em>' : ''}
         </div>
         <span>${escapeHtml(repo.description || repo.repository || '')}</span>
-        <small>${escapeHtml(repo.category || 'Security tool')} · ${repo.error ? `异常：${repo.error}` : repo.installed ? '已安装' : '待安装'}${repo.localPath ? ` · ${shortPath(repo.localPath)}` : ''}</small>
+        <small class="tool-repo-status ${operationState}">
+          ${operationState ? '<i aria-hidden="true"></i>' : ''}
+          <span>${escapeHtml(statusText)}</span>
+        </small>
       </div>
       <div class="tool-repo-actions">
-        <label class="switch" title="${repo.enabled ? '关闭工具' : '启用工具'}">
-          <input type="checkbox" data-tool-toggle="${escapeAttr(repo.id)}" ${repo.enabled ? 'checked' : ''} />
+        <label class="switch ${isWorking ? 'disabled' : ''}" title="${repo.enabled ? '关闭工具' : '启用工具'}">
+          <input type="checkbox" data-tool-toggle="${escapeAttr(repo.id)}" ${repo.enabled ? 'checked' : ''} ${isWorking ? 'disabled' : ''} />
           <span></span>
         </label>
-        <button class="history-action" type="button" data-tool-refresh="${escapeAttr(repo.id)}" title="更新仓库">${iconReset()}</button>
-        <button class="history-action" type="button" data-tool-remove="${escapeAttr(repo.id)}" title="移除仓库">${iconTrash()}</button>
+        <button class="history-action" type="button" data-tool-refresh="${escapeAttr(repo.id)}" title="更新仓库" ${isWorking ? 'disabled' : ''}>${isWorking ? iconSpinner() : iconReset()}</button>
+        <button class="history-action" type="button" data-tool-remove="${escapeAttr(repo.id)}" title="移除仓库" ${isWorking ? 'disabled' : ''}>${iconTrash()}</button>
       </div>
     </article>
-  `).join('');
+  `;
+  }).join('');
+}
+
+function toolRepositoryStatus(repo, operation = {}) {
+  const category = repo.category || 'Security tool';
+  const path = repo.localPath ? ` · ${shortPath(repo.localPath)}` : '';
+  let status = repo.installed ? '已安装' : '待安装';
+  if (repo.error) {
+    status = `异常：${repo.error}`;
+  }
+  if (operation.message) {
+    status = operation.message;
+  } else if (operation.error) {
+    status = `异常：${operation.error}`;
+  }
+  return `${category} · ${status}${path}`;
+}
+
+function setToolRepositoryOperation(id, operation) {
+  if (!id) return;
+  state.toolRepositoryOperations[id] = {
+    ...(state.toolRepositoryOperations[id] || {}),
+    ...operation,
+  };
+}
+
+function updateToolRepositoryState(id, updates) {
+  if (!id) return;
+  state.settings.toolRepositories = (state.settings.toolRepositories || []).map((repo) => (
+    repo.id === id ? { ...repo, ...updates } : repo
+  ));
+}
+
+function upsertToolRepositoryState(repo) {
+  if (!repo?.id) return;
+  const repos = [...(state.settings.toolRepositories || [])];
+  const index = repos.findIndex((item) => item.id === repo.id);
+  if (index >= 0) {
+    repos[index] = { ...repos[index], ...repo };
+  } else {
+    repos.push(repo);
+  }
+  state.settings.toolRepositories = repos;
 }
 
 function renderPermissionDialog() {
@@ -619,7 +678,7 @@ function bindShellEvents() {
   document.querySelectorAll('[data-tab]').forEach((button) => {
     button.addEventListener('click', () => {
       state.activeTab = button.dataset.tab;
-      render({ stickToBottom: state.activeTab === 'chat' });
+      render();
     });
   });
 
@@ -634,7 +693,7 @@ function bindShellEvents() {
 
   document.querySelector('#refresh-history')?.addEventListener('click', async () => {
     await refreshSessions();
-    render({ stickToBottom: state.activeTab === 'chat' });
+    render();
   });
 
   document.querySelector('#new-session')?.addEventListener('click', startEmptyConversation);
@@ -673,7 +732,7 @@ function bindShellEvents() {
       const request = state.permissionRequests[0];
       if (!request || state.permissionBusy) return;
       state.permissionBusy = true;
-      render({ stickToBottom: state.activeTab === 'chat' });
+      render();
       try {
         const feedbackEl = document.querySelector('#permission-feedback');
         await backend.RespondPermission?.({
@@ -687,7 +746,7 @@ function bindShellEvents() {
         state.status = error?.message || String(error);
       } finally {
         state.permissionBusy = false;
-        render({ stickToBottom: state.activeTab === 'chat' });
+        render();
       }
     });
   });
@@ -701,7 +760,7 @@ function bindChatEvents() {
     await backend.StopStreaming?.();
     state.busy = false;
     state.streamingMessageId = '';
-    render({ stickToBottom: true });
+    render();
   });
 
   document.querySelector('#composer')?.addEventListener('submit', async (event) => {
@@ -846,13 +905,26 @@ function bindSettingsEvents() {
       return;
     }
     state.status = '正在下载工具仓库...';
+    const pendingId = `pending-${Date.now()}`;
+    state.toolRepositoryOperations[pendingId] = {
+      running: true,
+      phase: 'git-clone',
+      message: '正在执行 git clone...',
+    };
     render();
     try {
       const repo = await backend.AddToolRepository?.(payload);
-      const repos = [...(state.settings.toolRepositories || [])].filter((item) => item.id !== repo.id);
-      state.settings.toolRepositories = [...repos, repo];
+      delete state.toolRepositoryOperations[pendingId];
+      upsertToolRepositoryState(repo);
+      state.toolRepositoryOperations[repo.id] = {
+        running: false,
+        phase: repo.error ? 'error' : 'complete',
+        message: repo.error ? `工具仓库下载失败：${repo.error}` : '工具仓库已添加',
+        error: repo.error || '',
+      };
       state.status = repo.error ? `工具已记录，但下载失败：${repo.error}` : '工具仓库已添加';
     } catch (error) {
+      delete state.toolRepositoryOperations[pendingId];
       state.status = error?.message || String(error);
     }
     render();
@@ -860,12 +932,45 @@ function bindSettingsEvents() {
 
   document.querySelectorAll('[data-tool-toggle]').forEach((input) => {
     input.addEventListener('change', async () => {
+      const id = input.dataset.toolToggle;
+      const enabled = input.checked;
+      updateToolRepositoryState(id, { enabled });
+      setToolRepositoryOperation(id, {
+        running: true,
+        phase: enabled ? 'prepare' : 'state',
+        message: enabled ? '准备启用工具插件...' : '正在关闭工具插件...',
+      });
+      input.disabled = true;
+      render();
       try {
-        await backend.SetToolRepositoryEnabled?.(input.dataset.toolToggle, input.checked);
-        const repo = (state.settings.toolRepositories || []).find((item) => item.id === input.dataset.toolToggle);
-        if (repo) repo.enabled = input.checked;
-        state.status = input.checked ? '工具已启用' : '工具已关闭';
+        const repo = await backend.SetToolRepositoryEnabled?.(id, enabled);
+        if (repo) {
+          upsertToolRepositoryState(repo);
+          const success = !repo.error;
+          setToolRepositoryOperation(repo.id, {
+            running: false,
+            phase: success ? 'complete' : 'error',
+            message: success ? enabled ? '工具插件已启用' : '工具插件已关闭' : `工具插件安装失败：${repo.error}`,
+            error: repo.error || '',
+          });
+          state.status = success ? enabled ? '工具已启用' : '工具已关闭' : `工具安装失败：${repo.error}`;
+        } else {
+          updateToolRepositoryState(id, { enabled });
+          setToolRepositoryOperation(id, {
+            running: false,
+            phase: 'complete',
+            message: enabled ? '工具插件已启用' : '工具插件已关闭',
+          });
+          state.status = enabled ? '工具已启用' : '工具已关闭';
+        }
       } catch (error) {
+        updateToolRepositoryState(id, { enabled: !enabled });
+        setToolRepositoryOperation(id, {
+          running: false,
+          phase: 'error',
+          message: error?.message || String(error),
+          error: error?.message || String(error),
+        });
         state.status = error?.message || String(error);
       }
       render();
@@ -874,13 +979,31 @@ function bindSettingsEvents() {
 
   document.querySelectorAll('[data-tool-refresh]').forEach((button) => {
     button.addEventListener('click', async () => {
+      const id = button.dataset.toolRefresh;
       state.status = '正在更新工具仓库...';
+      setToolRepositoryOperation(id, {
+        running: true,
+        phase: 'git-fetch',
+        message: '正在更新工具仓库...',
+      });
       render();
       try {
-        const repo = await backend.RefreshToolRepository?.(button.dataset.toolRefresh);
-        state.settings.toolRepositories = (state.settings.toolRepositories || []).map((item) => item.id === repo.id ? repo : item);
+        const repo = await backend.RefreshToolRepository?.(id);
+        upsertToolRepositoryState(repo);
+        setToolRepositoryOperation(repo.id, {
+          running: false,
+          phase: repo.error ? 'error' : 'complete',
+          message: repo.error ? `工具仓库更新失败：${repo.error}` : '工具仓库已更新',
+          error: repo.error || '',
+        });
         state.status = repo.error ? `更新失败：${repo.error}` : '工具仓库已更新';
       } catch (error) {
+        setToolRepositoryOperation(id, {
+          running: false,
+          phase: 'error',
+          message: error?.message || String(error),
+          error: error?.message || String(error),
+        });
         state.status = error?.message || String(error);
       }
       render();
@@ -892,6 +1015,7 @@ function bindSettingsEvents() {
       try {
         await backend.RemoveToolRepository?.(button.dataset.toolRemove);
         state.settings.toolRepositories = (state.settings.toolRepositories || []).filter((item) => item.id !== button.dataset.toolRemove);
+        delete state.toolRepositoryOperations[button.dataset.toolRemove];
         state.status = '工具仓库已移除';
       } catch (error) {
         state.status = error?.message || String(error);
@@ -959,7 +1083,7 @@ function applyChatEvent(message) {
     }
     current.content += message.content || '';
     if (updateStreamingMessageElement(id, current.content)) {
-      scrollMessagesToBottom();
+      followChatOutputIfNeeded();
       return;
     }
   } else if (message.type === 'assistant_start') {
@@ -972,10 +1096,10 @@ function applyChatEvent(message) {
     if (message.type === 'result' || message.type === 'error') {
       state.busy = false;
       state.streamingMessageId = '';
-      refreshSessions().then(() => scheduleRender({ stickToBottom: state.activeTab === 'chat' }));
+      refreshSessions().then(() => scheduleRender());
     }
   }
-  scheduleRender({ stickToBottom: state.activeTab === 'chat' });
+  scheduleRender();
 }
 
 function applyPermissionRequest(request) {
@@ -983,7 +1107,113 @@ function applyPermissionRequest(request) {
   if (!state.permissionRequests.some((item) => item.id === request.id)) {
     state.permissionRequests.push(request);
   }
-  scheduleRender({ stickToBottom: state.activeTab === 'chat' });
+  scheduleRender();
+}
+
+function applyToolRepositoryProgress(event = {}) {
+  if (!event.id) return;
+  if (event.repository) {
+    upsertToolRepositoryState(event.repository);
+  }
+  setToolRepositoryOperation(event.id, {
+    running: event.running === true,
+    phase: event.phase || '',
+    message: event.message || event.error || '',
+    error: event.error || '',
+    timestamp: event.timestamp || Date.now(),
+  });
+  if (event.message || event.error) {
+    state.status = event.error || event.message;
+  }
+  scheduleRender();
+}
+
+function rememberScrollPositions(options = {}) {
+  const settingsPage = document.querySelector('.settings-page');
+  if (settingsPage) {
+    state.scroll.settingsTop = settingsPage.scrollTop;
+  }
+  const messages = document.querySelector('#messages');
+  if (messages) {
+    state.scroll.messagesTop = messages.scrollTop;
+    state.scroll.messagesHeight = messages.scrollHeight;
+    if (!options.preserveChatFollow) {
+      state.scroll.chatAutoFollow = isNearBottom(messages);
+    }
+  }
+}
+
+function restoreSettingsScroll() {
+  const settingsPage = document.querySelector('.settings-page');
+  if (!settingsPage) return;
+  const top = state.scroll.settingsTop || 0;
+  settingsPage.scrollTop = Math.min(top, Math.max(0, settingsPage.scrollHeight - settingsPage.clientHeight));
+}
+
+function restoreChatScroll(forceBottom = false) {
+  const messages = document.querySelector('#messages');
+  if (!messages) return;
+  bindMessagesScrollState(messages);
+  if (forceBottom || state.scroll.chatAutoFollow) {
+    if (forceBottom) {
+      scrollMessagesToBottom();
+    } else {
+      advanceMessagesWithContent();
+    }
+    return;
+  }
+  const top = state.scroll.messagesTop || 0;
+  messages.scrollTop = Math.min(top, Math.max(0, messages.scrollHeight - messages.clientHeight));
+  state.scroll.messagesHeight = messages.scrollHeight;
+}
+
+function bindMessagesScrollState(messages) {
+  if (!messages || messages.dataset.scrollBound === 'true') return;
+  messages.dataset.scrollBound = 'true';
+  messages.addEventListener('scroll', () => {
+    state.scroll.messagesTop = messages.scrollTop;
+    state.scroll.messagesHeight = messages.scrollHeight;
+    state.scroll.chatAutoFollow = isNearBottom(messages);
+  }, { passive: true });
+}
+
+function isNearBottom(element) {
+  if (!element) return true;
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= bottomFollowThreshold;
+}
+
+function followChatOutputIfNeeded() {
+  if (!state.scroll.chatAutoFollow) {
+    const messages = document.querySelector('#messages');
+    if (messages) {
+      state.scroll.messagesTop = messages.scrollTop;
+      state.scroll.messagesHeight = messages.scrollHeight;
+    }
+    return;
+  }
+  advanceMessagesWithContent();
+}
+
+function advanceMessagesWithContent() {
+  if (scrollScheduled) return;
+  scrollScheduled = true;
+  requestAnimationFrame(() => {
+    const messages = document.querySelector('#messages');
+    if (!messages) {
+      scrollScheduled = false;
+      return;
+    }
+    const previousHeight = state.scroll.messagesHeight || messages.scrollHeight;
+    const heightDelta = Math.max(0, messages.scrollHeight - previousHeight);
+    messages.scrollTop = Math.min(
+      messages.scrollTop + heightDelta,
+      Math.max(0, messages.scrollHeight - messages.clientHeight),
+    );
+    state.scroll.messagesTop = messages.scrollTop;
+    state.scroll.messagesHeight = messages.scrollHeight;
+    state.scroll.chatAutoFollow = isNearBottom(messages);
+    scrollScheduled = false;
+  });
 }
 
 function scrollMessagesToBottom() {
@@ -996,10 +1226,16 @@ function scrollMessagesToBottom() {
       return;
     }
     messages.scrollTop = messages.scrollHeight;
+    state.scroll.messagesTop = messages.scrollTop;
+    state.scroll.messagesHeight = messages.scrollHeight;
+    state.scroll.chatAutoFollow = true;
     requestAnimationFrame(() => {
       const latestMessages = document.querySelector('#messages');
       if (latestMessages) {
         latestMessages.scrollTop = latestMessages.scrollHeight;
+        state.scroll.messagesTop = latestMessages.scrollTop;
+        state.scroll.messagesHeight = latestMessages.scrollHeight;
+        state.scroll.chatAutoFollow = true;
       }
       scrollScheduled = false;
     });
@@ -1519,6 +1755,7 @@ async function bootstrap() {
 bootstrap();
 backend.EventsOn?.('chat:event', applyChatEvent);
 backend.EventsOn?.('permission:request', applyPermissionRequest);
+backend.EventsOn?.('tool-repository:progress', applyToolRepositoryProgress);
 
 function createBackend() {
   if (window.go?.main?.DesktopApp) {
@@ -1563,8 +1800,21 @@ function createBackend() {
     },
     async SetToolRepositoryEnabled(id, enabled) {
       const settings = await this.GetSettings();
-      settings.toolRepositories = (settings.toolRepositories || []).map((repo) => repo.id === id ? { ...repo, enabled } : repo);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      let updated = null;
+      settings.toolRepositories = (settings.toolRepositories || []).map((repo) => {
+        if (repo.id !== id) return repo;
+        updated = {
+          ...repo,
+          enabled,
+          installed: enabled ? true : repo.installed,
+          lastUpdated: enabled ? Date.now() : repo.lastUpdated,
+          error: '',
+        };
+        return updated;
+      });
       await this.SaveSettings(settings);
+      return updated;
     },
     async RemoveToolRepository(id) {
       const settings = await this.GetSettings();

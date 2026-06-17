@@ -30,7 +30,7 @@ export function SendMessage(arg1:string):Promise<main.ChatResponse>;
 
 export function SendMessageStream(arg1:string):Promise<string>;
 
-export function SetToolRepositoryEnabled(arg1:string,arg2:boolean):Promise<void>;
+export function SetToolRepositoryEnabled(arg1:string,arg2:boolean):Promise<main.ToolRepository>;
 
 export function StopStreaming():Promise<void>;
 
