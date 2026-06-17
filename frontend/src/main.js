@@ -10,6 +10,8 @@ const state = {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',
     model: 'gpt-4o-mini',
+    maxTurns: 60,
+    maxTurnsMode: 'auto',
     cwd: '',
     language: 'zh-CN',
     permissionMode: 'ask',
@@ -504,6 +506,17 @@ function renderSettings() {
               <span>模型标识</span>
               <input name="model" value="${escapeAttr(s.model)}" placeholder="mimo-v2.5-pro" />
             </label>
+            <label>
+              <span>工具轮次策略</span>
+              <select name="maxTurnsMode">
+                <option value="auto" ${s.maxTurnsMode !== 'fixed' ? 'selected' : ''}>自动规划</option>
+                <option value="fixed" ${s.maxTurnsMode === 'fixed' ? 'selected' : ''}>固定上限</option>
+              </select>
+            </label>
+            <label>
+              <span>${s.maxTurnsMode === 'fixed' ? '工具轮次上限' : '自动规划回退上限'}</span>
+              <input name="maxTurns" type="number" min="4" max="120" step="1" value="${escapeAttr(normalizeMaxTurns(s.maxTurns))}" />
+            </label>
             <label class="span-2">
               <span>Base URL</span>
               <input name="baseUrl" value="${escapeAttr(s.baseUrl)}" placeholder="https://api.example.com/v1" />
@@ -704,7 +717,7 @@ function bindShellEvents() {
       const session = await backend.LoadSession(button.dataset.openSession);
       state.activeTab = 'chat';
       state.activeSessionId = session.id || '';
-      state.messages = session.messages || [];
+      state.messages = normalizeSessionMessages(session.messages || []);
       state.streamingMessageId = '';
       await refreshSessions();
       render({ stickToBottom: true });
@@ -1051,7 +1064,8 @@ function readSettingsForm() {
     baseUrl: String(data.get('baseUrl') || '').trim(),
     apiKey: String(data.get('apiKey') || '').trim(),
     model: String(data.get('model') || '').trim(),
-    maxTurns: Number(state.settings.maxTurns || 0),
+    maxTurns: normalizeMaxTurns(data.get('maxTurns')),
+    maxTurnsMode: normalizeMaxTurnsMode(data.get('maxTurnsMode')),
     cwd: String(data.get('cwd') || '').trim(),
     language: String(data.get('language') || 'zh-CN').trim(),
     permissionMode: String(data.get('permissionMode') || 'ask').trim(),
@@ -1091,7 +1105,20 @@ function applyChatEvent(message) {
     if (!state.messages.some((item) => item.id === message.id)) {
       state.messages.push(message);
     }
+  } else if (message.type === 'message' && message.id) {
+    removeAssistantActivity(message.id, message.turnId);
+    const existing = state.messages.find((item) => item.id === message.id && item.type === 'message');
+    if (existing) {
+      existing.content = message.content || existing.content || '';
+      existing.timestamp = message.timestamp || existing.timestamp;
+      existing.role = message.role || existing.role;
+    } else {
+      state.messages.push(message);
+    }
   } else {
+    if (message.type === 'result' || message.type === 'error') {
+      removeAssistantActivity('', message.turnId);
+    }
     state.messages.push(message);
     if (message.type === 'result' || message.type === 'error') {
       state.busy = false;
@@ -1108,6 +1135,15 @@ function applyPermissionRequest(request) {
     state.permissionRequests.push(request);
   }
   scheduleRender();
+}
+
+function removeAssistantActivity(id = '', turnId = '') {
+  state.messages = state.messages.filter((item) => {
+    if (item.type !== 'assistant_start') return true;
+    if (id && item.id === id) return false;
+    if (turnId && item.turnId === turnId) return false;
+    return true;
+  });
 }
 
 function applyToolRepositoryProgress(event = {}) {
@@ -1589,6 +1625,8 @@ function normalizeSettings(settings) {
   return {
     ...state.settings,
     ...(settings || {}),
+    maxTurns: normalizeMaxTurns(settings?.maxTurns),
+    maxTurnsMode: normalizeMaxTurnsMode(settings?.maxTurnsMode),
     language: settings?.language || 'zh-CN',
     permissionMode: normalizePermissionMode(settings?.permissionMode || 'ask'),
     sandboxMode: settings?.sandboxMode || 'workspace',
@@ -1596,6 +1634,16 @@ function normalizeSettings(settings) {
     permissionRules: normalizeUIRules(settings?.permissionRules || []),
     toolRepositories: Array.isArray(settings?.toolRepositories) ? settings.toolRepositories : [],
   };
+}
+
+function normalizeMaxTurns(value) {
+  const parsed = Number(value || 0);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 60;
+  return Math.min(120, Math.max(4, Math.round(parsed)));
+}
+
+function normalizeMaxTurnsMode(value) {
+  return value === 'fixed' ? 'fixed' : 'auto';
 }
 
 function normalizeUIRules(rules) {
@@ -1609,6 +1657,10 @@ function normalizeUIRules(rules) {
       createdAt: Number(rule.createdAt || Date.now()),
     }))
     .filter((rule) => rule.toolName);
+}
+
+function normalizeSessionMessages(messages) {
+  return (Array.isArray(messages) ? messages : []).filter((message) => message?.type !== 'assistant_start');
 }
 
 function normalizePermissionMode(value) {

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +30,14 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const defaultMaxToolTurnsPerMessage = 20
+const (
+	defaultMaxToolTurnsPerMessage = 60
+	minMaxToolTurnsPerMessage     = 4
+	maxMaxToolTurnsPerMessage     = 120
+	maxTurnsModeAuto              = "auto"
+	maxTurnsModeFixed             = "fixed"
+	turnPlannerTimeout            = 12 * time.Second
+)
 
 const (
 	desktopPermissionModeAsk     = "ask"
@@ -65,6 +73,7 @@ type AppSettings struct {
 	APIKey                  string                  `json:"apiKey"`
 	Model                   string                  `json:"model"`
 	MaxTurns                int                     `json:"maxTurns"`
+	MaxTurnsMode            string                  `json:"maxTurnsMode"`
 	Cwd                     string                  `json:"cwd"`
 	Language                string                  `json:"language"`
 	PermissionMode          string                  `json:"permissionMode"`
@@ -199,6 +208,11 @@ type ChatSession struct {
 	APIMessages []api.Message `json:"apiMessages"`
 }
 
+type toolTurnPlan struct {
+	MaxTurns int    `json:"maxTurns"`
+	Reason   string `json:"reason"`
+}
+
 // NewDesktopApp creates the Wails backend.
 func NewDesktopApp() *DesktopApp {
 	path, err := desktopSettingsPath()
@@ -248,9 +262,8 @@ func (a *DesktopApp) SaveSettings(settings AppSettings) error {
 	if normalized.Model == "" {
 		return fmt.Errorf("model is required")
 	}
-	if normalized.MaxTurns <= 0 {
-		normalized.MaxTurns = 20
-	}
+	normalized.MaxTurns = normalizeMaxToolTurns(normalized.MaxTurns)
+	normalized.MaxTurnsMode = normalizeMaxTurnsMode(normalized.MaxTurnsMode)
 	if normalized.Cwd == "" {
 		cwd, _ := os.Getwd()
 		normalized.Cwd = cwd
@@ -786,9 +799,17 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (
 		Timestamp: time.Now().UnixMilli(),
 	})
 
-	maxTurns := settings.MaxTurns
-	if maxTurns <= 0 {
-		maxTurns = defaultMaxToolTurnsPerMessage
+	maxTurns, maxTurnsReason := a.resolveStreamMaxTurns(ctx, client, settings, mode, modelPrompt)
+	if maxTurnsReason != "" {
+		a.emitChatEvent(ChatMessage{
+			Type:      "system",
+			ID:        turnID + "-turn-budget",
+			TurnID:    turnID,
+			Role:      "system",
+			Content:   maxTurnsReason,
+			Phase:     "planning",
+			Timestamp: time.Now().UnixMilli(),
+		})
 	}
 
 	for turn := 0; turn < maxTurns; turn++ {
@@ -946,19 +967,48 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (
 		return nil, err
 	}
 
-	if text.Len() > 0 {
+	if strings.TrimSpace(text.String()) == "" && ctx.Err() == nil {
+		response, fallbackErr := client.CreateMessage(ctx, api.MessageRequest{
+			Model:     settings.Model,
+			MaxTokens: 4096,
+			Messages:  finalMessages,
+			System:    desktopSystemPrompt(settings, mode),
+		})
+		if fallbackErr == nil {
+			if response.StopReason != "" {
+				stopReason = response.StopReason
+			}
+			text.WriteString(responseText(response))
+		}
+	}
+
+	finalText := text.String()
+	if strings.TrimSpace(finalText) != "" {
 		assistantMsg := api.Message{
 			Role: "assistant",
 			Content: []api.ContentBlock{
-				{Type: "text", Text: text.String()},
+				{Type: "text", Text: finalText},
 			},
 		}
 		a.mu.Lock()
 		a.messages = append(a.messages, assistantMsg)
 		a.mu.Unlock()
+		a.emitChatEvent(ChatMessage{
+			Type:      "message",
+			ID:        assistantID,
+			TurnID:    turnID,
+			Role:      "assistant",
+			Content:   finalText,
+			Timestamp: time.Now().UnixMilli(),
+		})
 	}
 
-	summary := fmt.Sprintf("验证完成：%d 轮 · 工具轮次已达上限，已基于现有结果总结", maxTurns)
+	summary := fmt.Sprintf("验证完成：%d 轮 · 工具轮次已达上限", maxTurns)
+	if strings.TrimSpace(finalText) != "" {
+		summary += "，已基于现有结果总结"
+	} else {
+		summary += "，模型未返回最终文本"
+	}
 	if stopReason != "" && stopReason != "end_turn" && stopReason != "stop" {
 		summary = fmt.Sprintf("%s · %s", summary, stopReason)
 	}
@@ -1938,6 +1988,17 @@ func appendOrMergeChatMessage(messages []ChatMessage, message ChatMessage) []Cha
 			Timestamp: message.Timestamp,
 		})
 	}
+	if message.Type == "assistant_start" {
+		return messages
+	}
+	if message.Type == "message" && message.ID != "" {
+		for index := range messages {
+			if messages[index].ID == message.ID && messages[index].Type == "message" {
+				messages[index] = message
+				return messages
+			}
+		}
+	}
 	return append(messages, message)
 }
 
@@ -1972,6 +2033,17 @@ func sessionTitle(messages []ChatMessage) string {
 		}
 	}
 	return "未命名安全会话"
+}
+
+func cleanPersistedChatMessages(messages []ChatMessage) []ChatMessage {
+	cleaned := make([]ChatMessage, 0, len(messages))
+	for _, message := range messages {
+		if message.Type == "assistant_start" {
+			continue
+		}
+		cleaned = append(cleaned, message)
+	}
+	return cleaned
 }
 
 func nonEmpty(value, fallback string) string {
@@ -2088,11 +2160,93 @@ func resultSummary(msg query.ResultMessage) string {
 	return fmt.Sprintf("Completed in %d turns · %d input / %d output tokens", msg.NumTurns, msg.Usage.InputTokens, msg.Usage.OutputTokens)
 }
 
+func (a *DesktopApp) resolveStreamMaxTurns(ctx context.Context, client *api.Client, settings AppSettings, mode desktopPromptMode, prompt string) (int, string) {
+	fallback := normalizeMaxToolTurns(settings.MaxTurns)
+	if normalizeMaxTurnsMode(settings.MaxTurnsMode) != maxTurnsModeAuto {
+		return fallback, ""
+	}
+	planned, err := a.planStreamMaxTurns(ctx, client, settings, mode, prompt, fallback)
+	if err != nil || planned.MaxTurns <= 0 {
+		return fallback, fmt.Sprintf("工具轮次：自动规划失败，使用默认上限 %d 轮。", fallback)
+	}
+	turns := normalizeMaxToolTurns(planned.MaxTurns)
+	reason := strings.TrimSpace(planned.Reason)
+	if reason == "" {
+		reason = "任务复杂度自动评估完成"
+	}
+	return turns, fmt.Sprintf("工具轮次：自动规划为 %d 轮。%s", turns, reason)
+}
+
+func (a *DesktopApp) planStreamMaxTurns(ctx context.Context, client *api.Client, settings AppSettings, mode desktopPromptMode, prompt string, fallback int) (toolTurnPlan, error) {
+	planCtx, cancel := context.WithTimeout(ctx, turnPlannerTimeout)
+	defer cancel()
+	response, err := client.CreateMessage(planCtx, api.MessageRequest{
+		Model:     settings.Model,
+		MaxTokens: 256,
+		System:    fmt.Sprintf("You are a tool-budget planner for AutoPentest Go. Choose a safe max tool-turn budget from %d to %d. Respond only with JSON: {\"maxTurns\": number, \"reason\": \"short Chinese reason\"}.", minMaxToolTurnsPerMessage, maxMaxToolTurnsPerMessage),
+		Messages: []api.Message{{
+			Role: "user",
+			Content: []api.ContentBlock{{
+				Type: "text",
+				Text: fmt.Sprintf("Workflow: %s\nDefault: %d\nRequest:\n%s", mode.DisplayName, fallback, prompt),
+			}},
+		}},
+	})
+	if err != nil {
+		return toolTurnPlan{}, err
+	}
+	return parseToolTurnPlan(responseText(response))
+}
+
+func parseToolTurnPlan(text string) (toolTurnPlan, error) {
+	cleaned := strings.TrimSpace(text)
+	cleaned = strings.TrimPrefix(cleaned, "```json")
+	cleaned = strings.TrimPrefix(cleaned, "```")
+	cleaned = strings.TrimSuffix(cleaned, "```")
+	cleaned = strings.TrimSpace(cleaned)
+	var plan toolTurnPlan
+	if err := json.Unmarshal([]byte(cleaned), &plan); err == nil {
+		plan.MaxTurns = normalizeMaxToolTurns(plan.MaxTurns)
+		return plan, nil
+	}
+	fields := regexp.MustCompile(`\d+`).FindString(cleaned)
+	if fields == "" {
+		return toolTurnPlan{}, fmt.Errorf("turn plan did not include a number")
+	}
+	turns, err := strconv.Atoi(fields)
+	if err != nil {
+		return toolTurnPlan{}, err
+	}
+	return toolTurnPlan{MaxTurns: normalizeMaxToolTurns(turns)}, nil
+}
+
 func streamResultSummary(turns int, stopReason string) string {
 	if stopReason == "" {
 		stopReason = "stop"
 	}
 	return fmt.Sprintf("验证完成：%d 轮 · %s", turns, stopReason)
+}
+
+func normalizeMaxToolTurns(turns int) int {
+	if turns <= 0 {
+		return defaultMaxToolTurnsPerMessage
+	}
+	if turns < minMaxToolTurnsPerMessage {
+		return minMaxToolTurnsPerMessage
+	}
+	if turns > maxMaxToolTurnsPerMessage {
+		return maxMaxToolTurnsPerMessage
+	}
+	return turns
+}
+
+func normalizeMaxTurnsMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case maxTurnsModeAuto:
+		return maxTurnsModeAuto
+	default:
+		return maxTurnsModeFixed
+	}
 }
 
 type desktopPromptMode struct {
@@ -2764,6 +2918,11 @@ func (a *DesktopApp) withResolvedDefaults(settings AppSettings) AppSettings {
 	if settings.MaxTurns <= 0 {
 		settings.MaxTurns = defaultMaxToolTurnsPerMessage
 	}
+	settings.MaxTurns = normalizeMaxToolTurns(settings.MaxTurns)
+	if settings.MaxTurnsMode == "" {
+		settings.MaxTurnsMode = defaults.MaxTurnsMode
+	}
+	settings.MaxTurnsMode = normalizeMaxTurnsMode(settings.MaxTurnsMode)
 	if settings.Cwd == "" {
 		cwd, _ := os.Getwd()
 		settings.Cwd = cwd
@@ -2798,6 +2957,10 @@ func (a *DesktopApp) loadSettings() (AppSettings, error) {
 	var settings AppSettings
 	if err := json.Unmarshal(data, &settings); err != nil {
 		return AppSettings{}, err
+	}
+	if settings.MaxTurnsMode == "" && settings.MaxTurns > 0 && settings.MaxTurns <= 20 {
+		settings.MaxTurns = defaultMaxToolTurnsPerMessage
+		settings.MaxTurnsMode = maxTurnsModeAuto
 	}
 	return a.withResolvedDefaults(settings), nil
 }
@@ -2862,6 +3025,7 @@ func (a *DesktopApp) readSession(id string) (ChatSession, error) {
 	if session.Title == "" {
 		session.Title = sessionTitle(session.Messages)
 	}
+	session.Messages = cleanPersistedChatMessages(session.Messages)
 	return session, nil
 }
 
@@ -2909,6 +3073,7 @@ func defaultSettings() AppSettings {
 		APIKey:                  defaultAPIKey(provider),
 		Model:                   api.DefaultModelForProvider(provider),
 		MaxTurns:                defaultMaxToolTurnsPerMessage,
+		MaxTurnsMode:            maxTurnsModeAuto,
 		Cwd:                     cwd,
 		Language:                "zh-CN",
 		PermissionMode:          desktopPermissionModeAsk,

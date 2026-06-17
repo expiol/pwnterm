@@ -127,6 +127,7 @@ export namespace main {
 	    apiKey: string;
 	    model: string;
 	    maxTurns: number;
+	    maxTurnsMode: string;
 	    cwd: string;
 	    language: string;
 	    permissionMode: string;
@@ -146,6 +147,7 @@ export namespace main {
 	        this.apiKey = source["apiKey"];
 	        this.model = source["model"];
 	        this.maxTurns = source["maxTurns"];
+	        this.maxTurnsMode = source["maxTurnsMode"];
 	        this.cwd = source["cwd"];
 	        this.language = source["language"];
 	        this.permissionMode = source["permissionMode"];

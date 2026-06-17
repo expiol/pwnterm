@@ -18,12 +18,13 @@ func TestDesktopAppSaveSettingsPersistsAndNormalizes(t *testing.T) {
 	app.settingsPath = filepath.Join(tmp, "settings.json")
 
 	settings := AppSettings{
-		Provider: api.ProviderOpenAI,
-		BaseURL:  "https://example.test/v1",
-		APIKey:   "test-key",
-		Model:    "mimo-v2.5-pro",
-		MaxTurns: 12,
-		Cwd:      tmp,
+		Provider:     api.ProviderOpenAI,
+		BaseURL:      "https://example.test/v1",
+		APIKey:       "test-key",
+		Model:        "mimo-v2.5-pro",
+		MaxTurns:     12,
+		MaxTurnsMode: maxTurnsModeFixed,
+		Cwd:          tmp,
 	}
 	if err := app.SaveSettings(settings); err != nil {
 		t.Fatalf("SaveSettings() error = %v", err)
@@ -38,6 +39,7 @@ func TestDesktopAppSaveSettingsPersistsAndNormalizes(t *testing.T) {
 		loaded.APIKey != settings.APIKey ||
 		loaded.Model != settings.Model ||
 		loaded.MaxTurns != settings.MaxTurns ||
+		loaded.MaxTurnsMode != settings.MaxTurnsMode ||
 		loaded.Cwd != settings.Cwd ||
 		loaded.Language == "" ||
 		loaded.PermissionMode == "" ||
@@ -67,6 +69,9 @@ func TestDesktopAppDefaultsProviderFields(t *testing.T) {
 	if got.MaxTurns <= 0 {
 		t.Fatalf("max turns = %d, want positive", got.MaxTurns)
 	}
+	if got.MaxTurnsMode != maxTurnsModeAuto {
+		t.Fatalf("max turns mode = %q, want auto", got.MaxTurnsMode)
+	}
 	if got.Cwd == "" {
 		t.Fatal("cwd is empty")
 	}
@@ -84,6 +89,85 @@ func TestDesktopAppDefaultsProviderFields(t *testing.T) {
 	}
 	if !got.DangerousCommandConfirm {
 		t.Fatal("dangerous command confirmation disabled by default")
+	}
+}
+
+func TestLegacySettingsMigrateSmallToolLimitToAutoDefault(t *testing.T) {
+	tmp := t.TempDir()
+	app := NewDesktopApp()
+	app.settingsPath = filepath.Join(tmp, "settings.json")
+	data := []byte(`{
+		"provider": "openai",
+		"baseUrl": "https://example.test/v1",
+		"apiKey": "test-key",
+		"model": "mimo-v2.5-pro",
+		"maxTurns": 20,
+		"cwd": "/tmp"
+	}`)
+	if err := os.WriteFile(app.settingsPath, data, 0600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+
+	loaded, err := app.loadSettings()
+	if err != nil {
+		t.Fatalf("loadSettings() error = %v", err)
+	}
+	if loaded.MaxTurns != defaultMaxToolTurnsPerMessage {
+		t.Fatalf("max turns = %d, want %d", loaded.MaxTurns, defaultMaxToolTurnsPerMessage)
+	}
+	if loaded.MaxTurnsMode != maxTurnsModeAuto {
+		t.Fatalf("max turns mode = %q, want auto", loaded.MaxTurnsMode)
+	}
+}
+
+func TestNormalizeMaxToolTurnsBounds(t *testing.T) {
+	tests := []struct {
+		value int
+		want  int
+	}{
+		{0, defaultMaxToolTurnsPerMessage},
+		{1, minMaxToolTurnsPerMessage},
+		{42, 42},
+		{999, maxMaxToolTurnsPerMessage},
+	}
+	for _, tt := range tests {
+		if got := normalizeMaxToolTurns(tt.value); got != tt.want {
+			t.Fatalf("normalizeMaxToolTurns(%d) = %d, want %d", tt.value, got, tt.want)
+		}
+	}
+}
+
+func TestParseToolTurnPlan(t *testing.T) {
+	plan, err := parseToolTurnPlan("```json\n{\"maxTurns\":85,\"reason\":\"需要较多文件验证\"}\n```")
+	if err != nil {
+		t.Fatalf("parseToolTurnPlan() error = %v", err)
+	}
+	if plan.MaxTurns != 85 || plan.Reason != "需要较多文件验证" {
+		t.Fatalf("plan = %#v", plan)
+	}
+
+	plan, err = parseToolTurnPlan("建议 200 轮")
+	if err != nil {
+		t.Fatalf("parseToolTurnPlan(number) error = %v", err)
+	}
+	if plan.MaxTurns != maxMaxToolTurnsPerMessage {
+		t.Fatalf("clamped plan = %#v", plan)
+	}
+}
+
+func TestCleanPersistedChatMessagesRemovesAssistantStart(t *testing.T) {
+	got := cleanPersistedChatMessages([]ChatMessage{
+		{Type: "message", Role: "user", Content: "hi"},
+		{Type: "assistant_start", Role: "assistant"},
+		{Type: "result", Role: "system", Content: "done"},
+	})
+	if len(got) != 2 {
+		t.Fatalf("cleaned messages = %#v, want two", got)
+	}
+	for _, message := range got {
+		if message.Type == "assistant_start" {
+			t.Fatalf("assistant_start was not removed: %#v", got)
+		}
 	}
 }
 
