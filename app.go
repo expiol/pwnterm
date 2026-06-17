@@ -19,6 +19,8 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+const defaultMaxToolTurnsPerMessage = 20
+
 // DesktopApp is the Wails backend bound to the frontend.
 type DesktopApp struct {
 	ctx          context.Context
@@ -202,13 +204,9 @@ func (a *DesktopApp) SendMessageStream(prompt string) (string, error) {
 	a.mu.Unlock()
 
 	go func() {
-		defer func() {
-			a.mu.Lock()
-			a.cancelStream = nil
-			a.streamActive = false
-			a.mu.Unlock()
-		}()
-		if err := a.runStreamTurn(streamCtx, turnID, prompt); err != nil {
+		terminalMessage, err := a.runStreamTurn(streamCtx, turnID, prompt)
+		a.finishStream()
+		if err != nil {
 			a.emitChatEvent(ChatMessage{
 				Type:      "error",
 				ID:        turnID + "-error",
@@ -217,10 +215,21 @@ func (a *DesktopApp) SendMessageStream(prompt string) (string, error) {
 				Content:   err.Error(),
 				Timestamp: time.Now().UnixMilli(),
 			})
+			return
+		}
+		if terminalMessage != nil {
+			a.emitChatEvent(*terminalMessage)
 		}
 	}()
 
 	return turnID, nil
+}
+
+func (a *DesktopApp) finishStream() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cancelStream = nil
+	a.streamActive = false
 }
 
 // StopStreaming cancels the active streaming turn.
@@ -359,7 +368,7 @@ func (a *DesktopApp) getEngine() (*query.QueryEngine, error) {
 	return a.engine, nil
 }
 
-func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) error {
+func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (*ChatMessage, error) {
 	start := time.Now()
 	settings := a.GetSettings()
 	registry := tools.NewToolRegistry()
@@ -392,7 +401,7 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) e
 
 	maxTurns := settings.MaxTurns
 	if maxTurns <= 0 {
-		maxTurns = 20
+		maxTurns = defaultMaxToolTurnsPerMessage
 	}
 
 	for turn := 0; turn < maxTurns; turn++ {
@@ -452,12 +461,14 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) e
 					Timestamp: time.Now().UnixMilli(),
 				})
 			case "stop":
-				stopReason = chunk.StopReason
+				if chunk.StopReason != "" {
+					stopReason = chunk.StopReason
+				}
 			}
 			return nil
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		assistantBlocks := make([]api.ContentBlock, 0, 1+len(toolBlocks))
@@ -474,7 +485,7 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) e
 		}
 
 		if len(toolBlocks) == 0 {
-			a.emitChatEvent(ChatMessage{
+			return &ChatMessage{
 				Type:      "result",
 				ID:        turnID + "-result",
 				TurnID:    turnID,
@@ -483,8 +494,7 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) e
 				Phase:     "done",
 				Duration:  time.Since(start).Milliseconds(),
 				Timestamp: time.Now().UnixMilli(),
-			})
-			return nil
+			}, nil
 		}
 
 		toolMessages := a.executeStreamTools(ctx, turnID, registry, toolBlocks)
@@ -494,7 +504,85 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) e
 		a.mu.Unlock()
 	}
 
-	return fmt.Errorf("maximum turns reached")
+	limitText := fmt.Sprintf("本次消息的工具调用轮次上限（%d 轮）已用完。请不要再调用工具，基于已经得到的工具结果和已知上下文给出最终答复；如果信息不足，请说明结论边界和建议的下一步。", maxTurns)
+	finalMessages := append([]api.Message(nil), messages...)
+	finalMessages = append(finalMessages, api.Message{
+		Role: "user",
+		Content: []api.ContentBlock{
+			{Type: "text", Text: limitText},
+		},
+	})
+
+	assistantID := fmt.Sprintf("%s-assistant-final", turnID)
+	var text strings.Builder
+	stopReason := "tool_limit"
+	a.emitChatEvent(ChatMessage{
+		Type:      "assistant_start",
+		ID:        assistantID,
+		TurnID:    turnID,
+		Role:      "assistant",
+		Phase:     "final",
+		Timestamp: time.Now().UnixMilli(),
+	})
+
+	req := api.MessageRequest{
+		Model:     settings.Model,
+		MaxTokens: 4096,
+		Messages:  finalMessages,
+		System:    desktopSystemPrompt(settings),
+	}
+	err := client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
+		switch chunk.Type {
+		case "text_delta":
+			if chunk.Text == "" {
+				return nil
+			}
+			text.WriteString(chunk.Text)
+			a.emitChatEvent(ChatMessage{
+				Type:      "delta",
+				ID:        assistantID,
+				TurnID:    turnID,
+				Role:      "assistant",
+				Content:   chunk.Text,
+				Timestamp: time.Now().UnixMilli(),
+			})
+		case "stop":
+			if chunk.StopReason != "" {
+				stopReason = chunk.StopReason
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if text.Len() > 0 {
+		assistantMsg := api.Message{
+			Role: "assistant",
+			Content: []api.ContentBlock{
+				{Type: "text", Text: text.String()},
+			},
+		}
+		a.mu.Lock()
+		a.messages = append(a.messages, assistantMsg)
+		a.mu.Unlock()
+	}
+
+	summary := fmt.Sprintf("验证完成：%d 轮 · 工具轮次已达上限，已基于现有结果总结", maxTurns)
+	if stopReason != "" && stopReason != "end_turn" && stopReason != "stop" {
+		summary = fmt.Sprintf("%s · %s", summary, stopReason)
+	}
+	return &ChatMessage{
+		Type:      "result",
+		ID:        turnID + "-result",
+		TurnID:    turnID,
+		Role:      "system",
+		Content:   summary,
+		Phase:     "done",
+		Duration:  time.Since(start).Milliseconds(),
+		Timestamp: time.Now().UnixMilli(),
+	}, nil
 }
 
 func (a *DesktopApp) executeStreamTools(ctx context.Context, turnID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
@@ -815,7 +903,7 @@ func (a *DesktopApp) withResolvedDefaults(settings AppSettings) AppSettings {
 		settings.Model = api.DefaultModelForProvider(settings.Provider)
 	}
 	if settings.MaxTurns <= 0 {
-		settings.MaxTurns = 20
+		settings.MaxTurns = defaultMaxToolTurnsPerMessage
 	}
 	if settings.Cwd == "" {
 		cwd, _ := os.Getwd()
@@ -942,7 +1030,7 @@ func defaultSettings() AppSettings {
 		BaseURL:  defaultBaseURL(provider),
 		APIKey:   defaultAPIKey(provider),
 		Model:    api.DefaultModelForProvider(provider),
-		MaxTurns: 20,
+		MaxTurns: defaultMaxToolTurnsPerMessage,
 		Cwd:      cwd,
 	}
 }

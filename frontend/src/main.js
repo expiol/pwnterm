@@ -10,7 +10,6 @@ const state = {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',
     model: 'gpt-4o-mini',
-    maxTurns: 20,
     cwd: '',
   },
   messages: [],
@@ -45,28 +44,7 @@ function render(options = {}) {
           <span class="rail-status ${state.settings.apiKey ? 'ok' : ''}" title="${state.settings.apiKey ? '凭证已装载' : '等待凭证'}"></span>
         </div>
       </aside>
-      <aside class="sidebar">
-        <section class="brand">
-          <div class="brand-mark">Aegis</div>
-          <div class="brand-copy">
-            <h1>AutoPentest Go</h1>
-            <p>安全验证工作台</p>
-          </div>
-        </section>
-        <nav class="nav" aria-label="主导航">
-          ${navButton('chat', '实时会话', iconChat())}
-          ${navButton('settings', '模型网关', iconShield())}
-        </nav>
-        ${renderHistoryPanel()}
-        <section class="connection-card">
-          <span class="section-label">接入状态</span>
-          <div class="connection-row">
-            <span class="status-dot ${state.settings.apiKey ? 'ok' : ''}"></span>
-            <strong>${state.settings.apiKey ? '凭证已装载' : '等待 API 凭证'}</strong>
-          </div>
-          <p>${escapeHtml(shortUrl(state.settings.baseUrl))}</p>
-        </section>
-      </aside>
+      ${renderSidebar()}
       <section class="workspace ${state.activeTab === 'settings' ? 'settings-workspace' : 'chat-workspace'}">
         ${state.activeTab === 'settings' ? renderSettings() : renderChat()}
       </section>
@@ -108,6 +86,71 @@ function railButton(tab, label, icon) {
   return `
     <button class="rail-item ${state.activeTab === tab ? 'active' : ''}" data-tab="${tab}" title="${label}" aria-label="${label}">
       ${icon}
+    </button>
+  `;
+}
+
+function renderSidebar() {
+  return `
+    <aside class="sidebar ${state.activeTab === 'settings' ? 'settings-sidebar' : 'chat-sidebar'}">
+      <section class="brand">
+        <div class="brand-mark">Aegis</div>
+        <div class="brand-copy">
+          <h1>AutoPentest Go</h1>
+          <p>${state.activeTab === 'settings' ? '模型接入配置' : '安全验证工作台'}</p>
+        </div>
+      </section>
+      ${state.activeTab === 'settings' ? renderSettingsSidebar() : renderChatSidebar()}
+    </aside>
+  `;
+}
+
+function renderChatSidebar() {
+  return `
+    <nav class="nav" aria-label="主导航">
+      ${navButton('chat', '实时会话', iconChat())}
+    </nav>
+    ${renderHistoryPanel()}
+    <section class="connection-card">
+      <span class="section-label">接入状态</span>
+      <div class="connection-row">
+        <span class="status-dot ${state.settings.apiKey ? 'ok' : ''}"></span>
+        <strong>${state.settings.apiKey ? '凭证已装载' : '等待 API 凭证'}</strong>
+      </div>
+      <p>${escapeHtml(shortUrl(state.settings.baseUrl))}</p>
+    </section>
+  `;
+}
+
+function renderSettingsSidebar() {
+  const s = state.settings;
+  return `
+    <nav class="settings-nav" aria-label="设置分组">
+      ${settingsNavItem('settings-general', 'General', '模型与保存位置', iconShield())}
+      ${settingsNavItem('settings-provider', 'Provider', s.provider === 'anthropic' ? 'Anthropic Messages' : 'OpenAI Compatible', iconPulse())}
+      ${settingsNavItem('settings-credentials', 'Credentials', s.apiKey ? 'API key configured' : 'Token required', iconSettings())}
+      ${settingsNavItem('settings-local', 'Local', shortPath(s.cwd || ''), iconTerminal())}
+    </nav>
+    <section class="settings-summary">
+      <span class="section-label">当前接入</span>
+      <strong>${escapeHtml(s.model || '未配置模型')}</strong>
+      <p>${escapeHtml(shortUrl(s.baseUrl))}</p>
+      <div class="connection-row">
+        <span class="status-dot ${s.apiKey ? 'ok' : ''}"></span>
+        <span>${s.apiKey ? '凭证已装载' : '等待 API 凭证'}</span>
+      </div>
+    </section>
+  `;
+}
+
+function settingsNavItem(target, label, detail, icon) {
+  return `
+    <button class="settings-nav-item" type="button" data-settings-target="${target}" title="${escapeAttr(label)}">
+      ${icon}
+      <span>
+        <strong>${escapeHtml(label)}</strong>
+        <small>${escapeHtml(detail || '')}</small>
+      </span>
     </button>
   `;
 }
@@ -280,13 +323,13 @@ function renderSettings() {
     </header>
     <section class="settings-page">
       <form class="settings-panel" id="settings-form">
-        <div class="form-section">
+        <div class="form-section" id="settings-general">
           <div>
             <h3>推理链路</h3>
             <p>配置会保存在项目内 <code>.autopentest-go/config.json</code>，便于像安全工具配置一样随项目隔离。</p>
           </div>
           <div class="settings-grid">
-            <label>
+            <label id="settings-provider">
               <span>服务类型</span>
               <select name="provider">
                 <option value="openai" ${s.provider === 'openai' ? 'selected' : ''}>OpenAI 兼容接口</option>
@@ -301,23 +344,19 @@ function renderSettings() {
               <span>Base URL</span>
               <input name="baseUrl" value="${escapeAttr(s.baseUrl)}" placeholder="https://api.example.com/v1" />
             </label>
-            <label class="span-2">
+            <label class="span-2" id="settings-credentials">
               <span>API Key / Token</span>
               <input name="apiKey" value="${escapeAttr(s.apiKey)}" type="password" autocomplete="off" placeholder="第三方 token 或 OpenAI/Anthropic key" />
             </label>
           </div>
         </div>
-        <div class="form-section">
+        <div class="form-section" id="settings-local">
           <div>
-            <h3>任务边界</h3>
-            <p>限制工具循环深度，并指定本地工具进行文件读取、代码分析时使用的工作目录。</p>
+            <h3>本地上下文</h3>
+            <p>指定本地工具进行文件读取、代码分析时使用的工作目录。</p>
           </div>
           <div class="settings-grid">
-            <label>
-              <span>最大工具轮次</span>
-              <input name="maxTurns" value="${Number(s.maxTurns || 20)}" type="number" min="1" max="100" />
-            </label>
-            <label>
+            <label class="span-2">
               <span>工作目录</span>
               <input name="cwd" value="${escapeAttr(s.cwd)}" />
             </label>
@@ -337,6 +376,15 @@ function bindShellEvents() {
     button.addEventListener('click', () => {
       state.activeTab = button.dataset.tab;
       render({ stickToBottom: state.activeTab === 'chat' });
+    });
+  });
+
+  document.querySelectorAll('[data-settings-target]').forEach((button) => {
+    button.addEventListener('click', () => {
+      document.querySelector(`#${button.dataset.settingsTarget}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
     });
   });
 
@@ -434,13 +482,14 @@ async function sendPrompt() {
   try {
     await backend.SendMessageStream(prompt);
   } catch (error) {
+    state.busy = false;
+    state.streamingMessageId = '';
     state.messages.push({
       type: 'error',
       role: 'system',
       content: error?.message || String(error),
       timestamp: Date.now(),
     });
-    state.busy = false;
     render({ stickToBottom: true });
   }
 }
@@ -485,7 +534,6 @@ function readSettingsForm() {
     baseUrl: String(data.get('baseUrl') || '').trim(),
     apiKey: String(data.get('apiKey') || '').trim(),
     model: String(data.get('model') || '').trim(),
-    maxTurns: Number(data.get('maxTurns') || 20),
     cwd: String(data.get('cwd') || '').trim(),
   };
 }
@@ -579,8 +627,167 @@ function prettyJSON(value) {
 }
 
 function formatContent(value) {
-  const escaped = escapeHtml(value || '');
-  return escaped.replace(/`([^`]+)`/g, '<code>$1</code>');
+  return renderMarkdown(String(value || ''));
+}
+
+function renderMarkdown(value) {
+  const lines = value.replace(/\r\n?/g, '\n').split('\n');
+  const html = [];
+  let paragraph = [];
+  let listType = '';
+  let listItems = [];
+  let quoteLines = [];
+  let inCode = false;
+  let codeLang = '';
+  let codeLines = [];
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    html.push(`<p>${formatInlineMarkdown(paragraph.join('\n'))}</p>`);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (!listType) return;
+    html.push(`<${listType}>${listItems.map((item) => `<li>${formatInlineMarkdown(item)}</li>`).join('')}</${listType}>`);
+    listType = '';
+    listItems = [];
+  };
+  const flushQuote = () => {
+    if (!quoteLines.length) return;
+    html.push(`<blockquote>${quoteLines.map((line) => `<p>${formatInlineMarkdown(line)}</p>`).join('')}</blockquote>`);
+    quoteLines = [];
+  };
+  const flushCode = () => {
+    const langAttr = codeLang ? ` data-lang="${escapeAttr(codeLang)}"` : '';
+    html.push(`<pre class="md-code"><code${langAttr}>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+    inCode = false;
+    codeLang = '';
+    codeLines = [];
+  };
+
+  for (const line of lines) {
+    const fence = line.match(/^```([\w.+-]*)\s*$/);
+    if (fence) {
+      if (inCode) {
+        flushCode();
+      } else {
+        flushParagraph();
+        flushList();
+        flushQuote();
+        inCode = true;
+        codeLang = fence[1] || '';
+        codeLines = [];
+      }
+      continue;
+    }
+
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+      flushQuote();
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      flushQuote();
+      const level = Math.min(6, heading[1].length + 2);
+      html.push(`<h${level}>${formatInlineMarkdown(heading[2].trim())}</h${level}>`);
+      continue;
+    }
+
+    const quote = line.match(/^>\s?(.*)$/);
+    if (quote) {
+      flushParagraph();
+      flushList();
+      quoteLines.push(quote[1]);
+      continue;
+    }
+
+    const unordered = line.match(/^\s*[-*+]\s+(.+)$/);
+    if (unordered) {
+      flushParagraph();
+      flushQuote();
+      if (listType && listType !== 'ul') flushList();
+      listType = 'ul';
+      listItems.push(unordered[1]);
+      continue;
+    }
+
+    const ordered = line.match(/^\s*\d+\.\s+(.+)$/);
+    if (ordered) {
+      flushParagraph();
+      flushQuote();
+      if (listType && listType !== 'ol') flushList();
+      listType = 'ol';
+      listItems.push(ordered[1]);
+      continue;
+    }
+
+    flushList();
+    flushQuote();
+    paragraph.push(line.trim());
+  }
+
+  if (inCode) flushCode();
+  flushParagraph();
+  flushList();
+  flushQuote();
+  return html.join('');
+}
+
+function formatInlineMarkdown(value) {
+  const tokens = [];
+  const stash = (html) => {
+    const token = `\u0000MDTOKEN${tokens.length}\u0000`;
+    tokens.push(html);
+    return token;
+  };
+
+  let text = String(value || '');
+  text = text.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+  text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
+    const safeUrl = sanitizeMarkdownUrl(url);
+    if (!safeUrl) return match;
+    return stash(`<a href="${escapeAttr(safeUrl)}" target="_blank" rel="noreferrer">${escapeHtml(label)}</a>`);
+  });
+
+  text = escapeHtml(text);
+  text = text
+    .replace(/\*\*([^*\n][\s\S]*?[^*\n])\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_\n][\s\S]*?[^_\n])__/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/(^|[\s(])_([^_\n]+)_/g, '$1<em>$2</em>')
+    .replace(/\n/g, '<br />');
+
+  tokens.forEach((html, index) => {
+    text = text.replaceAll(`\u0000MDTOKEN${index}\u0000`, html);
+  });
+  return text;
+}
+
+function sanitizeMarkdownUrl(url) {
+  const trimmed = String(url || '').trim();
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('https://') ||
+    lower.startsWith('http://') ||
+    lower.startsWith('mailto:') ||
+    lower.startsWith('#') ||
+    lower.startsWith('/') ||
+    lower.startsWith('./') ||
+    lower.startsWith('../')
+  ) {
+    return trimmed;
+  }
+  return '';
 }
 
 function formatTime(timestamp) {
@@ -601,6 +808,14 @@ function formatHistoryTime(timestamp) {
 function shortUrl(value) {
   if (!value) return 'No endpoint configured';
   return value.replace(/^https?:\/\//, '').replace(/\/$/, '');
+}
+
+function shortPath(value) {
+  if (!value) return '未设置工作目录';
+  const normalized = String(value).replaceAll('\\', '/');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length <= 2) return normalized;
+  return `.../${parts.slice(-2).join('/')}`;
 }
 
 function escapeHtml(value) {

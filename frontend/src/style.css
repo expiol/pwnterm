@@ -136,6 +136,10 @@ svg {
   background: #fbfbf7;
 }
 
+.settings-sidebar {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
 .brand {
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr);
@@ -214,6 +218,68 @@ svg {
   box-shadow: inset 3px 0 0 #16a37a;
 }
 
+.settings-nav {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.settings-nav-item {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 58px;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #50605e;
+  background: transparent;
+  text-align: left;
+}
+
+.settings-nav-item:hover {
+  border-color: #cbe4dc;
+  color: #0d2528;
+  background: #eaf7f2;
+}
+
+.settings-nav-item svg {
+  width: 18px;
+  height: 18px;
+  padding: 8px;
+  box-sizing: content-box;
+  border-radius: 8px;
+  color: #0c594d;
+  background: #dff8ef;
+}
+
+.settings-nav-item span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-nav-item strong,
+.settings-nav-item small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-nav-item strong {
+  color: #26373c;
+  font-size: 13px;
+}
+
+.settings-nav-item small {
+  color: #7a8784;
+  font-size: 11px;
+}
+
 .section-label {
   display: block;
   margin-bottom: 9px;
@@ -225,7 +291,8 @@ svg {
 }
 
 .scope-card,
-.connection-card {
+.connection-card,
+.settings-summary {
   min-width: 0;
   padding: 14px;
   border: 1px solid #d9e2df;
@@ -369,6 +436,29 @@ svg {
 .connection-card {
   align-self: end;
   background: #f6fbf8;
+}
+
+.settings-summary {
+  align-self: end;
+  background: #f6fbf8;
+}
+
+.settings-summary strong {
+  display: block;
+  overflow: hidden;
+  color: #19282d;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-summary p {
+  margin: 6px 0 12px;
+  overflow: hidden;
+  color: #72807d;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .connection-row {
@@ -595,7 +685,62 @@ svg {
   font-size: 14px;
   line-height: 1.62;
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  white-space: normal;
+}
+
+.message-text p,
+.message-text ul,
+.message-text ol,
+.message-text blockquote,
+.message-text pre {
+  margin: 0 0 10px;
+}
+
+.message-text > :last-child {
+  margin-bottom: 0;
+}
+
+.message-text h3,
+.message-text h4,
+.message-text h5,
+.message-text h6 {
+  margin: 14px 0 8px;
+  color: #12262c;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.message-text h3:first-child,
+.message-text h4:first-child,
+.message-text h5:first-child,
+.message-text h6:first-child {
+  margin-top: 0;
+}
+
+.message-text ul,
+.message-text ol {
+  padding-left: 22px;
+}
+
+.message-text li + li {
+  margin-top: 4px;
+}
+
+.message-text blockquote {
+  padding: 8px 12px;
+  border-left: 3px solid #9ed8c9;
+  color: #40565b;
+  background: #f1fbf7;
+}
+
+.message-text a {
+  color: #0c7257;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.message-text a:hover {
+  text-decoration: underline;
 }
 
 .message-text code,
@@ -606,6 +751,27 @@ svg {
   background: #e3f7ee;
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: 0.9em;
+}
+
+.message-text .md-code {
+  max-height: 320px;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid #d7e1de;
+  border-radius: 8px;
+  color: #263338;
+  background: #f6fbf8;
+  white-space: pre;
+}
+
+.message-text .md-code code {
+  display: block;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre;
 }
 
 .cursor {
