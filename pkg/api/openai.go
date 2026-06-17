@@ -13,22 +13,27 @@ import (
 
 // OpenAIProvider calls OpenAI-compatible chat completion APIs.
 type OpenAIProvider struct {
-	apiKey     string
-	baseURL    string
-	httpClient *http.Client
+	apiKey       string
+	baseURL      string
+	httpClient   *http.Client
+	streamClient *http.Client
 }
 
 // NewOpenAIProvider creates an OpenAI-compatible provider.
-func NewOpenAIProvider(config Config, httpClient *http.Client) *OpenAIProvider {
+func NewOpenAIProvider(config Config, httpClient, streamClient *http.Client) *OpenAIProvider {
 	baseURL := config.BaseURL
 	if baseURL == "" {
 		baseURL = DefaultOpenAIBaseURL
 	}
+	if streamClient == nil {
+		streamClient = httpClient
+	}
 
 	return &OpenAIProvider{
-		apiKey:     config.APIKey,
-		baseURL:    trimTrailingSlash(baseURL),
-		httpClient: httpClient,
+		apiKey:       config.APIKey,
+		baseURL:      trimTrailingSlash(baseURL),
+		httpClient:   httpClient,
+		streamClient: streamClient,
 	}
 }
 
@@ -102,7 +107,7 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 	}
 	p.setHeaders(httpReq)
 
-	resp, err := p.httpClient.Do(httpReq)
+	resp, err := p.streamClient.Do(httpReq)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}

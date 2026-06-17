@@ -11,22 +11,27 @@ import (
 
 // AnthropicProvider calls Anthropic's Messages API.
 type AnthropicProvider struct {
-	apiKey     string
-	baseURL    string
-	httpClient *http.Client
+	apiKey       string
+	baseURL      string
+	httpClient   *http.Client
+	streamClient *http.Client
 }
 
 // NewAnthropicProvider creates an Anthropic Messages API provider.
-func NewAnthropicProvider(config Config, httpClient *http.Client) *AnthropicProvider {
+func NewAnthropicProvider(config Config, httpClient, streamClient *http.Client) *AnthropicProvider {
 	baseURL := config.BaseURL
 	if baseURL == "" {
 		baseURL = DefaultAnthropicBaseURL
 	}
+	if streamClient == nil {
+		streamClient = httpClient
+	}
 
 	return &AnthropicProvider{
-		apiKey:     config.APIKey,
-		baseURL:    trimTrailingSlash(baseURL),
-		httpClient: httpClient,
+		apiKey:       config.APIKey,
+		baseURL:      trimTrailingSlash(baseURL),
+		httpClient:   httpClient,
+		streamClient: streamClient,
 	}
 }
 
@@ -137,7 +142,7 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 	}
 	p.setHeaders(httpReq)
 
-	resp, err := p.httpClient.Do(httpReq)
+	resp, err := p.streamClient.Do(httpReq)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}

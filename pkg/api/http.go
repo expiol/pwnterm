@@ -3,14 +3,20 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 )
 
 var errStopStream = errors.New("stop stream")
+
+// ErrStreamInterrupted lets callers distinguish stream timeouts or cancellations
+// from provider-side API errors and malformed SSE payloads.
+var ErrStreamInterrupted = errors.New("event stream interrupted")
 
 func parseAPIError(prefix, status string, body []byte) error {
 	var apiErr struct {
@@ -57,6 +63,12 @@ func readServerSentEvents(reader io.Reader, onData func(data []byte) error) erro
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return fmt.Errorf("%w: stream canceled: %w", ErrStreamInterrupted, err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) || isTimeoutError(err) {
+			return fmt.Errorf("%w: stream timed out while reading the response body: %w", ErrStreamInterrupted, err)
+		}
 		return fmt.Errorf("failed to read event stream: %w", err)
 	}
 	if err := flushServerSentEvent(&data, onData); err != nil && !errors.Is(err, errStopStream) {
@@ -80,4 +92,9 @@ func flushServerSentEvent(data *bytes.Buffer, onData func(data []byte) error) er
 
 func trimTrailingSlash(value string) string {
 	return strings.TrimRight(value, "/")
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }

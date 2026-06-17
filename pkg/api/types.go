@@ -19,12 +19,13 @@ const (
 
 // Config contains client configuration.
 type Config struct {
-	Provider   string
-	APIKey     string
-	BaseURL    string
-	MaxRetries int
-	Timeout    time.Duration
-	MaxTokens  int
+	Provider      string
+	APIKey        string
+	BaseURL       string
+	MaxRetries    int
+	Timeout       time.Duration
+	StreamTimeout time.Duration
+	MaxTokens     int
 }
 
 // MessageRequest represents a provider-neutral message request.

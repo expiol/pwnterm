@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+const (
+	defaultRequestTimeout = 60 * time.Second
+	defaultStreamTimeout  = 10 * time.Minute
+)
+
 // Provider implements a concrete model API backend.
 type Provider interface {
 	CreateMessage(ctx context.Context, req MessageRequest) (*MessageResponse, error)
@@ -34,16 +39,20 @@ func NewClient(config Config) *Client {
 		config.BaseURL = baseURLFromEnv(config.Provider)
 	}
 	if config.Timeout == 0 {
-		config.Timeout = 60 * time.Second
+		config.Timeout = defaultRequestTimeout
+	}
+	if config.StreamTimeout == 0 {
+		config.StreamTimeout = defaultStreamTimeout
 	}
 
 	httpClient := &http.Client{Timeout: config.Timeout}
+	streamClient := &http.Client{Timeout: config.StreamTimeout}
 	var provider Provider
 	switch normalizeProvider(config.Provider) {
 	case ProviderOpenAI:
-		provider = NewOpenAIProvider(config, httpClient)
+		provider = NewOpenAIProvider(config, httpClient, streamClient)
 	default:
-		provider = NewAnthropicProvider(config, httpClient)
+		provider = NewAnthropicProvider(config, httpClient, streamClient)
 	}
 
 	return &Client{provider: provider}

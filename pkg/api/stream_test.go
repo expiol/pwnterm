@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -101,5 +102,79 @@ func TestOpenAIStreamChunksToolCall(t *testing.T) {
 	}
 	if string(tool.ToolInput) != `{"target_file":"main.go"}` {
 		t.Fatalf("tool input = %s", tool.ToolInput)
+	}
+}
+
+func TestOpenAIStreamUsesStreamTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(75 * time.Millisecond)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		Provider:      ProviderOpenAI,
+		BaseURL:       server.URL,
+		Timeout:       20 * time.Millisecond,
+		StreamTimeout: 500 * time.Millisecond,
+	})
+
+	var text string
+	err := client.StreamChunks(context.Background(), MessageRequest{
+		Model: "test-model",
+		Messages: []Message{
+			{Role: "user", Content: []ContentBlock{{Type: "text", Text: "ping"}}},
+		},
+	}, func(chunk StreamChunk) error {
+		if chunk.Type == "text_delta" {
+			text += chunk.Text
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamChunks() error = %v", err)
+	}
+	if text != "ok" {
+		t.Fatalf("streamed text = %q, want ok", text)
+	}
+}
+
+func TestOpenAIStreamBodyTimeoutIsInterrupted(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+
+		time.Sleep(120 * time.Millisecond)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		Provider:      ProviderOpenAI,
+		BaseURL:       server.URL,
+		Timeout:       time.Second,
+		StreamTimeout: 30 * time.Millisecond,
+	})
+
+	err := client.StreamChunks(context.Background(), MessageRequest{
+		Model: "test-model",
+		Messages: []Message{
+			{Role: "user", Content: []ContentBlock{{Type: "text", Text: "ping"}}},
+		},
+	}, func(chunk StreamChunk) error {
+		return nil
+	})
+	if !errors.Is(err, ErrStreamInterrupted) {
+		t.Fatalf("StreamChunks() error = %v, want ErrStreamInterrupted", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("StreamChunks() error = %v, want context deadline exceeded", err)
 	}
 }

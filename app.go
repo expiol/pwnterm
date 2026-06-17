@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -467,7 +468,7 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (
 			}
 			return nil
 		})
-		if err != nil {
+		if err := normalizeStreamError(ctx, err); err != nil {
 			return nil, err
 		}
 
@@ -553,7 +554,7 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (
 		}
 		return nil
 	})
-	if err != nil {
+	if err := normalizeStreamError(ctx, err); err != nil {
 		return nil, err
 	}
 
@@ -630,6 +631,22 @@ func (a *DesktopApp) executeStreamTools(ctx context.Context, turnID string, regi
 		})
 	}
 	return results
+}
+
+func normalizeStreamError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	if errors.Is(err, api.ErrStreamInterrupted) {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
+		return fmt.Errorf("模型流式响应超时，请缩短问题、减少工具轮次或稍后重试")
+	}
+	return err
 }
 
 func (a *DesktopApp) emitChatEvent(message ChatMessage) {
