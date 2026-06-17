@@ -1,0 +1,116 @@
+package api
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Provider names supported by the high-level client.
+const (
+	ProviderAnthropic = "anthropic"
+	ProviderOpenAI    = "openai"
+)
+
+// Default provider endpoints.
+const (
+	DefaultAnthropicBaseURL = "https://api.anthropic.com/v1"
+	DefaultOpenAIBaseURL    = "https://api.openai.com/v1"
+)
+
+// Config contains client configuration.
+type Config struct {
+	Provider   string
+	APIKey     string
+	BaseURL    string
+	MaxRetries int
+	Timeout    time.Duration
+	MaxTokens  int
+}
+
+// MessageRequest represents a provider-neutral message request.
+type MessageRequest struct {
+	Model       string                 `json:"model"`
+	MaxTokens   int                    `json:"max_tokens"`
+	Messages    []Message              `json:"messages"`
+	System      interface{}            `json:"system,omitempty"`
+	Tools       []ToolDefinition       `json:"tools,omitempty"`
+	Temperature float64                `json:"temperature,omitempty"`
+	Thinking    *ThinkingConfig        `json:"thinking,omitempty"`
+	Metadata    map[string]interface{} `json:"metadata,omitempty"`
+	Stream      bool                   `json:"stream,omitempty"`
+}
+
+// Message represents a single message.
+type Message struct {
+	Role    string         `json:"role"`
+	Content []ContentBlock `json:"content"`
+}
+
+// ContentBlock represents a block of content.
+type ContentBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+
+	// For tool use.
+	ID        string          `json:"id,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Input     json.RawMessage `json:"input,omitempty"`
+	ToolUseID string          `json:"tool_use_id,omitempty"`
+	Content   interface{}     `json:"content,omitempty"`
+
+	// For thinking.
+	Thinking string `json:"thinking,omitempty"`
+}
+
+// ToolDefinition defines a tool for the API.
+type ToolDefinition struct {
+	Name        string                 `json:"name"`
+	Description string                 `json:"description,omitempty"`
+	InputSchema map[string]interface{} `json:"input_schema"`
+}
+
+// ThinkingConfig configures thinking mode for providers that support it.
+type ThinkingConfig struct {
+	Type        string `json:"type"`
+	BudgetToken int    `json:"budget_tokens"`
+}
+
+// MessageResponse represents a provider-neutral API response.
+type MessageResponse struct {
+	ID           string         `json:"id"`
+	Type         string         `json:"type"`
+	Role         string         `json:"role"`
+	Content      []ContentBlock `json:"content"`
+	Model        string         `json:"model"`
+	StopReason   string         `json:"stop_reason"`
+	StopSequence string         `json:"stop_sequence,omitempty"`
+	Usage        Usage          `json:"usage"`
+}
+
+// Usage contains token usage information.
+type Usage struct {
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+}
+
+// StreamEvent represents a streaming event.
+type StreamEvent struct {
+	Type    string           `json:"type"`
+	Index   int              `json:"index,omitempty"`
+	Delta   *EventDelta      `json:"delta,omitempty"`
+	Message *MessageResponse `json:"message,omitempty"`
+	Usage   *Usage           `json:"usage,omitempty"`
+}
+
+// EventDelta contains the delta for streaming events.
+type EventDelta struct {
+	Type        string          `json:"type,omitempty"`
+	Text        string          `json:"text,omitempty"`
+	StopReason  string          `json:"stop_reason,omitempty"`
+	Name        string          `json:"name,omitempty"`
+	Input       json.RawMessage `json:"input,omitempty"`
+	PartialJSON string          `json:"partial_json,omitempty"`
+	Thinking    string          `json:"thinking,omitempty"`
+}

@@ -17,6 +17,7 @@ var (
 	debugFlag      bool
 	verboseFlag    bool
 	printModeFlag  bool
+	providerFlag   string
 	modelFlag      string
 	permissionFlag string
 	maxTurnsFlag   int
@@ -51,7 +52,8 @@ func init() {
 	rootCmd.Flags().BoolVarP(&debugFlag, "debug", "d", false, "Enable debug mode")
 	rootCmd.Flags().BoolVarP(&verboseFlag, "verbose", "v", false, "Enable verbose output")
 	rootCmd.Flags().BoolVarP(&printModeFlag, "print", "p", false, "Print mode (non-interactive)")
-	rootCmd.Flags().StringVarP(&modelFlag, "model", "m", "", "Model to use (e.g., claude-sonnet-4-20250514)")
+	rootCmd.Flags().StringVar(&providerFlag, "provider", "", "API provider to use (anthropic, openai)")
+	rootCmd.Flags().StringVarP(&modelFlag, "model", "m", "", "Model to use (e.g., claude-sonnet-4-20250514 or gpt-4o)")
 	rootCmd.Flags().StringVar(&permissionFlag, "permission-mode", "", "Permission mode (default, acceptEdits, bypassPermissions)")
 	rootCmd.Flags().IntVar(&maxTurnsFlag, "max-turns", 100, "Maximum number of conversation turns")
 
@@ -103,6 +105,7 @@ func runMain(cmd *cobra.Command, args []string) {
 		Debug:          debugFlag,
 		Verbose:        verboseFlag,
 		PrintMode:      printModeFlag,
+		Provider:       firstNonEmpty(providerFlag, os.Getenv("API_PROVIDER"), os.Getenv("LLM_PROVIDER"), os.Getenv("AI_PROVIDER")),
 		Model:          modelFlag,
 		PermissionMode: permissionFlag,
 		MaxTurns:       maxTurnsFlag,
@@ -139,4 +142,13 @@ func joinArgs(args []string) string {
 		result += arg
 	}
 	return result
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }

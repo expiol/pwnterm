@@ -38,6 +38,7 @@ type Config struct {
 	Debug          bool
 	Verbose        bool
 	PrintMode      bool
+	Provider       string
 	Model          string
 	PermissionMode string
 	Cwd            string
@@ -80,16 +81,18 @@ func (a *App) Initialize() error {
 
 	// Initialize API client
 	a.apiClient = api.NewClient(api.Config{
-		APIKey:  a.config.APIKey,
-		BaseURL: a.config.BaseURL,
+		Provider: a.config.Provider,
+		APIKey:   a.config.APIKey,
+		BaseURL:  a.config.BaseURL,
 	})
 
 	// Initialize query engine
 	queryConfig := query.QueryEngineConfig{
-		Cwd:       cwd,
-		Tools:     a.toolRegistry.List(),
-		MaxTurns:  a.config.MaxTurns,
-		APIClient: a.apiClient,
+		Cwd:         cwd,
+		Tools:       a.toolRegistry.List(),
+		MaxTurns:    a.config.MaxTurns,
+		APIClient:   a.apiClient,
+		APIProvider: a.config.Provider,
 		GetAppState: func() *types.AppState {
 			return &types.AppState{
 				MainLoopModel: a.config.Model,
@@ -246,7 +249,9 @@ func (a *App) handleSDKMessage(msg query.SDKMessage) {
 		// User message already displayed
 	case "assistant":
 		// Handle assistant response
-		if response, ok := msg.Message.(*types.Message); ok {
+		if response, ok := msg.Message.(*api.MessageResponse); ok {
+			a.uiModel.AddMessage("assistant", responseText(response))
+		} else if response, ok := msg.Message.(*types.Message); ok {
 			a.uiModel.AddMessage("assistant", string(response.Content))
 		} else if responseMap, ok := msg.Message.(map[string]interface{}); ok {
 			if content, ok := responseMap["content"]; ok {
@@ -311,6 +316,19 @@ func (a *App) printResultMessage(msg query.ResultMessage) {
 	fmt.Printf("Tokens: %d input, %d output\n", msg.Usage.InputTokens, msg.Usage.OutputTokens)
 }
 
+func responseText(response *api.MessageResponse) string {
+	var textParts []string
+	for _, block := range response.Content {
+		switch block.Type {
+		case "text":
+			textParts = append(textParts, block.Text)
+		case "tool_use":
+			textParts = append(textParts, fmt.Sprintf("[Tool: %s]", block.Name))
+		}
+	}
+	return strings.Join(textParts, "\n")
+}
+
 // registerCommands registers all built-in commands.
 func (a *App) registerCommands() {
 	a.registry.Register(commands.NewHelpCommand(a.registry))
@@ -352,7 +370,9 @@ func (a *App) RunWithPrompt(prompt string) (string, error) {
 			results = append(results, m.Result)
 		case query.SDKMessage:
 			if m.Type == "assistant" {
-				if response, ok := m.Message.(*types.Message); ok {
+				if response, ok := m.Message.(*api.MessageResponse); ok {
+					results = append(results, responseText(response))
+				} else if response, ok := m.Message.(*types.Message); ok {
 					results = append(results, string(response.Content))
 				}
 			}

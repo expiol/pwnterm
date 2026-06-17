@@ -1,0 +1,451 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+// OpenAIProvider calls OpenAI-compatible chat completion APIs.
+type OpenAIProvider struct {
+	apiKey     string
+	baseURL    string
+	httpClient *http.Client
+}
+
+// NewOpenAIProvider creates an OpenAI-compatible provider.
+func NewOpenAIProvider(config Config, httpClient *http.Client) *OpenAIProvider {
+	baseURL := config.BaseURL
+	if baseURL == "" {
+		baseURL = DefaultOpenAIBaseURL
+	}
+
+	return &OpenAIProvider{
+		apiKey:     config.APIKey,
+		baseURL:    trimTrailingSlash(baseURL),
+		httpClient: httpClient,
+	}
+}
+
+// CreateMessage sends a message request.
+func (p *OpenAIProvider) CreateMessage(ctx context.Context, req MessageRequest) (*MessageResponse, error) {
+	openAIReq := convertToOpenAIRequest(req)
+
+	body, err := json.Marshal(openAIReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	p.setHeaders(httpReq)
+
+	resp, err := p.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, parseAPIError("OpenAI API", resp.Status, respBody)
+	}
+
+	var result openAIChatResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	return convertFromOpenAIResponse(result), nil
+}
+
+// StreamMessage sends a message request with streaming.
+func (p *OpenAIProvider) StreamMessage(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {
+	req.Stream = true
+	openAIReq := convertToOpenAIRequest(req)
+
+	body, err := json.Marshal(openAIReq)
+	if err != nil {
+		return fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+	p.setHeaders(httpReq)
+
+	resp, err := p.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return parseAPIError("OpenAI API", resp.Status, respBody)
+	}
+
+	return readServerSentEvents(resp.Body, func(data []byte) error {
+		var event openAIStreamResponse
+		if err := json.Unmarshal(data, &event); err != nil {
+			return fmt.Errorf("failed to decode event: %w", err)
+		}
+		if len(event.Choices) == 0 {
+			return nil
+		}
+
+		choice := event.Choices[0]
+		if choice.FinishReason != "" {
+			return onEvent(StreamEvent{
+				Type: "message_delta",
+				Delta: &EventDelta{
+					StopReason: openAIStopReason(choice.FinishReason),
+				},
+			})
+		}
+		if choice.Delta.Content != "" {
+			return onEvent(StreamEvent{
+				Type:  "content_block_delta",
+				Index: choice.Index,
+				Delta: &EventDelta{
+					Type: "text_delta",
+					Text: choice.Delta.Content,
+				},
+			})
+		}
+		return nil
+	})
+}
+
+// CountTokens estimates tokens for OpenAI-compatible providers.
+func (p *OpenAIProvider) CountTokens(ctx context.Context, req MessageRequest) (int, error) {
+	return estimateTokens(req.Messages), nil
+}
+
+// SetAPIKey sets the API key.
+func (p *OpenAIProvider) SetAPIKey(apiKey string) {
+	p.apiKey = apiKey
+}
+
+// SetBaseURL sets the base URL.
+func (p *OpenAIProvider) SetBaseURL(baseURL string) {
+	p.baseURL = trimTrailingSlash(baseURL)
+}
+
+func (p *OpenAIProvider) setHeaders(req *http.Request) {
+	req.Header.Set("Content-Type", "application/json")
+	if p.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.apiKey)
+	}
+}
+
+type openAIChatRequest struct {
+	Model       string          `json:"model"`
+	Messages    []openAIMessage `json:"messages"`
+	MaxTokens   int             `json:"max_tokens,omitempty"`
+	Temperature *float64        `json:"temperature,omitempty"`
+	Tools       []openAITool    `json:"tools,omitempty"`
+	ToolChoice  interface{}     `json:"tool_choice,omitempty"`
+	Stream      bool            `json:"stream,omitempty"`
+	Metadata    interface{}     `json:"metadata,omitempty"`
+}
+
+type openAIMessage struct {
+	Role       string           `json:"role"`
+	Content    interface{}      `json:"content,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+}
+
+type openAITool struct {
+	Type     string         `json:"type"`
+	Function openAIFunction `json:"function"`
+}
+
+type openAIFunction struct {
+	Name        string                 `json:"name"`
+	Description string                 `json:"description,omitempty"`
+	Parameters  map[string]interface{} `json:"parameters"`
+}
+
+type openAIToolCall struct {
+	ID       string             `json:"id"`
+	Type     string             `json:"type"`
+	Function openAIToolFunction `json:"function"`
+}
+
+type openAIToolFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type openAIChatResponse struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	Model   string `json:"model"`
+	Choices []struct {
+		Index        int           `json:"index"`
+		Message      openAIMessage `json:"message"`
+		FinishReason string        `json:"finish_reason"`
+	} `json:"choices"`
+	Usage openAIUsage `json:"usage"`
+}
+
+type openAIUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+type openAIStreamResponse struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	Model   string `json:"model"`
+	Choices []struct {
+		Index int `json:"index"`
+		Delta struct {
+			Role      string           `json:"role,omitempty"`
+			Content   string           `json:"content,omitempty"`
+			ToolCalls []openAIToolCall `json:"tool_calls,omitempty"`
+		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+}
+
+func convertToOpenAIRequest(req MessageRequest) openAIChatRequest {
+	openAIReq := openAIChatRequest{
+		Model:     req.Model,
+		Messages:  convertToOpenAIMessages(req),
+		MaxTokens: req.MaxTokens,
+		Stream:    req.Stream,
+		Metadata:  req.Metadata,
+	}
+	if req.Temperature > 0 {
+		openAIReq.Temperature = &req.Temperature
+	}
+	if len(req.Tools) > 0 {
+		openAIReq.Tools = make([]openAITool, 0, len(req.Tools))
+		for _, tool := range req.Tools {
+			openAIReq.Tools = append(openAIReq.Tools, openAITool{
+				Type: "function",
+				Function: openAIFunction{
+					Name:        tool.Name,
+					Description: tool.Description,
+					Parameters:  tool.InputSchema,
+				},
+			})
+		}
+		openAIReq.ToolChoice = "auto"
+	}
+	return openAIReq
+}
+
+func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
+	messages := make([]openAIMessage, 0, len(req.Messages)+1)
+	if systemText := systemToText(req.System); systemText != "" {
+		messages = append(messages, openAIMessage{
+			Role:    "system",
+			Content: systemText,
+		})
+	}
+
+	for _, msg := range req.Messages {
+		toolResults := make([]openAIMessage, 0)
+		assistant := openAIMessage{Role: msg.Role}
+		var textParts []string
+		var toolCalls []openAIToolCall
+
+		for _, block := range msg.Content {
+			switch block.Type {
+			case "text":
+				if block.Text != "" {
+					textParts = append(textParts, block.Text)
+				}
+			case "tool_use":
+				args := "{}"
+				if len(block.Input) > 0 {
+					args = string(block.Input)
+				}
+				toolCalls = append(toolCalls, openAIToolCall{
+					ID:   block.ID,
+					Type: "function",
+					Function: openAIToolFunction{
+						Name:      block.Name,
+						Arguments: args,
+					},
+				})
+			case "tool_result":
+				toolResults = append(toolResults, openAIMessage{
+					Role:       "tool",
+					ToolCallID: block.ToolUseID,
+					Content:    stringifyContent(block.Content),
+				})
+			}
+		}
+
+		if msg.Role == "assistant" {
+			assistant.Content = strings.Join(textParts, "\n")
+			assistant.ToolCalls = toolCalls
+			if assistant.Content != "" || len(assistant.ToolCalls) > 0 {
+				messages = append(messages, assistant)
+			}
+		} else if msg.Role == "user" && len(toolResults) > 0 && len(textParts) == 0 {
+			messages = append(messages, toolResults...)
+		} else {
+			messages = append(messages, openAIMessage{
+				Role:    msg.Role,
+				Content: strings.Join(textParts, "\n"),
+			})
+			messages = append(messages, toolResults...)
+		}
+	}
+
+	return messages
+}
+
+func convertFromOpenAIResponse(resp openAIChatResponse) *MessageResponse {
+	result := &MessageResponse{
+		ID:    resp.ID,
+		Type:  resp.Object,
+		Role:  "assistant",
+		Model: resp.Model,
+		Usage: Usage{
+			InputTokens:  resp.Usage.PromptTokens,
+			OutputTokens: resp.Usage.CompletionTokens,
+		},
+	}
+	if len(resp.Choices) == 0 {
+		return result
+	}
+
+	choice := resp.Choices[0]
+	result.Role = choice.Message.Role
+	if result.Role == "" {
+		result.Role = "assistant"
+	}
+	result.StopReason = openAIStopReason(choice.FinishReason)
+
+	if text := stringifyContent(choice.Message.Content); text != "" {
+		result.Content = append(result.Content, ContentBlock{
+			Type: "text",
+			Text: text,
+		})
+	}
+	for _, toolCall := range choice.Message.ToolCalls {
+		result.Content = append(result.Content, ContentBlock{
+			Type:  "tool_use",
+			ID:    toolCall.ID,
+			Name:  toolCall.Function.Name,
+			Input: json.RawMessage(defaultJSON(toolCall.Function.Arguments)),
+		})
+	}
+	return result
+}
+
+func openAIStopReason(reason string) string {
+	switch reason {
+	case "tool_calls":
+		return "tool_use"
+	case "length":
+		return "max_tokens"
+	default:
+		return reason
+	}
+}
+
+func systemToText(system interface{}) string {
+	switch v := system.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case []ContentBlock:
+		var parts []string
+		for _, block := range v {
+			if block.Type == "text" && block.Text != "" {
+				parts = append(parts, block.Text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	default:
+		return stringifyContent(v)
+	}
+}
+
+func stringifyContent(content interface{}) string {
+	switch v := content.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	case json.RawMessage:
+		var asString string
+		if err := json.Unmarshal(v, &asString); err == nil {
+			return asString
+		}
+		var blocks []ContentBlock
+		if err := json.Unmarshal(v, &blocks); err == nil {
+			return contentBlocksToText(blocks)
+		}
+		return string(v)
+	case []ContentBlock:
+		return contentBlocksToText(v)
+	default:
+		data, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Sprint(v)
+		}
+		return string(data)
+	}
+}
+
+func contentBlocksToText(blocks []ContentBlock) string {
+	var parts []string
+	for _, block := range blocks {
+		if block.Type == "text" && block.Text != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func defaultJSON(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || !json.Valid([]byte(trimmed)) {
+		return "{}"
+	}
+	return trimmed
+}
+
+func estimateTokens(messages []Message) int {
+	chars := 0
+	for _, msg := range messages {
+		chars += len(msg.Role) + 4
+		for _, block := range msg.Content {
+			chars += len(block.Type) + len(block.Text) + len(block.Name) + len(block.ID) + len(block.ToolUseID)
+			chars += len(block.Input)
+			if block.Content != nil {
+				chars += len(stringifyContent(block.Content))
+			}
+		}
+	}
+	if chars == 0 {
+		return 0
+	}
+	return chars/4 + 1
+}

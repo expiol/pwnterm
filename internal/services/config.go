@@ -58,7 +58,7 @@ type Config struct {
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 
 	// Provider settings
-	Provider string `json:"provider,omitempty"` // anthropic, bedrock, vertex, foundry
+	Provider string `json:"provider,omitempty"` // anthropic, openai, bedrock, vertex, foundry
 
 	// AWS Bedrock settings
 	AWSRegion          string `json:"awsRegion,omitempty"`
@@ -207,13 +207,26 @@ func (cm *ConfigManager) loadFromEnv() {
 		cm.config.APIKey = apiKey
 		cm.config.APIKeySource = "environment"
 	}
+	if apiKey := os.Getenv("OPENAI_API_KEY"); apiKey != "" {
+		cm.config.APIKey = apiKey
+		cm.config.APIKeySource = "environment"
+		cm.config.Provider = "openai"
+	}
 
 	if baseURL := os.Getenv("ANTHROPIC_BASE_URL"); baseURL != "" {
 		cm.config.BaseURL = baseURL
 	}
+	if baseURL := os.Getenv("OPENAI_BASE_URL"); baseURL != "" {
+		cm.config.BaseURL = baseURL
+		cm.config.Provider = "openai"
+	}
 
 	if model := os.Getenv("CLAUDE_MODEL"); model != "" {
 		cm.config.Model = model
+	}
+	if model := os.Getenv("OPENAI_MODEL"); model != "" {
+		cm.config.Model = model
+		cm.config.Provider = "openai"
 	}
 
 	if permMode := os.Getenv("CLAUDE_PERMISSION_MODE"); permMode != "" {
@@ -229,6 +242,9 @@ func (cm *ConfigManager) loadFromEnv() {
 	}
 
 	// Load provider settings
+	if provider := firstNonEmptyEnv("API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER"); provider != "" {
+		cm.config.Provider = provider
+	}
 	if os.Getenv("CLAUDE_CODE_USE_BEDROCK") == "true" {
 		cm.config.Provider = "bedrock"
 	}
@@ -257,6 +273,15 @@ func (cm *ConfigManager) loadFromEnv() {
 	if creds := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); creds != "" {
 		cm.config.GCPCredsFile = creds
 	}
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // loadProjectConfig loads project-level configuration.
