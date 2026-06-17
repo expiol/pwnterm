@@ -35,6 +35,7 @@ type ToolContext struct {
 // ToolOptions contains options for tool execution.
 type ToolOptions struct {
 	Commands           []Command
+	Cwd                string
 	Debug              bool
 	MainLoopModel      string
 	Tools              []Tool

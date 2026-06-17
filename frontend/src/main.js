@@ -11,9 +11,17 @@ const state = {
     apiKey: '',
     model: 'gpt-4o-mini',
     cwd: '',
+    language: 'zh-CN',
+    permissionMode: 'ask',
+    sandboxMode: 'workspace',
+    dangerousCommandConfirm: true,
+    permissionRules: [],
+    toolRepositories: [],
   },
   messages: [],
   sessions: [],
+  permissionRequests: [],
+  permissionBusy: false,
   activeSessionId: '',
   busy: false,
   streamingMessageId: '',
@@ -89,6 +97,7 @@ function render(options = {}) {
       <section class="workspace ${state.activeTab === 'settings' ? 'settings-workspace' : 'chat-workspace'}">
         ${state.activeTab === 'settings' ? renderSettings() : renderChat()}
       </section>
+      ${renderPermissionDialog()}
     </main>
   `;
 
@@ -167,10 +176,9 @@ function renderSettingsSidebar() {
   const s = state.settings;
   return `
     <nav class="settings-nav" aria-label="设置分组">
-      ${settingsNavItem('settings-general', 'General', '模型与保存位置', iconShield())}
+      ${settingsNavItem('settings-general', 'General', '工作空间与语言', iconShield())}
       ${settingsNavItem('settings-provider', 'Provider', s.provider === 'anthropic' ? 'Anthropic Messages' : 'OpenAI Compatible', iconPulse())}
-      ${settingsNavItem('settings-credentials', 'Credentials', s.apiKey ? 'API key configured' : 'Token required', iconSettings())}
-      ${settingsNavItem('settings-local', 'Local', shortPath(s.cwd || ''), iconTerminal())}
+      ${settingsNavItem('settings-tool', 'Tool', `${toolRepositoryCount()} 个外部工具`, iconTool())}
     </nav>
     <section class="settings-summary">
       <span class="section-label">当前接入</span>
@@ -179,6 +187,10 @@ function renderSettingsSidebar() {
       <div class="connection-row">
         <span class="status-dot ${s.apiKey ? 'ok' : ''}"></span>
         <span>${s.apiKey ? '凭证已装载' : '等待 API 凭证'}</span>
+      </div>
+      <div class="connection-row summary-row">
+        <span class="status-dot ${s.sandboxMode === 'off' ? '' : 'ok'}"></span>
+        <span>${escapeHtml(sandboxModeLabel(s.sandboxMode))}</span>
       </div>
     </section>
   `;
@@ -420,9 +432,9 @@ function renderSettings() {
   return `
     <header class="topbar">
       <div class="topbar-title">
-        <span class="eyebrow">Model Gateway</span>
-        <h2>模型网关与凭证</h2>
-        <p>接入 OpenAI 兼容、Anthropic 或第三方中转服务，作为安全验证任务的推理后端。</p>
+        <span class="eyebrow">Desktop Control</span>
+        <h2>客户端设置</h2>
+        <p>把模型接入、工作空间、安全审批和外部安全工具放在同一个可审计的控制面。</p>
       </div>
       <button class="ghost-button" id="test-connection">${iconPulse()} 探测链路</button>
     </header>
@@ -430,11 +442,50 @@ function renderSettings() {
       <form class="settings-panel" id="settings-form">
         <div class="form-section" id="settings-general">
           <div>
-            <h3>推理链路</h3>
-            <p>配置会保存在项目内 <code>.autopentest-go/config.json</code>，便于像安全工具配置一样随项目隔离。</p>
+            <h3>客户端通用</h3>
+            <p>这里控制客户端界面、工作空间和本地执行策略。界面语言只影响客户端显示，不会改变和模型的交互语言。</p>
           </div>
           <div class="settings-grid">
-            <label id="settings-provider">
+            <label class="span-2">
+              <span>工作目录</span>
+              <input name="cwd" value="${escapeAttr(s.cwd)}" />
+            </label>
+            <label>
+              <span>界面语言</span>
+              <select name="language">
+                <option value="zh-CN" ${s.language !== 'en-US' ? 'selected' : ''}>中文</option>
+                <option value="en-US" ${s.language === 'en-US' ? 'selected' : ''}>English</option>
+              </select>
+            </label>
+            <div class="span-2">
+              <span class="field-label">权限模式</span>
+              <div class="permission-mode-grid">
+                ${renderPermissionModeCard('ask', 'Ask for approval', '始终询问编辑、外部文件访问和工具执行', iconHand())}
+                ${renderPermissionModeCard('approve', 'Approve for me', '仅在检测到潜在高危动作时询问', iconSmile())}
+                ${renderPermissionModeCard('full', 'Full access', '允许在工作空间内直接执行，包括高危操作', iconAlert())}
+              </div>
+            </div>
+            <label>
+              <span>沙箱模式</span>
+              <select name="sandboxMode">
+                ${sandboxModeOption('workspace', '限制到工作空间')}
+                ${sandboxModeOption('strict', '严格限制')}
+                ${sandboxModeOption('off', '关闭沙箱')}
+              </select>
+            </label>
+            <label class="toggle-row">
+              <input name="dangerousCommandConfirm" type="checkbox" ${s.dangerousCommandConfirm !== false ? 'checked' : ''} />
+              <span>高风险命令二次确认</span>
+            </label>
+          </div>
+        </div>
+        <div class="form-section" id="settings-provider">
+          <div>
+            <h3>LLM Provider</h3>
+            <p>这里保留当前关于大模型、Base URL 和 API Key 的配置。</p>
+          </div>
+          <div class="settings-grid">
+            <label>
               <span>服务类型</span>
               <select name="provider">
                 <option value="openai" ${s.provider === 'openai' ? 'selected' : ''}>OpenAI 兼容接口</option>
@@ -455,25 +506,113 @@ function renderSettings() {
             </label>
           </div>
         </div>
-        <div class="form-section" id="settings-local">
+        <div class="form-section tool-section" id="settings-tool">
           <div>
-            <h3>本地上下文</h3>
-            <p>指定本地工具进行文件读取、代码分析时使用的工作目录。</p>
+            <h3>安全工具插件</h3>
+            <p>添加 GitHub 或 Git 仓库后，客户端会下载安装到项目工具目录，并可像浏览器插件一样开关。</p>
           </div>
-          <div class="settings-grid">
-            <label class="span-2">
-              <span>工作目录</span>
-              <input name="cwd" value="${escapeAttr(s.cwd)}" />
-            </label>
+          <div class="tool-settings">
+            <div class="tool-add-row">
+              <label>
+                <span>工具名称</span>
+                <input name="toolName" placeholder="nuclei" />
+              </label>
+              <label>
+                <span>仓库地址</span>
+                <input name="toolRepository" placeholder="https://github.com/projectdiscovery/nuclei.git" />
+              </label>
+              <button class="ghost-button" type="button" id="add-tool-repo">${iconPlus()} 添加</button>
+            </div>
+            <div class="tool-repo-list">
+              ${renderToolRepositories()}
+            </div>
           </div>
         </div>
         <footer class="settings-actions">
-          <button class="send-button" type="submit">${iconSave()} 保存网关</button>
+          <button class="send-button" type="submit">${iconSave()} 保存设置</button>
           <p id="settings-status" aria-live="polite">${escapeHtml(state.status || '')}</p>
         </footer>
       </form>
     </section>
   `;
+}
+
+function renderPermissionModeCard(value, title, detail, icon) {
+  const active = state.settings.permissionMode === value;
+  return `
+    <label class="permission-mode-card ${active ? 'active' : ''}" data-permission-mode-card="${escapeAttr(value)}" tabindex="0" role="radio" aria-checked="${active ? 'true' : 'false'}">
+      <input type="radio" name="permissionMode" value="${escapeAttr(value)}" ${active ? 'checked' : ''} />
+      <span class="permission-mode-icon">${icon}</span>
+      <span class="permission-mode-copy">
+        <strong>${escapeHtml(title)}</strong>
+        <small>${escapeHtml(detail)}</small>
+      </span>
+      <span class="permission-mode-check">${active ? iconCheck() : ''}</span>
+    </label>
+  `;
+}
+
+function renderToolRepositories() {
+  const repos = Array.isArray(state.settings.toolRepositories) ? state.settings.toolRepositories : [];
+  if (!repos.length) {
+    return '<p class="tool-empty">尚未添加外部安全工具仓库</p>';
+  }
+  return repos.map((repo) => `
+    <article class="tool-repo ${repo.enabled ? 'enabled' : ''}">
+      <div class="tool-repo-icon">
+        ${repo.iconData ? `<img src="${escapeAttr(repo.iconData)}" alt="" />` : defaultToolIcon(repo.name)}
+      </div>
+      <div class="tool-repo-main">
+        <div class="tool-repo-title">
+          <strong>${escapeHtml(repo.name || repo.repository || 'Security tool')}</strong>
+          ${repo.builtIn ? '<em>Built-in</em>' : ''}
+        </div>
+        <span>${escapeHtml(repo.description || repo.repository || '')}</span>
+        <small>${escapeHtml(repo.category || 'Security tool')} · ${repo.error ? `异常：${repo.error}` : repo.installed ? '已安装' : '待安装'}${repo.localPath ? ` · ${shortPath(repo.localPath)}` : ''}</small>
+      </div>
+      <div class="tool-repo-actions">
+        <label class="switch" title="${repo.enabled ? '关闭工具' : '启用工具'}">
+          <input type="checkbox" data-tool-toggle="${escapeAttr(repo.id)}" ${repo.enabled ? 'checked' : ''} />
+          <span></span>
+        </label>
+        <button class="history-action" type="button" data-tool-refresh="${escapeAttr(repo.id)}" title="更新仓库">${iconReset()}</button>
+        <button class="history-action" type="button" data-tool-remove="${escapeAttr(repo.id)}" title="移除仓库">${iconTrash()}</button>
+      </div>
+    </article>
+  `).join('');
+}
+
+function renderPermissionDialog() {
+  const request = state.permissionRequests[0];
+  if (!request) return '';
+  return `
+    <div class="permission-backdrop" role="presentation">
+      <section class="permission-dialog" role="dialog" aria-modal="true" aria-label="工具权限审批">
+        <div class="permission-dialog-head">
+          <div>
+            <span class="eyebrow">${escapeHtml(request.riskLevel || 'RISK')}</span>
+            <h3>${escapeHtml(request.toolName || 'Tool')} 请求执行权限</h3>
+          </div>
+          <span class="risk-pill ${riskClass(request.riskLevel)}">${escapeHtml(riskLabel(request.riskLevel))}</span>
+        </div>
+        <p>${escapeHtml(request.message || request.riskReason || '此工具调用需要审批。')}</p>
+        <pre>${escapeHtml(prettyJSON(request.toolInput || ''))}</pre>
+        <label class="permission-feedback">
+          <span>补充信息</span>
+          <textarea id="permission-feedback" rows="3" placeholder="拒绝时可补充原因或下一步要求，模型会收到这段反馈。"></textarea>
+        </label>
+        <div class="permission-dialog-actions">
+          <button class="ghost-button" type="button" data-permission-decision="allow" data-permission-scope="once" ${state.permissionBusy ? 'disabled' : ''}>Yes</button>
+          <button class="send-button" type="button" data-permission-decision="allow" data-permission-scope="project" ${state.permissionBusy ? 'disabled' : ''}>Yes，并加入白名单</button>
+          <button class="danger-button" type="button" data-permission-decision="deny" data-permission-scope="once" data-permission-feedback="true" ${state.permissionBusy ? 'disabled' : ''}>No，补充信息后继续</button>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function sandboxModeOption(value, label) {
+  return `<option value="${escapeAttr(value)}" ${state.settings.sandboxMode === value ? 'selected' : ''}>${escapeHtml(label)}</option>`;
 }
 
 function bindShellEvents() {
@@ -526,6 +665,30 @@ function bindShellEvents() {
       }
       await refreshSessions();
       render({ stickToBottom: true });
+    });
+  });
+
+  document.querySelectorAll('[data-permission-decision]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const request = state.permissionRequests[0];
+      if (!request || state.permissionBusy) return;
+      state.permissionBusy = true;
+      render({ stickToBottom: state.activeTab === 'chat' });
+      try {
+        const feedbackEl = document.querySelector('#permission-feedback');
+        await backend.RespondPermission?.({
+          requestId: request.id,
+          decision: button.dataset.permissionDecision,
+          scope: button.dataset.permissionScope || 'once',
+          feedback: button.dataset.permissionFeedback ? String(feedbackEl?.value || '').trim() : '',
+        });
+        state.permissionRequests = state.permissionRequests.filter((item) => item.id !== request.id);
+      } catch (error) {
+        state.status = error?.message || String(error);
+      } finally {
+        state.permissionBusy = false;
+        render({ stickToBottom: state.activeTab === 'chat' });
+      }
     });
   });
 }
@@ -633,7 +796,7 @@ function bindSettingsEvents() {
     const settings = readSettingsForm();
     try {
       await backend.SaveSettings(settings);
-      state.settings = settings;
+      state.settings = normalizeSettings(settings);
       state.status = '配置已保存';
       render();
       setTimeout(() => {
@@ -644,6 +807,18 @@ function bindSettingsEvents() {
       state.status = error?.message || String(error);
       render();
     }
+  });
+
+  document.querySelectorAll('[data-permission-mode-card]').forEach((card) => {
+    const activate = () => {
+      applyPermissionModeSelection(card.dataset.permissionModeCard);
+    };
+    card.addEventListener('click', activate);
+    card.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      activate();
+    });
   });
 
   document.querySelector('#test-connection')?.addEventListener('click', async () => {
@@ -657,6 +832,91 @@ function bindSettingsEvents() {
     }
     render();
   });
+
+  document.querySelector('#add-tool-repo')?.addEventListener('click', async () => {
+    const form = document.querySelector('#settings-form');
+    const data = new FormData(form);
+    const payload = {
+      name: String(data.get('toolName') || '').trim(),
+      repository: String(data.get('toolRepository') || '').trim(),
+    };
+    if (!payload.repository) {
+      state.status = '请输入工具仓库地址';
+      render();
+      return;
+    }
+    state.status = '正在下载工具仓库...';
+    render();
+    try {
+      const repo = await backend.AddToolRepository?.(payload);
+      const repos = [...(state.settings.toolRepositories || [])].filter((item) => item.id !== repo.id);
+      state.settings.toolRepositories = [...repos, repo];
+      state.status = repo.error ? `工具已记录，但下载失败：${repo.error}` : '工具仓库已添加';
+    } catch (error) {
+      state.status = error?.message || String(error);
+    }
+    render();
+  });
+
+  document.querySelectorAll('[data-tool-toggle]').forEach((input) => {
+    input.addEventListener('change', async () => {
+      try {
+        await backend.SetToolRepositoryEnabled?.(input.dataset.toolToggle, input.checked);
+        const repo = (state.settings.toolRepositories || []).find((item) => item.id === input.dataset.toolToggle);
+        if (repo) repo.enabled = input.checked;
+        state.status = input.checked ? '工具已启用' : '工具已关闭';
+      } catch (error) {
+        state.status = error?.message || String(error);
+      }
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-tool-refresh]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      state.status = '正在更新工具仓库...';
+      render();
+      try {
+        const repo = await backend.RefreshToolRepository?.(button.dataset.toolRefresh);
+        state.settings.toolRepositories = (state.settings.toolRepositories || []).map((item) => item.id === repo.id ? repo : item);
+        state.status = repo.error ? `更新失败：${repo.error}` : '工具仓库已更新';
+      } catch (error) {
+        state.status = error?.message || String(error);
+      }
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-tool-remove]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      try {
+        await backend.RemoveToolRepository?.(button.dataset.toolRemove);
+        state.settings.toolRepositories = (state.settings.toolRepositories || []).filter((item) => item.id !== button.dataset.toolRemove);
+        state.status = '工具仓库已移除';
+      } catch (error) {
+        state.status = error?.message || String(error);
+      }
+      render();
+    });
+  });
+
+}
+
+function applyPermissionModeSelection(value) {
+  const mode = normalizePermissionMode(value);
+  state.settings.permissionMode = mode;
+  document.querySelectorAll('[data-permission-mode-card]').forEach((card) => {
+    const active = card.dataset.permissionModeCard === mode;
+    card.classList.toggle('active', active);
+    card.setAttribute('aria-checked', active ? 'true' : 'false');
+    const input = card.querySelector('input[name="permissionMode"]');
+    if (input) input.checked = active;
+    const check = card.querySelector('.permission-mode-check');
+    if (check) check.innerHTML = active ? iconCheck() : '';
+  });
+  state.status = '权限模式已切换，保存后生效';
+  const status = document.querySelector('#settings-status');
+  if (status) status.textContent = state.status;
 }
 
 function readSettingsForm() {
@@ -667,7 +927,14 @@ function readSettingsForm() {
     baseUrl: String(data.get('baseUrl') || '').trim(),
     apiKey: String(data.get('apiKey') || '').trim(),
     model: String(data.get('model') || '').trim(),
+    maxTurns: Number(state.settings.maxTurns || 0),
     cwd: String(data.get('cwd') || '').trim(),
+    language: String(data.get('language') || 'zh-CN').trim(),
+    permissionMode: String(data.get('permissionMode') || 'ask').trim(),
+    sandboxMode: String(data.get('sandboxMode') || 'workspace').trim(),
+    dangerousCommandConfirm: data.get('dangerousCommandConfirm') === 'on',
+    permissionRules: normalizeUIRules(state.settings.permissionRules || []),
+    toolRepositories: state.settings.toolRepositories || [],
   };
 }
 
@@ -707,6 +974,14 @@ function applyChatEvent(message) {
       state.streamingMessageId = '';
       refreshSessions().then(() => scheduleRender({ stickToBottom: state.activeTab === 'chat' }));
     }
+  }
+  scheduleRender({ stickToBottom: state.activeTab === 'chat' });
+}
+
+function applyPermissionRequest(request) {
+  if (!request || !request.id) return;
+  if (!state.permissionRequests.some((item) => item.id === request.id)) {
+    state.permissionRequests.push(request);
   }
   scheduleRender({ stickToBottom: state.activeTab === 'chat' });
 }
@@ -1074,6 +1349,73 @@ function shortPath(value) {
   return `.../${parts.slice(-2).join('/')}`;
 }
 
+function normalizeSettings(settings) {
+  return {
+    ...state.settings,
+    ...(settings || {}),
+    language: settings?.language || 'zh-CN',
+    permissionMode: normalizePermissionMode(settings?.permissionMode || 'ask'),
+    sandboxMode: settings?.sandboxMode || 'workspace',
+    dangerousCommandConfirm: settings?.dangerousCommandConfirm !== false,
+    permissionRules: normalizeUIRules(settings?.permissionRules || []),
+    toolRepositories: Array.isArray(settings?.toolRepositories) ? settings.toolRepositories : [],
+  };
+}
+
+function normalizeUIRules(rules) {
+  return (Array.isArray(rules) ? rules : [])
+    .map((rule) => ({
+      id: rule.id || `rule-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      source: ['project', 'session', 'user', 'local'].includes(rule.source) ? rule.source : 'project',
+      behavior: ['allow', 'ask', 'deny'].includes(rule.behavior) ? rule.behavior : 'ask',
+      toolName: String(rule.toolName || '').trim(),
+      ruleContent: String(rule.ruleContent || '').trim(),
+      createdAt: Number(rule.createdAt || Date.now()),
+    }))
+    .filter((rule) => rule.toolName);
+}
+
+function normalizePermissionMode(value) {
+  if (value === 'full' || value === 'approve' || value === 'ask') return value;
+  if (value === 'bypassPermissions') return 'full';
+  return 'ask';
+}
+
+function toolRepositoryCount() {
+  return Array.isArray(state.settings.toolRepositories) ? state.settings.toolRepositories.length : 0;
+}
+
+function sandboxModeLabel(value) {
+  switch (value) {
+    case 'strict':
+      return '严格沙箱';
+    case 'off':
+      return '沙箱关闭';
+    case 'workspace':
+    default:
+      return '工作空间沙箱';
+  }
+}
+
+function riskClass(value) {
+  const normalized = String(value || '').toLowerCase();
+  if (normalized === 'high') return 'high';
+  if (normalized === 'medium') return 'medium';
+  return 'low';
+}
+
+function riskLabel(value) {
+  const normalized = String(value || '').toLowerCase();
+  if (normalized === 'high') return '高风险';
+  if (normalized === 'medium') return '中风险';
+  return '低风险';
+}
+
+function defaultToolIcon(name) {
+  const text = String(name || 'T').trim().slice(0, 2).toUpperCase();
+  return `<span>${escapeHtml(text || 'T')}</span>`;
+}
+
 function escapeHtml(value) {
   return String(value)
     .replaceAll('&', '&amp;')
@@ -1135,6 +1477,18 @@ function iconCheck() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 16.6-4.1-4.1L4 14l5.5 5.5L21 8l-1.4-1.5z"/></svg>';
 }
 
+function iconHand() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V6a2 2 0 0 1 4 0v4h1V5a2 2 0 0 1 4 0v6h1V8a2 2 0 0 1 4 0v5c0 5-3.2 8-8 8h-1.4a7 7 0 0 1-5.1-2.2L2 14.3A2 2 0 0 1 4.8 11L7 13.2z"/></svg>';
+}
+
+function iconSmile() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20ZM8 9h2V7H8zm6 0h2V7h-2zm-6 4a5 5 0 0 0 8 0z"/></svg>';
+}
+
+function iconAlert() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 21 6v6c0 5-3.8 8.4-9 10-5.2-1.6-9-5-9-10V6zm1 5h-2v7h2zm0 9h-2v2h2z"/></svg>';
+}
+
 function iconPulse() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h4l2-6 4 12 2-6h6v-2h-7.4l-.6 1.8L9 1 5.6 11H3z"/></svg>';
 }
@@ -1149,7 +1503,7 @@ function iconTrash() {
 
 async function bootstrap() {
   try {
-    state.settings = await backend.GetSettings();
+    state.settings = normalizeSettings(await backend.GetSettings());
     await refreshSessions();
   } catch (error) {
     state.messages.push({
@@ -1164,6 +1518,7 @@ async function bootstrap() {
 
 bootstrap();
 backend.EventsOn?.('chat:event', applyChatEvent);
+backend.EventsOn?.('permission:request', applyPermissionRequest);
 
 function createBackend() {
   if (window.go?.main?.DesktopApp) {
@@ -1178,10 +1533,48 @@ function createBackend() {
   return {
     async GetSettings() {
       const saved = localStorage.getItem(storageKey);
-      return saved ? JSON.parse(saved) : state.settings;
+      return saved ? JSON.parse(saved) : {
+        ...state.settings,
+        toolRepositories: previewToolRepositories(),
+      };
     },
     async SaveSettings(settings) {
       localStorage.setItem(storageKey, JSON.stringify(settings));
+    },
+    async RespondPermission(decision) {
+      state.permissionRequests = state.permissionRequests.filter((item) => item.id !== decision.requestId);
+    },
+    async AddToolRepository(input) {
+      const repo = {
+        id: `tool-${Date.now()}`,
+        name: input.name || shortUrl(input.repository),
+        repository: input.repository,
+        localPath: `preview/tools/${input.name || 'tool'}`,
+        category: 'Custom',
+        description: 'User-provided security tool repository',
+        enabled: true,
+        installed: true,
+        lastUpdated: Date.now(),
+      };
+      const settings = await this.GetSettings();
+      settings.toolRepositories = [...(settings.toolRepositories || []), repo];
+      await this.SaveSettings(settings);
+      return repo;
+    },
+    async SetToolRepositoryEnabled(id, enabled) {
+      const settings = await this.GetSettings();
+      settings.toolRepositories = (settings.toolRepositories || []).map((repo) => repo.id === id ? { ...repo, enabled } : repo);
+      await this.SaveSettings(settings);
+    },
+    async RemoveToolRepository(id) {
+      const settings = await this.GetSettings();
+      settings.toolRepositories = (settings.toolRepositories || []).filter((repo) => repo.id !== id);
+      await this.SaveSettings(settings);
+    },
+    async RefreshToolRepository(id) {
+      const settings = await this.GetSettings();
+      const repo = (settings.toolRepositories || []).find((item) => item.id === id);
+      return { ...repo, installed: true, lastUpdated: Date.now(), error: '' };
     },
     async SendMessageStream(prompt) {
       const sessionId = state.activeSessionId || `preview-${Date.now()}`;
@@ -1245,6 +1638,41 @@ function createBackend() {
       return () => {};
     },
   };
+
+  function previewToolRepositories() {
+    return [
+      {
+        id: 'builtin-nuclei',
+        name: 'Nuclei',
+        repository: 'https://github.com/projectdiscovery/nuclei.git',
+        category: 'Vulnerability scanning',
+        description: 'Template-based vulnerability scanner for modern attack surface validation.',
+        enabled: false,
+        installed: false,
+        builtIn: true,
+      },
+      {
+        id: 'builtin-httpx',
+        name: 'HTTPX',
+        repository: 'https://github.com/projectdiscovery/httpx.git',
+        category: 'HTTP probing',
+        description: 'Fast HTTP toolkit for probing live hosts and collecting web metadata.',
+        enabled: false,
+        installed: false,
+        builtIn: true,
+      },
+      {
+        id: 'builtin-ffuf',
+        name: 'ffuf',
+        repository: 'https://github.com/ffuf/ffuf.git',
+        category: 'Fuzzing',
+        description: 'Fast web fuzzer for content discovery and parameter testing.',
+        enabled: false,
+        installed: false,
+        builtIn: true,
+      },
+    ];
+  }
 
   function savePreviewSession(id) {
     const sessions = JSON.parse(localStorage.getItem(historyKey) || '[]').filter((item) => item.id !== id);

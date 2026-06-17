@@ -23,6 +23,7 @@ type QueryEngineConfig struct {
 	Commands           []types.Command
 	MCPClients         []types.MCPServerConnection
 	CanUseTool         types.CanUseToolFunc
+	OnToolCall         func(ToolCallEvent)
 	GetAppState        func() *types.AppState
 	SetAppState        func(func(*types.AppState) *types.AppState)
 	InitialMessages    []types.Message
@@ -87,6 +88,16 @@ type ResultMessage struct {
 	Usage         Usage   `json:"usage"`
 	FastModeState string  `json:"fast_mode_state"`
 	UUID          string  `json:"uuid"`
+}
+
+// ToolCallEvent captures an executed or skipped tool call for audit consumers.
+type ToolCallEvent struct {
+	ToolUseID  string
+	ToolName   string
+	ToolInput  string
+	Decision   string
+	DurationMs int64
+	Error      string
 }
 
 // NewQueryEngine creates a new query engine.
@@ -470,9 +481,18 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 	var results []types.Message
 
 	for _, block := range blocks {
+		start := time.Now()
 		// Find the tool
 		tool := e.findTool(block.Name)
 		if tool == nil {
+			e.emitToolCallEvent(ToolCallEvent{
+				ToolUseID:  block.ID,
+				ToolName:   block.Name,
+				ToolInput:  string(block.Input),
+				Decision:   "skipped",
+				DurationMs: time.Since(start).Milliseconds(),
+				Error:      fmt.Sprintf("Unknown tool: %s", block.Name),
+			})
 			results = append(results, types.Message{
 				Role: "user",
 				Content: mustMarshalJSON([]map[string]interface{}{
@@ -489,13 +509,74 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 
 		// Execute the tool
 		toolCtx := &types.ToolContext{
-			ToolUseId:   block.ID,
-			Options:     types.ToolOptions{},
+			ToolUseId: block.ID,
+			Options: types.ToolOptions{
+				Cwd: e.config.Cwd,
+			},
 			GetAppState: func() interface{} { return e.config.GetAppState() },
+		}
+		if e.config.CanUseTool != nil {
+			decision, err := e.config.CanUseTool(ctx, block.Name, block.Input)
+			if err != nil {
+				e.emitToolCallEvent(ToolCallEvent{
+					ToolUseID:  block.ID,
+					ToolName:   block.Name,
+					ToolInput:  string(block.Input),
+					Decision:   "skipped",
+					DurationMs: time.Since(start).Milliseconds(),
+					Error:      err.Error(),
+				})
+				results = append(results, types.Message{
+					Role: "user",
+					Content: mustMarshalJSON([]map[string]interface{}{
+						{
+							"type":        "tool_result",
+							"tool_use_id": block.ID,
+							"content":     err.Error(),
+							"is_error":    true,
+						},
+					}),
+				})
+				continue
+			}
+			if decision != nil && decision.Behavior == types.PermissionBehaviorDeny {
+				message := decision.Message
+				if message == "" {
+					message = fmt.Sprintf("Permission denied for %s", block.Name)
+				}
+				e.emitToolCallEvent(ToolCallEvent{
+					ToolUseID:  block.ID,
+					ToolName:   block.Name,
+					ToolInput:  string(block.Input),
+					Decision:   "skipped",
+					DurationMs: time.Since(start).Milliseconds(),
+					Error:      message,
+				})
+				results = append(results, types.Message{
+					Role: "user",
+					Content: mustMarshalJSON([]map[string]interface{}{
+						{
+							"type":        "tool_result",
+							"tool_use_id": block.ID,
+							"content":     message,
+							"is_error":    true,
+						},
+					}),
+				})
+				continue
+			}
 		}
 
 		result, err := tool.Call(ctx, block.Input, toolCtx, e.config.CanUseTool, nil, nil)
 		if err != nil {
+			e.emitToolCallEvent(ToolCallEvent{
+				ToolUseID:  block.ID,
+				ToolName:   block.Name,
+				ToolInput:  string(block.Input),
+				Decision:   "executed",
+				DurationMs: time.Since(start).Milliseconds(),
+				Error:      err.Error(),
+			})
 			results = append(results, types.Message{
 				Role: "user",
 				Content: mustMarshalJSON([]map[string]interface{}{
@@ -512,11 +593,25 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 
 		// Create tool result message
 		var content string
-		if result.Error != nil {
+		if result == nil {
+			content = ""
+		} else if result.Error != nil {
 			content = result.Error.Error()
 		} else {
 			content = fmt.Sprintf("%v", result.Output)
 		}
+		errorText := ""
+		if result != nil && result.Error != nil {
+			errorText = result.Error.Error()
+		}
+		e.emitToolCallEvent(ToolCallEvent{
+			ToolUseID:  block.ID,
+			ToolName:   block.Name,
+			ToolInput:  string(block.Input),
+			Decision:   "executed",
+			DurationMs: time.Since(start).Milliseconds(),
+			Error:      errorText,
+		})
 
 		results = append(results, types.Message{
 			Role: "user",
@@ -558,6 +653,12 @@ func (e *QueryEngine) findTool(name string) types.Tool {
 		}
 	}
 	return nil
+}
+
+func (e *QueryEngine) emitToolCallEvent(event ToolCallEvent) {
+	if e.config.OnToolCall != nil {
+		e.config.OnToolCall(event)
+	}
 }
 
 // createResultMessage creates a result message.

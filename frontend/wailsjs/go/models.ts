@@ -63,6 +63,64 @@ export namespace api {
 
 export namespace main {
 	
+	export class ToolRepository {
+	    id: string;
+	    name: string;
+	    repository: string;
+	    localPath?: string;
+	    iconPath?: string;
+	    iconData?: string;
+	    category?: string;
+	    enabled: boolean;
+	    installed: boolean;
+	    builtIn?: boolean;
+	    description?: string;
+	    lastUpdated?: number;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ToolRepository(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.repository = source["repository"];
+	        this.localPath = source["localPath"];
+	        this.iconPath = source["iconPath"];
+	        this.iconData = source["iconData"];
+	        this.category = source["category"];
+	        this.enabled = source["enabled"];
+	        this.installed = source["installed"];
+	        this.builtIn = source["builtIn"];
+	        this.description = source["description"];
+	        this.lastUpdated = source["lastUpdated"];
+	        this.error = source["error"];
+	    }
+	}
+	export class DesktopPermissionRule {
+	    id?: string;
+	    source: string;
+	    behavior: string;
+	    toolName: string;
+	    ruleContent?: string;
+	    createdAt?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DesktopPermissionRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.source = source["source"];
+	        this.behavior = source["behavior"];
+	        this.toolName = source["toolName"];
+	        this.ruleContent = source["ruleContent"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
 	export class AppSettings {
 	    provider: string;
 	    baseUrl: string;
@@ -70,6 +128,12 @@ export namespace main {
 	    model: string;
 	    maxTurns: number;
 	    cwd: string;
+	    language: string;
+	    permissionMode: string;
+	    sandboxMode: string;
+	    dangerousCommandConfirm: boolean;
+	    permissionRules?: DesktopPermissionRule[];
+	    toolRepositories?: ToolRepository[];
 	
 	    static createFrom(source: any = {}) {
 	        return new AppSettings(source);
@@ -83,7 +147,31 @@ export namespace main {
 	        this.model = source["model"];
 	        this.maxTurns = source["maxTurns"];
 	        this.cwd = source["cwd"];
+	        this.language = source["language"];
+	        this.permissionMode = source["permissionMode"];
+	        this.sandboxMode = source["sandboxMode"];
+	        this.dangerousCommandConfirm = source["dangerousCommandConfirm"];
+	        this.permissionRules = this.convertValues(source["permissionRules"], DesktopPermissionRule);
+	        this.toolRepositories = this.convertValues(source["toolRepositories"], ToolRepository);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class ChatMessage {
 	    type: string;
@@ -207,6 +295,40 @@ export namespace main {
 	        this.title = source["title"];
 	        this.updatedAt = source["updatedAt"];
 	        this.count = source["count"];
+	    }
+	}
+	export class DesktopPermissionDecision {
+	    requestId: string;
+	    decision: string;
+	    scope?: string;
+	    feedback?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DesktopPermissionDecision(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.requestId = source["requestId"];
+	        this.decision = source["decision"];
+	        this.scope = source["scope"];
+	        this.feedback = source["feedback"];
+	    }
+	}
+	
+	
+	export class ToolRepositoryInput {
+	    name: string;
+	    repository: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ToolRepositoryInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.repository = source["repository"];
 	    }
 	}
 

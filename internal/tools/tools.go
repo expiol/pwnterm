@@ -178,12 +178,17 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	}
 
 	cmd := exec.CommandContext(execCtx, shell, shellFlag, input.Command)
-	if cwd, err := os.Getwd(); err == nil {
+	if toolCtx != nil && toolCtx.Options.Cwd != "" {
+		cmd.Dir = toolCtx.Options.Cwd
+	} else if cwd, err := os.Getwd(); err == nil {
 		cmd.Dir = cwd
 	}
 
 	// Set environment
 	cmd.Env = os.Environ()
+	if toolCtx != nil && toolCtx.Options.Cwd != "" {
+		cmd.Env = append(cmd.Env, "AUTOPENTEST_WORKSPACE="+toolCtx.Options.Cwd)
+	}
 
 	// Handle background execution
 	if input.IsBackground {
