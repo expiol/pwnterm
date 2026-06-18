@@ -110,6 +110,7 @@ type CompactService struct {
 	sessionTranscript SessionTranscriptWriter
 	hookExecutor      HookExecutor
 	tokenEstimator    TokenEstimator
+	summaryProvider   SummaryProvider
 }
 
 // FileState tracks file read state
@@ -145,6 +146,11 @@ type PostCompactHookResult struct {
 type TokenEstimator interface {
 	EstimateTokens(content string) int
 	EstimateTokensForMessages(messages []*CompactMessage) int
+}
+
+// SummaryProvider generates a compact summary using the configured model layer.
+type SummaryProvider interface {
+	Summarize(ctx context.Context, messages []*CompactMessage, customInstructions string) (string, error)
 }
 
 // NewCompactService creates a new compact service
@@ -323,14 +329,10 @@ func (s *CompactService) streamCompactSummary(
 	messages []*CompactMessage,
 	customInstructions string,
 ) (string, error) {
-	// Build compact prompt
-	prompt := buildCompactPrompt(customInstructions, messages)
-
-	// In a real implementation, this would call the API
-	// For now, we return a placeholder
-	summary := fmt.Sprintf("Summary of %d messages. %s", len(messages), prompt[:min(100, len(prompt))])
-
-	return summary, nil
+	if s.summaryProvider == nil {
+		return "", fmt.Errorf("compact summary provider is not configured")
+	}
+	return s.summaryProvider.Summarize(ctx, messages, customInstructions)
 }
 
 // createPostCompactFileAttachments creates file attachments for post-compact restoration
@@ -414,6 +416,11 @@ func (s *CompactService) SetHookExecutor(executor HookExecutor) {
 // SetTokenEstimator sets the token estimator
 func (s *CompactService) SetTokenEstimator(estimator TokenEstimator) {
 	s.tokenEstimator = estimator
+}
+
+// SetSummaryProvider sets the model-backed summary provider.
+func (s *CompactService) SetSummaryProvider(provider SummaryProvider) {
+	s.summaryProvider = provider
 }
 
 // SetSessionTranscript sets the session transcript writer

@@ -79,6 +79,38 @@ func TestConvertToOpenAIRequest(t *testing.T) {
 	if len(got.Tools) != 1 || got.Tools[0].Type != "function" {
 		t.Fatalf("tools = %#v", got.Tools)
 	}
+	if got.MaxTokens != 1024 || got.MaxCompletionTokens != 0 {
+		t.Fatalf("token fields = max_tokens:%d max_completion_tokens:%d", got.MaxTokens, got.MaxCompletionTokens)
+	}
+}
+
+func TestOpenAIProviderMiMoCompatibility(t *testing.T) {
+	provider := NewOpenAIProvider(Config{
+		BaseURL: "https://api.xiaomimimo.com/v1",
+	}, nil, nil)
+	req := MessageRequest{
+		Model:     "mimo-v2.5-pro",
+		MaxTokens: 1024,
+		Messages: []Message{
+			{Role: "user", Content: []ContentBlock{{Type: "text", Text: "hello"}}},
+		},
+	}
+
+	got := convertToOpenAIRequest(req)
+	provider.applyCompatibility(&got, req)
+	if got.MaxTokens != 0 {
+		t.Fatalf("max_tokens = %d, want omitted", got.MaxTokens)
+	}
+	if got.MaxCompletionTokens != 1024 {
+		t.Fatalf("max_completion_tokens = %d, want 1024", got.MaxCompletionTokens)
+	}
+	thinking, ok := got.Thinking.(openAIThinking)
+	if !ok {
+		t.Fatalf("thinking = %T, want openAIThinking", got.Thinking)
+	}
+	if thinking.Type != "disabled" {
+		t.Fatalf("thinking.type = %q, want disabled", thinking.Type)
+	}
 }
 
 func TestConvertToOpenAIRequestWithAttachments(t *testing.T) {

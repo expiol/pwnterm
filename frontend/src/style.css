@@ -873,6 +873,12 @@ svg {
   --activity-border: #d2c5f3;
 }
 
+.activity-card.memory {
+  --activity-accent: #186b68;
+  --activity-soft: #e8f6f4;
+  --activity-border: #b9ddda;
+}
+
 .activity-signal {
   display: grid;
   grid-template-columns: repeat(3, 5px);

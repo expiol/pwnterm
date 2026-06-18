@@ -1,4 +1,4 @@
-package main
+package desktop
 
 import (
 	"context"
@@ -8,14 +8,23 @@ import (
 	"strings"
 	"testing"
 
+	"claude-code-go/internal/memory"
 	"claude-code-go/internal/tools"
 	"claude-code-go/internal/types"
 	"claude-code-go/pkg/api"
 )
 
+func newTestService(t *testing.T) *Service {
+	t.Helper()
+	tmp := t.TempDir()
+	return NewServiceWithConfig(ServiceConfig{
+		SettingsPath: filepath.Join(tmp, "settings.json"),
+	})
+}
+
 func TestDesktopAppSaveSettingsPersistsAndNormalizes(t *testing.T) {
 	tmp := t.TempDir()
-	app := NewDesktopApp()
+	app := newTestService(t)
 	app.settingsPath = filepath.Join(tmp, "settings.json")
 
 	settings := AppSettings{
@@ -59,7 +68,7 @@ func TestDesktopAppSaveSettingsPersistsAndNormalizes(t *testing.T) {
 }
 
 func TestDesktopAppDefaultsProviderFields(t *testing.T) {
-	app := NewDesktopApp()
+	app := newTestService(t)
 	got := app.withResolvedDefaults(AppSettings{
 		Provider: api.ProviderOpenAI,
 		Model:    "mimo-v2.5-pro",
@@ -95,7 +104,7 @@ func TestDesktopAppDefaultsProviderFields(t *testing.T) {
 
 func TestLegacySettingsMigrateSmallToolLimitToAutoDefault(t *testing.T) {
 	tmp := t.TempDir()
-	app := NewDesktopApp()
+	app := newTestService(t)
 	app.settingsPath = filepath.Join(tmp, "settings.json")
 	data := []byte(`{
 		"provider": "openai",
@@ -177,24 +186,35 @@ func TestNewStreamTurnBudgetFixedModeKeepsHardLimit(t *testing.T) {
 }
 
 func TestCleanPersistedChatMessagesRemovesAssistantStart(t *testing.T) {
-	got := cleanPersistedChatMessages([]ChatMessage{
-		{Type: "message", Role: "user", Content: "hi"},
-		{Type: "assistant_start", Role: "assistant"},
-		{Type: "result", Role: "system", Content: "done"},
-	})
-	if len(got) != 2 {
-		t.Fatalf("cleaned messages = %#v, want two", got)
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.memory = memory.NewManager(memory.NewStore(filepath.Join(tmp, "history")))
+
+	app.emitChatEvent(ChatMessage{Type: "message", Role: "user", Content: "hi", Timestamp: 1})
+	app.emitChatEvent(ChatMessage{Type: "assistant_start", Role: "assistant", Timestamp: 2})
+	app.emitChatEvent(ChatMessage{Type: "result", Role: "system", Content: "done", Timestamp: 3})
+
+	sessions, err := app.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
 	}
-	for _, message := range got {
+	if len(sessions) != 1 {
+		t.Fatalf("sessions = %#v, want one", sessions)
+	}
+	session, err := app.LoadSession(sessions[0].ID)
+	if err != nil {
+		t.Fatalf("LoadSession() error = %v", err)
+	}
+	for _, message := range session.Messages {
 		if message.Type == "assistant_start" {
-			t.Fatalf("assistant_start was not removed: %#v", got)
+			t.Fatalf("assistant_start was not persisted: %#v", session.Messages)
 		}
 	}
 }
 
 func TestPermissionRulesPersistAndDeny(t *testing.T) {
 	tmp := t.TempDir()
-	app := NewDesktopApp()
+	app := newTestService(t)
 	app.settingsPath = filepath.Join(tmp, "settings.json")
 	app.auditPath = filepath.Join(tmp, "audit.log")
 
@@ -229,7 +249,7 @@ func TestPermissionRulesPersistAndDeny(t *testing.T) {
 
 func TestSessionPermissionRuleDoesNotPersist(t *testing.T) {
 	tmp := t.TempDir()
-	app := NewDesktopApp()
+	app := newTestService(t)
 	app.settingsPath = filepath.Join(tmp, "settings.json")
 	app.auditPath = filepath.Join(tmp, "audit.log")
 	app.settings = app.withResolvedDefaults(AppSettings{
@@ -258,7 +278,7 @@ func TestSessionPermissionRuleDoesNotPersist(t *testing.T) {
 
 func TestSandboxBlocksPathOutsideWorkspace(t *testing.T) {
 	tmp := t.TempDir()
-	app := NewDesktopApp()
+	app := newTestService(t)
 	app.settings = app.withResolvedDefaults(AppSettings{
 		Provider:    api.ProviderOpenAI,
 		Model:       "mimo-v2.5-pro",
@@ -277,7 +297,7 @@ func TestSandboxBlocksPathOutsideWorkspace(t *testing.T) {
 
 func TestFullAccessAllowsHighRiskCommand(t *testing.T) {
 	tmp := t.TempDir()
-	app := NewDesktopApp()
+	app := newTestService(t)
 	app.settingsPath = filepath.Join(tmp, "settings.json")
 	app.auditPath = filepath.Join(tmp, "audit.log")
 	app.settings = app.withResolvedDefaults(AppSettings{
@@ -323,7 +343,7 @@ func TestWriteToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
 		t.Fatalf("mkdir .git: %v", err)
 	}
-	app := NewDesktopApp()
+	app := newTestService(t)
 	repo := ToolRepository{
 		ID:          "builtin-nuclei",
 		Name:        "Nuclei",

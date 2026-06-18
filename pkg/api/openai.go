@@ -42,6 +42,7 @@ func NewOpenAIProvider(config Config, httpClient, streamClient *http.Client) *Op
 // CreateMessage sends a message request.
 func (p *OpenAIProvider) CreateMessage(ctx context.Context, req MessageRequest) (*MessageResponse, error) {
 	openAIReq := convertToOpenAIRequest(req)
+	p.applyCompatibility(&openAIReq, req)
 
 	body, err := json.Marshal(openAIReq)
 	if err != nil {
@@ -76,6 +77,7 @@ func (p *OpenAIProvider) StreamMessage(ctx context.Context, req MessageRequest, 
 func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, onChunk func(chunk StreamChunk) error) error {
 	req.Stream = true
 	openAIReq := convertToOpenAIRequest(req)
+	p.applyCompatibility(&openAIReq, req)
 
 	body, err := json.Marshal(openAIReq)
 	if err != nil {
@@ -175,14 +177,16 @@ func (p *OpenAIProvider) setHeaders(req *http.Request) {
 }
 
 type openAIChatRequest struct {
-	Model       string          `json:"model"`
-	Messages    []openAIMessage `json:"messages"`
-	MaxTokens   int             `json:"max_tokens,omitempty"`
-	Temperature *float64        `json:"temperature,omitempty"`
-	Tools       []openAITool    `json:"tools,omitempty"`
-	ToolChoice  interface{}     `json:"tool_choice,omitempty"`
-	Stream      bool            `json:"stream,omitempty"`
-	Metadata    interface{}     `json:"metadata,omitempty"`
+	Model               string          `json:"model"`
+	Messages            []openAIMessage `json:"messages"`
+	MaxTokens           int             `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
+	Temperature         *float64        `json:"temperature,omitempty"`
+	Tools               []openAITool    `json:"tools,omitempty"`
+	ToolChoice          interface{}     `json:"tool_choice,omitempty"`
+	Thinking            interface{}     `json:"thinking,omitempty"`
+	Stream              bool            `json:"stream,omitempty"`
+	Metadata            interface{}     `json:"metadata,omitempty"`
 }
 
 type openAIMessage struct {
@@ -221,6 +225,11 @@ type openAIStreamToolCall struct {
 	ID        string
 	Name      string
 	Arguments string
+}
+
+type openAIThinking struct {
+	Type         string `json:"type,omitempty"`
+	BudgetTokens int    `json:"budget_tokens,omitempty"`
 }
 
 type openAIToolFunction struct {
@@ -289,6 +298,33 @@ func convertToOpenAIRequest(req MessageRequest) openAIChatRequest {
 		openAIReq.ToolChoice = "auto"
 	}
 	return openAIReq
+}
+
+func (p *OpenAIProvider) applyCompatibility(openAIReq *openAIChatRequest, req MessageRequest) {
+	if openAIReq == nil {
+		return
+	}
+	if !isMiMoCompatible(p.baseURL, req.Model) {
+		return
+	}
+	if openAIReq.MaxTokens > 0 {
+		openAIReq.MaxCompletionTokens = openAIReq.MaxTokens
+		openAIReq.MaxTokens = 0
+	}
+	if req.Thinking != nil {
+		openAIReq.Thinking = openAIThinking{
+			Type:         req.Thinking.Type,
+			BudgetTokens: req.Thinking.BudgetToken,
+		}
+	} else {
+		openAIReq.Thinking = openAIThinking{Type: "disabled"}
+	}
+}
+
+func isMiMoCompatible(baseURL, model string) bool {
+	baseURL = strings.ToLower(strings.TrimSpace(baseURL))
+	model = strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(baseURL, "xiaomimimo.com") || strings.HasPrefix(model, "mimo-")
 }
 
 func convertToOpenAIMessages(req MessageRequest) []openAIMessage {

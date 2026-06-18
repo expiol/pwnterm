@@ -37,6 +37,7 @@ const state = {
   commandMenuOpen: false,
   commandIndex: 0,
   toolRepositoryOperations: {},
+  memoryCompaction: null,
   scroll: {
     settingsTop: 0,
     messagesTop: 0,
@@ -143,6 +144,11 @@ const uiText = {
       fallbackCommandLabel: '安全研判',
       fallbackCommandDetail: '正在构建证据链与验证路径',
       engineRunning: (label) => `${label}引擎运行中`,
+      compactingMemory: '正在压缩记忆',
+      compactingMemoryDetail: '整理旧上下文',
+      compactingMemoryStep1: '提取关键线索',
+      compactingMemoryStep2: '生成连续摘要',
+      compactingMemoryStep3: '保留最近消息',
       toolStarted: '工具调用已发起',
     },
     slash: {
@@ -374,6 +380,11 @@ const uiText = {
       fallbackCommandLabel: 'Security analysis',
       fallbackCommandDetail: 'Building evidence and validation paths',
       engineRunning: (label) => `${label} engine running`,
+      compactingMemory: 'Compacting memory',
+      compactingMemoryDetail: 'Condensing prior context',
+      compactingMemoryStep1: 'Extract signals',
+      compactingMemoryStep2: 'Write summary',
+      compactingMemoryStep3: 'Keep recent turns',
       toolStarted: 'Tool call started',
     },
     slash: {
@@ -811,6 +822,10 @@ function renderSessionItem(session) {
 }
 
 function renderChat() {
+  const renderedMessages = [
+    ...state.messages.map(renderMessage),
+    renderMemoryCompactionActivity(),
+  ].filter(Boolean).join('');
   return `
     <header class="topbar">
       <div class="topbar-title">
@@ -826,7 +841,7 @@ function renderChat() {
     </header>
     <section class="session-grid">
       <div class="messages" id="messages">
-        ${state.messages.length ? state.messages.map(renderMessage).join('') : renderEmptyState()}
+        ${renderedMessages || renderEmptyState()}
       </div>
     </section>
     <form class="composer ${state.dragActive ? 'drag-active' : ''}" id="composer" style="--wails-drop-target: drop;">
@@ -970,6 +985,38 @@ function renderAssistantActivity(message) {
         <div class="activity-head">
           <strong>${escapeHtml(tf('chat.engineRunning', command.label))}</strong>
           <span>${escapeHtml(command.command)}</span>
+        </div>
+        <div class="activity-meter" aria-hidden="true"><span></span></div>
+        <div class="activity-steps">
+          ${steps.map((step) => `<span>${escapeHtml(step)}</span>`).join('')}
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderMemoryCompactionActivity() {
+  const event = state.memoryCompaction;
+  if (!event || event.running !== true) return '';
+  const detail = event.beforeTokens
+    ? `${t('chat.compactingMemoryDetail')} · ${Math.round(Number(event.beforeTokens) / 1000)}k tokens`
+    : t('chat.compactingMemoryDetail');
+  const steps = [
+    t('chat.compactingMemoryStep1'),
+    t('chat.compactingMemoryStep2'),
+    t('chat.compactingMemoryStep3'),
+  ];
+  return `
+    <article class="activity-card memory">
+      <div class="activity-signal" aria-hidden="true">
+        <span></span>
+        <span></span>
+        <span></span>
+      </div>
+      <div class="activity-body">
+        <div class="activity-head">
+          <strong>${escapeHtml(t('chat.compactingMemory'))}</strong>
+          <span>${escapeHtml(detail)}</span>
         </div>
         <div class="activity-meter" aria-hidden="true"><span></span></div>
         <div class="activity-steps">
@@ -1305,6 +1352,7 @@ function bindShellEvents() {
       state.activeTab = 'chat';
       state.activeSessionId = session.id || '';
       state.messages = normalizeSessionMessages(session.messages || []);
+      state.memoryCompaction = null;
       state.streamingMessageId = '';
       await refreshSessions();
       render({ stickToBottom: true });
@@ -1320,6 +1368,7 @@ function bindShellEvents() {
       if (state.activeSessionId === id) {
         state.activeSessionId = '';
         state.messages = [];
+        state.memoryCompaction = null;
         state.streamingMessageId = '';
       }
       await refreshSessions();
@@ -1537,6 +1586,7 @@ async function startEmptyConversation() {
   await backend.ResetConversation();
   state.messages = [];
   state.activeSessionId = '';
+  state.memoryCompaction = null;
   state.streamingMessageId = '';
   state.composerText = '';
   state.attachments = [];
@@ -1908,6 +1958,23 @@ function applyChatEvent(message) {
       state.streamingMessageId = '';
       refreshSessions().then(() => scheduleRender());
     }
+  }
+  scheduleRender();
+}
+
+function applyMemoryCompactEvent(event) {
+  if (!event) return;
+  const eventSession = event.sessionId || '';
+  if (eventSession && state.activeSessionId && eventSession !== state.activeSessionId) {
+    return;
+  }
+  if (eventSession && !state.activeSessionId) {
+    state.activeSessionId = eventSession;
+  }
+  if (event.running === true) {
+    state.memoryCompaction = event;
+  } else if (!eventSession || !state.memoryCompaction?.sessionId || eventSession === state.memoryCompaction.sessionId) {
+    state.memoryCompaction = null;
   }
   scheduleRender();
 }
@@ -2622,6 +2689,7 @@ async function bootstrap() {
 
 bootstrap();
 backend.EventsOn?.('chat:event', applyChatEvent);
+backend.EventsOn?.('memory:compact', applyMemoryCompactEvent);
 backend.EventsOn?.('permission:request', applyPermissionRequest);
 backend.EventsOn?.('tool-repository:progress', applyToolRepositoryProgress);
 if (window.go?.main?.DesktopApp) {
