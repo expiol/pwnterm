@@ -106,19 +106,17 @@ func (t *WebSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 // Skill Tool
 // =============================================================================
 
-// SkillTool executes predefined skills.
+// SkillTool loads Codex-style Agent Skill instructions.
 type SkillTool struct {
 	*BaseTool
-	skills map[string]SkillDefinition
 }
 
-// SkillDefinition represents a predefined skill.
+// SkillDefinition represents a discovered Codex-style Agent Skill.
 type SkillDefinition struct {
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Prompt      string            `json:"prompt"`
-	Tools       []string          `json:"tools,omitempty"`
-	Parameters  map[string]string `json:"parameters,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Path        string `json:"path,omitempty"`
+	Source      string `json:"source,omitempty"`
 }
 
 // NewSkillTool creates a new skill tool.
@@ -126,56 +124,124 @@ func NewSkillTool() *SkillTool {
 	return &SkillTool{
 		BaseTool: &BaseTool{
 			name:        constants.ToolSkill,
-			description: "Execute predefined skills for common tasks",
+			description: "Load Codex-style Agent Skill instructions from SKILL.md files discovered in the current project.",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
 				Properties: map[string]map[string]interface{}{
 					"skill_name": {
 						"type":        "string",
-						"description": "The name of the skill to execute",
-					},
-					"parameters": {
-						"type":        "object",
-						"description": "Parameters to pass to the skill",
+						"description": "The name from a discovered SKILL.md frontmatter block.",
 					},
 				},
 				Required: []string{"skill_name"},
 			},
 			isEnabled:  true,
-			isReadOnly: false,
+			isReadOnly: true,
 		},
-		skills: make(map[string]SkillDefinition),
 	}
 }
 
-// RegisterSkill registers a new skill.
-func (t *SkillTool) RegisterSkill(skill SkillDefinition) {
-	t.skills[skill.Name] = skill
+// Description returns the Agent Skills available from the active working directory.
+func (t *SkillTool) Description(ctx context.Context, input json.RawMessage, options types.ToolOptions) (string, error) {
+	skills, loadErrs := LoadSkillDefinitions(options.Cwd)
+
+	var b strings.Builder
+	b.WriteString("Load Codex-style Agent Skill instructions by name. A skill is a directory containing SKILL.md frontmatter with name and description; after loading it, follow the returned instructions and use ordinary tools for any work.")
+	if len(skills) == 0 {
+		if len(loadErrs) > 0 {
+			b.WriteString(" No valid skills were loaded; some skill files had errors.")
+		}
+		return b.String(), nil
+	}
+	b.WriteString(" Available skills:")
+	for _, skill := range skills {
+		b.WriteString("\n- ")
+		b.WriteString(skill.Name)
+		if skill.Description != "" {
+			b.WriteString(": ")
+			b.WriteString(skill.Description)
+		}
+	}
+	if len(loadErrs) > 0 {
+		b.WriteString("\nSome skill files could not be loaded; ignore malformed entries unless the user asks to fix them.")
+	}
+	return b.String(), nil
 }
 
-// Call executes a skill.
+// Call loads a skill's SKILL.md instructions.
 func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
 	var input struct {
-		SkillName  string                 `json:"skill_name"`
-		Parameters map[string]interface{} `json:"parameters,omitempty"`
+		SkillName string `json:"skill_name"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
-
-	skill, ok := t.skills[input.SkillName]
-	if !ok {
+	input.SkillName = strings.TrimSpace(input.SkillName)
+	if input.SkillName == "" {
 		return &types.ToolResult{
-			Error:     fmt.Errorf("skill '%s' not found", input.SkillName),
-			ToolUseID: toolCtx.ToolUseId,
+			Error:     fmt.Errorf("skill_name is required"),
+			ToolUseID: skillToolUseID(toolCtx),
 		}, nil
 	}
 
-	// Execute skill (placeholder - actual implementation would expand prompt)
+	cwd := ""
+	if toolCtx != nil {
+		cwd = toolCtx.Options.Cwd
+	}
+	skills, loadErrs := LoadSkillDefinitions(cwd)
+	for _, skill := range skills {
+		if skill.Name != input.SkillName {
+			continue
+		}
+		content, err := os.ReadFile(skill.Path)
+		if err != nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("failed to read skill %q: %w", skill.Name, err),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+		return &types.ToolResult{
+			Output:    formatSkillInstructions(skill, string(content)),
+			ToolUseID: skillToolUseID(toolCtx),
+		}, nil
+	}
+
+	message := fmt.Sprintf("skill %q not found", input.SkillName)
+	if len(loadErrs) > 0 {
+		message += "; one or more SKILL.md files failed to load"
+	}
 	return &types.ToolResult{
-		Output:    fmt.Sprintf("Skill '%s' executed: %s", skill.Name, skill.Description),
-		ToolUseID: toolCtx.ToolUseId,
+		Error:     fmt.Errorf("%s", message),
+		ToolUseID: skillToolUseID(toolCtx),
 	}, nil
+}
+
+func formatSkillInstructions(skill SkillDefinition, content string) string {
+	var b strings.Builder
+	b.WriteString("Skill: ")
+	b.WriteString(skill.Name)
+	if skill.Description != "" {
+		b.WriteString("\nDescription: ")
+		b.WriteString(skill.Description)
+	}
+	if skill.Source != "" {
+		b.WriteString("\nSource: ")
+		b.WriteString(skill.Source)
+	}
+	if skill.Path != "" {
+		b.WriteString("\nPath: ")
+		b.WriteString(skill.Path)
+	}
+	b.WriteString("\n\n")
+	b.WriteString(content)
+	return b.String()
+}
+
+func skillToolUseID(toolCtx *types.ToolContext) string {
+	if toolCtx == nil {
+		return ""
+	}
+	return toolCtx.ToolUseId
 }
 
 // =============================================================================

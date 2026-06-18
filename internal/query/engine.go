@@ -432,7 +432,7 @@ func (e *QueryEngine) convertToolsForAPI() []api.ToolDefinition {
 	tools := make([]api.ToolDefinition, 0, len(e.config.Tools))
 	for _, tool := range e.config.Tools {
 		schema := tool.InputSchema()
-		description, err := tool.Description(context.Background(), nil, types.ToolOptions{})
+		description, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: e.config.Cwd})
 		if err != nil {
 			description = tool.Name() // Fallback to tool name
 		}

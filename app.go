@@ -3,18 +3,11 @@ package main
 import (
 	"context"
 	"crypto/sha1"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
-	urlpath "path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -51,7 +44,6 @@ type DesktopApp struct {
 	settingsPath string
 	historyDir   string
 	auditPath    string
-	toolsDir     string
 	currentID    string
 	engine       *query.QueryEngine
 	messages     []api.Message
@@ -131,8 +123,8 @@ type ToolRepository struct {
 	Error       string `json:"error,omitempty"`
 }
 
-// ToolRepositoryProgressEvent is emitted while a repository is being cloned,
-// updated, or persisted so the settings UI can show live progress.
+// ToolRepositoryProgressEvent is emitted while a repository-backed skill is
+// created, refreshed, or persisted so the settings UI can show live progress.
 type ToolRepositoryProgressEvent struct {
 	ID         string          `json:"id"`
 	Phase      string          `json:"phase"`
@@ -218,13 +210,11 @@ func NewDesktopApp() *DesktopApp {
 		path = "autopentest-go-settings.json"
 	}
 	historyDir := filepath.Join(filepath.Dir(path), "history")
-	toolsDir := filepath.Join(filepath.Dir(path), "tools")
 	return &DesktopApp{
 		settings:           defaultSettings(),
 		settingsPath:       path,
 		historyDir:         historyDir,
 		auditPath:          filepath.Join(filepath.Dir(path), "audit.log"),
-		toolsDir:           toolsDir,
 		permissionManager:  utils.NewPermissionManager(),
 		pendingPermissions: make(map[string]chan DesktopPermissionDecision),
 	}
@@ -234,7 +224,9 @@ func NewDesktopApp() *DesktopApp {
 func (a *DesktopApp) Startup(ctx context.Context) {
 	a.ctx = ctx
 	if settings, err := a.loadSettings(); err == nil {
+		settings.ToolRepositories = a.syncToolRepositorySkills(settings.Cwd, settings.ToolRepositories)
 		a.settings = settings
+		_ = a.saveSettings(settings)
 	}
 	a.mu.Lock()
 	a.configurePermissionManagerLocked()
@@ -269,7 +261,8 @@ func (a *DesktopApp) SaveSettings(settings AppSettings) error {
 	projectRules, sessionRules := splitPermissionRulesByScope(normalized.PermissionRules)
 	normalized.PermissionRules = normalizeDesktopPermissionRules(projectRules, "project")
 	a.sessionPermissionRules = normalizeDesktopPermissionRules(sessionRules, "session")
-	normalized.ToolRepositories = normalizeToolRepositories(normalized.ToolRepositories, a.toolsDir)
+	normalized.ToolRepositories = normalizeToolRepositories(normalized.ToolRepositories, normalized.Cwd)
+	normalized.ToolRepositories = a.syncToolRepositorySkills(normalized.Cwd, normalized.ToolRepositories)
 
 	a.settings = normalized
 	a.configurePermissionManagerLocked()
@@ -537,7 +530,7 @@ func (a *DesktopApp) RespondPermission(decision DesktopPermissionDecision) error
 	}
 }
 
-// AddToolRepository downloads and registers a user-provided Go/security tool repository.
+// AddToolRepository registers a user-provided Go/security tool repository as a project skill.
 func (a *DesktopApp) AddToolRepository(input ToolRepositoryInput) (ToolRepository, error) {
 	repoURL := strings.TrimSpace(input.Repository)
 	if repoURL == "" {
@@ -552,18 +545,18 @@ func (a *DesktopApp) AddToolRepository(input ToolRepositoryInput) (ToolRepositor
 		name = repoNameFromURL(repoURL)
 	}
 	id := stableRepoID(name, repoURL)
-	localPath := filepath.Join(a.toolsDir, id)
+	cwd := a.GetSettings().Cwd
 	repo := ToolRepository{
 		ID:         id,
 		Name:       name,
 		Repository: repoURL,
-		LocalPath:  localPath,
+		LocalPath:  toolRepositorySkillDir(cwd, ToolRepository{ID: id, Name: name, Repository: repoURL}),
 		Category:   "Custom",
 		Enabled:    true,
 	}
 
-	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备下载工具仓库...", true, nil, nil)
-	if err := a.installOrUpdateToolRepositoryWithProgress(&repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
+	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备创建工具 Skill...", true, nil, nil)
+	if err := a.writeToolRepositorySkill(cwd, &repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
 		repo.Error = err.Error()
 	} else {
 		repo.Installed = true
@@ -572,16 +565,16 @@ func (a *DesktopApp) AddToolRepository(input ToolRepositoryInput) (ToolRepositor
 
 	a.mu.Lock()
 	repositories := upsertToolRepository(a.settings.ToolRepositories, repo)
-	a.settings.ToolRepositories = normalizeToolRepositories(repositories, a.toolsDir)
+	a.settings.ToolRepositories = normalizeToolRepositories(repositories, a.settings.Cwd)
 	if err := a.saveSettings(a.settings); err != nil {
 		a.mu.Unlock()
 		return ToolRepository{}, err
 	}
 	a.mu.Unlock()
 	if repo.Error != "" {
-		a.emitToolRepositoryProgress(repo.ID, "error", "工具仓库下载失败", false, &repo, errors.New(repo.Error))
+		a.emitToolRepositoryProgress(repo.ID, "error", "工具 Skill 创建失败", false, &repo, errors.New(repo.Error))
 	} else {
-		a.emitToolRepositoryProgress(repo.ID, "complete", "工具仓库已添加", false, &repo, nil)
+		a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已添加", false, &repo, nil)
 	}
 	return repo, nil
 }
@@ -602,20 +595,25 @@ func (a *DesktopApp) SetToolRepositoryEnabled(id string, enabled bool) (ToolRepo
 	}
 	repo := a.settings.ToolRepositories[index]
 	repo.Enabled = enabled
+	cwd := a.settings.Cwd
 	a.settings.ToolRepositories[index] = repo
 	if !enabled {
+		_ = a.removeToolRepositorySkill(cwd, repo)
+		repo.Installed = false
+		repo.Error = ""
+		a.settings.ToolRepositories[index] = repo
 		err := a.saveSettings(a.settings)
 		a.mu.Unlock()
 		if err == nil {
-			a.emitToolRepositoryProgress(repo.ID, "complete", "工具插件已关闭", false, &repo, nil)
+			a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已关闭", false, &repo, nil)
 		}
 		return repo, err
 	}
 	a.mu.Unlock()
 
-	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备启用工具插件...", true, nil, nil)
+	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备启用工具 Skill...", true, nil, nil)
 	if !repo.Installed {
-		if err := a.installOrUpdateToolRepositoryWithProgress(&repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
+		if err := a.writeToolRepositorySkill(cwd, &repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
 			repo.Error = err.Error()
 			repo.Installed = false
 		} else {
@@ -641,9 +639,9 @@ func (a *DesktopApp) SetToolRepositoryEnabled(id string, enabled bool) (ToolRepo
 		return repo, err
 	}
 	if repo.Error != "" {
-		a.emitToolRepositoryProgress(repo.ID, "error", "工具插件安装失败", false, &repo, errors.New(repo.Error))
+		a.emitToolRepositoryProgress(repo.ID, "error", "工具 Skill 创建失败", false, &repo, errors.New(repo.Error))
 	} else {
-		a.emitToolRepositoryProgress(repo.ID, "complete", "工具插件已启用", false, &repo, nil)
+		a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已启用", false, &repo, nil)
 	}
 	return repo, nil
 }
@@ -666,21 +664,20 @@ func (a *DesktopApp) RemoveToolRepository(id string) error {
 		return fmt.Errorf("tool repository not found")
 	}
 	a.settings.ToolRepositories = next
+	cwd := a.settings.Cwd
 	err := a.saveSettings(a.settings)
 	a.mu.Unlock()
 	if err != nil {
 		return err
 	}
+	_ = a.removeToolRepositorySkill(cwd, *removed)
 	if removed.BuiltIn {
 		return nil
-	}
-	if removed.LocalPath != "" {
-		_ = os.RemoveAll(removed.LocalPath)
 	}
 	return nil
 }
 
-// RefreshToolRepository pulls the latest changes for a registered repository.
+// RefreshToolRepository refreshes the generated project skill for a registered repository.
 func (a *DesktopApp) RefreshToolRepository(id string) (ToolRepository, error) {
 	a.mu.Lock()
 	index := -1
@@ -695,10 +692,11 @@ func (a *DesktopApp) RefreshToolRepository(id string) (ToolRepository, error) {
 		return ToolRepository{}, fmt.Errorf("tool repository not found")
 	}
 	repo := a.settings.ToolRepositories[index]
+	cwd := a.settings.Cwd
 	a.mu.Unlock()
 
-	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备更新工具仓库...", true, nil, nil)
-	if err := a.installOrUpdateToolRepositoryWithProgress(&repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
+	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备刷新工具 Skill...", true, nil, nil)
+	if err := a.writeToolRepositorySkill(cwd, &repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
 		repo.Error = err.Error()
 		repo.Installed = false
 	} else {
@@ -713,9 +711,9 @@ func (a *DesktopApp) RefreshToolRepository(id string) (ToolRepository, error) {
 	a.mu.Unlock()
 	if err == nil {
 		if repo.Error != "" {
-			a.emitToolRepositoryProgress(repo.ID, "error", "工具仓库更新失败", false, &repo, errors.New(repo.Error))
+			a.emitToolRepositoryProgress(repo.ID, "error", "工具 Skill 刷新失败", false, &repo, errors.New(repo.Error))
 		} else {
-			a.emitToolRepositoryProgress(repo.ID, "complete", "工具仓库已更新", false, &repo, nil)
+			a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已刷新", false, &repo, nil)
 		}
 	}
 	return repo, err
@@ -830,7 +828,7 @@ func (a *DesktopApp) runStreamTurn(ctx context.Context, turnID, prompt string) (
 			MaxTokens: 4096,
 			Messages:  messages,
 			System:    desktopSystemPrompt(settings, mode),
-			Tools:     desktopToolsForAPI(registry.List()),
+			Tools:     desktopToolsForAPI(registry.List(), settings.Cwd),
 		}
 
 		err := client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
@@ -1470,147 +1468,197 @@ func emitToolRepositoryStep(progress toolRepositoryProgressFunc, phase, message 
 	}
 }
 
-func (a *DesktopApp) installOrUpdateToolRepository(repo *ToolRepository) error {
-	return a.installOrUpdateToolRepositoryWithProgress(repo, nil)
+func (a *DesktopApp) syncToolRepositorySkills(cwd string, repositories []ToolRepository) []ToolRepository {
+	updated := make([]ToolRepository, 0, len(repositories))
+	for _, repo := range repositories {
+		repo.LocalPath = toolRepositorySkillDir(cwd, repo)
+		if repo.Enabled {
+			if err := a.writeToolRepositorySkill(cwd, &repo, nil); err != nil {
+				repo.Error = err.Error()
+				repo.Installed = false
+			} else {
+				repo.Error = ""
+				repo.Installed = true
+				if repo.LastUpdated == 0 {
+					repo.LastUpdated = time.Now().UnixMilli()
+				}
+			}
+		} else {
+			_ = a.removeToolRepositorySkill(cwd, repo)
+			repo.Installed = false
+			repo.Error = ""
+		}
+		updated = append(updated, repo)
+	}
+	return updated
 }
 
-func (a *DesktopApp) installOrUpdateToolRepositoryWithProgress(repo *ToolRepository, progress toolRepositoryProgressFunc) error {
-	emitToolRepositoryStep(progress, "prepare", "正在检查工具仓库配置...")
+func (a *DesktopApp) writeToolRepositorySkill(cwd string, repo *ToolRepository, progress toolRepositoryProgressFunc) error {
+	emitToolRepositoryStep(progress, "prepare", "正在检查工具 Skill 配置...")
 	repo.Repository = strings.TrimSpace(repo.Repository)
 	if repo.Repository == "" {
 		return fmt.Errorf("repository URL is required")
 	}
-	if repo.LocalPath == "" {
-		repo.LocalPath = filepath.Join(a.toolsDir, repo.ID)
+	if strings.TrimSpace(repo.Name) == "" {
+		repo.Name = repoNameFromURL(repo.Repository)
 	}
-	if !isPathInsideDir(repo.LocalPath, a.toolsDir) {
-		return fmt.Errorf("tool repository path must stay inside the managed tools directory")
+	if strings.TrimSpace(repo.ID) == "" {
+		repo.ID = stableRepoID(repo.Name, repo.Repository)
 	}
-	emitToolRepositoryStep(progress, "directory", "正在准备工具目录...")
-	if err := os.MkdirAll(a.toolsDir, 0755); err != nil {
+	repo.LocalPath = toolRepositorySkillDir(cwd, *repo)
+
+	skillRoot := toolRepositorySkillRoot(cwd)
+	if !pathInsideDir(repo.LocalPath, skillRoot) {
+		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+	}
+	emitToolRepositoryStep(progress, "directory", "正在准备 Skill 目录...")
+	if err := os.MkdirAll(repo.LocalPath, 0755); err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(repo.LocalPath, ".git")); err == nil {
-		emitToolRepositoryStep(progress, "git-fetch", "发现已安装仓库，正在同步远端...")
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if err := updateManagedGitRepositoryWithProgress(ctx, repo, progress); err != nil {
-			return err
-		}
-		emitToolRepositoryStep(progress, "icon", "正在刷新工具图标...")
-		_ = a.ensureToolIcon(repo)
-		return nil
+	emitToolRepositoryStep(progress, "skill-write", "正在写入 SKILL.md...")
+	if err := os.WriteFile(filepath.Join(repo.LocalPath, "SKILL.md"), []byte(toolRepositorySkillMarkdown(*repo)), 0644); err != nil {
+		return err
 	}
-	if _, err := os.Stat(repo.LocalPath); err == nil {
-		return fmt.Errorf("tool directory exists but is not a git repository")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	args := []string{"clone", "--depth", "1", "--single-branch"}
-	emitToolRepositoryStep(progress, "git-remote", "正在解析远端默认分支...")
-	if branch, err := remoteDefaultGitBranch(ctx, repo.Repository); err == nil && branch != "" {
-		args = append(args, "--branch", branch)
-	}
-	args = append(args, repo.Repository, repo.LocalPath)
-	emitToolRepositoryStep(progress, "git-clone", "正在执行 git clone...")
-	if err := runGitCommand(ctx, args...); err != nil {
-		return fmt.Errorf("git clone failed: %w", err)
-	}
-	emitToolRepositoryStep(progress, "icon", "正在获取工具图标...")
-	_ = a.ensureToolIcon(repo)
+	repo.Error = ""
+	repo.Installed = true
+	repo.LastUpdated = time.Now().UnixMilli()
 	return nil
 }
 
-func updateManagedGitRepository(ctx context.Context, repo *ToolRepository) error {
-	return updateManagedGitRepositoryWithProgress(ctx, repo, nil)
+func (a *DesktopApp) removeToolRepositorySkill(cwd string, repo ToolRepository) error {
+	skillDir := toolRepositorySkillDir(cwd, repo)
+	if !pathInsideDir(skillDir, toolRepositorySkillRoot(cwd)) {
+		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+	}
+	return os.RemoveAll(skillDir)
 }
 
-func updateManagedGitRepositoryWithProgress(ctx context.Context, repo *ToolRepository, progress toolRepositoryProgressFunc) error {
-	emitToolRepositoryStep(progress, "git-remote", "正在更新 git remote...")
-	if err := runGitCommand(ctx, "-C", repo.LocalPath, "remote", "set-url", "origin", repo.Repository); err != nil {
-		if addErr := runGitCommand(ctx, "-C", repo.LocalPath, "remote", "add", "origin", repo.Repository); addErr != nil {
-			return fmt.Errorf("git remote update failed: %w", err)
-		}
+func toolRepositorySkillRoot(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		cwd, _ = os.Getwd()
 	}
-
-	emitToolRepositoryStep(progress, "git-branch", "正在确认默认分支...")
-	branches := uniqueStrings(remoteDefaultGitBranchOrEmpty(ctx, repo.Repository), currentGitBranchOrEmpty(ctx, repo.LocalPath), "main", "master")
-	var lastErr error
-	for _, branch := range branches {
-		if branch == "" {
-			continue
-		}
-		emitToolRepositoryStep(progress, "git-fetch", fmt.Sprintf("正在执行 git fetch origin %s...", branch))
-		if err := runGitCommand(ctx, "-C", repo.LocalPath, "fetch", "--depth", "1", "origin", branch); err != nil {
-			lastErr = fmt.Errorf("git fetch failed: %w", err)
-			continue
-		}
-		emitToolRepositoryStep(progress, "git-merge", "正在快进合并 FETCH_HEAD...")
-		if err := runGitCommand(ctx, "-C", repo.LocalPath, "merge", "--ff-only", "FETCH_HEAD"); err != nil {
-			lastErr = fmt.Errorf("git fast-forward failed: %w", err)
-			continue
-		}
-		_ = runGitCommand(ctx, "-C", repo.LocalPath, "remote", "set-head", "origin", "-a")
-		return nil
-	}
-	if lastErr != nil {
-		return lastErr
-	}
-	return fmt.Errorf("git update failed: default branch could not be resolved")
+	return filepath.Join(cwd, ".agents", "skills")
 }
 
-func remoteDefaultGitBranchOrEmpty(ctx context.Context, repository string) string {
-	branch, err := remoteDefaultGitBranch(ctx, repository)
-	if err != nil {
-		return ""
-	}
-	return branch
+func toolRepositorySkillDir(cwd string, repo ToolRepository) string {
+	return filepath.Join(toolRepositorySkillRoot(cwd), toolRepositorySkillName(repo))
 }
 
-func remoteDefaultGitBranch(ctx context.Context, repository string) (string, error) {
-	output, err := gitCommandOutput(ctx, "ls-remote", "--symref", repository, "HEAD")
-	if err != nil {
-		return "", err
+func toolRepositorySkillName(repo ToolRepository) string {
+	source := strings.TrimSpace(repo.ID)
+	if source == "" {
+		source = stableRepoID(repo.Name, repo.Repository)
 	}
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 && fields[0] == "ref:" && fields[2] == "HEAD" {
-			branch := strings.TrimPrefix(fields[1], "refs/heads/")
-			if branch != "" && branch != fields[1] {
-				return branch, nil
+	slug := strings.ToLower(source)
+	slug = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			return r
+		}
+		return '-'
+	}, slug)
+	slug = strings.Join(strings.FieldsFunc(slug, func(r rune) bool { return r == '-' }), "-")
+	if slug == "" {
+		slug = "tool"
+	}
+	if !strings.HasPrefix(slug, "autopentest-") {
+		slug = "autopentest-" + slug
+	}
+	if len(slug) > 64 {
+		sum := sha1.Sum([]byte(source))
+		suffix := fmt.Sprintf("-%x", sum[:4])
+		prefixLen := 64 - len(suffix)
+		slug = strings.TrimRight(slug[:prefixLen], "-") + suffix
+	}
+	return slug
+}
+
+func toolRepositorySkillMarkdown(repo ToolRepository) string {
+	skillName := toolRepositorySkillName(repo)
+	displayName := strings.TrimSpace(repo.Name)
+	if displayName == "" {
+		displayName = repoNameFromURL(repo.Repository)
+	}
+	displayName = oneLine(displayName)
+	commandName := toolRepositoryCommandName(repo)
+	description := strings.TrimSpace(repo.Description)
+	if description == "" {
+		description = fmt.Sprintf("Security tool repository for %s.", displayName)
+	}
+	repository := oneLine(repo.Repository)
+	frontmatterDescription := oneLine(fmt.Sprintf("Use inside AutoPentest Go when the user asks to work with the authorized %s security tool or its repository guidance. Prefer PATH-installed commands and do not build or install the repository unless explicitly requested.", displayName))
+
+	return fmt.Sprintf(`---
+name: %s
+description: %s
+---
+
+# %s
+
+Use this skill for authorized security assessment, defensive validation, or local project maintenance involving %s.
+
+## Tool Metadata
+
+- Display name: %s
+- Suggested command: %s
+- Repository: %s
+- Category: %s
+- Description: %s
+
+## Workflow
+
+1. Confirm the user has provided an authorized scope, local artifact, or explicit defensive objective.
+2. Prefer the PATH-installed command. Check it with `+"`command -v %s`"+` before planning execution.
+3. Treat the repository as documentation and capability context. Do not clone, build, install, or update it unless the user explicitly asks.
+4. If the repository provides `+"`autopentest-tool.json`"+` or `+"`.autopentest/tool.json`"+`, read it as guidance for arguments, inputs, read-only behavior, and timeouts.
+5. Run the command through ordinary Bash tooling with carefully quoted user values. Keep target values as arguments, not shell syntax.
+6. Keep output bounded. Store large raw outputs in project files and summarize the findings.
+7. For intrusive, destructive, high-volume, or credential-affecting actions, ask for explicit confirmation and use the narrowest viable target set.
+`, skillName, frontmatterDescription, displayName, displayName, displayName, commandName, repository, emptyAs(repo.Category, "Security tool"), oneLine(description), commandName)
+}
+
+func toolRepositoryCommandName(repo ToolRepository) string {
+	switch strings.TrimSpace(repo.ID) {
+	case "builtin-nuclei":
+		return "nuclei"
+	case "builtin-httpx":
+		return "httpx"
+	case "builtin-subfinder":
+		return "subfinder"
+	case "builtin-naabu":
+		return "naabu"
+	case "builtin-katana":
+		return "katana"
+	case "builtin-amass":
+		return "amass"
+	case "builtin-ffuf":
+		return "ffuf"
+	case "builtin-gowitness":
+		return "gowitness"
+	}
+	name := strings.ToLower(strings.TrimSpace(repo.Name))
+	name = strings.TrimPrefix(name, "owasp ")
+	name = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, name)
+	name = strings.Trim(name, "-_")
+	if name == "" {
+		name = strings.ToLower(repoNameFromURL(repo.Repository))
+		name = strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+				return r
 			}
-		}
+			return '-'
+		}, name)
+		name = strings.Trim(name, "-_")
 	}
-	return "", fmt.Errorf("remote HEAD branch not found")
+	return name
 }
 
-func currentGitBranchOrEmpty(ctx context.Context, repoPath string) string {
-	output, err := gitCommandOutput(ctx, "-C", repoPath, "branch", "--show-current")
-	if err == nil && strings.TrimSpace(output) != "" {
-		return strings.TrimSpace(output)
-	}
-	output, err = gitCommandOutput(ctx, "-C", repoPath, "symbolic-ref", "--short", "HEAD")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(output)
-}
-
-func uniqueStrings(values ...string) []string {
-	unique := make([]string, 0, len(values))
-	seen := make(map[string]bool)
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" || seen[value] {
-			continue
-		}
-		seen[value] = true
-		unique = append(unique, value)
-	}
-	return unique
-}
-
-func isPathInsideDir(path, dir string) bool {
+func pathInsideDir(path, dir string) bool {
 	path = strings.TrimSpace(path)
 	dir = strings.TrimSpace(dir)
 	if path == "" || dir == "" {
@@ -1631,297 +1679,16 @@ func isPathInsideDir(path, dir string) bool {
 	return rel != "." && rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
-func runGitCommand(ctx context.Context, args ...string) error {
-	_, err := gitCommandOutput(ctx, args...)
-	return err
+func oneLine(value string) string {
+	return strings.Join(strings.Fields(value), " ")
 }
 
-func gitCommandOutput(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	output, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(output))
-	if err != nil {
-		if text == "" {
-			text = err.Error()
-		}
-		return text, fmt.Errorf("%s", text)
+func emptyAs(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
 	}
-	return text, nil
-}
-
-func (a *DesktopApp) ensureToolIcon(repo *ToolRepository) error {
-	if repo.IconPath != "" {
-		if _, err := os.Stat(repo.IconPath); err == nil {
-			repo.IconData = localImageDataURL(repo.IconPath)
-			return nil
-		}
-	}
-	iconURLs, localIcon := firstReadmeImage(repo)
-	if len(iconURLs) == 0 && localIcon == "" {
-		return fmt.Errorf("README icon not found")
-	}
-	iconsDir := filepath.Join(a.toolsDir, "icons")
-	if err := os.MkdirAll(iconsDir, 0755); err != nil {
-		return err
-	}
-	if localIcon != "" {
-		data, err := os.ReadFile(localIcon)
-		if err != nil {
-			return err
-		}
-		if len(data) > 2*1024*1024 {
-			return fmt.Errorf("icon is too large")
-		}
-		ext := imageExtensionFromPath(localIcon, "")
-		target := filepath.Join(iconsDir, repo.ID+ext)
-		if err := os.WriteFile(target, data, 0600); err != nil {
-			return err
-		}
-		repo.IconPath = target
-		repo.IconData = imageDataURL(data, ext, "")
-		return nil
-	}
-
-	var lastErr error
-	for _, iconURL := range iconURLs {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, iconURL, nil)
-		if err != nil {
-			cancel()
-			lastErr = err
-			continue
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			cancel()
-			lastErr = err
-			continue
-		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024+1))
-		_ = resp.Body.Close()
-		cancel()
-		if readErr != nil {
-			lastErr = readErr
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			lastErr = fmt.Errorf("icon request failed: %s", resp.Status)
-			continue
-		}
-		if len(data) > 2*1024*1024 {
-			lastErr = fmt.Errorf("icon is too large")
-			continue
-		}
-		contentType := resp.Header.Get("Content-Type")
-		ext := imageExtensionFromPath(iconURL, contentType)
-		target := filepath.Join(iconsDir, repo.ID+ext)
-		if err := os.WriteFile(target, data, 0600); err != nil {
-			return err
-		}
-		repo.IconPath = target
-		repo.IconData = imageDataURL(data, ext, contentType)
-		return nil
-	}
-	if lastErr != nil {
-		return lastErr
-	}
-	return fmt.Errorf("icon request failed")
-}
-
-func firstReadmeImage(repo *ToolRepository) (remoteURLs []string, localPath string) {
-	readmePath := findReadmePath(repo.LocalPath)
-	if readmePath == "" {
-		return nil, ""
-	}
-	data, err := os.ReadFile(readmePath)
-	if err != nil {
-		return nil, ""
-	}
-	images := extractReadmeImages(string(data))
-	for _, image := range images {
-		if !looksLikeToolIcon(image) {
-			continue
-		}
-		if isRemoteURL(image) {
-			return []string{image}, ""
-		}
-		if local := resolveLocalReadmeImage(repo.LocalPath, readmePath, image); local != "" {
-			return nil, local
-		}
-		if remotes := resolveGitHubReadmeImages(repo.Repository, image); len(remotes) > 0 {
-			return remotes, ""
-		}
-	}
-	return nil, ""
-}
-
-func findReadmePath(repoPath string) string {
-	if repoPath == "" {
-		return ""
-	}
-	names := []string{"README.md", "Readme.md", "readme.md", "README.MD"}
-	for _, name := range names {
-		path := filepath.Join(repoPath, name)
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
-	}
-	return ""
-}
-
-func extractReadmeImages(markdown string) []string {
-	var images []string
-	markdownImage := regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
-	htmlImage := regexp.MustCompile(`(?i)<img\s+[^>]*src=["']([^"']+)["'][^>]*>`)
-	for _, match := range markdownImage.FindAllStringSubmatch(markdown, -1) {
-		if len(match) > 1 {
-			images = append(images, strings.TrimSpace(match[1]))
-		}
-	}
-	for _, match := range htmlImage.FindAllStringSubmatch(markdown, -1) {
-		if len(match) > 1 {
-			images = append(images, strings.TrimSpace(match[1]))
-		}
-	}
-	return images
-}
-
-func looksLikeToolIcon(image string) bool {
-	lower := strings.ToLower(image)
-	if lower == "" || strings.HasPrefix(lower, "data:") {
-		return false
-	}
-	blocked := []string{"shields.io", "badge", "goreportcard", "codecov", "codeclimate", "codefactor", "twitter", "discord", "buymeacoffee"}
-	for _, token := range blocked {
-		if strings.Contains(lower, token) {
-			return false
-		}
-	}
-	allowed := []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
-	for _, ext := range allowed {
-		if strings.Contains(lower, ext) {
-			return true
-		}
-	}
-	return strings.Contains(lower, "logo") || strings.Contains(lower, "cover") || strings.Contains(lower, "gallery")
-}
-
-func resolveLocalReadmeImage(repoPath, readmePath, image string) string {
-	if repoPath == "" || readmePath == "" || isRemoteURL(image) {
-		return ""
-	}
-	clean := strings.TrimPrefix(image, "./")
-	var candidate string
-	if strings.HasPrefix(clean, "/") {
-		candidate = filepath.Join(repoPath, strings.TrimPrefix(clean, "/"))
-	} else {
-		candidate = filepath.Join(filepath.Dir(readmePath), clean)
-	}
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate
-	}
-	return ""
-}
-
-func resolveGitHubReadmeImages(repository, image string) []string {
-	owner, repo, ok := githubOwnerRepo(repository)
-	if !ok {
-		return nil
-	}
-	clean := strings.TrimPrefix(strings.TrimPrefix(image, "./"), "/")
-	if clean == "" {
-		return nil
-	}
-	return []string{
-		fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/master/%s", owner, repo, clean),
-		fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/main/%s", owner, repo, clean),
-	}
-}
-
-func githubOwnerRepo(repository string) (owner, repo string, ok bool) {
-	repository = strings.TrimSpace(repository)
-	if strings.HasPrefix(repository, "git@github.com:") {
-		repository = strings.TrimPrefix(repository, "git@github.com:")
-		repository = strings.TrimSuffix(repository, ".git")
-		parts := strings.Split(repository, "/")
-		if len(parts) >= 2 {
-			return parts[0], parts[1], true
-		}
-		return "", "", false
-	}
-	parsed, err := url.Parse(repository)
-	if err != nil || !strings.Contains(parsed.Host, "github.com") {
-		return "", "", false
-	}
-	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-	if len(parts) < 2 {
-		return "", "", false
-	}
-	return parts[0], strings.TrimSuffix(parts[1], ".git"), true
-}
-
-func isRemoteURL(value string) bool {
-	lower := strings.ToLower(strings.TrimSpace(value))
-	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
-}
-
-func localImageDataURL(path string) string {
-	if path == "" {
-		return ""
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) == 0 || len(data) > 2*1024*1024 {
-		return ""
-	}
-	return imageDataURL(data, filepath.Ext(path), "")
-}
-
-func imageDataURL(data []byte, ext, contentType string) string {
-	mimeType := imageMimeType(ext, contentType)
-	return fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(data))
-}
-
-func imageExtensionFromPath(pathOrURL, contentType string) string {
-	ext := strings.ToLower(urlpath.Ext(pathOrURL))
-	if ext == "" {
-		ext = strings.ToLower(filepath.Ext(pathOrURL))
-	}
-	switch ext {
-	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg":
-		return ext
-	}
-	if strings.Contains(contentType, "svg") {
-		return ".svg"
-	}
-	if strings.Contains(contentType, "jpeg") || strings.Contains(contentType, "jpg") {
-		return ".jpg"
-	}
-	if strings.Contains(contentType, "webp") {
-		return ".webp"
-	}
-	if strings.Contains(contentType, "gif") {
-		return ".gif"
-	}
-	return ".png"
-}
-
-func imageMimeType(ext, contentType string) string {
-	contentType = strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
-	if strings.HasPrefix(contentType, "image/") {
-		return contentType
-	}
-	switch strings.ToLower(ext) {
-	case ".svg":
-		return "image/svg+xml"
-	case ".jpg", ".jpeg":
-		return "image/jpeg"
-	case ".webp":
-		return "image/webp"
-	case ".gif":
-		return "image/gif"
-	default:
-		return "image/png"
-	}
+	return value
 }
 
 func normalizeStreamError(ctx context.Context, err error) error {
@@ -2296,7 +2063,7 @@ Workflow instructions:
 %s`, settings.Cwd, mode.DisplayName, mode.Instructions)
 }
 
-func desktopToolsForAPI(toolList []types.Tool) []api.ToolDefinition {
+func desktopToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition {
 	definitions := make([]api.ToolDefinition, 0, len(toolList))
 	for _, tool := range toolList {
 		schema := tool.InputSchema()
@@ -2312,7 +2079,7 @@ func desktopToolsForAPI(toolList []types.Tool) []api.ToolDefinition {
 		if len(schema.Required) > 0 {
 			inputSchema["required"] = schema.Required
 		}
-		description, err := tool.Description(context.Background(), nil, types.ToolOptions{})
+		description, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: cwd})
 		if err != nil {
 			description = tool.Name()
 		}
@@ -2639,8 +2406,8 @@ func commandEscapesWorkspace(command string) bool {
 	return false
 }
 
-func normalizeToolRepositories(repositories []ToolRepository, toolsDir string) []ToolRepository {
-	withDefaults := defaultToolRepositories(toolsDir)
+func normalizeToolRepositories(repositories []ToolRepository, cwd string) []ToolRepository {
+	withDefaults := defaultToolRepositories(cwd)
 	withDefaults = mergeToolRepositories(withDefaults, repositories)
 	normalized := make([]ToolRepository, 0, len(withDefaults))
 	seen := make(map[string]bool)
@@ -2656,12 +2423,7 @@ func normalizeToolRepositories(repositories []ToolRepository, toolsDir string) [
 		if repo.ID == "" {
 			repo.ID = stableRepoID(repo.Name, repo.Repository)
 		}
-		if repo.LocalPath == "" && toolsDir != "" {
-			repo.LocalPath = filepath.Join(toolsDir, repo.ID)
-		}
-		if repo.IconPath != "" {
-			repo.IconData = localImageDataURL(repo.IconPath)
-		}
+		repo.LocalPath = toolRepositorySkillDir(cwd, repo)
 		if seen[repo.ID] {
 			continue
 		}
@@ -2674,7 +2436,7 @@ func normalizeToolRepositories(repositories []ToolRepository, toolsDir string) [
 	return normalized
 }
 
-func defaultToolRepositories(toolsDir string) []ToolRepository {
+func defaultToolRepositories(cwd string) []ToolRepository {
 	tools := []ToolRepository{
 		{
 			ID:          "builtin-nuclei",
@@ -2742,9 +2504,7 @@ func defaultToolRepositories(toolsDir string) []ToolRepository {
 		},
 	}
 	for i := range tools {
-		if toolsDir != "" {
-			tools[i].LocalPath = filepath.Join(toolsDir, tools[i].ID)
-		}
+		tools[i].LocalPath = toolRepositorySkillDir(cwd, tools[i])
 	}
 	return tools
 }
@@ -2917,7 +2677,7 @@ func (a *DesktopApp) withResolvedDefaults(settings AppSettings) AppSettings {
 	} else {
 		settings.PermissionRules = normalizeDesktopPermissionRules(settings.PermissionRules, "project")
 	}
-	settings.ToolRepositories = normalizeToolRepositories(settings.ToolRepositories, a.toolsDir)
+	settings.ToolRepositories = normalizeToolRepositories(settings.ToolRepositories, settings.Cwd)
 	return settings
 }
 
@@ -3052,7 +2812,7 @@ func defaultSettings() AppSettings {
 		SandboxMode:             "workspace",
 		DangerousCommandConfirm: true,
 		PermissionRules:         defaultDesktopPermissionRules(),
-		ToolRepositories:        defaultToolRepositories(""),
+		ToolRepositories:        defaultToolRepositories(cwd),
 	}
 }
 

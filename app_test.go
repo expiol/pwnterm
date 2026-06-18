@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"claude-code-go/internal/tools"
 	"claude-code-go/internal/types"
 	"claude-code-go/pkg/api"
 )
@@ -196,7 +197,6 @@ func TestPermissionRulesPersistAndDeny(t *testing.T) {
 	app := NewDesktopApp()
 	app.settingsPath = filepath.Join(tmp, "settings.json")
 	app.auditPath = filepath.Join(tmp, "audit.log")
-	app.toolsDir = filepath.Join(tmp, "tools")
 
 	settings := app.withResolvedDefaults(AppSettings{
 		Provider: api.ProviderOpenAI,
@@ -298,37 +298,102 @@ func TestFullAccessAllowsHighRiskCommand(t *testing.T) {
 	}
 }
 
-func TestToolRepositoryPathMustStayInsideToolsDir(t *testing.T) {
+func TestToolRepositorySkillPathMustStayInsideSkillsDir(t *testing.T) {
 	tmp := t.TempDir()
-	toolsDir := filepath.Join(tmp, "tools")
-	inside := filepath.Join(toolsDir, "builtin-ffuf")
+	skillsDir := filepath.Join(tmp, ".agents", "skills")
+	inside := filepath.Join(skillsDir, "autopentest-builtin-ffuf")
 	outside := filepath.Join(tmp, "outside")
 
-	if !isPathInsideDir(inside, toolsDir) {
-		t.Fatalf("isPathInsideDir(%q, %q) = false, want true", inside, toolsDir)
+	if !pathInsideDir(inside, skillsDir) {
+		t.Fatalf("pathInsideDir(%q, %q) = false, want true", inside, skillsDir)
 	}
-	if isPathInsideDir(toolsDir, toolsDir) {
-		t.Fatalf("isPathInsideDir(%q, %q) = true, want false", toolsDir, toolsDir)
+	if pathInsideDir(skillsDir, skillsDir) {
+		t.Fatalf("pathInsideDir(%q, %q) = true, want false", skillsDir, skillsDir)
 	}
-	if isPathInsideDir(outside, toolsDir) {
-		t.Fatalf("isPathInsideDir(%q, %q) = true, want false", outside, toolsDir)
+	if pathInsideDir(outside, skillsDir) {
+		t.Fatalf("pathInsideDir(%q, %q) = true, want false", outside, skillsDir)
 	}
-	if isPathInsideDir(filepath.Join(toolsDir, "..", "outside"), toolsDir) {
+	if pathInsideDir(filepath.Join(skillsDir, "..", "..", "outside"), skillsDir) {
 		t.Fatal("path traversal was accepted")
 	}
 }
 
-func TestUniqueStringsPreservesFirstNonEmptyValues(t *testing.T) {
-	got := uniqueStrings("master", "", "main", "master", "  main  ", "develop")
-	want := []string{"master", "main", "develop"}
-	if len(got) != len(want) {
-		t.Fatalf("uniqueStrings() = %#v, want %#v", got, want)
+func TestWriteToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("uniqueStrings()[%d] = %q, want %q; full = %#v", i, got[i], want[i], got)
+	app := NewDesktopApp()
+	repo := ToolRepository{
+		ID:          "builtin-nuclei",
+		Name:        "Nuclei",
+		Repository:  "https://github.com/projectdiscovery/nuclei.git",
+		Category:    "Vulnerability scanning",
+		Description: "Template-based vulnerability scanner.",
+		Enabled:     true,
+	}
+
+	if err := app.writeToolRepositorySkill(tmp, &repo, nil); err != nil {
+		t.Fatalf("writeToolRepositorySkill() error = %v", err)
+	}
+	if !repo.Installed || repo.Error != "" {
+		t.Fatalf("repo = %#v, want installed without error", repo)
+	}
+	wantPath := filepath.Join(tmp, ".agents", "skills", "autopentest-builtin-nuclei")
+	if repo.LocalPath != wantPath {
+		t.Fatalf("LocalPath = %q, want %q", repo.LocalPath, wantPath)
+	}
+	data, err := os.ReadFile(filepath.Join(repo.LocalPath, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read SKILL.md: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "name: autopentest-builtin-nuclei") ||
+		!strings.Contains(content, "command -v nuclei") {
+		t.Fatalf("SKILL.md content = %q, want nuclei skill", content)
+	}
+
+	description, err := tools.NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: tmp})
+	if err != nil {
+		t.Fatalf("Skill Description() error = %v", err)
+	}
+	if !strings.Contains(description, "autopentest-builtin-nuclei") {
+		t.Fatalf("Skill description = %q, want generated skill", description)
+	}
+}
+
+func TestDesktopToolsForAPIIncludesRepoSkillDescriptions(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	skillDir := filepath.Join(tmp, ".agents", "skills", "autopentest-security-tools")
+	if err := os.MkdirAll(skillDir, 0755); err != nil {
+		t.Fatalf("mkdir skill dir: %v", err)
+	}
+	content := `---
+name: autopentest-security-tools
+description: Use security tools
+---
+
+# AutoPentest Security Tools
+`
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0644); err != nil {
+		t.Fatalf("write skill: %v", err)
+	}
+
+	registry := tools.NewToolRegistry()
+	definitions := desktopToolsForAPI(registry.List(), tmp)
+	for _, definition := range definitions {
+		if definition.Name != "Skill" {
+			continue
 		}
+		if !strings.Contains(definition.Description, "autopentest-security-tools: Use security tools") {
+			t.Fatalf("Skill description = %q, want repo skill", definition.Description)
+		}
+		return
 	}
+	t.Fatal("Skill tool definition not found")
 }
 
 func TestParseDesktopPromptMode(t *testing.T) {
