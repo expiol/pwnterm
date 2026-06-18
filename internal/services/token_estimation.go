@@ -79,8 +79,17 @@ func (e *ExtendedTokenEstimator) RoughTokenCountEstimationForFileType(content st
 	return int(math.Round(float64(len(content)) / float64(BytesPerTokenForFileType(fileExtension))))
 }
 
-// RoughTokenCountEstimationForMessages estimates tokens for a slice of messages
-// This provides a more detailed estimation than the simple DefaultTokenEstimator
+// EstimateTokens implements TokenEstimator for compact services.
+func (e *ExtendedTokenEstimator) EstimateTokens(content string) int {
+	return e.RoughTokenCountEstimation(content)
+}
+
+// EstimateTokensForMessages implements TokenEstimator for compact services.
+func (e *ExtendedTokenEstimator) EstimateTokensForMessages(messages []*CompactMessage) int {
+	return e.RoughTokenCountEstimationForMessages(messages)
+}
+
+// RoughTokenCountEstimationForMessages estimates tokens for a slice of messages.
 func (e *ExtendedTokenEstimator) RoughTokenCountEstimationForMessages(messages []*CompactMessage) int {
 	total := 0
 	for _, msg := range messages {
@@ -298,6 +307,41 @@ func RoughTokenCountEstimation(content string, bytesPerToken ...int) int {
 // RoughTokenCountEstimationForFileType estimates tokens with file type awareness
 func RoughTokenCountEstimationForFileType(content string, fileExtension string) int {
 	return int(math.Round(float64(len(content)) / float64(BytesPerTokenForFileType(fileExtension))))
+}
+
+// EstimateCompactMessages estimates API-visible tokens for compact messages.
+func EstimateCompactMessages(messages []*CompactMessage) int {
+	return NewExtendedTokenEstimator().EstimateTokensForMessages(messages)
+}
+
+// EstimateContentBlocks estimates tokens for a provider-neutral JSON content
+// block array without depending on pkg/api concrete types.
+func EstimateContentBlocks(content json.RawMessage) int {
+	var blocks []map[string]interface{}
+	if err := json.Unmarshal(content, &blocks); err == nil {
+		estimator := NewExtendedTokenEstimator()
+		total := 0
+		for _, block := range blocks {
+			total += estimator.estimateTokensForBlock(block)
+		}
+		return total
+	}
+	return RoughTokenCountEstimation(string(content), JSONBytesPerToken)
+}
+
+// IsContextTooLongError recognizes provider errors that mean the request needs
+// compaction before retrying.
+func IsContextTooLongError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "prompt is too long") ||
+		strings.Contains(text, "context limit") ||
+		strings.Contains(text, "context length") ||
+		strings.Contains(text, "maximum context") ||
+		strings.Contains(text, "too many tokens") ||
+		strings.Contains(text, "input length")
 }
 
 // TruncateToTokens truncates content to roughly maxTokens, keeping the head.

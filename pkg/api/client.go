@@ -184,11 +184,15 @@ func requestOptions(client *http.Client, config Config, model string) internalap
 	if client != nil && client.Timeout > 0 {
 		timeout = client.Timeout
 	}
+	querySource := strings.TrimSpace(config.QuerySource)
+	if querySource == "" {
+		querySource = "repl_main_thread"
+	}
 	return internalapi.RequestOptions{
 		HTTPClient:  client,
 		MaxRetries:  config.MaxRetries,
 		Timeout:     timeout,
 		Model:       model,
-		QuerySource: "repl_main_thread",
+		QuerySource: querySource,
 	}
 }

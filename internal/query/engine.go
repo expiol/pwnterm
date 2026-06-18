@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"claude-code-go/internal/constants"
+	"claude-code-go/internal/services"
 	"claude-code-go/internal/types"
-	"claude-code-go/internal/utils"
 	"claude-code-go/pkg/api"
 )
 
@@ -251,7 +251,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- interf
 		}
 
 		// Execute tools
-		toolResults := e.executeTools(ctx, toolUseBlocks, output)
+		toolResults := e.runToolUseBatch(ctx, toolUseBlocks, output)
 
 		// Add tool results to messages
 		for _, result := range toolResults {
@@ -477,188 +477,49 @@ func (e *QueryEngine) extractToolUseBlocks(response *api.MessageResponse) []api.
 	return blocks
 }
 
-// executeTools executes tool calls and yields progress.
-func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBlock, output chan<- interface{}) []types.Message {
-	var results []types.Message
-
+// runToolUseBatch delegates tool calls to the shared services executor.
+func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentBlock, output chan<- interface{}) []types.Message {
+	toolBlocks := make([]services.ToolUseBlock, 0, len(blocks))
 	for _, block := range blocks {
-		start := time.Now()
-		// Find the tool
-		tool := e.findTool(block.Name)
-		if tool == nil {
-			content := utils.TruncateToolResultContent(fmt.Sprintf("Unknown tool: %s", block.Name), 0)
-			e.emitToolCallEvent(ToolCallEvent{
-				ToolUseID:  block.ID,
-				ToolName:   block.Name,
-				ToolInput:  string(block.Input),
-				Decision:   "skipped",
-				DurationMs: time.Since(start).Milliseconds(),
-				Error:      fmt.Sprintf("Unknown tool: %s", block.Name),
-			})
-			results = append(results, types.Message{
-				Role: "user",
-				Content: mustMarshalJSON([]map[string]interface{}{
-					{
-						"type":        "tool_result",
-						"tool_use_id": block.ID,
-						"content":     content,
-						"is_error":    true,
-					},
-				}),
-			})
-			continue
-		}
-
-		// Execute the tool
-		toolCtx := &types.ToolContext{
-			ToolUseId: block.ID,
-			Options: types.ToolOptions{
-				Cwd: e.config.Cwd,
-			},
-			GetAppState: func() interface{} { return e.config.GetAppState() },
-		}
-		if e.config.CanUseTool != nil {
-			decision, err := e.config.CanUseTool(ctx, block.Name, block.Input)
-			if err != nil {
-				content := utils.TruncateToolResultContent(err.Error(), tool.MaxResultSizeChars())
-				e.emitToolCallEvent(ToolCallEvent{
-					ToolUseID:  block.ID,
-					ToolName:   block.Name,
-					ToolInput:  string(block.Input),
-					Decision:   "skipped",
-					DurationMs: time.Since(start).Milliseconds(),
-					Error:      err.Error(),
-				})
-				results = append(results, types.Message{
-					Role: "user",
-					Content: mustMarshalJSON([]map[string]interface{}{
-						{
-							"type":        "tool_result",
-							"tool_use_id": block.ID,
-							"content":     content,
-							"is_error":    true,
-						},
-					}),
-				})
-				continue
-			}
-			if decision != nil && decision.Behavior == types.PermissionBehaviorDeny {
-				message := decision.Message
-				if message == "" {
-					message = fmt.Sprintf("Permission denied for %s", block.Name)
-				}
-				content := utils.TruncateToolResultContent(message, tool.MaxResultSizeChars())
-				e.emitToolCallEvent(ToolCallEvent{
-					ToolUseID:  block.ID,
-					ToolName:   block.Name,
-					ToolInput:  string(block.Input),
-					Decision:   "skipped",
-					DurationMs: time.Since(start).Milliseconds(),
-					Error:      message,
-				})
-				results = append(results, types.Message{
-					Role: "user",
-					Content: mustMarshalJSON([]map[string]interface{}{
-						{
-							"type":        "tool_result",
-							"tool_use_id": block.ID,
-							"content":     content,
-							"is_error":    true,
-						},
-					}),
-				})
-				continue
-			}
-		}
-
-		result, err := tool.Call(ctx, block.Input, toolCtx, e.config.CanUseTool, nil, nil)
-		if err != nil {
-			content := utils.TruncateToolResultContent(err.Error(), tool.MaxResultSizeChars())
-			e.emitToolCallEvent(ToolCallEvent{
-				ToolUseID:  block.ID,
-				ToolName:   block.Name,
-				ToolInput:  string(block.Input),
-				Decision:   "executed",
-				DurationMs: time.Since(start).Milliseconds(),
-				Error:      err.Error(),
-			})
-			results = append(results, types.Message{
-				Role: "user",
-				Content: mustMarshalJSON([]map[string]interface{}{
-					{
-						"type":        "tool_result",
-						"tool_use_id": block.ID,
-						"content":     content,
-						"is_error":    true,
-					},
-				}),
-			})
-			continue
-		}
-
-		// Create tool result message
-		var content string
-		if result == nil {
-			content = ""
-		} else if result.Error != nil {
-			content = result.Error.Error()
-		} else {
-			content = fmt.Sprintf("%v", result.Output)
-		}
-		content = utils.TruncateToolResultContent(content, tool.MaxResultSizeChars())
-		errorText := ""
-		if result != nil && result.Error != nil {
-			errorText = result.Error.Error()
-		}
-		e.emitToolCallEvent(ToolCallEvent{
-			ToolUseID:  block.ID,
-			ToolName:   block.Name,
-			ToolInput:  string(block.Input),
-			Decision:   "executed",
-			DurationMs: time.Since(start).Milliseconds(),
-			Error:      errorText,
+		toolBlocks = append(toolBlocks, services.ToolUseBlock{
+			ID:    block.ID,
+			Name:  block.Name,
+			Input: block.Input,
 		})
-
-		results = append(results, types.Message{
-			Role: "user",
-			Content: mustMarshalJSON([]map[string]interface{}{
-				{
-					"type":        "tool_result",
-					"tool_use_id": block.ID,
-					"content":     content,
+	}
+	return services.NewToolExecutionService().RunToolUseBatchForTypes(ctx, toolBlocks, services.ToolExecutionOptions{
+		Cwd:           e.config.Cwd,
+		Tools:         e.config.Tools,
+		CanUseTool:    e.config.CanUseTool,
+		ReadFileState: e.readFileState,
+		Messages:      e.mutableMessages,
+		GetAppState: func() interface{} {
+			if e.config.GetAppState == nil {
+				return nil
+			}
+			return e.config.GetAppState()
+		},
+		OnResult: func(result services.ToolExecutionResult) {
+			e.emitToolCallEvent(ToolCallEvent{
+				ToolUseID:  result.ToolUseID,
+				ToolName:   result.ToolName,
+				ToolInput:  string(result.ToolInput),
+				Decision:   result.Decision,
+				DurationMs: result.DurationMs,
+				Error:      result.Error,
+			})
+			output <- SDKMessage{
+				Type: "tool_result",
+				Message: map[string]interface{}{
+					"tool_name":   result.ToolName,
+					"tool_use_id": result.ToolUseID,
+					"content":     result.Content,
 				},
-			}),
-		})
-
-		// Yield progress
-		output <- SDKMessage{
-			Type: "tool_result",
-			Message: map[string]interface{}{
-				"tool_name":   block.Name,
-				"tool_use_id": block.ID,
-				"content":     content,
-			},
-			SessionID: e.sessionID,
-			UUID:      generateUUID(),
-		}
-	}
-
-	return results
-}
-
-// findTool finds a tool by name.
-func (e *QueryEngine) findTool(name string) types.Tool {
-	for _, tool := range e.config.Tools {
-		if tool.Name() == name {
-			return tool
-		}
-		for _, alias := range tool.Aliases() {
-			if alias == name {
-				return tool
+				SessionID: e.sessionID,
+				UUID:      generateUUID(),
 			}
-		}
-	}
-	return nil
+		},
+	})
 }
 
 func (e *QueryEngine) emitToolCallEvent(event ToolCallEvent) {

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -413,4 +414,88 @@ func (b *CompactPromptBuilder) Build() string {
 		return GetPartialCompactPrompt(b.customInstructions, b.direction)
 	}
 	return GetCompactPrompt(b.customInstructions)
+}
+
+// BuildCompactPromptFromMessages renders a full compact prompt using the
+// shared compact prompt template and the provided conversation messages.
+func BuildCompactPromptFromMessages(messages []*CompactMessage, customInstructions string) string {
+	builder := NewCompactPromptBuilder()
+	if strings.TrimSpace(customInstructions) != "" {
+		builder.WithCustomInstructions(customInstructions)
+	}
+	prompt := builder.Build()
+
+	var sb strings.Builder
+	sb.WriteString(prompt)
+	sb.WriteString("\n\nConversation to summarize:\n")
+	for index, message := range messages {
+		role := ""
+		if message != nil {
+			role = message.Role
+		}
+		sb.WriteString(fmt.Sprintf("\n[%d] %s:\n", index+1, role))
+		sb.WriteString(compactMessageContentText(message))
+		sb.WriteString("\n")
+	}
+	return sb.String()
+}
+
+func compactMessageContentText(message *CompactMessage) string {
+	if message == nil || len(message.Content) == 0 {
+		return ""
+	}
+
+	var contentString string
+	if err := json.Unmarshal(message.Content, &contentString); err == nil {
+		return contentString
+	}
+
+	var blocks []map[string]interface{}
+	if err := json.Unmarshal(message.Content, &blocks); err == nil {
+		parts := make([]string, 0, len(blocks))
+		for _, block := range blocks {
+			parts = append(parts, compactBlockText(block))
+		}
+		return strings.Join(parts, "\n")
+	}
+
+	return string(message.Content)
+}
+
+func compactBlockText(block map[string]interface{}) string {
+	blockType, _ := block["type"].(string)
+	switch blockType {
+	case "text":
+		if text, ok := block["text"].(string); ok {
+			return text
+		}
+	case "tool_use":
+		name, _ := block["name"].(string)
+		input := compactJSONValue(block["input"])
+		return fmt.Sprintf("[tool_use %s %s]", name, input)
+	case "tool_result":
+		toolUseID, _ := block["tool_use_id"].(string)
+		return fmt.Sprintf("[tool_result %s] %s", toolUseID, compactJSONValue(block["content"]))
+	case "image":
+		return "[image]"
+	case "document":
+		return "[document]"
+	case "file":
+		return "[file]"
+	}
+	return compactJSONValue(block)
+}
+
+func compactJSONValue(value interface{}) string {
+	if value == nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		return text
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Sprint(value)
+	}
+	return string(data)
 }

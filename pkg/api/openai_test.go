@@ -115,6 +115,23 @@ func TestOpenAIProviderMiMoCompatibility(t *testing.T) {
 	}
 }
 
+func TestRequestOptionsUsesConfiguredQuerySource(t *testing.T) {
+	opts := requestOptions(nil, Config{QuerySource: "compact", MaxRetries: 3}, "test-model")
+	if opts.QuerySource != "compact" {
+		t.Fatalf("query source = %q, want compact", opts.QuerySource)
+	}
+	if opts.MaxRetries != 3 {
+		t.Fatalf("max retries = %d, want 3", opts.MaxRetries)
+	}
+}
+
+func TestRequestOptionsDefaultsQuerySource(t *testing.T) {
+	opts := requestOptions(nil, Config{}, "test-model")
+	if opts.QuerySource != "repl_main_thread" {
+		t.Fatalf("query source = %q, want repl_main_thread", opts.QuerySource)
+	}
+}
+
 func TestConvertToOpenAIRequestTruncatesLargeToolResult(t *testing.T) {
 	large := strings.Repeat("x", constants.DefaultMaxResultSizeChars+1000)
 	req := MessageRequest{

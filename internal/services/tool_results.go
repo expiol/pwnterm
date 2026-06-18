@@ -1,4 +1,4 @@
-package utils
+package services
 
 import (
 	"fmt"
@@ -27,6 +27,19 @@ func TruncateToolResultContent(content interface{}, maxChars int) string {
 		return truncateRunesForToolResult(notice, limit)
 	}
 	return truncateRunesForToolResult(text, limit-noticeLen) + notice
+}
+
+// ToolResultPerBlockLimit returns the per-block tool_result limit after applying
+// the per-message aggregate cap.
+func ToolResultPerBlockLimit(toolResultCount int) int {
+	perBlockLimit := constants.DefaultMaxResultSizeChars
+	if toolResultCount > 0 && toolResultCount*perBlockLimit > constants.MaxToolResultsPerMessageChars {
+		perBlockLimit = constants.MaxToolResultsPerMessageChars / toolResultCount
+		if perBlockLimit <= 0 {
+			perBlockLimit = 1
+		}
+	}
+	return perBlockLimit
 }
 
 func normalizedToolResultLimit(maxChars int) int {

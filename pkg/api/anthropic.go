@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"claude-code-go/internal/constants"
 	internalapi "claude-code-go/internal/services/api"
-	"claude-code-go/internal/utils"
 )
 
 // AnthropicProvider calls Anthropic's Messages API.
@@ -171,34 +169,4 @@ func (p *AnthropicProvider) setHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", p.apiKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
-}
-
-func sanitizeToolResultsForProvider(messages []Message) []Message {
-	out := make([]Message, len(messages))
-	for i, message := range messages {
-		out[i] = message
-		if len(message.Content) == 0 {
-			continue
-		}
-		out[i].Content = append([]ContentBlock(nil), message.Content...)
-		toolResultCount := 0
-		for _, block := range out[i].Content {
-			if block.Type == "tool_result" {
-				toolResultCount++
-			}
-		}
-		perBlockLimit := constants.DefaultMaxResultSizeChars
-		if toolResultCount > 0 && toolResultCount*perBlockLimit > constants.MaxToolResultsPerMessageChars {
-			perBlockLimit = constants.MaxToolResultsPerMessageChars / toolResultCount
-			if perBlockLimit <= 0 {
-				perBlockLimit = 1
-			}
-		}
-		for j := range out[i].Content {
-			if out[i].Content[j].Type == "tool_result" {
-				out[i].Content[j].Content = utils.TruncateToolResultContent(out[i].Content[j].Content, perBlockLimit)
-			}
-		}
-	}
-	return out
 }

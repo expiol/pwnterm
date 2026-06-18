@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +29,14 @@ const (
 	MaxCompactStreamingRetries = 2
 	// MaxPTLRetries is the max retries for prompt-too-long errors
 	MaxPTLRetries = 3
+	// DefaultCompactThresholdTokens is the default estimated context size that
+	// triggers automatic compaction.
+	DefaultCompactThresholdTokens = 80000
+	// DefaultRecentMessagesToKeep is the number of latest messages preserved
+	// verbatim after compacting the older prefix.
+	DefaultRecentMessagesToKeep = 12
+	// DefaultCompactMaxTokens is the maximum summary response size.
+	DefaultCompactMaxTokens = 4096
 )
 
 // Error messages
@@ -83,6 +90,17 @@ type CompactionResult struct {
 	PostCompactTokenCount     int
 	TruePostCompactTokenCount int
 	CompactionUsage           *TokenUsage
+}
+
+// CompactEvent is emitted while model context memory is being compacted.
+type CompactEvent struct {
+	SessionID    string `json:"sessionId,omitempty"`
+	Phase        string `json:"phase"`
+	Running      bool   `json:"running"`
+	BeforeTokens int    `json:"beforeTokens,omitempty"`
+	AfterTokens  int    `json:"afterTokens,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Timestamp    int64  `json:"timestamp"`
 }
 
 // TokenUsage represents token usage information
@@ -158,6 +176,7 @@ func NewCompactService() *CompactService {
 	return &CompactService{
 		readFileState:     make(map[string]*FileState),
 		loadedMemoryPaths: make(map[string]bool),
+		tokenEstimator:    NewExtendedTokenEstimator(),
 	}
 }
 
@@ -172,6 +191,9 @@ func (s *CompactService) CompactConversation(
 ) (*CompactionResult, error) {
 	if len(messages) == 0 {
 		return nil, fmt.Errorf(ErrorMessageNotEnoughMessages)
+	}
+	if s.tokenEstimator == nil {
+		s.tokenEstimator = NewExtendedTokenEstimator()
 	}
 
 	preCompactTokenCount := s.tokenEstimator.EstimateTokensForMessages(messages)
@@ -285,6 +307,9 @@ func (s *CompactService) PartialCompactConversation(
 				CompactDirectionFrom: "after",
 			}[direction])
 	}
+	if s.tokenEstimator == nil {
+		s.tokenEstimator = NewExtendedTokenEstimator()
+	}
 
 	preCompactTokenCount := s.tokenEstimator.EstimateTokensForMessages(allMessages)
 
@@ -371,10 +396,12 @@ func (s *CompactService) createPostCompactFileAttachments(tokenBudget int) []*Co
 	for i := 0; i < len(recentFiles) && i < PostCompactMaxFilesToRestore; i++ {
 		tokens := s.tokenEstimator.EstimateTokens(recentFiles[i].content)
 		if usedTokens+tokens <= tokenBudget {
+			contentBytes, _ := json.Marshal(recentFiles[i].content)
+			metadataBytes, _ := json.Marshal(map[string]string{"file_path": recentFiles[i].path})
 			attachments = append(attachments, &CompactMessage{
 				Type:     "attachment",
-				Content:  json.RawMessage(fmt.Sprintf(`"%s"`, recentFiles[i].content)),
-				Metadata: json.RawMessage(fmt.Sprintf(`{"file_path": "%s"}`, recentFiles[i].path)),
+				Content:  contentBytes,
+				Metadata: metadataBytes,
 			})
 			usedTokens += tokens
 		}
@@ -574,9 +601,10 @@ func truncateHeadForPTLRetry(messages []*CompactMessage, ptlResponse *CompactMes
 
 	// Prepend synthetic user marker if assistant-first
 	if len(sliced) > 0 && sliced[0].Role == "assistant" {
+		contentBytes, _ := json.Marshal(PTLRetryMarker)
 		sliced = append([]*CompactMessage{{
 			Role:    "user",
-			Content: json.RawMessage(fmt.Sprintf(`"%s"`, PTLRetryMarker)),
+			Content: contentBytes,
 			IsMeta:  true,
 		}}, sliced...)
 	}
@@ -633,9 +661,10 @@ func createCompactBoundaryMessage(trigger CompactTrigger, tokenCount int, lastUU
 
 // createCompactUserMessage creates a user message
 func createCompactUserMessage(content string, isCompactSummary bool, isVisibleInTranscriptOnly bool) *CompactMessage {
+	contentBytes, _ := json.Marshal(content)
 	msg := &CompactMessage{
 		Role:    "user",
-		Content: json.RawMessage(fmt.Sprintf(`"%s"`, content)),
+		Content: contentBytes,
 		UUID:    generateUUID(),
 	}
 	if isCompactSummary {
@@ -697,191 +726,7 @@ func findLastNonProgressUUID(messages []*CompactMessage, pivotIndex int, directi
 	return messages[len(messages)-1].UUID
 }
 
-// buildCompactPrompt builds the compact prompt
-func buildCompactPrompt(customInstructions string, messages []*CompactMessage) string {
-	var sb strings.Builder
-	sb.WriteString("Summarize the following conversation concisely:\n\n")
-
-	if customInstructions != "" {
-		sb.WriteString("Instructions: ")
-		sb.WriteString(customInstructions)
-		sb.WriteString("\n\n")
-	}
-
-	for i, msg := range messages {
-		sb.WriteString(fmt.Sprintf("[%d] %s: ", i, msg.Role))
-		var contentStr string
-		if err := json.Unmarshal(msg.Content, &contentStr); err == nil {
-			if len(contentStr) > 200 {
-				sb.WriteString(contentStr[:200])
-				sb.WriteString("...")
-			} else {
-				sb.WriteString(contentStr)
-			}
-		} else {
-			sb.WriteString(string(msg.Content))
-		}
-		sb.WriteString("\n")
-	}
-
-	return sb.String()
-}
-
 // generateUUID generates a UUID
 func generateUUID() string {
 	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), time.Now().Nanosecond())
-}
-
-// min returns the minimum of two integers
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-// =============================================================================
-// Auto Compact Service
-// =============================================================================
-
-// AutoCompactService handles automatic compaction
-type AutoCompactService struct {
-	compactService *CompactService
-	threshold      int
-	enabled        bool
-	mu             sync.RWMutex
-}
-
-// NewAutoCompactService creates a new auto compact service
-func NewAutoCompactService(compactService *CompactService, threshold int) *AutoCompactService {
-	return &AutoCompactService{
-		compactService: compactService,
-		threshold:      threshold,
-		enabled:        true,
-	}
-}
-
-// ShouldAutoCompact checks if auto compaction should be triggered
-func (s *AutoCompactService) ShouldAutoCompact(tokenCount int) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.enabled && tokenCount >= s.threshold
-}
-
-// AutoCompact performs automatic compaction
-func (s *AutoCompactService) AutoCompact(
-	ctx context.Context,
-	messages []*CompactMessage,
-	recompactionInfo *RecompactionInfo,
-	onProgress func(progress interface{}),
-) (*CompactionResult, error) {
-	return s.compactService.CompactConversation(
-		ctx,
-		messages,
-		"",
-		true,
-		recompactionInfo,
-		onProgress,
-	)
-}
-
-// SetThreshold sets the auto compact threshold
-func (s *AutoCompactService) SetThreshold(threshold int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.threshold = threshold
-}
-
-// SetEnabled enables or disables auto compact
-func (s *AutoCompactService) SetEnabled(enabled bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.enabled = enabled
-}
-
-// =============================================================================
-// Token Estimator Implementation
-// =============================================================================
-
-// DefaultTokenEstimator is a simple token estimator
-type DefaultTokenEstimator struct {
-	// Roughly 4 characters per token for English
-	charsPerToken float64
-}
-
-// NewDefaultTokenEstimator creates a new default token estimator
-func NewDefaultTokenEstimator() *DefaultTokenEstimator {
-	return &DefaultTokenEstimator{
-		charsPerToken: 4.0,
-	}
-}
-
-// EstimateTokens estimates tokens for a string
-func (e *DefaultTokenEstimator) EstimateTokens(content string) int {
-	return int(float64(len(content)) / e.charsPerToken)
-}
-
-// EstimateTokensForMessages estimates tokens for messages
-func (e *DefaultTokenEstimator) EstimateTokensForMessages(messages []*CompactMessage) int {
-	total := 0
-	for _, msg := range messages {
-		total += e.EstimateTokens(string(msg.Content))
-	}
-	return total
-}
-
-// =============================================================================
-// Micro Compact Service
-// =============================================================================
-
-// MicroCompactService handles micro compaction for small token savings
-type MicroCompactService struct {
-	compactService *CompactService
-	config         *MicroCompactConfig
-}
-
-// MicroCompactConfig holds micro compact configuration
-type MicroCompactConfig struct {
-	Enabled            bool
-	MinTokensToSave    int
-	MaxMessagesToCheck int
-}
-
-// NewMicroCompactService creates a new micro compact service
-func NewMicroCompactService(compactService *CompactService, config *MicroCompactConfig) *MicroCompactService {
-	if config == nil {
-		config = &MicroCompactConfig{
-			Enabled:            true,
-			MinTokensToSave:    1000,
-			MaxMessagesToCheck: 50,
-		}
-	}
-	return &MicroCompactService{
-		compactService: compactService,
-		config:         config,
-	}
-}
-
-// PerformMicroCompact performs micro compaction
-func (s *MicroCompactService) PerformMicroCompact(messages []*CompactMessage) ([]*CompactMessage, int, error) {
-	if !s.config.Enabled || len(messages) < 2 {
-		return messages, 0, nil
-	}
-
-	// Find and remove redundant content
-	savedTokens := 0
-	result := make([]*CompactMessage, 0, len(messages))
-
-	for _, msg := range messages {
-		// Skip system messages and keep them
-		if msg.Type == "system" {
-			result = append(result, msg)
-			continue
-		}
-
-		// Keep user and assistant messages
-		result = append(result, msg)
-	}
-
-	return result, savedTokens, nil
 }

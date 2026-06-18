@@ -238,59 +238,48 @@ func (c *Client) DoRequest(ctx context.Context, method, path string, body interf
 		}
 	}
 
-	// Execute request with retry
-	return c.doRequestWithRetry(req, result)
+	// Execute request with shared retry policy.
+	return c.doRequestWithSharedRetry(req, result)
 }
 
-// doRequestWithRetry executes a request with retry logic.
-func (c *Client) doRequestWithRetry(req *http.Request, result interface{}) error {
-	var lastErr error
-
-	for attempt := 0; attempt <= c.options.MaxRetries; attempt++ {
-		if attempt > 0 {
-			// Exponential backoff
-			backoff := time.Duration(attempt*attempt) * time.Second
-			time.Sleep(backoff)
+// doRequestWithSharedRetry executes a request with the package-wide retry policy.
+func (c *Client) doRequestWithSharedRetry(req *http.Request, result interface{}) error {
+	var bodyBytes []byte
+	if req.Body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(req.Body)
+		if err != nil {
+			return err
 		}
+		req.Body.Close()
+	}
 
-		// Clone request body for retry
-		var bodyBytes []byte
-		if req.Body != nil {
-			var err error
-			bodyBytes, err = io.ReadAll(req.Body)
-			if err != nil {
-				return err
+	return ExecuteWithRetry(req.Context(), func(attempt int) error {
+		reqClone := req.Clone(req.Context())
+		if bodyBytes != nil {
+			reqClone.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			reqClone.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(bodyBytes)), nil
 			}
-			req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		}
 
-		// Execute request
 		var httpResp *http.Response
 		var err error
-
 		if c.options.FetchOverride != nil {
-			httpResp, err = c.options.FetchOverride(req)
+			httpResp, err = c.options.FetchOverride(reqClone)
 		} else {
-			httpResp, err = c.httpClient.Do(req)
+			httpResp, err = c.httpClient.Do(reqClone)
 		}
-
 		if err != nil {
-			lastErr = err
-			if isRetryableError(err) {
-				continue
-			}
-			return fmt.Errorf("request failed: %w", err)
+			return err
 		}
 
-		// Read response body
 		respBody, err := io.ReadAll(httpResp.Body)
 		httpResp.Body.Close()
 		if err != nil {
-			lastErr = err
-			continue
+			return err
 		}
 
-		// Check for errors
 		if httpResp.StatusCode >= 400 {
 			apiErr := &APIError{
 				Status:  httpResp.StatusCode,
@@ -302,16 +291,9 @@ func (c *Client) doRequestWithRetry(req *http.Request, result interface{}) error
 					apiErr.Headers[k] = v[0]
 				}
 			}
-
-			if isRetryableStatus(httpResp.StatusCode) && attempt < c.options.MaxRetries {
-				lastErr = apiErr
-				continue
-			}
-
 			return apiErr
 		}
 
-		// Parse response
 		if result != nil && len(respBody) > 0 {
 			if err := json.Unmarshal(respBody, result); err != nil {
 				return fmt.Errorf("failed to parse response: %w", err)
@@ -319,9 +301,11 @@ func (c *Client) doRequestWithRetry(req *http.Request, result interface{}) error
 		}
 
 		return nil
-	}
-
-	return lastErr
+	}, &RetryOptions{
+		MaxRetries:  c.options.MaxRetries,
+		Model:       c.options.Model,
+		QuerySource: c.options.Source,
+	})
 }
 
 // CreateMessage creates a message using the Messages API.
@@ -462,16 +446,6 @@ func (s *StreamIterator) readLine() ([]byte, error) {
 // Close closes the stream iterator.
 func (s *StreamIterator) Close() error {
 	return s.reader.Close()
-}
-
-// isRetryableError checks if an error is retryable.
-func isRetryableError(err error) bool {
-	return isRetryableTransportError(err)
-}
-
-// isRetryableStatus checks if an HTTP status code is retryable.
-func isRetryableStatus(status int) bool {
-	return status == 429 || status == 500 || status == 502 || status == 503 || status == 529
 }
 
 // ConfigureAPIKeyHeaders configures API key headers for authentication.

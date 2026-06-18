@@ -26,6 +26,7 @@ type Config struct {
 	Timeout       time.Duration
 	StreamTimeout time.Duration
 	MaxTokens     int
+	QuerySource   string
 }
 
 // MessageRequest represents a provider-neutral message request.

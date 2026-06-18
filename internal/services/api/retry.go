@@ -3,13 +3,9 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"math/rand"
-	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -47,6 +43,7 @@ type RetryContext struct {
 type CannotRetryError struct {
 	OriginalError error
 	RetryContext  RetryContext
+	AttemptCount  int
 }
 
 func (e *CannotRetryError) Error() string {
@@ -58,6 +55,10 @@ func (e *CannotRetryError) Error() string {
 
 func (e *CannotRetryError) Unwrap() error {
 	return e.OriginalError
+}
+
+func (e *CannotRetryError) Attempts() int {
+	return e.AttemptCount
 }
 
 // FallbackTriggeredError indicates that a model fallback was triggered.
@@ -543,6 +544,7 @@ func (c *Client) ExecuteWithRetry(ctx context.Context, operation func() error, o
 				RetryContext: RetryContext{
 					Model: opts.Model,
 				},
+				AttemptCount: attempt,
 			}
 		}
 
@@ -584,6 +586,7 @@ func (c *Client) ExecuteWithRetry(ctx context.Context, operation func() error, o
 				RetryContext: RetryContext{
 					Model: opts.Model,
 				},
+				AttemptCount: attempt,
 			}
 		}
 
@@ -593,6 +596,7 @@ func (c *Client) ExecuteWithRetry(ctx context.Context, operation func() error, o
 				RetryContext: RetryContext{
 					Model: opts.Model,
 				},
+				AttemptCount: attempt,
 			}
 		}
 
@@ -688,84 +692,63 @@ func (c *Client) ExecuteWithRetry(ctx context.Context, operation func() error, o
 		RetryContext: RetryContext{
 			Model: opts.Model,
 		},
+		AttemptCount: maxRetries + 1,
 	}
 }
 
-// doRequestWithRetryEnhanced executes an HTTP request with enhanced retry logic.
-func (c *Client) doRequestWithRetryEnhanced(ctx context.Context, req *http.Request, result interface{}, opts *RetryOptions) error {
+// RetryOperation is a provider-agnostic operation that can be retried.
+type RetryOperation func(attempt int) error
+
+// ExecuteWithRetry executes a provider-agnostic operation with the shared retry
+// policy. It is intentionally free of Client cloud-auth side effects so pkg/api
+// provider transports can reuse the same retry decision and delay behavior.
+func ExecuteWithRetry(ctx context.Context, operation RetryOperation, opts *RetryOptions) error {
 	if opts == nil {
-		opts = &RetryOptions{
-			Model: c.options.Model,
-		}
+		opts = &RetryOptions{}
 	}
+	maxRetries := GetMaxRetries(opts)
+	var lastErr error
 
-	return c.ExecuteWithRetry(ctx, func() error {
-		// Clone the request for retry
-		reqClone := cloneRequest(req)
-
-		// Execute the request
-		var httpResp *http.Response
-		var err error
-
-		if c.options.FetchOverride != nil {
-			httpResp, err = c.options.FetchOverride(reqClone)
-		} else {
-			httpResp, err = c.httpClient.Do(reqClone)
+	for attempt := 1; attempt <= maxRetries+1; attempt++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
 		}
 
-		if err != nil {
-			return err
+		err := operation(attempt)
+		if err == nil {
+			return nil
 		}
-		defer httpResp.Body.Close()
+		lastErr = err
 
-		// Read response body
-		bodyBytes, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			return err
-		}
-
-		// Check for errors
-		if httpResp.StatusCode >= 400 {
-			apiErr := &APIError{
-				Status:  httpResp.StatusCode,
-				Message: string(bodyBytes),
-				Headers: make(map[string]string),
+		if apiErr, ok := err.(*APIError); ok && Is529Error(apiErr) && !ShouldRetry529(opts.QuerySource) {
+			return &CannotRetryError{
+				OriginalError: err,
+				RetryContext:  RetryContext{Model: opts.Model},
+				AttemptCount:  attempt,
 			}
-			for k, v := range httpResp.Header {
-				if len(v) > 0 {
-					apiErr.Headers[k] = v[0]
-				}
-			}
-			return apiErr
 		}
-
-		// Parse response
-		if result != nil && len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, result); err != nil {
-				return fmt.Errorf("failed to parse response: %w", err)
+		if attempt > maxRetries || !ShouldRetry(err, opts) {
+			return &CannotRetryError{
+				OriginalError: err,
+				RetryContext:  RetryContext{Model: opts.Model},
+				AttemptCount:  attempt,
 			}
 		}
 
-		return nil
-	}, opts)
-}
-
-// cloneRequest creates a copy of an HTTP request for retry.
-func cloneRequest(req *http.Request) *http.Request {
-	// Create new request with same method, URL, and body
-	reqClone := req.Clone(req.Context())
-
-	// Copy headers
-	for k, v := range req.Header {
-		reqClone.Header[k] = v
+		retryAfter := GetRetryAfter(err)
+		delayMs := GetRetryDelayMs(attempt, retryAfter, MaxDelayMs)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(delayMs) * time.Millisecond):
+		}
 	}
 
-	// Copy body if present
-	if req.Body != nil {
-		bodyBytes, _ := io.ReadAll(req.Body)
-		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-		reqClone.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	return &CannotRetryError{
+		OriginalError: lastErr,
+		RetryContext:  RetryContext{Model: opts.Model},
+		AttemptCount:  maxRetries + 1,
 	}
-
-	return reqClone
 }

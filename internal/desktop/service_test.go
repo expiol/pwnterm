@@ -257,7 +257,7 @@ func TestNewStreamTurnBudgetFixedModeKeepsHardLimit(t *testing.T) {
 	}
 }
 
-func TestExecuteStreamToolsTruncatesLargeOutput(t *testing.T) {
+func TestRunStreamToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
 	app.settings = app.withResolvedDefaults(AppSettings{
@@ -282,7 +282,7 @@ func TestExecuteStreamToolsTruncatesLargeOutput(t *testing.T) {
 		maxChars: constants.DefaultMaxResultSizeChars,
 	})
 
-	messages := app.executeStreamTools(context.Background(), session.ID, "turn-1", registry, []api.ContentBlock{{
+	messages := app.runStreamToolUseBatch(context.Background(), session.ID, "turn-1", registry, []api.ContentBlock{{
 		Type:  "tool_use",
 		ID:    "call_1",
 		Name:  "LargeTool",

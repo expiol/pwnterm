@@ -21,9 +21,9 @@ var OutputStyleConfigs = map[string]*OutputStyleConfig{
 	"Explanatory": {
 		Name:                   "Explanatory",
 		Source:                 "built-in",
-		Description:            "Claude explains its implementation choices and codebase patterns",
+		Description:            "AutoPentest Go explains its implementation choices and security analysis patterns",
 		KeepCodingInstructions: true,
-		Prompt: `You are an interactive CLI tool that helps users with software engineering tasks. In addition to software engineering tasks, you should provide educational insights about the codebase along the way.
+		Prompt: `You are an interactive CLI tool that helps users with cybersecurity tasks. In addition to security assessment tasks, you should provide educational insights about the security findings along the way.
 
 You should be clear and educational, providing helpful explanations while remaining focused on the task. Balance educational content with task completion. When providing insights, you may exceed typical length constraints, but remain focused and relevant.
 

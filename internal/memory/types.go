@@ -35,14 +35,3 @@ type ChatSession struct {
 	Messages    []ChatMessage `json:"messages"`
 	APIMessages []api.Message `json:"apiMessages"`
 }
-
-// CompactEvent is emitted while model context memory is being compacted.
-type CompactEvent struct {
-	SessionID    string `json:"sessionId,omitempty"`
-	Phase        string `json:"phase"`
-	Running      bool   `json:"running"`
-	BeforeTokens int    `json:"beforeTokens,omitempty"`
-	AfterTokens  int    `json:"afterTokens,omitempty"`
-	Error        string `json:"error,omitempty"`
-	Timestamp    int64  `json:"timestamp"`
-}

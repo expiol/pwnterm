@@ -6,6 +6,7 @@ import (
 
 	"claude-code-go/internal/desktop"
 	"claude-code-go/internal/memory"
+	"claude-code-go/internal/services"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -29,7 +30,7 @@ type SessionTurnRequest = desktop.SessionTurnRequest
 type SessionTurnResponse = desktop.SessionTurnResponse
 type ChatSessionSummary = memory.ChatSessionSummary
 type ChatSession = memory.ChatSession
-type MemoryCompactEvent = memory.CompactEvent
+type MemoryCompactEvent = services.CompactEvent
 
 func NewDesktopApp() *DesktopApp {
 	service := desktop.NewService()

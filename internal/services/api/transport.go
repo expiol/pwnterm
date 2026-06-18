@@ -31,7 +31,7 @@ type RequestOptions struct {
 // DoJSONWithRetry sends a JSON request, retries transient failures, and decodes
 // the successful JSON response into result.
 func DoJSONWithRetry(ctx context.Context, options RequestOptions, method, url string, body []byte, setHeaders func(*http.Request), result interface{}) error {
-	resp, err := doHTTPWithRetry(ctx, options, method, url, body, setHeaders, false)
+	resp, err := openHTTPWithSharedRetry(ctx, options, method, url, body, setHeaders)
 	if err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func DoJSONWithRetry(ctx context.Context, options RequestOptions, method, url st
 // OpenStreamWithRetry opens a streaming HTTP response. Retries happen only
 // before a successful stream response is returned to the caller.
 func OpenStreamWithRetry(ctx context.Context, options RequestOptions, method, url string, body []byte, setHeaders func(*http.Request)) (*http.Response, error) {
-	return doHTTPWithRetry(ctx, options, method, url, body, setHeaders, true)
+	return openHTTPWithSharedRetry(ctx, options, method, url, body, setHeaders)
 }
 
 // ReadServerSentEvents reads Server-Sent Events and invokes onData for each
@@ -98,18 +98,16 @@ func ReadServerSentEvents(reader io.Reader, onData func(data []byte) error) erro
 	return nil
 }
 
-func doHTTPWithRetry(ctx context.Context, options RequestOptions, method, url string, body []byte, setHeaders func(*http.Request), stream bool) (*http.Response, error) {
+func openHTTPWithSharedRetry(ctx context.Context, options RequestOptions, method, url string, body []byte, setHeaders func(*http.Request)) (*http.Response, error) {
 	client := options.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: options.Timeout}
 	}
-	maxRetries := options.MaxRetries
-	var lastErr error
-
-	for attempt := 0; attempt <= maxRetries; attempt++ {
+	var response *http.Response
+	err := ExecuteWithRetry(ctx, func(attempt int) error {
 		req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if setHeaders != nil {
 			setHeaders(req)
@@ -120,42 +118,51 @@ func doHTTPWithRetry(ctx context.Context, options RequestOptions, method, url st
 
 		resp, err := client.Do(req)
 		if err != nil {
-			lastErr = err
-			if attempt < maxRetries && ShouldRetry(err, &RetryOptions{QuerySource: options.QuerySource}) {
-				sleepRetryDelay(ctx, attempt, "")
-				continue
-			}
-			return nil, retryAttemptsError(err, attempt+1)
+			return err
 		}
 
 		if resp.StatusCode < 400 {
-			return resp, nil
+			response = resp
+			return nil
 		}
 
 		apiErr := apiErrorFromResponse(resp)
 		resp.Body.Close()
-		lastErr = apiErr
-		if attempt < maxRetries && ShouldRetry(apiErr, &RetryOptions{QuerySource: options.QuerySource}) {
-			sleepRetryDelay(ctx, attempt, resp.Header.Get("Retry-After"))
-			continue
-		}
-		return nil, retryAttemptsError(apiErr, attempt+1)
+		return apiErr
+	}, &RetryOptions{
+		MaxRetries:  options.MaxRetries,
+		Model:       options.Model,
+		QuerySource: options.QuerySource,
+	})
+	if err != nil {
+		return nil, retryAttemptsError(err, retryAttemptsFromError(err, options.MaxRetries+1))
 	}
-
-	if lastErr != nil {
-		return nil, retryAttemptsError(lastErr, maxRetries+1)
+	if response == nil {
+		return nil, fmt.Errorf("request failed")
 	}
-	return nil, fmt.Errorf("request failed")
+	return response, nil
 }
 
 func retryAttemptsError(err error, attempts int) error {
 	if err == nil {
 		return fmt.Errorf("request failed after %d attempts", attempts)
 	}
+	var cannotRetry *CannotRetryError
+	if errors.As(err, &cannotRetry) && cannotRetry.OriginalError != nil {
+		err = cannotRetry.OriginalError
+	}
 	if attempts <= 1 {
 		return err
 	}
 	return fmt.Errorf("request failed after %d attempts: %w", attempts, err)
+}
+
+func retryAttemptsFromError(err error, fallback int) int {
+	var withAttempts interface{ Attempts() int }
+	if errors.As(err, &withAttempts) && withAttempts.Attempts() > 0 {
+		return withAttempts.Attempts()
+	}
+	return fallback
 }
 
 func apiErrorFromResponse(resp *http.Response) *APIError {
@@ -183,14 +190,4 @@ func apiErrorFromResponse(resp *http.Response) *APIError {
 		}
 	}
 	return apiErr
-}
-
-func sleepRetryDelay(ctx context.Context, attempt int, retryAfter string) {
-	delay := GetRetryDelay(attempt+1, retryAfter, MaxDelayMs)
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
 }

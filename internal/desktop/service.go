@@ -23,6 +23,7 @@ import (
 
 	"claude-code-go/internal/memory"
 	"claude-code-go/internal/query"
+	"claude-code-go/internal/services"
 	"claude-code-go/internal/tools"
 	"claude-code-go/internal/types"
 	"claude-code-go/internal/utils"
@@ -35,6 +36,7 @@ const (
 	maxMaxToolTurnsPerMessage     = 120
 	maxTurnsModeAuto              = "auto"
 	maxTurnsModeFixed             = "fixed"
+	compactStreamTimeout          = 3 * time.Minute
 	maxAttachmentBytes            = 20 * 1024 * 1024
 	maxTextAttachmentBytes        = 1 * 1024 * 1024
 	maxExtractedAttachmentChars   = 120000
@@ -62,7 +64,6 @@ type Service struct {
 	settingsPath string
 	auditPath    string
 	memory       *memory.Manager
-	compactor    *memory.Compactor
 	events       EventSink
 	streams      map[string]*sessionStreamState
 	streamRunner sessionTurnRunner
@@ -194,7 +195,7 @@ type ChatAttachment struct {
 type ChatSessionSummary = memory.ChatSessionSummary
 
 type ChatSession = memory.ChatSession
-type MemoryCompactEvent = memory.CompactEvent
+type MemoryCompactEvent = services.CompactEvent
 
 type SessionTurnRequest struct {
 	SessionID   string           `json:"sessionId,omitempty"`
@@ -278,14 +279,6 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	}
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.streamRunner = service.runStreamTurn
-	service.compactor = memory.NewCompactor(manager, func() memory.SummaryClient {
-		settings := service.GetSettings()
-		return api.NewClient(api.Config{
-			Provider: settings.Provider,
-			APIKey:   settings.APIKey,
-			BaseURL:  settings.BaseURL,
-		})
-	}, service.emitMemoryCompactEvent)
 	return service
 }
 
@@ -1010,7 +1003,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			}
 			return nil
 		})
-		if normalized := normalizeStreamError(ctx, err); normalized != nil && memory.IsContextTooLongError(normalized) && !compacted {
+		if normalized := normalizeStreamError(ctx, err); normalized != nil && services.IsContextTooLongError(normalized) && !compacted {
 			messages, _, err = a.forceCompactMessages(ctx, sessionID, messages, settings, mode)
 			if err != nil {
 				return nil, err
@@ -1089,7 +1082,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			}, nil
 		}
 
-		toolMessages := a.executeStreamTools(ctx, sessionID, turnID, registry, toolBlocks)
+		toolMessages := a.runStreamToolUseBatch(ctx, sessionID, turnID, registry, toolBlocks)
 		messages = append(messages, toolMessages...)
 		_ = a.memory.AppendAPIMessagesForSession(sessionID, toolMessages...)
 	}
@@ -1207,124 +1200,64 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	}, nil
 }
 
-func (a *Service) executeStreamTools(ctx context.Context, sessionID, turnID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
+func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
 	settings := a.GetSettings()
-	results := make([]api.Message, 0, len(blocks))
+	toolBlocks := make([]services.ToolUseBlock, 0, len(blocks))
+	canonicalTools := make([]types.Tool, 0, len(blocks))
 	for _, block := range blocks {
-		toolStart := time.Now()
-		content := ""
-		toolError := ""
-		tool, ok := registry.Get(block.Name)
-		if !ok {
-			content = fmt.Sprintf("Unknown tool: %s", block.Name)
-			toolError = content
-		} else {
-			decision, err := a.checkToolPermission(ctx, sessionID, turnID, block.ID, block.Name, block.Input)
-			if err != nil {
-				content = err.Error()
-				toolError = content
-			} else if decision != nil && decision.Behavior == types.PermissionBehaviorDeny {
-				content = nonEmpty(decision.Message, fmt.Sprintf("Permission denied for %s", block.Name))
-				toolError = content
-			}
-			if content != "" {
-				content = utils.TruncateToolResultContent(content, toolResultMaxChars(tool))
-				a.emitChatEventForSession(sessionID, ChatMessage{
-					Type:      "tool",
-					ID:        fmt.Sprintf("%s-tool-%s", turnID, block.ID),
-					TurnID:    turnID,
-					Role:      "tool",
-					ToolName:  block.Name,
-					ToolInput: string(block.Input),
-					Content:   content,
-					Timestamp: time.Now().UnixMilli(),
-				})
-
-				results = append(results, api.Message{
-					Role: "user",
-					Content: []api.ContentBlock{
-						{
-							Type:      "tool_result",
-							ToolUseID: block.ID,
-							Content:   content,
-						},
-					},
-				})
-				a.appendAuditEvent(desktopAuditEvent{
-					Timestamp: time.Now().UnixMilli(),
-					Type:      "tool_call",
-					SessionID: sessionID,
-					TurnID:    turnID,
-					ToolUseID: block.ID,
-					ToolName:  block.Name,
-					ToolInput: string(block.Input),
-					Decision:  "skipped",
-					Duration:  time.Since(toolStart).Milliseconds(),
-					Error:     toolError,
-				})
-				continue
-			}
-			toolCtx := &types.ToolContext{
-				ToolUseId: block.ID,
-				Options: types.ToolOptions{
-					Cwd: settings.Cwd,
-				},
-			}
-			result, err := tool.Call(ctx, block.Input, toolCtx, nil, nil, nil)
-			if err != nil {
-				content = err.Error()
-				toolError = content
-			} else if result != nil && result.Error != nil {
-				content = result.Error.Error()
-				toolError = content
-			} else if result != nil {
-				content = fmt.Sprintf("%v", result.Output)
-			}
+		toolBlocks = append(toolBlocks, services.ToolUseBlock{
+			ID:    block.ID,
+			Name:  block.Name,
+			Input: block.Input,
+		})
+	}
+	for _, tool := range registry.List() {
+		canonicalTools = append(canonicalTools, tool)
+	}
+	resultMessages := services.NewToolExecutionService().RunToolUseBatch(ctx, toolBlocks, services.ToolExecutionOptions{
+		Cwd:   settings.Cwd,
+		Tools: canonicalTools,
+		CheckPermission: func(ctx context.Context, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+			return a.checkToolPermission(ctx, sessionID, turnID, toolUseID, toolName, input)
+		},
+		OnResult: func(result services.ToolExecutionResult) {
+			a.emitChatEventForSession(sessionID, ChatMessage{
+				Type:      "tool",
+				ID:        fmt.Sprintf("%s-tool-%s", turnID, result.ToolUseID),
+				TurnID:    turnID,
+				Role:      "tool",
+				ToolName:  result.ToolName,
+				ToolInput: string(result.ToolInput),
+				Content:   result.Content,
+				Timestamp: time.Now().UnixMilli(),
+			})
+			a.appendAuditEvent(desktopAuditEvent{
+				Timestamp: time.Now().UnixMilli(),
+				Type:      "tool_call",
+				SessionID: sessionID,
+				TurnID:    turnID,
+				ToolUseID: result.ToolUseID,
+				ToolName:  result.ToolName,
+				ToolInput: string(result.ToolInput),
+				Decision:  result.Decision,
+				Duration:  result.DurationMs,
+				Error:     result.Error,
+			})
+		},
+	})
+	results := make([]api.Message, 0, len(resultMessages))
+	for _, message := range resultMessages {
+		block := api.ContentBlock{
+			Type:      "tool_result",
+			ToolUseID: message.ToolUseID,
+			Content:   message.Content,
 		}
-		content = utils.TruncateToolResultContent(content, toolResultMaxChars(tool))
-
-		a.emitChatEventForSession(sessionID, ChatMessage{
-			Type:      "tool",
-			ID:        fmt.Sprintf("%s-tool-%s", turnID, block.ID),
-			TurnID:    turnID,
-			Role:      "tool",
-			ToolName:  block.Name,
-			ToolInput: string(block.Input),
-			Content:   content,
-			Timestamp: time.Now().UnixMilli(),
-		})
-
 		results = append(results, api.Message{
-			Role: "user",
-			Content: []api.ContentBlock{
-				{
-					Type:      "tool_result",
-					ToolUseID: block.ID,
-					Content:   content,
-				},
-			},
-		})
-		a.appendAuditEvent(desktopAuditEvent{
-			Timestamp: time.Now().UnixMilli(),
-			Type:      "tool_call",
-			SessionID: sessionID,
-			TurnID:    turnID,
-			ToolUseID: block.ID,
-			ToolName:  block.Name,
-			ToolInput: string(block.Input),
-			Decision:  "executed",
-			Duration:  time.Since(toolStart).Milliseconds(),
-			Error:     toolError,
+			Role:    message.Role,
+			Content: []api.ContentBlock{block},
 		})
 	}
 	return results
-}
-
-func toolResultMaxChars(tool types.Tool) int {
-	if tool == nil {
-		return 0
-	}
-	return tool.MaxResultSizeChars()
 }
 
 func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
@@ -2487,32 +2420,213 @@ func normalizeStreamError(ctx context.Context, err error) error {
 }
 
 func (a *Service) compactMessagesIfNeeded(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
-	if a.compactor == nil {
+	compactMessages := apiMessagesToCompactMessages(messages)
+	beforeTokens := services.EstimateCompactMessages(compactMessages)
+	if beforeTokens < services.DefaultCompactThresholdTokens {
 		return messages, false, nil
 	}
-	return a.compactor.MaybeCompact(ctx, messages, memory.CompactConfig{
-		SessionID:            sessionID,
-		ThresholdTokens:      memory.DefaultCompactThresholdTokens,
-		RecentMessagesToKeep: memory.DefaultRecentMessagesToKeep,
-		Model:                settings.Model,
-		SystemPrompt:         desktopSystemPrompt(settings, mode),
-	})
+	return a.compactMessages(ctx, sessionID, messages, settings, mode, beforeTokens)
 }
 
 func (a *Service) forceCompactMessages(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
-	if a.compactor == nil {
-		return messages, false, fmt.Errorf("memory compactor is not configured")
-	}
-	return a.compactor.Compact(ctx, messages, memory.EstimateAPITokens(messages), memory.CompactConfig{
-		SessionID:            sessionID,
-		ThresholdTokens:      1,
-		RecentMessagesToKeep: memory.DefaultRecentMessagesToKeep,
-		Model:                settings.Model,
-		SystemPrompt:         desktopSystemPrompt(settings, mode),
-	})
+	return a.compactMessages(ctx, sessionID, messages, settings, mode, services.EstimateCompactMessages(apiMessagesToCompactMessages(messages)))
 }
 
-func (a *Service) emitMemoryCompactEvent(event memory.CompactEvent) {
+func (a *Service) compactMessages(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode, beforeTokens int) ([]api.Message, bool, error) {
+	if len(messages) <= 1 {
+		return messages, false, nil
+	}
+	keep := services.DefaultRecentMessagesToKeep
+	if keep >= len(messages) {
+		keep = len(messages) - 1
+	}
+	if beforeTokens <= 0 {
+		beforeTokens = services.EstimateCompactMessages(apiMessagesToCompactMessages(messages))
+	}
+	a.emitMemoryCompactEvent(services.CompactEvent{
+		SessionID:    sessionID,
+		Phase:        "start",
+		Running:      true,
+		BeforeTokens: beforeTokens,
+		Timestamp:    time.Now().UnixMilli(),
+	})
+
+	prefix := apiMessagesToCompactMessages(messages[:len(messages)-keep])
+	recent := append([]api.Message(nil), messages[len(messages)-keep:]...)
+	compactService := services.NewCompactService()
+	compactService.SetSummaryProvider(a.newCompactSummaryProvider(settings, mode))
+	result, err := compactService.CompactConversation(
+		ctx,
+		prefix,
+		"Summarize only the earlier portion of this conversation. Preserve the user's requests, security-analysis context, files/tools/results, decisions, errors, and the exact next-step context needed to continue. Do not call tools.",
+		true,
+		&services.RecompactionInfo{QuerySource: "compact"},
+		nil,
+	)
+	if err != nil {
+		a.emitMemoryCompactEvent(services.CompactEvent{
+			SessionID:    sessionID,
+			Phase:        "error",
+			Running:      false,
+			BeforeTokens: beforeTokens,
+			Error:        err.Error(),
+			Timestamp:    time.Now().UnixMilli(),
+		})
+		return messages, false, err
+	}
+
+	compacted := make([]api.Message, 0, len(result.SummaryMessages)+len(result.Attachments)+len(result.HookResults)+len(recent))
+	for _, message := range result.SummaryMessages {
+		compacted = append(compacted, compactMessageToAPIMessage(message))
+	}
+	for _, message := range result.Attachments {
+		compacted = append(compacted, compactMessageToAPIMessage(message))
+	}
+	for _, message := range result.HookResults {
+		compacted = append(compacted, compactMessageToAPIMessage(message))
+	}
+	compacted = append(compacted, recent...)
+	afterTokens := services.EstimateCompactMessages(apiMessagesToCompactMessages(compacted))
+
+	if a.memory != nil {
+		var err error
+		if strings.TrimSpace(sessionID) != "" {
+			err = a.memory.SetAPIMessagesForSession(sessionID, compacted)
+		} else {
+			err = a.memory.SetAPIMessages(compacted)
+		}
+		if err != nil {
+			a.emitMemoryCompactEvent(services.CompactEvent{
+				SessionID:    sessionID,
+				Phase:        "error",
+				Running:      false,
+				BeforeTokens: beforeTokens,
+				AfterTokens:  afterTokens,
+				Error:        err.Error(),
+				Timestamp:    time.Now().UnixMilli(),
+			})
+			return messages, false, err
+		}
+	}
+
+	a.emitMemoryCompactEvent(services.CompactEvent{
+		SessionID:    sessionID,
+		Phase:        "complete",
+		Running:      false,
+		BeforeTokens: beforeTokens,
+		AfterTokens:  afterTokens,
+		Timestamp:    time.Now().UnixMilli(),
+	})
+	return compacted, true, nil
+}
+
+func (a *Service) newCompactSummaryProvider(settings AppSettings, mode desktopPromptMode) services.SummaryProvider {
+	return desktopCompactSummaryProvider{
+		client: api.NewClient(api.Config{
+			Provider:      settings.Provider,
+			APIKey:        settings.APIKey,
+			BaseURL:       settings.BaseURL,
+			StreamTimeout: compactStreamTimeout,
+			MaxRetries:    services.MaxCompactStreamingRetries,
+			QuerySource:   "compact",
+		}),
+		model:        settings.Model,
+		systemPrompt: desktopSystemPrompt(settings, mode),
+	}
+}
+
+type desktopCompactSummaryProvider struct {
+	client       *api.Client
+	model        string
+	systemPrompt interface{}
+}
+
+func (p desktopCompactSummaryProvider) Summarize(ctx context.Context, messages []*services.CompactMessage, customInstructions string) (string, error) {
+	if p.client == nil {
+		return "", fmt.Errorf("compact summary client is not configured")
+	}
+	content := services.BuildCompactPromptFromMessages(messages, customInstructions)
+	req := api.MessageRequest{
+		Model:     p.model,
+		MaxTokens: services.DefaultCompactMaxTokens,
+		System:    p.systemPrompt,
+		Messages: []api.Message{
+			{
+				Role: "user",
+				Content: []api.ContentBlock{
+					{Type: "text", Text: content},
+				},
+			},
+		},
+	}
+	var builder strings.Builder
+	if err := p.client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
+		if chunk.Type == "text_delta" {
+			builder.WriteString(chunk.Text)
+		}
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("compact summary request failed; input approx %d tokens across %d messages: %w", services.RoughTokenCountEstimation(content), len(messages), err)
+	}
+	return services.FormatCompactSummary(strings.TrimSpace(builder.String())), nil
+}
+
+func apiMessagesToCompactMessages(messages []api.Message) []*services.CompactMessage {
+	out := make([]*services.CompactMessage, 0, len(messages))
+	for _, message := range messages {
+		content, _ := json.Marshal(message.Content)
+		out = append(out, &services.CompactMessage{
+			Role:    message.Role,
+			Content: content,
+		})
+	}
+	return out
+}
+
+func compactMessageToAPIMessage(message *services.CompactMessage) api.Message {
+	if message == nil {
+		return api.Message{}
+	}
+	role := message.Role
+	if strings.TrimSpace(role) == "" {
+		role = "user"
+	}
+	text := compactMessageText(message)
+	if message.Role == "user" && isCompactSummary(message) {
+		text = services.GetCompactUserSummaryMessage(text, true, nil, true)
+	}
+	return api.Message{
+		Role: role,
+		Content: []api.ContentBlock{
+			{Type: "text", Text: text},
+		},
+	}
+}
+
+func compactMessageText(message *services.CompactMessage) string {
+	if message == nil {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(message.Content, &text); err == nil {
+		return text
+	}
+	return string(message.Content)
+}
+
+func isCompactSummary(message *services.CompactMessage) bool {
+	if message == nil {
+		return false
+	}
+	var metadata map[string]interface{}
+	if err := json.Unmarshal(message.Metadata, &metadata); err != nil {
+		return false
+	}
+	value, _ := metadata["is_compact_summary"].(bool)
+	return value
+}
+
+func (a *Service) emitMemoryCompactEvent(event services.CompactEvent) {
 	if event.Timestamp == 0 {
 		event.Timestamp = time.Now().UnixMilli()
 	}

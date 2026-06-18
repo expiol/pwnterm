@@ -46,7 +46,7 @@ func (t queryFakeTool) RenderToolUseMessage(json.RawMessage, types.ToolRenderOpt
 }
 func (t queryFakeTool) MaxResultSizeChars() int { return t.maxChars }
 
-func TestQueryEngineExecuteToolsTruncatesLargeOutput(t *testing.T) {
+func TestQueryEngineRunToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	tool := queryFakeTool{
 		name:     "LargeTool",
 		output:   strings.Repeat("x", constants.DefaultMaxResultSizeChars+1000),
@@ -55,7 +55,7 @@ func TestQueryEngineExecuteToolsTruncatesLargeOutput(t *testing.T) {
 	engine := NewQueryEngine(QueryEngineConfig{Tools: []types.Tool{tool}})
 	output := make(chan interface{}, 1)
 
-	messages := engine.executeTools(context.Background(), []api.ContentBlock{{
+	messages := engine.runToolUseBatch(context.Background(), []api.ContentBlock{{
 		Type:  "tool_use",
 		ID:    "call_1",
 		Name:  "LargeTool",
