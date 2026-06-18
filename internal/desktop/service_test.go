@@ -585,8 +585,14 @@ func TestSubmitSessionTurnRunsDifferentSessionsInParallel(t *testing.T) {
 	started := make(chan string, 2)
 	done := make(chan string, 2)
 	release := make(chan struct{})
+	app.SetEventSink(EventSink{
+		EmitChat: func(message ChatMessage) {
+			if message.Type == "result" {
+				done <- message.SessionID
+			}
+		},
+	})
 	app.streamRunner = func(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
-		defer func() { done <- sessionID }()
 		started <- sessionID
 		select {
 		case <-release:
@@ -825,14 +831,166 @@ func TestRemoveBuiltInToolRepositoryDisablesButKeepsRepository(t *testing.T) {
 	if found == nil {
 		t.Fatal("built-in repository was removed from settings")
 	}
-	if found.Enabled || found.Installed {
-		t.Fatalf("built-in repo = %#v, want disabled and not installed", *found)
+	if found.Enabled || !found.Installed {
+		t.Fatalf("built-in repo = %#v, want disabled with cached skill", *found)
 	}
 	if _, err := os.Stat(repo.LocalPath); !os.IsNotExist(err) {
 		t.Fatalf("skill dir still exists or stat failed: %v", err)
 	}
+	if !toolRepositoryCachedSkillExists(tmp, repo) {
+		t.Fatal("built-in skill cache was not preserved")
+	}
 	if _, err := os.Stat(repo.RepositoryPath); err != nil {
 		t.Fatalf("repository cache should remain for built-in repo: %v", err)
+	}
+}
+
+func TestSetToolRepositoryEnabledMovesSkillWithoutRerunningAgent(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	repo := normalizeToolRepository(ToolRepository{
+		ID:         "builtin-gowitness",
+		Name:       "gowitness",
+		Repository: "https://github.com/sensepost/gowitness.git",
+		Enabled:    true,
+		Installed:  true,
+		BuiltIn:    true,
+	}, tmp)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:         api.ProviderOpenAI,
+		Model:            "mimo-v2.5-pro",
+		Cwd:              tmp,
+		ToolRepositories: []ToolRepository{repo},
+	})
+	writeToolRepositorySkillForTest(t, repo)
+	runnerCalls := 0
+	app.toolRepositoryRunner = func(ctx context.Context, repo ToolRepository, mode string) error {
+		runnerCalls++
+		return fmt.Errorf("runner should not be called")
+	}
+
+	disabled, err := app.SetToolRepositoryEnabled(repo.ID, false)
+	if err != nil {
+		t.Fatalf("SetToolRepositoryEnabled(false) error = %v", err)
+	}
+	if disabled.Enabled || !disabled.Installed {
+		t.Fatalf("disabled repo = %#v, want disabled but cached installed", disabled)
+	}
+	if toolRepositorySkillExists(tmp, repo) {
+		t.Fatal("disabled skill is still discoverable")
+	}
+	if !toolRepositoryCachedSkillExists(tmp, repo) {
+		t.Fatal("disabled skill cache was not preserved")
+	}
+
+	enabled, err := app.SetToolRepositoryEnabled(repo.ID, true)
+	if err != nil {
+		t.Fatalf("SetToolRepositoryEnabled(true) error = %v", err)
+	}
+	if !enabled.Enabled || !enabled.Installed || enabled.Error != "" {
+		t.Fatalf("enabled repo = %#v, want restored installed repo", enabled)
+	}
+	if !toolRepositorySkillExists(tmp, repo) {
+		t.Fatal("re-enabled skill was not restored")
+	}
+	if runnerCalls != 0 {
+		t.Fatalf("runnerCalls = %d, want 0", runnerCalls)
+	}
+}
+
+func TestRefreshToolRepositoryFailureKeepsExistingSkillInstalled(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	repo := normalizeToolRepository(ToolRepository{
+		ID:         "builtin-httpx",
+		Name:       "HTTPX",
+		Repository: "https://github.com/projectdiscovery/httpx.git",
+		Enabled:    true,
+		Installed:  true,
+		BuiltIn:    true,
+	}, tmp)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:         api.ProviderOpenAI,
+		Model:            "mimo-v2.5-pro",
+		Cwd:              tmp,
+		ToolRepositories: []ToolRepository{repo},
+	})
+	events := make(chan ToolRepositoryProgressEvent, 8)
+	app.SetEventSink(EventSink{
+		EmitToolRepositoryProgress: func(event ToolRepositoryProgressEvent) {
+			events <- event
+		},
+	})
+	writeToolRepositorySkillForTest(t, repo)
+	app.toolRepositoryRunner = func(ctx context.Context, repo ToolRepository, mode string) error {
+		return fmt.Errorf("generated SKILL.md is missing")
+	}
+
+	refreshed, err := app.RefreshToolRepository(repo.ID)
+	if err != nil {
+		t.Fatalf("RefreshToolRepository() error = %v", err)
+	}
+	if !refreshed.Installed {
+		t.Fatalf("refreshed repo = %#v, want existing skill still installed", refreshed)
+	}
+	event := waitForToolRepositoryEvent(t, events, func(event ToolRepositoryProgressEvent) bool {
+		return event.ID == repo.ID && event.Phase == "error"
+	})
+	if event.Repository == nil || !event.Repository.Installed || !strings.Contains(event.Repository.Error, "generated SKILL.md is missing") {
+		t.Fatalf("error event = %#v, want installed repo with refresh error", event)
+	}
+	if !toolRepositorySkillExists(tmp, repo) {
+		t.Fatal("existing skill disappeared after failed refresh")
+	}
+}
+
+func TestRefreshToolRepositoryRemovesIncompleteSkillButKeepsRepositoryCache(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	repo := normalizeToolRepository(ToolRepository{
+		ID:         "builtin-gowitness",
+		Name:       "gowitness",
+		Repository: "https://github.com/sensepost/gowitness.git",
+		Enabled:    true,
+		Installed:  false,
+		BuiltIn:    true,
+	}, tmp)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:         api.ProviderOpenAI,
+		Model:            "mimo-v2.5-pro",
+		Cwd:              tmp,
+		ToolRepositories: []ToolRepository{repo},
+	})
+	if err := os.MkdirAll(repo.LocalPath, 0755); err != nil {
+		t.Fatalf("mkdir incomplete skill: %v", err)
+	}
+	if err := os.MkdirAll(repo.RepositoryPath, 0755); err != nil {
+		t.Fatalf("mkdir repository cache: %v", err)
+	}
+	app.toolRepositoryRunner = func(ctx context.Context, repo ToolRepository, mode string) error {
+		if _, err := os.Stat(repo.LocalPath); !os.IsNotExist(err) {
+			t.Fatalf("incomplete skill dir still exists or stat failed: %v", err)
+		}
+		if _, err := os.Stat(repo.RepositoryPath); err != nil {
+			t.Fatalf("repository cache was removed: %v", err)
+		}
+		writeToolRepositorySkillForTest(t, repo)
+		return nil
+	}
+
+	if _, err := app.RefreshToolRepository(repo.ID); err != nil {
+		t.Fatalf("RefreshToolRepository() error = %v", err)
+	}
+	deadline := time.After(2 * time.Second)
+	for {
+		if toolRepositorySkillExists(tmp, repo) {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for regenerated skill")
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 

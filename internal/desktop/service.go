@@ -697,9 +697,12 @@ func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolReposit
 	a.settings.ToolRepositories[index] = repo
 	if !enabled {
 		a.cancelToolRepositoryJobLocked(repo.ID)
-		_ = a.removeToolRepositorySkill(cwd, repo)
-		repo.Installed = false
 		repo.Error = ""
+		if err := a.disableToolRepositorySkill(cwd, repo); err != nil {
+			a.mu.Unlock()
+			return repo, err
+		}
+		repo.Installed = toolRepositoryCachedSkillExists(cwd, repo)
 		a.settings.ToolRepositories[index] = repo
 		err := a.saveSettings(a.settings)
 		a.mu.Unlock()
@@ -711,6 +714,28 @@ func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolReposit
 	a.mu.Unlock()
 
 	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备启用工具 Skill...", true, nil, nil)
+	if err := a.enableCachedToolRepositorySkill(cwd, repo); err != nil {
+		return repo, err
+	}
+	repo.Installed = toolRepositorySkillExists(cwd, repo)
+	if repo.Installed {
+		repo.Error = ""
+		repo.LastUpdated = time.Now().UnixMilli()
+		a.mu.Lock()
+		for i := range a.settings.ToolRepositories {
+			if a.settings.ToolRepositories[i].ID == id {
+				a.settings.ToolRepositories[i] = repo
+				break
+			}
+		}
+		err := a.saveSettings(a.settings)
+		a.mu.Unlock()
+		if err != nil {
+			return repo, err
+		}
+		a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已启用", false, &repo, nil)
+		return repo, nil
+	}
 	if !repo.Installed {
 		repo.Error = ""
 		repo.Installed = false
@@ -772,8 +797,13 @@ func (a *Service) RemoveToolRepository(id string) error {
 	if removed.BuiltIn {
 		a.cancelToolRepositoryJobLocked(removed.ID)
 		removed.Enabled = false
-		removed.Installed = false
 		removed.Error = ""
+		cwd := a.settings.Cwd
+		if err := a.disableToolRepositorySkill(cwd, *removed); err != nil {
+			a.mu.Unlock()
+			return err
+		}
+		removed.Installed = toolRepositoryCachedSkillExists(cwd, *removed)
 		next = append(next, *removed)
 	}
 	a.settings.ToolRepositories = next
@@ -811,8 +841,15 @@ func (a *Service) RefreshToolRepository(id string) (ToolRepository, error) {
 	cwd := a.settings.Cwd
 	repo = normalizeToolRepository(repo, cwd)
 	repo.Enabled = true
-	repo.Installed = false
+	if err := a.enableCachedToolRepositorySkill(cwd, repo); err != nil {
+		a.mu.Unlock()
+		return repo, err
+	}
+	repo.Installed = toolRepositorySkillExists(cwd, repo)
 	repo.Error = ""
+	if !repo.Installed {
+		_ = a.removeIncompleteToolRepositorySkill(cwd, repo)
+	}
 	a.settings.ToolRepositories[index] = repo
 	err := a.saveSettings(a.settings)
 	a.mu.Unlock()
@@ -1689,7 +1726,7 @@ func (a *Service) runToolRepositorySkillJob(ctx context.Context, repo ToolReposi
 		if !isTransientToolRepositoryAgentError(err) || attempt == toolRepositoryAgentMaxAttempts {
 			a.finishToolRepositorySkillJob(repo.ID, func(current ToolRepository) ToolRepository {
 				current.Error = err.Error()
-				current.Installed = false
+				current.Installed = toolRepositorySkillFileExists(current.LocalPath, current)
 				current.LastUpdated = time.Now().UnixMilli()
 				return current
 			}, "error", toolRepositoryErrorMessage(mode), false, err)
@@ -1708,7 +1745,7 @@ func (a *Service) runToolRepositorySkillJob(ctx context.Context, repo ToolReposi
 	if err != nil {
 		a.finishToolRepositorySkillJob(repo.ID, func(current ToolRepository) ToolRepository {
 			current.Error = err.Error()
-			current.Installed = false
+			current.Installed = toolRepositorySkillFileExists(current.LocalPath, current)
 			current.LastUpdated = time.Now().UnixMilli()
 			return current
 		}, "error", toolRepositoryErrorMessage(mode), false, err)
@@ -2023,8 +2060,7 @@ func (a *Service) syncToolRepositorySkills(cwd string, repositories []ToolReposi
 				repo.Installed = false
 			}
 		} else {
-			_ = a.removeToolRepositorySkill(cwd, repo)
-			repo.Installed = false
+			repo.Installed = toolRepositoryCachedSkillExists(cwd, repo)
 			repo.Error = ""
 		}
 		updated = append(updated, repo)
@@ -2038,6 +2074,115 @@ func (a *Service) removeToolRepositorySkill(cwd string, repo ToolRepository) err
 		return fmt.Errorf("tool skill path must stay inside .agents/skills")
 	}
 	return os.RemoveAll(skillDir)
+}
+
+func (a *Service) removeIncompleteToolRepositorySkill(cwd string, repo ToolRepository) error {
+	repo = normalizeToolRepository(repo, cwd)
+	skillDir := toolRepositorySkillDir(cwd, repo)
+	if !pathInsideDir(skillDir, toolRepositorySkillRoot(cwd)) {
+		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+	}
+	if _, err := os.Stat(skillDir); os.IsNotExist(err) {
+		return nil
+	}
+	if toolRepositorySkillExists(cwd, repo) {
+		return nil
+	}
+	return os.RemoveAll(skillDir)
+}
+
+func (a *Service) disableToolRepositorySkill(cwd string, repo ToolRepository) error {
+	repo = normalizeToolRepository(repo, cwd)
+	source := toolRepositorySkillDir(cwd, repo)
+	if !pathInsideDir(source, toolRepositorySkillRoot(cwd)) {
+		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+	}
+	if !toolRepositorySkillExists(cwd, repo) {
+		return nil
+	}
+	target := toolRepositoryDisabledSkillDir(cwd, repo)
+	if !pathInsideDir(target, toolRepositoryDisabledSkillRoot(cwd)) {
+		return fmt.Errorf("disabled tool skill path must stay inside .agents/disabled-skills")
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
+	}
+	_ = os.RemoveAll(target)
+	if err := os.Rename(source, target); err != nil {
+		if err := copyDir(source, target); err != nil {
+			return err
+		}
+		return os.RemoveAll(source)
+	}
+	return nil
+}
+
+func (a *Service) enableCachedToolRepositorySkill(cwd string, repo ToolRepository) error {
+	repo = normalizeToolRepository(repo, cwd)
+	if toolRepositorySkillExists(cwd, repo) {
+		return nil
+	}
+	source := toolRepositoryDisabledSkillDir(cwd, repo)
+	if !pathInsideDir(source, toolRepositoryDisabledSkillRoot(cwd)) {
+		return fmt.Errorf("disabled tool skill path must stay inside .agents/disabled-skills")
+	}
+	if !toolRepositorySkillFileExists(source, repo) {
+		return nil
+	}
+	target := toolRepositorySkillDir(cwd, repo)
+	if !pathInsideDir(target, toolRepositorySkillRoot(cwd)) {
+		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+	}
+	_ = os.RemoveAll(target)
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
+	}
+	if err := os.Rename(source, target); err != nil {
+		if err := copyDir(source, target); err != nil {
+			return err
+		}
+		return os.RemoveAll(source)
+	}
+	return nil
+}
+
+func copyDir(source, target string) error {
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", source)
+	}
+	return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		destination := filepath.Join(target, rel)
+		if entry.IsDir() {
+			entryInfo, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			return os.MkdirAll(destination, entryInfo.Mode().Perm())
+		}
+		entryInfo, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(destination, data, entryInfo.Mode().Perm())
+	})
 }
 
 func (a *Service) removeToolRepositorySource(cwd string, repo ToolRepository) error {
@@ -2056,6 +2201,14 @@ func toolRepositorySkillRoot(cwd string) string {
 	return filepath.Join(cwd, ".agents", "skills")
 }
 
+func toolRepositoryDisabledSkillRoot(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	return filepath.Join(cwd, ".agents", "disabled-skills")
+}
+
 func toolRepositorySourceRoot(cwd string) string {
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
@@ -2066,6 +2219,10 @@ func toolRepositorySourceRoot(cwd string) string {
 
 func toolRepositorySkillDir(cwd string, repo ToolRepository) string {
 	return filepath.Join(toolRepositorySkillRoot(cwd), toolRepositorySkillName(repo))
+}
+
+func toolRepositoryDisabledSkillDir(cwd string, repo ToolRepository) string {
+	return filepath.Join(toolRepositoryDisabledSkillRoot(cwd), toolRepositorySkillName(repo))
 }
 
 func toolRepositorySourceDir(cwd string, repo ToolRepository) string {
@@ -2130,7 +2287,23 @@ func toolRepositorySkillExists(cwd string, repo ToolRepository) bool {
 	if err := validateToolRepositoryPaths(cwd, repo); err != nil {
 		return false
 	}
-	skill, err := parseGeneratedSkillFile(filepath.Join(repo.LocalPath, "SKILL.md"))
+	return toolRepositorySkillFileExists(repo.LocalPath, repo)
+}
+
+func toolRepositoryCachedSkillExists(cwd string, repo ToolRepository) bool {
+	repo = normalizeToolRepository(repo, cwd)
+	if toolRepositorySkillExists(cwd, repo) {
+		return true
+	}
+	disabledDir := toolRepositoryDisabledSkillDir(cwd, repo)
+	if !pathInsideDir(disabledDir, toolRepositoryDisabledSkillRoot(cwd)) {
+		return false
+	}
+	return toolRepositorySkillFileExists(disabledDir, repo)
+}
+
+func toolRepositorySkillFileExists(dir string, repo ToolRepository) bool {
+	skill, err := parseGeneratedSkillFile(filepath.Join(dir, "SKILL.md"))
 	return err == nil && skill.Name == toolRepositorySkillName(repo)
 }
 

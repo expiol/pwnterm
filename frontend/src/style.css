@@ -690,6 +690,17 @@ svg {
   background: #f4f9fc;
 }
 
+.message.reusable .bubble {
+  cursor: text;
+}
+
+.message.reusable .bubble:hover,
+.message.reusable .bubble:focus-visible {
+  border-color: #91bfd7;
+  box-shadow: 0 0 0 3px rgb(58 132 174 / 11%);
+  outline: none;
+}
+
 .message-meta {
   display: flex;
   justify-content: space-between;
@@ -802,6 +813,54 @@ svg {
   background: #0fa779;
   vertical-align: -0.18em;
   animation: blink 1s steps(2, start) infinite;
+}
+
+.queued-turn {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 10px;
+  max-width: 720px;
+  min-height: 72px;
+  margin: 0 0 14px auto;
+  padding: 12px;
+  border: 1px dashed #a8c7d8;
+  border-radius: 8px;
+  color: #274354;
+  background: #f6fbfd;
+}
+
+.queued-turn-icon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 8px;
+  color: #1e6b91;
+  background: #e4f2f8;
+}
+
+.queued-turn strong,
+.queued-turn p,
+.queued-turn small {
+  display: block;
+  min-width: 0;
+}
+
+.queued-turn strong {
+  font-size: 12px;
+}
+
+.queued-turn p {
+  margin: 4px 0;
+  color: #18272d;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.queued-turn small {
+  color: #67808d;
+  font-size: 11px;
 }
 
 .trace {

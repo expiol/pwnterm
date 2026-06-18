@@ -29,6 +29,7 @@ const state = {
   activeSessionId: '',
   runningSessions: {},
   streamingBySession: {},
+  queuedTurnsBySession: {},
   activeTab: 'chat',
   status: '',
   composerText: '',
@@ -130,6 +131,10 @@ const uiText = {
       placeholder: '输入 / 选择任务模式，或直接描述要验证的目标、日志、代码路径...',
       running: '执行中',
       run: '运行',
+      queue: '提示',
+      queuedTitle: '下一轮提示',
+      queuedMeta: '排队中',
+      reuseInput: '编辑并重新发送这条输入',
       attach: '添加文件',
       attachmentDrop: '松开上传文件',
       attachmentHint: '拖入文件或点击添加',
@@ -372,6 +377,10 @@ const uiText = {
       placeholder: 'Type / to choose a workflow, or describe the target, logs, code path, or finding to validate...',
       running: 'Running',
       run: 'Run',
+      queue: 'Hint',
+      queuedTitle: 'Queued hint',
+      queuedMeta: 'Queued',
+      reuseInput: 'Edit and resend this input',
       attach: 'Attach files',
       attachmentDrop: 'Drop files to attach',
       attachmentHint: 'Drop files here or click attach',
@@ -645,6 +654,38 @@ function setStreamingMessageForSession(sessionId, messageId) {
   state.streamingBySession = next;
 }
 
+function queuedTurnsForSession(sessionId) {
+  const id = String(sessionId || '').trim();
+  if (!id) return [];
+  return state.queuedTurnsBySession[id] || [];
+}
+
+function setQueuedTurnsForSession(sessionId, turns) {
+  const id = String(sessionId || '').trim();
+  if (!id) return;
+  const next = { ...state.queuedTurnsBySession };
+  const cleanTurns = (turns || []).filter((turn) => turn?.turnId);
+  if (cleanTurns.length) {
+    next[id] = cleanTurns;
+  } else {
+    delete next[id];
+  }
+  state.queuedTurnsBySession = next;
+}
+
+function addQueuedTurn(sessionId, turn) {
+  if (!turn?.turnId) return;
+  setQueuedTurnsForSession(sessionId, [
+    ...queuedTurnsForSession(sessionId).filter((item) => item.turnId !== turn.turnId),
+    turn,
+  ]);
+}
+
+function removeQueuedTurn(sessionId, turnId) {
+  if (!turnId) return;
+  setQueuedTurnsForSession(sessionId, queuedTurnsForSession(sessionId).filter((turn) => turn.turnId !== turnId));
+}
+
 function localizedSlashCommand(command) {
   const labels = getText(`slash.${command.id}`) || {};
   return {
@@ -877,6 +918,7 @@ function renderChat() {
   const busy = activeSessionRunning();
   const renderedMessages = [
     ...state.messages.map(renderMessage),
+    ...queuedTurnsForSession(state.activeSessionId).map(renderQueuedTurn),
     renderMemoryCompactionActivity(),
   ].filter(Boolean).join('');
   return `
@@ -908,7 +950,7 @@ function renderChat() {
         <button class="icon-button attach-button" type="button" id="attach-files" title="${escapeAttr(t('chat.attach'))}" aria-label="${escapeAttr(t('chat.attach'))}">${iconPaperclip()}</button>
         <input class="file-input" id="file-input" type="file" multiple />
         <button class="send-button" type="submit">
-          ${busy ? `${iconSpinner()} ${t('chat.running')}` : `${iconSend()} ${t('chat.run')}`}
+          ${busy ? `${iconSend()} ${t('chat.queue')}` : `${iconSend()} ${t('chat.run')}`}
         </button>
       </div>
       ${state.dragActive ? `<div class="drop-overlay">${iconUpload()}<span>${t('chat.attachmentDrop')}</span></div>` : ''}
@@ -952,15 +994,33 @@ function renderMessage(message) {
   const title = role === 'assistant' ? t('chat.roleAssistant') : role === 'user' ? t('chat.roleUser') : t('chat.roleSystem');
   const content = role === 'system' ? localizeBackendText(message.content || '') : message.content || '';
   const streaming = activeSessionRunning() && message.id === streamingMessageIdForActiveSession();
+  const reusable = role === 'user' && String(message.content || '').trim();
   return `
-    <article class="message ${escapeHtml(role)}" data-message-id="${escapeAttr(message.id || '')}">
+    <article class="message ${escapeHtml(role)} ${reusable ? 'reusable' : ''}" data-message-id="${escapeAttr(message.id || '')}">
       <div class="avatar">${role === 'assistant' ? 'AI' : role === 'user' ? 'OP' : 'SYS'}</div>
-      <div class="bubble">
+      <div class="bubble" ${reusable ? `data-reuse-prompt="${escapeAttr(message.content || '')}" role="button" tabindex="0" title="${escapeAttr(t('chat.reuseInput'))}"` : ''}>
         <div class="message-meta">
           <strong>${title}</strong>
           <span>${formatTime(message.timestamp)}</span>
         </div>
         <div class="message-text">${formatContent(content)}${streaming ? '<span class="cursor"></span>' : ''}</div>
+      </div>
+    </article>
+  `;
+}
+
+function renderQueuedTurn(turn) {
+  const attachments = Array.isArray(turn.attachments) ? turn.attachments : [];
+  const attachmentText = attachments.length
+    ? ` · ${attachments.map((item) => item.name || shortFileName(item.path)).filter(Boolean).join(', ')}`
+    : '';
+  return `
+    <article class="queued-turn" data-queued-turn="${escapeAttr(turn.turnId)}">
+      <span class="queued-turn-icon">${iconSpinner()}</span>
+      <div>
+        <strong>${escapeHtml(t('chat.queuedTitle'))}</strong>
+        <p>${formatContent(turn.prompt || '')}</p>
+        <small>${escapeHtml(`${t('chat.queuedMeta')}${attachmentText}`)}</small>
       </div>
     </article>
   `;
@@ -1428,6 +1488,7 @@ function bindShellEvents() {
         state.activeSessionId = '';
         state.messages = [];
         state.memoryCompaction = null;
+        setQueuedTurnsForSession(id, []);
       }
       await refreshSessions();
       render({ stickToBottom: true });
@@ -1465,9 +1526,11 @@ function bindChatEvents() {
 
   document.querySelector('#stop-stream')?.addEventListener('click', async () => {
     if (!state.activeSessionId) return;
+    const sessionId = state.activeSessionId;
     await backend.StopSession?.(state.activeSessionId);
     setSessionRunning(state.activeSessionId, false);
     setStreamingMessageForSession(state.activeSessionId, '');
+    setQueuedTurnsForSession(sessionId, []);
     render();
   });
 
@@ -1513,6 +1576,16 @@ function bindChatEvents() {
       updateCommandState();
       updateComposerAssist();
       promptEl.focus();
+    });
+  });
+
+  document.querySelectorAll('[data-reuse-prompt]').forEach((bubble) => {
+    const reuse = () => reusePromptText(bubble.dataset.reusePrompt || '');
+    bubble.addEventListener('click', reuse);
+    bubble.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      reuse();
     });
   });
 }
@@ -1644,6 +1717,9 @@ async function startEmptyConversation() {
   state.messages = [];
   state.activeSessionId = session?.id || '';
   state.memoryCompaction = null;
+  if (state.activeSessionId) {
+    setQueuedTurnsForSession(state.activeSessionId, []);
+  }
   state.composerText = '';
   state.attachments = [];
   state.dragActive = false;
@@ -1654,6 +1730,20 @@ async function startEmptyConversation() {
   render({ stickToBottom: true });
 }
 
+function reusePromptText(text) {
+  const prompt = String(text || '').trim();
+  if (!prompt) return;
+  const promptEl = document.querySelector('#prompt');
+  if (!promptEl) return;
+  state.composerText = prompt;
+  promptEl.value = prompt;
+  updateCommandState();
+  updateComposerAssist();
+  promptEl.focus();
+  const position = promptEl.value.length;
+  promptEl.setSelectionRange(position, position);
+}
+
 async function sendPrompt() {
   const promptEl = document.querySelector('#prompt');
   if (!promptEl) return;
@@ -1662,10 +1752,13 @@ async function sendPrompt() {
   if (!prompt && !attachments.length) return;
   const submittedAttachments = attachments;
   const sessionId = state.activeSessionId || `session-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const alreadyRunning = !!state.runningSessions[sessionId];
 
   state.activeSessionId = sessionId;
   setSessionRunning(sessionId, true);
-  setStreamingMessageForSession(sessionId, '');
+  if (!alreadyRunning) {
+    setStreamingMessageForSession(sessionId, '');
+  }
   state.commandMenuOpen = false;
   state.commandIndex = 0;
   state.composerText = '';
@@ -1685,9 +1778,20 @@ async function sendPrompt() {
       state.activeSessionId = response.sessionId;
       setSessionRunning(response.sessionId, true);
     }
+    if (response?.queued) {
+      addQueuedTurn(response.sessionId || sessionId, {
+        turnId: response.turnId,
+        prompt,
+        attachments: submittedAttachments,
+        timestamp: Date.now(),
+      });
+      render({ stickToBottom: true });
+    }
   } catch (error) {
-    setSessionRunning(sessionId, false);
-    setStreamingMessageForSession(sessionId, '');
+    if (!alreadyRunning) {
+      setSessionRunning(sessionId, false);
+      setStreamingMessageForSession(sessionId, '');
+    }
     state.attachments = submittedAttachments;
     state.messages.push({
       type: 'error',
@@ -1982,6 +2086,9 @@ function applyChatEvent(message) {
   const eventSession = message.sessionId || state.activeSessionId || '';
   if (eventSession && !state.activeSessionId) {
     state.activeSessionId = eventSession;
+  }
+  if (eventSession && message.turnId) {
+    removeQueuedTurn(eventSession, message.turnId);
   }
   if (eventSession && (message.type === 'message' || message.type === 'assistant_start' || message.type === 'delta' || message.type === 'tool_call')) {
     setSessionRunning(eventSession, true);
@@ -2792,6 +2899,8 @@ function createBackend() {
 
   const storageKey = 'autopentest-go-settings';
   const historyKey = 'autopentest-go-history';
+  const previewRunning = new Set();
+  const previewQueues = new Map();
   return {
     async GetSettings() {
       const saved = localStorage.getItem(storageKey);
@@ -2860,49 +2969,23 @@ function createBackend() {
     async SubmitSessionTurn(request) {
       const prompt = String(request?.prompt || '');
       const attachments = request?.attachments || [];
-      const attachmentSummary = attachments.length
-        ? `\n\n${attachments.map((item) => `- ${item.name || shortFileName(item.path)}`).join('\n')}`
-        : '';
       const sessionId = request?.sessionId || state.activeSessionId || `preview-${Date.now()}`;
+      const turnId = `preview-turn-${Date.now()}`;
       state.activeSessionId = sessionId;
-      applyChatEvent({ type: 'message', sessionId, id: `preview-user-${Date.now()}`, role: 'user', content: prompt, timestamp: Date.now() });
-      applyChatEvent({ type: 'assistant_start', sessionId, id: 'preview-assistant', role: 'assistant', phase: 'preview', timestamp: Date.now() });
-      const text = `${t('misc.previewMessage')}${attachmentSummary}`;
-      for (const token of text.split(' ')) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-        applyChatEvent({ type: 'delta', sessionId, id: 'preview-assistant', role: 'assistant', content: `${token} `, timestamp: Date.now() });
+      if (previewRunning.has(sessionId)) {
+        previewQueues.set(sessionId, [
+          ...(previewQueues.get(sessionId) || []),
+          { turnId, prompt, attachments },
+        ]);
+        return { sessionId, turnId, queued: true };
       }
-      applyChatEvent({
-        type: 'tool_call',
-        sessionId,
-        id: 'preview-tool-call',
-        role: 'assistant',
-        toolName: 'Read',
-        toolInput: '{"target_file":"main.go"}',
-        content: t('misc.previewToolCall'),
-        timestamp: Date.now(),
-      });
-      applyChatEvent({
-        type: 'tool',
-        sessionId,
-        id: 'preview-tool',
-        role: 'tool',
-        toolName: 'Read',
-        content: '1|package main\\n2|...',
-        timestamp: Date.now(),
-      });
-      savePreviewSession(sessionId);
-      applyChatEvent({
-        type: 'result',
-        sessionId,
-        role: 'system',
-        content: t('misc.previewComplete'),
-        duration: 1200,
-        timestamp: Date.now(),
-      });
-      return { sessionId, turnId: `preview-turn-${Date.now()}`, queued: false };
+      previewRunning.add(sessionId);
+      runPreviewQueue(sessionId, { turnId, prompt, attachments });
+      return { sessionId, turnId, queued: false };
     },
     async StopSession(id) {
+      previewRunning.delete(id);
+      previewQueues.delete(id);
       setSessionRunning(id, false);
       setStreamingMessageForSession(id, '');
     },
@@ -2924,6 +3007,68 @@ function createBackend() {
       return () => {};
     },
   };
+
+  async function runPreviewQueue(sessionId, firstTurn) {
+    let turn = firstTurn;
+    while (turn) {
+      await runPreviewTurn(sessionId, turn);
+      const queue = previewQueues.get(sessionId) || [];
+      turn = queue.shift();
+      if (queue.length) {
+        previewQueues.set(sessionId, queue);
+      } else {
+        previewQueues.delete(sessionId);
+      }
+    }
+    previewRunning.delete(sessionId);
+  }
+
+  async function runPreviewTurn(sessionId, turn) {
+    const attachments = turn.attachments || [];
+    const attachmentSummary = attachments.length
+      ? `\n\n${attachments.map((item) => `- ${item.name || shortFileName(item.path)}`).join('\n')}`
+      : '';
+    const assistantId = `${turn.turnId}-assistant`;
+    applyChatEvent({ type: 'message', sessionId, turnId: turn.turnId, id: `${turn.turnId}-user`, role: 'user', content: turn.prompt, timestamp: Date.now() });
+    applyChatEvent({ type: 'assistant_start', sessionId, turnId: turn.turnId, id: assistantId, role: 'assistant', phase: 'preview', timestamp: Date.now() });
+    const text = `${t('misc.previewMessage')}${attachmentSummary}`;
+    for (const token of text.split(' ')) {
+      if (!previewRunning.has(sessionId)) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      applyChatEvent({ type: 'delta', sessionId, turnId: turn.turnId, id: assistantId, role: 'assistant', content: `${token} `, timestamp: Date.now() });
+    }
+    applyChatEvent({
+      type: 'tool_call',
+      sessionId,
+      turnId: turn.turnId,
+      id: `${turn.turnId}-tool-call`,
+      role: 'assistant',
+      toolName: 'Read',
+      toolInput: '{"target_file":"main.go"}',
+      content: t('misc.previewToolCall'),
+      timestamp: Date.now(),
+    });
+    applyChatEvent({
+      type: 'tool',
+      sessionId,
+      turnId: turn.turnId,
+      id: `${turn.turnId}-tool`,
+      role: 'tool',
+      toolName: 'Read',
+      content: '1|package main\\n2|...',
+      timestamp: Date.now(),
+    });
+    savePreviewSession(sessionId);
+    applyChatEvent({
+      type: 'result',
+      sessionId,
+      turnId: turn.turnId,
+      role: 'system',
+      content: t('misc.previewComplete'),
+      duration: 1200,
+      timestamp: Date.now(),
+    });
+  }
 
   function previewToolRepositories() {
     return [
