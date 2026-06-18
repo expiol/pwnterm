@@ -8,9 +8,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // =============================================================================
@@ -179,7 +181,7 @@ type LSPWorkspaceCapabilities struct {
 // LSPWorkspaceFoldersCapabilities represents workspace folders capabilities.
 type LSPWorkspaceFoldersCapabilities struct {
 	Supported           bool `json:"supported"`
-	ChangeNotifications bool `json:"changeNotifications"`
+	ChangeNotifications any  `json:"changeNotifications"`
 }
 
 // LSPServerInfo represents server information.
@@ -285,6 +287,7 @@ type LSPDocumentSymbol struct {
 	Kind           int                 `json:"kind"`
 	Range          LSPRange            `json:"range"`
 	SelectionRange LSPRange            `json:"selectionRange"`
+	Location       *LSPLocation        `json:"location,omitempty"`
 	Children       []LSPDocumentSymbol `json:"children,omitempty"`
 }
 
@@ -318,11 +321,15 @@ type LSPHandlers struct {
 
 // NewLSPClient creates a new LSP client.
 func NewLSPClient(name string, command []string, cwd string) *LSPClient {
+	cmd := exec.Command(command[0], command[1:]...)
+	if cwd != "" {
+		cmd.Dir = cwd
+	}
 	return &LSPClient{
 		name:        name,
 		pending:     make(map[int]chan *LSPResponse),
 		diagnostics: make(map[string][]LSPDiagnostic),
-		cmd:         exec.Command(command[0], command[1:]...),
+		cmd:         cmd,
 	}
 }
 
@@ -704,6 +711,8 @@ func (c *LSPClient) send(req *LSPRequest) error {
 	// LSP uses content-length header
 	header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(data))
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if _, err := c.stdin.Write([]byte(header)); err != nil {
 		return err
 	}
@@ -840,6 +849,7 @@ type LSPManager struct {
 	mu      sync.RWMutex
 	clients map[string]*LSPClient
 	configs map[string]LSPServerConfig
+	roots   map[string]string
 }
 
 // NewLSPManager creates a new LSP manager.
@@ -847,6 +857,7 @@ func NewLSPManager() *LSPManager {
 	return &LSPManager{
 		clients: make(map[string]*LSPClient),
 		configs: make(map[string]LSPServerConfig),
+		roots:   make(map[string]string),
 	}
 }
 
@@ -867,6 +878,15 @@ func (m *LSPManager) StartServer(ctx context.Context, name string, rootPath stri
 		return fmt.Errorf("unknown LSP server: %s", name)
 	}
 
+	if client, ok := m.clients[name]; ok && client != nil && client.initialized && m.roots[name] == rootPath {
+		return nil
+	}
+	if client, ok := m.clients[name]; ok && client != nil {
+		_ = client.Shutdown(ctx)
+		delete(m.clients, name)
+		delete(m.roots, name)
+	}
+
 	client := NewLSPClient(name, config.Command, rootPath)
 	if err := client.Start(ctx); err != nil {
 		return err
@@ -878,6 +898,7 @@ func (m *LSPManager) StartServer(ctx context.Context, name string, rootPath stri
 	}
 
 	m.clients[name] = client
+	m.roots[name] = rootPath
 	return nil
 }
 
@@ -896,6 +917,7 @@ func (m *LSPManager) StopServer(ctx context.Context, name string) error {
 	}
 
 	delete(m.clients, name)
+	delete(m.roots, name)
 	return nil
 }
 
@@ -922,6 +944,51 @@ func (m *LSPManager) GetClientForFile(filename string) (*LSPClient, bool) {
 		}
 	}
 	return nil, false
+}
+
+// EnsureClientForFile starts the configured language server for filename when
+// one is registered but not running yet.
+func (m *LSPManager) EnsureClientForFile(ctx context.Context, filename string, rootPath string) (*LSPClient, bool, error) {
+	ext := getFileExtension(filename)
+	var serverName string
+	m.mu.RLock()
+	for name, config := range m.configs {
+		for _, ft := range config.FileTypes {
+			if ft == ext {
+				serverName = name
+				break
+			}
+		}
+		if serverName != "" {
+			break
+		}
+	}
+	m.mu.RUnlock()
+	if serverName == "" {
+		return nil, false, nil
+	}
+
+	if rootPath == "" {
+		rootPath = "."
+	}
+	absRoot, err := filepath.Abs(rootPath)
+	if err == nil {
+		rootPath = absRoot
+	}
+
+	m.mu.RLock()
+	client, ok := m.clients[serverName]
+	clientRoot := m.roots[serverName]
+	m.mu.RUnlock()
+	if ok && client != nil && client.initialized && clientRoot == rootPath {
+		return client, true, nil
+	}
+
+	if err := m.StartServer(ctx, serverName, rootPath); err != nil {
+		return nil, false, err
+	}
+	client, ok = m.GetClient(serverName)
+	return client, ok, nil
 }
 
 // OpenDocument opens a document in the appropriate LSP server.
@@ -988,6 +1055,15 @@ func (m *LSPManager) GetReferences(ctx context.Context, uri string, line, charac
 	return client.GetReferences(ctx, uri, line, character, includeDeclaration)
 }
 
+// GetDocumentSymbols gets document symbols for a file.
+func (m *LSPManager) GetDocumentSymbols(ctx context.Context, uri string) ([]LSPDocumentSymbol, error) {
+	client, ok := m.GetClientForFile(uri)
+	if !ok {
+		return nil, nil
+	}
+	return client.GetDocumentSymbols(ctx, uri)
+}
+
 // GetDiagnostics gets diagnostics for a file.
 func (m *LSPManager) GetDiagnostics(uri string) []LSPDiagnostic {
 	client, ok := m.GetClientForFile(uri)
@@ -1008,6 +1084,7 @@ func (m *LSPManager) ShutdownAll(ctx context.Context) error {
 			lastErr = err
 		}
 		delete(m.clients, name)
+		delete(m.roots, name)
 	}
 	return lastErr
 }
@@ -1114,6 +1191,14 @@ func InitializeDefaultLSP(ctx context.Context, rootPath string) (*LSPManager, er
 	return manager, nil
 }
 
+// RegisterDefaultLSPConfigs registers built-in language server configs without
+// eagerly starting server processes.
+func RegisterDefaultLSPConfigs(manager *LSPManager) {
+	for _, config := range GetDefaultLSPConfigs() {
+		manager.RegisterServer(config)
+	}
+}
+
 // =============================================================================
 // LSP Tool Integration
 // =============================================================================
@@ -1214,9 +1299,17 @@ func GetGlobalLSPManager() *LSPManager {
 func InitializeLSP(ctx context.Context, rootPath string) error {
 	manager := GetGlobalLSPManager()
 
-	for _, config := range GetDefaultLSPConfigs() {
-		manager.RegisterServer(config)
-	}
+	RegisterDefaultLSPConfigs(manager)
 
 	return nil
+}
+
+// EnsureGlobalLSPForFile lazily starts the configured LSP server for filePath.
+func EnsureGlobalLSPForFile(ctx context.Context, filePath, rootPath string) (*LSPClient, bool, error) {
+	manager := GetGlobalLSPManager()
+	RegisterDefaultLSPConfigs(manager)
+
+	startCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return manager.EnsureClientForFile(startCtx, filePath, rootPath)
 }

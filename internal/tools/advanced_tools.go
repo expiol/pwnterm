@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"claude-code-go/internal/constants"
+	"claude-code-go/internal/services"
 	"claude-code-go/internal/types"
 )
 
@@ -251,87 +252,364 @@ func skillToolUseID(toolCtx *types.ToolContext) string {
 // LSPTool provides language server protocol features.
 type LSPTool struct {
 	*BaseTool
-	servers map[string]*LSPClient
-}
-
-// LSPClient represents a connection to an LSP server.
-type LSPClient struct {
-	Name    string
-	Command string
-	Args    []string
-	Process *exec.Cmd
+	manager *services.LSPManager
 }
 
 // NewLSPTool creates a new LSP tool.
-func NewLSPTool() *LSPTool {
+func NewLSPTool(managers ...*services.LSPManager) *LSPTool {
+	manager := services.GetGlobalLSPManager()
+	if len(managers) > 0 && managers[0] != nil {
+		manager = managers[0]
+	}
+	services.RegisterDefaultLSPConfigs(manager)
+
 	return &LSPTool{
 		BaseTool: &BaseTool{
-			name:        "LSP",
-			description: "Provides code intelligence features (definitions, references, symbols, hover)",
+			name:        constants.ToolLSP,
+			description: "Use Language Server Protocol code intelligence for a source file. Lazily starts the matching language server from PATH (for example gopls for Go) and supports definitions, references, hover, completions, document symbols, and cached diagnostics.",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
 				Properties: map[string]map[string]interface{}{
 					"operation": {
 						"type":        "string",
-						"enum":        []string{"goToDefinition", "findReferences", "hover", "documentSymbol", "workspaceSymbol", "goToImplementation", "prepareCallHierarchy", "incomingCalls", "outgoingCalls"},
+						"enum":        []string{"definition", "references", "hover", "completion", "document_symbols", "diagnostics"},
 						"description": "The LSP operation to perform",
 					},
-					"filePath": {
+					"file_path": {
 						"type":        "string",
 						"description": "The absolute or relative path to the file",
 					},
 					"line": {
 						"type":        "number",
-						"description": "The line number (1-based, as shown in editors)",
+						"description": "The line number for position-based operations (1-based, as shown in editors)",
 					},
 					"character": {
 						"type":        "number",
-						"description": "The character offset (1-based, as shown in editors)",
+						"description": "The character offset for position-based operations (1-based, as shown in editors)",
+					},
+					"include_declaration": {
+						"type":        "boolean",
+						"description": "Whether references should include the symbol declaration",
 					},
 				},
-				Required: []string{"operation", "filePath", "line", "character"},
+				Required: []string{"operation", "file_path"},
 			},
 			isEnabled:  true,
 			isReadOnly: true,
 		},
-		servers: make(map[string]*LSPClient),
+		manager: manager,
 	}
 }
 
 // Call performs an LSP operation.
 func (t *LSPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
 	var input struct {
-		Operation string `json:"operation"`
-		FilePath  string `json:"filePath"`
-		Line      int    `json:"line"`
-		Character int    `json:"character"`
+		Operation          string `json:"operation"`
+		FilePath           string `json:"file_path"`
+		Line               *int   `json:"line,omitempty"`
+		Character          *int   `json:"character,omitempty"`
+		IncludeDeclaration bool   `json:"include_declaration,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
 
-	// Validate file exists
-	if _, err := os.Stat(input.FilePath); os.IsNotExist(err) {
+	toolUseID := lspToolUseID(toolCtx)
+	absPath, err := resolveLSPFilePath(input.FilePath, lspToolCwd(toolCtx))
+	if err != nil {
 		return &types.ToolResult{
-			Error:     fmt.Errorf("file does not exist: %s", input.FilePath),
-			ToolUseID: toolCtx.ToolUseId,
+			Error:     err,
+			ToolUseID: toolUseID,
 		}, nil
 	}
 
-	// Get file extension to determine language server
-	ext := filepath.Ext(input.FilePath)
+	manager := t.manager
+	if manager == nil {
+		manager = services.GetGlobalLSPManager()
+	}
+	services.RegisterDefaultLSPConfigs(manager)
 
-	// Placeholder response - actual implementation would communicate with LSP server
-	return &types.ToolResult{
-		Output: fmt.Sprintf("LSP operation '%s' on %s (line %d, char %d). Language server for %s files would process this.",
-			input.Operation, input.FilePath, input.Line, input.Character, ext),
-		ToolUseID: toolCtx.ToolUseId,
-	}, nil
+	timeoutCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if _, ok, err := manager.EnsureClientForFile(timeoutCtx, absPath, lspToolCwd(toolCtx)); err != nil {
+		return &types.ToolResult{
+			Error:     err,
+			ToolUseID: toolUseID,
+		}, nil
+	} else if !ok {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("no configured language server for %s files", filepath.Ext(absPath)),
+			ToolUseID: toolUseID,
+		}, nil
+	}
+
+	content, err := os.ReadFile(absPath)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to read file for LSP: %w", err),
+			ToolUseID: toolUseID,
+		}, nil
+	}
+
+	uri := filePathToLSPURI(absPath)
+	if err := manager.OpenDocument(timeoutCtx, uri, string(content)); err != nil {
+		return &types.ToolResult{
+			Error:     err,
+			ToolUseID: toolUseID,
+		}, nil
+	}
+
+	operation := strings.ToLower(strings.TrimSpace(input.Operation))
+	switch operation {
+	case "definition":
+		line, character, err := lspPosition(input.Line, input.Character)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		locations, err := manager.GetDefinition(timeoutCtx, uri, line, character)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		return &types.ToolResult{Output: formatLSPLocations("Definitions", locations), ToolUseID: toolUseID}, nil
+	case "references":
+		line, character, err := lspPosition(input.Line, input.Character)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		locations, err := manager.GetReferences(timeoutCtx, uri, line, character, input.IncludeDeclaration)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		return &types.ToolResult{Output: formatLSPLocations("References", locations), ToolUseID: toolUseID}, nil
+	case "hover":
+		line, character, err := lspPosition(input.Line, input.Character)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		hover, err := manager.GetHover(timeoutCtx, uri, line, character)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		return &types.ToolResult{Output: formatLSPHover(hover), ToolUseID: toolUseID}, nil
+	case "completion":
+		line, character, err := lspPosition(input.Line, input.Character)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		completions, err := manager.GetCompletions(timeoutCtx, uri, line, character)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		return &types.ToolResult{Output: formatLSPCompletions(completions), ToolUseID: toolUseID}, nil
+	case "document_symbols":
+		symbols, err := manager.GetDocumentSymbols(timeoutCtx, uri)
+		if err != nil {
+			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+		}
+		return &types.ToolResult{Output: formatLSPDocumentSymbols(symbols), ToolUseID: toolUseID}, nil
+	case "diagnostics":
+		return &types.ToolResult{Output: formatLSPDiagnostics(manager.GetDiagnostics(uri)), ToolUseID: toolUseID}, nil
+	default:
+		return &types.ToolResult{
+			Error:     fmt.Errorf("unsupported LSP operation: %s", input.Operation),
+			ToolUseID: toolUseID,
+		}, nil
+	}
 }
 
 // IsConcurrencySafe returns true for LSP tool.
 func (t *LSPTool) IsConcurrencySafe(input json.RawMessage) bool {
 	return true
+}
+
+func lspToolUseID(toolCtx *types.ToolContext) string {
+	if toolCtx == nil {
+		return ""
+	}
+	return toolCtx.ToolUseId
+}
+
+func lspToolCwd(toolCtx *types.ToolContext) string {
+	if toolCtx == nil || toolCtx.Options.Cwd == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			return cwd
+		}
+		return "."
+	}
+	return toolCtx.Options.Cwd
+}
+
+func resolveLSPFilePath(filePath, cwd string) (string, error) {
+	if strings.TrimSpace(filePath) == "" {
+		return "", fmt.Errorf("file_path is required")
+	}
+	path := filePath
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve file path: %w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", fmt.Errorf("file does not exist: %s", absPath)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("file_path is a directory: %s", absPath)
+	}
+	return absPath, nil
+}
+
+func lspPosition(line, character *int) (int, int, error) {
+	if line == nil || character == nil {
+		return 0, 0, fmt.Errorf("line and character are required for this LSP operation")
+	}
+	if *line < 1 || *character < 1 {
+		return 0, 0, fmt.Errorf("line and character must be 1-based positive integers")
+	}
+	return *line - 1, *character - 1, nil
+}
+
+func filePathToLSPURI(path string) string {
+	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+}
+
+func formatLSPLocations(title string, locations []services.LSPLocation) string {
+	if len(locations) == 0 {
+		return title + ": none"
+	}
+	var b strings.Builder
+	b.WriteString(title)
+	b.WriteString(":\n")
+	for _, location := range locations {
+		path := lspURIToPath(location.URI)
+		b.WriteString(fmt.Sprintf("- %s:%d:%d", path, location.Range.Start.Line+1, location.Range.Start.Character+1))
+		if location.Range.End.Line != location.Range.Start.Line || location.Range.End.Character != location.Range.Start.Character {
+			b.WriteString(fmt.Sprintf("-%d:%d", location.Range.End.Line+1, location.Range.End.Character+1))
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func lspURIToPath(uri string) string {
+	parsed, err := url.Parse(uri)
+	if err != nil || parsed.Scheme != "file" {
+		return uri
+	}
+	if path, err := url.PathUnescape(parsed.Path); err == nil {
+		return path
+	}
+	return parsed.Path
+}
+
+func formatLSPHover(hover *services.LSPHover) string {
+	if hover == nil {
+		return "Hover: none"
+	}
+	content := stringifyLSPMarkup(hover.Contents)
+	if strings.TrimSpace(content) == "" {
+		return "Hover: none"
+	}
+	return "Hover:\n" + strings.TrimSpace(content)
+}
+
+func stringifyLSPMarkup(value interface{}) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case []interface{}:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if text := stringifyLSPMarkup(item); strings.TrimSpace(text) != "" {
+				parts = append(parts, strings.TrimSpace(text))
+			}
+		}
+		return strings.Join(parts, "\n\n")
+	case map[string]interface{}:
+		if value, ok := v["value"].(string); ok {
+			if language, ok := v["language"].(string); ok && language != "" {
+				return fmt.Sprintf("```%s\n%s\n```", language, value)
+			}
+			return value
+		}
+	case services.LSPHover:
+		return stringifyLSPMarkup(v.Contents)
+	}
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Sprintf("%v", value)
+	}
+	return string(data)
+}
+
+func formatLSPCompletions(list *services.LSPCompletionList) string {
+	if list == nil || len(list.Items) == 0 {
+		return "Completions: none"
+	}
+	var b strings.Builder
+	b.WriteString("Completions:")
+	limit := len(list.Items)
+	if limit > 50 {
+		limit = 50
+	}
+	for _, item := range list.Items[:limit] {
+		b.WriteString("\n- ")
+		b.WriteString(item.Label)
+		if item.Detail != "" {
+			b.WriteString(" - ")
+			b.WriteString(item.Detail)
+		}
+	}
+	if len(list.Items) > limit {
+		b.WriteString(fmt.Sprintf("\n... %d more", len(list.Items)-limit))
+	}
+	return b.String()
+}
+
+func formatLSPDocumentSymbols(symbols []services.LSPDocumentSymbol) string {
+	if len(symbols) == 0 {
+		return "Document symbols: none"
+	}
+	var b strings.Builder
+	b.WriteString("Document symbols:")
+	for _, symbol := range symbols {
+		appendLSPDocumentSymbol(&b, symbol, 0)
+	}
+	return b.String()
+}
+
+func appendLSPDocumentSymbol(b *strings.Builder, symbol services.LSPDocumentSymbol, depth int) {
+	b.WriteString("\n")
+	b.WriteString(strings.Repeat("  ", depth))
+	b.WriteString("- ")
+	b.WriteString(symbol.Name)
+	if symbol.Detail != "" {
+		b.WriteString(" ")
+		b.WriteString(symbol.Detail)
+	}
+	position := symbol.SelectionRange.Start
+	if symbol.Location != nil {
+		position = symbol.Location.Range.Start
+	}
+	b.WriteString(fmt.Sprintf(" (%d:%d)", position.Line+1, position.Character+1))
+	for _, child := range symbol.Children {
+		appendLSPDocumentSymbol(b, child, depth+1)
+	}
+}
+
+func formatLSPDiagnostics(diagnostics []services.LSPDiagnostic) string {
+	if len(diagnostics) == 0 {
+		return "Diagnostics: none"
+	}
+	var b strings.Builder
+	b.WriteString("Diagnostics:")
+	for _, diagnostic := range diagnostics {
+		b.WriteString(fmt.Sprintf("\n- %s:%d:%d [%d] %s", lspURIToPath(diagnostic.URI), diagnostic.Line+1, diagnostic.Column+1, diagnostic.Severity, diagnostic.Message))
+	}
+	return b.String()
 }
 
 // =============================================================================

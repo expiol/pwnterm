@@ -65,6 +65,9 @@ const (
 	// Tool search
 	ToolToolSearch = "ToolSearch"
 
+	// LSP tool
+	ToolLSP = "LSP"
+
 	// Sleep tool
 	ToolSleep = "Sleep"
 
