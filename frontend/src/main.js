@@ -237,7 +237,7 @@ const uiText = {
       turnsAutoLabel: '自动模式安全上限',
       apiKeyPlaceholder: '第三方 token 或 OpenAI/Anthropic key',
       toolsTitle: '安全工具 Skills',
-      toolsDescription: '添加 GitHub 或 Git 仓库后，客户端会在当前项目的 .agents/skills 中生成 Skill，Agent 可按 Skill 规范加载调用。',
+      toolsDescription: '添加 GitHub 或 Git 仓库后，后台 Agent 会读取仓库、尽量安装验证工具，并在当前项目 .agents/skills 中编写 Skill。',
       toolName: '工具名称',
       toolRepository: '仓库地址',
       addTool: '添加',
@@ -272,7 +272,13 @@ const uiText = {
       probeOk: (result) => `链路正常：${result}`,
       missingToolRepo: '请输入工具仓库地址',
       downloadingToolRepo: '正在创建工具 Skill...',
-      cloning: '正在写入 SKILL.md...',
+      cloning: '正在下载或更新工具仓库...',
+      readingToolRepo: '正在读取仓库内容...',
+      installingToolRepo: '正在安装或验证工具依赖...',
+      writingSkill: '正在写入 SKILL.md...',
+      validatingSkill: '正在验证工具 Skill...',
+      runningToolAgent: '后台 Agent 正在处理工具 Skill...',
+      retryingToolAgent: '模型接口临时异常，正在重试工具 Skill Agent...',
       toolDownloadFailed: (error) => `工具 Skill 创建失败：${error}`,
       toolRepoAdded: '工具 Skill 已添加',
       toolRecordedDownloadFailed: (error) => `工具已记录，但 Skill 创建失败：${error}`,
@@ -473,7 +479,7 @@ const uiText = {
       turnsAutoLabel: 'Adaptive safety limit',
       apiKeyPlaceholder: 'Third-party token or OpenAI/Anthropic key',
       toolsTitle: 'Security Tool Skills',
-      toolsDescription: 'Add a GitHub or Git repository so the client can generate a Skill under the current project .agents/skills directory for the agent to load.',
+      toolsDescription: 'Add a GitHub or Git repository so a background agent can inspect it, install or verify the tool, and write a project Skill under .agents/skills.',
       toolName: 'Tool Name',
       toolRepository: 'Repository URL',
       addTool: 'Add',
@@ -508,7 +514,13 @@ const uiText = {
       probeOk: (result) => `Connection OK: ${result}`,
       missingToolRepo: 'Enter a tool repository URL',
       downloadingToolRepo: 'Creating tool Skill...',
-      cloning: 'Writing SKILL.md...',
+      cloning: 'Downloading or updating tool repository...',
+      readingToolRepo: 'Reading repository contents...',
+      installingToolRepo: 'Installing or verifying tool dependencies...',
+      writingSkill: 'Writing SKILL.md...',
+      validatingSkill: 'Validating tool Skill...',
+      runningToolAgent: 'Background agent is preparing the tool Skill...',
+      retryingToolAgent: 'Temporary model API issue. Retrying tool Skill agent...',
       toolDownloadFailed: (error) => `Tool Skill creation failed: ${error}`,
       toolRepoAdded: 'Tool Skill added',
       toolRecordedDownloadFailed: (error) => `Tool saved, but Skill creation failed: ${error}`,
@@ -621,6 +633,8 @@ function localizeBackendText(value) {
   if (exact) return exact();
   const fetchMatch = text.match(/^正在执行 git fetch origin (.+)\.\.\.$/);
   if (fetchMatch) return tf('status.fetchingBranch', fetchMatch[1]);
+  const retryToolMatch = text.match(/^模型接口临时异常，正在重试工具 Skill Agent（(\d+)\/(\d+)）\.\.\.$/);
+  if (retryToolMatch) return `${t('status.retryingToolAgent')} (${retryToolMatch[1]}/${retryToolMatch[2]})`;
   const completeMatch = text.match(/^验证完成：(\d+) 轮 · (.*)$/);
   if (completeMatch) return tf('trace.validationComplete', Number(completeMatch[1]), localizeBackendText(completeMatch[2]));
   return text
@@ -645,7 +659,12 @@ const backendTextMap = {
   '工具 Skill 已刷新': () => t('status.toolRepoUpdated'),
   '正在检查工具 Skill 配置...': () => t('status.checkingToolRepo'),
   '正在准备 Skill 目录...': () => t('status.preparingToolDir'),
-  '正在写入 SKILL.md...': () => t('status.cloning'),
+  '正在下载或更新工具仓库...': () => t('status.cloning'),
+  '正在读取仓库内容...': () => t('status.readingToolRepo'),
+  '正在安装或验证工具依赖...': () => t('status.installingToolRepo'),
+  '正在写入 SKILL.md...': () => t('status.writingSkill'),
+  '正在验证工具 Skill...': () => t('status.validatingSkill'),
+  '模型接口临时异常，正在重试工具 Skill Agent': () => t('status.retryingToolAgent'),
   '实时自适应安全保护已触发': () => t('trace.limitAuto'),
   '工具轮次已达上限': () => t('trace.limitFixed'),
 };
@@ -1260,6 +1279,10 @@ function toolRepositoryStatus(repo, operation = {}) {
   return `${category} · ${status}${path}`;
 }
 
+function toolRepositoryStillRunning(repo) {
+  return !!repo && repo.enabled !== false && !repo.installed && !repo.error;
+}
+
 function setToolRepositoryOperation(id, operation) {
   if (!id) return;
   state.toolRepositoryOperations[id] = {
@@ -1703,21 +1726,22 @@ function bindSettingsEvents() {
     const pendingId = `pending-${Date.now()}`;
     state.toolRepositoryOperations[pendingId] = {
       running: true,
-      phase: 'skill-write',
-      message: t('status.cloning'),
+      phase: 'preparing',
+      message: t('status.runningToolAgent'),
     };
     render();
     try {
       const repo = await backend.AddToolRepository?.(payload);
       delete state.toolRepositoryOperations[pendingId];
       upsertToolRepositoryState(repo);
+      const running = toolRepositoryStillRunning(repo);
       state.toolRepositoryOperations[repo.id] = {
-        running: false,
-        phase: repo.error ? 'error' : 'complete',
-        message: repo.error ? tf('status.toolDownloadFailed', repo.error) : t('status.toolRepoAdded'),
+        running,
+        phase: repo.error ? 'error' : running ? 'preparing' : 'complete',
+        message: repo.error ? tf('status.toolDownloadFailed', repo.error) : running ? t('status.runningToolAgent') : t('status.toolRepoAdded'),
         error: repo.error || '',
       };
-      state.status = repo.error ? tf('status.toolRecordedDownloadFailed', repo.error) : t('status.toolRepoAdded');
+      state.status = repo.error ? tf('status.toolRecordedDownloadFailed', repo.error) : running ? t('status.runningToolAgent') : t('status.toolRepoAdded');
     } catch (error) {
       delete state.toolRepositoryOperations[pendingId];
       state.status = error?.message || String(error);
@@ -1742,13 +1766,14 @@ function bindSettingsEvents() {
         if (repo) {
           upsertToolRepositoryState(repo);
           const success = !repo.error;
+          const running = enabled && toolRepositoryStillRunning(repo);
           setToolRepositoryOperation(repo.id, {
-            running: false,
-            phase: success ? 'complete' : 'error',
-            message: success ? enabled ? t('status.toolEnabled') : t('status.toolDisabled') : tf('status.toolInstallFailed', repo.error),
+            running,
+            phase: success ? running ? 'preparing' : 'complete' : 'error',
+            message: success ? running ? t('status.runningToolAgent') : enabled ? t('status.toolEnabled') : t('status.toolDisabled') : tf('status.toolInstallFailed', repo.error),
             error: repo.error || '',
           });
-          state.status = success ? enabled ? t('status.toolEnabledShort') : t('status.toolDisabledShort') : tf('status.toolInstallFailedShort', repo.error);
+          state.status = success ? running ? t('status.runningToolAgent') : enabled ? t('status.toolEnabledShort') : t('status.toolDisabledShort') : tf('status.toolInstallFailedShort', repo.error);
         } else {
           updateToolRepositoryState(id, { enabled });
           setToolRepositoryOperation(id, {
@@ -1778,20 +1803,21 @@ function bindSettingsEvents() {
       state.status = t('status.updatingToolRepo');
       setToolRepositoryOperation(id, {
         running: true,
-        phase: 'git-fetch',
+        phase: 'preparing',
         message: t('status.updatingToolRepo'),
       });
       render();
       try {
         const repo = await backend.RefreshToolRepository?.(id);
         upsertToolRepositoryState(repo);
+        const running = toolRepositoryStillRunning(repo);
         setToolRepositoryOperation(repo.id, {
-          running: false,
-          phase: repo.error ? 'error' : 'complete',
-          message: repo.error ? tf('status.toolRepoUpdateFailed', repo.error) : t('status.toolRepoUpdated'),
+          running,
+          phase: repo.error ? 'error' : running ? 'preparing' : 'complete',
+          message: repo.error ? tf('status.toolRepoUpdateFailed', repo.error) : running ? t('status.runningToolAgent') : t('status.toolRepoUpdated'),
           error: repo.error || '',
         });
-        state.status = repo.error ? tf('status.updateFailed', repo.error) : t('status.toolRepoUpdated');
+        state.status = repo.error ? tf('status.updateFailed', repo.error) : running ? t('status.runningToolAgent') : t('status.toolRepoUpdated');
       } catch (error) {
         setToolRepositoryOperation(id, {
           running: false,
@@ -1808,9 +1834,15 @@ function bindSettingsEvents() {
   document.querySelectorAll('[data-tool-remove]').forEach((button) => {
     button.addEventListener('click', async () => {
       try {
-        await backend.RemoveToolRepository?.(button.dataset.toolRemove);
-        state.settings.toolRepositories = (state.settings.toolRepositories || []).filter((item) => item.id !== button.dataset.toolRemove);
-        delete state.toolRepositoryOperations[button.dataset.toolRemove];
+        const id = button.dataset.toolRemove;
+        const repo = (state.settings.toolRepositories || []).find((item) => item.id === id);
+        await backend.RemoveToolRepository?.(id);
+        if (repo?.builtIn) {
+          updateToolRepositoryState(id, { enabled: false, installed: false, error: '' });
+        } else {
+          state.settings.toolRepositories = (state.settings.toolRepositories || []).filter((item) => item.id !== id);
+        }
+        delete state.toolRepositoryOperations[id];
         state.status = t('status.toolRepoRemoved');
       } catch (error) {
         state.status = error?.message || String(error);

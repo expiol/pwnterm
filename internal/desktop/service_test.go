@@ -3,16 +3,52 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"claude-code-go/internal/memory"
 	"claude-code-go/internal/tools"
 	"claude-code-go/internal/types"
 	"claude-code-go/pkg/api"
 )
+
+func writeToolRepositorySkillForTest(t *testing.T, repo ToolRepository) {
+	t.Helper()
+	if err := os.MkdirAll(repo.LocalPath, 0755); err != nil {
+		t.Fatalf("mkdir skill dir: %v", err)
+	}
+	content := fmt.Sprintf(`---
+name: %s
+description: Use %s for authorized security testing.
+---
+
+# %s
+
+Use repository-specific guidance.
+`, toolRepositorySkillName(repo), repo.Name, repo.Name)
+	if err := os.WriteFile(filepath.Join(repo.LocalPath, "SKILL.md"), []byte(content), 0644); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
+}
+
+func waitForToolRepositoryEvent(t *testing.T, ch <-chan ToolRepositoryProgressEvent, predicate func(ToolRepositoryProgressEvent) bool) ToolRepositoryProgressEvent {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case event := <-ch:
+			if predicate(event) {
+				return event
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for tool repository event")
+		}
+	}
+}
 
 func newTestService(t *testing.T) *Service {
 	t.Helper()
@@ -321,11 +357,16 @@ func TestFullAccessAllowsHighRiskCommand(t *testing.T) {
 func TestToolRepositorySkillPathMustStayInsideSkillsDir(t *testing.T) {
 	tmp := t.TempDir()
 	skillsDir := filepath.Join(tmp, ".agents", "skills")
+	reposDir := filepath.Join(tmp, ".agents", "tool-repos")
 	inside := filepath.Join(skillsDir, "autopentest-builtin-ffuf")
+	repoInside := filepath.Join(reposDir, "autopentest-builtin-ffuf")
 	outside := filepath.Join(tmp, "outside")
 
 	if !pathInsideDir(inside, skillsDir) {
 		t.Fatalf("pathInsideDir(%q, %q) = false, want true", inside, skillsDir)
+	}
+	if !pathInsideDir(repoInside, reposDir) {
+		t.Fatalf("pathInsideDir(%q, %q) = false, want true", repoInside, reposDir)
 	}
 	if pathInsideDir(skillsDir, skillsDir) {
 		t.Fatalf("pathInsideDir(%q, %q) = true, want false", skillsDir, skillsDir)
@@ -338,12 +379,17 @@ func TestToolRepositorySkillPathMustStayInsideSkillsDir(t *testing.T) {
 	}
 }
 
-func TestWriteToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
+func TestGeneratedToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
 	tmp := t.TempDir()
 	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
 		t.Fatalf("mkdir .git: %v", err)
 	}
 	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider: api.ProviderOpenAI,
+		Model:    "mimo-v2.5-pro",
+		Cwd:      tmp,
+	})
 	repo := ToolRepository{
 		ID:          "builtin-nuclei",
 		Name:        "Nuclei",
@@ -352,25 +398,21 @@ func TestWriteToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
 		Description: "Template-based vulnerability scanner.",
 		Enabled:     true,
 	}
+	repo = normalizeToolRepository(repo, tmp)
 
-	if err := app.writeToolRepositorySkill(tmp, &repo, nil); err != nil {
-		t.Fatalf("writeToolRepositorySkill() error = %v", err)
-	}
-	if !repo.Installed || repo.Error != "" {
-		t.Fatalf("repo = %#v, want installed without error", repo)
-	}
-	wantPath := filepath.Join(tmp, ".agents", "skills", "autopentest-builtin-nuclei")
-	if repo.LocalPath != wantPath {
-		t.Fatalf("LocalPath = %q, want %q", repo.LocalPath, wantPath)
-	}
-	data, err := os.ReadFile(filepath.Join(repo.LocalPath, "SKILL.md"))
+	writeToolRepositorySkillForTest(t, repo)
+	validated, err := app.validateGeneratedToolRepositorySkill(repo)
 	if err != nil {
-		t.Fatalf("read SKILL.md: %v", err)
+		t.Fatalf("validateGeneratedToolRepositorySkill() error = %v", err)
 	}
-	content := string(data)
-	if !strings.Contains(content, "name: autopentest-builtin-nuclei") ||
-		!strings.Contains(content, "command -v nuclei") {
-		t.Fatalf("SKILL.md content = %q, want nuclei skill", content)
+	validated.Installed = true
+	wantPath := filepath.Join(tmp, ".agents", "skills", "autopentest-builtin-nuclei")
+	if validated.LocalPath != wantPath {
+		t.Fatalf("LocalPath = %q, want %q", validated.LocalPath, wantPath)
+	}
+	wantRepoPath := filepath.Join(tmp, ".agents", "tool-repos", "autopentest-builtin-nuclei")
+	if validated.RepositoryPath != wantRepoPath {
+		t.Fatalf("RepositoryPath = %q, want %q", validated.RepositoryPath, wantRepoPath)
 	}
 
 	description, err := tools.NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: tmp})
@@ -414,6 +456,298 @@ description: Use security tools
 		return
 	}
 	t.Fatal("Skill tool definition not found")
+}
+
+func TestAddToolRepositoryStartsBackgroundAgentJob(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider: api.ProviderOpenAI,
+		Model:    "mimo-v2.5-pro",
+		Cwd:      tmp,
+	})
+	events := make(chan ToolRepositoryProgressEvent, 8)
+	blockRunner := make(chan struct{})
+	app.SetEventSink(EventSink{
+		EmitToolRepositoryProgress: func(event ToolRepositoryProgressEvent) {
+			events <- event
+		},
+	})
+	app.toolRepositoryRunner = func(ctx context.Context, repo ToolRepository, mode string) error {
+		<-blockRunner
+		writeToolRepositorySkillForTest(t, repo)
+		return nil
+	}
+
+	repo, err := app.AddToolRepository(ToolRepositoryInput{
+		Name:       "Example Tool",
+		Repository: "https://github.com/example/tool.git",
+	})
+	if err != nil {
+		t.Fatalf("AddToolRepository() error = %v", err)
+	}
+	if repo.Installed {
+		t.Fatalf("repo.Installed = true, want false before background completion")
+	}
+	if repo.LocalPath == "" || repo.RepositoryPath == "" {
+		t.Fatalf("repo paths were not set: %#v", repo)
+	}
+	start := waitForToolRepositoryEvent(t, events, func(event ToolRepositoryProgressEvent) bool {
+		return event.ID == repo.ID && event.Running && event.Phase == "preparing"
+	})
+	if start.Repository == nil || start.Repository.RepositoryPath == "" {
+		t.Fatalf("start event = %#v, want repository path", start)
+	}
+
+	close(blockRunner)
+	complete := waitForToolRepositoryEvent(t, events, func(event ToolRepositoryProgressEvent) bool {
+		return event.ID == repo.ID && event.Phase == "complete"
+	})
+	if complete.Repository == nil || !complete.Repository.Installed {
+		t.Fatalf("complete event = %#v, want installed repository", complete)
+	}
+	if _, err := os.Stat(filepath.Join(repo.LocalPath, "SKILL.md")); err != nil {
+		t.Fatalf("generated skill missing: %v", err)
+	}
+}
+
+func TestToolRepositoryAgentFailureMarksRepositoryError(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider: api.ProviderOpenAI,
+		Model:    "mimo-v2.5-pro",
+		Cwd:      tmp,
+	})
+	events := make(chan ToolRepositoryProgressEvent, 8)
+	app.SetEventSink(EventSink{
+		EmitToolRepositoryProgress: func(event ToolRepositoryProgressEvent) {
+			events <- event
+		},
+	})
+	app.toolRepositoryRunner = func(ctx context.Context, repo ToolRepository, mode string) error {
+		return fmt.Errorf("agent failed")
+	}
+
+	repo, err := app.AddToolRepository(ToolRepositoryInput{
+		Name:       "Broken Tool",
+		Repository: "https://github.com/example/broken.git",
+	})
+	if err != nil {
+		t.Fatalf("AddToolRepository() error = %v", err)
+	}
+	event := waitForToolRepositoryEvent(t, events, func(event ToolRepositoryProgressEvent) bool {
+		return event.ID == repo.ID && event.Phase == "error"
+	})
+	if event.Repository == nil || event.Repository.Installed || !strings.Contains(event.Repository.Error, "agent failed") {
+		t.Fatalf("error event = %#v, want failed repository", event)
+	}
+}
+
+func TestToolRepositoryAgentRetriesTransientTLSFailure(t *testing.T) {
+	previousBackoff := toolRepositoryRetryBackoff
+	toolRepositoryRetryBackoff = func(attempt int) time.Duration { return 0 }
+	defer func() { toolRepositoryRetryBackoff = previousBackoff }()
+
+	tmp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider: api.ProviderOpenAI,
+		Model:    "mimo-v2.5-pro",
+		Cwd:      tmp,
+	})
+	events := make(chan ToolRepositoryProgressEvent, 16)
+	app.SetEventSink(EventSink{
+		EmitToolRepositoryProgress: func(event ToolRepositoryProgressEvent) {
+			events <- event
+		},
+	})
+	attempts := 0
+	app.toolRepositoryRunner = func(ctx context.Context, repo ToolRepository, mode string) error {
+		attempts++
+		if attempts == 1 {
+			if err := os.MkdirAll(repo.RepositoryPath, 0755); err != nil {
+				t.Fatalf("mkdir repository cache: %v", err)
+			}
+			return fmt.Errorf("Post %q: local error: tls: bad record MAC", "https://example.test/v1/chat/completions")
+		}
+		if _, err := os.Stat(repo.RepositoryPath); err != nil {
+			t.Fatalf("retry did not preserve repository cache: %v", err)
+		}
+		writeToolRepositorySkillForTest(t, repo)
+		return nil
+	}
+
+	repo, err := app.AddToolRepository(ToolRepositoryInput{
+		Name:       "Retry Tool",
+		Repository: "https://github.com/example/retry.git",
+	})
+	if err != nil {
+		t.Fatalf("AddToolRepository() error = %v", err)
+	}
+	retry := waitForToolRepositoryEvent(t, events, func(event ToolRepositoryProgressEvent) bool {
+		return event.ID == repo.ID && event.Phase == "retrying"
+	})
+	if !strings.Contains(retry.Message, "2/3") {
+		t.Fatalf("retry event = %#v, want attempt count", retry)
+	}
+	complete := waitForToolRepositoryEvent(t, events, func(event ToolRepositoryProgressEvent) bool {
+		return event.ID == repo.ID && event.Phase == "complete"
+	})
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if complete.Repository == nil || !complete.Repository.Installed || complete.Repository.Error != "" {
+		t.Fatalf("complete event = %#v, want installed without error", complete)
+	}
+}
+
+func TestToolRepositoryAgentDoesNotRetryPermanentFailure(t *testing.T) {
+	previousBackoff := toolRepositoryRetryBackoff
+	toolRepositoryRetryBackoff = func(attempt int) time.Duration { return 0 }
+	defer func() { toolRepositoryRetryBackoff = previousBackoff }()
+
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider: api.ProviderOpenAI,
+		Model:    "mimo-v2.5-pro",
+		Cwd:      tmp,
+	})
+	events := make(chan ToolRepositoryProgressEvent, 16)
+	app.SetEventSink(EventSink{
+		EmitToolRepositoryProgress: func(event ToolRepositoryProgressEvent) {
+			events <- event
+		},
+	})
+	attempts := 0
+	app.toolRepositoryRunner = func(ctx context.Context, repo ToolRepository, mode string) error {
+		attempts++
+		return fmt.Errorf("invalid skill request")
+	}
+
+	repo, err := app.AddToolRepository(ToolRepositoryInput{
+		Name:       "Permanent Tool",
+		Repository: "https://github.com/example/permanent.git",
+	})
+	if err != nil {
+		t.Fatalf("AddToolRepository() error = %v", err)
+	}
+	event := waitForToolRepositoryEvent(t, events, func(event ToolRepositoryProgressEvent) bool {
+		return event.ID == repo.ID && event.Phase == "error"
+	})
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+	if event.Repository == nil || !strings.Contains(event.Repository.Error, "invalid skill request") {
+		t.Fatalf("error event = %#v, want permanent failure", event)
+	}
+}
+
+func TestRemoveToolRepositoryDeletesCustomSkillAndRepositoryCache(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	repo := normalizeToolRepository(ToolRepository{
+		ID:         "custom-tool",
+		Name:       "Custom Tool",
+		Repository: "https://github.com/example/custom.git",
+		Enabled:    true,
+		Installed:  true,
+	}, tmp)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:         api.ProviderOpenAI,
+		Model:            "mimo-v2.5-pro",
+		Cwd:              tmp,
+		ToolRepositories: []ToolRepository{repo},
+	})
+	if err := os.MkdirAll(repo.RepositoryPath, 0755); err != nil {
+		t.Fatalf("mkdir repository cache: %v", err)
+	}
+	writeToolRepositorySkillForTest(t, repo)
+
+	if err := app.RemoveToolRepository(repo.ID); err != nil {
+		t.Fatalf("RemoveToolRepository() error = %v", err)
+	}
+	if _, err := os.Stat(repo.LocalPath); !os.IsNotExist(err) {
+		t.Fatalf("skill dir still exists or stat failed: %v", err)
+	}
+	if _, err := os.Stat(repo.RepositoryPath); !os.IsNotExist(err) {
+		t.Fatalf("repository cache still exists or stat failed: %v", err)
+	}
+}
+
+func TestRemoveBuiltInToolRepositoryDisablesButKeepsRepository(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	repo := normalizeToolRepository(ToolRepository{
+		ID:         "builtin-ffuf",
+		Name:       "ffuf",
+		Repository: "https://github.com/ffuf/ffuf.git",
+		Enabled:    true,
+		Installed:  true,
+		BuiltIn:    true,
+	}, tmp)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:         api.ProviderOpenAI,
+		Model:            "mimo-v2.5-pro",
+		Cwd:              tmp,
+		ToolRepositories: []ToolRepository{repo},
+	})
+	if err := os.MkdirAll(repo.RepositoryPath, 0755); err != nil {
+		t.Fatalf("mkdir repository cache: %v", err)
+	}
+	writeToolRepositorySkillForTest(t, repo)
+
+	if err := app.RemoveToolRepository(repo.ID); err != nil {
+		t.Fatalf("RemoveToolRepository() error = %v", err)
+	}
+	var found *ToolRepository
+	for i := range app.settings.ToolRepositories {
+		if app.settings.ToolRepositories[i].ID == repo.ID {
+			found = &app.settings.ToolRepositories[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("built-in repository was removed from settings")
+	}
+	if found.Enabled || found.Installed {
+		t.Fatalf("built-in repo = %#v, want disabled and not installed", *found)
+	}
+	if _, err := os.Stat(repo.LocalPath); !os.IsNotExist(err) {
+		t.Fatalf("skill dir still exists or stat failed: %v", err)
+	}
+	if _, err := os.Stat(repo.RepositoryPath); err != nil {
+		t.Fatalf("repository cache should remain for built-in repo: %v", err)
+	}
+}
+
+func TestToolRepositoryAgentPromptIncludesContract(t *testing.T) {
+	tmp := t.TempDir()
+	repo := normalizeToolRepository(ToolRepository{
+		ID:         "builtin-ffuf",
+		Name:       "ffuf",
+		Repository: "https://github.com/ffuf/ffuf.git",
+	}, tmp)
+	prompt := toolRepositoryAgentPrompt(tmp, repo, "refresh")
+	for _, want := range []string{
+		"Repository URL or path: https://github.com/ffuf/ffuf.git",
+		"Repository cache path: " + repo.RepositoryPath,
+		"Skill directory: " + repo.LocalPath,
+		"Installation policy: try to install or verify",
+		"Validate discovery",
+		"Skill name: autopentest-builtin-ffuf",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
 }
 
 func TestParseDesktopPromptMode(t *testing.T) {

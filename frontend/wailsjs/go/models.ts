@@ -139,6 +139,7 @@ export namespace desktop {
 	    name: string;
 	    repository: string;
 	    localPath?: string;
+	    repositoryPath?: string;
 	    iconPath?: string;
 	    iconData?: string;
 	    category?: string;
@@ -159,6 +160,7 @@ export namespace desktop {
 	        this.name = source["name"];
 	        this.repository = source["repository"];
 	        this.localPath = source["localPath"];
+	        this.repositoryPath = source["repositoryPath"];
 	        this.iconPath = source["iconPath"];
 	        this.iconData = source["iconData"];
 	        this.category = source["category"];

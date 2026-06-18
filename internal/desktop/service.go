@@ -71,6 +71,8 @@ type Service struct {
 	permissionManager      *utils.PermissionManager
 	sessionPermissionRules []DesktopPermissionRule
 	pendingPermissions     map[string]chan DesktopPermissionDecision
+	toolRepositoryJobs     map[string]toolRepositoryJob
+	toolRepositoryRunner   toolRepositoryAgentRunner
 }
 
 // AppSettings contains model API settings controlled from the desktop UI.
@@ -125,19 +127,20 @@ type DesktopPermissionDecision struct {
 
 // ToolRepository represents a user-installed external security tool repository.
 type ToolRepository struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Repository  string `json:"repository"`
-	LocalPath   string `json:"localPath,omitempty"`
-	IconPath    string `json:"iconPath,omitempty"`
-	IconData    string `json:"iconData,omitempty"`
-	Category    string `json:"category,omitempty"`
-	Enabled     bool   `json:"enabled"`
-	Installed   bool   `json:"installed"`
-	BuiltIn     bool   `json:"builtIn,omitempty"`
-	Description string `json:"description,omitempty"`
-	LastUpdated int64  `json:"lastUpdated,omitempty"`
-	Error       string `json:"error,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Repository     string `json:"repository"`
+	LocalPath      string `json:"localPath,omitempty"`
+	RepositoryPath string `json:"repositoryPath,omitempty"`
+	IconPath       string `json:"iconPath,omitempty"`
+	IconData       string `json:"iconData,omitempty"`
+	Category       string `json:"category,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	Installed      bool   `json:"installed"`
+	BuiltIn        bool   `json:"builtIn,omitempty"`
+	Description    string `json:"description,omitempty"`
+	LastUpdated    int64  `json:"lastUpdated,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 // ToolRepositoryProgressEvent is emitted while a repository-backed skill is
@@ -250,7 +253,9 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		memory:             manager,
 		permissionManager:  utils.NewPermissionManager(),
 		pendingPermissions: make(map[string]chan DesktopPermissionDecision),
+		toolRepositoryJobs: make(map[string]toolRepositoryJob),
 	}
+	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.compactor = memory.NewCompactor(manager, func() memory.SummaryClient {
 		settings := service.GetSettings()
 		return api.NewClient(api.Config{
@@ -621,23 +626,22 @@ func (a *Service) AddToolRepository(input ToolRepositoryInput) (ToolRepository, 
 	id := stableRepoID(name, repoURL)
 	cwd := a.GetSettings().Cwd
 	repo := ToolRepository{
-		ID:         id,
-		Name:       name,
-		Repository: repoURL,
-		LocalPath:  toolRepositorySkillDir(cwd, ToolRepository{ID: id, Name: name, Repository: repoURL}),
-		Category:   "Custom",
-		Enabled:    true,
+		ID:             id,
+		Name:           name,
+		Repository:     repoURL,
+		LocalPath:      toolRepositorySkillDir(cwd, ToolRepository{ID: id, Name: name, Repository: repoURL}),
+		RepositoryPath: toolRepositorySourceDir(cwd, ToolRepository{ID: id, Name: name, Repository: repoURL}),
+		Category:       "Custom",
+		Enabled:        true,
+		Installed:      false,
 	}
 
-	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备创建工具 Skill...", true, nil, nil)
-	if err := a.writeToolRepositorySkill(cwd, &repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
-		repo.Error = err.Error()
-	} else {
-		repo.Installed = true
-		repo.LastUpdated = time.Now().UnixMilli()
+	if err := validateToolRepositoryPaths(cwd, repo); err != nil {
+		return ToolRepository{}, err
 	}
 
 	a.mu.Lock()
+	repo = normalizeToolRepository(repo, cwd)
 	repositories := upsertToolRepository(a.settings.ToolRepositories, repo)
 	a.settings.ToolRepositories = normalizeToolRepositories(repositories, a.settings.Cwd)
 	if err := a.saveSettings(a.settings); err != nil {
@@ -645,11 +649,7 @@ func (a *Service) AddToolRepository(input ToolRepositoryInput) (ToolRepository, 
 		return ToolRepository{}, err
 	}
 	a.mu.Unlock()
-	if repo.Error != "" {
-		a.emitToolRepositoryProgress(repo.ID, "error", "工具 Skill 创建失败", false, &repo, errors.New(repo.Error))
-	} else {
-		a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已添加", false, &repo, nil)
-	}
+	a.startToolRepositorySkillJob(repo, "create")
 	return repo, nil
 }
 
@@ -670,8 +670,10 @@ func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolReposit
 	repo := a.settings.ToolRepositories[index]
 	repo.Enabled = enabled
 	cwd := a.settings.Cwd
+	repo = normalizeToolRepository(repo, cwd)
 	a.settings.ToolRepositories[index] = repo
 	if !enabled {
+		a.cancelToolRepositoryJobLocked(repo.ID)
 		_ = a.removeToolRepositorySkill(cwd, repo)
 		repo.Installed = false
 		repo.Error = ""
@@ -687,18 +689,25 @@ func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolReposit
 
 	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备启用工具 Skill...", true, nil, nil)
 	if !repo.Installed {
-		if err := a.writeToolRepositorySkill(cwd, &repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
-			repo.Error = err.Error()
-			repo.Installed = false
-		} else {
-			repo.Error = ""
-			repo.Installed = true
-			repo.LastUpdated = time.Now().UnixMilli()
-		}
-	} else {
 		repo.Error = ""
-		a.emitToolRepositoryProgress(repo.ID, "state", "正在保存启用状态...", true, nil, nil)
+		repo.Installed = false
+		a.mu.Lock()
+		for i := range a.settings.ToolRepositories {
+			if a.settings.ToolRepositories[i].ID == id {
+				a.settings.ToolRepositories[i] = repo
+				break
+			}
+		}
+		err := a.saveSettings(a.settings)
+		a.mu.Unlock()
+		if err != nil {
+			return repo, err
+		}
+		a.startToolRepositorySkillJob(repo, "enable")
+		return repo, nil
 	}
+	repo.Error = ""
+	a.emitToolRepositoryProgress(repo.ID, "state", "正在保存启用状态...", true, nil, nil)
 
 	a.mu.Lock()
 	for i := range a.settings.ToolRepositories {
@@ -737,16 +746,26 @@ func (a *Service) RemoveToolRepository(id string) error {
 		a.mu.Unlock()
 		return fmt.Errorf("tool repository not found")
 	}
+	if removed.BuiltIn {
+		a.cancelToolRepositoryJobLocked(removed.ID)
+		removed.Enabled = false
+		removed.Installed = false
+		removed.Error = ""
+		next = append(next, *removed)
+	}
 	a.settings.ToolRepositories = next
 	cwd := a.settings.Cwd
+	if removed != nil {
+		a.cancelToolRepositoryJobLocked(removed.ID)
+	}
 	err := a.saveSettings(a.settings)
 	a.mu.Unlock()
 	if err != nil {
 		return err
 	}
 	_ = a.removeToolRepositorySkill(cwd, *removed)
-	if removed.BuiltIn {
-		return nil
+	if !removed.BuiltIn {
+		_ = a.removeToolRepositorySource(cwd, *removed)
 	}
 	return nil
 }
@@ -767,30 +786,18 @@ func (a *Service) RefreshToolRepository(id string) (ToolRepository, error) {
 	}
 	repo := a.settings.ToolRepositories[index]
 	cwd := a.settings.Cwd
-	a.mu.Unlock()
-
-	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备刷新工具 Skill...", true, nil, nil)
-	if err := a.writeToolRepositorySkill(cwd, &repo, a.toolRepositoryProgressEmitter(repo.ID)); err != nil {
-		repo.Error = err.Error()
-		repo.Installed = false
-	} else {
-		repo.Error = ""
-		repo.Installed = true
-		repo.LastUpdated = time.Now().UnixMilli()
-	}
-
-	a.mu.Lock()
+	repo = normalizeToolRepository(repo, cwd)
+	repo.Enabled = true
+	repo.Installed = false
+	repo.Error = ""
 	a.settings.ToolRepositories[index] = repo
 	err := a.saveSettings(a.settings)
 	a.mu.Unlock()
-	if err == nil {
-		if repo.Error != "" {
-			a.emitToolRepositoryProgress(repo.ID, "error", "工具 Skill 刷新失败", false, &repo, errors.New(repo.Error))
-		} else {
-			a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已刷新", false, &repo, nil)
-		}
+	if err != nil {
+		return repo, err
 	}
-	return repo, err
+	a.startToolRepositorySkillJob(repo, "refresh")
+	return repo, nil
 }
 
 func (a *Service) getEngine() (*query.QueryEngine, error) {
@@ -1593,14 +1600,6 @@ func (a *Service) appendAuditEvent(event desktopAuditEvent) {
 	_, _ = f.Write(append(data, '\n'))
 }
 
-type toolRepositoryProgressFunc func(phase, message string)
-
-func (a *Service) toolRepositoryProgressEmitter(id string) toolRepositoryProgressFunc {
-	return func(phase, message string) {
-		a.emitToolRepositoryProgress(id, phase, message, true, nil, nil)
-	}
-}
-
 func (a *Service) emitToolRepositoryProgress(id, phase, message string, running bool, repo *ToolRepository, eventErr error) {
 	event := ToolRepositoryProgressEvent{
 		ID:        id,
@@ -1627,26 +1626,414 @@ func (a *Service) emitToolRepositoryProgress(id, phase, message string, running 
 	}
 }
 
-func emitToolRepositoryStep(progress toolRepositoryProgressFunc, phase, message string) {
-	if progress != nil {
-		progress(phase, message)
+type toolRepositoryAgentRunner func(ctx context.Context, repo ToolRepository, mode string) error
+
+type toolRepositoryJob struct {
+	runID  string
+	cancel context.CancelFunc
+}
+
+const toolRepositoryAgentMaxAttempts = 3
+
+var toolRepositoryRetryBackoff = func(attempt int) time.Duration {
+	if attempt <= 0 {
+		return 0
+	}
+	return time.Duration(attempt) * 750 * time.Millisecond
+}
+
+func (a *Service) startToolRepositorySkillJob(repo ToolRepository, mode string) {
+	repo = normalizeToolRepository(repo, a.GetSettings().Cwd)
+	if repo.ID == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.toolRepositoryJobs == nil {
+		a.toolRepositoryJobs = make(map[string]toolRepositoryJob)
+	}
+	a.cancelToolRepositoryJobLocked(repo.ID)
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(baseCtx)
+	runID := fmt.Sprintf("%d", time.Now().UnixNano())
+	a.toolRepositoryJobs[repo.ID] = toolRepositoryJob{runID: runID, cancel: cancel}
+	a.mu.Unlock()
+
+	a.emitToolRepositoryProgress(repo.ID, "preparing", toolRepositoryStartMessage(mode), true, &repo, nil)
+	go func() {
+		err := a.runToolRepositorySkillJob(ctx, repo, mode)
+		a.mu.Lock()
+		if current, ok := a.toolRepositoryJobs[repo.ID]; ok && current.runID == runID {
+			delete(a.toolRepositoryJobs, repo.ID)
+		}
+		a.mu.Unlock()
+		if err != nil {
+			return
+		}
+	}()
+}
+
+func (a *Service) cancelToolRepositoryJobLocked(id string) {
+	if a.toolRepositoryJobs == nil || id == "" {
+		return
+	}
+	if job := a.toolRepositoryJobs[id]; job.cancel != nil {
+		job.cancel()
+	}
+	delete(a.toolRepositoryJobs, id)
+}
+
+func (a *Service) runToolRepositorySkillJob(ctx context.Context, repo ToolRepository, mode string) error {
+	runner := a.toolRepositoryRunner
+	if runner == nil {
+		runner = a.runToolRepositorySkillAgent
+	}
+	var err error
+	for attempt := 1; attempt <= toolRepositoryAgentMaxAttempts; attempt++ {
+		err = runner(ctx, repo, mode)
+		if err == nil {
+			break
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return err
+		}
+		if !isTransientToolRepositoryAgentError(err) || attempt == toolRepositoryAgentMaxAttempts {
+			a.finishToolRepositorySkillJob(repo.ID, func(current ToolRepository) ToolRepository {
+				current.Error = err.Error()
+				current.Installed = false
+				current.LastUpdated = time.Now().UnixMilli()
+				return current
+			}, "error", toolRepositoryErrorMessage(mode), false, err)
+			return err
+		}
+		a.emitToolRepositoryProgress(repo.ID, "retrying", toolRepositoryRetryMessage(attempt+1, toolRepositoryAgentMaxAttempts), true, &repo, nil)
+		if delay := toolRepositoryRetryBackoff(attempt); delay > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+	}
+	updated, err := a.validateGeneratedToolRepositorySkill(repo)
+	if err != nil {
+		a.finishToolRepositorySkillJob(repo.ID, func(current ToolRepository) ToolRepository {
+			current.Error = err.Error()
+			current.Installed = false
+			current.LastUpdated = time.Now().UnixMilli()
+			return current
+		}, "error", toolRepositoryErrorMessage(mode), false, err)
+		return err
+	}
+	a.finishToolRepositorySkillJob(repo.ID, func(current ToolRepository) ToolRepository {
+		current = mergeToolRepositoryMetadata(current, updated)
+		current.Error = ""
+		current.Installed = true
+		current.Enabled = true
+		current.LastUpdated = time.Now().UnixMilli()
+		return current
+	}, "complete", toolRepositoryCompleteMessage(mode), false, nil)
+	return nil
+}
+
+func (a *Service) finishToolRepositorySkillJob(id string, mutate func(ToolRepository) ToolRepository, phase, message string, running bool, eventErr error) ToolRepository {
+	a.mu.Lock()
+	cwd := a.settings.Cwd
+	var updated ToolRepository
+	found := false
+	for i := range a.settings.ToolRepositories {
+		if a.settings.ToolRepositories[i].ID != id {
+			continue
+		}
+		updated = normalizeToolRepository(a.settings.ToolRepositories[i], cwd)
+		if mutate != nil {
+			updated = mutate(updated)
+		}
+		updated = normalizeToolRepository(updated, cwd)
+		a.settings.ToolRepositories[i] = updated
+		found = true
+		break
+	}
+	if found {
+		_ = a.saveSettings(a.settings)
+	}
+	a.mu.Unlock()
+	if found {
+		a.emitToolRepositoryProgress(id, phase, message, running, &updated, eventErr)
+	}
+	return updated
+}
+
+func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepository, mode string) error {
+	settings := a.GetSettings()
+	repo = normalizeToolRepository(repo, settings.Cwd)
+	if err := validateToolRepositoryPaths(settings.Cwd, repo); err != nil {
+		return err
+	}
+	registry := tools.NewToolRegistry()
+	client := api.NewClient(api.Config{
+		Provider: settings.Provider,
+		APIKey:   settings.APIKey,
+		BaseURL:  settings.BaseURL,
+	})
+	engine := query.NewQueryEngine(query.QueryEngineConfig{
+		Cwd:                settings.Cwd,
+		Tools:              registry.List(),
+		MaxTurns:           settings.MaxTurns,
+		APIClient:          client,
+		APIProvider:        settings.Provider,
+		CustomSystemPrompt: toolRepositoryAgentSystemPrompt(settings),
+		CanUseTool: func(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+			return a.checkToolPermission(ctx, repo.ID, "", toolName, input)
+		},
+		OnToolCall: func(event query.ToolCallEvent) {
+			a.emitToolRepositoryProgress(repo.ID, toolRepositoryPhaseForTool(event.ToolName, event.ToolInput), toolRepositoryMessageForTool(event.ToolName, event.ToolInput), true, nil, nil)
+			a.appendAuditEvent(desktopAuditEvent{
+				Timestamp: time.Now().UnixMilli(),
+				Type:      "tool_call",
+				TurnID:    repo.ID,
+				ToolUseID: event.ToolUseID,
+				ToolName:  event.ToolName,
+				ToolInput: event.ToolInput,
+				Decision:  event.Decision,
+				Duration:  event.DurationMs,
+				Error:     event.Error,
+			})
+		},
+		GetAppState: func() *types.AppState {
+			return &types.AppState{MainLoopModel: settings.Model}
+		},
+		UserSpecifiedModel: settings.Model,
+	})
+
+	output, err := engine.SubmitMessage(ctx, toolRepositoryAgentPrompt(settings.Cwd, repo, mode))
+	if err != nil {
+		return err
+	}
+	for event := range output {
+		switch msg := event.(type) {
+		case query.SDKMessage:
+			if msg.Type == "system" {
+				if systemErr := sdkSystemError(msg.Message); systemErr != "" {
+					return fmt.Errorf("%s", systemErr)
+				}
+			}
+		case query.ResultMessage:
+			if msg.IsError {
+				if strings.TrimSpace(msg.Result) != "" {
+					return fmt.Errorf("%s", msg.Result)
+				}
+				return fmt.Errorf("tool repository skill agent stopped before completion")
+			}
+		}
+	}
+	return nil
+}
+
+func sdkSystemError(message interface{}) string {
+	data, err := json.Marshal(message)
+	if err != nil {
+		return ""
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return ""
+	}
+	if payload["subtype"] == "error" {
+		return payload["error"]
+	}
+	return ""
+}
+
+func (a *Service) validateGeneratedToolRepositorySkill(repo ToolRepository) (ToolRepository, error) {
+	settings := a.GetSettings()
+	repo = normalizeToolRepository(repo, settings.Cwd)
+	if err := validateToolRepositoryPaths(settings.Cwd, repo); err != nil {
+		return repo, err
+	}
+	skillPath := filepath.Join(repo.LocalPath, "SKILL.md")
+	data, err := os.ReadFile(skillPath)
+	if err != nil {
+		return repo, fmt.Errorf("generated SKILL.md is missing: %w", err)
+	}
+	skill, err := parseGeneratedSkillDefinition(skillPath, data)
+	if err != nil {
+		return repo, err
+	}
+	if skill.Name != toolRepositorySkillName(repo) {
+		return repo, fmt.Errorf("generated skill name %q does not match expected %q", skill.Name, toolRepositorySkillName(repo))
+	}
+	description, err := tools.NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: settings.Cwd})
+	if err != nil {
+		return repo, err
+	}
+	if !strings.Contains(description, skill.Name+":") && !strings.Contains(description, skill.Name) {
+		return repo, fmt.Errorf("generated skill %q is not discoverable", skill.Name)
+	}
+	return repo, nil
+}
+
+func toolRepositoryAgentSystemPrompt(settings AppSettings) string {
+	return fmt.Sprintf(`You are AutoPentest Go's background Skill creation agent.
+
+Current working directory: %s
+
+Operate without opening a user-visible chat. Use tools to inspect repository contents, install or verify local commands when allowed, and write project-scoped Codex Agent Skills. Prefer concrete repository evidence over generic security-tool advice. Keep generated files concise and directly useful. If a tool command is blocked or denied, continue by documenting the exact blocked step in the generated Skill.`, settings.Cwd)
+}
+
+func toolRepositoryAgentPrompt(cwd string, repo ToolRepository, mode string) string {
+	repo = normalizeToolRepository(repo, cwd)
+	skillName := toolRepositorySkillName(repo)
+	commandName := toolRepositoryCommandName(repo)
+	return fmt.Sprintf(`Create or refresh an AutoPentest Go project Skill for this authorized security tool repository.
+
+Mode: %s
+Repository display name: %s
+Repository URL or path: %s
+Expected command name: %s
+Project root: %s
+Repository cache path: %s
+Skill directory: %s
+Skill name: %s
+Installation policy: try to install or verify the tool as autonomously as current permissions allow. If an install/build/package-manager command is denied or fails, do not stop; record the exact missing command and status in the Skill.
+
+Required workflow:
+1. Create or reuse the repository cache path under .agents/tool-repos. If the repository is a remote Git URL, clone it there or fetch/update the existing checkout. If it is a local path, inspect it and copy or reference only what is needed from inside the project cache path.
+2. If this is a retry or recovery run, first inspect the existing repository cache and any partially-created Skill directory. Continue from files already present instead of deleting them or cloning from scratch.
+3. Read repository docs and manifests: README files, install docs, CLI help, config examples, package/build manifests, autopentest-tool.json, and .autopentest/tool.json when present.
+4. Verify the command with PATH checks and repo-provided CLI help. Build or install when the repository documents a reasonable local install path and permissions allow it.
+5. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, safety boundaries for authorized testing, and any exact blocked install commands.
+6. Add bundled resources only when they are clearly useful, such as concise references or helper scripts derived from repository facts. Avoid generic docs and placeholder files.
+7. Validate discovery by loading or checking that the Skill tool description for this project lists %s after writing.
+
+Do not create a fixed generic template. The final Skill must reflect the repository contents you inspected.`, mode, repo.Name, repo.Repository, commandName, cwd, repo.RepositoryPath, repo.LocalPath, skillName, repo.LocalPath, skillName)
+}
+
+func toolRepositoryStartMessage(mode string) string {
+	switch mode {
+	case "refresh":
+		return "准备刷新工具 Skill..."
+	case "enable":
+		return "准备启用工具 Skill..."
+	default:
+		return "准备创建工具 Skill..."
+	}
+}
+
+func toolRepositoryCompleteMessage(mode string) string {
+	switch mode {
+	case "refresh":
+		return "工具 Skill 已刷新"
+	case "enable":
+		return "工具 Skill 已启用"
+	default:
+		return "工具 Skill 已添加"
+	}
+}
+
+func toolRepositoryErrorMessage(mode string) string {
+	switch mode {
+	case "refresh":
+		return "工具 Skill 刷新失败"
+	default:
+		return "工具 Skill 创建失败"
+	}
+}
+
+func toolRepositoryRetryMessage(attempt, maxAttempts int) string {
+	return fmt.Sprintf("模型接口临时异常，正在重试工具 Skill Agent（%d/%d）...", attempt, maxAttempts)
+}
+
+func isTransientToolRepositoryAgentError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	transientPatterns := []string{
+		"tls: bad record mac",
+		"connection reset",
+		"connection refused",
+		"connection aborted",
+		"broken pipe",
+		"unexpected eof",
+		"stream interrupted",
+		"timeout",
+		"timed out",
+		"temporarily unavailable",
+		"temporary failure",
+		"too many requests",
+		"rate limit",
+		"429",
+		"500 internal server error",
+		"502 bad gateway",
+		"503 service unavailable",
+		"504 gateway timeout",
+	}
+	for _, pattern := range transientPatterns {
+		if strings.Contains(text, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+func toolRepositoryPhaseForTool(toolName, input string) string {
+	switch toolName {
+	case "Write", "Edit", "MultiEdit":
+		if strings.Contains(input, "SKILL.md") {
+			return "writing-skill"
+		}
+		return "writing"
+	case "Read", "Grep", "Glob", "Skill":
+		return "reading"
+	case "Bash":
+		lower := strings.ToLower(input)
+		switch {
+		case strings.Contains(lower, "git clone"), strings.Contains(lower, "git fetch"), strings.Contains(lower, "git pull"):
+			return "cloning"
+		case strings.Contains(lower, " install"), strings.Contains(lower, "go install"), strings.Contains(lower, "npm install"), strings.Contains(lower, "pip install"), strings.Contains(lower, "brew install"):
+			return "installing"
+		case strings.Contains(lower, "command -v"), strings.Contains(lower, " --help"), strings.Contains(lower, " -h"):
+			return "validating"
+		default:
+			return "running"
+		}
+	default:
+		return "running"
+	}
+}
+
+func toolRepositoryMessageForTool(toolName, input string) string {
+	switch toolRepositoryPhaseForTool(toolName, input) {
+	case "cloning":
+		return "正在下载或更新工具仓库..."
+	case "installing":
+		return "正在安装或验证工具依赖..."
+	case "reading":
+		return "正在读取仓库内容..."
+	case "writing-skill":
+		return "正在写入 SKILL.md..."
+	case "validating":
+		return "正在验证工具 Skill..."
+	default:
+		return fmt.Sprintf("正在执行 %s...", toolName)
 	}
 }
 
 func (a *Service) syncToolRepositorySkills(cwd string, repositories []ToolRepository) []ToolRepository {
 	updated := make([]ToolRepository, 0, len(repositories))
 	for _, repo := range repositories {
-		repo.LocalPath = toolRepositorySkillDir(cwd, repo)
+		repo = normalizeToolRepository(repo, cwd)
 		if repo.Enabled {
-			if err := a.writeToolRepositorySkill(cwd, &repo, nil); err != nil {
-				repo.Error = err.Error()
-				repo.Installed = false
-			} else {
-				repo.Error = ""
+			if toolRepositorySkillExists(cwd, repo) {
 				repo.Installed = true
 				if repo.LastUpdated == 0 {
 					repo.LastUpdated = time.Now().UnixMilli()
 				}
+			} else {
+				repo.Installed = false
 			}
 		} else {
 			_ = a.removeToolRepositorySkill(cwd, repo)
@@ -1658,44 +2045,20 @@ func (a *Service) syncToolRepositorySkills(cwd string, repositories []ToolReposi
 	return updated
 }
 
-func (a *Service) writeToolRepositorySkill(cwd string, repo *ToolRepository, progress toolRepositoryProgressFunc) error {
-	emitToolRepositoryStep(progress, "prepare", "正在检查工具 Skill 配置...")
-	repo.Repository = strings.TrimSpace(repo.Repository)
-	if repo.Repository == "" {
-		return fmt.Errorf("repository URL is required")
-	}
-	if strings.TrimSpace(repo.Name) == "" {
-		repo.Name = repoNameFromURL(repo.Repository)
-	}
-	if strings.TrimSpace(repo.ID) == "" {
-		repo.ID = stableRepoID(repo.Name, repo.Repository)
-	}
-	repo.LocalPath = toolRepositorySkillDir(cwd, *repo)
-
-	skillRoot := toolRepositorySkillRoot(cwd)
-	if !pathInsideDir(repo.LocalPath, skillRoot) {
-		return fmt.Errorf("tool skill path must stay inside .agents/skills")
-	}
-	emitToolRepositoryStep(progress, "directory", "正在准备 Skill 目录...")
-	if err := os.MkdirAll(repo.LocalPath, 0755); err != nil {
-		return err
-	}
-	emitToolRepositoryStep(progress, "skill-write", "正在写入 SKILL.md...")
-	if err := os.WriteFile(filepath.Join(repo.LocalPath, "SKILL.md"), []byte(toolRepositorySkillMarkdown(*repo)), 0644); err != nil {
-		return err
-	}
-	repo.Error = ""
-	repo.Installed = true
-	repo.LastUpdated = time.Now().UnixMilli()
-	return nil
-}
-
 func (a *Service) removeToolRepositorySkill(cwd string, repo ToolRepository) error {
 	skillDir := toolRepositorySkillDir(cwd, repo)
 	if !pathInsideDir(skillDir, toolRepositorySkillRoot(cwd)) {
 		return fmt.Errorf("tool skill path must stay inside .agents/skills")
 	}
 	return os.RemoveAll(skillDir)
+}
+
+func (a *Service) removeToolRepositorySource(cwd string, repo ToolRepository) error {
+	sourceDir := toolRepositorySourceDir(cwd, repo)
+	if !pathInsideDir(sourceDir, toolRepositorySourceRoot(cwd)) {
+		return fmt.Errorf("tool repository cache path must stay inside .agents/tool-repos")
+	}
+	return os.RemoveAll(sourceDir)
 }
 
 func toolRepositorySkillRoot(cwd string) string {
@@ -1706,8 +2069,20 @@ func toolRepositorySkillRoot(cwd string) string {
 	return filepath.Join(cwd, ".agents", "skills")
 }
 
+func toolRepositorySourceRoot(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	return filepath.Join(cwd, ".agents", "tool-repos")
+}
+
 func toolRepositorySkillDir(cwd string, repo ToolRepository) string {
 	return filepath.Join(toolRepositorySkillRoot(cwd), toolRepositorySkillName(repo))
+}
+
+func toolRepositorySourceDir(cwd string, repo ToolRepository) string {
+	return filepath.Join(toolRepositorySourceRoot(cwd), toolRepositorySkillName(repo))
 }
 
 func toolRepositorySkillName(repo ToolRepository) string {
@@ -1738,48 +2113,126 @@ func toolRepositorySkillName(repo ToolRepository) string {
 	return slug
 }
 
-func toolRepositorySkillMarkdown(repo ToolRepository) string {
-	skillName := toolRepositorySkillName(repo)
-	displayName := strings.TrimSpace(repo.Name)
-	if displayName == "" {
-		displayName = repoNameFromURL(repo.Repository)
+func normalizeToolRepository(repo ToolRepository, cwd string) ToolRepository {
+	repo.Repository = strings.TrimSpace(repo.Repository)
+	repo.Name = strings.TrimSpace(repo.Name)
+	if repo.Name == "" {
+		repo.Name = repoNameFromURL(repo.Repository)
 	}
-	displayName = oneLine(displayName)
-	commandName := toolRepositoryCommandName(repo)
-	description := strings.TrimSpace(repo.Description)
+	if repo.ID == "" {
+		repo.ID = stableRepoID(repo.Name, repo.Repository)
+	}
+	repo.LocalPath = toolRepositorySkillDir(cwd, repo)
+	repo.RepositoryPath = toolRepositorySourceDir(cwd, repo)
+	return repo
+}
+
+func validateToolRepositoryPaths(cwd string, repo ToolRepository) error {
+	repo = normalizeToolRepository(repo, cwd)
+	if !pathInsideDir(repo.LocalPath, toolRepositorySkillRoot(cwd)) {
+		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+	}
+	if !pathInsideDir(repo.RepositoryPath, toolRepositorySourceRoot(cwd)) {
+		return fmt.Errorf("tool repository cache path must stay inside .agents/tool-repos")
+	}
+	return nil
+}
+
+func toolRepositorySkillExists(cwd string, repo ToolRepository) bool {
+	repo = normalizeToolRepository(repo, cwd)
+	if err := validateToolRepositoryPaths(cwd, repo); err != nil {
+		return false
+	}
+	skill, err := parseGeneratedSkillFile(filepath.Join(repo.LocalPath, "SKILL.md"))
+	return err == nil && skill.Name == toolRepositorySkillName(repo)
+}
+
+func parseGeneratedSkillFile(path string) (SkillFrontmatter, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return SkillFrontmatter{}, err
+	}
+	return parseGeneratedSkillDefinition(path, data)
+}
+
+type SkillFrontmatter struct {
+	Name        string
+	Description string
+}
+
+func parseGeneratedSkillDefinition(path string, data []byte) (SkillFrontmatter, error) {
+	content := strings.ReplaceAll(string(data), "\r\n", "\n")
+	lines := strings.Split(content, "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return SkillFrontmatter{}, fmt.Errorf("skill %s missing frontmatter", path)
+	}
+	closeLine := -1
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			closeLine = i
+			break
+		}
+	}
+	if closeLine == -1 {
+		return SkillFrontmatter{}, fmt.Errorf("skill %s has unterminated frontmatter", path)
+	}
+	fields := make(map[string]string)
+	for _, line := range lines[1:closeLine] {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		fields[strings.TrimSpace(key)] = trimGeneratedSkillScalar(value)
+	}
+	name := fields["name"]
+	description := fields["description"]
+	if name == "" {
+		return SkillFrontmatter{}, fmt.Errorf("skill %s missing required frontmatter field name", path)
+	}
 	if description == "" {
-		description = fmt.Sprintf("Security tool repository for %s.", displayName)
+		return SkillFrontmatter{}, fmt.Errorf("skill %s missing required frontmatter field description", path)
 	}
-	repository := oneLine(repo.Repository)
-	frontmatterDescription := oneLine(fmt.Sprintf("Use inside AutoPentest Go when the user asks to work with the authorized %s security tool or its repository guidance. Prefer PATH-installed commands and do not build or install the repository unless explicitly requested.", displayName))
+	return SkillFrontmatter{Name: name, Description: description}, nil
+}
 
-	return fmt.Sprintf(`---
-name: %s
-description: %s
----
+func trimGeneratedSkillScalar(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 {
+		first := value[0]
+		last := value[len(value)-1]
+		if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+			return value[1 : len(value)-1]
+		}
+	}
+	return value
+}
 
-# %s
-
-Use this skill for authorized security assessment, defensive validation, or local project maintenance involving %s.
-
-## Tool Metadata
-
-- Display name: %s
-- Suggested command: %s
-- Repository: %s
-- Category: %s
-- Description: %s
-
-## Workflow
-
-1. Confirm the user has provided an authorized scope, local artifact, or explicit defensive objective.
-2. Prefer the PATH-installed command. Check it with `+"`command -v %s`"+` before planning execution.
-3. Treat the repository as documentation and capability context. Do not clone, build, install, or update it unless the user explicitly asks.
-4. If the repository provides `+"`autopentest-tool.json`"+` or `+"`.autopentest/tool.json`"+`, read it as guidance for arguments, inputs, read-only behavior, and timeouts.
-5. Run the command through ordinary Bash tooling with carefully quoted user values. Keep target values as arguments, not shell syntax.
-6. Keep output bounded. Store large raw outputs in project files and summarize the findings.
-7. For intrusive, destructive, high-volume, or credential-affecting actions, ask for explicit confirmation and use the narrowest viable target set.
-`, skillName, frontmatterDescription, displayName, displayName, displayName, commandName, repository, emptyAs(repo.Category, "Security tool"), oneLine(description), commandName)
+func mergeToolRepositoryMetadata(current, updated ToolRepository) ToolRepository {
+	if updated.Name != "" {
+		current.Name = updated.Name
+	}
+	if updated.Repository != "" {
+		current.Repository = updated.Repository
+	}
+	if updated.LocalPath != "" {
+		current.LocalPath = updated.LocalPath
+	}
+	if updated.RepositoryPath != "" {
+		current.RepositoryPath = updated.RepositoryPath
+	}
+	if updated.IconPath != "" {
+		current.IconPath = updated.IconPath
+	}
+	if updated.IconData != "" {
+		current.IconData = updated.IconData
+	}
+	if updated.Category != "" {
+		current.Category = updated.Category
+	}
+	if updated.Description != "" {
+		current.Description = updated.Description
+	}
+	return current
 }
 
 func toolRepositoryCommandName(repo ToolRepository) string {
@@ -1846,14 +2299,6 @@ func pathInsideDir(path, dir string) bool {
 
 func oneLine(value string) string {
 	return strings.Join(strings.Fields(value), " ")
-}
-
-func emptyAs(value, fallback string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return fallback
-	}
-	return value
 }
 
 func normalizeStreamError(ctx context.Context, err error) error {
@@ -3247,14 +3692,7 @@ func normalizeToolRepositories(repositories []ToolRepository, cwd string) []Tool
 		if repo.Repository == "" {
 			continue
 		}
-		repo.Name = strings.TrimSpace(repo.Name)
-		if repo.Name == "" {
-			repo.Name = repoNameFromURL(repo.Repository)
-		}
-		if repo.ID == "" {
-			repo.ID = stableRepoID(repo.Name, repo.Repository)
-		}
-		repo.LocalPath = toolRepositorySkillDir(cwd, repo)
+		repo = normalizeToolRepository(repo, cwd)
 		if seen[repo.ID] {
 			continue
 		}
@@ -3335,7 +3773,7 @@ func defaultToolRepositories(cwd string) []ToolRepository {
 		},
 	}
 	for i := range tools {
-		tools[i].LocalPath = toolRepositorySkillDir(cwd, tools[i])
+		tools[i] = normalizeToolRepository(tools[i], cwd)
 	}
 	return tools
 }
@@ -3361,6 +3799,9 @@ func mergeToolRepositories(base, overrides []ToolRepository) []ToolRepository {
 			}
 			if repo.LocalPath != "" {
 				merged[i].LocalPath = repo.LocalPath
+			}
+			if repo.RepositoryPath != "" {
+				merged[i].RepositoryPath = repo.RepositoryPath
 			}
 			if repo.IconPath != "" {
 				merged[i].IconPath = repo.IconPath
