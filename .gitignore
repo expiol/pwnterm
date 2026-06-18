@@ -7,3 +7,5 @@ frontend/frontend/
 .autopentest-go/audit.log
 .autopentest-go/history/
 .agents/skills/
+.agents/tool-repos/
+

@@ -33,11 +33,17 @@ const state = {
   activeTab: 'chat',
   status: '',
   composerText: '',
+  composerComposing: false,
+  composerCompositionEndAt: 0,
   attachments: [],
   dragActive: false,
   commandMenuOpen: false,
   commandIndex: 0,
   toolRepositoryOperations: {},
+  toolRepositoryDraft: {
+    name: '',
+    repository: '',
+  },
   memoryCompaction: null,
   scroll: {
     settingsTop: 0,
@@ -744,6 +750,7 @@ const backendTextMap = {
 
 function render(options = {}) {
   rememberScrollPositions({ preserveChatFollow: options.stickToBottom === true });
+  const focusSnapshot = captureFocusSnapshot();
   applyDocumentLanguage();
   app.innerHTML = `
     <main class="shell">
@@ -777,6 +784,50 @@ function render(options = {}) {
     bindChatEvents();
     restoreChatScroll(options.stickToBottom);
   }
+  restoreFocusSnapshot(focusSnapshot);
+}
+
+function captureFocusSnapshot() {
+  const element = document.activeElement;
+  if (!element || element === document.body) return null;
+  const selector = focusSelectorForElement(element);
+  if (!selector) return null;
+  const hasSelection = typeof element.selectionStart === 'number' && typeof element.selectionEnd === 'number';
+  return {
+    activeTab: state.activeTab,
+    selector,
+    selectionStart: hasSelection ? element.selectionStart : null,
+    selectionEnd: hasSelection ? element.selectionEnd : null,
+  };
+}
+
+function restoreFocusSnapshot(snapshot) {
+  if (!snapshot || snapshot.activeTab !== state.activeTab) return;
+  const element = document.querySelector(snapshot.selector);
+  if (!element || element.disabled) return;
+  element.focus({ preventScroll: true });
+  if (typeof element.setSelectionRange !== 'function') return;
+  const length = String(element.value || '').length;
+  const start = snapshot.selectionStart === null ? length : Math.min(snapshot.selectionStart, length);
+  const end = snapshot.selectionEnd === null ? start : Math.min(snapshot.selectionEnd, length);
+  element.setSelectionRange(start, end);
+}
+
+function focusSelectorForElement(element) {
+  if (element.id) return `#${cssEscapeIdentifier(element.id)}`;
+  if (element.name && element.closest('#settings-form')) {
+    return `#settings-form [name="${cssString(element.name)}"]`;
+  }
+  return null;
+}
+
+function cssEscapeIdentifier(value) {
+  if (window.CSS?.escape) return window.CSS.escape(String(value || ''));
+  return String(value || '').replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+}
+
+function cssString(value) {
+  return String(value || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function applyDocumentLanguage() {
@@ -1283,11 +1334,11 @@ function renderSettings() {
             <div class="tool-add-row">
               <label>
                 <span>${t('settings.toolName')}</span>
-                <input name="toolName" placeholder="nuclei" />
+                <input name="toolName" value="${escapeAttr(state.toolRepositoryDraft.name)}" placeholder="nuclei" />
               </label>
               <label>
                 <span>${t('settings.toolRepository')}</span>
-                <input name="toolRepository" placeholder="https://github.com/projectdiscovery/nuclei.git" />
+                <input name="toolRepository" value="${escapeAttr(state.toolRepositoryDraft.repository)}" placeholder="https://github.com/projectdiscovery/nuclei.git" />
               </label>
               <button class="ghost-button" type="button" id="add-tool-repo">${iconPlus()} ${t('settings.addTool')}</button>
             </div>
@@ -1542,6 +1593,19 @@ function bindChatEvents() {
   bindAttachmentEvents();
 
   const promptEl = document.querySelector('#prompt');
+  promptEl?.addEventListener('compositionstart', () => {
+    state.composerComposing = true;
+  });
+  promptEl?.addEventListener('compositionend', (event) => {
+    state.composerComposing = false;
+    state.composerCompositionEndAt = Date.now();
+    state.composerText = event.target.value;
+    updateCommandState();
+    updateComposerAssist();
+  });
+  promptEl?.addEventListener('blur', () => {
+    state.composerComposing = false;
+  });
   promptEl?.addEventListener('input', (event) => {
     state.composerText = event.target.value;
     updateCommandState();
@@ -1549,6 +1613,9 @@ function bindChatEvents() {
   });
 
   promptEl?.addEventListener('keydown', async (event) => {
+    if (isComposingInput(event)) {
+      return;
+    }
     if (handleCommandKeydown(event)) {
       return;
     }
@@ -1810,12 +1877,18 @@ function bindSettingsEvents() {
   });
 
   document.querySelector('#settings-form')?.addEventListener('input', (event) => {
-    if (event.target?.name === 'toolName' || event.target?.name === 'toolRepository') return;
+    if (isToolRepositoryDraftField(event.target)) {
+      updateToolRepositoryDraft(event.target);
+      return;
+    }
     scheduleSettingsAutoSave(700);
   });
 
   document.querySelector('#settings-form')?.addEventListener('change', (event) => {
-    if (event.target?.name === 'toolName' || event.target?.name === 'toolRepository') return;
+    if (isToolRepositoryDraftField(event.target)) {
+      updateToolRepositoryDraft(event.target);
+      return;
+    }
     scheduleSettingsAutoSave(0);
   });
 
@@ -1853,17 +1926,17 @@ function bindSettingsEvents() {
   });
 
   document.querySelector('#add-tool-repo')?.addEventListener('click', async () => {
-    const form = document.querySelector('#settings-form');
-    const data = new FormData(form);
+    syncToolRepositoryDraftFromForm();
     const payload = {
-      name: String(data.get('toolName') || '').trim(),
-      repository: String(data.get('toolRepository') || '').trim(),
+      name: state.toolRepositoryDraft.name.trim(),
+      repository: state.toolRepositoryDraft.repository.trim(),
     };
     if (!payload.repository) {
       state.status = t('status.missingToolRepo');
       render();
       return;
     }
+    const submittedDraft = { ...state.toolRepositoryDraft };
     state.status = t('status.downloadingToolRepo');
     const pendingId = `pending-${Date.now()}`;
     state.toolRepositoryOperations[pendingId] = {
@@ -1876,6 +1949,7 @@ function bindSettingsEvents() {
       const repo = await backend.AddToolRepository?.(payload);
       delete state.toolRepositoryOperations[pendingId];
       upsertToolRepositoryState(repo);
+      clearToolRepositoryDraftIfUnchanged(submittedDraft);
       const running = toolRepositoryStillRunning(repo);
       state.toolRepositoryOperations[repo.id] = {
         running,
@@ -2079,6 +2153,46 @@ function readSettingsForm() {
     permissionRules: normalizeUIRules(state.settings.permissionRules || []),
     toolRepositories: state.settings.toolRepositories || [],
   };
+}
+
+function isToolRepositoryDraftField(element) {
+  return element?.name === 'toolName' || element?.name === 'toolRepository';
+}
+
+function updateToolRepositoryDraft(element) {
+  if (!isToolRepositoryDraftField(element)) return;
+  const key = element.name === 'toolRepository' ? 'repository' : 'name';
+  state.toolRepositoryDraft = {
+    ...state.toolRepositoryDraft,
+    [key]: element.value || '',
+  };
+}
+
+function syncToolRepositoryDraftFromForm() {
+  const form = document.querySelector('#settings-form');
+  if (!form) return;
+  const data = new FormData(form);
+  state.toolRepositoryDraft = {
+    name: String(data.get('toolName') || ''),
+    repository: String(data.get('toolRepository') || ''),
+  };
+}
+
+function clearToolRepositoryDraftIfUnchanged(previous) {
+  if (!previous) return;
+  if (state.toolRepositoryDraft.name !== previous.name || state.toolRepositoryDraft.repository !== previous.repository) {
+    return;
+  }
+  state.toolRepositoryDraft = { name: '', repository: '' };
+}
+
+function isComposingInput(event) {
+  const justEndedComposition = event.key === 'Enter' && Date.now() - state.composerCompositionEndAt < 120;
+  return event.isComposing === true
+    || event.key === 'Process'
+    || event.keyCode === 229
+    || state.composerComposing === true
+    || justEndedComposition;
 }
 
 function applyChatEvent(message) {
