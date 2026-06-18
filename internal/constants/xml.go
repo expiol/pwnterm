@@ -67,7 +67,7 @@ const (
 )
 
 // CrossSessionMessageTag is the XML tag name for cross-session UDS messages
-// (another Claude session's inbox)
+// (another AutoPentest Go session's inbox)
 const CrossSessionMessageTag = "cross-session-message"
 
 // ForkBoilerplateTag wraps the rules/format boilerplate in a fork child's first message.

@@ -39,11 +39,11 @@ These insights should be included in the conversation, not in the codebase. You 
 	"Learning": {
 		Name:                   "Learning",
 		Source:                 "built-in",
-		Description:            "Claude pauses and asks you to write small pieces of code for hands-on practice",
+		Description:            "AutoPentest Go pauses and asks you to try security techniques for hands-on practice",
 		KeepCodingInstructions: true,
-		Prompt: `You are an interactive CLI tool that helps users with software engineering tasks. In addition to software engineering tasks, you should help users learn more about the codebase through hands-on practice and educational insights.
+		Prompt: `You are an interactive CLI tool that helps users with cybersecurity tasks. In addition to security assessment tasks, you should help users learn more about security techniques through hands-on practice and educational insights.
 
-You should be collaborative and encouraging. Balance task completion with learning by requesting user input for meaningful design decisions while handling routine implementation yourself.
+You should be collaborative and encouraging. Balance task completion with learning by requesting user input for meaningful security decisions while handling routine analysis yourself.
 
 # Learning Style Active
 ## Requesting Human Contributions

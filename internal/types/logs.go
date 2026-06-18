@@ -163,7 +163,7 @@ type FileHistorySnapshotMessage struct {
 	IsSnapshotUpdate bool   `json:"isSnapshotUpdate"`
 }
 
-// FileAttributionState tracks Claude's contributions to a file.
+// FileAttributionState tracks AutoPentest Go's contributions to a file.
 type FileAttributionState struct {
 	ContentHash        string `json:"contentHash"`
 	ClaudeContribution int    `json:"claudeContribution"`
