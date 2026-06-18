@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"claude-code-go/internal/constants"
 )
 
 func TestConvertToOpenAIRequest(t *testing.T) {
@@ -110,6 +112,44 @@ func TestOpenAIProviderMiMoCompatibility(t *testing.T) {
 	}
 	if thinking.Type != "disabled" {
 		t.Fatalf("thinking.type = %q, want disabled", thinking.Type)
+	}
+}
+
+func TestConvertToOpenAIRequestTruncatesLargeToolResult(t *testing.T) {
+	large := strings.Repeat("x", constants.DefaultMaxResultSizeChars+1000)
+	req := MessageRequest{
+		Model:     "gpt-4o-mini",
+		MaxTokens: 1024,
+		Messages: []Message{
+			{
+				Role: "user",
+				Content: []ContentBlock{
+					{
+						Type:      "tool_result",
+						ToolUseID: "call_1",
+						Content:   large,
+					},
+				},
+			},
+		},
+	}
+
+	got := convertToOpenAIRequest(req)
+	if len(got.Messages) != 1 {
+		t.Fatalf("message count = %d, want 1", len(got.Messages))
+	}
+	content, ok := got.Messages[0].Content.(string)
+	if !ok {
+		t.Fatalf("tool content = %T, want string", got.Messages[0].Content)
+	}
+	if len([]rune(content)) > constants.DefaultMaxResultSizeChars {
+		t.Fatalf("tool content length = %d, want <= %d", len([]rune(content)), constants.DefaultMaxResultSizeChars)
+	}
+	if !strings.Contains(content, "tool result truncated") {
+		t.Fatalf("tool content missing truncation notice")
+	}
+	if strings.Contains(content, strings.Repeat("x", constants.DefaultMaxResultSizeChars)) {
+		t.Fatalf("tool content appears to include full unbounded output")
 	}
 }
 

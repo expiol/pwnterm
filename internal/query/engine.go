@@ -13,6 +13,7 @@ import (
 
 	"claude-code-go/internal/constants"
 	"claude-code-go/internal/types"
+	"claude-code-go/internal/utils"
 	"claude-code-go/pkg/api"
 )
 
@@ -485,6 +486,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 		// Find the tool
 		tool := e.findTool(block.Name)
 		if tool == nil {
+			content := utils.TruncateToolResultContent(fmt.Sprintf("Unknown tool: %s", block.Name), 0)
 			e.emitToolCallEvent(ToolCallEvent{
 				ToolUseID:  block.ID,
 				ToolName:   block.Name,
@@ -499,7 +501,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 					{
 						"type":        "tool_result",
 						"tool_use_id": block.ID,
-						"content":     fmt.Sprintf("Unknown tool: %s", block.Name),
+						"content":     content,
 						"is_error":    true,
 					},
 				}),
@@ -518,6 +520,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 		if e.config.CanUseTool != nil {
 			decision, err := e.config.CanUseTool(ctx, block.Name, block.Input)
 			if err != nil {
+				content := utils.TruncateToolResultContent(err.Error(), tool.MaxResultSizeChars())
 				e.emitToolCallEvent(ToolCallEvent{
 					ToolUseID:  block.ID,
 					ToolName:   block.Name,
@@ -532,7 +535,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 						{
 							"type":        "tool_result",
 							"tool_use_id": block.ID,
-							"content":     err.Error(),
+							"content":     content,
 							"is_error":    true,
 						},
 					}),
@@ -544,6 +547,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 				if message == "" {
 					message = fmt.Sprintf("Permission denied for %s", block.Name)
 				}
+				content := utils.TruncateToolResultContent(message, tool.MaxResultSizeChars())
 				e.emitToolCallEvent(ToolCallEvent{
 					ToolUseID:  block.ID,
 					ToolName:   block.Name,
@@ -558,7 +562,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 						{
 							"type":        "tool_result",
 							"tool_use_id": block.ID,
-							"content":     message,
+							"content":     content,
 							"is_error":    true,
 						},
 					}),
@@ -569,6 +573,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 
 		result, err := tool.Call(ctx, block.Input, toolCtx, e.config.CanUseTool, nil, nil)
 		if err != nil {
+			content := utils.TruncateToolResultContent(err.Error(), tool.MaxResultSizeChars())
 			e.emitToolCallEvent(ToolCallEvent{
 				ToolUseID:  block.ID,
 				ToolName:   block.Name,
@@ -583,7 +588,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 					{
 						"type":        "tool_result",
 						"tool_use_id": block.ID,
-						"content":     err.Error(),
+						"content":     content,
 						"is_error":    true,
 					},
 				}),
@@ -600,6 +605,7 @@ func (e *QueryEngine) executeTools(ctx context.Context, blocks []api.ContentBloc
 		} else {
 			content = fmt.Sprintf("%v", result.Output)
 		}
+		content = utils.TruncateToolResultContent(content, tool.MaxResultSizeChars())
 		errorText := ""
 		if result != nil && result.Error != nil {
 			errorText = result.Error.Error()

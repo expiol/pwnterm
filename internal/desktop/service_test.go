@@ -10,11 +10,47 @@ import (
 	"testing"
 	"time"
 
+	"claude-code-go/internal/constants"
 	"claude-code-go/internal/memory"
 	"claude-code-go/internal/tools"
 	"claude-code-go/internal/types"
 	"claude-code-go/pkg/api"
 )
+
+type desktopFakeTool struct {
+	name     string
+	output   string
+	maxChars int
+}
+
+func (t desktopFakeTool) Name() string { return t.name }
+func (t desktopFakeTool) Aliases() []string {
+	return nil
+}
+func (t desktopFakeTool) Description(context.Context, json.RawMessage, types.ToolOptions) (string, error) {
+	return t.name, nil
+}
+func (t desktopFakeTool) InputSchema() types.ToolInputJSONSchema {
+	return types.ToolInputJSONSchema{Type: "object"}
+}
+func (t desktopFakeTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(interface{})) (*types.ToolResult, error) {
+	return &types.ToolResult{Output: t.output}, nil
+}
+func (t desktopFakeTool) IsEnabled() bool                        { return true }
+func (t desktopFakeTool) IsConcurrencySafe(json.RawMessage) bool { return false }
+func (t desktopFakeTool) IsReadOnly(json.RawMessage) bool        { return true }
+func (t desktopFakeTool) IsDestructive(json.RawMessage) bool     { return false }
+func (t desktopFakeTool) CheckPermissions(context.Context, json.RawMessage, *types.ToolContext) (*types.PermissionResult, error) {
+	return &types.PermissionResult{Behavior: types.PermissionBehaviorAllow}, nil
+}
+func (t desktopFakeTool) UserFacingName(json.RawMessage) string { return t.name }
+func (t desktopFakeTool) MapToolResultToAPI(content interface{}, toolUseID string) (interface{}, error) {
+	return map[string]interface{}{"type": "tool_result", "tool_use_id": toolUseID, "content": content}, nil
+}
+func (t desktopFakeTool) RenderToolUseMessage(json.RawMessage, types.ToolRenderOptions) string {
+	return t.name
+}
+func (t desktopFakeTool) MaxResultSizeChars() int { return t.maxChars }
 
 func writeToolRepositorySkillForTest(t *testing.T, repo ToolRepository) {
 	t.Helper()
@@ -218,6 +254,56 @@ func TestNewStreamTurnBudgetFixedModeKeepsHardLimit(t *testing.T) {
 	}
 	if !strings.Contains(budget.LimitSummary(), "工具轮次已达上限") {
 		t.Fatalf("limit summary = %q, want fixed limit wording", budget.LimitSummary())
+	}
+}
+
+func TestExecuteStreamToolsTruncatesLargeOutput(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:       api.ProviderOpenAI,
+		Model:          "gpt-4o-mini",
+		Cwd:            tmp,
+		PermissionMode: desktopPermissionModeFull,
+	})
+	app.auditPath = filepath.Join(tmp, "audit.log")
+	app.memory = memory.NewManager(memory.NewStore(filepath.Join(tmp, "history")))
+	session := app.memory.StartSession()
+
+	var emitted []ChatMessage
+	app.events.EmitChat = func(message ChatMessage) {
+		emitted = append(emitted, message)
+	}
+
+	registry := tools.NewToolRegistry()
+	registry.Register(desktopFakeTool{
+		name:     "LargeTool",
+		output:   strings.Repeat("x", constants.DefaultMaxResultSizeChars+1000),
+		maxChars: constants.DefaultMaxResultSizeChars,
+	})
+
+	messages := app.executeStreamTools(context.Background(), session.ID, "turn-1", registry, []api.ContentBlock{{
+		Type:  "tool_use",
+		ID:    "call_1",
+		Name:  "LargeTool",
+		Input: json.RawMessage(`{}`),
+	}})
+
+	if len(messages) != 1 {
+		t.Fatalf("messages len = %d, want 1", len(messages))
+	}
+	content, _ := messages[0].Content[0].Content.(string)
+	if len([]rune(content)) > constants.DefaultMaxResultSizeChars {
+		t.Fatalf("API content length = %d, want <= %d", len([]rune(content)), constants.DefaultMaxResultSizeChars)
+	}
+	if !strings.Contains(content, "tool result truncated") {
+		t.Fatalf("API content missing truncation notice")
+	}
+	if len(emitted) != 1 {
+		t.Fatalf("emitted len = %d, want 1", len(emitted))
+	}
+	if emitted[0].Content != content {
+		t.Fatalf("UI content differs from API content")
 	}
 }
 

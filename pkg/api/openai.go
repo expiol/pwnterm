@@ -273,6 +273,7 @@ type openAIStreamResponse struct {
 }
 
 func convertToOpenAIRequest(req MessageRequest) openAIChatRequest {
+	req.Messages = sanitizeToolResultsForProvider(req.Messages)
 	openAIReq := openAIChatRequest{
 		Model:     req.Model,
 		Messages:  convertToOpenAIMessages(req),

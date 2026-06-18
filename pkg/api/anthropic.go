@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 
+	"claude-code-go/internal/constants"
 	internalapi "claude-code-go/internal/services/api"
+	"claude-code-go/internal/utils"
 )
 
 // AnthropicProvider calls Anthropic's Messages API.
@@ -39,6 +41,7 @@ func NewAnthropicProvider(config Config, httpClient, streamClient *http.Client) 
 
 // CreateMessage sends a message request.
 func (p *AnthropicProvider) CreateMessage(ctx context.Context, req MessageRequest) (*MessageResponse, error) {
+	req.Messages = sanitizeToolResultsForProvider(req.Messages)
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -111,6 +114,7 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 
 func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {
 	req.Stream = true
+	req.Messages = sanitizeToolResultsForProvider(req.Messages)
 
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -134,6 +138,7 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 
 // CountTokens counts tokens for a message.
 func (p *AnthropicProvider) CountTokens(ctx context.Context, req MessageRequest) (int, error) {
+	req.Messages = sanitizeToolResultsForProvider(req.Messages)
 	body, err := json.Marshal(map[string]interface{}{
 		"model":    req.Model,
 		"messages": req.Messages,
@@ -166,4 +171,34 @@ func (p *AnthropicProvider) setHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", p.apiKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
+}
+
+func sanitizeToolResultsForProvider(messages []Message) []Message {
+	out := make([]Message, len(messages))
+	for i, message := range messages {
+		out[i] = message
+		if len(message.Content) == 0 {
+			continue
+		}
+		out[i].Content = append([]ContentBlock(nil), message.Content...)
+		toolResultCount := 0
+		for _, block := range out[i].Content {
+			if block.Type == "tool_result" {
+				toolResultCount++
+			}
+		}
+		perBlockLimit := constants.DefaultMaxResultSizeChars
+		if toolResultCount > 0 && toolResultCount*perBlockLimit > constants.MaxToolResultsPerMessageChars {
+			perBlockLimit = constants.MaxToolResultsPerMessageChars / toolResultCount
+			if perBlockLimit <= 0 {
+				perBlockLimit = 1
+			}
+		}
+		for j := range out[i].Content {
+			if out[i].Content[j].Type == "tool_result" {
+				out[i].Content[j].Content = utils.TruncateToolResultContent(out[i].Content[j].Content, perBlockLimit)
+			}
+		}
+	}
+	return out
 }

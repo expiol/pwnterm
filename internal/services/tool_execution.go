@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"claude-code-go/internal/utils"
 )
 
 // =============================================================================
@@ -600,6 +602,9 @@ func (s *ToolExecutionService) checkPermissionsAndCallTool(
 
 	// Map tool result to tool result block
 	toolResultBlock := tool.MapToolResultToToolResultBlockParam(result.Data, toolUseID)
+	if toolResultBlock != nil {
+		toolResultBlock.Content = utils.TruncateToolResultContent(toolResultBlock.Content, tool.MaxResultSizeChars())
+	}
 
 	resultingMessages = append(resultingMessages, MessageUpdateLazy{
 		Message: createUserMessageFromToolResult(toolResultBlock, assistant.UUID),
@@ -750,6 +755,10 @@ func createUserMessageFromToolError(errorMsg, toolUseID, sourceAssistantUUID str
 
 // createUserMessageFromToolResult creates a user message from a tool result
 func createUserMessageFromToolResult(result *ToolResultBlockParam, sourceAssistantUUID string) interface{} {
+	if result == nil {
+		result = &ToolResultBlockParam{Type: "tool_result"}
+	}
+	result.Content = utils.TruncateToolResultContent(result.Content, 0)
 	return map[string]interface{}{
 		"type":                       "user",
 		"content":                    []interface{}{result},

@@ -1228,6 +1228,7 @@ func (a *Service) executeStreamTools(ctx context.Context, sessionID, turnID stri
 				toolError = content
 			}
 			if content != "" {
+				content = utils.TruncateToolResultContent(content, toolResultMaxChars(tool))
 				a.emitChatEventForSession(sessionID, ChatMessage{
 					Type:      "tool",
 					ID:        fmt.Sprintf("%s-tool-%s", turnID, block.ID),
@@ -1280,6 +1281,7 @@ func (a *Service) executeStreamTools(ctx context.Context, sessionID, turnID stri
 				content = fmt.Sprintf("%v", result.Output)
 			}
 		}
+		content = utils.TruncateToolResultContent(content, toolResultMaxChars(tool))
 
 		a.emitChatEventForSession(sessionID, ChatMessage{
 			Type:      "tool",
@@ -1316,6 +1318,13 @@ func (a *Service) executeStreamTools(ctx context.Context, sessionID, turnID stri
 		})
 	}
 	return results
+}
+
+func toolResultMaxChars(tool types.Tool) int {
+	if tool == nil {
+		return 0
+	}
+	return tool.MaxResultSizeChars()
 }
 
 func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
