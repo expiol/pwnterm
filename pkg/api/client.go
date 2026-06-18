@@ -7,11 +7,14 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	internalapi "claude-code-go/internal/services/api"
 )
 
 const (
 	defaultRequestTimeout = 60 * time.Second
 	defaultStreamTimeout  = 10 * time.Minute
+	defaultMaxRetries     = 5
 )
 
 // Provider implements a concrete model API backend.
@@ -43,6 +46,9 @@ func NewClient(config Config) *Client {
 	}
 	if config.StreamTimeout == 0 {
 		config.StreamTimeout = defaultStreamTimeout
+	}
+	if config.MaxRetries == 0 {
+		config.MaxRetries = defaultMaxRetries
 	}
 
 	httpClient := &http.Client{Timeout: config.Timeout}
@@ -171,4 +177,18 @@ func hasOpenAIEnv() bool {
 	return os.Getenv("OPENAI_API_KEY") != "" ||
 		os.Getenv("OPENAI_BASE_URL") != "" ||
 		os.Getenv("OPENAI_MODEL") != ""
+}
+
+func requestOptions(client *http.Client, config Config, model string) internalapi.RequestOptions {
+	timeout := config.Timeout
+	if client != nil && client.Timeout > 0 {
+		timeout = client.Timeout
+	}
+	return internalapi.RequestOptions{
+		HTTPClient:  client,
+		MaxRetries:  config.MaxRetries,
+		Timeout:     timeout,
+		Model:       model,
+		QuerySource: "repl_main_thread",
+	}
 }

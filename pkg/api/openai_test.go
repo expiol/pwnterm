@@ -1,8 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestConvertToOpenAIRequest(t *testing.T) {
@@ -136,5 +142,126 @@ func TestDefaultJSON(t *testing.T) {
 	}
 	if got := defaultJSON(`not-json`); got != `{}` {
 		t.Fatalf("invalid json = %q", got)
+	}
+}
+
+func TestOpenAICreateMessageRetriesRateLimitThroughInternalTransport(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts <= 2 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":{"type":"limitation","message":"Too many requests"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"chatcmpl_1","object":"chat.completion","model":"test-model","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		Provider:   ProviderOpenAI,
+		BaseURL:    server.URL,
+		Timeout:    time.Second,
+		MaxRetries: 5,
+	})
+
+	response, err := client.CreateMessage(context.Background(), MessageRequest{
+		Model: "test-model",
+		Messages: []Message{
+			{Role: "user", Content: []ContentBlock{{Type: "text", Text: "ping"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateMessage() error = %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+	if len(response.Content) != 1 || response.Content[0].Text != "ok" {
+		t.Fatalf("response content = %#v, want ok", response.Content)
+	}
+}
+
+func TestOpenAICreateMessageStopsAfterConfiguredRateLimitRetries(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"error":{"type":"limitation","message":"Too many requests"}}`)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		Provider:   ProviderOpenAI,
+		BaseURL:    server.URL,
+		Timeout:    time.Second,
+		MaxRetries: 5,
+	})
+
+	_, err := client.CreateMessage(context.Background(), MessageRequest{
+		Model: "test-model",
+		Messages: []Message{
+			{Role: "user", Content: []ContentBlock{{Type: "text", Text: "ping"}}},
+		},
+	})
+	if err == nil {
+		t.Fatal("CreateMessage() error = nil, want rate limit error")
+	}
+	if attempts != 6 {
+		t.Fatalf("attempts = %d, want initial + 5 retries", attempts)
+	}
+	if !strings.Contains(err.Error(), "Too many requests") {
+		t.Fatalf("error = %q, want Too many requests", err.Error())
+	}
+}
+
+func TestOpenAIStreamChunksRetriesRateLimitBeforeStreamStarts(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts <= 2 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":{"type":"limitation","message":"Too many requests"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		Provider:      ProviderOpenAI,
+		BaseURL:       server.URL,
+		Timeout:       time.Second,
+		StreamTimeout: time.Second,
+		MaxRetries:    5,
+	})
+
+	var text string
+	err := client.StreamChunks(context.Background(), MessageRequest{
+		Model: "test-model",
+		Messages: []Message{
+			{Role: "user", Content: []ContentBlock{{Type: "text", Text: "ping"}}},
+		},
+	}, func(chunk StreamChunk) error {
+		if chunk.Type == "text_delta" {
+			text += chunk.Text
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamChunks() error = %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+	if text != "ok" {
+		t.Fatalf("streamed text = %q, want ok", text)
 	}
 }

@@ -1649,6 +1649,7 @@ svg {
   display: flex;
   align-items: center;
   gap: 14px;
+  min-height: 18px;
 }
 
 .settings-actions p {

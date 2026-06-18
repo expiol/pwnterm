@@ -4,4 +4,5 @@ frontend/dist/
 frontend/node_modules/
 frontend/frontend/
 .autopentest-go/config.json
+.autopentest-go/audit.log
 .autopentest-go/history/

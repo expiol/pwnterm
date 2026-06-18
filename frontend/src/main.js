@@ -4,6 +4,8 @@ import { EventsOn } from '../wailsjs/runtime/runtime';
 
 const backend = createBackend();
 
+const defaultLanguage = 'zh-CN';
+
 const state = {
   settings: {
     provider: 'openai',
@@ -13,7 +15,7 @@ const state = {
     maxTurns: 60,
     maxTurnsMode: 'auto',
     cwd: '',
-    language: 'zh-CN',
+    language: defaultLanguage,
     permissionMode: 'ask',
     sandboxMode: 'workspace',
     dangerousCommandConfirm: true,
@@ -79,29 +81,578 @@ const slashCommands = [
   },
 ];
 
+const uiText = {
+  'zh-CN': {
+    app: {
+      railLabel: '快捷导航',
+      chatRail: '攻防会话',
+      settingsRail: '模型接入',
+      loadedCredentials: '凭证已装载',
+      waitingCredentials: '等待凭证',
+      settingsSubtitle: '模型接入配置',
+      chatSubtitle: '安全验证工作台',
+    },
+    nav: {
+      main: '主导航',
+      chat: '实时会话',
+      settingsGroups: '设置分组',
+      generalDetail: '工作空间与语言',
+      toolDetail: (count) => `${count} 个外部工具`,
+    },
+    connection: {
+      section: '接入状态',
+      current: '当前接入',
+      waitingApi: '等待 API 凭证',
+      noModel: '未配置模型',
+      noEndpoint: 'No endpoint configured',
+    },
+    history: {
+      empty: '暂无历史会话',
+      title: '历史会话',
+      new: '创建空对话',
+      refresh: '刷新历史',
+      open: '打开会话',
+      untitled: '未命名安全会话',
+      itemCount: (count) => `${count} 条`,
+      delete: '删除会话',
+      justNow: '刚刚',
+    },
+    chat: {
+      title: '交互式安全验证',
+      description: '目标线索、文件证据、工具回显与模型研判会实时汇入当前验证链路。',
+      new: '新建',
+      reset: '清空',
+      stop: '停止',
+      stopTitle: '停止当前流式任务',
+      placeholder: '输入 / 选择任务模式，或直接描述要验证的目标、日志、代码路径...',
+      running: '执行中',
+      run: '运行',
+      emptyTitle: '启动一条验证链路',
+      emptyDescription: '用 slash 命令选择研判模式，再提交资产线索、漏洞现象、日志片段或代码路径。模型推理、工具调用、证据回显和结论边界会进入同一条时间线。',
+      roleAssistant: '安全助手',
+      roleUser: '操作者',
+      roleSystem: '系统',
+      commandMenu: '安全任务模式',
+      commandLoaded: (label, detail) => `${label}模式已装载：${detail}`,
+      fallbackCommandLabel: '安全研判',
+      fallbackCommandDetail: '正在构建证据链与验证路径',
+      engineRunning: (label) => `${label}引擎运行中`,
+      toolStarted: '工具调用已发起',
+    },
+    slash: {
+      analysis: {
+        label: '态势分析',
+        detail: '从告警、日志、代码和证据链做蓝队研判',
+      },
+      attack: {
+        label: '攻击面验证',
+        detail: '在授权范围内构造攻击路径和验证清单',
+      },
+      audit: {
+        label: '代码审计',
+        detail: '聚焦入口、数据流、权限边界和漏洞根因',
+      },
+      triage: {
+        label: '应急研判',
+        detail: '快速判断影响范围、处置优先级和下一步取证',
+      },
+      report: {
+        label: '报告输出',
+        detail: '整理风险、证据、复现边界和修复建议',
+      },
+      samples: [
+        {
+          prompt: '/analysis 分析当前项目中可能的命令执行风险，并说明需要重点查看哪些文件。',
+          label: '/analysis 命令执行风险',
+        },
+        {
+          prompt: '/audit 读取最近修改的认证相关代码，检查是否存在鉴权绕过。',
+          label: '/audit 鉴权绕过检查',
+        },
+        {
+          prompt: '/attack 帮我梳理这个项目的攻击面，并给出优先验证清单。',
+          label: '/attack 攻击面梳理',
+        },
+      ],
+      activitySteps: {
+        attack: ['枚举入口', '建立攻击路径', '校验可利用边界'],
+        audit: ['追踪数据流', '定位信任边界', '沉淀漏洞证据'],
+        triage: ['收敛告警', '评估影响面', '生成处置优先级'],
+        report: ['归档证据', '组织风险叙事', '生成修复建议'],
+        analysis: ['聚合上下文', '识别风险信号', '规划验证动作'],
+      },
+    },
+    settings: {
+      title: '客户端设置',
+      description: '把模型接入、工作空间、安全审批和外部安全工具放在同一个可审计的控制面。',
+      testConnection: '探测链路',
+      generalTitle: '客户端通用',
+      generalDescription: '这里控制客户端界面、工作空间和本地执行策略。界面语言只影响客户端显示，不会改变和模型的交互语言。',
+      cwd: '工作目录',
+      language: '界面语言',
+      zh: '中文',
+      en: 'English',
+      permissionMode: '权限模式',
+      permissionModes: {
+        ask: {
+          title: 'Ask for approval',
+          detail: '始终询问编辑、外部文件访问和工具执行',
+        },
+        approve: {
+          title: 'Approve for me',
+          detail: '仅在检测到潜在高危动作时询问',
+        },
+        full: {
+          title: 'Full access',
+          detail: '允许在工作空间内直接执行，包括高危操作',
+        },
+      },
+      sandboxMode: '沙箱模式',
+      sandboxOptions: {
+        workspace: '限制到工作空间',
+        strict: '严格限制',
+        off: '关闭沙箱',
+      },
+      dangerousConfirm: '高风险命令二次确认',
+      providerDescription: '这里保留当前关于大模型、Base URL 和 API Key 的配置。',
+      providerType: '服务类型',
+      openaiCompatible: 'OpenAI 兼容接口',
+      model: '模型标识',
+      turnsPolicy: '工具轮次策略',
+      turnsAuto: '实时判断',
+      turnsFixed: '固定上限',
+      turnsFixedLabel: '工具轮次上限',
+      turnsAutoLabel: '自动模式安全上限',
+      apiKeyPlaceholder: '第三方 token 或 OpenAI/Anthropic key',
+      toolsTitle: '安全工具插件',
+      toolsDescription: '添加 GitHub 或 Git 仓库后，客户端会下载安装到项目工具目录，并可像浏览器插件一样开关。',
+      toolName: '工具名称',
+      toolRepository: '仓库地址',
+      addTool: '添加',
+    },
+    tools: {
+      empty: '尚未添加外部安全工具仓库',
+      disable: '关闭工具',
+      enable: '启用工具',
+      refresh: '更新仓库',
+      remove: '移除仓库',
+      installed: '已安装',
+      pendingInstall: '待安装',
+      error: (message) => `异常：${message}`,
+    },
+    permission: {
+      dialogLabel: '工具权限审批',
+      title: (toolName) => `${toolName} 请求执行权限`,
+      message: '此工具调用需要审批。',
+      feedback: '补充信息',
+      feedbackPlaceholder: '拒绝时可补充原因或下一步要求，模型会收到这段反馈。',
+      allow: 'Yes',
+      allowProject: 'Yes，并加入白名单',
+      denyWithFeedback: 'No，补充信息后继续',
+      riskHigh: '高风险',
+      riskMedium: '中风险',
+      riskLow: '低风险',
+    },
+    status: {
+      settingsSaved: '配置已保存',
+      permissionChanged: '权限模式已切换，保存后生效',
+      probing: '正在探测模型链路...',
+      probeOk: (result) => `链路正常：${result}`,
+      missingToolRepo: '请输入工具仓库地址',
+      downloadingToolRepo: '正在下载工具仓库...',
+      cloning: '正在执行 git clone...',
+      toolDownloadFailed: (error) => `工具仓库下载失败：${error}`,
+      toolRepoAdded: '工具仓库已添加',
+      toolRecordedDownloadFailed: (error) => `工具已记录，但下载失败：${error}`,
+      preparingTool: '准备启用工具插件...',
+      disablingTool: '正在关闭工具插件...',
+      toolEnabled: '工具插件已启用',
+      toolDisabled: '工具插件已关闭',
+      toolInstallFailed: (error) => `工具插件安装失败：${error}`,
+      toolEnabledShort: '工具已启用',
+      toolDisabledShort: '工具已关闭',
+      toolInstallFailedShort: (error) => `工具安装失败：${error}`,
+      updatingToolRepo: '正在更新工具仓库...',
+      toolRepoUpdateFailed: (error) => `工具仓库更新失败：${error}`,
+      toolRepoUpdated: '工具仓库已更新',
+      updateFailed: (error) => `更新失败：${error}`,
+      toolRepoRemoved: '工具仓库已移除',
+      checkingToolRepo: '正在检查工具仓库配置...',
+      preparingToolDir: '正在准备工具目录...',
+      syncingInstalledRepo: '发现已安装仓库，正在同步远端...',
+      refreshingToolIcon: '正在刷新工具图标...',
+      resolvingDefaultBranch: '正在解析远端默认分支...',
+      fetchingToolIcon: '正在获取工具图标...',
+      updatingGitRemote: '正在更新 git remote...',
+      confirmingDefaultBranch: '正在确认默认分支...',
+      fetchingBranch: (branch) => `正在执行 git fetch origin ${branch}...`,
+      fastForwarding: '正在快进合并 FETCH_HEAD...',
+      savingToolState: '正在保存启用状态...',
+    },
+    misc: {
+      noWorkspace: '未设置工作目录',
+      sandboxStrict: '严格沙箱',
+      sandboxOff: '沙箱关闭',
+      sandboxWorkspace: '工作空间沙箱',
+      previewMessage: '这是安全工作台预览：模型判断会逐段流式输出，工具调用和工具结果会进入同一条验证时间线。',
+      previewToolCall: '调用 Read',
+      previewComplete: '验证完成：1 轮 · 预览',
+      previewSession: '预览会话',
+    },
+    trace: {
+      autoTurns: '工具轮次：实时自适应判断，按任务进展决定是否继续调用工具。',
+      validationComplete: (turns, reason) => `验证完成：${turns} 轮 · ${reason}`,
+      summarized: '，已基于现有结果总结',
+      noFinalText: '，模型未返回最终文本',
+      limitAuto: '实时自适应安全保护已触发',
+      limitFixed: '工具轮次已达上限',
+      streamTimeout: '模型流式响应超时，请缩短问题、减少工具轮次或稍后重试',
+    },
+  },
+  'en-US': {
+    app: {
+      railLabel: 'Quick navigation',
+      chatRail: 'Security session',
+      settingsRail: 'Model access',
+      loadedCredentials: 'Credentials loaded',
+      waitingCredentials: 'Waiting for credentials',
+      settingsSubtitle: 'Model access settings',
+      chatSubtitle: 'Security validation workspace',
+    },
+    nav: {
+      main: 'Main navigation',
+      chat: 'Live session',
+      settingsGroups: 'Settings groups',
+      generalDetail: 'Workspace and language',
+      toolDetail: (count) => `${count} external tools`,
+    },
+    connection: {
+      section: 'Connection',
+      current: 'Current endpoint',
+      waitingApi: 'Waiting for API credentials',
+      noModel: 'No model configured',
+      noEndpoint: 'No endpoint configured',
+    },
+    history: {
+      empty: 'No previous sessions',
+      title: 'Session history',
+      new: 'Create empty conversation',
+      refresh: 'Refresh history',
+      open: 'Open session',
+      untitled: 'Untitled security session',
+      itemCount: (count) => `${count} messages`,
+      delete: 'Delete session',
+      justNow: 'Just now',
+    },
+    chat: {
+      title: 'Interactive Security Validation',
+      description: 'Targets, file evidence, tool output, and model analysis flow into the current validation timeline.',
+      new: 'New',
+      reset: 'Clear',
+      stop: 'Stop',
+      stopTitle: 'Stop current streaming task',
+      placeholder: 'Type / to choose a workflow, or describe the target, logs, code path, or finding to validate...',
+      running: 'Running',
+      run: 'Run',
+      emptyTitle: 'Start a validation thread',
+      emptyDescription: 'Choose a workflow with slash commands, then submit assets, vulnerability symptoms, logs, or code paths. Model reasoning, tool calls, evidence, and boundaries stay in one timeline.',
+      roleAssistant: 'Security assistant',
+      roleUser: 'Operator',
+      roleSystem: 'System',
+      commandMenu: 'Security workflows',
+      commandLoaded: (label, detail) => `${label} mode loaded: ${detail}`,
+      fallbackCommandLabel: 'Security analysis',
+      fallbackCommandDetail: 'Building evidence and validation paths',
+      engineRunning: (label) => `${label} engine running`,
+      toolStarted: 'Tool call started',
+    },
+    slash: {
+      analysis: {
+        label: 'Situational analysis',
+        detail: 'Assess alerts, logs, code, and evidence for defensive decisions',
+      },
+      attack: {
+        label: 'Attack surface validation',
+        detail: 'Build authorized attack paths and validation checklists',
+      },
+      audit: {
+        label: 'Code audit',
+        detail: 'Focus on entry points, data flow, privilege boundaries, and root causes',
+      },
+      triage: {
+        label: 'Incident triage',
+        detail: 'Quickly assess scope, response priority, and next evidence to collect',
+      },
+      report: {
+        label: 'Report output',
+        detail: 'Organize risks, evidence, reproduction boundaries, and remediation',
+      },
+      samples: [
+        {
+          prompt: '/analysis Analyze possible command execution risks in the current project and identify files to inspect first.',
+          label: '/analysis Command execution risk',
+        },
+        {
+          prompt: '/audit Read the recently changed authentication code and check for authorization bypasses.',
+          label: '/audit Auth bypass check',
+        },
+        {
+          prompt: '/attack Map this project attack surface and produce a prioritized validation checklist.',
+          label: '/attack Attack surface map',
+        },
+      ],
+      activitySteps: {
+        attack: ['Enumerate entry points', 'Build attack path', 'Validate exploit boundary'],
+        audit: ['Trace data flow', 'Locate trust boundary', 'Capture vulnerability evidence'],
+        triage: ['Narrow alerts', 'Assess impact', 'Prioritize response'],
+        report: ['Archive evidence', 'Shape risk narrative', 'Draft remediation'],
+        analysis: ['Collect context', 'Identify risk signals', 'Plan validation'],
+      },
+    },
+    settings: {
+      title: 'Client Settings',
+      description: 'Keep model access, workspace, security approvals, and external tools in one auditable control plane.',
+      testConnection: 'Test Connection',
+      generalTitle: 'Client General',
+      generalDescription: 'Controls the desktop client UI, workspace, and local execution policy. Interface language only affects the client display and does not change the model interaction language.',
+      cwd: 'Working Directory',
+      language: 'Interface Language',
+      zh: '中文',
+      en: 'English',
+      permissionMode: 'Permission Mode',
+      permissionModes: {
+        ask: {
+          title: 'Ask for approval',
+          detail: 'Always ask before edits, external file access, and tool execution',
+        },
+        approve: {
+          title: 'Approve for me',
+          detail: 'Ask only when potentially high-risk actions are detected',
+        },
+        full: {
+          title: 'Full access',
+          detail: 'Allow direct execution inside the workspace, including high-risk actions',
+        },
+      },
+      sandboxMode: 'Sandbox Mode',
+      sandboxOptions: {
+        workspace: 'Limit to workspace',
+        strict: 'Strict sandbox',
+        off: 'Disable sandbox',
+      },
+      dangerousConfirm: 'Confirm high-risk commands',
+      providerDescription: 'Current model, Base URL, and API Key configuration.',
+      providerType: 'Provider',
+      openaiCompatible: 'OpenAI-compatible API',
+      model: 'Model ID',
+      turnsPolicy: 'Tool Turn Policy',
+      turnsAuto: 'Adaptive',
+      turnsFixed: 'Fixed limit',
+      turnsFixedLabel: 'Tool turn limit',
+      turnsAutoLabel: 'Adaptive safety limit',
+      apiKeyPlaceholder: 'Third-party token or OpenAI/Anthropic key',
+      toolsTitle: 'Security Tool Plugins',
+      toolsDescription: 'Add a GitHub or Git repository so the client can install it into the project tools directory and toggle it like a plugin.',
+      toolName: 'Tool Name',
+      toolRepository: 'Repository URL',
+      addTool: 'Add',
+    },
+    tools: {
+      empty: 'No external security tool repositories yet',
+      disable: 'Disable tool',
+      enable: 'Enable tool',
+      refresh: 'Update repository',
+      remove: 'Remove repository',
+      installed: 'Installed',
+      pendingInstall: 'Pending install',
+      error: (message) => `Error: ${message}`,
+    },
+    permission: {
+      dialogLabel: 'Tool permission approval',
+      title: (toolName) => `${toolName} requests permission`,
+      message: 'This tool call requires approval.',
+      feedback: 'Additional context',
+      feedbackPlaceholder: 'When denying, add a reason or next step. The model will receive this feedback.',
+      allow: 'Yes',
+      allowProject: 'Yes, add to allowlist',
+      denyWithFeedback: 'No, continue with feedback',
+      riskHigh: 'High risk',
+      riskMedium: 'Medium risk',
+      riskLow: 'Low risk',
+    },
+    status: {
+      settingsSaved: 'Settings saved',
+      permissionChanged: 'Permission mode changed. Save to apply.',
+      probing: 'Testing model connection...',
+      probeOk: (result) => `Connection OK: ${result}`,
+      missingToolRepo: 'Enter a tool repository URL',
+      downloadingToolRepo: 'Downloading tool repository...',
+      cloning: 'Running git clone...',
+      toolDownloadFailed: (error) => `Tool repository download failed: ${error}`,
+      toolRepoAdded: 'Tool repository added',
+      toolRecordedDownloadFailed: (error) => `Tool saved, but download failed: ${error}`,
+      preparingTool: 'Preparing tool plugin...',
+      disablingTool: 'Disabling tool plugin...',
+      toolEnabled: 'Tool plugin enabled',
+      toolDisabled: 'Tool plugin disabled',
+      toolInstallFailed: (error) => `Tool plugin install failed: ${error}`,
+      toolEnabledShort: 'Tool enabled',
+      toolDisabledShort: 'Tool disabled',
+      toolInstallFailedShort: (error) => `Tool install failed: ${error}`,
+      updatingToolRepo: 'Updating tool repository...',
+      toolRepoUpdateFailed: (error) => `Tool repository update failed: ${error}`,
+      toolRepoUpdated: 'Tool repository updated',
+      updateFailed: (error) => `Update failed: ${error}`,
+      toolRepoRemoved: 'Tool repository removed',
+      checkingToolRepo: 'Checking tool repository configuration...',
+      preparingToolDir: 'Preparing tool directory...',
+      syncingInstalledRepo: 'Installed repository found. Syncing remote...',
+      refreshingToolIcon: 'Refreshing tool icon...',
+      resolvingDefaultBranch: 'Resolving remote default branch...',
+      fetchingToolIcon: 'Fetching tool icon...',
+      updatingGitRemote: 'Updating git remote...',
+      confirmingDefaultBranch: 'Confirming default branch...',
+      fetchingBranch: (branch) => `Running git fetch origin ${branch}...`,
+      fastForwarding: 'Fast-forwarding FETCH_HEAD...',
+      savingToolState: 'Saving enabled state...',
+    },
+    misc: {
+      noWorkspace: 'No working directory set',
+      sandboxStrict: 'Strict sandbox',
+      sandboxOff: 'Sandbox off',
+      sandboxWorkspace: 'Workspace sandbox',
+      previewMessage: 'Security workspace preview: model analysis streams in chunks, and tool calls and results join the same validation timeline.',
+      previewToolCall: 'Calling Read',
+      previewComplete: 'Validation complete: 1 turn · preview',
+      previewSession: 'Preview session',
+    },
+    trace: {
+      autoTurns: 'Tool turns: adaptive mode will decide whether to continue based on task progress.',
+      validationComplete: (turns, reason) => `Validation complete: ${turns} ${turns === 1 ? 'turn' : 'turns'} · ${reason}`,
+      summarized: ', summarized from current results',
+      noFinalText: ', model returned no final text',
+      limitAuto: 'Adaptive safety limit reached',
+      limitFixed: 'Tool turn limit reached',
+      streamTimeout: 'Model streaming timed out. Shorten the request, reduce tool turns, or try again later.',
+    },
+  },
+};
+
 const app = document.querySelector('#app');
 
 let renderScheduled = false;
 let scheduledStickToBottom = false;
 let scrollScheduled = false;
+let settingsAutoSaveTimer = 0;
+let settingsAutoSaveSequence = 0;
+let settingsStatusTimer = 0;
 const bottomFollowThreshold = 96;
+
+function currentLanguage() {
+  return state.settings.language === 'en-US' ? 'en-US' : defaultLanguage;
+}
+
+function getText(path) {
+  const parts = String(path || '').split('.');
+  let value = uiText[currentLanguage()];
+  for (const part of parts) {
+    value = value?.[part];
+  }
+  if (value !== undefined) return value;
+
+  value = uiText[defaultLanguage];
+  for (const part of parts) {
+    value = value?.[part];
+  }
+  return value;
+}
+
+function t(path, fallback = '') {
+  const value = getText(path);
+  if (typeof value === 'function') return fallback;
+  return value ?? fallback;
+}
+
+function tf(path, ...args) {
+  const value = getText(path);
+  if (typeof value === 'function') return value(...args);
+  return value ?? '';
+}
+
+function localizedSlashCommand(command) {
+  const labels = getText(`slash.${command.id}`) || {};
+  return {
+    ...command,
+    label: labels.label || command.label,
+    detail: labels.detail || command.detail,
+  };
+}
+
+function localizedSlashCommands() {
+  return slashCommands.map(localizedSlashCommand);
+}
+
+function localizeBackendText(value) {
+  const text = String(value || '');
+  if (!text) return text;
+  const exact = backendTextMap[text];
+  if (exact) return exact();
+  const fetchMatch = text.match(/^正在执行 git fetch origin (.+)\.\.\.$/);
+  if (fetchMatch) return tf('status.fetchingBranch', fetchMatch[1]);
+  const completeMatch = text.match(/^验证完成：(\d+) 轮 · (.*)$/);
+  if (completeMatch) return tf('trace.validationComplete', Number(completeMatch[1]), localizeBackendText(completeMatch[2]));
+  return text
+    .replaceAll('，已基于现有结果总结', t('trace.summarized'))
+    .replaceAll('，模型未返回最终文本', t('trace.noFinalText'))
+    .replaceAll('实时自适应安全保护已触发', t('trace.limitAuto'))
+    .replaceAll('工具轮次已达上限', t('trace.limitFixed'));
+}
+
+const backendTextMap = {
+  '工具轮次：实时自适应判断，按任务进展决定是否继续调用工具。': () => t('trace.autoTurns'),
+  '模型流式响应超时，请缩短问题、减少工具轮次或稍后重试': () => t('trace.streamTimeout'),
+  '准备下载工具仓库...': () => t('status.downloadingToolRepo'),
+  '工具仓库下载失败': () => tf('status.toolDownloadFailed', '').replace(/[:：]\s*$/, ''),
+  '工具仓库已添加': () => t('status.toolRepoAdded'),
+  '工具插件已关闭': () => t('status.toolDisabled'),
+  '准备启用工具插件...': () => t('status.preparingTool'),
+  '正在保存启用状态...': () => t('status.savingToolState'),
+  '工具插件安装失败': () => tf('status.toolInstallFailed', '').replace(/[:：]\s*$/, ''),
+  '工具插件已启用': () => t('status.toolEnabled'),
+  '准备更新工具仓库...': () => t('status.updatingToolRepo'),
+  '工具仓库更新失败': () => tf('status.toolRepoUpdateFailed', '').replace(/[:：]\s*$/, ''),
+  '工具仓库已更新': () => t('status.toolRepoUpdated'),
+  '正在检查工具仓库配置...': () => t('status.checkingToolRepo'),
+  '正在准备工具目录...': () => t('status.preparingToolDir'),
+  '发现已安装仓库，正在同步远端...': () => t('status.syncingInstalledRepo'),
+  '正在刷新工具图标...': () => t('status.refreshingToolIcon'),
+  '正在解析远端默认分支...': () => t('status.resolvingDefaultBranch'),
+  '正在执行 git clone...': () => t('status.cloning'),
+  '正在获取工具图标...': () => t('status.fetchingToolIcon'),
+  '正在更新 git remote...': () => t('status.updatingGitRemote'),
+  '正在确认默认分支...': () => t('status.confirmingDefaultBranch'),
+  '正在快进合并 FETCH_HEAD...': () => t('status.fastForwarding'),
+  '实时自适应安全保护已触发': () => t('trace.limitAuto'),
+  '工具轮次已达上限': () => t('trace.limitFixed'),
+};
 
 function render(options = {}) {
   rememberScrollPositions({ preserveChatFollow: options.stickToBottom === true });
+  applyDocumentLanguage();
   app.innerHTML = `
     <main class="shell">
-      <aside class="rail" aria-label="快捷导航">
+      <aside class="rail" aria-label="${escapeAttr(t('app.railLabel'))}">
         <div class="traffic-lights" aria-hidden="true">
           <span class="red"></span>
           <span class="yellow"></span>
           <span class="green"></span>
         </div>
         <div class="rail-stack">
-          ${railButton('chat', '攻防会话', iconTerminal())}
-          ${railButton('settings', '模型接入', iconSettings())}
+          ${railButton('chat', t('app.chatRail'), iconTerminal())}
+          ${railButton('settings', t('app.settingsRail'), iconSettings())}
         </div>
         <div class="rail-bottom">
-          <span class="rail-status ${state.settings.apiKey ? 'ok' : ''}" title="${state.settings.apiKey ? '凭证已装载' : '等待凭证'}"></span>
+          <span class="rail-status ${state.settings.apiKey ? 'ok' : ''}" title="${escapeAttr(state.settings.apiKey ? t('app.loadedCredentials') : t('app.waitingCredentials'))}"></span>
         </div>
       </aside>
       ${renderSidebar()}
@@ -120,6 +671,10 @@ function render(options = {}) {
     bindChatEvents();
     restoreChatScroll(options.stickToBottom);
   }
+}
+
+function applyDocumentLanguage() {
+  document.documentElement.lang = currentLanguage();
 }
 
 function scheduleRender(options = {}) {
@@ -157,7 +712,7 @@ function renderSidebar() {
         <div class="brand-mark">Aegis</div>
         <div class="brand-copy">
           <h1>AutoPentest Go</h1>
-          <p>${state.activeTab === 'settings' ? '模型接入配置' : '安全验证工作台'}</p>
+          <p>${state.activeTab === 'settings' ? t('app.settingsSubtitle') : t('app.chatSubtitle')}</p>
         </div>
       </section>
       ${state.activeTab === 'settings' ? renderSettingsSidebar() : renderChatSidebar()}
@@ -167,15 +722,15 @@ function renderSidebar() {
 
 function renderChatSidebar() {
   return `
-    <nav class="nav" aria-label="主导航">
-      ${navButton('chat', '实时会话', iconChat())}
+    <nav class="nav" aria-label="${escapeAttr(t('nav.main'))}">
+      ${navButton('chat', t('nav.chat'), iconChat())}
     </nav>
     ${renderHistoryPanel()}
     <section class="connection-card">
-      <span class="section-label">接入状态</span>
+      <span class="section-label">${t('connection.section')}</span>
       <div class="connection-row">
         <span class="status-dot ${state.settings.apiKey ? 'ok' : ''}"></span>
-        <strong>${state.settings.apiKey ? '凭证已装载' : '等待 API 凭证'}</strong>
+        <strong>${state.settings.apiKey ? t('app.loadedCredentials') : t('connection.waitingApi')}</strong>
       </div>
       <p>${escapeHtml(shortUrl(state.settings.baseUrl))}</p>
     </section>
@@ -185,18 +740,18 @@ function renderChatSidebar() {
 function renderSettingsSidebar() {
   const s = state.settings;
   return `
-    <nav class="settings-nav" aria-label="设置分组">
-      ${settingsNavItem('settings-general', 'General', '工作空间与语言', iconShield())}
+    <nav class="settings-nav" aria-label="${escapeAttr(t('nav.settingsGroups'))}">
+      ${settingsNavItem('settings-general', 'General', t('nav.generalDetail'), iconShield())}
       ${settingsNavItem('settings-provider', 'Provider', s.provider === 'anthropic' ? 'Anthropic Messages' : 'OpenAI Compatible', iconPulse())}
-      ${settingsNavItem('settings-tool', 'Tool', `${toolRepositoryCount()} 个外部工具`, iconTool())}
+      ${settingsNavItem('settings-tool', 'Tool', tf('nav.toolDetail', toolRepositoryCount()), iconTool())}
     </nav>
     <section class="settings-summary">
-      <span class="section-label">当前接入</span>
-      <strong>${escapeHtml(s.model || '未配置模型')}</strong>
+      <span class="section-label">${t('connection.current')}</span>
+      <strong>${escapeHtml(s.model || t('connection.noModel'))}</strong>
       <p>${escapeHtml(shortUrl(s.baseUrl))}</p>
       <div class="connection-row">
         <span class="status-dot ${s.apiKey ? 'ok' : ''}"></span>
-        <span>${s.apiKey ? '凭证已装载' : '等待 API 凭证'}</span>
+        <span>${s.apiKey ? t('app.loadedCredentials') : t('connection.waitingApi')}</span>
       </div>
       <div class="connection-row summary-row">
         <span class="status-dot ${s.sandboxMode === 'off' ? '' : 'ok'}"></span>
@@ -222,14 +777,14 @@ function renderHistoryPanel() {
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   const list = sessions.length
     ? sessions.map(renderSessionItem).join('')
-    : '<p class="history-empty">暂无历史会话</p>';
+    : `<p class="history-empty">${t('history.empty')}</p>`;
   return `
     <section class="history-panel">
       <div class="history-head">
-        <span class="section-label">历史会话</span>
+        <span class="section-label">${t('history.title')}</span>
         <div class="history-actions">
-          <button class="history-action" id="new-session" title="创建空对话" aria-label="创建空对话" ${state.busy ? 'disabled' : ''}>${iconPlus()}</button>
-          <button class="history-action" id="refresh-history" title="刷新历史">${iconReset()}</button>
+          <button class="history-action" id="new-session" title="${escapeAttr(t('history.new'))}" aria-label="${escapeAttr(t('history.new'))}" ${state.busy ? 'disabled' : ''}>${iconPlus()}</button>
+          <button class="history-action" id="refresh-history" title="${escapeAttr(t('history.refresh'))}">${iconReset()}</button>
         </div>
       </div>
       <div class="history-list">
@@ -243,11 +798,11 @@ function renderSessionItem(session) {
   const active = session.id && session.id === state.activeSessionId;
   return `
     <article class="history-item ${active ? 'active' : ''}" data-session-id="${escapeAttr(session.id)}">
-      <button class="history-open" data-open-session="${escapeAttr(session.id)}" title="打开会话">
-        <strong>${escapeHtml(session.title || '未命名安全会话')}</strong>
-        <span>${formatHistoryTime(session.updatedAt)} · ${Number(session.count || 0)} 条</span>
+      <button class="history-open" data-open-session="${escapeAttr(session.id)}" title="${escapeAttr(t('history.open'))}">
+        <strong>${escapeHtml(session.title || t('history.untitled'))}</strong>
+        <span>${formatHistoryTime(session.updatedAt)} · ${escapeHtml(tf('history.itemCount', Number(session.count || 0)))}</span>
       </button>
-      <button class="history-delete" data-delete-session="${escapeAttr(session.id)}" title="删除会话">${iconTrash()}</button>
+      <button class="history-delete" data-delete-session="${escapeAttr(session.id)}" title="${escapeAttr(t('history.delete'))}">${iconTrash()}</button>
     </article>
   `;
 }
@@ -257,13 +812,13 @@ function renderChat() {
     <header class="topbar">
       <div class="topbar-title">
         <span class="eyebrow">Security Operations</span>
-        <h2>交互式安全验证</h2>
-        <p>目标线索、文件证据、工具回显与模型研判会实时汇入当前验证链路。</p>
+        <h2>${t('chat.title')}</h2>
+        <p>${t('chat.description')}</p>
       </div>
       <div class="toolbar">
-        <button class="ghost-button" id="new-chat" title="创建空对话" ${state.busy ? 'disabled' : ''}>${iconPlus()} 新建</button>
-        <button class="ghost-button" id="reset-chat" title="清空当前会话" ${state.busy ? 'disabled' : ''}>${iconReset()} 清空</button>
-        ${state.busy ? `<button class="danger-button" id="stop-stream" title="停止当前流式任务">${iconStop()} 停止</button>` : ''}
+        <button class="ghost-button" id="new-chat" title="${escapeAttr(t('history.new'))}" ${state.busy ? 'disabled' : ''}>${iconPlus()} ${t('chat.new')}</button>
+        <button class="ghost-button" id="reset-chat" title="${escapeAttr(t('chat.reset'))}" ${state.busy ? 'disabled' : ''}>${iconReset()} ${t('chat.reset')}</button>
+        ${state.busy ? `<button class="danger-button" id="stop-stream" title="${escapeAttr(t('chat.stopTitle'))}">${iconStop()} ${t('chat.stop')}</button>` : ''}
       </div>
     </header>
     <section class="session-grid">
@@ -275,25 +830,24 @@ function renderChat() {
       <div class="composer-input">
         <div class="command-menu-slot">${renderCommandMenu()}</div>
         <div class="composer-hint-slot">${renderCommandHint()}</div>
-        <textarea id="prompt" rows="2" placeholder="输入 / 选择任务模式，或直接描述要验证的目标、日志、代码路径..." ${state.busy ? 'disabled' : ''}>${escapeHtml(state.composerText)}</textarea>
+        <textarea id="prompt" rows="2" placeholder="${escapeAttr(t('chat.placeholder'))}" ${state.busy ? 'disabled' : ''}>${escapeHtml(state.composerText)}</textarea>
       </div>
       <button class="send-button" type="submit" ${state.busy ? 'disabled' : ''}>
-        ${state.busy ? `${iconSpinner()} 执行中` : `${iconSend()} 运行`}
+        ${state.busy ? `${iconSpinner()} ${t('chat.running')}` : `${iconSend()} ${t('chat.run')}`}
       </button>
     </form>
   `;
 }
 
 function renderEmptyState() {
+  const samples = getText('slash.samples') || [];
   return `
     <section class="empty-state">
       <div class="empty-icon">${iconShield()}</div>
-      <h2>启动一条验证链路</h2>
-      <p>用 slash 命令选择研判模式，再提交资产线索、漏洞现象、日志片段或代码路径。模型推理、工具调用、证据回显和结论边界会进入同一条时间线。</p>
+      <h2>${t('chat.emptyTitle')}</h2>
+      <p>${t('chat.emptyDescription')}</p>
       <div class="prompt-samples">
-        <button type="button" data-sample="/analysis 分析当前项目中可能的命令执行风险，并说明需要重点查看哪些文件。">/analysis 命令执行风险</button>
-        <button type="button" data-sample="/audit 读取最近修改的认证相关代码，检查是否存在鉴权绕过。">/audit 鉴权绕过检查</button>
-        <button type="button" data-sample="/attack 帮我梳理这个项目的攻击面，并给出优先验证清单。">/attack 攻击面梳理</button>
+        ${samples.map((sample) => `<button type="button" data-sample="${escapeAttr(sample.prompt)}">${escapeHtml(sample.label)}</button>`).join('')}
       </div>
     </section>
   `;
@@ -311,14 +865,15 @@ function renderMessage(message) {
     return renderToolResult(message);
   }
   if (type === 'result') {
-    return renderTrace(message, message.content || 'Completed', message.duration ? `${(message.duration / 1000).toFixed(2)}s` : '');
+    return renderTrace(message, localizeBackendText(message.content || 'Completed'), message.duration ? `${(message.duration / 1000).toFixed(2)}s` : '');
   }
   if (type === 'error') {
-    return renderTrace(message, message.content || 'Error', 'error');
+    return renderTrace(message, localizeBackendText(message.content || 'Error'), 'error');
   }
 
   const role = message.role || 'system';
-  const title = role === 'assistant' ? '安全助手' : role === 'user' ? '操作者' : '系统';
+  const title = role === 'assistant' ? t('chat.roleAssistant') : role === 'user' ? t('chat.roleUser') : t('chat.roleSystem');
+  const content = role === 'system' ? localizeBackendText(message.content || '') : message.content || '';
   const streaming = state.busy && message.id === state.streamingMessageId;
   return `
     <article class="message ${escapeHtml(role)}" data-message-id="${escapeAttr(message.id || '')}">
@@ -328,7 +883,7 @@ function renderMessage(message) {
           <strong>${title}</strong>
           <span>${formatTime(message.timestamp)}</span>
         </div>
-        <div class="message-text">${formatContent(message.content || '')}${streaming ? '<span class="cursor"></span>' : ''}</div>
+        <div class="message-text">${formatContent(content)}${streaming ? '<span class="cursor"></span>' : ''}</div>
       </div>
     </article>
   `;
@@ -338,7 +893,7 @@ function renderCommandMenu() {
   const matches = filteredSlashCommands();
   if (!state.commandMenuOpen || state.busy || !matches.length) return '';
   return `
-    <div class="command-menu" role="listbox" aria-label="安全任务模式">
+    <div class="command-menu" role="listbox" aria-label="${escapeAttr(t('chat.commandMenu'))}">
       ${matches.map((command, index) => `
         <button class="command-option ${index === state.commandIndex ? 'active' : ''}" type="button" data-command="${escapeAttr(command.command)}" role="option" aria-selected="${index === state.commandIndex ? 'true' : 'false'}">
           <span class="command-badge ${escapeAttr(command.accent)}">${escapeHtml(command.command)}</span>
@@ -360,16 +915,16 @@ function renderCommandHint() {
   return `
     <div class="composer-hint active">
       <span class="command-badge ${escapeAttr(command.accent)}">${escapeHtml(command.command)}</span>
-      <span>${escapeHtml(command.label)}模式已装载：${escapeHtml(command.detail)}</span>
+      <span>${escapeHtml(tf('chat.commandLoaded', command.label, command.detail))}</span>
     </div>
   `;
 }
 
 function renderAssistantActivity(message) {
   const command = slashCommandById(message.mode || '') || slashCommandByPhase(message.phase || '') || {
-    label: '安全研判',
+    label: t('chat.fallbackCommandLabel'),
     command: '/analysis',
-    detail: '正在构建证据链与验证路径',
+    detail: t('chat.fallbackCommandDetail'),
     accent: 'analysis',
   };
   const steps = activityStepsForCommand(command.id);
@@ -382,7 +937,7 @@ function renderAssistantActivity(message) {
       </div>
       <div class="activity-body">
         <div class="activity-head">
-          <strong>${escapeHtml(command.label)}引擎运行中</strong>
+          <strong>${escapeHtml(tf('chat.engineRunning', command.label))}</strong>
           <span>${escapeHtml(command.command)}</span>
         </div>
         <div class="activity-meter" aria-hidden="true"><span></span></div>
@@ -414,7 +969,7 @@ function renderToolCall(message) {
       <div class="tool-body">
         <div class="tool-header">
           <strong>${escapeHtml(message.toolName || 'Tool')}</strong>
-          <span>工具调用已发起</span>
+          <span>${t('chat.toolStarted')}</span>
         </div>
         ${message.toolInput ? `<pre>${escapeHtml(prettyJSON(message.toolInput))}</pre>` : ''}
       </div>
@@ -439,82 +994,83 @@ function renderToolResult(message) {
 
 function renderSettings() {
   const s = state.settings;
+  const permissionModes = getText('settings.permissionModes') || {};
   return `
     <header class="topbar">
       <div class="topbar-title">
         <span class="eyebrow">Desktop Control</span>
-        <h2>客户端设置</h2>
-        <p>把模型接入、工作空间、安全审批和外部安全工具放在同一个可审计的控制面。</p>
+        <h2>${t('settings.title')}</h2>
+        <p>${t('settings.description')}</p>
       </div>
-      <button class="ghost-button" id="test-connection">${iconPulse()} 探测链路</button>
+      <button class="ghost-button" id="test-connection">${iconPulse()} ${t('settings.testConnection')}</button>
     </header>
     <section class="settings-page">
       <form class="settings-panel" id="settings-form">
         <div class="form-section" id="settings-general">
           <div>
-            <h3>客户端通用</h3>
-            <p>这里控制客户端界面、工作空间和本地执行策略。界面语言只影响客户端显示，不会改变和模型的交互语言。</p>
+            <h3>${t('settings.generalTitle')}</h3>
+            <p>${t('settings.generalDescription')}</p>
           </div>
           <div class="settings-grid">
             <label class="span-2">
-              <span>工作目录</span>
+              <span>${t('settings.cwd')}</span>
               <input name="cwd" value="${escapeAttr(s.cwd)}" />
             </label>
             <label>
-              <span>界面语言</span>
+              <span>${t('settings.language')}</span>
               <select name="language">
-                <option value="zh-CN" ${s.language !== 'en-US' ? 'selected' : ''}>中文</option>
-                <option value="en-US" ${s.language === 'en-US' ? 'selected' : ''}>English</option>
+                <option value="zh-CN" ${s.language !== 'en-US' ? 'selected' : ''}>${t('settings.zh')}</option>
+                <option value="en-US" ${s.language === 'en-US' ? 'selected' : ''}>${t('settings.en')}</option>
               </select>
             </label>
             <div class="span-2">
-              <span class="field-label">权限模式</span>
+              <span class="field-label">${t('settings.permissionMode')}</span>
               <div class="permission-mode-grid">
-                ${renderPermissionModeCard('ask', 'Ask for approval', '始终询问编辑、外部文件访问和工具执行', iconHand())}
-                ${renderPermissionModeCard('approve', 'Approve for me', '仅在检测到潜在高危动作时询问', iconSmile())}
-                ${renderPermissionModeCard('full', 'Full access', '允许在工作空间内直接执行，包括高危操作', iconAlert())}
+                ${renderPermissionModeCard('ask', permissionModes.ask?.title || 'Ask for approval', permissionModes.ask?.detail || '', iconHand())}
+                ${renderPermissionModeCard('approve', permissionModes.approve?.title || 'Approve for me', permissionModes.approve?.detail || '', iconSmile())}
+                ${renderPermissionModeCard('full', permissionModes.full?.title || 'Full access', permissionModes.full?.detail || '', iconAlert())}
               </div>
             </div>
             <label>
-              <span>沙箱模式</span>
+              <span>${t('settings.sandboxMode')}</span>
               <select name="sandboxMode">
-                ${sandboxModeOption('workspace', '限制到工作空间')}
-                ${sandboxModeOption('strict', '严格限制')}
-                ${sandboxModeOption('off', '关闭沙箱')}
+                ${sandboxModeOption('workspace', t('settings.sandboxOptions.workspace'))}
+                ${sandboxModeOption('strict', t('settings.sandboxOptions.strict'))}
+                ${sandboxModeOption('off', t('settings.sandboxOptions.off'))}
               </select>
             </label>
             <label class="toggle-row">
               <input name="dangerousCommandConfirm" type="checkbox" ${s.dangerousCommandConfirm !== false ? 'checked' : ''} />
-              <span>高风险命令二次确认</span>
+              <span>${t('settings.dangerousConfirm')}</span>
             </label>
           </div>
         </div>
         <div class="form-section" id="settings-provider">
           <div>
             <h3>LLM Provider</h3>
-            <p>这里保留当前关于大模型、Base URL 和 API Key 的配置。</p>
+            <p>${t('settings.providerDescription')}</p>
           </div>
           <div class="settings-grid">
             <label>
-              <span>服务类型</span>
+              <span>${t('settings.providerType')}</span>
               <select name="provider">
-                <option value="openai" ${s.provider === 'openai' ? 'selected' : ''}>OpenAI 兼容接口</option>
+                <option value="openai" ${s.provider === 'openai' ? 'selected' : ''}>${t('settings.openaiCompatible')}</option>
                 <option value="anthropic" ${s.provider === 'anthropic' ? 'selected' : ''}>Anthropic</option>
               </select>
             </label>
             <label>
-              <span>模型标识</span>
+              <span>${t('settings.model')}</span>
               <input name="model" value="${escapeAttr(s.model)}" placeholder="mimo-v2.5-pro" />
             </label>
             <label>
-              <span>工具轮次策略</span>
+              <span>${t('settings.turnsPolicy')}</span>
               <select name="maxTurnsMode">
-                <option value="auto" ${s.maxTurnsMode !== 'fixed' ? 'selected' : ''}>实时判断</option>
-                <option value="fixed" ${s.maxTurnsMode === 'fixed' ? 'selected' : ''}>固定上限</option>
+                <option value="auto" ${s.maxTurnsMode !== 'fixed' ? 'selected' : ''}>${t('settings.turnsAuto')}</option>
+                <option value="fixed" ${s.maxTurnsMode === 'fixed' ? 'selected' : ''}>${t('settings.turnsFixed')}</option>
               </select>
             </label>
             <label>
-              <span data-max-turns-label>${s.maxTurnsMode === 'fixed' ? '工具轮次上限' : '自动模式安全上限'}</span>
+              <span data-max-turns-label>${s.maxTurnsMode === 'fixed' ? t('settings.turnsFixedLabel') : t('settings.turnsAutoLabel')}</span>
               <input name="maxTurns" type="number" min="4" max="120" step="1" value="${escapeAttr(normalizeMaxTurns(s.maxTurns))}" />
             </label>
             <label class="span-2">
@@ -523,26 +1079,26 @@ function renderSettings() {
             </label>
             <label class="span-2" id="settings-credentials">
               <span>API Key / Token</span>
-              <input name="apiKey" value="${escapeAttr(s.apiKey)}" type="password" autocomplete="off" placeholder="第三方 token 或 OpenAI/Anthropic key" />
+              <input name="apiKey" value="${escapeAttr(s.apiKey)}" type="password" autocomplete="off" placeholder="${escapeAttr(t('settings.apiKeyPlaceholder'))}" />
             </label>
           </div>
         </div>
         <div class="form-section tool-section" id="settings-tool">
           <div>
-            <h3>安全工具插件</h3>
-            <p>添加 GitHub 或 Git 仓库后，客户端会下载安装到项目工具目录，并可像浏览器插件一样开关。</p>
+            <h3>${t('settings.toolsTitle')}</h3>
+            <p>${t('settings.toolsDescription')}</p>
           </div>
           <div class="tool-settings">
             <div class="tool-add-row">
               <label>
-                <span>工具名称</span>
+                <span>${t('settings.toolName')}</span>
                 <input name="toolName" placeholder="nuclei" />
               </label>
               <label>
-                <span>仓库地址</span>
+                <span>${t('settings.toolRepository')}</span>
                 <input name="toolRepository" placeholder="https://github.com/projectdiscovery/nuclei.git" />
               </label>
-              <button class="ghost-button" type="button" id="add-tool-repo">${iconPlus()} 添加</button>
+              <button class="ghost-button" type="button" id="add-tool-repo">${iconPlus()} ${t('settings.addTool')}</button>
             </div>
             <div class="tool-repo-list">
               ${renderToolRepositories()}
@@ -550,7 +1106,6 @@ function renderSettings() {
           </div>
         </div>
         <footer class="settings-actions">
-          <button class="send-button" type="submit">${iconSave()} 保存设置</button>
           <p id="settings-status" aria-live="polite">${escapeHtml(state.status || '')}</p>
         </footer>
       </form>
@@ -576,7 +1131,7 @@ function renderPermissionModeCard(value, title, detail, icon) {
 function renderToolRepositories() {
   const repos = Array.isArray(state.settings.toolRepositories) ? state.settings.toolRepositories : [];
   if (!repos.length) {
-    return '<p class="tool-empty">尚未添加外部安全工具仓库</p>';
+    return `<p class="tool-empty">${t('tools.empty')}</p>`;
   }
   return repos.map((repo) => {
     const operation = state.toolRepositoryOperations[repo.id] || {};
@@ -600,12 +1155,12 @@ function renderToolRepositories() {
         </small>
       </div>
       <div class="tool-repo-actions">
-        <label class="switch ${isWorking ? 'disabled' : ''}" title="${repo.enabled ? '关闭工具' : '启用工具'}">
+        <label class="switch ${isWorking ? 'disabled' : ''}" title="${escapeAttr(repo.enabled ? t('tools.disable') : t('tools.enable'))}">
           <input type="checkbox" data-tool-toggle="${escapeAttr(repo.id)}" ${repo.enabled ? 'checked' : ''} ${isWorking ? 'disabled' : ''} />
           <span></span>
         </label>
-        <button class="history-action" type="button" data-tool-refresh="${escapeAttr(repo.id)}" title="更新仓库" ${isWorking ? 'disabled' : ''}>${isWorking ? iconSpinner() : iconReset()}</button>
-        <button class="history-action" type="button" data-tool-remove="${escapeAttr(repo.id)}" title="移除仓库" ${isWorking ? 'disabled' : ''}>${iconTrash()}</button>
+        <button class="history-action" type="button" data-tool-refresh="${escapeAttr(repo.id)}" title="${escapeAttr(t('tools.refresh'))}" ${isWorking ? 'disabled' : ''}>${isWorking ? iconSpinner() : iconReset()}</button>
+        <button class="history-action" type="button" data-tool-remove="${escapeAttr(repo.id)}" title="${escapeAttr(t('tools.remove'))}" ${isWorking ? 'disabled' : ''}>${iconTrash()}</button>
       </div>
     </article>
   `;
@@ -615,14 +1170,14 @@ function renderToolRepositories() {
 function toolRepositoryStatus(repo, operation = {}) {
   const category = repo.category || 'Security tool';
   const path = repo.localPath ? ` · ${shortPath(repo.localPath)}` : '';
-  let status = repo.installed ? '已安装' : '待安装';
+  let status = repo.installed ? t('tools.installed') : t('tools.pendingInstall');
   if (repo.error) {
-    status = `异常：${repo.error}`;
+    status = tf('tools.error', repo.error);
   }
   if (operation.message) {
     status = operation.message;
   } else if (operation.error) {
-    status = `异常：${operation.error}`;
+    status = tf('tools.error', operation.error);
   }
   return `${category} · ${status}${path}`;
 }
@@ -657,26 +1212,27 @@ function upsertToolRepositoryState(repo) {
 function renderPermissionDialog() {
   const request = state.permissionRequests[0];
   if (!request) return '';
+  const toolName = request.toolName || 'Tool';
   return `
     <div class="permission-backdrop" role="presentation">
-      <section class="permission-dialog" role="dialog" aria-modal="true" aria-label="工具权限审批">
+      <section class="permission-dialog" role="dialog" aria-modal="true" aria-label="${escapeAttr(t('permission.dialogLabel'))}">
         <div class="permission-dialog-head">
           <div>
             <span class="eyebrow">${escapeHtml(request.riskLevel || 'RISK')}</span>
-            <h3>${escapeHtml(request.toolName || 'Tool')} 请求执行权限</h3>
+            <h3>${escapeHtml(tf('permission.title', toolName))}</h3>
           </div>
           <span class="risk-pill ${riskClass(request.riskLevel)}">${escapeHtml(riskLabel(request.riskLevel))}</span>
         </div>
-        <p>${escapeHtml(request.message || request.riskReason || '此工具调用需要审批。')}</p>
+        <p>${escapeHtml(request.message || request.riskReason || t('permission.message'))}</p>
         <pre>${escapeHtml(prettyJSON(request.toolInput || ''))}</pre>
         <label class="permission-feedback">
-          <span>补充信息</span>
-          <textarea id="permission-feedback" rows="3" placeholder="拒绝时可补充原因或下一步要求，模型会收到这段反馈。"></textarea>
+          <span>${t('permission.feedback')}</span>
+          <textarea id="permission-feedback" rows="3" placeholder="${escapeAttr(t('permission.feedbackPlaceholder'))}"></textarea>
         </label>
         <div class="permission-dialog-actions">
-          <button class="ghost-button" type="button" data-permission-decision="allow" data-permission-scope="once" ${state.permissionBusy ? 'disabled' : ''}>Yes</button>
-          <button class="send-button" type="button" data-permission-decision="allow" data-permission-scope="project" ${state.permissionBusy ? 'disabled' : ''}>Yes，并加入白名单</button>
-          <button class="danger-button" type="button" data-permission-decision="deny" data-permission-scope="once" data-permission-feedback="true" ${state.permissionBusy ? 'disabled' : ''}>No，补充信息后继续</button>
+          <button class="ghost-button" type="button" data-permission-decision="allow" data-permission-scope="once" ${state.permissionBusy ? 'disabled' : ''}>${t('permission.allow')}</button>
+          <button class="send-button" type="button" data-permission-decision="allow" data-permission-scope="project" ${state.permissionBusy ? 'disabled' : ''}>${t('permission.allowProject')}</button>
+          <button class="danger-button" type="button" data-permission-decision="deny" data-permission-scope="once" data-permission-feedback="true" ${state.permissionBusy ? 'disabled' : ''}>${t('permission.denyWithFeedback')}</button>
         </div>
       </section>
     </div>
@@ -865,25 +1421,23 @@ async function sendPrompt() {
 function bindSettingsEvents() {
   document.querySelector('#settings-form')?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const settings = readSettingsForm();
-    try {
-      await backend.SaveSettings(settings);
-      state.settings = normalizeSettings(settings);
-      state.status = '配置已保存';
-      render();
-      setTimeout(() => {
-        state.status = '';
-        if (state.activeTab === 'settings') render();
-      }, 1800);
-    } catch (error) {
-      state.status = error?.message || String(error);
-      render();
-    }
+    scheduleSettingsAutoSave(0);
+  });
+
+  document.querySelector('#settings-form')?.addEventListener('input', (event) => {
+    if (event.target?.name === 'toolName' || event.target?.name === 'toolRepository') return;
+    scheduleSettingsAutoSave(700);
+  });
+
+  document.querySelector('#settings-form')?.addEventListener('change', (event) => {
+    if (event.target?.name === 'toolName' || event.target?.name === 'toolRepository') return;
+    scheduleSettingsAutoSave(0);
   });
 
   document.querySelectorAll('[data-permission-mode-card]').forEach((card) => {
     const activate = () => {
       applyPermissionModeSelection(card.dataset.permissionModeCard);
+      scheduleSettingsAutoSave(0);
     };
     card.addEventListener('click', activate);
     card.addEventListener('keydown', (event) => {
@@ -896,16 +1450,17 @@ function bindSettingsEvents() {
   document.querySelector('select[name="maxTurnsMode"]')?.addEventListener('change', (event) => {
     const label = document.querySelector('[data-max-turns-label]');
     if (label) {
-      label.textContent = event.target.value === 'fixed' ? '工具轮次上限' : '自动模式安全上限';
+      label.textContent = event.target.value === 'fixed' ? t('settings.turnsFixedLabel') : t('settings.turnsAutoLabel');
     }
+    scheduleSettingsAutoSave(0);
   });
 
   document.querySelector('#test-connection')?.addEventListener('click', async () => {
-    state.status = '正在探测模型链路...';
+    state.status = t('status.probing');
     render();
     try {
       const result = await backend.TestConnection(readSettingsForm());
-      state.status = `链路正常：${result}`;
+      state.status = tf('status.probeOk', result);
     } catch (error) {
       state.status = error?.message || String(error);
     }
@@ -920,16 +1475,16 @@ function bindSettingsEvents() {
       repository: String(data.get('toolRepository') || '').trim(),
     };
     if (!payload.repository) {
-      state.status = '请输入工具仓库地址';
+      state.status = t('status.missingToolRepo');
       render();
       return;
     }
-    state.status = '正在下载工具仓库...';
+    state.status = t('status.downloadingToolRepo');
     const pendingId = `pending-${Date.now()}`;
     state.toolRepositoryOperations[pendingId] = {
       running: true,
       phase: 'git-clone',
-      message: '正在执行 git clone...',
+      message: t('status.cloning'),
     };
     render();
     try {
@@ -939,10 +1494,10 @@ function bindSettingsEvents() {
       state.toolRepositoryOperations[repo.id] = {
         running: false,
         phase: repo.error ? 'error' : 'complete',
-        message: repo.error ? `工具仓库下载失败：${repo.error}` : '工具仓库已添加',
+        message: repo.error ? tf('status.toolDownloadFailed', repo.error) : t('status.toolRepoAdded'),
         error: repo.error || '',
       };
-      state.status = repo.error ? `工具已记录，但下载失败：${repo.error}` : '工具仓库已添加';
+      state.status = repo.error ? tf('status.toolRecordedDownloadFailed', repo.error) : t('status.toolRepoAdded');
     } catch (error) {
       delete state.toolRepositoryOperations[pendingId];
       state.status = error?.message || String(error);
@@ -958,7 +1513,7 @@ function bindSettingsEvents() {
       setToolRepositoryOperation(id, {
         running: true,
         phase: enabled ? 'prepare' : 'state',
-        message: enabled ? '准备启用工具插件...' : '正在关闭工具插件...',
+        message: enabled ? t('status.preparingTool') : t('status.disablingTool'),
       });
       input.disabled = true;
       render();
@@ -970,18 +1525,18 @@ function bindSettingsEvents() {
           setToolRepositoryOperation(repo.id, {
             running: false,
             phase: success ? 'complete' : 'error',
-            message: success ? enabled ? '工具插件已启用' : '工具插件已关闭' : `工具插件安装失败：${repo.error}`,
+            message: success ? enabled ? t('status.toolEnabled') : t('status.toolDisabled') : tf('status.toolInstallFailed', repo.error),
             error: repo.error || '',
           });
-          state.status = success ? enabled ? '工具已启用' : '工具已关闭' : `工具安装失败：${repo.error}`;
+          state.status = success ? enabled ? t('status.toolEnabledShort') : t('status.toolDisabledShort') : tf('status.toolInstallFailedShort', repo.error);
         } else {
           updateToolRepositoryState(id, { enabled });
           setToolRepositoryOperation(id, {
             running: false,
             phase: 'complete',
-            message: enabled ? '工具插件已启用' : '工具插件已关闭',
+            message: enabled ? t('status.toolEnabled') : t('status.toolDisabled'),
           });
-          state.status = enabled ? '工具已启用' : '工具已关闭';
+          state.status = enabled ? t('status.toolEnabledShort') : t('status.toolDisabledShort');
         }
       } catch (error) {
         updateToolRepositoryState(id, { enabled: !enabled });
@@ -1000,11 +1555,11 @@ function bindSettingsEvents() {
   document.querySelectorAll('[data-tool-refresh]').forEach((button) => {
     button.addEventListener('click', async () => {
       const id = button.dataset.toolRefresh;
-      state.status = '正在更新工具仓库...';
+      state.status = t('status.updatingToolRepo');
       setToolRepositoryOperation(id, {
         running: true,
         phase: 'git-fetch',
-        message: '正在更新工具仓库...',
+        message: t('status.updatingToolRepo'),
       });
       render();
       try {
@@ -1013,10 +1568,10 @@ function bindSettingsEvents() {
         setToolRepositoryOperation(repo.id, {
           running: false,
           phase: repo.error ? 'error' : 'complete',
-          message: repo.error ? `工具仓库更新失败：${repo.error}` : '工具仓库已更新',
+          message: repo.error ? tf('status.toolRepoUpdateFailed', repo.error) : t('status.toolRepoUpdated'),
           error: repo.error || '',
         });
-        state.status = repo.error ? `更新失败：${repo.error}` : '工具仓库已更新';
+        state.status = repo.error ? tf('status.updateFailed', repo.error) : t('status.toolRepoUpdated');
       } catch (error) {
         setToolRepositoryOperation(id, {
           running: false,
@@ -1036,7 +1591,7 @@ function bindSettingsEvents() {
         await backend.RemoveToolRepository?.(button.dataset.toolRemove);
         state.settings.toolRepositories = (state.settings.toolRepositories || []).filter((item) => item.id !== button.dataset.toolRemove);
         delete state.toolRepositoryOperations[button.dataset.toolRemove];
-        state.status = '工具仓库已移除';
+        state.status = t('status.toolRepoRemoved');
       } catch (error) {
         state.status = error?.message || String(error);
       }
@@ -1058,9 +1613,58 @@ function applyPermissionModeSelection(value) {
     const check = card.querySelector('.permission-mode-check');
     if (check) check.innerHTML = active ? iconCheck() : '';
   });
-  state.status = '权限模式已切换，保存后生效';
+  state.status = t('status.permissionChanged');
   const status = document.querySelector('#settings-status');
   if (status) status.textContent = state.status;
+}
+
+function scheduleSettingsAutoSave(delay = 500) {
+  window.clearTimeout(settingsAutoSaveTimer);
+  settingsAutoSaveTimer = window.setTimeout(() => {
+    persistSettingsFromForm();
+  }, Math.max(0, delay));
+}
+
+async function persistSettingsFromForm() {
+  const form = document.querySelector('#settings-form');
+  if (!form) return;
+  const previousLanguage = currentLanguage();
+  const settings = readSettingsForm();
+  state.settings = normalizeSettings(settings);
+  const languageChanged = currentLanguage() !== previousLanguage;
+  const sequence = ++settingsAutoSaveSequence;
+
+  if (languageChanged) {
+    state.status = t('status.settingsSaved');
+    render();
+  } else {
+    updateSettingsStatus(t('status.settingsSaved'));
+  }
+
+  try {
+    await backend.SaveSettings(settings);
+    if (sequence !== settingsAutoSaveSequence) return;
+    state.settings = normalizeSettings(settings);
+    updateSettingsStatus(t('status.settingsSaved'), { autoClear: true });
+  } catch (error) {
+    if (sequence !== settingsAutoSaveSequence) return;
+    updateSettingsStatus(error?.message || String(error));
+  }
+}
+
+function updateSettingsStatus(message, options = {}) {
+  window.clearTimeout(settingsStatusTimer);
+  state.status = message || '';
+  const status = document.querySelector('#settings-status');
+  if (status) status.textContent = state.status;
+  if (options.autoClear) {
+    settingsStatusTimer = window.setTimeout(() => {
+      if (state.activeTab !== 'settings') return;
+      state.status = '';
+      const latestStatus = document.querySelector('#settings-status');
+      if (latestStatus) latestStatus.textContent = '';
+    }, 1400);
+  }
 }
 
 function readSettingsForm() {
@@ -1074,7 +1678,7 @@ function readSettingsForm() {
     maxTurns: normalizeMaxTurns(data.get('maxTurns')),
     maxTurnsMode: normalizeMaxTurnsMode(data.get('maxTurnsMode')),
     cwd: String(data.get('cwd') || '').trim(),
-    language: String(data.get('language') || 'zh-CN').trim(),
+    language: String(data.get('language') || defaultLanguage).trim(),
     permissionMode: String(data.get('permissionMode') || 'ask').trim(),
     sandboxMode: String(data.get('sandboxMode') || 'workspace').trim(),
     dangerousCommandConfirm: data.get('dangerousCommandConfirm') === 'on',
@@ -1165,12 +1769,12 @@ function applyToolRepositoryProgress(event = {}) {
   setToolRepositoryOperation(event.id, {
     running: event.running === true,
     phase: event.phase || '',
-    message: event.message || event.error || '',
+    message: localizeBackendText(event.message || event.error || ''),
     error: event.error || '',
     timestamp: event.timestamp || Date.now(),
   });
   if (event.message || event.error) {
-    state.status = event.error || event.message;
+    state.status = localizeBackendText(event.error || event.message);
   }
   scheduleRender();
 }
@@ -1184,7 +1788,9 @@ function rememberScrollPositions(options = {}) {
   if (messages) {
     state.scroll.messagesTop = messages.scrollTop;
     state.scroll.messagesHeight = messages.scrollHeight;
-    if (!options.preserveChatFollow) {
+    if (options.preserveChatFollow) {
+      state.scroll.chatAutoFollow = true;
+    } else {
       state.scroll.chatAutoFollow = isNearBottom(messages);
     }
   }
@@ -1202,11 +1808,8 @@ function restoreChatScroll(forceBottom = false) {
   if (!messages) return;
   bindMessagesScrollState(messages);
   if (forceBottom || state.scroll.chatAutoFollow) {
-    if (forceBottom) {
-      scrollMessagesToBottom();
-    } else {
-      advanceMessagesWithContent();
-    }
+    setMessagesScrollBottom(messages);
+    if (forceBottom) scrollMessagesToBottom();
     return;
   }
   const top = state.scroll.messagesTop || 0;
@@ -1238,7 +1841,11 @@ function followChatOutputIfNeeded() {
     }
     return;
   }
-  advanceMessagesWithContent();
+  const messages = document.querySelector('#messages');
+  if (messages) {
+    setMessagesScrollBottom(messages);
+  }
+  scrollMessagesToBottom();
 }
 
 function advanceMessagesWithContent() {
@@ -1272,21 +1879,23 @@ function scrollMessagesToBottom() {
       scrollScheduled = false;
       return;
     }
-    messages.scrollTop = messages.scrollHeight;
-    state.scroll.messagesTop = messages.scrollTop;
-    state.scroll.messagesHeight = messages.scrollHeight;
-    state.scroll.chatAutoFollow = true;
+    setMessagesScrollBottom(messages);
     requestAnimationFrame(() => {
       const latestMessages = document.querySelector('#messages');
       if (latestMessages) {
-        latestMessages.scrollTop = latestMessages.scrollHeight;
-        state.scroll.messagesTop = latestMessages.scrollTop;
-        state.scroll.messagesHeight = latestMessages.scrollHeight;
-        state.scroll.chatAutoFollow = true;
+        setMessagesScrollBottom(latestMessages);
       }
       scrollScheduled = false;
     });
   });
+}
+
+function setMessagesScrollBottom(messages) {
+  if (!messages) return;
+  messages.scrollTop = messages.scrollHeight;
+  state.scroll.messagesTop = messages.scrollTop;
+  state.scroll.messagesHeight = messages.scrollHeight;
+  state.scroll.chatAutoFollow = true;
 }
 
 async function refreshSessions() {
@@ -1388,10 +1997,11 @@ function filteredSlashCommands() {
   const query = slashCommandQuery(state.composerText);
   if (query === null) return [];
   const normalized = query.toLowerCase();
-  const matches = slashCommands.filter((command) => {
+  const commands = localizedSlashCommands();
+  const matches = commands.filter((command) => {
     return command.command.slice(1).startsWith(normalized) || command.label.toLowerCase().includes(normalized);
   });
-  return matches.length ? matches : slashCommands;
+  return matches.length ? matches : commands;
 }
 
 function slashCommandQuery(value) {
@@ -1404,11 +2014,12 @@ function selectedSlashCommand(value) {
   const text = String(value || '').trimStart();
   const match = text.match(/^\/([a-z-]+)(?:\s|$)/i);
   if (!match) return null;
-  return slashCommands.find((command) => command.command === `/${match[1].toLowerCase()}`) || null;
+  return localizedSlashCommands().find((command) => command.command === `/${match[1].toLowerCase()}`) || null;
 }
 
 function slashCommandById(id) {
-  return slashCommands.find((command) => command.id === id) || null;
+  const command = slashCommands.find((item) => item.id === id);
+  return command ? localizedSlashCommand(command) : null;
 }
 
 function slashCommandByPhase(phase) {
@@ -1417,19 +2028,8 @@ function slashCommandByPhase(phase) {
 }
 
 function activityStepsForCommand(id) {
-  switch (id) {
-    case 'attack':
-      return ['枚举入口', '建立攻击路径', '校验可利用边界'];
-    case 'audit':
-      return ['追踪数据流', '定位信任边界', '沉淀漏洞证据'];
-    case 'triage':
-      return ['收敛告警', '评估影响面', '生成处置优先级'];
-    case 'report':
-      return ['归档证据', '组织风险叙事', '生成修复建议'];
-    case 'analysis':
-    default:
-      return ['聚合上下文', '识别风险信号', '规划验证动作'];
-  }
+  const steps = getText(`slash.activitySteps.${id}`);
+  return Array.isArray(steps) ? steps : (getText('slash.activitySteps.analysis') || []);
 }
 
 function prettyJSON(value) {
@@ -1606,26 +2206,26 @@ function sanitizeMarkdownUrl(url) {
 
 function formatTime(timestamp) {
   if (!timestamp) return '';
-  return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return new Date(timestamp).toLocaleTimeString(currentLanguage(), { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function formatHistoryTime(timestamp) {
-  if (!timestamp) return '刚刚';
+  if (!timestamp) return t('history.justNow');
   const date = new Date(timestamp);
   const now = new Date();
   if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return date.toLocaleTimeString(currentLanguage(), { hour: '2-digit', minute: '2-digit' });
   }
-  return date.toLocaleDateString([], { month: '2-digit', day: '2-digit' });
+  return date.toLocaleDateString(currentLanguage(), { month: '2-digit', day: '2-digit' });
 }
 
 function shortUrl(value) {
-  if (!value) return 'No endpoint configured';
+  if (!value) return t('connection.noEndpoint');
   return value.replace(/^https?:\/\//, '').replace(/\/$/, '');
 }
 
 function shortPath(value) {
-  if (!value) return '未设置工作目录';
+  if (!value) return t('misc.noWorkspace');
   const normalized = String(value).replaceAll('\\', '/');
   const parts = normalized.split('/').filter(Boolean);
   if (parts.length <= 2) return normalized;
@@ -1638,7 +2238,7 @@ function normalizeSettings(settings) {
     ...(settings || {}),
     maxTurns: normalizeMaxTurns(settings?.maxTurns),
     maxTurnsMode: normalizeMaxTurnsMode(settings?.maxTurnsMode),
-    language: settings?.language || 'zh-CN',
+    language: settings?.language || defaultLanguage,
     permissionMode: normalizePermissionMode(settings?.permissionMode || 'ask'),
     sandboxMode: settings?.sandboxMode || 'workspace',
     dangerousCommandConfirm: settings?.dangerousCommandConfirm !== false,
@@ -1687,12 +2287,12 @@ function toolRepositoryCount() {
 function sandboxModeLabel(value) {
   switch (value) {
     case 'strict':
-      return '严格沙箱';
+      return t('misc.sandboxStrict');
     case 'off':
-      return '沙箱关闭';
+      return t('misc.sandboxOff');
     case 'workspace':
     default:
-      return '工作空间沙箱';
+      return t('misc.sandboxWorkspace');
   }
 }
 
@@ -1705,9 +2305,9 @@ function riskClass(value) {
 
 function riskLabel(value) {
   const normalized = String(value || '').toLowerCase();
-  if (normalized === 'high') return '高风险';
-  if (normalized === 'medium') return '中风险';
-  return '低风险';
+  if (normalized === 'high') return t('permission.riskHigh');
+  if (normalized === 'medium') return t('permission.riskMedium');
+  return t('permission.riskLow');
 }
 
 function defaultToolIcon(name) {
@@ -1894,7 +2494,7 @@ function createBackend() {
       state.activeSessionId = sessionId;
       applyChatEvent({ type: 'message', sessionId, id: `preview-user-${Date.now()}`, role: 'user', content: prompt, timestamp: Date.now() });
       applyChatEvent({ type: 'assistant_start', sessionId, id: 'preview-assistant', role: 'assistant', phase: 'preview', timestamp: Date.now() });
-      const text = '这是安全工作台预览：模型判断会逐段流式输出，工具调用和工具结果会进入同一条验证时间线。';
+      const text = t('misc.previewMessage');
       for (const token of text.split(' ')) {
         await new Promise((resolve) => setTimeout(resolve, 25));
         applyChatEvent({ type: 'delta', sessionId, id: 'preview-assistant', role: 'assistant', content: `${token} `, timestamp: Date.now() });
@@ -1906,7 +2506,7 @@ function createBackend() {
         role: 'assistant',
         toolName: 'Read',
         toolInput: '{"target_file":"main.go"}',
-        content: '调用 Read',
+        content: t('misc.previewToolCall'),
         timestamp: Date.now(),
       });
       applyChatEvent({
@@ -1923,7 +2523,7 @@ function createBackend() {
         type: 'result',
         sessionId,
         role: 'system',
-        content: '验证完成：1 轮 · 预览',
+        content: t('misc.previewComplete'),
         duration: 1200,
         timestamp: Date.now(),
       });
@@ -1989,7 +2589,7 @@ function createBackend() {
 
   function savePreviewSession(id) {
     const sessions = JSON.parse(localStorage.getItem(historyKey) || '[]').filter((item) => item.id !== id);
-    const userMessage = state.messages.find((item) => item.role === 'user')?.content || '预览会话';
+    const userMessage = state.messages.find((item) => item.role === 'user')?.content || t('misc.previewSession');
     sessions.unshift({
       id,
       title: userMessage.length > 24 ? `${userMessage.slice(0, 24)}...` : userMessage,

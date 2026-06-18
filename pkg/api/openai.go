@@ -1,20 +1,21 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
+
+	internalapi "claude-code-go/internal/services/api"
 )
 
 // OpenAIProvider calls OpenAI-compatible chat completion APIs.
 type OpenAIProvider struct {
 	apiKey       string
 	baseURL      string
+	config       Config
 	httpClient   *http.Client
 	streamClient *http.Client
 }
@@ -32,6 +33,7 @@ func NewOpenAIProvider(config Config, httpClient, streamClient *http.Client) *Op
 	return &OpenAIProvider{
 		apiKey:       config.APIKey,
 		baseURL:      trimTrailingSlash(baseURL),
+		config:       config,
 		httpClient:   httpClient,
 		streamClient: streamClient,
 	}
@@ -46,30 +48,9 @@ func (p *OpenAIProvider) CreateMessage(ctx context.Context, req MessageRequest) 
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	p.setHeaders(httpReq)
-
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, parseAPIError("OpenAI API", resp.Status, respBody)
-	}
-
 	var result openAIChatResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.baseURL+"/chat/completions", body, p.setHeaders, &result); err != nil {
+		return nil, formatAPIError("OpenAI", err)
 	}
 
 	return convertFromOpenAIResponse(result), nil
@@ -101,25 +82,14 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
+	resp, err := internalapi.OpenStreamWithRetry(ctx, requestOptions(p.streamClient, p.config, req.Model), http.MethodPost, p.baseURL+"/chat/completions", body, p.setHeaders)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	p.setHeaders(httpReq)
-
-	resp, err := p.streamClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+		return formatAPIError("OpenAI", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return parseAPIError("OpenAI API", resp.Status, respBody)
-	}
-
 	toolCalls := make(map[int]*openAIStreamToolCall)
-	return readServerSentEvents(resp.Body, func(data []byte) error {
+	return internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
 		var event openAIStreamResponse
 		if err := json.Unmarshal(data, &event); err != nil {
 			return fmt.Errorf("failed to decode event: %w", err)

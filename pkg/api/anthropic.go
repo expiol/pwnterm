@@ -1,18 +1,19 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+
+	internalapi "claude-code-go/internal/services/api"
 )
 
 // AnthropicProvider calls Anthropic's Messages API.
 type AnthropicProvider struct {
 	apiKey       string
 	baseURL      string
+	config       Config
 	httpClient   *http.Client
 	streamClient *http.Client
 }
@@ -30,6 +31,7 @@ func NewAnthropicProvider(config Config, httpClient, streamClient *http.Client) 
 	return &AnthropicProvider{
 		apiKey:       config.APIKey,
 		baseURL:      trimTrailingSlash(baseURL),
+		config:       config,
 		httpClient:   httpClient,
 		streamClient: streamClient,
 	}
@@ -42,30 +44,9 @@ func (p *AnthropicProvider) CreateMessage(ctx context.Context, req MessageReques
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/messages", bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-	p.setHeaders(httpReq)
-
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, parseAPIError("Anthropic API", resp.Status, respBody)
-	}
-
 	var result MessageResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.baseURL+"/messages", body, p.setHeaders, &result); err != nil {
+		return nil, formatAPIError("Anthropic", err)
 	}
 
 	return &result, nil
@@ -136,24 +117,13 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/messages", bytes.NewReader(body))
+	resp, err := internalapi.OpenStreamWithRetry(ctx, requestOptions(p.streamClient, p.config, req.Model), http.MethodPost, p.baseURL+"/messages", body, p.setHeaders)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	p.setHeaders(httpReq)
-
-	resp, err := p.streamClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("request failed: %w", err)
+		return formatAPIError("Anthropic", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return parseAPIError("Anthropic API", resp.Status, respBody)
-	}
-
-	return readServerSentEvents(resp.Body, func(data []byte) error {
+	return internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
 		var event StreamEvent
 		if err := json.Unmarshal(data, &event); err != nil {
 			return fmt.Errorf("failed to decode event: %w", err)
@@ -172,31 +142,11 @@ func (p *AnthropicProvider) CountTokens(ctx context.Context, req MessageRequest)
 		return 0, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/messages/count_tokens", bytes.NewReader(body))
-	if err != nil {
-		return 0, fmt.Errorf("failed to create request: %w", err)
-	}
-	p.setHeaders(httpReq)
-
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return 0, fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, fmt.Errorf("failed to read response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return 0, parseAPIError("Anthropic API", resp.Status, respBody)
-	}
-
 	var result struct {
 		InputTokens int `json:"input_tokens"`
 	}
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return 0, fmt.Errorf("failed to parse response: %w", err)
+	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.baseURL+"/messages/count_tokens", body, p.setHeaders, &result); err != nil {
+		return 0, formatAPIError("Anthropic", err)
 	}
 
 	return result.InputTokens, nil
