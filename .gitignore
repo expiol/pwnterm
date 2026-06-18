@@ -6,4 +6,4 @@ frontend/frontend/
 .autopentest-go/config.json
 .autopentest-go/audit.log
 .autopentest-go/history/
-.agents/skills/
+
