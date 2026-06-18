@@ -18,6 +18,7 @@ const (
 )
 
 type CompactConfig struct {
+	SessionID            string
 	ThresholdTokens      int
 	RecentMessagesToKeep int
 	Model                string
@@ -71,8 +72,8 @@ func (c *Compactor) Compact(ctx context.Context, messages []api.Message, beforeT
 	if beforeTokens <= 0 {
 		beforeTokens = EstimateAPITokens(messages)
 	}
-	sessionID := ""
-	if c.manager != nil {
+	sessionID := strings.TrimSpace(config.SessionID)
+	if sessionID == "" && c.manager != nil {
 		sessionID = c.manager.CurrentSessionID()
 	}
 	c.emitEvent(CompactEvent{
@@ -108,7 +109,13 @@ func (c *Compactor) Compact(ctx context.Context, messages []api.Message, beforeT
 	compacted = append(compacted, recent...)
 	afterTokens := EstimateAPITokens(compacted)
 	if c.manager != nil {
-		if err := c.manager.SetAPIMessages(compacted); err != nil {
+		var err error
+		if sessionID != "" {
+			err = c.manager.SetAPIMessagesForSession(sessionID, compacted)
+		} else {
+			err = c.manager.SetAPIMessages(compacted)
+		}
+		if err != nil {
 			c.emitEvent(CompactEvent{
 				SessionID:    sessionID,
 				Phase:        "error",

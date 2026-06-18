@@ -226,9 +226,13 @@ func TestCleanPersistedChatMessagesRemovesAssistantStart(t *testing.T) {
 	app := newTestService(t)
 	app.memory = memory.NewManager(memory.NewStore(filepath.Join(tmp, "history")))
 
-	app.emitChatEvent(ChatMessage{Type: "message", Role: "user", Content: "hi", Timestamp: 1})
-	app.emitChatEvent(ChatMessage{Type: "assistant_start", Role: "assistant", Timestamp: 2})
-	app.emitChatEvent(ChatMessage{Type: "result", Role: "system", Content: "done", Timestamp: 3})
+	session, err := app.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession() error = %v", err)
+	}
+	app.emitChatEventForSession(session.ID, ChatMessage{Type: "message", Role: "user", Content: "hi", Timestamp: 1})
+	app.emitChatEventForSession(session.ID, ChatMessage{Type: "assistant_start", Role: "assistant", Timestamp: 2})
+	app.emitChatEventForSession(session.ID, ChatMessage{Type: "result", Role: "system", Content: "done", Timestamp: 3})
 
 	sessions, err := app.ListSessions()
 	if err != nil {
@@ -237,9 +241,9 @@ func TestCleanPersistedChatMessagesRemovesAssistantStart(t *testing.T) {
 	if len(sessions) != 1 {
 		t.Fatalf("sessions = %#v, want one", sessions)
 	}
-	session, err := app.LoadSession(sessions[0].ID)
+	session, err = app.OpenSession(sessions[0].ID)
 	if err != nil {
-		t.Fatalf("LoadSession() error = %v", err)
+		t.Fatalf("OpenSession() error = %v", err)
 	}
 	for _, message := range session.Messages {
 		if message.Type == "assistant_start" {
@@ -274,7 +278,7 @@ func TestPermissionRulesPersistAndDeny(t *testing.T) {
 		t.Fatalf("loaded rules = %#v, want one rule", loaded.PermissionRules)
 	}
 
-	decision, err := app.checkToolPermission(context.Background(), "turn", "tool", "Bash", json.RawMessage(`{"command":"rm file.txt"}`))
+	decision, err := app.checkToolPermission(context.Background(), "session", "turn", "tool", "Bash", json.RawMessage(`{"command":"rm file.txt"}`))
 	if err != nil {
 		t.Fatalf("checkToolPermission() error = %v", err)
 	}
@@ -345,7 +349,7 @@ func TestFullAccessAllowsHighRiskCommand(t *testing.T) {
 	})
 	app.configurePermissionManagerLocked()
 
-	decision, err := app.checkToolPermission(context.Background(), "turn", "tool", "Bash", json.RawMessage(`{"command":"sudo rm -rf /tmp/autopentest-test"}`))
+	decision, err := app.checkToolPermission(context.Background(), "session", "turn", "tool", "Bash", json.RawMessage(`{"command":"sudo rm -rf /tmp/autopentest-test"}`))
 	if err != nil {
 		t.Fatalf("checkToolPermission() error = %v", err)
 	}
@@ -544,6 +548,110 @@ func TestToolRepositoryAgentFailureMarksRepositoryError(t *testing.T) {
 	})
 	if event.Repository == nil || event.Repository.Installed || !strings.Contains(event.Repository.Error, "agent failed") {
 		t.Fatalf("error event = %#v, want failed repository", event)
+	}
+}
+
+func TestSubmitSessionTurnQueuesWhileSessionRunning(t *testing.T) {
+	app := newTestService(t)
+	sessionID := "session-test-queue"
+	app.mu.Lock()
+	app.streams[sessionID] = &sessionStreamState{running: true}
+	app.mu.Unlock()
+
+	first, err := app.SubmitSessionTurn(SessionTurnRequest{
+		SessionID: sessionID,
+		Prompt:    "first queued turn",
+	})
+	if err != nil {
+		t.Fatalf("SubmitSessionTurn() error = %v", err)
+	}
+	if !first.Queued || first.SessionID != sessionID || first.TurnID == "" {
+		t.Fatalf("response = %#v, want queued turn for session", first)
+	}
+
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	stream := app.streams[sessionID]
+	if stream == nil || len(stream.queue) != 1 {
+		t.Fatalf("stream = %#v, want one queued turn", stream)
+	}
+	if stream.queue[0].Prompt != "first queued turn" {
+		t.Fatalf("queued prompt = %q", stream.queue[0].Prompt)
+	}
+}
+
+func TestSubmitSessionTurnRunsDifferentSessionsInParallel(t *testing.T) {
+	app := newTestService(t)
+	started := make(chan string, 2)
+	done := make(chan string, 2)
+	release := make(chan struct{})
+	app.streamRunner = func(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
+		defer func() { done <- sessionID }()
+		started <- sessionID
+		select {
+		case <-release:
+			return &ChatMessage{Type: "result", Role: "system", Content: "done", Timestamp: time.Now().UnixMilli()}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	first, err := app.SubmitSessionTurn(SessionTurnRequest{SessionID: "session-parallel-a", Prompt: "run a"})
+	if err != nil {
+		t.Fatalf("SubmitSessionTurn(a) error = %v", err)
+	}
+	second, err := app.SubmitSessionTurn(SessionTurnRequest{SessionID: "session-parallel-b", Prompt: "run b"})
+	if err != nil {
+		t.Fatalf("SubmitSessionTurn(b) error = %v", err)
+	}
+	if first.Queued || second.Queued {
+		t.Fatalf("responses = %#v %#v, want both started immediately", first, second)
+	}
+
+	seen := map[string]bool{}
+	deadline := time.After(2 * time.Second)
+	for len(seen) < 2 {
+		select {
+		case sessionID := <-started:
+			seen[sessionID] = true
+		case <-deadline:
+			t.Fatalf("started sessions = %#v, want both sessions running", seen)
+		}
+	}
+	close(release)
+	finishDeadline := time.After(2 * time.Second)
+	for len(seen) > 0 {
+		select {
+		case sessionID := <-done:
+			delete(seen, sessionID)
+		case <-finishDeadline:
+			t.Fatalf("timed out waiting for sessions to finish: %#v", seen)
+		}
+	}
+}
+
+func TestStopSessionOnlyCancelsSelectedSession(t *testing.T) {
+	app := newTestService(t)
+	cancelledA := false
+	cancelledB := false
+	app.mu.Lock()
+	app.streams["session-a"] = &sessionStreamState{running: true, cancel: func() { cancelledA = true }}
+	app.streams["session-b"] = &sessionStreamState{running: true, cancel: func() { cancelledB = true }}
+	app.mu.Unlock()
+
+	if err := app.StopSession("session-a"); err != nil {
+		t.Fatalf("StopSession() error = %v", err)
+	}
+	if !cancelledA || cancelledB {
+		t.Fatalf("cancelledA=%v cancelledB=%v, want only selected session cancelled", cancelledA, cancelledB)
+	}
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if _, ok := app.streams["session-a"]; ok {
+		t.Fatal("session-a stream still exists")
+	}
+	if _, ok := app.streams["session-b"]; !ok {
+		t.Fatal("session-b stream was removed")
 	}
 }
 

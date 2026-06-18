@@ -26,8 +26,8 @@ export function ListSessions() {
   return window['go']['main']['DesktopApp']['ListSessions']();
 }
 
-export function LoadSession(arg1) {
-  return window['go']['main']['DesktopApp']['LoadSession'](arg1);
+export function OpenSession(arg1) {
+  return window['go']['main']['DesktopApp']['OpenSession'](arg1);
 }
 
 export function PickAttachmentFiles() {
@@ -42,10 +42,6 @@ export function RemoveToolRepository(arg1) {
   return window['go']['main']['DesktopApp']['RemoveToolRepository'](arg1);
 }
 
-export function ResetConversation() {
-  return window['go']['main']['DesktopApp']['ResetConversation']();
-}
-
 export function RespondPermission(arg1) {
   return window['go']['main']['DesktopApp']['RespondPermission'](arg1);
 }
@@ -58,24 +54,20 @@ export function SaveSettings(arg1) {
   return window['go']['main']['DesktopApp']['SaveSettings'](arg1);
 }
 
-export function SendMessage(arg1) {
-  return window['go']['main']['DesktopApp']['SendMessage'](arg1);
-}
-
-export function SendMessageStream(arg1) {
-  return window['go']['main']['DesktopApp']['SendMessageStream'](arg1);
-}
-
-export function SendMessageStreamWithAttachments(arg1, arg2) {
-  return window['go']['main']['DesktopApp']['SendMessageStreamWithAttachments'](arg1, arg2);
-}
-
 export function SetToolRepositoryEnabled(arg1, arg2) {
   return window['go']['main']['DesktopApp']['SetToolRepositoryEnabled'](arg1, arg2);
 }
 
-export function StopStreaming() {
-  return window['go']['main']['DesktopApp']['StopStreaming']();
+export function StartSession() {
+  return window['go']['main']['DesktopApp']['StartSession']();
+}
+
+export function StopSession(arg1) {
+  return window['go']['main']['DesktopApp']['StopSession'](arg1);
+}
+
+export function SubmitSessionTurn(arg1) {
+  return window['go']['main']['DesktopApp']['SubmitSessionTurn'](arg1);
 }
 
 export function TestConnection(arg1) {

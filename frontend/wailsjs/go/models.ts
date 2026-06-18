@@ -272,18 +272,39 @@ export namespace desktop {
 	        this.error = source["error"];
 	    }
 	}
-	export class ChatResponse {
-	    messages: memory.ChatMessage[];
-	    usage: query.Usage;
+	export class DesktopPermissionDecision {
+	    requestId: string;
+	    decision: string;
+	    scope?: string;
+	    feedback?: string;
 	
 	    static createFrom(source: any = {}) {
-	        return new ChatResponse(source);
+	        return new DesktopPermissionDecision(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.messages = this.convertValues(source["messages"], memory.ChatMessage);
-	        this.usage = this.convertValues(source["usage"], query.Usage);
+	        this.requestId = source["requestId"];
+	        this.decision = source["decision"];
+	        this.scope = source["scope"];
+	        this.feedback = source["feedback"];
+	    }
+	}
+	
+	export class SessionTurnRequest {
+	    sessionId?: string;
+	    prompt: string;
+	    attachments?: ChatAttachment[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionTurnRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.prompt = source["prompt"];
+	        this.attachments = this.convertValues(source["attachments"], ChatAttachment);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -304,25 +325,22 @@ export namespace desktop {
 		    return a;
 		}
 	}
-	export class DesktopPermissionDecision {
-	    requestId: string;
-	    decision: string;
-	    scope?: string;
-	    feedback?: string;
+	export class SessionTurnResponse {
+	    sessionId: string;
+	    turnId: string;
+	    queued: boolean;
 	
 	    static createFrom(source: any = {}) {
-	        return new DesktopPermissionDecision(source);
+	        return new SessionTurnResponse(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.requestId = source["requestId"];
-	        this.decision = source["decision"];
-	        this.scope = source["scope"];
-	        this.feedback = source["feedback"];
+	        this.sessionId = source["sessionId"];
+	        this.turnId = source["turnId"];
+	        this.queued = source["queued"];
 	    }
 	}
-	
 	
 	export class ToolRepositoryInput {
 	    name: string;
@@ -433,29 +451,6 @@ export namespace memory {
 	        this.title = source["title"];
 	        this.updatedAt = source["updatedAt"];
 	        this.count = source["count"];
-	    }
-	}
-
-}
-
-export namespace query {
-	
-	export class Usage {
-	    InputTokens: number;
-	    OutputTokens: number;
-	    CacheCreationInputTokens: number;
-	    CacheReadInputTokens: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new Usage(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.InputTokens = source["InputTokens"];
-	        this.OutputTokens = source["OutputTokens"];
-	        this.CacheCreationInputTokens = source["CacheCreationInputTokens"];
-	        this.CacheReadInputTokens = source["CacheReadInputTokens"];
 	    }
 	}
 

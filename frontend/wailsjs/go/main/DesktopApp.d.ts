@@ -15,7 +15,7 @@ export function GetSettings():Promise<desktop.AppSettings>;
 
 export function ListSessions():Promise<Array<memory.ChatSessionSummary>>;
 
-export function LoadSession(arg1:string):Promise<memory.ChatSession>;
+export function OpenSession(arg1:string):Promise<memory.ChatSession>;
 
 export function PickAttachmentFiles():Promise<Array<desktop.ChatAttachment>>;
 
@@ -23,22 +23,18 @@ export function RefreshToolRepository(arg1:string):Promise<desktop.ToolRepositor
 
 export function RemoveToolRepository(arg1:string):Promise<void>;
 
-export function ResetConversation():Promise<void>;
-
 export function RespondPermission(arg1:desktop.DesktopPermissionDecision):Promise<void>;
 
 export function SavePermissionRules(arg1:Array<desktop.DesktopPermissionRule>):Promise<void>;
 
 export function SaveSettings(arg1:desktop.AppSettings):Promise<void>;
 
-export function SendMessage(arg1:string):Promise<desktop.ChatResponse>;
-
-export function SendMessageStream(arg1:string):Promise<string>;
-
-export function SendMessageStreamWithAttachments(arg1:string,arg2:Array<desktop.ChatAttachment>):Promise<string>;
-
 export function SetToolRepositoryEnabled(arg1:string,arg2:boolean):Promise<desktop.ToolRepository>;
 
-export function StopStreaming():Promise<void>;
+export function StartSession():Promise<memory.ChatSession>;
+
+export function StopSession(arg1:string):Promise<void>;
+
+export function SubmitSessionTurn(arg1:desktop.SessionTurnRequest):Promise<desktop.SessionTurnResponse>;
 
 export function TestConnection(arg1:desktop.AppSettings):Promise<string>;

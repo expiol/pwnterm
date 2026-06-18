@@ -61,12 +61,11 @@ type Service struct {
 	settings     AppSettings
 	settingsPath string
 	auditPath    string
-	engine       *query.QueryEngine
 	memory       *memory.Manager
 	compactor    *memory.Compactor
 	events       EventSink
-	cancelStream context.CancelFunc
-	streamActive bool
+	streams      map[string]*sessionStreamState
+	streamRunner sessionTurnRunner
 
 	permissionManager      *utils.PermissionManager
 	sessionPermissionRules []DesktopPermissionRule
@@ -105,6 +104,7 @@ type DesktopPermissionRule struct {
 // DesktopPermissionRequest is sent to the frontend when a tool needs approval.
 type DesktopPermissionRequest struct {
 	ID          string `json:"id"`
+	SessionID   string `json:"sessionId,omitempty"`
 	TurnID      string `json:"turnId,omitempty"`
 	ToolUseID   string `json:"toolUseId,omitempty"`
 	ToolName    string `json:"toolName"`
@@ -191,16 +191,36 @@ type ChatAttachment struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// ChatResponse is returned after the backend finishes one user turn.
-type ChatResponse struct {
-	Messages []ChatMessage `json:"messages"`
-	Usage    query.Usage   `json:"usage"`
-}
-
 type ChatSessionSummary = memory.ChatSessionSummary
 
 type ChatSession = memory.ChatSession
 type MemoryCompactEvent = memory.CompactEvent
+
+type SessionTurnRequest struct {
+	SessionID   string           `json:"sessionId,omitempty"`
+	Prompt      string           `json:"prompt"`
+	Attachments []ChatAttachment `json:"attachments,omitempty"`
+}
+
+type SessionTurnResponse struct {
+	SessionID string `json:"sessionId"`
+	TurnID    string `json:"turnId"`
+	Queued    bool   `json:"queued"`
+}
+
+type sessionStreamState struct {
+	cancel  context.CancelFunc
+	running bool
+	queue   []queuedStreamTurn
+}
+
+type sessionTurnRunner func(context.Context, string, string, string, []ChatAttachment) (*ChatMessage, error)
+
+type queuedStreamTurn struct {
+	TurnID      string
+	Prompt      string
+	Attachments []ChatAttachment
+}
 
 type preparedAttachment struct {
 	Input     ChatAttachment
@@ -254,8 +274,10 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		permissionManager:  utils.NewPermissionManager(),
 		pendingPermissions: make(map[string]chan DesktopPermissionDecision),
 		toolRepositoryJobs: make(map[string]toolRepositoryJob),
+		streams:            make(map[string]*sessionStreamState),
 	}
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
+	service.streamRunner = service.runStreamTurn
 	service.compactor = memory.NewCompactor(manager, func() memory.SummaryClient {
 		settings := service.GetSettings()
 		return api.NewClient(api.Config{
@@ -320,49 +342,10 @@ func (a *Service) SaveSettings(settings AppSettings) error {
 
 	a.settings = normalized
 	a.configurePermissionManagerLocked()
-	a.engine = nil
 	if a.memory != nil {
 		a.memory.Reset()
 	}
 	return a.saveSettings(normalized)
-}
-
-// SendMessage runs one chat turn through the configured model API.
-func (a *Service) SendMessage(prompt string) (ChatResponse, error) {
-	if strings.TrimSpace(prompt) == "" {
-		return ChatResponse{}, fmt.Errorf("message is required")
-	}
-
-	engine, err := a.getEngine()
-	if err != nil {
-		return ChatResponse{}, err
-	}
-
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	output, err := engine.SubmitMessage(ctx, prompt)
-	if err != nil {
-		return ChatResponse{}, err
-	}
-
-	var response ChatResponse
-	for event := range output {
-		switch msg := event.(type) {
-		case query.SDKMessage:
-			response.Messages = append(response.Messages, sdkMessageToChatMessages(msg)...)
-		case query.ResultMessage:
-			response.Usage = msg.Usage
-			response.Messages = append(response.Messages, ChatMessage{
-				Type:      "result",
-				Content:   resultSummary(msg),
-				Duration:  msg.DurationMs,
-				Timestamp: time.Now().UnixMilli(),
-			})
-		}
-	}
-	return response, nil
 }
 
 // DescribeAttachmentPaths returns display metadata for dropped or selected files.
@@ -388,21 +371,15 @@ func (a *Service) DescribeAttachmentPaths(paths []string) ([]ChatAttachment, err
 	return attachments, nil
 }
 
-// SendMessageStream starts one chat turn and streams events to the frontend.
-func (a *Service) SendMessageStream(prompt string) (string, error) {
-	return a.SendMessageStreamWithAttachments(prompt, nil)
-}
-
-// SendMessageStreamWithAttachments starts one chat turn with user-provided files.
-func (a *Service) SendMessageStreamWithAttachments(prompt string, attachments []ChatAttachment) (string, error) {
-	if strings.TrimSpace(prompt) == "" {
-		if len(attachments) == 0 {
-			return "", fmt.Errorf("message is required")
-		}
+// SubmitSessionTurn starts or queues one chat turn for a specific session.
+func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResponse, error) {
+	prompt := request.Prompt
+	attachments := append([]ChatAttachment(nil), request.Attachments...)
+	if strings.TrimSpace(prompt) == "" && len(attachments) > 0 {
 		prompt = "请分析我上传的文件。"
 	}
 	if strings.TrimSpace(prompt) == "" && len(attachments) == 0 {
-		return "", fmt.Errorf("message is required")
+		return SessionTurnResponse{}, fmt.Errorf("message is required")
 	}
 
 	turnID := fmt.Sprintf("turn-%d", time.Now().UnixNano())
@@ -410,73 +387,130 @@ func (a *Service) SendMessageStreamWithAttachments(prompt string, attachments []
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	streamCtx, cancel := context.WithCancel(ctx)
+	sessionID := strings.TrimSpace(request.SessionID)
+	if sessionID == "" {
+		sessionID = memory.NewSessionID()
+	}
 
 	a.mu.Lock()
-	if a.streamActive {
+	if !memory.ValidSessionID(sessionID) {
 		a.mu.Unlock()
-		cancel()
-		return "", fmt.Errorf("another message is already running")
+		return SessionTurnResponse{}, fmt.Errorf("invalid session id")
 	}
-	a.cancelStream = cancel
-	a.streamActive = true
+	if a.streams == nil {
+		a.streams = make(map[string]*sessionStreamState)
+	}
+	stream := a.streams[sessionID]
+	if stream != nil && stream.running {
+		stream.queue = append(stream.queue, queuedStreamTurn{
+			TurnID:      turnID,
+			Prompt:      prompt,
+			Attachments: attachments,
+		})
+		a.mu.Unlock()
+		return SessionTurnResponse{SessionID: sessionID, TurnID: turnID, Queued: true}, nil
+	}
+	streamCtx, cancel := context.WithCancel(ctx)
+	a.streams[sessionID] = &sessionStreamState{cancel: cancel, running: true}
 	a.mu.Unlock()
 
-	go func() {
-		terminalMessage, err := a.runStreamTurn(streamCtx, turnID, prompt, attachments)
-		a.finishStream()
+	go a.runSessionStreamLoop(sessionID, streamCtx, queuedStreamTurn{
+		TurnID:      turnID,
+		Prompt:      prompt,
+		Attachments: attachments,
+	})
+
+	return SessionTurnResponse{SessionID: sessionID, TurnID: turnID}, nil
+}
+
+func (a *Service) runSessionStreamLoop(sessionID string, streamCtx context.Context, first queuedStreamTurn) {
+	current := first
+	for {
+		runner := a.streamRunner
+		if runner == nil {
+			runner = a.runStreamTurn
+		}
+		terminalMessage, err := runner(streamCtx, sessionID, current.TurnID, current.Prompt, current.Attachments)
 		if err != nil {
-			a.emitChatEvent(ChatMessage{
+			a.emitChatEventForSession(sessionID, ChatMessage{
 				Type:      "error",
-				ID:        turnID + "-error",
-				TurnID:    turnID,
+				ID:        current.TurnID + "-error",
+				TurnID:    current.TurnID,
 				Role:      "system",
 				Content:   err.Error(),
 				Timestamp: time.Now().UnixMilli(),
 			})
+		} else if terminalMessage != nil {
+			a.emitChatEventForSession(sessionID, *terminalMessage)
+		}
+
+		next, ok := a.finishStreamTurn(sessionID, streamCtx)
+		if !ok {
 			return
 		}
-		if terminalMessage != nil {
-			a.emitChatEvent(*terminalMessage)
+		current = next
+	}
+}
+
+func (a *Service) finishStreamTurn(sessionID string, streamCtx context.Context) (queuedStreamTurn, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	stream := a.streams[sessionID]
+	if stream == nil {
+		return queuedStreamTurn{}, false
+	}
+	if streamCtx.Err() != nil {
+		delete(a.streams, sessionID)
+		return queuedStreamTurn{}, false
+	}
+	if len(stream.queue) == 0 {
+		delete(a.streams, sessionID)
+		return queuedStreamTurn{}, false
+	}
+	next := stream.queue[0]
+	stream.queue = stream.queue[1:]
+	return next, true
+}
+
+func (a *Service) cancelAllStreamsLocked() {
+	for sessionID, stream := range a.streams {
+		if stream != nil && stream.cancel != nil {
+			stream.cancel()
 		}
-	}()
-
-	return turnID, nil
-}
-
-func (a *Service) finishStream() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.cancelStream = nil
-	a.streamActive = false
-}
-
-// StopStreaming cancels the active streaming turn.
-func (a *Service) StopStreaming() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cancelStream != nil {
-		a.cancelStream()
-		a.cancelStream = nil
+		delete(a.streams, sessionID)
 	}
-	a.streamActive = false
+}
+
+func (a *Service) isSessionStreaming(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	stream := a.streams[strings.TrimSpace(sessionID)]
+	return stream != nil && stream.running
+}
+
+// StopSession cancels the active streaming turn for one session.
+func (a *Service) StopSession(sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if !memory.ValidSessionID(sessionID) {
+		return fmt.Errorf("invalid session id")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if stream := a.streams[sessionID]; stream != nil {
+		if stream.cancel != nil {
+			stream.cancel()
+		}
+		delete(a.streams, sessionID)
+	}
 	return nil
 }
 
-// ResetConversation clears the current in-memory conversation.
-func (a *Service) ResetConversation() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cancelStream != nil {
-		a.cancelStream()
-		a.cancelStream = nil
-	}
-	a.streamActive = false
-	a.engine = nil
+// StartSession creates an empty chat session and makes it active.
+func (a *Service) StartSession() (ChatSession, error) {
 	if a.memory != nil {
-		a.memory.Reset()
+		return a.memory.StartSession(), nil
 	}
-	return nil
+	return ChatSession{}, fmt.Errorf("memory manager is not configured")
 }
 
 // ListSessions returns saved chat sessions ordered by latest activity.
@@ -487,16 +521,8 @@ func (a *Service) ListSessions() ([]ChatSessionSummary, error) {
 	return a.memory.ListSessions()
 }
 
-// LoadSession restores a saved chat session into the active conversation.
-func (a *Service) LoadSession(id string) (ChatSession, error) {
-	a.mu.Lock()
-	if a.cancelStream != nil {
-		a.cancelStream()
-		a.cancelStream = nil
-	}
-	a.streamActive = false
-	a.engine = nil
-	a.mu.Unlock()
+// OpenSession restores a saved chat session into the active conversation.
+func (a *Service) OpenSession(id string) (ChatSession, error) {
 	if a.memory == nil {
 		return ChatSession{}, fmt.Errorf("memory manager is not configured")
 	}
@@ -505,9 +531,6 @@ func (a *Service) LoadSession(id string) (ChatSession, error) {
 
 // DeleteSession removes a saved chat session.
 func (a *Service) DeleteSession(id string) error {
-	a.mu.Lock()
-	a.engine = nil
-	a.mu.Unlock()
 	if a.memory == nil {
 		return nil
 	}
@@ -800,51 +823,7 @@ func (a *Service) RefreshToolRepository(id string) (ToolRepository, error) {
 	return repo, nil
 }
 
-func (a *Service) getEngine() (*query.QueryEngine, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	if a.engine != nil {
-		return a.engine, nil
-	}
-
-	settings := a.withResolvedDefaults(a.settings)
-	registry := tools.NewToolRegistry()
-	client := api.NewClient(api.Config{
-		Provider: settings.Provider,
-		APIKey:   settings.APIKey,
-		BaseURL:  settings.BaseURL,
-	})
-	a.engine = query.NewQueryEngine(query.QueryEngineConfig{
-		Cwd:         settings.Cwd,
-		Tools:       registry.List(),
-		MaxTurns:    settings.MaxTurns,
-		APIClient:   client,
-		APIProvider: settings.Provider,
-		CanUseTool: func(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
-			return a.checkToolPermission(ctx, "", "", toolName, input)
-		},
-		OnToolCall: func(event query.ToolCallEvent) {
-			a.appendAuditEvent(desktopAuditEvent{
-				Timestamp: time.Now().UnixMilli(),
-				Type:      "tool_call",
-				ToolUseID: event.ToolUseID,
-				ToolName:  event.ToolName,
-				ToolInput: event.ToolInput,
-				Decision:  event.Decision,
-				Duration:  event.DurationMs,
-				Error:     event.Error,
-			})
-		},
-		GetAppState: func() *types.AppState {
-			return &types.AppState{MainLoopModel: settings.Model}
-		},
-		UserSpecifiedModel: settings.Model,
-	})
-	return a.engine, nil
-}
-
-func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
+func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
 	start := time.Now()
 	settings := a.GetSettings()
 	mode, modelPrompt := parseDesktopPromptMode(prompt)
@@ -896,9 +875,13 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 	if a.memory == nil {
 		return nil, fmt.Errorf("memory manager is not configured")
 	}
-	messages := a.memory.BeginUserTurn(historyMessage, userMessage)
+	var messages []api.Message
+	sessionID, messages, err = a.memory.BeginUserTurnForSession(sessionID, historyMessage, userMessage)
+	if err != nil {
+		return nil, err
+	}
 
-	a.emitChatEvent(ChatMessage{
+	a.emitChatEventForSession(sessionID, ChatMessage{
 		Type:      "message",
 		ID:        turnID + "-user",
 		TurnID:    turnID,
@@ -909,7 +892,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 
 	budget := newStreamTurnBudget(settings)
 	if budget.Mode() == maxTurnsModeAuto {
-		a.emitChatEvent(ChatMessage{
+		a.emitChatEventForSession(sessionID, ChatMessage{
 			Type:      "system",
 			ID:        turnID + "-turn-budget",
 			TurnID:    turnID,
@@ -925,7 +908,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 		var text strings.Builder
 		var toolBlocks []api.ContentBlock
 		stopReason := ""
-		a.emitChatEvent(ChatMessage{
+		a.emitChatEventForSession(sessionID, ChatMessage{
 			Type:      "assistant_start",
 			ID:        assistantID,
 			TurnID:    turnID,
@@ -943,7 +926,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 			Tools:     desktopToolsForAPI(registry.List(), settings.Cwd),
 		}
 		var compacted bool
-		messages, compacted, err = a.compactMessagesIfNeeded(ctx, messages, settings, mode)
+		messages, compacted, err = a.compactMessagesIfNeeded(ctx, sessionID, messages, settings, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -956,7 +939,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 					return nil
 				}
 				text.WriteString(chunk.Text)
-				a.emitChatEvent(ChatMessage{
+				a.emitChatEventForSession(sessionID, ChatMessage{
 					Type:      "delta",
 					ID:        assistantID,
 					TurnID:    turnID,
@@ -972,7 +955,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 					Input: chunk.ToolInput,
 				}
 				toolBlocks = append(toolBlocks, block)
-				a.emitChatEvent(ChatMessage{
+				a.emitChatEventForSession(sessionID, ChatMessage{
 					Type:      "tool_call",
 					ID:        fmt.Sprintf("%s-tool-call-%s", turnID, chunk.ToolID),
 					TurnID:    turnID,
@@ -991,7 +974,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 			return nil
 		})
 		if normalized := normalizeStreamError(ctx, err); normalized != nil && memory.IsContextTooLongError(normalized) && !compacted {
-			messages, _, err = a.forceCompactMessages(ctx, messages, settings, mode)
+			messages, _, err = a.forceCompactMessages(ctx, sessionID, messages, settings, mode)
 			if err != nil {
 				return nil, err
 			}
@@ -1006,7 +989,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 						return nil
 					}
 					text.WriteString(chunk.Text)
-					a.emitChatEvent(ChatMessage{
+					a.emitChatEventForSession(sessionID, ChatMessage{
 						Type:      "delta",
 						ID:        assistantID,
 						TurnID:    turnID,
@@ -1022,7 +1005,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 						Input: chunk.ToolInput,
 					}
 					toolBlocks = append(toolBlocks, block)
-					a.emitChatEvent(ChatMessage{
+					a.emitChatEventForSession(sessionID, ChatMessage{
 						Type:      "tool_call",
 						ID:        fmt.Sprintf("%s-tool-call-%s", turnID, chunk.ToolID),
 						TurnID:    turnID,
@@ -1053,7 +1036,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 		if len(assistantBlocks) > 0 {
 			assistantMsg := api.Message{Role: "assistant", Content: assistantBlocks}
 			messages = append(messages, assistantMsg)
-			_ = a.memory.AppendAPIMessages(assistantMsg)
+			_ = a.memory.AppendAPIMessagesForSession(sessionID, assistantMsg)
 		}
 
 		if len(toolBlocks) == 0 {
@@ -1069,12 +1052,12 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 			}, nil
 		}
 
-		toolMessages := a.executeStreamTools(ctx, turnID, registry, toolBlocks)
+		toolMessages := a.executeStreamTools(ctx, sessionID, turnID, registry, toolBlocks)
 		messages = append(messages, toolMessages...)
-		_ = a.memory.AppendAPIMessages(toolMessages...)
+		_ = a.memory.AppendAPIMessagesForSession(sessionID, toolMessages...)
 	}
 
-	messages, _, err = a.compactMessagesIfNeeded(ctx, messages, settings, mode)
+	messages, _, err = a.compactMessagesIfNeeded(ctx, sessionID, messages, settings, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -1090,7 +1073,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 	assistantID := fmt.Sprintf("%s-assistant-final", turnID)
 	var text strings.Builder
 	stopReason := "tool_limit"
-	a.emitChatEvent(ChatMessage{
+	a.emitChatEventForSession(sessionID, ChatMessage{
 		Type:      "assistant_start",
 		ID:        assistantID,
 		TurnID:    turnID,
@@ -1113,7 +1096,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 				return nil
 			}
 			text.WriteString(chunk.Text)
-			a.emitChatEvent(ChatMessage{
+			a.emitChatEventForSession(sessionID, ChatMessage{
 				Type:      "delta",
 				ID:        assistantID,
 				TurnID:    turnID,
@@ -1155,8 +1138,8 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 				{Type: "text", Text: finalText},
 			},
 		}
-		_ = a.memory.AppendAPIMessages(assistantMsg)
-		a.emitChatEvent(ChatMessage{
+		_ = a.memory.AppendAPIMessagesForSession(sessionID, assistantMsg)
+		a.emitChatEventForSession(sessionID, ChatMessage{
 			Type:      "message",
 			ID:        assistantID,
 			TurnID:    turnID,
@@ -1187,7 +1170,7 @@ func (a *Service) runStreamTurn(ctx context.Context, turnID, prompt string, atta
 	}, nil
 }
 
-func (a *Service) executeStreamTools(ctx context.Context, turnID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
+func (a *Service) executeStreamTools(ctx context.Context, sessionID, turnID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
 	settings := a.GetSettings()
 	results := make([]api.Message, 0, len(blocks))
 	for _, block := range blocks {
@@ -1199,7 +1182,7 @@ func (a *Service) executeStreamTools(ctx context.Context, turnID string, registr
 			content = fmt.Sprintf("Unknown tool: %s", block.Name)
 			toolError = content
 		} else {
-			decision, err := a.checkToolPermission(ctx, turnID, block.ID, block.Name, block.Input)
+			decision, err := a.checkToolPermission(ctx, sessionID, turnID, block.ID, block.Name, block.Input)
 			if err != nil {
 				content = err.Error()
 				toolError = content
@@ -1208,7 +1191,7 @@ func (a *Service) executeStreamTools(ctx context.Context, turnID string, registr
 				toolError = content
 			}
 			if content != "" {
-				a.emitChatEvent(ChatMessage{
+				a.emitChatEventForSession(sessionID, ChatMessage{
 					Type:      "tool",
 					ID:        fmt.Sprintf("%s-tool-%s", turnID, block.ID),
 					TurnID:    turnID,
@@ -1232,6 +1215,7 @@ func (a *Service) executeStreamTools(ctx context.Context, turnID string, registr
 				a.appendAuditEvent(desktopAuditEvent{
 					Timestamp: time.Now().UnixMilli(),
 					Type:      "tool_call",
+					SessionID: sessionID,
 					TurnID:    turnID,
 					ToolUseID: block.ID,
 					ToolName:  block.Name,
@@ -1260,7 +1244,7 @@ func (a *Service) executeStreamTools(ctx context.Context, turnID string, registr
 			}
 		}
 
-		a.emitChatEvent(ChatMessage{
+		a.emitChatEventForSession(sessionID, ChatMessage{
 			Type:      "tool",
 			ID:        fmt.Sprintf("%s-tool-%s", turnID, block.ID),
 			TurnID:    turnID,
@@ -1284,6 +1268,7 @@ func (a *Service) executeStreamTools(ctx context.Context, turnID string, registr
 		a.appendAuditEvent(desktopAuditEvent{
 			Timestamp: time.Now().UnixMilli(),
 			Type:      "tool_call",
+			SessionID: sessionID,
 			TurnID:    turnID,
 			ToolUseID: block.ID,
 			ToolName:  block.Name,
@@ -1296,7 +1281,7 @@ func (a *Service) executeStreamTools(ctx context.Context, turnID string, registr
 	return results
 }
 
-func (a *Service) checkToolPermission(ctx context.Context, turnID, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
 	ruleContent := permissionRuleContent(toolName, input)
 	riskLevel, riskReason := a.classifyToolRisk(toolName, input)
 	settings := a.GetSettings()
@@ -1305,6 +1290,7 @@ func (a *Service) checkToolPermission(ctx context.Context, turnID, toolUseID, to
 	audit := desktopAuditEvent{
 		Timestamp: time.Now().UnixMilli(),
 		Type:      "permission_decision",
+		SessionID: sessionID,
 		TurnID:    turnID,
 		ToolUseID: toolUseID,
 		ToolName:  toolName,
@@ -1383,6 +1369,7 @@ func (a *Service) checkToolPermission(ctx context.Context, turnID, toolUseID, to
 
 	request := DesktopPermissionRequest{
 		ID:          fmt.Sprintf("perm-%d", time.Now().UnixNano()),
+		SessionID:   sessionID,
 		TurnID:      turnID,
 		ToolUseID:   toolUseID,
 		ToolName:    toolName,
@@ -1786,7 +1773,7 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 		APIProvider:        settings.Provider,
 		CustomSystemPrompt: toolRepositoryAgentSystemPrompt(settings),
 		CanUseTool: func(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
-			return a.checkToolPermission(ctx, repo.ID, "", toolName, input)
+			return a.checkToolPermission(ctx, repo.ID, repo.ID, "", toolName, input)
 		},
 		OnToolCall: func(event query.ToolCallEvent) {
 			a.emitToolRepositoryProgress(repo.ID, toolRepositoryPhaseForTool(event.ToolName, event.ToolInput), toolRepositoryMessageForTool(event.ToolName, event.ToolInput), true, nil, nil)
@@ -1880,7 +1867,7 @@ func toolRepositoryAgentSystemPrompt(settings AppSettings) string {
 
 Current working directory: %s
 
-Operate without opening a user-visible chat. Use tools to inspect repository contents, install or verify local commands when allowed, and write project-scoped Codex Agent Skills. Prefer concrete repository evidence over generic security-tool advice. Keep generated files concise and directly useful. If a tool command is blocked or denied, continue by documenting the exact blocked step in the generated Skill.`, settings.Cwd)
+Operate without opening a user-visible chat. Use tools to inspect repository contents, install or verify local commands when allowed, and write project-scoped Codex Agent Skills. Prefer concrete repository evidence over generic security-tool advice. Keep generated files concise and directly useful. For Python tools, create or reuse a repository-local virtual environment such as .venv and run pip/python through that environment instead of installing into the global interpreter. If a tool command is blocked or denied, continue by documenting the exact blocked step in the generated Skill.`, settings.Cwd)
 }
 
 func toolRepositoryAgentPrompt(cwd string, repo ToolRepository, mode string) string {
@@ -1897,14 +1884,14 @@ Project root: %s
 Repository cache path: %s
 Skill directory: %s
 Skill name: %s
-Installation policy: try to install or verify the tool as autonomously as current permissions allow. If an install/build/package-manager command is denied or fails, do not stop; record the exact missing command and status in the Skill.
+Installation policy: try to install or verify the tool as autonomously as current permissions allow. For Python repositories, create or reuse a repository-local virtual environment such as .venv, install requirements with .venv/bin/python -m pip or the platform-equivalent interpreter, and verify commands through that venv. Do not use global pip installs unless the repository explicitly requires them and the Skill records why. If an install/build/package-manager command is denied or fails, do not stop; record the exact missing command and status in the Skill.
 
 Required workflow:
 1. Create or reuse the repository cache path under .agents/tool-repos. If the repository is a remote Git URL, clone it there or fetch/update the existing checkout. If it is a local path, inspect it and copy or reference only what is needed from inside the project cache path.
 2. If this is a retry or recovery run, first inspect the existing repository cache and any partially-created Skill directory. Continue from files already present instead of deleting them or cloning from scratch.
 3. Read repository docs and manifests: README files, install docs, CLI help, config examples, package/build manifests, autopentest-tool.json, and .autopentest/tool.json when present.
-4. Verify the command with PATH checks and repo-provided CLI help. Build or install when the repository documents a reasonable local install path and permissions allow it.
-5. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, safety boundaries for authorized testing, and any exact blocked install commands.
+4. Verify the command with PATH checks and repo-provided CLI help. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path or an explicit activation-plus-command sequence.
+5. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, safety boundaries for authorized testing, venv activation/execution notes when Python is involved, and any exact blocked install commands.
 6. Add bundled resources only when they are clearly useful, such as concise references or helper scripts derived from repository facts. Avoid generic docs and placeholder files.
 7. Validate discovery by loading or checking that the Skill tool description for this project lists %s after writing.
 
@@ -2317,11 +2304,12 @@ func normalizeStreamError(ctx context.Context, err error) error {
 	return err
 }
 
-func (a *Service) compactMessagesIfNeeded(ctx context.Context, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
+func (a *Service) compactMessagesIfNeeded(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
 	if a.compactor == nil {
 		return messages, false, nil
 	}
 	return a.compactor.MaybeCompact(ctx, messages, memory.CompactConfig{
+		SessionID:            sessionID,
 		ThresholdTokens:      memory.DefaultCompactThresholdTokens,
 		RecentMessagesToKeep: memory.DefaultRecentMessagesToKeep,
 		Model:                settings.Model,
@@ -2329,11 +2317,12 @@ func (a *Service) compactMessagesIfNeeded(ctx context.Context, messages []api.Me
 	})
 }
 
-func (a *Service) forceCompactMessages(ctx context.Context, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
+func (a *Service) forceCompactMessages(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
 	if a.compactor == nil {
 		return messages, false, fmt.Errorf("memory compactor is not configured")
 	}
 	return a.compactor.Compact(ctx, messages, memory.EstimateAPITokens(messages), memory.CompactConfig{
+		SessionID:            sessionID,
 		ThresholdTokens:      1,
 		RecentMessagesToKeep: memory.DefaultRecentMessagesToKeep,
 		Model:                settings.Model,
@@ -2356,9 +2345,9 @@ func (a *Service) emitMemoryCompactEvent(event memory.CompactEvent) {
 	}
 }
 
-func (a *Service) emitChatEvent(message ChatMessage) {
+func (a *Service) emitChatEventForSession(sessionID string, message ChatMessage) {
 	if a.memory != nil {
-		sessionID, _ := a.memory.PersistDisplayEvent(message)
+		sessionID, _ = a.memory.PersistDisplayEventForSession(sessionID, message)
 		message.SessionID = sessionID
 	}
 	a.mu.Lock()
@@ -2376,50 +2365,6 @@ func nonEmpty(value, fallback string) string {
 	return fallback
 }
 
-func sdkMessageToChatMessages(msg query.SDKMessage) []ChatMessage {
-	timestamp := msg.Timestamp
-	if timestamp == 0 {
-		timestamp = time.Now().UnixMilli()
-	}
-
-	switch msg.Type {
-	case "user":
-		return []ChatMessage{{
-			Type:      "message",
-			Role:      "user",
-			Content:   userMessageText(msg.Message),
-			Timestamp: timestamp,
-		}}
-	case "assistant":
-		return []ChatMessage{{
-			Type:      "message",
-			Role:      "assistant",
-			Content:   assistantMessageText(msg.Message),
-			Timestamp: timestamp,
-		}}
-	case "tool_result":
-		if m, ok := msg.Message.(map[string]interface{}); ok {
-			toolName, _ := m["tool_name"].(string)
-			content, _ := m["content"].(string)
-			return []ChatMessage{{
-				Type:      "tool",
-				Role:      "tool",
-				ToolName:  toolName,
-				Content:   content,
-				Timestamp: timestamp,
-			}}
-		}
-	case "system":
-		return []ChatMessage{{
-			Type:      "system",
-			Role:      "system",
-			Content:   systemMessageText(msg.Message),
-			Timestamp: timestamp,
-		}}
-	}
-	return nil
-}
-
 func responseText(response *api.MessageResponse) string {
 	var parts []string
 	for _, block := range response.Content {
@@ -2431,56 +2376,6 @@ func responseText(response *api.MessageResponse) string {
 		}
 	}
 	return strings.Join(parts, "\n")
-}
-
-func userMessageText(message interface{}) string {
-	if msg, ok := message.(types.Message); ok {
-		var blocks []api.ContentBlock
-		if err := json.Unmarshal(msg.Content, &blocks); err == nil {
-			return contentBlocksText(blocks)
-		}
-		return string(msg.Content)
-	}
-	return stringify(message)
-}
-
-func assistantMessageText(message interface{}) string {
-	if response, ok := message.(*api.MessageResponse); ok {
-		return responseText(response)
-	}
-	return stringify(message)
-}
-
-func systemMessageText(message interface{}) string {
-	if m, ok := message.(map[string]string); ok {
-		if errText := m["error"]; errText != "" {
-			return errText
-		}
-		if subtype := m["subtype"]; subtype != "" {
-			return subtype
-		}
-	}
-	return stringify(message)
-}
-
-func contentBlocksText(blocks []api.ContentBlock) string {
-	var parts []string
-	for _, block := range blocks {
-		if block.Type == "text" && block.Text != "" {
-			parts = append(parts, block.Text)
-		}
-	}
-	return strings.Join(parts, "\n")
-}
-
-func resultSummary(msg query.ResultMessage) string {
-	if msg.IsError {
-		if msg.Result != "" {
-			return msg.Result
-		}
-		return "Request failed: " + msg.Subtype
-	}
-	return fmt.Sprintf("Completed in %d turns · %d input / %d output tokens", msg.NumTurns, msg.Usage.InputTokens, msg.Usage.OutputTokens)
 }
 
 func streamResultSummary(turns int, stopReason string) string {

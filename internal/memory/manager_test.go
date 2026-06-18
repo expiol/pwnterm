@@ -66,6 +66,49 @@ func TestManagerSessionLifecycleAndDeltaMerge(t *testing.T) {
 	}
 }
 
+func TestLoadSessionReturnsLiveCachedDeltas(t *testing.T) {
+	manager := NewManager(NewStore(filepath.Join(t.TempDir(), "history")))
+	sessionID, err := manager.PersistDisplayEventForSession("session-live-delta", ChatMessage{
+		Type:      "message",
+		ID:        "user-1",
+		Role:      "user",
+		Content:   "hello",
+		Timestamp: 1,
+	})
+	if err != nil {
+		t.Fatalf("PersistDisplayEventForSession(user) error = %v", err)
+	}
+	if _, err := manager.PersistDisplayEventForSession(sessionID, ChatMessage{
+		Type:      "delta",
+		ID:        "assistant-1",
+		Role:      "assistant",
+		Content:   "first ",
+		Timestamp: 2,
+	}); err != nil {
+		t.Fatalf("PersistDisplayEventForSession(delta1) error = %v", err)
+	}
+	if _, err := manager.PersistDisplayEventForSession(sessionID, ChatMessage{
+		Type:      "delta",
+		ID:        "assistant-1",
+		Role:      "assistant",
+		Content:   "second",
+		Timestamp: 3,
+	}); err != nil {
+		t.Fatalf("PersistDisplayEventForSession(delta2) error = %v", err)
+	}
+
+	loaded, err := manager.LoadSession(sessionID)
+	if err != nil {
+		t.Fatalf("LoadSession() error = %v", err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Fatalf("messages = %#v, want user + live assistant delta", loaded.Messages)
+	}
+	if loaded.Messages[1].Content != "first second" {
+		t.Fatalf("assistant content = %q, want live cached delta content", loaded.Messages[1].Content)
+	}
+}
+
 func TestCompactorThresholdAndContextReplacement(t *testing.T) {
 	manager := NewManager(NewStore(filepath.Join(t.TempDir(), "history")))
 	_, _ = manager.PersistDisplayEvent(ChatMessage{Type: "message", Role: "user", Content: "visible history", Timestamp: 1})

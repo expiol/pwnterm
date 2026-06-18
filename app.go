@@ -25,7 +25,8 @@ type ToolRepositoryProgressEvent = desktop.ToolRepositoryProgressEvent
 type ToolRepositoryInput = desktop.ToolRepositoryInput
 type ChatMessage = memory.ChatMessage
 type ChatAttachment = desktop.ChatAttachment
-type ChatResponse = desktop.ChatResponse
+type SessionTurnRequest = desktop.SessionTurnRequest
+type SessionTurnResponse = desktop.SessionTurnResponse
 type ChatSessionSummary = memory.ChatSessionSummary
 type ChatSession = memory.ChatSession
 type MemoryCompactEvent = memory.CompactEvent
@@ -71,10 +72,6 @@ func (a *DesktopApp) SaveSettings(settings AppSettings) error {
 	return a.service.SaveSettings(settings)
 }
 
-func (a *DesktopApp) SendMessage(prompt string) (ChatResponse, error) {
-	return a.service.SendMessage(prompt)
-}
-
 func (a *DesktopApp) PickAttachmentFiles() ([]ChatAttachment, error) {
 	if a.ctx == nil {
 		return nil, fmt.Errorf("desktop runtime is not ready")
@@ -92,28 +89,24 @@ func (a *DesktopApp) DescribeAttachmentPaths(paths []string) ([]ChatAttachment, 
 	return a.service.DescribeAttachmentPaths(paths)
 }
 
-func (a *DesktopApp) SendMessageStream(prompt string) (string, error) {
-	return a.service.SendMessageStream(prompt)
+func (a *DesktopApp) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResponse, error) {
+	return a.service.SubmitSessionTurn(request)
 }
 
-func (a *DesktopApp) SendMessageStreamWithAttachments(prompt string, attachments []ChatAttachment) (string, error) {
-	return a.service.SendMessageStreamWithAttachments(prompt, attachments)
+func (a *DesktopApp) StopSession(sessionID string) error {
+	return a.service.StopSession(sessionID)
 }
 
-func (a *DesktopApp) StopStreaming() error {
-	return a.service.StopStreaming()
-}
-
-func (a *DesktopApp) ResetConversation() error {
-	return a.service.ResetConversation()
+func (a *DesktopApp) StartSession() (ChatSession, error) {
+	return a.service.StartSession()
 }
 
 func (a *DesktopApp) ListSessions() ([]ChatSessionSummary, error) {
 	return a.service.ListSessions()
 }
 
-func (a *DesktopApp) LoadSession(id string) (ChatSession, error) {
-	return a.service.LoadSession(id)
+func (a *DesktopApp) OpenSession(id string) (ChatSession, error) {
+	return a.service.OpenSession(id)
 }
 
 func (a *DesktopApp) DeleteSession(id string) error {

@@ -27,8 +27,8 @@ const state = {
   permissionRequests: [],
   permissionBusy: false,
   activeSessionId: '',
-  busy: false,
-  streamingMessageId: '',
+  runningSessions: {},
+  streamingBySession: {},
   activeTab: 'chat',
   status: '',
   composerText: '',
@@ -613,6 +613,38 @@ function tf(path, ...args) {
   return value ?? '';
 }
 
+function activeSessionRunning() {
+  return !!(state.activeSessionId && state.runningSessions[state.activeSessionId]);
+}
+
+function streamingMessageIdForActiveSession() {
+  return state.activeSessionId ? state.streamingBySession[state.activeSessionId] || '' : '';
+}
+
+function setSessionRunning(sessionId, running) {
+  const id = String(sessionId || '').trim();
+  if (!id) return;
+  if (running) {
+    state.runningSessions = { ...state.runningSessions, [id]: true };
+    return;
+  }
+  const next = { ...state.runningSessions };
+  delete next[id];
+  state.runningSessions = next;
+}
+
+function setStreamingMessageForSession(sessionId, messageId) {
+  const id = String(sessionId || '').trim();
+  if (!id) return;
+  const next = { ...state.streamingBySession };
+  if (messageId) {
+    next[id] = messageId;
+  } else {
+    delete next[id];
+  }
+  state.streamingBySession = next;
+}
+
 function localizedSlashCommand(command) {
   const labels = getText(`slash.${command.id}`) || {};
   return {
@@ -816,7 +848,7 @@ function renderHistoryPanel() {
       <div class="history-head">
         <span class="section-label">${t('history.title')}</span>
         <div class="history-actions">
-          <button class="history-action" id="new-session" title="${escapeAttr(t('history.new'))}" aria-label="${escapeAttr(t('history.new'))}" ${state.busy ? 'disabled' : ''}>${iconPlus()}</button>
+          <button class="history-action" id="new-session" title="${escapeAttr(t('history.new'))}" aria-label="${escapeAttr(t('history.new'))}">${iconPlus()}</button>
           <button class="history-action" id="refresh-history" title="${escapeAttr(t('history.refresh'))}">${iconReset()}</button>
         </div>
       </div>
@@ -829,11 +861,12 @@ function renderHistoryPanel() {
 
 function renderSessionItem(session) {
   const active = session.id && session.id === state.activeSessionId;
+  const running = !!state.runningSessions[session.id];
   return `
-    <article class="history-item ${active ? 'active' : ''}" data-session-id="${escapeAttr(session.id)}">
+    <article class="history-item ${active ? 'active' : ''} ${running ? 'running' : ''}" data-session-id="${escapeAttr(session.id)}">
       <button class="history-open" data-open-session="${escapeAttr(session.id)}" title="${escapeAttr(t('history.open'))}">
         <strong>${escapeHtml(session.title || t('history.untitled'))}</strong>
-        <span>${formatHistoryTime(session.updatedAt)} · ${escapeHtml(tf('history.itemCount', Number(session.count || 0)))}</span>
+        <span>${running ? `${t('chat.running')} · ` : ''}${formatHistoryTime(session.updatedAt)} · ${escapeHtml(tf('history.itemCount', Number(session.count || 0)))}</span>
       </button>
       <button class="history-delete" data-delete-session="${escapeAttr(session.id)}" title="${escapeAttr(t('history.delete'))}">${iconTrash()}</button>
     </article>
@@ -841,6 +874,7 @@ function renderSessionItem(session) {
 }
 
 function renderChat() {
+  const busy = activeSessionRunning();
   const renderedMessages = [
     ...state.messages.map(renderMessage),
     renderMemoryCompactionActivity(),
@@ -853,9 +887,9 @@ function renderChat() {
         <p>${t('chat.description')}</p>
       </div>
       <div class="toolbar">
-        <button class="ghost-button" id="new-chat" title="${escapeAttr(t('history.new'))}" ${state.busy ? 'disabled' : ''}>${iconPlus()} ${t('chat.new')}</button>
-        <button class="ghost-button" id="reset-chat" title="${escapeAttr(t('chat.reset'))}" ${state.busy ? 'disabled' : ''}>${iconReset()} ${t('chat.reset')}</button>
-        ${state.busy ? `<button class="danger-button" id="stop-stream" title="${escapeAttr(t('chat.stopTitle'))}">${iconStop()} ${t('chat.stop')}</button>` : ''}
+        <button class="ghost-button" id="new-chat" title="${escapeAttr(t('history.new'))}">${iconPlus()} ${t('chat.new')}</button>
+        <button class="ghost-button" id="reset-chat" title="${escapeAttr(t('chat.reset'))}">${iconReset()} ${t('chat.reset')}</button>
+        ${busy ? `<button class="danger-button" id="stop-stream" title="${escapeAttr(t('chat.stopTitle'))}">${iconStop()} ${t('chat.stop')}</button>` : ''}
       </div>
     </header>
     <section class="session-grid">
@@ -868,13 +902,13 @@ function renderChat() {
         <div class="command-menu-slot">${renderCommandMenu()}</div>
         <div class="composer-hint-slot">${renderCommandHint()}</div>
         ${renderAttachmentTray()}
-        <textarea id="prompt" rows="2" placeholder="${escapeAttr(t('chat.placeholder'))}" ${state.busy ? 'disabled' : ''}>${escapeHtml(state.composerText)}</textarea>
+        <textarea id="prompt" rows="2" placeholder="${escapeAttr(t('chat.placeholder'))}">${escapeHtml(state.composerText)}</textarea>
       </div>
       <div class="composer-actions">
-        <button class="icon-button attach-button" type="button" id="attach-files" title="${escapeAttr(t('chat.attach'))}" aria-label="${escapeAttr(t('chat.attach'))}" ${state.busy ? 'disabled' : ''}>${iconPaperclip()}</button>
+        <button class="icon-button attach-button" type="button" id="attach-files" title="${escapeAttr(t('chat.attach'))}" aria-label="${escapeAttr(t('chat.attach'))}">${iconPaperclip()}</button>
         <input class="file-input" id="file-input" type="file" multiple />
-        <button class="send-button" type="submit" ${state.busy ? 'disabled' : ''}>
-          ${state.busy ? `${iconSpinner()} ${t('chat.running')}` : `${iconSend()} ${t('chat.run')}`}
+        <button class="send-button" type="submit">
+          ${busy ? `${iconSpinner()} ${t('chat.running')}` : `${iconSend()} ${t('chat.run')}`}
         </button>
       </div>
       ${state.dragActive ? `<div class="drop-overlay">${iconUpload()}<span>${t('chat.attachmentDrop')}</span></div>` : ''}
@@ -917,7 +951,7 @@ function renderMessage(message) {
   const role = message.role || 'system';
   const title = role === 'assistant' ? t('chat.roleAssistant') : role === 'user' ? t('chat.roleUser') : t('chat.roleSystem');
   const content = role === 'system' ? localizeBackendText(message.content || '') : message.content || '';
-  const streaming = state.busy && message.id === state.streamingMessageId;
+  const streaming = activeSessionRunning() && message.id === streamingMessageIdForActiveSession();
   return `
     <article class="message ${escapeHtml(role)}" data-message-id="${escapeAttr(message.id || '')}">
       <div class="avatar">${role === 'assistant' ? 'AI' : role === 'user' ? 'OP' : 'SYS'}</div>
@@ -934,7 +968,7 @@ function renderMessage(message) {
 
 function renderCommandMenu() {
   const matches = filteredSlashCommands();
-  if (!state.commandMenuOpen || state.busy || !matches.length) return '';
+  if (!state.commandMenuOpen || !matches.length) return '';
   return `
     <div class="command-menu" role="listbox" aria-label="${escapeAttr(t('chat.commandMenu'))}">
       ${matches.map((command, index) => `
@@ -1370,13 +1404,11 @@ function bindShellEvents() {
 
   document.querySelectorAll('[data-open-session]').forEach((button) => {
     button.addEventListener('click', async () => {
-      if (state.busy) return;
-      const session = await backend.LoadSession(button.dataset.openSession);
+      const session = await backend.OpenSession(button.dataset.openSession);
       state.activeTab = 'chat';
       state.activeSessionId = session.id || '';
       state.messages = normalizeSessionMessages(session.messages || []);
       state.memoryCompaction = null;
-      state.streamingMessageId = '';
       await refreshSessions();
       render({ stickToBottom: true });
     });
@@ -1385,14 +1417,17 @@ function bindShellEvents() {
   document.querySelectorAll('[data-delete-session]').forEach((button) => {
     button.addEventListener('click', async (event) => {
       event.stopPropagation();
-      if (state.busy) return;
       const id = button.dataset.deleteSession;
+      if (state.runningSessions[id]) {
+        await backend.StopSession?.(id);
+        setSessionRunning(id, false);
+        setStreamingMessageForSession(id, '');
+      }
       await backend.DeleteSession(id);
       if (state.activeSessionId === id) {
         state.activeSessionId = '';
         state.messages = [];
         state.memoryCompaction = null;
-        state.streamingMessageId = '';
       }
       await refreshSessions();
       render({ stickToBottom: true });
@@ -1429,9 +1464,10 @@ function bindChatEvents() {
   document.querySelector('#reset-chat')?.addEventListener('click', startEmptyConversation);
 
   document.querySelector('#stop-stream')?.addEventListener('click', async () => {
-    await backend.StopStreaming?.();
-    state.busy = false;
-    state.streamingMessageId = '';
+    if (!state.activeSessionId) return;
+    await backend.StopSession?.(state.activeSessionId);
+    setSessionRunning(state.activeSessionId, false);
+    setStreamingMessageForSession(state.activeSessionId, '');
     render();
   });
 
@@ -1471,7 +1507,7 @@ function bindChatEvents() {
   document.querySelectorAll('[data-sample]').forEach((button) => {
     button.addEventListener('click', () => {
       const promptEl = document.querySelector('#prompt');
-      if (!promptEl || state.busy) return;
+      if (!promptEl) return;
       promptEl.value = button.dataset.sample || '';
       state.composerText = promptEl.value;
       updateCommandState();
@@ -1486,7 +1522,6 @@ function bindAttachmentEvents() {
   const input = document.querySelector('#file-input');
 
   document.querySelector('#attach-files')?.addEventListener('click', async () => {
-    if (state.busy) return;
     if (backend.PickAttachmentFiles) {
       try {
         addAttachments(await backend.PickAttachmentFiles());
@@ -1515,7 +1550,7 @@ function bindAttachmentEvents() {
   if (!composer) return;
   ['dragenter', 'dragover'].forEach((type) => {
     composer.addEventListener(type, (event) => {
-      if (!hasDraggedFiles(event) || state.busy) return;
+      if (!hasDraggedFiles(event)) return;
       event.preventDefault();
       state.dragActive = true;
       composer.classList.add('drag-active');
@@ -1529,7 +1564,7 @@ function bindAttachmentEvents() {
     });
   });
   composer.addEventListener('drop', async (event) => {
-    if (!hasDraggedFiles(event) || state.busy) return;
+    if (!hasDraggedFiles(event)) return;
     event.preventDefault();
     const files = Array.from(event.dataTransfer?.files || []);
     if (files.length && !backend.DescribeAttachmentPaths) {
@@ -1540,7 +1575,7 @@ function bindAttachmentEvents() {
 
 async function addDroppedPaths(paths) {
   const cleanPaths = (paths || []).map((path) => String(path || '').trim()).filter(Boolean);
-  if (!cleanPaths.length || state.busy) return;
+  if (!cleanPaths.length) return;
   if (backend.DescribeAttachmentPaths) {
     try {
       addAttachments(await backend.DescribeAttachmentPaths(cleanPaths));
@@ -1605,18 +1640,15 @@ function hasDraggedFiles(event) {
 }
 
 async function startEmptyConversation() {
-  if (state.busy) return;
-  await backend.ResetConversation();
+  const session = await backend.StartSession();
   state.messages = [];
-  state.activeSessionId = '';
+  state.activeSessionId = session?.id || '';
   state.memoryCompaction = null;
-  state.streamingMessageId = '';
   state.composerText = '';
   state.attachments = [];
   state.dragActive = false;
   state.commandMenuOpen = false;
   state.commandIndex = 0;
-  state.busy = false;
   state.activeTab = 'chat';
   await refreshSessions();
   render({ stickToBottom: true });
@@ -1624,13 +1656,16 @@ async function startEmptyConversation() {
 
 async function sendPrompt() {
   const promptEl = document.querySelector('#prompt');
+  if (!promptEl) return;
   const prompt = promptEl.value.trim();
   const attachments = state.attachments.filter((item) => !item.error);
-  if ((!prompt && !attachments.length) || state.busy) return;
+  if (!prompt && !attachments.length) return;
   const submittedAttachments = attachments;
+  const sessionId = state.activeSessionId || `session-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
-  state.busy = true;
-  state.streamingMessageId = '';
+  state.activeSessionId = sessionId;
+  setSessionRunning(sessionId, true);
+  setStreamingMessageForSession(sessionId, '');
   state.commandMenuOpen = false;
   state.commandIndex = 0;
   state.composerText = '';
@@ -1639,17 +1674,20 @@ async function sendPrompt() {
   promptEl.value = '';
   render({ stickToBottom: true });
   try {
-    if (backend.SendMessageStreamWithAttachments) {
-      await backend.SendMessageStreamWithAttachments(prompt, attachments);
-    } else {
-      const attachmentSummary = attachments.length
-        ? `\n\nUploaded files:\n${attachments.map((item) => `- ${item.name || shortFileName(item.path)}${item.path ? `: ${item.path}` : ''}`).join('\n')}`
-        : '';
-      await backend.SendMessageStream(`${prompt}${attachmentSummary}`);
+    const response = await backend.SubmitSessionTurn({
+      sessionId,
+      prompt,
+      attachments,
+    });
+    if (response?.sessionId && response.sessionId !== state.activeSessionId) {
+      setSessionRunning(sessionId, false);
+      setStreamingMessageForSession(sessionId, '');
+      state.activeSessionId = response.sessionId;
+      setSessionRunning(response.sessionId, true);
     }
   } catch (error) {
-    state.busy = false;
-    state.streamingMessageId = '';
+    setSessionRunning(sessionId, false);
+    setStreamingMessageForSession(sessionId, '');
     state.attachments = submittedAttachments;
     state.messages.push({
       type: 'error',
@@ -1941,12 +1979,24 @@ function readSettingsForm() {
 
 function applyChatEvent(message) {
   if (!message) return;
-  if (message.sessionId) {
-    state.activeSessionId = message.sessionId;
+  const eventSession = message.sessionId || state.activeSessionId || '';
+  if (eventSession && !state.activeSessionId) {
+    state.activeSessionId = eventSession;
+  }
+  if (eventSession && (message.type === 'message' || message.type === 'assistant_start' || message.type === 'delta' || message.type === 'tool_call')) {
+    setSessionRunning(eventSession, true);
+  }
+  if (eventSession && state.activeSessionId && eventSession !== state.activeSessionId) {
+    if (message.type === 'result' || message.type === 'error') {
+      setSessionRunning(eventSession, false);
+      setStreamingMessageForSession(eventSession, '');
+      refreshSessions().then(() => scheduleRender());
+    }
+    return;
   }
   if (message.type === 'delta') {
-    const id = message.id || state.streamingMessageId || `assistant-${Date.now()}`;
-    state.streamingMessageId = id;
+    const id = message.id || streamingMessageIdForActiveSession() || `assistant-${Date.now()}`;
+    setStreamingMessageForSession(eventSession, id);
     let current = state.messages.find((item) => item.id === id && item.type === 'message');
     if (!current) {
       current = {
@@ -1965,7 +2015,7 @@ function applyChatEvent(message) {
       if (!removedActivity) return;
     }
   } else if (message.type === 'assistant_start') {
-    state.streamingMessageId = message.id || '';
+    setStreamingMessageForSession(eventSession, message.id || '');
     removeAssistantActivity('', message.turnId);
     if (!state.messages.some((item) => item.id === message.id)) {
       state.messages.push(message);
@@ -1986,8 +2036,8 @@ function applyChatEvent(message) {
     }
     state.messages.push(message);
     if (message.type === 'result' || message.type === 'error') {
-      state.busy = false;
-      state.streamingMessageId = '';
+      setSessionRunning(eventSession, false);
+      setStreamingMessageForSession(eventSession, '');
       refreshSessions().then(() => scheduleRender());
     }
   }
@@ -2802,12 +2852,22 @@ function createBackend() {
       const repo = (settings.toolRepositories || []).find((item) => item.id === id);
       return { ...repo, installed: true, lastUpdated: Date.now(), error: '' };
     },
-    async SendMessageStream(prompt) {
-      const sessionId = state.activeSessionId || `preview-${Date.now()}`;
+    async StartSession() {
+      const session = { id: `preview-${Date.now()}`, messages: [], title: t('misc.previewSession'), updatedAt: Date.now(), count: 0 };
+      state.activeSessionId = session.id;
+      return session;
+    },
+    async SubmitSessionTurn(request) {
+      const prompt = String(request?.prompt || '');
+      const attachments = request?.attachments || [];
+      const attachmentSummary = attachments.length
+        ? `\n\n${attachments.map((item) => `- ${item.name || shortFileName(item.path)}`).join('\n')}`
+        : '';
+      const sessionId = request?.sessionId || state.activeSessionId || `preview-${Date.now()}`;
       state.activeSessionId = sessionId;
       applyChatEvent({ type: 'message', sessionId, id: `preview-user-${Date.now()}`, role: 'user', content: prompt, timestamp: Date.now() });
       applyChatEvent({ type: 'assistant_start', sessionId, id: 'preview-assistant', role: 'assistant', phase: 'preview', timestamp: Date.now() });
-      const text = t('misc.previewMessage');
+      const text = `${t('misc.previewMessage')}${attachmentSummary}`;
       for (const token of text.split(' ')) {
         await new Promise((resolve) => setTimeout(resolve, 25));
         applyChatEvent({ type: 'delta', sessionId, id: 'preview-assistant', role: 'assistant', content: `${token} `, timestamp: Date.now() });
@@ -2840,22 +2900,16 @@ function createBackend() {
         duration: 1200,
         timestamp: Date.now(),
       });
-      return 'preview';
+      return { sessionId, turnId: `preview-turn-${Date.now()}`, queued: false };
     },
-    async SendMessageStreamWithAttachments(prompt, attachments) {
-      const summary = (attachments || []).length
-        ? `${prompt}\n\n${(attachments || []).map((item) => `- ${item.name || shortFileName(item.path)}`).join('\n')}`
-        : prompt;
-      return this.SendMessageStream(summary);
+    async StopSession(id) {
+      setSessionRunning(id, false);
+      setStreamingMessageForSession(id, '');
     },
-    async ResetConversation() {
-      state.activeSessionId = '';
-    },
-    async StopStreaming() {},
     async ListSessions() {
       return JSON.parse(localStorage.getItem(historyKey) || '[]');
     },
-    async LoadSession(id) {
+    async OpenSession(id) {
       const sessions = JSON.parse(localStorage.getItem(historyKey) || '[]');
       return sessions.find((item) => item.id === id) || { id, messages: [] };
     },
