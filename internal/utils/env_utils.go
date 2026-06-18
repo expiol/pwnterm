@@ -9,7 +9,7 @@ import (
 )
 
 // ========================================
-// Claude Code Environment Variables
+// AutoPentest Go Environment Variables
 // ========================================
 
 // GetClaudeConfigHome returns the Claude config home directory.
@@ -167,7 +167,7 @@ func GetNoProxy() string {
 // Entrypoint Detection
 // ========================================
 
-// Entrypoint represents where Claude Code was invoked from.
+// Entrypoint represents where AutoPentest Go was invoked from.
 type Entrypoint string
 
 const (

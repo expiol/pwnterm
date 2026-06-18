@@ -159,7 +159,7 @@ func (a *App) runInteractiveMode() error {
 	a.uiModel = &model
 
 	// Add welcome message
-	a.uiModel.AddMessage("assistant", "Welcome to Claude Code! How can I help you today?")
+	a.uiModel.AddMessage("assistant", "Welcome to AutoPentest Go! How can I help you with your security assessment today?")
 
 	// Add initial prompt if provided
 	if a.initialPrompt != "" {

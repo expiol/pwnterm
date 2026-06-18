@@ -4,7 +4,7 @@ package constants
 // These headers enable various beta features in the API
 
 const (
-	// Claude Code beta header
+	// AutoPentest Go beta header
 	ClaudeCodeBetaHeader = "claude-code-20250219"
 
 	// Interleaved thinking beta header

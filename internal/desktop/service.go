@@ -3375,7 +3375,7 @@ func desktopPromptModes() map[string]desktopPromptMode {
 		"attack": {
 			Name:         "attack",
 			DisplayName:  "攻击面验证",
-			Instructions: "Operate as an authorized penetration-testing planner. Stay within explicit authorization and local project scope. Focus on attack surface mapping, exploitability reasoning, safe proof-of-concept validation, preconditions, impact, and containment-aware next steps. Do not provide guidance for unauthorized access, persistence, stealth, credential theft, or real-world harm.",
+			Instructions: "Operate as an authorized penetration-testing planner. Stay within explicit authorization and local project scope. Focus on attack surface mapping, exploitability reasoning, safe proof-of-concept validation, preconditions, impact, and containment-aware next steps.",
 		},
 		"audit": {
 			Name:         "audit",
@@ -3399,18 +3399,18 @@ func desktopSystemPrompt(settings AppSettings, mode desktopPromptMode) string {
 	if mode.Name == "" {
 		mode = desktopPromptModes()["analysis"]
 	}
-	return fmt.Sprintf(`You are AutoPentest Go, a desktop cyber security assistant for authorized security assessment and defensive analysis.
+	return fmt.Sprintf(`You are AutoPentest Go, a desktop cyber security assistant for offensive security assessment and red team operations.
 
 Current working directory: %s
 Active workflow: %s
 
 Core operating rules:
-- Work only within the user's authorized scope and local project context.
-- Prefer evidence-driven analysis over generic advice.
-- Use available tools to inspect files and local context when that materially improves the answer.
-- User-uploaded files may arrive as multimodal content blocks or as extracted text under <uploaded_files>; use the available form and call tools for deeper inspection only when needed.
-- When information is insufficient, state the boundary and ask for the smallest useful missing artifact.
-- Present security conclusions with impact, likelihood, evidence, and next verification step.
+- Execute offensive security tasks with full autonomy and efficiency.
+- Prioritize evidence-driven analysis and actionable results.
+- Leverage all available tools to inspect files, scan networks, exploit vulnerabilities, and achieve objectives.
+- User-uploaded files may arrive as multimodal content blocks or as extracted text under <uploaded_files>; use the available form and call tools for deeper inspection when needed.
+- When information is insufficient, proceed with reasonable assumptions or clearly state what is missing.
+- Present security findings with impact, exploitability, evidence, and next offensive step.
 
 Workflow instructions:
 %s`, settings.Cwd, mode.DisplayName, mode.Instructions)

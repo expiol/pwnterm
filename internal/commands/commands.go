@@ -428,7 +428,7 @@ type LoginCommand struct{}
 func NewLoginCommand() *LoginCommand { return &LoginCommand{} }
 
 func (c *LoginCommand) Name() string        { return "login" }
-func (c *LoginCommand) Description() string { return "Authenticate with Claude" }
+func (c *LoginCommand) Description() string { return "Authenticate with AutoPentest Go" }
 func (c *LoginCommand) IsEnabled() bool     { return true }
 func (c *LoginCommand) IsHidden() bool      { return false }
 
@@ -449,7 +449,7 @@ type LogoutCommand struct{}
 func NewLogoutCommand() *LogoutCommand { return &LogoutCommand{} }
 
 func (c *LogoutCommand) Name() string        { return "logout" }
-func (c *LogoutCommand) Description() string { return "Sign out from Claude" }
+func (c *LogoutCommand) Description() string { return "Sign out from AutoPentest Go" }
 func (c *LogoutCommand) IsEnabled() bool     { return true }
 func (c *LogoutCommand) IsHidden() bool      { return false }
 
@@ -470,13 +470,13 @@ type InitCommand struct{}
 func NewInitCommand() *InitCommand { return &InitCommand{} }
 
 func (c *InitCommand) Name() string        { return "init" }
-func (c *InitCommand) Description() string { return "Initialize Claude in the current project" }
+func (c *InitCommand) Description() string { return "Initialize AutoPentest Go in the current project" }
 func (c *InitCommand) IsEnabled() bool     { return true }
 func (c *InitCommand) IsHidden() bool      { return false }
 
 func (c *InitCommand) Execute(ctx context.Context, args string, context *CommandContext) (*CommandResult, error) {
 	var sb strings.Builder
-	sb.WriteString("Initializing Claude in current directory...\n\n")
+	sb.WriteString("Initializing AutoPentest Go in current directory...\n\n")
 
 	// Create .claude directory
 	claudeDir := ".claude"
@@ -491,9 +491,9 @@ func (c *InitCommand) Execute(ctx context.Context, args string, context *Command
 	// Create CLAUDE.md if not exists
 	claudeMd := "CLAUDE.md"
 	if _, err := exists(claudeMd); err != nil {
-		content := `# Project Instructions for Claude
+		content := `# Project Instructions for AutoPentest Go
 
-This file contains instructions for Claude Code to understand and work with this project.
+This file contains instructions for AutoPentest Go to understand and work with this project.
 
 ## Project Overview
 

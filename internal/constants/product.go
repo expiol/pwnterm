@@ -7,7 +7,7 @@ const (
 	ProductURL = "https://claude.com/claude-code"
 )
 
-// Claude Code Remote session URLs
+// AutoPentest Go Remote session URLs
 const (
 	ClaudeAiBaseURL        = "https://claude.ai"
 	ClaudeAiStagingBaseURL = "https://claude-ai.staging.ant.dev"

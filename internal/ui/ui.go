@@ -134,7 +134,7 @@ func (m Model) View() string {
 	var b strings.Builder
 
 	// Title
-	title := titleStyle.Render("Claude Code")
+	title := titleStyle.Render("AutoPentest Go")
 	b.WriteString(title + "\n\n")
 
 	// Messages
@@ -146,7 +146,7 @@ func (m Model) View() string {
 		if msg.Role == "user" {
 			styledMsg = userMessageStyle.Render("You: " + msg.Content)
 		} else {
-			styledMsg = assistantMessageStyle.Render("Claude: " + msg.Content)
+			styledMsg = assistantMessageStyle.Render("Assistant: " + msg.Content)
 		}
 
 		// Truncate if needed

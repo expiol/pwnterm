@@ -8,7 +8,7 @@ import (
 	"regexp"
 )
 
-// SessionId uniquely identifies a Claude Code session.
+// SessionId uniquely identifies an AutoPentest Go session.
 // This is a branded type to prevent mixing with other string IDs.
 type SessionId string
 

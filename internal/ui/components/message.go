@@ -90,7 +90,7 @@ func RenderMessage(msg MessageModel, width int) string {
 	case "user":
 		prefix = userStyle.Render("You:")
 	case "assistant":
-		prefix = assistantStyle.Render("Claude:")
+		prefix = assistantStyle.Render("Assistant:")
 	case "system":
 		prefix = systemStyle.Render("System:")
 	default:

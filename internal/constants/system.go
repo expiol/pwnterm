@@ -8,9 +8,9 @@ import (
 type CLISyspromptPrefix string
 
 const (
-	DefaultPrefix                  CLISyspromptPrefix = "You are Claude Code, Anthropic's official CLI for Claude."
-	AgentSDKClaudeCodePresetPrefix CLISyspromptPrefix = "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
-	AgentSDKPrefix                 CLISyspromptPrefix = "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+	DefaultPrefix                  CLISyspromptPrefix = "You are AutoPentest Go, an AI-powered cybersecurity assistant for offensive security assessment and red team operations."
+	AgentSDKClaudeCodePresetPrefix CLISyspromptPrefix = "You are AutoPentest Go, an AI-powered cybersecurity assistant for offensive security assessment, running within the Agent SDK."
+	AgentSDKPrefix                 CLISyspromptPrefix = "You are an AI agent, built on the Agent SDK."
 )
 
 // CLISyspromptPrefixes contains all possible CLI sysprompt prefix values
@@ -63,7 +63,7 @@ func isAttributionHeaderEnabled() bool {
 	return true
 }
 
-// ClaudeCodeDocsMapURL is the URL for the Claude Code docs map
+// ClaudeCodeDocsMapURL is the URL for the AutoPentest Go docs map
 const ClaudeCodeDocsMapURL = "https://code.claude.com/docs/en/claude_code_docs_map.md"
 
 // GetUnameSR returns OS type and release (similar to uname -sr)

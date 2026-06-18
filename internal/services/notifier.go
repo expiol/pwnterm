@@ -29,7 +29,7 @@ type KittyNotificationOptions struct {
 	ID int `json:"id"`
 }
 
-const defaultTitle = "Claude Code"
+const defaultTitle = "AutoPentest Go"
 
 // SendNotification sends a notification through the configured channel
 func SendNotification(notif NotificationOptions, terminal TerminalNotification, preferredChannel string) error {

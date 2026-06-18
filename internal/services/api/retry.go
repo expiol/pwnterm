@@ -179,12 +179,7 @@ func ShouldRetry(err error, opts *RetryOptions) bool {
 
 	apiErr, ok := err.(*APIError)
 	if !ok {
-		// Check for network/connection errors
-		errStr := err.Error()
-		return strings.Contains(errStr, "connection reset") ||
-			strings.Contains(errStr, "timeout") ||
-			strings.Contains(errStr, "EOF") ||
-			strings.Contains(errStr, "connection refused")
+		return isRetryableTransportError(err)
 	}
 
 	// Never retry mock errors
@@ -248,6 +243,29 @@ func ShouldRetry(err error, opts *RetryOptions) bool {
 		return true
 	}
 
+	return false
+}
+
+func isRetryableTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	errStr := strings.ToLower(err.Error())
+	retryableFragments := []string{
+		"connection reset",
+		"timeout",
+		"eof",
+		"connection refused",
+		"bad record mac",
+		"unexpected message",
+		"server gave http response to https client",
+		"tls handshake timeout",
+	}
+	for _, fragment := range retryableFragments {
+		if strings.Contains(errStr, fragment) {
+			return true
+		}
+	}
 	return false
 }
 

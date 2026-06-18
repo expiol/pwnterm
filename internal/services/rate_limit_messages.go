@@ -265,7 +265,7 @@ func getWarningUpsellText(rateLimitType RateLimitType) string {
 	// Free tier users always get upsell
 	if subType == utils.SubscriptionFree {
 		if rateLimitType == RateLimitTypeFiveHour {
-			return "/upgrade to keep using Claude Code"
+			return "/upgrade to keep using AutoPentest Go"
 		}
 		return "/upgrade for higher limits"
 	}

@@ -31,17 +31,15 @@ func main() {
 }
 
 var rootCmd = &cobra.Command{
-	Use:   "claude [flags] [prompt]",
-	Short: "Claude Code - AI-powered coding assistant",
-	Long: `Claude Code is an AI-powered coding assistant that helps you write,
-edit, and understand code. It can execute commands, read and write files,
-and help with various development tasks.
+	Use:   "autopentest [flags] [prompt]",
+	Short: "AutoPentest Go - AI-powered cybersecurity assistant",
+	Long: `AutoPentest Go is an AI-powered cybersecurity assistant for offensive security assessment and red team operations.
 
-Use Claude right from your terminal to:
-- Understand and navigate codebases
-- Write and edit code
-- Execute terminal commands
-- Debug and fix issues
+Use AutoPentest Go right from your terminal to:
+- Perform vulnerability scanning and penetration testing
+- Conduct code auditing for security issues
+- Execute incident response and triage
+- Generate security reports
 - And much more!`,
 	Version: version,
 	Run:     runMain,
@@ -68,7 +66,7 @@ var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print version information",
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("Claude Code v%s\n", version)
+		fmt.Printf("AutoPentest Go v%s\n", version)
 	},
 }
 

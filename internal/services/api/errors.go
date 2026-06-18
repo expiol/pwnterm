@@ -24,7 +24,7 @@ const (
 	Repeated529ErrorMessage                = "Repeated 529 Overloaded errors"
 	CustomOffSwitchMessage                 = "Opus is experiencing high load, please use /model to switch to Sonnet"
 	APITimeoutErrorMessage                 = "Request timed out"
-	OAuthOrgNotAllowedErrorMessage         = "Your account does not have access to Claude Code. Please run /login."
+	OAuthOrgNotAllowedErrorMessage         = "Your account does not have access to AutoPentest Go. Please run /login."
 )
 
 // APIError represents an API error with status code and message.

@@ -733,9 +733,9 @@ func longestCommonPrefix(strings_ []string) string {
 
 // BashPolicySpec is the policy specification for Bash command prefix detection.
 const BashPolicySpec = `<policy_spec>
-# Claude Code Code Bash command prefix detection
+# AutoPentest Go Bash command prefix detection
 
-This document defines risk levels for actions that the Claude Code agent may take. This classification system is part of a broader safety framework and is used to determine when additional user confirmation or oversight may be needed.
+This document defines risk levels for actions that the AutoPentest Go agent may take. This classification system is part of a broader safety framework and is used to determine when additional user confirmation or oversight may be needed.
 
 ## Definitions
 

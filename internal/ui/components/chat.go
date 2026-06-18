@@ -120,7 +120,7 @@ func (m *ChatModel) View() string {
 	var b strings.Builder
 
 	// Header
-	b.WriteString(chatHeaderStyle.Render("Claude Code") + "\n")
+	b.WriteString(chatHeaderStyle.Render("AutoPentest Go") + "\n")
 	b.WriteString(dividerStyle.Render(strings.Repeat("─", m.Width)) + "\n")
 
 	// Messages area
