@@ -125,7 +125,7 @@ func doHTTPWithRetry(ctx context.Context, options RequestOptions, method, url st
 				sleepRetryDelay(ctx, attempt, "")
 				continue
 			}
-			return nil, err
+			return nil, retryAttemptsError(err, attempt+1)
 		}
 
 		if resp.StatusCode < 400 {
@@ -139,13 +139,23 @@ func doHTTPWithRetry(ctx context.Context, options RequestOptions, method, url st
 			sleepRetryDelay(ctx, attempt, resp.Header.Get("Retry-After"))
 			continue
 		}
-		return nil, apiErr
+		return nil, retryAttemptsError(apiErr, attempt+1)
 	}
 
 	if lastErr != nil {
-		return nil, lastErr
+		return nil, retryAttemptsError(lastErr, maxRetries+1)
 	}
 	return nil, fmt.Errorf("request failed")
+}
+
+func retryAttemptsError(err error, attempts int) error {
+	if err == nil {
+		return fmt.Errorf("request failed after %d attempts", attempts)
+	}
+	if attempts <= 1 {
+		return err
+	}
+	return fmt.Errorf("request failed after %d attempts: %w", attempts, err)
 }
 
 func apiErrorFromResponse(resp *http.Response) *APIError {

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -467,14 +466,7 @@ func (s *StreamIterator) Close() error {
 
 // isRetryableError checks if an error is retryable.
 func isRetryableError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	errStr := err.Error()
-	return strings.Contains(errStr, "connection reset") ||
-		strings.Contains(errStr, "timeout") ||
-		strings.Contains(errStr, "EOF")
+	return isRetryableTransportError(err)
 }
 
 // isRetryableStatus checks if an HTTP status code is retryable.

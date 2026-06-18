@@ -1,11 +1,63 @@
+# ===== macOS =====
 .DS_Store
+**/.DS_Store
+
+# ===== Build artifacts =====
 build/bin/
+build/.DS_Store
+*.exe
+*.dll
+*.so
+*.dylib
+
+# ===== Frontend =====
 frontend/dist/
 frontend/node_modules/
 frontend/frontend/
+frontend/.DS_Store
+
+# ===== Autopentest local state =====
 .autopentest-go/config.json
 .autopentest-go/audit.log
 .autopentest-go/history/
+.autopentest-go/history-v2.marker
+
+# ===== Agent tool repos & skills (external clones) =====
 .agents/skills/
 .agents/tool-repos/
 
+# ===== Scan result files (generated output) =====
+*_result*.json
+*_results*.json
+nuclei_results*.json
+httpx_result*.json
+naabu_result*.json
+
+# ===== Go =====
+*.test
+*.prof
+*.out
+vendor/
+
+# ===== IDE / Editor =====
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.bak
+
+# ===== Environment & secrets =====
+.env
+.env.*
+*.pem
+*.key
+
+# ===== OS artifacts =====
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ===== Logs =====
+*.log
+logs/
