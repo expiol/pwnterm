@@ -52,6 +52,12 @@ type ContentBlock struct {
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
 
+	// For image/document inputs.
+	Source    *ContentBlockSource `json:"source,omitempty"`
+	ImageURL  *ContentBlockURL    `json:"image_url,omitempty"`
+	File      *ContentBlockFile   `json:"file,omitempty"`
+	MediaType string              `json:"media_type,omitempty"`
+
 	// For tool use.
 	ID        string          `json:"id,omitempty"`
 	Name      string          `json:"name,omitempty"`
@@ -61,6 +67,24 @@ type ContentBlock struct {
 
 	// For thinking.
 	Thinking string `json:"thinking,omitempty"`
+}
+
+// ContentBlockSource represents inline binary content for providers such as Anthropic.
+type ContentBlockSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type,omitempty"`
+	Data      string `json:"data,omitempty"`
+}
+
+// ContentBlockURL represents URL/base64 URL content for OpenAI-compatible chat APIs.
+type ContentBlockURL struct {
+	URL string `json:"url"`
+}
+
+// ContentBlockFile represents inline file content for OpenAI-compatible chat APIs.
+type ContentBlockFile struct {
+	Filename string `json:"filename,omitempty"`
+	FileData string `json:"file_data,omitempty"`
 }
 
 // ToolDefinition defines a tool for the API.

@@ -1,8 +1,54 @@
 export namespace api {
 	
+	export class ContentBlockFile {
+	    filename?: string;
+	    file_data?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContentBlockFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.filename = source["filename"];
+	        this.file_data = source["file_data"];
+	    }
+	}
+	export class ContentBlockURL {
+	    url: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContentBlockURL(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.url = source["url"];
+	    }
+	}
+	export class ContentBlockSource {
+	    type: string;
+	    media_type?: string;
+	    data?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContentBlockSource(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.type = source["type"];
+	        this.media_type = source["media_type"];
+	        this.data = source["data"];
+	    }
+	}
 	export class ContentBlock {
 	    type: string;
 	    text?: string;
+	    source?: ContentBlockSource;
+	    image_url?: ContentBlockURL;
+	    file?: ContentBlockFile;
+	    media_type?: string;
 	    id?: string;
 	    name?: string;
 	    input?: number[];
@@ -18,6 +64,10 @@ export namespace api {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.type = source["type"];
 	        this.text = source["text"];
+	        this.source = this.convertValues(source["source"], ContentBlockSource);
+	        this.image_url = this.convertValues(source["image_url"], ContentBlockURL);
+	        this.file = this.convertValues(source["file"], ContentBlockFile);
+	        this.media_type = source["media_type"];
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.input = source["input"];
@@ -25,7 +75,28 @@ export namespace api {
 	        this.content = source["content"];
 	        this.thinking = source["thinking"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
+	
+	
+	
 	export class Message {
 	    role: string;
 	    content: ContentBlock[];
@@ -174,6 +245,30 @@ export namespace main {
 		    }
 		    return a;
 		}
+	}
+	export class ChatAttachment {
+	    id?: string;
+	    path: string;
+	    name?: string;
+	    mimeType?: string;
+	    size?: number;
+	    mode?: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatAttachment(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.mimeType = source["mimeType"];
+	        this.size = source["size"];
+	        this.mode = source["mode"];
+	        this.error = source["error"];
+	    }
 	}
 	export class ChatMessage {
 	    type: string;

@@ -10,6 +10,10 @@ export function DeleteSession(arg1) {
   return window['go']['main']['DesktopApp']['DeleteSession'](arg1);
 }
 
+export function DescribeAttachmentPaths(arg1) {
+  return window['go']['main']['DesktopApp']['DescribeAttachmentPaths'](arg1);
+}
+
 export function GetPermissionRules() {
   return window['go']['main']['DesktopApp']['GetPermissionRules']();
 }
@@ -24,6 +28,10 @@ export function ListSessions() {
 
 export function LoadSession(arg1) {
   return window['go']['main']['DesktopApp']['LoadSession'](arg1);
+}
+
+export function PickAttachmentFiles() {
+  return window['go']['main']['DesktopApp']['PickAttachmentFiles']();
 }
 
 export function RefreshToolRepository(arg1) {
@@ -56,6 +64,10 @@ export function SendMessage(arg1) {
 
 export function SendMessageStream(arg1) {
   return window['go']['main']['DesktopApp']['SendMessageStream'](arg1);
+}
+
+export function SendMessageStreamWithAttachments(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['SendMessageStreamWithAttachments'](arg1, arg2);
 }
 
 export function SetToolRepositoryEnabled(arg1, arg2) {

@@ -6,6 +6,8 @@ export function AddToolRepository(arg1:main.ToolRepositoryInput):Promise<main.To
 
 export function DeleteSession(arg1:string):Promise<void>;
 
+export function DescribeAttachmentPaths(arg1:Array<string>):Promise<Array<main.ChatAttachment>>;
+
 export function GetPermissionRules():Promise<Array<main.DesktopPermissionRule>>;
 
 export function GetSettings():Promise<main.AppSettings>;
@@ -13,6 +15,8 @@ export function GetSettings():Promise<main.AppSettings>;
 export function ListSessions():Promise<Array<main.ChatSessionSummary>>;
 
 export function LoadSession(arg1:string):Promise<main.ChatSession>;
+
+export function PickAttachmentFiles():Promise<Array<main.ChatAttachment>>;
 
 export function RefreshToolRepository(arg1:string):Promise<main.ToolRepository>;
 
@@ -29,6 +33,8 @@ export function SaveSettings(arg1:main.AppSettings):Promise<void>;
 export function SendMessage(arg1:string):Promise<main.ChatResponse>;
 
 export function SendMessageStream(arg1:string):Promise<string>;
+
+export function SendMessageStreamWithAttachments(arg1:string,arg2:Array<main.ChatAttachment>):Promise<string>;
 
 export function SetToolRepositoryEnabled(arg1:string,arg2:boolean):Promise<main.ToolRepository>;
 

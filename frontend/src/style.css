@@ -1033,7 +1033,7 @@ svg {
 .composer {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 104px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 10px;
   margin: 0 28px 18px;
@@ -1042,6 +1042,13 @@ svg {
   border-radius: 8px;
   background: rgb(255 255 255 / 94%);
   box-shadow: 0 18px 46px rgb(25 39 45 / 9%);
+}
+
+.composer.drag-active,
+.composer.wails-drop-target-active {
+  border-color: #16a37a;
+  background: #f3fcf8;
+  box-shadow: 0 18px 46px rgb(22 163 122 / 16%);
 }
 
 .composer-input {
@@ -1066,6 +1073,132 @@ svg {
 
 .composer-hint.active {
   color: #293b40;
+}
+
+.attachment-empty {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+  margin-bottom: 6px;
+  color: #7a8986;
+  font-size: 12px;
+}
+
+.attachment-empty svg {
+  width: 15px;
+  height: 15px;
+}
+
+.attachment-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 7px;
+}
+
+.attachment-chip {
+  display: inline-grid;
+  grid-template-columns: 18px minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 7px;
+  max-width: min(320px, 100%);
+  min-height: 34px;
+  padding: 5px 5px 5px 8px;
+  border: 1px solid #bfd8d2;
+  border-radius: 8px;
+  color: #20343a;
+  background: #eef9f5;
+}
+
+.attachment-chip.error {
+  border-color: #efbbc7;
+  color: #7b243a;
+  background: #fff0f3;
+}
+
+.attachment-chip svg {
+  width: 16px;
+  height: 16px;
+}
+
+.attachment-chip span {
+  min-width: 0;
+}
+
+.attachment-chip strong,
+.attachment-chip small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip strong {
+  font-size: 12px;
+}
+
+.attachment-chip small {
+  color: #61716d;
+  font-size: 11px;
+}
+
+.attachment-chip button,
+.icon-button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #31504f;
+  background: transparent;
+}
+
+.attachment-chip button {
+  width: 24px;
+  height: 24px;
+}
+
+.attachment-chip button:hover,
+.icon-button:hover {
+  border-color: #bcd6d1;
+  background: #fff;
+}
+
+.composer-actions {
+  display: grid;
+  grid-template-columns: 42px 104px;
+  gap: 8px;
+  align-items: end;
+}
+
+.attach-button {
+  width: 42px;
+  height: 42px;
+  border-color: #cfdad7;
+  background: #fff;
+}
+
+.file-input {
+  display: none;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border: 1px dashed #16a37a;
+  border-radius: 8px;
+  color: #0b6b55;
+  background: rgb(240 251 247 / 92%);
+  font-size: 13px;
+  font-weight: 900;
+  pointer-events: none;
 }
 
 .command-menu {
@@ -1911,6 +2044,10 @@ svg {
 
   .send-button {
     width: 100%;
+  }
+
+  .composer-actions {
+    grid-template-columns: 42px minmax(0, 1fr);
   }
 
   .span-2 {

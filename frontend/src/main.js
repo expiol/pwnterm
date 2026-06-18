@@ -1,6 +1,6 @@
 import './style.css';
 import * as DesktopApp from '../wailsjs/go/main/DesktopApp';
-import { EventsOn } from '../wailsjs/runtime/runtime';
+import { EventsOn, OnFileDrop, OnFileDropOff } from '../wailsjs/runtime/runtime';
 
 const backend = createBackend();
 
@@ -32,6 +32,8 @@ const state = {
   activeTab: 'chat',
   status: '',
   composerText: '',
+  attachments: [],
+  dragActive: false,
   commandMenuOpen: false,
   commandIndex: 0,
   toolRepositoryOperations: {},
@@ -127,6 +129,10 @@ const uiText = {
       placeholder: '输入 / 选择任务模式，或直接描述要验证的目标、日志、代码路径...',
       running: '执行中',
       run: '运行',
+      attach: '添加文件',
+      attachmentDrop: '松开上传文件',
+      attachmentHint: '拖入文件或点击添加',
+      removeAttachment: '移除文件',
       emptyTitle: '启动一条验证链路',
       emptyDescription: '用 slash 命令选择研判模式，再提交资产线索、漏洞现象、日志片段或代码路径。模型推理、工具调用、证据回显和结论边界会进入同一条时间线。',
       roleAssistant: '安全助手',
@@ -354,6 +360,10 @@ const uiText = {
       placeholder: 'Type / to choose a workflow, or describe the target, logs, code path, or finding to validate...',
       running: 'Running',
       run: 'Run',
+      attach: 'Attach files',
+      attachmentDrop: 'Drop files to attach',
+      attachmentHint: 'Drop files here or click attach',
+      removeAttachment: 'Remove file',
       emptyTitle: 'Start a validation thread',
       emptyDescription: 'Choose a workflow with slash commands, then submit assets, vulnerability symptoms, logs, or code paths. Model reasoning, tool calls, evidence, and boundaries stay in one timeline.',
       roleAssistant: 'Security assistant',
@@ -547,6 +557,7 @@ let settingsAutoSaveTimer = 0;
 let settingsAutoSaveSequence = 0;
 let settingsStatusTimer = 0;
 const bottomFollowThreshold = 96;
+const maxComposerAttachments = 8;
 
 function currentLanguage() {
   return state.settings.language === 'en-US' ? 'en-US' : defaultLanguage;
@@ -818,15 +829,21 @@ function renderChat() {
         ${state.messages.length ? state.messages.map(renderMessage).join('') : renderEmptyState()}
       </div>
     </section>
-    <form class="composer" id="composer">
+    <form class="composer ${state.dragActive ? 'drag-active' : ''}" id="composer" style="--wails-drop-target: drop;">
       <div class="composer-input">
         <div class="command-menu-slot">${renderCommandMenu()}</div>
         <div class="composer-hint-slot">${renderCommandHint()}</div>
+        ${renderAttachmentTray()}
         <textarea id="prompt" rows="2" placeholder="${escapeAttr(t('chat.placeholder'))}" ${state.busy ? 'disabled' : ''}>${escapeHtml(state.composerText)}</textarea>
       </div>
-      <button class="send-button" type="submit" ${state.busy ? 'disabled' : ''}>
-        ${state.busy ? `${iconSpinner()} ${t('chat.running')}` : `${iconSend()} ${t('chat.run')}`}
-      </button>
+      <div class="composer-actions">
+        <button class="icon-button attach-button" type="button" id="attach-files" title="${escapeAttr(t('chat.attach'))}" aria-label="${escapeAttr(t('chat.attach'))}" ${state.busy ? 'disabled' : ''}>${iconPaperclip()}</button>
+        <input class="file-input" id="file-input" type="file" multiple />
+        <button class="send-button" type="submit" ${state.busy ? 'disabled' : ''}>
+          ${state.busy ? `${iconSpinner()} ${t('chat.running')}` : `${iconSend()} ${t('chat.run')}`}
+        </button>
+      </div>
+      ${state.dragActive ? `<div class="drop-overlay">${iconUpload()}<span>${t('chat.attachmentDrop')}</span></div>` : ''}
     </form>
   `;
 }
@@ -908,6 +925,28 @@ function renderCommandHint() {
     <div class="composer-hint active">
       <span class="command-badge ${escapeAttr(command.accent)}">${escapeHtml(command.command)}</span>
       <span>${escapeHtml(tf('chat.commandLoaded', command.label, command.detail))}</span>
+    </div>
+  `;
+}
+
+function renderAttachmentTray() {
+  if (!state.attachments.length) {
+    return `<div class="attachment-empty">${iconUpload()}<span>${t('chat.attachmentHint')}</span></div>`;
+  }
+  return `
+    <div class="attachment-tray">
+      ${state.attachments.map((attachment) => `
+        <span class="attachment-chip ${attachment.error ? 'error' : ''}" title="${escapeAttr(attachment.path || attachment.name || '')}">
+          ${iconFile()}
+          <span>
+            <strong>${escapeHtml(attachment.name || shortFileName(attachment.path))}</strong>
+            <small>${escapeHtml(attachment.error || formatFileSize(attachment.size))}</small>
+          </span>
+          <button type="button" data-remove-attachment="${escapeAttr(attachment.id)}" title="${escapeAttr(t('chat.removeAttachment'))}" aria-label="${escapeAttr(t('chat.removeAttachment'))}">
+            ${iconClose()}
+          </button>
+        </span>
+      `).join('')}
     </div>
   `;
 }
@@ -1329,6 +1368,8 @@ function bindChatEvents() {
     await sendPrompt();
   });
 
+  bindAttachmentEvents();
+
   const promptEl = document.querySelector('#prompt');
   promptEl?.addEventListener('input', (event) => {
     state.composerText = event.target.value;
@@ -1368,6 +1409,129 @@ function bindChatEvents() {
   });
 }
 
+function bindAttachmentEvents() {
+  const composer = document.querySelector('#composer');
+  const input = document.querySelector('#file-input');
+
+  document.querySelector('#attach-files')?.addEventListener('click', async () => {
+    if (state.busy) return;
+    if (backend.PickAttachmentFiles) {
+      try {
+        addAttachments(await backend.PickAttachmentFiles());
+      } catch (error) {
+        state.status = error?.message || String(error);
+        render();
+      }
+      return;
+    }
+    input?.click();
+  });
+
+  input?.addEventListener('change', async (event) => {
+    const files = Array.from(event.target.files || []);
+    addAttachments(files.map(fileToAttachment));
+    event.target.value = '';
+  });
+
+  document.querySelectorAll('[data-remove-attachment]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.attachments = state.attachments.filter((item) => item.id !== button.dataset.removeAttachment);
+      render();
+    });
+  });
+
+  if (!composer) return;
+  ['dragenter', 'dragover'].forEach((type) => {
+    composer.addEventListener(type, (event) => {
+      if (!hasDraggedFiles(event) || state.busy) return;
+      event.preventDefault();
+      state.dragActive = true;
+      composer.classList.add('drag-active');
+    });
+  });
+  ['dragleave', 'drop'].forEach((type) => {
+    composer.addEventListener(type, (event) => {
+      if (!hasDraggedFiles(event)) return;
+      state.dragActive = false;
+      composer.classList.remove('drag-active');
+    });
+  });
+  composer.addEventListener('drop', async (event) => {
+    if (!hasDraggedFiles(event) || state.busy) return;
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer?.files || []);
+    if (files.length && !backend.DescribeAttachmentPaths) {
+      addAttachments(files.map(fileToAttachment));
+    }
+  });
+}
+
+async function addDroppedPaths(paths) {
+  const cleanPaths = (paths || []).map((path) => String(path || '').trim()).filter(Boolean);
+  if (!cleanPaths.length || state.busy) return;
+  if (backend.DescribeAttachmentPaths) {
+    try {
+      addAttachments(await backend.DescribeAttachmentPaths(cleanPaths));
+      return;
+    } catch (error) {
+      state.status = error?.message || String(error);
+    }
+  }
+  addAttachments(cleanPaths.map((path) => ({
+    id: `path-${path}`,
+    path,
+    name: shortFileName(path),
+    size: 0,
+    mimeType: '',
+  })));
+}
+
+function addAttachments(nextAttachments) {
+  const merged = [...state.attachments];
+  for (const attachment of nextAttachments || []) {
+    const normalized = normalizeAttachment(attachment);
+    const key = normalized.path || normalized.id;
+    if (!key) continue;
+    const existing = merged.findIndex((item) => (item.path || item.id) === key);
+    if (existing >= 0) {
+      merged[existing] = normalized;
+    } else if (merged.length < maxComposerAttachments) {
+      merged.push(normalized);
+    }
+  }
+  state.attachments = merged;
+  state.dragActive = false;
+  render();
+}
+
+function normalizeAttachment(attachment) {
+  const path = String(attachment?.path || '').trim();
+  const name = String(attachment?.name || shortFileName(path) || 'file').trim();
+  return {
+    id: String(attachment?.id || path || `${name}-${Date.now()}-${Math.random()}`),
+    path,
+    name,
+    mimeType: String(attachment?.mimeType || attachment?.type || '').trim(),
+    size: Number(attachment?.size || 0),
+    error: String(attachment?.error || '').trim(),
+  };
+}
+
+function fileToAttachment(file) {
+  return normalizeAttachment({
+    id: `browser-file-${file.name}-${file.size}-${file.lastModified}`,
+    path: '',
+    name: file.name,
+    mimeType: file.type,
+    size: file.size,
+    error: backend.PickAttachmentFiles ? '' : 'Preview only: desktop runtime is required for file contents',
+  });
+}
+
+function hasDraggedFiles(event) {
+  return Array.from(event.dataTransfer?.types || []).includes('Files');
+}
+
 async function startEmptyConversation() {
   if (state.busy) return;
   await backend.ResetConversation();
@@ -1375,6 +1539,8 @@ async function startEmptyConversation() {
   state.activeSessionId = '';
   state.streamingMessageId = '';
   state.composerText = '';
+  state.attachments = [];
+  state.dragActive = false;
   state.commandMenuOpen = false;
   state.commandIndex = 0;
   state.busy = false;
@@ -1386,20 +1552,32 @@ async function startEmptyConversation() {
 async function sendPrompt() {
   const promptEl = document.querySelector('#prompt');
   const prompt = promptEl.value.trim();
-  if (!prompt || state.busy) return;
+  const attachments = state.attachments.filter((item) => !item.error);
+  if ((!prompt && !attachments.length) || state.busy) return;
+  const submittedAttachments = attachments;
 
   state.busy = true;
   state.streamingMessageId = '';
   state.commandMenuOpen = false;
   state.commandIndex = 0;
   state.composerText = '';
+  state.attachments = [];
+  state.dragActive = false;
   promptEl.value = '';
   render({ stickToBottom: true });
   try {
-    await backend.SendMessageStream(prompt);
+    if (backend.SendMessageStreamWithAttachments) {
+      await backend.SendMessageStreamWithAttachments(prompt, attachments);
+    } else {
+      const attachmentSummary = attachments.length
+        ? `\n\nUploaded files:\n${attachments.map((item) => `- ${item.name || shortFileName(item.path)}${item.path ? `: ${item.path}` : ''}`).join('\n')}`
+        : '';
+      await backend.SendMessageStream(`${prompt}${attachmentSummary}`);
+    }
   } catch (error) {
     state.busy = false;
     state.streamingMessageId = '';
+    state.attachments = submittedAttachments;
     state.messages.push({
       type: 'error',
       role: 'system',
@@ -2216,6 +2394,25 @@ function shortUrl(value) {
   return value.replace(/^https?:\/\//, '').replace(/\/$/, '');
 }
 
+function shortFileName(value) {
+  const text = String(value || '');
+  const parts = text.split(/[\\/]+/);
+  return parts[parts.length - 1] || text || 'file';
+}
+
+function formatFileSize(value) {
+  const size = Number(value || 0);
+  if (!Number.isFinite(size) || size <= 0) return '';
+  const units = ['B', 'KiB', 'MiB', 'GiB'];
+  let current = size;
+  let unit = 0;
+  while (current >= 1024 && unit < units.length - 1) {
+    current /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${current} ${units[unit]}` : `${current.toFixed(1)} ${units[unit]}`;
+}
+
 function shortPath(value) {
   if (!value) return t('misc.noWorkspace');
   const normalized = String(value).replaceAll('\\', '/');
@@ -2352,6 +2549,22 @@ function iconSend() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 20 18-8L3 4v6l11 2-11 2z"/></svg>';
 }
 
+function iconPaperclip() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.5a5 5 0 0 1 0-7.1l6.6-6.6a3.5 3.5 0 0 1 5 5l-7.3 7.3a2 2 0 0 1-2.8-2.8l6.6-6.6 1.4 1.4-6.6 6.6 1.4 1.4 7.3-7.3a1.5 1.5 0 0 0-2.1-2.1l-6.6 6.6a3 3 0 0 0 4.2 4.2l7.4-7.4 1.4 1.4-7.4 7.4a5 5 0 0 1-7.1 0z"/></svg>';
+}
+
+function iconUpload() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 16V7.8l-3.3 3.3-1.4-1.4L12 4l5.7 5.7-1.4 1.4L13 7.8V16zm-6 2h14v2H5z"/></svg>';
+}
+
+function iconFile() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v15H6zm8 2v5h4zm-6 0v16h10v-9h-6V4z"/></svg>';
+}
+
+function iconClose() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6.4 5 5.6 5.6L17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z"/></svg>';
+}
+
 function iconSpinner() {
   return '<svg class="spin" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 1-9.5 13h3A7 7 0 1 0 12 5z"/></svg>';
 }
@@ -2411,6 +2624,13 @@ bootstrap();
 backend.EventsOn?.('chat:event', applyChatEvent);
 backend.EventsOn?.('permission:request', applyPermissionRequest);
 backend.EventsOn?.('tool-repository:progress', applyToolRepositoryProgress);
+if (window.go?.main?.DesktopApp) {
+  OnFileDrop((x, y, paths) => {
+    state.dragActive = false;
+    addDroppedPaths(paths);
+  }, true);
+  window.addEventListener('beforeunload', () => OnFileDropOff());
+}
 
 function createBackend() {
   if (window.go?.main?.DesktopApp) {
@@ -2521,6 +2741,12 @@ function createBackend() {
         timestamp: Date.now(),
       });
       return 'preview';
+    },
+    async SendMessageStreamWithAttachments(prompt, attachments) {
+      const summary = (attachments || []).length
+        ? `${prompt}\n\n${(attachments || []).map((item) => `- ${item.name || shortFileName(item.path)}`).join('\n')}`
+        : prompt;
+      return this.SendMessageStream(summary);
     },
     async ResetConversation() {
       state.activeSessionId = '';

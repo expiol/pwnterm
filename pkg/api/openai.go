@@ -192,6 +192,13 @@ type openAIMessage struct {
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
 }
 
+type openAIContentPart struct {
+	Type     string            `json:"type"`
+	Text     string            `json:"text,omitempty"`
+	ImageURL *ContentBlockURL  `json:"image_url,omitempty"`
+	File     *ContentBlockFile `json:"file,omitempty"`
+}
+
 type openAITool struct {
 	Type     string         `json:"type"`
 	Function openAIFunction `json:"function"`
@@ -297,6 +304,7 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 		toolResults := make([]openAIMessage, 0)
 		assistant := openAIMessage{Role: msg.Role}
 		var textParts []string
+		var contentParts []openAIContentPart
 		var toolCalls []openAIToolCall
 
 		for _, block := range msg.Content {
@@ -304,6 +312,19 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 			case "text":
 				if block.Text != "" {
 					textParts = append(textParts, block.Text)
+					contentParts = append(contentParts, openAIContentPart{Type: "text", Text: block.Text})
+				}
+			case "image":
+				imageURL := block.ImageURL
+				if imageURL == nil && block.Source != nil && block.Source.Data != "" {
+					imageURL = &ContentBlockURL{URL: dataURL(block.Source.MediaType, block.Source.Data)}
+				}
+				if imageURL != nil && imageURL.URL != "" {
+					contentParts = append(contentParts, openAIContentPart{Type: "image_url", ImageURL: imageURL})
+				}
+			case "file":
+				if block.File != nil && block.File.FileData != "" {
+					contentParts = append(contentParts, openAIContentPart{Type: "file", File: block.File})
 				}
 			case "tool_use":
 				args := "{}"
@@ -336,9 +357,13 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 		} else if msg.Role == "user" && len(toolResults) > 0 && len(textParts) == 0 {
 			messages = append(messages, toolResults...)
 		} else {
+			var content interface{} = strings.Join(textParts, "\n")
+			if len(contentParts) > 0 && len(contentParts) != len(textParts) {
+				content = contentParts
+			}
 			messages = append(messages, openAIMessage{
 				Role:    msg.Role,
-				Content: strings.Join(textParts, "\n"),
+				Content: content,
 			})
 			messages = append(messages, toolResults...)
 		}
@@ -453,6 +478,13 @@ func contentBlocksToText(blocks []ContentBlock) string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+func dataURL(mediaType, data string) string {
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = "application/octet-stream"
+	}
+	return "data:" + mediaType + ";base64," + data
 }
 
 func defaultJSON(value string) string {

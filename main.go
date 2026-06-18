@@ -24,7 +24,10 @@ func main() {
 			Assets: assets,
 		},
 		BackgroundColour: options.NewRGB(248, 250, 252),
-		OnStartup:        app.Startup,
+		DragAndDrop: &options.DragAndDrop{
+			EnableFileDrop: true,
+		},
+		OnStartup: app.Startup,
 		Bind: []interface{}{
 			app,
 		},

@@ -81,6 +81,52 @@ func TestConvertToOpenAIRequest(t *testing.T) {
 	}
 }
 
+func TestConvertToOpenAIRequestWithAttachments(t *testing.T) {
+	req := MessageRequest{
+		Model: "gpt-4o-mini",
+		Messages: []Message{
+			{
+				Role: "user",
+				Content: []ContentBlock{
+					{Type: "text", Text: "analyze these"},
+					{
+						Type:     "image",
+						ImageURL: &ContentBlockURL{URL: "data:image/png;base64,abc"},
+					},
+					{
+						Type: "file",
+						File: &ContentBlockFile{
+							Filename: "report.pdf",
+							FileData: "data:application/pdf;base64,xyz",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got := convertToOpenAIRequest(req)
+	if len(got.Messages) != 1 {
+		t.Fatalf("message count = %d, want 1", len(got.Messages))
+	}
+	parts, ok := got.Messages[0].Content.([]openAIContentPart)
+	if !ok {
+		t.Fatalf("content type = %T, want []openAIContentPart", got.Messages[0].Content)
+	}
+	if len(parts) != 3 {
+		t.Fatalf("parts = %d, want 3", len(parts))
+	}
+	if parts[0].Type != "text" || parts[0].Text != "analyze these" {
+		t.Fatalf("text part = %#v", parts[0])
+	}
+	if parts[1].Type != "image_url" || parts[1].ImageURL == nil || parts[1].ImageURL.URL == "" {
+		t.Fatalf("image part = %#v", parts[1])
+	}
+	if parts[2].Type != "file" || parts[2].File == nil || parts[2].File.Filename != "report.pdf" {
+		t.Fatalf("file part = %#v", parts[2])
+	}
+}
+
 func TestConvertFromOpenAIResponse(t *testing.T) {
 	resp := openAIChatResponse{
 		ID:     "chatcmpl_1",
