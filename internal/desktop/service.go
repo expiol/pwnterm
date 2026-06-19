@@ -465,22 +465,6 @@ func (a *Service) finishStreamTurn(sessionID string, streamCtx context.Context) 
 	return next, true
 }
 
-func (a *Service) cancelAllStreamsLocked() {
-	for sessionID, stream := range a.streams {
-		if stream != nil && stream.cancel != nil {
-			stream.cancel()
-		}
-		delete(a.streams, sessionID)
-	}
-}
-
-func (a *Service) isSessionStreaming(sessionID string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	stream := a.streams[strings.TrimSpace(sessionID)]
-	return stream != nil && stream.running
-}
-
 // StopSession cancels the active streaming turn for one session.
 func (a *Service) StopSession(sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
@@ -2399,10 +2383,6 @@ func pathInsideDir(path, dir string) bool {
 	return rel != "." && rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
-func oneLine(value string) string {
-	return strings.Join(strings.Fields(value), " ")
-}
-
 func normalizeStreamError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
@@ -3557,14 +3537,6 @@ func desktopToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition 
 		})
 	}
 	return definitions
-}
-
-func stringify(value interface{}) string {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Sprint(value)
-	}
-	return string(data)
 }
 
 func defaultDesktopPermissionRules() []DesktopPermissionRule {
