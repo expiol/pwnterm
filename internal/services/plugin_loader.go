@@ -245,9 +245,9 @@ func validateManifest(manifest *types.PluginManifest) []string {
 }
 
 // loadMCPServers loads MCP servers from plugin configuration.
-func (l *PluginLoader) loadMCPServers(ctx context.Context, pluginName string, servers map[string]interface{}) error {
+func (l *PluginLoader) loadMCPServers(ctx context.Context, pluginName string, servers map[string]any) error {
 	for serverName, serverConfig := range servers {
-		configMap, ok := serverConfig.(map[string]interface{})
+		configMap, ok := serverConfig.(map[string]any)
 		if !ok {
 			return fmt.Errorf("invalid MCP server config for '%s'", serverName)
 		}
@@ -272,7 +272,7 @@ func (l *PluginLoader) loadMCPServers(ctx context.Context, pluginName string, se
 }
 
 // convertToMCPConfig converts a map to an MCP server config.
-func convertToMCPConfig(configMap map[string]interface{}) mcp.McpServerConfig {
+func convertToMCPConfig(configMap map[string]any) mcp.McpServerConfig {
 	// Check for URL-based config
 	if url, ok := configMap["url"].(string); ok {
 		transport := mcp.TransportSSE
@@ -300,14 +300,14 @@ func convertToMCPConfig(configMap map[string]interface{}) mcp.McpServerConfig {
 }
 
 // convertHeaders converts headers from interface.
-func convertHeaders(headers interface{}) map[string]string {
+func convertHeaders(headers any) map[string]string {
 	if headers == nil {
 		return nil
 	}
 	if h, ok := headers.(map[string]string); ok {
 		return h
 	}
-	if h, ok := headers.(map[string]interface{}); ok {
+	if h, ok := headers.(map[string]any); ok {
 		result := make(map[string]string)
 		for k, v := range h {
 			if vs, ok := v.(string); ok {
@@ -320,14 +320,14 @@ func convertHeaders(headers interface{}) map[string]string {
 }
 
 // convertArgs converts args from interface.
-func convertArgs(args interface{}) []string {
+func convertArgs(args any) []string {
 	if args == nil {
 		return nil
 	}
 	if a, ok := args.([]string); ok {
 		return a
 	}
-	if a, ok := args.([]interface{}); ok {
+	if a, ok := args.([]any); ok {
 		result := make([]string, 0, len(a))
 		for _, v := range a {
 			if vs, ok := v.(string); ok {
@@ -340,14 +340,14 @@ func convertArgs(args interface{}) []string {
 }
 
 // convertEnv converts env from interface.
-func convertEnv(env interface{}) map[string]string {
+func convertEnv(env any) map[string]string {
 	if env == nil {
 		return nil
 	}
 	if e, ok := env.(map[string]string); ok {
 		return e
 	}
-	if e, ok := env.(map[string]interface{}); ok {
+	if e, ok := env.(map[string]any); ok {
 		result := make(map[string]string)
 		for k, v := range e {
 			if vs, ok := v.(string); ok {
@@ -360,13 +360,13 @@ func convertEnv(env interface{}) map[string]string {
 }
 
 // loadHooks loads hooks from plugin configuration.
-func (l *PluginLoader) loadHooks(pluginName string, hooksConfig map[string]interface{}) error {
+func (l *PluginLoader) loadHooks(pluginName string, hooksConfig map[string]any) error {
 	for eventName, hookConfig := range hooksConfig {
 		if !hooks.IsHookEvent(eventName) {
 			return fmt.Errorf("invalid hook event: %s", eventName)
 		}
 
-		configMap, ok := hookConfig.(map[string]interface{})
+		configMap, ok := hookConfig.(map[string]any)
 		if !ok {
 			continue
 		}
@@ -386,7 +386,7 @@ func (l *PluginLoader) loadHooks(pluginName string, hooksConfig map[string]inter
 }
 
 // createHookHandler creates a hook handler from plugin configuration.
-func createHookHandler(pluginName, command string, config map[string]interface{}) hooks.HookHandler {
+func createHookHandler(pluginName, command string, config map[string]any) hooks.HookHandler {
 	return func(ctx context.Context, input hooks.HookInput) (hooks.HookOutput, error) {
 		// Execute the hook command
 		// This is a simplified implementation - in production, this would
@@ -470,11 +470,11 @@ type PluginToolWrapper struct {
 	description string
 	inputSchema types.ToolInputJSONSchema
 	pluginName  string
-	handler     func(ctx context.Context, args map[string]interface{}) (interface{}, error)
+	handler     func(ctx context.Context, args map[string]any) (any, error)
 }
 
 // NewPluginToolWrapper creates a new plugin tool wrapper.
-func NewPluginToolWrapper(pluginName, toolName, description string, schema types.ToolInputJSONSchema, handler func(ctx context.Context, args map[string]interface{}) (interface{}, error)) *PluginToolWrapper {
+func NewPluginToolWrapper(pluginName, toolName, description string, schema types.ToolInputJSONSchema, handler func(ctx context.Context, args map[string]any) (any, error)) *PluginToolWrapper {
 	return &PluginToolWrapper{
 		name:        fmt.Sprintf("plugin__%s__%s", pluginName, toolName),
 		description: description,
@@ -500,7 +500,7 @@ func (t *PluginToolWrapper) GetInputSchema() types.ToolInputJSONSchema {
 }
 
 // Call executes the plugin tool.
-func (t *PluginToolWrapper) Call(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+func (t *PluginToolWrapper) Call(ctx context.Context, args map[string]any) (any, error) {
 	if t.handler == nil {
 		return nil, fmt.Errorf("plugin tool '%s' has no handler", t.name)
 	}

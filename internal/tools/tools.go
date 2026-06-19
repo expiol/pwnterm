@@ -26,22 +26,22 @@ import (
 // =============================================================================
 
 // convertSchema converts a map[string]interface{} to ToolInputJSONSchema
-func convertSchema(schema map[string]interface{}) types.ToolInputJSONSchema {
+func convertSchema(schema map[string]any) types.ToolInputJSONSchema {
 	result := types.ToolInputJSONSchema{}
 	if t, ok := schema["type"].(string); ok {
 		result.Type = t
 	}
-	if props, ok := schema["properties"].(map[string]interface{}); ok {
-		result.Properties = make(map[string]map[string]interface{})
+	if props, ok := schema["properties"].(map[string]any); ok {
+		result.Properties = make(map[string]map[string]any)
 		for k, v := range props {
-			if m, ok := v.(map[string]interface{}); ok {
+			if m, ok := v.(map[string]any); ok {
 				result.Properties[k] = m
 			}
 		}
 	}
 	if req, ok := schema["required"].([]string); ok {
 		result.Required = req
-	} else if req, ok := schema["required"].([]interface{}); ok {
+	} else if req, ok := schema["required"].([]any); ok {
 		result.Required = make([]string, 0, len(req))
 		for _, r := range req {
 			if s, ok := r.(string); ok {
@@ -98,8 +98,8 @@ func (t *BaseTool) UserFacingName(input json.RawMessage) string {
 	return t.name
 }
 
-func (t *BaseTool) MapToolResultToAPI(content interface{}, toolUseID string) (interface{}, error) {
-	return map[string]interface{}{
+func (t *BaseTool) MapToolResultToAPI(content any, toolUseID string) (any, error) {
+	return map[string]any{
 		"type":        "tool_result",
 		"tool_use_id": toolUseID,
 		"content":     content,
@@ -138,7 +138,7 @@ func NewBashTool() *BashTool {
 }
 
 // Call executes the bash command.
-func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Command      string `json:"command"`
 		Timeout      int    `json:"timeout,omitempty"`
@@ -247,7 +247,7 @@ func NewFileReadTool() *FileReadTool {
 }
 
 // Call reads the file content.
-func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		TargetFile string `json:"target_file"`
 		Offset     int    `json:"offset,omitempty"`
@@ -331,7 +331,7 @@ func NewFileWriteTool() *FileWriteTool {
 }
 
 // Call writes content to the file.
-func (t *FileWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *FileWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		FilePath string `json:"file_path"`
 		Contents string `json:"contents"`
@@ -400,7 +400,7 @@ func NewFileEditTool() *FileEditTool {
 }
 
 // Call edits the file.
-func (t *FileEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *FileEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		FilePath   string `json:"file_path"`
 		OldString  string `json:"old_string"`
@@ -492,7 +492,7 @@ func NewGlobTool() *GlobTool {
 }
 
 // Call finds matching files.
-func (t *GlobTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *GlobTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Pattern         string `json:"pattern"`
 		TargetDirectory string `json:"target_directory,omitempty"`
@@ -553,7 +553,7 @@ func NewGrepTool() *GrepTool {
 }
 
 // Call searches for the pattern.
-func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Pattern         string `json:"pattern"`
 		Path            string `json:"path,omitempty"`
@@ -645,7 +645,7 @@ func NewWebFetchTool() *WebFetchTool {
 }
 
 // Call fetches content from URLs.
-func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		URLs []string `json:"urls"`
 	}
@@ -769,7 +769,7 @@ func NewTodoWriteTool() *TodoWriteTool {
 }
 
 // Call updates the todo list.
-func (t *TodoWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *TodoWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Todos []TodoItem `json:"todos"`
 		Merge bool       `json:"merge,omitempty"`
@@ -846,7 +846,7 @@ func NewMultiEditTool() *MultiEditTool {
 			description: "Perform multiple edits on a single file in one operation",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"file_path": {
 						"type":        "string",
 						"description": "The path to the file to modify",
@@ -865,7 +865,7 @@ func NewMultiEditTool() *MultiEditTool {
 }
 
 // Call performs multiple edits on the file.
-func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		FilePath string               `json:"file_path"`
 		Edits    []MultiEditOperation `json:"edits"`

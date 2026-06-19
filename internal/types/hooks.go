@@ -88,17 +88,17 @@ type HookSpecificOutput struct {
 	HookEventName HookEvent `json:"hookEventName"`
 
 	// PreToolUse fields
-	PermissionDecision       *string                `json:"permissionDecision,omitempty"`
-	PermissionDecisionReason string                 `json:"permissionDecisionReason,omitempty"`
-	UpdatedInput             map[string]interface{} `json:"updatedInput,omitempty"`
-	AdditionalContext        string                 `json:"additionalContext,omitempty"`
+	PermissionDecision       *string        `json:"permissionDecision,omitempty"`
+	PermissionDecisionReason string         `json:"permissionDecisionReason,omitempty"`
+	UpdatedInput             map[string]any `json:"updatedInput,omitempty"`
+	AdditionalContext        string         `json:"additionalContext,omitempty"`
 
 	// SessionStart fields
 	InitialUserMessage string   `json:"initialUserMessage,omitempty"`
 	WatchPaths         []string `json:"watchPaths,omitempty"`
 
 	// PostToolUse fields
-	UpdatedMCPToolOutput interface{} `json:"updatedMCPToolOutput,omitempty"`
+	UpdatedMCPToolOutput any `json:"updatedMCPToolOutput,omitempty"`
 
 	// PermissionDenied fields
 	Retry *bool `json:"retry,omitempty"`
@@ -107,8 +107,8 @@ type HookSpecificOutput struct {
 	PermissionRequestResult *PermissionRequestResult `json:"permissionRequestResult,omitempty"`
 
 	// Elicitation/ElicitationResult fields
-	Action  string                 `json:"action,omitempty"` // accept | decline | cancel
-	Content map[string]interface{} `json:"content,omitempty"`
+	Action  string         `json:"action,omitempty"` // accept | decline | cancel
+	Content map[string]any `json:"content,omitempty"`
 
 	// WorktreeCreate fields
 	WorktreePath string `json:"worktreePath,omitempty"`
@@ -142,11 +142,11 @@ func (h *HookJSONOutput) IsAsync() bool {
 
 // PermissionRequestResult represents the result of a permission request hook.
 type PermissionRequestResult struct {
-	Behavior           string                 `json:"behavior"` // allow | deny
-	UpdatedInput       map[string]interface{} `json:"updatedInput,omitempty"`
-	UpdatedPermissions []PermissionUpdate     `json:"updatedPermissions,omitempty"`
-	Message            string                 `json:"message,omitempty"`
-	Interrupt          *bool                  `json:"interrupt,omitempty"`
+	Behavior           string             `json:"behavior"` // allow | deny
+	UpdatedInput       map[string]any     `json:"updatedInput,omitempty"`
+	UpdatedPermissions []PermissionUpdate `json:"updatedPermissions,omitempty"`
+	Message            string             `json:"message,omitempty"`
+	Interrupt          *bool              `json:"interrupt,omitempty"`
 }
 
 // HookCallback is a function that implements a hook.
@@ -185,8 +185,8 @@ type HookBlockingError struct {
 
 // HookResult represents the result of hook execution.
 type HookResult struct {
-	Message                      interface{}              `json:"message,omitempty"`
-	SystemMessage                interface{}              `json:"systemMessage,omitempty"`
+	Message                      any                      `json:"message,omitempty"`
+	SystemMessage                any                      `json:"systemMessage,omitempty"`
 	BlockingError                *HookBlockingError       `json:"blockingError,omitempty"`
 	Outcome                      string                   `json:"outcome"` // success | blocking | non_blocking_error | cancelled
 	PreventContinuation          bool                     `json:"preventContinuation,omitempty"`
@@ -195,15 +195,15 @@ type HookResult struct {
 	HookPermissionDecisionReason string                   `json:"hookPermissionDecisionReason,omitempty"`
 	AdditionalContext            string                   `json:"additionalContext,omitempty"`
 	InitialUserMessage           string                   `json:"initialUserMessage,omitempty"`
-	UpdatedInput                 map[string]interface{}   `json:"updatedInput,omitempty"`
-	UpdatedMCPToolOutput         interface{}              `json:"updatedMCPToolOutput,omitempty"`
+	UpdatedInput                 map[string]any           `json:"updatedInput,omitempty"`
+	UpdatedMCPToolOutput         any                      `json:"updatedMCPToolOutput,omitempty"`
 	PermissionRequestResult      *PermissionRequestResult `json:"permissionRequestResult,omitempty"`
 	Retry                        *bool                    `json:"retry,omitempty"`
 }
 
 // AggregatedHookResult combines results from multiple hooks.
 type AggregatedHookResult struct {
-	Message                      interface{}              `json:"message,omitempty"`
+	Message                      any                      `json:"message,omitempty"`
 	BlockingErrors               []HookBlockingError      `json:"blockingErrors,omitempty"`
 	PreventContinuation          bool                     `json:"preventContinuation,omitempty"`
 	StopReason                   string                   `json:"stopReason,omitempty"`
@@ -211,24 +211,24 @@ type AggregatedHookResult struct {
 	PermissionBehavior           string                   `json:"permissionBehavior,omitempty"`
 	AdditionalContexts           []string                 `json:"additionalContexts,omitempty"`
 	InitialUserMessage           string                   `json:"initialUserMessage,omitempty"`
-	UpdatedInput                 map[string]interface{}   `json:"updatedInput,omitempty"`
-	UpdatedMCPToolOutput         interface{}              `json:"updatedMCPToolOutput,omitempty"`
+	UpdatedInput                 map[string]any           `json:"updatedInput,omitempty"`
+	UpdatedMCPToolOutput         any                      `json:"updatedMCPToolOutput,omitempty"`
 	PermissionRequestResult      *PermissionRequestResult `json:"permissionRequestResult,omitempty"`
 	Retry                        *bool                    `json:"retry,omitempty"`
 }
 
 // HookInput represents the input passed to a hook.
 type HookInput struct {
-	EventName    HookEvent              `json:"eventName"`
-	ToolName     string                 `json:"toolName,omitempty"`
-	ToolInput    map[string]interface{} `json:"toolInput,omitempty"`
-	ToolUseId    string                 `json:"toolUseId,omitempty"`
-	Prompt       string                 `json:"prompt,omitempty"`
-	Reason       string                 `json:"reason,omitempty"`
-	Notification string                 `json:"notification,omitempty"`
-	NewCwd       string                 `json:"newCwd,omitempty"`
-	ChangedFiles []string               `json:"changedFiles,omitempty"`
-	WorktreePath string                 `json:"worktreePath,omitempty"`
-	SessionId    string                 `json:"sessionId,omitempty"`
-	AgentId      string                 `json:"agentId,omitempty"`
+	EventName    HookEvent      `json:"eventName"`
+	ToolName     string         `json:"toolName,omitempty"`
+	ToolInput    map[string]any `json:"toolInput,omitempty"`
+	ToolUseId    string         `json:"toolUseId,omitempty"`
+	Prompt       string         `json:"prompt,omitempty"`
+	Reason       string         `json:"reason,omitempty"`
+	Notification string         `json:"notification,omitempty"`
+	NewCwd       string         `json:"newCwd,omitempty"`
+	ChangedFiles []string       `json:"changedFiles,omitempty"`
+	WorktreePath string         `json:"worktreePath,omitempty"`
+	SessionId    string         `json:"sessionId,omitempty"`
+	AgentId      string         `json:"agentId,omitempty"`
 }

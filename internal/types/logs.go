@@ -42,16 +42,16 @@ type LogOption struct {
 
 // SerializedMessage represents a message serialized to the transcript.
 type SerializedMessage struct {
-	Cwd        string      `json:"cwd"`
-	UserType   string      `json:"userType"`
-	Entrypoint string      `json:"entrypoint,omitempty"`
-	SessionId  string      `json:"sessionId"`
-	Timestamp  string      `json:"timestamp"`
-	Version    string      `json:"version"`
-	GitBranch  string      `json:"gitBranch,omitempty"`
-	Slug       string      `json:"slug,omitempty"`
-	Role       string      `json:"role"`
-	Content    interface{} `json:"content"`
+	Cwd        string `json:"cwd"`
+	UserType   string `json:"userType"`
+	Entrypoint string `json:"entrypoint,omitempty"`
+	SessionId  string `json:"sessionId"`
+	Timestamp  string `json:"timestamp"`
+	Version    string `json:"version"`
+	GitBranch  string `json:"gitBranch,omitempty"`
+	Slug       string `json:"slug,omitempty"`
+	Role       string `json:"role"`
+	Content    any    `json:"content"`
 }
 
 // SummaryMessage represents a summary entry in the transcript.

@@ -7,7 +7,7 @@ import (
 )
 
 func TestBuildCompactPromptFromMessagesRendersToolBlocks(t *testing.T) {
-	content, err := json.Marshal([]map[string]interface{}{
+	content, err := json.Marshal([]map[string]any{
 		{"type": "text", "text": "inspect this"},
 		{"type": "tool_use", "name": "Bash", "input": map[string]string{"command": "ls"}},
 		{"type": "tool_result", "tool_use_id": "call_1", "content": "file list"},

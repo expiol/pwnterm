@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"sync"
 	"time"
 
 	"autopentest-go/internal/constants"
@@ -14,7 +15,7 @@ import (
 
 // BootstrapResponse represents the response from the bootstrap API
 type BootstrapResponse struct {
-	ClientData             interface{}             `json:"client_data,omitempty"`
+	ClientData             any                     `json:"client_data,omitempty"`
 	AdditionalModelOptions []AdditionalModelOption `json:"additional_model_options,omitempty"`
 }
 
@@ -35,13 +36,29 @@ type rawAdditionalModelOption struct {
 // GlobalConfig represents the global configuration structure
 // This is a simplified version - the actual implementation would have more fields
 type GlobalConfig struct {
-	ClientDataCache             interface{}             `json:"client_data_cache,omitempty"`
+	ClientDataCache             any                     `json:"client_data_cache,omitempty"`
 	AdditionalModelOptionsCache []AdditionalModelOption `json:"additional_model_options_cache,omitempty"`
 }
 
 // ConfigManager handles configuration management
 // This is a placeholder - the actual implementation would be more complex
-var configManager = &GlobalConfig{}
+var (
+	configManagerValue *GlobalConfig
+	configManagerOnce  sync.Once
+)
+
+// configManager lazily loads the global config from disk on first access,
+// avoiding filesystem side effects at package-import time.
+func configManager() *GlobalConfig {
+	configManagerOnce.Do(func() {
+		if config, err := loadGlobalConfig(); err == nil && config != nil {
+			configManagerValue = config
+		} else {
+			configManagerValue = &GlobalConfig{}
+		}
+	})
+	return configManagerValue
+}
 
 // fetchBootstrapAPI fetches bootstrap data from the API
 func fetchBootstrapAPI(apiKey, oauthToken string, isSubscriber bool) (*BootstrapResponse, error) {
@@ -113,7 +130,7 @@ func fetchBootstrapAPI(apiKey, oauthToken string, isSubscriber bool) (*Bootstrap
 
 	// Parse raw response
 	var rawResponse struct {
-		ClientData             interface{}                `json:"client_data,omitempty"`
+		ClientData             any                        `json:"client_data,omitempty"`
 		AdditionalModelOptions []rawAdditionalModelOption `json:"additional_model_options,omitempty"`
 	}
 	if err := json.Unmarshal(body, &rawResponse); err != nil {
@@ -158,17 +175,18 @@ func FetchBootstrapData(apiKey, oauthToken string, isSubscriber bool) error {
 	}
 
 	// Only persist if data actually changed — avoids a config write on every startup.
-	if reflect.DeepEqual(configManager.ClientDataCache, clientData) &&
-		reflect.DeepEqual(configManager.AdditionalModelOptionsCache, additionalModelOptions) {
+	cfg := configManager()
+	if reflect.DeepEqual(cfg.ClientDataCache, clientData) &&
+		reflect.DeepEqual(cfg.AdditionalModelOptionsCache, additionalModelOptions) {
 		return nil
 	}
 
 	// Update config
-	configManager.ClientDataCache = clientData
-	configManager.AdditionalModelOptionsCache = additionalModelOptions
+	cfg.ClientDataCache = clientData
+	cfg.AdditionalModelOptionsCache = additionalModelOptions
 
 	// Persist to disk
-	if err := saveGlobalConfig(configManager); err != nil {
+	if err := saveGlobalConfig(cfg); err != nil {
 		// Log warning but don't fail
 		utils.Warnf("failed to save config: %v", err)
 	}
@@ -177,13 +195,13 @@ func FetchBootstrapData(apiKey, oauthToken string, isSubscriber bool) error {
 }
 
 // GetClientDataCache returns the cached client data
-func GetClientDataCache() interface{} {
-	return configManager.ClientDataCache
+func GetClientDataCache() any {
+	return configManager().ClientDataCache
 }
 
 // GetAdditionalModelOptionsCache returns the cached additional model options
 func GetAdditionalModelOptionsCache() []AdditionalModelOption {
-	return configManager.AdditionalModelOptionsCache
+	return configManager().AdditionalModelOptionsCache
 }
 
 // ========================================
@@ -232,12 +250,4 @@ func loadGlobalConfig() (*GlobalConfig, error) {
 func getGlobalConfigPath() string {
 	configHome := utils.GetAutoPentestConfigHome()
 	return configHome + "/config.json"
-}
-
-// init initializes the config manager
-func init() {
-	// Load existing config on startup
-	if config, err := loadGlobalConfig(); err == nil && config != nil {
-		configManager = config
-	}
 }

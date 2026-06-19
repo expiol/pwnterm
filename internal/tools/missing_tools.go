@@ -36,7 +36,7 @@ func NewMCPTool() *MCPTool {
 }
 
 // Call executes the MCP tool (overridden in mcpClient).
-func (t *MCPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *MCPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	return &types.ToolResult{
 		Output: "",
 	}, nil
@@ -83,7 +83,7 @@ func NewAgentTool() *AgentTool {
 			description: "Spawn a sub-agent to handle complex, multi-step tasks autonomously",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"description": {
 						"type":        "string",
 						"description": "A short (3-5 word) description of the task",
@@ -115,7 +115,7 @@ func NewAgentTool() *AgentTool {
 }
 
 // Call spawns a sub-agent.
-func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Description     string `json:"description"`
 		Prompt          string `json:"prompt"`
@@ -220,6 +220,6 @@ func (t *REPLTool) GetPrimitiveTools() []types.Tool {
 }
 
 // Call is not implemented for REPL tool.
-func (t *REPLTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *REPLTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	return nil, fmt.Errorf("REPLTool is not directly callable")
 }

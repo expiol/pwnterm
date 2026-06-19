@@ -17,8 +17,6 @@ import (
 
 // AppState represents the global application state.
 type AppState struct {
-	mu sync.RWMutex `json:"-"`
-
 	// Session info
 	SessionID    string `json:"session_id"`
 	SessionStart int64  `json:"session_start"`
@@ -45,7 +43,7 @@ type AppState struct {
 	Features map[string]bool `json:"features,omitempty"`
 
 	// Custom data
-	Custom map[string]interface{} `json:"custom,omitempty"`
+	Custom map[string]any `json:"custom,omitempty"`
 }
 
 // StateManager manages application state.
@@ -65,7 +63,7 @@ func NewStateManager() *StateManager {
 		state: &AppState{
 			SessionStart: 0, // Will be set on init
 			Features:     make(map[string]bool),
-			Custom:       make(map[string]interface{}),
+			Custom:       make(map[string]any),
 		},
 	}
 }
@@ -164,7 +162,7 @@ func (sm *StateManager) GetFeature(name string) bool {
 }
 
 // GetCustom returns a custom value.
-func (sm *StateManager) GetCustom(key string) (interface{}, bool) {
+func (sm *StateManager) GetCustom(key string) (any, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	val, ok := sm.state.Custom[key]
@@ -224,12 +222,12 @@ func (sm *StateManager) SetFeature(name string, enabled bool) error {
 }
 
 // SetCustom sets a custom value.
-func (sm *StateManager) SetCustom(key string, value interface{}) error {
+func (sm *StateManager) SetCustom(key string, value any) error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
 	if sm.state.Custom == nil {
-		sm.state.Custom = make(map[string]interface{})
+		sm.state.Custom = make(map[string]any)
 	}
 	sm.state.Custom[key] = value
 	return sm.save()
@@ -268,7 +266,7 @@ func (sm *StateManager) Reset() error {
 		UserType:         string(utils.GetUserType()),
 		SubscriptionType: string(utils.GetSubscriptionType()),
 		Features:         make(map[string]bool),
-		Custom:           make(map[string]interface{}),
+		Custom:           make(map[string]any),
 	}
 
 	return sm.save()
@@ -281,7 +279,7 @@ func (sm *StateManager) Clear() error {
 
 	sm.state = &AppState{
 		Features: make(map[string]bool),
-		Custom:   make(map[string]interface{}),
+		Custom:   make(map[string]any),
 	}
 
 	if sm.path != "" {

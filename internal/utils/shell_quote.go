@@ -29,7 +29,7 @@ type ShellQuoteResult struct {
 // =============================================================================
 
 // TryQuoteShellArgs attempts to quote shell arguments safely.
-func TryQuoteShellArgs(args []interface{}) ShellQuoteResult {
+func TryQuoteShellArgs(args []any) ShellQuoteResult {
 	var validated []string
 
 	for i, arg := range args {

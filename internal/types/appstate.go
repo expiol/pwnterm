@@ -264,9 +264,9 @@ type ElicitationState struct {
 
 // ElicitationRequest represents an elicitation request from an MCP server.
 type ElicitationRequest struct {
-	Id         string                 `json:"id"`
-	ServerName string                 `json:"serverName"`
-	Params     map[string]interface{} `json:"params"`
+	Id         string         `json:"id"`
+	ServerName string         `json:"serverName"`
+	Params     map[string]any `json:"params"`
 }
 
 // SessionHooksState tracks session hooks.

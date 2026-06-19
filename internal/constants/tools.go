@@ -438,19 +438,19 @@ When in doubt, use this tool. Being proactive with task management demonstrates 
 // =============================================================================
 
 // GetBashToolSchema returns the input schema for the Bash tool
-func GetBashToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetBashToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"command": map[string]interface{}{
+		"properties": map[string]any{
+			"command": map[string]any{
 				"type":        "string",
 				"description": "The command to execute",
 			},
-			"timeout": map[string]interface{}{
+			"timeout": map[string]any{
 				"type":        "number",
 				"description": "Timeout in milliseconds",
 			},
-			"is_background": map[string]interface{}{
+			"is_background": map[string]any{
 				"type":        "boolean",
 				"description": "Run command in background",
 			},
@@ -460,23 +460,23 @@ func GetBashToolSchema() map[string]interface{} {
 }
 
 // GetReadToolSchema returns the input schema for the Read tool
-func GetReadToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetReadToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"target_file": map[string]interface{}{
+		"properties": map[string]any{
+			"target_file": map[string]any{
 				"type":        "string",
 				"description": "The absolute path of the file to read",
 			},
-			"offset": map[string]interface{}{
+			"offset": map[string]any{
 				"type":        "number",
 				"description": "Line number to start reading from",
 			},
-			"limit": map[string]interface{}{
+			"limit": map[string]any{
 				"type":        "number",
 				"description": "Number of lines to read (max 2000)",
 			},
-			"pages": map[string]interface{}{
+			"pages": map[string]any{
 				"type":        "string",
 				"description": "Page range for PDF files (e.g., \"1-5\", \"1,3,5\")",
 			},
@@ -486,15 +486,15 @@ func GetReadToolSchema() map[string]interface{} {
 }
 
 // GetWriteToolSchema returns the input schema for the Write tool
-func GetWriteToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetWriteToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"file_path": map[string]interface{}{
+		"properties": map[string]any{
+			"file_path": map[string]any{
 				"type":        "string",
 				"description": "The path of the file to write",
 			},
-			"contents": map[string]interface{}{
+			"contents": map[string]any{
 				"type":        "string",
 				"description": "The contents to write",
 			},
@@ -504,23 +504,23 @@ func GetWriteToolSchema() map[string]interface{} {
 }
 
 // GetEditToolSchema returns the input schema for the Edit tool
-func GetEditToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetEditToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"file_path": map[string]interface{}{
+		"properties": map[string]any{
+			"file_path": map[string]any{
 				"type":        "string",
 				"description": "The path of the file to modify",
 			},
-			"old_string": map[string]interface{}{
+			"old_string": map[string]any{
 				"type":        "string",
 				"description": "The text to replace",
 			},
-			"new_string": map[string]interface{}{
+			"new_string": map[string]any{
 				"type":        "string",
 				"description": "The text to replace with",
 			},
-			"replace_all": map[string]interface{}{
+			"replace_all": map[string]any{
 				"type":        "boolean",
 				"description": "Replace all occurrences",
 			},
@@ -530,15 +530,15 @@ func GetEditToolSchema() map[string]interface{} {
 }
 
 // GetGlobToolSchema returns the input schema for the Glob tool
-func GetGlobToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetGlobToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"pattern": map[string]interface{}{
+		"properties": map[string]any{
+			"pattern": map[string]any{
 				"type":        "string",
 				"description": "The glob pattern to match",
 			},
-			"target_directory": map[string]interface{}{
+			"target_directory": map[string]any{
 				"type":        "string",
 				"description": "The directory to search in",
 			},
@@ -548,36 +548,36 @@ func GetGlobToolSchema() map[string]interface{} {
 }
 
 // GetGrepToolSchema returns the input schema for the Grep tool
-func GetGrepToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetGrepToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"pattern": map[string]interface{}{
+		"properties": map[string]any{
+			"pattern": map[string]any{
 				"type":        "string",
 				"description": "The regular expression pattern to search",
 			},
-			"path": map[string]interface{}{
+			"path": map[string]any{
 				"type":        "string",
 				"description": "File or directory to search in",
 			},
-			"glob": map[string]interface{}{
+			"glob": map[string]any{
 				"type":        "string",
 				"description": "Glob pattern to filter files (e.g., \"*.js\", \"**/*.tsx\")",
 			},
-			"type": map[string]interface{}{
+			"type": map[string]any{
 				"type":        "string",
 				"description": "File type filter (e.g., \"js\", \"py\", \"rust\")",
 			},
-			"output_mode": map[string]interface{}{
+			"output_mode": map[string]any{
 				"type":        "string",
 				"enum":        []string{"content", "files_with_matches", "count"},
 				"description": "Output mode",
 			},
-			"case_insensitive": map[string]interface{}{
+			"case_insensitive": map[string]any{
 				"type":        "boolean",
 				"description": "Case-insensitive search",
 			},
-			"multiline": map[string]interface{}{
+			"multiline": map[string]any{
 				"type":        "boolean",
 				"description": "Enable cross-line pattern matching",
 			},
@@ -587,15 +587,15 @@ func GetGrepToolSchema() map[string]interface{} {
 }
 
 // GetWebFetchToolSchema returns the input schema for the WebFetch tool
-func GetWebFetchToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetWebFetchToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"url": map[string]interface{}{
+		"properties": map[string]any{
+			"url": map[string]any{
 				"type":        "string",
 				"description": "The URL to fetch (must be a fully-formed valid URL)",
 			},
-			"prompt": map[string]interface{}{
+			"prompt": map[string]any{
 				"type":        "string",
 				"description": "The prompt describing what information to extract from the page",
 			},
@@ -605,24 +605,24 @@ func GetWebFetchToolSchema() map[string]interface{} {
 }
 
 // GetTodoWriteToolSchema returns the input schema for the TodoWrite tool
-func GetTodoWriteToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetTodoWriteToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"todos": map[string]interface{}{
+		"properties": map[string]any{
+			"todos": map[string]any{
 				"type": "array",
-				"items": map[string]interface{}{
+				"items": map[string]any{
 					"type": "object",
-					"properties": map[string]interface{}{
-						"id": map[string]interface{}{
+					"properties": map[string]any{
+						"id": map[string]any{
 							"type":        "string",
 							"description": "Unique identifier",
 						},
-						"content": map[string]interface{}{
+						"content": map[string]any{
 							"type":        "string",
 							"description": "Task description",
 						},
-						"status": map[string]interface{}{
+						"status": map[string]any{
 							"type":        "string",
 							"enum":        []string{"pending", "in_progress", "completed", "cancelled"},
 							"description": "Task status",
@@ -632,7 +632,7 @@ func GetTodoWriteToolSchema() map[string]interface{} {
 				},
 				"description": "Array of todo items",
 			},
-			"merge": map[string]interface{}{
+			"merge": map[string]any{
 				"type":        "boolean",
 				"description": "Merge with existing todos",
 			},
@@ -741,11 +741,11 @@ Plan mode note: In plan mode, use this tool to clarify requirements or choose be
 )
 
 // GetEnterPlanModeToolSchema returns the input schema for the EnterPlanMode tool
-func GetEnterPlanModeToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetEnterPlanModeToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"goal": map[string]interface{}{
+		"properties": map[string]any{
+			"goal": map[string]any{
 				"type":        "string",
 				"description": "The goal to plan for",
 			},
@@ -755,11 +755,11 @@ func GetEnterPlanModeToolSchema() map[string]interface{} {
 }
 
 // GetExitPlanModeToolSchema returns the input schema for the ExitPlanMode tool
-func GetExitPlanModeToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetExitPlanModeToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"plan_summary": map[string]interface{}{
+		"properties": map[string]any{
+			"plan_summary": map[string]any{
 				"type":        "string",
 				"description": "Optional summary of the plan",
 			},
@@ -768,20 +768,20 @@ func GetExitPlanModeToolSchema() map[string]interface{} {
 }
 
 // GetAskUserQuestionToolSchema returns the input schema for the AskUserQuestion tool
-func GetAskUserQuestionToolSchema() map[string]interface{} {
-	return map[string]interface{}{
+func GetAskUserQuestionToolSchema() map[string]any {
+	return map[string]any{
 		"type": "object",
-		"properties": map[string]interface{}{
-			"question": map[string]interface{}{
+		"properties": map[string]any{
+			"question": map[string]any{
 				"type":        "string",
 				"description": "The question to ask the user",
 			},
-			"suggestions": map[string]interface{}{
+			"suggestions": map[string]any{
 				"type":        "array",
-				"items":       map[string]interface{}{"type": "string"},
+				"items":       map[string]any{"type": "string"},
 				"description": "Optional suggested answers",
 			},
-			"multiSelect": map[string]interface{}{
+			"multiSelect": map[string]any{
 				"type":        "boolean",
 				"description": "Allow multiple answers to be selected",
 			},

@@ -221,7 +221,7 @@ func (m *ConnectionManager) GetTools() []SerializedTool {
 }
 
 // CallTool calls an MCP tool
-func (m *ConnectionManager) CallTool(ctx context.Context, toolName string, args map[string]interface{}) (interface{}, error) {
+func (m *ConnectionManager) CallTool(ctx context.Context, toolName string, args map[string]any) (any, error) {
 	serverName := extractServerFromToolName(toolName)
 	if serverName == "" {
 		return nil, fmt.Errorf("invalid MCP tool name: %s", toolName)

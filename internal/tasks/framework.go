@@ -3,7 +3,6 @@ package tasks
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"sync"
@@ -167,7 +166,7 @@ func InitTaskOutput(taskID string) error {
 	}
 
 	// Create empty file
-	if err := ioutil.WriteFile(outputPath, []byte{}, 0644); err != nil {
+	if err := os.WriteFile(outputPath, []byte{}, 0644); err != nil {
 		return fmt.Errorf("failed to create task output file: %w", err)
 	}
 
@@ -195,7 +194,7 @@ func AppendTaskOutput(taskID string, data []byte) error {
 func ReadTaskOutput(taskID string) (string, error) {
 	outputPath := GetTaskOutputPath(taskID)
 
-	data, err := ioutil.ReadFile(outputPath)
+	data, err := os.ReadFile(outputPath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read task output: %w", err)
 	}

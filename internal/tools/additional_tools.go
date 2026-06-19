@@ -31,7 +31,7 @@ func NewSleepTool() *SleepTool {
 			description: "Wait for a specified duration",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"duration": {
 						"type":        "number",
 						"description": "Duration to sleep in seconds",
@@ -50,7 +50,7 @@ func NewSleepTool() *SleepTool {
 }
 
 // Call sleeps for the specified duration.
-func (t *SleepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *SleepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Duration float64 `json:"duration"`
 		Reason   string  `json:"reason,omitempty"`
@@ -120,7 +120,7 @@ func NewAskUserQuestionTool() *AskUserQuestionTool {
 }
 
 // Call asks the user a question.
-func (t *AskUserQuestionTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *AskUserQuestionTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Question    string   `json:"question"`
 		Suggestions []string `json:"suggestions,omitempty"`
@@ -158,14 +158,14 @@ func NewBriefTool() *BriefTool {
 			description: "Send a message to the user with optional attachments",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"message": {
 						"type":        "string",
 						"description": "The message for the user. Supports markdown formatting.",
 					},
 					"attachments": {
 						"type":        "array",
-						"items":       map[string]interface{}{"type": "string"},
+						"items":       map[string]any{"type": "string"},
 						"description": "Optional file paths to attach",
 					},
 					"status": {
@@ -183,7 +183,7 @@ func NewBriefTool() *BriefTool {
 }
 
 // Call sends a message to the user.
-func (t *BriefTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *BriefTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Message     string   `json:"message"`
 		Attachments []string `json:"attachments,omitempty"`
@@ -236,7 +236,7 @@ func NewSendMessageTool() *SendMessageTool {
 			description: "Send messages to agent teammates (swarm protocol)",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"to": {
 						"type":        "string",
 						"description": "Recipient: teammate name, or '*' for broadcast",
@@ -259,7 +259,7 @@ func NewSendMessageTool() *SendMessageTool {
 }
 
 // Call sends a message to a teammate.
-func (t *SendMessageTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *SendMessageTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		To      string `json:"to"`
 		Message string `json:"message"`
@@ -306,7 +306,7 @@ func NewTeamCreateTool() *TeamCreateTool {
 			description: "Create a new team for multi-agent collaboration",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"team_name": {
 						"type":        "string",
 						"description": "Name for the team",
@@ -325,7 +325,7 @@ func NewTeamCreateTool() *TeamCreateTool {
 }
 
 // Call creates a team.
-func (t *TeamCreateTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *TeamCreateTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		TeamName    string `json:"team_name"`
 		Description string `json:"description,omitempty"`
@@ -353,7 +353,7 @@ func NewTeamDeleteTool() *TeamDeleteTool {
 			description: "Delete a team",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"team_name": {
 						"type":        "string",
 						"description": "Name of the team to delete",
@@ -369,7 +369,7 @@ func NewTeamDeleteTool() *TeamDeleteTool {
 }
 
 // Call deletes a team.
-func (t *TeamDeleteTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *TeamDeleteTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		TeamName string `json:"team_name"`
 	}
@@ -401,7 +401,7 @@ func NewToolSearchTool(registry *Registry) *ToolSearchTool {
 			description: "Search for available tools by name or description",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"query": {
 						"type":        "string",
 						"description": "Search query",
@@ -417,7 +417,7 @@ func NewToolSearchTool(registry *Registry) *ToolSearchTool {
 }
 
 // Call searches for tools.
-func (t *ToolSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *ToolSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Query string `json:"query"`
 	}
@@ -474,7 +474,7 @@ func NewExitPlanModeTool() *ExitPlanModeTool {
 }
 
 // Call exits plan mode.
-func (t *ExitPlanModeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *ExitPlanModeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		PlanSummary string `json:"plan_summary,omitempty"`
 	}
@@ -516,7 +516,7 @@ func NewEnterPlanModeTool() *EnterPlanModeTool {
 }
 
 // Call enters plan mode.
-func (t *EnterPlanModeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *EnterPlanModeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Goal string `json:"goal"`
 	}
@@ -547,7 +547,7 @@ func NewEnterWorktreeTool() *EnterWorktreeTool {
 			description: "Enter a git worktree for isolated development",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"path": {
 						"type":        "string",
 						"description": "Path to the worktree",
@@ -562,7 +562,7 @@ func NewEnterWorktreeTool() *EnterWorktreeTool {
 }
 
 // Call enters a worktree.
-func (t *EnterWorktreeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *EnterWorktreeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Path string `json:"path"`
 	}
@@ -597,7 +597,7 @@ func NewExitWorktreeTool() *ExitWorktreeTool {
 			description: "Exit the current git worktree",
 			inputSchema: types.ToolInputJSONSchema{
 				Type:       "object",
-				Properties: map[string]map[string]interface{}{},
+				Properties: map[string]map[string]any{},
 			},
 			isEnabled:  true,
 			isReadOnly: false,
@@ -606,7 +606,7 @@ func NewExitWorktreeTool() *ExitWorktreeTool {
 }
 
 // Call exits a worktree.
-func (t *ExitWorktreeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *ExitWorktreeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	return &types.ToolResult{
 		Output:    "Exited worktree and returned to main repository",
 		ToolUseID: toolCtx.ToolUseId,
@@ -630,7 +630,7 @@ func NewPowerShellTool() *PowerShellTool {
 			description: "Execute PowerShell commands on Windows",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"command": {
 						"type":        "string",
 						"description": "The PowerShell command to execute",
@@ -650,7 +650,7 @@ func NewPowerShellTool() *PowerShellTool {
 }
 
 // Call executes a PowerShell command.
-func (t *PowerShellTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *PowerShellTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	if runtime.GOOS != "windows" {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("PowerShell tool is only available on Windows"),
@@ -723,7 +723,7 @@ func NewScheduleCronTool() *ScheduleCronTool {
 			description: "Schedule a task to run periodically using cron syntax",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"schedule": {
 						"type":        "string",
 						"description": "Cron schedule expression (e.g., '0 * * * *' for hourly)",
@@ -747,7 +747,7 @@ func NewScheduleCronTool() *ScheduleCronTool {
 }
 
 // Call schedules a cron task.
-func (t *ScheduleCronTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *ScheduleCronTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Schedule string `json:"schedule"`
 		Command  string `json:"command"`
@@ -791,7 +791,7 @@ func NewMcpAuthTool() *McpAuthTool {
 			description: "Authenticate with MCP servers",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"server_name": {
 						"type":        "string",
 						"description": "The name of the MCP server to authenticate with",
@@ -811,7 +811,7 @@ func NewMcpAuthTool() *McpAuthTool {
 }
 
 // Call handles MCP authentication.
-func (t *McpAuthTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *McpAuthTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		ServerName string `json:"server_name"`
 		Action     string `json:"action"`
@@ -861,7 +861,7 @@ func NewRemoteTriggerTool() *RemoteTriggerTool {
 			description: "Trigger actions on remote systems via webhooks or APIs",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"url": {
 						"type":        "string",
 						"description": "The URL to trigger",
@@ -885,11 +885,11 @@ func NewRemoteTriggerTool() *RemoteTriggerTool {
 }
 
 // Call triggers a remote action.
-func (t *RemoteTriggerTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *RemoteTriggerTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		URL     string                 `json:"url"`
-		Method  string                 `json:"method,omitempty"`
-		Payload map[string]interface{} `json:"payload,omitempty"`
+		URL     string         `json:"url"`
+		Method  string         `json:"method,omitempty"`
+		Payload map[string]any `json:"payload,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
@@ -924,7 +924,7 @@ func NewSyntheticOutputTool() *SyntheticOutputTool {
 			description: "Produce synthetic output for testing and debugging",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"type": {
 						"type":        "string",
 						"enum":        []string{"text", "json", "error", "progress"},
@@ -948,7 +948,7 @@ func NewSyntheticOutputTool() *SyntheticOutputTool {
 }
 
 // Call produces synthetic output.
-func (t *SyntheticOutputTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *SyntheticOutputTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Type    string `json:"type"`
 		Content string `json:"content,omitempty"`
@@ -990,7 +990,7 @@ func (t *SyntheticOutputTool) Call(ctx context.Context, args json.RawMessage, to
 		}, nil
 	case "progress":
 		if onProgress != nil {
-			onProgress(map[string]interface{}{"status": "synthetic progress", "percent": 50})
+			onProgress(map[string]any{"status": "synthetic progress", "percent": 50})
 		}
 		return &types.ToolResult{
 			Output:    "Progress reported",

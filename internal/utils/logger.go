@@ -10,10 +10,18 @@ import (
 	"sync"
 )
 
-var loggerMu sync.RWMutex
+var (
+	loggerMu       sync.RWMutex
+	loggerInitOnce sync.Once
+)
 
-func init() {
-	ConfigureLogger(os.Getenv("AUTOPENTEST_LOG_LEVEL"), os.Getenv("AUTOPENTEST_LOG_FORMAT"), logOutputFromEnv())
+// ensureLoggerConfigured lazily configures the default logger from the
+// environment on first use. This keeps the file-open side effect out of
+// package-init time. Explicit ConfigureLogger calls take precedence.
+func ensureLoggerConfigured() {
+	loggerInitOnce.Do(func() {
+		ConfigureLogger(os.Getenv("AUTOPENTEST_LOG_LEVEL"), os.Getenv("AUTOPENTEST_LOG_FORMAT"), logOutputFromEnv())
+	})
 }
 
 func logOutputFromEnv() io.Writer {
@@ -33,6 +41,9 @@ func logOutputFromEnv() io.Writer {
 
 // ConfigureLogger installs the process-wide structured logger.
 func ConfigureLogger(level, format string, output io.Writer) {
+	// Mark lazy init as done so an explicit configuration is not later
+	// overwritten by the env-based default.
+	loggerInitOnce.Do(func() {})
 	if output == nil {
 		output = os.Stderr
 	}
@@ -62,25 +73,26 @@ func ConfigureLogger(level, format string, output io.Writer) {
 	slog.SetDefault(slog.New(handler))
 }
 
-func logf(level slog.Level, format string, args ...interface{}) {
+func logf(level slog.Level, format string, args ...any) {
+	ensureLoggerConfigured()
 	message := fmt.Sprintf(format, args...)
 	loggerMu.RLock()
 	defer loggerMu.RUnlock()
 	slog.Default().Log(context.Background(), level, message)
 }
 
-func Debugf(format string, args ...interface{}) {
+func Debugf(format string, args ...any) {
 	logf(slog.LevelDebug, format, args...)
 }
 
-func Infof(format string, args ...interface{}) {
+func Infof(format string, args ...any) {
 	logf(slog.LevelInfo, format, args...)
 }
 
-func Warnf(format string, args ...interface{}) {
+func Warnf(format string, args ...any) {
 	logf(slog.LevelWarn, format, args...)
 }
 
-func Errorf(format string, args ...interface{}) {
+func Errorf(format string, args ...any) {
 	logf(slog.LevelError, format, args...)
 }

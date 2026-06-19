@@ -32,7 +32,7 @@ func newMCPTool(manager *mcp.ConnectionManager, serialized mcp.SerializedTool) *
 
 func (t *mcpTool) InputSchema() types.ToolInputJSONSchema { return t.schema }
 
-func (t *mcpTool) Call(ctx context.Context, args json.RawMessage, _ *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(progress interface{})) (*types.ToolResult, error) {
+func (t *mcpTool) Call(ctx context.Context, args json.RawMessage, _ *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(progress any)) (*types.ToolResult, error) {
 	var input map[string]any
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &input); err != nil {
@@ -62,7 +62,7 @@ func stringifyMCPResult(output any) string {
 
 // convertMCPSchema converts an MCP JSON schema (generic map) into the strongly
 // typed ToolInputJSONSchema used by the tool registry.
-func convertMCPSchema(raw map[string]interface{}) types.ToolInputJSONSchema {
+func convertMCPSchema(raw map[string]any) types.ToolInputJSONSchema {
 	schema := types.ToolInputJSONSchema{Type: "object"}
 	if raw == nil {
 		return schema
@@ -70,15 +70,15 @@ func convertMCPSchema(raw map[string]interface{}) types.ToolInputJSONSchema {
 	if t, ok := raw["type"].(string); ok && t != "" {
 		schema.Type = t
 	}
-	if props, ok := raw["properties"].(map[string]interface{}); ok {
-		schema.Properties = make(map[string]map[string]interface{}, len(props))
+	if props, ok := raw["properties"].(map[string]any); ok {
+		schema.Properties = make(map[string]map[string]any, len(props))
 		for name, def := range props {
-			if defMap, ok := def.(map[string]interface{}); ok {
+			if defMap, ok := def.(map[string]any); ok {
 				schema.Properties[name] = defMap
 			}
 		}
 	}
-	if req, ok := raw["required"].([]interface{}); ok {
+	if req, ok := raw["required"].([]any); ok {
 		for _, r := range req {
 			if s, ok := r.(string); ok {
 				schema.Required = append(schema.Required, s)

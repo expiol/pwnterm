@@ -218,7 +218,7 @@ func (c *OAuthClient) RefreshOAuthToken(ctx context.Context, refreshToken string
 		scopes = constants.ClaudeAIOAuthScopes
 	}
 
-	requestBody := map[string]interface{}{
+	requestBody := map[string]any{
 		"grant_type":    "refresh_token",
 		"refresh_token": refreshToken,
 		"client_id":     c.config.ClientID,

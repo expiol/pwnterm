@@ -34,15 +34,15 @@ type Config struct {
 
 // MessageRequest represents a provider-neutral message request.
 type MessageRequest struct {
-	Model       string                 `json:"model"`
-	MaxTokens   int                    `json:"max_tokens"`
-	Messages    []Message              `json:"messages"`
-	System      interface{}            `json:"system,omitempty"`
-	Tools       []ToolDefinition       `json:"tools,omitempty"`
-	Temperature float64                `json:"temperature,omitempty"`
-	Thinking    *ThinkingConfig        `json:"thinking,omitempty"`
-	Metadata    map[string]interface{} `json:"metadata,omitempty"`
-	Stream      bool                   `json:"stream,omitempty"`
+	Model       string           `json:"model"`
+	MaxTokens   int              `json:"max_tokens"`
+	Messages    []Message        `json:"messages"`
+	System      any              `json:"system,omitempty"`
+	Tools       []ToolDefinition `json:"tools,omitempty"`
+	Temperature float64          `json:"temperature,omitempty"`
+	Thinking    *ThinkingConfig  `json:"thinking,omitempty"`
+	Metadata    map[string]any   `json:"metadata,omitempty"`
+	Stream      bool             `json:"stream,omitempty"`
 }
 
 // Message represents a single message.
@@ -67,7 +67,7 @@ type ContentBlock struct {
 	Name      string          `json:"name,omitempty"`
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   interface{}     `json:"content,omitempty"`
+	Content   any             `json:"content,omitempty"`
 
 	// For thinking.
 	Thinking string `json:"thinking,omitempty"`
@@ -93,9 +93,9 @@ type ContentBlockFile struct {
 
 // ToolDefinition defines a tool for the API.
 type ToolDefinition struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description,omitempty"`
-	InputSchema map[string]interface{} `json:"input_schema"`
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"input_schema"`
 }
 
 // ThinkingConfig configures thinking mode for providers that support it.

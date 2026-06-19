@@ -28,7 +28,7 @@ func (t queryFakeTool) Description(context.Context, json.RawMessage, types.ToolO
 func (t queryFakeTool) InputSchema() types.ToolInputJSONSchema {
 	return types.ToolInputJSONSchema{Type: "object"}
 }
-func (t queryFakeTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(interface{})) (*types.ToolResult, error) {
+func (t queryFakeTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(any)) (*types.ToolResult, error) {
 	return &types.ToolResult{Output: t.output}, nil
 }
 func (t queryFakeTool) IsEnabled() bool                        { return true }
@@ -39,8 +39,8 @@ func (t queryFakeTool) CheckPermissions(context.Context, json.RawMessage, *types
 	return &types.PermissionResult{Behavior: types.PermissionBehaviorAllow}, nil
 }
 func (t queryFakeTool) UserFacingName(json.RawMessage) string { return t.name }
-func (t queryFakeTool) MapToolResultToAPI(content interface{}, toolUseID string) (interface{}, error) {
-	return map[string]interface{}{"type": "tool_result", "tool_use_id": toolUseID, "content": content}, nil
+func (t queryFakeTool) MapToolResultToAPI(content any, toolUseID string) (any, error) {
+	return map[string]any{"type": "tool_result", "tool_use_id": toolUseID, "content": content}, nil
 }
 func (t queryFakeTool) RenderToolUseMessage(json.RawMessage, types.ToolRenderOptions) string {
 	return t.name
@@ -54,7 +54,7 @@ func TestQueryEngineRunToolUseBatchTruncatesLargeOutput(t *testing.T) {
 		maxChars: constants.DefaultMaxResultSizeChars,
 	}
 	engine := NewQueryEngine(QueryEngineConfig{Tools: []types.Tool{tool}})
-	output := make(chan interface{}, 1)
+	output := make(chan any, 1)
 
 	messages := engine.runToolUseBatch(context.Background(), []api.ContentBlock{{
 		Type:  "tool_use",
@@ -66,7 +66,7 @@ func TestQueryEngineRunToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatalf("messages len = %d, want 1", len(messages))
 	}
-	var blocks []map[string]interface{}
+	var blocks []map[string]any
 	if err := json.Unmarshal(messages[0].Content, &blocks); err != nil {
 		t.Fatalf("unmarshal tool result: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestQueryEngineRunToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	}
 
 	event := (<-output).(SDKMessage)
-	eventMessage := event.Message.(map[string]interface{})
+	eventMessage := event.Message.(map[string]any)
 	eventContent, _ := eventMessage["content"].(string)
 	if eventContent != content {
 		t.Fatalf("SDK content differs from message content")

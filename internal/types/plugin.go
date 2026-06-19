@@ -17,19 +17,19 @@ type CommandMetadata struct {
 
 // PluginManifest represents the manifest of a plugin.
 type PluginManifest struct {
-	Name         string                 `json:"name"`
-	Version      string                 `json:"version,omitempty"`
-	Description  string                 `json:"description,omitempty"`
-	Author       *PluginAuthor          `json:"author,omitempty"`
-	Commands     []string               `json:"commands,omitempty"`
-	Agents       []string               `json:"agents,omitempty"`
-	Skills       []string               `json:"skills,omitempty"`
-	Hooks        map[string]interface{} `json:"hooks,omitempty"`
-	McpServers   map[string]interface{} `json:"mcpServers,omitempty"`
-	LspServers   map[string]interface{} `json:"lspServers,omitempty"`
-	CommandPaths []string               `json:"commandPaths,omitempty"`
-	AgentPaths   []string               `json:"agentPaths,omitempty"`
-	SkillPaths   []string               `json:"skillPaths,omitempty"`
+	Name         string         `json:"name"`
+	Version      string         `json:"version,omitempty"`
+	Description  string         `json:"description,omitempty"`
+	Author       *PluginAuthor  `json:"author,omitempty"`
+	Commands     []string       `json:"commands,omitempty"`
+	Agents       []string       `json:"agents,omitempty"`
+	Skills       []string       `json:"skills,omitempty"`
+	Hooks        map[string]any `json:"hooks,omitempty"`
+	McpServers   map[string]any `json:"mcpServers,omitempty"`
+	LspServers   map[string]any `json:"lspServers,omitempty"`
+	CommandPaths []string       `json:"commandPaths,omitempty"`
+	AgentPaths   []string       `json:"agentPaths,omitempty"`
+	SkillPaths   []string       `json:"skillPaths,omitempty"`
 }
 
 // BuiltinPluginDefinition represents a built-in plugin that ships with the CLI.
@@ -38,8 +38,8 @@ type BuiltinPluginDefinition struct {
 	Description    string                   `json:"description"`
 	Version        string                   `json:"version,omitempty"`
 	Skills         []BundledSkillDefinition `json:"skills,omitempty"`
-	Hooks          map[string]interface{}   `json:"hooks,omitempty"`
-	McpServers     map[string]interface{}   `json:"mcpServers,omitempty"`
+	Hooks          map[string]any           `json:"hooks,omitempty"`
+	McpServers     map[string]any           `json:"mcpServers,omitempty"`
 	IsAvailable    func() bool              `json:"-"`
 	DefaultEnabled bool                     `json:"defaultEnabled,omitempty"`
 }

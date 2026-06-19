@@ -67,11 +67,11 @@ type Usage struct {
 
 // SDKMessage represents a message sent to SDK consumers.
 type SDKMessage struct {
-	Type      string      `json:"type"`
-	Message   interface{} `json:"message,omitempty"`
-	SessionID string      `json:"session_id"`
-	UUID      string      `json:"uuid"`
-	Timestamp int64       `json:"timestamp"`
+	Type      string `json:"type"`
+	Message   any    `json:"message,omitempty"`
+	SessionID string `json:"session_id"`
+	UUID      string `json:"uuid"`
+	Timestamp int64  `json:"timestamp"`
 }
 
 // ResultMessage represents the final result of a query.
@@ -119,13 +119,13 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 }
 
 // SubmitMessage submits a message to the query engine and yields responses.
-func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan interface{}, error) {
+func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan any, error) {
 	e.startTime = time.Now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	// Create output channel
-	output := make(chan interface{}, 100)
+	output := make(chan any, 100)
 
 	go func() {
 		defer close(output)
@@ -161,7 +161,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 }
 
 // executeQueryLoop runs the main query loop.
-func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- interface{}) {
+func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 	turnCount := 0
 	maxTurns := e.config.MaxTurns
 	if maxTurns == 0 {
@@ -437,7 +437,7 @@ func (e *QueryEngine) convertToolsForAPI() []api.ToolDefinition {
 		if err != nil {
 			description = tool.Name() // Fallback to tool name
 		}
-		inputSchema := map[string]interface{}{
+		inputSchema := map[string]any{
 			"type": "object",
 		}
 		if schema.Type != "" {
@@ -478,7 +478,7 @@ func (e *QueryEngine) extractToolUseBlocks(response *api.MessageResponse) []api.
 }
 
 // runToolUseBatch delegates tool calls to the shared services executor.
-func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentBlock, output chan<- interface{}) []types.Message {
+func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentBlock, output chan<- any) []types.Message {
 	toolBlocks := make([]services.ToolUseBlock, 0, len(blocks))
 	for _, block := range blocks {
 		toolBlocks = append(toolBlocks, services.ToolUseBlock{
@@ -493,7 +493,7 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 		CanUseTool:    e.config.CanUseTool,
 		ReadFileState: e.readFileState,
 		Messages:      e.mutableMessages,
-		GetAppState: func() interface{} {
+		GetAppState: func() any {
 			if e.config.GetAppState == nil {
 				return nil
 			}
@@ -510,7 +510,7 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 			})
 			output <- SDKMessage{
 				Type: "tool_result",
-				Message: map[string]interface{}{
+				Message: map[string]any{
 					"tool_name":   result.ToolName,
 					"tool_use_id": result.ToolUseID,
 					"content":     result.Content,
@@ -591,7 +591,7 @@ func generateSessionID() string {
 	return "session_" + hex.EncodeToString(b)
 }
 
-func mustMarshalJSON(v interface{}) json.RawMessage {
+func mustMarshalJSON(v any) json.RawMessage {
 	data, _ := json.Marshal(v)
 	return data
 }

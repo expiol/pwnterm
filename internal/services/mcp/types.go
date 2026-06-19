@@ -228,11 +228,11 @@ type ServerInfo struct {
 
 // SerializedTool represents a serialized MCP tool.
 type SerializedTool struct {
-	Name             string                 `json:"name"`
-	Description      string                 `json:"description"`
-	InputJSONSchema  map[string]interface{} `json:"inputJSONSchema,omitempty"`
-	IsMCP            bool                   `json:"isMcp,omitempty"`
-	OriginalToolName string                 `json:"originalToolName,omitempty"`
+	Name             string         `json:"name"`
+	Description      string         `json:"description"`
+	InputJSONSchema  map[string]any `json:"inputJSONSchema,omitempty"`
+	IsMCP            bool           `json:"isMcp,omitempty"`
+	OriginalToolName string         `json:"originalToolName,omitempty"`
 }
 
 // SerializedClient represents a serialized MCP client.
@@ -268,14 +268,14 @@ type JSONSchema struct {
 	Properties map[string]*JSONSchema `json:"properties,omitempty"`
 	Required   []string               `json:"required,omitempty"`
 	Items      *JSONSchema            `json:"items,omitempty"`
-	Default    interface{}            `json:"default,omitempty"`
+	Default    any                    `json:"default,omitempty"`
 }
 
 // ToolInputSchema represents the input schema for a tool.
 type ToolInputSchema struct {
-	Type       string                 `json:"type"`
-	Properties map[string]interface{} `json:"properties,omitempty"`
-	Required   []string               `json:"required,omitempty"`
+	Type       string         `json:"type"`
+	Properties map[string]any `json:"properties,omitempty"`
+	Required   []string       `json:"required,omitempty"`
 }
 
 // =============================================================================

@@ -220,7 +220,7 @@ func mustWriteFile(t *testing.T, path, content string) {
 	}
 }
 
-func mustJSON(t *testing.T, value interface{}) json.RawMessage {
+func mustJSON(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	data, err := json.Marshal(value)
 	if err != nil {

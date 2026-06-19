@@ -66,15 +66,15 @@ type PromptCommand struct {
 	Source                string      `json:"source,omitempty"` // userSettings | projectSettings | builtin | mcp | plugin | bundled
 	PluginInfo            *PluginInfo `json:"pluginInfo,omitempty"`
 	DisableNonInteractive bool        `json:"disableNonInteractive,omitempty"`
-	Hooks                 interface{} `json:"hooks,omitempty"` // HooksSettings
+	Hooks                 any         `json:"hooks,omitempty"` // HooksSettings
 	SkillRoot             string      `json:"skillRoot,omitempty"`
 	Context               string      `json:"context,omitempty"` // inline | fork
 	Agent                 string      `json:"agent,omitempty"`
-	Effort                interface{} `json:"effort,omitempty"` // EffortValue
+	Effort                any         `json:"effort,omitempty"` // EffortValue
 	Paths                 []string    `json:"paths,omitempty"`
 
 	// Execution functions
-	GetPromptFunc func(args string, ctx context.Context) ([]interface{}, error) `json:"-"`
+	GetPromptFunc func(args string, ctx context.Context) ([]any, error) `json:"-"`
 }
 
 // LocalCommand extends Command with local-specific fields.
@@ -94,8 +94,8 @@ type LocalJSXCommand struct {
 
 // PluginInfo contains plugin-related information for a command.
 type PluginInfo struct {
-	PluginManifest interface{} `json:"pluginManifest"`
-	Repository     string      `json:"repository"`
+	PluginManifest any    `json:"pluginManifest"`
+	Repository     string `json:"repository"`
 }
 
 // LocalCommandModule is the interface for lazy-loaded local commands.
@@ -105,7 +105,7 @@ type LocalCommandModule interface {
 
 // LocalJSXCommandModule is the interface for lazy-loaded JSX commands.
 type LocalJSXCommandModule interface {
-	Call(onDone LocalJSXCommandOnDone, ctx *LocalJSXCommandContext, args string) (interface{}, error)
+	Call(onDone LocalJSXCommandOnDone, ctx *LocalJSXCommandContext, args string) (any, error)
 }
 
 // LocalJSXCommandContext provides context for command execution.
@@ -121,16 +121,16 @@ type LocalJSXCommandContext struct {
 	SetMessages              func(updater func([]Message) []Message)                                  `json:"-"`
 	Options                  CommandContextOptions                                                    `json:"options"`
 	OnChangeAPIKey           func()                                                                   `json:"-"`
-	OnChangeDynamicMcpConfig func(func(map[string]interface{}))                                       `json:"-"`
+	OnChangeDynamicMcpConfig func(func(map[string]any))                                               `json:"-"`
 	OnInstallIDEExtension    func(ide string)                                                         `json:"-"`
 	Resume                   func(sessionId string, log LogOption, entrypoint ResumeEntrypoint) error `json:"-"`
 }
 
 // CommandContextOptions contains options for command context.
 type CommandContextOptions struct {
-	DynamicMcpConfig      map[string]interface{} `json:"dynamicMcpConfig,omitempty"`
-	IDEInstallationStatus *IDEInstallStatus      `json:"ideInstallationStatus,omitempty"`
-	Theme                 string                 `json:"theme"`
+	DynamicMcpConfig      map[string]any    `json:"dynamicMcpConfig,omitempty"`
+	IDEInstallationStatus *IDEInstallStatus `json:"ideInstallationStatus,omitempty"`
+	Theme                 string            `json:"theme"`
 }
 
 // IDEInstallStatus represents IDE extension installation status.

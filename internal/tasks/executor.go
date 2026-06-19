@@ -151,13 +151,13 @@ func (e *Executor) KillTask(taskID string) error {
 }
 
 // AgentHandler is a function that handles agent execution.
-type AgentHandler func(ctx context.Context, task *LocalAgentTaskState) (interface{}, error)
+type AgentHandler func(ctx context.Context, task *LocalAgentTaskState) (any, error)
 
 // ShellHandler is a function that handles shell execution.
 type ShellHandler func(ctx context.Context, task *LocalShellTaskState) (*int, error)
 
 // RemoteAgentHandler is a function that handles remote agent execution.
-type RemoteAgentHandler func(ctx context.Context, task *RemoteAgentTaskState) (interface{}, error)
+type RemoteAgentHandler func(ctx context.Context, task *RemoteAgentTaskState) (any, error)
 
 // =============================================================================
 // Task Manager
@@ -305,7 +305,7 @@ func (m *Manager) KillTask(id string) error {
 }
 
 // RetrieveTask retrieves a task result.
-func (m *Manager) RetrieveTask(id string) (interface{}, error) {
+func (m *Manager) RetrieveTask(id string) (any, error) {
 	task := m.registry.Get(id)
 	if task == nil {
 		return nil, fmt.Errorf("task %s not found", id)

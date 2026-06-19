@@ -19,7 +19,7 @@ type AppModel struct {
 	chat         *components.ChatModel
 	ctx          context.Context
 	cancel       context.CancelFunc
-	messageChan  <-chan interface{}
+	messageChan  <-chan any
 	currentModel string
 	models       map[string]types.ThinkingConfig
 	mu           sync.RWMutex
@@ -157,7 +157,7 @@ func (m *AppModel) View() string {
 
 // QueryEngineMsg wraps messages from QueryEngine for Bubble Tea.
 type QueryEngineMsg struct {
-	Data interface{}
+	Data any
 }
 
 // waitForMessages waits for messages from the QueryEngine.
@@ -181,8 +181,8 @@ func (m *AppModel) waitForMessages() tea.Cmd {
 func (m *AppModel) handleSDKMessage(msg query.SDKMessage) {
 	switch msg.Type {
 	case "assistant":
-		if content, ok := msg.Message.(map[string]interface{}); ok {
-			if contentBlocks, ok := content["content"].([]map[string]interface{}); ok {
+		if content, ok := msg.Message.(map[string]any); ok {
+			if contentBlocks, ok := content["content"].([]map[string]any); ok {
 				var textParts []string
 				for _, block := range contentBlocks {
 					if block["type"] == "text" {
@@ -198,14 +198,14 @@ func (m *AppModel) handleSDKMessage(msg query.SDKMessage) {
 		}
 
 	case "tool_result":
-		if data, ok := msg.Message.(map[string]interface{}); ok {
+		if data, ok := msg.Message.(map[string]any); ok {
 			toolName, _ := data["tool_name"].(string)
 			content, _ := data["content"].(string)
 			m.chat.AddToolResult(toolName, content)
 		}
 
 	case "system":
-		if data, ok := msg.Message.(map[string]interface{}); ok {
+		if data, ok := msg.Message.(map[string]any); ok {
 			if subtype, ok := data["subtype"].(string); ok {
 				switch subtype {
 				case "interrupted":

@@ -22,10 +22,10 @@ import (
 
 // LSPRequest represents an LSP request.
 type LSPRequest struct {
-	JSONRPC string      `json:"jsonrpc"`
-	ID      int         `json:"id,omitempty"`
-	Method  string      `json:"method"`
-	Params  interface{} `json:"params,omitempty"`
+	JSONRPC string `json:"jsonrpc"`
+	ID      int    `json:"id,omitempty"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
 }
 
 // LSPResponse represents an LSP response.
@@ -38,9 +38,9 @@ type LSPResponse struct {
 
 // LSPError represents an LSP error.
 type LSPError struct {
-	Code    int         `json:"code"`
-	Message string      `json:"message"`
-	Data    interface{} `json:"data,omitempty"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 // LSPNotification represents an LSP notification.
@@ -73,7 +73,7 @@ type LSPInitializeParams struct {
 	Locale                string                 `json:"locale,omitempty"`
 	RootPath              string                 `json:"rootPath,omitempty"`
 	RootURI               string                 `json:"rootUri,omitempty"`
-	InitializationOptions interface{}            `json:"initializationOptions,omitempty"`
+	InitializationOptions any                    `json:"initializationOptions,omitempty"`
 	Capabilities          *LSPClientCapabilities `json:"capabilities"`
 	Trace                 string                 `json:"trace,omitempty"`
 	WorkspaceFolders      []LSPWorkspaceFolder   `json:"workspaceFolders,omitempty"`
@@ -161,13 +161,13 @@ type LSPInitializeResult struct {
 
 // LSPServerCapabilities represents server capabilities.
 type LSPServerCapabilities struct {
-	TextDocumentSync       interface{}               `json:"textDocumentSync,omitempty"`
+	TextDocumentSync       any                       `json:"textDocumentSync,omitempty"`
 	CompletionProvider     *LSPCompletionOptions     `json:"completionProvider,omitempty"`
-	HoverProvider          interface{}               `json:"hoverProvider,omitempty"`
-	DefinitionProvider     interface{}               `json:"definitionProvider,omitempty"`
-	ReferencesProvider     interface{}               `json:"referencesProvider,omitempty"`
-	DocumentSymbolProvider interface{}               `json:"documentSymbolProvider,omitempty"`
-	CodeActionProvider     interface{}               `json:"codeActionProvider,omitempty"`
+	HoverProvider          any                       `json:"hoverProvider,omitempty"`
+	DefinitionProvider     any                       `json:"definitionProvider,omitempty"`
+	ReferencesProvider     any                       `json:"referencesProvider,omitempty"`
+	DocumentSymbolProvider any                       `json:"documentSymbolProvider,omitempty"`
+	CodeActionProvider     any                       `json:"codeActionProvider,omitempty"`
 	DiagnosticProvider     *LSPDiagnosticOptions     `json:"diagnosticProvider,omitempty"`
 	ExecuteCommandProvider *LSPExecuteCommandOptions `json:"executeCommandProvider,omitempty"`
 	Workspace              *LSPWorkspaceCapabilities `json:"workspace,omitempty"`
@@ -247,14 +247,14 @@ type LSPCompletionContext struct {
 
 // LSPCompletionItem represents a completion item.
 type LSPCompletionItem struct {
-	Label         string      `json:"label"`
-	Kind          int         `json:"kind,omitempty"`
-	Detail        string      `json:"detail,omitempty"`
-	Documentation interface{} `json:"documentation,omitempty"`
-	SortText      string      `json:"sortText,omitempty"`
-	FilterText    string      `json:"filterText,omitempty"`
-	InsertText    string      `json:"insertText,omitempty"`
-	TextEdit      interface{} `json:"textEdit,omitempty"`
+	Label         string `json:"label"`
+	Kind          int    `json:"kind,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+	Documentation any    `json:"documentation,omitempty"`
+	SortText      string `json:"sortText,omitempty"`
+	FilterText    string `json:"filterText,omitempty"`
+	InsertText    string `json:"insertText,omitempty"`
+	TextEdit      any    `json:"textEdit,omitempty"`
 }
 
 // LSPCompletionList represents a completion list.
@@ -265,8 +265,8 @@ type LSPCompletionList struct {
 
 // LSPHover represents hover information.
 type LSPHover struct {
-	Contents interface{} `json:"contents"`
-	Range    *LSPRange   `json:"range,omitempty"`
+	Contents any       `json:"contents"`
+	Range    *LSPRange `json:"range,omitempty"`
 }
 
 // LSPRange represents a range in a document.
@@ -475,7 +475,7 @@ func (c *LSPClient) Shutdown(ctx context.Context) error {
 
 // OpenDocument opens a document in the LSP server.
 func (c *LSPClient) OpenDocument(ctx context.Context, uri, languageID, content string) error {
-	params := map[string]interface{}{
+	params := map[string]any{
 		"textDocument": LSPTextDocumentItem{
 			URI:        uri,
 			LanguageID: languageID,
@@ -488,7 +488,7 @@ func (c *LSPClient) OpenDocument(ctx context.Context, uri, languageID, content s
 
 // CloseDocument closes a document in the LSP server.
 func (c *LSPClient) CloseDocument(ctx context.Context, uri string) error {
-	params := map[string]interface{}{
+	params := map[string]any{
 		"textDocument": LSPTextDocumentIdentifier{URI: uri},
 	}
 	return c.notify("textDocument/didClose", params)
@@ -496,12 +496,12 @@ func (c *LSPClient) CloseDocument(ctx context.Context, uri string) error {
 
 // ChangeDocument notifies about document changes.
 func (c *LSPClient) ChangeDocument(ctx context.Context, uri string, version int, content string) error {
-	params := map[string]interface{}{
-		"textDocument": map[string]interface{}{
+	params := map[string]any{
+		"textDocument": map[string]any{
 			"uri":     uri,
 			"version": version,
 		},
-		"contentChanges": []map[string]interface{}{
+		"contentChanges": []map[string]any{
 			{"text": content},
 		},
 	}
@@ -588,10 +588,10 @@ func (c *LSPClient) GetDefinition(ctx context.Context, uri string, line, charact
 
 // GetReferences gets references at a position.
 func (c *LSPClient) GetReferences(ctx context.Context, uri string, line, character int, includeDeclaration bool) ([]LSPLocation, error) {
-	params := map[string]interface{}{
+	params := map[string]any{
 		"textDocument": LSPTextDocumentIdentifier{URI: uri},
 		"position":     LSPPosition{Line: line, Character: character},
-		"context": map[string]interface{}{
+		"context": map[string]any{
 			"includeDeclaration": includeDeclaration,
 		},
 	}
@@ -675,7 +675,7 @@ func (c *LSPClient) nextID() int {
 	return c.idCounter
 }
 
-func (c *LSPClient) call(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+func (c *LSPClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.nextID()
 	req := &LSPRequest{
 		JSONRPC: "2.0",
@@ -710,7 +710,7 @@ func (c *LSPClient) call(ctx context.Context, method string, params interface{})
 	}
 }
 
-func (c *LSPClient) notify(method string, params interface{}) error {
+func (c *LSPClient) notify(method string, params any) error {
 	req := &LSPRequest{
 		JSONRPC: "2.0",
 		Method:  method,

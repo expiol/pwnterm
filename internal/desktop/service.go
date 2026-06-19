@@ -1792,7 +1792,7 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 	return nil
 }
 
-func sdkSystemError(message interface{}) string {
+func sdkSystemError(message any) string {
 	data, err := json.Marshal(message)
 	if err != nil {
 		return ""
@@ -2528,7 +2528,7 @@ func (a *Service) newCompactSummaryProvider(settings AppSettings, mode desktopPr
 type desktopCompactSummaryProvider struct {
 	client       *api.Client
 	model        string
-	systemPrompt interface{}
+	systemPrompt any
 }
 
 func (p desktopCompactSummaryProvider) Summarize(ctx context.Context, messages []*services.CompactMessage, customInstructions string) (string, error) {
@@ -2608,7 +2608,7 @@ func isCompactSummary(message *services.CompactMessage) bool {
 	if message == nil {
 		return false
 	}
-	var metadata map[string]interface{}
+	var metadata map[string]any
 	if err := json.Unmarshal(message.Metadata, &metadata); err != nil {
 		return false
 	}
@@ -3524,7 +3524,7 @@ func desktopToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition 
 	definitions := make([]api.ToolDefinition, 0, len(toolList))
 	for _, tool := range toolList {
 		schema := tool.InputSchema()
-		inputSchema := map[string]interface{}{
+		inputSchema := map[string]any{
 			"type": "object",
 		}
 		if schema.Type != "" {
@@ -3727,7 +3727,7 @@ func upsertPermissionRule(rules []DesktopPermissionRule, rule DesktopPermissionR
 }
 
 func permissionRuleContent(toolName string, input json.RawMessage) string {
-	var inputMap map[string]interface{}
+	var inputMap map[string]any
 	if err := json.Unmarshal(input, &inputMap); err != nil {
 		return "*"
 	}
@@ -3785,7 +3785,7 @@ func permissionPromptMessage(toolName string, riskLevel types.RiskLevel, reason 
 }
 
 func extractToolPaths(input json.RawMessage) []string {
-	var inputMap map[string]interface{}
+	var inputMap map[string]any
 	if err := json.Unmarshal(input, &inputMap); err != nil {
 		return nil
 	}

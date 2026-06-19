@@ -124,7 +124,7 @@ func (e *ExtendedTokenEstimator) estimateTokensForAssistantMessage(message *Comp
 	}
 
 	// Parse content as array of blocks
-	var blocks []map[string]interface{}
+	var blocks []map[string]any
 	if err := json.Unmarshal(message.Content, &blocks); err != nil {
 		// Fallback to raw string estimation
 		return e.RoughTokenCountEstimation(string(message.Content))
@@ -150,7 +150,7 @@ func (e *ExtendedTokenEstimator) estimateTokensForUserMessage(message *CompactMe
 	}
 
 	// Try to parse as array of blocks
-	var blocks []map[string]interface{}
+	var blocks []map[string]any
 	if err := json.Unmarshal(message.Content, &blocks); err == nil {
 		total := 0
 		for _, block := range blocks {
@@ -170,7 +170,7 @@ func (e *ExtendedTokenEstimator) estimateTokensForAttachmentMessage(message *Com
 	}
 
 	// Parse attachment content
-	var attachment map[string]interface{}
+	var attachment map[string]any
 	if err := json.Unmarshal(message.Content, &attachment); err != nil {
 		return e.RoughTokenCountEstimation(string(message.Content))
 	}
@@ -192,7 +192,7 @@ func (e *ExtendedTokenEstimator) estimateTokensForAttachmentMessage(message *Com
 }
 
 // estimateTokensForBlock estimates tokens for a content block
-func (e *ExtendedTokenEstimator) estimateTokensForBlock(block map[string]interface{}) int {
+func (e *ExtendedTokenEstimator) estimateTokensForBlock(block map[string]any) int {
 	blockType, hasType := block["type"].(string)
 	if !hasType {
 		// Unknown block type, estimate from JSON representation
@@ -242,7 +242,7 @@ func (e *ExtendedTokenEstimator) estimateTokensForBlock(block map[string]interfa
 }
 
 // estimateTokensForToolResult estimates tokens for tool_result blocks
-func (e *ExtendedTokenEstimator) estimateTokensForToolResult(block map[string]interface{}) int {
+func (e *ExtendedTokenEstimator) estimateTokensForToolResult(block map[string]any) int {
 	total := 0
 
 	// Add tool_use_id tokens
@@ -255,9 +255,9 @@ func (e *ExtendedTokenEstimator) estimateTokensForToolResult(block map[string]in
 		switch c := content.(type) {
 		case string:
 			total += e.RoughTokenCountEstimation(c)
-		case []interface{}:
+		case []any:
 			for _, item := range c {
-				if itemMap, ok := item.(map[string]interface{}); ok {
+				if itemMap, ok := item.(map[string]any); ok {
 					total += e.estimateTokensForBlock(itemMap)
 				}
 			}
@@ -268,7 +268,7 @@ func (e *ExtendedTokenEstimator) estimateTokensForToolResult(block map[string]in
 }
 
 // estimateTokensForToolUse estimates tokens for tool_use blocks
-func (e *ExtendedTokenEstimator) estimateTokensForToolUse(block map[string]interface{}) int {
+func (e *ExtendedTokenEstimator) estimateTokensForToolUse(block map[string]any) int {
 	total := 0
 
 	// Add name tokens
@@ -317,7 +317,7 @@ func EstimateCompactMessages(messages []*CompactMessage) int {
 // EstimateContentBlocks estimates tokens for a provider-neutral JSON content
 // block array without depending on pkg/api concrete types.
 func EstimateContentBlocks(content json.RawMessage) int {
-	var blocks []map[string]interface{}
+	var blocks []map[string]any
 	if err := json.Unmarshal(content, &blocks); err == nil {
 		estimator := NewExtendedTokenEstimator()
 		total := 0
@@ -401,7 +401,7 @@ func (c *APITokenCounter) CountTokensWithAPI(content string) *int {
 
 // CountMessagesTokensWithAPI counts tokens via API for messages
 // Returns nil if API is not available or fails
-func (c *APITokenCounter) CountMessagesTokensWithAPI(messages []*CompactMessage, tools []interface{}) *int {
+func (c *APITokenCounter) CountMessagesTokensWithAPI(messages []*CompactMessage, tools []any) *int {
 	// In a real implementation, this would:
 	// 1. Normalize messages for API
 	// 2. Strip tool search-specific fields
@@ -420,7 +420,7 @@ func (c *APITokenCounter) CountMessagesTokensWithAPI(messages []*CompactMessage,
 func HasThinkingBlocks(messages []*CompactMessage) bool {
 	for _, message := range messages {
 		if message.Role == "assistant" {
-			var blocks []map[string]interface{}
+			var blocks []map[string]any
 			if err := json.Unmarshal(message.Content, &blocks); err != nil {
 				continue
 			}

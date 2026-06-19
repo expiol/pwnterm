@@ -183,15 +183,15 @@ type openAIChatRequest struct {
 	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
 	Temperature         *float64        `json:"temperature,omitempty"`
 	Tools               []openAITool    `json:"tools,omitempty"`
-	ToolChoice          interface{}     `json:"tool_choice,omitempty"`
-	Thinking            interface{}     `json:"thinking,omitempty"`
+	ToolChoice          any             `json:"tool_choice,omitempty"`
+	Thinking            any             `json:"thinking,omitempty"`
 	Stream              bool            `json:"stream,omitempty"`
-	Metadata            interface{}     `json:"metadata,omitempty"`
+	Metadata            any             `json:"metadata,omitempty"`
 }
 
 type openAIMessage struct {
 	Role       string           `json:"role"`
-	Content    interface{}      `json:"content,omitempty"`
+	Content    any              `json:"content,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
 }
@@ -209,9 +209,9 @@ type openAITool struct {
 }
 
 type openAIFunction struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description,omitempty"`
-	Parameters  map[string]interface{} `json:"parameters"`
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters"`
 }
 
 type openAIToolCall struct {
@@ -396,7 +396,7 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 		} else if msg.Role == "user" && len(toolResults) > 0 && len(textParts) == 0 {
 			messages = append(messages, toolResults...)
 		} else {
-			var content interface{} = strings.Join(textParts, "\n")
+			var content any = strings.Join(textParts, "\n")
 			if len(contentParts) > 0 && len(contentParts) != len(textParts) {
 				content = contentParts
 			}
@@ -461,7 +461,7 @@ func openAIStopReason(reason string) string {
 	}
 }
 
-func systemToText(system interface{}) string {
+func systemToText(system any) string {
 	switch v := system.(type) {
 	case nil:
 		return ""
@@ -480,7 +480,7 @@ func systemToText(system interface{}) string {
 	}
 }
 
-func stringifyContent(content interface{}) string {
+func stringifyContent(content any) string {
 	switch v := content.(type) {
 	case nil:
 		return ""

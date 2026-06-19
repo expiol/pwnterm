@@ -7,16 +7,16 @@ import (
 
 // ToolInputJSONSchema represents the JSON schema for a tool's input.
 type ToolInputJSONSchema struct {
-	Type       string                            `json:"type"`
-	Properties map[string]map[string]interface{} `json:"properties,omitempty"`
-	Required   []string                          `json:"required,omitempty"`
+	Type       string                    `json:"type"`
+	Properties map[string]map[string]any `json:"properties,omitempty"`
+	Required   []string                  `json:"required,omitempty"`
 }
 
 // ToolResult represents the result of a tool execution.
 type ToolResult struct {
-	Output    interface{} `json:"output"`
-	Error     error       `json:"error,omitempty"`
-	ToolUseID string      `json:"toolUseId"`
+	Output    any    `json:"output"`
+	Error     error  `json:"error,omitempty"`
+	ToolUseID string `json:"toolUseId"`
 }
 
 // ToolContext provides context for tool execution.
@@ -24,7 +24,7 @@ type ToolContext struct {
 	Options         ToolOptions
 	AbortController *AbortController
 	ReadFileState   FileStateCache
-	GetAppState     func() interface{}
+	GetAppState     func() any
 	SetAppState     SetAppStateFunc
 	Messages        []Message
 	ToolUseId       string
@@ -51,8 +51,8 @@ type ToolOptions struct {
 
 // FileStateCache provides a cache for file state.
 type FileStateCache interface {
-	Get(path string) (interface{}, bool)
-	Set(path string, value interface{})
+	Get(path string) (any, bool)
+	Set(path string, value any)
 }
 
 // Tool interface defines the contract for all tools.
@@ -65,7 +65,7 @@ type Tool interface {
 	Aliases() []string
 	Description(ctx context.Context, input json.RawMessage, options ToolOptions) (string, error)
 	InputSchema() ToolInputJSONSchema
-	Call(ctx context.Context, args json.RawMessage, context *ToolContext, canUseTool CanUseToolFunc, parentMessage *Message, onProgress func(progress interface{})) (*ToolResult, error)
+	Call(ctx context.Context, args json.RawMessage, context *ToolContext, canUseTool CanUseToolFunc, parentMessage *Message, onProgress func(progress any)) (*ToolResult, error)
 	IsEnabled() bool
 	IsConcurrencySafe(input json.RawMessage) bool
 	IsReadOnly(input json.RawMessage) bool
@@ -74,7 +74,7 @@ type Tool interface {
 
 	// Input/output conversion methods (required for API integration)
 	UserFacingName(input json.RawMessage) string
-	MapToolResultToAPI(content interface{}, toolUseID string) (interface{}, error)
+	MapToolResultToAPI(content any, toolUseID string) (any, error)
 	RenderToolUseMessage(input json.RawMessage, options ToolRenderOptions) string
 
 	// Optional configuration
@@ -142,10 +142,10 @@ type AgentLoadError struct {
 
 // ToolProgressData represents progress data from tool execution.
 type ToolProgressData struct {
-	Type       string      `json:"type"`
-	Message    string      `json:"message,omitempty"`
-	Percentage int         `json:"percentage,omitempty"`
-	Data       interface{} `json:"data,omitempty"`
+	Type       string `json:"type"`
+	Message    string `json:"message,omitempty"`
+	Percentage int    `json:"percentage,omitempty"`
+	Data       any    `json:"data,omitempty"`
 }
 
 // BashProgress represents progress from the Bash tool.
@@ -158,10 +158,10 @@ type BashProgress struct {
 
 // MCPProgress represents progress from MCP tools.
 type MCPProgress struct {
-	ServerName string      `json:"serverName"`
-	ToolName   string      `json:"toolName"`
-	Status     string      `json:"status"`
-	Data       interface{} `json:"data,omitempty"`
+	ServerName string `json:"serverName"`
+	ToolName   string `json:"toolName"`
+	Status     string `json:"status"`
+	Data       any    `json:"data,omitempty"`
 }
 
 // ValidationResult represents the result of input validation.
@@ -186,10 +186,10 @@ type ToolRenderOptions struct {
 
 // MCPServerConnection represents a connection to an MCP server.
 type MCPServerConnection struct {
-	Name   string                 `json:"name"`
-	Status string                 `json:"status"`
-	Config map[string]interface{} `json:"config"`
-	Tools  []Tool                 `json:"tools,omitempty"`
+	Name   string         `json:"name"`
+	Status string         `json:"status"`
+	Config map[string]any `json:"config"`
+	Tools  []Tool         `json:"tools,omitempty"`
 }
 
 // ServerResource represents a resource provided by an MCP server.

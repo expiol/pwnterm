@@ -230,10 +230,10 @@ func GenerateTaskSuggestions(tasks map[string]TaskState, currentContext string) 
 
 // TaskEvent represents an event that happened to a task.
 type TaskEvent struct {
-	Type      string      `json:"type"` // created, started, completed, failed, killed, retrieved
-	TaskID    string      `json:"taskId"`
-	Timestamp int64       `json:"timestamp"`
-	Data      interface{} `json:"data,omitempty"`
+	Type      string `json:"type"` // created, started, completed, failed, killed, retrieved
+	TaskID    string `json:"taskId"`
+	Timestamp int64  `json:"timestamp"`
+	Data      any    `json:"data,omitempty"`
 }
 
 // EventBus manages task events.

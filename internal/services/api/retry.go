@@ -34,7 +34,7 @@ const (
 type RetryContext struct {
 	Model             string
 	MaxTokensOverride *int
-	ThinkingConfig    interface{}
+	ThinkingConfig    any
 	FastMode          bool
 }
 
@@ -75,7 +75,7 @@ type RetryOptions struct {
 	MaxRetries                  int
 	Model                       string
 	FallbackModel               string
-	ThinkingConfig              interface{}
+	ThinkingConfig              any
 	FastMode                    bool
 	QuerySource                 string
 	InitialConsecutive529Errors int

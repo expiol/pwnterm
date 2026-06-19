@@ -13,10 +13,10 @@ import (
 // CommandResult represents the result of command execution.
 // Matches TypeScript LocalCommandResult type.
 type CommandResult struct {
-	Type           string      `json:"type"`                     // text | compact | skip
-	Value          string      `json:"value,omitempty"`          // For type="text"
-	Display        string      `json:"display,omitempty"`        // skip | system | user
-	CompactionInfo interface{} `json:"compactionInfo,omitempty"` // For type="compact"
+	Type           string `json:"type"`                     // text | compact | skip
+	Value          string `json:"value,omitempty"`          // For type="text"
+	Display        string `json:"display,omitempty"`        // skip | system | user
+	CompactionInfo any    `json:"compactionInfo,omitempty"` // For type="compact"
 }
 
 // CommandContext provides context for command execution.

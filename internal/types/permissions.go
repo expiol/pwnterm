@@ -137,7 +137,7 @@ type AdditionalWorkingDirectory struct {
 type PermissionDecision struct {
 	Behavior       PermissionBehavior        `json:"behavior"`
 	Message        string                    `json:"message,omitempty"`
-	UpdatedInput   map[string]interface{}    `json:"updatedInput,omitempty"`
+	UpdatedInput   map[string]any            `json:"updatedInput,omitempty"`
 	UserModified   bool                      `json:"userModified,omitempty"`
 	DecisionReason *PermissionDecisionReason `json:"decisionReason,omitempty"`
 	ToolUseID      string                    `json:"toolUseID,omitempty"`
@@ -167,11 +167,11 @@ type PermissionDecisionReason struct {
 	Mode PermissionMode `json:"mode,omitempty"`
 
 	// For type "subcommandResults"
-	Reasons map[string]interface{} `json:"reasons,omitempty"`
+	Reasons map[string]any `json:"reasons,omitempty"`
 
 	// For type "permissionPromptTool"
-	PermissionPromptToolName string      `json:"permissionPromptToolName,omitempty"`
-	ToolResult               interface{} `json:"toolResult,omitempty"`
+	PermissionPromptToolName string `json:"permissionPromptToolName,omitempty"`
+	ToolResult               any    `json:"toolResult,omitempty"`
 
 	// For type "hook"
 	HookName   string `json:"hookName,omitempty"`
@@ -204,7 +204,7 @@ type PermissionDecisionReason struct {
 type PermissionResult struct {
 	Behavior               PermissionBehavior        `json:"behavior"`
 	Message                string                    `json:"message,omitempty"`
-	UpdatedInput           map[string]interface{}    `json:"updatedInput,omitempty"`
+	UpdatedInput           map[string]any            `json:"updatedInput,omitempty"`
 	DecisionReason         *PermissionDecisionReason `json:"decisionReason,omitempty"`
 	Suggestions            []PermissionUpdate        `json:"suggestions,omitempty"`
 	BlockedPath            string                    `json:"blockedPath,omitempty"`
@@ -215,7 +215,7 @@ type PermissionResult struct {
 }
 
 // NewPermissionAllowResult creates an allow permission result.
-func NewPermissionAllowResult(updatedInput map[string]interface{}) PermissionResult {
+func NewPermissionAllowResult(updatedInput map[string]any) PermissionResult {
 	return PermissionResult{
 		Behavior:     PermissionBehaviorAllow,
 		UpdatedInput: updatedInput,

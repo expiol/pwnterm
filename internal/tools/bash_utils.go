@@ -198,19 +198,19 @@ func ParseDataUri(s string) *ParsedDataUri {
 }
 
 // BuildImageToolResult builds an image tool result from stdout.
-func BuildImageToolResult(stdout string, toolUseID string) map[string]interface{} {
+func BuildImageToolResult(stdout string, toolUseID string) map[string]any {
 	parsed := ParseDataUri(stdout)
 	if parsed == nil {
 		return nil
 	}
 
-	return map[string]interface{}{
+	return map[string]any{
 		"tool_use_id": toolUseID,
 		"type":        "tool_result",
-		"content": []map[string]interface{}{
+		"content": []map[string]any{
 			{
 				"type": "image",
-				"source": map[string]interface{}{
+				"source": map[string]any{
 					"type":       "base64",
 					"media_type": parsed.MediaType,
 					"data":       parsed.Data,
@@ -225,7 +225,7 @@ func BuildImageToolResult(stdout string, toolUseID string) map[string]interface{
 // =============================================================================
 
 // CreateContentSummary creates a summary of content blocks.
-func CreateContentSummary(content []map[string]interface{}) string {
+func CreateContentSummary(content []map[string]any) string {
 	textCount := 0
 	imageCount := 0
 	var previews []string

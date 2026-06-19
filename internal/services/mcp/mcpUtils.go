@@ -136,20 +136,20 @@ func HashMcpConfig(config ScopedMcpServerConfig) string {
 }
 
 // sortedJSONMarshal marshals a value with sorted keys
-func sortedJSONMarshal(v interface{}) string {
+func sortedJSONMarshal(v any) string {
 	data, _ := json.Marshal(v)
 	return string(data)
 }
 
 // sortedObjectKeys returns a JSON object with sorted keys
-func sortedObjectKeys(obj map[string]interface{}) map[string]interface{} {
+func sortedObjectKeys(obj map[string]any) map[string]any {
 	keys := make([]string, 0, len(obj))
 	for k := range obj {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 
-	result := make(map[string]interface{})
+	result := make(map[string]any)
 	for _, k := range keys {
 		result[k] = obj[k]
 	}

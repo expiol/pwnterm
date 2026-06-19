@@ -51,7 +51,7 @@ func TestConvertToOpenAIRequest(t *testing.T) {
 			{
 				Name:        "read_file",
 				Description: "Read a file",
-				InputSchema: map[string]interface{}{
+				InputSchema: map[string]any{
 					"type": "object",
 				},
 			},

@@ -64,9 +64,9 @@ type ContentBlock struct {
 	Input json.RawMessage `json:"input,omitempty"`
 
 	// For tool_result blocks
-	ToolUseID string      `json:"tool_use_id,omitempty"`
-	Content   interface{} `json:"content,omitempty"`
-	IsError   bool        `json:"is_error,omitempty"`
+	ToolUseID string `json:"tool_use_id,omitempty"`
+	Content   any    `json:"content,omitempty"`
+	IsError   bool   `json:"is_error,omitempty"`
 
 	// For thinking blocks
 	Thinking string `json:"thinking,omitempty"`

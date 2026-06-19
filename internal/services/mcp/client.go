@@ -30,7 +30,7 @@ type Client struct {
 	mu                  sync.Mutex
 	requestID           int64
 	handlers            map[int64]chan *Response
-	notificationHandler func(method string, params interface{})
+	notificationHandler func(method string, params any)
 	capabilities        *ServerCapabilities
 	serverInfo          *ServerInfo
 }
@@ -163,32 +163,32 @@ func (c *Client) Disconnect() error {
 
 // Request represents a JSON-RPC request.
 type Request struct {
-	JSONRPC string      `json:"jsonrpc"`
-	ID      int64       `json:"id"`
-	Method  string      `json:"method"`
-	Params  interface{} `json:"params,omitempty"`
+	JSONRPC string `json:"jsonrpc"`
+	ID      int64  `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
 }
 
 // Response represents a JSON-RPC response.
 type Response struct {
-	JSONRPC string      `json:"jsonrpc"`
-	ID      int64       `json:"id"`
-	Result  interface{} `json:"result,omitempty"`
-	Error   *RPCError   `json:"error,omitempty"`
+	JSONRPC string    `json:"jsonrpc"`
+	ID      int64     `json:"id"`
+	Result  any       `json:"result,omitempty"`
+	Error   *RPCError `json:"error,omitempty"`
 }
 
 // RPCError represents a JSON-RPC error.
 type RPCError struct {
-	Code    int         `json:"code"`
-	Message string      `json:"message"`
-	Data    interface{} `json:"data,omitempty"`
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 // Notification represents a JSON-RPC notification.
 type Notification struct {
-	JSONRPC string      `json:"jsonrpc"`
-	Method  string      `json:"method"`
-	Params  interface{} `json:"params,omitempty"`
+	JSONRPC string `json:"jsonrpc"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
 }
 
 // =============================================================================
@@ -196,7 +196,7 @@ type Notification struct {
 // =============================================================================
 
 // Call makes a JSON-RPC call.
-func (c *Client) Call(ctx context.Context, method string, params interface{}) (interface{}, error) {
+func (c *Client) Call(ctx context.Context, method string, params any) (any, error) {
 	c.mu.Lock()
 	c.requestID++
 	id := c.requestID
@@ -306,7 +306,7 @@ func (c *Client) readStderr() {
 }
 
 // SetNotificationHandler sets the notification handler.
-func (c *Client) SetNotificationHandler(handler func(method string, params interface{})) {
+func (c *Client) SetNotificationHandler(handler func(method string, params any)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.notificationHandler = handler
@@ -332,13 +332,13 @@ func (c *Client) GetServerInfo() *ServerInfo {
 
 // initialize initializes the MCP connection.
 func (c *Client) initialize(ctx context.Context) error {
-	params := map[string]interface{}{
+	params := map[string]any{
 		"protocolVersion": "2024-11-05",
-		"clientInfo": map[string]interface{}{
+		"clientInfo": map[string]any{
 			"name":    "autopentest-go",
 			"version": "1.0.0",
 		},
-		"capabilities": map[string]interface{}{},
+		"capabilities": map[string]any{},
 	}
 
 	result, err := c.Call(ctx, "initialize", params)
@@ -347,9 +347,9 @@ func (c *Client) initialize(ctx context.Context) error {
 	}
 
 	// Parse capabilities and server info
-	if resultMap, ok := result.(map[string]interface{}); ok {
+	if resultMap, ok := result.(map[string]any); ok {
 		// Parse server info
-		if serverInfo, ok := resultMap["serverInfo"].(map[string]interface{}); ok {
+		if serverInfo, ok := resultMap["serverInfo"].(map[string]any); ok {
 			c.serverInfo = &ServerInfo{
 				Name:    getString(serverInfo, "name"),
 				Version: getString(serverInfo, "version"),
@@ -357,7 +357,7 @@ func (c *Client) initialize(ctx context.Context) error {
 		}
 
 		// Parse capabilities
-		if caps, ok := resultMap["capabilities"].(map[string]interface{}); ok {
+		if caps, ok := resultMap["capabilities"].(map[string]any); ok {
 			c.capabilities = &ServerCapabilities{
 				Tools:     parseToolsCapability(caps),
 				Resources: parseResourcesCapability(caps),
@@ -382,16 +382,16 @@ func (c *Client) ListTools(ctx context.Context) ([]SerializedTool, error) {
 
 	// Parse result
 	var tools []SerializedTool
-	if resultMap, ok := result.(map[string]interface{}); ok {
-		if toolsArray, ok := resultMap["tools"].([]interface{}); ok {
+	if resultMap, ok := result.(map[string]any); ok {
+		if toolsArray, ok := resultMap["tools"].([]any); ok {
 			for _, t := range toolsArray {
-				if toolMap, ok := t.(map[string]interface{}); ok {
+				if toolMap, ok := t.(map[string]any); ok {
 					tool := SerializedTool{
 						Name:        getString(toolMap, "name"),
 						Description: getString(toolMap, "description"),
 						IsMCP:       true,
 					}
-					if schema, ok := toolMap["inputSchema"].(map[string]interface{}); ok {
+					if schema, ok := toolMap["inputSchema"].(map[string]any); ok {
 						tool.InputJSONSchema = schema
 					}
 					tools = append(tools, tool)
@@ -404,8 +404,8 @@ func (c *Client) ListTools(ctx context.Context) ([]SerializedTool, error) {
 }
 
 // CallTool calls a tool.
-func (c *Client) CallTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
-	params := map[string]interface{}{
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (any, error) {
+	params := map[string]any{
 		"name":      name,
 		"arguments": args,
 	}
@@ -421,10 +421,10 @@ func (c *Client) ListResources(ctx context.Context) ([]ServerResource, error) {
 	}
 
 	var resources []ServerResource
-	if resultMap, ok := result.(map[string]interface{}); ok {
-		if resArray, ok := resultMap["resources"].([]interface{}); ok {
+	if resultMap, ok := result.(map[string]any); ok {
+		if resArray, ok := resultMap["resources"].([]any); ok {
 			for _, r := range resArray {
-				if resMap, ok := r.(map[string]interface{}); ok {
+				if resMap, ok := r.(map[string]any); ok {
 					resources = append(resources, ServerResource{
 						URI:  getString(resMap, "uri"),
 						Name: getString(resMap, "name"),
@@ -441,7 +441,7 @@ func (c *Client) ListResources(ctx context.Context) ([]ServerResource, error) {
 // Helper Functions
 // =============================================================================
 
-func getString(m map[string]interface{}, key string) string {
+func getString(m map[string]any, key string) string {
 	if v, ok := m[key].(string); ok {
 		return v
 	}
@@ -449,8 +449,8 @@ func getString(m map[string]interface{}, key string) string {
 }
 
 // parseToolsCapability parses the tools capability from server capabilities.
-func parseToolsCapability(caps map[string]interface{}) *ToolsCapabilities {
-	tools, ok := caps["tools"].(map[string]interface{})
+func parseToolsCapability(caps map[string]any) *ToolsCapabilities {
+	tools, ok := caps["tools"].(map[string]any)
 	if !ok {
 		return nil
 	}
@@ -464,8 +464,8 @@ func parseToolsCapability(caps map[string]interface{}) *ToolsCapabilities {
 }
 
 // parseResourcesCapability parses the resources capability from server capabilities.
-func parseResourcesCapability(caps map[string]interface{}) *ResourcesCapabilities {
-	resources, ok := caps["resources"].(map[string]interface{})
+func parseResourcesCapability(caps map[string]any) *ResourcesCapabilities {
+	resources, ok := caps["resources"].(map[string]any)
 	if !ok {
 		return nil
 	}
@@ -482,8 +482,8 @@ func parseResourcesCapability(caps map[string]interface{}) *ResourcesCapabilitie
 }
 
 // parsePromptsCapability parses the prompts capability from server capabilities.
-func parsePromptsCapability(caps map[string]interface{}) *PromptsCapabilities {
-	prompts, ok := caps["prompts"].(map[string]interface{})
+func parsePromptsCapability(caps map[string]any) *PromptsCapabilities {
+	prompts, ok := caps["prompts"].(map[string]any)
 	if !ok {
 		return nil
 	}

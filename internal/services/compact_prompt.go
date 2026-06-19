@@ -450,7 +450,7 @@ func compactMessageContentText(message *CompactMessage) string {
 		return contentString
 	}
 
-	var blocks []map[string]interface{}
+	var blocks []map[string]any
 	if err := json.Unmarshal(message.Content, &blocks); err == nil {
 		parts := make([]string, 0, len(blocks))
 		for _, block := range blocks {
@@ -462,7 +462,7 @@ func compactMessageContentText(message *CompactMessage) string {
 	return string(message.Content)
 }
 
-func compactBlockText(block map[string]interface{}) string {
+func compactBlockText(block map[string]any) string {
 	blockType, _ := block["type"].(string)
 	switch blockType {
 	case "text":
@@ -486,7 +486,7 @@ func compactBlockText(block map[string]interface{}) string {
 	return compactJSONValue(block)
 }
 
-func compactJSONValue(value interface{}) string {
+func compactJSONValue(value any) string {
 	if value == nil {
 		return ""
 	}

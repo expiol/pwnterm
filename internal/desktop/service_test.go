@@ -33,7 +33,7 @@ func (t desktopFakeTool) Description(context.Context, json.RawMessage, types.Too
 func (t desktopFakeTool) InputSchema() types.ToolInputJSONSchema {
 	return types.ToolInputJSONSchema{Type: "object"}
 }
-func (t desktopFakeTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(interface{})) (*types.ToolResult, error) {
+func (t desktopFakeTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(any)) (*types.ToolResult, error) {
 	return &types.ToolResult{Output: t.output}, nil
 }
 func (t desktopFakeTool) IsEnabled() bool                        { return true }
@@ -44,8 +44,8 @@ func (t desktopFakeTool) CheckPermissions(context.Context, json.RawMessage, *typ
 	return &types.PermissionResult{Behavior: types.PermissionBehaviorAllow}, nil
 }
 func (t desktopFakeTool) UserFacingName(json.RawMessage) string { return t.name }
-func (t desktopFakeTool) MapToolResultToAPI(content interface{}, toolUseID string) (interface{}, error) {
-	return map[string]interface{}{"type": "tool_result", "tool_use_id": toolUseID, "content": content}, nil
+func (t desktopFakeTool) MapToolResultToAPI(content any, toolUseID string) (any, error) {
+	return map[string]any{"type": "tool_result", "tool_use_id": toolUseID, "content": content}, nil
 }
 func (t desktopFakeTool) RenderToolUseMessage(json.RawMessage, types.ToolRenderOptions) string {
 	return t.name

@@ -60,7 +60,7 @@ var (
 type ToolResultDisplay struct {
 	ToolName    string
 	ToolUseID   string
-	Output      interface{}
+	Output      any
 	Error       error
 	IsTruncated bool
 	FilePath    string
@@ -108,13 +108,13 @@ func RenderToolResult(result ToolResultDisplay, width int) string {
 }
 
 // renderToolOutput renders the output content based on type.
-func renderToolOutput(output interface{}, width int) string {
+func renderToolOutput(output any, width int) string {
 	switch v := output.(type) {
 	case string:
 		return renderTextOutput(v, width)
-	case map[string]interface{}:
+	case map[string]any:
 		return renderJSONOutput(v, width)
-	case []interface{}:
+	case []any:
 		return renderJSONArray(v, width)
 	default:
 		return fmt.Sprintf("%v", output)
@@ -129,7 +129,7 @@ func renderTextOutput(text string, width int) string {
 	}
 	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
 		// Try to pretty print JSON
-		var js interface{}
+		var js any
 		if err := json.Unmarshal([]byte(text), &js); err == nil {
 			if pretty, err := json.MarshalIndent(js, "", "  "); err == nil {
 				return toolOutputStyle.Render(string(pretty))
@@ -167,7 +167,7 @@ func renderDiffOutput(diff string, width int) string {
 }
 
 // renderJSONOutput renders JSON output.
-func renderJSONOutput(data map[string]interface{}, width int) string {
+func renderJSONOutput(data map[string]any, width int) string {
 	pretty, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return fmt.Sprintf("%v", data)
@@ -176,7 +176,7 @@ func renderJSONOutput(data map[string]interface{}, width int) string {
 }
 
 // renderJSONArray renders a JSON array.
-func renderJSONArray(data []interface{}, width int) string {
+func renderJSONArray(data []any, width int) string {
 	pretty, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return fmt.Sprintf("%v", data)
@@ -191,7 +191,7 @@ func renderJSONArray(data []interface{}, width int) string {
 // ToolUseSummary renders a brief summary of a tool use.
 type ToolUseSummary struct {
 	ToolName string
-	Input    map[string]interface{}
+	Input    map[string]any
 }
 
 // Render renders a one-line summary.

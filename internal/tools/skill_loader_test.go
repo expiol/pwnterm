@@ -96,7 +96,7 @@ func TestSkillToolCallReturnsSkillMarkdown(t *testing.T) {
 	}
 	writeTestSkill(t, tmp, "autopentest-security-tools", "Use security tools")
 
-	args := mustSkillJSON(t, map[string]interface{}{
+	args := mustSkillJSON(t, map[string]any{
 		"skill_name": "autopentest-security-tools",
 	})
 	result, err := NewSkillTool().Call(context.Background(), args, &types.ToolContext{
@@ -149,7 +149,7 @@ Follow these instructions.
 	}
 }
 
-func mustSkillJSON(t *testing.T, value interface{}) json.RawMessage {
+func mustSkillJSON(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	data, err := json.Marshal(value)
 	if err != nil {

@@ -103,7 +103,7 @@ func IsEffortLevel(value string) bool {
 }
 
 // ParseEffortValue parses an effort value from various input types.
-func ParseEffortValue(value interface{}) *EffortValue {
+func ParseEffortValue(value any) *EffortValue {
 	if value == nil {
 		return nil
 	}

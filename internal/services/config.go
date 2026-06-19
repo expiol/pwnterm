@@ -519,7 +519,7 @@ func GetSettingsPath(filename string) (string, error) {
 }
 
 // LoadSettings loads a settings file into a struct.
-func LoadSettings(filename string, v interface{}) error {
+func LoadSettings(filename string, v any) error {
 	path, err := GetSettingsPath(filename)
 	if err != nil {
 		return err
@@ -534,7 +534,7 @@ func LoadSettings(filename string, v interface{}) error {
 }
 
 // SaveSettings saves a struct to a settings file.
-func SaveSettings(filename string, v interface{}) error {
+func SaveSettings(filename string, v any) error {
 	path, err := GetSettingsPath(filename)
 	if err != nil {
 		return err

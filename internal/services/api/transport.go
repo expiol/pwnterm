@@ -30,7 +30,7 @@ type RequestOptions struct {
 
 // DoJSONWithRetry sends a JSON request, retries transient failures, and decodes
 // the successful JSON response into result.
-func DoJSONWithRetry(ctx context.Context, options RequestOptions, method, url string, body []byte, setHeaders func(*http.Request), result interface{}) error {
+func DoJSONWithRetry(ctx context.Context, options RequestOptions, method, url string, body []byte, setHeaders func(*http.Request), result any) error {
 	resp, err := openHTTPWithSharedRetry(ctx, options, method, url, body, setHeaders)
 	if err != nil {
 		return err

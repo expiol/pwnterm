@@ -72,8 +72,8 @@ type HookInput struct {
 	EventName         HookEvent          `json:"eventName"`
 	SessionID         string             `json:"sessionId"`
 	ToolName          string             `json:"toolName,omitempty"`
-	ToolInput         interface{}        `json:"toolInput,omitempty"`
-	ToolResult        interface{}        `json:"toolResult,omitempty"`
+	ToolInput         any                `json:"toolInput,omitempty"`
+	ToolResult        any                `json:"toolResult,omitempty"`
 	Prompt            string             `json:"prompt,omitempty"`
 	PermissionRequest *PermissionRequest `json:"permissionRequest,omitempty"`
 	Message           string             `json:"message,omitempty"`
@@ -84,25 +84,25 @@ type HookInput struct {
 
 // HookOutput represents the output from a hook.
 type HookOutput struct {
-	Continue                 bool                   `json:"continue,omitempty"`
-	SuppressOutput           bool                   `json:"suppressOutput,omitempty"`
-	StopReason               string                 `json:"stopReason,omitempty"`
-	Decision                 string                 `json:"decision,omitempty"` // approve, block
-	Reason                   string                 `json:"reason,omitempty"`
-	SystemMessage            string                 `json:"systemMessage,omitempty"`
-	AdditionalContext        string                 `json:"additionalContext,omitempty"`
-	UpdatedInput             map[string]interface{} `json:"updatedInput,omitempty"`
-	PermissionDecision       string                 `json:"permissionDecision,omitempty"`
-	PermissionDecisionReason string                 `json:"permissionDecisionReason,omitempty"`
-	UpdatedPermissions       []PermissionUpdate     `json:"updatedPermissions,omitempty"`
-	WatchPaths               []string               `json:"watchPaths,omitempty"`
-	InitialUserMessage       string                 `json:"initialUserMessage,omitempty"`
+	Continue                 bool               `json:"continue,omitempty"`
+	SuppressOutput           bool               `json:"suppressOutput,omitempty"`
+	StopReason               string             `json:"stopReason,omitempty"`
+	Decision                 string             `json:"decision,omitempty"` // approve, block
+	Reason                   string             `json:"reason,omitempty"`
+	SystemMessage            string             `json:"systemMessage,omitempty"`
+	AdditionalContext        string             `json:"additionalContext,omitempty"`
+	UpdatedInput             map[string]any     `json:"updatedInput,omitempty"`
+	PermissionDecision       string             `json:"permissionDecision,omitempty"`
+	PermissionDecisionReason string             `json:"permissionDecisionReason,omitempty"`
+	UpdatedPermissions       []PermissionUpdate `json:"updatedPermissions,omitempty"`
+	WatchPaths               []string           `json:"watchPaths,omitempty"`
+	InitialUserMessage       string             `json:"initialUserMessage,omitempty"`
 }
 
 // PermissionRequest represents a permission request in a hook.
 type PermissionRequest struct {
-	ToolName string                 `json:"toolName"`
-	Input    map[string]interface{} `json:"input"`
+	ToolName string         `json:"toolName"`
+	Input    map[string]any `json:"input"`
 }
 
 // PermissionUpdate represents a permission update from a hook.
@@ -220,7 +220,7 @@ func PermissionCheckHook(ctx context.Context, input HookInput) (HookOutput, erro
 
 	// Check for dangerous operations
 	if input.ToolName == "Bash" {
-		toolInput, ok := input.ToolInput.(map[string]interface{})
+		toolInput, ok := input.ToolInput.(map[string]any)
 		if !ok {
 			return HookOutput{Continue: true}, nil
 		}

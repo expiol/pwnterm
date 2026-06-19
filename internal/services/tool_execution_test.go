@@ -12,7 +12,7 @@ import (
 
 type serviceFakeTool struct {
 	name         string
-	output       interface{}
+	output       any
 	err          error
 	maxChars     int
 	parentSeen   **types.Message
@@ -29,7 +29,7 @@ func (t serviceFakeTool) Description(context.Context, json.RawMessage, types.Too
 func (t serviceFakeTool) InputSchema() types.ToolInputJSONSchema {
 	return types.ToolInputJSONSchema{Type: "object"}
 }
-func (t serviceFakeTool) Call(_ context.Context, _ json.RawMessage, _ *types.ToolContext, _ types.CanUseToolFunc, parent *types.Message, onProgress func(interface{})) (*types.ToolResult, error) {
+func (t serviceFakeTool) Call(_ context.Context, _ json.RawMessage, _ *types.ToolContext, _ types.CanUseToolFunc, parent *types.Message, onProgress func(any)) (*types.ToolResult, error) {
 	if t.parentSeen != nil {
 		*t.parentSeen = parent
 	}
@@ -52,8 +52,8 @@ func (t serviceFakeTool) CheckPermissions(context.Context, json.RawMessage, *typ
 	return &types.PermissionResult{Behavior: types.PermissionBehaviorAllow}, nil
 }
 func (t serviceFakeTool) UserFacingName(json.RawMessage) string { return t.name }
-func (t serviceFakeTool) MapToolResultToAPI(content interface{}, toolUseID string) (interface{}, error) {
-	return map[string]interface{}{"type": "tool_result", "tool_use_id": toolUseID, "content": content}, nil
+func (t serviceFakeTool) MapToolResultToAPI(content any, toolUseID string) (any, error) {
+	return map[string]any{"type": "tool_result", "tool_use_id": toolUseID, "content": content}, nil
 }
 func (t serviceFakeTool) RenderToolUseMessage(json.RawMessage, types.ToolRenderOptions) string {
 	return t.name
@@ -155,7 +155,7 @@ func TestToolExecutionServicePassesParentMessageAndProgress(t *testing.T) {
 	}}, ToolExecutionOptions{
 		Tools:         []types.Tool{tool},
 		ParentMessage: parent,
-		OnProgress: func(progress interface{}) {
+		OnProgress: func(progress any) {
 			if progress == "progress" {
 				progressCalled = true
 			}

@@ -24,12 +24,12 @@ type ToolExecutionOptions struct {
 	Tools           []types.Tool
 	CanUseTool      types.CanUseToolFunc
 	CheckPermission func(ctx context.Context, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error)
-	GetAppState     func() interface{}
+	GetAppState     func() any
 	SetAppState     types.SetAppStateFunc
 	ReadFileState   types.FileStateCache
 	Messages        []types.Message
 	ParentMessage   *types.Message
-	OnProgress      func(progress interface{})
+	OnProgress      func(progress any)
 	OnResult        func(ToolExecutionResult)
 }
 
@@ -90,14 +90,14 @@ func (s *ToolExecutionService) RunToolUseBatchForTypes(ctx context.Context, bloc
 	for _, message := range resultMessages {
 		out = append(out, types.Message{
 			Role:    message.Role,
-			Content: mustMarshalJSONForToolExecution([]map[string]interface{}{toolResultMap(message)}),
+			Content: mustMarshalJSONForToolExecution([]map[string]any{toolResultMap(message)}),
 		})
 	}
 	return out
 }
 
-func toolResultMap(message ToolResultMessage) map[string]interface{} {
-	block := map[string]interface{}{
+func toolResultMap(message ToolResultMessage) map[string]any {
+	block := map[string]any{
 		"type":        "tool_result",
 		"tool_use_id": message.ToolUseID,
 		"content":     message.Content,
@@ -173,7 +173,7 @@ func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBloc
 
 	onProgress := options.OnProgress
 	if onProgress == nil {
-		onProgress = func(interface{}) {}
+		onProgress = func(any) {}
 	}
 
 	toolResult, err := tool.Call(ctx, block.Input, toolCtx, options.CanUseTool, options.ParentMessage, onProgress)
@@ -212,7 +212,7 @@ func findCanonicalTool(tools []types.Tool, name string) types.Tool {
 	return nil
 }
 
-func mustMarshalJSONForToolExecution(value interface{}) json.RawMessage {
+func mustMarshalJSONForToolExecution(value any) json.RawMessage {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return json.RawMessage(`null`)

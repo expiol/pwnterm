@@ -152,7 +152,7 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 // CountTokens counts tokens for a message.
 func (p *AnthropicProvider) CountTokens(ctx context.Context, req MessageRequest) (int, error) {
 	req.Messages = sanitizeToolResultsForProvider(req.Messages)
-	body, err := json.Marshal(map[string]interface{}{
+	body, err := json.Marshal(map[string]any{
 		"model":    req.Model,
 		"messages": req.Messages,
 	})

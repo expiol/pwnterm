@@ -187,7 +187,7 @@ func (s *CompactService) CompactConversation(
 	customInstructions string,
 	isAutoCompact bool,
 	recompactionInfo *RecompactionInfo,
-	onProgress func(progress interface{}),
+	onProgress func(progress any),
 ) (*CompactionResult, error) {
 	if len(messages) == 0 {
 		return nil, fmt.Errorf(ErrorMessageNotEnoughMessages)
@@ -278,7 +278,7 @@ func (s *CompactService) PartialCompactConversation(
 	direction CompactDirection,
 	userFeedback string,
 	customInstructions string,
-	onProgress func(progress interface{}),
+	onProgress func(progress any),
 ) (*CompactionResult, error) {
 	var messagesToSummarize []*CompactMessage
 	var messagesToKeep []*CompactMessage
@@ -503,21 +503,21 @@ func stripImagesFromMessages(messages []*CompactMessage) []*CompactMessage {
 			continue
 		}
 
-		var contentArr []interface{}
+		var contentArr []any
 		if err := json.Unmarshal(msg.Content, &contentArr); err == nil {
-			newContent := make([]interface{}, 0, len(contentArr))
+			newContent := make([]any, 0, len(contentArr))
 			for _, block := range contentArr {
-				if blockMap, ok := block.(map[string]interface{}); ok {
+				if blockMap, ok := block.(map[string]any); ok {
 					if blockType, ok := blockMap["type"].(string); ok {
 						if blockType == "image" {
-							newContent = append(newContent, map[string]interface{}{
+							newContent = append(newContent, map[string]any{
 								"type": "text",
 								"text": "[image]",
 							})
 							continue
 						}
 						if blockType == "document" {
-							newContent = append(newContent, map[string]interface{}{
+							newContent = append(newContent, map[string]any{
 								"type": "text",
 								"text": "[document]",
 							})
@@ -545,7 +545,7 @@ func stripReinjectedAttachments(messages []*CompactMessage) []*CompactMessage {
 	result := make([]*CompactMessage, 0, len(messages))
 	for _, msg := range messages {
 		if msg.Type == "attachment" {
-			var metadata map[string]interface{}
+			var metadata map[string]any
 			if err := json.Unmarshal(msg.Metadata, &metadata); err == nil {
 				if attType, ok := metadata["type"].(string); ok {
 					if attType == "skill_discovery" || attType == "skill_listing" {
@@ -645,7 +645,7 @@ func mergeHookInstructions(userInstructions, hookInstructions string) string {
 
 // createCompactBoundaryMessage creates a compact boundary message
 func createCompactBoundaryMessage(trigger CompactTrigger, tokenCount int, lastUUID string) *CompactMessage {
-	content := map[string]interface{}{
+	content := map[string]any{
 		"type":                    "compact_boundary",
 		"trigger":                 string(trigger),
 		"pre_compact_token_count": tokenCount,
@@ -668,7 +668,7 @@ func createCompactUserMessage(content string, isCompactSummary bool, isVisibleIn
 		UUID:    generateUUID(),
 	}
 	if isCompactSummary {
-		metadata := map[string]interface{}{
+		metadata := map[string]any{
 			"is_compact_summary":            true,
 			"is_visible_in_transcript_only": isVisibleInTranscriptOnly,
 		}
@@ -683,7 +683,7 @@ func isCompactBoundaryMessage(msg *CompactMessage) bool {
 	if msg.Type != "system" {
 		return false
 	}
-	var content map[string]interface{}
+	var content map[string]any
 	if err := json.Unmarshal(msg.Content, &content); err == nil {
 		if t, ok := content["type"].(string); ok && t == "compact_boundary" {
 			return true
@@ -697,7 +697,7 @@ func isCompactSummaryMessage(msg *CompactMessage) bool {
 	if msg.Role != "user" {
 		return false
 	}
-	var metadata map[string]interface{}
+	var metadata map[string]any
 	if err := json.Unmarshal(msg.Metadata, &metadata); err == nil {
 		if isSummary, ok := metadata["is_compact_summary"].(bool); ok && isSummary {
 			return true

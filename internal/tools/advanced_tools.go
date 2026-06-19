@@ -40,7 +40,7 @@ func NewSkillTool() *SkillTool {
 			description: "Load Codex-style Agent Skill instructions from SKILL.md files discovered in the current project.",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"skill_name": {
 						"type":        "string",
 						"description": "The name from a discovered SKILL.md frontmatter block.",
@@ -82,7 +82,7 @@ func (t *SkillTool) Description(ctx context.Context, input json.RawMessage, opti
 }
 
 // Call loads a skill's SKILL.md instructions.
-func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		SkillName string `json:"skill_name"`
 	}
@@ -181,7 +181,7 @@ func NewLSPTool(managers ...*services.LSPManager) *LSPTool {
 			description: "Use Language Server Protocol code intelligence for a source file. Lazily starts the matching language server from PATH (for example gopls for Go) and supports definitions, references, hover, completions, document symbols, and cached diagnostics.",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
-				Properties: map[string]map[string]interface{}{
+				Properties: map[string]map[string]any{
 					"operation": {
 						"type":        "string",
 						"enum":        []string{"definition", "references", "hover", "completion", "document_symbols", "diagnostics"},
@@ -214,7 +214,7 @@ func NewLSPTool(managers ...*services.LSPManager) *LSPTool {
 }
 
 // Call performs an LSP operation.
-func (t *LSPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
+func (t *LSPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		Operation          string `json:"operation"`
 		FilePath           string `json:"file_path"`
@@ -428,11 +428,11 @@ func formatLSPHover(hover *services.LSPHover) string {
 	return "Hover:\n" + strings.TrimSpace(content)
 }
 
-func stringifyLSPMarkup(value interface{}) string {
+func stringifyLSPMarkup(value any) string {
 	switch v := value.(type) {
 	case string:
 		return v
-	case []interface{}:
+	case []any:
 		parts := make([]string, 0, len(v))
 		for _, item := range v {
 			if text := stringifyLSPMarkup(item); strings.TrimSpace(text) != "" {
@@ -440,7 +440,7 @@ func stringifyLSPMarkup(value interface{}) string {
 			}
 		}
 		return strings.Join(parts, "\n\n")
-	case map[string]interface{}:
+	case map[string]any:
 		if value, ok := v["value"].(string); ok {
 			if language, ok := v["language"].(string); ok && language != "" {
 				return fmt.Sprintf("```%s\n%s\n```", language, value)

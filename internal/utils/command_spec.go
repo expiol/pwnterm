@@ -47,7 +47,7 @@ type Argument struct {
 	IsCommand bool `json:"isCommand,omitempty"`
 
 	// IsModule indicates this argument is a module (for python -m and similar).
-	IsModule interface{} `json:"isModule,omitempty"` // string | bool
+	IsModule any `json:"isModule,omitempty"` // string | bool
 
 	// IsScript indicates this argument is a script file.
 	IsScript bool `json:"isScript,omitempty"`
@@ -56,7 +56,7 @@ type Argument struct {
 // Option represents a command option/flag specification.
 type Option struct {
 	// Name is the option name (can be multiple names for aliases).
-	Name interface{} `json:"name"` // string | []string
+	Name any `json:"name"` // string | []string
 
 	// Description is an optional description.
 	Description string `json:"description,omitempty"`
@@ -375,7 +375,7 @@ func getOptionNames(opt Option) []string {
 		return []string{v}
 	case []string:
 		return v
-	case []interface{}:
+	case []any:
 		result := make([]string, 0, len(v))
 		for _, name := range v {
 			if s, ok := name.(string); ok {

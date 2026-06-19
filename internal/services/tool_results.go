@@ -11,7 +11,7 @@ const toolResultTruncationNotice = "\n\n[... tool result truncated: original len
 
 // TruncateToolResultContent stringifies and caps tool output before it enters
 // conversation history or model context.
-func TruncateToolResultContent(content interface{}, maxChars int) string {
+func TruncateToolResultContent(content any, maxChars int) string {
 	if content == nil {
 		return ""
 	}

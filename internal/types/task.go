@@ -54,11 +54,11 @@ type TaskStateBase struct {
 
 // ToolActivity represents activity from a tool use.
 type ToolActivity struct {
-	ToolName            string                 `json:"toolName"`
-	Input               map[string]interface{} `json:"input"`
-	ActivityDescription string                 `json:"activityDescription,omitempty"`
-	IsSearch            bool                   `json:"isSearch,omitempty"`
-	IsRead              bool                   `json:"isRead,omitempty"`
+	ToolName            string         `json:"toolName"`
+	Input               map[string]any `json:"input"`
+	ActivityDescription string         `json:"activityDescription,omitempty"`
+	IsSearch            bool           `json:"isSearch,omitempty"`
+	IsRead              bool           `json:"isRead,omitempty"`
 }
 
 // AgentProgress tracks agent execution progress.
@@ -112,10 +112,10 @@ type LocalAgentTaskState struct {
 	AgentType              string         `json:"agentType"`
 	Model                  string         `json:"model,omitempty"`
 	Error                  string         `json:"error,omitempty"`
-	Result                 interface{}    `json:"result,omitempty"`
+	Result                 any            `json:"result,omitempty"`
 	Progress               *AgentProgress `json:"progress,omitempty"`
 	Retrieved              bool           `json:"retrieved"`
-	Messages               []interface{}  `json:"messages,omitempty"`
+	Messages               []any          `json:"messages,omitempty"`
 	LastReportedToolCount  int            `json:"lastReportedToolCount"`
 	LastReportedTokenCount int            `json:"lastReportedTokenCount"`
 	IsBackgrounded         bool           `json:"isBackgrounded"`
@@ -162,22 +162,22 @@ func (t *RemoteAgentTaskState) GetBase() *TaskStateBase {
 	return &t.TaskStateBase
 }
 
-func IsLocalAgentTask(task interface{}) bool {
+func IsLocalAgentTask(task any) bool {
 	t, ok := task.(*LocalAgentTaskState)
 	return ok && t.Type == TaskTypeLocalAgent
 }
 
-func IsPanelAgentTask(task interface{}) bool {
+func IsPanelAgentTask(task any) bool {
 	t, ok := task.(*LocalAgentTaskState)
 	return ok && t.Type == TaskTypeLocalAgent && t.AgentType != "main-session"
 }
 
-func IsLocalShellTask(task interface{}) bool {
+func IsLocalShellTask(task any) bool {
 	t, ok := task.(*LocalShellTaskState)
 	return ok && t.Type == TaskTypeLocalBash
 }
 
-func IsRemoteAgentTask(task interface{}) bool {
+func IsRemoteAgentTask(task any) bool {
 	t, ok := task.(*RemoteAgentTaskState)
 	return ok && t.Type == TaskTypeRemoteAgent
 }
@@ -225,12 +225,12 @@ type Task interface {
 
 // SetAppStateFunc is a function type for updating application state.
 // The function takes a updater function that receives the current state and returns a new state.
-type SetAppStateFunc func(updater interface{})
+type SetAppStateFunc func(updater any)
 
 // TaskContext provides context for task execution.
 type TaskContext struct {
 	AbortController AbortController
-	GetAppState     func() interface{}
+	GetAppState     func() any
 	SetAppState     SetAppStateFunc
 }
 
