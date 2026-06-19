@@ -21,9 +21,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/memory"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
+	"autopentest-go/internal/services/mcp"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
@@ -73,6 +75,10 @@ type Service struct {
 	pendingPermissions     map[string]chan DesktopPermissionDecision
 	toolRepositoryJobs     map[string]toolRepositoryJob
 	toolRepositoryRunner   toolRepositoryAgentRunner
+
+	mcpManager   *mcp.ConnectionManager
+	hookRegistry *hooks.Registry
+	pluginStore  *types.AppStateStore
 }
 
 // AppSettings contains model API settings controlled from the desktop UI.
@@ -300,6 +306,9 @@ func (a *Service) Startup(ctx context.Context) {
 	a.mu.Lock()
 	a.configurePermissionManagerLocked()
 	a.mu.Unlock()
+
+	// Bring up MCP servers and the plugin subsystem (non-blocking).
+	a.initMCPAndPlugins(ctx)
 }
 
 // GetSettings returns the current API settings.
@@ -842,6 +851,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	settings := a.GetSettings()
 	mode, modelPrompt := parseDesktopPromptMode(prompt)
 	registry := tools.NewToolRegistry()
+	a.registerMCPTools(registry)
 	client := api.NewClient(api.Config{
 		Provider: settings.Provider,
 		APIKey:   settings.APIKey,

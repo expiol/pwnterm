@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"sort"
 
 	"github.com/spf13/cobra"
 
 	"autopentest-go/internal/cli"
+	"autopentest-go/internal/services/mcp"
 )
 
 var (
@@ -57,9 +60,9 @@ func init() {
 
 	// Add subcommands
 	rootCmd.AddCommand(versionCmd)
-	rootCmd.AddCommand(configCmd)
 	rootCmd.AddCommand(mcpCmd)
-	rootCmd.AddCommand(doctorCmd)
+	mcpCmd.AddCommand(mcpListCmd)
+	mcpCmd.AddCommand(mcpToolsCmd)
 }
 
 var versionCmd = &cobra.Command{
@@ -70,30 +73,59 @@ var versionCmd = &cobra.Command{
 	},
 }
 
-var configCmd = &cobra.Command{
-	Use:   "config",
-	Short: "Manage configuration",
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("Configuration management")
-		// TODO: Implement config management
-	},
-}
-
 var mcpCmd = &cobra.Command{
 	Use:   "mcp",
 	Short: "MCP server management",
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("MCP management")
-		// TODO: Implement MCP management
+}
+
+var mcpListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List configured MCP servers and their tools",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		manager := mcp.NewConnectionManager()
+		if err := manager.LoadConfig(); err != nil {
+			return fmt.Errorf("failed to load MCP config: %w", err)
+		}
+		connections := manager.GetConnections()
+		if len(connections) == 0 {
+			fmt.Println("No MCP servers configured.")
+			return nil
+		}
+		names := make([]string, 0, len(connections))
+		for name := range connections {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		fmt.Printf("Configured MCP servers (%d):\n", len(names))
+		for _, name := range names {
+			fmt.Printf("  - %s [%s]\n", name, connections[name].Type)
+		}
+		return nil
 	},
 }
 
-var doctorCmd = &cobra.Command{
-	Use:   "doctor",
-	Short: "Run diagnostics and check system health",
-	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("Running diagnostics...")
-		// TODO: Implement doctor functionality
+var mcpToolsCmd = &cobra.Command{
+	Use:   "tools",
+	Short: "Connect to MCP servers and list available tools",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		manager := mcp.NewConnectionManager()
+		if err := manager.LoadConfig(); err != nil {
+			return fmt.Errorf("failed to load MCP config: %w", err)
+		}
+		if err := manager.ConnectAll(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
+		defer manager.DisconnectAll()
+		mcpTools := manager.GetTools()
+		if len(mcpTools) == 0 {
+			fmt.Println("No MCP tools available.")
+			return nil
+		}
+		fmt.Printf("Available MCP tools (%d):\n", len(mcpTools))
+		for _, tool := range mcpTools {
+			fmt.Printf("  - %s: %s\n", tool.Name, tool.Description)
+		}
+		return nil
 	},
 }
 
