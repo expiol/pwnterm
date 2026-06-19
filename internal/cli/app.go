@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
-
-	tea "github.com/charmbracelet/bubbletea"
 
 	"autopentest-go/internal/commands"
 	"autopentest-go/internal/query"
@@ -26,7 +23,6 @@ type App struct {
 	registry      *commands.Registry
 	toolRegistry  *tools.Registry
 	queryEngine   *query.QueryEngine
-	uiModel       *ui.Model
 	apiClient     *api.Client
 	analytics     *services.AnalyticsService
 	notifier      services.TerminalNotification
@@ -169,145 +165,41 @@ func (a *App) runPrintMode() error {
 
 // runInteractiveMode runs the interactive UI.
 func (a *App) runInteractiveMode() error {
-	// Initialize UI model
-	model := ui.InitialModel()
-	a.uiModel = &model
+	welcome := "Welcome to AutoPentest Go! How can I help you with your security assessment today?"
+	return ui.RunUIWithConfig(a.queryEngine, ui.AppModelConfig{
+		InitialPrompt:  a.initialPrompt,
+		Welcome:        welcome,
+		SlashCommand:   a.runSlashCommand,
+		OnTurnComplete: a.onTurnComplete,
+	})
+}
 
-	// Add welcome message
-	a.uiModel.AddMessage("assistant", "Welcome to AutoPentest Go! How can I help you with your security assessment today?")
-
-	// Add initial prompt if provided
-	if a.initialPrompt != "" {
-		a.uiModel.AddMessage("user", a.initialPrompt)
-		go a.processUserInput(a.initialPrompt)
+// runSlashCommand executes a "/command" against the command registry. It
+// returns the textual output and whether the command was recognized.
+func (a *App) runSlashCommand(input string) (string, bool) {
+	cmdName, args := commands.ParseCommand(input)
+	cmd, ok := a.registry.Get(cmdName)
+	if !ok {
+		return "", false
 	}
-
-	// Create and run the tea program
-	p := tea.NewProgram(a.uiModel, tea.WithAltScreen())
-
-	// Handle UI events in a goroutine
-	go func() {
-		for {
-			select {
-			case <-a.ctx.Done():
-				p.Quit()
-				return
-			}
-		}
-	}()
-
-	// Start the UI
-	finalModel, err := p.Run()
+	ctx := &commands.CommandContext{
+		Cwd:           a.config.Cwd,
+		Args:          args,
+		IsInteractive: !a.config.PrintMode,
+		Verbose:       a.config.Verbose,
+	}
+	result, err := cmd.Execute(a.ctx, args, ctx)
 	if err != nil {
-		return fmt.Errorf("error running UI: %w", err)
+		return fmt.Sprintf("Error: %v", err), true
 	}
-
-	// Handle final state
-	if m, ok := finalModel.(ui.Model); ok {
-		if m.Err != nil {
-			return m.Err
-		}
+	if result.Type == "text" {
+		return result.Value, true
 	}
-
-	return nil
+	return "", true
 }
 
-// processUserInput handles user input.
-func (a *App) processUserInput(input string) {
-	// Check for slash commands
-	if strings.HasPrefix(input, "/") {
-		cmdName, args := commands.ParseCommand(input)
-		cmd, ok := a.registry.Get(cmdName)
-		if ok {
-			ctx := &commands.CommandContext{
-				Cwd:           a.config.Cwd,
-				Args:          args,
-				IsInteractive: !a.config.PrintMode,
-				Verbose:       a.config.Verbose,
-			}
-
-			result, err := cmd.Execute(a.ctx, args, ctx)
-			if err != nil {
-				a.uiModel.AddMessage("system", fmt.Sprintf("Error: %v", err))
-				return
-			}
-
-			if result.Type == "text" {
-				a.uiModel.AddMessage("system", result.Value)
-			}
-			return
-		}
-	}
-
-	// Process as a query
-	output, err := a.queryEngine.SubmitMessage(a.ctx, input)
-	if err != nil {
-		a.uiModel.AddMessage("system", fmt.Sprintf("Error: %v", err))
-		return
-	}
-
-	// Process results
-	for msg := range output {
-		switch m := msg.(type) {
-		case query.SDKMessage:
-			a.handleSDKMessage(m)
-		case query.ResultMessage:
-			a.handleResultMessage(m)
-		}
-	}
-}
-
-// handleSDKMessage handles SDK messages.
-func (a *App) handleSDKMessage(msg query.SDKMessage) {
-	switch msg.Type {
-	case "user":
-		// User message already displayed
-	case "assistant":
-		// Handle assistant response
-		if response, ok := msg.Message.(*api.MessageResponse); ok {
-			a.uiModel.AddMessage("assistant", responseText(response))
-		} else if response, ok := msg.Message.(*types.Message); ok {
-			a.uiModel.AddMessage("assistant", string(response.Content))
-		} else if responseMap, ok := msg.Message.(map[string]interface{}); ok {
-			if content, ok := responseMap["content"]; ok {
-				if contentSlice, ok := content.([]interface{}); ok {
-					var textParts []string
-					for _, c := range contentSlice {
-						if cMap, ok := c.(map[string]interface{}); ok {
-							if text, ok := cMap["text"].(string); ok {
-								textParts = append(textParts, text)
-							}
-						}
-					}
-					a.uiModel.AddMessage("assistant", strings.Join(textParts, "\n"))
-				}
-			}
-		}
-	case "tool_result":
-		// Tool result
-		if m, ok := msg.Message.(map[string]interface{}); ok {
-			toolName, _ := m["tool_name"].(string)
-			content, _ := m["content"].(string)
-			a.uiModel.AddMessage("system", fmt.Sprintf("[Tool: %s]\n%s", toolName, content))
-		}
-	case "system":
-		// System message
-		if m, ok := msg.Message.(map[string]interface{}); ok {
-			if subtype, ok := m["subtype"].(string); ok {
-				switch subtype {
-				case "error":
-					errMsg, _ := m["error"].(string)
-					a.uiModel.AddMessage("system", fmt.Sprintf("Error: %s", errMsg))
-				case "interrupted":
-					a.uiModel.AddMessage("system", "Operation interrupted")
-				}
-			}
-		}
-	}
-}
-
-// handleResultMessage handles result messages.
-func (a *App) handleResultMessage(msg query.ResultMessage) {
+// onTurnComplete records analytics and fires a notification when a turn ends.
+func (a *App) onTurnComplete(msg query.ResultMessage) {
 	if a.analytics != nil {
 		if msg.SessionID != "" {
 			a.analytics.SetSessionID(msg.SessionID)
@@ -318,11 +210,6 @@ func (a *App) handleResultMessage(msg query.ResultMessage) {
 			"num_turns":   msg.NumTurns,
 			"duration_ms": msg.DurationMs,
 		})
-	}
-	if msg.IsError {
-		a.uiModel.AddMessage("system", fmt.Sprintf("Error: %s (subtype: %s)", msg.Result, msg.Subtype))
-	} else {
-		a.uiModel.AddMessage("system", fmt.Sprintf("Completed in %d turns, %.2fs", msg.NumTurns, float64(msg.DurationMs)/1000))
 	}
 	a.notifyTurnComplete(msg)
 }
@@ -372,19 +259,6 @@ func (a *App) printResultMessage(msg query.ResultMessage) {
 	fmt.Printf("Tokens: %d input, %d output\n", msg.Usage.InputTokens, msg.Usage.OutputTokens)
 }
 
-func responseText(response *api.MessageResponse) string {
-	var textParts []string
-	for _, block := range response.Content {
-		switch block.Type {
-		case "text":
-			textParts = append(textParts, block.Text)
-		case "tool_use":
-			textParts = append(textParts, fmt.Sprintf("[Tool: %s]", block.Name))
-		}
-	}
-	return strings.Join(textParts, "\n")
-}
-
 // registerCommands registers all built-in commands.
 func (a *App) registerCommands() {
 	a.registry.Register(commands.NewHelpCommand(a.registry))
@@ -410,30 +284,4 @@ func (a *App) Shutdown() {
 	if a.cancel != nil {
 		a.cancel()
 	}
-}
-
-// RunWithPrompt runs the app with a specific prompt (for scripting).
-func (a *App) RunWithPrompt(prompt string) (string, error) {
-	output, err := a.queryEngine.SubmitMessage(a.ctx, prompt)
-	if err != nil {
-		return "", err
-	}
-
-	var results []string
-	for msg := range output {
-		switch m := msg.(type) {
-		case query.ResultMessage:
-			results = append(results, m.Result)
-		case query.SDKMessage:
-			if m.Type == "assistant" {
-				if response, ok := m.Message.(*api.MessageResponse); ok {
-					results = append(results, responseText(response))
-				} else if response, ok := m.Message.(*types.Message); ok {
-					results = append(results, string(response.Content))
-				}
-			}
-		}
-	}
-
-	return strings.Join(results, "\n"), nil
 }

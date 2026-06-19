@@ -24,26 +24,89 @@ type AppModel struct {
 	models       map[string]types.ThinkingConfig
 	mu           sync.RWMutex
 	err          error
+
+	initialPrompt  string
+	welcome        string
+	slashCommand   func(input string) (string, bool)
+	onTurnComplete func(query.ResultMessage)
+}
+
+// AppModelConfig configures optional AppModel behavior.
+type AppModelConfig struct {
+	InitialPrompt string
+	Welcome       string
+	// SlashCommand handles a "/command" input. It returns the output to show
+	// and whether the input was handled as a command.
+	SlashCommand func(input string) (string, bool)
+	// OnTurnComplete is invoked when a turn finishes (for analytics/notifications).
+	OnTurnComplete func(query.ResultMessage)
 }
 
 // NewAppModel creates a new UI app model.
 func NewAppModel(engine *query.QueryEngine, width, height int) *AppModel {
+	return NewAppModelWithConfig(engine, width, height, AppModelConfig{})
+}
+
+// NewAppModelWithConfig creates a UI app model with optional configuration.
+func NewAppModelWithConfig(engine *query.QueryEngine, width, height int, config AppModelConfig) *AppModel {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &AppModel{
-		queryEngine:  engine,
-		chat:         components.NewChatModel(width, height),
-		ctx:          ctx,
-		cancel:       cancel,
-		currentModel: "claude-sonnet-4-20250514",
-		models:       make(map[string]types.ThinkingConfig),
+		queryEngine:    engine,
+		chat:           components.NewChatModel(width, height),
+		ctx:            ctx,
+		cancel:         cancel,
+		currentModel:   "claude-sonnet-4-20250514",
+		models:         make(map[string]types.ThinkingConfig),
+		initialPrompt:  config.InitialPrompt,
+		welcome:        config.Welcome,
+		slashCommand:   config.SlashCommand,
+		onTurnComplete: config.OnTurnComplete,
 	}
 }
 
 // Init initializes the app.
 func (m *AppModel) Init() tea.Cmd {
-	return tea.Batch(
-		m.chat.Init(),
-	)
+	if m.welcome != "" {
+		m.chat.AddAssistantMessage(m.welcome)
+	}
+	cmds := []tea.Cmd{m.chat.Init()}
+	if strings.TrimSpace(m.initialPrompt) != "" {
+		if cmd := m.submitPrompt(m.initialPrompt); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// submitPrompt routes a prompt: slash commands go to the handler, everything
+// else is submitted to the query engine.
+func (m *AppModel) submitPrompt(prompt string) tea.Cmd {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return nil
+	}
+	m.chat.Messages.AddMessage(components.MessageModel{
+		Role:    "user",
+		Content: []components.ContentBlock{{Type: "text", Text: prompt}},
+	})
+	if strings.HasPrefix(prompt, "/") && m.slashCommand != nil {
+		if output, handled := m.slashCommand(prompt); handled {
+			if output != "" {
+				m.chat.AddSystemMessage(output)
+			}
+			m.chat.State = components.ChatStateIdle
+			return nil
+		}
+	}
+	m.chat.State = components.ChatStateProcessing
+	output, err := m.queryEngine.SubmitMessage(m.ctx, prompt)
+	if err != nil {
+		m.chat.State = components.ChatStateError
+		m.chat.Error = err
+		return nil
+	}
+	m.messageChan = output
+	return m.waitForMessages()
 }
 
 // Update handles app updates.
@@ -64,17 +127,9 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.chat.State == components.ChatStateIdle && m.chat.Input.Value != "" {
 				prompt := m.chat.Input.Value
 				m.chat.Input.Clear()
-				m.chat.State = components.ChatStateProcessing
-
-				// Submit message to query engine
-				output, err := m.queryEngine.SubmitMessage(m.ctx, prompt)
-				if err != nil {
-					m.chat.State = components.ChatStateError
-					m.chat.Error = err
-					return m, nil
+				if cmd := m.submitPrompt(prompt); cmd != nil {
+					cmds = append(cmds, cmd)
 				}
-				m.messageChan = output
-				cmds = append(cmds, m.waitForMessages())
 			}
 		}
 
@@ -178,12 +233,20 @@ func (m *AppModel) handleResultMessage(msg query.ResultMessage) {
 		cost := fmt.Sprintf("$%.6f", msg.TotalCostUsd)
 		m.chat.AddSystemMessage(fmt.Sprintf("Completed in %s | Cost: %s | Turns: %d", duration, cost, msg.NumTurns))
 	}
+	if m.onTurnComplete != nil {
+		m.onTurnComplete(msg)
+	}
 }
 
 // RunUI runs the interactive UI.
 func RunUI(engine *query.QueryEngine) error {
+	return RunUIWithConfig(engine, AppModelConfig{})
+}
+
+// RunUIWithConfig runs the interactive UI with optional configuration.
+func RunUIWithConfig(engine *query.QueryEngine, config AppModelConfig) error {
 	p := tea.NewProgram(
-		NewAppModel(engine, 80, 24),
+		NewAppModelWithConfig(engine, 80, 24, config),
 		tea.WithAltScreen(),
 	)
 
