@@ -249,7 +249,7 @@ func (a *Service) validateToolScope(toolName string, input json.RawMessage) erro
 	if settings.PermissionMode == desktopPermissionModeFull || settings.SandboxMode == "off" {
 		return nil
 	}
-	if toolName == "Bash" {
+	if toolName == "Bash" || toolName == "PowerShell" {
 		var args struct {
 			Command string `json:"command"`
 		}
@@ -272,7 +272,7 @@ func (a *Service) validateToolScope(toolName string, input json.RawMessage) erro
 }
 
 func (a *Service) classifyToolRisk(toolName string, input json.RawMessage) (types.RiskLevel, string) {
-	if toolName == "Bash" {
+	if toolName == "Bash" || toolName == "PowerShell" {
 		var args struct {
 			Command string `json:"command"`
 		}

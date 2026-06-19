@@ -36,6 +36,8 @@ func TestNewToolRegistryExposesOnlyLiveDefaultTools(t *testing.T) {
 		"MultiEdit",
 		"LSP",
 		"Skill",
+		"PowerShell",
+		"ToolSearch",
 	} {
 		if got[want] != 1 {
 			t.Fatalf("tool %q count = %d, want 1", want, got[want])

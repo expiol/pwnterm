@@ -25,7 +25,7 @@ import (
 // Helper Functions
 // =============================================================================
 
-// convertSchema converts a map[string]interface{} to ToolInputJSONSchema
+// convertSchema converts a map[string]any to ToolInputJSONSchema
 func convertSchema(schema map[string]any) types.ToolInputJSONSchema {
 	result := types.ToolInputJSONSchema{}
 	if t, ok := schema["type"].(string); ok {
@@ -972,6 +972,13 @@ func NewToolRegistry() *Registry {
 
 	// Register skill tool
 	r.Register(NewSkillTool())
+
+	// Register PowerShell tool (functional only on Windows; self-guards on
+	// other platforms). Registered everywhere so the tool surface is uniform.
+	r.Register(NewPowerShellTool())
+
+	// Register tool search (bound to this registry so it can enumerate peers).
+	r.Register(NewToolSearchTool(r))
 
 	return r
 }

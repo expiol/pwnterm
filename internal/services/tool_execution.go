@@ -4,10 +4,38 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"autopentest-go/internal/types"
 )
+
+// ToolResultImage is a base64 image extracted from a tool's output, ready to be
+// rendered as an Anthropic image content block in a tool_result.
+type ToolResultImage struct {
+	MediaType string
+	Data      string
+}
+
+// dataImageURIPattern matches a full-string base64 image data URI.
+var dataImageURIPattern = regexp.MustCompile(`^data:(image/[a-zA-Z0-9.+_-]+);base64,([A-Za-z0-9+/=\s]+)$`)
+
+// extractToolResultImage returns an image when output is exactly a base64 image
+// data URI (for example, a screenshot tool emitting `data:image/png;base64,...`).
+// The second return reports whether an image was found.
+func extractToolResultImage(output string) (ToolResultImage, bool) {
+	trimmed := strings.TrimSpace(output)
+	matches := dataImageURIPattern.FindStringSubmatch(trimmed)
+	if len(matches) != 3 {
+		return ToolResultImage{}, false
+	}
+	data := strings.Join(strings.Fields(matches[2]), "")
+	if data == "" {
+		return ToolResultImage{}, false
+	}
+	return ToolResultImage{MediaType: matches[1], Data: data}, true
+}
 
 // ToolUseBlock is the provider-neutral tool call shape consumed by the shared
 // execution service.
@@ -39,6 +67,7 @@ type ToolExecutionResult struct {
 	ToolName   string
 	ToolInput  json.RawMessage
 	Content    string
+	Images     []ToolResultImage
 	IsError    bool
 	Decision   string
 	Error      string
@@ -51,6 +80,7 @@ type ToolResultMessage struct {
 	Role      string
 	ToolUseID string
 	Content   string
+	Images    []ToolResultImage
 	IsError   bool
 }
 
@@ -76,6 +106,7 @@ func (s *ToolExecutionService) RunToolUseBatch(ctx context.Context, blocks []Too
 			Role:      "user",
 			ToolUseID: block.ID,
 			Content:   result.Content,
+			Images:    result.Images,
 			IsError:   result.IsError,
 		})
 	}
@@ -100,12 +131,46 @@ func toolResultMap(message ToolResultMessage) map[string]any {
 	block := map[string]any{
 		"type":        "tool_result",
 		"tool_use_id": message.ToolUseID,
-		"content":     message.Content,
+	}
+	if len(message.Images) > 0 {
+		block["content"] = toolResultContentBlocks(message)
+	} else {
+		block["content"] = message.Content
 	}
 	if message.IsError {
 		block["is_error"] = true
 	}
 	return block
+}
+
+// ToolResultAPIContent returns the value to place in a tool_result content
+// field: a plain string when there are no images, or an Anthropic content-block
+// array (text + image blocks) when the tool emitted one or more images.
+func ToolResultAPIContent(message ToolResultMessage) any {
+	if len(message.Images) == 0 {
+		return message.Content
+	}
+	return toolResultContentBlocks(message)
+}
+
+// toolResultContentBlocks builds an Anthropic content-block array combining the
+// text content (when present) with one image block per extracted image.
+func toolResultContentBlocks(message ToolResultMessage) []map[string]any {
+	blocks := make([]map[string]any, 0, len(message.Images)+1)
+	if text := strings.TrimSpace(message.Content); text != "" {
+		blocks = append(blocks, map[string]any{"type": "text", "text": message.Content})
+	}
+	for _, image := range message.Images {
+		blocks = append(blocks, map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": image.MediaType,
+				"data":       image.Data,
+			},
+		})
+	}
+	return blocks
 }
 
 func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBlock, options ToolExecutionOptions) ToolExecutionResult {
@@ -192,7 +257,13 @@ func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBloc
 		return result
 	}
 	if toolResult != nil {
-		result.Content = TruncateToolResultContent(fmt.Sprintf("%v", toolResult.Output), tool.MaxResultSizeChars())
+		outputText := fmt.Sprintf("%v", toolResult.Output)
+		if image, ok := extractToolResultImage(outputText); ok {
+			result.Images = []ToolResultImage{image}
+			result.Content = "[image output]"
+		} else {
+			result.Content = TruncateToolResultContent(outputText, tool.MaxResultSizeChars())
+		}
 	}
 	result.DurationMs = time.Since(start).Milliseconds()
 	return result

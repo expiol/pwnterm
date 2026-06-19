@@ -1,16 +1,19 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"autopentest-go/internal/commands"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
+	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/ui"
@@ -24,6 +27,7 @@ type App struct {
 	toolRegistry  *tools.Registry
 	queryEngine   *query.QueryEngine
 	apiClient     *api.Client
+	taskManager   *tasks.Manager
 	analytics     *services.AnalyticsService
 	notifier      services.TerminalNotification
 	notifyChannel string
@@ -97,6 +101,13 @@ func (a *App) Initialize() error {
 		BaseURL:  a.config.BaseURL,
 	})
 
+	// Initialize the task manager and register the Agent tool so the main loop
+	// can delegate focused work to sub-agents. The runner builds a sub-agent
+	// QueryEngine with an agent-filtered tool set (no Agent tool, no recursion).
+	a.taskManager = tasks.NewManager(types.NewAppStateStore())
+	a.toolRegistry.Register(tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(cwd)))
+	a.toolRegistry.Register(tools.NewAskUserQuestionTool(a.askUserQuestion))
+
 	// Initialize query engine
 	queryConfig := query.QueryEngineConfig{
 		Cwd:         cwd,
@@ -118,6 +129,66 @@ func (a *App) Initialize() error {
 	a.queryEngine = query.NewQueryEngine(queryConfig)
 
 	return nil
+}
+
+// askUserQuestion prompts the user on the terminal and returns their answer.
+// In print (non-interactive) mode it returns an error so the agent learns the
+// question could not be answered rather than blocking on stdin.
+func (a *App) askUserQuestion(ctx context.Context, question string, suggestions []string) (string, error) {
+	if a.config.PrintMode {
+		return "", fmt.Errorf("running in non-interactive print mode")
+	}
+
+	fmt.Printf("\n%s\n", question)
+	if len(suggestions) > 0 {
+		fmt.Printf("Suggestions: %s\n", strings.Join(suggestions, " | "))
+	}
+	fmt.Print("> ")
+
+	type readResult struct {
+		text string
+		err  error
+	}
+	resultCh := make(chan readResult, 1)
+	go func() {
+		reader := bufio.NewReader(os.Stdin)
+		line, err := reader.ReadString('\n')
+		resultCh <- readResult{text: strings.TrimSpace(line), err: err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-resultCh:
+		if res.err != nil && res.text == "" {
+			return "", fmt.Errorf("failed to read answer: %w", res.err)
+		}
+		return res.text, nil
+	}
+}
+
+// newSubAgentRunner builds an AgentRunner that runs a sub-agent prompt in a
+// dedicated QueryEngine using an agent-filtered tool set (no Agent tool, so the
+// sub-agent cannot recurse). Only the final consolidated text is returned.
+func (a *App) newSubAgentRunner(cwd string) tools.AgentRunner {
+	return func(ctx context.Context, agentType, prompt string) (string, error) {
+		subRegistry := tools.NewToolRegistry()
+		subAgentTools := subRegistry.FilterToolsForAgent(agentType)
+
+		engine := query.NewQueryEngine(query.QueryEngineConfig{
+			Cwd:                cwd,
+			Tools:              subAgentTools,
+			MaxTurns:           a.config.MaxTurns,
+			APIClient:          a.apiClient,
+			APIProvider:        a.config.Provider,
+			UserSpecifiedModel: a.config.Model,
+			GetAppState: func() *types.AppState {
+				return &types.AppState{MainLoopModel: a.config.Model}
+			},
+		})
+
+		return engine.RunToCompletion(ctx, prompt)
+	}
 }
 
 // Run starts the application.
@@ -266,8 +337,6 @@ func (a *App) registerCommands() {
 	a.registry.Register(commands.NewExitCommand())
 	a.registry.Register(commands.NewClearCommand())
 	a.registry.Register(commands.NewModelCommand())
-	a.registry.Register(commands.NewConfigCommand())
-	a.registry.Register(commands.NewCostCommand())
 	a.registry.Register(commands.NewThemeCommand())
 	a.registry.Register(commands.NewDoctorCommand())
 	a.registry.Register(commands.NewLoginCommand())

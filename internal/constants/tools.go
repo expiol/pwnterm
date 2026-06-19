@@ -13,7 +13,8 @@ const (
 	ToolGrep      = "Grep"
 
 	// Shell tools
-	ToolBash = "Bash"
+	ToolBash       = "Bash"
+	ToolPowerShell = "PowerShell"
 
 	// Web tools
 	ToolWebFetch = "WebFetch"

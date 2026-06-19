@@ -227,42 +227,6 @@ func (c *ModelCommand) Execute(ctx context.Context, args string, context *Comman
 	}, nil
 }
 
-// ConfigCommand manages configuration.
-type ConfigCommand struct{}
-
-func NewConfigCommand() *ConfigCommand { return &ConfigCommand{} }
-
-func (c *ConfigCommand) Name() string        { return "config" }
-func (c *ConfigCommand) Description() string { return "Manage configuration settings" }
-func (c *ConfigCommand) IsEnabled() bool     { return true }
-func (c *ConfigCommand) IsHidden() bool      { return false }
-
-func (c *ConfigCommand) Execute(ctx context.Context, args string, context *CommandContext) (*CommandResult, error) {
-	// TODO: Implement config management
-	return &CommandResult{
-		Type:  "text",
-		Value: "Configuration management not yet implemented",
-	}, nil
-}
-
-// CostCommand shows cost tracking.
-type CostCommand struct{}
-
-func NewCostCommand() *CostCommand { return &CostCommand{} }
-
-func (c *CostCommand) Name() string        { return "cost" }
-func (c *CostCommand) Description() string { return "Show current session cost" }
-func (c *CostCommand) IsEnabled() bool     { return true }
-func (c *CostCommand) IsHidden() bool      { return false }
-
-func (c *CostCommand) Execute(ctx context.Context, args string, context *CommandContext) (*CommandResult, error) {
-	// TODO: Implement cost tracking
-	return &CommandResult{
-		Type:  "text",
-		Value: "Cost tracking: $0.00 (not yet implemented)",
-	}, nil
-}
-
 // ThemeCommand manages theme settings.
 type ThemeCommand struct {
 	currentTheme string

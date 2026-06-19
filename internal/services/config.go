@@ -72,11 +72,6 @@ type Config struct {
 	GCPRegion    string `json:"gcpRegion,omitempty"`
 	GCPCredsFile string `json:"gcpCredsFile,omitempty"`
 
-	// Azure Foundry settings
-	AzureResourceGroup string `json:"azureResourceGroup,omitempty"`
-	AzureSubscription  string `json:"azureSubscription,omitempty"`
-	AzureTenant        string `json:"azureTenant,omitempty"`
-
 	// History settings
 	MaxHistorySize int  `json:"maxHistorySize,omitempty"`
 	SaveHistory    bool `json:"saveHistory"`

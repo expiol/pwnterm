@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,21 +23,16 @@ type QueryEngineConfig struct {
 	Cwd                string
 	Tools              []types.Tool
 	Commands           []types.Command
-	MCPClients         []types.MCPServerConnection
 	CanUseTool         types.CanUseToolFunc
 	OnToolCall         func(ToolCallEvent)
 	GetAppState        func() *types.AppState
-	SetAppState        func(func(*types.AppState) *types.AppState)
 	InitialMessages    []types.Message
 	ReadFileCache      types.FileStateCache
 	CustomSystemPrompt string
 	AppendSystemPrompt string
 	UserSpecifiedModel string
-	FallbackModel      string
 	ThinkingConfig     *types.ThinkingConfig
 	MaxTurns           int
-	MaxBudgetUsd       float64
-	Verbose            bool
 	AbortController    *types.AbortController
 	APIClient          *api.Client // API client for Claude API calls
 	APIProvider        string
@@ -560,6 +556,74 @@ func (e *QueryEngine) calculateCost() float64 {
 // Interrupt interrupts the current query.
 func (e *QueryEngine) Interrupt() {
 	e.abortController.Abort()
+}
+
+// RunToCompletion submits a prompt, drains the query loop, and returns the
+// final assistant text. It is intended for non-interactive consumers such as
+// sub-agents, where only the consolidated result matters. A system "error"
+// message or an errored ResultMessage is surfaced as an error.
+func (e *QueryEngine) RunToCompletion(ctx context.Context, prompt string) (string, error) {
+	output, err := e.SubmitMessage(ctx, prompt)
+	if err != nil {
+		return "", err
+	}
+
+	var finalText string
+	for event := range output {
+		switch msg := event.(type) {
+		case SDKMessage:
+			if msg.Type == "assistant" {
+				if response, ok := msg.Message.(*api.MessageResponse); ok {
+					if text := assistantText(response); text != "" {
+						finalText = text
+					}
+				}
+			}
+			if msg.Type == "system" {
+				if systemErr := sdkSystemErrorText(msg.Message); systemErr != "" {
+					return finalText, fmt.Errorf("%s", systemErr)
+				}
+			}
+		case ResultMessage:
+			if msg.IsError {
+				if strings.TrimSpace(msg.Result) != "" {
+					return finalText, fmt.Errorf("%s", msg.Result)
+				}
+				return finalText, fmt.Errorf("sub-agent stopped before completion (%s)", msg.Subtype)
+			}
+		}
+	}
+	return finalText, nil
+}
+
+// assistantText extracts the concatenated text blocks from a response.
+func assistantText(response *api.MessageResponse) string {
+	if response == nil {
+		return ""
+	}
+	var parts []string
+	for _, block := range response.Content {
+		if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+// sdkSystemErrorText extracts an error string from a system SDK message payload.
+func sdkSystemErrorText(message any) string {
+	data, err := json.Marshal(message)
+	if err != nil {
+		return ""
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return ""
+	}
+	if payload["subtype"] == "error" {
+		return payload["error"]
+	}
+	return ""
 }
 
 // GetMessages returns the current messages.

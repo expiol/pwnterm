@@ -29,6 +29,35 @@ func TruncateToolResultContent(content any, maxChars int) string {
 	return truncateRunesForToolResult(text, limit-noticeLen) + notice
 }
 
+// IsStructuredToolResultContent reports whether content is a structured
+// content-block array (for example, a tool_result carrying image blocks) rather
+// than a plain string. Such content must be preserved as-is for provider
+// serialization instead of being flattened to a string.
+func IsStructuredToolResultContent(content any) bool {
+	switch content.(type) {
+	case nil, string, []byte:
+		return false
+	case []map[string]any, []any, []ContentBlockLike:
+		return true
+	default:
+		return false
+	}
+}
+
+// ContentBlockLike is an interface marker so callers in other packages can pass
+// their own block slices through structured-content detection if needed. It is
+// intentionally empty; detection above primarily keys on []map[string]any.
+type ContentBlockLike interface{}
+
+// TruncateToolResultContentPreservingStructure caps string content but leaves
+// structured content-block arrays untouched, returning the original value.
+func TruncateToolResultContentPreservingStructure(content any, maxChars int) any {
+	if IsStructuredToolResultContent(content) {
+		return content
+	}
+	return TruncateToolResultContent(content, maxChars)
+}
+
 // ToolResultPerBlockLimit returns the per-block tool_result limit after applying
 // the per-message aggregate cap.
 func ToolResultPerBlockLimit(toolResultCount int) int {

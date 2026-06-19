@@ -341,6 +341,7 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 
 	for _, msg := range req.Messages {
 		toolResults := make([]openAIMessage, 0)
+		var hoistedImages []openAIContentPart
 		assistant := openAIMessage{Role: msg.Role}
 		var textParts []string
 		var contentParts []openAIContentPart
@@ -379,11 +380,20 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 					},
 				})
 			case "tool_result":
+				// OpenAI tool-role messages only accept text. When a tool result
+				// carries images (Anthropic-style block array), keep the text in
+				// the tool message and hoist images into a following user message,
+				// the OpenAI-idiomatic way to feed images back to the model.
+				text, images := openAIToolResultParts(block.Content)
+				if text == "" && len(images) > 0 {
+					text = "[tool returned an image; see the following message]"
+				}
 				toolResults = append(toolResults, openAIMessage{
 					Role:       "tool",
 					ToolCallID: block.ToolUseID,
-					Content:    stringifyContent(block.Content),
+					Content:    text,
 				})
+				hoistedImages = append(hoistedImages, images...)
 			}
 		}
 
@@ -406,9 +416,57 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 			})
 			messages = append(messages, toolResults...)
 		}
+
+		// Hoist any tool-result images into a dedicated user message so OpenAI
+		// can actually see them (tool-role messages cannot carry images).
+		if len(hoistedImages) > 0 {
+			messages = append(messages, openAIMessage{
+				Role:    "user",
+				Content: hoistedImages,
+			})
+		}
 	}
 
 	return messages
+}
+
+// openAIToolResultParts splits a tool_result content value into its text and
+// image parts. It accepts a plain string, an Anthropic-style content-block
+// array ([]map[string]any from the desktop path or []any after a JSON
+// round-trip on the query path), and normalizes via JSON into typed blocks.
+func openAIToolResultParts(content any) (string, []openAIContentPart) {
+	if s, ok := content.(string); ok {
+		return s, nil
+	}
+	data, err := json.Marshal(content)
+	if err != nil {
+		return stringifyContent(content), nil
+	}
+	var blocks []ContentBlock
+	if err := json.Unmarshal(data, &blocks); err != nil || len(blocks) == 0 {
+		return stringifyContent(content), nil
+	}
+
+	var textParts []string
+	var images []openAIContentPart
+	for _, block := range blocks {
+		switch block.Type {
+		case "text":
+			if block.Text != "" {
+				textParts = append(textParts, block.Text)
+			}
+		case "image":
+			if block.Source != nil && block.Source.Data != "" {
+				images = append(images, openAIContentPart{
+					Type:     "image_url",
+					ImageURL: &ContentBlockURL{URL: dataURL(block.Source.MediaType, block.Source.Data)},
+				})
+			} else if block.ImageURL != nil && block.ImageURL.URL != "" {
+				images = append(images, openAIContentPart{Type: "image_url", ImageURL: block.ImageURL})
+			}
+		}
+	}
+	return strings.Join(textParts, "\n"), images
 }
 
 func convertFromOpenAIResponse(resp openAIChatResponse) *MessageResponse {

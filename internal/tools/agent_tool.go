@@ -1,0 +1,174 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/tasks"
+	"autopentest-go/internal/types"
+)
+
+// =============================================================================
+// Agent Tool
+// =============================================================================
+
+// AgentRunner executes a sub-agent prompt to completion and returns the final
+// assistant text. It is injected by the host (Desktop service or CLI app) so
+// that the tools package does not need to know how to assemble an API client,
+// settings, or a QueryEngine. The runner is responsible for building a filtered
+// tool set for the sub-agent (typically via Registry.FilterToolsForAgent) so
+// that sub-agents cannot recursively spawn further agents.
+type AgentRunner func(ctx context.Context, agentType, prompt string) (string, error)
+
+// AgentTool spawns and manages sub-agents. Foreground calls run synchronously
+// and return the sub-agent's final output to the parent. Background calls are
+// tracked through the tasks.Manager and return immediately with a task ID.
+type AgentTool struct {
+	*BaseTool
+	manager *tasks.Manager
+	runner  AgentRunner
+}
+
+// NewAgentTool creates a new Agent tool. The runner must be non-nil for the
+// tool to execute; manager may be nil, in which case background execution is
+// not tracked and falls back to synchronous execution.
+func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
+	return &AgentTool{
+		BaseTool: &BaseTool{
+			name:        constants.ToolAgent,
+			description: "Spawn a sub-agent to handle a complex, multi-step task autonomously. The sub-agent has its own context window and access to read, search, and execution tools, and returns a single consolidated result. Use this to delegate focused investigation or work without consuming the main conversation's context.",
+			inputSchema: types.ToolInputJSONSchema{
+				Type: "object",
+				Properties: map[string]map[string]any{
+					"description": {
+						"type":        "string",
+						"description": "A short (3-5 word) description of the task",
+					},
+					"prompt": {
+						"type":        "string",
+						"description": "The task for the agent to perform",
+					},
+					"subagent_type": {
+						"type":        "string",
+						"description": "The type of specialized agent to use for this task",
+					},
+					"run_in_background": {
+						"type":        "boolean",
+						"description": "Set to true to run this agent in the background and return immediately with a task ID",
+					},
+				},
+				Required: []string{"description", "prompt"},
+			},
+			isEnabled:  true,
+			isReadOnly: false,
+		},
+		manager: manager,
+		runner:  runner,
+	}
+}
+
+type agentToolInput struct {
+	Description     string `json:"description"`
+	Prompt          string `json:"prompt"`
+	SubagentType    string `json:"subagent_type,omitempty"`
+	RunInBackground bool   `json:"run_in_background,omitempty"`
+}
+
+// Call spawns a sub-agent and (for foreground tasks) returns its final output.
+func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input agentToolInput
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+
+	input.Prompt = strings.TrimSpace(input.Prompt)
+	if input.Prompt == "" {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("prompt is required"),
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
+	}
+
+	if t.runner == nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("agent execution is not configured in this environment"),
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
+	}
+
+	agentType := strings.TrimSpace(input.SubagentType)
+	if agentType == "" {
+		agentType = "general-agent"
+	}
+
+	// Background execution: track through the task manager and return the task
+	// ID immediately so the parent can continue working.
+	if input.RunInBackground && t.manager != nil {
+		task, err := t.manager.SpawnLocalAgent(ctx, input.Prompt, agentType, input.Description, true)
+		if err != nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("failed to spawn background agent: %w", err),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		// Detach from the caller's context so the background task is not
+		// cancelled when the triggering tool call returns.
+		runner := t.runner
+		prompt := input.Prompt
+		if startErr := t.manager.StartExecution(context.Background(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
+			return runner(execCtx, agentType, prompt)
+		}); startErr != nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("failed to start background agent: %w", startErr),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		return &types.ToolResult{
+			Output:    fmt.Sprintf("Agent task %q started in background.\nTask ID: %s", input.Description, task.ID),
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
+	}
+
+	// Foreground execution: run synchronously and return the sub-agent result.
+	result, err := t.runner(ctx, agentType, input.Prompt)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("agent execution failed: %w", err),
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
+	}
+	if strings.TrimSpace(result) == "" {
+		result = "(sub-agent returned no output)"
+	}
+	return &types.ToolResult{
+		Output:    result,
+		ToolUseID: agentToolUseID(toolCtx),
+	}, nil
+}
+
+// CheckPermissions allows agent spawning by default; the sub-agent's own tool
+// calls are gated by the parent permission flow inside the runner.
+func (t *AgentTool) CheckPermissions(ctx context.Context, input json.RawMessage, context *types.ToolContext) (*types.PermissionResult, error) {
+	return &types.PermissionResult{
+		Behavior: types.PermissionBehaviorAllow,
+	}, nil
+}
+
+// UserFacingName returns the task description when available.
+func (t *AgentTool) UserFacingName(input json.RawMessage) string {
+	var parsed agentToolInput
+	if err := json.Unmarshal(input, &parsed); err == nil && strings.TrimSpace(parsed.Description) != "" {
+		return parsed.Description
+	}
+	return "Agent"
+}
+
+func agentToolUseID(toolCtx *types.ToolContext) string {
+	if toolCtx == nil {
+		return ""
+	}
+	return toolCtx.ToolUseId
+}

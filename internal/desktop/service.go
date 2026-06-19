@@ -14,6 +14,7 @@ import (
 	"autopentest-go/internal/memory"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/services/mcp"
+	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
 	"autopentest-go/pkg/api"
@@ -66,6 +67,7 @@ type Service struct {
 	mcpManager   *mcp.ConnectionManager
 	hookRegistry *hooks.Registry
 	pluginStore  *types.AppStateStore
+	taskManager  *tasks.Manager
 }
 
 // AppSettings contains model API settings controlled from the desktop UI.
@@ -269,6 +271,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		pendingPermissions: make(map[string]chan DesktopPermissionDecision),
 		toolRepositoryJobs: make(map[string]toolRepositoryJob),
 		streams:            make(map[string]*sessionStreamState),
+		taskManager:        tasks.NewManager(types.NewAppStateStore()),
 	}
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.streamRunner = service.runStreamTurn

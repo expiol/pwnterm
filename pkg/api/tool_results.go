@@ -19,7 +19,7 @@ func sanitizeToolResultsForProvider(messages []Message) []Message {
 		perBlockLimit := services.ToolResultPerBlockLimit(toolResultCount)
 		for j := range out[i].Content {
 			if out[i].Content[j].Type == "tool_result" {
-				out[i].Content[j].Content = services.TruncateToolResultContent(out[i].Content[j].Content, perBlockLimit)
+				out[i].Content[j].Content = services.TruncateToolResultContentPreservingStructure(out[i].Content[j].Content, perBlockLimit)
 			}
 		}
 	}

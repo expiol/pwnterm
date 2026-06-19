@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
@@ -18,6 +19,8 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	mode, modelPrompt := parseDesktopPromptMode(prompt)
 	registry := tools.NewToolRegistry()
 	a.registerMCPTools(registry)
+	registry.Register(tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(turnID)))
+	registry.Register(tools.NewAskUserQuestionTool(a.newUserQuestionAsker(sessionID, turnID)))
 	client := api.NewClient(api.Config{
 		Provider: settings.Provider,
 		APIKey:   settings.APIKey,
@@ -410,7 +413,7 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID s
 		block := api.ContentBlock{
 			Type:      "tool_result",
 			ToolUseID: message.ToolUseID,
-			Content:   message.Content,
+			Content:   services.ToolResultAPIContent(message),
 		}
 		results = append(results, api.Message{
 			Role:    message.Role,
@@ -425,6 +428,81 @@ func streamResultSummary(turns int, stopReason string) string {
 		stopReason = "stop"
 	}
 	return fmt.Sprintf("验证完成：%d 轮 · %s", turns, stopReason)
+}
+
+// newUserQuestionAsker builds an AskUserFunc that surfaces a question to the
+// desktop UI via the existing permission-request channel and returns the user's
+// free-text answer (carried in the decision Feedback field). A bare "approve"
+// with no feedback falls back to the first suggestion when one was offered.
+func (a *Service) newUserQuestionAsker(sessionID, turnID string) tools.AskUserFunc {
+	return func(ctx context.Context, question string, suggestions []string) (string, error) {
+		message := question
+		if len(suggestions) > 0 {
+			message = fmt.Sprintf("%s\n\nSuggestions: %s", question, strings.Join(suggestions, " | "))
+		}
+		request := DesktopPermissionRequest{
+			ID:          fmt.Sprintf("ask-%d", time.Now().UnixNano()),
+			SessionID:   sessionID,
+			TurnID:      turnID,
+			ToolName:    "AskUserQuestion",
+			ToolInput:   question,
+			RuleContent: question,
+			Message:     message,
+			RiskLevel:   string(types.RiskLevelLow),
+			RiskReason:  "Agent is asking the user a question",
+			Timestamp:   time.Now().UnixMilli(),
+		}
+		decision, err := a.requestPermission(ctx, request)
+		if err != nil {
+			return "", err
+		}
+		if decision.Feedback != "" {
+			return decision.Feedback, nil
+		}
+		if decision.Decision == "deny" {
+			return "", fmt.Errorf("user declined to answer")
+		}
+		if len(suggestions) > 0 {
+			return suggestions[0], nil
+		}
+		return "yes", nil
+	}
+}
+
+// newSubAgentRunner builds an AgentRunner that executes a sub-agent prompt in a
+// dedicated QueryEngine. The sub-agent receives a tool set filtered for agents
+// (no Agent tool, so it cannot recurse), and its tool calls reuse the parent
+// session's permission flow. Only the final consolidated text is returned.
+func (a *Service) newSubAgentRunner(turnID string) tools.AgentRunner {
+	return func(ctx context.Context, agentType, prompt string) (string, error) {
+		settings := a.GetSettings()
+		registry := tools.NewToolRegistry()
+		a.registerMCPTools(registry)
+		subAgentTools := registry.FilterToolsForAgent(agentType)
+
+		client := api.NewClient(api.Config{
+			Provider: settings.Provider,
+			APIKey:   settings.APIKey,
+			BaseURL:  settings.BaseURL,
+		})
+
+		engine := query.NewQueryEngine(query.QueryEngineConfig{
+			Cwd:                settings.Cwd,
+			Tools:              subAgentTools,
+			MaxTurns:           settings.MaxTurns,
+			APIClient:          client,
+			APIProvider:        settings.Provider,
+			UserSpecifiedModel: settings.Model,
+			GetAppState: func() *types.AppState {
+				return &types.AppState{MainLoopModel: settings.Model}
+			},
+			CanUseTool: func(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+				return a.checkToolPermission(ctx, turnID+"-subagent", turnID, "", toolName, input)
+			},
+		})
+
+		return engine.RunToCompletion(ctx, prompt)
+	}
 }
 
 func newStreamTurnBudget(settings AppSettings) streamTurnBudget {
