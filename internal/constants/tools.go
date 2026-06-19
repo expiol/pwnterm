@@ -23,6 +23,8 @@ const (
 	ToolAgent           = "Agent"
 	ToolAskUser         = "AskUserQuestion"
 	ToolSendMessage     = "SendMessage"
+	ToolTeamCreate      = "TeamCreate"
+	ToolTeamDelete      = "TeamDelete"
 	ToolSkill           = "Skill"
 	ToolSyntheticOutput = "SyntheticOutput"
 
@@ -99,6 +101,10 @@ var AsyncAgentAllowedTools = map[string]bool{
 	ToolToolSearch:      true,
 	ToolEnterWorktree:   true,
 	ToolExitWorktree:    true,
+	ToolSendMessage:     true,
+	ToolCronCreate:      true,
+	ToolCronDelete:      true,
+	ToolCronList:        true,
 }
 
 // InProcessTeammateAllowedTools are tools allowed only for in-process teammates
@@ -113,6 +119,8 @@ var InProcessTeammateAllowedTools = map[string]bool{
 var CoordinatorModeAllowedTools = map[string]bool{
 	ToolAgent:           true,
 	ToolSendMessage:     true,
+	ToolTeamCreate:      true,
+	ToolTeamDelete:      true,
 	ToolSyntheticOutput: true,
 }
 

@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"autopentest-go/internal/constants"
+	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/services"
+	"autopentest-go/internal/state"
 	"autopentest-go/internal/types"
 	"autopentest-go/pkg/api"
 )
@@ -36,6 +38,9 @@ type QueryEngineConfig struct {
 	AbortController    *types.AbortController
 	APIClient          *api.Client // API client for Claude API calls
 	APIProvider        string
+	HookRegistry       *hooks.Registry
+	DrainMessages      func() []string
+	AgentID            types.AgentId
 }
 
 // QueryEngine owns the query lifecycle and session state for a conversation.
@@ -165,6 +170,8 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 	}
 
 	for turnCount < maxTurns {
+		e.drainExternalMessages(output)
+
 		// Check for abort
 		if e.abortController.IsAborted() {
 			output <- SDKMessage{
@@ -241,6 +248,10 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// Check for tool use
 		toolUseBlocks := e.extractToolUseBlocks(response)
 		if len(toolUseBlocks) == 0 {
+			if e.shouldContinueForStopHook(ctx, output) {
+				turnCount++
+				continue
+			}
 			// No tool use, we're done
 			output <- e.createResultMessage(turnCount, response.StopReason)
 			return
@@ -270,6 +281,94 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		FastModeState: "disabled",
 		UUID:          generateUUID(),
 	}
+}
+
+func (e *QueryEngine) drainExternalMessages(output chan<- any) {
+	if e.config.DrainMessages == nil {
+		return
+	}
+	messages := e.config.DrainMessages()
+	for _, text := range messages {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		msg := e.processUserInput(text)[0]
+		e.mutableMessages = append(e.mutableMessages, msg)
+		output <- SDKMessage{
+			Type:      "user",
+			Message:   msg,
+			SessionID: e.sessionID,
+			UUID:      generateUUID(),
+			Timestamp: time.Now().UnixMilli(),
+		}
+	}
+}
+
+func (e *QueryEngine) shouldContinueForStopHook(ctx context.Context, output chan<- any) bool {
+	if e.config.HookRegistry == nil {
+		return false
+	}
+	outputs, err := e.config.HookRegistry.Execute(ctx, hooks.HookInput{
+		EventName: hooks.HookEventStop,
+		SessionID: e.sessionID,
+		AgentID:   string(e.config.AgentID),
+		Message:   e.transcriptText(),
+		Cwd:       e.config.Cwd,
+	})
+	if err != nil {
+		output <- SDKMessage{
+			Type:      "system",
+			Message:   map[string]string{"subtype": "error", "error": err.Error()},
+			SessionID: e.sessionID,
+			UUID:      generateUUID(),
+		}
+		return false
+	}
+	for _, hookOutput := range outputs {
+		if hookOutput.Decision != "block" {
+			continue
+		}
+		prompt := strings.TrimSpace(hookOutput.SystemMessage)
+		if prompt == "" {
+			prompt = "Stop hook blocked completion. Continue working until the stop condition is satisfied."
+		}
+		msg := e.processUserInput(prompt)[0]
+		e.mutableMessages = append(e.mutableMessages, msg)
+		output <- SDKMessage{
+			Type:      "system",
+			Message:   map[string]string{"subtype": "stop_blocked", "reason": hookOutput.Reason},
+			SessionID: e.sessionID,
+			UUID:      generateUUID(),
+			Timestamp: time.Now().UnixMilli(),
+		}
+		return true
+	}
+	return false
+}
+
+func (e *QueryEngine) transcriptText() string {
+	raw := make([]json.RawMessage, 0, len(e.mutableMessages))
+	for _, msg := range e.mutableMessages {
+		if msg.Role != "assistant" && !messageContainsToolResult(msg.Content) {
+			continue
+		}
+		raw = append(raw, msg.Content)
+	}
+	return state.TranscriptFromJSONMessages(raw)
+}
+
+func messageContainsToolResult(raw json.RawMessage) bool {
+	var blocks []map[string]any
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return false
+	}
+	for _, block := range blocks {
+		if block["type"] == "tool_result" {
+			return true
+		}
+	}
+	return false
 }
 
 // processUserInput processes user input and returns messages.
@@ -636,6 +735,14 @@ func (e *QueryEngine) GetMessages() []types.Message {
 // GetSessionID returns the session ID.
 func (e *QueryEngine) GetSessionID() string {
 	return e.sessionID
+}
+
+// SetCwd updates the working directory used by subsequent tool calls and
+// system prompts.
+func (e *QueryEngine) SetCwd(cwd string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.config.Cwd = cwd
 }
 
 // Helper functions

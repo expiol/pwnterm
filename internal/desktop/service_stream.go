@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/tools"
@@ -21,6 +22,17 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	a.registerMCPTools(registry)
 	registry.Register(tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(turnID)))
 	registry.Register(tools.NewAskUserQuestionTool(a.newUserQuestionAsker(sessionID, turnID)))
+	registry.Register(tools.NewEnterPlanModeTool(a))
+	registry.Register(tools.NewExitPlanModeTool(a))
+	registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, a))
+	registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, a))
+	registry.Register(tools.NewSendMessageTool(a.teammateBus))
+	registry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(turnID)))
+	registry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
+	registry.Register(tools.NewCronCreateTool(a.cronScheduler))
+	registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
+	registry.Register(tools.NewCronListTool(a.cronScheduler))
+	registry.Register(tools.NewSyntheticOutputTool())
 	client := api.NewClient(api.Config{
 		Provider: settings.Provider,
 		APIKey:   settings.APIKey,
@@ -97,6 +109,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	}
 
 	for turn := 0; budget.CanContinue(turn); turn++ {
+		settings = a.GetSettings()
 		assistantID := fmt.Sprintf("%s-assistant-%d", turnID, turn)
 		var text strings.Builder
 		var toolBlocks []api.ContentBlock
@@ -233,6 +246,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 		}
 
 		if len(toolBlocks) == 0 {
+			if a.shouldContinueForStopHook(ctx, sessionID, turnID, &messages) {
+				continue
+			}
 			return &ChatMessage{
 				Type:      "result",
 				ID:        turnID + "-result",
@@ -363,6 +379,75 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	}, nil
 }
 
+func (a *Service) shouldContinueForStopHook(ctx context.Context, sessionID, turnID string, messages *[]api.Message) bool {
+	a.mu.Lock()
+	registry := a.hookRegistry
+	a.mu.Unlock()
+	if registry == nil {
+		return false
+	}
+	outputs, err := registry.Execute(ctx, hooks.HookInput{
+		EventName: hooks.HookEventStop,
+		SessionID: sessionID,
+		Message:   transcriptFromAPIMessages(*messages),
+		Cwd:       a.GetSettings().Cwd,
+	})
+	if err != nil {
+		a.emitChatEventForSession(sessionID, ChatMessage{
+			Type:      "error",
+			ID:        turnID + "-stop-hook-error",
+			TurnID:    turnID,
+			Role:      "system",
+			Content:   err.Error(),
+			Timestamp: time.Now().UnixMilli(),
+		})
+		return false
+	}
+	for _, hookOutput := range outputs {
+		if hookOutput.Decision != "block" {
+			continue
+		}
+		prompt := strings.TrimSpace(hookOutput.SystemMessage)
+		if prompt == "" {
+			prompt = "Stop hook blocked completion. Continue working until the stop condition is satisfied."
+		}
+		userMsg := api.Message{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: prompt}}}
+		*messages = append(*messages, userMsg)
+		_ = a.memory.AppendAPIMessagesForSession(sessionID, userMsg)
+		a.emitChatEventForSession(sessionID, ChatMessage{
+			Type:      "system",
+			ID:        fmt.Sprintf("%s-stop-blocked-%d", turnID, time.Now().UnixNano()),
+			TurnID:    turnID,
+			Role:      "system",
+			Content:   hookOutput.Reason,
+			Phase:     "goal",
+			Timestamp: time.Now().UnixMilli(),
+		})
+		return true
+	}
+	return false
+}
+
+func transcriptFromAPIMessages(messages []api.Message) string {
+	var b strings.Builder
+	for _, msg := range messages {
+		for _, block := range msg.Content {
+			if msg.Role != "assistant" && block.Type != "tool_result" {
+				continue
+			}
+			if strings.TrimSpace(block.Text) != "" {
+				b.WriteString(block.Text)
+				b.WriteByte('\n')
+			}
+			if text, ok := block.Content.(string); ok && strings.TrimSpace(text) != "" {
+				b.WriteString(text)
+				b.WriteByte('\n')
+			}
+		}
+	}
+	return b.String()
+}
+
 func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
 	settings := a.GetSettings()
 	toolBlocks := make([]services.ToolUseBlock, 0, len(blocks))
@@ -478,7 +563,17 @@ func (a *Service) newSubAgentRunner(turnID string) tools.AgentRunner {
 		settings := a.GetSettings()
 		registry := tools.NewToolRegistry()
 		a.registerMCPTools(registry)
+		registry.Register(tools.NewSendMessageTool(a.teammateBus))
+		registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
+		registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))
+		registry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(turnID+"-team")))
+		registry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
+		registry.Register(tools.NewCronCreateTool(a.cronScheduler))
+		registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
+		registry.Register(tools.NewCronListTool(a.cronScheduler))
+		registry.Register(tools.NewSyntheticOutputTool())
 		subAgentTools := registry.FilterToolsForAgent(agentType)
+		agentID := a.teammateBus.Register(agentType)
 
 		client := api.NewClient(api.Config{
 			Provider: settings.Provider,
@@ -493,6 +588,11 @@ func (a *Service) newSubAgentRunner(turnID string) tools.AgentRunner {
 			APIClient:          client,
 			APIProvider:        settings.Provider,
 			UserSpecifiedModel: settings.Model,
+			HookRegistry:       a.hookRegistry,
+			AgentID:            agentID,
+			DrainMessages: func() []string {
+				return a.teammateBus.Drain(agentID)
+			},
 			GetAppState: func() *types.AppState {
 				return &types.AppState{MainLoopModel: settings.Model}
 			},

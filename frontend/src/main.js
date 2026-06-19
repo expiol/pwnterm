@@ -32,6 +32,21 @@ const state = {
   queuedTurnsBySession: {},
   activeTab: 'chat',
   settingsPage: 'general',
+  planModeActive: false,
+  planModeBusy: false,
+  goalState: { active: false, text: '', mode: '' },
+  goalDraft: '',
+  goalEditing: false,
+  goalBusy: false,
+  cronTasks: [],
+  cronDraft: {
+    name: '',
+    schedule: '',
+    command: '',
+    agentPrompt: '',
+  },
+  cronBusy: false,
+  cronLoaded: false,
   mcpServers: [],
   mcpServerDraft: {
     name: '',
@@ -121,6 +136,8 @@ const uiText = {
       chat: '实时会话',
       settingsGroups: '设置分组',
       generalDetail: '工作空间与语言',
+      schedule: '定时计划',
+      scheduleDetail: (count) => `${count} 个计划任务`,
       toolDetail: (count) => `${count} 个外部工具`,
       mcp: 'MCP 服务',
       mcpDetail: (count) => `${count} 个 MCP 服务`,
@@ -168,6 +185,14 @@ const uiText = {
       roleSystem: '系统',
       commandMenu: '安全任务模式',
       commandLoaded: (label, detail) => `${label}模式已装载：${detail}`,
+      planMode: '计划模式',
+      planModeTitle: '切换计划模式',
+      goalMode: '目标模式',
+      goalModeTitle: '设置持续目标',
+      goalActive: (text) => `目标：${text}`,
+      goalPlaceholder: '输入停止前必须达成的目标',
+      goalSet: '启用',
+      goalClear: '清除',
       fallbackCommandLabel: '安全研判',
       fallbackCommandDetail: '正在构建证据链与验证路径',
       engineRunning: (label) => `${label}引擎运行中`,
@@ -285,6 +310,13 @@ const uiText = {
       mcpTransportSse: 'SSE',
       mcpScopeUser: '用户',
       mcpScopeProject: '项目',
+      scheduleTitle: '定时计划',
+      scheduleDescription: '创建按 cron 表达式触发的命令或后台 Agent 任务。任务会持久化到本机配置目录，并在桌面进程运行时触发。',
+      cronName: '任务名称',
+      cronSchedule: 'Cron 表达式',
+      cronCommand: 'Shell 命令',
+      cronAgentPrompt: 'Agent 提示词',
+      cronAdd: '添加计划',
     },
     tools: {
       empty: '尚未添加外部安全工具仓库',
@@ -316,6 +348,21 @@ const uiText = {
       reconnecting: '正在重新连接 MCP 服务...',
       reconnected: 'MCP 服务已重新连接',
       reconnectFailed: (error) => `重新连接失败：${error}`,
+    },
+    cron: {
+      empty: '尚未创建定时计划',
+      commandTask: '命令任务',
+      agentTask: 'Agent 任务',
+      delete: '删除计划',
+      lastRun: (time) => `上次运行：${time}`,
+      neverRun: '尚未运行',
+      error: (message) => `异常：${message}`,
+      missingSchedule: '请输入 cron 表达式',
+      missingAction: '请输入 Shell 命令或 Agent 提示词',
+      creating: '正在添加定时计划...',
+      created: '定时计划已添加',
+      createFailed: (error) => `定时计划添加失败：${error}`,
+      deleted: '定时计划已删除',
     },
     permission: {
       dialogLabel: '工具权限审批',
@@ -371,6 +418,10 @@ const uiText = {
       fetchingBranch: (branch) => `正在执行 git fetch origin ${branch}...`,
       fastForwarding: '正在快进合并 FETCH_HEAD...',
       savingToolState: '正在保存启用状态...',
+      planModeEnabled: '计划模式已开启',
+      planModeDisabled: '计划模式已关闭',
+      goalSet: '目标模式已开启',
+      goalCleared: '目标模式已关闭',
     },
     misc: {
       noWorkspace: '未设置工作目录',
@@ -407,6 +458,8 @@ const uiText = {
       chat: 'Live session',
       settingsGroups: 'Settings groups',
       generalDetail: 'Workspace and language',
+      schedule: 'Schedule',
+      scheduleDetail: (count) => `${count} scheduled ${count === 1 ? 'task' : 'tasks'}`,
       toolDetail: (count) => `${count} external tools`,
       mcp: 'MCP servers',
       mcpDetail: (count) => `${count} MCP servers`,
@@ -454,6 +507,14 @@ const uiText = {
       roleSystem: 'System',
       commandMenu: 'Security workflows',
       commandLoaded: (label, detail) => `${label} mode loaded: ${detail}`,
+      planMode: 'Plan Mode',
+      planModeTitle: 'Toggle plan mode',
+      goalMode: 'Goal Mode',
+      goalModeTitle: 'Set a persistent goal',
+      goalActive: (text) => `Goal: ${text}`,
+      goalPlaceholder: 'Goal required before the agent may stop',
+      goalSet: 'Enable',
+      goalClear: 'Clear',
       fallbackCommandLabel: 'Security analysis',
       fallbackCommandDetail: 'Building evidence and validation paths',
       engineRunning: (label) => `${label} engine running`,
@@ -571,6 +632,13 @@ const uiText = {
       mcpTransportSse: 'SSE',
       mcpScopeUser: 'User',
       mcpScopeProject: 'Project',
+      scheduleTitle: 'Scheduled Tasks',
+      scheduleDescription: 'Create cron-triggered shell commands or background agent tasks. Tasks persist locally and run while the desktop process is active.',
+      cronName: 'Task name',
+      cronSchedule: 'Cron expression',
+      cronCommand: 'Shell command',
+      cronAgentPrompt: 'Agent prompt',
+      cronAdd: 'Add schedule',
     },
     tools: {
       empty: 'No external security tool repositories yet',
@@ -602,6 +670,21 @@ const uiText = {
       reconnecting: 'Reconnecting MCP server...',
       reconnected: 'MCP server reconnected',
       reconnectFailed: (error) => `Reconnect failed: ${error}`,
+    },
+    cron: {
+      empty: 'No scheduled tasks yet',
+      commandTask: 'Command task',
+      agentTask: 'Agent task',
+      delete: 'Delete schedule',
+      lastRun: (time) => `Last run: ${time}`,
+      neverRun: 'Not run yet',
+      error: (message) => `Error: ${message}`,
+      missingSchedule: 'Enter a cron expression',
+      missingAction: 'Enter a shell command or agent prompt',
+      creating: 'Adding scheduled task...',
+      created: 'Scheduled task added',
+      createFailed: (error) => `Failed to add scheduled task: ${error}`,
+      deleted: 'Scheduled task deleted',
     },
     permission: {
       dialogLabel: 'Tool permission approval',
@@ -657,6 +740,10 @@ const uiText = {
       fetchingBranch: (branch) => `Running git fetch origin ${branch}...`,
       fastForwarding: 'Fast-forwarding FETCH_HEAD...',
       savingToolState: 'Saving enabled state...',
+      planModeEnabled: 'Plan mode enabled',
+      planModeDisabled: 'Plan mode disabled',
+      goalSet: 'Goal mode enabled',
+      goalCleared: 'Goal mode disabled',
     },
     misc: {
       noWorkspace: 'No working directory set',
@@ -994,6 +1081,7 @@ function renderSettingsSidebar() {
     <nav class="settings-nav" aria-label="${escapeAttr(t('nav.settingsGroups'))}">
       ${settingsNavItem('general', 'General', t('nav.generalDetail'), iconShield())}
       ${settingsNavItem('provider', 'Provider', s.provider === 'anthropic' ? 'Anthropic Messages' : 'OpenAI Compatible', iconPulse())}
+      ${settingsNavItem('schedule', t('nav.schedule'), tf('nav.scheduleDetail', cronTaskCount()), iconCalendar())}
       ${settingsNavItem('tool', 'Tool', tf('nav.toolDetail', toolRepositoryCount()), iconTool())}
       ${settingsNavItem('mcp', t('nav.mcp'), tf('nav.mcpDetail', mcpServerCount()), iconServer())}
     </nav>
@@ -1028,6 +1116,10 @@ function settingsNavItem(page, label, detail, icon) {
 
 function mcpServerCount() {
   return Array.isArray(state.mcpServers) ? state.mcpServers.length : 0;
+}
+
+function cronTaskCount() {
+  return Array.isArray(state.cronTasks) ? state.cronTasks.length : 0;
 }
 
 function renderHistoryPanel() {
@@ -1092,6 +1184,7 @@ function renderChat() {
     </section>
     <form class="composer ${state.dragActive ? 'drag-active' : ''}" id="composer" style="--wails-drop-target: drop;">
       <div class="composer-input">
+        ${renderComposerModes()}
         <div class="command-menu-slot">${renderCommandMenu()}</div>
         <div class="composer-hint-slot">${renderCommandHint()}</div>
         ${renderAttachmentTray()}
@@ -1204,6 +1297,39 @@ function renderCommandHint() {
     <div class="composer-hint active">
       <span class="command-badge ${escapeAttr(command.accent)}">${escapeHtml(command.command)}</span>
       <span>${escapeHtml(tf('chat.commandLoaded', command.label, command.detail))}</span>
+    </div>
+  `;
+}
+
+function renderComposerModes() {
+  const goalText = String(state.goalState?.text || '').trim();
+  const goalActive = state.goalState?.active === true;
+  return `
+    <div class="composer-modes">
+      <div class="composer-mode-buttons">
+        <button class="mode-button ${state.planModeActive ? 'active' : ''}" type="button" id="toggle-plan-mode" title="${escapeAttr(t('chat.planModeTitle'))}" aria-pressed="${state.planModeActive ? 'true' : 'false'}" ${state.planModeBusy ? 'disabled' : ''}>
+          ${state.planModeBusy ? iconSpinner() : iconPlan()}
+          <span>${t('chat.planMode')}</span>
+        </button>
+        <button class="mode-button ${goalActive ? 'active' : ''}" type="button" id="toggle-goal-editor" title="${escapeAttr(goalActive && goalText ? tf('chat.goalActive', goalText) : t('chat.goalModeTitle'))}" aria-pressed="${goalActive ? 'true' : 'false'}" ${state.goalBusy ? 'disabled' : ''}>
+          ${state.goalBusy ? iconSpinner() : iconTarget()}
+          <span>${t('chat.goalMode')}</span>
+        </button>
+      </div>
+      ${goalActive && goalText && !state.goalEditing ? `<span class="goal-summary">${escapeHtml(tf('chat.goalActive', goalText))}</span>` : ''}
+    </div>
+    ${state.goalEditing ? renderGoalEditor() : ''}
+  `;
+}
+
+function renderGoalEditor() {
+  const draft = state.goalDraft || state.goalState?.text || '';
+  const goalActive = state.goalState?.active === true;
+  return `
+    <div class="goal-editor">
+      <input id="goal-input" value="${escapeAttr(draft)}" placeholder="${escapeAttr(t('chat.goalPlaceholder'))}" />
+      <button class="ghost-button" type="button" id="set-goal" ${state.goalBusy ? 'disabled' : ''}>${state.goalBusy ? iconSpinner() : iconTarget()} ${t('chat.goalSet')}</button>
+      ${goalActive ? `<button class="history-action" type="button" id="clear-goal" title="${escapeAttr(t('chat.goalClear'))}" aria-label="${escapeAttr(t('chat.goalClear'))}" ${state.goalBusy ? 'disabled' : ''}>${iconTrash()}</button>` : ''}
     </div>
   `;
 }
@@ -1338,6 +1464,8 @@ function renderSettings() {
   const page = state.settingsPage || 'general';
   const body = page === 'mcp'
     ? renderMCPSettings()
+    : page === 'schedule'
+    ? renderScheduleSettings()
     : `
       <form class="settings-panel" id="settings-form">
         ${renderSettingsPageSection(page)}
@@ -1364,6 +1492,8 @@ function renderSettingsPageSection(page) {
   switch (page) {
     case 'provider':
       return renderProviderSection();
+    case 'schedule':
+      return renderScheduleSection();
     case 'tool':
       return renderToolSection();
     case 'general':
@@ -1460,6 +1590,88 @@ function renderProviderSection() {
       </div>
     </div>
   `;
+}
+
+function renderScheduleSettings() {
+  return `
+    <section class="settings-panel schedule-panel">
+      ${renderScheduleSection()}
+      <footer class="settings-actions">
+        <p id="settings-status" aria-live="polite">${escapeHtml(state.status || '')}</p>
+      </footer>
+    </section>
+  `;
+}
+
+function renderScheduleSection() {
+  const draft = state.cronDraft || {};
+  return `
+    <div class="form-section schedule-section" id="settings-schedule">
+      <div>
+        <h3>${t('settings.scheduleTitle')}</h3>
+        <p>${t('settings.scheduleDescription')}</p>
+      </div>
+      <div class="schedule-settings">
+        <div class="schedule-add">
+          <div class="settings-grid">
+            <label>
+              <span>${t('settings.cronName')}</span>
+              <input data-cron-field="name" value="${escapeAttr(draft.name || '')}" placeholder="nightly scan" />
+            </label>
+            <label>
+              <span>${t('settings.cronSchedule')}</span>
+              <input data-cron-field="schedule" value="${escapeAttr(draft.schedule || '')}" placeholder="0 9 * * 1-5" />
+            </label>
+            <label class="span-2">
+              <span>${t('settings.cronCommand')}</span>
+              <input data-cron-field="command" value="${escapeAttr(draft.command || '')}" placeholder="go test ./..." />
+            </label>
+            <label class="span-2">
+              <span>${t('settings.cronAgentPrompt')}</span>
+              <textarea data-cron-field="agentPrompt" rows="3" placeholder="/analysis review new findings">${escapeHtml(draft.agentPrompt || '')}</textarea>
+            </label>
+          </div>
+          <button class="ghost-button" type="button" id="add-cron-task" ${state.cronBusy ? 'disabled' : ''}>${state.cronBusy ? iconSpinner() : iconPlus()} ${t('settings.cronAdd')}</button>
+        </div>
+        <div class="cron-task-list">
+          ${renderCronTasks()}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderCronTasks() {
+  const tasks = Array.isArray(state.cronTasks) ? state.cronTasks : [];
+  if (!tasks.length) {
+    return `<p class="tool-empty">${t('cron.empty')}</p>`;
+  }
+  return tasks.map((task) => {
+    const title = task.name || task.command || task.agentPrompt || task.schedule || 'Scheduled task';
+    const kind = task.agentPrompt ? t('cron.agentTask') : t('cron.commandTask');
+    const action = task.agentPrompt || task.command || '';
+    const lastRun = task.lastRunUnix ? tf('cron.lastRun', formatAbsoluteTime(task.lastRunUnix * 1000)) : t('cron.neverRun');
+    const status = task.lastError ? tf('cron.error', task.lastError) : lastRun;
+    return `
+      <article class="tool-repo cron-task ${task.enabled === false ? '' : 'enabled'} ${task.lastError ? 'has-error' : ''}">
+        <div class="tool-repo-icon">${iconCalendar()}</div>
+        <div class="tool-repo-main">
+          <div class="tool-repo-title">
+            <strong>${escapeHtml(title)}</strong>
+            <em>${escapeHtml(kind)}</em>
+          </div>
+          <span>${escapeHtml(task.schedule || '')}</span>
+          <small class="tool-repo-status ${task.lastError ? 'error' : task.enabled === false ? '' : 'complete'}">
+            ${task.lastError || task.enabled !== false ? '<i aria-hidden="true"></i>' : ''}
+            <span>${escapeHtml(status)}${action ? ` · ${escapeHtml(action)}` : ''}</span>
+          </small>
+        </div>
+        <div class="tool-repo-actions">
+          <button class="history-action" type="button" data-cron-delete="${escapeAttr(task.id)}" title="${escapeAttr(t('cron.delete'))}" ${state.cronBusy ? 'disabled' : ''}>${iconTrash()}</button>
+        </div>
+      </article>
+    `;
+  }).join('');
 }
 
 function renderToolSection() {
@@ -1759,6 +1971,8 @@ function bindShellEvents() {
       render();
       if (page === 'mcp') {
         loadMCPServers();
+      } else if (page === 'schedule') {
+        loadCronTasks();
       }
     });
   });
@@ -1847,6 +2061,7 @@ function bindChatEvents() {
     await sendPrompt();
   });
 
+  bindComposerModeEvents();
   bindAttachmentEvents();
 
   const promptEl = document.querySelector('#prompt');
@@ -1912,6 +2127,85 @@ function bindChatEvents() {
       reuse();
     });
   });
+}
+
+function bindComposerModeEvents() {
+  document.querySelector('#toggle-plan-mode')?.addEventListener('click', togglePlanMode);
+  document.querySelector('#toggle-goal-editor')?.addEventListener('click', () => {
+    state.goalEditing = !state.goalEditing;
+    state.goalDraft = state.goalState?.text || state.goalDraft || '';
+    render();
+    document.querySelector('#goal-input')?.focus();
+  });
+  const goalInput = document.querySelector('#goal-input');
+  goalInput?.addEventListener('input', (event) => {
+    state.goalDraft = event.target.value || '';
+  });
+  goalInput?.addEventListener('keydown', async (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      await setGoalFromDraft();
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      state.goalEditing = false;
+      render();
+    }
+  });
+  document.querySelector('#set-goal')?.addEventListener('click', setGoalFromDraft);
+  document.querySelector('#clear-goal')?.addEventListener('click', clearGoal);
+}
+
+async function togglePlanMode() {
+  if (state.planModeBusy) return;
+  state.planModeBusy = true;
+  render();
+  try {
+    const next = await backend.SetPlanModeEnabled?.(!state.planModeActive);
+    state.planModeActive = next?.active === true;
+    state.status = state.planModeActive ? t('status.planModeEnabled') : t('status.planModeDisabled');
+  } catch (error) {
+    state.status = error?.message || String(error);
+  }
+  state.planModeBusy = false;
+  render();
+}
+
+async function setGoalFromDraft() {
+  const input = document.querySelector('#goal-input');
+  const text = String(input?.value || state.goalDraft || '').trim();
+  if (!text || state.goalBusy) return;
+  state.goalBusy = true;
+  state.goalDraft = text;
+  render();
+  try {
+    const next = await backend.SetGoal?.({ text, mode: 'keyword' });
+    state.goalState = normalizeGoalState(next);
+    state.goalDraft = state.goalState.text || text;
+    state.goalEditing = false;
+    state.status = t('status.goalSet');
+  } catch (error) {
+    state.status = error?.message || String(error);
+  }
+  state.goalBusy = false;
+  render();
+}
+
+async function clearGoal() {
+  if (state.goalBusy) return;
+  state.goalBusy = true;
+  render();
+  try {
+    const next = await backend.ClearGoal?.();
+    state.goalState = normalizeGoalState(next);
+    state.goalDraft = '';
+    state.goalEditing = false;
+    state.status = t('status.goalCleared');
+  } catch (error) {
+    state.status = error?.message || String(error);
+  }
+  state.goalBusy = false;
+  render();
 }
 
 function bindAttachmentEvents() {
@@ -2324,7 +2618,102 @@ function bindSettingsEvents() {
     });
   });
 
+  bindCronEvents();
   bindMCPEvents();
+}
+
+function bindCronEvents() {
+  if (state.settingsPage !== 'schedule') return;
+  if (!state.cronLoaded) {
+    loadCronTasks();
+  }
+
+  document.querySelectorAll('[data-cron-field]').forEach((field) => {
+    field.addEventListener('input', () => {
+      state.cronDraft = {
+        ...state.cronDraft,
+        [field.dataset.cronField]: field.value || '',
+      };
+    });
+  });
+
+  document.querySelector('#add-cron-task')?.addEventListener('click', addCronTask);
+
+  document.querySelectorAll('[data-cron-delete]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const id = button.dataset.cronDelete;
+      if (!id || state.cronBusy) return;
+      state.cronBusy = true;
+      render();
+      try {
+        await backend.DeleteCronTask?.(id);
+        state.cronTasks = (state.cronTasks || []).filter((task) => task.id !== id);
+        state.status = t('cron.deleted');
+      } catch (error) {
+        state.status = error?.message || String(error);
+      }
+      state.cronBusy = false;
+      render();
+    });
+  });
+}
+
+async function addCronTask() {
+  syncCronDraftFromFields();
+  const payload = {
+    name: String(state.cronDraft.name || '').trim(),
+    schedule: String(state.cronDraft.schedule || '').trim(),
+    command: String(state.cronDraft.command || '').trim(),
+    agentPrompt: String(state.cronDraft.agentPrompt || '').trim(),
+  };
+  if (!payload.schedule) {
+    state.status = t('cron.missingSchedule');
+    render();
+    return;
+  }
+  if (!payload.command && !payload.agentPrompt) {
+    state.status = t('cron.missingAction');
+    render();
+    return;
+  }
+  state.cronBusy = true;
+  state.status = t('cron.creating');
+  render();
+  try {
+    const task = await backend.CreateCronTask?.(payload);
+    if (task) {
+      state.cronTasks = [...(state.cronTasks || []).filter((item) => item.id !== task.id), task];
+    }
+    state.cronDraft = { name: '', schedule: '', command: '', agentPrompt: '' };
+    state.cronLoaded = true;
+    state.status = t('cron.created');
+  } catch (error) {
+    state.status = tf('cron.createFailed', error?.message || String(error));
+  }
+  state.cronBusy = false;
+  render();
+}
+
+function syncCronDraftFromFields() {
+  document.querySelectorAll('[data-cron-field]').forEach((field) => {
+    state.cronDraft = {
+      ...state.cronDraft,
+      [field.dataset.cronField]: field.value || '',
+    };
+  });
+}
+
+async function loadCronTasks(force = false) {
+  if (state.cronBusy && !force) return;
+  try {
+    const tasks = await backend.ListCronTasks?.();
+    state.cronTasks = Array.isArray(tasks) ? tasks : [];
+    state.cronLoaded = true;
+    render();
+  } catch (error) {
+    state.status = error?.message || String(error);
+    render();
+  }
 }
 
 function bindMCPEvents() {
@@ -2854,6 +3243,24 @@ async function refreshSessions() {
   }
 }
 
+async function refreshControlState() {
+  try {
+    const [goal, plan, tasks] = await Promise.all([
+      backend.GetGoalState?.(),
+      backend.GetPlanModeState?.(),
+      backend.ListCronTasks?.(),
+    ]);
+    state.goalState = normalizeGoalState(goal);
+    state.goalDraft = state.goalState.text || state.goalDraft || '';
+    state.planModeActive = plan?.active === true;
+    state.cronTasks = Array.isArray(tasks) ? tasks : [];
+    state.cronLoaded = true;
+  } catch {
+    state.goalState = normalizeGoalState(state.goalState);
+    state.planModeActive = false;
+  }
+}
+
 function updateStreamingMessageElement(id, content) {
   const messageEl = [...document.querySelectorAll('.message[data-message-id]')]
     .find((item) => item.dataset.messageId === id);
@@ -3156,6 +3563,16 @@ function formatTime(timestamp) {
   return new Date(timestamp).toLocaleTimeString(currentLanguage(), { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function formatAbsoluteTime(timestamp) {
+  if (!timestamp) return '';
+  return new Date(timestamp).toLocaleString(currentLanguage(), {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function formatHistoryTime(timestamp) {
   if (!timestamp) return t('history.justNow');
   const date = new Date(timestamp);
@@ -3238,6 +3655,18 @@ function normalizeUIRules(rules) {
 
 function normalizeSessionMessages(messages) {
   return (Array.isArray(messages) ? messages : []).filter((message) => message?.type !== 'assistant_start');
+}
+
+function normalizeGoalState(goal) {
+  const text = String(goal?.text || goal?.pattern || goal?.command || '').trim();
+  return {
+    active: goal?.active === true && !!text,
+    text,
+    mode: String(goal?.mode || '').trim(),
+    pattern: String(goal?.pattern || '').trim(),
+    command: String(goal?.command || '').trim(),
+    maxBlocks: Number(goal?.maxBlocks || 0),
+  };
 }
 
 function normalizePermissionMode(value) {
@@ -3378,6 +3807,18 @@ function iconPulse() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h4l2-6 4 12 2-6h6v-2h-7.4l-.6 1.8L9 1 5.6 11H3z"/></svg>';
 }
 
+function iconPlan() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zm2 2v14h10V5zm2 3h6v2H9zm0 4h6v2H9zm0 4h4v2H9z"/></svg>';
+}
+
+function iconTarget() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 2h2v3.1A7 7 0 0 1 18.9 11H22v2h-3.1A7 7 0 0 1 13 18.9V22h-2v-3.1A7 7 0 0 1 5.1 13H2v-2h3.1A7 7 0 0 1 11 5.1zm1 5a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"/></svg>';
+}
+
+function iconCalendar() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2h2v3h6V2h2v3h4v17H3V5h4zm12 8H5v10h14zM5 7v1h14V7z"/></svg>';
+}
+
 function iconSave() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l2 2v16H5zm2 2v5h9V5zm2 11v3h6v-3z"/></svg>';
 }
@@ -3390,6 +3831,7 @@ async function bootstrap() {
   try {
     state.settings = normalizeSettings(await backend.GetSettings());
     await refreshSessions();
+    await refreshControlState();
   } catch (error) {
     state.messages.push({
       type: 'error',
@@ -3424,6 +3866,9 @@ function createBackend() {
 
   const storageKey = 'autopentest-go-settings';
   const historyKey = 'autopentest-go-history';
+  const goalKey = 'autopentest-go-goal';
+  const planKey = 'autopentest-go-plan';
+  const cronKey = 'autopentest-go-cron';
   const previewRunning = new Set();
   const previewQueues = new Map();
   return {
@@ -3436,6 +3881,46 @@ function createBackend() {
     },
     async SaveSettings(settings) {
       localStorage.setItem(storageKey, JSON.stringify(settings));
+    },
+    async GetGoalState() {
+      return JSON.parse(localStorage.getItem(goalKey) || '{"active":false}');
+    },
+    async SetGoal(input) {
+      const goal = normalizeGoalState({ active: true, text: input?.text || '', mode: input?.mode || 'keyword' });
+      localStorage.setItem(goalKey, JSON.stringify(goal));
+      return goal;
+    },
+    async ClearGoal() {
+      localStorage.removeItem(goalKey);
+      return { active: false };
+    },
+    async GetPlanModeState() {
+      return { active: localStorage.getItem(planKey) === 'true', mode: localStorage.getItem(planKey) === 'true' ? 'plan' : 'default' };
+    },
+    async SetPlanModeEnabled(enabled) {
+      localStorage.setItem(planKey, enabled ? 'true' : 'false');
+      return { active: enabled === true, mode: enabled ? 'plan' : 'default' };
+    },
+    async ListCronTasks() {
+      return JSON.parse(localStorage.getItem(cronKey) || '[]');
+    },
+    async CreateCronTask(input) {
+      const tasks = JSON.parse(localStorage.getItem(cronKey) || '[]');
+      const task = {
+        id: `cron-${Date.now()}`,
+        name: input?.name || '',
+        schedule: input?.schedule || '',
+        command: input?.command || '',
+        agentPrompt: input?.agentPrompt || '',
+        enabled: true,
+      };
+      tasks.push(task);
+      localStorage.setItem(cronKey, JSON.stringify(tasks));
+      return task;
+    },
+    async DeleteCronTask(id) {
+      const tasks = JSON.parse(localStorage.getItem(cronKey) || '[]').filter((task) => task.id !== id);
+      localStorage.setItem(cronKey, JSON.stringify(tasks));
     },
     async RespondPermission(decision) {
       state.permissionRequests = state.permissionRequests.filter((item) => item.id !== decision.requestId);

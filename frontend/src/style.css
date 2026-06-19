@@ -1136,6 +1136,92 @@ svg {
   min-width: 0;
 }
 
+.composer-modes {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  margin-bottom: 7px;
+}
+
+.composer-mode-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mode-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 9px;
+  border: 1px solid #cfdad7;
+  border-radius: 8px;
+  color: #31504f;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.mode-button:hover {
+  border-color: #9bcfc4;
+  background: #f4fbf8;
+}
+
+.mode-button.active {
+  border-color: #8ecfc0;
+  color: #0b6b55;
+  background: #e7f8f1;
+}
+
+.mode-button:disabled {
+  cursor: default;
+  opacity: 0.68;
+}
+
+.mode-button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.goal-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: #52625f;
+  font-size: 12px;
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goal-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 36px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 7px;
+}
+
+.goal-editor input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #c8d6d3;
+  border-radius: 8px;
+  color: #17272d;
+  background: #fff;
+  outline: none;
+}
+
+.goal-editor input:focus {
+  border-color: #16a37a;
+  box-shadow: 0 0 0 3px rgb(22 163 122 / 13%);
+}
+
 .composer-hint {
   display: flex;
   align-items: center;
@@ -1623,6 +1709,62 @@ svg {
   display: grid;
   gap: 14px;
   min-width: 0;
+}
+
+.schedule-panel {
+  display: block;
+}
+
+.schedule-section {
+  align-items: start;
+}
+
+.schedule-settings {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.schedule-add {
+  display: grid;
+  gap: 12px;
+}
+
+.schedule-add textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #c8d6d3;
+  border-radius: 8px;
+  color: #17272d;
+  background: #fff;
+  font-family: inherit;
+  line-height: 1.45;
+  outline: none;
+  resize: vertical;
+}
+
+.schedule-add textarea:focus {
+  border-color: #16a37a;
+  box-shadow: 0 0 0 3px rgb(22 163 122 / 13%);
+}
+
+.schedule-add .ghost-button {
+  justify-self: start;
+}
+
+.cron-task-list {
+  display: grid;
+  gap: 8px;
+}
+
+.cron-task.has-error {
+  border-color: #efbbc7;
+  background: #fff8f9;
+}
+
+.cron-task .tool-repo-icon svg {
+  width: 20px;
+  height: 20px;
 }
 
 .tool-add-row {

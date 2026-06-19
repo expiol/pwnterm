@@ -7,34 +7,48 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
 	"autopentest-go/internal/commands"
+	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
+	"autopentest-go/internal/state"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/ui"
+	"autopentest-go/internal/utils"
 	"autopentest-go/pkg/api"
 )
 
 // App represents the CLI application.
 type App struct {
-	config        *Config
-	registry      *commands.Registry
-	toolRegistry  *tools.Registry
-	queryEngine   *query.QueryEngine
-	apiClient     *api.Client
-	taskManager   *tasks.Manager
-	analytics     *services.AnalyticsService
-	notifier      services.TerminalNotification
-	notifyChannel string
-	ctx           context.Context
-	cancel        context.CancelFunc
-	initialPrompt string
-	version       string
+	config            *Config
+	registry          *commands.Registry
+	toolRegistry      *tools.Registry
+	queryEngine       *query.QueryEngine
+	apiClient         *api.Client
+	taskManager       *tasks.Manager
+	goalManager       *state.GoalManager
+	hookRegistry      *hooks.Registry
+	worktreeMgr       *services.WorktreeManager
+	cronScheduler     *services.CronScheduler
+	teammateBus       *tasks.TeammateBus
+	teamManager       *tasks.TeamManager
+	permissionManager *utils.PermissionManager
+	planMode          bool
+	prePlanMode       types.PermissionMode
+	worktreeBase      string
+	analytics         *services.AnalyticsService
+	notifier          services.TerminalNotification
+	notifyChannel     string
+	ctx               context.Context
+	cancel            context.CancelFunc
+	initialPrompt     string
+	version           string
 }
 
 // Config holds CLI configuration.
@@ -105,16 +119,40 @@ func (a *App) Initialize() error {
 	// can delegate focused work to sub-agents. The runner builds a sub-agent
 	// QueryEngine with an agent-filtered tool set (no Agent tool, no recursion).
 	a.taskManager = tasks.NewManager(types.NewAppStateStore())
+	a.goalManager = state.NewGoalManager()
+	a.hookRegistry = hooks.NewRegistry()
+	a.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(a.goalManager))
+	a.worktreeMgr = services.NewWorktreeManager("")
+	a.teammateBus = tasks.NewTeammateBus()
+	a.teamManager = tasks.NewTeamManager()
+	a.permissionManager = utils.NewPermissionManager()
+	a.permissionManager.SetMode(toCLIPermissionMode(a.config.PermissionMode))
+	a.permissionManager.AddWorkingDirectory(cwd, types.SourceCliArg)
+	a.cronScheduler = services.NewCronScheduler(filepath.Join(utils.GetAutoPentestCacheHome(), "scheduled_tasks.json"), a.runCronTask)
+	_ = a.cronScheduler.Start()
 	a.toolRegistry.Register(tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(cwd)))
 	a.toolRegistry.Register(tools.NewAskUserQuestionTool(a.askUserQuestion))
+	a.toolRegistry.Register(tools.NewEnterPlanModeTool(a))
+	a.toolRegistry.Register(tools.NewExitPlanModeTool(a))
+	a.toolRegistry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, a))
+	a.toolRegistry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, a))
+	a.toolRegistry.Register(tools.NewSendMessageTool(a.teammateBus))
+	a.toolRegistry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(cwd)))
+	a.toolRegistry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
+	a.toolRegistry.Register(tools.NewCronCreateTool(a.cronScheduler))
+	a.toolRegistry.Register(tools.NewCronDeleteTool(a.cronScheduler))
+	a.toolRegistry.Register(tools.NewCronListTool(a.cronScheduler))
+	a.toolRegistry.Register(tools.NewSyntheticOutputTool())
 
 	// Initialize query engine
 	queryConfig := query.QueryEngineConfig{
-		Cwd:         cwd,
-		Tools:       a.toolRegistry.List(),
-		MaxTurns:    a.config.MaxTurns,
-		APIClient:   a.apiClient,
-		APIProvider: a.config.Provider,
+		Cwd:          cwd,
+		Tools:        a.toolRegistry.List(),
+		MaxTurns:     a.config.MaxTurns,
+		APIClient:    a.apiClient,
+		APIProvider:  a.config.Provider,
+		HookRegistry: a.hookRegistry,
+		CanUseTool:   a.canUseTool,
 		GetAppState: func() *types.AppState {
 			return &types.AppState{
 				MainLoopModel: a.config.Model,
@@ -173,7 +211,17 @@ func (a *App) askUserQuestion(ctx context.Context, question string, suggestions 
 func (a *App) newSubAgentRunner(cwd string) tools.AgentRunner {
 	return func(ctx context.Context, agentType, prompt string) (string, error) {
 		subRegistry := tools.NewToolRegistry()
+		subRegistry.Register(tools.NewSendMessageTool(a.teammateBus))
+		subRegistry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
+		subRegistry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))
+		subRegistry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(cwd)))
+		subRegistry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
+		subRegistry.Register(tools.NewCronCreateTool(a.cronScheduler))
+		subRegistry.Register(tools.NewCronDeleteTool(a.cronScheduler))
+		subRegistry.Register(tools.NewCronListTool(a.cronScheduler))
+		subRegistry.Register(tools.NewSyntheticOutputTool())
 		subAgentTools := subRegistry.FilterToolsForAgent(agentType)
+		agentID := a.teammateBus.Register(agentType)
 
 		engine := query.NewQueryEngine(query.QueryEngineConfig{
 			Cwd:                cwd,
@@ -182,6 +230,12 @@ func (a *App) newSubAgentRunner(cwd string) tools.AgentRunner {
 			APIClient:          a.apiClient,
 			APIProvider:        a.config.Provider,
 			UserSpecifiedModel: a.config.Model,
+			HookRegistry:       a.hookRegistry,
+			CanUseTool:         a.canUseTool,
+			AgentID:            agentID,
+			DrainMessages: func() []string {
+				return a.teammateBus.Drain(agentID)
+			},
 			GetAppState: func() *types.AppState {
 				return &types.AppState{MainLoopModel: a.config.Model}
 			},
@@ -249,6 +303,9 @@ func (a *App) runInteractiveMode() error {
 // returns the textual output and whether the command was recognized.
 func (a *App) runSlashCommand(input string) (string, bool) {
 	cmdName, args := commands.ParseCommand(input)
+	if cmdName == "goal" {
+		return a.runGoalCommand(args), true
+	}
 	cmd, ok := a.registry.Get(cmdName)
 	if !ok {
 		return "", false
@@ -360,6 +417,9 @@ func (a *App) registerCommands() {
 
 // Shutdown cleans up resources.
 func (a *App) Shutdown() {
+	if a.cronScheduler != nil {
+		a.cronScheduler.Stop()
+	}
 	if a.cancel != nil {
 		a.cancel()
 	}

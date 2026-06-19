@@ -32,6 +32,7 @@ const (
 	HookEventSetup              HookEvent = "Setup"
 	HookEventElicitation        HookEvent = "Elicitation"
 	HookEventElicitationResult  HookEvent = "ElicitationResult"
+	HookEventStop               HookEvent = "Stop"
 )
 
 // HookEvents contains all valid hook events.
@@ -51,6 +52,7 @@ var HookEvents = []HookEvent{
 	HookEventSetup,
 	HookEventElicitation,
 	HookEventElicitationResult,
+	HookEventStop,
 }
 
 // IsHookEvent checks if a string is a valid hook event.

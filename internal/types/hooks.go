@@ -21,6 +21,7 @@ const (
 	HookEventCwdChanged         HookEvent = "CwdChanged"
 	HookEventFileChanged        HookEvent = "FileChanged"
 	HookEventWorktreeCreate     HookEvent = "WorktreeCreate"
+	HookEventStop               HookEvent = "Stop"
 )
 
 // HookEvents is the list of all valid hook events.
@@ -40,6 +41,7 @@ var HookEvents = []HookEvent{
 	HookEventCwdChanged,
 	HookEventFileChanged,
 	HookEventWorktreeCreate,
+	HookEventStop,
 }
 
 // IsHookEvent checks if a string is a valid hook event.

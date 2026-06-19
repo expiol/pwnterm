@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"autopentest-go/internal/constants"
+	"autopentest-go/internal/hooks"
+	"autopentest-go/internal/state"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
 	"autopentest-go/pkg/api"
@@ -16,6 +18,29 @@ type queryFakeTool struct {
 	name     string
 	output   string
 	maxChars int
+}
+
+func TestQueryEngineStopHookTranscriptIgnoresInjectedUserGoalText(t *testing.T) {
+	manager := state.NewGoalManager()
+	manager.Set(state.Goal{Text: "DONE", Mode: state.GoalModeKeyword, Pattern: "DONE", MaxBlocks: 2})
+	registry := hooks.NewRegistry()
+	registry.Register(hooks.HookEventStop, state.NewGoalStopHook(manager))
+	engine := NewQueryEngine(QueryEngineConfig{HookRegistry: registry})
+	engine.mutableMessages = []types.Message{
+		{
+			Role:    "assistant",
+			Content: mustMarshalJSON([]map[string]string{{"type": "text", "text": "not finished"}}),
+		},
+		{
+			Role:    "user",
+			Content: mustMarshalJSON([]map[string]string{{"type": "text", "text": "Goal: DONE"}}),
+		},
+	}
+
+	output := make(chan any, 1)
+	if !engine.shouldContinueForStopHook(context.Background(), output) {
+		t.Fatal("stop hook should block when only user text contains the goal")
+	}
 }
 
 func (t queryFakeTool) Name() string { return t.name }

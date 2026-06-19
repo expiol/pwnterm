@@ -24,6 +24,11 @@ type DesktopPermissionDecision = desktop.DesktopPermissionDecision
 type ToolRepository = desktop.ToolRepository
 type ToolRepositoryProgressEvent = desktop.ToolRepositoryProgressEvent
 type ToolRepositoryInput = desktop.ToolRepositoryInput
+type GoalModeState = desktop.GoalModeState
+type GoalInput = desktop.GoalInput
+type PlanModeState = desktop.PlanModeState
+type CronTask = desktop.CronTask
+type CronTaskInput = desktop.CronTaskInput
 type MCPServerInfo = desktop.MCPServerInfo
 type MCPServerInput = desktop.MCPServerInput
 type ChatMessage = memory.ChatMessage
@@ -94,6 +99,38 @@ func (a *DesktopApp) DescribeAttachmentPaths(paths []string) ([]ChatAttachment, 
 
 func (a *DesktopApp) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResponse, error) {
 	return a.service.SubmitSessionTurn(request)
+}
+
+func (a *DesktopApp) GetGoalState() GoalModeState {
+	return a.service.GetGoalState()
+}
+
+func (a *DesktopApp) SetGoal(input GoalInput) (GoalModeState, error) {
+	return a.service.SetGoal(input)
+}
+
+func (a *DesktopApp) ClearGoal() GoalModeState {
+	return a.service.ClearGoal()
+}
+
+func (a *DesktopApp) GetPlanModeState() PlanModeState {
+	return a.service.GetPlanModeState()
+}
+
+func (a *DesktopApp) SetPlanModeEnabled(enabled bool) (PlanModeState, error) {
+	return a.service.SetPlanModeEnabled(enabled)
+}
+
+func (a *DesktopApp) ListCronTasks() []CronTask {
+	return a.service.ListCronTasks()
+}
+
+func (a *DesktopApp) CreateCronTask(input CronTaskInput) (CronTask, error) {
+	return a.service.CreateCronTask(input)
+}
+
+func (a *DesktopApp) DeleteCronTask(id string) error {
+	return a.service.DeleteCronTask(id)
 }
 
 func (a *DesktopApp) StopSession(sessionID string) error {

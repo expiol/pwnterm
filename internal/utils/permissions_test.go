@@ -108,3 +108,25 @@ func TestApplyUpdateAddRemove(t *testing.T) {
 		t.Fatalf("after remove, behavior = %q, want ask", res.Behavior)
 	}
 }
+
+func TestPermissionManagerPlanModeDeniesWriteTools(t *testing.T) {
+	pm := NewPermissionManager()
+	pm.SetMode(types.PermissionModePlan)
+	pm.AddAllowRule(types.SourceSession, "Write")
+
+	result, err := pm.CheckPermission(context.Background(), "Write", json.RawMessage(`{"file_path":"x"}`), nil)
+	if err != nil {
+		t.Fatalf("CheckPermission error: %v", err)
+	}
+	if result.Behavior != types.PermissionBehaviorDeny {
+		t.Fatalf("Write behavior = %s, want deny", result.Behavior)
+	}
+
+	result, err = pm.CheckPermission(context.Background(), "Read", json.RawMessage(`{"target_file":"x"}`), nil)
+	if err != nil {
+		t.Fatalf("CheckPermission read error: %v", err)
+	}
+	if result.Behavior != types.PermissionBehaviorAllow {
+		t.Fatalf("Read behavior = %s, want allow", result.Behavior)
+	}
+}

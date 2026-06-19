@@ -153,6 +153,25 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 		}, nil
 	}
 
+	// Plan mode allows only read-only/planning tools and the plan mode tools
+	// themselves. This is enforced before user allow rules so plan mode cannot
+	// be bypassed by stale session/project rules.
+	if pm.mode == types.PermissionModePlan {
+		if isPlanModeAllowedTool(toolName) {
+			return &types.PermissionResult{
+				Behavior: types.PermissionBehaviorAllow,
+			}, nil
+		}
+		return &types.PermissionResult{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  fmt.Sprintf("Tool '%s' is not allowed in plan mode", toolName),
+			DecisionReason: &types.PermissionDecisionReason{
+				Type: "mode",
+				Mode: types.PermissionModePlan,
+			},
+		}, nil
+	}
+
 	// Check accept edits mode (only for file edit tools)
 	if pm.mode == types.PermissionModeAcceptEdits {
 		if toolName == "Edit" || toolName == "Write" || toolName == "MultiEdit" {
@@ -237,6 +256,16 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 		Behavior: types.PermissionBehaviorAsk,
 		Message:  fmt.Sprintf("Tool '%s' requires permission", toolName),
 	}, nil
+}
+
+func isPlanModeAllowedTool(toolName string) bool {
+	switch toolName {
+	case "Read", "Glob", "Grep", "LSP", "WebFetch", "Skill", "ToolSearch",
+		"AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "CronList":
+		return true
+	default:
+		return strings.HasPrefix(toolName, "mcp__")
+	}
 }
 
 // =============================================================================

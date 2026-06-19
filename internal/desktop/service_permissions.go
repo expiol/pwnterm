@@ -35,10 +35,19 @@ func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, to
 	}()
 
 	if settings.PermissionMode == desktopPermissionModeFull {
-		audit.Decision = "allow"
-		audit.Behavior = string(types.PermissionBehaviorAllow)
-		audit.Source = "full_access"
-		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+		a.mu.Lock()
+		if a.permissionManager == nil {
+			a.configurePermissionManagerLocked()
+		}
+		manager := a.permissionManager
+		planModeActive := manager != nil && manager.GetMode() == types.PermissionModePlan
+		a.mu.Unlock()
+		if !planModeActive {
+			audit.Decision = "allow"
+			audit.Behavior = string(types.PermissionBehaviorAllow)
+			audit.Source = "full_access"
+			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+		}
 	}
 
 	if err := a.validateToolScope(toolName, input); err != nil {

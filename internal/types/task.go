@@ -120,6 +120,7 @@ type LocalAgentTaskState struct {
 	LastReportedTokenCount int            `json:"lastReportedTokenCount"`
 	IsBackgrounded         bool           `json:"isBackgrounded"`
 	PendingMessages        []string       `json:"pendingMessages"`
+	WorktreePath           string         `json:"worktreePath,omitempty"`
 	Retain                 bool           `json:"retain"`
 	DiskLoaded             bool           `json:"diskLoaded"`
 	EvictAfter             *time.Time     `json:"evictAfter,omitempty"`

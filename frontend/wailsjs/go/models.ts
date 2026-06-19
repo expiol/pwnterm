@@ -272,6 +272,24 @@ export namespace desktop {
 	        this.error = source["error"];
 	    }
 	}
+	export class CronTaskInput {
+	    name?: string;
+	    schedule: string;
+	    command?: string;
+	    agentPrompt?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CronTaskInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.schedule = source["schedule"];
+	        this.command = source["command"];
+	        this.agentPrompt = source["agentPrompt"];
+	    }
+	}
 	export class DesktopPermissionDecision {
 	    requestId: string;
 	    decision: string;
@@ -291,6 +309,48 @@ export namespace desktop {
 	    }
 	}
 	
+	export class GoalInput {
+	    text: string;
+	    mode?: string;
+	    pattern?: string;
+	    command?: string;
+	    maxBlocks?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GoalInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.text = source["text"];
+	        this.mode = source["mode"];
+	        this.pattern = source["pattern"];
+	        this.command = source["command"];
+	        this.maxBlocks = source["maxBlocks"];
+	    }
+	}
+	export class GoalModeState {
+	    active: boolean;
+	    text?: string;
+	    mode?: string;
+	    pattern?: string;
+	    command?: string;
+	    maxBlocks?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GoalModeState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.active = source["active"];
+	        this.text = source["text"];
+	        this.mode = source["mode"];
+	        this.pattern = source["pattern"];
+	        this.command = source["command"];
+	        this.maxBlocks = source["maxBlocks"];
+	    }
+	}
 	export class MCPServerInfo {
 	    name: string;
 	    transport: string;
@@ -341,6 +401,22 @@ export namespace desktop {
 	        this.env = source["env"];
 	        this.url = source["url"];
 	        this.headers = source["headers"];
+	    }
+	}
+	export class PlanModeState {
+	    active: boolean;
+	    mode?: string;
+	    preMode?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PlanModeState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.active = source["active"];
+	        this.mode = source["mode"];
+	        this.preMode = source["preMode"];
 	    }
 	}
 	export class SessionTurnRequest {
@@ -503,6 +579,39 @@ export namespace memory {
 	        this.title = source["title"];
 	        this.updatedAt = source["updatedAt"];
 	        this.count = source["count"];
+	    }
+	}
+
+}
+
+export namespace services {
+	
+	export class CronTask {
+	    id: string;
+	    name?: string;
+	    schedule: string;
+	    command?: string;
+	    agentPrompt?: string;
+	    cwd?: string;
+	    enabled: boolean;
+	    lastRunUnix?: number;
+	    lastError?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CronTask(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.schedule = source["schedule"];
+	        this.command = source["command"];
+	        this.agentPrompt = source["agentPrompt"];
+	        this.cwd = source["cwd"];
+	        this.enabled = source["enabled"];
+	        this.lastRunUnix = source["lastRunUnix"];
+	        this.lastError = source["lastError"];
 	    }
 	}
 

@@ -14,6 +14,7 @@ import (
 	"autopentest-go/internal/memory"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/services/mcp"
+	"autopentest-go/internal/state"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
@@ -64,10 +65,18 @@ type Service struct {
 	toolRepositoryJobs     map[string]toolRepositoryJob
 	toolRepositoryRunner   toolRepositoryAgentRunner
 
-	mcpManager   *mcp.ConnectionManager
-	hookRegistry *hooks.Registry
-	pluginStore  *types.AppStateStore
-	taskManager  *tasks.Manager
+	mcpManager    *mcp.ConnectionManager
+	hookRegistry  *hooks.Registry
+	pluginStore   *types.AppStateStore
+	taskManager   *tasks.Manager
+	goalManager   *state.GoalManager
+	worktreeMgr   *services.WorktreeManager
+	cronScheduler *services.CronScheduler
+	teammateBus   *tasks.TeammateBus
+	teamManager   *tasks.TeamManager
+	planMode      bool
+	prePlanMode   types.PermissionMode
+	worktreeBase  string
 }
 
 // AppSettings contains model API settings controlled from the desktop UI.
@@ -272,7 +281,14 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		toolRepositoryJobs: make(map[string]toolRepositoryJob),
 		streams:            make(map[string]*sessionStreamState),
 		taskManager:        tasks.NewManager(types.NewAppStateStore()),
+		hookRegistry:       hooks.NewRegistry(),
+		goalManager:        state.NewGoalManager(),
+		worktreeMgr:        services.NewWorktreeManager(""),
+		teammateBus:        tasks.NewTeammateBus(),
+		teamManager:        tasks.NewTeamManager(),
 	}
+	service.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(service.goalManager))
+	service.cronScheduler = services.NewCronScheduler(filepath.Join(filepath.Dir(path), "scheduled_tasks.json"), service.runCronTask)
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.streamRunner = service.runStreamTurn
 	return service
@@ -299,6 +315,9 @@ func (a *Service) Startup(ctx context.Context) {
 
 	// Bring up MCP servers and the plugin subsystem (non-blocking).
 	a.initMCPAndPlugins(ctx)
+	if a.cronScheduler != nil {
+		_ = a.cronScheduler.Start()
+	}
 }
 
 // GetSettings returns the current API settings.
@@ -373,6 +392,9 @@ func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResp
 	if strings.TrimSpace(prompt) == "" && len(attachments) == 0 {
 		return SessionTurnResponse{}, fmt.Errorf("message is required")
 	}
+	if len(attachments) == 0 && strings.HasPrefix(strings.TrimSpace(prompt), "/goal") {
+		return a.handleGoalCommandTurn(request.SessionID, prompt)
+	}
 
 	turnID := fmt.Sprintf("turn-%d", time.Now().UnixNano())
 	ctx := a.ctx
@@ -413,6 +435,49 @@ func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResp
 	})
 
 	return SessionTurnResponse{SessionID: sessionID, TurnID: turnID}, nil
+}
+
+func (a *Service) handleGoalCommandTurn(sessionID, prompt string) (SessionTurnResponse, error) {
+	turnID := fmt.Sprintf("turn-%d", time.Now().UnixNano())
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		sessionID = memory.NewSessionID()
+	}
+	if !memory.ValidSessionID(sessionID) {
+		return SessionTurnResponse{}, fmt.Errorf("invalid session id")
+	}
+	_, args, _ := strings.Cut(strings.TrimSpace(prompt), " ")
+	message := a.applyGoalCommand(args)
+	a.emitChatEventForSession(sessionID, ChatMessage{
+		Type:      "system",
+		ID:        turnID + "-goal",
+		TurnID:    turnID,
+		Role:      "system",
+		Content:   message,
+		Phase:     "goal",
+		Timestamp: time.Now().UnixMilli(),
+	})
+	return SessionTurnResponse{SessionID: sessionID, TurnID: turnID}, nil
+}
+
+func (a *Service) applyGoalCommand(args string) string {
+	goal, shouldSet, action := state.ParseGoalCommand(args)
+	switch action {
+	case "clear":
+		a.goalManager.Clear()
+		return "Goal cleared."
+	case "status":
+		if current, ok := a.goalManager.Current(); ok {
+			return fmt.Sprintf("Active goal: %s (%s)", current.Text, current.Mode)
+		}
+		return "No active goal."
+	default:
+		if shouldSet {
+			a.goalManager.Set(goal)
+			return fmt.Sprintf("Goal set: %s", goal.Text)
+		}
+		return "Usage: /goal <keyword>, /goal regex:<pattern>, /goal cmd:<command>, /goal status, /goal clear"
+	}
 }
 
 func (a *Service) runSessionStreamLoop(sessionID string, streamCtx context.Context, first queuedStreamTurn) {

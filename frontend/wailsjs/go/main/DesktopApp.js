@@ -10,6 +10,18 @@ export function AddToolRepository(arg1) {
   return window['go']['main']['DesktopApp']['AddToolRepository'](arg1);
 }
 
+export function ClearGoal() {
+  return window['go']['main']['DesktopApp']['ClearGoal']();
+}
+
+export function CreateCronTask(arg1) {
+  return window['go']['main']['DesktopApp']['CreateCronTask'](arg1);
+}
+
+export function DeleteCronTask(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteCronTask'](arg1);
+}
+
 export function DeleteSession(arg1) {
   return window['go']['main']['DesktopApp']['DeleteSession'](arg1);
 }
@@ -18,12 +30,24 @@ export function DescribeAttachmentPaths(arg1) {
   return window['go']['main']['DesktopApp']['DescribeAttachmentPaths'](arg1);
 }
 
+export function GetGoalState() {
+  return window['go']['main']['DesktopApp']['GetGoalState']();
+}
+
 export function GetPermissionRules() {
   return window['go']['main']['DesktopApp']['GetPermissionRules']();
 }
 
+export function GetPlanModeState() {
+  return window['go']['main']['DesktopApp']['GetPlanModeState']();
+}
+
 export function GetSettings() {
   return window['go']['main']['DesktopApp']['GetSettings']();
+}
+
+export function ListCronTasks() {
+  return window['go']['main']['DesktopApp']['ListCronTasks']();
 }
 
 export function ListMCPServers() {
@@ -68,6 +92,14 @@ export function SavePermissionRules(arg1) {
 
 export function SaveSettings(arg1) {
   return window['go']['main']['DesktopApp']['SaveSettings'](arg1);
+}
+
+export function SetGoal(arg1) {
+  return window['go']['main']['DesktopApp']['SetGoal'](arg1);
+}
+
+export function SetPlanModeEnabled(arg1) {
+  return window['go']['main']['DesktopApp']['SetPlanModeEnabled'](arg1);
 }
 
 export function SetToolRepositoryEnabled(arg1, arg2) {
