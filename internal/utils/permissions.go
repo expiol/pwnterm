@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
-	"time"
 
 	"autopentest-go/internal/types"
 )
@@ -16,6 +16,20 @@ import (
 // =============================================================================
 // Permission Manager
 // =============================================================================
+
+// ruleSourcePriority lists rule sources from highest to lowest precedence.
+// Rules are evaluated in this order so that decisions are deterministic
+// regardless of Go's map iteration order.
+var ruleSourcePriority = []types.PermissionRuleSource{
+	types.SourcePolicySettings,
+	types.SourceFlagSettings,
+	types.SourceCliArg,
+	types.SourceProjectSettings,
+	types.SourceLocalSettings,
+	types.SourceUserSettings,
+	types.SourceCommand,
+	types.SourceSession,
+}
 
 // PermissionManager manages permission rules and decisions.
 type PermissionManager struct {
@@ -26,14 +40,11 @@ type PermissionManager struct {
 	alwaysDenyRules          types.ToolPermissionRulesBySource
 	alwaysAskRules           types.ToolPermissionRulesBySource
 	bypassPermissionsEnabled bool
-	denialTracking           *DenialTrackingState
-}
 
-// DenialTrackingState tracks denials for rate limiting
-type DenialTrackingState struct {
-	denialCount  int
-	lastDenial   time.Time
-	denialReason string
+	// wildcardCache memoizes compiled wildcard patterns. Guarded by its own
+	// mutex so it can be populated under the manager's read lock.
+	wildcardMu    sync.Mutex
+	wildcardCache map[string]*regexp.Regexp
 }
 
 // NewPermissionManager creates a new permission manager.
@@ -45,7 +56,7 @@ func NewPermissionManager() *PermissionManager {
 		alwaysDenyRules:          make(types.ToolPermissionRulesBySource),
 		alwaysAskRules:           make(types.ToolPermissionRulesBySource),
 		bypassPermissionsEnabled: false,
-		denialTracking:           &DenialTrackingState{},
+		wildcardCache:            make(map[string]*regexp.Regexp),
 	}
 }
 
@@ -163,10 +174,11 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 		}, nil
 	}
 
-	// Check deny rules first
-	for source, rules := range pm.alwaysDenyRules {
-		for _, rule := range rules {
-			if matchesRule(toolName, rule, input) {
+	// Check deny rules first, then allow, then ask. Within each behavior
+	// class rules are evaluated in source-priority order for determinism.
+	for _, source := range ruleSourcePriority {
+		for _, rule := range pm.alwaysDenyRules[source] {
+			if pm.matchesRule(toolName, rule, input) {
 				return &types.PermissionResult{
 					Behavior: types.PermissionBehaviorDeny,
 					Message:  fmt.Sprintf("Denied by rule '%s' from %s", rule, source),
@@ -183,10 +195,9 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 		}
 	}
 
-	// Check allow rules
-	for source, rules := range pm.alwaysAllowRules {
-		for _, rule := range rules {
-			if matchesRule(toolName, rule, input) {
+	for _, source := range ruleSourcePriority {
+		for _, rule := range pm.alwaysAllowRules[source] {
+			if pm.matchesRule(toolName, rule, input) {
 				return &types.PermissionResult{
 					Behavior: types.PermissionBehaviorAllow,
 					DecisionReason: &types.PermissionDecisionReason{
@@ -202,10 +213,9 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 		}
 	}
 
-	// Check ask rules
-	for source, rules := range pm.alwaysAskRules {
-		for _, rule := range rules {
-			if matchesRule(toolName, rule, input) {
+	for _, source := range ruleSourcePriority {
+		for _, rule := range pm.alwaysAskRules[source] {
+			if pm.matchesRule(toolName, rule, input) {
 				return &types.PermissionResult{
 					Behavior: types.PermissionBehaviorAsk,
 					Message:  fmt.Sprintf("Rule '%s' from %s requires approval", rule, source),
@@ -234,7 +244,7 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 // =============================================================================
 
 // matchesRule checks if a tool/input matches a permission rule.
-func matchesRule(toolName, rule string, input json.RawMessage) bool {
+func (pm *PermissionManager) matchesRule(toolName, rule string, input json.RawMessage) bool {
 	// Parse rule (format: "ToolName" or "ToolName(pattern)")
 	if strings.HasPrefix(rule, toolName) {
 		if len(rule) == len(toolName) {
@@ -247,7 +257,7 @@ func matchesRule(toolName, rule string, input json.RawMessage) bool {
 			if idx := strings.LastIndex(pattern, ")"); idx != -1 {
 				pattern = pattern[:idx]
 			}
-			return matchesPattern(pattern, input)
+			return pm.matchesPattern(pattern, input)
 		}
 	}
 
@@ -260,9 +270,9 @@ func matchesRule(toolName, rule string, input json.RawMessage) bool {
 }
 
 // matchesPattern checks if input matches a pattern.
-func matchesPattern(pattern string, input json.RawMessage) bool {
+func (pm *PermissionManager) matchesPattern(pattern string, input json.RawMessage) bool {
 	// Parse input as map
-	var inputMap map[string]interface{}
+	var inputMap map[string]any
 	if err := json.Unmarshal(input, &inputMap); err != nil {
 		return false
 	}
@@ -272,24 +282,24 @@ func matchesPattern(pattern string, input json.RawMessage) bool {
 	case strings.HasPrefix(pattern, "file:"):
 		filePattern := strings.TrimPrefix(pattern, "file:")
 		if filePath, ok := inputMap["file_path"].(string); ok {
-			matched, _ := filepath.Match(filePattern, filePath)
-			return matched
+			return pm.wildcardMatch(filePattern, filePath)
 		}
 		if filePath, ok := inputMap["target_file"].(string); ok {
-			matched, _ := filepath.Match(filePattern, filePath)
-			return matched
+			return pm.wildcardMatch(filePattern, filePath)
 		}
 
 	case strings.HasPrefix(pattern, "path:"):
 		pathPattern := strings.TrimPrefix(pattern, "path:")
 		if path, ok := inputMap["path"].(string); ok {
-			matched, _ := filepath.Match(pathPattern, path)
-			return matched
+			return pm.wildcardMatch(pathPattern, path)
 		}
 
 	case strings.HasPrefix(pattern, "command:"):
 		cmdPattern := strings.TrimPrefix(pattern, "command:")
 		if command, ok := inputMap["command"].(string); ok {
+			if strings.ContainsAny(cmdPattern, "*?") {
+				return pm.wildcardMatch(cmdPattern, command)
+			}
 			return strings.Contains(command, cmdPattern)
 		}
 
@@ -297,8 +307,7 @@ func matchesPattern(pattern string, input json.RawMessage) bool {
 		// Try to match any string field
 		for _, v := range inputMap {
 			if str, ok := v.(string); ok {
-				matched, _ := filepath.Match(pattern, str)
-				if matched {
+				if pm.wildcardMatch(pattern, str) {
 					return true
 				}
 			}
@@ -306,6 +315,61 @@ func matchesPattern(pattern string, input json.RawMessage) bool {
 	}
 
 	return false
+}
+
+// wildcardMatch matches a wildcard pattern (supporting * and ?) against s,
+// memoizing the compiled regex for reuse.
+func (pm *PermissionManager) wildcardMatch(pattern, s string) bool {
+	pm.wildcardMu.Lock()
+	re, cached := pm.wildcardCache[pattern]
+	if !cached {
+		re = regexp.MustCompile("^" + wildcardToRegex(pattern) + "$")
+		pm.wildcardCache[pattern] = re
+	}
+	pm.wildcardMu.Unlock()
+	return re.MatchString(s)
+}
+
+// wildcardToRegex converts a shell-style wildcard pattern to a regex body.
+func wildcardToRegex(pattern string) string {
+	var result strings.Builder
+	result.Grow(len(pattern) * 2)
+	for i := 0; i < len(pattern); i++ {
+		ch := pattern[i]
+		switch ch {
+		case '*':
+			result.WriteString(".*")
+		case '?':
+			result.WriteString(".")
+		case '.', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\':
+			result.WriteByte('\\')
+			result.WriteByte(ch)
+		default:
+			result.WriteByte(ch)
+		}
+	}
+	return result.String()
+}
+
+// ParseRuleValue parses a rule string like "Bash(git:*)" into a
+// types.PermissionRuleValue.
+func ParseRuleValue(s string) types.PermissionRuleValue {
+	if !strings.Contains(s, "(") {
+		return types.PermissionRuleValue{ToolName: s}
+	}
+	parts := strings.SplitN(s, "(", 2)
+	return types.PermissionRuleValue{
+		ToolName:    parts[0],
+		RuleContent: strings.TrimSuffix(parts[1], ")"),
+	}
+}
+
+// FormatRuleValue formats a types.PermissionRuleValue as a rule string.
+func FormatRuleValue(v types.PermissionRuleValue) string {
+	if v.RuleContent == "" {
+		return v.ToolName
+	}
+	return fmt.Sprintf("%s(%s)", v.ToolName, v.RuleContent)
 }
 
 // =============================================================================
@@ -441,23 +505,23 @@ func (pm *PermissionManager) ApplyUpdate(update types.PermissionUpdate) error {
 				if pm.alwaysAllowRules[source] == nil {
 					pm.alwaysAllowRules[source] = []string{}
 				}
-				pm.alwaysAllowRules[source] = append(pm.alwaysAllowRules[source], ruleToString(rule))
+				pm.alwaysAllowRules[source] = append(pm.alwaysAllowRules[source], FormatRuleValue(rule))
 			case types.PermissionBehaviorDeny:
 				if pm.alwaysDenyRules[source] == nil {
 					pm.alwaysDenyRules[source] = []string{}
 				}
-				pm.alwaysDenyRules[source] = append(pm.alwaysDenyRules[source], ruleToString(rule))
+				pm.alwaysDenyRules[source] = append(pm.alwaysDenyRules[source], FormatRuleValue(rule))
 			case types.PermissionBehaviorAsk:
 				if pm.alwaysAskRules[source] == nil {
 					pm.alwaysAskRules[source] = []string{}
 				}
-				pm.alwaysAskRules[source] = append(pm.alwaysAskRules[source], ruleToString(rule))
+				pm.alwaysAskRules[source] = append(pm.alwaysAskRules[source], FormatRuleValue(rule))
 			}
 		}
 
 	case types.UpdateTypeRemoveRules:
 		for _, rule := range update.Rules {
-			ruleStr := ruleToString(rule)
+			ruleStr := FormatRuleValue(rule)
 			pm.alwaysAllowRules[source] = removeRule(pm.alwaysAllowRules[source], ruleStr)
 			pm.alwaysDenyRules[source] = removeRule(pm.alwaysDenyRules[source], ruleStr)
 			pm.alwaysAskRules[source] = removeRule(pm.alwaysAskRules[source], ruleStr)
@@ -483,19 +547,14 @@ func (pm *PermissionManager) ApplyUpdate(update types.PermissionUpdate) error {
 	return nil
 }
 
-// ruleToString converts a PermissionRuleValue to a string.
-func ruleToString(rule types.PermissionRuleValue) string {
-	if rule.RuleContent != "" {
-		return fmt.Sprintf("%s(%s)", rule.ToolName, rule.RuleContent)
-	}
-	return rule.ToolName
-}
-
-// removeRule removes a rule from a slice.
+// removeRule returns a new slice with the first occurrence of rule removed.
 func removeRule(rules []string, rule string) []string {
 	for i, r := range rules {
 		if r == rule {
-			return append(rules[:i], rules[i+1:]...)
+			out := make([]string, 0, len(rules)-1)
+			out = append(out, rules[:i]...)
+			out = append(out, rules[i+1:]...)
+			return out
 		}
 	}
 	return rules

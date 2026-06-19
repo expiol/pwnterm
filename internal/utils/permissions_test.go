@@ -1,0 +1,110 @@
+package utils
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"autopentest-go/internal/types"
+)
+
+func TestPermissionManagerDenyBeatsAllow(t *testing.T) {
+	pm := NewPermissionManager()
+	pm.AddAllowRule(types.SourceSession, "Bash")
+	pm.AddDenyRule(types.SourceUserSettings, "Bash")
+
+	res, err := pm.CheckPermission(context.Background(), "Bash", json.RawMessage(`{}`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Behavior != types.PermissionBehaviorDeny {
+		t.Fatalf("behavior = %q, want deny (deny must take precedence over allow)", res.Behavior)
+	}
+}
+
+func TestPermissionManagerWildcardPattern(t *testing.T) {
+	pm := NewPermissionManager()
+	pm.AddAllowRule(types.SourceProjectSettings, "Bash(command:git *)")
+
+	allow, err := pm.CheckPermission(context.Background(), "Bash", json.RawMessage(`{"command":"git status"}`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if allow.Behavior != types.PermissionBehaviorAllow {
+		t.Fatalf("behavior = %q, want allow for matching wildcard command", allow.Behavior)
+	}
+
+	// A non-matching command should fall through to the default ask.
+	ask, err := pm.CheckPermission(context.Background(), "Bash", json.RawMessage(`{"command":"rm -rf /"}`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ask.Behavior != types.PermissionBehaviorAsk {
+		t.Fatalf("behavior = %q, want ask for non-matching command", ask.Behavior)
+	}
+}
+
+func TestPermissionManagerFilePattern(t *testing.T) {
+	pm := NewPermissionManager()
+	pm.AddDenyRule(types.SourcePolicySettings, "Write(file:*.env)")
+
+	res, err := pm.CheckPermission(context.Background(), "Write", json.RawMessage(`{"file_path":"secrets.env"}`), nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Behavior != types.PermissionBehaviorDeny {
+		t.Fatalf("behavior = %q, want deny for .env write", res.Behavior)
+	}
+}
+
+func TestParseFormatRuleValueRoundTrip(t *testing.T) {
+	cases := []string{"Bash", "Bash(git:*)", "Write(file:*.go)"}
+	for _, in := range cases {
+		got := FormatRuleValue(ParseRuleValue(in))
+		if got != in {
+			t.Errorf("round-trip(%q) = %q", in, got)
+		}
+	}
+}
+
+func TestRemoveRuleDoesNotMutateBacking(t *testing.T) {
+	original := []string{"a", "b", "c"}
+	out := removeRule(original, "b")
+	if len(out) != 2 || out[0] != "a" || out[1] != "c" {
+		t.Fatalf("removeRule result = %v", out)
+	}
+	// The original slice's backing array must be untouched.
+	if original[0] != "a" || original[1] != "b" || original[2] != "c" {
+		t.Fatalf("removeRule mutated backing array: %v", original)
+	}
+}
+
+func TestApplyUpdateAddRemove(t *testing.T) {
+	pm := NewPermissionManager()
+	rv := types.PermissionRuleValue{ToolName: "Bash", RuleContent: "ls"}
+	if err := pm.ApplyUpdate(types.PermissionUpdate{
+		Type:        types.UpdateTypeAddRules,
+		Behavior:    types.PermissionBehaviorAllow,
+		Destination: types.PermissionUpdateDestination(types.SourceSession),
+		Rules:       []types.PermissionRuleValue{rv},
+	}); err != nil {
+		t.Fatalf("add update: %v", err)
+	}
+	res, _ := pm.CheckPermission(context.Background(), "Bash", json.RawMessage(`{"command":"ls"}`), nil)
+	if res.Behavior != types.PermissionBehaviorAllow {
+		t.Fatalf("after add, behavior = %q, want allow", res.Behavior)
+	}
+
+	if err := pm.ApplyUpdate(types.PermissionUpdate{
+		Type:        types.UpdateTypeRemoveRules,
+		Behavior:    types.PermissionBehaviorAllow,
+		Destination: types.PermissionUpdateDestination(types.SourceSession),
+		Rules:       []types.PermissionRuleValue{rv},
+	}); err != nil {
+		t.Fatalf("remove update: %v", err)
+	}
+	res, _ = pm.CheckPermission(context.Background(), "Bash", json.RawMessage(`{"command":"ls"}`), nil)
+	if res.Behavior != types.PermissionBehaviorAsk {
+		t.Fatalf("after remove, behavior = %q, want ask", res.Behavior)
+	}
+}
