@@ -308,6 +308,8 @@ func (p *OpenAIProvider) applyCompatibility(openAIReq *openAIChatRequest, req Me
 	if !isMiMoCompatible(p.baseURL, req.Model) {
 		return
 	}
+	// MiMo expects the model identifier in lower case.
+	openAIReq.Model = strings.ToLower(openAIReq.Model)
 	if openAIReq.MaxTokens > 0 {
 		openAIReq.MaxCompletionTokens = openAIReq.MaxTokens
 		openAIReq.MaxTokens = 0
