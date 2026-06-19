@@ -179,12 +179,16 @@ func apiErrorFromResponse(resp *http.Response) *APIError {
 		Error struct {
 			Message string `json:"message"`
 			Type    string `json:"type"`
+			Param   string `json:"param"`
 		} `json:"error"`
 		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(body, &parsed); err == nil {
 		if parsed.Error.Message != "" {
 			apiErr.Message = parsed.Error.Message
+			if parsed.Error.Param != "" {
+				apiErr.Message += ": " + parsed.Error.Param
+			}
 		} else if parsed.Message != "" {
 			apiErr.Message = parsed.Message
 		}

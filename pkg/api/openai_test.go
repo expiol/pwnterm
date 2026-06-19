@@ -91,7 +91,7 @@ func TestOpenAIProviderMiMoCompatibility(t *testing.T) {
 		BaseURL: "https://api.xiaomimimo.com/v1",
 	}, nil, nil)
 	req := MessageRequest{
-		Model:     "mimo-v2.5-pro",
+		Model:     "Mimo-v2.5-pro",
 		MaxTokens: 1024,
 		Messages: []Message{
 			{Role: "user", Content: []ContentBlock{{Type: "text", Text: "hello"}}},
@@ -100,6 +100,9 @@ func TestOpenAIProviderMiMoCompatibility(t *testing.T) {
 
 	got := convertToOpenAIRequest(req)
 	provider.applyCompatibility(&got, req)
+	if got.Model != "mimo-v2.5-pro" {
+		t.Fatalf("model = %q, want lower-case MiMo model", got.Model)
+	}
 	if got.MaxTokens != 0 {
 		t.Fatalf("max_tokens = %d, want omitted", got.MaxTokens)
 	}

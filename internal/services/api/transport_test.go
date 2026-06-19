@@ -110,3 +110,28 @@ func TestDoJSONWithRetryReportsAttemptCountAfterAPIRetries(t *testing.T) {
 		t.Fatalf("error = %q, want %q", err.Error(), want)
 	}
 }
+
+func TestDoJSONWithRetryIncludesAPIErrorParam(t *testing.T) {
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"400","message":"Param Incorrect","param":"Not supported model Mimo-v2.5-pro"}}`)),
+				Request:    req,
+			}, nil
+		}),
+	}
+
+	err := DoJSONWithRetry(context.Background(), RequestOptions{
+		HTTPClient: httpClient,
+		MaxRetries: 0,
+		Timeout:    time.Second,
+	}, http.MethodPost, "https://example.test/v1/chat/completions", []byte(`{}`), nil, nil)
+	if err == nil {
+		t.Fatal("DoJSONWithRetry() error = nil, want API error")
+	}
+	if !strings.Contains(err.Error(), "Param Incorrect: Not supported model Mimo-v2.5-pro") {
+		t.Fatalf("error = %q, want param detail", err.Error())
+	}
+}
