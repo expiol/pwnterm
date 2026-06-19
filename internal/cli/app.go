@@ -75,9 +75,9 @@ func (a *App) Initialize() error {
 	a.registry = commands.NewRegistry()
 	a.registerCommands()
 
-	// Initialize tool registry
+	// Initialize tool registry. NewToolRegistry registers the full canonical
+	// tool set, matching the Desktop service exactly.
 	a.toolRegistry = tools.NewToolRegistry()
-	a.registerTools()
 
 	// Initialize analytics (console sink, opt-in via env) and terminal notifier.
 	a.analytics = services.GetAnalytics()
@@ -261,6 +261,7 @@ func (a *App) printResultMessage(msg query.ResultMessage) {
 
 // registerCommands registers all built-in commands.
 func (a *App) registerCommands() {
+	// Core interactive commands.
 	a.registry.Register(commands.NewHelpCommand(a.registry))
 	a.registry.Register(commands.NewExitCommand())
 	a.registry.Register(commands.NewClearCommand())
@@ -268,15 +269,24 @@ func (a *App) registerCommands() {
 	a.registry.Register(commands.NewConfigCommand())
 	a.registry.Register(commands.NewCostCommand())
 	a.registry.Register(commands.NewThemeCommand())
-}
+	a.registry.Register(commands.NewDoctorCommand())
+	a.registry.Register(commands.NewLoginCommand())
+	a.registry.Register(commands.NewLogoutCommand())
+	a.registry.Register(commands.NewInitCommand())
+	a.registry.Register(commands.NewStatusCommand())
+	a.registry.Register(commands.NewMCPCommand())
+	a.registry.Register(commands.NewPermissionCommand())
+	a.registry.Register(commands.NewCompactCommand())
 
-// registerTools registers all built-in tools.
-func (a *App) registerTools() {
-	a.toolRegistry.Register(tools.NewBashTool())
-	a.toolRegistry.Register(tools.NewFileReadTool())
-	a.toolRegistry.Register(tools.NewFileWriteTool())
-	a.toolRegistry.Register(tools.NewGlobTool())
-	a.toolRegistry.Register(tools.NewGrepTool())
+	// Prompt-template commands.
+	a.registry.Register(commands.NewCommitCommand())
+	a.registry.Register(commands.NewReviewCommand())
+	a.registry.Register(commands.NewBriefCommand())
+	a.registry.Register(commands.NewAdvisorCommand())
+	a.registry.Register(commands.NewInsightsCommand())
+	a.registry.Register(commands.NewSecurityReviewCommand())
+	a.registry.Register(commands.NewFeedbackCommand())
+	a.registry.Register(commands.NewVersionCommand(a.version))
 }
 
 // Shutdown cleans up resources.

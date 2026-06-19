@@ -224,25 +224,6 @@ Provide specific findings with severity levels and remediation recommendations.`
 }
 
 // =============================================================================
-// ExportCommand exports session data.
-type ExportCommand struct{}
-
-func NewExportCommand() *ExportCommand { return &ExportCommand{} }
-
-func (c *ExportCommand) Name() string        { return "export" }
-func (c *ExportCommand) Description() string { return "Export session data" }
-func (c *ExportCommand) IsEnabled() bool     { return true }
-func (c *ExportCommand) IsHidden() bool      { return false }
-
-func (c *ExportCommand) Execute(ctx context.Context, args string, context *CommandContext) (*CommandResult, error) {
-	// TODO: Implement actual export functionality
-	return &CommandResult{
-		Type:  "text",
-		Value: "Export functionality not yet implemented. Will export session transcript and metadata.",
-	}, nil
-}
-
-// =============================================================================
 // FeedbackCommand submits feedback.
 type FeedbackCommand struct{}
 
