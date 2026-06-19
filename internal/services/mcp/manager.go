@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // ConnectionManager manages MCP server connections
@@ -22,12 +22,11 @@ type ConnectionManager struct {
 
 // NewConnectionManager creates a new MCP connection manager
 func NewConnectionManager() *ConnectionManager {
-	home, _ := os.UserHomeDir()
 	return &ConnectionManager{
 		clients:     make(map[string]*Client),
 		connections: make(map[string]*MCPServerConnection),
 		tools:       make(map[string]SerializedTool),
-		configPath:  filepath.Join(home, ".claude", "mcp.json"),
+		configPath:  utils.GetMCPConfigPath(),
 	}
 }
 

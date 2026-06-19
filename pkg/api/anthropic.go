@@ -6,34 +6,49 @@ import (
 	"fmt"
 	"net/http"
 
-	internalapi "claude-code-go/internal/services/api"
+	internalapi "autopentest-go/internal/services/api"
 )
 
 // AnthropicProvider calls Anthropic's Messages API.
 type AnthropicProvider struct {
-	apiKey       string
-	baseURL      string
-	config       Config
-	httpClient   *http.Client
-	streamClient *http.Client
+	apiKey          string
+	baseURL         string
+	explicitBaseURL bool
+	config          Config
+	httpClient      *http.Client
+	streamClient    *http.Client
 }
 
 // NewAnthropicProvider creates an Anthropic Messages API provider.
 func NewAnthropicProvider(config Config, httpClient, streamClient *http.Client) *AnthropicProvider {
 	baseURL := config.BaseURL
+	explicitBaseURL := baseURL != ""
 	if baseURL == "" {
-		baseURL = DefaultAnthropicBaseURL
+		switch normalizeProvider(config.Provider) {
+		case ProviderBedrock:
+			baseURL = internalapi.BedrockBaseURL("")
+		case ProviderVertex:
+			baseURL = internalapi.VertexBaseURL("")
+		case ProviderFoundry:
+			baseURL = internalapi.FoundryBaseURL()
+			if baseURL == "" {
+				baseURL = DefaultAnthropicBaseURL
+			}
+		default:
+			baseURL = DefaultAnthropicBaseURL
+		}
 	}
 	if streamClient == nil {
 		streamClient = httpClient
 	}
 
 	return &AnthropicProvider{
-		apiKey:       config.APIKey,
-		baseURL:      trimTrailingSlash(baseURL),
-		config:       config,
-		httpClient:   httpClient,
-		streamClient: streamClient,
+		apiKey:          config.APIKey,
+		baseURL:         trimTrailingSlash(baseURL),
+		explicitBaseURL: explicitBaseURL,
+		config:          config,
+		httpClient:      httpClient,
+		streamClient:    streamClient,
 	}
 }
 
@@ -46,7 +61,7 @@ func (p *AnthropicProvider) CreateMessage(ctx context.Context, req MessageReques
 	}
 
 	var result MessageResponse
-	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.baseURL+"/messages", body, p.setHeaders, &result); err != nil {
+	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.endpoint("/messages", req.Model), body, p.setHeadersForModel(req.Model), &result); err != nil {
 		return nil, formatAPIError("Anthropic", err)
 	}
 
@@ -119,7 +134,7 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	resp, err := internalapi.OpenStreamWithRetry(ctx, requestOptions(p.streamClient, p.config, req.Model), http.MethodPost, p.baseURL+"/messages", body, p.setHeaders)
+	resp, err := internalapi.OpenStreamWithRetry(ctx, requestOptions(p.streamClient, p.config, req.Model), http.MethodPost, p.endpoint("/messages", req.Model), body, p.setHeadersForModel(req.Model))
 	if err != nil {
 		return formatAPIError("Anthropic", err)
 	}
@@ -148,7 +163,7 @@ func (p *AnthropicProvider) CountTokens(ctx context.Context, req MessageRequest)
 	var result struct {
 		InputTokens int `json:"input_tokens"`
 	}
-	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.baseURL+"/messages/count_tokens", body, p.setHeaders, &result); err != nil {
+	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.endpoint("/messages/count_tokens", req.Model), body, p.setHeadersForModel(req.Model), &result); err != nil {
 		return 0, formatAPIError("Anthropic", err)
 	}
 
@@ -163,10 +178,43 @@ func (p *AnthropicProvider) SetAPIKey(apiKey string) {
 // SetBaseURL sets the base URL.
 func (p *AnthropicProvider) SetBaseURL(baseURL string) {
 	p.baseURL = trimTrailingSlash(baseURL)
+	p.explicitBaseURL = true
 }
 
-func (p *AnthropicProvider) setHeaders(req *http.Request) {
+func (p *AnthropicProvider) endpoint(path, model string) string {
+	baseURL := p.baseURL
+	if !p.explicitBaseURL {
+		switch normalizeProvider(p.config.Provider) {
+		case ProviderBedrock:
+			baseURL = internalapi.BedrockBaseURL(model)
+		case ProviderVertex:
+			baseURL = internalapi.VertexBaseURL(model)
+		case ProviderFoundry:
+			if foundryURL := internalapi.FoundryBaseURL(); foundryURL != "" {
+				baseURL = foundryURL
+			}
+		}
+	}
+	return trimTrailingSlash(baseURL) + path
+}
+
+func (p *AnthropicProvider) setHeadersForModel(model string) func(*http.Request) {
+	return func(req *http.Request) {
+		p.setHeaders(req, model)
+	}
+}
+
+func (p *AnthropicProvider) setHeaders(req *http.Request, model string) {
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", p.apiKey)
+	switch normalizeProvider(p.config.Provider) {
+	case ProviderBedrock:
+		_ = internalapi.ConfigureBedrockHeaders(req.Context(), req, model)
+	case ProviderVertex:
+		_ = internalapi.ConfigureVertexHeaders(req.Context(), req)
+	case ProviderFoundry:
+		_ = internalapi.ConfigureFoundryHeaders(req.Context(), req)
+	default:
+		req.Header.Set("x-api-key", p.apiKey)
+	}
 	req.Header.Set("anthropic-version", "2023-06-01")
 }

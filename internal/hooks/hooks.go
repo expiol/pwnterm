@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+
+	"autopentest-go/internal/utils"
 )
 
 // =============================================================================
@@ -206,7 +208,7 @@ func (r *Registry) Execute(ctx context.Context, input HookInput) ([]HookOutput, 
 // LoggingHook logs all hook events.
 func LoggingHook(ctx context.Context, input HookInput) (HookOutput, error) {
 	data, _ := json.Marshal(input)
-	fmt.Printf("[HOOK] %s: %s\n", input.EventName, string(data))
+	utils.Infof("[HOOK] %s: %s", input.EventName, string(data))
 	return HookOutput{Continue: true}, nil
 }
 
@@ -246,11 +248,11 @@ func PermissionCheckHook(ctx context.Context, input HookInput) (HookOutput, erro
 func SessionTrackingHook(ctx context.Context, input HookInput) (HookOutput, error) {
 	switch input.EventName {
 	case HookEventSessionStart:
-		fmt.Printf("Session started: %s\n", input.SessionID)
+		utils.Infof("session started: %s", input.SessionID)
 	case HookEventSessionEnd:
-		fmt.Printf("Session ended: %s\n", input.SessionID)
+		utils.Infof("session ended: %s", input.SessionID)
 	case HookEventSubagentStart:
-		fmt.Printf("Subagent started: %s\n", input.AgentID)
+		utils.Infof("subagent started: %s", input.AgentID)
 	}
 	return HookOutput{Continue: true}, nil
 }

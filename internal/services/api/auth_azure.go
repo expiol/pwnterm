@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the claude-code CLI.
+// Package api provides API client functionality for the AutoPentest Go CLI.
 // This file contains Azure Foundry authentication utilities.
 package api
 
@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // AzureCredentials represents Azure AD credentials.
@@ -282,54 +282,39 @@ func (a *AzureAuthManager) ClearCache() {
 	a.lastRefresh = time.Time{}
 }
 
-// NewFoundryClient creates a client for Azure Foundry with proper authentication.
-func NewFoundryClient(opts ClientOptions) (*Client, error) {
-	client, err := NewClient(opts)
-	if err != nil {
-		return nil, err
-	}
-
-	// Get Foundry-specific configuration
+// FoundryBaseURL returns the Azure Foundry Anthropic endpoint.
+func FoundryBaseURL() string {
 	resource := os.Getenv("ANTHROPIC_FOUNDRY_RESOURCE")
 	baseURLOverride := os.Getenv("ANTHROPIC_FOUNDRY_BASE_URL")
-
 	if baseURLOverride != "" {
-		client.options.BaseURL = baseURLOverride
-	} else if resource != "" {
-		client.options.BaseURL = fmt.Sprintf(
+		return baseURLOverride
+	}
+	if resource != "" {
+		return fmt.Sprintf(
 			"https://%s.services.ai.azure.com/anthropic/v1",
 			resource,
 		)
 	}
+	return ""
+}
 
-	// Check if we should skip auth (for testing/proxy scenarios)
-	if utils.IsEnvTruthy(os.Getenv("CLAUDE_CODE_SKIP_FOUNDRY_AUTH")) {
-		return client, nil
+// ConfigureFoundryHeaders adds Azure Foundry authentication headers when available.
+func ConfigureFoundryHeaders(ctx context.Context, req *http.Request) error {
+	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_SKIP_FOUNDRY_AUTH")) {
+		return nil
 	}
-
-	// Check for API key authentication
 	if apiKey := os.Getenv("ANTHROPIC_FOUNDRY_API_KEY"); apiKey != "" {
-		client.mu.Lock()
-		client.defaultHeaders["api-key"] = apiKey
-		client.mu.Unlock()
-		return client, nil
+		req.Header.Set("api-key", apiKey)
+		return nil
 	}
 
-	// Initialize Azure auth manager and get access token
-	ctx := context.Background()
-	authManager := GetAzureAuthManager()
-
-	// Try to get access token
-	token, err := authManager.GetAccessToken(ctx)
+	token, err := GetAzureAuthManager().GetAccessToken(ctx)
 	if err != nil {
-		// Log warning but don't fail
-		fmt.Fprintf(os.Stderr, "Warning: failed to get Azure credentials: %v\n", err)
-	} else if token != "" {
-		client.azureAccessToken = token
-		client.mu.Lock()
-		client.defaultHeaders["Authorization"] = "Bearer " + token
-		client.mu.Unlock()
+		utils.Warnf("failed to get Azure credentials: %v", err)
+		return nil
 	}
-
-	return client, nil
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return nil
 }

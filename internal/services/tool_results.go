@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"unicode/utf8"
 
-	"claude-code-go/internal/constants"
+	"autopentest-go/internal/constants"
 )
 
 const toolResultTruncationNotice = "\n\n[... tool result truncated: original length %d characters. Re-run with a more specific command or narrower range if you need the omitted details.]"

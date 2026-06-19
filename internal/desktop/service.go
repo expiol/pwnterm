@@ -21,13 +21,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"claude-code-go/internal/memory"
-	"claude-code-go/internal/query"
-	"claude-code-go/internal/services"
-	"claude-code-go/internal/tools"
-	"claude-code-go/internal/types"
-	"claude-code-go/internal/utils"
-	"claude-code-go/pkg/api"
+	"autopentest-go/internal/memory"
+	"autopentest-go/internal/query"
+	"autopentest-go/internal/services"
+	"autopentest-go/internal/tools"
+	"autopentest-go/internal/types"
+	"autopentest-go/internal/utils"
+	"autopentest-go/pkg/api"
 )
 
 const (
@@ -1533,10 +1533,10 @@ func (a *Service) classifyToolRisk(toolName string, input json.RawMessage) (type
 		}
 		return types.RiskLevelMedium, "Unable to parse command"
 	}
-	if toolName == "Write" || toolName == "Edit" || toolName == "MultiEdit" || toolName == "NotebookEdit" {
+	if toolName == "Write" || toolName == "Edit" || toolName == "MultiEdit" {
 		return types.RiskLevelMedium, "Tool may modify local files"
 	}
-	if toolName == "WebFetch" || toolName == "WebSearch" {
+	if toolName == "WebFetch" {
 		return types.RiskLevelLow, "Tool accesses network information"
 	}
 	return types.RiskLevelLow, "Standard tool invocation"
@@ -3579,7 +3579,6 @@ func defaultDesktopPermissionRules() []DesktopPermissionRule {
 		{ID: "default-multiedit", Source: "project", Behavior: "ask", ToolName: "MultiEdit", CreatedAt: now},
 		{ID: "default-bash", Source: "project", Behavior: "ask", ToolName: "Bash", CreatedAt: now},
 		{ID: "default-webfetch", Source: "project", Behavior: "ask", ToolName: "WebFetch", CreatedAt: now},
-		{ID: "default-websearch", Source: "project", Behavior: "ask", ToolName: "WebSearch", CreatedAt: now},
 	}
 }
 
@@ -3759,17 +3758,13 @@ func permissionRuleContent(toolName string, input json.RawMessage) string {
 		if path, ok := inputMap["target_file"].(string); ok {
 			return "file:" + filepath.Clean(path)
 		}
-	case "Write", "Edit", "MultiEdit", "NotebookEdit":
+	case "Write", "Edit", "MultiEdit":
 		if path, ok := inputMap["file_path"].(string); ok {
 			return "file:" + filepath.Clean(path)
 		}
 	case "WebFetch":
 		if url, ok := inputMap["url"].(string); ok {
 			return url
-		}
-	case "WebSearch":
-		if query, ok := inputMap["query"].(string); ok {
-			return query
 		}
 	}
 	for _, value := range inputMap {
@@ -4212,15 +4207,7 @@ func defaultAPIKey(provider string) string {
 }
 
 func desktopSettingsPath() (string, error) {
-	cwd, err := os.Getwd()
-	if err == nil && cwd != "" {
-		return filepath.Join(cwd, ".autopentest-go", "config.json"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".autopentest-go", "config.json"), nil
+	return filepath.Join(utils.GetAutoPentestConfigHome(), "desktop.json"), nil
 }
 
 func clearHistoryOnce(configDir string, manager *memory.Manager) error {

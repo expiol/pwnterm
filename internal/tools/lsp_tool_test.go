@@ -3,7 +3,7 @@ package tools
 import (
 	"testing"
 
-	"claude-code-go/internal/constants"
+	"autopentest-go/internal/constants"
 )
 
 func TestLSPToolSchemaUsesCanonicalNames(t *testing.T) {

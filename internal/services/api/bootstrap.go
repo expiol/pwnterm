@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"time"
 
-	"claude-code-go/internal/constants"
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/utils"
 )
 
 // BootstrapResponse represents the response from the bootstrap API
@@ -88,7 +88,7 @@ func fetchBootstrapAPI(apiKey, oauthToken string, isSubscriber bool) (*Bootstrap
 
 	// Set headers
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", utils.GetClaudeCodeUserAgent())
+	req.Header.Set("User-Agent", utils.GetAutoPentestUserAgent())
 	for key, value := range authHeaders {
 		req.Header.Set(key, value)
 	}
@@ -170,7 +170,7 @@ func FetchBootstrapData(apiKey, oauthToken string, isSubscriber bool) error {
 	// Persist to disk
 	if err := saveGlobalConfig(configManager); err != nil {
 		// Log warning but don't fail
-		fmt.Printf("Warning: failed to save config: %v\n", err)
+		utils.Warnf("failed to save config: %v", err)
 	}
 
 	return nil
@@ -230,7 +230,7 @@ func loadGlobalConfig() (*GlobalConfig, error) {
 
 // getGlobalConfigPath returns the path to the global config file
 func getGlobalConfigPath() string {
-	configHome := utils.GetClaudeConfigHome()
+	configHome := utils.GetAutoPentestConfigHome()
 	return configHome + "/config.json"
 }
 

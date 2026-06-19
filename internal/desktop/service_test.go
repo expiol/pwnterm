@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"claude-code-go/internal/constants"
-	"claude-code-go/internal/memory"
-	"claude-code-go/internal/tools"
-	"claude-code-go/internal/types"
-	"claude-code-go/pkg/api"
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/memory"
+	"autopentest-go/internal/tools"
+	"autopentest-go/internal/types"
+	"autopentest-go/pkg/api"
 )
 
 type desktopFakeTool struct {
@@ -546,6 +546,33 @@ description: Use security tools
 		return
 	}
 	t.Fatal("Skill tool definition not found")
+}
+
+func TestDesktopToolsForAPIExcludesRemovedDefaultTools(t *testing.T) {
+	tmp := t.TempDir()
+	definitions := desktopToolsForAPI(tools.NewToolRegistry().List(), tmp)
+
+	got := make(map[string]bool, len(definitions))
+	for _, definition := range definitions {
+		got[definition.Name] = true
+	}
+
+	for _, removed := range []string{
+		"WebSearch",
+		"Task",
+		"TaskList",
+		"TaskStop",
+		"TaskGet",
+		"TaskUpdate",
+		"ListMcpResources",
+		"ReadMcpResource",
+		"NotebookEdit",
+		"Config",
+	} {
+		if got[removed] {
+			t.Fatalf("unexpected removed tool %q in desktop API definitions", removed)
+		}
+	}
 }
 
 func TestAddToolRepositoryStartsBackgroundAgentJob(t *testing.T) {

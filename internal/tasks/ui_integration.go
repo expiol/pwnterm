@@ -3,7 +3,7 @@ package tasks
 import (
 	"fmt"
 
-	"claude-code-go/internal/types"
+	"autopentest-go/internal/types"
 )
 
 // =============================================================================
@@ -146,7 +146,7 @@ func (m *Manager) SyncToAppState() {
 		for id, task := range tasks {
 			base := task.GetBase()
 			existingTask := state.Tasks[id]
-			existingTask.Id = id
+			existingTask.ID = id
 			existingTask.Type = ConvertTaskType(base.Type)
 			existingTask.Status = ConvertTaskStatus(base.Status)
 			existingTask.Description = base.Description

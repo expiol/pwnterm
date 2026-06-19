@@ -1,4 +1,4 @@
-// Package utils provides utility functions for the claude-code CLI.
+// Package utils provides utility functions for AutoPentest Go.
 // This file contains environment variable utilities.
 package utils
 
@@ -12,61 +12,58 @@ import (
 // AutoPentest Go Environment Variables
 // ========================================
 
-// GetClaudeConfigHome returns the Claude config home directory.
-// Priority: CLAUDE_CONFIG_HOME > XDG_CONFIG_HOME/claude > ~/.claude
-func GetClaudeConfigHome() string {
-	// Check CLAUDE_CONFIG_HOME
-	if dir := os.Getenv("CLAUDE_CONFIG_HOME"); dir != "" {
+// GetAutoPentestConfigHome returns the AutoPentest Go config home directory.
+// Priority: AUTOPENTEST_CONFIG_HOME > XDG_CONFIG_HOME/autopentest > ~/.config/autopentest
+func GetAutoPentestConfigHome() string {
+	if dir := os.Getenv("AUTOPENTEST_CONFIG_HOME"); dir != "" {
 		return dir
 	}
 
-	// Check XDG_CONFIG_HOME
 	if xdgConfig := os.Getenv("XDG_CONFIG_HOME"); xdgConfig != "" {
-		return filepath.Join(xdgConfig, "claude")
+		return filepath.Join(xdgConfig, "autopentest")
 	}
 
-	// Default to ~/.claude
 	home := GetHomeDir()
 	if home == "" {
-		return ".claude"
+		return filepath.Join(".config", "autopentest")
 	}
-	return filepath.Join(home, ".claude")
+	return filepath.Join(home, ".config", "autopentest")
 }
 
-// GetClaudeDataHome returns the Claude data home directory.
-// Priority: CLAUDE_DATA_HOME > XDG_DATA_HOME/claude > ~/.claude/data
-func GetClaudeDataHome() string {
-	// Check CLAUDE_DATA_HOME
-	if dir := os.Getenv("CLAUDE_DATA_HOME"); dir != "" {
+// GetAutoPentestDataHome returns the AutoPentest Go data home directory.
+// Priority: AUTOPENTEST_DATA_HOME > XDG_DATA_HOME/autopentest > ~/.local/share/autopentest
+func GetAutoPentestDataHome() string {
+	if dir := os.Getenv("AUTOPENTEST_DATA_HOME"); dir != "" {
 		return dir
 	}
 
-	// Check XDG_DATA_HOME
 	if xdgData := os.Getenv("XDG_DATA_HOME"); xdgData != "" {
-		return filepath.Join(xdgData, "claude")
+		return filepath.Join(xdgData, "autopentest")
 	}
 
-	// Default to ~/.claude/data
-	configHome := GetClaudeConfigHome()
-	return filepath.Join(configHome, "data")
+	home := GetHomeDir()
+	if home == "" {
+		return filepath.Join(".local", "share", "autopentest")
+	}
+	return filepath.Join(home, ".local", "share", "autopentest")
 }
 
-// GetClaudeCacheHome returns the Claude cache home directory.
-// Priority: CLAUDE_CACHE_HOME > XDG_CACHE_HOME/claude > ~/.claude/cache
-func GetClaudeCacheHome() string {
-	// Check CLAUDE_CACHE_HOME
-	if dir := os.Getenv("CLAUDE_CACHE_HOME"); dir != "" {
+// GetAutoPentestCacheHome returns the AutoPentest Go cache home directory.
+// Priority: AUTOPENTEST_CACHE_HOME > XDG_CACHE_HOME/autopentest > ~/.cache/autopentest
+func GetAutoPentestCacheHome() string {
+	if dir := os.Getenv("AUTOPENTEST_CACHE_HOME"); dir != "" {
 		return dir
 	}
 
-	// Check XDG_CACHE_HOME
 	if xdgCache := os.Getenv("XDG_CACHE_HOME"); xdgCache != "" {
-		return filepath.Join(xdgCache, "claude")
+		return filepath.Join(xdgCache, "autopentest")
 	}
 
-	// Default to ~/.claude/cache
-	configHome := GetClaudeConfigHome()
-	return filepath.Join(configHome, "cache")
+	home := GetHomeDir()
+	if home == "" {
+		return filepath.Join(".cache", "autopentest")
+	}
+	return filepath.Join(home, ".cache", "autopentest")
 }
 
 // ========================================
@@ -102,7 +99,7 @@ func IsInternalUser() bool {
 
 // IsFeatureEnabled checks if a feature flag is enabled.
 func IsFeatureEnabled(feature string) bool {
-	envVar := "CLAUDE_CODE_FEATURE_" + strings.ToUpper(feature)
+	envVar := "AUTOPENTEST_FEATURE_" + strings.ToUpper(feature)
 	return IsEnvTruthy(os.Getenv(envVar))
 }
 
@@ -113,7 +110,7 @@ func IsProactiveModeEnabled() bool {
 
 // IsExperimentalModeEnabled checks if experimental features are enabled.
 func IsExperimentalModeEnabled() bool {
-	return IsEnvTruthy(os.Getenv("CLAUDE_CODE_EXPERIMENTAL"))
+	return IsEnvTruthy(os.Getenv("AUTOPENTEST_EXPERIMENTAL"))
 }
 
 // ========================================
@@ -122,13 +119,13 @@ func IsExperimentalModeEnabled() bool {
 
 // IsDebugEnabled checks if debug mode is enabled.
 func IsDebugEnabled() bool {
-	return IsEnvTruthy(os.Getenv("CLAUDE_CODE_DEBUG")) ||
+	return IsEnvTruthy(os.Getenv("AUTOPENTEST_DEBUG")) ||
 		IsEnvTruthy(os.Getenv("DEBUG"))
 }
 
 // IsVerboseEnabled checks if verbose mode is enabled.
 func IsVerboseEnabled() bool {
-	return IsEnvTruthy(os.Getenv("CLAUDE_CODE_VERBOSE")) ||
+	return IsEnvTruthy(os.Getenv("AUTOPENTEST_VERBOSE")) ||
 		IsEnvTruthy(os.Getenv("VERBOSE"))
 }
 
@@ -140,7 +137,7 @@ func IsVerboseEnabled() bool {
 func GetHTTPProxy() string {
 	// Check multiple proxy environment variables
 	for _, env := range []string{
-		"CLAUDE_CODE_HTTP_PROXY",
+		"AUTOPENTEST_HTTP_PROXY",
 		"HTTPS_PROXY",
 		"https_proxy",
 		"HTTP_PROXY",
@@ -181,7 +178,7 @@ const (
 
 // GetEntrypoint returns the entrypoint for this session.
 func GetEntrypoint() Entrypoint {
-	entrypoint := os.Getenv("CLAUDE_CODE_ENTRYPOINT")
+	entrypoint := os.Getenv("AUTOPENTEST_ENTRYPOINT")
 	if entrypoint == "" {
 		return EntrypointCLI
 	}
@@ -206,12 +203,12 @@ func GetEntrypoint() Entrypoint {
 
 // GetSessionID returns the current session ID.
 func GetSessionID() string {
-	return os.Getenv("CLAUDE_CODE_SESSION_ID")
+	return os.Getenv("AUTOPENTEST_SESSION_ID")
 }
 
 // GetParentProcessID returns the parent process ID (if set).
 func GetParentProcessID() string {
-	return os.Getenv("CLAUDE_CODE_PARENT_PID")
+	return os.Getenv("AUTOPENTEST_PARENT_PID")
 }
 
 // ========================================
@@ -230,7 +227,7 @@ const (
 
 // GetSubscriptionType returns the subscription type from environment.
 func GetSubscriptionType() SubscriptionType {
-	sub := os.Getenv("CLAUDE_CODE_SUBSCRIPTION_TYPE")
+	sub := os.Getenv("AUTOPENTEST_SUBSCRIPTION_TYPE")
 	if sub == "" {
 		return SubscriptionFree
 	}
@@ -255,11 +252,11 @@ func HasBillingAccess() bool {
 
 // GetMCPConfigPath returns the MCP configuration file path.
 func GetMCPConfigPath() string {
-	if path := os.Getenv("CLAUDE_CODE_MCP_CONFIG"); path != "" {
+	if path := os.Getenv("AUTOPENTEST_MCP_CONFIG"); path != "" {
 		return path
 	}
 
-	configHome := GetClaudeConfigHome()
+	configHome := GetAutoPentestConfigHome()
 	return filepath.Join(configHome, "mcp.json")
 }
 
@@ -278,7 +275,7 @@ const (
 
 // GetPrivacyLevel returns the privacy level.
 func GetPrivacyLevel() PrivacyLevel {
-	level := os.Getenv("CLAUDE_CODE_PRIVACY_LEVEL")
+	level := os.Getenv("AUTOPENTEST_PRIVACY_LEVEL")
 	if level == "" {
 		return PrivacyLevelDefault
 	}
@@ -293,7 +290,7 @@ func IsTelemetryEnabled() bool {
 	}
 
 	// Check explicit setting
-	if disabled := IsEnvTruthy(os.Getenv("CLAUDE_CODE_DISABLE_TELEMETRY")); disabled {
+	if disabled := IsEnvTruthy(os.Getenv("AUTOPENTEST_DISABLE_TELEMETRY")); disabled {
 		return false
 	}
 

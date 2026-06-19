@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	internalapi "claude-code-go/internal/services/api"
+	internalapi "autopentest-go/internal/services/api"
 )
 
 const (
@@ -89,7 +89,7 @@ func DefaultModelForProvider(provider string) string {
 		}
 		return "gpt-4o-mini"
 	default:
-		if model := os.Getenv("CLAUDE_MODEL"); model != "" {
+		if model := os.Getenv("AUTOPENTEST_MODEL"); model != "" {
 			return model
 		}
 		return "claude-sonnet-4-20250514"
@@ -146,14 +146,27 @@ func normalizeProvider(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "openai", "open_ai", "chatgpt", "gpt":
 		return ProviderOpenAI
+	case "bedrock", "aws", "aws-bedrock":
+		return ProviderBedrock
+	case "vertex", "vertexai", "google", "gcp":
+		return ProviderVertex
+	case "foundry", "azure", "azure-foundry":
+		return ProviderFoundry
+	case "anthropic", "claude":
+		return ProviderAnthropic
 	default:
 		return ProviderAnthropic
 	}
 }
 
 func apiKeyFromEnv(provider string) string {
-	if normalizeProvider(provider) == ProviderOpenAI {
+	switch normalizeProvider(provider) {
+	case ProviderOpenAI:
 		if apiKey := os.Getenv("OPENAI_API_KEY"); apiKey != "" {
+			return apiKey
+		}
+	case ProviderFoundry:
+		if apiKey := os.Getenv("ANTHROPIC_FOUNDRY_API_KEY"); apiKey != "" {
 			return apiKey
 		}
 	}
@@ -161,11 +174,14 @@ func apiKeyFromEnv(provider string) string {
 }
 
 func baseURLFromEnv(provider string) string {
-	if normalizeProvider(provider) == ProviderOpenAI {
+	switch normalizeProvider(provider) {
+	case ProviderOpenAI:
 		if baseURL := os.Getenv("OPENAI_BASE_URL"); baseURL != "" {
 			return baseURL
 		}
 		return DefaultOpenAIBaseURL
+	case ProviderBedrock, ProviderVertex, ProviderFoundry:
+		return ""
 	}
 	if baseURL := os.Getenv("ANTHROPIC_BASE_URL"); baseURL != "" {
 		return baseURL

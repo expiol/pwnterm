@@ -4,7 +4,7 @@ import "strings"
 
 // Product URLs
 const (
-	ProductURL = "https://claude.com/claude-code"
+	ProductURL = "https://github.com/autopentest-go/autopentest-go"
 )
 
 // AutoPentest Go Remote session URLs

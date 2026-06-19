@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	internalapi "claude-code-go/internal/services/api"
+	internalapi "autopentest-go/internal/services/api"
 )
 
 // OpenAIProvider calls OpenAI-compatible chat completion APIs.

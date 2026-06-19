@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"claude-code-go/internal/types"
+	"autopentest-go/internal/types"
 )
 
 // ToolUseBlock is the provider-neutral tool call shape consumed by the shared
@@ -28,6 +28,8 @@ type ToolExecutionOptions struct {
 	SetAppState     types.SetAppStateFunc
 	ReadFileState   types.FileStateCache
 	Messages        []types.Message
+	ParentMessage   *types.Message
+	OnProgress      func(progress interface{})
 	OnResult        func(ToolExecutionResult)
 }
 
@@ -169,7 +171,12 @@ func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBloc
 		}
 	}
 
-	toolResult, err := tool.Call(ctx, block.Input, toolCtx, options.CanUseTool, nil, nil)
+	onProgress := options.OnProgress
+	if onProgress == nil {
+		onProgress = func(interface{}) {}
+	}
+
+	toolResult, err := tool.Call(ctx, block.Input, toolCtx, options.CanUseTool, options.ParentMessage, onProgress)
 	if err != nil {
 		result.Content = TruncateToolResultContent(err.Error(), tool.MaxResultSizeChars())
 		result.IsError = true

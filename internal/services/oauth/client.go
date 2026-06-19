@@ -1,4 +1,4 @@
-// Package oauth provides OAuth authentication functionality for the claude-code CLI.
+// Package oauth provides OAuth authentication functionality for the AutoPentest Go CLI.
 package oauth
 
 import (
@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"claude-code-go/internal/constants"
+	"autopentest-go/internal/constants"
 )
 
 // SubscriptionType represents the type of subscription
@@ -133,7 +133,7 @@ func (c *OAuthClient) SetOAuthTokens(tokens *OAuthTokens) {
 // LoadOAuthTokens loads OAuth tokens from storage
 func (c *OAuthClient) LoadOAuthTokens() (*OAuthTokens, error) {
 	// Check for environment variable override first
-	if token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); token != "" {
+	if token := os.Getenv("AUTOPENTEST_OAUTH_TOKEN"); token != "" {
 		return &OAuthTokens{
 			AccessToken: token,
 			Scopes:      []string{constants.ClaudeAIInferenceScope},
@@ -141,7 +141,7 @@ func (c *OAuthClient) LoadOAuthTokens() (*OAuthTokens, error) {
 	}
 
 	// Check for OAuth token from file descriptor
-	if token := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"); token != "" {
+	if token := os.Getenv("AUTOPENTEST_OAUTH_TOKEN_FILE_DESCRIPTOR"); token != "" {
 		// Read from file descriptor (simplified for now)
 		// In production, this would read from the actual FD
 	}
@@ -497,12 +497,24 @@ func getSubscriptionTypeFromOrgType(orgType string) SubscriptionType {
 
 // getConfigDir returns the config directory
 func getConfigDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+	if dir := os.Getenv("AUTOPENTEST_CONFIG_HOME"); dir != "" {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return "", err
+		}
+		return dir, nil
 	}
 
-	configDir := filepath.Join(home, constants.ConfigDirName)
+	var configDir string
+	if xdgConfig := os.Getenv("XDG_CONFIG_HOME"); xdgConfig != "" {
+		configDir = filepath.Join(xdgConfig, constants.ConfigDirName)
+	} else {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		configDir = filepath.Join(home, ".config", constants.ConfigDirName)
+	}
+
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return "", err
 	}

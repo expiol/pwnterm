@@ -55,14 +55,14 @@ type Message struct {
 
 // Model represents the main UI state.
 type Model struct {
-	Messages    []Message
-	Input       string
-	Ready       bool
-	Err         error
-	Width       int
-	Height      int
+	Messages     []Message
+	Input        string
+	Ready        bool
+	Err          error
+	Width        int
+	Height       int
 	IsProcessing bool
-	StatusText  string
+	StatusText   string
 }
 
 // InitialModel creates the initial UI model.
@@ -376,4 +376,3 @@ func (d DialogModel) View() string {
 
 	return boxStyle.Render(b.String())
 }
-

@@ -11,11 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
-	"claude-code-go/internal/constants"
-	"claude-code-go/internal/types"
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/types"
+	"autopentest-go/internal/utils"
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // =============================================================================
@@ -503,31 +506,22 @@ func (t *GlobTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		searchDir = "."
 	}
 
-	// Prepend **/ if pattern doesn't start with it
 	pattern := input.Pattern
-	if !strings.HasPrefix(pattern, "**/") {
+	if !strings.Contains(pattern, "/") && !strings.Contains(pattern, string(filepath.Separator)) {
 		pattern = "**/" + pattern
 	}
+	pattern = filepath.ToSlash(pattern)
 
-	// Use filepath.Glob with the pattern
-	var matches []string
-	err := filepath.Walk(searchDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !info.IsDir() {
-			matched, _ := filepath.Match(pattern, path)
-			if matched {
-				matches = append(matches, path)
-			}
-		}
-		return nil
-	})
+	matches, err := doublestar.Glob(os.DirFS(searchDir), pattern, doublestar.WithFilesOnly())
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("glob failed: %w", err),
 			ToolUseID: toolCtx.ToolUseId,
 		}, nil
+	}
+	sort.Strings(matches)
+	for i, match := range matches {
+		matches[i] = filepath.Join(searchDir, filepath.FromSlash(match))
 	}
 
 	return &types.ToolResult{
@@ -610,10 +604,15 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	}
 
 	// Limit output lines
-	lines := strings.Split(string(output), "\n")
-	if len(lines) > constants.MaxGrepOutputLines {
+	outputText := strings.TrimRight(string(output), "\n")
+	lines := []string{}
+	if outputText != "" {
+		lines = strings.Split(outputText, "\n")
+	}
+	totalLines := len(lines)
+	if totalLines > constants.MaxGrepOutputLines {
 		lines = lines[:constants.MaxGrepOutputLines]
-		lines = append(lines, fmt.Sprintf("... (truncated, %d more lines)", len(lines)-constants.MaxGrepOutputLines))
+		lines = append(lines, fmt.Sprintf("... (truncated, %d more lines)", totalLines-constants.MaxGrepOutputLines))
 	}
 
 	return &types.ToolResult{
@@ -629,6 +628,7 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 // WebFetchTool fetches content from URLs.
 type WebFetchTool struct {
 	*BaseTool
+	client *http.Client
 }
 
 // NewWebFetchTool creates a new web fetch tool.
@@ -654,18 +654,20 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	}
 
 	var results []string
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := t.client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
 
 	for _, rawURL := range input.URLs {
-		// Ensure HTTPS
 		parsedURL, err := url.Parse(rawURL)
 		if err != nil {
 			results = append(results, fmt.Sprintf("Error: invalid URL %s: %v", rawURL, err))
 			continue
 		}
-
-		if parsedURL.Scheme == "http" {
-			parsedURL.Scheme = "https"
+		if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
+			results = append(results, fmt.Sprintf("Error: unsupported URL scheme for %s", rawURL))
+			continue
 		}
 
 		req, err := http.NewRequestWithContext(ctx, "GET", parsedURL.String(), nil)
@@ -674,17 +676,21 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 			continue
 		}
 
-		req.Header.Set("User-Agent", "claude-code-go/1.0")
+		req.Header.Set("User-Agent", utils.GetWebFetchUserAgent())
 		resp, err := client.Do(req)
 		if err != nil {
 			results = append(results, fmt.Sprintf("Error: failed to fetch %s: %v", rawURL, err))
 			continue
 		}
-		defer resp.Body.Close()
 
 		body, err := io.ReadAll(resp.Body)
+		closeErr := resp.Body.Close()
 		if err != nil {
 			results = append(results, fmt.Sprintf("Error: failed to read response from %s: %v", rawURL, err))
+			continue
+		}
+		if closeErr != nil {
+			results = append(results, fmt.Sprintf("Error: failed to close response from %s: %v", rawURL, closeErr))
 			continue
 		}
 
@@ -817,47 +823,6 @@ func (t *TodoWriteTool) GetTodos() []TodoItem {
 }
 
 // =============================================================================
-// Task Tool (Agent)
-// =============================================================================
-
-// TaskTool launches sub-agents.
-type TaskTool struct {
-	*BaseTool
-}
-
-// NewTaskTool creates a new task tool.
-func NewTaskTool() *TaskTool {
-	return &TaskTool{
-		BaseTool: &BaseTool{
-			name:        constants.ToolTaskCreate,
-			description: constants.DescTask,
-			inputSchema: convertSchema(constants.GetTaskToolSchema()),
-			isEnabled:   true,
-			isReadOnly:  false,
-		},
-	}
-}
-
-// Call launches a sub-agent task.
-func (t *TaskTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress interface{})) (*types.ToolResult, error) {
-	var input struct {
-		Description  string `json:"description"`
-		Prompt       string `json:"prompt"`
-		SubagentType string `json:"subagent_type"`
-		Model        int    `json:"model,omitempty"`
-	}
-	if err := json.Unmarshal(args, &input); err != nil {
-		return nil, fmt.Errorf("failed to parse input: %w", err)
-	}
-
-	// For now, return a placeholder - actual agent execution would require more infrastructure
-	return &types.ToolResult{
-		Output:    fmt.Sprintf("Task '%s' queued for execution with %s agent", input.Description, input.SubagentType),
-		ToolUseID: toolCtx.ToolUseId,
-	}, nil
-}
-
-// =============================================================================
 // Multi-Edit Tool
 // =============================================================================
 
@@ -973,9 +938,8 @@ func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 
 // Registry manages all available tools.
 type Registry struct {
-	tools          map[string]types.Tool
-	todoTool       *TodoWriteTool
-	taskCreateTool *TaskCreateTool
+	tools    map[string]types.Tool
+	todoTool *TodoWriteTool
 }
 
 // NewToolRegistry creates a new tool registry.
@@ -994,20 +958,11 @@ func NewToolRegistry() *Registry {
 
 	// Register web tools
 	r.Register(NewWebFetchTool())
-	r.Register(NewWebSearchTool())
 
 	// Register todo tool
 	todoTool := NewTodoWriteTool()
 	r.todoTool = todoTool
 	r.Register(todoTool)
-
-	// Register task management tools
-	taskCreateTool := NewTaskCreateTool()
-	r.taskCreateTool = taskCreateTool
-	r.Register(taskCreateTool)
-	r.Register(NewTaskListTool(taskCreateTool))
-	r.Register(NewTaskStopTool(taskCreateTool))
-	r.Register(NewTaskTool())
 
 	// Register advanced editing tools
 	r.Register(NewMultiEditTool())
@@ -1017,16 +972,6 @@ func NewToolRegistry() *Registry {
 
 	// Register skill tool
 	r.Register(NewSkillTool())
-
-	// Register MCP tools
-	r.Register(NewListMcpResourcesTool())
-	r.Register(NewReadMcpResourceTool())
-
-	// Register notebook tool
-	r.Register(NewNotebookEditTool())
-
-	// Register config tool
-	r.Register(NewConfigTool())
 
 	return r
 }

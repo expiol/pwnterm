@@ -1,7 +1,8 @@
 package types
 
 import (
-	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -38,7 +39,7 @@ func IsTerminalTaskStatus(status TaskStatus) bool {
 
 // TaskStateBase contains the base fields shared by all task states.
 type TaskStateBase struct {
-	Id            string     `json:"id"`
+	ID            string     `json:"id"`
 	Type          TaskType   `json:"type"`
 	Status        TaskStatus `json:"status"`
 	Description   string     `json:"description"`
@@ -49,6 +50,153 @@ type TaskStateBase struct {
 	OutputFile    string     `json:"outputFile"`
 	OutputOffset  int64      `json:"outputOffset"`
 	Notified      bool       `json:"notified"`
+}
+
+// ToolActivity represents activity from a tool use.
+type ToolActivity struct {
+	ToolName            string                 `json:"toolName"`
+	Input               map[string]interface{} `json:"input"`
+	ActivityDescription string                 `json:"activityDescription,omitempty"`
+	IsSearch            bool                   `json:"isSearch,omitempty"`
+	IsRead              bool                   `json:"isRead,omitempty"`
+}
+
+// AgentProgress tracks agent execution progress.
+type AgentProgress struct {
+	ToolUseCount     int            `json:"toolUseCount"`
+	TokenCount       int            `json:"tokenCount"`
+	LastActivity     *ToolActivity  `json:"lastActivity,omitempty"`
+	RecentActivities []ToolActivity `json:"recentActivities,omitempty"`
+	Summary          string         `json:"summary,omitempty"`
+}
+
+// ProgressTracker tracks token usage and tool use.
+type ProgressTracker struct {
+	ToolUseCount           int            `json:"toolUseCount"`
+	LatestInputTokens      int            `json:"latestInputTokens"`
+	CumulativeOutputTokens int            `json:"cumulativeOutputTokens"`
+	RecentActivities       []ToolActivity `json:"recentActivities"`
+}
+
+// NewProgressTracker creates a new progress tracker.
+func NewProgressTracker() *ProgressTracker {
+	return &ProgressTracker{
+		RecentActivities: []ToolActivity{},
+	}
+}
+
+// GetTokenCount returns the total token count.
+func (t *ProgressTracker) GetTokenCount() int {
+	return t.LatestInputTokens + t.CumulativeOutputTokens
+}
+
+// GetProgressUpdate returns the current progress.
+func (t *ProgressTracker) GetProgressUpdate() AgentProgress {
+	var lastActivity *ToolActivity
+	if len(t.RecentActivities) > 0 {
+		lastActivity = &t.RecentActivities[len(t.RecentActivities)-1]
+	}
+	return AgentProgress{
+		ToolUseCount:     t.ToolUseCount,
+		TokenCount:       t.GetTokenCount(),
+		LastActivity:     lastActivity,
+		RecentActivities: append([]ToolActivity{}, t.RecentActivities...),
+	}
+}
+
+// LocalAgentTaskState represents a local agent task.
+type LocalAgentTaskState struct {
+	TaskStateBase
+	AgentID                string         `json:"agentId"`
+	Prompt                 string         `json:"prompt"`
+	AgentType              string         `json:"agentType"`
+	Model                  string         `json:"model,omitempty"`
+	Error                  string         `json:"error,omitempty"`
+	Result                 interface{}    `json:"result,omitempty"`
+	Progress               *AgentProgress `json:"progress,omitempty"`
+	Retrieved              bool           `json:"retrieved"`
+	Messages               []interface{}  `json:"messages,omitempty"`
+	LastReportedToolCount  int            `json:"lastReportedToolCount"`
+	LastReportedTokenCount int            `json:"lastReportedTokenCount"`
+	IsBackgrounded         bool           `json:"isBackgrounded"`
+	PendingMessages        []string       `json:"pendingMessages"`
+	Retain                 bool           `json:"retain"`
+	DiskLoaded             bool           `json:"diskLoaded"`
+	EvictAfter             *time.Time     `json:"evictAfter,omitempty"`
+}
+
+// LocalShellTaskState represents a background shell command task.
+type LocalShellTaskState struct {
+	TaskStateBase
+	Command        string `json:"command"`
+	Directory      string `json:"directory"`
+	Error          string `json:"error,omitempty"`
+	ExitCode       *int   `json:"exitCode,omitempty"`
+	IsBackgrounded bool   `json:"isBackgrounded"`
+}
+
+// RemoteAgentTaskState represents a remote agent task.
+type RemoteAgentTaskState struct {
+	TaskStateBase
+	Command        string `json:"command"`
+	SessionID      string `json:"sessionId"`
+	URL            string `json:"url"`
+	Error          string `json:"error,omitempty"`
+	IsBackgrounded bool   `json:"isBackgrounded"`
+}
+
+// TaskState is a union of concrete task state types.
+type TaskState interface {
+	GetBase() *TaskStateBase
+}
+
+func (t *LocalAgentTaskState) GetBase() *TaskStateBase {
+	return &t.TaskStateBase
+}
+
+func (t *LocalShellTaskState) GetBase() *TaskStateBase {
+	return &t.TaskStateBase
+}
+
+func (t *RemoteAgentTaskState) GetBase() *TaskStateBase {
+	return &t.TaskStateBase
+}
+
+func IsLocalAgentTask(task interface{}) bool {
+	t, ok := task.(*LocalAgentTaskState)
+	return ok && t.Type == TaskTypeLocalAgent
+}
+
+func IsPanelAgentTask(task interface{}) bool {
+	t, ok := task.(*LocalAgentTaskState)
+	return ok && t.Type == TaskTypeLocalAgent && t.AgentType != "main-session"
+}
+
+func IsLocalShellTask(task interface{}) bool {
+	t, ok := task.(*LocalShellTaskState)
+	return ok && t.Type == TaskTypeLocalBash
+}
+
+func IsRemoteAgentTask(task interface{}) bool {
+	t, ok := task.(*RemoteAgentTaskState)
+	return ok && t.Type == TaskTypeRemoteAgent
+}
+
+func IsBackgroundTask(task TaskState) bool {
+	base := task.GetBase()
+	if base.Status != TaskStatusRunning && base.Status != TaskStatusPending {
+		return false
+	}
+	switch t := task.(type) {
+	case *LocalAgentTaskState:
+		return t.IsBackgrounded
+	case *LocalShellTaskState:
+		return t.IsBackgrounded
+	case *RemoteAgentTaskState:
+		return t.IsBackgrounded
+	default:
+		return true
+	}
 }
 
 // TaskHandle represents a handle to a running task.
@@ -125,7 +273,7 @@ func (a *AbortController) SetCancel(cancel func()) {
 // CreateTaskStateBase creates a new TaskStateBase with default values.
 func CreateTaskStateBase(id string, taskType TaskType, description string, toolUseId string) TaskStateBase {
 	return TaskStateBase{
-		Id:          id,
+		ID:          id,
 		Type:        taskType,
 		Status:      TaskStatusPending,
 		Description: description,
@@ -138,6 +286,19 @@ func CreateTaskStateBase(id string, taskType TaskType, description string, toolU
 
 // GetTaskOutputPath returns the path for task output files.
 func GetTaskOutputPath(taskId string) string {
-	// In production, this would use a proper temp directory
-	return fmt.Sprintf("/tmp/claude-code-task-%s.log", taskId)
+	return filepath.Join(getAutoPentestCacheHome(), "tasks", taskId+".log")
+}
+
+func getAutoPentestCacheHome() string {
+	if dir := os.Getenv("AUTOPENTEST_CACHE_HOME"); dir != "" {
+		return dir
+	}
+	if xdgCache := os.Getenv("XDG_CACHE_HOME"); xdgCache != "" {
+		return filepath.Join(xdgCache, "autopentest")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".cache", "autopentest")
+	}
+	return filepath.Join(home, ".cache", "autopentest")
 }

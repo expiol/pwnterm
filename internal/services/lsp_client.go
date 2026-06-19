@@ -12,7 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
+
+	"autopentest-go/internal/utils"
 )
 
 // =============================================================================
@@ -47,6 +48,22 @@ type LSPNotification struct {
 	JSONRPC string          `json:"jsonrpc"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+// LSPServerConfig holds configuration for an LSP server.
+type LSPServerConfig struct {
+	Name      string   `json:"name"`
+	Command   []string `json:"command"`
+	FileTypes []string `json:"fileTypes"`
+}
+
+// LSPDiagnostic represents a diagnostic from an LSP server.
+type LSPDiagnostic struct {
+	URI      string `json:"uri"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	Message  string `json:"message"`
+	Severity int    `json:"severity"`
 }
 
 // LSPInitializeParams represents initialize request params.
@@ -376,7 +393,7 @@ func (c *LSPClient) Initialize(ctx context.Context, rootPath string) error {
 	params := &LSPInitializeParams{
 		ProcessID: os.Getpid(),
 		ClientInfo: &LSPClientInfo{
-			Name:    "claude-code-go",
+			Name:    "autopentest-go",
 			Version: "1.0.0",
 		},
 		RootPath: rootPath,
@@ -794,8 +811,7 @@ func (c *LSPClient) readStderr() {
 		if err != nil {
 			return
 		}
-		// Log stderr output
-		fmt.Fprintf(os.Stderr, "[LSP %s] %s", c.name, string(buf[:n]))
+		utils.Debugf("[LSP %s] %s", c.name, string(buf[:n]))
 	}
 }
 
@@ -1169,115 +1185,12 @@ func GetDefaultLSPConfigs() map[string]LSPServerConfig {
 	}
 }
 
-// InitializeDefaultLSP initializes default LSP servers.
-func InitializeDefaultLSP(ctx context.Context, rootPath string) (*LSPManager, error) {
-	manager := NewLSPManager()
-
-	for name, config := range GetDefaultLSPConfigs() {
-		manager.RegisterServer(config)
-
-		// Check if server is available
-		if _, err := exec.LookPath(config.Command[0]); err != nil {
-			continue
-		}
-
-		// Start the server
-		if err := manager.StartServer(ctx, name, rootPath); err != nil {
-			// Non-fatal: server might not be configured properly
-			continue
-		}
-	}
-
-	return manager, nil
-}
-
 // RegisterDefaultLSPConfigs registers built-in language server configs without
 // eagerly starting server processes.
 func RegisterDefaultLSPConfigs(manager *LSPManager) {
 	for _, config := range GetDefaultLSPConfigs() {
 		manager.RegisterServer(config)
 	}
-}
-
-// =============================================================================
-// LSP Tool Integration
-// =============================================================================
-
-// LSPTool represents an LSP-based tool.
-type LSPTool struct {
-	manager *LSPManager
-}
-
-// NewLSPTool creates a new LSP tool.
-func NewLSPTool(manager *LSPManager) *LSPTool {
-	return &LSPTool{manager: manager}
-}
-
-// GetDefinitionAt returns the definition at a position.
-func (t *LSPTool) GetDefinitionAt(ctx context.Context, uri string, line, character int) ([]LSPLocation, error) {
-	return t.manager.GetDefinition(ctx, uri, line, character)
-}
-
-// GetHoverAt returns hover information at a position.
-func (t *LSPTool) GetHoverAt(ctx context.Context, uri string, line, character int) (string, error) {
-	hover, err := t.manager.GetHover(ctx, uri, line, character)
-	if err != nil {
-		return "", err
-	}
-	if hover == nil {
-		return "", nil
-	}
-
-	switch v := hover.Contents.(type) {
-	case string:
-		return v, nil
-	case []interface{}:
-		var result string
-		for _, item := range v {
-			if m, ok := item.(map[string]interface{}); ok {
-				if lang, ok := m["language"].(string); ok && lang != "" {
-					result += fmt.Sprintf("```%s\n", lang)
-				}
-				if value, ok := m["value"].(string); ok {
-					result += value
-				}
-				if _, ok := m["language"].(string); ok {
-					result += "\n```\n"
-				}
-			} else if s, ok := item.(string); ok {
-				result += s + "\n"
-			}
-		}
-		return result, nil
-	case map[string]interface{}:
-		if value, ok := v["value"].(string); ok {
-			return value, nil
-		}
-	}
-
-	return "", nil
-}
-
-// GetCompletionsAt returns completions at a position.
-func (t *LSPTool) GetCompletionsAt(ctx context.Context, uri string, line, character int) ([]string, error) {
-	list, err := t.manager.GetCompletions(ctx, uri, line, character)
-	if err != nil {
-		return nil, err
-	}
-	if list == nil {
-		return nil, nil
-	}
-
-	result := make([]string, len(list.Items))
-	for i, item := range list.Items {
-		result[i] = item.Label
-	}
-	return result, nil
-}
-
-// GetDiagnostics returns diagnostics for a file.
-func (t *LSPTool) GetDiagnostics(uri string) []LSPDiagnostic {
-	return t.manager.GetDiagnostics(uri)
 }
 
 // =============================================================================
@@ -1293,23 +1206,4 @@ func GetGlobalLSPManager() *LSPManager {
 		globalLSPManager = NewLSPManager()
 	})
 	return globalLSPManager
-}
-
-// InitializeLSP initializes the global LSP manager.
-func InitializeLSP(ctx context.Context, rootPath string) error {
-	manager := GetGlobalLSPManager()
-
-	RegisterDefaultLSPConfigs(manager)
-
-	return nil
-}
-
-// EnsureGlobalLSPForFile lazily starts the configured LSP server for filePath.
-func EnsureGlobalLSPForFile(ctx context.Context, filePath, rootPath string) (*LSPClient, bool, error) {
-	manager := GetGlobalLSPManager()
-	RegisterDefaultLSPConfigs(manager)
-
-	startCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	return manager.EnsureClientForFile(startCtx, filePath, rootPath)
 }

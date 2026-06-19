@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"claude-code-go/internal/constants"
-	"claude-code-go/internal/services"
-	"claude-code-go/internal/types"
-	"claude-code-go/pkg/api"
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/services"
+	"autopentest-go/internal/types"
+	"autopentest-go/pkg/api"
 )
 
 // QueryEngineConfig contains configuration for the QueryEngine.

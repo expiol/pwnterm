@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"claude-code-go/internal/types"
+	"autopentest-go/internal/types"
 )
 
 // =============================================================================
@@ -195,7 +195,7 @@ func (m *Manager) SpawnLocalAgent(ctx context.Context, prompt, agentType, descri
 
 	m.store.Update(func(state *types.AppState) *types.AppState {
 		state.Tasks[id] = types.TaskStateBase{
-			Id:          id,
+			ID:          id,
 			Type:        types.TaskTypeLocalAgent,
 			Status:      types.TaskStatusPending,
 			Description: description,
@@ -220,7 +220,7 @@ func (m *Manager) SpawnLocalShell(ctx context.Context, command, directory, descr
 
 	m.store.Update(func(state *types.AppState) *types.AppState {
 		state.Tasks[id] = types.TaskStateBase{
-			Id:          id,
+			ID:          id,
 			Type:        types.TaskTypeLocalBash,
 			Status:      types.TaskStatusPending,
 			Description: description,
@@ -244,7 +244,7 @@ func (m *Manager) SpawnRemoteAgent(ctx context.Context, command, sessionID, desc
 
 	m.store.Update(func(state *types.AppState) *types.AppState {
 		state.Tasks[id] = types.TaskStateBase{
-			Id:          id,
+			ID:          id,
 			Type:        types.TaskTypeRemoteAgent,
 			Status:      types.TaskStatusPending,
 			Description: description,

@@ -1,10 +1,11 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
+
+	"autopentest-go/internal/utils"
 )
 
 // GlobalCacheStrategy represents the strategy used for global prompt caching
@@ -100,9 +101,8 @@ func NewAPILogger() *APILogger {
 // LogAPIQuery logs an API query event
 func (l *APILogger) LogAPIQuery(params LogAPIQueryParams) {
 	// TODO: Implement full logging with analytics
-	// For now, just a placeholder that could log to stdout in debug mode
 	if params.Debug {
-		fmt.Printf("[API Query] model=%s messages=%d temp=%.2f\n",
+		utils.Debugf("[API Query] model=%s messages=%d temp=%.2f",
 			params.Model, params.MessagesLength, params.Temperature)
 	}
 }
@@ -112,9 +112,7 @@ func (l *APILogger) LogAPIError(params LogAPIErrorParams) {
 	// Detect gateway
 	gateway := DetectGateway(params.Headers, params.BaseURL)
 
-	// TODO: Implement full error logging with analytics
-	// For now, just a placeholder
-	fmt.Printf("[API Error] model=%s error=%s status=%s gateway=%s attempt=%d\n",
+	utils.Warnf("[API Error] model=%s error=%s status=%s gateway=%s attempt=%d",
 		params.Model, params.Error, params.Status, gateway, params.Attempt)
 }
 
@@ -123,10 +121,8 @@ func (l *APILogger) LogAPISuccess(params LogAPISuccessParams) {
 	// Detect gateway
 	gateway := DetectGateway(params.Headers, params.BaseURL)
 
-	// TODO: Implement full success logging with analytics
-	// For now, just a placeholder
 	if params.Debug {
-		fmt.Printf("[API Success] model=%s tokens_in=%d tokens_out=%d duration=%dms gateway=%s\n",
+		utils.Debugf("[API Success] model=%s tokens_in=%d tokens_out=%d duration=%dms gateway=%s",
 			params.Model, params.Usage.InputTokens, params.Usage.OutputTokens,
 			params.DurationMs, gateway)
 	}

@@ -6,9 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"claude-code-go/internal/constants"
-	"claude-code-go/internal/types"
-	"claude-code-go/pkg/api"
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/tools"
+	"autopentest-go/internal/types"
+	"autopentest-go/pkg/api"
 )
 
 type queryFakeTool struct {
@@ -82,5 +83,35 @@ func TestQueryEngineRunToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	eventContent, _ := eventMessage["content"].(string)
 	if eventContent != content {
 		t.Fatalf("SDK content differs from message content")
+	}
+}
+
+func TestQueryEngineConvertToolsForAPIExcludesRemovedDefaultTools(t *testing.T) {
+	engine := NewQueryEngine(QueryEngineConfig{
+		Tools: tools.NewToolRegistry().List(),
+		Cwd:   t.TempDir(),
+	})
+
+	definitions := engine.convertToolsForAPI()
+	got := make(map[string]bool, len(definitions))
+	for _, definition := range definitions {
+		got[definition.Name] = true
+	}
+
+	for _, removed := range []string{
+		"WebSearch",
+		"Task",
+		"TaskList",
+		"TaskStop",
+		"TaskGet",
+		"TaskUpdate",
+		"ListMcpResources",
+		"ReadMcpResource",
+		"NotebookEdit",
+		"Config",
+	} {
+		if got[removed] {
+			t.Fatalf("unexpected removed tool %q in query API definitions", removed)
+		}
 	}
 }

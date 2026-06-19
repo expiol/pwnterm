@@ -8,7 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"claude-code-go/internal/types"
+	"autopentest-go/internal/types"
+	"autopentest-go/internal/utils"
 )
 
 // =============================================================================
@@ -170,7 +171,7 @@ func NewConfigManager() (*ConfigManager, error) {
 	if _, err := os.Stat(cm.filePath); err == nil {
 		if err := cm.Load(); err != nil {
 			// Non-fatal error, use defaults
-			fmt.Fprintf(os.Stderr, "Warning: failed to load config: %v\n", err)
+			utils.Warnf("failed to load config: %v", err)
 		}
 	}
 
@@ -185,12 +186,7 @@ func NewConfigManager() (*ConfigManager, error) {
 
 // GetConfigDir returns the config directory.
 func GetConfigDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-
-	configDir := filepath.Join(home, ".claude")
+	configDir := utils.GetAutoPentestConfigHome()
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return "", err
 	}
@@ -221,7 +217,7 @@ func (cm *ConfigManager) loadFromEnv() {
 		cm.config.Provider = "openai"
 	}
 
-	if model := os.Getenv("CLAUDE_MODEL"); model != "" {
+	if model := os.Getenv("AUTOPENTEST_MODEL"); model != "" {
 		cm.config.Model = model
 	}
 	if model := os.Getenv("OPENAI_MODEL"); model != "" {
@@ -229,15 +225,15 @@ func (cm *ConfigManager) loadFromEnv() {
 		cm.config.Provider = "openai"
 	}
 
-	if permMode := os.Getenv("CLAUDE_PERMISSION_MODE"); permMode != "" {
+	if permMode := os.Getenv("AUTOPENTEST_PERMISSION_MODE"); permMode != "" {
 		cm.config.PermissionMode = permMode
 	}
 
-	if os.Getenv("CLAUDE_VERBOSE") == "true" {
+	if os.Getenv("AUTOPENTEST_VERBOSE") == "true" {
 		cm.config.Verbose = true
 	}
 
-	if os.Getenv("CLAUDE_DEBUG") == "true" {
+	if os.Getenv("AUTOPENTEST_DEBUG") == "true" {
 		cm.config.Debug = true
 	}
 
@@ -245,13 +241,13 @@ func (cm *ConfigManager) loadFromEnv() {
 	if provider := firstNonEmptyEnv("API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER"); provider != "" {
 		cm.config.Provider = provider
 	}
-	if os.Getenv("CLAUDE_CODE_USE_BEDROCK") == "true" {
+	if os.Getenv("AUTOPENTEST_USE_BEDROCK") == "true" {
 		cm.config.Provider = "bedrock"
 	}
-	if os.Getenv("CLAUDE_CODE_USE_VERTEX") == "true" {
+	if os.Getenv("AUTOPENTEST_USE_VERTEX") == "true" {
 		cm.config.Provider = "vertex"
 	}
-	if os.Getenv("CLAUDE_CODE_USE_FOUNDRY") == "true" {
+	if os.Getenv("AUTOPENTEST_USE_FOUNDRY") == "true" {
 		cm.config.Provider = "foundry"
 	}
 
@@ -291,7 +287,7 @@ func (cm *ConfigManager) loadProjectConfig() {
 		return
 	}
 
-	projectCfgPath := filepath.Join(cwd, ".claude", "project.json")
+	projectCfgPath := filepath.Join(cwd, ".autopentest", "project.json")
 	if _, err := os.Stat(projectCfgPath); err != nil {
 		return
 	}

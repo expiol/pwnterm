@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"claude-code-go/internal/types"
+	"autopentest-go/internal/types"
 )
 
 func TestParseSkillDefinitionRequiresFrontmatter(t *testing.T) {

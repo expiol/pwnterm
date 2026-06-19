@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the claude-code CLI.
+// Package api provides API client functionality for AutoPentest Go.
 // This file contains AWS Bedrock authentication utilities.
 package api
 
@@ -6,13 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // AWSCredentials represents AWS session credentials.
@@ -255,53 +256,35 @@ func (a *AWSAuthManager) ClearCache() {
 	a.lastRefresh = time.Time{}
 }
 
-// NewBedrockClient creates a client for AWS Bedrock with proper authentication.
-func NewBedrockClient(opts ClientOptions) (*Client, error) {
-	client, err := NewClient(opts)
-	if err != nil {
-		return nil, err
-	}
+// BedrockBaseURL returns the AWS Bedrock runtime endpoint for the selected model.
+func BedrockBaseURL(model string) string {
+	region := BedrockRegion(model)
+	return fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com", region)
+}
 
-	// Set Bedrock-specific base URL
+// BedrockRegion returns the AWS region used for the selected model.
+func BedrockRegion(model string) string {
 	region := utils.GetAWSRegion()
-	if opts.Model != "" && os.Getenv("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION") != "" {
-		// Use region override for small fast model
-		region = os.Getenv("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION")
+	if model != "" && os.Getenv("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION") != "" {
+		return os.Getenv("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION")
 	}
+	return region
+}
 
-	// Bedrock uses a different endpoint pattern
-	client.options.BaseURL = fmt.Sprintf(
-		"https://bedrock-runtime.%s.amazonaws.com",
-		region,
-	)
-
-	// Check if we should skip auth (for testing/proxy scenarios)
-	if utils.IsEnvTruthy(os.Getenv("CLAUDE_CODE_SKIP_BEDROCK_AUTH")) {
-		return client, nil
+// ConfigureBedrockHeaders adds Bedrock authentication headers when available.
+func ConfigureBedrockHeaders(ctx context.Context, req *http.Request, model string) error {
+	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_SKIP_BEDROCK_AUTH")) {
+		return nil
 	}
-
-	// Handle Bearer token authentication (Bedrock API Key)
 	if bearerToken := os.Getenv("AWS_BEARER_TOKEN_BEDROCK"); bearerToken != "" {
-		client.defaultHeaders["Authorization"] = "Bearer " + bearerToken
-		return client, nil
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+		return nil
 	}
 
-	// Initialize AWS auth manager and get credentials
-	ctx := context.Background()
-	authManager := GetAWSAuthManager()
-
-	// Try to get credentials (this will refresh if needed)
-	creds, err := authManager.RefreshAndGetAWSCredentials(ctx)
+	creds, err := GetAWSAuthManager().RefreshAndGetAWSCredentials(ctx)
 	if err != nil {
-		// Log warning but don't fail - AWS SDK might handle it
-		// This allows the SDK to use its default credential chain
-		fmt.Fprintf(os.Stderr, "Warning: failed to get AWS credentials: %v\n", err)
+		utils.Warnf("failed to get AWS credentials: %v", err)
+		return nil
 	}
-
-	// Store credentials for request signing
-	// The actual signing will be done per-request in the transport
-	client.awsCredentials = creds
-	client.awsRegion = region
-
-	return client, nil
+	return NewAWSSigner(creds, BedrockRegion(model)).SignRequest(req)
 }

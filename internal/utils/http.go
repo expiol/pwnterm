@@ -1,4 +1,4 @@
-// Package utils provides utility functions for the claude-code CLI.
+// Package utils provides utility functions for AutoPentest Go.
 // This file contains HTTP utility functions.
 package utils
 
@@ -16,7 +16,7 @@ func GetUserAgent() string {
 		userType = "external"
 	}
 
-	entrypoint := os.Getenv("CLAUDE_CODE_ENTRYPOINT")
+	entrypoint := os.Getenv("AUTOPENTEST_ENTRYPOINT")
 	if entrypoint == "" {
 		entrypoint = "cli"
 	}
@@ -24,12 +24,12 @@ func GetUserAgent() string {
 	var parts []string
 
 	// Agent SDK version
-	if sdkVersion := os.Getenv("CLAUDE_AGENT_SDK_VERSION"); sdkVersion != "" {
+	if sdkVersion := os.Getenv("AUTOPENTEST_AGENT_SDK_VERSION"); sdkVersion != "" {
 		parts = append(parts, fmt.Sprintf("agent-sdk/%s", sdkVersion))
 	}
 
 	// Client app
-	if clientApp := os.Getenv("CLAUDE_AGENT_SDK_CLIENT_APP"); clientApp != "" {
+	if clientApp := os.Getenv("AUTOPENTEST_AGENT_SDK_CLIENT_APP"); clientApp != "" {
 		parts = append(parts, fmt.Sprintf("client-app/%s", clientApp))
 	}
 
@@ -38,7 +38,7 @@ func GetUserAgent() string {
 		suffix = ", " + strings.Join(parts, ", ")
 	}
 
-	return fmt.Sprintf("claude-cli/%s (%s, %s%s)", version, userType, entrypoint, suffix)
+	return fmt.Sprintf("autopentest-go/%s (%s, %s%s)", version, userType, entrypoint, suffix)
 }
 
 // GetMCPUserAgent returns the User-Agent for MCP requests.
@@ -46,13 +46,13 @@ func GetMCPUserAgent() string {
 	version := "1.0.0"
 	var parts []string
 
-	if entrypoint := os.Getenv("CLAUDE_CODE_ENTRYPOINT"); entrypoint != "" {
+	if entrypoint := os.Getenv("AUTOPENTEST_ENTRYPOINT"); entrypoint != "" {
 		parts = append(parts, entrypoint)
 	}
-	if sdkVersion := os.Getenv("CLAUDE_AGENT_SDK_VERSION"); sdkVersion != "" {
+	if sdkVersion := os.Getenv("AUTOPENTEST_AGENT_SDK_VERSION"); sdkVersion != "" {
 		parts = append(parts, fmt.Sprintf("agent-sdk/%s", sdkVersion))
 	}
-	if clientApp := os.Getenv("CLAUDE_AGENT_SDK_CLIENT_APP"); clientApp != "" {
+	if clientApp := os.Getenv("AUTOPENTEST_AGENT_SDK_CLIENT_APP"); clientApp != "" {
 		parts = append(parts, fmt.Sprintf("client-app/%s", clientApp))
 	}
 
@@ -61,18 +61,18 @@ func GetMCPUserAgent() string {
 		suffix = " (" + strings.Join(parts, ", ") + ")"
 	}
 
-	return fmt.Sprintf("claude-code/%s%s", version, suffix)
+	return fmt.Sprintf("autopentest-go/%s%s", version, suffix)
 }
 
 // GetWebFetchUserAgent returns the User-Agent for web fetch requests.
 func GetWebFetchUserAgent() string {
-	return fmt.Sprintf("Claude-User (%s; +https://support.anthropic.com/)", GetClaudeCodeUserAgent())
+	return fmt.Sprintf("AutoPentest-Go (%s)", GetAutoPentestUserAgent())
 }
 
-// GetClaudeCodeUserAgent returns a simplified claude-code user agent.
-func GetClaudeCodeUserAgent() string {
+// GetAutoPentestUserAgent returns a simplified AutoPentest Go user agent.
+func GetAutoPentestUserAgent() string {
 	version := "1.0.0"
-	return fmt.Sprintf("claude-code/%s", version)
+	return fmt.Sprintf("autopentest-go/%s", version)
 }
 
 // AuthHeaders represents authentication headers for API requests.

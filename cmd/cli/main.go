@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"claude-code-go/internal/cli"
+	"autopentest-go/internal/cli"
 )
 
 var (

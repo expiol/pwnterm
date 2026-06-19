@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"autopentest-go/internal/utils"
 )
 
 // EnterpriseMCPFileName is the filename for enterprise MCP config
@@ -337,8 +339,7 @@ func ValidateConfig(name string, config McpServerConfig) []ValidationError {
 
 // GetConfigPath returns the default MCP config path
 func GetConfigPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".claude", "mcp.json")
+	return utils.GetMCPConfigPath()
 }
 
 // LoadMcpConfig loads MCP config from default locations

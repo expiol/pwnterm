@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"claude-code-go/internal/constants"
+	"autopentest-go/internal/constants"
 )
 
 func TestTruncateToolResultContentKeepsSmallOutput(t *testing.T) {

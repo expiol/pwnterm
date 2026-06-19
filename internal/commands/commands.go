@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // CommandResult represents the result of command execution.
@@ -385,14 +385,11 @@ func (c *DoctorCommand) Execute(ctx context.Context, args string, context *Comma
 	}
 
 	// Check config directory
-	home, err := homeDir()
-	if err == nil {
-		configDir := home + "/.claude"
-		if _, err := exists(configDir); err == nil {
-			sb.WriteString("✓ Config directory exists: " + configDir + "\n")
-		} else {
-			sb.WriteString("✗ Config directory missing: " + configDir + "\n")
-		}
+	configDir := utils.GetAutoPentestConfigHome()
+	if _, err := exists(configDir); err == nil {
+		sb.WriteString("✓ Config directory exists: " + configDir + "\n")
+	} else {
+		sb.WriteString("✗ Config directory missing: " + configDir + "\n")
 	}
 
 	// Check git
@@ -478,15 +475,15 @@ func (c *InitCommand) Execute(ctx context.Context, args string, context *Command
 	var sb strings.Builder
 	sb.WriteString("Initializing AutoPentest Go in current directory...\n\n")
 
-	// Create .claude directory
-	claudeDir := ".claude"
-	if err := mkdirAll(claudeDir); err != nil {
+	// Create project config directory
+	projectDir := ".autopentest"
+	if err := mkdirAll(projectDir); err != nil {
 		return &CommandResult{
 			Type:  "text",
-			Value: "Failed to create .claude directory: " + err.Error(),
+			Value: "Failed to create .autopentest directory: " + err.Error(),
 		}, nil
 	}
-	sb.WriteString("✓ Created " + claudeDir + "/\n")
+	sb.WriteString("✓ Created " + projectDir + "/\n")
 
 	// Create CLAUDE.md if not exists
 	claudeMd := "CLAUDE.md"

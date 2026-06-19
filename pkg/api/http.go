@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	internalapi "claude-code-go/internal/services/api"
+	internalapi "autopentest-go/internal/services/api"
 )
 
 // ErrStreamInterrupted is re-exported for existing callers; stream transport

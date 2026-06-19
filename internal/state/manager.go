@@ -1,4 +1,4 @@
-// Package state provides state management for the claude-code CLI.
+// Package state provides state management for AutoPentest Go.
 package state
 
 import (
@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // ========================================
@@ -76,7 +76,7 @@ func (sm *StateManager) Initialize() error {
 	defer sm.mu.Unlock()
 
 	// Set state file path
-	cacheDir := utils.GetClaudeCacheHome()
+	cacheDir := utils.GetAutoPentestCacheHome()
 	sm.path = filepath.Join(cacheDir, "state.json")
 
 	// Initialize session

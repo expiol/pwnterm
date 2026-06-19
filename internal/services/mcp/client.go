@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"autopentest-go/internal/utils"
 )
 
 // =============================================================================
@@ -299,8 +301,7 @@ func (c *Client) readResponses() {
 func (c *Client) readStderr() {
 	scanner := bufio.NewScanner(c.stderr)
 	for scanner.Scan() {
-		// Log stderr output
-		fmt.Fprintf(os.Stderr, "[MCP %s stderr] %s\n", c.name, scanner.Text())
+		utils.Debugf("[MCP %s stderr] %s", c.name, scanner.Text())
 	}
 }
 
@@ -334,7 +335,7 @@ func (c *Client) initialize(ctx context.Context) error {
 	params := map[string]interface{}{
 		"protocolVersion": "2024-11-05",
 		"clientInfo": map[string]interface{}{
-			"name":    "claude-code-go",
+			"name":    "autopentest-go",
 			"version": "1.0.0",
 		},
 		"capabilities": map[string]interface{}{},

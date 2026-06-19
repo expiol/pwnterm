@@ -126,9 +126,6 @@ const (
 	// PermissionTitleWebFetch is the title for web fetch permission
 	PermissionTitleWebFetch = "Fetch URL"
 
-	// PermissionTitleWebSearch is the title for web search permission
-	PermissionTitleWebSearch = "Web search"
-
 	// PermissionTitleAgent is the title for agent launch permission
 	PermissionTitleAgent = "Launch agent"
 

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"autopentest-go/internal/types"
 )
 
 // =============================================================================
@@ -152,8 +154,7 @@ func CreateRemoteAgentTask(id, command, sessionID, description string) *RemoteAg
 
 // GetTaskOutputPath returns the path to a task's output file.
 func GetTaskOutputPath(taskID string) string {
-	// Use system temp directory
-	return filepath.Join(os.TempDir(), "claude-code-go", "tasks", taskID+".output")
+	return types.GetTaskOutputPath(taskID)
 }
 
 // InitTaskOutput initializes the task output file.

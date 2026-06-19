@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"claude-code-go/pkg/api"
+	"autopentest-go/pkg/api"
 )
 
 func TestManagerSessionLifecycleAndDeltaMerge(t *testing.T) {

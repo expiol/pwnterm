@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the claude-code CLI.
+// Package api provides API client functionality for the AutoPentest Go CLI.
 // This file contains Google Vertex AI authentication utilities.
 package api
 
@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // GoogleCredentials represents Google Cloud credentials.
@@ -395,42 +395,27 @@ func (g *GoogleAuthManager) CheckGCPCredentialsValid(ctx context.Context) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// NewVertexClient creates a client for Google Vertex AI with proper authentication.
-func NewVertexClient(ctx context.Context, opts ClientOptions) (*Client, error) {
-	client, err := NewClient(opts)
-	if err != nil {
-		return nil, err
-	}
-
-	// Get Vertex-specific configuration
-	region := utils.GetVertexRegionForModel(opts.Model)
+// VertexBaseURL returns the Google Vertex Anthropic endpoint for the model.
+func VertexBaseURL(model string) string {
+	region := utils.GetVertexRegionForModel(model)
 	projectID := os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID")
-
-	// Vertex uses a different endpoint pattern
-	client.options.BaseURL = fmt.Sprintf(
+	return fmt.Sprintf(
 		"https://%s-aiplatform.googleapis.com/v1/projects/%s/locations/%s/publishers/anthropic",
 		region, projectID, region,
 	)
+}
 
-	// Check if we should skip auth (for testing/proxy scenarios)
-	if utils.IsEnvTruthy(os.Getenv("CLAUDE_CODE_SKIP_VERTEX_AUTH")) {
-		return client, nil
+// ConfigureVertexHeaders adds Vertex authentication headers when available.
+func ConfigureVertexHeaders(ctx context.Context, req *http.Request) error {
+	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_SKIP_VERTEX_AUTH")) {
+		return nil
 	}
 
-	// Initialize Google auth manager and get access token
-	authManager := GetGoogleAuthManager()
-
-	// Try to get access token
-	token, err := authManager.GetAccessToken(ctx)
+	token, err := GetGoogleAuthManager().GetAccessToken(ctx)
 	if err != nil {
-		// Log warning but don't fail - might be handled elsewhere
-		fmt.Fprintf(os.Stderr, "Warning: failed to get Google credentials: %v\n", err)
-	} else {
-		client.googleAccessToken = token
-		client.mu.Lock()
-		client.defaultHeaders["Authorization"] = "Bearer " + token
-		client.mu.Unlock()
+		utils.Warnf("failed to get Google credentials: %v", err)
+		return nil
 	}
-
-	return client, nil
+	req.Header.Set("Authorization", "Bearer "+token)
+	return nil
 }

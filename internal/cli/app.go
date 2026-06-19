@@ -11,12 +11,12 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"claude-code-go/internal/commands"
-	"claude-code-go/internal/query"
-	"claude-code-go/internal/tools"
-	"claude-code-go/internal/types"
-	"claude-code-go/internal/ui"
-	"claude-code-go/pkg/api"
+	"autopentest-go/internal/commands"
+	"autopentest-go/internal/query"
+	"autopentest-go/internal/tools"
+	"autopentest-go/internal/types"
+	"autopentest-go/internal/ui"
+	"autopentest-go/pkg/api"
 )
 
 // App represents the CLI application.

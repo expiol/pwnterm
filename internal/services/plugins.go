@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"autopentest-go/internal/utils"
 )
 
 // =============================================================================
@@ -76,8 +78,8 @@ func NewPluginService() *PluginService {
 		plugins: make(map[string]*Plugin),
 		pluginDirs: []string{
 			"./plugins",
-			"./.claude/plugins",
-			filepath.Join(os.Getenv("HOME"), ".claude", "plugins"),
+			"./.autopentest/plugins",
+			filepath.Join(utils.GetAutoPentestConfigHome(), "plugins"),
 		},
 	}
 }

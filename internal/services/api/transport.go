@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"claude-code-go/internal/constants"
+	"autopentest-go/internal/constants"
 )
 
 // ErrStreamInterrupted marks stream body read interruptions so callers can

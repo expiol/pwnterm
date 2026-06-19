@@ -1,6 +1,6 @@
 package api
 
-import "claude-code-go/internal/services"
+import "autopentest-go/internal/services"
 
 func sanitizeToolResultsForProvider(messages []Message) []Message {
 	out := make([]Message, len(messages))

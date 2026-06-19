@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // =============================================================================

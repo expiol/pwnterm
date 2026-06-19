@@ -9,6 +9,9 @@ import (
 const (
 	ProviderAnthropic = "anthropic"
 	ProviderOpenAI    = "openai"
+	ProviderBedrock   = "bedrock"
+	ProviderVertex    = "vertex"
+	ProviderFoundry   = "foundry"
 )
 
 // Default provider endpoints.

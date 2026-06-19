@@ -1,4 +1,4 @@
-// Package types contains core type definitions for the claude-code CLI.
+// Package types contains core type definitions for the AutoPentest Go CLI.
 // These types are translated from the TypeScript source to Go.
 package types
 

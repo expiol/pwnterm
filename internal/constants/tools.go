@@ -16,16 +16,7 @@ const (
 	ToolBash = "Bash"
 
 	// Web tools
-	ToolWebFetch  = "WebFetch"
-	ToolWebSearch = "WebSearch"
-
-	// Task tools
-	ToolTaskCreate = "Task"
-	ToolTaskOutput = "TaskOutput"
-	ToolTaskStop   = "TaskStop"
-	ToolTaskGet    = "TaskGet"
-	ToolTaskList   = "TaskList"
-	ToolTaskUpdate = "TaskUpdate"
+	ToolWebFetch = "WebFetch"
 
 	// Agent tools
 	ToolAgent           = "Agent"
@@ -52,15 +43,7 @@ const (
 	ToolCronList   = "CronList"
 
 	// MCP tools
-	ToolMCP              = "mcp__"
-	ToolListMcpResources = "ListMcpResources"
-	ToolReadMcpResource  = "ReadMcpResource"
-
-	// Notebook tools
-	ToolNotebookEdit = "NotebookEdit"
-
-	// Config tool
-	ToolConfig = "Config"
+	ToolMCP = "mcp__"
 
 	// Tool search
 	ToolToolSearch = "ToolSearch"
@@ -84,30 +67,25 @@ const (
 
 // AllAgentDisallowedTools are tools that cannot be used by sub-agents
 var AllAgentDisallowedTools = map[string]bool{
-	ToolTaskOutput:    true,
 	ToolExitPlanMode:  true,
 	ToolEnterPlanMode: true,
 	ToolAgent:         true,
 	ToolAskUser:       true,
-	ToolTaskStop:      true,
 	ToolWorkflow:      true,
 }
 
 // CustomAgentDisallowedTools are tools that cannot be used by custom agents
 var CustomAgentDisallowedTools = map[string]bool{
-	ToolTaskOutput:    true,
 	ToolExitPlanMode:  true,
 	ToolEnterPlanMode: true,
 	ToolAgent:         true,
 	ToolAskUser:       true,
-	ToolTaskStop:      true,
 	ToolWorkflow:      true,
 }
 
 // AsyncAgentAllowedTools are tools allowed for async agents
 var AsyncAgentAllowedTools = map[string]bool{
 	ToolFileRead:        true,
-	ToolWebSearch:       true,
 	ToolTodoWrite:       true,
 	ToolGrep:            true,
 	ToolWebFetch:        true,
@@ -115,7 +93,6 @@ var AsyncAgentAllowedTools = map[string]bool{
 	ToolBash:            true,
 	ToolFileEdit:        true,
 	ToolFileWrite:       true,
-	ToolNotebookEdit:    true,
 	ToolSkill:           true,
 	ToolSyntheticOutput: true,
 	ToolToolSearch:      true,
@@ -125,10 +102,6 @@ var AsyncAgentAllowedTools = map[string]bool{
 
 // InProcessTeammateAllowedTools are tools allowed only for in-process teammates
 var InProcessTeammateAllowedTools = map[string]bool{
-	ToolTaskCreate:  true,
-	ToolTaskGet:     true,
-	ToolTaskList:    true,
-	ToolTaskUpdate:  true,
 	ToolSendMessage: true,
 	ToolCronCreate:  true,
 	ToolCronDelete:  true,
@@ -138,7 +111,6 @@ var InProcessTeammateAllowedTools = map[string]bool{
 // CoordinatorModeAllowedTools are tools allowed in coordinator mode
 var CoordinatorModeAllowedTools = map[string]bool{
 	ToolAgent:           true,
-	ToolTaskStop:        true,
 	ToolSendMessage:     true,
 	ToolSyntheticOutput: true,
 }
@@ -459,69 +431,6 @@ NOTE that you should not use this tool if there is only one trivial task to do. 
      - activeForm: "Fixing authentication bug"
 
 When in doubt, use this tool. Being proactive with task management demonstrates attentiveness and ensures you complete all requirements successfully.`
-
-	// DescTask is the complete description for the Agent/Task tool
-	DescTask = `Launch a new agent to handle complex, multi-step tasks autonomously.
-
-The Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.
-
-Available agent types and the tools they have access to:
-- general-agent: General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks (Tools: All tools)
-- explorer-agent: Fast agent specialized for exploring codebases. Use when you need to quickly find files by patterns, search code for keywords, or answer questions about the codebase (Tools: All tools)
-
-When using the Agent tool, specify a subagent_type parameter to select which agent type to use. If omitted, the general-purpose agent is used.
-
-When NOT to use the Agent tool:
-- If you want to read a specific file path, use the Read tool or Glob tool instead of the Agent tool, to find the match more quickly
-- If you are searching for a specific class definition like "class Foo", use the Glob tool instead, to find the match more quickly
-- If you are searching for code within a specific file or set of 2-3 files, use the Read tool instead of the Agent tool, to find the match more quickly
-- Other tasks that are not related to the agent descriptions above
-
-Usage notes:
-- Always include a short description (3-5 words) summarizing what the agent will do
-- Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses
-- When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result.
-- You can optionally run agents in the background using the is_background parameter. When an agent runs in the background, you will be automatically notified when it completes - do NOT sleep, poll, or proactively check on its progress. Continue with other work or respond to the user instead.
-- Foreground vs background: Use foreground (default) when you need the agent's results before you can proceed - e.g., research agents whose findings inform your next steps. Use background when you have genuinely independent work to do in parallel.
-- To continue a previously spawned agent, use SendMessage with the agent's ID or name as the "to" field. The agent resumes with its full context preserved.
-- Each Agent invocation starts fresh - provide a complete task description.
-- The agent's outputs should generally be trusted
-- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.)
-- If the agent description mentions that it should be used proactively, then you should try your best to use it without the user having to ask for it first. Use your judgement.
-- If the user specifies that they want you to run agents "in parallel", you MUST send a single message with multiple Agent tool use content blocks.
-
-## Writing the prompt
-
-Brief the agent like a smart colleague who just walked into the room - it hasn't seen this conversation, doesn't know what you've tried, doesn't understand why this task matters.
-- Explain what you're trying to accomplish and why.
-- Describe what you've already learned or ruled out.
-- Give enough context about the surrounding problem that the agent can make judgment calls rather than just following a narrow instruction.
-- If you need a short response, say so ("report in under 200 words").
-- Lookups: hand over the exact command. Investigations: hand over the question - prescribed steps become dead weight when the premise is wrong.
-
-Terse command-style prompts produce shallow, generic work.
-
-**Never delegate understanding.** Don't write "based on your findings, fix the bug" or "based on the research, implement it." Those phrases push synthesis onto the agent instead of doing it yourself. Write prompts that prove you understood: include file paths, line numbers, what specifically to change.
-
-Example usage:
-
-<example>
-user: "Please write a function that checks if a number is prime"
-assistant: I'm going to use the Write tool to write the following code:
-<code>
-function isPrime(n) {
-  if (n <= 1) return false
-  for (let i = 2; i * i <= n; i++) {
-    if (n % i === 0) return false
-  }
-  return true
-}
-</code>
-<commentary>
-Since a significant piece of code was written and the task was completed, now use the test-runner agent to run the tests
-</commentary>
-assistant: Uses the Agent tool to launch the test-runner agent
-</example>`
 )
 
 // =============================================================================
@@ -729,33 +638,6 @@ func GetTodoWriteToolSchema() map[string]interface{} {
 			},
 		},
 		"required": []string{"todos"},
-	}
-}
-
-// GetTaskToolSchema returns the input schema for the Task tool
-func GetTaskToolSchema() map[string]interface{} {
-	return map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"description": map[string]interface{}{
-				"type":        "string",
-				"description": "Short task description",
-			},
-			"prompt": map[string]interface{}{
-				"type":        "string",
-				"description": "Detailed task instructions",
-			},
-			"subagent_type": map[string]interface{}{
-				"type":        "string",
-				"enum":        []string{"general-agent", "explorer-agent"},
-				"description": "Type of agent to use",
-			},
-			"model": map[string]interface{}{
-				"type":        "number",
-				"description": "Model to use",
-			},
-		},
-		"required": []string{"description", "prompt", "subagent_type"},
 	}
 }
 

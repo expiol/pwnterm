@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the claude-code CLI.
+// Package api provides API client functionality for the AutoPentest Go CLI.
 // This file contains enhanced retry logic with exponential backoff and error handling.
 package api
 
@@ -12,8 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"claude-code-go/internal/services/oauth"
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // Retry constants
@@ -118,7 +117,7 @@ var Foreground529RetrySources = map[string]bool{
 
 // IsPersistentRetryEnabled checks if persistent retry mode is enabled for unattended sessions.
 func IsPersistentRetryEnabled() bool {
-	return utils.IsEnvTruthy(os.Getenv("CLAUDE_CODE_UNATTENDED_RETRY"))
+	return utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_UNATTENDED_RETRY"))
 }
 
 // ShouldRetry529 determines if 529 errors should be retried based on query source.
@@ -138,7 +137,7 @@ func IsTransientCapacityError(err *APIError) bool {
 // GetMaxRetries returns the maximum number of retries.
 func GetMaxRetries(opts *RetryOptions) int {
 	if opts == nil || opts.MaxRetries == 0 {
-		if maxRetries := os.Getenv("CLAUDE_CODE_MAX_RETRIES"); maxRetries != "" {
+		if maxRetries := os.Getenv("AUTOPENTEST_MAX_RETRIES"); maxRetries != "" {
 			if val, err := strconv.Atoi(maxRetries); err == nil {
 				return val
 			}
@@ -371,7 +370,7 @@ func HandleCloudAuthError(err error) bool {
 	}
 
 	// AWS Bedrock auth errors
-	if utils.IsEnvTruthy(os.Getenv("CLAUDE_CODE_USE_BEDROCK")) {
+	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_USE_BEDROCK")) {
 		if apiErr.Status == 403 {
 			// Clear AWS credentials cache
 			GetAWSAuthManager().ClearCache()
@@ -380,7 +379,7 @@ func HandleCloudAuthError(err error) bool {
 	}
 
 	// Google Vertex auth errors
-	if utils.IsEnvTruthy(os.Getenv("CLAUDE_CODE_USE_VERTEX")) {
+	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_USE_VERTEX")) {
 		if apiErr.Status == 401 {
 			// Clear GCP credentials cache
 			GetGoogleAuthManager().ClearCache()
@@ -454,246 +453,6 @@ func GetRateLimitResetDelayMs(err *APIError) int {
 // GetRetryDelayMs returns retry delay in milliseconds.
 func GetRetryDelayMs(attempt int, retryAfterHeader string, maxDelayMs int) int {
 	return int(GetRetryDelay(attempt, retryAfterHeader, maxDelayMs) / time.Millisecond)
-}
-
-// ExecuteWithRetry executes an operation with retry logic.
-func (c *Client) ExecuteWithRetry(ctx context.Context, operation func() error, opts *RetryOptions) error {
-	if opts == nil {
-		opts = &RetryOptions{}
-	}
-
-	maxRetries := GetMaxRetries(opts)
-	retryManager := NewRetryManager()
-	retryManager.consecutive529Errors = opts.InitialConsecutive529Errors
-	var lastErr error
-
-	for attempt := 1; attempt <= maxRetries+1; attempt++ {
-		// Check for context cancellation
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		// Execute the operation
-		err := operation()
-		if err == nil {
-			return nil
-		}
-
-		lastErr = err
-
-		// Log error for debugging
-		if apiErr, ok := err.(*APIError); ok {
-			fmt.Fprintf(os.Stderr, "[API] Error (attempt %d/%d): %d %s\n",
-				attempt, maxRetries+1, apiErr.Status, apiErr.Message)
-		} else {
-			fmt.Fprintf(os.Stderr, "[API] Error (attempt %d/%d): %v\n",
-				attempt, maxRetries+1, err)
-		}
-
-		// Handle cloud auth errors
-		if HandleCloudAuthError(err) {
-			// Re-initialize client with fresh credentials
-			if utils.GetAPIProvider() == utils.APIProviderBedrock {
-				if creds, credErr := GetAWSAuthManager().RefreshAndGetAWSCredentials(ctx); credErr == nil {
-					c.awsCredentials = creds
-				}
-			} else if utils.GetAPIProvider() == utils.APIProviderVertex {
-				if token, credErr := GetGoogleAuthManager().GetAccessToken(ctx); credErr == nil {
-					c.googleAccessToken = token
-				}
-			}
-		}
-
-		// Handle OAuth 401 errors - force token refresh
-		if apiErr, ok := err.(*APIError); ok && apiErr.Status == 401 {
-			// Get the OAuth client
-			oauthClient := oauth.NewOAuthClient()
-			tokens, _ := oauthClient.LoadOAuthTokens()
-			if tokens != nil && tokens.AccessToken != "" {
-				// Try to handle the 401 error by refreshing the token
-				refreshed, refreshErr := oauthClient.HandleOAuth401Error(ctx, tokens.AccessToken)
-				if refreshErr == nil && refreshed {
-					// Update the client's auth token if it was refreshed
-					if newTokens := oauthClient.GetOAuthTokens(); newTokens != nil {
-						c.options.AuthToken = newTokens.AccessToken
-					}
-				}
-			}
-		}
-
-		// Handle OAuth token revoked errors (403 with specific message)
-		if revokedErr, ok := err.(*APIError); ok && IsOAuthTokenRevokedError(revokedErr) {
-			oauthClient := oauth.NewOAuthClient()
-			tokens, _ := oauthClient.LoadOAuthTokens()
-			if tokens != nil && tokens.AccessToken != "" {
-				// Force refresh the token
-				oauthClient.HandleOAuth401Error(ctx, tokens.AccessToken)
-				if newTokens := oauthClient.GetOAuthTokens(); newTokens != nil {
-					c.options.AuthToken = newTokens.AccessToken
-				}
-			}
-		}
-
-		// Non-foreground sources bail immediately on 529
-		if apiErr, ok := err.(*APIError); ok && Is529Error(apiErr) && !ShouldRetry529(opts.QuerySource) {
-			fmt.Fprintf(os.Stderr, "[API] Background 529 error - not retrying\n")
-			return &CannotRetryError{
-				OriginalError: err,
-				RetryContext: RetryContext{
-					Model: opts.Model,
-				},
-				AttemptCount: attempt,
-			}
-		}
-
-		// Track consecutive 529 errors for fallback
-		if apiErr, ok := err.(*APIError); ok && Is529Error(apiErr) {
-			// Check if fallback should be triggered
-			shouldCheckFallback := os.Getenv("FALLBACK_FOR_ALL_PRIMARY_MODELS") != ""
-			if !shouldCheckFallback {
-				// Only check for non-custom Opus models (simplified check)
-				shouldCheckFallback = strings.Contains(strings.ToLower(opts.Model), "opus")
-			}
-
-			if shouldCheckFallback {
-				retryManager.mu.Lock()
-				retryManager.consecutive529Errors++
-				consecutive := retryManager.consecutive529Errors
-				retryManager.mu.Unlock()
-
-				if consecutive >= Max529Retries && opts.FallbackModel != "" {
-					fmt.Fprintf(os.Stderr, "[API] Fallback triggered after %d consecutive 529 errors: %s -> %s\n",
-						consecutive, opts.Model, opts.FallbackModel)
-					return &FallbackTriggeredError{
-						OriginalModel: opts.Model,
-						FallbackModel: opts.FallbackModel,
-					}
-				}
-			}
-		}
-
-		// Check if we should retry
-		persistent := IsPersistentRetryEnabled()
-		if apiErr, ok := err.(*APIError); ok {
-			persistent = persistent && IsTransientCapacityError(apiErr)
-		}
-
-		if attempt > maxRetries && !persistent {
-			return &CannotRetryError{
-				OriginalError: err,
-				RetryContext: RetryContext{
-					Model: opts.Model,
-				},
-				AttemptCount: attempt,
-			}
-		}
-
-		if !ShouldRetry(err, opts) {
-			return &CannotRetryError{
-				OriginalError: err,
-				RetryContext: RetryContext{
-					Model: opts.Model,
-				},
-				AttemptCount: attempt,
-			}
-		}
-
-		// Handle max tokens overflow
-		if apiErr, ok := err.(*APIError); ok {
-			if overflow := ParseMaxTokensContextOverflowError(apiErr); overflow != nil {
-				safetyBuffer := 1000
-				availableContext := overflow.ContextLimit - overflow.InputTokens - safetyBuffer
-				if availableContext < FloorOutputTokens {
-					availableContext = FloorOutputTokens
-				}
-				opts.ThinkingConfig = availableContext
-				fmt.Fprintf(os.Stderr, "[API] Adjusting max tokens due to context overflow: available=%d\n", availableContext)
-				continue
-			}
-		}
-
-		// Calculate retry delay
-		retryAfter := GetRetryAfter(err)
-		var delayMs int
-
-		if persistent {
-			retryManager.mu.Lock()
-			retryManager.persistentAttempt++
-			persistentAttempt := retryManager.persistentAttempt
-			retryManager.mu.Unlock()
-
-			apiErr, isAPIErr := err.(*APIError)
-			if isAPIErr && apiErr.Status == 429 {
-				// Check for rate limit reset header
-				resetDelay := GetRateLimitResetDelayMs(apiErr)
-				if resetDelay > 0 {
-					delayMs = resetDelay
-				} else {
-					delayMs = GetRetryDelayMs(persistentAttempt, retryAfter, PersistentMaxBackoffMs)
-					if delayMs > PersistentResetCapMs {
-						delayMs = PersistentResetCapMs
-					}
-				}
-			} else {
-				delayMs = GetRetryDelayMs(persistentAttempt, retryAfter, PersistentMaxBackoffMs)
-				if delayMs > PersistentResetCapMs {
-					delayMs = PersistentResetCapMs
-				}
-			}
-		} else {
-			delayMs = GetRetryDelayMs(attempt, retryAfter, MaxDelayMs)
-		}
-
-		// Log retry event
-		fmt.Fprintf(os.Stderr, "[API] Retry attempt %d/%d after %dms\n",
-			attempt, maxRetries, delayMs)
-
-		// Wait before retry with heartbeat for persistent mode
-		if persistent && delayMs > HeartbeatIntervalMs {
-			// Chunk long sleeps for heartbeat
-			remaining := delayMs
-			for remaining > 0 {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				default:
-				}
-
-				chunk := remaining
-				if chunk > HeartbeatIntervalMs {
-					chunk = HeartbeatIntervalMs
-				}
-
-				time.Sleep(time.Duration(chunk) * time.Millisecond)
-				remaining -= chunk
-
-				// Heartbeat log
-				fmt.Fprintf(os.Stderr, "[API] Persistent retry heartbeat - remaining: %dms\n", remaining)
-			}
-		} else {
-			// Normal sleep
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(delayMs) * time.Millisecond):
-			}
-		}
-
-		// Clamp attempt for persistent mode so loop never terminates
-		if persistent && attempt >= maxRetries {
-			attempt = maxRetries
-		}
-	}
-
-	return &CannotRetryError{
-		OriginalError: lastErr,
-		RetryContext: RetryContext{
-			Model: opts.Model,
-		},
-		AttemptCount: maxRetries + 1,
-	}
 }
 
 // RetryOperation is a provider-agnostic operation that can be retried.

@@ -4,8 +4,8 @@ package constants
 // These headers enable various beta features in the API
 
 const (
-	// AutoPentest Go beta header
-	ClaudeCodeBetaHeader = "claude-code-20250219"
+	// AutoPentest Go beta header. The value is Anthropic's server-side beta key.
+	AutoPentestBetaHeader = "claude-code-20250219"
 
 	// Interleaved thinking beta header
 	InterleavedThinkingBetaHeader = "interleaved-thinking-2025-05-14"
@@ -18,9 +18,6 @@ const (
 
 	// Structured outputs beta header
 	StructuredOutputsBetaHeader = "structured-outputs-2025-12-15"
-
-	// Web search beta header
-	WebSearchBetaHeader = "web-search-2025-03-05"
 
 	// Tool search beta headers differ by provider:
 	// - Claude API / Foundry: advanced-tool-use-2025-11-20
@@ -69,7 +66,7 @@ var BedrockExtraParamsHeaders = map[string]bool{
 
 // VertexCountTokensAllowedBetas contains betas allowed on Vertex countTokens API.
 var VertexCountTokensAllowedBetas = map[string]bool{
-	ClaudeCodeBetaHeader:          true,
+	AutoPentestBetaHeader:         true,
 	InterleavedThinkingBetaHeader: true,
 	ContextManagementBetaHeader:   true,
 }

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"claude-code-go/internal/utils"
+	"autopentest-go/internal/utils"
 )
 
 // Rate limit error message prefixes

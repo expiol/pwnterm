@@ -8,7 +8,7 @@ import (
 // GetLocalISODate returns the LOCAL date in ISO format (YYYY-MM-DD)
 func GetLocalISODate() string {
 	// Check for date override
-	if override := os.Getenv("CLAUDE_CODE_OVERRIDE_DATE"); override != "" {
+	if override := os.Getenv("AUTOPENTEST_OVERRIDE_DATE"); override != "" {
 		return override
 	}
 
@@ -19,7 +19,7 @@ func GetLocalISODate() string {
 // GetLocalMonthYear returns "Month YYYY" (e.g. "February 2026") in the user's local timezone.
 func GetLocalMonthYear() string {
 	date := time.Now()
-	if override := os.Getenv("CLAUDE_CODE_OVERRIDE_DATE"); override != "" {
+	if override := os.Getenv("AUTOPENTEST_OVERRIDE_DATE"); override != "" {
 		if parsed, err := time.Parse("2006-01-02", override); err == nil {
 			date = parsed
 		}
@@ -45,7 +45,7 @@ func GetSessionStartDate() string {
 
 const (
 	// Application name
-	AppName = "claude-code-go"
+	AppName = "autopentest-go"
 
 	// Version
 	Version = "1.0.0"
@@ -57,7 +57,7 @@ const (
 	DefaultTemperature = 1.0
 
 	// Config directory name
-	ConfigDirName = ".claude"
+	ConfigDirName = "autopentest"
 
 	// History file name
 	HistoryFileName = "history.json"
@@ -78,16 +78,16 @@ const (
 	EnvBaseURL = "ANTHROPIC_BASE_URL"
 
 	// Environment variable for model
-	EnvModel = "CLAUDE_MODEL"
+	EnvModel = "AUTOPENTEST_MODEL"
 
 	// Environment variable for permission mode
-	EnvPermissionMode = "CLAUDE_PERMISSION_MODE"
+	EnvPermissionMode = "AUTOPENTEST_PERMISSION_MODE"
 
 	// Environment variable for verbose mode
-	EnvVerbose = "CLAUDE_VERBOSE"
+	EnvVerbose = "AUTOPENTEST_VERBOSE"
 
 	// Environment variable for debug mode
-	EnvDebug = "CLAUDE_DEBUG"
+	EnvDebug = "AUTOPENTEST_DEBUG"
 )
 
 // =============================================================================

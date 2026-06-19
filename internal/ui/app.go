@@ -8,9 +8,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"claude-code-go/internal/query"
-	"claude-code-go/internal/types"
-	"claude-code-go/internal/ui/components"
+	"autopentest-go/internal/query"
+	"autopentest-go/internal/types"
+	"autopentest-go/internal/ui/components"
 )
 
 // AppModel integrates QueryEngine with the Bubble Tea UI.

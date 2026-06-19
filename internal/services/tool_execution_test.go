@@ -6,15 +6,17 @@ import (
 	"strings"
 	"testing"
 
-	"claude-code-go/internal/constants"
-	"claude-code-go/internal/types"
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/types"
 )
 
 type serviceFakeTool struct {
-	name     string
-	output   interface{}
-	err      error
-	maxChars int
+	name         string
+	output       interface{}
+	err          error
+	maxChars     int
+	parentSeen   **types.Message
+	progressSeen *bool
 }
 
 func (t serviceFakeTool) Name() string { return t.name }
@@ -27,7 +29,16 @@ func (t serviceFakeTool) Description(context.Context, json.RawMessage, types.Too
 func (t serviceFakeTool) InputSchema() types.ToolInputJSONSchema {
 	return types.ToolInputJSONSchema{Type: "object"}
 }
-func (t serviceFakeTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(interface{})) (*types.ToolResult, error) {
+func (t serviceFakeTool) Call(_ context.Context, _ json.RawMessage, _ *types.ToolContext, _ types.CanUseToolFunc, parent *types.Message, onProgress func(interface{})) (*types.ToolResult, error) {
+	if t.parentSeen != nil {
+		*t.parentSeen = parent
+	}
+	if onProgress != nil {
+		onProgress("progress")
+		if t.progressSeen != nil {
+			*t.progressSeen = true
+		}
+	}
 	if t.err != nil {
 		return nil, t.err
 	}
@@ -123,5 +134,38 @@ func TestToolExecutionServiceStringifiesNonStringOutput(t *testing.T) {
 	content := messages[0].Content
 	if content != "map[count:3]" {
 		t.Fatalf("content = %q, want stringified map", content)
+	}
+}
+
+func TestToolExecutionServicePassesParentMessageAndProgress(t *testing.T) {
+	service := NewToolExecutionService()
+	parent := &types.Message{Role: "assistant", Content: json.RawMessage(`[]`)}
+	var parentSeen *types.Message
+	progressCalled := false
+	tool := serviceFakeTool{
+		name:       "ProgressTool",
+		output:     "ok",
+		parentSeen: &parentSeen,
+	}
+
+	service.RunToolUseBatch(context.Background(), []ToolUseBlock{{
+		ID:    "call_1",
+		Name:  "ProgressTool",
+		Input: json.RawMessage(`{}`),
+	}}, ToolExecutionOptions{
+		Tools:         []types.Tool{tool},
+		ParentMessage: parent,
+		OnProgress: func(progress interface{}) {
+			if progress == "progress" {
+				progressCalled = true
+			}
+		},
+	})
+
+	if parentSeen != parent {
+		t.Fatalf("parent message = %#v, want %#v", parentSeen, parent)
+	}
+	if !progressCalled {
+		t.Fatal("progress callback was not invoked")
 	}
 }

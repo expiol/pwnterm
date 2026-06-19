@@ -10,9 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"claude-code-go/internal/hooks"
-	"claude-code-go/internal/services/mcp"
-	"claude-code-go/internal/types"
+	"autopentest-go/internal/hooks"
+	"autopentest-go/internal/services/mcp"
+	"autopentest-go/internal/types"
+	"autopentest-go/internal/utils"
 )
 
 // =============================================================================
@@ -46,11 +47,10 @@ func NewPluginLoader(store *types.AppStateStore, mcpManager *mcp.ConnectionManag
 
 // getDefaultPluginDirs returns default plugin directories.
 func getDefaultPluginDirs() []string {
-	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 	return []string{
-		filepath.Join(home, ".claude", "plugins"),
-		filepath.Join(cwd, ".claude", "plugins"),
+		filepath.Join(utils.GetAutoPentestConfigHome(), "plugins"),
+		filepath.Join(cwd, ".autopentest", "plugins"),
 		filepath.Join(cwd, "plugins"),
 	}
 }
@@ -396,7 +396,7 @@ func createHookHandler(pluginName, command string, config map[string]interface{}
 		}
 
 		// For now, just log the hook execution
-		fmt.Printf("[Plugin %s] Hook %s executed: %s\n", pluginName, input.EventName, command)
+		utils.Infof("[Plugin %s] Hook %s executed: %s", pluginName, input.EventName, command)
 
 		return output, nil
 	}
@@ -428,10 +428,9 @@ type MarketplaceClient struct {
 
 // NewMarketplaceClient creates a new marketplace client.
 func NewMarketplaceClient() *MarketplaceClient {
-	home, _ := os.UserHomeDir()
 	return &MarketplaceClient{
 		repositories: make(map[string]types.PluginRepository),
-		cacheDir:     filepath.Join(home, ".claude", "plugin-cache"),
+		cacheDir:     filepath.Join(utils.GetAutoPentestCacheHome(), "plugin-cache"),
 	}
 }
 
@@ -533,7 +532,7 @@ func NewPluginCommandWrapper(pluginName, cmdName, description, handler string) *
 // Execute executes the plugin command.
 func (c *PluginCommandWrapper) Execute(ctx context.Context, args []string) error {
 	// Placeholder - in production this would execute the handler script
-	fmt.Printf("[Plugin %s] Command %s executed with args: %v\n", c.pluginName, c.name, args)
+	utils.Infof("[Plugin %s] Command %s executed with args: %v", c.pluginName, c.name, args)
 	return nil
 }
 
@@ -717,8 +716,7 @@ func InstallPluginFromSource(ctx context.Context, source string, store *types.Ap
 
 // CleanupPluginCache cleans up the plugin cache.
 func CleanupPluginCache() error {
-	home, _ := os.UserHomeDir()
-	cacheDir := filepath.Join(home, ".claude", "plugin-cache")
+	cacheDir := filepath.Join(utils.GetAutoPentestCacheHome(), "plugin-cache")
 
 	// Remove old cached plugins (older than 30 days)
 	entries, err := os.ReadDir(cacheDir)

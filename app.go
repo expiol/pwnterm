@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"claude-code-go/internal/desktop"
-	"claude-code-go/internal/memory"
-	"claude-code-go/internal/services"
+	"autopentest-go/internal/desktop"
+	"autopentest-go/internal/memory"
+	"autopentest-go/internal/services"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )

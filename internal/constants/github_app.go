@@ -5,8 +5,8 @@ package constants
 // PRTitle is the title for the GitHub PR that adds AutoPentest Go workflow
 const PRTitle = "Add AutoPentest Go GitHub Workflow"
 
-// GitHubActionSetupDocsURL is the URL to the setup documentation
-const GitHubActionSetupDocsURL = "https://github.com/anthropics/claude-code-action/blob/main/docs/setup.md"
+// GitHubActionSetupDocsURL is the URL to the setup documentation.
+const GitHubActionSetupDocsURL = "https://github.com/autopentest-go/autopentest-go-action/blob/main/docs/setup.md"
 
 // WorkflowContent is the GitHub Actions workflow file content for AutoPentest Go
 const WorkflowContent = `name: AutoPentest Go
@@ -43,7 +43,7 @@ jobs:
 
       - name: Run AutoPentest Go
         id: autopentest
-        uses: anthropics/claude-code-action@v1
+        uses: autopentest-go/autopentest-go-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
 
@@ -55,7 +55,7 @@ jobs:
           # prompt: 'Update the pull request description to include a summary of changes.'
 
           # Optional: Add autopentest_args to customize behavior and configuration
-          # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
+          # See https://github.com/autopentest-go/autopentest-go-action/blob/main/docs/usage.md
           # for available options
           # autopentest_args: '--allowed-tools Bash(gh pr:*)'
 
@@ -100,7 +100,7 @@ Once the workflow is triggered, AutoPentest Go will analyze the comment and surr
 allowed_tools: Bash(npm install),Bash(npm run build),Bash(npm run lint),Bash(npm run test)
 ` + "```" + `
 
-There's more information in the [Claude Code Action repo](https://github.com/anthropics/claude-code-action).
+There's more information in the [AutoPentest Go Action repo](https://github.com/autopentest-go/autopentest-go-action).
 
 After merging this PR, let's try mentioning @autopentest in a comment on any PR to get started!`
 
@@ -140,13 +140,13 @@ jobs:
 
       - name: Run AutoPentest Go Code Review
         id: autopentest-review
-        uses: anthropics/claude-code-action@v1
+        uses: autopentest-go/autopentest-go-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
-          plugins: 'code-review@claude-code-plugins'
+          plugin_marketplaces: 'https://github.com/autopentest-go/autopentest-go.git'
+          plugins: 'code-review@autopentest-go-plugins'
           prompt: '/code-review:code-review ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
-          # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
+          # See https://github.com/autopentest-go/autopentest-go-action/blob/main/docs/usage.md
           # for available options
 
 `

@@ -8,16 +8,16 @@ import (
 type CLISyspromptPrefix string
 
 const (
-	DefaultPrefix                  CLISyspromptPrefix = "You are AutoPentest Go, an AI-powered cybersecurity assistant for offensive security assessment and red team operations."
-	AgentSDKClaudeCodePresetPrefix CLISyspromptPrefix = "You are AutoPentest Go, an AI-powered cybersecurity assistant for offensive security assessment, running within the Agent SDK."
-	AgentSDKPrefix                 CLISyspromptPrefix = "You are an AI agent, built on the Agent SDK."
+	DefaultPrefix             CLISyspromptPrefix = "You are AutoPentest Go, an AI-powered cybersecurity assistant for offensive security assessment and red team operations."
+	AgentSDKAutoPentestPrefix CLISyspromptPrefix = "You are AutoPentest Go, an AI-powered cybersecurity assistant for offensive security assessment, running within the Agent SDK."
+	AgentSDKPrefix            CLISyspromptPrefix = "You are an AI agent, built on the Agent SDK."
 )
 
 // CLISyspromptPrefixes contains all possible CLI sysprompt prefix values
 var CLISyspromptPrefixes = map[CLISyspromptPrefix]bool{
-	DefaultPrefix:                  true,
-	AgentSDKClaudeCodePresetPrefix: true,
-	AgentSDKPrefix:                 true,
+	DefaultPrefix:             true,
+	AgentSDKAutoPentestPrefix: true,
+	AgentSDKPrefix:            true,
 }
 
 // GetCLISyspromptPrefix returns the appropriate CLI sysprompt prefix based on context
@@ -26,7 +26,7 @@ func GetCLISyspromptPrefix(isNonInteractive bool, hasAppendSystemPrompt bool) CL
 	// TODO: Add API provider check when vertex support is added
 	if isNonInteractive {
 		if hasAppendSystemPrompt {
-			return AgentSDKClaudeCodePresetPrefix
+			return AgentSDKAutoPentestPrefix
 		}
 		return AgentSDKPrefix
 	}
@@ -44,7 +44,7 @@ func GetAttributionHeader(fingerprint string) string {
 	}
 
 	version := "1.0.0." + fingerprint // TODO: Use actual version
-	entrypoint := getEnvOrDefault("CLAUDE_CODE_ENTRYPOINT", "unknown")
+	entrypoint := getEnvOrDefault("AUTOPENTEST_ENTRYPOINT", "unknown")
 
 	// TODO: Add native client attestation when supported
 	// TODO: Add workload context when supported
@@ -55,7 +55,7 @@ func GetAttributionHeader(fingerprint string) string {
 
 func isAttributionHeaderEnabled() bool {
 	// Check environment variable
-	val := os.Getenv("CLAUDE_CODE_ATTRIBUTION_HEADER")
+	val := os.Getenv("AUTOPENTEST_ATTRIBUTION_HEADER")
 	if val == "false" || val == "0" || val == "no" {
 		return false
 	}
@@ -63,8 +63,8 @@ func isAttributionHeaderEnabled() bool {
 	return true
 }
 
-// ClaudeCodeDocsMapURL is the URL for the AutoPentest Go docs map
-const ClaudeCodeDocsMapURL = "https://code.claude.com/docs/en/claude_code_docs_map.md"
+// AutoPentestDocsMapURL is the URL for the AutoPentest Go docs map.
+const AutoPentestDocsMapURL = "https://github.com/autopentest-go/autopentest-go"
 
 // GetUnameSR returns OS type and release (similar to uname -sr)
 func GetUnameSR() string {

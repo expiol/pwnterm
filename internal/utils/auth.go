@@ -1,4 +1,4 @@
-// Package utils provides utility functions for the claude-code CLI.
+// Package utils provides utility functions for AutoPentest Go.
 // This file contains authentication utilities.
 package utils
 
@@ -7,12 +7,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"claude-code-go/internal/services/oauth"
+	"autopentest-go/internal/services/oauth"
 )
 
 // APIKeySource represents the source of an API key.
@@ -108,9 +107,9 @@ func (a *AuthManager) SetIsSubscriber(isSubscriber bool) {
 // IsAnthropicAuthEnabled checks if Anthropic auth is enabled.
 func (a *AuthManager) IsAnthropicAuthEnabled() bool {
 	// Check if using 3rd party services
-	if IsEnvTruthy(os.Getenv("CLAUDE_CODE_USE_BEDROCK")) ||
-		IsEnvTruthy(os.Getenv("CLAUDE_CODE_USE_VERTEX")) ||
-		IsEnvTruthy(os.Getenv("CLAUDE_CODE_USE_FOUNDRY")) {
+	if IsEnvTruthy(os.Getenv("AUTOPENTEST_USE_BEDROCK")) ||
+		IsEnvTruthy(os.Getenv("AUTOPENTEST_USE_VERTEX")) ||
+		IsEnvTruthy(os.Getenv("AUTOPENTEST_USE_FOUNDRY")) {
 		return false
 	}
 
@@ -124,8 +123,8 @@ func (a *AuthManager) IsAnthropicAuthEnabled() bool {
 
 // isManagedOAuthContext checks if this is a managed OAuth context.
 func (a *AuthManager) isManagedOAuthContext() bool {
-	return IsEnvTruthy(os.Getenv("CLAUDE_CODE_REMOTE")) ||
-		os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "claude-desktop"
+	return IsEnvTruthy(os.Getenv("AUTOPENTEST_REMOTE")) ||
+		os.Getenv("AUTOPENTEST_ENTRYPOINT") == "claude-desktop"
 }
 
 // GetAPIKeyFromAPIKeyHelper executes the API key helper command to get an API key.
@@ -211,12 +210,7 @@ func (a *AuthManager) GetOAuthClient() *oauth.OAuthClient {
 
 // GetConfigDir returns the config directory.
 func GetConfigDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-
-	configDir := filepath.Join(home, ".claude")
+	configDir := GetAutoPentestConfigHome()
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return "", err
 	}
@@ -249,7 +243,7 @@ func (a *AuthManager) InitializeAuth(ctx context.Context) error {
 	// Load OAuth tokens from file
 	if err := a.LoadOAuthTokens(); err != nil {
 		// Non-fatal error
-		fmt.Fprintf(os.Stderr, "Warning: failed to load OAuth tokens: %v\n", err)
+		Warnf("failed to load OAuth tokens: %v", err)
 	}
 
 	// Check for API key from environment
@@ -261,7 +255,7 @@ func (a *AuthManager) InitializeAuth(ctx context.Context) error {
 	if apiKey := os.Getenv("ANTHROPIC_API_KEY_HELPER"); apiKey != "" {
 		key, err := a.GetAPIKeyFromAPIKeyHelper(ctx)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: API key helper failed: %v\n", err)
+			Warnf("API key helper failed: %v", err)
 		} else if key != "" {
 			a.SetAPIKey(key, APIKeySourceAPIKeyHelper)
 		}

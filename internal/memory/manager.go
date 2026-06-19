@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"claude-code-go/pkg/api"
+	"autopentest-go/pkg/api"
 )
 
 // Manager owns the active conversation memory and session persistence.

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"claude-code-go/internal/constants"
+	"autopentest-go/internal/constants"
 )
 
 func TestConvertToOpenAIRequest(t *testing.T) {
