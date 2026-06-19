@@ -780,8 +780,9 @@ func (a *Service) RemoveToolRepository(id string) error {
 		a.mu.Unlock()
 		return fmt.Errorf("tool repository not found")
 	}
+	// Cancel any in-flight skill job for this repository (once, for any kind).
+	a.cancelToolRepositoryJobLocked(removed.ID)
 	if removed.BuiltIn {
-		a.cancelToolRepositoryJobLocked(removed.ID)
 		removed.Enabled = false
 		removed.Error = ""
 		cwd := a.settings.Cwd
@@ -794,9 +795,6 @@ func (a *Service) RemoveToolRepository(id string) error {
 	}
 	a.settings.ToolRepositories = next
 	cwd := a.settings.Cwd
-	if removed != nil {
-		a.cancelToolRepositoryJobLocked(removed.ID)
-	}
 	err := a.saveSettings(a.settings)
 	a.mu.Unlock()
 	if err != nil {
