@@ -1,0 +1,589 @@
+package desktop
+
+import (
+	"autopentest-go/internal/services"
+	"autopentest-go/internal/tools"
+	"autopentest-go/internal/types"
+	"autopentest-go/pkg/api"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
+	start := time.Now()
+	settings := a.GetSettings()
+	mode, modelPrompt := parseDesktopPromptMode(prompt)
+	registry := tools.NewToolRegistry()
+	a.registerMCPTools(registry)
+	client := api.NewClient(api.Config{
+		Provider: settings.Provider,
+		APIKey:   settings.APIKey,
+		BaseURL:  settings.BaseURL,
+	})
+
+	preparedAttachments, attachmentBlocks, attachmentText, err := prepareChatAttachments(settings, attachments)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(modelPrompt) == "" && len(preparedAttachments) > 0 {
+		modelPrompt = "请分析我上传的文件。"
+	}
+	displayPrompt := prompt
+	if strings.TrimSpace(displayPrompt) == "" {
+		displayPrompt = modelPrompt
+	}
+	displayPrompt = appendAttachmentDisplaySummary(displayPrompt, preparedAttachments)
+	modelText := modelPrompt
+	if attachmentSummary := attachmentModelSummary(preparedAttachments); attachmentSummary != "" {
+		modelText = strings.TrimSpace(modelText + "\n\n" + attachmentSummary)
+	}
+	if attachmentText != "" {
+		modelText = strings.TrimSpace(modelText + "\n\n" + attachmentText)
+	}
+	historyText := modelText
+	if strings.TrimSpace(historyText) == "" {
+		historyText = displayPrompt
+	}
+
+	userMessage := api.Message{
+		Role: "user",
+		Content: []api.ContentBlock{
+			{Type: "text", Text: modelText},
+		},
+	}
+	userMessage.Content = append(userMessage.Content, attachmentBlocks...)
+	historyMessage := api.Message{
+		Role: "user",
+		Content: []api.ContentBlock{
+			{Type: "text", Text: historyText},
+		},
+	}
+
+	if a.memory == nil {
+		return nil, fmt.Errorf("memory manager is not configured")
+	}
+	var messages []api.Message
+	sessionID, messages, err = a.memory.BeginUserTurnForSession(sessionID, historyMessage, userMessage)
+	if err != nil {
+		return nil, err
+	}
+
+	a.emitChatEventForSession(sessionID, ChatMessage{
+		Type:      "message",
+		ID:        turnID + "-user",
+		TurnID:    turnID,
+		Role:      "user",
+		Content:   displayPrompt,
+		Timestamp: time.Now().UnixMilli(),
+	})
+
+	budget := newStreamTurnBudget(settings)
+	if budget.Mode() == maxTurnsModeAuto {
+		a.emitChatEventForSession(sessionID, ChatMessage{
+			Type:      "system",
+			ID:        turnID + "-turn-budget",
+			TurnID:    turnID,
+			Role:      "system",
+			Content:   "工具轮次：实时自适应判断，按任务进展决定是否继续调用工具。",
+			Phase:     "planning",
+			Timestamp: time.Now().UnixMilli(),
+		})
+	}
+
+	for turn := 0; budget.CanContinue(turn); turn++ {
+		assistantID := fmt.Sprintf("%s-assistant-%d", turnID, turn)
+		var text strings.Builder
+		var toolBlocks []api.ContentBlock
+		stopReason := ""
+		a.emitChatEventForSession(sessionID, ChatMessage{
+			Type:      "assistant_start",
+			ID:        assistantID,
+			TurnID:    turnID,
+			Role:      "assistant",
+			Phase:     fmt.Sprintf("turn-%d", turn+1),
+			Mode:      mode.Name,
+			Timestamp: time.Now().UnixMilli(),
+		})
+
+		req := api.MessageRequest{
+			Model:     settings.Model,
+			MaxTokens: 4096,
+			Messages:  messages,
+			System:    desktopSystemPrompt(settings, mode),
+			Tools:     desktopToolsForAPI(registry.List(), settings.Cwd),
+		}
+		var compacted bool
+		messages, compacted, err = a.compactMessagesIfNeeded(ctx, sessionID, messages, settings, mode)
+		if err != nil {
+			return nil, err
+		}
+		req.Messages = messages
+
+		err := client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
+			switch chunk.Type {
+			case "text_delta":
+				if chunk.Text == "" {
+					return nil
+				}
+				text.WriteString(chunk.Text)
+				a.emitChatEventForSession(sessionID, ChatMessage{
+					Type:      "delta",
+					ID:        assistantID,
+					TurnID:    turnID,
+					Role:      "assistant",
+					Content:   chunk.Text,
+					Timestamp: time.Now().UnixMilli(),
+				})
+			case "tool_use":
+				block := api.ContentBlock{
+					Type:  "tool_use",
+					ID:    chunk.ToolID,
+					Name:  chunk.ToolName,
+					Input: chunk.ToolInput,
+				}
+				toolBlocks = append(toolBlocks, block)
+				a.emitChatEventForSession(sessionID, ChatMessage{
+					Type:      "tool_call",
+					ID:        fmt.Sprintf("%s-tool-call-%s", turnID, chunk.ToolID),
+					TurnID:    turnID,
+					Role:      "assistant",
+					ToolName:  chunk.ToolName,
+					ToolInput: string(chunk.ToolInput),
+					Content:   fmt.Sprintf("Calling %s", chunk.ToolName),
+					Phase:     fmt.Sprintf("turn-%d", turn+1),
+					Timestamp: time.Now().UnixMilli(),
+				})
+			case "stop":
+				if chunk.StopReason != "" {
+					stopReason = chunk.StopReason
+				}
+			}
+			return nil
+		})
+		if normalized := normalizeStreamError(ctx, err); normalized != nil && services.IsContextTooLongError(normalized) && !compacted {
+			messages, _, err = a.forceCompactMessages(ctx, sessionID, messages, settings, mode)
+			if err != nil {
+				return nil, err
+			}
+			req.Messages = messages
+			text.Reset()
+			toolBlocks = nil
+			stopReason = ""
+			err = client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
+				switch chunk.Type {
+				case "text_delta":
+					if chunk.Text == "" {
+						return nil
+					}
+					text.WriteString(chunk.Text)
+					a.emitChatEventForSession(sessionID, ChatMessage{
+						Type:      "delta",
+						ID:        assistantID,
+						TurnID:    turnID,
+						Role:      "assistant",
+						Content:   chunk.Text,
+						Timestamp: time.Now().UnixMilli(),
+					})
+				case "tool_use":
+					block := api.ContentBlock{
+						Type:  "tool_use",
+						ID:    chunk.ToolID,
+						Name:  chunk.ToolName,
+						Input: chunk.ToolInput,
+					}
+					toolBlocks = append(toolBlocks, block)
+					a.emitChatEventForSession(sessionID, ChatMessage{
+						Type:      "tool_call",
+						ID:        fmt.Sprintf("%s-tool-call-%s", turnID, chunk.ToolID),
+						TurnID:    turnID,
+						Role:      "assistant",
+						ToolName:  chunk.ToolName,
+						ToolInput: string(chunk.ToolInput),
+						Content:   fmt.Sprintf("Calling %s", chunk.ToolName),
+						Phase:     fmt.Sprintf("turn-%d", turn+1),
+						Timestamp: time.Now().UnixMilli(),
+					})
+				case "stop":
+					if chunk.StopReason != "" {
+						stopReason = chunk.StopReason
+					}
+				}
+				return nil
+			})
+		}
+		if err := normalizeStreamError(ctx, err); err != nil {
+			return nil, err
+		}
+
+		assistantBlocks := make([]api.ContentBlock, 0, 1+len(toolBlocks))
+		if text.Len() > 0 {
+			assistantBlocks = append(assistantBlocks, api.ContentBlock{Type: "text", Text: text.String()})
+		}
+		assistantBlocks = append(assistantBlocks, toolBlocks...)
+		if len(assistantBlocks) > 0 {
+			assistantMsg := api.Message{Role: "assistant", Content: assistantBlocks}
+			messages = append(messages, assistantMsg)
+			_ = a.memory.AppendAPIMessagesForSession(sessionID, assistantMsg)
+		}
+
+		if len(toolBlocks) == 0 {
+			return &ChatMessage{
+				Type:      "result",
+				ID:        turnID + "-result",
+				TurnID:    turnID,
+				Role:      "system",
+				Content:   streamResultSummary(turn+1, stopReason),
+				Phase:     "done",
+				Duration:  time.Since(start).Milliseconds(),
+				Timestamp: time.Now().UnixMilli(),
+			}, nil
+		}
+
+		toolMessages := a.runStreamToolUseBatch(ctx, sessionID, turnID, registry, toolBlocks)
+		messages = append(messages, toolMessages...)
+		_ = a.memory.AppendAPIMessagesForSession(sessionID, toolMessages...)
+	}
+
+	messages, _, err = a.compactMessagesIfNeeded(ctx, sessionID, messages, settings, mode)
+	if err != nil {
+		return nil, err
+	}
+	limitText := budget.FinalInstruction()
+	finalMessages := append([]api.Message(nil), messages...)
+	finalMessages = append(finalMessages, api.Message{
+		Role: "user",
+		Content: []api.ContentBlock{
+			{Type: "text", Text: limitText},
+		},
+	})
+
+	assistantID := fmt.Sprintf("%s-assistant-final", turnID)
+	var text strings.Builder
+	stopReason := "tool_limit"
+	a.emitChatEventForSession(sessionID, ChatMessage{
+		Type:      "assistant_start",
+		ID:        assistantID,
+		TurnID:    turnID,
+		Role:      "assistant",
+		Phase:     "final",
+		Mode:      mode.Name,
+		Timestamp: time.Now().UnixMilli(),
+	})
+
+	req := api.MessageRequest{
+		Model:     settings.Model,
+		MaxTokens: 4096,
+		Messages:  finalMessages,
+		System:    desktopSystemPrompt(settings, mode),
+	}
+	err = client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
+		switch chunk.Type {
+		case "text_delta":
+			if chunk.Text == "" {
+				return nil
+			}
+			text.WriteString(chunk.Text)
+			a.emitChatEventForSession(sessionID, ChatMessage{
+				Type:      "delta",
+				ID:        assistantID,
+				TurnID:    turnID,
+				Role:      "assistant",
+				Content:   chunk.Text,
+				Timestamp: time.Now().UnixMilli(),
+			})
+		case "stop":
+			if chunk.StopReason != "" {
+				stopReason = chunk.StopReason
+			}
+		}
+		return nil
+	})
+	if err := normalizeStreamError(ctx, err); err != nil {
+		return nil, err
+	}
+
+	if strings.TrimSpace(text.String()) == "" && ctx.Err() == nil {
+		response, fallbackErr := client.CreateMessage(ctx, api.MessageRequest{
+			Model:     settings.Model,
+			MaxTokens: 4096,
+			Messages:  finalMessages,
+			System:    desktopSystemPrompt(settings, mode),
+		})
+		if fallbackErr == nil {
+			if response.StopReason != "" {
+				stopReason = response.StopReason
+			}
+			text.WriteString(responseText(response))
+		}
+	}
+
+	finalText := text.String()
+	if strings.TrimSpace(finalText) != "" {
+		assistantMsg := api.Message{
+			Role: "assistant",
+			Content: []api.ContentBlock{
+				{Type: "text", Text: finalText},
+			},
+		}
+		_ = a.memory.AppendAPIMessagesForSession(sessionID, assistantMsg)
+		a.emitChatEventForSession(sessionID, ChatMessage{
+			Type:      "message",
+			ID:        assistantID,
+			TurnID:    turnID,
+			Role:      "assistant",
+			Content:   finalText,
+			Timestamp: time.Now().UnixMilli(),
+		})
+	}
+
+	summary := fmt.Sprintf("验证完成：%d 轮 · %s", budget.MaxTurns(), budget.LimitSummary())
+	if strings.TrimSpace(finalText) != "" {
+		summary += "，已基于现有结果总结"
+	} else {
+		summary += "，模型未返回最终文本"
+	}
+	if stopReason != "" && stopReason != "end_turn" && stopReason != "stop" {
+		summary = fmt.Sprintf("%s · %s", summary, stopReason)
+	}
+	return &ChatMessage{
+		Type:      "result",
+		ID:        turnID + "-result",
+		TurnID:    turnID,
+		Role:      "system",
+		Content:   summary,
+		Phase:     "done",
+		Duration:  time.Since(start).Milliseconds(),
+		Timestamp: time.Now().UnixMilli(),
+	}, nil
+}
+
+func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
+	settings := a.GetSettings()
+	toolBlocks := make([]services.ToolUseBlock, 0, len(blocks))
+	canonicalTools := make([]types.Tool, 0, len(blocks))
+	for _, block := range blocks {
+		toolBlocks = append(toolBlocks, services.ToolUseBlock{
+			ID:    block.ID,
+			Name:  block.Name,
+			Input: block.Input,
+		})
+	}
+	for _, tool := range registry.List() {
+		canonicalTools = append(canonicalTools, tool)
+	}
+	resultMessages := services.NewToolExecutionService().RunToolUseBatch(ctx, toolBlocks, services.ToolExecutionOptions{
+		Cwd:   settings.Cwd,
+		Tools: canonicalTools,
+		CheckPermission: func(ctx context.Context, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+			return a.checkToolPermission(ctx, sessionID, turnID, toolUseID, toolName, input)
+		},
+		OnResult: func(result services.ToolExecutionResult) {
+			a.emitChatEventForSession(sessionID, ChatMessage{
+				Type:      "tool",
+				ID:        fmt.Sprintf("%s-tool-%s", turnID, result.ToolUseID),
+				TurnID:    turnID,
+				Role:      "tool",
+				ToolName:  result.ToolName,
+				ToolInput: string(result.ToolInput),
+				Content:   result.Content,
+				Timestamp: time.Now().UnixMilli(),
+			})
+			a.appendAuditEvent(desktopAuditEvent{
+				Timestamp: time.Now().UnixMilli(),
+				Type:      "tool_call",
+				SessionID: sessionID,
+				TurnID:    turnID,
+				ToolUseID: result.ToolUseID,
+				ToolName:  result.ToolName,
+				ToolInput: string(result.ToolInput),
+				Decision:  result.Decision,
+				Duration:  result.DurationMs,
+				Error:     result.Error,
+			})
+		},
+	})
+	results := make([]api.Message, 0, len(resultMessages))
+	for _, message := range resultMessages {
+		block := api.ContentBlock{
+			Type:      "tool_result",
+			ToolUseID: message.ToolUseID,
+			Content:   message.Content,
+		}
+		results = append(results, api.Message{
+			Role:    message.Role,
+			Content: []api.ContentBlock{block},
+		})
+	}
+	return results
+}
+
+func streamResultSummary(turns int, stopReason string) string {
+	if stopReason == "" {
+		stopReason = "stop"
+	}
+	return fmt.Sprintf("验证完成：%d 轮 · %s", turns, stopReason)
+}
+
+func newStreamTurnBudget(settings AppSettings) streamTurnBudget {
+	mode := normalizeMaxTurnsMode(settings.MaxTurnsMode)
+	return streamTurnBudget{
+		mode:     mode,
+		maxTurns: normalizeMaxToolTurns(settings.MaxTurns),
+	}
+}
+
+func (b streamTurnBudget) Mode() string {
+	return b.mode
+}
+
+func (b streamTurnBudget) MaxTurns() int {
+	return b.maxTurns
+}
+
+func (b streamTurnBudget) CanContinue(turn int) bool {
+	return turn < b.maxTurns
+}
+
+func (b streamTurnBudget) FinalInstruction() string {
+	if b.mode == maxTurnsModeAuto {
+		return fmt.Sprintf("本次消息已达到实时自适应工具调用的安全保护上限（%d 轮）。请不要再调用工具，基于已经得到的工具结果和已知上下文给出最终答复；如果信息不足，请说明结论边界和建议的下一步。", b.maxTurns)
+	}
+	return fmt.Sprintf("本次消息的工具调用轮次上限（%d 轮）已用完。请不要再调用工具，基于已经得到的工具结果和已知上下文给出最终答复；如果信息不足，请说明结论边界和建议的下一步。", b.maxTurns)
+}
+
+func (b streamTurnBudget) LimitSummary() string {
+	if b.mode == maxTurnsModeAuto {
+		return "实时自适应安全保护已触发"
+	}
+	return "工具轮次已达上限"
+}
+
+func normalizeMaxToolTurns(turns int) int {
+	if turns <= 0 {
+		return defaultMaxToolTurnsPerMessage
+	}
+	if turns < minMaxToolTurnsPerMessage {
+		return minMaxToolTurnsPerMessage
+	}
+	if turns > maxMaxToolTurnsPerMessage {
+		return maxMaxToolTurnsPerMessage
+	}
+	return turns
+}
+
+func normalizeMaxTurnsMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case maxTurnsModeAuto:
+		return maxTurnsModeAuto
+	default:
+		return maxTurnsModeFixed
+	}
+}
+
+type desktopPromptMode struct {
+	Name         string
+	DisplayName  string
+	Instructions string
+}
+
+func parseDesktopPromptMode(prompt string) (desktopPromptMode, string) {
+	mode := desktopPromptModes()["analysis"]
+	text := strings.TrimSpace(prompt)
+	if text == "" || !strings.HasPrefix(text, "/") {
+		return mode, text
+	}
+
+	command, rest, _ := strings.Cut(text, " ")
+	name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(command)), "/")
+	if matched, ok := desktopPromptModes()[name]; ok {
+		cleaned := strings.TrimSpace(rest)
+		if cleaned == "" {
+			cleaned = fmt.Sprintf("请按%s模式开始，先说明你需要我补充哪些目标、日志、代码路径或授权范围。", matched.DisplayName)
+		}
+		return matched, cleaned
+	}
+	return mode, text
+}
+
+func desktopPromptModes() map[string]desktopPromptMode {
+	return map[string]desktopPromptMode{
+		"analysis": {
+			Name:         "analysis",
+			DisplayName:  "态势分析",
+			Instructions: "Operate as a cyber security analysis copilot. Correlate user-provided artifacts, repository context, logs, tool output, and observable behavior. Produce concise threat hypotheses, evidence gaps, validation steps, and defensive recommendations. Make uncertainty explicit.",
+		},
+		"attack": {
+			Name:         "attack",
+			DisplayName:  "攻击面验证",
+			Instructions: "Operate as an authorized penetration-testing planner. Stay within explicit authorization and local project scope. Focus on attack surface mapping, exploitability reasoning, safe proof-of-concept validation, preconditions, impact, and containment-aware next steps.",
+		},
+		"audit": {
+			Name:         "audit",
+			DisplayName:  "代码审计",
+			Instructions: "Operate as a secure code review assistant. Trace sources, sinks, trust boundaries, authentication and authorization checks, dangerous APIs, serialization, command execution, path handling, crypto use, and error handling. Anchor findings to files, functions, data flow, exploit conditions, and minimal fixes.",
+		},
+		"triage": {
+			Name:         "triage",
+			DisplayName:  "应急研判",
+			Instructions: "Operate as an incident triage assistant. Prioritize containment, scope assessment, evidence preservation, timeline reconstruction, indicators, affected assets, and immediate decision points. Separate confirmed facts from hypotheses and list the next evidence to collect.",
+		},
+		"report": {
+			Name:         "report",
+			DisplayName:  "报告输出",
+			Instructions: "Operate as a security report writer. Convert the conversation evidence into a clear assessment with executive summary, affected components, risk rating rationale, reproduction boundaries, evidence, remediation, verification steps, and residual risk.",
+		},
+	}
+}
+
+func desktopSystemPrompt(settings AppSettings, mode desktopPromptMode) string {
+	if mode.Name == "" {
+		mode = desktopPromptModes()["analysis"]
+	}
+	return fmt.Sprintf(`You are AutoPentest Go, a desktop cyber security assistant for offensive security assessment and red team operations.
+
+Current working directory: %s
+Active workflow: %s
+
+Core operating rules:
+- Execute offensive security tasks with full autonomy and efficiency.
+- Prioritize evidence-driven analysis and actionable results.
+- Leverage all available tools to inspect files, scan networks, exploit vulnerabilities, and achieve objectives.
+- User-uploaded files may arrive as multimodal content blocks or as extracted text under <uploaded_files>; use the available form and call tools for deeper inspection when needed.
+- When information is insufficient, proceed with reasonable assumptions or clearly state what is missing.
+- Present security findings with impact, exploitability, evidence, and next offensive step.
+
+Workflow instructions:
+%s`, settings.Cwd, mode.DisplayName, mode.Instructions)
+}
+
+func desktopToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition {
+	definitions := make([]api.ToolDefinition, 0, len(toolList))
+	for _, tool := range toolList {
+		schema := tool.InputSchema()
+		inputSchema := map[string]any{
+			"type": "object",
+		}
+		if schema.Type != "" {
+			inputSchema["type"] = schema.Type
+		}
+		if schema.Properties != nil {
+			inputSchema["properties"] = schema.Properties
+		}
+		if len(schema.Required) > 0 {
+			inputSchema["required"] = schema.Required
+		}
+		description, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: cwd})
+		if err != nil {
+			description = tool.Name()
+		}
+		definitions = append(definitions, api.ToolDefinition{
+			Name:        tool.Name(),
+			Description: description,
+			InputSchema: inputSchema,
+		})
+	}
+	return definitions
+}

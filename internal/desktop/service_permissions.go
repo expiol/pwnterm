@@ -1,0 +1,319 @@
+package desktop
+
+import (
+	"autopentest-go/internal/types"
+	"autopentest-go/internal/utils"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	ruleContent := permissionRuleContent(toolName, input)
+	riskLevel, riskReason := a.classifyToolRisk(toolName, input)
+	settings := a.GetSettings()
+	start := time.Now()
+
+	audit := desktopAuditEvent{
+		Timestamp: time.Now().UnixMilli(),
+		Type:      "permission_decision",
+		SessionID: sessionID,
+		TurnID:    turnID,
+		ToolUseID: toolUseID,
+		ToolName:  toolName,
+		ToolInput: string(input),
+		RiskLevel: string(riskLevel),
+		Reason:    riskReason,
+	}
+	defer func() {
+		audit.Duration = time.Since(start).Milliseconds()
+		a.appendAuditEvent(audit)
+	}()
+
+	if settings.PermissionMode == desktopPermissionModeFull {
+		audit.Decision = "allow"
+		audit.Behavior = string(types.PermissionBehaviorAllow)
+		audit.Source = "full_access"
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
+
+	if err := a.validateToolScope(toolName, input); err != nil {
+		audit.Decision = "deny"
+		audit.Behavior = string(types.PermissionBehaviorDeny)
+		audit.Source = "sandbox"
+		audit.Error = err.Error()
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  err.Error(),
+		}, nil
+	}
+
+	toolCtx := &types.ToolContext{ToolUseId: toolUseID}
+	a.mu.Lock()
+	if a.permissionManager == nil {
+		a.configurePermissionManagerLocked()
+	}
+	manager := a.permissionManager
+	a.mu.Unlock()
+
+	permission, err := manager.CheckPermission(ctx, toolName, input, toolCtx)
+	if err != nil {
+		audit.Decision = "deny"
+		audit.Behavior = string(types.PermissionBehaviorDeny)
+		audit.Source = "manager_error"
+		audit.Error = err.Error()
+		return nil, err
+	}
+	if permission != nil {
+		audit.Behavior = string(permission.Behavior)
+		if permission.DecisionReason != nil && permission.DecisionReason.Type != "" {
+			audit.Source = permission.DecisionReason.Type
+		}
+	}
+
+	if permission != nil && permission.Behavior == types.PermissionBehaviorDeny {
+		audit.Decision = "deny"
+		return &types.PermissionDecision{
+			Behavior:       types.PermissionBehaviorDeny,
+			Message:        nonEmpty(permission.Message, fmt.Sprintf("Permission denied for %s", toolName)),
+			DecisionReason: permission.DecisionReason,
+		}, nil
+	}
+
+	requiresPrompt := permission == nil || permission.Behavior == types.PermissionBehaviorAsk
+	if settings.PermissionMode == desktopPermissionModeApprove {
+		requiresPrompt = riskLevel == types.RiskLevelHigh
+		audit.Source = "approve_for_me"
+	}
+	if riskLevel == types.RiskLevelHigh && settings.DangerousCommandConfirm {
+		requiresPrompt = true
+		audit.Source = "dangerous_command"
+	}
+	if !requiresPrompt {
+		audit.Decision = "allow"
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
+
+	request := DesktopPermissionRequest{
+		ID:          fmt.Sprintf("perm-%d", time.Now().UnixNano()),
+		SessionID:   sessionID,
+		TurnID:      turnID,
+		ToolUseID:   toolUseID,
+		ToolName:    toolName,
+		ToolInput:   string(input),
+		RuleContent: ruleContent,
+		Message:     permissionPromptMessage(toolName, riskLevel, riskReason),
+		RiskLevel:   string(riskLevel),
+		RiskReason:  riskReason,
+		Dangerous:   riskLevel == types.RiskLevelHigh,
+		Timestamp:   time.Now().UnixMilli(),
+	}
+	decision, err := a.requestPermission(ctx, request)
+	if err != nil {
+		audit.Decision = "deny"
+		audit.Behavior = string(types.PermissionBehaviorDeny)
+		audit.Source = "prompt"
+		audit.Error = err.Error()
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  err.Error(),
+		}, nil
+	}
+
+	audit.Decision = decision.Decision
+	audit.Source = "prompt"
+	if decision.Decision == "deny" {
+		message := fmt.Sprintf("Permission denied for %s", toolName)
+		if decision.Feedback != "" {
+			message = fmt.Sprintf("%s. User feedback: %s", message, decision.Feedback)
+		}
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  message,
+		}, nil
+	}
+
+	if decision.Scope == "session" || decision.Scope == "project" {
+		if err := a.rememberPermissionDecision(decision.Scope, types.PermissionBehaviorAllow, toolName, ruleContent); err != nil {
+			audit.Error = err.Error()
+		}
+	}
+	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+}
+
+func (a *Service) requestPermission(ctx context.Context, request DesktopPermissionRequest) (DesktopPermissionDecision, error) {
+	ch := make(chan DesktopPermissionDecision, 1)
+	a.mu.Lock()
+	if a.pendingPermissions == nil {
+		a.pendingPermissions = make(map[string]chan DesktopPermissionDecision)
+	}
+	a.pendingPermissions[request.ID] = ch
+	a.mu.Unlock()
+
+	a.mu.Lock()
+	emit := a.events.EmitPermissionRequest
+	a.mu.Unlock()
+	if emit == nil {
+		a.mu.Lock()
+		delete(a.pendingPermissions, request.ID)
+		a.mu.Unlock()
+		return DesktopPermissionDecision{}, fmt.Errorf("permission request cannot be approved without desktop UI")
+	}
+	emit(request)
+
+	select {
+	case decision := <-ch:
+		a.mu.Lock()
+		delete(a.pendingPermissions, request.ID)
+		a.mu.Unlock()
+		decision.Decision = strings.ToLower(strings.TrimSpace(decision.Decision))
+		decision.Scope = strings.ToLower(strings.TrimSpace(decision.Scope))
+		if decision.Scope == "" {
+			decision.Scope = "once"
+		}
+		decision.Feedback = strings.TrimSpace(decision.Feedback)
+		return decision, nil
+	case <-ctx.Done():
+		a.mu.Lock()
+		delete(a.pendingPermissions, request.ID)
+		a.mu.Unlock()
+		return DesktopPermissionDecision{}, fmt.Errorf("permission request cancelled")
+	case <-time.After(10 * time.Minute):
+		a.mu.Lock()
+		delete(a.pendingPermissions, request.ID)
+		a.mu.Unlock()
+		return DesktopPermissionDecision{}, fmt.Errorf("permission request timed out")
+	}
+}
+
+func (a *Service) rememberPermissionDecision(scope string, behavior types.PermissionBehavior, toolName, ruleContent string) error {
+	rule := DesktopPermissionRule{
+		ID:          fmt.Sprintf("rule-%d", time.Now().UnixNano()),
+		Source:      normalizedRuleSource(scope, "session"),
+		Behavior:    string(behavior),
+		ToolName:    toolName,
+		RuleContent: ruleContent,
+		CreatedAt:   time.Now().UnixMilli(),
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if scope == "project" {
+		a.settings.PermissionRules = upsertPermissionRule(a.settings.PermissionRules, rule)
+		a.settings.PermissionRules = normalizeDesktopPermissionRules(a.settings.PermissionRules, "project")
+		a.configurePermissionManagerLocked()
+		return a.saveSettings(a.settings)
+	}
+	a.sessionPermissionRules = upsertPermissionRule(a.sessionPermissionRules, rule)
+	a.sessionPermissionRules = normalizeDesktopPermissionRules(a.sessionPermissionRules, "session")
+	a.configurePermissionManagerLocked()
+	return nil
+}
+
+func (a *Service) configurePermissionManagerLocked() {
+	manager := utils.NewPermissionManager()
+	settings := a.withResolvedDefaults(a.settings)
+	manager.SetMode(toInternalPermissionMode(settings.PermissionMode))
+	if settings.Cwd != "" {
+		manager.AddWorkingDirectory(settings.Cwd, types.SourceProjectSettings)
+	}
+
+	for _, rule := range normalizeDesktopPermissionRules(settings.PermissionRules, "project") {
+		addRuleToPermissionManager(manager, rule)
+	}
+	for _, rule := range normalizeDesktopPermissionRules(a.sessionPermissionRules, "session") {
+		addRuleToPermissionManager(manager, rule)
+	}
+	a.permissionManager = manager
+}
+
+func addRuleToPermissionManager(manager *utils.PermissionManager, rule DesktopPermissionRule) {
+	ruleText := formatDesktopPermissionRule(rule)
+	source := toInternalRuleSource(rule.Source)
+	switch strings.ToLower(rule.Behavior) {
+	case "allow":
+		manager.AddAllowRule(source, ruleText)
+	case "deny":
+		manager.AddDenyRule(source, ruleText)
+	case "ask":
+		manager.AddAskRule(source, ruleText)
+	}
+}
+
+func (a *Service) validateToolScope(toolName string, input json.RawMessage) error {
+	settings := a.GetSettings()
+	if settings.PermissionMode == desktopPermissionModeFull || settings.SandboxMode == "off" {
+		return nil
+	}
+	if toolName == "Bash" {
+		var args struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(input, &args); err == nil && args.Command != "" {
+			security := utils.BashCommandIsSafe(args.Command)
+			if security.Behavior == "deny" {
+				return fmt.Errorf("command blocked by shell safety policy: %s", security.Message)
+			}
+			if settings.SandboxMode == "strict" && commandEscapesWorkspace(args.Command) {
+				return fmt.Errorf("sandbox blocked command outside workspace scope")
+			}
+		}
+	}
+	for _, path := range extractToolPaths(input) {
+		if err := pathWithinWorkspace(path, settings.Cwd); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Service) classifyToolRisk(toolName string, input json.RawMessage) (types.RiskLevel, string) {
+	if toolName == "Bash" {
+		var args struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(input, &args); err == nil {
+			manager := a.permissionManager
+			if manager == nil {
+				manager = utils.NewPermissionManager()
+			}
+			return manager.ClassifyBashCommand(args.Command)
+		}
+		return types.RiskLevelMedium, "Unable to parse command"
+	}
+	if toolName == "Write" || toolName == "Edit" || toolName == "MultiEdit" {
+		return types.RiskLevelMedium, "Tool may modify local files"
+	}
+	if toolName == "WebFetch" {
+		return types.RiskLevelLow, "Tool accesses network information"
+	}
+	return types.RiskLevelLow, "Standard tool invocation"
+}
+
+func (a *Service) appendAuditEvent(event desktopAuditEvent) {
+	if event.Timestamp == 0 {
+		event.Timestamp = time.Now().UnixMilli()
+	}
+	if event.SessionID == "" {
+		if a.memory != nil {
+			event.SessionID = a.memory.CurrentSessionID()
+		}
+	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(a.auditPath), 0755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(a.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(data, '\n'))
+}
