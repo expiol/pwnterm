@@ -26,7 +26,7 @@ type AnalyticsSink interface {
 }
 
 // EventMetadata represents metadata for analytics events
-type EventMetadata map[string]interface{}
+type EventMetadata map[string]any
 
 // QueuedEvent represents an event in the queue before sink is attached
 type QueuedEvent struct {
@@ -74,8 +74,8 @@ func (s *AnalyticsService) AttachSink(sink AnalyticsSink) {
 
 // LogEvent logs an analytics event (synchronous)
 func (s *AnalyticsService) LogEvent(eventName string, metadata EventMetadata) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if !s.enabled {
 		return
@@ -101,8 +101,8 @@ func (s *AnalyticsService) LogEvent(eventName string, metadata EventMetadata) {
 
 // LogEventAsync logs an analytics event (asynchronous)
 func (s *AnalyticsService) LogEventAsync(ctx context.Context, eventName string, metadata EventMetadata) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if !s.enabled {
 		return nil

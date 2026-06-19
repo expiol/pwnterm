@@ -13,6 +13,7 @@ import (
 
 	"autopentest-go/internal/commands"
 	"autopentest-go/internal/query"
+	"autopentest-go/internal/services"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/ui"
@@ -27,6 +28,9 @@ type App struct {
 	queryEngine   *query.QueryEngine
 	uiModel       *ui.Model
 	apiClient     *api.Client
+	analytics     *services.AnalyticsService
+	notifier      services.TerminalNotification
+	notifyChannel string
 	ctx           context.Context
 	cancel        context.CancelFunc
 	initialPrompt string
@@ -78,6 +82,17 @@ func (a *App) Initialize() error {
 	// Initialize tool registry
 	a.toolRegistry = tools.NewToolRegistry()
 	a.registerTools()
+
+	// Initialize analytics (console sink, opt-in via env) and terminal notifier.
+	a.analytics = services.GetAnalytics()
+	if services.AnalyticsEnabledFromEnv() {
+		a.analytics.AttachSink(services.NewConsoleAnalyticsSink("[analytics]"))
+	} else {
+		a.analytics.SetEnabled(false)
+	}
+	a.notifier = &services.DefaultTerminalNotification{}
+	a.notifyChannel = services.NotifyChannelFromEnv()
+	a.analytics.LogEvent("cli_start", services.EventMetadata{"version": a.version})
 
 	// Initialize API client
 	a.apiClient = api.NewClient(api.Config{
@@ -293,11 +308,40 @@ func (a *App) handleSDKMessage(msg query.SDKMessage) {
 
 // handleResultMessage handles result messages.
 func (a *App) handleResultMessage(msg query.ResultMessage) {
+	if a.analytics != nil {
+		if msg.SessionID != "" {
+			a.analytics.SetSessionID(msg.SessionID)
+		}
+		a.analytics.LogEvent("turn_complete", services.EventMetadata{
+			"is_error":    msg.IsError,
+			"subtype":     msg.Subtype,
+			"num_turns":   msg.NumTurns,
+			"duration_ms": msg.DurationMs,
+		})
+	}
 	if msg.IsError {
 		a.uiModel.AddMessage("system", fmt.Sprintf("Error: %s (subtype: %s)", msg.Result, msg.Subtype))
 	} else {
 		a.uiModel.AddMessage("system", fmt.Sprintf("Completed in %d turns, %.2fs", msg.NumTurns, float64(msg.DurationMs)/1000))
 	}
+	a.notifyTurnComplete(msg)
+}
+
+// notifyTurnComplete fires a terminal notification when a turn finishes.
+func (a *App) notifyTurnComplete(msg query.ResultMessage) {
+	if a.notifier == nil {
+		return
+	}
+	message := fmt.Sprintf("Completed in %d turns, %.1fs", msg.NumTurns, float64(msg.DurationMs)/1000)
+	notifyType := "turn_complete"
+	if msg.IsError {
+		message = "Turn failed: " + msg.Subtype
+		notifyType = "turn_error"
+	}
+	_ = services.SendNotification(services.NotificationOptions{
+		Message:          message,
+		NotificationType: notifyType,
+	}, a.notifier, a.notifyChannel)
 }
 
 // printSDKMessage prints an SDK message in print mode.
@@ -308,6 +352,18 @@ func (a *App) printSDKMessage(msg query.SDKMessage) {
 
 // printResultMessage prints a result message in print mode.
 func (a *App) printResultMessage(msg query.ResultMessage) {
+	if a.analytics != nil {
+		if msg.SessionID != "" {
+			a.analytics.SetSessionID(msg.SessionID)
+		}
+		a.analytics.LogEvent("turn_complete", services.EventMetadata{
+			"is_error":    msg.IsError,
+			"subtype":     msg.Subtype,
+			"num_turns":   msg.NumTurns,
+			"duration_ms": msg.DurationMs,
+			"mode":        "print",
+		})
+	}
 	fmt.Printf("\n--- Result ---\n")
 	fmt.Printf("Status: %s\n", msg.Subtype)
 	fmt.Printf("Duration: %.2fs\n", float64(msg.DurationMs)/1000)

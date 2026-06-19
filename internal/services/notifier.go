@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"autopentest-go/internal/utils"
 )
 
 // NotificationOptions represents options for a notification
@@ -31,12 +33,29 @@ type KittyNotificationOptions struct {
 
 const defaultTitle = "AutoPentest Go"
 
+// NotifyChannelFromEnv returns the preferred notification channel, honoring
+// AUTOPENTEST_NOTIFY_CHANNEL and defaulting to auto-detection.
+func NotifyChannelFromEnv() string {
+	if ch := strings.TrimSpace(os.Getenv("AUTOPENTEST_NOTIFY_CHANNEL")); ch != "" {
+		return ch
+	}
+	return "auto"
+}
+
+// AnalyticsEnabledFromEnv reports whether analytics telemetry is opted in via
+// AUTOPENTEST_ANALYTICS.
+func AnalyticsEnabledFromEnv() bool {
+	return utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_ANALYTICS"))
+}
+
 // SendNotification sends a notification through the configured channel
 func SendNotification(notif NotificationOptions, terminal TerminalNotification, preferredChannel string) error {
 	methodUsed := sendToChannel(preferredChannel, notif, terminal)
 
-	// TODO: Log analytics event
-	_ = methodUsed
+	GetAnalytics().LogEvent("notification", EventMetadata{
+		"method":            methodUsed,
+		"notification_type": notif.NotificationType,
+	})
 
 	return nil
 }
