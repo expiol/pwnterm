@@ -92,6 +92,9 @@ func convertMCPSchema(raw map[string]any) types.ToolInputJSONSchema {
 // initializes the plugin subsystem. It is safe to call once at startup; network
 // connections happen in the background so startup is never blocked.
 func (a *Service) initMCPAndPlugins(ctx context.Context) {
+	// Initialize the shared subsystem fields under the lock so concurrent
+	// accessors (e.g. ensureMCPManager from the settings UI) stay consistent.
+	a.mu.Lock()
 	if a.mcpManager == nil {
 		a.mcpManager = mcp.NewConnectionManager()
 	}
@@ -101,8 +104,12 @@ func (a *Service) initMCPAndPlugins(ctx context.Context) {
 	if a.pluginStore == nil {
 		a.pluginStore = types.NewAppStateStore()
 	}
+	manager := a.mcpManager
+	hookRegistry := a.hookRegistry
+	store := a.pluginStore
+	a.mu.Unlock()
 
-	if err := a.mcpManager.LoadConfig(); err != nil {
+	if err := manager.LoadConfig(); err != nil {
 		a.appendAuditEvent(desktopAuditEvent{
 			Timestamp: time.Now().UnixMilli(),
 			Type:      "mcp_load_config_error",
@@ -113,7 +120,7 @@ func (a *Service) initMCPAndPlugins(ctx context.Context) {
 	// Connect to MCP servers in the background so a slow/unreachable server
 	// never blocks the desktop from starting.
 	go func() {
-		if err := a.mcpManager.ConnectAll(ctx); err != nil {
+		if err := manager.ConnectAll(ctx); err != nil {
 			a.appendAuditEvent(desktopAuditEvent{
 				Timestamp: time.Now().UnixMilli(),
 				Type:      "mcp_connect_error",
@@ -122,7 +129,7 @@ func (a *Service) initMCPAndPlugins(ctx context.Context) {
 		}
 	}()
 
-	if _, err := services.InitializePlugins(ctx, a.pluginStore, a.mcpManager, a.hookRegistry); err != nil {
+	if _, err := services.InitializePlugins(ctx, store, manager, hookRegistry); err != nil {
 		a.appendAuditEvent(desktopAuditEvent{
 			Timestamp: time.Now().UnixMilli(),
 			Type:      "plugin_init_error",
@@ -134,10 +141,13 @@ func (a *Service) initMCPAndPlugins(ctx context.Context) {
 // registerMCPTools adds all currently-available MCP tools to a per-turn
 // registry so they are offered to the model and routed through CallTool on use.
 func (a *Service) registerMCPTools(registry *tools.Registry) {
-	if a.mcpManager == nil || registry == nil {
+	a.mu.Lock()
+	manager := a.mcpManager
+	a.mu.Unlock()
+	if manager == nil || registry == nil {
 		return
 	}
-	for _, serialized := range a.mcpManager.GetTools() {
-		registry.Register(newMCPTool(a.mcpManager, serialized))
+	for _, serialized := range manager.GetTools() {
+		registry.Register(newMCPTool(manager, serialized))
 	}
 }

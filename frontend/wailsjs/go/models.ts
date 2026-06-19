@@ -291,6 +291,58 @@ export namespace desktop {
 	    }
 	}
 	
+	export class MCPServerInfo {
+	    name: string;
+	    transport: string;
+	    scope: string;
+	    status: string;
+	    command?: string;
+	    url?: string;
+	    toolCount: number;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MCPServerInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.transport = source["transport"];
+	        this.scope = source["scope"];
+	        this.status = source["status"];
+	        this.command = source["command"];
+	        this.url = source["url"];
+	        this.toolCount = source["toolCount"];
+	        this.error = source["error"];
+	    }
+	}
+	export class MCPServerInput {
+	    name: string;
+	    transport: string;
+	    scope?: string;
+	    command?: string;
+	    args?: string[];
+	    env?: Record<string, string>;
+	    url?: string;
+	    headers?: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new MCPServerInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.transport = source["transport"];
+	        this.scope = source["scope"];
+	        this.command = source["command"];
+	        this.args = source["args"];
+	        this.env = source["env"];
+	        this.url = source["url"];
+	        this.headers = source["headers"];
+	    }
+	}
 	export class SessionTurnRequest {
 	    sessionId?: string;
 	    prompt: string;

@@ -1871,6 +1871,55 @@ svg {
   font-size: 13px;
 }
 
+/* MCP servers settings page */
+.mcp-panel {
+  display: block;
+}
+
+.mcp-panel .form-section {
+  align-items: start;
+}
+
+.mcp-add {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.mcp-add textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.mcp-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mcp-server-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.mcp-server .tool-repo-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.mcp-server .tool-repo-title em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #52625f;
+  background: #eef3f1;
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
 .spin {
   animation: rotate 1s linear infinite;
 }

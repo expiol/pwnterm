@@ -3,6 +3,8 @@
 import {desktop} from '../models';
 import {memory} from '../models';
 
+export function AddMCPServer(arg1:desktop.MCPServerInput):Promise<Array<desktop.MCPServerInfo>>;
+
 export function AddToolRepository(arg1:desktop.ToolRepositoryInput):Promise<desktop.ToolRepository>;
 
 export function DeleteSession(arg1:string):Promise<void>;
@@ -13,13 +15,19 @@ export function GetPermissionRules():Promise<Array<desktop.DesktopPermissionRule
 
 export function GetSettings():Promise<desktop.AppSettings>;
 
+export function ListMCPServers():Promise<Array<desktop.MCPServerInfo>>;
+
 export function ListSessions():Promise<Array<memory.ChatSessionSummary>>;
 
 export function OpenSession(arg1:string):Promise<memory.ChatSession>;
 
 export function PickAttachmentFiles():Promise<Array<desktop.ChatAttachment>>;
 
+export function ReconnectMCPServer(arg1:string):Promise<Array<desktop.MCPServerInfo>>;
+
 export function RefreshToolRepository(arg1:string):Promise<desktop.ToolRepository>;
+
+export function RemoveMCPServer(arg1:string):Promise<Array<desktop.MCPServerInfo>>;
 
 export function RemoveToolRepository(arg1:string):Promise<void>;
 

@@ -31,6 +31,20 @@ const state = {
   streamingBySession: {},
   queuedTurnsBySession: {},
   activeTab: 'chat',
+  settingsPage: 'general',
+  mcpServers: [],
+  mcpServerDraft: {
+    name: '',
+    transport: 'stdio',
+    scope: 'user',
+    command: '',
+    args: '',
+    env: '',
+    url: '',
+    headers: '',
+  },
+  mcpBusy: false,
+  mcpLoaded: false,
   status: '',
   composerText: '',
   composerComposing: false,
@@ -108,6 +122,8 @@ const uiText = {
       settingsGroups: '设置分组',
       generalDetail: '工作空间与语言',
       toolDetail: (count) => `${count} 个外部工具`,
+      mcp: 'MCP 服务',
+      mcpDetail: (count) => `${count} 个 MCP 服务`,
     },
     connection: {
       section: '接入状态',
@@ -252,6 +268,23 @@ const uiText = {
       toolName: '工具名称',
       toolRepository: '仓库地址',
       addTool: '添加',
+      mcpTitle: 'MCP 服务',
+      mcpDescription: '配置 Model Context Protocol 服务。已连接的服务会把它们的工具注入到每一次会话中，模型可直接调用。',
+      mcpServerName: '服务名称',
+      mcpTransport: '传输方式',
+      mcpScope: '作用域',
+      mcpCommand: '启动命令',
+      mcpArgs: '参数（空格分隔）',
+      mcpEnv: '环境变量（KEY=VALUE，每行一个）',
+      mcpUrl: '服务地址',
+      mcpHeaders: '请求头（KEY: VALUE，每行一个）',
+      mcpAdd: '添加服务',
+      mcpRefresh: '刷新',
+      mcpTransportStdio: '本地进程 (stdio)',
+      mcpTransportHttp: 'HTTP',
+      mcpTransportSse: 'SSE',
+      mcpScopeUser: '用户',
+      mcpScopeProject: '项目',
     },
     tools: {
       empty: '尚未添加外部安全工具仓库',
@@ -262,6 +295,27 @@ const uiText = {
       installed: 'Skill 已创建',
       pendingInstall: 'Skill 未创建',
       error: (message) => `异常：${message}`,
+    },
+    mcp: {
+      empty: '尚未配置 MCP 服务',
+      remove: '移除服务',
+      reconnect: '重新连接',
+      toolCount: (count) => `${count} 个工具`,
+      statusConnected: '已连接',
+      statusFailed: '连接失败',
+      statusPending: '待连接',
+      statusDisabled: '已禁用',
+      statusNeedsAuth: '需要认证',
+      missingName: '请输入 MCP 服务名称',
+      missingCommand: '请输入 stdio 服务的启动命令',
+      missingUrl: '请输入服务地址',
+      adding: '正在添加并连接 MCP 服务...',
+      added: 'MCP 服务已添加',
+      addFailed: (error) => `MCP 服务添加失败：${error}`,
+      removed: 'MCP 服务已移除',
+      reconnecting: '正在重新连接 MCP 服务...',
+      reconnected: 'MCP 服务已重新连接',
+      reconnectFailed: (error) => `重新连接失败：${error}`,
     },
     permission: {
       dialogLabel: '工具权限审批',
@@ -354,6 +408,8 @@ const uiText = {
       settingsGroups: 'Settings groups',
       generalDetail: 'Workspace and language',
       toolDetail: (count) => `${count} external tools`,
+      mcp: 'MCP servers',
+      mcpDetail: (count) => `${count} MCP servers`,
     },
     connection: {
       section: 'Connection',
@@ -498,6 +554,23 @@ const uiText = {
       toolName: 'Tool Name',
       toolRepository: 'Repository URL',
       addTool: 'Add',
+      mcpTitle: 'MCP Servers',
+      mcpDescription: 'Configure Model Context Protocol servers. Connected servers inject their tools into every session for the model to call directly.',
+      mcpServerName: 'Server name',
+      mcpTransport: 'Transport',
+      mcpScope: 'Scope',
+      mcpCommand: 'Command',
+      mcpArgs: 'Arguments (space separated)',
+      mcpEnv: 'Environment (KEY=VALUE, one per line)',
+      mcpUrl: 'Server URL',
+      mcpHeaders: 'Headers (KEY: VALUE, one per line)',
+      mcpAdd: 'Add server',
+      mcpRefresh: 'Refresh',
+      mcpTransportStdio: 'Local process (stdio)',
+      mcpTransportHttp: 'HTTP',
+      mcpTransportSse: 'SSE',
+      mcpScopeUser: 'User',
+      mcpScopeProject: 'Project',
     },
     tools: {
       empty: 'No external security tool repositories yet',
@@ -508,6 +581,27 @@ const uiText = {
       installed: 'Skill created',
       pendingInstall: 'Skill not created',
       error: (message) => `Error: ${message}`,
+    },
+    mcp: {
+      empty: 'No MCP servers configured yet',
+      remove: 'Remove server',
+      reconnect: 'Reconnect',
+      toolCount: (count) => `${count} tools`,
+      statusConnected: 'Connected',
+      statusFailed: 'Failed',
+      statusPending: 'Pending',
+      statusDisabled: 'Disabled',
+      statusNeedsAuth: 'Needs auth',
+      missingName: 'Enter an MCP server name',
+      missingCommand: 'Enter the launch command for a stdio server',
+      missingUrl: 'Enter the server URL',
+      adding: 'Adding and connecting MCP server...',
+      added: 'MCP server added',
+      addFailed: (error) => `Failed to add MCP server: ${error}`,
+      removed: 'MCP server removed',
+      reconnecting: 'Reconnecting MCP server...',
+      reconnected: 'MCP server reconnected',
+      reconnectFailed: (error) => `Reconnect failed: ${error}`,
     },
     permission: {
       dialogLabel: 'Tool permission approval',
@@ -898,9 +992,10 @@ function renderSettingsSidebar() {
   const s = state.settings;
   return `
     <nav class="settings-nav" aria-label="${escapeAttr(t('nav.settingsGroups'))}">
-      ${settingsNavItem('settings-general', 'General', t('nav.generalDetail'), iconShield())}
-      ${settingsNavItem('settings-provider', 'Provider', s.provider === 'anthropic' ? 'Anthropic Messages' : 'OpenAI Compatible', iconPulse())}
-      ${settingsNavItem('settings-tool', 'Tool', tf('nav.toolDetail', toolRepositoryCount()), iconTool())}
+      ${settingsNavItem('general', 'General', t('nav.generalDetail'), iconShield())}
+      ${settingsNavItem('provider', 'Provider', s.provider === 'anthropic' ? 'Anthropic Messages' : 'OpenAI Compatible', iconPulse())}
+      ${settingsNavItem('tool', 'Tool', tf('nav.toolDetail', toolRepositoryCount()), iconTool())}
+      ${settingsNavItem('mcp', t('nav.mcp'), tf('nav.mcpDetail', mcpServerCount()), iconServer())}
     </nav>
     <section class="settings-summary">
       <span class="section-label">${t('connection.current')}</span>
@@ -918,9 +1013,10 @@ function renderSettingsSidebar() {
   `;
 }
 
-function settingsNavItem(target, label, detail, icon) {
+function settingsNavItem(page, label, detail, icon) {
+  const active = state.settingsPage === page;
   return `
-    <button class="settings-nav-item" type="button" data-settings-target="${target}" title="${escapeAttr(label)}">
+    <button class="settings-nav-item ${active ? 'active' : ''}" type="button" data-settings-page="${escapeAttr(page)}" title="${escapeAttr(label)}" aria-current="${active ? 'page' : 'false'}">
       ${icon}
       <span>
         <strong>${escapeHtml(label)}</strong>
@@ -928,6 +1024,10 @@ function settingsNavItem(target, label, detail, icon) {
       </span>
     </button>
   `;
+}
+
+function mcpServerCount() {
+  return Array.isArray(state.mcpServers) ? state.mcpServers.length : 0;
 }
 
 function renderHistoryPanel() {
@@ -1235,8 +1335,16 @@ function renderToolResult(message) {
 }
 
 function renderSettings() {
-  const s = state.settings;
-  const permissionModes = getText('settings.permissionModes') || {};
+  const page = state.settingsPage || 'general';
+  const body = page === 'mcp'
+    ? renderMCPSettings()
+    : `
+      <form class="settings-panel" id="settings-form">
+        ${renderSettingsPageSection(page)}
+        <footer class="settings-actions">
+          <p id="settings-status" aria-live="polite">${escapeHtml(state.status || '')}</p>
+        </footer>
+      </form>`;
   return `
     <header class="topbar">
       <div class="topbar-title">
@@ -1247,112 +1355,258 @@ function renderSettings() {
       <button class="ghost-button" id="test-connection">${iconPulse()} ${t('settings.testConnection')}</button>
     </header>
     <section class="settings-page">
-      <form class="settings-panel" id="settings-form">
-        <div class="form-section" id="settings-general">
-          <div>
-            <h3>${t('settings.generalTitle')}</h3>
-            <p>${t('settings.generalDescription')}</p>
-          </div>
-          <div class="settings-grid">
-            <label class="span-2">
-              <span>${t('settings.cwd')}</span>
-              <input name="cwd" value="${escapeAttr(s.cwd)}" />
-            </label>
-            <label>
-              <span>${t('settings.language')}</span>
-              <select name="language">
-                <option value="zh-CN" ${s.language !== 'en-US' ? 'selected' : ''}>${t('settings.zh')}</option>
-                <option value="en-US" ${s.language === 'en-US' ? 'selected' : ''}>${t('settings.en')}</option>
-              </select>
-            </label>
-            <div class="span-2">
-              <span class="field-label">${t('settings.permissionMode')}</span>
-              <div class="permission-mode-grid">
-                ${renderPermissionModeCard('ask', permissionModes.ask?.title || 'Ask for approval', permissionModes.ask?.detail || '', iconHand())}
-                ${renderPermissionModeCard('approve', permissionModes.approve?.title || 'Approve for me', permissionModes.approve?.detail || '', iconSmile())}
-                ${renderPermissionModeCard('full', permissionModes.full?.title || 'Full access', permissionModes.full?.detail || '', iconAlert())}
-              </div>
-            </div>
-            <label>
-              <span>${t('settings.sandboxMode')}</span>
-              <select name="sandboxMode">
-                ${sandboxModeOption('workspace', t('settings.sandboxOptions.workspace'))}
-                ${sandboxModeOption('strict', t('settings.sandboxOptions.strict'))}
-                ${sandboxModeOption('off', t('settings.sandboxOptions.off'))}
-              </select>
-            </label>
-            <label class="toggle-row">
-              <input name="dangerousCommandConfirm" type="checkbox" ${s.dangerousCommandConfirm !== false ? 'checked' : ''} />
-              <span>${t('settings.dangerousConfirm')}</span>
-            </label>
-          </div>
-        </div>
-        <div class="form-section" id="settings-provider">
-          <div>
-            <h3>LLM Provider</h3>
-            <p>${t('settings.providerDescription')}</p>
-          </div>
-          <div class="settings-grid">
-            <label>
-              <span>${t('settings.providerType')}</span>
-              <select name="provider">
-                <option value="openai" ${s.provider === 'openai' ? 'selected' : ''}>${t('settings.openaiCompatible')}</option>
-                <option value="anthropic" ${s.provider === 'anthropic' ? 'selected' : ''}>Anthropic</option>
-              </select>
-            </label>
-            <label>
-              <span>${t('settings.model')}</span>
-              <input name="model" value="${escapeAttr(s.model)}" placeholder="mimo-v2.5-pro" />
-            </label>
-            <label>
-              <span>${t('settings.turnsPolicy')}</span>
-              <select name="maxTurnsMode">
-                <option value="auto" ${s.maxTurnsMode !== 'fixed' ? 'selected' : ''}>${t('settings.turnsAuto')}</option>
-                <option value="fixed" ${s.maxTurnsMode === 'fixed' ? 'selected' : ''}>${t('settings.turnsFixed')}</option>
-              </select>
-            </label>
-            <label>
-              <span data-max-turns-label>${s.maxTurnsMode === 'fixed' ? t('settings.turnsFixedLabel') : t('settings.turnsAutoLabel')}</span>
-              <input name="maxTurns" type="number" min="4" max="120" step="1" value="${escapeAttr(normalizeMaxTurns(s.maxTurns))}" />
-            </label>
-            <label class="span-2">
-              <span>Base URL</span>
-              <input name="baseUrl" value="${escapeAttr(s.baseUrl)}" placeholder="https://api.example.com/v1" />
-            </label>
-            <label class="span-2" id="settings-credentials">
-              <span>API Key / Token</span>
-              <input name="apiKey" value="${escapeAttr(s.apiKey)}" type="password" autocomplete="off" placeholder="${escapeAttr(t('settings.apiKeyPlaceholder'))}" />
-            </label>
+      ${body}
+    </section>
+  `;
+}
+
+function renderSettingsPageSection(page) {
+  switch (page) {
+    case 'provider':
+      return renderProviderSection();
+    case 'tool':
+      return renderToolSection();
+    case 'general':
+    default:
+      return renderGeneralSection();
+  }
+}
+
+function renderGeneralSection() {
+  const s = state.settings;
+  const permissionModes = getText('settings.permissionModes') || {};
+  return `
+    <div class="form-section" id="settings-general">
+      <div>
+        <h3>${t('settings.generalTitle')}</h3>
+        <p>${t('settings.generalDescription')}</p>
+      </div>
+      <div class="settings-grid">
+        <label class="span-2">
+          <span>${t('settings.cwd')}</span>
+          <input name="cwd" value="${escapeAttr(s.cwd)}" />
+        </label>
+        <label>
+          <span>${t('settings.language')}</span>
+          <select name="language">
+            <option value="zh-CN" ${s.language !== 'en-US' ? 'selected' : ''}>${t('settings.zh')}</option>
+            <option value="en-US" ${s.language === 'en-US' ? 'selected' : ''}>${t('settings.en')}</option>
+          </select>
+        </label>
+        <div class="span-2">
+          <span class="field-label">${t('settings.permissionMode')}</span>
+          <div class="permission-mode-grid">
+            ${renderPermissionModeCard('ask', permissionModes.ask?.title || 'Ask for approval', permissionModes.ask?.detail || '', iconHand())}
+            ${renderPermissionModeCard('approve', permissionModes.approve?.title || 'Approve for me', permissionModes.approve?.detail || '', iconSmile())}
+            ${renderPermissionModeCard('full', permissionModes.full?.title || 'Full access', permissionModes.full?.detail || '', iconAlert())}
           </div>
         </div>
-        <div class="form-section tool-section" id="settings-tool">
-          <div>
-            <h3>${t('settings.toolsTitle')}</h3>
-            <p>${t('settings.toolsDescription')}</p>
+        <label>
+          <span>${t('settings.sandboxMode')}</span>
+          <select name="sandboxMode">
+            ${sandboxModeOption('workspace', t('settings.sandboxOptions.workspace'))}
+            ${sandboxModeOption('strict', t('settings.sandboxOptions.strict'))}
+            ${sandboxModeOption('off', t('settings.sandboxOptions.off'))}
+          </select>
+        </label>
+        <label class="toggle-row">
+          <input name="dangerousCommandConfirm" type="checkbox" ${s.dangerousCommandConfirm !== false ? 'checked' : ''} />
+          <span>${t('settings.dangerousConfirm')}</span>
+        </label>
+      </div>
+    </div>
+  `;
+}
+
+function renderProviderSection() {
+  const s = state.settings;
+  return `
+    <div class="form-section" id="settings-provider">
+      <div>
+        <h3>LLM Provider</h3>
+        <p>${t('settings.providerDescription')}</p>
+      </div>
+      <div class="settings-grid">
+        <label>
+          <span>${t('settings.providerType')}</span>
+          <select name="provider">
+            <option value="openai" ${s.provider === 'openai' ? 'selected' : ''}>${t('settings.openaiCompatible')}</option>
+            <option value="anthropic" ${s.provider === 'anthropic' ? 'selected' : ''}>Anthropic</option>
+          </select>
+        </label>
+        <label>
+          <span>${t('settings.model')}</span>
+          <input name="model" value="${escapeAttr(s.model)}" placeholder="mimo-v2.5-pro" />
+        </label>
+        <label>
+          <span>${t('settings.turnsPolicy')}</span>
+          <select name="maxTurnsMode">
+            <option value="auto" ${s.maxTurnsMode !== 'fixed' ? 'selected' : ''}>${t('settings.turnsAuto')}</option>
+            <option value="fixed" ${s.maxTurnsMode === 'fixed' ? 'selected' : ''}>${t('settings.turnsFixed')}</option>
+          </select>
+        </label>
+        <label>
+          <span data-max-turns-label>${s.maxTurnsMode === 'fixed' ? t('settings.turnsFixedLabel') : t('settings.turnsAutoLabel')}</span>
+          <input name="maxTurns" type="number" min="4" max="120" step="1" value="${escapeAttr(normalizeMaxTurns(s.maxTurns))}" />
+        </label>
+        <label class="span-2">
+          <span>Base URL</span>
+          <input name="baseUrl" value="${escapeAttr(s.baseUrl)}" placeholder="https://api.example.com/v1" />
+        </label>
+        <label class="span-2" id="settings-credentials">
+          <span>API Key / Token</span>
+          <input name="apiKey" value="${escapeAttr(s.apiKey)}" type="password" autocomplete="off" placeholder="${escapeAttr(t('settings.apiKeyPlaceholder'))}" />
+        </label>
+      </div>
+    </div>
+  `;
+}
+
+function renderToolSection() {
+  return `
+    <div class="form-section tool-section" id="settings-tool">
+      <div>
+        <h3>${t('settings.toolsTitle')}</h3>
+        <p>${t('settings.toolsDescription')}</p>
+      </div>
+      <div class="tool-settings">
+        <div class="tool-add-row">
+          <label>
+            <span>${t('settings.toolName')}</span>
+            <input name="toolName" value="${escapeAttr(state.toolRepositoryDraft.name)}" placeholder="nuclei" />
+          </label>
+          <label>
+            <span>${t('settings.toolRepository')}</span>
+            <input name="toolRepository" value="${escapeAttr(state.toolRepositoryDraft.repository)}" placeholder="https://github.com/projectdiscovery/nuclei.git" />
+          </label>
+          <button class="ghost-button" type="button" id="add-tool-repo">${iconPlus()} ${t('settings.addTool')}</button>
+        </div>
+        <div class="tool-repo-list">
+          ${renderToolRepositories()}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderMCPSettings() {
+  const draft = state.mcpServerDraft;
+  const transport = draft.transport || 'stdio';
+  const isStdio = transport === 'stdio';
+  return `
+    <section class="settings-panel mcp-panel">
+      <div class="form-section" id="settings-mcp">
+        <div>
+          <h3>${t('settings.mcpTitle')}</h3>
+          <p>${t('settings.mcpDescription')}</p>
+        </div>
+        <div class="mcp-add" id="mcp-add-form">
+          <div class="settings-grid">
+            <label>
+              <span>${t('settings.mcpServerName')}</span>
+              <input data-mcp-field="name" value="${escapeAttr(draft.name)}" placeholder="filesystem" />
+            </label>
+            <label>
+              <span>${t('settings.mcpTransport')}</span>
+              <select data-mcp-field="transport">
+                <option value="stdio" ${transport === 'stdio' ? 'selected' : ''}>${t('settings.mcpTransportStdio')}</option>
+                <option value="http" ${transport === 'http' ? 'selected' : ''}>${t('settings.mcpTransportHttp')}</option>
+                <option value="sse" ${transport === 'sse' ? 'selected' : ''}>${t('settings.mcpTransportSse')}</option>
+              </select>
+            </label>
+            <label>
+              <span>${t('settings.mcpScope')}</span>
+              <select data-mcp-field="scope">
+                <option value="user" ${draft.scope !== 'project' ? 'selected' : ''}>${t('settings.mcpScopeUser')}</option>
+                <option value="project" ${draft.scope === 'project' ? 'selected' : ''}>${t('settings.mcpScopeProject')}</option>
+              </select>
+            </label>
+            ${isStdio ? `
+            <label class="span-2">
+              <span>${t('settings.mcpCommand')}</span>
+              <input data-mcp-field="command" value="${escapeAttr(draft.command)}" placeholder="npx" />
+            </label>
+            <label class="span-2">
+              <span>${t('settings.mcpArgs')}</span>
+              <input data-mcp-field="args" value="${escapeAttr(draft.args)}" placeholder="-y @modelcontextprotocol/server-filesystem /path" />
+            </label>
+            <label class="span-2">
+              <span>${t('settings.mcpEnv')}</span>
+              <textarea data-mcp-field="env" rows="2" placeholder="API_KEY=xxxx">${escapeHtml(draft.env)}</textarea>
+            </label>
+            ` : `
+            <label class="span-2">
+              <span>${t('settings.mcpUrl')}</span>
+              <input data-mcp-field="url" value="${escapeAttr(draft.url)}" placeholder="https://example.com/mcp" />
+            </label>
+            <label class="span-2">
+              <span>${t('settings.mcpHeaders')}</span>
+              <textarea data-mcp-field="headers" rows="2" placeholder="Authorization: Bearer xxxx">${escapeHtml(draft.headers)}</textarea>
+            </label>
+            `}
           </div>
-          <div class="tool-settings">
-            <div class="tool-add-row">
-              <label>
-                <span>${t('settings.toolName')}</span>
-                <input name="toolName" value="${escapeAttr(state.toolRepositoryDraft.name)}" placeholder="nuclei" />
-              </label>
-              <label>
-                <span>${t('settings.toolRepository')}</span>
-                <input name="toolRepository" value="${escapeAttr(state.toolRepositoryDraft.repository)}" placeholder="https://github.com/projectdiscovery/nuclei.git" />
-              </label>
-              <button class="ghost-button" type="button" id="add-tool-repo">${iconPlus()} ${t('settings.addTool')}</button>
-            </div>
-            <div class="tool-repo-list">
-              ${renderToolRepositories()}
-            </div>
+          <div class="mcp-add-actions">
+            <button class="ghost-button" type="button" id="mcp-add" ${state.mcpBusy ? 'disabled' : ''}>${state.mcpBusy ? iconSpinner() : iconPlus()} ${t('settings.mcpAdd')}</button>
+            <button class="history-action" type="button" id="mcp-refresh" title="${escapeAttr(t('settings.mcpRefresh'))}" ${state.mcpBusy ? 'disabled' : ''}>${iconReset()}</button>
           </div>
+        </div>
+        <div class="mcp-server-list">
+          ${renderMCPServers()}
         </div>
         <footer class="settings-actions">
           <p id="settings-status" aria-live="polite">${escapeHtml(state.status || '')}</p>
         </footer>
-      </form>
+      </div>
     </section>
   `;
+}
+
+function renderMCPServers() {
+  const servers = Array.isArray(state.mcpServers) ? state.mcpServers : [];
+  if (!servers.length) {
+    return `<p class="tool-empty">${t('mcp.empty')}</p>`;
+  }
+  return servers.map((server) => {
+    const status = mcpStatusInfo(server.status);
+    const endpoint = server.transport === 'stdio'
+      ? server.command || ''
+      : server.url || '';
+    return `
+      <article class="tool-repo mcp-server ${status.cls}">
+        <div class="tool-repo-icon">${iconServer()}</div>
+        <div class="tool-repo-main">
+          <div class="tool-repo-title">
+            <strong>${escapeHtml(server.name || 'MCP server')}</strong>
+            <em>${escapeHtml((server.transport || '').toUpperCase())}</em>
+          </div>
+          <span>${escapeHtml(endpoint)}</span>
+          <small class="tool-repo-status ${status.cls}">
+            <i aria-hidden="true"></i>
+            <span>${escapeHtml(status.label)} · ${escapeHtml(tf('mcp.toolCount', Number(server.toolCount || 0)))}${server.error ? ` · ${escapeHtml(server.error)}` : ''}</span>
+          </small>
+        </div>
+        <div class="tool-repo-actions">
+          <button class="history-action" type="button" data-mcp-reconnect="${escapeAttr(server.name)}" title="${escapeAttr(t('mcp.reconnect'))}" ${state.mcpBusy ? 'disabled' : ''}>${iconReset()}</button>
+          <button class="history-action" type="button" data-mcp-remove="${escapeAttr(server.name)}" title="${escapeAttr(t('mcp.remove'))}" ${state.mcpBusy ? 'disabled' : ''}>${iconTrash()}</button>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function mcpStatusInfo(status) {
+  switch (status) {
+    case 'connected':
+      return { cls: 'complete', label: t('mcp.statusConnected') };
+    case 'failed':
+      return { cls: 'error', label: t('mcp.statusFailed') };
+    case 'needs-auth':
+      return { cls: 'error', label: t('mcp.statusNeedsAuth') };
+    case 'disabled':
+      return { cls: '', label: t('mcp.statusDisabled') };
+    default:
+      return { cls: 'running', label: t('mcp.statusPending') };
+  }
 }
 
 function renderPermissionModeCard(value, title, detail, icon) {
@@ -1497,12 +1751,15 @@ function bindShellEvents() {
     });
   });
 
-  document.querySelectorAll('[data-settings-target]').forEach((button) => {
+  document.querySelectorAll('[data-settings-page]').forEach((button) => {
     button.addEventListener('click', () => {
-      document.querySelector(`#${button.dataset.settingsTarget}`)?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'start',
-      });
+      const page = button.dataset.settingsPage;
+      if (state.settingsPage === page) return;
+      state.settingsPage = page;
+      render();
+      if (page === 'mcp') {
+        loadMCPServers();
+      }
     });
   });
 
@@ -2067,6 +2324,150 @@ function bindSettingsEvents() {
     });
   });
 
+  bindMCPEvents();
+}
+
+function bindMCPEvents() {
+  // Lazily load the server list the first time the MCP page is shown.
+  if (state.settingsPage === 'mcp' && !state.mcpLoaded) {
+    loadMCPServers();
+  }
+
+  document.querySelectorAll('[data-mcp-field]').forEach((field) => {
+    const sync = () => {
+      state.mcpServerDraft[field.dataset.mcpField] = field.value;
+    };
+    field.addEventListener('input', sync);
+    // Transport switch changes which fields are shown, so re-render.
+    if (field.dataset.mcpField === 'transport') {
+      field.addEventListener('change', () => {
+        sync();
+        render();
+      });
+    }
+  });
+
+  document.querySelector('#mcp-refresh')?.addEventListener('click', () => {
+    loadMCPServers(true);
+  });
+
+  document.querySelector('#mcp-add')?.addEventListener('click', addMCPServer);
+
+  document.querySelectorAll('[data-mcp-reconnect]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const name = button.dataset.mcpReconnect;
+      state.mcpBusy = true;
+      state.status = t('mcp.reconnecting');
+      render();
+      try {
+        const servers = await backend.ReconnectMCPServer?.(name);
+        if (Array.isArray(servers)) state.mcpServers = servers;
+        state.status = t('mcp.reconnected');
+      } catch (error) {
+        state.status = tf('mcp.reconnectFailed', error?.message || String(error));
+      }
+      state.mcpBusy = false;
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-mcp-remove]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const name = button.dataset.mcpRemove;
+      state.mcpBusy = true;
+      render();
+      try {
+        const servers = await backend.RemoveMCPServer?.(name);
+        if (Array.isArray(servers)) state.mcpServers = servers;
+        state.status = t('mcp.removed');
+      } catch (error) {
+        state.status = error?.message || String(error);
+      }
+      state.mcpBusy = false;
+      render();
+    });
+  });
+}
+
+async function loadMCPServers(force = false) {
+  if (state.mcpBusy && !force) return;
+  try {
+    const servers = await backend.ListMCPServers?.();
+    state.mcpServers = Array.isArray(servers) ? servers : [];
+    state.mcpLoaded = true;
+    render();
+  } catch (error) {
+    state.status = error?.message || String(error);
+    render();
+  }
+}
+
+function parseMCPArgs(value) {
+  return String(value || '').trim().split(/\s+/).filter(Boolean);
+}
+
+function parseMCPKeyValues(value, separator) {
+  const out = {};
+  String(value || '').split('\n').forEach((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const idx = trimmed.indexOf(separator);
+    if (idx <= 0) return;
+    const key = trimmed.slice(0, idx).trim();
+    const val = trimmed.slice(idx + separator.length).trim();
+    if (key) out[key] = val;
+  });
+  return out;
+}
+
+async function addMCPServer() {
+  const draft = state.mcpServerDraft;
+  const name = String(draft.name || '').trim();
+  if (!name) {
+    state.status = t('mcp.missingName');
+    render();
+    return;
+  }
+  const transport = draft.transport || 'stdio';
+  const input = { name, transport, scope: draft.scope || 'user' };
+  if (transport === 'stdio') {
+    const command = String(draft.command || '').trim();
+    if (!command) {
+      state.status = t('mcp.missingCommand');
+      render();
+      return;
+    }
+    input.command = command;
+    input.args = parseMCPArgs(draft.args);
+    input.env = parseMCPKeyValues(draft.env, '=');
+  } else {
+    const url = String(draft.url || '').trim();
+    if (!url) {
+      state.status = t('mcp.missingUrl');
+      render();
+      return;
+    }
+    input.url = url;
+    input.headers = parseMCPKeyValues(draft.headers, ':');
+  }
+
+  state.mcpBusy = true;
+  state.status = t('mcp.adding');
+  render();
+  try {
+    const servers = await backend.AddMCPServer?.(input);
+    if (Array.isArray(servers)) state.mcpServers = servers;
+    state.mcpLoaded = true;
+    state.mcpServerDraft = {
+      name: '', transport: 'stdio', scope: 'user',
+      command: '', args: '', env: '', url: '', headers: '',
+    };
+    state.status = t('mcp.added');
+  } catch (error) {
+    state.status = tf('mcp.addFailed', error?.message || String(error));
+  }
+  state.mcpBusy = false;
+  render();
 }
 
 function applyPermissionModeSelection(value) {
@@ -2137,19 +2538,25 @@ function updateSettingsStatus(message, options = {}) {
 
 function readSettingsForm() {
   const form = document.querySelector('#settings-form');
-  const data = new FormData(form);
+  const data = form ? new FormData(form) : new FormData();
+  const prev = state.settings || {};
+  // Only fields present on the currently-rendered page exist in the form; for
+  // every other field fall back to the last known value so switching pages
+  // never wipes settings that aren't on screen.
+  const has = (name) => form && form.elements && form.elements[name] != null;
+  const str = (name, fallback) => (has(name) ? String(data.get(name) || '').trim() : (fallback ?? ''));
   return {
-    provider: String(data.get('provider') || 'openai').trim(),
-    baseUrl: String(data.get('baseUrl') || '').trim(),
-    apiKey: String(data.get('apiKey') || '').trim(),
-    model: String(data.get('model') || '').trim(),
-    maxTurns: normalizeMaxTurns(data.get('maxTurns')),
-    maxTurnsMode: normalizeMaxTurnsMode(data.get('maxTurnsMode')),
-    cwd: String(data.get('cwd') || '').trim(),
-    language: String(data.get('language') || defaultLanguage).trim(),
-    permissionMode: String(data.get('permissionMode') || 'ask').trim(),
-    sandboxMode: String(data.get('sandboxMode') || 'workspace').trim(),
-    dangerousCommandConfirm: data.get('dangerousCommandConfirm') === 'on',
+    provider: has('provider') ? String(data.get('provider') || 'openai').trim() : (prev.provider || 'openai'),
+    baseUrl: str('baseUrl', prev.baseUrl),
+    apiKey: str('apiKey', prev.apiKey),
+    model: str('model', prev.model),
+    maxTurns: has('maxTurns') ? normalizeMaxTurns(data.get('maxTurns')) : normalizeMaxTurns(prev.maxTurns),
+    maxTurnsMode: has('maxTurnsMode') ? normalizeMaxTurnsMode(data.get('maxTurnsMode')) : normalizeMaxTurnsMode(prev.maxTurnsMode),
+    cwd: str('cwd', prev.cwd),
+    language: has('language') ? String(data.get('language') || defaultLanguage).trim() : (prev.language || defaultLanguage),
+    permissionMode: has('permissionMode') ? String(data.get('permissionMode') || 'ask').trim() : (prev.permissionMode || 'ask'),
+    sandboxMode: has('sandboxMode') ? String(data.get('sandboxMode') || 'workspace').trim() : (prev.sandboxMode || 'workspace'),
+    dangerousCommandConfirm: has('dangerousCommandConfirm') ? data.get('dangerousCommandConfirm') === 'on' : prev.dangerousCommandConfirm !== false,
     permissionRules: normalizeUIRules(state.settings.permissionRules || []),
     toolRepositories: state.settings.toolRepositories || [],
   };
@@ -2947,6 +3354,10 @@ function iconTool() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.7 6.3 3 3L9 18H6v-3zM16 5l1.5-1.5a2.1 2.1 0 0 1 3 3L19 8z"/></svg>';
 }
 
+function iconServer() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm0 9h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm3 1.5v3h2v-3zm0-9v3h2v-3z"/></svg>';
+}
+
 function iconCheck() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 16.6-4.1-4.1L4 14l5.5 5.5L21 8l-1.4-1.5z"/></svg>';
 }
@@ -3116,6 +3527,37 @@ function createBackend() {
     },
     async TestConnection(settings) {
       return `${settings.provider || 'provider'} / ${settings.model || 'model'}`;
+    },
+    async ListMCPServers() {
+      return JSON.parse(localStorage.getItem('autopentest-go-mcp') || '[]');
+    },
+    async AddMCPServer(input) {
+      const servers = JSON.parse(localStorage.getItem('autopentest-go-mcp') || '[]');
+      const next = servers.filter((item) => item.name !== input.name);
+      next.push({
+        name: input.name,
+        transport: input.transport || 'stdio',
+        scope: input.scope || 'user',
+        status: 'connected',
+        command: input.command || '',
+        url: input.url || '',
+        toolCount: 0,
+        error: '',
+      });
+      localStorage.setItem('autopentest-go-mcp', JSON.stringify(next));
+      return next;
+    },
+    async RemoveMCPServer(name) {
+      const servers = JSON.parse(localStorage.getItem('autopentest-go-mcp') || '[]').filter((item) => item.name !== name);
+      localStorage.setItem('autopentest-go-mcp', JSON.stringify(servers));
+      return servers;
+    },
+    async ReconnectMCPServer(name) {
+      const servers = JSON.parse(localStorage.getItem('autopentest-go-mcp') || '[]').map((item) => (
+        item.name === name ? { ...item, status: 'connected', error: '' } : item
+      ));
+      localStorage.setItem('autopentest-go-mcp', JSON.stringify(servers));
+      return servers;
     },
     EventsOn() {
       return () => {};

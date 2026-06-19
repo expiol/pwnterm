@@ -24,6 +24,8 @@ type DesktopPermissionDecision = desktop.DesktopPermissionDecision
 type ToolRepository = desktop.ToolRepository
 type ToolRepositoryProgressEvent = desktop.ToolRepositoryProgressEvent
 type ToolRepositoryInput = desktop.ToolRepositoryInput
+type MCPServerInfo = desktop.MCPServerInfo
+type MCPServerInput = desktop.MCPServerInput
 type ChatMessage = memory.ChatMessage
 type ChatAttachment = desktop.ChatAttachment
 type SessionTurnRequest = desktop.SessionTurnRequest
@@ -144,4 +146,20 @@ func (a *DesktopApp) RemoveToolRepository(id string) error {
 
 func (a *DesktopApp) RefreshToolRepository(id string) (ToolRepository, error) {
 	return a.service.RefreshToolRepository(id)
+}
+
+func (a *DesktopApp) ListMCPServers() []MCPServerInfo {
+	return a.service.ListMCPServers()
+}
+
+func (a *DesktopApp) AddMCPServer(input MCPServerInput) ([]MCPServerInfo, error) {
+	return a.service.AddMCPServer(input)
+}
+
+func (a *DesktopApp) RemoveMCPServer(name string) ([]MCPServerInfo, error) {
+	return a.service.RemoveMCPServer(name)
+}
+
+func (a *DesktopApp) ReconnectMCPServer(name string) ([]MCPServerInfo, error) {
+	return a.service.ReconnectMCPServer(name)
 }
