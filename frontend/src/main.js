@@ -32,6 +32,8 @@ const state = {
   queuedTurnsBySession: {},
   activeTab: 'chat',
   settingsPage: 'general',
+  activeAgentToolUseId: '',
+  agentPanelOpen: false,
   planModeActive: false,
   planModeBusy: false,
   goalState: { active: false, text: '', mode: '' },
@@ -202,6 +204,17 @@ const uiText = {
       compactingMemoryStep2: '生成连续摘要',
       compactingMemoryStep3: '保留最近消息',
       toolStarted: '工具调用已发起',
+      agentPanel: 'Agent 详情',
+      agentPanelEmpty: '选择一个 Agent 工具调用查看任务、提示词和输出。',
+      closeAgentPanel: '关闭 Agent 详情',
+      openAgentPanel: '打开详情',
+      agentTask: '子 Agent 任务',
+      agentPrompt: 'Prompt',
+      agentResult: '输出',
+      agentType: '类型',
+      agentRunning: '运行中',
+      agentComplete: '已完成',
+      agentDescription: '任务',
     },
     slash: {
       analysis: {
@@ -524,6 +537,17 @@ const uiText = {
       compactingMemoryStep2: 'Write summary',
       compactingMemoryStep3: 'Keep recent turns',
       toolStarted: 'Tool call started',
+      agentPanel: 'Agent Details',
+      agentPanelEmpty: 'Select an Agent tool call to inspect its task, prompt, and output.',
+      closeAgentPanel: 'Close Agent details',
+      openAgentPanel: 'Open details',
+      agentTask: 'Sub-agent task',
+      agentPrompt: 'Prompt',
+      agentResult: 'Output',
+      agentType: 'Type',
+      agentRunning: 'Running',
+      agentComplete: 'Complete',
+      agentDescription: 'Task',
     },
     slash: {
       analysis: {
@@ -1159,6 +1183,8 @@ function renderSessionItem(session) {
 
 function renderChat() {
   const busy = activeSessionRunning();
+  const activeAgent = activeAgentDetail();
+  const showAgentPanel = state.agentPanelOpen && activeAgent;
   const renderedMessages = [
     ...state.messages.map(renderMessage),
     ...queuedTurnsForSession(state.activeSessionId).map(renderQueuedTurn),
@@ -1177,10 +1203,11 @@ function renderChat() {
         ${busy ? `<button class="danger-button" id="stop-stream" title="${escapeAttr(t('chat.stopTitle'))}">${iconStop()} ${t('chat.stop')}</button>` : ''}
       </div>
     </header>
-    <section class="session-grid">
+    <section class="session-grid ${showAgentPanel ? 'with-agent-panel' : ''}">
       <div class="messages" id="messages">
         ${renderedMessages || renderEmptyState()}
       </div>
+      ${showAgentPanel ? renderAgentSidePanel(activeAgent) : ''}
     </section>
     <form class="composer ${state.dragActive ? 'drag-active' : ''}" id="composer" style="--wails-drop-target: drop;">
       <div class="composer-input">
@@ -1431,6 +1458,25 @@ function renderTrace(message, title, detail) {
 }
 
 function renderToolCall(message) {
+  if (isAgentTool(message)) {
+    const detail = agentDetailFromCall(message);
+    const selected = activeAgentId(message) === state.activeAgentToolUseId;
+    return `
+      <article class="tool-card pending agent-tool-card ${selected ? 'selected' : ''}">
+        <div class="tool-icon">${iconAgent()}</div>
+        <button class="tool-body agent-tool-body" type="button" data-agent-tool="${escapeAttr(activeAgentId(message))}" title="${escapeAttr(t('chat.openAgentPanel'))}">
+          <div class="tool-header">
+            <strong>${escapeHtml(detail.description || t('chat.agentTask'))}</strong>
+            <span>${escapeHtml(detail.statusLabel)}</span>
+          </div>
+          <div class="agent-tool-summary">
+            <span>${escapeHtml(t('chat.agentType'))}: ${escapeHtml(detail.subagentType || 'general-agent')}</span>
+            ${detail.prompt ? `<small>${escapeHtml(compactText(detail.prompt, 150))}</small>` : ''}
+          </div>
+        </button>
+      </article>
+    `;
+  }
   return `
     <article class="tool-card pending">
       <div class="tool-icon">${iconTool()}</div>
@@ -1446,6 +1492,29 @@ function renderToolCall(message) {
 }
 
 function renderToolResult(message) {
+  if (isAgentTool(message)) {
+    const hasCall = state.messages.some((item) => item.type === 'tool_call' && isAgentTool(item) && activeAgentId(item) === activeAgentId(message));
+    if (hasCall) {
+      return '';
+    }
+    const detail = agentDetailForMessage(message);
+    const selected = activeAgentId(message) === state.activeAgentToolUseId;
+    return `
+      <article class="tool-card agent-tool-card ${selected ? 'selected' : ''}">
+        <div class="tool-icon">${iconAgent()}</div>
+        <button class="tool-body agent-tool-body" type="button" data-agent-tool="${escapeAttr(activeAgentId(message))}" title="${escapeAttr(t('chat.openAgentPanel'))}">
+          <div class="tool-header">
+            <strong>${escapeHtml(detail.description || t('chat.agentTask'))}</strong>
+            <span>${escapeHtml(detail.statusLabel)}</span>
+          </div>
+          <div class="agent-tool-summary">
+            <span>${escapeHtml(t('chat.agentType'))}: ${escapeHtml(detail.subagentType || 'general-agent')}</span>
+            <small>${escapeHtml(compactText(message.content || '', 180))}</small>
+          </div>
+        </button>
+      </article>
+    `;
+  }
   return `
     <article class="tool-card">
       <div class="tool-icon">${iconCheck()}</div>
@@ -1458,6 +1527,125 @@ function renderToolResult(message) {
       </div>
     </article>
   `;
+}
+
+function renderAgentSidePanel(detail) {
+  return `
+    <aside class="agent-panel" aria-label="${escapeAttr(t('chat.agentPanel'))}">
+      <header class="agent-panel-head">
+        <div>
+          <span class="eyebrow">${escapeHtml(t('chat.agentPanel'))}</span>
+          <h3>${escapeHtml(detail.description || t('chat.agentTask'))}</h3>
+        </div>
+        <button class="history-action" type="button" id="close-agent-panel" title="${escapeAttr(t('chat.closeAgentPanel'))}" aria-label="${escapeAttr(t('chat.closeAgentPanel'))}">${iconClose()}</button>
+      </header>
+      <div class="agent-panel-meta">
+        <span>${escapeHtml(t('chat.agentType'))}: ${escapeHtml(detail.subagentType || 'general-agent')}</span>
+        <span>${escapeHtml(detail.statusLabel)}</span>
+      </div>
+      ${detail.description ? renderAgentPanelSection(t('chat.agentDescription'), detail.description) : ''}
+      ${renderAgentPanelSection(t('chat.agentPrompt'), detail.prompt || prettyJSON(detail.rawInput || ''))}
+      ${renderAgentPanelSection(t('chat.agentResult'), detail.result || '')}
+    </aside>
+  `;
+}
+
+function renderAgentPanelSection(title, content) {
+  const text = String(content || '').trim();
+  if (!text) {
+    return `
+      <section class="agent-panel-section muted">
+        <h4>${escapeHtml(title)}</h4>
+        <p>${escapeHtml(t('chat.agentRunning'))}</p>
+      </section>
+    `;
+  }
+  return `
+    <section class="agent-panel-section">
+      <h4>${escapeHtml(title)}</h4>
+      <pre>${escapeHtml(text)}</pre>
+    </section>
+  `;
+}
+
+function isAgentTool(message) {
+  return String(message?.toolName || '').toLowerCase() === 'agent';
+}
+
+function activeAgentId(message) {
+  return String(message?.toolUseId || message?.id || '').trim();
+}
+
+function activeAgentDetail() {
+  const agents = agentDetailsFromMessages();
+  if (!agents.length) {
+    state.activeAgentToolUseId = '';
+    state.agentPanelOpen = false;
+    return null;
+  }
+  const selected = agents.find((agent) => agent.id === state.activeAgentToolUseId);
+  if (selected) return selected;
+  if (state.agentPanelOpen) {
+    const latest = agents[agents.length - 1];
+    state.activeAgentToolUseId = latest.id;
+    return latest;
+  }
+  return null;
+}
+
+function agentDetailsFromMessages() {
+  const calls = state.messages.filter((message) => message.type === 'tool_call' && isAgentTool(message));
+  return calls.map(agentDetailFromCall).filter((detail) => detail.id);
+}
+
+function agentDetailFromCall(call) {
+  const id = activeAgentId(call);
+  const parsed = parseToolInput(call.toolInput);
+  const result = state.messages.find((message) => {
+    if (message.type !== 'tool' || !isAgentTool(message)) return false;
+    const resultId = activeAgentId(message);
+    return id && resultId === id;
+  });
+  return {
+    id,
+    call,
+    resultMessage: result || null,
+    description: String(parsed.description || '').trim(),
+    prompt: String(parsed.prompt || '').trim(),
+    subagentType: String(parsed.subagent_type || parsed.subagentType || '').trim(),
+    rawInput: parsed,
+    result: String(result?.content || '').trim(),
+    statusLabel: result ? t('chat.agentComplete') : t('chat.agentRunning'),
+  };
+}
+
+function agentDetailForMessage(message) {
+  const id = activeAgentId(message);
+  const call = state.messages.find((item) => item.type === 'tool_call' && isAgentTool(item) && activeAgentId(item) === id);
+  if (call) return agentDetailFromCall(call);
+  const parsed = parseToolInput(message.toolInput);
+  return {
+    id,
+    call: null,
+    resultMessage: message,
+    description: String(parsed.description || '').trim(),
+    prompt: String(parsed.prompt || '').trim(),
+    subagentType: String(parsed.subagent_type || parsed.subagentType || '').trim(),
+    rawInput: parsed,
+    result: String(message.content || '').trim(),
+    statusLabel: t('chat.agentComplete'),
+  };
+}
+
+function parseToolInput(value) {
+  if (!value) return {};
+  if (typeof value === 'object') return value || {};
+  try {
+    const parsed = JSON.parse(String(value));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return { prompt: String(value || '') };
+  }
 }
 
 function renderSettings() {
@@ -1991,6 +2179,8 @@ function bindShellEvents() {
       state.activeSessionId = session.id || '';
       state.messages = normalizeSessionMessages(session.messages || []);
       state.memoryCompaction = null;
+      state.activeAgentToolUseId = '';
+      state.agentPanelOpen = false;
       await refreshSessions();
       render({ stickToBottom: true });
     });
@@ -2010,6 +2200,8 @@ function bindShellEvents() {
         state.activeSessionId = '';
         state.messages = [];
         state.memoryCompaction = null;
+        state.activeAgentToolUseId = '';
+        state.agentPanelOpen = false;
         setQueuedTurnsForSession(id, []);
       }
       await refreshSessions();
@@ -2126,6 +2318,19 @@ function bindChatEvents() {
       event.preventDefault();
       reuse();
     });
+  });
+
+  document.querySelectorAll('[data-agent-tool]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.activeAgentToolUseId = button.dataset.agentTool || '';
+      state.agentPanelOpen = true;
+      render();
+    });
+  });
+
+  document.querySelector('#close-agent-panel')?.addEventListener('click', () => {
+    state.agentPanelOpen = false;
+    render();
   });
 }
 
@@ -2343,6 +2548,8 @@ async function startEmptyConversation() {
   state.dragActive = false;
   state.commandMenuOpen = false;
   state.commandIndex = 0;
+  state.activeAgentToolUseId = '';
+  state.agentPanelOpen = false;
   state.activeTab = 'chat';
   await refreshSessions();
   render({ stickToBottom: true });
@@ -3051,6 +3258,10 @@ function applyChatEvent(message) {
     if (message.type === 'tool_call' || message.type === 'result' || message.type === 'error') {
       removeAssistantActivity('', message.turnId);
     }
+    if (message.type === 'tool_call' && isAgentTool(message)) {
+      state.activeAgentToolUseId = activeAgentId(message);
+      state.agentPanelOpen = true;
+    }
     state.messages.push(message);
     if (message.type === 'result' || message.type === 'error') {
       setSessionRunning(eventSession, false);
@@ -3615,6 +3826,12 @@ function shortPath(value) {
   return `.../${parts.slice(-2).join('/')}`;
 }
 
+function compactText(value, maxLength = 160) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (text.length <= maxLength) return text;
+  return `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+}
+
 function normalizeSettings(settings) {
   return {
     ...state.settings,
@@ -3781,6 +3998,10 @@ function iconSpark() {
 
 function iconTool() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.7 6.3 3 3L9 18H6v-3zM16 5l1.5-1.5a2.1 2.1 0 0 1 3 3L19 8z"/></svg>';
+}
+
+function iconAgent() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 2h2v3h4a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3h4zm-4 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1zm1.5 4a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0zm4 0a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0zM9 14h6v2H9z"/></svg>';
 }
 
 function iconServer() {
@@ -4078,6 +4299,37 @@ function createBackend() {
       await new Promise((resolve) => setTimeout(resolve, 25));
       applyChatEvent({ type: 'delta', sessionId, turnId: turn.turnId, id: assistantId, role: 'assistant', content: `${token} `, timestamp: Date.now() });
     }
+    const agentToolUseId = `${turn.turnId}-agent`;
+    const agentInput = {
+      description: '审查 services 和 memory 层',
+      prompt: '审查 internal/services 和 internal/memory 目录下的所有 Go 源文件，重点分析代码质量、错误处理、性能、可读性和重复代码。',
+      subagent_type: 'explore',
+    };
+    applyChatEvent({
+      type: 'tool_call',
+      sessionId,
+      turnId: turn.turnId,
+      id: `${turn.turnId}-agent-call`,
+      role: 'assistant',
+      toolName: 'Agent',
+      toolUseId: agentToolUseId,
+      toolInput: JSON.stringify(agentInput, null, 2),
+      content: 'Calling Agent',
+      timestamp: Date.now(),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    applyChatEvent({
+      type: 'tool',
+      sessionId,
+      turnId: turn.turnId,
+      id: `${turn.turnId}-agent-result`,
+      role: 'tool',
+      toolName: 'Agent',
+      toolUseId: agentToolUseId,
+      toolInput: JSON.stringify(agentInput, null, 2),
+      content: '子 Agent 已完成初步审查：建议优先收敛 services 层的错误包装，并为 memory 持久化路径补充边界测试。',
+      timestamp: Date.now(),
+    });
     applyChatEvent({
       type: 'tool_call',
       sessionId,

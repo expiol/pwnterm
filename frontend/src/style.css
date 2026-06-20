@@ -566,8 +566,13 @@ svg {
 .session-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
   min-height: 0;
   padding: 18px 28px 0;
+}
+
+.session-grid.with-agent-panel {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
 }
 
 .messages {
@@ -1085,6 +1090,51 @@ svg {
   background: #f1fbf7;
 }
 
+.agent-tool-card.selected .tool-icon {
+  border-color: #58bda7;
+  color: #064a40;
+  background: #c8f3e6;
+}
+
+.agent-tool-card.selected .tool-body {
+  border-color: #58bda7;
+  box-shadow: 0 0 0 3px rgb(22 163 122 / 12%);
+}
+
+.agent-tool-body {
+  display: grid;
+  width: 100%;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.agent-tool-body:hover {
+  border-color: #8ecfc0;
+  background: #eefaf5;
+}
+
+.agent-tool-summary {
+  display: grid;
+  gap: 5px;
+}
+
+.agent-tool-summary span,
+.agent-tool-summary small {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: #52625f;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-tool-summary span {
+  color: #0c7257;
+  font-weight: 900;
+}
+
 .tool-header {
   display: flex;
   justify-content: space-between;
@@ -1108,6 +1158,86 @@ svg {
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: 12px;
   line-height: 1.52;
+}
+
+.agent-panel {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+  max-height: 100%;
+  padding: 14px;
+  overflow: auto;
+  border: 1px solid #d7e1de;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 96%);
+  box-shadow: 0 14px 34px rgb(25 39 45 / 7%);
+}
+
+.agent-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agent-panel h3 {
+  margin: 3px 0 0;
+  color: #17272d;
+  font-size: 16px;
+  line-height: 1.25;
+}
+
+.agent-panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.agent-panel-meta span {
+  min-height: 24px;
+  padding: 4px 8px;
+  border: 1px solid #b9ddd4;
+  border-radius: 7px;
+  color: #0b6b55;
+  background: #e7f8f1;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.agent-panel-section {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.agent-panel-section h4 {
+  margin: 0;
+  color: #52625f;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.agent-panel-section p {
+  margin: 0;
+  color: #7a8986;
+  font-size: 12px;
+}
+
+.agent-panel-section pre {
+  max-height: 260px;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid #d7e1de;
+  border-radius: 8px;
+  color: #263338;
+  background: #f6fbf8;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.52;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .composer {
@@ -2239,6 +2369,14 @@ svg {
   .session-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .session-grid.with-agent-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-panel {
+    max-height: 42vh;
+  }
 }
 
 @media (max-width: 760px) {
@@ -2288,7 +2426,8 @@ svg {
   .settings-grid,
   .permission-mode-grid,
   .tool-add-row,
-  .tool-repo {
+  .tool-repo,
+  .session-grid.with-agent-panel {
     grid-template-columns: 1fr;
   }
 

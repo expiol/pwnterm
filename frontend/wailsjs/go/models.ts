@@ -497,6 +497,7 @@ export namespace memory {
 	    role?: string;
 	    content: string;
 	    toolName?: string;
+	    toolUseId?: string;
 	    toolInput?: string;
 	    phase?: string;
 	    mode?: string;
@@ -516,6 +517,7 @@ export namespace memory {
 	        this.role = source["role"];
 	        this.content = source["content"];
 	        this.toolName = source["toolName"];
+	        this.toolUseId = source["toolUseId"];
 	        this.toolInput = source["toolInput"];
 	        this.phase = source["phase"];
 	        this.mode = source["mode"];

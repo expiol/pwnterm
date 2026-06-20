@@ -11,6 +11,7 @@ type ChatMessage struct {
 	Role      string `json:"role,omitempty"`
 	Content   string `json:"content"`
 	ToolName  string `json:"toolName,omitempty"`
+	ToolUseID string `json:"toolUseId,omitempty"`
 	ToolInput string `json:"toolInput,omitempty"`
 	Phase     string `json:"phase,omitempty"`
 	Mode      string `json:"mode,omitempty"`
