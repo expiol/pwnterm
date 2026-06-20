@@ -128,7 +128,6 @@ func TestQueryEngineConvertToolsForAPIExcludesRemovedDefaultTools(t *testing.T) 
 		"Task",
 		"TaskList",
 		"TaskStop",
-		"TaskGet",
 		"TaskUpdate",
 		"ListMcpResources",
 		"ReadMcpResource",

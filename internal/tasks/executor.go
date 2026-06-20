@@ -337,9 +337,15 @@ func (m *Manager) RetrieveTask(id string) (any, error) {
 	}
 
 	agentTask.Retrieved = true
+	agentTask.Notified = true
 	m.notifyTaskRetrieved(agentTask)
 
 	return agentTask.Result, nil
+}
+
+// PeekTask retrieves the current task state without mutating retrieval flags.
+func (m *Manager) PeekTask(id string) TaskState {
+	return m.registry.Get(id)
 }
 
 // Notifications returns the notification channel.
@@ -480,6 +486,7 @@ func (m *Manager) notifyTaskRetrieved(task *LocalAgentTaskState) {
 }
 
 func (m *Manager) notifyTaskCompleted(task *LocalAgentTaskState) {
+	task.Notified = true
 	notification := CreateNotification(task, "")
 	select {
 	case m.taskChan <- notification:

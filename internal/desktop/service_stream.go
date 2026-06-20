@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"autopentest-go/internal/constants"
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
@@ -21,6 +22,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	registry := tools.NewToolRegistry()
 	a.registerMCPTools(registry)
 	registry.Register(tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(turnID)))
+	registry.Register(tools.NewTaskGetTool(a.taskManager))
 	registry.Register(tools.NewAskUserQuestionTool(a.newUserQuestionAsker(sessionID, turnID)))
 	registry.Register(tools.NewEnterPlanModeTool(a))
 	registry.Register(tools.NewExitPlanModeTool(a))
@@ -84,6 +86,11 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	sessionID, messages, err = a.memory.BeginUserTurnForSession(sessionID, historyMessage, userMessage)
 	if err != nil {
 		return nil, err
+	}
+	if a.consumeInternalTurn(turnID) {
+		if injected := a.drainPendingInjectedMessages(sessionID); len(injected) > 0 {
+			messages = append(messages, injected...)
+		}
 	}
 
 	a.emitChatEventForSession(sessionID, ChatMessage{
@@ -471,6 +478,11 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID s
 			return a.checkToolPermission(ctx, sessionID, turnID, toolUseID, toolName, input)
 		},
 		OnResult: func(result services.ToolExecutionResult) {
+			if result.ToolName == constants.ToolAgent && !result.IsError {
+				if taskID := extractBackgroundAgentTaskID(result.Content); taskID != "" {
+					a.registerBackgroundAgentToolUse(sessionID, turnID, result.ToolUseID, taskID, toolDescriptionFromInput(result.ToolInput))
+				}
+			}
 			a.emitChatEventForSession(sessionID, ChatMessage{
 				Type:      "tool",
 				ID:        fmt.Sprintf("%s-tool-%s", turnID, result.ToolUseID),
@@ -517,6 +529,36 @@ func streamResultSummary(turns int, stopReason string) string {
 		stopReason = "stop"
 	}
 	return fmt.Sprintf("验证完成：%d 轮 · %s", turns, stopReason)
+}
+
+func extractBackgroundAgentTaskID(content string) string {
+	match := strings.TrimSpace(content)
+	if match == "" {
+		return ""
+	}
+	lines := strings.Split(match, "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(strings.ToLower(line), "task id:") {
+			continue
+		}
+		taskID := strings.TrimSpace(strings.TrimPrefix(line, "Task ID:"))
+		if taskID == line {
+			taskID = strings.TrimSpace(strings.TrimPrefix(line, "task id:"))
+		}
+		return taskID
+	}
+	return ""
+}
+
+func toolDescriptionFromInput(raw json.RawMessage) string {
+	var parsed struct {
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Description)
 }
 
 // newUserQuestionAsker builds an AskUserFunc that surfaces a question to the
@@ -567,6 +609,7 @@ func (a *Service) newSubAgentRunner(turnID string) tools.AgentRunner {
 		settings := a.GetSettings()
 		registry := tools.NewToolRegistry()
 		a.registerMCPTools(registry)
+		registry.Register(tools.NewTaskGetTool(a.taskManager))
 		registry.Register(tools.NewSendMessageTool(a.teammateBus))
 		registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
 		registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))

@@ -131,6 +131,7 @@ func (a *App) Initialize() error {
 	a.cronScheduler = services.NewCronScheduler(filepath.Join(utils.GetAutoPentestCacheHome(), "scheduled_tasks.json"), a.runCronTask)
 	_ = a.cronScheduler.Start()
 	a.toolRegistry.Register(tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(cwd)))
+	a.toolRegistry.Register(tools.NewTaskGetTool(a.taskManager))
 	a.toolRegistry.Register(tools.NewAskUserQuestionTool(a.askUserQuestion))
 	a.toolRegistry.Register(tools.NewEnterPlanModeTool(a))
 	a.toolRegistry.Register(tools.NewExitPlanModeTool(a))
@@ -211,6 +212,7 @@ func (a *App) askUserQuestion(ctx context.Context, question string, suggestions 
 func (a *App) newSubAgentRunner(cwd string) tools.AgentRunner {
 	return func(ctx context.Context, agentType, prompt string) (string, error) {
 		subRegistry := tools.NewToolRegistry()
+		subRegistry.Register(tools.NewTaskGetTool(a.taskManager))
 		subRegistry.Register(tools.NewSendMessageTool(a.teammateBus))
 		subRegistry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
 		subRegistry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))

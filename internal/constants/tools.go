@@ -44,6 +44,7 @@ const (
 	ToolCronCreate = "CronCreate"
 	ToolCronDelete = "CronDelete"
 	ToolCronList   = "CronList"
+	ToolTaskGet    = "TaskGet"
 
 	// MCP tools
 	ToolMCP = "mcp__"
@@ -105,6 +106,7 @@ var AsyncAgentAllowedTools = map[string]bool{
 	ToolCronCreate:      true,
 	ToolCronDelete:      true,
 	ToolCronList:        true,
+	ToolTaskGet:         true,
 }
 
 // InProcessTeammateAllowedTools are tools allowed only for in-process teammates
@@ -440,6 +442,18 @@ NOTE that you should not use this tool if there is only one trivial task to do. 
      - activeForm: "Fixing authentication bug"
 
 When in doubt, use this tool. Being proactive with task management demonstrates attentiveness and ensures you complete all requirements successfully.`
+
+	DescTaskGet = `Retrieve the state or final result of a background task by task ID.
+
+Use this when you need to check whether a background agent has completed or to explicitly consume its final output.
+
+Behavior:
+- If the task is still running, returns a status message and does not block.
+- If the task completed successfully, returns the final result and marks it as retrieved.
+- If the task failed, returns the failure details and marks it as retrieved.
+
+Parameters:
+- task_id: The task ID returned when the background task was started`
 )
 
 // =============================================================================
@@ -647,6 +661,20 @@ func GetTodoWriteToolSchema() map[string]any {
 			},
 		},
 		"required": []string{"todos"},
+	}
+}
+
+// GetTaskGetToolSchema returns the input schema for the TaskGet tool.
+func GetTaskGetToolSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"task_id": map[string]any{
+				"type":        "string",
+				"description": "The background task ID to inspect",
+			},
+		},
+		"required": []string{"task_id"},
 	}
 }
 

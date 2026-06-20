@@ -210,3 +210,58 @@ func TestAgentToolUserFacingName(t *testing.T) {
 		t.Fatalf("UserFacingName fallback = %q, want %q", name, "Agent")
 	}
 }
+
+func TestTaskGetToolReportsRunningAndCompletedStates(t *testing.T) {
+	manager := tasks.NewManager(types.NewAppStateStore())
+	task, err := manager.SpawnLocalAgent(context.Background(), "inspect service", "general-agent", "background review", true)
+	if err != nil {
+		t.Fatalf("SpawnLocalAgent() error = %v", err)
+	}
+	tool := NewTaskGetTool(manager)
+
+	runningArgs, _ := json.Marshal(map[string]any{"task_id": task.ID})
+	runningResult, err := tool.Call(context.Background(), runningArgs, &types.ToolContext{ToolUseId: "taskget-1"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Call(running) returned error: %v", err)
+	}
+	if runningResult.Error != nil {
+		t.Fatalf("running result carried error: %v", runningResult.Error)
+	}
+	if !strings.Contains(outputString(t, runningResult.Output), "still running") {
+		t.Fatalf("running output = %q, want still running", outputString(t, runningResult.Output))
+	}
+
+	if err := manager.StartExecution(context.Background(), task.ID, func(ctx context.Context, task *tasks.LocalAgentTaskState) (any, error) {
+		return "final answer with evidence", nil
+	}); err != nil {
+		t.Fatalf("StartExecution() error = %v", err)
+	}
+	deadline := time.After(2 * time.Second)
+	for {
+		current := manager.PeekTask(task.ID)
+		if current != nil && current.GetBase().Status == tasks.TaskStatusCompleted {
+			break
+		}
+		select {
+		case <-time.After(10 * time.Millisecond):
+		case <-deadline:
+			t.Fatal("timed out waiting for task completion")
+		}
+	}
+
+	completedResult, err := tool.Call(context.Background(), runningArgs, &types.ToolContext{ToolUseId: "taskget-2"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Call(completed) returned error: %v", err)
+	}
+	if completedResult.Error != nil {
+		t.Fatalf("completed result carried error: %v", completedResult.Error)
+	}
+	if !strings.Contains(outputString(t, completedResult.Output), "final answer with evidence") {
+		t.Fatalf("completed output = %q, want task result", outputString(t, completedResult.Output))
+	}
+	if task := manager.PeekTask(task.ID); task == nil {
+		t.Fatal("task disappeared after retrieval")
+	} else if agentTask, ok := task.(*tasks.LocalAgentTaskState); !ok || !agentTask.Retrieved {
+		t.Fatalf("task retrieval flag = %#v, want retrieved", task)
+	}
+}

@@ -552,6 +552,7 @@ const uiText = {
       agentRunning: 'Running',
       agentBackground: 'Running in background',
       agentComplete: 'Complete',
+      agentIntegrated: 'Integrated into session',
       agentFailed: 'Failed',
       agentError: 'Error',
       agentDescription: 'Task',
@@ -1618,6 +1619,7 @@ function agentDetailFromCall(call) {
   });
   const taskIdFromResult = backgroundTaskId(result?.content);
   const isBackground = parsed.run_in_background === true || parsed.runInBackground === true || taskIdFromResult;
+  const integrated = String(result?.content || '').includes('后台 Agent') || String(notification?.result || '').trim().length > 0;
   const resultText = String(notification?.result || (isBackground ? '' : result?.content) || '').trim();
   const resultError = result?.isError === true || result?.is_error === true;
   const failed = resultError || notification?.status === 'failed' || notification?.status === 'killed' || String(notification?.error || '').trim();
@@ -1633,7 +1635,8 @@ function agentDetailFromCall(call) {
     result: resultText,
     error: String(notification?.error || (resultError ? result?.content : '') || '').trim(),
     isBackground,
-    statusLabel: failed ? t('chat.agentFailed') : resultText && (!isBackground || notification?.status === 'completed') ? t('chat.agentComplete') : isBackground ? t('chat.agentBackground') : t('chat.agentRunning'),
+    integrated,
+    statusLabel: failed ? t('chat.agentFailed') : integrated && isBackground ? t('chat.agentIntegrated') : resultText && (!isBackground || notification?.status === 'completed') ? t('chat.agentComplete') : isBackground ? t('chat.agentBackground') : t('chat.agentRunning'),
   };
 }
 

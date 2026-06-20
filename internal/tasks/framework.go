@@ -225,6 +225,8 @@ type TaskNotification struct {
 	Error       string    `json:"error,omitempty"`
 	ToolUseID   string    `json:"toolUseId,omitempty"`
 	Result      string    `json:"result,omitempty"`
+	Retrieved   bool      `json:"retrieved,omitempty"`
+	Notified    bool      `json:"notified,omitempty"`
 	OutputPath  string    `json:"outputPath"`
 	Timestamp   time.Time `json:"timestamp"`
 }
@@ -238,6 +240,7 @@ func CreateNotification(task TaskState, errMsg string) TaskNotification {
 		Status:      string(base.Status),
 		Error:       errMsg,
 		ToolUseID:   base.ToolUseId,
+		Notified:    base.Notified,
 		OutputPath:  GetTaskOutputPath(base.ID),
 		Timestamp:   time.Now(),
 	}
@@ -246,6 +249,7 @@ func CreateNotification(task TaskState, errMsg string) TaskNotification {
 			notification.Error = agentTask.Error
 		}
 		notification.Result = taskResultString(agentTask.Result)
+		notification.Retrieved = agentTask.Retrieved
 	}
 	return notification
 }

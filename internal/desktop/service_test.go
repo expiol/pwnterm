@@ -12,6 +12,7 @@ import (
 
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/memory"
+	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
 	"autopentest-go/pkg/api"
@@ -562,7 +563,6 @@ func TestDesktopToolsForAPIExcludesRemovedDefaultTools(t *testing.T) {
 		"Task",
 		"TaskList",
 		"TaskStop",
-		"TaskGet",
 		"TaskUpdate",
 		"ListMcpResources",
 		"ReadMcpResource",
@@ -1188,5 +1188,50 @@ func TestDesktopSystemPromptIncludesWorkflow(t *testing.T) {
 	}
 	if !strings.Contains(got, "authorized penetration-testing planner") {
 		t.Fatalf("system prompt missing attack instructions: %s", got)
+	}
+}
+
+func TestBackgroundAgentCompletionInjectsMessageAndQueuesInternalResume(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.memory = memory.NewManager(memory.NewStore(filepath.Join(tmp, "history")))
+	session, err := app.StartSession()
+	if err != nil {
+		t.Fatalf("StartSession() error = %v", err)
+	}
+
+	app.registerBackgroundAgentToolUse(session.ID, "turn-user", "agent-tu", "task-1", "background review")
+	app.handleBackgroundAgentNotification(tasks.TaskNotification{
+		TaskID:      "task-1",
+		Description: "background review",
+		Status:      string(types.TaskStatusCompleted),
+		ToolUseID:   "agent-tu",
+		Result:      "found evidence in internal/services/auth.go:42",
+		Timestamp:   time.Now(),
+	})
+
+	loaded, err := app.OpenSession(session.ID)
+	if err != nil {
+		t.Fatalf("OpenSession() error = %v", err)
+	}
+	foundUI := false
+	for _, message := range loaded.Messages {
+		if message.Type == "tool" && message.ToolUseID == "agent-tu" && strings.Contains(message.Content, "found evidence") {
+			foundUI = true
+			break
+		}
+	}
+	if !foundUI {
+		t.Fatalf("session messages missing injected background result: %#v", loaded.Messages)
+	}
+
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	stream := app.streams[session.ID]
+	if stream == nil || !stream.running {
+		t.Fatalf("stream = %#v, want running internal resume turn", stream)
+	}
+	if len(app.pendingInjectedMessages[session.ID]) == 0 {
+		t.Fatal("pending injected messages were not queued for internal resume")
 	}
 }
