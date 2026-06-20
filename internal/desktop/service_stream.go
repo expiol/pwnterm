@@ -480,6 +480,7 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID s
 				ToolUseID: result.ToolUseID,
 				ToolInput: string(result.ToolInput),
 				Content:   result.Content,
+				IsError:   result.IsError,
 				Timestamp: time.Now().UnixMilli(),
 			})
 			a.appendAuditEvent(desktopAuditEvent{

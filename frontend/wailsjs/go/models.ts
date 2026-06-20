@@ -499,6 +499,7 @@ export namespace memory {
 	    toolName?: string;
 	    toolUseId?: string;
 	    toolInput?: string;
+	    isError?: boolean;
 	    phase?: string;
 	    mode?: string;
 	    duration?: number;
@@ -519,6 +520,7 @@ export namespace memory {
 	        this.toolName = source["toolName"];
 	        this.toolUseId = source["toolUseId"];
 	        this.toolInput = source["toolInput"];
+	        this.isError = source["isError"];
 	        this.phase = source["phase"];
 	        this.mode = source["mode"];
 	        this.duration = source["duration"];

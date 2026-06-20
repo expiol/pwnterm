@@ -21,6 +21,7 @@ type AppSettings = desktop.AppSettings
 type DesktopPermissionRule = desktop.DesktopPermissionRule
 type DesktopPermissionRequest = desktop.DesktopPermissionRequest
 type DesktopPermissionDecision = desktop.DesktopPermissionDecision
+type DesktopTaskNotification = desktop.DesktopTaskNotification
 type ToolRepository = desktop.ToolRepository
 type ToolRepositoryProgressEvent = desktop.ToolRepositoryProgressEvent
 type ToolRepositoryInput = desktop.ToolRepositoryInput
@@ -56,6 +57,11 @@ func NewDesktopApp() *DesktopApp {
 		EmitPermissionRequest: func(request desktop.DesktopPermissionRequest) {
 			if app.ctx != nil {
 				wailsruntime.EventsEmit(app.ctx, "permission:request", request)
+			}
+		},
+		EmitTaskNotification: func(notification desktop.DesktopTaskNotification) {
+			if app.ctx != nil {
+				wailsruntime.EventsEmit(app.ctx, "task:notification", notification)
 			}
 		},
 		EmitToolRepositoryProgress: func(event desktop.ToolRepositoryProgressEvent) {

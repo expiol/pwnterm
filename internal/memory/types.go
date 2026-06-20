@@ -13,6 +13,7 @@ type ChatMessage struct {
 	ToolName  string `json:"toolName,omitempty"`
 	ToolUseID string `json:"toolUseId,omitempty"`
 	ToolInput string `json:"toolInput,omitempty"`
+	IsError   bool   `json:"isError,omitempty"`
 	Phase     string `json:"phase,omitempty"`
 	Mode      string `json:"mode,omitempty"`
 	Duration  int64  `json:"duration,omitempty"`

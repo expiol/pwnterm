@@ -34,6 +34,7 @@ const state = {
   settingsPage: 'general',
   activeAgentToolUseId: '',
   agentPanelOpen: false,
+  taskNotifications: {},
   planModeActive: false,
   planModeBusy: false,
   goalState: { active: false, text: '', mode: '' },
@@ -213,7 +214,10 @@ const uiText = {
       agentResult: '输出',
       agentType: '类型',
       agentRunning: '运行中',
+      agentBackground: '后台运行中',
       agentComplete: '已完成',
+      agentFailed: '失败',
+      agentError: '错误',
       agentDescription: '任务',
     },
     slash: {
@@ -546,7 +550,10 @@ const uiText = {
       agentResult: 'Output',
       agentType: 'Type',
       agentRunning: 'Running',
+      agentBackground: 'Running in background',
       agentComplete: 'Complete',
+      agentFailed: 'Failed',
+      agentError: 'Error',
       agentDescription: 'Task',
     },
     slash: {
@@ -1542,9 +1549,11 @@ function renderAgentSidePanel(detail) {
       <div class="agent-panel-meta">
         <span>${escapeHtml(t('chat.agentType'))}: ${escapeHtml(detail.subagentType || 'general-agent')}</span>
         <span>${escapeHtml(detail.statusLabel)}</span>
+        ${detail.taskId ? `<span>${escapeHtml(detail.taskId)}</span>` : ''}
       </div>
       ${detail.description ? renderAgentPanelSection(t('chat.agentDescription'), detail.description) : ''}
       ${renderAgentPanelSection(t('chat.agentPrompt'), detail.prompt || prettyJSON(detail.rawInput || ''))}
+      ${detail.error ? renderAgentPanelSection(t('chat.agentError'), detail.error) : ''}
       ${renderAgentPanelSection(t('chat.agentResult'), detail.result || '')}
     </aside>
   `;
@@ -1556,7 +1565,7 @@ function renderAgentPanelSection(title, content) {
     return `
       <section class="agent-panel-section muted">
         <h4>${escapeHtml(title)}</h4>
-        <p>${escapeHtml(t('chat.agentRunning'))}</p>
+        <p>${escapeHtml(t('chat.agentBackground'))}</p>
       </section>
     `;
   }
@@ -1601,11 +1610,17 @@ function agentDetailsFromMessages() {
 function agentDetailFromCall(call) {
   const id = activeAgentId(call);
   const parsed = parseToolInput(call.toolInput);
+  const notification = taskNotificationForAgent(id);
   const result = state.messages.find((message) => {
     if (message.type !== 'tool' || !isAgentTool(message)) return false;
     const resultId = activeAgentId(message);
     return id && resultId === id;
   });
+  const taskIdFromResult = backgroundTaskId(result?.content);
+  const isBackground = parsed.run_in_background === true || parsed.runInBackground === true || taskIdFromResult;
+  const resultText = String(notification?.result || (isBackground ? '' : result?.content) || '').trim();
+  const resultError = result?.isError === true || result?.is_error === true;
+  const failed = resultError || notification?.status === 'failed' || notification?.status === 'killed' || String(notification?.error || '').trim();
   return {
     id,
     call,
@@ -1614,8 +1629,11 @@ function agentDetailFromCall(call) {
     prompt: String(parsed.prompt || '').trim(),
     subagentType: String(parsed.subagent_type || parsed.subagentType || '').trim(),
     rawInput: parsed,
-    result: String(result?.content || '').trim(),
-    statusLabel: result ? t('chat.agentComplete') : t('chat.agentRunning'),
+    taskId: notification?.taskId || taskIdFromResult,
+    result: resultText,
+    error: String(notification?.error || (resultError ? result?.content : '') || '').trim(),
+    isBackground,
+    statusLabel: failed ? t('chat.agentFailed') : resultText && (!isBackground || notification?.status === 'completed') ? t('chat.agentComplete') : isBackground ? t('chat.agentBackground') : t('chat.agentRunning'),
   };
 }
 
@@ -1646,6 +1664,17 @@ function parseToolInput(value) {
   } catch {
     return { prompt: String(value || '') };
   }
+}
+
+function backgroundTaskId(content) {
+  const match = String(content || '').match(/Task ID:\s*([^\s]+)/i);
+  return match ? match[1] : '';
+}
+
+function taskNotificationForAgent(toolUseId) {
+  const id = String(toolUseId || '').trim();
+  if (!id) return null;
+  return Object.values(state.taskNotifications || {}).find((notification) => notification.toolUseId === id) || null;
 }
 
 function renderSettings() {
@@ -3326,6 +3355,19 @@ function applyToolRepositoryProgress(event = {}) {
   scheduleRender();
 }
 
+function applyTaskNotification(notification = {}) {
+  if (!notification.taskId) return;
+  state.taskNotifications = {
+    ...(state.taskNotifications || {}),
+    [notification.taskId]: notification,
+  };
+  if (notification.toolUseId) {
+    state.activeAgentToolUseId = notification.toolUseId;
+    state.agentPanelOpen = true;
+  }
+  scheduleRender();
+}
+
 function rememberScrollPositions(options = {}) {
   const settingsPage = document.querySelector('.settings-page');
   if (settingsPage) {
@@ -4068,6 +4110,7 @@ bootstrap();
 backend.EventsOn?.('chat:event', applyChatEvent);
 backend.EventsOn?.('memory:compact', applyMemoryCompactEvent);
 backend.EventsOn?.('permission:request', applyPermissionRequest);
+backend.EventsOn?.('task:notification', applyTaskNotification);
 backend.EventsOn?.('tool-repository:progress', applyToolRepositoryProgress);
 if (window.go?.main?.DesktopApp) {
   OnFileDrop((x, y, paths) => {
@@ -4092,6 +4135,7 @@ function createBackend() {
   const cronKey = 'autopentest-go-cron';
   const previewRunning = new Set();
   const previewQueues = new Map();
+  const previewEvents = {};
   return {
     async GetSettings() {
       const saved = localStorage.getItem(storageKey);
@@ -4266,9 +4310,27 @@ function createBackend() {
       return servers;
     },
     EventsOn() {
-      return () => {};
+      const eventName = arguments[0];
+      const callback = arguments[1];
+      if (typeof eventName !== 'string' || typeof callback !== 'function') {
+        return () => {};
+      }
+      previewEvents[eventName] = [...(previewEvents[eventName] || []), callback];
+      return () => {
+        previewEvents[eventName] = (previewEvents[eventName] || []).filter((item) => item !== callback);
+      };
     },
   };
+
+  function emitPreviewEvent(eventName, payload) {
+    (previewEvents[eventName] || []).forEach((callback) => {
+      try {
+        callback(payload);
+      } catch {
+        // Preview event listeners should not break the simulated stream.
+      }
+    });
+  }
 
   async function runPreviewQueue(sessionId, firstTurn) {
     let turn = firstTurn;
@@ -4304,7 +4366,9 @@ function createBackend() {
       description: '审查 services 和 memory 层',
       prompt: '审查 internal/services 和 internal/memory 目录下的所有 Go 源文件，重点分析代码质量、错误处理、性能、可读性和重复代码。',
       subagent_type: 'explore',
+      run_in_background: true,
     };
+    const previewTaskId = `task-${turn.turnId}`;
     applyChatEvent({
       type: 'tool_call',
       sessionId,
@@ -4327,9 +4391,19 @@ function createBackend() {
       toolName: 'Agent',
       toolUseId: agentToolUseId,
       toolInput: JSON.stringify(agentInput, null, 2),
-      content: '子 Agent 已完成初步审查：建议优先收敛 services 层的错误包装，并为 memory 持久化路径补充边界测试。',
+      content: `Agent task "审查 services 和 memory 层" started in background.\nTask ID: ${previewTaskId}`,
       timestamp: Date.now(),
     });
+    window.setTimeout(() => {
+      emitPreviewEvent('task:notification', {
+        taskId: previewTaskId,
+        description: '审查 services 和 memory 层',
+        status: 'completed',
+        toolUseId: agentToolUseId,
+        result: '子 Agent 已完成初步审查：建议优先收敛 services 层的错误包装，并为 memory 持久化路径补充边界测试。',
+        timestamp: new Date().toISOString(),
+      });
+    }, 1100);
     applyChatEvent({
       type: 'tool_call',
       sessionId,

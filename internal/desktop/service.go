@@ -44,6 +44,7 @@ type EventSink struct {
 	EmitChat                   func(ChatMessage)
 	EmitMemoryCompact          func(MemoryCompactEvent)
 	EmitPermissionRequest      func(DesktopPermissionRequest)
+	EmitTaskNotification       func(DesktopTaskNotification)
 	EmitToolRepositoryProgress func(ToolRepositoryProgressEvent)
 }
 
@@ -77,6 +78,7 @@ type Service struct {
 	planMode      bool
 	prePlanMode   types.PermissionMode
 	worktreeBase  string
+	taskWatchOnce sync.Once
 }
 
 // AppSettings contains model API settings controlled from the desktop UI.
@@ -129,6 +131,9 @@ type DesktopPermissionDecision struct {
 	Scope     string `json:"scope,omitempty"`
 	Feedback  string `json:"feedback,omitempty"`
 }
+
+// DesktopTaskNotification is emitted when a background task changes state.
+type DesktopTaskNotification = tasks.TaskNotification
 
 // ToolRepository represents a user-installed external security tool repository.
 type ToolRepository struct {
@@ -291,6 +296,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	service.cronScheduler = services.NewCronScheduler(filepath.Join(filepath.Dir(path), "scheduled_tasks.json"), service.runCronTask)
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.streamRunner = service.runStreamTurn
+	service.watchTaskNotifications()
 	return service
 }
 
@@ -304,6 +310,7 @@ func (a *Service) SetEventSink(events EventSink) {
 // Startup stores the host context and loads settings.
 func (a *Service) Startup(ctx context.Context) {
 	a.ctx = ctx
+	a.watchTaskNotifications()
 	if settings, err := a.loadSettings(); err == nil {
 		settings.ToolRepositories = a.syncToolRepositorySkills(settings.Cwd, settings.ToolRepositories)
 		a.settings = settings
@@ -318,6 +325,24 @@ func (a *Service) Startup(ctx context.Context) {
 	if a.cronScheduler != nil {
 		_ = a.cronScheduler.Start()
 	}
+}
+
+func (a *Service) watchTaskNotifications() {
+	a.taskWatchOnce.Do(func() {
+		if a.taskManager == nil {
+			return
+		}
+		go func() {
+			for notification := range a.taskManager.Notifications() {
+				a.mu.Lock()
+				emit := a.events.EmitTaskNotification
+				a.mu.Unlock()
+				if emit != nil {
+					emit(notification)
+				}
+			}
+		}()
+	})
 }
 
 // GetSettings returns the current API settings.

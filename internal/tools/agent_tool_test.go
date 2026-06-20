@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/types"
@@ -46,8 +47,37 @@ func TestAgentToolForegroundReturnsRunnerOutput(t *testing.T) {
 	if gotAgentType != "explorer" {
 		t.Fatalf("agentType = %q, want %q", gotAgentType, "explorer")
 	}
-	if gotPrompt != "Find the login handler" {
-		t.Fatalf("prompt = %q, want %q", gotPrompt, "Find the login handler")
+	if !strings.Contains(gotPrompt, "Find the login handler") {
+		t.Fatalf("prompt missing original request: %q", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt, "Final report requirements") {
+		t.Fatalf("prompt missing final report requirements: %q", gotPrompt)
+	}
+}
+
+func TestAgentToolRejectsNonSubstantiveOutput(t *testing.T) {
+	tool := NewAgentTool(nil, func(ctx context.Context, agentType, prompt string) (string, error) {
+		return "代码审查已完成。如需针对某个具体问题深入讨论或需要我提供修复代码示例，请告诉我。", nil
+	})
+
+	args, _ := json.Marshal(map[string]any{
+		"description":   "review services",
+		"prompt":        "审查 internal/services 目录下的所有Go源文件。",
+		"subagent_type": "explore",
+	})
+
+	result, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "tu-2"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Call returned error: %v", err)
+	}
+	if result.Error == nil {
+		t.Fatal("expected an error result for non-substantive output")
+	}
+	if !strings.Contains(result.Error.Error(), "non-substantive") {
+		t.Fatalf("error = %v, want non-substantive marker", result.Error)
+	}
+	if result.ToolUseID != "tu-2" {
+		t.Fatalf("ToolUseID = %q, want %q", result.ToolUseID, "tu-2")
 	}
 }
 
@@ -103,7 +133,7 @@ func TestAgentToolBackgroundReturnsTaskID(t *testing.T) {
 	done := make(chan struct{})
 	tool := NewAgentTool(manager, func(ctx context.Context, agentType, prompt string) (string, error) {
 		close(done)
-		return "background result", nil
+		return "background result with internal/services/auth.go:42 evidence", nil
 	})
 
 	args, _ := json.Marshal(map[string]any{
@@ -125,6 +155,47 @@ func TestAgentToolBackgroundReturnsTaskID(t *testing.T) {
 
 	// The background handler should run via the executor goroutine.
 	<-done
+}
+
+func TestAgentToolBackgroundNotificationIncludesResultAndToolUseID(t *testing.T) {
+	manager := tasks.NewManager(types.NewAppStateStore())
+	expected := "Finding: internal/services/auth.go:42 has duplicated error handling."
+	tool := NewAgentTool(manager, func(ctx context.Context, agentType, prompt string) (string, error) {
+		return expected, nil
+	})
+
+	args, _ := json.Marshal(map[string]any{
+		"description":       "bg review",
+		"prompt":            "review auth service",
+		"run_in_background": true,
+	})
+
+	result, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "agent-tu"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Call returned error: %v", err)
+	}
+	if result.Error != nil {
+		t.Fatalf("result carried error: %v", result.Error)
+	}
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case notification := <-manager.Notifications():
+			if notification.Status != string(types.TaskStatusCompleted) {
+				continue
+			}
+			if notification.ToolUseID != "agent-tu" {
+				t.Fatalf("ToolUseID = %q, want %q", notification.ToolUseID, "agent-tu")
+			}
+			if notification.Result != expected {
+				t.Fatalf("Result = %q, want %q", notification.Result, expected)
+			}
+			return
+		case <-deadline:
+			t.Fatal("timed out waiting for completion notification")
+		}
+	}
 }
 
 func TestAgentToolUserFacingName(t *testing.T) {

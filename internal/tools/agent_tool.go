@@ -103,23 +103,29 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	if agentType == "" {
 		agentType = "general-agent"
 	}
+	agentPrompt := buildSubAgentPrompt(input, agentType)
 
 	// Background execution: track through the task manager and return the task
 	// ID immediately so the parent can continue working.
 	if input.RunInBackground && t.manager != nil {
-		task, err := t.manager.SpawnLocalAgent(ctx, input.Prompt, agentType, input.Description, true)
+		task, err := t.manager.SpawnLocalAgent(ctx, agentPrompt, agentType, input.Description, true)
 		if err != nil {
 			return &types.ToolResult{
 				Error:     fmt.Errorf("failed to spawn background agent: %w", err),
 				ToolUseID: agentToolUseID(toolCtx),
 			}, nil
 		}
+		task.ToolUseId = agentToolUseID(toolCtx)
 		// Detach from the caller's context so the background task is not
 		// cancelled when the triggering tool call returns.
 		runner := t.runner
-		prompt := input.Prompt
-		if startErr := t.manager.StartExecution(context.Background(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
-			return runner(execCtx, agentType, prompt)
+		prompt := agentPrompt
+		if startErr := t.manager.StartExecutionWithNotification(context.Background(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
+			result, runErr := runner(execCtx, agentType, prompt)
+			if runErr != nil {
+				return "", runErr
+			}
+			return validateAgentOutput(result)
 		}); startErr != nil {
 			return &types.ToolResult{
 				Error:     fmt.Errorf("failed to start background agent: %w", startErr),
@@ -133,15 +139,19 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	}
 
 	// Foreground execution: run synchronously and return the sub-agent result.
-	result, err := t.runner(ctx, agentType, input.Prompt)
+	result, err := t.runner(ctx, agentType, agentPrompt)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("agent execution failed: %w", err),
 			ToolUseID: agentToolUseID(toolCtx),
 		}, nil
 	}
-	if strings.TrimSpace(result) == "" {
-		result = "(sub-agent returned no output)"
+	result, err = validateAgentOutput(result)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     err,
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
 	}
 	return &types.ToolResult{
 		Output:    result,
@@ -171,4 +181,95 @@ func agentToolUseID(toolCtx *types.ToolContext) string {
 		return ""
 	}
 	return toolCtx.ToolUseId
+}
+
+func buildSubAgentPrompt(input agentToolInput, agentType string) string {
+	var b strings.Builder
+	description := strings.TrimSpace(input.Description)
+	agentType = strings.TrimSpace(agentType)
+
+	b.WriteString("You are a delegated sub-agent. Complete the task autonomously and return a substantive final report.\n")
+	if description != "" {
+		b.WriteString("\nTask: ")
+		b.WriteString(description)
+		b.WriteString("\n")
+	}
+	if agentType != "" {
+		b.WriteString("Agent type: ")
+		b.WriteString(agentType)
+		b.WriteString("\n")
+	}
+	b.WriteString("\nOriginal request:\n")
+	b.WriteString(strings.TrimSpace(input.Prompt))
+	b.WriteString("\n\nFinal report requirements:\n")
+	b.WriteString("- Include concrete findings, evidence, and the files, symbols, or resources you inspected.\n")
+	b.WriteString("- For code review, cite file paths and line numbers when possible; if no issues are found, say what files you checked and why.\n")
+	b.WriteString("- Do not answer with only a completion notice, an offer to continue, or a request for more direction.\n")
+	b.WriteString("- If the task cannot be completed, explain the blocker and what you attempted.\n")
+	return b.String()
+}
+
+func validateAgentOutput(output string) (string, error) {
+	text := strings.TrimSpace(output)
+	if text == "" {
+		return "", fmt.Errorf("sub-agent returned no output")
+	}
+	if isNonSubstantiveAgentOutput(text) {
+		return "", fmt.Errorf("sub-agent returned a non-substantive completion notice: %q", truncateAgentOutput(text, 160))
+	}
+	return text, nil
+}
+
+func isNonSubstantiveAgentOutput(text string) bool {
+	normalized := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	if normalized == "" {
+		return true
+	}
+
+	if (strings.Contains(normalized, "代码审查已完成") ||
+		strings.Contains(normalized, "审查已完成") ||
+		strings.Contains(normalized, "任务已完成")) &&
+		(strings.Contains(normalized, "如需") ||
+			strings.Contains(normalized, "如果") ||
+			strings.Contains(normalized, "请告诉我")) {
+		return true
+	}
+
+	genericPairs := [][2]string{
+		{"review complete", "let me know"},
+		{"review is complete", "let me know"},
+		{"code review complete", "let me know"},
+		{"task complete", "let me know"},
+		{"task completed", "let me know"},
+		{"analysis complete", "let me know"},
+		{"completed the review", "let me know"},
+		{"if you need", "let me know"},
+	}
+	for _, pair := range genericPairs {
+		if strings.Contains(normalized, pair[0]) && strings.Contains(normalized, pair[1]) {
+			return true
+		}
+	}
+
+	if len([]rune(normalized)) < 120 &&
+		!strings.Contains(normalized, "\n") &&
+		!strings.Contains(normalized, ".go") &&
+		!strings.Contains(normalized, "/") &&
+		(strings.Contains(normalized, "完成") || strings.Contains(normalized, "complete")) &&
+		(strings.Contains(normalized, "告诉我") || strings.Contains(normalized, "let me know")) {
+		return true
+	}
+
+	return false
+}
+
+func truncateAgentOutput(text string, maxRunes int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= maxRunes {
+		return string(runes)
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }

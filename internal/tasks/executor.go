@@ -29,6 +29,16 @@ func NewExecutor(registry *Registry) *Executor {
 	}
 }
 
+func (e *Executor) saveTask(task TaskState) error {
+	id := task.GetBase().ID
+	if err := e.registry.Update(id, func(TaskState) TaskState {
+		return task
+	}); err == nil {
+		return nil
+	}
+	return e.registry.Register(task)
+}
+
 // ExecuteLocalAgent starts a local agent task.
 func (e *Executor) ExecuteLocalAgent(ctx context.Context, task *LocalAgentTaskState, handler AgentHandler) error {
 	e.mu.Lock()
@@ -37,7 +47,9 @@ func (e *Executor) ExecuteLocalAgent(ctx context.Context, task *LocalAgentTaskSt
 	e.mu.Unlock()
 
 	task.Status = TaskStatusRunning
-	e.registry.Register(task)
+	if err := e.saveTask(task); err != nil {
+		return err
+	}
 
 	go func() {
 		defer func() {
@@ -56,7 +68,7 @@ func (e *Executor) ExecuteLocalAgent(ctx context.Context, task *LocalAgentTaskSt
 		}
 		now := time.Now()
 		task.EndTime = &now
-		e.registry.Register(task)
+		_ = e.saveTask(task)
 	}()
 
 	return nil
@@ -70,7 +82,9 @@ func (e *Executor) ExecuteLocalShell(ctx context.Context, task *LocalShellTaskSt
 	e.mu.Unlock()
 
 	task.Status = TaskStatusRunning
-	e.registry.Register(task)
+	if err := e.saveTask(task); err != nil {
+		return err
+	}
 
 	go func() {
 		defer func() {
@@ -89,7 +103,7 @@ func (e *Executor) ExecuteLocalShell(ctx context.Context, task *LocalShellTaskSt
 		}
 		now := time.Now()
 		task.EndTime = &now
-		e.registry.Register(task)
+		_ = e.saveTask(task)
 	}()
 
 	return nil
@@ -104,7 +118,9 @@ func (e *Executor) ExecuteRemoteAgent(ctx context.Context, task *RemoteAgentTask
 
 	task.Status = TaskStatusRunning
 	task.IsBackgrounded = true
-	e.registry.Register(task)
+	if err := e.saveTask(task); err != nil {
+		return err
+	}
 
 	go func() {
 		defer func() {
@@ -123,7 +139,7 @@ func (e *Executor) ExecuteRemoteAgent(ctx context.Context, task *RemoteAgentTask
 		}
 		now := time.Now()
 		task.EndTime = &now
-		e.registry.Register(task)
+		_ = e.saveTask(task)
 	}()
 
 	return nil
@@ -144,7 +160,7 @@ func (e *Executor) KillTask(taskID string) error {
 	task := e.registry.Get(taskID)
 	if task != nil {
 		KillTask(task)
-		e.registry.Register(task)
+		_ = e.saveTask(task)
 	}
 
 	return nil
@@ -346,6 +362,36 @@ func (m *Manager) StartExecution(ctx context.Context, taskID string, handler Age
 	return m.executor.ExecuteLocalAgent(ctx, agentTask, handler)
 }
 
+// StartExecutionWithNotification starts a local agent task and notifies when it reaches a terminal state.
+func (m *Manager) StartExecutionWithNotification(ctx context.Context, taskID string, handler AgentHandler) error {
+	task := m.registry.Get(taskID)
+	if task == nil {
+		return fmt.Errorf("task %s not found", taskID)
+	}
+
+	agentTask, ok := task.(*LocalAgentTaskState)
+	if !ok {
+		return fmt.Errorf("task %s is not a local agent task", taskID)
+	}
+
+	return m.executor.ExecuteLocalAgent(ctx, agentTask, func(execCtx context.Context, task *LocalAgentTaskState) (any, error) {
+		result, err := handler(execCtx, task)
+		defer func() {
+			go func() {
+				for i := 0; i < 20; i++ {
+					latest, ok := m.registry.Get(taskID).(*LocalAgentTaskState)
+					if ok && types.IsTerminalTaskStatus(latest.Status) {
+						m.notifyTaskCompleted(latest)
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+		}()
+		return result, err
+	})
+}
+
 // StartShellExecution starts executing a shell task.
 func (m *Manager) StartShellExecution(ctx context.Context, taskID string, handler ShellHandler) error {
 	task := m.registry.Get(taskID)
@@ -422,8 +468,19 @@ func (m *Manager) notifyTaskRetrieved(task *LocalAgentTaskState) {
 		TaskID:      task.ID,
 		Description: task.Description,
 		Status:      string(task.Status),
+		ToolUseID:   task.ToolUseId,
+		Result:      taskResultString(task.Result),
+		Error:       task.Error,
 		Timestamp:   time.Now(),
 	}
+	select {
+	case m.taskChan <- notification:
+	default:
+	}
+}
+
+func (m *Manager) notifyTaskCompleted(task *LocalAgentTaskState) {
+	notification := CreateNotification(task, "")
 	select {
 	case m.taskChan <- notification:
 	default:

@@ -223,6 +223,8 @@ type TaskNotification struct {
 	Description string    `json:"description"`
 	Status      string    `json:"status"`
 	Error       string    `json:"error,omitempty"`
+	ToolUseID   string    `json:"toolUseId,omitempty"`
+	Result      string    `json:"result,omitempty"`
 	OutputPath  string    `json:"outputPath"`
 	Timestamp   time.Time `json:"timestamp"`
 }
@@ -230,13 +232,38 @@ type TaskNotification struct {
 // CreateNotification creates a task notification.
 func CreateNotification(task TaskState, errMsg string) TaskNotification {
 	base := task.GetBase()
-	return TaskNotification{
+	notification := TaskNotification{
 		TaskID:      base.ID,
 		Description: base.Description,
 		Status:      string(base.Status),
 		Error:       errMsg,
+		ToolUseID:   base.ToolUseId,
 		OutputPath:  GetTaskOutputPath(base.ID),
 		Timestamp:   time.Now(),
+	}
+	if agentTask, ok := task.(*LocalAgentTaskState); ok {
+		if notification.Error == "" {
+			notification.Error = agentTask.Error
+		}
+		notification.Result = taskResultString(agentTask.Result)
+	}
+	return notification
+}
+
+func taskResultString(result any) string {
+	switch value := result.(type) {
+	case nil:
+		return ""
+	case string:
+		return value
+	case fmt.Stringer:
+		return value.String()
+	default:
+		data, err := json.Marshal(value)
+		if err == nil {
+			return string(data)
+		}
+		return fmt.Sprint(value)
 	}
 }
 
