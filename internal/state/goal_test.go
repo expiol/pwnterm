@@ -47,4 +47,7 @@ func TestGoalStopHookBlocksWithContinuationPrompt(t *testing.T) {
 	if !strings.Contains(output.SystemMessage, "ship it") {
 		t.Fatalf("system message = %q, want goal text", output.SystemMessage)
 	}
+	if !strings.Contains(output.SystemMessage, "Loop instructions") || !strings.Contains(output.SystemMessage, "smallest next action") {
+		t.Fatalf("system message = %q, want loop engineering instructions", output.SystemMessage)
+	}
 }

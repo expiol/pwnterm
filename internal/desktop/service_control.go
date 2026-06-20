@@ -122,7 +122,7 @@ func (a *Service) planModeStateLocked() PlanModeState {
 func (a *Service) ExitPlanMode(ctx context.Context, planSummary string) (bool, error) {
 	planSummary = strings.TrimSpace(planSummary)
 	if planSummary == "" {
-		planSummary = "The agent is ready to leave plan mode and begin implementation."
+		return false, fmt.Errorf("plan summary is required to exit plan mode")
 	}
 	request := DesktopPermissionRequest{
 		ID:          fmt.Sprintf("plan-%d", time.Now().UnixNano()),

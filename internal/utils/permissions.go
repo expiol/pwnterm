@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"autopentest-go/internal/constants"
 	"autopentest-go/internal/types"
 )
 
@@ -260,8 +261,10 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 
 func isPlanModeAllowedTool(toolName string) bool {
 	switch toolName {
-	case "Read", "Glob", "Grep", "LSP", "WebFetch", "Skill", "ToolSearch",
-		"AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "CronList":
+	case constants.ToolFileRead, constants.ToolGlob, constants.ToolGrep, constants.ToolLSP,
+		constants.ToolWebFetch, constants.ToolSkill, constants.ToolToolSearch,
+		constants.ToolAskUser, constants.ToolEnterPlanMode, constants.ToolExitPlanMode,
+		constants.ToolCronList, constants.ToolTodoWrite:
 		return true
 	default:
 		return strings.HasPrefix(toolName, "mcp__")

@@ -1,5 +1,7 @@
 package constants
 
+import "strings"
+
 // =============================================================================
 // System Prompt Constants
 // Translated from TypeScript: src/constants/prompts.ts
@@ -104,6 +106,39 @@ func GetUsingYourToolsSection() string {
    - Reserve using the Bash exclusively for system commands and terminal operations that require shell execution. If you are unsure and there is a relevant dedicated tool, default to using the dedicated tool and only fallback on using the Bash tool for these if it is absolutely necessary.
  - Break down and manage your work with the TodoWrite tool. These tools are helpful for planning your work and helping the user track your progress. Mark each task as completed as soon as you are done with the task. Do not batch up multiple tasks before marking them as completed.
  - You can call multiple tools in a single response. If you intend to call multiple tools and there are no dependencies between them, make all independent tool calls in parallel. Maximize use of parallel tool calls where possible to increase efficiency. However, if some tool calls depend on previous calls to inform dependent values, do NOT call these tools in parallel and instead call them sequentially. For instance, if one operation must complete before another starts, run these operations sequentially instead.`
+}
+
+// GetPlanModeRuntimeSection returns guidance injected while plan mode is active.
+func GetPlanModeRuntimeSection() string {
+	return `# Plan Mode
+Plan mode is active. Your job is to produce a concrete implementation plan for the user before making implementation changes.
+
+In plan mode:
+- Use read-only discovery tools to understand the codebase, requirements, constraints, and existing patterns.
+- Use TodoWrite to maintain the planning checklist and keep progress visible.
+- Do not call implementation tools such as Write, Edit, MultiEdit, Bash, PowerShell, Agent, or tools that mutate files, run commands, spawn work, or change external state.
+- Ask focused clarification questions only when needed to choose between materially different approaches.
+- When ready, call ExitPlanMode with a user-visible plan_summary. The plan_summary must include the intended approach, files or components likely to change, verification steps, risks or assumptions, and any options that need user approval.
+- Do not claim implementation has started or finished while plan mode is active. If the user rejects the plan, stay in plan mode and revise the plan.`
+}
+
+// GetGoalModeRuntimeSection returns guidance injected while goal mode is active.
+func GetGoalModeRuntimeSection(goalText string) string {
+	goalText = strings.TrimSpace(goalText)
+	if goalText == "" {
+		goalText = "the active goal"
+	}
+	return `# Goal Mode
+Goal mode is active. Treat this as a loop-engineering contract: you may not voluntarily stop until the active goal is actually satisfied, blocked by a real external dependency, or explicitly cleared by the user.
+
+Active goal: ` + goalText + `
+
+Loop discipline:
+- Keep the goal visible in your internal task breakdown and use TodoWrite for multi-step work.
+- Repeatedly inspect current state, choose the next smallest useful action, execute it, verify the result, and compare the evidence against the goal.
+- If verification fails, diagnose the failure and continue with the next corrective action instead of summarizing early.
+- Only finish when you can point to concrete evidence that the goal is satisfied. If the stop guard sends you back into the loop, continue from the latest evidence rather than restating the same summary.
+- If the same external blocker prevents progress, explain the blocker, the attempted steps, and what user input or external state change is required.`
 }
 
 // GetAgentToolSection returns guidance for the Agent tool.

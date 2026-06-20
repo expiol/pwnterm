@@ -24,6 +24,7 @@ const state = {
   },
   messages: [],
   sessions: [],
+  sessionUsageById: {},
   permissionRequests: [],
   permissionBusy: false,
   activeSessionId: '',
@@ -32,6 +33,14 @@ const state = {
   queuedTurnsBySession: {},
   activeTab: 'chat',
   settingsPage: 'general',
+  tokenUsageSummary: {
+    total: { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimated: true },
+    today: { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimated: true },
+    days: [],
+    sessions: 0,
+    turns: 0,
+    requests: 0,
+  },
   activeAgentToolUseId: '',
   agentPanelOpen: false,
   taskNotifications: {},
@@ -144,6 +153,8 @@ const uiText = {
       toolDetail: (count) => `${count} 个外部工具`,
       mcp: 'MCP 服务',
       mcpDetail: (count) => `${count} 个 MCP 服务`,
+      usage: '用量',
+      usageDetail: (tokens) => `今日 ${tokens}`,
     },
     connection: {
       section: '接入状态',
@@ -219,6 +230,7 @@ const uiText = {
       agentFailed: '失败',
       agentError: '错误',
       agentDescription: '任务',
+      sessionTokens: (tokens) => `本会话 ${tokens} tokens`,
     },
     slash: {
       analysis: {
@@ -334,6 +346,18 @@ const uiText = {
       cronCommand: 'Shell 命令',
       cronAgentPrompt: 'Agent 提示词',
       cronAdd: '添加计划',
+      usageTitle: 'Token 用量',
+      usageDescription: '按本机保存的会话估算 token 消耗。每个方块代表一天，颜色越深表示当天用量越高。',
+      usageToday: '今日',
+      usageTotal: '总用量',
+      usageInput: '输入',
+      usageOutput: '输出',
+      usageSessions: '会话',
+      usageTurns: '轮次',
+      usageRequests: '请求',
+      usageEstimated: '估算',
+      usageEmpty: '暂无 token 用量',
+      usageUpdated: (time) => `更新于 ${time}`,
     },
     tools: {
       empty: '尚未添加外部安全工具仓库',
@@ -480,6 +504,8 @@ const uiText = {
       toolDetail: (count) => `${count} external tools`,
       mcp: 'MCP servers',
       mcpDetail: (count) => `${count} MCP servers`,
+      usage: 'Usage',
+      usageDetail: (tokens) => `Today ${tokens}`,
     },
     connection: {
       section: 'Connection',
@@ -556,6 +582,7 @@ const uiText = {
       agentFailed: 'Failed',
       agentError: 'Error',
       agentDescription: 'Task',
+      sessionTokens: (tokens) => `session ${tokens} tokens`,
     },
     slash: {
       analysis: {
@@ -671,6 +698,18 @@ const uiText = {
       cronCommand: 'Shell command',
       cronAgentPrompt: 'Agent prompt',
       cronAdd: 'Add schedule',
+      usageTitle: 'Token Usage',
+      usageDescription: 'Estimated token consumption from locally saved sessions. Each square is one day; darker means more usage that day.',
+      usageToday: 'Today',
+      usageTotal: 'Total',
+      usageInput: 'Input',
+      usageOutput: 'Output',
+      usageSessions: 'Sessions',
+      usageTurns: 'Turns',
+      usageRequests: 'Requests',
+      usageEstimated: 'Estimated',
+      usageEmpty: 'No token usage yet',
+      usageUpdated: (time) => `Updated ${time}`,
     },
     tools: {
       empty: 'No external security tool repositories yet',
@@ -1109,10 +1148,12 @@ function renderChatSidebar() {
 
 function renderSettingsSidebar() {
   const s = state.settings;
+  const usage = normalizedUsage(state.tokenUsageSummary?.today);
   return `
     <nav class="settings-nav" aria-label="${escapeAttr(t('nav.settingsGroups'))}">
       ${settingsNavItem('general', 'General', t('nav.generalDetail'), iconShield())}
       ${settingsNavItem('provider', 'Provider', s.provider === 'anthropic' ? 'Anthropic Messages' : 'OpenAI Compatible', iconPulse())}
+      ${settingsNavItem('usage', t('nav.usage'), tf('nav.usageDetail', formatTokenCount(usage.totalTokens)), iconUsage())}
       ${settingsNavItem('schedule', t('nav.schedule'), tf('nav.scheduleDetail', cronTaskCount()), iconCalendar())}
       ${settingsNavItem('tool', 'Tool', tf('nav.toolDetail', toolRepositoryCount()), iconTool())}
       ${settingsNavItem('mcp', t('nav.mcp'), tf('nav.mcpDetail', mcpServerCount()), iconServer())}
@@ -1178,11 +1219,13 @@ function renderHistoryPanel() {
 function renderSessionItem(session) {
   const active = session.id && session.id === state.activeSessionId;
   const running = !!state.runningSessions[session.id];
+  const usage = normalizedUsage(session.usage || state.sessionUsageById[session.id]);
+  const usageText = usage.totalTokens > 0 ? ` · ${formatTokenCount(usage.totalTokens)} tokens` : '';
   return `
     <article class="history-item ${active ? 'active' : ''} ${running ? 'running' : ''}" data-session-id="${escapeAttr(session.id)}">
       <button class="history-open" data-open-session="${escapeAttr(session.id)}" title="${escapeAttr(t('history.open'))}">
         <strong>${escapeHtml(session.title || t('history.untitled'))}</strong>
-        <span>${running ? `${t('chat.running')} · ` : ''}${formatHistoryTime(session.updatedAt)} · ${escapeHtml(tf('history.itemCount', Number(session.count || 0)))}</span>
+        <span>${running ? `${t('chat.running')} · ` : ''}${formatHistoryTime(session.updatedAt)} · ${escapeHtml(tf('history.itemCount', Number(session.count || 0)))}${escapeHtml(usageText)}</span>
       </button>
       <button class="history-delete" data-delete-session="${escapeAttr(session.id)}" title="${escapeAttr(t('history.delete'))}">${iconTrash()}</button>
     </article>
@@ -1263,7 +1306,7 @@ function renderMessage(message) {
     return renderToolResult(message);
   }
   if (type === 'result') {
-    return renderTrace(message, localizeBackendText(message.content || 'Completed'), message.duration ? `${(message.duration / 1000).toFixed(2)}s` : '');
+    return renderTrace(message, localizeBackendText(message.content || 'Completed'), traceDetailForResult(message));
   }
   if (type === 'error') {
     return renderTrace(message, localizeBackendText(message.content || 'Error'), 'error');
@@ -1463,6 +1506,18 @@ function renderTrace(message, title, detail) {
       </div>
     </article>
   `;
+}
+
+function traceDetailForResult(message) {
+  const parts = [];
+  if (message.duration) {
+    parts.push(`${(message.duration / 1000).toFixed(2)}s`);
+  }
+  const usage = normalizedUsage(message.usage || state.sessionUsageById[message.sessionId || state.activeSessionId]);
+  if (usage.totalTokens > 0) {
+    parts.push(tf('chat.sessionTokens', formatTokenCount(usage.totalTokens)));
+  }
+  return parts.join(' · ');
 }
 
 function renderToolCall(message) {
@@ -1712,6 +1767,8 @@ function renderSettingsPageSection(page) {
   switch (page) {
     case 'provider':
       return renderProviderSection();
+    case 'usage':
+      return renderUsageSection();
     case 'schedule':
       return renderScheduleSection();
     case 'tool':
@@ -1808,6 +1865,63 @@ function renderProviderSection() {
           <input name="apiKey" value="${escapeAttr(s.apiKey)}" type="password" autocomplete="off" placeholder="${escapeAttr(t('settings.apiKeyPlaceholder'))}" />
         </label>
       </div>
+    </div>
+  `;
+}
+
+function renderUsageSection() {
+  const summary = normalizeUsageSummary(state.tokenUsageSummary);
+  const updated = summary.updatedAt ? tf('settings.usageUpdated', formatAbsoluteTime(summary.updatedAt)) : t('settings.usageEstimated');
+  return `
+    <div class="form-section usage-section" id="settings-usage">
+      <div>
+        <h3>${t('settings.usageTitle')}</h3>
+        <p>${t('settings.usageDescription')}</p>
+      </div>
+      <div class="usage-settings">
+        <div class="usage-metrics">
+          ${renderUsageMetric(t('settings.usageToday'), summary.today.totalTokens, iconUsage())}
+          ${renderUsageMetric(t('settings.usageTotal'), summary.total.totalTokens, iconPulse())}
+          ${renderUsageMetric(t('settings.usageSessions'), summary.sessions, iconChat(), false)}
+        </div>
+        <div class="usage-split">
+          <span>${escapeHtml(t('settings.usageInput'))}: <strong>${escapeHtml(formatTokenCount(summary.total.inputTokens))}</strong></span>
+          <span>${escapeHtml(t('settings.usageOutput'))}: <strong>${escapeHtml(formatTokenCount(summary.total.outputTokens))}</strong></span>
+          <span>${escapeHtml(t('settings.usageTurns'))}: <strong>${escapeHtml(formatInteger(summary.turns))}</strong></span>
+          <span>${escapeHtml(t('settings.usageRequests'))}: <strong>${escapeHtml(formatInteger(summary.requests))}</strong></span>
+        </div>
+        ${renderUsageHeatmap(summary.days)}
+        <div class="usage-footnote">
+          <span>${escapeHtml(t('settings.usageEstimated'))}</span>
+          <span>${escapeHtml(updated)}</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderUsageMetric(label, value, icon, tokenValue = true) {
+  const display = tokenValue ? formatTokenCount(value) : formatInteger(value);
+  return `
+    <div class="usage-metric">
+      <span>${icon}</span>
+      <small>${escapeHtml(label)}</small>
+      <strong>${escapeHtml(display)}</strong>
+    </div>
+  `;
+}
+
+function renderUsageHeatmap(days) {
+  const cells = usageHeatmapCells(days);
+  const hasUsage = cells.some((cell) => cell.totalTokens > 0);
+  return `
+    <div class="usage-heatmap" aria-label="${escapeAttr(t('settings.usageTitle'))}">
+      <div class="usage-heatmap-grid">
+        ${cells.map((cell) => `
+          <span class="usage-day level-${cell.level}" title="${escapeAttr(usageDayTitle(cell))}" aria-label="${escapeAttr(usageDayTitle(cell))}"></span>
+        `).join('')}
+      </div>
+      ${hasUsage ? '' : `<p>${escapeHtml(t('settings.usageEmpty'))}</p>`}
     </div>
   `;
 }
@@ -2193,6 +2307,8 @@ function bindShellEvents() {
         loadMCPServers();
       } else if (page === 'schedule') {
         loadCronTasks();
+      } else if (page === 'usage') {
+        refreshTokenUsage().then(() => scheduleRender());
       }
     });
   });
@@ -2210,6 +2326,9 @@ function bindShellEvents() {
       state.activeTab = 'chat';
       state.activeSessionId = session.id || '';
       state.messages = normalizeSessionMessages(session.messages || []);
+      if (session.id && session.usage) {
+        state.sessionUsageById = { ...state.sessionUsageById, [session.id]: normalizedUsage(session.usage) };
+      }
       state.memoryCompaction = null;
       state.activeAgentToolUseId = '';
       state.agentPanelOpen = false;
@@ -2236,7 +2355,11 @@ function bindShellEvents() {
         state.agentPanelOpen = false;
         setQueuedTurnsForSession(id, []);
       }
+      const nextUsage = { ...state.sessionUsageById };
+      delete nextUsage[id];
+      state.sessionUsageById = nextUsage;
       await refreshSessions();
+      await refreshTokenUsage();
       render({ stickToBottom: true });
     });
   });
@@ -3246,7 +3369,7 @@ function applyChatEvent(message) {
     if (message.type === 'result' || message.type === 'error') {
       setSessionRunning(eventSession, false);
       setStreamingMessageForSession(eventSession, '');
-      refreshSessions().then(() => scheduleRender());
+      Promise.all([refreshSessions(), refreshTokenUsage()]).then(() => scheduleRender());
     }
     return;
   }
@@ -3294,11 +3417,14 @@ function applyChatEvent(message) {
       state.activeAgentToolUseId = activeAgentId(message);
       state.agentPanelOpen = true;
     }
+    if (eventSession && message.usage) {
+      state.sessionUsageById = { ...state.sessionUsageById, [eventSession]: normalizedUsage(message.usage) };
+    }
     state.messages.push(message);
     if (message.type === 'result' || message.type === 'error') {
       setSessionRunning(eventSession, false);
       setStreamingMessageForSession(eventSession, '');
-      refreshSessions().then(() => scheduleRender());
+      Promise.all([refreshSessions(), refreshTokenUsage()]).then(() => scheduleRender());
     }
   }
   scheduleRender();
@@ -3494,8 +3620,24 @@ async function refreshSessions() {
   try {
     const sessions = await backend.ListSessions();
     state.sessions = Array.isArray(sessions) ? sessions : [];
+    const usageById = { ...state.sessionUsageById };
+    state.sessions.forEach((session) => {
+      if (session?.id && session.usage) {
+        usageById[session.id] = normalizedUsage(session.usage);
+      }
+    });
+    state.sessionUsageById = usageById;
   } catch {
     state.sessions = [];
+  }
+}
+
+async function refreshTokenUsage() {
+  try {
+    const summary = await backend.GetTokenUsageSummary?.();
+    state.tokenUsageSummary = normalizeUsageSummary(summary);
+  } catch {
+    state.tokenUsageSummary = normalizeUsageSummary(state.tokenUsageSummary);
   }
 }
 
@@ -3863,6 +4005,20 @@ function formatFileSize(value) {
   return unit === 0 ? `${current} ${units[unit]}` : `${current.toFixed(1)} ${units[unit]}`;
 }
 
+function formatTokenCount(value) {
+  const count = Number(value || 0);
+  if (!Number.isFinite(count) || count <= 0) return '0';
+  if (count >= 1000000) return `${(count / 1000000).toFixed(count >= 10000000 ? 1 : 2)}M`;
+  if (count >= 1000) return `${(count / 1000).toFixed(count >= 10000 ? 1 : 2)}K`;
+  return formatInteger(count);
+}
+
+function formatInteger(value) {
+  const count = Number(value || 0);
+  if (!Number.isFinite(count)) return '0';
+  return Math.round(count).toLocaleString(currentLanguage());
+}
+
 function shortPath(value) {
   if (!value) return t('misc.noWorkspace');
   const normalized = String(value).replaceAll('\\', '/');
@@ -3917,6 +4073,89 @@ function normalizeUIRules(rules) {
 
 function normalizeSessionMessages(messages) {
   return (Array.isArray(messages) ? messages : []).filter((message) => message?.type !== 'assistant_start');
+}
+
+function normalizedUsage(usage) {
+  const inputTokens = Math.max(0, Number(usage?.inputTokens || 0));
+  const outputTokens = Math.max(0, Number(usage?.outputTokens || 0));
+  const totalTokens = Math.max(0, Number(usage?.totalTokens || inputTokens + outputTokens));
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    estimated: usage?.estimated !== false,
+    updatedAt: Number(usage?.updatedAt || 0),
+  };
+}
+
+function normalizeUsageSummary(summary) {
+  const days = (Array.isArray(summary?.days) ? summary.days : []).map((day) => ({
+    date: String(day?.date || ''),
+    inputTokens: Math.max(0, Number(day?.inputTokens || 0)),
+    outputTokens: Math.max(0, Number(day?.outputTokens || 0)),
+    totalTokens: Math.max(0, Number(day?.totalTokens || 0)),
+    sessions: Math.max(0, Number(day?.sessions || 0)),
+    turns: Math.max(0, Number(day?.turns || 0)),
+    requests: Math.max(0, Number(day?.requests || 0)),
+  })).filter((day) => day.date);
+  return {
+    total: normalizedUsage(summary?.total),
+    today: normalizedUsage(summary?.today),
+    days,
+    sessions: Math.max(0, Number(summary?.sessions || 0)),
+    turns: Math.max(0, Number(summary?.turns || 0)),
+    requests: Math.max(0, Number(summary?.requests || 0)),
+    updatedAt: Number(summary?.updatedAt || 0),
+  };
+}
+
+function usageHeatmapCells(days) {
+  const byDate = new Map((Array.isArray(days) ? days : []).map((day) => [day.date, day]));
+  const cells = [];
+  const today = startOfLocalDay(new Date());
+  const start = new Date(today);
+  start.setDate(start.getDate() - 97);
+  const maxTokens = Math.max(0, ...(Array.isArray(days) ? days.map((day) => Number(day.totalTokens || 0)) : [0]));
+  for (let index = 0; index < 98; index += 1) {
+    const date = new Date(start);
+    date.setDate(start.getDate() + index);
+    const key = localDateKey(date);
+    const day = byDate.get(key) || { date: key, totalTokens: 0, inputTokens: 0, outputTokens: 0, sessions: 0, turns: 0, requests: 0 };
+    cells.push({
+      ...day,
+      level: usageHeatmapLevel(day.totalTokens, maxTokens),
+    });
+  }
+  return cells;
+}
+
+function usageHeatmapLevel(tokens, maxTokens) {
+  const value = Number(tokens || 0);
+  if (value <= 0 || maxTokens <= 0) return 0;
+  const ratio = value / maxTokens;
+  if (ratio >= 0.75) return 4;
+  if (ratio >= 0.45) return 3;
+  if (ratio >= 0.18) return 2;
+  return 1;
+}
+
+function usageDayTitle(day) {
+  const date = new Date(`${day.date}T00:00:00`);
+  const label = Number.isNaN(date.getTime())
+    ? day.date
+    : date.toLocaleDateString(currentLanguage(), { month: 'short', day: 'numeric' });
+  return `${label}: ${formatTokenCount(day.totalTokens)} tokens`;
+}
+
+function startOfLocalDay(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function localDateKey(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function normalizeGoalState(goal) {
@@ -4085,6 +4324,10 @@ function iconCalendar() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2h2v3h6V2h2v3h4v17H3V5h4zm12 8H5v10h14zM5 7v1h14V7z"/></svg>';
 }
 
+function iconUsage() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16v2H2V3h2zm2-2V9h3v8zm5 0V5h3v12zm5 0v-6h3v6z"/></svg>';
+}
+
 function iconSave() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l2 2v16H5zm2 2v5h9V5zm2 11v3h6v-3z"/></svg>';
 }
@@ -4097,6 +4340,7 @@ async function bootstrap() {
   try {
     state.settings = normalizeSettings(await backend.GetSettings());
     await refreshSessions();
+    await refreshTokenUsage();
     await refreshControlState();
   } catch (error) {
     state.messages.push({
@@ -4269,6 +4513,62 @@ function createBackend() {
     },
     async ListSessions() {
       return JSON.parse(localStorage.getItem(historyKey) || '[]');
+    },
+    async GetTokenUsageSummary() {
+      const sessions = JSON.parse(localStorage.getItem(historyKey) || '[]');
+      const events = sessions.flatMap((session) => (
+        Array.isArray(session.tokenEvents)
+          ? session.tokenEvents.map((event) => ({ ...event, sessionId: session.id }))
+          : []
+      ));
+      const todayKey = localDateKey(new Date());
+      const days = new Map();
+      const turns = new Set();
+      let total = { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimated: true };
+      let today = { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimated: true };
+      events.forEach((event) => {
+        const inputTokens = Math.max(0, Number(event.inputTokens || 0));
+        const outputTokens = Math.max(0, Number(event.outputTokens || 0));
+        const totalTokens = Math.max(0, Number(event.totalTokens || inputTokens + outputTokens));
+        if (!totalTokens) return;
+        const key = localDateKey(new Date(Number(event.timestamp || Date.now())));
+        const day = days.get(key) || { date: key, inputTokens: 0, outputTokens: 0, totalTokens: 0, sessions: 0, turns: 0, requests: 0, sessionIds: new Set(), turnIds: new Set() };
+        day.inputTokens += inputTokens;
+        day.outputTokens += outputTokens;
+        day.totalTokens += totalTokens;
+        day.requests += 1;
+        day.sessionIds.add(event.sessionId || '');
+        if (event.turnId) {
+          day.turnIds.add(`${event.sessionId || ''}:${event.turnId}`);
+          turns.add(`${event.sessionId || ''}:${event.turnId}`);
+        }
+        days.set(key, day);
+        total.inputTokens += inputTokens;
+        total.outputTokens += outputTokens;
+        total.totalTokens += totalTokens;
+        if (key === todayKey) {
+          today.inputTokens += inputTokens;
+          today.outputTokens += outputTokens;
+          today.totalTokens += totalTokens;
+        }
+      });
+      return {
+        total,
+        today,
+        days: [...days.values()].map((day) => ({
+          date: day.date,
+          inputTokens: day.inputTokens,
+          outputTokens: day.outputTokens,
+          totalTokens: day.totalTokens,
+          sessions: [...day.sessionIds].filter(Boolean).length,
+          turns: day.turnIds.size,
+          requests: day.requests,
+        })),
+        sessions: sessions.length,
+        turns: turns.size,
+        requests: events.length,
+        updatedAt: events.reduce((max, event) => Math.max(max, Number(event.timestamp || 0)), 0),
+      };
     },
     async OpenSession(id) {
       const sessions = JSON.parse(localStorage.getItem(historyKey) || '[]');
@@ -4478,13 +4778,49 @@ function createBackend() {
   function savePreviewSession(id) {
     const sessions = JSON.parse(localStorage.getItem(historyKey) || '[]').filter((item) => item.id !== id);
     const userMessage = state.messages.find((item) => item.role === 'user')?.content || t('misc.previewSession');
+    const existing = JSON.parse(localStorage.getItem(historyKey) || '[]').find((item) => item.id === id);
+    const tokenEvents = [...(existing?.tokenEvents || [])];
+    const turnIds = new Set(tokenEvents.map((event) => event.turnId).filter(Boolean));
+    const latestTurnId = [...state.messages].reverse().find((item) => item.turnId)?.turnId || `preview-turn-${Date.now()}`;
+    if (!turnIds.has(latestTurnId)) {
+      const inputTokens = estimatePreviewTokens(state.messages.filter((item) => item.turnId === latestTurnId && (item.role === 'user' || item.type === 'tool')));
+      const outputTokens = estimatePreviewTokens(state.messages.filter((item) => item.turnId === latestTurnId && item.role === 'assistant'));
+      tokenEvents.push({
+        timestamp: Date.now(),
+        sessionId: id,
+        turnId: latestTurnId,
+        provider: state.settings.provider,
+        model: state.settings.model,
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+        estimated: true,
+      });
+    }
+    const usage = tokenEvents.reduce((total, event) => ({
+      inputTokens: total.inputTokens + Math.max(0, Number(event.inputTokens || 0)),
+      outputTokens: total.outputTokens + Math.max(0, Number(event.outputTokens || 0)),
+      totalTokens: total.totalTokens + Math.max(0, Number(event.totalTokens || 0)),
+      estimated: true,
+      updatedAt: Math.max(total.updatedAt || 0, Number(event.timestamp || 0)),
+    }), { inputTokens: 0, outputTokens: 0, totalTokens: 0, estimated: true, updatedAt: 0 });
+    state.sessionUsageById = { ...state.sessionUsageById, [id]: usage };
     sessions.unshift({
       id,
       title: userMessage.length > 24 ? `${userMessage.slice(0, 24)}...` : userMessage,
       updatedAt: Date.now(),
       count: state.messages.length,
       messages: state.messages,
+      usage,
+      tokenEvents,
     });
     localStorage.setItem(historyKey, JSON.stringify(sessions.slice(0, 50)));
+  }
+
+  function estimatePreviewTokens(messages) {
+    const text = (Array.isArray(messages) ? messages : [])
+      .map((message) => `${message.role || message.type || ''} ${message.content || ''} ${message.toolInput || ''}`)
+      .join('\n');
+    return Math.max(1, Math.round(text.length / 4));
   }
 }

@@ -13,6 +13,7 @@ import (
 
 type fakePlanController struct {
 	enteredGoal string
+	exitSummary string
 	approved    bool
 }
 
@@ -58,6 +59,7 @@ func (c *fakePlanController) EnterPlanMode(ctx context.Context, goal string) err
 }
 
 func (c *fakePlanController) ExitPlanMode(ctx context.Context, planSummary string) (bool, error) {
+	c.exitSummary = planSummary
 	return c.approved, nil
 }
 
@@ -82,6 +84,24 @@ func TestPlanModeToolsCallController(t *testing.T) {
 	}
 	if !strings.Contains(result.Output.(string), "Plan approved") {
 		t.Fatalf("exit output = %v", result.Output)
+	}
+	if controller.exitSummary != "do it" {
+		t.Fatalf("exit summary = %q", controller.exitSummary)
+	}
+}
+
+func TestExitPlanModeRequiresPlanSummary(t *testing.T) {
+	controller := &fakePlanController{approved: true}
+	exit := NewExitPlanModeTool(controller)
+	result, err := exit.Call(context.Background(), mustControlToolJSON(t, map[string]string{"plan_summary": "  "}), &types.ToolContext{ToolUseId: "u1"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Exit Call error: %v", err)
+	}
+	if result.Error == nil || !strings.Contains(result.Error.Error(), "plan_summary is required") {
+		t.Fatalf("result error = %v, want required plan_summary", result.Error)
+	}
+	if controller.exitSummary != "" {
+		t.Fatalf("controller should not be called, got summary %q", controller.exitSummary)
 	}
 }
 

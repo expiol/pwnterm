@@ -85,6 +85,10 @@ func (t *ExitPlanModeTool) Call(ctx context.Context, args json.RawMessage, toolC
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
+	input.PlanSummary = strings.TrimSpace(input.PlanSummary)
+	if input.PlanSummary == "" {
+		return &types.ToolResult{Error: fmt.Errorf("plan_summary is required to exit plan mode"), ToolUseID: toolUseID(toolCtx)}, nil
+	}
 	if t.controller == nil {
 		return &types.ToolResult{Error: fmt.Errorf("plan mode is not configured"), ToolUseID: toolUseID(toolCtx)}, nil
 	}

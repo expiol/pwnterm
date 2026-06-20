@@ -155,9 +155,11 @@ func (a *App) Initialize() error {
 		HookRegistry: a.hookRegistry,
 		CanUseTool:   a.canUseTool,
 		GetAppState: func() *types.AppState {
-			return &types.AppState{
-				MainLoopModel: a.config.Model,
+			appState := &types.AppState{MainLoopModel: a.config.Model}
+			if a.permissionManager != nil {
+				appState.ToolPermissionContext = a.permissionManager.GetContext()
 			}
+			return appState
 		},
 	}
 

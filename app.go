@@ -38,6 +38,9 @@ type SessionTurnRequest = desktop.SessionTurnRequest
 type SessionTurnResponse = desktop.SessionTurnResponse
 type ChatSessionSummary = memory.ChatSessionSummary
 type ChatSession = memory.ChatSession
+type TokenUsage = memory.TokenUsage
+type TokenUsageDay = memory.TokenUsageDay
+type TokenUsageSummary = memory.TokenUsageSummary
 type MemoryCompactEvent = services.CompactEvent
 
 func NewDesktopApp() *DesktopApp {
@@ -157,6 +160,10 @@ func (a *DesktopApp) OpenSession(id string) (ChatSession, error) {
 
 func (a *DesktopApp) DeleteSession(id string) error {
 	return a.service.DeleteSession(id)
+}
+
+func (a *DesktopApp) GetTokenUsageSummary() (TokenUsageSummary, error) {
+	return a.service.GetTokenUsageSummary()
 }
 
 func (a *DesktopApp) TestConnection(settings AppSettings) (string, error) {

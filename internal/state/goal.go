@@ -188,7 +188,16 @@ func GoalContinuationPrompt(eval GoalEvaluation) string {
 	if goalText == "" {
 		goalText = strings.TrimSpace(eval.Goal.Pattern)
 	}
-	return fmt.Sprintf("Goal mode stop check blocked completion. Continue working until the goal is satisfied.\n\nGoal: %s\nReason: %s", goalText, eval.Reason)
+	return fmt.Sprintf(`Goal mode stop check blocked completion. Continue the loop until the goal is satisfied.
+
+Goal: %s
+Reason: %s
+
+Loop instructions:
+1. Re-evaluate the latest evidence and identify the smallest next action that can move the goal forward.
+2. Use tools to inspect, change, or verify as appropriate for that next action.
+3. After each action, compare the observed result against the goal.
+4. Do not provide a final summary or stop again until there is concrete evidence that the goal is satisfied, a real external blocker prevents progress, or the user clears the goal.`, goalText, eval.Reason)
 }
 
 // TranscriptFromJSONMessages extracts readable text from internal message JSON.

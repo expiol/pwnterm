@@ -52,6 +52,7 @@ func (s *Store) ListSessions() ([]ChatSessionSummary, error) {
 			Title:     nonEmpty(session.Title, SessionTitle(session.Messages)),
 			UpdatedAt: session.UpdatedAt,
 			Count:     len(session.Messages),
+			Usage:     normalizedTokenUsage(session.Usage, session.TokenEvents),
 		})
 	}
 	sort.Slice(summaries, func(i, j int) bool {

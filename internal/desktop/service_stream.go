@@ -5,6 +5,7 @@ import (
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
+	"autopentest-go/internal/state"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
 	"autopentest-go/pkg/api"
@@ -135,7 +136,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			Model:     settings.Model,
 			MaxTokens: 4096,
 			Messages:  messages,
-			System:    desktopSystemPrompt(settings, mode),
+			System:    a.desktopSystemPrompt(settings, mode),
 			Tools:     desktopToolsForAPI(registry.List(), settings.Cwd),
 		}
 		var compacted bool
@@ -248,6 +249,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			assistantBlocks = append(assistantBlocks, api.ContentBlock{Type: "text", Text: text.String()})
 		}
 		assistantBlocks = append(assistantBlocks, toolBlocks...)
+		usage := a.recordEstimatedTokenUsage(sessionID, turnID, settings, req, assistantBlocks)
 		if len(assistantBlocks) > 0 {
 			assistantMsg := api.Message{Role: "assistant", Content: assistantBlocks}
 			messages = append(messages, assistantMsg)
@@ -267,6 +269,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 				Phase:     "done",
 				Duration:  time.Since(start).Milliseconds(),
 				Timestamp: time.Now().UnixMilli(),
+				Usage:     &usage,
 			}, nil
 		}
 
@@ -305,7 +308,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 		Model:     settings.Model,
 		MaxTokens: 4096,
 		Messages:  finalMessages,
-		System:    desktopSystemPrompt(settings, mode),
+		System:    a.desktopSystemPrompt(settings, mode),
 	}
 	err = client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
 		switch chunk.Type {
@@ -338,7 +341,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			Model:     settings.Model,
 			MaxTokens: 4096,
 			Messages:  finalMessages,
-			System:    desktopSystemPrompt(settings, mode),
+			System:    a.desktopSystemPrompt(settings, mode),
 		})
 		if fallbackErr == nil {
 			if response.StopReason != "" {
@@ -349,7 +352,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	}
 
 	finalText := text.String()
+	finalBlocks := []api.ContentBlock{}
 	if strings.TrimSpace(finalText) != "" {
+		finalBlocks = append(finalBlocks, api.ContentBlock{Type: "text", Text: finalText})
 		assistantMsg := api.Message{
 			Role: "assistant",
 			Content: []api.ContentBlock{
@@ -366,6 +371,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			Timestamp: time.Now().UnixMilli(),
 		})
 	}
+	usage := a.recordEstimatedTokenUsage(sessionID, turnID, settings, req, finalBlocks)
 
 	summary := fmt.Sprintf("验证完成：%d 轮 · %s", budget.MaxTurns(), budget.LimitSummary())
 	if strings.TrimSpace(finalText) != "" {
@@ -385,6 +391,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 		Phase:     "done",
 		Duration:  time.Since(start).Milliseconds(),
 		Timestamp: time.Now().UnixMilli(),
+		Usage:     &usage,
 	}, nil
 }
 
@@ -782,6 +789,49 @@ Core operating rules:
 
 Workflow instructions:
 %s`, settings.Cwd, mode.DisplayName, mode.Instructions)
+}
+
+func (a *Service) desktopSystemPrompt(settings AppSettings, mode desktopPromptMode) string {
+	prompt := desktopSystemPrompt(settings, mode)
+	if runtime := a.runtimeModePrompt(); runtime != "" {
+		prompt += "\n\n" + runtime
+	}
+	return prompt
+}
+
+func (a *Service) runtimeModePrompt() string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	planActive := a.planMode
+	if a.permissionManager != nil && a.permissionManager.GetMode() == types.PermissionModePlan {
+		planActive = true
+	}
+	manager := a.goalManager
+	a.mu.Unlock()
+
+	var sections []string
+	if planActive {
+		sections = append(sections, constants.GetPlanModeRuntimeSection())
+	}
+	if manager != nil {
+		if goal, ok := manager.Current(); ok {
+			sections = append(sections, constants.GetGoalModeRuntimeSection(goalDisplayText(goal)))
+		}
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func goalDisplayText(goal state.Goal) string {
+	text := strings.TrimSpace(goal.Text)
+	if text != "" {
+		return text
+	}
+	if goal.Mode == state.GoalModeCommand {
+		return strings.TrimSpace(goal.Command)
+	}
+	return strings.TrimSpace(goal.Pattern)
 }
 
 func desktopToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition {

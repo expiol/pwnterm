@@ -43,6 +43,29 @@ func TestQueryEngineStopHookTranscriptIgnoresInjectedUserGoalText(t *testing.T) 
 	}
 }
 
+func TestQueryEngineSystemPromptIncludesPlanRuntimeGuidance(t *testing.T) {
+	engine := NewQueryEngine(QueryEngineConfig{
+		GetAppState: func() *types.AppState {
+			appState := &types.AppState{MainLoopModel: "test-model"}
+			appState.ToolPermissionContext = types.GetEmptyToolPermissionContext()
+			appState.ToolPermissionContext.Mode = types.PermissionModePlan
+			return appState
+		},
+	})
+
+	got := engine.buildSystemPrompt()
+	for _, want := range []string{
+		"# Plan Mode",
+		"produce a concrete implementation plan",
+		"Use TodoWrite to maintain the planning checklist",
+		"call ExitPlanMode with a user-visible plan_summary",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("system prompt missing %q: %s", want, got)
+		}
+	}
+}
+
 func (t queryFakeTool) Name() string { return t.name }
 func (t queryFakeTool) Aliases() []string {
 	return nil

@@ -26,6 +26,8 @@ export function GetPlanModeState():Promise<desktop.PlanModeState>;
 
 export function GetSettings():Promise<desktop.AppSettings>;
 
+export function GetTokenUsageSummary():Promise<memory.TokenUsageSummary>;
+
 export function ListCronTasks():Promise<Array<services.CronTask>>;
 
 export function ListMCPServers():Promise<Array<desktop.MCPServerInfo>>;

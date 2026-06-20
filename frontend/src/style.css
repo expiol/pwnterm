@@ -1835,6 +1835,138 @@ svg {
   align-items: start;
 }
 
+.usage-section {
+  align-items: start;
+}
+
+.usage-settings {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.usage-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.usage-metric {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 8px 10px;
+  align-items: center;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #d5dfdc;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.usage-metric > span {
+  display: grid;
+  grid-row: span 2;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 8px;
+  color: #0c594d;
+  background: #e5f7f1;
+}
+
+.usage-metric small {
+  overflow: hidden;
+  color: #687875;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-metric strong {
+  color: #17272d;
+  font-size: 20px;
+  line-height: 1.1;
+}
+
+.usage-split {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.usage-split span,
+.usage-footnote span {
+  min-height: 28px;
+  padding: 6px 9px;
+  border: 1px solid #d6e1de;
+  border-radius: 8px;
+  color: #50605e;
+  background: #fff;
+  font-size: 12px;
+}
+
+.usage-split strong {
+  color: #1d2b30;
+}
+
+.usage-heatmap {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #d7e1de;
+  border-radius: 8px;
+  background: #fbfdfb;
+}
+
+.usage-heatmap-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 12px);
+  justify-content: start;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.usage-day {
+  width: 12px;
+  height: 12px;
+  border: 1px solid rgb(27 31 35 / 6%);
+  border-radius: 3px;
+  background: #ebedf0;
+}
+
+.usage-day.level-1 {
+  background: #9be9a8;
+}
+
+.usage-day.level-2 {
+  background: #40c463;
+}
+
+.usage-day.level-3 {
+  background: #30a14e;
+}
+
+.usage-day.level-4 {
+  background: #216e39;
+}
+
+.usage-heatmap p {
+  margin: 0;
+  color: #7b8986;
+  font-size: 12px;
+}
+
+.usage-footnote {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .tool-settings {
   display: grid;
   gap: 14px;
@@ -2425,6 +2557,7 @@ svg {
   .form-section,
   .settings-grid,
   .permission-mode-grid,
+  .usage-metrics,
   .tool-add-row,
   .tool-repo,
   .session-grid.with-agent-panel {

@@ -58,10 +58,14 @@ func (a *App) EnterPlanMode(ctx context.Context, goal string) error {
 }
 
 func (a *App) ExitPlanMode(ctx context.Context, planSummary string) (bool, error) {
+	planSummary = strings.TrimSpace(planSummary)
+	if planSummary == "" {
+		return false, fmt.Errorf("plan summary is required to exit plan mode")
+	}
 	if a.config.PrintMode {
 		return false, fmt.Errorf("cannot approve plan mode exit in non-interactive print mode")
 	}
-	fmt.Printf("\nApprove implementation plan?\n\n%s\n\nProceed? [y/N] ", strings.TrimSpace(planSummary))
+	fmt.Printf("\nApprove implementation plan?\n\n%s\n\nProceed? [y/N] ", planSummary)
 	var answer string
 	_, _ = fmt.Scanln(&answer)
 	if strings.ToLower(strings.TrimSpace(answer)) != "y" && strings.ToLower(strings.TrimSpace(answer)) != "yes" {

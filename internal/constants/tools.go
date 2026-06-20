@@ -743,24 +743,29 @@ In plan mode, you'll:
 - Users appreciate being consulted before significant changes are made to their codebase`
 
 	// DescExitPlanMode is the complete description for the ExitPlanMode tool
-	DescExitPlanMode = `Use this tool to exit plan mode after you have finished planning and are ready to implement your plan.
+	DescExitPlanMode = `Use this tool to present your completed implementation plan to the user and request approval to leave plan mode.
 
 ## When to Use This Tool
 
 1. You have thoroughly explored the codebase and understand the context
 2. You have designed a clear implementation approach
 3. You are ready to present your plan to the user for approval
-4. The user has approved your plan and you want to start implementation
+4. You are ready to start implementation only if the user approves
 
 ## Parameters
 
-- plan_summary: A concise summary of your implementation plan (optional but recommended)
+- plan_summary: Required. A user-visible implementation plan. Include:
+  - What will change and why
+  - Files, packages, or components likely to be touched
+  - Verification steps you will run
+  - Assumptions, risks, and alternatives when relevant
+  - Any open question that must be decided before implementation
 
 ## Important Notes
 
-- This tool signals that you're ready to implement
-- Include a clear summary of what you plan to do
-- The user will have a chance to review and approve before you proceed`
+- This tool does not implement anything by itself; it asks the user to approve the plan.
+- If approval is denied, remain in plan mode, revise the plan, and call ExitPlanMode again when ready.
+- Do not call this tool with an empty or placeholder plan_summary.`
 
 	// DescAskUserQuestion is the complete description for the AskUserQuestion tool
 	DescAskUserQuestion = `Use this tool when you need to ask the user questions during execution. This allows you to:
@@ -798,9 +803,10 @@ func GetExitPlanModeToolSchema() map[string]any {
 		"properties": map[string]any{
 			"plan_summary": map[string]any{
 				"type":        "string",
-				"description": "Optional summary of the plan",
+				"description": "Required user-visible implementation plan for approval",
 			},
 		},
+		"required": []string{"plan_summary"},
 	}
 }
 

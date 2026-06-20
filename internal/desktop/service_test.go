@@ -1191,10 +1191,47 @@ func TestDesktopSystemPromptIncludesWorkflow(t *testing.T) {
 	}
 }
 
+func TestDesktopSystemPromptIncludesPlanAndGoalRuntimeGuidance(t *testing.T) {
+	app := newTestService(t)
+	app.goalManager.SetText("tests pass")
+	if _, err := app.SetPlanModeEnabled(true); err != nil {
+		t.Fatalf("SetPlanModeEnabled error = %v", err)
+	}
+
+	mode, _ := parseDesktopPromptMode("/attack check scope")
+	got := app.desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, mode)
+	for _, want := range []string{
+		"# Plan Mode",
+		"Use TodoWrite to maintain the planning checklist",
+		"call ExitPlanMode with a user-visible plan_summary",
+		"# Goal Mode",
+		"Active goal: tests pass",
+		"loop-engineering contract",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("system prompt missing %q: %s", want, got)
+		}
+	}
+}
+
 func TestBackgroundAgentCompletionInjectsMessageAndQueuesInternalResume(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
 	app.memory = memory.NewManager(memory.NewStore(filepath.Join(tmp, "history")))
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	app.streamRunner = func(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			if app.consumeInternalTurn(turnID) {
+				_ = app.drainPendingInjectedMessages(sessionID)
+			}
+			return &ChatMessage{Type: "result", Role: "system", Content: "continued", Timestamp: time.Now().UnixMilli()}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	session, err := app.StartSession()
 	if err != nil {
 		t.Fatalf("StartSession() error = %v", err)
@@ -1209,6 +1246,11 @@ func TestBackgroundAgentCompletionInjectsMessageAndQueuesInternalResume(t *testi
 		Result:      "found evidence in internal/services/auth.go:42",
 		Timestamp:   time.Now(),
 	})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for internal resume turn")
+	}
 
 	loaded, err := app.OpenSession(session.ID)
 	if err != nil {
@@ -1226,12 +1268,29 @@ func TestBackgroundAgentCompletionInjectsMessageAndQueuesInternalResume(t *testi
 	}
 
 	app.mu.Lock()
-	defer app.mu.Unlock()
 	stream := app.streams[session.ID]
+	pendingCount := len(app.pendingInjectedMessages[session.ID])
+	app.mu.Unlock()
 	if stream == nil || !stream.running {
 		t.Fatalf("stream = %#v, want running internal resume turn", stream)
 	}
-	if len(app.pendingInjectedMessages[session.ID]) == 0 {
+	if pendingCount == 0 {
 		t.Fatal("pending injected messages were not queued for internal resume")
+	}
+
+	close(release)
+	deadline := time.After(2 * time.Second)
+	for {
+		app.mu.Lock()
+		running := app.streams[session.ID] != nil
+		app.mu.Unlock()
+		if !running {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for internal resume turn to finish")
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }

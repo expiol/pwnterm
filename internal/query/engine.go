@@ -446,8 +446,26 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	if e.config.AppendSystemPrompt != "" {
 		prompt += "\n\n" + e.config.AppendSystemPrompt
 	}
+	if runtimePrompt := e.runtimeModePrompt(); runtimePrompt != "" {
+		prompt += "\n\n" + runtimePrompt
+	}
 
 	return prompt
+}
+
+func (e *QueryEngine) runtimeModePrompt() string {
+	if e.config.GetAppState == nil {
+		return ""
+	}
+	appState := e.config.GetAppState()
+	if appState == nil {
+		return ""
+	}
+	var sections []string
+	if appState.ToolPermissionContext.Mode == types.PermissionModePlan {
+		sections = append(sections, constants.GetPlanModeRuntimeSection())
+	}
+	return strings.Join(sections, "\n\n")
 }
 
 // isGitRepo checks if a directory is a git repository.

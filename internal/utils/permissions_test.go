@@ -129,4 +129,12 @@ func TestPermissionManagerPlanModeDeniesWriteTools(t *testing.T) {
 	if result.Behavior != types.PermissionBehaviorAllow {
 		t.Fatalf("Read behavior = %s, want allow", result.Behavior)
 	}
+
+	result, err = pm.CheckPermission(context.Background(), "TodoWrite", json.RawMessage(`{"todos":[{"id":"plan","content":"Draft plan","status":"in_progress"}]}`), nil)
+	if err != nil {
+		t.Fatalf("CheckPermission todo error: %v", err)
+	}
+	if result.Behavior != types.PermissionBehaviorAllow {
+		t.Fatalf("TodoWrite behavior = %s, want allow", result.Behavior)
+	}
 }

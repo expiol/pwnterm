@@ -46,6 +46,10 @@ export function GetSettings() {
   return window['go']['main']['DesktopApp']['GetSettings']();
 }
 
+export function GetTokenUsageSummary() {
+  return window['go']['main']['DesktopApp']['GetTokenUsageSummary']();
+}
+
 export function ListCronTasks() {
   return window['go']['main']['DesktopApp']['ListCronTasks']();
 }
