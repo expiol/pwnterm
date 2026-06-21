@@ -3,6 +3,7 @@ package desktop
 import (
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/hooks"
+	"autopentest-go/internal/memory"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/state"
@@ -88,6 +89,24 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	if err != nil {
 		return nil, err
 	}
+	rules, _ := a.memory.LoadRules(ctx, memory.RuleLoadRequest{
+		Cwd:         settings.Cwd,
+		TokenBudget: 2000,
+	})
+	run, runErr := a.memory.StartTaskRun(ctx, memory.StartRunRequest{
+		SessionID: sessionID,
+		TurnID:    turnID,
+		Goal:      historyText,
+		Cwd:       settings.Cwd,
+		Mode:      mode.Name,
+	})
+	if runErr == nil {
+		_ = a.memory.AddRunObservation(ctx, run.ID, memory.RunObservation{
+			Type: memory.ObservationUserRequest,
+			Role: "user",
+			Text: historyText,
+		})
+	}
 	if a.consumeInternalTurn(turnID) {
 		if injected := a.drainPendingInjectedMessages(sessionID); len(injected) > 0 {
 			messages = append(messages, injected...)
@@ -132,19 +151,19 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			Timestamp: time.Now().UnixMilli(),
 		})
 
-		req := api.MessageRequest{
-			Model:     settings.Model,
-			MaxTokens: 4096,
-			Messages:  messages,
-			System:    a.desktopSystemPrompt(settings, mode),
-			Tools:     desktopToolsForAPI(registry.List(), settings.Cwd),
-		}
 		var compacted bool
 		messages, compacted, err = a.compactMessagesIfNeeded(ctx, sessionID, messages, settings, mode)
 		if err != nil {
 			return nil, err
 		}
-		req.Messages = messages
+		preparedMessages, _ := a.prepareModelContext(ctx, sessionID, run.ID, historyText, messages, rules, settings, mode)
+		req := api.MessageRequest{
+			Model:     settings.Model,
+			MaxTokens: 4096,
+			Messages:  preparedMessages,
+			System:    a.desktopSystemPrompt(settings, mode),
+			Tools:     desktopToolsForAPI(registry.List(), settings.Cwd),
+		}
 
 		err := client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
 			switch chunk.Type {
@@ -169,6 +188,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 					Input: chunk.ToolInput,
 				}
 				toolBlocks = append(toolBlocks, block)
+				a.observeToolCall(ctx, run.ID, chunk.ToolName, chunk.ToolInput)
 				a.emitChatEventForSession(sessionID, ChatMessage{
 					Type:      "tool_call",
 					ID:        fmt.Sprintf("%s-tool-call-%s", turnID, chunk.ToolID),
@@ -193,7 +213,8 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			if err != nil {
 				return nil, err
 			}
-			req.Messages = messages
+			preparedMessages, _ = a.prepareModelContext(ctx, sessionID, run.ID, historyText, messages, rules, settings, mode)
+			req.Messages = preparedMessages
 			text.Reset()
 			toolBlocks = nil
 			stopReason = ""
@@ -220,6 +241,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 						Input: chunk.ToolInput,
 					}
 					toolBlocks = append(toolBlocks, block)
+					a.observeToolCall(ctx, run.ID, chunk.ToolName, chunk.ToolInput)
 					a.emitChatEventForSession(sessionID, ChatMessage{
 						Type:      "tool_call",
 						ID:        fmt.Sprintf("%s-tool-call-%s", turnID, chunk.ToolID),
@@ -255,11 +277,19 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			messages = append(messages, assistantMsg)
 			_ = a.memory.AppendAPIMessagesForSession(sessionID, assistantMsg)
 		}
+		if strings.TrimSpace(text.String()) != "" {
+			_ = a.memory.AddRunObservation(ctx, run.ID, memory.RunObservation{
+				Type: memory.ObservationAssistantText,
+				Role: "assistant",
+				Text: text.String(),
+			})
+		}
 
 		if len(toolBlocks) == 0 {
 			if a.shouldContinueForStopHook(ctx, sessionID, turnID, &messages) {
 				continue
 			}
+			a.completeRunAndGenerateMemories(ctx, sessionID, run.ID, text.String(), rules, settings.Cwd)
 			return &ChatMessage{
 				Type:      "result",
 				ID:        turnID + "-result",
@@ -273,7 +303,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			}, nil
 		}
 
-		toolMessages := a.runStreamToolUseBatch(ctx, sessionID, turnID, registry, toolBlocks)
+		toolMessages := a.runStreamToolUseBatch(ctx, sessionID, turnID, run.ID, registry, toolBlocks)
 		messages = append(messages, toolMessages...)
 		_ = a.memory.AppendAPIMessagesForSession(sessionID, toolMessages...)
 	}
@@ -290,6 +320,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			{Type: "text", Text: limitText},
 		},
 	})
+	finalMessages, _ = a.prepareModelContext(ctx, sessionID, run.ID, historyText+"\n"+limitText, finalMessages, rules, settings, mode)
 
 	assistantID := fmt.Sprintf("%s-assistant-final", turnID)
 	var text strings.Builder
@@ -362,6 +393,11 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			},
 		}
 		_ = a.memory.AppendAPIMessagesForSession(sessionID, assistantMsg)
+		_ = a.memory.AddRunObservation(ctx, run.ID, memory.RunObservation{
+			Type: memory.ObservationAssistantText,
+			Role: "assistant",
+			Text: finalText,
+		})
 		a.emitChatEventForSession(sessionID, ChatMessage{
 			Type:      "message",
 			ID:        assistantID,
@@ -371,6 +407,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			Timestamp: time.Now().UnixMilli(),
 		})
 	}
+	a.completeRunAndGenerateMemories(ctx, sessionID, run.ID, finalText, rules, settings.Cwd)
 	usage := a.recordEstimatedTokenUsage(sessionID, turnID, settings, req, finalBlocks)
 
 	summary := fmt.Sprintf("验证完成：%d 轮 · %s", budget.MaxTurns(), budget.LimitSummary())
@@ -444,6 +481,73 @@ func (a *Service) shouldContinueForStopHook(ctx context.Context, sessionID, turn
 	return false
 }
 
+func (a *Service) prepareModelContext(ctx context.Context, sessionID, runID, query string, messages []api.Message, rules memory.RuleBundle, settings AppSettings, mode desktopPromptMode) ([]api.Message, memory.ContextBundle) {
+	if a.memory == nil {
+		return messages, memory.ContextBundle{}
+	}
+	digest, _ := a.memory.BuildRunDigest(ctx, runID)
+	prepared, err := a.memory.PrepareContext(ctx, memory.PrepareContextRequest{
+		SessionID: sessionID,
+		Query:     query,
+		Cwd:       settings.Cwd,
+		Mode:      mode.Name,
+		Goal:      query,
+		Messages:  messages,
+		Budget:    streamMemoryBudget(settings),
+		Rules:     rules,
+		RunDigest: digest,
+	})
+	if err != nil {
+		return messages, memory.ContextBundle{SessionID: sessionID, Degraded: true, DegradedReason: err.Error()}
+	}
+	return prepared.Messages, prepared.Context
+}
+
+func streamMemoryBudget(settings AppSettings) memory.TokenBudget {
+	return memory.TokenBudget{
+		MaxContextTokens:     96000,
+		ReservedOutputTokens: 4096,
+		ReservedSystemTokens: 6000,
+		MemoryBudgetTokens:   settings.Memory.MaxInjectedTokens,
+		RecentWindowTokens:   24000,
+	}
+}
+
+func (a *Service) observeToolCall(ctx context.Context, runID, toolName string, input json.RawMessage) {
+	if a.memory == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	_ = a.memory.AddRunObservation(ctx, runID, memory.RunObservation{
+		Type:      memory.ObservationToolCall,
+		Role:      "assistant",
+		ToolName:  toolName,
+		ToolInput: string(input),
+		Text:      toolName,
+	})
+}
+
+func (a *Service) completeRunAndGenerateMemories(ctx context.Context, sessionID, runID, finalAnswer string, rules memory.RuleBundle, cwd string) {
+	if a.memory == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	_ = a.memory.CompleteTaskRun(ctx, runID, finalAnswer)
+	digest, err := a.memory.BuildRunDigest(ctx, runID)
+	if err != nil {
+		return
+	}
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		_, _ = a.memory.GenerateMemoriesFromRun(bgCtx, memory.MemoryExtractionRequest{
+			SessionID:  sessionID,
+			Cwd:        cwd,
+			Digest:     digest,
+			Rules:      rules,
+			MaxActions: 8,
+		})
+	}()
+}
+
 func transcriptFromAPIMessages(messages []api.Message) string {
 	var b strings.Builder
 	for _, msg := range messages {
@@ -464,7 +568,8 @@ func transcriptFromAPIMessages(messages []api.Message) string {
 	return b.String()
 }
 
-func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
+func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, runID string, registry *tools.Registry, blocks []api.ContentBlock) []api.Message {
+	ctx = contextWithPermissionSessionID(ctx, sessionID)
 	settings := a.GetSettings()
 	toolBlocks := make([]services.ToolUseBlock, 0, len(blocks))
 	canonicalTools := make([]types.Tool, 0, len(blocks))
@@ -489,6 +594,20 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID s
 				if taskID := extractBackgroundAgentTaskID(result.Content); taskID != "" {
 					a.registerBackgroundAgentToolUse(sessionID, turnID, result.ToolUseID, taskID, toolDescriptionFromInput(result.ToolInput))
 				}
+			}
+			if a.memory != nil {
+				_, _, _ = a.memory.RecordToolEvidence(sessionID, turnID, result.ToolName, string(result.ToolInput), result.Content, result.IsError)
+				obsType := memory.ObservationToolResult
+				if result.IsError {
+					obsType = memory.ObservationError
+				}
+				_ = a.memory.AddRunObservation(ctx, runID, memory.RunObservation{
+					Type:      obsType,
+					Role:      "tool",
+					ToolName:  result.ToolName,
+					ToolInput: string(result.ToolInput),
+					Text:      result.Content,
+				})
 			}
 			a.emitChatEventForSession(sessionID, ChatMessage{
 				Type:      "tool",
@@ -588,6 +707,7 @@ func (a *Service) newUserQuestionAsker(sessionID, turnID string) tools.AskUserFu
 			Message:     message,
 			RiskLevel:   string(types.RiskLevelLow),
 			RiskReason:  "Agent is asking the user a question",
+			Persistable: false,
 			Timestamp:   time.Now().UnixMilli(),
 		}
 		decision, err := a.requestPermission(ctx, request)

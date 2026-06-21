@@ -38,6 +38,26 @@ type PlanModeState struct {
 	PreMode string `json:"preMode,omitempty"`
 }
 
+type permissionSessionContextKey struct{}
+
+func contextWithPermissionSessionID(ctx context.Context, sessionID string) context.Context {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, permissionSessionContextKey{}, sessionID)
+}
+
+func permissionSessionIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if sessionID, ok := ctx.Value(permissionSessionContextKey{}).(string); ok {
+		return strings.TrimSpace(sessionID)
+	}
+	return ""
+}
+
 // CronTask is exposed through the desktop API for scheduled task UI.
 type CronTask = services.CronTask
 
@@ -126,12 +146,14 @@ func (a *Service) ExitPlanMode(ctx context.Context, planSummary string) (bool, e
 	}
 	request := DesktopPermissionRequest{
 		ID:          fmt.Sprintf("plan-%d", time.Now().UnixNano()),
+		SessionID:   permissionSessionIDFromContext(ctx),
 		ToolName:    "ExitPlanMode",
 		ToolInput:   planSummary,
 		RuleContent: planSummary,
 		Message:     "Approve implementation plan?\n\n" + planSummary,
 		RiskLevel:   string(types.RiskLevelLow),
 		RiskReason:  "Plan mode exit requires user approval",
+		Persistable: false,
 		Timestamp:   time.Now().UnixMilli(),
 	}
 	decision, err := a.requestPermission(ctx, request)

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 func (a *Service) withResolvedDefaults(settings AppSettings) AppSettings {
@@ -22,6 +21,7 @@ func (a *Service) withResolvedDefaults(settings AppSettings) AppSettings {
 	settings.Language = strings.TrimSpace(settings.Language)
 	settings.PermissionMode = strings.TrimSpace(settings.PermissionMode)
 	settings.SandboxMode = strings.TrimSpace(settings.SandboxMode)
+	settings.Memory = memory.NormalizeSettings(settings.Memory)
 	if settings.Provider == "" {
 		settings.Provider = api.ResolveProvider("")
 	}
@@ -85,11 +85,28 @@ func (a *Service) loadSettings() (AppSettings, error) {
 	if err := json.Unmarshal(data, &settings); err != nil {
 		return AppSettings{}, err
 	}
+	applyMemorySettingsMigrations(data, &settings)
 	if settings.MaxTurnsMode == "" && settings.MaxTurns > 0 && settings.MaxTurns <= 20 {
 		settings.MaxTurns = defaultMaxToolTurnsPerMessage
 		settings.MaxTurnsMode = maxTurnsModeAuto
 	}
 	return a.withResolvedDefaults(settings), nil
+}
+
+func applyMemorySettingsMigrations(data []byte, settings *AppSettings) {
+	if settings == nil {
+		return
+	}
+	var raw struct {
+		Memory map[string]json.RawMessage `json:"memory"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || raw.Memory == nil {
+		return
+	}
+	if _, ok := raw.Memory["humanRules"]; !ok {
+		settings.Memory.HumanRules = ""
+		settings.Memory.UseHumanRules = true
+	}
 }
 
 func (a *Service) saveSettings(settings AppSettings) error {
@@ -120,6 +137,7 @@ func defaultSettings() AppSettings {
 		DangerousCommandConfirm: true,
 		PermissionRules:         defaultDesktopPermissionRules(),
 		ToolRepositories:        defaultToolRepositories(cwd),
+		Memory:                  memory.DefaultSettings(),
 	}
 }
 
@@ -145,22 +163,4 @@ func defaultAPIKey(provider string) string {
 
 func desktopSettingsPath() (string, error) {
 	return filepath.Join(utils.GetAutoPentestConfigHome(), "desktop.json"), nil
-}
-
-func clearHistoryOnce(configDir string, manager *memory.Manager) error {
-	marker := filepath.Join(configDir, "history-v2.marker")
-	if _, err := os.Stat(marker); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if manager != nil {
-		if err := manager.ClearHistory(); err != nil {
-			return err
-		}
-	}
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(marker, []byte(time.Now().Format(time.RFC3339)), 0600)
 }

@@ -208,6 +208,7 @@ export namespace desktop {
 	    dangerousCommandConfirm: boolean;
 	    permissionRules?: DesktopPermissionRule[];
 	    toolRepositories?: ToolRepository[];
+	    memory?: memory.Settings;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppSettings(source);
@@ -228,6 +229,7 @@ export namespace desktop {
 	        this.dangerousCommandConfirm = source["dangerousCommandConfirm"];
 	        this.permissionRules = this.convertValues(source["permissionRules"], DesktopPermissionRule);
 	        this.toolRepositories = this.convertValues(source["toolRepositories"], ToolRepository);
+	        this.memory = this.convertValues(source["memory"], memory.Settings);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -519,6 +521,12 @@ export namespace memory {
 	    toolName?: string;
 	    toolUseId?: string;
 	    toolInput?: string;
+	    artifactId?: string;
+	    artifactKind?: string;
+	    artifactChars?: number;
+	    artifactBytes?: number;
+	    artifactPreviewChars?: number;
+	    contentTruncated?: boolean;
 	    isError?: boolean;
 	    phase?: string;
 	    mode?: string;
@@ -541,6 +549,12 @@ export namespace memory {
 	        this.toolName = source["toolName"];
 	        this.toolUseId = source["toolUseId"];
 	        this.toolInput = source["toolInput"];
+	        this.artifactId = source["artifactId"];
+	        this.artifactKind = source["artifactKind"];
+	        this.artifactChars = source["artifactChars"];
+	        this.artifactBytes = source["artifactBytes"];
+	        this.artifactPreviewChars = source["artifactPreviewChars"];
+	        this.contentTruncated = source["contentTruncated"];
 	        this.isError = source["isError"];
 	        this.phase = source["phase"];
 	        this.mode = source["mode"];
@@ -676,6 +690,164 @@ export namespace memory {
 		    }
 		    return a;
 		}
+	}
+	export class Entry {
+	    id: string;
+	    scope: string;
+	    category: string;
+	    text: string;
+	    summary?: string;
+	    evidence?: string;
+	    confidence: number;
+	    sourceSessionId?: string;
+	    sourceTurnId?: string;
+	    repoId?: string;
+	    cwd?: string;
+	    tags?: string[];
+	    expiresAt?: number;
+	    supersedesId?: string;
+	    redactionStatus?: string;
+	    createdAt: number;
+	    updatedAt: number;
+	    deletedAt?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Entry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.scope = source["scope"];
+	        this.category = source["category"];
+	        this.text = source["text"];
+	        this.summary = source["summary"];
+	        this.evidence = source["evidence"];
+	        this.confidence = source["confidence"];
+	        this.sourceSessionId = source["sourceSessionId"];
+	        this.sourceTurnId = source["sourceTurnId"];
+	        this.repoId = source["repoId"];
+	        this.cwd = source["cwd"];
+	        this.tags = source["tags"];
+	        this.expiresAt = source["expiresAt"];
+	        this.supersedesId = source["supersedesId"];
+	        this.redactionStatus = source["redactionStatus"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.deletedAt = source["deletedAt"];
+	    }
+	}
+	export class EvidenceEntry {
+	    id: string;
+	    sessionId: string;
+	    turnId?: string;
+	    source?: string;
+	    toolName?: string;
+	    title: string;
+	    evidence: string;
+	    severity?: string;
+	    target?: string;
+	    path?: string;
+	    timestamp: number;
+	    confidence: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new EvidenceEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.sessionId = source["sessionId"];
+	        this.turnId = source["turnId"];
+	        this.source = source["source"];
+	        this.toolName = source["toolName"];
+	        this.title = source["title"];
+	        this.evidence = source["evidence"];
+	        this.severity = source["severity"];
+	        this.target = source["target"];
+	        this.path = source["path"];
+	        this.timestamp = source["timestamp"];
+	        this.confidence = source["confidence"];
+	    }
+	}
+	export class FeatureStatus {
+	    sqlite: boolean;
+	    sqliteVersion?: string;
+	    fts5: boolean;
+	    localVector: boolean;
+	    vectorVersion?: string;
+	    degraded?: boolean;
+	    degradedReason?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FeatureStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sqlite = source["sqlite"];
+	        this.sqliteVersion = source["sqliteVersion"];
+	        this.fts5 = source["fts5"];
+	        this.localVector = source["localVector"];
+	        this.vectorVersion = source["vectorVersion"];
+	        this.degraded = source["degraded"];
+	        this.degradedReason = source["degradedReason"];
+	    }
+	}
+	export class Settings {
+	    enabled: boolean;
+	    useMemories: boolean;
+	    autoGenerate: boolean;
+	    useHumanRules: boolean;
+	    humanRules: string;
+	    vectorBackend: string;
+	    qdrantURL?: string;
+	    qdrantAPIKey?: string;
+	    embeddingProvider: string;
+	    embeddingBaseURL?: string;
+	    embeddingAPIKey?: string;
+	    embeddingModel?: string;
+	    embeddingDimensions: number;
+	    rerankEnabled: boolean;
+	    rerankProvider?: string;
+	    rerankBaseURL?: string;
+	    rerankAPIKey?: string;
+	    rerankModel?: string;
+	    summarizerProvider: string;
+	    summarizerModel?: string;
+	    maxInjectedTokens: number;
+	    disableDurableMemoryOnExternalContext: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.useMemories = source["useMemories"];
+	        this.autoGenerate = source["autoGenerate"];
+	        this.useHumanRules = source["useHumanRules"];
+	        this.humanRules = source["humanRules"];
+	        this.vectorBackend = source["vectorBackend"];
+	        this.qdrantURL = source["qdrantURL"];
+	        this.qdrantAPIKey = source["qdrantAPIKey"];
+	        this.embeddingProvider = source["embeddingProvider"];
+	        this.embeddingBaseURL = source["embeddingBaseURL"];
+	        this.embeddingAPIKey = source["embeddingAPIKey"];
+	        this.embeddingModel = source["embeddingModel"];
+	        this.embeddingDimensions = source["embeddingDimensions"];
+	        this.rerankEnabled = source["rerankEnabled"];
+	        this.rerankProvider = source["rerankProvider"];
+	        this.rerankBaseURL = source["rerankBaseURL"];
+	        this.rerankAPIKey = source["rerankAPIKey"];
+	        this.rerankModel = source["rerankModel"];
+	        this.summarizerProvider = source["summarizerProvider"];
+	        this.summarizerModel = source["summarizerModel"];
+	        this.maxInjectedTokens = source["maxInjectedTokens"];
+	        this.disableDurableMemoryOnExternalContext = source["disableDurableMemoryOnExternalContext"];
+	    }
 	}
 	
 	export class TokenUsageDay {

@@ -14,12 +14,24 @@ export function ClearGoal() {
   return window['go']['main']['DesktopApp']['ClearGoal']();
 }
 
+export function ClearProjectMemories() {
+  return window['go']['main']['DesktopApp']['ClearProjectMemories']();
+}
+
 export function CreateCronTask(arg1) {
   return window['go']['main']['DesktopApp']['CreateCronTask'](arg1);
 }
 
 export function DeleteCronTask(arg1) {
   return window['go']['main']['DesktopApp']['DeleteCronTask'](arg1);
+}
+
+export function DeleteEvidence(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['DeleteEvidence'](arg1, arg2);
+}
+
+export function DeleteMemory(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteMemory'](arg1);
 }
 
 export function DeleteSession(arg1) {
@@ -30,8 +42,20 @@ export function DescribeAttachmentPaths(arg1) {
   return window['go']['main']['DesktopApp']['DescribeAttachmentPaths'](arg1);
 }
 
+export function ExportEvidence(arg1) {
+  return window['go']['main']['DesktopApp']['ExportEvidence'](arg1);
+}
+
+export function ExportMemories() {
+  return window['go']['main']['DesktopApp']['ExportMemories']();
+}
+
 export function GetGoalState() {
   return window['go']['main']['DesktopApp']['GetGoalState']();
+}
+
+export function GetMemoryFeatureStatus() {
+  return window['go']['main']['DesktopApp']['GetMemoryFeatureStatus']();
 }
 
 export function GetPermissionRules() {
@@ -54,8 +78,16 @@ export function ListCronTasks() {
   return window['go']['main']['DesktopApp']['ListCronTasks']();
 }
 
+export function ListEvidence(arg1) {
+  return window['go']['main']['DesktopApp']['ListEvidence'](arg1);
+}
+
 export function ListMCPServers() {
   return window['go']['main']['DesktopApp']['ListMCPServers']();
+}
+
+export function ListMemories() {
+  return window['go']['main']['DesktopApp']['ListMemories']();
 }
 
 export function ListSessions() {
@@ -76,6 +108,10 @@ export function ReconnectMCPServer(arg1) {
 
 export function RefreshToolRepository(arg1) {
   return window['go']['main']['DesktopApp']['RefreshToolRepository'](arg1);
+}
+
+export function ReindexMemories() {
+  return window['go']['main']['DesktopApp']['ReindexMemories']();
 }
 
 export function RemoveMCPServer(arg1) {
@@ -124,4 +160,16 @@ export function SubmitSessionTurn(arg1) {
 
 export function TestConnection(arg1) {
   return window['go']['main']['DesktopApp']['TestConnection'](arg1);
+}
+
+export function TestMemoryEmbedding(arg1) {
+  return window['go']['main']['DesktopApp']['TestMemoryEmbedding'](arg1);
+}
+
+export function UndoLatestMemoryBatch() {
+  return window['go']['main']['DesktopApp']['UndoLatestMemoryBatch']();
+}
+
+export function UndoMemoryBatch(arg1) {
+  return window['go']['main']['DesktopApp']['UndoMemoryBatch'](arg1);
 }

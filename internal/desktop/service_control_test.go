@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 )
@@ -80,5 +81,43 @@ func TestDesktopControlCronUsesConfiguredPath(t *testing.T) {
 	defer reloaded.cronScheduler.Stop()
 	if got := reloaded.ListCronTasks(); len(got) != 1 || got[0].ID != task.ID {
 		t.Fatalf("reloaded cron tasks = %+v, want %s", got, task.ID)
+	}
+}
+
+func TestExitPlanModePermissionRequestIsSessionScopedAndNotPersistable(t *testing.T) {
+	app := newTestService(t)
+	requests := make(chan DesktopPermissionRequest, 1)
+	app.SetEventSink(EventSink{
+		EmitPermissionRequest: func(request DesktopPermissionRequest) {
+			requests <- request
+		},
+	})
+	ctx := contextWithPermissionSessionID(context.Background(), "session-plan")
+	done := make(chan error, 1)
+	go func() {
+		approved, err := app.ExitPlanMode(ctx, "review plan")
+		if err == nil && !approved {
+			err = context.Canceled
+		}
+		done <- err
+	}()
+
+	request := <-requests
+	if request.SessionID != "session-plan" {
+		t.Fatalf("request.SessionID = %q, want session-plan", request.SessionID)
+	}
+	if request.Persistable {
+		t.Fatal("ExitPlanMode request is persistable, want false")
+	}
+	if err := app.RespondPermission(DesktopPermissionDecision{RequestID: request.ID, Decision: "allow", Scope: "project"}); err != nil {
+		t.Fatalf("RespondPermission() error = %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("ExitPlanMode() error = %v", err)
+	}
+	for _, rule := range app.settings.PermissionRules {
+		if rule.ToolName == "ExitPlanMode" {
+			t.Fatalf("permission rules = %#v, want no persisted plan approval rule", app.settings.PermissionRules)
+		}
 	}
 }

@@ -10,15 +10,27 @@ export function AddToolRepository(arg1:desktop.ToolRepositoryInput):Promise<desk
 
 export function ClearGoal():Promise<desktop.GoalModeState>;
 
+export function ClearProjectMemories():Promise<void>;
+
 export function CreateCronTask(arg1:desktop.CronTaskInput):Promise<services.CronTask>;
 
 export function DeleteCronTask(arg1:string):Promise<void>;
+
+export function DeleteEvidence(arg1:string,arg2:string):Promise<void>;
+
+export function DeleteMemory(arg1:string):Promise<void>;
 
 export function DeleteSession(arg1:string):Promise<void>;
 
 export function DescribeAttachmentPaths(arg1:Array<string>):Promise<Array<desktop.ChatAttachment>>;
 
+export function ExportEvidence(arg1:string):Promise<string>;
+
+export function ExportMemories():Promise<string>;
+
 export function GetGoalState():Promise<desktop.GoalModeState>;
+
+export function GetMemoryFeatureStatus():Promise<memory.FeatureStatus>;
 
 export function GetPermissionRules():Promise<Array<desktop.DesktopPermissionRule>>;
 
@@ -30,7 +42,11 @@ export function GetTokenUsageSummary():Promise<memory.TokenUsageSummary>;
 
 export function ListCronTasks():Promise<Array<services.CronTask>>;
 
+export function ListEvidence(arg1:string):Promise<Array<memory.EvidenceEntry>>;
+
 export function ListMCPServers():Promise<Array<desktop.MCPServerInfo>>;
+
+export function ListMemories():Promise<Array<memory.Entry>>;
 
 export function ListSessions():Promise<Array<memory.ChatSessionSummary>>;
 
@@ -41,6 +57,8 @@ export function PickAttachmentFiles():Promise<Array<desktop.ChatAttachment>>;
 export function ReconnectMCPServer(arg1:string):Promise<Array<desktop.MCPServerInfo>>;
 
 export function RefreshToolRepository(arg1:string):Promise<desktop.ToolRepository>;
+
+export function ReindexMemories():Promise<void>;
 
 export function RemoveMCPServer(arg1:string):Promise<Array<desktop.MCPServerInfo>>;
 
@@ -65,3 +83,9 @@ export function StopSession(arg1:string):Promise<void>;
 export function SubmitSessionTurn(arg1:desktop.SessionTurnRequest):Promise<desktop.SessionTurnResponse>;
 
 export function TestConnection(arg1:desktop.AppSettings):Promise<string>;
+
+export function TestMemoryEmbedding(arg1:desktop.AppSettings):Promise<memory.FeatureStatus>;
+
+export function UndoLatestMemoryBatch():Promise<string>;
+
+export function UndoMemoryBatch(arg1:string):Promise<void>;

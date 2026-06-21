@@ -56,33 +56,33 @@ type Service struct {
 	settings     AppSettings
 	settingsPath string
 	auditPath    string
-	memory       *memory.Manager
+	memory       *memory.Service
 	events       EventSink
 	streams      map[string]*sessionStreamState
 	streamRunner sessionTurnRunner
 
 	permissionManager      *utils.PermissionManager
 	sessionPermissionRules []DesktopPermissionRule
-	pendingPermissions     map[string]chan DesktopPermissionDecision
+	pendingPermissions     map[string]pendingPermission
 	toolRepositoryJobs     map[string]toolRepositoryJob
 	toolRepositoryRunner   toolRepositoryAgentRunner
 
-	mcpManager    *mcp.ConnectionManager
-	hookRegistry  *hooks.Registry
-	pluginStore   *types.AppStateStore
-	taskManager   *tasks.Manager
-	goalManager   *state.GoalManager
-	worktreeMgr   *services.WorktreeManager
-	cronScheduler *services.CronScheduler
-	teammateBus   *tasks.TeammateBus
-	teamManager   *tasks.TeamManager
-	planMode      bool
-	prePlanMode   types.PermissionMode
-	worktreeBase  string
-	taskWatchOnce sync.Once
-	backgroundAgentLinks   map[string]backgroundAgentLink
+	mcpManager              *mcp.ConnectionManager
+	hookRegistry            *hooks.Registry
+	pluginStore             *types.AppStateStore
+	taskManager             *tasks.Manager
+	goalManager             *state.GoalManager
+	worktreeMgr             *services.WorktreeManager
+	cronScheduler           *services.CronScheduler
+	teammateBus             *tasks.TeammateBus
+	teamManager             *tasks.TeamManager
+	planMode                bool
+	prePlanMode             types.PermissionMode
+	worktreeBase            string
+	taskWatchOnce           sync.Once
+	backgroundAgentLinks    map[string]backgroundAgentLink
 	pendingInjectedMessages map[string][]api.Message
-	internalTurnIDs        map[string]bool
+	internalTurnIDs         map[string]bool
 }
 
 // AppSettings contains model API settings controlled from the desktop UI.
@@ -100,6 +100,7 @@ type AppSettings struct {
 	DangerousCommandConfirm bool                    `json:"dangerousCommandConfirm"`
 	PermissionRules         []DesktopPermissionRule `json:"permissionRules,omitempty"`
 	ToolRepositories        []ToolRepository        `json:"toolRepositories,omitempty"`
+	Memory                  memory.Settings         `json:"memory,omitempty"`
 }
 
 // DesktopPermissionRule is a UI/persistence friendly permission rule.
@@ -125,7 +126,13 @@ type DesktopPermissionRequest struct {
 	RiskLevel   string `json:"riskLevel,omitempty"`
 	RiskReason  string `json:"riskReason,omitempty"`
 	Dangerous   bool   `json:"dangerous"`
+	Persistable bool   `json:"persistable"`
 	Timestamp   int64  `json:"timestamp"`
+}
+
+type pendingPermission struct {
+	sessionID string
+	ch        chan DesktopPermissionDecision
 }
 
 // DesktopPermissionDecision is returned by the frontend for a pending request.
@@ -238,11 +245,11 @@ type queuedStreamTurn struct {
 }
 
 type backgroundAgentLink struct {
-	SessionID      string
-	TurnID         string
-	TaskID         string
-	Description    string
-	Injected       bool
+	SessionID   string
+	TurnID      string
+	TaskID      string
+	Description string
+	Injected    bool
 }
 
 type preparedAttachment struct {
@@ -265,13 +272,12 @@ type streamTurnBudget struct {
 
 // ServiceConfig customizes service construction for tests and non-Wails hosts.
 type ServiceConfig struct {
-	SettingsPath           string
-	ClearHistoryOnFirstRun bool
+	SettingsPath string
 }
 
 // NewService creates the desktop business service.
 func NewService() *Service {
-	return NewServiceWithConfig(ServiceConfig{ClearHistoryOnFirstRun: true})
+	return NewServiceWithConfig(ServiceConfig{})
 }
 
 // NewServiceWithConfig creates a service with explicit storage paths.
@@ -283,30 +289,32 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	if strings.TrimSpace(config.SettingsPath) != "" {
 		path = config.SettingsPath
 	}
-	historyDir := filepath.Join(filepath.Dir(path), "history")
-	store := memory.NewStore(historyDir)
-	manager := memory.NewManager(store)
-	if config.ClearHistoryOnFirstRun {
-		_ = clearHistoryOnce(filepath.Dir(path), manager)
+	memoryPath := filepath.Join(filepath.Dir(path), "usage", "usage.db")
+	manager, err := memory.NewService(memory.ServiceConfig{
+		Path:     memoryPath,
+		Settings: defaultSettings().Memory,
+	})
+	if err != nil {
+		panic(err)
 	}
 	service := &Service{
-		settings:           defaultSettings(),
-		settingsPath:       path,
-		auditPath:          filepath.Join(filepath.Dir(path), "audit.log"),
-		memory:             manager,
-		permissionManager:  utils.NewPermissionManager(),
-		pendingPermissions: make(map[string]chan DesktopPermissionDecision),
-		toolRepositoryJobs: make(map[string]toolRepositoryJob),
-		streams:            make(map[string]*sessionStreamState),
-		taskManager:        tasks.NewManager(types.NewAppStateStore()),
-		hookRegistry:       hooks.NewRegistry(),
-		goalManager:        state.NewGoalManager(),
-		worktreeMgr:        services.NewWorktreeManager(""),
-		teammateBus:        tasks.NewTeammateBus(),
-		teamManager:        tasks.NewTeamManager(),
-		backgroundAgentLinks:   make(map[string]backgroundAgentLink),
+		settings:                defaultSettings(),
+		settingsPath:            path,
+		auditPath:               filepath.Join(filepath.Dir(path), "audit.log"),
+		memory:                  manager,
+		permissionManager:       utils.NewPermissionManager(),
+		pendingPermissions:      make(map[string]pendingPermission),
+		toolRepositoryJobs:      make(map[string]toolRepositoryJob),
+		streams:                 make(map[string]*sessionStreamState),
+		taskManager:             tasks.NewManager(types.NewAppStateStore()),
+		hookRegistry:            hooks.NewRegistry(),
+		goalManager:             state.NewGoalManager(),
+		worktreeMgr:             services.NewWorktreeManager(""),
+		teammateBus:             tasks.NewTeammateBus(),
+		teamManager:             tasks.NewTeamManager(),
+		backgroundAgentLinks:    make(map[string]backgroundAgentLink),
 		pendingInjectedMessages: make(map[string][]api.Message),
-		internalTurnIDs:        make(map[string]bool),
+		internalTurnIDs:         make(map[string]bool),
 	}
 	service.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(service.goalManager))
 	service.cronScheduler = services.NewCronScheduler(filepath.Join(filepath.Dir(path), "scheduled_tasks.json"), service.runCronTask)
@@ -330,6 +338,9 @@ func (a *Service) Startup(ctx context.Context) {
 	if settings, err := a.loadSettings(); err == nil {
 		settings.ToolRepositories = a.syncToolRepositorySkills(settings.Cwd, settings.ToolRepositories)
 		a.settings = settings
+		if a.memory != nil {
+			a.memory.UpdateSettings(memorySettingsForService(settings))
+		}
 		_ = a.saveSettings(settings)
 	}
 	a.mu.Lock()
@@ -396,6 +407,7 @@ func (a *Service) SaveSettings(settings AppSettings) error {
 	a.settings = normalized
 	a.configurePermissionManagerLocked()
 	if a.memory != nil {
+		a.memory.UpdateSettings(memorySettingsForService(normalized))
 		a.memory.Reset()
 	}
 	return a.saveSettings(normalized)
@@ -590,7 +602,29 @@ func (a *Service) StopSession(sessionID string) error {
 		}
 		delete(a.streams, sessionID)
 	}
+	a.cancelPendingPermissionsForSessionLocked(sessionID)
 	return nil
+}
+
+func (a *Service) cancelPendingPermissionsForSessionLocked(sessionID string) {
+	if a.pendingPermissions == nil {
+		return
+	}
+	for id, pending := range a.pendingPermissions {
+		if pending.sessionID != "" && pending.sessionID != sessionID {
+			continue
+		}
+		select {
+		case pending.ch <- DesktopPermissionDecision{
+			RequestID: id,
+			Decision:  "deny",
+			Scope:     "once",
+			Feedback:  "session stopped",
+		}:
+		default:
+		}
+		delete(a.pendingPermissions, id)
+	}
 }
 
 // StartSession creates an empty chat session and makes it active.
@@ -615,6 +649,14 @@ func (a *Service) OpenSession(id string) (ChatSession, error) {
 		return ChatSession{}, fmt.Errorf("memory manager is not configured")
 	}
 	return a.memory.LoadSession(id)
+}
+
+// OpenMessageArtifact returns the complete payload behind a truncated message.
+func (a *Service) OpenMessageArtifact(sessionID, artifactID string) (memory.MessageArtifact, error) {
+	if a.memory == nil {
+		return memory.MessageArtifact{}, fmt.Errorf("memory manager is not configured")
+	}
+	return a.memory.LoadMessageArtifact(sessionID, artifactID)
 }
 
 // DeleteSession removes a saved chat session.
@@ -709,14 +751,14 @@ func (a *Service) RespondPermission(decision DesktopPermissionDecision) error {
 	decision.Feedback = strings.TrimSpace(decision.Feedback)
 
 	a.mu.Lock()
-	ch, ok := a.pendingPermissions[decision.RequestID]
+	pending, ok := a.pendingPermissions[decision.RequestID]
 	a.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("permission request is no longer pending")
 	}
 
 	select {
-	case ch <- decision:
+	case pending.ch <- decision:
 		return nil
 	default:
 		return fmt.Errorf("permission request already resolved")

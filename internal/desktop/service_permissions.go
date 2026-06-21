@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"autopentest-go/internal/memory"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
 	"context"
@@ -119,6 +120,7 @@ func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, to
 		RiskLevel:   string(riskLevel),
 		RiskReason:  riskReason,
 		Dangerous:   riskLevel == types.RiskLevelHigh,
+		Persistable: true,
 		Timestamp:   time.Now().UnixMilli(),
 	}
 	decision, err := a.requestPermission(ctx, request)
@@ -158,9 +160,9 @@ func (a *Service) requestPermission(ctx context.Context, request DesktopPermissi
 	ch := make(chan DesktopPermissionDecision, 1)
 	a.mu.Lock()
 	if a.pendingPermissions == nil {
-		a.pendingPermissions = make(map[string]chan DesktopPermissionDecision)
+		a.pendingPermissions = make(map[string]pendingPermission)
 	}
-	a.pendingPermissions[request.ID] = ch
+	a.pendingPermissions[request.ID] = pendingPermission{sessionID: request.SessionID, ch: ch}
 	a.mu.Unlock()
 
 	a.mu.Lock()
@@ -312,6 +314,9 @@ func (a *Service) appendAuditEvent(event desktopAuditEvent) {
 			event.SessionID = a.memory.CurrentSessionID()
 		}
 	}
+	event.ToolInput = memory.RedactSensitiveText(event.ToolInput)
+	event.Reason = memory.RedactSensitiveText(event.Reason)
+	event.Error = memory.RedactSensitiveText(event.Error)
 	data, err := json.Marshal(event)
 	if err != nil {
 		return

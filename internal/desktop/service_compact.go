@@ -6,20 +6,32 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
 
+const (
+	compactPromptTokenBudget        = 56000
+	compactFallbackSummaryTokens    = 6000
+	compactOldToolResultMaxChars    = 6000
+	compactRecentToolResultMaxChars = 12000
+	compactToolResultCountThreshold = 32
+	compactToolResultCharsThreshold = 180000
+)
+
 func (a *Service) compactMessagesIfNeeded(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
+	messages = shrinkToolResultsForModelHistory(messages, compactRecentToolResultMaxChars)
 	compactMessages := apiMessagesToCompactMessages(messages)
 	beforeTokens := services.EstimateCompactMessages(compactMessages)
-	if beforeTokens < services.DefaultCompactThresholdTokens {
+	if beforeTokens < services.DefaultCompactThresholdTokens && !shouldCompactByToolHistory(messages) {
 		return messages, false, nil
 	}
 	return a.compactMessages(ctx, sessionID, messages, settings, mode, beforeTokens)
 }
 
 func (a *Service) forceCompactMessages(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
+	messages = shrinkToolResultsForModelHistory(messages, compactOldToolResultMaxChars)
 	return a.compactMessages(ctx, sessionID, messages, settings, mode, services.EstimateCompactMessages(apiMessagesToCompactMessages(messages)))
 }
 
@@ -42,8 +54,9 @@ func (a *Service) compactMessages(ctx context.Context, sessionID string, message
 		Timestamp:    time.Now().UnixMilli(),
 	})
 
-	prefix := apiMessagesToCompactMessages(messages[:len(messages)-keep])
-	recent := append([]api.Message(nil), messages[len(messages)-keep:]...)
+	prefixMessages := shrinkToolResultsForModelHistory(messages[:len(messages)-keep], compactOldToolResultMaxChars)
+	recent := shrinkToolResultsForModelHistory(messages[len(messages)-keep:], compactRecentToolResultMaxChars)
+	prefix := compactMessagesForPromptBudget(prefixMessages, compactPromptTokenBudget)
 	compactService := services.NewCompactService()
 	compactService.SetSummaryProvider(a.newCompactSummaryProvider(settings, mode))
 	result, err := compactService.CompactConversation(
@@ -55,15 +68,21 @@ func (a *Service) compactMessages(ctx context.Context, sessionID string, message
 		nil,
 	)
 	if err != nil {
+		compacted, afterTokens := localFallbackCompactedMessages(prefixMessages, recent, beforeTokens)
+		persistErr := a.persistCompactedAPIMessages(ctx, sessionID, compacted, localFallbackSummaryText(compacted), beforeTokens, afterTokens)
 		a.emitMemoryCompactEvent(services.CompactEvent{
 			SessionID:    sessionID,
-			Phase:        "error",
+			Phase:        "degraded",
 			Running:      false,
 			BeforeTokens: beforeTokens,
+			AfterTokens:  afterTokens,
 			Error:        err.Error(),
 			Timestamp:    time.Now().UnixMilli(),
 		})
-		return messages, false, err
+		if persistErr != nil {
+			return messages, false, persistErr
+		}
+		return compacted, true, nil
 	}
 
 	compacted := make([]api.Message, 0, len(result.SummaryMessages)+len(result.Attachments)+len(result.HookResults)+len(recent))
@@ -79,25 +98,21 @@ func (a *Service) compactMessages(ctx context.Context, sessionID string, message
 	compacted = append(compacted, recent...)
 	afterTokens := services.EstimateCompactMessages(apiMessagesToCompactMessages(compacted))
 
-	if a.memory != nil {
-		var err error
-		if strings.TrimSpace(sessionID) != "" {
-			err = a.memory.SetAPIMessagesForSession(sessionID, compacted)
-		} else {
-			err = a.memory.SetAPIMessages(compacted)
-		}
-		if err != nil {
-			a.emitMemoryCompactEvent(services.CompactEvent{
-				SessionID:    sessionID,
-				Phase:        "error",
-				Running:      false,
-				BeforeTokens: beforeTokens,
-				AfterTokens:  afterTokens,
-				Error:        err.Error(),
-				Timestamp:    time.Now().UnixMilli(),
-			})
-			return messages, false, err
-		}
+	summary := ""
+	if len(result.SummaryMessages) > 0 {
+		summary = compactMessageText(result.SummaryMessages[0])
+	}
+	if err := a.persistCompactedAPIMessages(ctx, sessionID, compacted, summary, beforeTokens, afterTokens); err != nil {
+		a.emitMemoryCompactEvent(services.CompactEvent{
+			SessionID:    sessionID,
+			Phase:        "error",
+			Running:      false,
+			BeforeTokens: beforeTokens,
+			AfterTokens:  afterTokens,
+			Error:        err.Error(),
+			Timestamp:    time.Now().UnixMilli(),
+		})
+		return messages, false, err
 	}
 
 	a.emitMemoryCompactEvent(services.CompactEvent{
@@ -109,6 +124,22 @@ func (a *Service) compactMessages(ctx context.Context, sessionID string, message
 		Timestamp:    time.Now().UnixMilli(),
 	})
 	return compacted, true, nil
+}
+
+func (a *Service) persistCompactedAPIMessages(ctx context.Context, sessionID string, messages []api.Message, summary string, beforeTokens, afterTokens int) error {
+	if a.memory == nil {
+		return nil
+	}
+	if strings.TrimSpace(sessionID) != "" {
+		if err := a.memory.SetAPIMessagesForSession(sessionID, messages); err != nil {
+			return err
+		}
+		if strings.TrimSpace(summary) != "" {
+			_ = a.memory.SaveCompactSummary(ctx, sessionID, summary, beforeTokens, afterTokens)
+		}
+		return nil
+	}
+	return a.memory.SetAPIMessages(messages)
 }
 
 func (a *Service) newCompactSummaryProvider(settings AppSettings, mode desktopPromptMode) services.SummaryProvider {
@@ -172,6 +203,290 @@ func apiMessagesToCompactMessages(messages []api.Message) []*services.CompactMes
 		})
 	}
 	return out
+}
+
+func compactMessagesForPromptBudget(messages []api.Message, tokenBudget int) []*services.CompactMessage {
+	compactMessages := apiMessagesToCompactMessages(messages)
+	if tokenBudget <= 0 || services.EstimateCompactMessages(compactMessages) <= tokenBudget {
+		return compactMessages
+	}
+
+	start := len(messages)
+	used := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		candidate := apiMessagesToCompactMessages([]api.Message{messages[i]})
+		next := services.EstimateCompactMessages(candidate)
+		if used+next > tokenBudget {
+			break
+		}
+		used += next
+		start = i
+	}
+	summary := localConversationSummary(messages[:start], services.DefaultCompactThresholdTokens, used)
+	reduced := make([]api.Message, 0, 1+len(messages)-start)
+	reduced = append(reduced, summaryMessageFromText(summary))
+	reduced = append(reduced, messages[start:]...)
+	return apiMessagesToCompactMessages(reduced)
+}
+
+func localFallbackCompactedMessages(prefix, recent []api.Message, beforeTokens int) ([]api.Message, int) {
+	summary := localConversationSummary(prefix, beforeTokens, services.EstimateCompactMessages(apiMessagesToCompactMessages(recent)))
+	out := make([]api.Message, 0, 1+len(recent))
+	out = append(out, summaryMessageFromText(summary))
+	out = append(out, recent...)
+	afterTokens := services.EstimateCompactMessages(apiMessagesToCompactMessages(out))
+	if afterTokens <= compactFallbackSummaryTokens && len(out) > 1 {
+		return out, afterTokens
+	}
+	return enforceCompactFallbackBudget(out, compactFallbackSummaryTokens)
+}
+
+func enforceCompactFallbackBudget(messages []api.Message, maxTokens int) ([]api.Message, int) {
+	if len(messages) <= 1 || maxTokens <= 0 {
+		return messages, services.EstimateCompactMessages(apiMessagesToCompactMessages(messages))
+	}
+	out := []api.Message{messages[0]}
+	used := services.EstimateCompactMessages(apiMessagesToCompactMessages(out))
+	recent := make([]api.Message, 0, len(messages)-1)
+	for i := len(messages) - 1; i >= 1; i-- {
+		candidate := apiMessagesToCompactMessages([]api.Message{messages[i]})
+		next := services.EstimateCompactMessages(candidate)
+		if used+next > maxTokens {
+			break
+		}
+		used += next
+		recent = append(recent, messages[i])
+	}
+	for i := len(recent) - 1; i >= 0; i-- {
+		out = append(out, recent[i])
+	}
+	return out, services.EstimateCompactMessages(apiMessagesToCompactMessages(out))
+}
+
+func localFallbackSummaryText(messages []api.Message) string {
+	if len(messages) == 0 {
+		return ""
+	}
+	return messageText(messages[0])
+}
+
+func summaryMessageFromText(summary string) api.Message {
+	return api.Message{
+		Role: "user",
+		Content: []api.ContentBlock{{
+			Type: "text",
+			Text: services.GetCompactUserSummaryMessage(summary, true, nil, true),
+		}},
+	}
+}
+
+func localConversationSummary(messages []api.Message, beforeTokens, preservedTokens int) string {
+	var users, assistants, toolUses, toolResults, errors []string
+	fileHits := map[string]int{}
+	for _, message := range messages {
+		for _, block := range message.Content {
+			text := blockText(block)
+			switch {
+			case block.Type == "tool_use":
+				toolUses = appendLimited(toolUses, fmt.Sprintf("%s %s", block.Name, compactJSON(block.Input)), 10)
+			case block.Type == "tool_result":
+				line := compactLine(text)
+				if block.ToolUseID != "" {
+					line = block.ToolUseID + ": " + line
+				}
+				toolResults = appendLimited(toolResults, line, 12)
+				if strings.Contains(strings.ToLower(line), "error") || strings.Contains(strings.ToLower(line), "failed") {
+					errors = appendLimited(errors, line, 8)
+				}
+			case strings.ToLower(message.Role) == "user" && strings.TrimSpace(text) != "":
+				users = appendLimited(users, compactLine(text), 12)
+			case strings.ToLower(message.Role) == "assistant" && strings.TrimSpace(text) != "":
+				assistants = appendLimited(assistants, compactLine(text), 8)
+			}
+			collectPathHints(text, fileHits)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("Summary:\n")
+	b.WriteString("1. Primary Request and Intent:\n")
+	writeBullets(&b, users, "- Earlier user request context was compacted locally because model-based compaction was unavailable.")
+	b.WriteString("\n2. Assistant Progress and Decisions:\n")
+	writeBullets(&b, assistants, "- Earlier assistant progress was compacted; continue from the preserved recent messages.")
+	b.WriteString("\n3. Files and Code Sections:\n")
+	writeBullets(&b, topPathHints(fileHits, 12), "- No specific file paths were retained in the compacted prefix.")
+	b.WriteString("\n4. Tool Calls and Results:\n")
+	combinedTools := append([]string{}, toolUses...)
+	combinedTools = append(combinedTools, toolResults...)
+	writeBullets(&b, combinedTools, "- Earlier tool outputs were summarized locally and large raw output was omitted.")
+	b.WriteString("\n5. Errors and Fixes:\n")
+	writeBullets(&b, errors, "- No explicit earlier errors were retained in the compacted prefix.")
+	b.WriteString("\n6. Pending Tasks and Next Step:\n")
+	b.WriteString("- Continue using the recent preserved messages as the source of truth.\n")
+	b.WriteString("- Re-read exact files or rerun narrow commands if omitted raw output is needed.\n")
+	b.WriteString(fmt.Sprintf("\nCompaction metadata: before_tokens=%d, preserved_recent_tokens=%d, compacted_messages=%d.\n", beforeTokens, preservedTokens, len(messages)))
+	return services.FormatCompactSummary(services.TruncateToTokens(b.String(), compactFallbackSummaryTokens))
+}
+
+func writeBullets(builder *strings.Builder, items []string, fallback string) {
+	if len(items) == 0 {
+		builder.WriteString(fallback)
+		builder.WriteByte('\n')
+		return
+	}
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		builder.WriteString("- ")
+		builder.WriteString(item)
+		builder.WriteByte('\n')
+	}
+}
+
+func appendLimited(items []string, next string, limit int) []string {
+	next = strings.TrimSpace(next)
+	if next == "" {
+		return items
+	}
+	for _, existing := range items {
+		if existing == next {
+			return items
+		}
+	}
+	if len(items) >= limit {
+		copy(items, items[1:])
+		items[len(items)-1] = next
+		return items
+	}
+	return append(items, next)
+}
+
+func compactLine(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	return services.TruncateToTokens(text, 120, " ...")
+}
+
+func compactJSON(raw json.RawMessage) string {
+	text := strings.TrimSpace(string(raw))
+	if text == "" {
+		return "{}"
+	}
+	return services.TruncateToTokens(text, 80, " ...")
+}
+
+func collectPathHints(text string, hits map[string]int) {
+	for _, field := range strings.Fields(text) {
+		candidate := strings.Trim(field, " \t\r\n,:;()[]{}<>\"'`")
+		if !looksLikePath(candidate) {
+			continue
+		}
+		hits[candidate]++
+	}
+}
+
+func looksLikePath(value string) bool {
+	if len(value) < 4 || strings.Contains(value, "://") {
+		return false
+	}
+	return strings.Contains(value, "/") || strings.Contains(value, ".go") || strings.Contains(value, ".js") || strings.Contains(value, ".ts") || strings.Contains(value, ".md")
+}
+
+func topPathHints(hits map[string]int, limit int) []string {
+	type pathHit struct {
+		path  string
+		count int
+	}
+	items := make([]pathHit, 0, len(hits))
+	for path, count := range hits {
+		items = append(items, pathHit{path: path, count: count})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].count == items[j].count {
+			return items[i].path < items[j].path
+		}
+		return items[i].count > items[j].count
+	})
+	out := make([]string, 0, desktopMinInt(len(items), limit))
+	for i := 0; i < len(items) && i < limit; i++ {
+		out = append(out, fmt.Sprintf("%s (%d references)", items[i].path, items[i].count))
+	}
+	return out
+}
+
+func shrinkToolResultsForModelHistory(messages []api.Message, maxChars int) []api.Message {
+	if maxChars <= 0 {
+		return append([]api.Message(nil), messages...)
+	}
+	out := make([]api.Message, len(messages))
+	for i, message := range messages {
+		out[i] = message
+		if len(message.Content) == 0 {
+			continue
+		}
+		out[i].Content = append([]api.ContentBlock(nil), message.Content...)
+		for j := range out[i].Content {
+			block := &out[i].Content[j]
+			if block.Type != "tool_result" {
+				continue
+			}
+			block.Content = services.TruncateToolResultContentPreservingStructure(block.Content, maxChars)
+		}
+	}
+	return out
+}
+
+func shouldCompactByToolHistory(messages []api.Message) bool {
+	toolResults := 0
+	toolChars := 0
+	for _, message := range messages {
+		for _, block := range message.Content {
+			if block.Type != "tool_result" {
+				continue
+			}
+			toolResults++
+			toolChars += len([]rune(blockText(block)))
+			if toolResults >= compactToolResultCountThreshold || toolChars >= compactToolResultCharsThreshold {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func messageText(message api.Message) string {
+	var parts []string
+	for _, block := range message.Content {
+		if text := blockText(block); strings.TrimSpace(text) != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+func blockText(block api.ContentBlock) string {
+	if strings.TrimSpace(block.Text) != "" {
+		return block.Text
+	}
+	if text, ok := block.Content.(string); ok {
+		return text
+	}
+	if block.Content != nil {
+		data, _ := json.Marshal(block.Content)
+		return string(data)
+	}
+	if len(block.Input) > 0 {
+		return string(block.Input)
+	}
+	return ""
+}
+
+func desktopMinInt(value, max int) int {
+	if value < max {
+		return value
+	}
+	return max
 }
 
 func compactMessageToAPIMessage(message *services.CompactMessage) api.Message {

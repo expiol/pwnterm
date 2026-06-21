@@ -12,6 +12,7 @@ import (
 
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/memory"
+	"autopentest-go/internal/services"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
@@ -93,6 +94,21 @@ func newTestService(t *testing.T) *Service {
 	return NewServiceWithConfig(ServiceConfig{
 		SettingsPath: filepath.Join(tmp, "settings.json"),
 	})
+}
+
+func newMemoryServiceForTest(t *testing.T, dir string) *memory.Service {
+	t.Helper()
+	service, err := memory.NewService(memory.ServiceConfig{
+		Path:     filepath.Join(dir, "memory.db"),
+		Settings: memory.DefaultSettings(),
+	})
+	if err != nil {
+		t.Fatalf("memory.NewService() error = %v", err)
+	}
+	t.Cleanup(func() {
+		_ = service.Close()
+	})
+	return service
 }
 
 func TestDesktopAppSaveSettingsPersistsAndNormalizes(t *testing.T) {
@@ -203,6 +219,54 @@ func TestLegacySettingsMigrateSmallToolLimitToAutoDefault(t *testing.T) {
 	}
 }
 
+func TestLegacyMemorySettingsEnableHumanRulesAndAddEmptyConfigField(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settingsPath = filepath.Join(tmp, "settings.json")
+	data := []byte(`{
+		"provider": "openai",
+		"baseUrl": "https://example.test/v1",
+		"apiKey": "test-key",
+		"model": "mimo-v2.5-pro",
+		"cwd": "/tmp",
+		"memory": {
+			"enabled": true,
+			"useMemories": true,
+			"autoGenerate": true,
+			"useHumanRules": false,
+			"vectorBackend": "sqlite",
+			"embeddingProvider": "builtin",
+			"embeddingDimensions": 384,
+			"summarizerProvider": "main_provider",
+			"maxInjectedTokens": 4000
+		}
+	}`)
+	if err := os.WriteFile(app.settingsPath, data, 0600); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+
+	loaded, err := app.loadSettings()
+	if err != nil {
+		t.Fatalf("loadSettings() error = %v", err)
+	}
+	if !loaded.Memory.UseHumanRules {
+		t.Fatalf("useHumanRules = false, want migrated default true")
+	}
+	if loaded.Memory.HumanRules != "" {
+		t.Fatalf("humanRules = %q, want empty", loaded.Memory.HumanRules)
+	}
+	if err := app.saveSettings(loaded); err != nil {
+		t.Fatalf("saveSettings() error = %v", err)
+	}
+	saved, err := os.ReadFile(app.settingsPath)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	if !strings.Contains(string(saved), `"humanRules": ""`) {
+		t.Fatalf("saved settings missing empty humanRules field: %s", saved)
+	}
+}
+
 func TestNormalizeMaxToolTurnsBounds(t *testing.T) {
 	tests := []struct {
 		value int
@@ -268,7 +332,7 @@ func TestRunStreamToolUseBatchTruncatesLargeOutput(t *testing.T) {
 		PermissionMode: desktopPermissionModeFull,
 	})
 	app.auditPath = filepath.Join(tmp, "audit.log")
-	app.memory = memory.NewManager(memory.NewStore(filepath.Join(tmp, "history")))
+	app.memory = newMemoryServiceForTest(t, tmp)
 	session := app.memory.StartSession()
 
 	var emitted []ChatMessage
@@ -283,7 +347,7 @@ func TestRunStreamToolUseBatchTruncatesLargeOutput(t *testing.T) {
 		maxChars: constants.DefaultMaxResultSizeChars,
 	})
 
-	messages := app.runStreamToolUseBatch(context.Background(), session.ID, "turn-1", registry, []api.ContentBlock{{
+	messages := app.runStreamToolUseBatch(context.Background(), session.ID, "turn-1", "", registry, []api.ContentBlock{{
 		Type:  "tool_use",
 		ID:    "call_1",
 		Name:  "LargeTool",
@@ -308,10 +372,87 @@ func TestRunStreamToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	}
 }
 
+func TestCompactMessagesFallsBackLocallyWhenSummaryRequestFails(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.memory = newMemoryServiceForTest(t, tmp)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider: api.ProviderOpenAI,
+		Model:    "gpt-4o-mini",
+		Cwd:      tmp,
+	})
+	session := app.memory.StartSession()
+	events := make(chan MemoryCompactEvent, 4)
+	app.events.EmitMemoryCompact = func(event MemoryCompactEvent) {
+		events <- event
+	}
+
+	messages := []api.Message{
+		{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "完整检查这个项目代码"}}},
+		{Role: "assistant", Content: []api.ContentBlock{{Type: "tool_use", ID: "call_1", Name: "Bash", Input: json.RawMessage(`{"command":"find . -type f"}`)}}},
+		{Role: "user", Content: []api.ContentBlock{{Type: "tool_result", ToolUseID: "call_1", Content: strings.Repeat("internal/desktop/service.go\n", 20000)}}},
+		{Role: "assistant", Content: []api.ContentBlock{{Type: "text", Text: "继续检查 memory 和 desktop 模块"}}},
+		{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "继续"}}},
+	}
+
+	got, compacted, err := app.forceCompactMessages(context.Background(), session.ID, messages, app.settings, desktopPromptMode{Name: "default"})
+	if err != nil {
+		t.Fatalf("forceCompactMessages() error = %v", err)
+	}
+	if !compacted {
+		t.Fatal("forceCompactMessages() compacted=false, want true")
+	}
+	if len(got) == 0 || !strings.Contains(messageText(got[0]), "This session is being continued") {
+		t.Fatalf("first message is not compact continuation summary: %#v", got)
+	}
+	if services.EstimateCompactMessages(apiMessagesToCompactMessages(got)) >= services.EstimateCompactMessages(apiMessagesToCompactMessages(messages)) {
+		t.Fatal("fallback compaction did not reduce estimated tokens")
+	}
+	loaded, err := app.memory.LoadSession(session.ID)
+	if err != nil {
+		t.Fatalf("OpenSession() error = %v", err)
+	}
+	if len(loaded.APIMessages) != len(got) {
+		t.Fatalf("persisted api messages = %d, want %d", len(loaded.APIMessages), len(got))
+	}
+	foundDegraded := false
+	for len(events) > 0 {
+		event := <-events
+		if event.Phase == "degraded" {
+			foundDegraded = true
+			break
+		}
+	}
+	if !foundDegraded {
+		t.Fatal("missing degraded compact event")
+	}
+}
+
+func TestShrinkToolResultsForModelHistoryDoesNotMutateInput(t *testing.T) {
+	original := strings.Repeat("x", compactRecentToolResultMaxChars+1000)
+	messages := []api.Message{{
+		Role: "user",
+		Content: []api.ContentBlock{{
+			Type:      "tool_result",
+			ToolUseID: "call_1",
+			Content:   original,
+		}},
+	}}
+
+	got := shrinkToolResultsForModelHistory(messages, 200)
+	content, _ := got[0].Content[0].Content.(string)
+	if len([]rune(content)) > 200 {
+		t.Fatalf("shrunk content length = %d, want <= 200", len([]rune(content)))
+	}
+	if messages[0].Content[0].Content != original {
+		t.Fatal("input message was mutated")
+	}
+}
+
 func TestCleanPersistedChatMessagesRemovesAssistantStart(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
-	app.memory = memory.NewManager(memory.NewStore(filepath.Join(tmp, "history")))
+	app.memory = newMemoryServiceForTest(t, tmp)
 
 	session, err := app.StartSession()
 	if err != nil {
@@ -774,6 +915,42 @@ func TestStopSessionOnlyCancelsSelectedSession(t *testing.T) {
 	}
 }
 
+func TestStopSessionCancelsPendingPermissionForSession(t *testing.T) {
+	app := newTestService(t)
+	chA := make(chan DesktopPermissionDecision, 1)
+	chB := make(chan DesktopPermissionDecision, 1)
+	app.mu.Lock()
+	app.pendingPermissions["perm-a"] = pendingPermission{sessionID: "session-a", ch: chA}
+	app.pendingPermissions["perm-b"] = pendingPermission{sessionID: "session-b", ch: chB}
+	app.mu.Unlock()
+
+	if err := app.StopSession("session-a"); err != nil {
+		t.Fatalf("StopSession() error = %v", err)
+	}
+
+	select {
+	case decision := <-chA:
+		if decision.Decision != "deny" || decision.Feedback != "session stopped" {
+			t.Fatalf("decision = %#v, want session-stopped deny", decision)
+		}
+	default:
+		t.Fatal("pending permission for session-a was not cancelled")
+	}
+	select {
+	case decision := <-chB:
+		t.Fatalf("session-b permission was cancelled unexpectedly: %#v", decision)
+	default:
+	}
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if _, ok := app.pendingPermissions["perm-a"]; ok {
+		t.Fatal("session-a pending permission still exists")
+	}
+	if _, ok := app.pendingPermissions["perm-b"]; !ok {
+		t.Fatal("session-b pending permission was removed")
+	}
+}
+
 func TestToolRepositoryAgentRetriesTransientTLSFailure(t *testing.T) {
 	previousBackoff := toolRepositoryRetryBackoff
 	toolRepositoryRetryBackoff = func(attempt int) time.Duration { return 0 }
@@ -1217,7 +1394,7 @@ func TestDesktopSystemPromptIncludesPlanAndGoalRuntimeGuidance(t *testing.T) {
 func TestBackgroundAgentCompletionInjectsMessageAndQueuesInternalResume(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
-	app.memory = memory.NewManager(memory.NewStore(filepath.Join(tmp, "history")))
+	app.memory = newMemoryServiceForTest(t, tmp)
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	app.streamRunner = func(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {

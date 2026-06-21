@@ -42,6 +42,9 @@ type TokenUsage = memory.TokenUsage
 type TokenUsageDay = memory.TokenUsageDay
 type TokenUsageSummary = memory.TokenUsageSummary
 type MemoryCompactEvent = services.CompactEvent
+type MemoryEntry = desktop.MemoryEntry
+type MemoryFeatureStatus = desktop.MemoryFeatureStatus
+type EvidenceEntry = desktop.EvidenceEntry
 
 func NewDesktopApp() *DesktopApp {
 	service := desktop.NewService()
@@ -164,6 +167,54 @@ func (a *DesktopApp) DeleteSession(id string) error {
 
 func (a *DesktopApp) GetTokenUsageSummary() (TokenUsageSummary, error) {
 	return a.service.GetTokenUsageSummary()
+}
+
+func (a *DesktopApp) ListMemories() ([]MemoryEntry, error) {
+	return a.service.ListMemories()
+}
+
+func (a *DesktopApp) DeleteMemory(id string) error {
+	return a.service.DeleteMemory(id)
+}
+
+func (a *DesktopApp) UndoMemoryBatch(batchID string) error {
+	return a.service.UndoMemoryBatch(batchID)
+}
+
+func (a *DesktopApp) UndoLatestMemoryBatch() (string, error) {
+	return a.service.UndoLatestMemoryBatch()
+}
+
+func (a *DesktopApp) ClearProjectMemories() error {
+	return a.service.ClearProjectMemories()
+}
+
+func (a *DesktopApp) ExportMemories() (string, error) {
+	return a.service.ExportMemories()
+}
+
+func (a *DesktopApp) ReindexMemories() error {
+	return a.service.ReindexMemories()
+}
+
+func (a *DesktopApp) TestMemoryEmbedding(settings AppSettings) (MemoryFeatureStatus, error) {
+	return a.service.TestMemoryEmbedding(settings)
+}
+
+func (a *DesktopApp) GetMemoryFeatureStatus() MemoryFeatureStatus {
+	return a.service.GetMemoryFeatureStatus()
+}
+
+func (a *DesktopApp) ListEvidence(sessionID string) ([]EvidenceEntry, error) {
+	return a.service.ListEvidence(sessionID)
+}
+
+func (a *DesktopApp) DeleteEvidence(sessionID string, evidenceID string) error {
+	return a.service.DeleteEvidence(sessionID, evidenceID)
+}
+
+func (a *DesktopApp) ExportEvidence(sessionID string) (string, error) {
+	return a.service.ExportEvidence(sessionID)
 }
 
 func (a *DesktopApp) TestConnection(settings AppSettings) (string, error) {

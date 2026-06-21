@@ -21,6 +21,7 @@ const state = {
     dangerousCommandConfirm: true,
     permissionRules: [],
     toolRepositories: [],
+    memory: defaultMemorySettings(),
   },
   messages: [],
   sessions: [],
@@ -72,6 +73,16 @@ const state = {
   },
   mcpBusy: false,
   mcpLoaded: false,
+  memories: [],
+  evidence: [],
+  evidenceLoadedForSession: '',
+  evidencePanelOpen: false,
+  memoryFeatureStatus: null,
+  humanRules: null,
+  memoryAudits: [],
+  memoryBusy: false,
+  memoryLoaded: false,
+  memoryLoading: false,
   status: '',
   composerText: '',
   composerComposing: false,
@@ -155,6 +166,8 @@ const uiText = {
       mcpDetail: (count) => `${count} 个 MCP 服务`,
       usage: '用量',
       usageDetail: (tokens) => `今日 ${tokens}`,
+      memory: '记忆',
+      memoryDetail: () => '会话内上下文',
     },
     connection: {
       section: '接入状态',
@@ -358,6 +371,50 @@ const uiText = {
       usageEstimated: '估算',
       usageEmpty: '暂无 token 用量',
       usageUpdated: (time) => `更新于 ${time}`,
+      memoryTitle: '记忆系统',
+      memoryDescription: '记忆仅用于当前会话的上下文优化，不跨会话注入；证据在首页右侧面板查看。',
+      memoryEnabled: '启用记忆系统',
+      memoryUse: '请求前注入检索记忆',
+      memoryAuto: '自动提取会话记忆',
+      memoryHumanRules: '加载人工规则',
+      memoryHumanRulesEditor: '人工规则内容',
+      memoryHumanRulesPlaceholder: '留空则只加载工作区规则文件；可在这里写长期遵循的偏好、约束和流程规则。',
+      memoryDisableExternalContext: '外部上下文任务禁写会话记忆',
+      memoryVectorBackend: '向量后端',
+      memoryVectorSQLite: '本地 SQLite 向量索引',
+      memoryVectorQdrant: 'Qdrant',
+      memoryQdrantURL: 'Qdrant URL',
+      memoryQdrantAPIKey: 'Qdrant API Key',
+      memoryEmbeddingProvider: 'Embedding Provider',
+      memoryEmbeddingBuiltin: '内置 Hashing Embedding',
+      memoryEmbeddingOllama: 'Ollama',
+      memoryEmbeddingOpenAI: 'OpenAI 兼容',
+      memoryEmbeddingMain: '复用主模型 Provider',
+      memoryEmbeddingBaseURL: 'Embedding Base URL',
+      memoryEmbeddingAPIKey: 'Embedding API Key',
+      memoryEmbeddingModel: 'Embedding 模型',
+      memoryEmbeddingDimensions: 'Embedding 维度',
+      memoryRerankEnabled: '启用 Rerank',
+      memoryRerankProvider: 'Rerank Provider',
+      memoryRerankBaseURL: 'Rerank Base URL',
+      memoryRerankAPIKey: 'Rerank API Key',
+      memoryRerankModel: 'Rerank 模型',
+      memorySummarizerProvider: 'Summarizer Provider',
+      memorySummarizerModel: 'Summarizer 模型',
+      memoryMaxInjectedTokens: '最大注入 Tokens',
+      memoryLocalStatus: '本地索引状态',
+      memoryActions: '索引操作',
+      memoryTest: '测试 Embedding',
+      memoryReindex: '重建索引',
+      memoryFeatureUnknown: '尚未探测',
+      memoryFeatureOk: 'SQLite / FTS5 / 本地向量索引可用',
+      memoryFeatureDegraded: (reason) => `降级：${reason}`,
+      memoryHumanRulesTitle: 'Human Rules',
+      memoryRuleCount: (count) => `${count} 条规则来源`,
+      memoryRulesEmpty: '当前工作区未加载人工规则',
+      memoryAuditTitle: 'Auto Memory Audit',
+      memoryAuditCount: (count) => `${count} 条记录`,
+      memoryAuditEmpty: '暂无自动记忆写入记录',
     },
     tools: {
       empty: '尚未添加外部安全工具仓库',
@@ -463,6 +520,20 @@ const uiText = {
       planModeDisabled: '计划模式已关闭',
       goalSet: '目标模式已开启',
       goalCleared: '目标模式已关闭',
+      testingMemory: '正在测试记忆 Embedding...',
+      memoryProbeOk: '记忆 Embedding 可用',
+      reindexingMemories: '正在重建记忆向量索引...',
+      memoriesReindexed: '记忆索引已重建',
+      clearingMemories: '正在清空项目记忆...',
+      memoriesCleared: '项目记忆已清空',
+      exportingMemories: '正在导出记忆...',
+      memoriesExported: '记忆 JSON 已写入剪贴板',
+      undoingMemory: '正在撤销最近自动写入...',
+      memoryUndoDone: (batchID) => `已撤销批次 ${batchID}`,
+      evidence: '证据',
+      evidenceTitle: '证据',
+      evidenceEmpty: '当前会话暂无实质性安全证据',
+      evidenceToggle: (count) => `证据 ${count}`,
     },
     misc: {
       noWorkspace: '未设置工作目录',
@@ -506,6 +577,8 @@ const uiText = {
       mcpDetail: (count) => `${count} MCP servers`,
       usage: 'Usage',
       usageDetail: (tokens) => `Today ${tokens}`,
+      memory: 'Memory',
+      memoryDetail: () => 'Session context',
     },
     connection: {
       section: 'Connection',
@@ -710,6 +783,50 @@ const uiText = {
       usageEstimated: 'Estimated',
       usageEmpty: 'No token usage yet',
       usageUpdated: (time) => `Updated ${time}`,
+      memoryTitle: 'Memory System',
+      memoryDescription: 'Memory only optimizes the current session context and is never injected across sessions; evidence appears in the right-side panel.',
+      memoryEnabled: 'Enable memory system',
+      memoryUse: 'Inject retrieved memories before requests',
+      memoryAuto: 'Automatically extract session memory',
+      memoryHumanRules: 'Load human rules',
+      memoryHumanRulesEditor: 'Human rules',
+      memoryHumanRulesPlaceholder: 'Leave empty to only load workspace rule files. Add durable preferences, constraints, and workflow rules here.',
+      memoryDisableExternalContext: 'Disable session-memory writes for external context tasks',
+      memoryVectorBackend: 'Vector backend',
+      memoryVectorSQLite: 'Local SQLite vector index',
+      memoryVectorQdrant: 'Qdrant',
+      memoryQdrantURL: 'Qdrant URL',
+      memoryQdrantAPIKey: 'Qdrant API Key',
+      memoryEmbeddingProvider: 'Embedding Provider',
+      memoryEmbeddingBuiltin: 'Builtin hashing embedding',
+      memoryEmbeddingOllama: 'Ollama',
+      memoryEmbeddingOpenAI: 'OpenAI-compatible',
+      memoryEmbeddingMain: 'Main provider',
+      memoryEmbeddingBaseURL: 'Embedding Base URL',
+      memoryEmbeddingAPIKey: 'Embedding API Key',
+      memoryEmbeddingModel: 'Embedding model',
+      memoryEmbeddingDimensions: 'Embedding dimensions',
+      memoryRerankEnabled: 'Enable rerank',
+      memoryRerankProvider: 'Rerank Provider',
+      memoryRerankBaseURL: 'Rerank Base URL',
+      memoryRerankAPIKey: 'Rerank API Key',
+      memoryRerankModel: 'Rerank model',
+      memorySummarizerProvider: 'Summarizer Provider',
+      memorySummarizerModel: 'Summarizer model',
+      memoryMaxInjectedTokens: 'Max injected tokens',
+      memoryLocalStatus: 'Local index status',
+      memoryActions: 'Index actions',
+      memoryTest: 'Test Embedding',
+      memoryReindex: 'Reindex',
+      memoryFeatureUnknown: 'Not probed yet',
+      memoryFeatureOk: 'SQLite / FTS5 / local vector index available',
+      memoryFeatureDegraded: (reason) => `Degraded: ${reason}`,
+      memoryHumanRulesTitle: 'Human Rules',
+      memoryRuleCount: (count) => `${count} rule ${count === 1 ? 'source' : 'sources'}`,
+      memoryRulesEmpty: 'No human rules loaded for the current workspace',
+      memoryAuditTitle: 'Auto Memory Audit',
+      memoryAuditCount: (count) => `${count} records`,
+      memoryAuditEmpty: 'No automatic memory audit records yet',
     },
     tools: {
       empty: 'No external security tool repositories yet',
@@ -815,6 +932,20 @@ const uiText = {
       planModeDisabled: 'Plan mode disabled',
       goalSet: 'Goal mode enabled',
       goalCleared: 'Goal mode disabled',
+      testingMemory: 'Testing memory embedding...',
+      memoryProbeOk: 'Memory embedding is available',
+      reindexingMemories: 'Rebuilding memory vector index...',
+      memoriesReindexed: 'Memory index rebuilt',
+      clearingMemories: 'Clearing project memories...',
+      memoriesCleared: 'Project memories cleared',
+      exportingMemories: 'Exporting memories...',
+      memoriesExported: 'Memory JSON copied to clipboard',
+      undoingMemory: 'Undoing latest automatic write...',
+      memoryUndoDone: (batchID) => `Undid batch ${batchID}`,
+      evidence: 'Evidence',
+      evidenceTitle: 'Evidence',
+      evidenceEmpty: 'No concrete security evidence in this session yet',
+      evidenceToggle: (count) => `Evidence ${count}`,
     },
     misc: {
       noWorkspace: 'No working directory set',
@@ -1154,6 +1285,7 @@ function renderSettingsSidebar() {
       ${settingsNavItem('general', 'General', t('nav.generalDetail'), iconShield())}
       ${settingsNavItem('provider', 'Provider', s.provider === 'anthropic' ? 'Anthropic Messages' : 'OpenAI Compatible', iconPulse())}
       ${settingsNavItem('usage', t('nav.usage'), tf('nav.usageDetail', formatTokenCount(usage.totalTokens)), iconUsage())}
+      ${settingsNavItem('memory', t('nav.memory'), tf('nav.memoryDetail'), iconSpark())}
       ${settingsNavItem('schedule', t('nav.schedule'), tf('nav.scheduleDetail', cronTaskCount()), iconCalendar())}
       ${settingsNavItem('tool', 'Tool', tf('nav.toolDetail', toolRepositoryCount()), iconTool())}
       ${settingsNavItem('mcp', t('nav.mcp'), tf('nav.mcpDetail', mcpServerCount()), iconServer())}
@@ -1235,7 +1367,10 @@ function renderSessionItem(session) {
 function renderChat() {
   const busy = activeSessionRunning();
   const activeAgent = activeAgentDetail();
-  const showAgentPanel = state.agentPanelOpen && activeAgent;
+  const showEvidencePanel = state.evidencePanelOpen;
+  const showAgentPanel = !showEvidencePanel && state.agentPanelOpen && activeAgent;
+  const hasSidePanel = showEvidencePanel || showAgentPanel;
+  const evidenceCount = Array.isArray(state.evidence) && state.evidenceLoadedForSession === state.activeSessionId ? state.evidence.length : 0;
   const renderedMessages = [
     ...state.messages.map(renderMessage),
     ...queuedTurnsForSession(state.activeSessionId).map(renderQueuedTurn),
@@ -1249,15 +1384,17 @@ function renderChat() {
         <p>${t('chat.description')}</p>
       </div>
       <div class="toolbar">
+        <button class="ghost-button ${showEvidencePanel ? 'active' : ''}" id="toggle-evidence-panel" title="${escapeAttr(t('settings.evidence'))}">${iconEvidence()} ${escapeHtml(tf('settings.evidenceToggle', evidenceCount))}</button>
         <button class="ghost-button" id="new-chat" title="${escapeAttr(t('history.new'))}">${iconPlus()} ${t('chat.new')}</button>
         <button class="ghost-button" id="reset-chat" title="${escapeAttr(t('chat.reset'))}">${iconReset()} ${t('chat.reset')}</button>
         ${busy ? `<button class="danger-button" id="stop-stream" title="${escapeAttr(t('chat.stopTitle'))}">${iconStop()} ${t('chat.stop')}</button>` : ''}
       </div>
     </header>
-    <section class="session-grid ${showAgentPanel ? 'with-agent-panel' : ''}">
+    <section class="session-grid ${hasSidePanel ? 'with-side-panel' : ''}">
       <div class="messages" id="messages">
         ${renderedMessages || renderEmptyState()}
       </div>
+      ${showEvidencePanel ? renderEvidencePanel() : ''}
       ${showAgentPanel ? renderAgentSidePanel(activeAgent) : ''}
     </section>
     <form class="composer ${state.dragActive ? 'drag-active' : ''}" id="composer" style="--wails-drop-target: drop;">
@@ -1615,6 +1752,44 @@ function renderAgentSidePanel(detail) {
   `;
 }
 
+function renderEvidencePanel() {
+  const items = state.evidenceLoadedForSession === state.activeSessionId && Array.isArray(state.evidence) ? state.evidence : [];
+  return `
+    <aside class="agent-panel evidence-panel" aria-label="${escapeAttr(t('settings.evidenceTitle'))}">
+      <header class="agent-panel-head">
+        <div>
+          <span class="eyebrow">${escapeHtml(t('settings.evidence'))}</span>
+          <h3>${escapeHtml(t('settings.evidenceTitle'))}</h3>
+        </div>
+        <button class="history-action" type="button" id="close-evidence-panel" title="${escapeAttr(t('chat.closeAgentPanel'))}" aria-label="${escapeAttr(t('chat.closeAgentPanel'))}">${iconClose()}</button>
+      </header>
+      <div class="evidence-list">
+        ${items.length ? items.map(renderEvidenceItem).join('') : `<p class="evidence-empty">${escapeHtml(t('settings.evidenceEmpty'))}</p>`}
+      </div>
+    </aside>
+  `;
+}
+
+function renderEvidenceItem(item) {
+  const meta = [
+    item.toolName || item.source || '',
+    item.severity || '',
+    item.target || item.path || '',
+    item.confidence ? `${Math.round(Number(item.confidence) * 100)}%` : '',
+    item.timestamp ? formatHistoryTime(Number(item.timestamp)) : '',
+  ].filter(Boolean).join(' · ');
+  return `
+    <article class="evidence-item">
+      <div class="evidence-item-head">
+        <strong>${escapeHtml(item.title || 'Evidence')}</strong>
+        ${item.severity ? `<em class="${escapeAttr(item.severity)}">${escapeHtml(item.severity)}</em>` : ''}
+      </div>
+      <p>${escapeHtml(item.evidence || '')}</p>
+      <small>${escapeHtml(meta)}</small>
+    </article>
+  `;
+}
+
 function renderAgentPanelSection(title, content) {
   const text = String(content || '').trim();
   if (!text) {
@@ -1769,6 +1944,8 @@ function renderSettingsPageSection(page) {
       return renderProviderSection();
     case 'usage':
       return renderUsageSection();
+    case 'memory':
+      return renderMemorySection();
     case 'schedule':
       return renderScheduleSection();
     case 'tool':
@@ -1924,6 +2101,215 @@ function renderUsageHeatmap(days) {
       ${hasUsage ? '' : `<p>${escapeHtml(t('settings.usageEmpty'))}</p>`}
     </div>
   `;
+}
+
+function renderMemorySection() {
+  const memory = normalizeMemorySettings(state.settings.memory);
+  const status = state.memoryFeatureStatus || {};
+  const embeddingProvider = memory.embeddingProvider || 'builtin';
+  const vectorBackend = memory.vectorBackend || 'sqlite';
+  const showEmbeddingEndpoint = embeddingProvider === 'ollama' || embeddingProvider === 'openai_compatible' || embeddingProvider === 'main_provider';
+  const showEmbeddingKey = embeddingProvider === 'openai_compatible';
+  const showRerank = memory.rerankEnabled === true;
+  return `
+    <div class="form-section memory-section" id="settings-memory">
+      <div>
+        <h3>${t('settings.memoryTitle')}</h3>
+        <p>${t('settings.memoryDescription')}</p>
+      </div>
+      <div class="memory-settings">
+        <div class="settings-grid">
+          <label class="toggle-row">
+            <input name="memory.enabled" type="checkbox" ${memory.enabled !== false ? 'checked' : ''} />
+            <span>${t('settings.memoryEnabled')}</span>
+          </label>
+          <label class="toggle-row">
+            <input name="memory.useMemories" type="checkbox" ${memory.useMemories !== false ? 'checked' : ''} />
+            <span>${t('settings.memoryUse')}</span>
+          </label>
+          <label class="toggle-row">
+            <input name="memory.autoGenerate" type="checkbox" ${memory.autoGenerate !== false ? 'checked' : ''} />
+            <span>${t('settings.memoryAuto')}</span>
+          </label>
+          <label class="toggle-row">
+            <input name="memory.useHumanRules" type="checkbox" ${memory.useHumanRules !== false ? 'checked' : ''} />
+            <span>${t('settings.memoryHumanRules')}</span>
+          </label>
+          <label class="span-2 memory-human-rules-field">
+            <span>${t('settings.memoryHumanRulesEditor')}</span>
+            <textarea name="memory.humanRules" rows="5" placeholder="${escapeAttr(t('settings.memoryHumanRulesPlaceholder'))}">${escapeHtml(memory.humanRules || '')}</textarea>
+          </label>
+          <label class="toggle-row">
+            <input name="memory.disableDurableMemoryOnExternalContext" type="checkbox" ${memory.disableDurableMemoryOnExternalContext !== false ? 'checked' : ''} />
+            <span>${t('settings.memoryDisableExternalContext')}</span>
+          </label>
+          <label>
+            <span>${t('settings.memoryVectorBackend')}</span>
+            <select name="memory.vectorBackend">
+              <option value="sqlite" ${vectorBackend === 'sqlite' ? 'selected' : ''}>${t('settings.memoryVectorSQLite')}</option>
+              <option value="qdrant" ${vectorBackend === 'qdrant' ? 'selected' : ''}>${t('settings.memoryVectorQdrant')}</option>
+            </select>
+          </label>
+          <label>
+            <span>${t('settings.memoryEmbeddingProvider')}</span>
+            <select name="memory.embeddingProvider">
+              <option value="builtin" ${embeddingProvider === 'builtin' ? 'selected' : ''}>${t('settings.memoryEmbeddingBuiltin')}</option>
+              <option value="ollama" ${embeddingProvider === 'ollama' ? 'selected' : ''}>${t('settings.memoryEmbeddingOllama')}</option>
+              <option value="openai_compatible" ${embeddingProvider === 'openai_compatible' ? 'selected' : ''}>${t('settings.memoryEmbeddingOpenAI')}</option>
+              <option value="main_provider" ${embeddingProvider === 'main_provider' ? 'selected' : ''}>${t('settings.memoryEmbeddingMain')}</option>
+            </select>
+          </label>
+          ${vectorBackend === 'qdrant' ? `
+          <label>
+            <span>${t('settings.memoryQdrantURL')}</span>
+            <input name="memory.qdrantURL" value="${escapeAttr(memory.qdrantURL)}" placeholder="http://localhost:6333" />
+          </label>
+          <label>
+            <span>${t('settings.memoryQdrantAPIKey')}</span>
+            <input name="memory.qdrantAPIKey" value="${escapeAttr(memory.qdrantAPIKey)}" type="password" autocomplete="off" />
+          </label>
+          ` : ''}
+          ${showEmbeddingEndpoint ? `
+          <label>
+            <span>${t('settings.memoryEmbeddingBaseURL')}</span>
+            <input name="memory.embeddingBaseURL" value="${escapeAttr(memory.embeddingBaseURL)}" placeholder="${embeddingProvider === 'ollama' ? 'http://localhost:11434' : 'https://api.example.com/v1'}" />
+          </label>
+          <label>
+            <span>${t('settings.memoryEmbeddingModel')}</span>
+            <input name="memory.embeddingModel" value="${escapeAttr(memory.embeddingModel)}" placeholder="${embeddingProvider === 'ollama' ? 'nomic-embed-text' : 'text-embedding-3-small'}" />
+          </label>
+          ` : ''}
+          ${showEmbeddingKey ? `
+          <label class="span-2">
+            <span>${t('settings.memoryEmbeddingAPIKey')}</span>
+            <input name="memory.embeddingAPIKey" value="${escapeAttr(memory.embeddingAPIKey)}" type="password" autocomplete="off" />
+          </label>
+          ` : ''}
+          <label>
+            <span>${t('settings.memoryEmbeddingDimensions')}</span>
+            <input name="memory.embeddingDimensions" type="number" min="32" max="4096" step="1" value="${escapeAttr(memory.embeddingDimensions)}" />
+          </label>
+          <label>
+            <span>${t('settings.memoryMaxInjectedTokens')}</span>
+            <input name="memory.maxInjectedTokens" type="number" min="500" max="20000" step="100" value="${escapeAttr(memory.maxInjectedTokens)}" />
+          </label>
+          <label class="toggle-row">
+            <input name="memory.rerankEnabled" type="checkbox" ${memory.rerankEnabled === true ? 'checked' : ''} />
+            <span>${t('settings.memoryRerankEnabled')}</span>
+          </label>
+          <label>
+            <span>${t('settings.memorySummarizerProvider')}</span>
+            <select name="memory.summarizerProvider">
+              ${memoryProviderOptions(memory.summarizerProvider)}
+            </select>
+          </label>
+          <label class="span-2">
+            <span>${t('settings.memorySummarizerModel')}</span>
+            <input name="memory.summarizerModel" value="${escapeAttr(memory.summarizerModel)}" placeholder="${escapeAttr(state.settings.model || '')}" />
+          </label>
+          ${showRerank ? `
+          <label>
+            <span>${t('settings.memoryRerankProvider')}</span>
+            <select name="memory.rerankProvider">
+              ${memoryProviderOptions(memory.rerankProvider || 'ollama')}
+            </select>
+          </label>
+          <label>
+            <span>${t('settings.memoryRerankModel')}</span>
+            <input name="memory.rerankModel" value="${escapeAttr(memory.rerankModel)}" placeholder="bge-reranker" />
+          </label>
+          <label>
+            <span>${t('settings.memoryRerankBaseURL')}</span>
+            <input name="memory.rerankBaseURL" value="${escapeAttr(memory.rerankBaseURL)}" placeholder="http://localhost:11434" />
+          </label>
+          <label>
+            <span>${t('settings.memoryRerankAPIKey')}</span>
+            <input name="memory.rerankAPIKey" value="${escapeAttr(memory.rerankAPIKey)}" type="password" autocomplete="off" />
+          </label>
+          ` : ''}
+        </div>
+        <div class="memory-status-row">
+          <div class="memory-status ${status.degraded ? 'degraded' : status.localVector && status.fts5 ? 'ok' : ''}">
+            <strong>${t('settings.memoryLocalStatus')}</strong>
+            <span>${escapeHtml(memoryFeatureLabel(status))}</span>
+          </div>
+          <div class="memory-actions" aria-label="${escapeAttr(t('settings.memoryActions'))}">
+            <button class="ghost-button" type="button" id="test-memory-embedding" ${state.memoryBusy ? 'disabled' : ''}>${state.memoryBusy ? iconSpinner() : iconPulse()} ${t('settings.memoryTest')}</button>
+            <button class="ghost-button" type="button" id="reindex-memories" ${state.memoryBusy ? 'disabled' : ''}>${iconReset()} ${t('settings.memoryReindex')}</button>
+          </div>
+        </div>
+        <div class="memory-inspector-grid">
+          ${renderHumanRulesInspector()}
+          ${renderMemoryAuditInspector()}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderHumanRulesInspector() {
+  const bundle = state.humanRules || {};
+  const files = Array.isArray(bundle.files) ? bundle.files : [];
+  return `
+    <section class="memory-inspector">
+      <header>
+        <strong>${escapeHtml(t('settings.memoryHumanRulesTitle'))}</strong>
+        <span>${escapeHtml(tf('settings.memoryRuleCount', files.length))}</span>
+      </header>
+      ${files.length === 0 ? `<p>${escapeHtml(t('settings.memoryRulesEmpty'))}</p>` : `
+        <ul>
+          ${files.map((file) => `
+            <li title="${escapeAttr(file.path || '')}">
+              <span>${escapeHtml(file.source || 'rule')}</span>
+              <strong>${escapeHtml(shortPath(file.path || ''))}</strong>
+              <em>${escapeHtml(formatTokenCount(file.tokenEstimate || 0))}</em>
+            </li>
+          `).join('')}
+        </ul>
+      `}
+      ${bundle.degraded ? `<p class="degraded">${escapeHtml(bundle.reason || t('settings.memoryFeatureUnknown'))}</p>` : ''}
+    </section>
+  `;
+}
+
+function renderMemoryAuditInspector() {
+  const audits = Array.isArray(state.memoryAudits) ? state.memoryAudits : [];
+  return `
+    <section class="memory-inspector">
+      <header>
+        <strong>${escapeHtml(t('settings.memoryAuditTitle'))}</strong>
+        <span>${escapeHtml(tf('settings.memoryAuditCount', audits.length))}</span>
+      </header>
+      ${audits.length === 0 ? `<p>${escapeHtml(t('settings.memoryAuditEmpty'))}</p>` : `
+        <ul>
+          ${audits.slice(0, 8).map((item) => `
+            <li title="${escapeAttr(item.detail || '')}">
+              <span>${escapeHtml(item.action || 'audit')}</span>
+              <strong>${escapeHtml(compactAuditDetail(item.detail || item.memoryId || item.batchId || ''))}</strong>
+              <em>${escapeHtml(item.createdAt ? formatHistoryTime(item.createdAt) : '')}</em>
+            </li>
+          `).join('')}
+        </ul>
+      `}
+    </section>
+  `;
+}
+
+function memoryProviderOptions(selected) {
+  const current = selected || 'main_provider';
+  return `
+    <option value="main_provider" ${current === 'main_provider' ? 'selected' : ''}>${t('settings.memoryEmbeddingMain')}</option>
+    <option value="ollama" ${current === 'ollama' ? 'selected' : ''}>${t('settings.memoryEmbeddingOllama')}</option>
+    <option value="openai_compatible" ${current === 'openai_compatible' ? 'selected' : ''}>${t('settings.memoryEmbeddingOpenAI')}</option>
+    <option value="builtin" ${current === 'builtin' ? 'selected' : ''}>${t('settings.memoryEmbeddingBuiltin')}</option>
+  `;
+}
+
+function memoryFeatureLabel(status) {
+  if (!status || Object.keys(status).length === 0) return t('settings.memoryFeatureUnknown');
+  if (status.degraded) return tf('settings.memoryFeatureDegraded', status.degradedReason || 'unknown');
+  if (status.localVector && status.fts5) return t('settings.memoryFeatureOk');
+  return t('settings.memoryFeatureUnknown');
 }
 
 function renderScheduleSettings() {
@@ -2259,6 +2645,7 @@ function renderPermissionDialog() {
   const request = state.permissionRequests[0];
   if (!request) return '';
   const toolName = request.toolName || 'Tool';
+  const canPersistRule = request.persistable !== false && request.toolName !== 'ExitPlanMode';
   return `
     <div class="permission-backdrop" role="presentation">
       <section class="permission-dialog" role="dialog" aria-modal="true" aria-label="${escapeAttr(t('permission.dialogLabel'))}">
@@ -2277,7 +2664,7 @@ function renderPermissionDialog() {
         </label>
         <div class="permission-dialog-actions">
           <button class="ghost-button" type="button" data-permission-decision="allow" data-permission-scope="once" ${state.permissionBusy ? 'disabled' : ''}>${t('permission.allow')}</button>
-          <button class="send-button" type="button" data-permission-decision="allow" data-permission-scope="project" ${state.permissionBusy ? 'disabled' : ''}>${t('permission.allowProject')}</button>
+          ${canPersistRule ? `<button class="send-button" type="button" data-permission-decision="allow" data-permission-scope="project" ${state.permissionBusy ? 'disabled' : ''}>${t('permission.allowProject')}</button>` : ''}
           <button class="danger-button" type="button" data-permission-decision="deny" data-permission-scope="once" data-permission-feedback="true" ${state.permissionBusy ? 'disabled' : ''}>${t('permission.denyWithFeedback')}</button>
         </div>
       </section>
@@ -2332,6 +2719,8 @@ function bindShellEvents() {
       state.memoryCompaction = null;
       state.activeAgentToolUseId = '';
       state.agentPanelOpen = false;
+      state.evidencePanelOpen = false;
+      await loadEvidence(session.id || '', true, { silent: true });
       await refreshSessions();
       render({ stickToBottom: true });
     });
@@ -2353,6 +2742,9 @@ function bindShellEvents() {
         state.memoryCompaction = null;
         state.activeAgentToolUseId = '';
         state.agentPanelOpen = false;
+        state.evidence = [];
+        state.evidenceLoadedForSession = '';
+        state.evidencePanelOpen = false;
         setQueuedTurnsForSession(id, []);
       }
       const nextUsage = { ...state.sessionUsageById };
@@ -2378,10 +2770,10 @@ function bindShellEvents() {
           scope: button.dataset.permissionScope || 'once',
           feedback: button.dataset.permissionFeedback ? String(feedbackEl?.value || '').trim() : '',
         });
-        state.permissionRequests = state.permissionRequests.filter((item) => item.id !== request.id);
       } catch (error) {
         state.status = error?.message || String(error);
       } finally {
+        state.permissionRequests = state.permissionRequests.filter((item) => item.id !== request.id);
         state.permissionBusy = false;
         render();
       }
@@ -2392,6 +2784,18 @@ function bindShellEvents() {
 function bindChatEvents() {
   document.querySelector('#new-chat')?.addEventListener('click', startEmptyConversation);
   document.querySelector('#reset-chat')?.addEventListener('click', startEmptyConversation);
+  document.querySelector('#toggle-evidence-panel')?.addEventListener('click', async () => {
+    state.evidencePanelOpen = !state.evidencePanelOpen;
+    if (state.evidencePanelOpen) {
+      state.agentPanelOpen = false;
+      await loadEvidence(state.activeSessionId, true, { silent: true });
+    }
+    render();
+  });
+  document.querySelector('#close-evidence-panel')?.addEventListener('click', () => {
+    state.evidencePanelOpen = false;
+    render();
+  });
 
   document.querySelector('#stop-stream')?.addEventListener('click', async () => {
     if (!state.activeSessionId) return;
@@ -2400,6 +2804,7 @@ function bindChatEvents() {
     setSessionRunning(state.activeSessionId, false);
     setStreamingMessageForSession(state.activeSessionId, '');
     setQueuedTurnsForSession(sessionId, []);
+    state.permissionRequests = state.permissionRequests.filter((item) => item.sessionId && item.sessionId !== sessionId);
     render();
   });
 
@@ -2705,6 +3110,9 @@ async function startEmptyConversation() {
   state.commandIndex = 0;
   state.activeAgentToolUseId = '';
   state.agentPanelOpen = false;
+  state.evidence = [];
+  state.evidenceLoadedForSession = state.activeSessionId || '';
+  state.evidencePanelOpen = false;
   state.activeTab = 'chat';
   await refreshSessions();
   render({ stickToBottom: true });
@@ -2735,6 +3143,10 @@ async function sendPrompt() {
   const alreadyRunning = !!state.runningSessions[sessionId];
 
   state.activeSessionId = sessionId;
+  if (state.evidenceLoadedForSession !== sessionId) {
+    state.evidence = [];
+    state.evidenceLoadedForSession = '';
+  }
   setSessionRunning(sessionId, true);
   if (!alreadyRunning) {
     setStreamingMessageForSession(sessionId, '');
@@ -2824,6 +3236,14 @@ function bindSettingsEvents() {
       label.textContent = event.target.value === 'fixed' ? t('settings.turnsFixedLabel') : t('settings.turnsAutoLabel');
     }
     scheduleSettingsAutoSave(0);
+  });
+
+  document.querySelectorAll('select[name="memory.vectorBackend"], select[name="memory.embeddingProvider"], input[name="memory.rerankEnabled"]').forEach((field) => {
+    field.addEventListener('change', () => {
+      state.settings = normalizeSettings(readSettingsForm());
+      scheduleSettingsAutoSave(0);
+      render();
+    });
   });
 
   document.querySelector('#test-connection')?.addEventListener('click', async () => {
@@ -2980,8 +3400,136 @@ function bindSettingsEvents() {
     });
   });
 
+  bindMemoryEvents();
   bindCronEvents();
   bindMCPEvents();
+}
+
+function bindMemoryEvents() {
+  if (state.settingsPage !== 'memory') return;
+  if (!state.memoryLoaded && !state.memoryLoading) {
+    loadMemoryPanelData();
+  }
+
+  document.querySelector('#test-memory-embedding')?.addEventListener('click', async () => {
+    state.memoryBusy = true;
+    state.status = t('status.testingMemory');
+    render();
+    try {
+      state.memoryFeatureStatus = await backend.TestMemoryEmbedding?.(readSettingsForm());
+      state.memoryLoaded = false;
+      state.status = t('status.memoryProbeOk');
+    } catch (error) {
+      state.status = error?.message || String(error);
+    }
+    state.memoryBusy = false;
+    render();
+  });
+
+  document.querySelector('#reindex-memories')?.addEventListener('click', async () => {
+    state.memoryBusy = true;
+    state.status = t('status.reindexingMemories');
+    render();
+    try {
+      await backend.ReindexMemories?.();
+      state.memoryLoaded = false;
+      state.status = t('status.memoriesReindexed');
+    } catch (error) {
+      state.status = error?.message || String(error);
+    }
+    state.memoryBusy = false;
+    render();
+  });
+}
+
+async function loadMemoryPanelData() {
+  state.memoryLoading = true;
+  try {
+    const [status, rules, audits] = await Promise.all([
+      backend.GetMemoryFeatureStatus?.(),
+      backend.GetHumanRules?.(),
+      backend.ListMemoryAudits?.(),
+    ]);
+    state.memoryFeatureStatus = status || null;
+    state.humanRules = rules || { files: [], text: '', tokenEstimate: 0 };
+    state.memoryAudits = Array.isArray(audits) ? audits : [];
+    state.memoryLoaded = true;
+  } catch {
+    state.memoryFeatureStatus = state.memoryFeatureStatus || null;
+    state.humanRules = state.humanRules || { files: [], text: '', tokenEstimate: 0 };
+    state.memoryAudits = Array.isArray(state.memoryAudits) ? state.memoryAudits : [];
+    state.memoryLoaded = true;
+  }
+  state.memoryLoading = false;
+  render();
+}
+
+async function loadMemoryFeatureStatus() {
+  try {
+    state.memoryFeatureStatus = await backend.GetMemoryFeatureStatus?.();
+    state.memoryLoaded = true;
+    render();
+  } catch {
+    state.memoryFeatureStatus = null;
+  }
+}
+
+async function loadHumanRules() {
+  try {
+    state.humanRules = await backend.GetHumanRules?.();
+    state.memoryLoaded = true;
+    render();
+  } catch {
+    state.humanRules = null;
+  }
+}
+
+async function loadMemoryAudits() {
+  try {
+    const audits = await backend.ListMemoryAudits?.();
+    state.memoryAudits = Array.isArray(audits) ? audits : [];
+    state.memoryLoaded = true;
+    render();
+  } catch {
+    state.memoryAudits = [];
+  }
+}
+
+async function loadEvidence(sessionId = state.activeSessionId, force = false, options = {}) {
+  const id = String(sessionId || '').trim();
+  if (!id) {
+    state.evidence = [];
+    state.evidenceLoadedForSession = '';
+    if (!options.silent) render();
+    return;
+  }
+  if (!force && state.evidenceLoadedForSession === id) {
+    return;
+  }
+  try {
+    const evidence = await backend.ListEvidence?.(id);
+    state.evidence = Array.isArray(evidence) ? evidence : [];
+    state.evidenceLoadedForSession = id;
+    if (!options.silent) render();
+  } catch (error) {
+    state.status = error?.message || String(error);
+    if (!options.silent) render();
+  }
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(String(text || ''));
+    return;
+  }
+  const area = document.createElement('textarea');
+  area.value = String(text || '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  document.execCommand('copy');
+  area.remove();
 }
 
 function bindCronEvents() {
@@ -3310,7 +3858,40 @@ function readSettingsForm() {
     dangerousCommandConfirm: has('dangerousCommandConfirm') ? data.get('dangerousCommandConfirm') === 'on' : prev.dangerousCommandConfirm !== false,
     permissionRules: normalizeUIRules(state.settings.permissionRules || []),
     toolRepositories: state.settings.toolRepositories || [],
+    memory: readMemorySettingsForm(prev.memory, form, data, has),
   };
+}
+
+function readMemorySettingsForm(previous, form, data, hasField) {
+  const prev = normalizeMemorySettings(previous);
+  const str = (name, fallback) => (hasField(name) ? String(data.get(name) || '').trim() : (fallback ?? ''));
+  const text = (name, fallback) => (hasField(name) ? String(data.get(name) || '').replace(/\r\n?/g, '\n') : (fallback ?? ''));
+  const bool = (name, fallback) => (hasField(name) ? data.get(name) === 'on' : fallback !== false);
+  return normalizeMemorySettings({
+    ...prev,
+    enabled: bool('memory.enabled', prev.enabled),
+    useMemories: bool('memory.useMemories', prev.useMemories),
+    autoGenerate: bool('memory.autoGenerate', prev.autoGenerate),
+    useHumanRules: bool('memory.useHumanRules', prev.useHumanRules),
+    humanRules: text('memory.humanRules', prev.humanRules),
+    disableDurableMemoryOnExternalContext: bool('memory.disableDurableMemoryOnExternalContext', prev.disableDurableMemoryOnExternalContext),
+    vectorBackend: hasField('memory.vectorBackend') ? String(data.get('memory.vectorBackend') || 'sqlite').trim() : prev.vectorBackend,
+    qdrantURL: str('memory.qdrantURL', prev.qdrantURL),
+    qdrantAPIKey: str('memory.qdrantAPIKey', prev.qdrantAPIKey),
+    embeddingProvider: hasField('memory.embeddingProvider') ? String(data.get('memory.embeddingProvider') || 'builtin').trim() : prev.embeddingProvider,
+    embeddingBaseURL: str('memory.embeddingBaseURL', prev.embeddingBaseURL),
+    embeddingAPIKey: str('memory.embeddingAPIKey', prev.embeddingAPIKey),
+    embeddingModel: str('memory.embeddingModel', prev.embeddingModel),
+    embeddingDimensions: hasField('memory.embeddingDimensions') ? Number(data.get('memory.embeddingDimensions') || 0) : prev.embeddingDimensions,
+    rerankEnabled: hasField('memory.rerankEnabled') ? data.get('memory.rerankEnabled') === 'on' : prev.rerankEnabled === true,
+    rerankProvider: hasField('memory.rerankProvider') ? String(data.get('memory.rerankProvider') || '').trim() : prev.rerankProvider,
+    rerankBaseURL: str('memory.rerankBaseURL', prev.rerankBaseURL),
+    rerankAPIKey: str('memory.rerankAPIKey', prev.rerankAPIKey),
+    rerankModel: str('memory.rerankModel', prev.rerankModel),
+    summarizerProvider: hasField('memory.summarizerProvider') ? String(data.get('memory.summarizerProvider') || 'main_provider').trim() : prev.summarizerProvider,
+    summarizerModel: str('memory.summarizerModel', prev.summarizerModel),
+    maxInjectedTokens: hasField('memory.maxInjectedTokens') ? Number(data.get('memory.maxInjectedTokens') || 0) : prev.maxInjectedTokens,
+  });
 }
 
 function isToolRepositoryDraftField(element) {
@@ -3369,7 +3950,7 @@ function applyChatEvent(message) {
     if (message.type === 'result' || message.type === 'error') {
       setSessionRunning(eventSession, false);
       setStreamingMessageForSession(eventSession, '');
-      Promise.all([refreshSessions(), refreshTokenUsage()]).then(() => scheduleRender());
+      Promise.all([refreshSessions(), refreshTokenUsage(), loadEvidence(eventSession, true, { silent: true })]).then(() => scheduleRender());
     }
     return;
   }
@@ -3449,9 +4030,9 @@ function applyMemoryCompactEvent(event) {
 
 function applyPermissionRequest(request) {
   if (!request || !request.id) return;
-  if (!state.permissionRequests.some((item) => item.id === request.id)) {
-    state.permissionRequests.push(request);
-  }
+  state.permissionRequests = state.permissionRequests
+    .filter((item) => item.id !== request.id && (!request.toolUseId || item.toolUseId !== request.toolUseId));
+  state.permissionRequests.push(request);
   scheduleRender();
 }
 
@@ -3972,18 +4553,33 @@ function formatAbsoluteTime(timestamp) {
 }
 
 function formatHistoryTime(timestamp) {
-  if (!timestamp) return t('history.justNow');
-  const date = new Date(timestamp);
-  const now = new Date();
-  if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString(currentLanguage(), { hour: '2-digit', minute: '2-digit' });
-  }
-  return date.toLocaleDateString(currentLanguage(), { month: '2-digit', day: '2-digit' });
+	if (!timestamp) return t('history.justNow');
+	const date = new Date(timestamp);
+	const now = new Date();
+	if (date.toDateString() === now.toDateString()) {
+		return date.toLocaleTimeString(currentLanguage(), { hour: '2-digit', minute: '2-digit' });
+	}
+	return date.toLocaleDateString(currentLanguage(), { month: '2-digit', day: '2-digit' });
+}
+
+function compactAuditDetail(value) {
+	let text = String(value || '').trim();
+	if (text.startsWith('[') || text.startsWith('{')) {
+		try {
+			const parsed = JSON.parse(text);
+			const first = Array.isArray(parsed) ? parsed[0] : parsed;
+			text = first?.text || first?.reason || first?.evidence || text;
+		} catch {
+			// Keep the original audit detail when it is not valid JSON.
+		}
+	}
+	text = text.replace(/\s+/g, ' ');
+	return text.length > 96 ? `${text.slice(0, 96)}...` : text;
 }
 
 function shortUrl(value) {
-  if (!value) return t('connection.noEndpoint');
-  return value.replace(/^https?:\/\//, '').replace(/\/$/, '');
+	if (!value) return t('connection.noEndpoint');
+	return value.replace(/^https?:\/\//, '').replace(/\/$/, '');
 }
 
 function shortFileName(value) {
@@ -4045,7 +4641,60 @@ function normalizeSettings(settings) {
     dangerousCommandConfirm: settings?.dangerousCommandConfirm !== false,
     permissionRules: normalizeUIRules(settings?.permissionRules || []),
     toolRepositories: Array.isArray(settings?.toolRepositories) ? settings.toolRepositories : [],
+    memory: normalizeMemorySettings(settings?.memory),
   };
+}
+
+function defaultMemorySettings() {
+  return {
+    enabled: true,
+    useMemories: true,
+    autoGenerate: true,
+    useHumanRules: true,
+    humanRules: '',
+    vectorBackend: 'sqlite',
+    qdrantURL: '',
+    qdrantAPIKey: '',
+    embeddingProvider: 'builtin',
+    embeddingBaseURL: '',
+    embeddingAPIKey: '',
+    embeddingModel: '',
+    embeddingDimensions: 384,
+    rerankEnabled: false,
+    rerankProvider: '',
+    rerankBaseURL: '',
+    rerankAPIKey: '',
+    rerankModel: '',
+    summarizerProvider: 'main_provider',
+    summarizerModel: '',
+    maxInjectedTokens: 4000,
+    disableDurableMemoryOnExternalContext: true,
+  };
+}
+
+function normalizeMemorySettings(memory) {
+  const defaults = defaultMemorySettings();
+  const next = { ...defaults, ...(memory || {}) };
+  next.vectorBackend = ['sqlite', 'qdrant'].includes(next.vectorBackend) ? next.vectorBackend : defaults.vectorBackend;
+  next.embeddingProvider = ['builtin', 'ollama', 'openai_compatible', 'main_provider'].includes(next.embeddingProvider) ? next.embeddingProvider : defaults.embeddingProvider;
+  next.summarizerProvider = ['builtin', 'ollama', 'openai_compatible', 'main_provider'].includes(next.summarizerProvider) ? next.summarizerProvider : defaults.summarizerProvider;
+  next.rerankProvider = ['builtin', 'ollama', 'openai_compatible', 'main_provider'].includes(next.rerankProvider) ? next.rerankProvider : '';
+  next.enabled = next.enabled !== false;
+  next.useMemories = next.useMemories !== false;
+  next.autoGenerate = next.autoGenerate !== false;
+  next.useHumanRules = next.useHumanRules !== false;
+  next.humanRules = String(next.humanRules || '');
+  next.disableDurableMemoryOnExternalContext = next.disableDurableMemoryOnExternalContext !== false;
+  next.rerankEnabled = next.rerankEnabled === true;
+  next.embeddingDimensions = clampNumber(next.embeddingDimensions, 32, 4096, defaults.embeddingDimensions);
+  next.maxInjectedTokens = clampNumber(next.maxInjectedTokens, 500, 20000, defaults.maxInjectedTokens);
+  return next;
+}
+
+function clampNumber(value, min, max, fallback) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(parsed)));
 }
 
 function normalizeMaxTurns(value) {
@@ -4328,6 +4977,10 @@ function iconUsage() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16v2H2V3h2zm2-2V9h3v8zm5 0V5h3v12zm5 0v-6h3v6z"/></svg>';
 }
 
+function iconEvidence() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zm2 2v14h10V5zm2 3h6v2H9zm0 4h6v2H9zm0 4h3v2H9z"/></svg>';
+}
+
 function iconSave() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l2 2v16H5zm2 2v5h9V5zm2 11v3h6v-3z"/></svg>';
 }
@@ -4377,6 +5030,8 @@ function createBackend() {
 
   const storageKey = 'autopentest-go-settings';
   const historyKey = 'autopentest-go-history';
+  const memoryKey = 'autopentest-go-memories';
+  const evidenceKey = 'autopentest-go-evidence';
   const goalKey = 'autopentest-go-goal';
   const planKey = 'autopentest-go-plan';
   const cronKey = 'autopentest-go-cron';
@@ -4577,6 +5232,50 @@ function createBackend() {
     async DeleteSession(id) {
       const sessions = JSON.parse(localStorage.getItem(historyKey) || '[]').filter((item) => item.id !== id);
       localStorage.setItem(historyKey, JSON.stringify(sessions));
+      localStorage.removeItem(`${evidenceKey}:${id}`);
+    },
+    async ListEvidence(id) {
+      return JSON.parse(localStorage.getItem(`${evidenceKey}:${id}`) || '[]');
+    },
+    async DeleteEvidence(sessionId, evidenceId) {
+      const key = `${evidenceKey}:${sessionId}`;
+      const evidence = JSON.parse(localStorage.getItem(key) || '[]').filter((item) => item.id !== evidenceId);
+      localStorage.setItem(key, JSON.stringify(evidence));
+    },
+    async ExportEvidence(sessionId) {
+      return JSON.stringify(JSON.parse(localStorage.getItem(`${evidenceKey}:${sessionId}`) || '[]'), null, 2);
+    },
+    async ListMemories() {
+      return JSON.parse(localStorage.getItem(memoryKey) || '[]');
+    },
+    async DeleteMemory(id) {
+      const memories = JSON.parse(localStorage.getItem(memoryKey) || '[]').filter((item) => item.id !== id);
+      localStorage.setItem(memoryKey, JSON.stringify(memories));
+    },
+    async UndoLatestMemoryBatch() {
+      const memories = JSON.parse(localStorage.getItem(memoryKey) || '[]');
+      const batchID = memories[0]?.batchId || 'preview-batch';
+      localStorage.setItem(memoryKey, JSON.stringify(memories.slice(1)));
+      return batchID;
+    },
+    async ClearProjectMemories() {
+      localStorage.setItem(memoryKey, '[]');
+    },
+    async ExportMemories() {
+      return JSON.stringify(JSON.parse(localStorage.getItem(memoryKey) || '[]'), null, 2);
+    },
+    async ReindexMemories() {},
+    async TestMemoryEmbedding() {
+      return { sqlite: true, sqliteVersion: 'preview', fts5: true, localVector: true, vectorVersion: 'preview' };
+    },
+    async GetMemoryFeatureStatus() {
+      return { sqlite: true, sqliteVersion: 'preview', fts5: true, localVector: true, vectorVersion: 'preview' };
+    },
+    async GetHumanRules() {
+      return { files: [], text: '', tokenEstimate: 0 };
+    },
+    async ListMemoryAudits() {
+      return [];
     },
     async TestConnection(settings) {
       return `${settings.provider || 'provider'} / ${settings.model || 'model'}`;

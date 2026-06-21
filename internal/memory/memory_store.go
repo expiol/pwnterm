@@ -1,0 +1,197 @@
+package memory
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func (s *Service) UpsertMemory(ctx context.Context, entry Entry, batchID string) (Entry, error) {
+	if s == nil || s.writer == nil {
+		return Entry{}, fmt.Errorf("memory writer is not configured")
+	}
+	return s.writer.Upsert(ctx, entry, batchID)
+}
+
+func (s *Service) ListMemories() ([]Entry, error) {
+	if sessionID := s.CurrentSessionID(); ValidSessionID(sessionID) {
+		return s.listMemoriesForSession(context.Background(), sessionID)
+	}
+	rows, err := s.db.QueryContext(context.Background(), `SELECT id, scope, category, text, summary, evidence, confidence, source_session_id, source_turn_id, repo_id, cwd, tags_json, expires_at, supersedes_id, redaction_status, created_at, updated_at, deleted_at FROM memories WHERE deleted_at = 0 ORDER BY updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEntries(rows)
+}
+
+func (s *Service) listMemoriesForSession(ctx context.Context, sessionID string) ([]Entry, error) {
+	if !ValidSessionID(sessionID) {
+		return nil, fmt.Errorf("invalid session id")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, scope, category, text, summary, evidence, confidence, source_session_id, source_turn_id, repo_id, cwd, tags_json, expires_at, supersedes_id, redaction_status, created_at, updated_at, deleted_at FROM memories WHERE source_session_id = ? AND scope = 'session' AND deleted_at = 0 ORDER BY updated_at DESC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEntries(rows)
+}
+
+func (s *Service) listVisibleMemories(ctx context.Context, sessionID, cwd string) ([]Entry, error) {
+	if !ValidSessionID(sessionID) {
+		return nil, fmt.Errorf("invalid session id")
+	}
+	query := `SELECT id, scope, category, text, summary, evidence, confidence, source_session_id, source_turn_id, repo_id, cwd, tags_json, expires_at, supersedes_id, redaction_status, created_at, updated_at, deleted_at FROM memories
+		WHERE deleted_at = 0
+		  AND (
+			(scope = 'session' AND source_session_id = ?)
+			OR scope = 'global'
+			OR (scope = 'project' AND ? != '' AND (replace(cwd, '\', '/') = ? OR replace(cwd, '\', '/') LIKE ? OR ? LIKE replace(cwd, '\', '/') || '/%'))
+		  )
+		ORDER BY updated_at DESC`
+	cleanCwd := normalizedCwd(cwd)
+	rows, err := s.db.QueryContext(ctx, query, sessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEntries(rows)
+}
+
+func (s *Service) getMemoriesByID(ctx context.Context, req RetrieveRequest, ids []string) ([]Entry, error) {
+	if !ValidSessionID(req.SessionID) {
+		return nil, fmt.Errorf("invalid session id")
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	cleanCwd := normalizedCwd(req.Cwd)
+	out := make([]Entry, 0, len(ids))
+	for _, id := range ids {
+		row := s.db.QueryRowContext(ctx, `SELECT id, scope, category, text, summary, evidence, confidence, source_session_id, source_turn_id, repo_id, cwd, tags_json, expires_at, supersedes_id, redaction_status, created_at, updated_at, deleted_at FROM memories
+			WHERE id = ? AND deleted_at = 0
+			  AND (
+				(scope = 'session' AND source_session_id = ?)
+				OR scope = 'global'
+				OR (scope = 'project' AND ? != '' AND (replace(cwd, '\', '/') = ? OR replace(cwd, '\', '/') LIKE ? OR ? LIKE replace(cwd, '\', '/') || '/%'))
+			  )`, id, req.SessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd)
+		var entry Entry
+		var tags string
+		if err := row.Scan(&entry.ID, &entry.Scope, &entry.Category, &entry.Text, &entry.Summary, &entry.Evidence, &entry.Confidence,
+			&entry.SourceSessionID, &entry.SourceTurnID, &entry.RepoID, &entry.Cwd, &tags, &entry.ExpiresAt,
+			&entry.SupersedesID, &entry.RedactionStatus, &entry.CreatedAt, &entry.UpdatedAt, &entry.DeletedAt); err != nil {
+			if err == sql.ErrNoRows {
+				continue
+			}
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tags), &entry.Tags)
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func normalizedCwd(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return ""
+	}
+	clean := filepath.Clean(cwd)
+	if clean == "." {
+		return ""
+	}
+	return strings.TrimRight(filepath.ToSlash(clean), "/")
+}
+
+func (s *Service) DeleteMemory(id string) error {
+	if s == nil || s.store == nil {
+		return fmt.Errorf("memory store is not configured")
+	}
+	return s.store.DeleteMemory(context.Background(), id)
+}
+
+func (s *Service) UndoMemoryBatch(batchID string) error {
+	if s == nil || s.store == nil {
+		return fmt.Errorf("memory store is not configured")
+	}
+	return s.store.UndoMemoryBatch(context.Background(), batchID)
+}
+
+func (s *Service) UndoLatestMemoryBatch() (string, error) {
+	if s == nil || s.store == nil {
+		return "", fmt.Errorf("memory store is not configured")
+	}
+	return s.store.UndoLatestMemoryBatch(context.Background())
+}
+
+func (s *Service) ListMemoryAudits(limit int) ([]MemoryAuditRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(context.Background(), `
+		SELECT id, batch_id, memory_id, action, detail, created_at
+		FROM memory_audit
+		WHERE action IN ('proposal', 'proposal_empty', 'proposal_degraded', 'accepted', 'rejected')
+		   OR (memory_id != '' AND memory_id IN (SELECT id FROM memories WHERE deleted_at = 0))
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MemoryAuditRecord, 0, limit)
+	for rows.Next() {
+		var record MemoryAuditRecord
+		if err := rows.Scan(&record.ID, &record.BatchID, &record.MemoryID, &record.Action, &record.Detail, &record.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, record)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) ClearProjectMemories(repoID, cwd string) error {
+	now := time.Now().UnixMilli()
+	if strings.TrimSpace(repoID) != "" {
+		_, err := s.db.ExecContext(context.Background(), `UPDATE memories SET deleted_at = ? WHERE repo_id = ? AND scope = 'project'`, now, repoID)
+		return err
+	}
+	cleanCwd := filepath.Clean(strings.TrimSpace(cwd))
+	if cleanCwd == "." || cleanCwd == "" {
+		_, err := s.db.ExecContext(context.Background(), `UPDATE memories SET deleted_at = ? WHERE scope = 'project'`, now)
+		return err
+	}
+	like := strings.TrimRight(filepath.ToSlash(cleanCwd), "/") + "/%"
+	_, err := s.db.ExecContext(context.Background(), `UPDATE memories SET deleted_at = ? WHERE scope = 'project' AND (replace(cwd, '\', '/') = ? OR replace(cwd, '\', '/') LIKE ? OR ? LIKE replace(cwd, '\', '/') || '/%')`, now, filepath.ToSlash(cleanCwd), like, filepath.ToSlash(cleanCwd))
+	return err
+}
+
+func scanEntries(rows *sql.Rows) ([]Entry, error) {
+	var out []Entry
+	for rows.Next() {
+		var entry Entry
+		var tags string
+		if err := rows.Scan(&entry.ID, &entry.Scope, &entry.Category, &entry.Text, &entry.Summary, &entry.Evidence,
+			&entry.Confidence, &entry.SourceSessionID, &entry.SourceTurnID, &entry.RepoID, &entry.Cwd, &tags,
+			&entry.ExpiresAt, &entry.SupersedesID, &entry.RedactionStatus, &entry.CreatedAt, &entry.UpdatedAt, &entry.DeletedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tags), &entry.Tags)
+		out = append(out, entry)
+	}
+	return out, rows.Err()
+}
+
+func scanEntryRows(rows *sql.Rows) ([]Entry, error) {
+	return scanEntries(rows)
+}
