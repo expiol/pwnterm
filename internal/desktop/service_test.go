@@ -25,6 +25,17 @@ type desktopFakeTool struct {
 	maxChars int
 }
 
+func desktopTestAPIMessageText(message api.Message) string {
+	var b strings.Builder
+	for _, block := range message.Content {
+		b.WriteString(block.Text)
+		if text, ok := block.Content.(string); ok {
+			b.WriteString(text)
+		}
+	}
+	return b.String()
+}
+
 func (t desktopFakeTool) Name() string { return t.name }
 func (t desktopFakeTool) Aliases() []string {
 	return nil
@@ -928,7 +939,7 @@ func TestToolRepositoryAgentFailureMarksRepositoryError(t *testing.T) {
 	}
 }
 
-func TestSubmitSessionTurnQueuesWhileSessionRunning(t *testing.T) {
+func TestSubmitSessionTurnRecordsHintWhileSessionRunning(t *testing.T) {
 	app := newTestService(t)
 	sessionID := "session-test-queue"
 	app.mu.Lock()
@@ -949,11 +960,68 @@ func TestSubmitSessionTurnQueuesWhileSessionRunning(t *testing.T) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	stream := app.streams[sessionID]
-	if stream == nil || len(stream.queue) != 1 {
-		t.Fatalf("stream = %#v, want one queued turn", stream)
+	if stream == nil || len(stream.hints) != 1 {
+		t.Fatalf("stream = %#v, want one queued hint", stream)
 	}
-	if stream.queue[0].Prompt != "first queued turn" {
-		t.Fatalf("queued prompt = %q", stream.queue[0].Prompt)
+	if len(stream.queue) != 0 {
+		t.Fatalf("regular queue = %#v, want running prompt kept out of replay queue", stream.queue)
+	}
+	if stream.hints[0].Prompt != "first queued turn" {
+		t.Fatalf("hint prompt = %q", stream.hints[0].Prompt)
+	}
+}
+
+func TestRunningHintDrainsIntoCurrentTurnAndDoesNotReplay(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.memory = newMemoryServiceForTest(t, tmp)
+	sessionID := "session-test-hint"
+	run, err := app.memory.StartTaskRun(context.Background(), memory.StartRunRequest{
+		SessionID: sessionID,
+		TurnID:    "turn-current",
+		Goal:      "current work",
+		Cwd:       tmp,
+	})
+	if err != nil {
+		t.Fatalf("StartTaskRun() error = %v", err)
+	}
+	events := make(chan ChatMessage, 4)
+	app.SetEventSink(EventSink{
+		EmitChat: func(message ChatMessage) {
+			events <- message
+		},
+	})
+	app.mu.Lock()
+	app.streams[sessionID] = &sessionStreamState{running: true}
+	app.mu.Unlock()
+
+	response, err := app.SubmitSessionTurn(SessionTurnRequest{
+		SessionID: sessionID,
+		Prompt:    "补充：优先看 auth 日志",
+	})
+	if err != nil {
+		t.Fatalf("SubmitSessionTurn() error = %v", err)
+	}
+	if !response.Queued {
+		t.Fatalf("response = %#v, want queued hint response", response)
+	}
+
+	injected := app.drainQueuedHints(context.Background(), sessionID, run.ID)
+	if len(injected) != 1 || !strings.Contains(desktopTestAPIMessageText(injected[0]), "优先看 auth 日志") {
+		t.Fatalf("injected = %#v, want hint in current model context", injected)
+	}
+	select {
+	case event := <-events:
+		if event.TurnID != response.TurnID || event.Type != "system" || !strings.Contains(event.Content, "已并入") {
+			t.Fatalf("event = %#v, want merged hint event", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for merged hint event")
+	}
+
+	next, ok := app.finishStreamTurn(sessionID, context.Background())
+	if ok {
+		t.Fatalf("finishStreamTurn returned %#v, want no replay after hint drain", next)
 	}
 }
 

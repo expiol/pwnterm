@@ -233,6 +233,7 @@ type sessionStreamState struct {
 	cancel  context.CancelFunc
 	running bool
 	queue   []queuedStreamTurn
+	hints   []queuedStreamTurn
 }
 
 type sessionTurnRunner func(context.Context, string, string, string, []ChatAttachment) (*ChatMessage, error)
@@ -470,7 +471,7 @@ func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResp
 	}
 	stream := a.streams[sessionID]
 	if stream != nil && stream.running {
-		stream.queue = append(stream.queue, queuedStreamTurn{
+		stream.hints = append(stream.hints, queuedStreamTurn{
 			TurnID:      turnID,
 			Prompt:      prompt,
 			Attachments: attachments,
@@ -577,6 +578,11 @@ func (a *Service) finishStreamTurn(sessionID string, streamCtx context.Context) 
 		return queuedStreamTurn{}, false
 	}
 	if len(stream.queue) == 0 {
+		if len(stream.hints) > 0 {
+			next := stream.hints[0]
+			stream.hints = stream.hints[1:]
+			return next, true
+		}
 		if next, ok := a.dequeueInternalResumeTurnLocked(sessionID); ok {
 			return next, true
 		}
@@ -586,6 +592,18 @@ func (a *Service) finishStreamTurn(sessionID string, streamCtx context.Context) 
 	next := stream.queue[0]
 	stream.queue = stream.queue[1:]
 	return next, true
+}
+
+func (a *Service) drainStreamHints(sessionID string) []queuedStreamTurn {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	stream := a.streams[sessionID]
+	if stream == nil || len(stream.hints) == 0 {
+		return nil
+	}
+	hints := append([]queuedStreamTurn(nil), stream.hints...)
+	stream.hints = nil
+	return hints
 }
 
 // StopSession cancels the active streaming turn for one session.

@@ -156,6 +156,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 		if err != nil {
 			return nil, err
 		}
+		if injectedHints := a.drainQueuedHints(ctx, sessionID, run.ID); len(injectedHints) > 0 {
+			messages = append(messages, injectedHints...)
+		}
 		preparedMessages, _ := a.prepareModelContext(ctx, sessionID, run.ID, historyText, messages, rules, settings, mode)
 		req := api.MessageRequest{
 			Model:     settings.Model,
@@ -212,6 +215,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			messages, _, err = a.forceCompactMessages(ctx, sessionID, messages, settings, mode)
 			if err != nil {
 				return nil, err
+			}
+			if injectedHints := a.drainQueuedHints(ctx, sessionID, run.ID); len(injectedHints) > 0 {
+				messages = append(messages, injectedHints...)
 			}
 			preparedMessages, _ = a.prepareModelContext(ctx, sessionID, run.ID, historyText, messages, rules, settings, mode)
 			req.Messages = preparedMessages
@@ -314,6 +320,10 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	}
 	limitText := budget.FinalInstruction()
 	finalMessages := append([]api.Message(nil), messages...)
+	if injectedHints := a.drainQueuedHints(ctx, sessionID, run.ID); len(injectedHints) > 0 {
+		messages = append(messages, injectedHints...)
+		finalMessages = append(finalMessages, injectedHints...)
+	}
 	finalMessages = append(finalMessages, api.Message{
 		Role: "user",
 		Content: []api.ContentBlock{
@@ -501,6 +511,71 @@ func (a *Service) prepareModelContext(ctx context.Context, sessionID, runID, que
 		return messages, memory.ContextBundle{SessionID: sessionID, Degraded: true, DegradedReason: err.Error()}
 	}
 	return prepared.Messages, prepared.Context
+}
+
+func (a *Service) drainQueuedHints(ctx context.Context, sessionID, runID string) []api.Message {
+	hints := a.drainStreamHints(sessionID)
+	if len(hints) == 0 {
+		return nil
+	}
+	settings := a.GetSettings()
+	messages := make([]api.Message, 0, len(hints))
+	for _, hint := range hints {
+		text := strings.TrimSpace(hint.Prompt)
+		if text == "" && len(hint.Attachments) == 0 {
+			continue
+		}
+		preparedAttachments, attachmentBlocks, attachmentText, err := prepareChatAttachments(settings, hint.Attachments)
+		if err != nil {
+			a.emitChatEventForSession(sessionID, ChatMessage{
+				Type:      "error",
+				ID:        hint.TurnID + "-hint-error",
+				TurnID:    hint.TurnID,
+				Role:      "system",
+				Content:   err.Error(),
+				Timestamp: time.Now().UnixMilli(),
+			})
+			preparedAttachments = nil
+			attachmentBlocks = nil
+			attachmentText = ""
+		}
+		if strings.TrimSpace(text) == "" && len(preparedAttachments) > 0 {
+			text = "请结合我刚补充的文件继续当前工作。"
+		}
+		modelText := strings.TrimSpace("运行中补充提示，请在当前任务中采纳，不要作为新的独立用户请求重复执行：\n" + text)
+		if attachmentSummary := attachmentModelSummary(preparedAttachments); attachmentSummary != "" {
+			modelText = strings.TrimSpace(modelText + "\n\n" + attachmentSummary)
+		}
+		if attachmentText != "" {
+			modelText = strings.TrimSpace(modelText + "\n\n" + attachmentText)
+		}
+		message := api.Message{
+			Role: "user",
+			Content: []api.ContentBlock{
+				{Type: "text", Text: modelText},
+			},
+		}
+		message.Content = append(message.Content, attachmentBlocks...)
+		messages = append(messages, message)
+		if a.memory != nil {
+			_ = a.memory.AppendAPIMessagesForSession(sessionID, message)
+			_ = a.memory.AddRunObservation(ctx, runID, memory.RunObservation{
+				Type: memory.ObservationUserRequest,
+				Role: "user",
+				Text: modelText,
+			})
+		}
+		a.emitChatEventForSession(sessionID, ChatMessage{
+			Type:      "system",
+			ID:        hint.TurnID + "-hint-merged",
+			TurnID:    hint.TurnID,
+			Role:      "system",
+			Content:   "运行中补充提示已并入当前会话。",
+			Phase:     "hint",
+			Timestamp: time.Now().UnixMilli(),
+		})
+	}
+	return messages
 }
 
 func streamMemoryBudget(settings AppSettings) memory.TokenBudget {
