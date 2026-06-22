@@ -97,6 +97,12 @@ type MemoryWriteAgent interface {
 	Propose(ctx context.Context, req MemoryExtractionRequest) (MemoryExtractionResult, error)
 }
 
+// EvidenceWriteAgent proposes short user-visible evidence records from a
+// compact run digest. Implementations must not persist directly.
+type EvidenceWriteAgent interface {
+	ProposeEvidence(ctx context.Context, req EvidenceExtractionRequest) (EvidenceExtractionResult, error)
+}
+
 // ContextPreparer builds the model-ready request context for every model call,
 // combining rules, retrieved memories, run digest, and recent transcript.
 type ContextPreparer interface {

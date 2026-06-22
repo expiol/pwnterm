@@ -29,6 +29,7 @@ type Service struct {
 	store           *sqliteStore
 	indexer         MemoryIndexer
 	writer          MemoryWriter
+	evidenceAgent   EvidenceWriteAgent
 	retriever       MemoryRetriever
 	builder         ContextBuilder
 	ruleStore       RuleStore
@@ -190,7 +191,9 @@ func (s *Service) rebuildPipelineLocked(settings Settings) {
 	}
 	s.retriever = newSessionRetriever(s.store, s.indexer, reranker)
 	s.builder = newBudgetedContextBuilder(settings, counter)
-	s.memoryAgent = newLLMMemoryWriteAgent(settings)
+	writeAgent := newLLMMemoryWriteAgent(settings)
+	s.memoryAgent = writeAgent
+	s.evidenceAgent = writeAgent
 	s.contextPreparer = newContextPreparer(settings, s.retriever, s.builder, counter)
 	s.coordinator = newMemoryCoordinator(settings, s.store, s.store, s.writer, s.retriever, s.builder, s.ExtractMemories)
 }

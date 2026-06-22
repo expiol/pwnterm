@@ -545,6 +545,13 @@ func (a *Service) completeRunAndGenerateMemories(ctx context.Context, sessionID,
 			Rules:      rules,
 			MaxActions: 8,
 		})
+		_, _ = a.memory.GenerateEvidenceFromRun(bgCtx, memory.EvidenceExtractionRequest{
+			SessionID: sessionID,
+			Cwd:       cwd,
+			Digest:    digest,
+			Rules:     rules,
+			MaxItems:  6,
+		})
 	}()
 }
 

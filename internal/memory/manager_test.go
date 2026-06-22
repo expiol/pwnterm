@@ -556,6 +556,13 @@ func TestEvidenceExtractionFromSecurityToolResults(t *testing.T) {
 	if !ok {
 		t.Fatal("RecordToolEvidence() ok=false, want true for nmap open ports")
 	}
+	_, ok, err = service.RecordToolEvidence(sessionID, "turn-1", "Bash", "ffuf -u http://192.168.31.1/FUZZ -w paths.txt", "api [Status: 200, Size: 34]\nadmin [Status: 200, Size: 34]\nbackup [Status: 200, Size: 34]\nconfig [Status: 200, Size: 34]\nshell [Status: 200, Size: 34]\ncmd [Status: 200, Size: 34]\nweb [Status: 200, Size: 34]\nlogin [Status: 200, Size: 34]\n{\"code\":401,\"msg\":\"Invalid token\"}", false)
+	if err != nil {
+		t.Fatalf("RecordToolEvidence(ffuf noise) error = %v", err)
+	}
+	if ok {
+		t.Fatal("RecordToolEvidence() ok=true for catch-all ffuf noise")
+	}
 	items, err := service.ListEvidence(sessionID)
 	if err != nil {
 		t.Fatalf("ListEvidence() error = %v", err)
@@ -568,6 +575,128 @@ func TestEvidenceExtractionFromSecurityToolResults(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(items[1].Evidence), "80/tcp open") || items[1].Target != "port 80" {
 		t.Fatalf("second evidence = %#v, want nmap open-port evidence", items[1])
+	}
+}
+
+func TestAgenticEvidenceExtractionSavesSummariesNotRawNoise(t *testing.T) {
+	service := newServiceForTest(t)
+	sessionID := service.StartSession().ID
+	service.evidenceAgent = stubEvidenceWriteAgent{result: EvidenceExtractionResult{Items: []EvidenceProposal{
+		{
+			Title:      "Router API requires authentication",
+			Evidence:   "Multiple luci API probes on 192.168.31.1:8080 returned code=401 Invalid token; unknown paths showed the same catch-all response, so enumeration hits were not distinct exposed endpoints.",
+			Severity:   "info",
+			Target:     "192.168.31.1:8080",
+			Path:       "/cgi-bin/luci/api/",
+			ToolName:   "ffuf,curl",
+			Source:     "agent_summary",
+			Confidence: 0.86,
+		},
+		{
+			Title:      "Low confidence item",
+			Evidence:   "maybe something happened",
+			Severity:   "info",
+			Confidence: 0.2,
+		},
+	}}}
+
+	result, err := service.GenerateEvidenceFromRun(context.Background(), EvidenceExtractionRequest{
+		SessionID: sessionID,
+		Digest: TaskRunDigest{
+			RunID:       "run-1",
+			SessionID:   sessionID,
+			TurnID:      "turn-1",
+			Checked:     []string{"ffuf: api [Status: 200, Size: 34] admin [Status: 200, Size: 34] shell [Status: 200, Size: 34]"},
+			FinalAnswer: "所有 /cgi-bin/luci/api 路径返回 401 Invalid token，说明需要 stok；这些不是不同漏洞命中。",
+		},
+		MaxItems: 4,
+	})
+	if err != nil {
+		t.Fatalf("GenerateEvidenceFromRun() error = %v", err)
+	}
+	if len(result.Accepted) != 1 {
+		t.Fatalf("accepted = %#v, want one summarized evidence item", result.Accepted)
+	}
+	if len(result.Rejected) != 1 || !strings.Contains(result.Rejected[0].Reason, "confidence") {
+		t.Fatalf("rejected = %#v, want low confidence rejection", result.Rejected)
+	}
+	items, err := service.ListEvidence(sessionID)
+	if err != nil {
+		t.Fatalf("ListEvidence() error = %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("evidence items = %#v, want one", items)
+	}
+	if strings.Contains(items[0].Evidence, "[Status: 200") {
+		t.Fatalf("raw enumeration leaked into evidence: %#v", items[0])
+	}
+	if !strings.Contains(items[0].Evidence, "Invalid token") || items[0].Target != "192.168.31.1:8080" {
+		t.Fatalf("summary evidence = %#v, want auth summary with target", items[0])
+	}
+
+	result, err = service.GenerateEvidenceFromRun(context.Background(), EvidenceExtractionRequest{
+		SessionID: sessionID,
+		Digest:    TaskRunDigest{RunID: "run-1", SessionID: sessionID, TurnID: "turn-1"},
+		MaxItems:  4,
+	})
+	if err != nil {
+		t.Fatalf("GenerateEvidenceFromRun(dedupe) error = %v", err)
+	}
+	if len(result.Accepted) != 0 {
+		t.Fatalf("accepted duplicate = %#v, want none", result.Accepted)
+	}
+}
+
+func TestEvidenceExtractionFallsBackToDigestFindings(t *testing.T) {
+	service := newServiceForTest(t)
+	sessionID := service.StartSession().ID
+	service.evidenceAgent = nil
+
+	result, err := service.GenerateEvidenceFromRun(context.Background(), EvidenceExtractionRequest{
+		SessionID: sessionID,
+		Digest: TaskRunDigest{
+			RunID:     "run-2",
+			SessionID: sessionID,
+			TurnID:    "turn-2",
+			Findings:  []string{"nmap: 53/tcp open domain on 192.168.31.1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateEvidenceFromRun() error = %v", err)
+	}
+	if len(result.Accepted) != 1 {
+		t.Fatalf("accepted = %#v, want fallback evidence", result.Accepted)
+	}
+	if !strings.Contains(result.Accepted[0].Evidence, "53/tcp open") {
+		t.Fatalf("fallback evidence = %#v", result.Accepted[0])
+	}
+}
+
+func TestEvidenceExtractionFallsBackToCheckedAuthFacts(t *testing.T) {
+	service := newServiceForTest(t)
+	sessionID := service.StartSession().ID
+	service.evidenceAgent = nil
+
+	result, err := service.GenerateEvidenceFromRun(context.Background(), EvidenceExtractionRequest{
+		SessionID: sessionID,
+		Digest: TaskRunDigest{
+			RunID:     "run-3",
+			SessionID: sessionID,
+			TurnID:    "turn-3",
+			Checked: []string{
+				"ffuf: api [Status: 200, Size: 34] admin [Status: 200, Size: 34] shell [Status: 200, Size: 34] cmd [Status: 200, Size: 34]",
+				"curl: /cgi-bin/luci/api/xqnetwork/wan_info returned 401 Invalid token and requires stok authentication",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateEvidenceFromRun() error = %v", err)
+	}
+	if len(result.Accepted) != 1 {
+		t.Fatalf("accepted = %#v, want one checked auth fact", result.Accepted)
+	}
+	if strings.Contains(result.Accepted[0].Evidence, "[Status: 200") || !strings.Contains(result.Accepted[0].Evidence, "Invalid token") {
+		t.Fatalf("checked fallback evidence = %#v", result.Accepted[0])
 	}
 }
 

@@ -231,6 +231,34 @@ type EvidenceEntry struct {
 	Confidence float64 `json:"confidence"`
 }
 
+type EvidenceExtractionRequest struct {
+	SessionID string
+	Cwd       string
+	Digest    TaskRunDigest
+	Rules     RuleBundle
+	MaxItems  int
+}
+
+type EvidenceProposal struct {
+	Title      string  `json:"title,omitempty"`
+	Evidence   string  `json:"evidence,omitempty"`
+	Severity   string  `json:"severity,omitempty"`
+	Target     string  `json:"target,omitempty"`
+	Path       string  `json:"path,omitempty"`
+	ToolName   string  `json:"toolName,omitempty"`
+	Source     string  `json:"source,omitempty"`
+	Confidence float64 `json:"confidence,omitempty"`
+	Reason     string  `json:"reason,omitempty"`
+}
+
+type EvidenceExtractionResult struct {
+	Items          []EvidenceProposal `json:"items,omitempty"`
+	Accepted       []EvidenceEntry    `json:"accepted,omitempty"`
+	Rejected       []EvidenceProposal `json:"rejected,omitempty"`
+	Degraded       bool               `json:"degraded,omitempty"`
+	DegradedReason string             `json:"degradedReason,omitempty"`
+}
+
 // ContextBundle is the memory context selected for one model request.
 type ContextBundle struct {
 	SessionID      string  `json:"sessionId,omitempty"`

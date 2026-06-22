@@ -19,6 +19,15 @@ func (a stubMemoryWriteAgent) Propose(context.Context, MemoryExtractionRequest) 
 	return a.result, a.err
 }
 
+type stubEvidenceWriteAgent struct {
+	result EvidenceExtractionResult
+	err    error
+}
+
+func (a stubEvidenceWriteAgent) ProposeEvidence(context.Context, EvidenceExtractionRequest) (EvidenceExtractionResult, error) {
+	return a.result, a.err
+}
+
 func TestRuleStoreLoadsGlobalRepoAndPathRulesInOrder(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
