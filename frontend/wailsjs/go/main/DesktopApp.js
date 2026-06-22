@@ -98,6 +98,10 @@ export function OpenSession(arg1) {
   return window['go']['main']['DesktopApp']['OpenSession'](arg1);
 }
 
+export function OpenMessageArtifact(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['OpenMessageArtifact'](arg1, arg2);
+}
+
 export function PickAttachmentFiles() {
   return window['go']['main']['DesktopApp']['PickAttachmentFiles']();
 }

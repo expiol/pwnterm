@@ -95,6 +95,97 @@ func TestRerankProviderReordersTopMemories(t *testing.T) {
 	}
 }
 
+func TestResolveSummarizerClientConfig(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings Settings
+		want     summarizerClientConfig
+	}{
+		{
+			name: "main provider",
+			settings: Settings{
+				Enabled:             true,
+				UseMemories:         true,
+				AutoGenerate:        true,
+				VectorBackend:       VectorBackendSQLite,
+				EmbeddingProvider:   EmbeddingProviderBuiltin,
+				EmbeddingDimensions: DefaultEmbeddingDimensions,
+				SummarizerProvider:  EmbeddingProviderMain,
+				MaxInjectedTokens:   DefaultMaxInjectedTokens,
+				MainProvider:        api.ProviderAnthropic,
+				MainBaseURL:         api.DefaultAnthropicBaseURL,
+				MainAPIKey:          "main-key",
+				MainModel:           "claude-sonnet",
+			},
+			want: summarizerClientConfig{
+				Provider: api.ProviderAnthropic,
+				BaseURL:  api.DefaultAnthropicBaseURL,
+				APIKey:   "main-key",
+				Model:    "claude-sonnet",
+			},
+		},
+		{
+			name: "ollama",
+			settings: Settings{
+				Enabled:             true,
+				UseMemories:         true,
+				AutoGenerate:        true,
+				VectorBackend:       VectorBackendSQLite,
+				EmbeddingProvider:   EmbeddingProviderOllama,
+				EmbeddingBaseURL:    "http://localhost:11434",
+				EmbeddingDimensions: DefaultEmbeddingDimensions,
+				SummarizerProvider:  EmbeddingProviderOllama,
+				SummarizerModel:     "llama3.1",
+				MaxInjectedTokens:   DefaultMaxInjectedTokens,
+				MainProvider:        api.ProviderAnthropic,
+				MainBaseURL:         api.DefaultAnthropicBaseURL,
+				MainAPIKey:          "main-key",
+				MainModel:           "claude-sonnet",
+			},
+			want: summarizerClientConfig{
+				Provider: api.ProviderOpenAI,
+				BaseURL:  "http://localhost:11434/v1",
+				APIKey:   "",
+				Model:    "llama3.1",
+			},
+		},
+		{
+			name: "openai compatible explicit",
+			settings: Settings{
+				Enabled:             true,
+				UseMemories:         true,
+				AutoGenerate:        true,
+				VectorBackend:       VectorBackendSQLite,
+				EmbeddingProvider:   EmbeddingProviderBuiltin,
+				EmbeddingBaseURL:    "https://memory.example/v1",
+				EmbeddingAPIKey:     "memory-key",
+				EmbeddingDimensions: DefaultEmbeddingDimensions,
+				SummarizerProvider:  EmbeddingProviderOpenAICompatible,
+				SummarizerModel:     "memory-chat",
+				MaxInjectedTokens:   DefaultMaxInjectedTokens,
+				MainProvider:        api.ProviderAnthropic,
+				MainBaseURL:         api.DefaultAnthropicBaseURL,
+				MainAPIKey:          "main-key",
+				MainModel:           "claude-sonnet",
+			},
+			want: summarizerClientConfig{
+				Provider: api.ProviderOpenAI,
+				BaseURL:  "https://memory.example/v1",
+				APIKey:   "memory-key",
+				Model:    "memory-chat",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := resolveSummarizerClientConfig(tt.settings)
+			if got != tt.want {
+				t.Fatalf("config = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSessionScopedMemoryRetrieval(t *testing.T) {
 	service := newServiceForTest(t)
 	ctx := context.Background()

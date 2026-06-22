@@ -267,6 +267,129 @@ func TestLegacyMemorySettingsEnableHumanRulesAndAddEmptyConfigField(t *testing.T
 	}
 }
 
+func TestMemorySettingsForServiceOpenAIMainProvider(t *testing.T) {
+	settings := memorySettingsForService(AppSettings{
+		Provider: api.ProviderOpenAI,
+		BaseURL:  "https://models.example/v1",
+		APIKey:   "main-key",
+		Model:    "gpt-main",
+		Memory: memory.Settings{
+			Enabled:             true,
+			UseMemories:         true,
+			AutoGenerate:        true,
+			VectorBackend:       memory.VectorBackendSQLite,
+			EmbeddingProvider:   memory.EmbeddingProviderMain,
+			EmbeddingDimensions: memory.DefaultEmbeddingDimensions,
+			RerankEnabled:       true,
+			RerankProvider:      memory.EmbeddingProviderMain,
+			SummarizerProvider:  memory.EmbeddingProviderMain,
+			MaxInjectedTokens:   memory.DefaultMaxInjectedTokens,
+		},
+	})
+	if settings.EmbeddingProvider != memory.EmbeddingProviderOpenAICompatible ||
+		settings.EmbeddingBaseURL != "https://models.example/v1" ||
+		settings.EmbeddingAPIKey != "main-key" ||
+		settings.EmbeddingModel != "gpt-main" {
+		t.Fatalf("embedding settings = %#v, want main OpenAI-compatible provider", settings)
+	}
+	if settings.RerankProvider != memory.EmbeddingProviderOpenAICompatible ||
+		settings.RerankBaseURL != "https://models.example/v1" ||
+		settings.RerankAPIKey != "main-key" ||
+		settings.RerankModel != "gpt-main" {
+		t.Fatalf("rerank settings = %#v, want main OpenAI-compatible provider", settings)
+	}
+	if settings.SummarizerModel != "gpt-main" {
+		t.Fatalf("summarizer model = %q, want gpt-main", settings.SummarizerModel)
+	}
+}
+
+func TestMemorySettingsForServiceDoesNotReuseAnthropicMainForEmbeddingOrRerank(t *testing.T) {
+	settings := memorySettingsForService(AppSettings{
+		Provider: api.ProviderAnthropic,
+		BaseURL:  api.DefaultAnthropicBaseURL,
+		APIKey:   "anthropic-key",
+		Model:    "claude-sonnet",
+		Memory: memory.Settings{
+			Enabled:             true,
+			UseMemories:         true,
+			AutoGenerate:        true,
+			VectorBackend:       memory.VectorBackendSQLite,
+			EmbeddingProvider:   memory.EmbeddingProviderMain,
+			EmbeddingDimensions: memory.DefaultEmbeddingDimensions,
+			RerankEnabled:       true,
+			RerankProvider:      memory.EmbeddingProviderMain,
+			SummarizerProvider:  memory.EmbeddingProviderMain,
+			MaxInjectedTokens:   memory.DefaultMaxInjectedTokens,
+		},
+	})
+	if settings.EmbeddingProvider != memory.EmbeddingProviderBuiltin {
+		t.Fatalf("embedding provider = %q, want builtin fallback for Anthropic main provider", settings.EmbeddingProvider)
+	}
+	if settings.RerankProvider != "" {
+		t.Fatalf("rerank provider = %q, want disabled fallback for Anthropic main provider", settings.RerankProvider)
+	}
+	if settings.SummarizerProvider != memory.EmbeddingProviderMain || settings.SummarizerModel != "claude-sonnet" {
+		t.Fatalf("summarizer settings = %#v, want main Anthropic summarizer", settings)
+	}
+}
+
+func TestMemorySettingsForServiceOllamaExplicitProviders(t *testing.T) {
+	settings := memorySettingsForService(AppSettings{
+		Provider: api.ProviderAnthropic,
+		BaseURL:  api.DefaultAnthropicBaseURL,
+		Model:    "claude-sonnet",
+		Memory: memory.Settings{
+			Enabled:             true,
+			UseMemories:         true,
+			AutoGenerate:        true,
+			VectorBackend:       memory.VectorBackendSQLite,
+			EmbeddingProvider:   memory.EmbeddingProviderOllama,
+			EmbeddingBaseURL:    "http://localhost:11434",
+			EmbeddingModel:      "nomic-embed-text",
+			EmbeddingDimensions: memory.DefaultEmbeddingDimensions,
+			RerankEnabled:       true,
+			RerankProvider:      memory.EmbeddingProviderOllama,
+			RerankModel:         "bge-reranker",
+			SummarizerProvider:  memory.EmbeddingProviderOllama,
+			SummarizerModel:     "llama3.1",
+			MaxInjectedTokens:   memory.DefaultMaxInjectedTokens,
+		},
+	})
+	if settings.EmbeddingProvider != memory.EmbeddingProviderOllama || settings.EmbeddingBaseURL != "http://localhost:11434" {
+		t.Fatalf("embedding settings = %#v, want explicit Ollama /api/embed settings", settings)
+	}
+	if settings.MainProvider != api.ProviderOpenAI || settings.MainBaseURL != "http://localhost:11434/v1" || settings.SummarizerModel != "llama3.1" {
+		t.Fatalf("summarizer settings = %#v, want Ollama OpenAI-compatible /v1 settings", settings)
+	}
+	if settings.RerankProvider != memory.EmbeddingProviderOllama || settings.RerankModel != "bge-reranker" {
+		t.Fatalf("rerank settings = %#v, want explicit Ollama rerank settings", settings)
+	}
+}
+
+func TestMemorySettingsNormalizeInvalidResidualProviders(t *testing.T) {
+	settings := memory.NormalizeSettings(memory.Settings{
+		Enabled:             true,
+		UseMemories:         true,
+		AutoGenerate:        true,
+		VectorBackend:       memory.VectorBackendSQLite,
+		EmbeddingProvider:   "leftover",
+		EmbeddingDimensions: memory.DefaultEmbeddingDimensions,
+		RerankEnabled:       true,
+		RerankProvider:      memory.EmbeddingProviderBuiltin,
+		SummarizerProvider:  memory.EmbeddingProviderBuiltin,
+		MaxInjectedTokens:   memory.DefaultMaxInjectedTokens,
+	})
+	if settings.EmbeddingProvider != memory.EmbeddingProviderBuiltin {
+		t.Fatalf("embedding provider = %q, want builtin fallback", settings.EmbeddingProvider)
+	}
+	if settings.SummarizerProvider != memory.EmbeddingProviderMain {
+		t.Fatalf("summarizer provider = %q, want main_provider fallback", settings.SummarizerProvider)
+	}
+	if settings.RerankProvider != "" {
+		t.Fatalf("rerank provider = %q, want cleared residual provider", settings.RerankProvider)
+	}
+}
+
 func TestNormalizeMaxToolTurnsBounds(t *testing.T) {
 	tests := []struct {
 		value int

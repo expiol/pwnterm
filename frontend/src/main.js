@@ -96,6 +96,7 @@ const state = {
     name: '',
     repository: '',
   },
+  expandedArtifacts: {},
   memoryCompaction: null,
   scroll: {
     settingsTop: 0,
@@ -229,6 +230,10 @@ const uiText = {
       compactingMemoryStep2: '生成连续摘要',
       compactingMemoryStep3: '保留最近消息',
       toolStarted: '工具调用已发起',
+      expandToolOutput: '展开完整输出',
+      toolOutputExpanded: '完整输出已展开',
+      toolOutputPreviewMeta: (preview, total) => `预览 ${preview} / 完整 ${total}`,
+      toolOutputExpandedMeta: (total) => `完整输出 ${total}`,
       agentPanel: 'Agent 详情',
       agentPanelEmpty: '选择一个 Agent 工具调用查看任务、提示词和输出。',
       closeAgentPanel: '关闭 Agent 详情',
@@ -640,6 +645,10 @@ const uiText = {
       compactingMemoryStep2: 'Write summary',
       compactingMemoryStep3: 'Keep recent turns',
       toolStarted: 'Tool call started',
+      expandToolOutput: 'Expand full output',
+      toolOutputExpanded: 'Full output expanded',
+      toolOutputPreviewMeta: (preview, total) => `Preview ${preview} / full ${total}`,
+      toolOutputExpandedMeta: (total) => `Full output ${total}`,
       agentPanel: 'Agent Details',
       agentPanelEmpty: 'Select an Agent tool call to inspect its task, prompt, and output.',
       closeAgentPanel: 'Close Agent details',
@@ -1657,6 +1666,48 @@ function traceDetailForResult(message) {
   return parts.join(' · ');
 }
 
+function artifactKeyForMessage(message) {
+  if (!message?.artifactId) return '';
+  return `${message.sessionId || state.activeSessionId || ''}:${message.artifactId}`;
+}
+
+function artifactTextForMessage(message) {
+  const key = artifactKeyForMessage(message);
+  const artifact = key ? state.expandedArtifacts[key] : null;
+  if (!artifact) return message.content || '';
+  if (typeof artifact.content === 'string') return artifact.content;
+  if (typeof artifact.contentJson === 'string' && artifact.contentJson.trim()) return artifact.contentJson;
+  return message.content || '';
+}
+
+function formatCharacterCount(value) {
+  const count = Number(value || 0);
+  if (!Number.isFinite(count) || count <= 0) return '0 chars';
+  if (count >= 1000000) return `${(count / 1000000).toFixed(count >= 10000000 ? 1 : 2)}M chars`;
+  if (count >= 1000) return `${(count / 1000).toFixed(count >= 10000 ? 1 : 2)}K chars`;
+  return `${Math.round(count).toLocaleString(currentLanguage())} chars`;
+}
+
+function renderToolArtifactControls(message) {
+  if (!message?.contentTruncated || !message.artifactId) return '';
+  const key = artifactKeyForMessage(message);
+  const expanded = key && !!state.expandedArtifacts[key];
+  const preview = Number(message.artifactPreviewChars || String(message.content || '').length || 0);
+  const total = Number(message.artifactChars || preview);
+  const meta = expanded
+    ? tf('chat.toolOutputExpandedMeta', formatCharacterCount(total))
+    : tf('chat.toolOutputPreviewMeta', formatCharacterCount(preview), formatCharacterCount(total));
+  return `
+    <div class="tool-artifact-row">
+      <span>${escapeHtml(meta)}</span>
+      <button class="tool-artifact-button" type="button" data-open-artifact="${escapeAttr(message.artifactId)}" data-artifact-session="${escapeAttr(message.sessionId || state.activeSessionId || '')}" ${expanded ? 'disabled' : ''}>
+        ${expanded ? iconCheck() : iconFile()}
+        ${escapeHtml(expanded ? t('chat.toolOutputExpanded') : t('chat.expandToolOutput'))}
+      </button>
+    </div>
+  `;
+}
+
 function renderToolCall(message) {
   if (isAgentTool(message)) {
     const detail = agentDetailFromCall(message);
@@ -1723,7 +1774,8 @@ function renderToolResult(message) {
           <strong>${escapeHtml(message.toolName || 'Tool result')}</strong>
           <span>${formatTime(message.timestamp)}</span>
         </div>
-        <pre>${escapeHtml(message.content || '')}</pre>
+        ${renderToolArtifactControls(message)}
+        <pre>${escapeHtml(artifactTextForMessage(message))}</pre>
       </div>
     </article>
   `;
@@ -2107,9 +2159,11 @@ function renderMemorySection() {
   const memory = normalizeMemorySettings(state.settings.memory);
   const status = state.memoryFeatureStatus || {};
   const embeddingProvider = memory.embeddingProvider || 'builtin';
+  const summarizerProvider = memory.summarizerProvider || 'main_provider';
+  const rerankProvider = memory.rerankProvider || '';
   const vectorBackend = memory.vectorBackend || 'sqlite';
-  const showEmbeddingEndpoint = embeddingProvider === 'ollama' || embeddingProvider === 'openai_compatible' || embeddingProvider === 'main_provider';
-  const showEmbeddingKey = embeddingProvider === 'openai_compatible';
+  const showEmbeddingEndpoint = embeddingProvider === 'ollama' || embeddingProvider === 'openai_compatible' || embeddingProvider === 'main_provider' || summarizerProvider === 'ollama' || summarizerProvider === 'openai_compatible';
+  const showEmbeddingKey = embeddingProvider === 'openai_compatible' || summarizerProvider === 'openai_compatible';
   const showRerank = memory.rerankEnabled === true;
   return `
     <div class="form-section memory-section" id="settings-memory">
@@ -2200,7 +2254,7 @@ function renderMemorySection() {
           <label>
             <span>${t('settings.memorySummarizerProvider')}</span>
             <select name="memory.summarizerProvider">
-              ${memoryProviderOptions(memory.summarizerProvider)}
+              ${memoryProviderOptions(summarizerProvider)}
             </select>
           </label>
           <label class="span-2">
@@ -2211,7 +2265,7 @@ function renderMemorySection() {
           <label>
             <span>${t('settings.memoryRerankProvider')}</span>
             <select name="memory.rerankProvider">
-              ${memoryProviderOptions(memory.rerankProvider || 'ollama')}
+              ${memoryProviderOptions(rerankProvider || 'ollama')}
             </select>
           </label>
           <label>
@@ -2295,13 +2349,14 @@ function renderMemoryAuditInspector() {
   `;
 }
 
-function memoryProviderOptions(selected) {
+function memoryProviderOptions(selected, options = {}) {
+  const allowBuiltin = options.allowBuiltin === true;
   const current = selected || 'main_provider';
   return `
     <option value="main_provider" ${current === 'main_provider' ? 'selected' : ''}>${t('settings.memoryEmbeddingMain')}</option>
     <option value="ollama" ${current === 'ollama' ? 'selected' : ''}>${t('settings.memoryEmbeddingOllama')}</option>
     <option value="openai_compatible" ${current === 'openai_compatible' ? 'selected' : ''}>${t('settings.memoryEmbeddingOpenAI')}</option>
-    <option value="builtin" ${current === 'builtin' ? 'selected' : ''}>${t('settings.memoryEmbeddingBuiltin')}</option>
+    ${allowBuiltin ? `<option value="builtin" ${current === 'builtin' ? 'selected' : ''}>${t('settings.memoryEmbeddingBuiltin')}</option>` : ''}
   `;
 }
 
@@ -2888,10 +2943,30 @@ function bindChatEvents() {
     });
   });
 
+  document.querySelectorAll('[data-open-artifact]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      await expandMessageArtifact(button.dataset.artifactSession || state.activeSessionId || '', button.dataset.openArtifact || '');
+    });
+  });
+
   document.querySelector('#close-agent-panel')?.addEventListener('click', () => {
     state.agentPanelOpen = false;
     render();
   });
+}
+
+async function expandMessageArtifact(sessionId, artifactId) {
+  if (!sessionId || !artifactId || !backend.OpenMessageArtifact) return;
+  const key = `${sessionId}:${artifactId}`;
+  if (state.expandedArtifacts[key]) return;
+  state.expandedArtifacts[key] = { content: t('chat.expandToolOutput') };
+  render();
+  try {
+    state.expandedArtifacts[key] = await backend.OpenMessageArtifact(sessionId, artifactId);
+  } catch (error) {
+    state.expandedArtifacts[key] = { content: error?.message || String(error) };
+  }
+  render({ stickToBottom: true });
 }
 
 function bindComposerModeEvents() {
@@ -3238,7 +3313,7 @@ function bindSettingsEvents() {
     scheduleSettingsAutoSave(0);
   });
 
-  document.querySelectorAll('select[name="memory.vectorBackend"], select[name="memory.embeddingProvider"], input[name="memory.rerankEnabled"]').forEach((field) => {
+  document.querySelectorAll('select[name="memory.vectorBackend"], select[name="memory.embeddingProvider"], select[name="memory.summarizerProvider"], select[name="memory.rerankProvider"], input[name="memory.rerankEnabled"]').forEach((field) => {
     field.addEventListener('change', () => {
       state.settings = normalizeSettings(readSettingsForm());
       scheduleSettingsAutoSave(0);
@@ -4677,8 +4752,8 @@ function normalizeMemorySettings(memory) {
   const next = { ...defaults, ...(memory || {}) };
   next.vectorBackend = ['sqlite', 'qdrant'].includes(next.vectorBackend) ? next.vectorBackend : defaults.vectorBackend;
   next.embeddingProvider = ['builtin', 'ollama', 'openai_compatible', 'main_provider'].includes(next.embeddingProvider) ? next.embeddingProvider : defaults.embeddingProvider;
-  next.summarizerProvider = ['builtin', 'ollama', 'openai_compatible', 'main_provider'].includes(next.summarizerProvider) ? next.summarizerProvider : defaults.summarizerProvider;
-  next.rerankProvider = ['builtin', 'ollama', 'openai_compatible', 'main_provider'].includes(next.rerankProvider) ? next.rerankProvider : '';
+  next.summarizerProvider = ['ollama', 'openai_compatible', 'main_provider'].includes(next.summarizerProvider) ? next.summarizerProvider : defaults.summarizerProvider;
+  next.rerankProvider = ['ollama', 'openai_compatible', 'main_provider'].includes(next.rerankProvider) ? next.rerankProvider : '';
   next.enabled = next.enabled !== false;
   next.useMemories = next.useMemories !== false;
   next.autoGenerate = next.autoGenerate !== false;
@@ -5245,6 +5320,14 @@ function createBackend() {
     async ExportEvidence(sessionId) {
       return JSON.stringify(JSON.parse(localStorage.getItem(`${evidenceKey}:${sessionId}`) || '[]'), null, 2);
     },
+    async OpenMessageArtifact(sessionId, artifactId) {
+      const sessions = JSON.parse(localStorage.getItem(historyKey) || '[]');
+      const session = sessions.find((item) => item.id === sessionId) || {};
+      const artifacts = session.artifacts || {};
+      const artifact = artifacts[artifactId];
+      if (!artifact) throw new Error('message artifact not found');
+      return artifact;
+    },
     async ListMemories() {
       return JSON.parse(localStorage.getItem(memoryKey) || '[]');
     },
@@ -5424,6 +5507,10 @@ function createBackend() {
       id: `${turn.turnId}-tool`,
       role: 'tool',
       toolName: 'Read',
+      artifactId: `${turn.turnId}-tool-artifact`,
+      artifactChars: 24000,
+      artifactPreviewChars: 24,
+      contentTruncated: true,
       content: '1|package main\\n2|...',
       timestamp: Date.now(),
     });
@@ -5510,10 +5597,39 @@ function createBackend() {
       updatedAt: Date.now(),
       count: state.messages.length,
       messages: state.messages,
+      artifacts: previewArtifactsForSession(id),
       usage,
       tokenEvents,
     });
     localStorage.setItem(historyKey, JSON.stringify(sessions.slice(0, 50)));
+  }
+
+  function previewArtifactsForSession(id) {
+    const artifacts = {};
+    state.messages.forEach((message) => {
+      if (!message.artifactId) return;
+      artifacts[message.artifactId] = {
+        id: message.artifactId,
+        sessionId: id,
+        messageId: message.id || '',
+        kind: 'chat',
+        toolName: message.toolName || '',
+        toolUseId: message.toolUseId || '',
+        content: [
+          '1|package main',
+          '2|',
+          '3|func main() {',
+          '4|  // preview artifact content',
+          '5|}',
+          '',
+          '...完整工具输出预览内容...',
+        ].join('\n'),
+        originalChars: message.artifactChars || 0,
+        previewChars: message.artifactPreviewChars || 0,
+        createdAt: Date.now(),
+      };
+    });
+    return artifacts;
   }
 
   function estimatePreviewTokens(messages) {

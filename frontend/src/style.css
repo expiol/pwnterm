@@ -1155,6 +1155,48 @@ svg {
   color: #2f675d;
 }
 
+.tool-artifact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 8px;
+  color: #736f64;
+  font-size: 12px;
+}
+
+.tool-artifact-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid #d3c39d;
+  border-radius: 7px;
+  color: #73551c;
+  background: #fffef9;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.tool-artifact-button:hover:not(:disabled) {
+  border-color: #b9954d;
+  background: #fff8e7;
+}
+
+.tool-artifact-button:disabled {
+  cursor: default;
+  color: #667774;
+  border-color: #cbd8d4;
+  background: #f4f8f6;
+}
+
+.tool-artifact-button svg {
+  width: 14px;
+  height: 14px;
+}
+
 .tool-body pre {
   max-height: 260px;
   margin: 0;

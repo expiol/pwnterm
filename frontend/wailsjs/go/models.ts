@@ -1,13 +1,13 @@
 export namespace api {
-	
+
 	export class ContentBlockFile {
 	    filename?: string;
 	    file_data?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ContentBlockFile(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.filename = source["filename"];
@@ -16,11 +16,11 @@ export namespace api {
 	}
 	export class ContentBlockURL {
 	    url: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ContentBlockURL(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.url = source["url"];
@@ -30,11 +30,11 @@ export namespace api {
 	    type: string;
 	    media_type?: string;
 	    data?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ContentBlockSource(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.type = source["type"];
@@ -55,11 +55,11 @@ export namespace api {
 	    tool_use_id?: string;
 	    content?: any;
 	    thinking?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ContentBlock(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.type = source["type"];
@@ -75,7 +75,7 @@ export namespace api {
 	        this.content = source["content"];
 	        this.thinking = source["thinking"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -94,23 +94,23 @@ export namespace api {
 		    return a;
 		}
 	}
-	
-	
-	
+
+
+
 	export class Message {
 	    role: string;
 	    content: ContentBlock[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Message(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.role = source["role"];
 	        this.content = this.convertValues(source["content"], ContentBlock);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -133,7 +133,7 @@ export namespace api {
 }
 
 export namespace desktop {
-	
+
 	export class ToolRepository {
 	    id: string;
 	    name: string;
@@ -149,11 +149,11 @@ export namespace desktop {
 	    description?: string;
 	    lastUpdated?: number;
 	    error?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ToolRepository(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -179,11 +179,11 @@ export namespace desktop {
 	    toolName: string;
 	    ruleContent?: string;
 	    createdAt?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DesktopPermissionRule(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -209,11 +209,11 @@ export namespace desktop {
 	    permissionRules?: DesktopPermissionRule[];
 	    toolRepositories?: ToolRepository[];
 	    memory?: memory.Settings;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AppSettings(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.provider = source["provider"];
@@ -231,7 +231,7 @@ export namespace desktop {
 	        this.toolRepositories = this.convertValues(source["toolRepositories"], ToolRepository);
 	        this.memory = this.convertValues(source["memory"], memory.Settings);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -258,11 +258,11 @@ export namespace desktop {
 	    size?: number;
 	    mode?: string;
 	    error?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChatAttachment(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -279,11 +279,11 @@ export namespace desktop {
 	    schedule: string;
 	    command?: string;
 	    agentPrompt?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CronTaskInput(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -297,11 +297,11 @@ export namespace desktop {
 	    decision: string;
 	    scope?: string;
 	    feedback?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DesktopPermissionDecision(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.requestId = source["requestId"];
@@ -310,18 +310,18 @@ export namespace desktop {
 	        this.feedback = source["feedback"];
 	    }
 	}
-	
+
 	export class GoalInput {
 	    text: string;
 	    mode?: string;
 	    pattern?: string;
 	    command?: string;
 	    maxBlocks?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new GoalInput(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.text = source["text"];
@@ -338,11 +338,11 @@ export namespace desktop {
 	    pattern?: string;
 	    command?: string;
 	    maxBlocks?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new GoalModeState(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.active = source["active"];
@@ -362,11 +362,11 @@ export namespace desktop {
 	    url?: string;
 	    toolCount: number;
 	    error?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new MCPServerInfo(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -388,11 +388,11 @@ export namespace desktop {
 	    env?: Record<string, string>;
 	    url?: string;
 	    headers?: Record<string, string>;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new MCPServerInput(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -409,11 +409,11 @@ export namespace desktop {
 	    active: boolean;
 	    mode?: string;
 	    preMode?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new PlanModeState(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.active = source["active"];
@@ -425,18 +425,18 @@ export namespace desktop {
 	    sessionId?: string;
 	    prompt: string;
 	    attachments?: ChatAttachment[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new SessionTurnRequest(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
 	        this.prompt = source["prompt"];
 	        this.attachments = this.convertValues(source["attachments"], ChatAttachment);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -459,11 +459,11 @@ export namespace desktop {
 	    sessionId: string;
 	    turnId: string;
 	    queued: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new SessionTurnResponse(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
@@ -471,15 +471,15 @@ export namespace desktop {
 	        this.queued = source["queued"];
 	    }
 	}
-	
+
 	export class ToolRepositoryInput {
 	    name: string;
 	    repository: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ToolRepositoryInput(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -490,18 +490,18 @@ export namespace desktop {
 }
 
 export namespace memory {
-	
+
 	export class TokenUsage {
 	    inputTokens: number;
 	    outputTokens: number;
 	    totalTokens: number;
 	    estimated: boolean;
 	    updatedAt?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new TokenUsage(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.inputTokens = source["inputTokens"];
@@ -533,11 +533,11 @@ export namespace memory {
 	    duration?: number;
 	    timestamp: number;
 	    usage?: TokenUsage;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChatMessage(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.type = source["type"];
@@ -562,7 +562,7 @@ export namespace memory {
 	        this.timestamp = source["timestamp"];
 	        this.usage = this.convertValues(source["usage"], TokenUsage);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -581,6 +581,48 @@ export namespace memory {
 		    return a;
 		}
 	}
+	export class MessageArtifact {
+	    id: string;
+	    sessionId: string;
+	    messageRowId: number;
+	    messageId?: string;
+	    kind: string;
+	    toolName?: string;
+	    toolUseId?: string;
+	    blockIndex?: number;
+	    content?: string;
+	    contentJson?: string;
+	    mimeType?: string;
+	    originalChars: number;
+	    originalBytes: number;
+	    previewChars: number;
+	    sha256?: string;
+	    createdAt: number;
+
+	    static createFrom(source: any = {}) {
+	        return new MessageArtifact(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.sessionId = source["sessionId"];
+	        this.messageRowId = source["messageRowId"];
+	        this.messageId = source["messageId"];
+	        this.kind = source["kind"];
+	        this.toolName = source["toolName"];
+	        this.toolUseId = source["toolUseId"];
+	        this.blockIndex = source["blockIndex"];
+	        this.content = source["content"];
+	        this.contentJson = source["contentJson"];
+	        this.mimeType = source["mimeType"];
+	        this.originalChars = source["originalChars"];
+	        this.originalBytes = source["originalBytes"];
+	        this.previewChars = source["previewChars"];
+	        this.sha256 = source["sha256"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
 	export class TokenUsageEvent {
 	    timestamp: number;
 	    sessionId?: string;
@@ -591,11 +633,11 @@ export namespace memory {
 	    outputTokens: number;
 	    totalTokens: number;
 	    estimated: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new TokenUsageEvent(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.timestamp = source["timestamp"];
@@ -618,11 +660,11 @@ export namespace memory {
 	    apiMessages: api.Message[];
 	    usage?: TokenUsage;
 	    tokenEvents?: TokenUsageEvent[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChatSession(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -634,7 +676,7 @@ export namespace memory {
 	        this.usage = this.convertValues(source["usage"], TokenUsage);
 	        this.tokenEvents = this.convertValues(source["tokenEvents"], TokenUsageEvent);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -659,11 +701,11 @@ export namespace memory {
 	    updatedAt: number;
 	    count: number;
 	    usage?: TokenUsage;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChatSessionSummary(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -672,7 +714,7 @@ export namespace memory {
 	        this.count = source["count"];
 	        this.usage = this.convertValues(source["usage"], TokenUsage);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -710,11 +752,11 @@ export namespace memory {
 	    createdAt: number;
 	    updatedAt: number;
 	    deletedAt?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Entry(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -750,11 +792,11 @@ export namespace memory {
 	    path?: string;
 	    timestamp: number;
 	    confidence: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new EvidenceEntry(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -779,11 +821,11 @@ export namespace memory {
 	    vectorVersion?: string;
 	    degraded?: boolean;
 	    degradedReason?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new FeatureStatus(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sqlite = source["sqlite"];
@@ -818,11 +860,11 @@ export namespace memory {
 	    summarizerModel?: string;
 	    maxInjectedTokens: number;
 	    disableDurableMemoryOnExternalContext: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enabled = source["enabled"];
@@ -849,7 +891,7 @@ export namespace memory {
 	        this.disableDurableMemoryOnExternalContext = source["disableDurableMemoryOnExternalContext"];
 	    }
 	}
-	
+
 	export class TokenUsageDay {
 	    date: string;
 	    inputTokens: number;
@@ -858,11 +900,11 @@ export namespace memory {
 	    sessions: number;
 	    turns: number;
 	    requests: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new TokenUsageDay(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.date = source["date"];
@@ -874,7 +916,7 @@ export namespace memory {
 	        this.requests = source["requests"];
 	    }
 	}
-	
+
 	export class TokenUsageSummary {
 	    total: TokenUsage;
 	    today: TokenUsage;
@@ -883,11 +925,11 @@ export namespace memory {
 	    turns: number;
 	    requests: number;
 	    updatedAt?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new TokenUsageSummary(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.total = this.convertValues(source["total"], TokenUsage);
@@ -898,7 +940,7 @@ export namespace memory {
 	        this.requests = source["requests"];
 	        this.updatedAt = source["updatedAt"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -921,7 +963,7 @@ export namespace memory {
 }
 
 export namespace services {
-	
+
 	export class CronTask {
 	    id: string;
 	    name?: string;
@@ -932,11 +974,11 @@ export namespace services {
 	    enabled: boolean;
 	    lastRunUnix?: number;
 	    lastError?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CronTask(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -952,4 +994,3 @@ export namespace services {
 	}
 
 }
-

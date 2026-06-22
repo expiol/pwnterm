@@ -52,6 +52,8 @@ export function ListSessions():Promise<Array<memory.ChatSessionSummary>>;
 
 export function OpenSession(arg1:string):Promise<memory.ChatSession>;
 
+export function OpenMessageArtifact(arg1:string,arg2:string):Promise<memory.MessageArtifact>;
+
 export function PickAttachmentFiles():Promise<Array<desktop.ChatAttachment>>;
 
 export function ReconnectMCPServer(arg1:string):Promise<Array<desktop.MCPServerInfo>>;

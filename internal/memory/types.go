@@ -168,6 +168,18 @@ func NormalizeSettings(settings Settings) Settings {
 	if settings.SummarizerProvider == "" {
 		settings.SummarizerProvider = defaults.SummarizerProvider
 	}
+	switch settings.SummarizerProvider {
+	case EmbeddingProviderOllama, EmbeddingProviderOpenAICompatible, EmbeddingProviderMain:
+	default:
+		settings.SummarizerProvider = defaults.SummarizerProvider
+	}
+	if settings.RerankProvider != "" {
+		switch settings.RerankProvider {
+		case EmbeddingProviderOllama, EmbeddingProviderOpenAICompatible, EmbeddingProviderMain:
+		default:
+			settings.RerankProvider = ""
+		}
+	}
 	if settings.MaxInjectedTokens <= 0 {
 		settings.MaxInjectedTokens = defaults.MaxInjectedTokens
 	}

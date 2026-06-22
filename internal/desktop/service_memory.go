@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"autopentest-go/internal/memory"
+	"autopentest-go/pkg/api"
 )
 
 type MemoryEntry = memory.Entry
@@ -139,16 +141,28 @@ func memorySettingsForService(settings AppSettings) memory.Settings {
 	memorySettings.MainBaseURL = settings.BaseURL
 	memorySettings.MainAPIKey = settings.APIKey
 	memorySettings.MainModel = settings.Model
-	if memorySettings.EmbeddingProvider == memory.EmbeddingProviderMain {
+	if memorySettings.EmbeddingProvider == memory.EmbeddingProviderMain && canUseMainProviderForOpenAICompatibleMemory(settings.Provider) {
 		memorySettings.EmbeddingProvider = memory.EmbeddingProviderOpenAICompatible
 		memorySettings.EmbeddingBaseURL = settings.BaseURL
 		memorySettings.EmbeddingAPIKey = settings.APIKey
 		memorySettings.EmbeddingModel = settings.Model
 	}
+	if memorySettings.EmbeddingProvider == memory.EmbeddingProviderMain {
+		memorySettings.EmbeddingProvider = memory.EmbeddingProviderBuiltin
+	}
+	if memorySettings.SummarizerProvider == memory.EmbeddingProviderOllama {
+		memorySettings.MainProvider = api.ProviderOpenAI
+		memorySettings.MainBaseURL = ollamaOpenAICompatibleBaseURL(memorySettings.EmbeddingBaseURL, settings.BaseURL)
+		memorySettings.MainAPIKey = ""
+	}
 	if memorySettings.SummarizerProvider == memory.EmbeddingProviderMain && memorySettings.SummarizerModel == "" {
 		memorySettings.SummarizerModel = settings.Model
 	}
-	if memorySettings.RerankProvider == memory.EmbeddingProviderMain {
+	if memorySettings.RerankProvider == memory.EmbeddingProviderOpenAICompatible && memorySettings.RerankBaseURL == "" {
+		memorySettings.RerankBaseURL = memorySettings.EmbeddingBaseURL
+		memorySettings.RerankAPIKey = memorySettings.EmbeddingAPIKey
+	}
+	if memorySettings.RerankProvider == memory.EmbeddingProviderMain && canUseMainProviderForOpenAICompatibleMemory(settings.Provider) {
 		memorySettings.RerankProvider = memory.EmbeddingProviderOpenAICompatible
 		memorySettings.RerankBaseURL = settings.BaseURL
 		memorySettings.RerankAPIKey = settings.APIKey
@@ -156,5 +170,26 @@ func memorySettingsForService(settings AppSettings) memory.Settings {
 			memorySettings.RerankModel = settings.Model
 		}
 	}
+	if memorySettings.RerankProvider == memory.EmbeddingProviderMain {
+		memorySettings.RerankProvider = ""
+	}
 	return memorySettings
+}
+
+func canUseMainProviderForOpenAICompatibleMemory(provider string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), api.ProviderOpenAI)
+}
+
+func ollamaOpenAICompatibleBaseURL(memoryBaseURL, mainBaseURL string) string {
+	for _, value := range []string{memoryBaseURL, mainBaseURL} {
+		baseURL := strings.TrimRight(strings.TrimSpace(value), "/")
+		if baseURL == "" {
+			continue
+		}
+		if strings.HasSuffix(baseURL, "/v1") {
+			return baseURL
+		}
+		return baseURL + "/v1"
+	}
+	return "http://127.0.0.1:11434/v1"
 }

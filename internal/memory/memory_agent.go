@@ -26,36 +26,87 @@ const (
 type llmMemoryWriteAgent struct {
 	settings Settings
 	client   *api.Client
+	model    string
+}
+
+type summarizerClientConfig struct {
+	Provider string
+	BaseURL  string
+	APIKey   string
+	Model    string
 }
 
 func newLLMMemoryWriteAgent(settings Settings) *llmMemoryWriteAgent {
 	settings = NormalizeSettings(settings)
-	provider := strings.TrimSpace(settings.MainProvider)
-	baseURL := strings.TrimSpace(settings.MainBaseURL)
-	apiKey := strings.TrimSpace(settings.MainAPIKey)
-	model := strings.TrimSpace(settings.SummarizerModel)
-	if model == "" {
-		model = strings.TrimSpace(settings.MainModel)
-	}
+	config := resolveSummarizerClientConfig(settings)
+	settings.SummarizerModel = config.Model
 	return &llmMemoryWriteAgent{
 		settings: settings,
+		model:    config.Model,
 		client: api.NewClient(api.Config{
-			Provider: provider,
-			BaseURL:  baseURL,
-			APIKey:   apiKey,
+			Provider: config.Provider,
+			BaseURL:  config.BaseURL,
+			APIKey:   config.APIKey,
 			Timeout:  defaultMemoryTimeout,
 		}),
 	}
+}
+
+func resolveSummarizerClientConfig(settings Settings) summarizerClientConfig {
+	settings = NormalizeSettings(settings)
+	config := summarizerClientConfig{
+		Provider: strings.TrimSpace(settings.MainProvider),
+		BaseURL:  strings.TrimSpace(settings.MainBaseURL),
+		APIKey:   strings.TrimSpace(settings.MainAPIKey),
+		Model:    strings.TrimSpace(settings.SummarizerModel),
+	}
+	switch settings.SummarizerProvider {
+	case EmbeddingProviderOllama:
+		config.Provider = api.ProviderOpenAI
+		config.BaseURL = ollamaOpenAIBaseURL(settings.EmbeddingBaseURL, settings.MainBaseURL)
+		config.APIKey = ""
+	case EmbeddingProviderOpenAICompatible:
+		config.Provider = api.ProviderOpenAI
+		config.BaseURL = ""
+		config.APIKey = ""
+		if strings.EqualFold(strings.TrimSpace(settings.MainProvider), api.ProviderOpenAI) {
+			config.BaseURL = strings.TrimSpace(settings.MainBaseURL)
+			config.APIKey = strings.TrimSpace(settings.MainAPIKey)
+		}
+		if baseURL := strings.TrimSpace(settings.EmbeddingBaseURL); baseURL != "" {
+			config.BaseURL = strings.TrimRight(baseURL, "/")
+			config.APIKey = strings.TrimSpace(settings.EmbeddingAPIKey)
+		}
+		if config.Model == "" && strings.EqualFold(strings.TrimSpace(settings.MainProvider), api.ProviderOpenAI) {
+			config.Model = strings.TrimSpace(settings.MainModel)
+		}
+	case EmbeddingProviderMain:
+		if config.Model == "" {
+			config.Model = strings.TrimSpace(settings.MainModel)
+		}
+	}
+	return config
+}
+
+func ollamaOpenAIBaseURL(values ...string) string {
+	for _, value := range values {
+		baseURL := strings.TrimRight(strings.TrimSpace(value), "/")
+		if baseURL == "" {
+			continue
+		}
+		if strings.HasSuffix(baseURL, "/v1") {
+			return baseURL
+		}
+		return baseURL + "/v1"
+	}
+	return "http://127.0.0.1:11434/v1"
 }
 
 func (a *llmMemoryWriteAgent) Propose(ctx context.Context, req MemoryExtractionRequest) (MemoryExtractionResult, error) {
 	if a == nil || a.client == nil {
 		return MemoryExtractionResult{}, fmt.Errorf("memory write agent is not configured")
 	}
-	model := strings.TrimSpace(a.settings.SummarizerModel)
-	if model == "" {
-		model = strings.TrimSpace(a.settings.MainModel)
-	}
+	model := strings.TrimSpace(a.model)
 	if model == "" {
 		return MemoryExtractionResult{Degraded: true, DegradedReason: "memory model is not configured"}, nil
 	}
