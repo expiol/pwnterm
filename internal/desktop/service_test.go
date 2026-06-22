@@ -971,6 +971,101 @@ func TestSubmitSessionTurnRecordsHintWhileSessionRunning(t *testing.T) {
 	}
 }
 
+func TestSubmitSessionTurnRejectsRerunWhileSessionRunning(t *testing.T) {
+	app := newTestService(t)
+	sessionID := "session-test-rerun-running"
+	app.mu.Lock()
+	app.streams[sessionID] = &sessionStreamState{running: true}
+	app.mu.Unlock()
+
+	_, err := app.SubmitSessionTurn(SessionTurnRequest{
+		SessionID:          sessionID,
+		Prompt:             "edited prompt",
+		RerunFromMessageID: "turn-1-user",
+	})
+	if err == nil {
+		t.Fatal("SubmitSessionTurn() error = nil, want running rerun rejected")
+	}
+
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	stream := app.streams[sessionID]
+	if stream == nil {
+		t.Fatal("stream removed, want active running stream preserved")
+	}
+	if len(stream.hints) != 0 {
+		t.Fatalf("hints = %#v, want rerun kept out of running hint queue", stream.hints)
+	}
+}
+
+func TestSubmitSessionTurnTruncatesHistoryBeforeRerun(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.memory = newMemoryServiceForTest(t, tmp)
+	sessionID := "session-test-rerun"
+	firstAPI := api.Message{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "first"}}}
+	secondAPI := api.Message{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "second"}}}
+	if _, _, err := app.memory.BeginUserTurnForSession(sessionID, firstAPI, firstAPI); err != nil {
+		t.Fatalf("BeginUserTurnForSession(first) error = %v", err)
+	}
+	if _, err := app.memory.PersistDisplayEventForSession(sessionID, ChatMessage{
+		Type:      "message",
+		ID:        "turn-1-user",
+		TurnID:    "turn-1",
+		Role:      "user",
+		Content:   "first",
+		Timestamp: 1,
+	}); err != nil {
+		t.Fatalf("PersistDisplayEventForSession(first user) error = %v", err)
+	}
+	if _, _, err := app.memory.BeginUserTurnForSession(sessionID, secondAPI, secondAPI); err != nil {
+		t.Fatalf("BeginUserTurnForSession(second) error = %v", err)
+	}
+	if _, err := app.memory.PersistDisplayEventForSession(sessionID, ChatMessage{
+		Type:      "message",
+		ID:        "turn-2-user",
+		TurnID:    "turn-2",
+		Role:      "user",
+		Content:   "second",
+		Timestamp: 2,
+	}); err != nil {
+		t.Fatalf("PersistDisplayEventForSession(second user) error = %v", err)
+	}
+	started := make(chan struct{}, 1)
+	app.streamRunner = func(context.Context, string, string, string, []ChatAttachment) (*ChatMessage, error) {
+		started <- struct{}{}
+		return nil, nil
+	}
+
+	response, err := app.SubmitSessionTurn(SessionTurnRequest{
+		SessionID:          sessionID,
+		Prompt:             "edited second",
+		RerunFromMessageID: "turn-2-user",
+	})
+	if err != nil {
+		t.Fatalf("SubmitSessionTurn() error = %v", err)
+	}
+	if response.Queued {
+		t.Fatalf("response = %#v, want immediate rerun", response)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for rerun stream")
+	}
+
+	loaded, err := app.memory.LoadSession(sessionID)
+	if err != nil {
+		t.Fatalf("LoadSession() error = %v", err)
+	}
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Content != "first" {
+		t.Fatalf("messages = %#v, want old second turn removed before rerun", loaded.Messages)
+	}
+	if len(loaded.APIMessages) != 1 || strings.Contains(desktopTestAPIMessageText(loaded.APIMessages[0]), "second") {
+		t.Fatalf("api messages = %#v, want old second API history removed", loaded.APIMessages)
+	}
+}
+
 func TestRunningHintDrainsIntoCurrentTurnAndDoesNotReplay(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)

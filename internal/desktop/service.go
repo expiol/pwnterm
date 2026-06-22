@@ -218,9 +218,10 @@ type ChatSession = memory.ChatSession
 type MemoryCompactEvent = services.CompactEvent
 
 type SessionTurnRequest struct {
-	SessionID   string           `json:"sessionId,omitempty"`
-	Prompt      string           `json:"prompt"`
-	Attachments []ChatAttachment `json:"attachments,omitempty"`
+	SessionID          string           `json:"sessionId,omitempty"`
+	Prompt             string           `json:"prompt"`
+	Attachments        []ChatAttachment `json:"attachments,omitempty"`
+	RerunFromMessageID string           `json:"rerunFromMessageId,omitempty"`
 }
 
 type SessionTurnResponse struct {
@@ -460,6 +461,7 @@ func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResp
 	if sessionID == "" {
 		sessionID = memory.NewSessionID()
 	}
+	rerunFromMessageID := strings.TrimSpace(request.RerunFromMessageID)
 
 	a.mu.Lock()
 	if !memory.ValidSessionID(sessionID) {
@@ -471,6 +473,10 @@ func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResp
 	}
 	stream := a.streams[sessionID]
 	if stream != nil && stream.running {
+		if rerunFromMessageID != "" {
+			a.mu.Unlock()
+			return SessionTurnResponse{}, fmt.Errorf("cannot edit and rerun while the session is running")
+		}
 		stream.hints = append(stream.hints, queuedStreamTurn{
 			TurnID:      turnID,
 			Prompt:      prompt,
@@ -481,8 +487,30 @@ func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResp
 		return SessionTurnResponse{SessionID: sessionID, TurnID: turnID, Queued: true}, nil
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
-	a.streams[sessionID] = &sessionStreamState{cancel: cancel, running: true}
+	streamState := &sessionStreamState{cancel: cancel, running: true}
+	a.streams[sessionID] = streamState
 	a.mu.Unlock()
+
+	if rerunFromMessageID != "" {
+		if a.memory == nil {
+			cancel()
+			a.mu.Lock()
+			if current := a.streams[sessionID]; current == streamState {
+				delete(a.streams, sessionID)
+			}
+			a.mu.Unlock()
+			return SessionTurnResponse{}, fmt.Errorf("memory manager is not configured")
+		}
+		if err := a.memory.TruncateSessionFromMessage(sessionID, rerunFromMessageID); err != nil {
+			cancel()
+			a.mu.Lock()
+			if current := a.streams[sessionID]; current == streamState {
+				delete(a.streams, sessionID)
+			}
+			a.mu.Unlock()
+			return SessionTurnResponse{}, err
+		}
+	}
 
 	go a.runSessionStreamLoop(sessionID, streamCtx, queuedStreamTurn{
 		TurnID:      turnID,

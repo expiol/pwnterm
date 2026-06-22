@@ -841,6 +841,86 @@ func TestLoadSessionReturnsLiveCachedDeltas(t *testing.T) {
 	}
 }
 
+func TestTruncateSessionFromMessageRemovesEditedTurnHistory(t *testing.T) {
+	manager := newServiceForTest(t)
+	sessionID := "session-rerun-truncate"
+	firstAPI := api.Message{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "first"}}}
+	secondAPI := api.Message{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "second"}}}
+	if _, _, err := manager.BeginUserTurnForSession(sessionID, firstAPI, firstAPI); err != nil {
+		t.Fatalf("BeginUserTurnForSession(first) error = %v", err)
+	}
+	if _, err := manager.PersistDisplayEventForSession(sessionID, ChatMessage{
+		Type:      "message",
+		ID:        "turn-1-user",
+		TurnID:    "turn-1",
+		Role:      "user",
+		Content:   "first",
+		Timestamp: 1,
+	}); err != nil {
+		t.Fatalf("PersistDisplayEventForSession(first user) error = %v", err)
+	}
+	if _, err := manager.PersistDisplayEventForSession(sessionID, ChatMessage{
+		Type:      "message",
+		ID:        "turn-1-assistant",
+		TurnID:    "turn-1",
+		Role:      "assistant",
+		Content:   "first answer",
+		Timestamp: 2,
+	}); err != nil {
+		t.Fatalf("PersistDisplayEventForSession(first assistant) error = %v", err)
+	}
+	if _, _, err := manager.BeginUserTurnForSession(sessionID, secondAPI, secondAPI); err != nil {
+		t.Fatalf("BeginUserTurnForSession(second) error = %v", err)
+	}
+	if _, err := manager.PersistDisplayEventForSession(sessionID, ChatMessage{
+		Type:      "message",
+		ID:        "turn-2-user",
+		TurnID:    "turn-2",
+		Role:      "user",
+		Content:   "second",
+		Timestamp: 3,
+	}); err != nil {
+		t.Fatalf("PersistDisplayEventForSession(second user) error = %v", err)
+	}
+	if _, err := manager.PersistDisplayEventForSession(sessionID, ChatMessage{
+		Type:      "message",
+		ID:        "turn-2-assistant",
+		TurnID:    "turn-2",
+		Role:      "assistant",
+		Content:   "old second answer",
+		Timestamp: 4,
+	}); err != nil {
+		t.Fatalf("PersistDisplayEventForSession(second assistant) error = %v", err)
+	}
+	if _, err := manager.AddTokenUsage(sessionID, TokenUsageEvent{TurnID: "turn-2", InputTokens: 3, OutputTokens: 4, Timestamp: time.Now().UnixMilli()}); err != nil {
+		t.Fatalf("AddTokenUsage() error = %v", err)
+	}
+
+	if err := manager.TruncateSessionFromMessage(sessionID, "turn-2-user"); err != nil {
+		t.Fatalf("TruncateSessionFromMessage() error = %v", err)
+	}
+
+	loaded, err := manager.LoadSession(sessionID)
+	if err != nil {
+		t.Fatalf("LoadSession() error = %v", err)
+	}
+	if len(loaded.Messages) != 2 {
+		t.Fatalf("messages = %#v, want first turn only", loaded.Messages)
+	}
+	if loaded.Messages[0].Content != "first" || loaded.Messages[1].Content != "first answer" {
+		t.Fatalf("messages = %#v, want first turn preserved", loaded.Messages)
+	}
+	if len(loaded.APIMessages) != 1 || !strings.Contains(apiMessageText(loaded.APIMessages[0]), "first") {
+		t.Fatalf("api messages = %#v, want first user context only", loaded.APIMessages)
+	}
+	if strings.Contains(apiMessageText(loaded.APIMessages[0]), "second") {
+		t.Fatalf("api messages retained edited turn: %#v", loaded.APIMessages)
+	}
+	if loaded.Usage.TotalTokens != 0 {
+		t.Fatalf("usage = %#v, want edited turn usage removed", loaded.Usage)
+	}
+}
+
 func TestTokenUsagePersistsAndSummarizes(t *testing.T) {
 	manager := newServiceForTest(t)
 	session := manager.StartSession()

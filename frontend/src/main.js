@@ -85,6 +85,7 @@ const state = {
   memoryLoading: false,
   status: '',
   composerText: '',
+  composerRerun: null,
   composerComposing: false,
   composerCompositionEndAt: 0,
   attachments: [],
@@ -1463,10 +1464,13 @@ function renderMessage(message) {
   const content = role === 'system' ? localizeBackendText(message.content || '') : message.content || '';
   const streaming = activeSessionRunning() && message.id === streamingMessageIdForActiveSession();
   const reusable = role === 'user' && String(message.content || '').trim();
+  const reuseAttrs = reusable
+    ? `data-reuse-prompt="${escapeAttr(message.content || '')}" data-rerun-message-id="${escapeAttr(message.id || '')}" data-rerun-session-id="${escapeAttr(message.sessionId || '')}" role="button" tabindex="0" title="${escapeAttr(t('chat.reuseInput'))}"`
+    : '';
   return `
     <article class="message ${escapeHtml(role)} ${reusable ? 'reusable' : ''}" data-message-id="${escapeAttr(message.id || '')}">
       <div class="avatar">${role === 'assistant' ? 'AI' : role === 'user' ? 'OP' : 'SYS'}</div>
-      <div class="bubble" ${reusable ? `data-reuse-prompt="${escapeAttr(message.content || '')}" role="button" tabindex="0" title="${escapeAttr(t('chat.reuseInput'))}"` : ''}>
+      <div class="bubble" ${reuseAttrs}>
         <div class="message-meta">
           <strong>${title}</strong>
           <span>${formatTime(message.timestamp)}</span>
@@ -2775,6 +2779,7 @@ function bindShellEvents() {
       state.activeAgentToolUseId = '';
       state.agentPanelOpen = false;
       state.evidencePanelOpen = false;
+      state.composerRerun = null;
       await loadEvidence(session.id || '', true, { silent: true });
       await refreshSessions();
       render({ stickToBottom: true });
@@ -2800,6 +2805,7 @@ function bindShellEvents() {
         state.evidence = [];
         state.evidenceLoadedForSession = '';
         state.evidencePanelOpen = false;
+        state.composerRerun = null;
         setQueuedTurnsForSession(id, []);
       }
       const nextUsage = { ...state.sessionUsageById };
@@ -2919,6 +2925,7 @@ function bindChatEvents() {
       if (!promptEl) return;
       promptEl.value = button.dataset.sample || '';
       state.composerText = promptEl.value;
+      state.composerRerun = null;
       updateCommandState();
       updateComposerAssist();
       promptEl.focus();
@@ -2926,7 +2933,11 @@ function bindChatEvents() {
   });
 
   document.querySelectorAll('[data-reuse-prompt]').forEach((bubble) => {
-    const reuse = () => reusePromptText(bubble.dataset.reusePrompt || '');
+    const reuse = () => reusePromptText(
+      bubble.dataset.reusePrompt || '',
+      bubble.dataset.rerunMessageId || '',
+      bubble.dataset.rerunSessionId || state.activeSessionId || '',
+    );
     bubble.addEventListener('click', reuse);
     bubble.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -3189,16 +3200,24 @@ async function startEmptyConversation() {
   state.evidenceLoadedForSession = state.activeSessionId || '';
   state.evidencePanelOpen = false;
   state.activeTab = 'chat';
+  state.composerRerun = null;
   await refreshSessions();
   render({ stickToBottom: true });
 }
 
-function reusePromptText(text) {
+function reusePromptText(text, messageId = '', sessionId = '') {
   const prompt = String(text || '').trim();
   if (!prompt) return;
   const promptEl = document.querySelector('#prompt');
   if (!promptEl) return;
   state.composerText = prompt;
+  const rerunMessageId = String(messageId || '').trim();
+  state.composerRerun = rerunMessageId
+    ? {
+        messageId: rerunMessageId,
+        sessionId: String(sessionId || state.activeSessionId || '').trim(),
+      }
+    : null;
   promptEl.value = prompt;
   updateCommandState();
   updateComposerAssist();
@@ -3216,9 +3235,25 @@ async function sendPrompt() {
   const submittedAttachments = attachments;
   const sessionId = state.activeSessionId || `session-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const alreadyRunning = !!state.runningSessions[sessionId];
+  const pendingRerun = !alreadyRunning
+    && state.composerRerun
+    && state.composerRerun.sessionId === sessionId
+    && state.composerRerun.messageId
+    ? state.composerRerun
+    : null;
+  const rerunIndex = pendingRerun
+    ? state.messages.findIndex((item) => item.id === pendingRerun.messageId && item.role === 'user')
+    : -1;
+  const rerunDraft = rerunIndex >= 0 ? pendingRerun : null;
+  const previousMessages = rerunDraft ? state.messages.slice() : null;
 
   state.activeSessionId = sessionId;
   if (state.evidenceLoadedForSession !== sessionId) {
+    state.evidence = [];
+    state.evidenceLoadedForSession = '';
+  }
+  if (rerunDraft) {
+    state.messages = state.messages.slice(0, rerunIndex);
     state.evidence = [];
     state.evidenceLoadedForSession = '';
   }
@@ -3229,16 +3264,21 @@ async function sendPrompt() {
   state.commandMenuOpen = false;
   state.commandIndex = 0;
   state.composerText = '';
+  state.composerRerun = null;
   state.attachments = [];
   state.dragActive = false;
   promptEl.value = '';
   render({ stickToBottom: true });
   try {
-    const response = await backend.SubmitSessionTurn({
+    const request = {
       sessionId,
       prompt,
       attachments,
-    });
+    };
+    if (rerunDraft) {
+      request.rerunFromMessageId = rerunDraft.messageId;
+    }
+    const response = await backend.SubmitSessionTurn(request);
     if (response?.sessionId && response.sessionId !== state.activeSessionId) {
       setSessionRunning(sessionId, false);
       setStreamingMessageForSession(sessionId, '');
@@ -3258,6 +3298,12 @@ async function sendPrompt() {
     if (!alreadyRunning) {
       setSessionRunning(sessionId, false);
       setStreamingMessageForSession(sessionId, '');
+    }
+    if (previousMessages) {
+      state.messages = previousMessages;
+      state.composerRerun = rerunDraft;
+      state.composerText = prompt;
+      promptEl.value = prompt;
     }
     state.attachments = submittedAttachments;
     state.messages.push({
@@ -4393,6 +4439,7 @@ function applySlashCommand(commandText) {
   const next = `${commandText} ${withoutQuery}`.replace(/\s+$/, ' ');
   promptEl.value = next;
   state.composerText = next;
+  state.composerRerun = null;
   state.commandMenuOpen = false;
   state.commandIndex = 0;
   updateComposerAssist();

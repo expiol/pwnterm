@@ -104,6 +104,88 @@ func (s *Service) DeleteSession(id string) error {
 	return err
 }
 
+func (s *Service) TruncateSessionFromMessage(sessionID, messageID string) error {
+	if !ValidSessionID(sessionID) {
+		return fmt.Errorf("invalid session id")
+	}
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return fmt.Errorf("message id is required")
+	}
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var chatRowID int64
+	var role string
+	var targetTimestamp int64
+	if err := tx.QueryRowContext(ctx, `SELECT id, role, timestamp FROM messages WHERE session_id = ? AND kind = 'chat' AND message_id = ? AND message_type = 'message' ORDER BY id DESC LIMIT 1`, sessionID, messageID).Scan(&chatRowID, &role, &targetTimestamp); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("message to rerun was not found")
+		}
+		return err
+	}
+	if role != "user" {
+		return fmt.Errorf("only user messages can be rerun")
+	}
+
+	deleteFromID := chatRowID
+	deleteFromTimestamp := targetTimestamp
+	var previousID int64
+	var previousKind, previousRole string
+	var previousTimestamp int64
+	err = tx.QueryRowContext(ctx, `SELECT id, kind, role, timestamp FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT 1`, sessionID, chatRowID).Scan(&previousID, &previousKind, &previousRole, &previousTimestamp)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil && previousKind == "api" && previousRole == "user" {
+		deleteFromID = previousID
+		deleteFromTimestamp = previousTimestamp
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM message_artifacts WHERE session_id = ? AND message_row_id >= ?`, sessionID, deleteFromID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE session_id = ? AND id >= ?`, sessionID, deleteFromID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM message_fts WHERE session_id = ?`, sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO message_fts(session_id, message_id, content)
+		SELECT session_id, message_id, content FROM messages WHERE session_id = ? AND content <> ''`, sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM usage_events WHERE session_id = ? AND timestamp >= ?`, sessionID, deleteFromTimestamp); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM evidence_entries WHERE session_id = ? AND timestamp >= ?`, sessionID, deleteFromTimestamp); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_summaries WHERE session_id = ? AND created_at >= ?`, sessionID, deleteFromTimestamp); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM memory_fts WHERE memory_id IN (SELECT id FROM memories WHERE source_session_id = ? AND scope = 'session' AND created_at >= ? AND deleted_at = 0)`, sessionID, deleteFromTimestamp); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM memory_vec WHERE memory_id IN (SELECT id FROM memories WHERE source_session_id = ? AND scope = 'session' AND created_at >= ? AND deleted_at = 0)`, sessionID, deleteFromTimestamp); err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `UPDATE memories SET deleted_at = ?, updated_at = ? WHERE source_session_id = ? AND scope = 'session' AND created_at >= ? AND deleted_at = 0`, now, now, sessionID, deleteFromTimestamp); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.setCurrentSessionID(sessionID)
+	_ = s.touchSession(ctx, sessionID, now)
+	return nil
+}
+
 func (s *Service) BeginUserTurnForSession(sessionID string, historyMessage api.Message, requestMessage api.Message) (string, []api.Message, error) {
 	ctx := context.Background()
 	if strings.TrimSpace(sessionID) == "" {
