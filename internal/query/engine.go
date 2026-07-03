@@ -626,7 +626,7 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 				Message: map[string]any{
 					"tool_name":   result.ToolName,
 					"tool_use_id": result.ToolUseID,
-					"content":     result.Content,
+					"content":     result.DisplayContent(),
 				},
 				SessionID: e.sessionID,
 				UUID:      generateUUID(),

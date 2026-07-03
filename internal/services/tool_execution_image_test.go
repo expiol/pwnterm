@@ -81,3 +81,35 @@ func TestToolResultAPIContent(t *testing.T) {
 		t.Fatalf("expected block array for image content, got %T", withImg)
 	}
 }
+
+func TestToolResultMessageProjectionForImage(t *testing.T) {
+	msg := ToolResultMessage{
+		ToolUseID: "t1",
+		Content:   "[image output]",
+		Images:    []ToolResultImage{{MediaType: "image/png", Data: "AAAA"}},
+	}
+
+	if msg.DisplayContent() != "[image output: image/png]" {
+		t.Fatalf("display content = %q", msg.DisplayContent())
+	}
+	if msg.EvidenceContent() != "[image output: image/png]" {
+		t.Fatalf("evidence content = %q", msg.EvidenceContent())
+	}
+	if _, ok := msg.APIContent().([]map[string]any); !ok {
+		t.Fatalf("API content = %T, want block array", msg.APIContent())
+	}
+}
+
+func TestToolExecutionResultProjectionForImage(t *testing.T) {
+	result := ToolExecutionResult{
+		Content: "[image output]",
+		Images:  []ToolResultImage{{MediaType: "image/jpeg", Data: "ZZ"}},
+	}
+
+	if result.DisplayContent() != "[image output: image/jpeg]" {
+		t.Fatalf("display content = %q", result.DisplayContent())
+	}
+	if result.EvidenceContent() != "[image output: image/jpeg]" {
+		t.Fatalf("evidence content = %q", result.EvidenceContent())
+	}
+}

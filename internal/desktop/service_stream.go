@@ -677,8 +677,10 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, 
 					a.registerBackgroundAgentToolUse(sessionID, turnID, result.ToolUseID, taskID, toolDescriptionFromInput(result.ToolInput))
 				}
 			}
+			displayContent := result.DisplayContent()
+			evidenceContent := result.EvidenceContent()
 			if a.memory != nil {
-				_, _, _ = a.memory.RecordToolEvidence(sessionID, turnID, result.ToolName, string(result.ToolInput), result.Content, result.IsError)
+				_, _, _ = a.memory.RecordToolEvidence(sessionID, turnID, result.ToolName, string(result.ToolInput), evidenceContent, result.IsError)
 				obsType := memory.ObservationToolResult
 				if result.IsError {
 					obsType = memory.ObservationError
@@ -688,7 +690,7 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, 
 					Role:      "tool",
 					ToolName:  result.ToolName,
 					ToolInput: string(result.ToolInput),
-					Text:      result.Content,
+					Text:      evidenceContent,
 				})
 			}
 			a.emitChatEventForSession(sessionID, ChatMessage{
@@ -699,7 +701,7 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, 
 				ToolName:  result.ToolName,
 				ToolUseID: result.ToolUseID,
 				ToolInput: string(result.ToolInput),
-				Content:   result.Content,
+				Content:   displayContent,
 				IsError:   result.IsError,
 				Timestamp: time.Now().UnixMilli(),
 			})
@@ -722,7 +724,7 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, 
 		block := api.ContentBlock{
 			Type:      "tool_result",
 			ToolUseID: message.ToolUseID,
-			Content:   services.ToolResultAPIContent(message),
+			Content:   message.APIContent(),
 		}
 		results = append(results, api.Message{
 			Role:    message.Role,

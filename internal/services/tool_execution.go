@@ -74,6 +74,18 @@ type ToolExecutionResult struct {
 	DurationMs int64
 }
 
+// DisplayContent is the human-readable projection of a tool result. It keeps
+// structured payloads representable in UI, logs, and SDK events without
+// requiring callers to inspect image/content-block internals.
+func (r ToolExecutionResult) DisplayContent() string {
+	return toolResultDisplayContent(r.Content, r.Images)
+}
+
+// EvidenceContent is the text projection used by memory and evidence paths.
+func (r ToolExecutionResult) EvidenceContent() string {
+	return r.DisplayContent()
+}
+
 // ToolResultMessage is the package-neutral tool_result message returned by the
 // shared executor.
 type ToolResultMessage struct {
@@ -82,6 +94,24 @@ type ToolResultMessage struct {
 	Content   string
 	Images    []ToolResultImage
 	IsError   bool
+}
+
+// APIContent returns the provider-facing projection of the tool_result content.
+func (m ToolResultMessage) APIContent() any {
+	if len(m.Images) == 0 {
+		return m.Content
+	}
+	return toolResultContentBlocks(m)
+}
+
+// DisplayContent is the human-readable projection of the tool_result content.
+func (m ToolResultMessage) DisplayContent() string {
+	return toolResultDisplayContent(m.Content, m.Images)
+}
+
+// EvidenceContent is the text projection used by memory and evidence paths.
+func (m ToolResultMessage) EvidenceContent() string {
+	return m.DisplayContent()
 }
 
 // ToolExecutionService is the single execution path for provider tool_use
@@ -147,10 +177,7 @@ func toolResultMap(message ToolResultMessage) map[string]any {
 // field: a plain string when there are no images, or an Anthropic content-block
 // array (text + image blocks) when the tool emitted one or more images.
 func ToolResultAPIContent(message ToolResultMessage) any {
-	if len(message.Images) == 0 {
-		return message.Content
-	}
-	return toolResultContentBlocks(message)
+	return message.APIContent()
 }
 
 // toolResultContentBlocks builds an Anthropic content-block array combining the
@@ -171,6 +198,24 @@ func toolResultContentBlocks(message ToolResultMessage) []map[string]any {
 		})
 	}
 	return blocks
+}
+
+func toolResultDisplayContent(content string, images []ToolResultImage) string {
+	if len(images) == 0 {
+		return content
+	}
+	types := make([]string, 0, len(images))
+	for _, image := range images {
+		mediaType := strings.TrimSpace(image.MediaType)
+		if mediaType == "" {
+			mediaType = "image"
+		}
+		types = append(types, mediaType)
+	}
+	if text := strings.TrimSpace(content); text != "" && text != "[image output]" {
+		return text + "\n[image output: " + strings.Join(types, ", ") + "]"
+	}
+	return "[image output: " + strings.Join(types, ", ") + "]"
 }
 
 func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBlock, options ToolExecutionOptions) ToolExecutionResult {

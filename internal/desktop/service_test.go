@@ -21,7 +21,7 @@ import (
 
 type desktopFakeTool struct {
 	name     string
-	output   string
+	output   any
 	maxChars int
 }
 
@@ -503,6 +503,61 @@ func TestRunStreamToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	}
 	if emitted[0].Content != content {
 		t.Fatalf("UI content differs from API content")
+	}
+}
+
+func TestRunStreamToolUseBatchProjectsImageResult(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:       api.ProviderOpenAI,
+		Model:          "gpt-4o-mini",
+		Cwd:            tmp,
+		PermissionMode: desktopPermissionModeFull,
+	})
+	app.auditPath = filepath.Join(tmp, "audit.log")
+	app.memory = newMemoryServiceForTest(t, tmp)
+	session := app.memory.StartSession()
+
+	var emitted []ChatMessage
+	app.events.EmitChat = func(message ChatMessage) {
+		emitted = append(emitted, message)
+	}
+
+	registry := tools.NewToolRegistry()
+	registry.Register(desktopFakeTool{
+		name:   "ScreenshotTool",
+		output: "data:image/png;base64,AAAA",
+	})
+
+	messages := app.runStreamToolUseBatch(context.Background(), session.ID, "turn-1", "", registry, []api.ContentBlock{{
+		Type:  "tool_use",
+		ID:    "call_1",
+		Name:  "ScreenshotTool",
+		Input: json.RawMessage(`{}`),
+	}})
+
+	if len(messages) != 1 {
+		t.Fatalf("messages len = %d, want 1", len(messages))
+	}
+	content, ok := messages[0].Content[0].Content.([]map[string]any)
+	if !ok {
+		t.Fatalf("API content = %T, want structured content blocks", messages[0].Content[0].Content)
+	}
+	foundImage := false
+	for _, block := range content {
+		if block["type"] == "image" {
+			foundImage = true
+		}
+	}
+	if !foundImage {
+		t.Fatalf("API content missing image block: %#v", content)
+	}
+	if len(emitted) != 1 {
+		t.Fatalf("emitted len = %d, want 1", len(emitted))
+	}
+	if emitted[0].Content != "[image output: image/png]" {
+		t.Fatalf("UI content = %q, want image projection", emitted[0].Content)
 	}
 }
 
