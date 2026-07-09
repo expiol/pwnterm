@@ -20,6 +20,7 @@ type VectorStore interface {
 	UpsertMemory(ctx context.Context, memoryID string, vector []float32) error
 	UpsertSummary(ctx context.Context, summaryID string, vector []float32) error
 	SearchMemories(ctx context.Context, vector []float32, limit int) ([]VectorHit, error)
+	DeleteMemory(ctx context.Context, memoryID string) error
 	Available() bool
 }
 
@@ -64,6 +65,16 @@ func (s *LocalVectorStore) UpsertSummary(ctx context.Context, summaryID string, 
 	_, err = s.db.ExecContext(ctx, `INSERT INTO summary_vec(summary_id, embedding, dimensions, updated_at) VALUES(?, ?, ?, ?)
 		ON CONFLICT(summary_id) DO UPDATE SET embedding = excluded.embedding, dimensions = excluded.dimensions, updated_at = excluded.updated_at`,
 		summaryID, blob, len(adjusted), time.Now().UnixMilli())
+	return err
+}
+
+// DeleteMemory removes a memory's vector so deleted records no longer occupy
+// nearest-neighbour slots during search.
+func (s *LocalVectorStore) DeleteMemory(ctx context.Context, memoryID string) error {
+	if !s.Available() {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM memory_vec WHERE memory_id = ?`, memoryID)
 	return err
 }
 

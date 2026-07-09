@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -102,7 +103,10 @@ func (r *sessionRetriever) Retrieve(ctx context.Context, req RetrieveRequest) ([
 		}
 	}
 	if len(degraded) > 0 && len(ranked) == 0 {
-		return nil, nil
+		// Surface the failure instead of silently returning no memories, so the
+		// context preparer/coordinator can flag the turn as degraded rather than
+		// making a search outage look like an empty memory store.
+		return nil, fmt.Errorf("memory retrieval degraded: %s", strings.Join(degraded, "; "))
 	}
 	if len(ranked) > limit {
 		ranked = ranked[:limit]

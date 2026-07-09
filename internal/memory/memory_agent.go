@@ -223,6 +223,21 @@ func (s *Service) GenerateMemoriesFromRun(ctx context.Context, req MemoryExtract
 	return s.applyMemoryWriteActions(ctx, req, result), nil
 }
 
+// retireMemory soft-deletes a memory and removes its search-index entries so a
+// superseded or deleted record neither surfaces in retrieval nor pollutes the
+// vector/lexical top-k.
+func (s *Service) retireMemory(ctx context.Context, id string) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	if s.store != nil {
+		_ = s.store.DeleteMemory(ctx, id)
+	}
+	if s.indexer != nil {
+		_ = s.indexer.DeleteMemoryIndex(ctx, id)
+	}
+}
+
 func (s *Service) applyMemoryWriteActions(ctx context.Context, req MemoryExtractionRequest, result MemoryExtractionResult) MemoryExtractionResult {
 	batchID := "agent-" + time.Now().Format("20060102150405.000000000")
 	s.auditMemoryProposal(ctx, batchID, result)
@@ -238,8 +253,8 @@ func (s *Service) applyMemoryWriteActions(ctx context.Context, req MemoryExtract
 		case memoryActionIgnore, "":
 			continue
 		case memoryActionDelete:
-			if action.ID != "" && s.store != nil {
-				_ = s.store.DeleteMemory(ctx, action.ID)
+			if action.ID != "" {
+				s.retireMemory(ctx, action.ID)
 			}
 			continue
 		case memoryActionUpsert, memoryActionSupersede:
@@ -255,6 +270,11 @@ func (s *Service) applyMemoryWriteActions(ctx context.Context, req MemoryExtract
 		entry = s.mergeDuplicateMemory(ctx, req, entry)
 		if stored, err := s.UpsertMemory(ctx, entry, batchID); err == nil {
 			accepted = append(accepted, stored)
+			// Retire the memory this action explicitly supersedes so stale,
+			// conflicting records do not linger in storage or search.
+			if action.SupersedesID != "" && action.SupersedesID != stored.ID {
+				s.retireMemory(ctx, action.SupersedesID)
+			}
 		} else {
 			rejected = append(rejected, withRejectReason(action, err.Error()))
 		}

@@ -111,14 +111,55 @@ func (s *Service) DeleteMemory(id string) error {
 	if s == nil || s.store == nil {
 		return fmt.Errorf("memory store is not configured")
 	}
-	return s.store.DeleteMemory(context.Background(), id)
+	ctx := context.Background()
+	if err := s.store.DeleteMemory(ctx, id); err != nil {
+		return err
+	}
+	// Drop the FTS/vector index entries so the deleted memory stops polluting
+	// lexical and nearest-neighbour search results.
+	if s.indexer != nil {
+		_ = s.indexer.DeleteMemoryIndex(ctx, id)
+	}
+	return nil
 }
 
 func (s *Service) UndoMemoryBatch(batchID string) error {
 	if s == nil || s.store == nil {
 		return fmt.Errorf("memory store is not configured")
 	}
-	return s.store.UndoMemoryBatch(context.Background(), batchID)
+	ctx := context.Background()
+	ids := s.memoryIDsForBatch(ctx, batchID)
+	if err := s.store.UndoMemoryBatch(ctx, batchID); err != nil {
+		return err
+	}
+	if s.indexer != nil {
+		for _, id := range ids {
+			_ = s.indexer.DeleteMemoryIndex(ctx, id)
+		}
+	}
+	return nil
+}
+
+// memoryIDsForBatch returns the live memory IDs belonging to a batch, used to
+// clean their search-index entries when the batch is undone.
+func (s *Service) memoryIDsForBatch(ctx context.Context, batchID string) []string {
+	if s.db == nil || strings.TrimSpace(batchID) == "" {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM memories WHERE batch_id = ? AND deleted_at = 0`, batchID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return ids
+		}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func (s *Service) UndoLatestMemoryBatch() (string, error) {

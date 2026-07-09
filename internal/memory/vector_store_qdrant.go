@@ -101,6 +101,31 @@ func (s *QdrantVectorStore) SearchMemories(ctx context.Context, vector []float32
 	return out, nil
 }
 
+// DeleteMemory removes a memory point from the Qdrant collection so deleted
+// records stop appearing in similarity search.
+func (s *QdrantVectorStore) DeleteMemory(ctx context.Context, memoryID string) error {
+	if !s.Available() {
+		return nil
+	}
+	if err := s.ensureCollections(ctx); err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]any{"points": []string{memoryID}})
+	req, err := s.request(ctx, http.MethodPost, fmt.Sprintf("/collections/%s/points/delete?wait=true", qdrantMemoryCollection), body)
+	if err != nil {
+		return err
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("qdrant delete failed: %s", resp.Status)
+	}
+	return nil
+}
+
 func (s *QdrantVectorStore) ensureCollections(ctx context.Context) error {
 	s.once.Do(func() {
 		s.initErr = s.ensureCollection(ctx, qdrantMemoryCollection)

@@ -49,6 +49,11 @@ func (i *sqliteIndexer) DeleteMemoryIndex(ctx context.Context, memoryID string) 
 	}
 	_, _ = i.service.db.ExecContext(ctx, `DELETE FROM memory_fts WHERE memory_id = ?`, memoryID)
 	_, _ = i.service.db.ExecContext(ctx, `DELETE FROM memory_vec WHERE memory_id = ?`, memoryID)
+	// Also purge the configured vector backend (e.g. Qdrant) whose vectors do
+	// not live in the local memory_vec table.
+	if i.service.vectorStore != nil {
+		_ = i.service.vectorStore.DeleteMemory(ctx, memoryID)
+	}
 	return nil
 }
 
