@@ -147,8 +147,14 @@ type RemoteAgentTaskState struct {
 }
 
 // TaskState is a union of concrete task state types.
+//
+// Clone returns an independent copy so the task registry can hand callers a
+// stable snapshot while background execution mutates the canonical record. It
+// is the mechanism that keeps concurrent reads (status polling, PeekTask) free
+// of data races with the executor's writes.
 type TaskState interface {
 	GetBase() *TaskStateBase
+	Clone() TaskState
 }
 
 func (t *LocalAgentTaskState) GetBase() *TaskStateBase {
@@ -161,6 +167,33 @@ func (t *LocalShellTaskState) GetBase() *TaskStateBase {
 
 func (t *RemoteAgentTaskState) GetBase() *TaskStateBase {
 	return &t.TaskStateBase
+}
+
+// Clone returns a shallow copy of the task state. Scalar lifecycle fields
+// (status, result, error, timestamps) are copied by value, which is what the
+// registry needs to isolate readers from concurrent writes.
+func (t *LocalAgentTaskState) Clone() TaskState {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
+}
+
+func (t *LocalShellTaskState) Clone() TaskState {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
+}
+
+func (t *RemoteAgentTaskState) Clone() TaskState {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
 }
 
 func IsLocalAgentTask(task any) bool {

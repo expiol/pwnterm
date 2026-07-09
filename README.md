@@ -101,8 +101,8 @@ make tools    # install golangci-lint
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same gate on every push and pull
-request: formatting, `go vet`, build, race-enabled tests with coverage, and
-`golangci-lint`.
+request: formatting, `go vet`, build, tests with coverage, a race-detector test
+job, and `golangci-lint`.
 
 ### Linting
 

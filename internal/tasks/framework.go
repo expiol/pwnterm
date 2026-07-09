@@ -53,22 +53,27 @@ func (r *Registry) Unregister(taskID string) {
 	delete(r.output, taskID)
 }
 
-// Get retrieves a task by ID.
+// Get retrieves a snapshot of a task by ID. The returned value is a clone, so
+// callers can read it safely while the executor mutates the canonical record.
 func (r *Registry) Get(taskID string) TaskState {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	return r.tasks[taskID]
+	task := r.tasks[taskID]
+	if task == nil {
+		return nil
+	}
+	return task.Clone()
 }
 
-// GetAll returns all tasks.
+// GetAll returns cloned snapshots of all tasks.
 func (r *Registry) GetAll() map[string]TaskState {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	result := make(map[string]TaskState)
+	result := make(map[string]TaskState, len(r.tasks))
 	for k, v := range r.tasks {
-		result[k] = v
+		result[k] = v.Clone()
 	}
 	return result
 }

@@ -59,16 +59,22 @@ func (e *Executor) ExecuteLocalAgent(ctx context.Context, task *LocalAgentTaskSt
 		}()
 
 		result, err := handler(execCtx, task)
-		if err != nil {
-			task.Error = err.Error()
-			task.Status = TaskStatusFailed
-		} else {
-			task.Result = result
-			task.Status = TaskStatusCompleted
-		}
-		now := time.Now()
-		task.EndTime = &now
-		_ = e.saveTask(task)
+		// Publish the terminal state through the registry so the write is
+		// serialized against readers holding cloned snapshots.
+		e.finishTask(task.ID, func(base *TaskStateBase, ts TaskState) {
+			if agent, ok := ts.(*LocalAgentTaskState); ok {
+				if err != nil {
+					agent.Error = err.Error()
+				} else {
+					agent.Result = result
+				}
+			}
+			if err != nil {
+				base.Status = TaskStatusFailed
+			} else {
+				base.Status = TaskStatusCompleted
+			}
+		})
 	}()
 
 	return nil
@@ -94,16 +100,20 @@ func (e *Executor) ExecuteLocalShell(ctx context.Context, task *LocalShellTaskSt
 		}()
 
 		exitCode, err := handler(execCtx, task)
-		if err != nil {
-			task.Error = err.Error()
-			task.Status = TaskStatusFailed
-		} else {
-			task.ExitCode = exitCode
-			task.Status = TaskStatusCompleted
-		}
-		now := time.Now()
-		task.EndTime = &now
-		_ = e.saveTask(task)
+		e.finishTask(task.ID, func(base *TaskStateBase, ts TaskState) {
+			if shell, ok := ts.(*LocalShellTaskState); ok {
+				if err != nil {
+					shell.Error = err.Error()
+				} else {
+					shell.ExitCode = exitCode
+				}
+			}
+			if err != nil {
+				base.Status = TaskStatusFailed
+			} else {
+				base.Status = TaskStatusCompleted
+			}
+		})
 	}()
 
 	return nil
@@ -129,20 +139,33 @@ func (e *Executor) ExecuteRemoteAgent(ctx context.Context, task *RemoteAgentTask
 			e.mu.Unlock()
 		}()
 
-		result, err := handler(execCtx, task)
-		if err != nil {
-			task.Error = err.Error()
-			task.Status = TaskStatusFailed
-		} else {
-			task.Status = TaskStatusCompleted
-			_ = result
-		}
-		now := time.Now()
-		task.EndTime = &now
-		_ = e.saveTask(task)
+		_, err := handler(execCtx, task)
+		e.finishTask(task.ID, func(base *TaskStateBase, ts TaskState) {
+			if remote, ok := ts.(*RemoteAgentTaskState); ok && err != nil {
+				remote.Error = err.Error()
+			}
+			if err != nil {
+				base.Status = TaskStatusFailed
+			} else {
+				base.Status = TaskStatusCompleted
+			}
+		})
 	}()
 
 	return nil
+}
+
+// finishTask applies a terminal-state mutation to the canonical task record
+// under the registry write lock and stamps the end time, keeping the write
+// ordered with respect to snapshot reads.
+func (e *Executor) finishTask(taskID string, mutate func(base *TaskStateBase, ts TaskState)) {
+	now := time.Now()
+	_ = e.registry.Update(taskID, func(ts TaskState) TaskState {
+		base := ts.GetBase()
+		mutate(base, ts)
+		base.EndTime = &now
+		return ts
+	})
 }
 
 // KillTask kills a running task.
@@ -336,6 +359,15 @@ func (m *Manager) RetrieveTask(id string) (any, error) {
 		return nil, fmt.Errorf("task %s is still running", id)
 	}
 
+	// Persist the retrieval flags on the canonical record (agentTask is a
+	// read-only snapshot), then notify with the snapshot that carries the result.
+	_ = m.registry.Update(id, func(ts TaskState) TaskState {
+		if a, ok := ts.(*LocalAgentTaskState); ok {
+			a.Retrieved = true
+			a.Notified = true
+		}
+		return ts
+	})
 	agentTask.Retrieved = true
 	agentTask.Notified = true
 	m.notifyTaskRetrieved(agentTask)
