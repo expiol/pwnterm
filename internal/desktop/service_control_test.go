@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	"autopentest-go/internal/types"
 )
 
 func TestDesktopControlPlanGoalAndCron(t *testing.T) {
@@ -119,5 +121,44 @@ func TestExitPlanModePermissionRequestIsSessionScopedAndNotPersistable(t *testin
 		if rule.ToolName == "ExitPlanMode" {
 			t.Fatalf("permission rules = %#v, want no persisted plan approval rule", app.settings.PermissionRules)
 		}
+	}
+}
+
+// TestExitPlanModeNeverRestoresToPlan guards the restoration edge case where the
+// captured pre-plan mode is itself "plan": exiting must still land on a real,
+// non-plan mode rather than leaving the manager stuck in plan mode.
+func TestExitPlanModeNeverRestoresToPlan(t *testing.T) {
+	app := newTestService(t)
+	app.settings.Cwd = t.TempDir()
+	app.configurePermissionManagerLocked()
+
+	app.mu.Lock()
+	app.planMode = true
+	app.prePlanMode = types.PermissionModePlan
+	app.permissionManager.SetMode(types.PermissionModePlan)
+	app.mu.Unlock()
+
+	requests := make(chan DesktopPermissionRequest, 1)
+	app.SetEventSink(EventSink{
+		EmitPermissionRequest: func(request DesktopPermissionRequest) { requests <- request },
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := app.ExitPlanMode(context.Background(), "final plan")
+		done <- err
+	}()
+
+	request := <-requests
+	if err := app.RespondPermission(DesktopPermissionDecision{RequestID: request.ID, Decision: "allow"}); err != nil {
+		t.Fatalf("RespondPermission() error = %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("ExitPlanMode() error = %v", err)
+	}
+	if got := app.permissionManager.GetMode(); got == types.PermissionModePlan {
+		t.Fatalf("mode after ExitPlanMode = %q, want a non-plan mode", got)
+	}
+	if app.GetPlanModeState().Active {
+		t.Fatal("plan mode still active after ExitPlanMode")
 	}
 }

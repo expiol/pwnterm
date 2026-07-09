@@ -169,8 +169,13 @@ func (a *Service) ExitPlanMode(ctx context.Context, planSummary string) (bool, e
 	if a.permissionManager == nil {
 		a.configurePermissionManagerLocked()
 	}
+	// Restore the pre-plan mode, guarding against ever leaving the manager stuck
+	// in plan mode (mirrors SetPlanModeEnabled's restoration logic).
 	mode := a.prePlanMode
-	if mode == "" {
+	if mode == "" || mode == types.PermissionModePlan {
+		mode = toInternalPermissionMode(a.withResolvedDefaults(a.settings).PermissionMode)
+	}
+	if mode == "" || mode == types.PermissionModePlan {
 		mode = types.PermissionModeDefault
 	}
 	a.permissionManager.SetMode(mode)
