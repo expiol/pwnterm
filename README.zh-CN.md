@@ -30,10 +30,22 @@ cd frontend && npm install && cd ..
 wails dev
 ```
 
+也可以使用 Makefile 封装：
+
+```bash
+make desktop-dev
+```
+
 构建生产桌面包：
 
 ```bash
 wails build
+```
+
+或：
+
+```bash
+make desktop-build
 ```
 
 ### CLI
@@ -101,6 +113,21 @@ make cli
 
 ```bash
 go run ./cmd/cli --help
+```
+
+### 开发检查
+
+根目录的 Wails package 会嵌入 `frontend/dist`，因此 fresh clone 后可以先运行不依赖桌面前端产物的后端检查：
+
+```bash
+make build
+make test
+```
+
+如需验证包括根目录桌面 package 在内的所有 Go package，先构建前端产物：
+
+```bash
+make test-all
 ```
 
 ## 配置

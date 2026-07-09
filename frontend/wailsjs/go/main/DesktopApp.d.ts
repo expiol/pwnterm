@@ -50,9 +50,9 @@ export function ListMemories():Promise<Array<memory.Entry>>;
 
 export function ListSessions():Promise<Array<memory.ChatSessionSummary>>;
 
-export function OpenSession(arg1:string):Promise<memory.ChatSession>;
-
 export function OpenMessageArtifact(arg1:string,arg2:string):Promise<memory.MessageArtifact>;
+
+export function OpenSession(arg1:string):Promise<memory.ChatSession>;
 
 export function PickAttachmentFiles():Promise<Array<desktop.ChatAttachment>>;
 

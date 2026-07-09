@@ -38,6 +38,7 @@ type SessionTurnRequest = desktop.SessionTurnRequest
 type SessionTurnResponse = desktop.SessionTurnResponse
 type ChatSessionSummary = memory.ChatSessionSummary
 type ChatSession = memory.ChatSession
+type MessageArtifact = memory.MessageArtifact
 type TokenUsage = memory.TokenUsage
 type TokenUsageDay = memory.TokenUsageDay
 type TokenUsageSummary = memory.TokenUsageSummary
@@ -164,6 +165,10 @@ func (a *DesktopApp) ListSessions() ([]ChatSessionSummary, error) {
 
 func (a *DesktopApp) OpenSession(id string) (ChatSession, error) {
 	return a.service.OpenSession(id)
+}
+
+func (a *DesktopApp) OpenMessageArtifact(sessionID string, artifactID string) (MessageArtifact, error) {
+	return a.service.OpenMessageArtifact(sessionID, artifactID)
 }
 
 func (a *DesktopApp) DeleteSession(id string) error {

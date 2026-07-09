@@ -281,16 +281,23 @@ func (a *App) runPrintMode() error {
 	}
 
 	// Collect and display results
+	var queryErr error
 	for msg := range output {
 		switch m := msg.(type) {
 		case query.SDKMessage:
 			a.printSDKMessage(m)
+			if errText := sdkSystemErrorText(m.Message); errText != "" && queryErr == nil {
+				queryErr = fmt.Errorf("%s", errText)
+			}
 		case query.ResultMessage:
 			a.printResultMessage(m)
+			if m.IsError && queryErr == nil {
+				queryErr = fmt.Errorf("%s", resultErrorText(m))
+			}
 		}
 	}
 
-	return nil
+	return queryErr
 }
 
 // runInteractiveMode runs the interactive UI.
@@ -390,6 +397,34 @@ func (a *App) printResultMessage(msg query.ResultMessage) {
 	fmt.Printf("Turns: %d\n", msg.NumTurns)
 	fmt.Printf("Cost: $%.6f\n", msg.TotalCostUsd)
 	fmt.Printf("Tokens: %d input, %d output\n", msg.Usage.InputTokens, msg.Usage.OutputTokens)
+}
+
+func sdkSystemErrorText(message any) string {
+	data, err := json.Marshal(message)
+	if err != nil {
+		return ""
+	}
+	var payload struct {
+		Subtype string `json:"subtype"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return ""
+	}
+	if payload.Subtype != "error" {
+		return ""
+	}
+	return strings.TrimSpace(payload.Error)
+}
+
+func resultErrorText(msg query.ResultMessage) string {
+	if text := strings.TrimSpace(msg.Result); text != "" {
+		return text
+	}
+	if subtype := strings.TrimSpace(msg.Subtype); subtype != "" {
+		return subtype
+	}
+	return "query failed"
 }
 
 // registerCommands registers all built-in commands.

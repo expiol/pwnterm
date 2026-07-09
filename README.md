@@ -42,10 +42,22 @@ cd frontend && npm install && cd ..
 wails dev
 ```
 
+Or use the Makefile wrapper:
+
+```bash
+make desktop-dev
+```
+
 Build a production desktop package with:
 
 ```bash
 wails build
+```
+
+Or:
+
+```bash
+make desktop-build
 ```
 
 ### CLI
@@ -115,6 +127,23 @@ Run without building:
 
 ```bash
 go run ./cmd/cli --help
+```
+
+### Developer checks
+
+The root Wails package embeds `frontend/dist`, so fresh clones can run the
+backend checks without building desktop assets first:
+
+```bash
+make build
+make test
+```
+
+To verify every Go package including the root desktop package, build the
+frontend assets first:
+
+```bash
+make test-all
 ```
 
 ## Configuration

@@ -94,12 +94,12 @@ export function ListSessions() {
   return window['go']['main']['DesktopApp']['ListSessions']();
 }
 
-export function OpenSession(arg1) {
-  return window['go']['main']['DesktopApp']['OpenSession'](arg1);
-}
-
 export function OpenMessageArtifact(arg1, arg2) {
   return window['go']['main']['DesktopApp']['OpenMessageArtifact'](arg1, arg2);
+}
+
+export function OpenSession(arg1) {
+  return window['go']['main']['DesktopApp']['OpenSession'](arg1);
 }
 
 export function PickAttachmentFiles() {
