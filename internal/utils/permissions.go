@@ -198,7 +198,7 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 	// class rules are evaluated in source-priority order for determinism.
 	for _, source := range ruleSourcePriority {
 		for _, rule := range pm.alwaysDenyRules[source] {
-			if pm.matchesRule(toolName, rule, input) {
+			if pm.matchesRule(toolName, rule, input, false) {
 				return &types.PermissionResult{
 					Behavior: types.PermissionBehaviorDeny,
 					Message:  fmt.Sprintf("Denied by rule '%s' from %s", rule, source),
@@ -217,7 +217,7 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 
 	for _, source := range ruleSourcePriority {
 		for _, rule := range pm.alwaysAllowRules[source] {
-			if pm.matchesRule(toolName, rule, input) {
+			if pm.matchesRule(toolName, rule, input, true) {
 				return &types.PermissionResult{
 					Behavior: types.PermissionBehaviorAllow,
 					DecisionReason: &types.PermissionDecisionReason{
@@ -235,7 +235,7 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 
 	for _, source := range ruleSourcePriority {
 		for _, rule := range pm.alwaysAskRules[source] {
-			if pm.matchesRule(toolName, rule, input) {
+			if pm.matchesRule(toolName, rule, input, false) {
 				return &types.PermissionResult{
 					Behavior: types.PermissionBehaviorAsk,
 					Message:  fmt.Sprintf("Rule '%s' from %s requires approval", rule, source),
@@ -275,8 +275,11 @@ func isPlanModeAllowedTool(toolName string) bool {
 // Rule Matching
 // =============================================================================
 
-// matchesRule checks if a tool/input matches a permission rule.
-func (pm *PermissionManager) matchesRule(toolName, rule string, input json.RawMessage) bool {
+// matchesRule checks if a tool/input matches a permission rule. strict is set
+// for allow rules so that command matching uses a conservative token-boundary
+// prefix (never a substring) and refuses to auto-allow compound commands; deny
+// and ask rules stay deliberately broad.
+func (pm *PermissionManager) matchesRule(toolName, rule string, input json.RawMessage, strict bool) bool {
 	// Parse rule (format: "ToolName" or "ToolName(pattern)")
 	if strings.HasPrefix(rule, toolName) {
 		if len(rule) == len(toolName) {
@@ -289,7 +292,7 @@ func (pm *PermissionManager) matchesRule(toolName, rule string, input json.RawMe
 			if idx := strings.LastIndex(pattern, ")"); idx != -1 {
 				pattern = pattern[:idx]
 			}
-			return pm.matchesPattern(pattern, input)
+			return pm.matchesPattern(pattern, input, strict)
 		}
 	}
 
@@ -302,7 +305,7 @@ func (pm *PermissionManager) matchesRule(toolName, rule string, input json.RawMe
 }
 
 // matchesPattern checks if input matches a pattern.
-func (pm *PermissionManager) matchesPattern(pattern string, input json.RawMessage) bool {
+func (pm *PermissionManager) matchesPattern(pattern string, input json.RawMessage, strict bool) bool {
 	// Parse input as map
 	var inputMap map[string]any
 	if err := json.Unmarshal(input, &inputMap); err != nil {
@@ -332,6 +335,13 @@ func (pm *PermissionManager) matchesPattern(pattern string, input json.RawMessag
 			if strings.ContainsAny(cmdPattern, "*?") {
 				return pm.wildcardMatch(cmdPattern, command)
 			}
+			if strict {
+				// Allow rules must not grant more than the exact command
+				// prefix that was approved: require a token-boundary prefix
+				// match and refuse compound commands so an approved `git`
+				// prefix can never silently allow `git x && rm -rf`.
+				return commandAllowPrefixMatch(cmdPattern, command)
+			}
 			return strings.Contains(command, cmdPattern)
 		}
 
@@ -347,6 +357,30 @@ func (pm *PermissionManager) matchesPattern(pattern string, input json.RawMessag
 	}
 
 	return false
+}
+
+// bashChainOperators introduce an additional command into a shell line; a
+// prefix-based allow rule must never auto-approve a command that contains one.
+var bashChainOperators = []string{"&&", "||", ";", "|", "\n", "\r", "`", "$(", "<(", ">("}
+
+// commandAllowPrefixMatch reports whether an allow rule prefix safely covers a
+// concrete shell command. It only matches a single, simple command whose
+// leading token(s) equal the approved prefix on a token boundary.
+func commandAllowPrefixMatch(prefix, command string) bool {
+	prefix = strings.TrimSpace(prefix)
+	command = strings.TrimSpace(command)
+	if prefix == "" || command == "" {
+		return false
+	}
+	for _, op := range bashChainOperators {
+		if strings.Contains(command, op) {
+			return false
+		}
+	}
+	if command == prefix {
+		return true
+	}
+	return strings.HasPrefix(command, prefix+" ")
 }
 
 // wildcardMatch matches a wildcard pattern (supporting * and ?) against s,
