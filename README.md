@@ -2,168 +2,183 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-AutoPentest Go is an agentic assistant for **authorized** offensive-security and
-security-engineering workflows: reconnaissance, attack-surface validation,
-secure code review, incident triage, and report drafting.
+AutoPentest Go is an agentic security workspace for authorized offensive
+security and security engineering.
 
-It ships in two hosts that share the same agent core:
+It provides a Wails desktop app and a Cobra CLI on top of the same tool-using
+LLM runtime. The agent can inspect a codebase, run local tools, manage evidence,
+coordinate background agents, and draft findings through a local permission
+model.
 
-- **Wails desktop app** (`app.go` + `main.go`, with the UI in `frontend/`)
-- **Cobra CLI** (`cmd/cli`)
+> Use AutoPentest Go only on assets you own or are authorized to assess.
 
-The agent drives an LLM in a tool-use loop. It can execute local tools, edit
-files, fetch web content, use LSP context, manage todos, invoke skills from
-`.agents/skills/`, and coordinate background/sub-agent tasks behind an explicit
-permission and bash-command security layer.
+## What it does
 
-> Use this tool only against systems you are explicitly authorized to test.
+- **Reconnaissance orchestration**: drive local CLIs and MCP tools for asset
+  discovery, service validation, crawling, and screenshot workflows.
+- **Attack-surface validation**: combine command output, web context, files, and
+  LSP data into an interactive assessment loop.
+- **Secure code review**: read and edit repository files, search symbols, inspect
+  implementation paths, and summarize security impact.
+- **Incident triage**: collect context, preserve evidence, run repeatable
+  checks, and maintain investigation state.
+- **Report drafting**: turn session context and evidence into clear technical
+  findings.
+- **Extensibility**: add skills from `.agents/skills/`, connect MCP servers, and
+  manage local tool repositories.
 
-## Highlights
+## Interfaces
 
-- Shared agent loop for desktop, CLI, and headless/sub-agent runs.
-- OpenAI-compatible and Anthropic provider support.
-- Local permission model for shell commands and file/tool execution.
-- Desktop session persistence, evidence capture, memory, and token-usage views.
-- MCP, plugin, tool-repository, cron, worktree, and background-task plumbing.
-- Developer gate with formatting, vet, tests, race tests, coverage, and linting.
+### Desktop app
 
-## Architecture
+The desktop app is built with Wails and a Vite frontend.
 
-```text
-                       ┌───────────────────────────────┐
-                       │   internal/agentloop           │
-                       │  shared turn engine:           │
-                       │  model calls, streaming,       │
-                       │  tool-use extraction,          │
-                       │  tool schema conversion,       │
-                       │  stop-hook evaluation          │
-                       └───────────────┬───────────────┘
-              ┌────────────────────────┼────────────────────────┐
-              │                        │                        │
-   internal/cli + internal/ui   internal/desktop       sub-agents / tool-repo
-   Cobra + Bubble Tea           Wails service,         installers
-   via internal/query           sessions, memory,
-                                streaming UI events
-              │                        │
-              └──────────── internal/services: tool execution, compaction,
-                            cron, worktrees, MCP, plugins, OAuth, API helpers ┘
-```
-
-Key packages:
-
-- `internal/agentloop` - shared turn mechanics used by both hosts.
-- `internal/api` - provider-neutral LLM client for Anthropic and
-  OpenAI-compatible APIs.
-- `internal/query` - CLI/headless conversation loop.
-- `internal/desktop` - Wails-free desktop service: settings, sessions,
-  permissions, MCP, streaming turns, tool repositories, background agents, and
-  memory.
-- `internal/tools` - built-in LLM tools: Bash, file read/write/edit/multi-edit,
-  glob, grep, web fetch, todo, task-get, LSP, skill, and the tool registry.
-- `internal/services` - tool execution, conversation compaction, cron,
-  worktrees, plugins, notifications, MCP, OAuth, and API support packages.
-- `internal/memory` - desktop persistent chat and long-term memory
-  (SQLite/FTS/vector), context building, evidence extraction, and redaction.
-- `internal/utils` - bash parsing, command-security analysis, permissions, git,
-  and filesystem helpers.
-- `internal/constants`, `internal/types`, `internal/hooks`, `internal/state`,
-  `internal/tasks`, `internal/vim`, `internal/commands` - supporting domain
-  types, prompts/configuration, lifecycle state, goal mode, task management, and
-  terminal UI behavior.
-
-## Requirements
-
-- Go 1.26+
-- Node.js for the desktop frontend
-- Wails CLI for desktop development/builds
-- Optional: `golangci-lint` for `make lint` / `make check`
-
-## Quick start
+It supports persistent chat sessions, streaming responses, attachments,
+permission prompts, evidence capture, memory management, token usage views, cron
+tasks, MCP servers, and tool repository management.
 
 ```bash
-# CLI
-make cli
-./autopentest-go --help
-
-# Or run directly
-go run ./cmd/cli --help
-
-# Desktop development
 cd frontend && npm install && cd ..
 wails dev
+```
 
-# Desktop production build
+Build a production desktop package with:
+
+```bash
 wails build
+```
+
+### CLI
+
+The CLI is available from `cmd/cli` and supports interactive and print modes.
+
+```bash
+make cli
+./autopentest-go --help
+```
+
+Examples:
+
+```bash
+# Start an interactive session
+./autopentest-go
+
+# Run a single prompt and print the result
+./autopentest-go -p "Review this repository for command-injection risks"
+
+# Select provider and model
+./autopentest-go --provider openai --model gpt-4o -p "Summarize the exposed attack surface"
+
+# Inspect configured MCP servers
+./autopentest-go mcp list
+```
+
+## How it works
+
+```text
+Desktop UI / CLI
+       │
+       ▼
+internal/agentloop
+  model calls · streaming · tool-use extraction · schema conversion · stop hooks
+       │
+       ├── internal/api       Anthropic and OpenAI-compatible clients
+       ├── internal/tools     Bash, files, search, web, LSP, skills, tasks
+       ├── internal/services  execution, compaction, MCP, plugins, cron, OAuth
+       ├── internal/desktop   sessions, settings, permissions, memory, events
+       ├── internal/query     CLI and headless conversation engine
+       └── internal/memory    SQLite/FTS/vector memory, evidence, redaction
+```
+
+The agent loop keeps model interaction separate from tool execution. Hosts
+provide UI and session behavior, while shared services handle permissions,
+compaction, MCP, plugins, worktrees, notifications, and persistence.
+
+## Installation
+
+### Prerequisites
+
+- Go 1.26+
+- Node.js
+- Wails CLI for desktop builds
+- An Anthropic or OpenAI-compatible API key
+
+### Build from source
+
+```bash
+git clone https://github.com/expiol/autopentest-go.git
+cd autopentest-go
+make cli
+```
+
+Run without building:
+
+```bash
+go run ./cmd/cli --help
 ```
 
 ## Configuration
 
-Runtime settings can be provided through the desktop settings UI, local config,
-or environment variables. Common environment variables:
+Configure the runtime through the desktop settings UI, environment variables, or
+project-level config.
 
-- `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`
-- `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`
-- `API_PROVIDER` / `LLM_PROVIDER`
+| Variable | Purpose |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Anthropic API key |
+| `ANTHROPIC_BASE_URL` | Custom Anthropic-compatible endpoint |
+| `OPENAI_API_KEY` | OpenAI or OpenAI-compatible API key |
+| `OPENAI_BASE_URL` | OpenAI-compatible endpoint |
+| `OPENAI_MODEL` | Default OpenAI-compatible model |
+| `AUTOPENTEST_MODEL` | Default model override |
+| `API_PROVIDER`, `LLM_PROVIDER`, `AI_PROVIDER` | Provider selection |
+| `AUTOPENTEST_PERMISSION_MODE` | Tool permission mode |
+| `AUTOPENTEST_VERBOSE`, `AUTOPENTEST_DEBUG` | Runtime diagnostics |
 
-Local runtime state is stored under `.autopentest-go/` and is intentionally
-ignored by Git because it may contain API keys, local audit logs, chat history,
-and machine-specific settings.
+Project overrides can be placed in `.autopentest/project.json`:
 
-## Development workflow
-
-```bash
-make check    # fmt-check + vet + lint + test
-make build    # go build ./...
-make test     # go test ./...
-make race     # go test -race ./...
-make cover    # coverage profile + HTML report
-make lint     # golangci-lint
-make fmt      # gofmt / go fmt
-make tools    # install golangci-lint
-make clean    # remove local build/coverage artifacts
+```json
+{
+  "model": "claude-sonnet-4-20250514",
+  "permissionMode": "default",
+  "allowedTools": ["Read", "Grep", "Glob", "Bash", "WebFetch"],
+  "ignorePatterns": ["frontend/node_modules", "frontend/dist"]
+}
 ```
 
-CI (`.github/workflows/ci.yml`) runs formatting, `go vet`, build, tests with
-coverage, race tests, and `golangci-lint` on pushes and pull requests.
+Application state is stored under `.autopentest-go/`. This includes local
+settings, sessions, audit logs, memory, and evidence exports.
 
-### Linting
+## Tooling model
 
-Linting uses `golangci-lint` with `.golangci.yml`: `errcheck`, `govet`,
-`ineffassign`, `staticcheck`, `unused`, `revive`, `gosec`, `misspell`,
-`bodyclose`, and `errorlint`. `gosec` rules that are inherent to an authorized
-local security tool are excluded with comments in the config rather than hidden
-with inline suppressions.
+AutoPentest Go is not a single scanner. It is a controlled agent runtime that
+can use multiple security and engineering tools.
 
-## Repository hygiene
+Built-in tools include:
 
-The repository is intended to keep source, tests, generated Wails bindings, and
-build metadata, while excluding machine-local state and generated outputs.
+- Shell execution through `Bash`
+- File read, write, edit, glob, and grep tools
+- Web fetch and context retrieval
+- LSP-backed symbol and diagnostics support
+- Todo, task, background-agent, and cron tools
+- Skill discovery and execution
+- MCP tools exposed as `mcp__*`
 
-Ignored examples:
-
-- `.autopentest-go/` - local settings, API keys, audit logs, history, memory.
-- `.agents/tool-repos/` and most `.agents/skills/` installs - local tool/skill
-  clones managed outside the Go module.
-- `frontend/node_modules/`, `frontend/dist/` - frontend dependencies/builds.
-- `build/bin/`, root binaries, coverage files, and scan result JSON output.
-- `.DS_Store`, editor files, `.env*`, keys, logs, and temporary files.
-
-Before publishing or tagging a release, check:
-
-```bash
-git status --short --ignored
-git grep -I -n -E 'sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}' -- .
-```
+Skills live in `.agents/skills/`. Tool repositories can be installed and
+converted into local skills for repeatable workflows.
 
 ## Project layout
 
 ```text
-app.go, main.go        Wails desktop entrypoint
-cmd/cli/               CLI entrypoint
-internal/              application code and tests
-frontend/              Wails/Vite desktop UI
-frontend/wailsjs/      generated Wails JS/TS bindings tracked for the UI
-.agents/               optional agent skills/tool metadata; local clones ignored
-build/                 Wails app icons and platform metadata
-.github/workflows/     CI configuration
+app.go, main.go        Wails desktop entry points
+cmd/cli/               Cobra CLI entry point
+internal/agentloop/    shared turn engine
+internal/api/          model provider clients
+internal/tools/        built-in tool implementations
+internal/services/     execution, MCP, plugins, cron, OAuth, worktrees
+internal/desktop/      desktop service layer
+internal/query/        CLI/headless conversation loop
+internal/memory/       memory, evidence, retrieval, redaction
+frontend/              Wails/Vite desktop frontend
+frontend/wailsjs/      generated Wails bindings
+.agents/               optional skills and tool metadata
 ```
