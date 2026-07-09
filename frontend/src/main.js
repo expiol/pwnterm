@@ -541,6 +541,10 @@ const uiText = {
       evidenceTitle: '证据',
       evidenceEmpty: '当前会话暂无实质性安全证据',
       evidenceToggle: (count) => `证据 ${count}`,
+      evidenceExport: '导出证据（复制为 JSON）',
+      evidenceExported: '证据已复制到剪贴板',
+      evidenceExportEmpty: '当前会话暂无可导出的证据',
+      evidenceDelete: '删除该证据',
     },
     misc: {
       noWorkspace: '未设置工作目录',
@@ -957,6 +961,10 @@ const uiText = {
       evidenceTitle: 'Evidence',
       evidenceEmpty: 'No concrete security evidence in this session yet',
       evidenceToggle: (count) => `Evidence ${count}`,
+      evidenceExport: 'Export evidence (copy as JSON)',
+      evidenceExported: 'Evidence copied to clipboard',
+      evidenceExportEmpty: 'No evidence to export in this session',
+      evidenceDelete: 'Delete this evidence',
     },
     misc: {
       noWorkspace: 'No working directory set',
@@ -1842,7 +1850,10 @@ function renderEvidencePanel() {
           <span class="eyebrow">${escapeHtml(t('settings.evidence'))}</span>
           <h3>${escapeHtml(t('settings.evidenceTitle'))}</h3>
         </div>
-        <button class="history-action" type="button" id="close-evidence-panel" title="${escapeAttr(t('chat.closeAgentPanel'))}" aria-label="${escapeAttr(t('chat.closeAgentPanel'))}">${iconClose()}</button>
+        <div class="evidence-actions">
+          ${items.length ? `<button class="history-action" type="button" id="export-evidence" title="${escapeAttr(t('settings.evidenceExport'))}" aria-label="${escapeAttr(t('settings.evidenceExport'))}">${iconCopy()}</button>` : ''}
+          <button class="history-action" type="button" id="close-evidence-panel" title="${escapeAttr(t('chat.closeAgentPanel'))}" aria-label="${escapeAttr(t('chat.closeAgentPanel'))}">${iconClose()}</button>
+        </div>
       </header>
       <div class="evidence-list">
         ${items.length ? items.map(renderEvidenceItem).join('') : `<p class="evidence-empty">${escapeHtml(t('settings.evidenceEmpty'))}</p>`}
@@ -1869,7 +1880,10 @@ function renderEvidenceItem(item) {
     <article class="evidence-item${enterClass}">
       <div class="evidence-item-head">
         <strong>${escapeHtml(item.title || 'Evidence')}</strong>
-        ${item.severity ? `<em class="${escapeAttr(item.severity)}">${escapeHtml(item.severity)}</em>` : ''}
+        <div class="evidence-item-tags">
+          ${item.severity ? `<em class="${escapeAttr(item.severity)}">${escapeHtml(item.severity)}</em>` : ''}
+          <button class="evidence-item-delete" type="button" data-delete-evidence="${escapeAttr(id)}" title="${escapeAttr(t('settings.evidenceDelete'))}" aria-label="${escapeAttr(t('settings.evidenceDelete'))}">${iconTrash()}</button>
+        </div>
       </div>
       <p>${escapeHtml(item.evidence || '')}</p>
       <small>${escapeHtml(meta)}</small>
@@ -2888,6 +2902,39 @@ function bindChatEvents() {
   document.querySelector('#close-evidence-panel')?.addEventListener('click', () => {
     state.evidencePanelOpen = false;
     render();
+  });
+  document.querySelector('#export-evidence')?.addEventListener('click', async () => {
+    try {
+      const json = await backend.ExportEvidence?.(state.activeSessionId);
+      const items = json ? JSON.parse(json) : [];
+      if (!Array.isArray(items) || items.length === 0) {
+        state.status = t('settings.evidenceExportEmpty');
+        render();
+        return;
+      }
+      await copyTextToClipboard(json);
+      state.status = t('settings.evidenceExported');
+    } catch (error) {
+      state.status = error?.message || String(error);
+    }
+    render();
+  });
+  document.querySelectorAll('[data-delete-evidence]').forEach((button) => {
+    button.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const id = button.getAttribute('data-delete-evidence');
+      if (!id) return;
+      try {
+        await backend.DeleteEvidence?.(state.activeSessionId, id);
+      } catch (error) {
+        state.status = error?.message || String(error);
+        render();
+        return;
+      }
+      state.evidence = (Array.isArray(state.evidence) ? state.evidence : []).filter((item) => String(item.id) !== String(id));
+      seenEvidenceKeys.delete(String(id));
+      render();
+    });
   });
 
   document.querySelector('#stop-stream')?.addEventListener('click', async () => {
@@ -5189,6 +5236,10 @@ function iconSave() {
 
 function iconTrash() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8l1 2h4v2H3V6h4zm-2 6h12l-1 11H7zm4 2v7h2v-7zm4 0v7h2v-7z"/></svg>';
+}
+
+function iconCopy() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h9a2 2 0 0 1 2 2v11h-2V5H9zM5 7h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2m0 2v10h9V9z"/></svg>';
 }
 
 async function bootstrap() {

@@ -1356,6 +1356,49 @@ svg {
   background: #fff1e6;
 }
 
+.evidence-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.evidence-item-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.evidence-item-delete {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  color: #8a9794;
+  background: transparent;
+  opacity: 0;
+  transition:
+    opacity var(--dur) ease,
+    color var(--dur) ease,
+    background-color var(--dur) ease;
+}
+
+.evidence-item-delete svg {
+  width: 14px;
+  height: 14px;
+}
+
+.evidence-item:hover .evidence-item-delete,
+.evidence-item-delete:focus-visible {
+  opacity: 1;
+}
+
+.evidence-item-delete:hover {
+  color: #cf4f4f;
+  background: #fdecec;
+}
+
 .evidence-item p {
   margin: 0;
   color: #2d3d42;
