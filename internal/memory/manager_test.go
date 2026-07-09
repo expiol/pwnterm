@@ -315,8 +315,9 @@ func TestMemoryRedactionAndFeatureProbe(t *testing.T) {
 
 func TestTranscriptPersistenceRedactsSensitiveContent(t *testing.T) {
 	service := newServiceForTest(t)
-	apiSecret := "apiKey: redacted-test-secret-000000"
-	chatSecret := "token = redacted-test-secret-000000"
+	secretPayload := "redacted-test-secret-000000"
+	apiSecret := "apiKey: " + secretPayload
+	chatSecret := "token = " + secretPayload
 	user := api.Message{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: apiSecret}}}
 	sessionID, _, err := service.BeginUserTurnForSession("", user, user)
 	if err != nil {
@@ -340,7 +341,7 @@ func TestTranscriptPersistenceRedactsSensitiveContent(t *testing.T) {
 	for _, message := range loaded.Messages {
 		combined += "\n" + message.Content + "\n" + message.ToolInput
 	}
-	if strings.Contains(combined, "redacted-test-secret-000000") {
+	if strings.Contains(combined, secretPayload) {
 		t.Fatalf("secret leaked into persisted transcript: %q", combined)
 	}
 	if !strings.Contains(combined, "[REDACTED_SECRET]") {

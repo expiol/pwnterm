@@ -2217,7 +2217,7 @@ function renderProviderSection() {
         </label>
         <label class="span-2">
           <span>Base URL</span>
-          <input name="baseUrl" value="${escapeAttr(s.baseUrl)}" placeholder="https://api.example.com/v1" />
+          <input name="baseUrl" value="${escapeAttr(s.baseUrl)}" placeholder="https://api.openai.com/v1" />
         </label>
         <label class="span-2" id="settings-credentials">
           <span>API Key / Token</span>
