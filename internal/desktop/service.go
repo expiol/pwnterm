@@ -46,6 +46,7 @@ type EventSink struct {
 	EmitPermissionRequest      func(DesktopPermissionRequest)
 	EmitTaskNotification       func(DesktopTaskNotification)
 	EmitToolRepositoryProgress func(ToolRepositoryProgressEvent)
+	EmitEvidence               func(EvidenceEntry)
 }
 
 // Service owns the desktop business logic without depending on Wails runtime.
@@ -318,6 +319,8 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		internalTurnIDs:         make(map[string]bool),
 	}
 	service.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(service.goalManager))
+	// Surface evidence to the UI the instant it is atomically saved during a run.
+	service.memory.SetEvidenceObserver(service.emitEvidenceRecorded)
 	service.cronScheduler = services.NewCronScheduler(filepath.Join(filepath.Dir(path), "scheduled_tasks.json"), service.runCronTask)
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.streamRunner = service.runStreamTurn
@@ -1064,6 +1067,17 @@ func (a *Service) emitMemoryCompactEvent(event services.CompactEvent) {
 	a.mu.Unlock()
 	if emit != nil {
 		emit(event)
+	}
+}
+
+// emitEvidenceRecorded forwards a freshly-saved evidence record to the UI so
+// the evidence panel and badge update live while a task is still running.
+func (a *Service) emitEvidenceRecorded(entry EvidenceEntry) {
+	a.mu.Lock()
+	emit := a.events.EmitEvidence
+	a.mu.Unlock()
+	if emit != nil {
+		emit(entry)
 	}
 }
 

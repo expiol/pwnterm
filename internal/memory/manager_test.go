@@ -570,11 +570,24 @@ func TestEvidenceExtractionFromSecurityToolResults(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("evidence = %#v, want CVE and nmap evidence only", items)
 	}
-	if !strings.Contains(strings.ToLower(items[0].Evidence), "cve-2026-0001") || items[0].Target != "https://example.test/admin" {
-		t.Fatalf("first evidence = %#v, want CVE evidence with URL target", items[0])
+	// Assert by content rather than positional order: two records saved within
+	// the same run can share a millisecond timestamp, so their relative order is
+	// not a stable contract.
+	var cve, nmap *EvidenceEntry
+	for i := range items {
+		lower := strings.ToLower(items[i].Evidence)
+		switch {
+		case strings.Contains(lower, "cve-2026-0001"):
+			cve = &items[i]
+		case strings.Contains(lower, "80/tcp open"):
+			nmap = &items[i]
+		}
 	}
-	if !strings.Contains(strings.ToLower(items[1].Evidence), "80/tcp open") || items[1].Target != "port 80" {
-		t.Fatalf("second evidence = %#v, want nmap open-port evidence", items[1])
+	if cve == nil || cve.Target != "https://example.test/admin" {
+		t.Fatalf("missing CVE evidence with URL target: %#v", items)
+	}
+	if nmap == nil || nmap.Target != "port 80" {
+		t.Fatalf("missing nmap open-port evidence: %#v", items)
 	}
 }
 

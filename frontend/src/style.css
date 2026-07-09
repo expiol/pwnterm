@@ -3305,6 +3305,72 @@ select:focus-visible,
   box-shadow: 0 4px 14px rgb(43 200 150 / 20%);
 }
 
+/* Live evidence: newly-captured records slide in and briefly glow so the user
+   notices findings landing during a run. */
+@keyframes evidenceIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes evidenceFlash {
+  0% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgb(22 163 122 / 22%);
+  }
+
+  100% {
+    border-color: inherit;
+    box-shadow: none;
+  }
+}
+
+.evidence-item.is-new {
+  animation:
+    evidenceIn var(--dur-slow) var(--ease-out) both,
+    evidenceFlash 1.6s var(--ease-out) 1;
+}
+
+/* Unseen-evidence badge on the toolbar toggle while the panel is closed. */
+.ghost-button.has-unseen {
+  border-color: #8bc9bd;
+  color: #0b6b55;
+}
+
+.evidence-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #6ef0ca, #45d6a6);
+  color: #06231c;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+  animation: badgePop var(--dur) var(--ease-spring) both;
+}
+
+@keyframes badgePop {
+  from {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
 /* Respect users who prefer reduced motion. */
 @media (prefers-reduced-motion: reduce) {
   *,

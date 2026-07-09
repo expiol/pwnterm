@@ -66,15 +66,23 @@ func (m *inMemoryTaskRunManager) StartRun(_ context.Context, req StartRunRequest
 	return run, nil
 }
 
-func (m *inMemoryTaskRunManager) AddObservation(_ context.Context, runID string, obs RunObservation) error {
-	if strings.TrimSpace(runID) == "" {
-		return fmt.Errorf("run id is required")
-	}
+// normalizeObservation trims and timestamps an observation in place, returning
+// the normalized copy. Shared by the in-memory and persistent managers so both
+// store identical records.
+func normalizeObservation(obs RunObservation) RunObservation {
 	obs.Text = compactObservationText(obs.Text)
 	obs.ToolInput = compactObservationText(obs.ToolInput)
 	if obs.Timestamp <= 0 {
 		obs.Timestamp = time.Now().UnixMilli()
 	}
+	return obs
+}
+
+func (m *inMemoryTaskRunManager) AddObservation(_ context.Context, runID string, obs RunObservation) error {
+	if strings.TrimSpace(runID) == "" {
+		return fmt.Errorf("run id is required")
+	}
+	obs = normalizeObservation(obs)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	state := m.runs[runID]
@@ -87,6 +95,26 @@ func (m *inMemoryTaskRunManager) AddObservation(_ context.Context, runID string,
 		state.finalAnswer = obs.Text
 	}
 	return nil
+}
+
+// has reports whether a run is present in the cache.
+func (m *inMemoryTaskRunManager) has(runID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.runs[runID]
+	return ok
+}
+
+// hydrate seeds the cache with a run and its observations loaded from durable
+// storage, so digest building can proceed after a restart.
+func (m *inMemoryTaskRunManager) hydrate(run TaskRun, observations []RunObservation, finalAnswer string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs[run.ID] = &taskRunState{
+		run:          run,
+		observations: append([]RunObservation(nil), observations...),
+		finalAnswer:  finalAnswer,
+	}
 }
 
 func (m *inMemoryTaskRunManager) BuildDigest(_ context.Context, runID string) (TaskRunDigest, error) {

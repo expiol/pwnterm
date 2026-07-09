@@ -75,6 +75,11 @@ func NewDesktopApp() *DesktopApp {
 				wailsruntime.EventsEmit(app.ctx, "tool-repository:progress", event)
 			}
 		},
+		EmitEvidence: func(entry desktop.EvidenceEntry) {
+			if app.ctx != nil {
+				wailsruntime.EventsEmit(app.ctx, "evidence:recorded", entry)
+			}
+		},
 	})
 	return app
 }

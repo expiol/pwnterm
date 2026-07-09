@@ -77,6 +77,7 @@ const state = {
   evidence: [],
   evidenceLoadedForSession: '',
   evidencePanelOpen: false,
+  evidenceUnseen: 0,
   memoryFeatureStatus: null,
   humanRules: null,
   memoryAudits: [],
@@ -986,6 +987,9 @@ let scheduledStickToBottom = false;
 // Tracks which timeline items have already been mounted so entrance animations
 // play once per new item rather than on every full re-render.
 const seenTimelineKeys = new Set();
+// Tracks evidence records already rendered so newly-arrived evidence highlights
+// once (during a live run) without re-animating on every re-render.
+const seenEvidenceKeys = new Set();
 let firstPaintPending = true;
 let scrollScheduled = false;
 let settingsAutoSaveTimer = 0;
@@ -1415,7 +1419,7 @@ function renderChat() {
         <p>${t('chat.description')}</p>
       </div>
       <div class="toolbar">
-        <button class="ghost-button ${showEvidencePanel ? 'active' : ''}" id="toggle-evidence-panel" title="${escapeAttr(t('settings.evidence'))}">${iconEvidence()} ${escapeHtml(tf('settings.evidenceToggle', evidenceCount))}</button>
+        <button class="ghost-button ${showEvidencePanel ? 'active' : ''} ${!showEvidencePanel && state.evidenceUnseen > 0 ? 'has-unseen' : ''}" id="toggle-evidence-panel" title="${escapeAttr(t('settings.evidence'))}">${iconEvidence()} ${escapeHtml(tf('settings.evidenceToggle', evidenceCount))}${!showEvidencePanel && state.evidenceUnseen > 0 ? `<span class="evidence-badge">${state.evidenceUnseen}</span>` : ''}</button>
         <button class="ghost-button" id="new-chat" title="${escapeAttr(t('history.new'))}">${iconPlus()} ${t('chat.new')}</button>
         <button class="ghost-button" id="reset-chat" title="${escapeAttr(t('chat.reset'))}">${iconReset()} ${t('chat.reset')}</button>
         ${busy ? `<button class="danger-button" id="stop-stream" title="${escapeAttr(t('chat.stopTitle'))}">${iconStop()} ${t('chat.stop')}</button>` : ''}
@@ -1855,8 +1859,14 @@ function renderEvidenceItem(item) {
     item.confidence ? `${Math.round(Number(item.confidence) * 100)}%` : '',
     item.timestamp ? formatHistoryTime(Number(item.timestamp)) : '',
   ].filter(Boolean).join(' · ');
+  const id = String(item.id || '');
+  let enterClass = '';
+  if (id && !seenEvidenceKeys.has(id)) {
+    seenEvidenceKeys.add(id);
+    enterClass = ' is-new';
+  }
   return `
-    <article class="evidence-item">
+    <article class="evidence-item${enterClass}">
       <div class="evidence-item-head">
         <strong>${escapeHtml(item.title || 'Evidence')}</strong>
         ${item.severity ? `<em class="${escapeAttr(item.severity)}">${escapeHtml(item.severity)}</em>` : ''}
@@ -2870,6 +2880,7 @@ function bindChatEvents() {
     state.evidencePanelOpen = !state.evidencePanelOpen;
     if (state.evidencePanelOpen) {
       state.agentPanelOpen = false;
+      state.evidenceUnseen = 0;
       await loadEvidence(state.activeSessionId, true, { silent: true });
     }
     render();
@@ -3652,6 +3663,13 @@ async function loadEvidence(sessionId = state.activeSessionId, force = false, op
     const evidence = await backend.ListEvidence?.(id);
     state.evidence = Array.isArray(evidence) ? evidence : [];
     state.evidenceLoadedForSession = id;
+    // A bulk restore is not a live arrival: mark these as already seen so they
+    // do not replay the highlight animation.
+    if (!options.markUnseen) {
+      state.evidence.forEach((item) => {
+        if (item && item.id) seenEvidenceKeys.add(String(item.id));
+      });
+    }
     if (!options.silent) render();
   } catch (error) {
     state.status = error?.message || String(error);
@@ -4176,6 +4194,47 @@ function applyPermissionRequest(request) {
     .filter((item) => item.id !== request.id && (!request.toolUseId || item.toolUseId !== request.toolUseId));
   state.permissionRequests.push(request);
   scheduleRender();
+}
+
+// applyEvidenceRecorded surfaces evidence the instant the backend atomically
+// saves it during a run, so the user watches findings accumulate live.
+function applyEvidenceRecorded(entry) {
+  if (!entry || !entry.id) return;
+  const eventSession = String(entry.sessionId || state.activeSessionId || '');
+  if (eventSession && !state.activeSessionId) {
+    state.activeSessionId = eventSession;
+  }
+  // Ignore evidence for a different (e.g. background) session's timeline.
+  if (eventSession && state.activeSessionId && eventSession !== state.activeSessionId) {
+    return;
+  }
+  // If this session's evidence has not been loaded yet, pull the full set
+  // (which already includes this record) rather than starting a partial list.
+  if (state.evidenceLoadedForSession !== state.activeSessionId) {
+    loadEvidence(state.activeSessionId, true, { silent: true }).then(() => {
+      if (!state.evidencePanelOpen) {
+        state.evidenceUnseen = Array.isArray(state.evidence) ? state.evidence.length : 0;
+      }
+      scheduleRender();
+    });
+    return;
+  }
+  const items = Array.isArray(state.evidence) ? state.evidence : [];
+  const identity = evidenceIdentity(entry);
+  const duplicate = items.some((item) => item.id === entry.id || evidenceIdentity(item) === identity);
+  if (duplicate) return;
+  state.evidence = [entry, ...items];
+  if (!state.evidencePanelOpen) {
+    state.evidenceUnseen += 1;
+  }
+  scheduleRender();
+}
+
+function evidenceIdentity(entry) {
+  return `${entry?.target || ''} ${entry?.path || ''} ${entry?.evidence || ''}`
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function removeAssistantActivity(id = '', turnId = '') {
@@ -5155,6 +5214,7 @@ backend.EventsOn?.('memory:compact', applyMemoryCompactEvent);
 backend.EventsOn?.('permission:request', applyPermissionRequest);
 backend.EventsOn?.('task:notification', applyTaskNotification);
 backend.EventsOn?.('tool-repository:progress', applyToolRepositoryProgress);
+backend.EventsOn?.('evidence:recorded', applyEvidenceRecorded);
 if (window.go?.main?.DesktopApp) {
   OnFileDrop((x, y, paths) => {
     state.dragActive = false;
@@ -5485,6 +5545,18 @@ function createBackend() {
     });
   }
 
+  // recordPreviewEvidence persists a simulated evidence record and emits the
+  // same live event the real backend would, so the evidence panel/badge behave
+  // identically in the browser preview.
+  function recordPreviewEvidence(sessionId, entry) {
+    const record = { sessionId, ...entry };
+    const key = `${evidenceKey}:${sessionId}`;
+    const existing = JSON.parse(localStorage.getItem(key) || '[]');
+    if (existing.some((item) => item.id === record.id)) return;
+    localStorage.setItem(key, JSON.stringify([record, ...existing]));
+    emitPreviewEvent('evidence:recorded', record);
+  }
+
   async function runPreviewQueue(sessionId, firstTurn) {
     let turn = firstTurn;
     while (turn) {
@@ -5580,6 +5652,34 @@ function createBackend() {
       artifactPreviewChars: 24,
       contentTruncated: true,
       content: '1|package main\\n2|...',
+      timestamp: Date.now(),
+    });
+    // Simulate evidence being atomically captured mid-run so the live panel and
+    // badge can be exercised without a real backend.
+    recordPreviewEvidence(sessionId, {
+      id: `${turn.turnId}-ev-1`,
+      turnId: turn.turnId,
+      source: 'tool_result',
+      toolName: 'httpx',
+      title: 'httpx HTTP 200',
+      evidence: 'https://demo.internal/admin returned 200 with an exposed directory listing.',
+      severity: 'medium',
+      target: 'https://demo.internal',
+      path: '/admin',
+      confidence: 0.74,
+      timestamp: Date.now(),
+    });
+    recordPreviewEvidence(sessionId, {
+      id: `${turn.turnId}-ev-2`,
+      turnId: turn.turnId,
+      source: 'tool_result',
+      toolName: 'naabu',
+      title: 'naabu finding',
+      evidence: '22/tcp open ssh, 80/tcp open http on demo.internal',
+      severity: 'info',
+      target: 'port 80',
+      path: '',
+      confidence: 0.72,
       timestamp: Date.now(),
     });
     savePreviewSession(sessionId);

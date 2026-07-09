@@ -38,6 +38,7 @@ type Service struct {
 	contextPreparer ContextPreparer
 	coordinator     Coordinator
 	currentID       string
+	onEvidence      EvidenceObserver
 }
 
 type ServiceConfig struct {
@@ -181,7 +182,12 @@ func (s *Service) rebuildPipelineLocked(settings Settings) {
 		s.ruleStore = newFilesystemRuleStore(counter)
 	}
 	if s.runManager == nil {
-		s.runManager = newTaskRunMemoryManager(counter)
+		if s.db != nil {
+			// Persist the run timeline so mid-task observations survive restarts.
+			s.runManager = newSQLiteTaskRunManager(s.db, counter)
+		} else {
+			s.runManager = newTaskRunMemoryManager(counter)
+		}
 	}
 	s.indexer = newSQLiteIndexer(s)
 	s.writer = newDurableMemoryWriter(s.store, s.indexer)
