@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 )
 
 func (s *Service) BuildContextBundle(ctx context.Context, req BuildContextRequest) (ContextBundle, error) {

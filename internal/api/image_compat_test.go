@@ -30,7 +30,18 @@ func imageToolResultMessage() Message {
 }
 
 func TestOpenAIHoistsToolResultImageToUserMessage(t *testing.T) {
-	req := MessageRequest{Model: "gpt-4o", Messages: []Message{imageToolResultMessage()}}
+	req := MessageRequest{Model: "gpt-4o", Messages: []Message{
+		{
+			Role: "assistant",
+			Content: []ContentBlock{{
+				Type:  "tool_use",
+				ID:    "call_img",
+				Name:  "generate_image",
+				Input: json.RawMessage(`{"prompt":"diagram"}`),
+			}},
+		},
+		imageToolResultMessage(),
+	}}
 	got := convertToOpenAIRequest(req)
 
 	// Expect: a tool message (text only) + a hoisted user message with image_url.
@@ -102,10 +113,21 @@ func TestSanitizePreservesStructuredContent(t *testing.T) {
 func TestOpenAIPlainToolResultStillString(t *testing.T) {
 	req := MessageRequest{
 		Model: "gpt-4o",
-		Messages: []Message{{
-			Role:    "user",
-			Content: []ContentBlock{{Type: "tool_result", ToolUseID: "c1", Content: "plain text"}},
-		}},
+		Messages: []Message{
+			{
+				Role: "assistant",
+				Content: []ContentBlock{{
+					Type:  "tool_use",
+					ID:    "c1",
+					Name:  "read_file",
+					Input: json.RawMessage(`{"path":"main.go"}`),
+				}},
+			},
+			{
+				Role:    "user",
+				Content: []ContentBlock{{Type: "tool_result", ToolUseID: "c1", Content: "plain text"}},
+			},
+		},
 	}
 	got := convertToOpenAIRequest(req)
 	for _, m := range got.Messages {

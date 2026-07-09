@@ -127,7 +127,7 @@ func openHTTPWithSharedRetry(ctx context.Context, options RequestOptions, method
 		}
 
 		apiErr := apiErrorFromResponse(resp)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return apiErr
 	}, &RetryOptions{
 		MaxRetries:  options.MaxRetries,

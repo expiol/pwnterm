@@ -397,9 +397,9 @@ func formatLSPLocations(title string, locations []services.LSPLocation) string {
 	b.WriteString(":\n")
 	for _, location := range locations {
 		path := lspURIToPath(location.URI)
-		b.WriteString(fmt.Sprintf("- %s:%d:%d", path, location.Range.Start.Line+1, location.Range.Start.Character+1))
+		fmt.Fprintf(&b, "- %s:%d:%d", path, location.Range.Start.Line+1, location.Range.Start.Character+1)
 		if location.Range.End.Line != location.Range.Start.Line || location.Range.End.Character != location.Range.Start.Character {
-			b.WriteString(fmt.Sprintf("-%d:%d", location.Range.End.Line+1, location.Range.End.Character+1))
+			fmt.Fprintf(&b, "-%d:%d", location.Range.End.Line+1, location.Range.End.Character+1)
 		}
 		b.WriteString("\n")
 	}
@@ -476,7 +476,7 @@ func formatLSPCompletions(list *services.LSPCompletionList) string {
 		}
 	}
 	if len(list.Items) > limit {
-		b.WriteString(fmt.Sprintf("\n... %d more", len(list.Items)-limit))
+		fmt.Fprintf(&b, "\n... %d more", len(list.Items)-limit)
 	}
 	return b.String()
 }
@@ -506,7 +506,7 @@ func appendLSPDocumentSymbol(b *strings.Builder, symbol services.LSPDocumentSymb
 	if symbol.Location != nil {
 		position = symbol.Location.Range.Start
 	}
-	b.WriteString(fmt.Sprintf(" (%d:%d)", position.Line+1, position.Character+1))
+	fmt.Fprintf(b, " (%d:%d)", position.Line+1, position.Character+1)
 	for _, child := range symbol.Children {
 		appendLSPDocumentSymbol(b, child, depth+1)
 	}
@@ -519,7 +519,7 @@ func formatLSPDiagnostics(diagnostics []services.LSPDiagnostic) string {
 	var b strings.Builder
 	b.WriteString("Diagnostics:")
 	for _, diagnostic := range diagnostics {
-		b.WriteString(fmt.Sprintf("\n- %s:%d:%d [%d] %s", lspURIToPath(diagnostic.URI), diagnostic.Line+1, diagnostic.Column+1, diagnostic.Severity, diagnostic.Message))
+		fmt.Fprintf(&b, "\n- %s:%d:%d [%d] %s", lspURIToPath(diagnostic.URI), diagnostic.Line+1, diagnostic.Column+1, diagnostic.Severity, diagnostic.Message)
 	}
 	return b.String()
 }

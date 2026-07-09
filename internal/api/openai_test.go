@@ -173,6 +173,130 @@ func TestConvertToOpenAIRequestTruncatesLargeToolResult(t *testing.T) {
 	}
 }
 
+func TestConvertToOpenAIRequestDowngradesOrphanToolResult(t *testing.T) {
+	req := MessageRequest{
+		Model: "gpt-4o-mini",
+		Messages: []Message{
+			{
+				Role: "user",
+				Content: []ContentBlock{
+					{
+						Type:      "tool_result",
+						ToolUseID: "call_missing",
+						Content:   "orphan output",
+					},
+				},
+			},
+		},
+	}
+
+	got := convertToOpenAIRequest(req)
+	if len(got.Messages) != 1 {
+		t.Fatalf("message count = %d, want 1", len(got.Messages))
+	}
+	if got.Messages[0].Role == "tool" {
+		t.Fatalf("orphan tool result was sent as role=tool: %#v", got.Messages[0])
+	}
+	content, ok := got.Messages[0].Content.(string)
+	if !ok {
+		t.Fatalf("orphan content = %T, want string", got.Messages[0].Content)
+	}
+	if !strings.Contains(content, "orphan output") || !strings.Contains(content, "call_missing") {
+		t.Fatalf("orphan content = %q, want tool id and output", content)
+	}
+}
+
+func TestConvertToOpenAIRequestPlacesToolResultsBeforeUserContent(t *testing.T) {
+	req := MessageRequest{
+		Model: "gpt-4o-mini",
+		Messages: []Message{
+			{
+				Role:    "user",
+				Content: []ContentBlock{{Type: "text", Text: "read a file"}},
+			},
+			{
+				Role: "assistant",
+				Content: []ContentBlock{
+					{
+						Type:  "tool_use",
+						ID:    "call_1",
+						Name:  "read_file",
+						Input: json.RawMessage(`{"path":"main.go"}`),
+					},
+				},
+			},
+			{
+				Role: "user",
+				Content: []ContentBlock{
+					{
+						Type:      "tool_result",
+						ToolUseID: "call_1",
+						Content:   "file content",
+					},
+					{Type: "text", Text: "please continue"},
+				},
+			},
+		},
+	}
+
+	got := convertToOpenAIRequest(req)
+	if len(got.Messages) != 4 {
+		t.Fatalf("message count = %d, want 4", len(got.Messages))
+	}
+	if got.Messages[1].Role != "assistant" || len(got.Messages[1].ToolCalls) != 1 {
+		t.Fatalf("assistant message = %#v", got.Messages[1])
+	}
+	if got.Messages[2].Role != "tool" || got.Messages[2].ToolCallID != "call_1" {
+		t.Fatalf("tool result message = %#v", got.Messages[2])
+	}
+	if got.Messages[3].Role != "user" || got.Messages[3].Content != "please continue" {
+		t.Fatalf("post-tool user message = %#v", got.Messages[3])
+	}
+}
+
+func TestConvertToOpenAIRequestClosesToolCallsMissingResults(t *testing.T) {
+	req := MessageRequest{
+		Model: "gpt-4o-mini",
+		Messages: []Message{
+			{
+				Role: "assistant",
+				Content: []ContentBlock{
+					{
+						Type:  "tool_use",
+						ID:    "call_1",
+						Name:  "read_file",
+						Input: json.RawMessage(`{"path":"main.go"}`),
+					},
+				},
+			},
+			{
+				Role: "user",
+				Content: []ContentBlock{
+					{Type: "text", Text: "continue without that output"},
+				},
+			},
+		},
+	}
+
+	got := convertToOpenAIRequest(req)
+	if len(got.Messages) != 3 {
+		t.Fatalf("message count = %d, want 3", len(got.Messages))
+	}
+	if got.Messages[0].Role != "assistant" || len(got.Messages[0].ToolCalls) != 1 {
+		t.Fatalf("assistant message = %#v", got.Messages[0])
+	}
+	if got.Messages[1].Role != "tool" || got.Messages[1].ToolCallID != "call_1" {
+		t.Fatalf("omitted tool result message = %#v", got.Messages[1])
+	}
+	content, ok := got.Messages[1].Content.(string)
+	if !ok || !strings.Contains(content, "omitted") {
+		t.Fatalf("omitted tool result content = %#v", got.Messages[1].Content)
+	}
+	if got.Messages[2].Role != "user" || got.Messages[2].Content != "continue without that output" {
+		t.Fatalf("user message = %#v", got.Messages[2])
+	}
+}
+
 func TestConvertToOpenAIRequestWithAttachments(t *testing.T) {
 	req := MessageRequest{
 		Model: "gpt-4o-mini",

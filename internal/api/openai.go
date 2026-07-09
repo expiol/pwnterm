@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"autopentest-go/internal/services"
 	internalapi "autopentest-go/internal/services/api"
 )
 
@@ -332,6 +333,43 @@ func isMiMoCompatible(baseURL, model string) bool {
 
 func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 	messages := make([]openAIMessage, 0, len(req.Messages)+1)
+	pendingToolCallIDs := map[string]bool{}
+	var pendingToolCallOrder []string
+	setPendingToolCalls := func(toolCalls []openAIToolCall) {
+		pendingToolCallIDs = map[string]bool{}
+		pendingToolCallOrder = pendingToolCallOrder[:0]
+		for _, toolCall := range toolCalls {
+			if toolCall.ID == "" {
+				continue
+			}
+			if pendingToolCallIDs[toolCall.ID] {
+				continue
+			}
+			pendingToolCallIDs[toolCall.ID] = true
+			pendingToolCallOrder = append(pendingToolCallOrder, toolCall.ID)
+		}
+	}
+	consumePendingToolCall := func(id string) bool {
+		if id == "" || !pendingToolCallIDs[id] {
+			return false
+		}
+		delete(pendingToolCallIDs, id)
+		return true
+	}
+	flushOmittedToolResults := func() {
+		for _, id := range pendingToolCallOrder {
+			if !pendingToolCallIDs[id] {
+				continue
+			}
+			messages = append(messages, openAIMessage{
+				Role:       "tool",
+				ToolCallID: id,
+				Content:    "[tool result omitted from context]",
+			})
+		}
+		pendingToolCallIDs = map[string]bool{}
+		pendingToolCallOrder = nil
+	}
 	if systemText := systemToText(req.System); systemText != "" {
 		messages = append(messages, openAIMessage{
 			Role:    "system",
@@ -388,24 +426,40 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 				if text == "" && len(images) > 0 {
 					text = "[tool returned an image; see the following message]"
 				}
-				toolResults = append(toolResults, openAIMessage{
-					Role:       "tool",
-					ToolCallID: block.ToolUseID,
-					Content:    text,
-				})
+				if consumePendingToolCall(block.ToolUseID) {
+					toolResults = append(toolResults, openAIMessage{
+						Role:       "tool",
+						ToolCallID: block.ToolUseID,
+						Content:    text,
+					})
+				} else {
+					orphanText := openAIOrphanToolResultText(block.ToolUseID, text)
+					textParts = append(textParts, orphanText)
+					contentParts = append(contentParts, openAIContentPart{Type: "text", Text: orphanText})
+				}
 				hoistedImages = append(hoistedImages, images...)
 			}
 		}
 
 		if msg.Role == "assistant" {
+			if len(pendingToolCallIDs) > 0 {
+				flushOmittedToolResults()
+			}
 			assistant.Content = strings.Join(textParts, "\n")
 			assistant.ToolCalls = toolCalls
 			if assistant.Content != "" || len(assistant.ToolCalls) > 0 {
 				messages = append(messages, assistant)
 			}
-		} else if msg.Role == "user" && len(toolResults) > 0 && len(textParts) == 0 {
+			setPendingToolCalls(toolCalls)
+		} else if msg.Role == "user" && len(toolResults) > 0 && len(textParts) == 0 && len(contentParts) == 0 {
 			messages = append(messages, toolResults...)
 		} else {
+			if len(toolResults) > 0 {
+				messages = append(messages, toolResults...)
+			}
+			if len(pendingToolCallIDs) > 0 {
+				flushOmittedToolResults()
+			}
 			var content any = strings.Join(textParts, "\n")
 			if len(contentParts) > 0 && len(contentParts) != len(textParts) {
 				content = contentParts
@@ -414,20 +468,40 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 				Role:    msg.Role,
 				Content: content,
 			})
-			messages = append(messages, toolResults...)
 		}
 
 		// Hoist any tool-result images into a dedicated user message so OpenAI
 		// can actually see them (tool-role messages cannot carry images).
 		if len(hoistedImages) > 0 {
+			if len(pendingToolCallIDs) > 0 {
+				flushOmittedToolResults()
+			}
 			messages = append(messages, openAIMessage{
 				Role:    "user",
 				Content: hoistedImages,
 			})
 		}
 	}
+	if len(pendingToolCallIDs) > 0 {
+		flushOmittedToolResults()
+	}
 
 	return messages
+}
+
+func openAIOrphanToolResultText(toolUseID, text string) string {
+	var b strings.Builder
+	b.WriteString("Tool result")
+	if strings.TrimSpace(toolUseID) != "" {
+		b.WriteString(" for ")
+		b.WriteString(toolUseID)
+	}
+	b.WriteString(" was preserved without the matching assistant tool call.")
+	if strings.TrimSpace(text) != "" {
+		b.WriteString("\n")
+		b.WriteString(text)
+	}
+	return services.TruncateToolResultContent(b.String(), 0)
 }
 
 // openAIToolResultParts splits a tool_result content value into its text and

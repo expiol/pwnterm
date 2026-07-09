@@ -15,10 +15,6 @@ import (
 
 // Styles
 var (
-	toolNameStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("214")).
-			Bold(true)
-
 	toolErrorStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("196")).
 			Bold(true)

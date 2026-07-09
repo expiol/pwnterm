@@ -1,0 +1,354 @@
+package tools
+
+import (
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/types"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// This file holds the built-in filesystem tools: Read, Write, Edit and
+// MultiEdit. They share the BaseTool scaffolding defined in tools.go.
+
+// FileReadTool reads file contents.
+type FileReadTool struct {
+	*BaseTool
+}
+
+// NewFileReadTool creates a new file read tool.
+func NewFileReadTool() *FileReadTool {
+	return &FileReadTool{
+		BaseTool: &BaseTool{
+			name:        constants.ToolFileRead,
+			description: constants.DescRead,
+			inputSchema: convertSchema(constants.GetReadToolSchema()),
+			isEnabled:   true,
+			isReadOnly:  true,
+		},
+	}
+}
+
+// Call reads the file content.
+func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		TargetFile string `json:"target_file"`
+		Offset     int    `json:"offset,omitempty"`
+		Limit      int    `json:"limit,omitempty"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+
+	// Check file size
+	info, err := os.Stat(input.TargetFile)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to stat file: %w", err),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	if info.Size() > constants.MaxFileSizeToRead {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("file too large (max %d bytes)", constants.MaxFileSizeToRead),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	// Read file
+	content, err := os.ReadFile(input.TargetFile)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to read file: %w", err),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	// Handle offset and limit
+	lines := strings.Split(string(content), "\n")
+	if input.Offset > 0 && input.Offset < len(lines) {
+		lines = lines[input.Offset:]
+	}
+	if input.Limit > 0 && input.Limit < len(lines) {
+		lines = lines[:input.Limit]
+	}
+
+	// Format with line numbers
+	var result strings.Builder
+	for i, line := range lines {
+		lineNum := i + 1
+		if input.Offset > 0 {
+			lineNum += input.Offset
+		}
+		fmt.Fprintf(&result, "%d|%s\n", lineNum, line)
+	}
+
+	return &types.ToolResult{
+		Output:    result.String(),
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
+}
+
+// FileWriteTool writes content to files.
+type FileWriteTool struct {
+	*BaseTool
+}
+
+// NewFileWriteTool creates a new file write tool.
+func NewFileWriteTool() *FileWriteTool {
+	return &FileWriteTool{
+		BaseTool: &BaseTool{
+			name:          constants.ToolFileWrite,
+			description:   constants.DescWrite,
+			inputSchema:   convertSchema(constants.GetWriteToolSchema()),
+			isEnabled:     true,
+			isReadOnly:    false,
+			isDestructive: true,
+		},
+	}
+}
+
+// Call writes content to the file.
+func (t *FileWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		FilePath string `json:"file_path"`
+		Contents string `json:"contents"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+
+	// Check permissions
+	permResult, err := t.CheckPermissions(ctx, args, toolCtx)
+	if err != nil {
+		return nil, err
+	}
+	if permResult.Behavior == types.PermissionBehaviorDeny {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("permission denied: %s", permResult.Message),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	// Create directory if needed
+	dir := filepath.Dir(input.FilePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to create directory: %w", err),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	// Write file
+	err = os.WriteFile(input.FilePath, []byte(input.Contents), 0644)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to write file: %w", err),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	return &types.ToolResult{
+		Output:    fmt.Sprintf("Successfully wrote to %s", input.FilePath),
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
+}
+
+// FileEditTool edits files with string replacement.
+type FileEditTool struct {
+	*BaseTool
+}
+
+// NewFileEditTool creates a new file edit tool.
+func NewFileEditTool() *FileEditTool {
+	return &FileEditTool{
+		BaseTool: &BaseTool{
+			name:          constants.ToolFileEdit,
+			description:   constants.DescEdit,
+			inputSchema:   convertSchema(constants.GetEditToolSchema()),
+			isEnabled:     true,
+			isReadOnly:    false,
+			isDestructive: true,
+		},
+	}
+}
+
+// Call edits the file.
+func (t *FileEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		FilePath   string `json:"file_path"`
+		OldString  string `json:"old_string"`
+		NewString  string `json:"new_string"`
+		ReplaceAll bool   `json:"replace_all,omitempty"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+
+	// Check permissions
+	permResult, err := t.CheckPermissions(ctx, args, toolCtx)
+	if err != nil {
+		return nil, err
+	}
+	if permResult.Behavior == types.PermissionBehaviorDeny {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("permission denied: %s", permResult.Message),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	// Read file
+	content, err := os.ReadFile(input.FilePath)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to read file: %w", err),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	oldContent := string(content)
+	var newContent string
+
+	if input.ReplaceAll {
+		newContent = strings.ReplaceAll(oldContent, input.OldString, input.NewString)
+	} else {
+		count := strings.Count(oldContent, input.OldString)
+		if count == 0 {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("old_string not found in file"),
+				ToolUseID: toolCtx.ToolUseId,
+			}, nil
+		}
+		if count > 1 {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("old_string appears %d times; provide more context or use replace_all", count),
+				ToolUseID: toolCtx.ToolUseId,
+			}, nil
+		}
+		newContent = strings.Replace(oldContent, input.OldString, input.NewString, 1)
+	}
+
+	// Write back
+	err = os.WriteFile(input.FilePath, []byte(newContent), 0644)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to write file: %w", err),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	return &types.ToolResult{
+		Output:    fmt.Sprintf("Successfully edited %s", input.FilePath),
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
+}
+
+// MultiEditTool performs multiple edits on a single file.
+type MultiEditTool struct {
+	*BaseTool
+}
+
+// MultiEditOperation represents a single edit operation
+type MultiEditOperation struct {
+	OldString  string `json:"old_string"`
+	NewString  string `json:"new_string"`
+	ReplaceAll bool   `json:"replace_all,omitempty"`
+}
+
+// NewMultiEditTool creates a new multi-edit tool.
+func NewMultiEditTool() *MultiEditTool {
+	return &MultiEditTool{
+		BaseTool: &BaseTool{
+			name:        "MultiEdit",
+			description: "Perform multiple edits on a single file in one operation",
+			inputSchema: types.ToolInputJSONSchema{
+				Type: "object",
+				Properties: map[string]map[string]any{
+					"file_path": {
+						"type":        "string",
+						"description": "The path to the file to modify",
+					},
+					"edits": {
+						"type":        "array",
+						"description": "Array of edit operations",
+					},
+				},
+			},
+			isEnabled:     true,
+			isReadOnly:    false,
+			isDestructive: true,
+		},
+	}
+}
+
+// Call performs multiple edits on the file.
+func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		FilePath string               `json:"file_path"`
+		Edits    []MultiEditOperation `json:"edits"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+
+	// Read file
+	content, err := os.ReadFile(input.FilePath)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to read file: %w", err),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	result := string(content)
+	editCount := 0
+
+	// Apply edits sequentially
+	for i, edit := range input.Edits {
+		if edit.NewString == edit.OldString {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("edit %d: old_string and new_string are identical", i+1),
+				ToolUseID: toolCtx.ToolUseId,
+			}, nil
+		}
+
+		if edit.ReplaceAll {
+			result = strings.ReplaceAll(result, edit.OldString, edit.NewString)
+			editCount++
+		} else {
+			count := strings.Count(result, edit.OldString)
+			if count == 0 {
+				return &types.ToolResult{
+					Error:     fmt.Errorf("edit %d: old_string not found", i+1),
+					ToolUseID: toolCtx.ToolUseId,
+				}, nil
+			}
+			if count > 1 {
+				return &types.ToolResult{
+					Error:     fmt.Errorf("edit %d: old_string appears %d times; provide more context or use replace_all", i+1, count),
+					ToolUseID: toolCtx.ToolUseId,
+				}, nil
+			}
+			result = strings.Replace(result, edit.OldString, edit.NewString, 1)
+			editCount++
+		}
+	}
+
+	// Write back
+	err = os.WriteFile(input.FilePath, []byte(result), 0644)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("failed to write file: %w", err),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+
+	return &types.ToolResult{
+		Output:    fmt.Sprintf("Successfully applied %d edits to %s", editCount, input.FilePath),
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
+}

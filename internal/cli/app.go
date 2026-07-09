@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/commands"
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/query"
@@ -21,7 +22,6 @@ import (
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/ui"
 	"autopentest-go/internal/utils"
-	"autopentest-go/pkg/api"
 )
 
 // App represents the CLI application.

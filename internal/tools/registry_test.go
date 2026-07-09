@@ -117,7 +117,7 @@ func TestGrepToolReportsCorrectTruncatedLineCount(t *testing.T) {
 	tmp := t.TempDir()
 	var content strings.Builder
 	for i := 0; i < constants.MaxGrepOutputLines+3; i++ {
-		content.WriteString(fmt.Sprintf("needle %d\n", i))
+		fmt.Fprintf(&content, "needle %d\n", i)
 	}
 	mustWriteFile(t, filepath.Join(tmp, "matches.txt"), content.String())
 
@@ -147,7 +147,7 @@ func TestWebFetchToolKeepsHTTPAndClosesBody(t *testing.T) {
 
 	tool := NewWebFetchTool()
 	result, err := tool.Call(context.Background(), mustJSON(t, map[string][]string{
-		"urls": []string{server.URL},
+		"urls": {server.URL},
 	}), &types.ToolContext{ToolUseId: "web_1"}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("WebFetch Call error: %v", err)
@@ -179,7 +179,7 @@ func TestWebFetchToolClosesResponseBody(t *testing.T) {
 	}
 
 	result, err := tool.Call(context.Background(), mustJSON(t, map[string][]string{
-		"urls": []string{"http://example.test"},
+		"urls": {"http://example.test"},
 	}), &types.ToolContext{ToolUseId: "web_1"}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("WebFetch Call error: %v", err)

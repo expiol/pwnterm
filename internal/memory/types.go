@@ -1,6 +1,6 @@
 package memory
 
-import "autopentest-go/pkg/api"
+import "autopentest-go/internal/api"
 
 // ChatMessage is a frontend-friendly conversation event.
 type ChatMessage struct {

@@ -192,9 +192,7 @@ func parseAWSCreds(data string, profile string) (*AWSCredentials, error) {
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			currentProfile = strings.Trim(line, "[]")
 			// Handle [profile name] format
-			if strings.HasPrefix(currentProfile, "profile ") {
-				currentProfile = strings.TrimPrefix(currentProfile, "profile ")
-			}
+			currentProfile = strings.TrimPrefix(currentProfile, "profile ")
 			continue
 		}
 

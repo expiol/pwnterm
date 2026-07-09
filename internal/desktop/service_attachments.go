@@ -2,7 +2,7 @@ package desktop
 
 import (
 	"archive/zip"
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 	"bytes"
 	"context"
 	"crypto/sha1"

@@ -62,14 +62,6 @@ const (
 	VarPlaceholder    = "__TRACKED_VAR__"
 )
 
-// Structural types that represent composition of commands
-var structuralTypes = map[string]bool{
-	"program":              true,
-	"list":                 true,
-	"pipeline":             true,
-	"redirected_statement": true,
-}
-
 // Separator types between commands
 var separatorTypes = map[string]bool{
 	"&&": true,
@@ -79,28 +71,6 @@ var separatorTypes = map[string]bool{
 	"&":  true,
 	"|&": true,
 	"\n": true,
-}
-
-// Dangerous node types that cannot be statically analyzed
-var dangerousTypes = map[string]bool{
-	"command_substitution": true,
-	"process_substitution": true,
-	"expansion":            true,
-	"simple_expansion":     true,
-	"brace_expression":     true,
-	"subshell":             true,
-	"compound_statement":   true,
-	"for_statement":        true,
-	"while_statement":      true,
-	"until_statement":      true,
-	"if_statement":         true,
-	"case_statement":       true,
-	"function_definition":  true,
-	"test_command":         true,
-	"ansi_c_string":        true,
-	"translated_string":    true,
-	"herestring_redirect":  true,
-	"heredoc_redirect":     true,
 }
 
 // Zsh module builtins - dangerous in BashTool context
@@ -264,9 +234,6 @@ var (
 	// Zsh equals expansion (=cmd)
 	zshEqualsExpansionRE = regexp.MustCompile(`(?:^|[\s;&|])=[a-zA-Z_]`)
 
-	// Brace expansion
-	braceExpansionRE = regexp.MustCompile(`\{[^{}\s]*(,|\.\.)[^{}\s]*\}`)
-
 	// Brace with quote
 	braceWithQuoteRE = regexp.MustCompile(`\{[^}]*['"]`)
 
@@ -275,9 +242,6 @@ var (
 
 	// /proc/*/environ path
 	procEnvironRE = regexp.MustCompile(`/proc/.*/environ`)
-
-	// BARE variable unsafe characters
-	bareVarUnsafeRE = regexp.MustCompile(`[ \t\n*?\[]`)
 
 	// Arithmetic leaf pattern
 	arithLeafRE = regexp.MustCompile(`^(?:[0-9]+|0[xX][0-9a-fA-F]+|[0-9]+#[0-9a-zA-Z]+|[-+*/%^&|~!<>=?:(),]+|<<|>>|\*\*|&&|\|\||[<>=!]=|\$\(\(|\)\))$`)
@@ -1066,9 +1030,10 @@ func maskBracesInQuotedContexts(cmd string) string {
 			continue
 		}
 
-		if c == '\'' {
+		switch c {
+		case '\'':
 			inSingle = true
-		} else if c == '"' {
+		case '"':
 			inDouble = true
 		}
 

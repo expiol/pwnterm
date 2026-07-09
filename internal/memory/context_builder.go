@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/services"
-	"autopentest-go/pkg/api"
 )
 
 const defaultMaxSelectedMemories = 8
@@ -81,7 +81,6 @@ func (b *budgetedContextBuilder) Build(_ context.Context, req BuildContextReques
 			bundle.Text = ""
 			bundle.Memories = nil
 			bundle.TokenEstimate = 0
-			memoryTokens = 0
 			remaining = maxInput - currentTokens - controlTokens
 			bundle.Degraded = true
 			bundle.DegradedReason = appendReason(bundle.DegradedReason, "memory context dropped to preserve current request budget")

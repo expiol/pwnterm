@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -68,7 +69,7 @@ func ExtractConnectionErrorDetails(err error) *ConnectionErrorDetails {
 		// Check for unwrappable errors
 		if unwrapper, ok := current.(interface{ Unwrap() error }); ok {
 			next := unwrapper.Unwrap()
-			if next == current {
+			if errors.Is(next, current) {
 				break
 			}
 			current = next

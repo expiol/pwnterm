@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 )
 
 const (

@@ -3,11 +3,13 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"autopentest-go/internal/types"
+	"autopentest-go/internal/utils"
 )
 
 // =============================================================================
@@ -41,7 +43,7 @@ const (
 
 // Error messages
 const (
-	ErrorMessageNotEnoughMessages  = "Not enough messages to compact."
+	ErrorMessageNotEnoughMessages  = "not enough messages to compact"
 	ErrorMessagePromptTooLong      = "Conversation too long. Press esc twice to go up a few messages and try again."
 	ErrorMessageUserAbort          = "API Error: Request was aborted."
 	ErrorMessageIncompleteResponse = "Compaction interrupted · This may be due to network issues — please try again."
@@ -190,7 +192,7 @@ func (s *CompactService) CompactConversation(
 	onProgress func(progress any),
 ) (*CompactionResult, error) {
 	if len(messages) == 0 {
-		return nil, fmt.Errorf(ErrorMessageNotEnoughMessages)
+		return nil, errors.New(ErrorMessageNotEnoughMessages)
 	}
 	if s.tokenEstimator == nil {
 		s.tokenEstimator = NewExtendedTokenEstimator()
@@ -559,79 +561,6 @@ func stripReinjectedAttachments(messages []*CompactMessage) []*CompactMessage {
 	return result
 }
 
-// truncateHeadForPTLRetry truncates the head of messages for PTL retry
-func truncateHeadForPTLRetry(messages []*CompactMessage, ptlResponse *CompactMessage) []*CompactMessage {
-	if len(messages) < 2 {
-		return nil
-	}
-
-	// Strip PTL retry marker if present
-	input := messages
-	if len(messages) > 0 && messages[0].Role == "user" {
-		var contentStr string
-		if err := json.Unmarshal(messages[0].Content, &contentStr); err == nil && contentStr == PTLRetryMarker {
-			input = messages[1:]
-		}
-	}
-
-	// Group messages by API round
-	groups := groupMessagesByApiRound(input)
-	if len(groups) < 2 {
-		return nil
-	}
-
-	// Calculate drop count based on token gap
-	dropCount := 1
-	if len(groups) > 5 {
-		dropCount = len(groups) / 5
-	}
-
-	// Keep at least one group
-	if dropCount >= len(groups) {
-		dropCount = len(groups) - 1
-	}
-	if dropCount < 1 {
-		return nil
-	}
-
-	sliced := make([]*CompactMessage, 0)
-	for _, g := range groups[dropCount:] {
-		sliced = append(sliced, g...)
-	}
-
-	// Prepend synthetic user marker if assistant-first
-	if len(sliced) > 0 && sliced[0].Role == "assistant" {
-		contentBytes, _ := json.Marshal(PTLRetryMarker)
-		sliced = append([]*CompactMessage{{
-			Role:    "user",
-			Content: contentBytes,
-			IsMeta:  true,
-		}}, sliced...)
-	}
-
-	return sliced
-}
-
-// groupMessagesByApiRound groups messages by API round
-func groupMessagesByApiRound(messages []*CompactMessage) [][]*CompactMessage {
-	groups := make([][]*CompactMessage, 0)
-	currentGroup := make([]*CompactMessage, 0)
-
-	for _, msg := range messages {
-		currentGroup = append(currentGroup, msg)
-		if msg.Role == "assistant" {
-			groups = append(groups, currentGroup)
-			currentGroup = make([]*CompactMessage, 0)
-		}
-	}
-
-	if len(currentGroup) > 0 {
-		groups = append(groups, currentGroup)
-	}
-
-	return groups
-}
-
 // mergeHookInstructions merges user and hook instructions
 func mergeHookInstructions(userInstructions, hookInstructions string) string {
 	if hookInstructions == "" {
@@ -655,7 +584,7 @@ func createCompactBoundaryMessage(trigger CompactTrigger, tokenCount int, lastUU
 	return &CompactMessage{
 		Type:    "system",
 		Content: contentBytes,
-		UUID:    generateUUID(),
+		UUID:    utils.GenerateUUID(),
 	}
 }
 
@@ -665,7 +594,7 @@ func createCompactUserMessage(content string, isCompactSummary bool, isVisibleIn
 	msg := &CompactMessage{
 		Role:    "user",
 		Content: contentBytes,
-		UUID:    generateUUID(),
+		UUID:    utils.GenerateUUID(),
 	}
 	if isCompactSummary {
 		metadata := map[string]any{
@@ -724,9 +653,4 @@ func findLastNonProgressUUID(messages []*CompactMessage, pivotIndex int, directi
 		}
 	}
 	return messages[len(messages)-1].UUID
-}
-
-// generateUUID generates a UUID
-func generateUUID() string {
-	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), time.Now().Nanosecond())
 }

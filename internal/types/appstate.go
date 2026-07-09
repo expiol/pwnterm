@@ -45,8 +45,6 @@ const (
 
 // AppState represents the global application state.
 type AppState struct {
-	mu sync.RWMutex
-
 	// Core settings
 	Settings                SettingsJson `json:"settings"`
 	Verbose                 bool         `json:"verbose"`

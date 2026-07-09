@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -22,8 +21,6 @@ type AppModel struct {
 	messageChan  <-chan any
 	currentModel string
 	models       map[string]types.ThinkingConfig
-	mu           sync.RWMutex
-	err          error
 
 	initialPrompt  string
 	welcome        string

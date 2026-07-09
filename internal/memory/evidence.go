@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -160,7 +161,7 @@ func (s *Service) insertEvidenceEntry(ctx context.Context, entry EvidenceEntry) 
 	if entry.Timestamp <= 0 {
 		entry.Timestamp = time.Now().UnixMilli()
 	}
-	if err := s.ensureSession(ctx, entry.SessionID, entry.Timestamp); err != nil && err != sql.ErrNoRows {
+	if err := s.ensureSession(ctx, entry.SessionID, entry.Timestamp); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO evidence_entries(id, session_id, turn_id, source, tool_name, title, evidence, severity, target, path, timestamp, confidence) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

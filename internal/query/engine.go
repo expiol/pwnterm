@@ -2,8 +2,6 @@ package query
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,12 +10,14 @@ import (
 	"sync"
 	"time"
 
+	"autopentest-go/internal/agentloop"
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/state"
 	"autopentest-go/internal/types"
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/utils"
 )
 
 // QueryEngineConfig contains configuration for the QueryEngine.
@@ -47,15 +47,15 @@ type QueryEngineConfig struct {
 // It extracts the core logic from ask() into a standalone class that can be
 // used by both the headless/SDK path and the REPL.
 type QueryEngine struct {
-	config             QueryEngineConfig
-	mutableMessages    []types.Message
-	abortController    *types.AbortController
-	totalUsage         Usage
-	hasHandledOrphaned bool
-	readFileState      types.FileStateCache
-	mu                 sync.RWMutex
-	sessionID          string
-	startTime          time.Time
+	config          QueryEngineConfig
+	caller          agentloop.ModelCaller
+	mutableMessages []types.Message
+	abortController *types.AbortController
+	totalUsage      Usage
+	readFileState   types.FileStateCache
+	mu              sync.RWMutex
+	sessionID       string
+	startTime       time.Time
 }
 
 // Usage tracks API usage.
@@ -109,14 +109,19 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 		abortController = types.NewAbortController()
 	}
 
-	return &QueryEngine{
+	engine := &QueryEngine{
 		config:          config,
 		mutableMessages: config.InitialMessages,
 		abortController: abortController,
 		totalUsage:      Usage{},
 		readFileState:   config.ReadFileCache,
-		sessionID:       generateSessionID(),
+		sessionID:       utils.GeneratePrefixedID("session_"),
 	}
+	// Guard against a typed-nil *api.Client becoming a non-nil interface.
+	if config.APIClient != nil {
+		engine.caller = config.APIClient
+	}
+	return engine
 }
 
 // SubmitMessage submits a message to the query engine and yields responses.
@@ -141,7 +146,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 				Type:      "user",
 				Message:   msg,
 				SessionID: e.sessionID,
-				UUID:      generateUUID(),
+				UUID:      utils.GenerateUUID(),
 				Timestamp: time.Now().UnixMilli(),
 			}
 		}
@@ -178,7 +183,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 				Type:      "system",
 				Message:   map[string]string{"subtype": "interrupted"},
 				SessionID: e.sessionID,
-				UUID:      generateUUID(),
+				UUID:      utils.GenerateUUID(),
 			}
 			return
 		}
@@ -206,17 +211,27 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			}
 		}
 
-		// Call the API
-		response, err := e.callAPI(ctx, req)
+		// Call the API through the shared turn executor (non-streaming).
+		if e.caller == nil {
+			output <- SDKMessage{
+				Type:      "system",
+				Message:   map[string]string{"subtype": "error", "error": "API client not configured"},
+				SessionID: e.sessionID,
+				UUID:      utils.GenerateUUID(),
+			}
+			return
+		}
+		turnResult, err := agentloop.RunModelTurn(ctx, e.caller, req, false, agentloop.TurnSink{})
 		if err != nil {
 			output <- SDKMessage{
 				Type:      "system",
 				Message:   map[string]string{"subtype": "error", "error": err.Error()},
 				SessionID: e.sessionID,
-				UUID:      generateUUID(),
+				UUID:      utils.GenerateUUID(),
 			}
 			return
 		}
+		response := turnResult.Response
 
 		// Update usage
 		e.totalUsage.InputTokens += response.Usage.InputTokens
@@ -236,7 +251,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			Type:      "assistant",
 			Message:   response,
 			SessionID: e.sessionID,
-			UUID:      generateUUID(),
+			UUID:      utils.GenerateUUID(),
 			Timestamp: time.Now().UnixMilli(),
 		}
 
@@ -246,7 +261,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// TODO: Implement full recovery loop if needed for SDK consumers.
 
 		// Check for tool use
-		toolUseBlocks := e.extractToolUseBlocks(response)
+		toolUseBlocks := turnResult.ToolBlocks
 		if len(toolUseBlocks) == 0 {
 			if e.shouldContinueForStopHook(ctx, output) {
 				turnCount++
@@ -261,9 +276,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		toolResults := e.runToolUseBatch(ctx, toolUseBlocks, output)
 
 		// Add tool results to messages
-		for _, result := range toolResults {
-			e.mutableMessages = append(e.mutableMessages, result)
-		}
+		e.mutableMessages = append(e.mutableMessages, toolResults...)
 
 		turnCount++
 	}
@@ -279,7 +292,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		TotalCostUsd:  e.calculateCost(),
 		Usage:         e.totalUsage,
 		FastModeState: "disabled",
-		UUID:          generateUUID(),
+		UUID:          utils.GenerateUUID(),
 	}
 }
 
@@ -299,18 +312,14 @@ func (e *QueryEngine) drainExternalMessages(output chan<- any) {
 			Type:      "user",
 			Message:   msg,
 			SessionID: e.sessionID,
-			UUID:      generateUUID(),
+			UUID:      utils.GenerateUUID(),
 			Timestamp: time.Now().UnixMilli(),
 		}
 	}
 }
 
 func (e *QueryEngine) shouldContinueForStopHook(ctx context.Context, output chan<- any) bool {
-	if e.config.HookRegistry == nil {
-		return false
-	}
-	outputs, err := e.config.HookRegistry.Execute(ctx, hooks.HookInput{
-		EventName: hooks.HookEventStop,
+	decision, err := agentloop.EvaluateStopHook(ctx, e.config.HookRegistry, hooks.HookInput{
 		SessionID: e.sessionID,
 		AgentID:   string(e.config.AgentID),
 		Message:   e.transcriptText(),
@@ -321,30 +330,23 @@ func (e *QueryEngine) shouldContinueForStopHook(ctx context.Context, output chan
 			Type:      "system",
 			Message:   map[string]string{"subtype": "error", "error": err.Error()},
 			SessionID: e.sessionID,
-			UUID:      generateUUID(),
+			UUID:      utils.GenerateUUID(),
 		}
 		return false
 	}
-	for _, hookOutput := range outputs {
-		if hookOutput.Decision != "block" {
-			continue
-		}
-		prompt := strings.TrimSpace(hookOutput.SystemMessage)
-		if prompt == "" {
-			prompt = "Stop hook blocked completion. Continue working until the stop condition is satisfied."
-		}
-		msg := e.processUserInput(prompt)[0]
-		e.mutableMessages = append(e.mutableMessages, msg)
-		output <- SDKMessage{
-			Type:      "system",
-			Message:   map[string]string{"subtype": "stop_blocked", "reason": hookOutput.Reason},
-			SessionID: e.sessionID,
-			UUID:      generateUUID(),
-			Timestamp: time.Now().UnixMilli(),
-		}
-		return true
+	if !decision.Block {
+		return false
 	}
-	return false
+	msg := e.processUserInput(decision.Prompt)[0]
+	e.mutableMessages = append(e.mutableMessages, msg)
+	output <- SDKMessage{
+		Type:      "system",
+		Message:   map[string]string{"subtype": "stop_blocked", "reason": decision.Reason},
+		SessionID: e.sessionID,
+		UUID:      utils.GenerateUUID(),
+		Timestamp: time.Now().UnixMilli(),
+	}
+	return true
 }
 
 func (e *QueryEngine) transcriptText() string {
@@ -418,7 +420,8 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		}
 
 		// Check if we're in a git repo
-		isGit := e.isGitRepo(cwd)
+		_, gitErr := utils.FindGitRoot(cwd)
+		isGit := gitErr == nil
 
 		// Get shell info
 		shell := os.Getenv("SHELL")
@@ -468,31 +471,6 @@ func (e *QueryEngine) runtimeModePrompt() string {
 	return strings.Join(sections, "\n\n")
 }
 
-// isGitRepo checks if a directory is a git repository.
-func (e *QueryEngine) isGitRepo(dir string) bool {
-	gitDir := dir + "/.git"
-	if _, err := os.Stat(gitDir); err == nil {
-		return true
-	}
-	// Check parent directories
-	for dir != "/" {
-		dir = dir[:len(dir)-1]
-		if idx := len(dir) - 1; idx >= 0 {
-			for idx >= 0 && dir[idx] != '/' {
-				idx--
-			}
-			if idx > 0 {
-				dir = dir[:idx]
-			}
-		}
-		gitDir = dir + "/.git"
-		if _, err := os.Stat(gitDir); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
 // getOSVersion returns the OS version string.
 func getOSVersion() string {
 	switch runtime.GOOS {
@@ -513,9 +491,10 @@ func (e *QueryEngine) getModel() string {
 		return e.config.UserSpecifiedModel
 	}
 
-	appState := e.config.GetAppState()
-	if appState != nil && appState.MainLoopModel != "" {
-		return appState.MainLoopModel
+	if e.config.GetAppState != nil {
+		if appState := e.config.GetAppState(); appState != nil && appState.MainLoopModel != "" {
+			return appState.MainLoopModel
+		}
 	}
 
 	return api.DefaultModelForProvider(e.config.APIProvider)
@@ -541,53 +520,10 @@ func (e *QueryEngine) convertMessagesForAPI() []api.Message {
 	return messages
 }
 
-// convertToolsForAPI converts internal tools to API format.
+// convertToolsForAPI converts internal tools to API format via the shared
+// agentloop projection.
 func (e *QueryEngine) convertToolsForAPI() []api.ToolDefinition {
-	tools := make([]api.ToolDefinition, 0, len(e.config.Tools))
-	for _, tool := range e.config.Tools {
-		schema := tool.InputSchema()
-		description, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: e.config.Cwd})
-		if err != nil {
-			description = tool.Name() // Fallback to tool name
-		}
-		inputSchema := map[string]any{
-			"type": "object",
-		}
-		if schema.Type != "" {
-			inputSchema["type"] = schema.Type
-		}
-		if schema.Properties != nil {
-			inputSchema["properties"] = schema.Properties
-		}
-		if len(schema.Required) > 0 {
-			inputSchema["required"] = schema.Required
-		}
-		tools = append(tools, api.ToolDefinition{
-			Name:        tool.Name(),
-			Description: description,
-			InputSchema: inputSchema,
-		})
-	}
-	return tools
-}
-
-// callAPI calls the Anthropic API using the configured client.
-func (e *QueryEngine) callAPI(ctx context.Context, req api.MessageRequest) (*api.MessageResponse, error) {
-	if e.config.APIClient == nil {
-		return nil, fmt.Errorf("API client not configured")
-	}
-	return e.config.APIClient.CreateMessage(ctx, req)
-}
-
-// extractToolUseBlocks extracts tool use blocks from a response.
-func (e *QueryEngine) extractToolUseBlocks(response *api.MessageResponse) []api.ContentBlock {
-	var blocks []api.ContentBlock
-	for _, block := range response.Content {
-		if block.Type == "tool_use" {
-			blocks = append(blocks, block)
-		}
-	}
-	return blocks
+	return agentloop.ToolsForAPI(e.config.Tools, e.config.Cwd)
 }
 
 // runToolUseBatch delegates tool calls to the shared services executor.
@@ -629,7 +565,7 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 					"content":     result.DisplayContent(),
 				},
 				SessionID: e.sessionID,
-				UUID:      generateUUID(),
+				UUID:      utils.GenerateUUID(),
 			}
 		},
 	})
@@ -653,21 +589,22 @@ func (e *QueryEngine) createResultMessage(turnCount int, stopReason string) Resu
 		TotalCostUsd:  e.calculateCost(),
 		Usage:         e.totalUsage,
 		FastModeState: "disabled",
-		UUID:          generateUUID(),
+		UUID:          utils.GenerateUUID(),
 		StopReason:    stopReason,
 	}
 }
 
-// calculateCost calculates the cost of the API calls.
+// calculateCost calculates the approximate USD cost of the API calls using
+// model-aware pricing. Unknown models report a cost of 0 rather than a
+// fabricated figure.
 func (e *QueryEngine) calculateCost() float64 {
-	// Simplified cost calculation
-	// Real implementation would use model-specific pricing
-	inputCost := float64(e.totalUsage.InputTokens) * 0.000003
-	outputCost := float64(e.totalUsage.OutputTokens) * 0.000015
-	cacheReadCost := float64(e.totalUsage.CacheReadInputTokens) * 0.0000003
-	cacheWriteCost := float64(e.totalUsage.CacheCreationInputTokens) * 0.00000375
-
-	return inputCost + outputCost + cacheReadCost + cacheWriteCost
+	return constants.EstimateCostUSD(
+		e.getModel(),
+		e.totalUsage.InputTokens,
+		e.totalUsage.OutputTokens,
+		e.totalUsage.CacheReadInputTokens,
+		e.totalUsage.CacheCreationInputTokens,
+	)
 }
 
 // Interrupt interrupts the current query.
@@ -764,21 +701,6 @@ func (e *QueryEngine) SetCwd(cwd string) {
 }
 
 // Helper functions
-
-func generateUUID() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
-	b[8] = (b[8] & 0x3f) | 0x80 // Variant 10
-	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
-		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-func generateSessionID() string {
-	b := make([]byte, 12)
-	rand.Read(b)
-	return "session_" + hex.EncodeToString(b)
-}
 
 func mustMarshalJSON(v any) json.RawMessage {
 	data, _ := json.Marshal(v)

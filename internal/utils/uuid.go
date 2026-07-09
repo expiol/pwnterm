@@ -12,10 +12,11 @@ func ValidateUUID(maybeUUID string) bool {
 	return uuidRegex.MatchString(maybeUUID)
 }
 
-// GenerateUUID generates a new UUID v4.
+// GenerateUUID generates a new UUID v4. crypto/rand.Read never fails on
+// supported platforms, so the read error is intentionally discarded.
 func GenerateUUID() string {
 	b := make([]byte, 16)
-	rand.Read(b)
+	_, _ = rand.Read(b)
 	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
 	b[8] = (b[8] & 0x3f) | 0x80 // Variant 10
 	return formatUUID(b)
@@ -24,7 +25,7 @@ func GenerateUUID() string {
 // GenerateShortID generates a short random ID (16 hex chars).
 func GenerateShortID() string {
 	b := make([]byte, 8)
-	rand.Read(b)
+	_, _ = rand.Read(b)
 	return formatHex(b)
 }
 

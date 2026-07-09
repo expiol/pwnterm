@@ -4,11 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 )
 
 func (s *Service) StartSession() ChatSession {
@@ -117,7 +118,7 @@ func (s *Service) TruncateSessionFromMessage(sessionID, messageID string) error 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	var chatRowID int64
 	var role string
@@ -138,7 +139,7 @@ func (s *Service) TruncateSessionFromMessage(sessionID, messageID string) error 
 	var previousKind, previousRole string
 	var previousTimestamp int64
 	err = tx.QueryRowContext(ctx, `SELECT id, kind, role, timestamp FROM messages WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT 1`, sessionID, chatRowID).Scan(&previousID, &previousKind, &previousRole, &previousTimestamp)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err == nil && previousKind == "api" && previousRole == "user" {
@@ -251,7 +252,7 @@ func (s *Service) SetAPIMessagesForSession(sessionID string, messages []api.Mess
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE session_id = ? AND kind = 'api'`, sessionID); err != nil {
 		return err
 	}

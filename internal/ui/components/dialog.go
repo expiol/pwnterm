@@ -37,9 +37,6 @@ var (
 				Bold(true).
 				Padding(0, 2)
 
-	confirmStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("214"))
-
 	cancelStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("241"))
 )
@@ -280,7 +277,7 @@ func (d *InputDialog) View() string {
 	b.WriteString(dialogMessageStyle.Render(d.Message) + "\n\n")
 
 	// Input field
-	inputBox := dialogBoxStyle.Copy().
+	inputBox := dialogBoxStyle.
 		Border(lipgloss.NormalBorder()).
 		BorderForeground(lipgloss.Color("86"))
 

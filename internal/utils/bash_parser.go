@@ -461,9 +461,10 @@ func findContentStart(command string, operatorEnd int) int {
 		}
 
 		if backslashCount%2 == 0 {
-			if ch == '\'' {
+			switch ch {
+			case '\'':
 				inSingleQuote = true
-			} else if ch == '"' {
+			case '"':
 				inDoubleQuote = true
 			}
 		}
@@ -1177,12 +1178,6 @@ func getString(token ParseEntry) string {
 		return string(st)
 	}
 	return ""
-}
-
-// isOperatorToken checks if a ParseEntry token is an operator.
-func isOperatorToken(token ParseEntry) bool {
-	_, ok := token.(OperatorToken)
-	return ok
 }
 
 // endsWithDollar checks if a string token ends with $.

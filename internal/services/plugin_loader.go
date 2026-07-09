@@ -735,7 +735,7 @@ func CleanupPluginCache() error {
 		}
 
 		if info.ModTime().Before(cutoff) {
-			os.RemoveAll(filepath.Join(cacheDir, entry.Name()))
+			_ = os.RemoveAll(filepath.Join(cacheDir, entry.Name()))
 		}
 	}
 

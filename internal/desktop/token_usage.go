@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/memory"
 	"autopentest-go/internal/services"
-	"autopentest-go/pkg/api"
 )
 
 func (a *Service) GetTokenUsageSummary() (memory.TokenUsageSummary, error) {

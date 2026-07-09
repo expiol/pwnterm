@@ -4,12 +4,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"autopentest-go/internal/utils"
@@ -82,12 +82,7 @@ type RetryOptions struct {
 }
 
 // RetryManager manages retry logic.
-type RetryManager struct {
-	mu                   sync.RWMutex
-	consecutive529Errors int
-	lastError            error
-	persistentAttempt    int
-}
+type RetryManager struct{}
 
 // NewRetryManager creates a new retry manager.
 func NewRetryManager() *RetryManager {
@@ -177,7 +172,8 @@ func ShouldRetry(err error, opts *RetryOptions) bool {
 		return false
 	}
 
-	apiErr, ok := err.(*APIError)
+	apiErr := &APIError{}
+	ok := errors.As(err, &apiErr)
 	if !ok {
 		return isRetryableTransportError(err)
 	}
@@ -364,7 +360,8 @@ func HandleCloudAuthError(err error) bool {
 		return false
 	}
 
-	apiErr, ok := err.(*APIError)
+	apiErr := &APIError{}
+	ok := errors.As(err, &apiErr)
 	if !ok {
 		return false
 	}
@@ -392,7 +389,8 @@ func HandleCloudAuthError(err error) bool {
 
 // GetRetryAfter extracts the retry-after value from an error.
 func GetRetryAfter(err error) string {
-	apiErr, ok := err.(*APIError)
+	apiErr := &APIError{}
+	ok := errors.As(err, &apiErr)
 	if !ok {
 		return ""
 	}
@@ -481,7 +479,8 @@ func ExecuteWithRetry(ctx context.Context, operation RetryOperation, opts *Retry
 		}
 		lastErr = err
 
-		if apiErr, ok := err.(*APIError); ok && Is529Error(apiErr) && !ShouldRetry529(opts.QuerySource) {
+		apiErr := &APIError{}
+		if errors.As(err, &apiErr) && Is529Error(apiErr) && !ShouldRetry529(opts.QuerySource) {
 			return &CannotRetryError{
 				OriginalError: err,
 				RetryContext:  RetryContext{Model: opts.Model},

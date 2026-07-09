@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"autopentest-go/internal/agentloop"
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/memory"
@@ -9,7 +11,6 @@ import (
 	"autopentest-go/internal/state"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
-	"autopentest-go/pkg/api"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -138,9 +139,6 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	for turn := 0; budget.CanContinue(turn); turn++ {
 		settings = a.GetSettings()
 		assistantID := fmt.Sprintf("%s-assistant-%d", turnID, turn)
-		var text strings.Builder
-		var toolBlocks []api.ContentBlock
-		stopReason := ""
 		a.emitChatEventForSession(sessionID, ChatMessage{
 			Type:      "assistant_start",
 			ID:        assistantID,
@@ -165,52 +163,11 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			MaxTokens: 4096,
 			Messages:  preparedMessages,
 			System:    a.desktopSystemPrompt(settings, mode),
-			Tools:     desktopToolsForAPI(registry.List(), settings.Cwd),
+			Tools:     agentloop.ToolsForAPI(registry.List(), settings.Cwd),
 		}
 
-		err := client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
-			switch chunk.Type {
-			case "text_delta":
-				if chunk.Text == "" {
-					return nil
-				}
-				text.WriteString(chunk.Text)
-				a.emitChatEventForSession(sessionID, ChatMessage{
-					Type:      "delta",
-					ID:        assistantID,
-					TurnID:    turnID,
-					Role:      "assistant",
-					Content:   chunk.Text,
-					Timestamp: time.Now().UnixMilli(),
-				})
-			case "tool_use":
-				block := api.ContentBlock{
-					Type:  "tool_use",
-					ID:    chunk.ToolID,
-					Name:  chunk.ToolName,
-					Input: chunk.ToolInput,
-				}
-				toolBlocks = append(toolBlocks, block)
-				a.observeToolCall(ctx, run.ID, chunk.ToolName, chunk.ToolInput)
-				a.emitChatEventForSession(sessionID, ChatMessage{
-					Type:      "tool_call",
-					ID:        fmt.Sprintf("%s-tool-call-%s", turnID, chunk.ToolID),
-					TurnID:    turnID,
-					Role:      "assistant",
-					ToolName:  chunk.ToolName,
-					ToolUseID: chunk.ToolID,
-					ToolInput: string(chunk.ToolInput),
-					Content:   fmt.Sprintf("Calling %s", chunk.ToolName),
-					Phase:     fmt.Sprintf("turn-%d", turn+1),
-					Timestamp: time.Now().UnixMilli(),
-				})
-			case "stop":
-				if chunk.StopReason != "" {
-					stopReason = chunk.StopReason
-				}
-			}
-			return nil
-		})
+		sink := a.streamTurnSink(ctx, sessionID, turnID, run.ID, assistantID, turn)
+		turnResult, err := agentloop.RunModelTurn(ctx, client, req, true, sink)
 		if normalized := normalizeStreamError(ctx, err); normalized != nil && services.IsContextTooLongError(normalized) && !compacted {
 			messages, _, err = a.forceCompactMessages(ctx, sessionID, messages, settings, mode)
 			if err != nil {
@@ -221,60 +178,19 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			}
 			preparedMessages, _ = a.prepareModelContext(ctx, sessionID, run.ID, historyText, messages, rules, settings, mode)
 			req.Messages = preparedMessages
-			text.Reset()
-			toolBlocks = nil
-			stopReason = ""
-			err = client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
-				switch chunk.Type {
-				case "text_delta":
-					if chunk.Text == "" {
-						return nil
-					}
-					text.WriteString(chunk.Text)
-					a.emitChatEventForSession(sessionID, ChatMessage{
-						Type:      "delta",
-						ID:        assistantID,
-						TurnID:    turnID,
-						Role:      "assistant",
-						Content:   chunk.Text,
-						Timestamp: time.Now().UnixMilli(),
-					})
-				case "tool_use":
-					block := api.ContentBlock{
-						Type:  "tool_use",
-						ID:    chunk.ToolID,
-						Name:  chunk.ToolName,
-						Input: chunk.ToolInput,
-					}
-					toolBlocks = append(toolBlocks, block)
-					a.observeToolCall(ctx, run.ID, chunk.ToolName, chunk.ToolInput)
-					a.emitChatEventForSession(sessionID, ChatMessage{
-						Type:      "tool_call",
-						ID:        fmt.Sprintf("%s-tool-call-%s", turnID, chunk.ToolID),
-						TurnID:    turnID,
-						Role:      "assistant",
-						ToolName:  chunk.ToolName,
-						ToolUseID: chunk.ToolID,
-						ToolInput: string(chunk.ToolInput),
-						Content:   fmt.Sprintf("Calling %s", chunk.ToolName),
-						Phase:     fmt.Sprintf("turn-%d", turn+1),
-						Timestamp: time.Now().UnixMilli(),
-					})
-				case "stop":
-					if chunk.StopReason != "" {
-						stopReason = chunk.StopReason
-					}
-				}
-				return nil
-			})
+			turnResult, err = agentloop.RunModelTurn(ctx, client, req, true, sink)
 		}
 		if err := normalizeStreamError(ctx, err); err != nil {
 			return nil, err
 		}
 
+		text := turnResult.Text
+		toolBlocks := turnResult.ToolBlocks
+		stopReason := turnResult.StopReason
+
 		assistantBlocks := make([]api.ContentBlock, 0, 1+len(toolBlocks))
-		if text.Len() > 0 {
-			assistantBlocks = append(assistantBlocks, api.ContentBlock{Type: "text", Text: text.String()})
+		if len(text) > 0 {
+			assistantBlocks = append(assistantBlocks, api.ContentBlock{Type: "text", Text: text})
 		}
 		assistantBlocks = append(assistantBlocks, toolBlocks...)
 		usage := a.recordEstimatedTokenUsage(sessionID, turnID, settings, req, assistantBlocks)
@@ -283,11 +199,11 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			messages = append(messages, assistantMsg)
 			_ = a.memory.AppendAPIMessagesForSession(sessionID, assistantMsg)
 		}
-		if strings.TrimSpace(text.String()) != "" {
+		if strings.TrimSpace(text) != "" {
 			_ = a.memory.AddRunObservation(ctx, run.ID, memory.RunObservation{
 				Type: memory.ObservationAssistantText,
 				Role: "assistant",
-				Text: text.String(),
+				Text: text,
 			})
 		}
 
@@ -295,7 +211,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			if a.shouldContinueForStopHook(ctx, sessionID, turnID, &messages) {
 				continue
 			}
-			a.completeRunAndGenerateMemories(ctx, sessionID, run.ID, text.String(), rules, settings.Cwd)
+			a.completeRunAndGenerateMemories(ctx, sessionID, run.ID, text, rules, settings.Cwd)
 			return &ChatMessage{
 				Type:      "result",
 				ID:        turnID + "-result",
@@ -333,7 +249,6 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	finalMessages, _ = a.prepareModelContext(ctx, sessionID, run.ID, historyText+"\n"+limitText, finalMessages, rules, settings, mode)
 
 	assistantID := fmt.Sprintf("%s-assistant-final", turnID)
-	var text strings.Builder
 	stopReason := "tool_limit"
 	a.emitChatEventForSession(sessionID, ChatMessage{
 		Type:      "assistant_start",
@@ -351,48 +266,37 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 		Messages:  finalMessages,
 		System:    a.desktopSystemPrompt(settings, mode),
 	}
-	err = client.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
-		switch chunk.Type {
-		case "text_delta":
-			if chunk.Text == "" {
-				return nil
-			}
-			text.WriteString(chunk.Text)
+	finalSink := agentloop.TurnSink{
+		OnText: func(delta string) {
 			a.emitChatEventForSession(sessionID, ChatMessage{
 				Type:      "delta",
 				ID:        assistantID,
 				TurnID:    turnID,
 				Role:      "assistant",
-				Content:   chunk.Text,
+				Content:   delta,
 				Timestamp: time.Now().UnixMilli(),
 			})
-		case "stop":
-			if chunk.StopReason != "" {
-				stopReason = chunk.StopReason
-			}
-		}
-		return nil
-	})
+		},
+	}
+	finalTurn, err := agentloop.RunModelTurn(ctx, client, req, true, finalSink)
 	if err := normalizeStreamError(ctx, err); err != nil {
 		return nil, err
 	}
+	if finalTurn.StopReason != "" {
+		stopReason = finalTurn.StopReason
+	}
+	finalText := finalTurn.Text
 
-	if strings.TrimSpace(text.String()) == "" && ctx.Err() == nil {
-		response, fallbackErr := client.CreateMessage(ctx, api.MessageRequest{
-			Model:     settings.Model,
-			MaxTokens: 4096,
-			Messages:  finalMessages,
-			System:    a.desktopSystemPrompt(settings, mode),
-		})
+	if strings.TrimSpace(finalText) == "" && ctx.Err() == nil {
+		response, fallbackErr := client.CreateMessage(ctx, req)
 		if fallbackErr == nil {
 			if response.StopReason != "" {
 				stopReason = response.StopReason
 			}
-			text.WriteString(responseText(response))
+			finalText = responseText(response)
 		}
 	}
 
-	finalText := text.String()
 	finalBlocks := []api.ContentBlock{}
 	if strings.TrimSpace(finalText) != "" {
 		finalBlocks = append(finalBlocks, api.ContentBlock{Type: "text", Text: finalText})
@@ -442,15 +346,44 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	}, nil
 }
 
+// streamTurnSink builds the per-turn event sink that streams assistant text
+// deltas to the UI and announces tool calls (recording each as a run
+// observation) as they arrive from the model.
+func (a *Service) streamTurnSink(ctx context.Context, sessionID, turnID, runID, assistantID string, turn int) agentloop.TurnSink {
+	return agentloop.TurnSink{
+		OnText: func(delta string) {
+			a.emitChatEventForSession(sessionID, ChatMessage{
+				Type:      "delta",
+				ID:        assistantID,
+				TurnID:    turnID,
+				Role:      "assistant",
+				Content:   delta,
+				Timestamp: time.Now().UnixMilli(),
+			})
+		},
+		OnToolCall: func(block api.ContentBlock) {
+			a.observeToolCall(ctx, runID, block.Name, block.Input)
+			a.emitChatEventForSession(sessionID, ChatMessage{
+				Type:      "tool_call",
+				ID:        fmt.Sprintf("%s-tool-call-%s", turnID, block.ID),
+				TurnID:    turnID,
+				Role:      "assistant",
+				ToolName:  block.Name,
+				ToolUseID: block.ID,
+				ToolInput: string(block.Input),
+				Content:   fmt.Sprintf("Calling %s", block.Name),
+				Phase:     fmt.Sprintf("turn-%d", turn+1),
+				Timestamp: time.Now().UnixMilli(),
+			})
+		},
+	}
+}
+
 func (a *Service) shouldContinueForStopHook(ctx context.Context, sessionID, turnID string, messages *[]api.Message) bool {
 	a.mu.Lock()
 	registry := a.hookRegistry
 	a.mu.Unlock()
-	if registry == nil {
-		return false
-	}
-	outputs, err := registry.Execute(ctx, hooks.HookInput{
-		EventName: hooks.HookEventStop,
+	decision, err := agentloop.EvaluateStopHook(ctx, registry, hooks.HookInput{
 		SessionID: sessionID,
 		Message:   transcriptFromAPIMessages(*messages),
 		Cwd:       a.GetSettings().Cwd,
@@ -466,29 +399,22 @@ func (a *Service) shouldContinueForStopHook(ctx context.Context, sessionID, turn
 		})
 		return false
 	}
-	for _, hookOutput := range outputs {
-		if hookOutput.Decision != "block" {
-			continue
-		}
-		prompt := strings.TrimSpace(hookOutput.SystemMessage)
-		if prompt == "" {
-			prompt = "Stop hook blocked completion. Continue working until the stop condition is satisfied."
-		}
-		userMsg := api.Message{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: prompt}}}
-		*messages = append(*messages, userMsg)
-		_ = a.memory.AppendAPIMessagesForSession(sessionID, userMsg)
-		a.emitChatEventForSession(sessionID, ChatMessage{
-			Type:      "system",
-			ID:        fmt.Sprintf("%s-stop-blocked-%d", turnID, time.Now().UnixNano()),
-			TurnID:    turnID,
-			Role:      "system",
-			Content:   hookOutput.Reason,
-			Phase:     "goal",
-			Timestamp: time.Now().UnixMilli(),
-		})
-		return true
+	if !decision.Block {
+		return false
 	}
-	return false
+	userMsg := api.Message{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: decision.Prompt}}}
+	*messages = append(*messages, userMsg)
+	_ = a.memory.AppendAPIMessagesForSession(sessionID, userMsg)
+	a.emitChatEventForSession(sessionID, ChatMessage{
+		Type:      "system",
+		ID:        fmt.Sprintf("%s-stop-blocked-%d", turnID, time.Now().UnixNano()),
+		TurnID:    turnID,
+		Role:      "system",
+		Content:   decision.Reason,
+		Phase:     "goal",
+		Timestamp: time.Now().UnixMilli(),
+	})
+	return true
 }
 
 func (a *Service) prepareModelContext(ctx context.Context, sessionID, runID, query string, messages []api.Message, rules memory.RuleBundle, settings AppSettings, mode desktopPromptMode) ([]api.Message, memory.ContextBundle) {
@@ -662,9 +588,7 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, 
 			Input: block.Input,
 		})
 	}
-	for _, tool := range registry.List() {
-		canonicalTools = append(canonicalTools, tool)
-	}
+	canonicalTools = append(canonicalTools, registry.List()...)
 	resultMessages := services.NewToolExecutionService().RunToolUseBatch(ctx, toolBlocks, services.ToolExecutionOptions{
 		Cwd:   settings.Cwd,
 		Tools: canonicalTools,
@@ -1036,33 +960,4 @@ func goalDisplayText(goal state.Goal) string {
 		return strings.TrimSpace(goal.Command)
 	}
 	return strings.TrimSpace(goal.Pattern)
-}
-
-func desktopToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition {
-	definitions := make([]api.ToolDefinition, 0, len(toolList))
-	for _, tool := range toolList {
-		schema := tool.InputSchema()
-		inputSchema := map[string]any{
-			"type": "object",
-		}
-		if schema.Type != "" {
-			inputSchema["type"] = schema.Type
-		}
-		if schema.Properties != nil {
-			inputSchema["properties"] = schema.Properties
-		}
-		if len(schema.Required) > 0 {
-			inputSchema["required"] = schema.Required
-		}
-		description, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: cwd})
-		if err != nil {
-			description = tool.Name()
-		}
-		definitions = append(definitions, api.ToolDefinition{
-			Name:        tool.Name(),
-			Description: description,
-			InputSchema: inputSchema,
-		})
-	}
-	return definitions
 }

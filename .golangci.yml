@@ -1,0 +1,81 @@
+version: "2"
+
+run:
+  # Vendored third-party security tools carry their own module and lint budget.
+  build-tags: []
+
+linters:
+  default: none
+  enable:
+    - errcheck      # unchecked errors
+    - govet         # suspicious constructs
+    - ineffassign   # ineffectual assignments
+    - staticcheck   # broad correctness/style analysis
+    - unused        # unused code
+    - revive        # golint replacement, style
+    - gosec         # security issues (important for a security tool)
+    - misspell      # common spelling mistakes
+    - bodyclose     # unclosed HTTP response bodies
+    - errorlint     # error wrapping correctness
+  settings:
+    gosec:
+      # AutoPentest Go is an authorized offensive-security tool. Several gosec
+      # rules flag behavior that is inherent and intentional for this domain;
+      # they are excluded with justification rather than worked around.
+      excludes:
+        - G101 # "hardcoded credentials": matches env-var names and public OAuth client IDs, not secrets.
+        - G115 # integer overflow conversions: noisy false positives on hash/index math.
+        - G117 # marshaled secret field: settings/token files intentionally persist the API key locally.
+        - G118 # context helpers in goroutines: cancels are owned by long-lived task state.
+        - G122 # WalkDir path handling: copy stays within the validated .agents tree.
+        - G204 # subprocess with variable: the tool runs user-authorized commands (bash security layer guards these).
+        - G301 # dir perms 0755: config/cache dirs are intentionally group-readable.
+        - G302 # file perms: append-mode task output files are intentionally 0644.
+        - G304 # file path from variable: tools legitimately read user-specified paths.
+        - G306 # write perms 0644: generated output/config files are intentionally world-readable.
+        - G401 # weak crypto (sha1): used only for content-addressed IDs/cache keys, never security.
+        - G404 # weak RNG: used for retry jitter and notification IDs, not security tokens.
+        - G505 # sha1 import: see G401 — content addressing only.
+        - G702 # command injection taint: the Bash tool executing commands is the product's purpose.
+        - G703 # path traversal taint: paths are constrained by pathInsideDir / dedicated roots.
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+        - name: package-comments
+          disabled: true
+    staticcheck:
+      # Keep the correctness (SA*) and simplification (S*) checks, but mirror
+      # golangci-lint's default exclusions for the noisy naming/doc-comment
+      # style checks and the opinionated De Morgan quickfix.
+      checks:
+        - all
+        - -QF1001 # De Morgan's law rewrite (purely stylistic)
+        - -ST1000 # package comment presence
+        - -ST1003 # Id/Url naming (existing API field names, JSON tags are canonical)
+        - -ST1016 # receiver name consistency
+        - -ST1020 # comment on exported function form
+        - -ST1021 # comment on exported type form
+        - -ST1022 # comment on exported var form
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - std-error-handling
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+    rules:
+      # Test files may ignore errors and use weaker constructs for brevity.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    generated: lax

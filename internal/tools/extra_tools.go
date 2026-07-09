@@ -190,11 +190,9 @@ func (t *ToolSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 		name := tool.Name()
 		desc, _ := tool.Description(ctx, nil, types.ToolOptions{})
 		if query == "" || strings.Contains(strings.ToLower(name), query) || strings.Contains(strings.ToLower(desc), query) {
-			summary := name
+			summary := "- " + name
 			if desc != "" {
 				summary = fmt.Sprintf("- %s: %s", name, firstLine(desc))
-			} else {
-				summary = "- " + name
 			}
 			results = append(results, summary)
 		}

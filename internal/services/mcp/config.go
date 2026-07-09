@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"autopentest-go/internal/utils"
 )
@@ -299,10 +298,6 @@ func ValidateConfig(name string, config McpServerConfig) []ValidationError {
 				Path:    "mcpServers." + name + ".command",
 				Message: "command is required for stdio transport",
 			})
-		}
-
-		if strings.HasSuffix(c.Command, "npx") || strings.HasSuffix(c.Command, "\\npx") {
-			// Warning for Windows users
 		}
 
 	case *McpSSEServerConfig:

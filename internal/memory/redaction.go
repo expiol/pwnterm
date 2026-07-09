@@ -3,7 +3,7 @@ package memory
 import (
 	"encoding/json"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 )
 
 func redactAPIMessageForStorage(message api.Message) api.Message {

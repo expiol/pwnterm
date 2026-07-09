@@ -10,13 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"autopentest-go/internal/agentloop"
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/memory"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
-	"autopentest-go/pkg/api"
 )
 
 type desktopFakeTool struct {
@@ -866,7 +867,7 @@ description: Use security tools
 	}
 
 	registry := tools.NewToolRegistry()
-	definitions := desktopToolsForAPI(registry.List(), tmp)
+	definitions := agentloop.ToolsForAPI(registry.List(), tmp)
 	for _, definition := range definitions {
 		if definition.Name != "Skill" {
 			continue
@@ -881,7 +882,7 @@ description: Use security tools
 
 func TestDesktopToolsForAPIExcludesRemovedDefaultTools(t *testing.T) {
 	tmp := t.TempDir()
-	definitions := desktopToolsForAPI(tools.NewToolRegistry().List(), tmp)
+	definitions := agentloop.ToolsForAPI(tools.NewToolRegistry().List(), tmp)
 
 	got := make(map[string]bool, len(definitions))
 	for _, definition := range definitions {

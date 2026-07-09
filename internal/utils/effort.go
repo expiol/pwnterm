@@ -344,12 +344,6 @@ func GetDefaultEffortForModel(model string) *EffortValue {
 		return nil
 	}
 
-	// Default effort on Opus 4.6 to medium for Pro subscribers
-	if strings.Contains(m, "opus-4-6") {
-		// Check subscriber status (would need auth manager integration)
-		// For now, return nil to use API default
-	}
-
 	// When ultrathink feature is on, default effort to medium
 	if IsUltrathinkEnabled() && ModelSupportsEffort(model) {
 		medium := EffortLevelMedium

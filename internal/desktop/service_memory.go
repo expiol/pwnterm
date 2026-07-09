@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/memory"
-	"autopentest-go/pkg/api"
 )
 
 type MemoryEntry = memory.Entry

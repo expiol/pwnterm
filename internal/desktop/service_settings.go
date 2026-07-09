@@ -1,9 +1,9 @@
 package desktop
 
 import (
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/memory"
 	"autopentest-go/internal/utils"
-	"autopentest-go/pkg/api"
 	"encoding/json"
 	"os"
 	"path/filepath"

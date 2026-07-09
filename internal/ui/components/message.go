@@ -36,11 +36,6 @@ var (
 			Foreground(lipgloss.Color("196")).
 			Bold(true)
 
-	codeBlockStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("252")).
-			Background(lipgloss.Color("236")).
-			Padding(0, 1)
-
 	timestampStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("243"))
 

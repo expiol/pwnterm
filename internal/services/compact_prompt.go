@@ -433,7 +433,7 @@ func BuildCompactPromptFromMessages(messages []*CompactMessage, customInstructio
 		if message != nil {
 			role = message.Role
 		}
-		sb.WriteString(fmt.Sprintf("\n[%d] %s:\n", index+1, role))
+		fmt.Fprintf(&sb, "\n[%d] %s:\n", index+1, role)
 		sb.WriteString(compactMessageContentText(message))
 		sb.WriteString("\n")
 	}

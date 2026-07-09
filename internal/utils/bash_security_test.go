@@ -1,0 +1,137 @@
+package utils
+
+import "testing"
+
+func TestBashCommandIsSafeAllowsBenignCommands(t *testing.T) {
+	for _, cmd := range []string{
+		"",
+		"   ",
+		"ls -la",
+		"cat file.txt",
+		"grep -rn pattern .",
+		"echo hello world",
+	} {
+		got := BashCommandIsSafe(cmd)
+		if got.Behavior != "allow" {
+			t.Errorf("BashCommandIsSafe(%q).Behavior = %q, want allow (msg=%q)", cmd, got.Behavior, got.Message)
+		}
+	}
+}
+
+func TestBashCommandIsSafeFlagsDangerousConstructs(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want string // expected non-allow behavior
+	}{
+		{"echo $(rm -rf /)", "ask"},     // command substitution
+		{"echo `whoami`", "ask"},        // backticks
+		{"cat <(ls)", "ask"},            // process substitution
+		{"zmodload zsh/system", "deny"}, // zsh dangerous builtin
+		{"IFS=; evil", "ask"},           // IFS injection
+		{"-rf /tmp", "ask"},             // incomplete fragment (starts with flag)
+		{"&& rm file", "ask"},           // continuation line
+	}
+	for _, tc := range cases {
+		got := BashCommandIsSafe(tc.cmd)
+		if got.Behavior == "allow" {
+			t.Errorf("BashCommandIsSafe(%q) = allow, want %q", tc.cmd, tc.want)
+			continue
+		}
+		if got.Behavior != tc.want {
+			t.Errorf("BashCommandIsSafe(%q).Behavior = %q, want %q", tc.cmd, got.Behavior, tc.want)
+		}
+	}
+}
+
+func TestValidateIncompleteCommands(t *testing.T) {
+	if got := ValidateIncompleteCommands("\tindented"); got.Behavior != "ask" {
+		t.Errorf("tab-prefixed = %q, want ask", got.Behavior)
+	}
+	if got := ValidateIncompleteCommands("ls -la"); got.Behavior != "passthrough" {
+		t.Errorf("complete command = %q, want passthrough", got.Behavior)
+	}
+}
+
+func TestValidateZshDangerousCommandsHandlesPathPrefix(t *testing.T) {
+	if got := ValidateZshDangerousCommands("/usr/bin/zmodload x"); got.Behavior != "deny" {
+		t.Errorf("path-prefixed zmodload = %q, want deny", got.Behavior)
+	}
+	if got := ValidateZshDangerousCommands("ls"); got.Behavior != "passthrough" {
+		t.Errorf("benign = %q, want passthrough", got.Behavior)
+	}
+}
+
+func TestGetBaseCommand(t *testing.T) {
+	cases := map[string]string{
+		"/usr/bin/ls -la": "ls",
+		"  cat  file":     "cat",
+		"git status":      "git",
+		"":                "",
+		"   ":             "",
+	}
+	for in, want := range cases {
+		if got := GetBaseCommand(in); got != want {
+			t.Errorf("GetBaseCommand(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestIsCommandReadOnly(t *testing.T) {
+	readOnly := []string{"cat foo", "ls", "grep x y", "head -n 5 f"}
+	for _, cmd := range readOnly {
+		if !IsCommandReadOnly(cmd) {
+			t.Errorf("IsCommandReadOnly(%q) = false, want true", cmd)
+		}
+	}
+	mutating := []string{"rm -rf /", "echo x > file", "mv a b", "git push", "cp a b"}
+	for _, cmd := range mutating {
+		if IsCommandReadOnly(cmd) {
+			t.Errorf("IsCommandReadOnly(%q) = true, want false", cmd)
+		}
+	}
+}
+
+func TestStripSafeRedirections(t *testing.T) {
+	got := StripSafeRedirections("run cmd 2>&1")
+	if got != "run cmd" {
+		t.Errorf("strip 2>&1 = %q, want %q", got, "run cmd")
+	}
+	got = StripSafeRedirections("run cmd >/dev/null")
+	if got != "run cmd" {
+		t.Errorf("strip >/dev/null = %q, want %q", got, "run cmd")
+	}
+}
+
+func TestParseCommandForAnalysisRespectsQuotes(t *testing.T) {
+	got := ParseCommandForAnalysis(`echo "a b" c`)
+	want := []string{"echo", `"a b"`, "c"}
+	if len(got) != len(want) {
+		t.Fatalf("components = %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("component[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestExtractQuotedContent(t *testing.T) {
+	got := ExtractQuotedContent(`a 'single' "double"`)
+	// FullyUnquoted drops content inside both quote types; the outer spaces
+	// remain, so we assert the dangerous-content projection excludes quoted text.
+	if got.FullyUnquoted == "" {
+		t.Fatal("FullyUnquoted should retain unquoted tokens")
+	}
+	if want := `a  `; got.FullyUnquoted[:len(want)] != want {
+		t.Errorf("FullyUnquoted prefix = %q, want prefix %q", got.FullyUnquoted, want)
+	}
+}
+
+func TestHasUnescapedChar(t *testing.T) {
+	if !hasUnescapedChar("abc`def", '`') {
+		t.Error("expected unescaped backtick to be detected")
+	}
+	if hasUnescapedChar(`abc\`+"`"+`def`, '`') {
+		t.Error("escaped backtick should not be detected")
+	}
+}

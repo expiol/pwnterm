@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 )
 
 type defaultContextPreparer struct {

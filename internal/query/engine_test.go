@@ -4,20 +4,76 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/state"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
-	"autopentest-go/pkg/api"
 )
 
 type queryFakeTool struct {
 	name     string
 	output   string
 	maxChars int
+}
+
+// scriptedCaller returns queued responses in order, tracking how many model
+// calls the loop made. It lets loop-level tests run without any network.
+type scriptedCaller struct {
+	mu        sync.Mutex
+	responses []*api.MessageResponse
+	calls     int
+}
+
+func (c *scriptedCaller) CreateMessage(ctx context.Context, req api.MessageRequest) (*api.MessageResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	idx := c.calls
+	c.calls++
+	if idx < len(c.responses) {
+		return c.responses[idx], nil
+	}
+	// After the script is exhausted, keep returning a terminal response.
+	return &api.MessageResponse{StopReason: "end_turn"}, nil
+}
+
+func (c *scriptedCaller) StreamChunks(ctx context.Context, req api.MessageRequest, onChunk func(chunk api.StreamChunk) error) error {
+	return nil
+}
+
+func textResponse(text string) *api.MessageResponse {
+	return &api.MessageResponse{
+		StopReason: "end_turn",
+		Content:    []api.ContentBlock{{Type: "text", Text: text}},
+	}
+}
+
+func toolUseResponse(id, name, input string) *api.MessageResponse {
+	return &api.MessageResponse{
+		StopReason: "tool_use",
+		Content:    []api.ContentBlock{{Type: "tool_use", ID: id, Name: name, Input: json.RawMessage(input)}},
+	}
+}
+
+// drain consumes the engine output channel and returns the terminal result.
+func drainForResult(t *testing.T, output <-chan any) ResultMessage {
+	t.Helper()
+	var result ResultMessage
+	found := false
+	for event := range output {
+		if r, ok := event.(ResultMessage); ok {
+			result = r
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no ResultMessage produced")
+	}
+	return result
 }
 
 func TestQueryEngineStopHookTranscriptIgnoresInjectedUserGoalText(t *testing.T) {
@@ -131,6 +187,109 @@ func TestQueryEngineRunToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	eventContent, _ := eventMessage["content"].(string)
 	if eventContent != content {
 		t.Fatalf("SDK content differs from message content")
+	}
+}
+
+func TestQueryEngineLoopStopsWhenNoToolUse(t *testing.T) {
+	caller := &scriptedCaller{responses: []*api.MessageResponse{textResponse("all done")}}
+	engine := NewQueryEngine(QueryEngineConfig{})
+	engine.caller = caller
+
+	output, err := engine.SubmitMessage(context.Background(), "hello")
+	if err != nil {
+		t.Fatalf("SubmitMessage err = %v", err)
+	}
+	result := drainForResult(t, output)
+	if result.IsError {
+		t.Fatalf("unexpected error result: %+v", result)
+	}
+	if result.Subtype != "success" {
+		t.Fatalf("Subtype = %q, want success", result.Subtype)
+	}
+	if caller.calls != 1 {
+		t.Fatalf("model calls = %d, want 1", caller.calls)
+	}
+	if result.NumTurns != 0 {
+		t.Fatalf("NumTurns = %d, want 0", result.NumTurns)
+	}
+}
+
+func TestQueryEngineLoopExecutesToolThenCompletes(t *testing.T) {
+	caller := &scriptedCaller{responses: []*api.MessageResponse{
+		toolUseResponse("call_1", "Echo", `{}`),
+		textResponse("finished"),
+	}}
+	engine := NewQueryEngine(QueryEngineConfig{
+		Tools: []types.Tool{queryFakeTool{name: "Echo", output: "ok", maxChars: constants.DefaultMaxResultSizeChars}},
+	})
+	engine.caller = caller
+
+	output, err := engine.SubmitMessage(context.Background(), "run tool")
+	if err != nil {
+		t.Fatalf("SubmitMessage err = %v", err)
+	}
+	result := drainForResult(t, output)
+	if result.IsError {
+		t.Fatalf("unexpected error result: %+v", result)
+	}
+	if caller.calls != 2 {
+		t.Fatalf("model calls = %d, want 2 (tool turn + final)", caller.calls)
+	}
+	if result.NumTurns != 1 {
+		t.Fatalf("NumTurns = %d, want 1", result.NumTurns)
+	}
+}
+
+func TestQueryEngineLoopReachesMaxTurns(t *testing.T) {
+	// Always ask for a tool so the loop never naturally completes.
+	caller := &scriptedCaller{responses: []*api.MessageResponse{
+		toolUseResponse("c1", "Echo", `{}`),
+		toolUseResponse("c2", "Echo", `{}`),
+		toolUseResponse("c3", "Echo", `{}`),
+	}}
+	engine := NewQueryEngine(QueryEngineConfig{
+		MaxTurns: 2,
+		Tools:    []types.Tool{queryFakeTool{name: "Echo", output: "ok", maxChars: constants.DefaultMaxResultSizeChars}},
+	})
+	engine.caller = caller
+
+	output, err := engine.SubmitMessage(context.Background(), "loop forever")
+	if err != nil {
+		t.Fatalf("SubmitMessage err = %v", err)
+	}
+	result := drainForResult(t, output)
+	if !result.IsError || result.Subtype != "max_turns_reached" {
+		t.Fatalf("result = %+v, want max_turns_reached error", result)
+	}
+	if caller.calls != 2 {
+		t.Fatalf("model calls = %d, want 2 (bounded by MaxTurns)", caller.calls)
+	}
+}
+
+func TestQueryEngineLoopStopHookBlocksThenContinues(t *testing.T) {
+	manager := state.NewGoalManager()
+	manager.Set(state.Goal{Text: "DONE", Mode: state.GoalModeKeyword, Pattern: "DONE", MaxBlocks: 2})
+	registry := hooks.NewRegistry()
+	registry.Register(hooks.HookEventStop, state.NewGoalStopHook(manager))
+
+	// First reply lacks the goal keyword (stop hook blocks); second contains it.
+	caller := &scriptedCaller{responses: []*api.MessageResponse{
+		textResponse("still working"),
+		textResponse("DONE now"),
+	}}
+	engine := NewQueryEngine(QueryEngineConfig{HookRegistry: registry})
+	engine.caller = caller
+
+	output, err := engine.SubmitMessage(context.Background(), "achieve goal")
+	if err != nil {
+		t.Fatalf("SubmitMessage err = %v", err)
+	}
+	result := drainForResult(t, output)
+	if result.IsError {
+		t.Fatalf("unexpected error result: %+v", result)
+	}
+	if caller.calls != 2 {
+		t.Fatalf("model calls = %d, want 2 (blocked once then continued)", caller.calls)
 	}
 }
 

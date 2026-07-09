@@ -1,8 +1,8 @@
 package desktop
 
 import (
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/services"
-	"autopentest-go/pkg/api"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -324,7 +324,7 @@ func localConversationSummary(messages []api.Message, beforeTokens, preservedTok
 	b.WriteString("\n6. Pending Tasks and Next Step:\n")
 	b.WriteString("- Continue using the recent preserved messages as the source of truth.\n")
 	b.WriteString("- Re-read exact files or rerun narrow commands if omitted raw output is needed.\n")
-	b.WriteString(fmt.Sprintf("\nCompaction metadata: before_tokens=%d, preserved_recent_tokens=%d, compacted_messages=%d.\n", beforeTokens, preservedTokens, len(messages)))
+	fmt.Fprintf(&b, "\nCompaction metadata: before_tokens=%d, preserved_recent_tokens=%d, compacted_messages=%d.\n", beforeTokens, preservedTokens, len(messages))
 	return services.FormatCompactSummary(services.TruncateToTokens(b.String(), compactFallbackSummaryTokens))
 }
 

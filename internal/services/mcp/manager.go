@@ -113,7 +113,7 @@ func (m *ConnectionManager) Connect(ctx context.Context, name string) error {
 	// Get tools from server
 	tools, err := client.ListTools(ctx)
 	if err != nil {
-		client.Disconnect()
+		_ = client.Disconnect()
 		return fmt.Errorf("failed to list tools: %w", err)
 	}
 
@@ -182,7 +182,7 @@ func (m *ConnectionManager) DisconnectAll() {
 	defer m.mu.Unlock()
 
 	for _, client := range m.clients {
-		client.Disconnect()
+		_ = client.Disconnect()
 	}
 	m.clients = make(map[string]*Client)
 	m.tools = make(map[string]SerializedTool)
@@ -267,7 +267,7 @@ func (m *ConnectionManager) RemoveServer(name string) error {
 	defer m.mu.Unlock()
 
 	if client, ok := m.clients[name]; ok {
-		client.Disconnect()
+		_ = client.Disconnect()
 		delete(m.clients, name)
 	}
 

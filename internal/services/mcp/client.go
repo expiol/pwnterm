@@ -109,7 +109,7 @@ func (c *Client) connectStdio(ctx context.Context, cfg *McpStdioServerConfig) er
 
 	// Initialize connection
 	if err := c.initialize(ctx); err != nil {
-		c.Disconnect()
+		_ = c.Disconnect()
 		return err
 	}
 
@@ -144,13 +144,13 @@ func (c *Client) Disconnect() error {
 
 	// Close stdin
 	if c.stdin != nil {
-		c.stdin.Close()
+		_ = c.stdin.Close()
 	}
 
 	// Kill process
 	if c.cmd != nil && c.cmd.Process != nil {
-		c.cmd.Process.Kill()
-		c.cmd.Wait()
+		_ = c.cmd.Process.Kill()
+		_ = c.cmd.Wait()
 	}
 
 	c.connected = false

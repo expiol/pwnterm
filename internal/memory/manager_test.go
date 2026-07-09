@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 
 	"github.com/ncruces/go-sqlite3/driver"
 	"github.com/ncruces/go-sqlite3/ext/fts5"

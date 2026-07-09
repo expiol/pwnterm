@@ -12,8 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"autopentest-go/internal/api"
 	"autopentest-go/internal/services"
-	"autopentest-go/pkg/api"
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 )
 
 const (

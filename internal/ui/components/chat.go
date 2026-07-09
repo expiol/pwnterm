@@ -143,9 +143,10 @@ func (m *ChatModel) View() string {
 	b.WriteString(m.Messages.View())
 
 	// Status bar or processing indicator
-	if m.State == ChatStateProcessing {
+	switch m.State {
+	case ChatStateProcessing:
 		b.WriteString(m.Spinner.ViewWithText("Thinking...") + "\n")
-	} else if m.State == ChatStateError {
+	case ChatStateError:
 		b.WriteString(errorStyle.Render(m.Error.Error()) + "\n")
 	}
 

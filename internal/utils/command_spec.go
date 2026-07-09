@@ -535,7 +535,7 @@ func calculateDepthWithSpec(command string, args []string, spec *CommandSpec) in
 	// Check subcommand spec
 	if firstSubcommand != "" && len(spec.Subcommands) > 0 {
 		for _, sub := range spec.Subcommands {
-			if strings.ToLower(sub.Name) == strings.ToLower(firstSubcommand) {
+			if strings.EqualFold(sub.Name, firstSubcommand) {
 				if len(sub.Args) > 0 {
 					for _, argSpec := range sub.Args {
 						if argSpec.IsCommand {

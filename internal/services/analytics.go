@@ -14,7 +14,6 @@ type AnalyticsService struct {
 	eventQueue  []*QueuedEvent
 	enabled     bool
 	sampleRate  float64
-	userType    string
 	sessionID   string
 	environment string
 }

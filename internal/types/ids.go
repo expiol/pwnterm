@@ -51,7 +51,7 @@ func ToAgentId(s string) AgentId {
 // Format: a + 16 hex characters
 func CreateAgentId() AgentId {
 	bytes := make([]byte, 8)
-	rand.Read(bytes)
+	_, _ = rand.Read(bytes)
 	return AgentId("a" + hex.EncodeToString(bytes))
 }
 
@@ -70,7 +70,7 @@ func (a AgentId) String() string {
 func GenerateTaskId(taskType TaskType) string {
 	prefix := getTaskIdPrefix(taskType)
 	bytes := make([]byte, 8)
-	rand.Read(bytes)
+	_, _ = rand.Read(bytes)
 
 	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
 	id := prefix

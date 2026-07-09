@@ -3,6 +3,7 @@ package utils
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -191,8 +192,8 @@ func GetGitStatus(path string) (*GitStatus, error) {
 		if err == nil {
 			parts := strings.Split(counts, "\t")
 			if len(parts) == 2 {
-				fmt.Sscanf(parts[0], "%d", &status.Ahead)
-				fmt.Sscanf(parts[1], "%d", &status.Behind)
+				_, _ = fmt.Sscanf(parts[0], "%d", &status.Ahead)
+				_, _ = fmt.Sscanf(parts[1], "%d", &status.Behind)
 			}
 		}
 	}
@@ -291,10 +292,10 @@ func GetGitDiff(path string, staged bool) (*GitDiff, error) {
 		}
 
 		if parts[0] != "-" {
-			fmt.Sscanf(parts[0], "%d", &file.Additions)
+			_, _ = fmt.Sscanf(parts[0], "%d", &file.Additions)
 		}
 		if parts[1] != "-" {
-			fmt.Sscanf(parts[1], "%d", &file.Deletions)
+			_, _ = fmt.Sscanf(parts[1], "%d", &file.Deletions)
 		}
 
 		// Determine status
@@ -442,10 +443,10 @@ func GetGitBranches(path string) ([]GitBranch, error) {
 					// Parse ahead/behind if present
 					stats := upstream[idx+1:]
 					if strings.Contains(stats, "ahead") {
-						fmt.Sscanf(stats, "ahead %d", &branch.Ahead)
+						_, _ = fmt.Sscanf(stats, "ahead %d", &branch.Ahead)
 					}
 					if strings.Contains(stats, "behind") {
-						fmt.Sscanf(stats, "behind %d", &branch.Behind)
+						_, _ = fmt.Sscanf(stats, "behind %d", &branch.Behind)
 					}
 				} else {
 					branch.Upstream = upstream
@@ -685,7 +686,8 @@ func IsGitIgnored(path, checkPath string) (bool, error) {
 	err = cmd.Run()
 	if err != nil {
 		// Exit code 1 means not ignored
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		exitErr := &exec.ExitError{}
+		if errors.As(err, &exitErr) {
 			if exitErr.ExitCode() == 1 {
 				return false, nil
 			}

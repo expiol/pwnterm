@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 )
 
 type fixedTokenCounter struct{}

@@ -191,7 +191,3 @@ func scanEntries(rows *sql.Rows) ([]Entry, error) {
 	}
 	return out, rows.Err()
 }
-
-func scanEntryRows(rows *sql.Rows) ([]Entry, error) {
-	return scanEntries(rows)
-}

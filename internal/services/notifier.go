@@ -61,11 +61,6 @@ func SendNotification(notif NotificationOptions, terminal TerminalNotification, 
 }
 
 func sendToChannel(channel string, opts NotificationOptions, terminal TerminalNotification) string {
-	title := opts.Title
-	if title == "" {
-		title = defaultTitle
-	}
-
 	switch channel {
 	case "auto":
 		return sendAuto(opts, terminal)
@@ -197,10 +192,6 @@ type DefaultTerminalNotification struct{}
 
 func (d *DefaultTerminalNotification) NotifyITerm2(opts NotificationOptions) {
 	// iTerm2 escape sequence for notifications
-	title := opts.Title
-	if title == "" {
-		title = defaultTitle
-	}
 	fmt.Printf("\x1B]9;%s\x07", opts.Message)
 }
 

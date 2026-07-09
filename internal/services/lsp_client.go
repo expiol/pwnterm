@@ -462,11 +462,11 @@ func (c *LSPClient) Shutdown(ctx context.Context) error {
 	}
 
 	if c.stdin != nil {
-		c.stdin.Close()
+		_ = c.stdin.Close()
 	}
 
 	if c.cmd != nil && c.cmd.Process != nil {
-		c.cmd.Process.Wait()
+		_, _ = c.cmd.Process.Wait()
 	}
 
 	c.initialized = false
@@ -909,7 +909,7 @@ func (m *LSPManager) StartServer(ctx context.Context, name string, rootPath stri
 	}
 
 	if err := client.Initialize(ctx, rootPath); err != nil {
-		client.Shutdown(ctx)
+		_ = client.Shutdown(ctx)
 		return err
 	}
 

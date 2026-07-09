@@ -165,9 +165,10 @@ func hasUnterminatedQuotes(command string) bool {
 func isBalanced(s string, open, close rune) bool {
 	count := 0
 	for _, c := range s {
-		if c == open {
+		switch c {
+		case open:
 			count++
-		} else if c == close {
+		case close:
 			count--
 		}
 	}

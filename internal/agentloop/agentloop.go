@@ -1,0 +1,199 @@
+// Package agentloop holds the shared mechanics of the agent turn loop used by
+// both the CLI/sub-agent path (internal/query) and the desktop streaming path
+// (internal/desktop). It centralizes the pieces that were previously duplicated
+// across those two implementations: tool -> API schema conversion, tool_use
+// extraction, single-turn model execution (streaming and non-streaming), and
+// stop-hook evaluation.
+package agentloop
+
+import (
+	"context"
+	"strings"
+
+	"autopentest-go/internal/api"
+	"autopentest-go/internal/hooks"
+	"autopentest-go/internal/types"
+)
+
+// ToolsForAPI converts canonical internal tools into provider-neutral tool
+// definitions. It is the single source of truth for the schema/description
+// projection previously implemented separately by the CLI and desktop loops.
+func ToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition {
+	definitions := make([]api.ToolDefinition, 0, len(toolList))
+	for _, tool := range toolList {
+		schema := tool.InputSchema()
+		inputSchema := map[string]any{"type": "object"}
+		if schema.Type != "" {
+			inputSchema["type"] = schema.Type
+		}
+		if schema.Properties != nil {
+			inputSchema["properties"] = schema.Properties
+		}
+		if len(schema.Required) > 0 {
+			inputSchema["required"] = schema.Required
+		}
+		description, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: cwd})
+		if err != nil {
+			description = tool.Name()
+		}
+		definitions = append(definitions, api.ToolDefinition{
+			Name:        tool.Name(),
+			Description: description,
+			InputSchema: inputSchema,
+		})
+	}
+	return definitions
+}
+
+// ExtractToolUseBlocks returns the tool_use content blocks from a response.
+func ExtractToolUseBlocks(response *api.MessageResponse) []api.ContentBlock {
+	if response == nil {
+		return nil
+	}
+	var blocks []api.ContentBlock
+	for _, block := range response.Content {
+		if block.Type == "tool_use" {
+			blocks = append(blocks, block)
+		}
+	}
+	return blocks
+}
+
+// ModelCaller is the subset of *api.Client needed to run a model turn. It keeps
+// this package decoupled from client construction and testable with fakes.
+type ModelCaller interface {
+	CreateMessage(ctx context.Context, req api.MessageRequest) (*api.MessageResponse, error)
+	StreamChunks(ctx context.Context, req api.MessageRequest, onChunk func(chunk api.StreamChunk) error) error
+}
+
+// TurnSink receives incremental events during a model turn. Any callback may be
+// nil. Hosts use it to stream text deltas to a UI and to observe/announce tool
+// calls as they arrive.
+type TurnSink struct {
+	OnText     func(text string)
+	OnToolCall func(block api.ContentBlock)
+}
+
+// TurnResult is the accumulated output of a single model turn.
+type TurnResult struct {
+	Text       string
+	ToolBlocks []api.ContentBlock
+	StopReason string
+	// Response is populated for non-streaming turns and nil for streaming ones.
+	Response *api.MessageResponse
+}
+
+// RunModelTurn executes exactly one model call and accumulates its output.
+// When streaming is true it uses StreamChunks and emits sink callbacks as
+// chunks arrive; otherwise it uses CreateMessage and emits sink callbacks once
+// the full response is available. This is the single place both hosts call to
+// "ask the model" within their loop.
+func RunModelTurn(ctx context.Context, caller ModelCaller, req api.MessageRequest, streaming bool, sink TurnSink) (TurnResult, error) {
+	if streaming {
+		return runStreamingTurn(ctx, caller, req, sink)
+	}
+	return runBlockingTurn(ctx, caller, req, sink)
+}
+
+func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRequest, sink TurnSink) (TurnResult, error) {
+	var text strings.Builder
+	var toolBlocks []api.ContentBlock
+	stopReason := ""
+	err := caller.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
+		switch chunk.Type {
+		case "text_delta":
+			if chunk.Text == "" {
+				return nil
+			}
+			text.WriteString(chunk.Text)
+			if sink.OnText != nil {
+				sink.OnText(chunk.Text)
+			}
+		case "tool_use":
+			block := api.ContentBlock{
+				Type:  "tool_use",
+				ID:    chunk.ToolID,
+				Name:  chunk.ToolName,
+				Input: chunk.ToolInput,
+			}
+			toolBlocks = append(toolBlocks, block)
+			if sink.OnToolCall != nil {
+				sink.OnToolCall(block)
+			}
+		case "stop":
+			if chunk.StopReason != "" {
+				stopReason = chunk.StopReason
+			}
+		}
+		return nil
+	})
+	return TurnResult{Text: text.String(), ToolBlocks: toolBlocks, StopReason: stopReason}, err
+}
+
+func runBlockingTurn(ctx context.Context, caller ModelCaller, req api.MessageRequest, sink TurnSink) (TurnResult, error) {
+	response, err := caller.CreateMessage(ctx, req)
+	if err != nil {
+		return TurnResult{}, err
+	}
+	result := TurnResult{Response: response}
+	if response != nil {
+		result.StopReason = response.StopReason
+		var text strings.Builder
+		for _, block := range response.Content {
+			switch block.Type {
+			case "text":
+				if block.Text == "" {
+					continue
+				}
+				text.WriteString(block.Text)
+				if sink.OnText != nil {
+					sink.OnText(block.Text)
+				}
+			case "tool_use":
+				result.ToolBlocks = append(result.ToolBlocks, block)
+				if sink.OnToolCall != nil {
+					sink.OnToolCall(block)
+				}
+			}
+		}
+		result.Text = text.String()
+	}
+	return result, nil
+}
+
+// DefaultStopContinuationPrompt is injected when a stop hook blocks completion
+// without supplying its own system message.
+const DefaultStopContinuationPrompt = "Stop hook blocked completion. Continue working until the stop condition is satisfied."
+
+// StopDecision is the outcome of evaluating stop hooks at the end of a turn.
+type StopDecision struct {
+	Block  bool
+	Prompt string
+	Reason string
+}
+
+// EvaluateStopHook runs the registry's Stop hooks and reports whether
+// completion should be blocked. The caller is responsible for emitting UI
+// events and appending the continuation prompt to its own message history; this
+// function only owns the shared decision logic. A nil registry never blocks.
+func EvaluateStopHook(ctx context.Context, registry *hooks.Registry, input hooks.HookInput) (StopDecision, error) {
+	if registry == nil {
+		return StopDecision{}, nil
+	}
+	input.EventName = hooks.HookEventStop
+	outputs, err := registry.Execute(ctx, input)
+	if err != nil {
+		return StopDecision{}, err
+	}
+	for _, output := range outputs {
+		if output.Decision != "block" {
+			continue
+		}
+		prompt := strings.TrimSpace(output.SystemMessage)
+		if prompt == "" {
+			prompt = DefaultStopContinuationPrompt
+		}
+		return StopDecision{Block: true, Prompt: prompt, Reason: output.Reason}, nil
+	}
+	return StopDecision{}, nil
+}

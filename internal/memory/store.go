@@ -3,7 +3,7 @@ package memory
 import (
 	"context"
 
-	"autopentest-go/pkg/api"
+	"autopentest-go/internal/api"
 )
 
 // Coordinator is the Agent-facing memory facade. Implementations are safe for

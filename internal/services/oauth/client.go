@@ -140,12 +140,6 @@ func (c *OAuthClient) LoadOAuthTokens() (*OAuthTokens, error) {
 		}, nil
 	}
 
-	// Check for OAuth token from file descriptor
-	if token := os.Getenv("AUTOPENTEST_OAUTH_TOKEN_FILE_DESCRIPTOR"); token != "" {
-		// Read from file descriptor (simplified for now)
-		// In production, this would read from the actual FD
-	}
-
 	// Load from credentials file
 	c.mu.RLock()
 	if c.cachedTokens != nil {
@@ -466,8 +460,8 @@ func (c *OAuthClient) acquireLock() (func(), error) {
 	}
 
 	return func() {
-		lockFile.Close()
-		os.Remove(c.lockPath)
+		_ = lockFile.Close()
+		_ = os.Remove(c.lockPath)
 	}, nil
 }
 

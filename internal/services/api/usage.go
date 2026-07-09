@@ -343,33 +343,33 @@ func FormatUsage(info *UsageInfo) string {
 	util := info.Utilization
 
 	if util.SevenDay != nil {
-		sb.WriteString(fmt.Sprintf("7-Day Limit: %d%%", *util.SevenDay.Utilization))
+		fmt.Fprintf(&sb, "7-Day Limit: %d%%", *util.SevenDay.Utilization)
 		if util.SevenDay.ResetsAt != nil {
 			resetsAt, err := time.Parse(time.RFC3339, *util.SevenDay.ResetsAt)
 			if err == nil {
-				sb.WriteString(fmt.Sprintf(" (resets %s)", formatTimeUntil(resetsAt)))
+				fmt.Fprintf(&sb, " (resets %s)", formatTimeUntil(resetsAt))
 			}
 		}
 		sb.WriteString("\n")
 	}
 
 	if util.SevenDayOpus != nil {
-		sb.WriteString(fmt.Sprintf("Opus Limit: %d%%", *util.SevenDayOpus.Utilization))
+		fmt.Fprintf(&sb, "Opus Limit: %d%%", *util.SevenDayOpus.Utilization)
 		if util.SevenDayOpus.ResetsAt != nil {
 			resetsAt, err := time.Parse(time.RFC3339, *util.SevenDayOpus.ResetsAt)
 			if err == nil {
-				sb.WriteString(fmt.Sprintf(" (resets %s)", formatTimeUntil(resetsAt)))
+				fmt.Fprintf(&sb, " (resets %s)", formatTimeUntil(resetsAt))
 			}
 		}
 		sb.WriteString("\n")
 	}
 
 	if util.SevenDaySonnet != nil {
-		sb.WriteString(fmt.Sprintf("Sonnet Limit: %d%%", *util.SevenDaySonnet.Utilization))
+		fmt.Fprintf(&sb, "Sonnet Limit: %d%%", *util.SevenDaySonnet.Utilization)
 		if util.SevenDaySonnet.ResetsAt != nil {
 			resetsAt, err := time.Parse(time.RFC3339, *util.SevenDaySonnet.ResetsAt)
 			if err == nil {
-				sb.WriteString(fmt.Sprintf(" (resets %s)", formatTimeUntil(resetsAt)))
+				fmt.Fprintf(&sb, " (resets %s)", formatTimeUntil(resetsAt))
 			}
 		}
 		sb.WriteString("\n")
@@ -377,8 +377,8 @@ func FormatUsage(info *UsageInfo) string {
 
 	// Show extra usage if enabled
 	if util.ExtraUsage != nil && util.ExtraUsage.IsEnabled {
-		sb.WriteString(fmt.Sprintf("Extra Usage: %d/%d credits\n",
-			*util.ExtraUsage.UsedCredits, *util.ExtraUsage.MonthlyLimit))
+		fmt.Fprintf(&sb, "Extra Usage: %d/%d credits\n",
+			*util.ExtraUsage.UsedCredits, *util.ExtraUsage.MonthlyLimit)
 	}
 
 	return sb.String()

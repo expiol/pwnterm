@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -68,7 +67,7 @@ func FilterMcpPromptsByServer(commands []Command, serverName string) []Command {
 	var result []Command
 	for _, c := range commands {
 		if CommandBelongsToServer(c, serverName) &&
-			!(c.GetType() == "prompt" && c.GetLoadedFrom() == "mcp") {
+			(c.GetType() != "prompt" || c.GetLoadedFrom() != "mcp") {
 			result = append(result, c)
 		}
 	}
@@ -139,21 +138,6 @@ func HashMcpConfig(config ScopedMcpServerConfig) string {
 func sortedJSONMarshal(v any) string {
 	data, _ := json.Marshal(v)
 	return string(data)
-}
-
-// sortedObjectKeys returns a JSON object with sorted keys
-func sortedObjectKeys(obj map[string]any) map[string]any {
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	result := make(map[string]any)
-	for _, k := range keys {
-		result[k] = obj[k]
-	}
-	return result
 }
 
 // ExcludeStalePluginClients removes stale MCP clients and their tools/commands/resources.

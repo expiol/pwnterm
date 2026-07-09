@@ -135,7 +135,7 @@ func (c *HelpCommand) Execute(ctx context.Context, args string, context *Command
 	commands := c.registry.ListEnabled()
 	for _, cmd := range commands {
 		if !cmd.IsHidden() {
-			sb.WriteString(fmt.Sprintf("  /%-15s %s\n", cmd.Name(), cmd.Description()))
+			fmt.Fprintf(&sb, "  /%-15s %s\n", cmd.Name(), cmd.Description())
 		}
 	}
 

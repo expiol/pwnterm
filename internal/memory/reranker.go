@@ -112,7 +112,7 @@ func (r *httpReranker) callRerank(ctx context.Context, query string, entries []R
 			continue
 		}
 		results, err := decodeRerankResponse(resp)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if err != nil {
 			lastErr = err
 			continue
