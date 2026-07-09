@@ -133,6 +133,7 @@ func (a *Service) clearBackgroundLinksForSessionLocked(sessionID string) {
 		return
 	}
 	delete(a.pendingInjectedMessages, sessionID)
+	delete(a.turnBudgetNotified, sessionID)
 	for taskID, link := range a.backgroundAgentLinks {
 		if link.SessionID == sessionID {
 			delete(a.backgroundAgentLinks, taskID)

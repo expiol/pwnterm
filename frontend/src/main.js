@@ -232,6 +232,11 @@ const uiText = {
       compactingMemoryStep2: '生成连续摘要',
       compactingMemoryStep3: '保留最近消息',
       toolStarted: '工具调用已发起',
+      todoTitle: '任务清单',
+      todoStatusPending: '待办',
+      todoStatusInProgress: '进行中',
+      todoStatusCompleted: '已完成',
+      todoStatusCancelled: '已取消',
       expandToolOutput: '展开完整输出',
       toolOutputExpanded: '完整输出已展开',
       toolOutputPreviewMeta: (preview, total) => `预览 ${preview} / 完整 ${total}`,
@@ -651,6 +656,11 @@ const uiText = {
       compactingMemoryStep2: 'Write summary',
       compactingMemoryStep3: 'Keep recent turns',
       toolStarted: 'Tool call started',
+      todoTitle: 'Task checklist',
+      todoStatusPending: 'To do',
+      todoStatusInProgress: 'In progress',
+      todoStatusCompleted: 'Done',
+      todoStatusCancelled: 'Cancelled',
       expandToolOutput: 'Expand full output',
       toolOutputExpanded: 'Full output expanded',
       toolOutputPreviewMeta: (preview, total) => `Preview ${preview} / full ${total}`,
@@ -1765,6 +1775,10 @@ function renderToolCall(message) {
       </article>
     `;
   }
+  if (isTodoTool(message)) {
+    const card = renderTodoCard(message);
+    if (card) return card;
+  }
   return `
     <article class="tool-card pending${timelineEnterClass(messageEnterKey(message))}">
       <div class="tool-icon">${iconTool()}</div>
@@ -1779,7 +1793,74 @@ function renderToolCall(message) {
   `;
 }
 
+// TodoWrite is rendered as a live checklist rather than raw JSON. The model
+// supplies the complete list on every call, so the call card already reflects
+// the full state and the (successful) result card is suppressed to avoid a
+// duplicate.
+function isTodoTool(message) {
+  return String(message?.toolName || '') === 'TodoWrite';
+}
+
+function parseTodoItems(message) {
+  const raw = message?.toolInput;
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const todos = Array.isArray(parsed?.todos) ? parsed.todos : [];
+    return todos.filter((item) => item && (item.content || item.id));
+  } catch {
+    return [];
+  }
+}
+
+function todoStatusLabel(status) {
+  switch (status) {
+    case 'in_progress':
+      return t('chat.todoStatusInProgress');
+    case 'completed':
+      return t('chat.todoStatusCompleted');
+    case 'cancelled':
+      return t('chat.todoStatusCancelled');
+    default:
+      return t('chat.todoStatusPending');
+  }
+}
+
+function renderTodoCard(message) {
+  const todos = parseTodoItems(message);
+  if (!todos.length) return '';
+  const done = todos.filter((item) => item.status === 'completed').length;
+  const rows = todos.map((todo) => {
+    const status = String(todo.status || 'pending');
+    return `
+      <li class="todo-row ${escapeAttr(status)}">
+        <span class="todo-marker" aria-hidden="true"></span>
+        <span class="todo-text">${escapeHtml(todo.content || '')}</span>
+        <span class="todo-status">${escapeHtml(todoStatusLabel(status))}</span>
+      </li>
+    `;
+  }).join('');
+  return `
+    <article class="tool-card todo-card${timelineEnterClass(messageEnterKey(message))}">
+      <div class="tool-icon">${iconTodo()}</div>
+      <div class="tool-body">
+        <div class="tool-header">
+          <strong>${escapeHtml(t('chat.todoTitle'))}</strong>
+          <span>${done}/${todos.length}</span>
+        </div>
+        <ul class="todo-list">${rows}</ul>
+      </div>
+    </article>
+  `;
+}
+
 function renderToolResult(message) {
+  if (isTodoTool(message) && !message.isError) {
+    const hasCall = state.messages.some((item) => item.type === 'tool_call' && isTodoTool(item) && String(item.toolUseId || '') === String(message.toolUseId || ''));
+    if (hasCall) return '';
+    const card = renderTodoCard(message);
+    if (card) return card;
+  }
   if (isAgentTool(message)) {
     const hasCall = state.messages.some((item) => item.type === 'tool_call' && isAgentTool(item) && activeAgentId(item) === activeAgentId(message));
     if (hasCall) {
@@ -5242,6 +5323,10 @@ function iconCopy() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h9a2 2 0 0 1 2 2v11h-2V5H9zM5 7h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2m0 2v10h9V9z"/></svg>';
 }
 
+function iconTodo() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h11v2H3zm0 6h11v2H3zm0 6h11v2H3zM19.5 5.6l-2.9 2.9-1.4-1.4-1.1 1.1 2.5 2.5 4-4zM19.5 14.6l-2.9 2.9-1.4-1.4-1.1 1.1 2.5 2.5 4-4z"/></svg>';
+}
+
 async function bootstrap() {
   try {
     state.settings = normalizeSettings(await backend.GetSettings());
@@ -5680,6 +5765,24 @@ function createBackend() {
         timestamp: new Date().toISOString(),
       });
     }, 1100);
+    applyChatEvent({
+      type: 'tool_call',
+      sessionId,
+      turnId: turn.turnId,
+      id: `${turn.turnId}-todo-call`,
+      role: 'assistant',
+      toolName: 'TodoWrite',
+      toolUseId: `${turn.turnId}-todo`,
+      toolInput: JSON.stringify({
+        todos: [
+          { id: '1', content: '梳理服务层错误处理', status: 'completed' },
+          { id: '2', content: '为 memory 持久化补充边界测试', status: 'in_progress' },
+          { id: '3', content: '统一 RAG 检索降级策略', status: 'pending' },
+        ],
+      }),
+      content: 'Calling TodoWrite',
+      timestamp: Date.now(),
+    });
     applyChatEvent({
       type: 'tool_call',
       sessionId,

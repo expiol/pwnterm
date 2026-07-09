@@ -124,7 +124,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	})
 
 	budget := newStreamTurnBudget(settings)
-	if budget.Mode() == maxTurnsModeAuto {
+	// The adaptive turn-budget notice is informational; show it once per session
+	// rather than on every turn to avoid repetitive system chatter.
+	if budget.Mode() == maxTurnsModeAuto && a.markTurnBudgetNotice(sessionID) {
 		a.emitChatEventForSession(sessionID, ChatMessage{
 			Type:      "system",
 			ID:        turnID + "-turn-budget",
@@ -377,6 +379,21 @@ func (a *Service) streamTurnSink(ctx context.Context, sessionID, turnID, runID, 
 			})
 		},
 	}
+}
+
+// markTurnBudgetNotice reports whether the adaptive turn-budget notice should be
+// emitted for this session, returning true only the first time per session.
+func (a *Service) markTurnBudgetNotice(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.turnBudgetNotified == nil {
+		a.turnBudgetNotified = make(map[string]bool)
+	}
+	if a.turnBudgetNotified[sessionID] {
+		return false
+	}
+	a.turnBudgetNotified[sessionID] = true
+	return true
 }
 
 func (a *Service) shouldContinueForStopHook(ctx context.Context, sessionID, turnID string, messages *[]api.Message) bool {

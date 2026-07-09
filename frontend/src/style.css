@@ -1209,6 +1209,112 @@ svg {
   line-height: 1.52;
 }
 
+/* TodoWrite checklist card */
+.todo-card .tool-icon {
+  color: #0c594d;
+  background: #dff8ef;
+}
+
+.todo-list {
+  display: grid;
+  gap: 4px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.todo-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  transition: background-color var(--dur) ease;
+}
+
+.todo-row + .todo-row {
+  border-top: 1px solid #eef2f0;
+}
+
+.todo-marker {
+  width: 15px;
+  height: 15px;
+  border: 2px solid #c2d2cd;
+  border-radius: 999px;
+  transition:
+    border-color var(--dur) ease,
+    background-color var(--dur) ease;
+}
+
+.todo-text {
+  min-width: 0;
+  color: #26373c;
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.todo-status {
+  color: #7a8784;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* In-progress: accent ring with a soft pulse. */
+.todo-row.in_progress {
+  background: #edf9f4;
+}
+
+.todo-row.in_progress .todo-marker {
+  border-color: var(--accent);
+  background:
+    radial-gradient(circle at center, var(--accent) 0 4px, transparent 5px);
+  animation: todoPulse 1.6s var(--ease-in-out) infinite;
+}
+
+.todo-row.in_progress .todo-status {
+  color: var(--accent-strong);
+}
+
+/* Completed: filled check, muted strikethrough text. */
+.todo-row.completed .todo-marker {
+  border-color: var(--accent);
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / 11px no-repeat;
+}
+
+.todo-row.completed .todo-text {
+  color: #8b9793;
+  text-decoration: line-through;
+}
+
+/* Cancelled: dashed, struck out. */
+.todo-row.cancelled .todo-marker {
+  border-style: dashed;
+  border-color: #c14663;
+}
+
+.todo-row.cancelled .todo-text {
+  color: #b08a92;
+  text-decoration: line-through;
+}
+
+.todo-row.cancelled .todo-status {
+  color: #c14663;
+}
+
+@keyframes todoPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(22 163 122 / 30%);
+  }
+
+  50% {
+    box-shadow: 0 0 0 4px rgb(22 163 122 / 0%);
+  }
+}
+
 .agent-panel {
   display: grid;
   align-content: start;

@@ -83,6 +83,7 @@ type Service struct {
 	backgroundAgentLinks    map[string]backgroundAgentLink
 	pendingInjectedMessages map[string][]api.Message
 	internalTurnIDs         map[string]bool
+	turnBudgetNotified      map[string]bool
 }
 
 // AppSettings contains model API settings controlled from the desktop UI.
@@ -315,6 +316,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		teammateBus:             tasks.NewTeammateBus(),
 		teamManager:             tasks.NewTeamManager(),
 		backgroundAgentLinks:    make(map[string]backgroundAgentLink),
+		turnBudgetNotified:      make(map[string]bool),
 		pendingInjectedMessages: make(map[string][]api.Message),
 		internalTurnIDs:         make(map[string]bool),
 	}
