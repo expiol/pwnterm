@@ -94,6 +94,42 @@ func TestLiveEvidenceDeduplicatesAgainstBatchExtraction(t *testing.T) {
 	}
 }
 
+func TestDeleteSessionPurgesPersistedRunState(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "memory.db")
+
+	first, err := NewService(ServiceConfig{Path: path, Settings: DefaultSettings()})
+	if err != nil {
+		t.Fatalf("NewService(first) error = %v", err)
+	}
+	sessionID := first.StartSession().ID
+	run, err := first.StartTaskRun(ctx, StartRunRequest{SessionID: sessionID, TurnID: "turn-1", Goal: "scope"})
+	if err != nil {
+		t.Fatalf("StartTaskRun() error = %v", err)
+	}
+	if err := first.AddRunObservation(ctx, run.ID, RunObservation{Type: ObservationToolResult, ToolName: "nuclei", Text: "[critical] matched"}); err != nil {
+		t.Fatalf("AddRunObservation() error = %v", err)
+	}
+	if err := first.DeleteSession(sessionID); err != nil {
+		t.Fatalf("DeleteSession() error = %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	// A fresh service (empty cache) must not be able to rebuild the run: its
+	// persisted rows should have been purged with the session.
+	second, err := NewService(ServiceConfig{Path: path, Settings: DefaultSettings()})
+	if err != nil {
+		t.Fatalf("NewService(second) error = %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	if _, err := second.BuildRunDigest(ctx, run.ID); err == nil {
+		t.Fatal("BuildRunDigest() succeeded after session deletion; run state was not purged")
+	}
+}
+
 func TestRunObservationsSurviveServiceRestart(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

@@ -137,6 +137,8 @@ func (s *Service) ClearHistory() error {
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM memories`)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM session_summaries`)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM messages`)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM run_observations`)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM task_runs`)
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions`)
 	return err
 }

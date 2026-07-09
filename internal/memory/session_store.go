@@ -98,6 +98,10 @@ func (s *Service) DeleteSession(id string) error {
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM memory_vec WHERE memory_id IN (SELECT id FROM memories WHERE source_session_id = ? AND scope = 'session')`, id)
 	_, _ = s.db.ExecContext(ctx, `UPDATE memories SET deleted_at = ? WHERE source_session_id = ? AND scope = 'session'`, time.Now().UnixMilli(), id)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM session_summaries WHERE session_id = ?`, id)
+	// Run state has no FK to sessions, so purge it explicitly to avoid orphaned
+	// task_runs / run_observations rows growing unbounded.
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM run_observations WHERE session_id = ?`, id)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM task_runs WHERE session_id = ?`, id)
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id)
 	if s.CurrentSessionID() == id {
 		s.setCurrentSessionID("")
