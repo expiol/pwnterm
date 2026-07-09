@@ -14,6 +14,8 @@ jobs:
   build-test:
     name: Build & Test
     runs-on: ubuntu-latest
+    env:
+      GO_PACKAGES: ./cmd/... ./internal/...
     steps:
       - uses: actions/checkout@v4
 
@@ -33,13 +35,13 @@ jobs:
           fi
 
       - name: go vet
-        run: go vet ./...
+        run: go vet $GO_PACKAGES
 
       - name: Build
-        run: go build ./...
+        run: go build $GO_PACKAGES
 
       - name: Test (coverage)
-        run: go test ./... -count=1 -coverprofile=coverage.out
+        run: go test $GO_PACKAGES -count=1 -coverprofile=coverage.out
 
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -1
@@ -47,6 +49,8 @@ jobs:
   race:
     name: Race
     runs-on: ubuntu-latest
+    env:
+      GO_PACKAGES: ./cmd/... ./internal/...
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -54,11 +58,13 @@ jobs:
           go-version: "1.26"
           cache: true
       - name: Test (race)
-        run: go test ./... -count=1 -race
+        run: go test $GO_PACKAGES -count=1 -race
 
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    env:
+      GO_PACKAGES: ./cmd/... ./internal/...
     steps:
       - uses: actions/checkout@v4
 
@@ -68,8 +74,8 @@ jobs:
           go-version: "1.26"
           cache: true
 
+      - name: Install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
+
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
-        with:
-          version: v2.12.2
-          args: ./cmd/... ./internal/...
+        run: "$(go env GOPATH)/bin/golangci-lint run $GO_PACKAGES"
