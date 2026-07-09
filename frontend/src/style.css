@@ -2902,3 +2902,417 @@ svg {
     grid-column: span 1;
   }
 }
+
+/* =========================================================================
+   Visual polish + motion system (v2)
+   Purely additive: only motion/shadow/color enhancements are declared here so
+   the layout rules and responsive overrides above stay authoritative.
+   ========================================================================= */
+
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.5, 1);
+  --dur-fast: 120ms;
+  --dur: 190ms;
+  --dur-slow: 320ms;
+  --accent: #16a37a;
+  --accent-strong: #0b6b55;
+  --accent-bright: #63e6be;
+  --focus-ring: 0 0 0 3px rgb(22 163 122 / 26%);
+  --shadow-sm: 0 1px 2px rgb(16 40 34 / 7%), 0 3px 8px rgb(16 40 34 / 5%);
+  --shadow-md: 0 10px 26px rgb(16 40 34 / 10%);
+  --shadow-lg: 0 22px 52px rgb(16 40 34 / 14%);
+}
+
+/* Slightly deepen the app background so panels read as elevated surfaces. */
+.shell {
+  background:
+    radial-gradient(1200px 640px at 78% -10%, #eef8f4 0%, rgb(238 248 244 / 0%) 60%),
+    linear-gradient(180deg, #f7f8f4, #eef2f0);
+}
+
+/* ---- Interactive transitions (safe on full re-render: transitions never
+   play on element mount, only on subsequent state change) ---- */
+.rail-item,
+.nav-item,
+.settings-nav-item,
+.ghost-button,
+.send-button,
+.danger-button,
+.icon-button,
+.history-item,
+.history-action,
+.history-delete,
+.history-open,
+.prompt-samples button,
+.tool-artifact-button,
+.command-option,
+.composer-mode-buttons button,
+.tool-card,
+.scope-card,
+.connection-card,
+.settings-summary,
+.attachment-chip {
+  transition:
+    transform var(--dur) var(--ease-out),
+    box-shadow var(--dur) var(--ease-out),
+    background-color var(--dur) ease,
+    border-color var(--dur) ease,
+    color var(--dur) ease,
+    opacity var(--dur) ease;
+}
+
+/* Button hover lift + active press. */
+.ghost-button:not(:disabled):hover,
+.danger-button:hover,
+.send-button:not(:disabled):hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
+}
+
+.ghost-button:not(:disabled):active,
+.danger-button:active,
+.send-button:not(:disabled):active,
+.icon-button:active,
+.prompt-samples button:active {
+  transform: translateY(0) scale(0.98);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Primary action: gradient + glow. */
+.send-button {
+  background: linear-gradient(180deg, #6ef0ca 0%, #45d6a6 100%);
+  box-shadow: 0 6px 16px rgb(43 200 150 / 28%);
+}
+
+.send-button:not(:disabled):hover {
+  box-shadow: 0 12px 26px rgb(43 200 150 / 38%);
+}
+
+/* Rail + nav affordances. */
+.rail-item:hover {
+  transform: translateY(-1px);
+}
+
+.rail-item.active {
+  transform: none;
+}
+
+.nav-item:hover {
+  transform: translateX(2px);
+}
+
+/* Cards lift subtly on hover. */
+.tool-card:hover,
+.scope-card:hover,
+.connection-card:hover,
+.settings-summary:hover {
+  border-color: #bfd6d0;
+  box-shadow: var(--shadow-md);
+}
+
+.prompt-samples button:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-sm);
+}
+
+.history-item:hover {
+  background: #f0f7f4;
+}
+
+.settings-nav-item:hover {
+  transform: translateX(2px);
+}
+
+/* Consistent keyboard focus ring across controls. */
+button:focus-visible,
+a:focus-visible,
+textarea:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible,
+.message.reusable .bubble:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Composer + inputs get a softer focus transition. */
+.composer,
+.composer textarea,
+.settings-grid input,
+.settings-grid select,
+.settings-grid textarea {
+  transition:
+    border-color var(--dur) ease,
+    box-shadow var(--dur) ease,
+    background-color var(--dur) ease;
+}
+
+/* ---- One-shot entrances ---- */
+
+@keyframes fadeRise {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes popIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes railIn {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes overlayIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.955);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes floaty {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+/* Newly inserted timeline items (flagged once by the renderer). */
+.messages > .is-enter {
+  animation: fadeRise var(--dur-slow) var(--ease-out) both;
+}
+
+.messages > .tool-card.is-enter,
+.messages > .activity-card.is-enter {
+  animation: popIn var(--dur-slow) var(--ease-out) both;
+}
+
+/* First paint: stagger the shell in. */
+.shell.app-enter .sidebar {
+  animation: fadeRise var(--dur-slow) var(--ease-out) both;
+}
+
+.shell.app-enter .workspace {
+  animation: fadeRise var(--dur-slow) var(--ease-out) 60ms both;
+}
+
+.shell.app-enter .rail-item {
+  animation: railIn var(--dur-slow) var(--ease-out) both;
+}
+
+.shell.app-enter .rail-stack .rail-item:nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.shell.app-enter .rail-bottom {
+  animation: railIn var(--dur-slow) var(--ease-out) 120ms both;
+}
+
+/* Empty state gets a gentle introduction + floating shield. */
+.empty-state {
+  animation: popIn 420ms var(--ease-out) both;
+}
+
+.empty-icon {
+  animation: floaty 4.5s var(--ease-in-out) infinite;
+}
+
+.prompt-samples button {
+  animation: fadeRise var(--dur-slow) var(--ease-out) both;
+}
+
+.prompt-samples button:nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.prompt-samples button:nth-child(3) {
+  animation-delay: 120ms;
+}
+
+.prompt-samples button:nth-child(n + 4) {
+  animation-delay: 180ms;
+}
+
+/* Permission dialog entrance (rendered rarely; safe to animate on mount). */
+.permission-backdrop {
+  animation: overlayIn var(--dur) ease both;
+}
+
+.permission-dialog {
+  animation: dialogIn var(--dur-slow) var(--ease-spring) both;
+}
+
+/* Drop overlay fade. */
+.drop-overlay {
+  animation: overlayIn 160ms ease both;
+}
+
+/* Live status dot: soft breathing pulse. */
+@keyframes statusPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 4px rgb(72 217 137 / 16%);
+  }
+
+  50% {
+    box-shadow: 0 0 0 7px rgb(72 217 137 / 6%);
+  }
+}
+
+.rail-status.ok {
+  animation: statusPulse 2.4s var(--ease-in-out) infinite;
+}
+
+/* Running history row spinner already exists; make the send/queue button
+   pulse subtly while a session streams. */
+@keyframes runningGlow {
+  0%,
+  100% {
+    box-shadow: 0 6px 16px rgb(43 200 150 / 26%);
+  }
+
+  50% {
+    box-shadow: 0 8px 22px rgb(43 200 150 / 42%);
+  }
+}
+
+.danger-button {
+  animation: runningGlow 2s var(--ease-in-out) infinite;
+  background: linear-gradient(180deg, #db5b5b, #cf4f4f);
+}
+
+/* Text selection uses the brand accent. */
+::selection {
+  background: rgb(99 230 190 / 38%);
+  color: #06231c;
+}
+
+/* Refined, quiet scrollbars (WebKit/Chromium — this app runs on Chrome). */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c2d2cd transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: #c2d2cd;
+  transition: background-color var(--dur) ease;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: #9fbab2;
+}
+
+/* Tool output / code blocks read as a distinct, quieter surface. */
+.tool-body pre,
+.agent-panel-section pre,
+.permission-dialog pre {
+  border-radius: 8px;
+}
+
+/* Settings sections stagger in on first paint of the settings view. */
+.settings-panel .form-section {
+  animation: fadeRise var(--dur-slow) var(--ease-out) both;
+}
+
+.settings-panel .form-section:nth-child(2) {
+  animation-delay: 50ms;
+}
+
+.settings-panel .form-section:nth-child(3) {
+  animation-delay: 100ms;
+}
+
+.settings-panel .form-section:nth-child(n + 4) {
+  animation-delay: 150ms;
+}
+
+/* Selectable permission / radio cards get a spring press. */
+.permission-mode-card,
+.command-option {
+  transition:
+    transform var(--dur) var(--ease-out),
+    box-shadow var(--dur) var(--ease-out),
+    border-color var(--dur) ease,
+    background-color var(--dur) ease;
+}
+
+.permission-mode-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+
+.permission-mode-card:active {
+  transform: scale(0.99);
+}
+
+/* Toolbar toggle + rail buttons: crisper active elevation. */
+.toolbar .ghost-button.active {
+  box-shadow: 0 4px 14px rgb(43 200 150 / 20%);
+}
+
+/* Respect users who prefer reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

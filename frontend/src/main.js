@@ -983,6 +983,10 @@ const app = document.querySelector('#app');
 
 let renderScheduled = false;
 let scheduledStickToBottom = false;
+// Tracks which timeline items have already been mounted so entrance animations
+// play once per new item rather than on every full re-render.
+const seenTimelineKeys = new Set();
+let firstPaintPending = true;
 let scrollScheduled = false;
 let settingsAutoSaveTimer = 0;
 let settingsAutoSaveSequence = 0;
@@ -1145,8 +1149,9 @@ function render(options = {}) {
   rememberScrollPositions({ preserveChatFollow: options.stickToBottom === true });
   const focusSnapshot = captureFocusSnapshot();
   applyDocumentLanguage();
+  const appEnter = firstPaintPending ? ' app-enter' : '';
   app.innerHTML = `
-    <main class="shell">
+    <main class="shell${appEnter}">
       <aside class="rail" aria-label="${escapeAttr(t('app.railLabel'))}">
         <div class="traffic-lights" aria-hidden="true">
           <span class="red"></span>
@@ -1169,6 +1174,7 @@ function render(options = {}) {
     </main>
   `;
 
+  firstPaintPending = false;
   bindShellEvents();
   if (state.activeTab === 'settings') {
     bindSettingsEvents();
@@ -1178,6 +1184,21 @@ function render(options = {}) {
     restoreChatScroll(options.stickToBottom);
   }
   restoreFocusSnapshot(focusSnapshot);
+}
+
+// timelineEnterClass returns a one-shot entrance class the first time a given
+// timeline item is rendered. Because the chat view re-renders by rebuilding
+// innerHTML, gating on a stable key keeps the animation from replaying on every
+// state change (deltas, tool results, etc.).
+function timelineEnterClass(key) {
+  if (!key || seenTimelineKeys.has(key)) return '';
+  seenTimelineKeys.add(key);
+  return ' is-enter';
+}
+
+function messageEnterKey(message) {
+  if (!message) return '';
+  return `${message.type || 'message'}:${message.id || ''}:${message.turnId || ''}:${message.timestamp || ''}`;
 }
 
 function captureFocusSnapshot() {
@@ -1468,7 +1489,7 @@ function renderMessage(message) {
     ? `data-reuse-prompt="${escapeAttr(message.content || '')}" data-rerun-message-id="${escapeAttr(message.id || '')}" data-rerun-session-id="${escapeAttr(message.sessionId || '')}" role="button" tabindex="0" title="${escapeAttr(t('chat.reuseInput'))}"`
     : '';
   return `
-    <article class="message ${escapeHtml(role)} ${reusable ? 'reusable' : ''}" data-message-id="${escapeAttr(message.id || '')}">
+    <article class="message ${escapeHtml(role)} ${reusable ? 'reusable' : ''}${timelineEnterClass(messageEnterKey(message))}" data-message-id="${escapeAttr(message.id || '')}">
       <div class="avatar">${role === 'assistant' ? 'AI' : role === 'user' ? 'OP' : 'SYS'}</div>
       <div class="bubble" ${reuseAttrs}>
         <div class="message-meta">
@@ -1593,7 +1614,7 @@ function renderAssistantActivity(message) {
   };
   const steps = activityStepsForCommand(command.id);
   return `
-    <article class="activity-card ${escapeAttr(command.accent)}">
+    <article class="activity-card ${escapeAttr(command.accent)}${timelineEnterClass(messageEnterKey(message))}">
       <div class="activity-signal" aria-hidden="true">
         <span></span>
         <span></span>
@@ -1647,7 +1668,7 @@ function renderMemoryCompactionActivity() {
 
 function renderTrace(message, title, detail) {
   return `
-    <article class="trace ${message.type === 'error' ? 'error' : ''}">
+    <article class="trace ${message.type === 'error' ? 'error' : ''}${timelineEnterClass(messageEnterKey(message))}">
       <span class="trace-line"></span>
       <span class="trace-dot"></span>
       <div>
@@ -1717,7 +1738,7 @@ function renderToolCall(message) {
     const detail = agentDetailFromCall(message);
     const selected = activeAgentId(message) === state.activeAgentToolUseId;
     return `
-      <article class="tool-card pending agent-tool-card ${selected ? 'selected' : ''}">
+      <article class="tool-card pending agent-tool-card ${selected ? 'selected' : ''}${timelineEnterClass(messageEnterKey(message))}">
         <div class="tool-icon">${iconAgent()}</div>
         <button class="tool-body agent-tool-body" type="button" data-agent-tool="${escapeAttr(activeAgentId(message))}" title="${escapeAttr(t('chat.openAgentPanel'))}">
           <div class="tool-header">
@@ -1733,7 +1754,7 @@ function renderToolCall(message) {
     `;
   }
   return `
-    <article class="tool-card pending">
+    <article class="tool-card pending${timelineEnterClass(messageEnterKey(message))}">
       <div class="tool-icon">${iconTool()}</div>
       <div class="tool-body">
         <div class="tool-header">
@@ -1755,7 +1776,7 @@ function renderToolResult(message) {
     const detail = agentDetailForMessage(message);
     const selected = activeAgentId(message) === state.activeAgentToolUseId;
     return `
-      <article class="tool-card agent-tool-card ${selected ? 'selected' : ''}">
+      <article class="tool-card agent-tool-card ${selected ? 'selected' : ''}${timelineEnterClass(messageEnterKey(message))}">
         <div class="tool-icon">${iconAgent()}</div>
         <button class="tool-body agent-tool-body" type="button" data-agent-tool="${escapeAttr(activeAgentId(message))}" title="${escapeAttr(t('chat.openAgentPanel'))}">
           <div class="tool-header">
@@ -1771,7 +1792,7 @@ function renderToolResult(message) {
     `;
   }
   return `
-    <article class="tool-card">
+    <article class="tool-card${timelineEnterClass(messageEnterKey(message))}">
       <div class="tool-icon">${iconCheck()}</div>
       <div class="tool-body">
         <div class="tool-header">
