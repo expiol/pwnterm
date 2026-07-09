@@ -1,5 +1,7 @@
 # AutoPentest Go
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 AutoPentest Go is an agentic assistant for **authorized** offensive-security and
 security-engineering workflows: reconnaissance, attack-surface validation,
 secure code review, incident triage, and report drafting.
