@@ -320,6 +320,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		pendingInjectedMessages: make(map[string][]api.Message),
 		internalTurnIDs:         make(map[string]bool),
 	}
+	service.goalManager.SetEvaluator(service.evaluateGoalCompletion)
 	service.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(service.goalManager))
 	// Surface evidence to the UI the instant it is atomically saved during a run.
 	service.memory.SetEvidenceObserver(service.emitEvidenceRecorded)

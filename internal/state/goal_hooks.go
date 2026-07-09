@@ -26,7 +26,9 @@ func NewGoalStopHook(manager *GoalManager) hooks.HookHandler {
 	}
 }
 
-// ParseGoalCommand parses simple CLI/desktop goal command text.
+// ParseGoalCommand parses simple CLI/desktop goal command text. A bare goal
+// description defaults to agent mode (LLM-judged completion); the mechanical
+// modes are opt-in via the "regex:", "cmd:", and "keyword:" prefixes.
 func ParseGoalCommand(args string) (Goal, bool, string) {
 	args = strings.TrimSpace(args)
 	if args == "" || args == "status" {
@@ -35,16 +37,17 @@ func ParseGoalCommand(args string) (Goal, bool, string) {
 	if args == "clear" || args == "off" {
 		return Goal{}, false, "clear"
 	}
-	goal := Goal{Text: args, Mode: GoalModeKeyword, Pattern: args}
-	if strings.HasPrefix(args, "regex:") {
-		goal.Mode = GoalModeRegex
-		goal.Pattern = strings.TrimSpace(strings.TrimPrefix(args, "regex:"))
-		goal.Text = goal.Pattern
+	switch {
+	case strings.HasPrefix(args, "regex:"):
+		pattern := strings.TrimSpace(strings.TrimPrefix(args, "regex:"))
+		return Goal{Text: pattern, Mode: GoalModeRegex, Pattern: pattern}, true, "set"
+	case strings.HasPrefix(args, "cmd:"):
+		command := strings.TrimSpace(strings.TrimPrefix(args, "cmd:"))
+		return Goal{Text: command, Mode: GoalModeCommand, Command: command}, true, "set"
+	case strings.HasPrefix(args, "keyword:"):
+		keyword := strings.TrimSpace(strings.TrimPrefix(args, "keyword:"))
+		return Goal{Text: keyword, Mode: GoalModeKeyword, Pattern: keyword}, true, "set"
+	default:
+		return Goal{Text: args, Mode: GoalModeAgent}, true, "set"
 	}
-	if strings.HasPrefix(args, "cmd:") {
-		goal.Mode = GoalModeCommand
-		goal.Command = strings.TrimSpace(strings.TrimPrefix(args, "cmd:"))
-		goal.Text = goal.Command
-	}
-	return goal, true, "set"
 }

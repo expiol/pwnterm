@@ -235,6 +235,10 @@ func goalFromInput(input GoalInput) (state.Goal, error) {
 		MaxBlocks: input.MaxBlocks,
 	}
 	switch goal.Mode {
+	case state.GoalModeAgent:
+		if goal.Text == "" {
+			return state.Goal{}, fmt.Errorf("goal description is required for agent mode")
+		}
 	case state.GoalModeKeyword:
 		if goal.Pattern == "" {
 			goal.Pattern = goal.Text

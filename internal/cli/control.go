@@ -140,8 +140,8 @@ func (a *App) runGoalCommand(args string) string {
 	default:
 		if shouldSet {
 			a.goalManager.Set(goal)
-			return fmt.Sprintf("Goal set: %s", goal.Text)
+			return fmt.Sprintf("Goal set (%s mode): %s", goal.Mode, goal.Text)
 		}
-		return "Usage: /goal <keyword>, /goal regex:<pattern>, /goal cmd:<command>, /goal status, /goal clear"
+		return "Usage: /goal <description> (agent-judged), /goal keyword:<text>, /goal regex:<pattern>, /goal cmd:<command>, /goal status, /goal clear"
 	}
 }

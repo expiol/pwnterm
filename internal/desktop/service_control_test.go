@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"autopentest-go/internal/state"
 	"autopentest-go/internal/types"
 )
 
@@ -121,6 +122,45 @@ func TestExitPlanModePermissionRequestIsSessionScopedAndNotPersistable(t *testin
 		if rule.ToolName == "ExitPlanMode" {
 			t.Fatalf("permission rules = %#v, want no persisted plan approval rule", app.settings.PermissionRules)
 		}
+	}
+}
+
+// TestDesktopAgentGoalUsesEvaluator verifies the desktop accepts agent-mode
+// goals and that the goal manager drives completion through the injected
+// evaluator (here a deterministic fake standing in for the LLM call).
+func TestDesktopAgentGoalUsesEvaluator(t *testing.T) {
+	app := newTestService(t)
+
+	complete := false
+	app.goalManager.SetEvaluator(func(ctx context.Context, req state.GoalAssessmentRequest) (state.GoalAssessment, error) {
+		if req.Goal != "find and confirm a CVE" {
+			t.Fatalf("evaluator goal = %q", req.Goal)
+		}
+		if complete {
+			return state.GoalAssessment{Complete: true, Confidence: 0.95}, nil
+		}
+		return state.GoalAssessment{Complete: false, Reason: "no confirmed CVE yet", NextStep: "run nuclei"}, nil
+	})
+
+	goalState, err := app.SetGoal(GoalInput{Text: "find and confirm a CVE", Mode: "agent"})
+	if err != nil {
+		t.Fatalf("SetGoal(agent) error = %v", err)
+	}
+	if !goalState.Active || goalState.Mode != state.GoalModeAgent {
+		t.Fatalf("goal state = %+v, want active agent goal", goalState)
+	}
+
+	eval := app.goalManager.ShouldBlockStop(context.Background(), "s1", "recon output only")
+	if !eval.Block {
+		t.Fatal("expected stop to be blocked while the agent reports incomplete")
+	}
+	if eval.NextStep != "run nuclei" {
+		t.Fatalf("next step = %q, want 'run nuclei'", eval.NextStep)
+	}
+
+	complete = true
+	if eval := app.goalManager.ShouldBlockStop(context.Background(), "s1", "confirmed CVE-2024-1234"); eval.Block {
+		t.Fatal("expected completion once the agent reports done")
 	}
 }
 

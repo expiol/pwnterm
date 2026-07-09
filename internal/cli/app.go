@@ -120,6 +120,7 @@ func (a *App) Initialize() error {
 	// QueryEngine with an agent-filtered tool set (no Agent tool, no recursion).
 	a.taskManager = tasks.NewManager(types.NewAppStateStore())
 	a.goalManager = state.NewGoalManager()
+	a.goalManager.SetEvaluator(a.evaluateGoalCompletion)
 	a.hookRegistry = hooks.NewRegistry()
 	a.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(a.goalManager))
 	a.worktreeMgr = services.NewWorktreeManager("")

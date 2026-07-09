@@ -14,9 +14,17 @@ const (
 	GoalModeKeyword = "keyword"
 	GoalModeRegex   = "regex"
 	GoalModeCommand = "command"
+	// GoalModeAgent asks an injected LLM evaluator to judge whether the goal is
+	// actually accomplished, instead of matching keywords/regex/command exit codes.
+	GoalModeAgent = "agent"
 )
 
 const defaultMaxGoalBlocks = 3
+
+// defaultAgentMaxGoalBlocks gives agent-evaluated goals more room to converge,
+// since each block drives a genuine additional work iteration rather than a
+// blind retry.
+const defaultAgentMaxGoalBlocks = 8
 
 // Goal stores the active stop condition for goal mode.
 type Goal struct {
@@ -29,9 +37,10 @@ type Goal struct {
 
 // GoalEvaluation describes whether a stop should be blocked.
 type GoalEvaluation struct {
-	Block  bool
-	Reason string
-	Goal   Goal
+	Block    bool
+	Reason   string
+	Goal     Goal
+	NextStep string
 }
 
 // GoalManager owns the current persistent goal and its stop guard counter.
@@ -39,11 +48,21 @@ type GoalManager struct {
 	mu          sync.Mutex
 	current     *Goal
 	blockCounts map[string]int
+	evaluator   GoalEvaluatorFunc
 }
 
 // NewGoalManager creates an empty goal manager.
 func NewGoalManager() *GoalManager {
 	return &GoalManager{blockCounts: make(map[string]int)}
+}
+
+// SetEvaluator installs the agent evaluator used by GoalModeAgent goals. It is
+// safe to call once during host setup; agent goals degrade to keyword matching
+// when no evaluator is installed.
+func (m *GoalManager) SetEvaluator(evaluator GoalEvaluatorFunc) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.evaluator = evaluator
 }
 
 // Set installs a goal, normalizing empty fields.
@@ -58,11 +77,15 @@ func (m *GoalManager) Set(goal Goal) Goal {
 	if goal.Mode == "" {
 		goal.Mode = GoalModeKeyword
 	}
-	if goal.Pattern == "" && goal.Mode != GoalModeCommand {
+	if goal.Pattern == "" && goal.Mode != GoalModeCommand && goal.Mode != GoalModeAgent {
 		goal.Pattern = goal.Text
 	}
 	if goal.MaxBlocks <= 0 {
-		goal.MaxBlocks = defaultMaxGoalBlocks
+		if goal.Mode == GoalModeAgent {
+			goal.MaxBlocks = defaultAgentMaxGoalBlocks
+		} else {
+			goal.MaxBlocks = defaultMaxGoalBlocks
+		}
 	}
 	m.current = &goal
 	m.blockCounts = make(map[string]int)
@@ -94,6 +117,10 @@ func (m *GoalManager) Current() (Goal, bool) {
 
 // ShouldBlockStop evaluates the active goal against the transcript text.
 func (m *GoalManager) ShouldBlockStop(ctx context.Context, sessionID, transcript string) GoalEvaluation {
+	if sessionID == "" {
+		sessionID = "default"
+	}
+
 	m.mu.Lock()
 	goalPtr := m.current
 	if goalPtr == nil {
@@ -101,9 +128,18 @@ func (m *GoalManager) ShouldBlockStop(ctx context.Context, sessionID, transcript
 		return GoalEvaluation{}
 	}
 	goal := *goalPtr
+	attempt := m.blockCounts[sessionID] + 1
+	evaluator := m.evaluator
 	m.mu.Unlock()
 
-	satisfied, reason := evaluateGoal(ctx, goal, transcript)
+	// The evaluation (which may be a slow LLM call for agent goals) runs without
+	// the lock held so it never stalls concurrent Set/Clear/Current calls.
+	satisfied, reason, nextStep := evaluateGoal(ctx, goal, GoalAssessmentRequest{
+		Goal:       goalTextForAssessment(goal),
+		Transcript: transcript,
+		SessionID:  sessionID,
+		Attempt:    attempt,
+	}, evaluator)
 	if satisfied {
 		m.Clear()
 		return GoalEvaluation{Block: false, Goal: goal}
@@ -116,9 +152,6 @@ func (m *GoalManager) ShouldBlockStop(ctx context.Context, sessionID, transcript
 	defer m.mu.Unlock()
 	if m.blockCounts == nil {
 		m.blockCounts = make(map[string]int)
-	}
-	if sessionID == "" {
-		sessionID = "default"
 	}
 	m.blockCounts[sessionID]++
 	count := m.blockCounts[sessionID]
@@ -136,13 +169,70 @@ func (m *GoalManager) ShouldBlockStop(ctx context.Context, sessionID, transcript
 		}
 	}
 	return GoalEvaluation{
-		Block:  true,
-		Goal:   goal,
-		Reason: fmt.Sprintf("%s (%d/%d)", reason, count, limit),
+		Block:    true,
+		Goal:     goal,
+		Reason:   fmt.Sprintf("%s (%d/%d)", reason, count, limit),
+		NextStep: nextStep,
 	}
 }
 
-func evaluateGoal(ctx context.Context, goal Goal, transcript string) (bool, string) {
+func goalTextForAssessment(goal Goal) string {
+	if text := strings.TrimSpace(goal.Text); text != "" {
+		return text
+	}
+	return strings.TrimSpace(goal.Pattern)
+}
+
+// evaluateGoal reports whether the goal is satisfied by the transcript, along
+// with a human-readable reason and (for agent goals) a suggested next step.
+func evaluateGoal(ctx context.Context, goal Goal, req GoalAssessmentRequest, evaluator GoalEvaluatorFunc) (bool, string, string) {
+	if goal.Mode == GoalModeAgent {
+		return evaluateAgentGoal(ctx, req, evaluator)
+	}
+	satisfied, reason := evaluatePatternGoal(ctx, goal, req.Transcript)
+	return satisfied, reason, ""
+}
+
+// evaluateAgentGoal delegates to the injected LLM evaluator, degrading to a
+// keyword containment check when no evaluator is wired or the call fails so a
+// transient error never traps the loop or silently passes.
+func evaluateAgentGoal(ctx context.Context, req GoalAssessmentRequest, evaluator GoalEvaluatorFunc) (bool, string, string) {
+	goalText := strings.TrimSpace(req.Goal)
+	if evaluator == nil {
+		if satisfied, _ := keywordSatisfied(goalText, req.Transcript); satisfied {
+			return true, "", ""
+		}
+		return false, "agent evaluator unavailable; goal not evidenced in transcript", ""
+	}
+	assessment, err := evaluator(ctx, req)
+	if err != nil {
+		if satisfied, _ := keywordSatisfied(goalText, req.Transcript); satisfied {
+			return true, "", ""
+		}
+		return false, "goal evaluator error: " + err.Error(), ""
+	}
+	if assessment.Complete {
+		return true, "", ""
+	}
+	reason := strings.TrimSpace(assessment.Reason)
+	if reason == "" {
+		reason = "agent judged the goal not yet complete"
+	}
+	return false, reason, strings.TrimSpace(assessment.NextStep)
+}
+
+func keywordSatisfied(pattern, transcript string) (bool, string) {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return true, ""
+	}
+	if strings.Contains(strings.ToLower(transcript), strings.ToLower(pattern)) {
+		return true, ""
+	}
+	return false, "keyword not found in transcript"
+}
+
+func evaluatePatternGoal(ctx context.Context, goal Goal, transcript string) (bool, string) {
 	switch goal.Mode {
 	case GoalModeRegex:
 		pattern := goal.Pattern
@@ -172,13 +262,7 @@ func evaluateGoal(ctx context.Context, goal Goal, transcript string) (bool, stri
 		if pattern == "" {
 			pattern = goal.Text
 		}
-		if pattern == "" {
-			return true, ""
-		}
-		if strings.Contains(strings.ToLower(transcript), strings.ToLower(pattern)) {
-			return true, ""
-		}
-		return false, "keyword not found in transcript"
+		return keywordSatisfied(pattern, transcript)
 	}
 }
 
@@ -188,16 +272,21 @@ func GoalContinuationPrompt(eval GoalEvaluation) string {
 	if goalText == "" {
 		goalText = strings.TrimSpace(eval.Goal.Pattern)
 	}
+	nextStep := strings.TrimSpace(eval.NextStep)
+	if nextStep == "" {
+		nextStep = "Identify the smallest next action that moves the goal forward."
+	}
 	return fmt.Sprintf(`Goal mode stop check blocked completion. Continue the loop until the goal is satisfied.
 
 Goal: %s
-Reason: %s
+Assessment: %s
+Suggested next step: %s
 
 Loop instructions:
-1. Re-evaluate the latest evidence and identify the smallest next action that can move the goal forward.
+1. Start with the suggested next step above (or a better one if the evidence points elsewhere).
 2. Use tools to inspect, change, or verify as appropriate for that next action.
 3. After each action, compare the observed result against the goal.
-4. Do not provide a final summary or stop again until there is concrete evidence that the goal is satisfied, a real external blocker prevents progress, or the user clears the goal.`, goalText, eval.Reason)
+4. Do not provide a final summary or stop again until there is concrete evidence that the goal is satisfied, a real external blocker prevents progress, or the user clears the goal.`, goalText, eval.Reason, nextStep)
 }
 
 // TranscriptFromJSONMessages extracts readable text from internal message JSON.

@@ -218,9 +218,9 @@ const uiText = {
       planMode: '计划模式',
       planModeTitle: '切换计划模式',
       goalMode: '目标模式',
-      goalModeTitle: '设置持续目标',
+      goalModeTitle: '设置持续目标（由智能体判断是否真正完成）',
       goalActive: (text) => `目标：${text}`,
-      goalPlaceholder: '输入停止前必须达成的目标',
+      goalPlaceholder: '用自然语言描述目标，智能体会评估任务是否真正达成后才停止',
       goalSet: '启用',
       goalClear: '清除',
       fallbackCommandLabel: '安全研判',
@@ -642,9 +642,9 @@ const uiText = {
       planMode: 'Plan Mode',
       planModeTitle: 'Toggle plan mode',
       goalMode: 'Goal Mode',
-      goalModeTitle: 'Set a persistent goal',
+      goalModeTitle: 'Set a persistent goal (an agent judges real completion)',
       goalActive: (text) => `Goal: ${text}`,
-      goalPlaceholder: 'Goal required before the agent may stop',
+      goalPlaceholder: 'Describe the goal in plain language; an agent decides if it is truly done before stopping',
       goalSet: 'Enable',
       goalClear: 'Clear',
       fallbackCommandLabel: 'Security analysis',
@@ -3190,7 +3190,7 @@ async function setGoalFromDraft() {
   state.goalDraft = text;
   render();
   try {
-    const next = await backend.SetGoal?.({ text, mode: 'keyword' });
+    const next = await backend.SetGoal?.({ text, mode: 'agent' });
     state.goalState = normalizeGoalState(next);
     state.goalDraft = state.goalState.text || text;
     state.goalEditing = false;
