@@ -126,7 +126,7 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 
 	// Try ripgrep first, fallback to grep
 	cmd := exec.CommandContext(ctx, "rg", args_...)
-	output, err := cmd.CombinedOutput()
+	output, err := combinedOutputCapped(cmd, maxCommandOutputBytes)
 	if err != nil {
 		// Fallback to grep
 		grepArgs := []string{"-rn"}
@@ -135,7 +135,7 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		}
 		grepArgs = append(grepArgs, input.Pattern, searchPath)
 		cmd = exec.CommandContext(ctx, "grep", grepArgs...)
-		output, err = cmd.CombinedOutput()
+		output, err = combinedOutputCapped(cmd, maxCommandOutputBytes)
 		if err != nil {
 			return &types.ToolResult{
 				Output:    "",

@@ -100,7 +100,7 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		}, nil
 	}
 
-	output, err := cmd.CombinedOutput()
+	output, err := combinedOutputCapped(cmd, maxCommandOutputBytes)
 	if err != nil {
 		return &types.ToolResult{
 			Output:    string(output),
@@ -116,3 +116,39 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 }
 
 func (t *BashTool) IsConcurrencySafe(input json.RawMessage) bool { return false }
+
+// maxCommandOutputBytes caps how much combined stdout+stderr a command tool
+// buffers in memory. Tool results are truncated far below this afterward; the
+// cap only exists so a runaway command (e.g. `cat huge.bin`, an infinite loop)
+// cannot exhaust memory before truncation runs.
+const maxCommandOutputBytes = 4 << 20 // 4 MiB
+
+// cappedBuffer accumulates up to limit bytes and discards the rest. Write always
+// reports the full length so the child process is never blocked or killed by a
+// short write; it simply stops growing the in-memory buffer.
+type cappedBuffer struct {
+	buf   []byte
+	limit int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if remaining := c.limit - len(c.buf); remaining > 0 {
+		if len(p) <= remaining {
+			c.buf = append(c.buf, p...)
+		} else {
+			c.buf = append(c.buf, p[:remaining]...)
+		}
+	}
+	return len(p), nil
+}
+
+// combinedOutputCapped runs cmd capturing stdout+stderr into a single bounded
+// buffer. Using one buffer for both streams is safe per os/exec: when Stdout and
+// Stderr are the same writer, only one goroutine writes at a time.
+func combinedOutputCapped(cmd *exec.Cmd, limit int) ([]byte, error) {
+	buf := &cappedBuffer{limit: limit}
+	cmd.Stdout = buf
+	cmd.Stderr = buf
+	err := cmd.Run()
+	return buf.buf, err
+}

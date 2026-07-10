@@ -25,6 +25,27 @@ func callTool(t *testing.T, tool types.Tool, input any) *types.ToolResult {
 	return res
 }
 
+func TestCappedBufferStopsAtLimit(t *testing.T) {
+	buf := &cappedBuffer{limit: 10}
+	n, err := buf.Write([]byte("0123456789ABCDEF"))
+	if err != nil {
+		t.Fatalf("Write err: %v", err)
+	}
+	if n != 16 {
+		t.Fatalf("Write reported %d, want 16 (full length so process is not blocked)", n)
+	}
+	if got := string(buf.buf); got != "0123456789" {
+		t.Fatalf("buffered %q, want first 10 bytes", got)
+	}
+	// Further writes are fully discarded but still report their length.
+	if n, _ := buf.Write([]byte("more")); n != 4 {
+		t.Fatalf("second Write reported %d, want 4", n)
+	}
+	if len(buf.buf) != 10 {
+		t.Fatalf("buffer grew past limit to %d", len(buf.buf))
+	}
+}
+
 func TestWriteFileAtomicReplacesContent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "atomic.txt")
