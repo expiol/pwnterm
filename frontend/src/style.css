@@ -3520,6 +3520,579 @@ select:focus-visible,
   }
 }
 
+/* =========================================================================
+   Professional refresh (v3)
+   A cohesive, additive design layer that elevates the palette, elevation,
+   radii, typography and every high-visibility surface. Only visual properties
+   are touched; all class names and layout contracts are preserved so the
+   frontend markup keeps working unchanged. Placed before the reduced-motion
+   query so that query stays authoritative.
+   ========================================================================= */
+
+:root {
+  /* Cleaner, cooler neutral system (less muddy-green than before). */
+  --surface-1: #ffffff;
+  --surface-2: #f7fafb;
+  --surface-3: #eef3f5;
+  --border-hair: #e7edf0;
+  --border: #d8e0e4;
+  --border-strong: #c6d0d5;
+  --ink: #10222a;
+  --ink-2: #33474e;
+  --muted: #5f7175;
+  --faint: #8695a0;
+
+  /* Refined accent ramp (teal identity kept for continuity). */
+  --accent: #12a074;
+  --accent-strong: #0a6349;
+  --accent-bright: #59e0b6;
+  --accent-soft: #e8f8f1;
+  --accent-border: #b6ded2;
+
+  /* Consistent radii. */
+  --r-xs: 8px;
+  --r-sm: 10px;
+  --r-md: 12px;
+  --r-lg: 16px;
+
+  /* Softer, layered, cooler shadows. */
+  --shadow-sm: 0 1px 2px rgb(15 34 42 / 6%), 0 2px 6px rgb(15 34 42 / 5%);
+  --shadow-md: 0 6px 16px rgb(15 34 42 / 8%), 0 12px 30px rgb(15 34 42 / 7%);
+  --shadow-lg: 0 18px 44px rgb(15 34 42 / 12%), 0 4px 12px rgb(15 34 42 / 6%);
+  --focus-ring: 0 0 0 3px rgb(18 160 116 / 24%);
+
+  color: var(--ink);
+}
+
+/* ---- Base polish: typography, selection, scrollbars ---- */
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  letter-spacing: 0.1px;
+}
+
+::selection {
+  background: rgb(18 160 116 / 20%);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c2ccd1 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: #c4ced3;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: #a9b6bc;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---- App shell + workspace canvas ---- */
+.shell {
+  background:
+    radial-gradient(1100px 560px at 82% -12%, #ecf7f3 0%, rgb(236 247 243 / 0%) 58%),
+    linear-gradient(180deg, #f9fbfb 0%, #eef2f4 100%);
+}
+
+.workspace {
+  background:
+    radial-gradient(circle at center, rgb(148 168 172 / 22%) 1px, transparent 1.4px),
+    linear-gradient(180deg, #fafcfc, #f1f5f6);
+  background-size: 22px 22px, 100% 100%;
+}
+
+.settings-page {
+  background:
+    linear-gradient(180deg, #fafcfc, #f1f5f6);
+}
+
+/* ---- Rail (deep, premium) ---- */
+.rail {
+  border-right: 1px solid #0a161b;
+  background:
+    linear-gradient(180deg, #0d2028 0%, #091419 100%);
+}
+
+.rail-item {
+  border-radius: var(--r-sm);
+  color: #9fb6b3;
+}
+
+.rail-item:hover {
+  color: #e9fbf5;
+  background: rgb(99 230 190 / 12%);
+  box-shadow: none;
+}
+
+.rail-item.active {
+  color: #06231c;
+  background: linear-gradient(180deg, var(--accent-bright), #3fd2a2);
+  box-shadow: 0 8px 20px rgb(89 224 182 / 28%);
+}
+
+/* ---- Sidebar ---- */
+.sidebar {
+  border-right: 1px solid var(--border-hair);
+  background: linear-gradient(180deg, #ffffff 0%, #fafcfc 100%);
+}
+
+.brand {
+  border-bottom: 1px solid var(--border-hair);
+}
+
+.brand-mark {
+  border: 1px solid var(--accent-border);
+  border-radius: var(--r-sm);
+  color: var(--accent-strong);
+  background: linear-gradient(180deg, #ffffff, var(--accent-soft));
+  box-shadow: var(--shadow-sm);
+}
+
+.brand h1 {
+  color: var(--ink);
+  letter-spacing: -0.2px;
+}
+
+.nav-item {
+  border-radius: var(--r-sm);
+  color: var(--muted);
+}
+
+.nav-item:hover,
+.nav-item.active {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.nav-item.active {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.section-label,
+.eyebrow {
+  color: var(--faint);
+  font-weight: 800;
+  letter-spacing: 0.6px;
+}
+
+/* ---- Sidebar cards ---- */
+.scope-card,
+.connection-card,
+.settings-summary {
+  border: 1px solid var(--border-hair);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-sm);
+}
+
+.connection-card,
+.settings-summary {
+  background: linear-gradient(180deg, #ffffff, var(--surface-2));
+}
+
+.scope-card strong,
+.settings-summary strong {
+  color: var(--ink);
+  letter-spacing: -0.1px;
+}
+
+.brand p,
+.connection-card p,
+.scope-card p,
+.settings-summary p {
+  color: var(--muted);
+}
+
+/* ---- History ---- */
+.history-item {
+  border-radius: var(--r-sm);
+}
+
+.history-item.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.history-open {
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+}
+
+.history-open:hover,
+.history-item:hover {
+  background: var(--surface-3);
+}
+
+.history-empty {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md);
+  color: var(--faint);
+}
+
+.history-action,
+.history-delete {
+  border-radius: var(--r-sm);
+  color: var(--muted);
+}
+
+.history-action:hover,
+.history-delete:hover {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+/* ---- Topbar (glassy) ---- */
+.topbar {
+  min-height: 78px;
+  border-bottom: 1px solid var(--border-hair);
+  background: rgb(255 255 255 / 82%);
+  backdrop-filter: saturate(1.4) blur(14px);
+}
+
+.topbar h2 {
+  color: var(--ink);
+  letter-spacing: -0.4px;
+  font-weight: 800;
+}
+
+.topbar p {
+  color: var(--muted);
+}
+
+/* ---- Empty state ---- */
+.empty-icon {
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--r-lg);
+  color: var(--accent-strong);
+  background: linear-gradient(180deg, #ffffff, var(--accent-soft));
+  box-shadow: var(--shadow-md);
+}
+
+.empty-state h2 {
+  color: var(--ink);
+  letter-spacing: -0.6px;
+  font-weight: 800;
+}
+
+.prompt-samples button {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-sm);
+}
+
+.prompt-samples button:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+/* ---- Chat messages ---- */
+.message {
+  gap: 12px;
+}
+
+.avatar {
+  border: 1px solid var(--accent-border);
+  border-radius: var(--r-sm);
+  color: var(--accent-strong);
+  background: linear-gradient(180deg, #ffffff, var(--accent-soft));
+  box-shadow: var(--shadow-sm);
+  font-weight: 800;
+}
+
+.message.user .avatar {
+  border-color: #b9c7d2;
+  color: #16323f;
+  background: linear-gradient(180deg, #ffffff, #e9f1f7);
+}
+
+.bubble {
+  padding: 15px 18px;
+  border: 1px solid var(--border-hair);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-sm);
+}
+
+.message.user .bubble {
+  border-color: var(--accent-border);
+  background: linear-gradient(180deg, #f2fbf7, var(--accent-soft));
+}
+
+.message-text {
+  color: var(--ink);
+  font-size: 14.5px;
+  line-height: 1.66;
+}
+
+.message-meta {
+  color: var(--faint);
+}
+
+.message-text a {
+  color: var(--accent-strong);
+}
+
+.message-text code,
+.settings-panel code {
+  border: 1px solid var(--accent-border);
+  border-radius: 6px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.message-text .md-code {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  color: #e7eef0;
+  background: linear-gradient(180deg, #12262e, #0e1f26);
+}
+
+.message-text .md-code code {
+  color: #e7eef0;
+}
+
+.message-text blockquote {
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  color: var(--ink-2);
+  background: var(--accent-soft);
+}
+
+/* ---- Tool / activity / agent / evidence cards ---- */
+.tool-body,
+.activity-card,
+.agent-panel,
+.evidence-item {
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.agent-panel {
+  border: 1px solid var(--border-hair);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-md);
+}
+
+.agent-panel h3 {
+  color: var(--ink);
+  letter-spacing: -0.2px;
+}
+
+.agent-panel-meta span,
+.command-badge {
+  border-radius: var(--r-sm);
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.evidence-item {
+  border: 1px solid var(--border-hair);
+  background: var(--surface-1);
+}
+
+.evidence-empty {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md);
+}
+
+.tool-body pre,
+.agent-panel-section pre {
+  border-radius: var(--r-sm);
+}
+
+/* ---- Composer + command menu ---- */
+.composer {
+  margin: 0 28px 20px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: rgb(255 255 255 / 96%);
+  box-shadow: var(--shadow-lg);
+}
+
+.composer.drag-active,
+.composer.wails-drop-target-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.composer textarea {
+  font-size: 14.5px;
+}
+
+.command-menu {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.command-option {
+  border-radius: var(--r-sm);
+}
+
+.command-option:hover,
+.command-option.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.attachment-chip {
+  border: 1px solid var(--accent-border);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+}
+
+.mode-button {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+}
+
+.mode-button.active {
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+/* ---- Inputs ---- */
+.composer textarea,
+.settings-grid input,
+.settings-grid select,
+.settings-grid textarea,
+.goal-editor input,
+.toggle-row {
+  border-radius: var(--r-sm);
+  border-color: var(--border);
+  color: var(--ink);
+}
+
+.composer textarea:focus,
+.settings-grid input:focus,
+.settings-grid select:focus,
+.settings-grid textarea:focus,
+.goal-editor input:focus {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+/* ---- Buttons ---- */
+.send-button,
+.ghost-button,
+.danger-button {
+  border-radius: var(--r-sm);
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+
+.send-button {
+  color: #052019;
+  background: linear-gradient(180deg, #63ecc4 0%, #35caa0 100%);
+  box-shadow: 0 6px 16px rgb(35 202 160 / 32%);
+}
+
+.send-button:not(:disabled):hover {
+  box-shadow: 0 12px 26px rgb(35 202 160 / 40%);
+}
+
+.ghost-button {
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+  background: var(--surface-1);
+}
+
+.ghost-button:not(:disabled):hover {
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.toolbar .ghost-button.active {
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.danger-button {
+  background: linear-gradient(180deg, #e05a5a, #cf4444);
+}
+
+.icon-button {
+  border-radius: var(--r-sm);
+  color: var(--muted);
+}
+
+.icon-button:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+/* ---- Settings ---- */
+.form-section {
+  border: 1px solid var(--border-hair);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-sm);
+}
+
+.form-section h3 {
+  color: var(--ink);
+  letter-spacing: -0.2px;
+}
+
+.form-section p {
+  color: var(--muted);
+}
+
+.settings-nav-item {
+  border-radius: var(--r-md);
+}
+
+.settings-nav-item:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.settings-nav-item svg {
+  border-radius: var(--r-sm);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.permission-mode-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+}
+
+.permission-mode-card:hover {
+  border-color: var(--accent-border);
+}
+
+/* ---- Switch ---- */
+.switch input:checked + span {
+  background: var(--accent);
+}
+
 /* Respect users who prefer reduced motion. */
 @media (prefers-reduced-motion: reduce) {
   *,
