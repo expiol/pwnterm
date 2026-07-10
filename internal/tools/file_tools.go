@@ -144,7 +144,7 @@ func (t *FileWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	}
 
 	// Write file
-	err = os.WriteFile(input.FilePath, []byte(input.Contents), 0644)
+	err = writeFileAtomic(input.FilePath, []byte(input.Contents), 0644)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to write file: %w", err),
@@ -202,7 +202,7 @@ func (t *FileEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	}
 
 	// Read file
-	content, err := os.ReadFile(input.FilePath)
+	content, err := readFileForEdit(input.FilePath)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to read file: %w", err),
@@ -233,7 +233,7 @@ func (t *FileEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	}
 
 	// Write back
-	err = os.WriteFile(input.FilePath, []byte(newContent), 0644)
+	err = writeFileAtomic(input.FilePath, []byte(newContent), 0644)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to write file: %w", err),
@@ -296,7 +296,7 @@ func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	}
 
 	// Read file
-	content, err := os.ReadFile(input.FilePath)
+	content, err := readFileForEdit(input.FilePath)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to read file: %w", err),
@@ -339,7 +339,7 @@ func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	}
 
 	// Write back
-	err = os.WriteFile(input.FilePath, []byte(result), 0644)
+	err = writeFileAtomic(input.FilePath, []byte(result), 0644)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to write file: %w", err),
@@ -351,4 +351,47 @@ func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		Output:    fmt.Sprintf("Successfully applied %d edits to %s", editCount, input.FilePath),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
+}
+
+// readFileForEdit reads a file for in-place editing, rejecting files larger
+// than the read cap. Read enforces this cap; the edit paths previously used a
+// bare os.ReadFile and could load an arbitrarily large file into memory.
+func readFileForEdit(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > constants.MaxFileSizeToRead {
+		return nil, fmt.Errorf("file too large (max %d bytes)", constants.MaxFileSizeToRead)
+	}
+	return os.ReadFile(path)
+}
+
+// writeFileAtomic writes data to a temp file in the same directory, flushes it,
+// and renames it over the target. A crash mid-write can no longer leave a
+// truncated or partially written destination file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	// Best-effort cleanup; the Remove is a no-op once Rename has consumed tmp.
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }

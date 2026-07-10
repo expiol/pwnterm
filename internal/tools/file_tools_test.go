@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"autopentest-go/internal/constants"
 	"autopentest-go/internal/types"
 )
 
@@ -22,6 +23,52 @@ func callTool(t *testing.T, tool types.Tool, input any) *types.ToolResult {
 		t.Fatalf("%s Call err: %v", tool.Name(), err)
 	}
 	return res
+}
+
+func TestWriteFileAtomicReplacesContent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "atomic.txt")
+	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	if err := writeFileAtomic(path, []byte("new content"), 0644); err != nil {
+		t.Fatalf("writeFileAtomic: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if string(data) != "new content" {
+		t.Fatalf("content = %q, want %q", string(data), "new content")
+	}
+	// No leftover temp files in the directory.
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".tmp-") {
+			t.Fatalf("leftover temp file: %s", e.Name())
+		}
+	}
+}
+
+func TestFileEditRejectsOversizeFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "big.bin")
+	// One byte over the read cap.
+	big := make([]byte, constants.MaxFileSizeToRead+1)
+	if err := os.WriteFile(path, big, 0644); err != nil {
+		t.Fatalf("seed big file: %v", err)
+	}
+	res := callTool(t, NewFileEditTool(), map[string]any{
+		"file_path":  path,
+		"old_string": "a",
+		"new_string": "b",
+	})
+	if res.Error == nil {
+		t.Fatal("edit of oversize file succeeded, want error")
+	}
+	if !strings.Contains(res.Error.Error(), "too large") {
+		t.Fatalf("edit error = %v, want 'too large'", res.Error)
+	}
 }
 
 func TestFileWriteReadRoundTrip(t *testing.T) {
