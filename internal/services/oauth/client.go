@@ -442,6 +442,12 @@ func (c *OAuthClient) handleOAuth401ErrorImpl(ctx context.Context, failedAccessT
 	return c.CheckAndRefreshOAuthTokenIfNeeded(ctx, true)
 }
 
+// lockStaleAfter is how long a lock file may sit untouched before it is treated
+// as abandoned. A token refresh completes in well under this window, so a lock
+// older than this almost certainly belongs to a process that crashed without
+// releasing it.
+const lockStaleAfter = 60 * time.Second
+
 // acquireLock acquires a file lock for cross-process coordination
 func (c *OAuthClient) acquireLock() (func(), error) {
 	// Create lock directory if needed
@@ -453,11 +459,25 @@ func (c *OAuthClient) acquireLock() (func(), error) {
 	// Create lock file
 	lockFile, err := os.OpenFile(c.lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		if os.IsExist(err) {
+		if !os.IsExist(err) {
+			return nil, err
+		}
+		// A lock file already exists. If it is older than the stale threshold
+		// the previous holder almost certainly crashed without releasing it, so
+		// reclaim it once; otherwise treat it as actively held.
+		info, statErr := os.Stat(c.lockPath)
+		if statErr != nil || time.Since(info.ModTime()) <= lockStaleAfter {
 			return nil, fmt.Errorf("lock already held by another process")
 		}
-		return nil, err
+		_ = os.Remove(c.lockPath)
+		lockFile, err = os.OpenFile(c.lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return nil, fmt.Errorf("lock already held by another process")
+		}
 	}
+
+	// Record holder metadata (best-effort) to aid debugging of stuck locks.
+	_, _ = fmt.Fprintf(lockFile, "pid=%d\nacquired=%s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
 
 	return func() {
 		_ = lockFile.Close()
