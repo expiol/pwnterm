@@ -54,7 +54,7 @@ func NewAnthropicProvider(config Config, httpClient, streamClient *http.Client) 
 
 // CreateMessage sends a message request.
 func (p *AnthropicProvider) CreateMessage(ctx context.Context, req MessageRequest) (*MessageResponse, error) {
-	req.Messages = sanitizeToolResultsForProvider(req.Messages)
+	req.Messages = repairAnthropicToolPairs(sanitizeToolResultsForProvider(req.Messages))
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
@@ -127,7 +127,7 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 
 func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {
 	req.Stream = true
-	req.Messages = sanitizeToolResultsForProvider(req.Messages)
+	req.Messages = repairAnthropicToolPairs(sanitizeToolResultsForProvider(req.Messages))
 
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -151,7 +151,7 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 
 // CountTokens counts tokens for a message.
 func (p *AnthropicProvider) CountTokens(ctx context.Context, req MessageRequest) (int, error) {
-	req.Messages = sanitizeToolResultsForProvider(req.Messages)
+	req.Messages = repairAnthropicToolPairs(sanitizeToolResultsForProvider(req.Messages))
 	body, err := json.Marshal(map[string]any{
 		"model":    req.Model,
 		"messages": req.Messages,
