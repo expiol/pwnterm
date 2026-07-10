@@ -266,7 +266,11 @@ func (a *Service) validateToolScope(toolName string, input json.RawMessage) erro
 		}
 		if err := json.Unmarshal(input, &args); err == nil && args.Command != "" {
 			security := utils.BashCommandIsSafe(args.Command)
-			if security.Behavior == "deny" {
+			// Inside a sandbox the static analysis is a hard gate, not advice:
+			// fail closed on both explicit denials and "ask" results (command
+			// substitution, eval-like builtins, curl|sh, etc.). "off" already
+			// returned above, so any command reaching here is under a sandbox.
+			if security.Behavior == "deny" || security.Behavior == "ask" {
 				return fmt.Errorf("command blocked by shell safety policy: %s", security.Message)
 			}
 			if settings.SandboxMode == "strict" && commandEscapesWorkspace(args.Command) {
