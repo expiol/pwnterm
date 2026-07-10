@@ -231,8 +231,10 @@ func (s *CompactService) CompactConversation(
 	s.loadedMemoryPaths = make(map[string]bool)
 	s.mu.Unlock()
 
-	// Create post-compact attachments
-	fileAttachments := s.createPostCompactFileAttachments(preCompactTokenCount)
+	// Create post-compact attachments within the dedicated post-compact budget
+	// (not the pre-compact conversation size, which would defeat compaction by
+	// re-injecting far more file content than intended).
+	fileAttachments := s.createPostCompactFileAttachments(PostCompactTokenBudget)
 
 	// Create boundary marker
 	boundaryMarker := createCompactBoundaryMessage(
@@ -394,9 +396,13 @@ func (s *CompactService) createPostCompactFileAttachments(tokenBudget int) []*Co
 		}
 	}
 
-	// Create attachments within budget
+	// Create attachments within budget. A single file may never exceed the
+	// per-file cap so one large file cannot consume the whole budget.
 	for i := 0; i < len(recentFiles) && i < PostCompactMaxFilesToRestore; i++ {
 		tokens := s.tokenEstimator.EstimateTokens(recentFiles[i].content)
+		if tokens > PostCompactMaxTokensPerFile {
+			continue
+		}
 		if usedTokens+tokens <= tokenBudget {
 			contentBytes, _ := json.Marshal(recentFiles[i].content)
 			metadataBytes, _ := json.Marshal(map[string]string{"file_path": recentFiles[i].path})
