@@ -64,7 +64,7 @@ func prepareChatAttachment(settings AppSettings, attachment ChatAttachment, mult
 		return item, nil
 	}
 
-	data, err := os.ReadFile(item.Path)
+	data, err := readAttachmentBytes(item.Path, maxAttachmentBytes)
 	if err != nil {
 		return item, fmt.Errorf("failed to read attachment %s: %w", item.Name, err)
 	}
@@ -164,10 +164,10 @@ func attachmentWithFileInfo(attachment ChatAttachment) (preparedAttachment, erro
 	if name == "" {
 		name = filepath.Base(path)
 	}
-	size := attachment.Size
-	if size <= 0 {
-		size = info.Size()
-	}
+	// Always trust the on-disk size from Stat rather than the client-provided
+	// value; a small claimed size must never let an oversized file through the
+	// gate below.
+	size := info.Size()
 	return preparedAttachment{
 		Input:    attachment,
 		Path:     path,
@@ -175,6 +175,25 @@ func attachmentWithFileInfo(attachment ChatAttachment) (preparedAttachment, erro
 		MimeType: strings.TrimSpace(attachment.MimeType),
 		Size:     size,
 	}, nil
+}
+
+// readAttachmentBytes reads a file into memory but never more than limit bytes.
+// It reads one byte past the limit so a file that grew past the stat-based size
+// gate (a TOCTOU size bypass) is rejected instead of being loaded wholesale.
+func readAttachmentBytes(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("attachment exceeds %d bytes", limit)
+	}
+	return data, nil
 }
 
 func describeAttachmentPath(path string) (ChatAttachment, error) {
