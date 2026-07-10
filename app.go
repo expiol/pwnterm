@@ -90,6 +90,13 @@ func (a *DesktopApp) Startup(ctx context.Context) {
 	a.service.Startup(ctx)
 }
 
+// Shutdown is invoked by Wails when the application is closing. It stops cron,
+// disconnects MCP servers, and cancels in-flight streaming turns so no
+// background work outlives the window.
+func (a *DesktopApp) Shutdown(ctx context.Context) {
+	a.service.Shutdown(ctx)
+}
+
 func (a *DesktopApp) GetSettings() AppSettings {
 	return a.service.GetSettings()
 }

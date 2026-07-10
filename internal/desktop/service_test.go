@@ -753,6 +753,37 @@ func TestSandboxBlocksPathOutsideWorkspace(t *testing.T) {
 	}
 }
 
+func TestShutdownCancelsStreamsAndPermissions(t *testing.T) {
+	app := newTestService(t)
+	cancelled := false
+	app.mu.Lock()
+	app.streams["s1"] = &sessionStreamState{cancel: func() { cancelled = true }, running: true}
+	ch := make(chan DesktopPermissionDecision, 1)
+	app.pendingPermissions["p1"] = pendingPermission{sessionID: "s1", ch: ch}
+	app.mu.Unlock()
+
+	app.Shutdown(context.Background())
+
+	if !cancelled {
+		t.Fatal("stream cancel not invoked on shutdown")
+	}
+	select {
+	case d := <-ch:
+		if d.Decision != "deny" {
+			t.Fatalf("pending permission decision = %q, want deny", d.Decision)
+		}
+	default:
+		t.Fatal("pending permission not resolved on shutdown")
+	}
+	app.mu.Lock()
+	streamCount := len(app.streams)
+	pendingCount := len(app.pendingPermissions)
+	app.mu.Unlock()
+	if streamCount != 0 || pendingCount != 0 {
+		t.Fatalf("after shutdown streams=%d pending=%d, want 0/0", streamCount, pendingCount)
+	}
+}
+
 func TestSandboxBlocksSymlinkEscape(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)

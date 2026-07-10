@@ -657,6 +657,50 @@ func (a *Service) StopSession(sessionID string) error {
 	return nil
 }
 
+// Shutdown stops background subsystems and cancels in-flight work. It is wired
+// to the Wails OnShutdown hook so closing the window does not leave orphaned
+// cron runs, MCP subprocesses/reader goroutines, or streaming turns running
+// until the OS finally reaps the process.
+func (a *Service) Shutdown(ctx context.Context) {
+	a.mu.Lock()
+	streams := a.streams
+	a.streams = make(map[string]*sessionStreamState)
+	cron := a.cronScheduler
+	mcpManager := a.mcpManager
+	a.cancelAllPendingPermissionsLocked()
+	a.mu.Unlock()
+
+	for _, stream := range streams {
+		if stream != nil && stream.cancel != nil {
+			stream.cancel()
+		}
+	}
+	if cron != nil {
+		cron.Stop()
+	}
+	if mcpManager != nil {
+		mcpManager.DisconnectAll()
+	}
+}
+
+// cancelAllPendingPermissionsLocked denies every outstanding permission request
+// so tools blocked on approval unwind instead of waiting out the 10-minute
+// timeout during shutdown. Callers must hold a.mu.
+func (a *Service) cancelAllPendingPermissionsLocked() {
+	for id, pending := range a.pendingPermissions {
+		select {
+		case pending.ch <- DesktopPermissionDecision{
+			RequestID: id,
+			Decision:  "deny",
+			Scope:     "once",
+			Feedback:  "application shutting down",
+		}:
+		default:
+		}
+		delete(a.pendingPermissions, id)
+	}
+}
+
 func (a *Service) cancelPendingPermissionsForSessionLocked(sessionID string) {
 	if a.pendingPermissions == nil {
 		return
