@@ -55,6 +55,38 @@ func TestDeleteMemoryPurgesSearchIndex(t *testing.T) {
 	}
 }
 
+func TestClearProjectMemoriesPurgesSearchIndex(t *testing.T) {
+	service := newServiceForTest(t)
+	ctx := context.Background()
+	session := service.StartSession().ID
+	projectRoot := t.TempDir()
+
+	stored, err := service.UpsertMemory(ctx, Entry{
+		Scope:           MemoryScopeProject,
+		Category:        MemoryEnvironmentFact,
+		Text:            "Project pins nuclei templates to a vetted revision",
+		Confidence:      0.85,
+		SourceSessionID: session,
+		Cwd:             projectRoot,
+	}, "batch-project")
+	if err != nil {
+		t.Fatalf("UpsertMemory() error = %v", err)
+	}
+	if ftsRowCount(t, service, stored.ID) == 0 || vecRowCount(t, service, stored.ID) == 0 {
+		t.Fatal("expected FTS and vector index rows after upsert")
+	}
+
+	if err := service.ClearProjectMemories("", projectRoot); err != nil {
+		t.Fatalf("ClearProjectMemories() error = %v", err)
+	}
+	if got := ftsRowCount(t, service, stored.ID); got != 0 {
+		t.Fatalf("FTS rows after clear = %d, want 0", got)
+	}
+	if got := vecRowCount(t, service, stored.ID); got != 0 {
+		t.Fatalf("vector rows after clear = %d, want 0", got)
+	}
+}
+
 func TestSupersedeRetiresOldMemory(t *testing.T) {
 	service := newServiceForTest(t)
 	ctx := context.Background()

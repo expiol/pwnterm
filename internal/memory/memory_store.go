@@ -203,18 +203,65 @@ func (s *Service) ListMemoryAudits(limit int) ([]MemoryAuditRecord, error) {
 
 func (s *Service) ClearProjectMemories(repoID, cwd string) error {
 	now := time.Now().UnixMilli()
-	if strings.TrimSpace(repoID) != "" {
-		_, err := s.db.ExecContext(context.Background(), `UPDATE memories SET deleted_at = ? WHERE repo_id = ? AND scope = 'project'`, now, repoID)
+	ctx := context.Background()
+
+	// Build the match predicate once so the id-collection SELECT and the
+	// soft-delete UPDATE stay in sync. The predicate is composed from fixed
+	// literals; all caller-supplied values are bound as ? parameters.
+	var where string
+	var args []any
+	switch {
+	case strings.TrimSpace(repoID) != "":
+		where = `repo_id = ? AND scope = 'project'`
+		args = []any{repoID}
+	default:
+		cleanCwd := filepath.Clean(strings.TrimSpace(cwd))
+		if cleanCwd == "." || cleanCwd == "" {
+			where = `scope = 'project'`
+		} else {
+			like := strings.TrimRight(filepath.ToSlash(cleanCwd), "/") + "/%"
+			where = `scope = 'project' AND (replace(cwd, '\', '/') = ? OR replace(cwd, '\', '/') LIKE ? OR ? LIKE replace(cwd, '\', '/') || '/%')`
+			args = []any{filepath.ToSlash(cleanCwd), like, filepath.ToSlash(cleanCwd)}
+		}
+	}
+
+	// Resolve the affected ids before the soft delete so their FTS/vector
+	// index entries can be purged; otherwise cleared memories keep polluting
+	// lexical and nearest-neighbour search results.
+	ids := s.memoryIDsMatching(ctx, where, args...)
+
+	updateArgs := append([]any{now}, args...)
+	if _, err := s.db.ExecContext(ctx, `UPDATE memories SET deleted_at = ? WHERE `+where, updateArgs...); err != nil {
 		return err
 	}
-	cleanCwd := filepath.Clean(strings.TrimSpace(cwd))
-	if cleanCwd == "." || cleanCwd == "" {
-		_, err := s.db.ExecContext(context.Background(), `UPDATE memories SET deleted_at = ? WHERE scope = 'project'`, now)
-		return err
+	if s.indexer != nil {
+		for _, id := range ids {
+			_ = s.indexer.DeleteMemoryIndex(ctx, id)
+		}
 	}
-	like := strings.TrimRight(filepath.ToSlash(cleanCwd), "/") + "/%"
-	_, err := s.db.ExecContext(context.Background(), `UPDATE memories SET deleted_at = ? WHERE scope = 'project' AND (replace(cwd, '\', '/') = ? OR replace(cwd, '\', '/') LIKE ? OR ? LIKE replace(cwd, '\', '/') || '/%')`, now, filepath.ToSlash(cleanCwd), like, filepath.ToSlash(cleanCwd))
-	return err
+	return nil
+}
+
+// memoryIDsMatching returns the live memory ids matching a predicate built from
+// fixed literals with ? parameters, used to purge search-index entries.
+func (s *Service) memoryIDsMatching(ctx context.Context, where string, args ...any) []string {
+	if s.db == nil || strings.TrimSpace(where) == "" {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM memories WHERE deleted_at = 0 AND (`+where+`)`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return ids
+		}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func scanEntries(rows *sql.Rows) ([]Entry, error) {
