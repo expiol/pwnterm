@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,10 +47,7 @@ func (t *GlobTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
 
-	searchDir := input.TargetDirectory
-	if searchDir == "" {
-		searchDir = "."
-	}
+	searchDir := resolveGlobSearchDir(input.TargetDirectory, toolCtx)
 
 	pattern := input.Pattern
 	if !strings.Contains(pattern, "/") && !strings.Contains(pattern, string(filepath.Separator)) {
@@ -57,11 +55,11 @@ func (t *GlobTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	}
 	pattern = filepath.ToSlash(pattern)
 
-	matches, err := doublestar.Glob(os.DirFS(searchDir), pattern, doublestar.WithFilesOnly())
+	matches, err := globWithContext(ctx, os.DirFS(searchDir), pattern)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("glob failed: %w", err),
-			ToolUseID: toolCtx.ToolUseId,
+			ToolUseID: toolUseID(toolCtx),
 		}, nil
 	}
 	sort.Strings(matches)
@@ -71,8 +69,106 @@ func (t *GlobTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 
 	return &types.ToolResult{
 		Output:    strings.Join(matches, "\n"),
-		ToolUseID: toolCtx.ToolUseId,
+		ToolUseID: toolUseID(toolCtx),
 	}, nil
+}
+
+func resolveGlobSearchDir(targetDirectory string, toolCtx *types.ToolContext) string {
+	targetDirectory = strings.TrimSpace(targetDirectory)
+	cwd := strings.TrimSpace(cwdFromToolContext(toolCtx))
+
+	if targetDirectory == "" {
+		if cwd != "" {
+			return filepath.Clean(cwd)
+		}
+		return "."
+	}
+	if !filepath.IsAbs(targetDirectory) && cwd != "" {
+		return filepath.Clean(filepath.Join(cwd, targetDirectory))
+	}
+	return filepath.Clean(targetDirectory)
+}
+
+func globWithContext(ctx context.Context, fsys fs.FS, pattern string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	matches, err := doublestar.Glob(
+		cancelableFS{ctx: ctx, fsys: fsys},
+		pattern,
+		doublestar.WithFilesOnly(),
+	)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	return matches, err
+}
+
+// cancelableFS makes doublestar's synchronous traversal observe context
+// cancellation at filesystem-operation boundaries. fs.ErrNotExist is used
+// internally because doublestar intentionally ignores that error while
+// walking; globWithContext returns the actual context error after it unwinds.
+type cancelableFS struct {
+	ctx  context.Context
+	fsys fs.FS
+}
+
+func (f cancelableFS) Open(name string) (fs.File, error) {
+	if f.ctx.Err() != nil {
+		return nil, fs.ErrNotExist
+	}
+	file, err := f.fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if f.ctx.Err() != nil {
+		_ = file.Close()
+		return nil, fs.ErrNotExist
+	}
+	return &cancelableFile{File: file, ctx: f.ctx}, nil
+}
+
+type cancelableFile struct {
+	fs.File
+	ctx context.Context
+}
+
+func (f *cancelableFile) Stat() (fs.FileInfo, error) {
+	if f.ctx.Err() != nil {
+		return nil, fs.ErrNotExist
+	}
+	info, err := f.File.Stat()
+	if f.ctx.Err() != nil {
+		return nil, fs.ErrNotExist
+	}
+	return info, err
+}
+
+func (f *cancelableFile) Read(buffer []byte) (int, error) {
+	if f.ctx.Err() != nil {
+		return 0, fs.ErrNotExist
+	}
+	n, err := f.File.Read(buffer)
+	if f.ctx.Err() != nil {
+		return 0, fs.ErrNotExist
+	}
+	return n, err
+}
+
+func (f *cancelableFile) ReadDir(count int) ([]fs.DirEntry, error) {
+	if f.ctx.Err() != nil {
+		return nil, fs.ErrNotExist
+	}
+	readDirFile, ok := f.File.(fs.ReadDirFile)
+	if !ok {
+		return nil, &fs.PathError{Op: "readdir", Err: fs.ErrInvalid}
+	}
+	entries, err := readDirFile.ReadDir(count)
+	if f.ctx.Err() != nil {
+		return nil, fs.ErrNotExist
+	}
+	return entries, err
 }
 
 // GrepTool searches for patterns in files.

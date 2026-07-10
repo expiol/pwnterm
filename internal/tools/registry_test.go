@@ -113,6 +113,81 @@ func TestGlobToolRecursesSimplePatterns(t *testing.T) {
 	}
 }
 
+func TestGlobToolDefaultsToToolContextCwd(t *testing.T) {
+	processCwd := t.TempDir()
+	workspaceCwd := t.TempDir()
+	mustWriteFile(t, filepath.Join(processCwd, "SECURITY-process.md"), "wrong root\n")
+	want := filepath.Join(workspaceCwd, "SECURITY-workspace.md")
+	mustWriteFile(t, want, "workspace root\n")
+
+	originalCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if err := os.Chdir(processCwd); err != nil {
+		t.Fatalf("Chdir(%q): %v", processCwd, err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(originalCwd); err != nil {
+			t.Errorf("restore cwd: %v", err)
+		}
+	})
+
+	result, err := NewGlobTool().Call(context.Background(), mustJSON(t, map[string]string{
+		"pattern": "SECURITY*",
+	}), &types.ToolContext{
+		ToolUseId: "glob_1",
+		Options:   types.ToolOptions{Cwd: workspaceCwd},
+	}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Glob Call error: %v", err)
+	}
+	if result.Error != nil {
+		t.Fatalf("Glob result error: %v", result.Error)
+	}
+	if got := strings.TrimSpace(fmt.Sprint(result.Output)); got != want {
+		t.Fatalf("glob output = %q, want workspace match %q", got, want)
+	}
+}
+
+func TestGlobToolResolvesRelativeTargetDirectoryFromToolContextCwd(t *testing.T) {
+	processCwd := t.TempDir()
+	workspaceCwd := t.TempDir()
+	mustWriteFile(t, filepath.Join(processCwd, "docs", "SECURITY-process.md"), "wrong root\n")
+	want := filepath.Join(workspaceCwd, "docs", "SECURITY-workspace.md")
+	mustWriteFile(t, want, "workspace root\n")
+
+	originalCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if err := os.Chdir(processCwd); err != nil {
+		t.Fatalf("Chdir(%q): %v", processCwd, err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(originalCwd); err != nil {
+			t.Errorf("restore cwd: %v", err)
+		}
+	})
+
+	result, err := NewGlobTool().Call(context.Background(), mustJSON(t, map[string]string{
+		"pattern":          "SECURITY*",
+		"target_directory": "docs",
+	}), &types.ToolContext{
+		ToolUseId: "glob_1",
+		Options:   types.ToolOptions{Cwd: workspaceCwd},
+	}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("Glob Call error: %v", err)
+	}
+	if result.Error != nil {
+		t.Fatalf("Glob result error: %v", result.Error)
+	}
+	if got := strings.TrimSpace(fmt.Sprint(result.Output)); got != want {
+		t.Fatalf("glob output = %q, want workspace match %q", got, want)
+	}
+}
+
 func TestGrepToolReportsCorrectTruncatedLineCount(t *testing.T) {
 	tmp := t.TempDir()
 	var content strings.Builder
