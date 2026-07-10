@@ -1,7 +1,9 @@
 package services
 
 import (
+	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -35,5 +37,33 @@ func TestCronSchedulerCreateListDeletePersists(t *testing.T) {
 	}
 	if len(reloaded.List()) != 0 {
 		t.Fatalf("List after delete = %+v, want empty", reloaded.List())
+	}
+}
+
+func TestRunCronCommandBlocksUnsafeCommands(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+	}{
+		{"command substitution", "echo $(rm -rf /tmp/evil)"},
+		{"backtick substitution", "echo `whoami`"},
+		{"zsh dangerous builtin", "zmodload zsh/system"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := runCronCommand(context.Background(), CronTask{Command: tc.command})
+			if err == nil {
+				t.Fatalf("runCronCommand(%q) = nil, want shell-safety error", tc.command)
+			}
+			if !strings.Contains(err.Error(), "shell safety policy") {
+				t.Fatalf("runCronCommand(%q) error = %v, want shell-safety block", tc.command, err)
+			}
+		})
+	}
+}
+
+func TestRunCronCommandAllowsSafeCommand(t *testing.T) {
+	if err := runCronCommand(context.Background(), CronTask{Command: "true"}); err != nil {
+		t.Fatalf("runCronCommand(true) = %v, want nil", err)
 	}
 }

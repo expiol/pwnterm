@@ -12,7 +12,13 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+
+	"autopentest-go/internal/utils"
 )
+
+// cronCommandTimeout bounds how long a single scheduled shell command may run so
+// a hung task cannot occupy a worker indefinitely.
+const cronCommandTimeout = 30 * time.Minute
 
 // CronTask is a persisted scheduled job.
 type CronTask struct {
@@ -44,8 +50,9 @@ type CronScheduler struct {
 // NewCronScheduler creates a scheduler with standard five-field cron syntax.
 func NewCronScheduler(path string, runner CronRunner) *CronScheduler {
 	return &CronScheduler{
-		path:    strings.TrimSpace(path),
-		cron:    cron.New(),
+		path: strings.TrimSpace(path),
+		// SkipIfStillRunning prevents a slow task from stacking overlapping runs.
+		cron:    cron.New(cron.WithChain(cron.SkipIfStillRunning(cron.DiscardLogger))),
 		entries: make(map[string]cron.EntryID),
 		tasks:   make(map[string]CronTask),
 		runner:  runner,
@@ -193,7 +200,16 @@ func (s *CronScheduler) runTask(id string) {
 }
 
 func runCronCommand(ctx context.Context, task CronTask) error {
-	cmd := exec.CommandContext(ctx, "sh", "-c", task.Command)
+	// Scheduled commands run unattended, so they must clear the same static
+	// shell-safety checks the interactive Bash tool uses. Anything that would
+	// require human approval ("ask") or is outright dangerous ("deny") is
+	// refused here rather than executed silently.
+	if safety := utils.BashCommandIsSafe(task.Command); safety.Behavior == "deny" || safety.Behavior == "ask" {
+		return fmt.Errorf("cron command blocked by shell safety policy (%s): %s", safety.Behavior, safety.Message)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, cronCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "sh", "-c", task.Command)
 	if task.Cwd != "" {
 		cmd.Dir = task.Cwd
 	}
