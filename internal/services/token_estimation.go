@@ -113,8 +113,34 @@ func (e *ExtendedTokenEstimator) RoughTokenCountEstimationForMessage(message *Co
 	case "attachment":
 		return e.estimateTokensForAttachmentMessage(message)
 	default:
-		return e.RoughTokenCountEstimation(string(message.Content))
+		return e.estimateTokensForRawContent(message.Content)
 	}
+}
+
+// estimateTokensForRawContent estimates tokens for a message whose Type is not
+// set. Hosts such as the desktop build CompactMessages directly from provider
+// messages without a Type, so the content is a JSON content-block array. It
+// must be estimated block-by-block: counting the raw JSON length would price
+// image and document blocks by their full base64 payload (~100x their real
+// API cost), which silently pushes the conversation over the auto-compact
+// threshold and triggers constant, expensive re-compaction.
+func (e *ExtendedTokenEstimator) estimateTokensForRawContent(content json.RawMessage) int {
+	if len(content) == 0 {
+		return 0
+	}
+	var blocks []map[string]any
+	if err := json.Unmarshal(content, &blocks); err == nil {
+		total := 0
+		for _, block := range blocks {
+			total += e.estimateTokensForBlock(block)
+		}
+		return total
+	}
+	var text string
+	if err := json.Unmarshal(content, &text); err == nil {
+		return e.RoughTokenCountEstimation(text)
+	}
+	return e.RoughTokenCountEstimation(string(content))
 }
 
 // estimateTokensForAssistantMessage estimates tokens for assistant messages

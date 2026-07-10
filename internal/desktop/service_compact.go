@@ -446,13 +446,49 @@ func shouldCompactByToolHistory(messages []api.Message) bool {
 				continue
 			}
 			toolResults++
-			toolChars += len([]rune(blockText(block)))
+			toolChars += toolResultTriggerRuneCount(block)
 			if toolResults >= compactToolResultCountThreshold || toolChars >= compactToolResultCharsThreshold {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// toolResultTriggerRuneCount returns the length of the textual portion of a
+// tool_result block. Image and document blocks (screenshots, PDFs) carry large
+// base64 payloads whose raw length must not count toward the tool-history
+// compaction trigger: doing so lets a single screenshot trip the char
+// threshold and force compaction on every subsequent turn.
+func toolResultTriggerRuneCount(block api.ContentBlock) int {
+	if text := strings.TrimSpace(block.Text); text != "" {
+		return len([]rune(block.Text))
+	}
+	switch content := block.Content.(type) {
+	case nil:
+		return 0
+	case string:
+		return len([]rune(content))
+	default:
+		data, err := json.Marshal(content)
+		if err != nil {
+			return 0
+		}
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(data, &blocks); err != nil {
+			return len([]rune(string(data)))
+		}
+		total := 0
+		for _, inner := range blocks {
+			if inner.Type == "text" {
+				total += len([]rune(inner.Text))
+			}
+		}
+		return total
+	}
 }
 
 func messageText(message api.Message) string {
