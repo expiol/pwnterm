@@ -454,32 +454,52 @@ func (pm *PermissionManager) ValidatePath(path string) error {
 	}
 
 	// Check working directory
-	cwd, err := os.Getwd()
-	if err == nil {
-		if strings.HasPrefix(absPath, cwd) {
-			return nil
-		}
+	if cwd, err := os.Getwd(); err == nil && pathContainedIn(absPath, cwd) {
+		return nil
 	}
 
 	// Check additional working directories
 	for dirPath := range pm.additionalWorkingDirs {
-		if strings.HasPrefix(absPath, dirPath) {
+		if pathContainedIn(absPath, dirPath) {
 			return nil
 		}
 	}
 
 	// Check common allowed directories
-	homeDir, err := os.UserHomeDir()
-	if err == nil && strings.HasPrefix(absPath, homeDir) {
+	if homeDir, err := os.UserHomeDir(); err == nil && pathContainedIn(absPath, homeDir) {
 		return nil
 	}
 
 	// Check temp directories
-	if strings.HasPrefix(absPath, "/tmp/") || strings.HasPrefix(absPath, "/var/tmp/") {
-		return nil
+	for _, tmp := range []string{"/tmp", "/var/tmp", os.TempDir()} {
+		if pathContainedIn(absPath, tmp) {
+			return nil
+		}
 	}
 
 	return fmt.Errorf("path '%s' is outside allowed directories", path)
+}
+
+// pathContainedIn reports whether target is dir itself or a descendant of dir.
+// It uses filepath.Rel so a plain string prefix can never make a sibling like
+// "/home/user-evil" appear to be inside "/home/user".
+func pathContainedIn(target, dir string) bool {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // =============================================================================

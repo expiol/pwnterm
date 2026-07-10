@@ -191,3 +191,26 @@ func TestPermissionManagerPlanModeDeniesWriteTools(t *testing.T) {
 		t.Fatalf("TodoWrite behavior = %s, want allow", result.Behavior)
 	}
 }
+
+func TestPathContainedInRespectsBoundaries(t *testing.T) {
+	cases := []struct {
+		name   string
+		target string
+		dir    string
+		want   bool
+	}{
+		{"descendant", "/home/user/proj/src/main.go", "/home/user/proj", true},
+		{"self", "/home/user/proj", "/home/user/proj", true},
+		{"sibling prefix must not match", "/home/user/proj-evil/x", "/home/user/proj", false},
+		{"outside", "/etc/passwd", "/home/user/proj", false},
+		{"parent", "/home/user", "/home/user/proj", false},
+		{"empty dir", "/home/user/proj", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pathContainedIn(tc.target, tc.dir); got != tc.want {
+				t.Fatalf("pathContainedIn(%q, %q) = %v, want %v", tc.target, tc.dir, got, tc.want)
+			}
+		})
+	}
+}
