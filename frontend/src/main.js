@@ -99,6 +99,7 @@ const state = {
     repository: '',
   },
   expandedArtifacts: {},
+  expandedTools: {},
   memoryCompaction: null,
   scroll: {
     settingsTop: 0,
@@ -232,6 +233,14 @@ const uiText = {
       compactingMemoryStep2: '生成连续摘要',
       compactingMemoryStep3: '保留最近消息',
       toolStarted: '工具调用已发起',
+      toolRunning: '运行中',
+      toolDone: '完成',
+      toolFailed: '失败',
+      toolViewDetails: '查看详情',
+      toolHideDetails: '收起',
+      toolInputLabel: '输入',
+      toolOutputLabel: '输出',
+      toolNoOutput: '（无输出）',
       todoTitle: '任务清单',
       todoStatusPending: '待办',
       todoStatusInProgress: '进行中',
@@ -656,6 +665,14 @@ const uiText = {
       compactingMemoryStep2: 'Write summary',
       compactingMemoryStep3: 'Keep recent turns',
       toolStarted: 'Tool call started',
+      toolRunning: 'Running',
+      toolDone: 'Done',
+      toolFailed: 'Failed',
+      toolViewDetails: 'View details',
+      toolHideDetails: 'Hide',
+      toolInputLabel: 'Input',
+      toolOutputLabel: 'Output',
+      toolNoOutput: '(no output)',
       todoTitle: 'Task checklist',
       todoStatusPending: 'To do',
       todoStatusInProgress: 'In progress',
@@ -1779,16 +1796,129 @@ function renderToolCall(message) {
     const card = renderTodoCard(message);
     if (card) return card;
   }
+  // Merge the call with its result (if it has arrived) into a single compact,
+  // collapsible line so a run of shell/tool calls does not flood the timeline.
+  return renderToolLine(message, toolResultForCall(message));
+}
+
+// toolResultForCall finds the tool result message that answers a tool_call,
+// matched by tool_use id, so the pair can render as one line.
+function toolResultForCall(call) {
+  const id = String(call?.toolUseId || '');
+  if (!id) return null;
+  return state.messages.find((item) => item.type === 'tool' && String(item.toolUseId || '') === id) || null;
+}
+
+// toolSummaryText produces the concise one-liner shown on a collapsed tool line
+// (the command, path, pattern, etc.) rather than dumping the whole input.
+// It reuses the shared parseToolInput helper, which always returns an object.
+function toolSummaryText(toolName, toolInput) {
+  const input = parseToolInput(toolInput);
+  const name = String(toolName || '');
+  if (!input || Object.keys(input).length === 0) {
+    return String(toolInput || '').replace(/\s+/g, ' ').trim();
+  }
+  const pick = (...keys) => {
+    for (const key of keys) {
+      const value = input[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+      if (Array.isArray(value) && value.length) {
+        return value.filter((entry) => typeof entry === 'string').join(', ');
+      }
+    }
+    return '';
+  };
+  switch (name) {
+    case 'Bash':
+    case 'PowerShell':
+      return pick('command');
+    case 'Read':
+      return pick('target_file', 'file_path', 'path');
+    case 'Write':
+    case 'Edit':
+    case 'MultiEdit':
+      return pick('file_path', 'target_file', 'path');
+    case 'Grep': {
+      const pattern = pick('pattern');
+      const scope = pick('path', 'glob', 'target_directory');
+      return scope ? `${pattern}  ·  ${scope}` : pattern;
+    }
+    case 'Glob':
+      return pick('glob', 'pattern', 'target_directory');
+    case 'WebFetch':
+      return pick('url', 'urls');
+    case 'LSP':
+      return pick('file_path', 'symbol', 'query');
+    default:
+      return prettyJSON(toolInput).replace(/\s+/g, ' ').trim();
+  }
+}
+
+// toolIconFor picks a glyph that hints at the kind of tool without needing the
+// full name to be read.
+function toolIconFor(toolName) {
+  switch (String(toolName || '')) {
+    case 'Bash':
+    case 'PowerShell':
+      return iconTerminal();
+    case 'Read':
+    case 'Write':
+    case 'Edit':
+    case 'MultiEdit':
+      return iconFile();
+    default:
+      return iconTool();
+  }
+}
+
+// isToolExpanded reports whether a tool line's detail should be shown. Explicit
+// user toggles win; otherwise failed calls open by default so errors are seen.
+function isToolExpanded(id, status) {
+  if (Object.prototype.hasOwnProperty.call(state.expandedTools, id)) {
+    return !!state.expandedTools[id];
+  }
+  return status === 'error';
+}
+
+function toolStatusMeta(status, result) {
+  if (status === 'running') return { label: t('chat.toolRunning'), icon: iconSpinner() };
+  if (status === 'error') return { label: t('chat.toolFailed'), icon: iconAlert() };
+  const duration = result?.duration ? ` · ${(Number(result.duration) / 1000).toFixed(2)}s` : '';
+  return { label: t('chat.toolDone') + duration, icon: iconCheck() };
+}
+
+// renderToolLine draws one compact, collapsible tool row (Codex/Claude-Code
+// style): a single header showing tool + summary + status, with the full input
+// and output revealed only when expanded.
+function renderToolLine(call, result) {
+  const source = call || result;
+  if (!source) return '';
+  const id = String(call?.toolUseId || result?.toolUseId || source.id || '');
+  const toolName = call?.toolName || result?.toolName || 'Tool';
+  const status = result ? (result.isError ? 'error' : 'ok') : 'running';
+  const expanded = isToolExpanded(id, status);
+  const summary = toolSummaryText(toolName, call ? call.toolInput : result?.toolInput);
+  const statusMeta = toolStatusMeta(status, result);
+  const inputText = call?.toolInput ? prettyJSON(call.toolInput) : '';
+  const outputText = result ? artifactTextForMessage(result) : '';
+  const detail = expanded
+    ? `
+      <div class="tool-line-detail">
+        ${inputText ? `<div class="tool-line-block"><span class="tool-line-block-label">${escapeHtml(t('chat.toolInputLabel'))}</span><pre>${escapeHtml(inputText)}</pre></div>` : ''}
+        ${result ? `<div class="tool-line-block"><span class="tool-line-block-label">${escapeHtml(t('chat.toolOutputLabel'))}</span>${renderToolArtifactControls(result)}<pre>${escapeHtml(outputText || t('chat.toolNoOutput'))}</pre></div>` : ''}
+      </div>`
+    : '';
+  const detailLabel = expanded ? t('chat.toolHideDetails') : t('chat.toolViewDetails');
   return `
-    <article class="tool-card pending${timelineEnterClass(messageEnterKey(message))}">
-      <div class="tool-icon">${iconTool()}</div>
-      <div class="tool-body">
-        <div class="tool-header">
-          <strong>${escapeHtml(message.toolName || 'Tool')}</strong>
-          <span>${t('chat.toolStarted')}</span>
-        </div>
-        ${message.toolInput ? `<pre>${escapeHtml(prettyJSON(message.toolInput))}</pre>` : ''}
-      </div>
+    <article class="tool-line status-${status} ${expanded ? 'expanded' : ''}${timelineEnterClass(messageEnterKey(source))}">
+      <button class="tool-line-head" type="button" data-toggle-tool="${escapeAttr(id)}" aria-expanded="${expanded ? 'true' : 'false'}" title="${escapeAttr(detailLabel)}">
+        <span class="tool-line-caret" aria-hidden="true">${iconCaret()}</span>
+        <span class="tool-line-icon">${toolIconFor(toolName)}</span>
+        <span class="tool-line-name">${escapeHtml(toolName)}</span>
+        <span class="tool-line-summary">${escapeHtml(compactText(summary, 200))}</span>
+        <span class="tool-line-status">${statusMeta.icon}<span>${escapeHtml(statusMeta.label)}</span></span>
+      </button>
+      ${detail}
     </article>
   `;
 }
@@ -1884,19 +2014,12 @@ function renderToolResult(message) {
       </article>
     `;
   }
-  return `
-    <article class="tool-card${timelineEnterClass(messageEnterKey(message))}">
-      <div class="tool-icon">${iconCheck()}</div>
-      <div class="tool-body">
-        <div class="tool-header">
-          <strong>${escapeHtml(message.toolName || 'Tool result')}</strong>
-          <span>${formatTime(message.timestamp)}</span>
-        </div>
-        ${renderToolArtifactControls(message)}
-        <pre>${escapeHtml(artifactTextForMessage(message))}</pre>
-      </div>
-    </article>
-  `;
+  // The result is normally merged into its call line (rendered by
+  // renderToolCall). Only render standalone when the matching call is absent
+  // (e.g. a restored session that lost the call event).
+  const hasCall = state.messages.some((item) => item.type === 'tool_call' && String(item.toolUseId || '') === String(message.toolUseId || ''));
+  if (hasCall) return '';
+  return renderToolLine(null, message);
 }
 
 function renderAgentSidePanel(detail) {
@@ -3117,6 +3240,22 @@ function bindChatEvents() {
   document.querySelectorAll('[data-open-artifact]').forEach((button) => {
     button.addEventListener('click', async () => {
       await expandMessageArtifact(button.dataset.artifactSession || state.activeSessionId || '', button.dataset.openArtifact || '');
+    });
+  });
+
+  document.querySelectorAll('[data-toggle-tool]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const id = button.getAttribute('data-toggle-tool') || '';
+      if (!id) return;
+      // Preserve the error-open-by-default behaviour on first toggle by reading
+      // the current visual state from the row rather than assuming collapsed.
+      const line = button.closest('.tool-line');
+      const currentlyExpanded = Object.prototype.hasOwnProperty.call(state.expandedTools, id)
+        ? !!state.expandedTools[id]
+        : !!line?.classList.contains('status-error');
+      state.expandedTools[id] = !currentlyExpanded;
+      // Do not stick to bottom: expanding an earlier tool must not jump the view.
+      render();
     });
   });
 
@@ -5325,6 +5464,10 @@ function iconCopy() {
 
 function iconTodo() {
   return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h11v2H3zm0 6h11v2H3zm0 6h11v2H3zM19.5 5.6l-2.9 2.9-1.4-1.4-1.1 1.1 2.5 2.5 4-4zM19.5 14.6l-2.9 2.9-1.4-1.4-1.1 1.1 2.5 2.5 4-4z"/></svg>';
+}
+
+function iconCaret() {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6z"/></svg>';
 }
 
 async function bootstrap() {

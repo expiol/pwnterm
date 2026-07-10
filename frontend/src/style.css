@@ -1209,6 +1209,156 @@ svg {
   line-height: 1.52;
 }
 
+/* =========================================================================
+   Compact tool line (Codex / Claude-Code style)
+   One collapsible row per tool call: header shows tool + summary + status;
+   the full input/output is revealed only when expanded, so a burst of shell
+   calls no longer floods and thrashes the timeline.
+   ========================================================================= */
+.tool-line {
+  max-width: 940px;
+  margin: 2px 0;
+  border: 1px solid var(--border-hair, #e7edf0);
+  border-radius: var(--r-sm, 10px);
+  background: var(--surface-1, #fff);
+  overflow: hidden;
+}
+
+.tool-line + .tool-line {
+  margin-top: -1px;
+}
+
+.tool-line-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2, #33474e);
+  text-align: left;
+  line-height: 1.4;
+}
+
+.tool-line-head:hover {
+  background: var(--surface-2, #f7fafb);
+}
+
+.tool-line-caret {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--faint, #8695a0);
+  transition: transform var(--dur-fast, 120ms) var(--ease-out, ease);
+}
+
+.tool-line-caret svg {
+  width: 13px;
+  height: 13px;
+}
+
+.tool-line.expanded .tool-line-caret {
+  transform: rotate(90deg);
+}
+
+.tool-line-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--muted, #5f7175);
+}
+
+.tool-line-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.tool-line-name {
+  flex: 0 0 auto;
+  color: var(--ink, #10222a);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.tool-line-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted, #5f7175);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-line-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted, #5f7175);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.tool-line-status svg {
+  width: 13px;
+  height: 13px;
+}
+
+.tool-line.status-running .tool-line-status {
+  color: var(--accent-strong, #0a6349);
+}
+
+.tool-line.status-ok .tool-line-status {
+  color: #2f8f6b;
+}
+
+.tool-line.status-error {
+  border-color: #f0c7c2;
+  background: #fdf5f4;
+}
+
+.tool-line.status-error .tool-line-status {
+  color: #c0392b;
+}
+
+.tool-line-detail {
+  display: grid;
+  gap: 10px;
+  padding: 4px 12px 12px 32px;
+  border-top: 1px solid var(--border-hair, #e7edf0);
+}
+
+.tool-line-block {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tool-line-block-label {
+  color: var(--faint, #8695a0);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tool-line-block pre {
+  max-height: 320px;
+  margin: 0;
+  padding: 9px 11px;
+  overflow: auto;
+  border: 1px solid var(--border-hair, #e7edf0);
+  border-radius: var(--r-xs, 8px);
+  background: var(--surface-2, #f7fafb);
+  color: #263338;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.52;
+}
+
 /* TodoWrite checklist card */
 .todo-card .tool-icon {
   color: #0c594d;
