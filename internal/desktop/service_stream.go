@@ -24,7 +24,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	mode, modelPrompt := parseDesktopPromptMode(prompt)
 	registry := tools.NewToolRegistry()
 	a.registerMCPTools(registry)
-	registry.Register(tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(turnID)))
+	registry.Register(tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(sessionID, turnID)))
 	registry.Register(tools.NewTaskGetTool(a.taskManager))
 	registry.Register(tools.NewAskUserQuestionTool(a.newUserQuestionAsker(sessionID, turnID)))
 	registry.Register(tools.NewEnterPlanModeTool(a))
@@ -32,7 +32,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, a))
 	registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, a))
 	registry.Register(tools.NewSendMessageTool(a.teammateBus))
-	registry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(turnID)))
+	registry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(sessionID, turnID)))
 	registry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
 	registry.Register(tools.NewCronCreateTool(a.cronScheduler))
 	registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
@@ -756,7 +756,7 @@ func (a *Service) newUserQuestionAsker(sessionID, turnID string) tools.AskUserFu
 // dedicated QueryEngine. The sub-agent receives a tool set filtered for agents
 // (no Agent tool, so it cannot recurse), and its tool calls reuse the parent
 // session's permission flow. Only the final consolidated text is returned.
-func (a *Service) newSubAgentRunner(turnID string) tools.AgentRunner {
+func (a *Service) newSubAgentRunner(sessionID, turnID string) tools.AgentRunner {
 	return func(ctx context.Context, agentType, prompt string) (string, error) {
 		settings := a.GetSettings()
 		registry := tools.NewToolRegistry()
@@ -765,7 +765,7 @@ func (a *Service) newSubAgentRunner(turnID string) tools.AgentRunner {
 		registry.Register(tools.NewSendMessageTool(a.teammateBus))
 		registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
 		registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))
-		registry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(turnID+"-team")))
+		registry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(sessionID, turnID+"-team")))
 		registry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
 		registry.Register(tools.NewCronCreateTool(a.cronScheduler))
 		registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
@@ -796,7 +796,7 @@ func (a *Service) newSubAgentRunner(turnID string) tools.AgentRunner {
 				return &types.AppState{MainLoopModel: settings.Model}
 			},
 			CanUseTool: func(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
-				return a.checkToolPermission(ctx, turnID+"-subagent", turnID, "", toolName, input)
+				return a.checkToolPermission(ctx, sessionID, turnID+"-subagent", "", toolName, input)
 			},
 		})
 

@@ -333,7 +333,7 @@ func (a *Service) runCronTask(ctx context.Context, task services.CronTask) error
 	if strings.TrimSpace(task.AgentPrompt) == "" {
 		return nil
 	}
-	runner := a.newSubAgentRunner("cron-" + task.ID)
+	runner := a.newSubAgentRunner("cron-"+task.ID, "cron-"+task.ID)
 	_, err := runner(ctx, "cron-agent", task.AgentPrompt)
 	return err
 }
