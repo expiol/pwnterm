@@ -7,6 +7,39 @@ import (
 	"testing"
 )
 
+func TestCronStopCancelsInFlightContext(t *testing.T) {
+	var gotCtx context.Context
+	scheduler := NewCronScheduler(filepath.Join(t.TempDir(), "tasks.json"), func(ctx context.Context, task CronTask) error {
+		gotCtx = ctx
+		return nil
+	})
+	if _, err := scheduler.Create(CronTask{Name: "agent", Schedule: "0 * * * *", AgentPrompt: "do work"}); err != nil {
+		t.Fatalf("Create error: %v", err)
+	}
+	var id string
+	for taskID := range scheduler.tasks {
+		id = taskID
+	}
+
+	scheduler.runTask(id)
+	if gotCtx == nil {
+		t.Fatal("runner did not receive a context")
+	}
+	select {
+	case <-gotCtx.Done():
+		t.Fatal("context cancelled before Stop")
+	default:
+	}
+
+	scheduler.Stop()
+	scheduler.runTask(id)
+	select {
+	case <-gotCtx.Done():
+	default:
+		t.Fatal("in-flight cron context not cancelled after Stop")
+	}
+}
+
 func TestCronSchedulerCreateListDeletePersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scheduled_tasks.json")
 	scheduler := NewCronScheduler(path, nil)

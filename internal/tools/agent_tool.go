@@ -30,6 +30,25 @@ type AgentTool struct {
 	*BaseTool
 	manager *tasks.Manager
 	runner  AgentRunner
+	// baseCtx bounds background sub-agent execution. It is intentionally
+	// separate from the spawning tool call's context (so a background agent is
+	// not cancelled when that call returns) but is cancelled at app/session
+	// shutdown. When nil, background agents run under context.Background().
+	baseCtx context.Context
+}
+
+// SetBackgroundContext injects an app-lifetime context used as the parent for
+// background sub-agent runs, so they can be cancelled at shutdown instead of
+// outliving the process.
+func (t *AgentTool) SetBackgroundContext(ctx context.Context) {
+	t.baseCtx = ctx
+}
+
+func (t *AgentTool) backgroundContext() context.Context {
+	if t.baseCtx != nil {
+		return t.baseCtx
+	}
+	return context.Background()
 }
 
 // NewAgentTool creates a new Agent tool. The runner must be non-nil for the
@@ -117,10 +136,11 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		}
 		task.ToolUseId = agentToolUseID(toolCtx)
 		// Detach from the caller's context so the background task is not
-		// cancelled when the triggering tool call returns.
+		// cancelled when the triggering tool call returns, but stay bound to the
+		// app-lifetime context so shutdown can cancel it.
 		runner := t.runner
 		prompt := agentPrompt
-		if startErr := t.manager.StartExecutionWithNotification(context.Background(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
+		if startErr := t.manager.StartExecutionWithNotification(t.backgroundContext(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
 			result, runErr := runner(execCtx, agentType, prompt)
 			if runErr != nil {
 				return "", runErr

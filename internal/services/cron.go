@@ -45,10 +45,16 @@ type CronScheduler struct {
 	tasks   map[string]CronTask
 	runner  CronRunner
 	started bool
+	// ctx bounds the lifetime of in-flight task runs. Stop cancels it so a
+	// long-running scheduled agent/command is aborted at shutdown rather than
+	// outliving the scheduler.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // NewCronScheduler creates a scheduler with standard five-field cron syntax.
 func NewCronScheduler(path string, runner CronRunner) *CronScheduler {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &CronScheduler{
 		path: strings.TrimSpace(path),
 		// SkipIfStillRunning prevents a slow task from stacking overlapping runs.
@@ -56,6 +62,8 @@ func NewCronScheduler(path string, runner CronRunner) *CronScheduler {
 		entries: make(map[string]cron.EntryID),
 		tasks:   make(map[string]CronTask),
 		runner:  runner,
+		ctx:     ctx,
+		cancel:  cancel,
 	}
 }
 
@@ -82,11 +90,14 @@ func (s *CronScheduler) Start() error {
 	return nil
 }
 
-// Stop stops the scheduler.
+// Stop stops the scheduler and cancels any in-flight task runs.
 func (s *CronScheduler) Stop() context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.started = false
+	if s.cancel != nil {
+		s.cancel()
+	}
 	return s.cron.Stop()
 }
 
@@ -179,11 +190,18 @@ func (s *CronScheduler) runTask(id string) {
 		return
 	}
 
+	s.mu.Lock()
+	baseCtx := s.ctx
+	s.mu.Unlock()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+
 	var err error
 	if task.AgentPrompt != "" && s.runner != nil {
-		err = s.runner(context.Background(), task)
+		err = s.runner(baseCtx, task)
 	} else if task.Command != "" {
-		err = runCronCommand(context.Background(), task)
+		err = runCronCommand(baseCtx, task)
 	}
 
 	s.mu.Lock()

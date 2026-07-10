@@ -84,6 +84,11 @@ type Service struct {
 	pendingInjectedMessages map[string][]api.Message
 	internalTurnIDs         map[string]bool
 	turnBudgetNotified      map[string]bool
+
+	// bgCtx is the app-lifetime context for detached background work (background
+	// sub-agents). Shutdown cancels it so such work does not outlive the app.
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
 }
 
 // AppSettings contains model API settings controlled from the desktop UI.
@@ -300,7 +305,10 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	if err != nil {
 		panic(err)
 	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	service := &Service{
+		bgCtx:    bgCtx,
+		bgCancel: bgCancel,
 		settings:                defaultSettings(),
 		settingsPath:            path,
 		auditPath:               filepath.Join(filepath.Dir(path), "audit.log"),
@@ -667,8 +675,14 @@ func (a *Service) Shutdown(ctx context.Context) {
 	a.streams = make(map[string]*sessionStreamState)
 	cron := a.cronScheduler
 	mcpManager := a.mcpManager
+	bgCancel := a.bgCancel
 	a.cancelAllPendingPermissionsLocked()
 	a.mu.Unlock()
+
+	// Cancel detached background sub-agents bound to the app-lifetime context.
+	if bgCancel != nil {
+		bgCancel()
+	}
 
 	for _, stream := range streams {
 		if stream != nil && stream.cancel != nil {
@@ -681,6 +695,17 @@ func (a *Service) Shutdown(ctx context.Context) {
 	if mcpManager != nil {
 		mcpManager.DisconnectAll()
 	}
+}
+
+// backgroundContext returns the app-lifetime context for detached background
+// work. It is cancelled by Shutdown.
+func (a *Service) backgroundContext() context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.bgCtx != nil {
+		return a.bgCtx
+	}
+	return context.Background()
 }
 
 // cancelAllPendingPermissionsLocked denies every outstanding permission request
