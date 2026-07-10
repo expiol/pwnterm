@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"autopentest-go/internal/utils"
 )
 
@@ -20,13 +22,26 @@ import (
 
 // Client represents an MCP client.
 type Client struct {
-	name                string
-	config              McpServerConfig
-	connected           bool
-	cmd                 *exec.Cmd
-	stdin               io.WriteCloser
-	stdout              io.Reader
-	stderr              io.Reader
+	name      string
+	config    McpServerConfig
+	connected bool
+
+	// stdio transport
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.Reader
+	stderr io.Reader
+
+	// websocket transport
+	wsConn *websocket.Conn
+
+	// http (streamable) transport
+	httpTransport *httpTransport
+
+	// writeMu serializes writes to a streaming transport (stdio/ws) so gorilla's
+	// single-writer requirement holds and stdin frames never interleave.
+	writeMu sync.Mutex
+
 	mu                  sync.Mutex
 	requestID           int64
 	handlers            map[int64]chan *Response
@@ -47,20 +62,27 @@ func NewClient(name string, config McpServerConfig) *Client {
 // Connect connects to the MCP server.
 func (c *Client) Connect(ctx context.Context) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.connected {
+	already := c.connected
+	c.mu.Unlock()
+	if already {
 		return nil
 	}
 
-	// Handle different transport types
+	// The transport connect + initialize handshake must run WITHOUT holding
+	// c.mu: initialize -> Call re-acquires c.mu to allocate a request id, so
+	// holding it here would self-deadlock. Connect is invoked once per client
+	// before it is shared, so the field writes below are safe unlocked.
 	switch cfg := c.config.(type) {
 	case *McpStdioServerConfig:
 		return c.connectStdio(ctx, cfg)
 	case *McpHTTPServerConfig:
-		return c.connectHTTP(ctx, cfg)
+		return c.connectHTTP(ctx, cfg.URL, cfg.Headers)
+	case *McpSSEServerConfig:
+		// Modern MCP servers expose a single Streamable-HTTP endpoint that may
+		// answer with an SSE stream; the HTTP transport handles both.
+		return c.connectHTTP(ctx, cfg.URL, cfg.Headers)
 	case *McpWebSocketServerConfig:
-		return c.connectWebSocket(ctx, cfg)
+		return c.connectWebSocket(ctx, cfg.URL, cfg.Headers)
 	default:
 		return fmt.Errorf("unsupported transport type: %T", cfg)
 	}
@@ -117,19 +139,6 @@ func (c *Client) connectStdio(ctx context.Context, cfg *McpStdioServerConfig) er
 	return nil
 }
 
-// connectHTTP connects to an HTTP-based MCP server.
-func (c *Client) connectHTTP(_ context.Context, _ *McpHTTPServerConfig) error {
-	// The HTTP/SSE transport is not implemented yet. Fail explicitly instead of
-	// marking the client connected, which previously produced a misleading
-	// "failed to list tools: not connected" error downstream.
-	return fmt.Errorf("MCP HTTP transport is not implemented; use a stdio server")
-}
-
-// connectWebSocket connects to a WebSocket-based MCP server.
-func (c *Client) connectWebSocket(_ context.Context, _ *McpWebSocketServerConfig) error {
-	return fmt.Errorf("MCP WebSocket transport is not implemented; use a stdio server")
-}
-
 // Disconnect disconnects from the MCP server.
 func (c *Client) Disconnect() error {
 	c.mu.Lock()
@@ -148,6 +157,11 @@ func (c *Client) Disconnect() error {
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 		_ = c.cmd.Wait()
+	}
+
+	// Close websocket
+	if c.wsConn != nil {
+		_ = c.wsConn.Close()
 	}
 
 	c.connected = false
@@ -224,6 +238,19 @@ func (c *Client) Call(ctx context.Context, method string, params any) (any, erro
 		Params:  params,
 	}
 
+	// HTTP is request/response per POST and does not use the background
+	// reader/handler dispatch that stdio and websocket share.
+	if c.httpTransport != nil {
+		resp, err := c.httpTransport.roundTrip(ctx, req, c.dispatchNotification)
+		if err != nil {
+			return nil, err
+		}
+		if resp.Error != nil {
+			return nil, fmt.Errorf("RPC error: %s", resp.Error.Message)
+		}
+		return resp.Result, nil
+	}
+
 	// Create response channel
 	respChan := make(chan *Response, 1)
 	c.mu.Lock()
@@ -253,60 +280,84 @@ func (c *Client) Call(ctx context.Context, method string, params any) (any, erro
 	}
 }
 
-// sendRequest sends a JSON-RPC request.
+// sendRequest sends a JSON-RPC request over the active streaming transport
+// (stdio or websocket). HTTP requests are handled directly in Call.
 func (c *Client) sendRequest(req *Request) error {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
+	return c.writeStream(data)
+}
 
-	data = append(data, '\n')
+// sendNotification sends a JSON-RPC notification (a message with no id, per the
+// spec) over whichever transport is active.
+func (c *Client) sendNotification(ctx context.Context, method string, params any) error {
+	if c.httpTransport != nil {
+		return c.httpTransport.notify(ctx, method, params)
+	}
+	data, err := json.Marshal(Notification{JSONRPC: "2.0", Method: method, Params: params})
+	if err != nil {
+		return err
+	}
+	return c.writeStream(data)
+}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
+// writeStream writes one framed message to the active streaming transport.
+func (c *Client) writeStream(data []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.wsConn != nil {
+		return c.wsConn.WriteMessage(websocket.TextMessage, data)
+	}
 	if c.stdin == nil {
 		return fmt.Errorf("not connected")
 	}
-
-	_, err = c.stdin.Write(data)
+	_, err := c.stdin.Write(append(data, '\n'))
 	return err
 }
 
-// readResponses reads responses from the server.
+// dispatchMessage routes a single decoded JSON-RPC line to the waiting caller
+// (by id) or to the notification handler. Shared by the stdio and websocket
+// readers.
+func (c *Client) dispatchMessage(line []byte) {
+	var resp Response
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return
+	}
+	if resp.ID != 0 {
+		c.mu.Lock()
+		handler, ok := c.handlers[resp.ID]
+		c.mu.Unlock()
+		if ok {
+			handler <- &resp
+		}
+		return
+	}
+	var notif Notification
+	if err := json.Unmarshal(line, &notif); err == nil {
+		c.dispatchNotification(notif.Method, notif.Params)
+	}
+}
+
+func (c *Client) dispatchNotification(method string, params any) {
+	if method == "" {
+		return
+	}
+	c.mu.Lock()
+	handler := c.notificationHandler
+	c.mu.Unlock()
+	if handler != nil {
+		handler(method, params)
+	}
+}
+
+// readResponses reads newline-delimited responses from a stdio server.
 func (c *Client) readResponses() {
 	scanner := bufio.NewScanner(c.stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxMCPLineBytes)
 	for scanner.Scan() {
-		line := scanner.Bytes()
-
-		var resp Response
-		if err := json.Unmarshal(line, &resp); err != nil {
-			continue
-		}
-
-		// Check if this is a response or notification
-		if resp.ID != 0 {
-			c.mu.Lock()
-			handler, ok := c.handlers[resp.ID]
-			c.mu.Unlock()
-
-			if ok {
-				handler <- &resp
-			}
-		} else {
-			// This is a notification
-			var notif Notification
-			if err := json.Unmarshal(line, &notif); err == nil {
-				c.mu.Lock()
-				handler := c.notificationHandler
-				c.mu.Unlock()
-
-				if handler != nil {
-					handler(notif.Method, notif.Params)
-				}
-			}
-		}
+		c.dispatchMessage(scanner.Bytes())
 	}
 }
 
@@ -380,11 +431,8 @@ func (c *Client) initialize(ctx context.Context) error {
 		}
 	}
 
-	// Send initialized notification
-	return c.sendRequest(&Request{
-		JSONRPC: "2.0",
-		Method:  "notifications/initialized",
-	})
+	// Send initialized notification (a notification carries no id).
+	return c.sendNotification(ctx, "notifications/initialized", nil)
 }
 
 // ListTools lists available tools.
