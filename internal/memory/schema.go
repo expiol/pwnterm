@@ -140,16 +140,6 @@ func initializeSchema(ctx context.Context, db *sql.DB, dimensions int) error {
 			detail TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS embedding_jobs (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			memory_id TEXT NOT NULL,
-			status TEXT NOT NULL DEFAULT 'pending',
-			error TEXT NOT NULL DEFAULT '',
-			attempts INTEGER NOT NULL DEFAULT 0,
-			created_at INTEGER NOT NULL,
-			updated_at INTEGER NOT NULL,
-			FOREIGN KEY(memory_id) REFERENCES memories(id) ON DELETE CASCADE
-		)`,
 		`CREATE TABLE IF NOT EXISTS evidence_entries (
 			id TEXT PRIMARY KEY,
 			session_id TEXT NOT NULL,

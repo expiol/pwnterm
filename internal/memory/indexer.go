@@ -4,6 +4,8 @@ import (
 	"context"
 	"math"
 	"strings"
+
+	"autopentest-go/internal/utils"
 )
 
 type sqliteIndexer struct {
@@ -33,12 +35,15 @@ func (i *sqliteIndexer) IndexMemory(ctx context.Context, entry Entry) error {
 	vectors, err := i.service.embedding.Embed(ctx, []string{entry.Text + "\n" + entry.Summary + "\n" + entry.Evidence})
 	if err != nil || len(vectors) != 1 {
 		if err != nil {
-			_, _ = i.service.db.ExecContext(ctx, `INSERT INTO embedding_jobs(memory_id, status, error, attempts, created_at, updated_at) VALUES(?, 'failed', ?, 1, strftime('%s','now') * 1000, strftime('%s','now') * 1000)`, entry.ID, err.Error())
+			// Embedding failure is non-fatal: lexical search still works and a
+			// later Reindex re-attempts. Surface it in logs rather than an
+			// embedding_jobs row that nothing consumed.
+			utils.Warnf("memory embedding failed for %s: %v", entry.ID, err)
 		}
 		return nil
 	}
 	if err := i.service.vectorStore.UpsertMemory(ctx, entry.ID, vectors[0]); err != nil {
-		_, _ = i.service.db.ExecContext(ctx, `INSERT INTO embedding_jobs(memory_id, status, error, attempts, created_at, updated_at) VALUES(?, 'failed', ?, 1, strftime('%s','now') * 1000, strftime('%s','now') * 1000)`, entry.ID, err.Error())
+		utils.Warnf("memory vector upsert failed for %s: %v", entry.ID, err)
 	}
 	return nil
 }
