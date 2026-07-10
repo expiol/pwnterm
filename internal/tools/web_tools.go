@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -15,6 +17,14 @@ import (
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
 )
+
+// maxWebFetchBytes caps how much of a response WebFetch reads into memory so a
+// large or malicious body cannot exhaust the process.
+const maxWebFetchBytes = 5 * 1024 * 1024
+
+// maxWebFetchRedirects bounds redirect chains so a redirect loop cannot hang
+// the tool and every hop stays screened by the SSRF policy.
+const maxWebFetchRedirects = 5
 
 // WebFetchTool fetches content from URLs.
 type WebFetchTool struct {
@@ -47,7 +57,7 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	var results []string
 	client := t.client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = newWebFetchClient(30 * time.Second)
 	}
 
 	for _, rawURL := range input.URLs {
@@ -74,7 +84,7 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 			continue
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxWebFetchBytes+1))
 		closeErr := resp.Body.Close()
 		if err != nil {
 			results = append(results, fmt.Sprintf("Error: failed to read response from %s: %v", rawURL, err))
@@ -85,19 +95,82 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 			continue
 		}
 
+		truncated := false
+		if len(body) > maxWebFetchBytes {
+			body = body[:maxWebFetchBytes]
+			truncated = true
+		}
+
 		// Convert HTML to markdown-like format
 		content := string(body)
 		if strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
 			content = htmlToMarkdown(content)
 		}
+		if truncated {
+			content += fmt.Sprintf("\n\n[... response truncated at %d bytes]", maxWebFetchBytes)
+		}
 
-		results = append(results, fmt.Sprintf("=== %s ===\n%s", rawURL, content))
+		results = append(results, fmt.Sprintf("=== %s (HTTP %d) ===\n%s", rawURL, resp.StatusCode, content))
 	}
 
 	return &types.ToolResult{
 		Output:    strings.Join(results, "\n\n"),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
+}
+
+// newWebFetchClient builds an HTTP client hardened against SSRF: every TCP
+// connection (including redirect hops) resolves the host and refuses to connect
+// to loopback, link-local (incl. the 169.254.169.254 cloud metadata endpoint),
+// unspecified, or multicast addresses. Set AUTOPENTEST_WEBFETCH_ALLOW_LOCAL=1
+// to permit them for authorized internal testing.
+func newWebFetchClient(timeout time.Duration) *http.Client {
+	allowLocal := utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_WEBFETCH_ALLOW_LOCAL"))
+	baseDialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ip := range ips {
+				if !allowLocal && isBlockedFetchIP(ip.IP) {
+					return nil, fmt.Errorf("blocked request to non-routable address %s (set AUTOPENTEST_WEBFETCH_ALLOW_LOCAL=1 to allow)", ip.IP)
+				}
+			}
+			// Dial the validated IP directly so a rebinding DNS answer cannot
+			// swap in a blocked address between resolution and connection.
+			return baseDialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxWebFetchRedirects {
+				return fmt.Errorf("stopped after %d redirects", maxWebFetchRedirects)
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return fmt.Errorf("blocked redirect to unsupported scheme %q", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
+}
+
+// isBlockedFetchIP reports whether an address must never be reached by WebFetch.
+func isBlockedFetchIP(ip net.IP) bool {
+	return ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified()
 }
 
 // htmlToMarkdown converts basic HTML to markdown-like format

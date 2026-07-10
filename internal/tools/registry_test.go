@@ -137,6 +137,9 @@ func TestGrepToolReportsCorrectTruncatedLineCount(t *testing.T) {
 }
 
 func TestWebFetchToolKeepsHTTPAndClosesBody(t *testing.T) {
+	// httptest binds to loopback, which the SSRF policy blocks by default; this
+	// test exercises plain-HTTP handling, so allow local targets explicitly.
+	t.Setenv("AUTOPENTEST_WEBFETCH_ALLOW_LOCAL", "1")
 	var sawHTTP bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawHTTP = r.TLS == nil
