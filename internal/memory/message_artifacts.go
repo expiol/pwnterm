@@ -165,16 +165,11 @@ func (s *Service) LoadMessageArtifact(sessionID, artifactID string) (MessageArti
 }
 
 func migrateLargeToolMessagesToArtifacts(ctx context.Context, db *sql.DB) error {
-	migrated, err := migrateLargeChatToolMessagesToArtifacts(ctx, db)
-	if err != nil {
+	if _, err := migrateLargeChatToolMessagesToArtifacts(ctx, db); err != nil {
 		return err
 	}
-	apiMigrated, err := migrateLargeAPIToolMessagesToArtifacts(ctx, db)
-	if err != nil {
+	if _, err := migrateLargeAPIToolMessagesToArtifacts(ctx, db); err != nil {
 		return err
-	}
-	if migrated || apiMigrated {
-		return rebuildMessageFTS(ctx, db)
 	}
 	return nil
 }
@@ -302,15 +297,6 @@ func migrateLargeAPIToolMessagesToArtifacts(ctx context.Context, db *sql.DB) (bo
 		migrated = true
 	}
 	return migrated, nil
-}
-
-func rebuildMessageFTS(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, `DELETE FROM message_fts`); err != nil {
-		return err
-	}
-	_, err := db.ExecContext(ctx, `INSERT INTO message_fts(session_id, message_id, content)
-		SELECT session_id, message_id, content FROM messages WHERE content != ''`)
-	return err
 }
 
 func firstNonEmpty(values ...string) string {

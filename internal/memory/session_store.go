@@ -157,13 +157,6 @@ func (s *Service) TruncateSessionFromMessage(sessionID, messageID string) error 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE session_id = ? AND id >= ?`, sessionID, deleteFromID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM message_fts WHERE session_id = ?`, sessionID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO message_fts(session_id, message_id, content)
-		SELECT session_id, message_id, content FROM messages WHERE session_id = ? AND content <> ''`, sessionID); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM usage_events WHERE session_id = ? AND timestamp >= ?`, sessionID, deleteFromTimestamp); err != nil {
 		return err
 	}
@@ -382,7 +375,6 @@ func (s *Service) appendAPIMessage(ctx context.Context, sessionID string, messag
 	if err := insertPendingMessageArtifacts(ctx, s.db, sessionID, rowID, artifacts); err != nil {
 		return err
 	}
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO message_fts(session_id, message_id, content) VALUES(?, ?, ?)`, sessionID, "", text)
 	return s.touchSession(ctx, sessionID, timestamp)
 }
 
@@ -417,7 +409,6 @@ func (s *Service) persistChatMessage(sessionID string, message ChatMessage) erro
 	if err := insertPendingMessageArtifacts(ctx, s.db, sessionID, rowID, artifacts); err != nil {
 		return err
 	}
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO message_fts(session_id, message_id, content) VALUES(?, ?, ?)`, sessionID, message.ID, message.Content)
 	return s.touchSession(ctx, sessionID, message.Timestamp)
 }
 

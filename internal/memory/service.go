@@ -131,7 +131,6 @@ func (s *Service) ClearHistory() error {
 	s.mu.Unlock()
 	ctx := context.Background()
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM memory_fts`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM message_fts`)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM memory_vec`)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM summary_vec`)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM memories`)

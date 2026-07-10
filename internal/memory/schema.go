@@ -177,12 +177,6 @@ func initializeSchema(ctx context.Context, db *sql.DB, dimensions int) error {
 			evidence,
 			tokenize='unicode61'
 		)`,
-		`CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
-			session_id UNINDEXED,
-			message_id UNINDEXED,
-			content,
-			tokenize='unicode61'
-		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
