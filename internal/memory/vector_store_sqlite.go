@@ -106,7 +106,7 @@ func (s *LocalVectorStore) SearchMemoriesScoped(ctx context.Context, vector []fl
 		  AND (
 			(m.scope = 'session' AND m.source_session_id = ?)
 			OR m.scope = 'global'
-			OR (m.scope = 'project' AND `+projectCwdSQLClause("m.cwd")+`)
+			OR (m.scope = 'project' AND ? != '' AND (replace(m.cwd, '\', '/') = ? OR replace(m.cwd, '\', '/') LIKE ? OR ? LIKE replace(m.cwd, '\', '/') || '/%'))
 		  )`, sessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd)
 	if err != nil {
 		return nil, fmt.Errorf("local scoped vector memory search: %w", err)

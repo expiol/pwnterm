@@ -307,8 +307,8 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	service := &Service{
-		bgCtx:    bgCtx,
-		bgCancel: bgCancel,
+		bgCtx:                   bgCtx,
+		bgCancel:                bgCancel,
 		settings:                defaultSettings(),
 		settingsPath:            path,
 		auditPath:               filepath.Join(filepath.Dir(path), "audit.log"),

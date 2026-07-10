@@ -78,7 +78,7 @@ func (i *sqliteIndexer) SearchLexical(ctx context.Context, sessionID string, que
 			  AND (
 				(m.scope = 'session' AND m.source_session_id = ?)
 				OR m.scope = 'global'
-				OR (m.scope = 'project' AND `+projectCwdSQLClause("m.cwd")+`)
+				OR (m.scope = 'project' AND ? != '' AND (replace(m.cwd, '\', '/') = ? OR replace(m.cwd, '\', '/') LIKE ? OR ? LIKE replace(m.cwd, '\', '/') || '/%'))
 			  )
 			ORDER BY score LIMIT ?`, ftsQuery, sessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd, limit)
 	if err != nil {
@@ -165,7 +165,7 @@ func (i *sqliteIndexer) filterVisibleHits(ctx context.Context, sessionID, cwd st
 		  AND (
 			(scope = 'session' AND source_session_id = ?)
 			OR scope = 'global'
-			OR (scope = 'project' AND `+projectCwdSQLClause("cwd")+`)
+			OR (scope = 'project' AND ? != '' AND (replace(cwd, '\', '/') = ? OR replace(cwd, '\', '/') LIKE ? OR ? LIKE replace(cwd, '\', '/') || '/%'))
 		  )`, sessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd)
 	if err != nil {
 		return nil, err
