@@ -79,6 +79,26 @@ var (
 	compgenEvalFlagRE = regexp.MustCompile(`^-[^-]*[CFW]`)
 )
 
+// varAssignRE matches a leading VAR=value environment assignment so wrapper
+// detection can look past it to the real command (e.g. `FOO=bar sh`).
+var varAssignRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
+
+// interpreterStdinExec lists shell/scripting interpreters that execute code fed
+// on stdin. Piping into one of these is the classic `curl … | sh` remote code
+// execution pattern.
+var interpreterStdinExec = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
+	"ash": true, "csh": true, "tcsh": true, "fish": true,
+	"python": true, "python2": true, "python3": true,
+	"perl": true, "ruby": true, "node": true, "nodejs": true, "php": true,
+}
+
+// interpreterInlineFlags lists flags that make an interpreter execute an inline
+// code string instead of a script file (e.g. `sh -c`, `python -c`, `perl -e`).
+var interpreterInlineFlags = map[string]bool{
+	"-c": true, "-e": true, "-E": true,
+}
+
 // =============================================================================
 // Quote Extraction
 // =============================================================================
@@ -461,6 +481,7 @@ func BashCommandIsSafe(command string) BashSecurityCheckResult {
 		ValidateVariableAssignment,
 		ValidateHeredocSafety,
 		ValidateWrapperCommands,
+		ValidateInterpreterExecution,
 	}
 
 	for _, validator := range validators {
@@ -475,6 +496,68 @@ func BashCommandIsSafe(command string) BashSecurityCheckResult {
 		Behavior: "allow",
 		Message:  "Command passed all security checks",
 	}
+}
+
+// ValidateInterpreterExecution flags commands that hand arbitrary input to a
+// shell/scripting interpreter across a chain operator — the `curl … | sh`
+// remote-code-execution pattern — or invoke an interpreter with an inline code
+// flag (`sh -c`, `python -c`, `perl -e`). The existing validators only inspect
+// argv[0] of the whole string, so a benign first stage (`curl`, `echo`) hides a
+// dangerous later stage. Splitting on operators here closes that gap.
+func ValidateInterpreterExecution(command string) BashSecurityCheckResult {
+	parts := SplitCommandWithOperators(command)
+	pipedIntoNext := false
+	for _, part := range parts {
+		if separatorTypes[part] {
+			// A pipe feeds the previous stage's output into the next command.
+			pipedIntoNext = part == "|" || part == "|&"
+			continue
+		}
+
+		base, args := interpreterSegment(part)
+		if base == "" {
+			pipedIntoNext = false
+			continue
+		}
+
+		if interpreterStdinExec[base] {
+			if pipedIntoNext {
+				return BashSecurityCheckResult{
+					Behavior: "ask",
+					Message:  fmt.Sprintf("piping data into '%s' executes it as code (curl|sh pattern)", base),
+				}
+			}
+			for _, arg := range args {
+				if interpreterInlineFlags[arg] {
+					return BashSecurityCheckResult{
+						Behavior: "ask",
+						Message:  fmt.Sprintf("'%s %s' runs an inline code string", base, arg),
+					}
+				}
+			}
+		}
+		pipedIntoNext = false
+	}
+	return BashSecurityCheckResult{Behavior: "passthrough"}
+}
+
+// interpreterSegment returns the base command (path-stripped) and remaining
+// arguments for one command segment, skipping any leading VAR=value env
+// assignments and safe wrappers so `FOO=bar timeout 5 sh` still resolves to sh.
+func interpreterSegment(segment string) (string, []string) {
+	words := strings.Fields(segment)
+	for len(words) > 0 && varAssignRE.MatchString(words[0]) {
+		words = words[1:]
+	}
+	words = stripSafeWrappers(words)
+	if len(words) == 0 {
+		return "", nil
+	}
+	base := words[0]
+	if idx := strings.LastIndex(base, "/"); idx != -1 {
+		base = base[idx+1:]
+	}
+	return base, words[1:]
 }
 
 // ValidateEvalLikeBuiltins checks for eval-like builtins that execute code.
