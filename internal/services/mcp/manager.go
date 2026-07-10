@@ -303,7 +303,8 @@ func (m *ConnectionManager) saveConfig() error {
 		return err
 	}
 
-	return os.WriteFile(m.configPath, data, 0644)
+	// MCP config may embed server env/headers with tokens; keep it owner-only.
+	return os.WriteFile(m.configPath, data, 0600)
 }
 
 // extractServerFromToolName extracts the server name from an MCP tool name.

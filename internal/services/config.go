@@ -344,7 +344,8 @@ func (cm *ConfigManager) Save() error {
 		return err
 	}
 
-	return os.WriteFile(cm.filePath, data, 0644)
+	// Config may hold API keys/tokens; keep it owner-only.
+	return os.WriteFile(cm.filePath, data, 0600)
 }
 
 // Get returns the current configuration.
@@ -540,7 +541,8 @@ func SaveSettings(filename string, v any) error {
 		return err
 	}
 
-	return os.WriteFile(path, data, 0644)
+	// Settings files may hold secrets; keep them owner-only.
+	return os.WriteFile(path, data, 0600)
 }
 
 // ExpandEnvVars expands environment variables in strings.
