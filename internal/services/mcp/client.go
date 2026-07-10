@@ -330,7 +330,14 @@ func (c *Client) dispatchMessage(line []byte) {
 		handler, ok := c.handlers[resp.ID]
 		c.mu.Unlock()
 		if ok {
-			handler <- &resp
+			// Non-blocking send: the handler channel is buffered (size 1) and
+			// drained once by the waiting caller. A duplicate/late response for
+			// an id whose caller already returned would otherwise block this
+			// reader goroutine forever, stalling all traffic for the server.
+			select {
+			case handler <- &resp:
+			default:
+			}
 		}
 		return
 	}

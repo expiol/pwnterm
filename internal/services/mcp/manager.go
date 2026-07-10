@@ -96,6 +96,22 @@ func (m *ConnectionManager) Connect(ctx context.Context, name string) error {
 	}
 	m.mu.RUnlock()
 
+	// Tear down any existing client for this server before replacing it.
+	// Reconnecting (settings UI, config reload) otherwise orphaned the previous
+	// subprocess/socket and its reader goroutines, leaking FDs and memory.
+	m.mu.Lock()
+	old := m.clients[name]
+	delete(m.clients, name)
+	for toolName, tool := range m.tools {
+		if tool.IsMCP && extractServerFromToolName(toolName) == name {
+			delete(m.tools, toolName)
+		}
+	}
+	m.mu.Unlock()
+	if old != nil {
+		_ = old.Disconnect()
+	}
+
 	client := NewClient(name, conn.Config)
 
 	if err := client.Connect(ctx); err != nil {
