@@ -185,6 +185,12 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 		if err := normalizeStreamError(ctx, err); err != nil {
 			return nil, err
 		}
+		// A cancelled turn (user pressed Stop / app shutting down) must not be
+		// treated as a normal completion: skip stop-hook evaluation and the
+		// result summary, and let the stream loop wind down on the cancelled ctx.
+		if ctx.Err() != nil {
+			return nil, nil
+		}
 
 		text := turnResult.Text
 		toolBlocks := turnResult.ToolBlocks
@@ -283,6 +289,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	finalTurn, err := agentloop.RunModelTurn(ctx, client, req, true, finalSink)
 	if err := normalizeStreamError(ctx, err); err != nil {
 		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, nil
 	}
 	if finalTurn.StopReason != "" {
 		stopReason = finalTurn.StopReason
