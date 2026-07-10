@@ -118,19 +118,16 @@ func (c *Client) connectStdio(ctx context.Context, cfg *McpStdioServerConfig) er
 }
 
 // connectHTTP connects to an HTTP-based MCP server.
-func (c *Client) connectHTTP(ctx context.Context, cfg *McpHTTPServerConfig) error {
-	// HTTP transport implementation
-	// This would use net/http for SSE/streamable HTTP
-	c.connected = true
-	return nil
+func (c *Client) connectHTTP(_ context.Context, _ *McpHTTPServerConfig) error {
+	// The HTTP/SSE transport is not implemented yet. Fail explicitly instead of
+	// marking the client connected, which previously produced a misleading
+	// "failed to list tools: not connected" error downstream.
+	return fmt.Errorf("MCP HTTP transport is not implemented; use a stdio server")
 }
 
 // connectWebSocket connects to a WebSocket-based MCP server.
-func (c *Client) connectWebSocket(ctx context.Context, cfg *McpWebSocketServerConfig) error {
-	// WebSocket transport implementation
-	// This would use gorilla/websocket or similar
-	c.connected = true
-	return nil
+func (c *Client) connectWebSocket(_ context.Context, _ *McpWebSocketServerConfig) error {
+	return fmt.Errorf("MCP WebSocket transport is not implemented; use a stdio server")
 }
 
 // Disconnect disconnects from the MCP server.
