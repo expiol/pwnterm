@@ -52,7 +52,14 @@ func redactRawJSONForStorage(raw json.RawMessage) json.RawMessage {
 	if json.Valid([]byte(redacted)) {
 		return json.RawMessage(redacted)
 	}
-	return raw
+	// Redaction ran but left structurally invalid JSON (rare). Never fall back
+	// to the raw unredacted bytes; persist the redacted text as a JSON string
+	// so the record stays valid and secret-free.
+	safe, err := json.Marshal(redacted)
+	if err != nil {
+		return json.RawMessage(`"[REDACTED_SECRET]"`)
+	}
+	return json.RawMessage(safe)
 }
 
 func redactAnyForStorage(value any) any {
@@ -66,7 +73,9 @@ func redactAnyForStorage(value any) any {
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
-		return value
+		// The value cannot be introspected as JSON; fail closed rather than
+		// persisting it unredacted.
+		return "[REDACTED_SECRET]"
 	}
 	redacted := RedactSensitiveText(string(data))
 	if redacted == string(data) {
@@ -74,7 +83,10 @@ func redactAnyForStorage(value any) any {
 	}
 	var out any
 	if err := json.Unmarshal([]byte(redacted), &out); err != nil {
-		return value
+		// Redaction changed the value but the result no longer parses; return
+		// the redacted text instead of the original (which still holds the
+		// secret).
+		return redacted
 	}
 	return out
 }
