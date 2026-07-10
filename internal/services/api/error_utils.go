@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -177,7 +178,7 @@ func FormatAPIError(err *APIError) string {
 		}
 		status := "unknown"
 		if err.Status != 0 {
-			status = string(rune(err.Status))
+			status = strconv.Itoa(err.Status)
 		}
 		return "API error (status " + status + ")"
 	}
