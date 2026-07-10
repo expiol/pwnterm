@@ -753,6 +753,41 @@ func TestSandboxBlocksPathOutsideWorkspace(t *testing.T) {
 	}
 }
 
+func TestSandboxBlocksSymlinkEscape(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:    api.ProviderOpenAI,
+		Model:       "mimo-v2.5-pro",
+		Cwd:         tmp,
+		SandboxMode: "workspace",
+	})
+
+	// A symlink that lives inside the workspace but points outside it must not
+	// be usable to read/write out of scope.
+	link := filepath.Join(tmp, "escape")
+	if err := os.Symlink("/etc/passwd", link); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if err := app.validateToolScope("Read", json.RawMessage(`{"target_file":"`+link+`"}`)); err == nil {
+		t.Fatal("validateToolScope() error = nil, want block for symlink escaping workspace")
+	}
+}
+
+func TestSandboxCoversGlobTargetDirectory(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:    api.ProviderOpenAI,
+		Model:       "mimo-v2.5-pro",
+		Cwd:         tmp,
+		SandboxMode: "workspace",
+	})
+	if err := app.validateToolScope("Glob", json.RawMessage(`{"target_directory":"/etc"}`)); err == nil {
+		t.Fatal("validateToolScope() error = nil, want block for Glob target_directory outside workspace")
+	}
+}
+
 func TestSandboxFailsClosedOnAskCommand(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)

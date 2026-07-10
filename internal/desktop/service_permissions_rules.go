@@ -251,7 +251,7 @@ func extractToolPaths(input json.RawMessage) []string {
 	if err := json.Unmarshal(input, &inputMap); err != nil {
 		return nil
 	}
-	keys := []string{"path", "file_path", "target_file", "notebook_path"}
+	keys := []string{"path", "file_path", "target_file", "notebook_path", "target_directory"}
 	var paths []string
 	for _, key := range keys {
 		if value, ok := inputMap[key].(string); ok && strings.TrimSpace(value) != "" {
@@ -280,6 +280,11 @@ func pathWithinWorkspace(path, cwd string) error {
 	if err != nil {
 		return fmt.Errorf("failed to resolve path: %w", err)
 	}
+	// Resolve symlinks on both sides before comparing. A path that lexically
+	// sits inside the workspace but is (or traverses) a symlink pointing outside
+	// would otherwise pass this check and let a file tool read/write out of scope.
+	absCwd = resolveSymlinksBestEffort(absCwd)
+	absPath = resolveSymlinksBestEffort(absPath)
 	rel, err := filepath.Rel(absCwd, absPath)
 	if err != nil {
 		return fmt.Errorf("failed to compare path with workspace: %w", err)
@@ -288,6 +293,29 @@ func pathWithinWorkspace(path, cwd string) error {
 		return nil
 	}
 	return fmt.Errorf("sandbox blocked path outside workspace: %s", path)
+}
+
+// resolveSymlinksBestEffort resolves symlinks in path. For paths that do not yet
+// exist (e.g. a file about to be created), it resolves the deepest existing
+// ancestor and re-appends the remaining components, so a symlinked parent
+// directory is still caught.
+func resolveSymlinksBestEffort(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	dir := path
+	var rest []string
+	for {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return path
+		}
+		rest = append([]string{filepath.Base(dir)}, rest...)
+		if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+			return filepath.Join(append([]string{resolved}, rest...)...)
+		}
+		dir = parent
+	}
 }
 
 func commandEscapesWorkspace(command string) bool {
