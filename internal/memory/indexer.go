@@ -95,6 +95,13 @@ func (i *sqliteIndexer) SearchLexical(ctx context.Context, sessionID string, que
 	return out, rows.Err()
 }
 
+// scopedVectorSearcher is implemented by vector stores that can restrict a
+// similarity search to a session's visible scope before ranking. Stores that
+// cannot (e.g. Qdrant, which holds no scope payload) are filtered afterwards.
+type scopedVectorSearcher interface {
+	SearchMemoriesScoped(ctx context.Context, vector []float32, limit int, sessionID string) ([]VectorHit, error)
+}
+
 func (i *sqliteIndexer) SearchVector(ctx context.Context, sessionID string, query string, limit int) ([]RankedMemory, error) {
 	if i == nil || i.service == nil || i.service.embedding == nil || i.service.vectorStore == nil || !i.service.vectorStore.Available() || limit <= 0 {
 		return nil, nil
@@ -103,7 +110,22 @@ func (i *sqliteIndexer) SearchVector(ctx context.Context, sessionID string, quer
 	if err != nil || len(vectors) != 1 {
 		return nil, err
 	}
-	hits, err := i.service.vectorStore.SearchMemories(ctx, vectors[0], limit*3)
+
+	var hits []VectorHit
+	if scoped, ok := i.service.vectorStore.(scopedVectorSearcher); ok {
+		// Pre-rank scope filtering: only in-scope, non-deleted vectors compete
+		// for the top-k slots.
+		hits, err = scoped.SearchMemoriesScoped(ctx, vectors[0], limit, sessionID)
+	} else {
+		// Backend cannot pre-filter: over-fetch generously, then drop
+		// out-of-scope / deleted hits using the memories table so they do not
+		// crowd out visible results.
+		var raw []VectorHit
+		raw, err = i.service.vectorStore.SearchMemories(ctx, vectors[0], limit*8)
+		if err == nil {
+			hits, err = i.filterVisibleHits(ctx, sessionID, raw, limit)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +139,48 @@ func (i *sqliteIndexer) SearchVector(ctx context.Context, sessionID string, quer
 			SemanticScore: hit.Score,
 			Source:        "vector",
 		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// filterVisibleHits keeps only the hits whose memory is visible in sessionID's
+// scope (deleted rows and other sessions' session-scoped memories excluded),
+// preserving the incoming score order, up to limit.
+func (i *sqliteIndexer) filterVisibleHits(ctx context.Context, sessionID string, hits []VectorHit, limit int) ([]VectorHit, error) {
+	if len(hits) == 0 {
+		return nil, nil
+	}
+	rows, err := i.service.db.QueryContext(ctx, `SELECT id FROM memories
+		WHERE deleted_at = 0
+		  AND (
+			(scope = 'session' AND source_session_id = ?)
+			OR scope = 'global'
+			OR scope = 'project'
+		  )`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	visible := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		visible[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]VectorHit, 0, minInt(len(hits), limit))
+	for _, hit := range hits {
+		if !visible[hit.ID] {
+			continue
+		}
+		out = append(out, hit)
 		if len(out) >= limit {
 			break
 		}
