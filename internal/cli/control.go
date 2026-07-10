@@ -1,15 +1,19 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"autopentest-go/internal/constants"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/state"
 	"autopentest-go/internal/types"
+	"autopentest-go/internal/utils"
 )
 
 func toCLIPermissionMode(mode string) types.PermissionMode {
@@ -42,7 +46,72 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 			DecisionReason: result.DecisionReason,
 		}, nil
 	}
+
+	// Static shell-safety gate for command tools. Previously the CLI mapped
+	// every non-deny result straight to Allow, so dangerous constructs
+	// (curl|sh, eval, command substitution) ran with no friction. Deny outright
+	// on "deny" and require confirmation on "ask".
+	if toolName == constants.ToolBash || toolName == "PowerShell" {
+		if command := extractCommandArg(input); command != "" {
+			switch safety := utils.BashCommandIsSafe(command); safety.Behavior {
+			case "deny":
+				return &types.PermissionDecision{
+					Behavior: types.PermissionBehaviorDeny,
+					Message:  "command blocked by shell safety policy: " + safety.Message,
+				}, nil
+			case "ask":
+				if !a.confirmToolExecution(toolName, command, safety.Message) {
+					return &types.PermissionDecision{
+						Behavior: types.PermissionBehaviorDeny,
+						Message:  "user declined command: " + safety.Message,
+					}, nil
+				}
+				return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+			}
+		}
+	}
+
+	// Honor explicit ask *rules* the user configured (they carry a rule reason).
+	// The default catch-all ask has no reason and keeps the CLI autonomous.
+	if result != nil && result.Behavior == types.PermissionBehaviorAsk &&
+		result.DecisionReason != nil && result.DecisionReason.Type == "rule" {
+		if !a.confirmToolExecution(toolName, string(input), result.Message) {
+			return &types.PermissionDecision{
+				Behavior: types.PermissionBehaviorDeny,
+				Message:  "user declined: " + result.Message,
+			}, nil
+		}
+	}
+
 	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+}
+
+// extractCommandArg pulls the "command" field from a tool input payload.
+func extractCommandArg(input json.RawMessage) string {
+	var args struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(input, &args); err != nil {
+		return ""
+	}
+	return args.Command
+}
+
+// confirmToolExecution asks the user to approve a risky tool call. In
+// non-interactive (print) mode there is no one to ask, so it fails closed.
+func (a *App) confirmToolExecution(toolName, detail, reason string) bool {
+	if a.config != nil && a.config.PrintMode {
+		fmt.Fprintf(os.Stderr, "[permission] denied %s in non-interactive mode: %s\n", toolName, reason)
+		return false
+	}
+	preview := strings.TrimSpace(detail)
+	if len(preview) > 200 {
+		preview = preview[:200] + "…"
+	}
+	fmt.Fprintf(os.Stderr, "\n[permission] %s requires approval: %s\n  %s\nProceed? [y/N] ", toolName, reason, preview)
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes"
 }
 
 func (a *App) EnterPlanMode(ctx context.Context, goal string) error {
