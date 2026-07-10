@@ -92,7 +92,33 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 	defer resp.Body.Close()
 
 	toolCalls := make(map[int]*openAIStreamToolCall)
-	return internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
+	flushed := false
+
+	emitToolCalls := func() error {
+		indexes := make([]int, 0, len(toolCalls))
+		for index := range toolCalls {
+			indexes = append(indexes, index)
+		}
+		sort.Ints(indexes)
+		for _, index := range indexes {
+			toolCall := toolCalls[index]
+			if toolCall == nil || (toolCall.ID == "" && toolCall.Name == "") {
+				continue
+			}
+			if err := onChunk(StreamChunk{
+				Type:      "tool_use",
+				Role:      "assistant",
+				ToolID:    toolCall.ID,
+				ToolName:  toolCall.Name,
+				ToolInput: json.RawMessage(defaultJSON(toolCall.Arguments)),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	err = internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
 		var event openAIStreamResponse
 		if err := json.Unmarshal(data, &event); err != nil {
 			return fmt.Errorf("failed to decode event: %w", err)
@@ -127,24 +153,10 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 			item.Arguments += toolCall.Function.Arguments
 		}
 		if choice.FinishReason != "" {
-			indexes := make([]int, 0, len(toolCalls))
-			for index := range toolCalls {
-				indexes = append(indexes, index)
+			if err := emitToolCalls(); err != nil {
+				return err
 			}
-			sort.Ints(indexes)
-			for _, index := range indexes {
-				toolCall := toolCalls[index]
-				input := json.RawMessage(defaultJSON(toolCall.Arguments))
-				if err := onChunk(StreamChunk{
-					Type:      "tool_use",
-					Role:      "assistant",
-					ToolID:    toolCall.ID,
-					ToolName:  toolCall.Name,
-					ToolInput: input,
-				}); err != nil {
-					return err
-				}
-			}
+			flushed = true
 			return onChunk(StreamChunk{
 				Type:       "stop",
 				Role:       "assistant",
@@ -153,6 +165,21 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	// Some providers/proxies close a tool-calling stream cleanly without ever
+	// sending a finish_reason. Flush the accumulated tool calls so the turn is
+	// not silently dropped. Only done on a clean end (err == nil above), never
+	// on an interrupted stream where arguments could be truncated.
+	if !flushed && len(toolCalls) > 0 {
+		if err := emitToolCalls(); err != nil {
+			return err
+		}
+		return onChunk(StreamChunk{Type: "stop", Role: "assistant", StopReason: "tool_use"})
+	}
+	return nil
 }
 
 // CountTokens estimates tokens for OpenAI-compatible providers.

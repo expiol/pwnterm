@@ -105,6 +105,50 @@ func TestOpenAIStreamChunksToolCall(t *testing.T) {
 	}
 }
 
+func TestOpenAIStreamFlushesToolCallWithoutFinishReason(t *testing.T) {
+	// A provider that streams tool_calls then closes with [DONE] but never
+	// sends a finish_reason must still yield the tool_use chunk.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_9","type":"function","function":{"name":"Grep","arguments":"{\"pattern\":\"todo\"}"}}]}}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{
+		Provider: ProviderOpenAI,
+		BaseURL:  server.URL,
+		Timeout:  time.Second,
+	})
+
+	var tool StreamChunk
+	var sawStop bool
+	err := client.StreamChunks(context.Background(), MessageRequest{
+		Model:    "test-model",
+		Messages: []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "find todos"}}}},
+	}, func(chunk StreamChunk) error {
+		switch chunk.Type {
+		case "tool_use":
+			tool = chunk
+		case "stop":
+			sawStop = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamChunks() error = %v", err)
+	}
+	if tool.ToolID != "call_9" || tool.ToolName != "Grep" {
+		t.Fatalf("tool chunk = %#v, want call_9/Grep flushed without finish_reason", tool)
+	}
+	if string(tool.ToolInput) != `{"pattern":"todo"}` {
+		t.Fatalf("tool input = %s", tool.ToolInput)
+	}
+	if !sawStop {
+		t.Fatal("stop chunk was not emitted after flushing tool calls")
+	}
+}
+
 func TestOpenAIStreamUsesStreamTimeout(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(75 * time.Millisecond)
