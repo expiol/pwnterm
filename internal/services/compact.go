@@ -284,6 +284,16 @@ func (s *CompactService) PartialCompactConversation(
 	customInstructions string,
 	onProgress func(progress any),
 ) (*CompactionResult, error) {
+	// Guard the pivot before any slicing or lookups: an out-of-range index
+	// would otherwise panic on allMessages[:pivotIndex] / allMessages[pivotIndex:]
+	// and on findLastNonProgressUUID's tail dereference.
+	if len(allMessages) == 0 {
+		return nil, errors.New(ErrorMessageNotEnoughMessages)
+	}
+	if pivotIndex < 0 || pivotIndex > len(allMessages) {
+		return nil, fmt.Errorf("partial compaction pivot index %d out of range [0, %d]", pivotIndex, len(allMessages))
+	}
+
 	var messagesToSummarize []*CompactMessage
 	var messagesToKeep []*CompactMessage
 
