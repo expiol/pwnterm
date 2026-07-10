@@ -50,7 +50,7 @@ func (s *Service) listVisibleMemories(ctx context.Context, sessionID, cwd string
 		  AND (
 			(scope = 'session' AND source_session_id = ?)
 			OR scope = 'global'
-			OR (scope = 'project' AND ? != '' AND (replace(cwd, '\', '/') = ? OR replace(cwd, '\', '/') LIKE ? OR ? LIKE replace(cwd, '\', '/') || '/%'))
+			OR (scope = 'project' AND ` + projectCwdSQLClause("cwd") + `)
 		  )
 		ORDER BY updated_at DESC`
 	cleanCwd := normalizedCwd(cwd)
@@ -77,7 +77,7 @@ func (s *Service) getMemoriesByID(ctx context.Context, req RetrieveRequest, ids 
 			  AND (
 				(scope = 'session' AND source_session_id = ?)
 				OR scope = 'global'
-				OR (scope = 'project' AND ? != '' AND (replace(cwd, '\', '/') = ? OR replace(cwd, '\', '/') LIKE ? OR ? LIKE replace(cwd, '\', '/') || '/%'))
+				OR (scope = 'project' AND `+projectCwdSQLClause("cwd")+`)
 			  )`, id, req.SessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd)
 		var entry Entry
 		var tags string
@@ -93,6 +93,16 @@ func (s *Service) getMemoriesByID(ctx context.Context, req RetrieveRequest, ids 
 		out = append(out, entry)
 	}
 	return out, nil
+}
+
+// projectCwdSQLClause returns the SQL predicate (with 4 positional parameters)
+// that matches a project-scoped memory's cwd column against the request cwd, in
+// either containment direction. Callers must supply, in order:
+// cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd. An empty request cwd matches no
+// project memory, mirroring projectMemoryMatchesCwd.
+func projectCwdSQLClause(cwdColumn string) string {
+	c := "replace(" + cwdColumn + ", '\\', '/')"
+	return "? != '' AND (" + c + " = ? OR " + c + " LIKE ? OR ? LIKE " + c + " || '/%')"
 }
 
 func normalizedCwd(cwd string) string {

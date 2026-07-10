@@ -94,10 +94,11 @@ func (s *LocalVectorStore) SearchMemories(ctx context.Context, vector []float32,
 // the given session's scope, applying the deleted/scope predicate in SQL before
 // ranking so out-of-scope or deleted memories never occupy a top-k slot (and
 // the scan touches fewer rows than a full-table scan).
-func (s *LocalVectorStore) SearchMemoriesScoped(ctx context.Context, vector []float32, limit int, sessionID string) ([]VectorHit, error) {
+func (s *LocalVectorStore) SearchMemoriesScoped(ctx context.Context, vector []float32, limit int, sessionID, cwd string) ([]VectorHit, error) {
 	if !s.Available() || limit <= 0 {
 		return nil, nil
 	}
+	cleanCwd := normalizedCwd(cwd)
 	rows, err := s.db.QueryContext(ctx, `SELECT v.memory_id, v.embedding
 		FROM memory_vec v
 		JOIN memories m ON m.id = v.memory_id
@@ -105,8 +106,8 @@ func (s *LocalVectorStore) SearchMemoriesScoped(ctx context.Context, vector []fl
 		  AND (
 			(m.scope = 'session' AND m.source_session_id = ?)
 			OR m.scope = 'global'
-			OR m.scope = 'project'
-		  )`, sessionID)
+			OR (m.scope = 'project' AND `+projectCwdSQLClause("m.cwd")+`)
+		  )`, sessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd)
 	if err != nil {
 		return nil, fmt.Errorf("local scoped vector memory search: %w", err)
 	}

@@ -49,8 +49,8 @@ type MemoryStore interface {
 type MemoryIndexer interface {
 	IndexMemory(ctx context.Context, entry Entry) error
 	DeleteMemoryIndex(ctx context.Context, memoryID string) error
-	SearchLexical(ctx context.Context, sessionID string, query string, limit int) ([]RankedMemory, error)
-	SearchVector(ctx context.Context, sessionID string, query string, limit int) ([]RankedMemory, error)
+	SearchLexical(ctx context.Context, sessionID string, query string, limit int, cwd string) ([]RankedMemory, error)
+	SearchVector(ctx context.Context, sessionID string, query string, limit int, cwd string) ([]RankedMemory, error)
 	Reindex(ctx context.Context, sessionID string) error
 	Available() FeatureStatus
 }

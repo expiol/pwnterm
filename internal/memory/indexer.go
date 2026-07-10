@@ -62,7 +62,7 @@ func (i *sqliteIndexer) DeleteMemoryIndex(ctx context.Context, memoryID string) 
 	return nil
 }
 
-func (i *sqliteIndexer) SearchLexical(ctx context.Context, sessionID string, query string, limit int) ([]RankedMemory, error) {
+func (i *sqliteIndexer) SearchLexical(ctx context.Context, sessionID string, query string, limit int, cwd string) ([]RankedMemory, error) {
 	if i == nil || i.service == nil || !i.service.features.FTS5 || limit <= 0 {
 		return nil, nil
 	}
@@ -70,6 +70,7 @@ func (i *sqliteIndexer) SearchLexical(ctx context.Context, sessionID string, que
 	if ftsQuery == "" {
 		return nil, nil
 	}
+	cleanCwd := normalizedCwd(cwd)
 	rows, err := i.service.db.QueryContext(ctx, `SELECT f.memory_id, bm25(memory_fts) AS score
 			FROM memory_fts f
 			JOIN memories m ON m.id = f.memory_id
@@ -77,9 +78,9 @@ func (i *sqliteIndexer) SearchLexical(ctx context.Context, sessionID string, que
 			  AND (
 				(m.scope = 'session' AND m.source_session_id = ?)
 				OR m.scope = 'global'
-				OR m.scope = 'project'
+				OR (m.scope = 'project' AND `+projectCwdSQLClause("m.cwd")+`)
 			  )
-			ORDER BY score LIMIT ?`, ftsQuery, sessionID, limit)
+			ORDER BY score LIMIT ?`, ftsQuery, sessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -104,10 +105,10 @@ func (i *sqliteIndexer) SearchLexical(ctx context.Context, sessionID string, que
 // similarity search to a session's visible scope before ranking. Stores that
 // cannot (e.g. Qdrant, which holds no scope payload) are filtered afterwards.
 type scopedVectorSearcher interface {
-	SearchMemoriesScoped(ctx context.Context, vector []float32, limit int, sessionID string) ([]VectorHit, error)
+	SearchMemoriesScoped(ctx context.Context, vector []float32, limit int, sessionID, cwd string) ([]VectorHit, error)
 }
 
-func (i *sqliteIndexer) SearchVector(ctx context.Context, sessionID string, query string, limit int) ([]RankedMemory, error) {
+func (i *sqliteIndexer) SearchVector(ctx context.Context, sessionID string, query string, limit int, cwd string) ([]RankedMemory, error) {
 	if i == nil || i.service == nil || i.service.embedding == nil || i.service.vectorStore == nil || !i.service.vectorStore.Available() || limit <= 0 {
 		return nil, nil
 	}
@@ -120,7 +121,7 @@ func (i *sqliteIndexer) SearchVector(ctx context.Context, sessionID string, quer
 	if scoped, ok := i.service.vectorStore.(scopedVectorSearcher); ok {
 		// Pre-rank scope filtering: only in-scope, non-deleted vectors compete
 		// for the top-k slots.
-		hits, err = scoped.SearchMemoriesScoped(ctx, vectors[0], limit, sessionID)
+		hits, err = scoped.SearchMemoriesScoped(ctx, vectors[0], limit, sessionID, cwd)
 	} else {
 		// Backend cannot pre-filter: over-fetch generously, then drop
 		// out-of-scope / deleted hits using the memories table so they do not
@@ -128,7 +129,7 @@ func (i *sqliteIndexer) SearchVector(ctx context.Context, sessionID string, quer
 		var raw []VectorHit
 		raw, err = i.service.vectorStore.SearchMemories(ctx, vectors[0], limit*8)
 		if err == nil {
-			hits, err = i.filterVisibleHits(ctx, sessionID, raw, limit)
+			hits, err = i.filterVisibleHits(ctx, sessionID, cwd, raw, limit)
 		}
 	}
 	if err != nil {
@@ -154,17 +155,18 @@ func (i *sqliteIndexer) SearchVector(ctx context.Context, sessionID string, quer
 // filterVisibleHits keeps only the hits whose memory is visible in sessionID's
 // scope (deleted rows and other sessions' session-scoped memories excluded),
 // preserving the incoming score order, up to limit.
-func (i *sqliteIndexer) filterVisibleHits(ctx context.Context, sessionID string, hits []VectorHit, limit int) ([]VectorHit, error) {
+func (i *sqliteIndexer) filterVisibleHits(ctx context.Context, sessionID, cwd string, hits []VectorHit, limit int) ([]VectorHit, error) {
 	if len(hits) == 0 {
 		return nil, nil
 	}
+	cleanCwd := normalizedCwd(cwd)
 	rows, err := i.service.db.QueryContext(ctx, `SELECT id FROM memories
 		WHERE deleted_at = 0
 		  AND (
 			(scope = 'session' AND source_session_id = ?)
 			OR scope = 'global'
-			OR scope = 'project'
-		  )`, sessionID)
+			OR (scope = 'project' AND `+projectCwdSQLClause("cwd")+`)
+		  )`, sessionID, cleanCwd, cleanCwd, cleanCwd+"/%", cleanCwd)
 	if err != nil {
 		return nil, err
 	}

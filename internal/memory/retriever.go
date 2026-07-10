@@ -41,12 +41,12 @@ func (r *sessionRetriever) Retrieve(ctx context.Context, req RetrieveRequest) ([
 	hits := make(map[string]RankedMemory)
 	var degraded []string
 	if r.indexer != nil {
-		if vectorHits, err := r.indexer.SearchVector(ctx, req.SessionID, query, limit); err == nil {
+		if vectorHits, err := r.indexer.SearchVector(ctx, req.SessionID, query, limit, req.Cwd); err == nil {
 			mergeRankedHits(hits, vectorHits)
 		} else {
 			degraded = append(degraded, "vector search: "+err.Error())
 		}
-		if lexicalHits, err := r.indexer.SearchLexical(ctx, req.SessionID, query, limit); err == nil {
+		if lexicalHits, err := r.indexer.SearchLexical(ctx, req.SessionID, query, limit, req.Cwd); err == nil {
 			mergeRankedHits(hits, lexicalHits)
 		} else {
 			degraded = append(degraded, "lexical search: "+err.Error())
