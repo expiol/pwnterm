@@ -195,8 +195,25 @@ type Notification struct {
 // JSON-RPC Methods
 // =============================================================================
 
+// defaultMCPCallTimeout bounds a single JSON-RPC call when the caller did not
+// supply its own context deadline.
+const defaultMCPCallTimeout = 30 * time.Second
+
+// maxMCPLineBytes is the maximum size of a single newline-delimited JSON-RPC
+// message read from a stdio MCP server. The bufio.Scanner default (64KB) is too
+// small for large tool results and would silently fail the stream.
+const maxMCPLineBytes = 16 * 1024 * 1024
+
 // Call makes a JSON-RPC call.
 func (c *Client) Call(ctx context.Context, method string, params any) (any, error) {
+	// Honor the caller's deadline when present; otherwise apply a default so a
+	// stuck server cannot block the request indefinitely.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultMCPCallTimeout)
+		defer cancel()
+	}
+
 	c.mu.Lock()
 	c.requestID++
 	id := c.requestID
@@ -236,8 +253,6 @@ func (c *Client) Call(ctx context.Context, method string, params any) (any, erro
 		return resp.Result, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-time.After(30 * time.Second):
-		return nil, fmt.Errorf("request timed out")
 	}
 }
 
@@ -264,6 +279,7 @@ func (c *Client) sendRequest(req *Request) error {
 // readResponses reads responses from the server.
 func (c *Client) readResponses() {
 	scanner := bufio.NewScanner(c.stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxMCPLineBytes)
 	for scanner.Scan() {
 		line := scanner.Bytes()
 
@@ -300,6 +316,7 @@ func (c *Client) readResponses() {
 // readStderr reads stderr output.
 func (c *Client) readStderr() {
 	scanner := bufio.NewScanner(c.stderr)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxMCPLineBytes)
 	for scanner.Scan() {
 		utils.Debugf("[MCP %s stderr] %s", c.name, scanner.Text())
 	}
