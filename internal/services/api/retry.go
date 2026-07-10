@@ -224,10 +224,11 @@ func ShouldRetry(err error, opts *RetryOptions) bool {
 		return true
 	}
 
-	// Authentication errors - clear cache and retry
-	if apiErr.Status == 401 {
-		return true
-	}
+	// A bare 401 means the presented credentials are invalid or expired. This
+	// retry path has no in-loop credential refresh, so re-sending the same
+	// credentials only wastes the retry budget and delays surfacing the real
+	// error. Server-directed retries are already honored above via the
+	// X-Should-Retry header. Do not blindly retry 401.
 
 	// OAuth token revoked
 	if IsOAuthTokenRevokedError(apiErr) {
