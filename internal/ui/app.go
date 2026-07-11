@@ -223,9 +223,14 @@ func (m *AppModel) handleSDKMessage(msg query.SDKMessage) {
 func (m *AppModel) handleResultMessage(msg query.ResultMessage) {
 	m.chat.State = components.ChatStateIdle
 
-	if msg.IsError {
+	switch {
+	case msg.Subtype == "interrupted":
+		// User-initiated cancel: the "interrupted" system message already
+		// reported it. Don't surface it as a query failure in the UI even though
+		// the ResultMessage is flagged IsError for headless consumers.
+	case msg.IsError:
 		m.chat.Error = fmt.Errorf("query failed: %s", msg.Subtype)
-	} else {
+	default:
 		duration := fmt.Sprintf("%.2fs", float64(msg.DurationMs)/1000.0)
 		cost := fmt.Sprintf("$%.6f", msg.TotalCostUsd)
 		m.chat.AddSystemMessage(fmt.Sprintf("Completed in %s | Cost: %s | Turns: %d", duration, cost, msg.NumTurns))

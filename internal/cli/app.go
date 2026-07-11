@@ -365,6 +365,10 @@ func (a *App) notifyTurnComplete(msg query.ResultMessage) {
 	if a.notifier == nil {
 		return
 	}
+	if msg.Subtype == "interrupted" {
+		// User-initiated cancel is not a failure; skip the terminal notification.
+		return
+	}
 	message := fmt.Sprintf("Completed in %d turns, %.1fs", msg.NumTurns, float64(msg.DurationMs)/1000)
 	notifyType := "turn_complete"
 	if msg.IsError {

@@ -228,12 +228,15 @@ func (i *sqliteIndexer) Reindex(ctx context.Context, sessionID string) error {
 			return err
 		}
 	}
+	// Index every memory even if one fails, but remember the first error so a
+	// bulk reindex still surfaces a problem instead of aborting the rest.
+	var firstErr error
 	for _, entry := range memories {
-		if err := i.IndexMemory(ctx, entry); err != nil {
-			return err
+		if err := i.IndexMemory(ctx, entry); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func ftsQuery(text string) string {
