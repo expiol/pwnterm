@@ -25,6 +25,10 @@ type Client struct {
 	name      string
 	config    McpServerConfig
 	connected bool
+	// closed is set once Disconnect runs. Unlike !connected (which is also the
+	// pre-handshake state), it lets Call reject work on a client that a
+	// concurrent Disconnect tore down, instead of writing to a dead transport.
+	closed bool
 
 	// stdio transport
 	cmd    *exec.Cmd
@@ -144,6 +148,10 @@ func (c *Client) Disconnect() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// Mark closed first so any in-flight or racing Call fails fast with a clear
+	// "disconnected" error instead of writing to a transport we are tearing down.
+	c.closed = true
+
 	if !c.connected {
 		return nil
 	}
@@ -226,6 +234,10 @@ func (c *Client) Call(ctx context.Context, method string, params any) (any, erro
 	}
 
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("mcp client %q is disconnected", c.name)
+	}
 	c.requestID++
 	id := c.requestID
 	c.mu.Unlock()

@@ -99,7 +99,10 @@ func (s *Service) DeleteSession(id string) error {
 	_, _ = s.db.ExecContext(ctx, `UPDATE memories SET deleted_at = ? WHERE source_session_id = ? AND scope = 'session'`, time.Now().UnixMilli(), id)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM session_summaries WHERE session_id = ?`, id)
 	// Run state has no FK to sessions, so purge it explicitly to avoid orphaned
-	// task_runs / run_observations rows growing unbounded.
+	// task_runs / run_observations rows growing unbounded. usage_events is
+	// intentionally left intact: token accounting is historical and must survive
+	// session deletion (see TestTokenUsagePersistsAndSummarizes and
+	// migrateUsageEventsNoCascade).
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM run_observations WHERE session_id = ?`, id)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM task_runs WHERE session_id = ?`, id)
 	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id)
@@ -351,7 +354,9 @@ func (s *Service) touchSession(ctx context.Context, sessionID string, timestamp 
 	}
 	title := ""
 	if messages, err := s.loadChatMessages(sessionID); err == nil {
-		title = SessionTitle(messages)
+		// The title is derived from raw user text; scrub secrets so they do not
+		// leak through the persisted session list.
+		title = RedactSensitiveText(SessionTitle(messages))
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`, title, timestamp, sessionID)
 	return err
@@ -428,6 +433,9 @@ func (s *Service) mergeDeltaMessage(sessionID string, message ChatMessage) error
 	err := s.db.QueryRowContext(ctx, `SELECT id, chat_json FROM messages WHERE session_id = ? AND kind = 'chat' AND message_id = ? AND message_type = 'message' ORDER BY id DESC LIMIT 1`, sessionID, id).Scan(&rowID, &raw)
 	if err == nil && json.Unmarshal([]byte(raw), &existing) == nil {
 		existing.Content += message.Content
+		// Re-redact the full accumulated text: a secret can straddle two streamed
+		// deltas, so per-delta redaction alone can miss it once concatenated.
+		existing.Content = RedactSensitiveText(existing.Content)
 		existing.Timestamp = message.Timestamp
 		data, _ := json.Marshal(existing)
 		_, err = s.db.ExecContext(ctx, `UPDATE messages SET content = ?, chat_json = ?, timestamp = ? WHERE id = ?`, existing.Content, string(data), existing.Timestamp, rowID)

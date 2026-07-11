@@ -348,19 +348,33 @@ func (a *Service) SetEventSink(events EventSink) {
 
 // Startup stores the host context and loads settings.
 func (a *Service) Startup(ctx context.Context) {
-	a.ctx = ctx
 	a.watchTaskNotifications()
-	if settings, err := a.loadSettings(); err == nil {
-		settings.ToolRepositories = a.syncToolRepositorySkills(settings.Cwd, settings.ToolRepositories)
-		a.settings = settings
-		if a.memory != nil {
-			a.memory.UpdateSettings(memorySettingsForService(settings))
-		}
-		_ = a.saveSettings(settings)
-	}
+	loaded, loadErr := a.loadSettings()
+
+	// Mutate shared state under the lock: streaming/cron/notification goroutines
+	// read a.ctx and a.settings under a.mu, so writing them lock-free here is a
+	// data race.
 	a.mu.Lock()
+	a.ctx = ctx
+	var toPersist AppSettings
+	persist := false
+	if loadErr == nil {
+		loaded.ToolRepositories = a.syncToolRepositorySkills(loaded.Cwd, loaded.ToolRepositories)
+		a.settings = loaded
+		toPersist = loaded
+		persist = true
+	}
 	a.configurePermissionManagerLocked()
+	mem := a.memory
 	a.mu.Unlock()
+
+	// Cross-service calls and file I/O run outside the lock.
+	if persist {
+		if mem != nil {
+			mem.UpdateSettings(memorySettingsForService(toPersist))
+		}
+		_ = a.saveSettings(toPersist)
+	}
 
 	// Bring up MCP servers and the plugin subsystem (non-blocking).
 	a.initMCPAndPlugins(ctx)
@@ -560,18 +574,24 @@ func (a *Service) handleGoalCommandTurn(sessionID, prompt string) (SessionTurnRe
 
 func (a *Service) applyGoalCommand(args string) string {
 	goal, shouldSet, action := state.ParseGoalCommand(args)
+	a.mu.Lock()
+	manager := a.goalManager
+	a.mu.Unlock()
+	if manager == nil {
+		return "Goal manager is not available."
+	}
 	switch action {
 	case "clear":
-		a.goalManager.Clear()
+		manager.Clear()
 		return "Goal cleared."
 	case "status":
-		if current, ok := a.goalManager.Current(); ok {
+		if current, ok := manager.Current(); ok {
 			return fmt.Sprintf("Active goal: %s (%s)", current.Text, current.Mode)
 		}
 		return "No active goal."
 	default:
 		if shouldSet {
-			a.goalManager.Set(goal)
+			manager.Set(goal)
 			return fmt.Sprintf("Goal set: %s", goal.Text)
 		}
 		return "Usage: /goal <keyword>, /goal regex:<pattern>, /goal cmd:<command>, /goal status, /goal clear"
@@ -989,27 +1009,12 @@ func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolReposit
 		a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已启用", false, &repo, nil)
 		return repo, nil
 	}
-	if !repo.Installed {
-		repo.Error = ""
-		repo.Installed = false
-		a.mu.Lock()
-		for i := range a.settings.ToolRepositories {
-			if a.settings.ToolRepositories[i].ID == id {
-				a.settings.ToolRepositories[i] = repo
-				break
-			}
-		}
-		err := a.saveSettings(a.settings)
-		a.mu.Unlock()
-		if err != nil {
-			return repo, err
-		}
-		a.startToolRepositorySkillJob(repo, "enable")
-		return repo, nil
-	}
+	// Not installed yet: the cached-skill enable did not yield a skill file, so
+	// persist the state and kick off the async skill-creation job. (This is the
+	// complement of the repo.Installed branch above, which already returned; the
+	// previous code had an unreachable duplicate block here.)
 	repo.Error = ""
-	a.emitToolRepositoryProgress(repo.ID, "state", "正在保存启用状态...", true, nil, nil)
-
+	repo.Installed = false
 	a.mu.Lock()
 	for i := range a.settings.ToolRepositories {
 		if a.settings.ToolRepositories[i].ID == id {
@@ -1022,11 +1027,7 @@ func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolReposit
 	if err != nil {
 		return repo, err
 	}
-	if repo.Error != "" {
-		a.emitToolRepositoryProgress(repo.ID, "error", "工具 Skill 创建失败", false, &repo, errors.New(repo.Error))
-	} else {
-		a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已启用", false, &repo, nil)
-	}
+	a.startToolRepositorySkillJob(repo, "enable")
 	return repo, nil
 }
 

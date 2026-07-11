@@ -79,6 +79,12 @@ func (m *WorktreeManager) Remove(ctx context.Context, cwd, path string, force bo
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
+	// Constrain removal to the repository tree. Without this, a crafted relative
+	// path like "../../outside" resolves outside the repo and could target an
+	// unrelated directory.
+	if !pathWithinRepo(root, path) {
+		return fmt.Errorf("worktree path is outside the repository: %s", path)
+	}
 	if !force {
 		status, err := runGit(ctx, path, "status", "--porcelain=v1")
 		if err != nil {
@@ -95,6 +101,23 @@ func (m *WorktreeManager) Remove(ctx context.Context, cwd, path string, force bo
 	args = append(args, path)
 	_, err = runGit(ctx, root, args...)
 	return err
+}
+
+// pathWithinRepo reports whether target resolves inside repoRoot (or equals it).
+func pathWithinRepo(repoRoot, target string) bool {
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
 }
 
 // List returns all git worktrees for the repository.

@@ -27,6 +27,14 @@ const (
 	OAuthOrgNotAllowedErrorMessage         = "Your account does not have access to AutoPentest Go. Please run /login."
 )
 
+// Error-classification patterns compiled once at package load rather than on
+// every error (these run on a hot path during retries/classification).
+var (
+	rePromptTooLong = regexp.MustCompile(`(?i)prompt is too long[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)`)
+	rePDFPages      = regexp.MustCompile(`maximum of \d+ PDF pages`)
+	reJSONMessage   = regexp.MustCompile(`"message"\s*:\s*"([^"]*)"`)
+)
+
 // APIError represents an API error with status code and message.
 // The NestedError field holds nested error structures from deserialized JSON.
 type APIError struct {
@@ -127,8 +135,7 @@ func IsPromptTooLongMessage(msg *AssistantAPIErrorMessage) bool {
 // ParsePromptTooLongTokenCounts extracts token counts from a prompt-too-long error message.
 func ParsePromptTooLongTokenCounts(rawMessage string) (actualTokens, limitTokens int) {
 	// Match pattern like "prompt is too long: 137500 tokens > 135000 maximum"
-	re := regexp.MustCompile(`(?i)prompt is too long[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)`)
-	matches := re.FindStringSubmatch(rawMessage)
+	matches := rePromptTooLong.FindStringSubmatch(rawMessage)
 	if len(matches) >= 3 {
 		actual, _ := strconv.Atoi(matches[1])
 		limit, _ := strconv.Atoi(matches[2])
@@ -153,7 +160,7 @@ func GetPromptTooLongTokenGap(msg *AssistantAPIErrorMessage) int {
 func IsMediaSizeError(raw string) bool {
 	return (strings.Contains(raw, "image exceeds") && strings.Contains(raw, "maximum")) ||
 		(strings.Contains(raw, "image dimensions exceed") && strings.Contains(raw, "many-image")) ||
-		regexp.MustCompile(`maximum of \d+ PDF pages`).MatchString(raw)
+		rePDFPages.MatchString(raw)
 }
 
 // IsMediaSizeErrorMessage checks if an assistant message is a media size error.
@@ -285,7 +292,7 @@ func handleBadRequestError(err *APIError, model string, isNonInteractive bool) *
 	}
 
 	// PDF errors
-	if regexp.MustCompile(`maximum of \d+ PDF pages`).MatchString(msg) {
+	if rePDFPages.MatchString(msg) {
 		return &AssistantAPIErrorMessage{
 			Content:      GetPdfTooLargeErrorMessage(isNonInteractive),
 			Error:        AssistantMessageErrorInvalidRequest,
@@ -404,8 +411,7 @@ func handleNotFoundError(err *APIError, model string, isNonInteractive bool) *As
 
 // extractJSONMessage extracts the message field from a JSON string.
 func extractJSONMessage(jsonStr string) string {
-	re := regexp.MustCompile(`"message"\s*:\s*"([^"]*)"`)
-	matches := re.FindStringSubmatch(jsonStr)
+	matches := reJSONMessage.FindStringSubmatch(jsonStr)
 	if len(matches) >= 2 {
 		return matches[1]
 	}
@@ -540,7 +546,7 @@ func classifyBadRequest(msg string) string {
 	if strings.Contains(msgLower, "prompt is too long") {
 		return "prompt_too_long"
 	}
-	if regexp.MustCompile(`maximum of \d+ PDF pages`).MatchString(msg) {
+	if rePDFPages.MatchString(msg) {
 		return "pdf_too_large"
 	}
 	if strings.Contains(msg, "The PDF specified is password protected") {

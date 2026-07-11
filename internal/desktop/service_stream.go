@@ -34,7 +34,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, a))
 	registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, a))
 	registry.Register(tools.NewSendMessageTool(a.teammateBus))
-	registry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(sessionID, turnID)))
+	teamCreate := tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(sessionID, turnID))
+	teamCreate.SetBackgroundContext(a.backgroundContext())
+	registry.Register(teamCreate)
 	registry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
 	registry.Register(tools.NewCronCreateTool(a.cronScheduler))
 	registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
@@ -167,7 +169,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 			MaxTokens: 4096,
 			Messages:  preparedMessages,
 			System:    a.desktopSystemPrompt(settings, mode),
-			Tools:     agentloop.ToolsForAPI(registry.List(), settings.Cwd),
+			Tools:     agentloop.ToolsForAPI(ctx, registry.List(), settings.Cwd),
 		}
 
 		sink := a.streamTurnSink(ctx, sessionID, turnID, run.ID, assistantID, turn)
@@ -776,7 +778,9 @@ func (a *Service) newSubAgentRunner(sessionID, turnID string) tools.AgentRunner 
 		registry.Register(tools.NewSendMessageTool(a.teammateBus))
 		registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
 		registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))
-		registry.Register(tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(sessionID, turnID+"-team")))
+		teamCreate := tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(sessionID, turnID+"-team"))
+		teamCreate.SetBackgroundContext(a.backgroundContext())
+		registry.Register(teamCreate)
 		registry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
 		registry.Register(tools.NewCronCreateTool(a.cronScheduler))
 		registry.Register(tools.NewCronDeleteTool(a.cronScheduler))

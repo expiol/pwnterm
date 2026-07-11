@@ -130,16 +130,33 @@ func (s *Service) ClearHistory() error {
 	s.currentID = ""
 	s.mu.Unlock()
 	ctx := context.Background()
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM memory_fts`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM memory_vec`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM summary_vec`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM memories`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM session_summaries`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM messages`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM run_observations`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM task_runs`)
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions`)
-	return err
+	// Clear every table that can hold session-derived or sensitive data. Missing
+	// any of these leaves evidence, tool artifacts, usage, or audit trails on
+	// disk after the user asked to wipe history. Statements are literals (no
+	// concatenation) so this stays injection-free.
+	statements := []string{
+		`DELETE FROM memory_fts`,
+		`DELETE FROM memory_vec`,
+		`DELETE FROM summary_vec`,
+		`DELETE FROM memories`,
+		`DELETE FROM memory_edges`,
+		`DELETE FROM memory_audit`,
+		`DELETE FROM session_summaries`,
+		`DELETE FROM message_artifacts`,
+		`DELETE FROM messages`,
+		`DELETE FROM evidence_entries`,
+		`DELETE FROM usage_events`,
+		`DELETE FROM run_observations`,
+		`DELETE FROM task_runs`,
+		`DELETE FROM sessions`,
+	}
+	var firstErr error
+	for _, stmt := range statements {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("clear history (%s): %w", stmt, err)
+		}
+	}
+	return firstErr
 }
 
 func (s *Service) CurrentSessionID() string {

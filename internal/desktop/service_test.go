@@ -967,7 +967,7 @@ description: Use security tools
 	}
 
 	registry := tools.NewToolRegistry()
-	definitions := agentloop.ToolsForAPI(registry.List(), tmp)
+	definitions := agentloop.ToolsForAPI(context.Background(), registry.List(), tmp)
 	for _, definition := range definitions {
 		if definition.Name != "Skill" {
 			continue
@@ -982,7 +982,7 @@ description: Use security tools
 
 func TestDesktopToolsForAPIExcludesRemovedDefaultTools(t *testing.T) {
 	tmp := t.TempDir()
-	definitions := agentloop.ToolsForAPI(tools.NewToolRegistry().List(), tmp)
+	definitions := agentloop.ToolsForAPI(context.Background(), tools.NewToolRegistry().List(), tmp)
 
 	got := make(map[string]bool, len(definitions))
 	for _, definition := range definitions {

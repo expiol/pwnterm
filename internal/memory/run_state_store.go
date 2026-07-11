@@ -50,11 +50,16 @@ func (m *sqliteTaskRunManager) AddObservation(ctx context.Context, runID string,
 	if err := m.ensureSchema(ctx); err != nil {
 		return nil // keep the cached observation even if persistence is unavailable
 	}
+	// Redact secrets before they touch disk. The in-memory observation keeps the
+	// raw text so the live run/digest can still use it; only the durable copy is
+	// scrubbed so tool output never lands in SQLite in cleartext.
+	toolInput := RedactSensitiveText(obs.ToolInput)
+	text := RedactSensitiveText(obs.Text)
 	_, _ = m.db.ExecContext(ctx, `INSERT INTO run_observations(run_id, session_id, type, role, tool_name, tool_input, text, target, severity, timestamp) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		runID, m.sessionForRun(runID), obs.Type, obs.Role, obs.ToolName, obs.ToolInput, obs.Text, obs.Target, obs.Severity, obs.Timestamp)
+		runID, m.sessionForRun(runID), obs.Type, obs.Role, obs.ToolName, toolInput, text, obs.Target, obs.Severity, obs.Timestamp)
 	_, _ = m.db.ExecContext(ctx, `UPDATE task_runs SET updated_at = ? WHERE id = ?`, obs.Timestamp, runID)
 	if obs.Type == ObservationFinalAnswer {
-		_, _ = m.db.ExecContext(ctx, `UPDATE task_runs SET final_answer = ? WHERE id = ?`, obs.Text, runID)
+		_, _ = m.db.ExecContext(ctx, `UPDATE task_runs SET final_answer = ? WHERE id = ?`, text, runID)
 	}
 	return nil
 }
@@ -79,8 +84,8 @@ func (m *sqliteTaskRunManager) CompleteRun(ctx context.Context, runID string, fi
 	now := time.Now().UnixMilli()
 	if strings.TrimSpace(finalAnswer) != "" {
 		_, _ = m.db.ExecContext(ctx, `INSERT INTO run_observations(run_id, session_id, type, role, tool_name, tool_input, text, target, severity, timestamp) VALUES(?, ?, ?, ?, '', '', ?, '', '', ?)`,
-			runID, m.sessionForRun(runID), ObservationFinalAnswer, "assistant", compactObservationText(finalAnswer), now)
-		_, _ = m.db.ExecContext(ctx, `UPDATE task_runs SET final_answer = ? WHERE id = ?`, compactMemoryText(finalAnswer), runID)
+			runID, m.sessionForRun(runID), ObservationFinalAnswer, "assistant", RedactSensitiveText(compactObservationText(finalAnswer)), now)
+		_, _ = m.db.ExecContext(ctx, `UPDATE task_runs SET final_answer = ? WHERE id = ?`, RedactSensitiveText(compactMemoryText(finalAnswer)), runID)
 	}
 	_, _ = m.db.ExecContext(ctx, `UPDATE task_runs SET completed = 1, updated_at = ? WHERE id = ?`, now, runID)
 	return nil

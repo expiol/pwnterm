@@ -31,7 +31,8 @@ model.
 
 ### Desktop app
 
-The desktop app is built with Wails and a Vite frontend.
+The desktop app is built with Wails and a Vite-bundled vanilla TypeScript/JS
+frontend (no UI framework).
 
 It supports persistent chat sessions, streaming responses, attachments,
 permission prompts, evidence capture, memory management, token usage views, cron

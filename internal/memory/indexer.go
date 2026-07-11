@@ -27,8 +27,13 @@ func (i *sqliteIndexer) IndexMemory(ctx context.Context, entry Entry) error {
 	if i == nil || i.service == nil {
 		return nil
 	}
-	_, _ = i.service.db.ExecContext(ctx, `DELETE FROM memory_fts WHERE memory_id = ?`, entry.ID)
-	_, _ = i.service.db.ExecContext(ctx, `INSERT INTO memory_fts(memory_id, text, summary, evidence) VALUES(?, ?, ?, ?)`, entry.ID, entry.Text, entry.Summary, entry.Evidence)
+	// Keep the FTS row in step with the memories row. Do the delete+insert in a
+	// transaction so the lexical index can't be left half-updated, and surface
+	// failures instead of dropping them silently.
+	if err := i.reindexFTS(ctx, entry); err != nil {
+		utils.Warnf("memory FTS index failed for %s: %v", entry.ID, err)
+		return err
+	}
 	if i.service.embedding == nil || i.service.vectorStore == nil {
 		return nil
 	}
@@ -46,6 +51,21 @@ func (i *sqliteIndexer) IndexMemory(ctx context.Context, entry Entry) error {
 		utils.Warnf("memory vector upsert failed for %s: %v", entry.ID, err)
 	}
 	return nil
+}
+
+func (i *sqliteIndexer) reindexFTS(ctx context.Context, entry Entry) error {
+	tx, err := i.service.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM memory_fts WHERE memory_id = ?`, entry.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts(memory_id, text, summary, evidence) VALUES(?, ?, ?, ?)`, entry.ID, entry.Text, entry.Summary, entry.Evidence); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (i *sqliteIndexer) DeleteMemoryIndex(ctx context.Context, memoryID string) error {

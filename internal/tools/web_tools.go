@@ -173,29 +173,44 @@ func isBlockedFetchIP(ip net.IP) bool {
 		ip.IsUnspecified()
 }
 
+// HTML-to-markdown patterns are compiled once at package load rather than on
+// every WebFetch conversion.
+var (
+	reHTMLScript = regexp.MustCompile(`<script[^>]*>.*?</script>`)
+	reHTMLStyle  = regexp.MustCompile(`<style[^>]*>.*?</style>`)
+	reHTMLH1     = regexp.MustCompile(`<h1[^>]*>(.*?)</h1>`)
+	reHTMLH2     = regexp.MustCompile(`<h2[^>]*>(.*?)</h2>`)
+	reHTMLH3     = regexp.MustCompile(`<h3[^>]*>(.*?)</h3>`)
+	reHTMLLink   = regexp.MustCompile(`<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>`)
+	reHTMLPara   = regexp.MustCompile(`</?p[^>]*>`)
+	reHTMLDiv    = regexp.MustCompile(`</?div[^>]*>`)
+	reHTMLTag    = regexp.MustCompile(`<[^>]+>`)
+	reHTMLBlanks = regexp.MustCompile(`\n{3,}`)
+)
+
 // htmlToMarkdown converts basic HTML to markdown-like format
 func htmlToMarkdown(html string) string {
 	// Remove scripts and styles
-	html = regexp.MustCompile(`<script[^>]*>.*?</script>`).ReplaceAllString(html, "")
-	html = regexp.MustCompile(`<style[^>]*>.*?</style>`).ReplaceAllString(html, "")
+	html = reHTMLScript.ReplaceAllString(html, "")
+	html = reHTMLStyle.ReplaceAllString(html, "")
 
 	// Convert headers
-	html = regexp.MustCompile(`<h1[^>]*>(.*?)</h1>`).ReplaceAllString(html, "# $1\n")
-	html = regexp.MustCompile(`<h2[^>]*>(.*?)</h2>`).ReplaceAllString(html, "## $1\n")
-	html = regexp.MustCompile(`<h3[^>]*>(.*?)</h3>`).ReplaceAllString(html, "### $1\n")
+	html = reHTMLH1.ReplaceAllString(html, "# $1\n")
+	html = reHTMLH2.ReplaceAllString(html, "## $1\n")
+	html = reHTMLH3.ReplaceAllString(html, "### $1\n")
 
 	// Convert links
-	html = regexp.MustCompile(`<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>`).ReplaceAllString(html, "[$2]($1)")
+	html = reHTMLLink.ReplaceAllString(html, "[$2]($1)")
 
 	// Convert paragraphs and divs
-	html = regexp.MustCompile(`</?p[^>]*>`).ReplaceAllString(html, "\n")
-	html = regexp.MustCompile(`</?div[^>]*>`).ReplaceAllString(html, "\n")
+	html = reHTMLPara.ReplaceAllString(html, "\n")
+	html = reHTMLDiv.ReplaceAllString(html, "\n")
 
 	// Remove remaining HTML tags
-	html = regexp.MustCompile(`<[^>]+>`).ReplaceAllString(html, "")
+	html = reHTMLTag.ReplaceAllString(html, "")
 
 	// Clean up whitespace
-	html = regexp.MustCompile(`\n{3,}`).ReplaceAllString(html, "\n\n")
+	html = reHTMLBlanks.ReplaceAllString(html, "\n\n")
 	html = strings.TrimSpace(html)
 
 	return html

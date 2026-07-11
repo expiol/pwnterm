@@ -14,6 +14,22 @@ import (
 // This file holds the built-in filesystem tools: Read, Write, Edit and
 // MultiEdit. They share the BaseTool scaffolding defined in tools.go.
 
+// resolveToolPath resolves a possibly-relative path against the session working
+// directory so file tools act on the active workspace (e.g. after a worktree
+// switch) instead of the process cwd. Absolute paths and an empty cwd pass
+// through unchanged, matching resolveGlobSearchDir's behavior for Glob.
+func resolveToolPath(toolCtx *types.ToolContext, path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || filepath.IsAbs(trimmed) {
+		return path
+	}
+	cwd := strings.TrimSpace(cwdFromToolContext(toolCtx))
+	if cwd == "" {
+		return path
+	}
+	return filepath.Join(cwd, trimmed)
+}
+
 // FileReadTool reads file contents.
 type FileReadTool struct {
 	*BaseTool
@@ -42,9 +58,10 @@ func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
+	targetFile := resolveToolPath(toolCtx, input.TargetFile)
 
 	// Check file size
-	info, err := os.Stat(input.TargetFile)
+	info, err := os.Stat(targetFile)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to stat file: %w", err),
@@ -60,7 +77,7 @@ func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	}
 
 	// Read file
-	content, err := os.ReadFile(input.TargetFile)
+	content, err := os.ReadFile(targetFile)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to read file: %w", err),
@@ -133,9 +150,10 @@ func (t *FileWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 			ToolUseID: toolCtx.ToolUseId,
 		}, nil
 	}
+	filePath := resolveToolPath(toolCtx, input.FilePath)
 
 	// Create directory if needed
-	dir := filepath.Dir(input.FilePath)
+	dir := filepath.Dir(filePath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to create directory: %w", err),
@@ -144,7 +162,7 @@ func (t *FileWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	}
 
 	// Write file
-	err = writeFileAtomic(input.FilePath, []byte(input.Contents), 0644)
+	err = writeFileAtomic(filePath, []byte(input.Contents), 0644)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to write file: %w", err),
@@ -153,7 +171,7 @@ func (t *FileWriteTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	}
 
 	return &types.ToolResult{
-		Output:    fmt.Sprintf("Successfully wrote to %s", input.FilePath),
+		Output:    fmt.Sprintf("Successfully wrote to %s", filePath),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
 }
@@ -200,9 +218,10 @@ func (t *FileEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 			ToolUseID: toolCtx.ToolUseId,
 		}, nil
 	}
+	filePath := resolveToolPath(toolCtx, input.FilePath)
 
 	// Read file
-	content, err := readFileForEdit(input.FilePath)
+	content, err := readFileForEdit(filePath)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to read file: %w", err),
@@ -233,7 +252,7 @@ func (t *FileEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	}
 
 	// Write back
-	err = writeFileAtomic(input.FilePath, []byte(newContent), 0644)
+	err = writeFileAtomic(filePath, []byte(newContent), 0644)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to write file: %w", err),
@@ -242,7 +261,7 @@ func (t *FileEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	}
 
 	return &types.ToolResult{
-		Output:    fmt.Sprintf("Successfully edited %s", input.FilePath),
+		Output:    fmt.Sprintf("Successfully edited %s", filePath),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
 }
@@ -294,9 +313,10 @@ func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
+	filePath := resolveToolPath(toolCtx, input.FilePath)
 
 	// Read file
-	content, err := readFileForEdit(input.FilePath)
+	content, err := readFileForEdit(filePath)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to read file: %w", err),
@@ -339,7 +359,7 @@ func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	}
 
 	// Write back
-	err = writeFileAtomic(input.FilePath, []byte(result), 0644)
+	err = writeFileAtomic(filePath, []byte(result), 0644)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to write file: %w", err),
@@ -348,7 +368,7 @@ func (t *MultiEditTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	}
 
 	return &types.ToolResult{
-		Output:    fmt.Sprintf("Successfully applied %d edits to %s", editCount, input.FilePath),
+		Output:    fmt.Sprintf("Successfully applied %d edits to %s", editCount, filePath),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
 }

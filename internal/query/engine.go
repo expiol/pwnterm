@@ -177,13 +177,29 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 	for turnCount < maxTurns {
 		e.drainExternalMessages(output)
 
-		// Check for abort
-		if e.abortController.IsAborted() {
+		// Check for abort or external context cancellation. Emit an errored
+		// ResultMessage (not just an "interrupted" system note) so headless
+		// consumers like RunToCompletion treat a user cancel as a failure rather
+		// than a successful completion.
+		if e.abortController.IsAborted() || ctx.Err() != nil {
 			output <- SDKMessage{
 				Type:      "system",
 				Message:   map[string]string{"subtype": "interrupted"},
 				SessionID: e.sessionID,
 				UUID:      utils.GenerateUUID(),
+			}
+			output <- ResultMessage{
+				Type:          "result",
+				Subtype:       "interrupted",
+				IsError:       true,
+				DurationMs:    time.Since(e.startTime).Milliseconds(),
+				NumTurns:      turnCount,
+				SessionID:     e.sessionID,
+				TotalCostUsd:  e.calculateCost(),
+				Usage:         e.totalUsage,
+				FastModeState: "disabled",
+				Result:        "run interrupted before completion",
+				UUID:          utils.GenerateUUID(),
 			}
 			return
 		}
@@ -200,7 +216,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			MaxTokens: 4096,
 			Messages:  e.convertMessagesForAPI(),
 			System:    systemPrompt,
-			Tools:     e.convertToolsForAPI(),
+			Tools:     e.convertToolsForAPI(ctx),
 		}
 
 		// Configure thinking if enabled
@@ -232,6 +248,15 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			return
 		}
 		response := turnResult.Response
+		if response == nil {
+			output <- SDKMessage{
+				Type:      "system",
+				Message:   map[string]string{"subtype": "error", "error": "model returned an empty response"},
+				SessionID: e.sessionID,
+				UUID:      utils.GenerateUUID(),
+			}
+			return
+		}
 
 		// Update usage
 		e.totalUsage.InputTokens += response.Usage.InputTokens
@@ -522,8 +547,8 @@ func (e *QueryEngine) convertMessagesForAPI() []api.Message {
 
 // convertToolsForAPI converts internal tools to API format via the shared
 // agentloop projection.
-func (e *QueryEngine) convertToolsForAPI() []api.ToolDefinition {
-	return agentloop.ToolsForAPI(e.config.Tools, e.config.Cwd)
+func (e *QueryEngine) convertToolsForAPI(ctx context.Context) []api.ToolDefinition {
+	return agentloop.ToolsForAPI(ctx, e.config.Tools, e.config.Cwd)
 }
 
 // runToolUseBatch delegates tool calls to the shared services executor.

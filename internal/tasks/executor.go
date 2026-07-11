@@ -180,13 +180,21 @@ func (e *Executor) KillTask(taskID string) error {
 
 	cancel()
 
-	task := e.registry.Get(taskID)
-	if task != nil {
-		KillTask(task)
-		_ = e.saveTask(task)
-	}
-
-	return nil
+	// Apply the killed state through the registry write lock so it is ordered
+	// against any terminal update the handler goroutine writes as it unwinds
+	// from the cancel. Get()+saveTask() previously round-tripped a stale clone
+	// and could clobber (or be clobbered by) that update. Don't overwrite a
+	// status that already reached a terminal state.
+	return e.registry.Update(taskID, func(ts TaskState) TaskState {
+		base := ts.GetBase()
+		if base.Status == TaskStatusCompleted || base.Status == TaskStatusFailed || base.Status == TaskStatusKilled {
+			return ts
+		}
+		base.Status = TaskStatusKilled
+		now := time.Now()
+		base.EndTime = &now
+		return ts
+	})
 }
 
 // AgentHandler is a function that handles agent execution.
@@ -491,13 +499,23 @@ func (m *Manager) notifyTaskCreated(task TaskState) {
 	}
 }
 
-// notifyTaskKilled sends a task killed notification.
-func (m *Manager) notifyTaskKilled(task TaskState) {
-	notification := CreateNotification(task, "Task killed")
+// deliverNotification guarantees eventual delivery of a terminal notification
+// without blocking the caller. A plain non-blocking send drops the event when
+// the buffer is full, which for completion/killed means the background-agent
+// result is never injected. The fast path stays non-blocking; only a full
+// channel falls back to a goroutine that waits for the long-lived consumer to
+// drain.
+func (m *Manager) deliverNotification(notification TaskNotification) {
 	select {
 	case m.taskChan <- notification:
 	default:
+		go func() { m.taskChan <- notification }()
 	}
+}
+
+// notifyTaskKilled sends a task killed notification.
+func (m *Manager) notifyTaskKilled(task TaskState) {
+	m.deliverNotification(CreateNotification(task, "Task killed"))
 }
 
 // notifyTaskRetrieved sends a task retrieved notification.
@@ -519,60 +537,57 @@ func (m *Manager) notifyTaskRetrieved(task *LocalAgentTaskState) {
 
 func (m *Manager) notifyTaskCompleted(task *LocalAgentTaskState) {
 	task.Notified = true
-	notification := CreateNotification(task, "")
-	select {
-	case m.taskChan <- notification:
-	default:
-	}
+	m.deliverNotification(CreateNotification(task, ""))
 }
 
 // =============================================================================
 // Progress Tracking
 // =============================================================================
 
-// UpdateProgress updates the progress of a local agent task.
+// UpdateProgress updates the progress of a local agent task. The mutation runs
+// through registry.Update so it lands on the canonical record; the previous
+// Get()-then-mutate touched a throwaway clone and the progress was lost.
 func (m *Manager) UpdateProgress(taskID string, progress AgentProgress) error {
-	task := m.registry.Get(taskID)
-	if task == nil {
-		return fmt.Errorf("task %s not found", taskID)
+	var typeErr error
+	err := m.registry.Update(taskID, func(ts TaskState) TaskState {
+		agentTask, ok := ts.(*LocalAgentTaskState)
+		if !ok {
+			typeErr = fmt.Errorf("task %s is not a local agent task", taskID)
+			return ts
+		}
+		p := progress
+		agentTask.Progress = &p
+		return ts
+	})
+	if err != nil {
+		return err
 	}
-
-	agentTask, ok := task.(*LocalAgentTaskState)
-	if !ok {
-		return fmt.Errorf("task %s is not a local agent task", taskID)
-	}
-
-	agentTask.Progress = &progress
-	return nil
+	return typeErr
 }
 
 // AddToolActivity adds a tool activity to progress tracking.
 func (m *Manager) AddToolActivity(taskID string, activity ToolActivity) error {
-	task := m.registry.Get(taskID)
-	if task == nil {
-		return fmt.Errorf("task %s not found", taskID)
+	var typeErr error
+	err := m.registry.Update(taskID, func(ts TaskState) TaskState {
+		agentTask, ok := ts.(*LocalAgentTaskState)
+		if !ok {
+			typeErr = fmt.Errorf("task %s is not a local agent task", taskID)
+			return ts
+		}
+		if agentTask.Progress == nil {
+			agentTask.Progress = &AgentProgress{}
+		}
+		agentTask.Progress.ToolUseCount++
+		agentTask.Progress.RecentActivities = append(agentTask.Progress.RecentActivities, activity)
+		if len(agentTask.Progress.RecentActivities) > 10 {
+			agentTask.Progress.RecentActivities = agentTask.Progress.RecentActivities[len(agentTask.Progress.RecentActivities)-10:]
+		}
+		return ts
+	})
+	if err != nil {
+		return err
 	}
-
-	agentTask, ok := task.(*LocalAgentTaskState)
-	if !ok {
-		return fmt.Errorf("task %s is not a local agent task", taskID)
-	}
-
-	if agentTask.Progress == nil {
-		agentTask.Progress = &AgentProgress{}
-	}
-
-	agentTask.Progress.ToolUseCount++
-	agentTask.Progress.RecentActivities = append(
-		agentTask.Progress.RecentActivities,
-		activity,
-	)
-
-	if len(agentTask.Progress.RecentActivities) > 10 {
-		agentTask.Progress.RecentActivities = agentTask.Progress.RecentActivities[len(agentTask.Progress.RecentActivities)-10:]
-	}
-
-	return nil
+	return typeErr
 }
 
 // =============================================================================

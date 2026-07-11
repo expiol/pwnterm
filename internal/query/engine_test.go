@@ -299,7 +299,7 @@ func TestQueryEngineConvertToolsForAPIExcludesRemovedDefaultTools(t *testing.T) 
 		Cwd:   t.TempDir(),
 	})
 
-	definitions := engine.convertToolsForAPI()
+	definitions := engine.convertToolsForAPI(context.Background())
 	got := make(map[string]bool, len(definitions))
 	for _, definition := range definitions {
 		got[definition.Name] = true

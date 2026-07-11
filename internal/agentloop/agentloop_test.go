@@ -173,7 +173,7 @@ func TestToolsForAPIProjectsSchemaAndFallsBackToName(t *testing.T) {
 		fakeTool{name: "Beta", descErr: errors.New("no desc"), schema: types.ToolInputJSONSchema{}},
 	}
 
-	defs := ToolsForAPI(tools, "/tmp")
+	defs := ToolsForAPI(context.Background(), tools, "/tmp")
 	if len(defs) != 2 {
 		t.Fatalf("defs len = %d, want 2", len(defs))
 	}

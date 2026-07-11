@@ -354,7 +354,9 @@ func (c *OAuthClient) CheckAndRefreshOAuthTokenIfNeeded(ctx context.Context, for
 		return false, err
 	}
 
-	if freshTokens == nil || freshTokens.RefreshToken == "" || !IsOAuthTokenExpired(freshTokens.ExpiresAt) {
+	// When force is set (e.g. after a server 401 rejected a token we still think
+	// is valid locally), refresh regardless of the local expiry timestamp.
+	if freshTokens == nil || freshTokens.RefreshToken == "" || (!force && !IsOAuthTokenExpired(freshTokens.ExpiresAt)) {
 		return false, nil
 	}
 
@@ -373,7 +375,7 @@ func (c *OAuthClient) CheckAndRefreshOAuthTokenIfNeeded(ctx context.Context, for
 		return false, err
 	}
 
-	if lockedTokens == nil || lockedTokens.RefreshToken == "" || !IsOAuthTokenExpired(lockedTokens.ExpiresAt) {
+	if lockedTokens == nil || lockedTokens.RefreshToken == "" || (!force && !IsOAuthTokenExpired(lockedTokens.ExpiresAt)) {
 		return false, nil
 	}
 

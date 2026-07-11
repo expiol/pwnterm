@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 
 	internalapi "autopentest-go/internal/services/api"
 )
@@ -75,22 +76,56 @@ func (p *AnthropicProvider) StreamMessage(ctx context.Context, req MessageReques
 
 // StreamChunks sends a message request with provider-neutral streaming chunks.
 func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest, onChunk func(chunk StreamChunk) error) error {
-	toolInputs := make(map[int]struct {
+	type toolAccum struct {
 		id      string
 		name    string
 		partial string
-	})
-	return p.streamEvents(ctx, req, func(event StreamEvent) error {
+	}
+	toolInputs := make(map[int]*toolAccum)
+
+	// emitTool flushes one accumulated tool_use block and removes it so it is
+	// never emitted twice.
+	emitTool := func(idx int) error {
+		item := toolInputs[idx]
+		if item == nil {
+			return nil
+		}
+		delete(toolInputs, idx)
+		return onChunk(StreamChunk{
+			Type:      "tool_use",
+			Role:      "assistant",
+			ToolID:    item.id,
+			ToolName:  item.name,
+			ToolInput: json.RawMessage(defaultJSON(item.partial)),
+		})
+	}
+	// flushTools emits any tool blocks that never received a content_block_stop.
+	// Some gateways close the stream (or send message_stop) without per-block
+	// stops; without this, accumulated tool calls would be silently dropped.
+	flushTools := func() error {
+		if len(toolInputs) == 0 {
+			return nil
+		}
+		idxs := make([]int, 0, len(toolInputs))
+		for idx := range toolInputs {
+			idxs = append(idxs, idx)
+		}
+		sort.Ints(idxs)
+		for _, idx := range idxs {
+			if err := emitTool(idx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	err := p.streamEvents(ctx, req, func(event StreamEvent) error {
 		switch event.Type {
 		case "message_start":
 			return onChunk(StreamChunk{Type: "start", Role: "assistant"})
 		case "content_block_start":
 			if event.ContentBlock != nil && event.ContentBlock.Type == "tool_use" {
-				toolInputs[event.Index] = struct {
-					id      string
-					name    string
-					partial string
-				}{id: event.ContentBlock.ID, name: event.ContentBlock.Name}
+				toolInputs[event.Index] = &toolAccum{id: event.ContentBlock.ID, name: event.ContentBlock.Name}
 			}
 		case "content_block_delta":
 			if event.Delta == nil {
@@ -100,29 +135,32 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 				return onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: event.Delta.Text})
 			}
 			if event.Delta.PartialJSON != "" {
-				item := toolInputs[event.Index]
-				item.partial += event.Delta.PartialJSON
-				toolInputs[event.Index] = item
+				if item := toolInputs[event.Index]; item != nil {
+					item.partial += event.Delta.PartialJSON
+				}
 			}
 		case "content_block_stop":
-			if item, ok := toolInputs[event.Index]; ok {
-				return onChunk(StreamChunk{
-					Type:      "tool_use",
-					Role:      "assistant",
-					ToolID:    item.id,
-					ToolName:  item.name,
-					ToolInput: json.RawMessage(defaultJSON(item.partial)),
-				})
-			}
+			return emitTool(event.Index)
 		case "message_delta":
 			if event.Delta != nil && event.Delta.StopReason != "" {
+				if err := flushTools(); err != nil {
+					return err
+				}
 				return onChunk(StreamChunk{Type: "stop", Role: "assistant", StopReason: event.Delta.StopReason})
 			}
 		case "message_stop":
+			if err := flushTools(); err != nil {
+				return err
+			}
 			return onChunk(StreamChunk{Type: "stop", Role: "assistant"})
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// Final safety net: the stream may have ended cleanly without a message_stop.
+	return flushTools()
 }
 
 func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {

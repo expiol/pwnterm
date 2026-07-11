@@ -271,6 +271,28 @@ type TeamCreateTool struct {
 	teamManager *tasks.TeamManager
 	bus         *tasks.TeammateBus
 	runner      AgentRunner
+	// baseCtx bounds teammate execution to the app/session lifetime so teammates
+	// are cancelled at shutdown instead of outliving the process. Mirrors
+	// AgentTool.baseCtx; nil falls back to context.Background().
+	baseCtx context.Context
+}
+
+// maxTeammatesPerTeam caps how many background teammates a single TeamCreate
+// call may spawn, so one tool call cannot exhaust API quota, CPU, or file
+// descriptors by launching an unbounded number of agent loops at once.
+const maxTeammatesPerTeam = 8
+
+// SetBackgroundContext injects an app-lifetime context used as the parent for
+// teammate runs.
+func (t *TeamCreateTool) SetBackgroundContext(ctx context.Context) {
+	t.baseCtx = ctx
+}
+
+func (t *TeamCreateTool) backgroundContext() context.Context {
+	if t.baseCtx != nil {
+		return t.baseCtx
+	}
+	return context.Background()
 }
 
 func NewTeamCreateTool(manager *tasks.Manager, teamManager *tasks.TeamManager, bus *tasks.TeammateBus, runner AgentRunner) *TeamCreateTool {
@@ -319,6 +341,9 @@ func (t *TeamCreateTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 	if len(input.Teammates) == 0 {
 		return &types.ToolResult{Error: fmt.Errorf("teammates is required"), ToolUseID: toolUseID(toolCtx)}, nil
 	}
+	if len(input.Teammates) > maxTeammatesPerTeam {
+		return &types.ToolResult{Error: fmt.Errorf("too many teammates: %d (max %d per team)", len(input.Teammates), maxTeammatesPerTeam), ToolUseID: toolUseID(toolCtx)}, nil
+	}
 
 	var taskIDs []string
 	var lines []string
@@ -339,7 +364,7 @@ func (t *TeamCreateTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 		runner := t.runner
 		agentName := name
 		taskPrompt := task.Prompt
-		if err := t.manager.StartExecution(context.Background(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
+		if err := t.manager.StartExecution(t.backgroundContext(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
 			return runner(execCtx, agentName, taskPrompt)
 		}); err != nil {
 			return &types.ToolResult{Error: err, ToolUseID: toolUseID(toolCtx)}, nil
@@ -459,6 +484,12 @@ func (t *CronCreateTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 	}
 	if t.scheduler == nil {
 		return &types.ToolResult{Error: fmt.Errorf("cron scheduler is not configured"), ToolUseID: toolUseID(toolCtx)}, nil
+	}
+	if strings.TrimSpace(input.Schedule) == "" {
+		return &types.ToolResult{Error: fmt.Errorf("schedule is required"), ToolUseID: toolUseID(toolCtx)}, nil
+	}
+	if strings.TrimSpace(input.Command) == "" && strings.TrimSpace(input.AgentPrompt) == "" {
+		return &types.ToolResult{Error: fmt.Errorf("command or agent_prompt is required so the task has something to run"), ToolUseID: toolUseID(toolCtx)}, nil
 	}
 	task, err := t.scheduler.Create(services.CronTask{
 		Name:        input.Name,

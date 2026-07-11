@@ -202,10 +202,10 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
 
-	searchPath := input.Path
-	if searchPath == "" {
-		searchPath = "."
-	}
+	// Resolve the search path against the session working directory so grep runs
+	// against the active workspace (e.g. after a worktree switch) rather than the
+	// process cwd, matching Glob's behavior.
+	searchPath := resolveGlobSearchDir(input.Path, toolCtx)
 
 	// Build grep command
 	args_ := []string{"--no-heading", "--with-filename", "--line-number"}

@@ -20,14 +20,16 @@ func formatAPIError(provider string, err error) error {
 	if errors.As(err, &cannotRetry) && cannotRetry.OriginalError != nil {
 		err = cannotRetry.OriginalError
 	}
+	// Wrap with %w so callers can still errors.Is/errors.As the underlying
+	// *APIError, ErrStreamInterrupted, etc. through the provider-prefixed error.
 	var apiErr *internalapi.APIError
 	if errors.As(err, &apiErr) {
 		if apiErr.Message != "" {
-			return fmt.Errorf("%s API error: %s", provider, apiErr.Message)
+			return fmt.Errorf("%s API error: %s: %w", provider, apiErr.Message, err)
 		}
-		return fmt.Errorf("%s API error: %d", provider, apiErr.Status)
+		return fmt.Errorf("%s API error (status %d): %w", provider, apiErr.Status, err)
 	}
-	return err
+	return fmt.Errorf("%s API error: %w", provider, err)
 }
 
 func trimTrailingSlash(value string) string {

@@ -74,6 +74,11 @@ func (s *CronScheduler) Start() error {
 	if s.started {
 		return nil
 	}
+	// A prior Stop cancelled s.ctx permanently. Recreate it on (re)start so
+	// scheduled tasks do not immediately fail on an already-cancelled context.
+	if s.ctx == nil || s.ctx.Err() != nil {
+		s.ctx, s.cancel = context.WithCancel(context.Background())
+	}
 	if err := s.loadLocked(); err != nil {
 		return err
 	}
@@ -198,11 +203,22 @@ func (s *CronScheduler) runTask(id string) {
 	}
 
 	var err error
-	if task.AgentPrompt != "" && s.runner != nil {
-		err = s.runner(baseCtx, task)
-	} else if task.Command != "" {
-		err = runCronCommand(baseCtx, task)
-	}
+	func() {
+		// Recover so a panicking task cannot poison the shared cron worker chain.
+		// The runner receives the scheduler-lifetime context directly (cancelled
+		// on Stop); shell commands are additionally bounded by runCronCommand's
+		// own per-run timeout.
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("cron task %q panicked: %v", id, r)
+			}
+		}()
+		if task.AgentPrompt != "" && s.runner != nil {
+			err = s.runner(baseCtx, task)
+		} else if task.Command != "" {
+			err = runCronCommand(baseCtx, task)
+		}
+	}()
 
 	s.mu.Lock()
 	task = s.tasks[id]

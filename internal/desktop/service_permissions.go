@@ -292,7 +292,11 @@ func (a *Service) classifyToolRisk(toolName string, input json.RawMessage) (type
 			Command string `json:"command"`
 		}
 		if err := json.Unmarshal(input, &args); err == nil {
+			// permissionManager is swapped under a.mu by
+			// configurePermissionManagerLocked, so read it under the lock.
+			a.mu.Lock()
 			manager := a.permissionManager
+			a.mu.Unlock()
 			if manager == nil {
 				manager = utils.NewPermissionManager()
 			}

@@ -18,7 +18,10 @@ import (
 // ToolsForAPI converts canonical internal tools into provider-neutral tool
 // definitions. It is the single source of truth for the schema/description
 // projection previously implemented separately by the CLI and desktop loops.
-func ToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition {
+func ToolsForAPI(ctx context.Context, toolList []types.Tool, cwd string) []api.ToolDefinition {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	definitions := make([]api.ToolDefinition, 0, len(toolList))
 	for _, tool := range toolList {
 		schema := tool.InputSchema()
@@ -32,7 +35,7 @@ func ToolsForAPI(toolList []types.Tool, cwd string) []api.ToolDefinition {
 		if len(schema.Required) > 0 {
 			inputSchema["required"] = schema.Required
 		}
-		description, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: cwd})
+		description, err := tool.Description(ctx, nil, types.ToolOptions{Cwd: cwd})
 		if err != nil {
 			description = tool.Name()
 		}

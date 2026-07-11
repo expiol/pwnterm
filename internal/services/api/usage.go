@@ -65,13 +65,16 @@ type UsageService struct {
 	httpClient    *http.Client
 }
 
+// sharedUtilizationClient is reused by the package-level FetchUtilization
+// helpers so repeated usage polling reuses connections instead of allocating a
+// fresh client (and connection pool) on every call.
+var sharedUtilizationClient = &http.Client{Timeout: 10 * time.Second}
+
 // NewUsageService creates a new usage service.
 func NewUsageService() *UsageService {
 	return &UsageService{
 		cacheDuration: 5 * time.Minute,
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		httpClient:    sharedUtilizationClient,
 	}
 }
 
@@ -169,10 +172,8 @@ func FetchUtilization(apiKey, oauthToken string, isSubscriber bool) (*Utilizatio
 		req.Header.Set(key, value)
 	}
 
-	// Create client with timeout
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-	}
+	// Reuse the shared client so connections are pooled across polls.
+	client := sharedUtilizationClient
 
 	// Make request
 	resp, err := client.Do(req)
@@ -235,9 +236,7 @@ func FetchUtilizationWithContext(ctx context.Context, apiKey, oauthToken string,
 	}
 
 	// Create client with timeout
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
+	client := sharedUtilizationClient
 
 	// Make request
 	resp, err := client.Do(req)

@@ -315,6 +315,13 @@ func GetCompactPrompt(customInstructions *string) string {
 	return prompt
 }
 
+// Compiled once at package load rather than on every FormatCompactSummary call.
+var (
+	compactAnalysisRegex   = regexp.MustCompile(`(?s)<analysis>.*?</analysis>`)
+	compactSummaryRegex    = regexp.MustCompile(`(?s)<summary>(.*?)</summary>`)
+	compactWhitespaceRegex = regexp.MustCompile(`\n\n+`)
+)
+
 // FormatCompactSummary formats the compact summary by stripping the <analysis>
 // drafting scratchpad and replacing <summary> XML tags with readable section headers.
 func FormatCompactSummary(summary string) string {
@@ -322,19 +329,16 @@ func FormatCompactSummary(summary string) string {
 
 	// Strip analysis section — it's a drafting scratchpad that improves summary
 	// quality but has no informational value once the summary is written.
-	analysisRegex := regexp.MustCompile(`(?s)<analysis>.*?</analysis>`)
-	formattedSummary = analysisRegex.ReplaceAllString(formattedSummary, "")
+	formattedSummary = compactAnalysisRegex.ReplaceAllString(formattedSummary, "")
 
 	// Extract and format summary section
-	summaryRegex := regexp.MustCompile(`(?s)<summary>(.*?)</summary>`)
-	if match := summaryRegex.FindStringSubmatch(formattedSummary); match != nil {
+	if match := compactSummaryRegex.FindStringSubmatch(formattedSummary); match != nil {
 		content := strings.TrimSpace(match[1])
-		formattedSummary = summaryRegex.ReplaceAllString(formattedSummary, fmt.Sprintf("Summary:\n%s", content))
+		formattedSummary = compactSummaryRegex.ReplaceAllString(formattedSummary, fmt.Sprintf("Summary:\n%s", content))
 	}
 
 	// Clean up extra whitespace between sections
-	whitespaceRegex := regexp.MustCompile(`\n\n+`)
-	formattedSummary = whitespaceRegex.ReplaceAllString(formattedSummary, "\n\n")
+	formattedSummary = compactWhitespaceRegex.ReplaceAllString(formattedSummary, "\n\n")
 
 	return strings.TrimSpace(formattedSummary)
 }

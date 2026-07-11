@@ -139,8 +139,17 @@ var keyedSecretPatterns = []*regexp.Regexp{
 
 var standaloneSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)bearer\s+[a-z0-9._\-]{12,}`),
+	regexp.MustCompile(`(?i)basic\s+[a-z0-9+/]{16,}={0,2}`),
 	regexp.MustCompile(`(?i)\b(?:sk|tp)-[a-z0-9._\-]{16,}\b`),
 	regexp.MustCompile(`(?i)\bgh[pousr]_[a-z0-9_]{20,}\b`),
+	// AWS long-term / temporary access key IDs.
+	regexp.MustCompile(`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA)[0-9A-Z]{16}\b`),
+	// Slack bot/user/app/refresh tokens.
+	regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{10,}\b`),
+	// Google API keys.
+	regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`),
+	// JSON Web Tokens (header.payload.signature).
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+`),
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`),
 }
 

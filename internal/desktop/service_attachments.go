@@ -305,6 +305,44 @@ func runTesseract(path, language string) (string, error) {
 	return sanitizeAttachmentText(output), nil
 }
 
+// maxOOXMLEntryBytes bounds how many uncompressed bytes we read from a single
+// OOXML zip entry. A small .docx/.xlsx/.pptx can otherwise be a zip bomb whose
+// entries expand to gigabytes during XML parsing.
+const maxOOXMLEntryBytes = 64 * 1024 * 1024
+
+var errOOXMLEntryTooLarge = fmt.Errorf("office document part exceeds %d bytes", maxOOXMLEntryBytes)
+
+// zipEntryLimitReader wraps a zip entry reader and fails (instead of silently
+// truncating) once the decompressed output exceeds the cap.
+type zipEntryLimitReader struct {
+	rc        io.ReadCloser
+	remaining int64
+}
+
+func (z *zipEntryLimitReader) Read(p []byte) (int, error) {
+	if z.remaining <= 0 {
+		return 0, errOOXMLEntryTooLarge
+	}
+	if int64(len(p)) > z.remaining {
+		p = p[:z.remaining]
+	}
+	n, err := z.rc.Read(p)
+	z.remaining -= int64(n)
+	return n, err
+}
+
+func (z *zipEntryLimitReader) Close() error { return z.rc.Close() }
+
+// openZipEntryLimited opens a zip entry with a hard cap on decompressed bytes.
+func openZipEntryLimited(file *zip.File) (io.ReadCloser, error) {
+	rc, err := file.Open()
+	if err != nil {
+		return nil, err
+	}
+	// +1 so a part exactly at the cap still reads cleanly; only genuine overflow errors.
+	return &zipEntryLimitReader{rc: rc, remaining: maxOOXMLEntryBytes + 1}, nil
+}
+
 func extractOfficeOpenXMLText(path string) (string, error) {
 	reader, err := zip.OpenReader(path)
 	if err != nil {
@@ -403,7 +441,7 @@ func readXlsxSharedStrings(files []*zip.File) ([]string, error) {
 }
 
 func extractXlsxSheetText(file *zip.File, sharedStrings []string) (string, error) {
-	reader, err := file.Open()
+	reader, err := openZipEntryLimited(file)
 	if err != nil {
 		return "", err
 	}
@@ -465,7 +503,7 @@ func extractXlsxSheetText(file *zip.File, sharedStrings []string) (string, error
 }
 
 func extractXMLText(file *zip.File, textElements map[string]bool) (string, error) {
-	reader, err := file.Open()
+	reader, err := openZipEntryLimited(file)
 	if err != nil {
 		return "", err
 	}

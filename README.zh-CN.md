@@ -21,7 +21,7 @@ AutoPentest Go 是面向授权攻防安全与安全工程的智能体工作台�
 
 ### 桌面应用
 
-桌面应用使用 Wails 与 Vite 前端构建。
+桌面应用使用 Wails 构建，前端为 Vite 打包的原生 TypeScript/JS（不依赖 UI 框架）。
 
 它支持持久化会话、流式响应、附件、权限确认、证据捕获、记忆管理、token 用量视图、cron 任务、MCP server 与工具仓库管理。
 
