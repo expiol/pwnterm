@@ -24,6 +24,10 @@ type VectorStore interface {
 	Available() bool
 }
 
+type summaryVectorDeleter interface {
+	DeleteSummary(ctx context.Context, summaryID string) error
+}
+
 type LocalVectorStore struct {
 	db         *sql.DB
 	dimensions int
@@ -75,6 +79,14 @@ func (s *LocalVectorStore) DeleteMemory(ctx context.Context, memoryID string) er
 		return nil
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM memory_vec WHERE memory_id = ?`, memoryID)
+	return err
+}
+
+func (s *LocalVectorStore) DeleteSummary(ctx context.Context, summaryID string) error {
+	if !s.Available() {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM summary_vec WHERE summary_id = ?`, summaryID)
 	return err
 }
 

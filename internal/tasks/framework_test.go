@@ -1,6 +1,12 @@
 package tasks
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+
+	"autopentest-go/internal/types"
+)
 
 func TestRegistryRegisterGetUpdateUnregister(t *testing.T) {
 	reg := NewRegistry()
@@ -50,5 +56,56 @@ func TestTaskNotificationToJSON(t *testing.T) {
 	}
 	if s == "" {
 		t.Fatal("ToJSON should produce output")
+	}
+}
+
+func TestManagerKillTaskPreservesKilledStateAndNotification(t *testing.T) {
+	manager := NewManager(types.NewAppStateStore())
+	task, err := manager.SpawnLocalAgent(context.Background(), "work", "general", "kill test", true)
+	if err != nil {
+		t.Fatalf("SpawnLocalAgent err: %v", err)
+	}
+	// Discard the creation notification so the next event is terminal.
+	<-manager.Notifications()
+
+	started := make(chan struct{})
+	handlerDone := make(chan struct{})
+	if err := manager.StartExecution(context.Background(), task.ID, func(ctx context.Context, _ *LocalAgentTaskState) (any, error) {
+		close(started)
+		<-ctx.Done()
+		close(handlerDone)
+		return nil, ctx.Err()
+	}); err != nil {
+		t.Fatalf("StartExecution err: %v", err)
+	}
+	<-started
+
+	if err := manager.KillTask(task.ID); err != nil {
+		t.Fatalf("KillTask err: %v", err)
+	}
+	<-handlerDone
+
+	select {
+	case notification := <-manager.Notifications():
+		if notification.Status != string(TaskStatusKilled) {
+			t.Fatalf("notification status = %q, want %q", notification.Status, TaskStatusKilled)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for killed notification")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		got := manager.GetTask(task.ID)
+		if got != nil && got.GetBase().Status == TaskStatusKilled {
+			break
+		}
+		if time.Now().After(deadline) {
+			if got == nil {
+				t.Fatal("task disappeared while waiting for killed state")
+			}
+			t.Fatalf("task status = %v, want %v", got.GetBase().Status, TaskStatusKilled)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

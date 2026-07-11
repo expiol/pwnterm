@@ -91,12 +91,16 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 			return nil
 		}
 		delete(toolInputs, idx)
+		toolInput, err := streamedToolJSON(item.partial)
+		if err != nil {
+			return fmt.Errorf("invalid streamed input for tool %q: %w", item.name, err)
+		}
 		return onChunk(StreamChunk{
 			Type:      "tool_use",
 			Role:      "assistant",
 			ToolID:    item.id,
 			ToolName:  item.name,
-			ToolInput: json.RawMessage(defaultJSON(item.partial)),
+			ToolInput: toolInput,
 		})
 	}
 	// flushTools emits any tool blocks that never received a content_block_stop.

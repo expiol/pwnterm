@@ -29,6 +29,31 @@ type scriptedCaller struct {
 	calls     int
 }
 
+type cancelingCaller struct{}
+
+func (cancelingCaller) CreateMessage(ctx context.Context, _ api.MessageRequest) (*api.MessageResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+type interruptibleCaller struct {
+	started chan struct{}
+}
+
+func (c interruptibleCaller) CreateMessage(ctx context.Context, _ api.MessageRequest) (*api.MessageResponse, error) {
+	close(c.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (interruptibleCaller) StreamChunks(context.Context, api.MessageRequest, func(api.StreamChunk) error) error {
+	return nil
+}
+
+func (cancelingCaller) StreamChunks(context.Context, api.MessageRequest, func(api.StreamChunk) error) error {
+	return nil
+}
+
 func (c *scriptedCaller) CreateMessage(ctx context.Context, req api.MessageRequest) (*api.MessageResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -211,6 +236,41 @@ func TestQueryEngineLoopStopsWhenNoToolUse(t *testing.T) {
 	}
 	if result.NumTurns != 0 {
 		t.Fatalf("NumTurns = %d, want 0", result.NumTurns)
+	}
+}
+
+func TestQueryEngineCancellationDuringModelCallIsInterrupted(t *testing.T) {
+	engine := NewQueryEngine(QueryEngineConfig{})
+	engine.caller = cancelingCaller{}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	output, err := engine.SubmitMessage(ctx, "wait")
+	if err != nil {
+		t.Fatalf("SubmitMessage err = %v", err)
+	}
+	cancel()
+
+	result := drainForResult(t, output)
+	if result.Subtype != "interrupted" || !result.IsError {
+		t.Fatalf("result = %+v, want interrupted error result", result)
+	}
+}
+
+func TestQueryEngineInterruptCancelsActiveModelCall(t *testing.T) {
+	caller := interruptibleCaller{started: make(chan struct{})}
+	engine := NewQueryEngine(QueryEngineConfig{})
+	engine.caller = caller
+
+	output, err := engine.SubmitMessage(context.Background(), "wait")
+	if err != nil {
+		t.Fatalf("SubmitMessage err = %v", err)
+	}
+	<-caller.started
+	engine.Interrupt()
+
+	result := drainForResult(t, output)
+	if result.Subtype != "interrupted" || !result.IsError {
+		t.Fatalf("result = %+v, want interrupted error result", result)
 	}
 }
 

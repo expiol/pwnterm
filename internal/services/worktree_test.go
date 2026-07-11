@@ -63,6 +63,33 @@ func TestWorktreeManagerRefusesDirtyRemove(t *testing.T) {
 	}
 }
 
+func TestWorktreeManagerSupportsExplicitExternalRoot(t *testing.T) {
+	repo := initTempGitRepo(t)
+	externalRoot := filepath.Join(t.TempDir(), "managed-worktrees")
+	manager := NewWorktreeManager(externalRoot)
+
+	info, err := manager.Create(context.Background(), repo, "HEAD", "external")
+	if err != nil {
+		t.Fatalf("Create error: %v", err)
+	}
+	if err := manager.Remove(context.Background(), repo, info.Path, false); err != nil {
+		t.Fatalf("Remove error: %v", err)
+	}
+}
+
+func TestPathWithinRootRejectsSymlinkEscape(t *testing.T) {
+	managedRoot := t.TempDir()
+	outside := t.TempDir()
+	link := filepath.Join(managedRoot, "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatalf("Symlink error: %v", err)
+	}
+
+	if resolved, ok := pathWithinRoot(managedRoot, link); ok {
+		t.Fatalf("pathWithinRoot(%q) = %q, true; want rejected symlink escape", link, resolved)
+	}
+}
+
 func initTempGitRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()

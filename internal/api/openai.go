@@ -105,12 +105,16 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 			if toolCall == nil || (toolCall.ID == "" && toolCall.Name == "") {
 				continue
 			}
+			toolInput, err := streamedToolJSON(toolCall.Arguments)
+			if err != nil {
+				return fmt.Errorf("invalid streamed input for tool %q: %w", toolCall.Name, err)
+			}
 			if err := onChunk(StreamChunk{
 				Type:      "tool_use",
 				Role:      "assistant",
 				ToolID:    toolCall.ID,
 				ToolName:  toolCall.Name,
-				ToolInput: json.RawMessage(defaultJSON(toolCall.Arguments)),
+				ToolInput: toolInput,
 			}); err != nil {
 				return err
 			}
@@ -691,6 +695,17 @@ func defaultJSON(value string) string {
 		return "{}"
 	}
 	return trimmed
+}
+
+func streamedToolJSON(value string) (json.RawMessage, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return nil, fmt.Errorf("stream ended before tool input JSON was received")
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return nil, fmt.Errorf("stream ended with incomplete or invalid JSON")
+	}
+	return json.RawMessage(trimmed), nil
 }
 
 func estimateTokens(messages []Message) int {

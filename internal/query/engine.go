@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -129,11 +130,14 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 	e.startTime = time.Now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	runCtx, cancel := context.WithCancel(ctx)
+	e.abortController.Reset(cancel)
 
 	// Create output channel
 	output := make(chan any, 100)
 
 	go func() {
+		defer cancel()
 		defer close(output)
 
 		// Process user input and get messages
@@ -160,7 +164,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 		}
 
 		// Execute the query loop
-		e.executeQueryLoop(ctx, output)
+		e.executeQueryLoop(runCtx, output)
 	}()
 
 	return output, nil
@@ -182,25 +186,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// consumers like RunToCompletion treat a user cancel as a failure rather
 		// than a successful completion.
 		if e.abortController.IsAborted() || ctx.Err() != nil {
-			output <- SDKMessage{
-				Type:      "system",
-				Message:   map[string]string{"subtype": "interrupted"},
-				SessionID: e.sessionID,
-				UUID:      utils.GenerateUUID(),
-			}
-			output <- ResultMessage{
-				Type:          "result",
-				Subtype:       "interrupted",
-				IsError:       true,
-				DurationMs:    time.Since(e.startTime).Milliseconds(),
-				NumTurns:      turnCount,
-				SessionID:     e.sessionID,
-				TotalCostUsd:  e.calculateCost(),
-				Usage:         e.totalUsage,
-				FastModeState: "disabled",
-				Result:        "run interrupted before completion",
-				UUID:          utils.GenerateUUID(),
-			}
+			e.emitInterrupted(output, turnCount)
 			return
 		}
 
@@ -239,6 +225,10 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		}
 		turnResult, err := agentloop.RunModelTurn(ctx, e.caller, req, false, agentloop.TurnSink{})
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
+				e.emitInterrupted(output, turnCount)
+				return
+			}
 			output <- SDKMessage{
 				Type:      "system",
 				Message:   map[string]string{"subtype": "error", "error": err.Error()},
@@ -317,6 +307,28 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		TotalCostUsd:  e.calculateCost(),
 		Usage:         e.totalUsage,
 		FastModeState: "disabled",
+		UUID:          utils.GenerateUUID(),
+	}
+}
+
+func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
+	output <- SDKMessage{
+		Type:      "system",
+		Message:   map[string]string{"subtype": "interrupted"},
+		SessionID: e.sessionID,
+		UUID:      utils.GenerateUUID(),
+	}
+	output <- ResultMessage{
+		Type:          "result",
+		Subtype:       "interrupted",
+		IsError:       true,
+		DurationMs:    time.Since(e.startTime).Milliseconds(),
+		NumTurns:      turnCount,
+		SessionID:     e.sessionID,
+		TotalCostUsd:  e.calculateCost(),
+		Usage:         e.totalUsage,
+		FastModeState: "disabled",
+		Result:        "run interrupted before completion",
 		UUID:          utils.GenerateUUID(),
 	}
 }

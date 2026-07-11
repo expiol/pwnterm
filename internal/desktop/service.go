@@ -480,10 +480,6 @@ func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResp
 	}
 
 	turnID := fmt.Sprintf("turn-%d", time.Now().UnixNano())
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	sessionID := strings.TrimSpace(request.SessionID)
 	if sessionID == "" {
 		sessionID = memory.NewSessionID()
@@ -512,6 +508,10 @@ func (a *Service) SubmitSessionTurn(request SessionTurnRequest) (SessionTurnResp
 		})
 		a.mu.Unlock()
 		return SessionTurnResponse{SessionID: sessionID, TurnID: turnID, Queued: true}, nil
+	}
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	streamState := &sessionStreamState{cancel: cancel, running: true}
@@ -728,6 +728,15 @@ func (a *Service) backgroundContext() context.Context {
 	return context.Background()
 }
 
+func (a *Service) hostContext() context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
+
 // cancelAllPendingPermissionsLocked denies every outstanding permission request
 // so tools blocked on approval unwind instead of waiting out the 10-minute
 // timeout during shutdown. Callers must hold a.mu.
@@ -818,10 +827,7 @@ func (a *Service) TestConnection(settings AppSettings) (string, error) {
 		APIKey:   normalized.APIKey,
 		BaseURL:  normalized.BaseURL,
 	})
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := a.hostContext()
 	req := api.MessageRequest{
 		Model:     normalized.Model,
 		MaxTokens: 32,

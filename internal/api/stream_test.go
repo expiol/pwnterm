@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -146,6 +147,57 @@ func TestOpenAIStreamFlushesToolCallWithoutFinishReason(t *testing.T) {
 	}
 	if !sawStop {
 		t.Fatal("stop chunk was not emitted after flushing tool calls")
+	}
+}
+
+func TestOpenAIStreamRejectsIncompleteToolArguments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_bad","type":"function","function":{"name":"Read","arguments":"{\"target_file\":"}}]}}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{Provider: ProviderOpenAI, BaseURL: server.URL, Timeout: time.Second})
+	var sawTool bool
+	err := client.StreamChunks(context.Background(), MessageRequest{
+		Model:    "test-model",
+		Messages: []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "read"}}}},
+	}, func(chunk StreamChunk) error {
+		sawTool = sawTool || chunk.Type == "tool_use"
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid streamed input") {
+		t.Fatalf("StreamChunks() error = %v, want invalid streamed input", err)
+	}
+	if sawTool {
+		t.Fatal("incomplete tool call must not be emitted")
+	}
+}
+
+func TestAnthropicStreamRejectsIncompleteToolArguments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_bad","name":"Read"}}`+"\n\n")
+		fmt.Fprint(w, `data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"target_file\":"}}`+"\n\n")
+		fmt.Fprint(w, `data: {"type":"message_stop"}`+"\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{Provider: ProviderAnthropic, BaseURL: server.URL, APIKey: "test", Timeout: time.Second})
+	var sawTool bool
+	err := client.StreamChunks(context.Background(), MessageRequest{
+		Model:    "test-model",
+		Messages: []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "read"}}}},
+	}, func(chunk StreamChunk) error {
+		sawTool = sawTool || chunk.Type == "tool_use"
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid streamed input") {
+		t.Fatalf("StreamChunks() error = %v, want invalid streamed input", err)
+	}
+	if sawTool {
+		t.Fatal("incomplete tool call must not be emitted")
 	}
 }
 

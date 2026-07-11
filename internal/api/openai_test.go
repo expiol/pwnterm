@@ -405,6 +405,9 @@ func TestDefaultJSON(t *testing.T) {
 	if got := defaultJSON(`not-json`); got != `{}` {
 		t.Fatalf("invalid json = %q", got)
 	}
+	if _, err := streamedToolJSON(""); err == nil {
+		t.Fatal("streamedToolJSON(empty) should reject missing streamed arguments")
+	}
 }
 
 func TestOpenAICreateMessageRetriesRateLimitThroughInternalTransport(t *testing.T) {

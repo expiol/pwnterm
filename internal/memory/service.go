@@ -128,35 +128,105 @@ func (s *Service) Reset() {
 func (s *Service) ClearHistory() error {
 	s.mu.Lock()
 	s.currentID = ""
+	vectorStore := s.vectorStore
 	s.mu.Unlock()
 	ctx := context.Background()
+	var firstErr error
+
+	// External vector backends are not covered by the SQLite DELETE statements.
+	// Capture their point IDs before deleting the source rows, then explicitly
+	// purge both durable memories and session summaries.
+	memoryIDs, err := stringColumn(ctx, s.db, `SELECT id FROM memories`)
+	if err != nil {
+		firstErr = fmt.Errorf("list memory vectors for history clear: %w", err)
+	}
+	summaryIDs, err := stringColumn(ctx, s.db, `SELECT id FROM session_summaries`)
+	if err != nil && firstErr == nil {
+		firstErr = fmt.Errorf("list summary vectors for history clear: %w", err)
+	}
+	if vectorStore != nil {
+		for _, id := range memoryIDs {
+			if err := vectorStore.DeleteMemory(ctx, id); err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("delete memory vector %s: %w", id, err)
+			}
+		}
+		if deleter, ok := vectorStore.(summaryVectorDeleter); ok {
+			for _, id := range summaryIDs {
+				if err := deleter.DeleteSummary(ctx, id); err != nil && firstErr == nil {
+					firstErr = fmt.Errorf("delete summary vector %s: %w", id, err)
+				}
+			}
+		}
+	}
+	// Keep the SQLite source rows when an external purge fails. They preserve
+	// the point IDs needed to retry ClearHistory instead of making orphaned
+	// remote vectors impossible to identify on the next attempt.
+	if firstErr != nil {
+		return firstErr
+	}
+
 	// Clear every table that can hold session-derived or sensitive data. Missing
 	// any of these leaves evidence, tool artifacts, usage, or audit trails on
 	// disk after the user asked to wipe history. Statements are literals (no
 	// concatenation) so this stays injection-free.
-	statements := []string{
-		`DELETE FROM memory_fts`,
-		`DELETE FROM memory_vec`,
-		`DELETE FROM summary_vec`,
-		`DELETE FROM memories`,
-		`DELETE FROM memory_edges`,
-		`DELETE FROM memory_audit`,
-		`DELETE FROM session_summaries`,
-		`DELETE FROM message_artifacts`,
-		`DELETE FROM messages`,
-		`DELETE FROM evidence_entries`,
-		`DELETE FROM usage_events`,
-		`DELETE FROM run_observations`,
-		`DELETE FROM task_runs`,
-		`DELETE FROM sessions`,
+	statements := []struct {
+		table string
+		sql   string
+	}{
+		{"memory_fts", `DELETE FROM memory_fts`},
+		{"memory_vec", `DELETE FROM memory_vec`},
+		{"summary_vec", `DELETE FROM summary_vec`},
+		{"memories", `DELETE FROM memories`},
+		{"memory_edges", `DELETE FROM memory_edges`},
+		{"memory_audit", `DELETE FROM memory_audit`},
+		{"session_summaries", `DELETE FROM session_summaries`},
+		{"message_artifacts", `DELETE FROM message_artifacts`},
+		{"messages", `DELETE FROM messages`},
+		{"evidence_entries", `DELETE FROM evidence_entries`},
+		{"usage_events", `DELETE FROM usage_events`},
+		{"run_observations", `DELETE FROM run_observations`},
+		{"task_runs", `DELETE FROM task_runs`},
+		{"sessions", `DELETE FROM sessions`},
 	}
-	var firstErr error
 	for _, stmt := range statements {
-		if _, err := s.db.ExecContext(ctx, stmt); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("clear history (%s): %w", stmt, err)
+		exists, err := sqliteTableExists(ctx, s.db, stmt.table)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("check history table %s: %w", stmt.table, err)
+			}
+			continue
+		}
+		if !exists {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, stmt.sql); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("clear history (%s): %w", stmt.sql, err)
 		}
 	}
 	return firstErr
+}
+
+func sqliteTableExists(ctx context.Context, db *sql.DB, table string) (bool, error) {
+	var exists int
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&exists)
+	return exists == 1, err
+}
+
+func stringColumn(ctx context.Context, db *sql.DB, query string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var values []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
 }
 
 func (s *Service) CurrentSessionID() string {

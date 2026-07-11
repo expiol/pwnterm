@@ -54,6 +54,10 @@ func (m *WorktreeManager) Create(ctx context.Context, cwd, baseRef, name string)
 	if err := os.MkdirAll(rootDir, 0755); err != nil {
 		return WorktreeInfo{}, fmt.Errorf("create worktree root: %w", err)
 	}
+	rootDir, err = filepath.EvalSymlinks(rootDir)
+	if err != nil {
+		return WorktreeInfo{}, fmt.Errorf("resolve worktree root: %w", err)
+	}
 
 	path := filepath.Join(rootDir, name)
 	branch := "codex/" + name
@@ -79,12 +83,15 @@ func (m *WorktreeManager) Remove(ctx context.Context, cwd, path string, force bo
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
-	// Constrain removal to the repository tree. Without this, a crafted relative
-	// path like "../../outside" resolves outside the repo and could target an
-	// unrelated directory.
-	if !pathWithinRepo(root, path) {
-		return fmt.Errorf("worktree path is outside the repository: %s", path)
+	managedRoot, err := m.managedRoot(root)
+	if err != nil {
+		return err
 	}
+	resolvedPath, ok := pathWithinRoot(managedRoot, path)
+	if !ok {
+		return fmt.Errorf("worktree path is outside the managed worktree root: %s", path)
+	}
+	path = resolvedPath
 	if !force {
 		status, err := runGit(ctx, path, "status", "--porcelain=v1")
 		if err != nil {
@@ -103,21 +110,50 @@ func (m *WorktreeManager) Remove(ctx context.Context, cwd, path string, force bo
 	return err
 }
 
-// pathWithinRepo reports whether target resolves inside repoRoot (or equals it).
-func pathWithinRepo(repoRoot, target string) bool {
-	absRoot, err := filepath.Abs(repoRoot)
+func (m *WorktreeManager) managedRoot(repoRoot string) (string, error) {
+	rootDir := m.RootDir
+	if rootDir == "" {
+		rootDir = filepath.Join(repoRoot, ".claude", "worktrees")
+	}
+	if !filepath.IsAbs(rootDir) {
+		rootDir = filepath.Join(repoRoot, rootDir)
+	}
+	if err := os.MkdirAll(rootDir, 0755); err != nil {
+		return "", fmt.Errorf("create worktree root: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(rootDir)
 	if err != nil {
-		return false
+		return "", fmt.Errorf("resolve worktree root: %w", err)
+	}
+	return resolved, nil
+}
+
+// pathWithinRoot resolves symlinks and reports whether target is inside
+// managedRoot (or equals it). Returning the resolved target prevents a link
+// under the managed directory from redirecting git to an unrelated path.
+func pathWithinRoot(managedRoot, target string) (string, bool) {
+	absRoot, err := filepath.Abs(managedRoot)
+	if err != nil {
+		return "", false
+	}
+	absRoot, err = filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", false
 	}
 	absTarget, err := filepath.Abs(target)
 	if err != nil {
-		return false
+		return "", false
+	}
+	absTarget, err = filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return "", false
 	}
 	rel, err := filepath.Rel(absRoot, absTarget)
 	if err != nil {
-		return false
+		return "", false
 	}
-	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
+	inside := rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
+	return absTarget, inside
 }
 
 // List returns all git worktrees for the repository.

@@ -162,6 +162,15 @@ func (e *Executor) finishTask(taskID string, mutate func(base *TaskStateBase, ts
 	now := time.Now()
 	_ = e.registry.Update(taskID, func(ts TaskState) TaskState {
 		base := ts.GetBase()
+		// KillTask owns the killed terminal state. A cancelled handler commonly
+		// returns context.Canceled after the kill update; do not let that late
+		// completion overwrite "killed" with "failed" or "completed".
+		if base.Status == TaskStatusKilled {
+			if base.EndTime == nil {
+				base.EndTime = &now
+			}
+			return ts
+		}
 		mutate(base, ts)
 		base.EndTime = &now
 		return ts
@@ -178,14 +187,11 @@ func (e *Executor) KillTask(taskID string) error {
 		return fmt.Errorf("task %s not found or not running", taskID)
 	}
 
-	cancel()
-
-	// Apply the killed state through the registry write lock so it is ordered
-	// against any terminal update the handler goroutine writes as it unwinds
-	// from the cancel. Get()+saveTask() previously round-tripped a stale clone
-	// and could clobber (or be clobbered by) that update. Don't overwrite a
-	// status that already reached a terminal state.
-	return e.registry.Update(taskID, func(ts TaskState) TaskState {
+	// Record the kill terminal state before cancellation wakes the handler.
+	// Otherwise the handler can finish in the cancel->Update window and publish
+	// Failed/Completed first.
+	killed := false
+	if err := e.registry.Update(taskID, func(ts TaskState) TaskState {
 		base := ts.GetBase()
 		if base.Status == TaskStatusCompleted || base.Status == TaskStatusFailed || base.Status == TaskStatusKilled {
 			return ts
@@ -193,8 +199,16 @@ func (e *Executor) KillTask(taskID string) error {
 		base.Status = TaskStatusKilled
 		now := time.Now()
 		base.EndTime = &now
+		killed = true
 		return ts
-	})
+	}); err != nil {
+		return err
+	}
+	if !killed {
+		return fmt.Errorf("task %s not found or not running", taskID)
+	}
+	cancel()
+	return nil
 }
 
 // AgentHandler is a function that handles agent execution.
@@ -218,6 +232,8 @@ type Manager struct {
 	taskChan chan TaskNotification
 	mu       sync.RWMutex
 }
+
+const terminalNotificationDeliveryTimeout = 250 * time.Millisecond
 
 // NewManager creates a new task manager.
 func NewManager(store *types.AppStateStore) *Manager {
@@ -328,8 +344,7 @@ func (m *Manager) GetBackgroundTasks() []TaskState {
 
 // KillTask kills a task by ID.
 func (m *Manager) KillTask(id string) error {
-	task := m.registry.Get(id)
-	if task == nil {
+	if m.registry.Get(id) == nil {
 		return fmt.Errorf("task %s not found", id)
 	}
 
@@ -347,7 +362,12 @@ func (m *Manager) KillTask(id string) error {
 		return state
 	})
 
-	m.notifyTaskKilled(task)
+	// Fetch the canonical post-kill snapshot. The pre-kill snapshot still says
+	// "running", which previously produced an incorrect terminal notification.
+	task := m.registry.Get(id)
+	if task != nil {
+		m.notifyTaskKilled(task)
+	}
 	return nil
 }
 
@@ -499,17 +519,15 @@ func (m *Manager) notifyTaskCreated(task TaskState) {
 	}
 }
 
-// deliverNotification guarantees eventual delivery of a terminal notification
-// without blocking the caller. A plain non-blocking send drops the event when
-// the buffer is full, which for completion/killed means the background-agent
-// result is never injected. The fast path stays non-blocking; only a full
-// channel falls back to a goroutine that waits for the long-lived consumer to
-// drain.
+// deliverNotification gives an active consumer a bounded chance to drain a
+// full channel. It deliberately does not spawn an unbounded goroutine per
+// notification: CLI managers may have no notification consumer at all.
 func (m *Manager) deliverNotification(notification TaskNotification) {
+	timer := time.NewTimer(terminalNotificationDeliveryTimeout)
+	defer timer.Stop()
 	select {
 	case m.taskChan <- notification:
-	default:
-		go func() { m.taskChan <- notification }()
+	case <-timer.C:
 	}
 }
 

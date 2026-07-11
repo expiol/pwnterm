@@ -304,6 +304,15 @@ func (a *AbortController) SetCancel(cancel func()) {
 	a.cancel = cancel
 }
 
+// Reset prepares the controller for a new operation and installs its cancel
+// function atomically.
+func (a *AbortController) Reset(cancel func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.aborted = false
+	a.cancel = cancel
+}
+
 // CreateTaskStateBase creates a new TaskStateBase with default values.
 func CreateTaskStateBase(id string, taskType TaskType, description string, toolUseId string) TaskStateBase {
 	return TaskStateBase{
