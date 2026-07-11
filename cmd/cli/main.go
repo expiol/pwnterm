@@ -14,7 +14,7 @@ import (
 
 var (
 	// Version information
-	version = "2.1.92"
+	version = "2.1.93"
 
 	// CLI flags
 	debugFlag      bool
