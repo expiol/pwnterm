@@ -43,6 +43,16 @@ func (a *Service) compactMessages(ctx context.Context, sessionID string, message
 	if keep >= len(messages) {
 		keep = len(messages) - 1
 	}
+	// Never split between an assistant tool_use and its matching tool_result:
+	// the recent slice is kept verbatim while the prefix is summarized to text,
+	// so a boundary inside a tool round-trip orphans the tool_result (Anthropic
+	// rejects a tool_result with no preceding tool_use). Move the boundary
+	// earlier to a tool-pair-safe point; if none exists without emptying the
+	// prefix, skip compaction this round rather than corrupt the history.
+	boundary := toolPairSafeBoundary(messages, len(messages)-keep)
+	if boundary < 1 {
+		return messages, false, nil
+	}
 	if beforeTokens <= 0 {
 		beforeTokens = services.EstimateCompactMessages(apiMessagesToCompactMessages(messages))
 	}
@@ -54,8 +64,8 @@ func (a *Service) compactMessages(ctx context.Context, sessionID string, message
 		Timestamp:    time.Now().UnixMilli(),
 	})
 
-	prefixMessages := shrinkToolResultsForModelHistory(messages[:len(messages)-keep], compactOldToolResultMaxChars)
-	recent := shrinkToolResultsForModelHistory(messages[len(messages)-keep:], compactRecentToolResultMaxChars)
+	prefixMessages := shrinkToolResultsForModelHistory(messages[:boundary], compactOldToolResultMaxChars)
+	recent := shrinkToolResultsForModelHistory(messages[boundary:], compactRecentToolResultMaxChars)
 	prefix := compactMessagesForPromptBudget(prefixMessages, compactPromptTokenBudget)
 	compactService := services.NewCompactService()
 	compactService.SetSummaryProvider(a.newCompactSummaryProvider(settings, mode))
@@ -257,10 +267,55 @@ func enforceCompactFallbackBudget(messages []api.Message, maxTokens int) ([]api.
 		used += next
 		recent = append(recent, messages[i])
 	}
+	ordered := make([]api.Message, 0, len(recent))
 	for i := len(recent) - 1; i >= 0; i-- {
-		out = append(out, recent[i])
+		ordered = append(ordered, recent[i])
 	}
+	// The tail is trimmed from the front, so its earliest kept message may be a
+	// tool_result whose tool_use was dropped. Drop such leading orphans so the
+	// persisted history stays valid.
+	for len(ordered) > 0 && messageContainsToolResult(ordered[0]) {
+		ordered = ordered[1:]
+	}
+	out = append(out, ordered...)
 	return out, services.EstimateCompactMessages(apiMessagesToCompactMessages(out))
+}
+
+// toolPairSafeBoundary returns a prefix/recent split index at or before desired
+// such that the last prefix message does not contain a tool_use whose
+// tool_result would fall into the recent slice. It moves the boundary earlier
+// (keeping whole tool round-trips verbatim in recent) and returns 0 when no safe
+// split exists without an empty prefix (e.g. a malformed leading tool_use).
+func toolPairSafeBoundary(messages []api.Message, desired int) int {
+	b := desired
+	if b > len(messages) {
+		b = len(messages)
+	}
+	for b > 1 && messageContainsToolUse(messages[b-1]) {
+		b--
+	}
+	if b >= 1 && messageContainsToolUse(messages[b-1]) {
+		return 0
+	}
+	return b
+}
+
+func messageContainsToolUse(message api.Message) bool {
+	for _, block := range message.Content {
+		if block.Type == "tool_use" {
+			return true
+		}
+	}
+	return false
+}
+
+func messageContainsToolResult(message api.Message) bool {
+	for _, block := range message.Content {
+		if block.Type == "tool_result" {
+			return true
+		}
+	}
+	return false
 }
 
 func localFallbackSummaryText(messages []api.Message) string {
