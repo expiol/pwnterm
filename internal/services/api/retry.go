@@ -21,13 +21,10 @@ const (
 	FloorOutputTokens         = 3000
 	BaseDelayMs               = 500
 	MaxDelayMs                = 32000
-	Max529Retries             = 3
-	PersistentMaxBackoffMs    = 5 * 60 * 1000      // 5 minutes
 	PersistentResetCapMs      = 6 * 60 * 60 * 1000 // 6 hours
-	HeartbeatIntervalMs       = 30000
-	DefaultFastModeFallbackMs = 30 * 60 * 1000 // 30 minutes
-	ShortRetryThresholdMs     = 20 * 1000      // 20 seconds
-	MinCooldownMs             = 10 * 60 * 1000 // 10 minutes
+	DefaultFastModeFallbackMs = 30 * 60 * 1000     // 30 minutes
+	ShortRetryThresholdMs     = 20 * 1000          // 20 seconds
+	MinCooldownMs             = 10 * 60 * 1000     // 10 minutes
 )
 
 // RetryContext contains context for retry operations.

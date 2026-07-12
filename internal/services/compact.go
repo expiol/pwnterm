@@ -25,12 +25,8 @@ const (
 	PostCompactMaxTokensPerFile = 5000
 	// PostCompactMaxTokensPerSkill is the max tokens per skill for post-compact restoration
 	PostCompactMaxTokensPerSkill = 5000
-	// PostCompactSkillsTokenBudget is the total token budget for skills
-	PostCompactSkillsTokenBudget = 25000
 	// MaxCompactStreamingRetries is the max retries for compact streaming
 	MaxCompactStreamingRetries = 2
-	// MaxPTLRetries is the max retries for prompt-too-long errors
-	MaxPTLRetries = 3
 	// DefaultCompactThresholdTokens is the default estimated context size that
 	// triggers automatic compaction.
 	DefaultCompactThresholdTokens = 80000
@@ -48,9 +44,6 @@ const (
 	ErrorMessageUserAbort          = "API Error: Request was aborted."
 	ErrorMessageIncompleteResponse = "Compaction interrupted · This may be due to network issues — please try again."
 )
-
-// PTLRetryMarker is the marker for prompt-too-long retry
-const PTLRetryMarker = "[earlier conversation truncated for compaction retry]"
 
 // CompactDirection represents the direction of partial compaction
 type CompactDirection string
@@ -82,16 +75,15 @@ type CompactMessage struct {
 
 // CompactionResult represents the result of a compaction operation
 type CompactionResult struct {
-	BoundaryMarker            *CompactMessage
-	SummaryMessages           []*CompactMessage
-	Attachments               []*CompactMessage
-	HookResults               []*CompactMessage
-	MessagesToKeep            []*CompactMessage
-	UserDisplayMessage        string
-	PreCompactTokenCount      int
-	PostCompactTokenCount     int
-	TruePostCompactTokenCount int
-	CompactionUsage           *TokenUsage
+	BoundaryMarker        *CompactMessage
+	SummaryMessages       []*CompactMessage
+	Attachments           []*CompactMessage
+	HookResults           []*CompactMessage
+	MessagesToKeep        []*CompactMessage
+	UserDisplayMessage    string
+	PreCompactTokenCount  int
+	PostCompactTokenCount int
+	CompactionUsage       *TokenUsage
 }
 
 // CompactEvent is emitted while model context memory is being compacted.
@@ -127,7 +119,6 @@ type CompactService struct {
 	mu                sync.RWMutex
 	readFileState     map[string]*FileState
 	loadedMemoryPaths map[string]bool
-	sessionTranscript SessionTranscriptWriter
 	hookExecutor      HookExecutor
 	tokenEstimator    TokenEstimator
 	summaryProvider   SummaryProvider
@@ -137,11 +128,6 @@ type CompactService struct {
 type FileState struct {
 	Content   string
 	Timestamp int64
-}
-
-// SessionTranscriptWriter is an interface for writing session transcripts
-type SessionTranscriptWriter interface {
-	WriteSegment(messages []*CompactMessage) error
 }
 
 // HookExecutor is an interface for executing hooks
@@ -466,11 +452,6 @@ func (s *CompactService) SetTokenEstimator(estimator TokenEstimator) {
 // SetSummaryProvider sets the model-backed summary provider.
 func (s *CompactService) SetSummaryProvider(provider SummaryProvider) {
 	s.summaryProvider = provider
-}
-
-// SetSessionTranscript sets the session transcript writer
-func (s *CompactService) SetSessionTranscript(writer SessionTranscriptWriter) {
-	s.sessionTranscript = writer
 }
 
 // ConvertToCompactMessages converts types.Message to CompactMessage
