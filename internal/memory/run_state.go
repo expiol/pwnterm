@@ -169,6 +169,7 @@ func (m *inMemoryTaskRunManager) BuildDigest(_ context.Context, runID string) (T
 	if len(digest.NextSteps) == 0 && len(digest.Plan) > 0 {
 		addDigestItem(&digest.NextSteps, digest.Plan[len(digest.Plan)-1], 3)
 	}
+	redactDigestFields(&digest)
 	digest.Text = formatRunDigest(digest)
 	digest.TokenEstimate = m.counter.CountText(digest.Text)
 	return digest, nil

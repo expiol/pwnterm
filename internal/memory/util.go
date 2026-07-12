@@ -169,6 +169,29 @@ func redactSensitive(text string) (string, bool) {
 	return redacted, redacted != text
 }
 
+// redactStrings redacts each element of a slice in place.
+func redactStrings(items []string) {
+	for i := range items {
+		items[i] = RedactSensitiveText(items[i])
+	}
+}
+
+// redactDigestFields scrubs secrets from every text field of a run digest before
+// it is rendered into digest.Text, injected into the model, or sent to the
+// memory/evidence/rerank LLMs. Storage-time redaction only covers the SQLite
+// copy; the in-memory run state keeps raw observation/tool text, so the digest
+// must be redacted here at the egress boundary.
+func redactDigestFields(d *TaskRunDigest) {
+	d.Goal = RedactSensitiveText(d.Goal)
+	d.FinalAnswer = RedactSensitiveText(d.FinalAnswer)
+	redactStrings(d.Plan)
+	redactStrings(d.Checked)
+	redactStrings(d.Findings)
+	redactStrings(d.Decisions)
+	redactStrings(d.Blockers)
+	redactStrings(d.NextSteps)
+}
+
 func containsSensitive(text string) bool {
 	return RedactSensitiveText(text) != text
 }
