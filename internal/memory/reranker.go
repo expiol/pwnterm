@@ -84,9 +84,13 @@ func (r *httpReranker) callRerank(ctx context.Context, query string, entries []R
 	for _, entry := range entries {
 		documents = append(documents, entry.Entry.Text+"\n"+entry.Entry.Summary+"\n"+entry.Entry.Evidence)
 	}
+	// The rerank endpoint is an external HTTP service; scrub secrets from the
+	// query and documents at this egress boundary as defense in depth over
+	// storage-time redaction.
+	redactStrings(documents)
 	body, _ := json.Marshal(map[string]any{
 		"model":     model,
-		"query":     query,
+		"query":     RedactSensitiveText(query),
 		"documents": documents,
 		"top_n":     limit,
 	})

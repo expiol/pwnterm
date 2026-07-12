@@ -44,8 +44,10 @@ func digestFromChatMessages(sessionID string, messages []ChatMessage) TaskRunDig
 		UpdatedAt: time.Now().UnixMilli(),
 	}
 	for _, message := range messages {
-		text := strings.TrimSpace(message.Content)
-		if text == "" || containsSensitive(text) {
+		// Redact rather than skip: dropping the whole message on a regex hit
+		// loses useful context, so scrub known secrets and keep the rest.
+		text := RedactSensitiveText(strings.TrimSpace(message.Content))
+		if text == "" {
 			continue
 		}
 		switch message.Role {
@@ -72,6 +74,7 @@ func digestFromChatMessages(sessionID string, messages []ChatMessage) TaskRunDig
 	if len(digest.NextSteps) == 0 && len(digest.Plan) > 0 {
 		addDigestItem(&digest.NextSteps, digest.Plan[len(digest.Plan)-1], 3)
 	}
+	redactDigestFields(&digest)
 	digest.Text = formatRunDigest(digest)
 	digest.TokenEstimate = roughTokenCounter{}.CountText(digest.Text)
 	digest.ObservationN = len(messages)
