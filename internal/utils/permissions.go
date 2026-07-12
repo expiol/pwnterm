@@ -359,9 +359,14 @@ func (pm *PermissionManager) matchesPattern(pattern string, input json.RawMessag
 	return false
 }
 
-// bashChainOperators introduce an additional command into a shell line; a
-// prefix-based allow rule must never auto-approve a command that contains one.
-var bashChainOperators = []string{"&&", "||", ";", "|", "\n", "\r", "`", "$(", "<(", ">("}
+// bashChainOperators introduce an additional command, a background job, or an
+// I/O redirection into a shell line; a prefix-based allow rule must never
+// auto-approve a command that contains one. Bare "&" backgrounds a job and lets
+// a second command run (`git status & rm -rf /`), and ">"/"<" redirect I/O to
+// arbitrary paths, so both extend behavior beyond the approved simple command.
+// The multi-char operators (&&, &>, >>, ...) are covered by their single-char
+// substrings below.
+var bashChainOperators = []string{"&", "|", ";", "\n", "\r", "`", "$(", "<(", ">(", ">", "<"}
 
 // commandAllowPrefixMatch reports whether an allow rule prefix safely covers a
 // concrete shell command. It only matches a single, simple command whose

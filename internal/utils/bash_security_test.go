@@ -52,6 +52,64 @@ func TestBashCommandIsSafeFlagsDangerousConstructs(t *testing.T) {
 	}
 }
 
+// TestBashCommandIsSafeClosesQuoteBypass guards the regression where command
+// substitution and backticks hidden inside double quotes were invisible to the
+// pattern scan (it only looked at the fully-unquoted view), so `echo "$(id)"`
+// was treated as a safe command.
+func TestBashCommandIsSafeClosesQuoteBypass(t *testing.T) {
+	for _, cmd := range []string{
+		`echo "$(id)"`,
+		"echo \"`id`\"",
+		`grep -r "$(cat /etc/passwd)" .`,
+		`ls "$(rm -rf /tmp/x)"`,
+		`printf "%s" "${x:-$(id)}"`,
+	} {
+		if got := BashCommandIsSafe(cmd); got.Behavior == "allow" {
+			t.Errorf("BashCommandIsSafe(%q) = allow, want ask/deny", cmd)
+		}
+	}
+
+	// Single-quoted expansions are literal in bash and must stay allowed, and a
+	// plain double-quoted variable is not command execution.
+	for _, cmd := range []string{
+		`echo '$(id)'`,
+		"echo '`id`'",
+		`echo "${HOME}"`,
+		`echo "$HOME"`,
+	} {
+		if got := BashCommandIsSafe(cmd); got.Behavior != "allow" {
+			t.Errorf("BashCommandIsSafe(%q).Behavior = %q, want allow (msg=%q)", cmd, got.Behavior, got.Message)
+		}
+	}
+}
+
+// TestBashCommandIsSafeChecksEverySegment guards the regression where eval-like
+// builtins, zsh builtins, and wrappers were only checked on argv[0] of the whole
+// line, so a benign first stage hid a dangerous later stage.
+func TestBashCommandIsSafeChecksEverySegment(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want string
+	}{
+		{`echo hi && eval "$DANGER"`, "ask"},
+		{"ls; source /tmp/payload", "ask"},
+		{"true && . /tmp/payload", "ask"},
+		{"ls && zmodload zsh/system", "deny"},
+		{"echo ok; env -S 'sh -c id'", "ask"},
+		{"make || eval $x", "ask"},
+	}
+	for _, tc := range cases {
+		got := BashCommandIsSafe(tc.cmd)
+		if got.Behavior == "allow" {
+			t.Errorf("BashCommandIsSafe(%q) = allow, want %q", tc.cmd, tc.want)
+			continue
+		}
+		if got.Behavior != tc.want {
+			t.Errorf("BashCommandIsSafe(%q).Behavior = %q, want %q", tc.cmd, got.Behavior, tc.want)
+		}
+	}
+}
+
 func TestValidateIncompleteCommands(t *testing.T) {
 	if got := ValidateIncompleteCommands("\tindented"); got.Behavior != "ask" {
 		t.Errorf("tab-prefixed = %q, want ask", got.Behavior)

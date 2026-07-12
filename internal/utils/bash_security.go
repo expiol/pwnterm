@@ -28,22 +28,30 @@ type SecurityReason struct {
 // =============================================================================
 
 // CommandSubstitutionPatterns contains patterns that indicate command substitution.
+//
+// ExpandsInDoubleQuotes marks patterns that bash still expands when they appear
+// inside double quotes (command substitution, parameter/arithmetic expansion).
+// Those are scanned against the double-quote-exposed view of the command so that
+// `echo "$(id)"` is caught, not just the bare `echo $(id)`. Process substitution
+// (`<()`, `>()`, `=()`) and the Zsh/PowerShell forms are literal inside double
+// quotes, so they stay on the fully-unquoted view to avoid false positives.
 var CommandSubstitutionPatterns = []struct {
-	Pattern string
-	Message string
+	Pattern               string
+	Message               string
+	ExpandsInDoubleQuotes bool
 }{
-	{`<\(`, "process substitution <()"},
-	{`>\(`, "process substitution >()"},
-	{`=\(`, "Zsh process substitution =()"},
-	{`(?:^|[\s;&|])=[a-zA-Z_]`, "Zsh equals expansion (=cmd)"},
-	{`\$\(`, "$() command substitution"},
-	{`\$\{`, "${} parameter substitution"},
-	{`\$\[`, "$[] legacy arithmetic expansion"},
-	{`~\[`, "Zsh-style parameter expansion"},
-	{`\(e:`, "Zsh-style glob qualifiers"},
-	{`\(\+`, "Zsh glob qualifier with command execution"},
-	{`\}\s*always\s*\{`, "Zsh always block (try/always construct)"},
-	{`<#`, "PowerShell comment syntax"},
+	{`<\(`, "process substitution <()", false},
+	{`>\(`, "process substitution >()", false},
+	{`=\(`, "Zsh process substitution =()", false},
+	{`(?:^|[\s;&|])=[a-zA-Z_]`, "Zsh equals expansion (=cmd)", false},
+	{`\$\(`, "$() command substitution", true},
+	{`\$\{`, "${} parameter substitution", false},
+	{`\$\[`, "$[] legacy arithmetic expansion", false},
+	{`~\[`, "Zsh-style parameter expansion", false},
+	{`\(e:`, "Zsh-style glob qualifiers", false},
+	{`\(\+`, "Zsh glob qualifier with command execution", false},
+	{`\}\s*always\s*\{`, "Zsh always block (try/always construct)", false},
+	{`<#`, "PowerShell comment syntax", false},
 }
 
 // ZshDangerousCommands contains Zsh-specific dangerous commands.
@@ -211,10 +219,18 @@ func ValidateIncompleteCommands(command string) BashSecurityCheckResult {
 func ValidateDangerousPatterns(command string) BashSecurityCheckResult {
 	extraction := ExtractQuotedContent(command)
 	fullyUnquoted := extraction.FullyUnquoted
+	// withDoubleQuotes keeps content inside double quotes (dropping only
+	// single-quoted spans), so bash-expandable forms such as $() and backticks
+	// hidden inside "…" are still visible to the pattern scan.
+	withDoubleQuotes := extraction.WithDoubleQuotes
 
 	// Check command substitution patterns
 	for _, pattern := range CommandSubstitutionPatterns {
-		matched, err := regexp.MatchString(pattern.Pattern, fullyUnquoted)
+		scan := fullyUnquoted
+		if pattern.ExpandsInDoubleQuotes {
+			scan = withDoubleQuotes
+		}
+		matched, err := regexp.MatchString(pattern.Pattern, scan)
 		if err == nil && matched {
 			return BashSecurityCheckResult{
 				Behavior: "ask",
@@ -223,8 +239,9 @@ func ValidateDangerousPatterns(command string) BashSecurityCheckResult {
 		}
 	}
 
-	// Check for unescaped backticks
-	if hasUnescapedChar(fullyUnquoted, '`') {
+	// Check for unescaped backticks — bash runs `…` inside double quotes too, so
+	// scan the double-quote-exposed view rather than the fully-unquoted one.
+	if hasUnescapedChar(withDoubleQuotes, '`') {
 		return BashSecurityCheckResult{
 			Behavior: "ask",
 			Message:  "Command contains backtick command substitution",
@@ -234,21 +251,12 @@ func ValidateDangerousPatterns(command string) BashSecurityCheckResult {
 	return BashSecurityCheckResult{Behavior: "passthrough", Message: "No dangerous patterns detected"}
 }
 
-// ValidateZshDangerousCommands checks for Zsh-specific dangerous commands.
+// ValidateZshDangerousCommands checks for Zsh-specific dangerous commands in any
+// command segment (not only argv[0] of the whole line).
 func ValidateZshDangerousCommands(command string) BashSecurityCheckResult {
-	extraction := ExtractQuotedContent(command)
-	fullyUnquoted := extraction.FullyUnquoted
-
-	// Split into words and check base command
-	words := strings.Fields(fullyUnquoted)
-	if len(words) > 0 {
-		baseCommand := words[0]
-		// Remove path prefix if present
-		if idx := strings.LastIndex(baseCommand, "/"); idx != -1 {
-			baseCommand = baseCommand[idx+1:]
-		}
-
-		if ZshDangerousCommands[baseCommand] {
+	for _, segment := range splitIntoCommandSegments(command) {
+		baseCommand, _ := segmentBaseCommand(segment)
+		if baseCommand != "" && ZshDangerousCommands[baseCommand] {
 			return BashSecurityCheckResult{
 				Behavior: "deny",
 				Message:  fmt.Sprintf("Dangerous Zsh command detected: %s", baseCommand),
@@ -541,6 +549,48 @@ func ValidateInterpreterExecution(command string) BashSecurityCheckResult {
 	return BashSecurityCheckResult{Behavior: "passthrough"}
 }
 
+// splitIntoCommandSegments returns each command segment of a shell line with
+// control operators (&&, ||, ;, |, &, newline) and I/O redirection targets
+// removed. Validators that only inspected argv[0] of the whole string missed
+// dangerous later stages (`ls && eval "$x"`, `true; source payload`); iterating
+// the returned segments and re-checking argv[0] of each closes that gap.
+func splitIntoCommandSegments(command string) []string {
+	parts := SplitCommandWithOperators(command)
+	segments := make([]string, 0, len(parts))
+	skipRedirectTarget := false
+	for _, part := range parts {
+		switch {
+		case isRedirection(part):
+			// The token after a redirection is a file/fd target, not a command.
+			skipRedirectTarget = true
+		case separatorTypes[part]:
+			skipRedirectTarget = false
+		case skipRedirectTarget:
+			skipRedirectTarget = false
+		case strings.TrimSpace(part) != "":
+			segments = append(segments, part)
+		}
+	}
+	return segments
+}
+
+// segmentBaseCommand returns the path-stripped base command of a single segment,
+// looking past leading VAR=value assignments, and the remaining argument words.
+func segmentBaseCommand(segment string) (string, []string) {
+	words := strings.Fields(ExtractQuotedContent(segment).FullyUnquoted)
+	for len(words) > 0 && varAssignRE.MatchString(words[0]) {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return "", nil
+	}
+	base := words[0]
+	if idx := strings.LastIndex(base, "/"); idx != -1 {
+		base = base[idx+1:]
+	}
+	return base, words[1:]
+}
+
 // interpreterSegment returns the base command (path-stripped) and remaining
 // arguments for one command segment, skipping any leading VAR=value env
 // assignments and safe wrappers so `FOO=bar timeout 5 sh` still resolves to sh.
@@ -560,72 +610,74 @@ func interpreterSegment(segment string) (string, []string) {
 	return base, words[1:]
 }
 
-// ValidateEvalLikeBuiltins checks for eval-like builtins that execute code.
+// ValidateEvalLikeBuiltins checks for eval-like builtins that execute code,
+// inspecting every command segment so a dangerous later stage
+// (`echo hi && eval "$x"`) is caught, not just argv[0] of the whole line.
 func ValidateEvalLikeBuiltins(command string) BashSecurityCheckResult {
-	extraction := ExtractQuotedContent(command)
-	fullyUnquoted := extraction.FullyUnquoted
-
-	// Get the base command
-	words := strings.Fields(fullyUnquoted)
-	if len(words) == 0 {
-		return BashSecurityCheckResult{Behavior: "passthrough"}
-	}
-
-	baseCmd := words[0]
-
-	// Remove path prefix if present
-	if idx := strings.LastIndex(baseCmd, "/"); idx != -1 {
-		baseCmd = baseCmd[idx+1:]
-	}
-
-	// Check for eval-like builtins
-	if evalLikeBuiltins[baseCmd] {
-		// command -v/-V are safe
-		if baseCmd == "command" && len(words) > 1 && (words[1] == "-v" || words[1] == "-V") {
-			return BashSecurityCheckResult{Behavior: "passthrough"}
-		}
-
-		// fc without -e/-s is safe
-		if baseCmd == "fc" {
-			for _, arg := range words[1:] {
-				if fcEvalFlagRE.MatchString(arg) {
-					return BashSecurityCheckResult{
-						Behavior: "ask",
-						Message:  "'fc -e/-s' evaluates arguments as shell code",
-					}
-				}
-			}
-			return BashSecurityCheckResult{Behavior: "passthrough"}
-		}
-
-		// compgen without -C/-F/-W is safe
-		if baseCmd == "compgen" {
-			for _, arg := range words[1:] {
-				if compgenEvalFlagRE.MatchString(arg) {
-					return BashSecurityCheckResult{
-						Behavior: "ask",
-						Message:  "'compgen -C/-F/-W' evaluates arguments as shell code",
-					}
-				}
-			}
-			return BashSecurityCheckResult{Behavior: "passthrough"}
-		}
-
-		return BashSecurityCheckResult{
-			Behavior: "ask",
-			Message:  fmt.Sprintf("'%s' evaluates arguments as shell code", baseCmd),
+	for _, segment := range splitIntoCommandSegments(command) {
+		if result := validateEvalLikeSegment(segment); result.Behavior != "passthrough" {
+			return result
 		}
 	}
-
 	return BashSecurityCheckResult{Behavior: "passthrough"}
 }
 
-// ValidateSubscriptEvaluation checks for subscript evaluation vulnerabilities.
-func ValidateSubscriptEvaluation(command string) BashSecurityCheckResult {
-	extraction := ExtractQuotedContent(command)
-	fullyUnquoted := extraction.FullyUnquoted
+func validateEvalLikeSegment(segment string) BashSecurityCheckResult {
+	baseCmd, args := segmentBaseCommand(segment)
+	if baseCmd == "" || !evalLikeBuiltins[baseCmd] {
+		return BashSecurityCheckResult{Behavior: "passthrough"}
+	}
 
-	words := strings.Fields(fullyUnquoted)
+	// command -v/-V are safe
+	if baseCmd == "command" && len(args) > 0 && (args[0] == "-v" || args[0] == "-V") {
+		return BashSecurityCheckResult{Behavior: "passthrough"}
+	}
+
+	// fc without -e/-s is safe
+	if baseCmd == "fc" {
+		for _, arg := range args {
+			if fcEvalFlagRE.MatchString(arg) {
+				return BashSecurityCheckResult{
+					Behavior: "ask",
+					Message:  "'fc -e/-s' evaluates arguments as shell code",
+				}
+			}
+		}
+		return BashSecurityCheckResult{Behavior: "passthrough"}
+	}
+
+	// compgen without -C/-F/-W is safe
+	if baseCmd == "compgen" {
+		for _, arg := range args {
+			if compgenEvalFlagRE.MatchString(arg) {
+				return BashSecurityCheckResult{
+					Behavior: "ask",
+					Message:  "'compgen -C/-F/-W' evaluates arguments as shell code",
+				}
+			}
+		}
+		return BashSecurityCheckResult{Behavior: "passthrough"}
+	}
+
+	return BashSecurityCheckResult{
+		Behavior: "ask",
+		Message:  fmt.Sprintf("'%s' evaluates arguments as shell code", baseCmd),
+	}
+}
+
+// ValidateSubscriptEvaluation checks for subscript evaluation vulnerabilities
+// across every command segment.
+func ValidateSubscriptEvaluation(command string) BashSecurityCheckResult {
+	for _, segment := range splitIntoCommandSegments(command) {
+		words := strings.Fields(ExtractQuotedContent(segment).FullyUnquoted)
+		if result := validateSubscriptEvaluationWords(words); result.Behavior != "passthrough" {
+			return result
+		}
+	}
+	return BashSecurityCheckResult{Behavior: "passthrough"}
+}
+
+func validateSubscriptEvaluationWords(words []string) BashSecurityCheckResult {
 	if len(words) == 0 {
 		return BashSecurityCheckResult{Behavior: "passthrough"}
 	}
@@ -799,12 +851,19 @@ func ValidateHeredocSafety(command string) BashSecurityCheckResult {
 	return BashSecurityCheckResult{Behavior: "passthrough"}
 }
 
-// ValidateWrapperCommands validates wrapper commands (timeout, nice, env, stdbuf, time, nohup).
+// ValidateWrapperCommands validates wrapper commands (timeout, nice, env,
+// stdbuf, time, nohup) in every command segment.
 func ValidateWrapperCommands(command string) BashSecurityCheckResult {
-	extraction := ExtractQuotedContent(command)
-	fullyUnquoted := extraction.FullyUnquoted
+	for _, segment := range splitIntoCommandSegments(command) {
+		words := strings.Fields(ExtractQuotedContent(segment).FullyUnquoted)
+		if result := validateWrapperCommandWords(words); result.Behavior != "passthrough" {
+			return result
+		}
+	}
+	return BashSecurityCheckResult{Behavior: "passthrough"}
+}
 
-	words := strings.Fields(fullyUnquoted)
+func validateWrapperCommandWords(words []string) BashSecurityCheckResult {
 	if len(words) == 0 {
 		return BashSecurityCheckResult{Behavior: "passthrough"}
 	}
