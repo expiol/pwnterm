@@ -198,8 +198,48 @@ func initializeSchema(ctx context.Context, db *sql.DB, dimensions int) error {
 	if err := migrateLargeToolMessagesToArtifacts(ctx, db); err != nil {
 		return err
 	}
+	if err := pruneRetention(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(?, strftime('%s','now') * 1000)`, schemaVersion); err != nil {
 		return err
+	}
+	return nil
+}
+
+// Retention caps bound the append-only telemetry/audit tables, which otherwise
+// grow without limit: usage_events intentionally survives session deletion, and
+// memory_audit is never pruned elsewhere. The caps are generous so normal
+// history is preserved; they only trim pathological long-run growth. Pruning
+// runs on every open (cheap indexed delete) to bound size across restarts.
+const (
+	maxRetainedUsageEvents = 100000
+	maxRetainedMemoryAudit = 50000
+)
+
+func pruneRetention(ctx context.Context, db *sql.DB) error {
+	return pruneRetentionWithCaps(ctx, db, maxRetainedUsageEvents, maxRetainedMemoryAudit)
+}
+
+func pruneRetentionWithCaps(ctx context.Context, db *sql.DB, usageKeep, auditKeep int) error {
+	// Keep the N most recent rows (highest autoincrement ids) and delete
+	// everything older. The subquery yields the id of the (keep+1)-th newest
+	// row; when there are fewer rows than the cap it is NULL and the
+	// `id <= NULL` predicate deletes nothing. Statements use fixed literal SQL
+	// (no dynamic table names) so there is no injection surface.
+	if usageKeep > 0 {
+		if _, err := db.ExecContext(ctx,
+			`DELETE FROM usage_events WHERE id <= (SELECT id FROM usage_events ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+			usageKeep); err != nil {
+			return fmt.Errorf("prune usage_events: %w", err)
+		}
+	}
+	if auditKeep > 0 {
+		if _, err := db.ExecContext(ctx,
+			`DELETE FROM memory_audit WHERE id <= (SELECT id FROM memory_audit ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+			auditKeep); err != nil {
+			return fmt.Errorf("prune memory_audit: %w", err)
+		}
 	}
 	return nil
 }
