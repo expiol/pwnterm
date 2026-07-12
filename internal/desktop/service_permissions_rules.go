@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -318,24 +319,54 @@ func resolveSymlinksBestEffort(path string) string {
 	}
 }
 
-func commandEscapesWorkspace(command string) bool {
-	lower := strings.ToLower(command)
-	blocked := []string{
-		" cd /",
-		"cd /",
-		"../..",
-		" /etc/",
-		" /var/",
-		" /usr/",
-		" /bin/",
-		" /sbin/",
-		" /private/",
-		" /system/",
+// commandEscapesWorkspace reports whether a shell command references a path that
+// resolves outside the workspace. It runs only in strict sandbox mode as an
+// augmentation to BashCommandIsSafe. Rather than the old substring blocklist —
+// which both missed escapes (`< /etc/passwd`, `cat ~/x`) and false-flagged any
+// string containing " /usr/" — it tokenizes the command and validates every
+// absolute, home (~), or parent-traversal ("..") operand against the workspace
+// root via pathWithinWorkspace.
+func commandEscapesWorkspace(command, cwd string) bool {
+	if strings.TrimSpace(cwd) == "" {
+		return false
 	}
-	for _, pattern := range blocked {
-		if strings.Contains(lower, pattern) {
+	for _, field := range strings.Fields(command) {
+		if scopeTokenEscapesWorkspace(field, cwd) {
 			return true
 		}
 	}
 	return false
+}
+
+// scopeTokenEscapesWorkspace decides whether a single shell token denotes a path
+// outside the workspace. Plain relative names (which stay inside the workspace)
+// are ignored; only absolute paths, ~-home references, and parent traversals are
+// resolved and checked.
+func scopeTokenEscapesWorkspace(token, cwd string) bool {
+	// Strip leading redirection operators (<, >, >>, 2>, &>) and surrounding quotes.
+	token = strings.TrimLeft(token, "<>&0123456789")
+	token = strings.Trim(token, "'\"")
+	if token == "" {
+		return false
+	}
+
+	switch {
+	case token == "~" || strings.HasPrefix(token, "~/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return true // cannot resolve home in strict mode -> treat as escape
+		}
+		token = filepath.Join(home, strings.TrimPrefix(token[1:], "/"))
+	case strings.HasPrefix(token, "~"):
+		return true // ~otheruser cannot be resolved statically -> conservative
+	}
+
+	hasParent := token == ".." ||
+		strings.HasPrefix(token, "../") ||
+		strings.Contains(token, "/../") ||
+		strings.HasSuffix(token, "/..")
+	if !filepath.IsAbs(token) && !hasParent {
+		return false
+	}
+	return pathWithinWorkspace(token, cwd) != nil
 }
