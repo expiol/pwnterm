@@ -13,6 +13,27 @@ import (
 	"autopentest-go/internal/constants"
 )
 
+func TestCountTokensIncludesSystemAndTools(t *testing.T) {
+	client := NewClient(Config{Provider: ProviderOpenAI, BaseURL: "http://unused", Timeout: time.Second})
+	base := MessageRequest{
+		Model:    "test-model",
+		Messages: []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "hi"}}}},
+	}
+	withExtras := base
+	withExtras.System = strings.Repeat("system context ", 40)
+	withExtras.Tools = []ToolDefinition{{
+		Name:        "Bash",
+		Description: strings.Repeat("run a shell command ", 20),
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}},
+	}}
+
+	baseCount, _ := client.CountTokens(context.Background(), base)
+	extrasCount, _ := client.CountTokens(context.Background(), withExtras)
+	if extrasCount <= baseCount {
+		t.Fatalf("CountTokens with system+tools = %d, want > messages-only %d", extrasCount, baseCount)
+	}
+}
+
 func TestConvertToOpenAIRequest(t *testing.T) {
 	req := MessageRequest{
 		Model:     "gpt-4o-mini",

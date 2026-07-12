@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 
 	"autopentest-go/internal/services"
@@ -91,36 +90,8 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 	}
 	defer resp.Body.Close()
 
-	toolCalls := make(map[int]*openAIStreamToolCall)
+	tools := newStreamToolAccumulator()
 	flushed := false
-
-	emitToolCalls := func() error {
-		indexes := make([]int, 0, len(toolCalls))
-		for index := range toolCalls {
-			indexes = append(indexes, index)
-		}
-		sort.Ints(indexes)
-		for _, index := range indexes {
-			toolCall := toolCalls[index]
-			if toolCall == nil || (toolCall.ID == "" && toolCall.Name == "") {
-				continue
-			}
-			toolInput, err := streamedToolJSON(toolCall.Arguments)
-			if err != nil {
-				return fmt.Errorf("invalid streamed input for tool %q: %w", toolCall.Name, err)
-			}
-			if err := onChunk(StreamChunk{
-				Type:      "tool_use",
-				Role:      "assistant",
-				ToolID:    toolCall.ID,
-				ToolName:  toolCall.Name,
-				ToolInput: toolInput,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 
 	err = internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
 		var event openAIStreamResponse
@@ -148,21 +119,10 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 			}
 		}
 		for _, toolCall := range choice.Delta.ToolCalls {
-			item := toolCalls[toolCall.Index]
-			if item == nil {
-				item = &openAIStreamToolCall{}
-				toolCalls[toolCall.Index] = item
-			}
-			if toolCall.ID != "" {
-				item.ID = toolCall.ID
-			}
-			if toolCall.Function.Name != "" {
-				item.Name = toolCall.Function.Name
-			}
-			item.Arguments += toolCall.Function.Arguments
+			tools.appendArgs(toolCall.Index, toolCall.ID, toolCall.Function.Name, toolCall.Function.Arguments)
 		}
 		if choice.FinishReason != "" {
-			if err := emitToolCalls(); err != nil {
+			if err := tools.flushAll(onChunk); err != nil {
 				return err
 			}
 			flushed = true
@@ -182,8 +142,8 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 	// sending a finish_reason. Flush the accumulated tool calls so the turn is
 	// not silently dropped. Only done on a clean end (err == nil above), never
 	// on an interrupted stream where arguments could be truncated.
-	if !flushed && len(toolCalls) > 0 {
-		if err := emitToolCalls(); err != nil {
+	if !flushed && !tools.empty() {
+		if err := tools.flushAll(onChunk); err != nil {
 			return err
 		}
 		return onChunk(StreamChunk{Type: "stop", Role: "assistant", StopReason: "tool_use"})
@@ -193,7 +153,7 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 
 // CountTokens estimates tokens for OpenAI-compatible providers.
 func (p *OpenAIProvider) CountTokens(ctx context.Context, req MessageRequest) (int, error) {
-	return estimateTokens(req.Messages), nil
+	return estimateTokens(req.Messages) + estimateSystemAndToolTokens(req.System, req.Tools), nil
 }
 
 // SetAPIKey sets the API key.
@@ -256,12 +216,6 @@ type openAIToolCall struct {
 	ID       string             `json:"id"`
 	Type     string             `json:"type"`
 	Function openAIToolFunction `json:"function"`
-}
-
-type openAIStreamToolCall struct {
-	ID        string
-	Name      string
-	Arguments string
 }
 
 type openAIThinking struct {
@@ -747,6 +701,28 @@ func estimateTokens(messages []Message) int {
 			if block.Content != nil {
 				chars += len(stringifyContent(block.Content))
 			}
+		}
+	}
+	if chars == 0 {
+		return 0
+	}
+	return chars/4 + 1
+}
+
+// estimateSystemAndToolTokens roughly estimates the tokens contributed by the
+// system prompt and tool schemas, which also count toward the context window.
+// Excluding them made the estimate systematically low and delayed compaction.
+func estimateSystemAndToolTokens(system any, tools []ToolDefinition) int {
+	chars := 0
+	if s, ok := system.(string); ok {
+		chars += len(s)
+	} else if system != nil {
+		chars += len(stringifyContent(system))
+	}
+	for _, tool := range tools {
+		chars += len(tool.Name) + len(tool.Description)
+		if tool.InputSchema != nil {
+			chars += len(stringifyContent(tool.InputSchema))
 		}
 	}
 	if chars == 0 {

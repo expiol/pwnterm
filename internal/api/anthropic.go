@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 
 	internalapi "autopentest-go/internal/services/api"
 )
@@ -76,52 +75,7 @@ func (p *AnthropicProvider) StreamMessage(ctx context.Context, req MessageReques
 
 // StreamChunks sends a message request with provider-neutral streaming chunks.
 func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest, onChunk func(chunk StreamChunk) error) error {
-	type toolAccum struct {
-		id      string
-		name    string
-		partial string
-	}
-	toolInputs := make(map[int]*toolAccum)
-
-	// emitTool flushes one accumulated tool_use block and removes it so it is
-	// never emitted twice.
-	emitTool := func(idx int) error {
-		item := toolInputs[idx]
-		if item == nil {
-			return nil
-		}
-		delete(toolInputs, idx)
-		toolInput, err := streamedToolJSON(item.partial)
-		if err != nil {
-			return fmt.Errorf("invalid streamed input for tool %q: %w", item.name, err)
-		}
-		return onChunk(StreamChunk{
-			Type:      "tool_use",
-			Role:      "assistant",
-			ToolID:    item.id,
-			ToolName:  item.name,
-			ToolInput: toolInput,
-		})
-	}
-	// flushTools emits any tool blocks that never received a content_block_stop.
-	// Some gateways close the stream (or send message_stop) without per-block
-	// stops; without this, accumulated tool calls would be silently dropped.
-	flushTools := func() error {
-		if len(toolInputs) == 0 {
-			return nil
-		}
-		idxs := make([]int, 0, len(toolInputs))
-		for idx := range toolInputs {
-			idxs = append(idxs, idx)
-		}
-		sort.Ints(idxs)
-		for _, idx := range idxs {
-			if err := emitTool(idx); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
+	tools := newStreamToolAccumulator()
 
 	err := p.streamEvents(ctx, req, func(event StreamEvent) error {
 		switch event.Type {
@@ -129,7 +83,7 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 			return onChunk(StreamChunk{Type: "start", Role: "assistant"})
 		case "content_block_start":
 			if event.ContentBlock != nil && event.ContentBlock.Type == "tool_use" {
-				toolInputs[event.Index] = &toolAccum{id: event.ContentBlock.ID, name: event.ContentBlock.Name}
+				tools.start(event.Index, event.ContentBlock.ID, event.ContentBlock.Name)
 			}
 		case "content_block_delta":
 			if event.Delta == nil {
@@ -139,21 +93,19 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 				return onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: event.Delta.Text})
 			}
 			if event.Delta.PartialJSON != "" {
-				if item := toolInputs[event.Index]; item != nil {
-					item.partial += event.Delta.PartialJSON
-				}
+				tools.appendPartial(event.Index, event.Delta.PartialJSON)
 			}
 		case "content_block_stop":
-			return emitTool(event.Index)
+			return tools.emit(event.Index, onChunk)
 		case "message_delta":
 			if event.Delta != nil && event.Delta.StopReason != "" {
-				if err := flushTools(); err != nil {
+				if err := tools.flushAll(onChunk); err != nil {
 					return err
 				}
 				return onChunk(StreamChunk{Type: "stop", Role: "assistant", StopReason: event.Delta.StopReason})
 			}
 		case "message_stop":
-			if err := flushTools(); err != nil {
+			if err := tools.flushAll(onChunk); err != nil {
 				return err
 			}
 			return onChunk(StreamChunk{Type: "stop", Role: "assistant"})
@@ -164,7 +116,7 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 		return err
 	}
 	// Final safety net: the stream may have ended cleanly without a message_stop.
-	return flushTools()
+	return tools.flushAll(onChunk)
 }
 
 func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {
@@ -203,10 +155,23 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 // CountTokens counts tokens for a message.
 func (p *AnthropicProvider) CountTokens(ctx context.Context, req MessageRequest) (int, error) {
 	req.Messages = repairAnthropicToolPairs(sanitizeToolResultsForProvider(req.Messages))
-	body, err := json.Marshal(map[string]any{
+	// system and tools both count toward the context window; omitting them (as
+	// this did) underestimates usage and makes auto-compaction fire too late.
+	payload := map[string]any{
 		"model":    req.Model,
 		"messages": req.Messages,
-	})
+	}
+	if s, ok := req.System.(string); ok {
+		if s != "" {
+			payload["system"] = req.System
+		}
+	} else if req.System != nil {
+		payload["system"] = req.System
+	}
+	if len(req.Tools) > 0 {
+		payload["tools"] = req.Tools
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, fmt.Errorf("failed to marshal request: %w", err)
 	}
