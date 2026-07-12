@@ -127,6 +127,11 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 		if err := json.Unmarshal(data, &event); err != nil {
 			return fmt.Errorf("failed to decode event: %w", err)
 		}
+		if event.Error != nil {
+			if msg := event.Error.text(); msg != "" {
+				return fmt.Errorf("stream error from OpenAI: %s", msg)
+			}
+		}
 		if len(event.Choices) == 0 {
 			return nil
 		}
@@ -302,6 +307,30 @@ type openAIStreamResponse struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Error *openAIStreamError `json:"error,omitempty"`
+}
+
+// openAIStreamError is a top-level error object some providers emit mid-stream
+// as a `data:` payload instead of an HTTP error status. Without handling it, the
+// chunk decodes with empty Choices and is silently skipped, so a failed stream
+// looks like a clean (empty) completion.
+type openAIStreamError struct {
+	Message string `json:"message"`
+	Type    string `json:"type,omitempty"`
+	Code    string `json:"code,omitempty"`
+}
+
+func (e *openAIStreamError) text() string {
+	switch {
+	case e.Message != "":
+		return e.Message
+	case e.Type != "":
+		return e.Type
+	case e.Code != "":
+		return e.Code
+	default:
+		return ""
+	}
 }
 
 func convertToOpenAIRequest(req MessageRequest) openAIChatRequest {

@@ -132,6 +132,26 @@ type StreamEvent struct {
 	ContentBlock *ContentBlock    `json:"content_block,omitempty"`
 	Message      *MessageResponse `json:"message,omitempty"`
 	Usage        *Usage           `json:"usage,omitempty"`
+	Error        *StreamError     `json:"error,omitempty"`
+}
+
+// StreamError carries an Anthropic `type: "error"` stream event (overloaded,
+// rate-limit, or upstream failure) so the stream fails loudly instead of ending
+// as if it had completed normally.
+type StreamError struct {
+	Type    string `json:"type,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+func (e *StreamError) text() string {
+	switch {
+	case e.Message != "":
+		return e.Message
+	case e.Type != "":
+		return e.Type
+	default:
+		return ""
+	}
 }
 
 // EventDelta contains the delta for streaming events.

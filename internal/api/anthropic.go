@@ -187,6 +187,15 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 		if err := json.Unmarshal(data, &event); err != nil {
 			return fmt.Errorf("failed to decode event: %w", err)
 		}
+		if event.Type == "error" {
+			msg := "unknown stream error"
+			if event.Error != nil {
+				if t := event.Error.text(); t != "" {
+					msg = t
+				}
+			}
+			return fmt.Errorf("stream error from Anthropic: %s", msg)
+		}
 		return onEvent(event)
 	})
 }
