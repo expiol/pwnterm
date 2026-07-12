@@ -176,6 +176,12 @@ func (a *Service) requestPermission(ctx context.Context, request DesktopPermissi
 	}
 	emit(request)
 
+	// NewTimer + Stop rather than time.After so the 10-minute timer is released
+	// as soon as the prompt is answered or cancelled; time.After would keep one
+	// live timer per prompt until it fires.
+	timeout := time.NewTimer(10 * time.Minute)
+	defer timeout.Stop()
+
 	select {
 	case decision := <-ch:
 		a.mu.Lock()
@@ -193,7 +199,7 @@ func (a *Service) requestPermission(ctx context.Context, request DesktopPermissi
 		delete(a.pendingPermissions, request.ID)
 		a.mu.Unlock()
 		return DesktopPermissionDecision{}, fmt.Errorf("permission request cancelled")
-	case <-time.After(10 * time.Minute):
+	case <-timeout.C:
 		a.mu.Lock()
 		delete(a.pendingPermissions, request.ID)
 		a.mu.Unlock()

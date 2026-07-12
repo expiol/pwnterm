@@ -288,6 +288,34 @@ func NewService() *Service {
 	return NewServiceWithConfig(ServiceConfig{})
 }
 
+// openDesktopMemory opens the persistent memory database, degrading gracefully
+// instead of crashing the whole desktop app when the preferred location cannot
+// be used (locked by another instance, read-only volume, etc.). It falls back
+// to a per-process temporary database and finally to an in-memory one, so the
+// app always launches; only a total inability to open any database is fatal.
+func openDesktopMemory(primaryPath string, settings memory.Settings) *memory.Service {
+	candidates := []struct {
+		path string
+		note string
+	}{
+		{primaryPath, ""},
+		{filepath.Join(os.TempDir(), fmt.Sprintf("autopentest-go-%d", os.Getpid()), "usage.db"), "primary memory database unavailable"},
+		{":memory:", "temporary memory database unavailable; using an in-memory store (this session will not persist)"},
+	}
+	var lastErr error
+	for _, candidate := range candidates {
+		manager, err := memory.NewService(memory.ServiceConfig{Path: candidate.path, Settings: settings})
+		if err == nil {
+			if candidate.note != "" {
+				fmt.Fprintf(os.Stderr, "desktop: %s (%v); falling back to %s\n", candidate.note, lastErr, candidate.path)
+			}
+			return manager
+		}
+		lastErr = err
+	}
+	panic(fmt.Errorf("failed to open any memory database (last error: %w)", lastErr))
+}
+
 // NewServiceWithConfig creates a service with explicit storage paths.
 func NewServiceWithConfig(config ServiceConfig) *Service {
 	path, err := desktopSettingsPath()
@@ -298,13 +326,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		path = config.SettingsPath
 	}
 	memoryPath := filepath.Join(filepath.Dir(path), "usage", "usage.db")
-	manager, err := memory.NewService(memory.ServiceConfig{
-		Path:     memoryPath,
-		Settings: defaultSettings().Memory,
-	})
-	if err != nil {
-		panic(err)
-	}
+	manager := openDesktopMemory(memoryPath, defaultSettings().Memory)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	service := &Service{
 		bgCtx:                   bgCtx,
