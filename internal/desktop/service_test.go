@@ -881,6 +881,34 @@ func mustCommandJSON(command string) json.RawMessage {
 	return data
 }
 
+func TestToolPairSafeBoundaryKeepsRoundTripsTogether(t *testing.T) {
+	// user, assistant(tool_use), user(tool_result), assistant(text)
+	messages := []api.Message{
+		{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "scan it"}}},
+		{Role: "assistant", Content: []api.ContentBlock{{Type: "tool_use", ID: "t1", Name: "Bash"}}},
+		{Role: "user", Content: []api.ContentBlock{{Type: "tool_result", ToolUseID: "t1", Content: "ok"}}},
+		{Role: "assistant", Content: []api.ContentBlock{{Type: "text", Text: "done"}}},
+	}
+
+	// A desired boundary of 2 would split the tool_use (idx1) from its
+	// tool_result (idx2); it must move earlier to 1.
+	if got := toolPairSafeBoundary(messages, 2); got != 1 {
+		t.Fatalf("toolPairSafeBoundary(desired=2) = %d, want 1", got)
+	}
+	// A boundary that already sits on a safe point is unchanged.
+	if got := toolPairSafeBoundary(messages, 3); got != 3 {
+		t.Fatalf("toolPairSafeBoundary(desired=3) = %d, want 3", got)
+	}
+	if got := toolPairSafeBoundary(messages, 1); got != 1 {
+		t.Fatalf("toolPairSafeBoundary(desired=1) = %d, want 1", got)
+	}
+	// Verify the resulting recent slice never starts with an orphan tool_result.
+	boundary := toolPairSafeBoundary(messages, 2)
+	if messageContainsToolResult(messages[boundary]) {
+		t.Fatalf("recent slice starts with orphan tool_result at boundary %d", boundary)
+	}
+}
+
 func TestSandboxOffAllowsAskCommand(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
