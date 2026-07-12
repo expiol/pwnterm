@@ -279,7 +279,7 @@ func (a *Service) validateToolScope(toolName string, input json.RawMessage) erro
 			if security.Behavior == "deny" || security.Behavior == "ask" {
 				return fmt.Errorf("command blocked by shell safety policy: %s", security.Message)
 			}
-			if settings.SandboxMode == "strict" && commandEscapesWorkspace(args.Command) {
+			if settings.SandboxMode == "strict" && commandEscapesWorkspace(args.Command, settings.Cwd) {
 				return fmt.Errorf("sandbox blocked command outside workspace scope")
 			}
 		}

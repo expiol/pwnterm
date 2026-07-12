@@ -839,6 +839,48 @@ func TestSandboxFailsClosedOnAskCommand(t *testing.T) {
 	}
 }
 
+func TestStrictSandboxBlocksWorkspaceEscapes(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:    api.ProviderOpenAI,
+		Model:       "mimo-v2.5-pro",
+		Cwd:         tmp,
+		SandboxMode: "strict",
+	})
+
+	// Escapes the old substring blocklist missed must now be blocked.
+	for _, cmd := range []string{
+		"cat < /etc/passwd",
+		"cat /etc/passwd",
+		"cat ~/secrets.txt",
+		"cat ../../etc/hosts",
+	} {
+		if err := app.validateToolScope("Bash", mustCommandJSON(cmd)); err == nil {
+			t.Errorf("validateToolScope(%q) = nil, want workspace-escape block", cmd)
+		}
+	}
+
+	// Commands that stay inside the workspace must still pass.
+	for _, cmd := range []string{
+		"ls -la",
+		"cat ./notes.txt",
+		"grep -r pattern subdir",
+	} {
+		if err := app.validateToolScope("Bash", mustCommandJSON(cmd)); err != nil {
+			t.Errorf("validateToolScope(%q) = %v, want nil", cmd, err)
+		}
+	}
+}
+
+func mustCommandJSON(command string) json.RawMessage {
+	data, err := json.Marshal(map[string]string{"command": command})
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
 func TestSandboxOffAllowsAskCommand(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
