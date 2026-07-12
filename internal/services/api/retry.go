@@ -481,7 +481,8 @@ func ExecuteWithRetry(ctx context.Context, operation RetryOperation, opts *Retry
 		lastErr = err
 
 		apiErr := &APIError{}
-		if errors.As(err, &apiErr) && Is529Error(apiErr) && !ShouldRetry529(opts.QuerySource) {
+		isAPIErr := errors.As(err, &apiErr)
+		if isAPIErr && Is529Error(apiErr) && !ShouldRetry529(opts.QuerySource) {
 			return &CannotRetryError{
 				OriginalError: err,
 				RetryContext:  RetryContext{Model: opts.Model},
@@ -498,6 +499,17 @@ func ExecuteWithRetry(ctx context.Context, operation RetryOperation, opts *Retry
 
 		retryAfter := GetRetryAfter(err)
 		delayMs := GetRetryDelayMs(attempt, retryAfter, MaxDelayMs)
+		// Window-based rate limits (429/529 carrying an Anthropic unified-reset
+		// timestamp) do not clear until the window resets, so the short
+		// exponential backoff would just hammer the endpoint until the budget is
+		// spent. Wait for the reset window when it is longer than the backoff
+		// (already capped at PersistentResetCapMs; ctx cancellation stays the
+		// escape hatch).
+		if isAPIErr && IsTransientCapacityError(apiErr) {
+			if resetMs := GetRateLimitResetDelayMs(apiErr); resetMs > delayMs {
+				delayMs = resetMs
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

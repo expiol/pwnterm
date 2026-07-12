@@ -171,8 +171,9 @@ func apiErrorFromResponse(resp *http.Response) *APIError {
 		Status:  resp.StatusCode,
 		Message: strings.TrimSpace(string(body)),
 		Headers: map[string]string{
-			"Retry-After":    resp.Header.Get("Retry-After"),
-			"X-Should-Retry": resp.Header.Get("X-Should-Retry"),
+			"Retry-After":                       resp.Header.Get("Retry-After"),
+			"X-Should-Retry":                    resp.Header.Get("X-Should-Retry"),
+			"Anthropic-Ratelimit-Unified-Reset": resp.Header.Get("Anthropic-Ratelimit-Unified-Reset"),
 		},
 	}
 	var parsed struct {
