@@ -127,11 +127,11 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 
 // SubmitMessage submits a message to the query engine and yields responses.
 func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan any, error) {
-	e.startTime = time.Now()
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.startTime = time.Now()
 	runCtx, cancel := context.WithCancel(ctx)
 	e.abortController.Reset(cancel)
+	e.mu.Unlock()
 
 	// Create output channel
 	output := make(chan any, 100)
@@ -142,7 +142,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 
 		// Process user input and get messages
 		userMessages := e.processUserInput(prompt)
-		e.mutableMessages = append(e.mutableMessages, userMessages...)
+		e.appendMessages(userMessages...)
 
 		// Yield user message
 		for _, msg := range userMessages {
@@ -249,17 +249,19 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		}
 
 		// Update usage
-		e.totalUsage.InputTokens += response.Usage.InputTokens
-		e.totalUsage.OutputTokens += response.Usage.OutputTokens
-		e.totalUsage.CacheCreationInputTokens += response.Usage.CacheCreationInputTokens
-		e.totalUsage.CacheReadInputTokens += response.Usage.CacheReadInputTokens
+		e.addUsage(
+			response.Usage.InputTokens,
+			response.Usage.OutputTokens,
+			response.Usage.CacheCreationInputTokens,
+			response.Usage.CacheReadInputTokens,
+		)
 
 		// Create assistant message
 		assistantMsg := types.Message{
 			Role:    "assistant",
 			Content: mustMarshalJSON(response.Content),
 		}
-		e.mutableMessages = append(e.mutableMessages, assistantMsg)
+		e.appendMessages(assistantMsg)
 
 		// Yield assistant message
 		output <- SDKMessage{
@@ -291,7 +293,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		toolResults := e.runToolUseBatch(ctx, toolUseBlocks, output)
 
 		// Add tool results to messages
-		e.mutableMessages = append(e.mutableMessages, toolResults...)
+		e.appendMessages(toolResults...)
 
 		turnCount++
 	}
@@ -301,11 +303,11 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		Type:          "result",
 		Subtype:       "max_turns_reached",
 		IsError:       true,
-		DurationMs:    time.Since(e.startTime).Milliseconds(),
+		DurationMs:    e.elapsedSinceStart().Milliseconds(),
 		NumTurns:      turnCount,
 		SessionID:     e.sessionID,
 		TotalCostUsd:  e.calculateCost(),
-		Usage:         e.totalUsage,
+		Usage:         e.getUsage(),
 		FastModeState: "disabled",
 		UUID:          utils.GenerateUUID(),
 	}
@@ -322,11 +324,11 @@ func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
 		Type:          "result",
 		Subtype:       "interrupted",
 		IsError:       true,
-		DurationMs:    time.Since(e.startTime).Milliseconds(),
+		DurationMs:    e.elapsedSinceStart().Milliseconds(),
 		NumTurns:      turnCount,
 		SessionID:     e.sessionID,
 		TotalCostUsd:  e.calculateCost(),
-		Usage:         e.totalUsage,
+		Usage:         e.getUsage(),
 		FastModeState: "disabled",
 		Result:        "run interrupted before completion",
 		UUID:          utils.GenerateUUID(),
@@ -344,7 +346,7 @@ func (e *QueryEngine) drainExternalMessages(output chan<- any) {
 			continue
 		}
 		msg := e.processUserInput(text)[0]
-		e.mutableMessages = append(e.mutableMessages, msg)
+		e.appendMessages(msg)
 		output <- SDKMessage{
 			Type:      "user",
 			Message:   msg,
@@ -375,7 +377,7 @@ func (e *QueryEngine) shouldContinueForStopHook(ctx context.Context, output chan
 		return false
 	}
 	msg := e.processUserInput(decision.Prompt)[0]
-	e.mutableMessages = append(e.mutableMessages, msg)
+	e.appendMessages(msg)
 	output <- SDKMessage{
 		Type:      "system",
 		Message:   map[string]string{"subtype": "stop_blocked", "reason": decision.Reason},
@@ -387,8 +389,9 @@ func (e *QueryEngine) shouldContinueForStopHook(ctx context.Context, output chan
 }
 
 func (e *QueryEngine) transcriptText() string {
-	raw := make([]json.RawMessage, 0, len(e.mutableMessages))
-	for _, msg := range e.mutableMessages {
+	messages := e.snapshotMessages()
+	raw := make([]json.RawMessage, 0, len(messages))
+	for _, msg := range messages {
 		if msg.Role != "assistant" && !messageContainsToolResult(msg.Content) {
 			continue
 		}
@@ -539,8 +542,9 @@ func (e *QueryEngine) getModel() string {
 
 // convertMessagesForAPI converts internal messages to API format.
 func (e *QueryEngine) convertMessagesForAPI() []api.Message {
-	messages := make([]api.Message, len(e.mutableMessages))
-	for i, msg := range e.mutableMessages {
+	source := e.snapshotMessages()
+	messages := make([]api.Message, len(source))
+	for i, msg := range source {
 		var content []api.ContentBlock
 		if err := json.Unmarshal(msg.Content, &content); err != nil {
 			// Fallback to text content
@@ -578,7 +582,7 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 		Tools:         e.config.Tools,
 		CanUseTool:    e.config.CanUseTool,
 		ReadFileState: e.readFileState,
-		Messages:      e.mutableMessages,
+		Messages:      e.snapshotMessages(),
 		GetAppState: func() any {
 			if e.config.GetAppState == nil {
 				return nil
@@ -620,11 +624,11 @@ func (e *QueryEngine) createResultMessage(turnCount int, stopReason string) Resu
 		Type:          "result",
 		Subtype:       "success",
 		IsError:       false,
-		DurationMs:    time.Since(e.startTime).Milliseconds(),
+		DurationMs:    e.elapsedSinceStart().Milliseconds(),
 		NumTurns:      turnCount,
 		SessionID:     e.sessionID,
 		TotalCostUsd:  e.calculateCost(),
-		Usage:         e.totalUsage,
+		Usage:         e.getUsage(),
 		FastModeState: "disabled",
 		UUID:          utils.GenerateUUID(),
 		StopReason:    stopReason,
@@ -635,12 +639,13 @@ func (e *QueryEngine) createResultMessage(turnCount int, stopReason string) Resu
 // model-aware pricing. Unknown models report a cost of 0 rather than a
 // fabricated figure.
 func (e *QueryEngine) calculateCost() float64 {
+	usage := e.getUsage()
 	return constants.EstimateCostUSD(
 		e.getModel(),
-		e.totalUsage.InputTokens,
-		e.totalUsage.OutputTokens,
-		e.totalUsage.CacheReadInputTokens,
-		e.totalUsage.CacheCreationInputTokens,
+		usage.InputTokens,
+		usage.OutputTokens,
+		usage.CacheReadInputTokens,
+		usage.CacheCreationInputTokens,
 	)
 }
 
@@ -717,11 +722,54 @@ func sdkSystemErrorText(message any) string {
 	return ""
 }
 
-// GetMessages returns the current messages.
-func (e *QueryEngine) GetMessages() []types.Message {
+// The query loop mutates mutableMessages/totalUsage/startTime from a background
+// goroutine while GetMessages and cost/usage readers may run on other
+// goroutines, so every access goes through e.mu. Locks are held only around the
+// field access itself — never across a model or tool call — so the loop is not
+// serialized.
+
+func (e *QueryEngine) appendMessages(msgs ...types.Message) {
+	if len(msgs) == 0 {
+		return
+	}
+	e.mu.Lock()
+	e.mutableMessages = append(e.mutableMessages, msgs...)
+	e.mu.Unlock()
+}
+
+func (e *QueryEngine) snapshotMessages() []types.Message {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.mutableMessages
+	out := make([]types.Message, len(e.mutableMessages))
+	copy(out, e.mutableMessages)
+	return out
+}
+
+func (e *QueryEngine) addUsage(inputTokens, outputTokens, cacheCreation, cacheRead int) {
+	e.mu.Lock()
+	e.totalUsage.InputTokens += inputTokens
+	e.totalUsage.OutputTokens += outputTokens
+	e.totalUsage.CacheCreationInputTokens += cacheCreation
+	e.totalUsage.CacheReadInputTokens += cacheRead
+	e.mu.Unlock()
+}
+
+func (e *QueryEngine) getUsage() Usage {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.totalUsage
+}
+
+func (e *QueryEngine) elapsedSinceStart() time.Duration {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return time.Since(e.startTime)
+}
+
+// GetMessages returns a copy of the current messages so callers never hold a
+// slice whose backing array the query loop is still appending to.
+func (e *QueryEngine) GetMessages() []types.Message {
+	return e.snapshotMessages()
 }
 
 // GetSessionID returns the session ID.
