@@ -30,34 +30,46 @@ func NewConnectionManager() *ConnectionManager {
 	}
 }
 
-// LoadConfig loads MCP configuration from file
+// LoadConfig loads MCP configuration from file.
+//
+// Parsing goes through McpConfigLoader.ParseConfig so each server entry is
+// decoded into its concrete transport type (stdio/http/sse/ws/...). A plain
+// json.Unmarshal into McpJsonConfig cannot do that: its map values are the
+// McpServerConfig interface, which encoding/json refuses to unmarshal into, so
+// every load previously failed with "cannot unmarshal object into ...
+// McpServerConfig" and no servers were ever registered.
 func (m *ConnectionManager) LoadConfig() error {
-	data, err := os.ReadFile(m.configPath)
+	servers, validationErrors, err := NewMcpConfigLoader().LoadFromFile(m.configPath, ConfigScopeUser)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil // No config file is OK
-		}
 		return err
-	}
-
-	var config McpJsonConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return fmt.Errorf("failed to parse MCP config: %w", err)
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for name, serverConfig := range config.MCPServers {
-		scoped := ScopedMcpServerConfig{
-			McpServerConfig: serverConfig,
-			Scope:           ConfigScopeUser,
-		}
-
+	for name, scoped := range servers {
 		m.connections[name] = &MCPServerConnection{
 			Name:   name,
-			Type:   "pending",
+			Type:   ServerConnectionPending,
 			Config: scoped,
+		}
+	}
+
+	// Surface servers that failed to parse as failed connections instead of
+	// discarding the whole file, so a single malformed entry never hides the
+	// valid ones and the UI/CLI can show why it was skipped.
+	for _, ve := range validationErrors {
+		if ve.McpErrorMetadata == nil || ve.McpErrorMetadata.ServerName == "" {
+			continue
+		}
+		name := ve.McpErrorMetadata.ServerName
+		if _, ok := m.connections[name]; ok {
+			continue
+		}
+		m.connections[name] = &MCPServerConnection{
+			Name:  name,
+			Type:  ServerConnectionFailed,
+			Error: ve.Message,
 		}
 	}
 
@@ -112,13 +124,31 @@ func (m *ConnectionManager) Connect(ctx context.Context, name string) error {
 		_ = old.Disconnect()
 	}
 
-	client := NewClient(name, conn.Config)
+	// conn.Config is a ScopedMcpServerConfig (a struct embedding the
+	// McpServerConfig interface). The client's transport type switch matches on
+	// the concrete config types (*McpStdioServerConfig, ...), so pass the
+	// embedded concrete value rather than the scoped wrapper — otherwise every
+	// Connect fell through to "unsupported transport type: ScopedMcpServerConfig".
+	transportConfig := conn.Config.McpServerConfig
+	if transportConfig == nil {
+		err := fmt.Errorf("MCP server %q has no transport configuration", name)
+		m.mu.Lock()
+		m.connections[name] = &MCPServerConnection{
+			Name:   name,
+			Type:   ServerConnectionFailed,
+			Config: conn.Config,
+			Error:  err.Error(),
+		}
+		m.mu.Unlock()
+		return err
+	}
+	client := NewClient(name, transportConfig)
 
 	if err := client.Connect(ctx); err != nil {
 		m.mu.Lock()
 		m.connections[name] = &MCPServerConnection{
 			Name:   name,
-			Type:   "failed",
+			Type:   ServerConnectionFailed,
 			Config: conn.Config,
 			Error:  err.Error(),
 		}
@@ -135,15 +165,8 @@ func (m *ConnectionManager) Connect(ctx context.Context, name string) error {
 
 	m.mu.Lock()
 	m.clients[name] = client
-	m.connections[name] = &MCPServerConnection{
-		Name:         name,
-		Type:         "connected",
-		Config:       conn.Config,
-		Capabilities: client.GetCapabilities(),
-		ServerInfo:   client.GetServerInfo(),
-	}
 
-	// Register tools with mcp__ prefix
+	// Register tools with the mcp__<server>__<tool> prefix.
 	for _, tool := range tools {
 		mcpToolName := "mcp__" + name + "__" + tool.Name
 		tool.OriginalToolName = tool.Name
@@ -270,7 +293,7 @@ func (m *ConnectionManager) AddServer(name string, config McpServerConfig, scope
 
 	m.connections[name] = &MCPServerConnection{
 		Name:   name,
-		Type:   "pending",
+		Type:   ServerConnectionPending,
 		Config: scoped,
 	}
 
