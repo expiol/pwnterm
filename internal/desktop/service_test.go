@@ -75,7 +75,7 @@ func writeToolRepositorySkillForTest(t *testing.T, repo ToolRepository) {
 	}
 	content := fmt.Sprintf(`---
 name: %s
-description: Use %s for authorized security testing.
+description: Use %s for security testing.
 ---
 
 # %s
@@ -1923,8 +1923,14 @@ func TestDesktopSystemPromptIncludesWorkflow(t *testing.T) {
 	if !strings.Contains(got, "Active workflow: 攻击面验证") {
 		t.Fatalf("system prompt missing workflow: %s", got)
 	}
-	if !strings.Contains(got, "authorized penetration-testing planner") {
+	if !strings.Contains(got, "red-team / penetration-testing planner") {
 		t.Fatalf("system prompt missing attack instructions: %s", got)
+	}
+	if !strings.Contains(got, "explicitly defined target and engagement scope") {
+		t.Fatalf("system prompt missing attack scope boundary: %s", got)
+	}
+	if !strings.Contains(got, "controlled proof-of-concept validation") {
+		t.Fatalf("system prompt missing controlled validation guidance: %s", got)
 	}
 }
 

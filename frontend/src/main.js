@@ -121,7 +121,7 @@ const slashCommands = [
     id: 'attack',
     command: '/attack',
     label: '攻击面验证',
-    detail: '在授权范围内构造攻击路径和验证清单',
+    detail: '构造攻击路径和验证清单',
     accent: 'attack',
   },
   {
@@ -273,7 +273,7 @@ const uiText = {
       },
       attack: {
         label: '攻击面验证',
-        detail: '在授权范围内构造攻击路径和验证清单',
+        detail: '构造攻击路径和验证清单',
       },
       audit: {
         label: '代码审计',
@@ -706,7 +706,7 @@ const uiText = {
       },
       attack: {
         label: 'Attack surface validation',
-        detail: 'Build authorized attack paths and validation checklists',
+        detail: 'Build attack paths and validation checklists',
       },
       audit: {
         label: 'Code audit',

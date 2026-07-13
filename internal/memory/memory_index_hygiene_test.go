@@ -52,7 +52,7 @@ func TestDeleteMemoryPurgesSearchIndex(t *testing.T) {
 
 	stored, err := service.UpsertMemory(ctx, Entry{
 		Category:        "tooling",
-		Text:            "Use nuclei templates for authorized web checks in this session",
+		Text:            "Use nuclei templates for web checks in this session",
 		Confidence:      0.8,
 		SourceSessionID: session,
 	}, "batch-del")

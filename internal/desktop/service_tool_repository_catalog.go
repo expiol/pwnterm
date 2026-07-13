@@ -58,7 +58,7 @@ func defaultToolRepositories(cwd string) []ToolRepository {
 			Name:        "Subfinder",
 			Repository:  "https://github.com/projectdiscovery/subfinder.git",
 			Category:    "Reconnaissance",
-			Description: "Passive subdomain discovery tool for authorized reconnaissance.",
+			Description: "Passive subdomain discovery tool for reconnaissance.",
 			BuiltIn:     true,
 		},
 		{

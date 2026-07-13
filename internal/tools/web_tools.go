@@ -123,7 +123,7 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 // connection (including redirect hops) resolves the host and refuses to connect
 // to loopback, link-local (incl. the 169.254.169.254 cloud metadata endpoint),
 // unspecified, or multicast addresses. Set AUTOPENTEST_WEBFETCH_ALLOW_LOCAL=1
-// to permit them for authorized internal testing.
+// to permit them for local/internal testing.
 func newWebFetchClient(timeout time.Duration) *http.Client {
 	allowLocal := utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_WEBFETCH_ALLOW_LOCAL"))
 	baseDialer := &net.Dialer{Timeout: 10 * time.Second}
