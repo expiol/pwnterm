@@ -621,6 +621,7 @@ func TestAgenticEvidenceExtractionSavesSummariesNotRawNoise(t *testing.T) {
 			SessionID:   sessionID,
 			TurnID:      "turn-1",
 			Checked:     []string{"ffuf: api [Status: 200, Size: 34] admin [Status: 200, Size: 34] shell [Status: 200, Size: 34]"},
+			Findings:    []string{"curl: /cgi-bin/luci/api/xqnetwork/wan_info returned 401 Invalid token and requires stok authentication"},
 			FinalAnswer: "所有 /cgi-bin/luci/api 路径返回 401 Invalid token，说明需要 stok；这些不是不同漏洞命中。",
 		},
 		MaxItems: 4,
@@ -686,7 +687,7 @@ func TestEvidenceExtractionFallsBackToDigestFindings(t *testing.T) {
 	}
 }
 
-func TestEvidenceExtractionFallsBackToCheckedAuthFacts(t *testing.T) {
+func TestEvidenceExtractionFallsBackToGroundedAuthFacts(t *testing.T) {
 	service := newServiceForTest(t)
 	sessionID := service.StartSession().ID
 	service.evidenceAgent = nil
@@ -699,8 +700,8 @@ func TestEvidenceExtractionFallsBackToCheckedAuthFacts(t *testing.T) {
 			TurnID:    "turn-3",
 			Checked: []string{
 				"ffuf: api [Status: 200, Size: 34] admin [Status: 200, Size: 34] shell [Status: 200, Size: 34] cmd [Status: 200, Size: 34]",
-				"curl: /cgi-bin/luci/api/xqnetwork/wan_info returned 401 Invalid token and requires stok authentication",
 			},
+			Findings: []string{"curl: /cgi-bin/luci/api/xqnetwork/wan_info returned 401 Invalid token and requires stok authentication"},
 		},
 	})
 	if err != nil {

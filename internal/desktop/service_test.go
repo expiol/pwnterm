@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 type desktopFakeTool struct {
 	name     string
 	output   any
+	err      error
 	maxChars int
 }
 
@@ -48,7 +50,7 @@ func (t desktopFakeTool) InputSchema() types.ToolInputJSONSchema {
 	return types.ToolInputJSONSchema{Type: "object"}
 }
 func (t desktopFakeTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(any)) (*types.ToolResult, error) {
-	return &types.ToolResult{Output: t.output}, nil
+	return &types.ToolResult{Output: t.output, Error: t.err}, nil
 }
 func (t desktopFakeTool) IsEnabled() bool                        { return true }
 func (t desktopFakeTool) IsConcurrencySafe(json.RawMessage) bool { return false }
@@ -504,6 +506,52 @@ func TestRunStreamToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	}
 	if emitted[0].Content != content {
 		t.Fatalf("UI content differs from API content")
+	}
+}
+
+func TestRunStreamToolUseBatchAuditsFailedToolDiagnostics(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:       api.ProviderOpenAI,
+		Model:          "gpt-4o-mini",
+		Cwd:            tmp,
+		PermissionMode: desktopPermissionModeFull,
+	})
+	app.auditPath = filepath.Join(tmp, "audit.log")
+	app.memory = newMemoryServiceForTest(t, tmp)
+	session := app.memory.StartSession()
+
+	registry := tools.NewToolRegistry()
+	registry.Register(desktopFakeTool{
+		name:   "FailingTool",
+		output: "NameError: name 's' is not defined",
+		err:    errors.New("command failed: exit status 1"),
+	})
+	app.runStreamToolUseBatch(context.Background(), session.ID, "turn-1", "", registry, []api.ContentBlock{{
+		Type:  "tool_use",
+		ID:    "call_1",
+		Name:  "FailingTool",
+		Input: json.RawMessage(`{}`),
+	}})
+
+	data, err := os.ReadFile(app.auditPath)
+	if err != nil {
+		t.Fatalf("ReadFile(audit) error = %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	var event map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &event); err != nil {
+		t.Fatalf("Unmarshal(audit) error = %v", err)
+	}
+	content, _ := event["content"].(string)
+	for _, want := range []string{"NameError: name 's' is not defined", "[tool error] command failed: exit status 1"} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("audit content = %q, want %q", content, want)
+		}
+	}
+	if event["error"] != "command failed: exit status 1" {
+		t.Fatalf("audit error = %#v", event["error"])
 	}
 }
 
@@ -1877,6 +1925,19 @@ func TestDesktopSystemPromptIncludesWorkflow(t *testing.T) {
 	}
 	if !strings.Contains(got, "authorized penetration-testing planner") {
 		t.Fatalf("system prompt missing attack instructions: %s", got)
+	}
+}
+
+func TestDesktopSystemPromptIncludesCommandFailureRecovery(t *testing.T) {
+	got := desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, desktopPromptModes()["analysis"])
+	for _, want := range []string{
+		"read its stdout/stderr diagnostics",
+		"never repeat the identical failing call",
+		"Prefer short, single-purpose commands",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("system prompt missing command recovery guidance %q: %s", want, got)
+		}
 	}
 }
 

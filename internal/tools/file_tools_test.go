@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,15 +35,30 @@ func TestCappedBufferStopsAtLimit(t *testing.T) {
 	if n != 16 {
 		t.Fatalf("Write reported %d, want 16 (full length so process is not blocked)", n)
 	}
-	if got := string(buf.buf); got != "0123456789" {
-		t.Fatalf("buffered %q, want first 10 bytes", got)
+	if got := string(buf.Bytes()); got != "01234BCDEF" {
+		t.Fatalf("buffered %q, want first and last 5 bytes", got)
 	}
-	// Further writes are fully discarded but still report their length.
+	// Further writes roll the diagnostic tail while still reporting full length.
 	if n, _ := buf.Write([]byte("more")); n != 4 {
 		t.Fatalf("second Write reported %d, want 4", n)
 	}
-	if len(buf.buf) != 10 {
-		t.Fatalf("buffer grew past limit to %d", len(buf.buf))
+	if got := string(buf.Bytes()); got != "01234Fmore" {
+		t.Fatalf("buffered %q after second write, want updated tail", got)
+	}
+}
+
+func TestBashFailureCapturePreservesDiagnosticTailBeyondBufferLimit(t *testing.T) {
+	command := fmt.Sprintf(
+		`python3 -c 'import sys; sys.stdout.write("A" * %d); sys.stderr.write("\nTAIL-DIAGNOSTIC\n"); raise SystemExit(1)'`,
+		maxCommandOutputBytes+1024,
+	)
+	result := callTool(t, NewBashTool(), map[string]any{"command": command})
+	if result.Error == nil {
+		t.Fatal("Bash command succeeded, want non-zero exit")
+	}
+	output, _ := result.Output.(string)
+	if !strings.HasPrefix(output, "AAAA") || !strings.Contains(output, "TAIL-DIAGNOSTIC") {
+		t.Fatalf("captured output lost head or diagnostic tail: head=%q tail=%q", output[:min(20, len(output))], output[max(0, len(output)-80):])
 	}
 }
 

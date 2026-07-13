@@ -202,6 +202,7 @@ type desktopAuditEvent struct {
 	Reason    string `json:"reason,omitempty"`
 	Source    string `json:"source,omitempty"`
 	Duration  int64  `json:"duration,omitempty"`
+	Content   string `json:"content,omitempty"`
 	Error     string `json:"error,omitempty"`
 }
 

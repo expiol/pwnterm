@@ -330,6 +330,7 @@ func (a *Service) appendAuditEvent(event desktopAuditEvent) {
 	}
 	event.ToolInput = memory.RedactSensitiveText(event.ToolInput)
 	event.Reason = memory.RedactSensitiveText(event.Reason)
+	event.Content = memory.RedactSensitiveText(event.Content)
 	event.Error = memory.RedactSensitiveText(event.Error)
 	data, err := json.Marshal(event)
 	if err != nil {

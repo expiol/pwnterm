@@ -295,7 +295,7 @@ func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBloc
 		return result
 	}
 	if toolResult != nil && toolResult.Error != nil {
-		result.Content = TruncateToolResultContent(toolResult.Error.Error(), tool.MaxResultSizeChars())
+		result.Content = FormatFailedToolResultContent(toolResult.Output, toolResult.Error, tool.MaxResultSizeChars())
 		result.IsError = true
 		result.Error = toolResult.Error.Error()
 		result.DurationMs = time.Since(start).Milliseconds()

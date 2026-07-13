@@ -98,8 +98,11 @@ func (s *Service) GenerateEvidenceFromRun(ctx context.Context, req EvidenceExtra
 	if req.MaxItems <= 0 {
 		req.MaxItems = defaultMaxEvidenceItems
 	}
+	if !hasGroundedFindings(req.Digest) {
+		return EvidenceExtractionResult{}, nil
+	}
 	result := EvidenceExtractionResult{}
-	if s.evidenceAgent != nil && hasEvidenceExtractionMaterial(req.Digest) {
+	if s.evidenceAgent != nil {
 		proposed, err := s.evidenceAgent.ProposeEvidence(ctx, req)
 		if err != nil {
 			result.Degraded = true
@@ -121,6 +124,14 @@ func (s *Service) GenerateEvidenceFromRun(ctx context.Context, req EvidenceExtra
 }
 
 func (s *Service) applyEvidenceProposals(ctx context.Context, req EvidenceExtractionRequest, result EvidenceExtractionResult) EvidenceExtractionResult {
+	if !hasGroundedFindings(req.Digest) {
+		for _, proposal := range result.Items {
+			result.Rejected = append(result.Rejected, rejectEvidenceProposal(proposal, "run has no grounded findings"))
+		}
+		result.Items = nil
+		result.Accepted = nil
+		return result
+	}
 	if err := s.ensureEvidenceSchema(ctx); err != nil {
 		result.Degraded = true
 		result.DegradedReason = appendReason(result.DegradedReason, err.Error())
@@ -203,6 +214,10 @@ func evidenceEntryFromProposal(req EvidenceExtractionRequest, proposal EvidenceP
 		severity = inferSeverity(evidence)
 	}
 	source := strings.TrimSpace(proposal.Source)
+	lowerSource := strings.ToLower(source)
+	if lowerSource == "final_answer" || strings.HasPrefix(lowerSource, "final_answer:") {
+		return EvidenceEntry{}, false, "unsupported evidence source"
+	}
 	if source == "" {
 		source = "agent_summary"
 	}

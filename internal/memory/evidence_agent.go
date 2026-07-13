@@ -68,9 +68,10 @@ Return STRICT JSON only:
 
 Selection rules:
 - Prefer 0-6 records; merge repeated commands and noisy scans into one record.
+- Every record must be grounded in run_digest.findings. finalAnswer may clarify wording but is never evidence by itself.
 - Save confirmed findings, important exposed services, unauthenticated information disclosure, auth/token enforcement, notable negative validation, and target metadata if it affects assessment.
 - Evidence must be a short summarized observation, not a raw command transcript.
-- Do not save wordlists, source-code snippets, path dictionaries, repeated 401 catch-all noise, speculative exploit ideas, secrets, or generic planning.
+- Do not save greetings, capability descriptions, help text, plans, commands, errors, wordlists, source-code snippets, path dictionaries, repeated 401 catch-all noise, speculative exploit ideas, secrets, or unverified claims.
 - Use severity info for validation facts or negative findings.
 - Include target/path/toolName when known.
 - Keep title under 80 chars and evidence under 260 chars.
@@ -102,21 +103,6 @@ func fallbackEvidenceProposals(req EvidenceExtractionRequest) []EvidenceProposal
 			break
 		}
 		addFallbackEvidenceProposal(&items, finding, "tool finding", "tool_result", limit)
-	}
-	secondary := append([]string{}, req.Digest.Checked...)
-	secondary = append(secondary, req.Digest.Decisions...)
-	secondary = append(secondary, req.Digest.Blockers...)
-	for _, text := range secondary {
-		if len(items) >= limit {
-			break
-		}
-		if !hasUsefulEvidenceSignal(text) {
-			continue
-		}
-		addFallbackEvidenceProposal(&items, text, "validated fact", "run_digest", limit)
-	}
-	if len(items) < limit && hasUsefulEvidenceSignal(req.Digest.FinalAnswer) {
-		addFallbackEvidenceProposal(&items, req.Digest.FinalAnswer, "assessment summary", "final_answer", limit)
 	}
 	return items
 }
