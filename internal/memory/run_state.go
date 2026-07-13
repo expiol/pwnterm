@@ -153,7 +153,7 @@ func (m *inMemoryTaskRunManager) BuildDigest(_ context.Context, runID string) (T
 			addDigestItem(&digest.Checked, compactToolSummary(obs), m.maxItems)
 		case ObservationToolResult:
 			addDigestItem(&digest.Checked, compactToolSummary(obs), m.maxItems)
-			if isImmediateToolEvidence(obs.ToolName, obs.ToolInput, obs.Text) {
+			if isRetainableToolEvidence(obs.ToolName, obs.ToolInput, obs.Text) {
 				addDigestItem(&digest.Findings, shortEvidenceText(obs.Text), m.maxItems)
 			}
 		case ObservationSecurityFinding:

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -33,12 +34,32 @@ func NewBashTool() *BashTool {
 // Call executes the bash command.
 func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		Command      string `json:"command"`
-		Timeout      int    `json:"timeout,omitempty"`
-		IsBackground bool   `json:"is_background,omitempty"`
+		Command      string       `json:"command"`
+		Timeout      *toolInteger `json:"timeout,omitempty"`
+		IsBackground bool         `json:"is_background,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+	toolUseID := toolUseIDFromContext(toolCtx)
+	if strings.TrimSpace(input.Command) == "" {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("command is required"),
+			ToolUseID: toolUseID,
+		}, nil
+	}
+	if input.IsBackground {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("background execution is not supported by Bash; use a task tool instead"),
+			ToolUseID: toolUseID,
+		}, nil
+	}
+	timeout, err := commandTimeoutMilliseconds(input.Timeout)
+	if err != nil {
+		return &types.ToolResult{
+			Error:     err,
+			ToolUseID: toolUseID,
+		}, nil
 	}
 
 	// Check permissions
@@ -49,17 +70,8 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	if permResult.Behavior == types.PermissionBehaviorDeny {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("permission denied: %s", permResult.Message),
-			ToolUseID: toolCtx.ToolUseId,
+			ToolUseID: toolUseID,
 		}, nil
-	}
-
-	// Set timeout
-	timeout := input.Timeout
-	if timeout == 0 {
-		timeout = constants.DefaultCommandTimeoutMs
-	}
-	if timeout > constants.MaxCommandTimeoutMs {
-		timeout = constants.MaxCommandTimeoutMs
 	}
 
 	timeoutDuration := time.Duration(timeout) * time.Millisecond
@@ -86,32 +98,18 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		cmd.Env = append(cmd.Env, "AUTOPENTEST_WORKSPACE="+toolCtx.Options.Cwd)
 	}
 
-	// Handle background execution
-	if input.IsBackground {
-		if err := cmd.Start(); err != nil {
-			return &types.ToolResult{
-				Error:     fmt.Errorf("failed to start command: %w", err),
-				ToolUseID: toolCtx.ToolUseId,
-			}, nil
-		}
-		return &types.ToolResult{
-			Output:    fmt.Sprintf("Command started in background (PID: %d)", cmd.Process.Pid),
-			ToolUseID: toolCtx.ToolUseId,
-		}, nil
-	}
-
 	output, err := combinedOutputCapped(cmd, maxCommandOutputBytes)
 	if err != nil {
 		return &types.ToolResult{
 			Output:    string(output),
 			Error:     fmt.Errorf("command failed: %w", err),
-			ToolUseID: toolCtx.ToolUseId,
+			ToolUseID: toolUseID,
 		}, nil
 	}
 
 	return &types.ToolResult{
 		Output:    string(output),
-		ToolUseID: toolCtx.ToolUseId,
+		ToolUseID: toolUseID,
 	}, nil
 }
 
@@ -123,23 +121,47 @@ func (t *BashTool) IsConcurrencySafe(input json.RawMessage) bool { return false 
 // cannot exhaust memory before truncation runs.
 const maxCommandOutputBytes = 4 << 20 // 4 MiB
 
-// cappedBuffer accumulates up to limit bytes and discards the rest. Write always
-// reports the full length so the child process is never blocked or killed by a
-// short write; it simply stops growing the in-memory buffer.
+// cappedBuffer preserves the beginning and diagnostic tail of a stream while
+// bounding memory. Write always reports the full length so the child process is
+// never blocked or killed by a short write.
 type cappedBuffer struct {
-	buf   []byte
+	head  []byte
+	tail  []byte
 	limit int
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if remaining := c.limit - len(c.buf); remaining > 0 {
-		if len(p) <= remaining {
-			c.buf = append(c.buf, p...)
-		} else {
-			c.buf = append(c.buf, p[:remaining]...)
-		}
+	written := len(p)
+	if c.limit <= 0 {
+		return written, nil
 	}
-	return len(p), nil
+	headLimit := (c.limit + 1) / 2
+	if remaining := headLimit - len(c.head); remaining > 0 {
+		take := min(remaining, len(p))
+		c.head = append(c.head, p[:take]...)
+		p = p[take:]
+	}
+	tailLimit := c.limit - headLimit
+	if tailLimit <= 0 || len(p) == 0 {
+		return written, nil
+	}
+	if len(p) >= tailLimit {
+		c.tail = append(c.tail[:0], p[len(p)-tailLimit:]...)
+		return written, nil
+	}
+	if overflow := len(c.tail) + len(p) - tailLimit; overflow > 0 {
+		copy(c.tail, c.tail[overflow:])
+		c.tail = c.tail[:len(c.tail)-overflow]
+	}
+	c.tail = append(c.tail, p...)
+	return written, nil
+}
+
+func (c *cappedBuffer) Bytes() []byte {
+	output := make([]byte, 0, len(c.head)+len(c.tail))
+	output = append(output, c.head...)
+	output = append(output, c.tail...)
+	return output
 }
 
 // combinedOutputCapped runs cmd capturing stdout+stderr into a single bounded
@@ -150,5 +172,5 @@ func combinedOutputCapped(cmd *exec.Cmd, limit int) ([]byte, error) {
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 	err := cmd.Run()
-	return buf.buf, err
+	return buf.Bytes(), err
 }

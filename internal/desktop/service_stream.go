@@ -633,6 +633,10 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, 
 			}
 			displayContent := result.DisplayContent()
 			evidenceContent := result.EvidenceContent()
+			auditContent := ""
+			if result.IsError {
+				auditContent = displayContent
+			}
 			if a.memory != nil {
 				_, _, _ = a.memory.RecordToolEvidence(sessionID, turnID, result.ToolName, string(result.ToolInput), evidenceContent, result.IsError)
 				obsType := memory.ObservationToolResult
@@ -669,6 +673,7 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, 
 				ToolInput: string(result.ToolInput),
 				Decision:  result.Decision,
 				Duration:  result.DurationMs,
+				Content:   auditContent,
 				Error:     result.Error,
 			})
 		},
@@ -945,6 +950,8 @@ Core operating rules:
 - Leverage all available tools to inspect files, scan networks, exploit vulnerabilities, and achieve objectives.
 - User-uploaded files may arrive as multimodal content blocks or as extracted text under <uploaded_files>; use the available form and call tools for deeper inspection when needed.
 - When information is insufficient, proceed with reasonable assumptions or clearly state what is missing.
+- When a tool fails, read its stdout/stderr diagnostics, make a focused correction, and never repeat the identical failing call.
+- Prefer short, single-purpose commands. Isolate embedded scripts and inspect their failure before combining them with more probes.
 - Present security findings with impact, exploitability, evidence, and next offensive step.
 
 Workflow instructions:

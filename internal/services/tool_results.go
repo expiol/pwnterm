@@ -2,12 +2,14 @@ package services
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"autopentest-go/internal/constants"
 )
 
 const toolResultTruncationNotice = "\n\n[... tool result truncated: original length %d characters. Re-run with a more specific command or narrower range if you need the omitted details.]"
+const failedToolResultTruncationNotice = "\n\n[... tool result truncated: original length %d characters ...]\n\n"
 
 // TruncateToolResultContent stringifies and caps tool output before it enters
 // conversation history or model context.
@@ -27,6 +29,50 @@ func TruncateToolResultContent(content any, maxChars int) string {
 		return truncateRunesForToolResult(notice, limit)
 	}
 	return truncateRunesForToolResult(text, limit-noticeLen) + notice
+}
+
+// FormatFailedToolResultContent combines a tool's captured output with its
+// compact failure reason. When truncation is required it preserves both ends of
+// the output because command diagnostics and tracebacks commonly appear last.
+func FormatFailedToolResultContent(output any, failure error, maxChars int) string {
+	errorText := ""
+	if failure != nil {
+		errorText = strings.TrimSpace(failure.Error())
+	}
+	outputText := ""
+	if output != nil {
+		outputText = strings.TrimSpace(fmt.Sprint(output))
+	}
+	if outputText == "" {
+		return TruncateToolResultContent(errorText, maxChars)
+	}
+	if errorText == "" {
+		return TruncateToolResultContent(outputText, maxChars)
+	}
+
+	errorSuffix := "\n\n[tool error] " + errorText
+	full := outputText + errorSuffix
+	limit := normalizedToolResultLimit(maxChars)
+	if utf8.RuneCountInString(full) <= limit {
+		return full
+	}
+
+	notice := fmt.Sprintf(failedToolResultTruncationNotice, utf8.RuneCountInString(full))
+	reserved := utf8.RuneCountInString(notice) + utf8.RuneCountInString(errorSuffix)
+	if reserved >= limit {
+		return TruncateToolResultContent("[tool error] "+errorText, limit)
+	}
+	available := limit - reserved
+	headLength := available / 2
+	tailLength := available - headLength
+	outputRunes := []rune(outputText)
+	if headLength+tailLength > len(outputRunes) {
+		return full
+	}
+	return string(outputRunes[:headLength]) +
+		notice +
+		string(outputRunes[len(outputRunes)-tailLength:]) +
+		errorSuffix
 }
 
 // IsStructuredToolResultContent reports whether content is a structured

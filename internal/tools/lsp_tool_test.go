@@ -1,9 +1,13 @@
 package tools
 
 import (
+	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"autopentest-go/internal/constants"
+	"autopentest-go/internal/types"
 )
 
 func TestLSPToolSchemaUsesCanonicalNames(t *testing.T) {
@@ -44,5 +48,22 @@ func TestLSPToolSchemaUsesCanonicalNames(t *testing.T) {
 		if got[legacy] {
 			t.Fatalf("operation enum includes legacy value %q", legacy)
 		}
+	}
+}
+
+func TestLSPToolRejectsInvalidProvidedPositionForAnyOperation(t *testing.T) {
+	result, err := NewLSPTool().Call(
+		context.Background(),
+		json.RawMessage(`{"operation":"diagnostics","file_path":"missing.go","line":0,"character":-1}`),
+		&types.ToolContext{ToolUseId: "lsp-invalid-position"},
+		nil,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("LSP.Call() error = %v", err)
+	}
+	if result == nil || result.Error == nil || !strings.Contains(result.Error.Error(), "positive integers") {
+		t.Fatalf("LSP.Call() result = %#v, want invalid position error", result)
 	}
 }

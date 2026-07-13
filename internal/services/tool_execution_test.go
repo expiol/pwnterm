@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -17,6 +18,15 @@ type serviceFakeTool struct {
 	maxChars     int
 	parentSeen   **types.Message
 	progressSeen *bool
+}
+
+type serviceResultErrorTool struct {
+	serviceFakeTool
+	result *types.ToolResult
+}
+
+func (t serviceResultErrorTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(any)) (*types.ToolResult, error) {
+	return t.result, nil
 }
 
 func (t serviceFakeTool) Name() string { return t.name }
@@ -134,6 +144,91 @@ func TestToolExecutionServiceStringifiesNonStringOutput(t *testing.T) {
 	content := messages[0].Content
 	if content != "map[count:3]" {
 		t.Fatalf("content = %q, want stringified map", content)
+	}
+}
+
+func TestToolExecutionServicePreservesFailedToolDiagnostics(t *testing.T) {
+	service := NewToolExecutionService()
+	tool := serviceResultErrorTool{
+		serviceFakeTool: serviceFakeTool{name: "Bash"},
+		result: &types.ToolResult{
+			Output: "Traceback (most recent call last):\nNameError: name 's' is not defined\n",
+			Error:  errors.New("command failed: exit status 1"),
+		},
+	}
+	var emitted ToolExecutionResult
+
+	messages := service.RunToolUseBatch(context.Background(), []ToolUseBlock{{
+		ID:    "call_1",
+		Name:  "Bash",
+		Input: json.RawMessage(`{}`),
+	}}, ToolExecutionOptions{
+		Tools: []types.Tool{tool},
+		OnResult: func(result ToolExecutionResult) {
+			emitted = result
+		},
+	})
+
+	if len(messages) != 1 {
+		t.Fatalf("messages len = %d, want 1", len(messages))
+	}
+	for _, want := range []string{"NameError: name 's' is not defined", "[tool error] command failed: exit status 1"} {
+		if !strings.Contains(messages[0].Content, want) {
+			t.Fatalf("message content = %q, want diagnostic %q", messages[0].Content, want)
+		}
+		if !strings.Contains(emitted.Content, want) {
+			t.Fatalf("emitted content = %q, want diagnostic %q", emitted.Content, want)
+		}
+	}
+	if !emitted.IsError || emitted.Error != "command failed: exit status 1" {
+		t.Fatalf("emitted error metadata = %#v", emitted)
+	}
+}
+
+func TestToolExecutionServicePreservesFailedToolDiagnosticTailWhenTruncated(t *testing.T) {
+	service := NewToolExecutionService()
+	tool := serviceResultErrorTool{
+		serviceFakeTool: serviceFakeTool{name: "Bash", maxChars: 320},
+		result: &types.ToolResult{
+			Output: "OUTPUT-HEAD\n" + strings.Repeat("x", 2000) + "\nNameError: diagnostic at output tail\n",
+			Error:  errors.New("command failed: exit status 1"),
+		},
+	}
+
+	messages := service.RunToolUseBatch(context.Background(), []ToolUseBlock{{
+		ID:    "call_1",
+		Name:  "Bash",
+		Input: json.RawMessage(`{}`),
+	}}, ToolExecutionOptions{Tools: []types.Tool{tool}})
+
+	content := messages[0].Content
+	if len([]rune(content)) > 320 {
+		t.Fatalf("content length = %d, want <= 320", len([]rune(content)))
+	}
+	for _, want := range []string{"OUTPUT-HEAD", "NameError: diagnostic at output tail", "[tool error] command failed: exit status 1", "tool result truncated"} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("truncated failure content = %q, want %q", content, want)
+		}
+	}
+}
+
+func TestToolExecutionServiceKeepsErrorOnlyFailureCompact(t *testing.T) {
+	service := NewToolExecutionService()
+	tool := serviceResultErrorTool{
+		serviceFakeTool: serviceFakeTool{name: "Bash"},
+		result: &types.ToolResult{
+			Error: errors.New("permission denied"),
+		},
+	}
+
+	messages := service.RunToolUseBatch(context.Background(), []ToolUseBlock{{
+		ID:    "call_1",
+		Name:  "Bash",
+		Input: json.RawMessage(`{}`),
+	}}, ToolExecutionOptions{Tools: []types.Tool{tool}})
+
+	if got := messages[0].Content; got != "permission denied" {
+		t.Fatalf("error-only content = %q, want compact error", got)
 	}
 }
 

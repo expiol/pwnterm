@@ -177,19 +177,13 @@ func hasUsefulEvidenceSignal(content string) bool {
 	return containsAny(lower, negativeSignals)
 }
 
-func hasEvidenceExtractionMaterial(digest TaskRunDigest) bool {
-	if len(digest.Findings) > 0 {
-		return true
-	}
-	candidates := append([]string{}, digest.Checked...)
-	candidates = append(candidates, digest.Decisions...)
-	candidates = append(candidates, digest.Blockers...)
-	for _, text := range candidates {
-		if hasUsefulEvidenceSignal(text) {
+func hasGroundedFindings(digest TaskRunDigest) bool {
+	for _, finding := range digest.Findings {
+		if strings.TrimSpace(finding) != "" {
 			return true
 		}
 	}
-	return hasUsefulEvidenceSignal(digest.FinalAnswer)
+	return false
 }
 
 func looksLikeNoisyEnumeration(content string) bool {
@@ -252,7 +246,7 @@ func looksLikeSourceOrKeywordList(toolInput, content string) bool {
 }
 
 func securityToolNames() []string {
-	return []string{"nuclei", "httpx", "naabu", "ffuf", "katana", "subfinder", "amass", "gowitness", "nmap", "masscan", "sqlmap"}
+	return []string{"nuclei", "httpx", "naabu", "ffuf", "katana", "subfinder", "amass", "gowitness", "nmap", "masscan", "sqlmap", "curl"}
 }
 
 func inferSeverity(content string) string {

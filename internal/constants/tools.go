@@ -177,7 +177,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
  - Always quote file paths that contain spaces with double quotes in your command (e.g., cd "path with spaces/file.txt")
  - Try to maintain your current working directory throughout the session by using absolute paths and avoiding usage of ` + "`" + `cd` + "`" + `. You may use ` + "`" + `cd` + "`" + ` if the User explicitly requests it.
  - You may specify an optional timeout in milliseconds (up to 600000ms / 10 minutes). By default, your command will timeout after 120000ms (2 minutes).
- - You can use the ` + "`" + `is_background` + "`" + ` parameter to run the command in the background. Only use this if you don't need the result immediately and are OK being notified when the command completes later. You do not need to check the output right away - you'll be notified when it finishes. You do not need to use '&' at the end of the command when using this parameter.
+ - Background execution is not supported by Bash; use the available task tools for work that must continue asynchronously.
  - When issuing multiple commands:
    - If the commands are independent and can run in parallel, make multiple Bash tool calls in a single message. Example: if you need to run "git status" and "git diff", send a single message with two Bash tool calls in parallel.
    - If the commands depend on each other and must run sequentially, use a single Bash call with '&&' to chain them together.
@@ -189,9 +189,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
    - Never skip hooks (--no-verify) or bypass signing (--no-gpg-sign, -c commit.gpgsign=false) unless the user has explicitly asked for it. If a hook fails, investigate and fix the underlying issue.
  - Avoid unnecessary ` + "`" + `sleep` + "`" + ` commands:
    - Do not sleep between commands that can run immediately — just run them.
-   - If your command is long running and you would like to be notified when it finishes — use ` + "`" + `is_background` + "`" + `. No sleep needed.
    - Do not retry failing commands in a sleep loop — diagnose the root cause.
-   - If waiting for a background task you started with ` + "`" + `is_background` + "`" + `, you will be notified when it completes — do not poll.
 
 # Committing changes with git
 
@@ -470,12 +468,10 @@ func GetBashToolSchema() map[string]any {
 				"description": "The command to execute",
 			},
 			"timeout": map[string]any{
-				"type":        "number",
+				"type":        "integer",
+				"minimum":     1,
+				"maximum":     MaxCommandTimeoutMs,
 				"description": "Timeout in milliseconds",
-			},
-			"is_background": map[string]any{
-				"type":        "boolean",
-				"description": "Run command in background",
 			},
 		},
 		"required": []string{"command"},
@@ -492,11 +488,14 @@ func GetReadToolSchema() map[string]any {
 				"description": "The absolute path of the file to read",
 			},
 			"offset": map[string]any{
-				"type":        "number",
+				"type":        "integer",
+				"minimum":     0,
 				"description": "Line number to start reading from",
 			},
 			"limit": map[string]any{
-				"type":        "number",
+				"type":        "integer",
+				"minimum":     1,
+				"maximum":     DefaultFileReadLimit,
 				"description": "Number of lines to read (max 2000)",
 			},
 			"pages": map[string]any{

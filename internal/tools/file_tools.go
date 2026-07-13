@@ -51,12 +51,27 @@ func NewFileReadTool() *FileReadTool {
 // Call reads the file content.
 func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		TargetFile string `json:"target_file"`
-		Offset     int    `json:"offset,omitempty"`
-		Limit      int    `json:"limit,omitempty"`
+		TargetFile string       `json:"target_file"`
+		Offset     *toolInteger `json:"offset,omitempty"`
+		Limit      *toolInteger `json:"limit,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+	toolUseID := toolUseIDFromContext(toolCtx)
+	offset := 0
+	if input.Offset != nil {
+		offset = int(*input.Offset)
+		if offset < 0 {
+			return &types.ToolResult{Error: fmt.Errorf("offset must be zero or greater"), ToolUseID: toolUseID}, nil
+		}
+	}
+	limit := 0
+	if input.Limit != nil {
+		limit = int(*input.Limit)
+		if limit < 1 || limit > constants.DefaultFileReadLimit {
+			return &types.ToolResult{Error: fmt.Errorf("limit must be between 1 and %d", constants.DefaultFileReadLimit), ToolUseID: toolUseID}, nil
+		}
 	}
 	targetFile := resolveToolPath(toolCtx, input.TargetFile)
 
@@ -65,14 +80,14 @@ func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to stat file: %w", err),
-			ToolUseID: toolCtx.ToolUseId,
+			ToolUseID: toolUseID,
 		}, nil
 	}
 
 	if info.Size() > constants.MaxFileSizeToRead {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("file too large (max %d bytes)", constants.MaxFileSizeToRead),
-			ToolUseID: toolCtx.ToolUseId,
+			ToolUseID: toolUseID,
 		}, nil
 	}
 
@@ -81,32 +96,32 @@ func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("failed to read file: %w", err),
-			ToolUseID: toolCtx.ToolUseId,
+			ToolUseID: toolUseID,
 		}, nil
 	}
 
 	// Handle offset and limit
 	lines := strings.Split(string(content), "\n")
-	if input.Offset > 0 && input.Offset < len(lines) {
-		lines = lines[input.Offset:]
+	if offset > 0 && offset < len(lines) {
+		lines = lines[offset:]
 	}
-	if input.Limit > 0 && input.Limit < len(lines) {
-		lines = lines[:input.Limit]
+	if limit > 0 && limit < len(lines) {
+		lines = lines[:limit]
 	}
 
 	// Format with line numbers
 	var result strings.Builder
 	for i, line := range lines {
 		lineNum := i + 1
-		if input.Offset > 0 {
-			lineNum += input.Offset
+		if offset > 0 {
+			lineNum += offset
 		}
 		fmt.Fprintf(&result, "%d|%s\n", lineNum, line)
 	}
 
 	return &types.ToolResult{
 		Output:    result.String(),
-		ToolUseID: toolCtx.ToolUseId,
+		ToolUseID: toolUseID,
 	}, nil
 }
 

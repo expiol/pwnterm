@@ -192,11 +192,13 @@ func NewLSPTool(managers ...*services.LSPManager) *LSPTool {
 						"description": "The absolute or relative path to the file",
 					},
 					"line": {
-						"type":        "number",
+						"type":        "integer",
+						"minimum":     1,
 						"description": "The line number for position-based operations (1-based, as shown in editors)",
 					},
 					"character": {
-						"type":        "number",
+						"type":        "integer",
+						"minimum":     1,
 						"description": "The character offset for position-based operations (1-based, as shown in editors)",
 					},
 					"include_declaration": {
@@ -216,17 +218,22 @@ func NewLSPTool(managers ...*services.LSPManager) *LSPTool {
 // Call performs an LSP operation.
 func (t *LSPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		Operation          string `json:"operation"`
-		FilePath           string `json:"file_path"`
-		Line               *int   `json:"line,omitempty"`
-		Character          *int   `json:"character,omitempty"`
-		IncludeDeclaration bool   `json:"include_declaration,omitempty"`
+		Operation          string       `json:"operation"`
+		FilePath           string       `json:"file_path"`
+		Line               *toolInteger `json:"line,omitempty"`
+		Character          *toolInteger `json:"character,omitempty"`
+		IncludeDeclaration bool         `json:"include_declaration,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
 
 	toolUseID := lspToolUseID(toolCtx)
+	lineInput := toolIntegerPointer(input.Line)
+	characterInput := toolIntegerPointer(input.Character)
+	if err := validateProvidedLSPPosition(lineInput, characterInput); err != nil {
+		return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+	}
 	absPath, err := resolveLSPFilePath(input.FilePath, lspToolCwd(toolCtx))
 	if err != nil {
 		return &types.ToolResult{
@@ -275,7 +282,7 @@ func (t *LSPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types
 	operation := strings.ToLower(strings.TrimSpace(input.Operation))
 	switch operation {
 	case "definition":
-		line, character, err := lspPosition(input.Line, input.Character)
+		line, character, err := lspPosition(lineInput, characterInput)
 		if err != nil {
 			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
 		}
@@ -285,7 +292,7 @@ func (t *LSPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types
 		}
 		return &types.ToolResult{Output: formatLSPLocations("Definitions", locations), ToolUseID: toolUseID}, nil
 	case "references":
-		line, character, err := lspPosition(input.Line, input.Character)
+		line, character, err := lspPosition(lineInput, characterInput)
 		if err != nil {
 			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
 		}
@@ -295,7 +302,7 @@ func (t *LSPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types
 		}
 		return &types.ToolResult{Output: formatLSPLocations("References", locations), ToolUseID: toolUseID}, nil
 	case "hover":
-		line, character, err := lspPosition(input.Line, input.Character)
+		line, character, err := lspPosition(lineInput, characterInput)
 		if err != nil {
 			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
 		}
@@ -305,7 +312,7 @@ func (t *LSPTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types
 		}
 		return &types.ToolResult{Output: formatLSPHover(hover), ToolUseID: toolUseID}, nil
 	case "completion":
-		line, character, err := lspPosition(input.Line, input.Character)
+		line, character, err := lspPosition(lineInput, characterInput)
 		if err != nil {
 			return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
 		}
@@ -382,6 +389,13 @@ func lspPosition(line, character *int) (int, int, error) {
 		return 0, 0, fmt.Errorf("line and character must be 1-based positive integers")
 	}
 	return *line - 1, *character - 1, nil
+}
+
+func validateProvidedLSPPosition(line, character *int) error {
+	if (line != nil && *line < 1) || (character != nil && *character < 1) {
+		return fmt.Errorf("line and character must be 1-based positive integers when provided")
+	}
+	return nil
 }
 
 func filePathToLSPURI(path string) string {

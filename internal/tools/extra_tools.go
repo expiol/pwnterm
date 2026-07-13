@@ -39,7 +39,9 @@ func NewPowerShellTool() *PowerShellTool {
 						"description": "The PowerShell command to execute",
 					},
 					"timeout": {
-						"type":        "number",
+						"type":        "integer",
+						"minimum":     1,
+						"maximum":     constants.MaxCommandTimeoutMs,
 						"description": "Timeout in milliseconds (default 120000, max 600000)",
 					},
 				},
@@ -53,21 +55,11 @@ func NewPowerShellTool() *PowerShellTool {
 
 // Call runs a PowerShell command.
 func (t *PowerShellTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
-	toolUseID := ""
-	if toolCtx != nil {
-		toolUseID = toolCtx.ToolUseId
-	}
-
-	if runtime.GOOS != "windows" {
-		return &types.ToolResult{
-			Error:     fmt.Errorf("PowerShell tool is only available on Windows; use Bash on this platform"),
-			ToolUseID: toolUseID,
-		}, nil
-	}
+	toolUseID := toolUseIDFromContext(toolCtx)
 
 	var input struct {
-		Command string `json:"command"`
-		Timeout int    `json:"timeout,omitempty"`
+		Command string       `json:"command"`
+		Timeout *toolInteger `json:"timeout,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
@@ -75,6 +67,16 @@ func (t *PowerShellTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 	if strings.TrimSpace(input.Command) == "" {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("command is required"),
+			ToolUseID: toolUseID,
+		}, nil
+	}
+	timeout, err := commandTimeoutMilliseconds(input.Timeout)
+	if err != nil {
+		return &types.ToolResult{Error: err, ToolUseID: toolUseID}, nil
+	}
+	if runtime.GOOS != "windows" {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("PowerShell tool is only available on Windows; use Bash on this platform"),
 			ToolUseID: toolUseID,
 		}, nil
 	}
@@ -89,14 +91,6 @@ func (t *PowerShellTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 			Error:     fmt.Errorf("permission denied: %s", permResult.Message),
 			ToolUseID: toolUseID,
 		}, nil
-	}
-
-	timeout := input.Timeout
-	if timeout == 0 {
-		timeout = constants.DefaultCommandTimeoutMs
-	}
-	if timeout > constants.MaxCommandTimeoutMs {
-		timeout = constants.MaxCommandTimeoutMs
 	}
 
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond)
