@@ -193,7 +193,7 @@ func TestSessionScopedMemoryRetrieval(t *testing.T) {
 	sessionB := service.StartSession().ID
 	keep, err := service.UpsertMemory(ctx, Entry{
 		Category:        "tooling",
-		Text:            "Use nuclei templates for authorized web vulnerability checks in this session",
+		Text:            "Use nuclei templates for web vulnerability checks in this session",
 		Confidence:      0.8,
 		SourceSessionID: sessionA,
 	}, "batch-keep")
@@ -211,7 +211,7 @@ func TestSessionScopedMemoryRetrieval(t *testing.T) {
 	}
 	bundle, err := service.BuildContextBundle(ctx, BuildContextRequest{
 		SessionID: sessionA,
-		Query:     "Which scanner should I use for authorized vulnerability checks?",
+		Query:     "Which scanner should I use for vulnerability checks?",
 	})
 	if err != nil {
 		t.Fatalf("BuildContextBundle() error = %v", err)

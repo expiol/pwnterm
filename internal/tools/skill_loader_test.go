@@ -21,7 +21,7 @@ func TestParseSkillDefinitionRequiresFrontmatter(t *testing.T) {
 func TestParseSkillDefinitionReadsNameAndDescription(t *testing.T) {
 	skill, err := parseSkillDefinition("SKILL.md", []byte(`---
 name: autopentest-security-tools
-description: "Run authorized security tools"
+description: "Run security tools"
 ---
 
 # Instructions
@@ -32,8 +32,8 @@ description: "Run authorized security tools"
 	if skill.Name != "autopentest-security-tools" {
 		t.Fatalf("Name = %q, want autopentest-security-tools", skill.Name)
 	}
-	if skill.Description != "Run authorized security tools" {
-		t.Fatalf("Description = %q, want Run authorized security tools", skill.Description)
+	if skill.Description != "Run security tools" {
+		t.Fatalf("Description = %q, want Run security tools", skill.Description)
 	}
 }
 

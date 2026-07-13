@@ -46,7 +46,7 @@ The assistant keeps working until its stated goal is genuinely accomplished. You
 Judge conservatively and evidence-based:
 - Mark complete ONLY when the transcript shows concrete evidence the goal was achieved (results produced, checks passed, artifacts/findings reported), not merely that the assistant intends to or claims it without support.
 - If the goal is only partially done, or the assistant stopped early, or it hit an unresolved blocker, mark it NOT complete and describe the single most useful next step.
-- A genuine external blocker that the assistant cannot resolve (missing credentials, out-of-scope authorization, user input required) counts as complete=false but should be called out in the reason.
+- A genuine external blocker that the assistant cannot resolve (missing credentials, unreachable targets, engagement-scope boundaries, user input required) counts as complete=false but should be called out in the reason.
 
 Respond with ONLY a JSON object, no prose, no code fences:
 {"complete": <true|false>, "confidence": <0.0-1.0>, "reason": "<one or two sentences>", "next_step": "<the smallest concrete next action, or empty if complete>"}`)

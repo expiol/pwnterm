@@ -2,7 +2,7 @@
 
 # AutoPentest Go
 
-**An agentic security workspace for authorized offensive security and security engineering.**
+**An agentic security workspace for offensive security, red team operations, and security engineering.**
 
 A single tool-using LLM runtime, delivered as both a Wails desktop app and a Cobra CLI — the agent inspects code, runs local tooling, preserves evidence, coordinates background agents, and drafts findings under a local permission model.
 
@@ -18,7 +18,7 @@ A single tool-using LLM runtime, delivered as both a Wails desktop app and a Cob
 </div>
 
 > [!WARNING]
-> AutoPentest Go executes commands and tools against real systems. Use it **only** on assets you own or are explicitly authorized to assess. You are responsible for staying within the scope of your engagement and applicable law.
+> AutoPentest Go executes commands and tools against real systems. You are responsible for how you use it and for complying with applicable law.
 
 ---
 
@@ -33,7 +33,7 @@ A single tool-using LLM runtime, delivered as both a Wails desktop app and a Cob
 - [Tooling model](#tooling-model)
 - [Development](#development)
 - [Project layout](#project-layout)
-- [Responsible use](#responsible-use)
+- [Operational notes](#operational-notes)
 
 ## Highlights
 
@@ -267,6 +267,6 @@ frontend/wailsjs/      generated Wails bindings
 .agents/               optional skills and tool metadata
 ```
 
-## Responsible use
+## Operational notes
 
-AutoPentest Go is intended for authorized security work: penetration testing within a defined scope, defensive engineering, code review, and incident response on systems you control or are contracted to assess. Keep the permission model and sandbox enabled unless you fully understand the impact of disabling them, and retain the audit log as part of your engagement records.
+AutoPentest Go is built as a red-team / offensive security workspace: attack-surface validation, penetration testing, defensive engineering, code review, and incident response. Keep the permission model and sandbox enabled unless you fully understand the impact of disabling them, and retain the audit log as part of your operational records.

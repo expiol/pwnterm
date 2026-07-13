@@ -19,7 +19,7 @@ linters:
     - errorlint     # error wrapping correctness
   settings:
     gosec:
-      # AutoPentest Go is an authorized offensive-security tool. Several gosec
+      # AutoPentest Go is an offensive-security / red-team tool. Several gosec
       # rules flag behavior that is inherent and intentional for this domain;
       # they are excluded with justification rather than worked around.
       excludes:
@@ -28,7 +28,7 @@ linters:
         - G117 # marshaled secret field: settings/token files intentionally persist the API key locally.
         - G118 # context helpers in goroutines: cancels are owned by long-lived task state.
         - G122 # WalkDir path handling: copy stays within the validated .agents tree.
-        - G204 # subprocess with variable: the tool runs user-authorized commands (bash security layer guards these).
+        - G204 # subprocess with variable: the tool runs user-directed commands (bash security layer guards these).
         - G301 # dir perms 0755: config/cache dirs are intentionally group-readable.
         - G302 # file perms: append-mode task output files are intentionally 0644.
         - G304 # file path from variable: tools legitimately read user-specified paths.

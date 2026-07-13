@@ -898,7 +898,7 @@ func parseDesktopPromptMode(prompt string) (desktopPromptMode, string) {
 	if matched, ok := desktopPromptModes()[name]; ok {
 		cleaned := strings.TrimSpace(rest)
 		if cleaned == "" {
-			cleaned = fmt.Sprintf("请按%s模式开始，先说明你需要我补充哪些目标、日志、代码路径或授权范围。", matched.DisplayName)
+			cleaned = fmt.Sprintf("请按%s模式开始，先说明你需要我补充哪些目标、日志、代码路径或测试范围。", matched.DisplayName)
 		}
 		return matched, cleaned
 	}
@@ -915,7 +915,7 @@ func desktopPromptModes() map[string]desktopPromptMode {
 		"attack": {
 			Name:         "attack",
 			DisplayName:  "攻击面验证",
-			Instructions: "Operate as an authorized penetration-testing planner. Stay within explicit authorization and local project scope. Focus on attack surface mapping, exploitability reasoning, safe proof-of-concept validation, preconditions, impact, and containment-aware next steps.",
+			Instructions: "Operate as a red-team / penetration-testing planner within the explicitly defined target and engagement scope. Focus on attack surface mapping, exploitability reasoning, controlled proof-of-concept validation, preconditions, impact, containment, and the smallest useful next step.",
 		},
 		"audit": {
 			Name:         "audit",
