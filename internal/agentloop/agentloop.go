@@ -114,10 +114,11 @@ func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRe
 			}
 		case "tool_use":
 			block := api.ContentBlock{
-				Type:  "tool_use",
-				ID:    chunk.ToolID,
-				Name:  chunk.ToolName,
-				Input: chunk.ToolInput,
+				Type:       "tool_use",
+				ID:         chunk.ToolID,
+				Name:       chunk.ToolName,
+				Input:      chunk.ToolInput,
+				InputError: chunk.ToolInputError,
 			}
 			toolBlocks = append(toolBlocks, block)
 			if sink.OnToolCall != nil {

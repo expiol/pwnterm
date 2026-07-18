@@ -572,9 +572,10 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 	toolBlocks := make([]services.ToolUseBlock, 0, len(blocks))
 	for _, block := range blocks {
 		toolBlocks = append(toolBlocks, services.ToolUseBlock{
-			ID:    block.ID,
-			Name:  block.Name,
-			Input: block.Input,
+			ID:         block.ID,
+			Name:       block.Name,
+			Input:      block.Input,
+			InputError: block.InputError,
 		})
 	}
 	return services.NewToolExecutionService().RunToolUseBatchForTypes(ctx, toolBlocks, services.ToolExecutionOptions{

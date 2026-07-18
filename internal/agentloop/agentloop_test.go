@@ -72,7 +72,13 @@ func TestRunModelTurnStreamingAccumulatesTextToolsAndStop(t *testing.T) {
 		{Type: "text_delta", Text: "Hello "},
 		{Type: "text_delta", Text: "world"},
 		{Type: "text_delta", Text: ""}, // empty deltas are ignored
-		{Type: "tool_use", ToolID: "t1", ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"ls"}`)},
+		{
+			Type:           "tool_use",
+			ToolID:         "t1",
+			ToolName:       "Bash",
+			ToolInput:      json.RawMessage(`{}`),
+			ToolInputError: "invalid streamed input for tool \"Bash\"",
+		},
 		{Type: "stop", StopReason: "end_turn"},
 	}}
 
@@ -95,6 +101,9 @@ func TestRunModelTurnStreamingAccumulatesTextToolsAndStop(t *testing.T) {
 	}
 	if len(result.ToolBlocks) != 1 || result.ToolBlocks[0].Name != "Bash" || result.ToolBlocks[0].ID != "t1" {
 		t.Fatalf("ToolBlocks = %+v, want single Bash/t1", result.ToolBlocks)
+	}
+	if result.ToolBlocks[0].InputError != "invalid streamed input for tool \"Bash\"" {
+		t.Fatalf("InputError = %q, want streamed input error", result.ToolBlocks[0].InputError)
 	}
 	if len(toolCalls) != 1 || toolCalls[0].Name != "Bash" {
 		t.Fatalf("sink OnToolCall = %+v, want single Bash", toolCalls)

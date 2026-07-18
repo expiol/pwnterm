@@ -150,32 +150,40 @@ func TestOpenAIStreamFlushesToolCallWithoutFinishReason(t *testing.T) {
 	}
 }
 
-func TestOpenAIStreamRejectsIncompleteToolArguments(t *testing.T) {
+func TestOpenAIStreamConvertsIncompleteToolArgumentsToRecoverableToolCall(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_bad","type":"function","function":{"name":"Read","arguments":"{\"target_file\":"}}]}}]}`+"\n\n")
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_bad","type":"function","function":{"name":"Write","arguments":"{\"file_path\":\"out.txt\",\"contents\":"}}]}}]}`+"\n\n")
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer server.Close()
 
 	client := NewClient(Config{Provider: ProviderOpenAI, BaseURL: server.URL, Timeout: time.Second})
-	var sawTool bool
+	var tool StreamChunk
 	err := client.StreamChunks(context.Background(), MessageRequest{
 		Model:    "test-model",
-		Messages: []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "read"}}}},
+		Messages: []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "write"}}}},
 	}, func(chunk StreamChunk) error {
-		sawTool = sawTool || chunk.Type == "tool_use"
+		if chunk.Type == "tool_use" {
+			tool = chunk
+		}
 		return nil
 	})
-	if err == nil || !strings.Contains(err.Error(), "invalid streamed input") {
-		t.Fatalf("StreamChunks() error = %v, want invalid streamed input", err)
+	if err != nil {
+		t.Fatalf("StreamChunks() error = %v, want recoverable tool call", err)
 	}
-	if sawTool {
-		t.Fatal("incomplete tool call must not be emitted")
+	if tool.ToolID != "call_bad" || tool.ToolName != "Write" {
+		t.Fatalf("tool chunk = %#v, want call_bad/Write", tool)
+	}
+	if string(tool.ToolInput) != `{}` {
+		t.Fatalf("tool input = %s, want safe empty object", tool.ToolInput)
+	}
+	if !strings.Contains(tool.ToolInputError, "invalid streamed input for tool \"Write\"") {
+		t.Fatalf("tool input error = %q, want recoverable parse error", tool.ToolInputError)
 	}
 }
 
-func TestAnthropicStreamRejectsIncompleteToolArguments(t *testing.T) {
+func TestAnthropicStreamConvertsIncompleteToolArgumentsToRecoverableToolCall(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, `data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tool_bad","name":"Read"}}`+"\n\n")
@@ -185,19 +193,27 @@ func TestAnthropicStreamRejectsIncompleteToolArguments(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(Config{Provider: ProviderAnthropic, BaseURL: server.URL, APIKey: "test", Timeout: time.Second})
-	var sawTool bool
+	var tool StreamChunk
 	err := client.StreamChunks(context.Background(), MessageRequest{
 		Model:    "test-model",
 		Messages: []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "read"}}}},
 	}, func(chunk StreamChunk) error {
-		sawTool = sawTool || chunk.Type == "tool_use"
+		if chunk.Type == "tool_use" {
+			tool = chunk
+		}
 		return nil
 	})
-	if err == nil || !strings.Contains(err.Error(), "invalid streamed input") {
-		t.Fatalf("StreamChunks() error = %v, want invalid streamed input", err)
+	if err != nil {
+		t.Fatalf("StreamChunks() error = %v, want recoverable tool call", err)
 	}
-	if sawTool {
-		t.Fatal("incomplete tool call must not be emitted")
+	if tool.ToolID != "tool_bad" || tool.ToolName != "Read" {
+		t.Fatalf("tool chunk = %#v, want tool_bad/Read", tool)
+	}
+	if string(tool.ToolInput) != `{}` {
+		t.Fatalf("tool input = %s, want safe empty object", tool.ToolInput)
+	}
+	if !strings.Contains(tool.ToolInputError, "invalid streamed input for tool \"Read\"") {
+		t.Fatalf("tool input error = %q, want recoverable parse error", tool.ToolInputError)
 	}
 }
 

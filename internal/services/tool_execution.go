@@ -40,9 +40,10 @@ func extractToolResultImage(output string) (ToolResultImage, bool) {
 // ToolUseBlock is the provider-neutral tool call shape consumed by the shared
 // execution service.
 type ToolUseBlock struct {
-	ID    string
-	Name  string
-	Input json.RawMessage
+	ID         string
+	Name       string
+	Input      json.RawMessage
+	InputError string
 }
 
 // ToolExecutionOptions carries the host-specific pieces needed to execute
@@ -233,6 +234,14 @@ func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBloc
 		result.IsError = true
 		result.Decision = "skipped"
 		result.Error = fmt.Sprintf("Unknown tool: %s", block.Name)
+		result.DurationMs = time.Since(start).Milliseconds()
+		return result
+	}
+	if block.InputError != "" {
+		result.Content = TruncateToolResultContent(block.InputError, tool.MaxResultSizeChars())
+		result.IsError = true
+		result.Decision = "skipped"
+		result.Error = block.InputError
 		result.DurationMs = time.Since(start).Milliseconds()
 		return result
 	}
