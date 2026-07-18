@@ -613,9 +613,10 @@ func (a *Service) runStreamToolUseBatch(ctx context.Context, sessionID, turnID, 
 	canonicalTools := make([]types.Tool, 0, len(blocks))
 	for _, block := range blocks {
 		toolBlocks = append(toolBlocks, services.ToolUseBlock{
-			ID:    block.ID,
-			Name:  block.Name,
-			Input: block.Input,
+			ID:         block.ID,
+			Name:       block.Name,
+			Input:      block.Input,
+			InputError: block.InputError,
 		})
 	}
 	canonicalTools = append(canonicalTools, registry.List()...)

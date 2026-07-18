@@ -18,6 +18,7 @@ type serviceFakeTool struct {
 	maxChars     int
 	parentSeen   **types.Message
 	progressSeen *bool
+	called       *bool
 }
 
 type serviceResultErrorTool struct {
@@ -40,6 +41,9 @@ func (t serviceFakeTool) InputSchema() types.ToolInputJSONSchema {
 	return types.ToolInputJSONSchema{Type: "object"}
 }
 func (t serviceFakeTool) Call(_ context.Context, _ json.RawMessage, _ *types.ToolContext, _ types.CanUseToolFunc, parent *types.Message, onProgress func(any)) (*types.ToolResult, error) {
+	if t.called != nil {
+		*t.called = true
+	}
 	if t.parentSeen != nil {
 		*t.parentSeen = parent
 	}
@@ -69,6 +73,44 @@ func (t serviceFakeTool) RenderToolUseMessage(json.RawMessage, types.ToolRenderO
 	return t.name
 }
 func (t serviceFakeTool) MaxResultSizeChars() int { return t.maxChars }
+
+func TestToolExecutionServiceTurnsStreamedInputErrorIntoToolResult(t *testing.T) {
+	service := NewToolExecutionService()
+	called := false
+	permissionChecked := false
+	tool := serviceFakeTool{name: "Write", output: "must not run", called: &called}
+	var emitted ToolExecutionResult
+	inputError := `invalid streamed input for tool "Write": stream ended with incomplete or invalid JSON`
+
+	messages := service.RunToolUseBatch(context.Background(), []ToolUseBlock{{
+		ID:         "call_bad",
+		Name:       "Write",
+		Input:      json.RawMessage(`{}`),
+		InputError: inputError,
+	}}, ToolExecutionOptions{
+		Tools: []types.Tool{tool},
+		CanUseTool: func(context.Context, string, json.RawMessage) (*types.PermissionDecision, error) {
+			permissionChecked = true
+			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+		},
+		OnResult: func(result ToolExecutionResult) {
+			emitted = result
+		},
+	})
+
+	if called {
+		t.Fatal("tool Call was invoked for malformed streamed input")
+	}
+	if permissionChecked {
+		t.Fatal("permission was requested for malformed streamed input")
+	}
+	if len(messages) != 1 || !messages[0].IsError || messages[0].Content != inputError {
+		t.Fatalf("messages = %#v, want one failed tool_result", messages)
+	}
+	if !emitted.IsError || emitted.Decision != "skipped" || emitted.Error != inputError {
+		t.Fatalf("emitted = %#v, want skipped streamed-input error", emitted)
+	}
+}
 
 func TestToolExecutionServiceTruncatesLargeToolResult(t *testing.T) {
 	service := NewToolExecutionService()

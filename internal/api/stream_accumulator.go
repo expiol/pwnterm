@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 )
@@ -98,7 +99,20 @@ func (e *streamToolEntry) flush(onChunk func(StreamChunk) error) error {
 	}
 	toolInput, err := streamedToolJSON(e.partial)
 	if err != nil {
-		return fmt.Errorf("invalid streamed input for tool %q: %w", e.name, err)
+		// A malformed model-generated tool payload is a failed tool call, not a
+		// failed transport. Preserve the call identity, replace the unsafe raw
+		// JSON with a valid empty object, and carry an internal error marker so
+		// the execution layer can return a tool_result without asking for
+		// permission or invoking the tool. The model can then correct the call
+		// on the next turn instead of terminating the whole agent run.
+		return onChunk(StreamChunk{
+			Type:           "tool_use",
+			Role:           "assistant",
+			ToolID:         e.id,
+			ToolName:       e.name,
+			ToolInput:      json.RawMessage(`{}`),
+			ToolInputError: fmt.Sprintf("invalid streamed input for tool %q: %v", e.name, err),
+		})
 	}
 	return onChunk(StreamChunk{
 		Type:      "tool_use",

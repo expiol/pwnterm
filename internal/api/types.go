@@ -63,11 +63,12 @@ type ContentBlock struct {
 	MediaType string              `json:"media_type,omitempty"`
 
 	// For tool use.
-	ID        string          `json:"id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   any             `json:"content,omitempty"`
+	ID         string          `json:"id,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	Input      json.RawMessage `json:"input,omitempty"`
+	InputError string          `json:"-"`
+	ToolUseID  string          `json:"tool_use_id,omitempty"`
+	Content    any             `json:"content,omitempty"`
 
 	// For thinking.
 	Thinking string `json:"thinking,omitempty"`
@@ -167,12 +168,13 @@ type EventDelta struct {
 
 // StreamChunk is a provider-neutral incremental stream callback.
 type StreamChunk struct {
-	Type       string          `json:"type"`
-	Role       string          `json:"role,omitempty"`
-	Text       string          `json:"text,omitempty"`
-	ToolID     string          `json:"toolId,omitempty"`
-	ToolName   string          `json:"toolName,omitempty"`
-	ToolInput  json.RawMessage `json:"toolInput,omitempty"`
-	StopReason string          `json:"stopReason,omitempty"`
-	Usage      *Usage          `json:"usage,omitempty"`
+	Type           string          `json:"type"`
+	Role           string          `json:"role,omitempty"`
+	Text           string          `json:"text,omitempty"`
+	ToolID         string          `json:"toolId,omitempty"`
+	ToolName       string          `json:"toolName,omitempty"`
+	ToolInput      json.RawMessage `json:"toolInput,omitempty"`
+	ToolInputError string          `json:"-"`
+	StopReason     string          `json:"stopReason,omitempty"`
+	Usage          *Usage          `json:"usage,omitempty"`
 }
