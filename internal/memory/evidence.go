@@ -102,7 +102,8 @@ func (s *Service) GenerateEvidenceFromRun(ctx context.Context, req EvidenceExtra
 		return EvidenceExtractionResult{}, nil
 	}
 	result := EvidenceExtractionResult{}
-	if s.evidenceAgent != nil {
+	agentConfigured := s.evidenceAgent != nil
+	if agentConfigured {
 		proposed, err := s.evidenceAgent.ProposeEvidence(ctx, req)
 		if err != nil {
 			result.Degraded = true
@@ -111,7 +112,7 @@ func (s *Service) GenerateEvidenceFromRun(ctx context.Context, req EvidenceExtra
 			result = proposed
 		}
 	}
-	if len(result.Items) == 0 {
+	if len(result.Items) == 0 && !agentConfigured {
 		fallback := fallbackEvidenceProposals(req)
 		if len(fallback) > 0 {
 			if result.DegradedReason != "" {

@@ -64,25 +64,48 @@ test('evidence badges stay scoped to the active conversation', async () => {
       return true;
     })()`);
 
-    await waitForExpression(
-      cdp,
-      `document.querySelector('#toggle-evidence-panel .evidence-badge')?.textContent?.trim() === '2'`,
-    );
-    await waitForExpression(cdp, `!document.querySelector('#stop-stream')`);
-    const beforeNew = await evaluate(
-      cdp,
-      `document.querySelector('#toggle-evidence-panel .evidence-badge')?.textContent?.trim() || null`,
-    );
-    assert.equal(beforeNew, '2', 'preview run should create two unseen evidence records');
-
     await evaluate(cdp, `document.querySelector('[data-open-session="fixture-empty-session"]').click()`);
     await waitForExpression(
       cdp,
       `document.querySelector('article[data-session-id="fixture-empty-session"]')?.classList.contains('active') === true`,
     );
+    await waitForExpression(
+      cdp,
+      `Object.keys(localStorage).some((key) => key.startsWith('autopentest-go-evidence:') && JSON.parse(localStorage.getItem(key) || '[]').length === 2)`,
+    );
     const afterHistorySwitch = await evaluate(
       cdp,
       `document.querySelector('#toggle-evidence-panel .evidence-badge')?.textContent?.trim() || null`,
+    );
+    assert.equal(afterHistorySwitch, null, 'background evidence must not appear on the active empty session');
+
+    await evaluate(cdp, `document.querySelector('#refresh-history').click()`);
+    await waitForExpression(
+      cdp,
+      `!!document.querySelector('article[data-session-id]:not([data-session-id="fixture-empty-session"])')`,
+    );
+    await evaluate(
+      cdp,
+      `document.querySelector('article[data-session-id]:not([data-session-id="fixture-empty-session"]) [data-open-session]').click()`,
+    );
+    await waitForExpression(
+      cdp,
+      `document.querySelector('article[data-session-id]:not([data-session-id="fixture-empty-session"])')?.classList.contains('active') === true`,
+    );
+    const afterReturningToEvidenceSession = await evaluate(
+      cdp,
+      `document.querySelector('#toggle-evidence-panel .evidence-badge')?.textContent?.trim() || null`,
+    );
+    assert.equal(
+      afterReturningToEvidenceSession,
+      '2',
+      'returning to the background session should restore its own unseen evidence count',
+    );
+
+    await evaluate(cdp, `document.querySelector('[data-open-session="fixture-empty-session"]').click()`);
+    await waitForExpression(
+      cdp,
+      `document.querySelector('article[data-session-id="fixture-empty-session"]')?.classList.contains('active') === true`,
     );
 
     await evaluate(cdp, `document.querySelector('#new-chat').click()`);
