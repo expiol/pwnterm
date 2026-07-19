@@ -43,6 +43,19 @@ func isImmediateToolEvidence(toolName, toolInput, content string) bool {
 	return hasImmediateFindingSignal(content)
 }
 
+// isLiveToolEvidence is deliberately narrower than the run-digest gate.
+// Generic shell tools frequently combine scanner output, file listings, logs,
+// and ad-hoc summaries in one transcript. Keep those grounded observations in
+// the run digest, but defer user-visible evidence to the evidence curator.
+func isLiveToolEvidence(toolName, toolInput, content string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "bash", "shell":
+		return false
+	default:
+		return isRetainableToolEvidence(toolName, toolInput, content)
+	}
+}
+
 // isRetainableToolEvidence is the slightly broader gate used for atomic capture:
 // it keeps immediate findings plus other high-signal facts (exposed ports, auth
 // enforcement, target metadata) while still rejecting noise, raw dumps, and

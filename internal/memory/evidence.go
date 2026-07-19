@@ -41,7 +41,7 @@ func (s *Service) RecordToolEvidence(sessionID, turnID, toolName, toolInput, con
 	if !ValidSessionID(sessionID) || isError || strings.TrimSpace(content) == "" {
 		return EvidenceEntry{}, false, nil
 	}
-	if !isRetainableToolEvidence(toolName, toolInput, content) {
+	if !isLiveToolEvidence(toolName, toolInput, content) {
 		return EvidenceEntry{}, false, nil
 	}
 	text, redacted := redactSensitive(content)

@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -507,6 +511,164 @@ func TestRunStreamToolUseBatchTruncatesLargeOutput(t *testing.T) {
 	if emitted[0].Content != content {
 		t.Fatalf("UI content differs from API content")
 	}
+}
+
+func TestRunStreamToolUseBatchDefersBashEvidenceToAgentCuration(t *testing.T) {
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.settings = app.withResolvedDefaults(AppSettings{
+		Provider:       api.ProviderOpenAI,
+		Model:          "gpt-4o-mini",
+		Cwd:            tmp,
+		PermissionMode: desktopPermissionModeFull,
+	})
+	app.auditPath = filepath.Join(tmp, "audit.log")
+	app.memory = newMemoryServiceForTest(t, tmp)
+	session := app.memory.StartSession()
+	run, err := app.memory.StartTaskRun(context.Background(), memory.StartRunRequest{
+		SessionID: session.ID,
+		TurnID:    "turn-1",
+		Goal:      "review nuclei output",
+		Cwd:       tmp,
+	})
+	if err != nil {
+		t.Fatalf("StartTaskRun() error = %v", err)
+	}
+
+	registry := tools.NewToolRegistry()
+	registry.Register(desktopFakeTool{
+		name: "Bash",
+		output: strings.Join([]string{
+			"==== nuclei_moodle.jsonl ====",
+			"total 31 {'info': 30, 'medium': 1}",
+			"[medium] behat-config matched at https://example.test/behat.yml.dist",
+			"directory listing exposed; unrelated scanner diagnostics follow",
+		}, "\n"),
+	})
+
+	app.runStreamToolUseBatch(context.Background(), session.ID, "turn-1", run.ID, registry, []api.ContentBlock{{
+		Type:  "tool_use",
+		ID:    "call_1",
+		Name:  "Bash",
+		Input: json.RawMessage(`{"command":"python3 summarize nuclei_moodle.jsonl"}`),
+	}})
+
+	items, err := app.memory.ListEvidence(session.ID)
+	if err != nil {
+		t.Fatalf("ListEvidence() error = %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("live evidence = %#v, want Bash transcript deferred to evidence agent", items)
+	}
+	digest, err := app.memory.BuildRunDigest(context.Background(), run.ID)
+	if err != nil {
+		t.Fatalf("BuildRunDigest() error = %v", err)
+	}
+	if len(digest.Findings) == 0 {
+		t.Fatalf("digest findings = %#v, want grounded Bash finding retained for agent curation", digest.Findings)
+	}
+}
+
+func TestCompleteRunStartsEvidenceCurationWithoutWaitingForMemoryWriter(t *testing.T) {
+	memoryStarted := make(chan struct{})
+	evidenceStarted := make(chan struct{})
+	releaseMemory := make(chan struct{})
+	var memoryStartOnce sync.Once
+	var evidenceStartOnce sync.Once
+	var releaseMemoryOnce sync.Once
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		request := string(body)
+		var content string
+		switch {
+		case strings.Contains(request, "background memory writer"):
+			memoryStartOnce.Do(func() { close(memoryStarted) })
+			select {
+			case <-releaseMemory:
+			case <-r.Context().Done():
+				return
+			}
+			content = `{"actions":[{"action":"ignore","reason":"no durable memory"}]}`
+		case strings.Contains(request, "evidence curator"):
+			evidenceStartOnce.Do(func() { close(evidenceStarted) })
+			content = `{"items":[{"title":"Exposed configuration file","evidence":"Nuclei matched an exposed configuration file at https://example.test/behat.yml.dist.","severity":"medium","target":"https://example.test","path":"/behat.yml.dist","toolName":"nuclei","source":"agent_summary","confidence":0.91}]}`
+		default:
+			http.Error(w, "unexpected summarizer prompt", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"index": 0,
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": content,
+				},
+				"finish_reason": "stop",
+			}},
+		})
+	}))
+	defer server.Close()
+	defer releaseMemoryOnce.Do(func() { close(releaseMemory) })
+
+	tmp := t.TempDir()
+	app := newTestService(t)
+	app.memory = newMemoryServiceForTest(t, tmp)
+	settings := memory.DefaultSettings()
+	settings.SummarizerProvider = memory.EmbeddingProviderOpenAICompatible
+	settings.EmbeddingBaseURL = server.URL
+	settings.EmbeddingAPIKey = "test-key"
+	settings.SummarizerModel = "test-model"
+	app.memory.UpdateSettings(settings)
+
+	session := app.memory.StartSession()
+	run, err := app.memory.StartTaskRun(context.Background(), memory.StartRunRequest{
+		SessionID: session.ID,
+		TurnID:    "turn-1",
+		Goal:      "validate exposed configuration",
+		Cwd:       tmp,
+	})
+	if err != nil {
+		t.Fatalf("StartTaskRun() error = %v", err)
+	}
+	if err := app.memory.AddRunObservation(context.Background(), run.ID, memory.RunObservation{
+		Type:      memory.ObservationSecurityFinding,
+		Role:      "tool",
+		ToolName:  "nuclei",
+		ToolInput: `{"target":"https://example.test"}`,
+		Text:      "[medium] behat-config matched at https://example.test/behat.yml.dist",
+	}); err != nil {
+		t.Fatalf("AddRunObservation() error = %v", err)
+	}
+
+	app.completeRunAndGenerateMemories(context.Background(), session.ID, run.ID, "Confirmed exposed configuration.", memory.RuleBundle{}, tmp)
+
+	select {
+	case <-memoryStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("memory writer did not start")
+	}
+	select {
+	case <-evidenceStarted:
+	case <-time.After(750 * time.Millisecond):
+		t.Fatal("evidence curator waited for the memory writer instead of starting independently")
+	}
+	releaseMemoryOnce.Do(func() { close(releaseMemory) })
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		items, listErr := app.memory.ListEvidence(session.ID)
+		if listErr != nil {
+			t.Fatalf("ListEvidence() error = %v", listErr)
+		}
+		if len(items) == 1 && items[0].Source == "agent_summary" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	items, _ := app.memory.ListEvidence(session.ID)
+	t.Fatalf("evidence = %#v, want one agent_summary entry", items)
 }
 
 func TestRunStreamToolUseBatchAuditsFailedToolDiagnostics(t *testing.T) {
