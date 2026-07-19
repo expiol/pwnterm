@@ -9,23 +9,47 @@ import { fileURLToPath } from 'node:url';
 
 const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('browser test cleanup force-stops a child that ignores SIGTERM', async () => {
+test('browser test cleanup force-stops a child process tree', {
+  skip: process.platform === 'win32',
+}, async () => {
   const child = spawn(process.execPath, [
     '-e',
-    `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);`,
+    `
+      const { spawn } = require('node:child_process');
+      const grandchild = spawn(process.execPath, [
+        '-e',
+        "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
+      ], { stdio: 'ignore' });
+      console.log(grandchild.pid);
+      process.on('SIGTERM', () => {});
+      setInterval(() => {}, 1000);
+    `,
   ], {
-    stdio: 'ignore',
+    detached: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
   });
-  await delay(50);
+  const grandchildPID = await readChildPID(child);
+  try {
+    const started = Date.now();
+    await stopChild(child, 100);
 
-  const started = Date.now();
-  await stopChild(child, 100);
-
-  assert.ok(
-    child.exitCode !== null || child.signalCode !== null,
-    'stubborn child should exit after cleanup escalation',
-  );
-  assert.ok(Date.now() - started < 1000, 'cleanup must stay bounded');
+    assert.ok(
+      child.exitCode !== null || child.signalCode !== null,
+      'stubborn child should exit after cleanup escalation',
+    );
+    assert.equal(
+      await waitForProcessGone(grandchildPID, 500),
+      true,
+      'cleanup must stop descendant processes',
+    );
+    assert.ok(Date.now() - started < 1000, 'cleanup must stay bounded');
+  } finally {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // The process group was already removed.
+    }
+  }
 });
 
 test('evidence badges stay scoped to the active conversation', async () => {
@@ -38,7 +62,8 @@ test('evidence badges stay scoped to the active conversation', async () => {
     ['run', 'dev', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
     {
       cwd: frontendDir,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
     },
   );
   const chrome = spawn(chromePath, [
@@ -50,7 +75,8 @@ test('evidence badges stay scoped to the active conversation', async () => {
     `--remote-debugging-port=${debugPort}`,
     `http://127.0.0.1:${port}/`,
   ], {
-    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+    stdio: 'ignore',
   });
 
   let cdp;
@@ -309,12 +335,47 @@ function waitForExit(child) {
   return new Promise((resolve) => child.once('exit', resolve));
 }
 
+function readChildPID(child) {
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.stdout.once('data', (chunk) => {
+      const pid = Number(String(chunk).trim());
+      if (!Number.isInteger(pid) || pid <= 0) {
+        reject(new Error(`invalid child pid: ${String(chunk)}`));
+        return;
+      }
+      resolve(pid);
+    });
+  });
+}
+
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function stopChild(child, graceMs = 2000) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  child.kill('SIGTERM');
+  signalChildTree(child, 'SIGTERM');
   if (await waitForExitWithin(child, graceMs)) return;
-  child.kill('SIGKILL');
+  signalChildTree(child, 'SIGKILL');
   await waitForExitWithin(child, graceMs);
+}
+
+function signalChildTree(child, signal) {
+  if (process.platform !== 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // Fall back to the direct child if it has no dedicated process group.
+    }
+  }
+  child.kill(signal);
 }
 
 async function waitForExitWithin(child, timeoutMs) {
@@ -323,6 +384,15 @@ async function waitForExitWithin(child, timeoutMs) {
     waitForExit(child).then(() => true),
     delay(timeoutMs).then(() => false),
   ]);
+}
+
+async function waitForProcessGone(pid, timeoutMs) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (!isProcessAlive(pid)) return true;
+    await delay(10);
+  }
+  return !isProcessAlive(pid);
 }
 
 function delay(ms) {
