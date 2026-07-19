@@ -9,6 +9,25 @@ import { fileURLToPath } from 'node:url';
 
 const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+test('browser test cleanup force-stops a child that ignores SIGTERM', async () => {
+  const child = spawn(process.execPath, [
+    '-e',
+    `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);`,
+  ], {
+    stdio: 'ignore',
+  });
+  await delay(50);
+
+  const started = Date.now();
+  await stopChild(child, 100);
+
+  assert.ok(
+    child.exitCode !== null || child.signalCode !== null,
+    'stubborn child should exit after cleanup escalation',
+  );
+  assert.ok(Date.now() - started < 1000, 'cleanup must stay bounded');
+});
+
 test('evidence badges stay scoped to the active conversation', async () => {
   const port = await freePort();
   const debugPort = await freePort();
@@ -142,11 +161,9 @@ test('evidence badges stay scoped to the active conversation', async () => {
     );
   } finally {
     cdp?.close();
-    chrome.kill('SIGTERM');
-    vite.kill('SIGTERM');
     await Promise.allSettled([
-      waitForExit(chrome),
-      waitForExit(vite),
+      stopChild(chrome),
+      stopChild(vite),
     ]);
     await rm(profileDir, { recursive: true, force: true });
   }
@@ -288,8 +305,24 @@ async function freePort() {
 }
 
 function waitForExit(child) {
-  if (child.exitCode !== null) return Promise.resolve();
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => child.once('exit', resolve));
+}
+
+async function stopChild(child, graceMs = 2000) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  child.kill('SIGTERM');
+  if (await waitForExitWithin(child, graceMs)) return;
+  child.kill('SIGKILL');
+  await waitForExitWithin(child, graceMs);
+}
+
+async function waitForExitWithin(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  return Promise.race([
+    waitForExit(child).then(() => true),
+    delay(timeoutMs).then(() => false),
+  ]);
 }
 
 function delay(ms) {

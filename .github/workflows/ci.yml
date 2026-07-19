@@ -33,6 +33,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Frontend regression tests
+        timeout-minutes: 5
         run: |
           npm --prefix frontend ci
           npm --prefix frontend run test:evidence-session
