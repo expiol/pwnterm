@@ -554,8 +554,8 @@ func TestEvidenceExtractionFromSecurityToolResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RecordToolEvidence(nmap) error = %v", err)
 	}
-	if !ok {
-		t.Fatal("RecordToolEvidence() ok=false, want true for nmap open ports")
+	if ok {
+		t.Fatal("RecordToolEvidence() ok=true for Bash transcript; want evidence agent curation")
 	}
 	_, ok, err = service.RecordToolEvidence(sessionID, "turn-1", "Bash", "ffuf -u http://192.168.31.1/FUZZ -w paths.txt", "api [Status: 200, Size: 34]\nadmin [Status: 200, Size: 34]\nbackup [Status: 200, Size: 34]\nconfig [Status: 200, Size: 34]\nshell [Status: 200, Size: 34]\ncmd [Status: 200, Size: 34]\nweb [Status: 200, Size: 34]\nlogin [Status: 200, Size: 34]\n{\"code\":401,\"msg\":\"Invalid token\"}", false)
 	if err != nil {
@@ -568,27 +568,18 @@ func TestEvidenceExtractionFromSecurityToolResults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListEvidence() error = %v", err)
 	}
-	if len(items) != 2 {
-		t.Fatalf("evidence = %#v, want CVE and nmap evidence only", items)
+	if len(items) != 1 {
+		t.Fatalf("evidence = %#v, want native nuclei evidence only", items)
 	}
-	// Assert by content rather than positional order: two records saved within
-	// the same run can share a millisecond timestamp, so their relative order is
-	// not a stable contract.
-	var cve, nmap *EvidenceEntry
+	var cve *EvidenceEntry
 	for i := range items {
 		lower := strings.ToLower(items[i].Evidence)
-		switch {
-		case strings.Contains(lower, "cve-2026-0001"):
+		if strings.Contains(lower, "cve-2026-0001") {
 			cve = &items[i]
-		case strings.Contains(lower, "80/tcp open"):
-			nmap = &items[i]
 		}
 	}
 	if cve == nil || cve.Target != "https://example.test/admin" {
 		t.Fatalf("missing CVE evidence with URL target: %#v", items)
-	}
-	if nmap == nil || nmap.Target != "port 80" {
-		t.Fatalf("missing nmap open-port evidence: %#v", items)
 	}
 }
 

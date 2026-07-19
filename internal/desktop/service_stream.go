@@ -576,6 +576,10 @@ func (a *Service) completeRunAndGenerateMemories(ctx context.Context, sessionID,
 			Rules:      rules,
 			MaxActions: 8,
 		})
+	}()
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
 		_, _ = a.memory.GenerateEvidenceFromRun(bgCtx, memory.EvidenceExtractionRequest{
 			SessionID: sessionID,
 			Cwd:       cwd,
