@@ -77,7 +77,7 @@ const state = {
   evidence: [],
   evidenceLoadedForSession: '',
   evidencePanelOpen: false,
-  evidenceUnseen: 0,
+  evidenceUnseenBySession: {},
   memoryFeatureStatus: null,
   humanRules: null,
   memoryAudits: [],
@@ -1441,6 +1441,7 @@ function renderChat() {
   const showAgentPanel = !showEvidencePanel && state.agentPanelOpen && activeAgent;
   const hasSidePanel = showEvidencePanel || showAgentPanel;
   const evidenceCount = Array.isArray(state.evidence) && state.evidenceLoadedForSession === state.activeSessionId ? state.evidence.length : 0;
+  const evidenceUnseen = evidenceUnseenCount(state.activeSessionId);
   const renderedMessages = [
     ...state.messages.map(renderMessage),
     ...queuedTurnsForSession(state.activeSessionId).map(renderQueuedTurn),
@@ -1454,7 +1455,7 @@ function renderChat() {
         <p>${t('chat.description')}</p>
       </div>
       <div class="toolbar">
-        <button class="ghost-button ${showEvidencePanel ? 'active' : ''} ${!showEvidencePanel && state.evidenceUnseen > 0 ? 'has-unseen' : ''}" id="toggle-evidence-panel" title="${escapeAttr(t('settings.evidence'))}">${iconEvidence()} ${escapeHtml(tf('settings.evidenceToggle', evidenceCount))}${!showEvidencePanel && state.evidenceUnseen > 0 ? `<span class="evidence-badge">${state.evidenceUnseen}</span>` : ''}</button>
+        <button class="ghost-button ${showEvidencePanel ? 'active' : ''} ${!showEvidencePanel && evidenceUnseen > 0 ? 'has-unseen' : ''}" id="toggle-evidence-panel" title="${escapeAttr(t('settings.evidence'))}">${iconEvidence()} ${escapeHtml(tf('settings.evidenceToggle', evidenceCount))}${!showEvidencePanel && evidenceUnseen > 0 ? `<span class="evidence-badge">${evidenceUnseen}</span>` : ''}</button>
         <button class="ghost-button" id="new-chat" title="${escapeAttr(t('history.new'))}">${iconPlus()} ${t('chat.new')}</button>
         <button class="ghost-button" id="reset-chat" title="${escapeAttr(t('chat.reset'))}">${iconReset()} ${t('chat.reset')}</button>
         ${busy ? `<button class="danger-button" id="stop-stream" title="${escapeAttr(t('chat.stopTitle'))}">${iconStop()} ${t('chat.stop')}</button>` : ''}
@@ -3045,6 +3046,7 @@ function bindShellEvents() {
         setStreamingMessageForSession(id, '');
       }
       await backend.DeleteSession(id);
+      clearEvidenceUnseen(id);
       if (state.activeSessionId === id) {
         state.activeSessionId = '';
         state.messages = [];
@@ -3098,7 +3100,7 @@ function bindChatEvents() {
     state.evidencePanelOpen = !state.evidencePanelOpen;
     if (state.evidencePanelOpen) {
       state.agentPanelOpen = false;
-      state.evidenceUnseen = 0;
+      setEvidenceUnseenCount(state.activeSessionId, 0);
       await loadEvidence(state.activeSessionId, true, { silent: true });
     }
     render();
@@ -3555,6 +3557,7 @@ async function sendPrompt() {
     state.messages = state.messages.slice(0, rerunIndex);
     state.evidence = [];
     state.evidenceLoadedForSession = '';
+    setEvidenceUnseenCount(sessionId, 0);
   }
   setSessionRunning(sessionId, true);
   if (!alreadyRunning) {
@@ -3942,6 +3945,30 @@ async function loadEvidence(sessionId = state.activeSessionId, force = false, op
     state.status = error?.message || String(error);
     if (!options.silent) render();
   }
+}
+
+function evidenceUnseenCount(sessionId = state.activeSessionId) {
+  const id = String(sessionId || '').trim();
+  if (!id) return 0;
+  const count = Number(state.evidenceUnseenBySession?.[id] || 0);
+  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+}
+
+function setEvidenceUnseenCount(sessionId, count) {
+  const id = String(sessionId || '').trim();
+  if (!id) return;
+  const normalized = Math.max(0, Math.floor(Number(count) || 0));
+  if (normalized === 0) {
+    clearEvidenceUnseen(id);
+    return;
+  }
+  state.evidenceUnseenBySession[id] = normalized;
+}
+
+function clearEvidenceUnseen(sessionId) {
+  const id = String(sessionId || '').trim();
+  if (!id) return;
+  delete state.evidenceUnseenBySession[id];
 }
 
 async function copyTextToClipboard(text) {
@@ -4480,7 +4507,7 @@ function applyEvidenceRecorded(entry) {
   if (state.evidenceLoadedForSession !== state.activeSessionId) {
     loadEvidence(state.activeSessionId, true, { silent: true }).then(() => {
       if (!state.evidencePanelOpen) {
-        state.evidenceUnseen = Array.isArray(state.evidence) ? state.evidence.length : 0;
+        setEvidenceUnseenCount(eventSession, Array.isArray(state.evidence) ? state.evidence.length : 0);
       }
       scheduleRender();
     });
@@ -4492,7 +4519,7 @@ function applyEvidenceRecorded(entry) {
   if (duplicate) return;
   state.evidence = [entry, ...items];
   if (!state.evidencePanelOpen) {
-    state.evidenceUnseen += 1;
+    setEvidenceUnseenCount(eventSession, evidenceUnseenCount(eventSession) + 1);
   }
   scheduleRender();
 }
