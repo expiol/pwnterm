@@ -25,6 +25,18 @@ jobs:
           go-version: "1.26.5"
           cache: true
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend regression tests
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run test:evidence-session
+
       - name: Verify formatting
         run: |
           out=$(gofmt -l app.go main.go internal cmd)

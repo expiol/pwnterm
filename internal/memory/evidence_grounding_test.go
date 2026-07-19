@@ -53,6 +53,38 @@ func TestGenerateEvidenceFromRunRequiresGroundedFindings(t *testing.T) {
 	}
 }
 
+func TestGenerateEvidenceFromRunHonorsEmptyAgentCuration(t *testing.T) {
+	service := newServiceForTest(t)
+	sessionID := service.StartSession().ID
+	agent := &recordingEvidenceAgent{}
+	service.evidenceAgent = agent
+
+	result, err := service.GenerateEvidenceFromRun(context.Background(), EvidenceExtractionRequest{
+		SessionID: sessionID,
+		Digest: TaskRunDigest{
+			SessionID: sessionID,
+			TurnID:    "turn-empty-curation",
+			Findings:  []string{"Bash: [medium] scanner transcript matched https://example.test/behat.yml.dist"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateEvidenceFromRun() error = %v", err)
+	}
+	if agent.calls != 1 {
+		t.Fatalf("evidence agent calls = %d, want 1", agent.calls)
+	}
+	if len(result.Items) != 0 || len(result.Accepted) != 0 {
+		t.Fatalf("result = %#v, want empty Agent curation to suppress local fallback", result)
+	}
+	items, err := service.ListEvidence(sessionID)
+	if err != nil {
+		t.Fatalf("ListEvidence() error = %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("stored evidence = %#v, want no raw fallback after Agent returned empty", items)
+	}
+}
+
 func TestRetainableToolResultBecomesGroundedFinding(t *testing.T) {
 	ctx := context.Background()
 	service := newServiceForTest(t)

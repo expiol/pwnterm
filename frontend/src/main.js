@@ -4498,8 +4498,11 @@ function applyEvidenceRecorded(entry) {
   if (eventSession && !state.activeSessionId) {
     state.activeSessionId = eventSession;
   }
-  // Ignore evidence for a different (e.g. background) session's timeline.
+  // Keep background-session arrivals isolated while preserving that session's
+  // own unread count for when the user returns to it.
   if (eventSession && state.activeSessionId && eventSession !== state.activeSessionId) {
+    setEvidenceUnseenCount(eventSession, evidenceUnseenCount(eventSession) + 1);
+    scheduleRender();
     return;
   }
   // If this session's evidence has not been loaded yet, pull the full set

@@ -34,6 +34,10 @@ frontend-install: ## Install frontend dependencies.
 frontend-build: frontend-install ## Install dependencies and build frontend assets into ./frontend/dist.
 	$(NPM) --prefix frontend run build
 
+.PHONY: frontend-test
+frontend-test: frontend-install ## Run frontend regression tests.
+	$(NPM) --prefix frontend run test:evidence-session
+
 .PHONY: desktop-build
 desktop-build: ## Build the Wails desktop app package.
 	$(WAILS) build
@@ -69,7 +73,7 @@ test: ## Run tests that work from a fresh clone without frontend/dist.
 	$(GO) test $(GO_PACKAGES) -count=1
 
 .PHONY: test-all
-test-all: frontend-build ## Build frontend assets, then run every Go package test.
+test-all: frontend-build frontend-test ## Build/test frontend assets, then run every Go package test.
 	$(GO) test ./... -count=1
 
 .PHONY: race
@@ -83,7 +87,7 @@ cover: ## Run tests and write a coverage profile + HTML report.
 	$(GO) tool cover -func=$(COVERPROFILE) | tail -1
 
 .PHONY: check
-check: fmt-check vet lint test ## Run the full local verification gate.
+check: fmt-check vet lint test frontend-test ## Run the full local verification gate.
 
 .PHONY: tools
 tools: ## Install developer tooling (golangci-lint).
