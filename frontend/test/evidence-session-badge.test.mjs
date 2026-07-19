@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('evidence badges stay scoped to the active conversation', async () => {
+  const port = await freePort();
+  const debugPort = await freePort();
+  const profileDir = await mkdtemp(path.join(tmpdir(), 'autopentest-go-evidence-test-'));
+  const chromePath = await findChrome();
+  const vite = spawn(
+    process.platform === 'win32' ? 'npm.cmd' : 'npm',
+    ['run', 'dev', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+    {
+      cwd: frontendDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  const chrome = spawn(chromePath, [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--user-data-dir=${profileDir}`,
+    `--remote-debugging-port=${debugPort}`,
+    `http://127.0.0.1:${port}/`,
+  ], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let cdp;
+  try {
+    await waitForHTTP(`http://127.0.0.1:${port}/`);
+    const target = await waitForPageTarget(debugPort, `http://127.0.0.1:${port}/`);
+    cdp = await CDP.connect(target.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+
+    await waitForExpression(cdp, `document.readyState === 'complete' && !!document.querySelector('#prompt')`);
+    await evaluate(cdp, `(() => {
+      localStorage.setItem('autopentest-go-history', JSON.stringify([{
+        id: 'fixture-empty-session',
+        title: '无证据历史会话',
+        updatedAt: Date.now() - 1000,
+        count: 0,
+        messages: []
+      }]));
+      document.querySelector('#refresh-history').click();
+      return true;
+    })()`);
+    await waitForExpression(cdp, `!!document.querySelector('[data-open-session="fixture-empty-session"]')`);
+
+    await evaluate(cdp, `(() => {
+      const prompt = document.querySelector('#prompt');
+      prompt.value = '复现证据计数跨会话残留';
+      prompt.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#composer').requestSubmit();
+      return true;
+    })()`);
+
+    await waitForExpression(
+      cdp,
+      `document.querySelector('#toggle-evidence-panel .evidence-badge')?.textContent?.trim() === '2'`,
+    );
+    await waitForExpression(cdp, `!document.querySelector('#stop-stream')`);
+    const beforeNew = await evaluate(
+      cdp,
+      `document.querySelector('#toggle-evidence-panel .evidence-badge')?.textContent?.trim() || null`,
+    );
+    assert.equal(beforeNew, '2', 'preview run should create two unseen evidence records');
+
+    await evaluate(cdp, `document.querySelector('[data-open-session="fixture-empty-session"]').click()`);
+    await waitForExpression(
+      cdp,
+      `document.querySelector('article[data-session-id="fixture-empty-session"]')?.classList.contains('active') === true`,
+    );
+    const afterHistorySwitch = await evaluate(
+      cdp,
+      `document.querySelector('#toggle-evidence-panel .evidence-badge')?.textContent?.trim() || null`,
+    );
+
+    await evaluate(cdp, `document.querySelector('#new-chat').click()`);
+    await waitForExpression(
+      cdp,
+      `document.querySelector('article[data-session-id="fixture-empty-session"]')?.classList.contains('active') !== true`,
+    );
+
+    const afterNew = await evaluate(
+      cdp,
+      `document.querySelector('#toggle-evidence-panel .evidence-badge')?.textContent?.trim() || null`,
+    );
+    await evaluate(cdp, `document.querySelector('#toggle-evidence-panel').click()`);
+    await waitForExpression(cdp, `!!document.querySelector('.evidence-panel')`);
+    const newConversationEvidenceItems = await evaluate(
+      cdp,
+      `document.querySelectorAll('.evidence-panel .evidence-item').length`,
+    );
+    assert.equal(
+      newConversationEvidenceItems,
+      0,
+      'the new conversation evidence list should be empty',
+    );
+    assert.deepEqual(
+      {
+        afterHistorySwitch,
+        afterNew,
+      },
+      {
+        afterHistorySwitch: null,
+        afterNew: null,
+      },
+      'switching or starting a conversation must not inherit another session evidence badge',
+    );
+  } finally {
+    cdp?.close();
+    chrome.kill('SIGTERM');
+    vite.kill('SIGTERM');
+    await Promise.allSettled([
+      waitForExit(chrome),
+      waitForExit(vite),
+    ]);
+    await rm(profileDir, { recursive: true, force: true });
+  }
+});
+
+class CDP {
+  static async connect(url) {
+    const socket = new WebSocket(url);
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    return new CDP(socket);
+  }
+
+  constructor(socket) {
+    this.socket = socket;
+    this.nextID = 1;
+    this.pending = new Map();
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(String(event.data));
+      if (!message.id) return;
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      this.pending.delete(message.id);
+      if (message.error) {
+        pending.reject(new Error(message.error.message));
+      } else {
+        pending.resolve(message.result);
+      }
+    });
+    socket.addEventListener('close', () => {
+      for (const pending of this.pending.values()) {
+        pending.reject(new Error('Chrome DevTools connection closed'));
+      }
+      this.pending.clear();
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextID++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  close() {
+    this.socket.close();
+  }
+}
+
+async function evaluate(cdp, expression) {
+  const result = await cdp.send('Runtime.evaluate', {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (result.exceptionDetails) {
+    throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+  }
+  return result.result.value;
+}
+
+async function waitForExpression(cdp, expression, timeoutMs = 8000) {
+  const started = Date.now();
+  let lastError;
+  while (Date.now() - started < timeoutMs) {
+    try {
+      if (await evaluate(cdp, `Boolean(${expression})`)) return;
+    } catch (error) {
+      lastError = error;
+    }
+    await delay(50);
+  }
+  throw new Error(`Timed out waiting for: ${expression}${lastError ? ` (${lastError.message})` : ''}`);
+}
+
+async function waitForHTTP(url, timeoutMs = 8000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+    } catch {
+      // Vite is still starting.
+    }
+    await delay(50);
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+async function waitForPageTarget(debugPort, expectedURL, timeoutMs = 8000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+      const targets = await response.json();
+      const target = targets.find((item) => item.type === 'page' && item.url.startsWith(expectedURL));
+      if (target?.webSocketDebuggerUrl) return target;
+    } catch {
+      // Chrome DevTools is still starting.
+    }
+    await delay(50);
+  }
+  throw new Error('Timed out waiting for the Chrome page target');
+}
+
+async function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {
+      // Try the next common installation path.
+    }
+  }
+  throw new Error('Chrome or Chromium was not found; set CHROME_PATH to run this test');
+}
+
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
+function waitForExit(child) {
+  if (child.exitCode !== null) return Promise.resolve();
+  return new Promise((resolve) => child.once('exit', resolve));
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
