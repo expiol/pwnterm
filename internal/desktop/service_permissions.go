@@ -238,6 +238,9 @@ func (a *Service) configurePermissionManagerLocked() {
 	if settings.Cwd != "" {
 		manager.AddWorkingDirectory(settings.Cwd, types.SourceProjectSettings)
 	}
+	if a.layout.Home != "" {
+		manager.AddWorkingDirectory(a.layout.Home, types.SourceUserSettings)
+	}
 
 	for _, rule := range normalizeDesktopPermissionRules(settings.PermissionRules, "project") {
 		addRuleToPermissionManager(manager, rule)
@@ -279,14 +282,18 @@ func (a *Service) validateToolScope(toolName string, input json.RawMessage) erro
 			if security.Behavior == "deny" || security.Behavior == "ask" {
 				return fmt.Errorf("command blocked by shell safety policy: %s", security.Message)
 			}
-			if settings.SandboxMode == "strict" && commandEscapesWorkspace(args.Command, settings.Cwd) {
+			if settings.SandboxMode == "strict" && commandEscapesAllowedRoots(args.Command, settings.Cwd, a.layout.Home) {
 				return fmt.Errorf("sandbox blocked command outside workspace scope")
 			}
 		}
 	}
 	for _, path := range extractToolPaths(input) {
-		if err := pathWithinWorkspace(path, settings.Cwd); err != nil {
-			return err
+		workspaceErr := pathWithinWorkspace(path, settings.Cwd)
+		if workspaceErr == nil {
+			continue
+		}
+		if err := pathWithinWorkspace(path, a.layout.Home); err != nil {
+			return workspaceErr
 		}
 	}
 	return nil

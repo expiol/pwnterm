@@ -12,6 +12,7 @@ import (
 
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/services/mcp"
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
 )
@@ -48,10 +49,10 @@ func NewPluginLoader(store *types.AppStateStore, mcpManager *mcp.ConnectionManag
 // getDefaultPluginDirs returns default plugin directories.
 func getDefaultPluginDirs() []string {
 	cwd, _ := os.Getwd()
+	layout := storage.Current()
 	return []string{
-		filepath.Join(utils.GetAutoPentestConfigHome(), "plugins"),
-		filepath.Join(cwd, ".autopentest", "plugins"),
-		filepath.Join(cwd, "plugins"),
+		layout.PluginsDir,
+		layout.Project(cwd).PluginsDir,
 	}
 }
 
@@ -430,7 +431,7 @@ type MarketplaceClient struct {
 func NewMarketplaceClient() *MarketplaceClient {
 	return &MarketplaceClient{
 		repositories: make(map[string]types.PluginRepository),
-		cacheDir:     filepath.Join(utils.GetAutoPentestCacheHome(), "plugin-cache"),
+		cacheDir:     storage.Current().PluginCacheDir,
 	}
 }
 
@@ -716,7 +717,7 @@ func InstallPluginFromSource(ctx context.Context, source string, store *types.Ap
 
 // CleanupPluginCache cleans up the plugin cache.
 func CleanupPluginCache() error {
-	cacheDir := filepath.Join(utils.GetAutoPentestCacheHome(), "plugin-cache")
+	cacheDir := storage.Current().PluginCacheDir
 
 	// Remove old cached plugins (older than 30 days)
 	entries, err := os.ReadDir(cacheDir)

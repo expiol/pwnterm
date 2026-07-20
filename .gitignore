@@ -22,13 +22,6 @@ frontend/node_modules/
 frontend/frontend/
 frontend/.DS_Store
 
-# ===== Autopentest local state =====
-.autopentest-go/
-
-# ===== Agent tool repos & skills (external clones) =====
-.agents/skills/
-.agents/tool-repos/
-
 # ===== Scan result files (generated output) =====
 *_result*.json
 *_results*.json

@@ -3,7 +3,7 @@ package desktop
 import (
 	"autopentest-go/internal/api"
 	"autopentest-go/internal/memory"
-	"autopentest-go/internal/utils"
+	"autopentest-go/internal/storage"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,7 +11,7 @@ import (
 )
 
 func (a *Service) withResolvedDefaults(settings AppSettings) AppSettings {
-	defaults := defaultSettings()
+	defaults := defaultSettings(a.layout)
 	legacyPermissions := settings.Language == "" && settings.PermissionMode == "" && settings.SandboxMode == "" && len(settings.PermissionRules) == 0
 	settings.Provider = strings.TrimSpace(settings.Provider)
 	settings.BaseURL = strings.TrimSpace(settings.BaseURL)
@@ -72,7 +72,7 @@ func (a *Service) withResolvedDefaults(settings AppSettings) AppSettings {
 	} else {
 		settings.PermissionRules = normalizeDesktopPermissionRules(settings.PermissionRules, "project")
 	}
-	settings.ToolRepositories = normalizeToolRepositories(settings.ToolRepositories, settings.Cwd)
+	settings.ToolRepositories = normalizeToolRepositories(settings.ToolRepositories, a.layout.Home)
 	return settings
 }
 
@@ -120,7 +120,7 @@ func (a *Service) saveSettings(settings AppSettings) error {
 	return os.WriteFile(a.settingsPath, data, 0600)
 }
 
-func defaultSettings() AppSettings {
+func defaultSettings(layout storage.Layout) AppSettings {
 	cwd, _ := os.Getwd()
 	provider := api.ResolveProvider("")
 	return AppSettings{
@@ -136,7 +136,7 @@ func defaultSettings() AppSettings {
 		SandboxMode:             "workspace",
 		DangerousCommandConfirm: true,
 		PermissionRules:         defaultDesktopPermissionRules(),
-		ToolRepositories:        defaultToolRepositories(cwd),
+		ToolRepositories:        defaultToolRepositories(layout.Home),
 		Memory:                  memory.DefaultSettings(),
 	}
 }
@@ -159,8 +159,4 @@ func defaultAPIKey(provider string) string {
 		return os.Getenv("OPENAI_API_KEY")
 	}
 	return os.Getenv("ANTHROPIC_API_KEY")
-}
-
-func desktopSettingsPath() (string, error) {
-	return filepath.Join(utils.GetAutoPentestConfigHome(), "desktop.json"), nil
 }

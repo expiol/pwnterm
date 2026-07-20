@@ -109,6 +109,7 @@ func waitForToolRepositoryEvent(t *testing.T, ch <-chan ToolRepositoryProgressEv
 func newTestService(t *testing.T) *Service {
 	t.Helper()
 	tmp := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", tmp)
 	return NewServiceWithConfig(ServiceConfig{
 		SettingsPath: filepath.Join(tmp, "settings.json"),
 	})
@@ -1158,8 +1159,8 @@ func TestFullAccessAllowsHighRiskCommand(t *testing.T) {
 
 func TestToolRepositorySkillPathMustStayInsideSkillsDir(t *testing.T) {
 	tmp := t.TempDir()
-	skillsDir := filepath.Join(tmp, ".agents", "skills")
-	reposDir := filepath.Join(tmp, ".agents", "tool-repos")
+	skillsDir := filepath.Join(tmp, "skills")
+	reposDir := filepath.Join(tmp, "tool-repos")
 	inside := filepath.Join(skillsDir, "autopentest-builtin-ffuf")
 	repoInside := filepath.Join(reposDir, "autopentest-builtin-ffuf")
 	outside := filepath.Join(tmp, "outside")
@@ -1192,6 +1193,7 @@ func TestGeneratedToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
 		Model:    "mimo-v2.5-pro",
 		Cwd:      tmp,
 	})
+	home := app.layout.Home
 	repo := ToolRepository{
 		ID:          "builtin-nuclei",
 		Name:        "Nuclei",
@@ -1200,7 +1202,7 @@ func TestGeneratedToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
 		Description: "Template-based vulnerability scanner.",
 		Enabled:     true,
 	}
-	repo = normalizeToolRepository(repo, tmp)
+	repo = normalizeToolRepository(repo, home)
 
 	writeToolRepositorySkillForTest(t, repo)
 	validated, err := app.validateGeneratedToolRepositorySkill(repo)
@@ -1208,11 +1210,11 @@ func TestGeneratedToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
 		t.Fatalf("validateGeneratedToolRepositorySkill() error = %v", err)
 	}
 	validated.Installed = true
-	wantPath := filepath.Join(tmp, ".agents", "skills", "autopentest-builtin-nuclei")
+	wantPath := filepath.Join(home, "skills", "autopentest-builtin-nuclei")
 	if validated.LocalPath != wantPath {
 		t.Fatalf("LocalPath = %q, want %q", validated.LocalPath, wantPath)
 	}
-	wantRepoPath := filepath.Join(tmp, ".agents", "tool-repos", "autopentest-builtin-nuclei")
+	wantRepoPath := filepath.Join(home, "tool-repos", "autopentest-builtin-nuclei")
 	if validated.RepositoryPath != wantRepoPath {
 		t.Fatalf("RepositoryPath = %q, want %q", validated.RepositoryPath, wantRepoPath)
 	}
@@ -1228,10 +1230,11 @@ func TestGeneratedToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
 
 func TestDesktopToolsForAPIIncludesRepoSkillDescriptions(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", tmp)
 	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
 		t.Fatalf("mkdir .git: %v", err)
 	}
-	skillDir := filepath.Join(tmp, ".agents", "skills", "autopentest-security-tools")
+	skillDir := filepath.Join(tmp, "skills", "autopentest-security-tools")
 	if err := os.MkdirAll(skillDir, 0755); err != nil {
 		t.Fatalf("mkdir skill dir: %v", err)
 	}
@@ -1779,13 +1782,14 @@ func TestToolRepositoryAgentDoesNotRetryPermanentFailure(t *testing.T) {
 func TestRemoveToolRepositoryDeletesCustomSkillAndRepositoryCache(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
+	home := app.layout.Home
 	repo := normalizeToolRepository(ToolRepository{
 		ID:         "custom-tool",
 		Name:       "Custom Tool",
 		Repository: "https://github.com/example/custom.git",
 		Enabled:    true,
 		Installed:  true,
-	}, tmp)
+	}, home)
 	app.settings = app.withResolvedDefaults(AppSettings{
 		Provider:         api.ProviderOpenAI,
 		Model:            "mimo-v2.5-pro",
@@ -1811,6 +1815,7 @@ func TestRemoveToolRepositoryDeletesCustomSkillAndRepositoryCache(t *testing.T) 
 func TestRemoveBuiltInToolRepositoryDisablesButKeepsRepository(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
+	home := app.layout.Home
 	repo := normalizeToolRepository(ToolRepository{
 		ID:         "builtin-ffuf",
 		Name:       "ffuf",
@@ -1818,7 +1823,7 @@ func TestRemoveBuiltInToolRepositoryDisablesButKeepsRepository(t *testing.T) {
 		Enabled:    true,
 		Installed:  true,
 		BuiltIn:    true,
-	}, tmp)
+	}, home)
 	app.settings = app.withResolvedDefaults(AppSettings{
 		Provider:         api.ProviderOpenAI,
 		Model:            "mimo-v2.5-pro",
@@ -1849,7 +1854,7 @@ func TestRemoveBuiltInToolRepositoryDisablesButKeepsRepository(t *testing.T) {
 	if _, err := os.Stat(repo.LocalPath); !os.IsNotExist(err) {
 		t.Fatalf("skill dir still exists or stat failed: %v", err)
 	}
-	if !toolRepositoryCachedSkillExists(tmp, repo) {
+	if !toolRepositoryCachedSkillExists(home, repo) {
 		t.Fatal("built-in skill cache was not preserved")
 	}
 	if _, err := os.Stat(repo.RepositoryPath); err != nil {
@@ -1860,6 +1865,7 @@ func TestRemoveBuiltInToolRepositoryDisablesButKeepsRepository(t *testing.T) {
 func TestSetToolRepositoryEnabledMovesSkillWithoutRerunningAgent(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
+	home := app.layout.Home
 	repo := normalizeToolRepository(ToolRepository{
 		ID:         "builtin-gowitness",
 		Name:       "gowitness",
@@ -1867,7 +1873,7 @@ func TestSetToolRepositoryEnabledMovesSkillWithoutRerunningAgent(t *testing.T) {
 		Enabled:    true,
 		Installed:  true,
 		BuiltIn:    true,
-	}, tmp)
+	}, home)
 	app.settings = app.withResolvedDefaults(AppSettings{
 		Provider:         api.ProviderOpenAI,
 		Model:            "mimo-v2.5-pro",
@@ -1888,10 +1894,10 @@ func TestSetToolRepositoryEnabledMovesSkillWithoutRerunningAgent(t *testing.T) {
 	if disabled.Enabled || !disabled.Installed {
 		t.Fatalf("disabled repo = %#v, want disabled but cached installed", disabled)
 	}
-	if toolRepositorySkillExists(tmp, repo) {
+	if toolRepositorySkillExists(home, repo) {
 		t.Fatal("disabled skill is still discoverable")
 	}
-	if !toolRepositoryCachedSkillExists(tmp, repo) {
+	if !toolRepositoryCachedSkillExists(home, repo) {
 		t.Fatal("disabled skill cache was not preserved")
 	}
 
@@ -1902,7 +1908,7 @@ func TestSetToolRepositoryEnabledMovesSkillWithoutRerunningAgent(t *testing.T) {
 	if !enabled.Enabled || !enabled.Installed || enabled.Error != "" {
 		t.Fatalf("enabled repo = %#v, want restored installed repo", enabled)
 	}
-	if !toolRepositorySkillExists(tmp, repo) {
+	if !toolRepositorySkillExists(home, repo) {
 		t.Fatal("re-enabled skill was not restored")
 	}
 	if runnerCalls != 0 {
@@ -1913,6 +1919,7 @@ func TestSetToolRepositoryEnabledMovesSkillWithoutRerunningAgent(t *testing.T) {
 func TestRefreshToolRepositoryFailureKeepsExistingSkillInstalled(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
+	home := app.layout.Home
 	repo := normalizeToolRepository(ToolRepository{
 		ID:         "builtin-httpx",
 		Name:       "HTTPX",
@@ -1920,7 +1927,7 @@ func TestRefreshToolRepositoryFailureKeepsExistingSkillInstalled(t *testing.T) {
 		Enabled:    true,
 		Installed:  true,
 		BuiltIn:    true,
-	}, tmp)
+	}, home)
 	app.settings = app.withResolvedDefaults(AppSettings{
 		Provider:         api.ProviderOpenAI,
 		Model:            "mimo-v2.5-pro",
@@ -1951,7 +1958,7 @@ func TestRefreshToolRepositoryFailureKeepsExistingSkillInstalled(t *testing.T) {
 	if event.Repository == nil || !event.Repository.Installed || !strings.Contains(event.Repository.Error, "generated SKILL.md is missing") {
 		t.Fatalf("error event = %#v, want installed repo with refresh error", event)
 	}
-	if !toolRepositorySkillExists(tmp, repo) {
+	if !toolRepositorySkillExists(home, repo) {
 		t.Fatal("existing skill disappeared after failed refresh")
 	}
 }
@@ -1959,6 +1966,7 @@ func TestRefreshToolRepositoryFailureKeepsExistingSkillInstalled(t *testing.T) {
 func TestRefreshToolRepositoryRemovesIncompleteSkillButKeepsRepositoryCache(t *testing.T) {
 	tmp := t.TempDir()
 	app := newTestService(t)
+	home := app.layout.Home
 	repo := normalizeToolRepository(ToolRepository{
 		ID:         "builtin-gowitness",
 		Name:       "gowitness",
@@ -1966,7 +1974,7 @@ func TestRefreshToolRepositoryRemovesIncompleteSkillButKeepsRepositoryCache(t *t
 		Enabled:    true,
 		Installed:  false,
 		BuiltIn:    true,
-	}, tmp)
+	}, home)
 	app.settings = app.withResolvedDefaults(AppSettings{
 		Provider:         api.ProviderOpenAI,
 		Model:            "mimo-v2.5-pro",
@@ -1995,7 +2003,7 @@ func TestRefreshToolRepositoryRemovesIncompleteSkillButKeepsRepositoryCache(t *t
 	}
 	deadline := time.After(2 * time.Second)
 	for {
-		if toolRepositorySkillExists(tmp, repo) {
+		if toolRepositorySkillExists(home, repo) {
 			return
 		}
 		select {
@@ -2008,12 +2016,13 @@ func TestRefreshToolRepositoryRemovesIncompleteSkillButKeepsRepositoryCache(t *t
 
 func TestToolRepositoryAgentPromptIncludesContract(t *testing.T) {
 	tmp := t.TempDir()
+	home := t.TempDir()
 	repo := normalizeToolRepository(ToolRepository{
 		ID:         "builtin-ffuf",
 		Name:       "ffuf",
 		Repository: "https://github.com/ffuf/ffuf.git",
-	}, tmp)
-	prompt := toolRepositoryAgentPrompt(tmp, repo, "refresh")
+	}, home)
+	prompt := toolRepositoryAgentPrompt(tmp, home, repo, "refresh")
 	for _, want := range []string{
 		"Repository URL or path: https://github.com/ffuf/ffuf.git",
 		"Repository cache path: " + repo.RepositoryPath,

@@ -12,8 +12,8 @@ import (
 // merge/normalize/upsert helpers that reconcile user overrides with defaults,
 // and the identity helpers (repo ID, command name, URL parsing, allow-list).
 
-func normalizeToolRepositories(repositories []ToolRepository, cwd string) []ToolRepository {
-	withDefaults := defaultToolRepositories(cwd)
+func normalizeToolRepositories(repositories []ToolRepository, home string) []ToolRepository {
+	withDefaults := defaultToolRepositories(home)
 	withDefaults = mergeToolRepositories(withDefaults, repositories)
 	normalized := make([]ToolRepository, 0, len(withDefaults))
 	seen := make(map[string]bool)
@@ -22,7 +22,7 @@ func normalizeToolRepositories(repositories []ToolRepository, cwd string) []Tool
 		if repo.Repository == "" {
 			continue
 		}
-		repo = normalizeToolRepository(repo, cwd)
+		repo = normalizeToolRepository(repo, home)
 		if seen[repo.ID] {
 			continue
 		}
@@ -35,7 +35,7 @@ func normalizeToolRepositories(repositories []ToolRepository, cwd string) []Tool
 	return normalized
 }
 
-func defaultToolRepositories(cwd string) []ToolRepository {
+func defaultToolRepositories(home string) []ToolRepository {
 	tools := []ToolRepository{
 		{
 			ID:          "builtin-nuclei",
@@ -103,7 +103,7 @@ func defaultToolRepositories(cwd string) []ToolRepository {
 		},
 	}
 	for i := range tools {
-		tools[i] = normalizeToolRepository(tools[i], cwd)
+		tools[i] = normalizeToolRepository(tools[i], home)
 	}
 	return tools
 }

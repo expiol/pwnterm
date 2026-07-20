@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"autopentest-go/internal/storage"
 )
 
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -16,8 +18,9 @@ type skillSearchRoot struct {
 	source string
 }
 
-// LoadSkillDefinitions discovers Codex-style Agent Skills from .agents/skills
-// directories in the active repository.
+// LoadSkillDefinitions discovers AutoPentest Go Skills from the unified global
+// skills directory. cwd is retained for interface compatibility but no longer
+// controls where skills are stored or discovered.
 func LoadSkillDefinitions(cwd string) ([]SkillDefinition, []error) {
 	roots := skillSearchRoots(cwd)
 	skills := make([]SkillDefinition, 0)
@@ -43,33 +46,11 @@ func LoadSkillDefinitions(cwd string) ([]SkillDefinition, []error) {
 }
 
 func skillSearchRoots(cwd string) []skillSearchRoot {
-	if strings.TrimSpace(cwd) == "" {
-		if current, err := os.Getwd(); err == nil {
-			cwd = current
-		}
-	}
-	absCwd, err := filepath.Abs(cwd)
-	if err != nil {
-		absCwd = cwd
-	}
-
-	roots := make([]skillSearchRoot, 0)
-	repoRoot := findRepoRoot(absCwd)
-	for dir := absCwd; dir != ""; dir = filepath.Dir(dir) {
-		roots = append(roots, skillSearchRoot{
-			path:   filepath.Join(dir, ".agents", "skills"),
-			source: "repo",
-		})
-		if repoRoot == "" || samePath(dir, repoRoot) {
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-	}
-
-	return roots
+	_ = cwd
+	return []skillSearchRoot{{
+		path:   storage.Current().SkillsDir,
+		source: "global",
+	}}
 }
 
 func loadSkillsFromRoot(root skillSearchRoot) ([]SkillDefinition, []error) {
@@ -174,27 +155,4 @@ func trimSkillScalar(value string) string {
 		}
 	}
 	return value
-}
-
-func findRepoRoot(dir string) string {
-	for dir != "" {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return ""
-		}
-		dir = parent
-	}
-	return ""
-}
-
-func samePath(a, b string) bool {
-	absA, errA := filepath.Abs(a)
-	absB, errB := filepath.Abs(b)
-	if errA == nil && errB == nil {
-		return filepath.Clean(absA) == filepath.Clean(absB)
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
 }

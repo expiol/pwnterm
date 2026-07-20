@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/utils"
 )
 
@@ -351,7 +352,7 @@ func LoadMcpConfig() (map[string]ScopedMcpServerConfig, error) {
 	}
 
 	wd, _ := os.Getwd()
-	projectConfig, _, err := loader.LoadFromFile(filepath.Join(wd, ".mcp.json"), ConfigScopeProject)
+	projectConfig, _, err := loader.LoadFromFile(storage.Current().Project(wd).MCPFile, ConfigScopeProject)
 	if err == nil {
 		for name, config := range projectConfig {
 			allServers[name] = config

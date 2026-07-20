@@ -3,8 +3,8 @@
 package utils
 
 import (
+	"autopentest-go/internal/storage"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -12,58 +12,29 @@ import (
 // AutoPentest Go Environment Variables
 // ========================================
 
-// GetAutoPentestConfigHome returns the AutoPentest Go config home directory.
-// Priority: AUTOPENTEST_CONFIG_HOME > XDG_CONFIG_HOME/autopentest > ~/.config/autopentest
+// GetAutoPentestHome returns the single AutoPentest Go home directory.
+// Priority: AUTOPENTEST_HOME > AUTOPENTEST_CONFIG_HOME (legacy alias) >
+// ~/.autopentest-go.
+func GetAutoPentestHome() string {
+	return storage.Current().Home
+}
+
+// GetAutoPentestConfigHome returns the unified AutoPentest Go home.
+// Deprecated: use GetAutoPentestHome or storage.Current.
 func GetAutoPentestConfigHome() string {
-	if dir := os.Getenv("AUTOPENTEST_CONFIG_HOME"); dir != "" {
-		return dir
-	}
-
-	if xdgConfig := os.Getenv("XDG_CONFIG_HOME"); xdgConfig != "" {
-		return filepath.Join(xdgConfig, "autopentest")
-	}
-
-	home := GetHomeDir()
-	if home == "" {
-		return filepath.Join(".config", "autopentest")
-	}
-	return filepath.Join(home, ".config", "autopentest")
+	return GetAutoPentestHome()
 }
 
-// GetAutoPentestDataHome returns the AutoPentest Go data home directory.
-// Priority: AUTOPENTEST_DATA_HOME > XDG_DATA_HOME/autopentest > ~/.local/share/autopentest
+// GetAutoPentestDataHome returns the unified AutoPentest Go home.
+// Deprecated: use GetAutoPentestHome or storage.Current.
 func GetAutoPentestDataHome() string {
-	if dir := os.Getenv("AUTOPENTEST_DATA_HOME"); dir != "" {
-		return dir
-	}
-
-	if xdgData := os.Getenv("XDG_DATA_HOME"); xdgData != "" {
-		return filepath.Join(xdgData, "autopentest")
-	}
-
-	home := GetHomeDir()
-	if home == "" {
-		return filepath.Join(".local", "share", "autopentest")
-	}
-	return filepath.Join(home, ".local", "share", "autopentest")
+	return GetAutoPentestHome()
 }
 
-// GetAutoPentestCacheHome returns the AutoPentest Go cache home directory.
-// Priority: AUTOPENTEST_CACHE_HOME > XDG_CACHE_HOME/autopentest > ~/.cache/autopentest
+// GetAutoPentestCacheHome returns the unified AutoPentest Go home.
+// Deprecated: use GetAutoPentestHome or storage.Current.
 func GetAutoPentestCacheHome() string {
-	if dir := os.Getenv("AUTOPENTEST_CACHE_HOME"); dir != "" {
-		return dir
-	}
-
-	if xdgCache := os.Getenv("XDG_CACHE_HOME"); xdgCache != "" {
-		return filepath.Join(xdgCache, "autopentest")
-	}
-
-	home := GetHomeDir()
-	if home == "" {
-		return filepath.Join(".cache", "autopentest")
-	}
-	return filepath.Join(home, ".cache", "autopentest")
+	return GetAutoPentestHome()
 }
 
 // ========================================
@@ -256,8 +227,7 @@ func GetMCPConfigPath() string {
 		return path
 	}
 
-	configHome := GetAutoPentestConfigHome()
-	return filepath.Join(configHome, "mcp.json")
+	return storage.Current().MCPFile
 }
 
 // ========================================

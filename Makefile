@@ -1,8 +1,7 @@
 # AutoPentest Go - developer task runner.
 #
-# The module's own code lives under ./cmd, ./internal, ./app.go and ./main.go.
-# Vendored third-party security tools under .agents/tool-repos carry their own
-# go.mod files and are intentionally excluded from these targets.
+# Application-owned runtime data and security tool repositories live under
+# ~/.autopentest-go and are intentionally kept outside this source tree.
 
 GO            ?= go
 NPM           ?= npm

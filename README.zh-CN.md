@@ -43,7 +43,7 @@
 - **事件分诊** —— 收集上下文、保全证据、运行可复现检查，并跨轮次维护调查状态。
 - **报告撰写** —— 基于会话上下文与证据生成清晰的技术发现。
 - **受控执行** —— 每一次编辑、外部访问与工具调用都经过本地权限模型、沙箱策略与审计日志。
-- **可扩展设计** —— 从 `.agents/skills/` 加载技能、连接 MCP server、管理本地工具仓库。
+- **可扩展设计** —— 从 `~/.autopentest-go/skills/` 加载全局技能、连接 MCP server、管理本地工具仓库。
 
 ## 运行截图
 
@@ -199,10 +199,12 @@ go run ./cmd/cli --help
 | `API_PROVIDER`、`LLM_PROVIDER`、`AI_PROVIDER` | provider 选择 |
 | `AUTOPENTEST_PERMISSION_MODE` | 工具权限模式 |
 | `AUTOPENTEST_VERBOSE`、`AUTOPENTEST_DEBUG` | 运行诊断输出 |
+| `AUTOPENTEST_HOME` | 统一应用目录覆盖；默认 `~/.autopentest-go` |
 
 ### 项目级覆盖
 
-项目级覆盖可写入 `.autopentest/project.json`：
+运行 `/init` 后，项目级覆盖写入
+`~/.autopentest-go/projects/<project-id>/project.json`，不会在当前项目目录创建运行时文件：
 
 ```json
 {
@@ -213,7 +215,29 @@ go run ./cmd/cli --help
 }
 ```
 
-应用状态存放在 `.autopentest-go/`，包括本地设置、会话、审计日志、记忆与证据导出。
+所有应用自有状态统一存放在 `~/.autopentest-go/`：
+
+```text
+~/.autopentest-go/
+├── settings.json                 桌面设置
+├── config.json                   CLI / API 配置
+├── usage.db                      会话、记忆与证据数据库
+├── audit.log                     审计日志
+├── skills/                       已启用的全局 Skills
+├── disabled-skills/              已停用的 Skills
+├── tool-repos/                   安全工具仓库
+├── plugins/                      全局插件
+├── plugin-cache/                 插件缓存
+├── tasks/                        后台任务输出
+├── rules/global.md               全局规则
+├── projects/<project-id>/        项目配置、MCP、规则与插件
+├── worktrees/<project-id>/       受管 Git worktrees
+└── legacy/                       迁移后保留的旧数据
+```
+
+旧的 XDG/macOS 路径以及项目中的 `.autopentest-go/`、`.autopentest/`、
+`.agents/skills/`、`.agents/tool-repos/`、`.mcp.json` 和
+`.claude/worktrees/` 会在启动时迁移到统一目录。
 
 ## 工具模型
 
@@ -229,7 +253,8 @@ AutoPentest Go 不是单一扫描器，而是一个受控的智能体运行时�
 - 技能发现与执行
 - 以 `mcp__*` 暴露的 MCP 工具
 
-技能位于 `.agents/skills/`。工具仓库可以安装并转换成本地技能，用于复用稳定流程。
+技能位于 `~/.autopentest-go/skills/`。工具仓库统一位于
+`~/.autopentest-go/tool-repos/`，可以安装并转换成跨项目复用的本地技能。
 
 ## 开发
 

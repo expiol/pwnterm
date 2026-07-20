@@ -9,18 +9,16 @@ import (
 	"time"
 )
 
-// This file holds the filesystem layout for tool-repository skills: where
-// generated SKILL.md files live under .agents/skills (and the disabled/source
-// mirrors), how they are installed/disabled/enabled/removed on disk, and how a
-// generated SKILL.md is parsed and validated. All paths are constrained to stay
-// inside the project's .agents tree.
+// This file holds the filesystem layout for repository-backed skills. Skills,
+// disabled skills, and repository checkouts live below the unified global
+// AutoPentest Go home instead of inside the active cwd.
 
-func (a *Service) syncToolRepositorySkills(cwd string, repositories []ToolRepository) []ToolRepository {
+func (a *Service) syncToolRepositorySkills(home string, repositories []ToolRepository) []ToolRepository {
 	updated := make([]ToolRepository, 0, len(repositories))
 	for _, repo := range repositories {
-		repo = normalizeToolRepository(repo, cwd)
+		repo = normalizeToolRepository(repo, home)
 		if repo.Enabled {
-			if toolRepositorySkillExists(cwd, repo) {
+			if toolRepositorySkillExists(home, repo) {
 				repo.Installed = true
 				if repo.LastUpdated == 0 {
 					repo.LastUpdated = time.Now().UnixMilli()
@@ -29,7 +27,7 @@ func (a *Service) syncToolRepositorySkills(cwd string, repositories []ToolReposi
 				repo.Installed = false
 			}
 		} else {
-			repo.Installed = toolRepositoryCachedSkillExists(cwd, repo)
+			repo.Installed = toolRepositoryCachedSkillExists(home, repo)
 			repo.Error = ""
 		}
 		updated = append(updated, repo)
@@ -37,41 +35,41 @@ func (a *Service) syncToolRepositorySkills(cwd string, repositories []ToolReposi
 	return updated
 }
 
-func (a *Service) removeToolRepositorySkill(cwd string, repo ToolRepository) error {
-	skillDir := toolRepositorySkillDir(cwd, repo)
-	if !pathInsideDir(skillDir, toolRepositorySkillRoot(cwd)) {
-		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+func (a *Service) removeToolRepositorySkill(home string, repo ToolRepository) error {
+	skillDir := toolRepositorySkillDir(home, repo)
+	if !pathInsideDir(skillDir, toolRepositorySkillRoot(home)) {
+		return fmt.Errorf("tool skill path must stay inside the global skills directory")
 	}
 	return os.RemoveAll(skillDir)
 }
 
-func (a *Service) removeIncompleteToolRepositorySkill(cwd string, repo ToolRepository) error {
-	repo = normalizeToolRepository(repo, cwd)
-	skillDir := toolRepositorySkillDir(cwd, repo)
-	if !pathInsideDir(skillDir, toolRepositorySkillRoot(cwd)) {
-		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+func (a *Service) removeIncompleteToolRepositorySkill(home string, repo ToolRepository) error {
+	repo = normalizeToolRepository(repo, home)
+	skillDir := toolRepositorySkillDir(home, repo)
+	if !pathInsideDir(skillDir, toolRepositorySkillRoot(home)) {
+		return fmt.Errorf("tool skill path must stay inside the global skills directory")
 	}
 	if _, err := os.Stat(skillDir); os.IsNotExist(err) {
 		return nil
 	}
-	if toolRepositorySkillExists(cwd, repo) {
+	if toolRepositorySkillExists(home, repo) {
 		return nil
 	}
 	return os.RemoveAll(skillDir)
 }
 
-func (a *Service) disableToolRepositorySkill(cwd string, repo ToolRepository) error {
-	repo = normalizeToolRepository(repo, cwd)
-	source := toolRepositorySkillDir(cwd, repo)
-	if !pathInsideDir(source, toolRepositorySkillRoot(cwd)) {
-		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+func (a *Service) disableToolRepositorySkill(home string, repo ToolRepository) error {
+	repo = normalizeToolRepository(repo, home)
+	source := toolRepositorySkillDir(home, repo)
+	if !pathInsideDir(source, toolRepositorySkillRoot(home)) {
+		return fmt.Errorf("tool skill path must stay inside the global skills directory")
 	}
-	if !toolRepositorySkillExists(cwd, repo) {
+	if !toolRepositorySkillExists(home, repo) {
 		return nil
 	}
-	target := toolRepositoryDisabledSkillDir(cwd, repo)
-	if !pathInsideDir(target, toolRepositoryDisabledSkillRoot(cwd)) {
-		return fmt.Errorf("disabled tool skill path must stay inside .agents/disabled-skills")
+	target := toolRepositoryDisabledSkillDir(home, repo)
+	if !pathInsideDir(target, toolRepositoryDisabledSkillRoot(home)) {
+		return fmt.Errorf("disabled tool skill path must stay inside the global disabled-skills directory")
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return err
@@ -86,21 +84,21 @@ func (a *Service) disableToolRepositorySkill(cwd string, repo ToolRepository) er
 	return nil
 }
 
-func (a *Service) enableCachedToolRepositorySkill(cwd string, repo ToolRepository) error {
-	repo = normalizeToolRepository(repo, cwd)
-	if toolRepositorySkillExists(cwd, repo) {
+func (a *Service) enableCachedToolRepositorySkill(home string, repo ToolRepository) error {
+	repo = normalizeToolRepository(repo, home)
+	if toolRepositorySkillExists(home, repo) {
 		return nil
 	}
-	source := toolRepositoryDisabledSkillDir(cwd, repo)
-	if !pathInsideDir(source, toolRepositoryDisabledSkillRoot(cwd)) {
-		return fmt.Errorf("disabled tool skill path must stay inside .agents/disabled-skills")
+	source := toolRepositoryDisabledSkillDir(home, repo)
+	if !pathInsideDir(source, toolRepositoryDisabledSkillRoot(home)) {
+		return fmt.Errorf("disabled tool skill path must stay inside the global disabled-skills directory")
 	}
 	if !toolRepositorySkillFileExists(source, repo) {
 		return nil
 	}
-	target := toolRepositorySkillDir(cwd, repo)
-	if !pathInsideDir(target, toolRepositorySkillRoot(cwd)) {
-		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+	target := toolRepositorySkillDir(home, repo)
+	if !pathInsideDir(target, toolRepositorySkillRoot(home)) {
+		return fmt.Errorf("tool skill path must stay inside the global skills directory")
 	}
 	_ = os.RemoveAll(target)
 	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
@@ -154,48 +152,36 @@ func copyDir(source, target string) error {
 	})
 }
 
-func (a *Service) removeToolRepositorySource(cwd string, repo ToolRepository) error {
-	sourceDir := toolRepositorySourceDir(cwd, repo)
-	if !pathInsideDir(sourceDir, toolRepositorySourceRoot(cwd)) {
-		return fmt.Errorf("tool repository cache path must stay inside .agents/tool-repos")
+func (a *Service) removeToolRepositorySource(home string, repo ToolRepository) error {
+	sourceDir := toolRepositorySourceDir(home, repo)
+	if !pathInsideDir(sourceDir, toolRepositorySourceRoot(home)) {
+		return fmt.Errorf("tool repository cache path must stay inside the global tool-repos directory")
 	}
 	return os.RemoveAll(sourceDir)
 }
 
-func toolRepositorySkillRoot(cwd string) string {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	return filepath.Join(cwd, ".agents", "skills")
+func toolRepositorySkillRoot(home string) string {
+	return filepath.Join(strings.TrimSpace(home), "skills")
 }
 
-func toolRepositoryDisabledSkillRoot(cwd string) string {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	return filepath.Join(cwd, ".agents", "disabled-skills")
+func toolRepositoryDisabledSkillRoot(home string) string {
+	return filepath.Join(strings.TrimSpace(home), "disabled-skills")
 }
 
-func toolRepositorySourceRoot(cwd string) string {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	return filepath.Join(cwd, ".agents", "tool-repos")
+func toolRepositorySourceRoot(home string) string {
+	return filepath.Join(strings.TrimSpace(home), "tool-repos")
 }
 
-func toolRepositorySkillDir(cwd string, repo ToolRepository) string {
-	return filepath.Join(toolRepositorySkillRoot(cwd), toolRepositorySkillName(repo))
+func toolRepositorySkillDir(home string, repo ToolRepository) string {
+	return filepath.Join(toolRepositorySkillRoot(home), toolRepositorySkillName(repo))
 }
 
-func toolRepositoryDisabledSkillDir(cwd string, repo ToolRepository) string {
-	return filepath.Join(toolRepositoryDisabledSkillRoot(cwd), toolRepositorySkillName(repo))
+func toolRepositoryDisabledSkillDir(home string, repo ToolRepository) string {
+	return filepath.Join(toolRepositoryDisabledSkillRoot(home), toolRepositorySkillName(repo))
 }
 
-func toolRepositorySourceDir(cwd string, repo ToolRepository) string {
-	return filepath.Join(toolRepositorySourceRoot(cwd), toolRepositorySkillName(repo))
+func toolRepositorySourceDir(home string, repo ToolRepository) string {
+	return filepath.Join(toolRepositorySourceRoot(home), toolRepositorySkillName(repo))
 }
 
 func toolRepositorySkillName(repo ToolRepository) string {
@@ -226,7 +212,7 @@ func toolRepositorySkillName(repo ToolRepository) string {
 	return slug
 }
 
-func normalizeToolRepository(repo ToolRepository, cwd string) ToolRepository {
+func normalizeToolRepository(repo ToolRepository, home string) ToolRepository {
 	repo.Repository = strings.TrimSpace(repo.Repository)
 	repo.Name = strings.TrimSpace(repo.Name)
 	if repo.Name == "" {
@@ -235,37 +221,37 @@ func normalizeToolRepository(repo ToolRepository, cwd string) ToolRepository {
 	if repo.ID == "" {
 		repo.ID = stableRepoID(repo.Name, repo.Repository)
 	}
-	repo.LocalPath = toolRepositorySkillDir(cwd, repo)
-	repo.RepositoryPath = toolRepositorySourceDir(cwd, repo)
+	repo.LocalPath = toolRepositorySkillDir(home, repo)
+	repo.RepositoryPath = toolRepositorySourceDir(home, repo)
 	return repo
 }
 
-func validateToolRepositoryPaths(cwd string, repo ToolRepository) error {
-	repo = normalizeToolRepository(repo, cwd)
-	if !pathInsideDir(repo.LocalPath, toolRepositorySkillRoot(cwd)) {
-		return fmt.Errorf("tool skill path must stay inside .agents/skills")
+func validateToolRepositoryPaths(home string, repo ToolRepository) error {
+	repo = normalizeToolRepository(repo, home)
+	if !pathInsideDir(repo.LocalPath, toolRepositorySkillRoot(home)) {
+		return fmt.Errorf("tool skill path must stay inside the global skills directory")
 	}
-	if !pathInsideDir(repo.RepositoryPath, toolRepositorySourceRoot(cwd)) {
-		return fmt.Errorf("tool repository cache path must stay inside .agents/tool-repos")
+	if !pathInsideDir(repo.RepositoryPath, toolRepositorySourceRoot(home)) {
+		return fmt.Errorf("tool repository cache path must stay inside the global tool-repos directory")
 	}
 	return nil
 }
 
-func toolRepositorySkillExists(cwd string, repo ToolRepository) bool {
-	repo = normalizeToolRepository(repo, cwd)
-	if err := validateToolRepositoryPaths(cwd, repo); err != nil {
+func toolRepositorySkillExists(home string, repo ToolRepository) bool {
+	repo = normalizeToolRepository(repo, home)
+	if err := validateToolRepositoryPaths(home, repo); err != nil {
 		return false
 	}
 	return toolRepositorySkillFileExists(repo.LocalPath, repo)
 }
 
-func toolRepositoryCachedSkillExists(cwd string, repo ToolRepository) bool {
-	repo = normalizeToolRepository(repo, cwd)
-	if toolRepositorySkillExists(cwd, repo) {
+func toolRepositoryCachedSkillExists(home string, repo ToolRepository) bool {
+	repo = normalizeToolRepository(repo, home)
+	if toolRepositorySkillExists(home, repo) {
 		return true
 	}
-	disabledDir := toolRepositoryDisabledSkillDir(cwd, repo)
-	if !pathInsideDir(disabledDir, toolRepositoryDisabledSkillRoot(cwd)) {
+	disabledDir := toolRepositoryDisabledSkillDir(home, repo)
+	if !pathInsideDir(disabledDir, toolRepositoryDisabledSkillRoot(home)) {
 		return false
 	}
 	return toolRepositorySkillFileExists(disabledDir, repo)

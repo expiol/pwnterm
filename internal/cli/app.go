@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -17,6 +16,7 @@ import (
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/state"
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
@@ -79,6 +79,10 @@ func NewApp(config *Config, version string) *App {
 
 // Initialize sets up all application components.
 func (a *App) Initialize() error {
+	layout := storage.Current()
+	if err := storage.MigrateLegacyGlobal(layout); err != nil {
+		return fmt.Errorf("failed to migrate legacy storage: %w", err)
+	}
 	// Get current working directory
 	cwd := a.config.Cwd
 	if cwd == "" {
@@ -87,6 +91,9 @@ func (a *App) Initialize() error {
 		if err != nil {
 			return fmt.Errorf("failed to get working directory: %w", err)
 		}
+	}
+	if err := storage.MigrateLegacyProject(layout, cwd); err != nil {
+		return fmt.Errorf("failed to migrate legacy project storage: %w", err)
 	}
 
 	// Initialize command registry
@@ -129,7 +136,7 @@ func (a *App) Initialize() error {
 	a.permissionManager = utils.NewPermissionManager()
 	a.permissionManager.SetMode(toCLIPermissionMode(a.config.PermissionMode))
 	a.permissionManager.AddWorkingDirectory(cwd, types.SourceCliArg)
-	a.cronScheduler = services.NewCronScheduler(filepath.Join(utils.GetAutoPentestCacheHome(), "scheduled_tasks.json"), a.runCronTask)
+	a.cronScheduler = services.NewCronScheduler(layout.ScheduledTasksFile, a.runCronTask)
 	_ = a.cronScheduler.Start()
 	agentTool := tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(cwd))
 	agentTool.SetBackgroundContext(a.ctx)
