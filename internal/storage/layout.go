@@ -1,0 +1,178 @@
+// Package storage owns the filesystem layout used by AutoPentest Go.
+//
+// All durable application-owned files live below one home directory. Callers
+// should use Layout rather than constructing paths from cwd, XDG directories,
+// or platform-specific application-support locations.
+package storage
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	// HomeEnv overrides the default ~/.autopentest-go home.
+	HomeEnv = "AUTOPENTEST_HOME"
+
+	defaultHomeName = ".autopentest-go"
+)
+
+// Layout is the complete global AutoPentest Go filesystem layout.
+type Layout struct {
+	Home                string
+	SettingsFile        string
+	CLIConfigFile       string
+	DatabaseFile        string
+	AuditLogFile        string
+	ScheduledTasksFile  string
+	StateFile           string
+	MCPFile             string
+	CredentialsFile     string
+	OAuthLockFile       string
+	SkillsDir           string
+	DisabledSkillsDir   string
+	ToolRepositoriesDir string
+	PluginsDir          string
+	PluginCacheDir      string
+	TasksDir            string
+	RulesDir            string
+	GlobalRulesFile     string
+	ProjectsDir         string
+	WorktreesDir        string
+	LegacyDir           string
+}
+
+// ProjectLayout contains project-scoped files while keeping them under the
+// global AutoPentest Go home instead of writing application state into cwd.
+type ProjectLayout struct {
+	ID           string
+	Root         string
+	ConfigFile   string
+	MCPFile      string
+	RulesDir     string
+	PluginsDir   string
+	WorktreesDir string
+}
+
+// Current resolves the process-wide layout.
+//
+// AUTOPENTEST_HOME is canonical. AUTOPENTEST_CONFIG_HOME remains a deprecated
+// compatibility alias so existing automation can move to the unified layout
+// without breaking immediately.
+func Current() Layout {
+	if home := strings.TrimSpace(os.Getenv(HomeEnv)); home != "" {
+		return New(home)
+	}
+	if home := strings.TrimSpace(os.Getenv("AUTOPENTEST_CONFIG_HOME")); home != "" {
+		return New(home)
+	}
+	home := strings.TrimSpace(os.Getenv("HOME"))
+	if home == "" {
+		if resolved, err := os.UserHomeDir(); err == nil {
+			home = resolved
+		}
+	}
+	if home == "" {
+		return New(defaultHomeName)
+	}
+	return New(filepath.Join(home, defaultHomeName))
+}
+
+// New builds a layout rooted at home.
+func New(home string) Layout {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		home = defaultHomeName
+	}
+	home = filepath.Clean(home)
+	return Layout{
+		Home:                home,
+		SettingsFile:        filepath.Join(home, "settings.json"),
+		CLIConfigFile:       filepath.Join(home, "config.json"),
+		DatabaseFile:        filepath.Join(home, "usage.db"),
+		AuditLogFile:        filepath.Join(home, "audit.log"),
+		ScheduledTasksFile:  filepath.Join(home, "scheduled_tasks.json"),
+		StateFile:           filepath.Join(home, "state.json"),
+		MCPFile:             filepath.Join(home, "mcp.json"),
+		CredentialsFile:     filepath.Join(home, ".credentials.json"),
+		OAuthLockFile:       filepath.Join(home, ".oauth.lock"),
+		SkillsDir:           filepath.Join(home, "skills"),
+		DisabledSkillsDir:   filepath.Join(home, "disabled-skills"),
+		ToolRepositoriesDir: filepath.Join(home, "tool-repos"),
+		PluginsDir:          filepath.Join(home, "plugins"),
+		PluginCacheDir:      filepath.Join(home, "plugin-cache"),
+		TasksDir:            filepath.Join(home, "tasks"),
+		RulesDir:            filepath.Join(home, "rules"),
+		GlobalRulesFile:     filepath.Join(home, "rules", "global.md"),
+		ProjectsDir:         filepath.Join(home, "projects"),
+		WorktreesDir:        filepath.Join(home, "worktrees"),
+		LegacyDir:           filepath.Join(home, "legacy"),
+	}
+}
+
+// Ensure creates the global home with private permissions.
+func (l Layout) Ensure() error {
+	if strings.TrimSpace(l.Home) == "" {
+		return fmt.Errorf("autopentest home is empty")
+	}
+	return os.MkdirAll(l.Home, 0700)
+}
+
+// Project returns the centralized layout for cwd's repository/project.
+func (l Layout) Project(cwd string) ProjectLayout {
+	root := canonicalProjectRoot(cwd)
+	id := projectID(root)
+	projectRoot := filepath.Join(l.ProjectsDir, id)
+	return ProjectLayout{
+		ID:           id,
+		Root:         projectRoot,
+		ConfigFile:   filepath.Join(projectRoot, "project.json"),
+		MCPFile:      filepath.Join(projectRoot, "mcp.json"),
+		RulesDir:     filepath.Join(projectRoot, "rules"),
+		PluginsDir:   filepath.Join(projectRoot, "plugins"),
+		WorktreesDir: filepath.Join(l.WorktreesDir, id),
+	}
+}
+
+func canonicalProjectRoot(cwd string) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	if abs, err := filepath.Abs(cwd); err == nil {
+		cwd = abs
+	}
+	for dir := cwd; dir != ""; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			cwd = dir
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = resolved
+	}
+	return filepath.Clean(cwd)
+}
+
+func projectID(root string) string {
+	base := strings.ToLower(filepath.Base(root))
+	base = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			return r
+		}
+		return '-'
+	}, base)
+	base = strings.Trim(base, "-")
+	if base == "" {
+		base = "project"
+	}
+	sum := sha256.Sum256([]byte(root))
+	return fmt.Sprintf("%s-%x", base, sum[:6])
+}

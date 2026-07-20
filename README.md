@@ -43,7 +43,7 @@ A single tool-using LLM runtime, delivered as both a Wails desktop app and a Cob
 - **Incident triage** — collect context, preserve evidence, run repeatable checks, and keep investigation state across turns.
 - **Report drafting** — turn session context and evidence into clear technical findings.
 - **Governed execution** — every edit, external access, and tool call flows through a local permission model, sandbox policy, and audit log.
-- **Extensible by design** — add skills from `.agents/skills/`, connect MCP servers, and manage local tool repositories.
+- **Extensible by design** — load global skills from `~/.autopentest-go/skills/`, connect MCP servers, and manage local tool repositories.
 
 ## Screenshots
 
@@ -200,10 +200,13 @@ Configure the runtime through the desktop settings UI, environment variables, or
 | `API_PROVIDER`, `LLM_PROVIDER`, `AI_PROVIDER` | Provider selection |
 | `AUTOPENTEST_PERMISSION_MODE` | Tool permission mode |
 | `AUTOPENTEST_VERBOSE`, `AUTOPENTEST_DEBUG` | Runtime diagnostics |
+| `AUTOPENTEST_HOME` | Unified application-home override; defaults to `~/.autopentest-go` |
 
 ### Project overrides
 
-Project-level overrides can be placed in `.autopentest/project.json`:
+After running `/init`, project-level overrides are stored at
+`~/.autopentest-go/projects/<project-id>/project.json`. No runtime state is
+written into the working repository:
 
 ```json
 {
@@ -214,7 +217,29 @@ Project-level overrides can be placed in `.autopentest/project.json`:
 }
 ```
 
-Application state is stored under `.autopentest-go/` and includes local settings, sessions, audit logs, memory, and evidence exports.
+All application-owned state is stored under `~/.autopentest-go/`:
+
+```text
+~/.autopentest-go/
+├── settings.json                 desktop settings
+├── config.json                   CLI / API configuration
+├── usage.db                      sessions, memory, and evidence
+├── audit.log                     audit events
+├── skills/                       enabled global Skills
+├── disabled-skills/              disabled Skills
+├── tool-repos/                   security-tool repositories
+├── plugins/                      global plugins
+├── plugin-cache/                 plugin cache
+├── tasks/                        background-task output
+├── rules/global.md               global rules
+├── projects/<project-id>/        project config, MCP, rules, and plugins
+├── worktrees/<project-id>/       managed Git worktrees
+└── legacy/                       preserved migrated data
+```
+
+Legacy XDG/macOS paths and project-local `.autopentest-go/`, `.autopentest/`,
+`.agents/skills/`, `.agents/tool-repos/`, `.mcp.json`, and
+`.claude/worktrees/` are migrated into the unified home at startup.
 
 ## Tooling model
 
@@ -230,7 +255,9 @@ Built-in tools include:
 - Skill discovery and execution
 - MCP tools exposed as `mcp__*`
 
-Skills live in `.agents/skills/`. Tool repositories can be installed and converted into local skills for repeatable workflows.
+Skills live in `~/.autopentest-go/skills/`. Tool repositories live in
+`~/.autopentest-go/tool-repos/` and can be converted into reusable local
+skills available across projects.
 
 ## Development
 

@@ -10,9 +10,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"autopentest-go/internal/storage"
 )
 
-// WorktreeManager manages git worktrees rooted under .claude/worktrees.
+// WorktreeManager manages git worktrees under the unified AutoPentest Go home.
 type WorktreeManager struct {
 	RootDir string
 }
@@ -46,7 +48,7 @@ func (m *WorktreeManager) Create(ctx context.Context, cwd, baseRef, name string)
 	}
 	rootDir := m.RootDir
 	if rootDir == "" {
-		rootDir = filepath.Join(root, ".claude", "worktrees")
+		rootDir = storage.Current().Project(root).WorktreesDir
 	}
 	if !filepath.IsAbs(rootDir) {
 		rootDir = filepath.Join(root, rootDir)
@@ -113,7 +115,7 @@ func (m *WorktreeManager) Remove(ctx context.Context, cwd, path string, force bo
 func (m *WorktreeManager) managedRoot(repoRoot string) (string, error) {
 	rootDir := m.RootDir
 	if rootDir == "" {
-		rootDir = filepath.Join(repoRoot, ".claude", "worktrees")
+		rootDir = storage.Current().Project(repoRoot).WorktreesDir
 	}
 	if !filepath.IsAbs(rootDir) {
 		rootDir = filepath.Join(repoRoot, rootDir)

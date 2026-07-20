@@ -6,7 +6,8 @@ import (
 
 func newInitializedManager(t *testing.T) *StateManager {
 	t.Helper()
-	t.Setenv("AUTOPENTEST_CACHE_HOME", t.TempDir())
+	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	t.Setenv("AUTOPENTEST_CACHE_HOME", "")
 	sm := NewStateManager()
 	if err := sm.Initialize(); err != nil {
 		t.Fatalf("Initialize err: %v", err)

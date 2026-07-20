@@ -319,48 +319,44 @@ func resolveSymlinksBestEffort(path string) string {
 	}
 }
 
-// commandEscapesWorkspace reports whether a shell command references a path that
-// resolves outside the workspace. It runs only in strict sandbox mode as an
-// augmentation to BashCommandIsSafe. Rather than the old substring blocklist —
-// which both missed escapes (`< /etc/passwd`, `cat ~/x`) and false-flagged any
-// string containing " /usr/" — it tokenizes the command and validates every
-// absolute, home (~), or parent-traversal ("..") operand against the workspace
-// root via pathWithinWorkspace.
-func commandEscapesWorkspace(command, cwd string) bool {
-	if strings.TrimSpace(cwd) == "" {
+// commandEscapesAllowedRoots reports whether a shell command references a path
+// that resolves outside every allowed root. Strict desktop sandboxing allows
+// both the active workspace and the unified AutoPentest Go home.
+func commandEscapesAllowedRoots(command string, roots ...string) bool {
+	hasRoot := false
+	for _, root := range roots {
+		if strings.TrimSpace(root) != "" {
+			hasRoot = true
+			break
+		}
+	}
+	if !hasRoot {
 		return false
 	}
 	for _, field := range strings.Fields(command) {
-		if scopeTokenEscapesWorkspace(field, cwd) {
+		if scopeTokenEscapesRoots(field, roots...) {
 			return true
 		}
 	}
 	return false
 }
 
-// scopeTokenEscapesWorkspace decides whether a single shell token denotes a path
-// outside the workspace. Plain relative names (which stay inside the workspace)
-// are ignored; only absolute paths, ~-home references, and parent traversals are
-// resolved and checked.
-func scopeTokenEscapesWorkspace(token, cwd string) bool {
-	// Strip leading redirection operators (<, >, >>, 2>, &>) and surrounding quotes.
+func scopeTokenEscapesRoots(token string, roots ...string) bool {
 	token = strings.TrimLeft(token, "<>&0123456789")
 	token = strings.Trim(token, "'\"")
 	if token == "" {
 		return false
 	}
-
 	switch {
 	case token == "~" || strings.HasPrefix(token, "~/"):
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return true // cannot resolve home in strict mode -> treat as escape
+			return true
 		}
 		token = filepath.Join(home, strings.TrimPrefix(token[1:], "/"))
 	case strings.HasPrefix(token, "~"):
-		return true // ~otheruser cannot be resolved statically -> conservative
+		return true
 	}
-
 	hasParent := token == ".." ||
 		strings.HasPrefix(token, "../") ||
 		strings.Contains(token, "/../") ||
@@ -368,5 +364,10 @@ func scopeTokenEscapesWorkspace(token, cwd string) bool {
 	if !filepath.IsAbs(token) && !hasParent {
 		return false
 	}
-	return pathWithinWorkspace(token, cwd) != nil
+	for _, root := range roots {
+		if strings.TrimSpace(root) != "" && pathWithinWorkspace(token, root) == nil {
+			return false
+		}
+	}
+	return true
 }

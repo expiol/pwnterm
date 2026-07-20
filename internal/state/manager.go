@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/utils"
 )
 
@@ -74,8 +75,7 @@ func (sm *StateManager) Initialize() error {
 	defer sm.mu.Unlock()
 
 	// Set state file path
-	cacheDir := utils.GetAutoPentestCacheHome()
-	sm.path = filepath.Join(cacheDir, "state.json")
+	sm.path = storage.Current().StateFile
 
 	// Initialize session
 	if sm.state.SessionID == "" {

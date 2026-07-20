@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"autopentest-go/internal/constants"
+	"autopentest-go/internal/storage"
 )
 
 // SubscriptionType represents the type of subscription
@@ -513,29 +514,11 @@ func getSubscriptionTypeFromOrgType(orgType string) SubscriptionType {
 
 // getConfigDir returns the config directory
 func getConfigDir() (string, error) {
-	if dir := os.Getenv("AUTOPENTEST_CONFIG_HOME"); dir != "" {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return "", err
-		}
-		return dir, nil
-	}
-
-	var configDir string
-	if xdgConfig := os.Getenv("XDG_CONFIG_HOME"); xdgConfig != "" {
-		configDir = filepath.Join(xdgConfig, constants.ConfigDirName)
-	} else {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		configDir = filepath.Join(home, ".config", constants.ConfigDirName)
-	}
-
-	if err := os.MkdirAll(configDir, 0755); err != nil {
+	layout := storage.Current()
+	if err := layout.Ensure(); err != nil {
 		return "", err
 	}
-
-	return configDir, nil
+	return layout.Home, nil
 }
 
 // HasProfileScope checks if the token has the user:profile scope

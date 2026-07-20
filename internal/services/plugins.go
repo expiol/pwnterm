@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/utils"
+	"autopentest-go/internal/storage"
 )
 
 // =============================================================================
@@ -74,12 +74,13 @@ type PluginService struct {
 
 // NewPluginService creates a new plugin service
 func NewPluginService() *PluginService {
+	cwd, _ := os.Getwd()
+	layout := storage.Current()
 	return &PluginService{
 		plugins: make(map[string]*Plugin),
 		pluginDirs: []string{
-			"./plugins",
-			"./.autopentest/plugins",
-			filepath.Join(utils.GetAutoPentestConfigHome(), "plugins"),
+			layout.PluginsDir,
+			layout.Project(cwd).PluginsDir,
 		},
 	}
 }

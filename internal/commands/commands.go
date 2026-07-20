@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/utils"
 )
 
@@ -385,50 +387,57 @@ func (c *InitCommand) IsHidden() bool      { return false }
 
 func (c *InitCommand) Execute(ctx context.Context, args string, context *CommandContext) (*CommandResult, error) {
 	var sb strings.Builder
-	sb.WriteString("Initializing AutoPentest Go in current directory...\n\n")
+	sb.WriteString("Initializing centralized AutoPentest Go project settings...\n\n")
 
-	// Create project config directory
-	projectDir := ".autopentest"
-	if err := mkdirAll(projectDir); err != nil {
+	cwd := ""
+	if context != nil {
+		cwd = context.Cwd
+	}
+	if strings.TrimSpace(cwd) == "" {
+		cwd, _ = os.Getwd()
+	}
+	project := storage.Current().Project(cwd)
+	if err := mkdirAll(project.RulesDir); err != nil {
 		return &CommandResult{
 			Type:  "text",
-			Value: "Failed to create .autopentest directory: " + err.Error(),
+			Value: "Failed to create centralized project directory: " + err.Error(),
 		}, nil
 	}
-	sb.WriteString("✓ Created " + projectDir + "/\n")
+	sb.WriteString("✓ Project storage: " + project.Root + "\n")
 
-	// Create CLAUDE.md if not exists
-	claudeMd := "CLAUDE.md"
-	if _, err := exists(claudeMd); err != nil {
+	if _, err := exists(project.ConfigFile); err != nil {
+		if err := writeFile(project.ConfigFile, "{}\n"); err != nil {
+			sb.WriteString("○ Could not create project.json: " + err.Error() + "\n")
+		} else {
+			sb.WriteString("✓ Created " + project.ConfigFile + "\n")
+		}
+	} else {
+		sb.WriteString("○ project.json already exists\n")
+	}
+
+	rulesFile := filepath.Join(project.RulesDir, "project.md")
+	if _, err := exists(rulesFile); err != nil {
 		content := `# Project Instructions for AutoPentest Go
-
-This file contains instructions for AutoPentest Go to understand and work with this project.
 
 ## Project Overview
 
-<!-- Add a brief description of your project here -->
+<!-- Add a brief description of this project -->
 
-## Build & Test Commands
+## Build and Test
 
-<!-- Add commands to build and test your project -->
-- Build: ` + "`go build ./...`" + `
-- Test: ` + "`go test ./...`" + `
+<!-- Add project-specific build and test commands -->
 
-## Code Style
+## Operational Rules
 
-<!-- Add code style guidelines -->
-
-## Important Files
-
-<!-- List important files and their purposes -->
+<!-- Add project-specific agent rules -->
 `
-		if err := writeFile(claudeMd, content); err != nil {
-			sb.WriteString("○ Could not create CLAUDE.md: " + err.Error() + "\n")
+		if err := writeFile(rulesFile, content); err != nil {
+			sb.WriteString("○ Could not create project rules: " + err.Error() + "\n")
 		} else {
-			sb.WriteString("✓ Created " + claudeMd + "\n")
+			sb.WriteString("✓ Created " + rulesFile + "\n")
 		}
 	} else {
-		sb.WriteString("○ CLAUDE.md already exists\n")
+		sb.WriteString("○ project rules already exist\n")
 	}
 
 	sb.WriteString("\nProject initialized successfully!")

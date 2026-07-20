@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"autopentest-go/internal/storage"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,7 @@ func newFilesystemRuleStore(counter TokenCounter) *filesystemRuleStore {
 	if counter == nil {
 		counter = roughTokenCounter{}
 	}
-	return &filesystemRuleStore{counter: counter, homeDir: filepath.Join(os.Getenv("HOME"), ".config", "autopentest")}
+	return &filesystemRuleStore{counter: counter, homeDir: storage.Current().Home}
 }
 
 func (s *filesystemRuleStore) LoadRules(_ context.Context, req RuleLoadRequest) (RuleBundle, error) {
@@ -46,7 +47,7 @@ func (s *filesystemRuleStore) LoadRules(_ context.Context, req RuleLoadRequest) 
 		})
 	}
 	if includeRepo {
-		paths = append(paths, discoverRepoRules(req.Cwd)...)
+		paths = append(paths, discoverProjectRules(s.homeDir, req.Cwd)...)
 	}
 	for _, path := range req.ExplicitPath {
 		paths = append(paths, rulePath{path: path, source: RuleSourcePath})
@@ -60,7 +61,7 @@ type rulePath struct {
 	content string
 }
 
-func discoverRepoRules(cwd string) []rulePath {
+func discoverProjectRules(homeDir, cwd string) []rulePath {
 	clean := strings.TrimSpace(cwd)
 	if clean == "" {
 		clean, _ = os.Getwd()
@@ -71,7 +72,8 @@ func discoverRepoRules(cwd string) []rulePath {
 		repoRoot = clean
 	}
 	var paths []rulePath
-	if files, err := filepath.Glob(filepath.Join(repoRoot, ".autopentest", "rules", "*.md")); err == nil {
+	projectRulesDir := storage.New(homeDir).Project(repoRoot).RulesDir
+	if files, err := filepath.Glob(filepath.Join(projectRulesDir, "*.md")); err == nil {
 		sort.Strings(files)
 		for _, file := range files {
 			paths = append(paths, rulePath{path: file, source: RuleSourceProject})

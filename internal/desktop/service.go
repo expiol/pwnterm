@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/services/mcp"
 	"autopentest-go/internal/state"
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
@@ -56,6 +58,7 @@ type Service struct {
 	settings     AppSettings
 	settingsPath string
 	auditPath    string
+	layout       storage.Layout
 	memory       *memory.Service
 	events       EventSink
 	streams      map[string]*sessionStreamState
@@ -319,22 +322,41 @@ func openDesktopMemory(primaryPath string, settings memory.Settings) *memory.Ser
 
 // NewServiceWithConfig creates a service with explicit storage paths.
 func NewServiceWithConfig(config ServiceConfig) *Service {
-	path, err := desktopSettingsPath()
-	if err != nil {
-		path = "autopentest-go-settings.json"
-	}
+	layout := storage.Current()
+	path := layout.SettingsFile
 	if strings.TrimSpace(config.SettingsPath) != "" {
 		path = config.SettingsPath
+		layout = storage.New(filepath.Dir(path))
+	} else {
+		if err := storage.MigrateLegacyGlobal(layout); err != nil {
+			fmt.Fprintf(os.Stderr, "desktop: migrate legacy global storage: %v\n", err)
+		}
+		processCwd, _ := os.Getwd()
+		if err := storage.MigrateLegacyProject(layout, processCwd); err != nil {
+			fmt.Fprintf(os.Stderr, "desktop: migrate legacy project storage for %s: %v\n", processCwd, err)
+		}
+		if data, err := os.ReadFile(path); err == nil {
+			var persisted struct {
+				Cwd string `json:"cwd"`
+			}
+			if json.Unmarshal(data, &persisted) == nil &&
+				strings.TrimSpace(persisted.Cwd) != "" &&
+				filepath.Clean(persisted.Cwd) != filepath.Clean(processCwd) {
+				if err := storage.MigrateLegacyProject(layout, persisted.Cwd); err != nil {
+					fmt.Fprintf(os.Stderr, "desktop: migrate legacy project storage for %s: %v\n", persisted.Cwd, err)
+				}
+			}
+		}
 	}
-	memoryPath := filepath.Join(filepath.Dir(path), "usage", "usage.db")
-	manager := openDesktopMemory(memoryPath, defaultSettings().Memory)
+	manager := openDesktopMemory(layout.DatabaseFile, defaultSettings(layout).Memory)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	service := &Service{
 		bgCtx:                   bgCtx,
 		bgCancel:                bgCancel,
-		settings:                defaultSettings(),
+		settings:                defaultSettings(layout),
 		settingsPath:            path,
-		auditPath:               filepath.Join(filepath.Dir(path), "audit.log"),
+		auditPath:               layout.AuditLogFile,
+		layout:                  layout,
 		memory:                  manager,
 		permissionManager:       utils.NewPermissionManager(),
 		pendingPermissions:      make(map[string]pendingPermission),
@@ -355,7 +377,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	service.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(service.goalManager))
 	// Surface evidence to the UI the instant it is atomically saved during a run.
 	service.memory.SetEvidenceObserver(service.emitEvidenceRecorded)
-	service.cronScheduler = services.NewCronScheduler(filepath.Join(filepath.Dir(path), "scheduled_tasks.json"), service.runCronTask)
+	service.cronScheduler = services.NewCronScheduler(layout.ScheduledTasksFile, service.runCronTask)
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.streamRunner = service.runStreamTurn
 	service.watchTaskNotifications()
@@ -382,7 +404,7 @@ func (a *Service) Startup(ctx context.Context) {
 	var toPersist AppSettings
 	persist := false
 	if loadErr == nil {
-		loaded.ToolRepositories = a.syncToolRepositorySkills(loaded.Cwd, loaded.ToolRepositories)
+		loaded.ToolRepositories = a.syncToolRepositorySkills(a.layout.Home, loaded.ToolRepositories)
 		a.settings = loaded
 		toPersist = loaded
 		persist = true
@@ -453,8 +475,8 @@ func (a *Service) SaveSettings(settings AppSettings) error {
 	projectRules, sessionRules := splitPermissionRulesByScope(normalized.PermissionRules)
 	normalized.PermissionRules = normalizeDesktopPermissionRules(projectRules, "project")
 	a.sessionPermissionRules = normalizeDesktopPermissionRules(sessionRules, "session")
-	normalized.ToolRepositories = normalizeToolRepositories(normalized.ToolRepositories, normalized.Cwd)
-	normalized.ToolRepositories = a.syncToolRepositorySkills(normalized.Cwd, normalized.ToolRepositories)
+	normalized.ToolRepositories = normalizeToolRepositories(normalized.ToolRepositories, a.layout.Home)
+	normalized.ToolRepositories = a.syncToolRepositorySkills(a.layout.Home, normalized.ToolRepositories)
 
 	a.settings = normalized
 	a.configurePermissionManagerLocked()
@@ -949,26 +971,26 @@ func (a *Service) AddToolRepository(input ToolRepositoryInput) (ToolRepository, 
 		name = repoNameFromURL(repoURL)
 	}
 	id := stableRepoID(name, repoURL)
-	cwd := a.GetSettings().Cwd
+	home := a.layout.Home
 	repo := ToolRepository{
 		ID:             id,
 		Name:           name,
 		Repository:     repoURL,
-		LocalPath:      toolRepositorySkillDir(cwd, ToolRepository{ID: id, Name: name, Repository: repoURL}),
-		RepositoryPath: toolRepositorySourceDir(cwd, ToolRepository{ID: id, Name: name, Repository: repoURL}),
+		LocalPath:      toolRepositorySkillDir(home, ToolRepository{ID: id, Name: name, Repository: repoURL}),
+		RepositoryPath: toolRepositorySourceDir(home, ToolRepository{ID: id, Name: name, Repository: repoURL}),
 		Category:       "Custom",
 		Enabled:        true,
 		Installed:      false,
 	}
 
-	if err := validateToolRepositoryPaths(cwd, repo); err != nil {
+	if err := validateToolRepositoryPaths(home, repo); err != nil {
 		return ToolRepository{}, err
 	}
 
 	a.mu.Lock()
-	repo = normalizeToolRepository(repo, cwd)
+	repo = normalizeToolRepository(repo, home)
 	repositories := upsertToolRepository(a.settings.ToolRepositories, repo)
-	a.settings.ToolRepositories = normalizeToolRepositories(repositories, a.settings.Cwd)
+	a.settings.ToolRepositories = normalizeToolRepositories(repositories, a.layout.Home)
 	if err := a.saveSettings(a.settings); err != nil {
 		a.mu.Unlock()
 		return ToolRepository{}, err
@@ -994,17 +1016,17 @@ func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolReposit
 	}
 	repo := a.settings.ToolRepositories[index]
 	repo.Enabled = enabled
-	cwd := a.settings.Cwd
-	repo = normalizeToolRepository(repo, cwd)
+	home := a.layout.Home
+	repo = normalizeToolRepository(repo, home)
 	a.settings.ToolRepositories[index] = repo
 	if !enabled {
 		a.cancelToolRepositoryJobLocked(repo.ID)
 		repo.Error = ""
-		if err := a.disableToolRepositorySkill(cwd, repo); err != nil {
+		if err := a.disableToolRepositorySkill(home, repo); err != nil {
 			a.mu.Unlock()
 			return repo, err
 		}
-		repo.Installed = toolRepositoryCachedSkillExists(cwd, repo)
+		repo.Installed = toolRepositoryCachedSkillExists(home, repo)
 		a.settings.ToolRepositories[index] = repo
 		err := a.saveSettings(a.settings)
 		a.mu.Unlock()
@@ -1016,10 +1038,10 @@ func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolReposit
 	a.mu.Unlock()
 
 	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备启用工具 Skill...", true, nil, nil)
-	if err := a.enableCachedToolRepositorySkill(cwd, repo); err != nil {
+	if err := a.enableCachedToolRepositorySkill(home, repo); err != nil {
 		return repo, err
 	}
-	repo.Installed = toolRepositorySkillExists(cwd, repo)
+	repo.Installed = toolRepositorySkillExists(home, repo)
 	if repo.Installed {
 		repo.Error = ""
 		repo.LastUpdated = time.Now().UnixMilli()
@@ -1082,24 +1104,24 @@ func (a *Service) RemoveToolRepository(id string) error {
 	if removed.BuiltIn {
 		removed.Enabled = false
 		removed.Error = ""
-		cwd := a.settings.Cwd
-		if err := a.disableToolRepositorySkill(cwd, *removed); err != nil {
+		home := a.layout.Home
+		if err := a.disableToolRepositorySkill(home, *removed); err != nil {
 			a.mu.Unlock()
 			return err
 		}
-		removed.Installed = toolRepositoryCachedSkillExists(cwd, *removed)
+		removed.Installed = toolRepositoryCachedSkillExists(home, *removed)
 		next = append(next, *removed)
 	}
 	a.settings.ToolRepositories = next
-	cwd := a.settings.Cwd
+	home := a.layout.Home
 	err := a.saveSettings(a.settings)
 	a.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	_ = a.removeToolRepositorySkill(cwd, *removed)
+	_ = a.removeToolRepositorySkill(home, *removed)
 	if !removed.BuiltIn {
-		_ = a.removeToolRepositorySource(cwd, *removed)
+		_ = a.removeToolRepositorySource(home, *removed)
 	}
 	return nil
 }
@@ -1119,17 +1141,17 @@ func (a *Service) RefreshToolRepository(id string) (ToolRepository, error) {
 		return ToolRepository{}, fmt.Errorf("tool repository not found")
 	}
 	repo := a.settings.ToolRepositories[index]
-	cwd := a.settings.Cwd
-	repo = normalizeToolRepository(repo, cwd)
+	home := a.layout.Home
+	repo = normalizeToolRepository(repo, home)
 	repo.Enabled = true
-	if err := a.enableCachedToolRepositorySkill(cwd, repo); err != nil {
+	if err := a.enableCachedToolRepositorySkill(home, repo); err != nil {
 		a.mu.Unlock()
 		return repo, err
 	}
-	repo.Installed = toolRepositorySkillExists(cwd, repo)
+	repo.Installed = toolRepositorySkillExists(home, repo)
 	repo.Error = ""
 	if !repo.Installed {
-		_ = a.removeIncompleteToolRepositorySkill(cwd, repo)
+		_ = a.removeIncompleteToolRepositorySkill(home, repo)
 	}
 	a.settings.ToolRepositories[index] = repo
 	err := a.saveSettings(a.settings)

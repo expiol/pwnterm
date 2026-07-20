@@ -58,7 +58,7 @@ var toolRepositoryRetryBackoff = func(attempt int) time.Duration {
 }
 
 func (a *Service) startToolRepositorySkillJob(repo ToolRepository, mode string) {
-	repo = normalizeToolRepository(repo, a.GetSettings().Cwd)
+	repo = normalizeToolRepository(repo, a.layout.Home)
 	if repo.ID == "" {
 		return
 	}
@@ -155,18 +155,18 @@ func (a *Service) runToolRepositorySkillJob(ctx context.Context, repo ToolReposi
 
 func (a *Service) finishToolRepositorySkillJob(id string, mutate func(ToolRepository) ToolRepository, phase, message string, running bool, eventErr error) ToolRepository {
 	a.mu.Lock()
-	cwd := a.settings.Cwd
+	home := a.layout.Home
 	var updated ToolRepository
 	found := false
 	for i := range a.settings.ToolRepositories {
 		if a.settings.ToolRepositories[i].ID != id {
 			continue
 		}
-		updated = normalizeToolRepository(a.settings.ToolRepositories[i], cwd)
+		updated = normalizeToolRepository(a.settings.ToolRepositories[i], home)
 		if mutate != nil {
 			updated = mutate(updated)
 		}
-		updated = normalizeToolRepository(updated, cwd)
+		updated = normalizeToolRepository(updated, home)
 		a.settings.ToolRepositories[i] = updated
 		found = true
 		break
@@ -183,8 +183,8 @@ func (a *Service) finishToolRepositorySkillJob(id string, mutate func(ToolReposi
 
 func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepository, mode string) error {
 	settings := a.GetSettings()
-	repo = normalizeToolRepository(repo, settings.Cwd)
-	if err := validateToolRepositoryPaths(settings.Cwd, repo); err != nil {
+	repo = normalizeToolRepository(repo, a.layout.Home)
+	if err := validateToolRepositoryPaths(a.layout.Home, repo); err != nil {
 		return err
 	}
 	registry := tools.NewToolRegistry()
@@ -223,7 +223,7 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 		UserSpecifiedModel: settings.Model,
 	})
 
-	output, err := engine.SubmitMessage(ctx, toolRepositoryAgentPrompt(settings.Cwd, repo, mode))
+	output, err := engine.SubmitMessage(ctx, toolRepositoryAgentPrompt(settings.Cwd, a.layout.Home, repo, mode))
 	if err != nil {
 		return err
 	}
@@ -264,8 +264,8 @@ func sdkSystemError(message any) string {
 
 func (a *Service) validateGeneratedToolRepositorySkill(repo ToolRepository) (ToolRepository, error) {
 	settings := a.GetSettings()
-	repo = normalizeToolRepository(repo, settings.Cwd)
-	if err := validateToolRepositoryPaths(settings.Cwd, repo); err != nil {
+	repo = normalizeToolRepository(repo, a.layout.Home)
+	if err := validateToolRepositoryPaths(a.layout.Home, repo); err != nil {
 		return repo, err
 	}
 	skillPath := filepath.Join(repo.LocalPath, "SKILL.md")
@@ -295,14 +295,14 @@ func toolRepositoryAgentSystemPrompt(settings AppSettings) string {
 
 Current working directory: %s
 
-Operate without opening a user-visible chat. Use tools to inspect repository contents, install or verify local commands when allowed, and write project-scoped Codex Agent Skills. Prefer concrete repository evidence over generic security-tool advice. Keep generated files concise and directly useful. For Python tools, create or reuse a repository-local virtual environment such as .venv and run pip/python through that environment instead of installing into the global interpreter. If a tool command is blocked or denied, continue by documenting the exact blocked step in the generated Skill.`, settings.Cwd)
+Operate without opening a user-visible chat. Use tools to inspect repository contents, install or verify local commands when allowed, and write globally reusable AutoPentest Go Skills under the unified application home. Prefer concrete repository evidence over generic security-tool advice. Keep generated files concise and directly useful. For Python tools, create or reuse a repository-local virtual environment such as .venv and run pip/python through that environment instead of installing into the global interpreter. If a tool command is blocked or denied, continue by documenting the exact blocked step in the generated Skill.`, settings.Cwd)
 }
 
-func toolRepositoryAgentPrompt(cwd string, repo ToolRepository, mode string) string {
-	repo = normalizeToolRepository(repo, cwd)
+func toolRepositoryAgentPrompt(cwd, home string, repo ToolRepository, mode string) string {
+	repo = normalizeToolRepository(repo, home)
 	skillName := toolRepositorySkillName(repo)
 	commandName := toolRepositoryCommandName(repo)
-	return fmt.Sprintf(`Create or refresh an AutoPentest Go project Skill for this security tool repository.
+	return fmt.Sprintf(`Create or refresh a globally reusable AutoPentest Go Skill for this security tool repository.
 
 Mode: %s
 Repository display name: %s
@@ -315,13 +315,13 @@ Skill name: %s
 Installation policy: try to install or verify the tool as autonomously as current permissions allow. For Python repositories, create or reuse a repository-local virtual environment such as .venv, install requirements with .venv/bin/python -m pip or the platform-equivalent interpreter, and verify commands through that venv. Do not use global pip installs unless the repository explicitly requires them and the Skill records why. If an install/build/package-manager command is denied or fails, do not stop; record the exact missing command and status in the Skill.
 
 Required workflow:
-1. Create or reuse the repository cache path under .agents/tool-repos. If the repository is a remote Git URL, clone it there or fetch/update the existing checkout. If it is a local path, inspect it and copy or reference only what is needed from inside the project cache path.
+1. Create or reuse the repository cache path under the global AutoPentest Go home. If the repository is a remote Git URL, clone it there or fetch/update the existing checkout. If it is a local path, inspect it and copy or reference only what is needed from inside the global repository cache.
 2. If this is a retry or recovery run, first inspect the existing repository cache and any partially-created Skill directory. Continue from files already present instead of deleting them or cloning from scratch.
 3. Read repository docs and manifests: README files, install docs, CLI help, config examples, package/build manifests, autopentest-tool.json, and .autopentest/tool.json when present.
 4. Verify the command with PATH checks and repo-provided CLI help. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path or an explicit activation-plus-command sequence.
 5. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, target-scope and operational safety boundaries, venv activation/execution notes when Python is involved, and any exact blocked install commands.
 6. Add bundled resources only when they are clearly useful, such as concise references or helper scripts derived from repository facts. Avoid generic docs and placeholder files.
-7. Validate discovery by loading or checking that the Skill tool description for this project lists %s after writing.
+7. Validate discovery by loading or checking that the global Skill tool description lists %s after writing.
 
 Do not create a fixed generic template. The final Skill must reflect the repository contents you inspected.`, mode, repo.Name, repo.Repository, commandName, cwd, repo.RepositoryPath, repo.LocalPath, skillName, repo.LocalPath, skillName)
 }

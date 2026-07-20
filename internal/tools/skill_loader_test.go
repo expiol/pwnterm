@@ -48,14 +48,12 @@ description: Bad name
 	}
 }
 
-func TestLoadSkillDefinitionsDiscoversRepoSkillFromNestedCwd(t *testing.T) {
-	tmp := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
-		t.Fatalf("mkdir .git: %v", err)
-	}
-	writeTestSkill(t, tmp, "autopentest-security-tools", "Use security tools")
+func TestLoadSkillDefinitionsDiscoversGlobalSkillFromNestedCwd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", home)
+	writeTestSkill(t, home, "autopentest-security-tools", "Use security tools")
 
-	nested := filepath.Join(tmp, "cmd", "desktop")
+	nested := filepath.Join(t.TempDir(), "cmd", "desktop")
 	if err := os.MkdirAll(nested, 0755); err != nil {
 		t.Fatalf("mkdir nested: %v", err)
 	}
@@ -68,16 +66,14 @@ func TestLoadSkillDefinitionsDiscoversRepoSkillFromNestedCwd(t *testing.T) {
 	if !ok {
 		t.Fatalf("skills = %#v, want autopentest-security-tools", skills)
 	}
-	if skill.Source != "repo" {
-		t.Fatalf("source = %q, want repo", skill.Source)
+	if skill.Source != "global" {
+		t.Fatalf("source = %q, want global", skill.Source)
 	}
 }
 
 func TestSkillToolDescriptionListsDiscoveredSkills(t *testing.T) {
 	tmp := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
-		t.Fatalf("mkdir .git: %v", err)
-	}
+	t.Setenv("AUTOPENTEST_HOME", tmp)
 	writeTestSkill(t, tmp, "autopentest-security-tools", "Use security tools")
 
 	description, err := NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: tmp})
@@ -91,9 +87,7 @@ func TestSkillToolDescriptionListsDiscoveredSkills(t *testing.T) {
 
 func TestSkillToolCallReturnsSkillMarkdown(t *testing.T) {
 	tmp := t.TempDir()
-	if err := os.Mkdir(filepath.Join(tmp, ".git"), 0755); err != nil {
-		t.Fatalf("mkdir .git: %v", err)
-	}
+	t.Setenv("AUTOPENTEST_HOME", tmp)
 	writeTestSkill(t, tmp, "autopentest-security-tools", "Use security tools")
 
 	args := mustSkillJSON(t, map[string]any{
@@ -129,9 +123,9 @@ func TestRegistryDoesNotExposeSecurityToolsAsTopLevelTools(t *testing.T) {
 	}
 }
 
-func writeTestSkill(t *testing.T, repoRoot, name, description string) {
+func writeTestSkill(t *testing.T, home, name, description string) {
 	t.Helper()
-	skillDir := filepath.Join(repoRoot, ".agents", "skills", name)
+	skillDir := filepath.Join(home, "skills", name)
 	if err := os.MkdirAll(skillDir, 0755); err != nil {
 		t.Fatalf("mkdir skill dir: %v", err)
 	}

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"time"
 
 	"autopentest-go/internal/constants"
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/utils"
 )
 
@@ -213,7 +215,7 @@ func saveGlobalConfig(config *GlobalConfig) error {
 	configPath := getGlobalConfigPath()
 
 	// Ensure directory exists
-	if err := utils.EnsureDir(configPath[:len(configPath)-len("/config.json")]); err != nil {
+	if err := utils.EnsureDir(filepath.Dir(configPath)); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 
@@ -248,6 +250,5 @@ func loadGlobalConfig() (*GlobalConfig, error) {
 
 // getGlobalConfigPath returns the path to the global config file
 func getGlobalConfigPath() string {
-	configHome := utils.GetAutoPentestConfigHome()
-	return configHome + "/config.json"
+	return storage.Current().CLIConfigFile
 }

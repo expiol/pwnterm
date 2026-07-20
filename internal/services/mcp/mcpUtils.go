@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"autopentest-go/internal/storage"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -120,9 +121,9 @@ func ExcludeResourcesByServer(resources map[string][]ServerResource, serverName 
 }
 
 // HashMcpConfig computes a stable hash of an MCP server config for change detection.
-// Excludes `scope` (provenance, not content — moving a server from .mcp.json
-// to settings.json shouldn't reconnect it). Keys sorted so `{a:1,b:2}` and
-// `{b:2,a:1}` hash the same.
+// Excludes `scope` (provenance, not content — moving a server between the
+// centralized project and user MCP files shouldn't reconnect it). Keys sorted
+// so `{a:1,b:2}` and `{b:2,a:1}` hash the same.
 func HashMcpConfig(config ScopedMcpServerConfig) string {
 	// Create a copy without scope for hashing
 	configCopy := config.McpServerConfig
@@ -143,7 +144,7 @@ func sortedJSONMarshal(v any) string {
 // ExcludeStalePluginClients removes stale MCP clients and their tools/commands/resources.
 // A client is stale if:
 //   - scope 'dynamic' and name no longer in configs (plugin disabled), or
-//   - config hash changed (args/url/env edited in .mcp.json) — any scope
+//   - config hash changed (args/url/env edited in a centralized MCP file) — any scope
 //
 // Returns the stale clients so the caller can disconnect them.
 func ExcludeStalePluginClients(
@@ -223,7 +224,7 @@ func DescribeMcpConfigFilePath(scope ConfigScope, cwd, globalClaudeFile, enterpr
 	case ConfigScopeUser:
 		return globalClaudeFile
 	case ConfigScopeProject:
-		return cwd + "/.mcp.json"
+		return storage.Current().Project(cwd).MCPFile
 	case ConfigScopeLocal:
 		return globalClaudeFile + " [project: " + cwd + "]"
 	case ConfigScopeDynamic:
@@ -243,7 +244,7 @@ func GetScopeLabel(scope ConfigScope) string {
 	case ConfigScopeLocal:
 		return "Local config (private to you in this project)"
 	case ConfigScopeProject:
-		return "Project config (shared via .mcp.json)"
+		return "Project config (stored under ~/.autopentest-go)"
 	case ConfigScopeUser:
 		return "User config (available in all your projects)"
 	case ConfigScopeDynamic:

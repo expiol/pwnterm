@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
 )
@@ -152,14 +153,22 @@ func DefaultConfig() *Config {
 
 // NewConfigManager creates a new config manager.
 func NewConfigManager() (*ConfigManager, error) {
-	configDir, err := GetConfigDir()
-	if err != nil {
+	layout := storage.Current()
+	if err := storage.MigrateLegacyGlobal(layout); err != nil {
+		return nil, fmt.Errorf("failed to migrate legacy storage: %w", err)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		if err := storage.MigrateLegacyProject(layout, cwd); err != nil {
+			return nil, fmt.Errorf("failed to migrate legacy project storage: %w", err)
+		}
+	}
+	if _, err := GetConfigDir(); err != nil {
 		return nil, fmt.Errorf("failed to get config directory: %w", err)
 	}
 
 	cm := &ConfigManager{
 		config:   DefaultConfig(),
-		filePath: filepath.Join(configDir, "config.json"),
+		filePath: layout.CLIConfigFile,
 	}
 
 	// Load existing config
@@ -181,7 +190,7 @@ func NewConfigManager() (*ConfigManager, error) {
 
 // GetConfigDir returns the config directory.
 func GetConfigDir() (string, error) {
-	configDir := utils.GetAutoPentestConfigHome()
+	configDir := storage.Current().Home
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return "", err
 	}
@@ -282,7 +291,7 @@ func (cm *ConfigManager) loadProjectConfig() {
 		return
 	}
 
-	projectCfgPath := filepath.Join(cwd, ".autopentest", "project.json")
+	projectCfgPath := storage.Current().Project(cwd).ConfigFile
 	if _, err := os.Stat(projectCfgPath); err != nil {
 		return
 	}

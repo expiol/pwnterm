@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"autopentest-go/internal/api"
+	"autopentest-go/internal/storage"
 )
 
 type stubMemoryWriteAgent struct {
@@ -35,7 +36,8 @@ func TestRuleStoreLoadsGlobalRepoAndPathRulesInOrder(t *testing.T) {
 	nested := filepath.Join(repo, "internal", "memory")
 	mustWriteFile(t, filepath.Join(home, "rules", "global.md"), "global rule")
 	mustWriteFile(t, filepath.Join(repo, ".git", "keep"), "")
-	mustWriteFile(t, filepath.Join(repo, ".autopentest", "rules", "project.md"), "project rule")
+	projectRules := storage.New(home).Project(repo).RulesDir
+	mustWriteFile(t, filepath.Join(projectRules, "project.md"), "project rule")
 	mustWriteFile(t, filepath.Join(repo, "AGENTS.md"), "repo agents rule")
 	mustWriteFile(t, filepath.Join(repo, "internal", "AGENTS.md"), "internal agents rule")
 	mustWriteFile(t, filepath.Join(nested, "AGENTS.md"), "nested agents rule")

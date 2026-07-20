@@ -1,0 +1,64 @@
+package storage
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCurrentUsesUnifiedHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(HomeEnv, "")
+	t.Setenv("AUTOPENTEST_CONFIG_HOME", "")
+
+	layout := Current()
+	if want := filepath.Join(home, ".autopentest-go"); layout.Home != want {
+		t.Fatalf("Home = %q, want %q", layout.Home, want)
+	}
+	if layout.SettingsFile != filepath.Join(layout.Home, "settings.json") {
+		t.Fatalf("SettingsFile = %q", layout.SettingsFile)
+	}
+	if layout.DatabaseFile != filepath.Join(layout.Home, "usage.db") {
+		t.Fatalf("DatabaseFile = %q", layout.DatabaseFile)
+	}
+	if layout.SkillsDir != filepath.Join(layout.Home, "skills") {
+		t.Fatalf("SkillsDir = %q", layout.SkillsDir)
+	}
+}
+
+func TestCurrentHonorsCanonicalHomeOverride(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "custom-home")
+	t.Setenv(HomeEnv, custom)
+	t.Setenv("AUTOPENTEST_CONFIG_HOME", filepath.Join(t.TempDir(), "legacy-alias"))
+
+	if got := Current().Home; got != custom {
+		t.Fatalf("Home = %q, want %q", got, custom)
+	}
+}
+
+func TestProjectLayoutIsStableForRepositoryChildren(t *testing.T) {
+	home := t.TempDir()
+	repository := filepath.Join(t.TempDir(), "Example Project")
+	if err := os.MkdirAll(filepath.Join(repository, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(repository, "internal", "nested")
+	if err := os.MkdirAll(child, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	layout := New(home)
+	fromRoot := layout.Project(repository)
+	fromChild := layout.Project(child)
+	if fromRoot != fromChild {
+		t.Fatalf("project layout differs by cwd:\nroot:  %#v\nchild: %#v", fromRoot, fromChild)
+	}
+	if !strings.HasPrefix(fromRoot.Root, filepath.Join(home, "projects")+string(os.PathSeparator)) {
+		t.Fatalf("project root %q is outside centralized projects directory", fromRoot.Root)
+	}
+	if !strings.HasPrefix(fromRoot.WorktreesDir, filepath.Join(home, "worktrees")+string(os.PathSeparator)) {
+		t.Fatalf("worktree root %q is outside centralized worktrees directory", fromRoot.WorktreesDir)
+	}
+}

@@ -1,10 +1,11 @@
 package types
 
 import (
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"autopentest-go/internal/storage"
 )
 
 // TaskType represents the different types of tasks that can be executed.
@@ -329,19 +330,5 @@ func CreateTaskStateBase(id string, taskType TaskType, description string, toolU
 
 // GetTaskOutputPath returns the path for task output files.
 func GetTaskOutputPath(taskId string) string {
-	return filepath.Join(getAutoPentestCacheHome(), "tasks", taskId+".log")
-}
-
-func getAutoPentestCacheHome() string {
-	if dir := os.Getenv("AUTOPENTEST_CACHE_HOME"); dir != "" {
-		return dir
-	}
-	if xdgCache := os.Getenv("XDG_CACHE_HOME"); xdgCache != "" {
-		return filepath.Join(xdgCache, "autopentest")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return filepath.Join(".cache", "autopentest")
-	}
-	return filepath.Join(home, ".cache", "autopentest")
+	return filepath.Join(storage.Current().TasksDir, taskId+".log")
 }

@@ -9,6 +9,7 @@ import (
 )
 
 func TestWorktreeManagerCreateListRemove(t *testing.T) {
+	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
 	repo := initTempGitRepo(t)
 	manager := NewWorktreeManager("")
 
@@ -46,6 +47,7 @@ func TestWorktreeManagerCreateListRemove(t *testing.T) {
 }
 
 func TestWorktreeManagerRefusesDirtyRemove(t *testing.T) {
+	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
 	repo := initTempGitRepo(t)
 	manager := NewWorktreeManager("")
 	info, err := manager.Create(context.Background(), repo, "HEAD", "dirty")
