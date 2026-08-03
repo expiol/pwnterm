@@ -18,7 +18,7 @@ type BashTool struct {
 	*BaseTool
 }
 
-var stderrDevNullRedirectRE = regexp.MustCompile(`(?:^|[\s;|&])(?:2|&)\s*>>?\s*/dev/null(?:\s|$)`)
+var stderrDevNullRedirectRE = regexp.MustCompile(`(?:^|[\s;|&()])(?:2|&)\s*>>?\s*["']?/dev/null["']?(?:[\s;|&()]|$)`)
 
 // NewBashTool creates a new Bash tool.
 func NewBashTool() *BashTool {
