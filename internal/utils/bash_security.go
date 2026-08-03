@@ -280,8 +280,10 @@ func ValidateShellMetacharacters(command string) BashSecurityCheckResult {
 		}
 	}
 
-	// Check for control characters
-	controlPattern := regexp.MustCompile(`[\x00-\x1f\x7f]`)
+	// Shell commands legitimately use tabs and line endings as whitespace.
+	// Reject the remaining ASCII control bytes, which have no normal role in a
+	// command string and can be used to obscure what the shell will execute.
+	controlPattern := regexp.MustCompile(`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]`)
 	if controlPattern.MatchString(fullyUnquoted) {
 		return BashSecurityCheckResult{
 			Behavior: "ask",
