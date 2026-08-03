@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -16,6 +17,8 @@ import (
 type BashTool struct {
 	*BaseTool
 }
+
+var stderrDevNullRedirectRE = regexp.MustCompile(`(?:^|[\s;|&])(?:2|&)\s*>>?\s*/dev/null(?:\s|$)`)
 
 // NewBashTool creates a new Bash tool.
 func NewBashTool() *BashTool {
@@ -100,9 +103,13 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 
 	output, err := combinedOutputCapped(cmd, maxCommandOutputBytes)
 	if err != nil {
+		commandErr := fmt.Errorf("command failed: %w", err)
+		if stderrDevNullRedirectRE.MatchString(input.Command) {
+			commandErr = fmt.Errorf("%w; stderr was redirected to /dev/null, retry without stderr suppression to inspect diagnostics", commandErr)
+		}
 		return &types.ToolResult{
 			Output:    string(output),
-			Error:     fmt.Errorf("command failed: %w", err),
+			Error:     commandErr,
 			ToolUseID: toolUseID,
 		}, nil
 	}

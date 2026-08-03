@@ -105,3 +105,27 @@ func TestBashDescriptionMatchesDiagnosticAndMultilineBehavior(t *testing.T) {
 		t.Fatalf("description still rejects supported multiline commands: %s", description)
 	}
 }
+
+func TestBashFailureExplainsSuppressedStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Bash is not the Windows command tool")
+	}
+
+	result, err := NewBashTool().Call(
+		context.Background(),
+		json.RawMessage(`{"command":"autopentest-command-that-does-not-exist 2>/dev/null"}`),
+		&types.ToolContext{ToolUseId: "bash-stderr"},
+		nil,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Bash.Call() error = %v", err)
+	}
+	if result == nil || result.Error == nil {
+		t.Fatalf("Bash.Call() result = %#v, want command error", result)
+	}
+	if !strings.Contains(result.Error.Error(), "retry without stderr suppression") {
+		t.Fatalf("Bash.Call() error = %q, want stderr recovery hint", result.Error)
+	}
+}
