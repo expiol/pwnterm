@@ -26,6 +26,7 @@ type toolRepositoryCommandVerification struct {
 
 type toolRepositoryCommandProbe struct {
 	args     []string
+	output   string
 	identity bool
 	help     bool
 	parser   bool
@@ -75,7 +76,8 @@ func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, c
 	args := tokens[executableIndex+1:]
 	hasIdentity := toolRepositoryHasArgument(args, "-version", "--version", "-v", "version") &&
 		strings.Contains(strings.ToLower(event.Output), strings.ToLower(commandName))
-	hasHelp := toolRepositoryHasArgument(args, "-h", "--help", "help")
+	hasHelp := toolRepositoryHasArgument(args, "-h", "--help", "help") &&
+		strings.TrimSpace(event.Output) != ""
 	hasParser := hasHelp && toolRepositoryHasParserProbeArgument(args)
 	v.identityProofs = append(v.identityProofs, toolRepositoryIdentityProof{
 		executable: filepath.Clean(executable),
@@ -96,6 +98,7 @@ func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, c
 	if hasIdentity || hasHelp {
 		v.probes = append(v.probes, toolRepositoryCommandProbe{
 			args:     append([]string(nil), args...),
+			output:   event.Output,
 			identity: hasIdentity,
 			help:     hasHelp,
 			parser:   hasParser,
@@ -233,7 +236,8 @@ func (v *toolRepositoryCommandVerification) ValidateSkillExamples(skillPath, com
 			if usedProbes[i] || !toolRepositoryProbeKindMatchesExample(probe, example.args) {
 				continue
 			}
-			if toolRepositorySignaturesMatch(signature, toolRepositoryCommandSignature(probe.args)) {
+			if toolRepositorySignaturesMatch(signature, toolRepositoryCommandSignature(probe.args)) &&
+				toolRepositoryProbeDocumentsExampleFlags(probe, example.args) {
 				verified = true
 				usedProbes[i] = true
 				break
@@ -254,6 +258,52 @@ func toolRepositoryProbeKindMatchesExample(probe toolRepositoryCommandProbe, arg
 		return probe.help
 	}
 	return probe.parser
+}
+
+func toolRepositoryProbeDocumentsExampleFlags(probe toolRepositoryCommandProbe, args []string) bool {
+	if !probe.help {
+		return true
+	}
+	for _, arg := range args {
+		flag := arg
+		if before, _, ok := strings.Cut(flag, "="); ok {
+			flag = before
+		}
+		if !strings.HasPrefix(flag, "-") ||
+			toolRepositoryHasArgument([]string{flag}, "-h", "--help", "-version", "--version", "-v") {
+			continue
+		}
+		if !toolRepositoryOutputContainsOption(probe.output, flag) {
+			return false
+		}
+	}
+	return true
+}
+
+func toolRepositoryOutputContainsOption(output, option string) bool {
+	for offset := 0; offset <= len(output)-len(option); {
+		index := strings.Index(output[offset:], option)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		beforeOK := index == 0 || !toolRepositoryOptionCharacter(output[index-1])
+		after := index + len(option)
+		afterOK := after == len(output) || !toolRepositoryOptionCharacter(output[after])
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = index + 1
+	}
+	return false
+}
+
+func toolRepositoryOptionCharacter(char byte) bool {
+	return (char >= 'a' && char <= 'z') ||
+		(char >= 'A' && char <= 'Z') ||
+		(char >= '0' && char <= '9') ||
+		char == '-' ||
+		char == '_'
 }
 
 type toolRepositorySkillExample struct {
@@ -369,8 +419,22 @@ func toolRepositoryLineContainsCommandExample(line, commandName string) bool {
 				return true
 			}
 		}
+		if len(args) > 0 &&
+			(strings.Contains(line, "`") ||
+				executableIndex == 0 ||
+				toolRepositoryArgumentLooksConcrete(args[0])) {
+			return true
+		}
 	}
 	return false
+}
+
+func toolRepositoryArgumentLooksConcrete(arg string) bool {
+	return toolRepositoryArgumentIsPlaceholder(arg) ||
+		strings.Contains(arg, "://") ||
+		strings.HasPrefix(arg, "/") ||
+		strings.HasPrefix(arg, "./") ||
+		strings.HasPrefix(arg, "../")
 }
 
 func toolRepositoryExampleCommandSegments(command string) []string {
