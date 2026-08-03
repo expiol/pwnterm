@@ -26,20 +26,9 @@ func TestBashFindsToolsInstalledInUserGoBin(t *testing.T) {
 	if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf user-go-bin"), 0o755); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	packageBin := filepath.Join(home, "package-bin")
-	if err := os.MkdirAll(packageBin, 0o755); err != nil {
-		t.Fatalf("MkdirAll() package bin error = %v", err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(packageBin, "autopentest-path-probe"),
-		[]byte("#!/bin/sh\nprintf unrelated-package-command"),
-		0o755,
-	); err != nil {
-		t.Fatalf("WriteFile() competing command error = %v", err)
-	}
 
 	t.Setenv("HOME", home)
-	t.Setenv("PATH", packageBin+":/usr/bin:/bin")
+	t.Setenv("PATH", "/usr/bin:/bin")
 	t.Setenv("SHELL", "/bin/sh")
 
 	result, err := NewBashTool().Call(
@@ -55,6 +44,25 @@ func TestBashFindsToolsInstalledInUserGoBin(t *testing.T) {
 	}
 	if result == nil || result.Error != nil || result.Output != "user-go-bin" {
 		t.Fatalf("Bash.Call() result = %#v, want user Go bin command output", result)
+	}
+}
+
+func TestCommandEnvironmentPreservesConfiguredPathPrecedence(t *testing.T) {
+	home := t.TempDir()
+	configuredBin := filepath.Join(home, "configured-bin")
+	t.Setenv("HOME", home)
+
+	env := commandEnvironment([]string{"PATH=" + configuredBin + ":/usr/bin:/bin"})
+	var gotPath string
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PATH=") {
+			gotPath = strings.TrimPrefix(entry, "PATH=")
+			break
+		}
+	}
+	parts := filepath.SplitList(gotPath)
+	if len(parts) == 0 || parts[0] != configuredBin {
+		t.Fatalf("PATH = %q, want configured path %q first", gotPath, configuredBin)
 	}
 }
 
