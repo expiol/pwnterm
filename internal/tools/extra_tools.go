@@ -102,7 +102,7 @@ func (t *PowerShellTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 	} else if cwd, err := os.Getwd(); err == nil {
 		cmd.Dir = cwd
 	}
-	cmd.Env = os.Environ()
+	cmd.Env = commandEnvironment(os.Environ())
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
