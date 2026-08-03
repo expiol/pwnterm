@@ -2164,6 +2164,78 @@ func TestToolRepositoryCommandVerificationRejectsChainedFalsePositive(t *testing
 	}
 }
 
+func TestToolRepositoryCommandVerificationChecksEverySkillExample(t *testing.T) {
+	skillPath := filepath.Join(t.TempDir(), "SKILL.md")
+	content := `---
+name: autopentest-builtin-httpx
+description: Probe HTTP services
+---
+
+` + "```bash" + `
+httpx -u <target> -sc
+httpx -u <target> -sc -title
+` + "```" + `
+`
+	if err := os.WriteFile(skillPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	var verification toolRepositoryCommandVerification
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -sc -h"}`,
+		Output:    "httpx help",
+	}, "httpx")
+	if err := verification.ValidateSkillExamples(skillPath, "httpx"); err == nil ||
+		!strings.Contains(err.Error(), "-title") {
+		t.Fatalf("ValidateSkillExamples() error = %v, want missing title example", err)
+	}
+
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -sc -title -h"}`,
+		Output:    "httpx help",
+	}, "httpx")
+	if err := verification.ValidateSkillExamples(skillPath, "httpx"); err != nil {
+		t.Fatalf("ValidateSkillExamples() error = %v", err)
+	}
+}
+
+func TestToolRepositoryCommandVerificationPreservesRepeatedEnumArguments(t *testing.T) {
+	skillPath := filepath.Join(t.TempDir(), "SKILL.md")
+	content := `---
+name: autopentest-builtin-katana
+description: Crawl web applications
+---
+
+` + "```bash" + `
+katana -u <target> -kf robotstxt -kf sitemapxml
+` + "```" + `
+`
+	if err := os.WriteFile(skillPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	var verification toolRepositoryCommandVerification
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"/Users/example/go/bin/katana -u https://example.com -kf robotstxt,sitemapxml -h"}`,
+		Output:    "katana help",
+	}, "katana")
+	if err := verification.ValidateSkillExamples(skillPath, "katana"); err == nil {
+		t.Fatal("ValidateSkillExamples() accepted comma-separated values for a repeated enum example")
+	}
+
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"/Users/example/go/bin/katana -u https://example.com -kf robotstxt -kf sitemapxml -h"}`,
+		Output:    "katana help",
+	}, "katana")
+	if err := verification.ValidateSkillExamples(skillPath, "katana"); err != nil {
+		t.Fatalf("ValidateSkillExamples() error = %v", err)
+	}
+}
+
 func TestParseDesktopPromptMode(t *testing.T) {
 	tests := []struct {
 		name       string
