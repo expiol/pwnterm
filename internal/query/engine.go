@@ -17,6 +17,7 @@ import (
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/state"
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
 )
@@ -472,6 +473,9 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		// Get model ID
 		modelId := e.getModel()
 
+		layout := storage.Current()
+		_ = layout.Ensure()
+
 		// Build the complete system prompt
 		prompt = constants.BuildSystemPrompt(
 			cwd,
@@ -482,7 +486,7 @@ func (e *QueryEngine) buildSystemPrompt() string {
 			modelId,
 			nil, // additional working directories
 			"",  // language preference
-			"",  // scratchpad dir
+			layout.ScratchpadDir,
 		)
 	}
 

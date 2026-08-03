@@ -348,6 +348,9 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 			}
 		}
 	}
+	if err := layout.Ensure(); err != nil {
+		fmt.Fprintf(os.Stderr, "desktop: initialize application storage: %v\n", err)
+	}
 	manager := openDesktopMemory(layout.DatabaseFile, defaultSettings(layout).Memory)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	service := &Service{

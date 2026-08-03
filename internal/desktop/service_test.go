@@ -2143,10 +2143,25 @@ func TestDesktopSystemPromptIncludesCommandFailureRecovery(t *testing.T) {
 		"read its stdout/stderr diagnostics",
 		"never repeat the identical failing call",
 		"Prefer short, single-purpose commands",
+		"do not redirect stderr to /dev/null",
+		"verify its identity and version",
+		"use byte limits such as head -c",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("system prompt missing command recovery guidance %q: %s", want, got)
 		}
+	}
+}
+
+func TestDesktopSystemPromptIncludesManagedScratchpad(t *testing.T) {
+	app := newTestService(t)
+	got := app.desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, desktopPromptModes()["analysis"])
+	scratchpad := filepath.Join(app.layout.Home, "scratchpad")
+	if !strings.Contains(got, scratchpad) {
+		t.Fatalf("system prompt missing managed scratchpad %q: %s", scratchpad, got)
+	}
+	if !strings.Contains(got, "instead of /tmp") {
+		t.Fatalf("system prompt missing /tmp replacement guidance: %s", got)
 	}
 }
 

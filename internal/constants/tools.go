@@ -158,7 +158,7 @@ const (
 	// DescBash is the complete description for the Bash tool
 	DescBash = `Executes a given bash command and returns its output.
 
-The working directory persists between commands, but shell state does not. The shell environment is initialized from the user's profile (bash or zsh).
+The working directory persists between commands, but shell state does not. The shell environment inherits the desktop process environment and adds common user tool directories such as ~/go/bin and ~/.local/bin.
 
 IMPORTANT: Avoid using this tool to run ` + "`" + `find` + "`" + `, ` + "`" + `grep` + "`" + `, ` + "`" + `cat` + "`" + `, ` + "`" + `head` + "`" + `, ` + "`" + `tail` + "`" + `, ` + "`" + `sed` + "`" + `, ` + "`" + `awk` + "`" + `, or ` + "`" + `echo` + "`" + ` commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user:
 
@@ -178,11 +178,14 @@ While the Bash tool can do similar things, it's better to use the built-in tools
  - Try to maintain your current working directory throughout the session by using absolute paths and avoiding usage of ` + "`" + `cd` + "`" + `. You may use ` + "`" + `cd` + "`" + ` if the User explicitly requests it.
  - You may specify an optional timeout in milliseconds (up to 600000ms / 10 minutes). By default, your command will timeout after 120000ms (2 minutes).
  - Background execution is not supported by Bash; use the available task tools for work that must continue asynchronously.
+ - Before first using an installed CLI, resolve it with command -v or type -a and verify its identity/version when command names may collide.
+ - On an initial or diagnostic invocation, preserve stderr in the tool result. Do not redirect it to /dev/null until the executable and syntax are verified.
+ - Keep output bounded. For minified, generated, or potentially single-line files, use targeted searches, wc -c, or byte limits such as head -c rather than line-based head/tail output.
  - When issuing multiple commands:
    - If the commands are independent and can run in parallel, make multiple Bash tool calls in a single message. Example: if you need to run "git status" and "git diff", send a single message with two Bash tool calls in parallel.
    - If the commands depend on each other and must run sequentially, use a single Bash call with '&&' to chain them together.
    - Use ';' only when you need to run commands sequentially but don't care if earlier commands fail.
-   - DO NOT use newlines to separate commands (newlines are ok in quoted strings).
+   - Newlines may be used to format one readable multiline shell program. Prefer '&&' when later commands must only run after earlier commands succeed.
  - For git commands:
    - Prefer to create a new commit rather than amending an existing commit.
    - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.

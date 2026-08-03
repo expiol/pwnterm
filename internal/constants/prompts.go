@@ -105,7 +105,10 @@ func GetUsingYourToolsSection() string {
    - To search the content of files, use Grep instead of grep or rg
    - Reserve using the Bash exclusively for system commands and terminal operations that require shell execution. If you are unsure and there is a relevant dedicated tool, default to using the dedicated tool and only fallback on using the Bash tool for these if it is absolutely necessary.
  - Break down and manage your work with the TodoWrite tool. These tools are helpful for planning your work and helping the user track your progress. Mark each task as completed as soon as you are done with the task. Do not batch up multiple tasks before marking them as completed.
- - You can call multiple tools in a single response. If you intend to call multiple tools and there are no dependencies between them, make all independent tool calls in parallel. Maximize use of parallel tool calls where possible to increase efficiency. However, if some tool calls depend on previous calls to inform dependent values, do NOT call these tools in parallel and instead call them sequentially. For instance, if one operation must complete before another starts, run these operations sequentially instead.`
+ - You can call multiple tools in a single response. If you intend to call multiple tools and there are no dependencies between them, make all independent tool calls in parallel. Maximize use of parallel tool calls where possible to increase efficiency. However, if some tool calls depend on previous calls to inform dependent values, do NOT call these tools in parallel and instead call them sequentially. For instance, if one operation must complete before another starts, run these operations sequentially instead.
+ - Before first using an installed CLI, resolve it with command -v or type -a and verify its identity/version when names may collide. Do not guess executable paths from stale documentation.
+ - On an initial or diagnostic invocation, do not suppress stderr. Preserve it with the normal combined tool output or 2>&1; redirect to /dev/null only after the executable and syntax are verified.
+ - Keep command output bounded. For minified, generated, or potentially single-line files, prefer targeted Grep, byte counts, or byte limits such as head -c instead of line-based head/tail output.`
 }
 
 // GetPlanModeRuntimeSection returns guidance injected while plan mode is active.
@@ -191,7 +194,7 @@ Use this directory for ALL temporary file needs:
 
 Only use /tmp if the user explicitly requests it.
 
-The scratchpad directory is session-specific, isolated from the user's project, and can be used freely without permission prompts.`
+The scratchpad directory is application-managed, isolated from the user's project, and allowed by workspace path checks.`
 }
 
 // GetKnowledgeCutoff returns the knowledge cutoff date for a model.

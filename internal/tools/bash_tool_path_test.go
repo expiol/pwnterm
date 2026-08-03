@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"autopentest-go/internal/types"
@@ -54,5 +55,24 @@ func TestBashFindsToolsInstalledInUserGoBin(t *testing.T) {
 	}
 	if result == nil || result.Error != nil || result.Output != "user-go-bin" {
 		t.Fatalf("Bash.Call() result = %#v, want user Go bin command output", result)
+	}
+}
+
+func TestBashDescriptionMatchesDiagnosticAndMultilineBehavior(t *testing.T) {
+	description, err := NewBashTool().Description(context.Background(), nil, types.ToolOptions{})
+	if err != nil {
+		t.Fatalf("Description() error = %v", err)
+	}
+	for _, want := range []string{
+		"preserve stderr",
+		"head -c",
+		"Newlines may be used",
+	} {
+		if !strings.Contains(description, want) {
+			t.Fatalf("description missing %q: %s", want, description)
+		}
+	}
+	if strings.Contains(description, "DO NOT use newlines") {
+		t.Fatalf("description still rejects supported multiline commands: %s", description)
 	}
 }
