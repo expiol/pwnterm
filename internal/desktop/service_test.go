@@ -1228,6 +1228,34 @@ func TestGeneratedToolRepositorySkillCreatesDiscoverableSkill(t *testing.T) {
 	}
 }
 
+func TestGeneratedToolRepositorySkillRejectsLegacyRepositoryPaths(t *testing.T) {
+	app := newTestService(t)
+	repo := normalizeToolRepository(ToolRepository{
+		ID:         "builtin-httpx",
+		Name:       "HTTPX",
+		Repository: "https://github.com/projectdiscovery/httpx.git",
+	}, app.layout.Home)
+	if err := os.MkdirAll(repo.LocalPath, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	content := fmt.Sprintf(`---
+name: %s
+description: Probe HTTP services.
+---
+
+Legacy repository: /tmp/project/.agents/tool-repos/%s
+Malformed placeholder: {{SKILL_DIR}}/../tool-repos/%s
+`, toolRepositorySkillName(repo), toolRepositorySkillName(repo), toolRepositorySkillName(repo))
+	if err := os.WriteFile(filepath.Join(repo.LocalPath, "SKILL.md"), []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	_, err := app.validateGeneratedToolRepositorySkill(repo)
+	if err == nil || !strings.Contains(err.Error(), "legacy tool repository path") {
+		t.Fatalf("validateGeneratedToolRepositorySkill() error = %v, want legacy path rejection", err)
+	}
+}
+
 func TestDesktopToolsForAPIIncludesRepoSkillDescriptions(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("AUTOPENTEST_HOME", tmp)
@@ -2030,6 +2058,10 @@ func TestToolRepositoryAgentPromptIncludesContract(t *testing.T) {
 		"Installation policy: try to install or verify",
 		"Validate discovery",
 		"Skill name: autopentest-builtin-ffuf",
+		"{{TOOL_REPOSITORY_DIR}}",
+		"verify every concrete command example",
+		"check the exact installed version's help output",
+		"detect command-name collisions",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
