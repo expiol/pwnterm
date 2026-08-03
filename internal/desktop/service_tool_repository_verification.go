@@ -20,8 +20,15 @@ type toolRepositoryCommandVerification struct {
 	identity         bool
 	help             bool
 	parser           bool
-	probes           [][]string
+	probes           []toolRepositoryCommandProbe
 	identityProofs   []toolRepositoryIdentityProof
+}
+
+type toolRepositoryCommandProbe struct {
+	args     []string
+	identity bool
+	help     bool
+	parser   bool
 }
 
 type toolRepositoryIdentityProof struct {
@@ -87,7 +94,12 @@ func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, c
 	v.help = v.help || hasHelp
 	v.parser = v.parser || hasParser
 	if hasIdentity || hasHelp {
-		v.probes = append(v.probes, append([]string(nil), args...))
+		v.probes = append(v.probes, toolRepositoryCommandProbe{
+			args:     append([]string(nil), args...),
+			identity: hasIdentity,
+			help:     hasHelp,
+			parser:   hasParser,
+		})
 	}
 }
 
@@ -188,20 +200,38 @@ func (v *toolRepositoryCommandVerification) ValidateSkillExamples(skillPath, com
 	if len(examples) == 0 {
 		return fmt.Errorf("generated SKILL.md contains no shell-fenced %s examples", commandName)
 	}
+	if unfenced := toolRepositoryUnfencedCommandExamples(string(data), commandName); len(unfenced) > 0 {
+		return fmt.Errorf(
+			"generated SKILL.md contains a command example outside a language-labelled shell fence: %s",
+			unfenced[0],
+		)
+	}
 
 	v.mu.Lock()
-	probes := make([][]string, len(v.probes))
+	probes := make([]toolRepositoryCommandProbe, len(v.probes))
 	for i := range v.probes {
-		probes[i] = append([]string(nil), v.probes[i]...)
+		probes[i] = v.probes[i]
+		probes[i].args = append([]string(nil), v.probes[i].args...)
 	}
 	v.mu.Unlock()
 
+	usedProbes := make([]bool, len(probes))
+	seenExamples := make(map[string]bool)
 	for _, example := range examples {
 		signature := toolRepositoryCommandSignature(example.args)
+		key := strings.Join(signature, "\x00")
+		if seenExamples[key] {
+			continue
+		}
+		seenExamples[key] = true
 		verified := false
-		for _, probe := range probes {
-			if toolRepositorySignaturesMatch(signature, toolRepositoryCommandSignature(probe)) {
+		for i, probe := range probes {
+			if usedProbes[i] || !toolRepositoryProbeKindMatchesExample(probe, example.args) {
+				continue
+			}
+			if toolRepositorySignaturesMatch(signature, toolRepositoryCommandSignature(probe.args)) {
 				verified = true
+				usedProbes[i] = true
 				break
 			}
 		}
@@ -210,6 +240,16 @@ func (v *toolRepositoryCommandVerification) ValidateSkillExamples(skillPath, com
 		}
 	}
 	return nil
+}
+
+func toolRepositoryProbeKindMatchesExample(probe toolRepositoryCommandProbe, args []string) bool {
+	if toolRepositoryHasArgument(args, "-version", "--version", "-v", "version") {
+		return probe.identity
+	}
+	if len(args) == 0 || toolRepositoryHasArgument(args, "-h", "--help", "help") {
+		return probe.help
+	}
+	return probe.parser
 }
 
 type toolRepositorySkillExample struct {
@@ -279,13 +319,58 @@ func toolRepositoryShellFenceCommands(content string) []string {
 	return commands
 }
 
+func toolRepositoryUnfencedCommandExamples(content, commandName string) []string {
+	var examples []string
+	inFence := false
+	shellFence := false
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			if inFence {
+				inFence = false
+				shellFence = false
+				continue
+			}
+			inFence = true
+			language := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "```")))
+			switch language {
+			case "bash", "sh", "shell", "zsh", "powershell", "ps1":
+				shellFence = true
+			}
+			continue
+		}
+		if shellFence || trimmed == "" {
+			continue
+		}
+		if toolRepositoryLineContainsCommandExample(trimmed, commandName) {
+			examples = append(examples, trimmed)
+		}
+	}
+	return examples
+}
+
+func toolRepositoryLineContainsCommandExample(line, commandName string) bool {
+	for _, segment := range toolRepositoryExampleCommandSegments(line) {
+		tokens := toolRepositoryCommandTokens(segment)
+		executableIndex := toolRepositoryExecutableIndex(tokens, commandName)
+		if executableIndex < 0 {
+			continue
+		}
+		args := tokens[executableIndex+1:]
+		if toolRepositoryHasArgument(args, "-h", "--help", "help", "-version", "--version", "-v", "version") {
+			return true
+		}
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "-") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func toolRepositoryExampleCommandSegments(command string) []string {
-	command = strings.ReplaceAll(command, "||", ";")
-	command = strings.ReplaceAll(command, "&&", ";")
-	command = strings.ReplaceAll(command, "|", ";")
-	return strings.FieldsFunc(command, func(r rune) bool {
-		return r == ';' || r == '\n' || r == '\r'
-	})
+	return toolRepositorySplitCommand(command, true)
 }
 
 func toolRepositoryCommandSignature(args []string) []string {
@@ -331,8 +416,15 @@ func toolRepositorySignaturesMatch(example, probe []string) bool {
 }
 
 func toolRepositoryCommandSegments(command string) []string {
+	return toolRepositorySplitCommand(command, false)
+}
+
+func toolRepositorySplitCommand(command string, splitPipes bool) []string {
 	command = strings.ReplaceAll(command, "&&", ";")
 	command = strings.ReplaceAll(command, "||", ";")
+	if splitPipes {
+		command = strings.ReplaceAll(command, "|", ";")
+	}
 	return strings.FieldsFunc(command, func(r rune) bool {
 		return r == ';' || r == '\n' || r == '\r'
 	})
