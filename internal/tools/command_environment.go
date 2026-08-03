@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"autopentest-go/internal/storage"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -63,6 +64,12 @@ func commandEnvironment(base []string) []string {
 	}
 
 	env = append(env, pathKey+"="+strings.Join(paths, string(os.PathListSeparator)))
+	layout := storage.Current()
+	if err := layout.Ensure(); err == nil {
+		for _, name := range []string{"AUTOPENTEST_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
+			env = replaceEnvironmentValue(env, name, layout.ScratchpadDir)
+		}
+	}
 	return env
 }
 
@@ -74,6 +81,18 @@ func environmentValue(env []string, name string) string {
 		}
 	}
 	return ""
+}
+
+func replaceEnvironmentValue(env []string, name, value string) []string {
+	filtered := env[:0]
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(key, name) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return append(filtered, name+"="+value)
 }
 
 func desktopPathIsSparse(paths []string) bool {
