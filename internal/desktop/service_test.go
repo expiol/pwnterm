@@ -2064,6 +2064,8 @@ func TestToolRepositoryAgentPromptIncludesContract(t *testing.T) {
 		"check the exact installed version's help output",
 		"detect command-name collisions",
 		"harmless parser probe",
+		"in its own tool call",
+		"same absolute path",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
@@ -2076,15 +2078,18 @@ func TestToolRepositoryCommandVerificationRequiresSuccessfulRuntimeEvidence(t *t
 	for _, event := range []query.ToolCallEvent{
 		{
 			ToolName:  constants.ToolBash,
-			ToolInput: `{"command":"command -v httpx && type -a httpx"}`,
+			ToolInput: `{"command":"type -a httpx"}`,
+			Output:    "httpx is /Users/example/go/bin/httpx",
 		},
 		{
 			ToolName:  constants.ToolBash,
 			ToolInput: `{"command":"/Users/example/go/bin/httpx -version"}`,
+			Output:    "httpx version v1.9.0",
 		},
 		{
 			ToolName:  constants.ToolBash,
 			ToolInput: `{"command":"/Users/example/go/bin/httpx -sc -h"}`,
+			Output:    "httpx help: -sc status-code",
 		},
 	} {
 		verification.Observe(event, "httpx")
@@ -2098,11 +2103,18 @@ func TestToolRepositoryCommandVerificationRejectsMissingOrFailedEvidence(t *test
 	var verification toolRepositoryCommandVerification
 	verification.Observe(query.ToolCallEvent{
 		ToolName:  constants.ToolBash,
-		ToolInput: `{"command":"command -v katana && katana -version && katana -h"}`,
+		ToolInput: `{"command":"type -a katana"}`,
+		Output:    "katana is /Users/example/go/bin/katana",
 	}, "katana")
 	verification.Observe(query.ToolCallEvent{
 		ToolName:  constants.ToolBash,
-		ToolInput: `{"command":"katana -kf robotstxt -h"}`,
+		ToolInput: `{"command":"/Users/example/go/bin/katana -version"}`,
+		Output:    "katana version v1.2.3",
+	}, "katana")
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"/Users/example/go/bin/katana -kf robotstxt -h"}`,
+		Output:    "katana help",
 		Error:     "command failed",
 	}, "katana")
 
@@ -2114,18 +2126,41 @@ func TestToolRepositoryCommandVerificationRejectsMissingOrFailedEvidence(t *test
 
 func TestToolRepositoryCommandVerificationAcceptsPowerShellResolution(t *testing.T) {
 	var verification toolRepositoryCommandVerification
-	for _, command := range []string{
-		"Get-Command ffuf",
-		"ffuf -V",
-		"ffuf -ac -h",
-	} {
-		verification.Observe(query.ToolCallEvent{
+	for _, event := range []query.ToolCallEvent{
+		{
 			ToolName:  constants.ToolPowerShell,
-			ToolInput: fmt.Sprintf(`{"command":%q}`, command),
-		}, "ffuf")
+			ToolInput: `{"command":"Get-Command ffuf"}`,
+			Output:    "/Users/example/bin/ffuf",
+		},
+		{
+			ToolName:  constants.ToolPowerShell,
+			ToolInput: `{"command":"/Users/example/bin/ffuf -V"}`,
+			Output:    "ffuf version 2.1.0",
+		},
+		{
+			ToolName:  constants.ToolPowerShell,
+			ToolInput: `{"command":"/Users/example/bin/ffuf -ac -h"}`,
+			Output:    "ffuf help: -ac auto-calibrate",
+		},
+	} {
+		verification.Observe(event, "ffuf")
 	}
 	if err := verification.Validate("ffuf"); err != nil {
 		t.Fatalf("Validate() error = %v", err)
+	}
+}
+
+func TestToolRepositoryCommandVerificationRejectsChainedFalsePositive(t *testing.T) {
+	var verification toolRepositoryCommandVerification
+	verification.Observe(query.ToolCallEvent{
+		ToolName: constants.ToolBash,
+		ToolInput: `{"command":"type -a katana; /missing/katana -version; ` +
+			`/missing/katana -kf robotstxt -h; true"}`,
+		Output: "katana is /missing/katana",
+	}, "katana")
+
+	if err := verification.Validate("katana"); err == nil {
+		t.Fatal("Validate() accepted evidence from a chained command with only the final segment succeeding")
 	}
 }
 

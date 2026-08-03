@@ -99,6 +99,7 @@ type ToolCallEvent struct {
 	ToolUseID  string
 	ToolName   string
 	ToolInput  string
+	Output     string
 	Decision   string
 	DurationMs int64
 	Error      string
@@ -599,6 +600,7 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 				ToolUseID:  result.ToolUseID,
 				ToolName:   result.ToolName,
 				ToolInput:  string(result.ToolInput),
+				Output:     result.Content,
 				Decision:   result.Decision,
 				DurationMs: result.DurationMs,
 				Error:      result.Error,
