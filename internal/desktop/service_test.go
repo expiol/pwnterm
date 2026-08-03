@@ -2278,6 +2278,68 @@ katana -u <target> -kf robotstxt -kf sitemapxml
 	}
 }
 
+func TestToolRepositoryCommandVerificationDoesNotReuseOneProbeForDistinctExamples(t *testing.T) {
+	skillPath := filepath.Join(t.TempDir(), "SKILL.md")
+	content := `---
+name: autopentest-builtin-httpx
+description: Probe HTTP services
+---
+
+` + "```bash" + `
+httpx -u <target> -sc
+httpx -u https://example.com -sc
+` + "```" + `
+`
+	if err := os.WriteFile(skillPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	var verification toolRepositoryCommandVerification
+	probe := query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -sc -h"}`,
+		Output:    "httpx help",
+	}
+	verification.Observe(probe, "httpx")
+	if err := verification.ValidateSkillExamples(skillPath, "httpx"); err == nil {
+		t.Fatal("ValidateSkillExamples() reused one probe for two distinct examples")
+	}
+
+	verification.Observe(probe, "httpx")
+	if err := verification.ValidateSkillExamples(skillPath, "httpx"); err != nil {
+		t.Fatalf("ValidateSkillExamples() error = %v", err)
+	}
+}
+
+func TestToolRepositoryCommandVerificationRejectsUnfencedCommandExamples(t *testing.T) {
+	skillPath := filepath.Join(t.TempDir(), "SKILL.md")
+	content := `---
+name: autopentest-builtin-httpx
+description: Probe HTTP services
+---
+
+` + "```bash" + `
+httpx -u <target> -sc
+` + "```" + `
+
+Do not copy this stale inline example: ` + "`httpx -u <target> -bad-flag`" + `.
+`
+	if err := os.WriteFile(skillPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	var verification toolRepositoryCommandVerification
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -sc -h"}`,
+		Output:    "httpx help",
+	}, "httpx")
+	err := verification.ValidateSkillExamples(skillPath, "httpx")
+	if err == nil || !strings.Contains(err.Error(), "outside a language-labelled shell fence") {
+		t.Fatalf("ValidateSkillExamples() error = %v, want unfenced command rejection", err)
+	}
+}
+
 func TestParseDesktopPromptMode(t *testing.T) {
 	tests := []struct {
 		name       string
