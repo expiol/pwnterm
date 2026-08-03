@@ -133,6 +133,8 @@ Skill directory: {{SKILL_DIR}}
 Repository placeholder: {{TOOL_REPOSITORY_DIR}}
 Legacy relative repository: {{SKILL_DIR}}/../tool-repos/` + name + `
 Legacy absolute repository: ` + legacyRepository + `
+Legacy project-relative repository: .agents/tool-repos/` + name + `
+Legacy Windows project-relative repository: .agents\tool-repos\` + name + `
 `
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -163,14 +165,16 @@ Legacy absolute repository: ` + legacyRepository + `
 	repositoryDir := filepath.Join(home, "tool-repos", name)
 	if strings.Contains(output, "{{SKILL_DIR}}") ||
 		strings.Contains(output, "{{TOOL_REPOSITORY_DIR}}") ||
-		strings.Contains(output, legacyRepository) {
+		strings.Contains(output, legacyRepository) ||
+		strings.Contains(output, ".agents/tool-repos/") ||
+		strings.Contains(output, `.agents\tool-repos\`) {
 		t.Fatalf("output retained unresolved or legacy paths:\n%s", output)
 	}
 	if !strings.Contains(output, "Skill directory: "+skillDir) {
 		t.Fatalf("output = %q, want resolved skill directory %q", output, skillDir)
 	}
-	if count := strings.Count(output, repositoryDir); count != 3 {
-		t.Fatalf("repository path count = %d, want 3 in output:\n%s", count, output)
+	if count := strings.Count(output, repositoryDir); count != 5 {
+		t.Fatalf("repository path count = %d, want 5 in output:\n%s", count, output)
 	}
 }
 
