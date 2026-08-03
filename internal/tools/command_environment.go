@@ -8,9 +8,9 @@ import (
 )
 
 // commandEnvironment supplements the sparse PATH inherited by desktop
-// applications with common user-level tool locations. User Go binaries are
-// intentionally preferred to package-manager binaries because commands such as
-// httpx can otherwise resolve to an unrelated executable with the same name.
+// applications with common user-level tool locations. A configured PATH keeps
+// its existing precedence; only the system-only desktop PATH gets user tool
+// directories prepended so security CLIs remain discoverable.
 func commandEnvironment(base []string) []string {
 	pathKey := "PATH"
 	currentPath := ""
@@ -25,27 +25,38 @@ func commandEnvironment(base []string) []string {
 		env = append(env, entry)
 	}
 
-	paths := make([]string, 0, 16)
-	paths = appendExecutablePath(paths, os.Getenv("GOBIN"))
-	for _, goPath := range filepath.SplitList(os.Getenv("GOPATH")) {
-		paths = appendExecutablePath(paths, filepath.Join(goPath, "bin"))
+	currentPaths := filepath.SplitList(currentPath)
+	supplementalPaths := make([]string, 0, 12)
+	supplementalPaths = appendExecutablePath(supplementalPaths, environmentValue(base, "GOBIN"))
+	for _, goPath := range filepath.SplitList(environmentValue(base, "GOPATH")) {
+		supplementalPaths = appendExecutablePath(supplementalPaths, filepath.Join(goPath, "bin"))
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = appendExecutablePath(paths, filepath.Join(home, "go", "bin"))
-		paths = appendExecutablePath(paths, filepath.Join(home, ".local", "bin"))
+	home := environmentValue(base, "HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if home != "" {
+		supplementalPaths = appendExecutablePath(supplementalPaths, filepath.Join(home, "go", "bin"))
+		supplementalPaths = appendExecutablePath(supplementalPaths, filepath.Join(home, ".local", "bin"))
 	}
 	if runtime.GOOS == "darwin" {
-		paths = appendExecutablePath(paths,
+		supplementalPaths = appendExecutablePath(supplementalPaths,
 			"/opt/homebrew/bin",
 			"/opt/homebrew/sbin",
 			"/usr/local/bin",
 			"/usr/local/sbin",
 		)
 	} else if runtime.GOOS != "windows" {
-		paths = appendExecutablePath(paths, "/usr/local/bin", "/usr/local/sbin")
+		supplementalPaths = appendExecutablePath(supplementalPaths, "/usr/local/bin", "/usr/local/sbin")
 	}
-	for _, path := range filepath.SplitList(currentPath) {
-		paths = appendExecutablePath(paths, path)
+
+	paths := make([]string, 0, len(currentPaths)+len(supplementalPaths)+4)
+	if desktopPathIsSparse(currentPaths) {
+		paths = appendExecutablePath(paths, supplementalPaths...)
+		paths = appendExecutablePath(paths, currentPaths...)
+	} else {
+		paths = appendExecutablePath(paths, currentPaths...)
+		paths = appendExecutablePath(paths, supplementalPaths...)
 	}
 	if runtime.GOOS != "windows" {
 		paths = appendExecutablePath(paths, "/usr/bin", "/bin", "/usr/sbin", "/sbin")
@@ -53,6 +64,35 @@ func commandEnvironment(base []string) []string {
 
 	env = append(env, pathKey+"="+strings.Join(paths, string(os.PathListSeparator)))
 	return env
+}
+
+func environmentValue(env []string, name string) string {
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(key, name) {
+			return value
+		}
+	}
+	return ""
+}
+
+func desktopPathIsSparse(paths []string) bool {
+	if runtime.GOOS == "windows" {
+		return len(paths) == 0
+	}
+	systemPaths := map[string]bool{
+		"/usr/bin":  true,
+		"/bin":      true,
+		"/usr/sbin": true,
+		"/sbin":     true,
+	}
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path != "" && !systemPaths[filepath.Clean(path)] {
+			return false
+		}
+	}
+	return true
 }
 
 func appendExecutablePath(paths []string, candidates ...string) []string {
