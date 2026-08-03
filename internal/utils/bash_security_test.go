@@ -21,6 +21,33 @@ func TestBashCommandIsSafeAllowsBenignCommands(t *testing.T) {
 	}
 }
 
+func TestBashCommandIsSafeAllowsBenignMultilineCommands(t *testing.T) {
+	for _, cmd := range []string{
+		"# Fetch an asset\ncurl -sL https://example.test/app.js",
+		"printf 'first\\n'\nprintf 'second\\n'",
+		"if true; then\n\tprintf 'ok\\n'\nfi",
+		"printf 'windows line endings\\n'\r\nprintf 'still safe\\n'",
+	} {
+		got := BashCommandIsSafe(cmd)
+		if got.Behavior != "allow" {
+			t.Errorf("BashCommandIsSafe(%q).Behavior = %q, want allow (msg=%q)", cmd, got.Behavior, got.Message)
+		}
+	}
+}
+
+func TestBashCommandIsSafeRejectsNonWhitespaceControlCharacters(t *testing.T) {
+	for _, cmd := range []string{
+		"printf ok\x00rm file",
+		"printf ok\x1frm file",
+		"printf ok\x7frm file",
+	} {
+		got := BashCommandIsSafe(cmd)
+		if got.Behavior != "ask" || got.Message != "Command contains control characters" {
+			t.Errorf("BashCommandIsSafe(%q) = (%q, %q), want control-character rejection", cmd, got.Behavior, got.Message)
+		}
+	}
+}
+
 func TestBashCommandIsSafeFlagsDangerousConstructs(t *testing.T) {
 	cases := []struct {
 		cmd  string
