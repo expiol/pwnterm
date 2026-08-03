@@ -66,6 +66,27 @@ func TestCommandEnvironmentPreservesConfiguredPathPrecedence(t *testing.T) {
 	}
 }
 
+func TestCommandEnvironmentUsesManagedScratchpad(t *testing.T) {
+	appHome := filepath.Join(t.TempDir(), "autopentest-home")
+	t.Setenv("AUTOPENTEST_HOME", appHome)
+
+	env := commandEnvironment([]string{
+		"PATH=/usr/bin:/bin",
+		"TMPDIR=/tmp",
+		"TMP=/tmp",
+		"TEMP=/tmp",
+	})
+	want := filepath.Join(appHome, "scratchpad")
+	for _, name := range []string{"AUTOPENTEST_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
+		if got := environmentValue(env, name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if info, err := os.Stat(want); err != nil || !info.IsDir() {
+		t.Fatalf("managed scratchpad was not created: info=%v err=%v", info, err)
+	}
+}
+
 func TestBashDescriptionMatchesDiagnosticAndMultilineBehavior(t *testing.T) {
 	description, err := NewBashTool().Description(context.Background(), nil, types.ToolOptions{})
 	if err != nil {
