@@ -93,7 +93,7 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	}
 
 	// Set environment
-	cmd.Env = os.Environ()
+	cmd.Env = commandEnvironment(os.Environ())
 	if toolCtx != nil && toolCtx.Options.Cwd != "" {
 		cmd.Env = append(cmd.Env, "AUTOPENTEST_WORKSPACE="+toolCtx.Options.Cwd)
 	}
