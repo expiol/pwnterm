@@ -19,6 +19,7 @@ import (
 	"autopentest-go/internal/api"
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/memory"
+	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/tools"
@@ -2062,10 +2063,69 @@ func TestToolRepositoryAgentPromptIncludesContract(t *testing.T) {
 		"verify every concrete command example",
 		"check the exact installed version's help output",
 		"detect command-name collisions",
+		"harmless parser probe",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestToolRepositoryCommandVerificationRequiresSuccessfulRuntimeEvidence(t *testing.T) {
+	var verification toolRepositoryCommandVerification
+	for _, event := range []query.ToolCallEvent{
+		{
+			ToolName:  constants.ToolBash,
+			ToolInput: `{"command":"command -v httpx && type -a httpx"}`,
+		},
+		{
+			ToolName:  constants.ToolBash,
+			ToolInput: `{"command":"/Users/example/go/bin/httpx -version"}`,
+		},
+		{
+			ToolName:  constants.ToolBash,
+			ToolInput: `{"command":"/Users/example/go/bin/httpx -sc -h"}`,
+		},
+	} {
+		verification.Observe(event, "httpx")
+	}
+	if err := verification.Validate("httpx"); err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+}
+
+func TestToolRepositoryCommandVerificationRejectsMissingOrFailedEvidence(t *testing.T) {
+	var verification toolRepositoryCommandVerification
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"command -v katana && katana -version && katana -h"}`,
+	}, "katana")
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"katana -kf robotstxt -h"}`,
+		Error:     "command failed",
+	}, "katana")
+
+	err := verification.Validate("katana")
+	if err == nil || !strings.Contains(err.Error(), "parser probe") {
+		t.Fatalf("Validate() error = %v, want missing parser probe", err)
+	}
+}
+
+func TestToolRepositoryCommandVerificationAcceptsPowerShellResolution(t *testing.T) {
+	var verification toolRepositoryCommandVerification
+	for _, command := range []string{
+		"Get-Command ffuf",
+		"ffuf -V",
+		"ffuf -ac -h",
+	} {
+		verification.Observe(query.ToolCallEvent{
+			ToolName:  constants.ToolPowerShell,
+			ToolInput: fmt.Sprintf(`{"command":%q}`, command),
+		}, "ffuf")
+	}
+	if err := verification.Validate("ffuf"); err != nil {
+		t.Fatalf("Validate() error = %v", err)
 	}
 }
 

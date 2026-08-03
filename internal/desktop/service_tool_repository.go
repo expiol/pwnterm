@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"autopentest-go/internal/api"
+	"autopentest-go/internal/constants"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -193,6 +195,7 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 		APIKey:   settings.APIKey,
 		BaseURL:  settings.BaseURL,
 	})
+	var commandVerification toolRepositoryCommandVerification
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                settings.Cwd,
 		Tools:              registry.List(),
@@ -204,6 +207,7 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 			return a.checkToolPermission(ctx, repo.ID, repo.ID, "", toolName, input)
 		},
 		OnToolCall: func(event query.ToolCallEvent) {
+			commandVerification.Observe(event, toolRepositoryCommandName(repo))
 			a.emitToolRepositoryProgress(repo.ID, toolRepositoryPhaseForTool(event.ToolName, event.ToolInput), toolRepositoryMessageForTool(event.ToolName, event.ToolInput), true, nil, nil)
 			a.appendAuditEvent(desktopAuditEvent{
 				Timestamp: time.Now().UnixMilli(),
@@ -244,7 +248,145 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 			}
 		}
 	}
+	return commandVerification.Validate(toolRepositoryCommandName(repo))
+}
+
+type toolRepositoryCommandVerification struct {
+	mu       sync.Mutex
+	resolved bool
+	identity bool
+	help     bool
+	parser   bool
+}
+
+func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, commandName string) {
+	if v == nil || strings.TrimSpace(commandName) == "" || strings.TrimSpace(event.Error) != "" {
+		return
+	}
+	if event.ToolName != constants.ToolBash && event.ToolName != constants.ToolPowerShell {
+		return
+	}
+	var input struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal([]byte(event.ToolInput), &input); err != nil {
+		return
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, segment := range toolRepositoryCommandSegments(input.Command) {
+		tokens := toolRepositoryCommandTokens(segment)
+		executableIndex := toolRepositoryExecutableIndex(tokens, commandName)
+		if executableIndex < 0 {
+			continue
+		}
+		if toolRepositoryResolutionCommand(tokens, executableIndex) {
+			v.resolved = true
+		}
+		if toolRepositoryHasArgument(tokens[executableIndex+1:], "-version", "--version", "-v", "version") {
+			v.identity = true
+		}
+		hasHelp := toolRepositoryHasArgument(tokens[executableIndex+1:], "-h", "--help", "help")
+		if hasHelp {
+			v.help = true
+			if toolRepositoryHasParserProbeArgument(tokens[executableIndex+1:]) {
+				v.parser = true
+			}
+		}
+	}
+}
+
+func (v *toolRepositoryCommandVerification) Validate(commandName string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var missing []string
+	if !v.resolved {
+		missing = append(missing, "PATH resolution")
+	}
+	if !v.identity {
+		missing = append(missing, "identity/version check")
+	}
+	if !v.help {
+		missing = append(missing, "help check")
+	}
+	if !v.parser {
+		missing = append(missing, "harmless parser probe")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("tool repository agent did not successfully verify %q: missing %s", commandName, strings.Join(missing, ", "))
+	}
 	return nil
+}
+
+func toolRepositoryCommandSegments(command string) []string {
+	command = strings.ReplaceAll(command, "&&", ";")
+	command = strings.ReplaceAll(command, "||", ";")
+	return strings.FieldsFunc(command, func(r rune) bool {
+		return r == ';' || r == '\n' || r == '\r'
+	})
+}
+
+func toolRepositoryCommandTokens(command string) []string {
+	fields := strings.Fields(command)
+	tokens := make([]string, 0, len(fields))
+	for _, field := range fields {
+		token := strings.Trim(field, "\"'`()[]{}|&,")
+		if token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	return tokens
+}
+
+func toolRepositoryExecutableIndex(tokens []string, commandName string) int {
+	for i, token := range tokens {
+		if strings.EqualFold(filepath.Base(token), commandName) {
+			return i
+		}
+	}
+	return -1
+}
+
+func toolRepositoryResolutionCommand(tokens []string, executableIndex int) bool {
+	if executableIndex >= 2 &&
+		strings.EqualFold(tokens[executableIndex-2], "command") &&
+		strings.EqualFold(tokens[executableIndex-1], "-v") {
+		return true
+	}
+	if executableIndex >= 2 &&
+		strings.EqualFold(tokens[executableIndex-2], "type") &&
+		strings.EqualFold(tokens[executableIndex-1], "-a") {
+		return true
+	}
+	if executableIndex >= 1 && strings.EqualFold(tokens[executableIndex-1], "which") {
+		return true
+	}
+	return executableIndex >= 1 && strings.EqualFold(tokens[executableIndex-1], "Get-Command")
+}
+
+func toolRepositoryHasArgument(tokens []string, candidates ...string) bool {
+	for _, token := range tokens {
+		for _, candidate := range candidates {
+			if strings.EqualFold(token, candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func toolRepositoryHasParserProbeArgument(tokens []string) bool {
+	for _, token := range tokens {
+		if !strings.HasPrefix(token, "-") {
+			continue
+		}
+		if toolRepositoryHasArgument([]string{token}, "-h", "--help", "-version", "--version", "-v") {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func sdkSystemError(message any) string {
@@ -324,7 +466,7 @@ Required workflow:
 2. If this is a retry or recovery run, first inspect the existing repository cache and any partially-created Skill directory. Continue from files already present instead of deleting them or cloning from scratch.
 3. Read repository docs and manifests: README files, install docs, CLI help, config examples, package/build manifests, autopentest-tool.json, and .autopentest/tool.json when present.
 4. Verify the command with PATH checks and repo-provided CLI help. Explicitly detect command-name collisions with type -a or equivalent, then verify that the selected executable reports the expected project identity and version. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path or an explicit activation-plus-command sequence.
-5. Before documenting flags, check the exact installed version's help output and harmlessly exercise its argument parser. You must verify every concrete command example instead of copying syntax from a README, an older release, or an existing Skill. For repeatable enum flags, confirm whether the installed version expects repeated flags or comma-separated values.
+5. Before documenting flags, check the exact installed version's help output and run a successful harmless parser probe that combines -h/--help with at least one representative non-help flag. You must verify every concrete command example instead of copying syntax from a README, an older release, or an existing Skill. For repeatable enum flags, confirm whether the installed version expects repeated flags or comma-separated values.
 6. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, target-scope and operational safety boundaries, venv activation/execution notes when Python is involved, and any exact blocked install commands. Use {{TOOL_REPOSITORY_DIR}} for the current repository cache and {{SKILL_DIR}} for bundled Skill resources. Never write project-local .agents/tool-repos paths.
 7. Add bundled resources only when they are clearly useful, such as concise references or helper scripts derived from repository facts. Avoid generic docs and placeholder files.
 8. Validate discovery by loading or checking that the global Skill tool description lists %s after writing.
