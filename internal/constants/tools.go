@@ -154,6 +154,12 @@ const (
 // Tool Descriptions
 // =============================================================================
 
+// CommandExecutionGuidance is shared by system prompts and the Bash tool so
+// command diagnosis behavior does not drift between agent entry points.
+const CommandExecutionGuidance = `- Before first using an installed CLI, resolve it with command -v or type -a and verify its identity and version when names may collide. Do not guess executable paths from stale Skill text or documentation.
+- On an initial or diagnostic invocation, do not suppress stderr; do not redirect stderr to /dev/null, and preserve stderr in combined tool output or with 2>&1 until the executable and syntax are verified.
+- Keep command output bounded. For minified, generated, or potentially single-line files, prefer targeted searches and byte counts, or use byte limits such as head -c instead of line-based head/tail output.`
+
 const (
 	// DescBash is the complete description for the Bash tool
 	DescBash = `Executes a given bash command and returns its output.
@@ -178,9 +184,7 @@ While the Bash tool can do similar things, it's better to use the built-in tools
  - Try to maintain your current working directory throughout the session by using absolute paths and avoiding usage of ` + "`" + `cd` + "`" + `. You may use ` + "`" + `cd` + "`" + ` if the User explicitly requests it.
  - You may specify an optional timeout in milliseconds (up to 600000ms / 10 minutes). By default, your command will timeout after 120000ms (2 minutes).
  - Background execution is not supported by Bash; use the available task tools for work that must continue asynchronously.
- - Before first using an installed CLI, resolve it with command -v or type -a and verify its identity/version when command names may collide.
- - On an initial or diagnostic invocation, preserve stderr in the tool result. Do not redirect it to /dev/null until the executable and syntax are verified.
- - Keep output bounded. For minified, generated, or potentially single-line files, use targeted searches, wc -c, or byte limits such as head -c rather than line-based head/tail output.
+` + CommandExecutionGuidance + `
  - When issuing multiple commands:
    - If the commands are independent and can run in parallel, make multiple Bash tool calls in a single message. Example: if you need to run "git status" and "git diff", send a single message with two Bash tool calls in parallel.
    - If the commands depend on each other and must run sequentially, use a single Bash call with '&&' to chain them together.
