@@ -2226,7 +2226,7 @@ httpx -u <target> -sc -title
 	verification.Observe(query.ToolCallEvent{
 		ToolName:  constants.ToolBash,
 		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -sc -h"}`,
-		Output:    "httpx help",
+		Output:    "httpx help: -u target, -sc status-code",
 	}, "httpx")
 	if err := verification.ValidateSkillExamples(skillPath, "httpx"); err == nil ||
 		!strings.Contains(err.Error(), "-title") {
@@ -2236,7 +2236,7 @@ httpx -u <target> -sc -title
 	verification.Observe(query.ToolCallEvent{
 		ToolName:  constants.ToolBash,
 		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -sc -title -h"}`,
-		Output:    "httpx help",
+		Output:    "httpx help: -u target, -sc status-code, -title page title",
 	}, "httpx")
 	if err := verification.ValidateSkillExamples(skillPath, "httpx"); err != nil {
 		t.Fatalf("ValidateSkillExamples() error = %v", err)
@@ -2262,7 +2262,7 @@ katana -u <target> -kf robotstxt -kf sitemapxml
 	verification.Observe(query.ToolCallEvent{
 		ToolName:  constants.ToolBash,
 		ToolInput: `{"command":"/Users/example/go/bin/katana -u https://example.com -kf robotstxt,sitemapxml -h"}`,
-		Output:    "katana help",
+		Output:    "katana help: -u target, -kf known-files",
 	}, "katana")
 	if err := verification.ValidateSkillExamples(skillPath, "katana"); err == nil {
 		t.Fatal("ValidateSkillExamples() accepted comma-separated values for a repeated enum example")
@@ -2271,7 +2271,7 @@ katana -u <target> -kf robotstxt -kf sitemapxml
 	verification.Observe(query.ToolCallEvent{
 		ToolName:  constants.ToolBash,
 		ToolInput: `{"command":"/Users/example/go/bin/katana -u https://example.com -kf robotstxt -kf sitemapxml -h"}`,
-		Output:    "katana help",
+		Output:    "katana help: -u target, -kf known-files",
 	}, "katana")
 	if err := verification.ValidateSkillExamples(skillPath, "katana"); err != nil {
 		t.Fatalf("ValidateSkillExamples() error = %v", err)
@@ -2298,7 +2298,7 @@ httpx -u https://example.com -sc
 	probe := query.ToolCallEvent{
 		ToolName:  constants.ToolBash,
 		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -sc -h"}`,
-		Output:    "httpx help",
+		Output:    "httpx help: -u target, -sc status-code",
 	}
 	verification.Observe(probe, "httpx")
 	if err := verification.ValidateSkillExamples(skillPath, "httpx"); err == nil {
@@ -2322,7 +2322,7 @@ description: Probe HTTP services
 httpx -u <target> -sc
 ` + "```" + `
 
-Do not copy this stale inline example: ` + "`httpx -u <target> -bad-flag`" + `.
+Do not copy this stale inline example: ` + "`httpx https://target`" + `.
 `
 	if err := os.WriteFile(skillPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -2332,11 +2332,38 @@ Do not copy this stale inline example: ` + "`httpx -u <target> -bad-flag`" + `.
 	verification.Observe(query.ToolCallEvent{
 		ToolName:  constants.ToolBash,
 		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -sc -h"}`,
-		Output:    "httpx help",
+		Output:    "httpx help: -u target, -sc status-code",
 	}, "httpx")
 	err := verification.ValidateSkillExamples(skillPath, "httpx")
 	if err == nil || !strings.Contains(err.Error(), "outside a language-labelled shell fence") {
 		t.Fatalf("ValidateSkillExamples() error = %v, want unfenced command rejection", err)
+	}
+}
+
+func TestToolRepositoryCommandVerificationRequiresHelpToListExampleFlags(t *testing.T) {
+	skillPath := filepath.Join(t.TempDir(), "SKILL.md")
+	content := `---
+name: autopentest-builtin-httpx
+description: Probe HTTP services
+---
+
+` + "```bash" + `
+httpx -u <target> -bad-flag
+` + "```" + `
+`
+	if err := os.WriteFile(skillPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	var verification toolRepositoryCommandVerification
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"/Users/example/go/bin/httpx -u https://example.com -bad-flag -h"}`,
+		Output:    "httpx help: -u target",
+	}, "httpx")
+	err := verification.ValidateSkillExamples(skillPath, "httpx")
+	if err == nil || !strings.Contains(err.Error(), "-bad-flag") {
+		t.Fatalf("ValidateSkillExamples() error = %v, want flag missing from help output", err)
 	}
 }
 
