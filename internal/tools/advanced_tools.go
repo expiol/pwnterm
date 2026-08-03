@@ -12,6 +12,7 @@ import (
 
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/services"
+	"autopentest-go/internal/storage"
 	"autopentest-go/internal/types"
 )
 
@@ -114,7 +115,7 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 			}, nil
 		}
 		return &types.ToolResult{
-			Output:    formatSkillInstructions(skill, string(content)),
+			Output:    formatSkillInstructions(skill, string(content), cwd),
 			ToolUseID: skillToolUseID(toolCtx),
 		}, nil
 	}
@@ -129,7 +130,7 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	}, nil
 }
 
-func formatSkillInstructions(skill SkillDefinition, content string) string {
+func formatSkillInstructions(skill SkillDefinition, content, cwd string) string {
 	var b strings.Builder
 	b.WriteString("Skill: ")
 	b.WriteString(skill.Name)
@@ -146,8 +147,30 @@ func formatSkillInstructions(skill SkillDefinition, content string) string {
 		b.WriteString(skill.Path)
 	}
 	b.WriteString("\n\n")
-	b.WriteString(content)
+	b.WriteString(resolveSkillInstructionPaths(skill, content, cwd))
 	return b.String()
+}
+
+func resolveSkillInstructionPaths(skill SkillDefinition, content, cwd string) string {
+	layout := storage.Current()
+	skillDir := filepath.Dir(skill.Path)
+	repositoryDir := filepath.Join(layout.ToolRepositoriesDir, skill.Name)
+
+	replacements := []string{
+		"{{SKILL_DIR}}/../tool-repos/" + skill.Name, repositoryDir,
+		"{{SKILL_DIR}}\\..\\tool-repos\\" + skill.Name, repositoryDir,
+		"{{TOOL_REPOSITORY_DIR}}", repositoryDir,
+		"{{AUTOPENTEST_HOME}}", layout.Home,
+		"{{SKILL_DIR}}", skillDir,
+	}
+	if strings.TrimSpace(cwd) != "" {
+		legacyRepository := filepath.Join(cwd, ".agents", "tool-repos", skill.Name)
+		replacements = append(replacements,
+			legacyRepository, repositoryDir,
+			filepath.ToSlash(legacyRepository), filepath.ToSlash(repositoryDir),
+		)
+	}
+	return strings.NewReplacer(replacements...).Replace(content)
 }
 
 func skillToolUseID(toolCtx *types.ToolContext) string {

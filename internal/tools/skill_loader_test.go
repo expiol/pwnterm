@@ -113,6 +113,67 @@ func TestSkillToolCallReturnsSkillMarkdown(t *testing.T) {
 	}
 }
 
+func TestSkillToolCallResolvesRuntimePathsAndLegacyRepositoryLocations(t *testing.T) {
+	home := t.TempDir()
+	cwd := filepath.Join(t.TempDir(), "project")
+	t.Setenv("AUTOPENTEST_HOME", home)
+
+	name := "autopentest-builtin-httpx"
+	skillDir := filepath.Join(home, "skills", name)
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	legacyRepository := filepath.Join(cwd, ".agents", "tool-repos", name)
+	content := `---
+name: ` + name + `
+description: Probe HTTP services
+---
+
+Skill directory: {{SKILL_DIR}}
+Repository placeholder: {{TOOL_REPOSITORY_DIR}}
+Legacy relative repository: {{SKILL_DIR}}/../tool-repos/` + name + `
+Legacy absolute repository: ` + legacyRepository + `
+`
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	result, err := NewSkillTool().Call(
+		context.Background(),
+		mustSkillJSON(t, map[string]any{"skill_name": name}),
+		&types.ToolContext{
+			ToolUseId: "tool-paths",
+			Options:   types.ToolOptions{Cwd: cwd},
+		},
+		nil,
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Call() error = %v", err)
+	}
+	if result == nil || result.Error != nil {
+		t.Fatalf("result = %#v, want success", result)
+	}
+	output, ok := result.Output.(string)
+	if !ok {
+		t.Fatalf("output type = %T, want string", result.Output)
+	}
+
+	repositoryDir := filepath.Join(home, "tool-repos", name)
+	if strings.Contains(output, "{{SKILL_DIR}}") ||
+		strings.Contains(output, "{{TOOL_REPOSITORY_DIR}}") ||
+		strings.Contains(output, legacyRepository) {
+		t.Fatalf("output retained unresolved or legacy paths:\n%s", output)
+	}
+	if !strings.Contains(output, "Skill directory: "+skillDir) {
+		t.Fatalf("output = %q, want resolved skill directory %q", output, skillDir)
+	}
+	if count := strings.Count(output, repositoryDir); count != 3 {
+		t.Fatalf("repository path count = %d, want 3 in output:\n%s", count, output)
+	}
+}
+
 func TestRegistryDoesNotExposeSecurityToolsAsTopLevelTools(t *testing.T) {
 	registry := NewToolRegistry()
 	if _, ok := registry.Get("Skill"); !ok {
