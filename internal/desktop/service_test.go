@@ -2066,6 +2066,8 @@ func TestToolRepositoryAgentPromptIncludesContract(t *testing.T) {
 		"harmless parser probe",
 		"in its own tool call",
 		"same absolute path",
+		"Prove repository identity",
+		"go version -m",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
@@ -2147,6 +2149,46 @@ func TestToolRepositoryCommandVerificationAcceptsPowerShellResolution(t *testing
 	}
 	if err := verification.Validate("ffuf"); err != nil {
 		t.Fatalf("Validate() error = %v", err)
+	}
+}
+
+func TestToolRepositoryCommandVerificationRequiresRepositoryIdentityEvidence(t *testing.T) {
+	repo := ToolRepository{
+		Name:           "HTTPX",
+		Repository:     "https://github.com/projectdiscovery/httpx.git",
+		RepositoryPath: "/Users/example/repos/httpx",
+	}
+	var verification toolRepositoryCommandVerification
+	for _, event := range []query.ToolCallEvent{
+		{
+			ToolName:  constants.ToolBash,
+			ToolInput: `{"command":"type -a httpx"}`,
+			Output:    "httpx is /Users/example/go/bin/httpx",
+		},
+		{
+			ToolName:  constants.ToolBash,
+			ToolInput: `{"command":"/Users/example/go/bin/httpx -version"}`,
+			Output:    "httpx version v1.9.0",
+		},
+		{
+			ToolName:  constants.ToolBash,
+			ToolInput: `{"command":"/Users/example/go/bin/httpx -sc -h"}`,
+			Output:    "httpx help",
+		},
+	} {
+		verification.Observe(event, "httpx")
+	}
+	if err := verification.ValidateRepositoryIdentity(repo, "httpx"); err == nil {
+		t.Fatal("ValidateRepositoryIdentity() accepted version output without repository identity")
+	}
+
+	verification.Observe(query.ToolCallEvent{
+		ToolName:  constants.ToolBash,
+		ToolInput: `{"command":"go version -m /Users/example/go/bin/httpx"}`,
+		Output:    "path github.com/projectdiscovery/httpx/cmd/httpx",
+	}, "httpx")
+	if err := verification.ValidateRepositoryIdentity(repo, "httpx"); err != nil {
+		t.Fatalf("ValidateRepositoryIdentity() error = %v", err)
 	}
 }
 
