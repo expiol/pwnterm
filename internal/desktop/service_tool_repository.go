@@ -252,11 +252,14 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 }
 
 type toolRepositoryCommandVerification struct {
-	mu       sync.Mutex
-	resolved bool
-	identity bool
-	help     bool
-	parser   bool
+	mu               sync.Mutex
+	resolved         bool
+	resolutionOutput string
+	executable       string
+	executableDrift  bool
+	identity         bool
+	help             bool
+	parser           bool
 }
 
 func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, commandName string) {
@@ -273,28 +276,45 @@ func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, c
 		return
 	}
 
+	segments := toolRepositoryCommandSegments(input.Command)
+	if len(segments) != 1 {
+		return
+	}
+	tokens := toolRepositoryCommandTokens(segments[0])
+	executableIndex := toolRepositoryExecutableIndex(tokens, commandName)
+	if executableIndex < 0 {
+		return
+	}
+
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for _, segment := range toolRepositoryCommandSegments(input.Command) {
-		tokens := toolRepositoryCommandTokens(segment)
-		executableIndex := toolRepositoryExecutableIndex(tokens, commandName)
-		if executableIndex < 0 {
-			continue
-		}
-		if toolRepositoryResolutionCommand(tokens, executableIndex) {
-			v.resolved = true
-		}
-		if toolRepositoryHasArgument(tokens[executableIndex+1:], "-version", "--version", "-v", "version") {
-			v.identity = true
-		}
-		hasHelp := toolRepositoryHasArgument(tokens[executableIndex+1:], "-h", "--help", "help")
-		if hasHelp {
-			v.help = true
-			if toolRepositoryHasParserProbeArgument(tokens[executableIndex+1:]) {
-				v.parser = true
-			}
-		}
+	if toolRepositoryResolutionCommand(tokens, executableIndex) {
+		v.resolved = true
+		v.resolutionOutput += "\n" + strings.TrimSpace(event.Output)
+		return
 	}
+
+	executable := tokens[executableIndex]
+	if !filepath.IsAbs(executable) {
+		return
+	}
+	args := tokens[executableIndex+1:]
+	hasIdentity := toolRepositoryHasArgument(args, "-version", "--version", "-v", "version") &&
+		strings.Contains(strings.ToLower(event.Output), strings.ToLower(commandName))
+	hasHelp := toolRepositoryHasArgument(args, "-h", "--help", "help")
+	hasParser := hasHelp && toolRepositoryHasParserProbeArgument(args)
+	if !hasIdentity && !hasHelp {
+		return
+	}
+	if v.executable == "" {
+		v.executable = filepath.Clean(executable)
+	} else if v.executable != filepath.Clean(executable) {
+		v.executableDrift = true
+		return
+	}
+	v.identity = v.identity || hasIdentity
+	v.help = v.help || hasHelp
+	v.parser = v.parser || hasParser
 }
 
 func (v *toolRepositoryCommandVerification) Validate(commandName string) error {
@@ -304,8 +324,16 @@ func (v *toolRepositoryCommandVerification) Validate(commandName string) error {
 	if !v.resolved {
 		missing = append(missing, "PATH resolution")
 	}
+	if v.executable == "" {
+		missing = append(missing, "absolute executable selection")
+	} else if !strings.Contains(v.resolutionOutput, v.executable) {
+		missing = append(missing, "selected executable in PATH resolution output")
+	}
+	if v.executableDrift {
+		missing = append(missing, "same executable across checks")
+	}
 	if !v.identity {
-		missing = append(missing, "identity/version check")
+		missing = append(missing, "identity/version output")
 	}
 	if !v.help {
 		missing = append(missing, "help check")
@@ -341,7 +369,8 @@ func toolRepositoryCommandTokens(command string) []string {
 
 func toolRepositoryExecutableIndex(tokens []string, commandName string) int {
 	for i, token := range tokens {
-		if strings.EqualFold(filepath.Base(token), commandName) {
+		base := strings.TrimSuffix(filepath.Base(token), ".exe")
+		if strings.EqualFold(base, commandName) {
 			return i
 		}
 	}
@@ -471,8 +500,8 @@ Required workflow:
 1. Create or reuse the repository cache path under the global AutoPentest Go home. If the repository is a remote Git URL, clone it there or fetch/update the existing checkout. If it is a local path, inspect it and copy or reference only what is needed from inside the global repository cache.
 2. If this is a retry or recovery run, first inspect the existing repository cache and any partially-created Skill directory. Continue from files already present instead of deleting them or cloning from scratch.
 3. Read repository docs and manifests: README files, install docs, CLI help, config examples, package/build manifests, autopentest-tool.json, and .autopentest/tool.json when present.
-4. Verify the command with PATH checks and repo-provided CLI help. Explicitly detect command-name collisions with type -a or equivalent, then verify that the selected executable reports the expected project identity and version. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path or an explicit activation-plus-command sequence.
-5. Before documenting flags, check the exact installed version's help output and run a successful harmless parser probe that combines -h/--help with at least one representative non-help flag. You must verify every concrete command example instead of copying syntax from a README, an older release, or an existing Skill. For repeatable enum flags, confirm whether the installed version expects repeated flags or comma-separated values.
+4. Verify the command with PATH checks and repo-provided CLI help. Explicitly detect command-name collisions by running type -a, command -v, Get-Command, or the platform equivalent in its own tool call, then invoke the selected executable by the same absolute path for identity/version and help checks in separate tool calls. Do not combine verification steps with semicolons, newlines, || fallbacks, or a trailing success command. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path.
+5. Before documenting flags, check the exact installed version's help output and run a successful harmless parser probe in its own tool call that combines -h/--help with at least one representative non-help flag. You must verify every concrete command example instead of copying syntax from a README, an older release, or an existing Skill. For repeatable enum flags, confirm whether the installed version expects repeated flags or comma-separated values.
 6. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, target-scope and operational safety boundaries, venv activation/execution notes when Python is involved, and any exact blocked install commands. %s
 7. Add bundled resources only when they are clearly useful, such as concise references or helper scripts derived from repository facts. Avoid generic docs and placeholder files.
 8. Validate discovery by loading or checking that the global Skill tool description lists %s after writing.
