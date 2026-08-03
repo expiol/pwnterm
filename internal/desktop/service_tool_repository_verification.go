@@ -21,6 +21,12 @@ type toolRepositoryCommandVerification struct {
 	help             bool
 	parser           bool
 	probes           [][]string
+	identityProofs   []toolRepositoryIdentityProof
+}
+
+type toolRepositoryIdentityProof struct {
+	executable string
+	output     string
 }
 
 func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, commandName string) {
@@ -64,6 +70,10 @@ func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, c
 		strings.Contains(strings.ToLower(event.Output), strings.ToLower(commandName))
 	hasHelp := toolRepositoryHasArgument(args, "-h", "--help", "help")
 	hasParser := hasHelp && toolRepositoryHasParserProbeArgument(args)
+	v.identityProofs = append(v.identityProofs, toolRepositoryIdentityProof{
+		executable: filepath.Clean(executable),
+		output:     event.Output,
+	})
 	if !hasIdentity && !hasHelp {
 		return
 	}
@@ -109,6 +119,64 @@ func (v *toolRepositoryCommandVerification) Validate(commandName string) error {
 		return fmt.Errorf("tool repository agent did not successfully verify %q: missing %s", commandName, strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+func (v *toolRepositoryCommandVerification) ValidateRepositoryIdentity(repo ToolRepository, commandName string) error {
+	v.mu.Lock()
+	executable := v.executable
+	proofs := append([]toolRepositoryIdentityProof(nil), v.identityProofs...)
+	v.mu.Unlock()
+
+	if executable == "" {
+		return fmt.Errorf("tool repository agent did not select an executable for %q", commandName)
+	}
+	if strings.TrimSpace(repo.RepositoryPath) != "" && pathInsideDir(executable, repo.RepositoryPath) {
+		return nil
+	}
+
+	identityTokens := toolRepositoryIdentityTokens(repo, commandName)
+	for _, proof := range proofs {
+		if filepath.Clean(proof.executable) != executable {
+			continue
+		}
+		output := strings.ToLower(proof.output)
+		for _, token := range identityTokens {
+			if strings.Contains(output, token) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf(
+		"tool repository agent did not prove that %q belongs to %s; inspect binary/package metadata from the selected executable",
+		executable,
+		repo.Repository,
+	)
+}
+
+func toolRepositoryIdentityTokens(repo ToolRepository, commandName string) []string {
+	repository := strings.ToLower(strings.TrimSpace(repo.Repository))
+	repository = strings.TrimSuffix(repository, ".git")
+	repository = strings.TrimSuffix(repository, "/")
+	repository = strings.Replace(repository, "git@", "", 1)
+	repository = strings.Replace(repository, ":", "/", 1)
+
+	parts := strings.FieldsFunc(repository, func(r rune) bool {
+		return r == '/' || r == '\\'
+	})
+	var tokens []string
+	if len(parts) >= 2 {
+		owner := parts[len(parts)-2]
+		name := parts[len(parts)-1]
+		tokens = append(tokens, owner+"/"+name)
+		if owner != strings.ToLower(commandName) && owner != "github.com" && owner != "gitlab.com" {
+			tokens = append(tokens, owner)
+		}
+	}
+	displayName := strings.ToLower(strings.TrimSpace(repo.Name))
+	if displayName != "" && displayName != strings.ToLower(commandName) {
+		tokens = append(tokens, displayName)
+	}
+	return tokens
 }
 
 func (v *toolRepositoryCommandVerification) ValidateSkillExamples(skillPath, commandName string) error {

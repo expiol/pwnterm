@@ -251,6 +251,9 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 	if err := commandVerification.Validate(commandName); err != nil {
 		return err
 	}
+	if err := commandVerification.ValidateRepositoryIdentity(repo, commandName); err != nil {
+		return err
+	}
 	return commandVerification.ValidateSkillExamples(filepath.Join(repo.LocalPath, "SKILL.md"), commandName)
 }
 
@@ -336,7 +339,7 @@ Required workflow:
 1. Create or reuse the repository cache path under the global AutoPentest Go home. If the repository is a remote Git URL, clone it there or fetch/update the existing checkout. If it is a local path, inspect it and copy or reference only what is needed from inside the global repository cache.
 2. If this is a retry or recovery run, first inspect the existing repository cache and any partially-created Skill directory. Continue from files already present instead of deleting them or cloning from scratch.
 3. Read repository docs and manifests: README files, install docs, CLI help, config examples, package/build manifests, autopentest-tool.json, and .autopentest/tool.json when present.
-4. Verify the command with PATH checks and repo-provided CLI help. Explicitly detect command-name collisions by running type -a, command -v, Get-Command, or the platform equivalent in its own tool call, then invoke the selected executable by the same absolute path for identity/version and help checks in separate tool calls. Do not combine verification steps with semicolons, newlines, || fallbacks, or a trailing success command. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path.
+4. Verify the command with PATH checks and repo-provided CLI help. Explicitly detect command-name collisions by running type -a, command -v, Get-Command, or the platform equivalent in its own tool call, then invoke the selected executable by the same absolute path for identity/version and help checks in separate tool calls. Prove repository identity from that exact executable: for Go binaries use go version -m, for Python entry points inspect package/entry-point metadata, and for native builds use repository build metadata or a repo-local executable path. The proof output must contain the repository owner/name, not merely the command name. Do not combine verification steps with semicolons, newlines, || fallbacks, or a trailing success command. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path.
 5. Before documenting flags, check the exact installed version's help output. Put every concrete command example in a language-labelled shell fence. You must verify every concrete command example by running a successful harmless parser probe in its own tool call with the same argument sequence, replacing placeholders with benign values and adding -h/--help. Every example must have its own successful evidence instead of relying on one representative probe. For repeatable enum flags, confirm whether the installed version expects repeated flags or comma-separated values.
 6. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, target-scope and operational safety boundaries, venv activation/execution notes when Python is involved, and any exact blocked install commands. %s
 7. Add bundled resources only when they are clearly useful, such as concise references or helper scripts derived from repository facts. Avoid generic docs and placeholder files.
