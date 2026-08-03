@@ -104,7 +104,7 @@ func (t *PowerShellTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 	}
 	cmd.Env = commandEnvironment(os.Environ())
 
-	output, err := cmd.CombinedOutput()
+	output, err := combinedOutputCapped(cmd, maxCommandOutputBytes)
 	if err != nil {
 		return &types.ToolResult{
 			Output:    string(output),
