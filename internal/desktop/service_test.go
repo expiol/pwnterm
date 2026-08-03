@@ -2139,6 +2139,9 @@ func TestDesktopSystemPromptIncludesWorkflow(t *testing.T) {
 
 func TestDesktopSystemPromptIncludesCommandFailureRecovery(t *testing.T) {
 	got := desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, desktopPromptModes()["analysis"])
+	if !strings.Contains(got, constants.CommandExecutionGuidance) {
+		t.Fatalf("system prompt does not contain shared command execution guidance: %s", got)
+	}
 	for _, want := range []string{
 		"read its stdout/stderr diagnostics",
 		"never repeat the identical failing call",

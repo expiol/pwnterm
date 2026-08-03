@@ -956,14 +956,12 @@ Core operating rules:
 - User-uploaded files may arrive as multimodal content blocks or as extracted text under <uploaded_files>; use the available form and call tools for deeper inspection when needed.
 - When information is insufficient, proceed with reasonable assumptions or clearly state what is missing.
 - When a tool fails, read its stdout/stderr diagnostics, make a focused correction, and never repeat the identical failing call.
-- Before first invoking an installed CLI, resolve it with command -v or type -a and verify its identity and version instead of guessing a path from Skill text.
-- On initial and diagnostic invocations, do not redirect stderr to /dev/null; preserve it until the executable and flag syntax are verified.
-- Keep tool output bounded. For minified or potentially single-line files, use targeted searches, byte counts, or use byte limits such as head -c instead of line-based head/tail output.
+%s
 - Prefer short, single-purpose commands. Isolate embedded scripts and inspect their failure before combining them with more probes.
 - Present security findings with impact, exploitability, evidence, and next offensive step.
 
 Workflow instructions:
-%s`, settings.Cwd, mode.DisplayName, mode.Instructions)
+%s`, settings.Cwd, mode.DisplayName, constants.CommandExecutionGuidance, mode.Instructions)
 }
 
 func (a *Service) desktopSystemPrompt(settings AppSettings, mode desktopPromptMode) string {
