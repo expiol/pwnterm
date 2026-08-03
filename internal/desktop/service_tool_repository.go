@@ -248,7 +248,11 @@ func (a *Service) runToolRepositorySkillAgent(ctx context.Context, repo ToolRepo
 			}
 		}
 	}
-	return commandVerification.Validate(toolRepositoryCommandName(repo))
+	commandName := toolRepositoryCommandName(repo)
+	if err := commandVerification.Validate(commandName); err != nil {
+		return err
+	}
+	return commandVerification.ValidateSkillExamples(filepath.Join(repo.LocalPath, "SKILL.md"), commandName)
 }
 
 type toolRepositoryCommandVerification struct {
@@ -260,6 +264,7 @@ type toolRepositoryCommandVerification struct {
 	identity         bool
 	help             bool
 	parser           bool
+	probes           [][]string
 }
 
 func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, commandName string) {
@@ -315,6 +320,9 @@ func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, c
 	v.identity = v.identity || hasIdentity
 	v.help = v.help || hasHelp
 	v.parser = v.parser || hasParser
+	if hasIdentity || hasHelp {
+		v.probes = append(v.probes, append([]string(nil), args...))
+	}
 }
 
 func (v *toolRepositoryCommandVerification) Validate(commandName string) error {
@@ -345,6 +353,157 @@ func (v *toolRepositoryCommandVerification) Validate(commandName string) error {
 		return fmt.Errorf("tool repository agent did not successfully verify %q: missing %s", commandName, strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+func (v *toolRepositoryCommandVerification) ValidateSkillExamples(skillPath, commandName string) error {
+	data, err := os.ReadFile(skillPath)
+	if err != nil {
+		return fmt.Errorf("read generated Skill examples: %w", err)
+	}
+	examples := toolRepositorySkillExamples(string(data), commandName)
+	if len(examples) == 0 {
+		return fmt.Errorf("generated SKILL.md contains no shell-fenced %s examples", commandName)
+	}
+
+	v.mu.Lock()
+	probes := make([][]string, len(v.probes))
+	for i := range v.probes {
+		probes[i] = append([]string(nil), v.probes[i]...)
+	}
+	v.mu.Unlock()
+
+	for _, example := range examples {
+		signature := toolRepositoryCommandSignature(example.args)
+		verified := false
+		for _, probe := range probes {
+			if toolRepositorySignaturesMatch(signature, toolRepositoryCommandSignature(probe)) {
+				verified = true
+				break
+			}
+		}
+		if !verified {
+			return fmt.Errorf("generated SKILL.md command example was not successfully parser-verified: %s", example.command)
+		}
+	}
+	return nil
+}
+
+type toolRepositorySkillExample struct {
+	command string
+	args    []string
+}
+
+func toolRepositorySkillExamples(content, commandName string) []toolRepositorySkillExample {
+	var examples []toolRepositorySkillExample
+	for _, command := range toolRepositoryShellFenceCommands(content) {
+		for _, segment := range toolRepositoryExampleCommandSegments(command) {
+			tokens := toolRepositoryCommandTokens(segment)
+			executableIndex := toolRepositoryExecutableIndex(tokens, commandName)
+			if executableIndex < 0 {
+				continue
+			}
+			examples = append(examples, toolRepositorySkillExample{
+				command: strings.TrimSpace(segment),
+				args:    append([]string(nil), tokens[executableIndex+1:]...),
+			})
+		}
+	}
+	return examples
+}
+
+func toolRepositoryShellFenceCommands(content string) []string {
+	var commands []string
+	var current strings.Builder
+	inShellFence := false
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			if inShellFence && current.Len() > 0 {
+				commands = append(commands, strings.TrimSpace(current.String()))
+				current.Reset()
+			}
+			if inShellFence {
+				inShellFence = false
+				continue
+			}
+			language := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "```")))
+			switch language {
+			case "bash", "sh", "shell", "zsh", "powershell", "ps1":
+				inShellFence = true
+			}
+			continue
+		}
+		if !inShellFence || trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		continued := strings.HasSuffix(trimmed, `\`) || strings.HasSuffix(trimmed, "`")
+		if continued {
+			trimmed = strings.TrimSpace(trimmed[:len(trimmed)-1])
+		}
+		if current.Len() > 0 {
+			current.WriteByte(' ')
+		}
+		current.WriteString(trimmed)
+		if !continued {
+			commands = append(commands, strings.TrimSpace(current.String()))
+			current.Reset()
+		}
+	}
+	if inShellFence && current.Len() > 0 {
+		commands = append(commands, strings.TrimSpace(current.String()))
+	}
+	return commands
+}
+
+func toolRepositoryExampleCommandSegments(command string) []string {
+	command = strings.ReplaceAll(command, "||", ";")
+	command = strings.ReplaceAll(command, "&&", ";")
+	command = strings.ReplaceAll(command, "|", ";")
+	return strings.FieldsFunc(command, func(r rune) bool {
+		return r == ';' || r == '\n' || r == '\r'
+	})
+}
+
+func toolRepositoryCommandSignature(args []string) []string {
+	signature := make([]string, 0, len(args))
+	for _, arg := range args {
+		arg = strings.TrimSpace(arg)
+		if arg == "" || strings.HasPrefix(arg, "#") {
+			break
+		}
+		if toolRepositoryHasArgument([]string{arg}, "-h", "--help", "help") {
+			continue
+		}
+		if toolRepositoryArgumentIsPlaceholder(arg) {
+			signature = append(signature, "*")
+			continue
+		}
+		if strings.Contains(arg, ">&") || strings.HasPrefix(arg, ">") || strings.HasPrefix(arg, "<") {
+			continue
+		}
+		signature = append(signature, arg)
+	}
+	return signature
+}
+
+func toolRepositoryArgumentIsPlaceholder(arg string) bool {
+	return strings.Contains(arg, "<") ||
+		strings.Contains(arg, ">") ||
+		strings.Contains(arg, "{{") ||
+		strings.HasPrefix(arg, "$") ||
+		(strings.HasPrefix(arg, "[") && strings.HasSuffix(arg, "]"))
+}
+
+func toolRepositorySignaturesMatch(example, probe []string) bool {
+	if len(example) != len(probe) {
+		return false
+	}
+	for i := range example {
+		if example[i] != "*" && example[i] != probe[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func toolRepositoryCommandSegments(command string) []string {
@@ -501,7 +660,7 @@ Required workflow:
 2. If this is a retry or recovery run, first inspect the existing repository cache and any partially-created Skill directory. Continue from files already present instead of deleting them or cloning from scratch.
 3. Read repository docs and manifests: README files, install docs, CLI help, config examples, package/build manifests, autopentest-tool.json, and .autopentest/tool.json when present.
 4. Verify the command with PATH checks and repo-provided CLI help. Explicitly detect command-name collisions by running type -a, command -v, Get-Command, or the platform equivalent in its own tool call, then invoke the selected executable by the same absolute path for identity/version and help checks in separate tool calls. Do not combine verification steps with semicolons, newlines, || fallbacks, or a trailing success command. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path.
-5. Before documenting flags, check the exact installed version's help output and run a successful harmless parser probe in its own tool call that combines -h/--help with at least one representative non-help flag. You must verify every concrete command example instead of copying syntax from a README, an older release, or an existing Skill. For repeatable enum flags, confirm whether the installed version expects repeated flags or comma-separated values.
+5. Before documenting flags, check the exact installed version's help output. Put every concrete command example in a language-labelled shell fence. You must verify every concrete command example by running a successful harmless parser probe in its own tool call with the same argument sequence, replacing placeholders with benign values and adding -h/--help. Every example must have its own successful evidence instead of relying on one representative probe. For repeatable enum flags, confirm whether the installed version expects repeated flags or comma-separated values.
 6. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, target-scope and operational safety boundaries, venv activation/execution notes when Python is involved, and any exact blocked install commands. %s
 7. Add bundled resources only when they are clearly useful, such as concise references or helper scripts derived from repository facts. Avoid generic docs and placeholder files.
 8. Validate discovery by loading or checking that the global Skill tool description lists %s after writing.
