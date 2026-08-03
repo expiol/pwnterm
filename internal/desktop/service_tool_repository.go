@@ -423,9 +423,9 @@ func (a *Service) validateGeneratedToolRepositorySkill(repo ToolRepository) (Too
 		return repo, fmt.Errorf("generated skill name %q does not match expected %q", skill.Name, toolRepositorySkillName(repo))
 	}
 	normalizedContent := strings.ReplaceAll(string(data), `\`, "/")
-	if strings.Contains(normalizedContent, ".agents/tool-repos/") ||
-		strings.Contains(normalizedContent, "{{SKILL_DIR}}/../tool-repos/") {
-		return repo, fmt.Errorf("generated SKILL.md contains a legacy tool repository path; use {{TOOL_REPOSITORY_DIR}}")
+	if strings.Contains(normalizedContent, constants.LegacyProjectToolRepositoryPath) ||
+		strings.Contains(normalizedContent, constants.LegacySkillToolRepositoryPath) {
+		return repo, fmt.Errorf("generated SKILL.md contains a legacy tool repository path; use %s", constants.ToolRepositoryDirectoryPlaceholder)
 	}
 	description, err := tools.NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: settings.Cwd})
 	if err != nil {
@@ -449,6 +449,12 @@ func toolRepositoryAgentPrompt(cwd, home string, repo ToolRepository, mode strin
 	repo = normalizeToolRepository(repo, home)
 	skillName := toolRepositorySkillName(repo)
 	commandName := toolRepositoryCommandName(repo)
+	pathContract := fmt.Sprintf(
+		"Use %s for the current repository cache and %s for bundled Skill resources. Never write project-local %s paths.",
+		constants.ToolRepositoryDirectoryPlaceholder,
+		constants.SkillDirectoryPlaceholder,
+		strings.TrimSuffix(constants.LegacyProjectToolRepositoryPath, "/"),
+	)
 	return fmt.Sprintf(`Create or refresh a globally reusable AutoPentest Go Skill for this security tool repository.
 
 Mode: %s
@@ -467,11 +473,11 @@ Required workflow:
 3. Read repository docs and manifests: README files, install docs, CLI help, config examples, package/build manifests, autopentest-tool.json, and .autopentest/tool.json when present.
 4. Verify the command with PATH checks and repo-provided CLI help. Explicitly detect command-name collisions with type -a or equivalent, then verify that the selected executable reports the expected project identity and version. Build or install when the repository documents a reasonable local install path and permissions allow it. For venv-backed Python tools, prefer the venv executable path or an explicit activation-plus-command sequence.
 5. Before documenting flags, check the exact installed version's help output and run a successful harmless parser probe that combines -h/--help with at least one representative non-help flag. You must verify every concrete command example instead of copying syntax from a README, an older release, or an existing Skill. For repeatable enum flags, confirm whether the installed version expects repeated flags or comma-separated values.
-6. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, target-scope and operational safety boundaries, venv activation/execution notes when Python is involved, and any exact blocked install commands. Use {{TOOL_REPOSITORY_DIR}} for the current repository cache and {{SKILL_DIR}} for bundled Skill resources. Never write project-local .agents/tool-repos paths.
+6. Write %s/SKILL.md with valid YAML frontmatter containing only name and description. The body must include concrete triggers, command usage, install/verification status, repository-specific workflow, target-scope and operational safety boundaries, venv activation/execution notes when Python is involved, and any exact blocked install commands. %s
 7. Add bundled resources only when they are clearly useful, such as concise references or helper scripts derived from repository facts. Avoid generic docs and placeholder files.
 8. Validate discovery by loading or checking that the global Skill tool description lists %s after writing.
 
-Do not create a fixed generic template. The final Skill must reflect the repository contents you inspected.`, mode, repo.Name, repo.Repository, commandName, cwd, repo.RepositoryPath, repo.LocalPath, skillName, repo.LocalPath, skillName)
+Do not create a fixed generic template. The final Skill must reflect the repository contents you inspected.`, mode, repo.Name, repo.Repository, commandName, cwd, repo.RepositoryPath, repo.LocalPath, skillName, repo.LocalPath, pathContract, skillName)
 }
 
 func toolRepositoryStartMessage(mode string) string {
