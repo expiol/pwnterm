@@ -142,11 +142,13 @@ func (v *toolRepositoryCommandVerification) ValidateRepositoryIdentity(repo Tool
 	if executable == "" {
 		return fmt.Errorf("tool repository agent did not select an executable for %q", commandName)
 	}
-	if strings.TrimSpace(repo.RepositoryPath) != "" && pathInsideDir(executable, repo.RepositoryPath) {
+	if !toolRepositoryIsRemote(repo.Repository) &&
+		strings.TrimSpace(repo.RepositoryPath) != "" &&
+		pathInsideDir(executable, repo.RepositoryPath) {
 		return nil
 	}
 
-	identityTokens := toolRepositoryIdentityTokens(repo, commandName)
+	identityTokens := toolRepositoryIdentityTokens(repo)
 	for _, proof := range proofs {
 		if filepath.Clean(proof.executable) != executable {
 			continue
@@ -165,7 +167,7 @@ func (v *toolRepositoryCommandVerification) ValidateRepositoryIdentity(repo Tool
 	)
 }
 
-func toolRepositoryIdentityTokens(repo ToolRepository, commandName string) []string {
+func toolRepositoryIdentityTokens(repo ToolRepository) []string {
 	repository := strings.ToLower(strings.TrimSpace(repo.Repository))
 	repository = strings.TrimSuffix(repository, ".git")
 	repository = strings.TrimSuffix(repository, "/")
@@ -175,20 +177,22 @@ func toolRepositoryIdentityTokens(repo ToolRepository, commandName string) []str
 	parts := strings.FieldsFunc(repository, func(r rune) bool {
 		return r == '/' || r == '\\'
 	})
-	var tokens []string
 	if len(parts) >= 2 {
 		owner := parts[len(parts)-2]
 		name := parts[len(parts)-1]
-		tokens = append(tokens, owner+"/"+name)
-		if owner != strings.ToLower(commandName) && owner != "github.com" && owner != "gitlab.com" {
-			tokens = append(tokens, owner)
+		return []string{owner + "/" + name}
+	}
+	return nil
+}
+
+func toolRepositoryIsRemote(repository string) bool {
+	repository = strings.ToLower(strings.TrimSpace(repository))
+	for _, prefix := range []string{"https://", "http://", "ssh://", "git://", "git@"} {
+		if strings.HasPrefix(repository, prefix) {
+			return true
 		}
 	}
-	displayName := strings.ToLower(strings.TrimSpace(repo.Name))
-	if displayName != "" && displayName != strings.ToLower(commandName) {
-		tokens = append(tokens, displayName)
-	}
-	return tokens
+	return false
 }
 
 func (v *toolRepositoryCommandVerification) ValidateSkillExamples(skillPath, commandName string) error {

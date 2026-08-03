@@ -2086,7 +2086,7 @@ func TestToolRepositoryCommandVerificationRequiresSuccessfulRuntimeEvidence(t *t
 		{
 			ToolName:  constants.ToolBash,
 			ToolInput: `{"command":"/Users/example/go/bin/httpx -version"}`,
-			Output:    "httpx version v1.9.0",
+			Output:    "projectdiscovery.io httpx version v1.9.0",
 		},
 		{
 			ToolName:  constants.ToolBash,
@@ -2168,7 +2168,7 @@ func TestToolRepositoryCommandVerificationRequiresRepositoryIdentityEvidence(t *
 		{
 			ToolName:  constants.ToolBash,
 			ToolInput: `{"command":"/Users/example/go/bin/httpx -version"}`,
-			Output:    "httpx version v1.9.0",
+			Output:    "projectdiscovery.io httpx version v1.9.0",
 		},
 		{
 			ToolName:  constants.ToolBash,
