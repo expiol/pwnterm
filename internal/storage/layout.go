@@ -37,6 +37,7 @@ type Layout struct {
 	ToolRepositoriesDir string
 	PluginsDir          string
 	PluginCacheDir      string
+	ScratchpadDir       string
 	TasksDir            string
 	RulesDir            string
 	GlobalRulesFile     string
@@ -104,6 +105,7 @@ func New(home string) Layout {
 		ToolRepositoriesDir: filepath.Join(home, "tool-repos"),
 		PluginsDir:          filepath.Join(home, "plugins"),
 		PluginCacheDir:      filepath.Join(home, "plugin-cache"),
+		ScratchpadDir:       filepath.Join(home, "scratchpad"),
 		TasksDir:            filepath.Join(home, "tasks"),
 		RulesDir:            filepath.Join(home, "rules"),
 		GlobalRulesFile:     filepath.Join(home, "rules", "global.md"),
@@ -118,7 +120,10 @@ func (l Layout) Ensure() error {
 	if strings.TrimSpace(l.Home) == "" {
 		return fmt.Errorf("autopentest home is empty")
 	}
-	return os.MkdirAll(l.Home, 0700)
+	if err := os.MkdirAll(l.Home, 0700); err != nil {
+		return err
+	}
+	return os.MkdirAll(l.ScratchpadDir, 0700)
 }
 
 // Project returns the centralized layout for cwd's repository/project.

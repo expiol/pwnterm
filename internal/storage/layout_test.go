@@ -26,6 +26,9 @@ func TestCurrentUsesUnifiedHome(t *testing.T) {
 	if layout.SkillsDir != filepath.Join(layout.Home, "skills") {
 		t.Fatalf("SkillsDir = %q", layout.SkillsDir)
 	}
+	if layout.ScratchpadDir != filepath.Join(layout.Home, "scratchpad") {
+		t.Fatalf("ScratchpadDir = %q", layout.ScratchpadDir)
+	}
 }
 
 func TestCurrentHonorsCanonicalHomeOverride(t *testing.T) {
@@ -35,6 +38,20 @@ func TestCurrentHonorsCanonicalHomeOverride(t *testing.T) {
 
 	if got := Current().Home; got != custom {
 		t.Fatalf("Home = %q, want %q", got, custom)
+	}
+}
+
+func TestLayoutEnsureCreatesManagedScratchpad(t *testing.T) {
+	layout := New(filepath.Join(t.TempDir(), "home"))
+	if err := layout.Ensure(); err != nil {
+		t.Fatalf("Ensure() error = %v", err)
+	}
+	info, err := os.Stat(layout.ScratchpadDir)
+	if err != nil {
+		t.Fatalf("Stat() scratchpad error = %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("scratchpad %q is not a directory", layout.ScratchpadDir)
 	}
 }
 

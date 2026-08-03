@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -140,6 +141,24 @@ func TestQueryEngineSystemPromptIncludesPlanRuntimeGuidance(t *testing.T) {
 		"produce a concrete implementation plan",
 		"Use TodoWrite to maintain the planning checklist",
 		"call ExitPlanMode with a user-visible plan_summary",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("system prompt missing %q: %s", want, got)
+		}
+	}
+}
+
+func TestQueryEngineSystemPromptIncludesManagedScratchpadAndBoundedOutputGuidance(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", home)
+
+	engine := NewQueryEngine(QueryEngineConfig{Cwd: t.TempDir()})
+	got := engine.buildSystemPrompt()
+	for _, want := range []string{
+		filepath.Join(home, "scratchpad"),
+		"instead of /tmp",
+		"do not suppress stderr",
+		"head -c",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("system prompt missing %q: %s", want, got)
