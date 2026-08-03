@@ -159,6 +159,8 @@ func resolveSkillInstructionPaths(skill SkillDefinition, content, cwd string) st
 	replacements := []string{
 		constants.LegacySkillToolRepositoryPath + skill.Name, repositoryDir,
 		constants.LegacyWindowsSkillToolRepositoryPath + skill.Name, repositoryDir,
+		constants.LegacyProjectToolRepositoryPath + skill.Name, repositoryDir,
+		constants.LegacyWindowsProjectToolRepositoryPath + skill.Name, repositoryDir,
 		constants.ToolRepositoryDirectoryPlaceholder, repositoryDir,
 		constants.AutoPentestHomePlaceholder, layout.Home,
 		constants.SkillDirectoryPlaceholder, skillDir,
