@@ -111,21 +111,30 @@ func TestBashFailureExplainsSuppressedStderr(t *testing.T) {
 		t.Skip("Bash is not the Windows command tool")
 	}
 
-	result, err := NewBashTool().Call(
-		context.Background(),
-		json.RawMessage(`{"command":"autopentest-command-that-does-not-exist 2>/dev/null"}`),
-		&types.ToolContext{ToolUseId: "bash-stderr"},
-		nil,
-		nil,
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("Bash.Call() error = %v", err)
-	}
-	if result == nil || result.Error == nil {
-		t.Fatalf("Bash.Call() result = %#v, want command error", result)
-	}
-	if !strings.Contains(result.Error.Error(), "retry without stderr suppression") {
-		t.Fatalf("Bash.Call() error = %q, want stderr recovery hint", result.Error)
+	for _, command := range []string{
+		"autopentest-command-that-does-not-exist 2>/dev/null",
+		"autopentest-command-that-does-not-exist 2>/dev/null; false",
+	} {
+		args, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+		result, err := NewBashTool().Call(
+			context.Background(),
+			args,
+			&types.ToolContext{ToolUseId: "bash-stderr"},
+			nil,
+			nil,
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("Bash.Call() error = %v", err)
+		}
+		if result == nil || result.Error == nil {
+			t.Fatalf("Bash.Call() result = %#v, want command error", result)
+		}
+		if !strings.Contains(result.Error.Error(), "retry without stderr suppression") {
+			t.Fatalf("Bash.Call() error = %q, want stderr recovery hint for %q", result.Error, command)
+		}
 	}
 }
