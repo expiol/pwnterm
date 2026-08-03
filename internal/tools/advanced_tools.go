@@ -157,11 +157,11 @@ func resolveSkillInstructionPaths(skill SkillDefinition, content, cwd string) st
 	repositoryDir := filepath.Join(layout.ToolRepositoriesDir, skill.Name)
 
 	replacements := []string{
-		"{{SKILL_DIR}}/../tool-repos/" + skill.Name, repositoryDir,
-		"{{SKILL_DIR}}\\..\\tool-repos\\" + skill.Name, repositoryDir,
-		"{{TOOL_REPOSITORY_DIR}}", repositoryDir,
-		"{{AUTOPENTEST_HOME}}", layout.Home,
-		"{{SKILL_DIR}}", skillDir,
+		constants.LegacySkillToolRepositoryPath + skill.Name, repositoryDir,
+		constants.LegacyWindowsSkillToolRepositoryPath + skill.Name, repositoryDir,
+		constants.ToolRepositoryDirectoryPlaceholder, repositoryDir,
+		constants.AutoPentestHomePlaceholder, layout.Home,
+		constants.SkillDirectoryPlaceholder, skillDir,
 	}
 	if strings.TrimSpace(cwd) != "" {
 		legacyRepository := filepath.Join(cwd, ".agents", "tool-repos", skill.Name)
