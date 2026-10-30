@@ -395,3 +395,37 @@ func TestRecordRetestTool(t *testing.T) {
 		t.Fatal("cross-task retest should fail")
 	}
 }
+
+func TestUntestedAssetsTool(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, _ := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "coverage"})
+	if err := service.Store().SetTaskSession(ctx, task.ID, "session-cov"); err != nil {
+		t.Fatal(err)
+	}
+	tested, _ := service.Store().UpsertAsset(ctx, platform.Asset{TaskID: task.ID, Type: "url", Value: "https://a.example.com", URL: "https://a.example.com"})
+	pending, _ := service.Store().UpsertAsset(ctx, platform.Asset{TaskID: task.ID, Type: "domain", Value: "b.example.com"})
+	if _, err := service.Store().AddTraffic(ctx, platform.Traffic{TaskID: task.ID, Method: "GET", URL: tested.URL, Host: "a.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	var tool types.Tool
+	for _, candidate := range NewPlatformTools(service, "session-cov") {
+		if candidate.Name() == toolUntestedAssets {
+			tool = candidate
+		}
+	}
+	if tool == nil {
+		t.Fatal("list_untested_assets not registered")
+	}
+	result, err := tool.Call(ctx, json.RawMessage(`{}`), &types.ToolContext{ToolUseId: "tu-c"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	output := fmt.Sprint(result.Output)
+	if !strings.Contains(output, "Coverage: 1/2") || !strings.Contains(output, pending.Value) {
+		t.Fatalf("unexpected coverage output: %s", output)
+	}
+	if strings.Contains(output, tested.URL) {
+		t.Fatalf("tested asset should not be listed as untested: %s", output)
+	}
+}

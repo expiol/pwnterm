@@ -158,6 +158,10 @@ export function GetTask(arg1) {
   return window['go']['main']['DesktopApp']['GetTask'](arg1);
 }
 
+export function GetTaskCoverage(arg1) {
+  return window['go']['main']['DesktopApp']['GetTaskCoverage'](arg1);
+}
+
 export function GetTaskDetail(arg1) {
   return window['go']['main']['DesktopApp']['GetTaskDetail'](arg1);
 }
