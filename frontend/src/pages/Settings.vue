@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, isDesktop } from '../lib/bridge.js'
 import { emit } from '../lib/bus.js'
-import { fmtTokens } from '../lib/format.js'
+import { fmtTime, fmtTokens } from '../lib/format.js'
 
 const defaults = {
   provider: 'anthropic',
@@ -118,8 +118,95 @@ async function save() {
 
 onMounted(() => {
   load()
+  loadNotify()
   loadUsage()
 })
+const notifyChannels = ref([])
+const notifyDeliveries = ref([])
+const showNotify = ref(false)
+const notifyBusy = ref(false)
+const notifyForm = reactive({ id: '', name: '', kind: 'webhook', url: '', secret: '', events: ['all'], enabled: true })
+
+const notifyEvents = [
+  { value: 'all', label: '全部事件' },
+  { value: 'approval_requested', label: '审批请求' },
+  { value: 'finding', label: '新发现' },
+  { value: 'report_generated', label: '报告生成' },
+  { value: 'task_done', label: '任务完成' },
+]
+
+async function loadNotify() {
+  try {
+    notifyChannels.value = (await api.ListNotifyChannels()) || []
+    notifyDeliveries.value = (await api.ListNotifyDeliveries(20)) || []
+  } catch {
+    notifyChannels.value = []
+    notifyDeliveries.value = []
+  }
+}
+
+function openNotifyEditor(channel = null) {
+  if (channel) {
+    Object.assign(notifyForm, {
+      id: channel.id, name: channel.name, kind: channel.kind || 'webhook', url: channel.url,
+      secret: channel.secret || '', events: [...(channel.events || ['all'])], enabled: !!channel.enabled,
+    })
+  } else {
+    Object.assign(notifyForm, { id: '', name: '', kind: 'webhook', url: '', secret: '', events: ['all'], enabled: true })
+  }
+  showNotify.value = true
+}
+
+function toggleNotifyEvent(value) {
+  const set = new Set(notifyForm.events)
+  if (set.has(value)) set.delete(value)
+  else set.add(value)
+  if (set.has('all') && value !== 'all') set.delete('all')
+  if (set.size === 0) set.add('all')
+  notifyForm.events = [...set]
+}
+
+async function saveNotify() {
+  if (!notifyForm.name.trim() || !notifyForm.url.trim()) {
+    emit('toast', { message: '名称与 URL 不能为空', kind: 'error' })
+    return
+  }
+  notifyBusy.value = true
+  try {
+    await api.SaveNotifyChannel({
+      id: notifyForm.id, name: notifyForm.name.trim(), kind: notifyForm.kind,
+      url: notifyForm.url.trim(), secret: notifyForm.secret.trim(),
+      events: notifyForm.events, enabled: notifyForm.enabled,
+    })
+    showNotify.value = false
+    await loadNotify()
+    emit('toast', { message: '通知通道已保存' })
+  } catch (err) {
+    emit('toast', { message: `保存失败：${err}`, kind: 'error' })
+  } finally {
+    notifyBusy.value = false
+  }
+}
+
+async function deleteNotify(channel) {
+  if (!window.confirm(`删除通知通道「${channel.name}」？`)) return
+  try {
+    await api.DeleteNotifyChannel(channel.id)
+    await loadNotify()
+  } catch (err) {
+    emit('toast', { message: `删除失败：${err}`, kind: 'error' })
+  }
+}
+
+async function testNotify(channel) {
+  try {
+    await api.TestNotifyChannel(channel)
+    emit('toast', { message: '测试消息已发送' })
+  } catch (err) {
+    emit('toast', { message: `发送失败：${err}`, kind: 'error' })
+  }
+}
+
 </script>
 
 <template>
@@ -295,6 +382,93 @@ onMounted(() => {
             </div>
             <div class="hint" style="margin-top: 10px">所有任务、资产与发现都保存在本机工作区。</div>
           </div>
+
+        <div class="card" style="margin-top: 14px">
+          <div class="row" style="margin-bottom: 10px">
+            <h3 style="margin: 0">通知通道</h3>
+            <span class="hint">审批请求、新发现、报告与任务完成推送到 Webhook / 飞书</span>
+            <div class="spacer" />
+            <button class="btn btn-sm" @click="loadNotify">刷新</button>
+            <button class="btn btn-sm btn-primary" @click="openNotifyEditor()">+ 添加通道</button>
+          </div>
+          <div v-if="!notifyChannels.length" class="hint">还没有通知通道。</div>
+          <div v-else class="list">
+            <div v-for="channel in notifyChannels" :key="channel.id" class="list-item">
+              <span class="badge" :class="channel.enabled ? 'st-done' : 'st-open'">{{ channel.enabled ? '启用' : '停用' }}</span>
+              <span class="tag">{{ channel.kind }}</span>
+              <div style="flex: 1; min-width: 0">
+                <div>{{ channel.name }}</div>
+                <div class="meta" style="overflow-wrap: anywhere">{{ channel.url }}</div>
+                <div class="meta">订阅：{{ (channel.events || []).join(', ') }}</div>
+              </div>
+              <button class="btn btn-sm" @click="testNotify(channel)">测试</button>
+              <button class="btn btn-sm" @click="openNotifyEditor(channel)">编辑</button>
+              <button class="btn btn-sm btn-danger" @click="deleteNotify(channel)">删除</button>
+            </div>
+          </div>
+          <div v-if="notifyDeliveries.length" style="margin-top: 12px">
+            <div class="hint" style="margin-bottom: 6px">最近投递</div>
+            <div class="list">
+              <div v-for="delivery in notifyDeliveries" :key="delivery.id" class="list-item">
+                <span class="badge" :class="delivery.status === 'delivered' ? 'st-done' : 'sev-high'">
+                  {{ delivery.status === 'delivered' ? '成功' : '失败' }}
+                </span>
+                <div style="flex: 1; min-width: 0">
+                  <div class="mono-sm">{{ delivery.event }}</div>
+                  <div class="meta">{{ delivery.error || '—' }}</div>
+                </div>
+                <span class="hint">{{ fmtTime(delivery.createdAt) }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="showNotify" class="modal-backdrop" style="z-index: 60" @click.self="showNotify = false">
+          <div class="modal">
+            <h2>{{ notifyForm.id ? '编辑通知通道' : '添加通知通道' }}</h2>
+            <div class="row" style="gap: 12px">
+              <div class="field" style="flex: 1">
+                <label>名称 *</label>
+                <input v-model="notifyForm.name" class="input" placeholder="安全群机器人" />
+              </div>
+              <div class="field" style="width: 160px">
+                <label>类型</label>
+                <select v-model="notifyForm.kind" class="select">
+                  <option value="webhook">通用 Webhook</option>
+                  <option value="feishu">飞书机器人</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label>Webhook URL *</label>
+              <input v-model="notifyForm.url" class="input mono-sm" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+            </div>
+            <div class="field">
+              <label>签名 Secret（可选）</label>
+              <input v-model="notifyForm.secret" class="input mono-sm" type="password" placeholder="飞书自定义机器人签名密钥" />
+            </div>
+            <div class="field">
+              <label>订阅事件</label>
+              <div class="chips">
+                <span
+                  v-for="item in notifyEvents"
+                  :key="item.value"
+                  class="chip"
+                  :class="{ active: notifyForm.events.includes(item.value) }"
+                  @click="toggleNotifyEvent(item.value)"
+                >{{ item.label }}</span>
+              </div>
+            </div>
+            <label class="row" style="gap: 8px">
+              <input v-model="notifyForm.enabled" type="checkbox" />
+              <span class="hint">启用该通道</span>
+            </label>
+            <div class="modal-foot">
+              <button class="btn" @click="showNotify = false">取消</button>
+              <button class="btn btn-primary" :disabled="notifyBusy" @click="saveNotify">{{ notifyBusy ? '保存中…' : '保存' }}</button>
+            </div>
+          </div>
+        </div>
         </div>
       </div>
     </template>

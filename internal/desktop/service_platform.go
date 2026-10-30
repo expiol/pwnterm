@@ -329,6 +329,7 @@ func (a *Service) CompleteTask(id string) (Task, error) {
 		return Task{}, err
 	}
 	_, _ = svc.RecordActivity(ctx, platform.Activity{TaskID: id, Kind: platform.ActivityTask, Title: "任务标记为完成"})
+	svc.NotifyTaskDone(ctx, id, "operator marked the task done")
 	return updated, nil
 }
 
@@ -449,6 +450,7 @@ func (a *Service) CreateFinding(finding Finding) (Finding, error) {
 	saved, err := svc.Store().CreateFinding(ctx, finding)
 	if err == nil {
 		a.linkFindingGraph(ctx, svc, saved)
+		svc.NotifyFinding(ctx, saved)
 		_, _ = svc.RecordActivity(ctx, platform.Activity{
 			TaskID: saved.TaskID, Kind: platform.ActivityFinding, Title: "新增发现：" + saved.Title,
 			Detail:  saved.Target,

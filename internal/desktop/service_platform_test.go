@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -428,4 +429,49 @@ func TestCaptureRulesReloadIntoRecorder(t *testing.T) {
 	if applied := service.captureService().Rules(); len(applied) != 0 {
 		t.Fatalf("recorder should drop deleted rule: %+v", applied)
 	}
+}
+
+func TestFindingNotificationDelivery(t *testing.T) {
+	service := newPlatformTestService(t)
+	received := make(chan map[string]any, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(body, &payload)
+		received <- payload
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	if _, err := service.SaveNotifyChannel(NotifyChannel{
+		Name: "test hook", Kind: "webhook", URL: server.URL, Events: []string{"finding"}, Enabled: true,
+	}); err != nil {
+		t.Fatalf("save channel: %v", err)
+	}
+	task, err := service.CreateTask(CreateTaskInput{Goal: "notify"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateFinding(Finding{TaskID: task.ID, Title: "RCE", Severity: "critical", Target: "api.example.com"}); err != nil {
+		t.Fatalf("create finding: %v", err)
+	}
+
+	select {
+	case payload := <-received:
+		if payload["event"] != "finding" || payload["severity"] != "critical" {
+			t.Fatalf("unexpected notification: %+v", payload)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("notification was not delivered")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		deliveries, _ := service.ListNotifyDeliveries(10)
+		if len(deliveries) == 1 && deliveries[0].Status == "delivered" {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	deliveries, _ := service.ListNotifyDeliveries(10)
+	t.Fatalf("delivery not recorded: %+v", deliveries)
 }

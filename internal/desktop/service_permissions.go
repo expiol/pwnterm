@@ -166,10 +166,11 @@ func (a *Service) recordPendingApproval(ctx context.Context, request DesktopPerm
 	if a.platform == nil {
 		return
 	}
-	taskID := ""
+	taskID, taskName := "", ""
 	if task, err := a.platform.Store().TaskForSession(ctx, request.SessionID); err == nil {
-		taskID = task.ID
+		taskID, taskName = task.ID, task.Name
 	}
+	a.notifyApproval(request, taskID, taskName)
 	_, _ = a.platform.Store().CreateApproval(ctx, platform.Approval{
 		ID:         request.ID,
 		TaskID:     taskID,

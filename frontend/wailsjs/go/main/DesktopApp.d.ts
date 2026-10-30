@@ -40,6 +40,8 @@ export function DeleteLLMProfile(arg1:string):Promise<void>;
 
 export function DeleteMemory(arg1:string):Promise<void>;
 
+export function DeleteNotifyChannel(arg1:string):Promise<void>;
+
 export function DeleteReport(arg1:string):Promise<void>;
 
 export function DeleteSession(arg1:string):Promise<void>;
@@ -112,6 +114,10 @@ export function ListMCPServers():Promise<Array<desktop.MCPServerInfo>>;
 
 export function ListMemories():Promise<Array<memory.Entry>>;
 
+export function ListNotifyChannels():Promise<Array<platform.NotifyChannel>>;
+
+export function ListNotifyDeliveries(arg1:number):Promise<Array<platform.NotifyDelivery>>;
+
 export function ListReports(arg1:string,arg2:number):Promise<Array<platform.Report>>;
 
 export function ListSessions():Promise<Array<memory.ChatSessionSummary>>;
@@ -160,6 +166,8 @@ export function SaveCaptureRule(arg1:platform.CaptureRule):Promise<platform.Capt
 
 export function SaveLLMProfile(arg1:platform.LLMProfile):Promise<platform.LLMProfile>;
 
+export function SaveNotifyChannel(arg1:platform.NotifyChannel):Promise<platform.NotifyChannel>;
+
 export function SavePermissionRules(arg1:Array<desktop.DesktopPermissionRule>):Promise<void>;
 
 export function SaveSettings(arg1:desktop.AppSettings):Promise<void>;
@@ -193,6 +201,8 @@ export function TestConnection(arg1:desktop.AppSettings):Promise<string>;
 export function TestLLMProfile(arg1:platform.LLMProfile):Promise<string>;
 
 export function TestMemoryEmbedding(arg1:desktop.AppSettings):Promise<memory.FeatureStatus>;
+
+export function TestNotifyChannel(arg1:platform.NotifyChannel):Promise<void>;
 
 export function UndoLatestMemoryBatch():Promise<string>;
 
