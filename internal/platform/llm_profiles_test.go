@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -59,7 +60,7 @@ func TestLLMProfileCRUDAndDefault(t *testing.T) {
 	if err := store.DeleteLLMProfile(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.GetLLMProfile(ctx, first.ID); err != ErrNotFound {
+	if _, err := store.GetLLMProfile(ctx, first.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted profile should be missing, got %v", err)
 	}
 }

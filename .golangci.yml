@@ -28,6 +28,8 @@ linters:
         - G117 # marshaled secret field: settings/token files intentionally persist the API key locally.
         - G118 # context helpers in goroutines: cancels are owned by long-lived task state.
         - G122 # WalkDir path handling: copy stays within the validated .agents tree.
+        - G202 # SQL string concatenation: dynamic WHERE clauses are built from fixed column fragments, values stay bound.
+        - G402 # TLS InsecureSkipVerify: pentest HTTP/replay tools intentionally talk to lab targets with self-signed certs.
         - G204 # subprocess with variable: the tool runs user-directed commands (bash security layer guards these).
         - G301 # dir perms 0755: config/cache dirs are intentionally group-readable.
         - G302 # file perms: append-mode task output files are intentionally 0644.
@@ -51,6 +53,8 @@ linters:
       checks:
         - all
         - -QF1001 # De Morgan's law rewrite (purely stylistic)
+        - -QF1002 # tagged-switch quickfix (readability preference)
+        - -QF1003 # tagged-switch quickfix (readability preference)
         - -ST1000 # package comment presence
         - -ST1003 # Id/Url naming (existing API field names, JSON tags are canonical)
         - -ST1016 # receiver name consistency

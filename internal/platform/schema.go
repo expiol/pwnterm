@@ -6,11 +6,8 @@ import (
 	"fmt"
 )
 
-// platformSchemaVersion is bumped whenever a migration is appended to
-// migrations. Every migration must be idempotent because the whole list is
-// replayed from the recorded version on each open.
-const platformSchemaVersion = 7
-
+// Migrations are append-only and idempotent: each open replays entries newer
+// than the recorded version.
 type migration struct {
 	version int
 	stmts   []string

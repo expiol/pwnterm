@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ncruces/go-sqlite3/driver"
@@ -24,7 +23,6 @@ var ErrNotFound = errors.New("record not found")
 // use: the underlying database is opened with a single connection, matching the
 // memory store's pattern, so writers serialize instead of returning SQLITE_BUSY.
 type Store struct {
-	mu   sync.Mutex
 	db   *sql.DB
 	path string
 }

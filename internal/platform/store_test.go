@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -112,7 +113,7 @@ func TestActivityOrderingAndSessionLookup(t *testing.T) {
 	if err != nil || found.ID != task.ID {
 		t.Fatalf("session lookup: %+v %v", found, err)
 	}
-	if _, err := store.TaskForSession(ctx, "missing"); err != ErrNotFound {
+	if _, err := store.TaskForSession(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 
@@ -163,7 +164,7 @@ func TestApprovalsDecideOnce(t *testing.T) {
 	if decided.Status != ApprovalApproved || decided.DecidedAt == nil || decided.DecidedBy != "operator" {
 		t.Fatalf("decision not recorded: %+v", decided)
 	}
-	if _, err := store.DecideApproval(ctx, approval.ID, ApprovalDenied, "operator", ""); err != ErrNotFound {
+	if _, err := store.DecideApproval(ctx, approval.ID, ApprovalDenied, "operator", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("double decision should fail with ErrNotFound, got %v", err)
 	}
 }
@@ -235,7 +236,7 @@ func TestTrafficReportsAndFindingUpdate(t *testing.T) {
 	if err := store.DeleteTask(ctx, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.GetTask(ctx, task.ID); err != ErrNotFound {
+	if _, err := store.GetTask(ctx, task.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cascade delete failed: %v", err)
 	}
 	if items, _ := store.ListFindings(ctx, FindingFilter{TaskID: task.ID}); len(items) != 0 {

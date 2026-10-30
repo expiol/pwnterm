@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -48,10 +49,10 @@ func TestCaptureRulesCRUDAndMatching(t *testing.T) {
 	if err := store.DeleteCaptureRule(ctx, allow.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.GetCaptureRule(ctx, allow.ID); err != ErrNotFound {
+	if _, err := store.GetCaptureRule(ctx, allow.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted rule still present: %v", err)
 	}
-	if err := store.DeleteCaptureRule(ctx, "missing"); err != ErrNotFound {
+	if err := store.DeleteCaptureRule(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing delete should be ErrNotFound, got %v", err)
 	}
 	if _, err := store.SaveCaptureRule(ctx, CaptureRule{Pattern: "x", Action: "nope"}); err == nil {
