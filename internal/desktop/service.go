@@ -400,6 +400,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	service.streamRunner = service.runStreamTurn
 	service.ensurePlatformSink()
 	service.ensureCaptureSink()
+	service.ensureNotifyHook()
 	service.watchTaskNotifications()
 	return service
 }

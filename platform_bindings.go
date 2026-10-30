@@ -35,6 +35,8 @@ type (
 	FindingRetest   = desktop.FindingRetest
 	MergeResult     = desktop.MergeFindingsResult
 	CaptureRule     = desktop.CaptureRule
+	NotifyChannel   = desktop.NotifyChannel
+	NotifyDelivery  = desktop.NotifyDelivery
 )
 
 // GetWorkspaceStats returns dashboard counters.
@@ -350,4 +352,29 @@ func (a *DesktopApp) SaveCaptureRule(rule CaptureRule) (CaptureRule, error) {
 // DeleteCaptureRule removes a proxy host filter.
 func (a *DesktopApp) DeleteCaptureRule(id string) error {
 	return a.service.DeleteCaptureRule(id)
+}
+
+// ListNotifyChannels returns notification targets.
+func (a *DesktopApp) ListNotifyChannels() ([]NotifyChannel, error) {
+	return a.service.ListNotifyChannels()
+}
+
+// SaveNotifyChannel creates or updates a notification target.
+func (a *DesktopApp) SaveNotifyChannel(channel NotifyChannel) (NotifyChannel, error) {
+	return a.service.SaveNotifyChannel(channel)
+}
+
+// DeleteNotifyChannel removes a notification target.
+func (a *DesktopApp) DeleteNotifyChannel(id string) error {
+	return a.service.DeleteNotifyChannel(id)
+}
+
+// TestNotifyChannel sends a sample event.
+func (a *DesktopApp) TestNotifyChannel(channel NotifyChannel) error {
+	return a.service.TestNotifyChannel(channel)
+}
+
+// ListNotifyDeliveries returns recent delivery attempts.
+func (a *DesktopApp) ListNotifyDeliveries(limit int) ([]NotifyDelivery, error) {
+	return a.service.ListNotifyDeliveries(limit)
 }

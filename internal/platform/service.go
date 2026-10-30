@@ -15,6 +15,7 @@ import (
 type Service struct {
 	store      *Store
 	onActivity func(Activity)
+	onNotify   func(NotifyEvent)
 }
 
 // NewService wraps a store.
@@ -24,6 +25,42 @@ func NewService(store *Store) *Service {
 
 // Store returns the underlying repository.
 func (s *Service) Store() *Store { return s.store }
+
+// SetNotifyHook registers the host notifier invoked for workspace events.
+func (s *Service) SetNotifyHook(hook func(NotifyEvent)) {
+	s.onNotify = hook
+}
+
+func (s *Service) emitNotify(event NotifyEvent) {
+	if s.onNotify != nil {
+		s.onNotify(event)
+	}
+}
+
+// NotifyFinding emits a finding event (used by UI and agent paths alike).
+func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
+	taskName := finding.TaskID
+	if task, err := s.store.GetTask(ctx, finding.TaskID); err == nil {
+		taskName = task.Name
+	}
+	title := fmt.Sprintf("发现 [%s] %s", finding.Severity, finding.Title)
+	s.emitNotify(NotifyEvent{
+		Kind: NotifyEventFinding, Title: title, Text: finding.Target, TaskID: finding.TaskID,
+		TaskName: taskName, Severity: finding.Severity, URL: finding.URL,
+	})
+}
+
+// NotifyTaskDone emits a completion event.
+func (s *Service) NotifyTaskDone(ctx context.Context, taskID, summary string) {
+	taskName := taskID
+	if task, err := s.store.GetTask(ctx, taskID); err == nil {
+		taskName = task.Name
+	}
+	s.emitNotify(NotifyEvent{
+		Kind: NotifyEventTask, Title: "任务完成：" + taskName, Text: summary,
+		TaskID: taskID, TaskName: taskName,
+	})
+}
 
 // SetActivitySink registers a callback invoked for every appended activity.
 // The callback must not block: it is called inline from agent-facing paths.
@@ -71,13 +108,20 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 	if format == "html" {
 		body = renderReportHTML(task, findings, assets)
 	}
-	return s.store.AddReport(ctx, Report{
+	report, err := s.store.AddReport(ctx, Report{
 		TaskID:       taskID,
 		Title:        title,
 		Format:       format,
 		Content:      body,
 		FindingCount: len(findings),
 	})
+	if err == nil {
+		s.emitNotify(NotifyEvent{
+			Kind: NotifyEventReport, Title: "报告已生成：" + task.Name, Text: title,
+			TaskID: taskID, TaskName: task.Name,
+		})
+	}
+	return report, err
 }
 
 // ScopeAllows reports whether target falls inside one of the scope entries.

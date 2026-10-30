@@ -119,8 +119,16 @@ wails build          # 产出 build/bin/autopentest-go.app
 - 录制代理在落库前过滤（普通请求、错误、WebSocket 握手一致）；规则增删即时生效，无需重启代理。
 - 桌面绑定与流量页「主机规则」弹窗；测试覆盖匹配逻辑与真实代理过滤。
 
+### 通知通道（M10，红队方向）
+- `notify_channels` / `notify_deliveries`（schema v7）：通用 Webhook 与飞书自定义机器人；
+  订阅 `all / approval_requested / finding / report_generated / task_done`，可启停。
+- 飞书签名：`HMAC-SHA256(key=timestamp+"\n"+secret, data="")` + base64，时间戳随消息发送。
+- 事件接入：工具审批（异步，不阻塞审批弹窗）、发现写入（UI 与 agent 路径）、报告生成、任务完成/`goal_met`。
+- 投递失败自动重试一次（300ms），每次结果落 `notify_deliveries`；设置页可增删改、测试、查看最近投递。
+- 测试：Webhook 载荷、飞书签名载荷、5xx/非法 URL/未知类型、订阅匹配、通道 CRUD、真实发现事件端到端投递。
+- 版本 2.6.0。
+
 ## 仍可继续（非本次目标）
 
-1. **通知**：审批与高危发现的 Webhook / 飞书推送。
-2. **多智能体**：planner/worker 并发槽（当前为单会话串行推进 + intent 自登记）。
-3. **打磨**：探索图同层角度优化、Dashboard 快捷操作、键盘流、i18n。
+1. **多智能体**：planner/worker 并发槽（当前为单会话串行推进 + intent 自登记）。
+2. **打磨**：探索图同层角度优化、Dashboard 快捷操作、键盘流、i18n。

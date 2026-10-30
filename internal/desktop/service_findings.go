@@ -41,7 +41,7 @@ func (a *Service) RecordFindingRetest(findingID, status, note, trafficID string)
 	label := map[string]string{"fixed": "已修复", "still_vulnerable": "仍可利用", "inconclusive": "无法确定"}[record.Status]
 	_, _ = svc.RecordActivity(ctx, platform.Activity{
 		TaskID: updated.TaskID, Kind: platform.ActivityFinding, Title: "复测：" + updated.Title,
-		Detail: fmt.Sprintf("%s · %s", label, record.Note),
+		Detail:  fmt.Sprintf("%s · %s", label, record.Note),
 		Payload: map[string]any{"findingId": updated.ID, "retestId": record.ID, "result": record.Status},
 	})
 	return updated, nil
@@ -61,7 +61,7 @@ func (a *Service) MergeFindings(primaryID string, duplicateIDs []string) (MergeF
 	if merged > 0 {
 		_, _ = svc.RecordActivity(ctx, platform.Activity{
 			TaskID: primary.TaskID, Kind: platform.ActivityFinding, Title: "归并重复发现：" + primary.Title,
-			Detail: fmt.Sprintf("合并 %d 条重复记录", merged),
+			Detail:  fmt.Sprintf("合并 %d 条重复记录", merged),
 			Payload: map[string]any{"findingId": primary.ID, "merged": merged},
 		})
 	}

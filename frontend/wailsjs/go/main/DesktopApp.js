@@ -70,6 +70,10 @@ export function DeleteMemory(arg1) {
   return window['go']['main']['DesktopApp']['DeleteMemory'](arg1);
 }
 
+export function DeleteNotifyChannel(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteNotifyChannel'](arg1);
+}
+
 export function DeleteReport(arg1) {
   return window['go']['main']['DesktopApp']['DeleteReport'](arg1);
 }
@@ -214,6 +218,14 @@ export function ListMemories() {
   return window['go']['main']['DesktopApp']['ListMemories']();
 }
 
+export function ListNotifyChannels() {
+  return window['go']['main']['DesktopApp']['ListNotifyChannels']();
+}
+
+export function ListNotifyDeliveries(arg1) {
+  return window['go']['main']['DesktopApp']['ListNotifyDeliveries'](arg1);
+}
+
 export function ListReports(arg1, arg2) {
   return window['go']['main']['DesktopApp']['ListReports'](arg1, arg2);
 }
@@ -310,6 +322,10 @@ export function SaveLLMProfile(arg1) {
   return window['go']['main']['DesktopApp']['SaveLLMProfile'](arg1);
 }
 
+export function SaveNotifyChannel(arg1) {
+  return window['go']['main']['DesktopApp']['SaveNotifyChannel'](arg1);
+}
+
 export function SavePermissionRules(arg1) {
   return window['go']['main']['DesktopApp']['SavePermissionRules'](arg1);
 }
@@ -376,6 +392,10 @@ export function TestLLMProfile(arg1) {
 
 export function TestMemoryEmbedding(arg1) {
   return window['go']['main']['DesktopApp']['TestMemoryEmbedding'](arg1);
+}
+
+export function TestNotifyChannel(arg1) {
+  return window['go']['main']['DesktopApp']['TestNotifyChannel'](arg1);
 }
 
 export function UndoLatestMemoryBatch() {

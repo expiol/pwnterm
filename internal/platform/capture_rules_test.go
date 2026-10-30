@@ -58,3 +58,42 @@ func TestCaptureRulesCRUDAndMatching(t *testing.T) {
 		t.Fatal("invalid action should fail")
 	}
 }
+
+func TestNotifyChannelCRUDAndDeliveries(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	channel, err := store.SaveNotifyChannel(ctx, NotifyChannel{
+		Name: "安全群", Kind: "feishu", URL: "https://open.feishu.cn/hook/x", Secret: "s", Events: []string{"finding"}, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("save channel: %v", err)
+	}
+	if channel.ID == "" || !channel.Enabled || len(channel.Events) != 1 {
+		t.Fatalf("unexpected channel: %+v", channel)
+	}
+	channels, err := store.ListNotifyChannels(ctx)
+	if err != nil || len(channels) != 1 || channels[0].Events[0] != "finding" {
+		t.Fatalf("list channels: %+v %v", channels, err)
+	}
+	channel.Enabled = false
+	if _, err := store.SaveNotifyChannel(ctx, channel); err != nil {
+		t.Fatal(err)
+	}
+	channels, _ = store.ListNotifyChannels(ctx)
+	if channels[0].Enabled {
+		t.Fatalf("enabled flag not updated: %+v", channels[0])
+	}
+	if _, err := store.AddNotifyDelivery(ctx, NotifyDelivery{ChannelID: channel.ID, Event: "finding", Status: "failed", Error: "boom"}); err != nil {
+		t.Fatal(err)
+	}
+	deliveries, err := store.ListNotifyDeliveries(ctx, 10)
+	if err != nil || len(deliveries) != 1 || deliveries[0].Status != "failed" {
+		t.Fatalf("deliveries: %+v %v", deliveries, err)
+	}
+	if err := store.DeleteNotifyChannel(ctx, channel.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveNotifyChannel(ctx, NotifyChannel{Name: "x", URL: "not-a-url"}); err == nil {
+		t.Fatal("missing URL scheme validation")
+	}
+}

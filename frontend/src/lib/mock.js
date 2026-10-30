@@ -110,6 +110,8 @@ const captureRules = [
   { id: 'cpr_demo1', pattern: '*.cdn.example.com', action: 'block', note: '静态资源噪声', createdAt: iso(400) },
 ]
 
+const notifyChannels = []
+const notifyDeliveries = []
 const capture = { running: false, addr: '', caCertPath: '', recorded: 0, taskId: '', error: '' }
 const activities = [
   { seq: 1, taskId: 'tsk_demo00000001', kind: 'task', title: '任务开始执行', createdAt: iso(170) },
@@ -383,6 +385,20 @@ export function createMock() {
       capture.taskId = taskId || ''
       return { ...capture }
     },
+    ListNotifyChannels: async () => notifyChannels,
+    SaveNotifyChannel: async (channel) => {
+      const saved = { ...channel, id: channel.id || `ntf_${Math.random().toString(16).slice(2, 10)}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+      const index = notifyChannels.findIndex((item) => item.id === saved.id)
+      if (index >= 0) notifyChannels[index] = saved
+      else notifyChannels.unshift(saved)
+      return saved
+    },
+    DeleteNotifyChannel: async (id) => {
+      const index = notifyChannels.findIndex((item) => item.id === id)
+      if (index >= 0) notifyChannels.splice(index, 1)
+    },
+    TestNotifyChannel: async () => true,
+    ListNotifyDeliveries: async () => notifyDeliveries,
     ListCaptureRules: async () => captureRules,
     SaveCaptureRule: async (rule) => {
       const saved = { ...rule, id: rule.id || `cpr_${Math.random().toString(16).slice(2, 10)}`, createdAt: new Date().toISOString() }

@@ -183,6 +183,48 @@ const (
 	CaptureBlock = "block"
 )
 
+// NotifyChannel is one delivery target for workspace events.
+type NotifyChannel struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Kind      string    `json:"kind"` // webhook | feishu
+	URL       string    `json:"url"`
+	Secret    string    `json:"secret,omitempty"`
+	Events    []string  `json:"events"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// NotifyDelivery records one attempt to deliver an event.
+type NotifyDelivery struct {
+	ID        string    `json:"id"`
+	ChannelID string    `json:"channelId"`
+	Event     string    `json:"event"`
+	Status    string    `json:"status"` // delivered | failed
+	Error     string    `json:"error,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Notification event kinds.
+const (
+	NotifyEventApproval = "approval_requested"
+	NotifyEventFinding  = "finding"
+	NotifyEventReport   = "report_generated"
+	NotifyEventTask     = "task_done"
+)
+
+// NotifyEvent is the payload handed to the host notifier.
+type NotifyEvent struct {
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	Text     string `json:"text,omitempty"`
+	TaskID   string `json:"taskId,omitempty"`
+	TaskName string `json:"taskName,omitempty"`
+	Severity string `json:"severity,omitempty"`
+	URL      string `json:"url,omitempty"`
+}
+
 // CaptureRule filters which hosts the recording proxy keeps. An empty allow
 // list records everything not blocked.
 type CaptureRule struct {

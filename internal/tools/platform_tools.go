@@ -263,6 +263,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		TaskID: taskID, Kind: platform.ActivityFinding, Title: "Agent 记录发现：" + finding.Title,
 		Detail: finding.Target, Payload: map[string]any{"findingId": finding.ID, "severity": finding.Severity},
 	})
+	t.set.service.NotifyFinding(ctx, finding)
 	output := fmt.Sprintf("Finding recorded: %s (%s, id=%s)", finding.Title, finding.Severity, finding.ID)
 	if similar, serr := t.set.service.Store().FindSimilarFindings(ctx, finding.ID, 5); serr == nil && len(similar) > 0 {
 		output += "\nPossible duplicates (ask the operator to merge if confirmed):"
@@ -461,6 +462,7 @@ func (t *goalMetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		TaskID: taskID, Kind: platform.ActivityTask, Title: "目标达成，任务结束",
 		Detail: summary, Payload: map[string]any{"source": "goal_met"},
 	})
+	t.set.service.NotifyTaskDone(ctx, taskID, summary)
 	return &types.ToolResult{
 		Output:    "Task marked done. Unattended continuation stopped.",
 		ToolUseID: toolCtx.ToolUseId,
