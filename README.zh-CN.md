@@ -178,6 +178,8 @@ Flags:
 ./autopentest-go workspace task create --goal "评估 example.com 外部攻击面" --scope example.com
 ./autopentest-go workspace finding list --task tsk_xxx
 ./autopentest-go workspace report generate tsk_xxx --format markdown --out report.md
+./autopentest-go workspace report bundle tsk_xxx --out task.zip
+./autopentest-go workspace report findings-csv tsk_xxx --out findings.csv
 ```
 
 ## 架构

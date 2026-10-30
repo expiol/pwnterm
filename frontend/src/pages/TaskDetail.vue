@@ -17,6 +17,7 @@ import TaskGraph from '../components/TaskGraph.vue'
 const props = defineProps({ taskId: { type: String, default: '' } })
 
 const detail = ref(null)
+const profiles = ref([])
 const loading = ref(true)
 const error = ref('')
 const tab = ref('overview')
@@ -639,6 +640,7 @@ watch(
 
 onMounted(() => {
   load()
+  loadProfiles()
   offs.push(on('activity', scheduleReload))
   offs.push(on('refresh', () => load(true)))
   clock = window.setInterval(() => {
@@ -710,6 +712,18 @@ onUnmounted(() => {
               <span v-if="task.autoRun" class="badge st-running" :title="'已自动推进 ' + (task.autoTurns || 0) + ' 轮'">
                 自动推进 {{ task.autoTurns || 0 }} 轮
               </span>
+              <label v-if="profiles.length && task.status !== 'done'" class="row hint" style="gap: 6px">
+                模型
+                <select
+                  class="select"
+                  style="width: auto; padding: 2px 8px; font-size: 12px"
+                  :value="task.llmProfileId || ''"
+                  @change="changeProfile($event.target.value)"
+                >
+                  <option value="">默认档案</option>
+                  <option v-for="profile in profiles" :key="profile.id" :value="profile.id">{{ profile.name }}</option>
+                </select>
+              </label>
             </div>
           </div>
 

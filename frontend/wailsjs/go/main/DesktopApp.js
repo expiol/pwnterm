@@ -90,12 +90,20 @@ export function ExportEvidence(arg1) {
   return window['go']['main']['DesktopApp']['ExportEvidence'](arg1);
 }
 
+export function ExportFindingsCSV(arg1) {
+  return window['go']['main']['DesktopApp']['ExportFindingsCSV'](arg1);
+}
+
 export function ExportMemories() {
   return window['go']['main']['DesktopApp']['ExportMemories']();
 }
 
 export function ExportReport(arg1) {
   return window['go']['main']['DesktopApp']['ExportReport'](arg1);
+}
+
+export function ExportTaskBundle(arg1) {
+  return window['go']['main']['DesktopApp']['ExportTaskBundle'](arg1);
 }
 
 export function GenerateReport(arg1, arg2) {

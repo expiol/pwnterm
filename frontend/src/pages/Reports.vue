@@ -147,6 +147,12 @@ watch(() => props.taskId, (value) => {
       </select>
       <div class="spacer" />
       <span class="hint">共 {{ reports.length }} 份报告</span>
+      <button class="btn" :disabled="!taskFilter || exporting === 'csv'" :title="taskFilter ? '' : '先选择一个任务'" @click="exportCSV">
+        {{ exporting === 'csv' ? '导出中…' : '导出发现 CSV' }}
+      </button>
+      <button class="btn" :disabled="!taskFilter || exporting === 'zip'" :title="taskFilter ? '' : '先选择一个任务'" @click="exportBundle">
+        {{ exporting === 'zip' ? '导出中…' : '导出任务包 ZIP' }}
+      </button>
       <button class="btn btn-primary" @click="openGenerate">+ 生成报告</button>
       <button class="btn" :disabled="loading" @click="load()">刷新</button>
     </div>
