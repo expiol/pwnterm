@@ -60,3 +60,12 @@ Desktop.ini
 # ===== Logs =====
 *.log
 logs/
+
+# ===== Local refactor scratch =====
+.cache/
+.trash/
+.gocache/
+.gomodcache/
+
+# ===== Engagement data (client material, never commit) =====
+engagements/
