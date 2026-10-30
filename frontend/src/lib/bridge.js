@@ -52,6 +52,7 @@ export const events = {
   chat: 'chat:event',
   permission: 'permission:request',
   activity: 'platform:activity',
+  capture: 'capture:traffic',
   evidence: 'evidence:recorded',
   task: 'task:notification',
 }

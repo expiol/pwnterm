@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { api, isDesktop } from '../lib/bridge.js'
+import { api, events, isDesktop, onEvent } from '../lib/bridge.js'
 import { emit, on } from '../lib/bus.js'
 import { fmtTime, relTime } from '../lib/format.js'
+import CaptureBar from '../components/CaptureBar.vue'
+import ReplayDialog from '../components/ReplayDialog.vue'
 
 const props = defineProps({ taskId: { type: String, default: '' } })
 
@@ -16,6 +18,7 @@ const query = ref('')
 const detail = ref(null)
 const detailLoading = ref(false)
 const clearing = ref(false)
+const replayRow = ref(null)
 
 const taskName = computed(() => Object.fromEntries(tasks.value.map((t) => [t.id, t.name])))
 
@@ -184,12 +187,29 @@ async function clearTaskTraffic() {
   }
 }
 
+let refreshTimer = 0
+function scheduleReload() {
+  window.clearTimeout(refreshTimer)
+  refreshTimer = window.setTimeout(() => load(false), 500)
+}
+
+function openReplay(row) {
+  replayRow.value = row
+}
+
+async function onReplayed(record) {
+  await load(false)
+  if (record) await openDetail(record)
+  replayRow.value = null
+}
+
 let offs = []
 onMounted(() => {
   loadTasks()
   load()
   offs.push(on('refresh', () => load()))
   offs.push(on('activity', () => load(false)))
+  offs.push(onEvent(events.capture, scheduleReload))
 })
 onUnmounted(() => offs.forEach((off) => off && off()))
 
@@ -203,6 +223,7 @@ watch(() => props.taskId, (value) => {
 
 <template>
   <div>
+    <CaptureBar :task-id="taskFilter" />
     <div class="toolbar">
       <select v-model="taskFilter" class="select" style="width: 230px" @change="load()">
         <option value="">全部任务</option>
@@ -293,10 +314,18 @@ watch(() => props.taskId, (value) => {
         <div class="modal-foot">
           <button class="btn btn-danger" @click="remove(detail)">删除记录</button>
           <div class="spacer" />
+          <button class="btn btn-primary" @click="openReplay(detail)">重放请求</button>
           <button class="btn" @click="detail = null">关闭</button>
         </div>
       </div>
     </div>
+
+    <ReplayDialog
+      v-if="replayRow"
+      :traffic="replayRow"
+      @close="replayRow = null"
+      @sent="onReplayed"
+    />
   </div>
 </template>
 

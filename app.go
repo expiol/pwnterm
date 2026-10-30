@@ -86,6 +86,11 @@ func NewDesktopApp() *DesktopApp {
 				wailsruntime.EventsEmit(app.ctx, "platform:activity", activity)
 			}
 		},
+		EmitCaptureTraffic: func(traffic desktop.Traffic) {
+			if app.ctx != nil {
+				wailsruntime.EventsEmit(app.ctx, "capture:traffic", traffic)
+			}
+		},
 	})
 	return app
 }

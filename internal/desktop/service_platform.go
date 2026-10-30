@@ -236,6 +236,11 @@ func (a *Service) StartTask(id string) (Task, error) {
 		TaskID: id, SessionID: sessionID, Kind: platform.ActivityTask, Title: "任务开始执行",
 	})
 	prompt := taskRunPrompt(task)
+	if status := a.CaptureStatus(); status.Running {
+		prompt += fmt.Sprintf("\n本地流量录制代理已启动：%s。命令行工具可直接使用注入的 HTTP(S)_PROXY；"+
+			"访问 HTTPS 目标时若证书校验失败，请加 --cacert %s（curl）或在允许的情况下使用 -k。\n",
+			status.Addr, status.CACertPath)
+	}
 	if _, err := a.SubmitSessionTurn(SessionTurnRequest{SessionID: sessionID, Prompt: prompt}); err != nil {
 		_, _ = svc.Store().SetTaskStatus(ctx, id, platform.TaskFailed)
 		_, _ = svc.RecordActivity(ctx, platform.Activity{

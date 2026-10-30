@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"autopentest-go/internal/capture"
 	"autopentest-go/internal/desktop"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -27,6 +28,8 @@ type (
 	ActivityEvent   = desktop.Activity
 	TaskGraph       = desktop.Graph
 	WorkspaceStats  = desktop.DashboardStats
+	CaptureState    = capture.Status
+	ReplayInput     = capture.ReplayInput
 )
 
 // GetWorkspaceStats returns dashboard counters.
@@ -220,4 +223,29 @@ func (a *DesktopApp) ListTaskActivity(taskID string, afterSeq int64, limit int) 
 // GetTaskGraph returns the exploration graph.
 func (a *DesktopApp) GetTaskGraph(taskID string) (TaskGraph, error) {
 	return a.service.GetTaskGraph(taskID)
+}
+
+// CaptureStatus reports the traffic recording proxy state.
+func (a *DesktopApp) CaptureStatus() CaptureState {
+	return a.service.CaptureStatus()
+}
+
+// StartCapture starts the recording proxy for a task (taskID may be empty).
+func (a *DesktopApp) StartCapture(taskID string, addr string) (CaptureState, error) {
+	return a.service.StartCapture(taskID, addr)
+}
+
+// StopCapture stops the recording proxy.
+func (a *DesktopApp) StopCapture() error {
+	return a.service.StopCapture()
+}
+
+// SetCaptureTask switches which task new exchanges attach to.
+func (a *DesktopApp) SetCaptureTask(taskID string) CaptureState {
+	return a.service.SetCaptureTask(taskID)
+}
+
+// ReplayTraffic re-sends a recorded request and stores the new exchange.
+func (a *DesktopApp) ReplayTraffic(input ReplayInput) (TrafficRecord, error) {
+	return a.service.ReplayTraffic(input)
 }

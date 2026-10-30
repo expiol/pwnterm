@@ -14,6 +14,10 @@ export function AddToolRepository(arg1) {
   return window['go']['main']['DesktopApp']['AddToolRepository'](arg1);
 }
 
+export function CaptureStatus() {
+  return window['go']['main']['DesktopApp']['CaptureStatus']();
+}
+
 export function ClearGoal() {
   return window['go']['main']['DesktopApp']['ClearGoal']();
 }
@@ -238,6 +242,10 @@ export function RemoveToolRepository(arg1) {
   return window['go']['main']['DesktopApp']['RemoveToolRepository'](arg1);
 }
 
+export function ReplayTraffic(arg1) {
+  return window['go']['main']['DesktopApp']['ReplayTraffic'](arg1);
+}
+
 export function RespondApproval(arg1, arg2, arg3) {
   return window['go']['main']['DesktopApp']['RespondApproval'](arg1, arg2, arg3);
 }
@@ -258,6 +266,10 @@ export function SaveSettings(arg1) {
   return window['go']['main']['DesktopApp']['SaveSettings'](arg1);
 }
 
+export function SetCaptureTask(arg1) {
+  return window['go']['main']['DesktopApp']['SetCaptureTask'](arg1);
+}
+
 export function SetGoal(arg1) {
   return window['go']['main']['DesktopApp']['SetGoal'](arg1);
 }
@@ -270,12 +282,20 @@ export function SetToolRepositoryEnabled(arg1, arg2) {
   return window['go']['main']['DesktopApp']['SetToolRepositoryEnabled'](arg1, arg2);
 }
 
+export function StartCapture(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['StartCapture'](arg1, arg2);
+}
+
 export function StartSession() {
   return window['go']['main']['DesktopApp']['StartSession']();
 }
 
 export function StartTask(arg1) {
   return window['go']['main']['DesktopApp']['StartTask'](arg1);
+}
+
+export function StopCapture() {
+  return window['go']['main']['DesktopApp']['StopCapture']();
 }
 
 export function StopSession(arg1) {
