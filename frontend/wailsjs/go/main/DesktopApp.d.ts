@@ -84,6 +84,8 @@ export function GetSettings():Promise<desktop.AppSettings>;
 
 export function GetTask(arg1:string):Promise<platform.Task>;
 
+export function GetTaskCoverage(arg1:string):Promise<platform.TaskCoverage>;
+
 export function GetTaskDetail(arg1:string):Promise<desktop.TaskDetail>;
 
 export function GetTaskGraph(arg1:string):Promise<platform.Graph>;

@@ -432,6 +432,18 @@ export function createMock() {
       return record
     },
     GetTaskGraph: async (taskId) => (taskId === 'tsk_demo00000001' ? graph : { nodes: [], edges: [] }),
+    GetTaskCoverage: async (taskId) => {
+      const taskAssets = assets.filter((asset) => asset.taskId === taskId)
+      const tested = Math.min(taskAssets.length, 1)
+      return {
+        taskId,
+        total: taskAssets.length,
+        tested,
+        untested: Math.max(0, taskAssets.length - tested),
+        ratio: taskAssets.length ? tested / taskAssets.length : 0,
+        untestedAssets: taskAssets.slice(tested),
+      }
+    },
 
     // chat
     StartSession: async () => ({ id: `session-mock-${Date.now()}`, title: '新会话', messages: [] }),

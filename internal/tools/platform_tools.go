@@ -16,15 +16,16 @@ import (
 // passes an explicit task_id.
 
 const (
-	toolReportFinding = "report_finding"
-	toolInsertAssets  = "insert_assets"
-	toolListFindings  = "list_findings"
-	toolListAssets    = "list_assets"
-	toolRecordFact    = "record_fact"
-	toolGoalMet       = "goal_met"
-	toolAddIntent     = "add_intent"
-	toolUpdateIntent  = "update_intent"
-	toolRecordRetest  = "record_retest"
+	toolReportFinding  = "report_finding"
+	toolInsertAssets   = "insert_assets"
+	toolListFindings   = "list_findings"
+	toolListAssets     = "list_assets"
+	toolRecordFact     = "record_fact"
+	toolGoalMet        = "goal_met"
+	toolAddIntent      = "add_intent"
+	toolUpdateIntent   = "update_intent"
+	toolRecordRetest   = "record_retest"
+	toolUntestedAssets = "list_untested_assets"
 )
 
 type platformToolset struct {
@@ -71,6 +72,8 @@ func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool 
 		&updateIntentTool{BaseTool: newPlatformBase(toolUpdateIntent,
 			"Update an intent's status (open|running|done|blocked) after finishing or hitting a wall. Use the intent id returned by add_intent.", updateIntentSchema()), set: set},
 		newHTTPRequestTool(set),
+		&untestedAssetsTool{BaseTool: newPlatformBase(toolUntestedAssets,
+			"List task assets with no recorded traffic or findings yet. Use it to pick the next highest-value target instead of re-testing covered assets.", untestedAssetsSchema()), set: set},
 		newAddTaskScopeTool(set),
 		&recordRetestTool{BaseTool: newPlatformBase(toolRecordRetest,
 			"Record a retest result for a finding (still_vulnerable|fixed|inconclusive). Updates the finding status and keeps the verification history.", recordRetestSchema()), set: set},
@@ -141,6 +144,15 @@ func insertAssetsSchema() map[string]any {
 			},
 		},
 		"required": []string{"assets"},
+	}
+}
+
+func untestedAssetsSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"limit": map[string]any{"type": "integer", "description": "max assets to list (default 20)"},
+		},
 	}
 }
 
@@ -630,4 +642,57 @@ func (t *recordRetestTool) Call(ctx context.Context, args json.RawMessage, toolC
 			updated.Title, record.Status, updated.Status, updated.RetestCount),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
+}
+
+type untestedAssetsTool struct {
+	*BaseTool
+	set *platformToolset
+}
+
+func (t *untestedAssetsTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		TaskID string `json:"task_id"`
+		Limit  int    `json:"limit"`
+	}
+	_ = json.Unmarshal(args, &input)
+	taskID, err := t.set.resolveTask(input.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	coverage, err := t.set.service.Store().TaskCoverage(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	limit := input.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Coverage: %d/%d assets touched (%.0f%%), %d untested.\n",
+		coverage.Tested, coverage.Total, coverage.Ratio*100, coverage.Untested)
+	if coverage.Untested == 0 {
+		b.WriteString("Every recorded asset already has traffic or a finding.")
+		return &types.ToolResult{Output: b.String(), ToolUseID: toolCtx.ToolUseId}, nil
+	}
+	b.WriteString("Untested assets:\n")
+	shown := 0
+	for _, asset := range coverage.UntestedAssets {
+		if shown >= limit {
+			break
+		}
+		value := asset.URL
+		if value == "" {
+			value = asset.Value
+		}
+		source := asset.Source
+		if source == "" {
+			source = "-"
+		}
+		fmt.Fprintf(&b, "- [%s] %s (%s, source=%s)\n", asset.Type, value, asset.Title, source)
+		shown++
+	}
+	if coverage.Untested > shown {
+		fmt.Fprintf(&b, "... %d more\n", coverage.Untested-shown)
+	}
+	return &types.ToolResult{Output: b.String(), ToolUseID: toolCtx.ToolUseId}, nil
 }

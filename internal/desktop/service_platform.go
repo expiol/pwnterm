@@ -13,6 +13,7 @@ import (
 
 // Workspace-facing aliases keep the Wails binding surface in one place.
 type (
+	Coverage         = platform.TaskCoverage
 	Task             = platform.Task
 	TaskStats        = platform.TaskStats
 	TaskFilter       = platform.TaskFilter
@@ -383,6 +384,7 @@ func taskRunPrompt(task Task) string {
    - 当目标达成、或没有新的高价值动作可做时，调用 goal_met 给出结论并结束任务。
    - 开始一项具体验证前，用 add_intent 记录意图；完成或受阻后用 update_intent 更新状态。
    - 对外请求优先用 http_request（自动记录流量、强制授权范围）；需要扩展范围时用 add_task_scope 申请。
+   - 规划下一步时先用 list_untested_assets 看未触达资产，避免重复测试已覆盖目标。
 5. 遇到需要人工确认的高风险操作时停下来说明，等待审批。
 6. 结束时给出结论：已验证的问题、影响、复现要点与修复建议。
 `)
@@ -679,6 +681,15 @@ func (a *Service) ListActivity(taskID string, afterSeq int64, limit int) ([]Acti
 	return svc.Store().ListActivity(a.platformCtx(), taskID, afterSeq, limit)
 }
 
+// GetTaskCoverage reports which assets already saw traffic or findings.
+func (a *Service) GetTaskCoverage(taskID string) (Coverage, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Coverage{}, err
+	}
+	return svc.Store().TaskCoverage(a.platformCtx(), taskID)
+}
+
 // GetTaskGraph returns the exploration graph.
 func (a *Service) GetTaskGraph(taskID string) (Graph, error) {
 	svc, err := a.platformRef()
@@ -794,7 +805,7 @@ func autoContinuePrompt(task platform.Task, turn, limit int) string {
 	fmt.Fprintf(&b, "当前进度：资产 %d，发现 %d（严重 %d / 高危 %d / 中危 %d）。\n\n",
 		task.Stats.Assets, task.Stats.Findings, task.Stats.Critical, task.Stats.High, task.Stats.Medium)
 	b.WriteString(`要求：
-1. 先回顾工作区（list_findings / list_assets）与上一轮结论，避免重复劳动。
+1. 先回顾工作区（list_findings / list_assets / list_untested_assets）与上一轮结论，避免重复劳动。
 2. 用 add_intent 记录本轮要做的具体验证，完成后用 update_intent 标记 done/blocked；
    把结果用 report_finding / insert_assets / record_fact 写回。
 3. 若目标已达成、或剩余动作价值不高，调用 goal_met 给出结论并结束任务。

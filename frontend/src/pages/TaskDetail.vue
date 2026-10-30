@@ -18,6 +18,7 @@ const props = defineProps({ taskId: { type: String, default: '' } })
 
 const detail = ref(null)
 const profiles = ref([])
+const coverage = ref(null)
 const scopeEditor = ref(false)
 const scopeDraft = ref('')
 const scopeBusy = ref(false)
@@ -84,6 +85,11 @@ async function load(silent = false) {
     if (seq !== loadSeq) return
     if (!data || !data.task) throw new Error('任务不存在或已被删除')
     detail.value = normalizeDetail(data)
+    api.GetTaskCoverage(props.taskId)
+      .then((result) => {
+        if (seq === loadSeq) coverage.value = result
+      })
+      .catch(() => {})
     error.value = ''
   } catch (err) {
     if (seq !== loadSeq) return
@@ -863,6 +869,40 @@ onUnmounted(() => {
               <span class="hint">{{ segment.label }}</span>
               <strong style="font-variant-numeric: tabular-nums">{{ segment.value }}</strong>
             </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="margin-bottom: 12px">
+            <h3 style="margin: 0">资产覆盖</h3>
+            <div class="spacer" />
+            <span class="hint" v-if="coverage">
+              {{ coverage.tested }}/{{ coverage.total }} 已触达 · {{ Math.round((coverage.ratio || 0) * 100) }}%
+            </span>
+            <span class="hint" v-else>—</span>
+          </div>
+          <div class="severity-bar">
+            <span :style="{ width: `${Math.round((coverage?.ratio || 0) * 100)}%`, background: 'var(--accent)' }" />
+          </div>
+          <div class="row wrap" style="margin-top: 12px; gap: 16px">
+            <span class="hint">已测试 <strong>{{ coverage?.tested || 0 }}</strong></span>
+            <span class="hint">未测试 <strong>{{ coverage?.untested || 0 }}</strong></span>
+            <span class="hint">资产总数 <strong>{{ coverage?.total || 0 }}</strong></span>
+          </div>
+          <div v-if="coverage?.untestedAssets?.length" style="margin-top: 10px">
+            <div class="hint" style="margin-bottom: 4px">下一步候选（未触达）</div>
+            <div class="list">
+              <div v-for="asset in coverage.untestedAssets.slice(0, 5)" :key="asset.id" class="list-item">
+                <span class="tag">{{ asset.type }}</span>
+                <div style="flex: 1; min-width: 0">
+                  <div class="mono-sm" style="overflow-wrap: anywhere">{{ asset.url || asset.value }}</div>
+                </div>
+                <span class="hint">{{ asset.title || '—' }}</span>
+              </div>
+            </div>
+          </div>
+          <div v-else-if="coverage" class="hint" style="margin-top: 10px">
+            所有资产都有流量或发现记录。
           </div>
         </div>
 

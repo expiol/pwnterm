@@ -37,6 +37,7 @@ type (
 	CaptureRule     = desktop.CaptureRule
 	NotifyChannel   = desktop.NotifyChannel
 	NotifyDelivery  = desktop.NotifyDelivery
+	Coverage        = desktop.Coverage
 )
 
 // GetWorkspaceStats returns dashboard counters.
@@ -377,4 +378,9 @@ func (a *DesktopApp) TestNotifyChannel(channel NotifyChannel) error {
 // ListNotifyDeliveries returns recent delivery attempts.
 func (a *DesktopApp) ListNotifyDeliveries(limit int) ([]NotifyDelivery, error) {
 	return a.service.ListNotifyDeliveries(limit)
+}
+
+// GetTaskCoverage reports tested vs untested assets.
+func (a *DesktopApp) GetTaskCoverage(taskID string) (Coverage, error) {
+	return a.service.GetTaskCoverage(taskID)
 }
