@@ -43,7 +43,38 @@
 - **事件分诊** —— 收集上下文、保全证据、运行可复现检查，并跨轮次维护调查状态。
 - **报告撰写** —— 基于会话上下文与证据生成清晰的技术发现。
 - **受控执行** —— 每一次编辑、外部访问与工具调用都经过本地权限模型、沙箱策略与审计日志。
+- **评估工作区** —— 任务、资产、发现、证据、审批、流量与报告落在同一个本地工作区，跨会话可追溯。
 - **可扩展设计** —— 从 `~/.autopentest-go/skills/` 加载全局技能、连接 MCP server、管理本地工具仓库。
+
+## 评估工作区
+
+桌面端围绕「任务（一次授权评估）」组织全部产出，页面与数据一一对应：
+
+| 页面 | 作用 |
+| --- | --- |
+| 总览 | 任务/资产/发现/待审批计数、风险分布、最近任务与发现 |
+| 任务 | 任务列表与创建；启动、暂停、继续、停止；进入任务工作台 |
+| 任务详情 | 概览、活动流、探索图、发现、资产、流量、审批、报告、证据 |
+| 发现 | 跨任务筛选、编辑、导出；按严重级别与状态管理 |
+| 资产 | 已发现的域名/IP/URL/服务，去重并可追溯 |
+| 流量 | 记录的 HTTP 交互，查看请求与响应原文 |
+| 审批 | 高风险工具调用的人工决策队列（允许/拒绝） |
+| 报告 | 一键生成 Markdown / HTML 评估报告 |
+| 对话 | 与智能体的实时会话：流式文本、工具卡片、审批卡片 |
+
+智能体通过内置工具 `report_finding`、`insert_assets`、`list_findings`、`list_assets`、`record_fact`
+把结果写回工作区，而不是只停留在聊天记录里。
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/refactor/dashboard.png" alt="总览" /><br /><sub><b>总览</b> —— 任务/资产/发现/审批与风险分布。</sub></td>
+    <td width="50%"><img src="docs/images/refactor/task-detail.png" alt="任务详情" /><br /><sub><b>任务详情</b> —— 活动流、探索图与风险分布。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/refactor/findings.png" alt="发现" /><br /><sub><b>发现</b> —— 跨任务筛选、编辑与导出。</sub></td>
+    <td width="50%"><img src="docs/images/refactor/approvals.png" alt="审批" /><br /><sub><b>审批</b> —— 高风险工具调用的人工决策。</sub></td>
+  </tr>
+</table>
 
 ## 运行截图
 
@@ -130,6 +161,12 @@ Flags:
 
 # 查看已配置的 MCP server
 ./autopentest-go mcp list
+
+# 工作区：无头查看与生成报告
+./autopentest-go workspace task list
+./autopentest-go workspace task create --goal "评估 example.com 外部攻击面" --scope example.com
+./autopentest-go workspace finding list --task tsk_xxx
+./autopentest-go workspace report generate tsk_xxx --format markdown --out report.md
 ```
 
 ## 架构
@@ -222,6 +259,7 @@ go run ./cmd/cli --help
 ├── settings.json                 桌面设置
 ├── config.json                   CLI / API 配置
 ├── usage.db                      会话、记忆与证据数据库
+├── platform.db                   工作区：任务/资产/发现/审批/流量/报告/活动流
 ├── audit.log                     审计日志
 ├── skills/                       已启用的全局 Skills
 ├── disabled-skills/              已停用的 Skills
@@ -279,6 +317,8 @@ CI 会在每次 push 与 pull request 上运行构建、测试（含覆盖率）
 ```text
 app.go, main.go        Wails 桌面入口
 cmd/cli/               Cobra CLI 入口
+internal/platform/     工作区领域（任务/资产/发现/证据/审批/流量/报告/活动流/探索图）
+frontend/src/pages/     Vue 3 页面（总览/任务/发现/资产/流量/审批/报告/对话/设置）
 internal/agentloop/    共享回合引擎
 internal/api/          模型 provider client
 internal/tools/        内置工具实现

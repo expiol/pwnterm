@@ -1284,6 +1284,19 @@ func (a *Service) mirrorChatToActivity(sessionID string, message ChatMessage) {
 	}
 	activity.TaskID = task.ID
 	_, _ = a.platform.RecordActivity(context.Background(), activity)
+
+	// Tool output is also kept as content-addressed evidence so the 证据 tab
+	// and reports can reference the original observation.
+	if message.Type == "tool" && strings.TrimSpace(message.Content) != "" {
+		content := message.Content
+		if runes := []rune(content); len(runes) > 64*1024 {
+			content = string(runes[:64*1024]) + "\n...[truncated]"
+		}
+		_, _ = a.platform.Store().AddEvidence(context.Background(), platform.Evidence{
+			TaskID: task.ID, SessionID: sessionID, Kind: platform.EvidenceCommand,
+			Title: message.ToolName, Content: content,
+		})
+	}
 }
 
 func nonEmpty(value, fallback string) string {

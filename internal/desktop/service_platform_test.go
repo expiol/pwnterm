@@ -116,3 +116,45 @@ func TestPlatformApprovalQueue(t *testing.T) {
 		t.Fatal("second decision should fail")
 	}
 }
+
+func TestChatEventsMirrorIntoTaskTimeline(t *testing.T) {
+	service := newPlatformTestService(t)
+	task, err := service.CreateTask(CreateTaskInput{Goal: "mirror events"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := service.memory.StartSession()
+	if err := service.platform.Store().SetTaskSession(context.Background(), task.ID, session.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	service.emitChatEventForSession(session.ID, ChatMessage{
+		Type: "tool_call", TurnID: "turn-1", ToolName: "Bash",
+		ToolUseID: "tu-1", ToolInput: `{"command":"nmap -sV example.com"}`, Content: "Calling Bash",
+	})
+	service.emitChatEventForSession(session.ID, ChatMessage{
+		Type: "tool", TurnID: "turn-1", ToolName: "Bash", ToolUseID: "tu-1", Content: "22/tcp open ssh",
+	})
+	service.emitChatEventForSession(session.ID, ChatMessage{
+		Type: "text", TurnID: "turn-1", Role: "assistant", Content: "发现 22 端口开放",
+	})
+	// Deltas must not be mirrored (token-level noise).
+	service.emitChatEventForSession(session.ID, ChatMessage{Type: "delta", TurnID: "turn-1", Content: "..."})
+
+	items, err := service.ListActivity(task.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, messages := 0, 0
+	for _, item := range items {
+		switch item.Kind {
+		case "tool":
+			tools++
+		case "message":
+			messages++
+		}
+	}
+	if tools != 2 || messages != 1 {
+		t.Fatalf("expected 2 tool + 1 message activity, got %d/%d (%+v)", tools, messages, items)
+	}
+}

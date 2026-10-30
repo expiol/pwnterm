@@ -89,6 +89,11 @@ func (a *DesktopApp) StopTask(id string) (Task, error) {
 	return a.service.StopTask(id)
 }
 
+// CompleteTask marks a task as done.
+func (a *DesktopApp) CompleteTask(id string) (Task, error) {
+	return a.service.CompleteTask(id)
+}
+
 // ListAssets returns discovered assets.
 func (a *DesktopApp) ListAssets(taskID string, query string, limit int) ([]Asset, error) {
 	return a.service.ListAssets(taskID, query, limit)

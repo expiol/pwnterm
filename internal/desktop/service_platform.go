@@ -296,6 +296,28 @@ func (a *Service) ResumeTask(id string) (Task, error) {
 	return updated, nil
 }
 
+// CompleteTask marks an engagement as done (goal achieved or review finished).
+func (a *Service) CompleteTask(id string) (Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Task{}, err
+	}
+	ctx := a.platformCtx()
+	task, err := svc.Store().GetTask(ctx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if task.SessionID != "" {
+		_ = a.StopSession(task.SessionID)
+	}
+	updated, err := svc.Store().SetTaskStatus(ctx, id, platform.TaskDone)
+	if err != nil {
+		return Task{}, err
+	}
+	_, _ = svc.RecordActivity(ctx, platform.Activity{TaskID: id, Kind: platform.ActivityTask, Title: "任务标记为完成"})
+	return updated, nil
+}
+
 // StopTask cancels the turn and marks the engagement stopped.
 func (a *Service) StopTask(id string) (Task, error) {
 	svc, err := a.platformRef()
@@ -336,8 +358,13 @@ func taskRunPrompt(task Task) string {
 1. 先规划攻击面（资产、服务、入口），再逐步验证；每一步说明意图与依据。
 2. 只对授权范围内的目标发起请求；范围外目标一律跳过并说明原因。
 3. 证据优先：保留命令、请求/响应关键片段，便于后续复核。
-4. 遇到需要人工确认的高风险操作时停下来说明，等待审批。
-5. 结束时给出结论：已验证的问题、影响、复现要点与修复建议。
+4. 把结果写入工作区，而不是只留在对话里：
+   - 发现资产用 insert_assets 记录；
+   - 经验证或高置信度的问题用 report_finding 记录（含复现与修复建议）；
+   - 关键事实/结论用 record_fact 记录；
+   - 需要回顾时用 list_findings / list_assets 查询，避免重复。
+5. 遇到需要人工确认的高风险操作时停下来说明，等待审批。
+6. 结束时给出结论：已验证的问题、影响、复现要点与修复建议。
 `)
 	return b.String()
 }
@@ -500,7 +527,7 @@ func (a *Service) RespondApproval(id, decision, feedback string) (Approval, erro
 	if decision != platform.ApprovalApproved && decision != platform.ApprovalDenied {
 		return Approval{}, fmt.Errorf("decision must be approved or denied")
 	}
-	approval, err := svc.Store().DecideApproval(ctx, id, decision, "operator")
+	approval, err := svc.Store().DecideApproval(ctx, id, decision, "operator", feedback)
 	if err != nil {
 		return Approval{}, err
 	}

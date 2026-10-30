@@ -199,6 +199,7 @@ type Approval struct {
 	RiskReason string     `json:"riskReason,omitempty"`
 	Status     string     `json:"status"`
 	Decision   string     `json:"decision,omitempty"`
+	Feedback   string     `json:"feedback,omitempty"`
 	DecidedBy  string     `json:"decidedBy,omitempty"`
 	DecidedAt  *time.Time `json:"decidedAt,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`

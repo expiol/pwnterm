@@ -22,6 +22,10 @@ export function ClearProjectMemories() {
   return window['go']['main']['DesktopApp']['ClearProjectMemories']();
 }
 
+export function CompleteTask(arg1) {
+  return window['go']['main']['DesktopApp']['CompleteTask'](arg1);
+}
+
 export function CreateCronTask(arg1) {
   return window['go']['main']['DesktopApp']['CreateCronTask'](arg1);
 }
