@@ -714,7 +714,7 @@ func (s *Store) CreateApproval(ctx context.Context, approval Approval) (Approval
 	}
 	if approval.ToolUseID != "" {
 		row := s.db.QueryRowContext(ctx, `SELECT id, task_id, session_id, turn_id, tool_use_id, tool_name,
-			tool_input, risk_level, risk_reason, status, decision, decided_by, decided_at, created_at
+			tool_input, risk_level, risk_reason, status, decision, feedback, decided_by, decided_at, created_at
 			FROM approvals WHERE tool_use_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1`,
 			approval.ToolUseID, approval.SessionID)
 		got, err := scanApproval(row)
@@ -727,11 +727,12 @@ func (s *Store) CreateApproval(ctx context.Context, approval Approval) (Approval
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO approvals
 		(id, task_id, session_id, turn_id, tool_use_id, tool_name, tool_input, risk_level, risk_reason,
-		 status, decision, decided_by, decided_at, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 status, decision, feedback, decided_by, decided_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		approval.ID, approval.TaskID, approval.SessionID, approval.TurnID, approval.ToolUseID,
 		approval.ToolName, approval.ToolInput, approval.RiskLevel, approval.RiskReason, approval.Status,
-		approval.Decision, approval.DecidedBy, msPtr(approval.DecidedAt), ms(approval.CreatedAt)); err != nil {
+		approval.Decision, approval.Feedback, approval.DecidedBy, msPtr(approval.DecidedAt),
+		ms(approval.CreatedAt)); err != nil {
 		return Approval{}, err
 	}
 	return approval, nil
@@ -752,7 +753,7 @@ func (s *Store) ListApprovals(ctx context.Context, taskID, status string, limit 
 	}
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, session_id, turn_id, tool_use_id, tool_name,
-		tool_input, risk_level, risk_reason, status, decision, decided_by, decided_at, created_at
+		tool_input, risk_level, risk_reason, status, decision, feedback, decided_by, decided_at, created_at
 		FROM approvals WHERE `+strings.Join(clauses, " AND ")+
 		` ORDER BY created_at DESC LIMIT ?`, args...)
 	if err != nil {
@@ -770,8 +771,9 @@ func (s *Store) ListApprovals(ctx context.Context, taskID, status string, limit 
 	return items, rows.Err()
 }
 
-// DecideApproval records approve/deny for a pending approval.
-func (s *Store) DecideApproval(ctx context.Context, id, decision, by string) (Approval, error) {
+// DecideApproval records approve/deny (plus optional operator feedback) for a
+// pending approval.
+func (s *Store) DecideApproval(ctx context.Context, id, decision, by, feedback string) (Approval, error) {
 	status := ApprovalDenied
 	if decision == ApprovalApproved {
 		status = ApprovalApproved
@@ -779,9 +781,9 @@ func (s *Store) DecideApproval(ctx context.Context, id, decision, by string) (Ap
 	if decision != ApprovalApproved && decision != ApprovalDenied {
 		return Approval{}, fmt.Errorf("invalid approval decision %q", decision)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE approvals SET status = ?, decision = ?, decided_by = ?,
-		decided_at = ? WHERE id = ? AND status = ?`,
-		status, decision, by, ms(time.Now()), id, ApprovalPending)
+	res, err := s.db.ExecContext(ctx, `UPDATE approvals SET status = ?, decision = ?, feedback = ?,
+		decided_by = ?, decided_at = ? WHERE id = ? AND status = ?`,
+		status, decision, strings.TrimSpace(feedback), by, ms(time.Now()), id, ApprovalPending)
 	if err != nil {
 		return Approval{}, err
 	}
@@ -789,7 +791,7 @@ func (s *Store) DecideApproval(ctx context.Context, id, decision, by string) (Ap
 		return Approval{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, session_id, turn_id, tool_use_id, tool_name,
-		tool_input, risk_level, risk_reason, status, decision, decided_by, decided_at, created_at
+		tool_input, risk_level, risk_reason, status, decision, feedback, decided_by, decided_at, created_at
 		FROM approvals WHERE id = ?`, id)
 	return scanApproval(row)
 }
@@ -1258,7 +1260,7 @@ func scanApproval(sc scanner) (Approval, error) {
 	var a Approval
 	var decided, created int64
 	if err := sc.Scan(&a.ID, &a.TaskID, &a.SessionID, &a.TurnID, &a.ToolUseID, &a.ToolName,
-		&a.ToolInput, &a.RiskLevel, &a.RiskReason, &a.Status, &a.Decision, &a.DecidedBy,
+		&a.ToolInput, &a.RiskLevel, &a.RiskReason, &a.Status, &a.Decision, &a.Feedback, &a.DecidedBy,
 		&decided, &created); err != nil {
 		return Approval{}, err
 	}

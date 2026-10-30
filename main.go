@@ -15,7 +15,7 @@ func main() {
 	app := NewDesktopApp()
 
 	err := wails.Run(&options.App{
-		Title:     "AutoPentest Go",
+		Title:     "AutoPentest Go · 渗透测试工作台",
 		Width:     1180,
 		Height:    760,
 		MinWidth:  980,
@@ -23,7 +23,7 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		BackgroundColour: options.NewRGB(248, 250, 252),
+		BackgroundColour: options.NewRGB(11, 20, 24),
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop: true,
 		},

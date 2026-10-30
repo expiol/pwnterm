@@ -191,7 +191,7 @@ func (a *Service) resolveRecordedApproval(ctx context.Context, id, decision stri
 	if decision == "allow" {
 		platformDecision = platform.ApprovalApproved
 	}
-	_, _ = a.platform.Store().DecideApproval(ctx, id, platformDecision, "operator")
+	_, _ = a.platform.Store().DecideApproval(ctx, id, platformDecision, "operator", "")
 }
 
 func (a *Service) requestPermission(ctx context.Context, request DesktopPermissionRequest) (DesktopPermissionDecision, error) {

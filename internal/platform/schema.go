@@ -9,7 +9,7 @@ import (
 // platformSchemaVersion is bumped whenever a migration is appended to
 // migrations. Every migration must be idempotent because the whole list is
 // replayed from the recorded version on each open.
-const platformSchemaVersion = 1
+const platformSchemaVersion = 2
 
 type migration struct {
 	version int
@@ -184,6 +184,9 @@ var migrations = []migration{
 			UNIQUE(task_id, src, dst, rel)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_graph_edges_task ON graph_edges(task_id)`,
+	}},
+	{version: 2, stmts: []string{
+		`ALTER TABLE approvals ADD COLUMN feedback TEXT NOT NULL DEFAULT ''`,
 	}},
 }
 

@@ -15,6 +15,8 @@ export function ClearGoal():Promise<desktop.GoalModeState>;
 
 export function ClearProjectMemories():Promise<void>;
 
+export function CompleteTask(arg1:string):Promise<platform.Task>;
+
 export function CreateCronTask(arg1:desktop.CronTaskInput):Promise<services.CronTask>;
 
 export function CreateFinding(arg1:platform.Finding):Promise<platform.Finding>;

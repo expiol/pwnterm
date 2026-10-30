@@ -45,6 +45,36 @@ A single tool-using LLM runtime, delivered as both a Wails desktop app and a Cob
 - **Governed execution** — every edit, external access, and tool call flows through a local permission model, sandbox policy, and audit log.
 - **Extensible by design** — load global skills from `~/.autopentest-go/skills/`, connect MCP servers, and manage local tool repositories.
 
+## Assessment workspace
+
+The desktop app organizes everything around a **task** (one authorized engagement):
+
+| Page | Purpose |
+| --- | --- |
+| Overview | task/asset/finding/pending-approval counters, severity mix, recent work |
+| Tasks | create, start, pause, resume, stop engagements |
+| Task detail | overview, activity stream, exploration graph, findings, assets, traffic, approvals, reports, evidence |
+| Findings | cross-task triage, edit, export |
+| Assets | discovered domains/IPs/URLs/services, deduplicated |
+| Traffic | recorded HTTP exchanges with request/response bodies |
+| Approvals | human decision queue for high-risk tool calls |
+| Reports | one-click Markdown / HTML engagement reports |
+| Chat | live agent session with streaming text, tool cards and approval cards |
+
+Agents write results back through the `report_finding`, `insert_assets`, `list_findings`,
+`list_assets` and `record_fact` tools instead of leaving them in the transcript only.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/refactor/dashboard.png" alt="Overview" /><br /><sub><b>Overview</b> — tasks, assets, findings, approvals, severity mix.</sub></td>
+    <td width="50%"><img src="docs/images/refactor/task-detail.png" alt="Task detail" /><br /><sub><b>Task detail</b> — activity stream, exploration graph, severity mix.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/refactor/findings.png" alt="Findings" /><br /><sub><b>Findings</b> — cross-task triage and editing.</sub></td>
+    <td width="50%"><img src="docs/images/refactor/chat.png" alt="Chat" /><br /><sub><b>Chat</b> — streaming replies, tool cards, approval cards.</sub></td>
+  </tr>
+</table>
+
 ## Screenshots
 
 <table>
@@ -130,6 +160,12 @@ Examples:
 
 # Inspect configured MCP servers
 ./autopentest-go mcp list
+
+# Workspace (headless)
+./autopentest-go workspace task list
+./autopentest-go workspace task create --goal "Assess example.com" --scope example.com
+./autopentest-go workspace finding list --task tsk_xxx
+./autopentest-go workspace report generate tsk_xxx --format markdown --out report.md
 ```
 
 ## Architecture
@@ -282,6 +318,8 @@ Continuous integration runs build, tests (with coverage), the race detector, and
 ```text
 app.go, main.go        Wails desktop entry points
 cmd/cli/               Cobra CLI entry point
+internal/platform/     workspace domain (tasks/assets/findings/evidence/approvals/traffic/reports/activity/graph)
+frontend/src/pages/    Vue 3 pages (overview/tasks/findings/assets/traffic/approvals/reports/chat/settings)
 internal/agentloop/    shared turn engine
 internal/api/          model provider clients
 internal/tools/        built-in tool implementations

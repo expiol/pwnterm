@@ -1069,6 +1069,7 @@ export namespace platform {
 	    riskReason?: string;
 	    status: string;
 	    decision?: string;
+	    feedback?: string;
 	    decidedBy?: string;
 	    // Go type: time
 	    decidedAt?: any;
@@ -1092,6 +1093,7 @@ export namespace platform {
 	        this.riskReason = source["riskReason"];
 	        this.status = source["status"];
 	        this.decision = source["decision"];
+	        this.feedback = source["feedback"];
 	        this.decidedBy = source["decidedBy"];
 	        this.decidedAt = this.convertValues(source["decidedAt"], null);
 	        this.createdAt = this.convertValues(source["createdAt"], null);

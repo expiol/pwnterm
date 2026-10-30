@@ -156,14 +156,14 @@ func TestApprovalsDecideOnce(t *testing.T) {
 	if n, _ := store.PendingApprovalCount(ctx, ""); n != 1 {
 		t.Fatalf("pending = %d", n)
 	}
-	decided, err := store.DecideApproval(ctx, approval.ID, ApprovalApproved, "operator")
+	decided, err := store.DecideApproval(ctx, approval.ID, ApprovalApproved, "operator", "reviewed")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if decided.Status != ApprovalApproved || decided.DecidedAt == nil || decided.DecidedBy != "operator" {
 		t.Fatalf("decision not recorded: %+v", decided)
 	}
-	if _, err := store.DecideApproval(ctx, approval.ID, ApprovalDenied, "operator"); err != ErrNotFound {
+	if _, err := store.DecideApproval(ctx, approval.ID, ApprovalDenied, "operator", ""); err != ErrNotFound {
 		t.Fatalf("double decision should fail with ErrNotFound, got %v", err)
 	}
 }
