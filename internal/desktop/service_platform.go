@@ -381,6 +381,7 @@ func taskRunPrompt(task Task) string {
    - 需要回顾时用 list_findings / list_assets 查询，避免重复；
    - 当目标达成、或没有新的高价值动作可做时，调用 goal_met 给出结论并结束任务。
    - 开始一项具体验证前，用 add_intent 记录意图；完成或受阻后用 update_intent 更新状态。
+   - 对外请求优先用 http_request（自动记录流量、强制授权范围）；需要扩展范围时用 add_task_scope 申请。
 5. 遇到需要人工确认的高风险操作时停下来说明，等待审批。
 6. 结束时给出结论：已验证的问题、影响、复现要点与修复建议。
 `)

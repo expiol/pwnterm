@@ -69,6 +69,8 @@ func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool 
 			"Declare a concrete work item (intent) before starting a verification step. Creates an exploration-graph node under the task goal so the operator can follow the plan.", addIntentSchema()), set: set},
 		&updateIntentTool{BaseTool: newPlatformBase(toolUpdateIntent,
 			"Update an intent's status (open|running|done|blocked) after finishing or hitting a wall. Use the intent id returned by add_intent.", updateIntentSchema()), set: set},
+		newHTTPRequestTool(set),
+		newAddTaskScopeTool(set),
 		&goalMetTool{BaseTool: newPlatformBase(toolGoalMet,
 			"Mark the current task complete. Call this only when the engagement goal is achieved or no further high-value checks remain; include a short conclusion. Stops unattended continuation.", goalMetSchema()), set: set},
 	}

@@ -18,6 +18,9 @@ const props = defineProps({ taskId: { type: String, default: '' } })
 
 const detail = ref(null)
 const profiles = ref([])
+const scopeEditor = ref(false)
+const scopeDraft = ref('')
+const scopeBusy = ref(false)
 const loading = ref(true)
 const error = ref('')
 const tab = ref('overview')
@@ -657,6 +660,18 @@ onUnmounted(() => {
 
 <template>
   <div>
+    <div v-if="scopeEditor" class="modal-backdrop" style="z-index: 60" @click.self="scopeEditor = false">
+      <div class="modal">
+        <h2>授权范围</h2>
+        <p class="hint">仅这些目标允许被 http_request 直接请求；范围外需要智能体通过 add_task_scope 申请并由你审批。</p>
+        <textarea v-model="scopeDraft" class="textarea mono-sm" style="min-height: 140px" placeholder="example.com&#10;*.example.com&#10;10.0.0.0/24" />
+        <div class="modal-foot">
+          <button class="btn" @click="scopeEditor = false">取消</button>
+          <button class="btn btn-primary" :disabled="scopeBusy" @click="saveScope">{{ scopeBusy ? '保存中…' : '保存' }}</button>
+        </div>
+      </div>
+    </div>
+
     <div class="row" style="margin-bottom: 12px">
       <button class="btn btn-ghost btn-sm" @click="navigate('tasks')">← 返回任务</button>
       <div class="spacer" />
@@ -712,6 +727,7 @@ onUnmounted(() => {
               <span v-if="task.autoRun" class="badge st-running" :title="'已自动推进 ' + (task.autoTurns || 0) + ' 轮'">
                 自动推进 {{ task.autoTurns || 0 }} 轮
               </span>
+              <button class="btn btn-ghost btn-sm" @click="openScopeEditor">编辑授权范围</button>
               <label v-if="profiles.length && task.status !== 'done'" class="row hint" style="gap: 6px">
                 模型
                 <select

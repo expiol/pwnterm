@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -222,5 +225,135 @@ func TestIntentToolsTrackExploration(t *testing.T) {
 	activity, _ := service.Store().ListActivity(ctx, task.ID, 0, 10)
 	if len(activity) != 2 {
 		t.Fatalf("intent activity = %d, want 2", len(activity))
+	}
+}
+
+func TestHTTPRequestToolEnforcesScopeAndRecordsTraffic(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Labs", "yes")
+		_, _ = io.WriteString(w, "in-scope body")
+	}))
+	defer target.Close()
+
+	task, err := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "http", Scope: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Store().SetTaskSession(ctx, task.ID, "session-http"); err != nil {
+		t.Fatal(err)
+	}
+	tools := map[string]types.Tool{}
+	for _, candidate := range NewPlatformTools(service, "session-http") {
+		tools[candidate.Name()] = candidate
+	}
+	httpTool := tools[toolHTTPRequest]
+	if httpTool == nil {
+		t.Fatal("http_request not registered")
+	}
+	payload, _ := json.Marshal(map[string]any{"url": target.URL + "/probe", "headers": map[string]string{"X-Test": "1"}})
+	result, err := httpTool.Call(ctx, payload, &types.ToolContext{ToolUseId: "tu-h"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("http_request: %v", err)
+	}
+	output := fmt.Sprint(result.Output)
+	if !strings.Contains(output, "HTTP 200") || !strings.Contains(output, "in-scope body") || !strings.Contains(output, "traffic trf_") {
+		t.Fatalf("unexpected output: %s", output)
+	}
+	traffic, err := service.Store().ListTraffic(ctx, platform.TrafficFilter{TaskID: task.ID})
+	if err != nil || len(traffic) != 1 {
+		t.Fatalf("traffic = %d, %v", len(traffic), err)
+	}
+	if traffic[0].Source != "tool" || traffic[0].StatusCode != 200 || traffic[0].RequestBody != "" {
+		t.Fatalf("recorded exchange wrong: %+v", traffic[0])
+	}
+	if !strings.Contains(traffic[0].ResponseHeaders, "X-Labs: yes") {
+		t.Fatalf("response headers not recorded: %+v", traffic[0])
+	}
+
+	// Out-of-scope targets are refused before any request is made.
+	blocked, _ := json.Marshal(map[string]any{"url": "https://example.com/"})
+	if _, err := httpTool.Call(ctx, blocked, &types.ToolContext{}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "outside the authorized scope") {
+		t.Fatalf("out-of-scope request should be refused, got %v", err)
+	}
+
+	// A task without scope refuses everything until scope is added.
+	bare, _ := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "no scope"})
+	if err := service.Store().SetTaskSession(ctx, bare.ID, "session-bare"); err != nil {
+		t.Fatal(err)
+	}
+	bareTools := map[string]types.Tool{}
+	for _, candidate := range NewPlatformTools(service, "session-bare") {
+		bareTools[candidate.Name()] = candidate
+	}
+	if _, err := bareTools[toolHTTPRequest].Call(ctx, payload, &types.ToolContext{}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "no authorized scope") {
+		t.Fatalf("unscoped task should be refused, got %v", err)
+	}
+}
+
+func TestAddTaskScopeTool(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, err := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "scope", Scope: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Store().SetTaskSession(ctx, task.ID, "session-scope"); err != nil {
+		t.Fatal(err)
+	}
+	var scopeTool types.Tool
+	for _, candidate := range NewPlatformTools(service, "session-scope") {
+		if candidate.Name() == toolAddTaskScope {
+			scopeTool = candidate
+		}
+	}
+	if scopeTool == nil {
+		t.Fatal("add_task_scope not registered")
+	}
+
+	// Already-covered target is a no-op.
+	covered, _ := json.Marshal(map[string]any{"target": "api.example.com"})
+	if _, err := scopeTool.Call(ctx, covered, &types.ToolContext{}, nil, nil, nil); err != nil {
+		t.Fatalf("covered target: %v", err)
+	}
+	updated, _ := service.Store().GetTask(ctx, task.ID)
+	if len(updated.Scope) != 1 {
+		t.Fatalf("covered target should not be duplicated: %v", updated.Scope)
+	}
+
+	// Denied expansion leaves the scope untouched.
+	deny := func(context.Context, string, json.RawMessage) (*types.PermissionDecision, error) {
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorDeny}, nil
+	}
+	expand, _ := json.Marshal(map[string]any{"target": "10.0.0.0/24", "reason": "internal pivot"})
+	if _, err := scopeTool.Call(ctx, expand, &types.ToolContext{}, deny, nil, nil); err == nil {
+		t.Fatal("denied expansion should fail")
+	}
+	updated, _ = service.Store().GetTask(ctx, task.ID)
+	if len(updated.Scope) != 1 {
+		t.Fatalf("denied expansion mutated scope: %v", updated.Scope)
+	}
+
+	// Approved expansion persists and is recorded.
+	allow := func(context.Context, string, json.RawMessage) (*types.PermissionDecision, error) {
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
+	if _, err := scopeTool.Call(ctx, expand, &types.ToolContext{}, allow, nil, nil); err != nil {
+		t.Fatalf("approved expansion: %v", err)
+	}
+	updated, _ = service.Store().GetTask(ctx, task.ID)
+	if len(updated.Scope) != 2 || updated.Scope[1] != "10.0.0.0/24" {
+		t.Fatalf("scope not expanded: %v", updated.Scope)
+	}
+	activity, _ := service.Store().ListActivity(ctx, task.ID, 0, 10)
+	found := false
+	for _, item := range activity {
+		if strings.Contains(item.Title, "新增授权范围") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("scope activity missing: %+v", activity)
 	}
 }
