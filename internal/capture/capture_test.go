@@ -218,3 +218,56 @@ func TestReplayRecordsNewExchange(t *testing.T) {
 		t.Fatal("host should be derived from the replay URL")
 	}
 }
+
+func TestProxyHostRules(t *testing.T) {
+	store := newTestStore(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer target.Close()
+
+	recorder := New(store, t.TempDir())
+	status, err := recorder.Start(freeAddr(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = recorder.Stop() }()
+
+	proxyURL, _ := url.Parse("http://" + status.Addr)
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+	}
+	doGet := func() {
+		response, err := client.Get(target.URL + "/rule")
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+	}
+
+	// Blocked host: nothing recorded.
+	recorder.SetRules([]platform.CaptureRule{{Pattern: "127.0.0.1", Action: platform.CaptureBlock}})
+	doGet()
+	time.Sleep(150 * time.Millisecond)
+	if items, _ := store.ListTraffic(context.Background(), platform.TrafficFilter{}); len(items) != 0 {
+		t.Fatalf("blocked host was recorded: %+v", items)
+	}
+
+	// Allow list that does not cover the host: dropped.
+	recorder.SetRules([]platform.CaptureRule{{Pattern: "example.com", Action: platform.CaptureAllow}})
+	doGet()
+	time.Sleep(150 * time.Millisecond)
+	if items, _ := store.ListTraffic(context.Background(), platform.TrafficFilter{}); len(items) != 0 {
+		t.Fatalf("non-allowlisted host was recorded: %+v", items)
+	}
+
+	// Matching allow rule records again.
+	recorder.SetRules([]platform.CaptureRule{{Pattern: "127.0.0.1", Action: platform.CaptureAllow}})
+	doGet()
+	waitFor(t, func() bool {
+		items, _ := store.ListTraffic(context.Background(), platform.TrafficFilter{})
+		return len(items) == 1
+	})
+}

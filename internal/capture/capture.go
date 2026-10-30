@@ -61,6 +61,7 @@ type Service struct {
 	status   Status
 	recorded atomic.Int64
 	onRecord func(platform.Traffic)
+	rules    []platform.CaptureRule
 }
 
 // New creates a recorder whose CA and certificates live under dir.
@@ -73,6 +74,27 @@ func (s *Service) SetRecordSink(sink func(platform.Traffic)) {
 	s.mu.Lock()
 	s.onRecord = sink
 	s.mu.Unlock()
+}
+
+// SetRules replaces the allow/block host filters.
+func (s *Service) SetRules(rules []platform.CaptureRule) {
+	s.mu.Lock()
+	s.rules = append([]platform.CaptureRule(nil), rules...)
+	s.mu.Unlock()
+}
+
+// Rules returns the current filters.
+func (s *Service) Rules() []platform.CaptureRule {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]platform.CaptureRule(nil), s.rules...)
+}
+
+func (s *Service) shouldRecord(host string) bool {
+	s.mu.Lock()
+	rules := append([]platform.CaptureRule(nil), s.rules...)
+	s.mu.Unlock()
+	return platform.MatchCaptureHost(rules, host)
 }
 
 // Status returns a snapshot of the recorder state.
@@ -199,6 +221,9 @@ func (s *Service) record(flow *proxy.Flow) {
 		return
 	}
 	url := flow.Request.URL
+	if !s.shouldRecord(url.Hostname()) {
+		return
+	}
 	s.mu.Lock()
 	taskID := s.status.TaskID
 	sink := s.onRecord
@@ -234,6 +259,9 @@ func (s *Service) record(flow *proxy.Flow) {
 
 func (s *Service) recordError(flow *proxy.Flow, err error) {
 	if flow == nil || flow.Request == nil || flow.Request.URL == nil || s.store == nil {
+		return
+	}
+	if !s.shouldRecord(flow.Request.URL.Hostname()) {
 		return
 	}
 	s.mu.Lock()
@@ -275,6 +303,9 @@ func (a *recordAddon) RequestError(flow *proxy.Flow, err error) { a.svc.recordEr
 
 func (a *recordAddon) WebSocketStart(flow *proxy.Flow) {
 	if flow == nil || flow.Request == nil || flow.Request.URL == nil {
+		return
+	}
+	if !a.svc.shouldRecord(flow.Request.URL.Hostname()) {
 		return
 	}
 	a.svc.mu.Lock()

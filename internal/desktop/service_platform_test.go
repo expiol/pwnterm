@@ -407,3 +407,25 @@ func TestExportFindingsCSVAndBundle(t *testing.T) {
 		t.Fatalf("export activity = %d, want 2 (%+v)", exports, activity)
 	}
 }
+
+func TestCaptureRulesReloadIntoRecorder(t *testing.T) {
+	service := newPlatformTestService(t)
+	rule, err := service.SaveCaptureRule(CaptureRule{Pattern: "*.noise.example.com", Action: "block", Note: "noise"})
+	if err != nil {
+		t.Fatalf("save rule: %v", err)
+	}
+	rules, err := service.ListCaptureRules()
+	if err != nil || len(rules) != 1 || rules[0].ID != rule.ID {
+		t.Fatalf("list rules: %+v %v", rules, err)
+	}
+	applied := service.captureService().Rules()
+	if len(applied) != 1 || applied[0].Pattern != "*.noise.example.com" {
+		t.Fatalf("recorder did not receive rules: %+v", applied)
+	}
+	if err := service.DeleteCaptureRule(rule.ID); err != nil {
+		t.Fatal(err)
+	}
+	if applied := service.captureService().Rules(); len(applied) != 0 {
+		t.Fatalf("recorder should drop deleted rule: %+v", applied)
+	}
+}

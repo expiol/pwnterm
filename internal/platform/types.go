@@ -177,6 +177,22 @@ type Finding struct {
 	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
+// Capture rule actions for the recording proxy.
+const (
+	CaptureAllow = "allow"
+	CaptureBlock = "block"
+)
+
+// CaptureRule filters which hosts the recording proxy keeps. An empty allow
+// list records everything not blocked.
+type CaptureRule struct {
+	ID        string    `json:"id"`
+	Pattern   string    `json:"pattern"`
+	Action    string    `json:"action"`
+	Note      string    `json:"note,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // FindingRetestRecord records one verification attempt against a finding.
 type FindingRetestRecord struct {
 	ID        string    `json:"id"`

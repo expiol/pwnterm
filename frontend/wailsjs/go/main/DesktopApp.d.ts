@@ -28,6 +28,8 @@ export function CreateTask(arg1:platform.CreateTaskInput):Promise<platform.Task>
 
 export function DeleteAsset(arg1:string):Promise<void>;
 
+export function DeleteCaptureRule(arg1:string):Promise<void>;
+
 export function DeleteCronTask(arg1:string):Promise<void>;
 
 export function DeleteEvidence(arg1:string,arg2:string):Promise<void>;
@@ -94,6 +96,8 @@ export function ListApprovals(arg1:string,arg2:string,arg3:number):Promise<Array
 
 export function ListAssets(arg1:string,arg2:string,arg3:number):Promise<Array<platform.Asset>>;
 
+export function ListCaptureRules():Promise<Array<platform.CaptureRule>>;
+
 export function ListCronTasks():Promise<Array<services.CronTask>>;
 
 export function ListEvidence(arg1:string):Promise<Array<memory.EvidenceEntry>>;
@@ -151,6 +155,8 @@ export function RespondApproval(arg1:string,arg2:string,arg3:string):Promise<pla
 export function RespondPermission(arg1:desktop.DesktopPermissionDecision):Promise<void>;
 
 export function ResumeTask(arg1:string):Promise<platform.Task>;
+
+export function SaveCaptureRule(arg1:platform.CaptureRule):Promise<platform.CaptureRule>;
 
 export function SaveLLMProfile(arg1:platform.LLMProfile):Promise<platform.LLMProfile>;
 
