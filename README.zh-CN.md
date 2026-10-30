@@ -66,7 +66,8 @@
 | 模型 | 模型档案（provider / endpoint / model）管理，任务可绑定专用档案 |
 
 智能体通过内置工具 `report_finding`、`insert_assets`、`list_findings`、`list_assets`、`record_fact`
-把结果写回工作区，而不是只停留在聊天记录里。
+把结果写回工作区，而不是只停留在聊天记录里；`add_intent` / `update_intent` 会把每一步验证意图
+登记到探索图，`goal_met` 在目标达成时收尾。
 
 <table>
   <tr>

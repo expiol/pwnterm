@@ -380,6 +380,7 @@ func taskRunPrompt(task Task) string {
    - 关键事实/结论用 record_fact 记录；
    - 需要回顾时用 list_findings / list_assets 查询，避免重复；
    - 当目标达成、或没有新的高价值动作可做时，调用 goal_met 给出结论并结束任务。
+   - 开始一项具体验证前，用 add_intent 记录意图；完成或受阻后用 update_intent 更新状态。
 5. 遇到需要人工确认的高风险操作时停下来说明，等待审批。
 6. 结束时给出结论：已验证的问题、影响、复现要点与修复建议。
 `)
@@ -764,7 +765,7 @@ func (a *Service) onSessionTurnFinished(sessionID string) {
 	}
 	_, _ = svc.RecordActivity(ctx, platform.Activity{
 		TaskID: task.ID, SessionID: sessionID, Kind: platform.ActivityTask,
-		Title:  fmt.Sprintf("自动推进 %d/%d", turns, maxAutoTurns),
+		Title: fmt.Sprintf("自动推进 %d/%d", turns, maxAutoTurns),
 	})
 	if _, err := a.SubmitSessionTurn(SessionTurnRequest{
 		SessionID: sessionID,
@@ -791,7 +792,8 @@ func autoContinuePrompt(task platform.Task, turn, limit int) string {
 		task.Stats.Assets, task.Stats.Findings, task.Stats.Critical, task.Stats.High, task.Stats.Medium)
 	b.WriteString(`要求：
 1. 先回顾工作区（list_findings / list_assets）与上一轮结论，避免重复劳动。
-2. 选择一个新的、具体的验证目标推进；把结果用 report_finding / insert_assets / record_fact 写回。
+2. 用 add_intent 记录本轮要做的具体验证，完成后用 update_intent 标记 done/blocked；
+   把结果用 report_finding / insert_assets / record_fact 写回。
 3. 若目标已达成、或剩余动作价值不高，调用 goal_met 给出结论并结束任务。
 4. 本轮结束时简要总结进展与下一步。`)
 	return b.String()

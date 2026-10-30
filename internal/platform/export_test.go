@@ -29,6 +29,11 @@ func TestFindingsCSVAndBundle(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.CreateFinding(ctx, Finding{
+		TaskID: task.ID, Title: "<img src=x onerror=alert(1)>", Severity: "low",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.UpsertAsset(ctx, Asset{TaskID: task.ID, Type: AssetDomain, Value: "example.com", Tech: []string{"nginx", "php"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +49,8 @@ func TestFindingsCSVAndBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse csv: %v", err)
 	}
-	if len(records) != 3 {
-		t.Fatalf("records = %d, want 3", len(records))
+	if len(records) != 4 {
+		t.Fatalf("records = %d, want 4", len(records))
 	}
 	if len(records[0]) != 15 {
 		t.Fatalf("header columns = %d, want 15", len(records[0]))
@@ -82,7 +87,7 @@ func TestFindingsCSVAndBundle(t *testing.T) {
 		_ = rc.Close()
 		files[file.Name] = buf.Bytes()
 	}
-	for _, want := range []string{"report.md", "findings.csv", "assets.csv", "activity.json", "task.json"} {
+	for _, want := range []string{"report.md", "report.html", "findings.csv", "assets.csv", "activity.json", "task.json"} {
 		if _, ok := files[want]; !ok {
 			t.Fatalf("bundle missing %s (have %v)", want, keysOf(files))
 		}
@@ -92,6 +97,15 @@ func TestFindingsCSVAndBundle(t *testing.T) {
 	}
 	if !strings.Contains(string(files["task.json"]), task.ID) {
 		t.Fatal("task.json should include the task")
+	}
+	if !strings.Contains(string(files["report.html"]), "SQL 注入") {
+		t.Fatal("html report should include findings")
+	}
+	if !strings.Contains(string(files["report.html"]), "&lt;img src=x") {
+		t.Fatal("html report should escape markup in finding titles")
+	}
+	if strings.Contains(string(files["report.html"]), "<img src=x onerror") {
+		t.Fatal("raw markup leaked into the html report")
 	}
 }
 

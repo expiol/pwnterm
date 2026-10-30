@@ -7,7 +7,7 @@
   "frontend:dev:watcher": "npm run dev",
   "frontend:dev:serverUrl": "auto",
   "info": {
-    "productVersion": "2.1.99"
+    "productVersion": "2.2.0"
   },
   "author": {
     "name": "autopentest-go"
