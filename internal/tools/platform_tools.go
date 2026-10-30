@@ -24,6 +24,7 @@ const (
 	toolGoalMet       = "goal_met"
 	toolAddIntent     = "add_intent"
 	toolUpdateIntent  = "update_intent"
+	toolRecordRetest  = "record_retest"
 )
 
 type platformToolset struct {
@@ -71,6 +72,8 @@ func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool 
 			"Update an intent's status (open|running|done|blocked) after finishing or hitting a wall. Use the intent id returned by add_intent.", updateIntentSchema()), set: set},
 		newHTTPRequestTool(set),
 		newAddTaskScopeTool(set),
+		&recordRetestTool{BaseTool: newPlatformBase(toolRecordRetest,
+			"Record a retest result for a finding (still_vulnerable|fixed|inconclusive). Updates the finding status and keeps the verification history.", recordRetestSchema()), set: set},
 		&goalMetTool{BaseTool: newPlatformBase(toolGoalMet,
 			"Mark the current task complete. Call this only when the engagement goal is achieved or no further high-value checks remain; include a short conclusion. Stops unattended continuation.", goalMetSchema()), set: set},
 	}
@@ -138,6 +141,19 @@ func insertAssetsSchema() map[string]any {
 			},
 		},
 		"required": []string{"assets"},
+	}
+}
+
+func recordRetestSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"finding_id": map[string]any{"type": "string"},
+			"result":     map[string]any{"type": "string", "enum": []string{"still_vulnerable", "fixed", "inconclusive"}},
+			"note":       map[string]any{"type": "string"},
+			"traffic_id": map[string]any{"type": "string", "description": "optional traffic record proving the result"},
+		},
+		"required": []string{"finding_id", "result"},
 	}
 }
 
@@ -247,10 +263,14 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		TaskID: taskID, Kind: platform.ActivityFinding, Title: "Agent 记录发现：" + finding.Title,
 		Detail: finding.Target, Payload: map[string]any{"findingId": finding.ID, "severity": finding.Severity},
 	})
-	return &types.ToolResult{
-		Output:    fmt.Sprintf("Finding recorded: %s (%s, id=%s)", finding.Title, finding.Severity, finding.ID),
-		ToolUseID: toolCtx.ToolUseId,
-	}, nil
+	output := fmt.Sprintf("Finding recorded: %s (%s, id=%s)", finding.Title, finding.Severity, finding.ID)
+	if similar, serr := t.set.service.Store().FindSimilarFindings(ctx, finding.ID, 5); serr == nil && len(similar) > 0 {
+		output += "\nPossible duplicates (ask the operator to merge if confirmed):"
+		for _, item := range similar {
+			output += fmt.Sprintf("\n- %s [%s] %s", item.ID, item.Severity, item.Title)
+		}
+	}
+	return &types.ToolResult{Output: output, ToolUseID: toolCtx.ToolUseId}, nil
 }
 
 type insertAssetsTool struct {
@@ -561,6 +581,51 @@ func (t *updateIntentTool) Call(ctx context.Context, args json.RawMessage, toolC
 	})
 	return &types.ToolResult{
 		Output:    fmt.Sprintf("Intent %s updated: %s", updated.Title, status),
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
+}
+
+type recordRetestTool struct {
+	*BaseTool
+	set *platformToolset
+}
+
+func (t *recordRetestTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		FindingID string `json:"finding_id"`
+		Result    string `json:"result"`
+		Note      string `json:"note"`
+		TrafficID string `json:"traffic_id"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	if strings.TrimSpace(input.FindingID) == "" {
+		return nil, fmt.Errorf("finding_id is required")
+	}
+	taskID, err := t.set.resolveTask("")
+	if err != nil {
+		return nil, err
+	}
+	finding, err := t.set.service.Store().GetFinding(ctx, input.FindingID)
+	if err != nil {
+		return nil, err
+	}
+	if finding.TaskID != taskID {
+		return nil, fmt.Errorf("finding %s does not belong to the current task", finding.ID)
+	}
+	record, updated, err := t.set.service.Store().AddRetest(ctx, finding.ID, input.Result, input.Note, input.TrafficID)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+		TaskID: taskID, Kind: platform.ActivityFinding, Title: "Agent 复测：" + updated.Title,
+		Detail:  record.Status + " " + record.Note,
+		Payload: map[string]any{"findingId": updated.ID, "retestId": record.ID, "result": record.Status},
+	})
+	return &types.ToolResult{
+		Output: fmt.Sprintf("Retest recorded for %s: %s -> finding status %s (retests=%d)",
+			updated.Title, record.Status, updated.Status, updated.RetestCount),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
 }

@@ -58,6 +58,8 @@ export function ExportReport(arg1:string):Promise<string>;
 
 export function ExportTaskBundle(arg1:string):Promise<string>;
 
+export function FindSimilarFindings(arg1:string):Promise<Array<platform.Finding>>;
+
 export function GenerateReport(arg1:string,arg2:string):Promise<platform.Report>;
 
 export function GetEffectiveLLM(arg1:string):Promise<desktop.EffectiveLLM>;
@@ -96,6 +98,8 @@ export function ListCronTasks():Promise<Array<services.CronTask>>;
 
 export function ListEvidence(arg1:string):Promise<Array<memory.EvidenceEntry>>;
 
+export function ListFindingRetests(arg1:string):Promise<Array<platform.FindingRetestRecord>>;
+
 export function ListFindings(arg1:platform.FindingFilter):Promise<Array<platform.Finding>>;
 
 export function ListLLMProfiles():Promise<Array<platform.LLMProfile>>;
@@ -116,6 +120,8 @@ export function ListTasks(arg1:platform.TaskFilter):Promise<Array<platform.Task>
 
 export function ListTraffic(arg1:platform.TrafficFilter):Promise<Array<platform.Traffic>>;
 
+export function MergeFindings(arg1:string,arg2:Array<string>):Promise<desktop.MergeFindingsResult>;
+
 export function OpenMessageArtifact(arg1:string,arg2:string):Promise<memory.MessageArtifact>;
 
 export function OpenSession(arg1:string):Promise<memory.ChatSession>;
@@ -127,6 +133,8 @@ export function PickAttachmentFiles():Promise<Array<desktop.ChatAttachment>>;
 export function PlatformStatus():Promise<Record<string, any>>;
 
 export function ReconnectMCPServer(arg1:string):Promise<Array<desktop.MCPServerInfo>>;
+
+export function RecordFindingRetest(arg1:string,arg2:string,arg3:string,arg4:string):Promise<platform.Finding>;
 
 export function RefreshToolRepository(arg1:string):Promise<desktop.ToolRepository>;
 

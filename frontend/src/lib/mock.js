@@ -266,6 +266,34 @@ export function createMock() {
       if (i >= 0) findings.splice(i, 1)
     },
     ListTaskEvidence: async () => [],
+    ListFindingRetests: async () => [],
+    RecordFindingRetest: async (findingId, status, note) => {
+      const finding = findings.find((f) => f.id === findingId)
+      if (!finding) throw new Error('finding not found')
+      finding.retestCount = (finding.retestCount || 0) + 1
+      finding.lastRetestedAt = new Date().toISOString()
+      finding.status = status === 'fixed' ? 'fixed' : status === 'still_vulnerable' ? 'open' : 'retest'
+      finding.retests = [{ id: `rts_${Date.now()}`, status, note, createdAt: new Date().toISOString() }, ...(finding.retests || [])]
+      return finding
+    },
+    FindSimilarFindings: async (findingId) => {
+      const finding = findings.find((f) => f.id === findingId)
+      if (!finding) return []
+      return findings.filter((f) => f.id !== findingId && f.status !== 'duplicate' && f.target && f.target === finding.target).slice(0, 5)
+    },
+    MergeFindings: async (primaryId, duplicateIds) => {
+      const primary = findings.find((f) => f.id === primaryId)
+      let merged = 0
+      for (const id of duplicateIds) {
+        const duplicate = findings.find((f) => f.id === id)
+        if (duplicate && duplicate.id !== primaryId) {
+          duplicate.status = 'duplicate'
+          duplicate.mergedInto = primaryId
+          merged += 1
+        }
+      }
+      return { finding: primary, merged }
+    },
     AddTaskEvidence: async (e) => e,
     ListApprovals: async (taskId, status) =>
       approvals.filter((a) => (!taskId || a.taskId === taskId) && (!status || status === 'all' || a.status === status)),

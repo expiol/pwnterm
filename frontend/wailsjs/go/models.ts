@@ -497,6 +497,38 @@ export namespace desktop {
 	        this.headers = source["headers"];
 	    }
 	}
+	export class MergeFindingsResult {
+	    finding: platform.Finding;
+	    merged: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MergeFindingsResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.finding = this.convertValues(source["finding"], platform.Finding);
+	        this.merged = source["merged"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class PlanModeState {
 	    active: boolean;
 	    mode?: string;
@@ -1317,6 +1349,10 @@ export namespace platform {
 	    source?: string;
 	    tool?: string;
 	    evidenceIds?: string[];
+	    mergedInto?: string;
+	    retestCount: number;
+	    // Go type: time
+	    lastRetestedAt?: any;
 	    // Go type: time
 	    createdAt: any;
 	    // Go type: time
@@ -1349,6 +1385,9 @@ export namespace platform {
 	        this.source = source["source"];
 	        this.tool = source["tool"];
 	        this.evidenceIds = source["evidenceIds"];
+	        this.mergedInto = source["mergedInto"];
+	        this.retestCount = source["retestCount"];
+	        this.lastRetestedAt = this.convertValues(source["lastRetestedAt"], null);
 	        this.createdAt = this.convertValues(source["createdAt"], null);
 	        this.updatedAt = this.convertValues(source["updatedAt"], null);
 	    }
@@ -1601,6 +1640,47 @@ export namespace platform {
 	        this.limit = source["limit"];
 	        this.offset = source["offset"];
 	    }
+	}
+	export class FindingRetestRecord {
+	    id: string;
+	    findingId: string;
+	    status: string;
+	    note?: string;
+	    trafficId?: string;
+	    // Go type: time
+	    createdAt: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new FindingRetestRecord(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.findingId = source["findingId"];
+	        this.status = source["status"];
+	        this.note = source["note"];
+	        this.trafficId = source["trafficId"];
+	        this.createdAt = this.convertValues(source["createdAt"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class GraphEdge {
 	    id: number;

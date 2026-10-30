@@ -32,6 +32,7 @@ const statusOptions = [
   { key: 'retest', label: '待复测' },
   { key: 'fixed', label: '已修复' },
   { key: 'false_positive', label: '误报' },
+  { key: 'duplicate', label: '重复' },
 ]
 
 const severityOptions = [
@@ -95,6 +96,11 @@ const selected = ref(null)
 const savingDetail = ref(false)
 const detailLoading = ref(false)
 const detail = reactive({ status: 'open', severity: 'info', remediation: '', description: '' })
+const retests = ref([])
+const similar = ref([])
+const retestForm = reactive({ result: 'still_vulnerable', note: '' })
+const retestBusy = ref(false)
+const merging = ref(false)
 
 function applyDetail(finding) {
   detail.status = finding.status || 'open'
@@ -117,6 +123,67 @@ async function openDetail(finding) {
     emit('toast', { message: '加载完整发现失败，已展示列表数据', kind: 'error' })
   } finally {
     detailLoading.value = false
+  }
+  loadWorkflow()
+}
+
+const retestLabels = { still_vulnerable: '仍可利用', fixed: '已修复', inconclusive: '无法确定' }
+
+async function loadWorkflow() {
+  if (!selected.value) return
+  const id = selected.value.id
+  try {
+    retests.value = (await api.ListFindingRetests(id)) || []
+  } catch {
+    retests.value = []
+  }
+  try {
+    similar.value = (await api.FindSimilarFindings(id)) || []
+  } catch {
+    similar.value = []
+  }
+}
+
+async function recordRetest() {
+  if (!selected.value || retestBusy.value) return
+  retestBusy.value = true
+  try {
+    const updated = await api.RecordFindingRetest(selected.value.id, retestForm.result, retestForm.note.trim(), '')
+    if (updated) {
+      selected.value = { ...selected.value, ...updated }
+      const index = findings.value.findIndex((f) => f.id === updated.id)
+      if (index >= 0) findings.value[index] = updated
+      applyDetail(updated)
+    }
+    retestForm.note = ''
+    emit('toast', { message: '复测已记录' })
+    await loadWorkflow()
+  } catch (err) {
+    emit('toast', { message: `记录复测失败：${err}`, kind: 'error' })
+  } finally {
+    retestBusy.value = false
+  }
+}
+
+async function mergeSimilar() {
+  if (!selected.value || !similar.value.length || merging.value) return
+  if (!window.confirm(`将 ${similar.value.length} 条可能重复的发现合并到「${selected.value.title}」？`)) return
+  merging.value = true
+  try {
+    const result = await api.MergeFindings(selected.value.id, similar.value.map((item) => item.id))
+    if (result?.finding) {
+      selected.value = { ...selected.value, ...result.finding }
+      const index = findings.value.findIndex((f) => f.id === result.finding.id)
+      if (index >= 0) findings.value[index] = result.finding
+    }
+    emit('toast', { message: `已合并 ${result?.merged || 0} 条重复发现` })
+    similar.value = []
+    await load()
+    await loadWorkflow()
+  } catch (err) {
+    emit('toast', { message: `合并失败：${err}`, kind: 'error' })
+  } finally {
+    merging.value = false
   }
 }
 
@@ -453,6 +520,55 @@ watch(() => props.taskId, (value) => {
           <div class="field">
             <label>响应证据</label>
             <pre class="codeblock" style="min-height: 70px">{{ selected.response || '未记录响应' }}</pre>
+          </div>
+        </div>
+
+        <div class="card tight" style="margin-top: 16px">
+          <div class="row" style="margin-bottom: 8px">
+            <h3 style="margin: 0">复测</h3>
+            <span class="hint">已记录 {{ selected.retestCount || 0 }} 次</span>
+            <div class="spacer" />
+            <span v-if="selected.lastRetestedAt" class="hint">最近 {{ fmtTime(selected.lastRetestedAt) }}</span>
+          </div>
+          <div v-if="retests.length" class="list" style="margin-bottom: 8px">
+            <div v-for="retest in retests" :key="retest.id" class="list-item">
+              <span class="badge" :class="retest.status === 'fixed' ? 'st-fixed' : retest.status === 'still_vulnerable' ? 'sev-high' : 'st-open'">
+                {{ retestLabels[retest.status] || retest.status }}
+              </span>
+              <div style="flex: 1; min-width: 0">
+                <div class="hint" style="white-space: pre-wrap">{{ retest.note || '（无说明）' }}</div>
+                <div class="meta">{{ fmtTime(retest.createdAt) }}</div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="hint" style="margin-bottom: 8px">还没有复测记录。</div>
+          <div class="row wrap" style="gap: 8px">
+            <select v-model="retestForm.result" class="select" style="width: 150px">
+              <option value="still_vulnerable">仍可利用</option>
+              <option value="fixed">已修复</option>
+              <option value="inconclusive">无法确定</option>
+            </select>
+            <input v-model="retestForm.note" class="input" style="flex: 1; min-width: 180px" placeholder="复测说明（payload、响应差异…）" />
+            <button class="btn btn-sm" :disabled="retestBusy" @click="recordRetest">{{ retestBusy ? '记录中…' : '记录复测' }}</button>
+          </div>
+        </div>
+
+        <div v-if="similar.length" class="card tight" style="margin-top: 12px">
+          <div class="row" style="margin-bottom: 8px">
+            <h3 style="margin: 0">可能重复</h3>
+            <span class="hint">{{ similar.length }} 条</span>
+            <div class="spacer" />
+            <button class="btn btn-sm" :disabled="merging" @click="mergeSimilar">{{ merging ? '合并中…' : '合并到当前发现' }}</button>
+          </div>
+          <div class="list">
+            <div v-for="item in similar" :key="item.id" class="list-item">
+              <span class="badge" :class="severityOf(item.severity).cls">{{ severityOf(item.severity).label }}</span>
+              <div style="flex: 1; min-width: 0">
+                <div>{{ item.title }}</div>
+                <div class="meta">{{ item.target || item.url || '—' }} · {{ fmtTime(item.createdAt) }}</div>
+              </div>
+              <span class="tag">{{ statusOf(item.status).label }}</span>
+            </div>
           </div>
         </div>
 
