@@ -281,3 +281,35 @@ func (a *DesktopApp) TestLLMProfile(profile LLMProfileState) (string, error) {
 func (a *DesktopApp) GetEffectiveLLM(sessionID string) EffectiveLLM {
 	return a.service.GetEffectiveLLM(sessionID)
 }
+
+// ExportFindingsCSV asks for a destination and writes the findings table.
+func (a *DesktopApp) ExportFindingsCSV(taskID string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("desktop runtime is not ready")
+	}
+	path, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+		Title:           "导出发现 CSV",
+		DefaultFilename: "findings.csv",
+		Filters:         []wailsruntime.FileFilter{{DisplayName: "CSV", Pattern: "*.csv"}},
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return a.service.ExportFindingsCSV(taskID, path)
+}
+
+// ExportTaskBundle asks for a destination and writes the ZIP task bundle.
+func (a *DesktopApp) ExportTaskBundle(taskID string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("desktop runtime is not ready")
+	}
+	path, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+		Title:           "导出任务包",
+		DefaultFilename: a.service.SuggestBundleName(taskID),
+		Filters:         []wailsruntime.FileFilter{{DisplayName: "ZIP", Pattern: "*.zip"}},
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return a.service.ExportTaskBundle(taskID, path)
+}

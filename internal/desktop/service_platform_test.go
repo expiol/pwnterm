@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -364,5 +365,45 @@ func TestLLMProfileResolution(t *testing.T) {
 	effective = service.GetEffectiveLLM(session.ID)
 	if effective.Source != "default" || effective.ProfileID != defaultProfile.ID {
 		t.Fatalf("fallback to default failed: %+v", effective)
+	}
+}
+
+func TestExportFindingsCSVAndBundle(t *testing.T) {
+	service := newPlatformTestService(t)
+	task, err := service.CreateTask(CreateTaskInput{Goal: "export"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateFinding(Finding{TaskID: task.ID, Title: "CSV 注入", Severity: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	csvPath := filepath.Join(dir, "findings.csv")
+	got, err := service.ExportFindingsCSV(task.ID, csvPath)
+	if err != nil || got != csvPath {
+		t.Fatalf("export csv: %q %v", got, err)
+	}
+	data, err := os.ReadFile(csvPath)
+	if err != nil || !strings.Contains(string(data), "CSV 注入") {
+		t.Fatalf("csv content: %v", err)
+	}
+
+	zipPath := filepath.Join(dir, "bundle.zip")
+	if _, err := service.ExportTaskBundle(task.ID, zipPath); err != nil {
+		t.Fatalf("export bundle: %v", err)
+	}
+	info, err := os.Stat(zipPath)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("bundle file: %v", err)
+	}
+	activity, _ := service.ListActivity(task.ID, 0, 20)
+	exports := 0
+	for _, item := range activity {
+		if strings.HasPrefix(item.Title, "导出：") {
+			exports++
+		}
+	}
+	if exports != 2 {
+		t.Fatalf("export activity = %d, want 2 (%+v)", exports, activity)
 	}
 }

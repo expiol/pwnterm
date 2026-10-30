@@ -309,6 +309,8 @@ export function createMock() {
       if (i >= 0) reports.splice(i, 1)
     },
     ExportReport: async (id) => `mock://${id}`,
+    ExportFindingsCSV: async (taskId) => `mock://findings-${taskId}.csv`,
+    ExportTaskBundle: async (taskId) => `mock://bundle-${taskId}.zip`,
     ListTaskActivity: async (taskId) => activities.filter((a) => !taskId || a.taskId === taskId),
 
     // llm profiles

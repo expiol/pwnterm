@@ -214,6 +214,58 @@ var reportGenerateCmd = &cobra.Command{
 	},
 }
 
+var reportBundleCmd = &cobra.Command{
+	Use:   "bundle <task-id>",
+	Short: "Export a ZIP bundle (report.md + findings/assets CSV + JSON)",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		svc, closeStore, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeStore()
+		name, data, err := svc.ExportBundle(context.Background(), args[0])
+		if err != nil {
+			return err
+		}
+		path := platformFlags.out
+		if path == "" {
+			path = name
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("Wrote %s (%d bytes)\n", path, len(data))
+		return nil
+	},
+}
+
+var reportFindingsCSVCmd = &cobra.Command{
+	Use:   "findings-csv <task-id>",
+	Short: "Export the task's findings as CSV",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		svc, closeStore, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeStore()
+		data, err := svc.FindingsCSV(context.Background(), args[0])
+		if err != nil {
+			return err
+		}
+		path := platformFlags.out
+		if path == "" {
+			path = "findings.csv"
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("Wrote %s (%d bytes)\n", path, len(data))
+		return nil
+	},
+}
+
 var statsCmd = &cobra.Command{
 	Use:   "stats",
 	Short: "Print workspace counters",
@@ -252,7 +304,7 @@ func init() {
 	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd)
 	findingCmd.AddCommand(findingListCmd)
 	assetCmd.AddCommand(assetListCmd)
-	reportCmd.AddCommand(reportGenerateCmd)
+	reportCmd.AddCommand(reportGenerateCmd, reportBundleCmd, reportFindingsCSVCmd)
 
 	taskListCmd.Flags().StringVar(&platformFlags.status, "status", "", "filter by status")
 	taskListCmd.Flags().IntVar(&platformFlags.limit, "limit", 100, "max rows")
@@ -266,6 +318,8 @@ func init() {
 	assetListCmd.Flags().IntVar(&platformFlags.limit, "limit", 500, "max rows")
 	reportGenerateCmd.Flags().StringVar(&platformFlags.format, "format", "markdown", "markdown or html")
 	reportGenerateCmd.Flags().StringVar(&platformFlags.out, "out", "", "write to file instead of stdout")
+	reportBundleCmd.Flags().StringVar(&platformFlags.out, "out", "", "output ZIP path (default: <task>.zip)")
+	reportFindingsCSVCmd.Flags().StringVar(&platformFlags.out, "out", "", "output CSV path (default: findings.csv)")
 }
 
 var platformCmd = &cobra.Command{

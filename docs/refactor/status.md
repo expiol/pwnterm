@@ -77,8 +77,15 @@ wails build          # 产出 build/bin/autopentest-go.app
 注意：API Key 以明文保存在本机 `platform.db`（目录权限 0600），这是单用户桌面应用的
 本地存储取舍；不要把该数据库提交或共享。
 
-## 下一阶段（M5）
+### 报告导出与模型切换（M5）
+- `FindingsCSV` / `AssetsCSV`：UTF-8 BOM、RFC 4180，公式注入（`= + - @`）自动加前缀中和。
+- `ExportBundle`：ZIP 内含 `report.md`、`findings.csv`、`assets.csv`、`task.json`、`activity.json`；
+  文件名清洗非法字符；桌面端通过保存对话框导出，CLI 用 `workspace report bundle <id> --out x.zip`。
+- 报告页新增「导出发现 CSV」「导出任务包 ZIP」；任务详情可直接切换模型档案（默认档案 / 指定档案）。
+- 测试：CSV 解析与注入中和、ZIP 内容清单、报告包含发现、桌面导出落盘与活动记录、CLI 冒烟。
 
-1. **报告打磨**：HTML 模板、CSV/JSON 导出、按任务打包 ZIP。
-2. **多智能体**：planner/worker 并发槽与 intent 队列（当前为单会话串行推进）。
-3. **打磨**：探索图布局（同层角度分散）、Dashboard 快速操作、键盘流、i18n。
+## 仍可继续（非本次目标）
+
+1. **多智能体**：planner/worker 并发槽与 intent 队列（当前为单会话串行推进）。
+2. **报告模板**：独立 HTML 模板（当前 HTML 导出为预格式化文本）。
+3. **打磨**：探索图同层角度优化、Dashboard 快捷操作、键盘流、i18n。

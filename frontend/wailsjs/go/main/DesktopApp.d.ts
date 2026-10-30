@@ -50,9 +50,13 @@ export function DescribeAttachmentPaths(arg1:Array<string>):Promise<Array<deskto
 
 export function ExportEvidence(arg1:string):Promise<string>;
 
+export function ExportFindingsCSV(arg1:string):Promise<string>;
+
 export function ExportMemories():Promise<string>;
 
 export function ExportReport(arg1:string):Promise<string>;
+
+export function ExportTaskBundle(arg1:string):Promise<string>;
 
 export function GenerateReport(arg1:string,arg2:string):Promise<platform.Report>;
 
