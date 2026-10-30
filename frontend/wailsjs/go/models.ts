@@ -1255,6 +1255,7 @@ export namespace platform {
 	    category: string;
 	    priority: number;
 	    llmProfileId: string;
+	    autoRun: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new CreateTaskInput(source);
@@ -1269,6 +1270,7 @@ export namespace platform {
 	        this.category = source["category"];
 	        this.priority = source["priority"];
 	        this.llmProfileId = source["llmProfileId"];
+	        this.autoRun = source["autoRun"];
 	    }
 	}
 	export class Finding {
@@ -1394,6 +1396,8 @@ export namespace platform {
 	    startedAt?: any;
 	    // Go type: time
 	    completedAt?: any;
+	    autoRun: boolean;
+	    autoTurns: number;
 	    stats: TaskStats;
 	
 	    static createFrom(source: any = {}) {
@@ -1416,6 +1420,8 @@ export namespace platform {
 	        this.updatedAt = this.convertValues(source["updatedAt"], null);
 	        this.startedAt = this.convertValues(source["startedAt"], null);
 	        this.completedAt = this.convertValues(source["completedAt"], null);
+	        this.autoRun = source["autoRun"];
+	        this.autoTurns = source["autoTurns"];
 	        this.stats = this.convertValues(source["stats"], TaskStats);
 	    }
 	
@@ -1844,6 +1850,7 @@ export namespace platform {
 	    priority?: number;
 	    status?: string;
 	    llmProfileId?: string;
+	    autoRun?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new UpdateTaskInput(source);
@@ -1859,6 +1866,7 @@ export namespace platform {
 	        this.priority = source["priority"];
 	        this.status = source["status"];
 	        this.llmProfileId = source["llmProfileId"];
+	        this.autoRun = source["autoRun"];
 	    }
 	}
 

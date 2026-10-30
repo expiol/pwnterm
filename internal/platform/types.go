@@ -109,6 +109,8 @@ type Task struct {
 	UpdatedAt    time.Time  `json:"updatedAt"`
 	StartedAt    *time.Time `json:"startedAt,omitempty"`
 	CompletedAt  *time.Time `json:"completedAt,omitempty"`
+	AutoRun      bool       `json:"autoRun"`
+	AutoTurns    int        `json:"autoTurns"`
 	Stats        TaskStats  `json:"stats"`
 }
 
@@ -283,6 +285,7 @@ type CreateTaskInput struct {
 	Category     string   `json:"category"`
 	Priority     int      `json:"priority"`
 	LLMProfileID string   `json:"llmProfileId"`
+	AutoRun      bool     `json:"autoRun"`
 }
 
 // UpdateTaskInput patches task metadata; nil fields are left untouched.
@@ -295,6 +298,7 @@ type UpdateTaskInput struct {
 	Priority     *int      `json:"priority,omitempty"`
 	Status       *string   `json:"status,omitempty"`
 	LLMProfileID *string   `json:"llmProfileId,omitempty"`
+	AutoRun      *bool     `json:"autoRun,omitempty"`
 }
 
 // TaskFilter narrows ListTasks.

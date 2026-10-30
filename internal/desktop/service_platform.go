@@ -232,8 +232,11 @@ func (a *Service) StartTask(id string) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	_ = svc.Store().SetTaskAutoRun(ctx, id, true)
+	_ = svc.Store().ResetTaskAutoTurns(ctx, id)
+	a.setAutoContinue(sessionID, true)
 	_, _ = svc.RecordActivity(ctx, platform.Activity{
-		TaskID: id, SessionID: sessionID, Kind: platform.ActivityTask, Title: "任务开始执行",
+		TaskID: id, SessionID: sessionID, Kind: platform.ActivityTask, Title: "任务开始执行（自动推进）",
 	})
 	prompt := taskRunPrompt(task)
 	if status := a.CaptureStatus(); status.Running {
@@ -262,6 +265,8 @@ func (a *Service) PauseTask(id string) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	_ = svc.Store().SetTaskAutoRun(ctx, id, false)
+	a.setAutoContinue(task.SessionID, false)
 	if task.SessionID != "" {
 		_ = a.StopSession(task.SessionID)
 	}
@@ -291,6 +296,8 @@ func (a *Service) ResumeTask(id string) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	_ = svc.Store().SetTaskAutoRun(ctx, id, true)
+	a.setAutoContinue(task.SessionID, true)
 	_, _ = svc.RecordActivity(ctx, platform.Activity{TaskID: id, Kind: platform.ActivityTask, Title: "任务已恢复"})
 	if _, err := a.SubmitSessionTurn(SessionTurnRequest{
 		SessionID: task.SessionID,
@@ -312,6 +319,8 @@ func (a *Service) CompleteTask(id string) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	_ = svc.Store().SetTaskAutoRun(ctx, id, false)
+	a.setAutoContinue(task.SessionID, false)
 	if task.SessionID != "" {
 		_ = a.StopSession(task.SessionID)
 	}
@@ -334,6 +343,8 @@ func (a *Service) StopTask(id string) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	_ = svc.Store().SetTaskAutoRun(ctx, id, false)
+	a.setAutoContinue(task.SessionID, false)
 	if task.SessionID != "" {
 		_ = a.StopSession(task.SessionID)
 	}
@@ -367,7 +378,8 @@ func taskRunPrompt(task Task) string {
    - 发现资产用 insert_assets 记录；
    - 经验证或高置信度的问题用 report_finding 记录（含复现与修复建议）；
    - 关键事实/结论用 record_fact 记录；
-   - 需要回顾时用 list_findings / list_assets 查询，避免重复。
+   - 需要回顾时用 list_findings / list_assets 查询，避免重复；
+   - 当目标达成、或没有新的高价值动作可做时，调用 goal_met 给出结论并结束任务。
 5. 遇到需要人工确认的高风险操作时停下来说明，等待审批。
 6. 结束时给出结论：已验证的问题、影响、复现要点与修复建议。
 `)
@@ -670,4 +682,117 @@ func (a *Service) GetTaskGraph(taskID string) (Graph, error) {
 		return Graph{}, err
 	}
 	return svc.Store().GetGraph(a.platformCtx(), taskID)
+}
+
+// maxAutoTurns bounds unattended continuation so a stuck task cannot burn
+// tokens forever. Each round is one full agent turn.
+const maxAutoTurns = 8
+
+func autoContinueDecision(task platform.Task, limit int) (bool, string) {
+	if !task.AutoRun {
+		return false, "auto-run disabled"
+	}
+	if task.Status != platform.TaskRunning {
+		return false, "task is not running"
+	}
+	if limit <= 0 {
+		limit = maxAutoTurns
+	}
+	if task.AutoTurns >= limit {
+		return false, "turn limit reached"
+	}
+	return true, ""
+}
+
+func (a *Service) setAutoContinue(sessionID string, enabled bool) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.autoContinueSessions == nil {
+		a.autoContinueSessions = make(map[string]bool)
+	}
+	if enabled {
+		a.autoContinueSessions[sessionID] = true
+	} else {
+		delete(a.autoContinueSessions, sessionID)
+	}
+}
+
+func (a *Service) autoContinueEnabled(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.autoContinueSessions[sessionID]
+}
+
+// onSessionTurnFinished drives unattended task execution: when a task turn
+// finishes and the task is still running with auto-run enabled, it submits a
+// bounded continuation prompt. Sessions the operator is chatting in are not
+// affected because only StartTask/ResumeTask enable the flag.
+func (a *Service) onSessionTurnFinished(sessionID string) {
+	if a.platform == nil || !a.autoContinueEnabled(sessionID) {
+		return
+	}
+	ctx := a.platformCtx()
+	svc := a.platform
+	task, err := svc.Store().TaskForSession(ctx, sessionID)
+	if err != nil {
+		a.setAutoContinue(sessionID, false)
+		return
+	}
+	if ok, reason := autoContinueDecision(task, maxAutoTurns); !ok {
+		if reason == "turn limit reached" {
+			_ = svc.Store().SetTaskAutoRun(ctx, task.ID, false)
+			_, _ = svc.Store().SetTaskStatus(ctx, task.ID, platform.TaskPaused)
+			_, _ = svc.RecordActivity(ctx, platform.Activity{
+				TaskID: task.ID, SessionID: sessionID, Kind: platform.ActivityTask,
+				Title:  "自动推进达到上限，任务已暂停",
+				Detail: "检查进展后可手动继续；或在任务设置中重新开启自动运行。",
+			})
+		}
+		a.setAutoContinue(sessionID, false)
+		return
+	}
+	turns, err := svc.Store().IncrementTaskAutoTurns(ctx, task.ID)
+	if err != nil {
+		return
+	}
+	fresh, ferr := svc.Store().GetTask(ctx, task.ID)
+	if ferr != nil {
+		fresh = task
+	}
+	_, _ = svc.RecordActivity(ctx, platform.Activity{
+		TaskID: task.ID, SessionID: sessionID, Kind: platform.ActivityTask,
+		Title:  fmt.Sprintf("自动推进 %d/%d", turns, maxAutoTurns),
+	})
+	if _, err := a.SubmitSessionTurn(SessionTurnRequest{
+		SessionID: sessionID,
+		Prompt:    autoContinuePrompt(fresh, turns, maxAutoTurns),
+	}); err != nil {
+		_ = svc.Store().SetTaskAutoRun(ctx, task.ID, false)
+		_, _ = svc.Store().SetTaskStatus(ctx, task.ID, platform.TaskFailed)
+		a.setAutoContinue(sessionID, false)
+		_, _ = svc.RecordActivity(ctx, platform.Activity{
+			TaskID: task.ID, SessionID: sessionID, Kind: platform.ActivityError,
+			Title: "自动推进失败", Detail: err.Error(),
+		})
+	}
+}
+
+func autoContinuePrompt(task platform.Task, turn, limit int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "这是任务「%s」的第 %d/%d 轮自动推进。\n\n", task.Name, turn, limit)
+	fmt.Fprintf(&b, "任务目标：%s\n", task.Goal)
+	if len(task.Scope) > 0 {
+		fmt.Fprintf(&b, "授权范围：%s\n", strings.Join(task.Scope, "、"))
+	}
+	fmt.Fprintf(&b, "当前进度：资产 %d，发现 %d（严重 %d / 高危 %d / 中危 %d）。\n\n",
+		task.Stats.Assets, task.Stats.Findings, task.Stats.Critical, task.Stats.High, task.Stats.Medium)
+	b.WriteString(`要求：
+1. 先回顾工作区（list_findings / list_assets）与上一轮结论，避免重复劳动。
+2. 选择一个新的、具体的验证目标推进；把结果用 report_finding / insert_assets / record_fact 写回。
+3. 若目标已达成、或剩余动作价值不高，调用 goal_met 给出结论并结束任务。
+4. 本轮结束时简要总结进展与下一步。`)
+	return b.String()
 }

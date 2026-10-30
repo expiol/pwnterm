@@ -89,6 +89,7 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	}
 	now := time.Now()
 	task := Task{
+		AutoRun:      in.AutoRun,
 		ID:           NewID("tsk"),
 		Name:         name,
 		Goal:         goal,
@@ -108,10 +109,10 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
-		(id, name, goal, description, scope_json, status, category, priority, session_id, llm_profile_id, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(id, name, goal, description, scope_json, status, category, priority, session_id, llm_profile_id, auto_run, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		task.ID, task.Name, task.Goal, task.Description, scope, task.Status, task.Category,
-		task.Priority, task.SessionID, task.LLMProfileID, ms(now), ms(now)); err != nil {
+		task.Priority, task.SessionID, task.LLMProfileID, boolInt(task.AutoRun), ms(now), ms(now)); err != nil {
 		return Task{}, err
 	}
 	payload, _ := json.Marshal(map[string]any{"scope": task.Scope})
@@ -130,7 +131,7 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 // GetTask loads a task with rollup stats.
 func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
-		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at
+		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
 		FROM tasks WHERE id = ?`, id)
 	task, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -165,7 +166,7 @@ func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error
 	}
 	args = append(args, limit, clampOffset(filter.Offset))
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
-		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at
+		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
 		FROM tasks`+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -236,6 +237,10 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 		sets = append(sets, "llm_profile_id = ?")
 		args = append(args, strings.TrimSpace(*in.LLMProfileID))
 	}
+	if in.AutoRun != nil {
+		sets = append(sets, "auto_run = ?")
+		args = append(args, boolInt(*in.AutoRun))
+	}
 	if in.Status != nil {
 		status := strings.TrimSpace(*in.Status)
 		if !ValidTaskStatus(status) {
@@ -262,6 +267,28 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 // SetTaskStatus transitions the lifecycle and stamps start/completion times.
 func (s *Store) SetTaskStatus(ctx context.Context, id, status string) (Task, error) {
 	return s.UpdateTask(ctx, id, UpdateTaskInput{Status: &status})
+}
+
+// SetTaskAutoRun toggles unattended continuation for a task.
+func (s *Store) SetTaskAutoRun(ctx context.Context, id string, enabled bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET auto_run = ?, updated_at = ? WHERE id = ?`,
+		boolInt(enabled), ms(time.Now()), id)
+	return err
+}
+
+// ResetTaskAutoTurns clears the unattended continuation counter.
+func (s *Store) ResetTaskAutoTurns(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET auto_turns = 0, updated_at = ? WHERE id = ?`,
+		ms(time.Now()), id)
+	return err
+}
+
+// IncrementTaskAutoTurns bumps and returns the continuation counter.
+func (s *Store) IncrementTaskAutoTurns(ctx context.Context, id string) (int, error) {
+	var turns int
+	err := s.db.QueryRowContext(ctx, `UPDATE tasks SET auto_turns = auto_turns + 1, updated_at = ?
+		WHERE id = ? RETURNING auto_turns`, ms(time.Now()), id).Scan(&turns)
+	return turns, err
 }
 
 // SetTaskSession binds a chat session to a task (idempotent).
@@ -1035,7 +1062,7 @@ func (s *Store) ListActivity(ctx context.Context, taskID string, afterSeq int64,
 // TaskForSession resolves the task bound to a chat session.
 func (s *Store) TaskForSession(ctx context.Context, sessionID string) (Task, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
-		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at
+		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
 		FROM tasks WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`, sessionID)
 	task, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1213,10 +1240,13 @@ func scanTask(sc scanner) (Task, error) {
 	var t Task
 	var scope string
 	var created, updated, started, completed int64
+	var autoRun int
 	if err := sc.Scan(&t.ID, &t.Name, &t.Goal, &t.Description, &scope, &t.Status, &t.Category,
-		&t.Priority, &t.SessionID, &t.LLMProfileID, &created, &updated, &started, &completed); err != nil {
+		&t.Priority, &t.SessionID, &t.LLMProfileID, &created, &updated, &started, &completed,
+		&autoRun, &t.AutoTurns); err != nil {
 		return Task{}, err
 	}
+	t.AutoRun = autoRun != 0
 	_ = json.Unmarshal([]byte(scope), &t.Scope)
 	if t.Scope == nil {
 		t.Scope = []string{}
@@ -1333,6 +1363,13 @@ func normalizeScope(scope []string) []string {
 		out = append(out, item)
 	}
 	return out
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func clampLimit(limit, max int) int {

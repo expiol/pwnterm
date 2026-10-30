@@ -18,6 +18,8 @@ const tasks = [
     createdAt: iso(180),
     updatedAt: iso(4),
     startedAt: iso(170),
+    autoRun: true,
+    autoTurns: 2,
     stats: { assets: 42, findings: 6, critical: 0, high: 2, medium: 3, low: 1, info: 0, turns: 18, tokens: 182400 },
   },
   {
@@ -199,6 +201,8 @@ export function createMock() {
       const task = taskById(id)
       task.status = 'running'
       task.startedAt = new Date().toISOString()
+      task.autoRun = true
+      task.autoTurns = 0
       return task
     },
     PauseTask: async (id) => {

@@ -124,3 +124,46 @@ func TestInsertAssetsToolDeduplicates(t *testing.T) {
 		t.Fatalf("second upsert should refresh the title: %+v", assets[0])
 	}
 }
+
+func TestGoalMetToolFinishesTask(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, err := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "finish me", AutoRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Store().SetTaskSession(ctx, task.ID, "session-g"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Store().SetTaskStatus(ctx, task.ID, platform.TaskRunning); err != nil {
+		t.Fatal(err)
+	}
+
+	var goalTool types.Tool
+	for _, candidate := range NewPlatformTools(service, "session-g") {
+		if candidate.Name() == toolGoalMet {
+			goalTool = candidate
+		}
+	}
+	if goalTool == nil {
+		t.Fatal("goal_met not registered")
+	}
+	payload, _ := json.Marshal(map[string]any{"summary": "all external surfaces verified"})
+	if _, err := goalTool.Call(ctx, payload, &types.ToolContext{ToolUseId: "tu-g"}, nil, nil, nil); err != nil {
+		t.Fatalf("goal_met: %v", err)
+	}
+	updated, err := service.Store().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != platform.TaskDone || updated.AutoRun {
+		t.Fatalf("task should be done with auto-run off: %+v", updated)
+	}
+	if updated.CompletedAt == nil {
+		t.Fatal("completed_at should be set")
+	}
+	activity, _ := service.Store().ListActivity(ctx, task.ID, 0, 10)
+	if len(activity) != 1 || activity[0].Kind != platform.ActivityTask {
+		t.Fatalf("completion activity missing: %+v", activity)
+	}
+}

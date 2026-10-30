@@ -375,6 +375,21 @@ async function completeTask() {
   await control('CompleteTask', '标记完成')
 }
 
+async function toggleAutoRun() {
+  if (!task.value || actionBusy.value) return
+  const next = !task.value.autoRun
+  actionBusy.value = 'AutoRun'
+  try {
+    const updated = await api.UpdateTask(props.taskId, { autoRun: next })
+    if (updated && detail.value) detail.value.task = { ...detail.value.task, ...updated }
+    emit('toast', { message: next ? '已开启自动推进' : '已关闭自动推进' })
+  } catch (err) {
+    emit('toast', { message: `切换自动推进失败：${errText(err)}`, kind: 'error' })
+  } finally {
+    actionBusy.value = ''
+  }
+}
+
 async function removeTask() {
   if (!task.value) return
   if (!window.confirm(`删除任务「${task.value.name}」及其资产、发现与报告？`)) return
@@ -692,6 +707,9 @@ onUnmounted(() => {
               <span class="hint">创建 {{ fmtTime(task.createdAt) }}</span>
               <span v-if="task.startedAt" class="hint">开始 {{ fmtTime(task.startedAt) }}</span>
               <span v-if="task.completedAt" class="hint">完成 {{ fmtTime(task.completedAt) }}</span>
+              <span v-if="task.autoRun" class="badge st-running" :title="'已自动推进 ' + (task.autoTurns || 0) + ' 轮'">
+                自动推进 {{ task.autoTurns || 0 }} 轮
+              </span>
             </div>
           </div>
 
@@ -728,6 +746,13 @@ onUnmounted(() => {
               :disabled="!!actionBusy"
               @click="control('StopTask', '停止')"
             >停止</button>
+            <button
+              v-if="['running', 'paused'].includes(task.status)"
+              class="btn btn-ghost"
+              :disabled="!!actionBusy"
+              :title="task.autoRun ? '关闭后当前回合结束即暂停' : '开启后回合结束会自动继续推进（上限 8 轮）'"
+              @click="toggleAutoRun"
+            >{{ task.autoRun ? '关闭自动推进' : '开启自动推进' }}</button>
             <button class="btn" :disabled="!!reportBusy" @click="generateReport('markdown')">
               {{ reportBusy === 'markdown' ? '生成中…' : '生成报告' }}
             </button>

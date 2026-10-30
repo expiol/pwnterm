@@ -151,6 +151,7 @@ onUnmounted(() => offs.forEach((off) => off?.()))
           <span class="tag">发现 {{ task.stats?.findings || 0 }}</span>
           <span v-if="task.stats?.critical" class="badge sev-critical">严重 {{ task.stats.critical }}</span>
           <span v-if="task.stats?.high" class="badge sev-high">高危 {{ task.stats.high }}</span>
+          <span v-if="task.autoRun" class="badge st-running">自动推进 {{ task.autoTurns || 0 }}</span>
         </div>
 
         <div class="row" style="margin-top: 12px; gap: 6px" @click.stop>

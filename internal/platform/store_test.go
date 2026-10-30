@@ -243,3 +243,40 @@ func TestTrafficReportsAndFindingUpdate(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+func TestTaskAutoRunState(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "auto", AutoRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !task.AutoRun || task.AutoTurns != 0 {
+		t.Fatalf("auto-run defaults wrong: %+v", task)
+	}
+	if err := store.SetTaskAutoRun(ctx, task.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := store.GetTask(ctx, task.ID)
+	if loaded.AutoRun {
+		t.Fatalf("auto-run not disabled: %+v", loaded)
+	}
+	for i := 1; i <= 3; i++ {
+		turns, err := store.IncrementTaskAutoTurns(ctx, task.ID)
+		if err != nil || turns != i {
+			t.Fatalf("increment %d: turns=%d err=%v", i, turns, err)
+		}
+	}
+	if err := store.ResetTaskAutoTurns(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ = store.GetTask(ctx, task.ID)
+	if loaded.AutoTurns != 0 {
+		t.Fatalf("auto-turns not reset: %+v", loaded)
+	}
+	// list path must scan the new columns too
+	tasks, err := store.ListTasks(ctx, TaskFilter{})
+	if err != nil || len(tasks) != 1 || tasks[0].AutoTurns != 0 {
+		t.Fatalf("list scan wrong: %+v %v", tasks, err)
+	}
+}

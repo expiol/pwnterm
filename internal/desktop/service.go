@@ -93,6 +93,7 @@ type Service struct {
 	pendingInjectedMessages map[string][]api.Message
 	internalTurnIDs         map[string]bool
 	turnBudgetNotified      map[string]bool
+	autoContinueSessions    map[string]bool
 
 	// bgCtx is the app-lifetime context for detached background work (background
 	// sub-agents). Shutdown cancels it so such work does not outlive the app.
@@ -388,6 +389,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		turnBudgetNotified:      make(map[string]bool),
 		pendingInjectedMessages: make(map[string][]api.Message),
 		internalTurnIDs:         make(map[string]bool),
+		autoContinueSessions:    make(map[string]bool),
 	}
 	service.goalManager.SetEvaluator(service.evaluateGoalCompletion)
 	service.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(service.goalManager))
@@ -684,6 +686,12 @@ func (a *Service) runSessionStreamLoop(sessionID string, streamCtx context.Conte
 
 		next, ok := a.finishStreamTurn(sessionID, streamCtx)
 		if !ok {
+			if err != nil {
+				// A failed turn should not be retried unattended; leave the
+				// task running so the operator can resume deliberately.
+				a.setAutoContinue(sessionID, false)
+			}
+			a.onSessionTurnFinished(sessionID)
 			return
 		}
 		current = next
@@ -737,7 +745,6 @@ func (a *Service) StopSession(sessionID string) error {
 		return fmt.Errorf("invalid session id")
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if stream := a.streams[sessionID]; stream != nil {
 		if stream.cancel != nil {
 			stream.cancel()
@@ -745,6 +752,21 @@ func (a *Service) StopSession(sessionID string) error {
 		delete(a.streams, sessionID)
 	}
 	a.cancelPendingPermissionsForSessionLocked(sessionID)
+	a.mu.Unlock()
+	a.setAutoContinue(sessionID, false)
+	// Stopping a task session also pauses the engagement, otherwise the
+	// unattended loop would immediately relaunch the turn the operator stopped.
+	if a.platform != nil {
+		ctx := a.platformCtx()
+		if task, err := a.platform.Store().TaskForSession(ctx, sessionID); err == nil && task.Status == platform.TaskRunning {
+			_ = a.platform.Store().SetTaskAutoRun(ctx, task.ID, false)
+			_, _ = a.platform.Store().SetTaskStatus(ctx, task.ID, platform.TaskPaused)
+			_, _ = a.platform.RecordActivity(ctx, platform.Activity{
+				TaskID: task.ID, SessionID: sessionID, Kind: platform.ActivityTask,
+				Title: "任务已暂停（用户停止当前回合）",
+			})
+		}
+	}
 	return nil
 }
 

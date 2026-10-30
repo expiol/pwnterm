@@ -62,7 +62,8 @@ The desktop app organizes everything around a **task** (one authorized engagemen
 | Chat | live agent session with streaming text, tool cards and approval cards |
 
 Agents write results back through the `report_finding`, `insert_assets`, `list_findings`,
-`list_assets` and `record_fact` tools instead of leaving them in the transcript only.
+`list_assets` and `record_fact` tools instead of leaving them in the transcript only. Tasks run
+unattended up to a bounded number of turns; the agent calls `goal_met` to finish.
 
 <table>
   <tr>
