@@ -36,7 +36,7 @@ jobs:
         timeout-minutes: 5
         run: |
           npm --prefix frontend ci
-          npm --prefix frontend run test:evidence-session
+          npm --prefix frontend run test:workspace
 
       - name: Verify formatting
         run: |
