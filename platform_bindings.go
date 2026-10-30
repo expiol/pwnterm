@@ -34,6 +34,7 @@ type (
 	EffectiveLLM    = desktop.EffectiveLLM
 	FindingRetest   = desktop.FindingRetest
 	MergeResult     = desktop.MergeFindingsResult
+	CaptureRule     = desktop.CaptureRule
 )
 
 // GetWorkspaceStats returns dashboard counters.
@@ -334,4 +335,19 @@ func (a *DesktopApp) MergeFindings(primaryID string, duplicateIDs []string) (Mer
 // FindSimilarFindings lists likely duplicates.
 func (a *DesktopApp) FindSimilarFindings(findingID string) ([]Finding, error) {
 	return a.service.FindSimilarFindings(findingID)
+}
+
+// ListCaptureRules returns proxy host filters.
+func (a *DesktopApp) ListCaptureRules() ([]CaptureRule, error) {
+	return a.service.ListCaptureRules()
+}
+
+// SaveCaptureRule creates or updates a proxy host filter.
+func (a *DesktopApp) SaveCaptureRule(rule CaptureRule) (CaptureRule, error) {
+	return a.service.SaveCaptureRule(rule)
+}
+
+// DeleteCaptureRule removes a proxy host filter.
+func (a *DesktopApp) DeleteCaptureRule(id string) error {
+	return a.service.DeleteCaptureRule(id)
 }

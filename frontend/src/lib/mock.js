@@ -106,6 +106,10 @@ const llmProfiles = [
   { id: 'llm_demo2', name: '本地网关', provider: 'openai', baseUrl: 'http://127.0.0.1:8765/v1', apiKey: '', model: 'local-model', isDefault: false, createdAt: iso(5000), updatedAt: iso(600) },
 ]
 
+const captureRules = [
+  { id: 'cpr_demo1', pattern: '*.cdn.example.com', action: 'block', note: '静态资源噪声', createdAt: iso(400) },
+]
+
 const capture = { running: false, addr: '', caCertPath: '', recorded: 0, taskId: '', error: '' }
 const activities = [
   { seq: 1, taskId: 'tsk_demo00000001', kind: 'task', title: '任务开始执行', createdAt: iso(170) },
@@ -378,6 +382,18 @@ export function createMock() {
     SetCaptureTask: async (taskId) => {
       capture.taskId = taskId || ''
       return { ...capture }
+    },
+    ListCaptureRules: async () => captureRules,
+    SaveCaptureRule: async (rule) => {
+      const saved = { ...rule, id: rule.id || `cpr_${Math.random().toString(16).slice(2, 10)}`, createdAt: new Date().toISOString() }
+      const index = captureRules.findIndex((item) => item.id === saved.id)
+      if (index >= 0) captureRules[index] = saved
+      else captureRules.unshift(saved)
+      return saved
+    },
+    DeleteCaptureRule: async (id) => {
+      const index = captureRules.findIndex((item) => item.id === id)
+      if (index >= 0) captureRules.splice(index, 1)
     },
     ReplayTraffic: async (input) => {
       const original = traffic.find((row) => row.id === input.trafficId) || {}

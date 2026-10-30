@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, events, isDesktop, onEvent } from '../lib/bridge.js'
 import { emit, on } from '../lib/bus.js'
 import { fmtTime, relTime } from '../lib/format.js'
@@ -19,6 +19,10 @@ const detail = ref(null)
 const detailLoading = ref(false)
 const clearing = ref(false)
 const replayRow = ref(null)
+const rules = ref([])
+const showRules = ref(false)
+const ruleForm = reactive({ pattern: '', action: 'block', note: '' })
+const rulesBusy = ref(false)
 
 const taskName = computed(() => Object.fromEntries(tasks.value.map((t) => [t.id, t.name])))
 
@@ -121,6 +125,43 @@ async function loadTasks() {
   }
 }
 
+async function loadRules() {
+  try {
+    rules.value = (await api.ListCaptureRules()) || []
+  } catch {
+    rules.value = []
+  }
+}
+
+async function saveRule() {
+  if (!ruleForm.pattern.trim()) {
+    emit('toast', { message: '主机模式不能为空', kind: 'error' })
+    return
+  }
+  rulesBusy.value = true
+  try {
+    await api.SaveCaptureRule({ pattern: ruleForm.pattern.trim(), action: ruleForm.action, note: ruleForm.note.trim() })
+    ruleForm.pattern = ''
+    ruleForm.note = ''
+    await loadRules()
+    emit('toast', { message: '规则已保存' })
+  } catch (err) {
+    emit('toast', { message: `保存规则失败：${err}`, kind: 'error' })
+  } finally {
+    rulesBusy.value = false
+  }
+}
+
+async function deleteRule(rule) {
+  if (!window.confirm(`删除规则 ${rule.pattern}？`)) return
+  try {
+    await api.DeleteCaptureRule(rule.id)
+    await loadRules()
+  } catch (err) {
+    emit('toast', { message: `删除规则失败：${err}`, kind: 'error' })
+  }
+}
+
 async function load(showSpinner = true) {
   if (showSpinner) loading.value = true
   try {
@@ -207,6 +248,7 @@ let offs = []
 onMounted(() => {
   loadTasks()
   load()
+  loadRules()
   offs.push(on('refresh', () => load()))
   offs.push(on('activity', () => load(false)))
   offs.push(onEvent(events.capture, scheduleReload))
@@ -239,6 +281,7 @@ watch(() => props.taskId, (value) => {
         :title="taskFilter ? '清空当前任务的全部流量' : '请先选择任务'"
         @click="clearTaskTraffic"
       >{{ clearing ? '清空中…' : '清空该任务流量' }}</button>
+      <button class="btn" @click="showRules = true">主机规则</button>
       <button class="btn" :disabled="loading" @click="load()">刷新</button>
     </div>
 
@@ -316,6 +359,38 @@ watch(() => props.taskId, (value) => {
           <div class="spacer" />
           <button class="btn btn-primary" @click="openReplay(detail)">重放请求</button>
           <button class="btn" @click="detail = null">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="showRules" class="modal-backdrop" style="z-index: 60" @click.self="showRules = false">
+      <div class="modal" style="width: min(720px, 100%)">
+        <h2>录制主机规则</h2>
+        <p class="hint">
+          存在任意 allow 规则时只录制命中的主机；block 规则优先。支持精确主机、<span class="mono-sm">*.example.com</span> 与 CIDR。
+        </p>
+        <div class="row wrap" style="gap: 8px; margin: 12px 0">
+          <input v-model="ruleForm.pattern" class="input" style="flex: 1; min-width: 200px" placeholder="api.example.com 或 *.cdn.example.com" />
+          <select v-model="ruleForm.action" class="select" style="width: 120px">
+            <option value="block">阻断</option>
+            <option value="allow">允许</option>
+          </select>
+          <input v-model="ruleForm.note" class="input" style="width: 150px" placeholder="备注（可选）" />
+          <button class="btn btn-primary" :disabled="rulesBusy" @click="saveRule">添加</button>
+        </div>
+        <div v-if="rules.length" class="list">
+          <div v-for="rule in rules" :key="rule.id" class="list-item">
+            <span class="badge" :class="rule.action === 'block' ? 'sev-high' : 'st-done'">{{ rule.action === 'block' ? '阻断' : '允许' }}</span>
+            <div style="flex: 1; min-width: 0">
+              <div class="mono-sm">{{ rule.pattern }}</div>
+              <div class="meta">{{ rule.note || '—' }}</div>
+            </div>
+            <button class="btn btn-sm btn-danger" @click="deleteRule(rule)">删除</button>
+          </div>
+        </div>
+        <div v-else class="hint">还没有规则，默认录制全部主机。</div>
+        <div class="modal-foot">
+          <button class="btn" @click="showRules = false">关闭</button>
         </div>
       </div>
     </div>

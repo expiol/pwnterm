@@ -9,7 +9,7 @@ import (
 // platformSchemaVersion is bumped whenever a migration is appended to
 // migrations. Every migration must be idempotent because the whole list is
 // replayed from the recorded version on each open.
-const platformSchemaVersion = 5
+const platformSchemaVersion = 6
 
 type migration struct {
 	version int
@@ -191,6 +191,15 @@ var migrations = []migration{
 	{version: 3, stmts: []string{
 		`ALTER TABLE tasks ADD COLUMN auto_run INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE tasks ADD COLUMN auto_turns INTEGER NOT NULL DEFAULT 0`,
+	}},
+	{version: 6, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS capture_rules (
+			id TEXT PRIMARY KEY,
+			pattern TEXT NOT NULL,
+			action TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`,
 	}},
 	{version: 5, stmts: []string{
 		`ALTER TABLE findings ADD COLUMN merged_into TEXT NOT NULL DEFAULT ''`,

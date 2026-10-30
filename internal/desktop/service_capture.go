@@ -29,6 +29,7 @@ func (a *Service) ensureCaptureSink() {
 		return
 	}
 	tools.SetCommandEnvHook(recorder.ApplyEnv)
+	a.refreshCaptureRules()
 	recorder.SetRecordSink(func(traffic platform.Traffic) {
 		a.mu.Lock()
 		emit := a.events.EmitCaptureTraffic
@@ -121,4 +122,53 @@ func (a *Service) ReplayTraffic(input capture.ReplayInput) (Traffic, error) {
 		emit(traffic)
 	}
 	return traffic, nil
+}
+
+// CaptureRule is the Wails-facing host rule.
+type CaptureRule = platform.CaptureRule
+
+// ListCaptureRules returns the proxy's allow/block filters.
+func (a *Service) ListCaptureRules() ([]CaptureRule, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListCaptureRules(a.platformCtx())
+}
+
+// SaveCaptureRule creates or updates a host filter.
+func (a *Service) SaveCaptureRule(rule CaptureRule) (CaptureRule, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return CaptureRule{}, err
+	}
+	saved, err := svc.Store().SaveCaptureRule(a.platformCtx(), rule)
+	if err != nil {
+		return CaptureRule{}, err
+	}
+	a.refreshCaptureRules()
+	return saved, nil
+}
+
+// DeleteCaptureRule removes a host filter.
+func (a *Service) DeleteCaptureRule(id string) error {
+	svc, err := a.platformRef()
+	if err != nil {
+		return err
+	}
+	if err := svc.Store().DeleteCaptureRule(a.platformCtx(), id); err != nil {
+		return err
+	}
+	a.refreshCaptureRules()
+	return nil
+}
+
+func (a *Service) refreshCaptureRules() {
+	recorder := a.captureService()
+	if recorder == nil || a.platform == nil {
+		return
+	}
+	if rules, err := a.platform.Store().ListCaptureRules(a.platformCtx()); err == nil {
+		recorder.SetRules(rules)
+	}
 }

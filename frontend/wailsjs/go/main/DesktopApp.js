@@ -46,6 +46,10 @@ export function DeleteAsset(arg1) {
   return window['go']['main']['DesktopApp']['DeleteAsset'](arg1);
 }
 
+export function DeleteCaptureRule(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteCaptureRule'](arg1);
+}
+
 export function DeleteCronTask(arg1) {
   return window['go']['main']['DesktopApp']['DeleteCronTask'](arg1);
 }
@@ -178,6 +182,10 @@ export function ListAssets(arg1, arg2, arg3) {
   return window['go']['main']['DesktopApp']['ListAssets'](arg1, arg2, arg3);
 }
 
+export function ListCaptureRules() {
+  return window['go']['main']['DesktopApp']['ListCaptureRules']();
+}
+
 export function ListCronTasks() {
   return window['go']['main']['DesktopApp']['ListCronTasks']();
 }
@@ -292,6 +300,10 @@ export function RespondPermission(arg1) {
 
 export function ResumeTask(arg1) {
   return window['go']['main']['DesktopApp']['ResumeTask'](arg1);
+}
+
+export function SaveCaptureRule(arg1) {
+  return window['go']['main']['DesktopApp']['SaveCaptureRule'](arg1);
 }
 
 export function SaveLLMProfile(arg1) {
