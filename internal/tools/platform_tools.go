@@ -21,6 +21,7 @@ const (
 	toolListFindings  = "list_findings"
 	toolListAssets    = "list_assets"
 	toolRecordFact    = "record_fact"
+	toolGoalMet       = "goal_met"
 )
 
 type platformToolset struct {
@@ -62,6 +63,8 @@ func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool 
 			"List assets already recorded for the current task, optionally filtered by a search query.", listSchema([]string{"query"})), set: set},
 		&recordFactTool{BaseTool: newPlatformBase(toolRecordFact,
 			"Record a verified fact or observation in the task's exploration graph (for example an exposed service or a confirmed credential policy).", recordFactSchema()), set: set},
+		&goalMetTool{BaseTool: newPlatformBase(toolGoalMet,
+			"Mark the current task complete. Call this only when the engagement goal is achieved or no further high-value checks remain; include a short conclusion. Stops unattended continuation.", goalMetSchema()), set: set},
 	}
 }
 
@@ -127,6 +130,16 @@ func insertAssetsSchema() map[string]any {
 			},
 		},
 		"required": []string{"assets"},
+	}
+}
+
+func goalMetSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"summary": map[string]any{"type": "string", "description": "what was verified, what remains, and the overall conclusion"},
+		},
+		"required": []string{"summary"},
 	}
 }
 
@@ -365,4 +378,39 @@ func (t *recordFactTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 		}
 	}
 	return &types.ToolResult{Output: fmt.Sprintf("Fact recorded: %s (id=%s)", input.Title, node.ID), ToolUseID: toolCtx.ToolUseId}, nil
+}
+
+type goalMetTool struct {
+	*BaseTool
+	set *platformToolset
+}
+
+func (t *goalMetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		TaskID  string `json:"task_id"`
+		Summary string `json:"summary"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	taskID, err := t.set.resolveTask(input.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := t.set.service.Store().SetTaskStatus(ctx, taskID, platform.TaskDone); err != nil {
+		return nil, err
+	}
+	_ = t.set.service.Store().SetTaskAutoRun(ctx, taskID, false)
+	summary := strings.TrimSpace(input.Summary)
+	if summary == "" {
+		summary = "agent reported the engagement goal as met"
+	}
+	_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+		TaskID: taskID, Kind: platform.ActivityTask, Title: "目标达成，任务结束",
+		Detail: summary, Payload: map[string]any{"source": "goal_met"},
+	})
+	return &types.ToolResult{
+		Output:    "Task marked done. Unattended continuation stopped.",
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
 }

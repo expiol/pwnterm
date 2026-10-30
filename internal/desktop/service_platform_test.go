@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"autopentest-go/internal/capture"
 	"autopentest-go/internal/platform"
@@ -212,5 +214,100 @@ func TestCaptureLifecycleAndReplay(t *testing.T) {
 	items, _ := service.ListTraffic(TrafficFilter{TaskID: task.ID})
 	if len(items) != 1 {
 		t.Fatalf("replay should be stored: %d", len(items))
+	}
+}
+
+func TestAutoContinueDecision(t *testing.T) {
+	running := platform.Task{Status: platform.TaskRunning, AutoRun: true}
+	if ok, reason := autoContinueDecision(running, 8); !ok {
+		t.Fatalf("running task should continue: %s", reason)
+	}
+	paused := running
+	paused.Status = platform.TaskPaused
+	if ok, _ := autoContinueDecision(paused, 8); ok {
+		t.Fatal("paused task must not continue")
+	}
+	disabled := running
+	disabled.AutoRun = false
+	if ok, _ := autoContinueDecision(disabled, 8); ok {
+		t.Fatal("auto-run disabled must not continue")
+	}
+	exhausted := running
+	exhausted.AutoTurns = 8
+	if ok, reason := autoContinueDecision(exhausted, 8); ok || reason != "turn limit reached" {
+		t.Fatalf("limit not enforced: ok=%v reason=%s", ok, reason)
+	}
+}
+
+func TestUnattendedLoopStopsAtLimit(t *testing.T) {
+	service := newPlatformTestService(t)
+	var calls atomic.Int32
+	service.streamRunner = func(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
+		calls.Add(1)
+		return &ChatMessage{
+			Type: "text", Role: "assistant", ID: turnID + "-done",
+			TurnID: turnID, Content: "round finished", Timestamp: time.Now().UnixMilli(),
+		}, nil
+	}
+	task, err := service.CreateTask(CreateTaskInput{Goal: "loop until limit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.StartTask(task.ID); err != nil {
+		t.Fatalf("start task: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var final platform.Task
+	for time.Now().Before(deadline) {
+		current, err := service.GetTask(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		final = current
+		if current.Status == platform.TaskPaused {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if final.Status != platform.TaskPaused {
+		t.Fatalf("task should pause at the turn limit, got %s after %d turns", final.Status, calls.Load())
+	}
+	if final.AutoTurns != maxAutoTurns {
+		t.Fatalf("auto turns = %d, want %d", final.AutoTurns, maxAutoTurns)
+	}
+	if int(calls.Load()) != maxAutoTurns+1 {
+		t.Fatalf("stream runs = %d, want %d", calls.Load(), maxAutoTurns+1)
+	}
+	if final.AutoRun {
+		t.Fatal("auto-run should be disabled after hitting the limit")
+	}
+}
+
+func TestStopSessionPausesBoundTask(t *testing.T) {
+	service := newPlatformTestService(t)
+	task, err := service.CreateTask(CreateTaskInput{Goal: "stop me"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := service.memory.StartSession()
+	if err := service.platform.Store().SetTaskSession(context.Background(), task.ID, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.platform.Store().SetTaskStatus(context.Background(), task.ID, platform.TaskRunning); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.platform.Store().SetTaskAutoRun(context.Background(), task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.StopSession(session.ID); err != nil {
+		t.Fatalf("stop session: %v", err)
+	}
+	updated, err := service.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != platform.TaskPaused || updated.AutoRun {
+		t.Fatalf("stopping the session should pause the task: %+v", updated)
 	}
 }
