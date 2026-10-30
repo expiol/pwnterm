@@ -101,6 +101,11 @@ const approvals = [
 ]
 
 const reports = []
+const llmProfiles = [
+  { id: 'llm_demo1', name: 'Anthropic 官方', provider: 'anthropic', baseUrl: '', apiKey: 'sk-ant-***', model: 'claude-sonnet', isDefault: true, createdAt: iso(10000), updatedAt: iso(120) },
+  { id: 'llm_demo2', name: '本地网关', provider: 'openai', baseUrl: 'http://127.0.0.1:8765/v1', apiKey: '', model: 'local-model', isDefault: false, createdAt: iso(5000), updatedAt: iso(600) },
+]
+
 const capture = { running: false, addr: '', caCertPath: '', recorded: 0, taskId: '', error: '' }
 const activities = [
   { seq: 1, taskId: 'tsk_demo00000001', kind: 'task', title: '任务开始执行', createdAt: iso(170) },
@@ -305,6 +310,26 @@ export function createMock() {
     },
     ExportReport: async (id) => `mock://${id}`,
     ListTaskActivity: async (taskId) => activities.filter((a) => !taskId || a.taskId === taskId),
+
+    // llm profiles
+    ListLLMProfiles: async () => llmProfiles,
+    SaveLLMProfile: async (profile) => {
+      const index = llmProfiles.findIndex((item) => item.id === profile.id)
+      const saved = { ...profile, id: profile.id || `llm_${Math.random().toString(16).slice(2, 10)}`, createdAt: iso(0), updatedAt: new Date().toISOString() }
+      if (index >= 0) llmProfiles[index] = saved
+      else llmProfiles.unshift(saved)
+      if (saved.isDefault) llmProfiles.forEach((item) => { item.isDefault = item.id === saved.id })
+      return saved
+    },
+    DeleteLLMProfile: async (id) => {
+      const index = llmProfiles.findIndex((item) => item.id === id)
+      if (index >= 0) llmProfiles.splice(index, 1)
+    },
+    SetDefaultLLMProfile: async (id) => {
+      llmProfiles.forEach((item) => { item.isDefault = item.id === id })
+    },
+    TestLLMProfile: async () => 'pong (mock)',
+    GetEffectiveLLM: async () => ({ provider: 'anthropic', model: 'claude-sonnet', source: 'default', profileName: 'Anthropic 官方' }),
 
     // traffic capture / replay
     CaptureStatus: async () => capture,

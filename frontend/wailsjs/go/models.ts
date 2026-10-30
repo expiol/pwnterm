@@ -381,6 +381,28 @@ export namespace desktop {
 	    }
 	}
 	
+	export class EffectiveLLM {
+	    provider: string;
+	    model: string;
+	    baseUrl?: string;
+	    profileId?: string;
+	    profileName?: string;
+	    source: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EffectiveLLM(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.provider = source["provider"];
+	        this.model = source["model"];
+	        this.baseUrl = source["baseUrl"];
+	        this.profileId = source["profileId"];
+	        this.profileName = source["profileName"];
+	        this.source = source["source"];
+	    }
+	}
 	export class GoalInput {
 	    text: string;
 	    mode?: string;
@@ -1701,6 +1723,54 @@ export namespace platform {
 	}
 	
 	
+	export class LLMProfile {
+	    id: string;
+	    name: string;
+	    provider: string;
+	    baseUrl?: string;
+	    apiKey?: string;
+	    model: string;
+	    isDefault: boolean;
+	    // Go type: time
+	    createdAt: any;
+	    // Go type: time
+	    updatedAt: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new LLMProfile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.provider = source["provider"];
+	        this.baseUrl = source["baseUrl"];
+	        this.apiKey = source["apiKey"];
+	        this.model = source["model"];
+	        this.isDefault = source["isDefault"];
+	        this.createdAt = this.convertValues(source["createdAt"], null);
+	        this.updatedAt = this.convertValues(source["updatedAt"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class Report {
 	    id: string;
 	    taskId: string;

@@ -20,7 +20,7 @@ import (
 
 func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
 	start := time.Now()
-	settings := a.GetSettings()
+	settings := a.applyLLMProfile(a.GetSettings(), sessionID)
 	mode, modelPrompt := parseDesktopPromptMode(prompt)
 	registry := tools.NewToolRegistry()
 	for _, platformTool := range tools.NewPlatformTools(a.platform, sessionID) {
