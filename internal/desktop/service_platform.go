@@ -1,0 +1,641 @@
+package desktop
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"autopentest-go/internal/platform"
+)
+
+// Workspace-facing aliases keep the Wails binding surface in one place.
+type (
+	Task             = platform.Task
+	TaskStats        = platform.TaskStats
+	TaskFilter       = platform.TaskFilter
+	CreateTaskInput  = platform.CreateTaskInput
+	UpdateTaskInput  = platform.UpdateTaskInput
+	Asset            = platform.Asset
+	Finding          = platform.Finding
+	FindingFilter    = platform.FindingFilter
+	Evidence         = platform.Evidence
+	Approval         = platform.Approval
+	Traffic          = platform.Traffic
+	TrafficFilter    = platform.TrafficFilter
+	Report           = platform.Report
+	Activity         = platform.Activity
+	Graph            = platform.Graph
+	GraphNode        = platform.GraphNode
+	DashboardStats   = platform.DashboardStats
+	PlatformActivity = platform.Activity
+)
+
+// TaskDetail is the single payload backing the task workspace screen.
+type TaskDetail struct {
+	Task      Task       `json:"task"`
+	Assets    []Asset    `json:"assets"`
+	Findings  []Finding  `json:"findings"`
+	Activity  []Activity `json:"activity"`
+	Graph     Graph      `json:"graph"`
+	Approvals []Approval `json:"approvals"`
+	Traffic   []Traffic  `json:"traffic"`
+	Reports   []Report   `json:"reports"`
+	Evidence  []Evidence `json:"evidence"`
+}
+
+// openDesktopPlatform opens the platform database, degrading to a temporary
+// file (then to nil) so a locked/read-only home never prevents app startup.
+func openDesktopPlatform(primaryPath string) *platform.Service {
+	if store, err := platform.Open(primaryPath); err == nil {
+		return platform.NewService(store)
+	} else {
+		fmt.Fprintf(os.Stderr, "desktop: open platform database %s: %v\n", primaryPath, err)
+	}
+	fallback := filepath.Join(os.TempDir(), fmt.Sprintf("autopentest-go-%d", os.Getpid()), "platform.db")
+	store, err := platform.Open(fallback)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "desktop: platform database unavailable: %v\n", err)
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "desktop: platform database fell back to %s\n", fallback)
+	return platform.NewService(store)
+}
+
+func (a *Service) ensurePlatformSink() {
+	if a == nil || a.platform == nil {
+		return
+	}
+	a.platform.SetActivitySink(func(activity platform.Activity) {
+		a.mu.Lock()
+		emit := a.events.EmitPlatformActivity
+		a.mu.Unlock()
+		if emit != nil {
+			emit(activity)
+		}
+	})
+}
+
+func (a *Service) platformRef() (*platform.Service, error) {
+	if a == nil || a.platform == nil {
+		return nil, fmt.Errorf("workspace database is not available")
+	}
+	return a.platform, nil
+}
+
+func (a *Service) platformCtx() context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
+
+// PlatformStatus reports whether the workspace store is usable.
+func (a *Service) PlatformStatus() map[string]any {
+	status := map[string]any{"available": a.platform != nil}
+	if a.platform != nil {
+		status["path"] = a.platform.Store().Path()
+	}
+	return status
+}
+
+// GetWorkspaceStats powers the dashboard.
+func (a *Service) GetWorkspaceStats() (DashboardStats, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return DashboardStats{}, err
+	}
+	stats, err := svc.Store().Dashboard(a.platformCtx())
+	if err != nil {
+		return stats, err
+	}
+	if a.memory != nil {
+		if usage, uerr := a.memory.UsageSummary(time.Now()); uerr == nil {
+			stats.Tokens = int64(usage.Total.TotalTokens)
+		}
+	}
+	return stats, nil
+}
+
+// ---------------------------------------------------------------------------
+// Tasks
+
+// ListTasks returns engagement cards.
+func (a *Service) ListTasks(filter TaskFilter) ([]Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListTasks(a.platformCtx(), filter)
+}
+
+// CreateTask creates a queued engagement and records the timeline event.
+func (a *Service) CreateTask(input CreateTaskInput) (Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Task{}, err
+	}
+	ctx := a.platformCtx()
+	task, err := svc.Store().CreateTask(ctx, input)
+	if err != nil {
+		return Task{}, err
+	}
+	_, _ = svc.RecordActivity(ctx, platform.Activity{
+		TaskID: task.ID, Kind: platform.ActivityTask, Title: "任务已创建",
+		Detail:  task.Goal,
+		Payload: map[string]any{"scope": task.Scope},
+	})
+	return task, nil
+}
+
+// GetTask loads one task.
+func (a *Service) GetTask(id string) (Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Task{}, err
+	}
+	return svc.Store().GetTask(a.platformCtx(), id)
+}
+
+// GetTaskDetail bundles everything the task workspace renders.
+func (a *Service) GetTaskDetail(id string) (TaskDetail, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	ctx := a.platformCtx()
+	store := svc.Store()
+	task, err := store.GetTask(ctx, id)
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	detail := TaskDetail{Task: task}
+	detail.Assets, _ = store.ListAssets(ctx, id, "", 500)
+	detail.Findings, _ = store.ListFindings(ctx, platform.FindingFilter{TaskID: id, Limit: 500})
+	detail.Activity, _ = store.ListActivity(ctx, id, 0, 200)
+	detail.Graph, _ = store.GetGraph(ctx, id)
+	detail.Approvals, _ = store.ListApprovals(ctx, id, "", 100)
+	detail.Traffic, _ = store.ListTraffic(ctx, platform.TrafficFilter{TaskID: id, Limit: 200})
+	detail.Reports, _ = store.ListReports(ctx, id, 50)
+	detail.Evidence, _ = store.ListEvidence(ctx, id, "", 200)
+	return detail, nil
+}
+
+// UpdateTask patches task metadata.
+func (a *Service) UpdateTask(id string, input UpdateTaskInput) (Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Task{}, err
+	}
+	return svc.Store().UpdateTask(a.platformCtx(), id, input)
+}
+
+// DeleteTask removes an engagement.
+func (a *Service) DeleteTask(id string) error {
+	svc, err := a.platformRef()
+	if err != nil {
+		return err
+	}
+	return svc.Store().DeleteTask(a.platformCtx(), id)
+}
+
+// StartTask launches (or relaunches) the agent on a task in its bound session.
+func (a *Service) StartTask(id string) (Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Task{}, err
+	}
+	ctx := a.platformCtx()
+	task, err := svc.Store().GetTask(ctx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if task.Status == platform.TaskRunning {
+		return task, nil
+	}
+	sessionID := task.SessionID
+	if sessionID == "" {
+		if a.memory == nil {
+			return Task{}, fmt.Errorf("memory service is not available")
+		}
+		session := a.memory.StartSession()
+		sessionID = session.ID
+		if err := svc.Store().SetTaskSession(ctx, id, sessionID); err != nil {
+			return Task{}, err
+		}
+	}
+	updated, err := svc.Store().SetTaskStatus(ctx, id, platform.TaskRunning)
+	if err != nil {
+		return Task{}, err
+	}
+	_, _ = svc.RecordActivity(ctx, platform.Activity{
+		TaskID: id, SessionID: sessionID, Kind: platform.ActivityTask, Title: "任务开始执行",
+	})
+	prompt := taskRunPrompt(task)
+	if _, err := a.SubmitSessionTurn(SessionTurnRequest{SessionID: sessionID, Prompt: prompt}); err != nil {
+		_, _ = svc.Store().SetTaskStatus(ctx, id, platform.TaskFailed)
+		_, _ = svc.RecordActivity(ctx, platform.Activity{
+			TaskID: id, SessionID: sessionID, Kind: platform.ActivityError, Title: "启动失败", Detail: err.Error(),
+		})
+		return Task{}, err
+	}
+	return updated, nil
+}
+
+// PauseTask stops the running turn but keeps the session resumable.
+func (a *Service) PauseTask(id string) (Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Task{}, err
+	}
+	ctx := a.platformCtx()
+	task, err := svc.Store().GetTask(ctx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if task.SessionID != "" {
+		_ = a.StopSession(task.SessionID)
+	}
+	updated, err := svc.Store().SetTaskStatus(ctx, id, platform.TaskPaused)
+	if err != nil {
+		return Task{}, err
+	}
+	_, _ = svc.RecordActivity(ctx, platform.Activity{TaskID: id, Kind: platform.ActivityTask, Title: "任务已暂停"})
+	return updated, nil
+}
+
+// ResumeTask continues a paused task, telling the agent to pick the thread up.
+func (a *Service) ResumeTask(id string) (Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Task{}, err
+	}
+	ctx := a.platformCtx()
+	task, err := svc.Store().GetTask(ctx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if task.SessionID == "" {
+		return a.StartTask(id)
+	}
+	updated, err := svc.Store().SetTaskStatus(ctx, id, platform.TaskRunning)
+	if err != nil {
+		return Task{}, err
+	}
+	_, _ = svc.RecordActivity(ctx, platform.Activity{TaskID: id, Kind: platform.ActivityTask, Title: "任务已恢复"})
+	if _, err := a.SubmitSessionTurn(SessionTurnRequest{
+		SessionID: task.SessionID,
+		Prompt:    "继续推进当前任务：先回顾已有进展与未覆盖的攻击面，再执行下一步验证。",
+	}); err != nil {
+		return Task{}, err
+	}
+	return updated, nil
+}
+
+// StopTask cancels the turn and marks the engagement stopped.
+func (a *Service) StopTask(id string) (Task, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Task{}, err
+	}
+	ctx := a.platformCtx()
+	task, err := svc.Store().GetTask(ctx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if task.SessionID != "" {
+		_ = a.StopSession(task.SessionID)
+	}
+	updated, err := svc.Store().SetTaskStatus(ctx, id, platform.TaskStopped)
+	if err != nil {
+		return Task{}, err
+	}
+	_, _ = svc.RecordActivity(ctx, platform.Activity{TaskID: id, Kind: platform.ActivityTask, Title: "任务已停止"})
+	return updated, nil
+}
+
+func taskRunPrompt(task Task) string {
+	var b strings.Builder
+	b.WriteString("你现在负责一次已获授权的安全评估任务。\n\n")
+	fmt.Fprintf(&b, "任务名称：%s\n", task.Name)
+	fmt.Fprintf(&b, "任务目标：%s\n", task.Goal)
+	if task.Description != "" {
+		fmt.Fprintf(&b, "补充说明：%s\n", task.Description)
+	}
+	if len(task.Scope) > 0 {
+		fmt.Fprintf(&b, "授权范围（仅限以下目标）：%s\n", strings.Join(task.Scope, "、"))
+	} else {
+		b.WriteString("授权范围：未填写，执行任何外部操作前先向用户确认目标。\n")
+	}
+	b.WriteString(`
+执行要求：
+1. 先规划攻击面（资产、服务、入口），再逐步验证；每一步说明意图与依据。
+2. 只对授权范围内的目标发起请求；范围外目标一律跳过并说明原因。
+3. 证据优先：保留命令、请求/响应关键片段，便于后续复核。
+4. 遇到需要人工确认的高风险操作时停下来说明，等待审批。
+5. 结束时给出结论：已验证的问题、影响、复现要点与修复建议。
+`)
+	return b.String()
+}
+
+// ---------------------------------------------------------------------------
+// Assets
+
+// ListAssets returns discovered assets for a task.
+func (a *Service) ListAssets(taskID, query string, limit int) ([]Asset, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListAssets(a.platformCtx(), taskID, query, limit)
+}
+
+// UpsertAsset records (or refreshes) one asset.
+func (a *Service) UpsertAsset(asset Asset) (Asset, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Asset{}, err
+	}
+	return svc.Store().UpsertAsset(a.platformCtx(), asset)
+}
+
+// DeleteAsset removes one asset.
+func (a *Service) DeleteAsset(id string) error {
+	svc, err := a.platformRef()
+	if err != nil {
+		return err
+	}
+	return svc.Store().DeleteAsset(a.platformCtx(), id)
+}
+
+// ---------------------------------------------------------------------------
+// Findings
+
+// ListFindings filters findings.
+func (a *Service) ListFindings(filter FindingFilter) ([]Finding, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListFindings(a.platformCtx(), filter)
+}
+
+// GetFinding loads one finding.
+func (a *Service) GetFinding(id string) (Finding, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Finding{}, err
+	}
+	return svc.Store().GetFinding(a.platformCtx(), id)
+}
+
+// CreateFinding records a finding, a graph node and an activity entry.
+func (a *Service) CreateFinding(finding Finding) (Finding, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Finding{}, err
+	}
+	ctx := a.platformCtx()
+	saved, err := svc.Store().CreateFinding(ctx, finding)
+	if err == nil {
+		a.linkFindingGraph(ctx, svc, saved)
+		_, _ = svc.RecordActivity(ctx, platform.Activity{
+			TaskID: saved.TaskID, Kind: platform.ActivityFinding, Title: "新增发现：" + saved.Title,
+			Detail:  saved.Target,
+			Payload: map[string]any{"findingId": saved.ID, "severity": saved.Severity},
+		})
+	}
+	return saved, err
+}
+
+// UpdateFinding updates a finding.
+func (a *Service) UpdateFinding(finding Finding) (Finding, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Finding{}, err
+	}
+	return svc.Store().UpdateFinding(a.platformCtx(), finding)
+}
+
+// DeleteFinding removes a finding.
+func (a *Service) DeleteFinding(id string) error {
+	svc, err := a.platformRef()
+	if err != nil {
+		return err
+	}
+	return svc.Store().DeleteFinding(a.platformCtx(), id)
+}
+
+func (a *Service) linkFindingGraph(ctx context.Context, svc *platform.Service, finding platform.Finding) {
+	store := svc.Store()
+	graph, err := store.GetGraph(ctx, finding.TaskID)
+	if err != nil {
+		return
+	}
+	var parent string
+	for _, node := range graph.Nodes {
+		if node.Kind == platform.NodeGoal {
+			parent = node.ID
+			break
+		}
+	}
+	node, err := store.UpsertGraphNode(ctx, platform.GraphNode{
+		TaskID: finding.TaskID, Kind: platform.NodeFinding, Title: finding.Title,
+		Status: finding.Status, Payload: map[string]any{"findingId": finding.ID, "severity": finding.Severity},
+	})
+	if err != nil || parent == "" {
+		return
+	}
+	_ = store.AddGraphEdge(ctx, platform.GraphEdge{
+		TaskID: finding.TaskID, Src: parent, Dst: node.ID, Rel: platform.EdgeYields,
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Evidence
+
+// ListEvidence returns evidence for a task/finding.
+func (a *Service) ListEvidenceForTask(taskID, findingID string) ([]Evidence, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListEvidence(a.platformCtx(), taskID, findingID, 500)
+}
+
+// AddEvidence stores an evidence artifact.
+func (a *Service) AddEvidence(evidence Evidence) (Evidence, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Evidence{}, err
+	}
+	return svc.Store().AddEvidence(a.platformCtx(), evidence)
+}
+
+// ---------------------------------------------------------------------------
+// Approvals
+
+// ListApprovals lists approval records.
+func (a *Service) ListApprovals(taskID, status string, limit int) ([]Approval, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListApprovals(a.platformCtx(), taskID, status, limit)
+}
+
+// RespondApproval decides a recorded approval and mirrors it to the live
+// permission prompt when one is still waiting.
+func (a *Service) RespondApproval(id, decision, feedback string) (Approval, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Approval{}, err
+	}
+	ctx := a.platformCtx()
+	decision = strings.ToLower(strings.TrimSpace(decision))
+	if decision != platform.ApprovalApproved && decision != platform.ApprovalDenied {
+		return Approval{}, fmt.Errorf("decision must be approved or denied")
+	}
+	approval, err := svc.Store().DecideApproval(ctx, id, decision, "operator")
+	if err != nil {
+		return Approval{}, err
+	}
+	permDecision := "allow"
+	if decision == platform.ApprovalDenied {
+		permDecision = "deny"
+	}
+	_ = a.RespondPermission(DesktopPermissionDecision{
+		RequestID: id, Decision: permDecision, Scope: "once", Feedback: feedback,
+	})
+	_, _ = svc.RecordActivity(ctx, platform.Activity{
+		TaskID: approval.TaskID, Kind: platform.ActivityApproval, Title: "审批：" + approval.ToolName,
+		Detail: decision, Payload: map[string]any{"approvalId": approval.ID, "tool": approval.ToolName},
+	})
+	return approval, nil
+}
+
+// ---------------------------------------------------------------------------
+// Traffic
+
+// ListTraffic lists recorded exchanges.
+func (a *Service) ListTraffic(filter TrafficFilter) ([]Traffic, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListTraffic(a.platformCtx(), filter)
+}
+
+// GetTraffic loads one exchange.
+func (a *Service) GetTrafficForTask(id string) (Traffic, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Traffic{}, err
+	}
+	return svc.Store().GetTraffic(a.platformCtx(), id)
+}
+
+// DeleteTraffic removes one exchange (or all of a task when id is empty).
+func (a *Service) DeleteTraffic(id, taskID string) error {
+	svc, err := a.platformRef()
+	if err != nil {
+		return err
+	}
+	return svc.Store().DeleteTraffic(a.platformCtx(), id, taskID)
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+
+// GenerateReport renders and stores an engagement report.
+func (a *Service) GenerateReport(taskID, format string) (Report, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Report{}, err
+	}
+	ctx := a.platformCtx()
+	report, err := svc.GenerateReport(ctx, taskID, format)
+	if err != nil {
+		return Report{}, err
+	}
+	_, _ = svc.RecordActivity(ctx, platform.Activity{
+		TaskID: taskID, Kind: platform.ActivityReport, Title: "报告已生成",
+		Payload: map[string]any{"reportId": report.ID, "format": report.Format},
+	})
+	return report, nil
+}
+
+// ListReports lists report metadata.
+func (a *Service) ListReports(taskID string, limit int) ([]Report, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListReports(a.platformCtx(), taskID, limit)
+}
+
+// GetReport loads full report content.
+func (a *Service) GetReport(id string) (Report, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Report{}, err
+	}
+	return svc.Store().GetReport(a.platformCtx(), id)
+}
+
+// DeleteReport removes a report.
+func (a *Service) DeleteReport(id string) error {
+	svc, err := a.platformRef()
+	if err != nil {
+		return err
+	}
+	return svc.Store().DeleteReport(a.platformCtx(), id)
+}
+
+// ExportReport writes a stored report to path and returns the absolute path.
+func (a *Service) ExportReport(id, path string) (string, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return "", err
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", fmt.Errorf("export path is required")
+	}
+	report, err := svc.Store().GetReport(a.platformCtx(), id)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(report.Content), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// ---------------------------------------------------------------------------
+// Activity & graph
+
+// ListActivity returns events after afterSeq (oldest first).
+func (a *Service) ListActivity(taskID string, afterSeq int64, limit int) ([]Activity, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Store().ListActivity(a.platformCtx(), taskID, afterSeq, limit)
+}
+
+// GetTaskGraph returns the exploration graph.
+func (a *Service) GetTaskGraph(taskID string) (Graph, error) {
+	svc, err := a.platformRef()
+	if err != nil {
+		return Graph{}, err
+	}
+	return svc.Store().GetGraph(a.platformCtx(), taskID)
+}

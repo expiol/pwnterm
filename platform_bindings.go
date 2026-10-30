@@ -1,0 +1,218 @@
+package main
+
+import (
+	"fmt"
+
+	"autopentest-go/internal/desktop"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// Platform domain types bound to the frontend.
+type (
+	Task            = desktop.Task
+	TaskStats       = desktop.TaskStats
+	TaskFilter      = desktop.TaskFilter
+	CreateTaskInput = desktop.CreateTaskInput
+	UpdateTaskInput = desktop.UpdateTaskInput
+	TaskDetail      = desktop.TaskDetail
+	Asset           = desktop.Asset
+	Finding         = desktop.Finding
+	FindingFilter   = desktop.FindingFilter
+	EvidenceItem    = desktop.Evidence
+	Approval        = desktop.Approval
+	TrafficRecord   = desktop.Traffic
+	TrafficFilter   = desktop.TrafficFilter
+	Report          = desktop.Report
+	ActivityEvent   = desktop.Activity
+	TaskGraph       = desktop.Graph
+	WorkspaceStats  = desktop.DashboardStats
+)
+
+// GetWorkspaceStats returns dashboard counters.
+func (a *DesktopApp) GetWorkspaceStats() (WorkspaceStats, error) {
+	return a.service.GetWorkspaceStats()
+}
+
+// PlatformStatus reports whether the workspace database is usable.
+func (a *DesktopApp) PlatformStatus() map[string]any {
+	return a.service.PlatformStatus()
+}
+
+// ListTasks returns engagement cards.
+func (a *DesktopApp) ListTasks(filter TaskFilter) ([]Task, error) {
+	return a.service.ListTasks(filter)
+}
+
+// CreateTask creates a queued engagement.
+func (a *DesktopApp) CreateTask(input CreateTaskInput) (Task, error) {
+	return a.service.CreateTask(input)
+}
+
+// GetTask loads one engagement.
+func (a *DesktopApp) GetTask(id string) (Task, error) {
+	return a.service.GetTask(id)
+}
+
+// GetTaskDetail bundles the task workspace payload.
+func (a *DesktopApp) GetTaskDetail(id string) (TaskDetail, error) {
+	return a.service.GetTaskDetail(id)
+}
+
+// UpdateTask patches task metadata.
+func (a *DesktopApp) UpdateTask(id string, input UpdateTaskInput) (Task, error) {
+	return a.service.UpdateTask(id, input)
+}
+
+// DeleteTask removes an engagement.
+func (a *DesktopApp) DeleteTask(id string) error {
+	return a.service.DeleteTask(id)
+}
+
+// StartTask launches the agent on a task.
+func (a *DesktopApp) StartTask(id string) (Task, error) {
+	return a.service.StartTask(id)
+}
+
+// PauseTask pauses a running task.
+func (a *DesktopApp) PauseTask(id string) (Task, error) {
+	return a.service.PauseTask(id)
+}
+
+// ResumeTask resumes a paused task.
+func (a *DesktopApp) ResumeTask(id string) (Task, error) {
+	return a.service.ResumeTask(id)
+}
+
+// StopTask stops a task.
+func (a *DesktopApp) StopTask(id string) (Task, error) {
+	return a.service.StopTask(id)
+}
+
+// ListAssets returns discovered assets.
+func (a *DesktopApp) ListAssets(taskID string, query string, limit int) ([]Asset, error) {
+	return a.service.ListAssets(taskID, query, limit)
+}
+
+// UpsertAsset records one asset.
+func (a *DesktopApp) UpsertAsset(asset Asset) (Asset, error) {
+	return a.service.UpsertAsset(asset)
+}
+
+// DeleteAsset removes one asset.
+func (a *DesktopApp) DeleteAsset(id string) error {
+	return a.service.DeleteAsset(id)
+}
+
+// ListFindings filters findings.
+func (a *DesktopApp) ListFindings(filter FindingFilter) ([]Finding, error) {
+	return a.service.ListFindings(filter)
+}
+
+// GetFinding loads one finding.
+func (a *DesktopApp) GetFinding(id string) (Finding, error) {
+	return a.service.GetFinding(id)
+}
+
+// CreateFinding records a finding.
+func (a *DesktopApp) CreateFinding(finding Finding) (Finding, error) {
+	return a.service.CreateFinding(finding)
+}
+
+// UpdateFinding updates a finding.
+func (a *DesktopApp) UpdateFinding(finding Finding) (Finding, error) {
+	return a.service.UpdateFinding(finding)
+}
+
+// DeleteFinding removes a finding.
+func (a *DesktopApp) DeleteFinding(id string) error {
+	return a.service.DeleteFinding(id)
+}
+
+// ListTaskEvidence returns evidence for a task or finding.
+func (a *DesktopApp) ListTaskEvidence(taskID string, findingID string) ([]EvidenceItem, error) {
+	return a.service.ListEvidenceForTask(taskID, findingID)
+}
+
+// AddTaskEvidence stores an evidence artifact.
+func (a *DesktopApp) AddTaskEvidence(evidence EvidenceItem) (EvidenceItem, error) {
+	return a.service.AddEvidence(evidence)
+}
+
+// ListApprovals lists recorded tool approvals.
+func (a *DesktopApp) ListApprovals(taskID string, status string, limit int) ([]Approval, error) {
+	return a.service.ListApprovals(taskID, status, limit)
+}
+
+// RespondApproval decides a recorded approval.
+func (a *DesktopApp) RespondApproval(id string, decision string, feedback string) (Approval, error) {
+	return a.service.RespondApproval(id, decision, feedback)
+}
+
+// ListTraffic lists recorded HTTP exchanges.
+func (a *DesktopApp) ListTraffic(filter TrafficFilter) ([]TrafficRecord, error) {
+	return a.service.ListTraffic(filter)
+}
+
+// GetTraffic loads one exchange.
+func (a *DesktopApp) GetTraffic(id string) (TrafficRecord, error) {
+	return a.service.GetTrafficForTask(id)
+}
+
+// DeleteTraffic removes one exchange or a task's whole history.
+func (a *DesktopApp) DeleteTraffic(id string, taskID string) error {
+	return a.service.DeleteTraffic(id, taskID)
+}
+
+// GenerateReport renders and stores an engagement report.
+func (a *DesktopApp) GenerateReport(taskID string, format string) (Report, error) {
+	return a.service.GenerateReport(taskID, format)
+}
+
+// ListReports lists report metadata.
+func (a *DesktopApp) ListReports(taskID string, limit int) ([]Report, error) {
+	return a.service.ListReports(taskID, limit)
+}
+
+// GetReport loads full report content.
+func (a *DesktopApp) GetReport(id string) (Report, error) {
+	return a.service.GetReport(id)
+}
+
+// DeleteReport removes a report.
+func (a *DesktopApp) DeleteReport(id string) error {
+	return a.service.DeleteReport(id)
+}
+
+// ExportReport asks for a destination and writes the report there.
+func (a *DesktopApp) ExportReport(id string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("desktop runtime is not ready")
+	}
+	report, err := a.service.GetReport(id)
+	if err != nil {
+		return "", err
+	}
+	extension := ".md"
+	if report.Format == "html" {
+		extension = ".html"
+	}
+	path, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+		Title:           "导出报告",
+		DefaultFilename: report.Title + extension,
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return a.service.ExportReport(id, path)
+}
+
+// ListTaskActivity returns timeline events after a sequence number.
+func (a *DesktopApp) ListTaskActivity(taskID string, afterSeq int64, limit int) ([]ActivityEvent, error) {
+	return a.service.ListActivity(taskID, afterSeq, limit)
+}
+
+// GetTaskGraph returns the exploration graph.
+func (a *DesktopApp) GetTaskGraph(taskID string) (TaskGraph, error) {
+	return a.service.GetTaskGraph(taskID)
+}

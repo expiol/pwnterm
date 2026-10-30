@@ -1,0 +1,226 @@
+package platform
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// platformSchemaVersion is bumped whenever a migration is appended to
+// migrations. Every migration must be idempotent because the whole list is
+// replayed from the recorded version on each open.
+const platformSchemaVersion = 1
+
+type migration struct {
+	version int
+	stmts   []string
+}
+
+var migrations = []migration{
+	{version: 1, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS tasks (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '',
+			goal TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			scope_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'queued',
+			category TEXT NOT NULL DEFAULT '',
+			priority INTEGER NOT NULL DEFAULT 0,
+			session_id TEXT NOT NULL DEFAULT '',
+			llm_profile_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			started_at INTEGER NOT NULL DEFAULT 0,
+			completed_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_status_created ON tasks(status, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id)`,
+
+		`CREATE TABLE IF NOT EXISTS assets (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			type TEXT NOT NULL,
+			value TEXT NOT NULL,
+			root_domain TEXT NOT NULL DEFAULT '',
+			ip TEXT NOT NULL DEFAULT '',
+			port INTEGER NOT NULL DEFAULT 0,
+			url TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			status_code INTEGER NOT NULL DEFAULT 0,
+			tech_json TEXT NOT NULL DEFAULT '[]',
+			tags_json TEXT NOT NULL DEFAULT '[]',
+			source TEXT NOT NULL DEFAULT '',
+			first_seen_at INTEGER NOT NULL,
+			last_seen_at INTEGER NOT NULL,
+			UNIQUE(task_id, type, value)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_assets_task_seen ON assets(task_id, last_seen_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS findings (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			asset_id TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			severity TEXT NOT NULL DEFAULT 'info',
+			confidence REAL NOT NULL DEFAULT 0.5,
+			status TEXT NOT NULL DEFAULT 'open',
+			category TEXT NOT NULL DEFAULT '',
+			target TEXT NOT NULL DEFAULT '',
+			url TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			impact TEXT NOT NULL DEFAULT '',
+			reproduction TEXT NOT NULL DEFAULT '',
+			remediation TEXT NOT NULL DEFAULT '',
+			request TEXT NOT NULL DEFAULT '',
+			response TEXT NOT NULL DEFAULT '',
+			cve TEXT NOT NULL DEFAULT '',
+			cvss REAL NOT NULL DEFAULT 0,
+			source TEXT NOT NULL DEFAULT '',
+			tool TEXT NOT NULL DEFAULT '',
+			evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_findings_task_sev ON findings(task_id, severity)`,
+		`CREATE INDEX IF NOT EXISTS idx_findings_task_created ON findings(task_id, created_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS evidence (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			finding_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT 'note',
+			title TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL DEFAULT '',
+			path TEXT NOT NULL DEFAULT '',
+			sha256 TEXT NOT NULL DEFAULT '',
+			size INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_evidence_task_created ON evidence(task_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_evidence_finding ON evidence(finding_id)`,
+
+		`CREATE TABLE IF NOT EXISTS approvals (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			turn_id TEXT NOT NULL DEFAULT '',
+			tool_use_id TEXT NOT NULL DEFAULT '',
+			tool_name TEXT NOT NULL DEFAULT '',
+			tool_input TEXT NOT NULL DEFAULT '',
+			risk_level TEXT NOT NULL DEFAULT '',
+			risk_reason TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			decision TEXT NOT NULL DEFAULT '',
+			decided_by TEXT NOT NULL DEFAULT '',
+			decided_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals(status, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals(task_id, created_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS traffic (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL DEFAULT '',
+			method TEXT NOT NULL DEFAULT 'GET',
+			url TEXT NOT NULL DEFAULT '',
+			host TEXT NOT NULL DEFAULT '',
+			path TEXT NOT NULL DEFAULT '',
+			status_code INTEGER NOT NULL DEFAULT 0,
+			request_headers TEXT NOT NULL DEFAULT '',
+			request_body TEXT NOT NULL DEFAULT '',
+			response_headers TEXT NOT NULL DEFAULT '',
+			response_body TEXT NOT NULL DEFAULT '',
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			source TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_traffic_task_created ON traffic(task_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_traffic_host ON traffic(host, created_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS reports (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			title TEXT NOT NULL DEFAULT '',
+			format TEXT NOT NULL DEFAULT 'markdown',
+			content TEXT NOT NULL DEFAULT '',
+			finding_count INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_reports_task_created ON reports(task_id, created_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS activities (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			detail TEXT NOT NULL DEFAULT '',
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_activities_task_seq ON activities(task_id, seq DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS graph_nodes (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT '',
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_graph_nodes_task ON graph_nodes(task_id, kind)`,
+
+		`CREATE TABLE IF NOT EXISTS graph_edges (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			src TEXT NOT NULL,
+			dst TEXT NOT NULL,
+			rel TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			UNIQUE(task_id, src, dst, rel)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_graph_edges_task ON graph_edges(task_id)`,
+	}},
+}
+
+func initializeSchema(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode = WAL`); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA synchronous = NORMAL`); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS platform_migrations (
+		version INTEGER PRIMARY KEY,
+		applied_at INTEGER NOT NULL
+	)`); err != nil {
+		return err
+	}
+	var current int
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM platform_migrations`).Scan(&current); err != nil {
+		return err
+	}
+	for _, m := range migrations {
+		if m.version <= current {
+			continue
+		}
+		for _, stmt := range m.stmts {
+			if _, err := db.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("platform migration %d: %w", m.version, err)
+			}
+		}
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO platform_migrations(version, applied_at) VALUES(?, strftime('%s','now') * 1000)`,
+			m.version); err != nil {
+			return err
+		}
+	}
+	return nil
+}

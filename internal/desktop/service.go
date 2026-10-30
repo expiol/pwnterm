@@ -14,6 +14,7 @@ import (
 	"autopentest-go/internal/api"
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/memory"
+	"autopentest-go/internal/platform"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/services/mcp"
 	"autopentest-go/internal/state"
@@ -49,6 +50,7 @@ type EventSink struct {
 	EmitTaskNotification       func(DesktopTaskNotification)
 	EmitToolRepositoryProgress func(ToolRepositoryProgressEvent)
 	EmitEvidence               func(EvidenceEntry)
+	EmitPlatformActivity       func(platform.Activity)
 }
 
 // Service owns the desktop business logic without depending on Wails runtime.
@@ -60,6 +62,7 @@ type Service struct {
 	auditPath    string
 	layout       storage.Layout
 	memory       *memory.Service
+	platform     *platform.Service
 	events       EventSink
 	streams      map[string]*sessionStreamState
 	streamRunner sessionTurnRunner
@@ -352,6 +355,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		fmt.Fprintf(os.Stderr, "desktop: initialize application storage: %v\n", err)
 	}
 	manager := openDesktopMemory(layout.DatabaseFile, defaultSettings(layout).Memory)
+	workspace := openDesktopPlatform(layout.PlatformFile)
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	service := &Service{
 		bgCtx:                   bgCtx,
@@ -361,6 +365,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		auditPath:               layout.AuditLogFile,
 		layout:                  layout,
 		memory:                  manager,
+		platform:                workspace,
 		permissionManager:       utils.NewPermissionManager(),
 		pendingPermissions:      make(map[string]pendingPermission),
 		toolRepositoryJobs:      make(map[string]toolRepositoryJob),
@@ -383,6 +388,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	service.cronScheduler = services.NewCronScheduler(layout.ScheduledTasksFile, service.runCronTask)
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.streamRunner = service.runStreamTurn
+	service.ensurePlatformSink()
 	service.watchTaskNotifications()
 	return service
 }
@@ -953,6 +959,7 @@ func (a *Service) RespondPermission(decision DesktopPermissionDecision) error {
 
 	select {
 	case pending.ch <- decision:
+		a.resolveRecordedApproval(context.Background(), decision.RequestID, decision.Decision)
 		return nil
 	default:
 		return fmt.Errorf("permission request already resolved")
@@ -1215,10 +1222,68 @@ func (a *Service) emitChatEventForSession(sessionID string, message ChatMessage)
 	}
 	a.mu.Lock()
 	emit := a.events.EmitChat
+	internal := a.internalTurnIDs[message.TurnID]
 	a.mu.Unlock()
 	if emit != nil {
 		emit(message)
 	}
+	if !internal {
+		a.mirrorChatToActivity(sessionID, message)
+	}
+}
+
+// mirrorChatToActivity projects the important chat events onto the task
+// timeline so the engagement workspace shows what the agent did, not just the
+// chat tab. Token-level deltas are intentionally skipped.
+func (a *Service) mirrorChatToActivity(sessionID string, message ChatMessage) {
+	if a.platform == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	activity := platform.Activity{SessionID: sessionID}
+	switch message.Type {
+	case "tool_call":
+		activity.Kind = platform.ActivityTool
+		activity.Title = "调用工具 " + message.ToolName
+		activity.Detail = truncateRunes(strings.TrimSpace(message.ToolInput), 240)
+		activity.Payload = map[string]any{"toolName": message.ToolName, "toolUseId": message.ToolUseID, "phase": "call"}
+	case "tool":
+		activity.Kind = platform.ActivityTool
+		if message.IsError {
+			activity.Kind = platform.ActivityError
+		}
+		activity.Title = "工具完成 " + message.ToolName
+		if message.IsError {
+			activity.Title = "工具失败 " + message.ToolName
+		}
+		activity.Detail = truncateRunes(strings.TrimSpace(message.Content), 280)
+		activity.Payload = map[string]any{"toolName": message.ToolName, "toolUseId": message.ToolUseID, "isError": message.IsError}
+	case "text":
+		if strings.TrimSpace(message.Content) == "" {
+			return
+		}
+		activity.Kind = platform.ActivityMessage
+		if message.Role == "assistant" {
+			activity.Title = "智能体回复"
+		} else if message.Role == "user" {
+			activity.Title = "用户指令"
+		} else {
+			return
+		}
+		activity.Detail = truncateRunes(strings.TrimSpace(message.Content), 400)
+		activity.Payload = map[string]any{"turnId": message.TurnID, "role": message.Role}
+	case "error":
+		activity.Kind = platform.ActivityError
+		activity.Title = "执行错误"
+		activity.Detail = truncateRunes(strings.TrimSpace(message.Content), 400)
+	default:
+		return
+	}
+	task, err := a.platform.Store().TaskForSession(context.Background(), sessionID)
+	if err != nil {
+		return
+	}
+	activity.TaskID = task.ID
+	_, _ = a.platform.RecordActivity(context.Background(), activity)
 }
 
 func nonEmpty(value, fallback string) string {

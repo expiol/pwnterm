@@ -23,6 +23,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	settings := a.GetSettings()
 	mode, modelPrompt := parseDesktopPromptMode(prompt)
 	registry := tools.NewToolRegistry()
+	for _, platformTool := range tools.NewPlatformTools(a.platform, sessionID) {
+		registry.Register(platformTool)
+	}
 	a.registerMCPTools(registry)
 	agentTool := tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(sessionID, turnID))
 	agentTool.SetBackgroundContext(a.backgroundContext())

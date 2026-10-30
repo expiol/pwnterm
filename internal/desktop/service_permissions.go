@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"autopentest-go/internal/memory"
+	"autopentest-go/internal/platform"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
 	"context"
@@ -123,12 +124,14 @@ func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, to
 		Persistable: true,
 		Timestamp:   time.Now().UnixMilli(),
 	}
+	a.recordPendingApproval(ctx, request)
 	decision, err := a.requestPermission(ctx, request)
 	if err != nil {
 		audit.Decision = "deny"
 		audit.Behavior = string(types.PermissionBehaviorDeny)
 		audit.Source = "prompt"
 		audit.Error = err.Error()
+		a.resolveRecordedApproval(ctx, request.ID, "deny")
 		return &types.PermissionDecision{
 			Behavior: types.PermissionBehaviorDeny,
 			Message:  err.Error(),
@@ -148,12 +151,47 @@ func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, to
 		}, nil
 	}
 
+	a.resolveRecordedApproval(ctx, request.ID, decision.Decision)
 	if decision.Scope == "session" || decision.Scope == "project" {
 		if err := a.rememberPermissionDecision(decision.Scope, types.PermissionBehaviorAllow, toolName, ruleContent); err != nil {
 			audit.Error = err.Error()
 		}
 	}
 	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+}
+
+// recordPendingApproval mirrors a live permission prompt into the workspace
+// timeline so approvals survive restarts and are reviewable per task.
+func (a *Service) recordPendingApproval(ctx context.Context, request DesktopPermissionRequest) {
+	if a.platform == nil {
+		return
+	}
+	taskID := ""
+	if task, err := a.platform.Store().TaskForSession(ctx, request.SessionID); err == nil {
+		taskID = task.ID
+	}
+	_, _ = a.platform.Store().CreateApproval(ctx, platform.Approval{
+		ID:         request.ID,
+		TaskID:     taskID,
+		SessionID:  request.SessionID,
+		TurnID:     request.TurnID,
+		ToolUseID:  request.ToolUseID,
+		ToolName:   request.ToolName,
+		ToolInput:  request.ToolInput,
+		RiskLevel:  request.RiskLevel,
+		RiskReason: request.RiskReason,
+	})
+}
+
+func (a *Service) resolveRecordedApproval(ctx context.Context, id, decision string) {
+	if a.platform == nil {
+		return
+	}
+	platformDecision := platform.ApprovalDenied
+	if decision == "allow" {
+		platformDecision = platform.ApprovalApproved
+	}
+	_, _ = a.platform.Store().DecideApproval(ctx, id, platformDecision, "operator")
 }
 
 func (a *Service) requestPermission(ctx context.Context, request DesktopPermissionRequest) (DesktopPermissionDecision, error) {

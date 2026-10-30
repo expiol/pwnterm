@@ -1,0 +1,389 @@
+// Package platform is the product-domain layer of AutoPentest Go: tasks
+// (engagements), assets, findings, evidence, tool approvals, recorded HTTP
+// traffic, reports, the activity timeline and the exploration graph.
+//
+// It is deliberately independent from the agent runtime. The desktop shell and
+// the CLI talk to a Store/Service; the agent runtime only reaches it through
+// the tools and event bridges wired in internal/desktop.
+package platform
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"strings"
+	"time"
+)
+
+// Task status values. A task is one authorized assessment run against a scope.
+const (
+	TaskQueued  = "queued"
+	TaskRunning = "running"
+	TaskPaused  = "paused"
+	TaskDone    = "done"
+	TaskFailed  = "failed"
+	TaskStopped = "stopped"
+)
+
+// Asset types, mirroring ARTEX's company asset taxonomy without the company
+// layer (single-user desktop product).
+const (
+	AssetDomain   = "domain"
+	AssetIP       = "ip"
+	AssetURL      = "url"
+	AssetService  = "service"
+	AssetEndpoint = "endpoint"
+	AssetApp      = "app"
+)
+
+// Finding severities and lifecycle states.
+const (
+	SeverityCritical = "critical"
+	SeverityHigh     = "high"
+	SeverityMedium   = "medium"
+	SeverityLow      = "low"
+	SeverityInfo     = "info"
+
+	FindingOpen      = "open"
+	FindingConfirmed = "confirmed"
+	FindingRetest    = "retest"
+	FindingFixed     = "fixed"
+	FindingFalsePos  = "false_positive"
+)
+
+// Evidence kinds.
+const (
+	EvidenceCommand    = "command"
+	EvidenceHTTP       = "http"
+	EvidenceFile       = "file"
+	EvidenceScreenshot = "screenshot"
+	EvidenceNote       = "note"
+)
+
+// Approval states.
+const (
+	ApprovalPending  = "pending"
+	ApprovalApproved = "approved"
+	ApprovalDenied   = "denied"
+	ApprovalExpired  = "expired"
+)
+
+// Activity kinds drive the task timeline rendering.
+const (
+	ActivityTask     = "task"
+	ActivityMessage  = "message"
+	ActivityTool     = "tool"
+	ActivityFinding  = "finding"
+	ActivityAsset    = "asset"
+	ActivityApproval = "approval"
+	ActivityReport   = "report"
+	ActivityError    = "error"
+)
+
+// Graph node kinds / edge relations (subset of ARTEX's exploration graph).
+const (
+	NodeGoal    = "goal"
+	NodeIntent  = "intent"
+	NodeFact    = "fact"
+	NodeFinding = "finding"
+	NodeHint    = "hint"
+
+	EdgeSpawns      = "spawns"
+	EdgeDerivedFrom = "derived_from"
+	EdgeYields      = "yields"
+	EdgeProves      = "proves"
+)
+
+// Task is one engagement: goal, scope, lifecycle and rollup counters.
+type Task struct {
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	Goal         string     `json:"goal"`
+	Description  string     `json:"description"`
+	Scope        []string   `json:"scope"`
+	Status       string     `json:"status"`
+	Category     string     `json:"category"`
+	Priority     int        `json:"priority"`
+	SessionID    string     `json:"sessionId"`
+	LLMProfileID string     `json:"llmProfileId,omitempty"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+	StartedAt    *time.Time `json:"startedAt,omitempty"`
+	CompletedAt  *time.Time `json:"completedAt,omitempty"`
+	Stats        TaskStats  `json:"stats"`
+}
+
+// TaskStats are derived counters shown on task cards and the dashboard.
+type TaskStats struct {
+	Assets   int   `json:"assets"`
+	Findings int   `json:"findings"`
+	Critical int   `json:"critical"`
+	High     int   `json:"high"`
+	Medium   int   `json:"medium"`
+	Low      int   `json:"low"`
+	Info     int   `json:"info"`
+	Turns    int   `json:"turns"`
+	Tokens   int64 `json:"tokens"`
+}
+
+// Asset is one discovered target surface item, deduplicated per task.
+type Asset struct {
+	ID          string    `json:"id"`
+	TaskID      string    `json:"taskId"`
+	Type        string    `json:"type"`
+	Value       string    `json:"value"`
+	RootDomain  string    `json:"rootDomain,omitempty"`
+	IP          string    `json:"ip,omitempty"`
+	Port        int       `json:"port,omitempty"`
+	URL         string    `json:"url,omitempty"`
+	Title       string    `json:"title,omitempty"`
+	StatusCode  int       `json:"statusCode,omitempty"`
+	Tech        []string  `json:"tech,omitempty"`
+	Tags        []string  `json:"tags,omitempty"`
+	Source      string    `json:"source,omitempty"`
+	FirstSeenAt time.Time `json:"firstSeenAt"`
+	LastSeenAt  time.Time `json:"lastSeenAt"`
+}
+
+// Finding is a confirmed or candidate vulnerability with reproduction detail.
+type Finding struct {
+	ID           string    `json:"id"`
+	TaskID       string    `json:"taskId"`
+	AssetID      string    `json:"assetId,omitempty"`
+	Title        string    `json:"title"`
+	Severity     string    `json:"severity"`
+	Confidence   float64   `json:"confidence"`
+	Status       string    `json:"status"`
+	Category     string    `json:"category,omitempty"`
+	Target       string    `json:"target,omitempty"`
+	URL          string    `json:"url,omitempty"`
+	Description  string    `json:"description,omitempty"`
+	Impact       string    `json:"impact,omitempty"`
+	Reproduction string    `json:"reproduction,omitempty"`
+	Remediation  string    `json:"remediation,omitempty"`
+	Request      string    `json:"request,omitempty"`
+	Response     string    `json:"response,omitempty"`
+	CVE          string    `json:"cve,omitempty"`
+	CVSS         float64   `json:"cvss,omitempty"`
+	Source       string    `json:"source,omitempty"`
+	Tool         string    `json:"tool,omitempty"`
+	EvidenceIDs  []string  `json:"evidenceIds,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// Evidence is a content-addressed artifact backing a finding or a timeline step.
+type Evidence struct {
+	ID        string    `json:"id"`
+	TaskID    string    `json:"taskId"`
+	FindingID string    `json:"findingId,omitempty"`
+	SessionID string    `json:"sessionId,omitempty"`
+	Kind      string    `json:"kind"`
+	Title     string    `json:"title"`
+	Content   string    `json:"content,omitempty"`
+	Path      string    `json:"path,omitempty"`
+	SHA256    string    `json:"sha256,omitempty"`
+	Size      int64     `json:"size,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Approval records a tool call that needed a human decision.
+type Approval struct {
+	ID         string     `json:"id"`
+	TaskID     string     `json:"taskId"`
+	SessionID  string     `json:"sessionId,omitempty"`
+	TurnID     string     `json:"turnId,omitempty"`
+	ToolUseID  string     `json:"toolUseId,omitempty"`
+	ToolName   string     `json:"toolName"`
+	ToolInput  string     `json:"toolInput"`
+	RiskLevel  string     `json:"riskLevel,omitempty"`
+	RiskReason string     `json:"riskReason,omitempty"`
+	Status     string     `json:"status"`
+	Decision   string     `json:"decision,omitempty"`
+	DecidedBy  string     `json:"decidedBy,omitempty"`
+	DecidedAt  *time.Time `json:"decidedAt,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+// Traffic is one recorded HTTP exchange.
+type Traffic struct {
+	ID              string    `json:"id"`
+	TaskID          string    `json:"taskId"`
+	Method          string    `json:"method"`
+	URL             string    `json:"url"`
+	Host            string    `json:"host"`
+	Path            string    `json:"path,omitempty"`
+	StatusCode      int       `json:"statusCode"`
+	RequestHeaders  string    `json:"requestHeaders,omitempty"`
+	RequestBody     string    `json:"requestBody,omitempty"`
+	ResponseHeaders string    `json:"responseHeaders,omitempty"`
+	ResponseBody    string    `json:"responseBody,omitempty"`
+	DurationMS      int64     `json:"durationMs,omitempty"`
+	Source          string    `json:"source,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
+}
+
+// Report is a rendered engagement deliverable.
+type Report struct {
+	ID           string    `json:"id"`
+	TaskID       string    `json:"taskId"`
+	Title        string    `json:"title"`
+	Format       string    `json:"format"`
+	Content      string    `json:"content"`
+	FindingCount int       `json:"findingCount"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// Activity is one append-only timeline event. Seq is monotonic per database.
+type Activity struct {
+	Seq       int64          `json:"seq"`
+	TaskID    string         `json:"taskId"`
+	SessionID string         `json:"sessionId,omitempty"`
+	Kind      string         `json:"kind"`
+	Title     string         `json:"title"`
+	Detail    string         `json:"detail,omitempty"`
+	Payload   map[string]any `json:"payload,omitempty"`
+	CreatedAt time.Time      `json:"createdAt"`
+}
+
+// GraphNode is one exploration-graph node.
+type GraphNode struct {
+	ID        string         `json:"id"`
+	TaskID    string         `json:"taskId"`
+	Kind      string         `json:"kind"`
+	Title     string         `json:"title"`
+	Status    string         `json:"status,omitempty"`
+	Payload   map[string]any `json:"payload,omitempty"`
+	CreatedAt time.Time      `json:"createdAt"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+}
+
+// GraphEdge links two exploration nodes.
+type GraphEdge struct {
+	ID        int64     `json:"id"`
+	TaskID    string    `json:"taskId"`
+	Src       string    `json:"src"`
+	Dst       string    `json:"dst"`
+	Rel       string    `json:"rel"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Graph is the whole exploration graph of one task.
+type Graph struct {
+	Nodes []GraphNode `json:"nodes"`
+	Edges []GraphEdge `json:"edges"`
+}
+
+// CreateTaskInput is the payload for creating an engagement.
+type CreateTaskInput struct {
+	Name         string   `json:"name"`
+	Goal         string   `json:"goal"`
+	Description  string   `json:"description"`
+	Scope        []string `json:"scope"`
+	Category     string   `json:"category"`
+	Priority     int      `json:"priority"`
+	LLMProfileID string   `json:"llmProfileId"`
+}
+
+// UpdateTaskInput patches task metadata; nil fields are left untouched.
+type UpdateTaskInput struct {
+	Name         *string   `json:"name,omitempty"`
+	Goal         *string   `json:"goal,omitempty"`
+	Description  *string   `json:"description,omitempty"`
+	Scope        *[]string `json:"scope,omitempty"`
+	Category     *string   `json:"category,omitempty"`
+	Priority     *int      `json:"priority,omitempty"`
+	Status       *string   `json:"status,omitempty"`
+	LLMProfileID *string   `json:"llmProfileId,omitempty"`
+}
+
+// TaskFilter narrows ListTasks.
+type TaskFilter struct {
+	Status string `json:"status,omitempty"`
+	Query  string `json:"query,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+
+// FindingFilter narrows ListFindings.
+type FindingFilter struct {
+	TaskID   string `json:"taskId,omitempty"`
+	Severity string `json:"severity,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Query    string `json:"query,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	Offset   int    `json:"offset,omitempty"`
+}
+
+// TrafficFilter narrows ListTraffic.
+type TrafficFilter struct {
+	TaskID string `json:"taskId,omitempty"`
+	Host   string `json:"host,omitempty"`
+	Query  string `json:"query,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+
+// DashboardStats powers the overview page.
+type DashboardStats struct {
+	Tasks        int            `json:"tasks"`
+	ActiveTasks  int            `json:"activeTasks"`
+	Completed    int            `json:"completed"`
+	Assets       int            `json:"assets"`
+	Findings     int            `json:"findings"`
+	Critical     int            `json:"critical"`
+	High         int            `json:"high"`
+	Medium       int            `json:"medium"`
+	Low          int            `json:"low"`
+	Info         int            `json:"info"`
+	Traffic      int            `json:"traffic"`
+	Pending      int            `json:"pendingApprovals"`
+	Tokens       int64          `json:"tokens"`
+	ByStatus     map[string]int `json:"byStatus"`
+	RecentTasks  []Task         `json:"recentTasks"`
+	RecentFind   []Finding      `json:"recentFindings"`
+	LastActivity *time.Time     `json:"lastActivity,omitempty"`
+}
+
+// NewID returns a prefixed, random 12-hex identifier, e.g. "tsk_9f2c1a7b4d3e".
+func NewID(prefix string) string {
+	var buf [6]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return prefix + "_" + strings.ReplaceAll(time.Now().Format("20060102150405.000000"), ".", "")
+	}
+	return prefix + "_" + hex.EncodeToString(buf[:])
+}
+
+// ValidTaskStatus reports whether status is a known lifecycle value.
+func ValidTaskStatus(status string) bool {
+	switch status {
+	case TaskQueued, TaskRunning, TaskPaused, TaskDone, TaskFailed, TaskStopped:
+		return true
+	}
+	return false
+}
+
+// ValidSeverity reports whether severity is a known finding severity.
+func ValidSeverity(severity string) bool {
+	switch severity {
+	case SeverityCritical, SeverityHigh, SeverityMedium, SeverityLow, SeverityInfo:
+		return true
+	}
+	return false
+}
+
+// NormalizeSeverity maps common aliases onto canonical severities.
+func NormalizeSeverity(severity string) string {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "critical", "crit", "严重":
+		return SeverityCritical
+	case "high", "高":
+		return SeverityHigh
+	case "medium", "moderate", "中":
+		return SeverityMedium
+	case "low", "低":
+		return SeverityLow
+	case "info", "informational", "信息":
+		return SeverityInfo
+	}
+	return SeverityInfo
+}

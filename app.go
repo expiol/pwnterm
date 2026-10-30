@@ -81,6 +81,11 @@ func NewDesktopApp() *DesktopApp {
 				wailsruntime.EventsEmit(app.ctx, "evidence:recorded", entry)
 			}
 		},
+		EmitPlatformActivity: func(activity desktop.Activity) {
+			if app.ctx != nil {
+				wailsruntime.EventsEmit(app.ctx, "platform:activity", activity)
+			}
+		},
 	})
 	return app
 }

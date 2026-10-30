@@ -6,6 +6,10 @@ export function AddMCPServer(arg1) {
   return window['go']['main']['DesktopApp']['AddMCPServer'](arg1);
 }
 
+export function AddTaskEvidence(arg1) {
+  return window['go']['main']['DesktopApp']['AddTaskEvidence'](arg1);
+}
+
 export function AddToolRepository(arg1) {
   return window['go']['main']['DesktopApp']['AddToolRepository'](arg1);
 }
@@ -22,6 +26,18 @@ export function CreateCronTask(arg1) {
   return window['go']['main']['DesktopApp']['CreateCronTask'](arg1);
 }
 
+export function CreateFinding(arg1) {
+  return window['go']['main']['DesktopApp']['CreateFinding'](arg1);
+}
+
+export function CreateTask(arg1) {
+  return window['go']['main']['DesktopApp']['CreateTask'](arg1);
+}
+
+export function DeleteAsset(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteAsset'](arg1);
+}
+
 export function DeleteCronTask(arg1) {
   return window['go']['main']['DesktopApp']['DeleteCronTask'](arg1);
 }
@@ -30,12 +46,28 @@ export function DeleteEvidence(arg1, arg2) {
   return window['go']['main']['DesktopApp']['DeleteEvidence'](arg1, arg2);
 }
 
+export function DeleteFinding(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteFinding'](arg1);
+}
+
 export function DeleteMemory(arg1) {
   return window['go']['main']['DesktopApp']['DeleteMemory'](arg1);
 }
 
+export function DeleteReport(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteReport'](arg1);
+}
+
 export function DeleteSession(arg1) {
   return window['go']['main']['DesktopApp']['DeleteSession'](arg1);
+}
+
+export function DeleteTask(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteTask'](arg1);
+}
+
+export function DeleteTraffic(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['DeleteTraffic'](arg1, arg2);
 }
 
 export function DescribeAttachmentPaths(arg1) {
@@ -48,6 +80,18 @@ export function ExportEvidence(arg1) {
 
 export function ExportMemories() {
   return window['go']['main']['DesktopApp']['ExportMemories']();
+}
+
+export function ExportReport(arg1) {
+  return window['go']['main']['DesktopApp']['ExportReport'](arg1);
+}
+
+export function GenerateReport(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['GenerateReport'](arg1, arg2);
+}
+
+export function GetFinding(arg1) {
+  return window['go']['main']['DesktopApp']['GetFinding'](arg1);
 }
 
 export function GetGoalState() {
@@ -66,12 +110,44 @@ export function GetPlanModeState() {
   return window['go']['main']['DesktopApp']['GetPlanModeState']();
 }
 
+export function GetReport(arg1) {
+  return window['go']['main']['DesktopApp']['GetReport'](arg1);
+}
+
 export function GetSettings() {
   return window['go']['main']['DesktopApp']['GetSettings']();
 }
 
+export function GetTask(arg1) {
+  return window['go']['main']['DesktopApp']['GetTask'](arg1);
+}
+
+export function GetTaskDetail(arg1) {
+  return window['go']['main']['DesktopApp']['GetTaskDetail'](arg1);
+}
+
+export function GetTaskGraph(arg1) {
+  return window['go']['main']['DesktopApp']['GetTaskGraph'](arg1);
+}
+
 export function GetTokenUsageSummary() {
   return window['go']['main']['DesktopApp']['GetTokenUsageSummary']();
+}
+
+export function GetTraffic(arg1) {
+  return window['go']['main']['DesktopApp']['GetTraffic'](arg1);
+}
+
+export function GetWorkspaceStats() {
+  return window['go']['main']['DesktopApp']['GetWorkspaceStats']();
+}
+
+export function ListApprovals(arg1, arg2, arg3) {
+  return window['go']['main']['DesktopApp']['ListApprovals'](arg1, arg2, arg3);
+}
+
+export function ListAssets(arg1, arg2, arg3) {
+  return window['go']['main']['DesktopApp']['ListAssets'](arg1, arg2, arg3);
 }
 
 export function ListCronTasks() {
@@ -82,6 +158,10 @@ export function ListEvidence(arg1) {
   return window['go']['main']['DesktopApp']['ListEvidence'](arg1);
 }
 
+export function ListFindings(arg1) {
+  return window['go']['main']['DesktopApp']['ListFindings'](arg1);
+}
+
 export function ListMCPServers() {
   return window['go']['main']['DesktopApp']['ListMCPServers']();
 }
@@ -90,8 +170,28 @@ export function ListMemories() {
   return window['go']['main']['DesktopApp']['ListMemories']();
 }
 
+export function ListReports(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['ListReports'](arg1, arg2);
+}
+
 export function ListSessions() {
   return window['go']['main']['DesktopApp']['ListSessions']();
+}
+
+export function ListTaskActivity(arg1, arg2, arg3) {
+  return window['go']['main']['DesktopApp']['ListTaskActivity'](arg1, arg2, arg3);
+}
+
+export function ListTaskEvidence(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['ListTaskEvidence'](arg1, arg2);
+}
+
+export function ListTasks(arg1) {
+  return window['go']['main']['DesktopApp']['ListTasks'](arg1);
+}
+
+export function ListTraffic(arg1) {
+  return window['go']['main']['DesktopApp']['ListTraffic'](arg1);
 }
 
 export function OpenMessageArtifact(arg1, arg2) {
@@ -102,8 +202,16 @@ export function OpenSession(arg1) {
   return window['go']['main']['DesktopApp']['OpenSession'](arg1);
 }
 
+export function PauseTask(arg1) {
+  return window['go']['main']['DesktopApp']['PauseTask'](arg1);
+}
+
 export function PickAttachmentFiles() {
   return window['go']['main']['DesktopApp']['PickAttachmentFiles']();
+}
+
+export function PlatformStatus() {
+  return window['go']['main']['DesktopApp']['PlatformStatus']();
 }
 
 export function ReconnectMCPServer(arg1) {
@@ -126,8 +234,16 @@ export function RemoveToolRepository(arg1) {
   return window['go']['main']['DesktopApp']['RemoveToolRepository'](arg1);
 }
 
+export function RespondApproval(arg1, arg2, arg3) {
+  return window['go']['main']['DesktopApp']['RespondApproval'](arg1, arg2, arg3);
+}
+
 export function RespondPermission(arg1) {
   return window['go']['main']['DesktopApp']['RespondPermission'](arg1);
+}
+
+export function ResumeTask(arg1) {
+  return window['go']['main']['DesktopApp']['ResumeTask'](arg1);
 }
 
 export function SavePermissionRules(arg1) {
@@ -154,8 +270,16 @@ export function StartSession() {
   return window['go']['main']['DesktopApp']['StartSession']();
 }
 
+export function StartTask(arg1) {
+  return window['go']['main']['DesktopApp']['StartTask'](arg1);
+}
+
 export function StopSession(arg1) {
   return window['go']['main']['DesktopApp']['StopSession'](arg1);
+}
+
+export function StopTask(arg1) {
+  return window['go']['main']['DesktopApp']['StopTask'](arg1);
 }
 
 export function SubmitSessionTurn(arg1) {
@@ -176,4 +300,16 @@ export function UndoLatestMemoryBatch() {
 
 export function UndoMemoryBatch(arg1) {
   return window['go']['main']['DesktopApp']['UndoMemoryBatch'](arg1);
+}
+
+export function UpdateFinding(arg1) {
+  return window['go']['main']['DesktopApp']['UpdateFinding'](arg1);
+}
+
+export function UpdateTask(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['UpdateTask'](arg1, arg2);
+}
+
+export function UpsertAsset(arg1) {
+  return window['go']['main']['DesktopApp']['UpsertAsset'](arg1);
 }
