@@ -3,7 +3,6 @@ package platform
 import (
 	"context"
 	"fmt"
-	"html"
 	"net"
 	"net/url"
 	"sort"
@@ -69,7 +68,7 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 	title := task.Name + " — 渗透测试报告"
 	body := renderMarkdown(task, findings, assets)
 	if format == "html" {
-		body = renderHTML(title, body)
+		body = renderReportHTML(task, findings, assets)
 	}
 	return s.store.AddReport(ctx, Report{
 		TaskID:       taskID,
@@ -246,25 +245,6 @@ func writeSection(b *strings.Builder, title, content string) {
 
 func escapePipe(s string) string {
 	return strings.ReplaceAll(strings.TrimSpace(s), "|", "\\|")
-}
-
-func renderHTML(title, markdown string) string {
-	// Deliberately simple: the desktop UI renders Markdown itself, so the HTML
-	// export only needs to be a readable, printable document.
-	var b strings.Builder
-	b.WriteString("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">")
-	fmt.Fprintf(&b, "<title>%s</title>", html.EscapeString(title))
-	b.WriteString(`<style>
-body{font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:920px;margin:40px auto;padding:0 24px;color:#1f2328}
-h1{border-bottom:1px solid #d0d7de;padding-bottom:.3em}h2{margin-top:2em;border-bottom:1px solid #d8dee4;padding-bottom:.3em}
-code{background:#f6f8fa;padding:.15em .35em;border-radius:4px;font-size:.9em}
-pre{background:#f6f8fa;padding:14px;border-radius:6px;overflow:auto}
-table{border-collapse:collapse;width:100%}th,td{border:1px solid #d0d7de;padding:6px 10px;text-align:left}
-blockquote{color:#57606a;border-left:4px solid #d0d7de;margin:0;padding-left:14px}
-</style></head><body><pre style="white-space:pre-wrap;background:none;padding:0">`)
-	b.WriteString(html.EscapeString(markdown))
-	b.WriteString("</pre></body></html>")
-	return b.String()
 }
 
 // SortFindingsBySeverity returns findings ordered critical → info, newest first

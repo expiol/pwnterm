@@ -22,6 +22,8 @@ const (
 	toolListAssets    = "list_assets"
 	toolRecordFact    = "record_fact"
 	toolGoalMet       = "goal_met"
+	toolAddIntent     = "add_intent"
+	toolUpdateIntent  = "update_intent"
 )
 
 type platformToolset struct {
@@ -63,6 +65,10 @@ func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool 
 			"List assets already recorded for the current task, optionally filtered by a search query.", listSchema([]string{"query"})), set: set},
 		&recordFactTool{BaseTool: newPlatformBase(toolRecordFact,
 			"Record a verified fact or observation in the task's exploration graph (for example an exposed service or a confirmed credential policy).", recordFactSchema()), set: set},
+		&addIntentTool{BaseTool: newPlatformBase(toolAddIntent,
+			"Declare a concrete work item (intent) before starting a verification step. Creates an exploration-graph node under the task goal so the operator can follow the plan.", addIntentSchema()), set: set},
+		&updateIntentTool{BaseTool: newPlatformBase(toolUpdateIntent,
+			"Update an intent's status (open|running|done|blocked) after finishing or hitting a wall. Use the intent id returned by add_intent.", updateIntentSchema()), set: set},
 		&goalMetTool{BaseTool: newPlatformBase(toolGoalMet,
 			"Mark the current task complete. Call this only when the engagement goal is achieved or no further high-value checks remain; include a short conclusion. Stops unattended continuation.", goalMetSchema()), set: set},
 	}
@@ -130,6 +136,30 @@ func insertAssetsSchema() map[string]any {
 			},
 		},
 		"required": []string{"assets"},
+	}
+}
+
+func addIntentSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"title":  map[string]any{"type": "string", "description": "short, specific work item"},
+			"detail": map[string]any{"type": "string", "description": "why this step matters and what success looks like"},
+		},
+		"required": []string{"title"},
+	}
+}
+
+func updateIntentSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"intent_id": map[string]any{"type": "string"},
+			"title":     map[string]any{"type": "string", "description": "fallback lookup when intent_id is omitted"},
+			"status":    map[string]any{"type": "string", "enum": []string{"open", "running", "done", "blocked"}},
+			"detail":    map[string]any{"type": "string"},
+		},
+		"required": []string{"status"},
 	}
 }
 
@@ -411,6 +441,124 @@ func (t *goalMetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 	})
 	return &types.ToolResult{
 		Output:    "Task marked done. Unattended continuation stopped.",
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
+}
+
+type addIntentTool struct {
+	*BaseTool
+	set *platformToolset
+}
+
+func (t *addIntentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		TaskID string `json:"task_id"`
+		Title  string `json:"title"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	if strings.TrimSpace(input.Title) == "" {
+		return nil, fmt.Errorf("title is required")
+	}
+	taskID, err := t.set.resolveTask(input.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	node, err := t.set.service.Store().UpsertGraphNode(ctx, platform.GraphNode{
+		TaskID: taskID, Kind: platform.NodeIntent, Title: input.Title, Status: "open",
+		Payload: map[string]any{"detail": input.Detail},
+	})
+	if err != nil {
+		return nil, err
+	}
+	graph, _ := t.set.service.Store().GetGraph(ctx, taskID)
+	for _, candidate := range graph.Nodes {
+		if candidate.Kind == platform.NodeGoal {
+			_ = t.set.service.Store().AddGraphEdge(ctx, platform.GraphEdge{TaskID: taskID, Src: candidate.ID, Dst: node.ID, Rel: platform.EdgeSpawns})
+			break
+		}
+	}
+	_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+		TaskID: taskID, Kind: platform.ActivityTask, Title: "新增意图：" + node.Title,
+		Detail: input.Detail, Payload: map[string]any{"intentId": node.ID},
+	})
+	return &types.ToolResult{
+		Output:    fmt.Sprintf("Intent created: %s (id=%s)", node.Title, node.ID),
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
+}
+
+type updateIntentTool struct {
+	*BaseTool
+	set *platformToolset
+}
+
+func (t *updateIntentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		TaskID   string `json:"task_id"`
+		IntentID string `json:"intent_id"`
+		Title    string `json:"title"`
+		Status   string `json:"status"`
+		Detail   string `json:"detail"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	status := strings.ToLower(strings.TrimSpace(input.Status))
+	switch status {
+	case "open", "running", "done", "blocked":
+	default:
+		return nil, fmt.Errorf("status must be open, running, done or blocked")
+	}
+	taskID, err := t.set.resolveTask(input.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	graph, err := t.set.service.Store().GetGraph(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	var target *platform.GraphNode
+	for i := range graph.Nodes {
+		node := graph.Nodes[i]
+		if node.Kind != platform.NodeIntent {
+			continue
+		}
+		if input.IntentID != "" && node.ID == input.IntentID {
+			target = &node
+			break
+		}
+		if input.IntentID == "" && strings.TrimSpace(input.Title) != "" && strings.EqualFold(node.Title, strings.TrimSpace(input.Title)) {
+			target = &node
+			break
+		}
+	}
+	if target == nil {
+		return nil, fmt.Errorf("intent not found; call add_intent first")
+	}
+	payload := target.Payload
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	if input.Detail != "" {
+		payload["detail"] = input.Detail
+	}
+	payload["status"] = status
+	updated, err := t.set.service.Store().UpsertGraphNode(ctx, platform.GraphNode{
+		ID: target.ID, TaskID: taskID, Kind: platform.NodeIntent, Title: target.Title,
+		Status: status, Payload: payload,
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+		TaskID: taskID, Kind: platform.ActivityTask, Title: "意图更新：" + updated.Title,
+		Detail: status + " " + input.Detail, Payload: map[string]any{"intentId": updated.ID, "status": status},
+	})
+	return &types.ToolResult{
+		Output:    fmt.Sprintf("Intent %s updated: %s", updated.Title, status),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
 }

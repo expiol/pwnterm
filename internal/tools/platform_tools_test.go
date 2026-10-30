@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"autopentest-go/internal/platform"
@@ -165,5 +167,60 @@ func TestGoalMetToolFinishesTask(t *testing.T) {
 	activity, _ := service.Store().ListActivity(ctx, task.ID, 0, 10)
 	if len(activity) != 1 || activity[0].Kind != platform.ActivityTask {
 		t.Fatalf("completion activity missing: %+v", activity)
+	}
+}
+
+func TestIntentToolsTrackExploration(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, err := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "intents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := map[string]types.Tool{}
+	for _, candidate := range NewPlatformTools(service, "") {
+		tools[candidate.Name()] = candidate
+	}
+	addPayload, _ := json.Marshal(map[string]any{"task_id": task.ID, "title": "枚举子域", "detail": "证书透明度和 DNS 字典"})
+	result, err := tools[toolAddIntent].Call(ctx, addPayload, &types.ToolContext{ToolUseId: "tu-i"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("add_intent: %v", err)
+	}
+	if !strings.Contains(fmt.Sprint(result.Output), "id=nod_") {
+		t.Fatalf("add_intent output missing id: %v", result.Output)
+	}
+	graph, err := service.Store().GetGraph(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var intentID string
+	for _, node := range graph.Nodes {
+		if node.Kind == platform.NodeIntent {
+			intentID = node.ID
+		}
+	}
+	if intentID == "" || len(graph.Edges) != 1 || graph.Edges[0].Rel != platform.EdgeSpawns {
+		t.Fatalf("intent node/edge missing: %+v", graph)
+	}
+
+	updatePayload, _ := json.Marshal(map[string]any{"task_id": task.ID, "intent_id": intentID, "status": "done", "detail": "找到 3 个子域"})
+	if _, err := tools[toolUpdateIntent].Call(ctx, updatePayload, &types.ToolContext{}, nil, nil, nil); err != nil {
+		t.Fatalf("update_intent: %v", err)
+	}
+	graph, _ = service.Store().GetGraph(ctx, task.ID)
+	for _, node := range graph.Nodes {
+		if node.ID == intentID && node.Status != "done" {
+			t.Fatalf("intent status not updated: %+v", node)
+		}
+	}
+
+	// Unknown status must be rejected.
+	badPayload, _ := json.Marshal(map[string]any{"task_id": task.ID, "intent_id": intentID, "status": "nope"})
+	if _, err := tools[toolUpdateIntent].Call(ctx, badPayload, &types.ToolContext{}, nil, nil, nil); err == nil {
+		t.Fatal("invalid status should fail")
+	}
+	activity, _ := service.Store().ListActivity(ctx, task.ID, 0, 10)
+	if len(activity) != 2 {
+		t.Fatalf("intent activity = %d, want 2", len(activity))
 	}
 }

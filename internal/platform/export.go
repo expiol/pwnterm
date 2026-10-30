@@ -108,6 +108,7 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		data []byte
 	}{
 		{"report.md", []byte(report)},
+		{"report.html", []byte(renderReportHTML(task, findings, assets))},
 		{"findings.csv", findingsCSV},
 		{"assets.csv", assetsCSV},
 		{"activity.json", mustJSONIndent(activity)},

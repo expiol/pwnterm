@@ -62,7 +62,7 @@ func (a *Service) StartCapture(taskID, addr string) (capture.Status, error) {
 	if a.platform != nil && taskID != "" {
 		_, _ = a.platform.RecordActivity(context.Background(), platform.Activity{
 			TaskID: taskID, Kind: platform.ActivityTask, Title: "流量录制已开启",
-			Detail: status.Addr,
+			Detail:  status.Addr,
 			Payload: map[string]any{"addr": status.Addr, "ca": status.CACertPath},
 		})
 	}
@@ -111,7 +111,7 @@ func (a *Service) ReplayTraffic(input capture.ReplayInput) (Traffic, error) {
 	}
 	_, _ = svc.RecordActivity(ctx, platform.Activity{
 		TaskID: traffic.TaskID, Kind: platform.ActivityTool, Title: "流量重放",
-		Detail: fmt.Sprintf("%s %s → %d", traffic.Method, traffic.URL, traffic.StatusCode),
+		Detail:  fmt.Sprintf("%s %s → %d", traffic.Method, traffic.URL, traffic.StatusCode),
 		Payload: map[string]any{"trafficId": traffic.ID, "source": "replay"},
 	})
 	a.mu.Lock()

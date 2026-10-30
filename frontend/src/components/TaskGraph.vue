@@ -140,6 +140,7 @@ const layout = computed(() => {
       y: position.y,
       color: colorOf(node.kind),
       kindLabel: kindLabelOf(node.kind),
+      status: node.status || '',
       label: truncate(node.title || node.id, 13),
     }
   })
@@ -216,6 +217,7 @@ function onNodeClick(node) {
           :key="item.node.id"
           class="gnode"
           :class="{ selected: selectedNode === item.node.id }"
+          :data-status="item.status"
           @click="onNodeClick(item.node)"
         >
           <title>
@@ -276,5 +278,14 @@ function onNodeClick(node) {
 }
 .gnode.selected text {
   fill: #63e6be;
+}
+.gnode[data-status="done"] {
+  opacity: 0.62;
+}
+.gnode[data-status="blocked"] circle:first-of-type {
+  stroke: #ff6b6b;
+}
+.gnode[data-status="open"] circle:first-of-type {
+  stroke-dasharray: 3 2;
 }
 </style>

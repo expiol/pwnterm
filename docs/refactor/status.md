@@ -84,8 +84,15 @@ wails build          # 产出 build/bin/autopentest-go.app
 - 报告页新增「导出发现 CSV」「导出任务包 ZIP」；任务详情可直接切换模型档案（默认档案 / 指定档案）。
 - 测试：CSV 解析与注入中和、ZIP 内容清单、报告包含发现、桌面导出落盘与活动记录、CLI 冒烟。
 
+### 探索意图与 HTML 报告（M6）
+- 新增 `add_intent` / `update_intent` 工具：在探索图中登记具体验证意图（open/running/done/blocked），
+  goal→intent 自动建边；提示词要求在动手前登记、结束或受阻后更新。
+- 探索图按状态渲染：done 降低不透明度、blocked 红圈、open 虚线；图例与 tooltip 保留状态。
+- HTML 报告改为结构化模板（自包含 CSS、风险 KPI、资产表、发现分区、请求/响应代码块，
+  全部内容转义、可打印）；`report.html` 同时加入 ZIP 任务包。
+- 版本 2.2.0。
+
 ## 仍可继续（非本次目标）
 
-1. **多智能体**：planner/worker 并发槽与 intent 队列（当前为单会话串行推进）。
-2. **报告模板**：独立 HTML 模板（当前 HTML 导出为预格式化文本）。
-3. **打磨**：探索图同层角度优化、Dashboard 快捷操作、键盘流、i18n。
+1. **多智能体**：planner/worker 并发槽（当前为单会话串行推进 + intent 自登记）。
+2. **打磨**：探索图同层角度优化、Dashboard 快捷操作、键盘流、i18n。
