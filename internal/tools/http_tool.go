@@ -1,0 +1,314 @@
+package tools
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"autopentest-go/internal/platform"
+	"autopentest-go/internal/types"
+)
+
+const (
+	toolHTTPRequest  = "http_request"
+	toolAddTaskScope = "add_task_scope"
+)
+
+const (
+	maxHTTPResponseBytes = 512 * 1024
+	maxHTTPOutputChars   = 12000
+)
+
+// httpRequestTool is the native, scope-aware request primitive. Unlike shelling
+// out to curl it records every exchange in the workspace traffic table and
+// refuses targets outside the task's authorized scope.
+type httpRequestTool struct {
+	*BaseTool
+	set *platformToolset
+}
+
+func newHTTPRequestTool(set *platformToolset) *httpRequestTool {
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"method":  map[string]any{"type": "string", "description": "HTTP method (default GET)"},
+			"url":     map[string]any{"type": "string"},
+			"headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			"body":    map[string]any{"type": "string"},
+			"timeout_seconds": map[string]any{
+				"type": "integer", "description": "request timeout, default 20s, max 120s",
+			},
+			"insecure": map[string]any{
+				"type": "boolean", "description": "skip TLS verification (default true for lab targets)",
+			},
+			"follow_redirects": map[string]any{
+				"type": "boolean", "description": "follow 3xx redirects (default false so Location stays visible)",
+			},
+		},
+		"required": []string{"url"},
+	}
+	return &httpRequestTool{BaseTool: newPlatformBase(toolHTTPRequest,
+		"Send an HTTP request to an in-scope target and record it in the workspace traffic table. "+
+			"Refuses hosts outside the task's authorized scope. Prefer this over curl for anything worth keeping as evidence.", schema), set: set}
+}
+
+func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		Method          string            `json:"method"`
+		URL             string            `json:"url"`
+		Headers         map[string]string `json:"headers"`
+		Body            string            `json:"body"`
+		TimeoutSeconds  int               `json:"timeout_seconds"`
+		Insecure        *bool             `json:"insecure"`
+		FollowRedirects bool              `json:"follow_redirects"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	rawURL := strings.TrimSpace(input.URL)
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, fmt.Errorf("url must be an absolute http(s) URL")
+	}
+	taskID, err := t.set.resolveTask("")
+	if err != nil {
+		return nil, err
+	}
+	task, err := t.set.service.Store().GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if len(task.Scope) == 0 {
+		return nil, fmt.Errorf("task %s has no authorized scope; ask the operator to add one via add_task_scope first", task.ID)
+	}
+	if !platform.ScopeAllows(task.Scope, rawURL) {
+		return nil, fmt.Errorf("target %q is outside the authorized scope (%s); call add_task_scope to request expansion",
+			parsed.Host, strings.Join(task.Scope, ", "))
+	}
+
+	method := strings.ToUpper(strings.TrimSpace(input.Method))
+	if method == "" {
+		method = http.MethodGet
+	}
+	timeout := time.Duration(input.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	if timeout > 120*time.Second {
+		timeout = 120 * time.Second
+	}
+	insecure := true
+	if input.Insecure != nil {
+		insecure = *input.Insecure
+	}
+	request, err := http.NewRequestWithContext(ctx, method, rawURL, strings.NewReader(input.Body))
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range input.Headers {
+		request.Header.Set(key, value)
+	}
+	if request.Header.Get("User-Agent") == "" {
+		request.Header.Set("User-Agent", "AutoPentest-Go/2")
+	}
+
+	client := &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy:             nil,
+			ForceAttemptHTTP2: true,
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: insecure},
+		},
+	}
+	if !input.FollowRedirects {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+
+	start := time.Now()
+	response, err := client.Do(request)
+	if err != nil {
+		_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+			TaskID: taskID, Kind: platform.ActivityError, Title: "HTTP 请求失败",
+			Detail: method + " " + rawURL + " — " + err.Error(),
+		})
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(response.Body, maxHTTPResponseBytes+1))
+	truncated := len(raw) > maxHTTPResponseBytes
+	if truncated {
+		raw = raw[:maxHTTPResponseBytes]
+	}
+	elapsed := time.Since(start).Milliseconds()
+	body := string(raw)
+	if truncated {
+		body += "\n...[truncated]"
+	}
+
+	traffic, terr := t.set.service.Store().AddTraffic(ctx, platform.Traffic{
+		TaskID:          taskID,
+		Method:          method,
+		URL:             rawURL,
+		Host:            parsed.Host,
+		Path:            parsed.Path,
+		StatusCode:      response.StatusCode,
+		RequestHeaders:  mapToHeaderText(input.Headers),
+		RequestBody:     input.Body,
+		ResponseHeaders: headerToText(response.Header),
+		ResponseBody:    body,
+		DurationMS:      elapsed,
+		Source:          "tool",
+	})
+	if terr == nil {
+		_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+			TaskID: taskID, Kind: platform.ActivityTool, Title: "HTTP " + method + " " + parsed.Host,
+			Detail:  fmt.Sprintf("%d · %dms", response.StatusCode, elapsed),
+			Payload: map[string]any{"trafficId": traffic.ID, "url": rawURL, "status": response.StatusCode},
+		})
+	}
+
+	var out strings.Builder
+	fmt.Fprintf(&out, "HTTP %d %s (%d ms)\n", response.StatusCode, http.StatusText(response.StatusCode), elapsed)
+	keys := make([]string, 0, len(response.Header))
+	for key := range response.Header {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		fmt.Fprintf(&out, "%s: %s\n", key, strings.Join(response.Header[key], ", "))
+	}
+	out.WriteString("\n")
+	out.WriteString(clipString(body, maxHTTPOutputChars))
+	if terr == nil {
+		fmt.Fprintf(&out, "\n\n[traffic %s]", traffic.ID)
+	}
+	return &types.ToolResult{Output: out.String(), ToolUseID: toolCtx.ToolUseId}, nil
+}
+
+// addTaskScopeTool lets the agent request an explicit scope expansion. The
+// operator approves it through the normal permission prompt.
+type addTaskScopeTool struct {
+	*BaseTool
+	set *platformToolset
+}
+
+func newAddTaskScopeTool(set *platformToolset) *addTaskScopeTool {
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"target": map[string]any{"type": "string", "description": "domain, URL, IP or CIDR to add"},
+			"reason": map[string]any{"type": "string"},
+		},
+		"required": []string{"target"},
+	}
+	return &addTaskScopeTool{BaseTool: newPlatformBase(toolAddTaskScope,
+		"Request that a target be added to the task's authorized scope. Requires operator approval; use when a needed host is outside the current scope.", schema), set: set}
+}
+
+func (t *addTaskScopeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	var input struct {
+		Target string `json:"target"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	target := strings.TrimSpace(input.Target)
+	if target == "" {
+		return nil, fmt.Errorf("target is required")
+	}
+	taskID, err := t.set.resolveTask("")
+	if err != nil {
+		return nil, err
+	}
+	task, err := t.set.service.Store().GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if platform.ScopeAllows(task.Scope, target) {
+		return &types.ToolResult{
+			Output:    fmt.Sprintf("%s is already covered by the task scope", target),
+			ToolUseID: toolCtx.ToolUseId,
+		}, nil
+	}
+	if canUseTool != nil {
+		decision, derr := canUseTool(ctx, toolAddTaskScope, args)
+		if derr != nil {
+			return nil, derr
+		}
+		if decision == nil || decision.Behavior == types.PermissionBehaviorDeny {
+			return nil, fmt.Errorf("scope expansion denied by operator")
+		}
+	}
+
+	scope := append(append([]string(nil), task.Scope...), target)
+	updated, err := t.set.service.Store().UpdateTask(ctx, taskID, platform.UpdateTaskInput{Scope: &scope})
+	if err != nil {
+		return nil, err
+	}
+	_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+		TaskID: taskID, Kind: platform.ActivityTask, Title: "新增授权范围：" + target,
+		Detail: strings.TrimSpace(input.Reason), Payload: map[string]any{"scope": updated.Scope},
+	})
+	return &types.ToolResult{
+		Output:    fmt.Sprintf("Scope updated (%d entries): %s", len(updated.Scope), strings.Join(updated.Scope, ", ")),
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
+}
+
+func mapToHeaderText(headers map[string]string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(headers))
+	for key := range headers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, key := range keys {
+		b.WriteString(key)
+		b.WriteString(": ")
+		b.WriteString(headers[key])
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func headerToText(header http.Header) string {
+	if len(header) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(header))
+	for key := range header {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, key := range keys {
+		for _, value := range header[key] {
+			b.WriteString(key)
+			b.WriteString(": ")
+			b.WriteString(value)
+			b.WriteString("\n")
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func clipString(value string, limit int) string {
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit]) + "\n...[truncated]"
+}

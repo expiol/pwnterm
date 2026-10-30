@@ -361,6 +361,12 @@ func (a *Service) classifyToolRisk(toolName string, input json.RawMessage) (type
 	if toolName == "WebFetch" {
 		return types.RiskLevelLow, "Tool accesses network information"
 	}
+	if toolName == "http_request" {
+		return types.RiskLevelMedium, "Sends an HTTP request to a target"
+	}
+	if toolName == "add_task_scope" {
+		return types.RiskLevelHigh, "Expands the authorized assessment scope"
+	}
 	return types.RiskLevelLow, "Standard tool invocation"
 }
 
