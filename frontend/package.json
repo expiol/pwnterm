@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test:evidence-session": "node --test test/evidence-session-badge.test.mjs"
+    "test:workspace": "node --test test/workspace-mock.test.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-vue": "^6.0.10",
