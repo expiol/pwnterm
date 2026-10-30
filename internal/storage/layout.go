@@ -26,6 +26,7 @@ type Layout struct {
 	SettingsFile        string
 	CLIConfigFile       string
 	DatabaseFile        string
+	PlatformFile        string
 	AuditLogFile        string
 	ScheduledTasksFile  string
 	StateFile           string
@@ -94,6 +95,7 @@ func New(home string) Layout {
 		SettingsFile:        filepath.Join(home, "settings.json"),
 		CLIConfigFile:       filepath.Join(home, "config.json"),
 		DatabaseFile:        filepath.Join(home, "usage.db"),
+		PlatformFile:        filepath.Join(home, "platform.db"),
 		AuditLogFile:        filepath.Join(home, "audit.log"),
 		ScheduledTasksFile:  filepath.Join(home, "scheduled_tasks.json"),
 		StateFile:           filepath.Join(home, "state.json"),

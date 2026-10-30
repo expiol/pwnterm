@@ -1,0 +1,1376 @@
+package platform
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ncruces/go-sqlite3/driver"
+)
+
+// ErrNotFound is returned when a record does not exist.
+var ErrNotFound = errors.New("record not found")
+
+// Store is the SQLite-backed platform repository. It is safe for concurrent
+// use: the underlying database is opened with a single connection, matching the
+// memory store's pattern, so writers serialize instead of returning SQLITE_BUSY.
+type Store struct {
+	mu   sync.Mutex
+	db   *sql.DB
+	path string
+}
+
+// Open creates (or opens) the platform database at path and applies migrations.
+func Open(path string) (*Store, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, fmt.Errorf("platform database path is required")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + filepath.ToSlash(path) + "?_txlock=immediate&_pragma=busy_timeout(10000)"
+	db, err := driver.Open(dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := initializeSchema(context.Background(), db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Store{db: db, path: path}, nil
+}
+
+// Close releases the database handle.
+func (s *Store) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// Path returns the database file path.
+func (s *Store) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
+}
+
+// DB exposes the handle for advanced callers (tests, maintenance).
+func (s *Store) DB() *sql.DB { return s.db }
+
+// ---------------------------------------------------------------------------
+// Tasks
+
+// CreateTask inserts a task and its origin goal node.
+func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error) {
+	goal := strings.TrimSpace(in.Goal)
+	if goal == "" {
+		return Task{}, fmt.Errorf("task goal is required")
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = truncateRunes(goal, 60)
+	}
+	scope, err := marshalStrings(normalizeScope(in.Scope))
+	if err != nil {
+		return Task{}, err
+	}
+	now := time.Now()
+	task := Task{
+		ID:           NewID("tsk"),
+		Name:         name,
+		Goal:         goal,
+		Description:  strings.TrimSpace(in.Description),
+		Scope:        normalizeScope(in.Scope),
+		Status:       TaskQueued,
+		Category:     strings.TrimSpace(in.Category),
+		Priority:     in.Priority,
+		SessionID:    "",
+		LLMProfileID: strings.TrimSpace(in.LLMProfileID),
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Task{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
+		(id, name, goal, description, scope_json, status, category, priority, session_id, llm_profile_id, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		task.ID, task.Name, task.Goal, task.Description, scope, task.Status, task.Category,
+		task.Priority, task.SessionID, task.LLMProfileID, ms(now), ms(now)); err != nil {
+		return Task{}, err
+	}
+	payload, _ := json.Marshal(map[string]any{"scope": task.Scope})
+	if _, err := tx.ExecContext(ctx, `INSERT INTO graph_nodes
+		(id, task_id, kind, title, status, payload_json, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?)`,
+		NewID("nod"), task.ID, NodeGoal, task.Name, "open", string(payload), ms(now), ms(now)); err != nil {
+		return Task{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	return task, nil
+}
+
+// GetTask loads a task with rollup stats.
+func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
+		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at
+		FROM tasks WHERE id = ?`, id)
+	task, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, ErrNotFound
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	if err := s.fillTaskStats(ctx, &task); err != nil {
+		return Task{}, err
+	}
+	return task, nil
+}
+
+// ListTasks returns tasks filtered by status/query, newest first.
+func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error) {
+	limit := clampLimit(filter.Limit, 200)
+	var clauses []string
+	var args []any
+	if status := strings.TrimSpace(filter.Status); status != "" && status != "all" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, status)
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		clauses = append(clauses, "(name LIKE ? OR goal LIKE ? OR description LIKE ?)")
+		like := "%" + q + "%"
+		args = append(args, like, like, like)
+	}
+	where := ""
+	if len(clauses) > 0 {
+		where = " WHERE " + strings.Join(clauses, " AND ")
+	}
+	args = append(args, limit, clampOffset(filter.Offset))
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
+		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at
+		FROM tasks`+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var tasks []Task
+	for rows.Next() {
+		task, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.fillTaskStatsBatch(ctx, tasks); err != nil {
+		return nil, err
+	}
+	return tasks, nil
+}
+
+// UpdateTask patches mutable task fields.
+func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (Task, error) {
+	current, err := s.GetTask(ctx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	sets := []string{"updated_at = ?"}
+	args := []any{ms(time.Now())}
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" {
+			name = current.Name
+		}
+		sets = append(sets, "name = ?")
+		args = append(args, name)
+	}
+	if in.Goal != nil {
+		goal := strings.TrimSpace(*in.Goal)
+		if goal == "" {
+			return Task{}, fmt.Errorf("task goal cannot be empty")
+		}
+		sets = append(sets, "goal = ?")
+		args = append(args, goal)
+	}
+	if in.Description != nil {
+		sets = append(sets, "description = ?")
+		args = append(args, strings.TrimSpace(*in.Description))
+	}
+	if in.Scope != nil {
+		scope, err := marshalStrings(normalizeScope(*in.Scope))
+		if err != nil {
+			return Task{}, err
+		}
+		sets = append(sets, "scope_json = ?")
+		args = append(args, scope)
+	}
+	if in.Category != nil {
+		sets = append(sets, "category = ?")
+		args = append(args, strings.TrimSpace(*in.Category))
+	}
+	if in.Priority != nil {
+		sets = append(sets, "priority = ?")
+		args = append(args, *in.Priority)
+	}
+	if in.LLMProfileID != nil {
+		sets = append(sets, "llm_profile_id = ?")
+		args = append(args, strings.TrimSpace(*in.LLMProfileID))
+	}
+	if in.Status != nil {
+		status := strings.TrimSpace(*in.Status)
+		if !ValidTaskStatus(status) {
+			return Task{}, fmt.Errorf("invalid task status %q", status)
+		}
+		sets = append(sets, "status = ?")
+		args = append(args, status)
+		if status == TaskRunning {
+			sets = append(sets, "started_at = CASE WHEN started_at = 0 THEN ? ELSE started_at END")
+			args = append(args, ms(time.Now()))
+		}
+		if status == TaskDone || status == TaskFailed || status == TaskStopped {
+			sets = append(sets, "completed_at = ?")
+			args = append(args, ms(time.Now()))
+		}
+	}
+	args = append(args, id)
+	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+		return Task{}, err
+	}
+	return s.GetTask(ctx, id)
+}
+
+// SetTaskStatus transitions the lifecycle and stamps start/completion times.
+func (s *Store) SetTaskStatus(ctx context.Context, id, status string) (Task, error) {
+	return s.UpdateTask(ctx, id, UpdateTaskInput{Status: &status})
+}
+
+// SetTaskSession binds a chat session to a task (idempotent).
+func (s *Store) SetTaskSession(ctx context.Context, id, sessionID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET session_id = ?, updated_at = ? WHERE id = ?`,
+		sessionID, ms(time.Now()), id)
+	return err
+}
+
+// DeleteTask removes a task and all dependent rows.
+func (s *Store) DeleteTask(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) fillTaskStats(ctx context.Context, task *Task) error {
+	tasks := []Task{*task}
+	if err := s.fillTaskStatsBatch(ctx, tasks); err != nil {
+		return err
+	}
+	*task = tasks[0]
+	return nil
+}
+
+// fillTaskStatsBatch loads asset/finding counters for a page of tasks without
+// issuing one query per task.
+func (s *Store) fillTaskStatsBatch(ctx context.Context, tasks []Task) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	byID := make(map[string]*Task, len(tasks))
+	ids := make([]any, 0, len(tasks))
+	placeholders := make([]string, 0, len(tasks))
+	for i := range tasks {
+		byID[tasks[i].ID] = &tasks[i]
+		ids = append(ids, tasks[i].ID)
+		placeholders = append(placeholders, "?")
+	}
+	in := "(" + strings.Join(placeholders, ",") + ")"
+
+	assetRows, err := s.db.QueryContext(ctx,
+		`SELECT task_id, COUNT(*) FROM assets WHERE task_id IN `+in+` GROUP BY task_id`, ids...)
+	if err != nil {
+		return err
+	}
+	for assetRows.Next() {
+		var id string
+		var n int
+		if err := assetRows.Scan(&id, &n); err != nil {
+			_ = assetRows.Close()
+			return err
+		}
+		if t := byID[id]; t != nil {
+			t.Stats.Assets = n
+		}
+	}
+	if err := assetRows.Close(); err != nil {
+		return err
+	}
+
+	findingRows, err := s.db.QueryContext(ctx,
+		`SELECT task_id, severity, COUNT(*) FROM findings WHERE task_id IN `+in+
+			` AND status != 'false_positive' GROUP BY task_id, severity`, ids...)
+	if err != nil {
+		return err
+	}
+	for findingRows.Next() {
+		var id, severity string
+		var n int
+		if err := findingRows.Scan(&id, &severity, &n); err != nil {
+			_ = findingRows.Close()
+			return err
+		}
+		t := byID[id]
+		if t == nil {
+			continue
+		}
+		t.Stats.Findings += n
+		switch severity {
+		case SeverityCritical:
+			t.Stats.Critical += n
+		case SeverityHigh:
+			t.Stats.High += n
+		case SeverityMedium:
+			t.Stats.Medium += n
+		case SeverityLow:
+			t.Stats.Low += n
+		default:
+			t.Stats.Info += n
+		}
+	}
+	return findingRows.Close()
+}
+
+// ---------------------------------------------------------------------------
+// Assets
+
+// UpsertAsset inserts or refreshes an asset keyed by (task, type, value).
+func (s *Store) UpsertAsset(ctx context.Context, asset Asset) (Asset, error) {
+	asset.TaskID = strings.TrimSpace(asset.TaskID)
+	asset.Type = strings.ToLower(strings.TrimSpace(asset.Type))
+	asset.Value = strings.TrimSpace(asset.Value)
+	if asset.TaskID == "" {
+		return Asset{}, fmt.Errorf("asset task is required")
+	}
+	if asset.Type == "" || asset.Value == "" {
+		return Asset{}, fmt.Errorf("asset type and value are required")
+	}
+	if asset.ID == "" {
+		asset.ID = NewID("ast")
+	}
+	now := time.Now()
+	if asset.FirstSeenAt.IsZero() {
+		asset.FirstSeenAt = now
+	}
+	asset.LastSeenAt = now
+	tech, err := marshalStrings(asset.Tech)
+	if err != nil {
+		return Asset{}, err
+	}
+	tags, err := marshalStrings(asset.Tags)
+	if err != nil {
+		return Asset{}, err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO assets
+		(id, task_id, type, value, root_domain, ip, port, url, title, status_code, tech_json, tags_json, source, first_seen_at, last_seen_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(task_id, type, value) DO UPDATE SET
+			root_domain = CASE WHEN excluded.root_domain != '' THEN excluded.root_domain ELSE assets.root_domain END,
+			ip = CASE WHEN excluded.ip != '' THEN excluded.ip ELSE assets.ip END,
+			port = CASE WHEN excluded.port != 0 THEN excluded.port ELSE assets.port END,
+			url = CASE WHEN excluded.url != '' THEN excluded.url ELSE assets.url END,
+			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE assets.title END,
+			status_code = CASE WHEN excluded.status_code != 0 THEN excluded.status_code ELSE assets.status_code END,
+			tech_json = CASE WHEN excluded.tech_json != '[]' THEN excluded.tech_json ELSE assets.tech_json END,
+			tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE assets.tags_json END,
+			source = CASE WHEN excluded.source != '' THEN excluded.source ELSE assets.source END,
+			last_seen_at = excluded.last_seen_at`,
+		asset.ID, asset.TaskID, asset.Type, asset.Value, asset.RootDomain, asset.IP, asset.Port,
+		asset.URL, asset.Title, asset.StatusCode, tech, tags, asset.Source, ms(asset.FirstSeenAt), ms(now))
+	if err != nil {
+		return Asset{}, err
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, type, value, root_domain, ip, port, url, title,
+		status_code, tech_json, tags_json, source, first_seen_at, last_seen_at
+		FROM assets WHERE task_id = ? AND type = ? AND value = ?`, asset.TaskID, asset.Type, asset.Value)
+	return scanAsset(row)
+}
+
+// ListAssets returns assets of a task, most recently seen first.
+func (s *Store) ListAssets(ctx context.Context, taskID, query string, limit int) ([]Asset, error) {
+	limit = clampLimit(limit, 500)
+	clauses := []string{"1=1"}
+	var args []any
+	if taskID = strings.TrimSpace(taskID); taskID != "" {
+		clauses = append(clauses, "task_id = ?")
+		args = append(args, taskID)
+	}
+	if q := strings.TrimSpace(query); q != "" {
+		like := "%" + q + "%"
+		clauses = append(clauses, "(value LIKE ? OR url LIKE ? OR title LIKE ? OR ip LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, type, value, root_domain, ip, port, url, title,
+		status_code, tech_json, tags_json, source, first_seen_at, last_seen_at
+		FROM assets WHERE `+strings.Join(clauses, " AND ")+` ORDER BY last_seen_at DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var assets []Asset
+	for rows.Next() {
+		asset, err := scanAsset(rows)
+		if err != nil {
+			return nil, err
+		}
+		assets = append(assets, asset)
+	}
+	return assets, rows.Err()
+}
+
+// DeleteAsset removes one asset.
+func (s *Store) DeleteAsset(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM assets WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Findings
+
+// CreateFinding inserts a finding, defaulting severity/status/confidence.
+func (s *Store) CreateFinding(ctx context.Context, finding Finding) (Finding, error) {
+	finding.TaskID = strings.TrimSpace(finding.TaskID)
+	finding.Title = strings.TrimSpace(finding.Title)
+	if finding.TaskID == "" {
+		return Finding{}, fmt.Errorf("finding task is required")
+	}
+	if finding.Title == "" {
+		return Finding{}, fmt.Errorf("finding title is required")
+	}
+	if finding.ID == "" {
+		finding.ID = NewID("fnd")
+	}
+	finding.Severity = NormalizeSeverity(finding.Severity)
+	if finding.Status == "" {
+		finding.Status = FindingOpen
+	}
+	if finding.Confidence <= 0 || finding.Confidence > 1 {
+		finding.Confidence = 0.5
+		if strings.TrimSpace(finding.Source) != "" {
+			finding.Confidence = 0.8
+		}
+	}
+	now := time.Now()
+	finding.CreatedAt, finding.UpdatedAt = now, now
+	evidence, err := marshalStrings(finding.EvidenceIDs)
+	if err != nil {
+		return Finding{}, err
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO findings
+		(id, task_id, asset_id, title, severity, confidence, status, category, target, url, description,
+		 impact, reproduction, remediation, request, response, cve, cvss, source, tool, evidence_ids_json,
+		 created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		finding.ID, finding.TaskID, finding.AssetID, finding.Title, finding.Severity, finding.Confidence,
+		finding.Status, finding.Category, finding.Target, finding.URL, finding.Description, finding.Impact,
+		finding.Reproduction, finding.Remediation, finding.Request, finding.Response, finding.CVE,
+		finding.CVSS, finding.Source, finding.Tool, evidence, ms(now), ms(now)); err != nil {
+		return Finding{}, err
+	}
+	return finding, nil
+}
+
+// UpdateFinding applies a full replacement of mutable finding fields.
+func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, error) {
+	if finding.ID == "" {
+		return Finding{}, fmt.Errorf("finding id is required")
+	}
+	current, err := s.GetFinding(ctx, finding.ID)
+	if err != nil {
+		return Finding{}, err
+	}
+	if strings.TrimSpace(finding.Title) == "" {
+		finding.Title = current.Title
+	}
+	if finding.Severity == "" {
+		finding.Severity = current.Severity
+	}
+	finding.Severity = NormalizeSeverity(finding.Severity)
+	if finding.Status == "" {
+		finding.Status = current.Status
+	}
+	if finding.Confidence <= 0 {
+		finding.Confidence = current.Confidence
+	}
+	finding.TaskID = current.TaskID
+	finding.CreatedAt = current.CreatedAt
+	finding.UpdatedAt = time.Now()
+	evidence, err := marshalStrings(finding.EvidenceIDs)
+	if err != nil {
+		return Finding{}, err
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE findings SET
+		asset_id = ?, title = ?, severity = ?, confidence = ?, status = ?, category = ?, target = ?,
+		url = ?, description = ?, impact = ?, reproduction = ?, remediation = ?, request = ?,
+		response = ?, cve = ?, cvss = ?, source = ?, tool = ?, evidence_ids_json = ?, updated_at = ?
+		WHERE id = ?`,
+		finding.AssetID, finding.Title, finding.Severity, finding.Confidence, finding.Status,
+		finding.Category, finding.Target, finding.URL, finding.Description, finding.Impact,
+		finding.Reproduction, finding.Remediation, finding.Request, finding.Response, finding.CVE,
+		finding.CVSS, finding.Source, finding.Tool, evidence, ms(finding.UpdatedAt), finding.ID); err != nil {
+		return Finding{}, err
+	}
+	return s.GetFinding(ctx, finding.ID)
+}
+
+// GetFinding loads a single finding.
+func (s *Store) GetFinding(ctx context.Context, id string) (Finding, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, asset_id, title, severity, confidence, status,
+		category, target, url, description, impact, reproduction, remediation, request, response, cve,
+		cvss, source, tool, evidence_ids_json, created_at, updated_at FROM findings WHERE id = ?`, id)
+	finding, err := scanFinding(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Finding{}, ErrNotFound
+	}
+	return finding, err
+}
+
+// ListFindings filters findings, newest first.
+func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]Finding, error) {
+	limit := clampLimit(filter.Limit, 500)
+	clauses := []string{"1=1"}
+	var args []any
+	if taskID := strings.TrimSpace(filter.TaskID); taskID != "" {
+		clauses = append(clauses, "task_id = ?")
+		args = append(args, taskID)
+	}
+	if severity := strings.TrimSpace(filter.Severity); severity != "" && severity != "all" {
+		clauses = append(clauses, "severity = ?")
+		args = append(args, NormalizeSeverity(severity))
+	}
+	if status := strings.TrimSpace(filter.Status); status != "" && status != "all" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, status)
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		like := "%" + q + "%"
+		clauses = append(clauses, "(title LIKE ? OR target LIKE ? OR url LIKE ? OR category LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+	args = append(args, limit, clampOffset(filter.Offset))
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, asset_id, title, severity, confidence, status,
+		category, target, url, description, impact, reproduction, remediation, request, response, cve,
+		cvss, source, tool, evidence_ids_json, created_at, updated_at FROM findings WHERE `+
+		strings.Join(clauses, " AND ")+
+		` ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+			WHEN 'low' THEN 3 ELSE 4 END, created_at DESC LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var findings []Finding
+	for rows.Next() {
+		finding, err := scanFinding(rows)
+		if err != nil {
+			return nil, err
+		}
+		findings = append(findings, finding)
+	}
+	return findings, rows.Err()
+}
+
+// DeleteFinding removes one finding.
+func (s *Store) DeleteFinding(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM findings WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// FindingCount returns the number of findings attached to a task.
+func (s *Store) FindingCount(ctx context.Context, taskID string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings WHERE task_id = ?`, taskID).Scan(&n)
+	return n, err
+}
+
+// ---------------------------------------------------------------------------
+// Evidence
+
+// AddEvidence stores an evidence artifact, hashing content when no digest given.
+func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, error) {
+	evidence.TaskID = strings.TrimSpace(evidence.TaskID)
+	if evidence.TaskID == "" {
+		return Evidence{}, fmt.Errorf("evidence task is required")
+	}
+	if evidence.ID == "" {
+		evidence.ID = NewID("evd")
+	}
+	if evidence.Kind == "" {
+		evidence.Kind = EvidenceNote
+	}
+	if evidence.CreatedAt.IsZero() {
+		evidence.CreatedAt = time.Now()
+	}
+	if evidence.SHA256 == "" && evidence.Content != "" {
+		sum := sha256.Sum256([]byte(evidence.Content))
+		evidence.SHA256 = hex.EncodeToString(sum[:])
+	}
+	if evidence.Size == 0 {
+		evidence.Size = int64(len(evidence.Content))
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO evidence
+		(id, task_id, finding_id, session_id, kind, title, content, path, sha256, size, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		evidence.ID, evidence.TaskID, evidence.FindingID, evidence.SessionID, evidence.Kind,
+		evidence.Title, evidence.Content, evidence.Path, evidence.SHA256, evidence.Size,
+		ms(evidence.CreatedAt)); err != nil {
+		return Evidence{}, err
+	}
+	return evidence, nil
+}
+
+// ListEvidence returns evidence for a task and/or finding, newest first.
+func (s *Store) ListEvidence(ctx context.Context, taskID, findingID string, limit int) ([]Evidence, error) {
+	limit = clampLimit(limit, 500)
+	clauses := []string{"1=1"}
+	var args []any
+	if taskID != "" {
+		clauses = append(clauses, "task_id = ?")
+		args = append(args, taskID)
+	}
+	if findingID != "" {
+		clauses = append(clauses, "finding_id = ?")
+		args = append(args, findingID)
+	}
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, finding_id, session_id, kind, title, content,
+		path, sha256, size, created_at FROM evidence WHERE `+strings.Join(clauses, " AND ")+
+		` ORDER BY created_at DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Evidence
+	for rows.Next() {
+		var e Evidence
+		var created int64
+		if err := rows.Scan(&e.ID, &e.TaskID, &e.FindingID, &e.SessionID, &e.Kind, &e.Title, &e.Content,
+			&e.Path, &e.SHA256, &e.Size, &created); err != nil {
+			return nil, err
+		}
+		e.CreatedAt = fromMS(created)
+		items = append(items, e)
+	}
+	return items, rows.Err()
+}
+
+// ---------------------------------------------------------------------------
+// Approvals
+
+// CreateApproval records a pending tool approval, deduplicating on tool_use_id.
+func (s *Store) CreateApproval(ctx context.Context, approval Approval) (Approval, error) {
+	if approval.ID == "" {
+		approval.ID = NewID("apv")
+	}
+	if approval.Status == "" {
+		approval.Status = ApprovalPending
+	}
+	if approval.CreatedAt.IsZero() {
+		approval.CreatedAt = time.Now()
+	}
+	if approval.ToolUseID != "" {
+		row := s.db.QueryRowContext(ctx, `SELECT id, task_id, session_id, turn_id, tool_use_id, tool_name,
+			tool_input, risk_level, risk_reason, status, decision, decided_by, decided_at, created_at
+			FROM approvals WHERE tool_use_id = ? AND session_id = ? ORDER BY created_at DESC LIMIT 1`,
+			approval.ToolUseID, approval.SessionID)
+		got, err := scanApproval(row)
+		if err == nil {
+			return got, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Approval{}, err
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO approvals
+		(id, task_id, session_id, turn_id, tool_use_id, tool_name, tool_input, risk_level, risk_reason,
+		 status, decision, decided_by, decided_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		approval.ID, approval.TaskID, approval.SessionID, approval.TurnID, approval.ToolUseID,
+		approval.ToolName, approval.ToolInput, approval.RiskLevel, approval.RiskReason, approval.Status,
+		approval.Decision, approval.DecidedBy, msPtr(approval.DecidedAt), ms(approval.CreatedAt)); err != nil {
+		return Approval{}, err
+	}
+	return approval, nil
+}
+
+// ListApprovals returns approvals filtered by task/status, newest first.
+func (s *Store) ListApprovals(ctx context.Context, taskID, status string, limit int) ([]Approval, error) {
+	limit = clampLimit(limit, 500)
+	clauses := []string{"1=1"}
+	var args []any
+	if taskID != "" {
+		clauses = append(clauses, "task_id = ?")
+		args = append(args, taskID)
+	}
+	if status != "" && status != "all" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, status)
+	}
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, session_id, turn_id, tool_use_id, tool_name,
+		tool_input, risk_level, risk_reason, status, decision, decided_by, decided_at, created_at
+		FROM approvals WHERE `+strings.Join(clauses, " AND ")+
+		` ORDER BY created_at DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Approval
+	for rows.Next() {
+		a, err := scanApproval(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, a)
+	}
+	return items, rows.Err()
+}
+
+// DecideApproval records approve/deny for a pending approval.
+func (s *Store) DecideApproval(ctx context.Context, id, decision, by string) (Approval, error) {
+	status := ApprovalDenied
+	if decision == ApprovalApproved {
+		status = ApprovalApproved
+	}
+	if decision != ApprovalApproved && decision != ApprovalDenied {
+		return Approval{}, fmt.Errorf("invalid approval decision %q", decision)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE approvals SET status = ?, decision = ?, decided_by = ?,
+		decided_at = ? WHERE id = ? AND status = ?`,
+		status, decision, by, ms(time.Now()), id, ApprovalPending)
+	if err != nil {
+		return Approval{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Approval{}, ErrNotFound
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, session_id, turn_id, tool_use_id, tool_name,
+		tool_input, risk_level, risk_reason, status, decision, decided_by, decided_at, created_at
+		FROM approvals WHERE id = ?`, id)
+	return scanApproval(row)
+}
+
+// PendingApprovalCount counts pending approvals (optionally for one task).
+func (s *Store) PendingApprovalCount(ctx context.Context, taskID string) (int, error) {
+	var n int
+	var err error
+	if taskID == "" {
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE status = 'pending'`).Scan(&n)
+	} else {
+		err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND task_id = ?`,
+			taskID).Scan(&n)
+	}
+	return n, err
+}
+
+// ---------------------------------------------------------------------------
+// Traffic
+
+// AddTraffic records an HTTP exchange.
+func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error) {
+	if traffic.ID == "" {
+		traffic.ID = NewID("trf")
+	}
+	if traffic.CreatedAt.IsZero() {
+		traffic.CreatedAt = time.Now()
+	}
+	if traffic.Method == "" {
+		traffic.Method = "GET"
+	}
+	host := traffic.Host
+	if host == "" {
+		host = hostFromURL(traffic.URL)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO traffic
+		(id, task_id, method, url, host, path, status_code, request_headers, request_body,
+		 response_headers, response_body, duration_ms, source, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		traffic.ID, traffic.TaskID, traffic.Method, traffic.URL, host, traffic.Path, traffic.StatusCode,
+		traffic.RequestHeaders, traffic.RequestBody, traffic.ResponseHeaders, traffic.ResponseBody,
+		traffic.DurationMS, traffic.Source, ms(traffic.CreatedAt)); err != nil {
+		return Traffic{}, err
+	}
+	traffic.Host = host
+	return traffic, nil
+}
+
+// ListTraffic filters recorded exchanges, newest first.
+func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffic, error) {
+	limit := clampLimit(filter.Limit, 500)
+	clauses := []string{"1=1"}
+	var args []any
+	if taskID := strings.TrimSpace(filter.TaskID); taskID != "" {
+		clauses = append(clauses, "task_id = ?")
+		args = append(args, taskID)
+	}
+	if host := strings.TrimSpace(filter.Host); host != "" {
+		clauses = append(clauses, "host = ?")
+		args = append(args, host)
+	}
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		like := "%" + q + "%"
+		clauses = append(clauses, "(url LIKE ? OR host LIKE ?)")
+		args = append(args, like, like)
+	}
+	args = append(args, limit, clampOffset(filter.Offset))
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
+		request_headers, request_body, response_headers, response_body, duration_ms, source, created_at
+		FROM traffic WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Traffic
+	for rows.Next() {
+		t, err := scanTraffic(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, t)
+	}
+	return items, rows.Err()
+}
+
+// GetTraffic loads one exchange.
+func (s *Store) GetTraffic(ctx context.Context, id string) (Traffic, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
+		request_headers, request_body, response_headers, response_body, duration_ms, source, created_at
+		FROM traffic WHERE id = ?`, id)
+	t, err := scanTraffic(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Traffic{}, ErrNotFound
+	}
+	return t, err
+}
+
+// DeleteTraffic removes one exchange or, with an empty id, all of a task's.
+func (s *Store) DeleteTraffic(ctx context.Context, id, taskID string) error {
+	if id != "" {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM traffic WHERE id = ?`, id)
+		return err
+	}
+	if taskID == "" {
+		return fmt.Errorf("traffic id or task id is required")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM traffic WHERE task_id = ?`, taskID)
+	return err
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+
+// AddReport stores a rendered report.
+func (s *Store) AddReport(ctx context.Context, report Report) (Report, error) {
+	if report.ID == "" {
+		report.ID = NewID("rpt")
+	}
+	if report.Title == "" {
+		report.Title = "渗透测试报告"
+	}
+	if report.Format == "" {
+		report.Format = "markdown"
+	}
+	if report.CreatedAt.IsZero() {
+		report.CreatedAt = time.Now()
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO reports
+		(id, task_id, title, format, content, finding_count, created_at) VALUES(?,?,?,?,?,?,?)`,
+		report.ID, report.TaskID, report.Title, report.Format, report.Content, report.FindingCount,
+		ms(report.CreatedAt)); err != nil {
+		return Report{}, err
+	}
+	return report, nil
+}
+
+// ListReports returns report metadata (content omitted), newest first.
+func (s *Store) ListReports(ctx context.Context, taskID string, limit int) ([]Report, error) {
+	limit = clampLimit(limit, 100)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, title, format, '' AS content, finding_count, created_at
+		FROM reports WHERE (? = '' OR task_id = ?) ORDER BY created_at DESC LIMIT ?`, taskID, taskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Report
+	for rows.Next() {
+		var r Report
+		var created int64
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.Title, &r.Format, &r.Content, &r.FindingCount, &created); err != nil {
+			return nil, err
+		}
+		r.CreatedAt = fromMS(created)
+		items = append(items, r)
+	}
+	return items, rows.Err()
+}
+
+// GetReport loads a full report.
+func (s *Store) GetReport(ctx context.Context, id string) (Report, error) {
+	var r Report
+	var created int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, task_id, title, format, content, finding_count, created_at
+		FROM reports WHERE id = ?`, id).
+		Scan(&r.ID, &r.TaskID, &r.Title, &r.Format, &r.Content, &r.FindingCount, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Report{}, ErrNotFound
+	}
+	if err != nil {
+		return Report{}, err
+	}
+	r.CreatedAt = fromMS(created)
+	return r, nil
+}
+
+// DeleteReport removes one report.
+func (s *Store) DeleteReport(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM reports WHERE id = ?`, id)
+	return err
+}
+
+// ---------------------------------------------------------------------------
+// Activity
+
+// AppendActivity appends one timeline event and returns its sequence number.
+func (s *Store) AppendActivity(ctx context.Context, activity Activity) (int64, error) {
+	if activity.CreatedAt.IsZero() {
+		activity.CreatedAt = time.Now()
+	}
+	payload := "{}"
+	if activity.Payload != nil {
+		encoded, err := json.Marshal(activity.Payload)
+		if err != nil {
+			return 0, err
+		}
+		payload = string(encoded)
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO activities
+		(task_id, session_id, kind, title, detail, payload_json, created_at) VALUES(?,?,?,?,?,?,?)`,
+		activity.TaskID, activity.SessionID, activity.Kind, activity.Title, activity.Detail, payload,
+		ms(activity.CreatedAt))
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ListActivity returns up to limit events with seq > afterSeq, oldest first.
+func (s *Store) ListActivity(ctx context.Context, taskID string, afterSeq int64, limit int) ([]Activity, error) {
+	limit = clampLimit(limit, 200)
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, task_id, session_id, kind, title, detail, payload_json, created_at
+		FROM activities WHERE (? = '' OR task_id = ?) AND seq > ? ORDER BY seq DESC LIMIT ?`,
+		taskID, taskID, afterSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Activity
+	for rows.Next() {
+		var a Activity
+		var payload string
+		var created int64
+		if err := rows.Scan(&a.Seq, &a.TaskID, &a.SessionID, &a.Kind, &a.Title, &a.Detail, &payload, &created); err != nil {
+			return nil, err
+		}
+		a.CreatedAt = fromMS(created)
+		if payload != "" && payload != "{}" {
+			_ = json.Unmarshal([]byte(payload), &a.Payload)
+		}
+		items = append(items, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+	return items, nil
+}
+
+// TaskForSession resolves the task bound to a chat session.
+func (s *Store) TaskForSession(ctx context.Context, sessionID string) (Task, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
+		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at
+		FROM tasks WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`, sessionID)
+	task, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, ErrNotFound
+	}
+	return task, err
+}
+
+// ---------------------------------------------------------------------------
+// Graph
+
+// UpsertGraphNode inserts or updates an exploration node.
+func (s *Store) UpsertGraphNode(ctx context.Context, node GraphNode) (GraphNode, error) {
+	if node.ID == "" {
+		node.ID = NewID("nod")
+	}
+	if node.TaskID == "" {
+		return GraphNode{}, fmt.Errorf("graph node task is required")
+	}
+	now := time.Now()
+	if node.CreatedAt.IsZero() {
+		node.CreatedAt = now
+	}
+	node.UpdatedAt = now
+	payload := "{}"
+	if node.Payload != nil {
+		encoded, err := json.Marshal(node.Payload)
+		if err != nil {
+			return GraphNode{}, err
+		}
+		payload = string(encoded)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO graph_nodes
+		(id, task_id, kind, title, status, payload_json, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET title = excluded.title, status = excluded.status,
+		 payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
+		node.ID, node.TaskID, node.Kind, node.Title, node.Status, payload, ms(node.CreatedAt), ms(now)); err != nil {
+		return GraphNode{}, err
+	}
+	return node, nil
+}
+
+// AddGraphEdge inserts an edge, ignoring duplicates.
+func (s *Store) AddGraphEdge(ctx context.Context, edge GraphEdge) error {
+	if edge.CreatedAt.IsZero() {
+		edge.CreatedAt = time.Now()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO graph_edges
+		(task_id, src, dst, rel, created_at) VALUES(?,?,?,?,?)`,
+		edge.TaskID, edge.Src, edge.Dst, edge.Rel, ms(edge.CreatedAt))
+	return err
+}
+
+// GetGraph loads a task's exploration graph.
+func (s *Store) GetGraph(ctx context.Context, taskID string) (Graph, error) {
+	var graph Graph
+	nodeRows, err := s.db.QueryContext(ctx, `SELECT id, task_id, kind, title, status, payload_json, created_at, updated_at
+		FROM graph_nodes WHERE task_id = ? ORDER BY created_at ASC`, taskID)
+	if err != nil {
+		return graph, err
+	}
+	for nodeRows.Next() {
+		var n GraphNode
+		var payload string
+		var created, updated int64
+		if err := nodeRows.Scan(&n.ID, &n.TaskID, &n.Kind, &n.Title, &n.Status, &payload, &created, &updated); err != nil {
+			_ = nodeRows.Close()
+			return graph, err
+		}
+		n.CreatedAt, n.UpdatedAt = fromMS(created), fromMS(updated)
+		if payload != "" && payload != "{}" {
+			_ = json.Unmarshal([]byte(payload), &n.Payload)
+		}
+		graph.Nodes = append(graph.Nodes, n)
+	}
+	if err := nodeRows.Close(); err != nil {
+		return graph, err
+	}
+
+	edgeRows, err := s.db.QueryContext(ctx, `SELECT id, task_id, src, dst, rel, created_at
+		FROM graph_edges WHERE task_id = ? ORDER BY id ASC`, taskID)
+	if err != nil {
+		return graph, err
+	}
+	defer edgeRows.Close()
+	for edgeRows.Next() {
+		var e GraphEdge
+		var created int64
+		if err := edgeRows.Scan(&e.ID, &e.TaskID, &e.Src, &e.Dst, &e.Rel, &created); err != nil {
+			return graph, err
+		}
+		e.CreatedAt = fromMS(created)
+		graph.Edges = append(graph.Edges, e)
+	}
+	return graph, edgeRows.Err()
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard
+
+// Dashboard aggregates the overview page counters.
+func (s *Store) Dashboard(ctx context.Context) (DashboardStats, error) {
+	stats := DashboardStats{ByStatus: map[string]int{}}
+	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM tasks GROUP BY status`)
+	if err != nil {
+		return stats, err
+	}
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			_ = rows.Close()
+			return stats, err
+		}
+		stats.ByStatus[status] = n
+		stats.Tasks += n
+	}
+	if err := rows.Close(); err != nil {
+		return stats, err
+	}
+	stats.ActiveTasks = stats.ByStatus[TaskRunning] + stats.ByStatus[TaskPaused] + stats.ByStatus[TaskQueued]
+	stats.Completed = stats.ByStatus[TaskDone]
+
+	counts := []struct {
+		query string
+		dest  *int
+	}{
+		{`SELECT COUNT(*) FROM assets`, &stats.Assets},
+		{`SELECT COUNT(*) FROM findings WHERE status != 'false_positive'`, &stats.Findings},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'critical' AND status != 'false_positive'`, &stats.Critical},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'high' AND status != 'false_positive'`, &stats.High},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'medium' AND status != 'false_positive'`, &stats.Medium},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'low' AND status != 'false_positive'`, &stats.Low},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'info' AND status != 'false_positive'`, &stats.Info},
+		{`SELECT COUNT(*) FROM traffic`, &stats.Traffic},
+		{`SELECT COUNT(*) FROM approvals WHERE status = 'pending'`, &stats.Pending},
+	}
+	for _, c := range counts {
+		if err := s.db.QueryRowContext(ctx, c.query).Scan(c.dest); err != nil {
+			return stats, err
+		}
+	}
+
+	recent, err := s.ListTasks(ctx, TaskFilter{Limit: 6})
+	if err != nil {
+		return stats, err
+	}
+	stats.RecentTasks = recent
+	findings, err := s.ListFindings(ctx, FindingFilter{Limit: 6})
+	if err != nil {
+		return stats, err
+	}
+	stats.RecentFind = findings
+
+	var last int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(created_at), 0) FROM activities`).Scan(&last); err != nil {
+		return stats, err
+	}
+	if last > 0 {
+		t := fromMS(last)
+		stats.LastActivity = &t
+	}
+	return stats, nil
+}
+
+// ---------------------------------------------------------------------------
+// Scanning helpers
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTask(sc scanner) (Task, error) {
+	var t Task
+	var scope string
+	var created, updated, started, completed int64
+	if err := sc.Scan(&t.ID, &t.Name, &t.Goal, &t.Description, &scope, &t.Status, &t.Category,
+		&t.Priority, &t.SessionID, &t.LLMProfileID, &created, &updated, &started, &completed); err != nil {
+		return Task{}, err
+	}
+	_ = json.Unmarshal([]byte(scope), &t.Scope)
+	if t.Scope == nil {
+		t.Scope = []string{}
+	}
+	t.CreatedAt, t.UpdatedAt = fromMS(created), fromMS(updated)
+	t.StartedAt = fromMSPtr(started)
+	t.CompletedAt = fromMSPtr(completed)
+	return t, nil
+}
+
+func scanAsset(sc scanner) (Asset, error) {
+	var a Asset
+	var tech, tags string
+	var first, last int64
+	if err := sc.Scan(&a.ID, &a.TaskID, &a.Type, &a.Value, &a.RootDomain, &a.IP, &a.Port, &a.URL,
+		&a.Title, &a.StatusCode, &tech, &tags, &a.Source, &first, &last); err != nil {
+		return Asset{}, err
+	}
+	_ = json.Unmarshal([]byte(tech), &a.Tech)
+	_ = json.Unmarshal([]byte(tags), &a.Tags)
+	a.FirstSeenAt, a.LastSeenAt = fromMS(first), fromMS(last)
+	return a, nil
+}
+
+func scanFinding(sc scanner) (Finding, error) {
+	var f Finding
+	var evidence string
+	var created, updated int64
+	if err := sc.Scan(&f.ID, &f.TaskID, &f.AssetID, &f.Title, &f.Severity, &f.Confidence, &f.Status,
+		&f.Category, &f.Target, &f.URL, &f.Description, &f.Impact, &f.Reproduction, &f.Remediation,
+		&f.Request, &f.Response, &f.CVE, &f.CVSS, &f.Source, &f.Tool, &evidence,
+		&created, &updated); err != nil {
+		return Finding{}, err
+	}
+	_ = json.Unmarshal([]byte(evidence), &f.EvidenceIDs)
+	f.CreatedAt, f.UpdatedAt = fromMS(created), fromMS(updated)
+	return f, nil
+}
+
+func scanApproval(sc scanner) (Approval, error) {
+	var a Approval
+	var decided, created int64
+	if err := sc.Scan(&a.ID, &a.TaskID, &a.SessionID, &a.TurnID, &a.ToolUseID, &a.ToolName,
+		&a.ToolInput, &a.RiskLevel, &a.RiskReason, &a.Status, &a.Decision, &a.DecidedBy,
+		&decided, &created); err != nil {
+		return Approval{}, err
+	}
+	a.DecidedAt = fromMSPtr(decided)
+	a.CreatedAt = fromMS(created)
+	return a, nil
+}
+
+func scanTraffic(sc scanner) (Traffic, error) {
+	var t Traffic
+	var created int64
+	if err := sc.Scan(&t.ID, &t.TaskID, &t.Method, &t.URL, &t.Host, &t.Path, &t.StatusCode,
+		&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody, &t.DurationMS,
+		&t.Source, &created); err != nil {
+		return Traffic{}, err
+	}
+	t.CreatedAt = fromMS(created)
+	return t, nil
+}
+
+func ms(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+func msPtr(t *time.Time) int64 {
+	if t == nil || t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+func fromMS(v int64) time.Time {
+	if v == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(v)
+}
+
+func fromMSPtr(v int64) *time.Time {
+	if v == 0 {
+		return nil
+	}
+	t := time.UnixMilli(v)
+	return &t
+}
+
+func marshalStrings(values []string) (string, error) {
+	if values == nil {
+		values = []string{}
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func normalizeScope(scope []string) []string {
+	out := make([]string, 0, len(scope))
+	seen := map[string]bool{}
+	for _, item := range scope {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+func clampLimit(limit, max int) int {
+	if limit <= 0 {
+		return max
+	}
+	if limit > max {
+		return max
+	}
+	return limit
+}
+
+func clampOffset(offset int) int {
+	if offset < 0 {
+		return 0
+	}
+	return offset
+}
+
+func truncateRunes(text string, n int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= n {
+		return string(runes)
+	}
+	return string(runes[:n]) + "…"
+}
+
+func hostFromURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if i := strings.Index(raw, "://"); i >= 0 {
+		raw = raw[i+3:]
+	}
+	if i := strings.IndexAny(raw, "/?#"); i >= 0 {
+		raw = raw[:i]
+	}
+	if i := strings.LastIndex(raw, "@"); i >= 0 {
+		raw = raw[i+1:]
+	}
+	return raw
+}
