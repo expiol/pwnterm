@@ -183,6 +183,26 @@ func (s *Service) Start(addr, taskID string) (Status, error) {
 			s.mu.Unlock()
 		}
 	}()
+	// Start returns before Serve has bound the socket. Wait until the port
+	// accepts connections so callers can immediately route traffic through it.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		conn, dialErr := net.DialTimeout("tcp", addr, 150*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = p.Close()
+			s.mu.Lock()
+			s.status.Error = "proxy did not become ready"
+			s.status.Running = false
+			s.proxy = nil
+			s.mu.Unlock()
+			return Status{}, fmt.Errorf("代理未能在 %s 上就绪", addr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	return s.Status(), nil
 }
 
