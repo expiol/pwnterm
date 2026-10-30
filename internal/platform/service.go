@@ -57,6 +57,7 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 	if err != nil {
 		return Report{}, err
 	}
+	findings = FilterDuplicates(findings)
 	assets, err := s.store.ListAssets(ctx, taskID, "", 1000)
 	if err != nil {
 		return Report{}, err

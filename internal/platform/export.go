@@ -80,6 +80,7 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	if err != nil {
 		return "", nil, err
 	}
+	findings = FilterDuplicates(findings)
 	assets, err := s.store.ListAssets(ctx, taskID, "", 2000)
 	if err != nil {
 		return "", nil, err

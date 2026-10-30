@@ -358,7 +358,7 @@ func (s *Store) fillTaskStatsBatch(ctx context.Context, tasks []Task) error {
 
 	findingRows, err := s.db.QueryContext(ctx,
 		`SELECT task_id, severity, COUNT(*) FROM findings WHERE task_id IN `+in+
-			` AND status != 'false_positive' GROUP BY task_id, severity`, ids...)
+			` AND status NOT IN ('false_positive','duplicate') GROUP BY task_id, severity`, ids...)
 	if err != nil {
 		return err
 	}
@@ -583,7 +583,8 @@ func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, er
 func (s *Store) GetFinding(ctx context.Context, id string) (Finding, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, asset_id, title, severity, confidence, status,
 		category, target, url, description, impact, reproduction, remediation, request, response, cve,
-		cvss, source, tool, evidence_ids_json, created_at, updated_at FROM findings WHERE id = ?`, id)
+		cvss, source, tool, evidence_ids_json, merged_into, retest_count, last_retested_at,
+		created_at, updated_at FROM findings WHERE id = ?`, id)
 	finding, err := scanFinding(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Finding{}, ErrNotFound
@@ -616,7 +617,8 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]Findi
 	args = append(args, limit, clampOffset(filter.Offset))
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, asset_id, title, severity, confidence, status,
 		category, target, url, description, impact, reproduction, remediation, request, response, cve,
-		cvss, source, tool, evidence_ids_json, created_at, updated_at FROM findings WHERE `+
+		cvss, source, tool, evidence_ids_json, merged_into, retest_count, last_retested_at,
+		created_at, updated_at FROM findings WHERE `+
 		strings.Join(clauses, " AND ")+
 		` ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
 			WHEN 'low' THEN 3 ELSE 4 END, created_at DESC LIMIT ? OFFSET ?`, args...)
@@ -650,7 +652,7 @@ func (s *Store) DeleteFinding(ctx context.Context, id string) error {
 // FindingCount returns the number of findings attached to a task.
 func (s *Store) FindingCount(ctx context.Context, taskID string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings WHERE task_id = ?`, taskID).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings WHERE task_id = ? AND status NOT IN ('false_positive','duplicate')`, taskID).Scan(&n)
 	return n, err
 }
 
@@ -1192,12 +1194,12 @@ func (s *Store) Dashboard(ctx context.Context) (DashboardStats, error) {
 		dest  *int
 	}{
 		{`SELECT COUNT(*) FROM assets`, &stats.Assets},
-		{`SELECT COUNT(*) FROM findings WHERE status != 'false_positive'`, &stats.Findings},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'critical' AND status != 'false_positive'`, &stats.Critical},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'high' AND status != 'false_positive'`, &stats.High},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'medium' AND status != 'false_positive'`, &stats.Medium},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'low' AND status != 'false_positive'`, &stats.Low},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'info' AND status != 'false_positive'`, &stats.Info},
+		{`SELECT COUNT(*) FROM findings WHERE status NOT IN ('false_positive','duplicate')`, &stats.Findings},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'critical' AND status NOT IN ('false_positive','duplicate')`, &stats.Critical},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'high' AND status NOT IN ('false_positive','duplicate')`, &stats.High},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'medium' AND status NOT IN ('false_positive','duplicate')`, &stats.Medium},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'low' AND status NOT IN ('false_positive','duplicate')`, &stats.Low},
+		{`SELECT COUNT(*) FROM findings WHERE severity = 'info' AND status NOT IN ('false_positive','duplicate')`, &stats.Info},
 		{`SELECT COUNT(*) FROM traffic`, &stats.Traffic},
 		{`SELECT COUNT(*) FROM approvals WHERE status = 'pending'`, &stats.Pending},
 	}
@@ -1274,14 +1276,16 @@ func scanAsset(sc scanner) (Asset, error) {
 func scanFinding(sc scanner) (Finding, error) {
 	var f Finding
 	var evidence string
+	var lastRetested int64
 	var created, updated int64
 	if err := sc.Scan(&f.ID, &f.TaskID, &f.AssetID, &f.Title, &f.Severity, &f.Confidence, &f.Status,
 		&f.Category, &f.Target, &f.URL, &f.Description, &f.Impact, &f.Reproduction, &f.Remediation,
 		&f.Request, &f.Response, &f.CVE, &f.CVSS, &f.Source, &f.Tool, &evidence,
-		&created, &updated); err != nil {
+		&f.MergedInto, &f.RetestCount, &lastRetested, &created, &updated); err != nil {
 		return Finding{}, err
 	}
 	_ = json.Unmarshal([]byte(evidence), &f.EvidenceIDs)
+	f.LastRetestedAt = fromMSPtr(lastRetested)
 	f.CreatedAt, f.UpdatedAt = fromMS(created), fromMS(updated)
 	return f, nil
 }

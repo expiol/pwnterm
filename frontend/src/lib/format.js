@@ -15,6 +15,7 @@ export const findingStatusMeta = {
   retest: { label: '待复测', cls: 'st-retest' },
   fixed: { label: '已修复', cls: 'st-fixed' },
   false_positive: { label: '误报', cls: 'st-false' },
+  duplicate: { label: '重复', cls: 'st-false' },
 }
 
 export const taskStatusMeta = {

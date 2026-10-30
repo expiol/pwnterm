@@ -32,6 +32,8 @@ type (
 	ReplayInput     = capture.ReplayInput
 	LLMProfileState = desktop.LLMProfile
 	EffectiveLLM    = desktop.EffectiveLLM
+	FindingRetest   = desktop.FindingRetest
+	MergeResult     = desktop.MergeFindingsResult
 )
 
 // GetWorkspaceStats returns dashboard counters.
@@ -312,4 +314,24 @@ func (a *DesktopApp) ExportTaskBundle(taskID string) (string, error) {
 		return "", err
 	}
 	return a.service.ExportTaskBundle(taskID, path)
+}
+
+// ListFindingRetests returns retest history for a finding.
+func (a *DesktopApp) ListFindingRetests(findingID string) ([]FindingRetest, error) {
+	return a.service.ListFindingRetests(findingID)
+}
+
+// RecordFindingRetest records a verification attempt.
+func (a *DesktopApp) RecordFindingRetest(findingID string, status string, note string, trafficID string) (Finding, error) {
+	return a.service.RecordFindingRetest(findingID, status, note, trafficID)
+}
+
+// MergeFindings folds duplicates into a primary finding.
+func (a *DesktopApp) MergeFindings(primaryID string, duplicateIDs []string) (MergeResult, error) {
+	return a.service.MergeFindings(primaryID, duplicateIDs)
+}
+
+// FindSimilarFindings lists likely duplicates.
+func (a *DesktopApp) FindSimilarFindings(findingID string) ([]Finding, error) {
+	return a.service.FindSimilarFindings(findingID)
 }

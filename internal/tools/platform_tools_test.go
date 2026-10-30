@@ -357,3 +357,41 @@ func TestAddTaskScopeTool(t *testing.T) {
 		t.Fatalf("scope activity missing: %+v", activity)
 	}
 }
+
+func TestRecordRetestTool(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, _ := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "retest", Scope: []string{"example.com"}})
+	if err := service.Store().SetTaskSession(ctx, task.ID, "session-retest"); err != nil {
+		t.Fatal(err)
+	}
+	finding, err := service.Store().CreateFinding(ctx, platform.Finding{TaskID: task.ID, Title: "SQLi", Severity: "high", Target: "example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retestTool types.Tool
+	for _, candidate := range NewPlatformTools(service, "session-retest") {
+		if candidate.Name() == toolRecordRetest {
+			retestTool = candidate
+		}
+	}
+	if retestTool == nil {
+		t.Fatal("record_retest not registered")
+	}
+	payload, _ := json.Marshal(map[string]any{"finding_id": finding.ID, "result": "fixed", "note": "patched"})
+	if _, err := retestTool.Call(ctx, payload, &types.ToolContext{}, nil, nil, nil); err != nil {
+		t.Fatalf("record_retest: %v", err)
+	}
+	updated, _ := service.Store().GetFinding(ctx, finding.ID)
+	if updated.Status != platform.FindingFixed || updated.RetestCount != 1 {
+		t.Fatalf("finding not updated: %+v", updated)
+	}
+
+	// A finding from another task must be rejected.
+	other, _ := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "other"})
+	otherFinding, _ := service.Store().CreateFinding(ctx, platform.Finding{TaskID: other.ID, Title: "other", Severity: "low"})
+	badPayload, _ := json.Marshal(map[string]any{"finding_id": otherFinding.ID, "result": "fixed"})
+	if _, err := retestTool.Call(ctx, badPayload, &types.ToolContext{}, nil, nil, nil); err == nil {
+		t.Fatal("cross-task retest should fail")
+	}
+}

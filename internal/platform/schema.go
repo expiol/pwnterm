@@ -9,7 +9,7 @@ import (
 // platformSchemaVersion is bumped whenever a migration is appended to
 // migrations. Every migration must be idempotent because the whole list is
 // replayed from the recorded version on each open.
-const platformSchemaVersion = 4
+const platformSchemaVersion = 5
 
 type migration struct {
 	version int
@@ -191,6 +191,20 @@ var migrations = []migration{
 	{version: 3, stmts: []string{
 		`ALTER TABLE tasks ADD COLUMN auto_run INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE tasks ADD COLUMN auto_turns INTEGER NOT NULL DEFAULT 0`,
+	}},
+	{version: 5, stmts: []string{
+		`ALTER TABLE findings ADD COLUMN merged_into TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE findings ADD COLUMN retest_count INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE findings ADD COLUMN last_retested_at INTEGER NOT NULL DEFAULT 0`,
+		`CREATE TABLE IF NOT EXISTS finding_retests (
+			id TEXT PRIMARY KEY,
+			finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+			status TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			traffic_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_finding_retests_finding ON finding_retests(finding_id, created_at DESC)`,
 	}},
 	{version: 4, stmts: []string{
 		`CREATE TABLE IF NOT EXISTS llm_profiles (

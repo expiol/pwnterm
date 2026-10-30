@@ -48,6 +48,7 @@ const (
 	FindingRetest    = "retest"
 	FindingFixed     = "fixed"
 	FindingFalsePos  = "false_positive"
+	FindingDuplicate = "duplicate"
 )
 
 // Evidence kinds.
@@ -148,29 +149,42 @@ type Asset struct {
 
 // Finding is a confirmed or candidate vulnerability with reproduction detail.
 type Finding struct {
-	ID           string    `json:"id"`
-	TaskID       string    `json:"taskId"`
-	AssetID      string    `json:"assetId,omitempty"`
-	Title        string    `json:"title"`
-	Severity     string    `json:"severity"`
-	Confidence   float64   `json:"confidence"`
-	Status       string    `json:"status"`
-	Category     string    `json:"category,omitempty"`
-	Target       string    `json:"target,omitempty"`
-	URL          string    `json:"url,omitempty"`
-	Description  string    `json:"description,omitempty"`
-	Impact       string    `json:"impact,omitempty"`
-	Reproduction string    `json:"reproduction,omitempty"`
-	Remediation  string    `json:"remediation,omitempty"`
-	Request      string    `json:"request,omitempty"`
-	Response     string    `json:"response,omitempty"`
-	CVE          string    `json:"cve,omitempty"`
-	CVSS         float64   `json:"cvss,omitempty"`
-	Source       string    `json:"source,omitempty"`
-	Tool         string    `json:"tool,omitempty"`
-	EvidenceIDs  []string  `json:"evidenceIds,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID             string     `json:"id"`
+	TaskID         string     `json:"taskId"`
+	AssetID        string     `json:"assetId,omitempty"`
+	Title          string     `json:"title"`
+	Severity       string     `json:"severity"`
+	Confidence     float64    `json:"confidence"`
+	Status         string     `json:"status"`
+	Category       string     `json:"category,omitempty"`
+	Target         string     `json:"target,omitempty"`
+	URL            string     `json:"url,omitempty"`
+	Description    string     `json:"description,omitempty"`
+	Impact         string     `json:"impact,omitempty"`
+	Reproduction   string     `json:"reproduction,omitempty"`
+	Remediation    string     `json:"remediation,omitempty"`
+	Request        string     `json:"request,omitempty"`
+	Response       string     `json:"response,omitempty"`
+	CVE            string     `json:"cve,omitempty"`
+	CVSS           float64    `json:"cvss,omitempty"`
+	Source         string     `json:"source,omitempty"`
+	Tool           string     `json:"tool,omitempty"`
+	EvidenceIDs    []string   `json:"evidenceIds,omitempty"`
+	MergedInto     string     `json:"mergedInto,omitempty"`
+	RetestCount    int        `json:"retestCount"`
+	LastRetestedAt *time.Time `json:"lastRetestedAt,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+}
+
+// FindingRetestRecord records one verification attempt against a finding.
+type FindingRetestRecord struct {
+	ID        string    `json:"id"`
+	FindingID string    `json:"findingId"`
+	Status    string    `json:"status"` // still_vulnerable | fixed | inconclusive
+	Note      string    `json:"note,omitempty"`
+	TrafficID string    `json:"trafficId,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // Evidence is a content-addressed artifact backing a finding or a timeline step.

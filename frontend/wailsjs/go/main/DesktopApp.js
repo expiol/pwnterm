@@ -106,6 +106,10 @@ export function ExportTaskBundle(arg1) {
   return window['go']['main']['DesktopApp']['ExportTaskBundle'](arg1);
 }
 
+export function FindSimilarFindings(arg1) {
+  return window['go']['main']['DesktopApp']['FindSimilarFindings'](arg1);
+}
+
 export function GenerateReport(arg1, arg2) {
   return window['go']['main']['DesktopApp']['GenerateReport'](arg1, arg2);
 }
@@ -182,6 +186,10 @@ export function ListEvidence(arg1) {
   return window['go']['main']['DesktopApp']['ListEvidence'](arg1);
 }
 
+export function ListFindingRetests(arg1) {
+  return window['go']['main']['DesktopApp']['ListFindingRetests'](arg1);
+}
+
 export function ListFindings(arg1) {
   return window['go']['main']['DesktopApp']['ListFindings'](arg1);
 }
@@ -222,6 +230,10 @@ export function ListTraffic(arg1) {
   return window['go']['main']['DesktopApp']['ListTraffic'](arg1);
 }
 
+export function MergeFindings(arg1, arg2) {
+  return window['go']['main']['DesktopApp']['MergeFindings'](arg1, arg2);
+}
+
 export function OpenMessageArtifact(arg1, arg2) {
   return window['go']['main']['DesktopApp']['OpenMessageArtifact'](arg1, arg2);
 }
@@ -244,6 +256,10 @@ export function PlatformStatus() {
 
 export function ReconnectMCPServer(arg1) {
   return window['go']['main']['DesktopApp']['ReconnectMCPServer'](arg1);
+}
+
+export function RecordFindingRetest(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['DesktopApp']['RecordFindingRetest'](arg1, arg2, arg3, arg4);
 }
 
 export function RefreshToolRepository(arg1) {
