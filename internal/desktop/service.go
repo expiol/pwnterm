@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"autopentest-go/internal/api"
+	"autopentest-go/internal/capture"
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/memory"
 	"autopentest-go/internal/platform"
@@ -51,6 +52,7 @@ type EventSink struct {
 	EmitToolRepositoryProgress func(ToolRepositoryProgressEvent)
 	EmitEvidence               func(EvidenceEntry)
 	EmitPlatformActivity       func(platform.Activity)
+	EmitCaptureTraffic         func(Traffic)
 }
 
 // Service owns the desktop business logic without depending on Wails runtime.
@@ -63,6 +65,7 @@ type Service struct {
 	layout       storage.Layout
 	memory       *memory.Service
 	platform     *platform.Service
+	capture      *capture.Service
 	events       EventSink
 	streams      map[string]*sessionStreamState
 	streamRunner sessionTurnRunner
@@ -356,6 +359,10 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	}
 	manager := openDesktopMemory(layout.DatabaseFile, defaultSettings(layout).Memory)
 	workspace := openDesktopPlatform(layout.PlatformFile)
+	var recorder *capture.Service
+	if workspace != nil {
+		recorder = capture.New(workspace.Store(), filepath.Join(layout.Home, "capture"))
+	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	service := &Service{
 		bgCtx:                   bgCtx,
@@ -366,6 +373,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		layout:                  layout,
 		memory:                  manager,
 		platform:                workspace,
+		capture:                 recorder,
 		permissionManager:       utils.NewPermissionManager(),
 		pendingPermissions:      make(map[string]pendingPermission),
 		toolRepositoryJobs:      make(map[string]toolRepositoryJob),
@@ -389,6 +397,7 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 	service.toolRepositoryRunner = service.runToolRepositorySkillAgent
 	service.streamRunner = service.runStreamTurn
 	service.ensurePlatformSink()
+	service.ensureCaptureSink()
 	service.watchTaskNotifications()
 	return service
 }
@@ -768,6 +777,9 @@ func (a *Service) Shutdown(ctx context.Context) {
 	}
 	if mcpManager != nil {
 		mcpManager.DisconnectAll()
+	}
+	if recorder := a.captureService(); recorder != nil {
+		_ = recorder.Stop()
 	}
 }
 

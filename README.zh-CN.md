@@ -44,6 +44,7 @@
 - **报告撰写** —— 基于会话上下文与证据生成清晰的技术发现。
 - **受控执行** —— 每一次编辑、外部访问与工具调用都经过本地权限模型、沙箱策略与审计日志。
 - **评估工作区** —— 任务、资产、发现、证据、审批、流量与报告落在同一个本地工作区，跨会话可追溯。
+- **流量录制与重放** —— 内置 MITM 录制代理，自动注入工具子进程代理环境，支持编辑后重放请求。
 - **可扩展设计** —— 从 `~/.autopentest-go/skills/` 加载全局技能、连接 MCP server、管理本地工具仓库。
 
 ## 评估工作区
@@ -57,7 +58,7 @@
 | 任务详情 | 概览、活动流、探索图、发现、资产、流量、审批、报告、证据 |
 | 发现 | 跨任务筛选、编辑、导出；按严重级别与状态管理 |
 | 资产 | 已发现的域名/IP/URL/服务，去重并可追溯 |
-| 流量 | 记录的 HTTP 交互，查看请求与响应原文 |
+| 流量 | 本地录制代理（HTTP/HTTPS MITM）、按任务/主机检索、请求重放 |
 | 审批 | 高风险工具调用的人工决策队列（允许/拒绝） |
 | 报告 | 一键生成 Markdown / HTML 评估报告 |
 | 对话 | 与智能体的实时会话：流式文本、工具卡片、审批卡片 |
@@ -73,6 +74,10 @@
   <tr>
     <td width="50%"><img src="docs/images/refactor/findings.png" alt="发现" /><br /><sub><b>发现</b> —— 跨任务筛选、编辑与导出。</sub></td>
     <td width="50%"><img src="docs/images/refactor/approvals.png" alt="审批" /><br /><sub><b>审批</b> —— 高风险工具调用的人工决策。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/refactor/traffic.png" alt="流量" /><br /><sub><b>流量</b> —— MITM 录制、代理状态与请求重放。</sub></td>
+    <td width="50%"><img src="docs/images/refactor/chat.png" alt="对话" /><br /><sub><b>对话</b> —— 流式回复、工具卡片与审批卡片。</sub></td>
   </tr>
 </table>
 

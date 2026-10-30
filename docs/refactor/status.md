@@ -44,10 +44,20 @@ cd frontend && npm run build
 wails build          # 产出 build/bin/autopentest-go.app
 ```
 
-## 下一阶段（M2/M3）
+### 流量录制与重放（M2）
+- `internal/capture`：本地 MITM 录制代理（go-mitmproxy），自动生成并持久化 CA，
+  监听地址可配；`SslInsecure` 容忍自签上游；gzip/deflate 解压；二进制体 base64。
+- 录制结果写入 `traffic`（source=`proxy`），支持按任务绑定；`RequestError` / WebSocket
+  握手也会记录；录制上限防止超大响应撑爆数据库。
+- Bash/PowerShell 子进程自动注入 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY`（工具层 hook，
+  不影响进程内的模型 API 调用）；任务启动时会把代理地址与 CA 路径写进提示词。
+- 重放：`ReplayTraffic` 支持编辑方法/URL/头/体，默认不跟随重定向、跳过上游证书校验，
+  结果以 `source=replay` 入表；流量页内嵌「重放请求」编辑器。
+- 单元测试：HTTP 录制、HTTPS 中间人（信任 CA）、环境注入、重放落库、桌面生命周期。
+
+## 下一阶段（M3）
 
 1. **多智能体探索**：planner/worker 循环、`intent` 节点驱动、并发任务槽、任务队列。
-2. **流量与拦截**：本地 MITM 录制代理（CA、hosts 过滤）、重放（repeater）、按任务/主机检索。
-3. **LLM 档案与故障转移**：多 profile、任务级链、token 记录页（`llm_usage`）。
-4. **报告打磨**：HTML 模板、CSV/JSON 导出、按任务打包 ZIP。
-5. **打磨**：探索图布局（同层角度分散）、Dashboard 快速操作、键盘流、i18n。
+2. **LLM 档案与故障转移**：多 profile、任务级链、token 记录页（`llm_usage`）。
+3. **报告打磨**：HTML 模板、CSV/JSON 导出、按任务打包 ZIP。
+4. **打磨**：探索图布局（同层角度分散）、Dashboard 快速操作、键盘流、i18n。

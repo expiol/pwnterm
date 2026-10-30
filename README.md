@@ -56,7 +56,7 @@ The desktop app organizes everything around a **task** (one authorized engagemen
 | Task detail | overview, activity stream, exploration graph, findings, assets, traffic, approvals, reports, evidence |
 | Findings | cross-task triage, edit, export |
 | Assets | discovered domains/IPs/URLs/services, deduplicated |
-| Traffic | recorded HTTP exchanges with request/response bodies |
+| Traffic | built-in HTTP/HTTPS recording proxy, per-task/host search, request replay |
 | Approvals | human decision queue for high-risk tool calls |
 | Reports | one-click Markdown / HTML engagement reports |
 | Chat | live agent session with streaming text, tool cards and approval cards |

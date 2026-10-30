@@ -8,6 +8,16 @@ import (
 	"strings"
 )
 
+// commandEnvHook lets the host mutate every tool subprocess environment. The
+// desktop shell installs it once at startup to inject the traffic recorder's
+// proxy variables; in-process model clients are never affected.
+var commandEnvHook func([]string) []string
+
+// SetCommandEnvHook installs the process-wide environment mutator.
+func SetCommandEnvHook(hook func([]string) []string) {
+	commandEnvHook = hook
+}
+
 // commandEnvironment supplements the sparse PATH inherited by desktop
 // applications with common user-level tool locations. A configured PATH keeps
 // its existing precedence; only the system-only desktop PATH gets user tool
@@ -69,6 +79,9 @@ func commandEnvironment(base []string) []string {
 		for _, name := range []string{"AUTOPENTEST_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
 			env = replaceEnvironmentValue(env, name, layout.ScratchpadDir)
 		}
+	}
+	if commandEnvHook != nil {
+		env = commandEnvHook(env)
 	}
 	return env
 }

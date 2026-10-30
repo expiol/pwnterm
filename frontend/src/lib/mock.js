@@ -99,6 +99,7 @@ const approvals = [
 ]
 
 const reports = []
+const capture = { running: false, addr: '', caCertPath: '', recorded: 0, taskId: '', error: '' }
 const activities = [
   { seq: 1, taskId: 'tsk_demo00000001', kind: 'task', title: '任务开始执行', createdAt: iso(170) },
   { seq: 2, taskId: 'tsk_demo00000001', kind: 'asset', title: '发现资产：admin.example.com', createdAt: iso(160) },
@@ -300,6 +301,45 @@ export function createMock() {
     },
     ExportReport: async (id) => `mock://${id}`,
     ListTaskActivity: async (taskId) => activities.filter((a) => !taskId || a.taskId === taskId),
+
+    // traffic capture / replay
+    CaptureStatus: async () => capture,
+    StartCapture: async (taskId, addr) => {
+      capture.running = true
+      capture.addr = addr || '127.0.0.1:8899'
+      capture.taskId = taskId || ''
+      capture.recorded = 0
+      capture.caCertPath = '~/.autopentest-go/capture/autopentest-ca-cert.pem'
+      return { ...capture }
+    },
+    StopCapture: async () => {
+      capture.running = false
+      return { ...capture }
+    },
+    SetCaptureTask: async (taskId) => {
+      capture.taskId = taskId || ''
+      return { ...capture }
+    },
+    ReplayTraffic: async (input) => {
+      const original = traffic.find((row) => row.id === input.trafficId) || {}
+      const record = {
+        ...original,
+        id: `trf_${Math.random().toString(16).slice(2, 10)}`,
+        method: (input.method || original.method || 'GET').toUpperCase(),
+        url: input.url || original.url,
+        requestHeaders: input.headers || original.requestHeaders,
+        requestBody: input.body || original.requestBody,
+        statusCode: 200,
+        responseHeaders: 'Content-Type: application/json',
+        responseBody: '{"ok":true,"mock":true}',
+        durationMs: 42,
+        source: 'replay',
+        taskId: input.taskId || original.taskId || '',
+        createdAt: new Date().toISOString(),
+      }
+      traffic.unshift(record)
+      return record
+    },
     GetTaskGraph: async (taskId) => (taskId === 'tsk_demo00000001' ? graph : { nodes: [], edges: [] }),
 
     // chat

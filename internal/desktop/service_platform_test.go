@@ -2,9 +2,15 @@ package desktop
 
 import (
 	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"autopentest-go/internal/capture"
 	"autopentest-go/internal/platform"
 )
 
@@ -156,5 +162,55 @@ func TestChatEventsMirrorIntoTaskTimeline(t *testing.T) {
 	}
 	if tools != 2 || messages != 1 {
 		t.Fatalf("expected 2 tool + 1 message activity, got %d/%d (%+v)", tools, messages, items)
+	}
+}
+
+func TestCaptureLifecycleAndReplay(t *testing.T) {
+	service := newPlatformTestService(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	_ = listener.Close()
+
+	task, err := service.CreateTask(CreateTaskInput{Goal: "capture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.StartCapture(task.ID, addr)
+	if err != nil {
+		t.Fatalf("start capture: %v", err)
+	}
+	if !status.Running || status.Addr != addr || status.CACertPath == "" {
+		t.Fatalf("unexpected capture status: %+v", status)
+	}
+	if _, err := os.Stat(status.CACertPath); err != nil {
+		t.Fatalf("CA cert missing: %v", err)
+	}
+	if got := service.CaptureStatus(); !got.Running {
+		t.Fatalf("status should report running: %+v", got)
+	}
+	if err := service.StopCapture(); err != nil {
+		t.Fatalf("stop capture: %v", err)
+	}
+	if got := service.CaptureStatus(); got.Running {
+		t.Fatalf("status should report stopped: %+v", got)
+	}
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "pong")
+	}))
+	defer target.Close()
+	record, err := service.ReplayTraffic(capture.ReplayInput{TaskID: task.ID, Method: "GET", URL: target.URL + "/ping"})
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if record.StatusCode != 200 || record.ResponseBody != "pong" || record.Source != "replay" {
+		t.Fatalf("unexpected replay: %+v", record)
+	}
+	items, _ := service.ListTraffic(TrafficFilter{TaskID: task.ID})
+	if len(items) != 1 {
+		t.Fatalf("replay should be stored: %d", len(items))
 	}
 }
