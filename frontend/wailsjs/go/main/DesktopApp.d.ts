@@ -34,6 +34,8 @@ export function DeleteEvidence(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteFinding(arg1:string):Promise<void>;
 
+export function DeleteLLMProfile(arg1:string):Promise<void>;
+
 export function DeleteMemory(arg1:string):Promise<void>;
 
 export function DeleteReport(arg1:string):Promise<void>;
@@ -53,6 +55,8 @@ export function ExportMemories():Promise<string>;
 export function ExportReport(arg1:string):Promise<string>;
 
 export function GenerateReport(arg1:string,arg2:string):Promise<platform.Report>;
+
+export function GetEffectiveLLM(arg1:string):Promise<desktop.EffectiveLLM>;
 
 export function GetFinding(arg1:string):Promise<platform.Finding>;
 
@@ -89,6 +93,8 @@ export function ListCronTasks():Promise<Array<services.CronTask>>;
 export function ListEvidence(arg1:string):Promise<Array<memory.EvidenceEntry>>;
 
 export function ListFindings(arg1:platform.FindingFilter):Promise<Array<platform.Finding>>;
+
+export function ListLLMProfiles():Promise<Array<platform.LLMProfile>>;
 
 export function ListMCPServers():Promise<Array<desktop.MCPServerInfo>>;
 
@@ -134,11 +140,15 @@ export function RespondPermission(arg1:desktop.DesktopPermissionDecision):Promis
 
 export function ResumeTask(arg1:string):Promise<platform.Task>;
 
+export function SaveLLMProfile(arg1:platform.LLMProfile):Promise<platform.LLMProfile>;
+
 export function SavePermissionRules(arg1:Array<desktop.DesktopPermissionRule>):Promise<void>;
 
 export function SaveSettings(arg1:desktop.AppSettings):Promise<void>;
 
 export function SetCaptureTask(arg1:string):Promise<capture.Status>;
+
+export function SetDefaultLLMProfile(arg1:string):Promise<void>;
 
 export function SetGoal(arg1:desktop.GoalInput):Promise<desktop.GoalModeState>;
 
@@ -161,6 +171,8 @@ export function StopTask(arg1:string):Promise<platform.Task>;
 export function SubmitSessionTurn(arg1:desktop.SessionTurnRequest):Promise<desktop.SessionTurnResponse>;
 
 export function TestConnection(arg1:desktop.AppSettings):Promise<string>;
+
+export function TestLLMProfile(arg1:platform.LLMProfile):Promise<string>;
 
 export function TestMemoryEmbedding(arg1:desktop.AppSettings):Promise<memory.FeatureStatus>;
 

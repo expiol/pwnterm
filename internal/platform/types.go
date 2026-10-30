@@ -276,6 +276,20 @@ type Graph struct {
 	Edges []GraphEdge `json:"edges"`
 }
 
+// LLMProfile is a reusable model endpoint configuration. Tasks reference one by
+// id; the default profile backs sessions without an explicit task profile.
+type LLMProfile struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Provider  string    `json:"provider"`
+	BaseURL   string    `json:"baseUrl,omitempty"`
+	APIKey    string    `json:"apiKey,omitempty"`
+	Model     string    `json:"model"`
+	IsDefault bool      `json:"isDefault"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // CreateTaskInput is the payload for creating an engagement.
 type CreateTaskInput struct {
 	Name         string   `json:"name"`

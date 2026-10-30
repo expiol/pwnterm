@@ -58,6 +58,10 @@ export function DeleteFinding(arg1) {
   return window['go']['main']['DesktopApp']['DeleteFinding'](arg1);
 }
 
+export function DeleteLLMProfile(arg1) {
+  return window['go']['main']['DesktopApp']['DeleteLLMProfile'](arg1);
+}
+
 export function DeleteMemory(arg1) {
   return window['go']['main']['DesktopApp']['DeleteMemory'](arg1);
 }
@@ -96,6 +100,10 @@ export function ExportReport(arg1) {
 
 export function GenerateReport(arg1, arg2) {
   return window['go']['main']['DesktopApp']['GenerateReport'](arg1, arg2);
+}
+
+export function GetEffectiveLLM(arg1) {
+  return window['go']['main']['DesktopApp']['GetEffectiveLLM'](arg1);
 }
 
 export function GetFinding(arg1) {
@@ -168,6 +176,10 @@ export function ListEvidence(arg1) {
 
 export function ListFindings(arg1) {
   return window['go']['main']['DesktopApp']['ListFindings'](arg1);
+}
+
+export function ListLLMProfiles() {
+  return window['go']['main']['DesktopApp']['ListLLMProfiles']();
 }
 
 export function ListMCPServers() {
@@ -258,6 +270,10 @@ export function ResumeTask(arg1) {
   return window['go']['main']['DesktopApp']['ResumeTask'](arg1);
 }
 
+export function SaveLLMProfile(arg1) {
+  return window['go']['main']['DesktopApp']['SaveLLMProfile'](arg1);
+}
+
 export function SavePermissionRules(arg1) {
   return window['go']['main']['DesktopApp']['SavePermissionRules'](arg1);
 }
@@ -268,6 +284,10 @@ export function SaveSettings(arg1) {
 
 export function SetCaptureTask(arg1) {
   return window['go']['main']['DesktopApp']['SetCaptureTask'](arg1);
+}
+
+export function SetDefaultLLMProfile(arg1) {
+  return window['go']['main']['DesktopApp']['SetDefaultLLMProfile'](arg1);
 }
 
 export function SetGoal(arg1) {
@@ -312,6 +332,10 @@ export function SubmitSessionTurn(arg1) {
 
 export function TestConnection(arg1) {
   return window['go']['main']['DesktopApp']['TestConnection'](arg1);
+}
+
+export function TestLLMProfile(arg1) {
+  return window['go']['main']['DesktopApp']['TestLLMProfile'](arg1);
 }
 
 export function TestMemoryEmbedding(arg1) {

@@ -63,6 +63,7 @@
 | 审批 | 高风险工具调用的人工决策队列（允许/拒绝） |
 | 报告 | 一键生成 Markdown / HTML 评估报告 |
 | 对话 | 与智能体的实时会话：流式文本、工具卡片、审批卡片 |
+| 模型 | 模型档案（provider / endpoint / model）管理，任务可绑定专用档案 |
 
 智能体通过内置工具 `report_finding`、`insert_assets`、`list_findings`、`list_assets`、`record_fact`
 把结果写回工作区，而不是只停留在聊天记录里。
@@ -79,6 +80,10 @@
   <tr>
     <td width="50%"><img src="docs/images/refactor/traffic.png" alt="流量" /><br /><sub><b>流量</b> —— MITM 录制、代理状态与请求重放。</sub></td>
     <td width="50%"><img src="docs/images/refactor/chat.png" alt="对话" /><br /><sub><b>对话</b> —— 流式回复、工具卡片与审批卡片。</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/refactor/models.png" alt="模型" /><br /><sub><b>模型</b> —— 模型档案、默认端点与连接测试。</sub></td>
+    <td width="50%"></td>
   </tr>
 </table>
 

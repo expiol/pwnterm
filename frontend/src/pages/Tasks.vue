@@ -11,7 +11,8 @@ const query = ref('')
 const showCreate = ref(false)
 const saving = ref(false)
 
-const form = reactive({ name: '', goal: '', description: '', scope: '', category: '', priority: 1 })
+const form = reactive({ name: '', goal: '', description: '', scope: '', category: '', priority: 1, llmProfileId: '' })
+const profiles = ref([])
 
 const filters = [
   { key: 'all', label: '全部' },
@@ -27,6 +28,14 @@ const visible = computed(() => {
   if (!q) return tasks.value
   return tasks.value.filter((t) => `${t.name} ${t.goal} ${t.category}`.toLowerCase().includes(q))
 })
+
+async function loadProfiles() {
+  try {
+    profiles.value = (await api.ListLLMProfiles()) || []
+  } catch {
+    profiles.value = []
+  }
+}
 
 async function load() {
   loading.value = true
@@ -46,6 +55,7 @@ function openCreate() {
   form.scope = ''
   form.category = ''
   form.priority = 1
+  form.llmProfileId = profiles.value.find((p) => p.isDefault)?.id || ''
   showCreate.value = true
 }
 
@@ -67,6 +77,7 @@ async function createTask() {
       scope,
       category: form.category.trim(),
       priority: Number(form.priority) || 0,
+      llmProfileId: form.llmProfileId,
     })
     showCreate.value = false
     tasks.value.unshift(task)
@@ -102,6 +113,7 @@ async function remove(task) {
 let offs = []
 onMounted(() => {
   load()
+  loadProfiles()
   offs.push(on('new-task', openCreate))
   offs.push(on('refresh', load))
   offs.push(on('activity', load))
@@ -199,6 +211,15 @@ onUnmounted(() => offs.forEach((off) => off?.()))
               <option :value="3">紧急</option>
             </select>
           </div>
+        </div>
+        <div class="field" v-if="profiles.length">
+          <label>模型档案</label>
+          <select v-model="form.llmProfileId" class="select">
+            <option value="">使用默认档案</option>
+            <option v-for="profile in profiles" :key="profile.id" :value="profile.id">
+              {{ profile.name }} · {{ profile.model || profile.provider }}
+            </option>
+          </select>
         </div>
         <div class="field">
           <label>补充说明</label>

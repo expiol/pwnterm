@@ -30,6 +30,8 @@ type (
 	WorkspaceStats  = desktop.DashboardStats
 	CaptureState    = capture.Status
 	ReplayInput     = capture.ReplayInput
+	LLMProfileState = desktop.LLMProfile
+	EffectiveLLM    = desktop.EffectiveLLM
 )
 
 // GetWorkspaceStats returns dashboard counters.
@@ -248,4 +250,34 @@ func (a *DesktopApp) SetCaptureTask(taskID string) CaptureState {
 // ReplayTraffic re-sends a recorded request and stores the new exchange.
 func (a *DesktopApp) ReplayTraffic(input ReplayInput) (TrafficRecord, error) {
 	return a.service.ReplayTraffic(input)
+}
+
+// ListLLMProfiles returns configured model profiles.
+func (a *DesktopApp) ListLLMProfiles() ([]LLMProfileState, error) {
+	return a.service.ListLLMProfiles()
+}
+
+// SaveLLMProfile creates or updates a model profile.
+func (a *DesktopApp) SaveLLMProfile(profile LLMProfileState) (LLMProfileState, error) {
+	return a.service.SaveLLMProfile(profile)
+}
+
+// DeleteLLMProfile removes a model profile.
+func (a *DesktopApp) DeleteLLMProfile(id string) error {
+	return a.service.DeleteLLMProfile(id)
+}
+
+// SetDefaultLLMProfile marks a profile as the default.
+func (a *DesktopApp) SetDefaultLLMProfile(id string) error {
+	return a.service.SetDefaultLLMProfile(id)
+}
+
+// TestLLMProfile verifies a profile's endpoint.
+func (a *DesktopApp) TestLLMProfile(profile LLMProfileState) (string, error) {
+	return a.service.TestLLMProfile(profile)
+}
+
+// GetEffectiveLLM reports the provider/model a session resolves to.
+func (a *DesktopApp) GetEffectiveLLM(sessionID string) EffectiveLLM {
+	return a.service.GetEffectiveLLM(sessionID)
 }

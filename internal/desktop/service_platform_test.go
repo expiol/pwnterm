@@ -311,3 +311,58 @@ func TestStopSessionPausesBoundTask(t *testing.T) {
 		t.Fatalf("stopping the session should pause the task: %+v", updated)
 	}
 }
+
+func TestLLMProfileResolution(t *testing.T) {
+	service := newPlatformTestService(t)
+	settings := service.GetSettings()
+	session := service.memory.StartSession()
+	if effective := service.GetEffectiveLLM(session.ID); effective.Source != "settings" || effective.Provider != settings.Provider {
+		t.Fatalf("unbound session should use app settings: %+v", effective)
+	}
+
+	defaultProfile, err := service.SaveLLMProfile(LLMProfile{
+		Name: "默认网关", Provider: "openai", BaseURL: "http://127.0.0.1:8765", APIKey: "k1", Model: "gw-model", IsDefault: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effective := service.GetEffectiveLLM(session.ID)
+	if effective.Source != "default" || effective.Provider != "openai" || effective.Model != "gw-model" {
+		t.Fatalf("default profile not applied: %+v", effective)
+	}
+	resolved := service.applyLLMProfile(settings, session.ID)
+	if resolved.Provider != "openai" || resolved.APIKey != "k1" || resolved.Model != "gw-model" || resolved.BaseURL != "http://127.0.0.1:8765" {
+		t.Fatalf("settings overlay wrong: %+v", resolved)
+	}
+
+	taskProfile, err := service.SaveLLMProfile(LLMProfile{
+		Name: "任务专用", Provider: "anthropic", Model: "task-model", APIKey: "k2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := service.CreateTask(CreateTaskInput{Goal: "with profile", LLMProfileID: taskProfile.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.platform.Store().SetTaskSession(context.Background(), task.ID, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	effective = service.GetEffectiveLLM(session.ID)
+	if effective.Source != "task" || effective.ProfileID != taskProfile.ID || effective.Model != "task-model" {
+		t.Fatalf("task profile not preferred: %+v", effective)
+	}
+	resolved = service.applyLLMProfile(settings, session.ID)
+	if resolved.Model != "task-model" || resolved.Provider != "anthropic" {
+		t.Fatalf("task overlay wrong: %+v", resolved)
+	}
+
+	// Deleting the task profile falls back to the default profile.
+	if err := service.DeleteLLMProfile(taskProfile.ID); err != nil {
+		t.Fatal(err)
+	}
+	effective = service.GetEffectiveLLM(session.ID)
+	if effective.Source != "default" || effective.ProfileID != defaultProfile.ID {
+		t.Fatalf("fallback to default failed: %+v", effective)
+	}
+}

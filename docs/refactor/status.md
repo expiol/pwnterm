@@ -65,9 +65,20 @@ wails build          # 产出 build/bin/autopentest-go.app
 - 测试：自动推进判定、上限收敛（1 次启动 + 8 次续跑后暂停）、goal_met 结束任务、
   停止会话会暂停任务、schema 迁移与列表扫描。
 
-## 下一阶段（M4）
+### LLM 模型档案（M4）
+- 新增 `llm_profiles` 表（schema v4）：名称、provider、Base URL、API Key、模型、默认标记；
+  默认档案互斥（事务内清空旧标记）。
+- 解析顺序：任务显式档案 → 默认档案 → 应用设置。`runStreamTurn` 在回合开始时叠加，
+  provider / baseURL / apiKey / model 四个字段独立覆盖；档案删除后自动回退。
+- 桌面绑定：列表/保存/删除/设默认/测试连接/生效信息查询；新增「模型」页面管理档案。
+- 创建任务时可选择模型档案；测试连接复用现有 API 客户端（32 token ping）。
+- 测试：档案 CRUD 与默认互斥、任务引用持久化、会话解析优先级、删除回退。
 
-1. **LLM 档案与故障转移**：多 profile、任务级链、token 记录页（`llm_usage`）。
-2. **报告打磨**：HTML 模板、CSV/JSON 导出、按任务打包 ZIP。
-3. **多智能体**：planner/worker 并发槽与 intent 队列（当前为单会话串行推进）。
-4. **打磨**：探索图布局（同层角度分散）、Dashboard 快速操作、键盘流、i18n。
+注意：API Key 以明文保存在本机 `platform.db`（目录权限 0600），这是单用户桌面应用的
+本地存储取舍；不要把该数据库提交或共享。
+
+## 下一阶段（M5）
+
+1. **报告打磨**：HTML 模板、CSV/JSON 导出、按任务打包 ZIP。
+2. **多智能体**：planner/worker 并发槽与 intent 队列（当前为单会话串行推进）。
+3. **打磨**：探索图布局（同层角度分散）、Dashboard 快速操作、键盘流、i18n。

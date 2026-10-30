@@ -10,6 +10,7 @@ import Approvals from './pages/Approvals.vue'
 import Reports from './pages/Reports.vue'
 import Chat from './pages/Chat.vue'
 import Settings from './pages/Settings.vue'
+import Models from './pages/Models.vue'
 import { api, events, isDesktop, onEvent } from './lib/bridge.js'
 import { emit, navigate, on, readHash, shell } from './lib/bus.js'
 
@@ -24,6 +25,7 @@ const pages = {
   reports: Reports,
   chat: Chat,
   settings: Settings,
+  models: Models,
 }
 
 const meta = {
@@ -36,7 +38,8 @@ const meta = {
   approvals: { title: '审批', sub: '需要人工确认的高风险工具调用' },
   reports: { title: '报告', sub: '按任务生成的交付物' },
   chat: { title: '对话', sub: '与智能体的实时会话' },
-  settings: { title: '设置', sub: '模型、权限与运行环境' },
+  settings: { title: '设置', sub: '权限、沙箱与运行环境' },
+  models: { title: '模型', sub: '模型档案与默认端点' },
 }
 
 const nav = [
@@ -48,6 +51,7 @@ const nav = [
   { key: 'approvals', icon: '⏸', label: '审批', countKey: 'pending' },
   { key: 'reports', icon: '▦', label: '报告' },
   { key: 'chat', icon: '⌁', label: '对话' },
+  { key: 'models', icon: '◍', label: '模型' },
   { key: 'settings', icon: '⚙', label: '设置' },
 ]
 

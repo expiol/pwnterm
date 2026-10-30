@@ -60,6 +60,7 @@ The desktop app organizes everything around a **task** (one authorized engagemen
 | Approvals | human decision queue for high-risk tool calls |
 | Reports | one-click Markdown / HTML engagement reports |
 | Chat | live agent session with streaming text, tool cards and approval cards |
+| Models | reusable model profiles (provider/endpoint/key/model), per-task binding |
 
 Agents write results back through the `report_finding`, `insert_assets`, `list_findings`,
 `list_assets` and `record_fact` tools instead of leaving them in the transcript only. Tasks run
