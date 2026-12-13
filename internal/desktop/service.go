@@ -83,8 +83,6 @@ type Service struct {
 	goalManager             *state.GoalManager
 	worktreeMgr             *services.WorktreeManager
 	cronScheduler           *services.CronScheduler
-	teammateBus             *tasks.TeammateBus
-	teamManager             *tasks.TeamManager
 	planMode                bool
 	prePlanMode             types.PermissionMode
 	worktreeBase            string
@@ -383,8 +381,6 @@ func NewServiceWithConfig(config ServiceConfig) *Service {
 		hookRegistry:            hooks.NewRegistry(),
 		goalManager:             state.NewGoalManager(),
 		worktreeMgr:             services.NewWorktreeManager(""),
-		teammateBus:             tasks.NewTeammateBus(),
-		teamManager:             tasks.NewTeamManager(),
 		backgroundAgentLinks:    make(map[string]backgroundAgentLink),
 		turnBudgetNotified:      make(map[string]bool),
 		pendingInjectedMessages: make(map[string][]api.Message),

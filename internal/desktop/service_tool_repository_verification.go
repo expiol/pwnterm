@@ -41,7 +41,7 @@ func (v *toolRepositoryCommandVerification) Observe(event query.ToolCallEvent, c
 	if v == nil || strings.TrimSpace(commandName) == "" || strings.TrimSpace(event.Error) != "" {
 		return
 	}
-	if event.ToolName != constants.ToolBash && event.ToolName != constants.ToolPowerShell {
+	if event.ToolName != constants.ToolBash {
 		return
 	}
 	var input struct {

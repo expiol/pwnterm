@@ -262,7 +262,7 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 func isPlanModeAllowedTool(toolName string) bool {
 	switch toolName {
 	case constants.ToolFileRead, constants.ToolGlob, constants.ToolGrep, constants.ToolLSP,
-		constants.ToolWebFetch, constants.ToolSkill, constants.ToolToolSearch,
+		constants.ToolWebFetch, constants.ToolSkill,
 		constants.ToolAskUser, constants.ToolEnterPlanMode, constants.ToolExitPlanMode,
 		constants.ToolCronList, constants.ToolTodoWrite:
 		return true

@@ -147,13 +147,6 @@ func NewToolRegistry() *Registry {
 	// Register skill tool
 	r.Register(NewSkillTool())
 
-	// Register PowerShell tool (functional only on Windows; self-guards on
-	// other platforms). Registered everywhere so the tool surface is uniform.
-	r.Register(NewPowerShellTool())
-
-	// Register tool search (bound to this registry so it can enumerate peers).
-	r.Register(NewToolSearchTool(r))
-
 	return r
 }
 

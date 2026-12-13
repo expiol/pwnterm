@@ -13,20 +13,15 @@ const (
 	ToolGrep      = "Grep"
 
 	// Shell tools
-	ToolBash       = "Bash"
-	ToolPowerShell = "PowerShell"
+	ToolBash = "Bash"
 
 	// Web tools
 	ToolWebFetch = "WebFetch"
 
 	// Agent tools
-	ToolAgent           = "Agent"
-	ToolAskUser         = "AskUserQuestion"
-	ToolSendMessage     = "SendMessage"
-	ToolTeamCreate      = "TeamCreate"
-	ToolTeamDelete      = "TeamDelete"
-	ToolSkill           = "Skill"
-	ToolSyntheticOutput = "SyntheticOutput"
+	ToolAgent   = "Agent"
+	ToolAskUser = "AskUserQuestion"
+	ToolSkill   = "Skill"
 
 	// Plan mode tools
 	ToolEnterPlanMode = "EnterPlanMode"
@@ -48,9 +43,6 @@ const (
 
 	// MCP tools
 	ToolMCP = "mcp__"
-
-	// Tool search
-	ToolToolSearch = "ToolSearch"
 
 	// LSP tool
 	ToolLSP = "LSP"
@@ -89,41 +81,21 @@ var CustomAgentDisallowedTools = map[string]bool{
 
 // AsyncAgentAllowedTools are tools allowed for async agents
 var AsyncAgentAllowedTools = map[string]bool{
-	ToolFileRead:        true,
-	ToolTodoWrite:       true,
-	ToolGrep:            true,
-	ToolWebFetch:        true,
-	ToolGlob:            true,
-	ToolBash:            true,
-	ToolFileEdit:        true,
-	ToolFileWrite:       true,
-	ToolSkill:           true,
-	ToolSyntheticOutput: true,
-	ToolToolSearch:      true,
-	ToolEnterWorktree:   true,
-	ToolExitWorktree:    true,
-	ToolSendMessage:     true,
-	ToolCronCreate:      true,
-	ToolCronDelete:      true,
-	ToolCronList:        true,
-	ToolTaskGet:         true,
-}
-
-// InProcessTeammateAllowedTools are tools allowed only for in-process teammates
-var InProcessTeammateAllowedTools = map[string]bool{
-	ToolSendMessage: true,
-	ToolCronCreate:  true,
-	ToolCronDelete:  true,
-	ToolCronList:    true,
-}
-
-// CoordinatorModeAllowedTools are tools allowed in coordinator mode
-var CoordinatorModeAllowedTools = map[string]bool{
-	ToolAgent:           true,
-	ToolSendMessage:     true,
-	ToolTeamCreate:      true,
-	ToolTeamDelete:      true,
-	ToolSyntheticOutput: true,
+	ToolFileRead:      true,
+	ToolTodoWrite:     true,
+	ToolGrep:          true,
+	ToolWebFetch:      true,
+	ToolGlob:          true,
+	ToolBash:          true,
+	ToolFileEdit:      true,
+	ToolFileWrite:     true,
+	ToolSkill:         true,
+	ToolEnterWorktree: true,
+	ToolExitWorktree:  true,
+	ToolCronCreate:    true,
+	ToolCronDelete:    true,
+	ToolCronList:      true,
+	ToolTaskGet:       true,
 }
 
 // =============================================================================

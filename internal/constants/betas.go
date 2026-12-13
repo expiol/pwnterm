@@ -19,12 +19,6 @@ const (
 	// Structured outputs beta header
 	StructuredOutputsBetaHeader = "structured-outputs-2025-12-15"
 
-	// Tool search beta headers differ by provider:
-	// - Claude API / Foundry: advanced-tool-use-2025-11-20
-	// - Vertex AI / Bedrock: tool-search-tool-2025-10-19
-	ToolSearchBetaHeader1P = "advanced-tool-use-2025-11-20"
-	ToolSearchBetaHeader3P = "tool-search-tool-2025-10-19"
-
 	// Effort beta header
 	EffortBetaHeader = "effort-2025-11-24"
 
@@ -61,7 +55,6 @@ const (
 var BedrockExtraParamsHeaders = map[string]bool{
 	InterleavedThinkingBetaHeader: true,
 	Context1MBetaHeader:           true,
-	ToolSearchBetaHeader3P:        true,
 }
 
 // VertexCountTokensAllowedBetas contains betas allowed on Vertex countTokens API.

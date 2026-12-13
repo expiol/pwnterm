@@ -36,8 +36,6 @@ type App struct {
 	hookRegistry      *hooks.Registry
 	worktreeMgr       *services.WorktreeManager
 	cronScheduler     *services.CronScheduler
-	teammateBus       *tasks.TeammateBus
-	teamManager       *tasks.TeamManager
 	permissionManager *utils.PermissionManager
 	planMode          bool
 	prePlanMode       types.PermissionMode
@@ -131,8 +129,6 @@ func (a *App) Initialize() error {
 	a.hookRegistry = hooks.NewRegistry()
 	a.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(a.goalManager))
 	a.worktreeMgr = services.NewWorktreeManager("")
-	a.teammateBus = tasks.NewTeammateBus()
-	a.teamManager = tasks.NewTeamManager()
 	a.permissionManager = utils.NewPermissionManager()
 	a.permissionManager.SetMode(toCLIPermissionMode(a.config.PermissionMode))
 	a.permissionManager.AddWorkingDirectory(cwd, types.SourceCliArg)
@@ -147,15 +143,9 @@ func (a *App) Initialize() error {
 	a.toolRegistry.Register(tools.NewExitPlanModeTool(a))
 	a.toolRegistry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, a))
 	a.toolRegistry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, a))
-	a.toolRegistry.Register(tools.NewSendMessageTool(a.teammateBus))
-	teamCreate := tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(cwd))
-	teamCreate.SetBackgroundContext(a.ctx)
-	a.toolRegistry.Register(teamCreate)
-	a.toolRegistry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
 	a.toolRegistry.Register(tools.NewCronCreateTool(a.cronScheduler))
 	a.toolRegistry.Register(tools.NewCronDeleteTool(a.cronScheduler))
 	a.toolRegistry.Register(tools.NewCronListTool(a.cronScheduler))
-	a.toolRegistry.Register(tools.NewSyntheticOutputTool())
 
 	// Initialize query engine
 	queryConfig := query.QueryEngineConfig{
@@ -227,19 +217,12 @@ func (a *App) newSubAgentRunner(cwd string) tools.AgentRunner {
 	return func(ctx context.Context, agentType, prompt string) (string, error) {
 		subRegistry := tools.NewToolRegistry()
 		subRegistry.Register(tools.NewTaskGetTool(a.taskManager))
-		subRegistry.Register(tools.NewSendMessageTool(a.teammateBus))
 		subRegistry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
 		subRegistry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))
-		subTeamCreate := tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(cwd))
-		subTeamCreate.SetBackgroundContext(a.ctx)
-		subRegistry.Register(subTeamCreate)
-		subRegistry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
 		subRegistry.Register(tools.NewCronCreateTool(a.cronScheduler))
 		subRegistry.Register(tools.NewCronDeleteTool(a.cronScheduler))
 		subRegistry.Register(tools.NewCronListTool(a.cronScheduler))
-		subRegistry.Register(tools.NewSyntheticOutputTool())
 		subAgentTools := subRegistry.FilterToolsForAgent(agentType)
-		agentID := a.teammateBus.Register(agentType)
 
 		engine := query.NewQueryEngine(query.QueryEngineConfig{
 			Cwd:                cwd,
@@ -250,10 +233,6 @@ func (a *App) newSubAgentRunner(cwd string) tools.AgentRunner {
 			UserSpecifiedModel: a.config.Model,
 			HookRegistry:       a.hookRegistry,
 			CanUseTool:         a.canUseTool,
-			AgentID:            agentID,
-			DrainMessages: func() []string {
-				return a.teammateBus.Drain(agentID)
-			},
 			GetAppState: func() *types.AppState {
 				return &types.AppState{MainLoopModel: a.config.Model}
 			},

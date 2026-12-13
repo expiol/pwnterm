@@ -51,7 +51,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	// every non-deny result straight to Allow, so dangerous constructs
 	// (curl|sh, eval, command substitution) ran with no friction. Deny outright
 	// on "deny" and require confirmation on "ask".
-	if toolName == constants.ToolBash || toolName == "PowerShell" {
+	if toolName == constants.ToolBash {
 		if command := extractCommandArg(input); command != "" {
 			switch safety := utils.BashCommandIsSafe(command); safety.Behavior {
 			case "deny":
