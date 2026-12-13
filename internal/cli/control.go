@@ -190,7 +190,7 @@ func (a *App) runCronTask(ctx context.Context, task services.CronTask) error {
 	if strings.TrimSpace(task.AgentPrompt) == "" {
 		return nil
 	}
-	runner := a.newSubAgentRunner(task.Cwd)
+	runner := a.newSubAgentRunner()
 	_, err := runner(ctx, "cron-agent", task.AgentPrompt)
 	return err
 }
