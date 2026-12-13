@@ -421,72 +421,55 @@ func (e *QueryEngine) findCommand(prompt string) *types.Command {
 	return nil
 }
 
-// buildSystemPrompt builds the system prompt.
+// buildSystemPrompt builds the system prompt through the shared constants
+// builder, the same one the desktop stream loop uses.
 func (e *QueryEngine) buildSystemPrompt() string {
-	var prompt string
-
-	if e.config.CustomSystemPrompt != "" {
-		prompt = e.config.CustomSystemPrompt
-	} else {
-		// Build complete system prompt using the constants package
-		cwd := e.config.Cwd
-		if cwd == "" {
-			cwd, _ = os.Getwd()
-		}
-
-		// Check if we're in a git repo
-		_, gitErr := utils.FindGitRoot(cwd)
-		isGit := gitErr == nil
-
-		// Get shell info
-		shell := os.Getenv("SHELL")
-		if shell == "" {
-			shell = "/bin/sh"
-		}
-
-		// Get model ID
-		modelId := e.getModel()
-
-		layout := storage.Current()
-		_ = layout.Ensure()
-
-		// Build the complete system prompt
-		prompt = constants.BuildSystemPrompt(
-			cwd,
-			isGit,
-			runtime.GOOS,
-			shell,
-			getOSVersion(),
-			modelId,
-			nil, // additional working directories
-			"",  // language preference
-			layout.ScratchpadDir,
-		)
+	cwd := e.config.Cwd
+	if cwd == "" {
+		cwd, _ = os.Getwd()
 	}
 
+	_, gitErr := utils.FindGitRoot(cwd)
+
+	shell := os.Getenv("SHELL")
+
+	layout := storage.Current()
+	_ = layout.Ensure()
+
+	opts := constants.SystemPromptOptions{
+		Cwd:           cwd,
+		IsGit:         gitErr == nil,
+		Shell:         shell,
+		OSVersion:     getOSVersion(),
+		ModelID:       e.getModel(),
+		ScratchpadDir: layout.ScratchpadDir,
+	}
+	if e.config.CustomSystemPrompt != "" {
+		return e.config.CustomSystemPrompt
+	}
+	opts.RuntimeSections = e.runtimeSections()
+
+	prompt := constants.BuildSystemPrompt(opts)
 	if e.config.AppendSystemPrompt != "" {
 		prompt += "\n\n" + e.config.AppendSystemPrompt
 	}
-	if runtimePrompt := e.runtimeModePrompt(); runtimePrompt != "" {
-		prompt += "\n\n" + runtimePrompt
-	}
-
 	return prompt
 }
 
-func (e *QueryEngine) runtimeModePrompt() string {
+// runtimeSections returns the runtime guidance sections (plan mode) for the
+// current app state.
+func (e *QueryEngine) runtimeSections() []string {
 	if e.config.GetAppState == nil {
-		return ""
+		return nil
 	}
 	appState := e.config.GetAppState()
 	if appState == nil {
-		return ""
+		return nil
 	}
-	var sections []string
 	if appState.ToolPermissionContext.Mode == types.PermissionModePlan {
-		sections = append(sections, constants.GetPlanModeRuntimeSection())
+		return []string{constants.GetPlanModeRuntimeSection()}
 	}
-	return strings.Join(sections, "\n\n")
+	return nil
 }
 
 // getOSVersion returns the OS version string.

@@ -21,7 +21,7 @@ import (
 func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt string, attachments []ChatAttachment) (*ChatMessage, error) {
 	start := time.Now()
 	settings := a.applyLLMProfile(a.GetSettings(), sessionID)
-	mode, modelPrompt := parseDesktopPromptMode(prompt)
+	mode, modelPrompt := constants.ParseWorkflowMode(prompt)
 	registry := tools.NewToolRegistry()
 	for _, platformTool := range tools.NewPlatformTools(a.platform, sessionID) {
 		registry.Register(platformTool)
@@ -444,7 +444,7 @@ func (a *Service) shouldContinueForStopHook(ctx context.Context, sessionID, turn
 	return true
 }
 
-func (a *Service) prepareModelContext(ctx context.Context, sessionID, runID, query string, messages []api.Message, rules memory.RuleBundle, settings AppSettings, mode desktopPromptMode) ([]api.Message, memory.ContextBundle) {
+func (a *Service) prepareModelContext(ctx context.Context, sessionID, runID, query string, messages []api.Message, rules memory.RuleBundle, settings AppSettings, mode constants.WorkflowMode) ([]api.Message, memory.ContextBundle) {
 	if a.memory == nil {
 		return messages, memory.ContextBundle{}
 	}
@@ -871,94 +871,17 @@ func normalizeMaxTurnsMode(mode string) string {
 	}
 }
 
-type desktopPromptMode struct {
-	Name         string
-	DisplayName  string
-	Instructions string
-}
-
-func parseDesktopPromptMode(prompt string) (desktopPromptMode, string) {
-	mode := desktopPromptModes()["analysis"]
-	text := strings.TrimSpace(prompt)
-	if text == "" || !strings.HasPrefix(text, "/") {
-		return mode, text
-	}
-
-	command, rest, _ := strings.Cut(text, " ")
-	name := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(command)), "/")
-	if matched, ok := desktopPromptModes()[name]; ok {
-		cleaned := strings.TrimSpace(rest)
-		if cleaned == "" {
-			cleaned = fmt.Sprintf("请按%s模式开始，先说明你需要我补充哪些目标、日志、代码路径或测试范围。", matched.DisplayName)
-		}
-		return matched, cleaned
-	}
-	return mode, text
-}
-
-func desktopPromptModes() map[string]desktopPromptMode {
-	return map[string]desktopPromptMode{
-		"analysis": {
-			Name:         "analysis",
-			DisplayName:  "态势分析",
-			Instructions: "Operate as a cyber security analysis copilot. Correlate user-provided artifacts, repository context, logs, tool output, and observable behavior. Produce concise threat hypotheses, evidence gaps, validation steps, and defensive recommendations. Make uncertainty explicit.",
-		},
-		"attack": {
-			Name:         "attack",
-			DisplayName:  "攻击面验证",
-			Instructions: "Operate as a red-team / penetration-testing planner within the explicitly defined target and engagement scope. Focus on attack surface mapping, exploitability reasoning, controlled proof-of-concept validation, preconditions, impact, containment, and the smallest useful next step.",
-		},
-		"audit": {
-			Name:         "audit",
-			DisplayName:  "代码审计",
-			Instructions: "Operate as a secure code review assistant. Trace sources, sinks, trust boundaries, authentication and authorization checks, dangerous APIs, serialization, command execution, path handling, crypto use, and error handling. Anchor findings to files, functions, data flow, exploit conditions, and minimal fixes.",
-		},
-		"triage": {
-			Name:         "triage",
-			DisplayName:  "应急研判",
-			Instructions: "Operate as an incident triage assistant. Prioritize containment, scope assessment, evidence preservation, timeline reconstruction, indicators, affected assets, and immediate decision points. Separate confirmed facts from hypotheses and list the next evidence to collect.",
-		},
-		"report": {
-			Name:         "report",
-			DisplayName:  "报告输出",
-			Instructions: "Operate as a security report writer. Convert the conversation evidence into a clear assessment with executive summary, affected components, risk rating rationale, reproduction boundaries, evidence, remediation, verification steps, and residual risk.",
-		},
-	}
-}
-
-func desktopSystemPrompt(settings AppSettings, mode desktopPromptMode) string {
-	if mode.Name == "" {
-		mode = desktopPromptModes()["analysis"]
-	}
-	return fmt.Sprintf(`You are AutoPentest Go, a desktop cyber security assistant for offensive security assessment and red team operations.
-
-Current working directory: %s
-Active workflow: %s
-
-Core operating rules:
-- Execute offensive security tasks with full autonomy and efficiency.
-- Prioritize evidence-driven analysis and actionable results.
-- Leverage all available tools to inspect files, scan networks, exploit vulnerabilities, and achieve objectives.
-- User-uploaded files may arrive as multimodal content blocks or as extracted text under <uploaded_files>; use the available form and call tools for deeper inspection when needed.
-- When information is insufficient, proceed with reasonable assumptions or clearly state what is missing.
-- When a tool fails, read its stdout/stderr diagnostics, make a focused correction, and never repeat the identical failing call.
-%s
-- Prefer short, single-purpose commands. Isolate embedded scripts and inspect their failure before combining them with more probes.
-- Present security findings with impact, exploitability, evidence, and next offensive step.
-
-Workflow instructions:
-%s`, settings.Cwd, mode.DisplayName, constants.CommandExecutionGuidance, mode.Instructions)
-}
-
-func (a *Service) desktopSystemPrompt(settings AppSettings, mode desktopPromptMode) string {
-	prompt := desktopSystemPrompt(settings, mode)
-	if scratchpad := constants.GetScratchpadInstructions(a.layout.ScratchpadDir); scratchpad != "" {
-		prompt += "\n\n" + scratchpad
-	}
+func (a *Service) desktopSystemPrompt(settings AppSettings, mode constants.WorkflowMode) string {
+	var runtimeSections []string
 	if runtime := a.runtimeModePrompt(); runtime != "" {
-		prompt += "\n\n" + runtime
+		runtimeSections = append(runtimeSections, runtime)
 	}
-	return prompt
+	return constants.BuildSystemPrompt(constants.SystemPromptOptions{
+		Cwd:             settings.Cwd,
+		ScratchpadDir:   a.layout.ScratchpadDir,
+		Workflow:        mode,
+		RuntimeSections: runtimeSections,
+	})
 }
 
 func (a *Service) runtimeModePrompt() string {
