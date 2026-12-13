@@ -77,3 +77,6 @@ engagements/
 
 # ===== Release staging =====
 .release/
+
+# ===== Local scan scratch =====
+/output/
