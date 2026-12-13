@@ -1,19 +1,20 @@
 package desktop
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
 	"autopentest-go/internal/api"
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
-	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
-	"time"
 )
 
 func (a *Service) emitToolRepositoryProgress(id, phase, message string, running bool, repo *ToolRepository, eventErr error) {
@@ -457,4 +458,250 @@ func toolRepositoryMessageForTool(toolName, input string) string {
 	default:
 		return fmt.Sprintf("正在执行 %s...", toolName)
 	}
+}
+
+type ToolRepository struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Repository     string `json:"repository"`
+	LocalPath      string `json:"localPath,omitempty"`
+	RepositoryPath string `json:"repositoryPath,omitempty"`
+	IconPath       string `json:"iconPath,omitempty"`
+	IconData       string `json:"iconData,omitempty"`
+	Category       string `json:"category,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	Installed      bool   `json:"installed"`
+	BuiltIn        bool   `json:"builtIn,omitempty"`
+	Description    string `json:"description,omitempty"`
+	LastUpdated    int64  `json:"lastUpdated,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// ToolRepositoryProgressEvent is emitted while a repository-backed skill is
+// created, refreshed, or persisted so the settings UI can show live progress.
+
+type ToolRepositoryProgressEvent struct {
+	ID         string          `json:"id"`
+	Phase      string          `json:"phase"`
+	Message    string          `json:"message"`
+	Running    bool            `json:"running"`
+	Repository *ToolRepository `json:"repository,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	Timestamp  int64           `json:"timestamp"`
+}
+
+// ToolRepositoryInput is used when adding a new external tool repository.
+
+type ToolRepositoryInput struct {
+	Name       string `json:"name"`
+	Repository string `json:"repository"`
+}
+
+func (a *Service) AddToolRepository(input ToolRepositoryInput) (ToolRepository, error) {
+	repoURL := strings.TrimSpace(input.Repository)
+	if repoURL == "" {
+		return ToolRepository{}, fmt.Errorf("repository URL is required")
+	}
+	if !isAllowedToolRepository(repoURL) {
+		return ToolRepository{}, fmt.Errorf("only http(s), ssh, git, or local repository paths are supported")
+	}
+
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		name = repoNameFromURL(repoURL)
+	}
+	id := stableRepoID(name, repoURL)
+	home := a.layout.Home
+	repo := ToolRepository{
+		ID:             id,
+		Name:           name,
+		Repository:     repoURL,
+		LocalPath:      toolRepositorySkillDir(home, ToolRepository{ID: id, Name: name, Repository: repoURL}),
+		RepositoryPath: toolRepositorySourceDir(home, ToolRepository{ID: id, Name: name, Repository: repoURL}),
+		Category:       "Custom",
+		Enabled:        true,
+		Installed:      false,
+	}
+
+	if err := validateToolRepositoryPaths(home, repo); err != nil {
+		return ToolRepository{}, err
+	}
+
+	a.mu.Lock()
+	repo = normalizeToolRepository(repo, home)
+	repositories := upsertToolRepository(a.settings.ToolRepositories, repo)
+	a.settings.ToolRepositories = normalizeToolRepositories(repositories, a.layout.Home)
+	if err := a.saveSettings(a.settings); err != nil {
+		a.mu.Unlock()
+		return ToolRepository{}, err
+	}
+	a.mu.Unlock()
+	a.startToolRepositorySkillJob(repo, "create")
+	return repo, nil
+}
+
+// SetToolRepositoryEnabled toggles an installed external tool repository.
+
+func (a *Service) SetToolRepositoryEnabled(id string, enabled bool) (ToolRepository, error) {
+	a.mu.Lock()
+	index := -1
+	for i := range a.settings.ToolRepositories {
+		if a.settings.ToolRepositories[i].ID == id {
+			index = i
+			break
+		}
+	}
+	if index == -1 {
+		a.mu.Unlock()
+		return ToolRepository{}, fmt.Errorf("tool repository not found")
+	}
+	repo := a.settings.ToolRepositories[index]
+	repo.Enabled = enabled
+	home := a.layout.Home
+	repo = normalizeToolRepository(repo, home)
+	a.settings.ToolRepositories[index] = repo
+	if !enabled {
+		a.cancelToolRepositoryJobLocked(repo.ID)
+		repo.Error = ""
+		if err := a.disableToolRepositorySkill(home, repo); err != nil {
+			a.mu.Unlock()
+			return repo, err
+		}
+		repo.Installed = toolRepositoryCachedSkillExists(home, repo)
+		a.settings.ToolRepositories[index] = repo
+		err := a.saveSettings(a.settings)
+		a.mu.Unlock()
+		if err == nil {
+			a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已关闭", false, &repo, nil)
+		}
+		return repo, err
+	}
+	a.mu.Unlock()
+
+	a.emitToolRepositoryProgress(repo.ID, "prepare", "准备启用工具 Skill...", true, nil, nil)
+	if err := a.enableCachedToolRepositorySkill(home, repo); err != nil {
+		return repo, err
+	}
+	repo.Installed = toolRepositorySkillExists(home, repo)
+	if repo.Installed {
+		repo.Error = ""
+		repo.LastUpdated = time.Now().UnixMilli()
+		a.mu.Lock()
+		for i := range a.settings.ToolRepositories {
+			if a.settings.ToolRepositories[i].ID == id {
+				a.settings.ToolRepositories[i] = repo
+				break
+			}
+		}
+		err := a.saveSettings(a.settings)
+		a.mu.Unlock()
+		if err != nil {
+			return repo, err
+		}
+		a.emitToolRepositoryProgress(repo.ID, "complete", "工具 Skill 已启用", false, &repo, nil)
+		return repo, nil
+	}
+	// Not installed yet: the cached-skill enable did not yield a skill file, so
+	// persist the state and kick off the async skill-creation job. (This is the
+	// complement of the repo.Installed branch above, which already returned; the
+	// previous code had an unreachable duplicate block here.)
+	repo.Error = ""
+	repo.Installed = false
+	a.mu.Lock()
+	for i := range a.settings.ToolRepositories {
+		if a.settings.ToolRepositories[i].ID == id {
+			a.settings.ToolRepositories[i] = repo
+			break
+		}
+	}
+	err := a.saveSettings(a.settings)
+	a.mu.Unlock()
+	if err != nil {
+		return repo, err
+	}
+	a.startToolRepositorySkillJob(repo, "enable")
+	return repo, nil
+}
+
+// RemoveToolRepository unregisters an external tool repository.
+
+func (a *Service) RemoveToolRepository(id string) error {
+	a.mu.Lock()
+	var removed *ToolRepository
+	next := make([]ToolRepository, 0, len(a.settings.ToolRepositories))
+	for _, repo := range a.settings.ToolRepositories {
+		if repo.ID == id {
+			copyRepo := repo
+			removed = &copyRepo
+			continue
+		}
+		next = append(next, repo)
+	}
+	if removed == nil {
+		a.mu.Unlock()
+		return fmt.Errorf("tool repository not found")
+	}
+	// Cancel any in-flight skill job for this repository (once, for any kind).
+	a.cancelToolRepositoryJobLocked(removed.ID)
+	if removed.BuiltIn {
+		removed.Enabled = false
+		removed.Error = ""
+		home := a.layout.Home
+		if err := a.disableToolRepositorySkill(home, *removed); err != nil {
+			a.mu.Unlock()
+			return err
+		}
+		removed.Installed = toolRepositoryCachedSkillExists(home, *removed)
+		next = append(next, *removed)
+	}
+	a.settings.ToolRepositories = next
+	home := a.layout.Home
+	err := a.saveSettings(a.settings)
+	a.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	_ = a.removeToolRepositorySkill(home, *removed)
+	if !removed.BuiltIn {
+		_ = a.removeToolRepositorySource(home, *removed)
+	}
+	return nil
+}
+
+// RefreshToolRepository refreshes the generated project skill for a registered repository.
+
+func (a *Service) RefreshToolRepository(id string) (ToolRepository, error) {
+	a.mu.Lock()
+	index := -1
+	for i := range a.settings.ToolRepositories {
+		if a.settings.ToolRepositories[i].ID == id {
+			index = i
+			break
+		}
+	}
+	if index == -1 {
+		a.mu.Unlock()
+		return ToolRepository{}, fmt.Errorf("tool repository not found")
+	}
+	repo := a.settings.ToolRepositories[index]
+	home := a.layout.Home
+	repo = normalizeToolRepository(repo, home)
+	repo.Enabled = true
+	if err := a.enableCachedToolRepositorySkill(home, repo); err != nil {
+		a.mu.Unlock()
+		return repo, err
+	}
+	repo.Installed = toolRepositorySkillExists(home, repo)
+	repo.Error = ""
+	if !repo.Installed {
+		_ = a.removeIncompleteToolRepositorySkill(home, repo)
+	}
+	a.settings.ToolRepositories[index] = repo
+	err := a.saveSettings(a.settings)
+	a.mu.Unlock()
+	if err != nil {
+		return repo, err
+	}
+	a.startToolRepositorySkillJob(repo, "refresh")
+	return repo, nil
 }

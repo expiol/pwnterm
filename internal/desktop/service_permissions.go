@@ -1,17 +1,18 @@
 package desktop
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
 	"autopentest-go/internal/memory"
 	"autopentest-go/internal/platform"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
-	"context"
 	"encoding/json"
-	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
-	"time"
 )
 
 func (a *Service) checkToolPermission(ctx context.Context, sessionID, turnID, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
@@ -398,3 +399,148 @@ func (a *Service) appendAuditEvent(event desktopAuditEvent) {
 	defer f.Close()
 	_, _ = f.Write(append(data, '\n'))
 }
+
+type DesktopPermissionRule struct {
+	ID          string `json:"id,omitempty"`
+	Source      string `json:"source"`
+	Behavior    string `json:"behavior"`
+	ToolName    string `json:"toolName"`
+	RuleContent string `json:"ruleContent,omitempty"`
+	CreatedAt   int64  `json:"createdAt,omitempty"`
+}
+
+// DesktopPermissionRequest is sent to the frontend when a tool needs approval.
+
+type DesktopPermissionRequest struct {
+	ID          string `json:"id"`
+	SessionID   string `json:"sessionId,omitempty"`
+	TurnID      string `json:"turnId,omitempty"`
+	ToolUseID   string `json:"toolUseId,omitempty"`
+	ToolName    string `json:"toolName"`
+	ToolInput   string `json:"toolInput"`
+	RuleContent string `json:"ruleContent,omitempty"`
+	Message     string `json:"message,omitempty"`
+	RiskLevel   string `json:"riskLevel,omitempty"`
+	RiskReason  string `json:"riskReason,omitempty"`
+	Dangerous   bool   `json:"dangerous"`
+	Persistable bool   `json:"persistable"`
+	Timestamp   int64  `json:"timestamp"`
+}
+
+type pendingPermission struct {
+	sessionID string
+	ch        chan DesktopPermissionDecision
+}
+
+// DesktopPermissionDecision is returned by the frontend for a pending request.
+
+type DesktopPermissionDecision struct {
+	RequestID string `json:"requestId"`
+	Decision  string `json:"decision"`
+	Scope     string `json:"scope,omitempty"`
+	Feedback  string `json:"feedback,omitempty"`
+}
+
+// DesktopTaskNotification is emitted when a background task changes state.
+
+func (a *Service) cancelAllPendingPermissionsLocked() {
+	for id, pending := range a.pendingPermissions {
+		select {
+		case pending.ch <- DesktopPermissionDecision{
+			RequestID: id,
+			Decision:  "deny",
+			Scope:     "once",
+			Feedback:  "application shutting down",
+		}:
+		default:
+		}
+		delete(a.pendingPermissions, id)
+	}
+}
+
+func (a *Service) cancelPendingPermissionsForSessionLocked(sessionID string) {
+	if a.pendingPermissions == nil {
+		return
+	}
+	for id, pending := range a.pendingPermissions {
+		if pending.sessionID != "" && pending.sessionID != sessionID {
+			continue
+		}
+		select {
+		case pending.ch <- DesktopPermissionDecision{
+			RequestID: id,
+			Decision:  "deny",
+			Scope:     "once",
+			Feedback:  "session stopped",
+		}:
+		default:
+		}
+		delete(a.pendingPermissions, id)
+	}
+}
+
+// StartSession creates an empty chat session and makes it active.
+
+func (a *Service) GetPermissionRules() []DesktopPermissionRule {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	rules := make([]DesktopPermissionRule, 0, len(a.settings.PermissionRules)+len(a.sessionPermissionRules))
+	rules = append(rules, a.settings.PermissionRules...)
+	rules = append(rules, a.sessionPermissionRules...)
+	return normalizeDesktopPermissionRules(rules, "project")
+}
+
+// SavePermissionRules replaces persisted project-level permission rules.
+
+func (a *Service) SavePermissionRules(rules []DesktopPermissionRule) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	projectRules := make([]DesktopPermissionRule, 0, len(rules))
+	for _, rule := range rules {
+		source := normalizedRuleSource(rule.Source, "project")
+		if source == "session" {
+			continue
+		}
+		rule.Source = source
+		projectRules = append(projectRules, rule)
+	}
+	a.settings.PermissionRules = normalizeDesktopPermissionRules(projectRules, "project")
+	a.configurePermissionManagerLocked()
+	return a.saveSettings(a.settings)
+}
+
+// RespondPermission resolves a pending permission request from the frontend.
+
+func (a *Service) RespondPermission(decision DesktopPermissionDecision) error {
+	if decision.RequestID == "" {
+		return fmt.Errorf("permission request id is required")
+	}
+	decision.Decision = strings.ToLower(strings.TrimSpace(decision.Decision))
+	if decision.Decision != "allow" && decision.Decision != "deny" {
+		return fmt.Errorf("permission decision must be allow or deny")
+	}
+	decision.Scope = strings.ToLower(strings.TrimSpace(decision.Scope))
+	if decision.Scope == "" {
+		decision.Scope = "once"
+	}
+	decision.Feedback = strings.TrimSpace(decision.Feedback)
+
+	a.mu.Lock()
+	pending, ok := a.pendingPermissions[decision.RequestID]
+	a.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("permission request is no longer pending")
+	}
+
+	select {
+	case pending.ch <- decision:
+		a.resolveRecordedApproval(context.Background(), decision.RequestID, decision.Decision)
+		return nil
+	default:
+		return fmt.Errorf("permission request already resolved")
+	}
+}
+
+// AddToolRepository registers a user-provided Go/security tool repository as a project skill.
