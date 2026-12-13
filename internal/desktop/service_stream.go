@@ -27,18 +27,7 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 		registry.Register(platformTool)
 	}
 	a.registerMCPTools(registry)
-	agentTool := tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(sessionID, turnID))
-	agentTool.SetBackgroundContext(a.backgroundContext())
-	registry.Register(agentTool)
-	registry.Register(tools.NewTaskGetTool(a.taskManager))
-	registry.Register(tools.NewAskUserQuestionTool(a.newUserQuestionAsker(sessionID, turnID)))
-	registry.Register(tools.NewEnterPlanModeTool(a))
-	registry.Register(tools.NewExitPlanModeTool(a))
-	registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, a))
-	registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, a))
-	registry.Register(tools.NewCronCreateTool(a.cronScheduler))
-	registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
-	registry.Register(tools.NewCronListTool(a.cronScheduler))
+	tools.RegisterHostTools(registry, a.hostTools(sessionID, turnID))
 	client := api.NewClient(api.Config{
 		Provider: settings.Provider,
 		APIKey:   settings.APIKey,
@@ -776,18 +765,25 @@ func (a *Service) newUserQuestionAsker(sessionID, turnID string) tools.AskUserFu
 // dedicated QueryEngine. The sub-agent receives a tool set filtered for agents
 // (no Agent tool, so it cannot recurse), and its tool calls reuse the parent
 // session's permission flow. Only the final consolidated text is returned.
+// hostTools assembles the host-injected tool dependencies for a session/turn.
+// The sub-agent runner passes a "-subagent" turn suffix so its tool calls reuse
+// the parent session's permission flow under a distinct turn id.
+func (a *Service) hostTools(sessionID, turnID string) tools.HostTools {
+	return tools.HostTools{
+		TaskManager:    a.taskManager,
+		SubAgentRunner: a.newSubAgentRunner(sessionID, turnID),
+		AskUser:        a.newUserQuestionAsker(sessionID, turnID),
+		PlanController: a,
+		Worktrees:      a.worktreeMgr,
+		WorktreeCtl:    a,
+		Cron:           a.cronScheduler,
+	}
+}
+
 func (a *Service) newSubAgentRunner(sessionID, turnID string) tools.AgentRunner {
 	return func(ctx context.Context, agentType, prompt string) (string, error) {
 		settings := a.GetSettings()
-		registry := tools.NewToolRegistry()
-		a.registerMCPTools(registry)
-		registry.Register(tools.NewTaskGetTool(a.taskManager))
-		registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
-		registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))
-		registry.Register(tools.NewCronCreateTool(a.cronScheduler))
-		registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
-		registry.Register(tools.NewCronListTool(a.cronScheduler))
-		subAgentTools := registry.FilterToolsForAgent(agentType)
+		subAgentTools := tools.SubAgentTools(a.hostTools(sessionID, turnID+"-subagent"), agentType)
 
 		client := api.NewClient(api.Config{
 			Provider: settings.Provider,

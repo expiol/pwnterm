@@ -134,18 +134,7 @@ func (a *App) Initialize() error {
 	a.permissionManager.AddWorkingDirectory(cwd, types.SourceCliArg)
 	a.cronScheduler = services.NewCronScheduler(layout.ScheduledTasksFile, a.runCronTask)
 	_ = a.cronScheduler.Start()
-	agentTool := tools.NewAgentTool(a.taskManager, a.newSubAgentRunner(cwd))
-	agentTool.SetBackgroundContext(a.ctx)
-	a.toolRegistry.Register(agentTool)
-	a.toolRegistry.Register(tools.NewTaskGetTool(a.taskManager))
-	a.toolRegistry.Register(tools.NewAskUserQuestionTool(a.askUserQuestion))
-	a.toolRegistry.Register(tools.NewEnterPlanModeTool(a))
-	a.toolRegistry.Register(tools.NewExitPlanModeTool(a))
-	a.toolRegistry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, a))
-	a.toolRegistry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, a))
-	a.toolRegistry.Register(tools.NewCronCreateTool(a.cronScheduler))
-	a.toolRegistry.Register(tools.NewCronDeleteTool(a.cronScheduler))
-	a.toolRegistry.Register(tools.NewCronListTool(a.cronScheduler))
+	tools.RegisterHostTools(a.toolRegistry, a.hostTools())
 
 	// Initialize query engine
 	queryConfig := query.QueryEngineConfig{
@@ -210,19 +199,30 @@ func (a *App) askUserQuestion(ctx context.Context, question string, suggestions 
 	}
 }
 
+// hostTools assembles the host-injected tool dependencies for the CLI session.
+func (a *App) hostTools() tools.HostTools {
+	return tools.HostTools{
+		TaskManager:    a.taskManager,
+		SubAgentRunner: a.newSubAgentRunner(),
+		AskUser:        a.askUserQuestion,
+		PlanController: a,
+		Worktrees:      a.worktreeMgr,
+		WorktreeCtl:    a,
+		Cron:           a.cronScheduler,
+	}
+}
+
 // newSubAgentRunner builds an AgentRunner that runs a sub-agent prompt in a
 // dedicated QueryEngine using an agent-filtered tool set (no Agent tool, so the
 // sub-agent cannot recurse). Only the final consolidated text is returned.
-func (a *App) newSubAgentRunner(cwd string) tools.AgentRunner {
+func (a *App) newSubAgentRunner() tools.AgentRunner {
 	return func(ctx context.Context, agentType, prompt string) (string, error) {
-		subRegistry := tools.NewToolRegistry()
-		subRegistry.Register(tools.NewTaskGetTool(a.taskManager))
-		subRegistry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
-		subRegistry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))
-		subRegistry.Register(tools.NewCronCreateTool(a.cronScheduler))
-		subRegistry.Register(tools.NewCronDeleteTool(a.cronScheduler))
-		subRegistry.Register(tools.NewCronListTool(a.cronScheduler))
-		subAgentTools := subRegistry.FilterToolsForAgent(agentType)
+		subAgentTools := tools.SubAgentTools(a.hostTools(), agentType)
+
+		cwd := a.config.Cwd
+		if cwd == "" {
+			cwd, _ = os.Getwd()
+		}
 
 		engine := query.NewQueryEngine(query.QueryEngineConfig{
 			Cwd:                cwd,
