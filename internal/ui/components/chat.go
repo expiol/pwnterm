@@ -2,7 +2,6 @@ package components
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -56,9 +55,6 @@ type ChatModel struct {
 // NewChatModel creates a new chat interface.
 func NewChatModel(width, height int) *ChatModel {
 	input := NewInput(">", "Type your message...", width-4)
-	if vimEnabledFromEnv() {
-		input.EnableVim()
-	}
 	return &ChatModel{
 		Messages:    NewMessageList(width, height-6),
 		Input:       input,
@@ -68,17 +64,6 @@ func NewChatModel(width, height int) *ChatModel {
 		Width:       width,
 		Height:      height,
 		HelpVisible: false,
-	}
-}
-
-// vimEnabledFromEnv reports whether vim keybindings should be enabled, based on
-// the AUTOPENTEST_VIM environment variable.
-func vimEnabledFromEnv() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("AUTOPENTEST_VIM"))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
 	}
 }
 
