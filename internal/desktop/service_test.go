@@ -2355,15 +2355,15 @@ func TestParseDesktopPromptMode(t *testing.T) {
 			wantPrompt: "梳理登录接口攻击面",
 		},
 		{
-			name:       "analysis default",
+			name:       "default posture is attack",
 			prompt:     "分析最近的错误日志",
-			wantMode:   "analysis",
+			wantMode:   "attack",
 			wantPrompt: "分析最近的错误日志",
 		},
 		{
 			name:       "unknown command stays in prompt",
 			prompt:     "/unknown keep literal",
-			wantMode:   "analysis",
+			wantMode:   "attack",
 			wantPrompt: "/unknown keep literal",
 		},
 		{
