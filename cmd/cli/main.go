@@ -9,12 +9,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"autopentest-go/internal/cli"
+	"autopentest-go/internal/constants"
 	"autopentest-go/internal/services/mcp"
 )
 
 var (
-	// Version information
-	version = "2.7.0"
+	// Version information (single-sourced from constants.Version)
+	version = constants.Version
 
 	// CLI flags
 	debugFlag      bool
