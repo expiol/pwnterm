@@ -47,9 +47,6 @@ const (
 	// Application name
 	AppName = "autopentest-go"
 
-	// Version
-	Version = "1.0.0"
-
 	// Default model
 	DefaultModel = "claude-sonnet-4-20250514"
 
