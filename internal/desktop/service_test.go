@@ -797,7 +797,7 @@ func TestCompactMessagesFallsBackLocallyWhenSummaryRequestFails(t *testing.T) {
 		{Role: "user", Content: []api.ContentBlock{{Type: "text", Text: "继续"}}},
 	}
 
-	got, compacted, err := app.forceCompactMessages(context.Background(), session.ID, messages, app.settings, desktopPromptMode{Name: "default"})
+	got, compacted, err := app.forceCompactMessages(context.Background(), session.ID, messages, app.settings, constants.WorkflowMode{Name: "default"})
 	if err != nil {
 		t.Fatalf("forceCompactMessages() error = %v", err)
 	}
@@ -2375,7 +2375,7 @@ func TestParseDesktopPromptMode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mode, gotPrompt := parseDesktopPromptMode(tt.prompt)
+			mode, gotPrompt := constants.ParseWorkflowMode(tt.prompt)
 			if mode.Name != tt.wantMode {
 				t.Fatalf("mode = %q, want %q", mode.Name, tt.wantMode)
 			}
@@ -2390,12 +2390,12 @@ func TestParseDesktopPromptMode(t *testing.T) {
 }
 
 func TestDesktopSystemPromptIncludesWorkflow(t *testing.T) {
-	mode, _ := parseDesktopPromptMode("/attack check scope")
-	got := desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, mode)
-	if !strings.Contains(got, "Current working directory: /tmp/project") {
+	mode, _ := constants.ParseWorkflowMode("/attack check scope")
+	got := constants.BuildSystemPrompt(constants.SystemPromptOptions{Cwd: "/tmp/project", Workflow: mode})
+	if !strings.Contains(got, "Primary working directory: /tmp/project") {
 		t.Fatalf("system prompt missing cwd: %s", got)
 	}
-	if !strings.Contains(got, "Active workflow: 攻击面验证") {
+	if !strings.Contains(got, "# Active workflow: 攻击面验证") {
 		t.Fatalf("system prompt missing workflow: %s", got)
 	}
 	if !strings.Contains(got, "red-team / penetration-testing planner") {
@@ -2410,7 +2410,7 @@ func TestDesktopSystemPromptIncludesWorkflow(t *testing.T) {
 }
 
 func TestDesktopSystemPromptIncludesCommandFailureRecovery(t *testing.T) {
-	got := desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, desktopPromptModes()["analysis"])
+	got := constants.BuildSystemPrompt(constants.SystemPromptOptions{Cwd: "/tmp/project", Workflow: constants.WorkflowModes["analysis"]})
 	if !strings.Contains(got, constants.CommandExecutionGuidance) {
 		t.Fatalf("system prompt does not contain shared command execution guidance: %s", got)
 	}
@@ -2430,7 +2430,7 @@ func TestDesktopSystemPromptIncludesCommandFailureRecovery(t *testing.T) {
 
 func TestDesktopSystemPromptIncludesManagedScratchpad(t *testing.T) {
 	app := newTestService(t)
-	got := app.desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, desktopPromptModes()["analysis"])
+	got := app.desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, constants.WorkflowModes["analysis"])
 	scratchpad := filepath.Join(app.layout.Home, "scratchpad")
 	if !strings.Contains(got, scratchpad) {
 		t.Fatalf("system prompt missing managed scratchpad %q: %s", scratchpad, got)
@@ -2447,7 +2447,7 @@ func TestDesktopSystemPromptIncludesPlanAndGoalRuntimeGuidance(t *testing.T) {
 		t.Fatalf("SetPlanModeEnabled error = %v", err)
 	}
 
-	mode, _ := parseDesktopPromptMode("/attack check scope")
+	mode, _ := constants.ParseWorkflowMode("/attack check scope")
 	got := app.desktopSystemPrompt(AppSettings{Cwd: "/tmp/project"}, mode)
 	for _, want := range []string{
 		"# Plan Mode",

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"autopentest-go/internal/api"
+	"autopentest-go/internal/constants"
 	"autopentest-go/internal/services"
 	"context"
 	"encoding/json"
@@ -20,7 +21,7 @@ const (
 	compactToolResultCharsThreshold = 180000
 )
 
-func (a *Service) compactMessagesIfNeeded(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
+func (a *Service) compactMessagesIfNeeded(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode constants.WorkflowMode) ([]api.Message, bool, error) {
 	messages = shrinkToolResultsForModelHistory(messages, compactRecentToolResultMaxChars)
 	compactMessages := apiMessagesToCompactMessages(messages)
 	beforeTokens := services.EstimateCompactMessages(compactMessages)
@@ -30,12 +31,12 @@ func (a *Service) compactMessagesIfNeeded(ctx context.Context, sessionID string,
 	return a.compactMessages(ctx, sessionID, messages, settings, mode, beforeTokens)
 }
 
-func (a *Service) forceCompactMessages(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode) ([]api.Message, bool, error) {
+func (a *Service) forceCompactMessages(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode constants.WorkflowMode) ([]api.Message, bool, error) {
 	messages = shrinkToolResultsForModelHistory(messages, compactOldToolResultMaxChars)
 	return a.compactMessages(ctx, sessionID, messages, settings, mode, services.EstimateCompactMessages(apiMessagesToCompactMessages(messages)))
 }
 
-func (a *Service) compactMessages(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode desktopPromptMode, beforeTokens int) ([]api.Message, bool, error) {
+func (a *Service) compactMessages(ctx context.Context, sessionID string, messages []api.Message, settings AppSettings, mode constants.WorkflowMode, beforeTokens int) ([]api.Message, bool, error) {
 	if len(messages) <= 1 {
 		return messages, false, nil
 	}
@@ -152,7 +153,7 @@ func (a *Service) persistCompactedAPIMessages(ctx context.Context, sessionID str
 	return a.memory.SetAPIMessages(messages)
 }
 
-func (a *Service) newCompactSummaryProvider(settings AppSettings, mode desktopPromptMode) services.SummaryProvider {
+func (a *Service) newCompactSummaryProvider(settings AppSettings, mode constants.WorkflowMode) services.SummaryProvider {
 	return desktopCompactSummaryProvider{
 		client: api.NewClient(api.Config{
 			Provider:      settings.Provider,
@@ -163,7 +164,7 @@ func (a *Service) newCompactSummaryProvider(settings AppSettings, mode desktopPr
 			QuerySource:   "compact",
 		}),
 		model:        settings.Model,
-		systemPrompt: desktopSystemPrompt(settings, mode),
+		systemPrompt: a.desktopSystemPrompt(settings, mode),
 	}
 }
 
