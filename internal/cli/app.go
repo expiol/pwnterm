@@ -13,6 +13,7 @@ import (
 	"autopentest-go/internal/api"
 	"autopentest-go/internal/commands"
 	"autopentest-go/internal/hooks"
+	"autopentest-go/internal/platform"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/state"
@@ -36,6 +37,7 @@ type App struct {
 	hookRegistry      *hooks.Registry
 	worktreeMgr       *services.WorktreeManager
 	cronScheduler     *services.CronScheduler
+	platform          *platform.Service
 	permissionManager *utils.PermissionManager
 	planMode          bool
 	prePlanMode       types.PermissionMode
@@ -61,6 +63,10 @@ type Config struct {
 	MaxTurns       int
 	APIKey         string
 	BaseURL        string
+	// SessionID binds the engagement workspace tools to a chat session when the
+	// CLI is driven by an external orchestrator. Empty disables the platform
+	// tools' session-bound task resolution.
+	SessionID string
 }
 
 // NewApp creates a new CLI application.
@@ -134,6 +140,7 @@ func (a *App) Initialize() error {
 	a.permissionManager.AddWorkingDirectory(cwd, types.SourceCliArg)
 	a.cronScheduler = services.NewCronScheduler(layout.ScheduledTasksFile, a.runCronTask)
 	_ = a.cronScheduler.Start()
+	a.platform = openCLIPlatform(layout.PlatformFile)
 	tools.RegisterHostTools(a.toolRegistry, a.hostTools())
 
 	// Initialize query engine
@@ -209,7 +216,20 @@ func (a *App) hostTools() tools.HostTools {
 		Worktrees:      a.worktreeMgr,
 		WorktreeCtl:    a,
 		Cron:           a.cronScheduler,
+		Platform:       a.platform,
+		SessionID:      a.config.SessionID,
 	}
+}
+
+// openCLIPlatform opens the engagement workspace database, degrading to nil so
+// a locked or read-only home never prevents CLI startup. Without a workspace
+// the platform tools simply do not register.
+func openCLIPlatform(path string) *platform.Service {
+	store, err := platform.Open(path)
+	if err != nil {
+		return nil
+	}
+	return platform.NewService(store)
 }
 
 // newSubAgentRunner builds an AgentRunner that runs a sub-agent prompt in a

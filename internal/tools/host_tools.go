@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"autopentest-go/internal/platform"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/types"
@@ -26,6 +27,11 @@ type HostTools struct {
 	Worktrees      *services.WorktreeManager
 	WorktreeCtl    WorktreeController
 	Cron           *services.CronScheduler
+	// Platform is the engagement workspace (assets, findings, facts, traffic).
+	// SessionID binds the platform tools to the chat session; when either is
+	// empty the workspace tools are skipped.
+	Platform  *platform.Service
+	SessionID string
 }
 
 // RegisterHostTools registers the host-injected tools on top of the canonical
@@ -44,6 +50,11 @@ func RegisterHostTools(r *Registry, host HostTools) {
 	r.Register(NewCronCreateTool(host.Cron))
 	r.Register(NewCronDeleteTool(host.Cron))
 	r.Register(NewCronListTool(host.Cron))
+	if host.Platform != nil && host.SessionID != "" {
+		for _, platformTool := range NewPlatformTools(host.Platform, host.SessionID) {
+			r.Register(platformTool)
+		}
+	}
 }
 
 // SubAgentTools builds the tool surface for a sub-agent: the canonical base
