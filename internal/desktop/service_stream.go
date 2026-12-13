@@ -36,15 +36,9 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	registry.Register(tools.NewExitPlanModeTool(a))
 	registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, a))
 	registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, a))
-	registry.Register(tools.NewSendMessageTool(a.teammateBus))
-	teamCreate := tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(sessionID, turnID))
-	teamCreate.SetBackgroundContext(a.backgroundContext())
-	registry.Register(teamCreate)
-	registry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
 	registry.Register(tools.NewCronCreateTool(a.cronScheduler))
 	registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
 	registry.Register(tools.NewCronListTool(a.cronScheduler))
-	registry.Register(tools.NewSyntheticOutputTool())
 	client := api.NewClient(api.Config{
 		Provider: settings.Provider,
 		APIKey:   settings.APIKey,
@@ -788,19 +782,12 @@ func (a *Service) newSubAgentRunner(sessionID, turnID string) tools.AgentRunner 
 		registry := tools.NewToolRegistry()
 		a.registerMCPTools(registry)
 		registry.Register(tools.NewTaskGetTool(a.taskManager))
-		registry.Register(tools.NewSendMessageTool(a.teammateBus))
 		registry.Register(tools.NewEnterWorktreeTool(a.worktreeMgr, nil))
 		registry.Register(tools.NewExitWorktreeTool(a.worktreeMgr, nil))
-		teamCreate := tools.NewTeamCreateTool(a.taskManager, a.teamManager, a.teammateBus, a.newSubAgentRunner(sessionID, turnID+"-team"))
-		teamCreate.SetBackgroundContext(a.backgroundContext())
-		registry.Register(teamCreate)
-		registry.Register(tools.NewTeamDeleteTool(a.taskManager, a.teamManager))
 		registry.Register(tools.NewCronCreateTool(a.cronScheduler))
 		registry.Register(tools.NewCronDeleteTool(a.cronScheduler))
 		registry.Register(tools.NewCronListTool(a.cronScheduler))
-		registry.Register(tools.NewSyntheticOutputTool())
 		subAgentTools := registry.FilterToolsForAgent(agentType)
-		agentID := a.teammateBus.Register(agentType)
 
 		client := api.NewClient(api.Config{
 			Provider: settings.Provider,
@@ -816,10 +803,6 @@ func (a *Service) newSubAgentRunner(sessionID, turnID string) tools.AgentRunner 
 			APIProvider:        settings.Provider,
 			UserSpecifiedModel: settings.Model,
 			HookRegistry:       a.hookRegistry,
-			AgentID:            agentID,
-			DrainMessages: func() []string {
-				return a.teammateBus.Drain(agentID)
-			},
 			GetAppState: func() *types.AppState {
 				return &types.AppState{MainLoopModel: settings.Model}
 			},

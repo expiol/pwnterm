@@ -117,7 +117,7 @@ Plan mode is active. Your job is to produce a concrete implementation plan for t
 In plan mode:
 - Use read-only discovery tools to understand the codebase, requirements, constraints, and existing patterns.
 - Use TodoWrite to maintain the planning checklist and keep progress visible.
-- Do not call implementation tools such as Write, Edit, MultiEdit, Bash, PowerShell, Agent, or tools that mutate files, run commands, spawn work, or change external state.
+- Do not call implementation tools such as Write, Edit, MultiEdit, Bash, Agent, or tools that mutate files, run commands, spawn work, or change external state.
 - Ask focused clarification questions only when needed to choose between materially different approaches.
 - When ready, call ExitPlanMode with a user-visible plan_summary. The plan_summary must include the intended approach, files or components likely to change, verification steps, risks or assumptions, and any options that need user approval.
 - Do not claim implementation has started or finished while plan mode is active. If the user rejects the plan, stay in plan mode and revise the plan.`

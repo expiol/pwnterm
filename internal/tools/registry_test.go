@@ -36,8 +36,6 @@ func TestNewToolRegistryExposesOnlyLiveDefaultTools(t *testing.T) {
 		"MultiEdit",
 		"LSP",
 		"Skill",
-		"PowerShell",
-		"ToolSearch",
 		"TaskGet",
 	} {
 		if got[want] != 1 {

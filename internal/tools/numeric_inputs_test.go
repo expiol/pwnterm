@@ -168,9 +168,6 @@ func TestIntegerToolSchemasMatchRuntimeContracts(t *testing.T) {
 	assertIntegerSchema(t, read, "offset", 0, 0)
 	assertIntegerSchema(t, read, "limit", 1, 2000)
 
-	powerShell := NewPowerShellTool().InputSchema()
-	assertIntegerSchema(t, powerShell, "timeout", 1, constants.MaxCommandTimeoutMs)
-
 	lsp := NewLSPTool().InputSchema()
 	assertIntegerSchema(t, lsp, "line", 1, 0)
 	assertIntegerSchema(t, lsp, "character", 1, 0)

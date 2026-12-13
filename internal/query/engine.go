@@ -41,8 +41,6 @@ type QueryEngineConfig struct {
 	APIClient          *api.Client // API client for Claude API calls
 	APIProvider        string
 	HookRegistry       *hooks.Registry
-	DrainMessages      func() []string
-	AgentID            types.AgentId
 }
 
 // QueryEngine owns the query lifecycle and session state for a conversation.
@@ -181,8 +179,6 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 	}
 
 	for turnCount < maxTurns {
-		e.drainExternalMessages(output)
-
 		// Check for abort or external context cancellation. Emit an errored
 		// ResultMessage (not just an "interrupted" system note) so headless
 		// consumers like RunToCompletion treat a user cancel as a failure rather
@@ -337,32 +333,9 @@ func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
 	}
 }
 
-func (e *QueryEngine) drainExternalMessages(output chan<- any) {
-	if e.config.DrainMessages == nil {
-		return
-	}
-	messages := e.config.DrainMessages()
-	for _, text := range messages {
-		text = strings.TrimSpace(text)
-		if text == "" {
-			continue
-		}
-		msg := e.processUserInput(text)[0]
-		e.appendMessages(msg)
-		output <- SDKMessage{
-			Type:      "user",
-			Message:   msg,
-			SessionID: e.sessionID,
-			UUID:      utils.GenerateUUID(),
-			Timestamp: time.Now().UnixMilli(),
-		}
-	}
-}
-
 func (e *QueryEngine) shouldContinueForStopHook(ctx context.Context, output chan<- any) bool {
 	decision, err := agentloop.EvaluateStopHook(ctx, e.config.HookRegistry, hooks.HookInput{
 		SessionID: e.sessionID,
-		AgentID:   string(e.config.AgentID),
 		Message:   e.transcriptText(),
 		Cwd:       e.config.Cwd,
 	})

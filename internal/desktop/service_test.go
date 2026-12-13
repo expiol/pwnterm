@@ -2126,32 +2126,6 @@ func TestToolRepositoryCommandVerificationRejectsMissingOrFailedEvidence(t *test
 	}
 }
 
-func TestToolRepositoryCommandVerificationAcceptsPowerShellResolution(t *testing.T) {
-	var verification toolRepositoryCommandVerification
-	for _, event := range []query.ToolCallEvent{
-		{
-			ToolName:  constants.ToolPowerShell,
-			ToolInput: `{"command":"Get-Command ffuf"}`,
-			Output:    "/Users/example/bin/ffuf",
-		},
-		{
-			ToolName:  constants.ToolPowerShell,
-			ToolInput: `{"command":"/Users/example/bin/ffuf -V"}`,
-			Output:    "ffuf version 2.1.0",
-		},
-		{
-			ToolName:  constants.ToolPowerShell,
-			ToolInput: `{"command":"/Users/example/bin/ffuf -ac -h"}`,
-			Output:    "ffuf help: -ac auto-calibrate",
-		},
-	} {
-		verification.Observe(event, "ffuf")
-	}
-	if err := verification.Validate("ffuf"); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
 func TestToolRepositoryCommandVerificationRequiresRepositoryIdentityEvidence(t *testing.T) {
 	repo := ToolRepository{
 		Name:           "HTTPX",
