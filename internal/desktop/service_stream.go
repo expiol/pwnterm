@@ -23,9 +23,6 @@ func (a *Service) runStreamTurn(ctx context.Context, sessionID, turnID, prompt s
 	settings := a.applyLLMProfile(a.GetSettings(), sessionID)
 	mode, modelPrompt := constants.ParseWorkflowMode(prompt)
 	registry := tools.NewToolRegistry()
-	for _, platformTool := range tools.NewPlatformTools(a.platform, sessionID) {
-		registry.Register(platformTool)
-	}
 	a.registerMCPTools(registry)
 	tools.RegisterHostTools(registry, a.hostTools(sessionID, turnID))
 	client := api.NewClient(api.Config{
@@ -777,6 +774,8 @@ func (a *Service) hostTools(sessionID, turnID string) tools.HostTools {
 		Worktrees:      a.worktreeMgr,
 		WorktreeCtl:    a,
 		Cron:           a.cronScheduler,
+		Platform:       a.platform,
+		SessionID:      sessionID,
 	}
 }
 
