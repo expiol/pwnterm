@@ -461,13 +461,7 @@ func (a *App) registerCommands() {
 	a.registry.Register(commands.NewCompactCommand())
 
 	// Prompt-template commands.
-	a.registry.Register(commands.NewCommitCommand())
-	a.registry.Register(commands.NewReviewCommand())
-	a.registry.Register(commands.NewBriefCommand())
-	a.registry.Register(commands.NewAdvisorCommand())
-	a.registry.Register(commands.NewInsightsCommand())
 	a.registry.Register(commands.NewSecurityReviewCommand())
-	a.registry.Register(commands.NewFeedbackCommand())
 	a.registry.Register(commands.NewVersionCommand(a.version))
 }
 
