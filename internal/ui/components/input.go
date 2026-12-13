@@ -5,8 +5,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-
-	"autopentest-go/internal/vim"
 )
 
 // =============================================================================
@@ -46,14 +44,6 @@ type InputModel struct {
 	Focused     bool
 	History     []string
 	HistoryPos  int
-
-	// Vim mode support. When VimEnabled is true, keystrokes in NORMAL mode are
-	// routed through the vim state machine and translated into cursor/buffer
-	// operations; INSERT mode behaves like the default editor.
-	VimEnabled    bool
-	vimState      *vim.VimState
-	vimPersistent *vim.PersistentState
-	vimTransition *vim.Transition
 }
 
 // NewInput creates a new input field.
@@ -71,49 +61,14 @@ func NewInput(prompt, placeholder string, width int) *InputModel {
 	}
 }
 
-// EnableVim turns on vim keybindings, starting in NORMAL mode.
-func (m *InputModel) EnableVim() {
-	m.VimEnabled = true
-	m.vimState = vim.NewVimState()
-	m.vimState.Mode = "NORMAL"
-	m.vimPersistent = vim.NewPersistentState()
-	m.vimTransition = vim.NewTransition(m.vimState, m.vimPersistent)
-}
-
-// VimMode returns the current vim mode ("NORMAL"/"INSERT"), or "" when vim is
-// disabled.
-func (m *InputModel) VimMode() string {
-	if !m.VimEnabled || m.vimState == nil {
-		return ""
-	}
-	return m.vimState.Mode
-}
-
 // Update handles input updates.
 func (m *InputModel) Update(msg tea.Msg) tea.Cmd {
 	if !m.Focused {
 		return nil
 	}
 
-	// In vim NORMAL mode, route keystrokes through the vim state machine.
-	if m.VimEnabled && m.vimState != nil && m.vimState.Mode == "NORMAL" {
-		if key, ok := vimKeyName(msg); ok {
-			action, _ := m.vimTransition.HandleKey(key)
-			m.applyVimAction(action)
-			return nil
-		}
-	}
-
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		// In vim INSERT mode, Esc returns to NORMAL instead of editing text.
-		if m.VimEnabled && m.vimState != nil && m.vimState.Mode == "INSERT" && msg.Type == tea.KeyEsc {
-			_, _ = m.vimTransition.HandleKey("<Esc>")
-			if m.CursorPos > 0 {
-				m.CursorPos--
-			}
-			return nil
-		}
 		switch msg.Type {
 		case tea.KeyBackspace:
 			if m.CursorPos > 0 {
@@ -159,149 +114,10 @@ func (m *InputModel) Update(msg tea.Msg) tea.Cmd {
 			runes := msg.Runes
 			m.Value = m.Value[:m.CursorPos] + string(runes) + m.Value[m.CursorPos:]
 			m.CursorPos += len(runes)
-			// Mirror typed text into the vim state for dot-repeat tracking.
-			if m.VimEnabled && m.vimState != nil && m.vimState.Mode == "INSERT" {
-				m.vimState.InsertedText += string(runes)
-			}
 		}
 	}
 
 	return nil
-}
-
-// vimKeyName maps a bubbletea key message to the vim key name used by the
-// transition handler. It returns false for keys vim should ignore.
-func vimKeyName(msg tea.Msg) (string, bool) {
-	keyMsg, ok := msg.(tea.KeyMsg)
-	if !ok {
-		return "", false
-	}
-	switch keyMsg.Type {
-	case tea.KeyRunes:
-		return string(keyMsg.Runes), true
-	case tea.KeyEsc:
-		return "<Esc>", true
-	default:
-		return "", false
-	}
-}
-
-// applyVimAction translates a vim action string into cursor/buffer operations
-// against the single-line input value.
-func (m *InputModel) applyVimAction(action string) {
-	switch {
-	case action == "" || strings.HasPrefix(action, "mode:insert") && action != "mode:insert:end":
-		// mode:insert / :start — enter insert at current/start position.
-		if action == "mode:insert:start" {
-			m.CursorPos = 0
-		}
-	case action == "mode:insert:end":
-		m.CursorPos = len(m.Value)
-	case action == "mode:normal":
-		if m.CursorPos > 0 {
-			m.CursorPos--
-		}
-	case strings.HasPrefix(action, "motion:"):
-		m.applyVimMotion(strings.TrimPrefix(action, "motion:"))
-	case action == "delete:char":
-		if m.CursorPos < len(m.Value) {
-			m.Value = m.Value[:m.CursorPos] + m.Value[m.CursorPos+1:]
-			if m.CursorPos >= len(m.Value) && m.CursorPos > 0 {
-				m.CursorPos--
-			}
-		}
-	case action == "paste:after", action == "paste:before":
-		text := m.vimPersistent.Register
-		if text == "" {
-			return
-		}
-		at := m.CursorPos
-		if action == "paste:after" && at < len(m.Value) {
-			at++
-		}
-		if at > len(m.Value) {
-			at = len(m.Value)
-		}
-		m.Value = m.Value[:at] + text + m.Value[at:]
-		m.CursorPos = at + len(text) - 1
-	}
-}
-
-// applyVimMotion moves the cursor for the given motion key within one line.
-func (m *InputModel) applyVimMotion(key string) {
-	switch key {
-	case "h":
-		if m.CursorPos > 0 {
-			m.CursorPos--
-		}
-	case "l":
-		if m.CursorPos < len(m.Value)-1 {
-			m.CursorPos++
-		}
-	case "0", "^":
-		m.CursorPos = 0
-	case "$":
-		if len(m.Value) > 0 {
-			m.CursorPos = len(m.Value) - 1
-		}
-	case "w", "W":
-		m.CursorPos = nextWordStart(m.Value, m.CursorPos)
-	case "b", "B":
-		m.CursorPos = prevWordStart(m.Value, m.CursorPos)
-	case "e", "E":
-		m.CursorPos = nextWordEnd(m.Value, m.CursorPos)
-	case "gg", "G":
-		// Single-line input: jump to start/end of the line.
-		if key == "G" {
-			m.CursorPos = max(0, len(m.Value)-1)
-		} else {
-			m.CursorPos = 0
-		}
-	}
-}
-
-func nextWordStart(s string, pos int) int {
-	n := len(s)
-	i := pos
-	for i < n && s[i] != ' ' {
-		i++
-	}
-	for i < n && s[i] == ' ' {
-		i++
-	}
-	if i >= n {
-		return max(0, n-1)
-	}
-	return i
-}
-
-func prevWordStart(s string, pos int) int {
-	i := pos - 1
-	for i > 0 && s[i] == ' ' {
-		i--
-	}
-	for i > 0 && s[i-1] != ' ' {
-		i--
-	}
-	if i < 0 {
-		return 0
-	}
-	return i
-}
-
-func nextWordEnd(s string, pos int) int {
-	n := len(s)
-	i := pos + 1
-	for i < n && s[i] == ' ' {
-		i++
-	}
-	for i < n-1 && s[i+1] != ' ' {
-		i++
-	}
-	if i >= n {
-		return max(0, n-1)
-	}
-	return i
 }
 
 // View renders the input field.
