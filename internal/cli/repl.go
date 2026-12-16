@@ -217,8 +217,8 @@ func formatToolEvent(message any) string {
 	name, _ := data["tool_name"].(string)
 	content, _ := data["content"].(string)
 	content = strings.TrimSpace(strings.ReplaceAll(content, "\n", " "))
-	if len(content) > 160 {
-		content = content[:160] + "..."
+	if runes := []rune(content); len(runes) > 160 {
+		content = string(runes[:160]) + "..."
 	}
 	if content == "" {
 		return fmt.Sprintf("[tool] %s done", name)

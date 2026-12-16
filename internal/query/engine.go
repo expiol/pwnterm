@@ -56,6 +56,11 @@ type QueryEngineConfig struct {
 	TaskContext PromptTaskContext
 	// CatalogSummary is a compact listing of embedded tool adapter categories.
 	CatalogSummary string
+	// ContextBudgetChars overrides the context character budget (0 = default
+	// or AUTOPENTEST_CONTEXT_CHARS).
+	ContextBudgetChars int
+	// DisableCompaction turns off automatic history compaction.
+	DisableCompaction bool
 }
 
 // PromptTaskContext describes the bound engagement for prompt rendering.
@@ -79,6 +84,8 @@ type QueryEngine struct {
 	mu              sync.RWMutex
 	sessionID       string
 	startTime       time.Time
+	compactionCount int
+	lastCompaction  CompactionStats
 }
 
 // Usage tracks API usage.
@@ -216,6 +223,23 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 
 		// Build system prompt
 		systemPrompt := e.buildSystemPrompt()
+
+		// Compact history when the request would exceed the context budget.
+		if stats := e.maybeCompact(systemPrompt); stats.Compacted {
+			output <- SDKMessage{
+				Type: "system",
+				Message: map[string]string{
+					"subtype":         "compacted",
+					"before_messages": fmt.Sprintf("%d", stats.BeforeMessages),
+					"after_messages":  fmt.Sprintf("%d", stats.AfterMessages),
+					"before_chars":    fmt.Sprintf("%d", stats.BeforeChars),
+					"after_chars":     fmt.Sprintf("%d", stats.AfterChars),
+				},
+				SessionID: e.sessionID,
+				UUID:      utils.GenerateUUID(),
+				Timestamp: time.Now().UnixMilli(),
+			}
+		}
 
 		// Get the model to use
 		model := e.getModel()

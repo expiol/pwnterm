@@ -24,6 +24,8 @@ type catalogToolset struct {
 func newCatalogBase(name, description string, schema map[string]any) *BaseTool {
 	tool := NewBaseTool(name, description)
 	tool.inputSchema = convertSchema(schema)
+	tool.isReadOnly = true
+	tool.isConcurrencySafe = name != toolInstallCatalog
 	return tool
 }
 

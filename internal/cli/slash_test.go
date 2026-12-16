@@ -57,3 +57,21 @@ func TestSlashPromptAndTaskFlow(t *testing.T) {
 		t.Fatalf("status = %q", out)
 	}
 }
+
+func TestSlashContextAndCompact(t *testing.T) {
+	app := newSlashTestApp(t)
+	out, handled, exit := app.handleSlash("/context")
+	if !handled || exit {
+		t.Fatalf("context not handled correctly: handled=%v exit=%v", handled, exit)
+	}
+	if !strings.Contains(out, "context:") || !strings.Contains(out, "budget") {
+		t.Fatalf("unexpected /context output: %q", out)
+	}
+	out, handled, exit = app.handleSlash("/compact")
+	if !handled || exit {
+		t.Fatalf("compact not handled correctly: handled=%v exit=%v", handled, exit)
+	}
+	if !strings.Contains(out, "nothing to compact") && !strings.Contains(out, "context compacted") {
+		t.Fatalf("unexpected /compact output: %q", out)
+	}
+}

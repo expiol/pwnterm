@@ -46,13 +46,14 @@ func convertSchema(schema map[string]any) types.ToolInputJSONSchema {
 
 // BaseTool provides common functionality for all tools.
 type BaseTool struct {
-	name          string
-	aliases       []string
-	description   string
-	inputSchema   types.ToolInputJSONSchema
-	isEnabled     bool
-	isReadOnly    bool
-	isDestructive bool
+	name              string
+	aliases           []string
+	description       string
+	inputSchema       types.ToolInputJSONSchema
+	isEnabled         bool
+	isReadOnly        bool
+	isDestructive     bool
+	isConcurrencySafe bool
 }
 
 // NewBaseTool creates a new base tool.
@@ -72,7 +73,7 @@ func (t *BaseTool) Description(ctx context.Context, input json.RawMessage, optio
 }
 func (t *BaseTool) InputSchema() types.ToolInputJSONSchema       { return t.inputSchema }
 func (t *BaseTool) IsEnabled() bool                              { return t.isEnabled }
-func (t *BaseTool) IsConcurrencySafe(input json.RawMessage) bool { return false }
+func (t *BaseTool) IsConcurrencySafe(input json.RawMessage) bool { return t.isConcurrencySafe }
 func (t *BaseTool) IsReadOnly(input json.RawMessage) bool        { return t.isReadOnly }
 func (t *BaseTool) IsDestructive(input json.RawMessage) bool     { return t.isDestructive }
 

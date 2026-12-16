@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/types"
@@ -304,5 +305,79 @@ func TestToolExecutionServicePassesParentMessageAndProgress(t *testing.T) {
 	}
 	if !progressCalled {
 		t.Fatal("progress callback was not invoked")
+	}
+}
+
+type concurrentSafeTool struct {
+	serviceFakeTool
+	delayCh chan struct{}
+	started chan struct{}
+}
+
+func (t concurrentSafeTool) IsConcurrencySafe(json.RawMessage) bool { return true }
+
+func (t concurrentSafeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUse types.CanUseToolFunc, parent *types.Message, onProgress func(any)) (*types.ToolResult, error) {
+	if t.started != nil {
+		select {
+		case t.started <- struct{}{}:
+		default:
+		}
+	}
+	if t.delayCh != nil {
+		select {
+		case <-t.delayCh:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &types.ToolResult{Output: t.name + ":" + string(args), ToolUseID: toolCtx.ToolUseId}, nil
+}
+
+func TestToolExecutionServiceRunsConcurrencySafeBatchInParallelAndPreservesOrder(t *testing.T) {
+	service := NewToolExecutionService()
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	toolA := concurrentSafeTool{serviceFakeTool: serviceFakeTool{name: "ReadA"}, delayCh: release, started: started}
+	toolB := concurrentSafeTool{serviceFakeTool: serviceFakeTool{name: "ReadB"}, delayCh: release, started: started}
+
+	done := make(chan []ToolResultMessage, 1)
+	go func() {
+		done <- service.RunToolUseBatch(context.Background(), []ToolUseBlock{
+			{ID: "a", Name: "ReadA", Input: json.RawMessage(`{"x":1}`)},
+			{ID: "b", Name: "ReadB", Input: json.RawMessage(`{"x":2}`)},
+		}, ToolExecutionOptions{Tools: []types.Tool{toolA, toolB}})
+	}()
+
+	// Both calls must have started before either is released; sequential
+	// execution would deadlock on the first call.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatal("concurrency-safe tools did not start in parallel")
+		}
+	}
+	close(release)
+	messages := <-done
+	if len(messages) != 2 {
+		t.Fatalf("messages = %d, want 2", len(messages))
+	}
+	if messages[0].ToolUseID != "a" || !strings.Contains(messages[0].Content, "ReadA") {
+		t.Fatalf("result order/content wrong: %#v", messages[0])
+	}
+	if messages[1].ToolUseID != "b" || !strings.Contains(messages[1].Content, "ReadB") {
+		t.Fatalf("result order/content wrong: %#v", messages[1])
+	}
+}
+
+func TestToolExecutionServiceHandlesNilOutput(t *testing.T) {
+	service := NewToolExecutionService()
+	tool := serviceFakeTool{name: "NilTool", output: nil}
+	messages := service.RunToolUseBatch(context.Background(), []ToolUseBlock{{
+		ID: "nil", Name: "NilTool", Input: json.RawMessage(`{}`),
+	}}, ToolExecutionOptions{Tools: []types.Tool{tool}})
+	if len(messages) != 1 || messages[0].Content != "" {
+		t.Fatalf("nil output content = %q, want empty", messages[0].Content)
 	}
 }

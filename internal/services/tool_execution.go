@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"autopentest-go/internal/types"
@@ -124,22 +125,86 @@ func NewToolExecutionService() *ToolExecutionService {
 	return &ToolExecutionService{}
 }
 
-// RunToolUseBatch executes tool calls sequentially and returns API/user
-// messages ready to append to conversation history.
+// maxParallelTools bounds the fan-out for concurrency-safe tool calls in one
+// model turn so a burst of read-only calls does not spawn unbounded goroutines
+// or hammer a target with HTTP requests.
+const maxParallelTools = 4
+
+// preparedToolUse is a tool call after validation and permission checks.
+type preparedToolUse struct {
+	block   ToolUseBlock
+	tool    types.Tool
+	failure *ToolExecutionResult
+}
+
+// RunToolUseBatch validates/permission-checks all calls in input order, then
+// executes adjacent concurrency-safe calls in parallel. Results and audit
+// callbacks are always emitted in the original model tool_use order.
 func (s *ToolExecutionService) RunToolUseBatch(ctx context.Context, blocks []ToolUseBlock, options ToolExecutionOptions) []ToolResultMessage {
-	results := make([]ToolResultMessage, 0, len(blocks))
-	for _, block := range blocks {
-		result := s.runToolUse(ctx, block, options)
-		if options.OnResult != nil {
+	results := s.executeToolUseBatch(ctx, blocks, options)
+	if options.OnResult != nil {
+		for _, result := range results {
 			options.OnResult(result)
 		}
-		results = append(results, ToolResultMessage{
+	}
+	messages := make([]ToolResultMessage, 0, len(blocks))
+	for i, block := range blocks {
+		if i >= len(results) {
+			break
+		}
+		result := results[i]
+		messages = append(messages, ToolResultMessage{
 			Role:      "user",
 			ToolUseID: block.ID,
 			Content:   result.Content,
 			Images:    result.Images,
 			IsError:   result.IsError,
 		})
+	}
+	return messages
+}
+
+func (s *ToolExecutionService) executeToolUseBatch(ctx context.Context, blocks []ToolUseBlock, options ToolExecutionOptions) []ToolExecutionResult {
+	prepared := make([]preparedToolUse, len(blocks))
+	for i, block := range blocks {
+		prepared[i] = s.prepareToolUse(ctx, block, options)
+	}
+	results := make([]ToolExecutionResult, len(blocks))
+	for i := 0; i < len(prepared); {
+		if prepared[i].failure != nil {
+			results[i] = s.executePreparedToolUse(ctx, prepared[i], options)
+			i++
+			continue
+		}
+		if !prepared[i].tool.IsConcurrencySafe(prepared[i].block.Input) {
+			results[i] = s.executePreparedToolUse(ctx, prepared[i], options)
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(prepared) && prepared[j].failure == nil &&
+			prepared[j].tool.IsConcurrencySafe(prepared[j].block.Input) {
+			j++
+		}
+		if j-i == 1 {
+			results[i] = s.executePreparedToolUse(ctx, prepared[i], options)
+			i = j
+			continue
+		}
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, maxParallelTools)
+		for k := i; k < j; k++ {
+			k := k
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				results[k] = s.executePreparedToolUse(ctx, prepared[k], options)
+			}()
+		}
+		wg.Wait()
+		i = j
 	}
 	return results
 }
@@ -219,32 +284,89 @@ func toolResultDisplayContent(content string, images []ToolResultImage) string {
 	return "[image output: " + strings.Join(types, ", ") + "]"
 }
 
-func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBlock, options ToolExecutionOptions) ToolExecutionResult {
+func (s *ToolExecutionService) prepareToolUse(ctx context.Context, block ToolUseBlock, options ToolExecutionOptions) preparedToolUse {
+	tool := findCanonicalTool(options.Tools, block.Name)
+	if tool == nil {
+		errText := fmt.Sprintf("Unknown tool: %s", block.Name)
+		failure := &ToolExecutionResult{
+			ToolUseID: block.ID,
+			ToolName:  block.Name,
+			ToolInput: block.Input,
+			Content:   TruncateToolResultContent(errText, 0),
+			IsError:   true,
+			Decision:  "skipped",
+			Error:     errText,
+		}
+		return preparedToolUse{block: block, failure: failure}
+	}
+	if block.InputError != "" {
+		failure := &ToolExecutionResult{
+			ToolUseID: block.ID,
+			ToolName:  block.Name,
+			ToolInput: block.Input,
+			Content:   TruncateToolResultContent(block.InputError, tool.MaxResultSizeChars()),
+			IsError:   true,
+			Decision:  "skipped",
+			Error:     block.InputError,
+		}
+		return preparedToolUse{block: block, tool: tool, failure: failure}
+	}
+	if options.CheckPermission == nil && options.CanUseTool == nil {
+		return preparedToolUse{block: block, tool: tool}
+	}
+	var decision *types.PermissionDecision
+	var err error
+	if options.CheckPermission != nil {
+		decision, err = options.CheckPermission(ctx, block.ID, block.Name, block.Input)
+	} else {
+		decision, err = options.CanUseTool(ctx, block.Name, block.Input)
+	}
+	if err != nil {
+		failure := &ToolExecutionResult{
+			ToolUseID: block.ID,
+			ToolName:  block.Name,
+			ToolInput: block.Input,
+			Content:   TruncateToolResultContent(err.Error(), tool.MaxResultSizeChars()),
+			IsError:   true,
+			Decision:  "skipped",
+			Error:     err.Error(),
+		}
+		return preparedToolUse{block: block, tool: tool, failure: failure}
+	}
+	if decision != nil && decision.Behavior == types.PermissionBehaviorDeny {
+		message := decision.Message
+		if message == "" {
+			message = fmt.Sprintf("Permission denied for %s", block.Name)
+		}
+		failure := &ToolExecutionResult{
+			ToolUseID: block.ID,
+			ToolName:  block.Name,
+			ToolInput: block.Input,
+			Content:   TruncateToolResultContent(message, tool.MaxResultSizeChars()),
+			IsError:   true,
+			Decision:  "skipped",
+			Error:     message,
+		}
+		return preparedToolUse{block: block, tool: tool, failure: failure}
+	}
+	return preparedToolUse{block: block, tool: tool}
+}
+
+func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepared preparedToolUse, options ToolExecutionOptions) ToolExecutionResult {
 	start := time.Now()
+	block := prepared.block
 	result := ToolExecutionResult{
 		ToolUseID: block.ID,
 		ToolName:  block.Name,
 		ToolInput: block.Input,
 		Decision:  "executed",
 	}
-
-	tool := findCanonicalTool(options.Tools, block.Name)
-	if tool == nil {
-		result.Content = TruncateToolResultContent(fmt.Sprintf("Unknown tool: %s", block.Name), 0)
-		result.IsError = true
-		result.Decision = "skipped"
-		result.Error = fmt.Sprintf("Unknown tool: %s", block.Name)
+	if prepared.failure != nil {
+		result = *prepared.failure
 		result.DurationMs = time.Since(start).Milliseconds()
 		return result
 	}
-	if block.InputError != "" {
-		result.Content = TruncateToolResultContent(block.InputError, tool.MaxResultSizeChars())
-		result.IsError = true
-		result.Decision = "skipped"
-		result.Error = block.InputError
-		result.DurationMs = time.Since(start).Milliseconds()
-		return result
-	}
+	tool := prepared.tool
 
 	toolCtx := &types.ToolContext{
 		ToolUseId: block.ID,
@@ -258,36 +380,6 @@ func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBloc
 		GetAppState:   options.GetAppState,
 		SetAppState:   options.SetAppState,
 		Messages:      options.Messages,
-	}
-
-	if options.CheckPermission != nil || options.CanUseTool != nil {
-		var decision *types.PermissionDecision
-		var err error
-		if options.CheckPermission != nil {
-			decision, err = options.CheckPermission(ctx, block.ID, block.Name, block.Input)
-		} else {
-			decision, err = options.CanUseTool(ctx, block.Name, block.Input)
-		}
-		if err != nil {
-			result.Content = TruncateToolResultContent(err.Error(), tool.MaxResultSizeChars())
-			result.IsError = true
-			result.Decision = "skipped"
-			result.Error = err.Error()
-			result.DurationMs = time.Since(start).Milliseconds()
-			return result
-		}
-		if decision != nil && decision.Behavior == types.PermissionBehaviorDeny {
-			message := decision.Message
-			if message == "" {
-				message = fmt.Sprintf("Permission denied for %s", block.Name)
-			}
-			result.Content = TruncateToolResultContent(message, tool.MaxResultSizeChars())
-			result.IsError = true
-			result.Decision = "skipped"
-			result.Error = message
-			result.DurationMs = time.Since(start).Milliseconds()
-			return result
-		}
 	}
 
 	onProgress := options.OnProgress
@@ -310,7 +402,7 @@ func (s *ToolExecutionService) runToolUse(ctx context.Context, block ToolUseBloc
 		result.DurationMs = time.Since(start).Milliseconds()
 		return result
 	}
-	if toolResult != nil {
+	if toolResult != nil && toolResult.Output != nil {
 		outputText := fmt.Sprintf("%v", toolResult.Output)
 		if image, ok := extractToolResultImage(outputText); ok {
 			result.Images = []ToolResultImage{image}

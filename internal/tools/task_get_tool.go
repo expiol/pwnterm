@@ -20,11 +20,12 @@ type TaskGetTool struct {
 func NewTaskGetTool(manager *tasks.Manager) *TaskGetTool {
 	return &TaskGetTool{
 		BaseTool: &BaseTool{
-			name:        constants.ToolTaskGet,
-			description: constants.DescTaskGet,
-			inputSchema: convertSchema(constants.GetTaskGetToolSchema()),
-			isEnabled:   true,
-			isReadOnly:  true,
+			name:              constants.ToolTaskGet,
+			description:       constants.DescTaskGet,
+			inputSchema:       convertSchema(constants.GetTaskGetToolSchema()),
+			isEnabled:         true,
+			isReadOnly:        true,
+			isConcurrencySafe: true,
 		},
 		manager: manager,
 	}

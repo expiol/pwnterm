@@ -29,6 +29,13 @@
 | ProjectDiscovery toolchain (`subfinder`, `httpx`, `nuclei`, `naabu`, `katana`, ...) | Default recon → probing → vulnerability validation pipeline and low-noise defaults. |
 | Claude Code / opencode | Tool-calling loop, permission model with allow/deny/ask rules, `AGENTS.md`-style skills, plan mode and slash-command REPL. |
 | MITRE ATT&CK / Atomic Red Team | Technique-oriented posture and reporting language (workflow modes include recon, attack, audit, analysis, report). |
+| pi-mono (`badlogic/pi-mono`) / pi coding agent | Provider-neutral agent loop, tool execution model, session context management/compaction patterns and TUI-free CLI ergonomics. |
+| Shannon (`KeygraphHQ/shannon`) | Autonomous white-box/black-box pentest workflow boundaries, evidence-first reporting and phase gating. |
+| CAI (`aliasrobotics/cai`) | Modular offensive-security agent tooling, human-in-the-loop checkpoints and reproducible tool orchestration. |
+| OpenAI Codex CLI (`openai/codex`) / opencode (`sst/opencode`) | Sandbox/permission boundaries, `/compact`-style context compaction, non-interactive JSON event streams and headless operation. |
+| Crush (`charmbracelet/crush`) / Cline (`cline/cline`) | CLI/TUI UX patterns, project context discovery, tool call approvals and session persistence. |
+| Context compaction patterns from pi-mono / Codex / opencode | Deterministic context budgeting, summary-plus-recent-tail compaction that preserves tool_use/tool_result pairs, and explicit `/compact` / `/context` operator controls. |
+| GoReleaser / GitHub release actions | Reproducible cross-platform binary builds, checksums and release automation. |
 
 ## Package map
 
@@ -61,6 +68,34 @@ catalog → storage
 prompt  → (stdlib only)
 platform→ (sqlite only)
 ```
+
+## Context management and compaction
+
+`internal/query/compaction.go` implements a provider-agnostic context budget:
+
+- Budget is measured in characters (`DefaultContextCharBudget = 200000`, override
+  with `AUTOPENTEST_CONTEXT_CHARS`) so it works identically for Anthropic,
+  OpenAI-compatible and local endpoints.
+- Before every model request the engine estimates system + message size. When
+  over budget it replaces the oldest messages with a compact summary while
+  keeping the most recent complete `tool_use`/`tool_result` sequence intact.
+- The summary preserves the earliest user request as an anchor, keeps recent
+  dropped messages, caps its own size, and reminds the model that workspace
+  state is authoritative.
+- Operators can inspect usage with `/context` and force a half-size pass with
+  `/compact`; every automatic compaction emits a `system` SDK event with
+  `subtype=compacted` and before/after counters.
+
+## Tool execution pipeline
+
+- Calls in one model turn are validated and permission-checked in input order.
+- In a batch, adjacent tools exposed as `IsConcurrencySafe` run concurrently
+  with a bounded fan-out (`maxParallelTools = 4`); mutating/sequential tools run
+  in order. Results, audit callbacks and provider messages always retain the
+  model's original tool_use order.
+- Tool outputs are capped per tool and per aggregate message; failed commands
+  preserve both head and tail diagnostics plus the compact error reason.
+- Nil outputs are normalised to empty strings instead of `"<nil>"`.
 
 ## Data flow
 

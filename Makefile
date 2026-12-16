@@ -65,6 +65,18 @@ check: fmt-check vet test ## Run the local verification gate.
 tools: ## Install developer tooling (golangci-lint).
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
+.PHONY: dist
+dist: ## Cross-compile release binaries into ./dist with checksums.
+	rm -rf dist && mkdir -p dist
+	@for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do \
+		os=$${target%/*}; arch=$${target#*/}; ext=""; \
+		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
+		out="dist/autopentest-$$os-$$arch$$ext"; \
+		echo "building $$out"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "-s -w -X main.version=v3.0.0" -o "$$out" ./cmd/cli || exit 1; \
+	done
+	cd dist && shasum -a 256 autopentest-* > checksums.txt
+
 .PHONY: clean
-clean: ## Remove build and coverage artifacts.
-	rm -f autopentest autopentest-go $(COVERPROFILE) coverage.html
+clean: ## Remove build, dist and coverage artifacts.
+	rm -rf autopentest autopentest-go $(COVERPROFILE) coverage.html dist

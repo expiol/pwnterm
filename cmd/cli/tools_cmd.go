@@ -33,18 +33,23 @@ install adapters after you confirm.`,
 }
 
 var toolsListCmd = &cobra.Command{
-	Use:   "list",
+	Use:   "list [category]",
 	Short: "List catalog packs",
+	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		mgr, err := catalog.NewManager()
 		if err != nil {
 			return err
 		}
+		category := strings.ToLower(strings.TrimSpace(toolsCategory))
+		if category == "" && len(args) > 0 {
+			category = strings.ToLower(strings.TrimSpace(args[0]))
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(w, "PACK\tCATEGORY\tRISK\tSCOPE\tSTATE\tSUMMARY")
 		count := 0
 		for _, pack := range mgr.Catalog().Packs {
-			if toolsCategory != "" && pack.Category != toolsCategory {
+			if category != "" && pack.Category != category {
 				continue
 			}
 			if toolsInstalled && !mgr.Installed(pack.Name) {
