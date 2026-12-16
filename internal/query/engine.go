@@ -61,6 +61,32 @@ type QueryEngineConfig struct {
 	ContextBudgetChars int
 	// DisableCompaction turns off automatic history compaction.
 	DisableCompaction bool
+	// ModelTargets is the ordered primary + fallback profile chain. When empty
+	// the engine uses APIClient/caller directly (used by unit tests).
+	ModelTargets []ModelTarget
+	// RetryPolicy controls agent-level retry with exponential backoff.
+	RetryPolicy RetryPolicy
+	// RetrySleep can be overridden in tests; default sleeps with context.
+	RetrySleep func(context.Context, time.Duration) error
+}
+
+// ModelTarget is one provider profile endpoint in the fallback chain.
+type ModelTarget struct {
+	ProfileName string
+	Provider    string
+	ProviderID  string
+	BaseURL     string
+	Model       string
+	PromptStyle string
+	Caller      agentloop.ModelCaller
+}
+
+// RetryPolicy controls agent-level retries.
+type RetryPolicy struct {
+	Enabled    bool
+	MaxRetries int
+	BaseDelay  time.Duration
+	MaxDelay   time.Duration
 }
 
 // PromptTaskContext describes the bound engagement for prompt rendering.
@@ -86,6 +112,12 @@ type QueryEngine struct {
 	startTime       time.Time
 	compactionCount int
 	lastCompaction  CompactionStats
+
+	targets      []ModelTarget
+	activeTarget int
+	targetMu     sync.RWMutex
+	retryPolicy  RetryPolicy
+	retrySleep   func(context.Context, time.Duration) error
 }
 
 // Usage tracks API usage.
@@ -158,6 +190,13 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 		totalUsage:      Usage{},
 		readFileState:   config.ReadFileCache,
 		sessionID:       config.SessionID,
+		targets:         append([]ModelTarget(nil), config.ModelTargets...),
+		activeTarget:    -1,
+		retryPolicy:     config.RetryPolicy,
+		retrySleep:      config.RetrySleep,
+	}
+	if len(engine.targets) > 0 {
+		engine.activeTarget = 0
 	}
 	if engine.sessionID == "" {
 		engine.sessionID = utils.GeneratePrefixedID("session_")
@@ -212,6 +251,156 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 	}()
 
 	return output, nil
+}
+
+// runModelTurnWithResilience calls the active model target with pi-style
+// automatic retry and optional profile fallback.
+func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.MessageRequest, output chan<- any) (agentloop.TurnResult, error) {
+	if len(e.targets) == 0 {
+		return agentloop.RunModelTurn(ctx, e.caller, req, false, agentloop.TurnSink{})
+	}
+	start := e.currentTargetIndex()
+	var lastErr error
+	for ti := start; ti < len(e.targets); ti++ {
+		target := e.targets[ti]
+		if target.Caller == nil {
+			lastErr = fmt.Errorf("model target %s has no caller", target.ProfileName)
+			continue
+		}
+		if ti != start {
+			prev := e.targets[start]
+			if ti > 0 {
+				prev = e.targets[ti-1]
+			}
+			e.setActiveTarget(ti)
+			e.emitSystem(output, map[string]string{
+				"subtype":      "model_fallback",
+				"from_profile": prev.ProfileName,
+				"to_profile":   target.ProfileName,
+				"from_model":   prev.Model,
+				"to_model":     target.Model,
+				"reason":       lastErr.Error(),
+			})
+		}
+		attempts := 0
+		for {
+			reqCopy := req
+			reqCopy.Model = target.Model
+			result, err := agentloop.RunModelTurn(ctx, target.Caller, reqCopy, false, agentloop.TurnSink{})
+			if err == nil {
+				if attempts > 0 {
+					e.emitSystem(output, map[string]string{
+						"subtype": "auto_retry_end",
+						"success": "true",
+						"attempt": fmt.Sprintf("%d", attempts),
+					})
+				}
+				e.setActiveTarget(ti)
+				return result, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil || e.abortController.IsAborted() {
+				if attempts > 0 {
+					e.emitSystem(output, map[string]string{
+						"subtype": "auto_retry_end", "success": "false",
+						"attempt": fmt.Sprintf("%d", attempts), "final_error": err.Error(),
+					})
+				}
+				return agentloop.TurnResult{}, err
+			}
+			policy := e.retryPolicy
+			if policy.Enabled && attempts < policy.MaxRetries && api.IsRetryableError(err) {
+				attempts++
+				delay := api.RetryDelay(attempts, err, policy.BaseDelay, policy.MaxDelay)
+				e.emitSystem(output, map[string]string{
+					"subtype":       "auto_retry_start",
+					"attempt":       fmt.Sprintf("%d", attempts),
+					"max_attempts":  fmt.Sprintf("%d", policy.MaxRetries),
+					"delay_ms":      fmt.Sprintf("%d", delay.Milliseconds()),
+					"error_message": err.Error(),
+					"profile":       target.ProfileName,
+				})
+				if sleepErr := e.sleepRetry(ctx, delay); sleepErr != nil {
+					e.emitSystem(output, map[string]string{
+						"subtype": "auto_retry_end", "success": "false",
+						"attempt": fmt.Sprintf("%d", attempts), "final_error": sleepErr.Error(),
+					})
+					return agentloop.TurnResult{}, sleepErr
+				}
+				continue
+			}
+			break
+		}
+		if attempts > 0 {
+			e.emitSystem(output, map[string]string{
+				"subtype": "auto_retry_end", "success": "false",
+				"attempt": fmt.Sprintf("%d", attempts), "final_error": lastErr.Error(),
+			})
+		}
+		if ti+1 < len(e.targets) && api.IsFallbackEligibleError(lastErr) {
+			continue
+		}
+		return agentloop.TurnResult{}, lastErr
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no model target available")
+	}
+	return agentloop.TurnResult{}, lastErr
+}
+
+func (e *QueryEngine) sleepRetry(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+	if e.retrySleep != nil {
+		return e.retrySleep(ctx, delay)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (e *QueryEngine) emitSystem(output chan<- any, message map[string]string) {
+	output <- SDKMessage{
+		Type:      "system",
+		Message:   message,
+		SessionID: e.sessionID,
+		UUID:      utils.GenerateUUID(),
+	}
+}
+
+func (e *QueryEngine) currentTargetIndex() int {
+	e.targetMu.RLock()
+	defer e.targetMu.RUnlock()
+	if e.activeTarget < 0 || e.activeTarget >= len(e.targets) {
+		return 0
+	}
+	return e.activeTarget
+}
+
+func (e *QueryEngine) setActiveTarget(index int) {
+	if index < 0 || index >= len(e.targets) {
+		return
+	}
+	e.targetMu.Lock()
+	e.activeTarget = index
+	e.targetMu.Unlock()
+}
+
+// ActiveTargetInfo exposes the currently active profile/model target for the
+// host UI (for example after a fallback occurred).
+func (e *QueryEngine) ActiveTargetInfo() (ModelTarget, bool) {
+	e.targetMu.RLock()
+	defer e.targetMu.RUnlock()
+	if e.activeTarget < 0 || e.activeTarget >= len(e.targets) {
+		return ModelTarget{}, false
+	}
+	return e.targets[e.activeTarget], true
 }
 
 // executeQueryLoop runs the main query loop.
@@ -272,8 +461,9 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			}
 		}
 
-		// Call the API through the shared turn executor (non-streaming).
-		if e.caller == nil {
+		// Call the API through the shared turn executor (non-streaming),
+		// applying agent-level retry and profile fallback when configured.
+		if e.caller == nil && len(e.targets) == 0 {
 			output <- SDKMessage{
 				Type:      "system",
 				Message:   map[string]string{"subtype": "error", "error": "API client not configured"},
@@ -282,7 +472,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			}
 			return
 		}
-		turnResult, err := agentloop.RunModelTurn(ctx, e.caller, req, false, agentloop.TurnSink{})
+		turnResult, err := e.runModelTurnWithResilience(ctx, req, output)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
 				e.emitInterrupted(output, turnCount)
@@ -495,9 +685,20 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	_ = layout.Ensure()
 
 	model := e.getModel()
-	style := prompt.NormalizeStyle(e.config.PromptStyle)
+	promptStyle := e.config.PromptStyle
+	providerKey := e.config.APIProvider
+	baseURL := e.config.APIBaseURL
+	if target, ok := e.ActiveTargetInfo(); ok {
+		promptStyle = target.PromptStyle
+		providerKey = target.ProviderID
+		if providerKey == "" {
+			providerKey = target.Provider
+		}
+		baseURL = target.BaseURL
+	}
+	style := prompt.NormalizeStyle(promptStyle)
 	if style == prompt.StyleAuto {
-		style, _ = prompt.ResolveStyle("auto", e.config.APIProvider, e.config.APIBaseURL, model)
+		style, _ = prompt.ResolveStyle("auto", providerKey, baseURL, model)
 	}
 	workflowName := e.config.WorkflowMode
 	if workflowName == "" {
@@ -566,6 +767,9 @@ func getOSVersion() string {
 
 // getModel returns the model to use.
 func (e *QueryEngine) getModel() string {
+	if target, ok := e.ActiveTargetInfo(); ok && target.Model != "" {
+		return target.Model
+	}
 	if e.config.UserSpecifiedModel != "" {
 		return e.config.UserSpecifiedModel
 	}

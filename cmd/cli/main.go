@@ -11,6 +11,8 @@ import (
 
 	"autopentest-go/internal/cli"
 	"autopentest-go/internal/constants"
+	"autopentest-go/internal/provider"
+	"autopentest-go/internal/settings"
 	"autopentest-go/internal/storage"
 	"autopentest-go/internal/update"
 )
@@ -36,6 +38,12 @@ var (
 	sessionFlag    string
 	cwdFlag        string
 	autoYesFlag    bool
+	fallbacksFlag  string
+	noRetryFlag    bool
+	retryMaxFlag   int
+	retryBaseFlag  int
+	retryDelayFlag int
+	providerRetry  int
 )
 
 func main() {
@@ -55,12 +63,15 @@ It drives real security tooling through an agent loop, keeps engagement state
 embedded catalog of tool adapters that can be installed manually or selected
 together with the model during a conversation.
 
-Two prompt templates are available:
+Three prompt templates are auto-selected by provider category:
   aggressive  for local / unrestricted models — direct offensive posture
-  guarded     for commercial online models — adds authorization framing and
-              protective measures (scope, approval gates, rate limits, redaction)
+  relaxed     for China/regional models (DeepSeek, Kimi, Qwen, GLM, ...) — direct
+              posture with lighter scope/rate/evidence/redaction guidance
+  guarded     for GPT/Claude/global hosted models — adds authorization framing
+              and protective measures (scope, approval gates, rate limits, redaction)
 
-Run without arguments for an interactive session, or with -p for one-shot.`,
+Run without arguments for an interactive session (first run starts setup),
+"autopentest setup" for onboarding, or -p for one-shot.`,
 	Version: version,
 	Args:    cobra.ArbitraryArgs,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -76,11 +87,11 @@ func init() {
 	pf.BoolVarP(&printModeFlag, "print", "p", false, "non-interactive print mode")
 	pf.BoolVar(&jsonFlag, "json", false, "emit JSON events (print mode) or JSON output")
 	pf.StringVar(&profileFlag, "profile", "", "provider profile name")
-	pf.StringVar(&providerFlag, "provider", "", "API provider (anthropic, openai, bedrock, vertex, foundry)")
+	pf.StringVar(&providerFlag, "provider", "", "provider id or API protocol (deepseek, ollama, openai, anthropic, bedrock, vertex, foundry)")
 	pf.StringVar(&baseURLFlag, "base-url", "", "provider API base URL")
 	pf.StringVar(&apiKeyFlag, "api-key", "", "provider API key")
 	pf.StringVarP(&modelFlag, "model", "m", "", "model id")
-	pf.StringVar(&promptFlag, "prompt-style", "", "prompt template: auto | aggressive | guarded")
+	pf.StringVar(&promptFlag, "prompt-style", "", "prompt template: auto | aggressive | relaxed | guarded")
 	pf.StringVar(&workflowFlag, "workflow", "", "workflow posture: attack | recon | audit | analysis | report")
 	pf.StringVar(&permissionFlag, "permission-mode", "", "permission mode: default | acceptEdits | bypassPermissions | plan")
 	pf.IntVar(&maxTurnsFlag, "max-turns", 0, "maximum model turns per prompt (default 100)")
@@ -89,6 +100,12 @@ func init() {
 	pf.StringVar(&sessionFlag, "session-id", "", "use a stable session id (for orchestrators)")
 	pf.StringVar(&cwdFlag, "cwd", "", "working directory")
 	pf.BoolVarP(&autoYesFlag, "yes", "y", false, "auto-approve risky tool confirmations where supported")
+	pf.StringVar(&fallbacksFlag, "fallbacks", "", "comma-separated fallback profile names tried on provider failure")
+	pf.BoolVar(&noRetryFlag, "no-retry", false, "disable agent-level automatic retries")
+	pf.IntVar(&retryMaxFlag, "retry-max", -1, "max agent retries per failed turn (default 3)")
+	pf.IntVar(&retryBaseFlag, "retry-base-ms", -1, "initial retry backoff in milliseconds (default 2000)")
+	pf.IntVar(&retryDelayFlag, "retry-max-delay-ms", -1, "max retry delay in milliseconds (default 60000)")
+	pf.IntVar(&providerRetry, "provider-retries", -1, "provider-level HTTP retries (default 0)")
 
 	rootCmd.AddCommand(versionCmd)
 	initConfigCmd()
@@ -100,24 +117,30 @@ func init() {
 
 func buildConfig() *cli.Config {
 	return &cli.Config{
-		Debug:          debugFlag,
-		Verbose:        verboseFlag,
-		PrintMode:      printModeFlag,
-		JSON:           jsonFlag,
-		Profile:        profileFlag,
-		Provider:       providerFlag,
-		BaseURL:        baseURLFlag,
-		APIKey:         apiKeyFlag,
-		Model:          modelFlag,
-		PromptStyle:    promptFlag,
-		Workflow:       workflowFlag,
-		PermissionMode: permissionFlag,
-		Cwd:            cwdFlag,
-		MaxTurns:       maxTurnsFlag,
-		ContextChars:   contextFlag,
-		TaskID:         taskFlag,
-		SessionID:      sessionFlag,
-		AutoApprove:    autoYesFlag,
+		Debug:           debugFlag,
+		Verbose:         verboseFlag,
+		PrintMode:       printModeFlag,
+		JSON:            jsonFlag,
+		Profile:         profileFlag,
+		Provider:        providerFlag,
+		BaseURL:         baseURLFlag,
+		APIKey:          apiKeyFlag,
+		Model:           modelFlag,
+		PromptStyle:     promptFlag,
+		Workflow:        workflowFlag,
+		PermissionMode:  permissionFlag,
+		Cwd:             cwdFlag,
+		MaxTurns:        maxTurnsFlag,
+		ContextChars:    contextFlag,
+		TaskID:          taskFlag,
+		SessionID:       sessionFlag,
+		AutoApprove:     autoYesFlag,
+		Fallbacks:       fallbacksFlag,
+		NoRetry:         noRetryFlag,
+		RetryMax:        retryMaxFlag,
+		RetryBaseMs:     retryBaseFlag,
+		RetryMaxDelayMs: retryDelayFlag,
+		ProviderRetries: providerRetry,
 	}
 }
 
@@ -134,6 +157,12 @@ func runRoot(cmd *cobra.Command, args []string) error {
 				promptText = strings.TrimSpace(string(data))
 				cfg.PrintMode = true
 			}
+		}
+	}
+
+	if !cfg.PrintMode && isTerminal(os.Stdin) && os.Getenv("AUTOPENTEST_NO_SETUP") == "" && needsSetup(cfg) {
+		if err := runSetupWizard(setupOptions{}, os.Stdin, os.Stdout); err != nil {
+			return err
 		}
 	}
 
@@ -193,4 +222,47 @@ func envDisabled(name string) bool {
 	default:
 		return false
 	}
+}
+
+// needsSetup reports whether no provider/profile, CLI flag or provider
+// environment is configured yet.
+func needsSetup(cfg *cli.Config) bool {
+	if cfg != nil && (strings.TrimSpace(cfg.Profile) != "" || strings.TrimSpace(cfg.Provider) != "" ||
+		strings.TrimSpace(cfg.APIKey) != "" || strings.TrimSpace(cfg.BaseURL) != "") {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv("API_PROVIDER")) != "" ||
+		strings.TrimSpace(os.Getenv("LLM_PROVIDER")) != "" ||
+		strings.TrimSpace(os.Getenv("AI_PROVIDER")) != "" {
+		return false
+	}
+	for _, env := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY"} {
+		if strings.TrimSpace(os.Getenv(env)) != "" {
+			return false
+		}
+	}
+	for _, spec := range provider.All() {
+		if spec.KeyEnv != "" && spec.KeyEnv != "OPENAI_API_KEY" && spec.KeyEnv != "ANTHROPIC_API_KEY" && strings.TrimSpace(os.Getenv(spec.KeyEnv)) != "" {
+			return false
+		}
+	}
+	scfg, err := settings.Load()
+	if err != nil {
+		return false
+	}
+	if len(scfg.Profiles) == 0 {
+		return true
+	}
+	if _, ok := scfg.Profiles[scfg.ActiveProfile]; !ok {
+		return true
+	}
+	return false
+}
+
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }

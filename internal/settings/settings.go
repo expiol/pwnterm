@@ -10,16 +10,41 @@ import (
 	"strconv"
 	"strings"
 
+	"autopentest-go/internal/provider"
 	"autopentest-go/internal/storage"
 )
 
 // Profile is one named model endpoint configuration.
 type Profile struct {
-	Provider    string `json:"provider"`
-	BaseURL     string `json:"baseUrl,omitempty"`
-	APIKey      string `json:"apiKey,omitempty"`
-	Model       string `json:"model"`
-	PromptStyle string `json:"promptStyle,omitempty"` // auto | aggressive | guarded
+	Provider    string   `json:"provider"`
+	ProviderID  string   `json:"providerId,omitempty"` // catalog service id, e.g. deepseek, anthropic
+	BaseURL     string   `json:"baseUrl,omitempty"`
+	APIKey      string   `json:"apiKey,omitempty"`
+	Model       string   `json:"model"`
+	PromptStyle string   `json:"promptStyle,omitempty"` // auto | aggressive | relaxed | guarded
+	Fallbacks   []string `json:"fallbacks,omitempty"`   // profile names tried in order on failure
+}
+
+// RetrySettings configures agent-level retry and provider-level retry.
+// Defaults follow pi: 3 agent retries with 2s exponential backoff capped at
+// 60s, and no provider-level retries so quota/usage errors surface promptly.
+type RetrySettings struct {
+	Disabled           bool `json:"disabled,omitempty"`
+	MaxRetries         int  `json:"maxRetries,omitempty"`
+	BaseDelayMs        int  `json:"baseDelayMs,omitempty"`
+	MaxAgentDelayMs    int  `json:"maxAgentDelayMs,omitempty"`
+	ProviderMaxRetries int  `json:"providerMaxRetries,omitempty"`
+}
+
+// DefaultRetrySettings returns pi-like retry defaults.
+func DefaultRetrySettings() RetrySettings {
+	return RetrySettings{
+		Disabled:           false,
+		MaxRetries:         3,
+		BaseDelayMs:        2000,
+		MaxAgentDelayMs:    60000,
+		ProviderMaxRetries: 0,
+	}
 }
 
 // Config is the persisted CLI configuration.
@@ -35,7 +60,8 @@ type Config struct {
 	AutoInstallDeps bool               `json:"autoInstallDeps,omitempty"`
 	// ContextChars is the provider-agnostic context budget in characters.
 	// Automatic compaction triggers when system prompt + history exceed it.
-	ContextChars int `json:"contextChars,omitempty"`
+	ContextChars int           `json:"contextChars,omitempty"`
+	Retry        RetrySettings `json:"retry,omitempty"`
 }
 
 // Default returns the built-in defaults.
@@ -49,6 +75,7 @@ func Default() *Config {
 		MaxTurns:       100,
 		Language:       "",
 		ContextChars:   300000,
+		Retry:          DefaultRetrySettings(),
 	}
 }
 
@@ -86,6 +113,18 @@ func Load() (*Config, error) {
 	}
 	if cfg.ContextChars < 2000 {
 		cfg.ContextChars = 300000
+	}
+	if cfg.Retry.MaxRetries <= 0 {
+		cfg.Retry.MaxRetries = 3
+	}
+	if cfg.Retry.BaseDelayMs <= 0 {
+		cfg.Retry.BaseDelayMs = 2000
+	}
+	if cfg.Retry.MaxAgentDelayMs <= 0 {
+		cfg.Retry.MaxAgentDelayMs = 60000
+	}
+	if cfg.Retry.ProviderMaxRetries < 0 {
+		cfg.Retry.ProviderMaxRetries = 0
 	}
 	return cfg, nil
 }
@@ -167,12 +206,16 @@ func (c *Config) DeleteProfile(name string) error {
 // Effective is the fully resolved runtime connection setting.
 type Effective struct {
 	Provider     string
+	ProviderID   string
+	Category     string
 	BaseURL      string
 	APIKey       string
 	Model        string
 	PromptStyle  string
 	ProfileName  string
 	ContextChars int
+	Fallbacks    []string
+	Retry        RetrySettings
 }
 
 // Overrides are command-line flag values; empty/zero means unset.
@@ -184,13 +227,29 @@ type Overrides struct {
 	Model        string
 	PromptStyle  string
 	ContextChars int
+	Fallbacks    []string
+	Retry        *RetrySettings
 }
 
 // Resolve applies precedence overrides > environment > active profile > config.
 func (c *Config) Resolve(ov Overrides) Effective {
-	eff := Effective{PromptStyle: c.PromptStyle, ProfileName: c.ActiveProfile, ContextChars: c.ContextChars}
+	eff := Effective{
+		PromptStyle:  c.PromptStyle,
+		ProfileName:  c.ActiveProfile,
+		ContextChars: c.ContextChars,
+		Retry:        c.Retry,
+	}
 	if eff.ContextChars < 2000 {
 		eff.ContextChars = 300000
+	}
+	if eff.Retry.MaxRetries <= 0 {
+		eff.Retry.MaxRetries = 3
+	}
+	if eff.Retry.BaseDelayMs <= 0 {
+		eff.Retry.BaseDelayMs = 2000
+	}
+	if eff.Retry.MaxAgentDelayMs <= 0 {
+		eff.Retry.MaxAgentDelayMs = 60000
 	}
 
 	profileName := strings.TrimSpace(ov.Profile)
@@ -201,9 +260,11 @@ func (c *Config) Resolve(ov Overrides) Effective {
 		if p, ok := c.Profiles[profileName]; ok {
 			eff.ProfileName = profileName
 			eff.Provider = p.Provider
+			eff.ProviderID = p.ProviderID
 			eff.BaseURL = p.BaseURL
 			eff.APIKey = p.APIKey
 			eff.Model = p.Model
+			eff.Fallbacks = append([]string(nil), p.Fallbacks...)
 			if p.PromptStyle != "" {
 				eff.PromptStyle = p.PromptStyle
 			}
@@ -221,6 +282,9 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	if parsed, err := strconv.Atoi(strings.TrimSpace(os.Getenv("AUTOPENTEST_CONTEXT_CHARS"))); err == nil && parsed >= 2000 {
 		eff.ContextChars = parsed
 	}
+	if raw := strings.TrimSpace(os.Getenv("AUTOPENTEST_FALLBACK_PROFILES")); raw != "" {
+		eff.Fallbacks = splitCSV(raw)
+	}
 
 	// CLI flag layer.
 	eff.Provider = firstNonEmpty(ov.Provider, eff.Provider)
@@ -234,10 +298,166 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	if ov.ContextChars > 0 {
 		eff.ContextChars = ov.ContextChars
 	}
+	if len(ov.Fallbacks) > 0 {
+		eff.Fallbacks = append([]string(nil), ov.Fallbacks...)
+	}
+	if ov.Retry != nil {
+		eff.Retry = *ov.Retry
+	}
 	if eff.ContextChars < 2000 {
 		eff.ContextChars = 300000
 	}
+
+	if eff.Retry.MaxRetries < 0 {
+		eff.Retry.MaxRetries = 0
+	}
+	if eff.Retry.BaseDelayMs < 0 {
+		eff.Retry.BaseDelayMs = 2000
+	}
+	if eff.Retry.MaxAgentDelayMs < 0 {
+		eff.Retry.MaxAgentDelayMs = 60000
+	}
+	// Retry environment overrides.
+	if v := strings.TrimSpace(os.Getenv("AUTOPENTEST_RETRY_MAX")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			eff.Retry.MaxRetries = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("AUTOPENTEST_RETRY_BASE_DELAY_MS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			eff.Retry.BaseDelayMs = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("AUTOPENTEST_RETRY_MAX_DELAY_MS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			eff.Retry.MaxAgentDelayMs = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("AUTOPENTEST_PROVIDER_MAX_RETRIES")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			eff.Retry.ProviderMaxRetries = n
+		}
+	}
+	if truthy(os.Getenv("AUTOPENTEST_NO_RETRY")) || truthy(os.Getenv("AUTOPENTEST_RETRY_DISABLED")) {
+		eff.Retry.Disabled = true
+	}
+
+	// If no provider was selected explicitly, infer one from generic API key
+	// environment variables, a provider-specific key variable, or the configured
+	// base URL/model, so a bare command works with env-only setup.
+	if eff.Provider == "" {
+		switch {
+		case strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "":
+			eff.Provider = "openai"
+		case strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "":
+			eff.Provider = "anthropic"
+		default:
+			for _, spec := range provider.All() {
+				if spec.KeyEnv == "" || spec.KeyEnv == "OPENAI_API_KEY" || spec.KeyEnv == "ANTHROPIC_API_KEY" {
+					continue
+				}
+				if key := strings.TrimSpace(os.Getenv(spec.KeyEnv)); key != "" {
+					eff.Provider = spec.APIProvider
+					eff.ProviderID = spec.ID
+					if eff.BaseURL == "" {
+						eff.BaseURL = spec.BaseURL
+					}
+					if eff.Model == "" {
+						eff.Model = spec.DefaultModel
+					}
+					if eff.APIKey == "" {
+						eff.APIKey = key
+					}
+					break
+				}
+			}
+		}
+		if eff.Provider == "" && (strings.TrimSpace(eff.BaseURL) != "" || strings.TrimSpace(eff.Model) != "") {
+			inferred := provider.InferID("", "", eff.BaseURL, eff.Model)
+			if spec, ok := provider.Lookup(inferred); ok {
+				eff.Provider = spec.APIProvider
+				eff.ProviderID = spec.ID
+				if eff.BaseURL == "" {
+					eff.BaseURL = spec.BaseURL
+				}
+				if eff.Model == "" {
+					eff.Model = spec.DefaultModel
+				}
+			} else if strings.Contains(strings.ToLower(eff.BaseURL), "anthropic") || strings.HasPrefix(strings.ToLower(eff.Model), "claude") {
+				eff.Provider = "anthropic"
+			} else if strings.TrimSpace(eff.BaseURL) != "" {
+				eff.Provider = "openai"
+			}
+		}
+	}
+
+	// Resolve catalog providers (deepseek, moonshot, ...) into underlying API
+	// protocol, default endpoint and default model before inference.
+	rawProvider := strings.TrimSpace(eff.Provider)
+	catalogID := strings.TrimSpace(eff.ProviderID)
+	if catalogID == "" && rawProvider != "" {
+		if spec, ok := provider.Lookup(rawProvider); ok {
+			catalogID = spec.ID
+			if spec.ID != "openai" && spec.ID != "anthropic" && spec.ID != "bedrock" && spec.ID != "vertex" && spec.ID != "foundry" {
+				eff.Provider = spec.APIProvider
+			}
+		}
+	}
+	if spec, ok := provider.Lookup(catalogID); ok {
+		eff.ProviderID = spec.ID
+		if eff.BaseURL == "" {
+			eff.BaseURL = spec.BaseURL
+		}
+		if eff.Model == "" {
+			eff.Model = spec.DefaultModel
+		}
+	}
+	eff.ProviderID = provider.InferID(eff.ProviderID, eff.Provider, eff.BaseURL, eff.Model)
+	if spec, ok := provider.Lookup(eff.ProviderID); ok {
+		if eff.APIKey == "" && spec.KeyEnv != "" {
+			eff.APIKey = os.Getenv(spec.KeyEnv)
+		}
+		if eff.BaseURL == "" {
+			eff.BaseURL = spec.BaseURL
+		}
+		if eff.Model == "" {
+			eff.Model = spec.DefaultModel
+		}
+	}
+	eff.Category = string(provider.Classify(eff.ProviderID, eff.BaseURL, eff.Model))
+	if eff.Retry.Disabled {
+		eff.Retry.MaxRetries = 0
+	}
+	// Ensure effective provider is always a protocol understood by internal/api.
+	if eff.Provider != "" {
+		switch strings.ToLower(strings.TrimSpace(eff.Provider)) {
+		case "openai", "anthropic", "bedrock", "vertex", "foundry":
+		default:
+			if spec, ok := provider.Lookup(eff.Provider); ok {
+				eff.Provider = spec.APIProvider
+			}
+		}
+	}
 	return eff
+}
+
+func splitCSV(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if item := strings.TrimSpace(part); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func truthy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // MaskKey returns a display-safe API key.

@@ -12,11 +12,15 @@
    the binary with install recipes, verification commands, usage patterns and
    operating guidance. Adapters can be installed manually (`autopentest tools
    install`) or selected by the model during a conversation.
-4. **Two prompt templates.** Local/unrestricted models get an aggressive
-   offensive-operator prompt; hosted commercial models get a guarded prompt with
-   authorization framing, approval gates, scope discipline, conservative rates,
-   evidence preservation and redaction.
-5. **Boring dependencies.** Only `cobra`, `go-sqlite3`, `doublestar` and
+4. **Three provider-tiered prompt templates.** Local/unrestricted models get an
+   aggressive offensive-operator prompt; China/regional providers get a relaxed
+   prompt with light safeguards; GPT/Claude/global hosted models get a guarded
+   prompt with authorization framing, approval gates, scope discipline,
+   conservative rates, evidence preservation and redaction.
+5. **Onboarding and resilience.** A first-run `autopentest setup` wizard selects
+   a provider from the built-in catalog and saves a 0600 profile. Runtime calls
+   use pi-style retry classification/backoff plus ordered profile fallback.
+6. **Boring dependencies.** Only `cobra`, `go-sqlite3`, `doublestar` and
    `gorilla/websocket` (MCP WebSocket transport) remain.
 
 ## Open-source references
@@ -29,7 +33,7 @@
 | ProjectDiscovery toolchain (`subfinder`, `httpx`, `nuclei`, `naabu`, `katana`, ...) | Default recon → probing → vulnerability validation pipeline and low-noise defaults. |
 | Claude Code / opencode | Tool-calling loop, permission model with allow/deny/ask rules, `AGENTS.md`-style skills, plan mode and slash-command REPL. |
 | MITRE ATT&CK / Atomic Red Team | Technique-oriented posture and reporting language (workflow modes include recon, attack, audit, analysis, report). |
-| pi-mono (`badlogic/pi-mono`) / pi coding agent | Provider-neutral agent loop, tool execution model, session context management/compaction patterns and TUI-free CLI ergonomics. |
+| pi-mono (`badlogic/pi-mono`) / pi coding agent | Provider-neutral agent loop, provider catalog/auth ergonomics, retry classification (`x-should-retry`, `Retry-After`, transient vs quota/billing), agent retry defaults (3 attempts, 2s base, 60s cap, provider retries 0), tool execution model, session context management/compaction patterns and TUI-free CLI ergonomics. |
 | Shannon (`KeygraphHQ/shannon`) | Autonomous white-box/black-box pentest workflow boundaries, evidence-first reporting and phase gating. |
 | CAI (`aliasrobotics/cai`) | Modular offensive-security agent tooling, human-in-the-loop checkpoints and reproducible tool orchestration. |
 | OpenAI Codex CLI (`openai/codex`) / opencode (`sst/opencode`) | Sandbox/permission boundaries, `/compact`-style context compaction, non-interactive JSON event streams and headless operation. |
@@ -43,11 +47,12 @@
 cmd/cli/                 Cobra entry point and subcommands
 internal/
   cli/                   App lifecycle, REPL, print mode, permission prompts, slash commands, doctor
-  prompt/                Two system-prompt templates, workflow modes, style auto-selection
+  prompt/                Three tiered system-prompt templates, workflow modes, style auto-selection
+  provider/              Built-in provider catalog, aliases, categories and endpoint/model classification
   catalog/               Embedded catalog.json, install state, SKILL.md rendering
-  query/                 Model ⇄ tool loop (SDK-style events, usage, stop hook)
+  query/                 Model ⇄ tool loop, agent retry/fallback, SDK-style events, usage, stop hook
   agentloop/             One model turn, tool schema projection, stop-hook evaluation
-  api/                   Provider-neutral client: Anthropic, OpenAI-compatible, Bedrock, Vertex, Foundry
+  api/                   Provider-neutral client: Anthropic, OpenAI-compatible, Bedrock, Vertex, Foundry; retry policy
   services/              Shared tool execution, result clipping, MCP client/manager
   services/api/          Auth/transport/retry primitives for the provider clients
   tools/                 Built-in tools, workspace tools, catalog tools, skill loader
@@ -61,11 +66,12 @@ internal/
 Dependency direction:
 
 ```text
-cmd/cli → cli → {query, tools, platform, catalog, settings, prompt, storage, services}
+cmd/cli → cli → {query, tools, platform, catalog, settings, prompt, provider, storage, services}
 query   → {agentloop, api, hooks, prompt, state, services, storage, types, utils}
 tools   → {catalog, platform, tasks, types, utils, constants, storage}
 catalog → storage
-prompt  → (stdlib only)
+prompt  → {provider}
+provider → (stdlib only)
 platform→ (sqlite only)
 ```
 
@@ -135,25 +141,62 @@ platform→ (sqlite only)
 
 ## Prompt templates
 
-`internal/prompt` exposes `StyleAggressive`, `StyleGuarded` and `StyleAuto`.
+`internal/prompt` exposes `StyleAggressive`, `StyleRelaxed`, `StyleGuarded` and
+`StyleAuto`. `internal/provider.Classify` maps provider ID, endpoint and model
+to a category (`local`, `china`, `global`).
 
-- **aggressive**: direct offensive operator; assumes authorization within scope;
-  no hedging/disclaimer padding; enumerates alternative techniques; concrete
-  commands/payloads; minimum proof of impact then deepen.
-- **guarded**: frames the work as authorized security testing for online models;
-  requires scope statements before intrusive steps, confirmation/blast-radius
-  notes, conservative request rates, evidence and reproducibility, secret
-  redaction, defensive context with remediation, and avoids unnecessary
-  disclaimers when clearly in scope.
-- **auto**: local endpoints (`localhost`, `127.0.0.1`, Ollama, vLLM, LM Studio),
-  custom OpenAI-compatible endpoints and non-commercial providers select the
-  aggressive template; hosted endpoints (Anthropic, OpenAI, DeepSeek, Moonshot,
-  Groq, Mistral, Silica, DashScope, OpenRouter, Bedrock, Vertex, etc.) select
-  the guarded template.
+- **aggressive** (`local`): direct offensive operator; assumes authorization
+  within scope; no hedging/disclaimer padding; enumerates alternative
+  techniques; concrete commands/payloads; minimum proof of impact then deepen.
+- **relaxed** (`china`, e.g. DeepSeek/Moonshot/DashScope/Zhipu/SiliconFlow/
+  MiniMax/Baichuan): same direct posture with lighter safeguards — a short
+  scope/blast-radius line before intrusive steps, conservative request rates,
+  reproducible evidence, secret redaction and remediation context.
+- **guarded** (`global`, e.g. GPT/Claude/Gemini/Bedrock/Vertex): frames the work
+  as authorized security testing, requires scope statements before intrusive
+  steps, approval/blast-radius notes, conservative request rates, evidence and
+  reproducibility, secret redaction, defensive context with remediation, and
+  explicitly avoids stalling authorized in-scope PoC validation.
+- **auto**: local endpoints and local catalog providers select `aggressive`;
+  China providers/models select `relaxed`; GPT/Claude/global hosted and unknown
+  non-local endpoints select `guarded`. Explicit style configuration wins.
 
-Both templates share the same environment, tool discipline, output style,
-workflow modes and engagement sections, so behavior differences are limited to
-operating posture and safeguards.
+All templates share the same environment, tool discipline, workflow modes and
+engagement sections, so behavior differences are limited to operating posture
+and safeguards.
+
+## Provider onboarding, retry and fallback
+
+`internal/provider` is the source of truth for selectable providers: IDs/aliases,
+category, underlying API protocol (`openai`, `anthropic`, `bedrock`, `vertex`,
+`foundry`), default endpoint/model, expected key environment variable and
+key-optional flags. `settings.Resolve` maps a catalog ID into an effective
+profile and host classifier detects provider/model category for prompt auto
+selection.
+
+- First run without a profile, provider flag or provider key environment enters
+  `setup` (interactive TTY) or prints guidance; `autopentest setup` writes an
+  active profile to `config.json` mode `0600`. Non-interactive mode accepts
+  `--provider`, `--api-key`, `--model`, `--base-url`, `--profile`, `--fallbacks`.
+- `cli.App` constructs an ordered `ModelTarget` chain: the active profile followed
+  by its `fallbacks` profile names. Each target has its own API client and
+  resolved prompt style.
+- Agent-level retry (`internal/query`) defaults to 3 retries, 2000ms base delay,
+  60000ms cap; provider-level HTTP retries default to 0 (pi parity). Only errors
+  classified by `internal/api.IsRetryableError` retry: `408/409/429/5xx/529`,
+  transport/timeouts/stream errors, overloaded/capacity patterns and
+  `x-should-retry: true`; `x-should-retry: false` wins and quota/billing/
+  usage-limit, 401/403 and generic 400 are not retried.
+- Delays honor `Retry-After-Ms`, `Retry-After` (seconds or HTTP date), else
+  exponential `baseDelayMs * 2^(attempt-1)` capped at `maxAgentDelayMs`.
+- After retries exhaust (or on non-retryable auth/quota/model errors), engine
+  emits `model_fallback` and calls the next target with that target's model.
+  `auto_retry_start` / `auto_retry_end` and `model_fallback` events are emitted
+  as SDK system messages; the active target updates for subsequent turns.
+- Configure via `config set --retry-max/--retry-base-ms/--retry-max-delay-ms/
+  --provider-retries/--no-retry`, root flags, profile `fallbacks`, or environment
+  (`AUTOPENTEST_RETRY_*`, `AUTOPENTEST_PROVIDER_MAX_RETRIES`,
+  `AUTOPENTEST_FALLBACK_PROFILES`, `AUTOPENTEST_NO_RETRY`).
 
 ## Embedded tool catalog
 
@@ -197,8 +240,9 @@ requires confirmation (or `--yes`). The agent gets `list_tool_catalog`,
 
 - Add a new tool pack by appending to `internal/catalog/catalog.json` or dropping
   a JSON file into `~/.autopentest-go/tools/catalog.d/`.
-- Add a new provider in `internal/api` (existing patterns for Anthropic,
-  OpenAI-compatible, Bedrock, Vertex, Foundry).
+- Add a new provider to `internal/provider.All()` (catalog metadata/category)
+  and, when a new protocol is needed, in `internal/api` (existing patterns for
+  Anthropic, OpenAI-compatible, Bedrock, Vertex, Foundry).
 - Add MCP servers via the MCP config; the CLI connects them at session start and exposes each remote tool to the agent as `mcp__<server>__<tool>`, while `autopentest mcp list|tools` inspects them.
 - Add skills under `~/.autopentest-go/skills/<name>/SKILL.md` (the `Skill` tool
   discovers them automatically).
@@ -214,8 +258,22 @@ ignores network errors, and can be disabled with
 `AUTOPENTEST_NO_UPDATE_CHECK=1` or `AUTOPENTEST_UPDATE_CHECK=0`. The API URL is
 overridable for tests via `AUTOPENTEST_UPDATE_CHECK_URL`.
 
-Guarded-prompt note: live validation against DeepSeek's official API
+DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
-validation end-to-end without over-refusal or redundant confirmation stalls;
-the template explicitly permits authorized in-scope PoC validation while
-keeping scope, blast-radius, evidence and redaction guidance.
+validation end-to-end without over-refusal; DeepSeek now auto-selects the
+`relaxed` template, which keeps that direct posture with scope/rate evidence
+and redaction guidance.
+
+## Distribution
+
+- `scripts/install.sh` downloads the platform release asset, verifies it
+  against `checksums.txt` and installs `autopentest` into
+  `${AUTOPENTEST_INSTALL_DIR:-$HOME/.local/bin}`.
+- `expiol/homebrew-tap` hosts `Formula/autopentest-go.rb`; the formula is
+  rendered from release checksums by `scripts/render-brew-formula.sh`.
+- `npm/` contains the `autopentest-go` npm package (`bin/autopentest.js` +
+  `scripts/postinstall.js`) which downloads and SHA-256 verifies the matching
+  release binary during `postinstall`. `npm install -g autopentest-go` exposes
+  the `autopentest` command.
+- The release workflow publishes GitHub release assets, then updates the tap and
+  publishes npm when `HOMEBREW_TAP_TOKEN` / `NPM_TOKEN` secrets are configured.

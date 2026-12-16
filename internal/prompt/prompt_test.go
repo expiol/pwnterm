@@ -17,9 +17,10 @@ func TestResolveStyleAutoDetectsHostedAndLocal(t *testing.T) {
 		{"local vllm", "openai", "http://127.0.0.1:8000/v1", "deepseek-r1", StyleAggressive},
 		{"anthropic hosted", "anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4", StyleGuarded},
 		{"openai hosted", "openai", "https://api.openai.com/v1", "gpt-4o", StyleGuarded},
-		{"deepseek hosted", "openai", "https://api.deepseek.com/v1", "deepseek-flash", StyleGuarded},
-		{"moonshot hosted", "openai", "https://api.moonshot.cn/v1", "kimi-k2", StyleGuarded},
-		{"custom openai compat", "openai", "https://llm.internal.example/v1", "my-model", StyleAggressive},
+		{"deepseek hosted", "openai", "https://api.deepseek.com/v1", "deepseek-flash", StyleRelaxed},
+		{"moonshot hosted", "openai", "https://api.moonshot.cn/v1", "kimi-k2", StyleRelaxed},
+		{"qwen on openrouter", "openai", "https://openrouter.ai/api/v1", "qwen/qwen-max", StyleRelaxed},
+		{"custom openai compat", "openai", "https://llm.internal.example/v1", "my-model", StyleGuarded},
 	}
 	for _, tc := range cases {
 		got, _ := ResolveStyle("auto", tc.provider, tc.baseURL, tc.model)
@@ -35,6 +36,18 @@ func TestBuildAggressiveTemplateAvoidsHedgingAndKeepsOffensivePosture(t *testing
 		if !strings.Contains(out, want) {
 			t.Fatalf("aggressive prompt missing %q", want)
 		}
+	}
+}
+
+func TestBuildRelaxedTemplateIsOpenButScoped(t *testing.T) {
+	out := Build(Options{Style: StyleRelaxed, Cwd: "/tmp", Platform: "linux", Shell: "/bin/sh"})
+	for _, want := range []string{"relaxed template", "primary offensive operator", "authorized", "scope", "evidence", "redact", "remediation", "do not stall"} {
+		if !strings.Contains(strings.ToLower(out), strings.ToLower(want)) {
+			t.Fatalf("relaxed prompt missing %q", want)
+		}
+	}
+	if strings.Contains(out, "guarded template") {
+		t.Fatal("relaxed prompt should not use guarded template heading")
 	}
 }
 

@@ -31,24 +31,30 @@ import (
 
 // Config holds CLI runtime options (flags + derived configuration).
 type Config struct {
-	Debug          bool
-	Verbose        bool
-	PrintMode      bool
-	JSON           bool
-	Profile        string
-	Provider       string
-	BaseURL        string
-	APIKey         string
-	Model          string
-	PromptStyle    string
-	Workflow       string
-	PermissionMode string
-	Cwd            string
-	MaxTurns       int
-	ContextChars   int
-	TaskID         string
-	SessionID      string
-	AutoApprove    bool
+	Debug           bool
+	Verbose         bool
+	PrintMode       bool
+	JSON            bool
+	Profile         string
+	Provider        string
+	BaseURL         string
+	APIKey          string
+	Model           string
+	PromptStyle     string
+	Workflow        string
+	PermissionMode  string
+	Cwd             string
+	MaxTurns        int
+	ContextChars    int
+	TaskID          string
+	SessionID       string
+	AutoApprove     bool
+	Fallbacks       string
+	NoRetry         bool
+	RetryMax        int
+	RetryBaseMs     int
+	RetryMaxDelayMs int
+	ProviderRetries int
 }
 
 // App is the long-lived CLI session.
@@ -165,7 +171,7 @@ func (a *App) Initialize() error {
 // reloadRuntime resolves effective provider/model/prompt settings and rebuilds
 // the API client.
 func (a *App) reloadRuntime() error {
-	eff := a.settings.Resolve(settings.Overrides{
+	ov := settings.Overrides{
 		Profile:      a.config.Profile,
 		Provider:     a.config.Provider,
 		BaseURL:      a.config.BaseURL,
@@ -173,7 +179,37 @@ func (a *App) reloadRuntime() error {
 		Model:        a.config.Model,
 		PromptStyle:  a.config.PromptStyle,
 		ContextChars: a.config.ContextChars,
-	})
+	}
+	if strings.TrimSpace(a.config.Fallbacks) != "" {
+		for _, part := range strings.Split(a.config.Fallbacks, ",") {
+			if item := strings.TrimSpace(part); item != "" {
+				ov.Fallbacks = append(ov.Fallbacks, item)
+			}
+		}
+	}
+	if a.config.NoRetry || a.config.RetryMax >= 0 || a.config.RetryBaseMs >= 0 || a.config.RetryMaxDelayMs >= 0 || a.config.ProviderRetries >= 0 {
+		retry := a.settings.Retry
+		if !retry.Disabled && retry.MaxRetries == 0 {
+			retry = settings.DefaultRetrySettings()
+		}
+		if a.config.NoRetry {
+			retry.Disabled = true
+		}
+		if a.config.RetryMax >= 0 {
+			retry.MaxRetries = a.config.RetryMax
+		}
+		if a.config.RetryBaseMs >= 0 {
+			retry.BaseDelayMs = a.config.RetryBaseMs
+		}
+		if a.config.RetryMaxDelayMs >= 0 {
+			retry.MaxAgentDelayMs = a.config.RetryMaxDelayMs
+		}
+		if a.config.ProviderRetries >= 0 {
+			retry.ProviderMaxRetries = a.config.ProviderRetries
+		}
+		ov.Retry = &retry
+	}
+	eff := a.settings.Resolve(ov)
 	provider := api.ResolveProvider(eff.Provider)
 	eff.Provider = provider
 	if eff.BaseURL == "" {
@@ -187,15 +223,15 @@ func (a *App) reloadRuntime() error {
 	if eff.Model == "" {
 		eff.Model = api.DefaultModelForProvider(provider)
 	}
-	style, why := prompt.ResolveStyle(eff.PromptStyle, provider, eff.BaseURL, eff.Model)
+	providerKey := eff.ProviderID
+	if providerKey == "" {
+		providerKey = eff.Provider
+	}
+	style, why := prompt.ResolveStyle(eff.PromptStyle, providerKey, eff.BaseURL, eff.Model)
 	a.effective = eff
 	a.style = style
 	a.styleWhy = why
-	a.apiClient = api.NewClient(api.Config{
-		Provider: provider,
-		APIKey:   eff.APIKey,
-		BaseURL:  eff.BaseURL,
-	})
+	a.apiClient = a.newAPIClient(eff)
 	if a.config.PromptStyle != "" {
 		a.settings.PromptStyle = a.config.PromptStyle
 	}
@@ -212,6 +248,71 @@ func (a *App) reloadRuntime() error {
 		a.settings.ContextChars = a.config.ContextChars
 	}
 	return nil
+}
+
+func (a *App) newAPIClient(eff settings.Effective) *api.Client {
+	return api.NewClient(api.Config{
+		Provider:   api.ResolveProvider(eff.Provider),
+		APIKey:     eff.APIKey,
+		BaseURL:    eff.BaseURL,
+		MaxRetries: eff.Retry.ProviderMaxRetries,
+	})
+}
+
+func (a *App) retryPolicy() query.RetryPolicy {
+	r := a.effective.Retry
+	if r.Disabled || r.MaxRetries <= 0 {
+		return query.RetryPolicy{Enabled: false}
+	}
+	return query.RetryPolicy{
+		Enabled:    true,
+		MaxRetries: r.MaxRetries,
+		BaseDelay:  time.Duration(r.BaseDelayMs) * time.Millisecond,
+		MaxDelay:   time.Duration(r.MaxAgentDelayMs) * time.Millisecond,
+	}
+}
+
+// buildModelTargets returns the active profile followed by configured fallback
+// profiles, each with its own API client and prompt style.
+func (a *App) buildModelTargets() []query.ModelTarget {
+	var targets []query.ModelTarget
+	seen := map[string]bool{}
+	add := func(eff settings.Effective) {
+		if eff.Provider == "" && eff.BaseURL == "" {
+			return
+		}
+		key := eff.Provider + "|" + eff.BaseURL + "|" + eff.Model
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		pk := eff.ProviderID
+		if pk == "" {
+			pk = eff.Provider
+		}
+		style, _ := prompt.ResolveStyle(eff.PromptStyle, pk, eff.BaseURL, eff.Model)
+		targets = append(targets, query.ModelTarget{
+			ProfileName: eff.ProfileName,
+			Provider:    eff.Provider,
+			ProviderID:  eff.ProviderID,
+			BaseURL:     eff.BaseURL,
+			Model:       eff.Model,
+			PromptStyle: string(style),
+			Caller:      a.newAPIClient(eff),
+		})
+	}
+	add(a.effective)
+	for _, name := range a.effective.Fallbacks {
+		name = strings.TrimSpace(name)
+		if name == "" || name == a.effective.ProfileName {
+			continue
+		}
+		if _, ok := a.settings.Profiles[name]; !ok {
+			continue
+		}
+		add(a.settings.Resolve(settings.Overrides{Profile: name}))
+	}
+	return targets
 }
 
 // rebuildEngine re-registers tools and creates a fresh query engine from the
@@ -262,6 +363,8 @@ func (a *App) rebuildEngine() error {
 		CatalogSummary:     catalogSummary,
 		ContextBudgetChars: a.effective.ContextChars,
 		UserSpecifiedModel: a.effective.Model,
+		ModelTargets:       a.buildModelTargets(),
+		RetryPolicy:        a.retryPolicy(),
 		GetAppState: func() *types.AppState {
 			appState := &types.AppState{MainLoopModel: a.effective.Model}
 			if a.permissionManager != nil {
@@ -391,6 +494,8 @@ func (a *App) newSubAgentRunner() tools.AgentRunner {
 			ContextBudgetChars: a.effective.ContextChars,
 			AppendSystemPrompt: prompt.SubAgentPrompt,
 			UserSpecifiedModel: a.effective.Model,
+			ModelTargets:       a.buildModelTargets(),
+			RetryPolicy:        a.retryPolicy(),
 			GetAppState: func() *types.AppState {
 				appState := &types.AppState{MainLoopModel: a.effective.Model}
 				if a.permissionManager != nil {

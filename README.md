@@ -22,16 +22,17 @@ Most agent CLIs are built for coding tasks. AutoPentest Go is built around the w
 - **Task-scoped execution** — every engagement is a task with a goal, authorized scope, assets, findings, evidence, traffic, reports and an exploration graph in local SQLite.
 - **Real tooling, not just chat** — the agent runs shell commands, HTTP requests and installed security tools, and records reproducible findings through workspace tools.
 - **Embedded adapter catalog** — 40 common red-team tool packs with operating guidance, install recipes, verification commands and safe usage patterns. Choose them manually or let the model recommend and install adapters during the conversation.
-- **Two prompt templates** — `aggressive` for local/unrestricted models and `guarded` for commercial online models, selected automatically from the endpoint/model.
+- **Three provider-tiered prompt templates** — `aggressive` for local/unrestricted models, `relaxed` for China/regional providers (DeepSeek/Kimi/Qwen/GLM/...), and `guarded` for GPT/Claude and other global hosted models, selected automatically.
+- **Provider onboarding, retry and fallback** — `autopentest setup` wizard, pi-style retry/backoff (`Retry-After`, `x-should-retry`, exponential delays), quota/auth/model fallback across ordered profiles, and provider-level HTTP retries.
 - **Built for long engagements** — 300k-character context budget with automatic compaction, preserved `tool_use`/`tool_result` pairing, workspace-authoritative summaries and manual `/compact` control.
 - **Operator control** — permission modes, shell safety policy, approval gates for risky actions, scope expansion confirmation and plan mode.
 - **Extensible** — MCP server tool bridge, OpenAI-compatible providers, built-in skills, progressive skill loading, sub-agents and goal mode.
 
 ## See it in action
 
-### Dual prompt templates
+### Provider-tiered prompt templates
 
-`prompt-style=auto` detects local endpoints and self-hosted models (Ollama, vLLM, LM Studio, llama.cpp), and selects the guarded template for hosted commercial endpoints such as Anthropic, OpenAI, DeepSeek, Moonshot, Groq, Mistral, Bedrock, Vertex and others.
+`prompt-style=auto` detects local endpoints and self-hosted models (Ollama, vLLM, LM Studio, llama.cpp) → `aggressive`; China/regional providers and model families (DeepSeek, Moonshot/Kimi, DashScope/Qwen, Zhipu/GLM, SiliconFlow, MiniMax, Baichuan, and Qwen/DeepSeek via gateways) → `relaxed`; GPT/Claude/Gemini/Groq/Mistral/Bedrock/Vertex and other global hosted models → `guarded`.
 
 ![Prompt templates](docs/assets/prompt-templates.svg)
 
@@ -49,40 +50,43 @@ autopentest tools ai "external web assessment: subdomains, live hosts, vuln vali
 
 ## Install
 
-Requires **Go 1.26+** for building from source. Release binaries are published for macOS, Linux and Windows.
+One-line install (macOS / Linux; downloads the matching release binary and verifies SHA-256):
 
 ```bash
-git clone https://github.com/expiol/autopentest-go.git
-cd autopentest-go
-make cli            # produces ./autopentest
-# or
+curl -fsSL https://raw.githubusercontent.com/expiol/autopentest-go/main/scripts/install.sh | sh
+```
+
+Homebrew tap:
+
+```bash
+brew tap expiol/tap
+brew install autopentest-go
+```
+
+npm package (downloads and verifies the platform binary during postinstall):
+
+```bash
+npm install -g autopentest-go
+```
+
+From source (requires Go 1.26+), or download an asset from [GitHub Releases](https://github.com/expiol/autopentest-go/releases/latest):
+
+```bash
 go install ./cmd/cli
+# or: make cli
 ```
 
-Or download a prebuilt binary from [GitHub Releases](https://github.com/expiol/autopentest-go/releases/latest):
-
-```bash
-# macOS Apple Silicon example — replace the asset name for your OS/arch
-curl -L -o autopentest \
-  https://github.com/expiol/autopentest-go/releases/latest/download/autopentest-darwin-arm64
-chmod +x autopentest
-./autopentest version
-```
+All three package channels expose the same bare command: `autopentest`. On first run without configuration it enters the provider onboarding wizard (`autopentest setup`) instead of failing with a missing API key.
 
 ## Quick start
 
 ```bash
-# 1. Configure a provider profile
-# Local / self-hosted (auto selects the aggressive template)
-autopentest config set --profile local \
-  --provider openai --base-url http://127.0.0.1:11434/v1 \
-  --model qwen2.5-coder --prompt-style auto --default
-
-# Hosted commercial example (DeepSeek official OpenAI-compatible API)
-autopentest config set --profile deepseek \
-  --provider openai --base-url https://api.deepseek.com/v1 \
-  --api-key "$DEEPSEEK_API_KEY" --model deepseek-flash \
-  --prompt-style auto --default
+# 1. Onboard a provider (interactive wizard: local / China / global list)
+autopentest setup
+# Non-interactive examples:
+autopentest setup --provider deepseek --api-key "$DEEPSEEK_API_KEY" --yes
+autopentest setup --provider ollama --profile local --yes
+autopentest setup --list
 
 # 2. Browse and install tool adapters
 autopentest tools list --category recon
@@ -95,7 +99,7 @@ autopentest task create \
   --scope example.com
 autopentest --task tsk_xxx
 
-# 4. Or run non-interactively (JSON event stream is available for automation)
+# 4. Or run non-interactively (after setup) (JSON event stream is available for automation)
 autopentest -p --json --task tsk_xxx --yes \
   "Enumerate subdomains and live web hosts, then validate high-value issues"
 
@@ -137,7 +141,8 @@ Release: https://github.com/expiol/autopentest-go/releases/tag/v3.0.4
 | **Task** | One authorized engagement with goal, scope, category, status and workspace statistics. |
 | **Workspace** | Local SQLite database (`~/.autopentest-go/platform.db`) storing tasks, assets, findings, retests, traffic, evidence, activity and exploration graph. |
 | **Tool adapter** | A catalog pack rendered as `~/.autopentest-go/skills/<name>/SKILL.md` with install recipes and operating guidance. |
-| **Prompt template** | `aggressive` or `guarded` operating posture; explicit configuration wins over auto-selection. |
+| **Prompt template** | `aggressive` (local), `relaxed` (China/regional), or `guarded` (GPT/Claude/global); explicit configuration wins over auto-selection. |
+| **Provider profile fallback** | Ordered profiles tried when the active provider fails with retryable, auth, quota or missing-model errors. |
 | **Context budget** | Character-based budget (default 300,000) with automatic or manual compaction. |
 | **Permission model** | Tool permission modes (`default`, `acceptEdits`, `bypassPermissions`, `plan`), Bash safety checks and approval prompts. |
 | **MCP bridge** | Configured MCP servers are connected at session start; their tools are exposed to the agent as `mcp__<server>__<tool>`. |
@@ -147,39 +152,59 @@ Release: https://github.com/expiol/autopentest-go/releases/tag/v3.0.4
 
 ```bash
 autopentest prompt styles                       # explain templates and auto-selection
-autopentest prompt show --style aggressive      # preview local/unrestricted template
-autopentest prompt show --style guarded         # preview online-model protective template
-autopentest --prompt-style guarded -p "..."     # one-shot override
+autopentest prompt show --style aggressive      # local/unrestricted
+autopentest prompt show --style relaxed         # China/regional providers
+autopentest prompt show --style guarded         # GPT/Claude/global hosted models
+autopentest --prompt-style relaxed -p "..."     # one-shot override
 ```
 
 Auto-selection (`prompt-style=auto`):
 
 | Condition | Template |
 | --- | --- |
-| `localhost` / `127.0.0.1` / `ollama` / `vllm` / LM Studio / `.local` endpoints | `aggressive` |
-| Custom unknown OpenAI-compatible endpoints | `aggressive` |
-| Hosted Anthropic / OpenAI / DeepSeek / Moonshot / Groq / Mistral / Silica / DashScope / OpenRouter etc. endpoints | `guarded` |
-| Explicit `--prompt-style` or saved config | explicit value wins |
+| Local endpoints (`localhost` / `127.0.0.1` / `ollama` / `vllm` / LM Studio / llama.cpp / `.local`) | `aggressive` |
+| China providers/models: DeepSeek, Moonshot/Kimi, DashScope/Qwen, Zhipu/GLM, SiliconFlow, MiniMax, Baichuan (also Qwen/DeepSeek via OpenRouter) | `relaxed` |
+| GPT/Claude/Gemini/Groq/Mistral/xAI/Cerebras/Together/Fireworks/Bedrock/Vertex/Foundry, or unknown OpenAI-compatible hosted endpoints | `guarded` |
+| Explicit `--prompt-style` or saved profile value | explicit value wins |
 
-The guarded template keeps the same offensive objectives, but adds authorization framing, scope discipline, conservative request rates, evidence preservation, secret redaction and remediation context — while explicitly telling the model not to stall authorized in-scope proof-of-concept validation with redundant confirmation questions.
+`relaxed` keeps the direct offensive posture with lighter protective measures (scope/blast-radius line, conservative request rates, reproducible evidence, secret redaction, remediation context). `guarded` adds authorization framing and approval gates so strict online models do not refuse authorized in-scope PoC validation.
+
+## Retry and provider fallback
+
+Retry behavior follows pi's model: agent-level retries use exponential backoff; provider-level retries are off by default so quota/usage errors surface immediately and can switch to the next profile.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `retry.enabled` / `--no-retry` | enabled | disable agent retries with `--no-retry` or `AUTOPENTEST_NO_RETRY=1` |
+| `retry.maxRetries` | 3 | `AUTOPENTEST_RETRY_MAX` |
+| `retry.baseDelayMs` | 2000 | `AUTOPENTEST_RETRY_BASE_DELAY_MS` |
+| `retry.maxAgentDelayMs` | 60000 | `AUTOPENTEST_RETRY_MAX_DELAY_MS` |
+| `retry.provider.maxRetries` | 0 | `--provider-retries` / `AUTOPENTEST_PROVIDER_MAX_RETRIES` |
+
+- Retryable: `408`, `409`, `429`, `5xx`/`529`, transport/timeouts/stream interruptions, overloaded/capacity errors, and `x-should-retry: true`; `x-should-retry: false` wins.
+- Non-retryable on the same provider: quota/billing/usage-limit errors, `401`/`403`, generic `400`; these may still trigger fallback.
+- Delays honor `Retry-After-Ms`, `Retry-After` seconds or HTTP date, else exponential `baseDelayMs * 2^(attempt-1)` capped at `maxAgentDelayMs`.
+- Fallback chains are ordered profile names (per profile `fallbacks` or `--fallbacks a,b` / `AUTOPENTEST_FALLBACK_PROFILES`). Events `auto_retry_start`, `auto_retry_end` and `model_fallback` appear in `--json` output and the active target updates for subsequent turns.
+- Configure globally: `autopentest config set --retry-max 3 --retry-base-ms 2000 --retry-max-delay-ms 60000 --provider-retries 0`; override per run with `--retry-max`, `--retry-base-ms`, `--retry-max-delay-ms`, `--provider-retries`, `--no-retry`.
 
 ## Supported providers
 
-| Provider | Configuration |
-| --- | --- |
-| Anthropic | `--provider anthropic --model claude-...` |
-| OpenAI / OpenAI-compatible | `--provider openai --base-url <endpoint>/v1 --model <id>` |
-| DeepSeek official API | `--provider openai --base-url https://api.deepseek.com/v1 --model deepseek-flash` (or `deepseek-v4-pro`) |
-| Local Ollama / vLLM / LM Studio / llama.cpp | `--provider openai --base-url http://127.0.0.1:<port>/v1 --model <local-model>` |
-| Bedrock / Vertex / Foundry | `--provider bedrock|vertex|foundry` (provider-specific environment/credentials) |
+`autopentest setup --list` shows the built-in catalog with category, default endpoint/model and expected environment variable.
 
-Credentials can also come from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`, etc.). API keys are stored in `config.json` with `0600` permissions and masked in `config show`.
+| Category | Provider IDs | Underlying API |
+| --- | --- | --- |
+| Local | `ollama`, `vllm`, `lmstudio`, `llamacpp` | OpenAI-compatible localhost endpoints, key optional |
+| China / regional | `deepseek`, `moonshot` (`kimi`), `dashscope` (`qwen`), `zhipu` (`glm`), `siliconflow`, `minimax`, `baichuan` | OpenAI-compatible, keys via `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `DASHSCOPE_API_KEY`, `ZHIPU_API_KEY`, ... |
+| Global hosted | `anthropic` (`claude`), `openai`, `gemini`, `openrouter`, `groq`, `mistral`, `xai`, `cerebras`, `together`, `fireworks`, `bedrock`, `vertex`, `foundry` | Anthropic or OpenAI-compatible; Bedrock/Vertex/Foundry use ambient credentials |
+
+Provider IDs/aliases passed to `--provider` or `setup` resolve to the right API protocol, default endpoint and default model. Custom endpoints remain possible with `--provider openai|anthropic --base-url ... --model ...`. Credentials can come from environment variables or `autopentest setup` and are stored in `config.json` with `0600` permissions, masked in `config show`.
 
 ## CLI commands
 
 | Command | Purpose |
 | --- | --- |
-| `autopentest [prompt]` | Interactive REPL (optionally with an initial prompt) |
+| `autopentest setup` | Interactive provider onboarding (or non-interactive with `--provider`/`--api-key`/`--model`) |
+| `autopentest [prompt]` | Interactive REPL (optionally with an initial prompt); first run auto-enters setup |
 | `autopentest -p "..."` | Non-interactive single run; `--json` emits JSON events |
 | `autopentest config show/set/use/profiles/delete-profile` | Manage config and provider profiles |
 | `autopentest tools list/search/show/install/uninstall/ai` | Browse, inspect and install tool adapters |
@@ -194,7 +219,7 @@ Credentials can also come from environment variables (`ANTHROPIC_API_KEY`, `OPEN
 
 ### Common flags
 
-`--profile`, `--provider`, `--base-url`, `--api-key`, `--model`, `--prompt-style`, `--workflow`, `--permission-mode`, `--max-turns`, `--context-chars`, `--task`, `--session-id`, `--cwd`, `--yes`, `-p/--print`, `--json`, `-d/--debug`, `-v/--verbose`.
+`--profile`, `--provider`, `--base-url`, `--api-key`, `--model`, `--prompt-style`, `--fallbacks`, `--no-retry`, `--retry-max`, `--retry-base-ms`, `--retry-max-delay-ms`, `--provider-retries`, `--workflow`, `--permission-mode`, `--max-turns`, `--context-chars`, `--task`, `--session-id`, `--cwd`, `--yes`, `-p/--print`, `--json`, `-d/--debug`, `-v/--verbose`.
 
 ### REPL slash commands
 
@@ -217,21 +242,22 @@ Workflow shortcuts: `/attack`, `/recon`, `/audit`, `/analysis`, `/report [prompt
 └── scratchpad/           managed temporary directory
 ```
 
-Environment variables: `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`, `AUTOPENTEST_MODEL`, `AUTOPENTEST_PROMPT_STYLE`, `AUTOPENTEST_CONTEXT_CHARS`, `AUTOPENTEST_HOME`, `AUTOPENTEST_NO_UPDATE_CHECK`, `AUTOPENTEST_MCP_CONFIG`.
+Environment variables: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `OPENAI_MODEL`, `AUTOPENTEST_MODEL`, provider keys (`DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `DASHSCOPE_API_KEY`, `ZHIPU_API_KEY`, `SILICONFLOW_API_KEY`, `MINIMAX_API_KEY`, `BAICHUAN_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `CEREBRAS_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`), `API_PROVIDER`, `AUTOPENTEST_PROMPT_STYLE`, `AUTOPENTEST_CONTEXT_CHARS`, `AUTOPENTEST_FALLBACK_PROFILES`, `AUTOPENTEST_RETRY_MAX`, `AUTOPENTEST_RETRY_BASE_DELAY_MS`, `AUTOPENTEST_RETRY_MAX_DELAY_MS`, `AUTOPENTEST_PROVIDER_MAX_RETRIES`, `AUTOPENTEST_NO_RETRY`, `AUTOPENTEST_NO_SETUP`, `AUTOPENTEST_HOME`, `AUTOPENTEST_NO_UPDATE_CHECK`, `AUTOPENTEST_MCP_CONFIG`.
 
 Context budget: default `300000` characters. Override with `autopentest config set --context-chars <n>`, `--context-chars`, `AUTOPENTEST_CONTEXT_CHARS` or `/context set <n>`. When a request approaches the budget, older messages are condensed into a summary while the newest complete tool-call sequence is preserved; `/context` shows usage and `/compact` forces a half-size pass. Conversation state is preserved across mid-session model/prompt/workflow/context-budget changes.
 
 ## Architecture
 
 ```text
-cmd/cli/                 Cobra entry + subcommands (config/tools/task/report/prompt/doctor/mcp)
+cmd/cli/                 Cobra entry + subcommands (setup/config/tools/task/report/prompt/doctor/mcp)
 internal/
   cli/                   REPL, print mode, permission prompts, slash commands, diagnostics
-  prompt/                two prompt templates and auto-selection
+  prompt/                three tiered prompt templates and auto-selection
+  provider/              built-in provider catalog, aliases, category classification
   catalog/               embedded adapter catalog, install state and SKILL.md rendering
-  query/                 model <-> tool turn loop and context compaction
+  query/                 model <-> tool turn loop, retry/fallback, context compaction
   agentloop/             single-turn model call and stop hooks
-  api/                   Anthropic / OpenAI-compatible provider clients
+  api/                   Anthropic / OpenAI-compatible provider clients, retry classification
   tools/                 built-in tools + workspace tools + catalog tools + MCP bridge
   platform/              engagement workspace domain (tasks/assets/findings/evidence/reports/graph)
   settings/              config.json and provider profiles
@@ -256,4 +282,4 @@ make lint       # golangci-lint
 make dist       # cross-compile 5 platforms into dist/ with checksums.txt
 ```
 
-The suite includes black-box CLI E2E tests covering config/prompts/doctor, catalog install and custom recipes, workspace/report exports, scope enforcement, Bash approval, repeated long-task compaction, max-turns failure, sub-agents, plan mode, MCP tools, skill loading and update notifications.
+The suite includes black-box CLI E2E tests covering setup onboarding, config/prompts/doctor, catalog install and custom recipes, workspace/report exports, scope enforcement, Bash approval, repeated long-task compaction, retry/backoff and profile fallback, max-turns failure, sub-agents, plan mode, MCP tools, skill loading and update notifications.

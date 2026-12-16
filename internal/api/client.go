@@ -14,7 +14,6 @@ import (
 const (
 	defaultRequestTimeout = 60 * time.Second
 	defaultStreamTimeout  = 10 * time.Minute
-	defaultMaxRetries     = 5
 )
 
 // Provider implements a concrete model API backend.
@@ -47,8 +46,8 @@ func NewClient(config Config) *Client {
 	if config.StreamTimeout == 0 {
 		config.StreamTimeout = defaultStreamTimeout
 	}
-	if config.MaxRetries == 0 {
-		config.MaxRetries = defaultMaxRetries
+	if config.MaxRetries < 0 {
+		config.MaxRetries = 0
 	}
 
 	httpClient := &http.Client{Timeout: config.Timeout}
@@ -205,10 +204,11 @@ func requestOptions(client *http.Client, config Config, model string) internalap
 		querySource = "repl_main_thread"
 	}
 	return internalapi.RequestOptions{
-		HTTPClient:  client,
-		MaxRetries:  config.MaxRetries,
-		Timeout:     timeout,
-		Model:       model,
-		QuerySource: querySource,
+		HTTPClient:    client,
+		MaxRetries:    config.MaxRetries,
+		MaxRetriesSet: true,
+		Timeout:       timeout,
+		Model:         model,
+		QuerySource:   querySource,
 	}
 }

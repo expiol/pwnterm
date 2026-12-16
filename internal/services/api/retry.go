@@ -70,6 +70,7 @@ func (e *FallbackTriggeredError) Error() string {
 // RetryOptions contains options for retry operations.
 type RetryOptions struct {
 	MaxRetries                  int
+	MaxRetriesSet               bool
 	Model                       string
 	FallbackModel               string
 	ThinkingConfig              any
@@ -128,6 +129,12 @@ func IsTransientCapacityError(err *APIError) bool {
 
 // GetMaxRetries returns the maximum number of retries.
 func GetMaxRetries(opts *RetryOptions) int {
+	if opts != nil && opts.MaxRetriesSet {
+		if opts.MaxRetries < 0 {
+			return 0
+		}
+		return opts.MaxRetries
+	}
 	if opts == nil || opts.MaxRetries == 0 {
 		if maxRetries := os.Getenv("AUTOPENTEST_MAX_RETRIES"); maxRetries != "" {
 			if val, err := strconv.Atoi(maxRetries); err == nil {

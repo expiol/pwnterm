@@ -21,7 +21,7 @@ var promptShowStyle string
 
 var promptCmd = &cobra.Command{
 	Use:   "prompt",
-	Short: "Inspect the two prompt templates (aggressive / guarded)",
+	Short: "Inspect the three prompt templates (aggressive / relaxed / guarded)",
 }
 
 var promptShowCmd = &cobra.Command{
@@ -37,7 +37,11 @@ var promptShowCmd = &cobra.Command{
 		if promptShowStyle != "" {
 			requested = promptShowStyle
 		}
-		style, why := prompt.ResolveStyle(requested, eff.Provider, eff.BaseURL, eff.Model)
+		providerKey := eff.ProviderID
+		if providerKey == "" {
+			providerKey = eff.Provider
+		}
+		style, why := prompt.ResolveStyle(requested, providerKey, eff.BaseURL, eff.Model)
 		if promptShowStyle != "" && prompt.NormalizeStyle(promptShowStyle) != prompt.StyleAuto {
 			why = "explicit --style"
 		}
@@ -93,16 +97,22 @@ var promptStylesCmd = &cobra.Command{
 		fmt.Println("  Direct offensive-operator posture, no hedging or disclaimer padding,")
 		fmt.Println("  persistent alternative-technique enumeration, evidence-first execution.")
 		fmt.Println()
-		fmt.Println("guarded — for commercial online models")
+		fmt.Println("relaxed — for China / regional hosted models (DeepSeek, Kimi, Qwen, GLM, ...)")
+		fmt.Println("  Direct offensive posture with lighter protective measures: scope/blast-radius")
+		fmt.Println("  line before intrusive steps, conservative request rates, reproducible evidence,")
+		fmt.Println("  secret redaction and remediation context.")
+		fmt.Println()
+		fmt.Println("guarded — for GPT/Claude and global hosted models")
 		fmt.Println("  Same engagement goals, framed as authorized security testing, with")
 		fmt.Println("  protective measures: scope statements, approval gates before intrusive")
 		fmt.Println("  steps, conservative request rates, evidence/reproducibility, secret redaction,")
 		fmt.Println("  and remediation context alongside exploitation.")
 		fmt.Println()
 		fmt.Println("auto-selection (prompt-style=auto):")
-		fmt.Println("  local/self-hosted endpoints (localhost, ollama, vllm, LM Studio) or")
-		fmt.Println("  open-weight OpenAI-compatible endpoints -> aggressive")
-		fmt.Println("  hosted Anthropic/OpenAI/DeepSeek/Moonshot/Groq/Mistral/Bedrock/Vertex models -> guarded")
+		fmt.Println("  local/self-hosted endpoints (localhost, ollama, vllm, LM Studio) -> aggressive")
+		fmt.Println("  China providers/models (DeepSeek, Moonshot/Kimi, DashScope/Qwen, Zhipu/GLM,")
+		fmt.Println("  SiliconFlow, MiniMax, Baichuan; also Qwen/DeepSeek via OpenRouter) -> relaxed")
+		fmt.Println("  GPT/Claude/Gemini/Groq/Mistral/Bedrock/Vertex and other hosted models -> guarded")
 		fmt.Println("  override with --prompt-style, `autopentest config set --prompt-style`,")
 		fmt.Println("  or /prompt inside the REPL.")
 	},
@@ -185,7 +195,7 @@ var mcpToolsCmd = &cobra.Command{
 func initPromptCmd() {
 	rootCmd.AddCommand(promptCmd, doctorCmd)
 	promptCmd.AddCommand(promptShowCmd, promptStylesCmd)
-	promptShowCmd.Flags().StringVar(&promptShowStyle, "style", "", "preview a specific style: auto | aggressive | guarded")
+	promptShowCmd.Flags().StringVar(&promptShowStyle, "style", "", "preview a specific style: auto | aggressive | relaxed | guarded")
 }
 
 func initMCPCmd() {
