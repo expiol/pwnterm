@@ -28,6 +28,7 @@ var (
 	workflowFlag   string
 	permissionFlag string
 	maxTurnsFlag   int
+	contextFlag    int
 	taskFlag       string
 	sessionFlag    string
 	cwdFlag        string
@@ -77,6 +78,7 @@ func init() {
 	pf.StringVar(&workflowFlag, "workflow", "", "workflow posture: attack | recon | audit | analysis | report")
 	pf.StringVar(&permissionFlag, "permission-mode", "", "permission mode: default | acceptEdits | bypassPermissions | plan")
 	pf.IntVar(&maxTurnsFlag, "max-turns", 0, "maximum model turns per prompt (default 100)")
+	pf.IntVar(&contextFlag, "context-chars", 0, "context budget in characters (default 300000, env AUTOPENTEST_CONTEXT_CHARS)")
 	pf.StringVar(&taskFlag, "task", "", "bind the session to an engagement task id")
 	pf.StringVar(&sessionFlag, "session-id", "", "use a stable session id (for orchestrators)")
 	pf.StringVar(&cwdFlag, "cwd", "", "working directory")
@@ -106,6 +108,7 @@ func buildConfig() *cli.Config {
 		PermissionMode: permissionFlag,
 		Cwd:            cwdFlag,
 		MaxTurns:       maxTurnsFlag,
+		ContextChars:   contextFlag,
 		TaskID:         taskFlag,
 		SessionID:      sessionFlag,
 		AutoApprove:    autoYesFlag,

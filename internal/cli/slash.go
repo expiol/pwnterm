@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"autopentest-go/internal/platform"
@@ -84,6 +85,24 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		if a.queryEngine == nil {
 			return "context unavailable", true, false
 		}
+		if len(args) >= 2 && args[0] == "set" {
+			n, err := strconv.Atoi(args[1])
+			if err != nil || n < 2000 {
+				return "usage: /context set <chars> (minimum 2000)", true, false
+			}
+			a.settings.ContextChars = n
+			if err := settings.Save(a.settings); err != nil {
+				return err.Error(), true, false
+			}
+			a.config.ContextChars = n
+			if err := a.reloadRuntime(); err != nil {
+				return err.Error(), true, false
+			}
+			if err := a.rebuildEngine(); err != nil {
+				return err.Error(), true, false
+			}
+			return fmt.Sprintf("context budget set to %d chars", n), true, false
+		}
 		status := a.queryEngine.ContextStatus()
 		text := fmt.Sprintf("context: %d chars / %d budget (%d%%), %d messages, compactions=%d",
 			status.Chars, status.BudgetChars, status.Percent, status.Messages, status.Compactions)
@@ -122,7 +141,7 @@ func (a *App) helpText() string {
   /report [markdown|html]       generate a report for the bound task
   /goal <text> | status | clear run the goal stop-guard loop
   /stats                        workspace counters
-  /context                      show context budget usage and compaction state
+  /context [set <chars>]        show or set context budget, usage and compaction state
   /compact                      compact earlier context into a summary now
   /doctor                       environment diagnostics
 

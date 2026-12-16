@@ -24,6 +24,7 @@ AutoPentest Go 用一个可调用工具的 LLM 运行时驱动真实安全工具
 - **权限模型与审计** —— 工具权限模式、Bash 安全检查、危险操作二次确认；`/plan` 模式先出计划再执行。
 - **报告导出** —— Markdown / HTML 报告、发现 CSV、ZIP 任务包。
 - **MCP** —— 支持配置和检查 MCP server（`autopentest mcp list|tools`）。
+- **内置配置 Skill 与渐进式 Skill 加载** —— 内置 `autopentest-config`（教 AI 如何安全配置）和 `skill-creator`；系统提示只列 Skill 名称与描述，模型按需加载 `SKILL.md`，再通过 `file` 参数或 `Read` 按需读取 `references/` 中的文件。
 
 ## 安装
 
@@ -95,7 +96,7 @@ autopentest --prompt-style guarded -p "..."     # 单次覆盖
 | `autopentest [prompt]` | 进入交互式 REPL（可带初始 prompt） |
 | `autopentest -p "..."` | 非交互单次执行；`--json` 输出 JSON 事件流 |
 | `autopentest config show/set/use/profiles` | 查看/管理配置与模型档案 |
-| `autopentest tools list/search/show/install/uninstall/ai` | 浏览与安装工具适配器 |
+| `autopentest tools list [category]/search/show/install/uninstall/ai` | 浏览与安装工具适配器 |
 | `autopentest task list/create/show/scope` | 管理授权任务与范围 |
 | `autopentest finding list` / `asset list` | 查看发现与资产 |
 | `autopentest report generate/bundle/findings-csv` | 生成与导出报告 |
@@ -110,7 +111,7 @@ autopentest --prompt-style guarded -p "..."     # 单次覆盖
 
 ### REPL Slash 命令
 
-`/help`、`/status`、`/model`、`/profile`、`/prompt`、`/mode`、`/permissions`、`/tools`、`/task`、`/finding`、`/report`、`/goal`、`/stats`、`/context`、`/compact`、`/doctor`、`/clear`、`/exit`。
+`/help`、`/status`、`/model`、`/profile`、`/prompt`、`/mode`、`/permissions`、`/tools`、`/task`、`/finding`、`/report`、`/goal`、`/stats`、`/context [set <chars>]`、`/compact`、`/doctor`、`/clear`、`/exit`。
 
 ## 配置与目录
 
@@ -129,7 +130,7 @@ autopentest --prompt-style guarded -p "..."     # 单次覆盖
 
 环境变量：`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL`、`AUTOPENTEST_MODEL`、`AUTOPENTEST_PROMPT_STYLE`、`AUTOPENTEST_CONTEXT_CHARS`、`AUTOPENTEST_HOME`。
 
-上下文预算：默认 `200000` 字符；可用 `AUTOPENTEST_CONTEXT_CHARS` 调整。接近预算时自动把较早消息压缩为摘要并保留最近完整的工具调用序列；`/context` 查看占用，`/compact` 手动半量压缩。
+上下文预算：默认 `300000` 字符；可用 `autopentest config set --context-chars 300000`、`--context-chars` 或 `AUTOPENTEST_CONTEXT_CHARS` 调整。接近预算时自动把较早消息压缩为摘要并保留最近完整的工具调用序列；`/context` 查看占用，`/compact` 手动半量压缩。
 
 ## 架构
 

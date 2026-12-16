@@ -21,6 +21,7 @@ var (
 	cfgWorkflow    string
 	cfgPermission  string
 	cfgMaxTurns    int
+	cfgContext     int
 	cfgLanguage    string
 	cfgActivate    bool
 )
@@ -41,6 +42,7 @@ var configShowCmd = &cobra.Command{
 		eff := cfg.Resolve(settings.Overrides{
 			Profile: profileFlag, Provider: providerFlag, BaseURL: baseURLFlag,
 			APIKey: apiKeyFlag, Model: modelFlag, PromptStyle: promptFlag,
+			ContextChars: contextFlag,
 		})
 		fmt.Printf("config file : %s\n", storage.Current().CLIConfigFile)
 		fmt.Printf("profile     : %s\n", eff.ProfileName)
@@ -52,6 +54,7 @@ var configShowCmd = &cobra.Command{
 		fmt.Printf("workflow    : %s\n", cfg.Workflow)
 		fmt.Printf("permission  : %s\n", cfg.PermissionMode)
 		fmt.Printf("max turns   : %d\n", cfg.MaxTurns)
+		fmt.Printf("context     : %d chars\n", eff.ContextChars)
 		names := cfg.ProfileNames()
 		if len(names) > 0 {
 			fmt.Println("profiles    :")
@@ -95,6 +98,13 @@ var configSetCmd = &cobra.Command{
 				return fmt.Errorf("--max-turns must be positive")
 			}
 			cfg.MaxTurns = cfgMaxTurns
+			changed = true
+		}
+		if cmd.Flags().Changed("context-chars") {
+			if cfgContext < 2000 {
+				return fmt.Errorf("--context-chars must be at least 2000")
+			}
+			cfg.ContextChars = cfgContext
 			changed = true
 		}
 		if cmd.Flags().Changed("language") {
@@ -235,6 +245,7 @@ func initConfigCmd() {
 	f.StringVar(&cfgWorkflow, "workflow", "", "workflow: attack | recon | audit | analysis | report")
 	f.StringVar(&cfgPermission, "permission-mode", "", "permission mode")
 	f.IntVar(&cfgMaxTurns, "max-turns", 0, "default max turns")
+	f.IntVar(&cfgContext, "context-chars", 0, "context budget in characters (default 300000)")
 	f.StringVar(&cfgLanguage, "language", "", "preferred response language")
 	f.BoolVar(&cfgActivate, "default", false, "make the profile active")
 	_ = os.Stdout

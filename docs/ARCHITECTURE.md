@@ -73,7 +73,7 @@ platform→ (sqlite only)
 
 `internal/query/compaction.go` implements a provider-agnostic context budget:
 
-- Budget is measured in characters (`DefaultContextCharBudget = 200000`, override
+- Budget is measured in characters (`DefaultContextCharBudget = 300000`, override
   with `AUTOPENTEST_CONTEXT_CHARS`) so it works identically for Anthropic,
   OpenAI-compatible and local endpoints.
 - Before every model request the engine estimates system + message size. When
@@ -82,9 +82,23 @@ platform→ (sqlite only)
 - The summary preserves the earliest user request as an anchor, keeps recent
   dropped messages, caps its own size, and reminds the model that workspace
   state is authoritative.
-- Operators can inspect usage with `/context` and force a half-size pass with
-  `/compact`; every automatic compaction emits a `system` SDK event with
-  `subtype=compacted` and before/after counters.
+- Operators can inspect usage with `/context`, configure the budget with
+  `autopentest config set --context-chars <n>`, `--context-chars`, `/context set <n>`
+  or `AUTOPENTEST_CONTEXT_CHARS`, and force a half-size pass with `/compact`;
+  every automatic compaction emits a `system` SDK event with `subtype=compacted`
+  and before/after counters.
+
+## Skills and progressive loading
+
+- Embedded built-in skills: `autopentest-config` (safe configuration guide for
+  models) and `skill-creator` (how to author skills/custom catalog packs).
+- Skill discovery merges built-ins with `~/.autopentest-go/skills/<name>/`
+  (installed skills override built-ins by name).
+- Progressive disclosure: the system prompt/tool description only exposes skill
+  names + descriptions; `Skill(skill_name)` loads `SKILL.md` and lists bundled
+  files (no eager file contents); `Skill(skill_name, file="references/...")`
+  loads one referenced file with traversal/size guards, or the model can use
+  `Read`.
 
 ## Tool execution pipeline
 
@@ -149,10 +163,14 @@ operating posture and safeguards.
 Custom packs can be placed in `~/.autopentest-go/tools/catalog.d/*.json` and are
 merged over embedded definitions by name.
 
-Installation writes `~/.autopentest-go/skills/<name>/SKILL.md`. `--run` executes
-the selected package-manager recipe after confirmation. The agent gets
-`list_tool_catalog`, `search_tool_catalog`, `get_tool_pack` and
-`install_tool_pack`; installing with `run=true` requires operator approval.
+Installation writes `~/.autopentest-go/skills/<name>/SKILL.md` and records state
+in `tools/installed.json`; the underlying binary is not installed unless
+`--run` is passed. Recipe selection honors an explicit `--manager`, otherwise
+picks the first recipe whose package manager exists on this OS (brew/go/pipx/
+apt); there is no speculative fallback to an incompatible recipe. `--run`
+requires confirmation (or `--yes`). The agent gets `list_tool_catalog`,
+`search_tool_catalog`, `get_tool_pack` and `install_tool_pack`; installing with
+`run=true` requires operator approval.
 
 ## Security and safety controls
 

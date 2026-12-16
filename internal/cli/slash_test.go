@@ -75,3 +75,22 @@ func TestSlashContextAndCompact(t *testing.T) {
 		t.Fatalf("unexpected /compact output: %q", out)
 	}
 }
+
+func TestSlashContextSetPersistsBudget(t *testing.T) {
+	app := newSlashTestApp(t)
+	out, handled, exit := app.handleSlash("/context set 123456")
+	if !handled || exit || !strings.Contains(out, "123456") {
+		t.Fatalf("/context set = %q handled=%v exit=%v", out, handled, exit)
+	}
+	if app.Settings().ContextChars != 123456 {
+		t.Fatalf("persisted context chars = %d, want 123456", app.Settings().ContextChars)
+	}
+	status := app.QueryEngine().ContextStatus()
+	if status.BudgetChars != 123456 {
+		t.Fatalf("engine budget = %d, want 123456", status.BudgetChars)
+	}
+	out, _, _ = app.handleSlash("/context set 100")
+	if !strings.Contains(out, "minimum 2000") {
+		t.Fatalf("small budget validation = %q", out)
+	}
+}

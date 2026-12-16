@@ -32,6 +32,7 @@ func (a *App) Doctor() []Diagnostic {
 	}
 	out = append(out, Diagnostic{"ok", "model", a.effective.Model})
 	out = append(out, Diagnostic{"ok", "prompt", fmt.Sprintf("%s (%s)", a.style, a.styleWhy)})
+	out = append(out, Diagnostic{"ok", "context", fmt.Sprintf("%d chars budget", a.effective.ContextChars)})
 	if a.platform == nil {
 		out = append(out, Diagnostic{"warn", "workspace", "platform database unavailable"})
 	} else {

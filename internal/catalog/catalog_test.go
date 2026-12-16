@@ -64,3 +64,29 @@ func TestInstallUnknownPackReportsSearchHint(t *testing.T) {
 		t.Fatal("Install(unknown) error = nil")
 	}
 }
+
+func TestSelectInstallMethodDoesNotFallBackToIncompatibleRecipe(t *testing.T) {
+	pack := Pack{
+		Name: "demo",
+		Install: []InstallMethod{
+			{Manager: "definitely-missing-manager", Command: "does-not-exist install demo"},
+		},
+	}
+	if _, ok := selectInstallMethod(pack, ""); ok {
+		t.Fatal("selectInstallMethod() returned unavailable recipe")
+	}
+	if _, ok := selectInstallMethod(pack, "brew"); ok {
+		t.Fatal("selectInstallMethod(requested=brew) returned recipe not present")
+	}
+}
+
+func TestInstallRunWithUnavailableManagerErrorsClearly(t *testing.T) {
+	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	mgr, err := NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Install("nuclei", InstallOptions{Run: true, Manager: "definitely-missing-manager"}); err == nil {
+		t.Fatal("expected error for unavailable manager")
+	}
+}

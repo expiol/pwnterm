@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"autopentest-go/internal/storage"
@@ -32,6 +33,9 @@ type Config struct {
 	MaxTurns        int                `json:"maxTurns,omitempty"`
 	Language        string             `json:"language,omitempty"`
 	AutoInstallDeps bool               `json:"autoInstallDeps,omitempty"`
+	// ContextChars is the provider-agnostic context budget in characters.
+	// Automatic compaction triggers when system prompt + history exceed it.
+	ContextChars int `json:"contextChars,omitempty"`
 }
 
 // Default returns the built-in defaults.
@@ -44,6 +48,7 @@ func Default() *Config {
 		PermissionMode: "default",
 		MaxTurns:       100,
 		Language:       "",
+		ContextChars:   300000,
 	}
 }
 
@@ -78,6 +83,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.MaxTurns <= 0 {
 		cfg.MaxTurns = 100
+	}
+	if cfg.ContextChars < 2000 {
+		cfg.ContextChars = 300000
 	}
 	return cfg, nil
 }
@@ -158,27 +166,32 @@ func (c *Config) DeleteProfile(name string) error {
 
 // Effective is the fully resolved runtime connection setting.
 type Effective struct {
-	Provider    string
-	BaseURL     string
-	APIKey      string
-	Model       string
-	PromptStyle string
-	ProfileName string
+	Provider     string
+	BaseURL      string
+	APIKey       string
+	Model        string
+	PromptStyle  string
+	ProfileName  string
+	ContextChars int
 }
 
 // Overrides are command-line flag values; empty/zero means unset.
 type Overrides struct {
-	Profile     string
-	Provider    string
-	BaseURL     string
-	APIKey      string
-	Model       string
-	PromptStyle string
+	Profile      string
+	Provider     string
+	BaseURL      string
+	APIKey       string
+	Model        string
+	PromptStyle  string
+	ContextChars int
 }
 
 // Resolve applies precedence overrides > environment > active profile > config.
 func (c *Config) Resolve(ov Overrides) Effective {
-	eff := Effective{PromptStyle: c.PromptStyle, ProfileName: c.ActiveProfile}
+	eff := Effective{PromptStyle: c.PromptStyle, ProfileName: c.ActiveProfile, ContextChars: c.ContextChars}
+	if eff.ContextChars < 2000 {
+		eff.ContextChars = 300000
+	}
 
 	profileName := strings.TrimSpace(ov.Profile)
 	if profileName == "" {
@@ -205,6 +218,9 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	if envStyle := os.Getenv("AUTOPENTEST_PROMPT_STYLE"); envStyle != "" {
 		eff.PromptStyle = envStyle
 	}
+	if parsed, err := strconv.Atoi(strings.TrimSpace(os.Getenv("AUTOPENTEST_CONTEXT_CHARS"))); err == nil && parsed >= 2000 {
+		eff.ContextChars = parsed
+	}
 
 	// CLI flag layer.
 	eff.Provider = firstNonEmpty(ov.Provider, eff.Provider)
@@ -214,6 +230,12 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	eff.PromptStyle = firstNonEmpty(ov.PromptStyle, eff.PromptStyle)
 	if eff.PromptStyle == "" {
 		eff.PromptStyle = "auto"
+	}
+	if ov.ContextChars > 0 {
+		eff.ContextChars = ov.ContextChars
+	}
+	if eff.ContextChars < 2000 {
+		eff.ContextChars = 300000
 	}
 	return eff
 }

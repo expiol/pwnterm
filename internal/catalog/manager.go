@@ -123,10 +123,15 @@ func (m *Manager) Install(name string, opts InstallOptions) (InstallResult, erro
 	if opts.Run {
 		method, found := selectInstallMethod(pack, opts.Manager)
 		if !found {
-			return result, fmt.Errorf("no install recipe for %s (requested manager %q)", pack.Name, opts.Manager)
+			_ = m.saveState(record)
+			if opts.Manager != "" {
+				return result, fmt.Errorf("adapter skill installed at %s, but install recipe %q for %s is not available or not listed on %s; run `autopentest tools show %s` to inspect recipes", skillPath, opts.Manager, pack.Name, runtime.GOOS, pack.Name)
+			}
+			return result, fmt.Errorf("adapter skill installed at %s, but no supported install recipe for %s on %s; run `autopentest tools show %s` to inspect recipes", skillPath, pack.Name, runtime.GOOS, pack.Name)
 		}
 		if opts.Confirm != nil && !opts.Confirm(method.Command) {
-			return result, fmt.Errorf("installation command declined for %s", pack.Name)
+			_ = m.saveState(record)
+			return result, fmt.Errorf("adapter skill installed at %s; installation command declined for %s", skillPath, pack.Name)
 		}
 		cmd := exec.Command("sh", "-c", method.Command)
 		output, err := cmd.CombinedOutput()
@@ -182,35 +187,49 @@ func (m *Manager) Uninstall(name string) error {
 func selectInstallMethod(pack Pack, requested string) (InstallMethod, bool) {
 	requested = strings.ToLower(strings.TrimSpace(requested))
 	for _, m := range pack.Install {
+		manager := strings.ToLower(strings.TrimSpace(m.Manager))
 		if requested != "" {
-			if strings.ToLower(m.Manager) == requested {
+			if manager == requested && managerAvailable(manager) {
 				return m, true
 			}
 			continue
 		}
-		switch strings.ToLower(m.Manager) {
-		case "brew":
-			if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-				if _, err := exec.LookPath("brew"); err == nil {
-					return m, true
-				}
-			}
-		case "apt":
-			if runtime.GOOS == "linux" {
-				return m, true
-			}
-		case "go":
-			if _, err := exec.LookPath("go"); err == nil {
-				return m, true
-			}
-		case "pipx", "cargo", "git", "gem":
-			if _, err := exec.LookPath(strings.ToLower(m.Manager)); err == nil {
-				return m, true
-			}
+		if managerAvailable(manager) {
+			return m, true
 		}
 	}
-	if len(pack.Install) > 0 && requested == "" {
-		return pack.Install[0], true
-	}
 	return InstallMethod{}, false
+}
+
+// managerAvailable reports whether the package manager can run on this host.
+// A recipe is never returned speculatively (e.g. brew on Windows) so --run
+// fails with a clear message instead of executing an incompatible command.
+func managerAvailable(manager string) bool {
+	switch manager {
+	case "brew":
+		if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+			return false
+		}
+		_, err := exec.LookPath("brew")
+		return err == nil
+	case "apt":
+		if runtime.GOOS != "linux" {
+			return false
+		}
+		if _, err := exec.LookPath("apt-get"); err == nil {
+			return true
+		}
+		_, err := exec.LookPath("apt")
+		return err == nil
+	case "go":
+		_, err := exec.LookPath("go")
+		return err == nil
+	case "pipx", "cargo", "git", "gem":
+		_, err := exec.LookPath(manager)
+		return err == nil
+	case "url":
+		return true
+	default:
+		return false
+	}
 }
