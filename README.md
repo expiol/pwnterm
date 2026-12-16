@@ -134,6 +134,35 @@ Release: https://github.com/expiol/autopentest-go/releases/tag/v3.0.4
 - Check results are cached in `~/.autopentest-go/update-check.json`; network failures are ignored.
 - Disable checks and notices completely with `AUTOPENTEST_NO_UPDATE_CHECK=1` (or `AUTOPENTEST_UPDATE_CHECK=0`).
 
+## Built-in agent tools
+
+AutoPentest Go exposes **31 built-in agent tools** (plus whatever MCP tools are connected) and **40 adapter packs** in the embedded tool catalog. `autopentest tools builtin` lists the live agent tool surface with metadata (`--json` is machine-readable); `autopentest tools list` browses adapter packs.
+
+| Group | Tools |
+| --- | --- |
+| Shell / files | `Bash`, `Read`, `Write`, `Edit`, `MultiEdit`, `Glob`, `Grep`, `WebFetch` |
+| Planning / delegation | `TodoWrite`, `TaskGet`, `Agent`, `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`, `Skill` |
+| Catalog / adapters | `list_tool_catalog`, `search_tool_catalog`, `get_tool_pack`, `install_tool_pack` |
+| Engagement workspace | `report_finding`, `insert_assets`, `list_findings`, `list_assets`, `record_fact`, `add_intent`, `update_intent`, `http_request`, `list_untested_assets`, `add_task_scope`, `record_retest`, `goal_met` |
+| MCP bridge (dynamic) | `mcp__<server>__<tool>` for each connected remote tool |
+
+The 40 catalog adapter packs cover recon (`subfinder`, `amass`, `dnsx`, `httpx`, `naabu`, `nmap`, `masscan`, `whatweb`, `wafw00f`), web (`katana`, `gau`, `ffuf`, `feroxbuster`, `gobuster`, `arjun`), vuln (`nuclei`, `nikto`, `dalfox`, `sqlmap`, `commix`, `jwt_tool`, `wpscan`, `testssl`), creds/AD (`hydra`, `netexec`, `impacket`, `enum4linux-ng`, `kerbrute`, `bloodhound-python`), cloud (`trivy`, `prowler`, `kube-hunter`, `scoutsuite`), exploit/util (`metasploit`, `searchsploit`, `curl`, `jq`, `interactsh-client`, `chisel`, `hashcat`). Adapter installs write `SKILL.md` guidance and optionally run verified package-manager recipes.
+
+E2E coverage: black-box CLI tests drive real binaries, SQLite workspaces, mock model servers and local HTTP/MCP servers through the full engagement workflow (scope, Bash approval, findings/assets/facts/retests, compaction, sub-agents, plan mode, MCP tools, skill loading, setup, retry/fallback and terminal rendering). The tool inventory test asserts the complete 31-tool surface and metadata.
+
+## Terminal experience
+
+The interactive CLI follows Codex CLI / Claude Code conventions while keeping pipes and `--json` clean:
+
+- Compact colored session banner with provider, model, endpoint, prompt posture, workflow, retry policy, task/scope and tool/adapter counts.
+- Claude-style prompt and turn footer (`›`, turns/latency/cost/tokens).
+- Tool cards with colored status icon, tool name + summarized input, duration and a collapsed output preview (`⎿`).
+- Markdown-aware assistant styling for headings and fenced code blocks.
+- Inline notices for retries, profile fallback, context compaction, goal stop-block and errors.
+- Animated spinner on stderr while waiting for the model/tools (TTY only).
+- Color controls: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`, `AUTOPENTEST_PLAIN`; disable spinner with `AUTOPENTEST_NO_SPINNER=1`.
+- Scriptable interactive slash input: `autopentest --repl < commands.txt` runs `/help`, `/status`, `/exit` etc. without being treated as a one-shot prompt.
+
 ## Core concepts
 
 | Concept | What it does |
@@ -208,6 +237,7 @@ Provider IDs/aliases passed to `--provider` or `setup` resolve to the right API 
 | `autopentest -p "..."` | Non-interactive single run; `--json` emits JSON events |
 | `autopentest config show/set/use/profiles/delete-profile` | Manage config and provider profiles |
 | `autopentest tools list/search/show/install/uninstall/ai` | Browse, inspect and install tool adapters |
+| `autopentest tools builtin [--json]` | List the live agent tool surface (core, host, catalog, workspace, MCP) |
 | `autopentest task list/create/show/scope` | Manage engagement tasks and authorized scope |
 | `autopentest finding list` / `asset list` | Inspect findings and assets |
 | `autopentest report generate/bundle/findings-csv` | Generate Markdown/HTML reports, CSV and ZIP bundles |
@@ -219,7 +249,7 @@ Provider IDs/aliases passed to `--provider` or `setup` resolve to the right API 
 
 ### Common flags
 
-`--profile`, `--provider`, `--base-url`, `--api-key`, `--model`, `--prompt-style`, `--fallbacks`, `--no-retry`, `--retry-max`, `--retry-base-ms`, `--retry-max-delay-ms`, `--provider-retries`, `--workflow`, `--permission-mode`, `--max-turns`, `--context-chars`, `--task`, `--session-id`, `--cwd`, `--yes`, `-p/--print`, `--json`, `-d/--debug`, `-v/--verbose`.
+`--profile`, `--provider`, `--base-url`, `--api-key`, `--model`, `--prompt-style`, `--fallbacks`, `--no-retry`, `--retry-max`, `--retry-base-ms`, `--retry-max-delay-ms`, `--provider-retries`, `--workflow`, `--permission-mode`, `--max-turns`, `--context-chars`, `--task`, `--session-id`, `--cwd`, `--yes`, `--repl`, `-p/--print`, `--json`, `-d/--debug`, `-v/--verbose`.
 
 ### REPL slash commands
 
@@ -242,7 +272,7 @@ Workflow shortcuts: `/attack`, `/recon`, `/audit`, `/analysis`, `/report [prompt
 └── scratchpad/           managed temporary directory
 ```
 
-Environment variables: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `OPENAI_MODEL`, `AUTOPENTEST_MODEL`, provider keys (`DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `DASHSCOPE_API_KEY`, `ZHIPU_API_KEY`, `SILICONFLOW_API_KEY`, `MINIMAX_API_KEY`, `BAICHUAN_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `CEREBRAS_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`), `API_PROVIDER`, `AUTOPENTEST_PROMPT_STYLE`, `AUTOPENTEST_CONTEXT_CHARS`, `AUTOPENTEST_FALLBACK_PROFILES`, `AUTOPENTEST_RETRY_MAX`, `AUTOPENTEST_RETRY_BASE_DELAY_MS`, `AUTOPENTEST_RETRY_MAX_DELAY_MS`, `AUTOPENTEST_PROVIDER_MAX_RETRIES`, `AUTOPENTEST_NO_RETRY`, `AUTOPENTEST_NO_SETUP`, `AUTOPENTEST_HOME`, `AUTOPENTEST_NO_UPDATE_CHECK`, `AUTOPENTEST_MCP_CONFIG`.
+Environment variables: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `OPENAI_MODEL`, `AUTOPENTEST_MODEL`, provider keys (`DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY`, `DASHSCOPE_API_KEY`, `ZHIPU_API_KEY`, `SILICONFLOW_API_KEY`, `MINIMAX_API_KEY`, `BAICHUAN_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `CEREBRAS_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`), `API_PROVIDER`, `AUTOPENTEST_PROMPT_STYLE`, `AUTOPENTEST_CONTEXT_CHARS`, `AUTOPENTEST_FALLBACK_PROFILES`, `AUTOPENTEST_RETRY_MAX`, `AUTOPENTEST_RETRY_BASE_DELAY_MS`, `AUTOPENTEST_RETRY_MAX_DELAY_MS`, `AUTOPENTEST_PROVIDER_MAX_RETRIES`, `AUTOPENTEST_NO_RETRY`, `AUTOPENTEST_NO_SETUP`, `AUTOPENTEST_COLOR`, `NO_COLOR`, `AUTOPENTEST_PLAIN`, `AUTOPENTEST_NO_SPINNER`, `AUTOPENTEST_HOME`, `AUTOPENTEST_NO_UPDATE_CHECK`, `AUTOPENTEST_MCP_CONFIG`.
 
 Context budget: default `300000` characters. Override with `autopentest config set --context-chars <n>`, `--context-chars`, `AUTOPENTEST_CONTEXT_CHARS` or `/context set <n>`. When a request approaches the budget, older messages are condensed into a summary while the newest complete tool-call sequence is preserved; `/context` shows usage and `/compact` forces a half-size pass. Conversation state is preserved across mid-session model/prompt/workflow/context-budget changes.
 

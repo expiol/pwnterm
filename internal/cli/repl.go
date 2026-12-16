@@ -23,6 +23,7 @@ func (a *App) runPrintMode(prompt string) error {
 	if err != nil {
 		return fmt.Errorf("submit prompt: %w", err)
 	}
+	u := a.newUI(false)
 	var runErr error
 	var result *query.ResultMessage
 	for event := range output {
@@ -30,24 +31,21 @@ func (a *App) runPrintMode(prompt string) error {
 		case query.SDKMessage:
 			if a.config.JSON {
 				fmt.Println(jsonLine(msg))
+				continue
 			}
 			switch msg.Type {
 			case "assistant":
 				if text := assistantTextFromAny(msg.Message); text != "" {
-					if !a.config.JSON {
-						fmt.Println(text)
-					}
+					u.assistant(text)
 				}
 			case "tool_result":
-				if !a.config.JSON && a.config.Verbose {
-					fmt.Fprintln(os.Stderr, formatToolEvent(msg.Message))
-				}
-			case "system":
-				if errText := sdkSystemErrorText(msg.Message); errText != "" {
-					if a.config.JSON {
-						fmt.Println(jsonLine(msg))
+				if a.config.Verbose {
+					if data, ok := msg.Message.(map[string]any); ok {
+						u.toolCardTo(os.Stderr, data, true)
 					}
 				}
+			case "system":
+				u.systemEvent(sdkSystemMap(msg.Message), false)
 			}
 		case query.ResultMessage:
 			if a.config.JSON {
@@ -64,7 +62,8 @@ func (a *App) runPrintMode(prompt string) error {
 
 // runInteractive starts the terminal REPL.
 func (a *App) runInteractive(initialPrompt string) error {
-	a.printBanner()
+	u := a.newUI(true)
+	u.banner(a)
 	if strings.TrimSpace(initialPrompt) != "" {
 		a.submitTurn(initialPrompt)
 	}
@@ -117,28 +116,7 @@ func (a *App) promptString() string {
 		label = "task:" + a.task.ID
 	}
 	_, model, _, style := a.activeDisplay()
-	return fmt.Sprintf("[%s|%s|%s] > ", label, model, style)
-}
-
-func (a *App) printBanner() {
-	profile, model, endpoint, style := a.activeDisplay()
-	fmt.Printf("AutoPentest Go v%s — red-team automation CLI\n", a.version)
-	fmt.Printf("  provider : %s (%s)\n", a.effective.Provider, profile)
-	fmt.Printf("  model    : %s\n", model)
-	fmt.Printf("  endpoint : %s\n", endpoint)
-	fmt.Printf("  prompt   : %s (%s)\n", style, a.styleWhy)
-	fmt.Printf("  workflow : %s\n", a.settings.Workflow)
-	if a.task != nil {
-		fmt.Printf("  task     : %s — %s\n", a.task.ID, a.task.Name)
-	} else {
-		fmt.Printf("  task     : none (use /task use <id> or --task <id>)\n")
-	}
-	if installed := a.installedTools(); len(installed) > 0 {
-		fmt.Printf("  adapters : %s\n", strings.Join(installed, ", "))
-	} else {
-		fmt.Printf("  adapters : none (use /tools list, /tools install <name>, or ask the agent)\n")
-	}
-	fmt.Println("Type /help for commands, /exit to quit.")
+	return a.newUI(true).prompt(label, model, string(style))
 }
 
 func (a *App) submitTurn(prompt string) {
@@ -146,42 +124,43 @@ func (a *App) submitTurn(prompt string) {
 	if prompt == "" {
 		return
 	}
+	u := a.newUI(!a.config.PrintMode)
 	// Workflow prefixes (/attack, /recon, /audit, /analysis, /report) are
 	// handled in submitPrompt as persistent mode switches.
 	output, err := a.queryEngine.SubmitMessage(a.ctx, prompt)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "\n[error] %v\n", err)
+		u.errorText(err.Error())
 		return
 	}
+	sp := startSpinner(os.Stderr, u.color, "Thinking…")
 	for event := range output {
+		sp.Stop()
 		switch msg := event.(type) {
 		case query.SDKMessage:
 			switch msg.Type {
 			case "assistant":
 				if text := assistantTextFromAny(msg.Message); text != "" {
-					fmt.Println()
-					fmt.Println(text)
+					u.assistant(text)
 				}
 			case "tool_result":
-				fmt.Println(formatToolEvent(msg.Message))
-			case "system":
-				if errText := sdkSystemErrorText(msg.Message); errText != "" {
-					fmt.Fprintf(os.Stderr, "\n[error] %s\n", errText)
-				} else if a.config.Verbose {
-					if data, ok := msg.Message.(map[string]string); ok && data["subtype"] != "" {
-						fmt.Printf("[system] %s\n", data["subtype"])
-					}
+				if data, ok := msg.Message.(map[string]any); ok {
+					u.toolCard(data, false)
 				}
+			case "system":
+				u.systemEvent(sdkSystemMap(msg.Message), true)
 			}
 		case query.ResultMessage:
 			if msg.IsError && msg.Subtype != "interrupted" {
-				fmt.Fprintf(os.Stderr, "\n[turn] %s: %s\n", msg.Subtype, resultErrorText(msg))
-			} else {
-				fmt.Printf("\n[turn] %d turns · %.2fs · $%.4f · tokens %d in / %d out\n",
-					msg.NumTurns, float64(msg.DurationMs)/1000, msg.TotalCostUsd, msg.Usage.InputTokens, msg.Usage.OutputTokens)
+				u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg)))
+			} else if msg.Subtype != "interrupted" {
+				u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage.InputTokens, msg.Usage.OutputTokens)
 			}
 		}
+		if _, isResult := event.(query.ResultMessage); !isResult && u.interactive {
+			sp = startSpinner(os.Stderr, u.color, "Working…")
+		}
 	}
+	sp.Stop()
 }
 
 func assistantTextFromAny(message any) string {
@@ -222,32 +201,20 @@ func assistantResponseText(resp *api.MessageResponse) string {
 	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
-func formatToolEvent(message any) string {
-	data, ok := message.(map[string]any)
-	if !ok {
-		return "[tool] " + fmt.Sprint(message)
-	}
-	name, _ := data["tool_name"].(string)
-	content, _ := data["content"].(string)
-	content = strings.TrimSpace(strings.ReplaceAll(content, "\n", " "))
-	if runes := []rune(content); len(runes) > 160 {
-		content = string(runes[:160]) + "..."
-	}
-	if content == "" {
-		return fmt.Sprintf("[tool] %s done", name)
-	}
-	return fmt.Sprintf("[tool] %s: %s", name, content)
-}
-
-func sdkSystemErrorText(message any) string {
+func sdkSystemMap(message any) map[string]string {
 	data, err := json.Marshal(message)
 	if err != nil {
-		return ""
+		return nil
 	}
 	var payload map[string]string
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return ""
+		return nil
 	}
+	return payload
+}
+
+func sdkSystemErrorText(message any) string {
+	payload := sdkSystemMap(message)
 	if payload["subtype"] == "error" {
 		return payload["error"]
 	}

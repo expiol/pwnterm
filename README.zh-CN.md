@@ -134,6 +134,35 @@ Release: https://github.com/expiol/autopentest-go/releases/tag/v3.0.4
 - 检查结果缓存在 `~/.autopentest-go/update-check.json`；网络失败静默忽略。
 - 设置 `AUTOPENTEST_NO_UPDATE_CHECK=1`（或 `AUTOPENTEST_UPDATE_CHECK=0`）可完全关闭检查与提醒。
 
+## 内置 Agent 工具
+
+AutoPentest Go 提供 **31 个内置 Agent 工具**（外加动态连接的 MCP 工具）以及 **40 个内置适配器包**。`autopentest tools builtin` 列出当前 Agent 工具面与元数据（`--json` 机器可读）；`autopentest tools list` 浏览适配器目录。
+
+| 分类 | 工具 |
+| --- | --- |
+| Shell / 文件 | `Bash`、`Read`、`Write`、`Edit`、`MultiEdit`、`Glob`、`Grep`、`WebFetch` |
+| 计划 / 委派 | `TodoWrite`、`TaskGet`、`Agent`、`AskUserQuestion`、`EnterPlanMode`、`ExitPlanMode`、`Skill` |
+| 目录 / 适配器 | `list_tool_catalog`、`search_tool_catalog`、`get_tool_pack`、`install_tool_pack` |
+| 攻防工作区 | `report_finding`、`insert_assets`、`list_findings`、`list_assets`、`record_fact`、`add_intent`、`update_intent`、`http_request`、`list_untested_assets`、`add_task_scope`、`record_retest`、`goal_met` |
+| MCP 桥接（动态） | 每个远端工具暴露为 `mcp__<server>__<tool>` |
+
+40 个适配包覆盖 recon（`subfinder`、`amass`、`dnsx`、`httpx`、`naabu`、`nmap`、`masscan`、`whatweb`、`wafw00f`）、web（`katana`、`gau`、`ffuf`、`feroxbuster`、`gobuster`、`arjun`）、vuln（`nuclei`、`nikto`、`dalfox`、`sqlmap`、`commix`、`jwt_tool`、`wpscan`、`testssl`）、凭据/AD（`hydra`、`netexec`、`impacket`、`enum4linux-ng`、`kerbrute`、`bloodhound-python`）、云（`trivy`、`prowler`、`kube-hunter`、`scoutsuite`）、利用/工具（`metasploit`、`searchsploit`、`curl`、`jq`、`interactsh-client`、`chisel`、`hashcat`）。安装适配器会写入 `SKILL.md` 使用说明，可选执行经过验证的包管理器安装配方。
+
+E2E 覆盖：真实 CLI 二进制、真实 SQLite 工作区、本地 HTTP/MCP 与确定性 mock 模型服务器，覆盖完整攻防流程（scope、Bash 审批、发现/资产/fact/复测、压缩、子代理、Plan 模式、MCP 工具、Skill 加载、setup、重试/回退、终端渲染）；工具清单测试断言 31 个工具全部存在且元数据正确。
+
+## 终端显示优化
+
+交互式 CLI 参考 Codex CLI / Claude Code 的习惯，同时保证管道与 `--json` 输出干净：
+
+- 紧凑彩色会话横幅：provider、模型、端点、Prompt 档位、workflow、重试策略、任务/scope、工具与适配器数量。
+- Claude 风格输入提示与回合页脚（`›`、turns/耗时/成本/tokens）。
+- 工具卡片：状态图标、工具名 + 输入摘要、耗时与折叠输出预览（`⎿`）。
+- 助手 Markdown 样式：标题与代码块着色。
+- 重试、profile fallback、上下文压缩、Goal 阻塞和错误的内联提示。
+- 等待模型/工具时的 stderr 动画 spinner（仅 TTY）。
+- 颜色控制：`AUTOPENTEST_COLOR=always|never|auto`、`NO_COLOR`、`AUTOPENTEST_PLAIN`；`AUTOPENTEST_NO_SPINNER=1` 关闭 spinner。
+- 可脚本化 REPL：`autopentest --repl < commands.txt` 输入 `/help`、`/status`、`/exit` 等 slash 命令，不会被当作单次 prompt。
+
 ## 核心概念
 
 | 概念 | 作用 |
@@ -208,6 +237,7 @@ autopentest --prompt-style relaxed -p "..."     # 单次运行覆盖
 | `autopentest -p "..."` | 非交互单次运行；`--json` 输出 JSON 事件流 |
 | `autopentest config show/set/use/profiles/delete-profile` | 管理配置和服务商 Profile |
 | `autopentest tools list/search/show/install/uninstall/ai` | 浏览、查看、安装工具适配 |
+| `autopentest tools builtin [--json]` | 查看当前 Agent 工具面（核心/宿主/目录/工作区/MCP） |
 | `autopentest task list/create/show/scope` | 管理任务与授权范围 |
 | `autopentest finding list` / `asset list` | 查看发现与资产 |
 | `autopentest report generate/bundle/findings-csv` | 生成 Markdown/HTML 报告、CSV、ZIP 包 |
@@ -219,7 +249,7 @@ autopentest --prompt-style relaxed -p "..."     # 单次运行覆盖
 
 ### 常用参数
 
-`--profile`、`--provider`、`--base-url`、`--api-key`、`--model`、`--prompt-style`、`--fallbacks`、`--no-retry`、`--retry-max`、`--retry-base-ms`、`--retry-max-delay-ms`、`--provider-retries`、`--workflow`、`--permission-mode`、`--max-turns`、`--context-chars`、`--task`、`--session-id`、`--cwd`、`--yes`、`-p/--print`、`--json`、`-d/--debug`、`-v/--verbose`。
+`--profile`、`--provider`、`--base-url`、`--api-key`、`--model`、`--prompt-style`、`--fallbacks`、`--no-retry`、`--retry-max`、`--retry-base-ms`、`--retry-max-delay-ms`、`--provider-retries`、`--workflow`、`--permission-mode`、`--max-turns`、`--context-chars`、`--task`、`--session-id`、`--cwd`、`--yes`、`--repl`、`-p/--print`、`--json`、`-d/--debug`、`-v/--verbose`。
 
 ### REPL Slash 命令
 
@@ -242,7 +272,7 @@ autopentest --prompt-style relaxed -p "..."     # 单次运行覆盖
 └── scratchpad/           受管临时目录
 ```
 
-环境变量：`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`OPENAI_BASE_URL`、`ANTHROPIC_BASE_URL`、`OPENAI_MODEL`、`AUTOPENTEST_MODEL`、各 provider Key（`DEEPSEEK_API_KEY`、`MOONSHOT_API_KEY`、`DASHSCOPE_API_KEY`、`ZHIPU_API_KEY`、`SILICONFLOW_API_KEY`、`MINIMAX_API_KEY`、`BAICHUAN_API_KEY`、`GEMINI_API_KEY`、`OPENROUTER_API_KEY`、`GROQ_API_KEY`、`MISTRAL_API_KEY`、`XAI_API_KEY`、`CEREBRAS_API_KEY`、`TOGETHER_API_KEY`、`FIREWORKS_API_KEY`）、`API_PROVIDER`、`AUTOPENTEST_PROMPT_STYLE`、`AUTOPENTEST_CONTEXT_CHARS`、`AUTOPENTEST_FALLBACK_PROFILES`、`AUTOPENTEST_RETRY_MAX`、`AUTOPENTEST_RETRY_BASE_DELAY_MS`、`AUTOPENTEST_RETRY_MAX_DELAY_MS`、`AUTOPENTEST_PROVIDER_MAX_RETRIES`、`AUTOPENTEST_NO_RETRY`、`AUTOPENTEST_NO_SETUP`、`AUTOPENTEST_HOME`、`AUTOPENTEST_NO_UPDATE_CHECK`、`AUTOPENTEST_MCP_CONFIG`。
+环境变量：`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`OPENAI_BASE_URL`、`ANTHROPIC_BASE_URL`、`OPENAI_MODEL`、`AUTOPENTEST_MODEL`、各 provider Key（`DEEPSEEK_API_KEY`、`MOONSHOT_API_KEY`、`DASHSCOPE_API_KEY`、`ZHIPU_API_KEY`、`SILICONFLOW_API_KEY`、`MINIMAX_API_KEY`、`BAICHUAN_API_KEY`、`GEMINI_API_KEY`、`OPENROUTER_API_KEY`、`GROQ_API_KEY`、`MISTRAL_API_KEY`、`XAI_API_KEY`、`CEREBRAS_API_KEY`、`TOGETHER_API_KEY`、`FIREWORKS_API_KEY`）、`API_PROVIDER`、`AUTOPENTEST_PROMPT_STYLE`、`AUTOPENTEST_CONTEXT_CHARS`、`AUTOPENTEST_FALLBACK_PROFILES`、`AUTOPENTEST_RETRY_MAX`、`AUTOPENTEST_RETRY_BASE_DELAY_MS`、`AUTOPENTEST_RETRY_MAX_DELAY_MS`、`AUTOPENTEST_PROVIDER_MAX_RETRIES`、`AUTOPENTEST_NO_RETRY`、`AUTOPENTEST_NO_SETUP`、`AUTOPENTEST_COLOR`、`NO_COLOR`、`AUTOPENTEST_PLAIN`、`AUTOPENTEST_NO_SPINNER`、`AUTOPENTEST_HOME`、`AUTOPENTEST_NO_UPDATE_CHECK`、`AUTOPENTEST_MCP_CONFIG`。
 
 上下文预算默认 `300000` 字符，可用 `autopentest config set --context-chars <n>`、`--context-chars`、`AUTOPENTEST_CONTEXT_CHARS` 或 `/context set <n>` 调整。接近预算时旧消息会压缩成摘要，同时保留最新的完整工具调用序列；`/context` 查看用量，`/compact` 立即触发半预算压缩。会话中途切换模型、Prompt、工作流或上下文预算不会丢失对话状态。
 

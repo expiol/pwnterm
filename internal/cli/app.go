@@ -545,7 +545,13 @@ func (a *App) Effective() settings.Effective    { return a.effective }
 func (a *App) PromptStyle() (prompt.Style, string) {
 	return a.style, a.styleWhy
 }
-func (a *App) APIClient() *api.Client          { return a.apiClient }
+func (a *App) APIClient() *api.Client { return a.apiClient }
+func (a *App) AgentTools() []types.Tool {
+	if a.toolRegistry == nil {
+		return nil
+	}
+	return a.toolRegistry.List()
+}
 func (a *App) Platform() *platform.Service     { return a.platform }
 func (a *App) QueryEngine() *query.QueryEngine { return a.queryEngine }
 func (a *App) SessionID() string               { return a.sessionID }

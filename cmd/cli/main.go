@@ -38,6 +38,7 @@ var (
 	sessionFlag    string
 	cwdFlag        string
 	autoYesFlag    bool
+	replFlag       bool
 	fallbacksFlag  string
 	noRetryFlag    bool
 	retryMaxFlag   int
@@ -100,6 +101,7 @@ func init() {
 	pf.StringVar(&sessionFlag, "session-id", "", "use a stable session id (for orchestrators)")
 	pf.StringVar(&cwdFlag, "cwd", "", "working directory")
 	pf.BoolVarP(&autoYesFlag, "yes", "y", false, "auto-approve risky tool confirmations where supported")
+	pf.BoolVar(&replFlag, "repl", false, "force interactive REPL even when stdin is piped (scriptable slash input)")
 	pf.StringVar(&fallbacksFlag, "fallbacks", "", "comma-separated fallback profile names tried on provider failure")
 	pf.BoolVar(&noRetryFlag, "no-retry", false, "disable agent-level automatic retries")
 	pf.IntVar(&retryMaxFlag, "retry-max", -1, "max agent retries per failed turn (default 3)")
@@ -150,7 +152,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 
 	// If stdin is piped and no prompt argument was given, read the prompt from
 	// stdin and treat the run as non-interactive.
-	if strings.TrimSpace(promptText) == "" && !printModeFlag {
+	if strings.TrimSpace(promptText) == "" && !printModeFlag && !replFlag {
 		if info, err := os.Stdin.Stat(); err == nil && info.Mode()&os.ModeCharDevice == 0 {
 			data, _ := io.ReadAll(os.Stdin)
 			if strings.TrimSpace(string(data)) != "" {

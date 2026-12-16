@@ -10,6 +10,7 @@
 /autopentest
 /autopentest-go
 /autopentest-go-test
+/cli
 # Coverage output
 coverage.out
 coverage.html

@@ -2,14 +2,18 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"autopentest-go/internal/catalog"
+	"autopentest-go/internal/types"
 )
 
 var (
@@ -18,6 +22,7 @@ var (
 	toolsRun       bool
 	toolsManager   string
 	toolsAILimit   int
+	toolsBuiltin   bool
 )
 
 var toolsCmd = &cobra.Command{
@@ -177,6 +182,68 @@ var toolsUninstallCmd = &cobra.Command{
 	},
 }
 
+var toolsBuiltinCmd = &cobra.Command{
+	Use:   "builtin",
+	Short: "List the tools available to the agent (core, host, catalog, workspace, MCP)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		app, err := newHeadlessApp(buildConfig())
+		if err != nil {
+			return err
+		}
+		defer app.Shutdown()
+		list := app.AgentTools()
+		sort.Slice(list, func(i, j int) bool { return list[i].Name() < list[j].Name() })
+		if toolsBuiltin {
+			type info struct {
+				Name            string `json:"name"`
+				Description     string `json:"description"`
+				ReadOnly        bool   `json:"readOnly"`
+				ConcurrencySafe bool   `json:"concurrencySafe"`
+				Destructive     bool   `json:"destructive"`
+			}
+			out := make([]info, 0, len(list))
+			for _, tool := range list {
+				desc, _ := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: app.Config().Cwd})
+				out = append(out, info{
+					Name:            tool.Name(),
+					Description:     desc,
+					ReadOnly:        tool.IsReadOnly(nil),
+					ConcurrencySafe: tool.IsConcurrencySafe(nil),
+					Destructive:     tool.IsDestructive(nil),
+				})
+			}
+			data, err := json.MarshalIndent(out, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(data))
+			return nil
+		}
+		fmt.Printf("Agent tools (%d):\n", len(list))
+		for _, tool := range list {
+			flags := []string{}
+			if tool.IsReadOnly(nil) {
+				flags = append(flags, "read-only")
+			}
+			if tool.IsConcurrencySafe(nil) {
+				flags = append(flags, "parallel-safe")
+			}
+			if tool.IsDestructive(nil) {
+				flags = append(flags, "destructive")
+			}
+			if strings.HasPrefix(tool.Name(), "mcp__") {
+				flags = append(flags, "mcp")
+			}
+			flagText := ""
+			if len(flags) > 0 {
+				flagText = " [" + strings.Join(flags, ",") + "]"
+			}
+			fmt.Printf("  - %-22s%s\n", tool.Name(), flagText)
+		}
+		return nil
+	},
+}
+
 var toolsAICmd = &cobra.Command{
 	Use:   "ai <goal...>",
 	Short: "Ask the model to pick catalog packs for an engagement goal",
@@ -192,7 +259,8 @@ Use --run to also execute package-manager recipes.`,
 
 func initToolsCmd() {
 	rootCmd.AddCommand(toolsCmd)
-	toolsCmd.AddCommand(toolsListCmd, toolsSearchCmd, toolsShowCmd, toolsInstallCmd, toolsUninstallCmd, toolsAICmd)
+	toolsBuiltinCmd.Flags().BoolVar(&toolsBuiltin, "json", false, "emit JSON with descriptions and metadata")
+	toolsCmd.AddCommand(toolsListCmd, toolsSearchCmd, toolsShowCmd, toolsInstallCmd, toolsUninstallCmd, toolsAICmd, toolsBuiltinCmd)
 
 	toolsListCmd.Flags().StringVar(&toolsCategory, "category", "", "filter by category")
 	toolsListCmd.Flags().BoolVar(&toolsInstalled, "installed", false, "only show installed adapters")
