@@ -61,6 +61,7 @@ var cleanEnvKeys = []string{
 	"SILICONFLOW_API_KEY", "MINIMAX_API_KEY", "BAICHUAN_API_KEY", "GEMINI_API_KEY",
 	"OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY",
 	"CEREBRAS_API_KEY", "TOGETHER_API_KEY", "FIREWORKS_API_KEY",
+	"AUTOPENTEST_COLOR", "NO_COLOR", "AUTOPENTEST_PLAIN", "AUTOPENTEST_NO_SPINNER", "COLUMNS",
 }
 
 type cliResult struct {
@@ -1447,4 +1448,98 @@ func TestCLIEndToEndRetryAndProfileFallback(t *testing.T) {
 	if !fallbackSeen || !answerSeen {
 		t.Fatalf("fallback events missing: fallbackSeen=%v answerSeen=%v stdout=%s", fallbackSeen, answerSeen, res.stdout)
 	}
+}
+
+func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
+	home := t.TempDir()
+	// 1. Built-in agent tool inventory is complete and machine-readable.
+	res := runCLI(t, home, nil, "tools", "builtin", "--json")
+	if res.exitCode != 0 {
+		t.Fatalf("tools builtin --json: %+v", res)
+	}
+	var tools []struct {
+		Name            string `json:"name"`
+		Description     string `json:"description"`
+		ReadOnly        bool   `json:"readOnly"`
+		ConcurrencySafe bool   `json:"concurrencySafe"`
+		Destructive     bool   `json:"destructive"`
+	}
+	if err := json.Unmarshal([]byte(res.stdout), &tools); err != nil {
+		t.Fatalf("tools builtin JSON: %v\n%s", err, res.stdout)
+	}
+	if len(tools) != 31 {
+		t.Fatalf("builtin tool count = %d, want 31", len(tools))
+	}
+	got := map[string]bool{}
+	for _, tool := range tools {
+		got[tool.Name] = true
+		if tool.Name == "Read" && (!tool.ReadOnly || !tool.ConcurrencySafe) {
+			t.Fatalf("Read metadata = %+v, want readOnly+concurrencySafe", tool)
+		}
+	}
+	for _, want := range []string{
+		"Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "WebFetch", "TodoWrite", "TaskGet", "Skill",
+		"Agent", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode",
+		"list_tool_catalog", "search_tool_catalog", "get_tool_pack", "install_tool_pack",
+		"report_finding", "insert_assets", "list_findings", "list_assets", "record_fact",
+		"add_intent", "update_intent", "http_request", "list_untested_assets", "add_task_scope",
+		"record_retest", "goal_met",
+	} {
+		if !got[want] {
+			t.Fatalf("builtin tool inventory missing %q", want)
+		}
+	}
+	res = runCLI(t, home, nil, "tools", "builtin")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (31)") || !strings.Contains(res.stdout, "Bash") {
+		t.Fatalf("tools builtin text: %+v", res)
+	}
+
+	// 2. Interactive terminal shows colorized banner/help when color is forced.
+	res = runCLIWithInput(t, home, "/help\n/exit\n", []string{"AUTOPENTEST_COLOR=always", "AUTOPENTEST_NO_SETUP=1"}, "--repl")
+	if res.exitCode != 0 {
+		t.Fatalf("interactive color run: %+v", res)
+	}
+	interactive := res.stdout
+	if !strings.Contains(interactive, "\x1b[") || !strings.Contains(interactive, "AutoPentest Go") ||
+		!strings.Contains(interactive, "›") || !strings.Contains(interactive, "Slash commands:") {
+		t.Fatalf("colored interactive output missing ANSI/banner/help: %q stderr=%q", interactive, res.stderr)
+	}
+	if strings.Contains(interactive, "\x1b[") && !strings.Contains(interactive, ansiResetForTest()) {
+		t.Fatalf("colored interactive output did not reset SGR: %q", interactive)
+	}
+
+	// 3. Color disabled (AUTOPENTEST_COLOR=never) produces plain text.
+	res = runCLIWithInput(t, home, "/exit\n", []string{"AUTOPENTEST_COLOR=never", "AUTOPENTEST_NO_SETUP=1"}, "--repl")
+	if res.exitCode != 0 || strings.Contains(res.stdout, "\x1b[") {
+		t.Fatalf("plain interactive output should not contain ANSI: %+v", res)
+	}
+
+	// 4. Tool cards render in verbose print mode with command summary, output
+	// preview and duration/status styling.
+	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		switch call {
+		case 1:
+			return mockReply{toolCalls: []mockToolCall{{name: "Bash", arguments: `{"command":"printf autopentest-terminal-card"}`}}}
+		default:
+			return mockReply{text: "terminal render done"}
+		}
+	})
+	res = runCLI(t, home, []string{"AUTOPENTEST_COLOR=always"}, "-p", "--verbose", "--yes", "--max-turns", "3",
+		"--provider", "openai", "--base-url", model.server.URL+"/v1", "--api-key", "sk-terminal",
+		"--model", "mock-model", "--cwd", home, "exercise terminal rendering")
+	if res.exitCode != 0 {
+		t.Fatalf("terminal card run: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
+	}
+	if !strings.Contains(res.stdout, "terminal render done") {
+		t.Fatalf("assistant output missing in print mode: %q", res.stdout)
+	}
+	for _, want := range []string{"\x1b[", "Bash(printf autopentest-terminal-card)", "⎿", "autopentest-terminal-card"} {
+		if !strings.Contains(res.stderr, want) {
+			t.Fatalf("verbose tool card missing %q in stderr: %q", want, res.stderr)
+		}
+	}
+}
+
+func ansiResetForTest() string {
+	return "\x1b[0m"
 }

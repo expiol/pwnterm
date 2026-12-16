@@ -121,6 +121,29 @@ platform→ (sqlite only)
   preserve both head and tail diagnostics plus the compact error reason.
 - Nil outputs are normalised to empty strings instead of `"<nil>"`.
 
+## Terminal UI rendering
+
+`internal/cli/render.go` + `internal/cli/spinner.go` implement a Codex/Claude-style
+output layer without changing the machine-readable contract:
+
+- Color policy: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`,
+  `AUTOPENTEST_PLAIN`, `TERM=dumb`, TTY detection. When color is off the output
+  is plain text; `--json` stdout never receives ANSI codes or extra prose.
+- Interactive banner, colored prompt, markdown-aware assistant output, compact
+  turn footer and tool cards (`⏺ Name(input-summary) · duration`, `⎿ preview`).
+- `tool_result` SDK events now carry `tool_input`, `duration_ms` and `is_error`
+  so the renderer can show concise cards; verbose mode expands the preview.
+- System events render inline notices: `auto_retry_start`/`auto_retry_end`,
+  `model_fallback`, `compacted`, `stop_blocked` and errors.
+- Animated spinner on stderr only when stderr is a TTY and
+  `AUTOPENTEST_NO_SPINNER` is unset.
+- `autopentest --repl` forces the interactive REPL even with piped stdin, which
+  makes slash-command scripting and E2E terminal tests deterministic.
+
+`autopentest tools builtin [--json]` exposes the live agent tool inventory:
+31 built-in tools (core file/shell/web, planning/session, catalog, workspace,
+plus dynamic MCP tools) with read-only/parallel-safe/destructive metadata.
+
 ## Data flow
 
 1. `cli.App.Initialize` loads `config.json`, resolves the effective provider /
