@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"autopentest-go/internal/api"
 	"autopentest-go/internal/catalog"
@@ -18,6 +19,7 @@ import (
 	"autopentest-go/internal/platform"
 	"autopentest-go/internal/prompt"
 	"autopentest-go/internal/query"
+	"autopentest-go/internal/services/mcp"
 	"autopentest-go/internal/settings"
 	"autopentest-go/internal/state"
 	"autopentest-go/internal/storage"
@@ -67,6 +69,7 @@ type App struct {
 	toolRegistry *tools.Registry
 	catalog      *catalog.Manager
 	platform     *platform.Service
+	mcpManager   *mcp.ConnectionManager
 	task         *platform.Task
 	taskManager  *tasks.Manager
 	goalManager  *state.GoalManager
@@ -133,6 +136,11 @@ func (a *App) Initialize() error {
 	a.catalog, err = catalog.NewManager()
 	if err != nil {
 		return fmt.Errorf("load tool catalog: %w", err)
+	}
+	if mgr := mcp.NewConnectionManager(); mgr != nil {
+		if err := mgr.LoadConfig(); err == nil {
+			a.mcpManager = mgr
+		}
 	}
 	a.permissionManager = utils.NewPermissionManager()
 	a.permissionManager.AddWorkingDirectory(a.config.Cwd, types.SourceCliArg)
@@ -211,6 +219,9 @@ func (a *App) reloadRuntime() error {
 func (a *App) rebuildEngine() error {
 	a.toolRegistry = tools.NewToolRegistry()
 	tools.RegisterHostTools(a.toolRegistry, a.hostTools())
+	for _, mcpTool := range tools.NewMCPTools(a.mcpManager) {
+		a.toolRegistry.Register(mcpTool)
+	}
 
 	workflow := a.settings.Workflow
 	if workflow == "" {
@@ -425,6 +436,7 @@ func (a *App) Reader() *bufio.Reader           { return a.reader }
 
 // Run starts the app in print or interactive mode.
 func (a *App) Run(initialPrompt string) error {
+	a.connectMCPTools()
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -437,8 +449,31 @@ func (a *App) Run(initialPrompt string) error {
 	return a.runInteractive(initialPrompt)
 }
 
+// connectMCPTools connects configured MCP servers and registers their tools
+// with the agent. Connection failures are reported as warnings so a broken MCP
+// server never prevents an engagement from starting.
+func (a *App) connectMCPTools() {
+	if a.mcpManager == nil || len(a.mcpManager.GetConnections()) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	if err := a.mcpManager.ConnectAll(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "[mcp] %v\n", err)
+	}
+	if len(a.mcpManager.GetTools()) == 0 {
+		return
+	}
+	if err := a.rebuildEngine(); err != nil {
+		fmt.Fprintf(os.Stderr, "[mcp] rebuild engine with MCP tools: %v\n", err)
+	}
+}
+
 // Shutdown releases resources.
 func (a *App) Shutdown() {
+	if a.mcpManager != nil {
+		a.mcpManager.DisconnectAll()
+	}
 	if a.cancel != nil {
 		a.cancel()
 	}

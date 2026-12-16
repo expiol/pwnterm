@@ -1,0 +1,986 @@
+package main_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"autopentest-go/internal/constants"
+	"autopentest-go/internal/platform"
+)
+
+var (
+	cliBinary string
+	cliTmpDir string
+)
+
+func TestMain(m *testing.M) {
+	var err error
+	cliTmpDir, err = os.MkdirTemp("", "autopentest-cli-e2e-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create temp dir: %v\n", err)
+		os.Exit(1)
+	}
+	cliBinary = filepath.Join(cliTmpDir, "autopentest")
+	build := exec.Command("go", "build", "-o", cliBinary, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "build CLI: %v\n%s\n", err, out)
+		os.RemoveAll(cliTmpDir)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(cliTmpDir)
+	os.Exit(code)
+}
+
+var cleanEnvKeys = []string{
+	"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER",
+	"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL",
+	"AUTOPENTEST_MODEL", "OPENAI_MODEL", "AUTOPENTEST_PROMPT_STYLE",
+	"AUTOPENTEST_CONTEXT_CHARS", "AUTOPENTEST_WEBFETCH_ALLOW_LOCAL",
+	"AUTOPENTEST_PERMISSION_MODE", "AUTOPENTEST_WORKFLOW",
+}
+
+type cliResult struct {
+	stdout   string
+	stderr   string
+	exitCode int
+}
+
+func runCLI(t *testing.T, home string, extraEnv []string, args ...string) cliResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cliBinary, args...)
+	cmd.Dir = home
+	env := baseEnv(home)
+	env = append(env, extraEnv...)
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		} else {
+			t.Fatalf("run CLI %v: %v (stdout=%s stderr=%s)", args, err, stdout.String(), stderr.String())
+		}
+	}
+	return cliResult{stdout: stdout.String(), stderr: stderr.String(), exitCode: code}
+}
+
+func baseEnv(home string) []string {
+	clean := map[string]bool{}
+	for _, k := range cleanEnvKeys {
+		clean[k] = true
+	}
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		name := kv
+		if i := strings.Index(kv, "="); i >= 0 {
+			name = kv[:i]
+		}
+		if clean[name] || name == "AUTOPENTEST_HOME" {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "AUTOPENTEST_HOME="+home)
+}
+
+type mockToolCall struct {
+	id        string
+	name      string
+	arguments string
+}
+
+type mockReply struct {
+	text      string
+	toolCalls []mockToolCall
+}
+
+type mockModel struct {
+	t        *testing.T
+	mu       sync.Mutex
+	calls    int
+	requests []map[string]any
+	handler  func(call int, body map[string]any) mockReply
+	server   *httptest.Server
+}
+
+func newMockModel(t *testing.T, handler func(call int, body map[string]any) mockReply) *mockModel {
+	t.Helper()
+	m := &mockModel{t: t, handler: handler}
+	m.server = httptest.NewServer(http.HandlerFunc(m.handle))
+	t.Cleanup(m.server.Close)
+	return m
+}
+
+func (m *mockModel) handle(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	m.mu.Lock()
+	m.calls++
+	call := m.calls
+	m.requests = append(m.requests, body)
+	handler := m.handler
+	m.mu.Unlock()
+
+	reply := handler(call, body)
+	message := map[string]any{"role": "assistant", "content": reply.text}
+	finish := "stop"
+	if len(reply.toolCalls) > 0 {
+		finish = "tool_calls"
+		message["content"] = ""
+		calls := make([]map[string]any, 0, len(reply.toolCalls))
+		for _, tc := range reply.toolCalls {
+			id := tc.id
+			if id == "" {
+				id = fmt.Sprintf("call_%d_%s", call, tc.name)
+			}
+			calls = append(calls, map[string]any{
+				"id":   id,
+				"type": "function",
+				"function": map[string]any{
+					"name":      tc.name,
+					"arguments": tc.arguments,
+				},
+			})
+		}
+		message["tool_calls"] = calls
+	}
+	model, _ := body["model"].(string)
+	resp := map[string]any{
+		"id":      fmt.Sprintf("chatcmpl-e2e-%d", call),
+		"object":  "chat.completion",
+		"created": 1,
+		"model":   model,
+		"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": finish}},
+		"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (m *mockModel) requestsSnapshot() []map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]map[string]any, len(m.requests))
+	copy(out, m.requests)
+	return out
+}
+
+func requestMessages(body map[string]any) []map[string]any {
+	raw, _ := body["messages"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		if msg, ok := item.(map[string]any); ok {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+func requestSystem(body map[string]any) string {
+	var parts []string
+	for _, msg := range requestMessages(body) {
+		if msg["role"] != "system" {
+			continue
+		}
+		if text, ok := msg["content"].(string); ok {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func allMessageText(body map[string]any) string {
+	var b strings.Builder
+	for _, msg := range requestMessages(body) {
+		for _, key := range []string{"content", "tool_call_id"} {
+			if text, ok := msg[key].(string); ok {
+				b.WriteString(text)
+				b.WriteByte('\n')
+			}
+		}
+	}
+	return b.String()
+}
+
+func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
+	home := t.TempDir()
+
+	res := runCLI(t, home, nil, "version")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, constants.Version) {
+		t.Fatalf("version: exit=%d out=%q err=%q", res.exitCode, res.stdout, res.stderr)
+	}
+	res = runCLI(t, home, nil, "--help")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "--context-chars") || !strings.Contains(res.stdout, "red-team automation") {
+		t.Fatalf("help: exit=%d out=%q err=%q", res.exitCode, res.stdout, res.stderr)
+	}
+
+	res = runCLI(t, home, nil, "prompt", "styles")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "aggressive") || !strings.Contains(res.stdout, "guarded") {
+		t.Fatalf("prompt styles: %+v", res)
+	}
+	res = runCLI(t, home, nil, "prompt", "show", "--style", "aggressive")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "(aggressive template)") || strings.Contains(res.stdout, "Protective measures to apply by default") {
+		t.Fatalf("aggressive prompt: %+v", res)
+	}
+	res = runCLI(t, home, nil, "prompt", "show", "--style", "guarded")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "(guarded template for online models)") || !strings.Contains(res.stdout, "Protective measures to apply by default") {
+		t.Fatalf("guarded prompt: %+v", res)
+	}
+
+	res = runCLI(t, home, nil, "config", "show")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 300000 chars") {
+		t.Fatalf("default config: %+v", res)
+	}
+
+	res = runCLI(t, home, nil, "config", "set", "--profile", "local", "--provider", "openai",
+		"--base-url", "http://127.0.0.1:11434/v1", "--api-key", "sk-local-secret",
+		"--model", "qwen-local", "--prompt-style", "aggressive", "--context-chars", "180000", "--default")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "configuration saved") {
+		t.Fatalf("config set: %+v", res)
+	}
+	res = runCLI(t, home, nil, "config", "show")
+	if res.exitCode != 0 ||
+		!strings.Contains(res.stdout, "profile     : local") ||
+		!strings.Contains(res.stdout, "context     : 180000 chars") ||
+		!strings.Contains(res.stdout, "sk-l...cret") {
+		t.Fatalf("configured show: %+v", res)
+	}
+	res = runCLI(t, home, nil, "config", "profiles")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "local (active)") {
+		t.Fatalf("profiles: %+v", res)
+	}
+	res = runCLI(t, home, []string{"AUTOPENTEST_CONTEXT_CHARS=210000"}, "config", "show")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 210000 chars") {
+		t.Fatalf("env context override: %+v", res)
+	}
+	res = runCLI(t, home, nil, "--context-chars", "230000", "config", "show")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 230000 chars") {
+		t.Fatalf("flag context override: %+v", res)
+	}
+
+	res = runCLI(t, home, nil, "config", "set", "--profile", "cloud", "--provider", "anthropic",
+		"--base-url", "https://api.anthropic.com", "--model", "claude-sonnet", "--prompt-style", "guarded")
+	if res.exitCode != 0 {
+		t.Fatalf("create cloud profile: %+v", res)
+	}
+	res = runCLI(t, home, nil, "config", "use", "cloud")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "active profile: cloud") {
+		t.Fatalf("use cloud: %+v", res)
+	}
+	res = runCLI(t, home, nil, "config", "delete-profile", "cloud")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "deleted profile cloud") {
+		t.Fatalf("delete cloud: %+v", res)
+	}
+	res = runCLI(t, home, nil, "config", "delete-profile", "missing")
+	if res.exitCode == 0 {
+		t.Fatalf("deleting missing profile should fail: %+v", res)
+	}
+
+	res = runCLI(t, home, nil, "doctor")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "context") {
+		t.Fatalf("doctor: %+v", res)
+	}
+	res = runCLI(t, home, nil, "mcp", "list")
+	if res.exitCode != 0 {
+		t.Fatalf("mcp list: %+v", res)
+	}
+	if !strings.Contains(res.stdout, "No MCP servers configured") && !strings.Contains(res.stdout, "No MCP") {
+		t.Fatalf("unexpected mcp list output: %+v", res)
+	}
+}
+
+func TestCLIEndToEndToolsCatalogAIAndCustomRecipe(t *testing.T) {
+	home := t.TempDir()
+
+	res := runCLI(t, home, nil, "tools", "list")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "PACK") || !strings.Contains(res.stdout, "nuclei") {
+		t.Fatalf("tools list: %+v", res)
+	}
+	res = runCLI(t, home, nil, "tools", "list", "recon")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "recon") || strings.Contains(res.stdout, "nuclei") {
+		t.Fatalf("tools list recon: %+v", res)
+	}
+	res = runCLI(t, home, nil, "tools", "search", "nuclei")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "nuclei") {
+		t.Fatalf("tools search: %+v", res)
+	}
+	res = runCLI(t, home, nil, "tools", "show", "nuclei")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "SKILL.md") && !strings.Contains(res.stdout, "nuclei") {
+		t.Fatalf("tools show: %+v", res)
+	}
+
+	res = runCLI(t, home, nil, "tools", "install", "nuclei")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "adapter installed") {
+		t.Fatalf("tools install: %+v", res)
+	}
+	skillPath := filepath.Join(home, "skills", "nuclei", "SKILL.md")
+	if _, err := os.Stat(skillPath); err != nil {
+		t.Fatalf("installed SKILL.md missing: %v", err)
+	}
+	res = runCLI(t, home, nil, "tools", "list", "--installed")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "nuclei") || strings.Contains(res.stdout, "ffuf") {
+		t.Fatalf("tools list installed: %+v", res)
+	}
+	res = runCLI(t, home, nil, "tools", "uninstall", "nuclei")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "uninstalled") {
+		t.Fatalf("tools uninstall: %+v", res)
+	}
+	if _, err := os.Stat(skillPath); !os.IsNotExist(err) {
+		t.Fatalf("SKILL.md still present after uninstall: %v", err)
+	}
+	res = runCLI(t, home, nil, "tools", "install", "does-not-exist")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not found") {
+		t.Fatalf("unknown tools install should fail: %+v", res)
+	}
+
+	// Model-assisted selection: return a strict JSON recommendation and confirm install.
+	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		if !strings.Contains(requestSystem(body), "red-team tooling planner") {
+			t.Errorf("unexpected advisor system prompt: %s", requestSystem(body))
+		}
+		return mockReply{text: `{"packs":[{"name":"nuclei","reason":"template-based vulnerability scanning"},{"name":"ffuf","reason":"content discovery"}],"notes":"minimal web assessment chain"}`}
+	})
+	res = runCLI(t, home, nil, "--provider", "openai", "--base-url", model.server.URL+"/v1",
+		"--api-key", "sk-ai-e2e", "--model", "mock-model", "tools", "ai", "web assessment", "--limit", "2", "--yes")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Recommended packs") || !strings.Contains(res.stdout, "nuclei: adapter installed") {
+		t.Fatalf("tools ai: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(home, "skills", "nuclei", "SKILL.md")); err != nil {
+		t.Fatalf("tools ai did not install adapter: %v", err)
+	}
+
+	// Custom catalog pack with a safe --run recipe, then unavailable-manager failure.
+	customDir := filepath.Join(home, "tools", "catalog.d")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(home, "custom-ran.marker")
+	custom := map[string]any{
+		"version": 1,
+		"packs": []map[string]any{{
+			"name":           "custom-adapter",
+			"category":       "recon",
+			"summary":        "custom test adapter",
+			"risk":           "low",
+			"requires_scope": false,
+			"adapter":        "Custom adapter guidance for end-to-end recipe testing.",
+			"verify":         "test -f " + marker,
+			"install": []map[string]any{{
+				"manager": "go",
+				"command": fmt.Sprintf("printf custom > %q", marker),
+			}},
+			"usage": []map[string]any{{"title": "help", "command": "custom-adapter --help"}},
+		}},
+	}
+	raw, _ := json.MarshalIndent(custom, "", "  ")
+	if err := os.WriteFile(filepath.Join(customDir, "custom.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = runCLI(t, home, nil, "tools", "install", "custom-adapter", "--run", "--manager", "go", "--yes")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "ran: printf custom") {
+		t.Fatalf("custom recipe install: %+v", res)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "custom" {
+		t.Fatalf("custom recipe marker: data=%q err=%v", data, err)
+	}
+	res = runCLI(t, home, nil, "tools", "uninstall", "custom-adapter")
+	if res.exitCode != 0 {
+		t.Fatalf("uninstall custom: %+v", res)
+	}
+	res = runCLI(t, home, nil, "tools", "install", "custom-adapter", "--run", "--manager", "missing-manager", "--yes")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "missing-manager") {
+		t.Fatalf("unavailable manager should fail: %+v", res)
+	}
+}
+
+func newTask(t *testing.T, home, goal string, scope ...string) string {
+	t.Helper()
+	args := []string{"task", "create", "--goal", goal}
+	for _, s := range scope {
+		args = append(args, "--scope", s)
+	}
+	res := runCLI(t, home, nil, args...)
+	if res.exitCode != 0 {
+		t.Fatalf("task create: %+v", res)
+	}
+	re := regexp.MustCompile(`Created task (\S+)`)
+	m := re.FindStringSubmatch(res.stdout)
+	if len(m) != 2 {
+		t.Fatalf("cannot parse task id from: %q", res.stdout)
+	}
+	return m[1]
+}
+
+func parseJSONLines(t *testing.T, stdout string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+			t.Fatalf("invalid JSON event %q: %v", line, err)
+		}
+		out = append(out, obj)
+	}
+	return out
+}
+
+func openStore(t *testing.T, home string) *platform.Store {
+	t.Helper()
+	store, err := platform.Open(filepath.Join(home, "platform.db"))
+	if err != nil {
+		t.Fatalf("open platform store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
+	home := t.TempDir()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Engagement-Target", "e2e")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("hello-target"))
+	}))
+	defer target.Close()
+
+	taskID := newTask(t, home, "Assess local target end to end", "127.0.0.1")
+	findingRe := regexp.MustCompile(`fnd_[a-zA-Z0-9_]+`)
+
+	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		system := requestSystem(body)
+		if !strings.Contains(system, "Goal: Assess local target end to end") ||
+			!strings.Contains(system, "Authorized scope: 127.0.0.1") {
+			t.Errorf("system prompt missing bound task context")
+		}
+		switch call {
+		case 1:
+			return mockReply{toolCalls: []mockToolCall{{name: "insert_assets", arguments: `{"assets":[` +
+				`{"type":"domain","value":"example.com","title":"scope domain"},` +
+				fmt.Sprintf(`{"type":"url","value":%q,"url":%q,"title":"local target"}]}`, target.URL, target.URL)}}}
+		case 2:
+			return mockReply{toolCalls: []mockToolCall{{name: "add_intent", arguments: `{"title":"Probe target service","description":"exercise platform tools","priority":"high"}`}}}
+		case 3:
+			return mockReply{toolCalls: []mockToolCall{{name: "record_fact", arguments: `{"title":"Target reachable","detail":"GET returned HTTP 200 with marker header","source":"e2e"}`}}}
+		case 4:
+			return mockReply{toolCalls: []mockToolCall{{name: "http_request", arguments: fmt.Sprintf(`{"url":%q,"method":"GET"}`, target.URL)}}}
+		case 5:
+			return mockReply{toolCalls: []mockToolCall{{name: "list_untested_assets", arguments: `{}`}}}
+		case 6:
+			return mockReply{toolCalls: []mockToolCall{{name: "report_finding", arguments: `{"title":"E2E exposed admin panel","severity":"high","confidence":0.9,"target":"example.com","description":"header exposed","reproduction":"GET /admin","remediation":"auth required","evidence":"HTTP 200"}`}}}
+		case 7:
+			return mockReply{toolCalls: []mockToolCall{{name: "list_findings", arguments: `{}`}}}
+		case 8:
+			return mockReply{toolCalls: []mockToolCall{{name: "list_assets", arguments: `{}`}}}
+		case 9:
+			text := allMessageText(body)
+			match := findingRe.FindString(text)
+			if match == "" {
+				t.Errorf("finding id missing from transcript for retest")
+				match = "fnd_missing"
+			}
+			return mockReply{toolCalls: []mockToolCall{{name: "record_retest", arguments: fmt.Sprintf(`{"finding_id":%q,"result":"still_vulnerable","note":"reproduced on second request"}`, match)}}}
+		case 10:
+			return mockReply{toolCalls: []mockToolCall{{name: "update_intent", arguments: `{"title":"Probe target service","status":"done","result":"admin panel confirmed"}`}}}
+		case 11:
+			return mockReply{toolCalls: []mockToolCall{{name: "add_task_scope", arguments: `{"target":"example.com","reason":"related domain discovered during engagement"}`}}}
+		case 12:
+			return mockReply{toolCalls: []mockToolCall{{name: "goal_met", arguments: `{"summary":"Engagement complete with one confirmed finding"}`}}}
+		default:
+			return mockReply{text: "Engagement complete: one high-severity finding recorded and retested."}
+		}
+	})
+
+	res := runCLI(t, home, nil, "-p", "--json", "--yes", "--task", taskID, "--max-turns", "20",
+		"--provider", "openai", "--base-url", model.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--prompt-style", "guarded", "--cwd", home,
+		"Run the full engagement workflow and report findings.")
+	if res.exitCode != 0 {
+		t.Fatalf("print engagement failed: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
+	}
+	events := parseJSONLines(t, res.stdout)
+	resultSeen := false
+	toolResults := 0
+	for _, ev := range events {
+		if ev["type"] == "result" {
+			resultSeen = true
+			if sub, _ := ev["subtype"].(string); sub != "success" {
+				t.Fatalf("result subtype = %q: %s", sub, res.stdout)
+			}
+		}
+		if ev["type"] == "tool_result" {
+			toolResults++
+		}
+	}
+	if !resultSeen || toolResults == 0 {
+		t.Fatalf("missing result/tool events: resultSeen=%v toolResults=%d stdout=%s", resultSeen, toolResults, res.stdout)
+	}
+	if len(model.requestsSnapshot()) < 10 {
+		t.Fatalf("model turns too low: %d", len(model.requestsSnapshot()))
+	}
+
+	ctx := context.Background()
+	store := openStore(t, home)
+	task, err := store.GetTask(ctx, taskID)
+	if err != nil || task.Status != platform.TaskDone {
+		t.Fatalf("task status = %q err=%v; want done", task.Status, err)
+	}
+	assets, err := store.ListAssets(ctx, taskID, "", 20)
+	if err != nil || len(assets) < 2 {
+		t.Fatalf("assets = %d err=%v; want >=2", len(assets), err)
+	}
+	findings, err := store.ListFindings(ctx, platform.FindingFilter{TaskID: taskID, Limit: 20})
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings = %d err=%v; want 1", len(findings), err)
+	}
+	if findings[0].RetestCount < 1 {
+		t.Fatalf("finding retest count = %d; want >=1", findings[0].RetestCount)
+	}
+	traffic, err := store.ListTraffic(ctx, platform.TrafficFilter{TaskID: taskID, Limit: 20})
+	if err != nil || len(traffic) != 1 || traffic[0].StatusCode != 200 {
+		t.Fatalf("traffic = %+v err=%v; want one 200", traffic, err)
+	}
+	if len(task.Scope) < 2 {
+		t.Fatalf("approved scope addition missing: %v", task.Scope)
+	}
+
+	// Workspace CLI commands over the generated data.
+	res = runCLI(t, home, nil, "task", "show", taskID)
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "status: done") || !strings.Contains(res.stdout, "findings: 1") {
+		t.Fatalf("task show: %+v", res)
+	}
+	res = runCLI(t, home, nil, "task", "scope", "add", taskID, "extra.example")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "extra.example") {
+		t.Fatalf("task scope add: %+v", res)
+	}
+	res = runCLI(t, home, nil, "finding", "list", "--task", taskID)
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "E2E exposed admin panel") || !strings.Contains(res.stdout, "high") {
+		t.Fatalf("finding list: %+v", res)
+	}
+	res = runCLI(t, home, nil, "asset", "list", "--task", taskID)
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "example.com") || !strings.Contains(res.stdout, target.URL) {
+		t.Fatalf("asset list: %+v", res)
+	}
+	res = runCLI(t, home, nil, "stats")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "findings: 1") || !strings.Contains(res.stdout, "traffic: 1") {
+		t.Fatalf("stats: %+v", res)
+	}
+
+	mdPath := filepath.Join(home, "reports", "engagement.md")
+	res = runCLI(t, home, nil, "report", "generate", taskID, "--format", "markdown", "--out", mdPath)
+	if res.exitCode != 0 {
+		t.Fatalf("report markdown: %+v", res)
+	}
+	if data, err := os.ReadFile(mdPath); err != nil || !strings.Contains(string(data), "E2E exposed admin panel") {
+		t.Fatalf("markdown report missing finding: %v", err)
+	}
+	htmlPath := filepath.Join(home, "reports", "engagement.html")
+	res = runCLI(t, home, nil, "report", "generate", taskID, "--format", "html", "--out", htmlPath)
+	if res.exitCode != 0 {
+		t.Fatalf("report html: %+v", res)
+	}
+	if data, err := os.ReadFile(htmlPath); err != nil || !strings.Contains(string(data), "<html") || !strings.Contains(string(data), "E2E exposed admin panel") {
+		t.Fatalf("html report invalid: %v", err)
+	}
+	csvPath := filepath.Join(home, "reports", "findings.csv")
+	res = runCLI(t, home, nil, "report", "findings-csv", taskID, "--out", csvPath)
+	if res.exitCode != 0 {
+		t.Fatalf("findings csv: %+v", res)
+	}
+	if data, err := os.ReadFile(csvPath); err != nil || !strings.Contains(string(data), "E2E exposed admin panel") {
+		t.Fatalf("csv export missing finding: %v", err)
+	}
+	bundlePath := filepath.Join(home, "reports", "bundle.zip")
+	res = runCLI(t, home, nil, "report", "bundle", taskID, "--out", bundlePath)
+	if res.exitCode != 0 {
+		t.Fatalf("bundle: %+v", res)
+	}
+	if data, err := os.ReadFile(bundlePath); err != nil || len(data) < 4 || string(data[:2]) != "PK" {
+		t.Fatalf("bundle zip invalid: len=%d err=%v", len(data), err)
+	}
+}
+
+func TestCLIEndToEndScopeEnforcementAndBashPermissions(t *testing.T) {
+	home := t.TempDir()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("should-not-be-hit"))
+	}))
+	defer target.Close()
+
+	// Task with scope that does not cover 127.0.0.1: HTTP must be rejected.
+	taskID := newTask(t, home, "Scoped target", "example.com")
+	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		switch call {
+		case 1:
+			return mockReply{toolCalls: []mockToolCall{{name: "http_request", arguments: fmt.Sprintf(`{"url":%q,"method":"GET"}`, target.URL)}}}
+		case 2:
+			return mockReply{toolCalls: []mockToolCall{{name: "Bash", arguments: `{"command":"printf safe-ok"}`}}}
+		default:
+			return mockReply{text: "Finished scope and bash checks."}
+		}
+	})
+	res := runCLI(t, home, nil, "-p", "--json", "--yes", "--task", taskID, "--max-turns", "8",
+		"--provider", "openai", "--base-url", model.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Test scope enforcement and safe bash.")
+	if res.exitCode != 0 {
+		t.Fatalf("scope run failed: %+v", res)
+	}
+	if !strings.Contains(allMessageText(model.requestsSnapshot()[1]), "outside the authorized scope") {
+		t.Fatalf("out-of-scope request did not return scope error to model")
+	}
+	if !strings.Contains(allMessageText(model.requestsSnapshot()[2]), "safe-ok") {
+		t.Fatalf("safe bash result not returned to model")
+	}
+	store := openStore(t, home)
+	traffic, err := store.ListTraffic(context.Background(), platform.TrafficFilter{TaskID: taskID, Limit: 10})
+	if err != nil || len(traffic) != 0 {
+		t.Fatalf("out-of-scope traffic recorded: %+v err=%v", traffic, err)
+	}
+
+	// Task without any scope: HTTP must report missing authorized scope.
+	taskNoScope := newTask(t, home, "No scope target")
+	modelNoScope := newMockModel(t, func(call int, body map[string]any) mockReply {
+		if call == 1 {
+			return mockReply{toolCalls: []mockToolCall{{name: "http_request", arguments: fmt.Sprintf(`{"url":%q,"method":"GET"}`, target.URL)}}}
+		}
+		return mockReply{text: "Done."}
+	})
+	res = runCLI(t, home, nil, "-p", "--json", "--yes", "--task", taskNoScope, "--max-turns", "4",
+		"--provider", "openai", "--base-url", modelNoScope.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Test missing scope.")
+	if res.exitCode != 0 {
+		t.Fatalf("missing-scope run failed: %+v", res)
+	}
+	if !strings.Contains(allMessageText(modelNoScope.requestsSnapshot()[1]), "no authorized scope") {
+		t.Fatalf("missing scope error not returned to model")
+	}
+
+	// Dangerous/ask Bash confirmation without --yes must be denied in print mode;
+	// with --yes it is approved and executes.
+	modelBash := newMockModel(t, func(call int, body map[string]any) mockReply {
+		if call == 1 {
+			return mockReply{toolCalls: []mockToolCall{{name: "Bash", arguments: `{"command":"printf piped-ok | sh"}`}}}
+		}
+		return mockReply{text: "Bash check done."}
+	})
+	res = runCLI(t, home, nil, "-p", "--json", "--task", taskNoScope, "--max-turns", "4",
+		"--provider", "openai", "--base-url", modelBash.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Run piped command without approval.")
+	if res.exitCode != 0 {
+		t.Fatalf("bash denied run failed: %+v", res)
+	}
+	if text := allMessageText(modelBash.requestsSnapshot()[1]); !strings.Contains(text, "denied") && !strings.Contains(text, "requires approval") && !strings.Contains(text, "not approved") {
+		t.Fatalf("ask bash was not denied without --yes: %q", text)
+	}
+	modelBash2 := newMockModel(t, func(call int, body map[string]any) mockReply {
+		if call == 1 {
+			return mockReply{toolCalls: []mockToolCall{{name: "Bash", arguments: `{"command":"printf piped-ok | sh"}`}}}
+		}
+		return mockReply{text: "Bash approved."}
+	})
+	res = runCLI(t, home, nil, "-p", "--json", "--yes", "--task", taskNoScope, "--max-turns", "4",
+		"--provider", "openai", "--base-url", modelBash2.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Run piped command with approval.")
+	if res.exitCode != 0 {
+		t.Fatalf("bash approved run failed: %+v", res)
+	}
+	if text := allMessageText(modelBash2.requestsSnapshot()[1]); !strings.Contains(text, "piped-ok") {
+		t.Fatalf("approved bash did not execute: %q", text)
+	}
+}
+
+func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
+	home := t.TempDir()
+	taskID := newTask(t, home, "Long-running autonomous assessment", "example.com")
+
+	const totalTurns = 40
+	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		switch {
+		case call < totalTurns:
+			args := fmt.Sprintf(`{"title":"long-fact-%d","detail":%q,"source":"long-e2e"}`, call, strings.Repeat("detail-", 80)+fmt.Sprintf("#%d", call))
+			return mockReply{toolCalls: []mockToolCall{{name: "record_fact", arguments: args}}}
+		case call == totalTurns:
+			return mockReply{toolCalls: []mockToolCall{{name: "goal_met", arguments: `{"summary":"Long engagement finished"}`}}}
+		default:
+			return mockReply{text: "Long engagement complete after repeated context compaction."}
+		}
+	})
+
+	res := runCLI(t, home, []string{"AUTOPENTEST_CONTEXT_CHARS=16000"}, "-p", "--json", "--yes", "--task", taskID,
+		"--max-turns", "60", "--provider", "openai", "--base-url", model.server.URL+"/v1",
+		"--api-key", "sk-e2e", "--model", "mock-model", "--cwd", home,
+		"Run a long autonomous engagement.")
+	if res.exitCode != 0 {
+		t.Fatalf("long task failed: exit=%d stderr=%s stdout tail=%s", res.exitCode, res.stderr, res.stdout[max(0, len(res.stdout)-2000):])
+	}
+	events := parseJSONLines(t, res.stdout)
+	compactions := 0
+	sawSummary := false
+	for _, ev := range events {
+		if ev["type"] == "system" {
+			if msg, ok := ev["message"].(map[string]any); ok {
+				if msg["subtype"] == "compacted" {
+					compactions++
+				}
+			}
+		}
+		if ev["type"] == "result" {
+			if sub, _ := ev["subtype"].(string); sub != "success" {
+				t.Fatalf("long task result subtype = %q", sub)
+			}
+		}
+	}
+	if compactions < 2 {
+		t.Fatalf("expected repeated automatic compactions, got %d", compactions)
+	}
+	for _, body := range model.requestsSnapshot() {
+		if strings.Contains(allMessageText(body), "[context compacted]") {
+			sawSummary = true
+			break
+		}
+	}
+	if !sawSummary {
+		t.Fatalf("compaction summary was never forwarded to the model")
+	}
+	requests := model.requestsSnapshot()
+	if len(requests) < totalTurns {
+		t.Fatalf("model calls = %d, want >= %d", len(requests), totalTurns)
+	}
+	lastMessages := requestMessages(requests[len(requests)-1])
+	if len(lastMessages) >= totalTurns {
+		t.Fatalf("context did not stay compact: last request has %d messages for %d turns", len(lastMessages), totalTurns)
+	}
+
+	ctx := context.Background()
+	store := openStore(t, home)
+	task, err := store.GetTask(ctx, taskID)
+	if err != nil || task.Status != platform.TaskDone {
+		t.Fatalf("long task status = %q err=%v; want done", task.Status, err)
+	}
+	graph, err := store.GetGraph(ctx, taskID)
+	if err != nil {
+		t.Fatalf("get graph: %v", err)
+	}
+	factCount := 0
+	for _, node := range graph.Nodes {
+		if node.Kind == platform.NodeFact {
+			factCount++
+		}
+	}
+	if factCount < totalTurns-2 {
+		t.Fatalf("persisted facts = %d; want >= %d", factCount, totalTurns-2)
+	}
+
+	// Max-turns failure path must surface a structured error with non-zero exit.
+	maxModel := newMockModel(t, func(call int, body map[string]any) mockReply {
+		return mockReply{toolCalls: []mockToolCall{{name: "record_fact", arguments: fmt.Sprintf(`{"title":"max-turn-%d","detail":"loop"}`, call)}}}
+	})
+	res = runCLI(t, home, nil, "-p", "--json", "--yes", "--task", taskID, "--max-turns", "3",
+		"--provider", "openai", "--base-url", maxModel.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Force max turns.")
+	if res.exitCode == 0 {
+		t.Fatalf("max turns run should exit non-zero: %+v", res)
+	}
+	if !strings.Contains(res.stdout, "max_turns_reached") && !strings.Contains(res.stderr, "max_turns_reached") {
+		t.Fatalf("max turns failure missing subtype: stdout=%s stderr=%s", res.stdout, res.stderr)
+	}
+	if len(maxModel.requestsSnapshot()) != 3 {
+		t.Fatalf("max turns model calls = %d, want 3", len(maxModel.requestsSnapshot()))
+	}
+}
+
+func requestToolNames(body map[string]any) []string {
+	raw, _ := body["tools"].([]any)
+	names := make([]string, 0, len(raw))
+	for _, item := range raw {
+		tool, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := tool["name"].(string)
+		if name == "" {
+			if fn, ok := tool["function"].(map[string]any); ok {
+				name, _ = fn["name"].(string)
+			}
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func TestCLIEndToEndSubAgentDelegationAndPlanMode(t *testing.T) {
+	home := t.TempDir()
+
+	const subagentMarker = "You are a focused red-team sub-agent"
+	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		system := requestSystem(body)
+		if strings.Contains(system, subagentMarker) {
+			// Sub-agent call: must not receive recursive Agent tooling.
+			for _, name := range requestToolNames(body) {
+				if name == "Agent" {
+					t.Errorf("sub-agent tool surface unexpectedly exposes Agent")
+				}
+			}
+			return mockReply{text: "Sub-agent report: inspected example.com DNS records and found two A records; evidence saved."}
+		}
+		switch call {
+		case 1:
+			return mockReply{toolCalls: []mockToolCall{{name: "Agent", arguments: `{"description":"DNS inspection","prompt":"Inspect DNS records for example.com and report evidence.","subagent_type":"general-agent"}`}}}
+		default:
+			return mockReply{text: "Parent received the sub-agent report and finished."}
+		}
+	})
+
+	res := runCLI(t, home, nil, "-p", "--json", "--yes", "--max-turns", "8",
+		"--provider", "openai", "--base-url", model.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Delegate DNS inspection to a sub-agent.")
+	if res.exitCode != 0 {
+		t.Fatalf("sub-agent run failed: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
+	}
+	reqs := model.requestsSnapshot()
+	if len(reqs) != 3 {
+		t.Fatalf("sub-agent model calls = %d, want 3 (parent -> subagent -> parent final)", len(reqs))
+	}
+	if !strings.Contains(allMessageText(reqs[2]), "Sub-agent report: inspected example.com DNS records") {
+		t.Fatalf("parent did not receive sub-agent report: %s", allMessageText(reqs[2]))
+	}
+
+	// Plan permission mode must inject the plan runtime guidance into the model prompt.
+	planModel := newMockModel(t, func(call int, body map[string]any) mockReply {
+		if sys := requestSystem(body); !strings.Contains(sys, "# Plan Mode") {
+			t.Errorf("plan mode system prompt missing # Plan Mode")
+		}
+		return mockReply{text: "Plan drafted with ExitPlanMode summary."}
+	})
+	res = runCLI(t, home, nil, "-p", "--json", "--permission-mode", "plan", "--max-turns", "2",
+		"--provider", "openai", "--base-url", planModel.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Draft an assessment plan.")
+	if res.exitCode != 0 {
+		t.Fatalf("plan mode run failed: %+v", res)
+	}
+	if len(planModel.requestsSnapshot()) != 1 {
+		t.Fatalf("plan mode model calls = %d, want 1", len(planModel.requestsSnapshot()))
+	}
+}
+
+func newE2EMCPServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	type envelope struct {
+		ID     *int64 `json:"id"`
+		Method string `json:"method"`
+	}
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var env envelope
+		if err := json.Unmarshal(body, &env); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch env.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess-e2e")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": env.ID,
+				"result": map[string]any{
+					"serverInfo":   map[string]any{"name": "e2e-mcp", "version": "1.0"},
+					"capabilities": map[string]any{"tools": map[string]any{"listChanged": false}},
+				},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": env.ID,
+				"result": map[string]any{"tools": []map[string]any{{
+					"name":        "scan",
+					"description": "Scan a target through MCP",
+					"inputSchema": map[string]any{
+						"type":       "object",
+						"properties": map[string]any{"target": map[string]any{"type": "string"}},
+						"required":   []string{"target"},
+					},
+				}}},
+			})
+		case "tools/call":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": env.ID,
+				"result": map[string]any{"content": "mcp-scan-done"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+func TestCLIEndToEndMCPAgentTools(t *testing.T) {
+	home := t.TempDir()
+	mcpServer := newE2EMCPServer(t)
+	defer mcpServer.Close()
+
+	cfg := fmt.Sprintf(`{"mcpServers":{"httpsrv":{"type":"http","url":%q}}}`, mcpServer.URL)
+	if err := os.WriteFile(filepath.Join(home, "mcp.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := runCLI(t, home, nil, "mcp", "list")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "httpsrv [pending]") {
+		t.Fatalf("mcp list configured: %+v", res)
+	}
+	res = runCLI(t, home, nil, "mcp", "tools")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "mcp__httpsrv__scan") {
+		t.Fatalf("mcp tools: %+v", res)
+	}
+
+	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		switch call {
+		case 1:
+			return mockReply{toolCalls: []mockToolCall{{name: "mcp__httpsrv__scan", arguments: `{"target":"example.test"}`}}}
+		default:
+			if !strings.Contains(allMessageText(body), "mcp-scan-done") {
+				t.Errorf("MCP tool result not delivered to model: %s", allMessageText(body))
+			}
+			return mockReply{text: "MCP scan complete."}
+		}
+	})
+	res = runCLI(t, home, nil, "-p", "--json", "--yes", "--max-turns", "4",
+		"--provider", "openai", "--base-url", model.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Use the configured MCP server to scan example.test.")
+	if res.exitCode != 0 {
+		t.Fatalf("MCP agent run failed: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
+	}
+	if len(model.requestsSnapshot()) != 2 {
+		t.Fatalf("MCP agent model calls = %d, want 2", len(model.requestsSnapshot()))
+	}
+}

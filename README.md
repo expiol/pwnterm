@@ -23,7 +23,7 @@ AutoPentest Go drives real security tooling through a tool-using LLM runtime, ke
 - **Scope enforcement** — `http_request` rejects out-of-scope targets; `add_task_scope` requires operator confirmation.
 - **Permission model and audit** — permission modes, Bash safety checks, confirmation for risky actions, and plan mode.
 - **Reports** — Markdown/HTML reports, findings CSV and ZIP bundles.
-- **MCP** — inspect configured MCP servers (`autopentest mcp list|tools`).
+- **MCP** — connect configured MCP servers, expose their tools to the agent as `mcp__<server>__<tool>`, and inspect them (`autopentest mcp list|tools`).
 
 ## Install
 

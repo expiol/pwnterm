@@ -23,7 +23,7 @@ AutoPentest Go 用一个可调用工具的 LLM 运行时驱动真实安全工具
 - **范围约束** —— `http_request` 拒绝范围外目标；`add_task_scope` 申请扩展范围需人工确认。
 - **权限模型与审计** —— 工具权限模式、Bash 安全检查、危险操作二次确认；`/plan` 模式先出计划再执行。
 - **报告导出** —— Markdown / HTML 报告、发现 CSV、ZIP 任务包。
-- **MCP** —— 支持配置和检查 MCP server（`autopentest mcp list|tools`）。
+- **MCP** —— 连接已配置的 MCP server，把远端工具以 `mcp__<server>__<tool>` 暴露给 Agent，并可检查（`autopentest mcp list|tools`）。
 - **内置配置 Skill 与渐进式 Skill 加载** —— 内置 `autopentest-config`（教 AI 如何安全配置）和 `skill-creator`；系统提示只列 Skill 名称与描述，模型按需加载 `SKILL.md`，再通过 `file` 参数或 `Read` 按需读取 `references/` 中的文件。
 
 ## 安装
