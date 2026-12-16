@@ -141,9 +141,6 @@ func NewToolRegistry() *Registry {
 	// Register advanced editing tools
 	r.Register(NewMultiEditTool())
 
-	// Register LSP tool
-	r.Register(NewLSPTool())
-
 	// Register skill tool
 	r.Register(NewSkillTool())
 

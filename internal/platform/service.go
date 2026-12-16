@@ -11,7 +11,7 @@ import (
 )
 
 // Service is the domain facade over Store. It owns report rendering and the
-// activity fan-out consumed by the desktop event bridge.
+// activity fan-out consumed by CLI hooks.
 type Service struct {
 	store      *Store
 	onActivity func(Activity)

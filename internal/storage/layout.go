@@ -34,6 +34,8 @@ type Layout struct {
 	CredentialsFile     string
 	OAuthLockFile       string
 	SkillsDir           string
+	ToolsDir            string
+	ToolsStateFile      string
 	DisabledSkillsDir   string
 	ToolRepositoriesDir string
 	PluginsDir          string
@@ -103,6 +105,8 @@ func New(home string) Layout {
 		CredentialsFile:     filepath.Join(home, ".credentials.json"),
 		OAuthLockFile:       filepath.Join(home, ".oauth.lock"),
 		SkillsDir:           filepath.Join(home, "skills"),
+		ToolsDir:            filepath.Join(home, "tools"),
+		ToolsStateFile:      filepath.Join(home, "tools", "installed.json"),
 		DisabledSkillsDir:   filepath.Join(home, "disabled-skills"),
 		ToolRepositoriesDir: filepath.Join(home, "tool-repos"),
 		PluginsDir:          filepath.Join(home, "plugins"),
@@ -123,6 +127,9 @@ func (l Layout) Ensure() error {
 		return fmt.Errorf("autopentest home is empty")
 	}
 	if err := os.MkdirAll(l.Home, 0700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(l.ToolsDir, 0700); err != nil {
 		return err
 	}
 	return os.MkdirAll(l.ScratchpadDir, 0700)

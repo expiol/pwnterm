@@ -116,7 +116,7 @@ func (m ToolResultMessage) EvidenceContent() string {
 }
 
 // ToolExecutionService is the single execution path for provider tool_use
-// blocks in desktop, query, and future shared callers.
+// blocks across query and future shared callers.
 type ToolExecutionService struct{}
 
 // NewToolExecutionService creates a shared tool execution service.

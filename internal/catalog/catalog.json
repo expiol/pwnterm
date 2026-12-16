@@ -1,0 +1,1153 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "name": "subfinder",
+      "category": "recon",
+      "summary": "被动子域枚举，聚合多个公开数据源。",
+      "homepage": "https://github.com/projectdiscovery/subfinder",
+      "tags": [
+        "subdomain",
+        "passive",
+        "recon"
+      ],
+      "risk": "low",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install subfinder"
+        },
+        {
+          "manager": "go",
+          "command": "go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest"
+        }
+      ],
+      "verify": "subfinder -version",
+      "usage": [
+        {
+          "title": "被动枚举目标主域",
+          "command": "subfinder -d example.com -all -silent -o subs.txt"
+        }
+      ],
+      "adapter": "用于授权范围内的被动子域收集。先确认根域在 scope 内；输出逐行保存到文件并交给 dnsx/httpx 做存活与指纹验证。把发现的域名用 insert_assets 写入工作区，证据保留命令与原始输出路径。"
+    },
+    {
+      "name": "amass",
+      "category": "recon",
+      "summary": "OWASP 资产面枚举，支持被动与主动模式。",
+      "homepage": "https://github.com/owasp-amass/amass",
+      "tags": [
+        "subdomain",
+        "attack-surface",
+        "recon"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install amass"
+        }
+      ],
+      "verify": "amass -version",
+      "usage": [
+        {
+          "title": "被动枚举",
+          "command": "amass enum -passive -d example.com -o amass.txt"
+        }
+      ],
+      "adapter": "适合大范围资产面梳理；主动模式会产生额外 DNS/HTTP 流量，先确认范围与速率限制。结果去重后与 subfinder 交叉验证，资产写入工作区并记录来源。"
+    },
+    {
+      "name": "dnsx",
+      "category": "recon",
+      "summary": "高速 DNS 解析、爆破与记录查询。",
+      "homepage": "https://github.com/projectdiscovery/dnsx",
+      "tags": [
+        "dns",
+        "resolve",
+        "recon"
+      ],
+      "risk": "low",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install dnsx"
+        },
+        {
+          "manager": "go",
+          "command": "go install -v github.com/projectdiscovery/dnsx/cmd/dnsx@latest"
+        }
+      ],
+      "verify": "dnsx -version",
+      "usage": [
+        {
+          "title": "解析子域并保留 A/CNAME",
+          "command": "dnsx -l subs.txt -a -resp -silent -o resolved.txt"
+        }
+      ],
+      "adapter": "把子域清单变成可验证的解析结果。输出仅保留有响应的条目，避免把猜测主机当作资产；结合 httpx 判断 Web 服务，结果写入资产表。"
+    },
+    {
+      "name": "httpx",
+      "category": "recon",
+      "summary": "HTTP 存活探测、指纹识别、技术栈与 TLS 摘要。",
+      "homepage": "https://github.com/projectdiscovery/httpx",
+      "tags": [
+        "http",
+        "fingerprint",
+        "recon"
+      ],
+      "risk": "low",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install httpx"
+        },
+        {
+          "manager": "go",
+          "command": "go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest"
+        }
+      ],
+      "verify": "httpx -version",
+      "usage": [
+        {
+          "title": "探测存活与指纹",
+          "command": "httpx -l resolved.txt -status-code -title -tech-detect -silent -o httpx.txt"
+        }
+      ],
+      "adapter": "红队流程里的第一层 Web 资产核验。默认只做轻量 GET；对登录、上传等接口不做自动爆破。把 status/title/tech 记录为资产属性，并优先列出未覆盖资产。"
+    },
+    {
+      "name": "naabu",
+      "category": "recon",
+      "summary": "高速端口扫描，可与 httpx 串联。",
+      "homepage": "https://github.com/projectdiscovery/naabu",
+      "tags": [
+        "port",
+        "scan",
+        "recon"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install naabu"
+        },
+        {
+          "manager": "go",
+          "command": "go install -v github.com/projectdiscovery/naabu/v2/cmd/naabu@latest"
+        }
+      ],
+      "verify": "naabu -version",
+      "usage": [
+        {
+          "title": "扫描常见端口",
+          "command": "naabu -list hosts.txt -top-ports 1000 -silent -o ports.txt"
+        }
+      ],
+      "adapter": "端口扫描会直接触达目标网络，必须在 scope 内并控制速率。先用 top-ports 收敛，再对开放端口做服务识别；把端口与服务写入资产，避免无差别全端口扫描造成噪声。"
+    },
+    {
+      "name": "nmap",
+      "category": "recon",
+      "summary": "服务与版本识别、NSE 脚本探测。",
+      "homepage": "https://nmap.org/",
+      "tags": [
+        "port",
+        "service",
+        "recon"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install nmap"
+        },
+        {
+          "manager": "apt",
+          "command": "sudo apt-get install -y nmap"
+        }
+      ],
+      "verify": "nmap --version",
+      "usage": [
+        {
+          "title": "服务版本识别",
+          "command": "nmap -sV -Pn -p 80,443,8080 --open example.com -oN nmap.txt"
+        }
+      ],
+      "adapter": "把 nmap 作为服务确认与版本核验工具，而不是默认全端口轰炸。对已发现端口做 -sV 与必要的安全脚本；保留 -oN 输出作为证据并写入流量或证据记录。"
+    },
+    {
+      "name": "masscan",
+      "category": "recon",
+      "summary": "大规模异步端口发现。",
+      "homepage": "https://github.com/robertdavidgraham/masscan",
+      "tags": [
+        "port",
+        "fast",
+        "recon"
+      ],
+      "risk": "high",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install masscan"
+        },
+        {
+          "manager": "apt",
+          "command": "sudo apt-get install -y masscan"
+        }
+      ],
+      "verify": "masscan --version",
+      "usage": [
+        {
+          "title": "限定端口的快速发现",
+          "command": "sudo masscan -p1-10000 --rate 1000 example.com -oL masscan.txt"
+        }
+      ],
+      "adapter": "masscan 速率高、容易影响目标，必须显式限速并在获授权的网段运行。仅做端口发现，随后用 nmap 做服务确认；记录 rate 与目标范围，避免误扫相邻网段。"
+    },
+    {
+      "name": "whatweb",
+      "category": "recon",
+      "summary": "Web 技术栈、CMS 与框架指纹。",
+      "homepage": "https://github.com/urbanadventurer/WhatWeb",
+      "tags": [
+        "fingerprint",
+        "web",
+        "recon"
+      ],
+      "risk": "low",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install whatweb"
+        },
+        {
+          "manager": "apt",
+          "command": "sudo apt-get install -y whatweb"
+        }
+      ],
+      "verify": "whatweb --version",
+      "usage": [
+        {
+          "title": "聚合模式指纹",
+          "command": "whatweb -a 3 https://example.com --log-brief=whatweb.txt"
+        }
+      ],
+      "adapter": "用于确认 Web 框架、CMS 与中间件版本，为后续漏洞匹配提供依据。避免高强度主动插件对生产站点造成压力；把版本信息写入资产 tech 字段。"
+    },
+    {
+      "name": "wafw00f",
+      "category": "recon",
+      "summary": "识别 WAF 产品与防护特征。",
+      "homepage": "https://github.com/EnableSecurity/wafw00f",
+      "tags": [
+        "waf",
+        "fingerprint",
+        "recon"
+      ],
+      "risk": "low",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install wafw00f"
+        }
+      ],
+      "verify": "wafw00f --version",
+      "usage": [
+        {
+          "title": "检测 WAF",
+          "command": "wafw00f https://example.com"
+        }
+      ],
+      "adapter": "先判断是否存在 WAF 以及产品类型，再决定测试强度与绕过验证方式。检测请求保持轻量；把结果写入资产标签，提示后续 payload 需要编码或分块验证。"
+    },
+    {
+      "name": "katana",
+      "category": "web",
+      "summary": "现代爬虫，支持 JS 解析与表单/端点发现。",
+      "homepage": "https://github.com/projectdiscovery/katana",
+      "tags": [
+        "crawl",
+        "endpoint",
+        "web"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install katana"
+        },
+        {
+          "manager": "go",
+          "command": "go install -v github.com/projectdiscovery/katana/cmd/katana@latest"
+        }
+      ],
+      "verify": "katana -version",
+      "usage": [
+        {
+          "title": "抓取同域端点",
+          "command": "katana -u https://example.com -d 2 -jc -silent -o urls.txt"
+        }
+      ],
+      "adapter": "用于在授权 Web 应用内发现端点与参数，为后续测试提供入口。限制深度与并发，避免把生产站点爬垮；发现的 URL 写入资产，参数化 URL 交给 ffuf/arjun。"
+    },
+    {
+      "name": "gau",
+      "category": "web",
+      "summary": "从公开归档拉取历史 URL 与参数。",
+      "homepage": "https://github.com/lc/gau",
+      "tags": [
+        "url",
+        "archive",
+        "web"
+      ],
+      "risk": "low",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "go",
+          "command": "go install github.com/lc/gau/v2/cmd/gau@latest"
+        },
+        {
+          "manager": "brew",
+          "command": "brew install gau"
+        }
+      ],
+      "verify": "gau --version",
+      "usage": [
+        {
+          "title": "拉取历史 URL",
+          "command": "gau example.com --threads 4 --o gau.txt"
+        }
+      ],
+      "adapter": "被动获取历史 URL，适合发现旧接口、备份文件与已被遗忘的参数。结果需要去重并过滤范围外域名，再交给 httpx/feroxbuster 做可用性验证。"
+    },
+    {
+      "name": "ffuf",
+      "category": "web",
+      "summary": "高速内容与参数模糊测试。",
+      "homepage": "https://github.com/ffuf/ffuf",
+      "tags": [
+        "fuzz",
+        "directory",
+        "web"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install ffuf"
+        },
+        {
+          "manager": "go",
+          "command": "go install github.com/ffuf/ffuf/v2@latest"
+        }
+      ],
+      "verify": "ffuf -V",
+      "usage": [
+        {
+          "title": "目录发现",
+          "command": "ffuf -u https://example.com/FUZZ -w wordlist.txt -mc 200,301,302,401,403 -o ffuf.json"
+        }
+      ],
+      "adapter": "模糊测试会产生大量请求，必须控制并发与速率并优先使用小字典。先确认目标范围和限流策略；把命中路径写入资产，把响应摘要保留为证据，避免对生产系统使用暴力大字典。"
+    },
+    {
+      "name": "feroxbuster",
+      "category": "web",
+      "summary": "递归内容发现与链接抽取。",
+      "homepage": "https://github.com/epi052/feroxbuster",
+      "tags": [
+        "fuzz",
+        "recursive",
+        "web"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install feroxbuster"
+        }
+      ],
+      "verify": "feroxbuster --version",
+      "usage": [
+        {
+          "title": "限制深度的递归发现",
+          "command": "feroxbuster -u https://example.com --depth 2 --rate-limit 50 -o ferox.txt"
+        }
+      ],
+      "adapter": "递归扫描前先确认站点规模与限流；使用 --rate-limit 与 --depth 防止请求爆炸。对 401/403 目录做人工/AI 复核，不要自动绕过访问控制。"
+    },
+    {
+      "name": "gobuster",
+      "category": "web",
+      "summary": "目录、DNS 与虚拟主机爆破。",
+      "homepage": "https://github.com/OJ/gobuster",
+      "tags": [
+        "fuzz",
+        "dns",
+        "web"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install gobuster"
+        },
+        {
+          "manager": "go",
+          "command": "go install github.com/OJ/gobuster/v3@latest"
+        }
+      ],
+      "verify": "gobuster version",
+      "usage": [
+        {
+          "title": "目录枚举",
+          "command": "gobuster dir -u https://example.com -w wordlist.txt -t 20 -o gobuster.txt"
+        }
+      ],
+      "adapter": "适合标准目录与 vhost 枚举。先确认字典和并发；输出中的敏感路径（管理后台、备份文件）应写入发现或资产并人工确认，不直接扩大攻击面。"
+    },
+    {
+      "name": "arjun",
+      "category": "web",
+      "summary": "HTTP 参数发现与隐藏参数枚举。",
+      "homepage": "https://github.com/s0md3v/Arjun",
+      "tags": [
+        "parameter",
+        "web",
+        "fuzz"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install arjun"
+        }
+      ],
+      "verify": "arjun --help",
+      "usage": [
+        {
+          "title": "发现隐藏 GET 参数",
+          "command": "arjun -u https://example.com/api -m GET -oJ arjun.json"
+        }
+      ],
+      "adapter": "用于枚举隐藏参数，为注入类测试提供输入。控制线程数，避免对登录与写接口造成副作用；GET/POST 分开测试，结果写回资产或意图记录。"
+    },
+    {
+      "name": "nuclei",
+      "category": "vuln",
+      "summary": "基于模板的漏洞与暴露面扫描。",
+      "homepage": "https://github.com/projectdiscovery/nuclei",
+      "tags": [
+        "scanner",
+        "cve",
+        "templates"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install nuclei"
+        },
+        {
+          "manager": "go",
+          "command": "go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest"
+        }
+      ],
+      "verify": "nuclei -version",
+      "usage": [
+        {
+          "title": "按严重级别筛选模板",
+          "command": "nuclei -target https://example.com -severity medium,high,critical -stats -o nuclei.txt"
+        }
+      ],
+      "adapter": "首选的低噪声漏洞验证工具。先 update-templates，再按目标技术栈选择 tags 与 severity，避免直接跑全量模板。命中结果需人工/AI 复核误报，并把请求响应与模板 ID 写入发现。"
+    },
+    {
+      "name": "nikto",
+      "category": "vuln",
+      "summary": "Web 服务器配置与常见漏洞扫描。",
+      "homepage": "https://github.com/sullo/nikto",
+      "tags": [
+        "scanner",
+        "misconfig",
+        "web"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install nikto"
+        },
+        {
+          "manager": "apt",
+          "command": "sudo apt-get install -y nikto"
+        }
+      ],
+      "verify": "nikto -Version",
+      "usage": [
+        {
+          "title": "扫描单个站点",
+          "command": "nikto -h https://example.com -Tuning 123b -o nikto.txt"
+        }
+      ],
+      "adapter": "适合配置类与陈旧组件问题。请求噪声较大，先用 -Tuning 缩小范围；结果多为候选问题，必须在授权环境复现并记录响应证据后再报为 finding。"
+    },
+    {
+      "name": "dalfox",
+      "category": "vuln",
+      "summary": "XSS 扫描与 DOM 分析。",
+      "homepage": "https://github.com/hahwul/dalfox",
+      "tags": [
+        "xss",
+        "scanner",
+        "web"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "go",
+          "command": "go install github.com/hahwul/dalfox/v2@latest"
+        }
+      ],
+      "verify": "dalfox -version",
+      "usage": [
+        {
+          "title": "扫描参数化 URL",
+          "command": "dalfox url 'https://example.com/search?q=test' --silent --output dalfox.txt"
+        }
+      ],
+      "adapter": "用于 XSS 候选点验证。先确认参数与上下文，避免对管理操作触发 payload；保留触发请求与响应片段，区分反射、存储与 DOM 型，并给出修复建议。"
+    },
+    {
+      "name": "sqlmap",
+      "category": "vuln",
+      "summary": "SQL 注入检测与利用验证。",
+      "homepage": "https://sqlmap.org/",
+      "tags": [
+        "sqli",
+        "exploit",
+        "web"
+      ],
+      "risk": "high",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install sqlmap"
+        },
+        {
+          "manager": "pipx",
+          "command": "pipx install sqlmap"
+        }
+      ],
+      "verify": "sqlmap --version",
+      "usage": [
+        {
+          "title": "只读探测",
+          "command": "sqlmap -u 'https://example.com/item?id=1' --batch --level=2 --risk=1 --technique=BEUST"
+        }
+      ],
+      "adapter": "高影响工具：默认使用 --batch、低 risk/level，禁止直接 dump 全库或写入文件，除非目标与客户许可。记录 tamper/DBMS/注入类型与最小证明，避免对生产库执行时间盲注过久。"
+    },
+    {
+      "name": "commix",
+      "category": "vuln",
+      "summary": "命令注入检测与验证。",
+      "homepage": "https://github.com/commixproject/commix",
+      "tags": [
+        "command-injection",
+        "scanner",
+        "web"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install commix"
+        }
+      ],
+      "verify": "commix --version",
+      "usage": [
+        {
+          "title": "基础探测",
+          "command": "commix -u 'https://example.com/ping?host=127.0.0.1' --batch"
+        }
+      ],
+      "adapter": "用于验证命令注入候选点。先使用无副作用的命令（id/echo）证明执行，再记录输出证据；避免在真实生产系统执行破坏性命令或反弹 shell。"
+    },
+    {
+      "name": "jwt_tool",
+      "category": "vuln",
+      "summary": "JWT 解析、密钥与算法测试。",
+      "homepage": "https://github.com/ticarpi/jwt_tool",
+      "tags": [
+        "jwt",
+        "auth",
+        "web"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install jwt-tool"
+        }
+      ],
+      "verify": "python3 -m jwt_tool -h",
+      "usage": [
+        {
+          "title": "解析并测试弱密钥",
+          "command": "python3 -m jwt_tool TOKEN -C -d wordlist.txt"
+        }
+      ],
+      "adapter": "针对认证令牌做算法混淆、弱密钥与声明校验测试。使用测试账号与可回滚令牌；不要把真实用户令牌写入报告明文，证据需脱敏。"
+    },
+    {
+      "name": "wpscan",
+      "category": "vuln",
+      "summary": "WordPress 版本、插件与用户枚举。",
+      "homepage": "https://github.com/wpscanteam/wpscan",
+      "tags": [
+        "wordpress",
+        "cms",
+        "scanner"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install wpscan"
+        }
+      ],
+      "verify": "wpscan --version",
+      "usage": [
+        {
+          "title": "枚举插件与漏洞",
+          "command": "wpscan --url https://example.com --enumerate vp --api-token TOKEN -o wpscan.json"
+        }
+      ],
+      "adapter": "仅用于 WordPress 站点授权评估。枚举用户与插件会产生明显日志；控制并发并遵守客户窗口，插件漏洞需核对版本与补丁状态后再报 finding。"
+    },
+    {
+      "name": "testssl",
+      "category": "vuln",
+      "summary": "TLS/SSL 配置与协议漏洞检查。",
+      "homepage": "https://github.com/drwetter/testssl.sh",
+      "tags": [
+        "tls",
+        "ssl",
+        "misconfig"
+      ],
+      "risk": "low",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install testssl"
+        }
+      ],
+      "verify": "testssl --version",
+      "usage": [
+        {
+          "title": "检查协议与弱套件",
+          "command": "testssl --fast https://example.com"
+        }
+      ],
+      "adapter": "用于确认 TLS 版本、弱密码套件、证书链与已知 TLS 漏洞。先 --fast 再按需深度检查；不要把扫描到的协议细节直接等同可利用漏洞，需给出配置证据与修复建议。"
+    },
+    {
+      "name": "searchsploit",
+      "category": "exploit",
+      "summary": "本地 Exploit-DB 搜索。",
+      "homepage": "https://www.exploit-db.com/",
+      "tags": [
+        "exploit",
+        "reference",
+        "local"
+      ],
+      "risk": "low",
+      "requires_scope": false,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install exploitdb"
+        }
+      ],
+      "verify": "searchsploit --version",
+      "usage": [
+        {
+          "title": "按服务与版本搜索",
+          "command": "searchsploit apache 2.4.49"
+        }
+      ],
+      "adapter": "用于把指纹映射到公开漏洞与利用思路，不直接对目标执行。确认目标版本匹配与前置条件；把相关 EDB 编号与链接写入 finding 的参考信息，并优先验证非破坏性 PoC。"
+    },
+    {
+      "name": "hydra",
+      "category": "creds",
+      "summary": "在线口令爆破（多种协议）。",
+      "homepage": "https://github.com/vanhauser-thc/thc-hydra",
+      "tags": [
+        "password",
+        "bruteforce",
+        "auth"
+      ],
+      "risk": "high",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install hydra"
+        },
+        {
+          "manager": "apt",
+          "command": "sudo apt-get install -y hydra"
+        }
+      ],
+      "verify": "hydra -h",
+      "usage": [
+        {
+          "title": "小字典验证",
+          "command": "hydra -l user -P pass.txt -t 4 -f ssh://example.com"
+        }
+      ],
+      "adapter": "口令爆破会造成锁定与可用性风险。必须先确认授权、账户锁定策略与限速窗口；使用小字典、低线程与 -f 停止，禁止对生产账户大面积尝试。记录成功凭证时做脱敏。"
+    },
+    {
+      "name": "netexec",
+      "category": "creds",
+      "summary": "现代 CrackMapExec 分支：SMB/WinRM/LDAP 等。",
+      "homepage": "https://github.com/Pennyw0rth/NetExec",
+      "tags": [
+        "ad",
+        "smb",
+        "creds"
+      ],
+      "risk": "high",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install netexec"
+        }
+      ],
+      "verify": "nxc --version",
+      "usage": [
+        {
+          "title": "SMB 安全配置检查",
+          "command": "nxc smb hosts.txt -u user -p password --shares"
+        }
+      ],
+      "adapter": "用于内网授权评估与 AD 横向信息收集。先确认目标网段与凭据来源；避免批量写入或修改，记录主机/协议/权限与输出，敏感哈希与口令需脱敏保存。"
+    },
+    {
+      "name": "impacket",
+      "category": "ad",
+      "summary": "Impacket 工具集：SMB/WMI/WinRM/票据等。",
+      "homepage": "https://github.com/fortra/impacket",
+      "tags": [
+        "ad",
+        "smb",
+        "kerberos"
+      ],
+      "risk": "high",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install impacket"
+        }
+      ],
+      "verify": "impacket-smbexec -h",
+      "usage": [
+        {
+          "title": "查询共享",
+          "command": "impacket-smbclient 'domain/user:pass@host' -command 'shares'"
+        }
+      ],
+      "adapter": "内网 AD 评估的核心工具集。优先只读查询（shares, lookupsid, GetNPUsers），写操作与凭据导出需在客户许可下执行；保存命令与输出并脱敏敏感凭据。"
+    },
+    {
+      "name": "enum4linux-ng",
+      "category": "ad",
+      "summary": "SMB/RPC 枚举与主机信息收集。",
+      "homepage": "https://github.com/cddmp/enum4linux-ng",
+      "tags": [
+        "ad",
+        "smb",
+        "enum"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install enum4linux-ng"
+        }
+      ],
+      "verify": "enum4linux-ng --help",
+      "usage": [
+        {
+          "title": "只读枚举",
+          "command": "enum4linux-ng -A 10.0.0.10 -oJ enum.json"
+        }
+      ],
+      "adapter": "适合低噪声 AD/SMB 枚举：用户、组、共享与策略。先做只读选项，避免触发大量登录失败；把主机信息写入资产，把可疑共享或匿名访问写入发现。"
+    },
+    {
+      "name": "kerbrute",
+      "category": "ad",
+      "summary": "Kerberos 用户枚举与口令喷洒。",
+      "homepage": "https://github.com/ropnop/kerbrute",
+      "tags": [
+        "ad",
+        "kerberos",
+        "enum"
+      ],
+      "risk": "high",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "go",
+          "command": "go install github.com/ropnop/kerbrute@latest"
+        }
+      ],
+      "verify": "kerbrute --help",
+      "usage": [
+        {
+          "title": "用户枚举",
+          "command": "kerbrute userenum --dc dc.example.com -d example.com users.txt"
+        }
+      ],
+      "adapter": "Kerberos 预认证枚举通常比 LDAP 更隐蔽，但错误日志仍可观测。控制速率，避免锁定；口令喷洒前确认锁定策略，输出只保留命中账户并写入 finding。"
+    },
+    {
+      "name": "bloodhound-python",
+      "category": "ad",
+      "summary": "采集 AD 数据生成 BloodHound 图谱。",
+      "homepage": "https://github.com/fox-it/BloodHound.py",
+      "tags": [
+        "ad",
+        "graph",
+        "enum"
+      ],
+      "risk": "high",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install bloodhound"
+        }
+      ],
+      "verify": "bloodhound-python --help",
+      "usage": [
+        {
+          "title": "采集域信息",
+          "command": "bloodhound-python -d example.local -u user -p pass -ns 10.0.0.10 -c all"
+        }
+      ],
+      "adapter": "用于把授权域的单域/跨域权限关系可视化。全量采集会生成大量 LDAP/SMB 查询，先在测试域验证；把 zip 与关键攻击路径结论归档，避免上传真实图谱到第三方。"
+    },
+    {
+      "name": "trivy",
+      "category": "cloud",
+      "summary": "容器镜像、文件系统与 IaC 漏洞扫描。",
+      "homepage": "https://github.com/aquasecurity/trivy",
+      "tags": [
+        "container",
+        "sca",
+        "cloud"
+      ],
+      "risk": "low",
+      "requires_scope": false,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install trivy"
+        }
+      ],
+      "verify": "trivy --version",
+      "usage": [
+        {
+          "title": "扫描镜像",
+          "command": "trivy image --severity HIGH,CRITICAL registry.example.com/app:tag"
+        }
+      ],
+      "adapter": "本地/CI 漏洞扫描首选，低风险且不触达目标。扫描镜像、依赖与 IaC，把高危项按可达性筛选；只把确认受影响的漏洞写入 finding，并附包名、版本与修复版本。"
+    },
+    {
+      "name": "prowler",
+      "category": "cloud",
+      "summary": "多云安全配置审计。",
+      "homepage": "https://github.com/prowler-cloud/prowler",
+      "tags": [
+        "cloud",
+        "audit",
+        "aws"
+      ],
+      "risk": "medium",
+      "requires_scope": false,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install prowler"
+        }
+      ],
+      "verify": "prowler --version",
+      "usage": [
+        {
+          "title": "AWS 只读审计",
+          "command": "prowler aws -M csv json -o prowler-out"
+        }
+      ],
+      "adapter": "对授权云账户做只读合规与配置检查。使用最小权限只读凭据并限定 region；不要自动修改资源，把高风险配置与账号/区域写入发现并给出修复策略。"
+    },
+    {
+      "name": "kube-hunter",
+      "category": "cloud",
+      "summary": "Kubernetes 集群暴露面检测。",
+      "homepage": "https://github.com/aquasecurity/kube-hunter",
+      "tags": [
+        "kubernetes",
+        "cloud",
+        "scan"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install kube-hunter"
+        }
+      ],
+      "verify": "kube-hunter --help",
+      "usage": [
+        {
+          "title": "主动探测指定集群",
+          "command": "kube-hunter --remote 10.0.0.20 --active"
+        }
+      ],
+      "adapter": "用于授权集群的暴露面与 RBAC 检查。--active 会产生额外探测，先确认集群归客户所有并避开生产高峰；把匿名访问、错误配置与证据写入发现。"
+    },
+    {
+      "name": "scoutsuite",
+      "category": "cloud",
+      "summary": "多云端配置审计（AWS/Azure/GCP）。",
+      "homepage": "https://github.com/nccgroup/ScoutSuite",
+      "tags": [
+        "cloud",
+        "audit",
+        "multi-cloud"
+      ],
+      "risk": "medium",
+      "requires_scope": false,
+      "install": [
+        {
+          "manager": "pipx",
+          "command": "pipx install scoutsuite"
+        }
+      ],
+      "verify": "scoutsuite --version",
+      "usage": [
+        {
+          "title": "AWS 只读采集",
+          "command": "scoutsuite aws --report-dir scoutsuite-report"
+        }
+      ],
+      "adapter": "适合跨云账户的只读配置审计。使用只读角色与最小权限，输出报告可能包含敏感元数据，应加密保存并按客户要求脱敏。"
+    },
+    {
+      "name": "curl",
+      "category": "utility",
+      "summary": "HTTP 请求基线工具。",
+      "homepage": "https://curl.se/",
+      "tags": [
+        "http",
+        "manual",
+        "utility"
+      ],
+      "risk": "low",
+      "requires_scope": false,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install curl"
+        }
+      ],
+      "verify": "curl --version",
+      "usage": [
+        {
+          "title": "查看响应头",
+          "command": "curl -sk -D - -o /dev/null https://example.com"
+        }
+      ],
+      "adapter": "轻量手工请求与验证的首选。涉及范围目标时，优先用工作区 http_request 工具自动记录流量；不要在命令参数中明文写入长期凭据，证据保留完整请求响应。"
+    },
+    {
+      "name": "jq",
+      "category": "utility",
+      "summary": "JSON 处理与证据提取。",
+      "homepage": "https://jqlang.github.io/jq/",
+      "tags": [
+        "json",
+        "utility",
+        "parse"
+      ],
+      "risk": "low",
+      "requires_scope": false,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install jq"
+        }
+      ],
+      "verify": "jq --version",
+      "usage": [
+        {
+          "title": "过滤扫描结果",
+          "command": "jq -r '.items[] | [.host,.status] | @tsv' result.json"
+        }
+      ],
+      "adapter": "用于把扫描器输出转成资产/发现条目，避免整段 JSON 污染上下文。处理输出时限制字段与行数，敏感字段做脱敏后再写入报告或活动流。"
+    },
+    {
+      "name": "interactsh-client",
+      "category": "utility",
+      "summary": "带外交互回调，验证盲注与 SSRF。",
+      "homepage": "https://github.com/projectdiscovery/interactsh",
+      "tags": [
+        "oob",
+        "blind",
+        "utility"
+      ],
+      "risk": "low",
+      "requires_scope": false,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install interactsh-client"
+        },
+        {
+          "manager": "go",
+          "command": "go install -v github.com/projectdiscovery/interactsh/cmd/interactsh-client@latest"
+        }
+      ],
+      "verify": "interactsh-client -version",
+      "usage": [
+        {
+          "title": "启动回调客户端",
+          "command": "interactsh-client -o interactsh.log"
+        }
+      ],
+      "adapter": "用于验证盲注、SSRF、XXE 等无回显问题。只向授权 payload 插入唯一回调域名，记录 DNS/HTTP 交互时间线作为证据；不要发送敏感数据到第三方服务。"
+    },
+    {
+      "name": "chisel",
+      "category": "utility",
+      "summary": "隧道与端口转发（TCP/UDP over HTTP/WS）。",
+      "homepage": "https://github.com/jpillora/chisel",
+      "tags": [
+        "pivot",
+        "tunnel",
+        "utility"
+      ],
+      "risk": "medium",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "go",
+          "command": "go install github.com/jpillora/chisel@latest"
+        }
+      ],
+      "verify": "chisel --version",
+      "usage": [
+        {
+          "title": "启动服务端",
+          "command": "chisel server -p 8080 --reverse --tls-gen"
+        }
+      ],
+      "adapter": "用于授权内网横向的隧道与端口转发。先确认跳板机与目标网段均在 scope；限制监听地址与认证，避免暴露公网；记录隧道拓扑与访问路径便于报告复现。"
+    },
+    {
+      "name": "hashcat",
+      "category": "utility",
+      "summary": "GPU/CPU 离线口令恢复。",
+      "homepage": "https://hashcat.net/hashcat/",
+      "tags": [
+        "password",
+        "crack",
+        "utility"
+      ],
+      "risk": "medium",
+      "requires_scope": false,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install hashcat"
+        },
+        {
+          "manager": "apt",
+          "command": "sudo apt-get install -y hashcat"
+        }
+      ],
+      "verify": "hashcat --version",
+      "usage": [
+        {
+          "title": "按模式查看帮助",
+          "command": "hashcat -h | head -40"
+        }
+      ],
+      "adapter": "离线破解不触达目标但可能涉及敏感哈希。先用 --show 与示例校验模式/设备，再按客户允许的字典与规则执行；报告只保存算法、参数与命中结果，避免泄露完整口令。"
+    },
+    {
+      "name": "metasploit",
+      "category": "exploit",
+      "summary": "漏洞利用与验证框架。",
+      "homepage": "https://www.metasploit.com/",
+      "tags": [
+        "exploit",
+        "framework",
+        "post"
+      ],
+      "risk": "high",
+      "requires_scope": true,
+      "install": [
+        {
+          "manager": "brew",
+          "command": "brew install --cask metasploit"
+        }
+      ],
+      "verify": "msfconsole --version",
+      "usage": [
+        {
+          "title": "非交互查询模块",
+          "command": "msfconsole -q -x 'search type:exploit name:sample; exit'"
+        }
+      ],
+      "adapter": "用于验证已知漏洞与受控利用。先核对模块与目标版本，使用 check 或非破坏性 payload；禁止默认反弹 shell 到生产机，利用成功后立即记录会话与证据并清理落地文件。"
+    }
+  ]
+}

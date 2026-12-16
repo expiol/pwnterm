@@ -96,6 +96,24 @@ var AsyncAgentAllowedTools = map[string]bool{
 	ToolCronDelete:    true,
 	ToolCronList:      true,
 	ToolTaskGet:       true,
+	// Engagement workspace tools (bound to the parent session).
+	"report_finding":       true,
+	"insert_assets":        true,
+	"list_findings":        true,
+	"list_assets":          true,
+	"record_fact":          true,
+	"goal_met":             true,
+	"add_intent":           true,
+	"update_intent":        true,
+	"record_retest":        true,
+	"list_untested_assets": true,
+	"http_request":         true,
+	"add_task_scope":       true,
+	// Tool catalog tools for AI-assisted adapter selection.
+	"list_tool_catalog":   true,
+	"search_tool_catalog": true,
+	"get_tool_pack":       true,
+	"install_tool_pack":   true,
 }
 
 // =============================================================================
@@ -136,7 +154,7 @@ const (
 	// DescBash is the complete description for the Bash tool
 	DescBash = `Executes a given bash command and returns its output.
 
-The working directory persists between commands, but shell state does not. The shell environment inherits the desktop process environment and adds common user tool directories such as ~/go/bin and ~/.local/bin.
+The working directory persists between commands, but shell state does not. The shell environment inherits the host process environment and adds common user tool directories such as ~/go/bin and ~/.local/bin.
 
 IMPORTANT: Avoid using this tool to run ` + "`" + `find` + "`" + `, ` + "`" + `grep` + "`" + `, ` + "`" + `cat` + "`" + `, ` + "`" + `head` + "`" + `, ` + "`" + `tail` + "`" + `, ` + "`" + `sed` + "`" + `, ` + "`" + `awk` + "`" + `, or ` + "`" + `echo` + "`" + ` commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user:
 

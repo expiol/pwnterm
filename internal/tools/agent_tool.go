@@ -16,7 +16,7 @@ import (
 // =============================================================================
 
 // AgentRunner executes a sub-agent prompt to completion and returns the final
-// assistant text. It is injected by the host (Desktop service or CLI app) so
+// assistant text. It is injected by the host CLI app so
 // that the tools package does not need to know how to assemble an API client,
 // settings, or a QueryEngine. The runner is responsible for building a filtered
 // tool set for the sub-agent (typically via Registry.FilterToolsForAgent) so

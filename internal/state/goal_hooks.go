@@ -26,7 +26,7 @@ func NewGoalStopHook(manager *GoalManager) hooks.HookHandler {
 	}
 }
 
-// ParseGoalCommand parses simple CLI/desktop goal command text. A bare goal
+// ParseGoalCommand parses simple CLI goal command text. A bare goal
 // description defaults to agent mode (LLM-judged completion); the mechanical
 // modes are opt-in via the "regex:", "cmd:", and "keyword:" prefixes.
 func ParseGoalCommand(args string) (Goal, bool, string) {

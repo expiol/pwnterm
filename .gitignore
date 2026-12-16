@@ -3,26 +3,16 @@
 **/.DS_Store
 
 # ===== Build artifacts =====
-build/bin/
-build/.DS_Store
 *.exe
 *.dll
 *.so
 *.dylib
-# Root output binaries produced by `go build` / `wails build`
+/autopentest
 /autopentest-go
 /autopentest-go-test
 # Coverage output
 coverage.out
 coverage.html
-
-# ===== Frontend =====
-frontend/dist/
-frontend/node_modules/
-frontend/.npm-cache/
-frontend/.build-check-*/
-frontend/frontend/
-frontend/.DS_Store
 
 # ===== Scan result files (generated output) =====
 *_result*.json
@@ -30,9 +20,6 @@ frontend/.DS_Store
 nuclei_results*.json
 httpx_result*.json
 naabu_result*.json
-
-# ===== Local one-off helpers =====
-scripts/import-sub2api-json.mjs
 
 # ===== Go =====
 *.test
@@ -71,9 +58,6 @@ logs/
 
 # ===== Engagement data (client material, never commit) =====
 engagements/
-
-# built cli binary from go build ./cmd/cli
-/cli
 
 # ===== Release staging =====
 .release/

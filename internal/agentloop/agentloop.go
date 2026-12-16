@@ -1,9 +1,7 @@
 // Package agentloop holds the shared mechanics of the agent turn loop used by
-// both the CLI/sub-agent path (internal/query) and the desktop streaming path
-// (internal/desktop). It centralizes the pieces that were previously duplicated
-// across those two implementations: tool -> API schema conversion, tool_use
-// extraction, single-turn model execution (streaming and non-streaming), and
-// stop-hook evaluation.
+// the CLI/sub-agent path (internal/query) and future embedding hosts. It
+// centralizes tool -> API schema conversion, tool_use extraction, single-turn
+// model execution (streaming and non-streaming), and stop-hook evaluation.
 package agentloop
 
 import (
@@ -17,7 +15,7 @@ import (
 
 // ToolsForAPI converts canonical internal tools into provider-neutral tool
 // definitions. It is the single source of truth for the schema/description
-// projection previously implemented separately by the CLI and desktop loops.
+// projection shared by every host loop.
 func ToolsForAPI(ctx context.Context, toolList []types.Tool, cwd string) []api.ToolDefinition {
 	if ctx == nil {
 		ctx = context.Background()

@@ -21,7 +21,7 @@ func (a *App) evaluateGoalCompletion(ctx context.Context, req state.GoalAssessme
 	}
 	system, user := state.BuildGoalAssessmentMessages(req)
 	resp, err := a.apiClient.CreateMessage(ctx, api.MessageRequest{
-		Model:     a.config.Model,
+		Model:     a.effective.Model,
 		MaxTokens: 500,
 		System:    system,
 		Messages: []api.Message{

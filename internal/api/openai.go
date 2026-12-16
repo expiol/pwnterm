@@ -520,7 +520,7 @@ func openAIOrphanToolResultText(toolUseID, text string) string {
 
 // openAIToolResultParts splits a tool_result content value into its text and
 // image parts. It accepts a plain string, an Anthropic-style content-block
-// array ([]map[string]any from the desktop path or []any after a JSON
+// array ([]map[string]any from an in-process host or []any after a JSON
 // round-trip on the query path), and normalizes via JSON into typed blocks.
 func openAIToolResultParts(content any) (string, []openAIContentPart) {
 	if s, ok := content.(string); ok {

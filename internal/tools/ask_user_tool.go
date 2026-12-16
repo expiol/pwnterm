@@ -15,7 +15,7 @@ import (
 // =============================================================================
 
 // AskUserFunc presents a question to the user and returns their answer. It is
-// injected by the host (Desktop service or CLI app) so the tools package stays
+// injected by the host CLI app so the tools package stays
 // free of UI/transport concerns. An error indicates the question could not be
 // answered (no interactive surface, user declined, cancelled, or timed out).
 type AskUserFunc func(ctx context.Context, question string, suggestions []string) (string, error)
