@@ -31,7 +31,7 @@
 Bare `autopentest` starts the interactive session directly (no mandatory setup wizard). The banner shows provider/model/endpoint, prompt posture, retry policy, task/scope and tool counts. Type `/` to open the palette; arrow keys select, Tab completes, Enter runs, Esc closes:
 
 ```text
-AutoPentest Go v3.2.0
+AutoPentest Go v3.2.1
 ──────────────────────────────────────────────────────────────────────
   provider openai · deepseek
   model    deepseek-flash

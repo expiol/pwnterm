@@ -225,6 +225,7 @@ type lineEditor struct {
 	suppress    bool
 	historyIdx  int
 	historyText string
+	drawn       bool
 }
 
 func (e *lineEditor) run() (string, error) {
@@ -317,6 +318,7 @@ func (e *lineEditor) run() (string, error) {
 			e.deleteWord()
 		case keyCtrlL:
 			fmt.Fprint(e.out, "\x1b[H\x1b[2J")
+			e.drawn = false
 		case keyEsc:
 			e.suppress = true
 			e.sel = 0
@@ -377,11 +379,13 @@ func (e *lineEditor) setBuffer(text string) {
 }
 
 func (e *lineEditor) finish(final bool) {
+	e.moveToPromptStart()
 	fmt.Fprint(e.out, "\r\x1b[J")
 	fmt.Fprint(e.out, e.prompt, string(e.buf))
 	if final {
 		fmt.Fprintln(e.out)
 	}
+	e.drawn = false
 }
 
 func (e *lineEditor) remember() {
@@ -450,8 +454,23 @@ func (e *lineEditor) style(code, text string) string {
 	return code + text + ansiReset
 }
 
+func (e *lineEditor) promptLineCount() int {
+	return strings.Count(e.prompt, "\n") + 1
+}
+
+func (e *lineEditor) moveToPromptStart() {
+	if !e.drawn {
+		return
+	}
+	if n := e.promptLineCount() - 1; n > 0 {
+		fmt.Fprintf(e.out, "\x1b[%dA", n)
+	}
+}
+
 func (e *lineEditor) render() {
+	e.moveToPromptStart()
 	fmt.Fprint(e.out, "\r\x1b[J")
+	e.drawn = true
 	fmt.Fprint(e.out, e.prompt, string(e.buf))
 	if len(e.menu) == 0 {
 		e.position()

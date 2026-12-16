@@ -171,3 +171,38 @@ func TestLineEditorRendersInlineSlashPalette(t *testing.T) {
 		t.Fatalf("plain render unexpectedly contains color: %q", out)
 	}
 }
+
+func TestLineEditorRedrawClearsMultilinePromptWithoutStacking(t *testing.T) {
+	app := newSlashTestApp(t)
+	var buf bytes.Buffer
+	ed := &lineEditor{
+		app:    app,
+		out:    &buf,
+		prompt: "model · style\n› ",
+		width:  80,
+		height: 24,
+		color:  false,
+		buf:    []rune("/"),
+		cursor: 1,
+	}
+	ed.render()
+	first := buf.String()
+	if strings.Contains(first, "\x1b[1A") {
+		t.Fatalf("first render should not move above prompt: %q", first)
+	}
+	buf.Reset()
+	ed.sel = 1
+	ed.render()
+	second := buf.String()
+	if !strings.HasPrefix(second, "\x1b[1A\r\x1b[J") {
+		t.Fatalf("second render must move to first prompt line and clear it, got %q", second[:min(len(second), 40)])
+	}
+	if strings.Count(second, "model · style") != 1 {
+		t.Fatalf("second render must draw prompt exactly once: %q", second)
+	}
+	buf.Reset()
+	ed.finish(true)
+	if !strings.HasPrefix(buf.String(), "\x1b[1A\r\x1b[J") {
+		t.Fatalf("finish must clear from prompt start: %q", buf.String())
+	}
+}
