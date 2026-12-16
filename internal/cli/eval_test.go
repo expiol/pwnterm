@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -297,5 +300,223 @@ func TestEvalContextCompactionKeepsLongEngagementWithinBudget(t *testing.T) {
 	}
 	if !status.LastCompaction.Compacted || status.LastCompaction.AfterChars >= status.LastCompaction.BeforeChars {
 		t.Fatalf("compaction did not reduce context: %+v", status.LastCompaction)
+	}
+}
+
+// TestEvalGoalModeStopHookUsesModelJudgeAndContinuesUntilComplete exercises the
+// full goal-mode loop through the CLI App: a partial assistant stop is blocked
+// by the goal stop hook, the injected model evaluator judges the goal
+// incomplete, the engine continues, and a second stop is approved once the
+// evaluator reports completion.
+func TestEvalGoalModeStopHookUsesModelJudgeAndContinuesUntilComplete(t *testing.T) {
+	setupEvalWorkspace(t)
+
+	var mu sync.Mutex
+	normalCalls := 0
+	judgeCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model    string           `json:"model"`
+			Messages []map[string]any `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		system := ""
+		for _, msg := range body.Messages {
+			if msg["role"] == "system" {
+				if text, ok := msg["content"].(string); ok {
+					system = text
+				}
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		var text string
+		if strings.Contains(system, "completion judge") {
+			judgeCalls++
+			if judgeCalls == 1 {
+				text = `{"complete":false,"confidence":0.4,"reason":"only partial evidence so far","next_step":"verify the remaining asset and report evidence"}`
+			} else {
+				text = `{"complete":true,"confidence":0.9,"reason":"transcript shows concrete evidence","next_step":""}`
+			}
+		} else {
+			normalCalls++
+			if normalCalls == 1 {
+				text = "Partial progress only; stopping before the goal is complete."
+			} else {
+				text = "Goal complete with concrete verified evidence."
+			}
+		}
+		message := map[string]any{"role": "assistant", "content": text}
+		resp := map[string]any{
+			"id":      "chatcmpl-goal",
+			"object":  "chat.completion",
+			"created": 1,
+			"model":   body.Model,
+			"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	app := NewApp(&Config{
+		Cwd:         t.TempDir(),
+		Provider:    "openai",
+		BaseURL:     server.URL + "/v1",
+		APIKey:      "sk-eval",
+		Model:       "eval-local-model",
+		AutoApprove: true,
+		PrintMode:   true,
+		SessionID:   "session_goal_e2e",
+		MaxTurns:    6,
+	}, "eval")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	defer app.Shutdown()
+
+	reply, handled, _ := app.handleSlash("/goal Complete the full assessment with concrete evidence")
+	if !handled || !strings.Contains(reply, "goal set (agent mode)") {
+		t.Fatalf("goal slash reply = %q handled=%v", reply, handled)
+	}
+	output, err := app.queryEngine.SubmitMessage(context.Background(), "Start the assessment.")
+	if err != nil {
+		t.Fatalf("SubmitMessage: %v", err)
+	}
+	stopBlocked := 0
+	resultSubtype := ""
+	finalText := ""
+	for event := range output {
+		switch msg := event.(type) {
+		case query.SDKMessage:
+			if msg.Type == "system" {
+				if payload, ok := msg.Message.(map[string]string); ok && payload["subtype"] == "stop_blocked" {
+					stopBlocked++
+				}
+			}
+			if msg.Type == "assistant" {
+				if text := assistantTextFromAny(msg.Message); text != "" {
+					finalText = text
+				}
+			}
+		case query.ResultMessage:
+			resultSubtype = msg.Subtype
+		}
+	}
+	if resultSubtype != "success" {
+		t.Fatalf("result subtype = %q, want success", resultSubtype)
+	}
+	if stopBlocked != 1 {
+		t.Fatalf("stop_blocked events = %d, want 1", stopBlocked)
+	}
+	if normalCalls != 2 || judgeCalls != 2 {
+		t.Fatalf("model calls normal=%d judge=%d, want 2 and 2", normalCalls, judgeCalls)
+	}
+	if !strings.Contains(finalText, "Goal complete with concrete verified evidence") {
+		t.Fatalf("final text = %q", finalText)
+	}
+	if goal, ok := app.goalManager.Current(); ok {
+		t.Fatalf("goal should be cleared after completion, still %+v", goal)
+	}
+}
+
+// TestEvalInteractiveREPLSlashLoop drives the actual interactive REPL loop with
+// a scripted reader, covering slash commands that mutate persisted settings and
+// bind a workspace task without starting a model turn.
+func TestEvalInteractiveREPLSlashLoop(t *testing.T) {
+	taskID := setupEvalWorkspace(t)
+	home := storage.Current().Home
+	outFile, err := os.CreateTemp(t.TempDir(), "repl-out-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = outFile
+	defer func() { os.Stdout = oldStdout }()
+
+	app := NewApp(&Config{
+		Cwd:         t.TempDir(),
+		Provider:    "openai",
+		BaseURL:     "http://127.0.0.1:11434/v1",
+		APIKey:      "sk-repl",
+		Model:       "local-model",
+		AutoApprove: true,
+		PrintMode:   false,
+		SessionID:   "session_repl_e2e",
+	}, "eval")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	defer app.Shutdown()
+
+	script := strings.Join([]string{
+		"/help",
+		"/status",
+		"/discard-unknown-command-not-sent",
+		"/task use " + taskID,
+		"/task show " + taskID,
+		"/finding list",
+		"/stats",
+		"/context set 120000",
+		"/context",
+		"/compact",
+		"/prompt guarded",
+		"/mode recon",
+		"/permissions plan",
+		"/goal keyword: DONE",
+		"/goal status",
+		"/report markdown",
+		"/doctor",
+		"/exit",
+	}, "\n") + "\n"
+	// Drop the unknown-command line; it would otherwise be sent to a model.
+	script = strings.Replace(script, "/discard-unknown-command-not-sent\n", "", 1)
+	app.reader = bufio.NewReader(strings.NewReader(script))
+	if err := app.runInteractive(""); err != nil {
+		t.Fatalf("runInteractive: %v", err)
+	}
+	if _, err := outFile.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(outFile)
+	_ = outFile.Close()
+	os.Stdout = oldStdout
+
+	if app.task == nil || app.task.ID != taskID {
+		t.Fatalf("task not bound by /task use: %+v", app.task)
+	}
+	if app.settings.ContextChars != 120000 {
+		t.Fatalf("context chars = %d, want 120000", app.settings.ContextChars)
+	}
+	if app.settings.PromptStyle != "guarded" {
+		t.Fatalf("prompt style = %q, want guarded", app.settings.PromptStyle)
+	}
+	if app.settings.Workflow != "recon" {
+		t.Fatalf("workflow = %q, want recon", app.settings.Workflow)
+	}
+	if app.permissionManager == nil || string(app.permissionManager.GetMode()) != "plan" {
+		t.Fatalf("permission mode = %v, want plan", app.permissionManager)
+	}
+	goal, ok := app.goalManager.Current()
+	if !ok || goal.Pattern != "DONE" || goal.Mode != "keyword" {
+		t.Fatalf("goal = %+v ok=%v, want keyword DONE", goal, ok)
+	}
+	text := string(out)
+	for _, want := range []string{
+		"Slash commands:", "context budget set to 120000 chars",
+		"prompt style set to guarded", "workflow set to recon",
+		"goal set (keyword mode): DONE", "active goal: DONE (keyword)",
+		"report written to", "context", "doctor",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("REPL output missing %q:\n%s", want, text)
+		}
+	}
+	if _, err := os.Stat(home); err != nil {
+		t.Fatalf("home missing: %v", err)
 	}
 }

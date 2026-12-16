@@ -194,6 +194,6 @@ requires confirmation (or `--yes`). The agent gets `list_tool_catalog`,
   a JSON file into `~/.autopentest-go/tools/catalog.d/`.
 - Add a new provider in `internal/api` (existing patterns for Anthropic,
   OpenAI-compatible, Bedrock, Vertex, Foundry).
-- Add MCP servers via the MCP config; `autopentest mcp list|tools` inspects them.
+- Add MCP servers via the MCP config; the CLI connects them at session start and exposes each remote tool to the agent as `mcp__<server>__<tool>`, while `autopentest mcp list|tools` inspects them.
 - Add skills under `~/.autopentest-go/skills/<name>/SKILL.md` (the `Skill` tool
   discovers them automatically).
