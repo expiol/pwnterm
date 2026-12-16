@@ -2,7 +2,7 @@
 # One-line installer for AutoPentest Go (macOS / Linux).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/expiol/autopentest-go/main/scripts/install.sh | sh
-#   AUTOPENTEST_VERSION=3.1.0 AUTOPENTEST_INSTALL_DIR="$HOME/.local/bin" sh scripts/install.sh
+#   AUTOPENTEST_VERSION=3.2.0 AUTOPENTEST_INSTALL_DIR="$HOME/.local/bin" sh scripts/install.sh
 set -eu
 
 repo="expiol/autopentest-go"
@@ -56,4 +56,4 @@ case ":$PATH:" in
   *":$install_dir:"*) ;;
   *) echo "Add $install_dir to your PATH: export PATH=\"$install_dir:\$PATH\"" ;;
 esac
-echo "Run 'autopentest setup' to configure a provider, then 'autopentest'."
+echo "Run 'autopentest', then type /provider to configure a provider."
