@@ -86,6 +86,7 @@ type App struct {
 	prePlanMode       types.PermissionMode
 	approvedScopes    map[string]bool
 	sessionID         string
+	lineHistory       []string
 }
 
 // NewApp constructs an uninitialized CLI app.

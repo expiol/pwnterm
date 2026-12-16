@@ -1,0 +1,196 @@
+package cli
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	providerpkg "autopentest-go/internal/provider"
+)
+
+// slashMenuItem is one entry in the interactive slash palette.
+type slashMenuItem struct {
+	Value  string // filtering value (command name or argument)
+	Label  string // display label
+	Detail string // short description
+	Insert string // full line inserted on Tab / accepted on Enter
+	Submit bool   // Enter executes immediately instead of continuing editing
+}
+
+type slashCommandDef struct {
+	Name    string
+	Summary string
+	// HasArgs marks commands that open a dedicated argument picker when
+	// selected from the top-level palette.
+	HasArgs bool
+}
+
+var slashCommandDefs = []slashCommandDef{
+	{"provider", "configure provider, API key, model and profile", true},
+	{"model", "show or switch the active model", true},
+	{"prompt", "switch prompt template (auto/aggressive/relaxed/guarded)", true},
+	{"permissions", "switch permission mode", true},
+	{"mode", "switch workflow posture", true},
+	{"profile", "switch or list saved provider profiles", true},
+	{"task", "list, show, use, create or scope engagement tasks", true},
+	{"tools", "browse, search, show, install or uninstall tool adapters", true},
+	{"finding", "list findings", true},
+	{"report", "write markdown or html report for the bound task", true},
+	{"goal", "set or clear the goal stop-guard", true},
+	{"status", "show active model, prompt style, task and adapters", false},
+	{"context", "show context usage or set the budget", false},
+	{"compact", "compact earlier context into a summary now", false},
+	{"stats", "workspace counters", false},
+	{"doctor", "environment diagnostics", false},
+	{"clear", "clear the screen", false},
+	{"help", "show slash command help", false},
+	{"exit", "quit", false},
+}
+
+// slashMenu returns context-aware palette entries for the current input line.
+func (a *App) slashMenu(line string) []slashMenuItem {
+	if !strings.HasPrefix(line, "/") {
+		return nil
+	}
+	raw := strings.TrimPrefix(line, "/")
+	if raw == "" {
+		return slashTopItems("")
+	}
+	if !strings.ContainsAny(raw, " \t") {
+		return slashTopItems(strings.ToLower(raw))
+	}
+	parts := strings.SplitN(raw, " ", 2)
+	cmd := strings.ToLower(parts[0])
+	rest := strings.TrimSpace(parts[1])
+	if strings.Contains(rest, " ") {
+		return nil
+	}
+	return a.slashArgItems(cmd, strings.ToLower(rest))
+}
+
+func slashTopItems(prefix string) []slashMenuItem {
+	out := make([]slashMenuItem, 0, len(slashCommandDefs))
+	for _, def := range slashCommandDefs {
+		if prefix != "" && !strings.HasPrefix(def.Name, prefix) {
+			continue
+		}
+		insert := "/" + def.Name
+		submit := !def.HasArgs
+		if def.HasArgs {
+			insert += " "
+		}
+		out = append(out, slashMenuItem{
+			Value:  def.Name,
+			Label:  "/" + def.Name,
+			Detail: def.Summary,
+			Insert: insert,
+			Submit: submit,
+		})
+	}
+	return out
+}
+
+func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
+	var items []slashMenuItem
+	add := func(value, detail, insert string, submit bool) {
+		if prefix != "" && !strings.HasPrefix(strings.ToLower(value), prefix) {
+			return
+		}
+		items = append(items, slashMenuItem{Value: value, Label: value, Detail: detail, Insert: insert, Submit: submit})
+	}
+	switch cmd {
+	case "provider", "providers":
+		for _, spec := range providerpkg.All() {
+			add(spec.ID, fmt.Sprintf("%s · %s · default %s", spec.Category, spec.Name, spec.DefaultModel), "/provider "+spec.ID, true)
+		}
+		add("custom", "custom OpenAI/Anthropic-compatible endpoint", "/provider custom", true)
+	case "model":
+		models := a.modelChoices()
+		spec, ok := providerpkg.Lookup(a.activeProviderID())
+		detail := "model"
+		if ok {
+			detail = spec.ID + " · " + string(spec.Category)
+		}
+		for _, model := range models {
+			add(model, detail, "/model "+model, true)
+		}
+	case "prompt":
+		add("auto", "auto-select by provider category", "/prompt auto", true)
+		add("aggressive", "local / unrestricted models: direct offensive posture", "/prompt aggressive", true)
+		add("relaxed", "China/regional models: direct posture with light guardrails", "/prompt relaxed", true)
+		add("guarded", "GPT/Claude/global hosted models: authorization + protective measures", "/prompt guarded", true)
+	case "permissions", "permission":
+		add("default", "prompt for risky tools (recommended)", "/permissions default", true)
+		add("acceptEdits", "auto-accept file edits", "/permissions acceptEdits", true)
+		add("bypassPermissions", "auto-approve tool execution", "/permissions bypassPermissions", true)
+		add("plan", "read-only planning mode", "/permissions plan", true)
+	case "mode":
+		add("attack", "full offensive workflow", "/mode attack", true)
+		add("recon", "reconnaissance-first posture", "/mode recon", true)
+		add("audit", "configuration / compliance review posture", "/mode audit", true)
+		add("analysis", "evidence analysis and correlation posture", "/mode analysis", true)
+		add("report", "report-writing posture", "/mode report", true)
+	case "profile":
+		names := a.settings.ProfileNames()
+		sort.Strings(names)
+		for _, name := range names {
+			p := a.settings.Profiles[name]
+			detail := fmt.Sprintf("%s / %s @ %s", p.ProviderID, p.Model, p.BaseURL)
+			if name == a.settings.ActiveProfile {
+				detail = "active · " + detail
+			}
+			add(name, detail, "/profile "+name, true)
+		}
+	case "task", "tasks":
+		add("list", "list engagement tasks", "/task list", true)
+		add("show", "show one task and its scope", "/task show ", false)
+		add("use", "bind an existing task to this session", "/task use ", false)
+		add("create", "create and bind a new task", "/task create ", false)
+		add("scope", "add or set authorized scope entries", "/task scope ", false)
+	case "tools", "tool", "catalog":
+		add("list", "list adapter packs", "/tools list", true)
+		add("search", "search adapter packs", "/tools search ", false)
+		add("show", "show adapter instructions", "/tools show ", false)
+		add("install", "install adapter SKILL.md (optionally --run)", "/tools install ", false)
+		add("uninstall", "remove an installed adapter", "/tools uninstall ", false)
+	case "finding", "findings":
+		add("list", "list findings for the bound task", "/finding list", true)
+	case "report":
+		add("markdown", "write a Markdown report", "/report markdown", true)
+		add("html", "write an HTML report", "/report html", true)
+	case "goal":
+		add("status", "show the active goal", "/goal status", true)
+		add("clear", "clear the active goal", "/goal clear", true)
+	case "context":
+		add("set", "set context budget in characters", "/context set ", false)
+	}
+	return items
+}
+
+func (a *App) activeProviderID() string {
+	id := a.effective.ProviderID
+	if id == "" {
+		id = providerpkg.InferID(id, a.effective.Provider, a.effective.BaseURL, a.effective.Model)
+	}
+	return id
+}
+
+func (a *App) modelChoices() []string {
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(model string) {
+		model = strings.TrimSpace(model)
+		if model == "" || seen[model] {
+			return
+		}
+		seen[model] = true
+		out = append(out, model)
+	}
+	if spec, ok := providerpkg.Lookup(a.activeProviderID()); ok {
+		for _, model := range spec.Models {
+			add(model)
+		}
+	}
+	add(a.effective.Model)
+	return out
+}

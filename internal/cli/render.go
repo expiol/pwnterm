@@ -128,10 +128,17 @@ func (u *ui) banner(app *App) {
 	}
 	fmt.Fprintf(u.out, "\n%s %s\n", u.bold("AutoPentest Go"), u.gray("v"+app.version))
 	fmt.Fprintf(u.out, "%s\n", u.gray("─ "+line+" ─"))
-	fmt.Fprintf(u.out, "  %s %s · %s\n", u.gray("provider"), u.bold(app.effective.Provider), profile)
+	profileLabel := profile
+	if strings.TrimSpace(profileLabel) == "" {
+		profileLabel = "no profile"
+	}
+	fmt.Fprintf(u.out, "  %s %s · %s\n", u.gray("provider"), u.bold(app.effective.Provider), profileLabel)
 	fmt.Fprintf(u.out, "  %s %s\n", u.gray("model   "), u.cyan(model))
 	fmt.Fprintf(u.out, "  %s %s\n", u.gray("endpoint"), truncateRunes(endpoint, width-12))
 	fmt.Fprintf(u.out, "  %s %s · workflow %s\n", u.gray("prompt  "), u.magenta(string(style)), app.settings.Workflow)
+	if app.settings != nil && len(app.settings.Profiles) == 0 && strings.TrimSpace(app.effective.APIKey) == "" {
+		fmt.Fprintf(u.out, "  %s %s\n", u.gray("setup   "), u.yellow("not configured — type /provider to pick a provider and model"))
+	}
 	if app.effective.Retry.Disabled || app.effective.Retry.MaxRetries <= 0 {
 		fmt.Fprintf(u.out, "  %s %s\n", u.gray("retry   "), u.yellow("disabled"))
 	} else {

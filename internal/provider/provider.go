@@ -1,6 +1,6 @@
 // Package provider contains the built-in provider catalog and endpoint
-// classification used by the setup wizard, config validation and prompt-style
-// auto-selection.
+// classification used by in-session `/provider` configuration, config
+// validation and prompt-style auto-selection.
 //
 // Providers are grouped into three operating categories:
 //   - local: self-hosted or localhost OpenAI-compatible servers (aggressive prompt)

@@ -56,7 +56,7 @@ var cleanEnvKeys = []string{
 	"AUTOPENTEST_NO_UPDATE_CHECK", "AUTOPENTEST_UPDATE_CHECK", "AUTOPENTEST_UPDATE_CHECK_URL",
 	"AUTOPENTEST_FALLBACK_PROFILES", "AUTOPENTEST_RETRY_MAX", "AUTOPENTEST_RETRY_BASE_DELAY_MS",
 	"AUTOPENTEST_RETRY_MAX_DELAY_MS", "AUTOPENTEST_PROVIDER_MAX_RETRIES",
-	"AUTOPENTEST_NO_RETRY", "AUTOPENTEST_RETRY_DISABLED", "AUTOPENTEST_NO_SETUP",
+	"AUTOPENTEST_NO_RETRY", "AUTOPENTEST_RETRY_DISABLED", "AUTOPENTEST_NO_TUI",
 	"DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY", "ZHIPU_API_KEY",
 	"SILICONFLOW_API_KEY", "MINIMAX_API_KEY", "BAICHUAN_API_KEY", "GEMINI_API_KEY",
 	"OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY",
@@ -1307,17 +1307,17 @@ func TestCLIEndToEndUpdateNotification(t *testing.T) {
 	}
 }
 
-func TestCLIEndToEndSetupOnboardingAndProviderCatalog(t *testing.T) {
+func TestCLIEndToEndProviderOnboardingInsideCLI(t *testing.T) {
 	home := t.TempDir()
-	res := runCLI(t, home, nil, "setup", "--list")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "deepseek") || !strings.Contains(res.stdout, "anthropic") || !strings.Contains(res.stdout, "ollama") {
-		t.Fatalf("setup --list: %+v", res)
+	// /provider lists the built-in provider catalog inside the session.
+	res := runCLIWithInput(t, home, "/provider\n/exit\n", nil, "--repl")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Provider catalog") || !strings.Contains(res.stdout, "deepseek") || !strings.Contains(res.stdout, "anthropic") || !strings.Contains(res.stdout, "ollama") {
+		t.Fatalf("/provider catalog: %+v", res)
 	}
-	// Interactive onboarding: select DeepSeek, accept defaults, enter key.
-	input := "deepseek\n\n\nsk-setup-secret\n\n\n"
-	res = runCLIWithInput(t, home, input, nil, "setup")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Setup complete") || !strings.Contains(res.stdout, "deepseek") {
-		t.Fatalf("interactive setup: %+v", res)
+	// Provider setup happens inside the CLI, persisted with 0600 permissions.
+	res = runCLIWithInput(t, home, "/provider deepseek --api-key sk-setup-secret --yes\n/exit\n", nil, "--repl")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Provider configured") || !strings.Contains(res.stdout, "deepseek") {
+		t.Fatalf("/provider deepseek: %+v", res)
 	}
 	res = runCLI(t, home, nil, "config", "show")
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "provider id : deepseek") ||
@@ -1325,9 +1325,8 @@ func TestCLIEndToEndSetupOnboardingAndProviderCatalog(t *testing.T) {
 		!strings.Contains(res.stdout, "base URL    : https://api.deepseek.com/v1") ||
 		!strings.Contains(res.stdout, "retry       : max=3 base=2000ms max_delay=60000ms provider_retries=0") ||
 		!strings.Contains(res.stdout, "sk-s...cret") {
-		t.Fatalf("config after setup: %+v", res)
+		t.Fatalf("config after /provider: %+v", res)
 	}
-	// Config file must be created with 0600 permissions.
 	info, err := os.Stat(filepath.Join(home, "config.json"))
 	if err != nil {
 		t.Fatalf("config file: %v", err)
@@ -1335,14 +1334,14 @@ func TestCLIEndToEndSetupOnboardingAndProviderCatalog(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("config file mode = %o, want 600", info.Mode().Perm())
 	}
-	// Non-interactive setup for a local provider requires no key.
-	res = runCLI(t, home, nil, "setup", "--provider", "ollama", "--profile", "local", "--yes")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Setup complete") {
-		t.Fatalf("non-interactive local setup: %+v", res)
+	// Local provider setup requires no key and switches the active profile.
+	res = runCLIWithInput(t, home, "/provider ollama --profile local --yes\n/exit\n", nil, "--repl")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Provider configured") {
+		t.Fatalf("/provider ollama: %+v", res)
 	}
 	res = runCLI(t, home, nil, "config", "profiles")
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "local (active): ollama") || !strings.Contains(res.stdout, "qwen2.5-coder") {
-		t.Fatalf("profiles after setup: %+v", res)
+		t.Fatalf("profiles after /provider: %+v", res)
 	}
 }
 
@@ -1495,7 +1494,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	}
 
 	// 2. Interactive terminal shows colorized banner/help when color is forced.
-	res = runCLIWithInput(t, home, "/help\n/exit\n", []string{"AUTOPENTEST_COLOR=always", "AUTOPENTEST_NO_SETUP=1"}, "--repl")
+	res = runCLIWithInput(t, home, "/help\n/exit\n", []string{"AUTOPENTEST_COLOR=always"}, "--repl")
 	if res.exitCode != 0 {
 		t.Fatalf("interactive color run: %+v", res)
 	}
@@ -1509,7 +1508,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	}
 
 	// 3. Color disabled (AUTOPENTEST_COLOR=never) produces plain text.
-	res = runCLIWithInput(t, home, "/exit\n", []string{"AUTOPENTEST_COLOR=never", "AUTOPENTEST_NO_SETUP=1"}, "--repl")
+	res = runCLIWithInput(t, home, "/exit\n", []string{"AUTOPENTEST_COLOR=never"}, "--repl")
 	if res.exitCode != 0 || strings.Contains(res.stdout, "\x1b[") {
 		t.Fatalf("plain interactive output should not contain ANSI: %+v", res)
 	}
