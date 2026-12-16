@@ -11,6 +11,7 @@ import (
 
 	"autopentest-go/internal/platform"
 	"autopentest-go/internal/prompt"
+	providerpkg "autopentest-go/internal/provider"
 	"autopentest-go/internal/settings"
 	"autopentest-go/internal/state"
 )
@@ -131,7 +132,7 @@ func (a *App) helpText() string {
   /clear                        clear screen
   /model [name]                 show or switch model (persisted to active profile)
   /profile [name|delete <name>] list or switch provider profiles
-  /prompt [auto|aggressive|guarded]  show or switch the prompt template
+  /prompt [auto|aggressive|relaxed|guarded]  show or switch the prompt template
   /mode <attack|recon|audit|analysis|report>   switch workflow posture
   /attack|/recon|/audit|/analysis|/report [prompt]  workflow prefix shortcut
   /permissions <default|acceptEdits|bypassPermissions|plan>
@@ -151,10 +152,35 @@ Tips:
 }
 
 func (a *App) statusText() string {
+	profile := a.effective.ProfileName
+	providerName := a.effective.Provider
+	model := a.effective.Model
+	endpoint := a.effective.BaseURL
+	style := a.style
+	styleWhy := a.styleWhy
+	if a.queryEngine != nil {
+		if target, ok := a.queryEngine.ActiveTargetInfo(); ok {
+			profile = target.ProfileName
+			providerName = target.Provider
+			model = target.Model
+			endpoint = target.BaseURL
+			style = prompt.Style(target.PromptStyle)
+			styleWhy = "active target (fallback) " + target.ProfileName
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "version: %s\nprofile: %s\nprovider: %s\nmodel: %s\nendpoint: %s\n",
-		a.version, a.effective.ProfileName, a.effective.Provider, a.effective.Model, a.effective.BaseURL)
-	fmt.Fprintf(&b, "prompt: %s (%s)\nworkflow: %s\n", a.style, a.styleWhy, a.settings.Workflow)
+		a.version, profile, providerName, model, endpoint)
+	fmt.Fprintf(&b, "category: %s\nprompt: %s (%s)\nworkflow: %s\n", providerpkg.Classify(a.effective.ProviderID, endpoint, model), style, styleWhy, a.settings.Workflow)
+	if a.effective.Retry.Disabled || a.effective.Retry.MaxRetries <= 0 {
+		b.WriteString("retry: disabled\n")
+	} else {
+		fmt.Fprintf(&b, "retry: max=%d base=%dms max_delay=%dms provider_retries=%d\n",
+			a.effective.Retry.MaxRetries, a.effective.Retry.BaseDelayMs, a.effective.Retry.MaxAgentDelayMs, a.effective.Retry.ProviderMaxRetries)
+	}
+	if len(a.effective.Fallbacks) > 0 {
+		fmt.Fprintf(&b, "fallbacks: %s\n", strings.Join(a.effective.Fallbacks, ", "))
+	}
 	if a.queryEngine != nil {
 		status := a.queryEngine.ContextStatus()
 		fmt.Fprintf(&b, "context: %d/%d chars (%d%%) · %d messages · compactions=%d\n",
@@ -262,11 +288,11 @@ func (a *App) profileCommand(args []string) string {
 
 func (a *App) promptCommand(args []string) string {
 	if len(args) == 0 {
-		return fmt.Sprintf("prompt style: %s (%s)\nAvailable: auto, aggressive, guarded\n- aggressive: unrestricted/local models, direct offensive posture\n- guarded: commercial online models, adds authorization framing and protective measures", a.style, a.styleWhy)
+		return fmt.Sprintf("prompt style: %s (%s)\nAvailable: auto, aggressive, relaxed, guarded\n- aggressive: local/unrestricted models, direct offensive posture\n- relaxed: China/regional models, direct posture with scope/rate/evidence/redaction\n- guarded: GPT/Claude/global hosted models, adds authorization framing and protective measures", a.style, a.styleWhy)
 	}
 	style := prompt.NormalizeStyle(args[0])
 	if style == prompt.StyleAuto && !strings.EqualFold(strings.TrimSpace(args[0]), "auto") {
-		return "unknown prompt style; use auto, aggressive or guarded"
+		return "unknown prompt style; use auto, aggressive, relaxed or guarded"
 	}
 	raw := strings.ToLower(strings.TrimSpace(args[0]))
 	a.settings.PromptStyle = raw

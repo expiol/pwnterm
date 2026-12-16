@@ -21,11 +21,12 @@ var ErrStreamInterrupted = errors.New("stream interrupted")
 
 // RequestOptions contains transport options used by the high-level pkg/api client.
 type RequestOptions struct {
-	HTTPClient  *http.Client
-	MaxRetries  int
-	Timeout     time.Duration
-	Model       string
-	QuerySource string
+	HTTPClient    *http.Client
+	MaxRetries    int
+	MaxRetriesSet bool
+	Timeout       time.Duration
+	Model         string
+	QuerySource   string
 }
 
 // DoJSONWithRetry sends a JSON request, retries transient failures, and decodes
@@ -130,9 +131,10 @@ func openHTTPWithSharedRetry(ctx context.Context, options RequestOptions, method
 		_ = resp.Body.Close()
 		return apiErr
 	}, &RetryOptions{
-		MaxRetries:  options.MaxRetries,
-		Model:       options.Model,
-		QuerySource: options.QuerySource,
+		MaxRetries:    options.MaxRetries,
+		MaxRetriesSet: options.MaxRetriesSet,
+		Model:         options.Model,
+		QuerySource:   options.QuerySource,
 	})
 	if err != nil {
 		return nil, retryAttemptsError(err, retryAttemptsFromError(err, options.MaxRetries+1))

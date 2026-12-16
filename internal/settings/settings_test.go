@@ -87,3 +87,24 @@ func TestSaveLoadContextChars(t *testing.T) {
 		t.Fatalf("loaded ContextChars = %d, want 150000", loaded.ContextChars)
 	}
 }
+
+func TestResolveInfersProviderFromEnvKeysAndEndpoint(t *testing.T) {
+	for _, name := range []string{"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENAI_MODEL", "AUTOPENTEST_MODEL", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY"} {
+		t.Setenv(name, "")
+	}
+	cfg := Default()
+	t.Setenv("DEEPSEEK_API_KEY", "sk-ds-env")
+	eff := cfg.Resolve(Overrides{})
+	if eff.Provider != "openai" || eff.ProviderID != "deepseek" || eff.BaseURL != "https://api.deepseek.com/v1" || eff.Model != "deepseek-flash" || eff.APIKey != "sk-ds-env" {
+		t.Fatalf("deepseek env inference = %+v", eff)
+	}
+	if eff.Category != "china" {
+		t.Fatalf("category = %q, want china", eff.Category)
+	}
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("OPENAI_API_KEY", "sk-openai")
+	eff = cfg.Resolve(Overrides{Model: "gpt-4o-mini"})
+	if eff.Provider != "openai" || eff.ProviderID != "openai" {
+		t.Fatalf("openai env inference = %+v", eff)
+	}
+}

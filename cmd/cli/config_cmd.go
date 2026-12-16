@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"autopentest-go/internal/provider"
 	"autopentest-go/internal/settings"
 	"autopentest-go/internal/storage"
 )
@@ -24,6 +25,12 @@ var (
 	cfgContext     int
 	cfgLanguage    string
 	cfgActivate    bool
+	cfgFallbacks   string
+	cfgNoRetry     bool
+	cfgRetryMax    int
+	cfgRetryBase   int
+	cfgRetryDelay  int
+	cfgProvRetries int
 )
 
 var configCmd = &cobra.Command{
@@ -47,6 +54,8 @@ var configShowCmd = &cobra.Command{
 		fmt.Printf("config file : %s\n", storage.Current().CLIConfigFile)
 		fmt.Printf("profile     : %s\n", eff.ProfileName)
 		fmt.Printf("provider    : %s\n", eff.Provider)
+		fmt.Printf("provider id : %s\n", eff.ProviderID)
+		fmt.Printf("category    : %s\n", provider.Classify(eff.ProviderID, eff.BaseURL, eff.Model))
 		fmt.Printf("model       : %s\n", eff.Model)
 		fmt.Printf("base URL    : %s\n", eff.BaseURL)
 		fmt.Printf("API key     : %s\n", settings.MaskKey(eff.APIKey))
@@ -55,6 +64,13 @@ var configShowCmd = &cobra.Command{
 		fmt.Printf("permission  : %s\n", cfg.PermissionMode)
 		fmt.Printf("max turns   : %d\n", cfg.MaxTurns)
 		fmt.Printf("context     : %d chars\n", eff.ContextChars)
+		fmt.Printf("fallbacks   : %s\n", strings.Join(eff.Fallbacks, ", "))
+		if eff.Retry.Disabled {
+			fmt.Printf("retry       : disabled (provider retries=%d)\n", eff.Retry.ProviderMaxRetries)
+		} else {
+			fmt.Printf("retry       : max=%d base=%dms max_delay=%dms provider_retries=%d\n",
+				eff.Retry.MaxRetries, eff.Retry.BaseDelayMs, eff.Retry.MaxAgentDelayMs, eff.Retry.ProviderMaxRetries)
+		}
 		names := cfg.ProfileNames()
 		if len(names) > 0 {
 			fmt.Println("profiles    :")
@@ -64,7 +80,7 @@ var configShowCmd = &cobra.Command{
 				if name == cfg.ActiveProfile {
 					mark = " (active)"
 				}
-				fmt.Printf("  - %s%s: %s / %s @ %s, key=%s\n", name, mark, p.Provider, p.Model, p.BaseURL, settings.MaskKey(p.APIKey))
+				fmt.Printf("  - %s%s: %s / %s @ %s, key=%s, fallbacks=%s\n", name, mark, profileProviderLabel(p), p.Model, p.BaseURL, settings.MaskKey(p.APIKey), strings.Join(p.Fallbacks, ","))
 			}
 		}
 		return nil
@@ -111,10 +127,47 @@ var configSetCmd = &cobra.Command{
 			cfg.Language = strings.TrimSpace(cfgLanguage)
 			changed = true
 		}
+		if cmd.Flags().Changed("no-retry") {
+			cfg.Retry.Disabled = cfgNoRetry
+			changed = true
+		}
+		if cmd.Flags().Changed("retry-max") {
+			if cfgRetryMax < 0 {
+				return fmt.Errorf("--retry-max must be >= 0")
+			}
+			if cfgRetryMax == 0 {
+				cfg.Retry.Disabled = true
+			} else {
+				cfg.Retry.Disabled = false
+				cfg.Retry.MaxRetries = cfgRetryMax
+			}
+			changed = true
+		}
+		if cmd.Flags().Changed("retry-base-ms") {
+			if cfgRetryBase < 0 {
+				return fmt.Errorf("--retry-base-ms must be >= 0")
+			}
+			cfg.Retry.BaseDelayMs = cfgRetryBase
+			changed = true
+		}
+		if cmd.Flags().Changed("retry-max-delay-ms") {
+			if cfgRetryDelay < 0 {
+				return fmt.Errorf("--retry-max-delay-ms must be >= 0")
+			}
+			cfg.Retry.MaxAgentDelayMs = cfgRetryDelay
+			changed = true
+		}
+		if cmd.Flags().Changed("provider-retries") {
+			if cfgProvRetries < 0 {
+				return fmt.Errorf("--provider-retries must be >= 0")
+			}
+			cfg.Retry.ProviderMaxRetries = cfgProvRetries
+			changed = true
+		}
 
 		profileTouched := cmd.Flags().Changed("provider") || cmd.Flags().Changed("base-url") ||
 			cmd.Flags().Changed("api-key") || cmd.Flags().Changed("model") ||
-			cmd.Flags().Changed("profile") || cfgActivate
+			cmd.Flags().Changed("profile") || cmd.Flags().Changed("fallbacks") || cfgActivate
 		if profileTouched {
 			name := strings.TrimSpace(cfgProfile)
 			if name == "" {
@@ -141,6 +194,14 @@ var configSetCmd = &cobra.Command{
 			}
 			if cmd.Flags().Changed("prompt-style") {
 				p.PromptStyle = strings.ToLower(strings.TrimSpace(cfgPromptStyle))
+			}
+			if cmd.Flags().Changed("fallbacks") {
+				p.Fallbacks = nil
+				for _, part := range strings.Split(cfgFallbacks, ",") {
+					if item := strings.TrimSpace(part); item != "" {
+						p.Fallbacks = append(p.Fallbacks, item)
+					}
+				}
 			}
 			if err := cfg.SetProfile(name, p, cfgActivate || cfg.ActiveProfile == ""); err != nil {
 				return err
@@ -197,7 +258,7 @@ var configProfilesCmd = &cobra.Command{
 			if name == cfg.ActiveProfile {
 				mark = " (active)"
 			}
-			fmt.Printf("- %s%s: %s / %s @ %s, prompt=%s, key=%s\n", name, mark, p.Provider, p.Model, p.BaseURL, p.PromptStyle, settings.MaskKey(p.APIKey))
+			fmt.Printf("- %s%s: %s / %s @ %s, prompt=%s, key=%s\n", name, mark, profileProviderLabel(p), p.Model, p.BaseURL, p.PromptStyle, settings.MaskKey(p.APIKey))
 		}
 		return nil
 	},
@@ -241,12 +302,29 @@ func initConfigCmd() {
 	f.StringVar(&cfgBaseURL, "base-url", "", "provider base URL")
 	f.StringVar(&cfgAPIKey, "api-key", "", "provider API key")
 	f.StringVar(&cfgModel, "model", "", "model id")
-	f.StringVar(&cfgPromptStyle, "prompt-style", "", "prompt style: auto | aggressive | guarded")
+	f.StringVar(&cfgPromptStyle, "prompt-style", "", "prompt style: auto | aggressive | relaxed | guarded")
 	f.StringVar(&cfgWorkflow, "workflow", "", "workflow: attack | recon | audit | analysis | report")
 	f.StringVar(&cfgPermission, "permission-mode", "", "permission mode")
 	f.IntVar(&cfgMaxTurns, "max-turns", 0, "default max turns")
 	f.IntVar(&cfgContext, "context-chars", 0, "context budget in characters (default 300000)")
 	f.StringVar(&cfgLanguage, "language", "", "preferred response language")
 	f.BoolVar(&cfgActivate, "default", false, "make the profile active")
+	f.StringVar(&cfgFallbacks, "fallbacks", "", "comma-separated fallback profile names")
+	f.BoolVar(&cfgNoRetry, "no-retry", false, "disable agent-level retries")
+	f.IntVar(&cfgRetryMax, "retry-max", -1, "max agent retries (0 disables retries)")
+	f.IntVar(&cfgRetryBase, "retry-base-ms", -1, "initial retry backoff in ms")
+	f.IntVar(&cfgRetryDelay, "retry-max-delay-ms", -1, "max retry delay in ms")
+	f.IntVar(&cfgProvRetries, "provider-retries", -1, "provider-level HTTP retries")
 	_ = os.Stdout
+}
+
+func profileProviderLabel(p settings.Profile) string {
+	id := strings.TrimSpace(p.ProviderID)
+	if id == "" {
+		id = p.Provider
+	}
+	if p.Provider != "" && p.Provider != id {
+		return fmt.Sprintf("%s (%s)", id, p.Provider)
+	}
+	return id
 }

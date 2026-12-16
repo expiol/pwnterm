@@ -22,16 +22,17 @@
 - **任务级作用域执行**：每个项目是一张任务，保存目标、授权范围、资产、发现、证据、流量、报告和探测图谱，全部落在本地 SQLite。
 - **驱动真实工具**：Agent 直接执行 shell 命令、HTTP 请求和已安装的安全工具，并通过工作区工具沉淀可复现的发现。
 - **内置工具适配目录**：收录 40 个常见红队工具包，包含使用说明、安装配方、验证命令和安全使用模式；可手工选装，也可在对话中让模型推荐并安装。
-- **两套 Prompt 模板**：`aggressive` 面向本地/无限制模型，`guarded` 面向在线商用模型，按端点和模型自动选择。
+- **三档 Provider Prompt 模板**：`aggressive` 面向本地/无限制模型，`relaxed` 面向国产/区域服务商（DeepSeek/Kimi/Qwen/GLM/...），`guarded` 面向 GPT/Claude 等全球托管模型，按 provider 自动选择。
+- **开箱引导、重试与回退**：`autopentest setup` 首次运行向导、pi 风格重试/退避（`Retry-After`、`x-should-retry`、指数退避）、配额/鉴权/模型错误按 profile 顺序回退，以及 provider 级 HTTP 重试。
 - **面向长任务**：默认 30 万字符上下文预算，自动压缩并保留完整 `tool_use`/`tool_result` 配对、摘要锚点和人工 `/compact`。
 - **操作者可控**：权限模式、Bash 安全策略、高风险操作确认、scope 扩展确认、Plan 模式。
 - **可扩展**：MCP server 工具桥接、OpenAI 兼容服务商、内置 Skill、渐进式 Skill 加载、子代理与 Goal 模式。
 
 ## 效果演示
 
-### 两套 Prompt 模板
+### 按 Provider 分档的 Prompt 模板
 
-`prompt-style=auto` 会在本地端点/自托管模型（Ollama、vLLM、LM Studio、llama.cpp 等）上选择 `aggressive`，在 Anthropic、OpenAI、DeepSeek、Moonshot、Groq、Mistral、Bedrock、Vertex 等在线商用端点上选择 `guarded`。
+`prompt-style=auto` 在本地端点/自托管模型（Ollama、vLLM、LM Studio、llama.cpp 等）上选择 `aggressive`；在国产/区域服务商与模型家族（DeepSeek、Moonshot/Kimi、DashScope/Qwen、智谱/GLM、硅基流动、MiniMax、百川，以及经由网关的 Qwen/DeepSeek）上选择 `relaxed`；在 GPT/Claude/Gemini/Groq/Mistral/Bedrock/Vertex 等全球托管模型上选择 `guarded`。
 
 ![Prompt 模板](docs/assets/prompt-templates.svg)
 
@@ -49,40 +50,43 @@ autopentest tools ai "外部 Web 评估：子域、存活主机、漏洞验证" 
 
 ## 安装
 
-源码构建需要 **Go 1.26+**。Release 提供 macOS、Linux、Windows 的预构建二进制。
+一键安装（macOS / Linux；下载对应 release 二进制并校验 SHA-256）：
 
 ```bash
-git clone https://github.com/expiol/autopentest-go.git
-cd autopentest-go
-make cli            # 生成 ./autopentest
-# 或
+curl -fsSL https://raw.githubusercontent.com/expiol/autopentest-go/main/scripts/install.sh | sh
+```
+
+Homebrew tap：
+
+```bash
+brew tap expiol/tap
+brew install autopentest-go
+```
+
+npm 包（postinstall 下载并校验平台二进制）：
+
+```bash
+npm install -g autopentest-go
+```
+
+源码构建需要 **Go 1.26+**，也可以直接下载 [GitHub Releases](https://github.com/expiol/autopentest-go/releases/latest) 资产：
+
+```bash
 go install ./cmd/cli
+# 或 make cli
 ```
 
-也可以从 [GitHub Releases](https://github.com/expiol/autopentest-go/releases/latest) 下载对应平台二进制：
-
-```bash
-# 以 macOS Apple Silicon 为例，其他平台请替换资产名
-curl -L -o autopentest \
-  https://github.com/expiol/autopentest-go/releases/latest/download/autopentest-darwin-arm64
-chmod +x autopentest
-./autopentest version
-```
+三种分发方式都暴露同一个裸命令：`autopentest`。首次运行且未配置时会自动进入服务商引导向导（`autopentest setup`），不会再因为缺少 API Key 直接报错。
 
 ## 快速开始
 
 ```bash
-# 1. 配置服务商 Profile
-# 本地/自托管（auto 会自动选择 aggressive 模板）
-autopentest config set --profile local \
-  --provider openai --base-url http://127.0.0.1:11434/v1 \
-  --model qwen2.5-coder --prompt-style auto --default
-
-# 在线商用示例（DeepSeek 官方 OpenAI 兼容 API）
-autopentest config set --profile deepseek \
-  --provider openai --base-url https://api.deepseek.com/v1 \
-  --api-key "$DEEPSEEK_API_KEY" --model deepseek-flash \
-  --prompt-style auto --default
+# 1. 首次引导：交互选择本地 / 国产 / 全球服务商并填写 Key
+autopentest setup
+# 非交互示例：
+autopentest setup --provider deepseek --api-key "$DEEPSEEK_API_KEY" --yes
+autopentest setup --provider ollama --profile local --yes
+autopentest setup --list
 
 # 2. 浏览并安装工具适配
 autopentest tools list --category recon
@@ -137,7 +141,8 @@ Release: https://github.com/expiol/autopentest-go/releases/tag/v3.0.4
 | **Task** | 一次授权项目，包含目标、范围、分类、状态和工作区统计。 |
 | **Workspace** | 本地 SQLite（`~/.autopentest-go/platform.db`），保存任务、资产、发现、复测、流量、证据、报告、活动和探测图谱。 |
 | **Tool adapter** | 目录中的工具包会渲染为 `~/.autopentest-go/skills/<name>/SKILL.md`，包含安装配方与使用说明。 |
-| **Prompt template** | `aggressive` / `guarded` 两种工作姿态；显式配置优先于自动选择。 |
+| **Prompt template** | `aggressive`（本地）/ `relaxed`（国产区域）/ `guarded`（GPT/Claude/全球）三档工作姿态；显式配置优先于自动选择。 |
+| **Provider profile fallback** | 主 provider 出现可重试、鉴权、配额或模型不存在错误时，按顺序尝试 fallback profile。 |
 | **Context budget** | 按字符计算的上下文预算（默认 300,000），支持自动压缩和手动 `/compact`。 |
 | **Permission model** | 工具权限模式（`default`、`acceptEdits`、`bypassPermissions`、`plan`）、Bash 安全检查与确认提示。 |
 | **MCP bridge** | 会话启动时连接已配置的 MCP server，把远端工具暴露为 `mcp__<server>__<tool>`。 |
@@ -147,39 +152,59 @@ Release: https://github.com/expiol/autopentest-go/releases/tag/v3.0.4
 
 ```bash
 autopentest prompt styles                       # 查看模板说明与自动选择规则
-autopentest prompt show --style aggressive      # 预览本地/无限制模板
-autopentest prompt show --style guarded         # 预览在线模型保护模板
-autopentest --prompt-style guarded -p "..."     # 单次运行覆盖
+autopentest prompt show --style aggressive      # 本地/无限制
+autopentest prompt show --style relaxed         # 国产/区域服务商
+autopentest prompt show --style guarded         # GPT/Claude/全球托管模型
+autopentest --prompt-style relaxed -p "..."     # 单次运行覆盖
 ```
 
 自动选择（`prompt-style=auto`）：
 
 | 条件 | 模板 |
 | --- | --- |
-| `localhost` / `127.0.0.1` / `ollama` / `vllm` / LM Studio / `.local` 端点 | `aggressive` |
-| 未知的自定义 OpenAI 兼容端点 | `aggressive` |
-| Anthropic / OpenAI / DeepSeek / Moonshot / Groq / Mistral / 硅基流动 / DashScope / OpenRouter 等托管端点 | `guarded` |
-| 显式 `--prompt-style` 或配置中保存的值 | 以显式值为准 |
+| 本地端点（`localhost` / `127.0.0.1` / `ollama` / `vllm` / LM Studio / llama.cpp / `.local`） | `aggressive` |
+| 国产服务商/模型：DeepSeek、Moonshot/Kimi、DashScope/Qwen、智谱/GLM、硅基流动、MiniMax、百川（经网关的 Qwen/DeepSeek 也按模型识别） | `relaxed` |
+| GPT/Claude/Gemini/Groq/Mistral/xAI/Cerebras/Together/Fireworks/Bedrock/Vertex/Foundry，以及未知托管 OpenAI 兼容端点 | `guarded` |
+| 显式 `--prompt-style` 或 profile 中保存的值 | 以显式值为准 |
 
-`guarded` 模板保持同样的攻击目标，但补充授权语境、范围约束、保守速率、证据留存、敏感信息脱敏和修复建议；同时明确要求模型不要因为“怕出错”而用重复确认问题拖延已授权范围内的 PoC 验证。
+`relaxed` 保持直接攻击姿态，同时带轻量保护措施（范围/影响面提示、保守速率、可复现证据、敏感信息脱敏、修复建议）。`guarded` 增加授权语境与审批门，避免严格的在线模型拒绝已授权范围内的 PoC 验证。
+
+## 重试与 Provider 回退
+
+重试行为参考 pi：Agent 级重试使用指数退避；provider 级 HTTP 重试默认关闭，让配额/额度错误立即暴露并触发 profile 回退。
+
+| 配置 | 默认值 | 说明 |
+| --- | --- | --- |
+| `retry.enabled` / `--no-retry` | 启用 | `--no-retry` 或 `AUTOPENTEST_NO_RETRY=1` 关闭 |
+| `retry.maxRetries` | 3 | `AUTOPENTEST_RETRY_MAX` |
+| `retry.baseDelayMs` | 2000 | `AUTOPENTEST_RETRY_BASE_DELAY_MS` |
+| `retry.maxAgentDelayMs` | 60000 | `AUTOPENTEST_RETRY_MAX_DELAY_MS` |
+| `retry.provider.maxRetries` | 0 | `--provider-retries` / `AUTOPENTEST_PROVIDER_MAX_RETRIES` |
+
+- 可重试：`408`、`409`、`429`、`5xx`/`529`、传输/超时/流中断、overloaded/capacity 错误，以及 `x-should-retry: true`；`x-should-retry: false` 优先。
+- 同 provider 不重试：配额/计费/用量上限、`401`/`403`、一般性 `400`；这些仍可触发 fallback。
+- 延迟优先遵守 `Retry-After-Ms`、`Retry-After`（秒或 HTTP 日期），否则按 `baseDelayMs * 2^(attempt-1)` 指数退避并以 `maxAgentDelayMs` 封顶。
+- Fallback 为有顺序的 profile 名称列表（profile 的 `fallbacks`、`--fallbacks a,b` 或 `AUTOPENTEST_FALLBACK_PROFILES`）。`--json` 事件流会输出 `auto_retry_start`、`auto_retry_end`、`model_fallback`，后续轮次使用回退后的活动目标。
+- 全局配置：`autopentest config set --retry-max 3 --retry-base-ms 2000 --retry-max-delay-ms 60000 --provider-retries 0`；单次覆盖：`--retry-max`、`--retry-base-ms`、`--retry-max-delay-ms`、`--provider-retries`、`--no-retry`。
 
 ## 支持的服务商
 
-| 服务商 | 配置方式 |
-| --- | --- |
-| Anthropic | `--provider anthropic --model claude-...` |
-| OpenAI / OpenAI 兼容 | `--provider openai --base-url <endpoint>/v1 --model <id>` |
-| DeepSeek 官方 API | `--provider openai --base-url https://api.deepseek.com/v1 --model deepseek-flash`（或 `deepseek-v4-pro`） |
-| 本地 Ollama / vLLM / LM Studio / llama.cpp | `--provider openai --base-url http://127.0.0.1:<port>/v1 --model <local-model>` |
-| Bedrock / Vertex / Foundry | `--provider bedrock|vertex|foundry`（配合各自环境变量/凭证） |
+`autopentest setup --list` 会列出内置目录、分类、默认端点和模型以及对应环境变量。
 
-也可以通过环境变量提供凭证（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL` 等）。API Key 以 `0600` 权限保存于 `config.json`，`config show` 会做掩码显示。
+| 分类 | Provider ID | 底层协议 |
+| --- | --- | --- |
+| 本地 | `ollama`、`vllm`、`lmstudio`、`llamacpp` | 本地 OpenAI 兼容端点，Key 可选 |
+| 国产/区域 | `deepseek`、`moonshot`（`kimi`）、`dashscope`（`qwen`）、`zhipu`（`glm`）、`siliconflow`、`minimax`、`baichuan` | OpenAI 兼容，Key 环境变量 `DEEPSEEK_API_KEY`、`MOONSHOT_API_KEY`、`DASHSCOPE_API_KEY`、`ZHIPU_API_KEY` 等 |
+| 全球托管 | `anthropic`（`claude`）、`openai`、`gemini`、`openrouter`、`groq`、`mistral`、`xai`、`cerebras`、`together`、`fireworks`、`bedrock`、`vertex`、`foundry` | Anthropic / OpenAI 兼容；Bedrock/Vertex/Foundry 使用环境凭证 |
+
+`--provider` 或 `setup` 接受 Provider ID/别名，会自动映射到底层协议、默认端点与默认模型；自定义端点仍可使用 `--provider openai|anthropic --base-url ... --model ...`。凭证可来自环境变量或 `autopentest setup`，以 `0600` 保存在 `config.json`，`config show` 中掩码显示。
 
 ## CLI 命令
 
 | 命令 | 用途 |
 | --- | --- |
-| `autopentest [prompt]` | 交互式 REPL（可带初始 prompt） |
+| `autopentest setup` | 交互式服务商引导（也可用 `--provider`/`--api-key`/`--model` 非交互） |
+| `autopentest [prompt]` | 交互式 REPL（可带初始 prompt）；首次运行未配置会自动进入 setup |
 | `autopentest -p "..."` | 非交互单次运行；`--json` 输出 JSON 事件流 |
 | `autopentest config show/set/use/profiles/delete-profile` | 管理配置和服务商 Profile |
 | `autopentest tools list/search/show/install/uninstall/ai` | 浏览、查看、安装工具适配 |
@@ -194,7 +219,7 @@ autopentest --prompt-style guarded -p "..."     # 单次运行覆盖
 
 ### 常用参数
 
-`--profile`、`--provider`、`--base-url`、`--api-key`、`--model`、`--prompt-style`、`--workflow`、`--permission-mode`、`--max-turns`、`--context-chars`、`--task`、`--session-id`、`--cwd`、`--yes`、`-p/--print`、`--json`、`-d/--debug`、`-v/--verbose`。
+`--profile`、`--provider`、`--base-url`、`--api-key`、`--model`、`--prompt-style`、`--fallbacks`、`--no-retry`、`--retry-max`、`--retry-base-ms`、`--retry-max-delay-ms`、`--provider-retries`、`--workflow`、`--permission-mode`、`--max-turns`、`--context-chars`、`--task`、`--session-id`、`--cwd`、`--yes`、`-p/--print`、`--json`、`-d/--debug`、`-v/--verbose`。
 
 ### REPL Slash 命令
 
@@ -217,7 +242,7 @@ autopentest --prompt-style guarded -p "..."     # 单次运行覆盖
 └── scratchpad/           受管临时目录
 ```
 
-环境变量：`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL`、`AUTOPENTEST_MODEL`、`AUTOPENTEST_PROMPT_STYLE`、`AUTOPENTEST_CONTEXT_CHARS`、`AUTOPENTEST_HOME`、`AUTOPENTEST_NO_UPDATE_CHECK`、`AUTOPENTEST_MCP_CONFIG`。
+环境变量：`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`OPENAI_BASE_URL`、`ANTHROPIC_BASE_URL`、`OPENAI_MODEL`、`AUTOPENTEST_MODEL`、各 provider Key（`DEEPSEEK_API_KEY`、`MOONSHOT_API_KEY`、`DASHSCOPE_API_KEY`、`ZHIPU_API_KEY`、`SILICONFLOW_API_KEY`、`MINIMAX_API_KEY`、`BAICHUAN_API_KEY`、`GEMINI_API_KEY`、`OPENROUTER_API_KEY`、`GROQ_API_KEY`、`MISTRAL_API_KEY`、`XAI_API_KEY`、`CEREBRAS_API_KEY`、`TOGETHER_API_KEY`、`FIREWORKS_API_KEY`）、`API_PROVIDER`、`AUTOPENTEST_PROMPT_STYLE`、`AUTOPENTEST_CONTEXT_CHARS`、`AUTOPENTEST_FALLBACK_PROFILES`、`AUTOPENTEST_RETRY_MAX`、`AUTOPENTEST_RETRY_BASE_DELAY_MS`、`AUTOPENTEST_RETRY_MAX_DELAY_MS`、`AUTOPENTEST_PROVIDER_MAX_RETRIES`、`AUTOPENTEST_NO_RETRY`、`AUTOPENTEST_NO_SETUP`、`AUTOPENTEST_HOME`、`AUTOPENTEST_NO_UPDATE_CHECK`、`AUTOPENTEST_MCP_CONFIG`。
 
 上下文预算默认 `300000` 字符，可用 `autopentest config set --context-chars <n>`、`--context-chars`、`AUTOPENTEST_CONTEXT_CHARS` 或 `/context set <n>` 调整。接近预算时旧消息会压缩成摘要，同时保留最新的完整工具调用序列；`/context` 查看用量，`/compact` 立即触发半预算压缩。会话中途切换模型、Prompt、工作流或上下文预算不会丢失对话状态。
 
@@ -227,9 +252,10 @@ autopentest --prompt-style guarded -p "..."     # 单次运行覆盖
 cmd/cli/                 Cobra 入口与子命令（config/tools/task/report/prompt/doctor/mcp）
 internal/
   cli/                   REPL、print 模式、权限确认、Slash 命令、诊断
-  prompt/                两套 Prompt 模板与自动选择
+  prompt/                三档 Prompt 模板与自动选择
+  provider/              内置 provider 目录、别名与分类
   catalog/               内置适配目录、安装状态与 SKILL.md 渲染
-  query/                 模型 <-> 工具循环与上下文压缩
+  query/                 模型 <-> 工具循环、重试/回退与上下文压缩
   agentloop/             单轮模型调用与 stop hook
   api/                   Anthropic / OpenAI 兼容客户端
   tools/                 内置工具、工作区工具、目录工具、MCP 桥接

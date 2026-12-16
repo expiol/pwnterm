@@ -54,6 +54,13 @@ var cleanEnvKeys = []string{
 	"AUTOPENTEST_CONTEXT_CHARS", "AUTOPENTEST_WEBFETCH_ALLOW_LOCAL",
 	"AUTOPENTEST_PERMISSION_MODE", "AUTOPENTEST_WORKFLOW",
 	"AUTOPENTEST_NO_UPDATE_CHECK", "AUTOPENTEST_UPDATE_CHECK", "AUTOPENTEST_UPDATE_CHECK_URL",
+	"AUTOPENTEST_FALLBACK_PROFILES", "AUTOPENTEST_RETRY_MAX", "AUTOPENTEST_RETRY_BASE_DELAY_MS",
+	"AUTOPENTEST_RETRY_MAX_DELAY_MS", "AUTOPENTEST_PROVIDER_MAX_RETRIES",
+	"AUTOPENTEST_NO_RETRY", "AUTOPENTEST_RETRY_DISABLED", "AUTOPENTEST_NO_SETUP",
+	"DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY", "ZHIPU_API_KEY",
+	"SILICONFLOW_API_KEY", "MINIMAX_API_KEY", "BAICHUAN_API_KEY", "GEMINI_API_KEY",
+	"OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY",
+	"CEREBRAS_API_KEY", "TOGETHER_API_KEY", "FIREWORKS_API_KEY",
 }
 
 type cliResult struct {
@@ -69,6 +76,30 @@ func runCLI(t *testing.T, home string, extraEnv []string, args ...string) cliRes
 	cmd := exec.CommandContext(ctx, cliBinary, args...)
 	cmd.Dir = home
 	cmd.Env = baseEnv(home, extraEnv)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		} else {
+			t.Fatalf("run CLI %v: %v (stdout=%s stderr=%s)", args, err, stdout.String(), stderr.String())
+		}
+	}
+	return cliResult{stdout: stdout.String(), stderr: stderr.String(), exitCode: code}
+}
+
+func runCLIWithInput(t *testing.T, home string, input string, extraEnv []string, args ...string) cliResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cliBinary, args...)
+	cmd.Dir = home
+	cmd.Env = baseEnv(home, extraEnv)
+	cmd.Stdin = strings.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -253,7 +284,7 @@ func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
 	}
 
 	res = runCLI(t, home, nil, "prompt", "styles")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "aggressive") || !strings.Contains(res.stdout, "guarded") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "aggressive") || !strings.Contains(res.stdout, "relaxed") || !strings.Contains(res.stdout, "guarded") {
 		t.Fatalf("prompt styles: %+v", res)
 	}
 	res = runCLI(t, home, nil, "prompt", "show", "--style", "aggressive")
@@ -263,6 +294,10 @@ func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
 	res = runCLI(t, home, nil, "prompt", "show", "--style", "guarded")
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "(guarded template for online models)") || !strings.Contains(res.stdout, "Protective measures to apply by default") {
 		t.Fatalf("guarded prompt: %+v", res)
+	}
+	res = runCLI(t, home, nil, "prompt", "show", "--style", "relaxed")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "(relaxed template for China/regional models)") {
+		t.Fatalf("relaxed prompt: %+v", res)
 	}
 
 	res = runCLI(t, home, nil, "config", "show")
@@ -1268,5 +1303,148 @@ func TestCLIEndToEndUpdateNotification(t *testing.T) {
 	res = runCLI(t, t.TempDir(), env, "version")
 	if strings.Contains(res.stderr, "Update available") {
 		t.Fatalf("unexpected update notice for older release: %+v", res)
+	}
+}
+
+func TestCLIEndToEndSetupOnboardingAndProviderCatalog(t *testing.T) {
+	home := t.TempDir()
+	res := runCLI(t, home, nil, "setup", "--list")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "deepseek") || !strings.Contains(res.stdout, "anthropic") || !strings.Contains(res.stdout, "ollama") {
+		t.Fatalf("setup --list: %+v", res)
+	}
+	// Interactive onboarding: select DeepSeek, accept defaults, enter key.
+	input := "deepseek\n\n\nsk-setup-secret\n\n\n"
+	res = runCLIWithInput(t, home, input, nil, "setup")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Setup complete") || !strings.Contains(res.stdout, "deepseek") {
+		t.Fatalf("interactive setup: %+v", res)
+	}
+	res = runCLI(t, home, nil, "config", "show")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "provider id : deepseek") ||
+		!strings.Contains(res.stdout, "category    : china") ||
+		!strings.Contains(res.stdout, "base URL    : https://api.deepseek.com/v1") ||
+		!strings.Contains(res.stdout, "retry       : max=3 base=2000ms max_delay=60000ms provider_retries=0") ||
+		!strings.Contains(res.stdout, "sk-s...cret") {
+		t.Fatalf("config after setup: %+v", res)
+	}
+	// Config file must be created with 0600 permissions.
+	info, err := os.Stat(filepath.Join(home, "config.json"))
+	if err != nil {
+		t.Fatalf("config file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("config file mode = %o, want 600", info.Mode().Perm())
+	}
+	// Non-interactive setup for a local provider requires no key.
+	res = runCLI(t, home, nil, "setup", "--provider", "ollama", "--profile", "local", "--yes")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Setup complete") {
+		t.Fatalf("non-interactive local setup: %+v", res)
+	}
+	res = runCLI(t, home, nil, "config", "profiles")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "local (active): ollama") || !strings.Contains(res.stdout, "qwen2.5-coder") {
+		t.Fatalf("profiles after setup: %+v", res)
+	}
+}
+
+func TestCLIEndToEndRetryAndProfileFallback(t *testing.T) {
+	home := t.TempDir()
+	// Retry with server-provided Retry-After before success.
+	var retryCalls int32
+	retryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&retryCalls, 1)
+		if n <= 2 {
+			w.Header().Set("Retry-After", "0")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"message":"overloaded"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-retry","object":"chat.completion","model":"mock-model","choices":[{"index":0,"message":{"role":"assistant","content":"recovered after retry"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+	}))
+	defer retryServer.Close()
+
+	res := runCLI(t, home, nil, "config", "set", "--profile", "retry", "--provider", "openai",
+		"--base-url", retryServer.URL+"/v1", "--api-key", "sk-retry", "--model", "mock-model",
+		"--prompt-style", "guarded", "--retry-base-ms", "1", "--retry-max-delay-ms", "20", "--default")
+	if res.exitCode != 0 {
+		t.Fatalf("config retry profile: %+v", res)
+	}
+	res = runCLI(t, home, nil, "-p", "--json", "--yes", "--max-turns", "2", "check retry")
+	if res.exitCode != 0 {
+		t.Fatalf("retry run: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
+	}
+	if atomic.LoadInt32(&retryCalls) != 3 {
+		t.Fatalf("retry server calls = %d, want 3", retryCalls)
+	}
+	events := parseJSONLines(t, res.stdout)
+	starts, ends := 0, 0
+	sawText := false
+	for _, ev := range events {
+		if ev["type"] == "system" {
+			sub, _ := ev["message"].(map[string]any)
+			if sub != nil {
+				if sub["subtype"] == "auto_retry_start" {
+					starts++
+				}
+				if sub["subtype"] == "auto_retry_end" && sub["success"] == "true" {
+					ends++
+				}
+			}
+		}
+		if strings.Contains(fmt.Sprint(ev), "recovered after retry") {
+			sawText = true
+		}
+	}
+	if starts != 2 || ends != 1 || !sawText {
+		t.Fatalf("retry events starts=%d ends=%d sawText=%v stdout=%s", starts, ends, sawText, res.stdout)
+	}
+
+	// Fallback: active primary fails with 401, backup DeepSeek profile succeeds.
+	var primaryCalls int32
+	primaryServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&primaryCalls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
+	}))
+	defer primaryServer.Close()
+	backupModel := newMockModel(t, func(call int, body map[string]any) mockReply {
+		return mockReply{text: "fallback profile answered"}
+	})
+	res = runCLI(t, home, nil, "config", "set", "--profile", "backup", "--provider", "deepseek",
+		"--base-url", backupModel.server.URL+"/v1", "--api-key", "sk-backup", "--model", "deepseek-flash",
+		"--prompt-style", "auto")
+	if res.exitCode != 0 {
+		t.Fatalf("config backup: %+v", res)
+	}
+	res = runCLI(t, home, nil, "config", "set", "--profile", "primary", "--provider", "openai",
+		"--base-url", primaryServer.URL+"/v1", "--api-key", "sk-primary", "--model", "gpt-4o-mini",
+		"--prompt-style", "guarded", "--fallbacks", "backup", "--default")
+	if res.exitCode != 0 {
+		t.Fatalf("config primary: %+v", res)
+	}
+	res = runCLI(t, home, nil, "-p", "--json", "--yes", "--max-turns", "2", "try fallback")
+	if res.exitCode != 0 {
+		t.Fatalf("fallback run: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
+	}
+	if atomic.LoadInt32(&primaryCalls) != 1 {
+		t.Fatalf("primary calls = %d, want 1 (401 not retried)", primaryCalls)
+	}
+	reqs := backupModel.requestsSnapshot()
+	if len(reqs) != 1 || reqs[0]["model"] != "deepseek-flash" {
+		t.Fatalf("backup requests = %+v, want one deepseek-flash request", reqs)
+	}
+	fallbackSeen, answerSeen := false, false
+	for _, ev := range parseJSONLines(t, res.stdout) {
+		raw := fmt.Sprint(ev)
+		if strings.Contains(raw, "model_fallback") && strings.Contains(raw, "backup") {
+			fallbackSeen = true
+		}
+		if strings.Contains(raw, "fallback profile answered") {
+			answerSeen = true
+		}
+	}
+	if !fallbackSeen || !answerSeen {
+		t.Fatalf("fallback events missing: fallbackSeen=%v answerSeen=%v stdout=%s", fallbackSeen, answerSeen, res.stdout)
 	}
 }

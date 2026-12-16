@@ -64,3 +64,6 @@ engagements/
 
 # ===== Local scan scratch =====
 /output/
+
+# npm package downloaded binaries
+npm/vendor/

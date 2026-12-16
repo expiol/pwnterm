@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"autopentest-go/internal/api"
+	"autopentest-go/internal/prompt"
 	"autopentest-go/internal/query"
 )
 
@@ -100,20 +101,32 @@ func (a *App) runInteractive(initialPrompt string) error {
 	}
 }
 
+func (a *App) activeDisplay() (profile, model, endpoint string, style prompt.Style) {
+	profile, model, endpoint, style = a.effective.ProfileName, a.effective.Model, a.effective.BaseURL, a.style
+	if a.queryEngine != nil {
+		if target, ok := a.queryEngine.ActiveTargetInfo(); ok {
+			profile, model, endpoint, style = target.ProfileName, target.Model, target.BaseURL, prompt.Style(target.PromptStyle)
+		}
+	}
+	return profile, model, endpoint, style
+}
+
 func (a *App) promptString() string {
 	label := "autotest"
 	if a.task != nil {
 		label = "task:" + a.task.ID
 	}
-	return fmt.Sprintf("[%s|%s|%s] > ", label, a.effective.Model, a.style)
+	_, model, _, style := a.activeDisplay()
+	return fmt.Sprintf("[%s|%s|%s] > ", label, model, style)
 }
 
 func (a *App) printBanner() {
+	profile, model, endpoint, style := a.activeDisplay()
 	fmt.Printf("AutoPentest Go v%s — red-team automation CLI\n", a.version)
-	fmt.Printf("  provider : %s\n", a.effective.Provider)
-	fmt.Printf("  model    : %s\n", a.effective.Model)
-	fmt.Printf("  endpoint : %s\n", a.effective.BaseURL)
-	fmt.Printf("  prompt   : %s (%s)\n", a.style, a.styleWhy)
+	fmt.Printf("  provider : %s (%s)\n", a.effective.Provider, profile)
+	fmt.Printf("  model    : %s\n", model)
+	fmt.Printf("  endpoint : %s\n", endpoint)
+	fmt.Printf("  prompt   : %s (%s)\n", style, a.styleWhy)
 	fmt.Printf("  workflow : %s\n", a.settings.Workflow)
 	if a.task != nil {
 		fmt.Printf("  task     : %s — %s\n", a.task.ID, a.task.Name)

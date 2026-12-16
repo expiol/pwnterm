@@ -1,0 +1,35 @@
+{
+  "name": "autopentest-go",
+  "version": "3.1.0",
+  "description": "Autonomous red-team CLI agent with provider fallback, retry, setup wizard and MCP support",
+  "bin": {
+    "autopentest": "bin/autopentest.js"
+  },
+  "scripts": {
+    "postinstall": "node scripts/postinstall.js"
+  },
+  "files": [
+    "bin",
+    "scripts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/expiol/autopentest-go.git"
+  },
+  "homepage": "https://github.com/expiol/autopentest-go#readme",
+  "bugs": {
+    "url": "https://github.com/expiol/autopentest-go/issues"
+  },
+  "keywords": [
+    "red-team",
+    "penetration-testing",
+    "security-tools",
+    "ai-agent",
+    "cli",
+    "mcp"
+  ]
+}

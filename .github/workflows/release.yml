@@ -75,3 +75,63 @@ jobs:
           files: |
             dist/autopentest-*
             dist/checksums.txt
+
+  brew-tap:
+    name: Update Homebrew tap formula
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render and push formula
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not configured; skipping tap update."
+            echo "Run scripts/render-brew-formula.sh and push to expiol/homebrew-tap manually, or add the secret."
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          curl -fsSL "https://github.com/expiol/autopentest-go/releases/download/v${version}/checksums.txt" -o dist/checksums.txt
+          mkdir -p /tmp/tap/Formula
+          bash scripts/render-brew-formula.sh "$version" dist/checksums.txt > /tmp/tap/Formula/autopentest-go.rb
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/expiol/homebrew-tap.git" /tmp/homebrew-tap
+          mkdir -p /tmp/homebrew-tap/Formula
+          cp /tmp/tap/Formula/autopentest-go.rb /tmp/homebrew-tap/Formula/autopentest-go.rb
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/autopentest-go.rb
+          if git diff --cached --quiet; then
+            echo "formula already up to date"
+            exit 0
+          fi
+          git commit -m "autopentest-go ${version}"
+          git push
+
+  npm-publish:
+    name: Publish npm package
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Publish autopentest-go to npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${NPM_TOKEN:-}" ]; then
+            echo "NPM_TOKEN not configured; skipping npm publish."
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          node -e 'const fs=require("fs");const p=require("./npm/package.json");p.version=process.argv[1];fs.writeFileSync("npm/package.json",JSON.stringify(p,null,2)+"\n")' "$version"
+          printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$HOME/.npmrc"
+          npm publish ./npm --access public

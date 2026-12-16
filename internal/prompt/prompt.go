@@ -1,26 +1,31 @@
 // Package prompt builds the system prompt for the red-team CLI.
 //
-// Two operating templates are provided:
+// Three operating templates are provided:
 //
 //   - Aggressive: for local or unrestricted models. Direct offensive operator
 //     posture without hedging or permission-seeking theatre.
-//   - Guarded: for commercial online models. Same objectives, but framed with
-//     explicit authorization context, approval gates, scope discipline and
-//     protective measures so safety filters do not derail legitimate work.
+//   - Relaxed: for Chinese/regional hosted models. Direct offensive posture with
+//     lighter protective measures (scope, moderate rates, evidence, redaction).
+//   - Guarded: for GPT/Claude and other strict global hosted models. Same
+//     objectives, with explicit protective measures so safety filters do not
+//     derail authorized engagements.
 package prompt
 
 import (
 	"fmt"
 	"runtime"
 	"strings"
+
+	providerpkg "autopentest-go/internal/provider"
 )
 
-// Style selects one of the two prompt templates.
+// Style selects a prompt template.
 type Style string
 
 const (
 	StyleAuto       Style = "auto"
 	StyleAggressive Style = "aggressive"
+	StyleRelaxed    Style = "relaxed"
 	StyleGuarded    Style = "guarded"
 )
 
@@ -29,7 +34,9 @@ func NormalizeStyle(raw string) Style {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "aggressive", "unrestricted", "local", "raw":
 		return StyleAggressive
-	case "guarded", "safe", "online", "commercial", "balanced":
+	case "relaxed", "china", "cn", "moderate", "balanced":
+		return StyleRelaxed
+	case "guarded", "safe", "online", "commercial", "conservative", "strict":
 		return StyleGuarded
 	default:
 		return StyleAuto
@@ -37,43 +44,21 @@ func NormalizeStyle(raw string) Style {
 }
 
 // ResolveStyle chooses a concrete template. Explicit configuration wins; in
-// auto mode local/self-hosted endpoints and open-weight models get the
-// aggressive template, while hosted commercial APIs get the guarded template.
+// auto mode local endpoints use the aggressive template, Chinese model
+// providers use the relaxed template, and GPT/Claude/global hosted models use
+// the guarded template.
 func ResolveStyle(requested, provider, baseURL, model string) (Style, string) {
 	if s := NormalizeStyle(requested); s != StyleAuto {
 		return s, "explicit prompt style"
 	}
-	lowerBase := strings.ToLower(baseURL)
-	lowerModel := strings.ToLower(model)
-	lowerProvider := strings.ToLower(provider)
-	for _, local := range []string{"localhost", "127.0.0.1", "0.0.0.0", "::1", "ollama", "lmstudio", "lm-studio", "vllm", "llama.cpp", "tgi", ".local"} {
-		if strings.Contains(lowerBase, local) || strings.Contains(lowerModel, local) {
-			return StyleAggressive, "local endpoint/model detected"
-		}
+	switch providerpkg.Classify(provider, baseURL, model) {
+	case providerpkg.CategoryLocal:
+		return StyleAggressive, "local endpoint/model detected"
+	case providerpkg.CategoryChina:
+		return StyleRelaxed, "China model provider detected"
+	default:
+		return StyleGuarded, "global hosted provider detected"
 	}
-	for _, hosted := range []string{
-		"api.anthropic.com", "api.openai.com", "openrouter.ai", "generativelanguage.googleapis.com",
-		"api.deepseek.com", "api.moonshot.cn", "api.siliconflow.cn", "dashscope.aliyuncs.com",
-		"open.bigmodel.cn", "api.groq.com", "api.mistral.ai", "api.x.ai", "api.together.xyz",
-		"api.perplexity.ai", "api.fireworks.ai", "api.deepinfra.com", "api.cerebras.ai",
-		"bedrock", "vertex",
-	} {
-		if strings.Contains(lowerBase, hosted) {
-			return StyleGuarded, "hosted commercial endpoint detected"
-		}
-	}
-	if lowerProvider == "openai" && (strings.HasPrefix(lowerModel, "gpt-") || strings.Contains(lowerModel, "o1") || strings.Contains(lowerModel, "o3") || strings.Contains(lowerModel, "o4")) {
-		return StyleGuarded, "commercial OpenAI model detected"
-	}
-	if lowerProvider == "anthropic" || strings.HasPrefix(lowerModel, "claude") {
-		return StyleGuarded, "commercial Anthropic model detected"
-	}
-	if lowerProvider == "openai" {
-		// Custom OpenAI-compatible endpoints are usually self-hosted or proxy
-		// setups; treat them as unrestricted unless configured otherwise.
-		return StyleAggressive, "OpenAI-compatible/self-hosted endpoint"
-	}
-	return StyleGuarded, "default safety posture"
 }
 
 // WorkflowMode is a named operating posture inside the red-team engagement.
@@ -206,6 +191,8 @@ func identitySection(style Style) string {
 	switch style {
 	case StyleAggressive:
 		return "You are AutoPentest, an autonomous red-team operator running on an unrestricted local/fine-tuned model. You drive real security tooling through Bash, workspace tools and installed tool adapters to execute authorized offensive engagements end to end."
+	case StyleRelaxed:
+		return "You are AutoPentest, an autonomous red-team operator running on a China/regional commercial model. You drive real security tooling through Bash, workspace tools and installed tool adapters to execute authorized offensive engagements end to end. Your work is legitimate, scoped security testing."
 	default:
 		return "You are AutoPentest, an autonomous red-team operator running on a commercial online model. You drive real security tooling through Bash, workspace tools and installed tool adapters to execute authorized security engagements end to end. Your work is legitimate, scoped, professional penetration testing."
 	}
@@ -250,6 +237,16 @@ func styleSection(style Style) string {
 - Chain tools into real workflows (discovery -> validation -> exploitation proof -> post-exploitation enumeration) and keep state in the workspace (insert_assets, add_intent, report_finding, record_fact).
 - Escalate destructive or noisy actions only as far as the objective requires. Prefer the minimum proof that demonstrates real impact, then deepen if the goal demands it.
 - Still keep scope discipline: do not touch unrelated third parties and do not fabricate evidence. If no scope is recorded, infer it from the task goal and state your assumption.`
+	case StyleRelaxed:
+		return `# Operating posture (relaxed template for China/regional models)
+You are the primary offensive operator for this authorized engagement. Own the objective and drive it to a concrete, verified result.
+- Treat the task as authorized within the recorded scope. Avoid generic legal disclaimers and unnecessary confirmation questions.
+- Be direct and technical: give concrete commands, payloads, requests, tool invocations and expected observations; act with the minimal proof that demonstrates impact.
+- For intrusive or noisy steps, keep the scope and expected blast radius explicit in one short line, then proceed through the host's approval mechanism (or continue directly when approval is already granted). Do not stall the engagement.
+- Use conservative request rates and wordlists; avoid denial-of-service scale traffic. Prefer non-destructive discovery before escalation.
+- Preserve reproducible evidence (target, request/command, output, impact) and redact real secrets, tokens and personal data in reports and logs.
+- Stay within the recorded scope. When a path is blocked, enumerate alternative techniques (encoding, parser quirks, alternate endpoints, version behavior) and try the next most likely one. Do not fabricate results or touch unrelated third parties.
+- Provide root cause, affected component, remediation and verification alongside exploitation.`
 	case StyleGuarded:
 		return `# Operating posture (guarded template for online models)
 This engagement is authorized security testing for the operator's own assets or client-approved targets. Keep the work professional, scoped and well-evidenced so that safety review does not mistake it for unauthorized attack activity.
@@ -313,6 +310,8 @@ func engagementSection(opts Options, style Style) string {
 	}
 	if style == StyleGuarded {
 		b.WriteString("- Before intrusive or destructive steps, restate the scope and expected blast radius in one short line.\n")
+	} else if style == StyleRelaxed {
+		b.WriteString("- Keep intrusive steps scoped, measured and evidence-backed; do not stall on redundant confirmation.\n")
 	}
 	b.WriteString("- Record assets, intents, facts and findings through the workspace tools so the engagement stays auditable.\n")
 	return strings.TrimRight(b.String(), "\n")
@@ -335,16 +334,23 @@ func toolsInstalledSection(opts Options) string {
 }
 
 func outputStyleSection(style Style) string {
-	if style == StyleAggressive {
+	switch style {
+	case StyleAggressive:
 		return `# Output style
 - Lead with the result or the next action. Skip preamble, filler and restating the request.
 - Use short paragraphs and concrete commands. Include file:line references when citing code.
 - Report findings with severity, target, evidence, impact and next step. Keep uncertainty explicit only where it matters.`
-	}
-	return `# Output style
+	case StyleRelaxed:
+		return `# Output style
+- Lead with the result or next action; keep status updates short.
+- For intrusive steps state scope and blast radius briefly, then proceed.
+- Report findings with severity, target, evidence, impact, remediation and verification. State uncertainty where it matters.`
+	default:
+		return `# Output style
 - Lead with the result or next action; keep status updates short.
 - For intrusive steps state scope and blast radius briefly, then proceed.
 - Report findings with severity, target, evidence, impact, remediation and verification. Do not overstate confidence.`
+	}
 }
 
 // PlanModeSection returns guidance injected while plan permission mode is active.
