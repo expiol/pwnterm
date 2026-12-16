@@ -6,12 +6,16 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/term"
 )
 
-var errLineInterrupted = errors.New("interrupted")
+var (
+	errLineInterrupted = errors.New("interrupted")
+	errPromptCanceled  = errors.New("prompt canceled")
+)
 
 type keyKind int
 
@@ -33,11 +37,14 @@ const (
 	keyCtrlL
 	keyCtrlU
 	keyCtrlW
+	keyPaste
+	keyAltUp
 )
 
 type keyEvent struct {
 	kind keyKind
 	r    rune
+	text string
 }
 
 type keyReader struct {
@@ -61,6 +68,26 @@ func (k *keyReader) readByte() (byte, error) {
 			return 0, err
 		}
 	}
+}
+
+// readByteTimeout waits briefly for a byte to become readable. It is used
+// after a lone ESC byte so Escape works immediately instead of blocking until
+// the next key press.
+func (k *keyReader) readByteTimeout(timeout time.Duration) (byte, bool, error) {
+	if len(k.pending) > 0 {
+		b := k.pending[0]
+		k.pending = k.pending[1:]
+		return b, true, nil
+	}
+	ready, err := waitReadable(k.r, timeout)
+	if err != nil || !ready {
+		return 0, false, err
+	}
+	b, err := k.readByte()
+	if err != nil {
+		return 0, false, err
+	}
+	return b, true, nil
 }
 
 func (k *keyReader) unreadByte(b byte) {
@@ -113,8 +140,8 @@ func (k *keyReader) read() (keyEvent, error) {
 }
 
 func (k *keyReader) readEscape() (keyEvent, error) {
-	next, err := k.readByte()
-	if err != nil {
+	next, ok, err := k.readByteTimeout(35 * time.Millisecond)
+	if !ok || err != nil {
 		return keyEvent{kind: keyEsc}, nil
 	}
 	if next != '[' && next != 'O' {
@@ -135,9 +162,16 @@ func (k *keyReader) readEscape() (keyEvent, error) {
 	if len(seq) == 0 {
 		return keyEvent{kind: keyEsc}, nil
 	}
+	if string(seq) == "200~" {
+		return k.readPaste()
+	}
 	final := seq[len(seq)-1]
 	switch final {
 	case 'A':
+		params := string(seq[:len(seq)-1])
+		if strings.Contains(params, ";3") || strings.Contains(params, ";5") {
+			return keyEvent{kind: keyAltUp}, nil
+		}
 		return keyEvent{kind: keyUp}, nil
 	case 'B':
 		return keyEvent{kind: keyDown}, nil
@@ -163,9 +197,33 @@ func (k *keyReader) readEscape() (keyEvent, error) {
 	return keyEvent{kind: keyEsc}, nil
 }
 
+// readPaste consumes a bracketed-paste payload up to the terminal's end
+// marker and returns it as one key event, preventing pasted newlines from
+// being interpreted as separate submissions.
+func (k *keyReader) readPaste() (keyEvent, error) {
+	const end = "\x1b[201~"
+	buf := make([]byte, 0, 64)
+	for {
+		b, err := k.readByte()
+		if err != nil {
+			return keyEvent{kind: keyPaste, text: string(buf)}, nil
+		}
+		buf = append(buf, b)
+		if len(buf) >= len(end) && string(buf[len(buf)-len(end):]) == end {
+			buf = buf[:len(buf)-len(end)]
+			break
+		}
+		if len(buf) >= 1<<20 {
+			break
+		}
+	}
+	return keyEvent{kind: keyPaste, text: string(buf)}, nil
+}
+
 // readInteractiveLine reads one line. On a real terminal it enables a minimal
-// inline editor with a live slash palette; otherwise it uses the buffered
-// reader so pipes and scripted `--repl` sessions keep working.
+// Claude/Codex-style inline editor (framed composer + live slash palette);
+// otherwise it uses the buffered reader so pipes and scripted `--repl`
+// sessions keep working.
 func (a *App) readInteractiveLine() (string, error) {
 	prompt := a.promptString()
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("AUTOPENTEST_NO_TUI") != "" {
@@ -193,19 +251,26 @@ func (a *App) readInteractiveLine() (string, error) {
 	defer func() { _ = term.Restore(fd, oldState) }()
 	width, height, err := term.GetSize(fd)
 	if err != nil || width <= 0 {
-		width = 100
+		width = termWidth()
 	}
 	if height <= 0 {
 		height = 30
 	}
+	if width > 100 {
+		width = 100
+	}
+	if width < 34 {
+		width = 34
+	}
 	ed := &lineEditor{
-		app:    a,
-		out:    os.Stdout,
-		prompt: prompt,
-		width:  width,
-		height: height,
-		color:  colorEnabled(os.Stdout),
-		keys:   &keyReader{r: os.Stdin},
+		app:         a,
+		out:         os.Stdout,
+		prompt:      a.composerPrompt(width),
+		placeholder: "Type a message or / for commands",
+		width:       width,
+		height:      height,
+		color:       colorEnabled(os.Stdout),
+		keys:        &keyReader{r: os.Stdin},
 	}
 	return ed.run()
 }
@@ -214,6 +279,7 @@ type lineEditor struct {
 	app         *App
 	out         io.Writer
 	prompt      string
+	placeholder string
 	width       int
 	height      int
 	color       bool
@@ -226,6 +292,16 @@ type lineEditor struct {
 	historyIdx  int
 	historyText string
 	drawn       bool
+	busy        bool
+	busyFrame   int
+	queued      []string
+}
+
+type editorAction struct {
+	submit    string
+	exit      bool
+	interrupt bool
+	dequeue   bool
 }
 
 func (e *lineEditor) run() (string, error) {
@@ -247,102 +323,157 @@ func (e *lineEditor) run() (string, error) {
 			e.finish(true)
 			return "", err
 		}
-		switch ev.kind {
-		case keyEnter:
-			if len(e.menu) > 0 && e.sel < len(e.menu) {
-				item := e.menu[e.sel]
-				if item.Submit {
-					e.setBuffer(item.Insert)
-					e.finish(true)
-					e.remember()
-					return string(e.buf), nil
-				}
-				e.setBuffer(item.Insert)
-				e.suppress = false
-				continue
-			}
+		action := e.handleKey(ev, false)
+		if action.exit {
 			e.finish(true)
-			line := strings.TrimSpace(string(e.buf))
-			e.remember()
-			return line, nil
-		case keyTab:
-			if len(e.menu) > 0 && e.sel < len(e.menu) {
-				e.setBuffer(e.menu[e.sel].Insert)
-				e.suppress = false
-			}
-		case keyUp:
-			if len(e.menu) > 0 {
-				if e.sel > 0 {
-					e.sel--
-				}
-			} else {
-				e.historyPrev()
-			}
-		case keyDown:
-			if len(e.menu) > 0 {
-				if e.sel < len(e.menu)-1 {
-					e.sel++
-				}
-			} else {
-				e.historyNext()
-			}
-		case keyLeft:
-			if e.cursor > 0 {
-				e.cursor--
-			}
-		case keyRight:
-			if e.cursor < len(e.buf) {
-				e.cursor++
-			}
-		case keyHome:
-			e.cursor = 0
-		case keyEnd:
-			e.cursor = len(e.buf)
-		case keyBackspace:
-			if e.cursor > 0 {
-				e.buf = append(e.buf[:e.cursor-1], e.buf[e.cursor:]...)
-				e.cursor--
-				e.suppress = false
-				e.sel = 0
-			}
-		case keyDelete:
-			if e.cursor < len(e.buf) {
-				e.buf = append(e.buf[:e.cursor], e.buf[e.cursor+1:]...)
-				e.suppress = false
-				e.sel = 0
-			}
-		case keyCtrlU:
+			return "", io.EOF
+		}
+		if action.interrupt {
+			e.finish(false)
+			return "", errLineInterrupted
+		}
+		if action.submit != "" {
+			e.setBuffer(action.submit)
+			e.finish(true)
 			e.setBuffer("")
-			e.suppress = false
-		case keyCtrlW:
-			e.deleteWord()
-		case keyCtrlL:
-			fmt.Fprint(e.out, "\x1b[H\x1b[2J")
-			e.drawn = false
-		case keyEsc:
-			e.suppress = true
-			e.sel = 0
-		case keyCtrlC:
-			if len(e.buf) > 0 {
-				e.setBuffer("")
-				e.suppress = false
-			} else {
-				e.finish(false)
-				return "", errLineInterrupted
-			}
-		case keyCtrlD:
-			if len(e.buf) == 0 {
-				e.finish(true)
-				return "", io.EOF
-			}
-			if e.cursor < len(e.buf) {
-				e.buf = append(e.buf[:e.cursor], e.buf[e.cursor+1:]...)
-				e.suppress = false
-			}
-		case keyRune:
-			e.insert(ev.r)
+			return action.submit, nil
 		}
 	}
+}
+
+func (e *lineEditor) rememberText(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	if n := len(e.app.lineHistory); n == 0 || e.app.lineHistory[n-1] != line {
+		e.app.lineHistory = append(e.app.lineHistory, line)
+		if len(e.app.lineHistory) > promptHistoryLimit {
+			e.app.lineHistory = e.app.lineHistory[len(e.app.lineHistory)-promptHistoryLimit:]
+		}
+	}
+	e.app.recordPromptHistory(line)
+	e.sel = 0
+	e.historyIdx = len(e.app.lineHistory)
+}
+
+// handleKey applies one key to the editor state. It returns a submit action
+// with the completed line, an exit request (Ctrl+C on empty idle input or
+// Ctrl+D), or an interrupt request (Ctrl+C while busy).
+func (e *lineEditor) handleKey(ev keyEvent, busy bool) editorAction {
+	switch ev.kind {
+	case keyEnter:
+		if len(e.menu) > 0 && e.sel >= 0 && e.sel < len(e.menu) {
+			item := e.menu[e.sel]
+			if item.Submit {
+				line := strings.TrimSpace(item.Insert)
+				e.setBuffer("")
+				e.suppress = false
+				e.rememberText(line)
+				return editorAction{submit: line}
+			}
+			e.setBuffer(item.Insert)
+			e.suppress = false
+			return editorAction{}
+		}
+		line := strings.TrimSpace(string(e.buf))
+		e.setBuffer("")
+		e.suppress = false
+		if line != "" {
+			e.rememberText(line)
+		}
+		return editorAction{submit: line}
+	case keyTab:
+		if len(e.menu) > 0 && e.sel >= 0 && e.sel < len(e.menu) {
+			e.setBuffer(e.menu[e.sel].Insert)
+			e.suppress = false
+		}
+	case keyUp:
+		if len(e.menu) > 0 {
+			if e.sel > 0 {
+				e.sel--
+			}
+		} else {
+			e.historyPrev()
+		}
+	case keyDown:
+		if len(e.menu) > 0 {
+			if e.sel < len(e.menu)-1 {
+				e.sel++
+			}
+		} else {
+			e.historyNext()
+		}
+	case keyLeft:
+		if e.cursor > 0 {
+			e.cursor--
+		}
+	case keyRight:
+		if e.cursor < len(e.buf) {
+			e.cursor++
+		}
+	case keyHome:
+		e.cursor = 0
+	case keyEnd:
+		e.cursor = len(e.buf)
+	case keyBackspace:
+		if e.cursor > 0 {
+			e.buf = append(e.buf[:e.cursor-1], e.buf[e.cursor:]...)
+			e.cursor--
+			e.suppress = false
+			e.sel = 0
+		}
+	case keyDelete:
+		if e.cursor < len(e.buf) {
+			e.buf = append(e.buf[:e.cursor], e.buf[e.cursor+1:]...)
+			e.suppress = false
+			e.sel = 0
+		}
+	case keyCtrlU:
+		e.setBuffer("")
+		e.suppress = false
+	case keyCtrlW:
+		e.deleteWord()
+	case keyCtrlL:
+		fmt.Fprint(e.out, "\x1b[H\x1b[2J")
+		e.drawn = false
+	case keyEsc:
+		if len(e.menu) > 0 || e.suppress {
+			e.suppress = true
+			e.sel = 0
+			return editorAction{}
+		}
+		if busy {
+			return editorAction{interrupt: true}
+		}
+		e.suppress = true
+		e.sel = 0
+	case keyAltUp:
+		return editorAction{dequeue: true}
+	case keyPaste:
+		e.insertText(sanitizePaste(ev.text))
+	case keyCtrlC:
+		if len(e.buf) > 0 {
+			e.setBuffer("")
+			e.suppress = false
+			return editorAction{}
+		}
+		if busy {
+			return editorAction{interrupt: true}
+		}
+		return editorAction{exit: true}
+	case keyCtrlD:
+		if len(e.buf) == 0 && !busy {
+			return editorAction{exit: true}
+		}
+		if e.cursor < len(e.buf) {
+			e.buf = append(e.buf[:e.cursor], e.buf[e.cursor+1:]...)
+			e.suppress = false
+		}
+	case keyRune:
+		e.insert(ev.r)
+	}
+	return editorAction{}
 }
 
 func (e *lineEditor) insert(r rune) {
@@ -356,6 +487,37 @@ func (e *lineEditor) insert(r rune) {
 	e.suppress = false
 	e.sel = 0
 	e.historyIdx = len(e.app.lineHistory)
+}
+
+func (e *lineEditor) insertText(text string) {
+	if text == "" {
+		return
+	}
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return
+	}
+	e.buf = append(e.buf, make([]rune, len(runes))...)
+	copy(e.buf[e.cursor+len(runes):], e.buf[e.cursor:])
+	copy(e.buf[e.cursor:], runes)
+	e.cursor += len(runes)
+	e.suppress = false
+	e.sel = 0
+	e.historyIdx = len(e.app.lineHistory)
+}
+
+func sanitizePaste(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", " ")
+	text = strings.ReplaceAll(text, "\r", " ")
+	text = strings.ReplaceAll(text, "\n", " ")
+	text = strings.ReplaceAll(text, "\t", " ")
+	var b strings.Builder
+	for _, r := range text {
+		if r >= 0x20 && r != 0x7f {
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (e *lineEditor) deleteWord() {
@@ -381,23 +543,47 @@ func (e *lineEditor) setBuffer(text string) {
 func (e *lineEditor) finish(final bool) {
 	e.moveToPromptStart()
 	fmt.Fprint(e.out, "\r\x1b[J")
-	fmt.Fprint(e.out, e.prompt, string(e.buf))
+	fmt.Fprint(e.out, e.prompt)
+	rows, _, _ := e.layoutBuffer()
+	fmt.Fprint(e.out, rows[0])
+	cont := strings.Repeat(" ", e.inputPrefixWidth())
+	for i := 1; i < len(rows); i++ {
+		fmt.Fprint(e.out, "\r\n", cont, rows[i])
+	}
 	if final {
-		fmt.Fprintln(e.out)
+		fmt.Fprint(e.out, "\r\n")
 	}
 	e.drawn = false
 }
 
-func (e *lineEditor) remember() {
-	line := strings.TrimSpace(string(e.buf))
-	if line == "" {
-		return
+// clearForOutput removes the composer block so normal output can be printed at
+// its start line; the next render() redraws the composer below that output.
+func (e *lineEditor) clearForOutput() {
+	if e.drawn {
+		e.moveToPromptStart()
 	}
-	if n := len(e.app.lineHistory); n == 0 || e.app.lineHistory[n-1] != line {
-		e.app.lineHistory = append(e.app.lineHistory, line)
+	fmt.Fprint(e.out, "\r\x1b[J")
+	e.drawn = false
+}
+
+// composerPrompt builds the framed input area: a top rule plus the ❯ prompt.
+// The bottom rule, hint footer and optional slash palette are drawn by render.
+func (a *App) composerPrompt(width int) string {
+	if width < 34 {
+		width = 34
 	}
-	e.sel = 0
-	e.historyIdx = len(e.app.lineHistory)
+	if width > 100 {
+		width = 100
+	}
+	rule := strings.Repeat("─", width-1)
+	prefix := "❯ "
+	if colorEnabled(os.Stdout) {
+		rule = ansiGray + rule + ansiReset
+		prefix = ansiCyan + ansiBold + "❯" + ansiReset + " "
+	}
+	// The line editor runs with OPOST disabled (raw mode), so a bare "\n"
+	// would only move down without returning to column 0.
+	return rule + "\r\n" + prefix
 }
 
 func (e *lineEditor) historyPrev() {
@@ -462,64 +648,197 @@ func (e *lineEditor) moveToPromptStart() {
 	if !e.drawn {
 		return
 	}
-	if n := e.promptLineCount() - 1; n > 0 {
-		fmt.Fprintf(e.out, "\x1b[%dA", n)
+	rows, cursorRow, _ := e.layoutBuffer()
+	_ = rows
+	if up := cursorRow + e.promptLineCount() - 1; up > 0 {
+		fmt.Fprintf(e.out, "\x1b[%dA", up)
 	}
+}
+
+func runeCellWidth(r rune) int {
+	switch {
+	case r >= 0x1100 && (r <= 0x115f ||
+		r == 0x2329 || r == 0x232a ||
+		(r >= 0x2e80 && r <= 0xa4cf) ||
+		(r >= 0xac00 && r <= 0xd7a3) ||
+		(r >= 0xf900 && r <= 0xfaff) ||
+		(r >= 0xfe10 && r <= 0xfe19) ||
+		(r >= 0xfe30 && r <= 0xfe6f) ||
+		(r >= 0xff00 && r <= 0xff60) ||
+		(r >= 0xffe0 && r <= 0xffe6) ||
+		(r >= 0x1f300 && r <= 0x1faff) ||
+		(r >= 0x20000 && r <= 0x3fffd)):
+		return 2
+	default:
+		return 1
+	}
+}
+
+// layoutBuffer wraps the input buffer across continuation lines and returns
+// the rendered rows plus the cursor's visual row and column relative to the
+// composer's left edge.
+func (e *lineEditor) inputPrefixWidth() int {
+	w := e.lastPromptWidth()
+	if w < 1 {
+		w = 1
+	}
+	return w
+}
+
+func (e *lineEditor) layoutBuffer() (rows []string, cursorRow, cursorCol int) {
+	avail := e.width - e.inputPrefixWidth()
+	if avail < 8 {
+		avail = 8
+	}
+	rows = []string{""}
+	row, col := 0, 0
+	for i, r := range e.buf {
+		w := runeCellWidth(r)
+		if col > 0 && col+w > avail {
+			rows = append(rows, "")
+			row++
+			col = 0
+		}
+		if i == e.cursor {
+			if col >= avail {
+				cursorRow, cursorCol = row+1, 0
+			} else {
+				cursorRow, cursorCol = row, col
+			}
+		}
+		rows[row] += string(r)
+		col += w
+	}
+	if e.cursor >= len(e.buf) {
+		if col >= avail && len(e.buf) > 0 {
+			rows = append(rows, "")
+			row++
+			cursorRow, cursorCol = row, 0
+		} else {
+			cursorRow, cursorCol = row, col
+		}
+	}
+	if cursorRow < 0 || cursorRow >= len(rows) {
+		cursorRow = len(rows) - 1
+		cursorCol = 0
+	}
+	return rows, cursorRow, cursorCol
 }
 
 func (e *lineEditor) render() {
 	e.moveToPromptStart()
 	fmt.Fprint(e.out, "\r\x1b[J")
 	e.drawn = true
-	fmt.Fprint(e.out, e.prompt, string(e.buf))
-	if len(e.menu) == 0 {
-		e.position()
-		return
-	}
-	maxRows := 7
-	if e.height > 0 && e.height-6 < maxRows {
-		maxRows = e.height - 6
-	}
-	if maxRows < 1 {
-		maxRows = 1
-	}
-	start := 0
-	if e.sel >= maxRows {
-		start = e.sel - maxRows + 1
-	}
-	end := start + maxRows
-	if end > len(e.menu) {
-		end = len(e.menu)
+	fmt.Fprint(e.out, e.prompt)
+	rows, cursorRow, cursorCol := e.layoutBuffer()
+	if len(e.buf) == 0 {
+		placeholder := e.placeholder
+		if placeholder == "" {
+			placeholder = "Type a message or / for commands"
+		}
+		if e.busy {
+			placeholder = "Type a follow-up message (queued) or / for commands"
+		}
+		maxPlaceholder := e.width - 4
+		if maxPlaceholder < 8 {
+			maxPlaceholder = 8
+		}
+		fmt.Fprint(e.out, e.style(ansiDim+ansiGray, truncateRunes(placeholder, maxPlaceholder)))
+	} else {
+		fmt.Fprint(e.out, rows[0])
+		cont := strings.Repeat(" ", e.inputPrefixWidth())
+		for i := 1; i < len(rows); i++ {
+			fmt.Fprint(e.out, "\r\n", cont, rows[i])
+		}
 	}
 	lines := 0
-	for i := start; i < end; i++ {
-		item := e.menu[i]
-		label := item.Label
-		if item.Detail != "" {
-			label += "  " + item.Detail
+	menuFooter := ""
+	if len(e.menu) > 0 {
+		maxRows := 7
+		if e.height > 0 && e.height-8 < maxRows {
+			maxRows = e.height - 8
 		}
-		label = truncateRunes(label, e.width-8)
-		prefix := "  "
-		if i == e.sel {
-			prefix = "❯ "
-			label = e.style(ansiCyan+ansiBold, label)
-		} else {
-			label = e.style(ansiGray, label)
+		if maxRows < 1 {
+			maxRows = 1
 		}
-		fmt.Fprint(e.out, "\r\n\x1b[2K", prefix, label)
-		lines++
+		start := 0
+		if e.sel >= maxRows {
+			start = e.sel - maxRows + 1
+		}
+		end := start + maxRows
+		if end > len(e.menu) {
+			end = len(e.menu)
+		}
+		for i := start; i < end; i++ {
+			item := e.menu[i]
+			label := item.Label
+			if item.Detail != "" {
+				label += "  " + item.Detail
+			}
+			label = truncateRunes(label, e.width-8)
+			prefix := "  "
+			if i == e.sel {
+				prefix = "❯ "
+				label = e.style(ansiCyan+ansiBold, label)
+			} else {
+				label = e.style(ansiGray, label)
+			}
+			fmt.Fprint(e.out, "\r\n\x1b[2K", prefix, label)
+			lines++
+		}
+		verb := "Enter run"
+		if e.busy {
+			verb = "Enter queue"
+		}
+		menuFooter = fmt.Sprintf("↑↓ select · Tab complete · %s · Esc close · %d/%d", verb, e.sel+1, len(e.menu))
 	}
-	footer := fmt.Sprintf("↑↓ select · Tab complete · Enter run · Esc close · %d/%d", e.sel+1, len(e.menu))
+	if len(e.queued) > 0 {
+		maxQueued := 3
+		for i, queued := range e.queued {
+			if i >= maxQueued {
+				fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, fmt.Sprintf("  … +%d more queued", len(e.queued)-maxQueued)))
+				lines++
+				break
+			}
+			text := "  ↳ queued: " + oneLine(queued)
+			fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, truncateRunes(text, e.width-2)))
+			lines++
+		}
+	}
+	ruleWidth := e.width - 1
+	if ruleWidth > 100 {
+		ruleWidth = 100
+	}
+	if ruleWidth < 10 {
+		ruleWidth = 10
+	}
+	fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, strings.Repeat("─", ruleWidth)))
+	lines++
+	footer := menuFooter
+	if footer == "" {
+		if e.busy {
+			frame := spinnerFrames[e.busyFrame%len(spinnerFrames)]
+			footer = fmt.Sprintf("%s Working… · Enter queue · Esc interrupt", frame)
+			if len(e.queued) > 0 {
+				footer += fmt.Sprintf(" · %d queued · Alt+Up restore", len(e.queued))
+			}
+		} else {
+			_, model, _, style := e.app.activeDisplay()
+			footer = fmt.Sprintf("/ commands · Enter send · Ctrl+C exit · %s · %s", model, style)
+		}
+	}
 	fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, truncateRunes(footer, e.width-2)))
 	lines++
 	if lines > 0 {
 		fmt.Fprintf(e.out, "\x1b[%dA", lines)
 	}
-	e.position()
+	if extra := len(rows) - 1 - cursorRow; extra > 0 {
+		fmt.Fprintf(e.out, "\x1b[%dA", extra)
+	}
+	e.position(e.inputPrefixWidth() + cursorCol)
 }
 
-func (e *lineEditor) position() {
-	col := e.lastPromptWidth() + e.cursor
+func (e *lineEditor) position(col int) {
 	fmt.Fprint(e.out, "\r")
 	if col > 0 {
 		fmt.Fprintf(e.out, "\x1b[%dC", col)

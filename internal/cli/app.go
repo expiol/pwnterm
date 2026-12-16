@@ -87,6 +87,9 @@ type App struct {
 	approvedScopes    map[string]bool
 	sessionID         string
 	lineHistory       []string
+	pendingPrompt     string
+	promptHook        func(label string, secret bool) (string, error)
+	asyncPromptHook   func(ctx context.Context, message, label string, secret bool) (string, error)
 }
 
 // NewApp constructs an uninitialized CLI app.
@@ -110,6 +113,7 @@ func (a *App) Initialize() error {
 	if err := storage.MigrateLegacyGlobal(layout); err != nil {
 		return fmt.Errorf("migrate legacy storage: %w", err)
 	}
+	a.loadPromptHistory(layout.PromptHistoryFile)
 
 	cwd := a.config.Cwd
 	if cwd == "" {
@@ -512,6 +516,13 @@ func (a *App) newSubAgentRunner() tools.AgentRunner {
 func (a *App) askUserQuestion(ctx context.Context, question string, suggestions []string) (string, error) {
 	if a.config.PrintMode {
 		return "", fmt.Errorf("running in non-interactive print mode")
+	}
+	if a.asyncPromptHook != nil || a.promptHook != nil {
+		message := strings.TrimSpace(question)
+		if len(suggestions) > 0 {
+			message += "\nSuggestions: " + strings.Join(suggestions, " | ")
+		}
+		return a.askOperatorPrompt(ctx, message, "› ", false)
 	}
 	fmt.Printf("\n%s\n", question)
 	if len(suggestions) > 0 {

@@ -7,6 +7,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/ncruces/go-sqlite3 v0.35.1
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
 
@@ -15,5 +16,4 @@ require (
 	github.com/ncruces/go-sqlite3-wasm/v3 v3.1.35302 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 )

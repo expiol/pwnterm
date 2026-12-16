@@ -1,0 +1,540 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+type modelCall struct {
+	body  string
+	gate  chan struct{}
+	reply string
+}
+
+type gatedMockModel struct {
+	t        *testing.T
+	calls    chan *modelCall
+	canceled chan *modelCall
+	server   *httptest.Server
+}
+
+func newGatedMockModel(t *testing.T) *gatedMockModel {
+	m := &gatedMockModel{
+		t:        t,
+		calls:    make(chan *modelCall, 16),
+		canceled: make(chan *modelCall, 16),
+	}
+	m.server = httptest.NewServer(http.HandlerFunc(m.handle))
+	t.Cleanup(m.server.Close)
+	return m
+}
+
+func (m *gatedMockModel) handle(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Model    string           `json:"model"`
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	raw, _ := json.Marshal(body.Messages)
+	call := &modelCall{body: string(raw), gate: make(chan struct{})}
+	m.calls <- call
+	select {
+	case <-r.Context().Done():
+		m.canceled <- call
+		return
+	case <-call.gate:
+	}
+	reply := call.reply
+	if reply == "" {
+		reply = "MOCK_OK"
+	}
+	message := map[string]any{"role": "assistant", "content": reply}
+	resp := map[string]any{
+		"id":      "chatcmpl-tui",
+		"object":  "chat.completion",
+		"created": 1,
+		"model":   body.Model,
+		"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": "stop"}},
+		"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+type tuiHarness struct {
+	t     *testing.T
+	app   *App
+	sess  *tuiSession
+	buf   *syncBuffer
+	keys  chan keyMsg
+	done  chan struct{}
+	errCh chan error
+	mock  *gatedMockModel
+}
+
+func newTUIHarness(t *testing.T) *tuiHarness {
+	t.Helper()
+	taskID := setupEvalWorkspace(t)
+	mock := newGatedMockModel(t)
+	app := NewApp(&Config{
+		Cwd:         t.TempDir(),
+		Provider:    "openai",
+		BaseURL:     mock.server.URL + "/v1",
+		APIKey:      "sk-tui-test",
+		Model:       "tui-model",
+		PromptStyle: "aggressive",
+		TaskID:      taskID,
+		AutoApprove: true,
+		PrintMode:   false,
+		SessionID:   "session_tui_" + t.Name(),
+		MaxTurns:    6,
+	}, "test")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	t.Cleanup(app.Shutdown)
+
+	buf := &syncBuffer{}
+	out := &crlfWriter{w: buf}
+	u := app.newUI(true)
+	u.out = out
+	u.err = out
+	u.color = false
+	s := &tuiSession{
+		app: app,
+		u:   u,
+		out: out,
+	}
+	s.ed = &lineEditor{
+		app:         app,
+		out:         out,
+		prompt:      app.composerPrompt(90),
+		placeholder: "Type a message or / for commands",
+		width:       90,
+		height:      30,
+		color:       false,
+	}
+	h := &tuiHarness{
+		t:     t,
+		app:   app,
+		sess:  s,
+		buf:   buf,
+		keys:  make(chan keyMsg, 64),
+		done:  make(chan struct{}),
+		errCh: make(chan error, 1),
+		mock:  mock,
+	}
+	s.ready = make(chan struct{})
+	go func() {
+		h.errCh <- s.run(h.keys, "")
+		close(h.done)
+	}()
+	<-s.ready
+	t.Cleanup(func() {
+		select {
+		case <-h.done:
+		default:
+			close(h.keys)
+		}
+	})
+	return h
+}
+
+func (h *tuiHarness) typeText(text string) {
+	for _, r := range text {
+		if r == '\r' {
+			h.keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
+			continue
+		}
+		h.keys <- keyMsg{ev: keyEvent{kind: keyRune, r: r}}
+	}
+}
+
+func (h *tuiHarness) press(kinds ...keyKind) {
+	for _, kind := range kinds {
+		h.keys <- keyMsg{ev: keyEvent{kind: kind}}
+	}
+}
+
+func waitContains(t *testing.T, buf *syncBuffer, substr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(buf.String(), substr) {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %q in terminal output:\n%s", substr, buf.String())
+}
+
+func (h *tuiHarness) nextCall() *modelCall {
+	h.t.Helper()
+	select {
+	case call := <-h.mock.calls:
+		return call
+	case <-time.After(5 * time.Second):
+		h.t.Fatalf("timeout waiting for model request; output:\n%s", h.buf.String())
+		return nil
+	}
+}
+
+func (h *tuiHarness) finishWithExit(t *testing.T) {
+	t.Helper()
+	h.typeText("/exit\r")
+	select {
+	case <-h.done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("TUI did not exit; output:\n%s", h.buf.String())
+	}
+	if err := <-h.errCh; err != nil {
+		t.Fatalf("TUI returned error: %v", err)
+	}
+}
+
+func TestTUIQueueWhileBusyDrainsAfterTurn(t *testing.T) {
+	h := newTUIHarness(t)
+
+	h.typeText("first prompt\r")
+	first := h.nextCall()
+	if !strings.Contains(first.body, "first prompt") {
+		t.Fatalf("first model request missing prompt: %s", first.body)
+	}
+
+	h.typeText("/status\r")
+	waitContains(t, h.buf, "status")
+	if strings.Contains(h.buf.String(), "queued: /status") {
+		t.Fatalf("/status should run immediately while busy without queueing:\n%s", h.buf.String())
+	}
+
+	h.typeText("follow-up message\r")
+	waitContains(t, h.buf, "queued: follow-up message")
+	waitContains(t, h.buf, "1 queued")
+	select {
+	case call := <-h.mock.calls:
+		t.Fatalf("queued prompt was sent before the running turn finished: %s", call.body)
+	default:
+	}
+
+	first.reply = "FIRST_REPLY_OK"
+	close(first.gate)
+	waitContains(t, h.buf, "FIRST_REPLY_OK")
+
+	second := h.nextCall()
+	if !strings.Contains(second.body, "follow-up message") {
+		t.Fatalf("second model request missing queued prompt: %s", second.body)
+	}
+	second.reply = "SECOND_REPLY_OK"
+	close(second.gate)
+	waitContains(t, h.buf, "SECOND_REPLY_OK")
+
+	h.finishWithExit(t)
+	out := h.buf.String()
+	if !strings.Contains(out, "FIRST_REPLY_OK") || !strings.Contains(out, "SECOND_REPLY_OK") {
+		t.Fatalf("missing replies in output:\n%s", out)
+	}
+	if strings.Count(out, "Bye.") != 1 {
+		t.Fatalf("expected exactly one Bye. on exit, got:\n%s", out)
+	}
+}
+
+func TestTUIInterruptWithCtrlCThenContinue(t *testing.T) {
+	h := newTUIHarness(t)
+
+	h.typeText("slow prompt\r")
+	first := h.nextCall()
+	waitContains(t, h.buf, "Working")
+
+	h.press(keyCtrlC)
+	select {
+	case <-h.mock.canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("model request was not canceled by Ctrl+C; output:\n%s", h.buf.String())
+	}
+	waitContains(t, h.buf, "■ Interrupted")
+
+	h.typeText("after interrupt\r")
+	second := h.nextCall()
+	if !strings.Contains(second.body, "after interrupt") {
+		t.Fatalf("second prompt not submitted after interrupt: %s", second.body)
+	}
+	second.reply = "AFTER_INTERRUPT_OK"
+	close(second.gate)
+	waitContains(t, h.buf, "AFTER_INTERRUPT_OK")
+
+	h.finishWithExit(t)
+	if c := strings.Count(h.buf.String(), "■ Interrupted"); c != 1 {
+		t.Fatalf("expected exactly one Interrupted notice, got %d:\n%s", c, h.buf.String())
+	}
+	_ = first
+}
+
+func TestTUIEscInterruptsActiveTurn(t *testing.T) {
+	h := newTUIHarness(t)
+	h.typeText("slow esc prompt\r")
+	h.nextCall()
+	waitContains(t, h.buf, "Working")
+	h.press(keyEsc)
+	select {
+	case <-h.mock.canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Esc did not cancel model request; output:\n%s", h.buf.String())
+	}
+	waitContains(t, h.buf, "■ Interrupted")
+	h.typeText("after esc\r")
+	second := h.nextCall()
+	if !strings.Contains(second.body, "after esc") {
+		t.Fatalf("post-Esc prompt not submitted: %s", second.body)
+	}
+	second.reply = "ESC_OK"
+	close(second.gate)
+	waitContains(t, h.buf, "ESC_OK")
+	h.finishWithExit(t)
+	if c := strings.Count(h.buf.String(), "■ Interrupted"); c != 1 {
+		t.Fatalf("expected one Interrupted notice, got %d:\n%s", c, h.buf.String())
+	}
+}
+
+func TestTUIAltUpRestoresQueuedMessagesToEditor(t *testing.T) {
+	h := newTUIHarness(t)
+	h.typeText("blocking prompt\r")
+	first := h.nextCall()
+	h.typeText("queued one\r")
+	h.typeText("queued two\r")
+	waitContains(t, h.buf, "2 queued")
+	h.press(keyAltUp)
+	waitContains(t, h.buf, "Restored 2 queued message(s) to editor")
+	select {
+	case call := <-h.mock.calls:
+		t.Fatalf("queued messages were sent despite restore: %s", call.body)
+	default:
+	}
+	first.reply = "BLOCK_DONE"
+	close(first.gate)
+	waitContains(t, h.buf, "BLOCK_DONE")
+	h.typeText("\r")
+	submitted := h.nextCall()
+	if !strings.Contains(submitted.body, "queued one queued two") {
+		t.Fatalf("restored editor text not resubmitted as one prompt: %s", submitted.body)
+	}
+	submitted.reply = "RESTORED_OK"
+	close(submitted.gate)
+	waitContains(t, h.buf, "RESTORED_OK")
+	h.finishWithExit(t)
+}
+
+func TestTUIProviderSecretPromptUsesKeyChannel(t *testing.T) {
+	taskID := setupEvalWorkspace(t)
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	home := os.Getenv("AUTOPENTEST_HOME")
+	mock := newGatedMockModel(t)
+	app := NewApp(&Config{
+		Cwd:         t.TempDir(),
+		Provider:    "openai",
+		BaseURL:     mock.server.URL + "/v1",
+		APIKey:      "sk-tui-test",
+		Model:       "tui-model",
+		PromptStyle: "aggressive",
+		TaskID:      taskID,
+		AutoApprove: true,
+		SessionID:   "session_tui_provider",
+		MaxTurns:    4,
+	}, "test")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	t.Cleanup(app.Shutdown)
+	buf := &syncBuffer{}
+	out := &crlfWriter{w: buf}
+	u := app.newUI(true)
+	u.out = out
+	u.err = out
+	u.color = false
+	s := &tuiSession{app: app, u: u, out: out}
+	s.ed = &lineEditor{app: app, out: out, prompt: app.composerPrompt(90), width: 90, height: 30, placeholder: "Type a message or / for commands"}
+	h := &tuiHarness{t: t, app: app, sess: s, buf: buf, keys: make(chan keyMsg, 64), done: make(chan struct{}), errCh: make(chan error, 1), mock: mock}
+	go func() {
+		h.errCh <- s.run(h.keys, "")
+		close(h.done)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-h.done:
+		default:
+			close(h.keys)
+		}
+	})
+	h.typeText("/provider deepseek --profile prompttest --yes\r")
+	waitContains(t, buf, "API key for DeepSeek")
+	h.typeText("sk-from-prompt\r")
+	waitContains(t, buf, "Provider configured.")
+	cfgPath := filepath.Join(home, "config.json")
+	info, err := os.Stat(cfgPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config file mode = %v err=%v", info, err)
+	}
+	cfgData, err := os.ReadFile(cfgPath)
+	if err != nil || !strings.Contains(string(cfgData), "sk-from-prompt") {
+		t.Fatalf("config did not store prompted API key: %v %s", err, cfgData)
+	}
+	h.finishWithExit(t)
+}
+
+func TestTUIAsyncToolPromptsUseMainLoop(t *testing.T) {
+	h := newTUIHarness(t)
+	h.app.config.AutoApprove = false
+
+	confirmCh := make(chan bool, 1)
+	go func() {
+		confirmCh <- h.app.confirmToolExecution(context.Background(), "Bash", "rm -rf /tmp/apt-demo", "destructive command")
+	}()
+	waitContains(t, h.buf, "requires approval")
+	waitContains(t, h.buf, "Proceed? [y/N]")
+	h.typeText("y\r")
+	select {
+	case ok := <-confirmCh:
+		if !ok {
+			t.Fatal("confirmToolExecution did not accept y")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("confirm prompt did not complete; output:\n%s", h.buf.String())
+	}
+
+	answerCh := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		answer, err := h.app.askUserQuestion(context.Background(), "Which target?", []string{"example.com", "test.example"})
+		answerCh <- answer
+		errCh <- err
+	}()
+	waitContains(t, h.buf, "Which target?")
+	waitContains(t, h.buf, "Suggestions: example.com | test.example")
+	h.typeText("example.com\r")
+	select {
+	case answer := <-answerCh:
+		if err := <-errCh; err != nil {
+			t.Fatalf("askUserQuestion error: %v", err)
+		}
+		if answer != "example.com" {
+			t.Fatalf("answer = %q, want example.com", answer)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("askUserQuestion prompt did not complete; output:\n%s", h.buf.String())
+	}
+
+	planCh := make(chan bool, 1)
+	go func() {
+		if err := h.app.EnterPlanMode(context.Background(), "test plan"); err != nil {
+			planCh <- false
+			return
+		}
+		ok, _ := h.app.ExitPlanMode(context.Background(), "1. Discover assets\n2. Verify findings")
+		planCh <- ok
+	}()
+	waitContains(t, h.buf, "Approve plan?")
+	h.typeText("yes\r")
+	select {
+	case ok := <-planCh:
+		if !ok {
+			t.Fatal("ExitPlanMode was not approved")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("plan approval prompt did not complete; output:\n%s", h.buf.String())
+	}
+	h.finishWithExit(t)
+}
+
+func TestTUIBracketedPasteSubmitsAsOnePrompt(t *testing.T) {
+	h := newTUIHarness(t)
+	h.keys <- keyMsg{ev: keyEvent{kind: keyPaste, text: "line one\r\nline two\tend"}}
+	h.typeText("\r")
+	call := h.nextCall()
+	if !strings.Contains(call.body, "line one line two end") {
+		t.Fatalf("pasted text was not normalized/submitted as one prompt: %s", call.body)
+	}
+	call.reply = "PASTE_OK"
+	close(call.gate)
+	waitContains(t, h.buf, "PASTE_OK")
+	h.finishWithExit(t)
+}
+
+func TestTUICtrlCClearsInputThenExitsOnSecondPress(t *testing.T) {
+	h := newTUIHarness(t)
+
+	h.typeText("draft message")
+	h.press(keyCtrlC)
+	time.Sleep(80 * time.Millisecond)
+	select {
+	case <-h.done:
+		t.Fatalf("first Ctrl+C should clear typed input, not exit; output:\n%s", h.buf.String())
+	default:
+	}
+	if strings.Contains(h.buf.String(), "Bye.") {
+		t.Fatalf("first Ctrl+C printed Bye.:\n%s", h.buf.String())
+	}
+
+	h.press(keyCtrlC)
+	select {
+	case <-h.done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("second Ctrl+C did not exit; output:\n%s", h.buf.String())
+	}
+	if err := <-h.errCh; err != nil {
+		t.Fatalf("TUI returned error: %v", err)
+	}
+	if strings.Count(h.buf.String(), "Bye.") != 1 {
+		t.Fatalf("expected one Bye. on exit:\n%s", h.buf.String())
+	}
+}
+
+func TestTUIIdleCtrlCExitsAndSlashPaletteRenders(t *testing.T) {
+	h := newTUIHarness(t)
+
+	h.typeText("/")
+	waitContains(t, h.buf, "/provider")
+	waitContains(t, h.buf, "Enter run")
+	h.typeText("pro")
+	waitContains(t, h.buf, "1/1")
+
+	h.press(keyCtrlC)
+	waitContains(t, h.buf, "Type a message or / for commands")
+	h.press(keyCtrlC)
+	select {
+	case <-h.done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("Ctrl+C on empty idle input did not exit; output:\n%s", h.buf.String())
+	}
+	out := h.buf.String()
+	if !strings.Contains(out, "Bye.") {
+		t.Fatalf("missing Bye. on Ctrl+C exit:\n%s", out)
+	}
+}

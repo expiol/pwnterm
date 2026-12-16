@@ -17,7 +17,7 @@
 
 ## 为什么用 AutoPentest Go
 
-- **Codex / Claude 风格终端会话**：裸命令 `autopentest` 直接进入交互界面；输入 `/` 打开内联命令面板，用方向键选择 provider、模型、Prompt、工具和任务选项，大部分设置无需离开会话。
+- **Codex / Claude 风格终端会话**：裸命令 `autopentest` 直接进入交互界面；输入 `/` 打开内联命令面板，用方向键选择 provider、模型、Prompt、工具和任务选项；回合运行中可继续排队补充消息，Esc/Ctrl+C 中断，输入历史跨会话保留，无需离开会话。
 - **任务级作用域**：每次攻防都是一个 task，带目标、授权范围、资产、发现、证据、流量、报告和探索图谱，保存在本地 SQLite。
 - **驱动真实工具**：Agent 可直接执行 Shell、HTTP 请求和已安装安全工具，并通过工作区工具沉淀可复现的发现。
 - **内置适配目录**：40 个红队工具包，包含安装配方、验证命令和使用说明；可手工安装，也可让模型在对话中推荐并安装。
@@ -28,37 +28,51 @@
 
 ## 终端显示效果
 
-裸命令 `autopentest` 直接进入交互式会话（不再强制先跑 setup 向导）。横幅显示 provider/模型/端点、Prompt 档位、重试策略、任务/scope 和工具数量。输入 `/` 打开命令面板，方向键选择，Tab 补全，Enter 执行，Esc 关闭：
+裸命令 `autopentest` 直接进入交互式会话（不再强制先跑 setup 向导）。带边框的横幅汇总 provider/模型/端点、Prompt 档位、重试策略、任务/scope 和工具适配器；输入框底部常驻快捷提示栏。输入 `/` 打开命令面板，方向键选择，Tab 补全，Enter 执行，Esc 关闭：
 
 ```text
-AutoPentest Go v3.2.1
-──────────────────────────────────────────────────────────────────────
-  provider openai · deepseek
-  model    deepseek-flash
-  endpoint https://api.deepseek.com/v1
-  prompt   relaxed · workflow attack
-  retry    3 attempts · 2000ms base · 60000ms cap · provider 0
-  tools    31 built-in · adapters: none
-──────────────────────────────────────────────────────────────────────
+╭─ AutoPentest Go v3.3.0 ──────────────────────────────────────────────────────╮
+│ model    claude-sonnet-4-20250514 · guarded · workflow attack                │
+│ provider anthropic · no profile                                              │
+│ endpoint https://api.anthropic.com/v1                                        │
+│ task     none (/task create or /task use <id>)                               │
+│ runtime  retry 3× 2s→60s (provider 0) · 31 tools · adapters none             │
+│ setup    not configured — type /provider to pick a provider and model        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  Type / for commands · /provider to configure · /help for help · /exit to quit
 
-[autotest] deepseek-flash · relaxed
-› /pro
+───────────────────────────────────────────────────────────────────────────────
+❯ /pro
 ❯ /provider  configure provider, API key, model and profile
-  /prompt    switch prompt template (auto/aggressive/relaxed/guarded)
-  /profile   switch or list saved provider profiles
+  /prompt  switch prompt template (auto/aggressive/relaxed/guarded)
+  /profile  switch or list saved provider profiles
+───────────────────────────────────────────────────────────────────────────────
 ↑↓ select · Tab complete · Enter run · Esc close · 1/3
 ```
 
-输入 `/provider ` 后，同一个面板会变成 provider 选项列表（`ollama`、`deepseek`、`anthropic`、`openrouter`、`custom` 等）；选择后即可配置端点、模型和 API Key，并保存为 `~/.autopentest-go/config.json`（`0600`）中的活动 profile。`/model `、`/prompt `、`/permissions `、`/profile `、`/task `、`/tools ` 同样提供内容选项。
+输入 `/provider ` 后，同一个面板会变成 provider 选项列表（`ollama`、`deepseek`、`anthropic`、`openrouter`、`custom` 等）；需要 API Key 或自定义端点的选项会在输入框内联提示（密钥以掩码显示），保存为 `~/.autopentest-go/config.json`（`0600`）中的活动 profile。`/model `、`/prompt `、`/permissions `、`/profile `、`/task use `、`/task show `、`/tools ` 同样提供内容选项。
 
-其他显示细节：
+回合运行时输入框保持可用，可直接排队补充消息：
 
-- Claude 风格提示符 `›` 与紧凑回合页脚（轮数/耗时/成本/tokens）。
-- 工具卡片：状态图标、工具名 + 输入摘要、耗时、折叠输出预览（`⎿`）。
-- 助手 Markdown 着色、重试/回退/压缩内联提示、仅 TTY 的 stderr spinner。
-- 颜色控制：`AUTOPENTEST_COLOR=always|never|auto`、`NO_COLOR`、`AUTOPENTEST_PLAIN`；`AUTOPENTEST_NO_SPINNER=1`。
-- 脚本化 slash 输入：`autopentest --repl < commands.txt`；`AUTOPENTEST_NO_TUI=1` 强制使用普通行读取。
-- `--json` stdout 保持纯 JSON，不混入 ANSI 或额外文本。
+```text
+───────────────────────────────────────────────────────────────────────────────
+❯ Type a follow-up message (queued) or / commands
+  ↳ queued: also verify TLS and rank high-risk findings first
+───────────────────────────────────────────────────────────────────────────────
+⠹ Working… · Enter queue · Esc interrupt · 1 queued · Alt+Up restore
+```
+
+交互行为：
+
+- `Enter`：空闲时发送；回合运行中把补充消息排队并显示在输入框上方，当前回合结束后按顺序执行；`/status`、`/model` 等只读 slash 命令在运行中立即执行。
+- `Esc`：中断当前回合（若面板打开则先关闭面板）。`Ctrl+C`：输入框有内容时清空输入，为空且回合运行中时中断回合，空闲且输入为空时正常退出。`Ctrl+D`：空闲时退出。
+- `Alt+Up`：把排队消息恢复到输入框，便于修改后重新提交。
+- `Up`/`Down`：调用跨会话持久化的输入历史，保存于 `~/.autopentest-go/prompt-history.jsonl`（`0600`；含 `--api-key` 的命令不写入）。
+- `Ctrl+L` 清屏；`Ctrl+U`/`Ctrl+W` 删除整行/单词；开启 bracketed paste，粘贴内容规范化后作为一条消息提交；长输入自动折行并保持续行缩进。
+- `/provider` 密钥、工具审批、Plan 审批和 `AskUserQuestion` 统一走单读者提示通道，raw-mode TUI 内不会与主输入竞争 stdin。
+- 脚本化 slash 输入：`autopentest --repl < commands.txt`；`AUTOPENTEST_NO_TUI=1` 强制普通行读取模式，Ctrl+C 仍可正常退出。
+- Claude/Codex 风格工具卡片（`⏺ Name(summary) · duration`、`⎿ preview`）、Markdown 着色、重试/回退/压缩内联提示、仅 TTY 的 stderr spinner。
+- 颜色控制：`AUTOPENTEST_COLOR=always|never|auto`、`NO_COLOR`、`AUTOPENTEST_PLAIN`；`AUTOPENTEST_NO_SPINNER=1` 关闭 spinner。`--json` stdout 保持纯 JSON（无 ANSI、无额外文案）。
 
 ## 快速开始
 
@@ -239,4 +253,4 @@ make lint       # golangci-lint
 make dist       # 交叉编译 5 个平台到 dist/ 并生成 checksums.txt
 ```
 
-测试套件包含黑盒 CLI E2E：会话内 `/provider` 配置、配置/Prompt/doctor、工具目录安装与自定义配方、工作区/报告导出、scope 约束、Bash 审批、长任务压缩、重试/回退、子代理、Plan 模式、MCP 工具、Skill 加载、终端渲染与更新提醒。
+测试套件包含黑盒 CLI E2E：会话内 `/provider` 配置（含 raw-mode PTY 密钥提示）、配置/Prompt/doctor、工具目录安装与自定义配方、工作区/报告导出、scope 约束、Bash 审批、长任务压缩、重试/回退、子代理、Plan 模式、MCP 工具、Skill 加载、PTY 消息排队/中断/Ctrl+C 退出、终端渲染与更新提醒。

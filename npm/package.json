@@ -1,7 +1,7 @@
 {
   "name": "autopentest-go",
-  "version": "3.1.0",
-  "description": "Autonomous red-team CLI agent with provider fallback, retry, setup wizard and MCP support",
+  "version": "3.3.0",
+  "description": "Autonomous red-team CLI agent with in-session provider setup, message queueing, provider fallback, retry and MCP support",
   "bin": {
     "autopentest": "bin/autopentest.js"
   },

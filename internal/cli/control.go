@@ -39,7 +39,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 					Message:  "command blocked by shell safety policy: " + safety.Message,
 				}, nil
 			case "ask":
-				if !a.confirmToolExecution(toolName, command, safety.Message) {
+				if !a.confirmToolExecution(ctx, toolName, command, safety.Message) {
 					return &types.PermissionDecision{
 						Behavior: types.PermissionBehaviorDeny,
 						Message:  "user declined command: " + safety.Message,
@@ -60,7 +60,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		_ = json.Unmarshal(input, &payload)
 		if payload.Run {
 			detail := "install package-manager dependencies for: " + strings.Join(payload.Names, ", ")
-			if !a.confirmToolExecution(toolName, detail, "Host package installation") {
+			if !a.confirmToolExecution(ctx, toolName, detail, "Host package installation") {
 				return &types.PermissionDecision{
 					Behavior: types.PermissionBehaviorDeny,
 					Message:  "operator declined host package installation",
@@ -89,7 +89,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		if payload.Reason != "" {
 			detail += " (" + payload.Reason + ")"
 		}
-		if !a.confirmToolExecution(toolName, detail, "Expand authorized engagement scope") {
+		if !a.confirmToolExecution(ctx, toolName, detail, "Expand authorized engagement scope") {
 			return &types.PermissionDecision{
 				Behavior: types.PermissionBehaviorDeny,
 				Message:  "operator declined scope expansion for " + target,
@@ -102,7 +102,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	// Honor explicit ask rules configured by the operator.
 	if result != nil && result.Behavior == types.PermissionBehaviorAsk &&
 		result.DecisionReason != nil && result.DecisionReason.Type == "rule" {
-		if !a.confirmToolExecution(toolName, string(input), result.Message) {
+		if !a.confirmToolExecution(ctx, toolName, string(input), result.Message) {
 			return &types.PermissionDecision{
 				Behavior: types.PermissionBehaviorDeny,
 				Message:  "user declined: " + result.Message,
@@ -123,9 +123,34 @@ func extractCommandArg(input json.RawMessage) string {
 	return args.Command
 }
 
+// askOperatorPrompt dispatches an operator prompt to the active TUI session.
+// Slash commands run on the TUI loop goroutine and use the synchronous hook;
+// tool/engine goroutines route through the session's prompt request channel so
+// only one reader touches keystrokes at a time.
+func (a *App) askOperatorPrompt(ctx context.Context, message, label string, secret bool) (string, error) {
+	if a.asyncPromptHook != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return a.asyncPromptHook(ctx, message, label, secret)
+	}
+	if a.promptHook != nil {
+		full := label
+		if strings.TrimSpace(message) != "" {
+			full = message + "\n" + label
+		}
+		return a.promptHook(full, secret)
+	}
+	if strings.TrimSpace(message) != "" {
+		fmt.Fprintln(os.Stderr, message)
+	}
+	fmt.Fprint(os.Stderr, label)
+	return a.readLine()
+}
+
 // confirmToolExecution asks the operator to approve a risky tool call. In
 // non-interactive print mode it fails closed unless AutoApprove is set.
-func (a *App) confirmToolExecution(toolName, detail, reason string) bool {
+func (a *App) confirmToolExecution(ctx context.Context, toolName, detail, reason string) bool {
 	if a.config.PrintMode {
 		if a.config.AutoApprove || a.permissionManager.GetMode() == types.PermissionModeBypassPermissions {
 			return true
@@ -140,8 +165,14 @@ func (a *App) confirmToolExecution(toolName, detail, reason string) bool {
 	if len(preview) > 300 {
 		preview = preview[:300] + "..."
 	}
-	fmt.Fprintf(os.Stderr, "\n[permission] %s requires approval: %s\n  %s\nProceed? [y/N] ", toolName, reason, preview)
-	line, _ := a.readLine()
+	message := fmt.Sprintf("[permission] %s requires approval: %s\n  %s", toolName, reason, preview)
+	var line string
+	if a.asyncPromptHook != nil || a.promptHook != nil {
+		line, _ = a.askOperatorPrompt(ctx, message, "Proceed? [y/N] ", false)
+	} else {
+		fmt.Fprintf(os.Stderr, "\n%s\nProceed? [y/N] ", message)
+		line, _ = a.readLine()
+	}
 	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes"
 }
@@ -169,8 +200,13 @@ func (a *App) ExitPlanMode(ctx context.Context, planSummary string) (bool, error
 		return false, fmt.Errorf("cannot approve plan mode exit in non-interactive print mode")
 	}
 	if !a.config.PrintMode {
-		fmt.Printf("\nApprove plan?\n\n%s\n\nProceed? [y/N] ", planSummary)
-		line, _ := a.readLine()
+		var line string
+		if a.asyncPromptHook != nil || a.promptHook != nil {
+			line, _ = a.askOperatorPrompt(ctx, "Approve plan?\n\n"+planSummary, "Proceed? [y/N] ", false)
+		} else {
+			fmt.Printf("\nApprove plan?\n\n%s\n\nProceed? [y/N] ", planSummary)
+			line, _ = a.readLine()
+		}
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			return false, nil
 		}

@@ -65,24 +65,48 @@ func (a *App) runPrintMode(prompt string) error {
 func (a *App) runInteractive(initialPrompt string) error {
 	u := a.newUI(true)
 	u.banner(a)
+	if a.canUseTUI() {
+		return a.runInteractiveTUI(initialPrompt)
+	}
+	return a.runCookedInteractive(initialPrompt)
+}
+
+// runCookedInteractive is the plain line-reader fallback used for pipes,
+// scripted --repl sessions and AUTOPENTEST_NO_TUI=1.
+func (a *App) runCookedInteractive(initialPrompt string) error {
 	if strings.TrimSpace(initialPrompt) != "" {
 		if a.dispatchLine(initialPrompt) {
 			return nil
 		}
 	}
 	for {
-		line, err := a.readInteractiveLine()
-		if err != nil {
-			if errors.Is(err, errLineInterrupted) {
+		type lineResult struct {
+			line string
+			err  error
+		}
+		lineCh := make(chan lineResult, 1)
+		go func() {
+			line, err := a.readInteractiveLine()
+			lineCh <- lineResult{line: line, err: err}
+		}()
+		var res lineResult
+		select {
+		case <-a.ctx.Done():
+			fmt.Println()
+			return nil
+		case res = <-lineCh:
+		}
+		if res.err != nil {
+			if errors.Is(res.err, errLineInterrupted) {
 				fmt.Println()
 				continue
 			}
-			if errors.Is(err, io.EOF) {
+			if errors.Is(res.err, io.EOF) {
 				return nil
 			}
-			return err
+			return res.err
 		}
-		line = strings.TrimSpace(line)
+		line := strings.TrimSpace(res.line)
 		if line == "" {
 			continue
 		}
@@ -95,8 +119,8 @@ func (a *App) runInteractive(initialPrompt string) error {
 	}
 }
 
-// dispatchLine executes one slash command or agent prompt. It returns true
-// when the session should exit.
+// dispatchLine executes one slash command or agent prompt in cooked mode. It
+// returns true when the session should exit.
 func (a *App) dispatchLine(line string) bool {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -114,6 +138,9 @@ func (a *App) dispatchLine(line string) bool {
 			if output != "" {
 				fmt.Println(output)
 			}
+			if p := a.takePendingPrompt(); p != "" {
+				a.submitTurn(p)
+			}
 			return false
 		}
 		cmd := strings.Fields(line)[0]
@@ -122,6 +149,12 @@ func (a *App) dispatchLine(line string) bool {
 	}
 	a.submitTurn(line)
 	return false
+}
+
+func (a *App) takePendingPrompt() string {
+	prompt := strings.TrimSpace(a.pendingPrompt)
+	a.pendingPrompt = ""
+	return prompt
 }
 
 func (a *App) activeDisplay() (profile, model, endpoint string, style prompt.Style) {

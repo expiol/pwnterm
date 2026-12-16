@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/term"
 )
 
 // ansi styles. Output is plain text unless color is enabled (TTY or explicit
@@ -89,15 +91,29 @@ func (u *ui) magenta(text string) string { return u.style(ansiMagenta, text) }
 func (u *ui) gray(text string) string    { return u.style(ansiGray, text) }
 
 func termWidth() int {
-	if raw := strings.TrimSpace(os.Getenv("COLUMNS")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= 40 {
-			if n > 120 {
-				return 120
-			}
-			return n
+	width := 0
+	if info, err := os.Stdout.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+		if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 {
+			width = w
 		}
 	}
-	return 100
+	if width <= 0 {
+		if raw := strings.TrimSpace(os.Getenv("COLUMNS")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil {
+				width = n
+			}
+		}
+	}
+	if width <= 0 {
+		width = 80
+	}
+	if width > 100 {
+		width = 100
+	}
+	if width < 34 {
+		width = 34
+	}
+	return width
 }
 
 func truncateRunes(text string, max int) string {
@@ -118,50 +134,102 @@ func oneLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// banner prints a compact Claude/Codex-style session header.
+// banner prints a compact boxed session header that fits the terminal width.
 func (u *ui) banner(app *App) {
 	profile, model, endpoint, style := app.activeDisplay()
 	width := termWidth()
-	line := strings.Repeat("─", width-16)
-	if !u.color {
-		line = "-"
+	inner := width - 4
+	title := "AutoPentest Go v" + app.version
+	if utf8.RuneCountInString(title) > width-5 {
+		title = truncateRunes(title, width-5)
 	}
-	fmt.Fprintf(u.out, "\n%s %s\n", u.bold("AutoPentest Go"), u.gray("v"+app.version))
-	fmt.Fprintf(u.out, "%s\n", u.gray("─ "+line+" ─"))
+	fill := width - 5 - utf8.RuneCountInString(title)
+	if fill < 0 {
+		fill = 0
+	}
+	fmt.Fprintln(u.out)
+	fmt.Fprintf(u.out, "%s%s %s\n",
+		u.gray("╭─ "),
+		u.bold(title),
+		u.gray(strings.Repeat("─", fill)+"╮"),
+	)
+	row := func(label, value, colorCode string) {
+		label = padRight(label, 9)
+		limit := inner - utf8.RuneCountInString(label)
+		if limit < 4 {
+			limit = 4
+		}
+		value = truncateRunes(oneLine(value), limit)
+		pad := inner - utf8.RuneCountInString(label) - utf8.RuneCountInString(value)
+		if pad < 0 {
+			pad = 0
+		}
+		fmt.Fprintf(u.out, "%s %s%s%s %s\n",
+			u.gray("│"),
+			u.gray(label),
+			u.style(colorCode, value),
+			strings.Repeat(" ", pad),
+			u.gray("│"),
+		)
+	}
 	profileLabel := profile
 	if strings.TrimSpace(profileLabel) == "" {
 		profileLabel = "no profile"
 	}
-	fmt.Fprintf(u.out, "  %s %s · %s\n", u.gray("provider"), u.bold(app.effective.Provider), profileLabel)
-	fmt.Fprintf(u.out, "  %s %s\n", u.gray("model   "), u.cyan(model))
-	fmt.Fprintf(u.out, "  %s %s\n", u.gray("endpoint"), truncateRunes(endpoint, width-12))
-	fmt.Fprintf(u.out, "  %s %s · workflow %s\n", u.gray("prompt  "), u.magenta(string(style)), app.settings.Workflow)
-	if app.settings != nil && len(app.settings.Profiles) == 0 && strings.TrimSpace(app.effective.APIKey) == "" {
-		fmt.Fprintf(u.out, "  %s %s\n", u.gray("setup   "), u.yellow("not configured — type /provider to pick a provider and model"))
-	}
-	if app.effective.Retry.Disabled || app.effective.Retry.MaxRetries <= 0 {
-		fmt.Fprintf(u.out, "  %s %s\n", u.gray("retry   "), u.yellow("disabled"))
-	} else {
-		fmt.Fprintf(u.out, "  %s %s attempts · %dms base · %dms cap · provider %d\n", u.gray("retry   "), u.bold(fmt.Sprintf("%d", app.effective.Retry.MaxRetries)), app.effective.Retry.BaseDelayMs, app.effective.Retry.MaxAgentDelayMs, app.effective.Retry.ProviderMaxRetries)
-	}
+	row("model", strings.TrimSpace(model+" · "+string(style)+" · workflow "+app.settings.Workflow), ansiCyan)
+	row("provider", app.effective.Provider+" · "+profileLabel, ansiBold)
+	row("endpoint", endpoint, "")
 	if app.task != nil {
-		fmt.Fprintf(u.out, "  %s %s — %s\n", u.gray("task    "), u.bold(app.task.ID), app.task.Name)
+		taskText := app.task.ID + " — " + app.task.Name
 		if len(app.task.Scope) > 0 {
-			fmt.Fprintf(u.out, "  %s %s\n", u.gray("scope   "), truncateRunes(strings.Join(app.task.Scope, ", "), width-12))
+			taskText += " · scope " + strings.Join(app.task.Scope, ", ")
 		}
+		row("task", taskText, "")
 	} else {
-		fmt.Fprintf(u.out, "  %s %s\n", u.gray("task    "), u.dim("none (use /task use <id> or --task <id>)"))
+		row("task", "none (/task create or /task use <id>)", "")
+	}
+	retryText := "disabled"
+	if !app.effective.Retry.Disabled && app.effective.Retry.MaxRetries > 0 {
+		retryText = fmt.Sprintf("%d× %s→%s (provider %d)",
+			app.effective.Retry.MaxRetries,
+			shortDurationMs(app.effective.Retry.BaseDelayMs),
+			shortDurationMs(app.effective.Retry.MaxAgentDelayMs),
+			app.effective.Retry.ProviderMaxRetries)
 	}
 	builtinCount := 0
 	if app.toolRegistry != nil {
 		builtinCount = len(app.toolRegistry.List())
 	}
-	adapterSummary := "none (use /tools list or ask the agent)"
+	adapters := "none"
 	if installed := app.installedTools(); len(installed) > 0 {
-		adapterSummary = strings.Join(installed, ", ")
+		adapters = strings.Join(installed, ", ")
 	}
-	fmt.Fprintf(u.out, "  %s %d built-in (%s) · adapters: %s\n", u.gray("tools   "), builtinCount, u.gray("autopentest tools builtin"), adapterSummary)
-	fmt.Fprintf(u.out, "%s %s\n\n", u.gray("─ "+line+" ─"), u.dim("Type /help for commands · /exit to quit"))
+	row("runtime", fmt.Sprintf("retry %s · %d tools · adapters %s", retryText, builtinCount, adapters), "")
+	if app.settings != nil && len(app.settings.Profiles) == 0 && strings.TrimSpace(app.effective.APIKey) == "" {
+		row("setup", "not configured — type /provider to pick a provider and model", ansiYellow)
+	}
+	fmt.Fprintf(u.out, "%s\n", u.gray("╰"+strings.Repeat("─", width-2)+"╯"))
+	hint := truncateRunes("Type / for commands · /provider to configure · /help for help · /exit to quit", width-2)
+	fmt.Fprintf(u.out, "  %s\n\n", u.gray(hint))
+}
+
+func shortDurationMs(ms int) string {
+	if ms <= 0 {
+		return "0s"
+	}
+	if ms%1000 == 0 {
+		return fmt.Sprintf("%ds", ms/1000)
+	}
+	return fmt.Sprintf("%dms", ms)
+}
+
+// padRight pads a plain text label to a fixed rune width.
+func padRight(text string, width int) string {
+	n := utf8.RuneCountInString(text)
+	if n >= width {
+		return text
+	}
+	return text + strings.Repeat(" ", width-n)
 }
 
 // prompt returns the interactive input prompt.

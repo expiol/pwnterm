@@ -17,7 +17,7 @@
 
 ## Why AutoPentest Go
 
-- **Codex/Claude-style terminal session** — run bare `autopentest`, type `/` for an inline command palette with selectable provider/model/prompt/tool/task options, and configure almost everything without leaving the session.
+- **Codex/Claude-style terminal session** — run bare `autopentest`, type `/` for an inline command palette with selectable provider/model/prompt/tool/task options, queue follow-up messages while a turn is running, interrupt with Esc/Ctrl+C and recall persistent input history without leaving the session.
 - **Task-scoped execution** — every engagement is a task with a goal, authorized scope, assets, findings, evidence, traffic, reports and an exploration graph in local SQLite.
 - **Real tooling** — the agent runs shell commands, HTTP requests and installed security tools, and records reproducible findings through workspace tools.
 - **Embedded adapter catalog** — 40 common red-team tool packs with operating guidance, install recipes and verification commands; install manually or let the model recommend adapters in conversation.
@@ -28,37 +28,51 @@
 
 ## Terminal experience
 
-Bare `autopentest` starts the interactive session directly (no mandatory setup wizard). The banner shows provider/model/endpoint, prompt posture, retry policy, task/scope and tool counts. Type `/` to open the palette; arrow keys select, Tab completes, Enter runs, Esc closes:
+Bare `autopentest` starts the interactive session directly (no mandatory setup wizard). The boxed banner summarizes provider/model/endpoint, prompt posture, retry policy, active task/scope and tool adapters; the composer keeps a shortcut bar visible under the input. Type `/` to open the palette; arrow keys select, Tab completes, Enter runs and Esc closes:
 
 ```text
-AutoPentest Go v3.2.1
-──────────────────────────────────────────────────────────────────────
-  provider openai · deepseek
-  model    deepseek-flash
-  endpoint https://api.deepseek.com/v1
-  prompt   relaxed · workflow attack
-  retry    3 attempts · 2000ms base · 60000ms cap · provider 0
-  tools    31 built-in · adapters: none
-──────────────────────────────────────────────────────────────────────
+╭─ AutoPentest Go v3.3.0 ──────────────────────────────────────────────────────╮
+│ model    claude-sonnet-4-20250514 · guarded · workflow attack                │
+│ provider anthropic · no profile                                              │
+│ endpoint https://api.anthropic.com/v1                                        │
+│ task     none (/task create or /task use <id>)                               │
+│ runtime  retry 3× 2s→60s (provider 0) · 31 tools · adapters none             │
+│ setup    not configured — type /provider to pick a provider and model        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  Type / for commands · /provider to configure · /help for help · /exit to quit
 
-[autotest] deepseek-flash · relaxed
-› /pro
+───────────────────────────────────────────────────────────────────────────────
+❯ /pro
 ❯ /provider  configure provider, API key, model and profile
-  /prompt    switch prompt template (auto/aggressive/relaxed/guarded)
-  /profile   switch or list saved provider profiles
+  /prompt  switch prompt template (auto/aggressive/relaxed/guarded)
+  /profile  switch or list saved provider profiles
+───────────────────────────────────────────────────────────────────────────────
 ↑↓ select · Tab complete · Enter run · Esc close · 1/3
 ```
 
-Typing `/provider ` turns the same palette into a provider picker (`ollama`, `deepseek`, `anthropic`, `openrouter`, `custom`, ...); selecting a provider configures endpoint/model/API key and persists an active profile in `~/.autopentest-go/config.json` (mode `0600`). `/model `, `/prompt `, `/permissions `, `/profile `, `/task ` and `/tools ` expose option pickers the same way.
+Typing `/provider ` turns the same palette into a provider picker (`ollama`, `deepseek`, `anthropic`, `openrouter`, `custom`, ...); selecting a provider that needs an API key or custom endpoint prompts inline with masked input and persists an active profile in `~/.autopentest-go/config.json` (mode `0600`). `/model `, `/prompt `, `/permissions `, `/profile `, `/task use `, `/task show ` and `/tools ` expose option pickers the same way.
 
-Other display details:
+While an agent turn is running, the composer stays live and queues follow-up messages:
 
-- Claude-style prompt (`›`) and compact turn footer (turns / latency / cost / tokens).
-- Tool cards with status icon, tool name + summarized input, duration and collapsed output preview (`⎿`).
-- Markdown-aware assistant styling, inline retry/fallback/compaction notices and a TTY-only stderr spinner.
-- Color controls: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`, `AUTOPENTEST_PLAIN`; `AUTOPENTEST_NO_SPINNER=1`.
-- Scriptable slash input: `autopentest --repl < commands.txt`; set `AUTOPENTEST_NO_TUI=1` to force the plain line reader.
-- `--json` stdout stays pure JSON (no ANSI or extra prose).
+```text
+───────────────────────────────────────────────────────────────────────────────
+❯ Type a follow-up message (queued) or / commands
+  ↳ queued: also verify TLS and rank high-risk findings first
+───────────────────────────────────────────────────────────────────────────────
+⠹ Working… · Enter queue · Esc interrupt · 1 queued · Alt+Up restore
+```
+
+Interaction behavior:
+
+- `Enter` sends when idle; while a turn runs it queues a follow-up and shows it above the composer. Queued messages run in order after the current turn; read-only slashes such as `/status` and `/model` execute immediately while busy.
+- `Esc` interrupts the running turn (or closes an open palette first). `Ctrl+C` clears typed input when non-empty, interrupts a running turn when empty, and exits cleanly when idle with an empty composer. `Ctrl+D` exits when idle.
+- `Alt+Up` restores queued messages to the editor for editing/resubmission.
+- `Up`/`Down` recall persistent prompt history stored in `~/.autopentest-go/prompt-history.jsonl` (mode `0600`; inline `--api-key` lines are skipped).
+- `Ctrl+L` clears the screen; `Ctrl+U`/`Ctrl+W` delete line/word; bracketed paste is normalized and submitted as one message; long input soft-wraps with continuation indent.
+- Operator prompts from `/provider` secrets, tool approval gates, plan approval and `AskUserQuestion` all use the same single-reader prompt path, so raw-mode TUI never competes for stdin.
+- Scriptable slash input: `autopentest --repl < commands.txt`; `AUTOPENTEST_NO_TUI=1` forces the plain line reader where Ctrl+C still exits cleanly.
+- Claude/Codex-style tool cards (`⏺ Name(summary) · duration`, `⎿ preview`), markdown-aware assistant styling, inline retry/fallback/compaction notices and a TTY-only stderr spinner.
+- Color controls: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`, `AUTOPENTEST_PLAIN`; `AUTOPENTEST_NO_SPINNER=1`. `--json` stdout remains pure JSON (no ANSI or extra prose).
 
 ## Quick start
 
@@ -239,4 +253,4 @@ make lint       # golangci-lint
 make dist       # cross-compile 5 platforms into dist/ with checksums.txt
 ```
 
-The suite includes black-box CLI E2E tests covering in-CLI `/provider` onboarding, config/prompts/doctor, catalog install and custom recipes, workspace/report exports, scope enforcement, Bash approval, long-task compaction, retry/backoff and profile fallback, sub-agents, plan mode, MCP tools, skill loading, terminal rendering and update notifications.
+The suite includes black-box CLI E2E tests covering in-CLI `/provider` onboarding (including raw-mode PTY secret prompts), config/prompts/doctor, catalog install and custom recipes, workspace/report exports, scope enforcement, Bash approval, long-task compaction, retry/backoff and profile fallback, sub-agents, plan mode, MCP tools, skill loading, PTY message queueing/interruption/Ctrl+C exit, terminal rendering and update notifications.

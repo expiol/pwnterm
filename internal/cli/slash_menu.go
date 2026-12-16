@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
 
+	"autopentest-go/internal/platform"
 	providerpkg "autopentest-go/internal/provider"
 )
 
@@ -62,10 +64,56 @@ func (a *App) slashMenu(line string) []slashMenuItem {
 	parts := strings.SplitN(raw, " ", 2)
 	cmd := strings.ToLower(parts[0])
 	rest := strings.TrimSpace(parts[1])
+	if (cmd == "task" || cmd == "tasks") && strings.Contains(raw, " ") && rest != "" {
+		fields := strings.Fields(rest)
+		if len(fields) == 1 && strings.HasSuffix(raw, " ") {
+			return a.taskArgItems(strings.ToLower(fields[0]), "")
+		}
+		if len(fields) == 2 {
+			return a.taskArgItems(strings.ToLower(fields[0]), strings.ToLower(fields[1]))
+		}
+		return nil
+	}
 	if strings.Contains(rest, " ") {
 		return nil
 	}
 	return a.slashArgItems(cmd, strings.ToLower(rest))
+}
+
+// taskArgItems exposes existing engagement tasks for `/task use <id>` and
+// `/task show <id>` so task selection works from the palette instead of
+// requiring the operator to copy IDs from another command.
+func (a *App) taskArgItems(action, prefix string) []slashMenuItem {
+	if action != "use" && action != "show" {
+		return nil
+	}
+	if a.platform == nil {
+		return nil
+	}
+	tasks, err := a.platform.Store().ListTasks(context.Background(), platform.TaskFilter{Limit: 50})
+	if err != nil {
+		return nil
+	}
+	items := make([]slashMenuItem, 0, len(tasks))
+	for _, task := range tasks {
+		id := strings.ToLower(task.ID)
+		name := strings.ToLower(task.Name)
+		if prefix != "" && !strings.HasPrefix(id, prefix) && !strings.Contains(name, prefix) {
+			continue
+		}
+		detail := fmt.Sprintf("%s · %s", task.Status, oneLine(task.Name))
+		if len(task.Scope) > 0 {
+			detail += " · scope " + strings.Join(task.Scope, ", ")
+		}
+		items = append(items, slashMenuItem{
+			Value:  task.ID,
+			Label:  task.ID,
+			Detail: detail,
+			Insert: "/task " + action + " " + task.ID,
+			Submit: true,
+		})
+	}
+	return items
 }
 
 func slashTopItems(prefix string) []slashMenuItem {

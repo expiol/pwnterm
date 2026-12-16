@@ -1,0 +1,527 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+
+	"autopentest-go/internal/query"
+)
+
+// crlfWriter translates bare LF to CRLF while the terminal is in raw mode
+// (OPOST disabled), so renderer output keeps its left margin.
+type crlfWriter struct {
+	w io.Writer
+}
+
+func (c *crlfWriter) Write(p []byte) (int, error) {
+	out := bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))
+	out = bytes.ReplaceAll(out, []byte("\r\r\n"), []byte("\r\n"))
+	if c.w == nil {
+		return len(p), nil
+	}
+	_, err := c.w.Write(out)
+	return len(p), err
+}
+
+func (a *App) canUseTUI() bool {
+	if strings.TrimSpace(os.Getenv("AUTOPENTEST_NO_TUI")) != "" {
+		return false
+	}
+	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+}
+
+type keyMsg struct {
+	ev  keyEvent
+	err error
+}
+
+// tuiSession is the persistent interactive loop: the composer stays live while
+// an agent turn runs, Enter queues follow-up messages, Ctrl+C interrupts a
+// running turn (empty idle Ctrl+C exits) and agent output is printed above the
+// composer like pi/Claude/Codex CLIs.
+type tuiSession struct {
+	app *App
+	u   *ui
+	out *crlfWriter
+	ed  *lineEditor
+
+	busy              bool
+	exiting           bool
+	canceling         bool
+	interruptedNotice bool
+	cancel            context.CancelFunc
+	events            <-chan any
+	queue             []string
+	keys              <-chan keyMsg
+	promptReqs        chan promptRequest
+	ready             chan struct{}
+}
+
+type promptRequest struct {
+	ctx     context.Context
+	message string
+	label   string
+	secret  bool
+	reply   chan promptResponse
+}
+
+type promptResponse struct {
+	text string
+	err  error
+}
+
+func (a *App) runInteractiveTUI(initialPrompt string) error {
+	fd := int(os.Stdin.Fd())
+	oldState, err := term.MakeRaw(fd)
+	if err != nil {
+		return a.runCookedInteractive(initialPrompt)
+	}
+	defer func() { _ = term.Restore(fd, oldState) }()
+	fmt.Fprint(os.Stdout, "\x1b[?2004h")
+	defer fmt.Fprint(os.Stdout, "\x1b[?2004l")
+
+	width, height, err := term.GetSize(fd)
+	if err != nil || width <= 0 {
+		width = termWidth()
+	}
+	if height <= 0 {
+		height = 30
+	}
+	if width > 100 {
+		width = 100
+	}
+	if width < 34 {
+		width = 34
+	}
+	out := &crlfWriter{w: os.Stdout}
+	errOut := &crlfWriter{w: os.Stderr}
+	u := a.newUI(true)
+	u.out = out
+	u.err = errOut
+	u.color = colorEnabled(os.Stdout)
+	s := &tuiSession{
+		app: a,
+		u:   u,
+		out: out,
+	}
+	s.ed = &lineEditor{
+		app:         a,
+		out:         out,
+		prompt:      a.composerPrompt(width),
+		placeholder: "Type a message or / for commands",
+		width:       width,
+		height:      height,
+		color:       u.color,
+	}
+
+	keyCh := make(chan keyMsg, 32)
+	done := make(chan struct{})
+	defer close(done)
+	kr := &keyReader{r: os.Stdin}
+	go func() {
+		for {
+			ev, err := kr.read()
+			select {
+			case keyCh <- keyMsg{ev: ev, err: err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	return s.run(keyCh, initialPrompt)
+}
+
+func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
+	s.keys = keyCh
+	s.promptReqs = make(chan promptRequest)
+	s.app.promptHook = s.readPromptFromKeys
+	s.app.asyncPromptHook = s.requestUserPrompt
+	if s.ready != nil {
+		close(s.ready)
+	}
+	defer func() {
+		s.app.promptHook = nil
+		s.app.asyncPromptHook = nil
+	}()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	s.render()
+	if strings.TrimSpace(initialPrompt) != "" {
+		if s.executeLine(initialPrompt) {
+			s.shutdown()
+			return nil
+		}
+		s.drainQueue()
+		if s.exiting {
+			return nil
+		}
+		s.render()
+	}
+
+	for {
+		events := s.events
+		select {
+		case km, ok := <-keyCh:
+			if !ok || km.err != nil {
+				s.shutdown()
+				return nil
+			}
+			action := s.ed.handleKey(km.ev, s.busy)
+			if action.exit {
+				s.shutdown()
+				return nil
+			}
+			if action.interrupt {
+				if s.canceling {
+					s.shutdown()
+					return nil
+				}
+				if s.cancel != nil {
+					s.cancel()
+					s.canceling = true
+				}
+				s.render()
+				continue
+			}
+			if action.dequeue {
+				if len(s.queue) > 0 {
+					restored := strings.Join(s.queue, " ")
+					count := len(s.queue)
+					s.queue = nil
+					s.ed.setBuffer(restored)
+					s.ed.suppress = true
+					s.printAbove(func() {
+						fmt.Fprintln(s.out, s.u.gray(fmt.Sprintf("↳ Restored %d queued message(s) to editor", count)))
+					})
+				}
+				s.render()
+				continue
+			}
+			if action.submit != "" {
+				line := strings.TrimSpace(action.submit)
+				if s.busy && !isBusySafeSlash(line) {
+					s.queue = append(s.queue, line)
+					s.render()
+					continue
+				}
+				if s.executeLine(line) {
+					s.shutdown()
+					return nil
+				}
+				s.drainQueue()
+				if s.exiting {
+					return nil
+				}
+			}
+			s.render()
+		case req := <-s.promptReqs:
+			s.handlePromptRequest(req)
+			s.render()
+			continue
+		case event, ok := <-events:
+			if !ok {
+				s.events = nil
+				if s.canceling && !s.interruptedNotice {
+					s.ed.clearForOutput()
+					fmt.Fprintln(s.out, s.u.gray("■ Interrupted"))
+				}
+				s.canceling = false
+				s.busy = false
+				s.cancel = nil
+				s.drainQueue()
+				if s.exiting {
+					return nil
+				}
+				s.render()
+				continue
+			}
+			s.handleEvent(event)
+			s.render()
+		case <-s.app.ctx.Done():
+			s.shutdown()
+			return nil
+		case <-ticker.C:
+			if s.busy {
+				s.ed.busyFrame = (s.ed.busyFrame + 1) % len(spinnerFrames)
+				s.render()
+			}
+		}
+	}
+}
+
+func (s *tuiSession) render() {
+	if !s.ed.suppress {
+		s.ed.menu = s.app.slashMenu(string(s.ed.buf))
+	} else {
+		s.ed.menu = nil
+	}
+	if s.ed.sel >= len(s.ed.menu) {
+		s.ed.sel = len(s.ed.menu) - 1
+	}
+	if s.ed.sel < 0 {
+		s.ed.sel = 0
+	}
+	s.ed.busy = s.busy
+	s.ed.queued = append([]string(nil), s.queue...)
+	s.ed.render()
+}
+
+// printAbove clears the composer, runs fn to print transcript output, and
+// leaves the composer undrawn so the caller's render() draws it below.
+func (s *tuiSession) printAbove(fn func()) {
+	s.ed.clearForOutput()
+	fn()
+}
+
+func (s *tuiSession) shutdown() {
+	if s.exiting {
+		return
+	}
+	s.exiting = true
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.ed.clearForOutput()
+	fmt.Fprintln(s.out, s.u.gray("Bye."))
+}
+
+// readPromptFromKeys drives a synchronous prompt for slash commands running on
+// the TUI loop goroutine. The persistent loop is blocked while this runs, so
+// reading directly from the key channel is safe.
+func (s *tuiSession) readPromptFromKeys(label string, secret bool) (string, error) {
+	s.ed.clearForOutput()
+	return s.readPromptLine(context.Background(), label, secret)
+}
+
+// readPromptLine reads one line from the TUI key channel with inline editing
+// and optional masking. It is also cancelable by the tool/turn context.
+func (s *tuiSession) readPromptLine(ctx context.Context, label string, secret bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var buf []rune
+	redraw := func() {
+		fmt.Fprint(s.out, "\r\x1b[2K", label)
+		if secret {
+			fmt.Fprint(s.out, strings.Repeat("*", len(buf)))
+		} else {
+			fmt.Fprint(s.out, string(buf))
+		}
+	}
+	redraw()
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Fprintln(s.out)
+			return "", ctx.Err()
+		case km, ok := <-s.keys:
+			if !ok || km.err != nil {
+				fmt.Fprintln(s.out)
+				return "", io.EOF
+			}
+			switch km.ev.kind {
+			case keyEnter:
+				fmt.Fprintln(s.out)
+				return strings.TrimSpace(string(buf)), nil
+			case keyCtrlC, keyEsc:
+				fmt.Fprintln(s.out)
+				return "", errPromptCanceled
+			case keyBackspace, keyDelete:
+				if len(buf) > 0 {
+					buf = buf[:len(buf)-1]
+					redraw()
+				}
+			case keyCtrlU:
+				buf = nil
+				redraw()
+			case keyRune:
+				buf = append(buf, km.ev.r)
+				redraw()
+			case keyPaste:
+				text := sanitizePaste(km.ev.text)
+				buf = append(buf, []rune(text)...)
+				redraw()
+			}
+		}
+	}
+}
+
+// requestUserPrompt is called from tool/engine goroutines and routes the
+// prompt through the main TUI select loop so keystrokes have one consumer.
+func (s *tuiSession) requestUserPrompt(ctx context.Context, message, label string, secret bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req := promptRequest{
+		ctx:     ctx,
+		message: message,
+		label:   label,
+		secret:  secret,
+		reply:   make(chan promptResponse, 1),
+	}
+	select {
+	case s.promptReqs <- req:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	select {
+	case resp := <-req.reply:
+		return resp.text, resp.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (s *tuiSession) handlePromptRequest(req promptRequest) {
+	s.ed.clearForOutput()
+	if strings.TrimSpace(req.message) != "" {
+		fmt.Fprintln(s.out, req.message)
+	}
+	answer, err := s.readPromptLine(req.ctx, req.label, req.secret)
+	if errors.Is(err, errPromptCanceled) {
+		err = errors.New("user canceled prompt")
+	}
+	req.reply <- promptResponse{text: answer, err: err}
+}
+
+func (s *tuiSession) executeLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return false
+	}
+	if strings.HasPrefix(line, "/") {
+		output, handled, exit := s.app.handleSlash(line)
+		if exit {
+			return true
+		}
+		if output != "" {
+			s.printAbove(func() { fmt.Fprintln(s.out, output) })
+		}
+		if handled {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "/clear") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "/cls") {
+				s.ed.drawn = false
+			}
+			if p := s.app.takePendingPrompt(); p != "" {
+				if s.busy {
+					s.queue = append(s.queue, p)
+				} else {
+					s.startTurn(p)
+				}
+			}
+			return false
+		}
+		cmd := strings.Fields(line)[0]
+		s.printAbove(func() {
+			fmt.Fprintf(s.out, "Unknown command: %s. Type /help or press / for the command menu.\n", cmd)
+		})
+		return false
+	}
+	if s.busy {
+		s.queue = append(s.queue, line)
+		return false
+	}
+	s.startTurn(line)
+	return false
+}
+
+func (s *tuiSession) startTurn(prompt string) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return
+	}
+	s.printAbove(func() {
+		fmt.Fprintf(s.out, "%s %s\n", s.u.bold(s.u.cyan("❯")), prompt)
+	})
+	ctx, cancel := context.WithCancel(s.app.ctx)
+	output, err := s.app.queryEngine.SubmitMessage(ctx, prompt)
+	if err != nil {
+		cancel()
+		fmt.Fprintln(s.out, s.u.red("✗ Error: ")+err.Error())
+		s.busy = false
+		return
+	}
+	s.cancel = cancel
+	s.events = output
+	s.busy = true
+	s.canceling = false
+	s.interruptedNotice = false
+	s.ed.busyFrame = 0
+}
+
+func (s *tuiSession) drainQueue() {
+	for len(s.queue) > 0 && !s.busy && !s.exiting {
+		next := s.queue[0]
+		s.queue = s.queue[1:]
+		if s.executeLine(next) {
+			s.shutdown()
+			return
+		}
+	}
+}
+
+func (s *tuiSession) handleEvent(event any) {
+	s.ed.clearForOutput()
+	switch msg := event.(type) {
+	case query.SDKMessage:
+		switch msg.Type {
+		case "assistant":
+			if text := assistantTextFromAny(msg.Message); text != "" {
+				s.u.assistant(text)
+			}
+		case "tool_result":
+			if data, ok := msg.Message.(map[string]any); ok {
+				s.u.toolCard(data, false)
+			}
+		case "system":
+			event := sdkSystemMap(msg.Message)
+			if event["subtype"] == "interrupted" {
+				s.interruptedNotice = true
+			}
+			s.u.systemEvent(event, true)
+		}
+	case query.ResultMessage:
+		if msg.IsError && msg.Subtype != "interrupted" {
+			s.u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg)))
+		} else if msg.Subtype != "interrupted" {
+			s.u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage.InputTokens, msg.Usage.OutputTokens)
+		}
+	}
+}
+
+func isBusySafeSlash(line string) bool {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(line)))
+	if len(fields) == 0 {
+		return false
+	}
+	cmd := fields[0]
+	switch cmd {
+	case "/help", "/?", "/h", "/status", "/stats", "/doctor":
+		return true
+	case "/model", "/prompt", "/permissions", "/mode", "/profile", "/context":
+		return len(fields) == 1
+	case "/tools":
+		if len(fields) < 2 {
+			return true
+		}
+		return fields[1] == "list" || fields[1] == "search" || fields[1] == "show"
+	case "/task":
+		return len(fields) >= 1 && (len(fields) == 1 || fields[1] == "list" || fields[1] == "show")
+	case "/finding":
+		return len(fields) == 1 || fields[1] == "list"
+	case "/goal":
+		return len(fields) == 2 && fields[1] == "status"
+	}
+	return false
+}
