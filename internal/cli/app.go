@@ -217,6 +217,11 @@ func (a *App) reloadRuntime() error {
 // rebuildEngine re-registers tools and creates a fresh query engine from the
 // current runtime settings.
 func (a *App) rebuildEngine() error {
+	var priorState query.EngineState
+	hasPriorState := a.queryEngine != nil
+	if hasPriorState {
+		priorState = a.queryEngine.ExportState()
+	}
 	a.toolRegistry = tools.NewToolRegistry()
 	tools.RegisterHostTools(a.toolRegistry, a.hostTools())
 	for _, mcpTool := range tools.NewMCPTools(a.mcpManager) {
@@ -265,7 +270,17 @@ func (a *App) rebuildEngine() error {
 			return appState
 		},
 	})
+	if hasPriorState {
+		a.queryEngine.ImportState(priorState)
+	}
 	return nil
+}
+
+// resetEngine rebuilds the engine with fresh conversation state; used when
+// switching to a different engagement task.
+func (a *App) resetEngine() error {
+	a.queryEngine = nil
+	return a.rebuildEngine()
 }
 
 func (a *App) catalogSummary() string {

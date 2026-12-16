@@ -464,7 +464,7 @@ func (a *App) taskCommand(args []string) string {
 		if err := a.bindTask(args[1]); err != nil {
 			return err.Error()
 		}
-		if err := a.rebuildEngine(); err != nil {
+		if err := a.resetEngine(); err != nil {
 			return err.Error()
 		}
 		return fmt.Sprintf("bound task %s — %s", a.task.ID, a.task.Name)
@@ -501,7 +501,7 @@ func (a *App) taskCommand(args []string) string {
 		if err := a.bindTask(task.ID); err != nil {
 			return err.Error()
 		}
-		if err := a.rebuildEngine(); err != nil {
+		if err := a.resetEngine(); err != nil {
 			return err.Error()
 		}
 		return fmt.Sprintf("created and bound task %s (%s)", task.ID, task.Name)

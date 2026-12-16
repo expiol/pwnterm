@@ -87,6 +87,10 @@ platform→ (sqlite only)
   or `AUTOPENTEST_CONTEXT_CHARS`, and force a half-size pass with `/compact`;
   every automatic compaction emits a `system` SDK event with `subtype=compacted`
   and before/after counters.
+- Engine state (messages, usage totals and compaction counters) is carried across
+  provider/model/prompt/workflow/context-budget rebuilds, so changing settings
+  mid-session does not discard conversation history or compaction accounting;
+  binding or creating a different task starts a fresh conversation.
 
 ## Skills and progressive loading
 

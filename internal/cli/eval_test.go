@@ -520,3 +520,139 @@ func TestEvalInteractiveREPLSlashLoop(t *testing.T) {
 		t.Fatalf("home missing: %v", err)
 	}
 }
+
+// TestEvalInteractiveREPLCompactWithRealMessages drives real multi-turn history
+// through the interactive REPL, runs /compact, then sends another prompt and
+// verifies the next model request actually carries the compaction summary plus
+// the preserved recent exchange.
+func TestEvalInteractiveREPLCompactWithRealMessages(t *testing.T) {
+	setupEvalWorkspace(t)
+
+	var mu sync.Mutex
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model    string           `json:"model"`
+			Messages []map[string]any `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		callCount++
+		call := callCount
+		mu.Unlock()
+
+		var text string
+		switch call {
+		case 1:
+			text = strings.Repeat("initial-evidence ", 400)
+		case 2:
+			text = "short answer"
+		case 3:
+			combined := ""
+			for _, msg := range body.Messages {
+				if content, ok := msg["content"].(string); ok {
+					combined += content + "\n"
+				}
+			}
+			for _, want := range []string{
+				"[context compacted]", "Initial long request", "Follow-up short", "short answer",
+				"guarded template for online models", "Active workflow: 资产侦察",
+			} {
+				if !strings.Contains(combined, want) {
+					t.Errorf("post-compaction model request missing %q", want)
+				}
+			}
+			if strings.Contains(combined, strings.Repeat("initial-evidence ", 100)) {
+				t.Errorf("post-compaction model request still contains the compacted long history")
+			}
+			text = "post-compaction answer"
+		default:
+			text = "unexpected call"
+		}
+		message := map[string]any{"role": "assistant", "content": text}
+		resp := map[string]any{
+			"id":      "chatcmpl-compact-repl",
+			"object":  "chat.completion",
+			"created": 1,
+			"model":   body.Model,
+			"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	outFile, err := os.CreateTemp(t.TempDir(), "repl-compact-out-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = outFile
+	defer func() { os.Stdout = oldStdout }()
+
+	app := NewApp(&Config{
+		Cwd:         t.TempDir(),
+		Provider:    "openai",
+		BaseURL:     server.URL + "/v1",
+		APIKey:      "sk-repl",
+		Model:       "local-model",
+		AutoApprove: true,
+		PrintMode:   false,
+		SessionID:   "session_repl_compact_real",
+		MaxTurns:    4,
+	}, "eval")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	defer app.Shutdown()
+
+	script := strings.Join([]string{
+		"Initial long request",
+		"Follow-up short",
+		"/compact",
+		"/context",
+		"/context set 150000",
+		"/prompt guarded",
+		"/mode recon",
+		"After compaction",
+		"/exit",
+	}, "\n") + "\n"
+	app.reader = bufio.NewReader(strings.NewReader(script))
+	if err := app.runInteractive(""); err != nil {
+		t.Fatalf("runInteractive: %v", err)
+	}
+	if _, err := outFile.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(outFile)
+	_ = outFile.Close()
+	os.Stdout = oldStdout
+
+	text := string(out)
+	if !strings.Contains(text, "context compacted:") {
+		t.Fatalf("REPL /compact did not compact real history:\n%s", text)
+	}
+	if !strings.Contains(text, "compactions=1") {
+		t.Fatalf("REPL /context did not report compaction count:\n%s", text)
+	}
+	if callCount != 3 {
+		t.Fatalf("model calls = %d, want 3", callCount)
+	}
+	status := app.queryEngine.ContextStatus()
+	if status.Compactions != 1 || !status.LastCompaction.Compacted {
+		t.Fatalf("context status = %+v", status)
+	}
+	if status.LastCompaction.AfterChars >= status.LastCompaction.BeforeChars {
+		t.Fatalf("compaction did not reduce real history: %+v", status.LastCompaction)
+	}
+	if status.BudgetChars != 150000 {
+		t.Fatalf("context budget after /context set = %d, want 150000", status.BudgetChars)
+	}
+	if app.settings.PromptStyle != "guarded" || app.settings.Workflow != "recon" {
+		t.Fatalf("mid-session settings not applied: prompt=%q workflow=%q", app.settings.PromptStyle, app.settings.Workflow)
+	}
+}

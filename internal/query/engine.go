@@ -96,6 +96,17 @@ type Usage struct {
 	CacheReadInputTokens     int
 }
 
+// EngineState is a snapshot of conversation state that hosts can carry across
+// engine rebuilds (provider/model/workflow/context-budget changes) without
+// losing history, compaction accounting or usage totals.
+type EngineState struct {
+	Messages        []types.Message
+	Usage           Usage
+	CompactionCount int
+	LastCompaction  CompactionStats
+	ReadFileState   types.FileStateCache
+}
+
 // SDKMessage represents a message sent to SDK consumers.
 type SDKMessage struct {
 	Type      string `json:"type"`
@@ -794,6 +805,38 @@ func (e *QueryEngine) elapsedSinceStart() time.Duration {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return time.Since(e.startTime)
+}
+
+// ExportState returns a deep-enough snapshot of the conversation state for a
+// host that needs to rebuild the engine with new runtime settings.
+func (e *QueryEngine) ExportState() EngineState {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	messages := make([]types.Message, len(e.mutableMessages))
+	copy(messages, e.mutableMessages)
+	return EngineState{
+		Messages:        messages,
+		Usage:           e.totalUsage,
+		CompactionCount: e.compactionCount,
+		LastCompaction:  e.lastCompaction,
+		ReadFileState:   e.readFileState,
+	}
+}
+
+// ImportState restores conversation state captured by ExportState.
+func (e *QueryEngine) ImportState(state EngineState) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if state.Messages != nil {
+		e.mutableMessages = make([]types.Message, len(state.Messages))
+		copy(e.mutableMessages, state.Messages)
+	}
+	e.totalUsage = state.Usage
+	e.compactionCount = state.CompactionCount
+	e.lastCompaction = state.LastCompaction
+	if state.ReadFileState != nil {
+		e.readFileState = state.ReadFileState
+	}
 }
 
 // GetMessages returns a copy of the current messages so callers never hold a

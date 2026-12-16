@@ -716,6 +716,45 @@ func TestCLIEndToEndScopeEnforcementAndBashPermissions(t *testing.T) {
 	}
 }
 
+// validateToolCallPairs checks that no tool result is orphaned and that every
+// assistant tool_call issued in a request has a matching tool result. This
+// guards compaction cuts from splitting tool_use/tool_result pairs.
+func validateToolCallPairs(body map[string]any) error {
+	seen := map[string]bool{}
+	results := map[string]bool{}
+	for _, msg := range requestMessages(body) {
+		role, _ := msg["role"].(string)
+		switch role {
+		case "assistant":
+			rawCalls, _ := msg["tool_calls"].([]any)
+			for _, raw := range rawCalls {
+				call, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				id, _ := call["id"].(string)
+				if id != "" {
+					seen[id] = true
+				}
+			}
+		case "tool":
+			id, _ := msg["tool_call_id"].(string)
+			if id != "" {
+				if !seen[id] {
+					return fmt.Errorf("orphan tool result for id %s", id)
+				}
+				results[id] = true
+			}
+		}
+	}
+	for id := range seen {
+		if !results[id] {
+			return fmt.Errorf("tool call %s has no matching tool result", id)
+		}
+	}
+	return nil
+}
+
 func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
 	home := t.TempDir()
 	taskID := newTask(t, home, "Long-running autonomous assessment", "example.com")
@@ -743,6 +782,7 @@ func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
 	events := parseJSONLines(t, res.stdout)
 	compactions := 0
 	sawSummary := false
+	sawGoalAnchor := false
 	for _, ev := range events {
 		if ev["type"] == "system" {
 			if msg, ok := ev["message"].(map[string]any); ok {
@@ -761,13 +801,22 @@ func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
 		t.Fatalf("expected repeated automatic compactions, got %d", compactions)
 	}
 	for _, body := range model.requestsSnapshot() {
-		if strings.Contains(allMessageText(body), "[context compacted]") {
+		text := allMessageText(body)
+		if strings.Contains(text, "[context compacted]") {
 			sawSummary = true
-			break
+			if strings.Contains(text, "Run a long autonomous engagement.") {
+				sawGoalAnchor = true
+			}
+		}
+		if err := validateToolCallPairs(body); err != nil {
+			t.Fatalf("invalid tool call/result pairing in request: %v", err)
 		}
 	}
 	if !sawSummary {
 		t.Fatalf("compaction summary was never forwarded to the model")
+	}
+	if !sawGoalAnchor {
+		t.Fatalf("compaction summary lost the earliest user goal anchor")
 	}
 	requests := model.requestsSnapshot()
 	if len(requests) < totalTurns {
@@ -982,5 +1031,162 @@ func TestCLIEndToEndMCPAgentTools(t *testing.T) {
 	}
 	if len(model.requestsSnapshot()) != 2 {
 		t.Fatalf("MCP agent model calls = %d, want 2", len(model.requestsSnapshot()))
+	}
+}
+
+// findToolDescription returns the description of a named tool from an OpenAI
+// request body (supports both chat-completions and Responses-style entries).
+func findToolDescription(body map[string]any, name string) string {
+	raw, _ := body["tools"].([]any)
+	for _, item := range raw {
+		tool, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if fn, ok := tool["function"].(map[string]any); ok {
+			if n, _ := fn["name"].(string); n == name {
+				desc, _ := fn["description"].(string)
+				return desc
+			}
+		}
+		if n, _ := tool["name"].(string); n == name {
+			desc, _ := tool["description"].(string)
+			return desc
+		}
+	}
+	return ""
+}
+
+func TestCLIEndToEndSkillLoadingAndProgressiveDisclosure(t *testing.T) {
+	home := t.TempDir()
+	// A valid global skill with a bundled reference file, plus a malformed skill
+	// that must not break loading of the others.
+	probeDir := filepath.Join(home, "skills", "probe-skill")
+	if err := os.MkdirAll(filepath.Join(probeDir, "references"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probeSkill := "---\nname: probe-skill\ndescription: Progressive E2E skill\n---\n\n# Probe\nLoad references/checklist.md.\n"
+	if err := os.WriteFile(filepath.Join(probeDir, "SKILL.md"), []byte(probeSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(probeDir, "references", "checklist.md"), []byte("CHECKLIST-BODY-E2E"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badDir := filepath.Join(home, "skills", "broken-skill")
+	if err := os.MkdirAll(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badDir, "SKILL.md"), []byte("not frontmatter"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const longProbe = "CHECKLIST-BODY-E2E"
+	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		switch call {
+		case 1:
+			desc := findToolDescription(body, "Skill")
+			for _, want := range []string{"autopentest-config", "skill-creator", "probe-skill: Progressive E2E skill"} {
+				if !strings.Contains(desc, want) {
+					t.Errorf("Skill tool description missing %q: %s", want, desc)
+				}
+			}
+			if strings.Contains(desc, longProbe) {
+				t.Errorf("Skill tool description eagerly embedded referenced file content")
+			}
+			if !strings.Contains(desc, "Some skill files could not be loaded") {
+				t.Errorf("malformed skill warning missing from description: %s", desc)
+			}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"autopentest-config"}`}}}
+		case 2:
+			if !strings.Contains(allMessageText(body), "context-chars") || !strings.Contains(allMessageText(body), "Source: builtin") {
+				t.Errorf("built-in config skill did not load in CLI agent: %s", allMessageText(body))
+			}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"probe-skill"}`}}}
+		case 3:
+			text := allMessageText(body)
+			if !strings.Contains(text, "references/checklist.md") || strings.Contains(text, longProbe) {
+				t.Errorf("progressive skill listing wrong: %s", text)
+			}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"probe-skill","file":"references/checklist.md"}`}}}
+		case 4:
+			if !strings.Contains(allMessageText(body), longProbe) {
+				t.Errorf("referenced skill file not loaded: %s", allMessageText(body))
+			}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"probe-skill","file":"../secret"}`}}}
+		case 5:
+			text := allMessageText(body)
+			if !strings.Contains(text, "relative path") && !strings.Contains(text, "escapes") {
+				t.Errorf("path traversal was not rejected: %s", text)
+			}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"missing-skill"}`}}}
+		case 6:
+			if !strings.Contains(allMessageText(body), "not found") {
+				t.Errorf("missing skill did not report not found: %s", allMessageText(body))
+			}
+			return mockReply{text: "Skill loading checks complete."}
+		default:
+			return mockReply{text: "Done."}
+		}
+	})
+	res := runCLI(t, home, nil, "-p", "--json", "--yes", "--max-turns", "10",
+		"--provider", "openai", "--base-url", model.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Verify skill loading.")
+	if res.exitCode != 0 {
+		t.Fatalf("skill loading run failed: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
+	}
+	if len(model.requestsSnapshot()) != 6 {
+		t.Fatalf("skill loading model calls = %d, want 6", len(model.requestsSnapshot()))
+	}
+
+	// Installed adapter skills load from the global skills directory.
+	res = runCLI(t, home, nil, "tools", "install", "nuclei")
+	if res.exitCode != 0 {
+		t.Fatalf("install nuclei adapter: %+v", res)
+	}
+	adapterModel := newMockModel(t, func(call int, body map[string]any) mockReply {
+		if call == 1 {
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"nuclei"}`}}}
+		}
+		text := allMessageText(body)
+		if !strings.Contains(text, "# nuclei adapter") || !strings.Contains(text, "Source: global") {
+			t.Errorf("installed adapter skill did not load: %s", text)
+		}
+		return mockReply{text: "Adapter skill loaded."}
+	})
+	res = runCLI(t, home, nil, "-p", "--json", "--yes", "--max-turns", "4",
+		"--provider", "openai", "--base-url", adapterModel.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", home, "Load the nuclei adapter.")
+	if res.exitCode != 0 {
+		t.Fatalf("installed adapter loading failed: %+v", res)
+	}
+
+	// A global skill with the same name overrides the embedded built-in.
+	overrideHome := t.TempDir()
+	overrideDir := filepath.Join(overrideHome, "skills", "autopentest-config")
+	if err := os.MkdirAll(overrideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	override := "---\nname: autopentest-config\ndescription: Custom override\n---\n\nCUSTOM-OVERRIDE-BODY\n"
+	if err := os.WriteFile(filepath.Join(overrideDir, "SKILL.md"), []byte(override), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	overrideModel := newMockModel(t, func(call int, body map[string]any) mockReply {
+		if call == 1 {
+			if desc := findToolDescription(body, "Skill"); !strings.Contains(desc, "autopentest-config: Custom override") {
+				t.Errorf("override skill description not loaded: %s", desc)
+			}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"autopentest-config"}`}}}
+		}
+		text := allMessageText(body)
+		if !strings.Contains(text, "CUSTOM-OVERRIDE-BODY") || !strings.Contains(text, "Source: global") {
+			t.Errorf("override skill did not replace builtin: %s", text)
+		}
+		return mockReply{text: "Override loaded."}
+	})
+	res = runCLI(t, overrideHome, nil, "-p", "--json", "--yes", "--max-turns", "4",
+		"--provider", "openai", "--base-url", overrideModel.server.URL+"/v1", "--api-key", "sk-e2e",
+		"--model", "mock-model", "--cwd", overrideHome, "Load the overridden config skill.")
+	if res.exitCode != 0 {
+		t.Fatalf("override skill loading failed: %+v", res)
 	}
 }
