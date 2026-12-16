@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,8 @@ import (
 
 	"autopentest-go/internal/cli"
 	"autopentest-go/internal/constants"
+	"autopentest-go/internal/storage"
+	"autopentest-go/internal/update"
 )
 
 var (
@@ -60,7 +63,10 @@ Two prompt templates are available:
 Run without arguments for an interactive session, or with -p for one-shot.`,
 	Version: version,
 	Args:    cobra.ArbitraryArgs,
-	RunE:    runRoot,
+	PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		notifyUpdate()
+	},
+	RunE: runRoot,
 }
 
 func init() {
@@ -145,4 +151,46 @@ var versionCmd = &cobra.Command{
 	Run: func(cmd *cobra.Command, args []string) {
 		fmt.Printf("AutoPentest Go v%s\n", version)
 	},
+}
+
+// notifyUpdate prints a non-blocking update notice to stderr when a newer
+// GitHub release is known or discoverable. Network failures are silent; set
+// AUTOPENTEST_NO_UPDATE_CHECK=1 to disable checks and notices entirely.
+func notifyUpdate() {
+	if truthyEnv("AUTOPENTEST_NO_UPDATE_CHECK") || envDisabled("AUTOPENTEST_UPDATE_CHECK") {
+		return
+	}
+	layout := storage.Current()
+	result, err := update.Check(context.Background(), update.Options{
+		CurrentVersion: version,
+		CacheFile:      layout.UpdateCheckFile,
+		APIURL:         os.Getenv("AUTOPENTEST_UPDATE_CHECK_URL"),
+		Timeout:        update.DefaultTimeout,
+	})
+	if err != nil || !result.Available {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nUpdate available: v%s (current v%s)\n", result.LatestVersion, result.CurrentVersion)
+	if result.URL != "" {
+		fmt.Fprintf(os.Stderr, "Release: %s\n", result.URL)
+	}
+	fmt.Fprintln(os.Stderr, "Run `autopentest version` for details or download the latest release.")
+}
+
+func truthyEnv(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func envDisabled(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "0", "false", "off", "no":
+		return true
+	default:
+		return false
+	}
 }

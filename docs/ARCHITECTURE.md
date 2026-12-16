@@ -147,8 +147,9 @@ platform→ (sqlite only)
   disclaimers when clearly in scope.
 - **auto**: local endpoints (`localhost`, `127.0.0.1`, Ollama, vLLM, LM Studio),
   custom OpenAI-compatible endpoints and non-commercial providers select the
-  aggressive template; hosted Anthropic/OpenAI/Bedrock/Vertex models select the
-  guarded template.
+  aggressive template; hosted endpoints (Anthropic, OpenAI, DeepSeek, Moonshot,
+  Groq, Mistral, Silica, DashScope, OpenRouter, Bedrock, Vertex, etc.) select
+  the guarded template.
 
 Both templates share the same environment, tool discipline, output style,
 workflow modes and engagement sections, so behavior differences are limited to
@@ -201,3 +202,20 @@ requires confirmation (or `--yes`). The agent gets `list_tool_catalog`,
 - Add MCP servers via the MCP config; the CLI connects them at session start and exposes each remote tool to the agent as `mcp__<server>__<tool>`, while `autopentest mcp list|tools` inspects them.
 - Add skills under `~/.autopentest-go/skills/<name>/SKILL.md` (the `Skill` tool
   discovers them automatically).
+
+
+## Release update notification
+
+`internal/update` checks GitHub Releases (`releases/latest`) at most once per
+24 hours. Results are cached in `~/.autopentest-go/update-check.json` (0600)
+and only a newer semantic version prints a short stderr notice; JSON stdout and
+command exit codes are untouched. The check runs from `PersistentPreRun`,
+ignores network errors, and can be disabled with
+`AUTOPENTEST_NO_UPDATE_CHECK=1` or `AUTOPENTEST_UPDATE_CHECK=0`. The API URL is
+overridable for tests via `AUTOPENTEST_UPDATE_CHECK_URL`.
+
+Guarded-prompt note: live validation against DeepSeek's official API
+(`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
+validation end-to-end without over-refusal or redundant confirmation stalls;
+the template explicitly permits authorized in-scope PoC validation while
+keeping scope, blast-radius, evidence and redaction guidance.
