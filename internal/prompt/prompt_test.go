@@ -1,0 +1,60 @@
+package prompt
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestResolveStyleAutoDetectsHostedAndLocal(t *testing.T) {
+	cases := []struct {
+		name     string
+		provider string
+		baseURL  string
+		model    string
+		want     Style
+	}{
+		{"local ollama", "openai", "http://localhost:11434/v1", "qwen2.5", StyleAggressive},
+		{"local vllm", "openai", "http://127.0.0.1:8000/v1", "deepseek-r1", StyleAggressive},
+		{"anthropic hosted", "anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4", StyleGuarded},
+		{"openai hosted", "openai", "https://api.openai.com/v1", "gpt-4o", StyleGuarded},
+		{"custom openai compat", "openai", "https://llm.internal.example/v1", "my-model", StyleAggressive},
+	}
+	for _, tc := range cases {
+		got, _ := ResolveStyle("auto", tc.provider, tc.baseURL, tc.model)
+		if got != tc.want {
+			t.Fatalf("%s: style = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBuildAggressiveTemplateAvoidsHedgingAndKeepsOffensivePosture(t *testing.T) {
+	out := Build(Options{Style: StyleAggressive, Cwd: "/tmp", Platform: "linux", Shell: "/bin/sh"})
+	for _, want := range []string{"aggressive template", "offensive operator", "Do not pad answers", "enumerate alternative techniques"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("aggressive prompt missing %q", want)
+		}
+	}
+}
+
+func TestBuildGuardedTemplateCarriesProtectiveMeasures(t *testing.T) {
+	out := Build(Options{Style: StyleGuarded, Cwd: "/tmp", Platform: "linux", Shell: "/bin/sh"})
+	for _, want := range []string{"guarded template", "authorized security testing", "Protective measures", "blast radius", "redact", "scope"} {
+		if !strings.Contains(strings.ToLower(out), strings.ToLower(want)) {
+			t.Fatalf("guarded prompt missing %q", want)
+		}
+	}
+}
+
+func TestBuildIncludesScratchpadAndPlanGuidance(t *testing.T) {
+	out := Build(Options{
+		Style:           StyleGuarded,
+		Cwd:             "/tmp",
+		ScratchpadDir:   "/home/u/.autopentest-go/scratchpad",
+		RuntimeSections: []string{PlanModeSection()},
+	})
+	for _, want := range []string{"/home/u/.autopentest-go/scratchpad", "instead of /tmp", "do not suppress stderr", "head -c", "# Plan Mode"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("prompt missing %q", want)
+		}
+	}
+}

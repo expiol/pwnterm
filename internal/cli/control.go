@@ -6,30 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"autopentest-go/internal/constants"
-	"autopentest-go/internal/services"
-	"autopentest-go/internal/state"
 	"autopentest-go/internal/types"
 	"autopentest-go/internal/utils"
 )
-
-func toCLIPermissionMode(mode string) types.PermissionMode {
-	switch strings.TrimSpace(mode) {
-	case string(types.PermissionModeAcceptEdits):
-		return types.PermissionModeAcceptEdits
-	case string(types.PermissionModeBypassPermissions):
-		return types.PermissionModeBypassPermissions
-	case string(types.PermissionModeDontAsk):
-		return types.PermissionModeDontAsk
-	case string(types.PermissionModePlan):
-		return types.PermissionModePlan
-	default:
-		return types.PermissionModeDefault
-	}
-}
 
 func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
 	if a.permissionManager == nil {
@@ -47,10 +29,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		}, nil
 	}
 
-	// Static shell-safety gate for command tools. Previously the CLI mapped
-	// every non-deny result straight to Allow, so dangerous constructs
-	// (curl|sh, eval, command substitution) ran with no friction. Deny outright
-	// on "deny" and require confirmation on "ask".
+	// Shell safety gate for Bash.
 	if toolName == constants.ToolBash {
 		if command := extractCommandArg(input); command != "" {
 			switch safety := utils.BashCommandIsSafe(command); safety.Behavior {
@@ -71,8 +50,56 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		}
 	}
 
-	// Honor explicit ask *rules* the user configured (they carry a rule reason).
-	// The default catch-all ask has no reason and keeps the CLI autonomous.
+	// Catalog adapter installation: installing instructions is low risk, but
+	// running a package-manager recipe touches the host and needs approval.
+	if toolName == "install_tool_pack" {
+		var payload struct {
+			Names []string `json:"names"`
+			Run   bool     `json:"run"`
+		}
+		_ = json.Unmarshal(input, &payload)
+		if payload.Run {
+			detail := "install package-manager dependencies for: " + strings.Join(payload.Names, ", ")
+			if !a.confirmToolExecution(toolName, detail, "Host package installation") {
+				return &types.PermissionDecision{
+					Behavior: types.PermissionBehaviorDeny,
+					Message:  "operator declined host package installation",
+				}, nil
+			}
+			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+		}
+	}
+
+	// Scope expansion must be confirmed by the operator. The tool itself calls
+	// canUseTool again after the executor already asked; dedupe by target.
+	if toolName == "add_task_scope" {
+		var payload struct {
+			Target string `json:"target"`
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal(input, &payload)
+		target := strings.TrimSpace(payload.Target)
+		if a.approvedScopes == nil {
+			a.approvedScopes = map[string]bool{}
+		}
+		if a.approvedScopes[target] {
+			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+		}
+		detail := target
+		if payload.Reason != "" {
+			detail += " (" + payload.Reason + ")"
+		}
+		if !a.confirmToolExecution(toolName, detail, "Expand authorized engagement scope") {
+			return &types.PermissionDecision{
+				Behavior: types.PermissionBehaviorDeny,
+				Message:  "operator declined scope expansion for " + target,
+			}, nil
+		}
+		a.approvedScopes[target] = true
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
+
+	// Honor explicit ask rules configured by the operator.
 	if result != nil && result.Behavior == types.PermissionBehaviorAsk &&
 		result.DecisionReason != nil && result.DecisionReason.Type == "rule" {
 		if !a.confirmToolExecution(toolName, string(input), result.Message) {
@@ -86,7 +113,6 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 }
 
-// extractCommandArg pulls the "command" field from a tool input payload.
 func extractCommandArg(input json.RawMessage) string {
 	var args struct {
 		Command string `json:"command"`
@@ -97,23 +123,30 @@ func extractCommandArg(input json.RawMessage) string {
 	return args.Command
 }
 
-// confirmToolExecution asks the user to approve a risky tool call. In
-// non-interactive (print) mode there is no one to ask, so it fails closed.
+// confirmToolExecution asks the operator to approve a risky tool call. In
+// non-interactive print mode it fails closed unless AutoApprove is set.
 func (a *App) confirmToolExecution(toolName, detail, reason string) bool {
-	if a.config != nil && a.config.PrintMode {
+	if a.config.PrintMode {
+		if a.config.AutoApprove || a.permissionManager.GetMode() == types.PermissionModeBypassPermissions {
+			return true
+		}
 		fmt.Fprintf(os.Stderr, "[permission] denied %s in non-interactive mode: %s\n", toolName, reason)
 		return false
 	}
+	if a.config.AutoApprove || a.permissionManager.GetMode() == types.PermissionModeBypassPermissions {
+		return true
+	}
 	preview := strings.TrimSpace(detail)
-	if len(preview) > 200 {
-		preview = preview[:200] + "…"
+	if len(preview) > 300 {
+		preview = preview[:300] + "..."
 	}
 	fmt.Fprintf(os.Stderr, "\n[permission] %s requires approval: %s\n  %s\nProceed? [y/N] ", toolName, reason, preview)
-	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	answer = strings.ToLower(strings.TrimSpace(answer))
+	line, _ := a.readLine()
+	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes"
 }
 
+// EnterPlanMode switches the session into plan permission mode.
 func (a *App) EnterPlanMode(ctx context.Context, goal string) error {
 	if a.permissionManager == nil {
 		return fmt.Errorf("permission manager is not configured")
@@ -126,19 +159,21 @@ func (a *App) EnterPlanMode(ctx context.Context, goal string) error {
 	return nil
 }
 
+// ExitPlanMode asks the operator to approve the plan and restores the mode.
 func (a *App) ExitPlanMode(ctx context.Context, planSummary string) (bool, error) {
 	planSummary = strings.TrimSpace(planSummary)
 	if planSummary == "" {
 		return false, fmt.Errorf("plan summary is required to exit plan mode")
 	}
-	if a.config.PrintMode {
+	if a.config.PrintMode && !a.config.AutoApprove {
 		return false, fmt.Errorf("cannot approve plan mode exit in non-interactive print mode")
 	}
-	fmt.Printf("\nApprove implementation plan?\n\n%s\n\nProceed? [y/N] ", planSummary)
-	var answer string
-	_, _ = fmt.Scanln(&answer)
-	if strings.ToLower(strings.TrimSpace(answer)) != "y" && strings.ToLower(strings.TrimSpace(answer)) != "yes" {
-		return false, nil
+	if !a.config.PrintMode {
+		fmt.Printf("\nApprove plan?\n\n%s\n\nProceed? [y/N] ", planSummary)
+		line, _ := a.readLine()
+		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
+			return false, nil
+		}
 	}
 	mode := a.prePlanMode
 	if mode == "" {
@@ -150,67 +185,11 @@ func (a *App) ExitPlanMode(ctx context.Context, planSummary string) (bool, error
 	return true, nil
 }
 
-func (a *App) EnterWorktree(path string) error {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return fmt.Errorf("worktree path is required")
+// readLine reads one line from the shared REPL reader when available so
+// buffered input is not lost between prompts.
+func (a *App) readLine() (string, error) {
+	if a.reader == nil {
+		return bufio.NewReader(os.Stdin).ReadString('\n')
 	}
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	if a.worktreeBase == "" {
-		a.worktreeBase = a.config.Cwd
-		if a.worktreeBase == "" {
-			a.worktreeBase, _ = filepath.Abs(".")
-		}
-	}
-	a.config.Cwd = absPath
-	if a.permissionManager != nil {
-		a.permissionManager.AddWorkingDirectory(absPath, types.SourceSession)
-	}
-	if a.queryEngine != nil {
-		a.queryEngine.SetCwd(absPath)
-	}
-	return nil
-}
-
-func (a *App) ExitWorktree(path string) error {
-	if a.worktreeBase != "" {
-		a.config.Cwd = a.worktreeBase
-		if a.queryEngine != nil {
-			a.queryEngine.SetCwd(a.worktreeBase)
-		}
-		a.worktreeBase = ""
-	}
-	return nil
-}
-
-func (a *App) runCronTask(ctx context.Context, task services.CronTask) error {
-	if strings.TrimSpace(task.AgentPrompt) == "" {
-		return nil
-	}
-	runner := a.newSubAgentRunner()
-	_, err := runner(ctx, "cron-agent", task.AgentPrompt)
-	return err
-}
-
-func (a *App) runGoalCommand(args string) string {
-	goal, shouldSet, action := state.ParseGoalCommand(args)
-	switch action {
-	case "clear":
-		a.goalManager.Clear()
-		return "Goal cleared."
-	case "status":
-		if current, ok := a.goalManager.Current(); ok {
-			return fmt.Sprintf("Active goal: %s (%s)", current.Text, current.Mode)
-		}
-		return "No active goal."
-	default:
-		if shouldSet {
-			a.goalManager.Set(goal)
-			return fmt.Sprintf("Goal set (%s mode): %s", goal.Mode, goal.Text)
-		}
-		return "Usage: /goal <description> (agent-judged), /goal keyword:<text>, /goal regex:<pattern>, /goal cmd:<command>, /goal status, /goal clear"
-	}
+	return a.reader.ReadString('\n')
 }

@@ -1,339 +1,161 @@
-<div align="center">
-
 # AutoPentest Go
 
-**An agentic security workspace for offensive security, red team operations, and security engineering.**
+**A pure-CLI red-team automation and authorized penetration-testing agent.**
 
-A single tool-using LLM runtime, delivered as both a Wails desktop app and a Cobra CLI — the agent inspects code, runs local tooling, preserves evidence, coordinates background agents, and drafts findings under a local permission model.
+AutoPentest Go drives real security tooling through a tool-using LLM runtime, keeps engagement state (assets, findings, evidence, reports) in a local SQLite workspace, and ships an embedded catalog of tool adapters that can be installed manually or selected together with the model in conversation. Two system-prompt templates are provided: an aggressive template for local/unrestricted models and a guarded template for commercial online models.
 
-[English](README.md)&nbsp;·&nbsp;[简体中文](README.zh-CN.md)
-
-[![CI](https://github.com/expiol/autopentest-go/actions/workflows/ci.yml/badge.svg)](https://github.com/expiol/autopentest-go/actions/workflows/ci.yml)
-![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
-![Interface](https://img.shields.io/badge/interface-Desktop%20%2B%20CLI-6f42c1)
-![Platform](https://img.shields.io/badge/platform-macOS%20·%20Windows%20·%20Linux-555)
-
-<img src="docs/images/desktop-timeline.png" alt="AutoPentest Go desktop — interactive security validation timeline" width="880" />
-
-</div>
+[English](README.md) · [简体中文](README.zh-CN.md)
 
 > [!WARNING]
-> AutoPentest Go executes commands and tools against real systems. You are responsible for how you use it and for complying with applicable law.
-
----
-
-## Table of contents
-
-- [Highlights](#highlights)
-- [Screenshots](#screenshots)
-- [Interfaces](#interfaces)
-- [Architecture](#architecture)
-- [Installation](#installation)
-- [Configuration](#configuration)
-- [Tooling model](#tooling-model)
-- [Development](#development)
-- [Project layout](#project-layout)
-- [Operational notes](#operational-notes)
+> AutoPentest Go executes commands and tools against real systems. Only test targets you are authorized to assess, and record the authorized scope in the engagement task.
 
 ## Highlights
 
-- **Reconnaissance orchestration** — drive local CLIs and MCP tools for asset discovery, service validation, crawling, and screenshot workflows.
-- **Attack-surface validation** — fold command output, web context, files, and LSP data into one interactive assessment loop.
-- **Secure code review** — read and edit repository files, search symbols, trace implementation paths, and summarize security impact.
-- **Incident triage** — collect context, preserve evidence, run repeatable checks, and keep investigation state across turns.
-- **Report drafting** — turn session context and evidence into clear technical findings.
-- **Governed execution** — every edit, external access, and tool call flows through a local permission model, sandbox policy, and audit log.
-- **Extensible by design** — load global skills from `~/.autopentest-go/skills/`, connect MCP servers, and manage local tool repositories.
+- **Red-team automation** — recon, fingerprinting, vulnerability validation, credential/AD enumeration, cloud/container auditing and reporting through one tool-calling loop.
+- **Embedded tool adapter catalog** — 40 common red-team tool packs with adapter guidance, install recipes, verify commands and safe usage patterns (`internal/catalog/catalog.json`).
+  - Manual selection: `autopentest tools list / show / install <name>`
+  - AI-assisted selection: in chat the model can call `search_tool_catalog` / `install_tool_pack` (with confirmation); or use `autopentest tools ai "<goal>"`.
+- **Two prompt templates**
+  - `aggressive` — for local/unrestricted models: direct offensive operator posture, no disclaimer padding, persistent enumeration of alternative techniques.
+  - `guarded` — for commercial online models (Claude/GPT/etc.): same goals, framed with authorization context, scope statements, approval gates before intrusive steps, conservative rates, evidence preservation and secret redaction.
+  - `auto` selects from endpoint/model; override with `--prompt-style`, config, or `/prompt`.
+- **Engagement workspace** — tasks, assets, findings, evidence, traffic, reports, activity timeline and exploration graph in `~/.autopentest-go/platform.db` (SQLite).
+- **Scope enforcement** — `http_request` rejects out-of-scope targets; `add_task_scope` requires operator confirmation.
+- **Permission model and audit** — permission modes, Bash safety checks, confirmation for risky actions, and plan mode.
+- **Reports** — Markdown/HTML reports, findings CSV and ZIP bundles.
+- **MCP** — inspect configured MCP servers (`autopentest mcp list|tools`).
 
-## Assessment workspace
+## Install
 
-The desktop app organizes everything around a **task** (one authorized engagement):
-
-| Page | Purpose |
-| --- | --- |
-| Overview | task/asset/finding/pending-approval counters, severity mix, recent work |
-| Tasks | create, start, pause, resume, stop engagements |
-| Task detail | overview, activity stream, exploration graph, findings, assets, traffic, approvals, reports, evidence |
-| Findings | cross-task triage, edit, export |
-| Assets | discovered domains/IPs/URLs/services, deduplicated |
-| Traffic | built-in HTTP/HTTPS recording proxy, per-task/host search, request replay |
-| Approvals | human decision queue for high-risk tool calls |
-| Reports | one-click Markdown / HTML engagement reports |
-| Chat | live agent session with streaming text, tool cards and approval cards |
-| Models | reusable model profiles (provider/endpoint/key/model), per-task binding |
-
-Agents write results back through the `report_finding`, `insert_assets`, `list_findings`,
-`list_assets` and `record_fact` tools instead of leaving them in the transcript only. Tasks run
-unattended up to a bounded number of turns; the agent calls `goal_met` to finish.
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/refactor/dashboard.png" alt="Overview" /><br /><sub><b>Overview</b> — tasks, assets, findings, approvals, severity mix.</sub></td>
-    <td width="50%"><img src="docs/images/refactor/task-detail.png" alt="Task detail" /><br /><sub><b>Task detail</b> — activity stream, exploration graph, severity mix.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/images/refactor/findings.png" alt="Findings" /><br /><sub><b>Findings</b> — cross-task triage and editing.</sub></td>
-    <td width="50%"><img src="docs/images/refactor/chat.png" alt="Chat" /><br /><sub><b>Chat</b> — streaming replies, tool cards, approval cards.</sub></td>
-  </tr>
-</table>
-
-## Screenshots
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/desktop-chat.png" alt="Session workspace" /><br />
-      <sub><b>Session workspace</b> — slash-command workflows, streaming responses, and session history.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/desktop-evidence.png" alt="Evidence drawer" /><br />
-      <sub><b>Evidence drawer</b> — findings captured mid-run with severity, source, and confidence.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/desktop-permissions.png" alt="Permission and sandbox modes" /><br />
-      <sub><b>Permission &amp; sandbox control</b> — approval modes, sandbox scope, and high-risk confirmation.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/desktop-mcp.png" alt="MCP server management" /><br />
-      <sub><b>MCP servers</b> — connect Model Context Protocol servers that inject tools into every session.</sub>
-    </td>
-  </tr>
-</table>
-
-## Interfaces
-
-AutoPentest Go ships two front ends over one shared runtime, so behavior, permissions, and persistence stay consistent whether you work in a window or a terminal.
-
-### Desktop app
-
-Built with [Wails](https://wails.io/) and a Vite-bundled vanilla TypeScript/JS frontend (no UI framework). It supports persistent chat sessions, streaming responses, attachments, permission prompts, evidence capture, memory management, token-usage views, cron tasks, MCP servers, and tool-repository management.
-
-```bash
-# Development (hot reload)
-cd frontend && npm install && cd ..
-wails dev            # or: make desktop-dev
-
-# Production package
-wails build          # or: make desktop-build
-```
-
-### CLI
-
-The CLI lives in `cmd/cli` and supports both interactive and non-interactive (`--print`) modes.
-
-```bash
-make cli
-./autopentest-go --help
-```
-
-```text
-Usage:
-  autopentest [flags] [prompt]
-  autopentest [command]
-
-Available Commands:
-  completion  Generate the autocompletion script for the specified shell
-  help        Help about any command
-  mcp         MCP server management
-  version     Print version information
-
-Flags:
-  -d, --debug                    Enable debug mode
-  -m, --model string             Model to use (e.g., claude-sonnet-4-20250514 or gpt-4o)
-      --permission-mode string   Permission mode (default, acceptEdits, bypassPermissions)
-  -p, --print                    Print mode (non-interactive)
-      --provider string          API provider to use (anthropic, openai)
-  -v, --verbose                  Enable verbose output
-```
-
-Examples:
-
-```bash
-# Start an interactive session
-./autopentest-go
-
-# Run a single prompt and print the result
-./autopentest-go -p "Review this repository for command-injection risks"
-
-# Select provider and model
-./autopentest-go --provider openai --model gpt-4o -p "Summarize the exposed attack surface"
-
-# Inspect configured MCP servers
-./autopentest-go mcp list
-
-# Workspace (headless)
-./autopentest-go workspace task list
-./autopentest-go workspace task create --goal "Assess example.com" --scope example.com
-./autopentest-go workspace finding list --task tsk_xxx
-./autopentest-go workspace report generate tsk_xxx --format markdown --out report.md
-```
-
-## Architecture
-
-The agent loop keeps model interaction separate from tool execution. Hosts (desktop and CLI) own UI and session behavior, while shared services handle permissions, compaction, MCP, plugins, worktrees, notifications, and persistence.
-
-```text
-             Desktop UI (Wails)          CLI / headless (Cobra)
-                      \                    /
-                       \                  /
-                    ┌────────────────────────┐
-                    │   internal/agentloop    │  model calls · streaming ·
-                    │  shared turn engine     │  tool-use extraction ·
-                    └────────────────────────┘  schema conversion · stop hooks
-                                 │
-      ┌───────────────┬──────────┼───────────┬────────────────┐
-      ▼               ▼          ▼           ▼                ▼
- internal/api    internal/tools  internal/  internal/desktop  internal/memory
- Anthropic &     Bash · files ·  services   sessions ·        SQLite/FTS/vector
- OpenAI-compat   search · web ·  execution· settings ·        memory · evidence ·
- clients         LSP · skills ·  compaction permissions ·     redaction
-                 tasks           · MCP ·    memory · events
-                                 plugins ·
-                                 cron · OAuth
-```
-
-## Installation
-
-### Prerequisites
-
-- **Go** 1.26+
-- **Node.js** (for desktop builds)
-- **Wails CLI** (for desktop builds) — `go install github.com/wailsapp/wails/v2/cmd/wails@latest`
-- An **Anthropic** or **OpenAI-compatible** API key
-
-### Build from source
+Requires **Go 1.26+** and an Anthropic / OpenAI-compatible / local model endpoint.
 
 ```bash
 git clone https://github.com/expiol/autopentest-go.git
 cd autopentest-go
-make cli
+make cli            # produces ./autopentest
+# or
+go install ./cmd/cli
 ```
 
-Run without building:
+## Quick start
 
 ```bash
-go run ./cmd/cli --help
+# 1. Configure a profile (Anthropic / OpenAI-compatible / local vLLM, Ollama, LM Studio)
+autopentest config set --profile local \
+  --provider openai --base-url http://127.0.0.1:11434/v1 \
+  --model qwen2.5-coder --prompt-style auto --default
+# Hosted commercial example
+autopentest config set --profile cloud \
+  --provider anthropic --model claude-sonnet-4-20250514 \
+  --api-key "$ANTHROPIC_API_KEY" --default
+
+# 2. Browse and install tool adapters
+autopentest tools list --category web
+autopentest tools show nuclei
+autopentest tools install nuclei httpx ffuf
+autopentest tools install nuclei --run --yes   # also run the package-manager recipe
+
+# 3. Create an authorized task and bind a session
+autopentest task create --goal "Assess external attack surface of example.com" --scope example.com
+autopentest --task tsk_xxx                      # interactive session
+
+# 4. Non-interactive
+autopentest -p --task tsk_xxx "Enumerate subdomains and live web hosts, then validate high-value issues"
+
+# 5. AI-assisted adapter selection
+autopentest tools ai "external web assessment: subdomains, live hosts, vuln validation" --limit 5 --run
+
+# 6. Reports
+autopentest report generate tsk_xxx --format markdown --out report.md
+autopentest report bundle tsk_xxx --out task.zip
 ```
 
-## Configuration
+## Prompt templates
 
-Configure the runtime through the desktop settings UI, environment variables, or project-level config. The desktop **Model access** panel keeps provider, endpoint, model, and the tool-turn policy in one place.
+```bash
+autopentest prompt styles                       # explanations + auto-selection rules
+autopentest prompt show --style aggressive      # preview unrestricted/local template
+autopentest prompt show --style guarded         # preview online-model protective template
+autopentest --prompt-style guarded -p "..."     # one-shot override
+```
 
-<div align="center">
-  <img src="docs/images/desktop-provider.png" alt="Model access / LLM provider settings" width="820" />
-</div>
+Auto-selection (`prompt-style=auto`):
 
-### Environment variables
-
-| Variable | Purpose |
+| Condition | Template |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | Anthropic API key |
-| `ANTHROPIC_BASE_URL` | Custom Anthropic-compatible endpoint |
-| `OPENAI_API_KEY` | OpenAI or OpenAI-compatible API key |
-| `OPENAI_BASE_URL` | OpenAI-compatible endpoint |
-| `OPENAI_MODEL` | Default OpenAI-compatible model |
-| `AUTOPENTEST_MODEL` | Default model override |
-| `API_PROVIDER`, `LLM_PROVIDER`, `AI_PROVIDER` | Provider selection |
-| `AUTOPENTEST_PERMISSION_MODE` | Tool permission mode |
-| `AUTOPENTEST_VERBOSE`, `AUTOPENTEST_DEBUG` | Runtime diagnostics |
-| `AUTOPENTEST_HOME` | Unified application-home override; defaults to `~/.autopentest-go` |
+| `localhost` / `127.0.0.1` / `ollama` / `vllm` / `LM Studio` endpoints | `aggressive` |
+| Custom OpenAI-compatible endpoints | `aggressive` |
+| Hosted Anthropic / OpenAI / Bedrock / Vertex models | `guarded` |
+| Explicit `--prompt-style` or config | explicit value wins |
 
-### Project overrides
+## CLI commands
 
-After running `/init`, project-level overrides are stored at
-`~/.autopentest-go/projects/<project-id>/project.json`. No runtime state is
-written into the working repository:
+| Command | Purpose |
+| --- | --- |
+| `autopentest [prompt]` | Interactive REPL (optionally with an initial prompt) |
+| `autopentest -p "..."` | Non-interactive single run; `--json` emits JSON events |
+| `autopentest config show/set/use/profiles` | Manage config and provider profiles |
+| `autopentest tools list/search/show/install/uninstall/ai` | Browse/install tool adapters |
+| `autopentest task list/create/show/scope` | Manage engagement tasks and scope |
+| `autopentest finding list` / `asset list` | Inspect findings and assets |
+| `autopentest report generate/bundle/findings-csv` | Generate/export reports |
+| `autopentest stats` | Workspace counters |
+| `autopentest prompt show/styles` | Inspect the two prompt templates |
+| `autopentest doctor` | Check environment, config, adapters and binaries |
+| `autopentest mcp list/tools` | Inspect MCP servers |
 
-```json
-{
-  "model": "claude-sonnet-4-20250514",
-  "permissionMode": "default",
-  "allowedTools": ["Read", "Grep", "Glob", "Bash", "WebFetch"],
-  "ignorePatterns": ["frontend/node_modules", "frontend/dist"]
-}
-```
+### Common flags
 
-All application-owned state is stored under `~/.autopentest-go/`:
+`--profile`, `--provider`, `--base-url`, `--api-key`, `--model`, `--prompt-style`, `--workflow`, `--permission-mode`, `--max-turns`, `--task`, `--session-id`, `--yes`, `-p/--print`, `--json`, `-v/--verbose`.
+
+### REPL slash commands
+
+`/help`, `/status`, `/model`, `/profile`, `/prompt`, `/mode`, `/permissions`, `/tools`, `/task`, `/finding`, `/report`, `/goal`, `/stats`, `/doctor`, `/clear`, `/exit`.
+
+## Configuration and layout
+
+Runtime data lives under `~/.autopentest-go/`:
 
 ```text
 ~/.autopentest-go/
-├── settings.json                 desktop settings
-├── config.json                   CLI / API configuration
-├── usage.db                      sessions, memory, and evidence
-├── audit.log                     audit events
-├── skills/                       enabled global Skills
-├── disabled-skills/              disabled Skills
-├── tool-repos/                   security-tool repositories
-├── plugins/                      global plugins
-├── plugin-cache/                 plugin cache
-├── tasks/                        background-task output
-├── rules/global.md               global rules
-├── projects/<project-id>/        project config, MCP, rules, and plugins
-├── worktrees/<project-id>/       managed Git worktrees
-└── legacy/                       preserved migrated data
+├── config.json          provider profiles and CLI config (0600)
+├── platform.db          engagement workspace: tasks/assets/findings/evidence/traffic/reports/activity
+├── settings.json         legacy settings (kept for migration compatibility)
+├── skills/              installed tool adapter SKILL.md files
+├── tools/installed.json adapter installation state
+├── tools/catalog.d/     custom adapter packs (optional *.json)
+└── scratchpad/          managed temporary directory
 ```
 
-Legacy XDG/macOS paths and project-local `.autopentest-go/`, `.autopentest/`,
-`.agents/skills/`, `.agents/tool-repos/`, `.mcp.json`, and
-`.claude/worktrees/` are migrated into the unified home at startup.
+Environment variables: `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`, `AUTOPENTEST_MODEL`, `AUTOPENTEST_PROMPT_STYLE`, `AUTOPENTEST_HOME`.
 
-## Tooling model
+## Architecture
 
-AutoPentest Go is not a single scanner. It is a controlled agent runtime that can compose multiple security and engineering tools.
+```text
+cmd/cli/                 Cobra entry + subcommands (config/tools/task/report/prompt/doctor/mcp)
+internal/
+  cli/                   REPL, print mode, permission prompts, slash commands, diagnostics
+  prompt/                two prompt templates and auto-selection
+  catalog/               embedded adapter catalog, install state and SKILL.md rendering
+  query/                 model <-> tool turn loop
+  agentloop/             single-turn model call and stop hooks
+  api/                   Anthropic / OpenAI-compatible provider clients
+  tools/                 built-in tools + workspace tools + catalog tools
+  platform/              engagement workspace domain (tasks/assets/findings/evidence/reports/graph)
+  settings/              config.json and provider profiles
+  services/              tool execution, result truncation, MCP
+  state/ hooks/ tasks/   goal stop-guard, hooks, background sub-tasks
+  utils/ storage/ types/ permissions, shell safety, filesystem layout, shared types
+docs/ARCHITECTURE.md     design decisions and open-source references
+```
 
-Built-in tools include:
-
-- Shell execution through `Bash`
-- File read, write, edit, glob, and grep tools
-- Web fetch and context retrieval
-- LSP-backed symbol and diagnostics support
-- Todo, task, background-agent, and cron tools
-- Skill discovery and execution
-- MCP tools exposed as `mcp__*`
-
-Skills live in `~/.autopentest-go/skills/`. Tool repositories live in
-`~/.autopentest-go/tool-repos/` and can be converted into reusable local
-skills available across projects.
+The design references ARTEX (exploration graph and scope model), PentAGI (autonomous pentest agent orchestration), HexStrike AI (tool adapter catalog), the ProjectDiscovery toolchain, and CLI agent runtimes such as Claude Code / opencode (tool-calling and permission model). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development
 
-The root Wails package embeds `frontend/dist`, so fresh clones can run the backend checks without building desktop assets first:
-
 ```bash
-make build     # build Go CLI/library packages
-make test      # run tests that work without frontend/dist
-make check     # fmt-check + vet + lint + test (full local gate)
+make build      # go build ./cmd/... ./internal/...
+make test       # full test suite
+make check      # fmt-check + vet + test
+make race       # race detector
 ```
-
-To verify every Go package including the root desktop package, build the frontend assets first:
-
-```bash
-make test-all  # frontend-build, then go test ./...
-```
-
-Continuous integration runs build, tests (with coverage), the race detector, and `golangci-lint` on every push and pull request.
-
-## Project layout
-
-```text
-app.go, main.go        Wails desktop entry points
-cmd/cli/               Cobra CLI entry point
-internal/platform/     workspace domain (tasks/assets/findings/evidence/approvals/traffic/reports/activity/graph)
-frontend/src/pages/    Vue 3 pages (overview/tasks/findings/assets/traffic/approvals/reports/chat/settings)
-internal/agentloop/    shared turn engine
-internal/api/          model provider clients
-internal/tools/        built-in tool implementations
-internal/services/     execution, MCP, plugins, cron, OAuth, worktrees
-internal/desktop/      desktop service layer
-internal/query/        CLI/headless conversation loop
-internal/memory/       memory, evidence, retrieval, redaction
-frontend/              Wails/Vite desktop frontend
-frontend/wailsjs/      generated Wails bindings
-.agents/               optional skills and tool metadata
-```
-
-## Operational notes
-
-AutoPentest Go is built as a red-team / offensive security workspace: attack-surface validation, penetration testing, defensive engineering, code review, and incident response. Keep the permission model and sandbox enabled unless you fully understand the impact of disabling them, and retain the audit log as part of your operational records.

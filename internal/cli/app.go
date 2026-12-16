@@ -1,3 +1,5 @@
+// Package cli wires the pure-CLI red-team runtime: settings, provider client,
+// engagement workspace, tool catalog, permission model and the agent loop.
 package cli
 
 import (
@@ -11,466 +13,434 @@ import (
 	"syscall"
 
 	"autopentest-go/internal/api"
-	"autopentest-go/internal/commands"
+	"autopentest-go/internal/catalog"
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/platform"
+	"autopentest-go/internal/prompt"
 	"autopentest-go/internal/query"
-	"autopentest-go/internal/services"
+	"autopentest-go/internal/settings"
 	"autopentest-go/internal/state"
 	"autopentest-go/internal/storage"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/tools"
 	"autopentest-go/internal/types"
-	"autopentest-go/internal/ui"
 	"autopentest-go/internal/utils"
 )
 
-// App represents the CLI application.
-type App struct {
-	config            *Config
-	registry          *commands.Registry
-	toolRegistry      *tools.Registry
-	queryEngine       *query.QueryEngine
-	apiClient         *api.Client
-	taskManager       *tasks.Manager
-	goalManager       *state.GoalManager
-	hookRegistry      *hooks.Registry
-	worktreeMgr       *services.WorktreeManager
-	cronScheduler     *services.CronScheduler
-	platform          *platform.Service
-	permissionManager *utils.PermissionManager
-	planMode          bool
-	prePlanMode       types.PermissionMode
-	worktreeBase      string
-	analytics         *services.AnalyticsService
-	notifier          services.TerminalNotification
-	notifyChannel     string
-	ctx               context.Context
-	cancel            context.CancelFunc
-	initialPrompt     string
-	version           string
-}
-
-// Config holds CLI configuration.
+// Config holds CLI runtime options (flags + derived configuration).
 type Config struct {
 	Debug          bool
 	Verbose        bool
 	PrintMode      bool
+	JSON           bool
+	Profile        string
 	Provider       string
+	BaseURL        string
+	APIKey         string
 	Model          string
+	PromptStyle    string
+	Workflow       string
 	PermissionMode string
 	Cwd            string
 	MaxTurns       int
-	APIKey         string
-	BaseURL        string
-	// SessionID binds the engagement workspace tools to a chat session when the
-	// CLI is driven by an external orchestrator. Empty disables the platform
-	// tools' session-bound task resolution.
-	SessionID string
+	TaskID         string
+	SessionID      string
+	AutoApprove    bool
 }
 
-// NewApp creates a new CLI application.
-func NewApp(config *Config, version string) *App {
-	ctx, cancel := context.WithCancel(context.Background())
+// App is the long-lived CLI session.
+type App struct {
+	config  *Config
+	version string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	reader  *bufio.Reader
 
+	settings  *settings.Config
+	effective settings.Effective
+	style     prompt.Style
+	styleWhy  string
+
+	apiClient    *api.Client
+	queryEngine  *query.QueryEngine
+	toolRegistry *tools.Registry
+	catalog      *catalog.Manager
+	platform     *platform.Service
+	task         *platform.Task
+	taskManager  *tasks.Manager
+	goalManager  *state.GoalManager
+	hookRegistry *hooks.Registry
+
+	permissionManager *utils.PermissionManager
+	planMode          bool
+	prePlanMode       types.PermissionMode
+	approvedScopes    map[string]bool
+	sessionID         string
+}
+
+// NewApp constructs an uninitialized CLI app.
+func NewApp(cfg *Config, version string) *App {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &App{
-		config:  config,
+		config:  cfg,
+		version: version,
 		ctx:     ctx,
 		cancel:  cancel,
-		version: version,
+		reader:  bufio.NewReader(os.Stdin),
 	}
 }
 
-// Initialize sets up all application components.
+// Initialize loads configuration, workspace state and builds the agent engine.
 func (a *App) Initialize() error {
 	layout := storage.Current()
-	if err := storage.MigrateLegacyGlobal(layout); err != nil {
-		return fmt.Errorf("failed to migrate legacy storage: %w", err)
+	if err := layout.Ensure(); err != nil {
+		return fmt.Errorf("prepare %s: %w", layout.Home, err)
 	}
-	// Get current working directory
+	if err := storage.MigrateLegacyGlobal(layout); err != nil {
+		return fmt.Errorf("migrate legacy storage: %w", err)
+	}
+
 	cwd := a.config.Cwd
 	if cwd == "" {
 		var err error
 		cwd, err = os.Getwd()
 		if err != nil {
-			return fmt.Errorf("failed to get working directory: %w", err)
+			return fmt.Errorf("get working directory: %w", err)
 		}
 	}
+	a.config.Cwd = cwd
 	if err := storage.MigrateLegacyProject(layout, cwd); err != nil {
-		return fmt.Errorf("failed to migrate legacy project storage: %w", err)
+		return fmt.Errorf("migrate legacy project storage: %w", err)
 	}
 
-	// Initialize command registry
-	a.registry = commands.NewRegistry()
-	a.registerCommands()
-
-	// Initialize tool registry. NewToolRegistry registers the full canonical
-	// tool set, matching the Desktop service exactly.
-	a.toolRegistry = tools.NewToolRegistry()
-
-	// Initialize analytics (console sink, opt-in via env) and terminal notifier.
-	a.analytics = services.GetAnalytics()
-	if services.AnalyticsEnabledFromEnv() {
-		a.analytics.AttachSink(services.NewConsoleAnalyticsSink("[analytics]"))
-	} else {
-		a.analytics.SetEnabled(false)
+	cfg, err := settings.Load()
+	if err != nil {
+		return err
 	}
-	a.notifier = &services.DefaultTerminalNotification{}
-	a.notifyChannel = services.NotifyChannelFromEnv()
-	a.analytics.LogEvent("cli_start", services.EventMetadata{"version": a.version})
+	a.settings = cfg
 
-	// Initialize API client
-	a.apiClient = api.NewClient(api.Config{
-		Provider: a.config.Provider,
-		APIKey:   a.config.APIKey,
-		BaseURL:  a.config.BaseURL,
-	})
+	if err := a.reloadRuntime(); err != nil {
+		return err
+	}
 
-	// Initialize the task manager and register the Agent tool so the main loop
-	// can delegate focused work to sub-agents. The runner builds a sub-agent
-	// QueryEngine with an agent-filtered tool set (no Agent tool, no recursion).
 	a.taskManager = tasks.NewManager(types.NewAppStateStore())
 	a.goalManager = state.NewGoalManager()
 	a.goalManager.SetEvaluator(a.evaluateGoalCompletion)
 	a.hookRegistry = hooks.NewRegistry()
 	a.hookRegistry.Register(hooks.HookEventStop, state.NewGoalStopHook(a.goalManager))
-	a.worktreeMgr = services.NewWorktreeManager("")
+
+	a.catalog, err = catalog.NewManager()
+	if err != nil {
+		return fmt.Errorf("load tool catalog: %w", err)
+	}
 	a.permissionManager = utils.NewPermissionManager()
-	a.permissionManager.SetMode(toCLIPermissionMode(a.config.PermissionMode))
-	a.permissionManager.AddWorkingDirectory(cwd, types.SourceCliArg)
-	a.cronScheduler = services.NewCronScheduler(layout.ScheduledTasksFile, a.runCronTask)
-	_ = a.cronScheduler.Start()
-	a.platform = openCLIPlatform(layout.PlatformFile)
+	a.permissionManager.AddWorkingDirectory(a.config.Cwd, types.SourceCliArg)
+	a.applyPermissionMode()
+
+	if strings.TrimSpace(a.config.SessionID) != "" {
+		a.sessionID = a.config.SessionID
+	} else {
+		a.sessionID = utils.GeneratePrefixedID("session_")
+	}
+	if a.platform, err = openPlatform(layout.PlatformFile); err != nil {
+		// Workspace is optional; the CLI still runs without it.
+		a.platform = nil
+	} else if a.config.TaskID != "" {
+		if err := a.bindTask(a.config.TaskID); err != nil {
+			return err
+		}
+	}
+	return a.rebuildEngine()
+}
+
+// reloadRuntime resolves effective provider/model/prompt settings and rebuilds
+// the API client.
+func (a *App) reloadRuntime() error {
+	eff := a.settings.Resolve(settings.Overrides{
+		Profile:     a.config.Profile,
+		Provider:    a.config.Provider,
+		BaseURL:     a.config.BaseURL,
+		APIKey:      a.config.APIKey,
+		Model:       a.config.Model,
+		PromptStyle: a.config.PromptStyle,
+	})
+	provider := api.ResolveProvider(eff.Provider)
+	eff.Provider = provider
+	if eff.BaseURL == "" {
+		switch provider {
+		case api.ProviderOpenAI:
+			eff.BaseURL = api.DefaultOpenAIBaseURL
+		case api.ProviderAnthropic:
+			eff.BaseURL = api.DefaultAnthropicBaseURL
+		}
+	}
+	if eff.Model == "" {
+		eff.Model = api.DefaultModelForProvider(provider)
+	}
+	style, why := prompt.ResolveStyle(eff.PromptStyle, provider, eff.BaseURL, eff.Model)
+	a.effective = eff
+	a.style = style
+	a.styleWhy = why
+	a.apiClient = api.NewClient(api.Config{
+		Provider: provider,
+		APIKey:   eff.APIKey,
+		BaseURL:  eff.BaseURL,
+	})
+	if a.config.PromptStyle != "" {
+		a.settings.PromptStyle = a.config.PromptStyle
+	}
+	if a.config.Workflow != "" {
+		a.settings.Workflow = a.config.Workflow
+	}
+	if a.config.PermissionMode != "" {
+		a.settings.PermissionMode = a.config.PermissionMode
+	}
+	if a.config.MaxTurns > 0 {
+		a.settings.MaxTurns = a.config.MaxTurns
+	}
+	return nil
+}
+
+// rebuildEngine re-registers tools and creates a fresh query engine from the
+// current runtime settings.
+func (a *App) rebuildEngine() error {
+	a.toolRegistry = tools.NewToolRegistry()
 	tools.RegisterHostTools(a.toolRegistry, a.hostTools())
 
-	// Initialize query engine
-	queryConfig := query.QueryEngineConfig{
-		Cwd:          cwd,
-		Tools:        a.toolRegistry.List(),
-		MaxTurns:     a.config.MaxTurns,
-		APIClient:    a.apiClient,
-		APIProvider:  a.config.Provider,
-		HookRegistry: a.hookRegistry,
-		CanUseTool:   a.canUseTool,
+	workflow := a.settings.Workflow
+	if workflow == "" {
+		workflow = "attack"
+	}
+	maxTurns := a.settings.MaxTurns
+	if maxTurns <= 0 {
+		maxTurns = 100
+	}
+	taskCtx := query.PromptTaskContext{InstalledTools: a.installedTools()}
+	if a.task != nil {
+		taskCtx.TaskID = a.task.ID
+		taskCtx.Goal = a.task.Goal
+		taskCtx.Scope = append([]string(nil), a.task.Scope...)
+	}
+	catalogSummary := ""
+	if a.catalog != nil {
+		catalogSummary = a.catalog.Catalog().CatalogSummary()
+	}
+	a.queryEngine = query.NewQueryEngine(query.QueryEngineConfig{
+		Cwd:                a.config.Cwd,
+		Tools:              a.toolRegistry.List(),
+		MaxTurns:           maxTurns,
+		APIClient:          a.apiClient,
+		APIProvider:        a.effective.Provider,
+		APIBaseURL:         a.effective.BaseURL,
+		HookRegistry:       a.hookRegistry,
+		CanUseTool:         a.canUseTool,
+		SessionID:          a.sessionID,
+		PromptStyle:        string(a.style),
+		WorkflowMode:       workflow,
+		TaskContext:        taskCtx,
+		CatalogSummary:     catalogSummary,
+		UserSpecifiedModel: a.effective.Model,
 		GetAppState: func() *types.AppState {
-			appState := &types.AppState{MainLoopModel: a.config.Model}
+			appState := &types.AppState{MainLoopModel: a.effective.Model}
 			if a.permissionManager != nil {
 				appState.ToolPermissionContext = a.permissionManager.GetContext()
 			}
 			return appState
 		},
-	}
-
-	if a.config.Model != "" {
-		queryConfig.UserSpecifiedModel = a.config.Model
-	}
-
-	a.queryEngine = query.NewQueryEngine(queryConfig)
-
+	})
 	return nil
 }
 
-// askUserQuestion prompts the user on the terminal and returns their answer.
-// In print (non-interactive) mode it returns an error so the agent learns the
-// question could not be answered rather than blocking on stdin.
-func (a *App) askUserQuestion(ctx context.Context, question string, suggestions []string) (string, error) {
-	if a.config.PrintMode {
-		return "", fmt.Errorf("running in non-interactive print mode")
+func (a *App) catalogSummary() string {
+	if a.catalog == nil {
+		return ""
 	}
+	return a.catalog.Catalog().CatalogSummary()
+}
 
-	fmt.Printf("\n%s\n", question)
-	if len(suggestions) > 0 {
-		fmt.Printf("Suggestions: %s\n", strings.Join(suggestions, " | "))
+func (a *App) installedTools() []string {
+	if a.catalog == nil {
+		return nil
 	}
-	fmt.Print("> ")
+	return a.catalog.InstalledNames()
+}
 
-	type readResult struct {
-		text string
-		err  error
+func (a *App) applyPermissionMode() {
+	mode := a.config.PermissionMode
+	if mode == "" {
+		mode = a.settings.PermissionMode
 	}
-	resultCh := make(chan readResult, 1)
-	go func() {
-		reader := bufio.NewReader(os.Stdin)
-		line, err := reader.ReadString('\n')
-		resultCh <- readResult{text: strings.TrimSpace(line), err: err}
-	}()
+	a.permissionManager.SetMode(parsePermissionMode(mode))
+}
 
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case res := <-resultCh:
-		if res.err != nil && res.text == "" {
-			return "", fmt.Errorf("failed to read answer: %w", res.err)
-		}
-		return res.text, nil
+func parsePermissionMode(mode string) types.PermissionMode {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "acceptedits", "accept-edits":
+		return types.PermissionModeAcceptEdits
+	case "bypasspermissions", "bypass-permissions", "yolo":
+		return types.PermissionModeBypassPermissions
+	case "dontask", "dont-ask":
+		return types.PermissionModeDontAsk
+	case "plan":
+		return types.PermissionModePlan
+	default:
+		return types.PermissionModeDefault
 	}
 }
 
-// hostTools assembles the host-injected tool dependencies for the CLI session.
+// bindTask loads a task and associates this session with it.
+func (a *App) bindTask(taskID string) error {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		a.task = nil
+		return nil
+	}
+	if a.platform == nil {
+		return fmt.Errorf("workspace database is unavailable")
+	}
+	task, err := a.platform.Store().GetTask(context.Background(), taskID)
+	if err != nil {
+		return fmt.Errorf("load task %s: %w", taskID, err)
+	}
+	if err := a.platform.Store().SetTaskSession(context.Background(), task.ID, a.sessionID); err != nil {
+		return err
+	}
+	if task.Status == platform.TaskQueued || task.Status == platform.TaskPaused {
+		_, _ = a.platform.Store().SetTaskStatus(context.Background(), task.ID, platform.TaskRunning)
+	}
+	a.task = &task
+	a.config.TaskID = task.ID
+	return nil
+}
+
+func openPlatform(path string) (*platform.Service, error) {
+	store, err := platform.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return platform.NewService(store), nil
+}
+
 func (a *App) hostTools() tools.HostTools {
 	return tools.HostTools{
 		TaskManager:    a.taskManager,
 		SubAgentRunner: a.newSubAgentRunner(),
 		AskUser:        a.askUserQuestion,
 		PlanController: a,
-		Worktrees:      a.worktreeMgr,
-		WorktreeCtl:    a,
-		Cron:           a.cronScheduler,
+		Catalog:        a.catalog,
 		Platform:       a.platform,
-		SessionID:      a.config.SessionID,
+		SessionID:      a.sessionID,
 	}
 }
 
-// openCLIPlatform opens the engagement workspace database, degrading to nil so
-// a locked or read-only home never prevents CLI startup. Without a workspace
-// the platform tools simply do not register.
-func openCLIPlatform(path string) *platform.Service {
-	store, err := platform.Open(path)
-	if err != nil {
-		return nil
-	}
-	return platform.NewService(store)
-}
-
-// newSubAgentRunner builds an AgentRunner that runs a sub-agent prompt in a
-// dedicated QueryEngine using an agent-filtered tool set (no Agent tool, so the
-// sub-agent cannot recurse). Only the final consolidated text is returned.
 func (a *App) newSubAgentRunner() tools.AgentRunner {
-	return func(ctx context.Context, agentType, prompt string) (string, error) {
-		subAgentTools := tools.SubAgentTools(a.hostTools(), agentType)
-
-		cwd := a.config.Cwd
-		if cwd == "" {
-			cwd, _ = os.Getwd()
+	return func(ctx context.Context, agentType, agentPrompt string) (string, error) {
+		subTools := tools.SubAgentTools(a.hostTools(), agentType)
+		taskCtx := query.PromptTaskContext{InstalledTools: a.installedTools()}
+		if a.task != nil {
+			taskCtx.TaskID = a.task.ID
+			taskCtx.Goal = a.task.Goal
+			taskCtx.Scope = append([]string(nil), a.task.Scope...)
 		}
-
 		engine := query.NewQueryEngine(query.QueryEngineConfig{
-			Cwd:                cwd,
-			Tools:              subAgentTools,
-			MaxTurns:           a.config.MaxTurns,
+			Cwd:                a.config.Cwd,
+			Tools:              subTools,
+			MaxTurns:           a.settings.MaxTurns,
 			APIClient:          a.apiClient,
-			APIProvider:        a.config.Provider,
-			UserSpecifiedModel: a.config.Model,
+			APIProvider:        a.effective.Provider,
+			APIBaseURL:         a.effective.BaseURL,
 			HookRegistry:       a.hookRegistry,
 			CanUseTool:         a.canUseTool,
+			SessionID:          a.sessionID,
+			PromptStyle:        string(a.style),
+			WorkflowMode:       a.settings.Workflow,
+			TaskContext:        taskCtx,
+			CatalogSummary:     a.catalogSummary(),
+			AppendSystemPrompt: prompt.SubAgentPrompt,
+			UserSpecifiedModel: a.effective.Model,
 			GetAppState: func() *types.AppState {
-				return &types.AppState{MainLoopModel: a.config.Model}
+				appState := &types.AppState{MainLoopModel: a.effective.Model}
+				if a.permissionManager != nil {
+					appState.ToolPermissionContext = a.permissionManager.GetContext()
+				}
+				return appState
 			},
 		})
-
-		return engine.RunToCompletion(ctx, prompt)
+		return engine.RunToCompletion(ctx, agentPrompt)
 	}
 }
 
-// Run starts the application.
-func (a *App) Run(initialPrompt string) error {
-	a.initialPrompt = initialPrompt
+func (a *App) askUserQuestion(ctx context.Context, question string, suggestions []string) (string, error) {
+	if a.config.PrintMode {
+		return "", fmt.Errorf("running in non-interactive print mode")
+	}
+	fmt.Printf("\n%s\n", question)
+	if len(suggestions) > 0 {
+		fmt.Printf("Suggestions: %s\n", strings.Join(suggestions, " | "))
+	}
+	fmt.Print("> ")
+	type result struct {
+		text string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := a.reader.ReadString('\n')
+		ch <- result{text: strings.TrimSpace(line), err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.err != nil && res.text == "" {
+			return "", res.err
+		}
+		return res.text, nil
+	}
+}
 
-	// Setup signal handling
+// hostToolsForCatalog returns host tools without platform binding; used by CLI
+// subcommands that do not start a model session.
+func (a *App) CatalogManager() *catalog.Manager { return a.catalog }
+func (a *App) Settings() *settings.Config       { return a.settings }
+func (a *App) Effective() settings.Effective    { return a.effective }
+func (a *App) PromptStyle() (prompt.Style, string) {
+	return a.style, a.styleWhy
+}
+func (a *App) APIClient() *api.Client      { return a.apiClient }
+func (a *App) Platform() *platform.Service { return a.platform }
+func (a *App) SessionID() string           { return a.sessionID }
+func (a *App) Task() *platform.Task        { return a.task }
+func (a *App) Version() string             { return a.version }
+func (a *App) Config() *Config             { return a.config }
+func (a *App) Reader() *bufio.Reader       { return a.reader }
+
+// Run starts the app in print or interactive mode.
+func (a *App) Run(initialPrompt string) error {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sigChan
 		a.cancel()
 	}()
-
 	if a.config.PrintMode {
-		return a.runPrintMode()
+		return a.runPrintMode(initialPrompt)
 	}
-	return a.runInteractiveMode()
+	return a.runInteractive(initialPrompt)
 }
 
-// runPrintMode runs in non-interactive mode.
-func (a *App) runPrintMode() error {
-	if a.initialPrompt == "" {
-		return fmt.Errorf("no prompt provided in print mode")
-	}
-
-	// Process the prompt
-	output, err := a.queryEngine.SubmitMessage(a.ctx, a.initialPrompt)
-	if err != nil {
-		return fmt.Errorf("failed to process prompt: %w", err)
-	}
-
-	// Collect and display results
-	var queryErr error
-	for msg := range output {
-		switch m := msg.(type) {
-		case query.SDKMessage:
-			a.printSDKMessage(m)
-			if errText := sdkSystemErrorText(m.Message); errText != "" && queryErr == nil {
-				queryErr = fmt.Errorf("%s", errText)
-			}
-		case query.ResultMessage:
-			a.printResultMessage(m)
-			if m.IsError && queryErr == nil {
-				queryErr = fmt.Errorf("%s", resultErrorText(m))
-			}
-		}
-	}
-
-	return queryErr
-}
-
-// runInteractiveMode runs the interactive UI.
-func (a *App) runInteractiveMode() error {
-	welcome := "Welcome to AutoPentest Go! How can I help you with your security assessment today?"
-	return ui.RunUIWithConfig(a.queryEngine, ui.AppModelConfig{
-		InitialPrompt:  a.initialPrompt,
-		Welcome:        welcome,
-		SlashCommand:   a.runSlashCommand,
-		OnTurnComplete: a.onTurnComplete,
-	})
-}
-
-// runSlashCommand executes a "/command" against the command registry. It
-// returns the textual output and whether the command was recognized.
-func (a *App) runSlashCommand(input string) (string, bool) {
-	cmdName, args := commands.ParseCommand(input)
-	if cmdName == "goal" {
-		return a.runGoalCommand(args), true
-	}
-	cmd, ok := a.registry.Get(cmdName)
-	if !ok {
-		return "", false
-	}
-	ctx := &commands.CommandContext{
-		Cwd:           a.config.Cwd,
-		Args:          args,
-		IsInteractive: !a.config.PrintMode,
-		Verbose:       a.config.Verbose,
-	}
-	result, err := cmd.Execute(a.ctx, args, ctx)
-	if err != nil {
-		return fmt.Sprintf("Error: %v", err), true
-	}
-	if result.Type == "text" {
-		return result.Value, true
-	}
-	return "", true
-}
-
-// onTurnComplete records analytics and fires a notification when a turn ends.
-func (a *App) onTurnComplete(msg query.ResultMessage) {
-	if a.analytics != nil {
-		if msg.SessionID != "" {
-			a.analytics.SetSessionID(msg.SessionID)
-		}
-		a.analytics.LogEvent("turn_complete", services.EventMetadata{
-			"is_error":    msg.IsError,
-			"subtype":     msg.Subtype,
-			"num_turns":   msg.NumTurns,
-			"duration_ms": msg.DurationMs,
-		})
-	}
-	a.notifyTurnComplete(msg)
-}
-
-// notifyTurnComplete fires a terminal notification when a turn finishes.
-func (a *App) notifyTurnComplete(msg query.ResultMessage) {
-	if a.notifier == nil {
-		return
-	}
-	if msg.Subtype == "interrupted" {
-		// User-initiated cancel is not a failure; skip the terminal notification.
-		return
-	}
-	message := fmt.Sprintf("Completed in %d turns, %.1fs", msg.NumTurns, float64(msg.DurationMs)/1000)
-	notifyType := "turn_complete"
-	if msg.IsError {
-		message = "Turn failed: " + msg.Subtype
-		notifyType = "turn_error"
-	}
-	_ = services.SendNotification(services.NotificationOptions{
-		Message:          message,
-		NotificationType: notifyType,
-	}, a.notifier, a.notifyChannel)
-}
-
-// printSDKMessage prints an SDK message in print mode.
-func (a *App) printSDKMessage(msg query.SDKMessage) {
-	data, _ := json.MarshalIndent(msg, "", "  ")
-	fmt.Println(string(data))
-}
-
-// printResultMessage prints a result message in print mode.
-func (a *App) printResultMessage(msg query.ResultMessage) {
-	if a.analytics != nil {
-		if msg.SessionID != "" {
-			a.analytics.SetSessionID(msg.SessionID)
-		}
-		a.analytics.LogEvent("turn_complete", services.EventMetadata{
-			"is_error":    msg.IsError,
-			"subtype":     msg.Subtype,
-			"num_turns":   msg.NumTurns,
-			"duration_ms": msg.DurationMs,
-			"mode":        "print",
-		})
-	}
-	fmt.Printf("\n--- Result ---\n")
-	fmt.Printf("Status: %s\n", msg.Subtype)
-	fmt.Printf("Duration: %.2fs\n", float64(msg.DurationMs)/1000)
-	fmt.Printf("Turns: %d\n", msg.NumTurns)
-	fmt.Printf("Cost: $%.6f\n", msg.TotalCostUsd)
-	fmt.Printf("Tokens: %d input, %d output\n", msg.Usage.InputTokens, msg.Usage.OutputTokens)
-}
-
-func sdkSystemErrorText(message any) string {
-	data, err := json.Marshal(message)
-	if err != nil {
-		return ""
-	}
-	var payload struct {
-		Subtype string `json:"subtype"`
-		Error   string `json:"error"`
-	}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return ""
-	}
-	if payload.Subtype != "error" {
-		return ""
-	}
-	return strings.TrimSpace(payload.Error)
-}
-
-func resultErrorText(msg query.ResultMessage) string {
-	if text := strings.TrimSpace(msg.Result); text != "" {
-		return text
-	}
-	if subtype := strings.TrimSpace(msg.Subtype); subtype != "" {
-		return subtype
-	}
-	return "query failed"
-}
-
-// registerCommands registers all built-in commands.
-func (a *App) registerCommands() {
-	// Core interactive commands.
-	a.registry.Register(commands.NewHelpCommand(a.registry))
-	a.registry.Register(commands.NewExitCommand())
-	a.registry.Register(commands.NewClearCommand())
-	a.registry.Register(commands.NewModelCommand())
-	a.registry.Register(commands.NewThemeCommand())
-	a.registry.Register(commands.NewDoctorCommand())
-	a.registry.Register(commands.NewLoginCommand())
-	a.registry.Register(commands.NewLogoutCommand())
-	a.registry.Register(commands.NewInitCommand())
-	a.registry.Register(commands.NewStatusCommand())
-	a.registry.Register(commands.NewMCPCommand())
-	a.registry.Register(commands.NewPermissionCommand())
-	a.registry.Register(commands.NewCompactCommand())
-
-	// Prompt-template commands.
-	a.registry.Register(commands.NewSecurityReviewCommand())
-	a.registry.Register(commands.NewVersionCommand(a.version))
-}
-
-// Shutdown cleans up resources.
+// Shutdown releases resources.
 func (a *App) Shutdown() {
-	if a.cronScheduler != nil {
-		a.cronScheduler.Stop()
-	}
 	if a.cancel != nil {
 		a.cancel()
 	}
+}
+
+// MarshalJSONLine helper for machine-readable tool events.
+func jsonLine(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }

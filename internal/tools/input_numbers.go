@@ -39,11 +39,3 @@ func commandTimeoutMilliseconds(value *toolInteger) (int, error) {
 	}
 	return timeout, nil
 }
-
-func toolIntegerPointer(value *toolInteger) *int {
-	if value == nil {
-		return nil
-	}
-	converted := int(*value)
-	return &converted
-}

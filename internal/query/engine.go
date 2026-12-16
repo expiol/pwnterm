@@ -15,6 +15,7 @@ import (
 	"autopentest-go/internal/api"
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/hooks"
+	"autopentest-go/internal/prompt"
 	"autopentest-go/internal/services"
 	"autopentest-go/internal/state"
 	"autopentest-go/internal/storage"
@@ -40,7 +41,29 @@ type QueryEngineConfig struct {
 	AbortController    *types.AbortController
 	APIClient          *api.Client // API client for Claude API calls
 	APIProvider        string
+	APIBaseURL         string
 	HookRegistry       *hooks.Registry
+	// SessionID lets the host bind workspace task context to this session
+	// before the tools are registered. Empty generates a fresh ID.
+	SessionID string
+	// PromptStyle selects the aggressive or guarded template; "auto" resolves
+	// from the provider/base URL/model.
+	PromptStyle string
+	// WorkflowMode selects the operating posture (attack, recon, audit, ...).
+	WorkflowMode string
+	// TaskContext, when present, is rendered into the engagement section of the
+	// system prompt.
+	TaskContext PromptTaskContext
+	// CatalogSummary is a compact listing of embedded tool adapter categories.
+	CatalogSummary string
+}
+
+// PromptTaskContext describes the bound engagement for prompt rendering.
+type PromptTaskContext struct {
+	TaskID         string
+	Goal           string
+	Scope          []string
+	InstalledTools []string
 }
 
 // QueryEngine owns the query lifecycle and session state for a conversation.
@@ -116,7 +139,10 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 		abortController: abortController,
 		totalUsage:      Usage{},
 		readFileState:   config.ReadFileCache,
-		sessionID:       utils.GeneratePrefixedID("session_"),
+		sessionID:       config.SessionID,
+	}
+	if engine.sessionID == "" {
+		engine.sessionID = utils.GeneratePrefixedID("session_")
 	}
 	// Guard against a typed-nil *api.Client becoming a non-nil interface.
 	if config.APIClient != nil {
@@ -421,8 +447,7 @@ func (e *QueryEngine) findCommand(prompt string) *types.Command {
 	return nil
 }
 
-// buildSystemPrompt builds the system prompt through the shared constants
-// builder, the same one the desktop stream loop uses.
+// buildSystemPrompt builds the system prompt through the prompt package.
 func (e *QueryEngine) buildSystemPrompt() string {
 	cwd := e.config.Cwd
 	if cwd == "" {
@@ -431,29 +456,47 @@ func (e *QueryEngine) buildSystemPrompt() string {
 
 	_, gitErr := utils.FindGitRoot(cwd)
 
-	shell := os.Getenv("SHELL")
-
 	layout := storage.Current()
 	_ = layout.Ensure()
 
-	opts := constants.SystemPromptOptions{
-		Cwd:           cwd,
-		IsGit:         gitErr == nil,
-		Shell:         shell,
-		OSVersion:     getOSVersion(),
-		ModelID:       e.getModel(),
-		ScratchpadDir: layout.ScratchpadDir,
+	model := e.getModel()
+	style := prompt.NormalizeStyle(e.config.PromptStyle)
+	if style == prompt.StyleAuto {
+		style, _ = prompt.ResolveStyle("auto", e.config.APIProvider, e.config.APIBaseURL, model)
+	}
+	workflowName := e.config.WorkflowMode
+	if workflowName == "" {
+		workflowName = "attack"
+	}
+	workflow, ok := prompt.WorkflowModes[workflowName]
+	if !ok {
+		workflow = prompt.DefaultWorkflow
+	}
+	opts := prompt.Options{
+		Cwd:             cwd,
+		IsGit:           gitErr == nil,
+		Platform:        runtime.GOOS,
+		Shell:           os.Getenv("SHELL"),
+		OSVersion:       getOSVersion(),
+		ModelID:         model,
+		ScratchpadDir:   layout.ScratchpadDir,
+		Style:           style,
+		Workflow:        workflow,
+		TaskID:          e.config.TaskContext.TaskID,
+		TaskGoal:        e.config.TaskContext.Goal,
+		TaskScope:       e.config.TaskContext.Scope,
+		InstalledTools:  e.config.TaskContext.InstalledTools,
+		CatalogSummary:  e.config.CatalogSummary,
+		RuntimeSections: e.runtimeSections(),
 	}
 	if e.config.CustomSystemPrompt != "" {
 		return e.config.CustomSystemPrompt
 	}
-	opts.RuntimeSections = e.runtimeSections()
-
-	prompt := constants.BuildSystemPrompt(opts)
+	result := prompt.Build(opts)
 	if e.config.AppendSystemPrompt != "" {
-		prompt += "\n\n" + e.config.AppendSystemPrompt
+		result += "\n\n" + e.config.AppendSystemPrompt
 	}
-	return prompt
+	return result
 }
 
 // runtimeSections returns the runtime guidance sections (plan mode) for the
@@ -467,7 +510,7 @@ func (e *QueryEngine) runtimeSections() []string {
 		return nil
 	}
 	if appState.ToolPermissionContext.Mode == types.PermissionModePlan {
-		return []string{constants.GetPlanModeRuntimeSection()}
+		return []string{prompt.PlanModeSection()}
 	}
 	return nil
 }

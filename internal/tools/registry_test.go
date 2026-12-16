@@ -34,7 +34,6 @@ func TestNewToolRegistryExposesOnlyLiveDefaultTools(t *testing.T) {
 		"WebFetch",
 		"TodoWrite",
 		"MultiEdit",
-		"LSP",
 		"Skill",
 		"TaskGet",
 	} {

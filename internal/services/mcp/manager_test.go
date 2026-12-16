@@ -173,7 +173,7 @@ func TestConnectRegistersToolsAndRoutesCalls(t *testing.T) {
 	}
 }
 
-// TestAddServerThenConnect covers the desktop settings-UI path (AddServer with
+// TestAddServerThenConnect covers programmatic server management (AddServer with
 // a concrete config, then Connect). It specifically guards the scoped-config
 // unwrap: AddServer stores a ScopedMcpServerConfig and Connect must hand the
 // embedded transport config to the client.

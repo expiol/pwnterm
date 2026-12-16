@@ -2,9 +2,9 @@
 // (engagements), assets, findings, evidence, tool approvals, recorded HTTP
 // traffic, reports, the activity timeline and the exploration graph.
 //
-// It is deliberately independent from the agent runtime. The desktop shell and
-// the CLI talk to a Store/Service; the agent runtime only reaches it through
-// the tools and event bridges wired in internal/desktop.
+// It is deliberately independent from the agent runtime. The CLI talks to a
+// Store/Service; the agent runtime only reaches it through the workspace tools
+// wired in internal/tools.
 package platform
 
 import (
@@ -25,7 +25,7 @@ const (
 )
 
 // Asset types, mirroring ARTEX's company asset taxonomy without the company
-// layer (single-user desktop product).
+// layer (single-user CLI product).
 const (
 	AssetDomain   = "domain"
 	AssetIP       = "ip"
