@@ -36,11 +36,12 @@ type WebFetchTool struct {
 func NewWebFetchTool() *WebFetchTool {
 	return &WebFetchTool{
 		BaseTool: &BaseTool{
-			name:        constants.ToolWebFetch,
-			description: constants.DescWebFetch,
-			inputSchema: convertSchema(constants.GetWebFetchToolSchema()),
-			isEnabled:   true,
-			isReadOnly:  true,
+			name:              constants.ToolWebFetch,
+			description:       constants.DescWebFetch,
+			inputSchema:       convertSchema(constants.GetWebFetchToolSchema()),
+			isEnabled:         true,
+			isReadOnly:        true,
+			isConcurrencySafe: true,
 		},
 	}
 }

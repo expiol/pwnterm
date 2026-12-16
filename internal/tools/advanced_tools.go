@@ -46,8 +46,9 @@ func NewSkillTool() *SkillTool {
 				},
 				Required: []string{"skill_name"},
 			},
-			isEnabled:  true,
-			isReadOnly: true,
+			isEnabled:         true,
+			isReadOnly:        true,
+			isConcurrencySafe: true,
 		},
 	}
 }

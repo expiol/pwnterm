@@ -39,11 +39,12 @@ type FileReadTool struct {
 func NewFileReadTool() *FileReadTool {
 	return &FileReadTool{
 		BaseTool: &BaseTool{
-			name:        constants.ToolFileRead,
-			description: constants.DescRead,
-			inputSchema: convertSchema(constants.GetReadToolSchema()),
-			isEnabled:   true,
-			isReadOnly:  true,
+			name:              constants.ToolFileRead,
+			description:       constants.DescRead,
+			inputSchema:       convertSchema(constants.GetReadToolSchema()),
+			isEnabled:         true,
+			isReadOnly:        true,
+			isConcurrencySafe: true,
 		},
 	}
 }

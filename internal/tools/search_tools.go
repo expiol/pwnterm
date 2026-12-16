@@ -28,11 +28,12 @@ type GlobTool struct {
 func NewGlobTool() *GlobTool {
 	return &GlobTool{
 		BaseTool: &BaseTool{
-			name:        constants.ToolGlob,
-			description: constants.DescGlob,
-			inputSchema: convertSchema(constants.GetGlobToolSchema()),
-			isEnabled:   true,
-			isReadOnly:  true,
+			name:              constants.ToolGlob,
+			description:       constants.DescGlob,
+			inputSchema:       convertSchema(constants.GetGlobToolSchema()),
+			isEnabled:         true,
+			isReadOnly:        true,
+			isConcurrencySafe: true,
 		},
 	}
 }
@@ -180,11 +181,12 @@ type GrepTool struct {
 func NewGrepTool() *GrepTool {
 	return &GrepTool{
 		BaseTool: &BaseTool{
-			name:        constants.ToolGrep,
-			description: constants.DescGrep,
-			inputSchema: convertSchema(constants.GetGrepToolSchema()),
-			isEnabled:   true,
-			isReadOnly:  true,
+			name:              constants.ToolGrep,
+			description:       constants.DescGrep,
+			inputSchema:       convertSchema(constants.GetGrepToolSchema()),
+			isEnabled:         true,
+			isReadOnly:        true,
+			isConcurrencySafe: true,
 		},
 	}
 }

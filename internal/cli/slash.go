@@ -70,6 +70,29 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.goalCommand(strings.Join(args, " ")), true, false
 	case "stats":
 		return a.statsText(), true, false
+	case "compact":
+		if a.queryEngine == nil {
+			return "context unavailable", true, false
+		}
+		stats := a.queryEngine.CompactNow()
+		if !stats.Compacted {
+			return fmt.Sprintf("nothing to compact (%d messages, %d chars)", stats.BeforeMessages, stats.BeforeChars), true, false
+		}
+		return fmt.Sprintf("context compacted: %d → %d messages, %d → %d chars (removed %d)",
+			stats.BeforeMessages, stats.AfterMessages, stats.BeforeChars, stats.AfterChars, stats.RemovedMessages), true, false
+	case "context":
+		if a.queryEngine == nil {
+			return "context unavailable", true, false
+		}
+		status := a.queryEngine.ContextStatus()
+		text := fmt.Sprintf("context: %d chars / %d budget (%d%%), %d messages, compactions=%d",
+			status.Chars, status.BudgetChars, status.Percent, status.Messages, status.Compactions)
+		if status.LastCompaction.Compacted {
+			text += fmt.Sprintf("\nlast compaction: %d → %d messages, %d → %d chars",
+				status.LastCompaction.BeforeMessages, status.LastCompaction.AfterMessages,
+				status.LastCompaction.BeforeChars, status.LastCompaction.AfterChars)
+		}
+		return text, true, false
 	case "doctor":
 		var b strings.Builder
 		for _, d := range a.Doctor() {
@@ -99,6 +122,8 @@ func (a *App) helpText() string {
   /report [markdown|html]       generate a report for the bound task
   /goal <text> | status | clear run the goal stop-guard loop
   /stats                        workspace counters
+  /context                      show context budget usage and compaction state
+  /compact                      compact earlier context into a summary now
   /doctor                       environment diagnostics
 
 Tips:
@@ -111,6 +136,11 @@ func (a *App) statusText() string {
 	fmt.Fprintf(&b, "version: %s\nprofile: %s\nprovider: %s\nmodel: %s\nendpoint: %s\n",
 		a.version, a.effective.ProfileName, a.effective.Provider, a.effective.Model, a.effective.BaseURL)
 	fmt.Fprintf(&b, "prompt: %s (%s)\nworkflow: %s\n", a.style, a.styleWhy, a.settings.Workflow)
+	if a.queryEngine != nil {
+		status := a.queryEngine.ContextStatus()
+		fmt.Fprintf(&b, "context: %d/%d chars (%d%%) · %d messages · compactions=%d\n",
+			status.Chars, status.BudgetChars, status.Percent, status.Messages, status.Compactions)
+	}
 	if a.task != nil {
 		fmt.Fprintf(&b, "task: %s — %s\nscope: %s\n", a.task.ID, a.task.Name, strings.Join(a.task.Scope, ", "))
 	} else {
@@ -287,6 +317,7 @@ func (a *App) toolsCommand(args []string) string {
 			category = args[1]
 		}
 		var b strings.Builder
+		fmt.Fprintf(&b, "%-22s %-9s %-6s %-13s %s\n", "PACK", "CATEGORY", "RISK", "STATE", "SUMMARY")
 		for _, pack := range a.catalog.Catalog().Packs {
 			if category != "" && pack.Category != category {
 				continue

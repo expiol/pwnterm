@@ -50,7 +50,7 @@ autopentest config set --profile cloud \
   --api-key "$ANTHROPIC_API_KEY" --default
 
 # 2. 查看/安装工具适配器
-autopentest tools list --category web
+autopentest tools list --category web   # 或 autopentest tools list web
 autopentest tools show nuclei
 autopentest tools install nuclei httpx ffuf
 autopentest tools install nuclei --run --yes   # 同时执行包管理器安装
@@ -74,7 +74,7 @@ autopentest report bundle tsk_xxx --out task.zip
 
 ```bash
 autopentest prompt styles                       # 查看两套模板与自动选择规则
-autopentest prompt show --style aggressive      # 预染免费/本地模型模板
+autopentest prompt show --style aggressive      # 预览/本地模型模板
 autopentest prompt show --style guarded         # 预览在线模型保护型模板
 autopentest --prompt-style guarded -p "..."     # 单次覆盖
 ```
@@ -110,7 +110,7 @@ autopentest --prompt-style guarded -p "..."     # 单次覆盖
 
 ### REPL Slash 命令
 
-`/help`、`/status`、`/model`、`/profile`、`/prompt`、`/mode`、`/permissions`、`/tools`、`/task`、`/finding`、`/report`、`/goal`、`/stats`、`/doctor`、`/clear`、`/exit`。
+`/help`、`/status`、`/model`、`/profile`、`/prompt`、`/mode`、`/permissions`、`/tools`、`/task`、`/finding`、`/report`、`/goal`、`/stats`、`/context`、`/compact`、`/doctor`、`/clear`、`/exit`。
 
 ## 配置与目录
 
@@ -127,7 +127,9 @@ autopentest --prompt-style guarded -p "..."     # 单次覆盖
 └── scratchpad/          受管临时目录
 ```
 
-环境变量：`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL`、`AUTOPENTEST_MODEL`、`AUTOPENTEST_PROMPT_STYLE`、`AUTOPENTEST_HOME`。
+环境变量：`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL`、`AUTOPENTEST_MODEL`、`AUTOPENTEST_PROMPT_STYLE`、`AUTOPENTEST_CONTEXT_CHARS`、`AUTOPENTEST_HOME`。
+
+上下文预算：默认 `200000` 字符；可用 `AUTOPENTEST_CONTEXT_CHARS` 调整。接近预算时自动把较早消息压缩为摘要并保留最近完整的工具调用序列；`/context` 查看占用，`/compact` 手动半量压缩。
 
 ## 架构
 
@@ -149,7 +151,7 @@ internal/
 docs/ARCHITECTURE.md     设计决策与参考开源项目
 ```
 
-设计参考了 ARTEX（探索图与范围模型）、PentAGI（自主渗透 agent 编排）、HexStrike AI（工具适配目录）、ProjectDiscovery 工具链以及 Claude Code / opencode 一类 CLI agent 的工具调用与权限模型。详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+设计参考了 ARTEX（探索图与范围模型）、PentAGI（自主渗透 agent 编排）、HexStrike AI（工具适配目录）、ProjectDiscovery 工具链、pi-mono / pi coding agent（provider-neutral agent loop 与上下文压缩）、Shannon、CAI、OpenAI Codex CLI、opencode、Crush/Cline 等开源项目。完整清单与借鉴点见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 开发
 
@@ -158,4 +160,5 @@ make build      # go build ./cmd/... ./internal/...
 make test       # 全部测试
 make check      # fmt-check + vet + test
 make race       # race 检测
+make dist       # 交叉编译 5 平台发布二进制到 dist/ 并生成 checksums.txt
 ```

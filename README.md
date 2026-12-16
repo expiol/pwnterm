@@ -50,7 +50,7 @@ autopentest config set --profile cloud \
   --api-key "$ANTHROPIC_API_KEY" --default
 
 # 2. Browse and install tool adapters
-autopentest tools list --category web
+autopentest tools list --category web   # 或 autopentest tools list web
 autopentest tools show nuclei
 autopentest tools install nuclei httpx ffuf
 autopentest tools install nuclei --run --yes   # also run the package-manager recipe
