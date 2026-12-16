@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -65,14 +66,18 @@ func (a *App) runInteractive(initialPrompt string) error {
 	u := a.newUI(true)
 	u.banner(a)
 	if strings.TrimSpace(initialPrompt) != "" {
-		a.submitTurn(initialPrompt)
+		if a.dispatchLine(initialPrompt) {
+			return nil
+		}
 	}
 	for {
-		fmt.Printf("\n%s", a.promptString())
-		line, err := a.reader.ReadString('\n')
+		line, err := a.readInteractiveLine()
 		if err != nil {
-			if err == io.EOF {
+			if errors.Is(err, errLineInterrupted) {
 				fmt.Println()
+				continue
+			}
+			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
@@ -81,23 +86,42 @@ func (a *App) runInteractive(initialPrompt string) error {
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "/") {
-			output, handled, exit := a.handleSlash(line)
-			if exit {
-				return nil
-			}
-			if handled {
-				if output != "" {
-					fmt.Println(output)
-				}
-				continue
-			}
+		if a.dispatchLine(line) {
+			return nil
 		}
-		a.submitTurn(line)
 		if a.ctx.Err() != nil {
 			return nil
 		}
 	}
+}
+
+// dispatchLine executes one slash command or agent prompt. It returns true
+// when the session should exit.
+func (a *App) dispatchLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return false
+	}
+	if strings.HasPrefix(line, "/") {
+		output, handled, exit := a.handleSlash(line)
+		if exit {
+			if output != "" {
+				fmt.Println(output)
+			}
+			return true
+		}
+		if handled {
+			if output != "" {
+				fmt.Println(output)
+			}
+			return false
+		}
+		cmd := strings.Fields(line)[0]
+		fmt.Printf("Unknown command: %s. Type /help or press / for the command menu.\n", cmd)
+		return false
+	}
+	a.submitTurn(line)
+	return false
 }
 
 func (a *App) activeDisplay() (profile, model, endpoint string, style prompt.Style) {

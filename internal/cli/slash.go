@@ -3,11 +3,14 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+
+	"golang.org/x/term"
 
 	"autopentest-go/internal/platform"
 	"autopentest-go/internal/prompt"
@@ -21,7 +24,7 @@ import (
 func (a *App) handleSlash(line string) (string, bool, bool) {
 	fields := splitQuoted(strings.TrimPrefix(strings.TrimSpace(line), "/"))
 	if len(fields) == 0 {
-		return "", true, false
+		return a.helpText(), true, false
 	}
 	cmd := strings.ToLower(fields[0])
 	args := fields[1:]
@@ -46,9 +49,11 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.statusText(), true, false
 	case "model":
 		if len(args) == 0 {
-			return fmt.Sprintf("model: %s\nUse /model <model-id> to switch and persist.", a.effective.Model), true, false
+			return a.modelListText(), true, false
 		}
 		return a.switchModel(strings.Join(args, " ")), true, false
+	case "provider", "providers":
+		return a.providerCommand(args), true, false
 	case "profile":
 		return a.profileCommand(args), true, false
 	case "prompt":
@@ -126,27 +131,32 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 
 func (a *App) helpText() string {
 	return `Slash commands:
-  /help                         show this help
-  /status                       active model, prompt style, task and adapters
-  /exit                         quit
-  /clear                        clear screen
-  /model [name]                 show or switch model (persisted to active profile)
-  /profile [name|delete <name>] list or switch provider profiles
-  /prompt [auto|aggressive|relaxed|guarded]  show or switch the prompt template
-  /mode <attack|recon|audit|analysis|report>   switch workflow posture
-  /attack|/recon|/audit|/analysis|/report [prompt]  workflow prefix shortcut
+  /provider [id]                configure provider, API key, model and profile
+  /model [id]                   show or switch model (persisted to active profile)
+  /prompt [auto|aggressive|relaxed|guarded]  switch prompt template
   /permissions <default|acceptEdits|bypassPermissions|plan>
+  /mode <attack|recon|audit|analysis|report>  switch workflow posture
+  /profile [name|delete <name>] list or switch provider profiles
+  /task list | show <id> | use <id> | create <goal> [scope=a,b] | scope add|set ...
   /tools list [category] | search <q> | show <name> | install <name>... [--run] | uninstall <name>
-  /task list | show <id> | use <id> | create <goal> [scope=a,b]
-  /finding list [task_id]
+  /finding list [task_id]       list findings
   /report [markdown|html]       generate a report for the bound task
   /goal <text> | status | clear run the goal stop-guard loop
-  /stats                        workspace counters
   /context [set <chars>]        show or set context budget, usage and compaction state
   /compact                      compact earlier context into a summary now
+  /stats                        workspace counters
   /doctor                       environment diagnostics
+  /status                       active model, prompt style, task and adapters
+  /clear                        clear screen
+  /help                         show this help
+  /exit                         quit
+
+Workflow shortcuts: /attack, /recon, /audit, /analysis, /report [prompt]
 
 Tips:
+  Type / to open the interactive command palette (↑/↓ select, Tab complete,
+  Enter run, Esc close). Arguments such as /provider <id>, /model <id> and
+  /prompt <style> also expose selectable options in the palette.
   Ask the agent: "which tools should I install for an external web assessment?" —
   it can search the embedded catalog and install adapter packs after confirmation.`
 }
@@ -241,7 +251,7 @@ func (a *App) profileCommand(args []string) string {
 	if len(args) == 0 {
 		var b strings.Builder
 		if len(a.settings.Profiles) == 0 {
-			return "No profiles configured. Use `autopentest config set --profile <name> --provider ... --model ... --api-key ...`."
+			return "No profiles configured. Type /provider to configure one (or rerun with --provider/--api-key flags)."
 		}
 		names := a.settings.ProfileNames()
 		for _, name := range names {
@@ -284,6 +294,253 @@ func (a *App) profileCommand(args []string) string {
 		return err.Error()
 	}
 	return fmt.Sprintf("active profile: %s (model %s, prompt %s: %s)", name, a.effective.Model, a.style, a.styleWhy)
+}
+
+func (a *App) modelListText() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "model: %s\n", a.effective.Model)
+	if choices := a.modelChoices(); len(choices) > 0 {
+		fmt.Fprintf(&b, "available: %s\n", strings.Join(choices, ", "))
+	}
+	b.WriteString("use /model <id> to switch and persist, or press / to pick from the palette")
+	return b.String()
+}
+
+func (a *App) providerCatalogText() string {
+	groups := []struct {
+		cat   providerpkg.Category
+		title string
+	}{
+		{providerpkg.CategoryLocal, "Local / self-hosted (aggressive prompt)"},
+		{providerpkg.CategoryChina, "China / regional (relaxed prompt)"},
+		{providerpkg.CategoryGlobal, "Global hosted (guarded prompt)"},
+	}
+	var b strings.Builder
+	b.WriteString("Provider catalog (use /provider <id>, or type /provider and pick from the palette):\n")
+	for _, g := range groups {
+		fmt.Fprintf(&b, "%s\n", g.title)
+		for _, spec := range providerpkg.ByCategory(g.cat) {
+			env := ""
+			if spec.KeyEnv != "" {
+				env = " env=" + spec.KeyEnv
+			}
+			fmt.Fprintf(&b, "  %-10s %-22s %s%s\n", spec.ID, spec.Name, spec.Description, env)
+		}
+	}
+	b.WriteString("  custom     Custom OpenAI/Anthropic-compatible endpoint\n")
+	b.WriteString("Example: /provider deepseek")
+	if spec, ok := providerpkg.Lookup("deepseek"); ok && spec.KeyEnv != "" {
+		fmt.Fprintf(&b, "   (uses %s or prompts for API key)", spec.KeyEnv)
+	}
+	return b.String()
+}
+
+func (a *App) providerCommand(args []string) string {
+	if len(args) == 0 || args[0] == "list" || args[0] == "providers" {
+		return a.providerCatalogText()
+	}
+	if args[0] == "use" && len(args) > 1 {
+		return a.profileCommand(args[1:])
+	}
+	var (
+		rawID       string
+		apiKey      string
+		baseURL     string
+		model       string
+		profile     string
+		promptStyle string
+		fallbacks   string
+		protocol    string
+	)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "--") {
+			if rawID == "" {
+				rawID = arg
+				continue
+			}
+			return "unexpected argument: " + arg + "\nusage: /provider <id> [--api-key KEY] [--base-url URL] [--model ID] [--profile NAME] [--prompt-style auto|aggressive|relaxed|guarded] [--fallbacks a,b] [--protocol openai|anthropic]"
+		}
+		name := strings.TrimPrefix(arg, "--")
+		value := ""
+		hasValue := false
+		if k, v, ok := strings.Cut(name, "="); ok {
+			name, value, hasValue = k, v, true
+		}
+		if name == "yes" || name == "y" {
+			continue
+		}
+		if !hasValue {
+			if i+1 >= len(args) {
+				return "missing value for --" + name
+			}
+			value = args[i+1]
+			i++
+		}
+		switch name {
+		case "api-key", "key":
+			apiKey = value
+		case "base-url", "url":
+			baseURL = value
+		case "model":
+			model = value
+		case "profile", "name":
+			profile = value
+		case "prompt-style", "style":
+			promptStyle = value
+		case "fallbacks":
+			fallbacks = value
+		case "protocol":
+			protocol = value
+		default:
+			return "unknown flag: --" + name
+		}
+	}
+	if strings.TrimSpace(rawID) == "" {
+		return a.providerCatalogText()
+	}
+	normalized := providerpkg.NormalizeID(rawID)
+	custom := normalized == "custom"
+	spec, ok := providerpkg.Lookup(rawID)
+	if !ok && !custom {
+		return fmt.Sprintf("unknown provider %q; type /provider to list supported providers", rawID)
+	}
+	if custom {
+		spec = providerpkg.Spec{ID: "custom", Name: "Custom endpoint", APIProvider: "openai", KeyOptional: true}
+		if protocol != "" {
+			spec.APIProvider = strings.ToLower(strings.TrimSpace(protocol))
+		}
+		if spec.APIProvider != "openai" && spec.APIProvider != "anthropic" {
+			return "protocol must be openai or anthropic (use --protocol openai|anthropic)"
+		}
+		if strings.TrimSpace(baseURL) == "" && term.IsTerminal(int(os.Stdin.Fd())) {
+			baseURL, _ = a.promptInput("Base URL (e.g. https://host/v1): ")
+		}
+		if strings.TrimSpace(baseURL) == "" {
+			return "base URL is required for custom provider; use /provider custom --base-url <url> --model <id>"
+		}
+		if strings.TrimSpace(model) == "" && term.IsTerminal(int(os.Stdin.Fd())) {
+			model, _ = a.promptInput("Model id: ")
+		}
+		if strings.TrimSpace(model) == "" {
+			return "model is required for custom provider; use /provider custom --base-url <url> --model <id>"
+		}
+	}
+	baseURL = strings.TrimSpace(baseURL)
+	model = strings.TrimSpace(model)
+	apiKey = strings.TrimSpace(apiKey)
+	if baseURL == "" {
+		baseURL = spec.BaseURL
+	}
+	if model == "" {
+		model = spec.DefaultModel
+	}
+	if model == "" {
+		return "model is required; pass --model <id>"
+	}
+	if apiKey == "" && spec.KeyEnv != "" {
+		if fromEnv := strings.TrimSpace(os.Getenv(spec.KeyEnv)); fromEnv != "" {
+			apiKey = fromEnv
+		}
+	}
+	if apiKey == "" && !spec.KeyOptional && !custom {
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			apiKey = a.promptSecret(fmt.Sprintf("API key for %s (%s): ", spec.Name, spec.KeyEnv))
+		}
+		if apiKey == "" {
+			hint := "use --api-key <key>"
+			if spec.KeyEnv != "" {
+				hint = "set " + spec.KeyEnv + " or " + hint
+			}
+			return fmt.Sprintf("API key required for %s; %s", spec.ID, hint)
+		}
+	}
+	style := strings.ToLower(strings.TrimSpace(promptStyle))
+	if style == "" {
+		style = "auto"
+	}
+	if prompt.NormalizeStyle(style) == prompt.StyleAuto && style != "auto" {
+		return "unknown prompt style; use auto, aggressive, relaxed or guarded"
+	}
+	name := strings.TrimSpace(profile)
+	if name == "" {
+		name = spec.ID
+		if name == "" {
+			name = "custom"
+		}
+	}
+	var fallbackProfiles []string
+	for _, part := range splitCSV(fallbacks) {
+		if part == name {
+			continue
+		}
+		if _, exists := a.settings.Profiles[part]; !exists {
+			return fmt.Sprintf("fallback profile %q does not exist; configure it first with /provider <id> --profile %s", part, part)
+		}
+		fallbackProfiles = append(fallbackProfiles, part)
+	}
+	p := settings.Profile{
+		Provider:    spec.APIProvider,
+		ProviderID:  spec.ID,
+		BaseURL:     baseURL,
+		APIKey:      apiKey,
+		Model:       model,
+		PromptStyle: style,
+		Fallbacks:   fallbackProfiles,
+	}
+	if err := a.settings.SetProfile(name, p, true); err != nil {
+		return err.Error()
+	}
+	if err := settings.Save(a.settings); err != nil {
+		return "save failed: " + err.Error()
+	}
+	a.config.Profile = name
+	a.config.Provider, a.config.BaseURL, a.config.APIKey, a.config.Model = "", "", "", ""
+	a.config.PromptStyle, a.config.Fallbacks = "", ""
+	if err := a.reloadRuntime(); err != nil {
+		return "reload failed: " + err.Error()
+	}
+	if err := a.rebuildEngine(); err != nil {
+		return "rebuild failed: " + err.Error()
+	}
+	category := providerpkg.Classify(spec.ID, baseURL, model)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Provider configured.\n")
+	fmt.Fprintf(&b, "  profile  : %s\n", name)
+	fmt.Fprintf(&b, "  provider : %s (%s, category %s)\n", spec.ID, spec.APIProvider, category)
+	fmt.Fprintf(&b, "  model    : %s\n", model)
+	fmt.Fprintf(&b, "  endpoint : %s\n", baseURL)
+	fmt.Fprintf(&b, "  prompt   : %s (%s)\n", a.style, a.styleWhy)
+	fmt.Fprintf(&b, "  API key  : %s\n", settings.MaskKey(apiKey))
+	if len(fallbackProfiles) > 0 {
+		fmt.Fprintf(&b, "  fallbacks: %s\n", strings.Join(fallbackProfiles, ", "))
+	}
+	return b.String()
+}
+
+func (a *App) promptInput(label string) (string, error) {
+	fmt.Fprint(os.Stdout, label)
+	line, err := a.reader.ReadString('\n')
+	if err != nil && strings.TrimSpace(line) == "" {
+		if err == io.EOF {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func (a *App) promptSecret(label string) string {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stdout, label)
+		data, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stdout)
+		if err == nil {
+			return strings.TrimSpace(string(data))
+		}
+	}
+	value, _ := a.promptInput(label)
+	return value
 }
 
 func (a *App) promptCommand(args []string) string {

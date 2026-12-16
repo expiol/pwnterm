@@ -11,8 +11,6 @@ import (
 
 	"autopentest-go/internal/cli"
 	"autopentest-go/internal/constants"
-	"autopentest-go/internal/provider"
-	"autopentest-go/internal/settings"
 	"autopentest-go/internal/storage"
 	"autopentest-go/internal/update"
 )
@@ -71,8 +69,9 @@ Three prompt templates are auto-selected by provider category:
   guarded     for GPT/Claude/global hosted models — adds authorization framing
               and protective measures (scope, approval gates, rate limits, redaction)
 
-Run without arguments for an interactive session (first run starts setup),
-"autopentest setup" for onboarding, or -p for one-shot.`,
+Run without arguments to enter the interactive session. Type / for the command
+palette (provider/model/prompt/tool/task settings all live inside the session),
+or use -p for one-shot.`,
 	Version: version,
 	Args:    cobra.ArbitraryArgs,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -162,12 +161,6 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if !cfg.PrintMode && isTerminal(os.Stdin) && os.Getenv("AUTOPENTEST_NO_SETUP") == "" && needsSetup(cfg) {
-		if err := runSetupWizard(setupOptions{}, os.Stdin, os.Stdout); err != nil {
-			return err
-		}
-	}
-
 	app := cli.NewApp(cfg, version)
 	if err := app.Initialize(); err != nil {
 		return err
@@ -224,47 +217,4 @@ func envDisabled(name string) bool {
 	default:
 		return false
 	}
-}
-
-// needsSetup reports whether no provider/profile, CLI flag or provider
-// environment is configured yet.
-func needsSetup(cfg *cli.Config) bool {
-	if cfg != nil && (strings.TrimSpace(cfg.Profile) != "" || strings.TrimSpace(cfg.Provider) != "" ||
-		strings.TrimSpace(cfg.APIKey) != "" || strings.TrimSpace(cfg.BaseURL) != "") {
-		return false
-	}
-	if strings.TrimSpace(os.Getenv("API_PROVIDER")) != "" ||
-		strings.TrimSpace(os.Getenv("LLM_PROVIDER")) != "" ||
-		strings.TrimSpace(os.Getenv("AI_PROVIDER")) != "" {
-		return false
-	}
-	for _, env := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY"} {
-		if strings.TrimSpace(os.Getenv(env)) != "" {
-			return false
-		}
-	}
-	for _, spec := range provider.All() {
-		if spec.KeyEnv != "" && spec.KeyEnv != "OPENAI_API_KEY" && spec.KeyEnv != "ANTHROPIC_API_KEY" && strings.TrimSpace(os.Getenv(spec.KeyEnv)) != "" {
-			return false
-		}
-	}
-	scfg, err := settings.Load()
-	if err != nil {
-		return false
-	}
-	if len(scfg.Profiles) == 0 {
-		return true
-	}
-	if _, ok := scfg.Profiles[scfg.ActiveProfile]; !ok {
-		return true
-	}
-	return false
-}
-
-func isTerminal(f *os.File) bool {
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
 }

@@ -17,11 +17,14 @@
    prompt with light safeguards; GPT/Claude/global hosted models get a guarded
    prompt with authorization framing, approval gates, scope discipline,
    conservative rates, evidence preservation and redaction.
-5. **Onboarding and resilience.** A first-run `autopentest setup` wizard selects
-   a provider from the built-in catalog and saves a 0600 profile. Runtime calls
-   use pi-style retry classification/backoff plus ordered profile fallback.
-6. **Boring dependencies.** Only `cobra`, `go-sqlite3`, `doublestar` and
-   `gorilla/websocket` (MCP WebSocket transport) remain.
+5. **In-session configuration and resilience.** Typing `/provider` inside the
+   interactive CLI opens the provider palette and saves a 0600 profile; bare
+   `autopentest` starts the session immediately without a separate setup wizard.
+   Runtime calls use pi-style retry classification/backoff plus ordered profile
+   fallback.
+6. **Boring dependencies.** Only `cobra`, `go-sqlite3`, `doublestar`,
+   `gorilla/websocket` (MCP WebSocket transport) and `golang.org/x/term` (raw
+   terminal input for the slash palette) remain.
 
 ## Open-source references
 
@@ -126,6 +129,11 @@ platform→ (sqlite only)
 `internal/cli/render.go` + `internal/cli/spinner.go` implement a Codex/Claude-style
 output layer without changing the machine-readable contract:
 
+- Inline line editor (raw mode via `golang.org/x/term`) with a live slash
+  palette: typing `/` filters commands, argument pickers expose provider/model/
+  prompt/permission/profile/task/tool options, arrows select, Tab completes,
+  Enter runs and Esc closes. `AUTOPENTEST_NO_TUI=1` or non-TTY stdin falls back
+  to the buffered line reader.
 - Color policy: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`,
   `AUTOPENTEST_PLAIN`, `TERM=dumb`, TTY detection. When color is off the output
   is plain text; `--json` stdout never receives ANSI codes or extra prose.
@@ -197,10 +205,11 @@ key-optional flags. `settings.Resolve` maps a catalog ID into an effective
 profile and host classifier detects provider/model category for prompt auto
 selection.
 
-- First run without a profile, provider flag or provider key environment enters
-  `setup` (interactive TTY) or prints guidance; `autopentest setup` writes an
-  active profile to `config.json` mode `0600`. Non-interactive mode accepts
-  `--provider`, `--api-key`, `--model`, `--base-url`, `--profile`, `--fallbacks`.
+- Provider configuration lives inside the interactive session: typing `/` opens
+  the slash palette and `/provider <id>` configures API key, endpoint, model and
+  profile (also `--api-key`, `--base-url`, `--model`, `--profile`, `--fallbacks`),
+  saving an active profile to `config.json` mode `0600`. Bare `autopentest`
+  enters the session directly even before a provider is configured.
 - `cli.App` constructs an ordered `ModelTarget` chain: the active profile followed
   by its `fallbacks` profile names. Each target has its own API client and
   resolved prompt style.
