@@ -45,3 +45,45 @@ func TestResolveOverrideWins(t *testing.T) {
 		t.Fatalf("Model = %q, want override-model", eff.Model)
 	}
 }
+
+func TestContextCharsDefaultAndPrecedence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("AUTOPENTEST_CONTEXT_CHARS", "")
+	cfg := Default()
+	if cfg.ContextChars != 300000 {
+		t.Fatalf("default ContextChars = %d, want 300000", cfg.ContextChars)
+	}
+	eff := cfg.Resolve(Overrides{})
+	if eff.ContextChars != 300000 {
+		t.Fatalf("resolved default = %d, want 300000", eff.ContextChars)
+	}
+	cfg.ContextChars = 180000
+	if got := cfg.Resolve(Overrides{}).ContextChars; got != 180000 {
+		t.Fatalf("config value = %d, want 180000", got)
+	}
+	t.Setenv("AUTOPENTEST_CONTEXT_CHARS", "220000")
+	if got := cfg.Resolve(Overrides{}).ContextChars; got != 220000 {
+		t.Fatalf("env override = %d, want 220000", got)
+	}
+	if got := cfg.Resolve(Overrides{ContextChars: 120000}).ContextChars; got != 120000 {
+		t.Fatalf("flag override = %d, want 120000", got)
+	}
+}
+
+func TestSaveLoadContextChars(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", home)
+	cfg := Default()
+	cfg.ContextChars = 150000
+	if err := Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ContextChars != 150000 {
+		t.Fatalf("loaded ContextChars = %d, want 150000", loaded.ContextChars)
+	}
+}

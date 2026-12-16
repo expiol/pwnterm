@@ -43,6 +43,7 @@ type Config struct {
 	PermissionMode string
 	Cwd            string
 	MaxTurns       int
+	ContextChars   int
 	TaskID         string
 	SessionID      string
 	AutoApprove    bool
@@ -157,12 +158,13 @@ func (a *App) Initialize() error {
 // the API client.
 func (a *App) reloadRuntime() error {
 	eff := a.settings.Resolve(settings.Overrides{
-		Profile:     a.config.Profile,
-		Provider:    a.config.Provider,
-		BaseURL:     a.config.BaseURL,
-		APIKey:      a.config.APIKey,
-		Model:       a.config.Model,
-		PromptStyle: a.config.PromptStyle,
+		Profile:      a.config.Profile,
+		Provider:     a.config.Provider,
+		BaseURL:      a.config.BaseURL,
+		APIKey:       a.config.APIKey,
+		Model:        a.config.Model,
+		PromptStyle:  a.config.PromptStyle,
+		ContextChars: a.config.ContextChars,
 	})
 	provider := api.ResolveProvider(eff.Provider)
 	eff.Provider = provider
@@ -197,6 +199,9 @@ func (a *App) reloadRuntime() error {
 	}
 	if a.config.MaxTurns > 0 {
 		a.settings.MaxTurns = a.config.MaxTurns
+	}
+	if a.config.ContextChars > 0 {
+		a.settings.ContextChars = a.config.ContextChars
 	}
 	return nil
 }
@@ -239,6 +244,7 @@ func (a *App) rebuildEngine() error {
 		WorkflowMode:       workflow,
 		TaskContext:        taskCtx,
 		CatalogSummary:     catalogSummary,
+		ContextBudgetChars: a.effective.ContextChars,
 		UserSpecifiedModel: a.effective.Model,
 		GetAppState: func() *types.AppState {
 			appState := &types.AppState{MainLoopModel: a.effective.Model}
@@ -356,6 +362,7 @@ func (a *App) newSubAgentRunner() tools.AgentRunner {
 			WorkflowMode:       a.settings.Workflow,
 			TaskContext:        taskCtx,
 			CatalogSummary:     a.catalogSummary(),
+			ContextBudgetChars: a.effective.ContextChars,
 			AppendSystemPrompt: prompt.SubAgentPrompt,
 			UserSpecifiedModel: a.effective.Model,
 			GetAppState: func() *types.AppState {
@@ -407,13 +414,14 @@ func (a *App) Effective() settings.Effective    { return a.effective }
 func (a *App) PromptStyle() (prompt.Style, string) {
 	return a.style, a.styleWhy
 }
-func (a *App) APIClient() *api.Client      { return a.apiClient }
-func (a *App) Platform() *platform.Service { return a.platform }
-func (a *App) SessionID() string           { return a.sessionID }
-func (a *App) Task() *platform.Task        { return a.task }
-func (a *App) Version() string             { return a.version }
-func (a *App) Config() *Config             { return a.config }
-func (a *App) Reader() *bufio.Reader       { return a.reader }
+func (a *App) APIClient() *api.Client          { return a.apiClient }
+func (a *App) Platform() *platform.Service     { return a.platform }
+func (a *App) QueryEngine() *query.QueryEngine { return a.queryEngine }
+func (a *App) SessionID() string               { return a.sessionID }
+func (a *App) Task() *platform.Task            { return a.task }
+func (a *App) Version() string                 { return a.version }
+func (a *App) Config() *Config                 { return a.config }
+func (a *App) Reader() *bufio.Reader           { return a.reader }
 
 // Run starts the app in print or interactive mode.
 func (a *App) Run(initialPrompt string) error {

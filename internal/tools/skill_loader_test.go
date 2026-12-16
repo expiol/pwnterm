@@ -225,3 +225,113 @@ func findSkillForTest(skills []SkillDefinition, name string) (SkillDefinition, b
 	}
 	return SkillDefinition{}, false
 }
+
+func TestLoadSkillDefinitionsIncludesBuiltinConfigSkill(t *testing.T) {
+	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	skills, errs := LoadSkillDefinitions(t.TempDir())
+	if len(errs) > 0 {
+		t.Fatalf("errors = %v", errs)
+	}
+	configSkill, ok := findSkillForTest(skills, "autopentest-config")
+	if !ok {
+		t.Fatal("built-in autopentest-config skill not loaded")
+	}
+	if configSkill.Source != "builtin" || !configSkill.Embedded {
+		t.Fatalf("config skill metadata = %+v", configSkill)
+	}
+	if !strings.Contains(configSkill.Content, "context-chars") {
+		t.Fatal("config skill missing context-chars guidance")
+	}
+	if _, ok := findSkillForTest(skills, "skill-creator"); !ok {
+		t.Fatal("built-in skill-creator skill not loaded")
+	}
+}
+
+func TestInstalledSkillOverridesBuiltinSkill(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", home)
+	writeTestSkill(t, home, "autopentest-config", "Custom local override")
+	skills, errs := LoadSkillDefinitions(t.TempDir())
+	if len(errs) > 0 {
+		t.Fatalf("errors = %v", errs)
+	}
+	skill, ok := findSkillForTest(skills, "autopentest-config")
+	if !ok {
+		t.Fatal("autopentest-config missing")
+	}
+	if skill.Source != "global" || skill.Description != "Custom local override" {
+		t.Fatalf("global skill did not override builtin: %+v", skill)
+	}
+}
+
+func TestSkillToolProgressiveLoadingListsAndReadsReferencedFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", home)
+	skillDir := filepath.Join(home, "skills", "probe-skill")
+	if err := os.MkdirAll(filepath.Join(skillDir, "references"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillContent := `---
+name: probe-skill
+description: Progressive test skill
+---
+
+# Probe
+See references/checklist.md.
+`
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "references", "checklist.md"), []byte("CHECKLIST-BODY"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewSkillTool()
+	desc, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(desc, "probe-skill: Progressive test skill") {
+		t.Fatalf("description missing metadata entry: %s", desc)
+	}
+	if strings.Contains(desc, "CHECKLIST-BODY") {
+		t.Fatal("description eagerly embedded referenced file content")
+	}
+
+	ctx := &types.ToolContext{ToolUseId: "t1", Options: types.ToolOptions{Cwd: home}}
+	result, err := tool.Call(context.Background(), mustSkillJSON(t, map[string]any{"skill_name": "probe-skill"}), ctx, nil, nil, nil)
+	if err != nil || result.Error != nil {
+		t.Fatalf("Call(SKILL.md) = %v / %#v", err, result)
+	}
+	body, _ := result.Output.(string)
+	if !strings.Contains(body, "references/checklist.md") || strings.Contains(body, "CHECKLIST-BODY") {
+		t.Fatalf("progressive listing wrong: %q", body)
+	}
+
+	result, err = tool.Call(context.Background(), mustSkillJSON(t, map[string]any{"skill_name": "probe-skill", "file": "references/checklist.md"}), ctx, nil, nil, nil)
+	if err != nil || result.Error != nil {
+		t.Fatalf("Call(file) = %v / %#v", err, result)
+	}
+	refBody, _ := result.Output.(string)
+	if !strings.Contains(refBody, "CHECKLIST-BODY") {
+		t.Fatalf("referenced file not loaded: %q", refBody)
+	}
+
+	// Path traversal must be rejected.
+	result, _ = tool.Call(context.Background(), mustSkillJSON(t, map[string]any{"skill_name": "probe-skill", "file": "../secret"}), ctx, nil, nil, nil)
+	if result == nil || result.Error == nil {
+		t.Fatal("expected traversal error")
+	}
+}
+
+func TestBuiltinConfigSkillLoadsWithoutFiles(t *testing.T) {
+	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	ctx := &types.ToolContext{ToolUseId: "cfg", Options: types.ToolOptions{Cwd: t.TempDir()}}
+	result, err := NewSkillTool().Call(context.Background(), mustSkillJSON(t, map[string]any{"skill_name": "autopentest-config"}), ctx, nil, nil, nil)
+	if err != nil || result == nil || result.Error != nil {
+		t.Fatalf("Call(autopentest-config) = %v / %#v", err, result)
+	}
+	body, _ := result.Output.(string)
+	if !strings.Contains(body, "context-chars") || !strings.Contains(body, "autopentest config show") {
+		t.Fatalf("builtin config skill body unexpected: %q", body)
+	}
+}

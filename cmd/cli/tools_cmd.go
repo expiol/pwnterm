@@ -122,6 +122,7 @@ var toolsInstallCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		var failures []string
 		for _, name := range args {
 			opts := catalog.InstallOptions{Run: toolsRun, Manager: toolsManager}
 			if toolsRun {
@@ -137,13 +138,16 @@ var toolsInstallCmd = &cobra.Command{
 			}
 			result, err := mgr.Install(name, opts)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+				failures = append(failures, fmt.Sprintf("%s: %v", name, err))
 				continue
 			}
 			fmt.Printf("%s: adapter installed at %s\n", result.Name, result.SkillPath)
 			if result.RanCommand != "" {
 				fmt.Printf("  ran: %s\n", result.RanCommand)
 			}
+		}
+		if len(failures) > 0 {
+			return fmt.Errorf("%s", strings.Join(failures, "; "))
 		}
 		return nil
 	},
@@ -158,12 +162,16 @@ var toolsUninstallCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		var failures []string
 		for _, name := range args {
 			if err := mgr.Uninstall(name); err != nil {
-				fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+				failures = append(failures, fmt.Sprintf("%s: %v", name, err))
 				continue
 			}
 			fmt.Printf("%s: uninstalled\n", name)
+		}
+		if len(failures) > 0 {
+			return fmt.Errorf("%s", strings.Join(failures, "; "))
 		}
 		return nil
 	},

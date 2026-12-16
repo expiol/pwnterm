@@ -7,6 +7,7 @@ GO            ?= go
 GOLANGCI_LINT ?= golangci-lint
 GO_PACKAGES   ?= ./cmd/... ./internal/...
 COVERPROFILE  ?= coverage.out
+VERSION       ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 
 .DEFAULT_GOAL := help
 
@@ -73,7 +74,7 @@ dist: ## Cross-compile release binaries into ./dist with checksums.
 		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 		out="dist/autopentest-$$os-$$arch$$ext"; \
 		echo "building $$out"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "-s -w -X main.version=v3.0.0" -o "$$out" ./cmd/cli || exit 1; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o "$$out" ./cmd/cli || exit 1; \
 	done
 	cd dist && shasum -a 256 autopentest-* > checksums.txt
 

@@ -16,7 +16,7 @@ import (
 // conservative default keeps a typical 32k-token window comfortable; operators
 // can raise it with AUTOPENTEST_CONTEXT_CHARS for larger-context models.
 const (
-	DefaultContextCharBudget = 200000
+	DefaultContextCharBudget = 300000
 	compactionSummaryMax     = 12000
 	minCompactTargetChars    = 2048
 )
@@ -32,16 +32,27 @@ type CompactionStats struct {
 }
 
 // ContextBudgetChars returns the configured context character budget.
+// Precedence: explicit override > AUTOPENTEST_CONTEXT_CHARS > default.
 func ContextBudgetChars(override int) int {
 	if override > 0 {
 		return override
 	}
-	if raw := strings.TrimSpace(os.Getenv("AUTOPENTEST_CONTEXT_CHARS")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= 2000 {
-			return parsed
-		}
+	if parsed, ok := parseContextCharsEnv(); ok {
+		return parsed
 	}
 	return DefaultContextCharBudget
+}
+
+func parseContextCharsEnv() (int, bool) {
+	raw := strings.TrimSpace(os.Getenv("AUTOPENTEST_CONTEXT_CHARS"))
+	if raw == "" {
+		return 0, false
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < 2000 {
+		return 0, false
+	}
+	return parsed, true
 }
 
 // EstimateMessagesChars estimates the serialized character size of messages.

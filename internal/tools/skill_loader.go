@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"embed"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,11 +12,15 @@ import (
 	"autopentest-go/internal/storage"
 )
 
+//go:embed builtin/*/SKILL.md
+var embeddedSkillsFS embed.FS
+
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 type skillSearchRoot struct {
-	path   string
-	source string
+	path     string
+	source   string
+	embedded bool
 }
 
 // LoadSkillDefinitions discovers AutoPentest Go Skills from the unified global
@@ -28,29 +33,77 @@ func LoadSkillDefinitions(cwd string) ([]SkillDefinition, []error) {
 	seenPaths := make(map[string]struct{})
 
 	for _, root := range roots {
+		if root.embedded {
+			rootSkills, rootErrs := loadEmbeddedSkills()
+			skills = append(skills, rootSkills...)
+			errs = append(errs, rootErrs...)
+			continue
+		}
 		cleanRoot := filepath.Clean(root.path)
 		if _, ok := seenPaths[cleanRoot]; ok {
 			continue
 		}
 		seenPaths[cleanRoot] = struct{}{}
-
 		rootSkills, rootErrs := loadSkillsFromRoot(root)
 		skills = append(skills, rootSkills...)
 		errs = append(errs, rootErrs...)
 	}
 
-	sort.SliceStable(skills, func(i, j int) bool {
-		return skills[i].Name < skills[j].Name
-	})
+	// Later roots override earlier roots by name (installed skills override
+	// embedded built-ins), while preserving deterministic sorted order.
+	byName := make(map[string]SkillDefinition, len(skills))
+	for _, skill := range skills {
+		byName[skill.Name] = skill
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]SkillDefinition, 0, len(names))
+	for _, name := range names {
+		out = append(out, byName[name])
+	}
+	return out, errs
+}
+
+func loadEmbeddedSkills() ([]SkillDefinition, []error) {
+	entries, err := embeddedSkillsFS.ReadDir("builtin")
+	if err != nil {
+		return nil, []error{fmt.Errorf("read embedded skills: %w", err)}
+	}
+	skills := make([]SkillDefinition, 0, len(entries))
+	errs := make([]error, 0)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		path := "builtin/" + entry.Name() + "/SKILL.md"
+		data, err := embeddedSkillsFS.ReadFile(path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("read embedded skill %s: %w", path, err))
+			continue
+		}
+		skill, err := parseSkillDefinition(path, data)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		skill.Path = "embedded://" + entry.Name() + "/SKILL.md"
+		skill.Source = "builtin"
+		skill.Embedded = true
+		skill.Content = string(data)
+		skills = append(skills, skill)
+	}
 	return skills, errs
 }
 
 func skillSearchRoots(cwd string) []skillSearchRoot {
 	_ = cwd
-	return []skillSearchRoot{{
-		path:   storage.Current().SkillsDir,
-		source: "global",
-	}}
+	return []skillSearchRoot{
+		{source: "builtin", embedded: true},
+		{path: storage.Current().SkillsDir, source: "global"},
+	}
 }
 
 func loadSkillsFromRoot(root skillSearchRoot) ([]SkillDefinition, []error) {
