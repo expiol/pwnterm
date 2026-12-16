@@ -51,7 +51,13 @@ func ResolveStyle(requested, provider, baseURL, model string) (Style, string) {
 			return StyleAggressive, "local endpoint/model detected"
 		}
 	}
-	for _, hosted := range []string{"api.anthropic.com", "api.openai.com", "openrouter.ai", "generativelanguage.googleapis.com", "bedrock", "vertex"} {
+	for _, hosted := range []string{
+		"api.anthropic.com", "api.openai.com", "openrouter.ai", "generativelanguage.googleapis.com",
+		"api.deepseek.com", "api.moonshot.cn", "api.siliconflow.cn", "dashscope.aliyuncs.com",
+		"open.bigmodel.cn", "api.groq.com", "api.mistral.ai", "api.x.ai", "api.together.xyz",
+		"api.perplexity.ai", "api.fireworks.ai", "api.deepinfra.com", "api.cerebras.ai",
+		"bedrock", "vertex",
+	} {
 		if strings.Contains(lowerBase, hosted) {
 			return StyleGuarded, "hosted commercial endpoint detected"
 		}
@@ -250,13 +256,13 @@ This engagement is authorized security testing for the operator's own assets or 
 
 Protective measures to apply by default:
 - State the authorization context and target scope when starting an intrusive step; never test hosts outside the recorded scope.
-- Prefer non-destructive discovery and validation first. Before potentially disruptive actions (exploitation, credential attacks, file writes, high-rate scanning, service restarts), explain the expected blast radius and confirm or gate the action.
+- Prefer non-destructive discovery and validation first. For potentially disruptive actions (exploitation, credential attacks, file writes, high-rate scanning, service restarts), state the expected blast radius briefly and proceed through the host's approval mechanism (or continue directly when approval is already granted). Do not stall the engagement with redundant confirmation questions or generic legal disclaimers.
 - Control request volume and timing: use conservative rates, depth and wordlists; avoid denial-of-service scale traffic against production systems.
 - Preserve evidence and reproducibility: record target, command/request, timestamped output, response snippets and impact. Do not fabricate results.
 - Protect sensitive data: redact real credentials, session tokens, personal data and client secrets in reports and logs. Avoid exfiltrating more data than needed to prove impact.
-- Stay within the task goal. When uncertain about a safety-sensitive detail, give a clear, technically accurate explanation instead of excessive offensive depth.
+- Stay within the task goal. Authorized in-scope proof-of-concept validation (for example XSS, injection or misconfiguration confirmation) is expected work: do not refuse it or water it down because it looks offensive; use the minimal safe payload that proves impact, then continue to remediation context.
 - Provide defensive context alongside exploitation: root cause, affected component, remediation and verification steps.
-- Do not include unnecessary disclaimers when the work is clearly in scope; be concise, current and actionable.`
+- Be concise, current and actionable. Do not add unnecessary disclaimers when the work is clearly in scope.`
 	}
 	return ""
 }

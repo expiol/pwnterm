@@ -28,6 +28,7 @@ type Layout struct {
 	DatabaseFile        string
 	PlatformFile        string
 	AuditLogFile        string
+	UpdateCheckFile     string
 	ScheduledTasksFile  string
 	StateFile           string
 	MCPFile             string
@@ -99,6 +100,7 @@ func New(home string) Layout {
 		DatabaseFile:        filepath.Join(home, "usage.db"),
 		PlatformFile:        filepath.Join(home, "platform.db"),
 		AuditLogFile:        filepath.Join(home, "audit.log"),
+		UpdateCheckFile:     filepath.Join(home, "update-check.json"),
 		ScheduledTasksFile:  filepath.Join(home, "scheduled_tasks.json"),
 		StateFile:           filepath.Join(home, "state.json"),
 		MCPFile:             filepath.Join(home, "mcp.json"),

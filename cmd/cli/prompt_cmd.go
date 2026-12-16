@@ -102,7 +102,7 @@ var promptStylesCmd = &cobra.Command{
 		fmt.Println("auto-selection (prompt-style=auto):")
 		fmt.Println("  local/self-hosted endpoints (localhost, ollama, vllm, LM Studio) or")
 		fmt.Println("  open-weight OpenAI-compatible endpoints -> aggressive")
-		fmt.Println("  hosted Anthropic/OpenAI/Bedrock/Vertex models -> guarded")
+		fmt.Println("  hosted Anthropic/OpenAI/DeepSeek/Moonshot/Groq/Mistral/Bedrock/Vertex models -> guarded")
 		fmt.Println("  override with --prompt-style, `autopentest config set --prompt-style`,")
 		fmt.Println("  or /prompt inside the REPL.")
 	},

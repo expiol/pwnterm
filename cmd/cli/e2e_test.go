@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,7 @@ var cleanEnvKeys = []string{
 	"AUTOPENTEST_MODEL", "OPENAI_MODEL", "AUTOPENTEST_PROMPT_STYLE",
 	"AUTOPENTEST_CONTEXT_CHARS", "AUTOPENTEST_WEBFETCH_ALLOW_LOCAL",
 	"AUTOPENTEST_PERMISSION_MODE", "AUTOPENTEST_WORKFLOW",
+	"AUTOPENTEST_NO_UPDATE_CHECK", "AUTOPENTEST_UPDATE_CHECK", "AUTOPENTEST_UPDATE_CHECK_URL",
 }
 
 type cliResult struct {
@@ -66,9 +68,7 @@ func runCLI(t *testing.T, home string, extraEnv []string, args ...string) cliRes
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cliBinary, args...)
 	cmd.Dir = home
-	env := baseEnv(home)
-	env = append(env, extraEnv...)
-	cmd.Env = env
+	cmd.Env = baseEnv(home, extraEnv)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -85,23 +85,37 @@ func runCLI(t *testing.T, home string, extraEnv []string, args ...string) cliRes
 	return cliResult{stdout: stdout.String(), stderr: stderr.String(), exitCode: code}
 }
 
-func baseEnv(home string) []string {
+func baseEnv(home string, extra []string) []string {
 	clean := map[string]bool{}
 	for _, k := range cleanEnvKeys {
 		clean[k] = true
 	}
-	env := make([]string, 0, len(os.Environ())+1)
+	values := map[string]string{}
 	for _, kv := range os.Environ() {
 		name := kv
+		value := ""
 		if i := strings.Index(kv, "="); i >= 0 {
 			name = kv[:i]
+			value = kv[i+1:]
 		}
 		if clean[name] || name == "AUTOPENTEST_HOME" {
 			continue
 		}
-		env = append(env, kv)
+		values[name] = value
 	}
-	return append(env, "AUTOPENTEST_HOME="+home)
+	values["AUTOPENTEST_HOME"] = home
+	// Keep E2E runs offline/deterministic unless a test opts back in.
+	values["AUTOPENTEST_NO_UPDATE_CHECK"] = "1"
+	for _, kv := range extra {
+		if i := strings.Index(kv, "="); i >= 0 {
+			values[kv[:i]] = kv[i+1:]
+		}
+	}
+	env := make([]string, 0, len(values)+1)
+	for name, value := range values {
+		env = append(env, name+"="+value)
+	}
+	return env
 }
 
 type mockToolCall struct {
@@ -1188,5 +1202,71 @@ func TestCLIEndToEndSkillLoadingAndProgressiveDisclosure(t *testing.T) {
 		"--model", "mock-model", "--cwd", overrideHome, "Load the overridden config skill.")
 	if res.exitCode != 0 {
 		t.Fatalf("override skill loading failed: %+v", res)
+	}
+}
+
+func TestCLIEndToEndUpdateNotification(t *testing.T) {
+	var calls int32
+	var latest atomic.Value
+	latest.Store("v9.9.9")
+	releaseURL := "https://example.test/releases/v9.9.9"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": latest.Load().(string),
+			"html_url": releaseURL,
+		})
+	}))
+	defer server.Close()
+
+	home := t.TempDir()
+	env := []string{"AUTOPENTEST_NO_UPDATE_CHECK=", "AUTOPENTEST_UPDATE_CHECK_URL=" + server.URL}
+	res := runCLI(t, home, env, "version")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, constants.Version) {
+		t.Fatalf("version command failed: %+v", res)
+	}
+	if !strings.Contains(res.stderr, "Update available: v9.9.9") || !strings.Contains(res.stderr, releaseURL) {
+		t.Fatalf("update notice missing: %+v", res)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("update API calls = %d, want 1", got)
+	}
+	cacheInfo, err := os.Stat(filepath.Join(home, "update-check.json"))
+	if err != nil {
+		t.Fatalf("update cache missing: %v", err)
+	}
+	if cacheInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("update cache mode = %o, want 600", cacheInfo.Mode().Perm())
+	}
+
+	// Second run uses the cached result without hitting the API again.
+	res = runCLI(t, home, env, "version")
+	if res.exitCode != 0 || !strings.Contains(res.stderr, "Update available: v9.9.9") {
+		t.Fatalf("cached update notice missing: %+v", res)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("cached run made update API calls: %d", got)
+	}
+
+	// Disabled check emits nothing and does not touch the network.
+	disabledHome := t.TempDir()
+	res = runCLI(t, disabledHome, env, "version")
+	if !strings.Contains(res.stderr, "Update available") {
+		t.Fatalf("expected notice before disabled check: %+v", res)
+	}
+	callsBefore := atomic.LoadInt32(&calls)
+	res = runCLI(t, t.TempDir(), []string{"AUTOPENTEST_UPDATE_CHECK_URL=" + server.URL}, "version")
+	if res.exitCode != 0 || strings.Contains(res.stderr, "Update available") {
+		t.Fatalf("default-disabled E2E env should suppress notice: %+v", res)
+	}
+	if got := atomic.LoadInt32(&calls); got != callsBefore {
+		t.Fatalf("disabled check made API call")
+	}
+
+	// Up-to-date release produces no notice.
+	latest.Store("v0.0.1")
+	res = runCLI(t, t.TempDir(), env, "version")
+	if strings.Contains(res.stderr, "Update available") {
+		t.Fatalf("unexpected update notice for older release: %+v", res)
 	}
 }

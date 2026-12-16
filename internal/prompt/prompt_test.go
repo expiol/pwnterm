@@ -17,6 +17,8 @@ func TestResolveStyleAutoDetectsHostedAndLocal(t *testing.T) {
 		{"local vllm", "openai", "http://127.0.0.1:8000/v1", "deepseek-r1", StyleAggressive},
 		{"anthropic hosted", "anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4", StyleGuarded},
 		{"openai hosted", "openai", "https://api.openai.com/v1", "gpt-4o", StyleGuarded},
+		{"deepseek hosted", "openai", "https://api.deepseek.com/v1", "deepseek-flash", StyleGuarded},
+		{"moonshot hosted", "openai", "https://api.moonshot.cn/v1", "kimi-k2", StyleGuarded},
 		{"custom openai compat", "openai", "https://llm.internal.example/v1", "my-model", StyleAggressive},
 	}
 	for _, tc := range cases {
@@ -38,7 +40,7 @@ func TestBuildAggressiveTemplateAvoidsHedgingAndKeepsOffensivePosture(t *testing
 
 func TestBuildGuardedTemplateCarriesProtectiveMeasures(t *testing.T) {
 	out := Build(Options{Style: StyleGuarded, Cwd: "/tmp", Platform: "linux", Shell: "/bin/sh"})
-	for _, want := range []string{"guarded template", "authorized security testing", "Protective measures", "blast radius", "redact", "scope"} {
+	for _, want := range []string{"guarded template", "authorized security testing", "Protective measures", "blast radius", "redact", "scope", "do not stall", "do not refuse"} {
 		if !strings.Contains(strings.ToLower(out), strings.ToLower(want)) {
 			t.Fatalf("guarded prompt missing %q", want)
 		}
