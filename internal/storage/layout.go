@@ -32,6 +32,7 @@ type Layout struct {
 	ScheduledTasksFile  string
 	StateFile           string
 	MCPFile             string
+	PromptHistoryFile   string
 	CredentialsFile     string
 	OAuthLockFile       string
 	SkillsDir           string
@@ -104,6 +105,7 @@ func New(home string) Layout {
 		ScheduledTasksFile:  filepath.Join(home, "scheduled_tasks.json"),
 		StateFile:           filepath.Join(home, "state.json"),
 		MCPFile:             filepath.Join(home, "mcp.json"),
+		PromptHistoryFile:   filepath.Join(home, "prompt-history.jsonl"),
 		CredentialsFile:     filepath.Join(home, ".credentials.json"),
 		OAuthLockFile:       filepath.Join(home, ".oauth.lock"),
 		SkillsDir:           filepath.Join(home, "skills"),

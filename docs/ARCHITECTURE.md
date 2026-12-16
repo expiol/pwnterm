@@ -126,27 +126,49 @@ platform→ (sqlite only)
 
 ## Terminal UI rendering
 
-`internal/cli/render.go` + `internal/cli/spinner.go` implement a Codex/Claude-style
-output layer without changing the machine-readable contract:
+`internal/cli/render.go`, `internal/cli/spinner.go`, `internal/cli/tui.go`,
+`internal/cli/line_editor.go` and `internal/cli/history.go` implement a
+Codex/Claude-style interactive layer without changing the machine-readable
+contract:
 
-- Inline line editor (raw mode via `golang.org/x/term`) with a live slash
-  palette: typing `/` filters commands, argument pickers expose provider/model/
-  prompt/permission/profile/task/tool options, arrows select, Tab completes,
-  Enter runs and Esc closes. `AUTOPENTEST_NO_TUI=1` or non-TTY stdin falls back
-  to the buffered line reader.
+- `tuiSession` is the persistent raw-mode loop. The composer stays live while a
+  turn runs: Enter queues follow-up messages (`↳ queued: …`, `N queued`), queued
+  messages drain in order after the current turn, read-only slash commands run
+  immediately, `Esc` interrupts, `Ctrl+C` clears typed input / interrupts when
+  empty / exits when idle, `Ctrl+D` exits idle, and `Alt+Up` restores queued
+  messages to the editor.
+- The inline editor supports a live slash palette (typing `/` filters commands;
+  argument pickers expose provider/model/prompt/permission/profile/task/tool/
+  report/goal options; `/task use ` and `/task show ` list existing task IDs),
+  arrow selection, Tab completion, Enter run, Esc close, history navigation,
+  `Ctrl+L`/`Ctrl+U`/`Ctrl+W`, bracketed paste normalization, and soft wrapping
+  of long input with cursor row/column tracking. Escape sequences use a short
+  poll timeout so a lone Esc key works without blocking.
+- Operator prompts are single-reader safe: slash-command prompts (`/provider`
+  secrets, custom base URL/model) run through `promptHook`; tool/engine
+  goroutine prompts (approval gates, plan approval, `AskUserQuestion`) route
+  through `asyncPromptHook` and the TUI prompt-request channel so raw-mode
+  stdin is never read by two goroutines at once.
+- Input history is persisted in `~/.autopentest-go/prompt-history.jsonl` (mode
+  `0600`, capped at 500 entries / 1 MiB on load; inline `--api-key` lines are
+  skipped).
+- `internal/cli/input_unix.go` provides `poll(2)` readiness checks; a
+  `input_windows.go` fallback keeps cross-platform builds intact.
 - Color policy: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`,
   `AUTOPENTEST_PLAIN`, `TERM=dumb`, TTY detection. When color is off the output
   is plain text; `--json` stdout never receives ANSI codes or extra prose.
-- Interactive banner, colored prompt, markdown-aware assistant output, compact
-  turn footer and tool cards (`⏺ Name(input-summary) · duration`, `⎿ preview`).
-- `tool_result` SDK events now carry `tool_input`, `duration_ms` and `is_error`
-  so the renderer can show concise cards; verbose mode expands the preview.
+- Interactive boxed banner, framed composer with shortcut footer, markdown-aware
+  assistant output, compact turn footer and tool cards (`⏺ Name(input-summary) ·
+  duration`, `⎿ preview`). `tool_result` SDK events carry `tool_input`,
+  `duration_ms` and `is_error`; verbose mode expands the preview.
 - System events render inline notices: `auto_retry_start`/`auto_retry_end`,
-  `model_fallback`, `compacted`, `stop_blocked` and errors.
+  `model_fallback`, `compacted`, `stop_blocked`, `interrupted` and errors.
 - Animated spinner on stderr only when stderr is a TTY and
   `AUTOPENTEST_NO_SPINNER` is unset.
-- `autopentest --repl` forces the interactive REPL even with piped stdin, which
-  makes slash-command scripting and E2E terminal tests deterministic.
+- `AUTOPENTEST_NO_TUI=1` or non-TTY stdin falls back to the cooked line reader,
+  where SIGINT cancels `App.ctx` and unblocks the loop so Ctrl+C still exits
+  cleanly. `autopentest --repl` forces the interactive REPL even with piped
+  stdin, making slash-command scripting and E2E terminal tests deterministic.
 
 `autopentest tools builtin [--json]` exposes the live agent tool inventory:
 31 built-in tools (core file/shell/web, planning/session, catalog, workspace,

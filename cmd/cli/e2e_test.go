@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1541,4 +1542,309 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 
 func ansiResetForTest() string {
 	return "\x1b[0m"
+}
+
+type syncedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncedBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncedBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+type ptyRun struct {
+	t        *testing.T
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	buf      *syncedBuffer
+	waitDone chan struct{}
+	waitErr  error
+}
+
+func quoteShellArg(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func startCLIPTY(t *testing.T, home string, extraEnv []string, args ...string) *ptyRun {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY test uses script(1)")
+	}
+	scriptPath, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("script(1) not available")
+	}
+	var cmd *exec.Cmd
+	if runtime.GOOS == "darwin" {
+		argv := append([]string{"-q", "/dev/null", cliBinary}, args...)
+		cmd = exec.Command(scriptPath, argv...)
+	} else {
+		quoted := make([]string, 0, len(args)+1)
+		quoted = append(quoted, quoteShellArg(cliBinary))
+		for _, arg := range args {
+			quoted = append(quoted, quoteShellArg(arg))
+		}
+		cmd = exec.Command(scriptPath, "-q", "-e", "-c", strings.Join(quoted, " "), "/dev/null")
+	}
+	cmd.Dir = home
+	cmd.Env = baseEnv(home, extraEnv)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("pty stdin pipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("pty stdout pipe: %v", err)
+	}
+	buf := &syncedBuffer{}
+	run := &ptyRun{t: t, cmd: cmd, stdin: stdin, buf: buf, waitDone: make(chan struct{})}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start pty command: %v", err)
+	}
+	copyDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(buf, stdout)
+		close(copyDone)
+	}()
+	go func() {
+		run.waitErr = cmd.Wait()
+		<-copyDone
+		close(run.waitDone)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-run.waitDone:
+		default:
+			_ = cmd.Process.Kill()
+			<-run.waitDone
+		}
+		_ = stdin.Close()
+	})
+	return run
+}
+
+func (p *ptyRun) Write(text string) {
+	p.t.Helper()
+	if _, err := io.WriteString(p.stdin, text); err != nil {
+		p.t.Fatalf("write PTY input %q: %v; output=%s", text, err, p.buf.String())
+	}
+}
+
+func (p *ptyRun) WaitContains(substr string, timeout time.Duration) {
+	p.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if strings.Contains(p.buf.String(), substr) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	p.t.Fatalf("timeout waiting for %q in PTY output:\n%s", substr, p.buf.String())
+}
+
+func (p *ptyRun) WaitExit(timeout time.Duration) int {
+	p.t.Helper()
+	select {
+	case <-p.waitDone:
+	case <-time.After(timeout):
+		p.t.Fatalf("PTY process did not exit; output:\n%s", p.buf.String())
+	}
+	if p.waitErr == nil {
+		return 0
+	}
+	var exitErr *exec.ExitError
+	if errors.As(p.waitErr, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	p.t.Fatalf("PTY wait error: %v", p.waitErr)
+	return -1
+}
+
+type e2eGateCall struct {
+	body  string
+	gate  chan struct{}
+	reply string
+}
+
+type e2eGateModel struct {
+	t        *testing.T
+	calls    chan *e2eGateCall
+	canceled chan *e2eGateCall
+	server   *httptest.Server
+}
+
+func newE2EGateModel(t *testing.T) *e2eGateModel {
+	t.Helper()
+	m := &e2eGateModel{
+		t:        t,
+		calls:    make(chan *e2eGateCall, 16),
+		canceled: make(chan *e2eGateCall, 16),
+	}
+	m.server = httptest.NewServer(http.HandlerFunc(m.handle))
+	t.Cleanup(m.server.Close)
+	return m
+}
+
+func (m *e2eGateModel) handle(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	raw, _ := json.Marshal(body["messages"])
+	call := &e2eGateCall{body: string(raw), gate: make(chan struct{})}
+	m.calls <- call
+	select {
+	case <-r.Context().Done():
+		m.canceled <- call
+		return
+	case <-call.gate:
+	}
+	reply := call.reply
+	if reply == "" {
+		reply = "GATED_OK"
+	}
+	model, _ := body["model"].(string)
+	resp := map[string]any{
+		"id":      "chatcmpl-e2e-gate",
+		"object":  "chat.completion",
+		"created": 1,
+		"model":   model,
+		"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": reply}, "finish_reason": "stop"}},
+		"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (m *e2eGateModel) nextCall() *e2eGateCall {
+	m.t.Helper()
+	select {
+	case call := <-m.calls:
+		return call
+	case <-time.After(8 * time.Second):
+		m.t.Fatal("timeout waiting for model request")
+		return nil
+	}
+}
+
+func TestCLIEndToEndCookedReplCtrlCExits(t *testing.T) {
+	home := t.TempDir()
+	pty := startCLIPTY(t, home, []string{
+		"API_PROVIDER=openai",
+		"OPENAI_API_KEY=sk-cooked",
+		"OPENAI_MODEL=mock-model",
+		"AUTOPENTEST_NO_TUI=1",
+		"AUTOPENTEST_COLOR=never",
+	})
+	pty.WaitContains("] > ", 8*time.Second)
+	pty.Write("\x03")
+	if code := pty.WaitExit(8 * time.Second); code != 0 {
+		t.Fatalf("cooked Ctrl+C exit status = %d; output:\n%s", code, pty.buf.String())
+	}
+}
+
+func TestCLIEndToEndTUIProviderPrompt(t *testing.T) {
+	home := t.TempDir()
+	pty := startCLIPTY(t, home, []string{"AUTOPENTEST_COLOR=never"})
+	pty.WaitContains("Type a message or / for commands", 10*time.Second)
+
+	pty.Write("/provider deepseek --profile ptyprompt --yes\r")
+	pty.WaitContains("API key for DeepSeek", 8*time.Second)
+	pty.Write("sk-pty-prompt-key\r")
+	pty.WaitContains("Provider configured.", 8*time.Second)
+
+	cfgPath := filepath.Join(home, "config.json")
+	info, err := os.Stat(cfgPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config.json mode = %v err=%v", info, err)
+	}
+	data, err := os.ReadFile(cfgPath)
+	if err != nil || !strings.Contains(string(data), "ptyprompt") || !strings.Contains(string(data), "sk-pty-prompt-key") {
+		t.Fatalf("config.json missing prompted profile/key: %v %s", err, data)
+	}
+
+	pty.Write("\x03")
+	if code := pty.WaitExit(8 * time.Second); code != 0 {
+		t.Fatalf("TUI Ctrl+C exit status = %d; output:\n%s", code, pty.buf.String())
+	}
+}
+
+func TestCLIEndToEndTUIQueueInterruptAndCtrlCExit(t *testing.T) {
+	home := t.TempDir()
+	model := newE2EGateModel(t)
+	env := []string{
+		"API_PROVIDER=openai",
+		"OPENAI_API_KEY=sk-e2e-pty",
+		"OPENAI_BASE_URL=" + model.server.URL + "/v1",
+		"OPENAI_MODEL=mock-model",
+		"AUTOPENTEST_PROMPT_STYLE=aggressive",
+		"AUTOPENTEST_NO_RETRY=1",
+		"AUTOPENTEST_COLOR=never",
+	}
+	pty := startCLIPTY(t, home, env)
+	pty.WaitContains("Type a message or / for commands", 10*time.Second)
+
+	pty.Write("first prompt\r")
+	first := model.nextCall()
+	if !strings.Contains(first.body, "first prompt") {
+		t.Fatalf("first model request missing prompt: %s", first.body)
+	}
+
+	pty.Write("queued prompt\r")
+	pty.WaitContains("queued: queued prompt", 5*time.Second)
+	pty.WaitContains("1 queued", 5*time.Second)
+
+	first.reply = "FIRST_PTY_REPLY"
+	close(first.gate)
+	pty.WaitContains("FIRST_PTY_REPLY", 8*time.Second)
+
+	second := model.nextCall()
+	if !strings.Contains(second.body, "queued prompt") {
+		t.Fatalf("queued prompt not sent after first turn: %s", second.body)
+	}
+	second.reply = "SECOND_PTY_REPLY"
+	close(second.gate)
+	pty.WaitContains("SECOND_PTY_REPLY", 8*time.Second)
+
+	pty.Write("slow prompt\r")
+	model.nextCall()
+	pty.WaitContains("Working", 5*time.Second)
+	pty.Write("\x03")
+	select {
+	case <-model.canceled:
+	case <-time.After(8 * time.Second):
+		t.Fatalf("Ctrl+C did not cancel in-flight request; output:\n%s", pty.buf.String())
+	}
+	pty.WaitContains("■ Interrupted", 8*time.Second)
+	if c := strings.Count(pty.buf.String(), "■ Interrupted"); c != 1 {
+		t.Fatalf("expected one Interrupted notice, got %d:\n%s", c, pty.buf.String())
+	}
+
+	pty.Write("after interrupt\r")
+	fourth := model.nextCall()
+	if !strings.Contains(fourth.body, "after interrupt") {
+		t.Fatalf("post-interrupt prompt not submitted: %s", fourth.body)
+	}
+	fourth.reply = "FOURTH_PTY_REPLY"
+	close(fourth.gate)
+	pty.WaitContains("FOURTH_PTY_REPLY", 8*time.Second)
+
+	// Empty idle Ctrl+C must exit cleanly (the original bug).
+	pty.Write("\x03")
+	if code := pty.WaitExit(8 * time.Second); code != 0 {
+		t.Fatalf("Ctrl+C exit status = %d; output:\n%s", code, pty.buf.String())
+	}
+	if !strings.Contains(pty.buf.String(), "Bye.") {
+		t.Fatalf("Ctrl+C exit did not print Bye.:\n%s", pty.buf.String())
+	}
 }

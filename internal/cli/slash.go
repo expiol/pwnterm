@@ -413,13 +413,13 @@ func (a *App) providerCommand(args []string) string {
 		if spec.APIProvider != "openai" && spec.APIProvider != "anthropic" {
 			return "protocol must be openai or anthropic (use --protocol openai|anthropic)"
 		}
-		if strings.TrimSpace(baseURL) == "" && term.IsTerminal(int(os.Stdin.Fd())) {
+		if strings.TrimSpace(baseURL) == "" && a.interactivePromptAvailable() {
 			baseURL, _ = a.promptInput("Base URL (e.g. https://host/v1): ")
 		}
 		if strings.TrimSpace(baseURL) == "" {
 			return "base URL is required for custom provider; use /provider custom --base-url <url> --model <id>"
 		}
-		if strings.TrimSpace(model) == "" && term.IsTerminal(int(os.Stdin.Fd())) {
+		if strings.TrimSpace(model) == "" && a.interactivePromptAvailable() {
 			model, _ = a.promptInput("Model id: ")
 		}
 		if strings.TrimSpace(model) == "" {
@@ -444,7 +444,7 @@ func (a *App) providerCommand(args []string) string {
 		}
 	}
 	if apiKey == "" && !spec.KeyOptional && !custom {
-		if term.IsTerminal(int(os.Stdin.Fd())) {
+		if a.interactivePromptAvailable() {
 			apiKey = a.promptSecret(fmt.Sprintf("API key for %s (%s): ", spec.Name, spec.KeyEnv))
 		}
 		if apiKey == "" {
@@ -518,7 +518,14 @@ func (a *App) providerCommand(args []string) string {
 	return b.String()
 }
 
+func (a *App) interactivePromptAvailable() bool {
+	return a.promptHook != nil || term.IsTerminal(int(os.Stdin.Fd()))
+}
+
 func (a *App) promptInput(label string) (string, error) {
+	if a.promptHook != nil {
+		return a.promptHook(label, false)
+	}
 	fmt.Fprint(os.Stdout, label)
 	line, err := a.reader.ReadString('\n')
 	if err != nil && strings.TrimSpace(line) == "" {
@@ -531,7 +538,14 @@ func (a *App) promptInput(label string) (string, error) {
 }
 
 func (a *App) promptSecret(label string) string {
-	if term.IsTerminal(int(os.Stdin.Fd())) {
+	if a.promptHook != nil {
+		value, err := a.promptHook(label, true)
+		if err != nil {
+			return ""
+		}
+		return value
+	}
+	if a.interactivePromptAvailable() {
 		fmt.Fprint(os.Stdout, label)
 		data, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Fprintln(os.Stdout)
@@ -584,8 +598,7 @@ func (a *App) setWorkflow(name, promptText string) string {
 	}
 	text := fmt.Sprintf("workflow set to %s", name)
 	if strings.TrimSpace(promptText) != "" {
-		text += "\n"
-		a.submitTurn(promptText)
+		a.pendingPrompt = strings.TrimSpace(promptText)
 	}
 	return text
 }

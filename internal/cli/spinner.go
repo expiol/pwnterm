@@ -12,6 +12,8 @@ import (
 // spinner renders a transient status line to stderr while waiting for the
 // model or a tool batch. It never runs when stderr is not a terminal (or when
 // AUTOPENTEST_NO_SPINNER=1), so piped logs, JSON mode and tests stay clean.
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
 type spinner struct {
 	stopOnce sync.Once
 	stop     chan struct{}
@@ -41,7 +43,7 @@ func startSpinner(out io.Writer, color bool, message string) *spinner {
 		stop: make(chan struct{}),
 		done: make(chan struct{}),
 	}
-	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	frames := spinnerFrames
 	prefix := "\r\x1b[2K"
 	styled := func(frame, msg string) string {
 		if color {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSlashPaletteTopLevelAndArgumentOptions(t *testing.T) {
@@ -78,6 +79,30 @@ func TestSlashPaletteTopLevelAndArgumentOptions(t *testing.T) {
 	}
 }
 
+func TestSlashTaskPaletteListsExistingTasks(t *testing.T) {
+	app := newSlashTestApp(t)
+	out, _, _ := app.handleSlash(`/task create "assess example.com" scope=example.com`)
+	if !strings.Contains(out, "created and bound task") || app.Task() == nil {
+		t.Fatalf("task create = %q task=%v", out, app.Task())
+	}
+	items := app.slashMenu("/task use ")
+	if len(items) == 0 {
+		t.Fatal("/task use palette did not list existing tasks")
+	}
+	found := false
+	for _, item := range items {
+		if item.Insert == "/task use "+app.Task().ID && item.Submit {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("/task use palette missing bound task %s: %+v", app.Task().ID, items)
+	}
+	if got := app.slashMenu("/task show " + app.Task().ID[:4]); len(got) == 0 || got[0].Insert != "/task show "+app.Task().ID {
+		t.Fatalf("/task show prefix palette = %+v", got)
+	}
+}
+
 func TestSlashProviderCommandConfiguresAndSwitchesInsideCLI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("AUTOPENTEST_HOME", home)
@@ -143,6 +168,115 @@ func TestKeyReaderDecodesArrowsAndUnicode(t *testing.T) {
 		if kind == keyRune && i == 6 && ev.r != 'é' {
 			t.Fatalf("unicode rune = %q", ev.r)
 		}
+	}
+}
+
+func TestKeyReaderDecodesBracketedPasteAndAltUp(t *testing.T) {
+	input := []byte("\x1b[200~line one\r\nline two\tx\x1b[201~\x1b[1;3A")
+	kr := &keyReader{r: bytes.NewReader(input)}
+	ev, err := kr.read()
+	if err != nil {
+		t.Fatalf("read paste: %v", err)
+	}
+	if ev.kind != keyPaste || ev.text != "line one\r\nline two\tx" {
+		t.Fatalf("paste event = %+v", ev)
+	}
+	ev, err = kr.read()
+	if err != nil {
+		t.Fatalf("read alt+up: %v", err)
+	}
+	if ev.kind != keyAltUp {
+		t.Fatalf("alt+up kind = %v, want keyAltUp", ev.kind)
+	}
+}
+
+func TestKeyReaderLoneEscapeDoesNotBlockOnTTYFile(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if _, err := w.Write([]byte{0x1b}); err != nil {
+		t.Fatal(err)
+	}
+	kr := &keyReader{r: r}
+	done := make(chan keyEvent, 1)
+	go func() {
+		ev, _ := kr.read()
+		done <- ev
+	}()
+	select {
+	case ev := <-done:
+		if ev.kind != keyEsc {
+			t.Fatalf("lone ESC decoded as %v, want keyEsc", ev.kind)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("lone ESC blocked waiting for the next key")
+	}
+}
+
+func TestLineEditorSanitizesBracketedPasteIntoBuffer(t *testing.T) {
+	app := newSlashTestApp(t)
+	ed := &lineEditor{app: app, out: &bytes.Buffer{}, prompt: "› ", width: 80, height: 24}
+	ed.handleKey(keyEvent{kind: keyPaste, text: "first\r\nsecond\tthird"}, false)
+	if got := string(ed.buf); got != "first second third" {
+		t.Fatalf("pasted buffer = %q", got)
+	}
+	if ed.cursor != len(ed.buf) {
+		t.Fatalf("cursor = %d, want %d", ed.cursor, len(ed.buf))
+	}
+}
+
+func TestPromptHistoryPersistsAcrossSessionsAndSkipsSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", home)
+	app := NewApp(&Config{Cwd: t.TempDir()}, "test")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	app.recordPromptHistory("scan example.com")
+	app.recordPromptHistory("/provider deepseek --api-key sk-secret --yes")
+	app.recordPromptHistory("follow up\nsecond line")
+	app.Shutdown()
+
+	reloaded := NewApp(&Config{Cwd: t.TempDir()}, "test")
+	if err := reloaded.Initialize(); err != nil {
+		t.Fatalf("re-Initialize: %v", err)
+	}
+	defer reloaded.Shutdown()
+	joined := strings.Join(reloaded.lineHistory, "\n")
+	if !strings.Contains(joined, "scan example.com") || !strings.Contains(joined, "follow up second line") {
+		t.Fatalf("history missing expected entries: %q", joined)
+	}
+	if strings.Contains(joined, "sk-secret") {
+		t.Fatalf("history leaked inline API key: %q", joined)
+	}
+	info, err := os.Stat(filepath.Join(home, "prompt-history.jsonl"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("history file mode = %v err=%v", info, err)
+	}
+}
+
+func TestLineEditorWrapsLongInputAndPositionsCursor(t *testing.T) {
+	app := newSlashTestApp(t)
+	var buf bytes.Buffer
+	ed := &lineEditor{
+		app:    app,
+		out:    &buf,
+		prompt: "line\n› ",
+		width:  20,
+		height: 24,
+		color:  false,
+	}
+	ed.setBuffer(strings.Repeat("a", 30))
+	ed.render()
+	out := buf.String()
+	if !strings.Contains(out, "\r\n  "+strings.Repeat("a", 12)) {
+		t.Fatalf("long input did not wrap with continuation indent: %q", out)
+	}
+	if !strings.HasSuffix(out, "\x1b[14C") {
+		t.Fatalf("cursor column should include prefix + wrapped offset, got %q", out)
 	}
 }
 
