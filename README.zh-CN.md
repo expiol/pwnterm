@@ -31,7 +31,7 @@
 裸命令 `autopentest` 直接进入交互式会话（不再强制先跑 setup 向导）。横幅显示 provider/模型/端点、Prompt 档位、重试策略、任务/scope 和工具数量。输入 `/` 打开命令面板，方向键选择，Tab 补全，Enter 执行，Esc 关闭：
 
 ```text
-AutoPentest Go v3.2.0
+AutoPentest Go v3.2.1
 ──────────────────────────────────────────────────────────────────────
   provider openai · deepseek
   model    deepseek-flash
