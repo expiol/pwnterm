@@ -56,4 +56,4 @@ case ":$PATH:" in
   *":$install_dir:"*) ;;
   *) echo "Add $install_dir to your PATH: export PATH=\"$install_dir:\$PATH\"" ;;
 esac
-echo "Run 'autopentest', then type /provider to configure a provider."
+echo "Done! Just run 'autopentest' to get started."
