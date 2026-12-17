@@ -69,7 +69,10 @@ type / for the command palette, or pass -p for non-interactive one-shot runs.`,
 	Version: version,
 	Args:    cobra.ArbitraryArgs,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
-		notifyUpdate()
+		if cmd != nil && (cmd.Name() == "update" || cmd.Name() == "upgrade") {
+			return
+		}
+		notifyUpdate(cmd)
 	},
 	RunE: runRoot,
 }
@@ -103,6 +106,7 @@ func init() {
 	_ = pf.MarkHidden("repl")
 
 	rootCmd.AddCommand(versionCmd)
+	rootCmd.AddCommand(updateCmd)
 	initConfigCmd()
 	initToolsCmd()
 	initWorkspaceCmds()
@@ -187,19 +191,33 @@ var versionCmd = &cobra.Command{
 }
 
 // notifyUpdate prints a non-blocking update notice to stderr when a newer
-// GitHub release is known or discoverable. Network failures are silent; set
-// PWNTERM_NO_UPDATE_CHECK=1 to disable checks and notices entirely.
-func notifyUpdate() {
+// GitHub release is known or discoverable. Interactive TUI launches read only
+// the local cache synchronously (instant <15ms cold start) and refresh the
+// cache in a background goroutine.
+func notifyUpdate(cmd *cobra.Command) {
 	if truthyEnv("PWNTERM_NO_UPDATE_CHECK") || envDisabled("PWNTERM_UPDATE_CHECK") {
 		return
 	}
 	layout := storage.Current()
+	apiURL := os.Getenv("PWNTERM_UPDATE_CHECK_URL")
+	syncNetwork := apiURL != "" || (cmd != nil && cmd.Name() == "version")
 	result, err := update.Check(context.Background(), update.Options{
 		CurrentVersion: version,
 		CacheFile:      layout.UpdateCheckFile,
-		APIURL:         os.Getenv("PWNTERM_UPDATE_CHECK_URL"),
+		APIURL:         apiURL,
 		Timeout:        update.DefaultTimeout,
+		CacheOnly:      !syncNetwork,
 	})
+	if !syncNetwork && !result.FromCache {
+		go func() {
+			_, _ = update.Check(context.Background(), update.Options{
+				CurrentVersion: version,
+				CacheFile:      layout.UpdateCheckFile,
+				Timeout:        update.DefaultTimeout,
+			})
+		}()
+		return
+	}
 	if err != nil || !result.Available {
 		return
 	}
@@ -207,7 +225,7 @@ func notifyUpdate() {
 	if result.URL != "" {
 		fmt.Fprintf(os.Stderr, "Release: %s\n", result.URL)
 	}
-	fmt.Fprintln(os.Stderr, "Run `pwnterm version` for details or download the latest release.")
+	fmt.Fprintln(os.Stderr, "Run `pwnterm update` or `curl -fsSL https://pwnterm.sh/install.sh | sh` to upgrade.")
 }
 
 func truthyEnv(name string) bool {

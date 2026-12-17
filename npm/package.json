@@ -1,6 +1,6 @@
 {
   "name": "pwnterm",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Security-native CLI red-team harness with egress scope proxy, attack-graph world state, multi-identity replay matrix, output distillers and optional TLS 1.3 remote viewer",
   "bin": {
     "pwnterm": "bin/pwnterm.js"

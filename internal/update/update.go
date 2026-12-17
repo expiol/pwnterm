@@ -33,6 +33,7 @@ type Options struct {
 	Timeout        time.Duration
 	CacheTTL       time.Duration
 	Disabled       bool
+	CacheOnly      bool
 	Now            func() time.Time
 }
 
@@ -85,6 +86,9 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
+	if opts.CacheOnly {
+		return result, nil
+	}
 	apiURL := strings.TrimSpace(opts.APIURL)
 	if apiURL == "" {
 		apiURL = DefaultAPIURL
