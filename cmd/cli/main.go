@@ -114,6 +114,7 @@ func init() {
 	initWorkspaceCmds()
 	initPromptCmd()
 	initMCPCmd()
+	initDaemonCmds()
 }
 
 func buildConfig() *cli.Config {

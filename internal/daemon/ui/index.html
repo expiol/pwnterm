@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AutoPentest Go — Remote Companion Console</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #131822; --panel2: #1a2130; --border: #283246;
+    --text: #e2e8f0; --muted: #8b9bb4; --accent: #38bdf8; --green: #22c55e;
+    --amber: #f59e0b; --red: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "JetBrains Mono", monospace; background: var(--bg); color: var(--text); font-size: 13px; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 10px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); display: inline-block; }
+  .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .metrics { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; padding: 12px 20px; border-bottom: 1px solid var(--border); }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; }
+  .card .k { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+  .card .v { font-size: 18px; font-weight: 700; margin-top: 4px; }
+  .layout { display: grid; grid-template-columns: 290px 1fr 330px; height: calc(100vh - 122px); }
+  .col { border-right: 1px solid var(--border); overflow-y: auto; padding: 14px; }
+  .col:last-child { border-right: none; }
+  h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; letter-spacing: 0.5px; }
+  input, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 7px 9px; font-family: inherit; font-size: 12px; margin-bottom: 8px; }
+  button { background: var(--accent); color: #061018; border: none; border-radius: 4px; padding: 6px 11px; font-weight: 600; cursor: pointer; font-size: 12px; }
+  button.sec { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+  button.ok { background: var(--green); color: #04130a; }
+  button.danger { background: var(--red); color: #fff; }
+  .task-item { padding: 10px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px; cursor: pointer; background: var(--panel); }
+  .task-item.active { border-color: var(--accent); background: var(--panel2); }
+  .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; text-transform: uppercase; background: var(--panel2); border: 1px solid var(--border); }
+  .badge.running, .badge.verified { color: var(--green); border-color: var(--green); }
+  .badge.waiting_approval, .badge.L3, .badge.high, .badge.critical { color: var(--red); border-color: var(--red); }
+  .badge.pending, .badge.L2, .badge.medium { color: var(--amber); border-color: var(--amber); }
+  .node { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-bottom: 8px; }
+  .node-top { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 5px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 11px; line-height: 1.45; word-break: break-all; }
+  .steer-bar { display: flex; gap: 8px; margin-bottom: 14px; }
+  .steer-bar input { margin-bottom: 0; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .tabs button.active { background: var(--accent); color: #05101a; }
+  .feed-item { border-bottom: 1px solid var(--border); padding: 7px 0; font-size: 11.5px; }
+  .feed-item time { color: var(--muted); font-size: 10px; }
+  #lockOverlay { position: fixed; inset: 0; background: rgba(8,11,17,0.94); display: none; align-items: center; justify-content: center; z-index: 100; }
+  .lock-box { width: 380px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 22px; }
+</style>
+</head>
+<body>
+<div id="lockOverlay">
+  <div class="lock-box">
+    <h3 style="color:var(--text);font-size:14px;margin-bottom:6px;">AutoPentest Remote Companion</h3>
+    <p class="sub" style="margin-bottom:14px;">Enter the access token printed by your CLI (<code>/web start</code> or <code>autopentest daemon</code>). If this Web UI is hosted separately, specify your encrypted HTTPS daemon endpoint.</p>
+    <label class="sub">Remote Endpoint (leave empty when embedded)</label>
+    <input id="apiBaseInput" placeholder="https://your-cli-host:8787" />
+    <label class="sub">Access Token</label>
+    <input id="loginTokenInput" type="password" placeholder="ap_..." onkeydown="if(event.key==='Enter')doLogin()" />
+    <div id="loginErr" class="sub" style="color:var(--red);margin-bottom:8px;"></div>
+    <button style="width:100%;" onclick="doLogin()">Unlock Encrypted Session</button>
+  </div>
+</div>
+
+<header>
+  <div class="brand"><span id="wsDot" class="dot"></span> AutoPentest Go · Remote Companion Console</div>
+  <div style="display:flex;gap:8px;align-items:center;">
+    <span id="secBadge" class="badge">checking</span>
+    <button class="sec" onclick="refreshAll()">Refresh</button>
+    <button class="sec" onclick="doLogout()">Lock</button>
+  </div>
+</header>
+
+<section class="metrics">
+  <div class="card"><div class="k">Active / Total Tasks</div><div class="v" id="mTasks">0 / 0</div></div>
+  <div class="card"><div class="k">In-Scope Assets</div><div class="v" id="mAssets">0</div></div>
+  <div class="card"><div class="k">Findings (Crit/High)</div><div class="v" id="mFindings">0</div></div>
+  <div class="card"><div class="k">Pending L3 Approvals</div><div class="v" id="mApprovals" style="color:var(--amber)">0</div></div>
+  <div class="card"><div class="k">Egress Allowed / Blocked</div><div class="v" id="mEgress">0 / 0</div></div>
+  <div class="card"><div class="k">Recorded HTTP Traffic</div><div class="v" id="mTraffic">0</div></div>
+</section>
+
+<div class="layout">
+  <aside class="col">
+    <h3>New Engagement Task</h3>
+    <input id="tName" placeholder="Task Name (e.g. BugBounty-Acme)" />
+    <input id="tGoal" placeholder="Goal (e.g. Assess API authz & SSRF)" />
+    <textarea id="tScope" rows="2" placeholder="Scope: *.acme.com, !pay.acme.com, !*/logout*"></textarea>
+    <button style="width:100%;margin-bottom:16px;" onclick="createTask()">+ Create Scoped Task</button>
+
+    <h3>Engagements</h3>
+    <div id="taskList"></div>
+  </aside>
+
+  <main class="col">
+    <div id="taskHeader" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div><strong id="curTitle">Select or create a task</strong> <span id="curScope" class="sub"></span></div>
+      <div style="display:flex;gap:6px;">
+        <button class="ok" onclick="startTask()">▶ Start Autonomous</button>
+        <button class="danger" onclick="stopTask()">⏸ Pause</button>
+      </div>
+    </div>
+
+    <div class="steer-bar">
+      <input id="steerText" placeholder="Remote steering directive to running CLI/Daemon..." onkeydown="if(event.key==='Enter')sendSteer()" />
+      <button onclick="sendSteer()">Steer</button>
+    </div>
+
+    <div class="tabs">
+      <button id="tabBtn-hyp" class="sec active" onclick="setTab('hyp')">Attack Tree</button>
+      <button id="tabBtn-apv" class="sec" onclick="setTab('apv')">L3 Approvals</button>
+      <button id="tabBtn-fnd" class="sec" onclick="setTab('fnd')">Findings & Assets</button>
+      <button id="tabBtn-trf" class="sec" onclick="setTab('trf')">Egress Traffic</button>
+      <button id="tabBtn-idn" class="sec" onclick="setTab('idn')">Identities</button>
+    </div>
+
+    <div id="tabBody"></div>
+  </main>
+
+  <aside class="col">
+    <h3>Live Event & Egress Audit Stream</h3>
+    <div id="liveFeed"></div>
+  </aside>
+</div>
+
+<script>
+let currentTask = "";
+let currentTab = "hyp";
+let boardData = null;
+let ws;
+
+function apiBase() { return (sessionStorage.getItem("ap_api_base") || "").replace(/\/+$/, ""); }
+document.getElementById("apiBaseInput").value = apiBase();
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({"Content-Type": "application/json"}, opts.headers || {});
+  const res = await fetch(apiBase() + path, Object.assign({credentials: "include"}, opts, {headers}));
+  if (res.status === 401) {
+    showLock("Session authentication required.");
+    throw new Error("unauthorized");
+  }
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+function showLock(msg) {
+  document.getElementById("loginErr").textContent = msg || "";
+  document.getElementById("lockOverlay").style.display = "flex";
+}
+
+async function doLogin() {
+  const base = document.getElementById("apiBaseInput").value.trim().replace(/\/+$/, "");
+  sessionStorage.setItem("ap_api_base", base);
+  const tok = document.getElementById("loginTokenInput").value.trim();
+  try {
+    const res = await fetch(base + "/api/v1/auth/login", {
+      method: "POST",
+      credentials: "include",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({token: tok})
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      showLock(body.error || "Authentication failed");
+      return;
+    }
+    document.getElementById("loginTokenInput").value = "";
+    document.getElementById("lockOverlay").style.display = "none";
+    await checkAuthAndBoot();
+  } catch (e) {
+    showLock("Connection failed: " + e.message);
+  }
+}
+
+async function doLogout() {
+  try { await fetch(apiBase() + "/api/v1/auth/logout", {method:"POST", credentials:"include"}); } catch (_) {}
+  if (ws) try { ws.close(); } catch (_) {}
+  showLock("Session locked.");
+}
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+async function checkAuthAndBoot() {
+  try {
+    const st = await fetch(apiBase() + "/api/v1/auth/status", {credentials:"include"}).then(r => r.json());
+    const badge = document.getElementById("secBadge");
+    badge.textContent = (st.tls ? "TLS 1.3" : "Local HTTP") + (st.tokenRequired ? " · Auth" : "");
+    badge.className = "badge " + (st.tls ? "verified" : "pending");
+    if (st.tokenRequired && !st.authenticated) {
+      showLock("");
+      return;
+    }
+    document.getElementById("lockOverlay").style.display = "none";
+    await refreshAll();
+    connectWS();
+  } catch (e) {
+    showLock("Cannot reach daemon: " + e.message);
+  }
+}
+
+async function refreshAll() {
+  try {
+    const ov = await api("/api/v1/overview");
+    document.getElementById("mTasks").textContent = `${(ov.runningTasks||[]).length} / ${ov.dashboard.tasks}`;
+    document.getElementById("mAssets").textContent = ov.dashboard.assets;
+    document.getElementById("mFindings").textContent = `${ov.dashboard.findings} (${ov.dashboard.critical+ov.dashboard.high})`;
+    document.getElementById("mApprovals").textContent = ov.dashboard.pendingApprovals;
+    document.getElementById("mEgress").textContent = `${ov.egress.allowedRequests} / ${ov.egress.blockedRequests}`;
+    document.getElementById("mTraffic").textContent = ov.dashboard.traffic;
+
+    const tasks = await api("/api/v1/tasks");
+    if (!currentTask && tasks.items && tasks.items.length) currentTask = tasks.items[0].id;
+    const runningSet = new Set(ov.runningTasks || []);
+    document.getElementById("taskList").innerHTML = (tasks.items || []).map(t => `
+      <div class="task-item ${t.id===currentTask?'active':''}" onclick="selectTask('${esc(t.id)}')">
+        <div style="display:flex;justify-content:space-between;">
+          <strong>${esc(t.name)}</strong>
+          <span class="badge ${runningSet.has(t.id)?'running':esc(t.status)}">${runningSet.has(t.id)?'running':esc(t.status)}</span>
+        </div>
+        <div class="sub" style="margin-top:4px;">${esc(t.goal)}</div>
+        <div class="sub" style="margin-top:3px;">Assets: ${t.stats.assets} · Findings: ${t.stats.findings}</div>
+      </div>`).join("");
+
+    if (currentTask) await loadBoard();
+  } catch (_) {}
+}
+
+function selectTask(id) { currentTask = id; refreshAll(); }
+function setTab(t) {
+  currentTab = t;
+  document.querySelectorAll(".tabs button").forEach(b => b.classList.remove("active"));
+  document.getElementById("tabBtn-" + t).classList.add("active");
+  renderTab();
+}
+
+async function loadBoard() {
+  boardData = await api(`/api/v1/tasks/${encodeURIComponent(currentTask)}/board`);
+  document.getElementById("curTitle").textContent = `${boardData.task.name} (${boardData.task.id})`;
+  document.getElementById("curScope").textContent = "Scope: " + (boardData.task.scope || []).join(", ");
+  renderTab();
+}
+
+function renderTab() {
+  const el = document.getElementById("tabBody");
+  if (!boardData) { el.innerHTML = `<div class="sub">No task selected.</div>`; return; }
+  if (currentTab === "hyp") {
+    const list = boardData.hypotheses || [];
+    el.innerHTML = list.length ? list.map(h => `
+      <div class="node">
+        <div class="node-top">
+          <span>${esc(h.title)}</span>
+          <span><span class="badge">${esc(h.domain)}</span> <span class="badge ${esc(h.riskLevel)}">${esc(h.riskLevel)}</span> <span class="badge ${esc(h.status)}">${esc(h.status)}</span></span>
+        </div>
+        <div class="sub">ID: ${esc(h.id)} · Priority: ${h.priority} · Target: ${esc(h.targetValue || "-")} ${h.sourceLoc ? "· Source: "+esc(h.sourceLoc) : ""}</div>
+        ${h.rationale ? `<div class="sub" style="margin-top:4px;">Rationale: ${esc(h.rationale)}</div>` : ""}
+        ${h.conclusion ? `<div class="sub" style="margin-top:4px;color:var(--accent);">Conclusion: ${esc(h.conclusion)}</div>` : ""}
+      </div>`).join("") : `<div class="sub">No hypothesis branches yet.</div>`;
+  } else if (currentTab === "apv") {
+    const list = boardData.approvals || [];
+    el.innerHTML = list.length ? list.map(a => `
+      <div class="node">
+        <div class="node-top"><span>${esc(a.toolName)} (${esc(a.id)})</span><span class="badge ${esc(a.status)}">${esc(a.status)}</span></div>
+        <div class="sub">Reason: ${esc(a.riskReason)}</div>
+        <pre class="sub" style="margin:6px 0;white-space:pre-wrap;background:var(--bg);padding:6px;border-radius:4px;">${esc(a.toolInput)}</pre>
+        ${a.status === "pending" ? `<div style="display:flex;gap:8px;margin-top:6px;">
+          <button class="ok" onclick="decideApproval('${esc(a.id)}','approved')">Approve & Resume</button>
+          <button class="danger" onclick="decideApproval('${esc(a.id)}','denied')">Deny Branch</button>
+        </div>` : `<div class="sub">Decision: ${esc(a.decision)} by ${esc(a.decidedBy)}</div>`}
+      </div>`).join("") : `<div class="sub">No approvals queued.</div>`;
+  } else if (currentTab === "fnd") {
+    const fnds = (boardData.findings || []).map(f => `
+      <div class="node">
+        <div class="node-top"><span>${esc(f.title)}</span><span class="badge ${esc(f.severity)}">${esc(f.severity)}</span></div>
+        <div class="sub">${esc(f.target)} ${esc(f.url)}</div>
+        <div class="sub" style="margin-top:4px;">${esc(f.description)}</div>
+      </div>`).join("");
+    const asts = (boardData.assets || []).map(a => `<div class="feed-item">[${esc(a.type)}] <strong>${esc(a.url||a.value)}</strong> (${a.statusCode||"-"}) ${esc(a.title)}</div>`).join("");
+    el.innerHTML = `<h3>Findings</h3>${fnds || '<div class="sub" style="margin-bottom:12px;">None yet.</div>'}<h3 style="margin-top:14px;">Assets</h3>${asts || '<div class="sub">None yet.</div>'}`;
+  } else if (currentTab === "trf") {
+    const list = boardData.traffic || [];
+    el.innerHTML = list.length ? list.map(t => `
+      <div class="feed-item">
+        <strong>${esc(t.method)}</strong> ${esc(t.url)} → <span class="badge">${t.statusCode}</span> <span class="sub">(${t.durationMs}ms · ${esc(t.source)})</span>
+      </div>`).join("") : `<div class="sub">No HTTP traffic captured yet.</div>`;
+  } else if (currentTab === "idn") {
+    const list = (boardData.identities || []).map(i => `<div class="node"><strong>${esc(i.roleName)}</strong> <span class="badge">${esc(i.kind)}</span> <span class="sub">${esc(i.note)}</span></div>`).join("");
+    el.innerHTML = `
+      <div class="node">
+        <h3>Register Role Identity</h3>
+        <input id="idRole" placeholder="Role Name (e.g. admin, user_a)" />
+        <input id="idAuth" placeholder="Authorization Header (optional)" />
+        <input id="idCookie" placeholder="Raw Cookie (optional)" />
+        <button onclick="saveIdentity()">Save Identity</button>
+      </div>
+      ${list}`;
+  }
+}
+
+async function createTask() {
+  const goal = document.getElementById("tGoal").value.trim();
+  if (!goal) return alert("Goal is required");
+  const scope = document.getElementById("tScope").value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+  const t = await api("/api/v1/tasks", {method:"POST", body: JSON.stringify({name: document.getElementById("tName").value.trim(), goal, scope})});
+  currentTask = t.id;
+  document.getElementById("tName").value = ""; document.getElementById("tGoal").value = "";
+  refreshAll();
+}
+async function startTask() { if (currentTask) { await api(`/api/v1/tasks/${currentTask}/start`, {method:"POST"}); refreshAll(); } }
+async function stopTask() { if (currentTask) { await api(`/api/v1/tasks/${currentTask}/stop`, {method:"POST"}); refreshAll(); } }
+async function sendSteer() {
+  const el = document.getElementById("steerText");
+  if (!currentTask || !el.value.trim()) return;
+  await api(`/api/v1/tasks/${currentTask}/steer`, {method:"POST", body: JSON.stringify({source:"web", instruction: el.value.trim()})});
+  el.value = "";
+  refreshAll();
+}
+async function decideApproval(id, decision) {
+  const feedback = prompt("Optional note for worker:", "") || "";
+  await api(`/api/v1/approvals/${id}/decide`, {method:"POST", body: JSON.stringify({decision, feedback, by:"web-operator"})});
+  refreshAll();
+}
+async function saveIdentity() {
+  const roleName = document.getElementById("idRole").value.trim();
+  if (!currentTask || !roleName) return;
+  const headers = {};
+  const auth = document.getElementById("idAuth").value.trim();
+  if (auth) headers["Authorization"] = auth;
+  const cookiesRaw = document.getElementById("idCookie").value.trim();
+  await api(`/api/v1/tasks/${currentTask}/identities`, {method:"POST", body: JSON.stringify({roleName, kind:"header_set", headers, cookiesRaw})});
+  loadBoard();
+}
+
+function pushFeed(title, detail) {
+  const box = document.getElementById("liveFeed");
+  const div = document.createElement("div");
+  div.className = "feed-item";
+  div.innerHTML = `<time>${new Date().toLocaleTimeString()}</time> <strong>${esc(title)}</strong><div class="sub">${esc(detail||"")}</div>`;
+  box.prepend(div);
+}
+
+function connectWS() {
+  if (ws) try { ws.close(); } catch (_) {}
+  let wsURL;
+  const base = apiBase();
+  if (base) {
+    wsURL = base.replace(/^http/i, "ws") + "/api/v1/ws";
+  } else {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    wsURL = `${proto}//${location.host}/api/v1/ws`;
+  }
+  ws = new WebSocket(wsURL);
+  ws.onopen = () => document.getElementById("wsDot").classList.add("live");
+  ws.onclose = () => { document.getElementById("wsDot").classList.remove("live"); };
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      pushFeed(msg.title || msg.kind, msg.detail || msg.taskId);
+      refreshAll();
+    } catch (_) {}
+  };
+}
+checkAuthAndBoot();
+setInterval(() => { if (document.getElementById("lockOverlay").style.display === "none") refreshAll(); }, 6000);
+</script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"autopentest-go/internal/constants"
 	"autopentest-go/internal/types"
@@ -206,7 +207,7 @@ func (r *Registry) FilterToolsForAgent(agentType string) []types.Tool {
 	result := make([]types.Tool, 0)
 
 	for _, tool := range r.ListEnabled() {
-		if allowedMap[tool.Name()] {
+		if allowedMap[tool.Name()] || strings.HasPrefix(tool.Name(), constants.ToolMCP) {
 			result = append(result, tool)
 		}
 	}

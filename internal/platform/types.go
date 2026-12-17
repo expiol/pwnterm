@@ -94,25 +94,148 @@ const (
 	EdgeProves      = "proves"
 )
 
+// Risk levels for tool primitives and exploration hypotheses.
+const (
+	RiskL0Passive    = "L0" // Passive / local read-only inspection
+	RiskL1LowActive  = "L1" // Low-noise targeted probing
+	RiskL2Noisy      = "L2" // Bulk enumeration / scanning (rate-limited)
+	RiskL3HighImpact = "L3" // State-mutating / high-impact validation (requires approval in unattended runs)
+)
+
+// Hypothesis lifecycle states for the non-blocking DAG orchestrator.
+const (
+	HypothesisPending         = "pending"
+	HypothesisRunning         = "running"
+	HypothesisWaitingApproval = "waiting_approval"
+	HypothesisVerified        = "verified"
+	HypothesisFalsified       = "falsified"
+	HypothesisStalled         = "stalled"
+)
+
+// ScopePolicy defines deterministic network & URL boundaries for a task.
+// Exclude rules always override Include rules.
+type ScopePolicy struct {
+	Include         []string `json:"include,omitempty"`
+	Exclude         []string `json:"exclude,omitempty"`
+	AllowedPorts    []int    `json:"allowedPorts,omitempty"`
+	AllowPrivateIPs bool     `json:"allowPrivateIps,omitempty"`
+	MaxRPS          float64  `json:"maxRps,omitempty"`
+	WAFErrorRatio   float64  `json:"wafErrorRatio,omitempty"`
+}
+
+// TaskBudget bounds unattended runs to prevent runaway token spend or dead-end loops.
+type TaskBudget struct {
+	MaxTotalTurns      int     `json:"maxTotalTurns,omitempty"`
+	MaxBranchTurns     int     `json:"maxBranchTurns,omitempty"`
+	MaxStagnantTurns   int     `json:"maxStagnantTurns,omitempty"`
+	MaxParallelWorkers int     `json:"maxParallelWorkers,omitempty"`
+	MaxCostUSD         float64 `json:"maxCostUsd,omitempty"`
+}
+
+// Identity holds one named role's authentication material for multi-identity replay/diff.
+type Identity struct {
+	ID         string            `json:"id"`
+	TaskID     string            `json:"taskId"`
+	RoleName   string            `json:"roleName"`
+	Kind       string            `json:"kind"` // header_set | cookie | bearer | basic | ssh_key
+	Headers    map[string]string `json:"headers,omitempty"`
+	CookiesRaw string            `json:"cookiesRaw,omitempty"`
+	Note       string            `json:"note,omitempty"`
+	Valid      bool              `json:"valid"`
+	Source     string            `json:"source,omitempty"`
+	CreatedAt  time.Time         `json:"createdAt"`
+	UpdatedAt  time.Time         `json:"updatedAt"`
+}
+
+// Hypothesis is an executable investigation node in the task's attack/exploration tree.
+type Hypothesis struct {
+	ID            string         `json:"id"`
+	TaskID        string         `json:"taskId"`
+	ParentID      string         `json:"parentId,omitempty"`
+	Domain        string         `json:"domain"` // web | sast | infra | reverse | cloud
+	TargetAssetID string         `json:"targetAssetId,omitempty"`
+	TargetValue   string         `json:"targetValue,omitempty"`
+	Title         string         `json:"title"`
+	Rationale     string         `json:"rationale,omitempty"`
+	Status        string         `json:"status"`
+	Priority      int            `json:"priority"`
+	RiskLevel     string         `json:"riskLevel"`
+	Attempts      int            `json:"attempts"`
+	MaxTurns      int            `json:"maxTurns"`
+	StagnantTurns int            `json:"stagnantTurns"`
+	SourceLoc     string         `json:"sourceLoc,omitempty"`
+	Conclusion    string         `json:"conclusion,omitempty"`
+	ApprovalID    string         `json:"approvalId,omitempty"`
+	Checkpoint    map[string]any `json:"checkpoint,omitempty"`
+	FindingID     string         `json:"findingId,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	UpdatedAt     time.Time      `json:"updatedAt"`
+}
+
+// Artifact points to cold-stored raw tool output paired with its distilled summary.
+type Artifact struct {
+	ID               string    `json:"id"`
+	TaskID           string    `json:"taskId"`
+	HypothesisID     string    `json:"hypothesisId,omitempty"`
+	ToolName         string    `json:"toolName"`
+	Kind             string    `json:"kind"`
+	BlobPath         string    `json:"blobPath"`
+	SHA256           string    `json:"sha256"`
+	ByteSize         int64     `json:"byteSize"`
+	DistilledSummary string    `json:"distilledSummary,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+}
+
+// SteeringMessage is an operator mid-flight instruction delivered via TUI, Web, or IM.
+type SteeringMessage struct {
+	Seq         int64      `json:"seq"`
+	TaskID      string     `json:"taskId"`
+	Source      string     `json:"source"`
+	Author      string     `json:"author,omitempty"`
+	Instruction string     `json:"instruction"`
+	ConsumedAt  *time.Time `json:"consumedAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+}
+
+// SituationBoard is a compact real-time world-graph snapshot rendered into prompts and UIs.
+type SituationBoard struct {
+	TaskID           string         `json:"taskId"`
+	Goal             string         `json:"goal"`
+	IncludeScope     []string       `json:"includeScope"`
+	ExcludeScope     []string       `json:"excludeScope,omitempty"`
+	TotalAssets      int            `json:"totalAssets"`
+	TestedAssets     int            `json:"testedAssets"`
+	UntestedTop      []Asset        `json:"untestedTop,omitempty"`
+	IdentityRoles    []string       `json:"identityRoles,omitempty"`
+	HypothesisCounts map[string]int `json:"hypothesisCounts"`
+	ActiveHypotheses []Hypothesis   `json:"activeHypotheses,omitempty"`
+	WaitingApprovals []Hypothesis   `json:"waitingApprovals,omitempty"`
+	FalsifiedDeadEnd []Hypothesis   `json:"falsifiedDeadEnd,omitempty"`
+	FindingsSummary  []Finding      `json:"findingsSummary,omitempty"`
+	PendingSteering  int            `json:"pendingSteering"`
+}
+
 // Task is one engagement: goal, scope, lifecycle and rollup counters.
 type Task struct {
-	ID           string     `json:"id"`
-	Name         string     `json:"name"`
-	Goal         string     `json:"goal"`
-	Description  string     `json:"description"`
-	Scope        []string   `json:"scope"`
-	Status       string     `json:"status"`
-	Category     string     `json:"category"`
-	Priority     int        `json:"priority"`
-	SessionID    string     `json:"sessionId"`
-	LLMProfileID string     `json:"llmProfileId,omitempty"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
-	StartedAt    *time.Time `json:"startedAt,omitempty"`
-	CompletedAt  *time.Time `json:"completedAt,omitempty"`
-	AutoRun      bool       `json:"autoRun"`
-	AutoTurns    int        `json:"autoTurns"`
-	Stats        TaskStats  `json:"stats"`
+	ID           string      `json:"id"`
+	Name         string      `json:"name"`
+	Goal         string      `json:"goal"`
+	Description  string      `json:"description"`
+	Scope        []string    `json:"scope"`
+	ScopePolicy  ScopePolicy `json:"scopePolicy"`
+	Budget       TaskBudget  `json:"budget"`
+	Status       string      `json:"status"`
+	Category     string      `json:"category"`
+	Priority     int         `json:"priority"`
+	SessionID    string      `json:"sessionId"`
+	LLMProfileID string      `json:"llmProfileId,omitempty"`
+	CreatedAt    time.Time   `json:"createdAt"`
+	UpdatedAt    time.Time   `json:"updatedAt"`
+	StartedAt    *time.Time  `json:"startedAt,omitempty"`
+	CompletedAt  *time.Time  `json:"completedAt,omitempty"`
+	AutoRun      bool        `json:"autoRun"`
+	AutoTurns    int         `json:"autoTurns"`
+	Stats        TaskStats   `json:"stats"`
 }
 
 // TaskStats are derived counters shown on task cards and the dashboard.
@@ -216,13 +339,15 @@ const (
 
 // NotifyEvent is the payload handed to the host notifier.
 type NotifyEvent struct {
-	Kind     string `json:"kind"`
-	Title    string `json:"title"`
-	Text     string `json:"text,omitempty"`
-	TaskID   string `json:"taskId,omitempty"`
-	TaskName string `json:"taskName,omitempty"`
-	Severity string `json:"severity,omitempty"`
-	URL      string `json:"url,omitempty"`
+	Kind         string `json:"kind"`
+	Title        string `json:"title"`
+	Text         string `json:"text,omitempty"`
+	TaskID       string `json:"taskId,omitempty"`
+	TaskName     string `json:"taskName,omitempty"`
+	Severity     string `json:"severity,omitempty"`
+	URL          string `json:"url,omitempty"`
+	ApprovalID   string `json:"approvalId,omitempty"`
+	HypothesisID string `json:"hypothesisId,omitempty"`
 }
 
 // CaptureRule filters which hosts the recording proxy keeps. An empty allow
@@ -364,27 +489,31 @@ type LLMProfile struct {
 
 // CreateTaskInput is the payload for creating an engagement.
 type CreateTaskInput struct {
-	Name         string   `json:"name"`
-	Goal         string   `json:"goal"`
-	Description  string   `json:"description"`
-	Scope        []string `json:"scope"`
-	Category     string   `json:"category"`
-	Priority     int      `json:"priority"`
-	LLMProfileID string   `json:"llmProfileId"`
-	AutoRun      bool     `json:"autoRun"`
+	Name         string       `json:"name"`
+	Goal         string       `json:"goal"`
+	Description  string       `json:"description"`
+	Scope        []string     `json:"scope"`
+	ScopePolicy  *ScopePolicy `json:"scopePolicy,omitempty"`
+	Budget       *TaskBudget  `json:"budget,omitempty"`
+	Category     string       `json:"category"`
+	Priority     int          `json:"priority"`
+	LLMProfileID string       `json:"llmProfileId"`
+	AutoRun      bool         `json:"autoRun"`
 }
 
 // UpdateTaskInput patches task metadata; nil fields are left untouched.
 type UpdateTaskInput struct {
-	Name         *string   `json:"name,omitempty"`
-	Goal         *string   `json:"goal,omitempty"`
-	Description  *string   `json:"description,omitempty"`
-	Scope        *[]string `json:"scope,omitempty"`
-	Category     *string   `json:"category,omitempty"`
-	Priority     *int      `json:"priority,omitempty"`
-	Status       *string   `json:"status,omitempty"`
-	LLMProfileID *string   `json:"llmProfileId,omitempty"`
-	AutoRun      *bool     `json:"autoRun,omitempty"`
+	Name         *string      `json:"name,omitempty"`
+	Goal         *string      `json:"goal,omitempty"`
+	Description  *string      `json:"description,omitempty"`
+	Scope        *[]string    `json:"scope,omitempty"`
+	ScopePolicy  *ScopePolicy `json:"scopePolicy,omitempty"`
+	Budget       *TaskBudget  `json:"budget,omitempty"`
+	Category     *string      `json:"category,omitempty"`
+	Priority     *int         `json:"priority,omitempty"`
+	Status       *string      `json:"status,omitempty"`
+	LLMProfileID *string      `json:"llmProfileId,omitempty"`
+	AutoRun      *bool        `json:"autoRun,omitempty"`
 }
 
 // TaskFilter narrows ListTasks.

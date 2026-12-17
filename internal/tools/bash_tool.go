@@ -115,7 +115,7 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	}
 
 	return &types.ToolResult{
-		Output:    string(output),
+		Output:    distillCommandOutput(ctx, input.Command, output),
 		ToolUseID: toolUseID,
 	}, nil
 }

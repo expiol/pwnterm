@@ -2,20 +2,35 @@ package tools
 
 import (
 	"autopentest-go/internal/storage"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 )
 
-// commandEnvHook lets the host mutate every tool subprocess environment. The
-// desktop shell installs it once at startup to inject the traffic recorder's
-// proxy variables; in-process model clients are never affected.
+// commandEnvHook lets the host mutate every tool subprocess environment.
 var commandEnvHook func([]string) []string
+
+// commandDistillHook lets the host distill large or structured CLI outputs into
+// the engagement World Graph and cold Artifact Store before returning to the LLM.
+var commandDistillHook func(ctx context.Context, command string, raw []byte) string
 
 // SetCommandEnvHook installs the process-wide environment mutator.
 func SetCommandEnvHook(hook func([]string) []string) {
 	commandEnvHook = hook
+}
+
+// SetCommandDistillHook installs the process-wide command output distiller.
+func SetCommandDistillHook(hook func(ctx context.Context, command string, raw []byte) string) {
+	commandDistillHook = hook
+}
+
+func distillCommandOutput(ctx context.Context, command string, raw []byte) string {
+	if commandDistillHook != nil && len(raw) > 0 {
+		return commandDistillHook(ctx, command, raw)
+	}
+	return string(raw)
 }
 
 // commandEnvironment supplements the sparse PATH inherited by desktop

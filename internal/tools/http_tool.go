@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -85,12 +86,12 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	if err != nil {
 		return nil, err
 	}
-	if len(task.Scope) == 0 {
+	if len(task.ScopePolicy.Include) == 0 {
 		return nil, fmt.Errorf("task %s has no authorized scope; ask the operator to add one via add_task_scope first", task.ID)
 	}
-	if !platform.ScopeAllows(task.Scope, rawURL) {
+	if ok, reason := platform.EvaluateScope(task.ScopePolicy, rawURL); !ok {
 		return nil, fmt.Errorf("target %q is outside the authorized scope (%s); call add_task_scope to request expansion",
-			parsed.Host, strings.Join(task.Scope, ", "))
+			parsed.Host, reason)
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(input.Method))
@@ -119,12 +120,39 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		request.Header.Set("User-Agent", "AutoPentest-Go/2")
 	}
 
+	dialer := &net.Dialer{Timeout: timeout}
 	client := &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
 			Proxy:             nil,
 			ForceAttemptHTTP2: true,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: insecure},
+			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				host, port, splitErr := net.SplitHostPort(addr)
+				if splitErr != nil {
+					host = addr
+					port = "80"
+				}
+				if ip := net.ParseIP(host); ip != nil {
+					if ok, reason := platform.ValidateDialIP(task.ScopePolicy, host, ip); !ok {
+						return nil, fmt.Errorf("scope IP guard blocked %s: %s", ip, reason)
+					}
+					return dialer.DialContext(dialCtx, network, net.JoinHostPort(ip.String(), port))
+				}
+				addrs, lerr := net.DefaultResolver.LookupIPAddr(dialCtx, host)
+				if lerr != nil {
+					return nil, lerr
+				}
+				var lastReason string
+				for _, candidate := range addrs {
+					if ok, reason := platform.ValidateDialIP(task.ScopePolicy, host, candidate.IP); ok {
+						return dialer.DialContext(dialCtx, network, net.JoinHostPort(candidate.IP.String(), port))
+					} else {
+						lastReason = reason
+					}
+				}
+				return nil, fmt.Errorf("scope IP guard blocked %s: %s", host, lastReason)
+			},
 		},
 	}
 	if !input.FollowRedirects {
@@ -136,9 +164,9 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 			if len(via) > 10 {
 				return fmt.Errorf("too many redirects")
 			}
-			if !platform.ScopeAllows(task.Scope, nextReq.URL.String()) {
+			if ok, reason := platform.EvaluateScope(task.ScopePolicy, nextReq.URL.String()); !ok {
 				return fmt.Errorf("redirect target %q is outside the authorized scope (%s)",
-					nextReq.URL.Host, strings.Join(task.Scope, ", "))
+					nextReq.URL.Host, reason)
 			}
 			return nil
 		}

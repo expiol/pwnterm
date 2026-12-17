@@ -523,7 +523,7 @@ func TestTUIIdleCtrlCExitsAndSlashPaletteRenders(t *testing.T) {
 	waitContains(t, h.buf, "/provider")
 	waitContains(t, h.buf, "Enter run")
 	h.typeText("pro")
-	waitContains(t, h.buf, "1/1")
+	waitContains(t, h.buf, "1/3")
 
 	h.press(keyCtrlC)
 	waitContains(t, h.buf, "Type a message or / for commands")
