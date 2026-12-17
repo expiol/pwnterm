@@ -1,0 +1,484 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { apiFetch, AuthError, exchangeHashTokenIfPresent, getApiBase, setApiBase } from "../api";
+import type {
+  Approval,
+  BoardColumn,
+  BoardResponse,
+  CLISnapshot,
+  LiveTurnEntry,
+  Task,
+  TaskDetailResponse,
+} from "../types";
+import { useToast } from "../components/Toast";
+import { detectLang, type Lang, type T } from "./i18n";
+
+export interface AuthStatus {
+  authenticated: boolean;
+  passwordLogin: boolean;
+  tokenRequired: boolean;
+}
+
+export interface NewIssueInput {
+  name: string;
+  goal: string;
+  scope: string[];
+  boardStatus: BoardColumn;
+  parentId: string;
+  assigneeRuntime: string;
+  autoRun: boolean;
+}
+
+export const issueRef = (tk: Pick<Task, "issueKey" | "id">) => tk.issueKey || tk.id;
+
+/** Apply one streaming CLI event from the WebSocket to the board's snapshots. */
+function applyCliEvent(prev: BoardResponse, msg: any): BoardResponse {
+  const snaps = [...(prev.cliSnapshots || [])];
+  let idx = snaps.findIndex((s) => s.runtimeId === msg.runtimeId);
+  if (idx < 0 && snaps.length > 0) idx = 0;
+  if (idx < 0) return prev;
+  const transcript: LiveTurnEntry[] = [...(snaps[idx].transcript || [])];
+  const snap: CLISnapshot = { ...snaps[idx], transcript };
+  if (msg.kind === "cli_entry_upsert" && msg.entry) {
+    const i = transcript.findIndex((e) => e.id === msg.entry.id);
+    if (i >= 0) transcript[i] = msg.entry;
+    else transcript.push(msg.entry);
+  } else if (msg.kind === "cli_delta" && msg.entryId) {
+    const i = transcript.findIndex((e) => e.id === msg.entryId);
+    if (i >= 0) {
+      transcript[i] = { ...transcript[i], text: (transcript[i].text || "") + (msg.delta || ""), streaming: true };
+    } else {
+      transcript.push({
+        id: msg.entryId,
+        kind: msg.field === "thinking" ? "thinking" : "assistant",
+        text: msg.delta || "",
+        streaming: true,
+        timestamp: msg.timestamp || new Date().toISOString(),
+      });
+    }
+  } else if (msg.kind === "cli_approval_prompt") {
+    snap.pendingPrompt = msg.approval;
+  } else if (msg.kind === "cli_approval_resolved") {
+    snap.pendingPrompt = undefined;
+  }
+  snaps[idx] = snap;
+  return { ...prev, cliSnapshots: snaps };
+}
+
+const CLI_EVENTS = new Set(["cli_delta", "cli_entry_upsert", "cli_approval_prompt", "cli_approval_resolved"]);
+
+function useDebounced<V>(value: V, ms: number): V {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setV(value), ms);
+    return () => window.clearTimeout(id);
+  }, [value, ms]);
+  return v;
+}
+
+function useWorkspaceState() {
+  const toast = useToast();
+  const [lang, setLang] = useState<Lang>(detectLang);
+  const t = useCallback<T>((zh, en) => (lang === "zh" ? zh : en), [lang]);
+
+  // Auth
+  const [booted, setBooted] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [passwordSupported, setPasswordSupported] = useState(false);
+  const [bootError, setBootError] = useState("");
+
+  // Board
+  const [board, setBoard] = useState<BoardResponse | null>(null);
+  const [boardError, setBoardError] = useState("");
+  const [wsLive, setWsLive] = useState(false);
+  const [search, setSearch] = useState("");
+  const query = useDebounced(search.trim(), 250);
+
+  // Runtime + issue selection
+  const [selectedRuntimeId, setSelectedRuntimeId] = useState("");
+  const [activeIssueKey, setActiveIssueKey] = useState("");
+  const [issueDetail, setIssueDetail] = useState<TaskDetailResponse | null>(null);
+  const [issueError, setIssueError] = useState("");
+  const [artifactSlices, setArtifactSlices] = useState<Record<string, string>>({});
+
+  const activeIssueRef = useRef("");
+  activeIssueRef.current = activeIssueKey;
+
+  const handleError = useCallback(
+    (e: unknown) => {
+      if (e instanceof AuthError) {
+        setLocked(true);
+        return;
+      }
+      toast.error((e as Error)?.message || "Request failed");
+    },
+    [toast]
+  );
+
+  const loadBoard = useCallback(async () => {
+    try {
+      const data = await apiFetch<BoardResponse>("/api/v1/board");
+      setBoard(data);
+      setBoardError("");
+      setLocked(false);
+      setSelectedRuntimeId((cur) => cur || data.cliSnapshots?.[0]?.runtimeId || "");
+    } catch (e) {
+      if (e instanceof AuthError) setLocked(true);
+      else setBoardError((e as Error).message || "Request failed");
+    }
+  }, []);
+
+  const loadIssueDetail = useCallback(async (keyOrId: string) => {
+    if (!keyOrId) return;
+    try {
+      const d = await apiFetch<TaskDetailResponse>(`/api/v1/tasks/${encodeURIComponent(keyOrId)}`);
+      if (activeIssueRef.current === keyOrId) {
+        setIssueDetail(d);
+        setIssueError("");
+      }
+    } catch (e) {
+      if (e instanceof AuthError) setLocked(true);
+      else setIssueError((e as Error).message || "Request failed");
+    }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    await loadBoard();
+    if (activeIssueRef.current) await loadIssueDetail(activeIssueRef.current);
+  }, [loadBoard, loadIssueDetail]);
+
+  // Manual refresh also re-fetches whichever list view is open.
+  const [listNonce, setListNonce] = useState(0);
+  const refreshEverything = useCallback(() => {
+    setListNonce((n) => n + 1);
+    return refreshAll();
+  }, [refreshAll]);
+
+  // Boot: hash-token exchange, auth status, first board load.
+  useEffect(() => {
+    (async () => {
+      await exchangeHashTokenIfPresent().catch(() => false);
+      try {
+        const st = await apiFetch<AuthStatus>("/api/v1/auth/status");
+        setPasswordSupported(!!st.passwordLogin);
+        if (!st.authenticated && st.tokenRequired) setLocked(true);
+        else await loadBoard();
+      } catch (e) {
+        setLocked(true);
+        if (!(e instanceof AuthError)) setBootError((e as Error).message);
+      } finally {
+        setBooted(true);
+      }
+    })();
+  }, [loadBoard]);
+
+  useEffect(() => {
+    if (!locked && activeIssueKey) void loadIssueDetail(activeIssueKey);
+  }, [activeIssueKey, locked, loadIssueDetail]);
+
+  // Live stream: CLI deltas patch in place, anything else triggers a refresh.
+  useEffect(() => {
+    if (locked || !booted) return;
+    const base = getApiBase();
+    const wsUrl = base
+      ? base.replace(/^http/i, "ws") + "/api/v1/ws"
+      : (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host + "/api/v1/ws";
+    let closed = false;
+    let sock: WebSocket | null = null;
+    let retry: number | undefined;
+    const connect = () => {
+      if (closed) return;
+      sock = new WebSocket(wsUrl);
+      sock.onopen = () => setWsLive(true);
+      sock.onclose = () => {
+        setWsLive(false);
+        if (!closed) retry = window.setTimeout(connect, 2200);
+      };
+      sock.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (CLI_EVENTS.has(msg.kind)) {
+            setBoard((prev) => (prev ? applyCliEvent(prev, msg) : prev));
+            return;
+          }
+          void refreshAll();
+        } catch {
+          // ignore malformed frames
+        }
+      };
+    };
+    connect();
+    return () => {
+      closed = true;
+      if (retry) window.clearTimeout(retry);
+      sock?.close();
+    };
+  }, [locked, booted, refreshAll]);
+
+  const taskMap = useMemo(() => {
+    const m = new Map<string, Task>();
+    for (const tk of board?.tasks || []) {
+      m.set(tk.id, tk);
+      if (tk.issueKey) m.set(tk.issueKey, tk);
+    }
+    return m;
+  }, [board]);
+
+  const activeSnap = useMemo<CLISnapshot | undefined>(() => {
+    const snaps = board?.cliSnapshots || [];
+    return snaps.find((s) => s.runtimeId === selectedRuntimeId) || snaps[0];
+  }, [board, selectedRuntimeId]);
+
+  const openIssue = useCallback((key: string) => {
+    setIssueDetail((d) => (d && issueRef(d.task) === key ? d : null));
+    setIssueError("");
+    setActiveIssueKey(key);
+  }, []);
+  const closeIssue = useCallback(() => {
+    setActiveIssueKey("");
+    setIssueDetail(null);
+  }, []);
+
+  /** Run a mutation; surface errors as a toast. Returns true on success. */
+  const act = useCallback(
+    async (fn: () => Promise<unknown>, okMsg?: string): Promise<boolean> => {
+      try {
+        await fn();
+        if (okMsg) toast.success(okMsg);
+        return true;
+      } catch (e) {
+        handleError(e);
+        return false;
+      }
+    },
+    [handleError, toast]
+  );
+
+  const post = (path: string, body: unknown) =>
+    apiFetch(path, { method: "POST", body: JSON.stringify(body) });
+
+  const login = useCallback(
+    async (endpoint: string, payload: Record<string, string>): Promise<string> => {
+      setApiBase(endpoint);
+      try {
+        const res = await fetch(getApiBase() + "/api/v1/auth/login", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) return body.error || t("鉴权失败", "Authentication failed");
+        setLocked(false);
+        setBootError("");
+        await loadBoard();
+        return "";
+      } catch (err) {
+        return (err as Error).message;
+      }
+    },
+    [loadBoard, t]
+  );
+
+  const logout = useCallback(async () => {
+    await fetch(getApiBase() + "/api/v1/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
+    setLocked(true);
+    closeIssue();
+  }, [closeIssue]);
+
+  const moveIssue = useCallback(
+    (key: string, col: BoardColumn) =>
+      act(async () => {
+        // Optimistic: move the card now, reconcile with the server after.
+        setBoard((prev) =>
+          prev
+            ? { ...prev, tasks: prev.tasks.map((tk) => (issueRef(tk) === key ? { ...tk, boardStatus: col } : tk)) }
+            : prev
+        );
+        try {
+          await apiFetch(`/api/v1/tasks/${encodeURIComponent(key)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ boardStatus: col }),
+          });
+        } finally {
+          await refreshAll();
+        }
+      }),
+    [act, refreshAll]
+  );
+
+  const createIssue = useCallback(
+    (input: NewIssueInput) =>
+      act(async () => {
+        const created = await apiFetch<Task>("/api/v1/tasks", { method: "POST", body: JSON.stringify(input) });
+        await loadBoard();
+        openIssue(issueRef(created));
+      }, t("已创建", "Issue created")),
+    [act, loadBoard, openIssue, t]
+  );
+
+  const postComment = useCallback(
+    (task: Task, body: string, steer: boolean) =>
+      act(async () => {
+        await post(`/api/v1/tasks/${encodeURIComponent(issueRef(task))}/comments`, {
+          body,
+          steer,
+          runtimeId: selectedRuntimeId,
+        });
+        await refreshAll();
+      }),
+    [act, refreshAll, selectedRuntimeId]
+  );
+
+  const addSubTask = useCallback(
+    (parent: Task, title: string) =>
+      act(async () => {
+        await post("/api/v1/tasks", {
+          name: title,
+          goal: title,
+          scope: parent.scope,
+          parentId: parent.id,
+          boardStatus: "todo",
+        });
+        await refreshAll();
+      }),
+    [act, refreshAll]
+  );
+
+  const runIssueOnCLI = useCallback(
+    (key: string) =>
+      act(async () => {
+        await post(`/api/v1/tasks/${encodeURIComponent(key)}/run-cli`, { runtimeId: selectedRuntimeId });
+        await refreshAll();
+      }, t("已派发到 CLI", "Sent to CLI")),
+    [act, refreshAll, selectedRuntimeId, t]
+  );
+
+  const sendCLIPrompt = useCallback(
+    (prompt: string, taskId: string) =>
+      act(() => post("/api/v1/cli/prompt", { runtimeId: selectedRuntimeId, taskId, prompt })),
+    [act, selectedRuntimeId]
+  );
+
+  const interruptCLI = useCallback(
+    () => act(() => post("/api/v1/cli/interrupt", { runtimeId: selectedRuntimeId })),
+    [act, selectedRuntimeId]
+  );
+
+  const approveCLI = useCallback(
+    (promptId: string, choice: "y" | "a" | "n") =>
+      act(() => post("/api/v1/cli/approve", { runtimeId: selectedRuntimeId, promptId, choice })),
+    [act, selectedRuntimeId]
+  );
+
+  const decideApproval = useCallback(
+    (apv: Approval, decision: "approved" | "denied") =>
+      act(async () => {
+        await post(`/api/v1/approvals/${encodeURIComponent(apv.id)}/decide`, { decision, by: "web-operator" });
+        await refreshAll();
+      }),
+    [act, refreshAll]
+  );
+
+  const loadArtifactSlice = useCallback(
+    (artId: string) =>
+      act(async () => {
+        const res = await apiFetch<{ content: string }>(
+          `/api/v1/artifacts/${encodeURIComponent(artId)}/slice?max_bytes=16384`
+        );
+        setArtifactSlices((prev) => ({ ...prev, [artId]: res.content }));
+      }),
+    [act]
+  );
+
+  return {
+    lang,
+    setLang,
+    t,
+    booted,
+    locked,
+    passwordSupported,
+    bootError,
+    login,
+    logout,
+    board,
+    boardError,
+    loadBoard,
+    refreshAll,
+    refreshEverything,
+    listNonce,
+    wsLive,
+    search,
+    setSearch,
+    query,
+    taskMap,
+    selectedRuntimeId,
+    setSelectedRuntimeId,
+    activeSnap,
+    activeIssueKey,
+    issueDetail,
+    issueError,
+    openIssue,
+    closeIssue,
+    artifactSlices,
+    loadArtifactSlice,
+    act,
+    handleError,
+    moveIssue,
+    createIssue,
+    postComment,
+    addSubTask,
+    runIssueOnCLI,
+    sendCLIPrompt,
+    interruptCLI,
+    approveCLI,
+    decideApproval,
+  };
+}
+
+export type Workspace = ReturnType<typeof useWorkspaceState>;
+
+const Ctx = createContext<Workspace | null>(null);
+
+export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
+  const ws = useWorkspaceState();
+  return <Ctx.Provider value={ws}>{children}</Ctx.Provider>;
+}
+
+export function useWorkspace(): Workspace {
+  const v = useContext(Ctx);
+  if (!v) throw new Error("useWorkspace outside WorkspaceProvider");
+  return v;
+}
+
+/** Fetch a list endpoint for a view; tracks loading and error. */
+export function useListQuery<R>(path: string | null, enabled: boolean) {
+  const { handleError, listNonce } = useWorkspace();
+  const [data, setData] = useState<R | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [nonce, setNonce] = useState(0);
+
+  useEffect(() => {
+    if (!enabled || !path) return;
+    let cancelled = false;
+    setLoading(true);
+    apiFetch<R>(path)
+      .then((r) => {
+        if (cancelled) return;
+        setData(r);
+        setError("");
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        if (e instanceof AuthError) handleError(e);
+        else setError((e as Error).message || "Request failed");
+      })
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [path, enabled, nonce, listNonce, handleError]);
+
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  return { data, loading, error, reload };
+}
