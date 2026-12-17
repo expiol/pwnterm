@@ -88,7 +88,7 @@ func openTargetInSystem(target string) error {
 	if target == "" {
 		return fmt.Errorf("empty target")
 	}
-	if os.Getenv("AUTOPENTEST_NO_BROWSER") != "" {
+	if os.Getenv("PWNTERM_NO_BROWSER") != "" {
 		return nil
 	}
 	var cmd *exec.Cmd
@@ -114,7 +114,7 @@ func copyToClipboard(oscOut io.Writer, text string) error {
 		b64 := base64.StdEncoding.EncodeToString([]byte(text))
 		_, _ = fmt.Fprintf(oscOut, "\x1b]52;c;%s\x07", b64)
 	}
-	if os.Getenv("AUTOPENTEST_NO_NATIVE_CLIPBOARD") != "" {
+	if os.Getenv("PWNTERM_NO_NATIVE_CLIPBOARD") != "" {
 		return nil
 	}
 	var candidates [][]string

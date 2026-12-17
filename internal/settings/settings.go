@@ -1,5 +1,5 @@
 // Package settings stores the CLI configuration and provider profiles in
-// <AUTOPENTEST_HOME>/config.json (mode 0600).
+// <PWNTERM_HOME>/config.json (mode 0600).
 package settings
 
 import (
@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"autopentest-go/internal/provider"
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/provider"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // Profile is one named model endpoint configuration.
@@ -275,14 +275,14 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	eff.Provider = firstNonEmpty(os.Getenv("API_PROVIDER"), os.Getenv("LLM_PROVIDER"), os.Getenv("AI_PROVIDER"), eff.Provider)
 	eff.BaseURL = firstNonEmpty(eff.BaseURL, os.Getenv("OPENAI_BASE_URL"), os.Getenv("ANTHROPIC_BASE_URL"))
 	eff.APIKey = firstNonEmpty(eff.APIKey, os.Getenv("OPENAI_API_KEY"), os.Getenv("ANTHROPIC_API_KEY"))
-	eff.Model = firstNonEmpty(eff.Model, os.Getenv("AUTOPENTEST_MODEL"), os.Getenv("OPENAI_MODEL"))
-	if envStyle := os.Getenv("AUTOPENTEST_PROMPT_STYLE"); envStyle != "" {
+	eff.Model = firstNonEmpty(eff.Model, os.Getenv("PWNTERM_MODEL"), os.Getenv("OPENAI_MODEL"))
+	if envStyle := os.Getenv("PWNTERM_PROMPT_STYLE"); envStyle != "" {
 		eff.PromptStyle = envStyle
 	}
-	if parsed, err := strconv.Atoi(strings.TrimSpace(os.Getenv("AUTOPENTEST_CONTEXT_CHARS"))); err == nil && parsed >= 2000 {
+	if parsed, err := strconv.Atoi(strings.TrimSpace(os.Getenv("PWNTERM_CONTEXT_CHARS"))); err == nil && parsed >= 2000 {
 		eff.ContextChars = parsed
 	}
-	if raw := strings.TrimSpace(os.Getenv("AUTOPENTEST_FALLBACK_PROFILES")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("PWNTERM_FALLBACK_PROFILES")); raw != "" {
 		eff.Fallbacks = splitCSV(raw)
 	}
 
@@ -318,27 +318,27 @@ func (c *Config) Resolve(ov Overrides) Effective {
 		eff.Retry.MaxAgentDelayMs = 60000
 	}
 	// Retry environment overrides.
-	if v := strings.TrimSpace(os.Getenv("AUTOPENTEST_RETRY_MAX")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PWNTERM_RETRY_MAX")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			eff.Retry.MaxRetries = n
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("AUTOPENTEST_RETRY_BASE_DELAY_MS")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PWNTERM_RETRY_BASE_DELAY_MS")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			eff.Retry.BaseDelayMs = n
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("AUTOPENTEST_RETRY_MAX_DELAY_MS")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PWNTERM_RETRY_MAX_DELAY_MS")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			eff.Retry.MaxAgentDelayMs = n
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("AUTOPENTEST_PROVIDER_MAX_RETRIES")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PWNTERM_PROVIDER_MAX_RETRIES")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			eff.Retry.ProviderMaxRetries = n
 		}
 	}
-	if truthy(os.Getenv("AUTOPENTEST_NO_RETRY")) || truthy(os.Getenv("AUTOPENTEST_RETRY_DISABLED")) {
+	if truthy(os.Getenv("PWNTERM_NO_RETRY")) || truthy(os.Getenv("PWNTERM_RETRY_DISABLED")) {
 		eff.Retry.Disabled = true
 	}
 

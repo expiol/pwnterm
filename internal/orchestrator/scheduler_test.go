@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/plugin"
-	"autopentest-go/internal/query"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/query"
 )
 
 type fakeCaller struct {

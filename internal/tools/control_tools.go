@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // PlanModeController is injected by hosts that support plan mode transitions.

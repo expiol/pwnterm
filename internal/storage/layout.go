@@ -1,4 +1,4 @@
-// Package storage owns the filesystem layout used by AutoPentest Go.
+// Package storage owns the filesystem layout used by PwnTerm.
 //
 // All durable application-owned files live below one home directory. Callers
 // should use Layout rather than constructing paths from cwd, XDG directories,
@@ -14,13 +14,13 @@ import (
 )
 
 const (
-	// HomeEnv overrides the default ~/.autopentest-go home.
-	HomeEnv = "AUTOPENTEST_HOME"
+	// HomeEnv overrides the default ~/.pwnterm home.
+	HomeEnv = "PWNTERM_HOME"
 
-	defaultHomeName = ".autopentest-go"
+	defaultHomeName = ".pwnterm"
 )
 
-// Layout is the complete global AutoPentest Go filesystem layout.
+// Layout is the complete global PwnTerm filesystem layout.
 type Layout struct {
 	Home                string
 	SettingsFile        string
@@ -48,11 +48,10 @@ type Layout struct {
 	GlobalRulesFile     string
 	ProjectsDir         string
 	WorktreesDir        string
-	LegacyDir           string
 }
 
 // ProjectLayout contains project-scoped files while keeping them under the
-// global AutoPentest Go home instead of writing application state into cwd.
+// global PwnTerm home instead of writing application state into cwd.
 type ProjectLayout struct {
 	ID           string
 	Root         string
@@ -64,15 +63,8 @@ type ProjectLayout struct {
 }
 
 // Current resolves the process-wide layout.
-//
-// AUTOPENTEST_HOME is canonical. AUTOPENTEST_CONFIG_HOME remains a deprecated
-// compatibility alias so existing automation can move to the unified layout
-// without breaking immediately.
 func Current() Layout {
 	if home := strings.TrimSpace(os.Getenv(HomeEnv)); home != "" {
-		return New(home)
-	}
-	if home := strings.TrimSpace(os.Getenv("AUTOPENTEST_CONFIG_HOME")); home != "" {
 		return New(home)
 	}
 	home := strings.TrimSpace(os.Getenv("HOME"))
@@ -121,14 +113,13 @@ func New(home string) Layout {
 		GlobalRulesFile:     filepath.Join(home, "rules", "global.md"),
 		ProjectsDir:         filepath.Join(home, "projects"),
 		WorktreesDir:        filepath.Join(home, "worktrees"),
-		LegacyDir:           filepath.Join(home, "legacy"),
 	}
 }
 
 // Ensure creates the global home with private permissions.
 func (l Layout) Ensure() error {
 	if strings.TrimSpace(l.Home) == "" {
-		return fmt.Errorf("autopentest home is empty")
+		return fmt.Errorf("pwnterm home is empty")
 	}
 	if err := os.MkdirAll(l.Home, 0700); err != nil {
 		return err

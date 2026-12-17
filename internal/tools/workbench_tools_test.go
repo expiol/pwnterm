@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/runtime"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/runtime"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestWorkbenchTrafficReplayMatrixAndPersistentSessions(t *testing.T) {

@@ -1,4 +1,4 @@
-module autopentest-go
+module github.com/expiol/pwnterm
 
 go 1.26.0
 

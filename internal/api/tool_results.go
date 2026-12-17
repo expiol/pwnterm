@@ -3,8 +3,8 @@ package api
 import (
 	"strings"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/services"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/services"
 )
 
 // repairAnthropicToolPairs rewrites a message list so every assistant tool_use

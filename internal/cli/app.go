@@ -14,26 +14,26 @@ import (
 	"syscall"
 	"time"
 
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/catalog"
-	"autopentest-go/internal/daemon"
-	"autopentest-go/internal/egress"
-	"autopentest-go/internal/hooks"
-	"autopentest-go/internal/orchestrator"
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/plugin"
-	"autopentest-go/internal/prompt"
-	providerpkg "autopentest-go/internal/provider"
-	"autopentest-go/internal/query"
-	rtpkg "autopentest-go/internal/runtime"
-	"autopentest-go/internal/services/mcp"
-	"autopentest-go/internal/settings"
-	"autopentest-go/internal/state"
-	"autopentest-go/internal/storage"
-	"autopentest-go/internal/tasks"
-	"autopentest-go/internal/tools"
-	"autopentest-go/internal/types"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/catalog"
+	"github.com/expiol/pwnterm/internal/daemon"
+	"github.com/expiol/pwnterm/internal/egress"
+	"github.com/expiol/pwnterm/internal/hooks"
+	"github.com/expiol/pwnterm/internal/orchestrator"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/prompt"
+	providerpkg "github.com/expiol/pwnterm/internal/provider"
+	"github.com/expiol/pwnterm/internal/query"
+	rtpkg "github.com/expiol/pwnterm/internal/runtime"
+	"github.com/expiol/pwnterm/internal/services/mcp"
+	"github.com/expiol/pwnterm/internal/settings"
+	"github.com/expiol/pwnterm/internal/state"
+	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/tasks"
+	"github.com/expiol/pwnterm/internal/tools"
+	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // Config holds CLI runtime options (flags + derived configuration).
@@ -136,9 +136,6 @@ func (a *App) Initialize() error {
 	if err := layout.Ensure(); err != nil {
 		return fmt.Errorf("prepare %s: %w", layout.Home, err)
 	}
-	if err := storage.MigrateLegacyGlobal(layout); err != nil {
-		return fmt.Errorf("migrate legacy storage: %w", err)
-	}
 	a.loadPromptHistory(layout.PromptHistoryFile)
 
 	cwd := a.config.Cwd
@@ -150,9 +147,6 @@ func (a *App) Initialize() error {
 		}
 	}
 	a.config.Cwd = cwd
-	if err := storage.MigrateLegacyProject(layout, cwd); err != nil {
-		return fmt.Errorf("migrate legacy project storage: %w", err)
-	}
 
 	cfg, err := settings.Load()
 	if err != nil {

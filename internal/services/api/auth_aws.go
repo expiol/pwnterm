@@ -1,4 +1,4 @@
-// Package api provides API client functionality for AutoPentest Go.
+// Package api provides API client functionality for PwnTerm.
 // This file contains AWS Bedrock authentication utilities.
 package api
 
@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // AWSCredentials represents AWS session credentials.
@@ -271,7 +271,7 @@ func BedrockRegion(model string) string {
 
 // ConfigureBedrockHeaders adds Bedrock authentication headers when available.
 func ConfigureBedrockHeaders(ctx context.Context, req *http.Request, model string) error {
-	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_SKIP_BEDROCK_AUTH")) {
+	if utils.IsEnvTruthy(os.Getenv("PWNTERM_SKIP_BEDROCK_AUTH")) {
 		return nil
 	}
 	if bearerToken := os.Getenv("AWS_BEARER_TOKEN_BEDROCK"); bearerToken != "" {

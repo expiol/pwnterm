@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // GlobalCacheStrategy represents the strategy used for global prompt caching

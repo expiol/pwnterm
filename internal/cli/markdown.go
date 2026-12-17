@@ -261,7 +261,7 @@ func (u *ui) renderMarkdownTable(rawRows []string, maxWidth int) {
 	colWidths := make([]int, cols)
 	rendered := make([][]string, len(rows))
 	plainWidths := make([][]int, len(rows))
-	maxCellCap := maxInt(12, (maxWidth-cols*3-1)/cols)
+	maxCellCap := maxInt(28, maxWidth-cols*4)
 
 	for rIdx, r := range rows {
 		rendered[rIdx] = make([]string, cols)
@@ -271,8 +271,14 @@ func (u *ui) renderMarkdownTable(rawRows []string, maxWidth int) {
 			if cIdx < len(r) {
 				cell = r[cIdx]
 			}
-			plain := fitDisplay(stripMarkdownSyntax(cell), maxCellCap)
-			styled := u.renderInlineMarkdown(fitDisplay(cell, maxCellCap))
+			cleanPlain := stripMarkdownSyntax(cell)
+			plain := fitDisplay(cleanPlain, maxCellCap)
+			var styled string
+			if displayWidth(cleanPlain) > maxCellCap {
+				styled = plain
+			} else {
+				styled = u.renderInlineMarkdown(cell)
+			}
 			if rIdx == 0 && hasHeader {
 				styled = u.bold(u.cyan(plain))
 			}

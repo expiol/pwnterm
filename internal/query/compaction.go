@@ -8,13 +8,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // Context management defaults. A character budget is used instead of a model
 // tokenizer so the same guard works for every provider and local model. The
 // conservative default keeps a typical 32k-token window comfortable; operators
-// can raise it with AUTOPENTEST_CONTEXT_CHARS for larger-context models.
+// can raise it with PWNTERM_CONTEXT_CHARS for larger-context models.
 const (
 	DefaultContextCharBudget = 300000
 	compactionSummaryMax     = 12000
@@ -32,7 +32,7 @@ type CompactionStats struct {
 }
 
 // ContextBudgetChars returns the configured context character budget.
-// Precedence: explicit override > AUTOPENTEST_CONTEXT_CHARS > default.
+// Precedence: explicit override > PWNTERM_CONTEXT_CHARS > default.
 func ContextBudgetChars(override int) int {
 	if override > 0 {
 		return override
@@ -44,7 +44,7 @@ func ContextBudgetChars(override int) int {
 }
 
 func parseContextCharsEnv() (int, bool) {
-	raw := strings.TrimSpace(os.Getenv("AUTOPENTEST_CONTEXT_CHARS"))
+	raw := strings.TrimSpace(os.Getenv("PWNTERM_CONTEXT_CHARS"))
 	if raw == "" {
 		return 0, false
 	}

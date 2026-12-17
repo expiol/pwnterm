@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // TaskType represents the different types of tasks that can be executed.

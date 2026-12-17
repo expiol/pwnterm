@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"autopentest-go/internal/hooks"
+	"github.com/expiol/pwnterm/internal/hooks"
 )
 
 // NewGoalStopHook returns a hook handler that blocks Stop while a goal is active.

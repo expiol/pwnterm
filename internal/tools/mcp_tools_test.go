@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"autopentest-go/internal/services/mcp"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/services/mcp"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 type fakeMCPToolSource struct {

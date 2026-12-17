@@ -1,11 +1,11 @@
 package mcp
 
 import (
-	"autopentest-go/internal/storage"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/expiol/pwnterm/internal/storage"
 	"net/url"
 	"regexp"
 	"strings"
@@ -244,7 +244,7 @@ func GetScopeLabel(scope ConfigScope) string {
 	case ConfigScopeLocal:
 		return "Local config (private to you in this project)"
 	case ConfigScopeProject:
-		return "Project config (stored under ~/.autopentest-go)"
+		return "Project config (stored under ~/.pwnterm)"
 	case ConfigScopeUser:
 		return "User config (available in all your projects)"
 	case ConfigScopeDynamic:

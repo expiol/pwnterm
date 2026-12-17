@@ -1,13 +1,14 @@
 #!/usr/bin/env sh
-# One-line installer for AutoPentest Go (macOS / Linux).
+# One-line installer for PwnTerm (macOS / Linux).
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/expiol/autopentest-go/main/scripts/install.sh | sh
-#   AUTOPENTEST_VERSION=3.4.1 AUTOPENTEST_INSTALL_DIR="$HOME/.local/bin" sh scripts/install.sh
+#   curl -fsSL https://pwnterm.sh/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/expiol/pwnterm/main/scripts/install.sh | sh
+#   PWNTERM_VERSION=1.0.0 PWNTERM_INSTALL_DIR="$HOME/.local/bin" sh scripts/install.sh
 set -eu
 
-repo="expiol/autopentest-go"
-version="${AUTOPENTEST_VERSION:-latest}"
-install_dir="${AUTOPENTEST_INSTALL_DIR:-$HOME/.local/bin}"
+repo="expiol/pwnterm"
+version="${PWNTERM_VERSION:-latest}"
+install_dir="${PWNTERM_INSTALL_DIR:-$HOME/.local/bin}"
 
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$os" in
@@ -22,7 +23,7 @@ case "$arch" in
   *) echo "unsupported architecture: $arch" >&2; exit 1 ;;
 esac
 
-asset="autopentest-${os}-${arch}"
+asset="pwnterm-${os}-${arch}"
 if [ "$version" = "latest" ]; then
   base="https://github.com/${repo}/releases/latest/download"
 else
@@ -50,10 +51,10 @@ if [ "$actual" != "$expected" ]; then
 fi
 
 mkdir -p "$install_dir"
-install -m 0755 "$tmpdir/$asset" "$install_dir/autopentest"
-echo "Installed autopentest to $install_dir/autopentest"
+install -m 0755 "$tmpdir/$asset" "$install_dir/pwnterm"
+echo "Installed pwnterm to $install_dir/pwnterm"
 case ":$PATH:" in
   *":$install_dir:"*) ;;
   *) echo "Add $install_dir to your PATH: export PATH=\"$install_dir:\$PATH\"" ;;
 esac
-echo "Done! Just run 'autopentest' to get started."
+echo "Done! Just run 'pwnterm' to get started."

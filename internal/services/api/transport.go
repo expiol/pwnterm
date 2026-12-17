@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/constants"
+	"github.com/expiol/pwnterm/internal/constants"
 )
 
 // ErrStreamInterrupted marks stream body read interruptions so callers can

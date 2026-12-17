@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestAskUserQuestionReturnsAnswer(t *testing.T) {

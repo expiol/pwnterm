@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/orchestrator"
-	"autopentest-go/internal/platform"
+	"github.com/expiol/pwnterm/internal/orchestrator"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 // Controller abstracts the autonomous scheduler actions triggered by remote IM commands.
@@ -127,7 +127,7 @@ func (b *Bridge) dispatchWebhooks(ctx context.Context, ev platform.NotifyEvent) 
 		if ch.Secret != "" {
 			mac := hmac.New(sha256.New, []byte(ch.Secret))
 			_, _ = mac.Write(body)
-			req.Header.Set("X-AutoPentest-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+			req.Header.Set("X-PwnTerm-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 		}
 		resp, derr := b.client.Do(req)
 		if derr != nil {
@@ -158,7 +158,7 @@ func channelMatchesEvent(events []string, kind string) bool {
 
 func formatPlainEvent(ev platform.NotifyEvent) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[AutoPentest] %s\n", ev.Title)
+	fmt.Fprintf(&b, "[PwnTerm] %s\n", ev.Title)
 	if ev.TaskID != "" {
 		fmt.Fprintf(&b, "Task: %s\n", ev.TaskID)
 	}

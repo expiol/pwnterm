@@ -11,7 +11,7 @@ import (
 
 // spinner renders a transient status line to stderr while waiting for the
 // model or a tool batch. It never runs when stderr is not a terminal (or when
-// AUTOPENTEST_NO_SPINNER=1), so piped logs, JSON mode and tests stay clean.
+// PWNTERM_NO_SPINNER=1), so piped logs, JSON mode and tests stay clean.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 type spinner struct {
@@ -21,7 +21,7 @@ type spinner struct {
 }
 
 func spinnerEnabled() bool {
-	if strings.TrimSpace(os.Getenv("AUTOPENTEST_NO_SPINNER")) != "" {
+	if strings.TrimSpace(os.Getenv("PWNTERM_NO_SPINNER")) != "" {
 		return false
 	}
 	term := strings.ToLower(strings.TrimSpace(os.Getenv("TERM")))

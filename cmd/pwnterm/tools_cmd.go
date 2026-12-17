@@ -12,8 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"autopentest-go/internal/catalog"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/catalog"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 var (
@@ -31,7 +31,7 @@ var toolsCmd = &cobra.Command{
 	Long: `The embedded catalog contains adapter packs for common red-team tools:
 metadata, verified install recipes, usage patterns and operating guidance.
 
-Installing a pack writes ~/.autopentest-go/skills/<name>/SKILL.md so the agent
+Installing a pack writes ~/.pwnterm/skills/<name>/SKILL.md so the agent
 can load it with the Skill tool. With --run it also executes the pack's
 package-manager recipe. During a chat, the agent can search the catalog and
 install adapters after you confirm.`,
@@ -111,7 +111,7 @@ var toolsShowCmd = &cobra.Command{
 		}
 		pack, ok := mgr.Catalog().Find(args[0])
 		if !ok {
-			return fmt.Errorf("pack %q not found; try `autopentest tools search %s`", args[0], args[0])
+			return fmt.Errorf("pack %q not found; try `pwnterm tools search %s`", args[0], args[0])
 		}
 		fmt.Print(pack.SkillMarkdown())
 		return nil

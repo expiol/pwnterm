@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/prompt"
-	"autopentest-go/internal/query"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/prompt"
+	"github.com/expiol/pwnterm/internal/query"
 )
 
 // runPrintMode executes one prompt non-interactively.
@@ -21,7 +21,7 @@ func (a *App) runPrintMode(prompt string) error {
 		return fmt.Errorf("no prompt provided in print mode")
 	}
 	if a.NeedsSetup() {
-		return fmt.Errorf("no model configured: run `autopentest` to set up interactively via /model, pass `-m <provider>/<model> --api-key <key>`, or export DEEPSEEK_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY")
+		return fmt.Errorf("no model configured: run `pwnterm` to set up interactively via /model, pass `-m <provider>/<model> --api-key <key>`, or export DEEPSEEK_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY")
 	}
 	output, err := a.queryEngine.SubmitMessage(a.ctx, prompt)
 	if err != nil {
@@ -76,7 +76,7 @@ func (a *App) runInteractive(initialPrompt string) error {
 }
 
 // runCookedInteractive is the plain line-reader fallback used for pipes,
-// scripted --repl sessions and AUTOPENTEST_NO_TUI=1.
+// scripted --repl sessions and PWNTERM_NO_TUI=1.
 func (a *App) runCookedInteractive(initialPrompt string) error {
 	if strings.TrimSpace(initialPrompt) != "" {
 		if a.dispatchLine(initialPrompt) {

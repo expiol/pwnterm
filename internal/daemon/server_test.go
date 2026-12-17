@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/notify"
-	"autopentest-go/internal/orchestrator"
-	"autopentest-go/internal/platform"
+	"github.com/expiol/pwnterm/internal/notify"
+	"github.com/expiol/pwnterm/internal/orchestrator"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 func TestDaemonPublicBindingEnforcesTLSAndToken(t *testing.T) {
@@ -57,7 +57,7 @@ func TestDaemonTLS13SessionCookieBruteForceLockoutAndNotify(t *testing.T) {
 	remoteMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/hook":
-			if strings.HasPrefix(r.Header.Get("X-AutoPentest-Signature"), "sha256=") {
+			if strings.HasPrefix(r.Header.Get("X-PwnTerm-Signature"), "sha256=") {
 				webhookHits.Add(1)
 			}
 			w.WriteHeader(http.StatusOK)

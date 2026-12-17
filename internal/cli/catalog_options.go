@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 
-	"autopentest-go/internal/catalog"
+	"github.com/expiol/pwnterm/internal/catalog"
 )
 
 func catalogInstallOptions(run bool, a *App) catalog.InstallOptions {

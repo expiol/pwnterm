@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/types"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // maxWebFetchBytes caps how much of a response WebFetch reads into memory so a
@@ -123,10 +123,10 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 // newWebFetchClient builds an HTTP client hardened against SSRF: every TCP
 // connection (including redirect hops) resolves the host and refuses to connect
 // to loopback, link-local (incl. the 169.254.169.254 cloud metadata endpoint),
-// unspecified, or multicast addresses. Set AUTOPENTEST_WEBFETCH_ALLOW_LOCAL=1
+// unspecified, or multicast addresses. Set PWNTERM_WEBFETCH_ALLOW_LOCAL=1
 // to permit them for local/internal testing.
 func newWebFetchClient(timeout time.Duration) *http.Client {
-	allowLocal := utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_WEBFETCH_ALLOW_LOCAL"))
+	allowLocal := utils.IsEnvTruthy(os.Getenv("PWNTERM_WEBFETCH_ALLOW_LOCAL"))
 	baseDialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -141,7 +141,7 @@ func newWebFetchClient(timeout time.Duration) *http.Client {
 			}
 			for _, ip := range ips {
 				if !allowLocal && isBlockedFetchIP(ip.IP) {
-					return nil, fmt.Errorf("blocked request to non-routable address %s (set AUTOPENTEST_WEBFETCH_ALLOW_LOCAL=1 to allow)", ip.IP)
+					return nil, fmt.Errorf("blocked request to non-routable address %s (set PWNTERM_WEBFETCH_ALLOW_LOCAL=1 to allow)", ip.IP)
 				}
 			}
 			// Dial the validated IP directly so a rebinding DNS answer cannot

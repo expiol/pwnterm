@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	providerpkg "autopentest-go/internal/provider"
-	"autopentest-go/internal/storage"
+	providerpkg "github.com/expiol/pwnterm/internal/provider"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // pickerItem is one selectable row in a full-screen picker page.
@@ -551,7 +551,7 @@ func (a *App) modelPickerSpec() pickerSpec {
 func (a *App) onboardingPickerSpec() pickerSpec {
 	cfgFile := storage.Current().CLIConfigFile
 	return pickerSpec{
-		Title:    "Welcome to AutoPentest Go — Connect a Model",
+		Title:    "Welcome to PwnTerm — Connect a Model",
 		Subtitle: "Pick a model to get started · Enter to connect · Esc to skip for now",
 		Context: []string{
 			"Credentials save locally to " + cfgFile + " (mode 0600)",

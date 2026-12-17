@@ -22,15 +22,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"autopentest-go/internal/egress"
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/plugin"
-	"autopentest-go/internal/prompt"
-	"autopentest-go/internal/query"
-	"autopentest-go/internal/runtime"
-	"autopentest-go/internal/tools"
-	"autopentest-go/internal/types"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/egress"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/prompt"
+	"github.com/expiol/pwnterm/internal/query"
+	"github.com/expiol/pwnterm/internal/runtime"
+	"github.com/expiol/pwnterm/internal/tools"
+	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // Event kinds broadcast to Daemon WebSockets, Web UI, and IM bots.

@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/query"
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/query"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // evalMockServer imitates an OpenAI-compatible model for end-to-end UX eval
@@ -107,11 +107,11 @@ func (m *evalMockServer) systems() []string {
 func setupEvalWorkspace(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 	for _, key := range []string{
 		"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-		"OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "AUTOPENTEST_MODEL", "OPENAI_MODEL",
-		"AUTOPENTEST_PROMPT_STYLE", "AUTOPENTEST_CONTEXT_CHARS",
+		"OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "PWNTERM_MODEL", "OPENAI_MODEL",
+		"PWNTERM_PROMPT_STYLE", "PWNTERM_CONTEXT_CHARS",
 	} {
 		t.Setenv(key, "")
 	}
@@ -254,7 +254,7 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 
 func TestEvalContextCompactionKeepsLongEngagementWithinBudget(t *testing.T) {
 	taskID := setupEvalWorkspace(t)
-	t.Setenv("AUTOPENTEST_CONTEXT_CHARS", "2500")
+	t.Setenv("PWNTERM_CONTEXT_CHARS", "2500")
 	mock := newEvalMockServer(t)
 	app := NewApp(&Config{
 		Cwd:         t.TempDir(),

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestPermissionManagerDenyBeatsAllow(t *testing.T) {

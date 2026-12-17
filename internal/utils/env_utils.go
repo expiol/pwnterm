@@ -1,40 +1,40 @@
-// Package utils provides utility functions for AutoPentest Go.
+// Package utils provides utility functions for PwnTerm.
 // This file contains environment variable utilities.
 package utils
 
 import (
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/storage"
 	"os"
 	"strings"
 )
 
 // ========================================
-// AutoPentest Go Environment Variables
+// PwnTerm Environment Variables
 // ========================================
 
-// GetAutoPentestHome returns the single AutoPentest Go home directory.
-// Priority: AUTOPENTEST_HOME > AUTOPENTEST_CONFIG_HOME (legacy alias) >
-// ~/.autopentest-go.
-func GetAutoPentestHome() string {
+// GetPwnTermHome returns the single PwnTerm home directory.
+// Priority: PWNTERM_HOME > PWNTERM_CONFIG_HOME (legacy alias) >
+// ~/.pwnterm.
+func GetPwnTermHome() string {
 	return storage.Current().Home
 }
 
-// GetAutoPentestConfigHome returns the unified AutoPentest Go home.
-// Deprecated: use GetAutoPentestHome or storage.Current.
-func GetAutoPentestConfigHome() string {
-	return GetAutoPentestHome()
+// GetPwnTermConfigHome returns the unified PwnTerm home.
+// Deprecated: use GetPwnTermHome or storage.Current.
+func GetPwnTermConfigHome() string {
+	return GetPwnTermHome()
 }
 
-// GetAutoPentestDataHome returns the unified AutoPentest Go home.
-// Deprecated: use GetAutoPentestHome or storage.Current.
-func GetAutoPentestDataHome() string {
-	return GetAutoPentestHome()
+// GetPwnTermDataHome returns the unified PwnTerm home.
+// Deprecated: use GetPwnTermHome or storage.Current.
+func GetPwnTermDataHome() string {
+	return GetPwnTermHome()
 }
 
-// GetAutoPentestCacheHome returns the unified AutoPentest Go home.
-// Deprecated: use GetAutoPentestHome or storage.Current.
-func GetAutoPentestCacheHome() string {
-	return GetAutoPentestHome()
+// GetPwnTermCacheHome returns the unified PwnTerm home.
+// Deprecated: use GetPwnTermHome or storage.Current.
+func GetPwnTermCacheHome() string {
+	return GetPwnTermHome()
 }
 
 // ========================================
@@ -70,7 +70,7 @@ func IsInternalUser() bool {
 
 // IsFeatureEnabled checks if a feature flag is enabled.
 func IsFeatureEnabled(feature string) bool {
-	envVar := "AUTOPENTEST_FEATURE_" + strings.ToUpper(feature)
+	envVar := "PWNTERM_FEATURE_" + strings.ToUpper(feature)
 	return IsEnvTruthy(os.Getenv(envVar))
 }
 
@@ -81,7 +81,7 @@ func IsProactiveModeEnabled() bool {
 
 // IsExperimentalModeEnabled checks if experimental features are enabled.
 func IsExperimentalModeEnabled() bool {
-	return IsEnvTruthy(os.Getenv("AUTOPENTEST_EXPERIMENTAL"))
+	return IsEnvTruthy(os.Getenv("PWNTERM_EXPERIMENTAL"))
 }
 
 // ========================================
@@ -90,13 +90,13 @@ func IsExperimentalModeEnabled() bool {
 
 // IsDebugEnabled checks if debug mode is enabled.
 func IsDebugEnabled() bool {
-	return IsEnvTruthy(os.Getenv("AUTOPENTEST_DEBUG")) ||
+	return IsEnvTruthy(os.Getenv("PWNTERM_DEBUG")) ||
 		IsEnvTruthy(os.Getenv("DEBUG"))
 }
 
 // IsVerboseEnabled checks if verbose mode is enabled.
 func IsVerboseEnabled() bool {
-	return IsEnvTruthy(os.Getenv("AUTOPENTEST_VERBOSE")) ||
+	return IsEnvTruthy(os.Getenv("PWNTERM_VERBOSE")) ||
 		IsEnvTruthy(os.Getenv("VERBOSE"))
 }
 
@@ -108,7 +108,7 @@ func IsVerboseEnabled() bool {
 func GetHTTPProxy() string {
 	// Check multiple proxy environment variables
 	for _, env := range []string{
-		"AUTOPENTEST_HTTP_PROXY",
+		"PWNTERM_HTTP_PROXY",
 		"HTTPS_PROXY",
 		"https_proxy",
 		"HTTP_PROXY",
@@ -135,7 +135,7 @@ func GetNoProxy() string {
 // Entrypoint Detection
 // ========================================
 
-// Entrypoint represents where AutoPentest Go was invoked from.
+// Entrypoint represents where PwnTerm was invoked from.
 type Entrypoint string
 
 const (
@@ -149,7 +149,7 @@ const (
 
 // GetEntrypoint returns the entrypoint for this session.
 func GetEntrypoint() Entrypoint {
-	entrypoint := os.Getenv("AUTOPENTEST_ENTRYPOINT")
+	entrypoint := os.Getenv("PWNTERM_ENTRYPOINT")
 	if entrypoint == "" {
 		return EntrypointCLI
 	}
@@ -174,12 +174,12 @@ func GetEntrypoint() Entrypoint {
 
 // GetSessionID returns the current session ID.
 func GetSessionID() string {
-	return os.Getenv("AUTOPENTEST_SESSION_ID")
+	return os.Getenv("PWNTERM_SESSION_ID")
 }
 
 // GetParentProcessID returns the parent process ID (if set).
 func GetParentProcessID() string {
-	return os.Getenv("AUTOPENTEST_PARENT_PID")
+	return os.Getenv("PWNTERM_PARENT_PID")
 }
 
 // ========================================
@@ -198,7 +198,7 @@ const (
 
 // GetSubscriptionType returns the subscription type from environment.
 func GetSubscriptionType() SubscriptionType {
-	sub := os.Getenv("AUTOPENTEST_SUBSCRIPTION_TYPE")
+	sub := os.Getenv("PWNTERM_SUBSCRIPTION_TYPE")
 	if sub == "" {
 		return SubscriptionFree
 	}
@@ -223,7 +223,7 @@ func HasBillingAccess() bool {
 
 // GetMCPConfigPath returns the MCP configuration file path.
 func GetMCPConfigPath() string {
-	if path := os.Getenv("AUTOPENTEST_MCP_CONFIG"); path != "" {
+	if path := os.Getenv("PWNTERM_MCP_CONFIG"); path != "" {
 		return path
 	}
 
@@ -245,7 +245,7 @@ const (
 
 // GetPrivacyLevel returns the privacy level.
 func GetPrivacyLevel() PrivacyLevel {
-	level := os.Getenv("AUTOPENTEST_PRIVACY_LEVEL")
+	level := os.Getenv("PWNTERM_PRIVACY_LEVEL")
 	if level == "" {
 		return PrivacyLevelDefault
 	}
@@ -260,7 +260,7 @@ func IsTelemetryEnabled() bool {
 	}
 
 	// Check explicit setting
-	if disabled := IsEnvTruthy(os.Getenv("AUTOPENTEST_DISABLE_TELEMETRY")); disabled {
+	if disabled := IsEnvTruthy(os.Getenv("PWNTERM_DISABLE_TELEMETRY")); disabled {
 		return false
 	}
 

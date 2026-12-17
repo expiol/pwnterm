@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/storage"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // BootstrapResponse represents the response from the bootstrap API
@@ -107,7 +107,7 @@ func fetchBootstrapAPI(apiKey, oauthToken string, isSubscriber bool) (*Bootstrap
 
 	// Set headers
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", utils.GetAutoPentestUserAgent())
+	req.Header.Set("User-Agent", utils.GetPwnTermUserAgent())
 	for key, value := range authHeaders {
 		req.Header.Set(key, value)
 	}

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
-	internalapi "autopentest-go/internal/services/api"
+	internalapi "github.com/expiol/pwnterm/internal/services/api"
 )
 
 // AnthropicProvider calls Anthropic's Messages API.

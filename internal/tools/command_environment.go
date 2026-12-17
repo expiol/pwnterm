@@ -1,8 +1,8 @@
 package tools
 
 import (
-	"autopentest-go/internal/storage"
 	"context"
+	"github.com/expiol/pwnterm/internal/storage"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -91,7 +91,7 @@ func commandEnvironment(base []string) []string {
 	env = append(env, pathKey+"="+strings.Join(paths, string(os.PathListSeparator)))
 	layout := storage.Current()
 	if err := layout.Ensure(); err == nil {
-		for _, name := range []string{"AUTOPENTEST_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
+		for _, name := range []string{"PWNTERM_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
 			env = replaceEnvironmentValue(env, name, layout.ScratchpadDir)
 		}
 	}

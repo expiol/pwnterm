@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"autopentest-go/internal/types"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 func newTestApp(printMode bool) *App {

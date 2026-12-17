@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"autopentest-go/internal/platform"
-	providerpkg "autopentest-go/internal/provider"
+	"github.com/expiol/pwnterm/internal/platform"
+	providerpkg "github.com/expiol/pwnterm/internal/provider"
 )
 
 // slashMenuItem is one entry in the interactive slash palette.

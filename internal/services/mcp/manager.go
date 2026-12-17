@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // ConnectionManager manages MCP server connections

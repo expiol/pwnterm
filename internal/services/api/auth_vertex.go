@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the AutoPentest Go CLI.
+// Package api provides API client functionality for the PwnTerm CLI.
 // This file contains Google Vertex AI authentication utilities.
 package api
 
@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // GoogleCredentials represents Google Cloud credentials.
@@ -407,7 +407,7 @@ func VertexBaseURL(model string) string {
 
 // ConfigureVertexHeaders adds Vertex authentication headers when available.
 func ConfigureVertexHeaders(ctx context.Context, req *http.Request) error {
-	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_SKIP_VERTEX_AUTH")) {
+	if utils.IsEnvTruthy(os.Getenv("PWNTERM_SKIP_VERTEX_AUTH")) {
 		return nil
 	}
 

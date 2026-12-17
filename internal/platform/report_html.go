@@ -121,7 +121,7 @@ footer{margin-top:36px;color:var(--muted);font-size:12px;border-top:1px solid va
 		writeHTTPSnippet(&b, "响应", finding.Response)
 		b.WriteString(`</div>`)
 	}
-	fmt.Fprintf(&b, `<footer>AutoPentest Go · %s · 报告由本机工作区生成</footer>`, time.Now().Format("2006-01-02 15:04"))
+	fmt.Fprintf(&b, `<footer>PwnTerm · %s · 报告由本机工作区生成</footer>`, time.Now().Format("2006-01-02 15:04"))
 	b.WriteString(`</div></body></html>`)
 	return b.String()
 }

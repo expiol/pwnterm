@@ -5,55 +5,55 @@ import (
 	"testing"
 )
 
-func TestAutoPentestHomePathsUseUnifiedDefault(t *testing.T) {
+func TestPwnTermHomePathsUseUnifiedDefault(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("AUTOPENTEST_HOME", "")
-	t.Setenv("AUTOPENTEST_CONFIG_HOME", "")
-	t.Setenv("AUTOPENTEST_DATA_HOME", "")
-	t.Setenv("AUTOPENTEST_CACHE_HOME", "")
+	t.Setenv("PWNTERM_HOME", "")
+	t.Setenv("PWNTERM_CONFIG_HOME", "")
+	t.Setenv("PWNTERM_DATA_HOME", "")
+	t.Setenv("PWNTERM_CACHE_HOME", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "")
 
-	want := filepath.Join(home, ".autopentest-go")
-	if got := GetAutoPentestHome(); got != want {
+	want := filepath.Join(home, ".pwnterm")
+	if got := GetPwnTermHome(); got != want {
 		t.Fatalf("home = %q, want %q", got, want)
 	}
-	if got := GetAutoPentestConfigHome(); got != want {
+	if got := GetPwnTermConfigHome(); got != want {
 		t.Fatalf("config home = %q, want %q", got, want)
 	}
-	if got := GetAutoPentestDataHome(); got != want {
+	if got := GetPwnTermDataHome(); got != want {
 		t.Fatalf("data home = %q, want %q", got, want)
 	}
-	if got := GetAutoPentestCacheHome(); got != want {
+	if got := GetPwnTermCacheHome(); got != want {
 		t.Fatalf("cache home = %q, want %q", got, want)
 	}
 }
 
-func TestAutoPentestHomePathsHonorOverrides(t *testing.T) {
+func TestPwnTermHomePathsHonorOverrides(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", filepath.Join(tmp, "home"))
-	t.Setenv("AUTOPENTEST_CONFIG_HOME", filepath.Join(tmp, "legacy-config"))
-	t.Setenv("AUTOPENTEST_DATA_HOME", filepath.Join(tmp, "data"))
-	t.Setenv("AUTOPENTEST_CACHE_HOME", filepath.Join(tmp, "cache"))
+	t.Setenv("PWNTERM_HOME", filepath.Join(tmp, "home"))
+	t.Setenv("PWNTERM_CONFIG_HOME", filepath.Join(tmp, "legacy-config"))
+	t.Setenv("PWNTERM_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("PWNTERM_CACHE_HOME", filepath.Join(tmp, "cache"))
 
 	want := filepath.Join(tmp, "home")
-	if got := GetAutoPentestConfigHome(); got != want {
+	if got := GetPwnTermConfigHome(); got != want {
 		t.Fatalf("config home = %q, want %q", got, want)
 	}
-	if got := GetAutoPentestDataHome(); got != want {
+	if got := GetPwnTermDataHome(); got != want {
 		t.Fatalf("data home = %q, want %q", got, want)
 	}
-	if got := GetAutoPentestCacheHome(); got != want {
+	if got := GetPwnTermCacheHome(); got != want {
 		t.Fatalf("cache home = %q, want %q", got, want)
 	}
 }
 
-func TestMCPConfigPathUsesAutoPentestConfig(t *testing.T) {
+func TestMCPConfigPathUsesPwnTermConfig(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", tmp)
-	t.Setenv("AUTOPENTEST_MCP_CONFIG", "")
+	t.Setenv("PWNTERM_HOME", tmp)
+	t.Setenv("PWNTERM_MCP_CONFIG", "")
 
 	if got, want := GetMCPConfigPath(), filepath.Join(tmp, "mcp.json"); got != want {
 		t.Fatalf("MCP config path = %q, want %q", got, want)

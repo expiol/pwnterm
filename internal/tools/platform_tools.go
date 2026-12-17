@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // Platform tools let the agent write its results into the engagement workspace

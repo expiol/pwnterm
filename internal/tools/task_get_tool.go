@@ -1,12 +1,12 @@
 package tools
 
 import (
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/tasks"
-	"autopentest-go/internal/types"
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/tasks"
+	"github.com/expiol/pwnterm/internal/types"
 	"strings"
 )
 

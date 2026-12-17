@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func newPlatformTestStore(t *testing.T) *platform.Service {

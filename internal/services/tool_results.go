@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"autopentest-go/internal/constants"
+	"github.com/expiol/pwnterm/internal/constants"
 )
 
 const toolResultTruncationNotice = "\n\n[... tool result truncated: original length %d characters. Re-run with a more specific command or narrower range if you need the omitted details.]"

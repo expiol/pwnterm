@@ -8,12 +8,12 @@ import (
 	"sync"
 	"testing"
 
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/hooks"
-	"autopentest-go/internal/state"
-	"autopentest-go/internal/tools"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/hooks"
+	"github.com/expiol/pwnterm/internal/state"
+	"github.com/expiol/pwnterm/internal/tools"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 type queryFakeTool struct {
@@ -150,7 +150,7 @@ func TestQueryEngineSystemPromptIncludesPlanRuntimeGuidance(t *testing.T) {
 
 func TestQueryEngineSystemPromptIncludesManagedScratchpadAndBoundedOutputGuidance(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 
 	engine := NewQueryEngine(QueryEngineConfig{Cwd: t.TempDir()})
 	got := engine.buildSystemPrompt()

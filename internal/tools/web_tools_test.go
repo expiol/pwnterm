@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestIsBlockedFetchIP(t *testing.T) {
@@ -55,7 +55,7 @@ func TestWebFetchBlocksLoopbackByDefault(t *testing.T) {
 }
 
 func TestWebFetchAllowsLoopbackWithEnv(t *testing.T) {
-	t.Setenv("AUTOPENTEST_WEBFETCH_ALLOW_LOCAL", "1")
+	t.Setenv("PWNTERM_WEBFETCH_ALLOW_LOCAL", "1")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("allowed-internal-body"))
 	}))

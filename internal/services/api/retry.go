@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the AutoPentest Go CLI.
+// Package api provides API client functionality for the PwnTerm CLI.
 // This file contains enhanced retry logic with exponential backoff and error handling.
 package api
 
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // Retry constants
@@ -110,7 +110,7 @@ var Foreground529RetrySources = map[string]bool{
 
 // IsPersistentRetryEnabled checks if persistent retry mode is enabled for unattended sessions.
 func IsPersistentRetryEnabled() bool {
-	return utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_UNATTENDED_RETRY"))
+	return utils.IsEnvTruthy(os.Getenv("PWNTERM_UNATTENDED_RETRY"))
 }
 
 // ShouldRetry529 determines if 529 errors should be retried based on query source.
@@ -136,7 +136,7 @@ func GetMaxRetries(opts *RetryOptions) int {
 		return opts.MaxRetries
 	}
 	if opts == nil || opts.MaxRetries == 0 {
-		if maxRetries := os.Getenv("AUTOPENTEST_MAX_RETRIES"); maxRetries != "" {
+		if maxRetries := os.Getenv("PWNTERM_MAX_RETRIES"); maxRetries != "" {
 			if val, err := strconv.Atoi(maxRetries); err == nil {
 				return val
 			}
@@ -372,7 +372,7 @@ func HandleCloudAuthError(err error) bool {
 	}
 
 	// AWS Bedrock auth errors
-	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_USE_BEDROCK")) {
+	if utils.IsEnvTruthy(os.Getenv("PWNTERM_USE_BEDROCK")) {
 		if apiErr.Status == 403 {
 			// Clear AWS credentials cache
 			GetAWSAuthManager().ClearCache()
@@ -381,7 +381,7 @@ func HandleCloudAuthError(err error) bool {
 	}
 
 	// Google Vertex auth errors
-	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_USE_VERTEX")) {
+	if utils.IsEnvTruthy(os.Getenv("PWNTERM_USE_VERTEX")) {
 		if apiErr.Status == 401 {
 			// Clear GCP credentials cache
 			GetGoogleAuthManager().ClearCache()

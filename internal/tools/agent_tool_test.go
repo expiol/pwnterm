@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/tasks"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/tasks"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func outputString(t *testing.T, output any) string {

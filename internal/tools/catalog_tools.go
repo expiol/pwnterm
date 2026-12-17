@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"autopentest-go/internal/catalog"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/catalog"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 const toolCatalogName = "tool_catalog"

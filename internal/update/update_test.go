@@ -38,7 +38,7 @@ func TestCheckCachesReleaseAndAvoidsSecondRequest(t *testing.T) {
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
-		if got := r.Header.Get("User-Agent"); got != "autopentest-go/3.0.3" {
+		if got := r.Header.Get("User-Agent"); got != "pwnterm/3.0.3" {
 			t.Errorf("User-Agent = %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")

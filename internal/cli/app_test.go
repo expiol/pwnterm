@@ -3,7 +3,7 @@ package cli
 import (
 	"testing"
 
-	"autopentest-go/internal/query"
+	"github.com/expiol/pwnterm/internal/query"
 )
 
 func TestSDKSystemErrorText(t *testing.T) {

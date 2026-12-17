@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/storage"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // =============================================================================
@@ -40,7 +40,7 @@ func NewSkillTool() *SkillTool {
 	return &SkillTool{
 		BaseTool: &BaseTool{
 			name:        constants.ToolSkill,
-			description: "Load AutoPentest Go skill instructions (SKILL.md) with progressive disclosure: first load the short SKILL.md for a named skill, then load only the referenced files you need with the file parameter.",
+			description: "Load PwnTerm skill instructions (SKILL.md) with progressive disclosure: first load the short SKILL.md for a named skill, then load only the referenced files you need with the file parameter.",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
 				Properties: map[string]map[string]any{
@@ -67,7 +67,7 @@ func (t *SkillTool) Description(ctx context.Context, input json.RawMessage, opti
 	skills, loadErrs := LoadSkillDefinitions(options.Cwd)
 
 	var b strings.Builder
-	b.WriteString("Load AutoPentest Go skill instructions by name. A skill is a directory containing SKILL.md frontmatter with name and description. Loading returns SKILL.md plus a list of bundled files; load referenced files on demand with the file parameter. Follow the returned instructions and use ordinary tools for any work.")
+	b.WriteString("Load PwnTerm skill instructions by name. A skill is a directory containing SKILL.md frontmatter with name and description. Loading returns SKILL.md plus a list of bundled files; load referenced files on demand with the file parameter. Follow the returned instructions and use ordinary tools for any work.")
 	if len(skills) == 0 {
 		if len(loadErrs) > 0 {
 			b.WriteString(" No valid skills were loaded; some skill files had errors.")
@@ -117,7 +117,7 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 			continue
 		}
 		if input.File != "" {
-			return readSkillFile(skill, input.File, cwd, toolCtx)
+			return readSkillFile(skill, input.File, toolCtx)
 		}
 		content := skill.Content
 		if content == "" {
@@ -131,7 +131,7 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 			content = string(data)
 		}
 		return &types.ToolResult{
-			Output:    formatSkillInstructions(skill, content, cwd),
+			Output:    formatSkillInstructions(skill, content),
 			ToolUseID: skillToolUseID(toolCtx),
 		}, nil
 	}
@@ -146,7 +146,7 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	}, nil
 }
 
-func formatSkillInstructions(skill SkillDefinition, content, cwd string) string {
+func formatSkillInstructions(skill SkillDefinition, content string) string {
 	var b strings.Builder
 	b.WriteString("Skill: ")
 	b.WriteString(skill.Name)
@@ -163,7 +163,7 @@ func formatSkillInstructions(skill SkillDefinition, content, cwd string) string 
 		b.WriteString(skill.Path)
 	}
 	b.WriteString("\n\n")
-	b.WriteString(resolveSkillInstructionPaths(skill, content, cwd))
+	b.WriteString(resolveSkillInstructionPaths(skill, content))
 	resources := listSkillResources(skill)
 	if len(resources) > 0 {
 		b.WriteString("\n\n## Bundled files (load on demand)\n\n")
@@ -208,7 +208,7 @@ func listSkillResources(skill SkillDefinition) []string {
 
 // readSkillFile loads one file inside a skill directory with traversal and size
 // protections. This backs progressive disclosure of references/scripts.
-func readSkillFile(skill SkillDefinition, relPath, cwd string, toolCtx *types.ToolContext) (*types.ToolResult, error) {
+func readSkillFile(skill SkillDefinition, relPath string, toolCtx *types.ToolContext) (*types.ToolResult, error) {
 	if skill.Embedded {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("built-in skill %q has no bundled files", skill.Name),
@@ -259,11 +259,11 @@ func readSkillFile(skill SkillDefinition, relPath, cwd string, toolCtx *types.To
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Skill: %s\nFile: %s\n\n", skill.Name, filepath.ToSlash(rel))
-	b.WriteString(resolveSkillInstructionPaths(skill, string(data), cwd))
+	b.WriteString(resolveSkillInstructionPaths(skill, string(data)))
 	return &types.ToolResult{Output: b.String(), ToolUseID: skillToolUseID(toolCtx)}, nil
 }
 
-func resolveSkillInstructionPaths(skill SkillDefinition, content, cwd string) string {
+func resolveSkillInstructionPaths(skill SkillDefinition, content string) string {
 	layout := storage.Current()
 	skillDir := filepath.Dir(skill.Path)
 	if skill.Embedded || strings.HasPrefix(skill.Path, "embedded://") {
@@ -272,20 +272,9 @@ func resolveSkillInstructionPaths(skill SkillDefinition, content, cwd string) st
 	repositoryDir := filepath.Join(layout.ToolRepositoriesDir, skill.Name)
 
 	replacements := []string{
-		constants.LegacySkillToolRepositoryPath + skill.Name, repositoryDir,
-		constants.LegacyWindowsSkillToolRepositoryPath + skill.Name, repositoryDir,
-		constants.LegacyProjectToolRepositoryPath + skill.Name, repositoryDir,
-		constants.LegacyWindowsProjectToolRepositoryPath + skill.Name, repositoryDir,
 		constants.ToolRepositoryDirectoryPlaceholder, repositoryDir,
-		constants.AutoPentestHomePlaceholder, layout.Home,
+		constants.PwnTermHomePlaceholder, layout.Home,
 		constants.SkillDirectoryPlaceholder, skillDir,
-	}
-	if strings.TrimSpace(cwd) != "" {
-		legacyRepository := filepath.Join(cwd, ".agents", "tool-repos", skill.Name)
-		replacements = append(replacements,
-			legacyRepository, repositoryDir,
-			filepath.ToSlash(legacyRepository), filepath.ToSlash(repositoryDir),
-		)
 	}
 	return strings.NewReplacer(replacements...).Replace(content)
 }

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/hooks"
+	"github.com/expiol/pwnterm/internal/hooks"
 )
 
 func TestGoalManagerBlocksThenClearsWhenKeywordSatisfied(t *testing.T) {

@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/daemon"
-	"autopentest-go/internal/notify"
-	"autopentest-go/internal/orchestrator"
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/daemon"
+	"github.com/expiol/pwnterm/internal/notify"
+	"github.com/expiol/pwnterm/internal/orchestrator"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // boardText renders the live attack-graph Situation Board and Egress Scope Proxy
@@ -260,7 +260,7 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 			return msg
 		}
 		localPair, _, _ := a.remotePairingURL(false)
-		a.recordLink(localPair, "AutoPentest Local Dashboard")
+		a.recordLink(localPair, "PwnTerm Local Dashboard")
 		_ = openTargetInSystem(localPair)
 		linkDisp := osc8Link(localPair, localPair, colorEnabled(os.Stdout))
 		return fmt.Sprintf("✓ Local dashboard ready & opened in browser:\n  %s\n  (auto-authenticated via HttpOnly session cookie · run `/remote stop` anytime to close)", linkDisp)
@@ -283,7 +283,7 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 		if !ok {
 			return a.webCommand([]string{"local"}, oscOut)
 		}
-		a.recordLink(localPair, "AutoPentest Dashboard")
+		a.recordLink(localPair, "PwnTerm Dashboard")
 		if err := openTargetInSystem(localPair); err != nil {
 			return "open browser failed: " + err.Error() + "\nURL: " + localPair
 		}
@@ -352,7 +352,7 @@ func (a *App) renderQRPairingCard() string {
 	if !ok {
 		return "remote companion is not active"
 	}
-	a.recordLink(pairURL, "AutoPentest Mobile Pairing")
+	a.recordLink(pairURL, "PwnTerm Mobile Pairing")
 	var b strings.Builder
 	b.WriteString("📱 Encrypted Mobile / Remote Companion Active (TLS 1.3)\n")
 	if qr, err := RenderTerminalQR(pairURL); err == nil {
@@ -383,7 +383,7 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 		return "workspace database is unavailable; cannot start web companion", err
 	}
 
-	tok := strings.TrimSpace(os.Getenv("AUTOPENTEST_DAEMON_TOKEN"))
+	tok := strings.TrimSpace(os.Getenv("PWNTERM_DAEMON_TOKEN"))
 	if tok == "" {
 		generated, err := daemon.GenerateRandomToken()
 		if err != nil {
@@ -406,8 +406,8 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 	bridge := notify.NewBridge(notify.Config{
 		Platform:       a.platform,
 		Controller:     sched,
-		TelegramToken:  strings.TrimSpace(os.Getenv("AUTOPENTEST_TELEGRAM_TOKEN")),
-		TelegramChatID: strings.TrimSpace(os.Getenv("AUTOPENTEST_TELEGRAM_CHAT_ID")),
+		TelegramToken:  strings.TrimSpace(os.Getenv("PWNTERM_TELEGRAM_TOKEN")),
+		TelegramChatID: strings.TrimSpace(os.Getenv("PWNTERM_TELEGRAM_CHAT_ID")),
 	})
 	a.platform.SetNotifyHook(func(ev platform.NotifyEvent) {
 		go bridge.DispatchNotifyEvent(webCtx, ev)
@@ -452,7 +452,7 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 	}()
 
 	pairURL, _, _ := a.remotePairingURL(false)
-	a.recordLink(pairURL, "AutoPentest Companion")
+	a.recordLink(pairURL, "PwnTerm Companion")
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "web companion attached: %s\n", srv.URL())

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/tasks"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/tasks"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // =============================================================================

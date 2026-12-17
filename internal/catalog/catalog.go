@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 //go:embed catalog.json

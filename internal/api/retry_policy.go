@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	internalapi "autopentest-go/internal/services/api"
+	internalapi "github.com/expiol/pwnterm/internal/services/api"
 )
 
 // Retry classification follows pi's provider-error model: transient capacity,

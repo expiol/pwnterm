@@ -7,11 +7,11 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 
-const REPO = 'expiol/autopentest-go';
+const REPO = 'expiol/pwnterm';
 const pkg = require('../package.json');
-const version = (process.env.AUTOPENTEST_NPM_VERSION || pkg.version).replace(/^v/, '');
+const version = (process.env.PWNTERM_NPM_VERSION || pkg.version).replace(/^v/, '');
 
-if (process.env.AUTOPENTEST_SKIP_DOWNLOAD === '1') {
+if (process.env.PWNTERM_SKIP_DOWNLOAD === '1') {
   process.exit(0);
 }
 
@@ -20,17 +20,17 @@ const archMap = { x64: 'amd64', arm64: 'arm64' };
 const platform = platformMap[process.platform];
 const arch = archMap[process.arch];
 if (!platform || !arch) {
-  console.warn(`autopentest: unsupported platform ${process.platform}/${process.arch}; download a release binary from https://github.com/${REPO}/releases`);
+  console.warn(`pwnterm: unsupported platform ${process.platform}/${process.arch}; download a release binary from https://github.com/${REPO}/releases`);
   process.exit(0);
 }
 const ext = platform === 'windows' ? '.exe' : '';
-const asset = `autopentest-${platform}-${arch}${ext}`;
+const asset = `pwnterm-${platform}-${arch}${ext}`;
 const vendorDir = path.join(__dirname, '..', 'vendor');
-const target = path.join(vendorDir, `autopentest-${platform}-${arch}${ext}`);
+const target = path.join(vendorDir, `pwnterm-${platform}-${arch}${ext}`);
 
 function request(url) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': `autopentest-npm/${version}` } }, (res) => {
+    const req = https.get(url, { headers: { 'User-Agent': `pwnterm-npm/${version}` } }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         request(res.headers.location).then(resolve, reject);
@@ -68,13 +68,13 @@ function request(url) {
   if (actual !== expected) {
     throw new Error(`checksum mismatch for ${asset}: got ${actual}, want ${expected}`);
   }
-  const tmp = path.join(os.tmpdir(), `autopentest-${process.pid}-${Date.now()}${ext}`);
+  const tmp = path.join(os.tmpdir(), `pwnterm-${process.pid}-${Date.now()}${ext}`);
   fs.writeFileSync(tmp, binary, { mode: 0o755 });
   fs.renameSync(tmp, target);
   fs.chmodSync(target, 0o755);
-  console.log(`autopentest: installed ${asset} v${version}`);
+  console.log(`pwnterm: installed ${asset} v${version}`);
 })().catch((err) => {
-  console.error(`autopentest postinstall failed: ${err.message}`);
-  console.error(`Install manually from https://github.com/${REPO}/releases or via Homebrew: brew install expiol/tap/autopentest-go`);
+  console.error(`pwnterm postinstall failed: ${err.message}`);
+  console.error(`Install manually from https://github.com/${REPO}/releases or via Homebrew: brew install expiol/tap/pwnterm`);
   process.exit(1);
 });

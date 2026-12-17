@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 const (

@@ -13,7 +13,7 @@ import (
 )
 
 // ansi styles. Output is plain text unless color is enabled (TTY or explicit
-// AUTOPENTEST_COLOR=always), so pipes, CI logs and --json remain untouched.
+// PWNTERM_COLOR=always), so pipes, CI logs and --json remain untouched.
 const (
 	ansiReset   = "\x1b[0m"
 	ansiBold    = "\x1b[1m"
@@ -48,16 +48,16 @@ func (a *App) newUI(interactive bool) *ui {
 	}
 }
 
-// colorEnabled resolves color policy: AUTOPENTEST_COLOR=always|never|auto,
-// NO_COLOR / AUTOPENTEST_PLAIN, TERM=dumb, then TTY detection.
+// colorEnabled resolves color policy: PWNTERM_COLOR=always|never|auto,
+// NO_COLOR / PWNTERM_PLAIN, TERM=dumb, then TTY detection.
 func colorEnabled(f *os.File) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("AUTOPENTEST_COLOR"))) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PWNTERM_COLOR"))) {
 	case "always", "1", "true", "on", "force":
 		return true
 	case "never", "0", "false", "off", "none":
 		return false
 	}
-	if strings.TrimSpace(os.Getenv("NO_COLOR")) != "" || strings.TrimSpace(os.Getenv("AUTOPENTEST_PLAIN")) != "" {
+	if strings.TrimSpace(os.Getenv("NO_COLOR")) != "" || strings.TrimSpace(os.Getenv("PWNTERM_PLAIN")) != "" {
 		return false
 	}
 	term := strings.ToLower(strings.TrimSpace(os.Getenv("TERM")))
@@ -139,7 +139,7 @@ func (u *ui) banner(app *App) {
 	profile, model, endpoint, style := app.activeDisplay()
 	width := termWidth()
 	inner := width - 4
-	title := "AutoPentest Go v" + app.version
+	title := "PwnTerm v" + app.version
 	if utf8.RuneCountInString(title) > width-5 {
 		title = truncateRunes(title, width-5)
 	}

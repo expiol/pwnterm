@@ -1,6 +1,6 @@
 package tasks
 
-import "autopentest-go/internal/types"
+import "github.com/expiol/pwnterm/internal/types"
 
 type TaskType = types.TaskType
 

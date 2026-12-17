@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 const (
@@ -117,7 +117,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		request.Header.Set(key, value)
 	}
 	if request.Header.Get("User-Agent") == "" {
-		request.Header.Set("User-Agent", "AutoPentest-Go/2")
+		request.Header.Set("User-Agent", "PwnTerm-Go/2")
 	}
 
 	dialer := &net.Dialer{Timeout: timeout}

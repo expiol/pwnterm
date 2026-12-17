@@ -355,7 +355,7 @@ func TestTUIAltUpRestoresQueuedMessagesToEditor(t *testing.T) {
 func TestTUIProviderSecretPromptUsesKeyChannel(t *testing.T) {
 	taskID := setupEvalWorkspace(t)
 	t.Setenv("DEEPSEEK_API_KEY", "")
-	home := os.Getenv("AUTOPENTEST_HOME")
+	home := os.Getenv("PWNTERM_HOME")
 	mock := newGatedMockModel(t)
 	app := NewApp(&Config{
 		Cwd:         t.TempDir(),
@@ -589,7 +589,7 @@ func TestTUIUnifiedModelPickerSwitchesModelsAndProviders(t *testing.T) {
 
 func TestTUIFirstRunAutoOnboardingAndSkipFallback(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 	for _, k := range []string{"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"} {
 		t.Setenv(k, "")
 	}
@@ -619,7 +619,7 @@ func TestTUIFirstRunAutoOnboardingAndSkipFallback(t *testing.T) {
 	}()
 
 	// Onboarding picker opens immediately on first run.
-	waitContains(t, buf, "Welcome to AutoPentest Go")
+	waitContains(t, buf, "Welcome to PwnTerm")
 	waitContains(t, buf, "deepseek/deepseek-flash")
 	// Skip onboarding with Esc; composer appears with setup hint.
 	keys <- keyMsg{ev: keyEvent{kind: keyEsc}}
@@ -635,7 +635,7 @@ func TestTUIFirstRunAutoOnboardingAndSkipFallback(t *testing.T) {
 		}
 	}
 	waitContains(t, buf, "No model connected yet")
-	waitContains(t, buf, "Welcome to AutoPentest Go")
+	waitContains(t, buf, "Welcome to PwnTerm")
 	// Cancel prompt setup too, then configure via Enter on /model.
 	keys <- keyMsg{ev: keyEvent{kind: keyEsc}}
 	waitContains(t, buf, "Canceled — type /model when ready")
@@ -788,7 +788,7 @@ func TestTUICustomGatewayAutoDiscoversRemoteModels(t *testing.T) {
 }
 
 func TestTUICtrlYCopyAndMouseDragAutoCopy(t *testing.T) {
-	t.Setenv("AUTOPENTEST_NO_NATIVE_CLIPBOARD", "1")
+	t.Setenv("PWNTERM_NO_NATIVE_CLIPBOARD", "1")
 	h := newTUIHarness(t)
 
 	h.typeText("give me a payload\r")

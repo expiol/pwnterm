@@ -64,10 +64,10 @@ func TestBuildIncludesScratchpadAndPlanGuidance(t *testing.T) {
 	out := Build(Options{
 		Style:           StyleGuarded,
 		Cwd:             "/tmp",
-		ScratchpadDir:   "/home/u/.autopentest-go/scratchpad",
+		ScratchpadDir:   "/home/u/.pwnterm/scratchpad",
 		RuntimeSections: []string{PlanModeSection()},
 	})
-	for _, want := range []string{"/home/u/.autopentest-go/scratchpad", "instead of /tmp", "do not suppress stderr", "head -c", "# Plan Mode"} {
+	for _, want := range []string{"/home/u/.pwnterm/scratchpad", "instead of /tmp", "do not suppress stderr", "head -c", "# Plan Mode"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("prompt missing %q", want)
 		}

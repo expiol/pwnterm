@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // =============================================================================

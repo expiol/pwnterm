@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/constants"
+	"github.com/expiol/pwnterm/internal/constants"
 )
 
 func toolUseMsg(ids ...string) Message {

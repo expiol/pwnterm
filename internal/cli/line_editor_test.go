@@ -108,7 +108,7 @@ func TestSlashTaskPaletteListsExistingTasks(t *testing.T) {
 
 func TestSlashProviderCommandConfiguresAndSwitchesInsideCLI(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("ANTHROPIC_API_KEY", "")
@@ -233,7 +233,7 @@ func TestLineEditorSanitizesBracketedPasteIntoBuffer(t *testing.T) {
 
 func TestPromptHistoryPersistsAcrossSessionsAndSkipsSecrets(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 	app := NewApp(&Config{Cwd: t.TempDir()}, "test")
 	if err := app.Initialize(); err != nil {
 		t.Fatalf("Initialize: %v", err)
@@ -408,8 +408,8 @@ func TestLineEditorMultilineLayoutAndInsert(t *testing.T) {
 }
 
 func TestFreshDefaultProviderIDInfersAnthropicModelCatalog(t *testing.T) {
-	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
-	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "DEEPSEEK_API_KEY", "API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "AUTOPENTEST_MODEL", "OPENAI_MODEL"} {
+	t.Setenv("PWNTERM_HOME", t.TempDir())
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "DEEPSEEK_API_KEY", "API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "PWNTERM_MODEL", "OPENAI_MODEL"} {
 		t.Setenv(k, "")
 	}
 	app := NewApp(&Config{Cwd: t.TempDir()}, "test")

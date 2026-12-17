@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"autopentest-go/internal/constants"
+	"github.com/expiol/pwnterm/internal/constants"
 )
 
 type toolInteger int

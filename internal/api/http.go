@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	internalapi "autopentest-go/internal/services/api"
+	internalapi "github.com/expiol/pwnterm/internal/services/api"
 )
 
 // ErrStreamInterrupted is re-exported for existing callers; stream transport

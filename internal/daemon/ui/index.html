@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AutoPentest Go — Remote Companion Console</title>
+<title>PwnTerm — Remote Companion Console</title>
 <style>
   :root {
     --bg: #0b0e14; --panel: #131822; --panel2: #1a2130; --border: #283246;
@@ -51,8 +51,8 @@
 <body>
 <div id="lockOverlay">
   <div class="lock-box">
-    <h3 style="color:var(--text);font-size:14px;margin-bottom:6px;">AutoPentest Remote Companion</h3>
-    <p class="sub" style="margin-bottom:14px;">Enter the access token printed by your CLI (<code>/web start</code> or <code>autopentest daemon</code>). If this Web UI is hosted separately, specify your encrypted HTTPS daemon endpoint.</p>
+    <h3 style="color:var(--text);font-size:14px;margin-bottom:6px;">PwnTerm Remote Companion</h3>
+    <p class="sub" style="margin-bottom:14px;">Enter the access token printed by your CLI (<code>/web start</code> or <code>pwnterm daemon</code>). If this Web UI is hosted separately, specify your encrypted HTTPS daemon endpoint.</p>
     <label class="sub">Remote Endpoint (leave empty when embedded)</label>
     <input id="apiBaseInput" placeholder="https://your-cli-host:8787" />
     <label class="sub">Access Token</label>
@@ -63,7 +63,7 @@
 </div>
 
 <header>
-  <div class="brand"><span id="wsDot" class="dot"></span> AutoPentest Go · Remote Companion Console</div>
+  <div class="brand"><span id="wsDot" class="dot"></span> PwnTerm · Remote Companion Console</div>
   <div style="display:flex;gap:8px;align-items:center;">
     <span id="secBadge" class="badge">checking</span>
     <button class="sec" onclick="refreshAll()">Refresh</button>

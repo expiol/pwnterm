@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"autopentest-go/internal/platform"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 const (

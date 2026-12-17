@@ -1,4 +1,4 @@
-// Package types contains core type definitions for the AutoPentest Go CLI.
+// Package types contains core type definitions for the PwnTerm CLI.
 // These types are translated from the TypeScript source to Go.
 package types
 
@@ -8,7 +8,7 @@ import (
 	"regexp"
 )
 
-// SessionId uniquely identifies an AutoPentest Go session.
+// SessionId uniquely identifies an PwnTerm session.
 // This is a branded type to prevent mixing with other string IDs.
 type SessionId string
 
