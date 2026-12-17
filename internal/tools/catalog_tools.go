@@ -40,7 +40,7 @@ func NewCatalogTools(manager *catalog.Manager) []types.Tool {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"list", "search", "show", "install"},
+				"enum":        []string{"list", "search", "show", "install", "uninstall"},
 				"description": "Operation to perform on the embedded red-team adapter catalog",
 			},
 			"category":       map[string]any{"type": "string", "description": "For list: recon, web, vuln, creds, ad, cloud, exploit, utility"},
@@ -66,7 +66,8 @@ type unifiedCatalogTool struct {
 func (t *unifiedCatalogTool) IsReadOnly(input json.RawMessage) bool {
 	var in toolCatalogInput
 	if len(input) > 0 && json.Unmarshal(input, &in) == nil {
-		return strings.ToLower(strings.TrimSpace(in.Action)) != "install"
+		act := strings.ToLower(strings.TrimSpace(in.Action))
+		return act != "install" && act != "uninstall" && act != "remove"
 	}
 	return true
 }
@@ -90,8 +91,10 @@ func (t *unifiedCatalogTool) Call(ctx context.Context, args json.RawMessage, too
 		return t.callShow(in, toolCtx)
 	case "install":
 		return t.callInstall(in, toolCtx)
+	case "uninstall", "remove":
+		return t.callUninstall(in, toolCtx)
 	default:
-		return nil, fmt.Errorf("unknown action %q; expected list, search, show or install", in.Action)
+		return nil, fmt.Errorf("unknown action %q; expected list, search, show, install or uninstall", in.Action)
 	}
 }
 
@@ -192,4 +195,28 @@ func (t *unifiedCatalogTool) callInstall(in toolCatalogInput, toolCtx *types.Too
 		return &types.ToolResult{Output: output, Error: fmt.Errorf("%d install(s) failed", failures), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 	}
 	return &types.ToolResult{Output: output, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+}
+
+func (t *unifiedCatalogTool) callUninstall(in toolCatalogInput, toolCtx *types.ToolContext) (*types.ToolResult, error) {
+	names := append([]string(nil), in.Names...)
+	if strings.TrimSpace(in.Name) != "" {
+		names = append(names, strings.TrimSpace(in.Name))
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("names (or name) is required for action='uninstall'")
+	}
+	var b strings.Builder
+	failures := 0
+	for _, name := range names {
+		if err := t.manager.Uninstall(name); err != nil {
+			failures++
+			fmt.Fprintf(&b, "- %s: FAILED %v\n", name, err)
+			continue
+		}
+		fmt.Fprintf(&b, "- %s: uninstalled\n", name)
+	}
+	if failures > 0 {
+		return &types.ToolResult{Output: b.String(), Error: fmt.Errorf("%d uninstall(s) failed", failures), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+	}
+	return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }

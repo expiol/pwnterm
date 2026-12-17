@@ -29,6 +29,7 @@ type slashCommandDef struct {
 
 var slashCommandDefs = []slashCommandDef{
 	{"model", "connect or switch model, provider, API key & custom gateways", true},
+	{"proxy", "hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch", true},
 	{"remote", "open local dashboard or mobile TLS 1.3 QR pairing", true},
 	{"board", "show live attack-graph situation board and egress stats", false},
 	{"permissions", "switch tool approval mode", true},
@@ -240,6 +241,13 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 	case "goal":
 		add("status", "show the active goal", "/goal status", true)
 		add("clear", "clear the active goal", "/goal clear", true)
+	case "proxy":
+		add("status", "show outbound proxy & kill-switch status", "/proxy status", true)
+		add("custom", "prompt for a custom SOCKS5 / HTTP proxy URL", "/proxy custom", true)
+		add("reconnect", "re-probe pinned proxy and unlock kill-switch", "/proxy reconnect", true)
+		add("llm", "toggle routing Model API (LLM) through pinned proxy", "/proxy llm toggle", true)
+		add("save", "save current session proxy to ~/.pwnterm/config.json", "/proxy save", true)
+		add("clear", "disable proxy pinning and unlock direct egress", "/proxy clear", true)
 	case "remote", "web":
 		add("local", "open local dashboard in browser (auto-login, 127.0.0.1)", "/remote local", true)
 		add("qr", "enable encrypted mobile/remote access with QR code (TLS 1.3)", "/remote qr", true)

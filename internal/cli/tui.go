@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/expiol/pwnterm/internal/egress"
 	"github.com/expiol/pwnterm/internal/query"
 )
 
@@ -76,7 +77,13 @@ type tuiSession struct {
 	queue             []string
 	keys              <-chan keyMsg
 	promptReqs        chan promptRequest
+	proxyAlerts       chan proxyDisconnectAlert
 	ready             chan struct{}
+}
+
+type proxyDisconnectAlert struct {
+	status       egress.UpstreamStatus
+	clearedFiles int
 }
 
 type promptRequest struct {
@@ -173,9 +180,18 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 	s.keys = keyCh
 	s.promptReqs = make(chan promptRequest)
+	s.proxyAlerts = make(chan proxyDisconnectAlert, 4)
 	s.app.promptHook = s.readPromptFromKeys
 	s.app.pickOptionHook = s.pickOptionFromList
 	s.app.asyncPromptHook = s.requestUserPrompt
+	s.app.proxyAlertMu.Lock()
+	s.app.proxyDisconnectHook = func(st egress.UpstreamStatus, cleared int) {
+		select {
+		case s.proxyAlerts <- proxyDisconnectAlert{status: st, clearedFiles: cleared}:
+		default:
+		}
+	}
+	s.app.proxyAlertMu.Unlock()
 	if s.ready != nil {
 		close(s.ready)
 	}
@@ -199,6 +215,9 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 		s.app.promptHook = nil
 		s.app.pickOptionHook = nil
 		s.app.asyncPromptHook = nil
+		s.app.proxyAlertMu.Lock()
+		s.app.proxyDisconnectHook = nil
+		s.app.proxyAlertMu.Unlock()
 	}()
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
@@ -312,6 +331,27 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			s.render()
 		case req := <-s.promptReqs:
 			s.handlePromptRequest(req)
+			s.render()
+			continue
+		case alert := <-s.proxyAlerts:
+			queuedDropped := len(s.queue)
+			s.queue = nil
+			if s.cancel != nil {
+				s.cancel()
+				s.canceling = true
+			}
+			s.flushActiveStream()
+			s.printAbove(func() {
+				fmt.Fprintln(s.out)
+				fmt.Fprintln(s.out, s.u.bold(s.u.red("╭─ 🔒 EGRESS KILL-SWITCH ENGAGED (PROXY DISCONNECTED) ─────────╮")))
+				fmt.Fprintf(s.out, "%s Proxy  : %s\n", s.u.red("│"), alert.status.URL)
+				fmt.Fprintf(s.out, "%s Reason : %s\n", s.u.red("│"), alert.status.LockReason)
+				fmt.Fprintf(s.out, "%s Action : Active run & subprocesses terminated · persistent sessions closed\n", s.u.red("│"))
+				fmt.Fprintf(s.out, "%s Cleared: %d queued prompt(s) · %d scratchpad item(s) · egress LOCKED (0 direct leak)\n", s.u.red("│"), queuedDropped, alert.clearedFiles)
+				fmt.Fprintf(s.out, "%s Resume : Run `/proxy reconnect` once proxy is back, or `/proxy clear` to disable\n", s.u.red("│"))
+				fmt.Fprintln(s.out, s.u.bold(s.u.red("╰──────────────────────────────────────────────────────────────╯")))
+			})
+			s.ed.setFlash("🔒 PROXY LOCKED — outbound traffic blocked", 6*time.Second)
 			s.render()
 			continue
 		case event, ok := <-events:
@@ -569,6 +609,7 @@ func (s *tuiSession) executeLine(line string) bool {
 		}
 		if handled {
 			s.syncMouseTracking()
+			s.ed.prompt = s.app.composerPrompt(s.ed.width)
 			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "/clear") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "/cls") {
 				s.ed.drawn = false
 			}
@@ -909,7 +950,7 @@ func isBusySafeSlash(line string) bool {
 	switch cmd {
 	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy", "/mouse":
 		return true
-	case "/open", "/remote", "/web":
+	case "/open", "/remote", "/web", "/proxy":
 		return len(fields) >= 2
 	case "/model", "/prompt", "/permissions", "/mode", "/profile", "/context":
 		return len(fields) == 1

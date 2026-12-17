@@ -25,6 +25,11 @@ func (a *App) boardText() string {
 		st := a.egressGateway.Stats()
 		fmt.Fprintf(&b, "egress scope gateway: %s (allowed=%d, blocked=%d, waf_trips=%d)\n",
 			a.egressGateway.HTTPProxyURL(), st.AllowedRequests, st.BlockedRequests, st.WAFBlocks)
+		if st.Upstream.Locked {
+			fmt.Fprintf(&b, "outbound proxy      : 🔒 LOCKED (%s — %s)\n", st.Upstream.URL, st.Upstream.LockReason)
+		} else if st.Upstream.Enabled {
+			fmt.Fprintf(&b, "outbound proxy      : 🛡 PINNED -> %s (include_llm=%v, fail-closed)\n", st.Upstream.URL, st.Upstream.IncludeLLM)
+		}
 	}
 	a.taskMu.RLock()
 	current := a.task

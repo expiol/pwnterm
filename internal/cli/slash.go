@@ -76,6 +76,8 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.statsText(), true, false
 	case "board", "egress":
 		return a.boardText(), true, false
+	case "proxy":
+		return a.proxyCommand(args), true, false
 	case "remote", "web":
 		return a.webCommand(args, os.Stdout), true, false
 	case "open":
@@ -145,6 +147,7 @@ func (a *App) helpText() string {
 
 Slash commands:
   /model       connect or switch model, provider, API key & custom gateways
+  /proxy       hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch
   /remote      optional browser dashboard or mobile TLS 1.3 QR pairing
   /board       live attack-graph situation board and egress scope stats
   /permissions switch approval mode (default, acceptEdits, bypassPermissions, plan)
@@ -198,6 +201,17 @@ func (a *App) statusText() string {
 		fmt.Fprintf(&b, "task: %s — %s\nscope: %s\n", a.task.ID, a.task.Name, strings.Join(a.task.Scope, ", "))
 	} else {
 		b.WriteString("task: none\n")
+	}
+	if a.egressGateway != nil {
+		up := a.egressGateway.UpstreamStatus()
+		switch {
+		case up.Locked:
+			fmt.Fprintf(&b, "proxy: LOCKED (%s — %s)\n", up.URL, up.LockReason)
+		case up.Enabled:
+			fmt.Fprintf(&b, "proxy: pinned -> %s (include_llm=%v)\n", up.URL, up.IncludeLLM)
+		default:
+			b.WriteString("proxy: direct (none pinned)\n")
+		}
 	}
 	if installed := a.installedTools(); len(installed) > 0 {
 		fmt.Fprintf(&b, "adapters: %s\n", strings.Join(installed, ", "))

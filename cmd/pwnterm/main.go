@@ -37,6 +37,8 @@ var (
 	cwdFlag        string
 	autoYesFlag    bool
 	replFlag       bool
+	proxyFlag      string
+	proxyLLMFlag   bool
 )
 
 func main() {
@@ -90,6 +92,8 @@ func init() {
 	pf.IntVar(&maxTurnsFlag, "max-turns", 0, "maximum model turns per prompt (default 100)")
 	pf.BoolVarP(&autoYesFlag, "yes", "y", false, "auto-approve risky tool confirmations")
 	pf.StringVar(&cwdFlag, "cwd", "", "working directory")
+	pf.StringVar(&proxyFlag, "proxy", "", "hard-pin outbound egress proxy (e.g. socks5://127.0.0.1:1080 or http://127.0.0.1:8080; fail-closed kill-switch)")
+	pf.BoolVar(&proxyLLMFlag, "proxy-llm", false, "also route Model API (LLM) requests through --proxy")
 	pf.BoolVarP(&verboseFlag, "verbose", "v", false, "show tool activity and verbose diagnostics")
 	pf.BoolVarP(&debugFlag, "debug", "d", false, "enable debug diagnostics")
 
@@ -155,6 +159,8 @@ func buildConfig() *cli.Config {
 		RetryBaseMs:     -1,
 		RetryMaxDelayMs: -1,
 		ProviderRetries: -1,
+		ProxyURL:        proxyFlag,
+		ProxyIncludeLLM: proxyLLMFlag,
 	}
 }
 
@@ -196,6 +202,10 @@ var versionCmd = &cobra.Command{
 // cache in a background goroutine.
 func notifyUpdate(cmd *cobra.Command) {
 	if truthyEnv("PWNTERM_NO_UPDATE_CHECK") || envDisabled("PWNTERM_UPDATE_CHECK") {
+		return
+	}
+	// Never issue direct background update checks when an outbound proxy is pinned.
+	if strings.TrimSpace(proxyFlag) != "" || strings.TrimSpace(os.Getenv("PWNTERM_EGRESS_PROXY")) != "" {
 		return
 	}
 	layout := storage.Current()

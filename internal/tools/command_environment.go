@@ -3,34 +3,114 @@ package tools
 import (
 	"context"
 	"github.com/expiol/pwnterm/internal/storage"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
-// commandEnvHook lets the host mutate every tool subprocess environment.
-var commandEnvHook func([]string) []string
+var (
+	hookMu sync.RWMutex
+	// commandEnvHook lets the host mutate every tool subprocess environment.
+	commandEnvHook func([]string) []string
+	// commandDistillHook lets the host distill large or structured CLI outputs into
+	// the engagement World Graph and cold Artifact Store before returning to the LLM.
+	commandDistillHook func(ctx context.Context, command string, raw []byte) string
+	// egressPinnedHook reports whether an upstream egress proxy or kill-switch is active.
+	egressPinnedHook func() bool
+	// egressDialHook routes native Go tool HTTP sockets through the Egress Scope Gateway.
+	egressDialHook func(ctx context.Context, targetForScope, addr string) (net.Conn, error)
 
-// commandDistillHook lets the host distill large or structured CLI outputs into
-// the engagement World Graph and cold Artifact Store before returning to the LLM.
-var commandDistillHook func(ctx context.Context, command string, raw []byte) string
+	epochMu sync.Mutex
+	epochCh = make(chan struct{})
+)
 
 // SetCommandEnvHook installs the process-wide environment mutator.
 func SetCommandEnvHook(hook func([]string) []string) {
+	hookMu.Lock()
 	commandEnvHook = hook
+	hookMu.Unlock()
 }
 
 // SetCommandDistillHook installs the process-wide command output distiller.
 func SetCommandDistillHook(hook func(ctx context.Context, command string, raw []byte) string) {
+	hookMu.Lock()
 	commandDistillHook = hook
+	hookMu.Unlock()
+}
+
+// SetEgressTransportHook installs the unified egress dialer used by native Go
+// HTTP tools (http_request, traffic_replay_matrix, WebFetch) whenever an
+// upstream proxy is pinned or the egress kill-switch is locked.
+func SetEgressTransportHook(hasPinned func() bool, dial func(ctx context.Context, targetForScope, addr string) (net.Conn, error)) {
+	hookMu.Lock()
+	egressPinnedHook = hasPinned
+	egressDialHook = dial
+	hookMu.Unlock()
+}
+
+func dialPinnedEgressIfActive(ctx context.Context, targetForScope, addr string) (net.Conn, bool, error) {
+	hookMu.RLock()
+	hasPinned := egressPinnedHook
+	dial := egressDialHook
+	hookMu.RUnlock()
+	if hasPinned == nil || dial == nil || !hasPinned() {
+		return nil, false, nil
+	}
+	conn, err := dial(ctx, targetForScope, addr)
+	return conn, true, err
+}
+
+// AbortAllSubprocesses immediately cancels all in-flight child subprocesses
+// (Bash, Grep) and rotates a fresh epoch for future runs.
+func AbortAllSubprocesses() {
+	epochMu.Lock()
+	old := epochCh
+	epochCh = make(chan struct{})
+	epochMu.Unlock()
+	close(old)
+}
+
+func withSubprocessEpoch(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	epochMu.Lock()
+	ch := epochCh
+	epochMu.Unlock()
+
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ch:
+			cancel()
+		case <-ctx.Done():
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
 }
 
 func distillCommandOutput(ctx context.Context, command string, raw []byte) string {
-	if commandDistillHook != nil && len(raw) > 0 {
-		return commandDistillHook(ctx, command, raw)
+	hookMu.RLock()
+	hook := commandDistillHook
+	hookMu.RUnlock()
+	if hook != nil && len(raw) > 0 {
+		return hook(ctx, command, raw)
 	}
 	return string(raw)
+}
+
+// CommandEnvironment builds the managed subprocess environment (PATH, scratchpad,
+// update-check suppression, and egress proxy overrides).
+func CommandEnvironment(base []string) []string {
+	return commandEnvironment(base)
 }
 
 // commandEnvironment supplements the sparse PATH inherited by desktop
@@ -104,8 +184,11 @@ func commandEnvironment(base []string) []string {
 	if environmentValue(env, "DISABLE_UPDATE_CHECK") == "" {
 		env = append(env, "DISABLE_UPDATE_CHECK=true")
 	}
-	if commandEnvHook != nil {
-		env = commandEnvHook(env)
+	hookMu.RLock()
+	envHook := commandEnvHook
+	hookMu.RUnlock()
+	if envHook != nil {
+		env = envHook(env)
 	}
 	return env
 }

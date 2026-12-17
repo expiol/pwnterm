@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"time"
 )
 
@@ -30,6 +32,7 @@ type Config struct {
 	StreamTimeout time.Duration
 	MaxTokens     int
 	QuerySource   string
+	DialContext   func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // MessageRequest represents a provider-neutral message request.

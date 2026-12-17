@@ -1,0 +1,203 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/expiol/pwnterm/internal/types"
+)
+
+const toolConfigureRuntime = "configure_runtime"
+
+// RuntimeConfigRequest captures natural-language adjustments to harness runtime
+// settings, hard-pinned outbound egress proxy, context compaction, notification
+// webhooks, and the optional remote viewer (everything outside model/API-key setup).
+type RuntimeConfigRequest struct {
+	Action string `json:"action"` // status | update | proxy | compact | notify | remote
+
+	// Hard-pinned outbound egress proxy controls.
+	ProxyAction     string `json:"proxy_action"` // status | set | reconnect | clear | toggle_llm
+	ProxyURL        string `json:"proxy_url"`
+	ProxyIncludeLLM *bool  `json:"proxy_include_llm,omitempty"`
+	ProxySave       bool   `json:"proxy_save,omitempty"`
+
+	// Runtime & session settings.
+	PromptStyle     string  `json:"prompt_style,omitempty"`
+	Workflow        string  `json:"workflow,omitempty"`
+	PermissionMode  string  `json:"permission_mode,omitempty"`
+	MaxTurns        *int    `json:"max_turns,omitempty"`
+	ContextChars    *int    `json:"context_chars,omitempty"`
+	CompactNow      bool    `json:"compact_now,omitempty"`
+	Language        *string `json:"language,omitempty"`
+	Cwd             string  `json:"cwd,omitempty"`
+	MouseSelect     *bool   `json:"mouse_select,omitempty"`
+	RetryDisabled   *bool   `json:"retry_disabled,omitempty"`
+	RetryMax        *int    `json:"retry_max,omitempty"`
+	RetryBaseMs     *int    `json:"retry_base_ms,omitempty"`
+	RetryMaxDelayMs *int    `json:"retry_max_delay_ms,omitempty"`
+	ProviderRetries *int    `json:"provider_retries,omitempty"`
+
+	// Notification channels (Webhook / Feishu).
+	NotifyAction string   `json:"notify_action,omitempty"` // list | add | remove
+	NotifyName   string   `json:"notify_name,omitempty"`
+	NotifyKind   string   `json:"notify_kind,omitempty"` // webhook | feishu
+	NotifyURL    string   `json:"notify_url,omitempty"`
+	NotifySecret string   `json:"notify_secret,omitempty"`
+	NotifyEvents []string `json:"notify_events,omitempty"`
+	NotifyID     string   `json:"notify_id,omitempty"`
+
+	// Optional remote companion viewer (/remote).
+	RemoteAction string `json:"remote_action,omitempty"` // status | local | qr | stop
+}
+
+// RuntimeController inspects or updates harness runtime settings and egress proxy state.
+type RuntimeController interface {
+	ConfigureRuntime(ctx context.Context, req RuntimeConfigRequest, canUseTool types.CanUseToolFunc) (string, error)
+}
+
+type configureRuntimeTool struct {
+	*BaseTool
+	controller RuntimeController
+}
+
+// NewConfigureRuntimeTool creates the natural-language runtime & egress proxy
+// configuration tool.
+func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
+	if controller == nil {
+		return nil
+	}
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"status", "update", "proxy", "compact", "notify", "remote"},
+				"description": "Operation: 'status' (inspect current proxy & runtime settings), 'update' (change runtime settings), 'proxy' (pin/reconnect/clear outbound egress proxy), 'compact' (compact conversation context now), 'notify' (manage webhook/feishu notifications), or 'remote' (manage optional browser/QR companion).",
+			},
+			"proxy_action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"status", "set", "reconnect", "clear", "toggle_llm"},
+				"description": "Outbound egress proxy operation: 'set' (pin strict fail-closed egress proxy; disconnects trigger kill-switch & clear active connections/queue/scratchpad), 'reconnect' (re-probe and unlock after proxy recovers), 'clear' (unpin proxy and unlock), 'toggle_llm' (toggle whether LLM API calls also use the proxy), or 'status'.",
+			},
+			"proxy_url": map[string]any{
+				"type":        "string",
+				"description": "Upstream proxy URL when proxy_action='set', e.g. 'socks5://127.0.0.1:1080', 'socks5h://user:pass@127.0.0.1:7890', or 'http://127.0.0.1:8080'.",
+			},
+			"proxy_include_llm": map[string]any{
+				"type":        "boolean",
+				"description": "When true, model API requests (DeepSeek/OpenAI/Claude/etc.) also route through the pinned proxy. Default false (only testing/tool egress is proxied).",
+			},
+			"proxy_save": map[string]any{
+				"type":        "boolean",
+				"description": "Persist proxy configuration to ~/.pwnterm/config.json across sessions (default false: session-only in memory, auto-cleared on exit).",
+			},
+			"prompt_style": map[string]any{
+				"type":        "string",
+				"enum":        []string{"auto", "aggressive", "relaxed", "guarded"},
+				"description": "System prompt posture template.",
+			},
+			"workflow": map[string]any{
+				"type":        "string",
+				"enum":        []string{"attack", "recon", "audit", "analysis", "report"},
+				"description": "Active engagement workflow mode.",
+			},
+			"permission_mode": map[string]any{
+				"type":        "string",
+				"enum":        []string{"default", "acceptEdits", "bypassPermissions", "plan"},
+				"description": "Tool approval mode (escalating to acceptEdits or bypassPermissions prompts the operator once to confirm).",
+			},
+			"max_turns": map[string]any{
+				"type":        "integer",
+				"description": "Maximum agent loop turns per prompt (e.g. 100, 200).",
+			},
+			"context_chars": map[string]any{
+				"type":        "integer",
+				"description": "Context window character budget before automatic compaction (minimum 2000).",
+			},
+			"compact_now": map[string]any{
+				"type":        "boolean",
+				"description": "Immediately compact older conversation turns into a structured summary.",
+			},
+			"language": map[string]any{
+				"type":        "string",
+				"description": "Preferred response language (e.g. 'Chinese', 'English', or '' for automatic).",
+			},
+			"cwd": map[string]any{
+				"type":        "string",
+				"description": "Switch the active session working directory.",
+			},
+			"mouse_select": map[string]any{
+				"type":        "boolean",
+				"description": "Enable or disable terminal mouse drag-to-copy.",
+			},
+			"retry_disabled":     map[string]any{"type": "boolean", "description": "Disable or enable automatic turn retry."},
+			"retry_max":          map[string]any{"type": "integer", "description": "Max turn retries on transient errors."},
+			"retry_base_ms":      map[string]any{"type": "integer", "description": "Base retry backoff in milliseconds."},
+			"retry_max_delay_ms": map[string]any{"type": "integer", "description": "Max retry backoff delay in milliseconds."},
+			"provider_retries":   map[string]any{"type": "integer", "description": "Provider HTTP client retry count."},
+			"notify_action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"list", "add", "remove"},
+				"description": "Manage signed Webhook or Feishu notification channels.",
+			},
+			"notify_name":   map[string]any{"type": "string"},
+			"notify_kind":   map[string]any{"type": "string", "enum": []string{"webhook", "feishu"}},
+			"notify_url":    map[string]any{"type": "string"},
+			"notify_secret": map[string]any{"type": "string"},
+			"notify_events": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"notify_id":     map[string]any{"type": "string"},
+			"remote_action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"status", "local", "qr", "stop"},
+				"description": "Control optional remote Web companion ('local' on 127.0.0.1, 'qr' for TLS 1.3 mobile pairing, 'stop' to close).",
+			},
+		},
+	}
+
+	base := NewBaseTool(
+		toolConfigureRuntime,
+		"Inspect or configure PwnTerm runtime settings from natural language (everything except model/API-key setup): "+
+			"hard-pin an outbound egress proxy (SOCKS5/HTTP with fail-closed kill-switch & optional LLM API routing), "+
+			"adjust prompt_style, workflow, permission_mode, max_turns, context_chars, retry policy, language, cwd, mouse drag-copy, "+
+			"trigger immediate context compaction, configure Feishu/Webhook alerts, or start/stop the optional remote companion.",
+	)
+	base.inputSchema = convertSchema(schema)
+	base.isReadOnly = false
+	return &configureRuntimeTool{
+		BaseTool:   base,
+		controller: controller,
+	}
+}
+
+func (t *configureRuntimeTool) IsReadOnly(input json.RawMessage) bool {
+	var req RuntimeConfigRequest
+	if len(input) > 0 && json.Unmarshal(input, &req) == nil {
+		act := strings.ToLower(strings.TrimSpace(req.Action))
+		if act == "status" {
+			return true
+		}
+		if act == "proxy" && strings.EqualFold(strings.TrimSpace(req.ProxyAction), "status") {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *configureRuntimeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
+	var req RuntimeConfigRequest
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &req); err != nil {
+			return nil, fmt.Errorf("invalid input: %w", err)
+		}
+	}
+	out, err := t.controller.ConfigureRuntime(ctx, req, canUseTool)
+	if err != nil {
+		return nil, err
+	}
+	return &types.ToolResult{
+		Output:    out,
+		ToolUseID: toolUseIDFromContext(toolCtx),
+	}, nil
+}

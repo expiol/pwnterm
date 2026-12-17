@@ -77,8 +77,10 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		}, nil
 	}
 
+	epochCtx, cancelEpoch := withSubprocessEpoch(ctx)
+	defer cancelEpoch()
 	timeoutDuration := time.Duration(timeout) * time.Millisecond
-	execCtx, cancel := context.WithTimeout(ctx, timeoutDuration)
+	execCtx, cancel := context.WithTimeout(epochCtx, timeoutDuration)
 	defer cancel()
 
 	// Determine shell based on OS

@@ -16,14 +16,27 @@ const toolConfigureEngagement = "configure_engagement"
 // adjustments, workflow switches, or report exports inferred by the agent so
 // operators never have to memorize `/task create ... scope=...` DSL syntax.
 type EngagementConfigRequest struct {
-	Action       string   `json:"action"`
-	Goal         string   `json:"goal"`
-	Name         string   `json:"name"`
-	IncludeScope []string `json:"include_scope"`
-	ExcludeScope []string `json:"exclude_scope"`
-	Workflow     string   `json:"workflow"`
-	TaskID       string   `json:"task_id"`
-	ReportFormat string   `json:"report_format"`
+	Action             string   `json:"action"`
+	Goal               string   `json:"goal"`
+	Name               string   `json:"name"`
+	Category           string   `json:"category,omitempty"`
+	Priority           *int     `json:"priority,omitempty"`
+	IncludeScope       []string `json:"include_scope"`
+	ExcludeScope       []string `json:"exclude_scope"`
+	AllowedPorts       []int    `json:"allowed_ports,omitempty"`
+	ClearAllowedPorts  bool     `json:"clear_allowed_ports,omitempty"`
+	AllowPrivateIPs    *bool    `json:"allow_private_ips,omitempty"`
+	MaxRPS             *float64 `json:"max_rps,omitempty"`
+	WAFErrorRatio      *float64 `json:"waf_error_ratio,omitempty"`
+	MaxTotalTurns      *int     `json:"max_total_turns,omitempty"`
+	MaxBranchTurns     *int     `json:"max_branch_turns,omitempty"`
+	MaxStagnantTurns   *int     `json:"max_stagnant_turns,omitempty"`
+	MaxParallelWorkers *int     `json:"max_parallel_workers,omitempty"`
+	MaxCostUSD         *float64 `json:"max_cost_usd,omitempty"`
+	AutonomousGoal     string   `json:"autonomous_goal,omitempty"`
+	Workflow           string   `json:"workflow"`
+	TaskID             string   `json:"task_id"`
+	ReportFormat       string   `json:"report_format"`
 }
 
 // EngagementController binds and updates the active engagement task, egress
@@ -50,8 +63,8 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"start_or_update", "replace_scope", "new", "switch", "list", "report"},
-				"description": "Operation: 'start_or_update' (default: auto-create & bind task if unbound, or update goal/scope/exclusions on active task), 'replace_scope' (overwrite scope list), 'new' (force a fresh task), 'switch' (bind existing task_id), 'list' (list saved tasks), or 'report' (export markdown/html assessment report).",
+				"enum":        []string{"start_or_update", "replace_scope", "new", "switch", "list", "report", "pause", "resume", "stop"},
+				"description": "Operation: 'start_or_update' (default: auto-create & bind task if unbound, or update goal/scope/policy/budget on active task), 'replace_scope' (overwrite scope list), 'new' (force a fresh task), 'switch' (bind existing task_id), 'list' (list saved tasks), 'report' (export markdown/html/bundle report), or 'pause'/'resume'/'stop'.",
 			},
 			"goal": map[string]any{
 				"type":        "string",
@@ -60,6 +73,14 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			"name": map[string]any{
 				"type":        "string",
 				"description": "Optional short label for the engagement task (e.g. 'acme-api-bola').",
+			},
+			"category": map[string]any{
+				"type":        "string",
+				"description": "Optional task category (e.g. 'web', 'api', 'internal', 'cloud', 'audit').",
+			},
+			"priority": map[string]any{
+				"type":        "integer",
+				"description": "Optional task priority.",
 			},
 			"include_scope": map[string]any{
 				"type":        "array",
@@ -70,6 +91,36 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
 				"description": "Off-limits paths, hosts, or wildcard patterns mentioned by the operator (e.g. ['api.acme.com/admin', '*/logout*']). Enforced automatically at the network socket/proxy layer.",
+			},
+			"allowed_ports": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "integer"},
+				"description": "Optional outbound port whitelist enforced by the Egress Scope Proxy (e.g. [80, 443, 8443]).",
+			},
+			"clear_allowed_ports": map[string]any{
+				"type":        "boolean",
+				"description": "Set true to clear port whitelist restrictions.",
+			},
+			"allow_private_ips": map[string]any{
+				"type":        "boolean",
+				"description": "Allow target domains to resolve to private RFC1918 / loopback IPs (enable for VPN / internal lab targets; default false prevents DNS-rebinding SSRF).",
+			},
+			"max_rps": map[string]any{
+				"type":        "number",
+				"description": "Per-host outbound request rate limit (requests/second) enforced at the Egress Scope Proxy (0 removes rate limit).",
+			},
+			"waf_error_ratio": map[string]any{
+				"type":        "number",
+				"description": "403/429/503 error ratio (0.1..1.0) that trips automatic WAF cooldown on a host (default 0.65).",
+			},
+			"max_total_turns":      map[string]any{"type": "integer", "description": "Optional task budget: maximum total turns."},
+			"max_branch_turns":     map[string]any{"type": "integer", "description": "Optional task budget: maximum turns per hypothesis branch."},
+			"max_stagnant_turns":   map[string]any{"type": "integer", "description": "Optional task budget: maximum stagnant turns before pivoting."},
+			"max_parallel_workers": map[string]any{"type": "integer", "description": "Optional task budget: max parallel sub-workers."},
+			"max_cost_usd":         map[string]any{"type": "number", "description": "Optional task budget: maximum spend cap in USD."},
+			"autonomous_goal": map[string]any{
+				"type":        "string",
+				"description": "Optional persistent stop-hook objective (or 'clear' to stop unattended continuation).",
 			},
 			"workflow": map[string]any{
 				"type":        "string",
@@ -82,8 +133,8 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			},
 			"report_format": map[string]any{
 				"type":        "string",
-				"enum":        []string{"markdown", "html"},
-				"description": "Report output format when action='report' (default 'markdown').",
+				"enum":        []string{"markdown", "html", "bundle"},
+				"description": "Report output format when action='report' ('markdown', 'html', or 'bundle' for full ZIP evidence package).",
 			},
 		},
 	}

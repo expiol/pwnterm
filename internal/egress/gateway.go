@@ -57,6 +57,7 @@ type Stats struct {
 	BlockedRequests int64          `json:"blockedRequests"`
 	WAFBlocks       int64          `json:"wafBlocks"`
 	RecentBlocked   []BlockedEvent `json:"recentBlocked,omitempty"`
+	Upstream        UpstreamStatus `json:"upstream"`
 }
 
 // PolicyResolver returns the currently active task ID and ScopePolicy.
@@ -74,6 +75,9 @@ type Config struct {
 	LookupIP func(ctx context.Context, host string) ([]net.IP, error)
 	// OnBlock is notified asynchronously whenever a request is blocked or WAF circuit trips.
 	OnBlock func(BlockedEvent)
+	// OnProxyDisconnect is invoked once whenever a pinned upstream proxy disconnects
+	// and engages the fail-closed egress kill-switch.
+	OnProxyDisconnect func(UpstreamStatus)
 }
 
 type hostGuard struct {
@@ -98,6 +102,20 @@ type Gateway struct {
 	mu            sync.Mutex
 	hosts         map[string]*hostGuard
 	recentBlocked []BlockedEvent
+
+	upMu             sync.RWMutex
+	upstream         *parsedUpstream
+	killSwitchLocked bool
+	killSwitchReason string
+	killSwitchAt     time.Time
+	lastHealthyAt    time.Time
+
+	wdMu     sync.Mutex
+	wdCancel context.CancelFunc
+	wdDone   chan struct{}
+
+	connMu      sync.Mutex
+	activeConns map[*trackedConn]struct{}
 }
 
 // New creates and starts an egress Gateway on a local loopback port.
@@ -211,6 +229,7 @@ func (g *Gateway) Stats() Stats {
 		BlockedRequests: g.blockedCount.Load(),
 		WAFBlocks:       g.wafCount.Load(),
 		RecentBlocked:   recent,
+		Upstream:        g.UpstreamStatus(),
 	}
 }
 
@@ -219,6 +238,8 @@ func (g *Gateway) Close() error {
 	if g == nil {
 		return nil
 	}
+	g.stopWatchdog()
+	g.CloseActiveConns()
 	g.cancel()
 	var err error
 	if g.listener != nil {
@@ -229,13 +250,20 @@ func (g *Gateway) Close() error {
 }
 
 // DialScoped validates targetURLOrAddr against the active ScopePolicy, enforces
-// rate-limiting and WAF circuit breaking, resolves DNS, validates the destination
-// IP against DNS-rebinding/metadata pivots, and dials the validated IP directly.
+// rate-limiting and WAF circuit breaking, and either tunnels through the
+// hard-pinned upstream proxy (with remote DNS resolution and zero direct
+// fallback) or resolves DNS locally, validates the destination IP against
+// DNS-rebinding/metadata pivots, and dials the validated IP directly.
 func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort string) (net.Conn, string, error) {
 	taskID, policy, enforce, err := g.resolvePolicy(ctx)
 	if err != nil {
 		g.recordBlock(taskID, targetForScope, "policy resolution error: "+err.Error(), false)
 		return nil, taskID, fmt.Errorf("%w: %w", ErrScopeDenied, err)
+	}
+
+	if ksErr := g.checkKillSwitch(); ksErr != nil {
+		g.recordBlock(taskID, targetForScope, ksErr.Error(), false)
+		return nil, taskID, ksErr
 	}
 
 	host, port, splitErr := net.SplitHostPort(hostPort)
@@ -254,6 +282,37 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 			g.recordBlock(taskID, targetForScope, err.Error(), isWAF)
 			return nil, taskID, err
 		}
+	}
+
+	g.upMu.RLock()
+	up := g.upstream
+	g.upMu.RUnlock()
+
+	if up != nil {
+		// Still block literal cloud-metadata or unauthorized private literal IPs
+		// before handing the address to the upstream proxy; domain names skip
+		// local DNS so resolution happens solely on the proxy exit node.
+		if ip := net.ParseIP(host); ip != nil && enforce {
+			if ok, reason := platform.ValidateDialIP(policy, host, ip); !ok {
+				g.recordBlock(taskID, targetForScope, reason, false)
+				return nil, taskID, fmt.Errorf("%w: %s", ErrScopeDenied, reason)
+			}
+		}
+		conn, uerr := g.dialThroughUpstream(ctx, up, net.JoinHostPort(host, port))
+		if uerr != nil {
+			if errors.Is(uerr, ErrProxyKillSwitch) {
+				g.recordBlock(taskID, targetForScope, uerr.Error(), false)
+			}
+			return nil, taskID, uerr
+		}
+		g.allowedCount.Add(1)
+		return conn, taskID, nil
+	}
+
+	// Re-check kill-switch right before direct DNS/dial so a race never leaks.
+	if ksErr := g.checkKillSwitch(); ksErr != nil {
+		g.recordBlock(taskID, targetForScope, ksErr.Error(), false)
+		return nil, taskID, ksErr
 	}
 
 	ips, err := g.lookupIPs(ctx, host)
@@ -289,7 +348,7 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 		return nil, taskID, err
 	}
 	g.allowedCount.Add(1)
-	return conn, taskID, nil
+	return g.trackConn(conn), taskID, nil
 }
 
 func (g *Gateway) resolvePolicy(ctx context.Context) (string, platform.ScopePolicy, bool, error) {
