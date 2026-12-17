@@ -264,7 +264,11 @@ func (a *App) activeDisplay() (profile, model, endpoint string, style prompt.Sty
 func (a *App) promptString() string {
 	label := "pwnterm"
 	if a.task != nil {
-		label = "task:" + a.task.ID
+		if a.task.IssueKey != "" {
+			label = a.task.IssueKey
+		} else {
+			label = "task:" + a.task.ID
+		}
 	}
 	_, model, _, style := a.activeDisplay()
 	return a.newUI(true).prompt(label, model, string(style))

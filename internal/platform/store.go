@@ -71,7 +71,11 @@ func (s *Store) DB() *sql.DB { return s.db }
 // ---------------------------------------------------------------------------
 // Tasks
 
-// CreateTask inserts a task and its origin goal node.
+const taskSelectColumns = `id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
+		name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
+		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns`
+
+// CreateTask inserts a task (assigned sequential PWN-N issue key) and its origin goal node.
 func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error) {
 	goal := strings.TrimSpace(in.Goal)
 	if goal == "" {
@@ -98,37 +102,97 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	if err != nil {
 		return Task{}, err
 	}
-	now := time.Now()
-	task := Task{
-		AutoRun:      in.AutoRun,
-		ID:           NewID("tsk"),
-		Name:         name,
-		Goal:         goal,
-		Description:  strings.TrimSpace(in.Description),
-		Scope:        normScope,
-		ScopePolicy:  policy,
-		Budget:       budget,
-		Status:       TaskQueued,
-		Category:     strings.TrimSpace(in.Category),
-		Priority:     in.Priority,
-		SessionID:    "",
-		LLMProfileID: strings.TrimSpace(in.LLMProfileID),
-		CreatedAt:    now,
-		UpdatedAt:    now,
+
+	parentID := strings.TrimSpace(in.ParentID)
+	if parentID != "" {
+		if parent, perr := s.GetTask(ctx, parentID); perr == nil {
+			parentID = parent.ID
+		}
 	}
+
+	boardStatus := NormalizeBoardStatus(in.BoardStatus)
+	if boardStatus == "" {
+		boardStatus = BoardTodo
+	}
+	taskStatus := TaskStatusFromBoardStatus(boardStatus)
+
+	taskID := strings.TrimSpace(in.ExplicitID)
+	if taskID == "" {
+		taskID = NewID("tsk")
+	}
+
+	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Task{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
-		(id, name, goal, description, scope_json, scope_policy_json, budget_json, status, category, priority, session_id, llm_profile_id, auto_run, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		task.ID, task.Name, task.Goal, task.Description, scope, string(policyJSON), string(budgetJSON), task.Status, task.Category,
-		task.Priority, task.SessionID, task.LLMProfileID, boolInt(task.AutoRun), ms(now), ms(now)); err != nil {
+
+	issueNum := in.ExplicitIssueNumber
+	issueKey := strings.ToUpper(strings.TrimSpace(in.ExplicitIssueKey))
+	if issueNum <= 0 || issueKey == "" {
+		var seqVal, maxTaskNum int
+		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(val, 0) FROM workspace_counters WHERE name = 'issue_seq'`).Scan(&seqVal)
+		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(issue_number), 0) FROM tasks`).Scan(&maxTaskNum)
+		if maxTaskNum > seqVal {
+			seqVal = maxTaskNum
+		}
+		issueNum = seqVal + 1
+		issueKey = fmt.Sprintf("PWN-%d", issueNum)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO workspace_counters(name, val) VALUES('issue_seq', ?)
+		 ON CONFLICT(name) DO UPDATE SET val = CASE WHEN excluded.val > workspace_counters.val THEN excluded.val ELSE workspace_counters.val END`,
+		issueNum); err != nil {
 		return Task{}, err
 	}
-	payload, _ := json.Marshal(map[string]any{"scope": task.Scope})
+
+	var maxPos float64
+	_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), 0) FROM tasks WHERE board_status = ?`, boardStatus).Scan(&maxPos)
+	position := maxPos + 1024
+
+	task := Task{
+		AutoRun:         in.AutoRun,
+		ID:              taskID,
+		IssueNumber:     issueNum,
+		IssueKey:        issueKey,
+		BoardStatus:     boardStatus,
+		ParentID:        parentID,
+		AssigneeRuntime: strings.TrimSpace(in.AssigneeRuntime),
+		Position:        position,
+		Name:            name,
+		Goal:            goal,
+		Description:     strings.TrimSpace(in.Description),
+		Scope:           normScope,
+		ScopePolicy:     policy,
+		Budget:          budget,
+		Status:          taskStatus,
+		Category:        strings.TrimSpace(in.Category),
+		Priority:        in.Priority,
+		SessionID:       "",
+		LLMProfileID:    strings.TrimSpace(in.LLMProfileID),
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if taskStatus == TaskRunning {
+		task.StartedAt = &now
+	}
+	if taskStatus == TaskDone || taskStatus == TaskStopped {
+		task.CompletedAt = &now
+	}
+
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
+		(id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
+		 name, goal, description, scope_json, scope_policy_json, budget_json, status, category, priority,
+		 session_id, llm_profile_id, auto_run, started_at, completed_at, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		task.ID, task.IssueNumber, task.IssueKey, task.BoardStatus, task.ParentID, task.AssigneeRuntime, task.Position,
+		task.Name, task.Goal, task.Description, scope, string(policyJSON), string(budgetJSON), task.Status, task.Category,
+		task.Priority, task.SessionID, task.LLMProfileID, boolInt(task.AutoRun),
+		msPtr(task.StartedAt), msPtr(task.CompletedAt), ms(now), ms(now)); err != nil {
+		return Task{}, err
+	}
+	payload, _ := json.Marshal(map[string]any{"scope": task.Scope, "issueKey": task.IssueKey})
 	if _, err := tx.ExecContext(ctx, `INSERT INTO graph_nodes
 		(id, task_id, kind, title, status, payload_json, created_at, updated_at)
 		VALUES(?,?,?,?,?,?,?,?)`,
@@ -141,12 +205,25 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	return task, nil
 }
 
-// GetTask loads a task with rollup stats.
-func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
-		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
-		FROM tasks WHERE id = ?`, id)
+// GetTask loads a task by canonical ID ("tsk_...") or IssueKey ("PWN-1", "pwn-1", "#1") with rollup stats.
+func (s *Store) GetTask(ctx context.Context, idOrKey string) (Task, error) {
+	ref := strings.TrimSpace(idOrKey)
+	if ref == "" {
+		return Task{}, ErrNotFound
+	}
+	query := `SELECT ` + taskSelectColumns + ` FROM tasks WHERE id = ?`
+	arg := ref
+	if normKey, ok := NormalizeIssueKey(ref); ok {
+		query = `SELECT ` + taskSelectColumns + ` FROM tasks WHERE issue_key = ?`
+		arg = normKey
+	}
+	row := s.db.QueryRowContext(ctx, query, arg)
 	task, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) && !strings.HasPrefix(strings.ToUpper(ref), "PWN-") {
+		// Also try matching case-insensitive issue_key fallback
+		row2 := s.db.QueryRowContext(ctx, `SELECT `+taskSelectColumns+` FROM tasks WHERE UPPER(issue_key) = UPPER(?)`, ref)
+		task, err = scanTask(row2)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
 	}
@@ -159,7 +236,7 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	return task, nil
 }
 
-// ListTasks returns tasks filtered by status/query, newest first.
+// ListTasks returns tasks filtered by status/boardStatus/parent/assignee/query, newest first.
 func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error) {
 	limit := clampLimit(filter.Limit, 200)
 	var clauses []string
@@ -168,19 +245,36 @@ func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error
 		clauses = append(clauses, "status = ?")
 		args = append(args, status)
 	}
+	if bStatus := NormalizeBoardStatus(filter.BoardStatus); bStatus != "" {
+		clauses = append(clauses, "board_status = ?")
+		args = append(args, bStatus)
+	}
+	if parent := strings.TrimSpace(filter.ParentID); parent != "" {
+		if parent == "root" {
+			clauses = append(clauses, "parent_id = ''")
+		} else {
+			if pTask, err := s.GetTask(ctx, parent); err == nil {
+				parent = pTask.ID
+			}
+			clauses = append(clauses, "parent_id = ?")
+			args = append(args, parent)
+		}
+	}
+	if rt := strings.TrimSpace(filter.AssigneeRuntime); rt != "" {
+		clauses = append(clauses, "assignee_runtime = ?")
+		args = append(args, rt)
+	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		clauses = append(clauses, "(name LIKE ? OR goal LIKE ? OR description LIKE ?)")
+		clauses = append(clauses, "(issue_key LIKE ? OR name LIKE ? OR goal LIKE ? OR description LIKE ?)")
 		like := "%" + q + "%"
-		args = append(args, like, like, like)
+		args = append(args, like, like, like, like)
 	}
 	where := ""
 	if len(clauses) > 0 {
 		where = " WHERE " + strings.Join(clauses, " AND ")
 	}
 	args = append(args, limit, clampOffset(filter.Offset))
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
-		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
-		FROM tasks`+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskSelectColumns+` FROM tasks`+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -289,6 +383,36 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 		sets = append(sets, "auto_run = ?")
 		args = append(args, boolInt(*in.AutoRun))
 	}
+	if in.ParentID != nil {
+		parentID := strings.TrimSpace(*in.ParentID)
+		if parentID != "" {
+			if pTask, perr := s.GetTask(ctx, parentID); perr == nil && pTask.ID != current.ID {
+				parentID = pTask.ID
+			}
+		}
+		sets = append(sets, "parent_id = ?")
+		args = append(args, parentID)
+	}
+	if in.AssigneeRuntime != nil {
+		sets = append(sets, "assignee_runtime = ?")
+		args = append(args, strings.TrimSpace(*in.AssigneeRuntime))
+	}
+	if in.Position != nil {
+		sets = append(sets, "position = ?")
+		args = append(args, *in.Position)
+	}
+	if in.BoardStatus != nil {
+		bStatus := NormalizeBoardStatus(*in.BoardStatus)
+		if bStatus == "" {
+			return Task{}, fmt.Errorf("invalid board status %q", *in.BoardStatus)
+		}
+		sets = append(sets, "board_status = ?")
+		args = append(args, bStatus)
+		if in.Status == nil {
+			derived := TaskStatusFromBoardStatus(bStatus)
+			in.Status = &derived
+		}
+	}
 	if in.Status != nil {
 		status := strings.TrimSpace(*in.Status)
 		if !ValidTaskStatus(status) {
@@ -296,6 +420,11 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 		}
 		sets = append(sets, "status = ?")
 		args = append(args, status)
+		if in.BoardStatus == nil {
+			bStatus := BoardStatusFromTaskStatus(status, current.BoardStatus)
+			sets = append(sets, "board_status = ?")
+			args = append(args, bStatus)
+		}
 		if status == TaskRunning {
 			sets = append(sets, "started_at = CASE WHEN started_at = 0 THEN ? ELSE started_at END")
 			args = append(args, ms(time.Now()))
@@ -305,11 +434,11 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 			args = append(args, ms(time.Now()))
 		}
 	}
-	args = append(args, id)
+	args = append(args, current.ID)
 	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
 		return Task{}, err
 	}
-	return s.GetTask(ctx, id)
+	return s.GetTask(ctx, current.ID)
 }
 
 // SetTaskStatus transitions the lifecycle and stamps start/completion times.
@@ -346,9 +475,13 @@ func (s *Store) SetTaskSession(ctx context.Context, id, sessionID string) error 
 	return err
 }
 
-// DeleteTask removes a task and all dependent rows.
+// DeleteTask removes a task (by ID or PWN-N key) and all dependent rows.
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
+	targetID := strings.TrimSpace(id)
+	if t, err := s.GetTask(ctx, targetID); err == nil {
+		targetID = t.ID
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, targetID)
 	if err != nil {
 		return err
 	}
@@ -435,7 +568,43 @@ func (s *Store) fillTaskStatsBatch(ctx context.Context, tasks []Task) error {
 			t.Stats.Info += n
 		}
 	}
-	return findingRows.Close()
+	if err := findingRows.Close(); err != nil {
+		return err
+	}
+
+	commentRows, err := s.db.QueryContext(ctx,
+		`SELECT task_id, COUNT(*) FROM task_comments WHERE task_id IN `+in+` GROUP BY task_id`, ids...)
+	if err == nil {
+		for commentRows.Next() {
+			var id string
+			var n int
+			if err := commentRows.Scan(&id, &n); err == nil {
+				if t := byID[id]; t != nil {
+					t.Stats.Comments = n
+				}
+			}
+		}
+		_ = commentRows.Close()
+	}
+
+	subRows, err := s.db.QueryContext(ctx,
+		`SELECT parent_id, board_status, COUNT(*) FROM tasks WHERE parent_id IN `+in+` GROUP BY parent_id, board_status`, ids...)
+	if err == nil {
+		for subRows.Next() {
+			var pid, bStatus string
+			var n int
+			if err := subRows.Scan(&pid, &bStatus, &n); err == nil {
+				if t := byID[pid]; t != nil {
+					t.Stats.SubTasks += n
+					if bStatus == BoardDone || bStatus == BoardCancelled {
+						t.Stats.SubTasksDone += n
+					}
+				}
+			}
+		}
+		_ = subRows.Close()
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1112,8 +1281,7 @@ func (s *Store) ListActivity(ctx context.Context, taskID string, afterSeq int64,
 
 // TaskForSession resolves the task bound to a chat session.
 func (s *Store) TaskForSession(ctx context.Context, sessionID string) (Task, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
-		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
+	row := s.db.QueryRowContext(ctx, `SELECT `+taskSelectColumns+`
 		FROM tasks WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`, sessionID)
 	task, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1292,10 +1460,14 @@ func scanTask(sc scanner) (Task, error) {
 	var scope, policyRaw, budgetRaw string
 	var created, updated, started, completed int64
 	var autoRun int
-	if err := sc.Scan(&t.ID, &t.Name, &t.Goal, &t.Description, &scope, &policyRaw, &budgetRaw, &t.Status, &t.Category,
+	if err := sc.Scan(&t.ID, &t.IssueNumber, &t.IssueKey, &t.BoardStatus, &t.ParentID, &t.AssigneeRuntime, &t.Position,
+		&t.Name, &t.Goal, &t.Description, &scope, &policyRaw, &budgetRaw, &t.Status, &t.Category,
 		&t.Priority, &t.SessionID, &t.LLMProfileID, &created, &updated, &started, &completed,
 		&autoRun, &t.AutoTurns); err != nil {
 		return Task{}, err
+	}
+	if t.BoardStatus == "" {
+		t.BoardStatus = BoardStatusFromTaskStatus(t.Status, "")
 	}
 	t.AutoRun = autoRun != 0
 	_ = json.Unmarshal([]byte(scope), &t.Scope)

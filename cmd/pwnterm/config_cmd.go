@@ -63,7 +63,11 @@ var configShowCmd = &cobra.Command{
 		fmt.Printf("prompt style: %s\n", eff.PromptStyle)
 		fmt.Printf("workflow    : %s\n", cfg.Workflow)
 		fmt.Printf("permission  : %s\n", cfg.PermissionMode)
-		fmt.Printf("max turns   : %d\n", cfg.MaxTurns)
+		if cfg.MaxTurns <= 0 {
+			fmt.Println("max turns   : unlimited")
+		} else {
+			fmt.Printf("max turns   : %d\n", cfg.MaxTurns)
+		}
 		fmt.Printf("context     : %d chars\n", eff.ContextChars)
 		fmt.Printf("fallbacks   : %s\n", strings.Join(eff.Fallbacks, ", "))
 		if eff.Retry.Disabled {
@@ -111,8 +115,8 @@ var configSetCmd = &cobra.Command{
 			changed = true
 		}
 		if cmd.Flags().Changed("max-turns") {
-			if cfgMaxTurns <= 0 {
-				return fmt.Errorf("--max-turns must be positive")
+			if cfgMaxTurns < 0 {
+				return fmt.Errorf("--max-turns must be >= 0 (0 = unlimited)")
 			}
 			cfg.MaxTurns = cfgMaxTurns
 			changed = true

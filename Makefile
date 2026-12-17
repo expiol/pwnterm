@@ -66,9 +66,15 @@ check: fmt-check vet test ## Run the local verification gate.
 tools: ## Install developer tooling (golangci-lint).
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
+.PHONY: web-ui
+web-ui: ## Build the on-demand React Kanban & Evidence Vault Web UI bundle.
+	npm --prefix web-ui ci
+	npm --prefix web-ui run build
+
 .PHONY: dist
-dist: ## Cross-compile release binaries into ./dist with checksums.
+dist: web-ui ## Cross-compile release binaries + web bundle into ./dist with checksums.
 	rm -rf dist && mkdir -p dist
+	COPYFILE_DISABLE=1 tar -czf dist/pwnterm-web-ui.tar.gz -C web-ui/dist .
 	@for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do \
 		os=$${target%/*}; arch=$${target#*/}; ext=""; \
 		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \

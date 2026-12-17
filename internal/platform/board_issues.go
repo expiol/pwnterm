@@ -1,0 +1,753 @@
+package platform
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// CanonicalBoardStatuses returns the 7 Multica-aligned Kanban columns in display order.
+func CanonicalBoardStatuses() []string {
+	return []string{
+		BoardBacklog,
+		BoardTodo,
+		BoardInProgress,
+		BoardInReview,
+		BoardBlocked,
+		BoardDone,
+		BoardCancelled,
+	}
+}
+
+// ValidBoardStatus reports whether s is one of the 7 canonical Kanban board columns.
+func ValidBoardStatus(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case BoardBacklog, BoardTodo, BoardInProgress, BoardInReview, BoardBlocked, BoardDone, BoardCancelled:
+		return true
+	}
+	return false
+}
+
+// NormalizeBoardStatus maps common aliases (Chinese/English/hyphenated) onto canonical Kanban statuses.
+func NormalizeBoardStatus(s string) string {
+	switch strings.ToLower(strings.ReplaceAll(strings.TrimSpace(s), "-", "_")) {
+	case "backlog", "待规划", "候选":
+		return BoardBacklog
+	case "todo", "to_do", "queued", "待办", "排队":
+		return BoardTodo
+	case "in_progress", "inprogress", "running", "doing", "进行中":
+		return BoardInProgress
+	case "in_review", "inreview", "review", "待审", "审核中", "验收":
+		return BoardInReview
+	case "blocked", "paused", "waiting", "waiting_approval", "阻塞", "挂起", "暂停":
+		return BoardBlocked
+	case "done", "completed", "complete", "已完成", "完成":
+		return BoardDone
+	case "cancelled", "canceled", "stopped", "已取消", "停止":
+		return BoardCancelled
+	}
+	return ""
+}
+
+// BoardStatusFromTaskStatus derives the Kanban column when legacy Task.Status changes.
+func BoardStatusFromTaskStatus(taskStatus, currentBoardStatus string) string {
+	cur := NormalizeBoardStatus(currentBoardStatus)
+	switch strings.ToLower(strings.TrimSpace(taskStatus)) {
+	case TaskQueued:
+		if cur == BoardBacklog {
+			return BoardBacklog
+		}
+		return BoardTodo
+	case TaskRunning:
+		return BoardInProgress
+	case TaskPaused, TaskFailed:
+		return BoardBlocked
+	case TaskDone:
+		if cur == BoardInReview {
+			return BoardInReview
+		}
+		return BoardDone
+	case TaskStopped:
+		return BoardCancelled
+	default:
+		if cur != "" {
+			return cur
+		}
+		return BoardTodo
+	}
+}
+
+// TaskStatusFromBoardStatus derives the execution Task.Status when a Kanban card moves columns.
+func TaskStatusFromBoardStatus(boardStatus string) string {
+	switch NormalizeBoardStatus(boardStatus) {
+	case BoardBacklog, BoardTodo:
+		return TaskQueued
+	case BoardInProgress:
+		return TaskRunning
+	case BoardBlocked:
+		return TaskPaused
+	case BoardInReview, BoardDone:
+		return TaskDone
+	case BoardCancelled:
+		return TaskStopped
+	default:
+		return TaskQueued
+	}
+}
+
+// NormalizeIssueKey normalizes "#12", "12", or "pwn-12" into "PWN-12" when it looks like an issue number/key.
+func NormalizeIssueKey(ref string) (string, bool) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, "#") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(trimmed, "#")); err == nil && n > 0 {
+			return fmt.Sprintf("PWN-%d", n), true
+		}
+	}
+	upper := strings.ToUpper(trimmed)
+	if strings.HasPrefix(upper, "PWN-") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(upper, "PWN-")); err == nil && n > 0 {
+			return fmt.Sprintf("PWN-%d", n), true
+		}
+	}
+	return "", false
+}
+
+// TaskComment is a Multica-style issue comment or milestone progress report attached to a PWN-N issue.
+type TaskComment struct {
+	ID         string         `json:"id"`
+	TaskID     string         `json:"taskId"`
+	IssueKey   string         `json:"issueKey,omitempty"`
+	AuthorType string         `json:"authorType"` // agent | operator | system
+	AuthorName string         `json:"authorName"`
+	Kind       string         `json:"kind"` // comment | milestone | blocker | deliverable | steer
+	Milestone  string         `json:"milestone,omitempty"`
+	Body       string         `json:"body"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
+	CreatedAt  time.Time      `json:"createdAt"`
+	UpdatedAt  time.Time      `json:"updatedAt"`
+}
+
+// RuntimeNode represents one connected PwnTerm CLI machine registered with local /remote or pwnterm hub.
+type RuntimeNode struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Hostname     string    `json:"hostname"`
+	OSArch       string    `json:"osArch"`
+	Version      string    `json:"version"`
+	Cwd          string    `json:"cwd,omitempty"`
+	Model        string    `json:"model,omitempty"`
+	Status       string    `json:"status"` // online | busy | offline
+	ActiveTaskID string    `json:"activeTaskId,omitempty"`
+	Capabilities []string  `json:"capabilities,omitempty"`
+	LastSeenAt   time.Time `json:"lastSeenAt"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// HubUser is an authenticated administrator/operator account on pwnterm hub.
+type HubUser struct {
+	ID        string    `json:"id"`
+	Username  string    `json:"username"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// HubRuntimeToken is a revocable credential allowing a remote CLI daemon to attach as a Runtime.
+type HubRuntimeToken struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	TokenPrefix string     `json:"tokenPrefix"`
+	RuntimeID   string     `json:"runtimeId,omitempty"`
+	Revoked     bool       `json:"revoked"`
+	LastUsedAt  *time.Time `json:"lastUsedAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+}
+
+// AddTaskComment appends a comment or milestone report onto a task's timeline.
+func (s *Store) AddTaskComment(ctx context.Context, c TaskComment) (TaskComment, error) {
+	task, err := s.GetTask(ctx, c.TaskID)
+	if err != nil {
+		return TaskComment{}, err
+	}
+	c.TaskID = task.ID
+	c.IssueKey = task.IssueKey
+	c.Body = strings.TrimSpace(c.Body)
+	if c.Body == "" {
+		return TaskComment{}, fmt.Errorf("comment body is required")
+	}
+	if strings.TrimSpace(c.ID) == "" {
+		c.ID = NewID("cmt")
+	}
+	if strings.TrimSpace(c.AuthorType) == "" {
+		c.AuthorType = "agent"
+	}
+	if strings.TrimSpace(c.AuthorName) == "" {
+		c.AuthorName = "pwnterm"
+	}
+	if strings.TrimSpace(c.Kind) == "" {
+		c.Kind = "comment"
+	}
+	now := time.Now()
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	metaJSON := "{}"
+	if len(c.Metadata) > 0 {
+		if raw, err := json.Marshal(c.Metadata); err == nil {
+			metaJSON = string(raw)
+		}
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO task_comments
+		(id, task_id, author_type, author_name, kind, milestone, body, metadata_json, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			body = excluded.body,
+			kind = excluded.kind,
+			milestone = excluded.milestone,
+			metadata_json = excluded.metadata_json,
+			updated_at = excluded.updated_at`,
+		c.ID, c.TaskID, c.AuthorType, c.AuthorName, c.Kind, c.Milestone, c.Body, metaJSON, ms(c.CreatedAt), ms(c.UpdatedAt))
+	if err != nil {
+		return TaskComment{}, err
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE tasks SET updated_at = ? WHERE id = ?`, ms(now), c.TaskID)
+	return c, nil
+}
+
+// ListTaskComments returns comments and milestone reports for a task in chronological order.
+func (s *Store) ListTaskComments(ctx context.Context, taskRef string, limit int) ([]TaskComment, error) {
+	task, err := s.GetTask(ctx, taskRef)
+	if err != nil {
+		return nil, err
+	}
+	limit = clampLimit(limit, 500)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, author_type, author_name, kind, milestone, body, metadata_json, created_at, updated_at
+		FROM task_comments WHERE task_id = ? ORDER BY created_at ASC LIMIT ?`, task.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskComment
+	for rows.Next() {
+		var c TaskComment
+		var metaRaw string
+		var created, updated int64
+		if err := rows.Scan(&c.ID, &c.TaskID, &c.AuthorType, &c.AuthorName, &c.Kind, &c.Milestone, &c.Body, &metaRaw, &created, &updated); err != nil {
+			return nil, err
+		}
+		c.IssueKey = task.IssueKey
+		if metaRaw != "" && metaRaw != "{}" {
+			_ = json.Unmarshal([]byte(metaRaw), &c.Metadata)
+		}
+		c.CreatedAt = fromMS(created)
+		c.UpdatedAt = fromMS(updated)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListSubTasks returns direct child issues of parentTaskID ordered by Kanban position / issue number.
+func (s *Store) ListSubTasks(ctx context.Context, parentRef string) ([]Task, error) {
+	parent, err := s.GetTask(ctx, parentRef)
+	if err != nil {
+		return nil, err
+	}
+	return s.ListTasks(ctx, TaskFilter{ParentID: parent.ID, Limit: 200})
+}
+
+// UpsertRuntime registers or refreshes a connected CLI runtime node.
+func (s *Store) UpsertRuntime(ctx context.Context, rt RuntimeNode) (RuntimeNode, error) {
+	rt.ID = strings.TrimSpace(rt.ID)
+	if rt.ID == "" {
+		rt.ID = NewID("rt")
+	}
+	if strings.TrimSpace(rt.Name) == "" {
+		rt.Name = rt.Hostname
+		if rt.Name == "" {
+			rt.Name = rt.ID
+		}
+	}
+	if strings.TrimSpace(rt.Status) == "" {
+		rt.Status = "online"
+	}
+	now := time.Now()
+	if rt.CreatedAt.IsZero() {
+		rt.CreatedAt = now
+	}
+	if rt.LastSeenAt.IsZero() {
+		rt.LastSeenAt = now
+	}
+	capsJSON, _ := marshalStrings(rt.Capabilities)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO runtimes
+		(id, name, hostname, os_arch, version, cwd, model, status, active_task_id, capabilities_json, last_seen_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			hostname = CASE WHEN excluded.hostname != '' THEN excluded.hostname ELSE runtimes.hostname END,
+			os_arch = CASE WHEN excluded.os_arch != '' THEN excluded.os_arch ELSE runtimes.os_arch END,
+			version = CASE WHEN excluded.version != '' THEN excluded.version ELSE runtimes.version END,
+			cwd = CASE WHEN excluded.cwd != '' THEN excluded.cwd ELSE runtimes.cwd END,
+			model = CASE WHEN excluded.model != '' THEN excluded.model ELSE runtimes.model END,
+			status = excluded.status,
+			active_task_id = excluded.active_task_id,
+			capabilities_json = excluded.capabilities_json,
+			last_seen_at = excluded.last_seen_at`,
+		rt.ID, rt.Name, rt.Hostname, rt.OSArch, rt.Version, rt.Cwd, rt.Model, rt.Status, rt.ActiveTaskID, capsJSON, ms(rt.LastSeenAt), ms(rt.CreatedAt))
+	if err != nil {
+		return RuntimeNode{}, err
+	}
+	return s.GetRuntime(ctx, rt.ID)
+}
+
+// GetRuntime loads a runtime node by ID.
+func (s *Store) GetRuntime(ctx context.Context, id string) (RuntimeNode, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, hostname, os_arch, version, cwd, model, status, active_task_id, capabilities_json, last_seen_at, created_at
+		FROM runtimes WHERE id = ?`, strings.TrimSpace(id))
+	rt, err := scanRuntimeNode(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RuntimeNode{}, ErrNotFound
+	}
+	return rt, err
+}
+
+// ListRuntimes lists all known runtime nodes ordered by online status and last heartbeat.
+func (s *Store) ListRuntimes(ctx context.Context) ([]RuntimeNode, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, hostname, os_arch, version, cwd, model, status, active_task_id, capabilities_json, last_seen_at, created_at
+		FROM runtimes ORDER BY CASE WHEN status = 'online' OR status = 'busy' THEN 0 ELSE 1 END, last_seen_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RuntimeNode
+	for rows.Next() {
+		rt, err := scanRuntimeNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rt)
+	}
+	return out, rows.Err()
+}
+
+// SetRuntimeStatus updates a runtime's liveness status and active task pointer.
+func (s *Store) SetRuntimeStatus(ctx context.Context, id, status, activeTaskID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE runtimes SET status = ?, active_task_id = ?, last_seen_at = ? WHERE id = ?`,
+		strings.TrimSpace(status), strings.TrimSpace(activeTaskID), ms(time.Now()), strings.TrimSpace(id))
+	return err
+}
+
+func scanRuntimeNode(sc scanner) (RuntimeNode, error) {
+	var rt RuntimeNode
+	var capsRaw string
+	var lastSeen, created int64
+	if err := sc.Scan(&rt.ID, &rt.Name, &rt.Hostname, &rt.OSArch, &rt.Version, &rt.Cwd, &rt.Model,
+		&rt.Status, &rt.ActiveTaskID, &capsRaw, &lastSeen, &created); err != nil {
+		return RuntimeNode{}, err
+	}
+	_ = json.Unmarshal([]byte(capsRaw), &rt.Capabilities)
+	rt.LastSeenAt = fromMS(lastSeen)
+	rt.CreatedAt = fromMS(created)
+	return rt, nil
+}
+
+// =============================================================================
+// Hub SaaS Admin Accounts & Runtime Pairing Tokens
+// =============================================================================
+
+const passwordIterations = 120000
+
+func hashPasswordPBKDF2(password string, salt []byte) string {
+	dk := pbkdf2SHA256([]byte(password), salt, passwordIterations, 32)
+	return fmt.Sprintf("pbkdf2$%d$%s$%s", passwordIterations, hex.EncodeToString(salt), hex.EncodeToString(dk))
+}
+
+func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
+	prf := func(key, data []byte) []byte {
+		mac := hmac.New(sha256.New, key)
+		mac.Write(data)
+		return mac.Sum(nil)
+	}
+	numBlocks := (keyLen + sha256.Size - 1) / sha256.Size
+	out := make([]byte, 0, numBlocks*sha256.Size)
+	for block := 1; block <= numBlocks; block++ {
+		var buf [4]byte
+		buf[0] = byte(block >> 24)
+		buf[1] = byte(block >> 16)
+		buf[2] = byte(block >> 8)
+		buf[3] = byte(block)
+		in := make([]byte, len(salt)+4)
+		copy(in, salt)
+		copy(in[len(salt):], buf[:])
+		u := prf(password, in)
+		t := make([]byte, len(u))
+		copy(t, u)
+		for i := 1; i < iter; i++ {
+			u = prf(password, u)
+			for j := range t {
+				t[j] ^= u[j]
+			}
+		}
+		out = append(out, t...)
+	}
+	return out[:keyLen]
+}
+
+func verifyPasswordPBKDF2(password, encoded string) bool {
+	parts := strings.Split(encoded, "$")
+	if len(parts) != 4 || parts[0] != "pbkdf2" {
+		return false
+	}
+	iter, err := strconv.Atoi(parts[1])
+	if err != nil || iter < 1000 {
+		return false
+	}
+	salt, err := hex.DecodeString(parts[2])
+	if err != nil || len(salt) < 8 {
+		return false
+	}
+	want, err := hex.DecodeString(parts[3])
+	if err != nil || len(want) == 0 {
+		return false
+	}
+	got := pbkdf2SHA256([]byte(password), salt, iter, len(want))
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// UpsertHubUser creates or updates a Hub operator account with PBKDF2-HMAC-SHA256 password hashing.
+func (s *Store) UpsertHubUser(ctx context.Context, username, password, role string) (HubUser, error) {
+	username = strings.ToLower(strings.TrimSpace(username))
+	if username == "" || len(password) < 8 {
+		return HubUser{}, fmt.Errorf("username is required and password must be at least 8 characters")
+	}
+	if strings.TrimSpace(role) == "" {
+		role = "admin"
+	}
+	var salt [16]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return HubUser{}, err
+	}
+	pwHash := hashPasswordPBKDF2(password, salt[:])
+	now := time.Now()
+	id := NewID("usr")
+	_, err := s.db.ExecContext(ctx, `INSERT INTO hub_users (id, username, password_hash, role, created_at, updated_at)
+		VALUES(?,?,?,?,?,?)
+		ON CONFLICT(username) DO UPDATE SET
+			password_hash = excluded.password_hash,
+			role = excluded.role,
+			updated_at = excluded.updated_at`,
+		id, username, pwHash, role, ms(now), ms(now))
+	if err != nil {
+		return HubUser{}, err
+	}
+	var u HubUser
+	var created, updated int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id, username, role, created_at, updated_at FROM hub_users WHERE username = ?`, username).
+		Scan(&u.ID, &u.Username, &u.Role, &created, &updated); err != nil {
+		return HubUser{}, err
+	}
+	u.CreatedAt, u.UpdatedAt = fromMS(created), fromMS(updated)
+	return u, nil
+}
+
+// VerifyHubUserPassword authenticates a username + password against hub_users.
+func (s *Store) VerifyHubUserPassword(ctx context.Context, username, password string) (HubUser, bool) {
+	username = strings.ToLower(strings.TrimSpace(username))
+	if username == "" || password == "" {
+		return HubUser{}, false
+	}
+	var u HubUser
+	var pwHash string
+	var created, updated int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, username, password_hash, role, created_at, updated_at FROM hub_users WHERE username = ?`, username).
+		Scan(&u.ID, &u.Username, &pwHash, &u.Role, &created, &updated)
+	if err != nil {
+		return HubUser{}, false
+	}
+	if !verifyPasswordPBKDF2(password, pwHash) {
+		return HubUser{}, false
+	}
+	u.CreatedAt, u.UpdatedAt = fromMS(created), fromMS(updated)
+	return u, true
+}
+
+// CountHubUsers reports how many user accounts are configured on this Hub.
+func (s *Store) CountHubUsers(ctx context.Context) int {
+	var n int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM hub_users`).Scan(&n)
+	return n
+}
+
+// CreateHubRuntimeToken mints a revocable runtime connection token ("pwn_rt_<48hex>").
+// Only its SHA-256 hash is stored in SQLite; the plaintext secret is returned once.
+func (s *Store) CreateHubRuntimeToken(ctx context.Context, name, runtimeID string) (HubRuntimeToken, string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "cli-runtime"
+	}
+	var raw [24]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return HubRuntimeToken{}, "", err
+	}
+	plain := "pwn_rt_" + hex.EncodeToString(raw[:])
+	sum := sha256.Sum256([]byte(plain))
+	hashHex := hex.EncodeToString(sum[:])
+	prefix := plain[:15]
+	now := time.Now()
+	tok := HubRuntimeToken{
+		ID:          NewID("rtk"),
+		Name:        name,
+		TokenPrefix: prefix,
+		RuntimeID:   strings.TrimSpace(runtimeID),
+		CreatedAt:   now,
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO hub_runtime_tokens
+		(id, name, token_prefix, token_hash, runtime_id, revoked, last_used_at, created_at)
+		VALUES(?,?,?,?,?,0,0,?)`,
+		tok.ID, tok.Name, tok.TokenPrefix, hashHex, tok.RuntimeID, ms(now))
+	if err != nil {
+		return HubRuntimeToken{}, "", err
+	}
+	return tok, plain, nil
+}
+
+// VerifyHubRuntimeToken checks an incoming pwn_rt_... bearer token and stamps last_used_at.
+func (s *Store) VerifyHubRuntimeToken(ctx context.Context, plain string) (HubRuntimeToken, bool) {
+	plain = strings.TrimSpace(plain)
+	if !strings.HasPrefix(plain, "pwn_rt_") {
+		return HubRuntimeToken{}, false
+	}
+	sum := sha256.Sum256([]byte(plain))
+	hashHex := hex.EncodeToString(sum[:])
+	var tok HubRuntimeToken
+	var revoked int
+	var lastUsed, created int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, token_prefix, runtime_id, revoked, last_used_at, created_at
+		FROM hub_runtime_tokens WHERE token_hash = ?`, hashHex).
+		Scan(&tok.ID, &tok.Name, &tok.TokenPrefix, &tok.RuntimeID, &revoked, &lastUsed, &created)
+	if err != nil || revoked != 0 {
+		return HubRuntimeToken{}, false
+	}
+	now := time.Now()
+	_, _ = s.db.ExecContext(ctx, `UPDATE hub_runtime_tokens SET last_used_at = ? WHERE id = ?`, ms(now), tok.ID)
+	tok.LastUsedAt = &now
+	tok.CreatedAt = fromMS(created)
+	return tok, true
+}
+
+// ListHubRuntimeTokens lists all runtime tokens (excluding hashes).
+func (s *Store) ListHubRuntimeTokens(ctx context.Context) ([]HubRuntimeToken, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, token_prefix, runtime_id, revoked, last_used_at, created_at
+		FROM hub_runtime_tokens ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HubRuntimeToken
+	for rows.Next() {
+		var tok HubRuntimeToken
+		var revoked int
+		var lastUsed, created int64
+		if err := rows.Scan(&tok.ID, &tok.Name, &tok.TokenPrefix, &tok.RuntimeID, &revoked, &lastUsed, &created); err != nil {
+			return nil, err
+		}
+		tok.Revoked = revoked != 0
+		tok.LastUsedAt = fromMSPtr(lastUsed)
+		tok.CreatedAt = fromMS(created)
+		out = append(out, tok)
+	}
+	return out, rows.Err()
+}
+
+// RevokeHubRuntimeToken marks a runtime token revoked so active/future connections fail closed.
+func (s *Store) RevokeHubRuntimeToken(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE hub_runtime_tokens SET revoked = 1 WHERE id = ?`, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListArtifacts returns cold-stored raw tool output artifacts for a task (or all tasks when taskID == "").
+func (s *Store) ListArtifacts(ctx context.Context, taskID string, limit int) ([]Artifact, error) {
+	limit = clampLimit(limit, 200)
+	query := `SELECT id, task_id, hypothesis_id, tool_name, kind, blob_path, sha256, byte_size, distilled_summary, created_at FROM artifacts`
+	var args []any
+	if tid := strings.TrimSpace(taskID); tid != "" {
+		if tk, err := s.GetTask(ctx, tid); err == nil {
+			tid = tk.ID
+		}
+		query += ` WHERE task_id = ?`
+		args = append(args, tid)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Artifact
+	for rows.Next() {
+		var a Artifact
+		var created int64
+		if err := rows.Scan(&a.ID, &a.TaskID, &a.HypothesisID, &a.ToolName, &a.Kind, &a.BlobPath, &a.SHA256, &a.ByteSize, &a.DistilledSummary, &created); err != nil {
+			return nil, err
+		}
+		a.CreatedAt = fromMS(created)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// TaskSyncBundle carries one engagement's complete security state (task, comments,
+// assets, findings, evidence, hypotheses, and redacted HTTP traffic) from a CLI
+// runtime up to a remote pwnterm hub so the cloud board always displays full
+// attack-surface and evidence details even after the CLI disconnects.
+type TaskSyncBundle struct {
+	Task       Task          `json:"task"`
+	Comments   []TaskComment `json:"comments,omitempty"`
+	Assets     []Asset       `json:"assets,omitempty"`
+	Findings   []Finding     `json:"findings,omitempty"`
+	Evidence   []Evidence    `json:"evidence,omitempty"`
+	Hypotheses []Hypothesis  `json:"hypotheses,omitempty"`
+	Traffic    []Traffic     `json:"traffic,omitempty"`
+}
+
+// ExportTaskSyncBundle snapshots a task and its security evidence for Hub synchronization.
+func (s *Store) ExportTaskSyncBundle(ctx context.Context, taskRef string) (TaskSyncBundle, error) {
+	task, err := s.GetTask(ctx, taskRef)
+	if err != nil {
+		return TaskSyncBundle{}, err
+	}
+	cmts, _ := s.ListTaskComments(ctx, task.ID, 300)
+	asts, _ := s.ListAssets(ctx, task.ID, "", 500)
+	fnds, _ := s.ListFindings(ctx, FindingFilter{TaskID: task.ID, Limit: 300})
+	evds, _ := s.ListEvidence(ctx, task.ID, "", 300)
+	hyps, _ := s.ListHypotheses(ctx, task.ID, "all", 300)
+	trf, _ := s.ListTraffic(ctx, TrafficFilter{TaskID: task.ID, Limit: 120})
+	return TaskSyncBundle{
+		Task:       task,
+		Comments:   cmts,
+		Assets:     asts,
+		Findings:   fnds,
+		Evidence:   evds,
+		Hypotheses: hyps,
+		Traffic:    trf,
+	}, nil
+}
+
+// ImportTaskSyncBundle idempotently upserts a TaskSyncBundle received from a connected CLI Runtime.
+func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Task, error) {
+	t := b.Task
+	if strings.TrimSpace(t.ID) == "" {
+		return Task{}, fmt.Errorf("bundle task ID is required")
+	}
+	existing, err := s.GetTask(ctx, t.ID)
+	if errors.Is(err, ErrNotFound) {
+		// Check if another task already owns t.IssueKey on this Hub; if so, allocate next hub key cleanly.
+		expNum, expKey := t.IssueNumber, t.IssueKey
+		if expKey != "" {
+			if other, oerr := s.GetTask(ctx, expKey); oerr == nil && other.ID != t.ID {
+				expNum, expKey = 0, ""
+			}
+		}
+		existing, err = s.CreateTask(ctx, CreateTaskInput{
+			Name:                t.Name,
+			Goal:                t.Goal,
+			Description:         t.Description,
+			Scope:               t.Scope,
+			ScopePolicy:         &t.ScopePolicy,
+			Budget:              &t.Budget,
+			Category:            t.Category,
+			Priority:            t.Priority,
+			BoardStatus:         t.BoardStatus,
+			ParentID:            t.ParentID,
+			AssigneeRuntime:     t.AssigneeRuntime,
+			ExplicitID:          t.ID,
+			ExplicitIssueNumber: expNum,
+			ExplicitIssueKey:    expKey,
+		})
+		if err != nil {
+			return Task{}, err
+		}
+	} else if err != nil {
+		return Task{}, err
+	} else {
+		scopeCp := t.Scope
+		polCp := t.ScopePolicy
+		bsCp := t.BoardStatus
+		stCp := t.Status
+		nameCp := t.Name
+		goalCp := t.Goal
+		descCp := t.Description
+		rtCp := t.AssigneeRuntime
+		existing, _ = s.UpdateTask(ctx, existing.ID, UpdateTaskInput{
+			Name:            &nameCp,
+			Goal:            &goalCp,
+			Description:     &descCp,
+			Scope:           &scopeCp,
+			ScopePolicy:     &polCp,
+			BoardStatus:     &bsCp,
+			Status:          &stCp,
+			AssigneeRuntime: &rtCp,
+		})
+	}
+
+	for _, c := range b.Comments {
+		c.TaskID = existing.ID
+		_, _ = s.AddTaskComment(ctx, c)
+	}
+	for _, a := range b.Assets {
+		a.TaskID = existing.ID
+		_, _ = s.UpsertAsset(ctx, a)
+	}
+	for _, f := range b.Findings {
+		f.TaskID = existing.ID
+		if _, gerr := s.GetFinding(ctx, f.ID); errors.Is(gerr, ErrNotFound) {
+			_, _ = s.CreateFinding(ctx, f)
+		} else if gerr == nil {
+			_, _ = s.UpdateFinding(ctx, f)
+		}
+	}
+	for _, ev := range b.Evidence {
+		ev.TaskID = existing.ID
+		_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO evidence
+			(id, task_id, finding_id, session_id, kind, title, content, path, sha256, size, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			ev.ID, ev.TaskID, ev.FindingID, ev.SessionID, ev.Kind, ev.Title, ev.Content, ev.Path, ev.SHA256, ev.Size, ms(ev.CreatedAt))
+	}
+	for _, h := range b.Hypotheses {
+		h.TaskID = existing.ID
+		if _, gerr := s.GetHypothesis(ctx, h.ID); errors.Is(gerr, ErrNotFound) {
+			_, _ = s.CreateHypothesis(ctx, h)
+		} else if gerr == nil {
+			_, _ = s.UpdateHypothesis(ctx, h)
+		}
+	}
+	for _, tr := range b.Traffic {
+		tr.TaskID = existing.ID
+		_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO traffic
+			(id, task_id, method, url, host, path, status_code, request_headers, request_body, response_headers, response_body, duration_ms, source, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			tr.ID, tr.TaskID, tr.Method, tr.URL, tr.Host, tr.Path, tr.StatusCode,
+			tr.RequestHeaders, tr.RequestBody, tr.ResponseHeaders, tr.ResponseBody, tr.DurationMS, tr.Source, ms(tr.CreatedAt))
+	}
+	return s.GetTask(ctx, existing.ID)
+}

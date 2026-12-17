@@ -1,0 +1,303 @@
+export type BoardColumn =
+  | "backlog"
+  | "todo"
+  | "in_progress"
+  | "in_review"
+  | "blocked"
+  | "done"
+  | "cancelled";
+
+export interface TaskStats {
+  assets: number;
+  findings: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  turns: number;
+  tokens: number;
+  comments: number;
+  subTasks: number;
+  subTasksDone: number;
+}
+
+export interface Task {
+  id: string;
+  issueNumber: number;
+  issueKey: string;
+  boardStatus: BoardColumn;
+  parentId?: string;
+  assigneeRuntime?: string;
+  position: number;
+  name: string;
+  goal: string;
+  description: string;
+  scope: string[];
+  status: string;
+  category: string;
+  priority: number;
+  createdAt: string;
+  updatedAt: string;
+  stats: TaskStats;
+}
+
+export interface TaskComment {
+  id: string;
+  taskId: string;
+  issueKey?: string;
+  authorType: "agent" | "operator" | "system";
+  authorName: string;
+  kind: "comment" | "milestone" | "blocker" | "deliverable" | "steer";
+  milestone?: string;
+  body: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface Asset {
+  id: string;
+  taskId: string;
+  type: string;
+  value: string;
+  rootDomain?: string;
+  ip?: string;
+  port?: number;
+  url?: string;
+  title?: string;
+  statusCode?: number;
+  tech?: string[];
+  tags?: string[];
+  source?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface Finding {
+  id: string;
+  taskId: string;
+  assetId?: string;
+  title: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  confidence: number;
+  status: string;
+  category?: string;
+  target?: string;
+  url?: string;
+  description?: string;
+  impact?: string;
+  reproduction?: string;
+  remediation?: string;
+  request?: string;
+  response?: string;
+  cve?: string;
+  cvss?: number;
+  source?: string;
+  tool?: string;
+  evidenceIds?: string[];
+  createdAt: string;
+}
+
+export interface Evidence {
+  id: string;
+  taskId: string;
+  findingId?: string;
+  kind: string;
+  title: string;
+  content?: string;
+  path?: string;
+  sha256?: string;
+  size?: number;
+  createdAt: string;
+}
+
+export interface Artifact {
+  id: string;
+  taskId: string;
+  hypothesisId?: string;
+  toolName: string;
+  kind: string;
+  blobPath: string;
+  sha256: string;
+  byteSize: number;
+  distilledSummary?: string;
+  createdAt: string;
+}
+
+export interface Hypothesis {
+  id: string;
+  taskId: string;
+  domain: string;
+  targetValue?: string;
+  title: string;
+  rationale?: string;
+  status: string;
+  priority: number;
+  riskLevel: string;
+  conclusion?: string;
+  findingId?: string;
+  approvalId?: string;
+}
+
+export interface Identity {
+  id: string;
+  taskId: string;
+  roleName: string;
+  kind: string;
+  headers?: Record<string, string>;
+  note?: string;
+  valid: boolean;
+  source?: string;
+}
+
+export interface Approval {
+  id: string;
+  taskId: string;
+  toolName: string;
+  toolInput: string;
+  riskLevel: string;
+  riskReason: string;
+  status: string;
+  decision?: string;
+  feedback?: string;
+  createdAt: string;
+}
+
+export interface Traffic {
+  id: string;
+  taskId: string;
+  method: string;
+  url: string;
+  host: string;
+  path?: string;
+  statusCode: number;
+  requestHeaders?: string;
+  requestBody?: string;
+  responseHeaders?: string;
+  responseBody?: string;
+  durationMs?: number;
+  source?: string;
+  createdAt: string;
+}
+
+export interface RuntimeNode {
+  id: string;
+  name: string;
+  hostname: string;
+  osArch: string;
+  version: string;
+  cwd?: string;
+  model?: string;
+  status: "online" | "busy" | "offline";
+  activeTaskId?: string;
+  lastSeenAt: string;
+}
+
+export interface RuntimeToken {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  revoked: boolean;
+  lastUsedAt?: string;
+  createdAt: string;
+}
+
+export interface LiveTurnEntry {
+  id: string;
+  kind: "user" | "thinking" | "assistant" | "tool" | "system";
+  title?: string;
+  text?: string;
+  toolName?: string;
+  toolInput?: string;
+  toolOutput?: string;
+  durationMs?: number;
+  isError?: boolean;
+  streaming?: boolean;
+  taskId?: string;
+  issueKey?: string;
+  timestamp: string;
+}
+
+export interface PendingApprovalPrompt {
+  id: string;
+  toolName: string;
+  detail: string;
+  reason: string;
+  allowSessionTool: boolean;
+  taskId?: string;
+  issueKey?: string;
+}
+
+export interface CLISnapshot {
+  runtimeId: string;
+  runtimeName: string;
+  hostname: string;
+  osArch: string;
+  version: string;
+  cwd: string;
+  model: string;
+  workflow?: string;
+  busy: boolean;
+  queuedCount?: number;
+  activeTaskId?: string;
+  activeIssueKey?: string;
+  proxyStatus?: string;
+  pendingPrompt?: PendingApprovalPrompt;
+  transcript?: LiveTurnEntry[];
+}
+
+export interface EgressStats {
+  listenAddr: string;
+  allowedRequests: number;
+  blockedRequests: number;
+  wafBlocks: number;
+  upstream: {
+    enabled: boolean;
+    url?: string;
+    includeLlm?: boolean;
+    locked: boolean;
+    lockReason?: string;
+  };
+}
+
+export interface DashboardStats {
+  tasks: number;
+  activeTasks: number;
+  completed: number;
+  assets: number;
+  findings: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  traffic: number;
+  pendingApprovals: number;
+}
+
+export interface BoardResponse {
+  columns: BoardColumn[];
+  tasks: Task[];
+  dashboard: DashboardStats;
+  egress: EgressStats;
+  runtimes: RuntimeNode[];
+  cliSnapshots: CLISnapshot[];
+  pendingApprovals: Approval[];
+  runningTasks: string[];
+}
+
+export interface TaskDetailResponse {
+  task: Task;
+  running: boolean;
+  comments: TaskComment[];
+  subTasks: Task[];
+  hypotheses: Hypothesis[];
+  approvals: Approval[];
+  findings: Finding[];
+  evidence: Evidence[];
+  artifacts: Artifact[];
+  assets: Asset[];
+  coverage?: { total: number; tested: number; coveragePercent: number };
+  traffic: Traffic[];
+  identities: Identity[];
+}

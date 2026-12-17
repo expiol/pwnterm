@@ -70,3 +70,7 @@ npm/vendor/
 
 # Cross-compile output (make dist)
 /dist/
+
+# On-demand Web UI build artifacts
+web-ui/node_modules/
+web-ui/dist/

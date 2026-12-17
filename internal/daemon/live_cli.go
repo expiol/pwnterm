@@ -1,0 +1,266 @@
+package daemon
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// LiveTurnEntry records one visible item in the interactive CLI session stream
+// (user message, thinking block, assistant markdown, tool call, or system alert)
+// so browser/mobile viewers see the exact live progress of the terminal session.
+type LiveTurnEntry struct {
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"` // user | thinking | assistant | tool | system
+	Title      string    `json:"title,omitempty"`
+	Text       string    `json:"text,omitempty"`
+	ToolName   string    `json:"toolName,omitempty"`
+	ToolInput  string    `json:"toolInput,omitempty"`
+	ToolOutput string    `json:"toolOutput,omitempty"`
+	DurationMs int64     `json:"durationMs,omitempty"`
+	IsError    bool      `json:"isError,omitempty"`
+	Streaming  bool      `json:"streaming,omitempty"`
+	TaskID     string    `json:"taskId,omitempty"`
+	IssueKey   string    `json:"issueKey,omitempty"`
+	Timestamp  time.Time `json:"timestamp"`
+}
+
+// PendingApprovalPrompt represents an active CLI [y/N] or [y/N/a] tool approval
+// prompt mirrored onto the Web / Hub UI so the operator can approve or deny
+// from phone or browser in real time.
+type PendingApprovalPrompt struct {
+	ID               string    `json:"id"`
+	ToolName         string    `json:"toolName"`
+	Detail           string    `json:"detail"`
+	Reason           string    `json:"reason"`
+	AllowSessionTool bool      `json:"allowSessionTool"`
+	TaskID           string    `json:"taskId,omitempty"`
+	IssueKey         string    `json:"issueKey,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+}
+
+// CLISnapshot summarizes one interactive CLI runtime's live state and recent transcript.
+type CLISnapshot struct {
+	RuntimeID      string                 `json:"runtimeId"`
+	RuntimeName    string                 `json:"runtimeName"`
+	Hostname       string                 `json:"hostname"`
+	OSArch         string                 `json:"osArch"`
+	Version        string                 `json:"version"`
+	Cwd            string                 `json:"cwd"`
+	Model          string                 `json:"model"`
+	Workflow       string                 `json:"workflow,omitempty"`
+	Busy           bool                   `json:"busy"`
+	QueuedCount    int                    `json:"queuedCount,omitempty"`
+	ActiveTaskID   string                 `json:"activeTaskId,omitempty"`
+	ActiveIssueKey string                 `json:"activeIssueKey,omitempty"`
+	ProxyStatus    string                 `json:"proxyStatus,omitempty"`
+	PendingPrompt  *PendingApprovalPrompt `json:"pendingPrompt,omitempty"`
+	Transcript     []LiveTurnEntry        `json:"transcript,omitempty"`
+	UpdatedAt      time.Time              `json:"updatedAt"`
+}
+
+// LiveCLIEvent streams incremental terminal deltas over WebSocket to Web & Cloud Hub viewers.
+type LiveCLIEvent struct {
+	Kind      string                 `json:"kind"` // cli_snapshot | cli_entry_upsert | cli_delta | cli_approval_prompt | cli_approval_resolved | cli_status
+	RuntimeID string                 `json:"runtimeId"`
+	Entry     *LiveTurnEntry         `json:"entry,omitempty"`
+	EntryID   string                 `json:"entryId,omitempty"`
+	Field     string                 `json:"field,omitempty"` // text | thinking
+	Delta     string                 `json:"delta,omitempty"`
+	Approval  *PendingApprovalPrompt `json:"approval,omitempty"`
+	Snapshot  *CLISnapshot           `json:"snapshot,omitempty"`
+	Timestamp time.Time              `json:"timestamp"`
+}
+
+// LiveCLIController lets local `/remote` or a remote `pwnterm hub` drive and observe
+// the running interactive CLI session bidirectionally (just like T3 Code & Multica).
+type LiveCLIController interface {
+	Snapshot() CLISnapshot
+	SubmitPrompt(ctx context.Context, taskRef, prompt string) (queued bool, err error)
+	Interrupt() bool
+	ResolveApprovalPrompt(promptID, choice string) bool
+	SubscribeLive(fn func(LiveCLIEvent)) (unsubscribe func())
+}
+
+// LiveTranscriptBuffer maintains a thread-safe bounded transcript and event bus
+// that cli.App embeds to mirror terminal activity to `/remote` and `pwnterm hub`.
+type LiveTranscriptBuffer struct {
+	mu          sync.RWMutex
+	runtimeID   string
+	maxEntries  int
+	entries     []LiveTurnEntry
+	pending     *PendingApprovalPrompt
+	busy        bool
+	queuedCount int
+	subs        map[int]func(LiveCLIEvent)
+	nextSubID   int
+}
+
+// NewLiveTranscriptBuffer constructs a bounded live CLI mirror buffer.
+func NewLiveTranscriptBuffer(runtimeID string, maxEntries int) *LiveTranscriptBuffer {
+	if maxEntries <= 0 {
+		maxEntries = 160
+	}
+	return &LiveTranscriptBuffer{
+		runtimeID:  runtimeID,
+		maxEntries: maxEntries,
+		subs:       make(map[int]func(LiveCLIEvent)),
+	}
+}
+
+func (b *LiveTranscriptBuffer) RuntimeID() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.runtimeID
+}
+
+func (b *LiveTranscriptBuffer) SetRuntimeID(id string) {
+	b.mu.Lock()
+	b.runtimeID = id
+	b.mu.Unlock()
+}
+
+func (b *LiveTranscriptBuffer) Subscribe(fn func(LiveCLIEvent)) func() {
+	b.mu.Lock()
+	b.nextSubID++
+	id := b.nextSubID
+	b.subs[id] = fn
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		delete(b.subs, id)
+		b.mu.Unlock()
+	}
+}
+
+func (b *LiveTranscriptBuffer) emit(ev LiveCLIEvent) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now()
+	}
+	b.mu.RLock()
+	if ev.RuntimeID == "" {
+		ev.RuntimeID = b.runtimeID
+	}
+	listeners := make([]func(LiveCLIEvent), 0, len(b.subs))
+	for _, fn := range b.subs {
+		listeners = append(listeners, fn)
+	}
+	b.mu.RUnlock()
+	for _, fn := range listeners {
+		fn(ev)
+	}
+}
+
+func (b *LiveTranscriptBuffer) SetBusy(busy bool, queued int) {
+	b.mu.Lock()
+	b.busy = busy
+	b.queuedCount = queued
+	rtID := b.runtimeID
+	b.mu.Unlock()
+	b.emit(LiveCLIEvent{Kind: "cli_status", RuntimeID: rtID})
+}
+
+func (b *LiveTranscriptBuffer) UpsertEntry(entry LiveTurnEntry) {
+	if entry.Timestamp.IsZero() {
+		entry.Timestamp = time.Now()
+	}
+	b.mu.Lock()
+	found := false
+	for i := len(b.entries) - 1; i >= 0; i-- {
+		if b.entries[i].ID != "" && b.entries[i].ID == entry.ID {
+			b.entries[i] = entry
+			found = true
+			break
+		}
+	}
+	if !found {
+		b.entries = append(b.entries, entry)
+		if len(b.entries) > b.maxEntries {
+			b.entries = append([]LiveTurnEntry(nil), b.entries[len(b.entries)-b.maxEntries:]...)
+		}
+	}
+	cp := entry
+	b.mu.Unlock()
+	b.emit(LiveCLIEvent{Kind: "cli_entry_upsert", Entry: &cp})
+}
+
+func (b *LiveTranscriptBuffer) AppendDelta(entryID, kind, field, delta, taskID, issueKey string) {
+	if delta == "" {
+		return
+	}
+	now := time.Now()
+	b.mu.Lock()
+	idx := -1
+	for i := len(b.entries) - 1; i >= 0; i-- {
+		if b.entries[i].ID == entryID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		b.entries = append(b.entries, LiveTurnEntry{
+			ID:        entryID,
+			Kind:      kind,
+			Streaming: true,
+			TaskID:    taskID,
+			IssueKey:  issueKey,
+			Timestamp: now,
+		})
+		if len(b.entries) > b.maxEntries {
+			b.entries = append([]LiveTurnEntry(nil), b.entries[len(b.entries)-b.maxEntries:]...)
+		}
+		idx = len(b.entries) - 1
+	}
+	b.entries[idx].Text += delta
+	b.entries[idx].Streaming = true
+	b.mu.Unlock()
+
+	b.emit(LiveCLIEvent{
+		Kind:      "cli_delta",
+		EntryID:   entryID,
+		Field:     field,
+		Delta:     delta,
+		Timestamp: now,
+	})
+}
+
+func (b *LiveTranscriptBuffer) FinishStreaming(entryID string) {
+	b.mu.Lock()
+	var cp *LiveTurnEntry
+	for i := len(b.entries) - 1; i >= 0; i-- {
+		if b.entries[i].ID == entryID {
+			b.entries[i].Streaming = false
+			item := b.entries[i]
+			cp = &item
+			break
+		}
+	}
+	b.mu.Unlock()
+	if cp != nil {
+		b.emit(LiveCLIEvent{Kind: "cli_entry_upsert", Entry: cp})
+	}
+}
+
+func (b *LiveTranscriptBuffer) SetPendingApproval(p *PendingApprovalPrompt) {
+	b.mu.Lock()
+	b.pending = p
+	b.mu.Unlock()
+	if p != nil {
+		cp := *p
+		b.emit(LiveCLIEvent{Kind: "cli_approval_prompt", Approval: &cp})
+	} else {
+		b.emit(LiveCLIEvent{Kind: "cli_approval_resolved"})
+	}
+}
+
+func (b *LiveTranscriptBuffer) State() (entries []LiveTurnEntry, pending *PendingApprovalPrompt, busy bool, queued int) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	entries = make([]LiveTurnEntry, len(b.entries))
+	copy(entries, b.entries)
+	if b.pending != nil {
+		cp := *b.pending
+		pending = &cp
+	}
+	return entries, pending, b.busy, b.queuedCount
+}

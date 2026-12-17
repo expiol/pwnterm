@@ -50,15 +50,22 @@ func (a *App) boardText() string {
 	return b.String()
 }
 
-// remoteActiveLabel returns a short status indicator (e.g. "● remote :8787")
-// when the optional remote Web companion is running, or "" when off.
+// remoteActiveLabel returns a short status indicator (e.g. "● local :8787" or "● hub")
+// when the optional remote Web companion or Cloud Hub bridge is active, or "" when off.
 func (a *App) remoteActiveLabel() string {
 	if a == nil {
 		return ""
 	}
 	a.webMu.Lock()
 	srv := a.webServer
+	hub := a.hubClient
 	a.webMu.Unlock()
+	if hub != nil {
+		if ok, _ := hub.Status(); ok {
+			return "● cloud-hub"
+		}
+		return "⟳ cloud-hub"
+	}
 	if srv == nil {
 		return ""
 	}
@@ -183,8 +190,14 @@ func (a *App) remotePickerSpec() pickerSpec {
 				{
 					Value:   "qr",
 					Label:   "Enable mobile / remote access (TLS 1.3 + QR code)",
-					Detail:  fmt.Sprintf("https://%s · scan QR from phone to view progress & approve L3 branches", lanIP),
+					Detail:  fmt.Sprintf("https://%s · scan QR from phone to view Kanban, assets, evidence & steer CLI", lanIP),
 					Execute: "/remote qr",
+				},
+				{
+					Value:   "connect",
+					Label:   "Connect to Cloud / Self-Hosted PwnTerm Hub",
+					Detail:  "link this CLI as an online Runtime to a remote `pwnterm hub` board (or ask in chat to auto-deploy one)",
+					Execute: "/remote connect-prompt",
 				},
 			},
 			EmptyText: "No matching remote options.",
@@ -244,12 +257,24 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 		a.webMu.Lock()
 		srv := a.webServer
 		tok := a.webToken
+		hub := a.hubClient
 		a.webMu.Unlock()
+		var b strings.Builder
+		if hub != nil {
+			ok, lastErr := hub.Status()
+			if ok {
+				fmt.Fprintf(&b, "cloud hub bridge: connected -> %s\n", hub.HubURL())
+			} else {
+				fmt.Fprintf(&b, "cloud hub bridge: reconnecting -> %s (%s)\n", hub.HubURL(), lastErr)
+			}
+		}
 		if srv == nil {
-			return "web companion: off (pure CLI mode — run `/remote` for interactive setup, `/remote local` to open in browser, or `/remote qr` for mobile TLS 1.3 QR pairing)"
+			if b.Len() > 0 {
+				return strings.TrimRight(b.String(), "\n")
+			}
+			return "web companion: off (pure CLI mode — run `/remote` for Kanban & evidence board, `/remote qr` for mobile TLS 1.3 QR, or `/remote connect <hub-url> <token>`)"
 		}
 		pairing, fp, _ := a.remotePairingURL(true)
-		var b strings.Builder
 		fmt.Fprintf(&b, "web companion: running at %s\n", srv.URL())
 		if fp != "" {
 			fmt.Fprintf(&b, "tls 1.3 cert sha256: %s\n", fp)
@@ -258,6 +283,56 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 			fmt.Fprintf(&b, "one-click login URL: %s", osc8Link(pairing, pairing, colorEnabled(os.Stdout)))
 		}
 		return b.String()
+
+	case "connect-prompt":
+		hubURL, err := a.askOperatorPrompt(a.ctx, "Connect this CLI runtime to a remote `pwnterm hub` Kanban & Security Workspace.", "Hub URL (e.g. https://board.example.com:8787): ", false)
+		if err != nil || strings.TrimSpace(hubURL) == "" {
+			return "remote hub connection canceled"
+		}
+		rtTok, err := a.askOperatorPrompt(a.ctx, "", "Runtime Token (pwn_rt_... or ap_...): ", true)
+		if err != nil || strings.TrimSpace(rtTok) == "" {
+			return "remote hub connection canceled"
+		}
+		pin, _ := a.askOperatorPrompt(a.ctx, "", "Optional TLS SHA-256 fingerprint pin (leave empty for public CA): ", false)
+		msg, cerr := a.connectRemoteHub(hubURL, rtTok, pin)
+		if cerr != nil {
+			return "connect failed: " + cerr.Error()
+		}
+		return msg
+
+	case "connect":
+		if len(args) < 3 {
+			return "usage: /remote connect <https://hub-host:port> <token> [--pin <sha256>]"
+		}
+		pin := ""
+		for i := 3; i < len(args); i++ {
+			if (args[i] == "--pin" || args[i] == "--fingerprint") && i+1 < len(args) {
+				pin = args[i+1]
+				i++
+			} else if strings.HasPrefix(args[i], "--pin=") {
+				pin = strings.TrimPrefix(args[i], "--pin=")
+			}
+		}
+		msg, cerr := a.connectRemoteHub(args[1], args[2], pin)
+		if cerr != nil {
+			return "connect failed: " + cerr.Error()
+		}
+		return msg
+
+	case "disconnect":
+		if !a.disconnectRemoteHub() {
+			return "cloud hub bridge is not active"
+		}
+		return "disconnected from cloud hub"
+
+	case "download-ui":
+		dir, derr := daemon.EnsureWebBundle(a.ctx, a.version, func(msg string) {
+			fmt.Fprintln(os.Stderr, "  "+msg)
+		})
+		if derr != nil {
+			return "web bundle download failed: " + derr.Error()
+		}
+		return "✓ Web Workspace bundle ready at " + dir
 
 	case "local":
 		msg, err := a.ensureWebCompanionStarted("127.0.0.1:8787", false, nil, nil, true)
@@ -348,7 +423,7 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 		return msg
 
 	default:
-		return "usage: /remote [local | qr | open | show-qr | copy | stop | status]"
+		return "usage: /remote [local | qr | open | show-qr | copy | connect <url> <token> | disconnect | download-ui | stop | status]"
 	}
 }
 
@@ -418,10 +493,21 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 		go bridge.DispatchNotifyEvent(webCtx, ev)
 	})
 
+	bundleDir, hasCached := daemon.HasCachedWebBundle(a.version)
+	if !hasCached {
+		if fetchedDir, derr := daemon.EnsureWebBundle(a.ctx, a.version, func(msg string) {
+			fmt.Fprintln(os.Stderr, "  "+msg)
+		}); derr == nil {
+			bundleDir = fetchedDir
+		}
+	}
+
 	tryNew := func(addr string) (*daemon.Server, error) {
 		return daemon.New(daemon.Config{
 			ListenAddr:     addr,
 			AuthToken:      tok,
+			WebBundleDir:   bundleDir,
+			Version:        a.version,
 			AllowedCIDRs:   allowCIDRs,
 			AllowedOrigins: corsOrigins,
 			TLSAuto:        tlsAuto,
@@ -431,6 +517,7 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 			Egress:         a.egressGateway,
 			Sessions:       a.sessionManager,
 			NotifyBridge:   bridge,
+			LiveController: a,
 		})
 	}
 

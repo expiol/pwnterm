@@ -12,7 +12,9 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/egress"
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/query"
 )
 
@@ -78,6 +80,11 @@ type tuiSession struct {
 	keys              <-chan keyMsg
 	promptReqs        chan promptRequest
 	proxyAlerts       chan proxyDisconnectAlert
+	remoteInputs      chan remoteInputMsg
+	remoteApprovals   chan string
+	liveStreamID      string
+	liveThinkID       string
+	liveStreamed      bool
 	ready             chan struct{}
 }
 
@@ -181,6 +188,12 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 	s.keys = keyCh
 	s.promptReqs = make(chan promptRequest)
 	s.proxyAlerts = make(chan proxyDisconnectAlert, 4)
+	s.remoteInputs = make(chan remoteInputMsg, 16)
+	s.remoteApprovals = make(chan string, 4)
+	s.app.webMu.Lock()
+	s.app.remoteInputCh = s.remoteInputs
+	s.app.remoteApprovalCh = s.remoteApprovals
+	s.app.webMu.Unlock()
 	s.app.promptHook = s.readPromptFromKeys
 	s.app.pickOptionHook = s.pickOptionFromList
 	s.app.asyncPromptHook = s.requestUserPrompt
@@ -218,6 +231,14 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 		s.app.proxyAlertMu.Lock()
 		s.app.proxyDisconnectHook = nil
 		s.app.proxyAlertMu.Unlock()
+		s.app.webMu.Lock()
+		if s.app.remoteInputCh == s.remoteInputs {
+			s.app.remoteInputCh = nil
+		}
+		if s.app.remoteApprovalCh == s.remoteApprovals {
+			s.app.remoteApprovalCh = nil
+		}
+		s.app.webMu.Unlock()
 	}()
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
@@ -333,6 +354,39 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			s.handlePromptRequest(req)
 			s.render()
 			continue
+		case rmsg := <-s.remoteInputs:
+			if rmsg.interrupt {
+				if s.cancel != nil {
+					s.cancel()
+					s.canceling = true
+				}
+				s.render()
+				continue
+			}
+			if rmsg.taskRef != "" {
+				_ = s.app.bindTask(rmsg.taskRef)
+				s.ed.prompt = s.app.composerPrompt(s.ed.width)
+			}
+			line := strings.TrimSpace(rmsg.prompt)
+			if line != "" {
+				if s.busy && !isBusySafeSlash(line) {
+					s.queue = append(s.queue, line)
+					s.app.ensureLiveBuffer().SetBusy(true, len(s.queue))
+					s.ed.setFlash("↳ Queued remote instruction from Web/Hub", 3*time.Second)
+					s.render()
+					continue
+				}
+				if s.executeLine(line) {
+					s.shutdown()
+					return nil
+				}
+				s.drainQueue()
+				if s.exiting {
+					return nil
+				}
+			}
+			s.render()
+			continue
 		case alert := <-s.proxyAlerts:
 			queuedDropped := len(s.queue)
 			s.queue = nil
@@ -364,6 +418,7 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 				}
 				s.canceling = false
 				s.busy = false
+				s.app.ensureLiveBuffer().SetBusy(false, len(s.queue))
 				s.ed.liveStreamLine = ""
 				s.ed.busyStatus = ""
 				s.ed.busyDetail = ""
@@ -376,6 +431,7 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 				continue
 			}
 			s.handleEvent(event)
+			s.app.mirrorEngineEventToLive(event, &s.liveStreamID, &s.liveThinkID, &s.liveStreamed)
 			s.render()
 		case <-s.app.ctx.Done():
 			s.shutdown()
@@ -457,6 +513,9 @@ func (s *tuiSession) readPromptLine(ctx context.Context, label string, secret bo
 		case <-ctx.Done():
 			fmt.Fprintln(s.out)
 			return "", ctx.Err()
+		case remoteChoice := <-s.remoteApprovals:
+			fmt.Fprintf(s.out, "%s (approved via /remote)\n", remoteChoice)
+			return remoteChoice, nil
 		case km, ok := <-s.keys:
 			if !ok || km.err != nil {
 				fmt.Fprintln(s.out)
@@ -663,17 +722,35 @@ func (s *tuiSession) startTurn(prompt string) {
 	s.printAbove(func() {
 		fmt.Fprintf(s.out, "%s %s\n", s.u.bold(s.u.cyan("❯")), prompt)
 	})
+	var tid, ikey string
+	s.app.taskMu.RLock()
+	if s.app.task != nil {
+		tid, ikey = s.app.task.ID, s.app.task.IssueKey
+	}
+	s.app.taskMu.RUnlock()
+	s.liveStreamID = platform.NewID("ast")
+	s.liveThinkID = platform.NewID("thk")
+	s.liveStreamed = false
+	s.app.ensureLiveBuffer().UpsertEntry(daemon.LiveTurnEntry{
+		ID:       platform.NewID("usr"),
+		Kind:     "user",
+		Text:     prompt,
+		TaskID:   tid,
+		IssueKey: ikey,
+	})
 	ctx, cancel := context.WithCancel(s.app.ctx)
 	output, err := s.app.queryEngine.SubmitMessage(ctx, prompt)
 	if err != nil {
 		cancel()
 		fmt.Fprintln(s.out, s.u.red("✗ Error: ")+err.Error())
 		s.busy = false
+		s.app.ensureLiveBuffer().SetBusy(false, len(s.queue))
 		return
 	}
 	s.cancel = cancel
 	s.events = output
 	s.busy = true
+	s.app.ensureLiveBuffer().SetBusy(true, len(s.queue))
 	s.canceling = false
 	s.interruptedNotice = false
 	s.stream = newMarkdownStream(s.u)

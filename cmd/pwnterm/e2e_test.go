@@ -1151,21 +1151,21 @@ func TestCLIEndToEndSkillLoadingAndProgressiveDisclosure(t *testing.T) {
 		switch call {
 		case 1:
 			desc := findToolDescription(body, "Skill")
-			for _, want := range []string{"pwnterm-config", "skill-creator", "probe-skill: Progressive E2E skill"} {
+			for _, want := range []string{"pwnterm-settings", "skill-creator", "probe-skill: Progressive E2E skill"} {
 				if !strings.Contains(desc, want) {
 					t.Errorf("Skill tool description missing %q: %s", want, desc)
 				}
 			}
-			if strings.Contains(desc, longProbe) {
+			if strings.Contains(desc, longProbe) || strings.Contains(desc, "cloud_ssh_host") {
 				t.Errorf("Skill tool description eagerly embedded referenced file content")
 			}
 			if !strings.Contains(desc, "Some skill files could not be loaded") {
 				t.Errorf("malformed skill warning missing from description: %s", desc)
 			}
-			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"pwnterm-config"}`}}}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"pwnterm-settings"}`}}}
 		case 2:
-			if !strings.Contains(allMessageText(body), "context-chars") || !strings.Contains(allMessageText(body), "Source: builtin") {
-				t.Errorf("built-in config skill did not load in CLI agent: %s", allMessageText(body))
+			if !strings.Contains(allMessageText(body), "references/remote-and-hub.md") || !strings.Contains(allMessageText(body), "Source: builtin") {
+				t.Errorf("built-in pwnterm-settings skill did not load in CLI agent: %s", allMessageText(body))
 			}
 			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"probe-skill"}`}}}
 		case 3:

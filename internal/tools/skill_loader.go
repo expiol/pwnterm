@@ -12,7 +12,7 @@ import (
 	"github.com/expiol/pwnterm/internal/storage"
 )
 
-//go:embed builtin/*/SKILL.md
+//go:embed builtin
 var embeddedSkillsFS embed.FS
 
 var skillNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -90,6 +90,7 @@ func loadEmbeddedSkills() ([]SkillDefinition, []error) {
 			continue
 		}
 		skill.Path = "embedded://" + entry.Name() + "/SKILL.md"
+		skill.EmbeddedDir = "builtin/" + entry.Name()
 		skill.Source = "builtin"
 		skill.Embedded = true
 		skill.Content = string(data)

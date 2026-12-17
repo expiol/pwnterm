@@ -150,8 +150,8 @@ func (s *Store) CreateHypothesis(ctx context.Context, h Hypothesis) (Hypothesis,
 	if h.RiskLevel == "" {
 		h.RiskLevel = RiskL1LowActive
 	}
-	if h.MaxTurns <= 0 {
-		h.MaxTurns = 15
+	if h.MaxTurns < 0 {
+		h.MaxTurns = 0
 	}
 	now := time.Now()
 	h.CreatedAt, h.UpdatedAt = now, now
@@ -543,6 +543,8 @@ func (s *Store) BuildSituationBoard(ctx context.Context, taskID string) (Situati
 	}
 	board := SituationBoard{
 		TaskID:           task.ID,
+		IssueKey:         task.IssueKey,
+		BoardStatus:      task.BoardStatus,
 		Goal:             task.Goal,
 		IncludeScope:     task.ScopePolicy.Include,
 		ExcludeScope:     task.ScopePolicy.Exclude,

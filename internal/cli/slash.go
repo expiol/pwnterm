@@ -1006,7 +1006,12 @@ func (a *App) taskCommand(args []string) string {
 			if a.task != nil && a.task.ID == task.ID {
 				mark = " *"
 			}
-			fmt.Fprintf(&b, "%s%s  %s  [%s]  findings=%d assets=%d\n", task.ID, mark, task.Status, task.Name, task.Stats.Findings, task.Stats.Assets)
+			key := task.IssueKey
+			if key == "" {
+				key = task.ID
+			}
+			fmt.Fprintf(&b, "%-7s %-16s%s  %-11s  [%s]  findings=%d assets=%d\n",
+				key, task.ID, mark, task.BoardStatus, task.Name, task.Stats.Findings, task.Stats.Assets)
 		}
 		return strings.TrimRight(b.String(), "\n")
 	}
@@ -1019,8 +1024,8 @@ func (a *App) taskCommand(args []string) string {
 		if err != nil {
 			return err.Error()
 		}
-		return fmt.Sprintf("%s %s\nstatus=%s\ngoal=%s\nscope=%s\nfindings=%d assets=%d",
-			task.ID, task.Name, task.Status, task.Goal, strings.Join(task.Scope, ", "), task.Stats.Findings, task.Stats.Assets)
+		return fmt.Sprintf("%s (%s) %s\nboard=%s status=%s\ngoal=%s\nscope=%s\nfindings=%d assets=%d comments=%d",
+			task.IssueKey, task.ID, task.Name, task.BoardStatus, task.Status, task.Goal, strings.Join(task.Scope, ", "), task.Stats.Findings, task.Stats.Assets, task.Stats.Comments)
 	case "use":
 		if len(args) < 2 {
 			return "usage: /task use <id>"
@@ -1031,7 +1036,7 @@ func (a *App) taskCommand(args []string) string {
 		if err := a.resetEngine(); err != nil {
 			return err.Error()
 		}
-		return fmt.Sprintf("bound task %s — %s", a.task.ID, a.task.Name)
+		return fmt.Sprintf("bound task %s (%s) — %s", a.task.IssueKey, a.task.ID, a.task.Name)
 	case "create":
 		if len(args) < 2 {
 			return "usage: /task create <goal> [scope=a,b] [name=...]"

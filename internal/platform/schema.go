@@ -318,6 +318,70 @@ var migrations = []migration{
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_steering_task_unconsumed ON steering_inbox(task_id, consumed_at, seq ASC)`,
 	}},
+	{version: 9, stmts: []string{
+		`CREATE TABLE IF NOT EXISTS workspace_counters (
+			name TEXT PRIMARY KEY,
+			val INTEGER NOT NULL DEFAULT 0
+		)`,
+		`ALTER TABLE tasks ADD COLUMN issue_number INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE tasks ADD COLUMN issue_key TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tasks ADD COLUMN board_status TEXT NOT NULL DEFAULT 'todo'`,
+		`ALTER TABLE tasks ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tasks ADD COLUMN assignee_runtime TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tasks ADD COLUMN position REAL NOT NULL DEFAULT 0`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_issue_key ON tasks(issue_key)`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_board_status ON tasks(board_status, position ASC, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)`,
+
+		`CREATE TABLE IF NOT EXISTS task_comments (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			author_type TEXT NOT NULL DEFAULT 'agent',
+			author_name TEXT NOT NULL DEFAULT 'pwnterm',
+			kind TEXT NOT NULL DEFAULT 'comment',
+			milestone TEXT NOT NULL DEFAULT '',
+			body TEXT NOT NULL,
+			metadata_json TEXT NOT NULL DEFAULT '{}',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, created_at ASC)`,
+
+		`CREATE TABLE IF NOT EXISTS runtimes (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			hostname TEXT NOT NULL DEFAULT '',
+			os_arch TEXT NOT NULL DEFAULT '',
+			version TEXT NOT NULL DEFAULT '',
+			cwd TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'offline',
+			active_task_id TEXT NOT NULL DEFAULT '',
+			capabilities_json TEXT NOT NULL DEFAULT '[]',
+			last_seen_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS hub_users (
+			id TEXT PRIMARY KEY,
+			username TEXT NOT NULL UNIQUE,
+			password_hash TEXT NOT NULL,
+			role TEXT NOT NULL DEFAULT 'admin',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS hub_runtime_tokens (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			token_prefix TEXT NOT NULL,
+			token_hash TEXT NOT NULL UNIQUE,
+			runtime_id TEXT NOT NULL DEFAULT '',
+			revoked INTEGER NOT NULL DEFAULT 0,
+			last_used_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+	}},
 }
 
 func initializeSchema(ctx context.Context, db *sql.DB) error {
@@ -355,5 +419,52 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	return nil
+	return backfillTaskIssueKeys(ctx, db)
+}
+
+func backfillTaskIssueKeys(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `SELECT id, status FROM tasks WHERE issue_number = 0 OR issue_key = '' ORDER BY created_at ASC, rowid ASC`)
+	if err != nil {
+		return err
+	}
+	type pending struct {
+		id     string
+		status string
+	}
+	var items []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.status); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		items = append(items, p)
+	}
+	_ = rows.Close()
+	if len(items) == 0 {
+		return nil
+	}
+	var maxNum int
+	_ = db.QueryRowContext(ctx, `SELECT COALESCE(MAX(issue_number), 0) FROM tasks`).Scan(&maxNum)
+	var counterVal int
+	_ = db.QueryRowContext(ctx, `SELECT COALESCE(val, 0) FROM workspace_counters WHERE name = 'issue_seq'`).Scan(&counterVal)
+	if counterVal > maxNum {
+		maxNum = counterVal
+	}
+	for i, item := range items {
+		maxNum++
+		key := fmt.Sprintf("PWN-%d", maxNum)
+		boardStatus := BoardStatusFromTaskStatus(item.status, "")
+		pos := float64((i + 1) * 1024)
+		if _, err := db.ExecContext(ctx,
+			`UPDATE tasks SET issue_number = ?, issue_key = ?, board_status = ?, position = ? WHERE id = ?`,
+			maxNum, key, boardStatus, pos, item.id); err != nil {
+			return err
+		}
+	}
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO workspace_counters(name, val) VALUES('issue_seq', ?)
+		 ON CONFLICT(name) DO UPDATE SET val = CASE WHEN excluded.val > workspace_counters.val THEN excluded.val ELSE workspace_counters.val END`,
+		maxNum)
+	return err
 }

@@ -80,7 +80,7 @@ func Default() *Config {
 		PromptStyle:    "auto",
 		Workflow:       "attack",
 		PermissionMode: "default",
-		MaxTurns:       100,
+		MaxTurns:       0,
 		Language:       "",
 		ContextChars:   300000,
 		Retry:          DefaultRetrySettings(),
@@ -116,8 +116,8 @@ func Load() (*Config, error) {
 	if cfg.PermissionMode == "" {
 		cfg.PermissionMode = "default"
 	}
-	if cfg.MaxTurns <= 0 {
-		cfg.MaxTurns = 100
+	if cfg.MaxTurns < 0 {
+		cfg.MaxTurns = 0
 	}
 	if cfg.ContextChars < 2000 {
 		cfg.ContextChars = 300000

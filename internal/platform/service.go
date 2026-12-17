@@ -16,6 +16,7 @@ type Service struct {
 	store      *Store
 	onActivity func(Activity)
 	onNotify   func(NotifyEvent)
+	onComment  func(TaskComment)
 }
 
 // NewService wraps a store.
@@ -37,29 +38,93 @@ func (s *Service) emitNotify(event NotifyEvent) {
 	}
 }
 
-// NotifyFinding emits a finding event (used by UI and agent paths alike).
+// SetCommentSink registers a listener notified whenever a task comment or milestone is recorded.
+func (s *Service) SetCommentSink(sink func(TaskComment)) {
+	s.onComment = sink
+}
+
+// PostTaskComment records an issue comment or milestone update and fans it out to connected Web/Hub sinks.
+func (s *Service) PostTaskComment(ctx context.Context, c TaskComment) (TaskComment, error) {
+	saved, err := s.store.AddTaskComment(ctx, c)
+	if err != nil {
+		return TaskComment{}, err
+	}
+	if s.onComment != nil {
+		s.onComment(saved)
+	}
+	return saved, nil
+}
+
+// NotifyFinding emits a finding event and posts a Multica-style milestone comment on the issue card.
 func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
 	taskName := finding.TaskID
+	issueKey := ""
 	if task, err := s.store.GetTask(ctx, finding.TaskID); err == nil {
 		taskName = task.Name
+		issueKey = task.IssueKey
 	}
-	title := fmt.Sprintf("发现 [%s] %s", finding.Severity, finding.Title)
+	prefix := ""
+	if issueKey != "" {
+		prefix = "[" + issueKey + "] "
+	}
+	title := fmt.Sprintf("%s发现 [%s] %s", prefix, finding.Severity, finding.Title)
 	s.emitNotify(NotifyEvent{
 		Kind: NotifyEventFinding, Title: title, Text: finding.Target, TaskID: finding.TaskID,
 		TaskName: taskName, Severity: finding.Severity, URL: finding.URL,
 	})
+	body := fmt.Sprintf("### [%s] %s\n- **Target**: `%s`\n", strings.ToUpper(finding.Severity), finding.Title, firstNonEmptyStr(finding.URL, finding.Target))
+	if finding.Impact != "" {
+		body += "- **Impact**: " + finding.Impact + "\n"
+	}
+	if finding.Reproduction != "" {
+		body += "- **Proof**: " + truncateRunes(finding.Reproduction, 280)
+	}
+	_, _ = s.PostTaskComment(ctx, TaskComment{
+		TaskID:     finding.TaskID,
+		AuthorType: "agent",
+		AuthorName: "pwnterm",
+		Kind:       "milestone",
+		Milestone:  "finding_confirmed",
+		Body:       body,
+		Metadata:   map[string]any{"findingId": finding.ID, "severity": finding.Severity},
+	})
 }
 
-// NotifyTaskDone emits a completion event.
+// NotifyTaskDone emits a completion event and records a handoff milestone comment on the issue card.
 func (s *Service) NotifyTaskDone(ctx context.Context, taskID, summary string) {
 	taskName := taskID
+	issueKey := ""
 	if task, err := s.store.GetTask(ctx, taskID); err == nil {
 		taskName = task.Name
+		issueKey = task.IssueKey
+	}
+	prefix := ""
+	if issueKey != "" {
+		prefix = "[" + issueKey + "] "
 	}
 	s.emitNotify(NotifyEvent{
-		Kind: NotifyEventTask, Title: "任务完成：" + taskName, Text: summary,
+		Kind: NotifyEventTask, Title: prefix + "任务完成：" + taskName, Text: summary,
 		TaskID: taskID, TaskName: taskName,
 	})
+	if strings.TrimSpace(summary) != "" {
+		_, _ = s.PostTaskComment(ctx, TaskComment{
+			TaskID:     taskID,
+			AuthorType: "agent",
+			AuthorName: "pwnterm",
+			Kind:       "deliverable",
+			Milestone:  "completed",
+			Body:       "### Engagement Completed\n" + strings.TrimSpace(summary),
+		})
+	}
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // NotifyApprovalRequested emits a non-blocking approval request event for IM/Webhook channels.
@@ -133,6 +198,19 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 		s.emitNotify(NotifyEvent{
 			Kind: NotifyEventReport, Title: "报告已生成：" + task.Name, Text: title,
 			TaskID: taskID, TaskName: task.Name,
+		})
+		inRev := BoardInReview
+		if task.BoardStatus == BoardInProgress || task.BoardStatus == BoardTodo {
+			_, _ = s.store.UpdateTask(ctx, task.ID, UpdateTaskInput{BoardStatus: &inRev})
+		}
+		_, _ = s.PostTaskComment(ctx, TaskComment{
+			TaskID:     task.ID,
+			AuthorType: "agent",
+			AuthorName: "pwnterm",
+			Kind:       "deliverable",
+			Milestone:  "in_review",
+			Body:       fmt.Sprintf("### Report Ready for Review (%s)\nGenerated **%s** covering **%d** verified findings across **%d** discovered assets.", strings.ToUpper(format), title, len(findings), len(assets)),
+			Metadata:   map[string]any{"reportId": report.ID, "format": format, "findingCount": len(findings)},
 		})
 	}
 	return report, err

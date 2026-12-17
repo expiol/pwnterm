@@ -1,6 +1,6 @@
 # PwnTerm
 
-**终端里的原生红队 Agent。本地 SQLite 攻击图谱、多身份越权回放、扫描输出蒸馏、断连即锁的出口代理——一个静态 Go 二进制。**
+**终端里的原生红队 Agent。本地 SQLite 攻击图谱、多身份越权回放、断连即锁的出口代理，以及按需开启的 `/remote` 任务看板、资产地图与完整证据库——一个静态 Go 二进制。**
 
 [官网 (pwnterm.sh)](https://pwnterm.sh/zh/) · [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -27,12 +27,12 @@ pwnterm
 
 ## 核心特性
 
-- **攻击图谱记忆** — 资产、身份凭证、假设、脱敏流量与漏洞证据持久化在本地 SQLite（`~/.pwnterm/platform.db`），长对话上下文压缩不丢状态。
+- **攻击图谱记忆** — 资产、身份凭证、假设、脱敏流量与漏洞证据持久化在本地 SQLite（`~/.pwnterm/platform.db`），长对话上下文压缩不丢状态，无内部硬编码轮数上限。
 - **多身份越权矩阵** — 一次调用（`traffic_replay_matrix`）即可在 `admin`、`user_b`、未登录等多角色间重放请求并对比状态码、长度与 JSON 字段差异。
 - **扫描结果蒸馏** — `subfinder`、`httpx`、`naabu`、`nuclei` 输出自动解析为结构化图谱资产，大体积原始输出归档冷存储，不刷爆上下文。
 - **出口代理硬锁定（断连熔断清空）** — 全链路锁定工具、子进程、交互会话与 MCP（可选含大模型 API）走 `socks5` / `socks5h` / `http` / `https` 代理与远端 DNS；一旦代理断连，立即掐断活动连接与子进程、清空临时目录并锁死直连出口，绝不回退本机真实 IP。
-- **全自然语言配置 & 顺滑终端交互** — 目标、代理、限速、工具安装、交互会话与 Markdown/HTML/ZIP 报告导出均可直接对话完成。终端内鼠标划选松手即复制，`Cmd`/`Ctrl`+点击（或 `Ctrl+O`）快捷打开链接与报告，运行中按 `Enter` 随时追加排队指令。
-- **20+ 模型流式 & 按需 `/remote` 远程看盘** — 默认零端口监听、零遥测。需要离开电脑时执行 `/remote`，即可一键打开本机面板或生成 TLS 1.3 二维码供手机扫码查看与审批。
+- **按需 `/remote` 安全看板、资产面与证据链** — 正常 CLI 启动零端口监听、零前端包体积负担。执行 `/remote` 时按需拉取并 SHA-256 校验 Web 工作台（`~/.pwnterm/web/`）：以 `PWN-1`、`PWN-2` 编号与父子任务管理 7 列看板并在关键节点自动汇报，直观检视**资产覆盖（主机/端口/存活接口）**与**漏洞完整证据链（原始 HTTP 请求/响应对、PoC 命令、SHA-256 证据包）**，同时支持网页双向流式查看与远程操控/审批 CLI（`[y/N/a]`）。
+- **自建云端中控（`pwnterm hub`）** — 支持在任意云服务器上运行带账密鉴权与 TLS 1.3 的中控台（甚至直接在对话中把服务器 SSH 发给 Agent 自动部署并连上）；本机或内网 `pwnterm` 通过加密反向 WebSocket（`pwn_rt_...` 令牌 + 证书指纹绑定）主动连入，操作机无需开放任何公网入站端口。
 
 ## 可选快捷面板
 
@@ -40,10 +40,11 @@ pwnterm
 
 - `/model` — 切换模型、API Key 或自定义网关（自动拉取 `/models` 模型列表）
 - `/proxy` — 锁定、查看、重连或清除出口代理，切换是否代理大模型请求
-- `/remote` — 开启本机面板或手机 TLS 1.3 扫码伴侣
-- `/board` / `/report` — 查看攻击图谱看板或导出报告
+- `/remote` — 开启本机看板与证据工作台、手机 TLS 1.3 扫码，或连接/一键部署云端 `pwnterm hub`
+- `/board` / `/report` — 查看 `PWN-N` 实时态势看板或导出 Markdown/HTML/ZIP 证据包报告
 
 脚本或 CI 单次调用：`pwnterm -p "检查 https://staging.example.com 的暴露接口与响应头"`（支持 `--proxy socks5h://127.0.0.1:1080`）。
+启动独立云端中控：`pwnterm hub --listen 0.0.0.0:8787 --admin-user admin --admin-pass "<强密码>"`。
 
 ## 开发校验
 
@@ -51,6 +52,7 @@ pwnterm
 make check   # gofmt + go vet + 全量测试
 make race    # 竞态检测
 make lint    # golangci-lint
+make web-ui  # 构建按需加载的 React Web 工作台
 ```
 
 *请仅在获得授权的目标上使用。*

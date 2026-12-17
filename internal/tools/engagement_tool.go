@@ -36,6 +36,11 @@ type EngagementConfigRequest struct {
 	AutonomousGoal     string   `json:"autonomous_goal,omitempty"`
 	Workflow           string   `json:"workflow"`
 	TaskID             string   `json:"task_id"`
+	BoardStatus        string   `json:"board_status,omitempty"`
+	ParentTask         string   `json:"parent_task,omitempty"`
+	AssigneeRuntime    string   `json:"assignee_runtime,omitempty"`
+	Comment            string   `json:"comment,omitempty"`
+	Milestone          string   `json:"milestone,omitempty"`
 	ReportFormat       string   `json:"report_format"`
 }
 
@@ -63,8 +68,8 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"start_or_update", "replace_scope", "new", "switch", "list", "report", "pause", "resume", "stop"},
-				"description": "Operation: 'start_or_update' (default: auto-create & bind task if unbound, or update goal/scope/policy/budget on active task), 'replace_scope' (overwrite scope list), 'new' (force a fresh task), 'switch' (bind existing task_id), 'list' (list saved tasks), 'report' (export markdown/html/bundle report), or 'pause'/'resume'/'stop'.",
+				"enum":        []string{"start_or_update", "replace_scope", "new", "subtask", "comment", "switch", "list", "report", "pause", "resume", "stop"},
+				"description": "Operation: 'start_or_update' (default: auto-create & bind PWN-N issue if unbound, or update goal/scope/board_status/comment on active issue), 'subtask' (create a child PWN-N sub-issue under active task or parent_task), 'comment' (post a milestone progress update onto the issue timeline), 'replace_scope', 'new', 'switch' (bind by PWN-N or task_id), 'list', 'report', or 'pause'/'resume'/'stop'.",
 			},
 			"goal": map[string]any{
 				"type":        "string",
@@ -129,7 +134,28 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			},
 			"task_id": map[string]any{
 				"type":        "string",
-				"description": "Existing task ID when action='switch'.",
+				"description": "Issue key (e.g. 'PWN-1') or task ID.",
+			},
+			"board_status": map[string]any{
+				"type":        "string",
+				"enum":        []string{"backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"},
+				"description": "Multica-aligned Kanban column for the issue (e.g. 'in_progress' when starting, 'blocked' when waiting on credentials/approval, 'in_review' when handing findings back for review, 'done' when closed).",
+			},
+			"parent_task": map[string]any{
+				"type":        "string",
+				"description": "Optional parent issue key (e.g. 'PWN-1') when decomposing a large engagement into sub-issues.",
+			},
+			"assignee_runtime": map[string]any{
+				"type":        "string",
+				"description": "Optional connected runtime ID/name to assign this issue to.",
+			},
+			"comment": map[string]any{
+				"type":        "string",
+				"description": "Markdown progress update or milestone report posted onto the PWN-N issue timeline (visible in local & cloud /remote Kanban board).",
+			},
+			"milestone": map[string]any{
+				"type":        "string",
+				"description": "Optional milestone tag for comment (e.g. 'surface_mapped', 'hypothesis_verified', 'finding_confirmed', 'blocker', 'in_review', 'completed').",
 			},
 			"report_format": map[string]any{
 				"type":        "string",
@@ -246,7 +272,7 @@ func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req 
 		}
 		var b strings.Builder
 		for _, tk := range tasks {
-			fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", tk.ID, tk.Status, tk.Name, strings.Join(tk.Scope, ", "))
+			fmt.Fprintf(&b, "- %s (%s) [%s] %s (scope: %s)\n", tk.IssueKey, tk.ID, tk.BoardStatus, tk.Name, strings.Join(tk.Scope, ", "))
 		}
 		return strings.TrimRight(b.String(), "\n"), nil
 	case "switch":
@@ -319,10 +345,32 @@ func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req 
 		if n := strings.TrimSpace(req.Name); n != "" {
 			upd.Name = &n
 		}
+		if req.BoardStatus != "" {
+			bs := req.BoardStatus
+			upd.BoardStatus = &bs
+		}
+		if req.ParentTask != "" {
+			pt := req.ParentTask
+			upd.ParentID = &pt
+		}
 		updated, uerr := store.UpdateTask(ctx, tk.ID, upd)
 		if uerr != nil {
 			return "", uerr
 		}
-		return fmt.Sprintf("Engagement %s updated · scope: %s", updated.ID, strings.Join(updated.Scope, ", ")), nil
+		if strings.TrimSpace(req.Comment) != "" {
+			kind := "comment"
+			if strings.TrimSpace(req.Milestone) != "" {
+				kind = "milestone"
+			}
+			_, _ = set.service.PostTaskComment(ctx, platform.TaskComment{
+				TaskID:     updated.ID,
+				AuthorType: "agent",
+				AuthorName: "pwnterm",
+				Kind:       kind,
+				Milestone:  strings.TrimSpace(req.Milestone),
+				Body:       req.Comment,
+			})
+		}
+		return fmt.Sprintf("Engagement %s (%s) [%s] updated · scope: %s", updated.IssueKey, updated.ID, updated.BoardStatus, strings.Join(updated.Scope, ", ")), nil
 	}
 }

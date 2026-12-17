@@ -40,7 +40,25 @@ var (
 
 	apvTaskFlag   string
 	apvStatusFlag string
+
+	hubListenFlag     string
+	hubTokenFlag      string
+	hubAdminUserFlag  string
+	hubAdminPassFlag  string
+	hubPublicURLFlag  string
+	hubTLSAutoFlag    bool
+	hubTLSCertFlag    string
+	hubTLSKeyFlag     string
+	hubAllowCIDRFlag  []string
+	hubCORSOriginFlag []string
+	hubMintRuntimeTok string
 )
+
+var hubCmd = &cobra.Command{
+	Use:   "hub",
+	Short: "Run the self-hosted Cloud Kanban, Asset/Evidence Vault, and Reverse CLI Runtime Hub",
+	RunE:  runHubCmd,
+}
 
 var daemonCmd = &cobra.Command{
 	Use:   "daemon",
@@ -222,7 +240,19 @@ func initDaemonCmds() {
 	notifyAddCmd.Flags().StringSliceVar(&notifyEventsFlag, "events", []string{"all"}, "subscribed events")
 	notifyCmd.AddCommand(notifyListCmd, notifyAddCmd, notifyRemoveCmd)
 
-	rootCmd.AddCommand(daemonCmd, steerCmd, approvalCmd, notifyCmd)
+	hubCmd.Flags().StringVar(&hubListenFlag, "listen", "0.0.0.0:8787", "HTTPS/WebSocket listen address for PwnTerm Hub")
+	hubCmd.Flags().StringVar(&hubTokenFlag, "token", "", "Master access token (env PWNTERM_DAEMON_TOKEN)")
+	hubCmd.Flags().StringVar(&hubAdminUserFlag, "admin-user", "", "Create or update admin username (env PWNTERM_HUB_ADMIN_USER)")
+	hubCmd.Flags().StringVar(&hubAdminPassFlag, "admin-pass", "", "Admin password, min 8 chars (env PWNTERM_HUB_ADMIN_PASS)")
+	hubCmd.Flags().StringVar(&hubPublicURLFlag, "public-url", "", "External HTTPS URL advertised in runtime pairing commands")
+	hubCmd.Flags().BoolVar(&hubTLSAutoFlag, "tls-auto", true, "Enable TLS 1.3 with auto-generated persistent ECDSA P-256 certificate")
+	hubCmd.Flags().StringVar(&hubTLSCertFlag, "tls-cert", "", "Path to TLS server certificate PEM")
+	hubCmd.Flags().StringVar(&hubTLSKeyFlag, "tls-key", "", "Path to TLS server private key PEM")
+	hubCmd.Flags().StringSliceVar(&hubAllowCIDRFlag, "allow-cidr", nil, "Optional source IP/CIDR allowlist")
+	hubCmd.Flags().StringSliceVar(&hubCORSOriginFlag, "cors-origin", nil, "Optional allowed CORS Origin URLs")
+	hubCmd.Flags().StringVar(&hubMintRuntimeTok, "mint-runtime-token", "", "Mint a revocable pwn_rt_... runtime connection token on startup with this name")
+
+	rootCmd.AddCommand(daemonCmd, hubCmd, steerCmd, approvalCmd, notifyCmd)
 }
 
 func runDaemonCmd(cmd *cobra.Command, args []string) error {
@@ -327,6 +357,131 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(os.Stderr, "[daemon] auto-start %s failed: %v\n", startID, err)
 			}
 		}()
+	}
+
+	return srv.Serve(ctx)
+}
+
+func runHubCmd(cmd *cobra.Command, args []string) error {
+	cfg := buildConfig()
+	app := cli.NewApp(cfg, version)
+	if err := app.Initialize(); err != nil {
+		return err
+	}
+	defer app.Shutdown()
+
+	if app.Platform() == nil {
+		return fmt.Errorf("workspace database is required for hub mode")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	store := app.Platform().Store()
+
+	adminUser := strings.TrimSpace(hubAdminUserFlag)
+	if adminUser == "" {
+		adminUser = strings.TrimSpace(os.Getenv("PWNTERM_HUB_ADMIN_USER"))
+	}
+	adminPass := strings.TrimSpace(hubAdminPassFlag)
+	if adminPass == "" {
+		adminPass = strings.TrimSpace(os.Getenv("PWNTERM_HUB_ADMIN_PASS"))
+	}
+	if adminUser != "" && adminPass != "" {
+		if _, err := store.UpsertHubUser(ctx, adminUser, adminPass, "admin"); err != nil {
+			return fmt.Errorf("configure hub admin user: %w", err)
+		}
+	}
+
+	authToken := strings.TrimSpace(hubTokenFlag)
+	if authToken == "" {
+		authToken = strings.TrimSpace(os.Getenv("PWNTERM_DAEMON_TOKEN"))
+	}
+	generatedToken := false
+	if authToken == "" && store.CountHubUsers(ctx) == 0 {
+		tok, err := daemon.GenerateRandomToken()
+		if err != nil {
+			return err
+		}
+		authToken = tok
+		generatedToken = true
+	}
+
+	bundleDir, cached := daemon.HasCachedWebBundle(version)
+	if !cached {
+		if dir, derr := daemon.EnsureWebBundle(ctx, version, func(msg string) {
+			fmt.Fprintln(os.Stderr, "  "+msg)
+		}); derr == nil {
+			bundleDir = dir
+		}
+	}
+
+	sched := orchestrator.New(orchestrator.Config{
+		Cwd:            app.Config().Cwd,
+		Platform:       app.Platform(),
+		PluginRegistry: app.PluginRegistry(),
+		SessionManager: app.SessionManager(),
+		Egress:         app.EgressGateway(),
+		ModelTargets:   app.ModelTargets,
+		RetryPolicy:    app.EffectiveRetry,
+		ExtraTools:     app.MCPTools,
+	})
+	bridge := notify.NewBridge(notify.Config{
+		Platform:       app.Platform(),
+		Controller:     sched,
+		TelegramToken:  strings.TrimSpace(os.Getenv("PWNTERM_TELEGRAM_TOKEN")),
+		TelegramChatID: strings.TrimSpace(os.Getenv("PWNTERM_TELEGRAM_CHAT_ID")),
+	})
+	app.Platform().SetNotifyHook(func(ev platform.NotifyEvent) {
+		go bridge.DispatchNotifyEvent(ctx, ev)
+	})
+
+	layout := storage.Current()
+	srv, err := daemon.New(daemon.Config{
+		ListenAddr:     hubListenFlag,
+		AuthToken:      authToken,
+		HubMode:        true,
+		WebBundleDir:   bundleDir,
+		Version:        version,
+		PublicURL:      strings.TrimSpace(hubPublicURLFlag),
+		AllowedCIDRs:   hubAllowCIDRFlag,
+		AllowedOrigins: hubCORSOriginFlag,
+		TLSCertFile:    hubTLSCertFlag,
+		TLSKeyFile:     hubTLSKeyFlag,
+		TLSAuto:        hubTLSAutoFlag && hubTLSCertFlag == "",
+		TLSAutoDir:     layout.Home + "/tls",
+		Platform:       app.Platform(),
+		Scheduler:      sched,
+		Egress:         app.EgressGateway(),
+		Sessions:       app.SessionManager(),
+		NotifyBridge:   bridge,
+	})
+	if err != nil {
+		return err
+	}
+
+	pubURL := strings.TrimSpace(hubPublicURLFlag)
+	if pubURL == "" {
+		pubURL = srv.URL()
+	}
+	fmt.Fprintf(os.Stderr, "PwnTerm Hub v%s running (Kanban + Asset/Evidence Vault + Reverse Runtime Hub)\n", version)
+	fmt.Fprintf(os.Stderr, "  Workspace URL      : %s\n", pubURL)
+	if fp := srv.CertFingerprintSHA256(); fp != "" {
+		fmt.Fprintf(os.Stderr, "  TLS 1.3 Cert SHA256: %s\n", fp)
+	}
+	if adminUser != "" && adminPass != "" {
+		fmt.Fprintf(os.Stderr, "  Admin Account      : %s (PBKDF2-SHA256 password login enabled)\n", adminUser)
+	}
+	if generatedToken {
+		fmt.Fprintf(os.Stderr, "  Access Token (save): %s\n", authToken)
+	}
+	if mintName := strings.TrimSpace(hubMintRuntimeTok); mintName != "" {
+		if _, plain, merr := store.CreateHubRuntimeToken(ctx, mintName, ""); merr == nil {
+			pinArg := ""
+			if fp := srv.CertFingerprintSHA256(); fp != "" {
+				pinArg = " --pin " + fp
+			}
+			fmt.Fprintf(os.Stderr, "  CLI Connect Cmd    : /remote connect %s %s%s\n", pubURL, plain, pinArg)
+		}
 	}
 
 	return srv.Serve(ctx)

@@ -9,6 +9,8 @@ import (
 // internal/prompt stays decoupled from internal/platform's SQLite dependency.
 type SituationInput struct {
 	TaskID           string
+	IssueKey         string
+	BoardStatus      string
 	Goal             string
 	IncludeScope     []string
 	ExcludeScope     []string
@@ -33,7 +35,14 @@ func RenderSituationBoard(in SituationInput) string {
 	}
 	var b strings.Builder
 	b.WriteString("# Live Situation Board (Authoritative World Graph)\n")
-	fmt.Fprintf(&b, "- Task: %s | Goal: %s\n", in.TaskID, in.Goal)
+	taskHeader := in.TaskID
+	if in.IssueKey != "" {
+		taskHeader = fmt.Sprintf("%s (%s)", in.IssueKey, in.TaskID)
+	}
+	if in.BoardStatus != "" {
+		taskHeader += fmt.Sprintf(" [%s]", in.BoardStatus)
+	}
+	fmt.Fprintf(&b, "- Issue: %s | Goal: %s\n", taskHeader, in.Goal)
 	if len(in.IncludeScope) > 0 {
 		fmt.Fprintf(&b, "- Authorized Include Scope: %s\n", strings.Join(in.IncludeScope, ", "))
 	}
@@ -86,8 +95,8 @@ func PlannerRoleSection(steeringDirectives []string) string {
 	b.WriteString(`# Role: Autonomous Engagement Planner
 You own the strategic investigation tree for this authorized security assessment.
 - Review the Live Situation Board, untested surfaces, registered identities, and recorded dead-ends.
-- Decompose work into concrete, bounded hypotheses using propose_hypothesis (specify domain: web | sast | infra | reverse | cloud, risk_level: L0..L3, priority: 1..100, and target_value).
-- Keep each hypothesis narrow enough for a focused worker to verify or falsify within 10-15 turns.
+- Decompose work into concrete, focused hypotheses using propose_hypothesis (specify domain: web | sast | infra | reverse | cloud, risk_level: L0..L3, priority: 1..100, and target_value).
+- Keep each hypothesis focused on one surface, vulnerability class, or trust boundary so workers can verify or falsify it cleanly.
 - Never duplicate branches already listed in Frozen Approvals or Falsified Dead-Ends.
 - When all high-value in-scope surfaces have been assessed or the engagement goal is demonstrably satisfied, call goal_met with a concise evidence-backed conclusion.`)
 	if len(steeringDirectives) > 0 {
@@ -104,7 +113,11 @@ You own the strategic investigation tree for this authorized security assessment
 func WorkerRoleSection(hypID, domain, riskLevel, title, target, rationale, sourceLoc, operatorNote string, maxTurns int) string {
 	var b strings.Builder
 	b.WriteString("# Role: Scoped Domain Worker\n")
-	fmt.Fprintf(&b, "- Assigned Hypothesis ID: %s (domain=%s, risk=%s, budget=%d turns)\n", hypID, domain, riskLevel, maxTurns)
+	if maxTurns > 0 {
+		fmt.Fprintf(&b, "- Assigned Hypothesis ID: %s (domain=%s, risk=%s, max_turns=%d)\n", hypID, domain, riskLevel, maxTurns)
+	} else {
+		fmt.Fprintf(&b, "- Assigned Hypothesis ID: %s (domain=%s, risk=%s)\n", hypID, domain, riskLevel)
+	}
 	fmt.Fprintf(&b, "- Objective: %s\n", title)
 	if target != "" {
 		fmt.Fprintf(&b, "- Target Surface: %s\n", target)
