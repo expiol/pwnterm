@@ -9,7 +9,7 @@
 [![npm](https://img.shields.io/npm/v/pwnterm?style=flat-square)](https://www.npmjs.com/package/pwnterm)
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
 
-![PwnTerm interactive CLI demo](docs/assets/pwnterm-demo.gif)
+![PwnTerm interactive CLI demo](docs/assets/pwnterm-demo-a74221d768c9.gif)
 
 ## Install & Run
 
