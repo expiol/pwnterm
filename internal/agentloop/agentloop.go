@@ -71,16 +71,18 @@ type ModelCaller interface {
 // nil. Hosts use it to stream text deltas to a UI and to observe/announce tool
 // calls as they arrive.
 type TurnSink struct {
+	OnThinking func(text string)
 	OnText     func(text string)
 	OnToolCall func(block api.ContentBlock)
 }
 
 // TurnResult is the accumulated output of a single model turn.
 type TurnResult struct {
+	Thinking   string
 	Text       string
 	ToolBlocks []api.ContentBlock
 	StopReason string
-	// Response is populated for non-streaming turns and nil for streaming ones.
+	// Response carries the assembled MessageResponse for both streaming and non-streaming turns.
 	Response *api.MessageResponse
 }
 
@@ -97,11 +99,21 @@ func RunModelTurn(ctx context.Context, caller ModelCaller, req api.MessageReques
 }
 
 func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRequest, sink TurnSink) (TurnResult, error) {
+	var thinking strings.Builder
 	var text strings.Builder
 	var toolBlocks []api.ContentBlock
+	var usage api.Usage
 	stopReason := ""
 	err := caller.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
 		switch chunk.Type {
+		case "thinking_delta":
+			if chunk.Text == "" {
+				return nil
+			}
+			thinking.WriteString(chunk.Text)
+			if sink.OnThinking != nil {
+				sink.OnThinking(chunk.Text)
+			}
 		case "text_delta":
 			if chunk.Text == "" {
 				return nil
@@ -122,6 +134,21 @@ func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRe
 			if sink.OnToolCall != nil {
 				sink.OnToolCall(block)
 			}
+		case "usage":
+			if chunk.Usage != nil {
+				if chunk.Usage.InputTokens > 0 {
+					usage.InputTokens = chunk.Usage.InputTokens
+				}
+				if chunk.Usage.OutputTokens > 0 {
+					usage.OutputTokens = chunk.Usage.OutputTokens
+				}
+				if chunk.Usage.CacheCreationInputTokens > 0 {
+					usage.CacheCreationInputTokens = chunk.Usage.CacheCreationInputTokens
+				}
+				if chunk.Usage.CacheReadInputTokens > 0 {
+					usage.CacheReadInputTokens = chunk.Usage.CacheReadInputTokens
+				}
+			}
 		case "stop":
 			if chunk.StopReason != "" {
 				stopReason = chunk.StopReason
@@ -129,7 +156,43 @@ func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRe
 		}
 		return nil
 	})
-	return TurnResult{Text: text.String(), ToolBlocks: toolBlocks, StopReason: stopReason}, err
+	if err != nil {
+		return TurnResult{}, err
+	}
+	thinkingStr := thinking.String()
+	textStr := text.String()
+	var content []api.ContentBlock
+	if thinkingStr != "" {
+		content = append(content, api.ContentBlock{Type: "thinking", Thinking: thinkingStr})
+	}
+	if textStr != "" {
+		content = append(content, api.ContentBlock{Type: "text", Text: textStr})
+	}
+	content = append(content, toolBlocks...)
+	if stopReason == "" {
+		if len(toolBlocks) > 0 {
+			stopReason = "tool_use"
+		} else {
+			stopReason = "end_turn"
+		}
+	}
+	if usage.OutputTokens == 0 && (len(thinkingStr) > 0 || len(textStr) > 0) {
+		usage.OutputTokens = (len(thinkingStr)+len(textStr))/4 + 1
+	}
+	resp := &api.MessageResponse{
+		Role:       "assistant",
+		Model:      req.Model,
+		Content:    content,
+		StopReason: stopReason,
+		Usage:      usage,
+	}
+	return TurnResult{
+		Thinking:   thinkingStr,
+		Text:       textStr,
+		ToolBlocks: toolBlocks,
+		StopReason: stopReason,
+		Response:   resp,
+	}, nil
 }
 
 func runBlockingTurn(ctx context.Context, caller ModelCaller, req api.MessageRequest, sink TurnSink) (TurnResult, error) {
@@ -140,9 +203,18 @@ func runBlockingTurn(ctx context.Context, caller ModelCaller, req api.MessageReq
 	result := TurnResult{Response: response}
 	if response != nil {
 		result.StopReason = response.StopReason
+		var thinking strings.Builder
 		var text strings.Builder
 		for _, block := range response.Content {
 			switch block.Type {
+			case "thinking":
+				if block.Thinking == "" {
+					continue
+				}
+				thinking.WriteString(block.Thinking)
+				if sink.OnThinking != nil {
+					sink.OnThinking(block.Thinking)
+				}
 			case "text":
 				if block.Text == "" {
 					continue
@@ -158,6 +230,7 @@ func runBlockingTurn(ctx context.Context, caller ModelCaller, req api.MessageReq
 				}
 			}
 		}
+		result.Thinking = thinking.String()
 		result.Text = text.String()
 	}
 	return result, nil

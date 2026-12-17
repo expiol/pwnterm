@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	internalapi "github.com/expiol/pwnterm/internal/services/api"
 )
@@ -80,6 +81,12 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 	err := p.streamEvents(ctx, req, func(event StreamEvent) error {
 		switch event.Type {
 		case "message_start":
+			if event.Message != nil && (event.Message.Usage.InputTokens > 0 || event.Message.Usage.OutputTokens > 0) {
+				u := event.Message.Usage
+				if err := onChunk(StreamChunk{Type: "usage", Role: "assistant", Usage: &u}); err != nil {
+					return err
+				}
+			}
 			return onChunk(StreamChunk{Type: "start", Role: "assistant"})
 		case "content_block_start":
 			if event.ContentBlock != nil && event.ContentBlock.Type == "tool_use" {
@@ -88,6 +95,9 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 		case "content_block_delta":
 			if event.Delta == nil {
 				return nil
+			}
+			if event.Delta.Thinking != "" {
+				return onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: event.Delta.Thinking})
 			}
 			if event.Delta.Text != "" {
 				return onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: event.Delta.Text})
@@ -98,6 +108,12 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 		case "content_block_stop":
 			return tools.emit(event.Index, onChunk)
 		case "message_delta":
+			if event.Usage != nil && (event.Usage.InputTokens > 0 || event.Usage.OutputTokens > 0) {
+				u := *event.Usage
+				if err := onChunk(StreamChunk{Type: "usage", Role: "assistant", Usage: &u}); err != nil {
+					return err
+				}
+			}
 			if event.Delta != nil && event.Delta.StopReason != "" {
 				if err := tools.flushAll(onChunk); err != nil {
 					return err
@@ -133,6 +149,46 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 		return formatAPIError("Anthropic", err)
 	}
 	defer resp.Body.Close()
+
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
+		var single MessageResponse
+		if err := json.NewDecoder(resp.Body).Decode(&single); err != nil {
+			return fmt.Errorf("failed to decode non-stream JSON fallback: %w", err)
+		}
+		if err := onEvent(StreamEvent{Type: "message_start", Message: &single}); err != nil {
+			return err
+		}
+		for idx, block := range single.Content {
+			cb := block
+			switch block.Type {
+			case "thinking":
+				if block.Thinking != "" {
+					if err := onEvent(StreamEvent{Type: "content_block_delta", Index: idx, Delta: &EventDelta{Type: "thinking_delta", Thinking: block.Thinking}}); err != nil {
+						return err
+					}
+				}
+			case "text":
+				if block.Text != "" {
+					if err := onEvent(StreamEvent{Type: "content_block_delta", Index: idx, Delta: &EventDelta{Type: "text_delta", Text: block.Text}}); err != nil {
+						return err
+					}
+				}
+			case "tool_use":
+				if err := onEvent(StreamEvent{Type: "content_block_start", Index: idx, ContentBlock: &cb}); err != nil {
+					return err
+				}
+				if len(block.Input) > 0 {
+					if err := onEvent(StreamEvent{Type: "content_block_delta", Index: idx, Delta: &EventDelta{PartialJSON: string(block.Input)}}); err != nil {
+						return err
+					}
+				}
+				if err := onEvent(StreamEvent{Type: "content_block_stop", Index: idx}); err != nil {
+					return err
+				}
+			}
+		}
+		return onEvent(StreamEvent{Type: "message_delta", Delta: &EventDelta{StopReason: single.StopReason}})
+	}
 
 	return internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
 		var event StreamEvent

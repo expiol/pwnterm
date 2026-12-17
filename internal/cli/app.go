@@ -474,6 +474,7 @@ func (a *App) rebuildEngine() error {
 		ModelTargets:       a.buildModelTargets(),
 		RetryPolicy:        a.retryPolicy(),
 		DynamicSections:    a.dynamicPromptSections,
+		Streaming:          true,
 		GetAppState: func() *types.AppState {
 			appState := &types.AppState{MainLoopModel: a.effective.Model}
 			if a.permissionManager != nil {

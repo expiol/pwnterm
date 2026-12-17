@@ -320,28 +320,33 @@ func (a *App) readInteractiveLine() (string, error) {
 }
 
 type lineEditor struct {
-	app         *App
-	out         io.Writer
-	prompt      string
-	placeholder string
-	width       int
-	height      int
-	color       bool
-	keys        *keyReader
-	buf         []rune
-	cursor      int
-	sel         int
-	menu        []slashMenuItem
-	suppress    bool
-	historyIdx  int
-	historyText string
-	searchTerm  string
-	searchIdx   int
-	searching   bool
-	drawn       bool
-	busy        bool
-	busyFrame   int
-	queued      []string
+	app            *App
+	out            io.Writer
+	prompt         string
+	placeholder    string
+	width          int
+	height         int
+	color          bool
+	keys           *keyReader
+	buf            []rune
+	cursor         int
+	sel            int
+	menu           []slashMenuItem
+	suppress       bool
+	historyIdx     int
+	historyText    string
+	searchTerm     string
+	searchIdx      int
+	searching      bool
+	drawn          bool
+	drawnCursorRow int
+	busy           bool
+	busyFrame      int
+	busyStart      time.Time
+	busyStatus     string
+	busyDetail     string
+	liveStreamLine string
+	queued         []string
 }
 
 type editorAction struct {
@@ -626,6 +631,7 @@ func (e *lineEditor) finish(final bool) {
 		fmt.Fprint(e.out, "\r\n")
 	}
 	e.drawn = false
+	e.drawnCursorRow = 0
 }
 
 // clearForOutput removes the composer block so normal output can be printed at
@@ -636,6 +642,7 @@ func (e *lineEditor) clearForOutput() {
 	}
 	fmt.Fprint(e.out, "\r\x1b[J")
 	e.drawn = false
+	e.drawnCursorRow = 0
 }
 
 // composerPrompt builds the framed input area: a top rule plus the ❯ prompt.
@@ -749,10 +756,17 @@ func (e *lineEditor) moveToPromptStart() {
 	if !e.drawn {
 		return
 	}
-	rows, cursorRow, _ := e.layoutBuffer()
-	_ = rows
-	if up := cursorRow + e.promptLineCount() - 1; up > 0 {
-		fmt.Fprintf(e.out, "\x1b[%dA", up)
+	if e.drawnCursorRow > 0 {
+		fmt.Fprintf(e.out, "\x1b[%dA", e.drawnCursorRow)
+	}
+}
+
+func (e *lineEditor) moveToPromptStartBuf(b *strings.Builder) {
+	if !e.drawn {
+		return
+	}
+	if e.drawnCursorRow > 0 {
+		fmt.Fprintf(b, "\x1b[%dA", e.drawnCursorRow)
 	}
 }
 
@@ -830,11 +844,81 @@ func (e *lineEditor) layoutBuffer() (rows []string, cursorRow, cursorCol int) {
 	return rows, cursorRow, cursorCol
 }
 
+func (e *lineEditor) formatBusyBanner() string {
+	frame := spinnerFrames[e.busyFrame%len(spinnerFrames)]
+	wave := pulseWaves[e.busyFrame%len(pulseWaves)]
+	status := strings.TrimSpace(e.busyStatus)
+	if status == "" {
+		status = "Thinking…"
+	}
+	elapsedStr := ""
+	if !e.busyStart.IsZero() {
+		elapsedStr = fmt.Sprintf("%.1fs", time.Since(e.busyStart).Seconds())
+	}
+	detail := strings.TrimSpace(oneLine(e.busyDetail))
+	maxDetail := e.width - displayWidth(status) - 24
+	if maxDetail < 12 {
+		detail = ""
+	} else if displayWidth(detail) > maxDetail {
+		detail = fitDisplay(detail, maxDetail)
+	}
+
+	if !e.color {
+		line := fmt.Sprintf("  %s %s %s", frame, status, wave)
+		if elapsedStr != "" {
+			line += " · " + elapsedStr
+		}
+		if detail != "" {
+			line += " · " + detail
+		}
+		return truncateRunes(line, maxInt(16, e.width-2))
+	}
+
+	spinColor := ansiCyan
+	if (e.busyFrame/3)%2 == 1 {
+		spinColor = ansiMagenta
+	}
+	var b strings.Builder
+	b.WriteString("  ")
+	b.WriteString(e.style(spinColor+ansiBold, frame))
+	b.WriteString(" ")
+	b.WriteString(e.style(ansiBold+ansiCyan, status))
+	b.WriteString(" ")
+	b.WriteString(e.style(spinColor, wave))
+	if elapsedStr != "" {
+		b.WriteString(e.style(ansiGray, " · "+elapsedStr))
+	}
+	if detail != "" {
+		b.WriteString(e.style(ansiGray, " — "+detail))
+	}
+	return b.String()
+}
+
 func (e *lineEditor) render() {
-	e.moveToPromptStart()
-	fmt.Fprint(e.out, "\r\x1b[J")
+	var b strings.Builder
+	e.moveToPromptStartBuf(&b)
+	b.WriteString("\r\x1b[J")
 	e.drawn = true
-	fmt.Fprint(e.out, e.prompt)
+
+	headerLines := 0
+	if e.busy {
+		if strings.TrimSpace(e.liveStreamLine) != "" {
+			cursorGlyph := "▍"
+			if e.color {
+				if (e.busyFrame/4)%2 == 0 {
+					cursorGlyph = e.style(ansiCyan+ansiBold, "▍")
+				} else {
+					cursorGlyph = e.style(ansiGray, "▍")
+				}
+			}
+			b.WriteString(e.liveStreamLine + cursorGlyph + "\r\n")
+			headerLines++
+		}
+		b.WriteString(e.formatBusyBanner() + "\r\n")
+		headerLines++
+	}
+
+	b.WriteString(e.prompt)
 	rows, cursorRow, cursorCol := e.layoutBuffer()
 	if len(e.buf) == 0 {
 		placeholder := e.placeholder
@@ -848,12 +932,12 @@ func (e *lineEditor) render() {
 		if maxPlaceholder < 8 {
 			maxPlaceholder = 8
 		}
-		fmt.Fprint(e.out, e.style(ansiDim+ansiGray, truncateRunes(placeholder, maxPlaceholder)))
+		b.WriteString(e.style(ansiDim+ansiGray, truncateRunes(placeholder, maxPlaceholder)))
 	} else {
-		fmt.Fprint(e.out, rows[0])
+		b.WriteString(rows[0])
 		cont := strings.Repeat(" ", e.inputPrefixWidth())
 		for i := 1; i < len(rows); i++ {
-			fmt.Fprint(e.out, "\r\n", cont, rows[i])
+			b.WriteString("\r\n" + cont + rows[i])
 		}
 	}
 	lines := 0
@@ -888,7 +972,7 @@ func (e *lineEditor) render() {
 			} else {
 				label = e.style(ansiGray, label)
 			}
-			fmt.Fprint(e.out, "\r\n\x1b[2K", prefix, label)
+			b.WriteString("\r\n\x1b[2K" + prefix + label)
 			lines++
 		}
 		verb := "Enter run"
@@ -901,12 +985,12 @@ func (e *lineEditor) render() {
 		maxQueued := 3
 		for i, queued := range e.queued {
 			if i >= maxQueued {
-				fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, fmt.Sprintf("  … +%d more queued", len(e.queued)-maxQueued)))
+				b.WriteString("\r\n\x1b[2K" + e.style(ansiGray, fmt.Sprintf("  … +%d more queued", len(e.queued)-maxQueued)))
 				lines++
 				break
 			}
 			text := "  ↳ queued: " + oneLine(queued)
-			fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, truncateRunes(text, e.width-2)))
+			b.WriteString("\r\n\x1b[2K" + e.style(ansiGray, truncateRunes(text, e.width-2)))
 			lines++
 		}
 	}
@@ -917,7 +1001,7 @@ func (e *lineEditor) render() {
 	if ruleWidth < 10 {
 		ruleWidth = 10
 	}
-	fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, strings.Repeat("─", ruleWidth)))
+	b.WriteString("\r\n\x1b[2K" + e.style(ansiGray, strings.Repeat("─", ruleWidth)))
 	lines++
 	footer := menuFooter
 	if footer == "" {
@@ -940,20 +1024,19 @@ func (e *lineEditor) render() {
 			}
 		}
 	}
-	fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, truncateRunes(footer, e.width-2)))
+	b.WriteString("\r\n\x1b[2K" + e.style(ansiGray, truncateRunes(footer, e.width-2)))
 	lines++
 	if lines > 0 {
-		fmt.Fprintf(e.out, "\x1b[%dA", lines)
+		fmt.Fprintf(&b, "\x1b[%dA", lines)
 	}
 	if extra := len(rows) - 1 - cursorRow; extra > 0 {
-		fmt.Fprintf(e.out, "\x1b[%dA", extra)
+		fmt.Fprintf(&b, "\x1b[%dA", extra)
 	}
-	e.position(e.inputPrefixWidth() + cursorCol)
-}
-
-func (e *lineEditor) position(col int) {
-	fmt.Fprint(e.out, "\r")
+	b.WriteString("\r")
+	col := e.inputPrefixWidth() + cursorCol
 	if col > 0 {
-		fmt.Fprintf(e.out, "\x1b[%dC", col)
+		fmt.Fprintf(&b, "\x1b[%dC", col)
 	}
+	e.drawnCursorRow = headerLines + (e.promptLineCount() - 1) + cursorRow
+	fmt.Fprint(e.out, b.String())
 }

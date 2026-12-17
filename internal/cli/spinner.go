@@ -10,11 +10,15 @@ import (
 )
 
 // spinner renders a transient status line to stderr while waiting for the
-// model or a tool batch. It never runs when stderr is not a terminal (or when
-// PWNTERM_NO_SPINNER=1), so piped logs, JSON mode and tests stay clean.
+// model, thinking tokens, or a tool batch. It never runs when stderr is not a
+// terminal (or when PWNTERM_NO_SPINNER=1), so piped logs, JSON mode and tests
+// stay clean.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+var pulseWaves = []string{"•∙∙∙", "∙•∙∙", "∙∙•∙", "∙∙∙•", "∙∙•∙", "∙•∙∙"}
 
 type spinner struct {
+	mu       sync.Mutex
+	message  string
 	stopOnce sync.Once
 	stop     chan struct{}
 	done     chan struct{}
@@ -40,35 +44,60 @@ func startSpinner(out io.Writer, color bool, message string) *spinner {
 		return &spinner{}
 	}
 	s := &spinner{
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
+		message: message,
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
 	}
-	frames := spinnerFrames
+	started := time.Now()
 	prefix := "\r\x1b[2K"
-	styled := func(frame, msg string) string {
+	styled := func(idx int, msg string, elapsed time.Duration) string {
+		frame := spinnerFrames[idx%len(spinnerFrames)]
+		wave := pulseWaves[idx%len(pulseWaves)]
+		sec := fmt.Sprintf("%.1fs", elapsed.Seconds())
 		if color {
-			return prefix + ansiCyan + frame + ansiReset + " " + ansiDim + msg + ansiReset
+			spinColor := ansiCyan
+			if (idx/3)%2 == 1 {
+				spinColor = ansiMagenta
+			}
+			return fmt.Sprintf("%s%s%s%s %s%s%s %s%s · %s%s",
+				prefix,
+				spinColor+ansiBold, frame, ansiReset,
+				ansiBold, msg, ansiReset,
+				ansiGray, wave, sec, ansiReset,
+			)
 		}
-		return prefix + frame + " " + msg
+		return fmt.Sprintf("%s%s %s (%s)", prefix, frame, msg, sec)
 	}
 	go func() {
 		defer close(s.done)
-		ticker := time.NewTicker(90 * time.Millisecond)
+		ticker := time.NewTicker(80 * time.Millisecond)
 		defer ticker.Stop()
 		idx := 0
-		fmt.Fprint(out, styled(frames[0], message))
+		fmt.Fprint(out, styled(0, message, 0))
 		for {
 			select {
 			case <-s.stop:
 				fmt.Fprint(out, "\r\x1b[2K")
 				return
 			case <-ticker.C:
-				idx = (idx + 1) % len(frames)
-				fmt.Fprint(out, styled(frames[idx], message))
+				idx++
+				s.mu.Lock()
+				msg := s.message
+				s.mu.Unlock()
+				fmt.Fprint(out, styled(idx, msg, time.Since(started)))
 			}
 		}
 	}()
 	return s
+}
+
+func (s *spinner) SetMessage(msg string) {
+	if s == nil || s.stop == nil {
+		return
+	}
+	s.mu.Lock()
+	s.message = msg
+	s.mu.Unlock()
 }
 
 func (s *spinner) Stop() {
