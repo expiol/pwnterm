@@ -46,9 +46,10 @@ var configShowCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		prov, mod := resolveProviderAndModelFlags(providerFlag, modelFlag)
 		eff := cfg.Resolve(settings.Overrides{
-			Profile: profileFlag, Provider: providerFlag, BaseURL: baseURLFlag,
-			APIKey: apiKeyFlag, Model: modelFlag, PromptStyle: promptFlag,
+			Profile: profileFlag, Provider: prov, BaseURL: baseURLFlag,
+			APIKey: apiKeyFlag, Model: mod, PromptStyle: promptFlag,
 			ContextChars: contextFlag,
 		})
 		fmt.Printf("config file : %s\n", storage.Current().CLIConfigFile)

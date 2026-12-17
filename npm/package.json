@@ -1,7 +1,7 @@
 {
   "name": "autopentest-go",
-  "version": "3.4.1",
-  "description": "Autonomous red-team CLI agent with in-session provider setup, message queueing, provider fallback, retry and MCP support",
+  "version": "4.0.0",
+  "description": "Security-native CLI red-team harness with egress scope proxy, attack-graph world state, multi-identity replay matrix, output distillers and optional TLS 1.3 remote viewer",
   "bin": {
     "autopentest": "bin/autopentest.js"
   },

@@ -57,6 +57,7 @@ type tuiSession struct {
 	exiting           bool
 	canceling         bool
 	interruptedNotice bool
+	autoOnboard       bool
 	cancel            context.CancelFunc
 	events            <-chan any
 	queue             []string
@@ -108,9 +109,10 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 	u.err = errOut
 	u.color = colorEnabled(os.Stdout)
 	s := &tuiSession{
-		app: a,
-		u:   u,
-		out: out,
+		app:         a,
+		u:           u,
+		out:         out,
+		autoOnboard: strings.TrimSpace(os.Getenv("AUTOPENTEST_NO_ONBOARD")) == "" && strings.TrimSpace(initialPrompt) == "" && a.NeedsSetup(),
 	}
 	s.ed = &lineEditor{
 		app:         a,
@@ -157,6 +159,17 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 	}()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	if s.autoOnboard && s.app.NeedsSetup() {
+		s.autoOnboard = false
+		if selected, picked := s.pickPageWithSpec(s.app.onboardingPickerSpec()); picked && selected != "" {
+			if s.executeLine(selected) {
+				s.shutdown()
+				return nil
+			}
+		} else {
+			fmt.Fprintln(s.out, s.u.gray("Setup skipped — type /model anytime to connect a model."))
+		}
+	}
 	s.render()
 	if strings.TrimSpace(initialPrompt) != "" {
 		if s.executeLine(initialPrompt) {
@@ -404,6 +417,10 @@ func (s *tuiSession) pickPage(cmd string) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	return s.pickPageWithSpec(spec)
+}
+
+func (s *tuiSession) pickPageWithSpec(spec pickerSpec) (string, bool) {
 	page := newPickerPage(spec, s.ed.width, s.ed.height, s.u.color, s.out)
 	fmt.Fprint(s.out, "\x1b[?1049h")
 	selected := ""
@@ -480,6 +497,25 @@ func (s *tuiSession) startTurn(prompt string) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return
+	}
+	if s.app.NeedsSetup() {
+		s.printAbove(func() {
+			fmt.Fprintln(s.out, s.u.yellow("⚠ No model connected yet — select a model to continue:"))
+		})
+		selected, picked := s.pickPageWithSpec(s.app.onboardingPickerSpec())
+		if !picked || selected == "" {
+			s.printAbove(func() {
+				fmt.Fprintln(s.out, s.u.gray("Canceled — type /model when ready to connect."))
+			})
+			return
+		}
+		if s.executeLine(selected) {
+			s.shutdown()
+			return
+		}
+		if s.app.NeedsSetup() {
+			return
+		}
 	}
 	s.printAbove(func() {
 		fmt.Fprintf(s.out, "%s %s\n", s.u.bold(s.u.cyan("❯")), prompt)

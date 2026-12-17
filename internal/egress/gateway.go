@@ -235,7 +235,7 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 	taskID, policy, enforce, err := g.resolvePolicy(ctx)
 	if err != nil {
 		g.recordBlock(taskID, targetForScope, "policy resolution error: "+err.Error(), false)
-		return nil, taskID, fmt.Errorf("%w: %v", ErrScopeDenied, err)
+		return nil, taskID, fmt.Errorf("%w: %w", ErrScopeDenied, err)
 	}
 
 	host, port, splitErr := net.SplitHostPort(hostPort)

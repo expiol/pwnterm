@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	providerpkg "autopentest-go/internal/provider"
+	"autopentest-go/internal/storage"
 )
 
 // pickerItem is one selectable row in a full-screen picker page.
@@ -360,56 +361,176 @@ func (a *App) pickerSpecFor(cmd string) (pickerSpec, bool) {
 	return pickerSpec{}, false
 }
 
+// orderedCatalogProviders puts the most commonly chosen providers at the top
+// of onboarding and unified /model lists while preserving every catalog entry.
+func orderedCatalogProviders() []providerpkg.Spec {
+	priority := []string{"deepseek", "anthropic", "openai", "ollama", "moonshot", "dashscope", "zhipu", "gemini", "openrouter"}
+	all := providerpkg.All()
+	byID := make(map[string]providerpkg.Spec, len(all))
+	for _, s := range all {
+		byID[s.ID] = s
+	}
+	seen := make(map[string]bool, len(all))
+	out := make([]providerpkg.Spec, 0, len(all))
+	for _, id := range priority {
+		if s, ok := byID[id]; ok && !seen[id] {
+			seen[id] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range all {
+		if !seen[s.ID] {
+			seen[s.ID] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (a *App) modelPickerItems(includeBareCurrent bool) []pickerItem {
+	activeProv := providerpkg.NormalizeID(a.activeProviderID())
+	unconfigured := a.NeedsSetup()
+	items := make([]pickerItem, 0, 36)
+	seen := map[string]bool{}
+
+	add := func(val, label, detail, exec string, active bool) {
+		key := strings.ToLower(strings.TrimSpace(val))
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		items = append(items, pickerItem{
+			Value:   val,
+			Label:   label,
+			Detail:  detail,
+			Execute: exec,
+			Active:  active,
+		})
+	}
+
+	// 1. Current active provider's models (for fast 1-keystroke model switching
+	// without re-specifying provider, preserving custom BaseURLs).
+	if includeBareCurrent && !unconfigured {
+		cat := providerpkg.Classify(activeProv, a.effective.BaseURL, a.effective.Model)
+		if spec, ok := providerpkg.Lookup(activeProv); ok {
+			for _, model := range spec.Models {
+				add(
+					model,
+					model,
+					fmt.Sprintf("%s · %s · prompt %s", activeProv, cat, providerpkg.PromptStyleForCategory(cat)),
+					"/model "+model,
+					strings.EqualFold(model, a.effective.Model),
+				)
+			}
+		}
+		add(
+			a.effective.Model,
+			a.effective.Model,
+			fmt.Sprintf("%s · current effective model", activeProv),
+			"/model "+a.effective.Model,
+			true,
+		)
+	}
+
+	// 2. Saved profiles (when multiple profiles exist, e.g. work vs local).
+	if a.settings != nil && len(a.settings.Profiles) > 1 {
+		for _, name := range a.settings.ProfileNames() {
+			p := a.settings.Profiles[name]
+			prov := p.ProviderID
+			if prov == "" {
+				prov = p.Provider
+			}
+			add(
+				"profile:"+name,
+				"profile: "+name,
+				fmt.Sprintf("saved profile · %s / %s @ %s", prov, p.Model, p.BaseURL),
+				"/model use "+name,
+				name == a.settings.ActiveProfile && !unconfigured,
+			)
+		}
+	}
+
+	// 3. Cross-provider catalog models (<provider>/<model>). Selecting an
+	// unconfigured provider automatically prompts for its API key and saves it.
+	for _, spec := range orderedCatalogProviders() {
+		if includeBareCurrent && !unconfigured && spec.ID == activeProv {
+			continue
+		}
+		_, ready := a.providerCredentialStatus(spec.ID)
+		credHint := ""
+		switch {
+		case spec.KeyOptional:
+			credHint = "no key needed"
+		case ready:
+			credHint = "✓ key ready"
+		case spec.KeyEnv != "":
+			credHint = "key " + spec.KeyEnv
+		default:
+			credHint = "prompts for key"
+		}
+		promptStyle := providerpkg.PromptStyleForCategory(spec.Category)
+		for i, model := range spec.Models {
+			val := spec.ID + "/" + model
+			badge := fmt.Sprintf("[%s] %s · %s · %s", spec.Category, spec.Name, credHint, promptStyle)
+			if unconfigured && spec.ID == "deepseek" && i == 0 {
+				badge = "★ recommended · " + badge
+			}
+			isActive := !unconfigured && spec.ID == activeProv && strings.EqualFold(model, a.effective.Model)
+			add(val, val, badge, "/model "+val, isActive)
+		}
+	}
+
+	// 4. Custom OpenAI/Anthropic-compatible endpoint wizard.
+	add(
+		"custom",
+		"custom",
+		"[custom] OpenAI/Anthropic-compatible endpoint · asks base URL, model & key",
+		"/model custom",
+		!unconfigured && activeProv == "custom",
+	)
+	return items
+}
+
 func (a *App) modelPickerSpec() pickerSpec {
 	providerID := a.activeProviderID()
 	category := providerpkg.Classify(providerID, a.effective.BaseURL, a.effective.Model)
 	profile, _, endpoint, style := a.activeDisplay()
 	profileText := profile
 	if strings.TrimSpace(profileText) == "" {
-		profileText = "no profile (using current effective settings)"
+		profileText = "no profile"
 	}
-	items := make([]pickerItem, 0, 8)
-	seen := map[string]bool{}
-	add := func(model, detail string) {
-		model = strings.TrimSpace(model)
-		if model == "" || seen[model] {
-			return
-		}
-		seen[model] = true
-		items = append(items, pickerItem{
-			Value:   model,
-			Label:   model,
-			Detail:  detail,
-			Execute: "/model " + model,
-			Active:  strings.EqualFold(model, a.effective.Model),
-		})
+	subtitle := fmt.Sprintf("Active    %s / %s · %s · %s", providerID, a.effective.Model, category, style)
+	if a.NeedsSetup() {
+		subtitle = "Status    not connected — pick any model below to configure API key & start"
 	}
-	spec, ok := providerpkg.Lookup(providerID)
-	if ok {
-		for _, model := range spec.Models {
-			add(model, providerID+" · "+string(category)+" · default prompt "+providerpkg.PromptStyleForCategory(category))
-		}
-	}
-	for _, name := range a.settings.ProfileNames() {
-		p := a.settings.Profiles[name]
-		if providerpkg.NormalizeID(p.ProviderID) == providerpkg.NormalizeID(providerID) || providerpkg.NormalizeID(p.Provider) == providerpkg.NormalizeID(providerID) {
-			add(p.Model, "from profile "+name+" · "+providerID)
-		}
-	}
-	add(a.effective.Model, "current effective model")
 	return pickerSpec{
 		Title:    "Model picker",
-		Subtitle: fmt.Sprintf("Provider  %s · %s · %s", providerID, category, style),
+		Subtitle: subtitle,
 		Context: []string{
 			"Endpoint  " + endpoint,
 			"Profile   " + profileText,
-			"Scope     model only — use /provider for endpoint, API key and profile setup",
+			"Scope     model, provider, API key & saved profiles (type provider or model to filter)",
 		},
-		Items:       items,
-		EmptyText:   "No catalog models for this provider; type a model ID and press Enter.",
+		Items:       a.modelPickerItems(true),
+		EmptyText:   "No catalog models matched; press Enter to use your typed model ID.",
 		AllowCustom: true,
 		CustomLabel: func(filter string) string { return "Use custom model \"" + filter + "\"" },
 		CustomExec:  func(filter string) string { return "/model " + filter },
+	}
+}
+
+func (a *App) onboardingPickerSpec() pickerSpec {
+	cfgFile := storage.Current().CLIConfigFile
+	return pickerSpec{
+		Title:    "Welcome to AutoPentest Go — Connect a Model",
+		Subtitle: "Pick a model to get started · Enter to connect · Esc to skip for now",
+		Context: []string{
+			"Credentials save locally to " + cfgFile + " (mode 0600)",
+			"Tip: type 'deepseek', 'claude', 'gpt', 'ollama' or 'custom' to filter; use /model anytime later",
+		},
+		Items:       a.modelPickerItems(false),
+		EmptyText:   "No providers matched; type 'custom' for a custom OpenAI/Anthropic endpoint.",
+		AllowCustom: false,
 	}
 }
 

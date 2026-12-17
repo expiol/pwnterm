@@ -1,31 +1,35 @@
 # AutoPentest Go — Architecture
 
-## Goals of the 3.0 refactor
+## Goals of the 4.0 Security-Native Harness architecture
 
-1. **Pure CLI.** The Wails desktop app, its Vue frontend, the desktop service
-   layer, the desktop-only memory subsystem and the traffic-capture shell have
-   been removed. One Cobra binary owns the product surface.
-2. **Red-team automation, not a generic coding assistant.** The runtime keeps an
-   engagement workspace (task, scope, assets, findings, evidence, reports) and
-   drives real security tools through a small set of workspace-aware tools.
-3. **Embedded tool adapters.** A catalog of 40 common red-team tools ships inside
-   the binary with install recipes, verification commands, usage patterns and
-   operating guidance. Adapters can be installed manually (`autopentest tools
-   install`) or selected by the model during a conversation.
-4. **Three provider-tiered prompt templates.** Local/unrestricted models get an
-   aggressive offensive-operator prompt; China/regional providers get a relaxed
-   prompt with light safeguards; GPT/Claude/global hosted models get a guarded
-   prompt with authorization framing, approval gates, scope discipline,
-   conservative rates, evidence preservation and redaction.
-5. **In-session configuration and resilience.** Typing `/provider` inside the
-   interactive CLI opens the full-screen provider page and saves a 0600 profile,
-   while `/model` opens a separate model-only page; bare `autopentest` starts the
-   session immediately without a separate setup wizard.
-   Runtime calls use pi-style retry classification/backoff plus ordered profile
-   fallback.
-6. **Boring dependencies.** Only `cobra`, `go-sqlite3`, `doublestar`,
-   `gorilla/websocket` (MCP WebSocket transport) and `golang.org/x/term` (raw
-   terminal input for the slash palette) remain.
+1. **CLI-First, Optional Encrypted Remote Companion.** The primary interface is a
+   Claude Code / Codex-style raw-mode terminal TUI (`autopentest`) with guided
+   first-run onboarding and a unified `/model` picker for models, providers, API
+   keys and profiles. When the operator wants remote visibility or mobile
+   approval away from their workstation, `/web start 0.0.0.0:8787 --tls` or
+   `autopentest daemon --tls-auto` attaches an optional TLS 1.3 Web companion
+   (enforcing non-loopback TLS, `HttpOnly` session cookies, brute-force lockout,
+   CIDR allowlists and strict WebSocket Origin checks) plus Telegram / signed
+   Webhook bridges (`internal/daemon`, `internal/notify`).
+2. **Network-layer Egress Scope Proxy (`internal/egress`).** Instead of trusting
+   prompts to obey target scope, an in-process single-port HTTP + HTTPS `CONNECT`
+   + `SOCKS5` gateway intercepts outbound traffic from `http_request`, `Bash`
+   subprocesses, persistent sessions (`internal/runtime`) and `stdio` MCP
+   servers, enforcing `ScopePolicy` (`!exclude` rules, post-DNS IP rebinding and
+   `169.254.169.254` metadata guards, per-host token-bucket rate limits, WAF
+   `403/429` circuit breaking and redacted traffic persistence).
+3. **Attack-Graph World State (`internal/platform` SQLite v8).** Structured
+   tables (`tasks`, `assets`, `identities`, `hypotheses`, `findings`, `traffic`,
+   `artifacts`, `steering_inbox`) keep authoritative engagement state outside
+   chat scrollback and feed the dynamic `<Live Situation Board>` (`internal/orchestrator`).
+4. **Deterministic Output Distillers & Domain Packs (`internal/plugin`).**
+   High-noise scanner output (`httpx`, `subfinder`, `naabu`, `nuclei`) is parsed
+   into structured World Graph entities and compact summaries while raw outputs
+   >8 KB are archived as cold artifacts inspectable via `read_artifact_slice`.
+5. **Three provider-tiered prompt templates & resilience.** Local/unrestricted
+   models get `aggressive`; China/regional providers get `relaxed`; global hosted
+   models get `guarded`, paired with pi-style exponential retry and ordered
+   profile fallback.
 
 ## Open-source references
 
@@ -196,8 +200,10 @@ contract:
   stdin, making slash-command scripting and E2E terminal tests deterministic.
 
 `autopentest tools builtin [--json]` exposes the live agent tool inventory:
-31 built-in tools (core file/shell/web, planning/session, catalog, workspace,
-plus dynamic MCP tools) with read-only/parallel-safe/destructive metadata.
+43 built-in tools (core file/shell/web, persistent interactive sessions,
+planning/delegation, catalog, World Graph workspace, multi-identity HTTP
+workbench & hypothesis tools, plus dynamic MCP tools) with
+read-only/parallel-safe/destructive metadata.
 
 ## Data flow
 

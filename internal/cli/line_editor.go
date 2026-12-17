@@ -891,9 +891,11 @@ func (e *lineEditor) render() {
 			if len(e.queued) > 0 {
 				footer += fmt.Sprintf(" · %d queued · Alt+Up restore", len(e.queued))
 			}
+		} else if e.app.NeedsSetup() {
+			footer = "not connected — type /model to set up · / commands · Ctrl+C exit"
 		} else {
 			_, model, _, style := e.app.activeDisplay()
-			footer = fmt.Sprintf("/ commands · Enter send · Ctrl+J newline · Ctrl+C exit · %s · %s", model, style)
+			footer = fmt.Sprintf("/ commands · /model (%s · %s) · Ctrl+J newline · Ctrl+C exit", model, style)
 		}
 	}
 	fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, truncateRunes(footer, e.width-2)))

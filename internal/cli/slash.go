@@ -47,11 +47,8 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return "", true, false
 	case "status":
 		return a.statusText(), true, false
-	case "model":
-		if len(args) == 0 {
-			return a.modelListText(), true, false
-		}
-		return a.switchModel(strings.Join(args, " ")), true, false
+	case "model", "models":
+		return a.modelCommand(args), true, false
 	case "provider", "providers":
 		return a.providerCommand(args), true, false
 	case "profile":
@@ -135,12 +132,10 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 
 func (a *App) helpText() string {
 	return `Slash commands:
-  /provider [id]                select provider, API key, endpoint and profile
-  /model [id]                   pick a model for the current provider (TUI picker) or switch directly
+  /model [provider/model | provider | id]  connect or switch model, provider, API key & profiles
   /prompt [auto|aggressive|relaxed|guarded]  switch prompt template
   /permissions <default|acceptEdits|bypassPermissions|plan>
   /mode <attack|recon|audit|analysis|report>  switch workflow posture
-  /profile [name|delete <name>] list or switch provider profiles
   /task list | show <id> | use <id> | create <goal> [scope=a,b] | scope add|set ...
   /tools list [category] | search <q> | show <name> | install <name>... [--run] | uninstall <name>
   /finding list [task_id]       list findings
@@ -161,11 +156,9 @@ Workflow shortcuts: /attack, /recon, /audit, /analysis, /report [prompt]
 
 Tips:
   Type / to open the interactive command palette (↑/↓ select, Tab complete,
-  Enter run, Esc close). Commands such as /model, /provider, /profile, /prompt,
-  /permissions and /mode open full-screen picker pages in the TUI; arguments
-  such as /model <id> and /provider <id> still work directly.
-  Ask the agent: "which tools should I install for an external web assessment?" —
-  it can search the embedded catalog and install adapter packs after confirmation.`
+  Enter run, Esc close). Bare /model opens the unified model & provider setup
+  picker (automatically prompts for API key if needed); direct shortcuts like
+  /model deepseek/deepseek-flash, /model deepseek-v4-pro or /model ollama also work.`
 }
 
 func (a *App) statusText() string {
@@ -214,6 +207,188 @@ func (a *App) statusText() string {
 		b.WriteString("adapters: none\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func findCatalogProviderByModel(model string) (providerpkg.Spec, bool) {
+	needle := strings.ToLower(strings.TrimSpace(model))
+	if needle == "" {
+		return providerpkg.Spec{}, false
+	}
+	for _, spec := range orderedCatalogProviders() {
+		for _, m := range spec.Models {
+			if strings.ToLower(m) == needle {
+				return spec, true
+			}
+		}
+	}
+	return providerpkg.Spec{}, false
+}
+
+func (a *App) modelCommand(args []string) string {
+	if len(args) == 0 {
+		return a.modelListText()
+	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	switch sub {
+	case "list", "providers", "catalog":
+		return a.providerCatalogText()
+	case "profiles":
+		return a.profileCommand(nil)
+	case "use":
+		if len(args) > 1 {
+			return a.profileCommand(args[1:])
+		}
+		return a.profileCommand(nil)
+	case "delete":
+		if len(args) > 1 {
+			return a.profileCommand(args)
+		}
+		return "usage: /model delete <profile-name>"
+	}
+
+	hasFlags := false
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "--") {
+			hasFlags = true
+			break
+		}
+	}
+	if hasFlags {
+		var forwarded []string
+		hasModelFlag := false
+		for i := 0; i < len(args); i++ {
+			if args[i] == "--model" || strings.HasPrefix(args[i], "--model=") {
+				hasModelFlag = true
+			}
+		}
+		positionalHandled := false
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			if arg == "--provider" && i+1 < len(args) {
+				forwarded = append([]string{args[i+1]}, forwarded...)
+				i++
+				positionalHandled = true
+				continue
+			}
+			if strings.HasPrefix(arg, "--provider=") {
+				forwarded = append([]string{strings.TrimPrefix(arg, "--provider=")}, forwarded...)
+				positionalHandled = true
+				continue
+			}
+			if !strings.HasPrefix(arg, "--") && !positionalHandled {
+				positionalHandled = true
+				if prov, mod, ok := strings.Cut(arg, "/"); ok && strings.TrimSpace(mod) != "" {
+					if _, known := providerpkg.Lookup(prov); known || providerpkg.NormalizeID(prov) == "custom" {
+						forwarded = append(forwarded, prov)
+						if !hasModelFlag {
+							forwarded = append(forwarded, "--model", mod)
+						}
+						continue
+					}
+				}
+				if _, known := providerpkg.Lookup(arg); known || providerpkg.NormalizeID(arg) == "custom" {
+					forwarded = append(forwarded, arg)
+					continue
+				}
+				if owner, ok := findCatalogProviderByModel(arg); ok {
+					forwarded = append(forwarded, owner.ID)
+					if !hasModelFlag {
+						forwarded = append(forwarded, "--model", arg)
+					}
+					continue
+				}
+				forwarded = append(forwarded, a.activeProviderID())
+				if !hasModelFlag {
+					forwarded = append(forwarded, "--model", arg)
+				}
+				continue
+			}
+			forwarded = append(forwarded, arg)
+			if strings.HasPrefix(arg, "--") && !strings.Contains(arg, "=") && arg != "--yes" && arg != "--y" && i+1 < len(args) {
+				forwarded = append(forwarded, args[i+1])
+				i++
+			}
+		}
+		return a.providerCommand(forwarded)
+	}
+
+	target := strings.TrimSpace(strings.Join(args, " "))
+	// 1. If already configured and target is explicitly listed on the current
+	// active provider (for example OpenRouter's "openai/gpt-4o-mini" or OpenAI's
+	// "gpt-4o-mini"), keep the current provider/endpoint and switch model ID.
+	if !a.NeedsSetup() {
+		if activeSpec, ok := providerpkg.Lookup(a.activeProviderID()); ok {
+			for _, m := range activeSpec.Models {
+				if strings.EqualFold(m, target) {
+					return a.switchModel(m)
+				}
+			}
+		}
+	}
+
+	// 2. Cross-provider "<provider>/<model>" syntax.
+	if prov, mod, hasSlash := strings.Cut(target, "/"); hasSlash && strings.TrimSpace(mod) != "" {
+		if providerpkg.NormalizeID(prov) == "custom" {
+			return a.providerCommand([]string{"custom", "--model", strings.TrimSpace(mod)})
+		}
+		if spec, ok := providerpkg.Lookup(prov); ok {
+			mod = strings.TrimSpace(mod)
+			if savedName, _ := a.providerCredentialStatus(spec.ID); savedName != "" {
+				p := a.settings.Profiles[savedName]
+				if strings.TrimSpace(p.APIKey) != "" || spec.KeyOptional {
+					p.Model = mod
+					_ = a.settings.SetProfile(savedName, p, true)
+					if err := settings.Save(a.settings); err != nil {
+						return "save failed: " + err.Error()
+					}
+					a.config.Profile = savedName
+					a.config.Model, a.config.Provider, a.config.BaseURL, a.config.APIKey = "", "", "", ""
+					if err := a.reloadRuntime(); err != nil {
+						return "reload failed: " + err.Error()
+					}
+					if err := a.rebuildEngine(); err != nil {
+						return "rebuild failed: " + err.Error()
+					}
+					return fmt.Sprintf("model set to %s (provider %s, style now %s: %s)", a.effective.Model, spec.ID, a.style, a.styleWhy)
+				}
+			}
+			return a.providerCommand([]string{spec.ID, "--model", mod})
+		}
+	}
+
+	// 3. Saved profile name shortcut (/model local).
+	if a.settings != nil {
+		if p, exists := a.settings.Profiles[target]; exists {
+			pSpec, hasSpec := providerpkg.Lookup(p.ProviderID)
+			if strings.TrimSpace(p.APIKey) != "" || (hasSpec && pSpec.KeyOptional) || strings.Contains(p.BaseURL, "127.0.0.1") || strings.Contains(p.BaseURL, "localhost") {
+				return a.profileCommand([]string{target})
+			}
+		}
+	}
+
+	// 4. Bare provider ID (/model deepseek, /model ollama, /model custom).
+	if providerpkg.NormalizeID(target) == "custom" {
+		return a.providerCommand([]string{"custom"})
+	}
+	if spec, isProv := providerpkg.Lookup(target); isProv {
+		if savedName, _ := a.providerCredentialStatus(spec.ID); savedName != "" {
+			p := a.settings.Profiles[savedName]
+			if strings.TrimSpace(p.APIKey) != "" || spec.KeyOptional {
+				return a.profileCommand([]string{savedName})
+			}
+		}
+		return a.providerCommand([]string{spec.ID})
+	}
+
+	// 5. On an unconfigured install, typing a known catalog model ID directly
+	// (e.g. "/model deepseek-flash") routes straight into that provider's setup.
+	if a.NeedsSetup() {
+		if owner, ok := findCatalogProviderByModel(target); ok {
+			return a.providerCommand([]string{owner.ID, "--model", target})
+		}
+	}
+
+	return a.switchModel(target)
 }
 
 func (a *App) switchModel(model string) string {
@@ -306,12 +481,20 @@ func (a *App) profileCommand(args []string) string {
 
 func (a *App) modelListText() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "model: %s\n", a.effective.Model)
-	fmt.Fprintf(&b, "provider: %s · %s\n", a.activeProviderID(), providerpkg.Classify(a.activeProviderID(), a.effective.BaseURL, a.effective.Model))
-	if choices := a.modelChoices(); len(choices) > 0 {
-		fmt.Fprintf(&b, "available: %s\n", strings.Join(choices, ", "))
+	if a.NeedsSetup() {
+		b.WriteString("status: not configured yet\n")
+	} else {
+		fmt.Fprintf(&b, "model: %s\n", a.effective.Model)
+		fmt.Fprintf(&b, "provider: %s · %s\n", a.activeProviderID(), providerpkg.Classify(a.activeProviderID(), a.effective.BaseURL, a.effective.Model))
+		if choices := a.modelChoices(); len(choices) > 0 {
+			fmt.Fprintf(&b, "available on %s: %s\n", a.activeProviderID(), strings.Join(choices, ", "))
+		}
 	}
-	b.WriteString("use /model <id> to switch and persist; in the interactive TUI bare /model opens the model picker page")
+	if a.settings != nil && len(a.settings.Profiles) > 0 {
+		fmt.Fprintf(&b, "saved profiles: %s\n", strings.Join(a.settings.ProfileNames(), ", "))
+	}
+	b.WriteString("usage: /model <provider>/<model> | /model <provider> | /model <model-id> | /model list\n")
+	b.WriteString("examples: /model deepseek/deepseek-flash · /model deepseek-v4-pro · /model ollama · /model custom")
 	return b.String()
 }
 
@@ -361,14 +544,15 @@ func (a *App) providerCommand(args []string) string {
 		fallbacks   string
 		protocol    string
 	)
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
+	for rest := args; len(rest) > 0; {
+		arg := rest[0]
+		rest = rest[1:]
 		if !strings.HasPrefix(arg, "--") {
 			if rawID == "" {
 				rawID = arg
 				continue
 			}
-			return "unexpected argument: " + arg + "\nusage: /provider <id> [--api-key KEY] [--base-url URL] [--model ID] [--profile NAME] [--prompt-style auto|aggressive|relaxed|guarded] [--fallbacks a,b] [--protocol openai|anthropic]"
+			return "unexpected argument: " + arg + "\nusage: /model <provider>[/<model>] [--api-key KEY] [--base-url URL] [--model ID] [--profile NAME] [--prompt-style auto|aggressive|relaxed|guarded] [--fallbacks a,b] [--protocol openai|anthropic]"
 		}
 		name := strings.TrimPrefix(arg, "--")
 		value := ""
@@ -380,11 +564,11 @@ func (a *App) providerCommand(args []string) string {
 			continue
 		}
 		if !hasValue {
-			if i+1 >= len(args) {
+			if len(rest) == 0 {
 				return "missing value for --" + name
 			}
-			value = args[i+1]
-			i++
+			value = rest[0]
+			rest = rest[1:]
 		}
 		switch name {
 		case "api-key", "key":
