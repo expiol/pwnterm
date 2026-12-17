@@ -42,7 +42,6 @@ Everything works via natural language; type `/` anytime if you prefer visual pic
 - `/proxy` — pin, inspect, reconnect, or clear an outbound SOCKS5/HTTP proxy and toggle LLM routing
 - `/remote` — open the local Kanban & Evidence workspace, pair a phone over TLS 1.3 QR, or link/deploy a `pwnterm hub` cloud server
 - `/board` / `/report` — view the live `PWN-N` situation board or export Markdown/HTML/ZIP evidence bundles
-- `/mouse` — toggle mouse drag-to-copy; native terminal trackpad scrolling is the default (Alt+M also toggles drag-copy)
 
 For CI or one-shot scripts: `pwnterm -p "Check exposed endpoints and headers on https://staging.example.com"` (or `--proxy socks5h://127.0.0.1:1080`).
 To run a standalone cloud control plane: `pwnterm hub --listen 0.0.0.0:8787 --admin-user admin --admin-pass "<strong-password>"`.

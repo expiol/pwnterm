@@ -317,7 +317,7 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 				continue
 			}
 			if action.toggleMouse {
-				msg := s.app.mouseCommand(nil)
+				msg := s.app.toggleMouseMode()
 				s.syncMouseTracking()
 				s.printAbove(func() { fmt.Fprintln(s.out, s.u.gray(msg)) })
 				s.render()
@@ -1026,7 +1026,7 @@ func (s *tuiSession) handleMouseEvent(ev keyEvent) {
 	if isWheel {
 		if !s.mouseWheelHinted {
 			s.mouseWheelHinted = true
-			s.ed.setFlash("Mouse capture blocks trackpad scroll · Alt+M or /mouse off restores it", 5*time.Second)
+			s.ed.setFlash("Mouse capture blocks trackpad scroll · Alt+M restores native scroll", 5*time.Second)
 			s.render()
 		}
 		return
@@ -1077,7 +1077,7 @@ func isBusySafeSlash(line string) bool {
 	}
 	cmd := fields[0]
 	switch cmd {
-	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy", "/mouse":
+	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy":
 		return true
 	case "/open", "/remote", "/web", "/proxy":
 		return len(fields) >= 2

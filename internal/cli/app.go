@@ -147,7 +147,7 @@ func NewApp(cfg *Config, version string) *App {
 // mouseSelectDefault keeps native terminal trackpad/scrollback behavior as the
 // default: enabling mouse tracking to implement drag-to-copy intercepts wheel
 // events and stops native scrolling. Operators can opt in with
-// PWNTERM_MOUSE_SELECT=1, /mouse on, or Alt+M.
+// PWNTERM_MOUSE_SELECT=1 or Alt+M.
 func mouseSelectDefault() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("PWNTERM_MOUSE_SELECT"))) {
 	case "1", "true", "on", "yes", "enable":
