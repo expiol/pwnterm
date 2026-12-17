@@ -11,6 +11,7 @@ import type {
   TaskDetailResponse,
 } from "../types";
 import { useToast } from "../components/Toast";
+import { normalizeBoard, normalizeDetail, normalizeLists } from "./normalize";
 import { detectLang, type Lang, type T } from "./i18n";
 
 export interface AuthStatus {
@@ -129,7 +130,7 @@ function useWorkspaceState() {
 
   const loadBoard = useCallback(async () => {
     try {
-      const data = await apiFetch<BoardResponse>("/api/v1/board");
+      const data = normalizeBoard(await apiFetch<BoardResponse>("/api/v1/board"));
       setBoard(data);
       setBoardError("");
       setLocked(false);
@@ -143,7 +144,7 @@ function useWorkspaceState() {
   const loadIssueDetail = useCallback(async (keyOrId: string) => {
     if (!keyOrId) return;
     try {
-      const d = await apiFetch<TaskDetailResponse>(`/api/v1/tasks/${encodeURIComponent(keyOrId)}`);
+      const d = normalizeDetail(await apiFetch<TaskDetailResponse>(`/api/v1/tasks/${encodeURIComponent(keyOrId)}`));
       if (activeIssueRef.current === keyOrId) {
         setIssueDetail(d);
         setIssueError("");
@@ -487,7 +488,7 @@ export function useListQuery<R>(path: string | null, enabled: boolean) {
     apiFetch<R>(path)
       .then((r) => {
         if (cancelled) return;
-        setData(r);
+        setData(normalizeLists(r));
         setError("");
       })
       .catch((e) => {
