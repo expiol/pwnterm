@@ -17,6 +17,7 @@ import (
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/query"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 type remoteInputMsg struct {
@@ -75,6 +76,13 @@ func (a *App) Snapshot() daemon.CLISnapshot {
 	if rtName == "" {
 		rtName = "local-cli"
 	}
+	var agentRuns []types.AgentRun
+	if a.agentRuns != nil {
+		agentRuns = a.agentRuns.List()
+		for i := range agentRuns {
+			agentRuns[i].RuntimeID = buf.RuntimeID()
+		}
+	}
 	return daemon.CLISnapshot{
 		RuntimeID:      buf.RuntimeID(),
 		RuntimeName:    rtName,
@@ -90,6 +98,7 @@ func (a *App) Snapshot() daemon.CLISnapshot {
 		ActiveIssueKey: issueKey,
 		ProxyStatus:    a.proxyActiveLabel(),
 		PendingPrompt:  pending,
+		AgentRuns:      agentRuns,
 		Transcript:     entries,
 		UpdatedAt:      time.Now(),
 	}

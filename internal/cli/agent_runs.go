@@ -1,0 +1,259 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	goruntime "runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/expiol/pwnterm/internal/daemon"
+	"github.com/expiol/pwnterm/internal/prompt"
+	"github.com/expiol/pwnterm/internal/query"
+	"github.com/expiol/pwnterm/internal/tools"
+	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/utils"
+)
+
+// runSubAgent executes the single general-purpose sub-agent for one observable
+// AgentRun. It uses a dedicated prompt and run-scoped session; workspace tools
+// stay bound to the parent PWN-N issue through HostTools.TaskID.
+func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentPrompt string) (string, error) {
+	a.taskMu.RLock()
+	currentTask := a.task
+	a.taskMu.RUnlock()
+
+	runID := strings.TrimSpace(req.ID)
+	if runID == "" {
+		runID = utils.GeneratePrefixedID("arun_")
+	}
+	run := types.AgentRun{
+		ID:           runID,
+		TaskID:       req.TaskID,
+		Title:        strings.TrimSpace(req.Description),
+		Status:       types.AgentRunRunning,
+		Background:   req.Background,
+		StartedAt:    time.Now(),
+		ParentTaskID: "",
+	}
+	if currentTask != nil {
+		run.ParentTaskID = currentTask.ID
+		run.IssueKey = currentTask.IssueKey
+	}
+	if run.Title == "" {
+		run.Title = "Sub-agent"
+	}
+	if a.agentRuns != nil {
+		a.agentRuns.Upsert(run)
+	}
+
+	runSessionID := a.sessionID + ":agent:" + runID
+	host := a.hostTools()
+	host.SessionID = runSessionID
+	if currentTask != nil {
+		host.TaskID = currentTask.ID
+	}
+
+	workflow := ""
+	if a.settings != nil {
+		workflow = a.settings.Workflow
+	}
+	subTools := tools.FilterToolsForSession(
+		tools.SubAgentTools(host),
+		workflow,
+		currentTask != nil,
+	)
+	toolNames := make([]string, 0, len(subTools))
+	for _, tool := range subTools {
+		toolNames = append(toolNames, tool.Name())
+	}
+	sort.Strings(toolNames)
+
+	subOpts := prompt.SubAgentOptions{
+		Cwd:        a.config.Cwd,
+		Platform:   goruntime.GOOS,
+		Tools:      toolNames,
+		Background: req.Background,
+		Model:      a.effective.Model,
+		Workflow:   workflow,
+	}
+	if currentTask != nil {
+		subOpts.TaskID = currentTask.ID
+		subOpts.IssueKey = currentTask.IssueKey
+		subOpts.TaskName = currentTask.Name
+		subOpts.Goal = currentTask.Goal
+		subOpts.Scope = append([]string(nil), currentTask.Scope...)
+	}
+	systemPrompt := prompt.BuildSubAgent(subOpts)
+
+	engine := query.NewQueryEngine(query.QueryEngineConfig{
+		Cwd:                a.config.Cwd,
+		Tools:              subTools,
+		MaxTurns:           a.maxTurnsForSubAgent(),
+		APIClient:          a.apiClient,
+		APIProvider:        a.effective.Provider,
+		APIBaseURL:         a.effective.BaseURL,
+		HookRegistry:       a.hookRegistry,
+		CanUseTool:         a.canUseTool,
+		SessionID:          runSessionID,
+		PromptStyle:        string(a.style),
+		WorkflowMode:       workflow,
+		ContextBudgetChars: a.effective.ContextChars,
+		CustomSystemPrompt: systemPrompt,
+		UserSpecifiedModel: a.effective.Model,
+		ModelTargets:       a.buildModelTargets(),
+		RetryPolicy:        a.retryPolicy(),
+		Streaming:          true,
+		OnStreamEvent: func(ev map[string]string) {
+			a.handleAgentStreamEvent(runID, ev)
+		},
+		OnToolCall: func(ev query.ToolCallEvent) {
+			a.handleAgentToolResult(runID, ev)
+		},
+		OnUsage: func(u query.Usage) {
+			if a.agentRuns == nil {
+				return
+			}
+			a.agentRuns.Update(runID, func(r *types.AgentRun) {
+				r.TokenCount = u.InputTokens + u.OutputTokens
+			})
+		},
+		GetAppState: func() *types.AppState {
+			appState := &types.AppState{MainLoopModel: a.effective.Model}
+			if a.permissionManager != nil {
+				appState.ToolPermissionContext = a.permissionManager.GetContext()
+			}
+			return appState
+		},
+	})
+
+	result, err := engine.RunToCompletion(ctx, agentPrompt)
+	if err == nil {
+		result, err = tools.ValidateAgentOutput(result)
+	}
+	a.finishAgentRun(runID, result, err, ctx)
+	return result, err
+}
+
+func (a *App) maxTurnsForSubAgent() int {
+	if a.settings == nil {
+		return 0
+	}
+	return a.settings.MaxTurns
+}
+
+func (a *App) finishAgentRun(runID, result string, runErr error, ctx context.Context) {
+	if a.agentRuns == nil {
+		return
+	}
+	status := types.AgentRunCompleted
+	errText := ""
+	if runErr != nil {
+		errText = runErr.Error()
+		if ctx != nil && ctx.Err() != nil {
+			status = types.AgentRunCancelled
+		} else {
+			status = types.AgentRunFailed
+		}
+	}
+	summary := truncateAgentText(strings.TrimSpace(result), 600)
+	a.agentRuns.Update(runID, func(r *types.AgentRun) {
+		r.Status = status
+		r.Error = truncateAgentText(errText, 400)
+		r.ResultSummary = summary
+		r.CurrentInput = ""
+		now := time.Now()
+		r.EndedAt = &now
+	})
+}
+
+func (a *App) handleAgentStreamEvent(runID string, ev map[string]string) {
+	if a.agentRuns == nil {
+		return
+	}
+	switch strings.TrimSpace(ev["subtype"]) {
+	case "tool_start":
+		name := strings.TrimSpace(ev["name"])
+		input := truncateAgentText(ev["input"], 300)
+		run, _ := a.agentRuns.Update(runID, func(r *types.AgentRun) {
+			r.CurrentTool = name
+			r.CurrentInput = input
+		})
+		if run.ID == "" {
+			return
+		}
+		entryID := "agentstep_" + runID + "_" + strings.TrimSpace(ev["tool_use_id"])
+		if strings.TrimSpace(ev["tool_use_id"]) == "" {
+			entryID = fmt.Sprintf("agentstep_%s_%d", runID, time.Now().UnixNano())
+		}
+		a.publishAgentEntry(run, daemon.LiveTurnEntry{
+			ID:        entryID,
+			Kind:      "tool",
+			ToolName:  name,
+			ToolInput: input,
+		})
+	case "tool_running":
+		name := strings.TrimSpace(ev["name"])
+		input := truncateAgentText(ev["input"], 300)
+		a.agentRuns.Update(runID, func(r *types.AgentRun) {
+			if name != "" {
+				r.CurrentTool = name
+			}
+			r.CurrentInput = input
+		})
+	}
+}
+
+func (a *App) handleAgentToolResult(runID string, ev query.ToolCallEvent) {
+	if a.agentRuns == nil {
+		return
+	}
+	run, ok := a.agentRuns.Update(runID, func(r *types.AgentRun) {
+		r.ToolUseCount++
+		if strings.TrimSpace(ev.ToolName) != "" {
+			r.CurrentTool = ev.ToolName
+		}
+		r.CurrentInput = ""
+	})
+	if !ok {
+		return
+	}
+	entryID := "agentstep_" + runID + "_" + strings.TrimSpace(ev.ToolUseID)
+	if strings.TrimSpace(ev.ToolUseID) == "" {
+		entryID = fmt.Sprintf("agentstep_%s_%d", runID, time.Now().UnixNano())
+	}
+	a.publishAgentEntry(run, daemon.LiveTurnEntry{
+		ID:         entryID,
+		Kind:       "tool",
+		ToolName:   ev.ToolName,
+		ToolInput:  truncateAgentText(ev.ToolInput, 1200),
+		ToolOutput: truncateAgentText(ev.Output, 4000),
+		DurationMs: ev.DurationMs,
+		IsError:    ev.Error != "",
+	})
+}
+
+func (a *App) publishAgentEntry(run types.AgentRun, entry daemon.LiveTurnEntry) {
+	entry.AgentRunID = run.ID
+	entry.AgentName = run.Title
+	entry.Depth = 1
+	entry.TaskID = run.ParentTaskID
+	entry.IssueKey = run.IssueKey
+	if entry.Timestamp.IsZero() {
+		entry.Timestamp = time.Now()
+	}
+	a.ensureLiveBuffer().UpsertEntry(entry)
+}
+
+func truncateAgentText(value string, maxRunes int) string {
+	value = strings.TrimSpace(value)
+	if maxRunes <= 0 {
+		return value
+	}
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes]) + "…"
+}

@@ -545,7 +545,12 @@ func (rc *RuntimeClient) loop() {
 				CLIEvent: &ev,
 				Snapshot: &snap,
 			})
-			if snap.ActiveTaskID != "" && (ev.Kind == "cli_entry_upsert" || ev.Kind == "cli_status") {
+			// Nested sub-agent step entries are live UI progress only; they do
+			// not change durable PWN-N data, so syncing a full task bundle for
+			// each one would multiply hub traffic for no benefit.
+			if snap.ActiveTaskID != "" &&
+				(ev.Kind == "cli_entry_upsert" || ev.Kind == "cli_status") &&
+				(ev.Entry == nil || ev.Entry.AgentRunID == "") {
 				go rc.PushTaskSync(snap.ActiveTaskID)
 			}
 		})

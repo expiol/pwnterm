@@ -201,8 +201,10 @@ func toolUseIDFromContext(toolCtx *types.ToolContext) string {
 	return toolCtx.ToolUseId
 }
 
-// FilterToolsForAgent filters tools available to a sub-agent
-func (r *Registry) FilterToolsForAgent(agentType string) []types.Tool {
+// FilterToolsForAgent filters tools available to a sub-agent. There is one
+// general-purpose sub-agent; the allowlist is deliberately independent of any
+// caller-supplied type label.
+func (r *Registry) FilterToolsForAgent() []types.Tool {
 	allowedMap := constants.AsyncAgentAllowedTools
 	result := make([]types.Tool, 0)
 

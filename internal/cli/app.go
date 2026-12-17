@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/agentruns"
 	"github.com/expiol/pwnterm/internal/api"
 	"github.com/expiol/pwnterm/internal/catalog"
 	"github.com/expiol/pwnterm/internal/daemon"
@@ -92,6 +93,7 @@ type App struct {
 	task           *platform.Task
 	taskMu         sync.RWMutex
 	taskManager    *tasks.Manager
+	agentRuns      *agentruns.Registry
 	goalManager    *state.GoalManager
 	hookRegistry   *hooks.Registry
 
@@ -171,6 +173,10 @@ func (a *App) Initialize() error {
 	}
 
 	a.taskManager = tasks.NewManager(types.NewAppStateStore())
+	a.agentRuns = agentruns.New()
+	a.agentRuns.Subscribe(func(run types.AgentRun) {
+		a.ensureLiveBuffer().PublishAgentRun(run)
+	})
 	a.goalManager = state.NewGoalManager()
 	a.goalManager.SetEvaluator(a.evaluateGoalCompletion)
 	a.hookRegistry = hooks.NewRegistry()
@@ -672,55 +678,17 @@ func (a *App) hostTools() tools.HostTools {
 		SessionManager: a.sessionManager,
 		Engagement:     a,
 		Runtime:        a,
+		MCPTools: func() []types.Tool {
+			if a.mcpManager == nil {
+				return nil
+			}
+			return tools.NewMCPTools(a.mcpManager)
+		},
 	}
 }
 
 func (a *App) newSubAgentRunner() tools.AgentRunner {
-	return func(ctx context.Context, agentType, agentPrompt string) (string, error) {
-		a.taskMu.RLock()
-		currentTask := a.task
-		a.taskMu.RUnlock()
-		subTools := tools.FilterToolsForSession(
-			tools.SubAgentTools(a.hostTools(), agentType),
-			a.settings.Workflow,
-			currentTask != nil,
-		)
-		taskCtx := query.PromptTaskContext{InstalledTools: a.installedTools()}
-		if currentTask != nil {
-			taskCtx.TaskID = currentTask.ID
-			taskCtx.Goal = currentTask.Goal
-			taskCtx.Scope = append([]string(nil), currentTask.Scope...)
-		}
-		engine := query.NewQueryEngine(query.QueryEngineConfig{
-			Cwd:                a.config.Cwd,
-			Tools:              subTools,
-			MaxTurns:           a.settings.MaxTurns,
-			APIClient:          a.apiClient,
-			APIProvider:        a.effective.Provider,
-			APIBaseURL:         a.effective.BaseURL,
-			HookRegistry:       a.hookRegistry,
-			CanUseTool:         a.canUseTool,
-			SessionID:          a.sessionID,
-			PromptStyle:        string(a.style),
-			WorkflowMode:       a.settings.Workflow,
-			TaskContext:        taskCtx,
-			CatalogSummary:     a.catalogSummary(),
-			ContextBudgetChars: a.effective.ContextChars,
-			AppendSystemPrompt: prompt.SubAgentPrompt,
-			UserSpecifiedModel: a.effective.Model,
-			ModelTargets:       a.buildModelTargets(),
-			RetryPolicy:        a.retryPolicy(),
-			DynamicSections:    a.dynamicPromptSections,
-			GetAppState: func() *types.AppState {
-				appState := &types.AppState{MainLoopModel: a.effective.Model}
-				if a.permissionManager != nil {
-					appState.ToolPermissionContext = a.permissionManager.GetContext()
-				}
-				return appState
-			},
-		})
-		return engine.RunToCompletion(ctx, agentPrompt)
-	}
+	return a.runSubAgent
 }
 
 func (a *App) askUserQuestion(ctx context.Context, question string, suggestions []string) (string, error) {

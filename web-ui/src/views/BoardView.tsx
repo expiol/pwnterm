@@ -5,9 +5,10 @@ import { cx } from "../lib/format";
 import { issueRef, useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
 import { EmptyState, ErrorState, IconButton, SevBadge, Skeleton, StatusIcon } from "../components/ui";
+import { isActiveAgentRun, runMatchesIssue } from "./AgentRuns";
 
 export function BoardView({ onNewIssue }: { onNewIssue: (col?: BoardColumn) => void }) {
-  const { t, lang, board, boardError, loadBoard, query, moveIssue, openIssue } = useWorkspace();
+  const { t, lang, board, boardError, loadBoard, query, moveIssue, openIssue, allAgentRuns } = useWorkspace();
   const dragRef = useRef("");
   const [dropCol, setDropCol] = useState<BoardColumn | null>(null);
 
@@ -58,6 +59,9 @@ export function BoardView({ onNewIssue }: { onNewIssue: (col?: BoardColumn) => v
   }
 
   const running = new Set(board.runningTasks || []);
+  for (const snap of board.cliSnapshots || []) {
+    if (snap.busy && snap.activeTaskId) running.add(snap.activeTaskId);
+  }
 
   return (
     <div className="board" role="list" aria-label={t("任务看板", "Issue board")}>
@@ -102,6 +106,7 @@ export function BoardView({ onNewIssue }: { onNewIssue: (col?: BoardColumn) => v
                   key={tk.id}
                   task={tk}
                   running={running.has(tk.id)}
+                  agentRuns={allAgentRuns.filter((run) => runMatchesIssue(run, tk.issueKey, tk.id))}
                   onOpen={() => openIssue(issueRef(tk))}
                   onDragStart={() => {
                     dragRef.current = issueRef(tk);
@@ -120,17 +125,20 @@ export function BoardView({ onNewIssue }: { onNewIssue: (col?: BoardColumn) => v
 function IssueCard({
   task: tk,
   running,
+  agentRuns,
   onOpen,
   onDragStart,
 }: {
   task: Task;
   running: boolean;
+  agentRuns: ReturnType<typeof useWorkspace>["allAgentRuns"];
   onOpen: () => void;
   onDragStart: () => void;
 }) {
   const { t } = useWorkspace();
   const s = tk.stats;
   const scope = tk.scope.slice(0, 2);
+  const activeAgents = agentRuns.filter(isActiveAgentRun).length;
   return (
     <article
       className="card"
@@ -166,7 +174,13 @@ function IssueCard({
         )}
       </div>
       <div className="card-title">{tk.name}</div>
-      {(s.critical > 0 || s.high > 0 || s.medium > 0 || s.assets > 0 || s.subTasks > 0 || s.comments > 0) && (
+      {(s.critical > 0 ||
+        s.high > 0 ||
+        s.medium > 0 ||
+        s.assets > 0 ||
+        s.subTasks > 0 ||
+        s.comments > 0 ||
+        agentRuns.length > 0) && (
         <div className="card-meta">
           {s.critical > 0 && <SevBadge sev="critical" count={s.critical} />}
           {s.high > 0 && <SevBadge sev="high" count={s.high} />}
@@ -187,6 +201,15 @@ function IssueCard({
             <span className="meta" title={t("评论", "Comments")}>
               <Icon name="message" size={12} />
               {s.comments}
+            </span>
+          )}
+          {agentRuns.length > 0 && (
+            <span
+              className={`meta agent-meta${activeAgents > 0 ? " active" : ""}`}
+              title={t("子 Agent 运行", "Agent runs")}
+            >
+              <Icon name="sparkle" size={12} />
+              {activeAgents > 0 ? activeAgents : agentRuns.length}
             </span>
           )}
         </div>

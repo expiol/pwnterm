@@ -213,9 +213,34 @@ export interface LiveTurnEntry {
   durationMs?: number;
   isError?: boolean;
   streaming?: boolean;
+  agentRunId?: string;
+  agentName?: string;
+  depth?: number;
   taskId?: string;
   issueKey?: string;
   timestamp: string;
+}
+
+export type AgentRunStatus = "queued" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled";
+
+export interface AgentRun {
+  id: string;
+  runtimeId?: string;
+  parentTaskId?: string;
+  issueKey?: string;
+  taskId?: string;
+  title: string;
+  status: AgentRunStatus;
+  background?: boolean;
+  currentTool?: string;
+  currentInput?: string;
+  toolUseCount?: number;
+  tokenCount?: number;
+  error?: string;
+  resultSummary?: string;
+  startedAt: string;
+  updatedAt: string;
+  endedAt?: string;
 }
 
 export interface PendingApprovalPrompt {
@@ -243,6 +268,7 @@ export interface CLISnapshot {
   activeIssueKey?: string;
   proxyStatus?: string;
   pendingPrompt?: PendingApprovalPrompt;
+  agentRuns?: AgentRun[];
   transcript?: LiveTurnEntry[];
 }
 

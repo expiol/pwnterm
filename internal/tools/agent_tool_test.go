@@ -21,17 +21,17 @@ func outputString(t *testing.T, output any) string {
 }
 
 func TestAgentToolForegroundReturnsRunnerOutput(t *testing.T) {
-	var gotAgentType, gotPrompt string
-	tool := NewAgentTool(nil, func(ctx context.Context, agentType, prompt string) (string, error) {
-		gotAgentType = agentType
+	var gotRun AgentRunRequest
+	var gotPrompt string
+	tool := NewAgentTool(nil, func(ctx context.Context, run AgentRunRequest, prompt string) (string, error) {
+		gotRun = run
 		gotPrompt = prompt
 		return "sub-agent result", nil
 	})
 
 	args, _ := json.Marshal(map[string]any{
-		"description":   "investigate auth",
-		"prompt":        "Find the login handler",
-		"subagent_type": "explorer",
+		"description": "investigate auth",
+		"prompt":      "Find the login handler",
 	})
 
 	result, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "tu-1"}, nil, nil, nil)
@@ -44,8 +44,11 @@ func TestAgentToolForegroundReturnsRunnerOutput(t *testing.T) {
 	if result.Output != "sub-agent result" {
 		t.Fatalf("output = %v, want %q", result.Output, "sub-agent result")
 	}
-	if gotAgentType != "explorer" {
-		t.Fatalf("agentType = %q, want %q", gotAgentType, "explorer")
+	if gotRun.ID == "" {
+		t.Fatal("run ID should be populated")
+	}
+	if gotRun.Description != "investigate auth" || gotRun.Background {
+		t.Fatalf("unexpected run request: %+v", gotRun)
 	}
 	if !strings.Contains(gotPrompt, "Find the login handler") {
 		t.Fatalf("prompt missing original request: %q", gotPrompt)
@@ -56,14 +59,13 @@ func TestAgentToolForegroundReturnsRunnerOutput(t *testing.T) {
 }
 
 func TestAgentToolRejectsNonSubstantiveOutput(t *testing.T) {
-	tool := NewAgentTool(nil, func(ctx context.Context, agentType, prompt string) (string, error) {
+	tool := NewAgentTool(nil, func(ctx context.Context, run AgentRunRequest, prompt string) (string, error) {
 		return "代码审查已完成。如需针对某个具体问题深入讨论或需要我提供修复代码示例，请告诉我。", nil
 	})
 
 	args, _ := json.Marshal(map[string]any{
-		"description":   "review services",
-		"prompt":        "审查 internal/services 目录下的所有Go源文件。",
-		"subagent_type": "explore",
+		"description": "review services",
+		"prompt":      "审查 internal/services 目录下的所有Go源文件。",
 	})
 
 	result, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "tu-2"}, nil, nil, nil)
@@ -81,28 +83,20 @@ func TestAgentToolRejectsNonSubstantiveOutput(t *testing.T) {
 	}
 }
 
-func TestAgentToolDefaultsAgentType(t *testing.T) {
-	var gotAgentType string
-	tool := NewAgentTool(nil, func(ctx context.Context, agentType, prompt string) (string, error) {
-		gotAgentType = agentType
-		return "ok", nil
-	})
-
-	args, _ := json.Marshal(map[string]any{
-		"description": "task",
-		"prompt":      "do something",
-	})
-
-	if _, err := tool.Call(context.Background(), args, nil, nil, nil, nil); err != nil {
-		t.Fatalf("Call returned error: %v", err)
+func TestAgentToolHasNoAgentTypeParameter(t *testing.T) {
+	tool := NewAgentTool(nil, nil)
+	schema := tool.InputSchema()
+	if _, ok := schema.Properties["subagent_type"]; ok {
+		t.Fatal("subagent_type should not be exposed; there is one general-purpose sub-agent")
 	}
-	if gotAgentType != "general-agent" {
-		t.Fatalf("default agentType = %q, want %q", gotAgentType, "general-agent")
+	prompt := buildSubAgentPrompt(agentToolInput{Description: "task", Prompt: "do something"})
+	if strings.Contains(prompt, "Agent type:") {
+		t.Fatalf("sub-agent prompt should not advertise an agent type: %q", prompt)
 	}
 }
 
 func TestAgentToolRequiresPrompt(t *testing.T) {
-	tool := NewAgentTool(nil, func(ctx context.Context, agentType, prompt string) (string, error) {
+	tool := NewAgentTool(nil, func(ctx context.Context, run AgentRunRequest, prompt string) (string, error) {
 		return "should not run", nil
 	})
 
@@ -131,7 +125,7 @@ func TestAgentToolNilRunnerErrors(t *testing.T) {
 func TestAgentToolBackgroundReturnsTaskID(t *testing.T) {
 	manager := tasks.NewManager(types.NewAppStateStore())
 	done := make(chan struct{})
-	tool := NewAgentTool(manager, func(ctx context.Context, agentType, prompt string) (string, error) {
+	tool := NewAgentTool(manager, func(ctx context.Context, run AgentRunRequest, prompt string) (string, error) {
 		close(done)
 		return "background result with internal/services/auth.go:42 evidence", nil
 	})
@@ -160,7 +154,7 @@ func TestAgentToolBackgroundReturnsTaskID(t *testing.T) {
 func TestAgentToolBackgroundNotificationIncludesResultAndToolUseID(t *testing.T) {
 	manager := tasks.NewManager(types.NewAppStateStore())
 	expected := "Finding: internal/services/auth.go:42 has duplicated error handling."
-	tool := NewAgentTool(manager, func(ctx context.Context, agentType, prompt string) (string, error) {
+	tool := NewAgentTool(manager, func(ctx context.Context, run AgentRunRequest, prompt string) (string, error) {
 		return expected, nil
 	})
 
@@ -199,7 +193,7 @@ func TestAgentToolBackgroundNotificationIncludesResultAndToolUseID(t *testing.T)
 }
 
 func TestAgentToolUserFacingName(t *testing.T) {
-	tool := NewAgentTool(nil, func(ctx context.Context, agentType, prompt string) (string, error) {
+	tool := NewAgentTool(nil, func(ctx context.Context, run AgentRunRequest, prompt string) (string, error) {
 		return "", nil
 	})
 	args, _ := json.Marshal(map[string]any{"description": "scan ports", "prompt": "p"})

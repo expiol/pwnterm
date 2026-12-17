@@ -40,6 +40,11 @@ type HostTools struct {
 	SessionManager *runtime.SessionManager
 	Engagement     EngagementController
 	Runtime        RuntimeController
+	// MCPTools supplies the currently connected MCP tools. It is evaluated per
+	// sub-agent run so newly connected servers are inherited without a restart.
+	// Main-session registration may continue to add these directly to its
+	// registry; sub-agents in particular rely on this provider.
+	MCPTools func() []types.Tool
 }
 
 // RegisterHostTools registers the host-injected tools on top of the canonical
@@ -80,13 +85,18 @@ func RegisterHostTools(r *Registry, host HostTools) {
 	}
 }
 
-// SubAgentTools builds the tool surface for a sub-agent: the canonical base
-// set plus the host-injected tools, filtered down to the agent-allowed subset
-// and active session context.
-func SubAgentTools(host HostTools, agentType string) []types.Tool {
+// SubAgentTools builds the tool surface for the single general-purpose
+// sub-agent: the canonical base set, host-injected tools, and connected MCP
+// tools, filtered down to the agent-allowed subset.
+func SubAgentTools(host HostTools) []types.Tool {
 	registry := NewToolRegistry()
 	RegisterHostTools(registry, host)
-	return registry.FilterToolsForAgent(agentType)
+	if host.MCPTools != nil {
+		for _, mcpTool := range host.MCPTools() {
+			registry.Register(mcpTool)
+		}
+	}
+	return registry.FilterToolsForAgent()
 }
 
 var coreAlwaysTools = map[string]bool{
