@@ -104,7 +104,49 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 	}
 
 	tools := newStreamToolAccumulator()
+	var thinkSplitter thinkTagSplitter
+	sawExplicitReasoning := false
 	flushed := false
+
+	emitSplitContent := func(rawContent string) error {
+		if rawContent == "" {
+			return nil
+		}
+		if sawExplicitReasoning {
+			// Model already uses dedicated reasoning_content/reasoning fields;
+			// pass content verbatim without <think> tag splitting.
+			return onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: rawContent})
+		}
+		thinkPart, textPart := thinkSplitter.Feed(rawContent)
+		if thinkPart != "" {
+			if err := onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: thinkPart}); err != nil {
+				return err
+			}
+		}
+		if textPart != "" {
+			if err := onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: textPart}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	flushThinkSplitter := func() error {
+		if sawExplicitReasoning {
+			return nil
+		}
+		thinkPart, textPart := thinkSplitter.Flush()
+		if thinkPart != "" {
+			if err := onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: thinkPart}); err != nil {
+				return err
+			}
+		}
+		if textPart != "" {
+			if err := onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: textPart}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 
 	err = internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
 		var event openAIStreamResponse
@@ -138,13 +180,25 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 				return err
 			}
 		}
-		if choice.Delta.ReasoningContent != "" {
-			if err := onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: choice.Delta.ReasoningContent}); err != nil {
+		reasoningDelta := choice.Delta.ReasoningContent
+		if reasoningDelta == "" {
+			reasoningDelta = choice.Delta.Reasoning
+		}
+		if reasoningDelta != "" {
+			sawExplicitReasoning = true
+			if err := onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: reasoningDelta}); err != nil {
 				return err
 			}
 		}
-		if choice.Delta.Content != "" {
-			if err := onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: choice.Delta.Content}); err != nil {
+		deltaText, arrayThinking := extractDeltaTextAndThinking(choice.Delta.Content)
+		if arrayThinking != "" {
+			sawExplicitReasoning = true
+			if err := onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: arrayThinking}); err != nil {
+				return err
+			}
+		}
+		if deltaText != "" {
+			if err := emitSplitContent(deltaText); err != nil {
 				return err
 			}
 		}
@@ -152,6 +206,9 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 			tools.appendArgs(toolCall.Index, toolCall.ID, toolCall.Function.Name, toolCall.Function.Arguments)
 		}
 		if choice.FinishReason != "" {
+			if err := flushThinkSplitter(); err != nil {
+				return err
+			}
 			if err := tools.flushAll(onChunk); err != nil {
 				return err
 			}
@@ -165,6 +222,9 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	if err := flushThinkSplitter(); err != nil {
 		return err
 	}
 
@@ -220,6 +280,7 @@ type openAIMessage struct {
 	Role             string           `json:"role"`
 	Content          any              `json:"content,omitempty"`
 	ReasoningContent *string          `json:"reasoning_content,omitempty"`
+	Reasoning        *string          `json:"reasoning,omitempty"`
 	ToolCallID       string           `json:"tool_call_id,omitempty"`
 	ToolCalls        []openAIToolCall `json:"tool_calls,omitempty"`
 }
@@ -287,8 +348,9 @@ type openAIStreamResponse struct {
 		Index int `json:"index"`
 		Delta struct {
 			Role             string           `json:"role,omitempty"`
-			Content          string           `json:"content,omitempty"`
+			Content          any              `json:"content,omitempty"`
 			ReasoningContent string           `json:"reasoning_content,omitempty"`
+			Reasoning        string           `json:"reasoning,omitempty"`
 			ToolCalls        []openAIToolCall `json:"tool_calls,omitempty"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
@@ -353,9 +415,23 @@ func (p *OpenAIProvider) applyCompatibility(openAIReq *openAIChatRequest, req Me
 	if openAIReq == nil {
 		return
 	}
-	if isStrictOpenAIEndpoint(p.baseURL) {
+	// OpenAI reasoning & next-gen models (o1, o3, o4, gpt-5*) reject `max_tokens`
+	// and non-default `temperature` with HTTP 400; convert to `max_completion_tokens`.
+	if isOpenAIReasoningModel(req.Model) {
+		if openAIReq.MaxTokens > 0 {
+			openAIReq.MaxCompletionTokens = openAIReq.MaxTokens
+			openAIReq.MaxTokens = 0
+		}
+		openAIReq.Temperature = nil
+	}
+	// Strict schema validators (OpenAI, Google Gemini, Mistral, Groq, Cerebras, xAI,
+	// Together, Fireworks) reject unknown `reasoning_content` fields on historical
+	// messages, whereas DeepSeek thinking models require `reasoning_content` on
+	// assistant tool-call turns.
+	if !acceptsReasoningContentInHistory(p.baseURL, req.Model) {
 		for i := range openAIReq.Messages {
 			openAIReq.Messages[i].ReasoningContent = nil
+			openAIReq.Messages[i].Reasoning = nil
 		}
 	} else if isDeepSeekThinkingEndpoint(p.baseURL, req.Model) {
 		empty := ""
@@ -390,9 +466,72 @@ func isMiMoCompatible(baseURL, model string) bool {
 	return strings.Contains(baseURL, "xiaomimimo.com") || strings.HasPrefix(model, "mimo-")
 }
 
-func isStrictOpenAIEndpoint(baseURL string) bool {
-	lower := strings.ToLower(strings.TrimSpace(baseURL))
-	return strings.Contains(lower, "api.openai.com")
+func isOpenAIReasoningModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	// Strip aggregator prefix like "openai/o3-mini" or "openai/gpt-5".
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	return m == "o1" || strings.HasPrefix(m, "o1-") ||
+		m == "o3" || strings.HasPrefix(m, "o3-") ||
+		m == "o4" || strings.HasPrefix(m, "o4-") ||
+		m == "gpt-5" || strings.HasPrefix(m, "gpt-5-")
+}
+
+func acceptsReasoningContentInHistory(baseURL, model string) bool {
+	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	shortModel := lowerModel
+	if idx := strings.LastIndex(shortModel, "/"); idx >= 0 {
+		shortModel = shortModel[idx+1:]
+	}
+	// 1. Strict global upstream hosts always reject unknown `reasoning_content` fields.
+	for _, strictHost := range []string{
+		"api.openai.com",
+		"generativelanguage.googleapis.com",
+		"api.mistral.ai",
+		"api.groq.com",
+		"api.cerebras.ai",
+		"api.x.ai",
+		"api.together.xyz",
+		"api.fireworks.ai",
+		"api.anthropic.com",
+	} {
+		if strings.Contains(lowerURL, strictHost) {
+			return false
+		}
+	}
+	// 2. Global model families (even when routed via local OneAPI / LiteLLM / OpenRouter)
+	// reject unknown `reasoning_content` fields when forwarded upstream.
+	for _, strictPrefix := range []string{
+		"gpt-", "o1", "o3", "o4", "claude", "gemini", "mistral", "codestral", "grok",
+	} {
+		if strings.HasPrefix(shortModel, strictPrefix) {
+			return false
+		}
+	}
+	// 3. Providers & model families that accept or require `reasoning_content`.
+	for _, prefix := range []string{"deepseek", "kimi", "moonshot", "qwen", "qwq", "glm", "minimax"} {
+		if strings.Contains(lowerModel, prefix) {
+			return true
+		}
+	}
+	for _, host := range []string{
+		"api.deepseek.com",
+		"api.moonshot.cn",
+		"dashscope.aliyuncs.com",
+		"open.bigmodel.cn",
+		"api.siliconflow.cn",
+		"api.minimaxi.com",
+		"volces.com",
+		"127.0.0.1",
+		"localhost",
+	} {
+		if strings.Contains(lowerURL, host) {
+			return true
+		}
+	}
+	return false
 }
 
 func isDeepSeekThinkingEndpoint(baseURL, model string) bool {
@@ -686,22 +825,44 @@ func convertFromOpenAIResponse(resp openAIChatResponse) *MessageResponse {
 	}
 	result.StopReason = openAIStopReason(choice.FinishReason)
 
+	reasoning := ""
 	if choice.Message.ReasoningContent != nil && *choice.Message.ReasoningContent != "" {
+		reasoning = *choice.Message.ReasoningContent
+	} else if choice.Message.Reasoning != nil && *choice.Message.Reasoning != "" {
+		reasoning = *choice.Message.Reasoning
+	}
+	rawText, arrayThinking := extractDeltaTextAndThinking(choice.Message.Content)
+	if reasoning == "" && arrayThinking != "" {
+		reasoning = arrayThinking
+	}
+	if reasoning == "" && strings.HasPrefix(strings.TrimLeft(rawText, " \t\r\n"), openThinkTag) {
+		var sp thinkTagSplitter
+		t1, a1 := sp.Feed(rawText)
+		t2, a2 := sp.Flush()
+		reasoning = t1 + t2
+		rawText = a1 + a2
+	}
+	if reasoning != "" {
 		result.Content = append(result.Content, ContentBlock{
 			Type:     "thinking",
-			Thinking: *choice.Message.ReasoningContent,
+			Thinking: reasoning,
 		})
 	}
-	if text := stringifyContent(choice.Message.Content); text != "" {
+	if rawText != "" {
 		result.Content = append(result.Content, ContentBlock{
 			Type: "text",
-			Text: text,
+			Text: rawText,
 		})
 	}
-	for _, toolCall := range choice.Message.ToolCalls {
+	for idx, toolCall := range choice.Message.ToolCalls {
+		tcID := toolCall.ID
+		if tcID == "" && toolCall.Function.Name != "" {
+			tcID = fmt.Sprintf("call_%s_%d", toolCall.Function.Name, idx)
+		}
+		// Ensure input message history doesn't leak response-only `Reasoning` field back.
 		result.Content = append(result.Content, ContentBlock{
 			Type:  "tool_use",
-			ID:    toolCall.ID,
+			ID:    tcID,
 			Name:  toolCall.Function.Name,
 			Input: json.RawMessage(defaultJSON(toolCall.Function.Arguments)),
 		})

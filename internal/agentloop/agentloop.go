@@ -100,9 +100,11 @@ func RunModelTurn(ctx context.Context, caller ModelCaller, req api.MessageReques
 
 func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRequest, sink TurnSink) (TurnResult, error) {
 	var thinking strings.Builder
+	var thinkingSig strings.Builder
 	var text strings.Builder
 	var toolBlocks []api.ContentBlock
 	var usage api.Usage
+	emittedAny := false
 	stopReason := ""
 	err := caller.StreamChunks(ctx, req, func(chunk api.StreamChunk) error {
 		switch chunk.Type {
@@ -110,19 +112,26 @@ func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRe
 			if chunk.Text == "" {
 				return nil
 			}
+			emittedAny = true
 			thinking.WriteString(chunk.Text)
 			if sink.OnThinking != nil {
 				sink.OnThinking(chunk.Text)
+			}
+		case "thinking_signature":
+			if chunk.Text != "" {
+				thinkingSig.WriteString(chunk.Text)
 			}
 		case "text_delta":
 			if chunk.Text == "" {
 				return nil
 			}
+			emittedAny = true
 			text.WriteString(chunk.Text)
 			if sink.OnText != nil {
 				sink.OnText(chunk.Text)
 			}
 		case "tool_use":
+			emittedAny = true
 			block := api.ContentBlock{
 				Type:       "tool_use",
 				ID:         chunk.ToolID,
@@ -157,13 +166,20 @@ func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRe
 		return nil
 	})
 	if err != nil {
+		if !emittedAny && isStreamingUnsupportedError(err) {
+			return runBlockingTurn(ctx, caller, req, sink)
+		}
 		return TurnResult{}, err
 	}
 	thinkingStr := thinking.String()
 	textStr := text.String()
 	var content []api.ContentBlock
 	if thinkingStr != "" {
-		content = append(content, api.ContentBlock{Type: "thinking", Thinking: thinkingStr})
+		content = append(content, api.ContentBlock{
+			Type:      "thinking",
+			Thinking:  thinkingStr,
+			Signature: thinkingSig.String(),
+		})
 	}
 	if textStr != "" {
 		content = append(content, api.ContentBlock{Type: "text", Text: textStr})
@@ -234,6 +250,29 @@ func runBlockingTurn(ctx context.Context, caller ModelCaller, req api.MessageReq
 		result.Text = text.String()
 	}
 	return result, nil
+}
+
+func isStreamingUnsupportedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "stream") {
+		return false
+	}
+	for _, marker := range []string{
+		"not supported",
+		"unsupported",
+		"disabled",
+		"must be false",
+		"not allowed",
+		"verify organization",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultStopContinuationPrompt is injected when a stop hook blocks completion
