@@ -33,14 +33,12 @@ pwnterm
 ### 输入 `pwnterm` 后的完整体验
 
 1. **首次打开自动引导**：自动弹出 **Connect a Model** 全屏选择页——方向键或打字选择 DeepSeek、Claude、GPT、本地 Ollama 或自定义接口，回车粘贴 API Key（全程 `*` 掩码，以 `0600` 权限保存在 `~/.pwnterm/config.json`），一步进入对话。
-2. **日常使用全在会话内完成**：像使用 Claude Code 一样直接用自然语言下达红队任务，或输入 `/` 呼出内联命令面板：
+2. **日常使用零命令门槛**：像正常对话一样直接用自然语言描述目标与禁区（例如 *“帮我对 `api.acme.com` 做认证面与越权测试，不要碰 `/admin` 和 `/logout`”*），Agent 会自动建立任务图谱、在网络层锁定出口范围网关、按需挂载工具并在测试完成后导出报告。终端内**鼠标直接划选任意区域，松开左键即自动复制**（带实时反色高亮，并支持 OSC 52 穿透 SSH）；所有网址与报告支持 Cmd/Ctrl+点击或按 `Ctrl+O` 快捷打开。
+3. **极简 `/` 快捷菜单**（需要时输入 `/` 即可方向键选择，无需记参数）：
    - `/model` — 统一切换模型、服务商、API Key，或添加多套自定义 OpenAI/Anthropic 网关（输入地址后自动拉取 `/models` 模型列表供勾选）
-   - `/task` — 创建或切换测试任务并绑定授权范围（例如 `scope=api.example.com,!*/logout*`）
+   - `/remote` — *（可选外部伴侣，兼容 `/web`）* 零参数图形面板：回车一键在本地浏览器免输密码直开看板，或在终端生成 TLS 1.3 配对二维码供手机扫码远程看盘与审批，用完一键关停
    - `/board` — 随时查看实时攻击图谱态势面板与出口网关放行/拦截统计
-   - `/tools` — 浏览并安装内置的 40 个红队工具适配包（也可以直接在对话里让 Agent 按需推荐安装）
-   - `/report` — 一键生成当前任务的 Markdown 或 HTML 渗透测试报告
-   - `/remote` — *（可选外部伴侣，兼容 `/web`）* 零参数图形面板：回车一键在本地浏览器免输密码直开看板，或直接在终端生成 TLS 1.3 配对二维码供手机扫码远程看盘与审批，用完一键关停
-   - `Ctrl+Y` / `/copy` 与 `Alt+M` / `/mouse` — `Ctrl+Y` 一键复制最近代码块/命令，按 `Alt+M`（或 `/mouse`）开启鼠标拖选松手自动复制（支持 OSC 52 穿透 SSH）；所有网址与报告支持 Cmd/Ctrl+点击或按 `Ctrl+O`（`/open`）快捷打开
+   - `/task` / `/tools` / `/report` — 可视化切换历史任务、浏览 40 个内置红队工具包或导出 Markdown/HTML 报告（以上也均可直接用自然语言完成）
 
 Agent 执行过程中输入框始终可用：按 `Enter` 随时追加排队指令，`Alt+Up` 取回编辑，`Esc` 或 `Ctrl+C` 立即中断当前回合。
 
@@ -48,7 +46,7 @@ Agent 执行过程中输入框始终可用：按 `Enter` 随时追加排队指�
 
 - **网络层出口范围网关（Egress Scope Proxy）**：所有内置 `http_request`、`Bash` 子进程（`curl`、`nuclei`、`ffuf`、Python 脚本）、持久化交互会话与 `stdio` MCP 工具自动经过进程内 HTTP / HTTPS `CONNECT` / `SOCKS5` 网关。越界域名、`!exclude` 危险路径（如 `!*/logout*`）、DNS 重绑定与云元数据（`169.254.169.254`）探测、WAF `403/429` 风暴均在网络层直接阻断，范围内流量自动脱敏入库。
 - **SQLite 攻击图谱世界状态（World Graph）**：资产、多角色身份凭证、攻击假设、漏洞证据、脱敏流量与原始制品统一沉淀在本地 `~/.pwnterm/platform.db`，长任务自动上下文压缩不丢关键状态。
-- **按场景动态裁剪工具面 + 多身份越权工作台**：38 个零重叠内置工具（含 `upsert_identity` + `traffic_replay_matrix` 多角色越权对比矩阵、`session_open` / `session_exec` 持久化会话、`propose_hypothesis` 假设树、统一 `tool_catalog`），按当前是否绑任务及工作流（未绑任务 16 个 / 报告 15 个 / 代码审计 26 个 / 完整渗透 38 个）动态挂载，大幅节省每轮 Token 并提升模型调用准确率。
+- **按场景动态裁剪工具面 + 多身份越权工作台**：39 个零重叠内置工具（含 `configure_engagement` 自然语言范围与任务编排、`upsert_identity` + `traffic_replay_matrix` 多角色越权对比矩阵、`session_open` / `session_exec` 持久化会话、`propose_hypothesis` 假设树、统一 `tool_catalog`），按当前是否绑任务及工作流（未绑任务 17 个 / 报告 16 个 / 代码审计 27 个 / 完整渗透 39 个）动态热挂载，大幅节省每轮 Token 并提升模型调用准确率。
 - **确定性扫描输出蒸馏器**：自动解析 `httpx`、`subfinder`、`naabu`、`nuclei` 等工具输出写入资产与事实图谱，超 8KB 原始输出自动归档冷存储（`read_artifact_slice` 按需切片读取），避免刷爆上下文窗口。
 - **三档自适应 Prompt 与故障回退**：按服务商自动匹配 `aggressive`（本地模型）、`relaxed`（DeepSeek/Kimi/Qwen/GLM 等国产模型）或 `guarded`（Claude/GPT/Gemini），内置指数退避重试与多配置自动回退。
 - **默认纯 CLI、按需扫码远程看盘**：默认零端口监听；通过 `/remote` 开启时支持本地免密直开与手机 TLS 1.3 扫码即登（强制 `HttpOnly` 会话 Cookie、防爆破锁定与 CIDR/Origin 访问控制）。

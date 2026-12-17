@@ -25,8 +25,11 @@ import (
 
 // QueryEngineConfig contains configuration for the QueryEngine.
 type QueryEngineConfig struct {
-	Cwd                string
-	Tools              []types.Tool
+	Cwd   string
+	Tools []types.Tool
+	// ToolsFunc, when non-nil, dynamically resolves the active toolset on every
+	// turn step so mid-turn engagement binding unlocks workbench tools immediately.
+	ToolsFunc          func() []types.Tool
 	Commands           []types.Command
 	CanUseTool         types.CanUseToolFunc
 	OnToolCall         func(ToolCallEvent)
@@ -50,10 +53,12 @@ type QueryEngineConfig struct {
 	// from the provider/base URL/model.
 	PromptStyle string
 	// WorkflowMode selects the operating posture (attack, recon, audit, ...).
-	WorkflowMode string
+	WorkflowMode     string
+	WorkflowModeFunc func() string
 	// TaskContext, when present, is rendered into the engagement section of the
-	// system prompt.
-	TaskContext PromptTaskContext
+	// system prompt. TaskContextFunc dynamically refreshes it mid-turn.
+	TaskContext     PromptTaskContext
+	TaskContextFunc func() PromptTaskContext
 	// CatalogSummary is a compact listing of embedded tool adapter categories.
 	CatalogSummary string
 	// DynamicSections, when non-nil, is invoked on every turn to append live
@@ -771,7 +776,7 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	if style == prompt.StyleAuto {
 		style, _ = prompt.ResolveStyle("auto", providerKey, baseURL, model)
 	}
-	workflowName := e.config.WorkflowMode
+	workflowName := e.activeWorkflowMode()
 	if workflowName == "" {
 		workflowName = "attack"
 	}
@@ -779,6 +784,7 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	if !ok {
 		workflow = prompt.DefaultWorkflow
 	}
+	taskCtx := e.activeTaskContext()
 	sections := e.runtimeSections()
 	if e.config.DynamicSections != nil {
 		sections = append(sections, e.config.DynamicSections()...)
@@ -793,10 +799,10 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		ScratchpadDir:   layout.ScratchpadDir,
 		Style:           style,
 		Workflow:        workflow,
-		TaskID:          e.config.TaskContext.TaskID,
-		TaskGoal:        e.config.TaskContext.Goal,
-		TaskScope:       e.config.TaskContext.Scope,
-		InstalledTools:  e.config.TaskContext.InstalledTools,
+		TaskID:          taskCtx.TaskID,
+		TaskGoal:        taskCtx.Goal,
+		TaskScope:       taskCtx.Scope,
+		InstalledTools:  taskCtx.InstalledTools,
 		CatalogSummary:  e.config.CatalogSummary,
 		RuntimeSections: sections,
 	}
@@ -879,10 +885,31 @@ func (e *QueryEngine) convertMessagesForAPI() []api.Message {
 	return messages
 }
 
+func (e *QueryEngine) activeTools() []types.Tool {
+	if e.config.ToolsFunc != nil {
+		return e.config.ToolsFunc()
+	}
+	return e.config.Tools
+}
+
+func (e *QueryEngine) activeTaskContext() PromptTaskContext {
+	if e.config.TaskContextFunc != nil {
+		return e.config.TaskContextFunc()
+	}
+	return e.config.TaskContext
+}
+
+func (e *QueryEngine) activeWorkflowMode() string {
+	if e.config.WorkflowModeFunc != nil {
+		return e.config.WorkflowModeFunc()
+	}
+	return e.config.WorkflowMode
+}
+
 // convertToolsForAPI converts internal tools to API format via the shared
 // agentloop projection.
 func (e *QueryEngine) convertToolsForAPI(ctx context.Context) []api.ToolDefinition {
-	return agentloop.ToolsForAPI(ctx, e.config.Tools, e.config.Cwd)
+	return agentloop.ToolsForAPI(ctx, e.activeTools(), e.config.Cwd)
 }
 
 // runToolUseBatch delegates tool calls to the shared services executor.
@@ -918,7 +945,7 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 	}
 	return services.NewToolExecutionService().RunToolUseBatchForTypes(ctx, toolBlocks, services.ToolExecutionOptions{
 		Cwd:           e.config.Cwd,
-		Tools:         e.config.Tools,
+		Tools:         e.activeTools(),
 		CanUseTool:    e.config.CanUseTool,
 		ReadFileState: e.readFileState,
 		Messages:      e.snapshotMessages(),

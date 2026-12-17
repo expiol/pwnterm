@@ -162,6 +162,15 @@ func (p *pickerPage) handleKey(ev keyEvent) (string, bool) {
 		p.move(-1)
 	case keyDown:
 		p.move(1)
+	case keyMouse:
+		// Mouse wheel up (64) / down (65) scrolls the full-screen picker naturally.
+		if !ev.mouseRelease {
+			if ev.mouseBtn == 64 {
+				p.move(-1)
+			} else if ev.mouseBtn == 65 {
+				p.move(1)
+			}
+		}
 	case keyEnter:
 		if p.sel >= 0 && p.sel < len(p.visible) {
 			return p.visible[p.sel].Execute, true

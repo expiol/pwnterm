@@ -157,11 +157,11 @@ func (a *App) runPrintMode(prompt string) error {
 
 // runInteractive starts the terminal REPL.
 func (a *App) runInteractive(initialPrompt string) error {
-	u := a.newUI(true)
-	u.banner(a)
 	if a.canUseTUI() {
 		return a.runInteractiveTUI(initialPrompt)
 	}
+	u := a.newUI(true)
+	u.banner(a)
 	return a.runCookedInteractive(initialPrompt)
 }
 

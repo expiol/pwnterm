@@ -347,6 +347,8 @@ type lineEditor struct {
 	busyDetail     string
 	liveStreamLine string
 	queued         []string
+	flashNotice    string
+	flashUntil     time.Time
 }
 
 type editorAction struct {
@@ -800,6 +802,22 @@ func (e *lineEditor) inputPrefixWidth() int {
 	return w
 }
 
+func (e *lineEditor) setFlash(msg string, dur time.Duration) {
+	e.flashNotice = msg
+	e.flashUntil = time.Now().Add(dur)
+}
+
+func (e *lineEditor) expireFlashIfDue() bool {
+	if e.flashNotice == "" {
+		return false
+	}
+	if time.Now().After(e.flashUntil) {
+		e.flashNotice = ""
+		return true
+	}
+	return false
+}
+
 func (e *lineEditor) layoutBuffer() (rows []string, cursorRow, cursorCol int) {
 	avail := e.width - e.inputPrefixWidth()
 	if avail < 8 {
@@ -1004,6 +1022,12 @@ func (e *lineEditor) render() {
 	b.WriteString("\r\n\x1b[2K" + e.style(ansiGray, strings.Repeat("─", ruleWidth)))
 	lines++
 	footer := menuFooter
+	flashPrefix := ""
+	if e.flashNotice != "" && time.Now().Before(e.flashUntil) {
+		flashPrefix = e.style(ansiGreen+ansiBold, e.flashNotice) + e.style(ansiGray, " · ")
+	} else if e.flashNotice != "" {
+		e.flashNotice = ""
+	}
 	if footer == "" {
 		if e.busy {
 			frame := spinnerFrames[e.busyFrame%len(spinnerFrames)]
@@ -1015,16 +1039,25 @@ func (e *lineEditor) render() {
 			footer = "not connected — type /model to set up · / commands · Ctrl+C exit"
 		} else {
 			_, model, _, style := e.app.activeDisplay()
-			footer = fmt.Sprintf("/ commands · /model (%s · %s) · Ctrl+Y copy · Ctrl+O open", model, style)
+			footer = fmt.Sprintf("/ commands · /model (%s · %s)", model, style)
 			if rem := e.app.remoteActiveLabel(); rem != "" {
 				footer += " · " + rem
 			}
 			if e.app.mouseSelectMode {
-				footer += " · ● drag-copy (Alt+M)"
+				footer += " · drag to copy"
+			} else {
+				footer += " · mouse off (Alt+M)"
 			}
 		}
 	}
-	b.WriteString("\r\n\x1b[2K" + e.style(ansiGray, truncateRunes(footer, e.width-2)))
+	maxFooter := e.width - 2
+	if flashPrefix != "" {
+		maxFooter -= utf8.RuneCountInString(e.flashNotice) + 3
+		if maxFooter < 12 {
+			maxFooter = 12
+		}
+	}
+	b.WriteString("\r\n\x1b[2K" + flashPrefix + e.style(ansiGray, truncateRunes(footer, maxFooter)))
 	lines++
 	if lines > 0 {
 		fmt.Fprintf(&b, "\x1b[%dA", lines)

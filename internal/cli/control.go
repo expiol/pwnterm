@@ -85,10 +85,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		}
 		_ = json.Unmarshal(input, &payload)
 		target := strings.TrimSpace(payload.Target)
-		if a.approvedScopes == nil {
-			a.approvedScopes = map[string]bool{}
-		}
-		if a.approvedScopes[target] {
+		if a.isScopeApproved(target) {
 			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 		}
 		detail := target
@@ -101,7 +98,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 				Message:  "operator declined scope expansion for " + target,
 			}, nil
 		}
-		a.approvedScopes[target] = true
+		a.rememberApprovedScopes([]string{target})
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 	}
 

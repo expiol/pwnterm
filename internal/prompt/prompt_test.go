@@ -67,9 +67,12 @@ func TestBuildIncludesScratchpadAndPlanGuidance(t *testing.T) {
 		ScratchpadDir:   "/home/u/.pwnterm/scratchpad",
 		RuntimeSections: []string{PlanModeSection()},
 	})
-	for _, want := range []string{"/home/u/.pwnterm/scratchpad", "instead of /tmp", "do not suppress stderr", "head -c", "# Plan Mode"} {
+	for _, want := range []string{"/home/u/.pwnterm/scratchpad", "instead of /tmp", "do not suppress stderr", "head -c", "# Plan Mode", "configure_engagement"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("prompt missing %q", want)
 		}
+	}
+	if strings.Contains(out, "/task create") {
+		t.Fatal("prompt should not ask operator to type /task create DSL commands")
 	}
 }

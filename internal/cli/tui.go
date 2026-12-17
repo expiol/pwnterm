@@ -61,8 +61,10 @@ type tuiSession struct {
 	autoOnboard       bool
 	mouseEnabled      bool
 	dragActive        bool
+	dragMoved         bool
 	dragStartCol      int
 	dragStartRow      int
+	ttyFd             int
 	stream            *markdownStream
 	streamedTurn      bool
 	thinkingChars     int
@@ -94,26 +96,33 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 	fd := int(os.Stdin.Fd())
 	oldState, err := term.MakeRaw(fd)
 	if err != nil {
+		u := a.newUI(true)
+		u.banner(a)
 		return a.runCookedInteractive(initialPrompt)
 	}
 	defer func() { _ = term.Restore(fd, oldState) }()
 	fmt.Fprint(os.Stdout, "\x1b[?2004h")
 	defer fmt.Fprint(os.Stdout, "\x1b[?2004l")
 
-	width, height, err := term.GetSize(fd)
-	if err != nil || width <= 0 {
-		width = termWidth()
+	physWidth, height, err := term.GetSize(fd)
+	if err != nil || physWidth <= 0 {
+		physWidth = termWidth()
 	}
 	if height <= 0 {
 		height = 30
 	}
+	width := physWidth
 	if width > 100 {
 		width = 100
 	}
 	if width < 34 {
 		width = 34
 	}
-	mirror := newScreenMirror(os.Stdout, width, height)
+	mirror := newScreenMirror(os.Stdout, physWidth, height)
+	initRow, initCol, leftover, gotPos := queryCursorPos(os.Stdin, os.Stdout, 40*time.Millisecond)
+	if gotPos {
+		mirror.SetCursor(initRow-1, initCol-1)
+	}
 	out := &crlfWriter{w: mirror}
 	errOut := &crlfWriter{w: os.Stderr}
 	defer fmt.Fprint(os.Stdout, ansiDisableMouseSelect)
@@ -121,11 +130,13 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 	u.out = out
 	u.err = errOut
 	u.color = colorEnabled(os.Stdout)
+	u.banner(a)
 	s := &tuiSession{
 		app:         a,
 		u:           u,
 		out:         out,
 		mirror:      mirror,
+		ttyFd:       fd,
 		autoOnboard: strings.TrimSpace(os.Getenv("PWNTERM_NO_ONBOARD")) == "" && strings.TrimSpace(initialPrompt) == "" && a.NeedsSetup(),
 	}
 	s.ed = &lineEditor{
@@ -141,7 +152,7 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 	keyCh := make(chan keyMsg, 32)
 	done := make(chan struct{})
 	defer close(done)
-	kr := &keyReader{r: os.Stdin}
+	kr := &keyReader{r: os.Stdin, pending: leftover}
 	go func() {
 		for {
 			ev, err := kr.read()
@@ -179,8 +190,10 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 		s.mirror = newScreenMirror(s.out.w, w, h)
 		s.out.w = s.mirror
 	}
+	s.syncMouseTracking()
 	defer func() {
 		if s.mouseEnabled {
+			s.mirror.ClearSelection()
 			fmt.Fprint(s.out, ansiDisableMouseSelect)
 		}
 		s.app.promptHook = nil
@@ -328,8 +341,11 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			s.shutdown()
 			return nil
 		case <-ticker.C:
+			flashExpired := s.ed != nil && s.ed.expireFlashIfDue()
 			if s.busy {
 				s.ed.busyFrame++
+				s.render()
+			} else if flashExpired {
 				s.render()
 			}
 		}
@@ -785,6 +801,33 @@ func (s *tuiSession) handleEvent(event any) {
 	}
 }
 
+func (s *tuiSession) refreshTermSize() {
+	if s.ttyFd <= 0 {
+		return
+	}
+	pw, ph, err := term.GetSize(s.ttyFd)
+	if err != nil || pw <= 0 || ph <= 0 {
+		return
+	}
+	if s.mirror != nil {
+		s.mirror.Resize(pw, ph)
+	}
+	if s.ed != nil {
+		bw := pw
+		if bw > 100 {
+			bw = 100
+		}
+		if bw < 34 {
+			bw = 34
+		}
+		if bw != s.ed.width || ph != s.ed.height {
+			s.ed.width = bw
+			s.ed.height = ph
+			s.ed.prompt = s.app.composerPrompt(bw)
+		}
+	}
+}
+
 func (s *tuiSession) syncMouseTracking() {
 	want := s.app != nil && s.app.mouseSelectMode
 	if want == s.mouseEnabled {
@@ -792,10 +835,18 @@ func (s *tuiSession) syncMouseTracking() {
 	}
 	s.mouseEnabled = want
 	s.dragActive = false
+	s.dragMoved = false
+	if s.mirror != nil {
+		s.mirror.ClearSelection()
+	}
+	target := io.Writer(s.out)
+	if s.mirror != nil && s.mirror.RawWriter() != nil {
+		target = s.mirror.RawWriter()
+	}
 	if want {
-		fmt.Fprint(s.out, ansiEnableMouseSelect)
+		fmt.Fprint(target, ansiEnableMouseSelect)
 	} else {
-		fmt.Fprint(s.out, ansiDisableMouseSelect)
+		fmt.Fprint(target, ansiDisableMouseSelect)
 	}
 }
 
@@ -803,27 +854,47 @@ func (s *tuiSession) handleMouseEvent(ev keyEvent) {
 	if !s.mouseEnabled || s.mirror == nil {
 		return
 	}
-	// Left button press (btn == 0, release == false) starts selection;
-	// drag carries btn == 32; release carries btn == 0, release == true.
-	if ev.mouseBtn == 0 && !ev.mouseRelease {
+	s.refreshTermSize()
+	btnBase := ev.mouseBtn & 3
+	isMotion := (ev.mouseBtn & 32) != 0
+	isWheel := (ev.mouseBtn & 64) != 0
+	if isWheel {
+		return
+	}
+	// Left button press starts selection.
+	if btnBase == 0 && !isMotion && !ev.mouseRelease {
+		s.mirror.ClearSelection()
 		s.dragActive = true
+		s.dragMoved = false
 		s.dragStartCol = ev.mouseCol
 		s.dragStartRow = ev.mouseRow
 		return
 	}
+	// Dragging with left button paints live reverse-video selection highlight.
+	if isMotion && btnBase == 0 && !ev.mouseRelease && s.dragActive {
+		if ev.mouseCol != s.dragStartCol || ev.mouseRow != s.dragStartRow {
+			s.dragMoved = true
+			s.mirror.PaintSelection(s.dragStartCol, s.dragStartRow, ev.mouseCol, ev.mouseRow)
+		}
+		return
+	}
+	// Releasing finishes selection, clears highlight, and auto-copies immediately.
 	if ev.mouseRelease && s.dragActive {
 		s.dragActive = false
-		if ev.mouseCol == s.dragStartCol && ev.mouseRow == s.dragStartRow {
+		s.mirror.ClearSelection()
+		if !s.dragMoved && ev.mouseCol == s.dragStartCol && ev.mouseRow == s.dragStartRow {
 			return
 		}
 		selected := s.mirror.extractSelection(s.dragStartCol, s.dragStartRow, ev.mouseCol, ev.mouseRow)
 		if selected == "" {
 			return
 		}
-		if err := copyToClipboard(s.out, selected); err == nil {
-			s.printAbove(func() {
-				fmt.Fprintln(s.out, s.u.green(fmt.Sprintf("✓ Auto-copied selection (%d chars)", len([]rune(selected)))))
-			})
+		oscOut := s.mirror.RawWriter()
+		if oscOut == nil {
+			oscOut = s.out
+		}
+		if err := copyToClipboard(oscOut, selected); err == nil {
+			s.ed.setFlash(fmt.Sprintf("✓ Copied (%d chars)", len([]rune(selected))), 2500*time.Millisecond)
 			s.render()
 		}
 	}

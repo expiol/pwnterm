@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -523,7 +525,7 @@ func TestTUIIdleCtrlCExitsAndSlashPaletteRenders(t *testing.T) {
 	waitContains(t, h.buf, "/model")
 	waitContains(t, h.buf, "Enter run")
 	h.typeText("mo")
-	waitContains(t, h.buf, "1/2")
+	waitContains(t, h.buf, "1/1")
 
 	h.press(keyCtrlC)
 	waitContains(t, h.buf, "Type a message or / for commands")
@@ -789,7 +791,11 @@ func TestTUICustomGatewayAutoDiscoversRemoteModels(t *testing.T) {
 
 func TestTUICtrlYCopyAndMouseDragAutoCopy(t *testing.T) {
 	t.Setenv("PWNTERM_NO_NATIVE_CLIPBOARD", "1")
+	t.Setenv("PWNTERM_NO_MOUSE", "")
 	h := newTUIHarness(t)
+
+	// Mouse drag-to-copy is enabled out of the box (no Alt+M or Ctrl+Y needed).
+	waitContains(t, h.buf, ansiEnableMouseSelect)
 
 	h.typeText("give me a payload\r")
 	call := h.nextCall()
@@ -797,22 +803,136 @@ func TestTUICtrlYCopyAndMouseDragAutoCopy(t *testing.T) {
 	close(call.gate)
 	waitContains(t, h.buf, "curl -s https://target.example/v1/health")
 
-	// 1. Ctrl+Y copies latest code block via OSC 52
-	h.press(keyCtrlY)
-	waitContains(t, h.buf, "Copied code block to clipboard")
+	// 1. Direct mouse press -> drag (paints live reverse-video \x1b[0;7m) -> release auto-copies!
+	h.keys <- keyMsg{ev: keyEvent{kind: keyMouse, mouseBtn: 0, mouseCol: 1, mouseRow: 1, mouseRelease: false}}
+	h.keys <- keyMsg{ev: keyEvent{kind: keyMouse, mouseBtn: 32, mouseCol: 20, mouseRow: 2, mouseRelease: false}}
+	waitContains(t, h.buf, "\x1b[0;7m")
+	h.keys <- keyMsg{ev: keyEvent{kind: keyMouse, mouseBtn: 0, mouseCol: 24, mouseRow: 3, mouseRelease: true}}
+	waitContains(t, h.buf, "✓ Copied (")
 	if !strings.Contains(h.buf.String(), "\x1b]52;c;") {
-		t.Fatalf("expected OSC 52 clipboard sequence in output")
+		t.Fatalf("expected OSC 52 clipboard sequence on mouse release")
 	}
 
-	// 2. Alt+M enables drag-to-copy mouse selection mode; drag & release copies region
+	// 2. Alt+M still toggles mouse mode off/on if native scrollback is wanted.
 	h.press(keyAltM)
-	waitContains(t, h.buf, "Drag-to-copy selection ON")
-	if !strings.Contains(h.buf.String(), ansiEnableMouseSelect) {
-		t.Fatalf("mouse tracking escape sequence not sent")
-	}
-	h.keys <- keyMsg{ev: keyEvent{kind: keyMouse, mouseBtn: 0, mouseCol: 1, mouseRow: 1, mouseRelease: false}}
-	h.keys <- keyMsg{ev: keyEvent{kind: keyMouse, mouseBtn: 0, mouseCol: 20, mouseRow: 2, mouseRelease: true}}
-	waitContains(t, h.buf, "Auto-copied selection")
+	waitContains(t, h.buf, "Drag-to-copy selection OFF")
 
 	h.finishWithExit(t)
+}
+
+func TestNaturalLanguageEngagementUnlocksWorkbenchMidTurn(t *testing.T) {
+	t.Setenv("PWNTERM_HOME", t.TempDir())
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/admin") {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("DANGER_ADMIN_TOUCHED"))
+			return
+		}
+		_, _ = w.Write([]byte("PUBLIC_API_OK"))
+	}))
+	defer targetSrv.Close()
+
+	var step int
+	var step1SawHTTPRequestTool bool
+	var step1SawAuthorizedScope bool
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		bodyStr := string(rawBody)
+		w.Header().Set("Content-Type", "application/json")
+		step++
+		switch step {
+		case 1:
+			// Unbound turn step 1: model translates user's natural language into configure_engagement
+			argsJSON, _ := json.Marshal(map[string]any{
+				"goal":          "对测试服务做接口检查并排除 /admin",
+				"include_scope": []string{"127.0.0.1"},
+				"exclude_scope": []string{"*/admin*"},
+			})
+			resp := map[string]any{
+				"id": "chatcmpl-1", "object": "chat.completion",
+				"choices": []map[string]any{{
+					"index": 0, "finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_cfg_1", "type": "function",
+							"function": map[string]any{"name": "configure_engagement", "arguments": string(argsJSON)},
+						}},
+					},
+				}},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case 2:
+			// Same user turn, step 2: http_request and authorized scope must ALREADY be live!
+			step1SawHTTPRequestTool = strings.Contains(bodyStr, `"http_request"`) && strings.Contains(bodyStr, `"traffic_replay_matrix"`)
+			step1SawAuthorizedScope = strings.Contains(bodyStr, "!*/admin*")
+			argsJSON, _ := json.Marshal(map[string]any{"url": targetSrv.URL + "/v1/ping"})
+			resp := map[string]any{
+				"id": "chatcmpl-2", "object": "chat.completion",
+				"choices": []map[string]any{{
+					"index": 0, "finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_http_1", "type": "function",
+							"function": map[string]any{"name": "http_request", "arguments": string(argsJSON)},
+						}},
+					},
+				}},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		default:
+			resp := map[string]any{
+				"id": "chatcmpl-3", "object": "chat.completion",
+				"choices": []map[string]any{{
+					"index": 0, "finish_reason": "stop",
+					"message": map[string]any{"role": "assistant", "content": "NATURAL_SCOPE_VERIFIED"},
+				}},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		}
+	}))
+	defer llmSrv.Close()
+
+	// Note: NO TaskID passed — starts completely unbound just like running `pwnterm`!
+	app := NewApp(&Config{
+		Cwd:         t.TempDir(),
+		Provider:    "openai",
+		BaseURL:     llmSrv.URL + "/v1",
+		APIKey:      "sk-nl-test",
+		Model:       "nl-model",
+		PromptStyle: "relaxed",
+		AutoApprove: true,
+		PrintMode:   true,
+		MaxTurns:    6,
+	}, "test")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	defer app.Shutdown()
+
+	res, err := app.QueryEngine().RunToCompletion(context.Background(), "帮我检查一下 "+targetSrv.URL+" 的接口，注意不要碰 /admin")
+	if err != nil {
+		t.Fatalf("RunToCompletion: %v", err)
+	}
+	if !strings.Contains(res, "NATURAL_SCOPE_VERIFIED") {
+		t.Fatalf("unexpected completion: %q", res)
+	}
+	if !step1SawHTTPRequestTool {
+		t.Fatal("workbench tools (http_request, traffic_replay_matrix) were not dynamically mounted mid-turn after configure_engagement")
+	}
+	if !step1SawAuthorizedScope {
+		t.Fatal("updated !*/admin* scope was not injected into system prompt mid-turn")
+	}
+	// Also verify Egress Scope Proxy actively blocks /admin at the network layer!
+	proxyURL, _ := url.Parse(app.EgressGateway().HTTPProxyURL())
+	proxyClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+	blockedResp, berr := proxyClient.Get(targetSrv.URL + "/admin/delete")
+	if berr != nil {
+		t.Fatalf("proxy request error: %v", berr)
+	}
+	_ = blockedResp.Body.Close()
+	if blockedResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected Egress Scope Proxy to block /admin/delete with 403, got %d", blockedResp.StatusCode)
+	}
 }
