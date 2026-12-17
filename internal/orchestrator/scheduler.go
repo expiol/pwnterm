@@ -644,12 +644,13 @@ func (s *Scheduler) classifyToolRisk(hyp platform.Hypothesis, toolName string, i
 	switch toolName {
 	case "add_task_scope":
 		return platform.RiskL3HighImpact, "requesting expansion of authorized engagement scope"
-	case "install_tool_pack":
+	case "tool_catalog":
 		var payload struct {
-			Run bool `json:"run"`
+			Action string `json:"action"`
+			Run    bool   `json:"run"`
 		}
 		_ = json.Unmarshal(input, &payload)
-		if payload.Run {
+		if strings.EqualFold(strings.TrimSpace(payload.Action), "install") && payload.Run {
 			return platform.RiskL3HighImpact, "installing host packages via package manager"
 		}
 	case "Bash":

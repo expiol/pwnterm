@@ -100,6 +100,7 @@ type App struct {
 	lineHistory       []string
 	pendingPrompt     string
 	promptHook        func(label string, secret bool) (string, error)
+	pickOptionHook    func(title, subtitle string, options []string, allowCustom bool) (string, bool)
 	asyncPromptHook   func(ctx context.Context, message, label string, secret bool) (string, error)
 	approvalMu        sync.Mutex
 	sessionAllowed    map[string]bool
@@ -109,6 +110,12 @@ type App struct {
 	webCancel    context.CancelFunc
 	webToken     string
 	webScheduler *orchestrator.Scheduler
+
+	artifactMu        sync.Mutex
+	recentLinks       []recordedLink
+	recentCodeBlocks  []string
+	lastAssistantText string
+	mouseSelectMode   bool
 }
 
 // NewApp constructs an uninitialized CLI app.
@@ -453,9 +460,10 @@ func (a *App) rebuildEngine() error {
 	if a.catalog != nil {
 		catalogSummary = a.catalog.Catalog().CatalogSummary()
 	}
+	activeTools := a.activeSessionTools()
 	a.queryEngine = query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                a.config.Cwd,
-		Tools:              a.toolRegistry.List(),
+		Tools:              activeTools,
 		MaxTurns:           maxTurns,
 		APIClient:          a.apiClient,
 		APIProvider:        a.effective.Provider,
@@ -608,12 +616,19 @@ func (a *App) hostTools() tools.HostTools {
 
 func (a *App) newSubAgentRunner() tools.AgentRunner {
 	return func(ctx context.Context, agentType, agentPrompt string) (string, error) {
-		subTools := tools.SubAgentTools(a.hostTools(), agentType)
+		a.taskMu.RLock()
+		currentTask := a.task
+		a.taskMu.RUnlock()
+		subTools := tools.FilterToolsForSession(
+			tools.SubAgentTools(a.hostTools(), agentType),
+			a.settings.Workflow,
+			currentTask != nil,
+		)
 		taskCtx := query.PromptTaskContext{InstalledTools: a.installedTools()}
-		if a.task != nil {
-			taskCtx.TaskID = a.task.ID
-			taskCtx.Goal = a.task.Goal
-			taskCtx.Scope = append([]string(nil), a.task.Scope...)
+		if currentTask != nil {
+			taskCtx.TaskID = currentTask.ID
+			taskCtx.Goal = currentTask.Goal
+			taskCtx.Scope = append([]string(nil), currentTask.Scope...)
 		}
 		engine := query.NewQueryEngine(query.QueryEngineConfig{
 			Cwd:                a.config.Cwd,
@@ -697,6 +712,22 @@ func (a *App) AgentTools() []types.Tool {
 		return nil
 	}
 	return a.toolRegistry.List()
+}
+
+// activeSessionTools returns the dynamically mounted tool surface for the
+// active task and workflow posture.
+func (a *App) activeSessionTools() []types.Tool {
+	if a.toolRegistry == nil {
+		return nil
+	}
+	a.taskMu.RLock()
+	hasTask := a.task != nil
+	a.taskMu.RUnlock()
+	wf := "attack"
+	if a.settings != nil && a.settings.Workflow != "" {
+		wf = a.settings.Workflow
+	}
+	return tools.FilterToolsForSession(a.toolRegistry.List(), wf, hasTask)
 }
 func (a *App) Platform() *platform.Service     { return a.platform }
 func (a *App) QueryEngine() *query.QueryEngine { return a.queryEngine }

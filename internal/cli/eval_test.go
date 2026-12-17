@@ -225,7 +225,7 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 			if !strings.Contains(sys, "Authorized scope: example.com") {
 				t.Fatal("system prompt missing authorized scope")
 			}
-			if !strings.Contains(sys, "list_tool_catalog") {
+			if !strings.Contains(sys, "tool_catalog") {
 				t.Fatal("system prompt missing catalog tool guidance")
 			}
 

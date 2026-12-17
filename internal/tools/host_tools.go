@@ -1,7 +1,10 @@
 package tools
 
 import (
+	"strings"
+
 	"autopentest-go/internal/catalog"
+	"autopentest-go/internal/constants"
 	"autopentest-go/internal/platform"
 	"autopentest-go/internal/runtime"
 	"autopentest-go/internal/tasks"
@@ -67,9 +70,73 @@ func RegisterHostTools(r *Registry, host HostTools) {
 }
 
 // SubAgentTools builds the tool surface for a sub-agent: the canonical base
-// set plus the host-injected tools, filtered down to the agent-allowed subset.
+// set plus the host-injected tools, filtered down to the agent-allowed subset
+// and active session context.
 func SubAgentTools(host HostTools, agentType string) []types.Tool {
 	registry := NewToolRegistry()
 	RegisterHostTools(registry, host)
 	return registry.FilterToolsForAgent(agentType)
+}
+
+var coreAlwaysTools = map[string]bool{
+	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
+	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true,
+	"Skill": true, "Agent": true, "AskUserQuestion": true, "EnterPlanMode": true,
+	"ExitPlanMode": true, toolCatalogName: true,
+}
+
+var reportWorkflowTools = map[string]bool{
+	"Read": true, "Write": true, "Edit": true, "MultiEdit": true, "Glob": true, "Grep": true,
+	"TodoWrite": true, "Skill": true, "AskUserQuestion": true,
+	"list_findings": true, "list_assets": true, "list_identities": true,
+	"list_hypotheses": true, "traffic_search": true, "read_artifact_slice": true,
+}
+
+var auditWorkflowTools = map[string]bool{
+	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
+	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true, "Skill": true,
+	"Agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
+	toolCatalogName:  true,
+	"report_finding": true, "list_findings": true, "insert_assets": true, "list_assets": true,
+	"record_fact": true, "propose_hypothesis": true, "update_hypothesis": true,
+	"list_hypotheses": true, "read_artifact_slice": true, "goal_met": true,
+}
+
+var analysisWorkflowTools = map[string]bool{
+	"Read": true, "Glob": true, "Grep": true, "TodoWrite": true, "Skill": true,
+	"Agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
+	toolCatalogName: true,
+	"list_findings": true, "report_finding": true, "list_assets": true,
+	"list_untested_assets": true, "list_identities": true, "traffic_search": true,
+	"propose_hypothesis": true, "update_hypothesis": true, "list_hypotheses": true,
+	"read_artifact_slice": true, "record_fact": true, "goal_met": true,
+}
+
+// FilterToolsForSession dynamically mounts only the tools relevant to the
+// current task-binding and workflow posture, cutting unused tool-schema tokens
+// by 35%–55% when unbound or running specialized workflows (audit/analysis/report).
+func FilterToolsForSession(all []types.Tool, workflow string, hasTask bool) []types.Tool {
+	wf := strings.ToLower(strings.TrimSpace(workflow))
+	var allow map[string]bool
+	switch {
+	case !hasTask:
+		allow = coreAlwaysTools
+	case wf == "report":
+		allow = reportWorkflowTools
+	case wf == "audit":
+		allow = auditWorkflowTools
+	case wf == "analysis":
+		allow = analysisWorkflowTools
+	default:
+		// "attack" and "recon" with an active task mount the full workbench.
+		return all
+	}
+	out := make([]types.Tool, 0, len(allow)+4)
+	for _, t := range all {
+		name := t.Name()
+		if allow[name] || strings.HasPrefix(name, constants.ToolMCP) {
+			out = append(out, t)
+		}
+	}
+	return out
 }

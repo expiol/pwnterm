@@ -40,6 +40,7 @@ func (a *App) runPrintMode(prompt string) error {
 			switch msg.Type {
 			case "assistant":
 				if text := assistantTextFromAny(msg.Message); text != "" {
+					a.recordArtifactsFromAssistant(text)
 					u.assistant(text)
 				}
 			case "tool_result":
@@ -204,6 +205,7 @@ func (a *App) submitTurn(prompt string) {
 			switch msg.Type {
 			case "assistant":
 				if text := assistantTextFromAny(msg.Message); text != "" {
+					a.recordArtifactsFromAssistant(text)
 					u.assistant(text)
 				}
 			case "tool_result":

@@ -10,51 +10,55 @@ import (
 	"autopentest-go/internal/types"
 )
 
-func newTestCatalogTools(t *testing.T) map[string]types.Tool {
+func newTestCatalogTool(t *testing.T) types.Tool {
 	t.Helper()
 	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
 	mgr, err := catalog.NewManager()
 	if err != nil {
 		t.Fatalf("catalog.NewManager() error = %v", err)
 	}
-	out := map[string]types.Tool{}
-	for _, tool := range NewCatalogTools(mgr) {
-		out[tool.Name()] = tool
+	list := NewCatalogTools(mgr)
+	if len(list) != 1 || list[0].Name() != toolCatalogName {
+		t.Fatalf("NewCatalogTools = %+v, want single %s tool", list, toolCatalogName)
 	}
-	return out
+	return list[0]
 }
 
-func TestSearchCatalogToolFindsNuclei(t *testing.T) {
-	toolsMap := newTestCatalogTools(t)
-	tool := toolsMap[toolSearchCatalog]
-	if tool == nil {
-		t.Fatal("search_tool_catalog not registered")
+func TestUnifiedCatalogToolSearchShowAndList(t *testing.T) {
+	tool := newTestCatalogTool(t)
+
+	args, _ := json.Marshal(map[string]any{"action": "search", "query": "nuclei"})
+	if !tool.IsReadOnly(args) || !tool.IsConcurrencySafe(args) {
+		t.Fatal("search action should be read-only and concurrency-safe")
 	}
-	args, _ := json.Marshal(map[string]any{"query": "nuclei"})
 	result, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "t1"}, nil, nil, nil)
 	if err != nil {
-		t.Fatalf("Call() error = %v", err)
+		t.Fatalf("search Call() error = %v", err)
 	}
 	if out, _ := result.Output.(string); !strings.Contains(out, "nuclei") {
-		t.Fatalf("output = %q, want nuclei", out)
+		t.Fatalf("search output = %q, want nuclei", out)
+	}
+
+	showArgs, _ := json.Marshal(map[string]any{"action": "show", "name": "nuclei"})
+	showRes, err := tool.Call(context.Background(), showArgs, &types.ToolContext{ToolUseId: "t2"}, nil, nil, nil)
+	if err != nil || !strings.Contains(showRes.Output.(string), "nuclei") {
+		t.Fatalf("show Call() = %+v err=%v", showRes, err)
 	}
 }
 
-func TestInstallCatalogToolWritesSkill(t *testing.T) {
-	toolsMap := newTestCatalogTools(t)
-	tool := toolsMap[toolInstallCatalog]
-	if tool == nil {
-		t.Fatal("install_tool_pack not registered")
+func TestUnifiedCatalogToolInstallWritesSkill(t *testing.T) {
+	tool := newTestCatalogTool(t)
+	args, _ := json.Marshal(map[string]any{"action": "install", "names": []string{"httpx"}})
+	if tool.IsReadOnly(args) || tool.IsConcurrencySafe(args) {
+		t.Fatal("install action must not report read-only or concurrency-safe")
 	}
-	args, _ := json.Marshal(map[string]any{"names": []string{"httpx"}})
-	result, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "t2"}, nil, nil, nil)
+	result, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "t3"}, nil, nil, nil)
 	if err != nil {
-		t.Fatalf("Call() error = %v", err)
+		t.Fatalf("install Call() error = %v", err)
 	}
 	if out, _ := result.Output.(string); !strings.Contains(out, "adapter skill installed") {
 		t.Fatalf("output = %q", out)
 	}
-	// Skill tool should now discover the installed adapter.
 	desc, _ := NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
 	if !strings.Contains(desc, "httpx") {
 		t.Fatalf("installed skill not discoverable: %q", desc)

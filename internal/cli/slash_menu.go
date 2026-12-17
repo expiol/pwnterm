@@ -38,7 +38,10 @@ var slashCommandDefs = []slashCommandDef{
 	{"report", "write markdown or html report for the bound task", true},
 	{"goal", "set or clear the goal stop-guard", true},
 	{"board", "show live attack-graph situation board and egress stats", false},
-	{"web", "attach or detach optional encrypted Web remote companion", true},
+	{"remote", "open browser dashboard or mobile TLS 1.3 QR pairing", true},
+	{"open", "open a recent URL or report in browser (Ctrl+O)", true},
+	{"copy", "copy latest code block, reply or board (Ctrl+Y)", true},
+	{"mouse", "toggle terminal drag-to-copy selection mode (Alt+M)", false},
 	{"status", "show active model, prompt style, task and adapters", false},
 	{"context", "show context usage or set the budget", false},
 	{"compact", "compact earlier context into a summary now", false},
@@ -245,11 +248,22 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 	case "goal":
 		add("status", "show the active goal", "/goal status", true)
 		add("clear", "clear the active goal", "/goal clear", true)
-	case "web":
-		add("status", "check whether the optional Web remote viewer is active", "/web status", true)
-		add("start", "attach optional Web remote viewer on 127.0.0.1:8787", "/web start", true)
-		add("start-tls", "attach TLS 1.3 encrypted Web viewer for remote access", "/web start 0.0.0.0:8787 --tls", true)
-		add("stop", "detach Web viewer and close its port", "/web stop", true)
+	case "remote", "web":
+		add("local", "open local dashboard in browser (auto-login, 127.0.0.1)", "/remote local", true)
+		add("qr", "enable encrypted mobile/remote access with QR code (TLS 1.3)", "/remote qr", true)
+		add("open", "open running dashboard in browser", "/remote open", true)
+		add("show-qr", "display mobile pairing QR code again", "/remote show-qr", true)
+		add("copy", "copy pairing link to clipboard", "/remote copy", true)
+		add("stop", "stop remote companion and close port", "/remote stop", true)
+		add("status", "show remote companion status", "/remote status", true)
+	case "open":
+		for i, l := range a.recentLinksSnapshot() {
+			add(l.URL, fmt.Sprintf("#%d %s", i+1, l.Label), "/open "+l.URL, true)
+		}
+	case "copy":
+		add("code", "copy latest fenced code block / command", "/copy code", true)
+		add("last", "copy latest full assistant reply", "/copy last", true)
+		add("board", "copy Live Situation Board snapshot", "/copy board", true)
 	case "context":
 		add("set", "set context budget in characters", "/context set ", false)
 	}

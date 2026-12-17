@@ -52,14 +52,20 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 
 	// Catalog adapter installation: installing instructions is low risk, but
 	// running a package-manager recipe touches the host and needs approval.
-	if toolName == "install_tool_pack" {
+	if toolName == "tool_catalog" {
 		var payload struct {
-			Names []string `json:"names"`
-			Run   bool     `json:"run"`
+			Action string   `json:"action"`
+			Name   string   `json:"name"`
+			Names  []string `json:"names"`
+			Run    bool     `json:"run"`
 		}
 		_ = json.Unmarshal(input, &payload)
-		if payload.Run {
-			detail := "install package-manager dependencies for: " + strings.Join(payload.Names, ", ")
+		if strings.EqualFold(strings.TrimSpace(payload.Action), "install") && payload.Run {
+			names := append([]string(nil), payload.Names...)
+			if strings.TrimSpace(payload.Name) != "" {
+				names = append(names, strings.TrimSpace(payload.Name))
+			}
+			detail := "install package-manager dependencies for: " + strings.Join(names, ", ")
 			if !a.confirmToolExecution(ctx, toolName, detail, "Host package installation") {
 				return &types.PermissionDecision{
 					Behavior: types.PermissionBehaviorDeny,

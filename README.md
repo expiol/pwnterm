@@ -32,12 +32,13 @@ Also available via Homebrew (`brew tap expiol/tap && brew install autopentest-go
 
 1. **First run**: Automatically opens the **Connect a Model** picker — choose DeepSeek, Claude, GPT, local Ollama, or a custom endpoint, paste your API key (masked, saved locally to `~/.autopentest-go/config.json` with `0600` permissions), and you are straight in the prompt.
 2. **Everyday use**: Just chat naturally to run assessments, or type `/` to open the inline command palette without ever leaving the terminal session:
-   - `/model` — switch models, providers, API keys, or saved profiles in one unified picker
+   - `/model` — switch models, providers, API keys, or add multiple custom OpenAI/Anthropic gateways (auto-fetches remote `/models`)
    - `/task` — create or switch an engagement task and bind authorized scope (e.g. `scope=api.example.com,!*/logout*`)
    - `/board` — inspect the live Attack-Graph Situation Board and Egress Scope Proxy stats
    - `/tools` — install any of the 40 built-in red-team tool adapters (or simply ask the agent in chat)
    - `/report` — generate a Markdown or HTML penetration test report
-   - `/web` — *(optional)* attach a TLS 1.3 encrypted remote Web viewer (`/web start 0.0.0.0:8787 --tls`) when stepping away from your machine, and `/web stop` to close it anytime
+   - `/remote` — *(optional, alias `/web`)* zero-flag control panel: open a local dashboard in your browser with automatic login, or display a TLS 1.3 terminal QR code to pair your phone when stepping away
+   - `Ctrl+Y` / `/copy` & `Alt+M` / `/mouse` — copy the latest code block (`Ctrl+Y`) or toggle drag-to-copy mouse selection (`Alt+M`, OSC 52 SSH-ready); press `Ctrl+O` / `/open` (or Cmd/Ctrl+Click) to open any URL or report
 
 While a turn is running, the composer stays live: press `Enter` to queue follow-up instructions, `Alt+Up` to edit queued messages, or `Esc` / `Ctrl+C` to interrupt.
 
@@ -45,10 +46,10 @@ While a turn is running, the composer stays live: press `Enter` to queue follow-
 
 - **Network-Layer Egress Scope Proxy** — every `http_request`, `Bash` subprocess (`curl`, `nuclei`, `ffuf`, Python scripts), persistent interactive session, and `stdio` MCP tool automatically routes through an in-process HTTP / HTTPS `CONNECT` / `SOCKS5` gateway. Out-of-scope hosts, `!exclude` paths (such as `!*/logout*`), DNS-rebinding / cloud-metadata (`169.254.169.254`) pivots, and WAF `403/429` storms are blocked at the socket layer, while in-scope traffic is automatically redacted and recorded.
 - **SQLite Attack-Graph World State** — targets, assets, identities, hypotheses, findings, redacted HTTP traffic, and cold artifacts persist in `~/.autopentest-go/platform.db` instead of disappearing when long conversations compact.
-- **Multi-Identity HTTP Workbench & Persistent Sessions** — 43 built-in agent tools including `upsert_identity` + `traffic_replay_matrix` (one-step BOLA/IDOR matrix testing across roles) and `session_open` / `session_exec` (stateful interactive shells & tunnels).
+- **Context-Aware Dynamic Tool Surface** — 38 non-overlapping built-in tools (`upsert_identity` + `traffic_replay_matrix`, `session_open` / `session_exec`, `propose_hypothesis`, `tool_catalog`, …) mounted dynamically per task & workflow (`15–26` tools in unbound/audit/report modes, full `38` in active engagements) to save tokens and sharpen tool selection.
 - **Deterministic Output Distillers** — high-noise scanner outputs (`httpx`, `subfinder`, `naabu`, `nuclei`) are parsed into structured graph entities while >8 KB raw outputs are archived as cold artifacts (`read_artifact_slice`), keeping model context sharp across 300k-char engagements.
 - **Auto-Selected Prompt Postures & Failover** — automatically selects `aggressive` (local Ollama/vLLM), `relaxed` (DeepSeek/Kimi/Qwen/GLM), or `guarded` (Claude/GPT/Gemini) prompts, with exponential backoff and profile fallback.
-- **Opt-In Encrypted Remote Viewer** — pure CLI with zero open ports by default. When needed, `/web start <addr> --tls` enforces TLS 1.3, `HttpOnly` session cookies, brute-force lockouts, and CIDR/Origin guards.
+- **Opt-In Encrypted Remote Companion** — pure CLI with zero open ports by default. When needed, `/remote` launches a local auto-authenticated browser view or renders a TLS 1.3 QR code (`HttpOnly` cookies, brute-force lockouts, CIDR/Origin guards) for mobile monitoring.
 
 ## Headless & Scripting (Optional)
 

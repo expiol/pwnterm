@@ -752,3 +752,67 @@ func TestTUISessionAlwaysApprovalSkipsRepeatPrompt(t *testing.T) {
 	}
 	h.finishWithExit(t)
 }
+
+func TestTUICustomGatewayAutoDiscoversRemoteModels(t *testing.T) {
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"qwen3-redteam-32b"},{"id":"deepseek-r1-local"}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer gw.Close()
+
+	h := newTUIHarness(t)
+	h.typeText("/model custom\r")
+	waitContains(t, h.buf, "Base URL")
+	h.typeText(gw.URL + "\r")
+	waitContains(t, h.buf, "API protocol")
+	h.typeText("\r") // default openai
+	waitContains(t, h.buf, "API key")
+	h.typeText("sk-gw-demo\r")
+
+	// Live /models auto-discovery pops up the full-screen picker!
+	waitContains(t, h.buf, "Select Model from Custom Gateway")
+	waitContains(t, h.buf, "qwen3-redteam-32b")
+	h.typeText("qwen3-redteam-32b\r")
+
+	waitContains(t, h.buf, "Save gateway name")
+	h.typeText("my-oneapi\r")
+	waitContains(t, h.buf, "Provider configured.")
+	if h.app.Effective().Model != "qwen3-redteam-32b" || h.app.Settings().ActiveProfile != "my-oneapi" {
+		t.Fatalf("custom gateway not activated: eff=%+v active=%q", h.app.Effective(), h.app.Settings().ActiveProfile)
+	}
+	h.finishWithExit(t)
+}
+
+func TestTUICtrlYCopyAndMouseDragAutoCopy(t *testing.T) {
+	t.Setenv("AUTOPENTEST_NO_NATIVE_CLIPBOARD", "1")
+	h := newTUIHarness(t)
+
+	h.typeText("give me a payload\r")
+	call := h.nextCall()
+	call.reply = "Try this:\n```bash\ncurl -s https://target.example/v1/health\n```"
+	close(call.gate)
+	waitContains(t, h.buf, "curl -s https://target.example/v1/health")
+
+	// 1. Ctrl+Y copies latest code block via OSC 52
+	h.press(keyCtrlY)
+	waitContains(t, h.buf, "Copied code block to clipboard")
+	if !strings.Contains(h.buf.String(), "\x1b]52;c;") {
+		t.Fatalf("expected OSC 52 clipboard sequence in output")
+	}
+
+	// 2. Alt+M enables drag-to-copy mouse selection mode; drag & release copies region
+	h.press(keyAltM)
+	waitContains(t, h.buf, "Drag-to-copy selection ON")
+	if !strings.Contains(h.buf.String(), ansiEnableMouseSelect) {
+		t.Fatalf("mouse tracking escape sequence not sent")
+	}
+	h.keys <- keyMsg{ev: keyEvent{kind: keyMouse, mouseBtn: 0, mouseCol: 1, mouseRow: 1, mouseRelease: false}}
+	h.keys <- keyMsg{ev: keyEvent{kind: keyMouse, mouseBtn: 0, mouseCol: 20, mouseRow: 2, mouseRelease: true}}
+	waitContains(t, h.buf, "Auto-copied selection")
+
+	h.finishWithExit(t)
+}

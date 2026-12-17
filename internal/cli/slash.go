@@ -76,8 +76,14 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.statsText(), true, false
 	case "board", "egress":
 		return a.boardText(), true, false
-	case "web":
-		return a.webCommand(args), true, false
+	case "remote", "web":
+		return a.webCommand(args, os.Stdout), true, false
+	case "open":
+		return a.openCommand(args), true, false
+	case "copy":
+		return a.copyCommand(args, os.Stdout), true, false
+	case "mouse":
+		return a.mouseCommand(args), true, false
 	case "compact":
 		if a.queryEngine == nil {
 			return "context unavailable", true, false
@@ -142,7 +148,10 @@ func (a *App) helpText() string {
   /report [markdown|html]       generate a report for the bound task
   /goal <text> | status | clear run the goal stop-guard loop
   /board                        live attack-graph situation board and egress scope stats
-  /web [start [addr] [--tls] | stop | status]  attach/detach optional encrypted Web remote viewer
+  /remote [local|qr|stop]       browser dashboard & mobile TLS 1.3 QR pairing (alias: /web)
+  /open [n|url]                 open recent URL or generated report in browser (Ctrl+O)
+  /copy [code|last|board]       copy latest code block, reply or board to clipboard (Ctrl+Y)
+  /mouse [on|off]               toggle terminal drag-to-copy selection mode (Alt+M)
   /context [set <chars>]        show or set context budget, usage and compaction state
   /compact                      compact earlier context into a summary now
   /stats                        workspace counters
@@ -600,23 +609,86 @@ func (a *App) providerCommand(args []string) string {
 	}
 	if custom {
 		spec = providerpkg.Spec{ID: "custom", Name: "Custom endpoint", APIProvider: "openai", KeyOptional: true}
-		if protocol != "" {
-			spec.APIProvider = strings.ToLower(strings.TrimSpace(protocol))
+		if strings.TrimSpace(baseURL) == "" && a.interactivePromptAvailable() {
+			baseURL, _ = a.promptInput("Base URL (e.g. https://gateway.example.com/v1 or 127.0.0.1:8000): ")
 		}
+		if strings.TrimSpace(baseURL) == "" {
+			return "base URL is required for custom gateway; use /model custom --base-url <url> --model <id>"
+		}
+		if protocol == "" {
+			if strings.Contains(strings.ToLower(baseURL), "anthropic") {
+				protocol = "anthropic"
+			} else if a.interactivePromptAvailable() && strings.TrimSpace(model) == "" && strings.TrimSpace(apiKey) == "" {
+				enteredProto, _ := a.promptInput("API protocol [openai/anthropic] (Enter for openai): ")
+				enteredProto = strings.ToLower(strings.TrimSpace(enteredProto))
+				if enteredProto == "" {
+					protocol = "openai"
+				} else {
+					protocol = enteredProto
+				}
+			} else {
+				protocol = "openai"
+			}
+		}
+		spec.APIProvider = strings.ToLower(strings.TrimSpace(protocol))
 		if spec.APIProvider != "openai" && spec.APIProvider != "anthropic" {
 			return "protocol must be openai or anthropic (use --protocol openai|anthropic)"
 		}
-		if strings.TrimSpace(baseURL) == "" && a.interactivePromptAvailable() {
-			baseURL, _ = a.promptInput("Base URL (e.g. https://host/v1): ")
-		}
-		if strings.TrimSpace(baseURL) == "" {
-			return "base URL is required for custom provider; use /provider custom --base-url <url> --model <id>"
+		baseURL = providerpkg.NormalizeCustomBaseURL(baseURL, spec.APIProvider)
+		if strings.TrimSpace(apiKey) == "" && a.interactivePromptAvailable() && strings.TrimSpace(model) == "" {
+			apiKey = a.promptSecret("API key (optional for local gateway, Enter to skip): ")
 		}
 		if strings.TrimSpace(model) == "" && a.interactivePromptAvailable() {
-			model, _ = a.promptInput("Model id: ")
+			discovered, derr := providerpkg.DiscoverRemoteModels(context.Background(), baseURL, apiKey, spec.APIProvider)
+			if derr == nil && len(discovered) > 0 {
+				if a.pickOptionHook != nil {
+					if picked, ok := a.pickOptionHook(
+						"Select Model from Custom Gateway",
+						fmt.Sprintf("Discovered %d model(s) at %s", len(discovered), baseURL),
+						discovered,
+						true,
+					); ok && strings.TrimSpace(picked) != "" {
+						model = strings.TrimSpace(picked)
+					}
+				} else {
+					preview := discovered
+					if len(preview) > 8 {
+						preview = preview[:8]
+					}
+					_, _ = fmt.Fprintf(os.Stdout, "Discovered models (%d): %s\n", len(discovered), strings.Join(preview, ", "))
+					entered, _ := a.promptInput(fmt.Sprintf("Model id (Enter for %s): ", discovered[0]))
+					if strings.TrimSpace(entered) == "" {
+						model = discovered[0]
+					} else {
+						model = strings.TrimSpace(entered)
+					}
+				}
+			}
+			if strings.TrimSpace(model) == "" {
+				model, _ = a.promptInput("Model id (e.g. deepseek-v3, qwen2.5-coder, claude-sonnet-4): ")
+			}
 		}
 		if strings.TrimSpace(model) == "" {
-			return "model is required for custom provider; use /provider custom --base-url <url> --model <id>"
+			return "model is required for custom gateway; use /model custom --base-url <url> --model <id>"
+		}
+		if strings.TrimSpace(profile) == "" {
+			suggested := providerpkg.SuggestCustomProfileName(baseURL, func(n string) bool {
+				if a.settings == nil {
+					return false
+				}
+				_, exists := a.settings.Profiles[n]
+				return exists
+			})
+			if a.interactivePromptAvailable() {
+				enteredName, _ := a.promptInput(fmt.Sprintf("Save gateway name (Enter for %s): ", suggested))
+				if strings.TrimSpace(enteredName) != "" {
+					profile = strings.TrimSpace(enteredName)
+				} else {
+					profile = suggested
+				}
+			} else {
+				profile = suggested
+			}
 		}
 	}
 	baseURL = strings.TrimSpace(baseURL)
@@ -1072,7 +1144,27 @@ func (a *App) reportCommand(args []string) string {
 	_, _ = a.platform.RecordActivity(context.Background(), platform.Activity{
 		TaskID: a.task.ID, Kind: platform.ActivityReport, Title: "报告已生成", Detail: path,
 	})
+	a.recordLink(path, fmt.Sprintf("%s report (%s)", a.task.ID, format))
 	return fmt.Sprintf("report written to %s (%d findings)", path, report.FindingCount)
+}
+
+func (a *App) mouseCommand(args []string) string {
+	next := !a.mouseSelectMode
+	if len(args) > 0 {
+		switch strings.ToLower(strings.TrimSpace(args[0])) {
+		case "on", "true", "1", "enable":
+			next = true
+		case "off", "false", "0", "disable":
+			next = false
+		default:
+			return "usage: /mouse [on | off] (or press Alt+M in TUI)"
+		}
+	}
+	a.mouseSelectMode = next
+	if next {
+		return "🖱 Drag-to-copy selection ON — drag with left mouse button & release to auto-copy (press Alt+M or `/mouse off` to restore native scrollback)"
+	}
+	return "🖱 Drag-to-copy selection OFF — native terminal scrollback restored (tip: press Ctrl+Y anytime to copy the latest code block)"
 }
 
 func (a *App) goalCommand(args string) string {
