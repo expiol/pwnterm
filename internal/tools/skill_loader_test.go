@@ -223,21 +223,21 @@ func findSkillForTest(skills []SkillDefinition, name string) (SkillDefinition, b
 	return SkillDefinition{}, false
 }
 
-func TestLoadSkillDefinitionsIncludesBuiltinConfigSkill(t *testing.T) {
+func TestLoadSkillDefinitionsIncludesBuiltinSettingsSkill(t *testing.T) {
 	t.Setenv("PWNTERM_HOME", t.TempDir())
 	skills, errs := LoadSkillDefinitions(t.TempDir())
 	if len(errs) > 0 {
 		t.Fatalf("errors = %v", errs)
 	}
-	configSkill, ok := findSkillForTest(skills, "pwnterm-config")
+	settingsSkill, ok := findSkillForTest(skills, "pwnterm-settings")
 	if !ok {
-		t.Fatal("built-in pwnterm-config skill not loaded")
+		t.Fatal("built-in pwnterm-settings skill not loaded")
 	}
-	if configSkill.Source != "builtin" || !configSkill.Embedded {
-		t.Fatalf("config skill metadata = %+v", configSkill)
+	if settingsSkill.Source != "builtin" || !settingsSkill.Embedded {
+		t.Fatalf("settings skill metadata = %+v", settingsSkill)
 	}
-	if !strings.Contains(configSkill.Content, "context-chars") {
-		t.Fatal("config skill missing context-chars guidance")
+	if !strings.Contains(settingsSkill.Content, "references/remote-and-hub.md") {
+		t.Fatal("settings skill missing progressive reference map")
 	}
 	if _, ok := findSkillForTest(skills, "skill-creator"); !ok {
 		t.Fatal("built-in skill-creator skill not loaded")
@@ -247,14 +247,14 @@ func TestLoadSkillDefinitionsIncludesBuiltinConfigSkill(t *testing.T) {
 func TestInstalledSkillOverridesBuiltinSkill(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("PWNTERM_HOME", home)
-	writeTestSkill(t, home, "pwnterm-config", "Custom local override")
+	writeTestSkill(t, home, "pwnterm-settings", "Custom local override")
 	skills, errs := LoadSkillDefinitions(t.TempDir())
 	if len(errs) > 0 {
 		t.Fatalf("errors = %v", errs)
 	}
-	skill, ok := findSkillForTest(skills, "pwnterm-config")
+	skill, ok := findSkillForTest(skills, "pwnterm-settings")
 	if !ok {
-		t.Fatal("pwnterm-config missing")
+		t.Fatal("pwnterm-settings missing")
 	}
 	if skill.Source != "global" || skill.Description != "Custom local override" {
 		t.Fatalf("global skill did not override builtin: %+v", skill)
@@ -320,15 +320,60 @@ See references/checklist.md.
 	}
 }
 
-func TestBuiltinConfigSkillLoadsWithoutFiles(t *testing.T) {
+func TestBuiltinSettingsSkillProgressiveReferencesAndLegacyAlias(t *testing.T) {
 	t.Setenv("PWNTERM_HOME", t.TempDir())
 	ctx := &types.ToolContext{ToolUseId: "cfg", Options: types.ToolOptions{Cwd: t.TempDir()}}
-	result, err := NewSkillTool().Call(context.Background(), mustSkillJSON(t, map[string]any{"skill_name": "pwnterm-config"}), ctx, nil, nil, nil)
-	if err != nil || result == nil || result.Error != nil {
-		t.Fatalf("Call(pwnterm-config) = %v / %#v", err, result)
+	tool := NewSkillTool()
+
+	// Stage 1: Description exposes only name + one-line description, never SKILL.md body or references.
+	desc, err := tool.Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
 	}
-	body, _ := result.Output.(string)
-	if !strings.Contains(body, "context-chars") || !strings.Contains(body, "pwnterm config show") {
-		t.Fatalf("builtin config skill body unexpected: %q", body)
+	if !strings.Contains(desc, "pwnterm-settings:") || strings.Contains(desc, "cloud_ssh_host") {
+		t.Fatalf("SkillTool.Description broke progressive disclosure: %q", desc)
+	}
+
+	// Stage 2: Calling pwnterm-Settings (case-insensitive) or legacy pwnterm-config loads SKILL.md + file list only.
+	for _, queryName := range []string{"pwnterm-settings", "pwnterm-Settings", "pwnterm-config"} {
+		result, cerr := tool.Call(context.Background(), mustSkillJSON(t, map[string]any{"skill_name": queryName}), ctx, nil, nil, nil)
+		if cerr != nil || result == nil || result.Error != nil {
+			t.Fatalf("Call(%s) = %v / %#v", queryName, cerr, result)
+		}
+		body, _ := result.Output.(string)
+		for _, want := range []string{
+			"references/remote-and-hub.md",
+			"references/proxy-and-runtime.md",
+			"references/kanban-and-reports.md",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("Call(%s) missing bundled file %q: %q", queryName, want, body)
+			}
+		}
+		if strings.Contains(body, "pwnterm-hub.service") {
+			t.Fatalf("Call(%s) eagerly dumped reference body into SKILL.md response", queryName)
+		}
+	}
+
+	// Stage 3: Loading a specific reference file returns its full guidance on demand.
+	refRes, err := tool.Call(context.Background(), mustSkillJSON(t, map[string]any{
+		"skill_name": "pwnterm-settings",
+		"file":       "references/remote-and-hub.md",
+	}), ctx, nil, nil, nil)
+	if err != nil || refRes == nil || refRes.Error != nil {
+		t.Fatalf("Call(references/remote-and-hub.md) = %v / %#v", err, refRes)
+	}
+	refText, _ := refRes.Output.(string)
+	if !strings.Contains(refText, "cloud_ssh_host") || !strings.Contains(refText, "pwn_rt_") {
+		t.Fatalf("remote-and-hub reference missing expected guidance: %q", refText)
+	}
+
+	// Traversal on embedded skills must also be rejected.
+	badRes, _ := tool.Call(context.Background(), mustSkillJSON(t, map[string]any{
+		"skill_name": "pwnterm-settings",
+		"file":       "../skill-creator/SKILL.md",
+	}), ctx, nil, nil, nil)
+	if badRes == nil || badRes.Error == nil {
+		t.Fatal("expected traversal rejection on embedded skill")
 	}
 }

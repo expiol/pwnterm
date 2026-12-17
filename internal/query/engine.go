@@ -477,16 +477,14 @@ func (e *QueryEngine) ActiveTargetInfo() (ModelTarget, bool) {
 }
 
 // executeQueryLoop runs the main query loop.
+// MaxTurns <= 0 means unlimited turns until completion or user cancellation.
 func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 	turnCount := 0
 	maxTurns := e.config.MaxTurns
-	if maxTurns == 0 {
-		maxTurns = 100 // Default max turns
-	}
 
 	maxOutputRecoveries := 2
 	outputRecoveries := 0
-	for turnCount < maxTurns {
+	for maxTurns <= 0 || turnCount < maxTurns {
 		// Check for abort or external context cancellation. Emit an errored
 		// ResultMessage (not just an "interrupted" system note) so headless
 		// consumers like RunToCompletion treat a user cancel as a failure rather
@@ -522,7 +520,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// Create API request
 		req := api.MessageRequest{
 			Model:     model,
-			MaxTokens: 4096,
+			MaxTokens: 8192,
 			Messages:  e.convertMessagesForAPI(),
 			System:    systemPrompt,
 			Tools:     e.convertToolsForAPI(ctx),

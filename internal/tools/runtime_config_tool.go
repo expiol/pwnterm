@@ -48,8 +48,18 @@ type RuntimeConfigRequest struct {
 	NotifyEvents []string `json:"notify_events,omitempty"`
 	NotifyID     string   `json:"notify_id,omitempty"`
 
-	// Optional remote companion viewer (/remote).
-	RemoteAction string `json:"remote_action,omitempty"` // status | local | qr | stop
+	// Optional remote companion & Cloud Kanban Hub (/remote).
+	RemoteAction    string `json:"remote_action,omitempty"` // status | local | qr | connect | disconnect | deploy | download_ui | stop
+	RemoteHubURL    string `json:"remote_hub_url,omitempty"`
+	RemoteHubToken  string `json:"remote_hub_token,omitempty"`
+	RemoteHubPin    string `json:"remote_hub_pin,omitempty"`
+	CloudSSHHost    string `json:"cloud_ssh_host,omitempty"`
+	CloudSSHPort    int    `json:"cloud_ssh_port,omitempty"`
+	CloudSSHKey     string `json:"cloud_ssh_key,omitempty"`
+	CloudDomain     string `json:"cloud_domain,omitempty"`
+	CloudListenPort int    `json:"cloud_listen_port,omitempty"`
+	CloudAdminUser  string `json:"cloud_admin_user,omitempty"`
+	CloudAdminPass  string `json:"cloud_admin_pass,omitempty"`
 }
 
 // RuntimeController inspects or updates harness runtime settings and egress proxy state.
@@ -150,9 +160,19 @@ func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
 			"notify_id":     map[string]any{"type": "string"},
 			"remote_action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"status", "local", "qr", "stop"},
-				"description": "Control optional remote Web companion ('local' on 127.0.0.1, 'qr' for TLS 1.3 mobile pairing, 'stop' to close).",
+				"enum":        []string{"status", "local", "qr", "connect", "disconnect", "deploy", "download_ui", "stop"},
+				"description": "Control optional Kanban & Security Evidence Web Workspace ('local' opens browser on 127.0.0.1, 'qr' enables TLS 1.3 mobile QR pairing, 'connect' links this CLI as an online Runtime to an existing Cloud Hub, 'deploy' auto-provisions `pwnterm hub` onto an operator-provided Linux server over SSH and links this CLI, 'disconnect' unlinks Cloud Hub, 'stop' closes local listener).",
 			},
+			"remote_hub_url":    map[string]any{"type": "string", "description": "Remote `pwnterm hub` HTTPS URL when remote_action='connect'."},
+			"remote_hub_token":  map[string]any{"type": "string", "description": "Runtime token (pwn_rt_... or ap_...) when remote_action='connect'."},
+			"remote_hub_pin":    map[string]any{"type": "string", "description": "Optional 64-hex TLS 1.3 certificate SHA-256 fingerprint pin for self-signed Cloud Hub IPs."},
+			"cloud_ssh_host":    map[string]any{"type": "string", "description": "SSH target (e.g. 'root@203.0.113.10') when remote_action='deploy' to auto-install and start `pwnterm hub` on the user's cloud server."},
+			"cloud_ssh_port":    map[string]any{"type": "integer", "description": "Optional SSH port for cloud deployment (default 22)."},
+			"cloud_ssh_key":     map[string]any{"type": "string", "description": "Optional path to SSH private key file for cloud deployment."},
+			"cloud_domain":      map[string]any{"type": "string", "description": "Optional domain name pointing to the cloud server."},
+			"cloud_listen_port": map[string]any{"type": "integer", "description": "HTTPS port for `pwnterm hub` on the cloud server (default 8787)."},
+			"cloud_admin_user":  map[string]any{"type": "string", "description": "Admin username for the deployed Cloud Hub (default 'admin')."},
+			"cloud_admin_pass":  map[string]any{"type": "string", "description": "Optional admin password (auto-generated securely if omitted)."},
 		},
 	}
 

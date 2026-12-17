@@ -44,7 +44,7 @@ func newHTTPRequestTool(set *platformToolset) *httpRequestTool {
 			"headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 			"body":    map[string]any{"type": "string"},
 			"timeout_seconds": map[string]any{
-				"type": "integer", "description": "request timeout, default 20s, max 120s",
+				"type": "integer", "description": "request timeout in seconds (default 20s)",
 			},
 			"insecure": map[string]any{
 				"type": "boolean", "description": "skip TLS verification (default true for lab targets)",
@@ -101,9 +101,6 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	timeout := time.Duration(input.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 20 * time.Second
-	}
-	if timeout > 120*time.Second {
-		timeout = 120 * time.Second
 	}
 	insecure := true
 	if input.Insecure != nil {

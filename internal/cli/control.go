@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/daemon"
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
 )
@@ -187,6 +189,24 @@ func (a *App) confirmExecution(ctx context.Context, toolName, detail, reason str
 		return true
 	}
 	a.approvalMu.Unlock()
+
+	var tid, ikey string
+	a.taskMu.RLock()
+	if a.task != nil {
+		tid, ikey = a.task.ID, a.task.IssueKey
+	}
+	a.taskMu.RUnlock()
+	liveBuf := a.ensureLiveBuffer()
+	liveBuf.SetPendingApproval(&daemon.PendingApprovalPrompt{
+		ID:               platform.NewID("apv"),
+		ToolName:         toolName,
+		Detail:           preview,
+		Reason:           reason,
+		AllowSessionTool: allowSessionTool,
+		TaskID:           tid,
+		IssueKey:         ikey,
+	})
+	defer liveBuf.SetPendingApproval(nil)
 
 	body := approvalCard(toolName, reason, preview)
 	label := "Proceed? [y/N]: "

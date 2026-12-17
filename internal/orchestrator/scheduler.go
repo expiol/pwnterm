@@ -293,31 +293,23 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 	}
 
 	maxTotalTurns := task.Budget.MaxTotalTurns
-	if maxTotalTurns <= 0 {
-		maxTotalTurns = 120
-	}
 	maxParallel := task.Budget.MaxParallelWorkers
 	if maxParallel <= 0 {
 		maxParallel = 2
 	}
 	maxBranchTurns := task.Budget.MaxBranchTurns
-	if maxBranchTurns <= 0 {
-		maxBranchTurns = 15
-	}
 	maxStagnant := task.Budget.MaxStagnantTurns
-	if maxStagnant <= 0 {
-		maxStagnant = 5
-	}
 
+	detail := fmt.Sprintf("并发分支=%d · 出口网关=%s", maxParallel, s.egressAddr())
+	if maxTotalTurns > 0 {
+		detail = fmt.Sprintf("并发分支=%d · 轮数上限=%d · 出口网关=%s", maxParallel, maxTotalTurns, s.egressAddr())
+	}
 	s.emit(Event{
 		Kind:   EventTaskStarted,
 		TaskID: rt.taskID,
 		Title:  "自治红队调度启动：" + task.Name,
-		Detail: fmt.Sprintf("并发分支=%d · 总轮数预算=%d · 出口网关=%s", maxParallel, maxTotalTurns, s.egressAddr()),
+		Detail: detail,
 	})
-
-	plannerPasses := 0
-	const maxPlannerPasses = 8
 
 	for ctx.Err() == nil {
 		freshTask, gerr := store.GetTask(ctx, rt.taskID)
@@ -325,9 +317,9 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "任务结束", Detail: freshTask.Status})
 			return
 		}
-		if int(rt.totalTurns.Load()) >= maxTotalTurns {
+		if maxTotalTurns > 0 && int(rt.totalTurns.Load()) >= maxTotalTurns {
 			_, _ = store.SetTaskStatus(ctx, rt.taskID, platform.TaskPaused)
-			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "达到总轮数预算上限，自动暂停", Detail: fmt.Sprintf("turns=%d", rt.totalTurns.Load())})
+			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "达到用户设定的轮数上限，已暂停", Detail: fmt.Sprintf("turns=%d", rt.totalTurns.Load())})
 			return
 		}
 
@@ -353,10 +345,8 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 		pending, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 10)
 		if len(pending) == 0 {
 			waiting, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisWaitingApproval, 10)
-			if plannerPasses < maxPlannerPasses && len(waiting) == 0 {
-				plannerPasses++
+			if len(waiting) == 0 {
 				planErr := s.runPlannerPass(ctx, rt, freshTask, nil)
-				// Check if planner called goal_met even if it also hit turn limit
 				afterTask, _ := store.GetTask(ctx, rt.taskID)
 				if afterTask.Status == platform.TaskDone {
 					s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "评估目标已达成", Detail: afterTask.Goal})
@@ -402,7 +392,7 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			if cerr != nil || !claimed {
 				break
 			}
-			if hyp.MaxTurns <= 0 || hyp.MaxTurns > maxBranchTurns {
+			if maxBranchTurns > 0 && (hyp.MaxTurns <= 0 || hyp.MaxTurns > maxBranchTurns) {
 				hyp.MaxTurns = maxBranchTurns
 			}
 			wg.Add(1)
@@ -434,7 +424,7 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:          s.cfg.Cwd,
 		Tools:        plannerTools,
-		MaxTurns:     6,
+		MaxTurns:     0,
 		SessionID:    sessionID,
 		WorkflowMode: "analysis",
 		TaskContext: query.PromptTaskContext{
@@ -533,6 +523,17 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 				})
 				if s.cfg.Platform != nil {
 					s.cfg.Platform.NotifyApprovalRequested(app, frozenHyp)
+					blocked := platform.BoardBlocked
+					_, _ = store.UpdateTask(context.Background(), task.ID, platform.UpdateTaskInput{BoardStatus: &blocked})
+					_, _ = s.cfg.Platform.PostTaskComment(context.Background(), platform.TaskComment{
+						TaskID:     task.ID,
+						AuthorType: "agent",
+						AuthorName: "pwnterm",
+						Kind:       "blocker",
+						Milestone:  "approval_needed",
+						Body:       fmt.Sprintf("### Approval Required (`%s`)\n- **Hypothesis**: %s\n- **Tool**: `%s`\n- **Reason**: %s", app.RiskLevel, frozenHyp.Title, toolName, reason),
+						Metadata:   map[string]any{"approvalId": app.ID, "hypothesisId": frozenHyp.ID},
+					})
 				}
 			}
 			setAbort(errBranchFrozen)
@@ -573,6 +574,9 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		},
 		OnToolCall: func(ev query.ToolCallEvent) {
 			rt.totalTurns.Add(1)
+			if maxStagnant <= 0 {
+				return
+			}
 			sig := s.graphProgressSignature(context.Background(), task.ID)
 			if sig == lastSig && ev.ToolName != "update_hypothesis" && ev.ToolName != "report_finding" {
 				stagnantCount++
@@ -739,6 +743,8 @@ func (s *Scheduler) renderLiveSituation(ctx context.Context, taskID string) stri
 func RenderBoardForPrompt(board platform.SituationBoard, egressAddr string) string {
 	in := prompt.SituationInput{
 		TaskID:           board.TaskID,
+		IssueKey:         board.IssueKey,
+		BoardStatus:      board.BoardStatus,
 		Goal:             board.Goal,
 		IncludeScope:     board.IncludeScope,
 		ExcludeScope:     board.ExcludeScope,

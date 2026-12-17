@@ -80,8 +80,12 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 			if scopeLabel == "" {
 				scopeLabel = "unscoped"
 			}
-			fmt.Fprintf(&b, "- %s%s [%s] %s — scope: %s (findings=%d, assets=%d)\n",
-				tk.ID, mark, tk.Status, tk.Name, scopeLabel, tk.Stats.Findings, tk.Stats.Assets)
+			keyLabel := tk.IssueKey
+			if keyLabel == "" {
+				keyLabel = tk.ID
+			}
+			fmt.Fprintf(&b, "- %s (%s)%s [%s] %s — scope: %s (findings=%d, assets=%d, comments=%d)\n",
+				keyLabel, tk.ID, mark, tk.BoardStatus, tk.Name, scopeLabel, tk.Stats.Findings, tk.Stats.Assets, tk.Stats.Comments)
 		}
 		return strings.TrimRight(b.String(), "\n"), nil
 
@@ -167,6 +171,105 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		}
 		a.taskMu.Unlock()
 		return a.formatEngagementStatus("Engagement "+action+"d", &updated, notes), nil
+
+	case "comment":
+		targetID := strings.TrimSpace(req.TaskID)
+		if targetID == "" {
+			a.taskMu.RLock()
+			if a.task != nil {
+				targetID = a.task.ID
+			}
+			a.taskMu.RUnlock()
+		}
+		if targetID == "" {
+			return "", fmt.Errorf("no active task for comment; pass task_id (e.g. PWN-1)")
+		}
+		if strings.TrimSpace(req.BoardStatus) != "" {
+			bs := req.BoardStatus
+			if updated, uerr := store.UpdateTask(ctx, targetID, platform.UpdateTaskInput{BoardStatus: &bs}); uerr == nil {
+				a.taskMu.Lock()
+				if a.task != nil && a.task.ID == updated.ID {
+					a.task = &updated
+				}
+				a.taskMu.Unlock()
+			}
+		}
+		kind := "comment"
+		if strings.TrimSpace(req.Milestone) != "" {
+			kind = "milestone"
+			if req.Milestone == "blocker" {
+				kind = "blocker"
+			} else if req.Milestone == "in_review" || req.Milestone == "completed" {
+				kind = "deliverable"
+			}
+		}
+		cmt, cerr := a.platform.PostTaskComment(ctx, platform.TaskComment{
+			TaskID:     targetID,
+			AuthorType: "agent",
+			AuthorName: "pwnterm",
+			Kind:       kind,
+			Milestone:  strings.TrimSpace(req.Milestone),
+			Body:       req.Comment,
+		})
+		if cerr != nil {
+			return "", cerr
+		}
+		return fmt.Sprintf("Posted %s update on %s (%s)", cmt.Kind, cmt.IssueKey, cmt.ID), nil
+
+	case "subtask":
+		parentRef := strings.TrimSpace(req.ParentTask)
+		if parentRef == "" {
+			a.taskMu.RLock()
+			if a.task != nil {
+				parentRef = a.task.ID
+			}
+			a.taskMu.RUnlock()
+		}
+		goal := strings.TrimSpace(req.Goal)
+		if goal == "" {
+			goal = strings.TrimSpace(req.Name)
+		}
+		if goal == "" {
+			return "", fmt.Errorf("goal or name is required for action='subtask'")
+		}
+		_, _, subScope := tools.NormalizeScopeEntries(req.IncludeScope, req.ExcludeScope)
+		if len(subScope) == 0 && parentRef != "" {
+			if pTask, perr := store.GetTask(ctx, parentRef); perr == nil {
+				subScope = pTask.Scope
+			}
+		}
+		prio := 0
+		if req.Priority != nil {
+			prio = *req.Priority
+		}
+		bStatus := req.BoardStatus
+		if bStatus == "" {
+			bStatus = platform.BoardTodo
+		}
+		sub, cerr := store.CreateTask(ctx, platform.CreateTaskInput{
+			Name:            strings.TrimSpace(req.Name),
+			Goal:            goal,
+			Scope:           subScope,
+			Category:        strings.TrimSpace(req.Category),
+			Priority:        prio,
+			BoardStatus:     bStatus,
+			ParentID:        parentRef,
+			AssigneeRuntime: strings.TrimSpace(req.AssigneeRuntime),
+		})
+		if cerr != nil {
+			return "", cerr
+		}
+		if strings.TrimSpace(req.Comment) != "" {
+			_, _ = a.platform.PostTaskComment(ctx, platform.TaskComment{
+				TaskID:     sub.ID,
+				AuthorType: "agent",
+				AuthorName: "pwnterm",
+				Kind:       "comment",
+				Milestone:  strings.TrimSpace(req.Milestone),
+				Body:       req.Comment,
+			})
+		}
+		return fmt.Sprintf("Created sub-issue %s (%s) [%s]: %s", sub.IssueKey, sub.ID, sub.BoardStatus, sub.Name), nil
 	}
 
 	incNew, _, combinedNew := tools.NormalizeScopeEntries(req.IncludeScope, req.ExcludeScope)
@@ -197,13 +300,16 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		initPolicy := buildPolicyPatch(platform.ScopePolicy{}, req)
 		initBudget := buildBudgetPatch(platform.TaskBudget{}, req)
 		task, err := store.CreateTask(ctx, platform.CreateTaskInput{
-			Name:        strings.TrimSpace(req.Name),
-			Goal:        goal,
-			Scope:       combinedNew,
-			ScopePolicy: initPolicy,
-			Budget:      initBudget,
-			Category:    strings.TrimSpace(req.Category),
-			Priority:    prio,
+			Name:            strings.TrimSpace(req.Name),
+			Goal:            goal,
+			Scope:           combinedNew,
+			ScopePolicy:     initPolicy,
+			Budget:          initBudget,
+			Category:        strings.TrimSpace(req.Category),
+			Priority:        prio,
+			BoardStatus:     firstBoardStatus(req.BoardStatus, platform.BoardInProgress),
+			ParentID:        strings.TrimSpace(req.ParentTask),
+			AssigneeRuntime: strings.TrimSpace(req.AssigneeRuntime),
 		})
 		if err != nil {
 			return "", err
@@ -215,9 +321,24 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		_, _ = a.platform.RecordActivity(ctx, platform.Activity{
 			TaskID:  task.ID,
 			Kind:    platform.ActivityTask,
-			Title:   "自然语言启用测试任务与出口范围",
+			Title:   fmt.Sprintf("[%s] 创建任务与测试范围", task.IssueKey),
 			Detail:  strings.Join(combinedNew, ", "),
-			Payload: map[string]any{"goal": goal, "scope": combinedNew},
+			Payload: map[string]any{"issueKey": task.IssueKey, "goal": goal, "scope": combinedNew},
+		})
+		startMsg := fmt.Sprintf("Started **%s** — %s", task.IssueKey, goal)
+		if len(combinedNew) > 0 {
+			startMsg += "\n- **Scope**: `" + strings.Join(combinedNew, "`, `") + "`"
+		}
+		if strings.TrimSpace(req.Comment) != "" {
+			startMsg += "\n\n" + strings.TrimSpace(req.Comment)
+		}
+		_, _ = a.platform.PostTaskComment(ctx, platform.TaskComment{
+			TaskID:     task.ID,
+			AuthorType: "agent",
+			AuthorName: "pwnterm",
+			Kind:       "milestone",
+			Milestone:  firstBoardStatus(req.Milestone, "started"),
+			Body:       startMsg,
 		})
 		a.taskMu.RLock()
 		bound := a.task
@@ -306,6 +427,16 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	if req.Priority != nil && *req.Priority != existing.Priority {
 		upd.Priority = req.Priority
 	}
+	if bs := strings.TrimSpace(req.BoardStatus); bs != "" {
+		upd.BoardStatus = &bs
+		notes = append(notes, "board_status -> "+bs)
+	}
+	if pt := strings.TrimSpace(req.ParentTask); pt != "" {
+		upd.ParentID = &pt
+	}
+	if ar := strings.TrimSpace(req.AssigneeRuntime); ar != "" {
+		upd.AssigneeRuntime = &ar
+	}
 
 	updated, err := store.UpdateTask(ctx, existing.ID, upd)
 	if err != nil {
@@ -314,6 +445,27 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	a.taskMu.Lock()
 	a.task = &updated
 	a.taskMu.Unlock()
+
+	if strings.TrimSpace(req.Comment) != "" {
+		kind := "comment"
+		if strings.TrimSpace(req.Milestone) != "" {
+			kind = "milestone"
+			if req.Milestone == "blocker" {
+				kind = "blocker"
+			} else if req.Milestone == "in_review" || req.Milestone == "completed" {
+				kind = "deliverable"
+			}
+		}
+		_, _ = a.platform.PostTaskComment(ctx, platform.TaskComment{
+			TaskID:     updated.ID,
+			AuthorType: "agent",
+			AuthorName: "pwnterm",
+			Kind:       kind,
+			Milestone:  strings.TrimSpace(req.Milestone),
+			Body:       req.Comment,
+		})
+		notes = append(notes, "milestone comment posted")
+	}
 
 	if len(combinedNew) > 0 || action == "replace_scope" {
 		_, _ = a.platform.RecordActivity(ctx, platform.Activity{
@@ -356,7 +508,11 @@ func (a *App) formatEngagementStatus(headline string, task *platform.Task, notes
 	}
 	inc, exc, _ := tools.NormalizeScopeEntries(task.Scope, nil)
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %s (%s)\n", headline, task.ID, task.Name)
+	keyPrefix := task.ID
+	if task.IssueKey != "" {
+		keyPrefix = fmt.Sprintf("%s (%s) [%s]", task.IssueKey, task.ID, task.BoardStatus)
+	}
+	fmt.Fprintf(&b, "%s: %s — %s\n", headline, keyPrefix, task.Name)
 	fmt.Fprintf(&b, "- Goal: %s\n", task.Goal)
 	if len(inc) > 0 {
 		fmt.Fprintf(&b, "- Allowed scope: %s\n", strings.Join(inc, ", "))
@@ -483,4 +639,13 @@ func (a *App) activeWorkflow() string {
 		return a.settings.Workflow
 	}
 	return "attack"
+}
+
+func firstBoardStatus(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }

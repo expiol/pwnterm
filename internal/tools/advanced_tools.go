@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -30,6 +32,7 @@ type SkillDefinition struct {
 	Path        string `json:"path,omitempty"`
 	Source      string `json:"source,omitempty"`
 	Embedded    bool   `json:"embedded,omitempty"`
+	EmbeddedDir string `json:"-"`
 	// Content holds embedded built-in skill text (file-backed skills are read
 	// lazily from disk).
 	Content string `json:"-"`
@@ -112,26 +115,24 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		cwd = toolCtx.Options.Cwd
 	}
 	skills, loadErrs := LoadSkillDefinitions(cwd)
-	for _, skill := range skills {
-		if skill.Name != input.SkillName {
-			continue
-		}
+	targetSkill, found := resolveSkillByName(skills, input.SkillName)
+	if found {
 		if input.File != "" {
-			return readSkillFile(skill, input.File, toolCtx)
+			return readSkillFile(targetSkill, input.File, toolCtx)
 		}
-		content := skill.Content
+		content := targetSkill.Content
 		if content == "" {
-			data, err := os.ReadFile(skill.Path)
+			data, err := os.ReadFile(targetSkill.Path)
 			if err != nil {
 				return &types.ToolResult{
-					Error:     fmt.Errorf("failed to read skill %q: %w", skill.Name, err),
+					Error:     fmt.Errorf("failed to read skill %q: %w", targetSkill.Name, err),
 					ToolUseID: skillToolUseID(toolCtx),
 				}, nil
 			}
 			content = string(data)
 		}
 		return &types.ToolResult{
-			Output:    formatSkillInstructions(skill, content),
+			Output:    formatSkillInstructions(targetSkill, content),
 			ToolUseID: skillToolUseID(toolCtx),
 		}, nil
 	}
@@ -175,10 +176,50 @@ func formatSkillInstructions(skill SkillDefinition, content string) string {
 	return b.String()
 }
 
-// listSkillResources lists bundled files inside a file-backed skill directory
-// without reading their contents. Embedded built-ins have no filesystem dir.
+func resolveSkillByName(skills []SkillDefinition, rawName string) (SkillDefinition, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(rawName))
+	for _, s := range skills {
+		if strings.ToLower(s.Name) == normalized {
+			return s, true
+		}
+	}
+	// Legacy alias: pwnterm-config -> pwnterm-settings when not overridden on disk.
+	if normalized == "pwnterm-config" {
+		for _, s := range skills {
+			if s.Name == "pwnterm-settings" {
+				return s, true
+			}
+		}
+	}
+	return SkillDefinition{}, false
+}
+
+// listSkillResources lists bundled files inside a skill directory (both
+// embedded built-in skills and file-backed skills) without reading contents.
 func listSkillResources(skill SkillDefinition) []string {
-	if skill.Embedded || skill.Path == "" || strings.HasPrefix(skill.Path, "embedded://") {
+	if skill.Embedded {
+		dir := strings.TrimSpace(skill.EmbeddedDir)
+		if dir == "" {
+			dir = "builtin/" + skill.Name
+		}
+		var resources []string
+		_ = fs.WalkDir(embeddedSkillsFS, dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			rel := strings.TrimPrefix(p, dir+"/")
+			if rel == "" || rel == "SKILL.md" {
+				return nil
+			}
+			if len(resources) < 60 {
+				resources = append(resources, rel)
+			}
+			return nil
+		})
+		sort.Strings(resources)
+		return resources
+	}
+	if skill.Path == "" || strings.HasPrefix(skill.Path, "embedded://") {
 		return nil
 	}
 	root := filepath.Dir(skill.Path)
@@ -206,14 +247,40 @@ func listSkillResources(skill SkillDefinition) []string {
 	return resources
 }
 
-// readSkillFile loads one file inside a skill directory with traversal and size
-// protections. This backs progressive disclosure of references/scripts.
+// readSkillFile loads one file inside a skill directory (embedded built-in or
+// file-backed) with traversal and size protections for progressive disclosure.
 func readSkillFile(skill SkillDefinition, relPath string, toolCtx *types.ToolContext) (*types.ToolResult, error) {
 	if skill.Embedded {
-		return &types.ToolResult{
-			Error:     fmt.Errorf("built-in skill %q has no bundled files", skill.Name),
-			ToolUseID: skillToolUseID(toolCtx),
-		}, nil
+		rawSlash := filepath.ToSlash(strings.TrimSpace(relPath))
+		if rawSlash == "" || strings.HasPrefix(rawSlash, "/") {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("file must be a relative path inside skill %q", skill.Name),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+		cleanRel := path.Clean(rawSlash)
+		if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") || !fs.ValidPath(cleanRel) {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("file escapes skill directory %q", skill.Name),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+		dir := strings.TrimSpace(skill.EmbeddedDir)
+		if dir == "" {
+			dir = "builtin/" + skill.Name
+		}
+		fullEmbedPath := dir + "/" + cleanRel
+		data, err := embeddedSkillsFS.ReadFile(fullEmbedPath)
+		if err != nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("skill file %q not found in built-in skill %q", relPath, skill.Name),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Skill: %s\nFile: %s\n\n", skill.Name, cleanRel)
+		b.WriteString(resolveSkillInstructionPaths(skill, string(data)))
+		return &types.ToolResult{Output: b.String(), ToolUseID: skillToolUseID(toolCtx)}, nil
 	}
 	clean := filepath.Clean(strings.TrimSpace(relPath))
 	if clean == "." || clean == ".." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {

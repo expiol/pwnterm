@@ -89,7 +89,7 @@ func init() {
 	pf.BoolVar(&jsonFlag, "json", false, "emit machine-readable JSON events")
 	pf.StringVar(&taskFlag, "task", "", "bind session to an engagement task id")
 	pf.StringVar(&workflowFlag, "workflow", "", "workflow posture: attack | recon | audit | analysis | report")
-	pf.IntVar(&maxTurnsFlag, "max-turns", 0, "maximum model turns per prompt (default 100)")
+	pf.IntVar(&maxTurnsFlag, "max-turns", 0, "optional cap on model turns per prompt (0 = unlimited)")
 	pf.BoolVarP(&autoYesFlag, "yes", "y", false, "auto-approve risky tool confirmations")
 	pf.StringVar(&cwdFlag, "cwd", "", "working directory")
 	pf.StringVar(&proxyFlag, "proxy", "", "hard-pin outbound egress proxy (e.g. socks5://127.0.0.1:1080 or http://127.0.0.1:8080; fail-closed kill-switch)")

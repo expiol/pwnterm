@@ -108,11 +108,15 @@ type App struct {
 	approvalMu        sync.Mutex
 	sessionAllowed    map[string]bool
 
-	webMu        sync.Mutex
-	webServer    *daemon.Server
-	webCancel    context.CancelFunc
-	webToken     string
-	webScheduler *orchestrator.Scheduler
+	webMu            sync.Mutex
+	webServer        *daemon.Server
+	webCancel        context.CancelFunc
+	webToken         string
+	webScheduler     *orchestrator.Scheduler
+	hubClient        *daemon.RuntimeClient
+	liveBuffer       *daemon.LiveTranscriptBuffer
+	remoteInputCh    chan remoteInputMsg
+	remoteApprovalCh chan string
 
 	artifactMu        sync.Mutex
 	recentLinks       []recordedLink
@@ -476,8 +480,8 @@ func (a *App) rebuildEngine() error {
 		workflow = "attack"
 	}
 	maxTurns := a.settings.MaxTurns
-	if maxTurns <= 0 {
-		maxTurns = 100
+	if maxTurns < 0 {
+		maxTurns = 0
 	}
 	taskCtx := query.PromptTaskContext{InstalledTools: a.installedTools()}
 	if a.task != nil {
@@ -893,6 +897,7 @@ func (a *App) providerCredentialStatus(providerID string) (savedProfile string, 
 
 // Shutdown releases resources.
 func (a *App) Shutdown() {
+	a.disconnectRemoteHub()
 	a.stopWebCompanion()
 	if a.mcpManager != nil {
 		a.mcpManager.DisconnectAll()

@@ -190,6 +190,7 @@ type ipAttempt struct {
 
 type accessGuard struct {
 	token        string
+	requireAuth  bool
 	cookieSecret []byte
 	tlsEnabled   bool
 	allowedNets  []*net.IPNet
@@ -236,6 +237,7 @@ func newAccessGuard(token string, tlsEnabled bool, allowedCIDRs, allowedOrigins 
 	}
 	return &accessGuard{
 		token:        strings.TrimSpace(token),
+		requireAuth:  strings.TrimSpace(token) != "",
 		cookieSecret: secret[:],
 		tlsEnabled:   tlsEnabled,
 		allowedNets:  nets,
@@ -304,7 +306,7 @@ func (g *accessGuard) recordAuthResult(remoteAddr string, success bool) {
 
 func (g *accessGuard) verifyToken(candidate string) bool {
 	if g.token == "" {
-		return true
+		return !g.requireAuth
 	}
 	candidate = strings.TrimSpace(candidate)
 	if candidate == "" {
@@ -341,7 +343,7 @@ func (g *accessGuard) verifySessionCookie(r *http.Request) bool {
 }
 
 func (g *accessGuard) isAuthenticated(r *http.Request) (bool, bool) {
-	if g.token == "" {
+	if !g.requireAuth && g.token == "" {
 		return true, false
 	}
 	if locked, _ := g.isLockedOut(r.RemoteAddr); locked {
@@ -393,7 +395,7 @@ func (g *accessGuard) applySecurityHeaders(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
 		w.Header().Set("Vary", "Origin")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

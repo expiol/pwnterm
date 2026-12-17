@@ -235,13 +235,17 @@ func (a *App) updateRuntimeSettingsFromAgent(ctx context.Context, req tools.Runt
 	}
 
 	if req.MaxTurns != nil {
-		if *req.MaxTurns <= 0 {
-			return "", fmt.Errorf("max_turns must be > 0")
+		if *req.MaxTurns < 0 {
+			return "", fmt.Errorf("max_turns must be >= 0 (0 = unlimited)")
 		}
 		a.settings.MaxTurns = *req.MaxTurns
 		a.config.MaxTurns = *req.MaxTurns
 		saveDisk, needRebuild = true, true
-		changes = append(changes, fmt.Sprintf("max_turns -> %d", *req.MaxTurns))
+		if *req.MaxTurns == 0 {
+			changes = append(changes, "max_turns -> unlimited")
+		} else {
+			changes = append(changes, fmt.Sprintf("max_turns -> %d", *req.MaxTurns))
+		}
 	}
 
 	if req.ContextChars != nil {
@@ -425,9 +429,39 @@ func (a *App) configureNotifyFromAgent(ctx context.Context, req tools.RuntimeCon
 func (a *App) configureRemoteFromAgent(ctx context.Context, req tools.RuntimeConfigRequest) (string, error) {
 	act := strings.ToLower(strings.TrimSpace(req.RemoteAction))
 	if act == "" {
-		act = "status"
+		if strings.TrimSpace(req.CloudSSHHost) != "" {
+			act = "deploy"
+		} else if strings.TrimSpace(req.RemoteHubURL) != "" {
+			act = "connect"
+		} else {
+			act = "status"
+		}
 	}
-	if act == "qr" {
+	switch act {
+	case "deploy":
+		return a.deployCloudHub(ctx, CloudDeploySpec{
+			SSHTarget:  req.CloudSSHHost,
+			SSHPort:    req.CloudSSHPort,
+			SSHKeyPath: req.CloudSSHKey,
+			Domain:     req.CloudDomain,
+			ListenPort: req.CloudListenPort,
+			AdminUser:  req.CloudAdminUser,
+			AdminPass:  req.CloudAdminPass,
+		})
+	case "connect":
+		if !a.confirmSingleAction(ctx, "configure_runtime", fmt.Sprintf("Connect this CLI runtime to Cloud Hub %s", strings.TrimSpace(req.RemoteHubURL)), "Attach CLI to remote Cloud Hub") {
+			return "", fmt.Errorf("operator declined connecting to remote hub")
+		}
+		return a.connectRemoteHub(req.RemoteHubURL, req.RemoteHubToken, req.RemoteHubPin)
+	case "disconnect":
+		if !a.disconnectRemoteHub() {
+			return "cloud hub bridge is not active", nil
+		}
+		return "Disconnected from Cloud Hub", nil
+	case "download_ui", "download-ui":
+		var buf bytes.Buffer
+		return a.webCommand([]string{"download-ui"}, &buf), nil
+	case "qr":
 		if !a.confirmSingleAction(ctx, "configure_runtime", "Start TLS 1.3 remote companion listener (/remote qr)", "Expose encrypted remote companion port") {
 			return "", fmt.Errorf("operator declined starting remote QR listener")
 		}

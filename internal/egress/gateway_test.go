@@ -126,7 +126,27 @@ func TestGatewayHTTPProxyScopeAndTrafficCapture(t *testing.T) {
 		t.Fatalf("expected 403 for DNS rebinding to cloud metadata IP, got %d", respRebind.StatusCode)
 	}
 
-	// 5. WAF circuit breaker opens after burst of 429 responses.
+	// 5a. By default (WAFErrorRatio == 0), repeated 429/403 responses during fuzzing do NOT auto-blackout the host.
+	upstreamStatus.Store(http.StatusTooManyRequests)
+	for i := 0; i < defaultWAFWindowSize; i++ {
+		r, err := client.Get("http://allowed.example.test:" + srvPort + "/fuzz-default")
+		if err != nil {
+			t.Fatalf("default fuzz probe %d failed: %v", i, err)
+		}
+		_ = r.Body.Close()
+	}
+	upstreamStatus.Store(http.StatusOK)
+	rUnthrottled, err := client.Get("http://allowed.example.test:" + srvPort + "/after-default-fuzz")
+	if err != nil {
+		t.Fatalf("post-default-fuzz call failed: %v", err)
+	}
+	_ = rUnthrottled.Body.Close()
+	if rUnthrottled.StatusCode != http.StatusOK {
+		t.Fatalf("expected unthrottled 200 when WAFErrorRatio is unset, got %d", rUnthrottled.StatusCode)
+	}
+
+	// 5b. When WAFErrorRatio is explicitly configured (>0), WAF circuit breaker opens after burst of 429 responses.
+	policy.WAFErrorRatio = 0.65
 	upstreamStatus.Store(http.StatusTooManyRequests)
 	for i := 0; i < defaultWAFWindowSize; i++ {
 		r, err := client.Get("http://allowed.example.test:" + srvPort + "/fuzz")

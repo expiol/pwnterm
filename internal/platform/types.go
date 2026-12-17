@@ -24,6 +24,17 @@ const (
 	TaskStopped = "stopped"
 )
 
+// Multica-aligned 7 canonical Kanban board statuses.
+const (
+	BoardBacklog    = "backlog"
+	BoardTodo       = "todo"
+	BoardInProgress = "in_progress"
+	BoardInReview   = "in_review"
+	BoardBlocked    = "blocked"
+	BoardDone       = "done"
+	BoardCancelled  = "cancelled"
+)
+
 // Asset types, mirroring ARTEX's company asset taxonomy without the company
 // layer (single-user CLI product).
 const (
@@ -200,6 +211,8 @@ type SteeringMessage struct {
 // SituationBoard is a compact real-time world-graph snapshot rendered into prompts and UIs.
 type SituationBoard struct {
 	TaskID           string         `json:"taskId"`
+	IssueKey         string         `json:"issueKey,omitempty"`
+	BoardStatus      string         `json:"boardStatus,omitempty"`
 	Goal             string         `json:"goal"`
 	IncludeScope     []string       `json:"includeScope"`
 	ExcludeScope     []string       `json:"excludeScope,omitempty"`
@@ -215,40 +228,49 @@ type SituationBoard struct {
 	PendingSteering  int            `json:"pendingSteering"`
 }
 
-// Task is one engagement: goal, scope, lifecycle and rollup counters.
+// Task is one engagement / Kanban issue: key (PWN-N), goal, scope, lifecycle and rollup counters.
 type Task struct {
-	ID           string      `json:"id"`
-	Name         string      `json:"name"`
-	Goal         string      `json:"goal"`
-	Description  string      `json:"description"`
-	Scope        []string    `json:"scope"`
-	ScopePolicy  ScopePolicy `json:"scopePolicy"`
-	Budget       TaskBudget  `json:"budget"`
-	Status       string      `json:"status"`
-	Category     string      `json:"category"`
-	Priority     int         `json:"priority"`
-	SessionID    string      `json:"sessionId"`
-	LLMProfileID string      `json:"llmProfileId,omitempty"`
-	CreatedAt    time.Time   `json:"createdAt"`
-	UpdatedAt    time.Time   `json:"updatedAt"`
-	StartedAt    *time.Time  `json:"startedAt,omitempty"`
-	CompletedAt  *time.Time  `json:"completedAt,omitempty"`
-	AutoRun      bool        `json:"autoRun"`
-	AutoTurns    int         `json:"autoTurns"`
-	Stats        TaskStats   `json:"stats"`
+	ID              string      `json:"id"`
+	IssueNumber     int         `json:"issueNumber"`
+	IssueKey        string      `json:"issueKey"`
+	BoardStatus     string      `json:"boardStatus"`
+	ParentID        string      `json:"parentId,omitempty"`
+	AssigneeRuntime string      `json:"assigneeRuntime,omitempty"`
+	Position        float64     `json:"position"`
+	Name            string      `json:"name"`
+	Goal            string      `json:"goal"`
+	Description     string      `json:"description"`
+	Scope           []string    `json:"scope"`
+	ScopePolicy     ScopePolicy `json:"scopePolicy"`
+	Budget          TaskBudget  `json:"budget"`
+	Status          string      `json:"status"`
+	Category        string      `json:"category"`
+	Priority        int         `json:"priority"`
+	SessionID       string      `json:"sessionId"`
+	LLMProfileID    string      `json:"llmProfileId,omitempty"`
+	CreatedAt       time.Time   `json:"createdAt"`
+	UpdatedAt       time.Time   `json:"updatedAt"`
+	StartedAt       *time.Time  `json:"startedAt,omitempty"`
+	CompletedAt     *time.Time  `json:"completedAt,omitempty"`
+	AutoRun         bool        `json:"autoRun"`
+	AutoTurns       int         `json:"autoTurns"`
+	Stats           TaskStats   `json:"stats"`
 }
 
 // TaskStats are derived counters shown on task cards and the dashboard.
 type TaskStats struct {
-	Assets   int   `json:"assets"`
-	Findings int   `json:"findings"`
-	Critical int   `json:"critical"`
-	High     int   `json:"high"`
-	Medium   int   `json:"medium"`
-	Low      int   `json:"low"`
-	Info     int   `json:"info"`
-	Turns    int   `json:"turns"`
-	Tokens   int64 `json:"tokens"`
+	Assets       int   `json:"assets"`
+	Findings     int   `json:"findings"`
+	Critical     int   `json:"critical"`
+	High         int   `json:"high"`
+	Medium       int   `json:"medium"`
+	Low          int   `json:"low"`
+	Info         int   `json:"info"`
+	Turns        int   `json:"turns"`
+	Tokens       int64 `json:"tokens"`
+	Comments     int   `json:"comments"`
+	SubTasks     int   `json:"subTasks"`
+	SubTasksDone int   `json:"subTasksDone"`
 }
 
 // Asset is one discovered target surface item, deduplicated per task.
@@ -487,41 +509,55 @@ type LLMProfile struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// CreateTaskInput is the payload for creating an engagement.
+// CreateTaskInput is the payload for creating an engagement / Kanban issue.
 type CreateTaskInput struct {
-	Name         string       `json:"name"`
-	Goal         string       `json:"goal"`
-	Description  string       `json:"description"`
-	Scope        []string     `json:"scope"`
-	ScopePolicy  *ScopePolicy `json:"scopePolicy,omitempty"`
-	Budget       *TaskBudget  `json:"budget,omitempty"`
-	Category     string       `json:"category"`
-	Priority     int          `json:"priority"`
-	LLMProfileID string       `json:"llmProfileId"`
-	AutoRun      bool         `json:"autoRun"`
+	Name            string       `json:"name"`
+	Goal            string       `json:"goal"`
+	Description     string       `json:"description"`
+	Scope           []string     `json:"scope"`
+	ScopePolicy     *ScopePolicy `json:"scopePolicy,omitempty"`
+	Budget          *TaskBudget  `json:"budget,omitempty"`
+	Category        string       `json:"category"`
+	Priority        int          `json:"priority"`
+	BoardStatus     string       `json:"boardStatus,omitempty"`
+	ParentID        string       `json:"parentId,omitempty"`
+	AssigneeRuntime string       `json:"assigneeRuntime,omitempty"`
+	LLMProfileID    string       `json:"llmProfileId"`
+	AutoRun         bool         `json:"autoRun"`
+	// ExplicitID & ExplicitIssueKey are used when syncing issues across Hub <-> CLI Runtime.
+	ExplicitID          string `json:"explicitId,omitempty"`
+	ExplicitIssueNumber int    `json:"explicitIssueNumber,omitempty"`
+	ExplicitIssueKey    string `json:"explicitIssueKey,omitempty"`
 }
 
 // UpdateTaskInput patches task metadata; nil fields are left untouched.
 type UpdateTaskInput struct {
-	Name         *string      `json:"name,omitempty"`
-	Goal         *string      `json:"goal,omitempty"`
-	Description  *string      `json:"description,omitempty"`
-	Scope        *[]string    `json:"scope,omitempty"`
-	ScopePolicy  *ScopePolicy `json:"scopePolicy,omitempty"`
-	Budget       *TaskBudget  `json:"budget,omitempty"`
-	Category     *string      `json:"category,omitempty"`
-	Priority     *int         `json:"priority,omitempty"`
-	Status       *string      `json:"status,omitempty"`
-	LLMProfileID *string      `json:"llmProfileId,omitempty"`
-	AutoRun      *bool        `json:"autoRun,omitempty"`
+	Name            *string      `json:"name,omitempty"`
+	Goal            *string      `json:"goal,omitempty"`
+	Description     *string      `json:"description,omitempty"`
+	Scope           *[]string    `json:"scope,omitempty"`
+	ScopePolicy     *ScopePolicy `json:"scopePolicy,omitempty"`
+	Budget          *TaskBudget  `json:"budget,omitempty"`
+	Category        *string      `json:"category,omitempty"`
+	Priority        *int         `json:"priority,omitempty"`
+	Status          *string      `json:"status,omitempty"`
+	BoardStatus     *string      `json:"boardStatus,omitempty"`
+	ParentID        *string      `json:"parentId,omitempty"`
+	AssigneeRuntime *string      `json:"assigneeRuntime,omitempty"`
+	Position        *float64     `json:"position,omitempty"`
+	LLMProfileID    *string      `json:"llmProfileId,omitempty"`
+	AutoRun         *bool        `json:"autoRun,omitempty"`
 }
 
 // TaskFilter narrows ListTasks.
 type TaskFilter struct {
-	Status string `json:"status,omitempty"`
-	Query  string `json:"query,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
-	Offset int    `json:"offset,omitempty"`
+	Status          string `json:"status,omitempty"`
+	BoardStatus     string `json:"boardStatus,omitempty"`
+	ParentID        string `json:"parentId,omitempty"`
+	AssigneeRuntime string `json:"assigneeRuntime,omitempty"`
+	Query           string `json:"query,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+	Offset          int    `json:"offset,omitempty"`
 }
 
 // FindingFilter narrows ListFindings.

@@ -1,14 +1,6 @@
-// Package daemon exposes the optional HTTP/HTTPS + WebSocket remote control plane
-// and embedded zero-dependency Web viewer (`go:embed ui/index.html`).
-//
-// Security posture for remote / public-network / split-frontend deployments:
-//   - Non-loopback bindings require BOTH authentication (--token) AND TLS 1.3
-//     (--tls-cert/--tls-key or --tls-auto, plus optional --tls-client-ca mTLS),
-//     unless --insecure-allow-http is explicitly set behind a trusted tunnel.
-//   - Session exchange via POST /api/v1/auth/login sets an HMAC-signed HttpOnly
-//     session cookie with per-IP brute-force lockout (no URL ?token= query leaks).
-//   - WebSocket upgrades enforce strict same-origin / --cors-origin checks (anti-CSWSH)
-//     and optional --allow-cidr IP allowlisting.
+// Package daemon exposes the optional HTTP/HTTPS + WebSocket remote control plane,
+// Multica-aligned PWN-N Kanban & Security Evidence Workspace API, and Reverse
+// Encrypted Runtime Hub (`pwnterm hub` & `/remote`).
 package daemon
 
 import (
@@ -18,8 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,10 +33,14 @@ import (
 //go:embed ui/index.html
 var embeddedUI embed.FS
 
-// Config configures the optional Web & remote control server.
+// Config configures the optional Web & remote control server (`pwnterm hub` or `/remote`).
 type Config struct {
 	ListenAddr        string   // Defaults to "127.0.0.1:8787"
-	AuthToken         string   // Bearer / login secret (mandatory when non-loopback)
+	AuthToken         string   // Bearer / one-click login secret (optional when hub_users exist)
+	HubMode           bool     // True when running as standalone `pwnterm hub` SaaS control plane
+	WebBundleDir      string   // Optional extracted React SPA directory (~/.pwnterm/web/<ver>)
+	Version           string   // Release version tag for lazy bundle lookup
+	PublicURL         string   // External base URL shown in runtime pairing instructions
 	AllowedCIDRs      []string // Optional source IP/CIDR allowlist
 	AllowedOrigins    []string // Optional CORS/WS origin allowlist for split public Web frontend
 	TLSCertFile       string
@@ -49,14 +50,15 @@ type Config struct {
 	TLSClientCAFile   string // Optional mTLS client CA PEM
 	InsecureAllowHTTP bool   // Explicit override for reverse-proxy / WireGuard / Tailscale tunnels
 
-	Platform     *platform.Service
-	Scheduler    *orchestrator.Scheduler
-	Egress       *egress.Gateway
-	Sessions     *runtime.SessionManager
-	NotifyBridge *notify.Bridge
+	Platform       *platform.Service
+	Scheduler      *orchestrator.Scheduler
+	Egress         *egress.Gateway
+	Sessions       *runtime.SessionManager
+	NotifyBridge   *notify.Bridge
+	LiveController LiveCLIController
 }
 
-// Server owns the HTTP(S)/WebSocket control API and optional embedded Web viewer.
+// Server owns the HTTP(S)/WebSocket control API, RuntimeHub, and static Web Workspace handler.
 type Server struct {
 	cfg             Config
 	guard           *accessGuard
@@ -65,10 +67,12 @@ type Server struct {
 	httpSrv         *http.Server
 	listener        net.Listener
 	upgrader        websocket.Upgrader
+	runtimeHub      *RuntimeHub
 
-	wsMu    sync.Mutex
-	clients map[*websocket.Conn]struct{}
-	unsub   func()
+	wsMu      sync.Mutex
+	clients   map[*websocket.Conn]struct{}
+	unsub     func()
+	unsubLive func()
 }
 
 // New constructs, validates security invariants, and binds a Server ready to Serve().
@@ -86,10 +90,11 @@ func New(cfg Config) (*Server, error) {
 	}
 	tlsEnabled := tlsCfg != nil
 
+	hasUsers := cfg.Platform.Store().CountHubUsers(context.Background()) > 0
 	host, _, splitErr := net.SplitHostPort(cfg.ListenAddr)
 	if splitErr == nil && !isLoopbackHost(host) {
-		if strings.TrimSpace(cfg.AuthToken) == "" {
-			return nil, fmt.Errorf("binding to non-loopback %q requires an access token (--token or PWNTERM_DAEMON_TOKEN)", cfg.ListenAddr)
+		if strings.TrimSpace(cfg.AuthToken) == "" && !hasUsers {
+			return nil, fmt.Errorf("binding to non-loopback %q requires an access token (--token) or admin user account (--admin-user/--admin-pass)", cfg.ListenAddr)
 		}
 		if !tlsEnabled && !cfg.InsecureAllowHTTP {
 			return nil, fmt.Errorf("binding to non-loopback %q requires TLS 1.3 (--tls-auto or --tls-cert/--tls-key); pass --insecure-allow-http only behind an encrypted tunnel", cfg.ListenAddr)
@@ -99,6 +104,9 @@ func New(cfg Config) (*Server, error) {
 	guard, err := newAccessGuard(cfg.AuthToken, tlsEnabled, cfg.AllowedCIDRs, cfg.AllowedOrigins)
 	if err != nil {
 		return nil, err
+	}
+	if hasUsers || cfg.HubMode {
+		guard.requireAuth = true
 	}
 
 	rawLn, err := net.Listen("tcp", cfg.ListenAddr)
@@ -118,22 +126,39 @@ func New(cfg Config) (*Server, error) {
 		listener:        ln,
 		clients:         make(map[*websocket.Conn]struct{}),
 	}
+	s.runtimeHub = newRuntimeHub(s)
 	s.upgrader = websocket.Upgrader{
 		CheckOrigin: s.guard.originAllowed,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.withEdgeGuards(s.handleUI))
+	mux.HandleFunc("/api/v1/health", s.withEdgeGuards(s.handleHealth))
 	mux.HandleFunc("/api/v1/auth/status", s.withEdgeGuards(s.handleAuthStatus))
 	mux.HandleFunc("/api/v1/auth/login", s.withEdgeGuards(s.handleAuthLogin))
 	mux.HandleFunc("/api/v1/auth/logout", s.withEdgeGuards(s.handleAuthLogout))
+
 	mux.HandleFunc("/api/v1/ws", s.withAuth(s.handleWS))
+	mux.HandleFunc("/api/v1/runtime/ws", s.handleRuntimeWS)
+
 	mux.HandleFunc("/api/v1/overview", s.withAuth(s.handleOverview))
+	mux.HandleFunc("/api/v1/board", s.withAuth(s.handleBoard))
 	mux.HandleFunc("/api/v1/tasks", s.withAuth(s.handleTasks))
 	mux.HandleFunc("/api/v1/tasks/", s.withAuth(s.handleTaskSubroutes))
+	mux.HandleFunc("/api/v1/assets", s.withAuth(s.handleAssets))
+	mux.HandleFunc("/api/v1/findings", s.withAuth(s.handleFindings))
+	mux.HandleFunc("/api/v1/evidence", s.withAuth(s.handleEvidence))
+	mux.HandleFunc("/api/v1/artifacts/", s.withAuth(s.handleArtifactSubroutes))
 	mux.HandleFunc("/api/v1/approvals", s.withAuth(s.handleApprovals))
 	mux.HandleFunc("/api/v1/approvals/", s.withAuth(s.handleApprovalDecide))
 	mux.HandleFunc("/api/v1/traffic", s.withAuth(s.handleTraffic))
+	mux.HandleFunc("/api/v1/runtimes", s.withAuth(s.handleRuntimes))
+	mux.HandleFunc("/api/v1/runtimes/tokens", s.withAuth(s.handleRuntimeTokens))
+	mux.HandleFunc("/api/v1/runtimes/tokens/", s.withAuth(s.handleRuntimeTokenDelete))
+	mux.HandleFunc("/api/v1/cli/state", s.withAuth(s.handleCLIState))
+	mux.HandleFunc("/api/v1/cli/prompt", s.withAuth(s.handleCLIPrompt))
+	mux.HandleFunc("/api/v1/cli/interrupt", s.withAuth(s.handleCLIInterrupt))
+	mux.HandleFunc("/api/v1/cli/approve", s.withAuth(s.handleCLIApprove))
 	mux.HandleFunc("/api/v1/webhook/command", s.withAuth(s.handleInboundWebhookCommand))
 
 	s.httpSrv = &http.Server{
@@ -143,6 +168,14 @@ func New(cfg Config) (*Server, error) {
 
 	s.unsub = cfg.Scheduler.Subscribe(func(ev orchestrator.Event) {
 		s.Broadcast(ev)
+	})
+	if cfg.LiveController != nil {
+		s.unsubLive = cfg.LiveController.SubscribeLive(func(ev LiveCLIEvent) {
+			s.Broadcast(ev)
+		})
+	}
+	cfg.Platform.SetCommentSink(func(c platform.TaskComment) {
+		s.Broadcast(map[string]any{"kind": "comment_added", "comment": c, "timestamp": time.Now()})
 	})
 	return s, nil
 }
@@ -198,10 +231,16 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 }
 
-// Shutdown closes WebSocket clients, unsubscribes hooks, and stops the server.
+// Shutdown closes WebSocket clients, runtime connections, and stops the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if s.unsub != nil {
 		s.unsub()
+	}
+	if s.unsubLive != nil {
+		s.unsubLive()
+	}
+	if s.runtimeHub != nil {
+		s.runtimeHub.CloseAll()
 	}
 	s.wsMu.Lock()
 	for c := range s.clients {
@@ -260,13 +299,38 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	mode := "local"
+	if s.cfg.HubMode {
+		mode = "hub"
+	}
+	_, bundleCached := s.resolveBundleDir()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"mode":        mode,
+		"tls":         s.tlsEnabled,
+		"fingerprint": s.certFingerprint,
+		"webBundle":   bundleCached,
+	})
+}
+
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	ok, locked := s.guard.isAuthenticated(r)
+	hasUsers := s.cfg.Platform.Store().CountHubUsers(r.Context()) > 0
+	mode := "local"
+	if s.cfg.HubMode {
+		mode = "hub"
+	}
+	_, bundleReady := s.resolveBundleDir()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": ok,
 		"locked":        locked,
-		"tokenRequired": s.guard.token != "",
+		"tokenRequired": s.guard.requireAuth || s.guard.token != "",
+		"passwordLogin": hasUsers,
+		"mode":          mode,
 		"tls":           s.tlsEnabled,
+		"fingerprint":   s.certFingerprint,
+		"webBundle":     bundleReady,
 	})
 }
 
@@ -282,15 +346,30 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Token string `json:"token"`
+		Token    string `json:"token"`
+		Username string `json:"username"`
+		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
-	if !s.guard.verifyToken(body.Token) {
+
+	authed := false
+	username := ""
+	if strings.TrimSpace(body.Username) != "" && body.Password != "" {
+		if u, ok := s.cfg.Platform.Store().VerifyHubUserPassword(r.Context(), body.Username, body.Password); ok {
+			authed = true
+			username = u.Username
+		}
+	} else if strings.TrimSpace(body.Token) != "" && s.guard.token != "" && s.guard.verifyToken(body.Token) {
+		authed = true
+		username = "operator"
+	}
+
+	if !authed {
 		s.guard.recordAuthResult(r.RemoteAddr, false)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid access token"})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
 	s.guard.recordAuthResult(r.RemoteAddr, true)
@@ -309,10 +388,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: sameSite,
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": username})
 }
 
-func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAuthLogout(w http.ResponseWriter, _ *http.Request) {
 	//nolint:gosec // G124: matches login cookie Secure attribute for loopback vs TLS.
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -326,7 +405,46 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
 }
 
+func (s *Server) resolveBundleDir() (string, bool) {
+	if dir := strings.TrimSpace(s.cfg.WebBundleDir); dir != "" {
+		if info, err := os.Stat(filepath.Join(dir, "index.html")); err == nil && !info.IsDir() {
+			return dir, true
+		}
+	}
+	return HasCachedWebBundle(s.cfg.Version)
+}
+
 func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src *")
+
+	if bundleDir, ok := s.resolveBundleDir(); ok {
+		fsys := os.DirFS(bundleDir)
+		fileServer := http.FileServer(http.FS(fsys))
+		cleanRel := path.Clean(strings.TrimLeft(r.URL.Path, "/"))
+		if cleanRel == "." || cleanRel == "" {
+			cleanRel = "index.html"
+		}
+		if fs.ValidPath(cleanRel) {
+			if info, err := fs.Stat(fsys, cleanRel); err == nil && !info.IsDir() {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		// SPA fallback to index.html for client-side routes (e.g. /issues/PWN-1)
+		if path.Ext(cleanRel) == "" {
+			if info, err := fs.Stat(fsys, "index.html"); err == nil && !info.IsDir() {
+				r2 := r.Clone(r.Context())
+				r2.URL.Path = "/"
+				fileServer.ServeHTTP(w, r2)
+				return
+			}
+		}
+	}
+
 	if r.URL.Path != "/" && r.URL.Path != "/index.html" {
 		http.NotFound(w, r)
 		return
@@ -336,7 +454,6 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "embedded UI missing", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src *")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(data)
 }
@@ -346,6 +463,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(maxRuntimeWSFrameBytes)
 	s.wsMu.Lock()
 	s.clients[conn] = struct{}{}
 	s.wsMu.Unlock()
@@ -365,6 +483,24 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
+func (s *Server) allCLISnapshots() []CLISnapshot {
+	var out []CLISnapshot
+	if s.cfg.LiveController != nil {
+		snap := s.cfg.LiveController.Snapshot()
+		if snap.RuntimeID == "" {
+			snap.RuntimeID = "local"
+		}
+		if snap.RuntimeName == "" {
+			snap.RuntimeName = "local-cli"
+		}
+		out = append(out, snap)
+	}
+	if s.runtimeHub != nil {
+		out = append(out, s.runtimeHub.Snapshots()...)
+	}
+	return out
+}
+
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	dash, err := s.cfg.Platform.Store().Dashboard(r.Context())
 	if err != nil {
@@ -379,11 +515,74 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Sessions != nil {
 		sessions = s.cfg.Sessions.List("")
 	}
+	runtimes, _ := s.cfg.Platform.Store().ListRuntimes(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dashboard":    dash,
 		"egress":       egStats,
 		"runningTasks": s.cfg.Scheduler.ActiveTaskIDs(),
 		"sessions":     sessions,
+		"runtimes":     runtimes,
+		"cliSnapshots": s.allCLISnapshots(),
+	})
+}
+
+// handleBoard returns the full Multica-aligned Kanban workspace + global security asset & finding rollups.
+func (s *Server) handleBoard(w http.ResponseWriter, r *http.Request) {
+	store := s.cfg.Platform.Store()
+	tasks, err := store.ListTasks(r.Context(), platform.TaskFilter{
+		Query: r.URL.Query().Get("query"),
+		Limit: 200,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	dash, _ := store.Dashboard(r.Context())
+	var egStats egress.Stats
+	if s.cfg.Egress != nil {
+		egStats = s.cfg.Egress.Stats()
+	}
+	runtimes, _ := store.ListRuntimes(r.Context())
+	if s.cfg.LiveController != nil {
+		snap := s.cfg.LiveController.Snapshot()
+		status := "online"
+		if snap.Busy {
+			status = "busy"
+		}
+		localNode := platform.RuntimeNode{
+			ID:           firstStr(snap.RuntimeID, "local"),
+			Name:         firstStr(snap.RuntimeName, "local-cli"),
+			Hostname:     snap.Hostname,
+			OSArch:       snap.OSArch,
+			Version:      snap.Version,
+			Cwd:          snap.Cwd,
+			Model:        snap.Model,
+			Status:       status,
+			ActiveTaskID: snap.ActiveTaskID,
+			LastSeenAt:   time.Now(),
+		}
+		found := false
+		for i := range runtimes {
+			if runtimes[i].ID == localNode.ID {
+				runtimes[i] = localNode
+				found = true
+				break
+			}
+		}
+		if !found {
+			runtimes = append([]platform.RuntimeNode{localNode}, runtimes...)
+		}
+	}
+	apvs, _ := store.ListApprovals(r.Context(), "", platform.ApprovalPending, 50)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"columns":          platform.CanonicalBoardStatuses(),
+		"tasks":            tasks,
+		"dashboard":        dash,
+		"egress":           egStats,
+		"runtimes":         runtimes,
+		"cliSnapshots":     s.allCLISnapshots(),
+		"pendingApprovals": apvs,
+		"runningTasks":     s.cfg.Scheduler.ActiveTaskIDs(),
 	})
 }
 
@@ -392,9 +591,12 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		items, err := store.ListTasks(r.Context(), platform.TaskFilter{
-			Status: r.URL.Query().Get("status"),
-			Query:  r.URL.Query().Get("query"),
-			Limit:  100,
+			Status:          r.URL.Query().Get("status"),
+			BoardStatus:     r.URL.Query().Get("board_status"),
+			ParentID:        r.URL.Query().Get("parent_id"),
+			AssigneeRuntime: r.URL.Query().Get("assignee_runtime"),
+			Query:           r.URL.Query().Get("query"),
+			Limit:           200,
 		})
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -412,59 +614,252 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		_, _ = s.cfg.Platform.PostTaskComment(r.Context(), platform.TaskComment{
+			TaskID:     task.ID,
+			AuthorType: "operator",
+			AuthorName: "web",
+			Kind:       "milestone",
+			Milestone:  "created",
+			Body:       fmt.Sprintf("Created **%s** — %s", task.IssueKey, task.Goal),
+		})
+		s.Broadcast(map[string]any{"kind": "task_created", "task": task, "timestamp": time.Now()})
+		if task.AutoRun && task.AssigneeRuntime != "" {
+			_ = s.dispatchTaskToRuntime(r.Context(), task, "")
+		}
 		writeJSON(w, http.StatusCreated, task)
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	}
 }
 
+func (s *Server) dispatchTaskToRuntime(ctx context.Context, task platform.Task, customPrompt string) error {
+	rtID := strings.TrimSpace(task.AssigneeRuntime)
+	if (rtID == "" || rtID == "local" || rtID == "local-cli") && s.cfg.LiveController != nil {
+		p := customPrompt
+		if strings.TrimSpace(p) == "" {
+			p = fmt.Sprintf("Start working on %s (%s): %s", task.IssueKey, task.Name, task.Goal)
+			if len(task.Scope) > 0 {
+				p += "\nScope: " + strings.Join(task.Scope, ", ")
+			}
+		}
+		_, err := s.cfg.LiveController.SubmitPrompt(ctx, task.ID, p)
+		return err
+	}
+	if s.runtimeHub != nil {
+		tCopy := task
+		return s.runtimeHub.DispatchCommand(ctx, rtID, RuntimeCommand{
+			Action:  "run_task",
+			TaskRef: task.ID,
+			Prompt:  customPrompt,
+			Task:    &tCopy,
+		})
+	}
+	return fmt.Errorf("no connected CLI runtime available")
+}
+
 func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/")
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
 	if len(parts) == 0 || parts[0] == "" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "missing task id"})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "missing task id or issue key"})
 		return
 	}
-	taskID := parts[0]
+	taskRef := parts[0]
 	action := ""
 	if len(parts) > 1 {
 		action = parts[1]
 	}
 	store := s.cfg.Platform.Store()
 
+	task, err := store.GetTask(r.Context(), taskRef)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	taskID := task.ID
+
 	switch action {
 	case "", "board":
-		task, err := store.GetTask(r.Context(), taskID)
-		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		switch r.Method {
+		case http.MethodGet:
+			board, _ := store.BuildSituationBoard(r.Context(), taskID)
+			cmts, _ := store.ListTaskComments(r.Context(), taskID, 300)
+			subs, _ := store.ListSubTasks(r.Context(), taskID)
+			hyps, _ := store.ListHypotheses(r.Context(), taskID, "all", 250)
+			apvs, _ := store.ListApprovals(r.Context(), taskID, "all", 100)
+			fnds, _ := store.ListFindings(r.Context(), platform.FindingFilter{TaskID: taskID, Limit: 200})
+			evds, _ := store.ListEvidence(r.Context(), taskID, "", 300)
+			arts, _ := store.ListArtifacts(r.Context(), taskID, 150)
+			reps, _ := store.ListReports(r.Context(), taskID, 50)
+			asts, _ := store.ListAssets(r.Context(), taskID, "", 400)
+			cov, _ := store.TaskCoverage(r.Context(), taskID)
+			trf, _ := store.ListTraffic(r.Context(), platform.TrafficFilter{TaskID: taskID, Limit: 150})
+			acts, _ := store.ListActivity(r.Context(), taskID, 0, 150)
+			rawIdents, _ := store.ListIdentities(r.Context(), taskID)
+			safeIdents := make([]platform.Identity, 0, len(rawIdents))
+			for _, id := range rawIdents {
+				id.Headers = platform.RedactHeadersMap(id.Headers)
+				if id.CookiesRaw != "" {
+					id.CookiesRaw = platform.RedactHeaderValue("Cookie", id.CookiesRaw)
+				}
+				safeIdents = append(safeIdents, id)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"task":       task,
+				"running":    s.cfg.Scheduler.IsRunning(taskID),
+				"situation":  board,
+				"comments":   cmts,
+				"subTasks":   subs,
+				"hypotheses": hyps,
+				"approvals":  apvs,
+				"findings":   fnds,
+				"evidence":   evds,
+				"artifacts":  arts,
+				"reports":    reps,
+				"assets":     asts,
+				"coverage":   cov,
+				"traffic":    trf,
+				"activities": acts,
+				"identities": safeIdents,
+			})
+		case http.MethodPatch, http.MethodPut:
+			var upd platform.UpdateTaskInput
+			if err := json.NewDecoder(r.Body).Decode(&upd); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			updated, uerr := store.UpdateTask(r.Context(), taskID, upd)
+			if uerr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": uerr.Error()})
+				return
+			}
+			s.Broadcast(map[string]any{"kind": "task_updated", "task": updated, "timestamp": time.Now()})
+			writeJSON(w, http.StatusOK, updated)
+		case http.MethodDelete:
+			if derr := store.DeleteTask(r.Context(), taskID); derr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": derr.Error()})
+				return
+			}
+			s.Broadcast(map[string]any{"kind": "task_deleted", "taskId": taskID, "issueKey": task.IssueKey, "timestamp": time.Now()})
+			writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "taskId": taskID})
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		}
+
+	case "comments":
+		switch r.Method {
+		case http.MethodGet:
+			items, cerr := store.ListTaskComments(r.Context(), taskID, 300)
+			if cerr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": cerr.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		case http.MethodPost:
+			var body struct {
+				AuthorName string `json:"authorName"`
+				Kind       string `json:"kind"`
+				Milestone  string `json:"milestone"`
+				Body       string `json:"body"`
+				Steer      bool   `json:"steer"`
+				RuntimeID  string `json:"runtimeId"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			kind := strings.TrimSpace(body.Kind)
+			if kind == "" {
+				if body.Steer {
+					kind = "steer"
+				} else {
+					kind = "comment"
+				}
+			}
+			cmt, cerr := s.cfg.Platform.PostTaskComment(r.Context(), platform.TaskComment{
+				TaskID:     taskID,
+				AuthorType: "operator",
+				AuthorName: firstStr(body.AuthorName, "operator"),
+				Kind:       kind,
+				Milestone:  strings.TrimSpace(body.Milestone),
+				Body:       body.Body,
+			})
+			if cerr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+				return
+			}
+			if body.Steer && strings.TrimSpace(body.Body) != "" {
+				_, _ = s.cfg.Scheduler.Steer(r.Context(), taskID, "web", cmt.AuthorName, body.Body)
+				_ = s.sendPromptToCLI(r.Context(), firstStr(body.RuntimeID, task.AssigneeRuntime), taskID, body.Body)
+			}
+			writeJSON(w, http.StatusCreated, cmt)
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		}
+
+	case "run-cli":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 			return
 		}
-		board, _ := store.BuildSituationBoard(r.Context(), taskID)
-		hyps, _ := store.ListHypotheses(r.Context(), taskID, "all", 200)
-		apvs, _ := store.ListApprovals(r.Context(), taskID, "all", 100)
-		fnds, _ := store.ListFindings(r.Context(), platform.FindingFilter{TaskID: taskID, Limit: 100})
-		asts, _ := store.ListAssets(r.Context(), taskID, "", 200)
-		trf, _ := store.ListTraffic(r.Context(), platform.TrafficFilter{TaskID: taskID, Limit: 100})
-		rawIdents, _ := store.ListIdentities(r.Context(), taskID)
-		safeIdents := make([]platform.Identity, 0, len(rawIdents))
-		for _, id := range rawIdents {
-			id.Headers = platform.RedactHeadersMap(id.Headers)
-			if id.CookiesRaw != "" {
-				id.CookiesRaw = platform.RedactHeaderValue("Cookie", id.CookiesRaw)
-			}
-			safeIdents = append(safeIdents, id)
+		var body struct {
+			RuntimeID string `json:"runtimeId"`
+			Prompt    string `json:"prompt"`
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"task":       task,
-			"running":    s.cfg.Scheduler.IsRunning(taskID),
-			"situation":  board,
-			"hypotheses": hyps,
-			"approvals":  apvs,
-			"findings":   fnds,
-			"assets":     asts,
-			"traffic":    trf,
-			"identities": safeIdents,
-		})
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		inProg := platform.BoardInProgress
+		var updIn platform.UpdateTaskInput
+		updIn.BoardStatus = &inProg
+		if strings.TrimSpace(body.RuntimeID) != "" {
+			rt := strings.TrimSpace(body.RuntimeID)
+			updIn.AssigneeRuntime = &rt
+		}
+		updated, uerr := store.UpdateTask(r.Context(), taskID, updIn)
+		if uerr == nil {
+			task = updated
+		}
+		if derr := s.dispatchTaskToRuntime(r.Context(), task, body.Prompt); derr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": derr.Error()})
+			return
+		}
+		s.Broadcast(map[string]any{"kind": "task_updated", "task": task, "timestamp": time.Now()})
+		writeJSON(w, http.StatusOK, map[string]any{"task": task, "dispatched": true})
+
+	case "report":
+		format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+		if r.Method == http.MethodPost {
+			var body struct {
+				Format string `json:"format"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Format != "" {
+				format = strings.ToLower(strings.TrimSpace(body.Format))
+			}
+		}
+		if format == "bundle" || format == "zip" {
+			name, data, berr := s.cfg.Platform.ExportBundle(r.Context(), taskID)
+			if berr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": berr.Error()})
+				return
+			}
+			if name == "" {
+				name = task.IssueKey + "-evidence-bundle.zip"
+			}
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+			_, _ = w.Write(data)
+			return
+		}
+		if format == "" {
+			format = "markdown"
+		}
+		rep, rerr := s.cfg.Platform.GenerateReport(r.Context(), taskID, format)
+		if rerr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": rerr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, rep)
+
 	case "start":
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
@@ -474,14 +869,16 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"taskId": taskID, "status": "running"})
+		writeJSON(w, http.StatusOK, map[string]any{"taskId": taskID, "issueKey": task.IssueKey, "status": "running"})
+
 	case "stop":
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 			return
 		}
 		stopped := s.cfg.Scheduler.StopTask(taskID)
-		writeJSON(w, http.StatusOK, map[string]any{"taskId": taskID, "stopped": stopped})
+		writeJSON(w, http.StatusOK, map[string]any{"taskId": taskID, "issueKey": task.IssueKey, "stopped": stopped})
+
 	case "steer":
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
@@ -491,17 +888,27 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			Source      string `json:"source"`
 			Author      string `json:"author"`
 			Instruction string `json:"instruction"`
+			RuntimeID   string `json:"runtimeId"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		msg, err := s.cfg.Scheduler.Steer(r.Context(), taskID, body.Source, body.Author, body.Instruction)
+		msg, err := s.cfg.Scheduler.Steer(r.Context(), taskID, firstStr(body.Source, "web"), firstStr(body.Author, "operator"), body.Instruction)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		_, _ = s.cfg.Platform.PostTaskComment(r.Context(), platform.TaskComment{
+			TaskID:     taskID,
+			AuthorType: "operator",
+			AuthorName: firstStr(body.Author, "operator"),
+			Kind:       "steer",
+			Body:       body.Instruction,
+		})
+		_ = s.sendPromptToCLI(r.Context(), firstStr(body.RuntimeID, task.AssigneeRuntime), taskID, body.Instruction)
 		writeJSON(w, http.StatusOK, msg)
+
 	case "identities":
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
@@ -525,9 +932,101 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 		ident.Headers = platform.RedactHeadersMap(ident.Headers)
 		ident.CookiesRaw = ""
 		writeJSON(w, http.StatusCreated, ident)
+
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown task endpoint"})
 	}
+}
+
+func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
+	store := s.cfg.Platform.Store()
+	taskRef := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskRef != "" {
+		if tk, err := store.GetTask(r.Context(), taskRef); err == nil {
+			taskRef = tk.ID
+		}
+	}
+	items, err := store.ListAssets(r.Context(), taskRef, r.URL.Query().Get("query"), 500)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	assetType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
+	if assetType != "" && assetType != "all" {
+		filtered := items[:0]
+		for _, a := range items {
+			if strings.EqualFold(a.Type, assetType) {
+				filtered = append(filtered, a)
+			}
+		}
+		items = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleFindings(w http.ResponseWriter, r *http.Request) {
+	store := s.cfg.Platform.Store()
+	taskRef := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskRef != "" {
+		if tk, err := store.GetTask(r.Context(), taskRef); err == nil {
+			taskRef = tk.ID
+		}
+	}
+	items, err := store.ListFindings(r.Context(), platform.FindingFilter{
+		TaskID:   taskRef,
+		Severity: r.URL.Query().Get("severity"),
+		Status:   r.URL.Query().Get("status"),
+		Query:    r.URL.Query().Get("query"),
+		Limit:    300,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	evds, _ := store.ListEvidence(r.Context(), taskRef, "", 500)
+	arts, _ := store.ListArtifacts(r.Context(), taskRef, 200)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":     items,
+		"evidence":  evds,
+		"artifacts": arts,
+	})
+}
+
+func (s *Server) handleEvidence(w http.ResponseWriter, r *http.Request) {
+	store := s.cfg.Platform.Store()
+	taskRef := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskRef != "" {
+		if tk, err := store.GetTask(r.Context(), taskRef); err == nil {
+			taskRef = tk.ID
+		}
+	}
+	items, err := store.ListEvidence(r.Context(), taskRef, r.URL.Query().Get("finding_id"), 500)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	arts, _ := store.ListArtifacts(r.Context(), taskRef, 200)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "artifacts": arts})
+}
+
+func (s *Server) handleArtifactSubroutes(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "missing artifact id"})
+		return
+	}
+	offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+	maxBytes, _ := strconv.Atoi(r.URL.Query().Get("max_bytes"))
+	if maxBytes <= 0 {
+		maxBytes = 16384
+	}
+	slice, art, err := s.cfg.Platform.Store().ReadArtifactSlice(r.Context(), parts[0], offset, maxBytes)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artifact": art, "content": slice, "offset": offset})
 }
 
 func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
@@ -571,21 +1070,239 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if app.TaskID != "" && body.Decision == platform.ApprovalApproved {
+		inProg := platform.BoardInProgress
+		_, _ = s.cfg.Platform.Store().UpdateTask(r.Context(), app.TaskID, platform.UpdateTaskInput{BoardStatus: &inProg})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"approval": app, "hypothesis": hyp})
 }
 
 func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
+	taskRef := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskRef != "" {
+		if tk, err := s.cfg.Platform.Store().GetTask(r.Context(), taskRef); err == nil {
+			taskRef = tk.ID
+		}
+	}
 	items, err := s.cfg.Platform.Store().ListTraffic(r.Context(), platform.TrafficFilter{
-		TaskID: r.URL.Query().Get("task_id"),
+		TaskID: taskRef,
 		Host:   r.URL.Query().Get("host"),
 		Query:  r.URL.Query().Get("query"),
-		Limit:  100,
+		Limit:  150,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleRuntimes(w http.ResponseWriter, r *http.Request) {
+	items, err := s.cfg.Platform.Store().ListRuntimes(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	tokens, _ := s.cfg.Platform.Store().ListHubRuntimeTokens(r.Context())
+	publicURL := strings.TrimSpace(s.cfg.PublicURL)
+	if publicURL == "" {
+		scheme := "http"
+		if s.tlsEnabled {
+			scheme = "https"
+		}
+		if r.Host != "" {
+			publicURL = scheme + "://" + r.Host
+		} else {
+			publicURL = s.URL()
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":        items,
+		"tokens":       tokens,
+		"snapshots":    s.allCLISnapshots(),
+		"hubPublicUrl": publicURL,
+		"fingerprint":  s.certFingerprint,
+	})
+}
+
+func (s *Server) handleRuntimeTokens(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		tokens, err := s.cfg.Platform.Store().ListHubRuntimeTokens(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": tokens})
+	case http.MethodPost:
+		var body struct {
+			Name string `json:"name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		meta, plain, err := s.cfg.Platform.Store().CreateHubRuntimeToken(r.Context(), body.Name, "")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		publicURL := strings.TrimSpace(s.cfg.PublicURL)
+		if publicURL == "" {
+			scheme := "http"
+			if s.tlsEnabled {
+				scheme = "https"
+			}
+			if r.Host != "" {
+				publicURL = scheme + "://" + r.Host
+			} else {
+				publicURL = s.URL()
+			}
+		}
+		cmd := fmt.Sprintf("/remote connect %s %s", publicURL, plain)
+		if s.certFingerprint != "" {
+			cmd += " --pin " + s.certFingerprint
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"token":          plain,
+			"meta":           meta,
+			"hubUrl":         publicURL,
+			"fingerprint":    s.certFingerprint,
+			"connectCommand": cmd,
+		})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleRuntimeTokenDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete && r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "DELETE required"})
+		return
+	}
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/runtimes/tokens/"), "/")
+	if err := s.cfg.Platform.Store().RevokeHubRuntimeToken(r.Context(), id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": id})
+}
+
+func (s *Server) handleCLIState(w http.ResponseWriter, r *http.Request) {
+	rtID := strings.TrimSpace(r.URL.Query().Get("runtime_id"))
+	snaps := s.allCLISnapshots()
+	if rtID != "" {
+		for _, sn := range snaps {
+			if sn.RuntimeID == rtID {
+				writeJSON(w, http.StatusOK, sn)
+				return
+			}
+		}
+	}
+	if len(snaps) > 0 {
+		writeJSON(w, http.StatusOK, snaps[0])
+		return
+	}
+	writeJSON(w, http.StatusOK, CLISnapshot{RuntimeID: "none", RuntimeName: "No CLI connected"})
+}
+
+func (s *Server) sendPromptToCLI(ctx context.Context, runtimeID, taskRef, promptText string) error {
+	runtimeID = strings.TrimSpace(runtimeID)
+	if (runtimeID == "" || runtimeID == "local" || runtimeID == "local-cli") && s.cfg.LiveController != nil {
+		_, err := s.cfg.LiveController.SubmitPrompt(ctx, taskRef, promptText)
+		return err
+	}
+	if s.runtimeHub != nil {
+		return s.runtimeHub.DispatchCommand(ctx, runtimeID, RuntimeCommand{
+			Action:  "prompt",
+			TaskRef: taskRef,
+			Prompt:  promptText,
+		})
+	}
+	return errors.New("no connected CLI runtime")
+}
+
+func (s *Server) handleCLIPrompt(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var body struct {
+		RuntimeID string `json:"runtimeId"`
+		TaskID    string `json:"taskId"`
+		Prompt    string `json:"prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(body.Prompt) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
+		return
+	}
+	if err := s.sendPromptToCLI(r.Context(), body.RuntimeID, body.TaskID, body.Prompt); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
+}
+
+func (s *Server) handleCLIInterrupt(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var body struct {
+		RuntimeID string `json:"runtimeId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	rtID := strings.TrimSpace(body.RuntimeID)
+	if (rtID == "" || rtID == "local" || rtID == "local-cli") && s.cfg.LiveController != nil {
+		s.cfg.LiveController.Interrupt()
+		writeJSON(w, http.StatusOK, map[string]any{"interrupted": true})
+		return
+	}
+	if s.runtimeHub != nil {
+		if err := s.runtimeHub.DispatchCommand(r.Context(), rtID, RuntimeCommand{Action: "interrupt"}); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"interrupted": true})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no connected CLI runtime"})
+}
+
+func (s *Server) handleCLIApprove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var body struct {
+		RuntimeID string `json:"runtimeId"`
+		PromptID  string `json:"promptId"`
+		Choice    string `json:"choice"` // y | a | n
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	rtID := strings.TrimSpace(body.RuntimeID)
+	if (rtID == "" || rtID == "local" || rtID == "local-cli") && s.cfg.LiveController != nil {
+		ok := s.cfg.LiveController.ResolveApprovalPrompt(body.PromptID, body.Choice)
+		writeJSON(w, http.StatusOK, map[string]any{"resolved": ok})
+		return
+	}
+	if s.runtimeHub != nil {
+		if err := s.runtimeHub.DispatchCommand(r.Context(), rtID, RuntimeCommand{
+			Action:   "approve",
+			PromptID: body.PromptID,
+			Choice:   body.Choice,
+		}); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"resolved": true})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no connected CLI runtime"})
 }
 
 func (s *Server) handleInboundWebhookCommand(w http.ResponseWriter, r *http.Request) {
@@ -611,6 +1328,15 @@ func (s *Server) handleInboundWebhookCommand(w http.ResponseWriter, r *http.Requ
 	}
 	reply := s.cfg.NotifyBridge.HandleOperatorCommand(r.Context(), body.Source, body.Author, body.Text)
 	writeJSON(w, http.StatusOK, map[string]string{"reply": reply})
+}
+
+func firstStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

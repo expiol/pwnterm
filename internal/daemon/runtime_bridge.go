@@ -1,0 +1,790 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/expiol/pwnterm/internal/platform"
+)
+
+const (
+	maxRuntimeWSFrameBytes = 16 << 20 // 16 MiB (prevents Gorilla 64 KiB payload drops on rich evidence bundles)
+	runtimePingInterval    = 20 * time.Second
+	runtimePongWait        = 60 * time.Second
+)
+
+// RuntimeFrame is the multiplexed JSON message envelope exchanged over /api/v1/runtime/ws
+// between pwnterm hub and connected CLI Runtime daemons.
+type RuntimeFrame struct {
+	Type      string                    `json:"type"`
+	ReqID     string                    `json:"reqId,omitempty"`
+	Runtime   *platform.RuntimeNode     `json:"runtime,omitempty"`
+	Snapshot  *CLISnapshot              `json:"snapshot,omitempty"`
+	CLIEvent  *LiveCLIEvent             `json:"cliEvent,omitempty"`
+	Bundle    *platform.TaskSyncBundle  `json:"bundle,omitempty"`
+	Bundles   []platform.TaskSyncBundle `json:"bundles,omitempty"`
+	Comment   *platform.TaskComment     `json:"comment,omitempty"`
+	Command   *RuntimeCommand           `json:"command,omitempty"`
+	AckOK     bool                      `json:"ackOk,omitempty"`
+	AckErr    string                    `json:"ackErr,omitempty"`
+	Timestamp time.Time                 `json:"timestamp"`
+}
+
+// RuntimeCommand is sent from pwnterm hub down to a specific connected CLI Runtime.
+type RuntimeCommand struct {
+	Action   string         `json:"action"` // prompt | interrupt | approve | run_task
+	TaskRef  string         `json:"taskRef,omitempty"`
+	Prompt   string         `json:"prompt,omitempty"`
+	PromptID string         `json:"promptId,omitempty"`
+	Choice   string         `json:"choice,omitempty"` // y | a | n
+	Task     *platform.Task `json:"task,omitempty"`
+}
+
+type connectedRuntime struct {
+	id       string
+	tokenID  string
+	conn     *websocket.Conn
+	writeMu  sync.Mutex
+	mu       sync.RWMutex
+	node     platform.RuntimeNode
+	snapshot CLISnapshot
+	waiters  map[string]chan RuntimeFrame
+}
+
+func (cr *connectedRuntime) send(frame RuntimeFrame) error {
+	if frame.Timestamp.IsZero() {
+		frame.Timestamp = time.Now()
+	}
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	cr.writeMu.Lock()
+	defer cr.writeMu.Unlock()
+	_ = cr.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return cr.conn.WriteMessage(websocket.TextMessage, raw)
+}
+
+func (cr *connectedRuntime) call(ctx context.Context, cmd RuntimeCommand) error {
+	reqID := platform.NewID("rpc")
+	ch := make(chan RuntimeFrame, 1)
+	cr.mu.Lock()
+	cr.waiters[reqID] = ch
+	cr.mu.Unlock()
+	defer func() {
+		cr.mu.Lock()
+		delete(cr.waiters, reqID)
+		cr.mu.Unlock()
+	}()
+
+	if err := cr.send(RuntimeFrame{Type: "command", ReqID: reqID, Command: &cmd}); err != nil {
+		return err
+	}
+	waitCtx := ctx
+	if waitCtx == nil {
+		waitCtx = context.Background()
+	}
+	tctx, cancel := context.WithTimeout(waitCtx, 15*time.Second)
+	defer cancel()
+	select {
+	case resp := <-ch:
+		if !resp.AckOK {
+			if resp.AckErr != "" {
+				return errors.New(resp.AckErr)
+			}
+			return errors.New("runtime rejected command")
+		}
+		return nil
+	case <-tctx.Done():
+		return fmt.Errorf("runtime command timed out: %w", tctx.Err())
+	}
+}
+
+// RuntimeHub manages all reverse-connected CLI runtimes attached to a daemon.Server.
+type RuntimeHub struct {
+	server *Server
+	mu     sync.RWMutex
+	conns  map[string]*connectedRuntime
+}
+
+func newRuntimeHub(s *Server) *RuntimeHub {
+	return &RuntimeHub{
+		server: s,
+		conns:  make(map[string]*connectedRuntime),
+	}
+}
+
+func (h *RuntimeHub) Snapshots() []CLISnapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]CLISnapshot, 0, len(h.conns))
+	for _, cr := range h.conns {
+		cr.mu.RLock()
+		snap := cr.snapshot
+		cr.mu.RUnlock()
+		if snap.RuntimeID != "" {
+			out = append(out, snap)
+		}
+	}
+	return out
+}
+
+func (h *RuntimeHub) SnapshotFor(runtimeID string) (CLISnapshot, bool) {
+	h.mu.RLock()
+	cr := h.conns[strings.TrimSpace(runtimeID)]
+	h.mu.RUnlock()
+	if cr == nil {
+		return CLISnapshot{}, false
+	}
+	cr.mu.RLock()
+	defer cr.mu.RUnlock()
+	return cr.snapshot, true
+}
+
+func (h *RuntimeHub) FirstOnlineID() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for id := range h.conns {
+		return id
+	}
+	return ""
+}
+
+func (h *RuntimeHub) DispatchCommand(ctx context.Context, runtimeID string, cmd RuntimeCommand) error {
+	runtimeID = strings.TrimSpace(runtimeID)
+	h.mu.RLock()
+	var target *connectedRuntime
+	if runtimeID != "" {
+		target = h.conns[runtimeID]
+	} else {
+		for _, cr := range h.conns {
+			target = cr
+			break
+		}
+	}
+	h.mu.RUnlock()
+	if target == nil {
+		return fmt.Errorf("runtime %q is offline", runtimeID)
+	}
+	return target.call(ctx, cmd)
+}
+
+func (h *RuntimeHub) CloseAll() {
+	h.mu.Lock()
+	conns := make([]*connectedRuntime, 0, len(h.conns))
+	for id, cr := range h.conns {
+		conns = append(conns, cr)
+		delete(h.conns, id)
+	}
+	h.mu.Unlock()
+	for _, cr := range conns {
+		_ = cr.conn.Close()
+	}
+}
+
+func (s *Server) authenticateRuntimeWS(r *http.Request) (tokenID string, ok bool) {
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
+		return "", false
+	}
+	bearer := strings.TrimSpace(authHdr[7:])
+	if bearer == "" {
+		return "", false
+	}
+	if strings.HasPrefix(bearer, "pwn_rt_") && s.cfg.Platform != nil {
+		if tok, valid := s.cfg.Platform.Store().VerifyHubRuntimeToken(r.Context(), bearer); valid {
+			return tok.ID, true
+		}
+		return "", false
+	}
+	if s.guard.token != "" && s.guard.verifyToken(bearer) {
+		return "master", true
+	}
+	return "", false
+}
+
+func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
+	if !s.guard.checkIPAllowed(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "client IP outside allowlist"})
+		return
+	}
+	if locked, _ := s.guard.isLockedOut(r.RemoteAddr); locked {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "IP temporarily locked"})
+		return
+	}
+	tokID, ok := s.authenticateRuntimeWS(r)
+	if !ok {
+		s.guard.recordAuthResult(r.RemoteAddr, false)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid runtime token"})
+		return
+	}
+	s.guard.recordAuthResult(r.RemoteAddr, true)
+
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	conn, err := up.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(maxRuntimeWSFrameBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(runtimePongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(runtimePongWait))
+	})
+
+	cr := &connectedRuntime{
+		tokenID: tokID,
+		conn:    conn,
+		waiters: make(map[string]chan RuntimeFrame),
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(runtimePingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				cr.writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
+				err := conn.WriteMessage(websocket.PingMessage, nil)
+				cr.writeMu.Unlock()
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+	}()
+
+	defer func() {
+		close(done)
+		_ = conn.Close()
+		cr.mu.RLock()
+		rtID := cr.id
+		cr.mu.RUnlock()
+		if rtID != "" {
+			s.runtimeHub.mu.Lock()
+			if s.runtimeHub.conns[rtID] == cr {
+				delete(s.runtimeHub.conns, rtID)
+			}
+			s.runtimeHub.mu.Unlock()
+			if s.cfg.Platform != nil {
+				_ = s.cfg.Platform.Store().SetRuntimeStatus(context.Background(), rtID, "offline", "")
+			}
+			s.Broadcast(map[string]any{"kind": "runtime_status", "runtimeId": rtID, "status": "offline", "timestamp": time.Now()})
+		}
+	}()
+
+	store := s.cfg.Platform.Store()
+
+	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(runtimePongWait))
+		var frame RuntimeFrame
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			continue
+		}
+
+		switch frame.Type {
+		case "hello", "heartbeat":
+			if frame.Runtime != nil {
+				node := *frame.Runtime
+				if strings.TrimSpace(node.ID) == "" {
+					node.ID = platform.NewID("rt")
+				}
+				if frame.Snapshot != nil && frame.Snapshot.Busy {
+					node.Status = "busy"
+				} else {
+					node.Status = "online"
+				}
+				node.LastSeenAt = time.Now()
+				saved, uerr := store.UpsertRuntime(context.Background(), node)
+				if uerr == nil {
+					node = saved
+				}
+				cr.mu.Lock()
+				prevID := cr.id
+				cr.id = node.ID
+				cr.node = node
+				if frame.Snapshot != nil {
+					snap := *frame.Snapshot
+					snap.RuntimeID = node.ID
+					cr.snapshot = snap
+				}
+				cr.mu.Unlock()
+
+				s.runtimeHub.mu.Lock()
+				if prevID != "" && prevID != node.ID {
+					delete(s.runtimeHub.conns, prevID)
+				}
+				s.runtimeHub.conns[node.ID] = cr
+				s.runtimeHub.mu.Unlock()
+
+				s.Broadcast(map[string]any{
+					"kind":      "runtime_status",
+					"runtimeId": node.ID,
+					"runtime":   node,
+					"snapshot":  frame.Snapshot,
+					"timestamp": time.Now(),
+				})
+			}
+			for _, b := range frame.Bundles {
+				if imported, ierr := store.ImportTaskSyncBundle(context.Background(), b); ierr == nil {
+					s.Broadcast(map[string]any{"kind": "task_synced", "task": imported, "timestamp": time.Now()})
+				}
+			}
+
+		case "sync_bundle":
+			if frame.Bundle != nil {
+				if imported, ierr := store.ImportTaskSyncBundle(context.Background(), *frame.Bundle); ierr == nil {
+					s.Broadcast(map[string]any{"kind": "task_synced", "task": imported, "timestamp": time.Now()})
+				}
+			}
+
+		case "sync_comment":
+			if frame.Comment != nil {
+				if saved, cerr := store.AddTaskComment(context.Background(), *frame.Comment); cerr == nil {
+					s.Broadcast(map[string]any{"kind": "comment_added", "comment": saved, "timestamp": time.Now()})
+				}
+			}
+
+		case "cli_event":
+			if frame.CLIEvent != nil {
+				ev := *frame.CLIEvent
+				cr.mu.Lock()
+				if ev.RuntimeID == "" {
+					ev.RuntimeID = cr.id
+				}
+				if frame.Snapshot != nil {
+					snap := *frame.Snapshot
+					snap.RuntimeID = cr.id
+					cr.snapshot = snap
+					status := "online"
+					if snap.Busy {
+						status = "busy"
+					}
+					_ = store.SetRuntimeStatus(context.Background(), cr.id, status, snap.ActiveTaskID)
+				}
+				cr.mu.Unlock()
+				s.Broadcast(ev)
+			}
+
+		case "ack":
+			if frame.ReqID != "" {
+				cr.mu.RLock()
+				ch := cr.waiters[frame.ReqID]
+				cr.mu.RUnlock()
+				if ch != nil {
+					select {
+					case ch <- frame:
+					default:
+					}
+				}
+			}
+		}
+	}
+}
+
+// =============================================================================
+// RuntimeClient (Runs Inside Local CLI to Connect Outbound to Cloud pwnterm hub)
+// =============================================================================
+
+// RuntimeClientConfig configures an encrypted outbound CLI -> Cloud Hub connection.
+type RuntimeClientConfig struct {
+	HubURL           string // e.g. "https://board.example.com:8787"
+	RuntimeToken     string // "pwn_rt_..." or master token
+	RuntimeID        string // Persistent stable machine ID (e.g. "rt_macbook")
+	RuntimeName      string // Display name (e.g. "macbook-pro")
+	Hostname         string
+	OSArch           string
+	Version          string
+	PinnedCertSHA256 string // Optional 64-hex SHA-256 cert pin for self-signed VPS deployments
+	Platform         *platform.Service
+	Controller       LiveCLIController
+	OnStatusChange   func(connected bool, errMsg string)
+}
+
+// RuntimeClient maintains a resilient, auto-reconnecting encrypted WebSocket bridge
+// from a local PwnTerm CLI session to a remote `pwnterm hub`.
+type RuntimeClient struct {
+	cfg    RuntimeClientConfig
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+
+	mu        sync.RWMutex
+	connected bool
+	lastErr   string
+	activeWS  *websocket.Conn
+	writeMu   sync.Mutex
+}
+
+// StartRuntimeClient launches the background reverse WebSocket client.
+func StartRuntimeClient(parentCtx context.Context, cfg RuntimeClientConfig) (*RuntimeClient, error) {
+	hubURL := strings.TrimRight(strings.TrimSpace(cfg.HubURL), "/")
+	if hubURL == "" {
+		return nil, fmt.Errorf("hub URL is required")
+	}
+	if strings.TrimSpace(cfg.RuntimeToken) == "" {
+		return nil, fmt.Errorf("runtime token is required")
+	}
+	if strings.TrimSpace(cfg.RuntimeID) == "" {
+		cfg.RuntimeID = platform.NewID("rt")
+	}
+	if strings.TrimSpace(cfg.RuntimeName) == "" {
+		cfg.RuntimeName = cfg.Hostname
+		if cfg.RuntimeName == "" {
+			cfg.RuntimeName = cfg.RuntimeID
+		}
+	}
+	cfg.HubURL = hubURL
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
+	rc := &RuntimeClient{
+		cfg:    cfg,
+		ctx:    ctx,
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	go rc.loop()
+	return rc, nil
+}
+
+func (rc *RuntimeClient) HubURL() string { return rc.cfg.HubURL }
+
+func (rc *RuntimeClient) Status() (connected bool, lastErr string) {
+	rc.mu.RLock()
+	defer rc.mu.RUnlock()
+	return rc.connected, rc.lastErr
+}
+
+func (rc *RuntimeClient) Close() {
+	rc.cancel()
+	rc.mu.Lock()
+	if rc.activeWS != nil {
+		_ = rc.activeWS.Close()
+	}
+	rc.mu.Unlock()
+	<-rc.done
+}
+
+func (rc *RuntimeClient) setConnected(ok bool, errMsg string) {
+	rc.mu.Lock()
+	changed := rc.connected != ok || rc.lastErr != errMsg
+	rc.connected = ok
+	rc.lastErr = errMsg
+	rc.mu.Unlock()
+	if changed && rc.cfg.OnStatusChange != nil {
+		rc.cfg.OnStatusChange(ok, errMsg)
+	}
+}
+
+func (rc *RuntimeClient) send(frame RuntimeFrame) error {
+	if frame.Timestamp.IsZero() {
+		frame.Timestamp = time.Now()
+	}
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	rc.mu.RLock()
+	ws := rc.activeWS
+	rc.mu.RUnlock()
+	if ws == nil {
+		return errors.New("hub websocket not connected")
+	}
+	rc.writeMu.Lock()
+	defer rc.writeMu.Unlock()
+	_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return ws.WriteMessage(websocket.TextMessage, raw)
+}
+
+// PushTaskSync syncs a local PWN-N task and all its assets/findings/evidence/comments up to the Hub.
+func (rc *RuntimeClient) PushTaskSync(taskRef string) {
+	if rc == nil || rc.cfg.Platform == nil {
+		return
+	}
+	bundle, err := rc.cfg.Platform.Store().ExportTaskSyncBundle(rc.ctx, taskRef)
+	if err != nil {
+		return
+	}
+	_ = rc.send(RuntimeFrame{Type: "sync_bundle", Bundle: &bundle})
+}
+
+func (rc *RuntimeClient) loop() {
+	defer close(rc.done)
+
+	var unsubLive func()
+	if rc.cfg.Controller != nil {
+		unsubLive = rc.cfg.Controller.SubscribeLive(func(ev LiveCLIEvent) {
+			ev.RuntimeID = rc.cfg.RuntimeID
+			snap := rc.cfg.Controller.Snapshot()
+			snap.RuntimeID = rc.cfg.RuntimeID
+			_ = rc.send(RuntimeFrame{
+				Type:     "cli_event",
+				CLIEvent: &ev,
+				Snapshot: &snap,
+			})
+			if snap.ActiveTaskID != "" && (ev.Kind == "cli_entry_upsert" || ev.Kind == "cli_status") {
+				go rc.PushTaskSync(snap.ActiveTaskID)
+			}
+		})
+	}
+	defer func() {
+		if unsubLive != nil {
+			unsubLive()
+		}
+	}()
+
+	backoff := time.Second
+	for rc.ctx.Err() == nil {
+		err := rc.connectAndServeOnce()
+		if rc.ctx.Err() != nil {
+			rc.setConnected(false, "")
+			return
+		}
+		errMsg := ""
+		if err != nil {
+			errMsg = err.Error()
+		}
+		rc.setConnected(false, errMsg)
+		select {
+		case <-rc.ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 15*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+func buildRuntimeWSTLSConfig(pinnedHex string) (*tls.Config, error) {
+	pin := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(pinnedHex), "sha256:"))
+	pin = strings.ReplaceAll(pin, ":", "")
+	if pin == "" {
+		return &tls.Config{MinVersion: tls.VersionTLS13}, nil
+	}
+	pinBytes, err := hex.DecodeString(pin)
+	if err != nil || len(pinBytes) != 32 {
+		return nil, fmt.Errorf("invalid TLS SHA-256 fingerprint %q (expected 64 hex chars)", pinnedHex)
+	}
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, //nolint:gosec // Verified via constant-time SHA-256 leaf certificate pin on every handshake (including resumed sessions) below.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("server presented no TLS certificate")
+			}
+			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
+			if subtle.ConstantTimeCompare(sum[:], pinBytes) != 1 {
+				return fmt.Errorf("server TLS certificate SHA-256 %x does not match pinned fingerprint %x", sum[:], pinBytes)
+			}
+			return nil
+		},
+	}, nil
+}
+
+func toWebSocketURL(hubURL string) (string, error) {
+	u, err := url.Parse(hubURL)
+	if err != nil {
+		return "", err
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		u.Scheme = "wss"
+	case "http", "ws":
+		u.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("unsupported hub scheme %q", u.Scheme)
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/api/v1/runtime/ws"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
+}
+
+func (rc *RuntimeClient) connectAndServeOnce() error {
+	wsURL, err := toWebSocketURL(rc.cfg.HubURL)
+	if err != nil {
+		return err
+	}
+	tlsCfg, err := buildRuntimeWSTLSConfig(rc.cfg.PinnedCertSHA256)
+	if err != nil {
+		return err
+	}
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 12 * time.Second,
+		TLSClientConfig:  tlsCfg,
+	}
+	hdr := http.Header{}
+	hdr.Set("Authorization", "Bearer "+rc.cfg.RuntimeToken)
+
+	conn, resp, err := dialer.DialContext(rc.ctx, wsURL, hdr)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		return err
+	}
+	conn.SetReadLimit(maxRuntimeWSFrameBytes)
+
+	rc.mu.Lock()
+	rc.activeWS = conn
+	rc.mu.Unlock()
+	defer func() {
+		rc.mu.Lock()
+		if rc.activeWS == conn {
+			rc.activeWS = nil
+		}
+		rc.mu.Unlock()
+		_ = conn.Close()
+	}()
+
+	rc.setConnected(true, "")
+
+	// Send initial hello + snapshot + recent local task bundles!
+	if err := rc.sendHello(true); err != nil {
+		return err
+	}
+
+	hbDone := make(chan struct{})
+	defer close(hbDone)
+	go func() {
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbDone:
+				return
+			case <-rc.ctx.Done():
+				return
+			case <-ticker.C:
+				_ = rc.sendHello(false)
+			}
+		}
+	}()
+
+	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		var frame RuntimeFrame
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			continue
+		}
+		if frame.Type == "command" && frame.Command != nil {
+			ackErr := rc.executeCommand(*frame.Command)
+			ack := RuntimeFrame{
+				Type:  "ack",
+				ReqID: frame.ReqID,
+				AckOK: ackErr == nil,
+			}
+			if ackErr != nil {
+				ack.AckErr = ackErr.Error()
+			}
+			_ = rc.send(ack)
+		}
+	}
+}
+
+func (rc *RuntimeClient) sendHello(includeBundles bool) error {
+	var snap CLISnapshot
+	if rc.cfg.Controller != nil {
+		snap = rc.cfg.Controller.Snapshot()
+	}
+	snap.RuntimeID = rc.cfg.RuntimeID
+	if snap.RuntimeName == "" {
+		snap.RuntimeName = rc.cfg.RuntimeName
+	}
+	node := platform.RuntimeNode{
+		ID:           rc.cfg.RuntimeID,
+		Name:         rc.cfg.RuntimeName,
+		Hostname:     rc.cfg.Hostname,
+		OSArch:       rc.cfg.OSArch,
+		Version:      rc.cfg.Version,
+		Cwd:          snap.Cwd,
+		Model:        snap.Model,
+		ActiveTaskID: snap.ActiveTaskID,
+		Capabilities: []string{"live_cli_v1", "kanban_sync_v1", "evidence_bundle_v1"},
+	}
+	var bundles []platform.TaskSyncBundle
+	if includeBundles && rc.cfg.Platform != nil {
+		if tasks, err := rc.cfg.Platform.Store().ListTasks(rc.ctx, platform.TaskFilter{Limit: 25}); err == nil {
+			for _, tk := range tasks {
+				if b, berr := rc.cfg.Platform.Store().ExportTaskSyncBundle(rc.ctx, tk.ID); berr == nil {
+					bundles = append(bundles, b)
+				}
+			}
+		}
+	}
+	frameType := "heartbeat"
+	if includeBundles {
+		frameType = "hello"
+	}
+	return rc.send(RuntimeFrame{
+		Type:     frameType,
+		Runtime:  &node,
+		Snapshot: &snap,
+		Bundles:  bundles,
+	})
+}
+
+func (rc *RuntimeClient) executeCommand(cmd RuntimeCommand) error {
+	if rc.cfg.Controller == nil {
+		return errors.New("interactive CLI controller unavailable on this runtime")
+	}
+	switch cmd.Action {
+	case "prompt":
+		_, err := rc.cfg.Controller.SubmitPrompt(rc.ctx, cmd.TaskRef, cmd.Prompt)
+		return err
+	case "run_task":
+		if cmd.Task != nil && rc.cfg.Platform != nil {
+			_, _ = rc.cfg.Platform.Store().ImportTaskSyncBundle(rc.ctx, platform.TaskSyncBundle{Task: *cmd.Task})
+		}
+		promptText := strings.TrimSpace(cmd.Prompt)
+		if promptText == "" && cmd.Task != nil {
+			promptText = fmt.Sprintf("Work on issue %s (%s). Goal: %s", cmd.Task.IssueKey, cmd.Task.Name, cmd.Task.Goal)
+			if len(cmd.Task.Scope) > 0 {
+				promptText += "\nAuthorized scope: " + strings.Join(cmd.Task.Scope, ", ")
+			}
+		}
+		ref := cmd.TaskRef
+		if ref == "" && cmd.Task != nil {
+			ref = cmd.Task.ID
+		}
+		_, err := rc.cfg.Controller.SubmitPrompt(rc.ctx, ref, promptText)
+		return err
+	case "interrupt":
+		rc.cfg.Controller.Interrupt()
+		return nil
+	case "approve":
+		if !rc.cfg.Controller.ResolveApprovalPrompt(cmd.PromptID, cmd.Choice) {
+			return errors.New("no matching pending approval prompt")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown runtime command %q", cmd.Action)
+	}
+}

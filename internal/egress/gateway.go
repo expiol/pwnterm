@@ -423,11 +423,12 @@ func (g *Gateway) checkHostGuard(ctx context.Context, host string, policy platfo
 	return nil
 }
 
-// ObserveStatus feeds an HTTP status code into the host's WAF circuit breaker.
+// ObserveStatus feeds an HTTP status code into the host's WAF circuit breaker
+// only when the operator explicitly configured policy.WAFErrorRatio > 0.
 func (g *Gateway) ObserveStatus(taskID, host string, statusCode int, policy platform.ScopePolicy) {
 	threshold := policy.WAFErrorRatio
 	if threshold <= 0 {
-		threshold = 0.65
+		return
 	}
 	hg := g.guardForHost(host)
 	hg.mu.Lock()
