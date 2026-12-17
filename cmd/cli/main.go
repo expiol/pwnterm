@@ -11,6 +11,7 @@ import (
 
 	"autopentest-go/internal/cli"
 	"autopentest-go/internal/constants"
+	"autopentest-go/internal/provider"
 	"autopentest-go/internal/storage"
 	"autopentest-go/internal/update"
 )
@@ -33,16 +34,9 @@ var (
 	maxTurnsFlag   int
 	contextFlag    int
 	taskFlag       string
-	sessionFlag    string
 	cwdFlag        string
 	autoYesFlag    bool
 	replFlag       bool
-	fallbacksFlag  string
-	noRetryFlag    bool
-	retryMaxFlag   int
-	retryBaseFlag  int
-	retryDelayFlag int
-	providerRetry  int
 )
 
 func main() {
@@ -69,9 +63,9 @@ Three prompt templates are auto-selected by provider category:
   guarded     for GPT/Claude/global hosted models — adds authorization framing
               and protective measures (scope, approval gates, rate limits, redaction)
 
-Run without arguments to enter the interactive session. Type / for the command
-palette (provider/model/prompt/tool/task settings all live inside the session),
-or use -p for one-shot.`,
+Run without arguments to enter the interactive TUI (first run launches guided
+model setup automatically). Type /model anytime to switch models or providers,
+type / for the command palette, or pass -p for non-interactive one-shot runs.`,
 	Version: version,
 	Args:    cobra.ArbitraryArgs,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
@@ -82,31 +76,31 @@ or use -p for one-shot.`,
 
 func init() {
 	pf := rootCmd.PersistentFlags()
-	pf.BoolVarP(&debugFlag, "debug", "d", false, "enable debug diagnostics")
-	pf.BoolVarP(&verboseFlag, "verbose", "v", false, "show tool activity and verbose diagnostics")
-	pf.BoolVarP(&printModeFlag, "print", "p", false, "non-interactive print mode")
-	pf.BoolVar(&jsonFlag, "json", false, "emit JSON events (print mode) or JSON output")
-	pf.StringVar(&profileFlag, "profile", "", "provider profile name")
-	pf.StringVar(&providerFlag, "provider", "", "provider id or API protocol (deepseek, ollama, openai, anthropic, bedrock, vertex, foundry)")
-	pf.StringVar(&baseURLFlag, "base-url", "", "provider API base URL")
+	pf.StringVarP(&modelFlag, "model", "m", "", "model or provider/model (e.g. deepseek/deepseek-flash, anthropic/claude-sonnet-4-20250514, ollama/qwen2.5-coder)")
+	pf.StringVar(&providerFlag, "provider", "", "provider id (deepseek, anthropic, openai, ollama, openrouter, ...)")
 	pf.StringVar(&apiKeyFlag, "api-key", "", "provider API key")
-	pf.StringVarP(&modelFlag, "model", "m", "", "model id")
-	pf.StringVar(&promptFlag, "prompt-style", "", "prompt template: auto | aggressive | relaxed | guarded")
+	pf.StringVar(&baseURLFlag, "base-url", "", "custom provider API base URL")
+	pf.BoolVarP(&printModeFlag, "print", "p", false, "non-interactive one-shot print mode")
+	pf.BoolVar(&jsonFlag, "json", false, "emit machine-readable JSON events")
+	pf.StringVar(&taskFlag, "task", "", "bind session to an engagement task id")
 	pf.StringVar(&workflowFlag, "workflow", "", "workflow posture: attack | recon | audit | analysis | report")
-	pf.StringVar(&permissionFlag, "permission-mode", "", "permission mode: default | acceptEdits | bypassPermissions | plan")
 	pf.IntVar(&maxTurnsFlag, "max-turns", 0, "maximum model turns per prompt (default 100)")
-	pf.IntVar(&contextFlag, "context-chars", 0, "context budget in characters (default 300000, env AUTOPENTEST_CONTEXT_CHARS)")
-	pf.StringVar(&taskFlag, "task", "", "bind the session to an engagement task id")
-	pf.StringVar(&sessionFlag, "session-id", "", "use a stable session id (for orchestrators)")
+	pf.BoolVarP(&autoYesFlag, "yes", "y", false, "auto-approve risky tool confirmations")
 	pf.StringVar(&cwdFlag, "cwd", "", "working directory")
-	pf.BoolVarP(&autoYesFlag, "yes", "y", false, "auto-approve risky tool confirmations where supported")
-	pf.BoolVar(&replFlag, "repl", false, "force interactive REPL even when stdin is piped (scriptable slash input)")
-	pf.StringVar(&fallbacksFlag, "fallbacks", "", "comma-separated fallback profile names tried on provider failure")
-	pf.BoolVar(&noRetryFlag, "no-retry", false, "disable agent-level automatic retries")
-	pf.IntVar(&retryMaxFlag, "retry-max", -1, "max agent retries per failed turn (default 3)")
-	pf.IntVar(&retryBaseFlag, "retry-base-ms", -1, "initial retry backoff in milliseconds (default 2000)")
-	pf.IntVar(&retryDelayFlag, "retry-max-delay-ms", -1, "max retry delay in milliseconds (default 60000)")
-	pf.IntVar(&providerRetry, "provider-retries", -1, "provider-level HTTP retries (default 0)")
+	pf.BoolVarP(&verboseFlag, "verbose", "v", false, "show tool activity and verbose diagnostics")
+	pf.BoolVarP(&debugFlag, "debug", "d", false, "enable debug diagnostics")
+
+	// Advanced / script-only overrides remain supported without cluttering --help.
+	pf.StringVar(&profileFlag, "profile", "", "saved provider profile name")
+	pf.StringVar(&promptFlag, "prompt-style", "", "prompt template: auto | aggressive | relaxed | guarded")
+	pf.StringVar(&permissionFlag, "permission-mode", "", "permission mode: default | acceptEdits | bypassPermissions | plan")
+	pf.IntVar(&contextFlag, "context-chars", 0, "context budget in characters")
+	pf.BoolVar(&replFlag, "repl", false, "force line-based REPL when stdin is piped")
+	_ = pf.MarkHidden("profile")
+	_ = pf.MarkHidden("prompt-style")
+	_ = pf.MarkHidden("permission-mode")
+	_ = pf.MarkHidden("context-chars")
+	_ = pf.MarkHidden("repl")
 
 	rootCmd.AddCommand(versionCmd)
 	initConfigCmd()
@@ -117,17 +111,34 @@ func init() {
 	initDaemonCmds()
 }
 
+func resolveProviderAndModelFlags(provRaw, modelRaw string) (string, string) {
+	prov := strings.TrimSpace(provRaw)
+	mod := strings.TrimSpace(modelRaw)
+	if prov == "" && mod != "" {
+		if p, m, ok := strings.Cut(mod, "/"); ok && strings.TrimSpace(m) != "" {
+			if spec, exists := provider.Lookup(p); exists {
+				return spec.ID, strings.TrimSpace(m)
+			}
+		}
+		if spec, exists := provider.Lookup(mod); exists {
+			return spec.ID, spec.DefaultModel
+		}
+	}
+	return prov, mod
+}
+
 func buildConfig() *cli.Config {
+	prov, mod := resolveProviderAndModelFlags(providerFlag, modelFlag)
 	return &cli.Config{
 		Debug:           debugFlag,
 		Verbose:         verboseFlag,
 		PrintMode:       printModeFlag,
 		JSON:            jsonFlag,
 		Profile:         profileFlag,
-		Provider:        providerFlag,
+		Provider:        prov,
 		BaseURL:         baseURLFlag,
 		APIKey:          apiKeyFlag,
-		Model:           modelFlag,
+		Model:           mod,
 		PromptStyle:     promptFlag,
 		Workflow:        workflowFlag,
 		PermissionMode:  permissionFlag,
@@ -135,14 +146,11 @@ func buildConfig() *cli.Config {
 		MaxTurns:        maxTurnsFlag,
 		ContextChars:    contextFlag,
 		TaskID:          taskFlag,
-		SessionID:       sessionFlag,
 		AutoApprove:     autoYesFlag,
-		Fallbacks:       fallbacksFlag,
-		NoRetry:         noRetryFlag,
-		RetryMax:        retryMaxFlag,
-		RetryBaseMs:     retryBaseFlag,
-		RetryMaxDelayMs: retryDelayFlag,
-		ProviderRetries: providerRetry,
+		RetryMax:        -1,
+		RetryBaseMs:     -1,
+		RetryMaxDelayMs: -1,
+		ProviderRetries: -1,
 	}
 }
 

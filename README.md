@@ -1,6 +1,6 @@
 # AutoPentest Go
 
-**A pure-CLI red-team automation agent that drives real security tooling, keeps engagement state in a local workspace, and ships an embedded adapter catalog for common offensive tooling.**
+**A security-native CLI red-team harness that enforces target scope at the network layer, maintains a structured SQLite attack-graph world state, distills noisy security tool output, and optionally attaches an encrypted TLS 1.3 Web remote viewer.**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -17,56 +17,31 @@
 
 ## Why AutoPentest Go
 
-- **Codex/Claude-style terminal session** — run bare `autopentest`, type `/` for an inline command palette, open dedicated full-screen picker pages for `/model`, `/provider`, `/prompt`, `/permissions`, `/profile` and `/mode`, compose multi-line prompts, queue follow-up messages while a turn runs, interrupt with Esc/Ctrl+C and recall persistent input history without leaving the session.
-- **Task-scoped execution** — every engagement is a task with a goal, authorized scope, assets, findings, evidence, traffic, reports and an exploration graph in local SQLite.
-- **Real tooling** — the agent runs shell commands, HTTP requests and installed security tools, and records reproducible findings through workspace tools.
-- **Embedded adapter catalog** — 40 common red-team tool packs with operating guidance, install recipes and verification commands; install manually or let the model recommend adapters in conversation.
-- **Three provider-tiered prompt templates** — `aggressive` for local/unrestricted models, `relaxed` for China/regional providers, `guarded` for GPT/Claude/global hosted models; selected automatically by provider category.
-- **Retry and profile fallback** — pi-style retry classification/backoff (`Retry-After`, `x-should-retry`), quota/auth/model fallback across ordered profiles, and optional provider-level HTTP retries.
-- **Built for long engagements** — 300k-character context budget with automatic compaction, preserved tool-call pairing, workspace-authoritative summaries and `/compact`.
-- **Operator control** — permission modes, Bash safety checks, approval gates, scope expansion confirmation, plan mode, MCP tool bridge and progressive skill loading.
+- **Claude Code / Codex-style terminal experience** — run bare `autopentest` (first run launches guided model setup automatically), type `/` for the inline command palette, use the unified `/model` full-screen picker to connect or switch providers, models, API keys and saved profiles in one step, queue follow-up messages while a turn runs, and interrupt with `Esc` / `Ctrl+C`.
+- **Network-layer Egress Scope Proxy** — every `http_request`, `Bash` subprocess (`curl`, `nuclei`, `ffuf`, Python scripts), persistent interactive session and `stdio` MCP server automatically routes through an in-process HTTP / HTTPS `CONNECT` / `SOCKS5` gateway enforcing `ScopePolicy` (`!exclude` rules, post-DNS IP rebinding & cloud-metadata blocking, per-host token-bucket rate limits, WAF `403/429` storm cooldown, and automatic redacted traffic capture).
+- **Attack-Graph World State (SQLite v8)** — engagement state lives in structured tables (`tasks`, `assets`, `identities`, `hypotheses`, `findings`, `traffic`, `artifacts`, `steering_inbox`) rather than fragile chat scrollback; inspect live progress anytime with `/board`.
+- **Multi-Identity Replay & Persistent Sessions** — built-in `upsert_identity` and `traffic_replay_matrix` test BOLA/IDOR and privilege boundaries across multiple roles in one call; `session_open` / `session_exec` maintain stateful interactive shell/tunnel sessions.
+- **Deterministic Output Distillers & 40 Tool Adapters** — automatically parses noisy scanner output (`httpx`, `subfinder`, `naabu`, `nuclei`) into structured assets/facts, archives >8 KB raw output into cold artifacts (`read_artifact_slice`), and ships 40 red-team adapter packs + 4 tactical Domain Packs.
+- **Opt-in Encrypted Web Remote Viewer & Notifications** — pure CLI by default; attach an optional read/approve Web companion on demand via `/web start 0.0.0.0:8787 --tls` (or `autopentest daemon --tls-auto`) with TLS 1.3, `HttpOnly` session cookies, brute-force lockout, CIDR allowlists, and Telegram / signed Webhook approval alerts.
+- **Provider-tiered prompts, retry & fallback** — `aggressive` (local), `relaxed` (DeepSeek/Kimi/Qwen/GLM) and `guarded` (Claude/GPT/Gemini) selected automatically, plus pi-style exponential backoff and profile fallback.
 
 ## Terminal experience
 
-Bare `autopentest` starts the interactive session directly (no mandatory setup wizard). The boxed banner summarizes provider/model/endpoint, prompt posture, retry policy, active task/scope and tool adapters; the composer keeps a shortcut bar visible under the input. Type `/` to open the palette; arrow keys select, Tab completes, Enter runs and Esc closes:
+On first launch without credentials, `autopentest` opens a guided full-screen **Welcome — Connect a Model** picker (`Esc` skips anytime). Once connected, bare `autopentest` enters the session directly:
 
 ```text
-╭─ AutoPentest Go v3.4.1 ──────────────────────────────────────────────────────╮
-│ model    claude-sonnet-4-20250514 · guarded · workflow attack                │
-│ provider anthropic · no profile                                              │
-│ endpoint https://api.anthropic.com/v1                                        │
-│ task     none (/task create or /task use <id>)                               │
-│ runtime  retry 3× 2s→60s (provider 0) · 31 tools · adapters none             │
+╭─ AutoPentest Go v4.0.0 ──────────────────────────────────────────────────────╮
+│ model    deepseek-flash · relaxed · workflow attack                          │
+│ provider deepseek (openai) · deepseek                                        │
+│ endpoint https://api.deepseek.com/v1                                         │
+│ task     tsk_a9ecbdf9 — Verify BOLA/IDOR · scope 127.0.0.1, !*/logout*       │
+│ runtime  retry 3× 2s→60s (provider 0) · 43 tools · adapters nuclei, httpx    │
 │ context  0 / 300000 chars (0%) · 0 messages                                  │
-│ setup    not configured — /provider to connect · /model to pick a model      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  Type / for commands · /provider to configure · /help for help · /exit to quit
-
-───────────────────────────────────────────────────────────────────────────────
-❯ /pro
-❯ /provider  select provider, API key, endpoint and profile
-  /prompt  switch prompt template (auto/aggressive/relaxed/guarded)
-  /profile  switch saved provider profiles
-───────────────────────────────────────────────────────────────────────────────
-↑↓ select · Tab complete · Enter run · Esc close · 1/3
+  Type / for commands · /model to switch model · /board for situation · /exit to quit
 ```
 
-`/model`, `/provider`, `/prompt`, `/permissions`, `/profile` and `/mode` open dedicated full-screen picker pages on the alternate screen: type to filter, arrow keys select, Enter confirms and restores the terminal, Esc cancels. `/provider` owns provider selection, API key, endpoint and profile setup (selecting a provider that needs a key or custom endpoint prompts inline with masked input and saves an active profile in `~/.autopentest-go/config.json`, mode `0600`); `/model` only selects a model for the current provider, with catalog models ranked by match and any unmatched filter offered as a custom model ID (`gpt-5` or a local tag) on Enter. `/task use`, `/task show`, `/task create` and `/tools` keep inline palette pickers.
-
-```text
-╭─ Model picker ───────────────────────────────────────────────────────────╮
-│ Provider  anthropic · global · guarded                                   │
-│ Endpoint  https://api.anthropic.com/v1                                   │
-│ Profile   no profile (using current effective settings)                  │
-│ Scope     model only — use /provider for endpoint, API key and profile   │
-├──────────────────────────────────────────────────────────────────────────┤
-│ Filter  ▊                                                               │
-├──────────────────────────────────────────────────────────────────────────┤
-│ ❯ claude-sonnet-4-20250514  anthropic · global · default prompt guarded  │
-│   claude-opus-4-20250514  anthropic · global · default prompt guarded    │
-╰──────────────────────────────────────────────────────────────────────────╯
- ↑↓ select · Type filter · Enter select · Esc cancel · custom IDs allowed
-```
+`/model`, `/prompt`, `/permissions` and `/mode` open dedicated full-screen picker pages on the alternate screen. `/model` unifies model switching, provider selection, API key setup (masked input saved to `~/.autopentest-go/config.json` with mode `0600`) and saved profiles in one place — picking `deepseek/deepseek-flash`, `deepseek/deepseek-v4-pro`, `anthropic/claude-sonnet-4-20250514`, `ollama/qwen2.5-coder` or `custom` switches provider and prompts for credentials only when not already saved.
 
 While an agent turn is running, the composer stays live and queues follow-up messages:
 
@@ -97,21 +72,21 @@ Interaction behavior:
 # 1. One-line install, Homebrew or npm (see Install below)
 curl -fsSL https://raw.githubusercontent.com/expiol/autopentest-go/main/scripts/install.sh | sh
 
-# 2. Launch the interactive session and configure a provider inside it
+# 2. Launch interactive TUI (first run opens guided model & API key setup automatically)
 autopentest
-#   /provider deepseek            # pick provider (or /provider ollama for local)
-#   /provider custom --base-url https://host/v1 --model my-model --protocol openai
-#   /model deepseek-flash
-#   /prompt auto
+#   /model                        # unified picker for models, providers, API keys & profiles
+#   /model deepseek/deepseek-v4-pro
+#   /task create "Assess API" scope=api.example.com,!*/logout*
+#   /board                        # inspect live attack-graph situation board & egress stats
+#   /web start 0.0.0.0:8787 --tls # optional: attach encrypted TLS 1.3 remote Web viewer
 
 # 3. Browse and install tool adapters (also available as /tools inside the session)
 autopentest tools list web
-autopentest tools show nuclei
 autopentest tools install nuclei httpx ffuf
 
-# 4. Headless one-shot (flags override saved profile)
-autopentest -p --json --yes --task tsk_xxx \
-  "Enumerate subdomains and live web hosts, then validate high-value issues"
+# 4. Headless one-shot (-m accepts provider/model shorthand)
+autopentest -p --json -y -m deepseek/deepseek-flash --task tsk_xxx \
+  "Enumerate live endpoints, test multi-role access control and report findings"
 
 # 5. Reports and bundle export
 autopentest report generate tsk_xxx --format markdown --out report.md
@@ -138,14 +113,16 @@ All channels expose the bare command `autopentest`. If no provider is configured
 
 ## Built-in agent tools
 
-`autopentest tools builtin [--json]` lists the live agent tool surface: **31 built-in tools** plus dynamic MCP tools.
+`autopentest tools builtin [--json]` lists the live agent tool surface: **43 built-in tools** plus dynamic MCP tools.
 
 | Group | Tools |
 | --- | --- |
 | Shell / files | `Bash`, `Read`, `Write`, `Edit`, `MultiEdit`, `Glob`, `Grep`, `WebFetch` |
+| Persistent sessions | `session_open`, `session_exec`, `session_list`, `session_close` |
 | Planning / delegation | `TodoWrite`, `TaskGet`, `Agent`, `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`, `Skill` |
 | Catalog / adapters | `list_tool_catalog`, `search_tool_catalog`, `get_tool_pack`, `install_tool_pack` |
-| Engagement workspace | `report_finding`, `insert_assets`, `list_findings`, `list_assets`, `record_fact`, `add_intent`, `update_intent`, `http_request`, `list_untested_assets`, `add_task_scope`, `record_retest`, `goal_met` |
+| World Graph & findings | `report_finding`, `insert_assets`, `list_findings`, `list_assets`, `record_fact`, `add_intent`, `update_intent`, `list_untested_assets`, `add_task_scope`, `record_retest`, `goal_met` |
+| Auth / HTTP workbench & hypotheses | `http_request`, `upsert_identity`, `list_identities`, `traffic_search`, `traffic_replay_matrix`, `propose_hypothesis`, `update_hypothesis`, `list_hypotheses`, `read_artifact_slice` |
 | MCP / dynamic | `mcp__<server>__<tool>` for each connected remote tool |
 
 The 40 adapter packs cover recon (`subfinder`, `amass`, `dnsx`, `httpx`, `naabu`, `nmap`, `masscan`, `whatweb`, `wafw00f`), web (`katana`, `gau`, `ffuf`, `feroxbuster`, `gobuster`, `arjun`), vuln (`nuclei`, `nikto`, `dalfox`, `sqlmap`, `commix`, `jwt_tool`, `wpscan`, `testssl`), creds/AD (`hydra`, `netexec`, `impacket`, `enum4linux-ng`, `kerbrute`, `bloodhound-python`), cloud (`trivy`, `prowler`, `kube-hunter`, `scoutsuite`) and exploit/util (`metasploit`, `searchsploit`, `curl`, `jq`, `interactsh-client`, `chisel`, `hashcat`). Installing an adapter writes `~/.autopentest-go/skills/<name>/SKILL.md`; `--run` executes a verified package-manager recipe after confirmation.
@@ -201,15 +178,17 @@ Retry behavior follows pi's model: agent-level exponential backoff, provider-lev
 | `autopentest prompt show/styles` | Inspect prompt templates and auto-selection |
 | `autopentest doctor` | Environment diagnostics |
 | `autopentest mcp list/tools` | Inspect MCP servers and remote tools |
+| `autopentest daemon [--tls-auto]` | Run standalone encrypted Web remote viewer & Hypothesis DAG daemon |
+| `autopentest notify test` | Send a test notification to Telegram / signed Webhook |
 | `autopentest version` | Print version |
 
-Common flags: `--profile`, `--provider`, `--base-url`, `--api-key`, `--model`, `--prompt-style`, `--fallbacks`, `--no-retry`, `--retry-*`, `--workflow`, `--permission-mode`, `--max-turns`, `--context-chars`, `--task`, `--session-id`, `--cwd`, `--yes`, `--repl`, `-p`, `--json`, `-d`, `-v`.
+Common flags: `-m/--model` (`<model>` or `<provider>/<model>`), `--provider`, `--api-key`, `--base-url`, `-p/--print`, `--json`, `--task`, `--workflow`, `--max-turns`, `-y/--yes`, `--cwd`, `-v/--verbose`, `-d/--debug`.
 
 ### Slash commands inside the session
 
 Type `/` for the palette. Supported commands:
 
-`/provider`, `/model`, `/prompt`, `/permissions`, `/mode`, `/profile`, `/task`, `/tools`, `/finding`, `/report`, `/goal`, `/context [set <chars>]`, `/compact`, `/stats`, `/doctor`, `/status`, `/clear`, `/help`, `/exit`.
+`/model`, `/prompt`, `/permissions`, `/mode`, `/task`, `/tools`, `/finding`, `/report`, `/goal`, `/board`, `/web`, `/context [set <chars>]`, `/compact`, `/stats`, `/doctor`, `/status`, `/clear`, `/help`, `/exit`.
 
 Workflow shortcuts: `/attack`, `/recon`, `/audit`, `/analysis`, `/report [prompt]`.
 

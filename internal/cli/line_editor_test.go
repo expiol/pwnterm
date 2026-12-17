@@ -15,20 +15,23 @@ func TestSlashPaletteTopLevelAndArgumentOptions(t *testing.T) {
 	if len(top) < 10 {
 		t.Fatalf("top-level palette too small: %d", len(top))
 	}
-	foundProvider := false
+	foundModel := false
 	for _, item := range top {
-		if item.Label == "/provider" {
-			foundProvider = true
-			if item.Insert != "/provider " || !item.Submit {
-				t.Fatalf("/provider top item = %+v, want trailing space for Tab and immediate submit to open picker page", item)
+		if item.Label == "/provider" || item.Label == "/profile" {
+			t.Fatalf("redundant %s should not clutter top-level palette; unified into /model", item.Label)
+		}
+		if item.Label == "/model" {
+			foundModel = true
+			if item.Insert != "/model " || !item.Submit {
+				t.Fatalf("/model top item = %+v, want trailing space for Tab and immediate submit to open picker page", item)
 			}
 		}
 		if item.Label == "/help" && (!item.Submit || item.Insert != "/help") {
 			t.Fatalf("/help top item = %+v, want immediate submit", item)
 		}
 	}
-	if !foundProvider {
-		t.Fatal("top-level palette missing /provider")
+	if !foundModel {
+		t.Fatal("top-level palette missing /model")
 	}
 	filtered := app.slashMenu("/pro")
 	for _, item := range filtered {
@@ -296,7 +299,7 @@ func TestLineEditorRendersInlineSlashPalette(t *testing.T) {
 	}
 	ed.render()
 	out := buf.String()
-	for _, want := range []string{"/provider", "select provider", "❯ ", "↑↓ select", "Tab complete", "1/21"} {
+	for _, want := range []string{"/model", "connect or switch model", "❯ ", "↑↓ select", "Tab complete", "1/19"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("palette render missing %q:\n%q", want, out)
 		}

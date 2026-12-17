@@ -28,12 +28,10 @@ type slashCommandDef struct {
 }
 
 var slashCommandDefs = []slashCommandDef{
-	{"provider", "select provider, API key, endpoint and profile", true},
-	{"model", "pick a model for the current provider", true},
+	{"model", "connect or switch model, provider, API key & profiles", true},
 	{"prompt", "switch prompt template (auto/aggressive/relaxed/guarded)", true},
 	{"permissions", "switch permission mode", true},
 	{"mode", "switch workflow posture", true},
-	{"profile", "switch saved provider profiles", true},
 	{"task", "list, show, use, create or scope engagement tasks", true},
 	{"tools", "browse, search, show, install or uninstall tool adapters", true},
 	{"finding", "list findings", true},
@@ -160,22 +158,46 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 		}
 		add("custom", "custom OpenAI/Anthropic-compatible endpoint", "/provider custom", true)
 	case "model":
-		models := a.modelChoices()
-		spec, ok := providerpkg.Lookup(a.activeProviderID())
-		baseDetail := "model"
-		if ok {
-			baseDetail = spec.ID + " · " + string(spec.Category)
-		}
-		for _, model := range models {
-			detail := baseDetail
-			if strings.EqualFold(model, a.effective.Model) {
-				detail = "✓ active · " + detail
+		seen := map[string]bool{}
+		addModelOpt := func(val, detail string) {
+			if seen[strings.ToLower(val)] {
+				return
 			}
-			if prefix != "" && !strings.HasPrefix(strings.ToLower(model), prefix) {
-				continue
+			if prefix != "" && !strings.HasPrefix(strings.ToLower(val), prefix) && !strings.Contains(strings.ToLower(val), prefix) {
+				return
 			}
-			items = append(items, slashMenuItem{Value: model, Label: model, Detail: detail, Insert: "/model " + model, Submit: true})
+			seen[strings.ToLower(val)] = true
+			items = append(items, slashMenuItem{Value: val, Label: val, Detail: detail, Insert: "/model " + val, Submit: true})
 		}
+		if !a.NeedsSetup() {
+			models := a.modelChoices()
+			spec, ok := providerpkg.Lookup(a.activeProviderID())
+			baseDetail := "current provider"
+			if ok {
+				baseDetail = spec.ID + " · " + string(spec.Category)
+			}
+			for _, model := range models {
+				detail := baseDetail
+				if strings.EqualFold(model, a.effective.Model) {
+					detail = "✓ active · " + detail
+				}
+				addModelOpt(model, detail)
+			}
+		}
+		for _, spec := range orderedCatalogProviders() {
+			_, ready := a.providerCredentialStatus(spec.ID)
+			keyBadge := "setup key"
+			if spec.KeyOptional {
+				keyBadge = "no key needed"
+			} else if ready {
+				keyBadge = "key ready"
+			}
+			for _, m := range spec.Models {
+				val := spec.ID + "/" + m
+				addModelOpt(val, fmt.Sprintf("%s · %s · %s", spec.Name, spec.Category, keyBadge))
+			}
+		}
+		addModelOpt("custom", "connect custom OpenAI/Anthropic-compatible endpoint")
 	case "prompt":
 		add("auto", "auto-select by provider category", "/prompt auto", true)
 		add("aggressive", "local / unrestricted models: direct offensive posture", "/prompt aggressive", true)

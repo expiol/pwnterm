@@ -1,6 +1,6 @@
 # AutoPentest Go
 
-**纯 CLI 红队自动化 Agent：驱动真实安全工具，在本地工作区保存完整攻防状态，并内置常用红队工具适配目录。**
+**安全原生 CLI 红队自动化 Harness：内置网络层授权范围代理网关（Egress Scope Proxy）、SQLite 攻击图谱世界状态、多身份越权对比矩阵、扫描输出蒸馏器，以及按需挂载的 TLS 1.3 加密 Web 远程看板。**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -17,56 +17,31 @@
 
 ## 为什么用 AutoPentest Go
 
-- **Codex / Claude 风格终端会话**：裸命令 `autopentest` 直接进入交互界面；输入 `/` 打开内联命令面板，`/model`、`/provider`、`/prompt`、`/permissions`、`/profile`、`/mode` 打开独立全屏选择页；支持多行输入、回合运行中排队补充消息、Esc/Ctrl+C 中断、输入历史跨会话保留，无需离开会话。
-- **任务级作用域**：每次攻防都是一个 task，带目标、授权范围、资产、发现、证据、流量、报告和探索图谱，保存在本地 SQLite。
-- **驱动真实工具**：Agent 可直接执行 Shell、HTTP 请求和已安装安全工具，并通过工作区工具沉淀可复现的发现。
-- **内置适配目录**：40 个红队工具包，包含安装配方、验证命令和使用说明；可手工安装，也可让模型在对话中推荐并安装。
-- **三档 Provider Prompt 模板**：本地/无限制模型使用 `aggressive`，国产/区域模型使用 `relaxed`，GPT/Claude/全球托管模型使用 `guarded`，按 provider 分类自动选择。
-- **重试与 Profile 回退**：pi 风格重试分类与退避（`Retry-After`、`x-should-retry`），配额/鉴权/模型错误按有序 profile 回退，可选 provider 级 HTTP 重试。
-- **长任务支持**：默认 300k 字符上下文预算，自动压缩并保留工具调用配对，支持 `/compact` 手动压缩。
-- **运维可控**：权限模式、Bash 安全检查、审批确认、scope 扩展确认、Plan 模式、MCP 工具桥接与渐进式 Skill 加载。
+- **Claude Code / Codex 风格终端交互**：裸命令 `autopentest` 直接启动（首次运行自动弹出模型接入引导，`Esc` 可随时跳过）；输入 `/` 打开内联命令面板，统一的 `/model` 全屏选择页一站式完成服务商、模型、API Key（`0600` 本地保存）与多 Profile 切换；支持多行输入、运行中消息排队与 `Esc`/`Ctrl+C` 中断。
+- **网络层出口范围网关（Egress Scope Proxy）**：所有 `http_request`、`Bash` 子进程（`curl`、`nuclei`、`ffuf`、Python 脚本）、持久化会话与 `stdio` MCP 工具自动经过内置 HTTP / HTTPS `CONNECT` / `SOCKS5` 网关，强制执行 `ScopePolicy`（`!exclude` 排除规则、DNS 解析后防重绑定与云元数据 `169.254.169.254` 阻断、单域名令牌桶限速、WAF `403/429` 风暴熔断与自动脱敏流量录制）。
+- **结构化攻防世界图谱（SQLite v8）**：以 `tasks`、`assets`、`identities`、`hypotheses`、`findings`、`traffic`、`artifacts`、`steering_inbox` 结构化表替代脆弱的长对话上下文；终端内输入 `/board` 即可随时查看实时态势面板。
+- **多身份重放矩阵与持久化交互会话**：内置 `upsert_identity` 与 `traffic_replay_matrix`，一次调用即可完成多角色 BOLA/IDOR 越权对比；`session_open` / `session_exec` 维护跨回合有状态交互式会话。
+- **确定性输出蒸馏器与 40 个工具适配包**：自动将 `httpx`、`subfinder`、`naabu`、`nuclei` 等高噪输出解析入库，超 8KB 原始输出归档为冷存储制品（`read_artifact_slice` 按需切片读取），并内置 40 个红队工具包与 4 个领域战术包（Domain Packs）。
+- **按需挂载的加密 Web 远程看板与通知插件**：默认纯 CLI 零端口暴露；离开电脑时可在会话内执行 `/web start 0.0.0.0:8787 --tls`（或独立运行 `autopentest daemon --tls-auto`），强制 TLS 1.3 加密传输、`HttpOnly` 会话 Cookie、防爆破锁定、CIDR 白名单，并支持 Telegram / 签名 Webhook 远程审批与告警推送。
+- **三档 Prompt 模板与重试回退**：本地模型自动选 `aggressive`、国产模型（DeepSeek/Kimi/Qwen/GLM）自动选 `relaxed`、全球模型（Claude/GPT/Gemini）自动选 `guarded`，配合 pi 风格指数退避与多 Profile 故障回退。
 
 ## 终端显示效果
 
-裸命令 `autopentest` 直接进入交互式会话（不再强制先跑 setup 向导）。带边框的横幅汇总 provider/模型/端点、Prompt 档位、重试策略、任务/scope 和工具适配器；输入框底部常驻快捷提示栏。输入 `/` 打开命令面板，方向键选择，Tab 补全，Enter 执行，Esc 关闭：
+首次在未配置凭证的环境运行 `autopentest` 时，会自动打开 **Welcome — Connect a Model** 引导页（直接回车选择推荐模型并粘贴 API Key 即可，`Esc` 可跳过）；配置完成后裸命令直接进入交互会话：
 
 ```text
-╭─ AutoPentest Go v3.4.1 ──────────────────────────────────────────────────────╮
-│ model    claude-sonnet-4-20250514 · guarded · workflow attack                │
-│ provider anthropic · no profile                                              │
-│ endpoint https://api.anthropic.com/v1                                        │
-│ task     none (/task create or /task use <id>)                               │
-│ runtime  retry 3× 2s→60s (provider 0) · 31 tools · adapters none             │
+╭─ AutoPentest Go v4.0.0 ──────────────────────────────────────────────────────╮
+│ model    deepseek-flash · relaxed · workflow attack                          │
+│ provider deepseek (openai) · deepseek                                        │
+│ endpoint https://api.deepseek.com/v1                                         │
+│ task     tsk_a9ecbdf9 — Verify BOLA/IDOR · scope 127.0.0.1, !*/logout*       │
+│ runtime  retry 3× 2s→60s (provider 0) · 43 tools · adapters nuclei, httpx    │
 │ context  0 / 300000 chars (0%) · 0 messages                                  │
-│ setup    not configured — /provider to connect · /model to pick a model      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  Type / for commands · /provider to configure · /help for help · /exit to quit
-
-───────────────────────────────────────────────────────────────────────────────
-❯ /pro
-❯ /provider  select provider, API key, endpoint and profile
-  /prompt  switch prompt template (auto/aggressive/relaxed/guarded)
-  /profile  switch saved provider profiles
-───────────────────────────────────────────────────────────────────────────────
-↑↓ select · Tab complete · Enter run · Esc close · 1/3
+  Type / for commands · /model to switch model · /board for situation · /exit to quit
 ```
 
-`/model`、`/provider`、`/prompt`、`/permissions`、`/profile`、`/mode` 会打开独立的全屏选择页（alternate screen）：直接打字过滤，方向键选择，Enter 确认并恢复原屏幕，Esc 取消。`/provider` 只负责服务商、API Key、端点和 profile（需要密钥或自定义端点时在输入框内联提示并以掩码显示，保存为 `~/.autopentest-go/config.json`，`0600`）；`/model` 只负责为当前 provider 选择模型：目录模型按匹配度排序，未匹配的过滤词会变成自定义模型 ID 选项，回车即可使用（如 `gpt-5` 或本地 tag）。`/task use`、`/task show`、`/task create` 和 `/tools` 仍使用内联面板。
-
-```text
-╭─ Model picker ───────────────────────────────────────────────────────────╮
-│ Provider  anthropic · global · guarded                                   │
-│ Endpoint  https://api.anthropic.com/v1                                   │
-│ Profile   no profile (using current effective settings)                  │
-│ Scope     model only — use /provider for endpoint, API key and profile   │
-├──────────────────────────────────────────────────────────────────────────┤
-│ Filter  ▊                                                               │
-├──────────────────────────────────────────────────────────────────────────┤
-│ ❯ claude-sonnet-4-20250514  anthropic · global · default prompt guarded  │
-│   claude-opus-4-20250514  anthropic · global · default prompt guarded    │
-╰──────────────────────────────────────────────────────────────────────────╯
- ↑↓ select · Type filter · Enter select · Esc cancel · custom IDs allowed
-```
+`/model`、`/prompt`、`/permissions`、`/mode` 会打开独立全屏选择页（alternate screen）。其中 `/model` 已统一整合模型切换、服务商选择、API Key 录入（掩码输入，保存至 `~/.autopentest-go/config.json`，权限 `0600`）与已保存 Profile 切换——选择 `deepseek/deepseek-flash`、`deepseek/deepseek-v4-pro`、`anthropic/claude-sonnet-4-20250514`、`ollama/qwen2.5-coder` 或 `custom` 即可一步切换，已保存过 Key 的服务商再次切换无需重复输入。
 
 回合运行时输入框保持可用，可直接排队补充消息：
 
@@ -97,21 +72,21 @@
 # 1. 一键安装（也支持 Homebrew / npm，见下方安装）
 curl -fsSL https://raw.githubusercontent.com/expiol/autopentest-go/main/scripts/install.sh | sh
 
-# 2. 启动交互会话，在会话内完成配置
+# 2. 启动交互会话（首次启动自动引导配置模型与 API Key）
 autopentest
-#   /provider deepseek            # 选择服务商（本地模型用 /provider ollama）
-#   /provider custom --base-url https://host/v1 --model my-model --protocol openai
-#   /model deepseek-flash
-#   /prompt auto
+#   /model                        # 统一选择/切换模型、服务商、API Key 与 Profile
+#   /model deepseek/deepseek-v4-pro
+#   /task create "API 授权测试" scope=api.example.com,!*/logout*
+#   /board                        # 查看实时攻击图谱态势面板与出口网关拦截统计
+#   /web start 0.0.0.0:8787 --tls # 可选：按需挂载 TLS 1.3 加密远程 Web 看板
 
 # 3. 浏览并安装工具适配（会话内也可用 /tools）
 autopentest tools list web
-autopentest tools show nuclei
 autopentest tools install nuclei httpx ffuf
 
-# 4. 非交互单次运行（flags 会覆盖已保存 profile）
-autopentest -p --json --yes --task tsk_xxx \
-  "枚举子域名与存活 Web 主机，并验证高价值漏洞"
+# 4. 非交互单次运行（-m 支持 provider/model 简写）
+autopentest -p --json -y -m deepseek/deepseek-flash --task tsk_xxx \
+  "枚举存活接口，对比多身份越权访问并记录高价值漏洞"
 
 # 5. 报告与打包导出
 autopentest report generate tsk_xxx --format markdown --out report.md
@@ -138,14 +113,16 @@ go install ./cmd/cli    # 或: make cli
 
 ## 内置 Agent 工具
 
-`autopentest tools builtin [--json]` 查看当前 Agent 工具面：**31 个内置工具** + 动态 MCP 工具。
+`autopentest tools builtin [--json]` 查看当前 Agent 工具面：**43 个内置工具** + 动态 MCP 工具。
 
 | 分类 | 工具 |
 | --- | --- |
 | Shell / 文件 | `Bash`、`Read`、`Write`、`Edit`、`MultiEdit`、`Glob`、`Grep`、`WebFetch` |
+| 持久化交互会话 | `session_open`、`session_exec`、`session_list`、`session_close` |
 | 计划 / 委派 | `TodoWrite`、`TaskGet`、`Agent`、`AskUserQuestion`、`EnterPlanMode`、`ExitPlanMode`、`Skill` |
 | 目录 / 适配器 | `list_tool_catalog`、`search_tool_catalog`、`get_tool_pack`、`install_tool_pack` |
-| 攻防工作区 | `report_finding`、`insert_assets`、`list_findings`、`list_assets`、`record_fact`、`add_intent`、`update_intent`、`http_request`, `list_untested_assets`、`add_task_scope`、`record_retest`、`goal_met` |
+| 世界图谱与漏洞发现 | `report_finding`、`insert_assets`、`list_findings`、`list_assets`、`record_fact`、`add_intent`、`update_intent`、`list_untested_assets`、`add_task_scope`、`record_retest`、`goal_met` |
+| 多身份 HTTP 工作台与假设验证 | `http_request`、`upsert_identity`、`list_identities`、`traffic_search`、`traffic_replay_matrix`、`propose_hypothesis`、`update_hypothesis`、`list_hypotheses`、`read_artifact_slice` |
 | MCP / 动态 | 每个远端工具暴露为 `mcp__<server>__<tool>` |
 
 40 个适配包覆盖：recon（`subfinder`、`amass`、`dnsx`、`httpx`、`naabu`、`nmap`、`masscan`、`whatweb`、`wafw00f`）、web（`katana`、`gau`、`ffuf`、`feroxbuster`、`gobuster`、`arjun`）、vuln（`nuclei`、`nikto`、`dalfox`、`sqlmap`、`commix`、`jwt_tool`、`wpscan`、`testssl`）、凭据/AD（`hydra`、`netexec`、`impacket`、`enum4linux-ng`、`kerbrute`、`bloodhound-python`）、云（`trivy`、`prowler`、`kube-hunter`、`scoutsuite`）以及利用/工具（`metasploit`、`searchsploit`、`curl`、`jq`、`interactsh-client`、`chisel`、`hashcat`）。安装适配器会写入 `~/.autopentest-go/skills/<name>/SKILL.md`；`--run` 在确认后执行经过验证的安装配方。
@@ -201,15 +178,17 @@ go install ./cmd/cli    # 或: make cli
 | `autopentest prompt show/styles` | 查看 Prompt 模板与自动选择 |
 | `autopentest doctor` | 环境诊断 |
 | `autopentest mcp list/tools` | 查看 MCP server 与远端工具 |
+| `autopentest daemon [--tls-auto]` | 独立运行加密 Web 远程看板与 Hypothesis DAG 后台守护进程 |
+| `autopentest notify test` | 测试 Telegram / 签名 Webhook 通知通道 |
 | `autopentest version` | 输出版本 |
 
-常用参数：`--profile`、`--provider`、`--base-url`、`--api-key`、`--model`、`--prompt-style`、`--fallbacks`、`--no-retry`、`--retry-*`、`--workflow`、`--permission-mode`、`--max-turns`、`--context-chars`、`--task`、`--session-id`、`--cwd`、`--yes`、`--repl`、`-p`、`--json`、`-d`、`-v`。
+常用参数：`-m/--model`（支持 `<model>` 或 `<provider>/<model>`）、`--provider`、`--api-key`、`--base-url`、`-p/--print`、`--json`、`--task`、`--workflow`、`--max-turns`、`-y/--yes`、`--cwd`、`-v/--verbose`、`-d/--debug`。
 
 ### 会话内 Slash 命令
 
 输入 `/` 打开面板，支持：
 
-`/provider`、`/model`、`/prompt`、`/permissions`、`/mode`、`/profile`、`/task`、`/tools`、`/finding`、`/report`、`/goal`、`/context [set <chars>]`、`/compact`、`/stats`、`/doctor`、`/status`、`/clear`、`/help`、`/exit`。
+`/model`、`/prompt`、`/permissions`、`/mode`、`/task`、`/tools`、`/finding`、`/report`、`/goal`、`/board`、`/web`、`/context [set <chars>]`、`/compact`、`/stats`、`/doctor`、`/status`、`/clear`、`/help`、`/exit`。
 
 工作流快捷命令：`/attack`、`/recon`、`/audit`、`/analysis`、`/report [prompt]`。
 

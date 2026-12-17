@@ -176,16 +176,21 @@ func (u *ui) banner(app *App) {
 	if strings.TrimSpace(profileLabel) == "" {
 		profileLabel = "no profile"
 	}
-	row("model", strings.TrimSpace(model+" · "+string(style)+" · workflow "+app.settings.Workflow), ansiCyan)
-	providerLabel := app.activeProviderID()
-	if strings.TrimSpace(providerLabel) == "" {
-		providerLabel = app.effective.Provider
+	if app.NeedsSetup() {
+		row("model", "not connected — select a model or run /model", ansiYellow)
+		row("workflow", app.settings.Workflow, "")
+	} else {
+		row("model", strings.TrimSpace(model+" · "+string(style)+" · workflow "+app.settings.Workflow), ansiCyan)
+		providerLabel := app.activeProviderID()
+		if strings.TrimSpace(providerLabel) == "" {
+			providerLabel = app.effective.Provider
+		}
+		if providerLabel != "" && app.effective.Provider != "" && providerLabel != app.effective.Provider {
+			providerLabel += " (" + app.effective.Provider + ")"
+		}
+		row("provider", providerLabel+" · "+profileLabel, ansiBold)
+		row("endpoint", endpoint, "")
 	}
-	if providerLabel != "" && app.effective.Provider != "" && providerLabel != app.effective.Provider {
-		providerLabel += " (" + app.effective.Provider + ")"
-	}
-	row("provider", providerLabel+" · "+profileLabel, ansiBold)
-	row("endpoint", endpoint, "")
 	if app.task != nil {
 		taskText := app.task.ID + " — " + app.task.Name
 		if len(app.task.Scope) > 0 {
@@ -216,11 +221,14 @@ func (u *ui) banner(app *App) {
 		status := app.queryEngine.ContextStatus()
 		row("context", fmt.Sprintf("%d / %d chars (%d%%) · %d messages", status.Chars, status.BudgetChars, status.Percent, status.Messages), "")
 	}
-	if app.settings != nil && len(app.settings.Profiles) == 0 && strings.TrimSpace(app.effective.APIKey) == "" {
-		row("setup", "not configured — /provider to connect · /model to pick a model", ansiYellow)
+	if app.NeedsSetup() {
+		row("setup", "not configured — use /model to connect DeepSeek, Claude, GPT, Ollama...", ansiYellow)
 	}
 	fmt.Fprintf(u.out, "%s\n", u.gray("╰"+strings.Repeat("─", width-2)+"╯"))
-	hint := truncateRunes("Type / for commands · /provider to configure · /help for help · /exit to quit", width-2)
+	hint := truncateRunes("Type / for commands · /model to switch model · /board for situation · /exit to quit", width-2)
+	if app.NeedsSetup() {
+		hint = truncateRunes("Type /model to connect a model · / for commands · /help for help · /exit to quit", width-2)
+	}
 	fmt.Fprintf(u.out, "  %s\n\n", u.gray(hint))
 }
 

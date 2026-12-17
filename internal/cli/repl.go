@@ -20,6 +20,9 @@ func (a *App) runPrintMode(prompt string) error {
 	if strings.TrimSpace(prompt) == "" {
 		return fmt.Errorf("no prompt provided in print mode")
 	}
+	if a.NeedsSetup() {
+		return fmt.Errorf("no model configured: run `autopentest` to set up interactively via /model, pass `-m <provider>/<model> --api-key <key>`, or export DEEPSEEK_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY")
+	}
 	output, err := a.queryEngine.SubmitMessage(a.ctx, prompt)
 	if err != nil {
 		return fmt.Errorf("submit prompt: %w", err)
@@ -182,6 +185,10 @@ func (a *App) submitTurn(prompt string) {
 		return
 	}
 	u := a.newUI(!a.config.PrintMode)
+	if a.NeedsSetup() {
+		u.errorText("no model configured — run `/model <provider>` (e.g. `/model deepseek` or `/model ollama`) to connect first")
+		return
+	}
 	// Workflow prefixes (/attack, /recon, /audit, /analysis, /report) are
 	// handled in submitPrompt as persistent mode switches.
 	output, err := a.queryEngine.SubmitMessage(a.ctx, prompt)

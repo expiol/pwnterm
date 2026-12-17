@@ -299,6 +299,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if len(s.guard.allowedHosts) > 0 && s.tlsEnabled {
 		sameSite = http.SameSiteNoneMode
 	}
+	//nolint:gosec // G124: Secure is true for all TLS/remote listeners; plain HTTP is restricted to 127.0.0.1 loopback only.
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    s.guard.mintSessionCookieValue(),
@@ -312,6 +313,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	//nolint:gosec // G124: matches login cookie Secure attribute for loopback vs TLS.
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",

@@ -281,8 +281,17 @@ func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
 		t.Fatalf("version: exit=%d out=%q err=%q", res.exitCode, res.stdout, res.stderr)
 	}
 	res = runCLI(t, home, nil, "--help")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "--context-chars") || !strings.Contains(res.stdout, "red-team automation") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "--model") || !strings.Contains(res.stdout, "--task") || !strings.Contains(res.stdout, "red-team automation") {
 		t.Fatalf("help: exit=%d out=%q err=%q", res.exitCode, res.stdout, res.stderr)
+	}
+	for _, hiddenOrRemoved := range []string{"--retry-base-ms", "--provider-retries", "--session-id", "--repl", "--context-chars"} {
+		if strings.Contains(res.stdout, hiddenOrRemoved) {
+			t.Fatalf("--help should not expose low-level flag %s:\n%s", hiddenOrRemoved, res.stdout)
+		}
+	}
+	res = runCLI(t, home, nil, "-m", "deepseek/deepseek-v4-pro", "config", "show")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "provider id : deepseek") || !strings.Contains(res.stdout, "model       : deepseek-v4-pro") {
+		t.Fatalf("-m provider/model shorthand failed: %+v", res)
 	}
 
 	res = runCLI(t, home, nil, "prompt", "styles")
@@ -1759,9 +1768,15 @@ func TestCLIEndToEndCookedReplCtrlCExits(t *testing.T) {
 func TestCLIEndToEndTUIProviderPrompt(t *testing.T) {
 	home := t.TempDir()
 	pty := startCLIPTY(t, home, []string{"AUTOPENTEST_COLOR=never"})
-	pty.WaitContains("Type a message or / for commands", 10*time.Second)
+	// First run on an unconfigured workspace launches the guided Welcome picker automatically.
+	pty.WaitContains("Welcome to AutoPentest Go", 10*time.Second)
+	pty.WaitContains("deepseek/deepseek-flash", 8*time.Second)
 
-	pty.Write("/provider deepseek --profile ptyprompt --yes\r")
+	// Press Esc to skip initial onboarding, then configure via unified /model command.
+	pty.Write("\x1b")
+	pty.WaitContains("Type a message or / for commands", 8*time.Second)
+
+	pty.Write("/model deepseek/deepseek-v4-pro --profile ptyprompt\r")
 	pty.WaitContains("API key for DeepSeek", 8*time.Second)
 	pty.Write("sk-pty-prompt-key\r")
 	pty.WaitContains("Provider configured.", 8*time.Second)
@@ -1772,13 +1787,34 @@ func TestCLIEndToEndTUIProviderPrompt(t *testing.T) {
 		t.Fatalf("config.json mode = %v err=%v", info, err)
 	}
 	data, err := os.ReadFile(cfgPath)
-	if err != nil || !strings.Contains(string(data), "ptyprompt") || !strings.Contains(string(data), "sk-pty-prompt-key") {
-		t.Fatalf("config.json missing prompted profile/key: %v %s", err, data)
+	if err != nil || !strings.Contains(string(data), "ptyprompt") || !strings.Contains(string(data), "sk-pty-prompt-key") || !strings.Contains(string(data), "deepseek-v4-pro") {
+		t.Fatalf("config.json missing prompted profile/key/model: %v %s", err, data)
 	}
 
 	pty.Write("\x03")
 	if code := pty.WaitExit(8 * time.Second); code != 0 {
 		t.Fatalf("TUI Ctrl+C exit status = %d; output:\n%s", code, pty.buf.String())
+	}
+}
+
+func TestCLIEndToEndTUIFirstRunOnboardingDirectSelect(t *testing.T) {
+	home := t.TempDir()
+	pty := startCLIPTY(t, home, []string{"AUTOPENTEST_COLOR=never"})
+	pty.WaitContains("Welcome to AutoPentest Go", 10*time.Second)
+	// Row 1 is deepseek/deepseek-flash (recommended) — press Enter directly!
+	pty.Write("\r")
+	pty.WaitContains("API key for DeepSeek", 8*time.Second)
+	pty.Write("sk-onboard-first-run\r")
+	pty.WaitContains("Provider configured.", 8*time.Second)
+	pty.WaitContains("Type a message or / for commands", 8*time.Second)
+
+	pty.Write("\x03")
+	if code := pty.WaitExit(8 * time.Second); code != 0 {
+		t.Fatalf("TUI onboarding exit status = %d; output:\n%s", code, pty.buf.String())
+	}
+	data, err := os.ReadFile(filepath.Join(home, "config.json"))
+	if err != nil || !strings.Contains(string(data), "sk-onboard-first-run") || !strings.Contains(string(data), "deepseek-flash") {
+		t.Fatalf("config.json after direct onboarding: err=%v data=%s", err, data)
 	}
 }
 

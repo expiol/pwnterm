@@ -520,10 +520,10 @@ func TestTUIIdleCtrlCExitsAndSlashPaletteRenders(t *testing.T) {
 	h := newTUIHarness(t)
 
 	h.typeText("/")
-	waitContains(t, h.buf, "/provider")
+	waitContains(t, h.buf, "/model")
 	waitContains(t, h.buf, "Enter run")
-	h.typeText("pro")
-	waitContains(t, h.buf, "1/3")
+	h.typeText("mo")
+	waitContains(t, h.buf, "1/2")
 
 	h.press(keyCtrlC)
 	waitContains(t, h.buf, "Type a message or / for commands")
@@ -539,24 +539,118 @@ func TestTUIIdleCtrlCExitsAndSlashPaletteRenders(t *testing.T) {
 	}
 }
 
-func TestTUIModelPickerPageSeparatesProviderAndModel(t *testing.T) {
+func TestTUIUnifiedModelPickerSwitchesModelsAndProviders(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
 	h := newTUIHarness(t)
 	h.typeText("/model\r")
 	waitContains(t, h.buf, "Model picker")
 	waitContains(t, h.buf, "gpt-4o-mini")
-	waitContains(t, h.buf, "Scope     model only")
-	// Narrow the list and select a catalog model.
+	waitContains(t, h.buf, "deepseek/deepseek-flash")
+	waitContains(t, h.buf, "Scope     model, provider, API key & saved profiles")
+	// 1. Narrow the list and select a model on the current provider.
 	h.typeText("gpt-4o-mini")
 	h.typeText("\r")
 	waitContains(t, h.buf, "model set to gpt-4o-mini")
 	if got := h.app.Effective().Model; got != "gpt-4o-mini" {
 		t.Fatalf("effective model = %q, want gpt-4o-mini", got)
 	}
+	// 2. Re-open /model and pick a cross-provider model (deepseek/deepseek-v4-pro):
+	// should prompt for API key once, switch provider + model, and auto-select relaxed prompt.
+	h.typeText("/model\r")
+	waitContains(t, h.buf, "Model picker")
+	h.typeText("deepseek/deepseek-v4-pro")
+	h.typeText("\r")
+	waitContains(t, h.buf, "API key for DeepSeek")
+	h.typeText("sk-unified-deepseek\r")
+	waitContains(t, h.buf, "Provider configured.")
+	if got := h.app.Effective().ProviderID; got != "deepseek" {
+		t.Fatalf("effective provider = %q, want deepseek", got)
+	}
+	if got := h.app.Effective().Model; got != "deepseek-v4-pro" {
+		t.Fatalf("effective model = %q, want deepseek-v4-pro", got)
+	}
+	// 3. Switch to local ollama via /model, then back to deepseek/deepseek-flash without re-prompting for key!
+	h.typeText("/model ollama/qwen2.5-coder\r")
+	waitContains(t, h.buf, "ollama (openai, category local)")
+	if got := h.app.Effective().ProviderID; got != "ollama" {
+		t.Fatalf("effective provider = %q, want ollama", got)
+	}
+	h.typeText("/model deepseek/deepseek-flash\r")
+	waitContains(t, h.buf, "model set to deepseek-flash (provider deepseek")
+	if got := h.app.Effective().ProviderID; got != "deepseek" || h.app.Effective().Model != "deepseek-flash" {
+		t.Fatalf("reused saved profile switch failed: %+v", h.app.Effective())
+	}
 	out := h.buf.String()
 	if !strings.Contains(out, "\x1b[?1049h") || !strings.Contains(out, "\x1b[?1049l") {
 		t.Fatalf("model picker did not use alternate screen:\n%q", out)
 	}
 	h.finishWithExit(t)
+}
+
+func TestTUIFirstRunAutoOnboardingAndSkipFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOPENTEST_HOME", home)
+	for _, k := range []string{"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"} {
+		t.Setenv(k, "")
+	}
+	app := NewApp(&Config{Cwd: t.TempDir(), AutoApprove: true}, "test")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	t.Cleanup(app.Shutdown)
+	if !app.NeedsSetup() {
+		t.Fatal("fresh unconfigured app should report NeedsSetup() == true")
+	}
+
+	buf := &syncBuffer{}
+	out := &crlfWriter{w: buf}
+	u := app.newUI(true)
+	u.out = out
+	u.err = out
+	u.color = false
+	s := &tuiSession{app: app, u: u, out: out, autoOnboard: true}
+	s.ed = &lineEditor{app: app, out: out, prompt: app.composerPrompt(90), width: 90, height: 30, placeholder: "Type a message or / for commands"}
+	keys := make(chan keyMsg, 64)
+	done := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.run(keys, "")
+		close(done)
+	}()
+
+	// Onboarding picker opens immediately on first run.
+	waitContains(t, buf, "Welcome to AutoPentest Go")
+	waitContains(t, buf, "deepseek/deepseek-flash")
+	// Skip onboarding with Esc; composer appears with setup hint.
+	keys <- keyMsg{ev: keyEvent{kind: keyEsc}}
+	waitContains(t, buf, "Setup skipped")
+	waitContains(t, buf, "not connected — type /model to set up")
+
+	// Trying to send a prompt while unconfigured intercepts and re-opens setup instead of failing HTTP 401.
+	for _, r := range "hello\r" {
+		if r == '\r' {
+			keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
+		} else {
+			keys <- keyMsg{ev: keyEvent{kind: keyRune, r: r}}
+		}
+	}
+	waitContains(t, buf, "No model connected yet")
+	waitContains(t, buf, "Welcome to AutoPentest Go")
+	// Cancel prompt setup too, then configure via Enter on /model.
+	keys <- keyMsg{ev: keyEvent{kind: keyEsc}}
+	waitContains(t, buf, "Canceled — type /model when ready")
+
+	for _, r := range "/exit\r" {
+		if r == '\r' {
+			keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
+		} else {
+			keys <- keyMsg{ev: keyEvent{kind: keyRune, r: r}}
+		}
+	}
+	<-done
+	if err := <-errCh; err != nil {
+		t.Fatalf("TUI error: %v", err)
+	}
 }
 
 func TestTUIModelPickerAllowsCustomModelAndEscCancel(t *testing.T) {

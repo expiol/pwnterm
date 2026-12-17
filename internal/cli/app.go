@@ -750,6 +750,59 @@ func (a *App) EffectiveRetry() query.RetryPolicy     { return a.retryPolicy() }
 func (a *App) MCPTools() []types.Tool                { return tools.NewMCPTools(a.mcpManager) }
 func (a *App) ConnectMCP()                           { a.connectMCPTools() }
 
+// NeedsSetup reports whether no model credentials or local endpoint have been
+// configured yet (first-run state).
+func (a *App) NeedsSetup() bool {
+	if a == nil || a.settings == nil {
+		return false
+	}
+	if strings.TrimSpace(a.effective.APIKey) != "" {
+		return false
+	}
+	if spec, ok := providerpkg.Lookup(a.activeProviderID()); ok && spec.KeyOptional {
+		return false
+	}
+	base := strings.ToLower(strings.TrimSpace(a.effective.BaseURL))
+	if strings.Contains(base, "127.0.0.1") || strings.Contains(base, "localhost") || strings.Contains(base, "[::1]") {
+		return false
+	}
+	if a.config != nil && strings.TrimSpace(a.config.BaseURL) != "" {
+		return false
+	}
+	return len(a.settings.Profiles) == 0
+}
+
+// providerCredentialStatus returns whether credentials are already available
+// for a catalog provider (from a saved profile, environment variable, or
+// optional-key local service) and the saved profile name if one exists.
+func (a *App) providerCredentialStatus(providerID string) (savedProfile string, ready bool) {
+	norm := providerpkg.NormalizeID(providerID)
+	if a != nil && a.settings != nil {
+		for _, name := range a.settings.ProfileNames() {
+			p := a.settings.Profiles[name]
+			pID := providerpkg.NormalizeID(p.ProviderID)
+			if pID == "" {
+				pID = providerpkg.NormalizeID(p.Provider)
+			}
+			if pID == norm {
+				savedProfile = name
+				if strings.TrimSpace(p.APIKey) != "" {
+					return name, true
+				}
+			}
+		}
+	}
+	if spec, ok := providerpkg.Lookup(norm); ok {
+		if spec.KeyOptional {
+			return savedProfile, true
+		}
+		if spec.KeyEnv != "" && strings.TrimSpace(os.Getenv(spec.KeyEnv)) != "" {
+			return savedProfile, true
+		}
+	}
+	return savedProfile, false
+}
+
 // Shutdown releases resources.
 func (a *App) Shutdown() {
 	a.stopWebCompanion()
