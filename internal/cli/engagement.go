@@ -180,7 +180,7 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 				if decision == nil || decision.Behavior == types.PermissionBehaviorDeny {
 					return "", fmt.Errorf("scope expansion for %q declined by operator", candidate)
 				}
-			} else if !a.confirmToolExecution(ctx, "configure_engagement", candidate, "Expand authorized engagement scope") {
+			} else if !a.confirmSingleAction(ctx, "configure_engagement", candidate, "Expand authorized engagement scope") {
 				return "", fmt.Errorf("scope expansion for %q declined by operator", candidate)
 			}
 			a.rememberApprovedScopes([]string{candidate})

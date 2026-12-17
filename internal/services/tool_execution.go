@@ -284,7 +284,24 @@ func toolResultDisplayContent(content string, images []ToolResultImage) string {
 	return "[image output: " + strings.Join(types, ", ") + "]"
 }
 
-func (s *ToolExecutionService) prepareToolUse(ctx context.Context, block ToolUseBlock, options ToolExecutionOptions) preparedToolUse {
+func (s *ToolExecutionService) prepareToolUse(ctx context.Context, block ToolUseBlock, options ToolExecutionOptions) (out preparedToolUse) {
+	defer func() {
+		if r := recover(); r != nil {
+			errText := fmt.Sprintf("internal tool preparation error (%s): %v", block.Name, r)
+			out = preparedToolUse{
+				block: block,
+				failure: &ToolExecutionResult{
+					ToolUseID: block.ID,
+					ToolName:  block.Name,
+					ToolInput: block.Input,
+					Content:   TruncateToolResultContent(errText, 0),
+					IsError:   true,
+					Decision:  "skipped",
+					Error:     errText,
+				},
+			}
+		}
+	}()
 	tool := findCanonicalTool(options.Tools, block.Name)
 	if tool == nil {
 		errText := fmt.Sprintf("Unknown tool: %s", block.Name)
@@ -352,15 +369,24 @@ func (s *ToolExecutionService) prepareToolUse(ctx context.Context, block ToolUse
 	return preparedToolUse{block: block, tool: tool}
 }
 
-func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepared preparedToolUse, options ToolExecutionOptions) ToolExecutionResult {
+func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepared preparedToolUse, options ToolExecutionOptions) (result ToolExecutionResult) {
 	start := time.Now()
 	block := prepared.block
-	result := ToolExecutionResult{
+	result = ToolExecutionResult{
 		ToolUseID: block.ID,
 		ToolName:  block.Name,
 		ToolInput: block.Input,
 		Decision:  "executed",
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			errText := fmt.Sprintf("internal tool execution error (%s): %v", block.Name, r)
+			result.Content = TruncateToolResultContent(errText, 0)
+			result.IsError = true
+			result.Error = errText
+			result.DurationMs = time.Since(start).Milliseconds()
+		}
+	}()
 	if prepared.failure != nil {
 		result = *prepared.failure
 		result.DurationMs = time.Since(start).Milliseconds()

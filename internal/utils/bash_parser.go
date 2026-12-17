@@ -118,8 +118,12 @@ const (
 )
 
 // Heredoc start pattern: <<[-]['"]?DELIM['"]?
-// Note: Go regexp doesn't support backreferences, so we use simpler patterns
-var heredocStartPattern = regexp.MustCompile(`<<(-)?[ \t]*(?:['"](\w+)['"]|(\w+))`)
+// Group 1: optional '-' (tab-stripping)
+// Group 2: opening quote (' or ")
+// Group 3: quoted delimiter
+// Group 4: closing quote (' or ")
+// Group 5: unquoted delimiter
+var heredocStartPattern = regexp.MustCompile(`<<(-)?[ \t]*(?:(['"])([A-Za-z0-9_.-]+)(['"])|([A-Za-z0-9_.-]+))`)
 
 // ExtractHeredocs extracts heredocs from a command string and replaces them with placeholders.
 // This allows the parser to process the command without mangling heredoc syntax.
@@ -166,6 +170,11 @@ func ExtractHeredocs(command string, opts ...HeredocOptions) HeredocExtractionRe
 	processed := command
 
 	for i, info := range topLevel {
+		if info.OperatorStartIndex < 0 || info.OperatorEndIndex < info.OperatorStartIndex ||
+			info.ContentStartIndex < info.OperatorEndIndex || info.ContentEndIndex < info.ContentStartIndex ||
+			info.ContentEndIndex > len(processed) {
+			return HeredocExtractionResult{ProcessedCommand: command, Heredocs: map[string]HeredocInfo{}}
+		}
 		placeholderIndex := len(topLevel) - 1 - i
 		placeholder := fmt.Sprintf("%s%d_%s%s", heredocPlaceholderPrefix, placeholderIndex, salt, heredocPlaceholderSuffix)
 
@@ -318,18 +327,33 @@ func findHeredocMatches(command string, options HeredocOptions) []HeredocInfo {
 		}
 
 		// Extract match details
+		if len(matchIdx) < 12 {
+			continue
+		}
 		fullMatch := command[matchIdx[0]:matchIdx[1]]
 		isDash := matchIdx[2] != -1 // Group 1: dash prefix
 
 		var delimiter string
 		var quoteChar string
 		if matchIdx[6] != -1 { // Group 3: quoted delimiter
-			delimiter = command[matchIdx[6]:matchIdx[7]]
-			if matchIdx[4] != -1 { // Group 2: quote char
-				quoteChar = command[matchIdx[4]:matchIdx[5]]
+			openQuote := ""
+			closeQuote := ""
+			if matchIdx[4] != -1 {
+				openQuote = command[matchIdx[4]:matchIdx[5]]
 			}
-		} else if matchIdx[8] != -1 { // Group 4: unquoted delimiter
-			delimiter = command[matchIdx[8]:matchIdx[9]]
+			if matchIdx[8] != -1 {
+				closeQuote = command[matchIdx[8]:matchIdx[9]]
+			}
+			if openQuote == "" || openQuote != closeQuote {
+				continue
+			}
+			quoteChar = openQuote
+			delimiter = command[matchIdx[6]:matchIdx[7]]
+		} else if matchIdx[10] != -1 { // Group 5: unquoted delimiter
+			delimiter = command[matchIdx[10]:matchIdx[11]]
+		}
+		if delimiter == "" {
+			continue
 		}
 
 		operatorEndIndex := matchIdx[1]

@@ -92,7 +92,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		if payload.Reason != "" {
 			detail += " (" + payload.Reason + ")"
 		}
-		if !a.confirmToolExecution(ctx, toolName, detail, "Expand authorized engagement scope") {
+		if !a.confirmSingleAction(ctx, toolName, detail, "Expand authorized engagement scope") {
 			return &types.PermissionDecision{
 				Behavior: types.PermissionBehaviorDeny,
 				Message:  "operator declined scope expansion for " + target,
@@ -151,9 +151,20 @@ func (a *App) askOperatorPrompt(ctx context.Context, message, label string, secr
 	return a.readLine()
 }
 
-// confirmToolExecution asks the operator to approve a risky tool call. In
-// non-interactive print mode it fails closed unless AutoApprove is set.
+// confirmToolExecution asks the operator to approve a risky tool call. Choosing
+// "a" / "always" whitelists the tool for the remainder of the current session
+// (hard "deny" shell-safety rules still run prior to this prompt).
 func (a *App) confirmToolExecution(ctx context.Context, toolName, detail, reason string) bool {
+	return a.confirmExecution(ctx, toolName, detail, reason, true)
+}
+
+// confirmSingleAction asks for a one-off [y/N] confirmation without offering a
+// blanket session-wide tool bypass (used for per-domain scope expansion).
+func (a *App) confirmSingleAction(ctx context.Context, toolName, detail, reason string) bool {
+	return a.confirmExecution(ctx, toolName, detail, reason, false)
+}
+
+func (a *App) confirmExecution(ctx context.Context, toolName, detail, reason string, allowSessionTool bool) bool {
 	if a.config.PrintMode {
 		if a.config.AutoApprove || a.permissionManager.GetMode() == types.PermissionModeBypassPermissions {
 			return true
@@ -168,16 +179,20 @@ func (a *App) confirmToolExecution(ctx context.Context, toolName, detail, reason
 	if len(preview) > 600 {
 		preview = preview[:600] + "..."
 	}
-	approvalKey := toolName + "\x00" + reason + "\x00" + preview
+	toolKey := "tool:" + toolName
+	exactKey := toolName + "\x00" + reason + "\x00" + preview
 	a.approvalMu.Lock()
-	if a.sessionAllowed != nil && a.sessionAllowed[approvalKey] {
+	if a.sessionAllowed != nil && (a.sessionAllowed[exactKey] || (allowSessionTool && a.sessionAllowed[toolKey])) {
 		a.approvalMu.Unlock()
 		return true
 	}
 	a.approvalMu.Unlock()
 
 	body := approvalCard(toolName, reason, preview)
-	label := "Proceed? [y/N] or [a]lways for this session: "
+	label := "Proceed? [y/N]: "
+	if allowSessionTool {
+		label = fmt.Sprintf("Proceed? [y/N] or [a]lways for this session (allow %s): ", toolName)
+	}
 	var line string
 	if a.asyncPromptHook != nil || a.promptHook != nil {
 		line, _ = a.askOperatorPrompt(ctx, body, label, false)
@@ -189,11 +204,14 @@ func (a *App) confirmToolExecution(ctx context.Context, toolName, detail, reason
 	case "y", "yes":
 		return true
 	case "a", "always":
+		if !allowSessionTool {
+			return true
+		}
 		a.approvalMu.Lock()
 		if a.sessionAllowed == nil {
 			a.sessionAllowed = map[string]bool{}
 		}
-		a.sessionAllowed[approvalKey] = true
+		a.sessionAllowed[toolKey] = true
 		a.approvalMu.Unlock()
 		return true
 	default:

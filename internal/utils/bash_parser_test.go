@@ -70,3 +70,68 @@ func TestExtractOutputRedirectionsAppend(t *testing.T) {
 		t.Fatalf("append redirection = %#v, want >>", redirs)
 	}
 }
+
+func TestExtractHeredocsHandlesQuotedAndUnquotedDelimitersWithoutPanic(t *testing.T) {
+	cases := []struct {
+		name string
+		cmd  string
+	}{
+		{
+			name: "single-quoted python heredoc",
+			cmd:  "cd /tmp && python3 - <<'PY'\nimport urllib.request\nx = 1 << 8\nprint(x)\nPY",
+		},
+		{
+			name: "double-quoted heredoc with dash",
+			cmd:  "cat <<-\"EOF\" > hosts.txt\n\tpat.bot\n\twww.pat.bot\n\tEOF",
+		},
+		{
+			name: "two sequential quoted heredocs",
+			cmd:  "cat <<'EOF1' > a.txt\nalpha\nEOF1\ncat <<'EOF2' > b.txt\nbeta\nEOF2",
+		},
+		{
+			name: "mismatched quote heredoc ignored safely",
+			cmd:  "cat <<'EOF\" > a.txt\nalpha\nEOF",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := SplitCommandWithOperators(tc.cmd)
+			if len(parts) == 0 {
+				t.Fatalf("SplitCommandWithOperators(%q) returned empty", tc.cmd)
+			}
+			res := BashCommandIsSafe(tc.cmd)
+			if res.Behavior == "" {
+				t.Fatalf("BashCommandIsSafe(%q) returned empty behavior", tc.cmd)
+			}
+		})
+	}
+}
+
+func TestValidateWrapperCommandsStopsAtWrappedCommand(t *testing.T) {
+	safeCommands := []string{
+		"cd /Users/yanghong/.pwnterm/scratchpad && timeout 180 /Users/yanghong/go/bin/subfinder -d pat.bot -silent 2>&1 | head -80",
+		"timeout -k 5 60 httpx -l hosts.txt -status-code -title -json",
+		"timeout --kill-after=5s --signal=TERM 30 naabu -host pat.bot -p 80,443",
+		"env FOO=1 BAR=2 curl -sS -D - https://pat.bot/",
+		"stdbuf -oL subfinder -d pat.bot -silent",
+	}
+	for _, cmd := range safeCommands {
+		res := BashCommandIsSafe(cmd)
+		if res.Behavior != "allow" {
+			t.Fatalf("BashCommandIsSafe(%q) = %+v, want allow (no wrapper flag false-positive)", cmd, res)
+		}
+	}
+
+	unsafeWrapperCommands := []string{
+		"timeout --bogus-flag 30 ls",
+		"timeout -z 30 ls",
+		"env -S 'sh -c id'",
+		"stdbuf -x ls",
+	}
+	for _, cmd := range unsafeWrapperCommands {
+		res := BashCommandIsSafe(cmd)
+		if res.Behavior != "ask" {
+			t.Fatalf("BashCommandIsSafe(%q) = %+v, want ask", cmd, res)
+		}
+	}
+}

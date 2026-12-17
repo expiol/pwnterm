@@ -139,6 +139,9 @@ func newWebFetchClient(timeout time.Duration) *http.Client {
 			if err != nil {
 				return nil, err
 			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IP addresses resolved for %s", host)
+			}
 			for _, ip := range ips {
 				if !allowLocal && isBlockedFetchIP(ip.IP) {
 					return nil, fmt.Errorf("blocked request to non-routable address %s (set PWNTERM_WEBFETCH_ALLOW_LOCAL=1 to allow)", ip.IP)

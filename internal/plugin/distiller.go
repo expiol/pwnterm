@@ -118,10 +118,23 @@ func detectDistillerKind(toolName, cmdHint string, raw []byte) string {
 			}
 		}
 	}
-	if strings.Contains(lowerCmd, "subfinder") {
+	if isSubfinderInvocation(lowerCmd) {
 		return "subfinder"
 	}
 	return ""
+}
+
+func isSubfinderInvocation(lowerCmd string) bool {
+	if !strings.Contains(lowerCmd, "subfinder") {
+		return false
+	}
+	if strings.Contains(lowerCmd, "command -v") || strings.Contains(lowerCmd, "which ") || strings.Contains(lowerCmd, "--version") {
+		return false
+	}
+	return strings.Contains(lowerCmd, " -d ") ||
+		strings.Contains(lowerCmd, " -dl ") ||
+		strings.Contains(lowerCmd, " -list ") ||
+		strings.HasPrefix(strings.TrimSpace(lowerCmd), "subfinder ")
 }
 
 func distillHTTPX(ctx context.Context, store *platform.Store, task platform.Task, req DistillRequest) DistillResult {
@@ -432,8 +445,12 @@ func parseAnyInt(v any) int {
 }
 
 func truncateText(s string, max int) string {
-	if len(s) <= max {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max] + "\n...[truncated]"
+	return string(runes[:max]) + "\n...[truncated]"
 }

@@ -866,91 +866,180 @@ func ValidateWrapperCommands(command string) BashSecurityCheckResult {
 }
 
 func validateWrapperCommandWords(words []string) BashSecurityCheckResult {
-	if len(words) == 0 {
-		return BashSecurityCheckResult{Behavior: "passthrough"}
-	}
+	for len(words) > 0 {
+		for len(words) > 0 && varAssignRE.MatchString(words[0]) {
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			return BashSecurityCheckResult{Behavior: "passthrough"}
+		}
 
-	baseCmd := words[0]
+		baseCmd := words[0]
+		if idx := strings.LastIndex(baseCmd, "/"); idx != -1 {
+			baseCmd = baseCmd[idx+1:]
+		}
 
-	// Check timeout with unknown flags
-	if baseCmd == "timeout" {
-		for i := 1; i < len(words); i++ {
-			arg := words[i]
-			if strings.HasPrefix(arg, "--") {
-				// Allow known long flags
-				knownLongFlags := []string{"--foreground", "--preserve-status", "--verbose", "--kill-after", "--signal"}
-				known := false
-				for _, knownFlag := range knownLongFlags {
-					if strings.HasPrefix(arg, knownFlag) {
-						known = true
-						break
+		switch baseCmd {
+		case "timeout":
+			knownShortPattern := regexp.MustCompile(`^-[vks]`)
+			i := 1
+			for i < len(words) {
+				arg := words[i]
+				if arg == "--" {
+					i++
+					break
+				}
+				if strings.HasPrefix(arg, "--") {
+					switch {
+					case arg == "--foreground" || arg == "--preserve-status" || arg == "--verbose":
+						i++
+						continue
+					case arg == "--kill-after" || arg == "--signal":
+						i += 2
+						continue
+					case strings.HasPrefix(arg, "--kill-after=") || strings.HasPrefix(arg, "--signal="):
+						i++
+						continue
+					default:
+						return BashSecurityCheckResult{
+							Behavior: "ask",
+							Message:  fmt.Sprintf("timeout with %s flag cannot be statically analyzed", arg),
+						}
 					}
 				}
-				if !known {
+				if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+					if !knownShortPattern.MatchString(arg) {
+						return BashSecurityCheckResult{
+							Behavior: "ask",
+							Message:  fmt.Sprintf("timeout with %s flag cannot be statically analyzed", arg),
+						}
+					}
+					if arg == "-k" || arg == "-s" {
+						i += 2
+					} else {
+						i++
+					}
+					continue
+				}
+				// First non-option word is timeout's DURATION; the wrapped
+				// command starts immediately after it.
+				i++
+				break
+			}
+			if i >= len(words) {
+				return BashSecurityCheckResult{Behavior: "passthrough"}
+			}
+			words = words[i:]
+			continue
+
+		case "nice":
+			if len(words) > 1 {
+				arg := words[1]
+				if strings.Contains(arg, "$") || strings.Contains(arg, "`") {
 					return BashSecurityCheckResult{
 						Behavior: "ask",
-						Message:  fmt.Sprintf("timeout with %s flag cannot be statically analyzed", arg),
+						Message:  "nice argument contains expansion — cannot statically determine wrapped command",
 					}
 				}
+				if arg == "-n" && len(words) > 2 {
+					if strings.Contains(words[2], "$") || strings.Contains(words[2], "`") {
+						return BashSecurityCheckResult{
+							Behavior: "ask",
+							Message:  "nice argument contains expansion — cannot statically determine wrapped command",
+						}
+					}
+					words = words[3:]
+					continue
+				}
+				if strings.HasPrefix(arg, "-") {
+					words = words[2:]
+					continue
+				}
 			}
-			if strings.HasPrefix(arg, "-") && len(arg) > 1 {
-				// Allow known short flags
-				knownShortPattern := regexp.MustCompile(`^-[vks]`)
-				if !knownShortPattern.MatchString(arg) {
+			words = words[1:]
+			continue
+
+		case "env":
+			i := 1
+			for i < len(words) {
+				arg := words[i]
+				if arg == "--" {
+					i++
+					break
+				}
+				if varAssignRE.MatchString(arg) {
+					i++
+					continue
+				}
+				if arg == "-S" || arg == "-C" || arg == "-P" ||
+					strings.HasPrefix(arg, "-S") || strings.HasPrefix(arg, "-C") || strings.HasPrefix(arg, "-P") ||
+					strings.HasPrefix(arg, "--split-string") || strings.HasPrefix(arg, "--chdir") {
 					return BashSecurityCheckResult{
 						Behavior: "ask",
-						Message:  fmt.Sprintf("timeout with %s flag cannot be statically analyzed", arg),
+						Message:  fmt.Sprintf("env with %s flag cannot be statically analyzed", arg),
 					}
 				}
-			}
-		}
-	}
-
-	// Check nice with expansion in argument
-	if baseCmd == "nice" && len(words) > 1 {
-		arg := words[1]
-		if strings.Contains(arg, "$") || strings.Contains(arg, "`") {
-			return BashSecurityCheckResult{
-				Behavior: "ask",
-				Message:  "nice argument contains expansion — cannot statically determine wrapped command",
-			}
-		}
-	}
-
-	// Check env with dangerous flags
-	if baseCmd == "env" {
-		for i := 1; i < len(words); i++ {
-			arg := words[i]
-			if arg == "-S" || arg == "-C" || arg == "-P" {
-				return BashSecurityCheckResult{
-					Behavior: "ask",
-					Message:  fmt.Sprintf("env with %s flag cannot be statically analyzed", arg),
+				if arg == "-u" || arg == "--unset" {
+					i += 2
+					continue
 				}
-			}
-		}
-	}
-
-	// Check stdbuf with unknown flags
-	if baseCmd == "stdbuf" {
-		for i := 1; i < len(words); i++ {
-			arg := words[i]
-			if strings.HasPrefix(arg, "-") {
-				// Allow -i, -o, -e with optional value
-				stdbufShortPattern := regexp.MustCompile(`^-[ioe]`)
-				stdbufLongPattern := regexp.MustCompile(`^--(input|output|error)=`)
-				if !stdbufShortPattern.MatchString(arg) && !stdbufLongPattern.MatchString(arg) {
+				if strings.HasPrefix(arg, "--unset=") || arg == "-i" || arg == "--ignore-environment" || arg == "-0" || arg == "-v" {
+					i++
+					continue
+				}
+				if strings.HasPrefix(arg, "-") && len(arg) > 1 {
 					return BashSecurityCheckResult{
 						Behavior: "ask",
-						Message:  fmt.Sprintf("stdbuf with %s flag cannot be statically analyzed", arg),
+						Message:  fmt.Sprintf("env with %s flag cannot be statically analyzed", arg),
 					}
 				}
+				// Reached the wrapped command.
+				break
 			}
-		}
-	}
+			if i >= len(words) {
+				return BashSecurityCheckResult{Behavior: "passthrough"}
+			}
+			words = words[i:]
+			continue
 
-	// time and nohup wrap other commands - need to check wrapped command
-	if baseCmd == "time" || baseCmd == "nohup" {
-		// These are generally safe wrappers, but we should note they wrap commands
+		case "stdbuf":
+			stdbufShortPattern := regexp.MustCompile(`^-[ioe]`)
+			stdbufLongPattern := regexp.MustCompile(`^--(input|output|error)=`)
+			i := 1
+			for i < len(words) {
+				arg := words[i]
+				if arg == "--" {
+					i++
+					break
+				}
+				if strings.HasPrefix(arg, "-") {
+					if !stdbufShortPattern.MatchString(arg) && !stdbufLongPattern.MatchString(arg) {
+						return BashSecurityCheckResult{
+							Behavior: "ask",
+							Message:  fmt.Sprintf("stdbuf with %s flag cannot be statically analyzed", arg),
+						}
+					}
+					if arg == "-i" || arg == "-o" || arg == "-e" {
+						i += 2
+					} else {
+						i++
+					}
+					continue
+				}
+				// Reached the wrapped command.
+				break
+			}
+			if i >= len(words) {
+				return BashSecurityCheckResult{Behavior: "passthrough"}
+			}
+			words = words[i:]
+			continue
+
+		case "time", "nohup":
+			words = words[1:]
+			continue
+		}
+
 		return BashSecurityCheckResult{Behavior: "passthrough"}
 	}
 
