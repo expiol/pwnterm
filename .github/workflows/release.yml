@@ -89,8 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
-            echo "HOMEBREW_TAP_TOKEN not configured; skipping tap update."
-            echo "Run scripts/render-brew-formula.sh and push to expiol/homebrew-tap manually, or add the secret."
+            echo "::warning title=Homebrew tap skipped::HOMEBREW_TAP_TOKEN not configured; run scripts/render-brew-formula.sh and push to expiol/homebrew-tap manually, or add the secret."
             exit 0
           fi
           version="${GITHUB_REF_NAME#v}"
@@ -128,7 +127,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${NPM_TOKEN:-}" ]; then
-            echo "NPM_TOKEN not configured; skipping npm publish."
+            echo "::warning title=npm publish skipped::NPM_TOKEN not configured; set the repository secret to publish autopentest-go to npm."
             exit 0
           fi
           version="${GITHUB_REF_NAME#v}"

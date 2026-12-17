@@ -396,10 +396,50 @@ func (s *tuiSession) handlePromptRequest(req promptRequest) {
 	req.reply <- promptResponse{text: answer, err: err}
 }
 
+// pickPage opens a dedicated full-screen picker page on the alternate screen.
+// The composer stays untouched underneath; on selection the alternate screen is
+// restored and the caller executes the chosen slash command.
+func (s *tuiSession) pickPage(cmd string) (string, bool) {
+	spec, ok := s.app.pickerSpecFor(cmd)
+	if !ok {
+		return "", false
+	}
+	page := newPickerPage(spec, s.ed.width, s.ed.height, s.u.color, s.out)
+	fmt.Fprint(s.out, "\x1b[?1049h")
+	selected := ""
+	picked := false
+	for {
+		page.render()
+		km, ok := <-s.keys
+		if !ok || km.err != nil {
+			break
+		}
+		line, done := page.handleKey(km.ev)
+		if done {
+			if line != "" {
+				selected = line
+				picked = true
+			}
+			break
+		}
+	}
+	fmt.Fprint(s.out, "\x1b[?1049l")
+	return selected, picked
+}
+
 func (s *tuiSession) executeLine(line string) bool {
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return false
+	}
+	if !s.busy {
+		if cmd, ok := pickableSlashCommand(line); ok {
+			selected, picked := s.pickPage(cmd)
+			if !picked {
+				return false
+			}
+			line = selected
+		}
 	}
 	if strings.HasPrefix(line, "/") {
 		output, handled, exit := s.app.handleSlash(line)

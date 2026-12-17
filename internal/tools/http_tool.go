@@ -131,6 +131,17 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
+	} else {
+		client.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) > 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			if !platform.ScopeAllows(task.Scope, nextReq.URL.String()) {
+				return fmt.Errorf("redirect target %q is outside the authorized scope (%s)",
+					nextReq.URL.Host, strings.Join(task.Scope, ", "))
+			}
+			return nil
+		}
 	}
 
 	start := time.Now()
@@ -138,7 +149,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	if err != nil {
 		_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
 			TaskID: taskID, Kind: platform.ActivityError, Title: "HTTP 请求失败",
-			Detail: method + " " + rawURL + " — " + err.Error(),
+			Detail: method + " " + platform.RedactURL(rawURL) + " — " + err.Error(),
 		})
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -161,7 +172,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		Host:            parsed.Host,
 		Path:            parsed.Path,
 		StatusCode:      response.StatusCode,
-		RequestHeaders:  mapToHeaderText(input.Headers),
+		RequestHeaders:  mapToHeaderText(platform.RedactHeadersMap(input.Headers)),
 		RequestBody:     input.Body,
 		ResponseHeaders: headerToText(response.Header),
 		ResponseBody:    body,
@@ -172,7 +183,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
 			TaskID: taskID, Kind: platform.ActivityTool, Title: "HTTP " + method + " " + parsed.Host,
 			Detail:  fmt.Sprintf("%d · %dms", response.StatusCode, elapsed),
-			Payload: map[string]any{"trafficId": traffic.ID, "url": rawURL, "status": response.StatusCode},
+			Payload: map[string]any{"trafficId": traffic.ID, "url": platform.RedactURL(rawURL), "status": response.StatusCode},
 		})
 	}
 
@@ -184,7 +195,8 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		fmt.Fprintf(&out, "%s: %s\n", key, strings.Join(response.Header[key], ", "))
+		value := strings.Join(response.Header[key], ", ")
+		fmt.Fprintf(&out, "%s: %s\n", key, platform.RedactHeaderValue(key, value))
 	}
 	out.WriteString("\n")
 	out.WriteString(clipString(body, maxHTTPOutputChars))

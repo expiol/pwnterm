@@ -475,6 +475,11 @@ func (c *Client) ListTools(ctx context.Context) ([]SerializedTool, error) {
 					if schema, ok := toolMap["inputSchema"].(map[string]any); ok {
 						tool.InputJSONSchema = schema
 					}
+					if annotations, ok := toolMap["annotations"].(map[string]any); ok {
+						tool.ReadOnlyHint, _ = annotations["readOnlyHint"].(bool)
+						tool.DestructiveHint, _ = annotations["destructiveHint"].(bool)
+						tool.IdempotentHint, _ = annotations["idempotentHint"].(bool)
+					}
 					tools = append(tools, tool)
 				}
 			}

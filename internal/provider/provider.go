@@ -376,6 +376,11 @@ func InferID(providerID, apiProvider, baseURL, model string) string {
 				return host.id
 			}
 		}
+		// Generic hosted protocols pointing at an arbitrary local endpoint keep
+		// their model catalog instead of being mislabeled as Ollama.
+		if spec, ok := LookupAny(apiProvider); ok {
+			return spec.ID
+		}
 		return "ollama"
 	}
 	if spec, ok := LookupAny(apiProvider); ok {

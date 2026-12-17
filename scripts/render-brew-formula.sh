@@ -25,7 +25,7 @@ linux_amd64="$(hash_for autopentest-linux-amd64)"
 linux_arm64="$(hash_for autopentest-linux-arm64)"
 cat <<FORMULA
 class AutopentestGo < Formula
-  desc "Autonomous red-team CLI agent with provider fallback, retry and MCP"
+  desc "Autonomous red-team CLI agent with picker pages, fallback, retry and MCP"
   homepage "https://github.com/${repo}"
   version "${version}"
 

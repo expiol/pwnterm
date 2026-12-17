@@ -478,7 +478,7 @@ func TestTUIBracketedPasteSubmitsAsOnePrompt(t *testing.T) {
 	h.keys <- keyMsg{ev: keyEvent{kind: keyPaste, text: "line one\r\nline two\tend"}}
 	h.typeText("\r")
 	call := h.nextCall()
-	if !strings.Contains(call.body, "line one line two end") {
+	if !strings.Contains(call.body, "line one\\nline two end") {
 		t.Fatalf("pasted text was not normalized/submitted as one prompt: %s", call.body)
 	}
 	call.reply = "PASTE_OK"
@@ -537,4 +537,124 @@ func TestTUIIdleCtrlCExitsAndSlashPaletteRenders(t *testing.T) {
 	if !strings.Contains(out, "Bye.") {
 		t.Fatalf("missing Bye. on Ctrl+C exit:\n%s", out)
 	}
+}
+
+func TestTUIModelPickerPageSeparatesProviderAndModel(t *testing.T) {
+	h := newTUIHarness(t)
+	h.typeText("/model\r")
+	waitContains(t, h.buf, "Model picker")
+	waitContains(t, h.buf, "gpt-4o-mini")
+	waitContains(t, h.buf, "Scope     model only")
+	// Narrow the list and select a catalog model.
+	h.typeText("gpt-4o-mini")
+	h.typeText("\r")
+	waitContains(t, h.buf, "model set to gpt-4o-mini")
+	if got := h.app.Effective().Model; got != "gpt-4o-mini" {
+		t.Fatalf("effective model = %q, want gpt-4o-mini", got)
+	}
+	out := h.buf.String()
+	if !strings.Contains(out, "\x1b[?1049h") || !strings.Contains(out, "\x1b[?1049l") {
+		t.Fatalf("model picker did not use alternate screen:\n%q", out)
+	}
+	h.finishWithExit(t)
+}
+
+func TestTUIModelPickerAllowsCustomModelAndEscCancel(t *testing.T) {
+	h := newTUIHarness(t)
+	h.typeText("/model\r")
+	waitContains(t, h.buf, "Model picker")
+	h.typeText("my-custom-model")
+	waitContains(t, h.buf, `Use custom model "my-custom-model"`)
+	h.typeText("\r")
+	waitContains(t, h.buf, "model set to my-custom-model")
+	if got := h.app.Effective().Model; got != "my-custom-model" {
+		t.Fatalf("effective custom model = %q", got)
+	}
+	// Re-open and cancel with Esc: model must stay unchanged and TUI stay alive.
+	h.typeText("/model\r")
+	waitContains(t, h.buf, "Model picker")
+	h.press(keyEsc)
+	if got := h.app.Effective().Model; got != "my-custom-model" {
+		t.Fatalf("model changed after Esc cancel: %q", got)
+	}
+	h.typeText("ping\r")
+	call := h.nextCall()
+	call.reply = "AFTER_CANCEL"
+	close(call.gate)
+	waitContains(t, h.buf, "AFTER_CANCEL")
+	h.finishWithExit(t)
+}
+
+func TestTUIProviderPickerPageFlow(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	h := newTUIHarness(t)
+	h.typeText("/provider\r")
+	waitContains(t, h.buf, "Provider setup")
+	waitContains(t, h.buf, "Scope     provider, API key, endpoint and profile")
+	h.typeText("deepseek")
+	waitContains(t, h.buf, "key DEEPSEEK_API_KEY")
+	h.typeText("\r")
+	waitContains(t, h.buf, "API key for DeepSeek")
+	h.typeText("sk-picker-secret\r")
+	waitContains(t, h.buf, "Provider configured.")
+	if got := h.app.Effective().ProviderID; got != "deepseek" {
+		t.Fatalf("effective provider = %q, want deepseek", got)
+	}
+	if got := h.app.Effective().Model; got != "deepseek-flash" {
+		t.Fatalf("default model = %q, want deepseek-flash", got)
+	}
+	h.finishWithExit(t)
+}
+
+func TestTUIMultilineComposeSubmitsNewlines(t *testing.T) {
+	h := newTUIHarness(t)
+	h.typeText("first line")
+	h.press(keyNewline)
+	h.typeText("second line")
+	h.typeText("\r")
+	call := h.nextCall()
+	if !strings.Contains(call.body, "first line\\nsecond line") {
+		t.Fatalf("multiline prompt not preserved: %s", call.body)
+	}
+	call.reply = "MULTILINE_OK"
+	close(call.gate)
+	waitContains(t, h.buf, "MULTILINE_OK")
+	h.finishWithExit(t)
+}
+
+func TestTUISessionAlwaysApprovalSkipsRepeatPrompt(t *testing.T) {
+	h := newTUIHarness(t)
+	h.app.config.AutoApprove = false
+	confirmCh := make(chan bool, 1)
+	go func() {
+		confirmCh <- h.app.confirmToolExecution(context.Background(), "Bash", "echo hi", "safe-ish command")
+	}()
+	waitContains(t, h.buf, "requires approval")
+	waitContains(t, h.buf, "[a]lways for this session")
+	h.typeText("a\r")
+	select {
+	case ok := <-confirmCh:
+		if !ok {
+			t.Fatal("always-for-session did not approve")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first approval timed out")
+	}
+	before := strings.Count(h.buf.String(), "requires approval")
+	done := make(chan bool, 1)
+	go func() {
+		done <- h.app.confirmToolExecution(context.Background(), "Bash", "echo hi", "safe-ish command")
+	}()
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("session allow did not persist")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("repeat approval blocked instead of using session allow")
+	}
+	if after := strings.Count(h.buf.String(), "requires approval"); after != before {
+		t.Fatalf("repeat approval prompted again: before=%d after=%d", before, after)
+	}
+	h.finishWithExit(t)
 }

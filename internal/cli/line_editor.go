@@ -39,6 +39,7 @@ const (
 	keyCtrlW
 	keyPaste
 	keyAltUp
+	keyNewline
 )
 
 type keyEvent struct {
@@ -103,8 +104,10 @@ func (k *keyReader) read() (keyEvent, error) {
 		return k.readEscape()
 	}
 	switch b {
-	case '\r', '\n':
+	case '\r':
 		return keyEvent{kind: keyEnter}, nil
+	case '\n':
+		return keyEvent{kind: keyNewline}, nil
 	case 127, 8:
 		return keyEvent{kind: keyBackspace}, nil
 	case 9:
@@ -144,6 +147,10 @@ func (k *keyReader) readEscape() (keyEvent, error) {
 	if !ok || err != nil {
 		return keyEvent{kind: keyEsc}, nil
 	}
+	if next == '\r' || next == '\n' {
+		// Alt+Enter (ESC CR/LF) inserts a newline instead of submitting.
+		return keyEvent{kind: keyNewline}, nil
+	}
 	if next != '[' && next != 'O' {
 		k.unreadByte(next)
 		return keyEvent{kind: keyEsc}, nil
@@ -164,6 +171,13 @@ func (k *keyReader) readEscape() (keyEvent, error) {
 	}
 	if string(seq) == "200~" {
 		return k.readPaste()
+	}
+	if len(seq) > 1 && seq[len(seq)-1] == 'u' {
+		// Kitty keyboard protocol modified keys: 13;2u (Shift+Enter) and
+		// 13;3u (Alt+Enter) insert a newline.
+		if strings.HasPrefix(string(seq), "13;2") || strings.HasPrefix(string(seq), "13;3") {
+			return keyEvent{kind: keyNewline}, nil
+		}
 	}
 	final := seq[len(seq)-1]
 	switch final {
@@ -450,6 +464,8 @@ func (e *lineEditor) handleKey(ev keyEvent, busy bool) editorAction {
 		e.sel = 0
 	case keyAltUp:
 		return editorAction{dequeue: true}
+	case keyNewline:
+		e.insert('\n')
 	case keyPaste:
 		e.insertText(sanitizePaste(ev.text))
 	case keyCtrlC:
@@ -477,8 +493,8 @@ func (e *lineEditor) handleKey(ev keyEvent, busy bool) editorAction {
 }
 
 func (e *lineEditor) insert(r rune) {
-	if r == '\r' || r == '\n' {
-		return
+	if r == '\r' {
+		r = '\n'
 	}
 	e.buf = append(e.buf, 0)
 	copy(e.buf[e.cursor+1:], e.buf[e.cursor:])
@@ -507,14 +523,23 @@ func (e *lineEditor) insertText(text string) {
 }
 
 func sanitizePaste(text string) string {
-	text = strings.ReplaceAll(text, "\r\n", " ")
-	text = strings.ReplaceAll(text, "\r", " ")
-	text = strings.ReplaceAll(text, "\n", " ")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
 	text = strings.ReplaceAll(text, "\t", " ")
 	var b strings.Builder
+	prevNewline := false
 	for _, r := range text {
+		if r == '\n' {
+			if prevNewline {
+				continue
+			}
+			b.WriteRune('\n')
+			prevNewline = true
+			continue
+		}
 		if r >= 0x20 && r != 0x7f {
 			b.WriteRune(r)
+			prevNewline = false
 		}
 	}
 	return strings.TrimSpace(b.String())
@@ -692,25 +717,29 @@ func (e *lineEditor) layoutBuffer() (rows []string, cursorRow, cursorCol int) {
 	}
 	rows = []string{""}
 	row, col := 0, 0
+	cursorSet := false
 	for i, r := range e.buf {
+		if i == e.cursor {
+			cursorRow, cursorCol = row, col
+			cursorSet = true
+		}
+		if r == '\n' {
+			rows = append(rows, "")
+			row++
+			col = 0
+			continue
+		}
 		w := runeCellWidth(r)
 		if col > 0 && col+w > avail {
 			rows = append(rows, "")
 			row++
 			col = 0
 		}
-		if i == e.cursor {
-			if col >= avail {
-				cursorRow, cursorCol = row+1, 0
-			} else {
-				cursorRow, cursorCol = row, col
-			}
-		}
 		rows[row] += string(r)
 		col += w
 	}
-	if e.cursor >= len(e.buf) {
-		if col >= avail && len(e.buf) > 0 {
+	if !cursorSet {
+		if col >= avail && len(e.buf) > 0 && e.buf[len(e.buf)-1] != '\n' {
 			rows = append(rows, "")
 			row++
 			cursorRow, cursorCol = row, 0
@@ -824,7 +853,7 @@ func (e *lineEditor) render() {
 			}
 		} else {
 			_, model, _, style := e.app.activeDisplay()
-			footer = fmt.Sprintf("/ commands · Enter send · Ctrl+C exit · %s · %s", model, style)
+			footer = fmt.Sprintf("/ commands · Enter send · Ctrl+J newline · Ctrl+C exit · %s · %s", model, style)
 		}
 	}
 	fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, truncateRunes(footer, e.width-2)))

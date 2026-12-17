@@ -429,3 +429,90 @@ func TestUntestedAssetsTool(t *testing.T) {
 		t.Fatalf("tested asset should not be listed as untested: %s", output)
 	}
 }
+
+func TestHTTPRequestToolRedactsSecretsAndChecksRedirectScope(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "https://example.com/outside", http.StatusFound)
+			return
+		}
+		w.Header().Set("Set-Cookie", "session=topsecret; Path=/; HttpOnly")
+		w.Header().Set("X-Test", "ok")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer target.Close()
+
+	task, err := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "http-redact", Scope: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Store().SetTaskSession(ctx, task.ID, "session-redact"); err != nil {
+		t.Fatal(err)
+	}
+	var httpTool types.Tool
+	for _, candidate := range NewPlatformTools(service, "session-redact") {
+		if candidate.Name() == toolHTTPRequest {
+			httpTool = candidate
+		}
+	}
+	if httpTool == nil {
+		t.Fatal("http_request not registered")
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"url":     target.URL + "/probe?token=supersecret&ok=1",
+		"headers": map[string]string{"Authorization": "Bearer sk-secret", "X-Test": "1"},
+	})
+	result, err := httpTool.Call(ctx, payload, &types.ToolContext{ToolUseId: "tu-redact"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("http_request: %v", err)
+	}
+	output := fmt.Sprint(result.Output)
+	if strings.Contains(output, "topsecret") || !strings.Contains(output, "session=<redacted>") {
+		t.Fatalf("response header not redacted in output: %s", output)
+	}
+	traffic, err := service.Store().ListTraffic(ctx, platform.TrafficFilter{TaskID: task.ID})
+	if err != nil || len(traffic) != 1 {
+		t.Fatalf("traffic = %d, %v", len(traffic), err)
+	}
+	if strings.Contains(traffic[0].URL, "supersecret") || !strings.Contains(traffic[0].URL, "ok=1") {
+		t.Fatalf("query token not redacted: %+v", traffic[0])
+	}
+	if strings.Contains(traffic[0].RequestHeaders, "sk-secret") || !strings.Contains(traffic[0].RequestHeaders, "Bearer <redacted>") {
+		t.Fatalf("request Authorization not redacted: %+v", traffic[0])
+	}
+	if strings.Contains(traffic[0].ResponseHeaders, "topsecret") || !strings.Contains(traffic[0].ResponseHeaders, "session=<redacted>") {
+		t.Fatalf("response Set-Cookie not redacted: %+v", traffic[0])
+	}
+
+	redirectPayload, _ := json.Marshal(map[string]any{
+		"url":              target.URL + "/redirect",
+		"follow_redirects": true,
+	})
+	if _, err := httpTool.Call(ctx, redirectPayload, &types.ToolContext{}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "outside the authorized scope") {
+		t.Fatalf("off-scope redirect should fail, got %v", err)
+	}
+}
+
+func TestPlatformReadToolsAreReadOnlyAndParallelSafe(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, err := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "readonly", Scope: []string{"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = service.Store().SetTaskSession(ctx, task.ID, "session-ro")
+	for _, candidate := range NewPlatformTools(service, "session-ro") {
+		switch candidate.Name() {
+		case toolListFindings, toolListAssets, toolUntestedAssets:
+			if !candidate.IsReadOnly(nil) || !candidate.IsConcurrencySafe(nil) {
+				t.Fatalf("%s should be read-only and concurrency safe", candidate.Name())
+			}
+		case toolReportFinding, toolInsertAssets:
+			if candidate.IsReadOnly(nil) || candidate.IsConcurrencySafe(nil) {
+				t.Fatalf("%s should remain a write tool", candidate.Name())
+			}
+		}
+	}
+}

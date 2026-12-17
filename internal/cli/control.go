@@ -162,19 +162,121 @@ func (a *App) confirmToolExecution(ctx context.Context, toolName, detail, reason
 		return true
 	}
 	preview := strings.TrimSpace(detail)
-	if len(preview) > 300 {
-		preview = preview[:300] + "..."
+	if len(preview) > 600 {
+		preview = preview[:600] + "..."
 	}
-	message := fmt.Sprintf("[permission] %s requires approval: %s\n  %s", toolName, reason, preview)
+	approvalKey := toolName + "\x00" + reason + "\x00" + preview
+	a.approvalMu.Lock()
+	if a.sessionAllowed != nil && a.sessionAllowed[approvalKey] {
+		a.approvalMu.Unlock()
+		return true
+	}
+	a.approvalMu.Unlock()
+
+	body := approvalCard(toolName, reason, preview)
+	label := "Proceed? [y/N] or [a]lways for this session: "
 	var line string
 	if a.asyncPromptHook != nil || a.promptHook != nil {
-		line, _ = a.askOperatorPrompt(ctx, message, "Proceed? [y/N] ", false)
+		line, _ = a.askOperatorPrompt(ctx, body, label, false)
 	} else {
-		fmt.Fprintf(os.Stderr, "\n%s\nProceed? [y/N] ", message)
+		fmt.Fprintf(os.Stderr, "\n%s\n%s", body, label)
 		line, _ = a.readLine()
 	}
-	answer := strings.ToLower(strings.TrimSpace(line))
-	return answer == "y" || answer == "yes"
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true
+	case "a", "always":
+		a.approvalMu.Lock()
+		if a.sessionAllowed == nil {
+			a.sessionAllowed = map[string]bool{}
+		}
+		a.sessionAllowed[approvalKey] = true
+		a.approvalMu.Unlock()
+		return true
+	default:
+		return false
+	}
+}
+
+// approvalCard renders a bounded, aligned approval prompt. Multi-line details
+// are wrapped so long commands remain readable inside the box.
+func approvalCard(toolName, reason, detail string) string {
+	const width = 68
+	inner := width - 4
+	title := toolName + " requires approval"
+	if maxTitle := width - 8; displayWidth(title) > maxTitle {
+		title = fitDisplay(title, maxTitle)
+	}
+	dashes := width - 5 - displayWidth(title)
+	if dashes < 0 {
+		dashes = 0
+	}
+	row := func(content string) string {
+		content = fitDisplay(content, inner)
+		pad := inner - displayWidth(content)
+		if pad < 0 {
+			pad = 0
+		}
+		return "│ " + content + strings.Repeat(" ", pad) + " │"
+	}
+	var b strings.Builder
+	b.WriteString("╭─ " + title + " " + strings.Repeat("─", dashes) + "╮\n")
+	b.WriteString(row("Tool    "+toolName) + "\n")
+	b.WriteString(row("Reason  "+reason) + "\n")
+	const detailPrefix = "Detail  "
+	lines := strings.Split(strings.TrimSpace(detail), "\n")
+	if len(lines) == 0 {
+		lines = []string{""}
+	}
+	const maxDetailLines = 10
+	for i, line := range lines {
+		if i >= maxDetailLines {
+			b.WriteString(row(strings.Repeat(" ", len(detailPrefix))+"… (truncated)") + "\n")
+			break
+		}
+		text := strings.TrimRight(line, "\r")
+		prefix := strings.Repeat(" ", len(detailPrefix))
+		if i == 0 {
+			prefix = detailPrefix
+		}
+		wrapped := wrapDisplay(text, inner-len(detailPrefix))
+		if len(wrapped) == 0 {
+			wrapped = []string{""}
+		}
+		for j, part := range wrapped {
+			if i == 0 && j == 0 {
+				b.WriteString(row(prefix+part) + "\n")
+				continue
+			}
+			b.WriteString(row(prefix+part) + "\n")
+		}
+	}
+	b.WriteString("╰" + strings.Repeat("─", width-2) + "╯")
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// wrapDisplay wraps plain text to a cell budget without breaking wide runes.
+func wrapDisplay(text string, max int) []string {
+	if max <= 0 || displayWidth(text) <= max {
+		return []string{text}
+	}
+	var out []string
+	var current []rune
+	width := 0
+	for _, r := range text {
+		w := runeCellWidth(r)
+		if width+w > max && len(current) > 0 {
+			out = append(out, string(current))
+			current = nil
+			width = 0
+		}
+		current = append(current, r)
+		width += w
+	}
+	if len(current) > 0 {
+		out = append(out, string(current))
+	}
+	return out
 }
 
 // EnterPlanMode switches the session into plan permission mode.

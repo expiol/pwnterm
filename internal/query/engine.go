@@ -411,6 +411,8 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		maxTurns = 100 // Default max turns
 	}
 
+	maxOutputRecoveries := 2
+	outputRecoveries := 0
 	for turnCount < maxTurns {
 		// Check for abort or external context cancellation. Emit an errored
 		// ResultMessage (not just an "interrupted" system note) so headless
@@ -521,10 +523,28 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			Timestamp: time.Now().UnixMilli(),
 		}
 
-		// Check for max_output_tokens error
-		// Note: The full recovery logic for max_output_tokens is handled at a higher level
-		// (similar to TypeScript's query.ts recovery loop). Here we just detect and signal.
-		// TODO: Implement full recovery loop if needed for SDK consumers.
+		// Recover from output-token truncation by asking the model to continue
+		// where it stopped. Limited to avoid infinite loops.
+		if response.StopReason == "max_tokens" && len(turnResult.ToolBlocks) == 0 && outputRecoveries < maxOutputRecoveries {
+			outputRecoveries++
+			e.appendMessages(types.Message{
+				Role:    "user",
+				Content: mustMarshalJSON([]map[string]string{{"type": "text", "text": "Your previous response was truncated by the output token limit. Continue exactly where you left off without repeating earlier content."}}),
+			})
+			output <- SDKMessage{
+				Type: "system",
+				Message: map[string]string{
+					"subtype": "output_token_recovery",
+					"attempt": fmt.Sprintf("%d", outputRecoveries),
+					"max":     fmt.Sprintf("%d", maxOutputRecoveries),
+				},
+				SessionID: e.sessionID,
+				UUID:      utils.GenerateUUID(),
+				Timestamp: time.Now().UnixMilli(),
+			}
+			turnCount++
+			continue
+		}
 
 		// Check for tool use
 		toolUseBlocks := turnResult.ToolBlocks

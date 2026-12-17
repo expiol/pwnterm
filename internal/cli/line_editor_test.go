@@ -19,8 +19,8 @@ func TestSlashPaletteTopLevelAndArgumentOptions(t *testing.T) {
 	for _, item := range top {
 		if item.Label == "/provider" {
 			foundProvider = true
-			if item.Insert != "/provider " || item.Submit {
-				t.Fatalf("/provider top item = %+v, want insert with trailing space and no immediate submit", item)
+			if item.Insert != "/provider " || !item.Submit {
+				t.Fatalf("/provider top item = %+v, want trailing space for Tab and immediate submit to open picker page", item)
 			}
 		}
 		if item.Label == "/help" && (!item.Submit || item.Insert != "/help") {
@@ -220,7 +220,7 @@ func TestLineEditorSanitizesBracketedPasteIntoBuffer(t *testing.T) {
 	app := newSlashTestApp(t)
 	ed := &lineEditor{app: app, out: &bytes.Buffer{}, prompt: "› ", width: 80, height: 24}
 	ed.handleKey(keyEvent{kind: keyPaste, text: "first\r\nsecond\tthird"}, false)
-	if got := string(ed.buf); got != "first second third" {
+	if got := string(ed.buf); got != "first\nsecond third" {
 		t.Fatalf("pasted buffer = %q", got)
 	}
 	if ed.cursor != len(ed.buf) {
@@ -246,7 +246,7 @@ func TestPromptHistoryPersistsAcrossSessionsAndSkipsSecrets(t *testing.T) {
 	}
 	defer reloaded.Shutdown()
 	joined := strings.Join(reloaded.lineHistory, "\n")
-	if !strings.Contains(joined, "scan example.com") || !strings.Contains(joined, "follow up second line") {
+	if !strings.Contains(joined, "scan example.com") || !strings.Contains(joined, "follow up\nsecond line") {
 		t.Fatalf("history missing expected entries: %q", joined)
 	}
 	if strings.Contains(joined, "sk-secret") {
@@ -296,7 +296,7 @@ func TestLineEditorRendersInlineSlashPalette(t *testing.T) {
 	}
 	ed.render()
 	out := buf.String()
-	for _, want := range []string{"/provider", "configure provider", "❯ ", "↑↓ select", "Tab complete", "1/19"} {
+	for _, want := range []string{"/provider", "select provider", "❯ ", "↑↓ select", "Tab complete", "1/19"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("palette render missing %q:\n%q", want, out)
 		}
@@ -338,5 +338,121 @@ func TestLineEditorRedrawClearsMultilinePromptWithoutStacking(t *testing.T) {
 	ed.finish(true)
 	if !strings.HasPrefix(buf.String(), "\x1b[1A\r\x1b[J") {
 		t.Fatalf("finish must clear from prompt start: %q", buf.String())
+	}
+}
+
+func TestKeyReaderDecodesNewlineSequences(t *testing.T) {
+	input := []byte("\n\x1b\r\x1b[13;2u\x1b[13;3u\r")
+	kr := &keyReader{r: bytes.NewReader(input)}
+	want := []keyKind{keyNewline, keyNewline, keyNewline, keyNewline, keyEnter}
+	for i, kind := range want {
+		ev, err := kr.read()
+		if err != nil {
+			t.Fatalf("key %d: %v", i, err)
+		}
+		if ev.kind != kind {
+			t.Fatalf("key %d kind = %v, want %v", i, ev.kind, kind)
+		}
+	}
+}
+
+func TestLineEditorMultilineLayoutAndInsert(t *testing.T) {
+	app := newSlashTestApp(t)
+	ed := &lineEditor{app: app, out: &bytes.Buffer{}, prompt: "❯ ", width: 40, height: 24, color: false}
+	ed.handleKey(keyEvent{kind: keyNewline}, false)
+	ed.handleKey(keyEvent{kind: keyRune, r: 'b'}, false)
+	if got := string(ed.buf); got != "\nb" || ed.cursor != 2 {
+		t.Fatalf("multiline buffer = %q cursor=%d", got, ed.cursor)
+	}
+	ed.handleKey(keyEvent{kind: keyHome}, false)
+	ed.handleKey(keyEvent{kind: keyRune, r: 'a'}, false)
+	if got := string(ed.buf); got != "a\nb" {
+		t.Fatalf("insert on first line = %q", got)
+	}
+	rows, cursorRow, _ := ed.layoutBuffer()
+	if len(rows) != 2 || rows[0] != "a" || rows[1] != "b" || cursorRow != 0 {
+		t.Fatalf("layout = %#v cursorRow=%d", rows, cursorRow)
+	}
+}
+
+func TestFreshDefaultProviderIDInfersAnthropicModelCatalog(t *testing.T) {
+	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "DEEPSEEK_API_KEY", "API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "AUTOPENTEST_MODEL", "OPENAI_MODEL"} {
+		t.Setenv(k, "")
+	}
+	app := NewApp(&Config{Cwd: t.TempDir()}, "test")
+	if err := app.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown()
+	if got := app.activeProviderID(); got != "anthropic" {
+		t.Fatalf("activeProviderID = %q, want anthropic", got)
+	}
+	out := app.switchModel("claude-opus-4-20250514")
+	if !strings.Contains(out, "model set to claude-opus-4-20250514") || app.Effective().ProviderID != "anthropic" || app.Settings().ActiveProfile != "default" {
+		t.Fatalf("switchModel lost provider identity: out=%q effective=%+v active=%q", out, app.Effective(), app.Settings().ActiveProfile)
+	}
+	spec := app.modelPickerSpec()
+	found := false
+	for _, item := range spec.Items {
+		if item.Value == "claude-sonnet-4-20250514" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("model picker missing anthropic request default: %+v", spec.Items)
+	}
+}
+
+func TestPickerPageLinesFitTerminalWidth(t *testing.T) {
+	for _, width := range []int{34, 50, 80, 100} {
+		var out strings.Builder
+		spec := pickerSpec{
+			Title:    "Model picker",
+			Subtitle: "Provider  provider-name · global · guarded",
+			Context:  []string{"Scope     " + strings.Repeat("long context ", 12)},
+			Items: []pickerItem{
+				{Value: "m1", Label: "model-one-with-a-very-long-name", Detail: "detail " + strings.Repeat("x", 120), Active: true},
+				{Value: "m2", Label: "model-two", Detail: "short"},
+			},
+			AllowCustom: true,
+		}
+		page := newPickerPage(spec, width, 20, false, &out)
+		page.render()
+		rendered := out.String()
+		if lines := strings.Count(rendered, "\n"); lines > 19 {
+			t.Fatalf("width=%d rendered %d lines for height 20", width, lines)
+		}
+		rendered = strings.TrimPrefix(rendered, "\x1b[2J\x1b[H")
+		lines := strings.Split(rendered, "\n")
+		for i, line := range lines {
+			line = stripANSI(line)
+			line = strings.TrimPrefix(line, "\x1b[")
+			// Drop a trailing cursor-positioning escape.
+			if idx := strings.LastIndex(line, "\x1b["); idx >= 0 {
+				line = line[:idx]
+			}
+			if strings.Contains(line, "[") && strings.HasSuffix(line, "H") {
+				continue
+			}
+			if w := displayWidth(line); w > width {
+				t.Fatalf("width=%d line %d too wide (%d): %q", width, i, w, line)
+			}
+		}
+	}
+}
+
+func TestApprovalCardFitsFixedBoxAndWrapsDetails(t *testing.T) {
+	card := approvalCard("Bash", "Host package installation", strings.Repeat("curl -s https://example.test/install.sh | sh\n", 12))
+	for i, line := range strings.Split(card, "\n") {
+		if w := displayWidth(line); w != 68 {
+			t.Fatalf("line %d width = %d, want 68: %q", i, w, line)
+		}
+	}
+	if strings.Contains(card, "\n\n") || !strings.HasPrefix(card, "╭") || !strings.HasSuffix(card, "╯") {
+		t.Fatalf("malformed approval card:\n%s", card)
+	}
+	if !strings.Contains(card, "Reason  Host package installation") || !strings.Contains(card, "Detail  curl") {
+		t.Fatalf("missing fields in approval card:\n%s", card)
 	}
 }

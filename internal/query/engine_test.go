@@ -400,3 +400,64 @@ func TestQueryEngineConvertToolsForAPIExcludesRemovedDefaultTools(t *testing.T) 
 		}
 	}
 }
+
+func TestQueryEngineRecoversFromMaxTokensContinuation(t *testing.T) {
+	partial := &api.MessageResponse{
+		StopReason: "max_tokens",
+		Content:    []api.ContentBlock{{Type: "text", Text: "first half"}},
+	}
+	final := textResponse(" second half")
+	caller := &scriptedCaller{responses: []*api.MessageResponse{partial, final}}
+	engine := NewQueryEngine(QueryEngineConfig{Cwd: t.TempDir(), APIClient: nil})
+	engine.caller = caller
+	output := make(chan any, 32)
+	go func() {
+		defer close(output)
+		engine.executeQueryLoop(context.Background(), output)
+	}()
+	recovered := false
+	for event := range output {
+		if msg, ok := event.(SDKMessage); ok && msg.Type == "system" {
+			if m, ok := msg.Message.(map[string]string); ok && m["subtype"] == "output_token_recovery" {
+				recovered = true
+			}
+		}
+	}
+	if !recovered {
+		t.Fatal("missing output_token_recovery system event")
+	}
+	if caller.calls != 2 {
+		t.Fatalf("model calls = %d, want 2", caller.calls)
+	}
+	foundContinuation := false
+	for _, msg := range engine.mutableMessages {
+		if msg.Role == "user" && strings.Contains(string(msg.Content), "Continue exactly where you left off") {
+			foundContinuation = true
+		}
+	}
+	if !foundContinuation {
+		t.Fatal("continuation prompt not appended to history")
+	}
+}
+
+func TestQueryEngineStopsMaxTokensRecoveryAfterLimit(t *testing.T) {
+	truncated := func() *api.MessageResponse {
+		return &api.MessageResponse{
+			StopReason: "max_tokens",
+			Content:    []api.ContentBlock{{Type: "text", Text: "part"}},
+		}
+	}
+	caller := &scriptedCaller{responses: []*api.MessageResponse{truncated(), truncated(), truncated(), textResponse("done")}}
+	engine := NewQueryEngine(QueryEngineConfig{Cwd: t.TempDir()})
+	engine.caller = caller
+	output := make(chan any, 32)
+	go func() {
+		defer close(output)
+		engine.executeQueryLoop(context.Background(), output)
+	}()
+	drainForResult(t, output)
+	// 1 turn + 2 recoveries, then the third max_tokens exits normally.
+	if caller.calls != 3 {
+		t.Fatalf("model calls = %d, want 3", caller.calls)
+	}
+}

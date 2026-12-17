@@ -68,3 +68,6 @@ engagements/
 
 # npm package downloaded binaries
 npm/vendor/
+
+# Cross-compile output (make dist)
+/dist/

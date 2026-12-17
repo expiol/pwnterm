@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 
@@ -33,7 +34,17 @@ func (a *App) loadPromptHistory(path string) {
 		if line == "" {
 			continue
 		}
-		history = append(history, line)
+		entry := line
+		if strings.HasPrefix(line, "\"") {
+			var decoded string
+			if err := json.Unmarshal([]byte(line), &decoded); err == nil {
+				entry = strings.TrimSpace(decoded)
+			}
+		}
+		if entry == "" {
+			continue
+		}
+		history = append(history, entry)
 	}
 	if len(history) > promptHistoryLimit {
 		history = history[len(history)-promptHistoryLimit:]
@@ -59,6 +70,10 @@ func (a *App) recordPromptHistory(line string) {
 		return
 	}
 	_ = f.Chmod(0o600)
-	_, _ = f.WriteString(strings.ReplaceAll(line, "\n", " ") + "\n")
+	encoded, err := json.Marshal(line)
+	if err != nil {
+		encoded = []byte(strings.ReplaceAll(line, "\n", " "))
+	}
+	_, _ = f.Write(append(encoded, '\n'))
 	_ = f.Close()
 }
