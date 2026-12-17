@@ -137,15 +137,15 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	t.Setenv("PWNTERM_NO_BROWSER", "1")
 	app := newSlashTestApp(t)
 
-	// 1. Unbound session mounts compact core toolset (17 tools including configure_engagement instead of all 39)
-	if got := len(app.activeSessionTools()); got != 17 {
-		t.Fatalf("unbound active tools = %d, want 17", got)
+	// 1. Unbound session mounts compact core toolset (18 tools including configure_engagement & configure_runtime instead of all 40)
+	if got := len(app.activeSessionTools()); got != 18 {
+		t.Fatalf("unbound active tools = %d, want 18", got)
 	}
-	if total := len(app.AgentTools()); total != 39 {
-		t.Fatalf("full registered tool count = %d, want 39", total)
+	if total := len(app.AgentTools()); total != 40 {
+		t.Fatalf("full registered tool count = %d, want 40", total)
 	}
 
-	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 39 workbench tools!
+	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 40 workbench tools!
 	cfgOut, err := app.ConfigureEngagement(app.ctx, tools.EngagementConfigRequest{
 		Goal:         "对 api.acme.test 做认证与越权测试",
 		IncludeScope: []string{"api.acme.test"},
@@ -157,16 +157,16 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if !strings.Contains(cfgOut, "api.acme.test") || !strings.Contains(cfgOut, "!api.acme.test/admin") || !strings.Contains(cfgOut, "!*/logout*") {
 		t.Fatalf("unexpected ConfigureEngagement summary:\n%s", cfgOut)
 	}
-	if got := len(app.activeSessionTools()); got != 39 {
-		t.Fatalf("bound attack active tools = %d, want 39", got)
+	if got := len(app.activeSessionTools()); got != 40 {
+		t.Fatalf("bound attack active tools = %d, want 40", got)
 	}
 	_, _, _ = app.handleSlash("/mode audit")
-	if got := len(app.activeSessionTools()); got != 27 {
-		t.Fatalf("bound audit active tools = %d, want 27", got)
+	if got := len(app.activeSessionTools()); got != 28 {
+		t.Fatalf("bound audit active tools = %d, want 28", got)
 	}
 	_, _, _ = app.handleSlash("/mode report")
-	if got := len(app.activeSessionTools()); got != 16 {
-		t.Fatalf("bound report active tools = %d, want 16", got)
+	if got := len(app.activeSessionTools()); got != 17 {
+		t.Fatalf("bound report active tools = %d, want 17", got)
 	}
 
 	// 3. Extract code blocks & URLs from assistant markdown -> test /copy (OSC 52) & /open

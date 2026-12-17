@@ -200,6 +200,18 @@ func (u *ui) banner(app *App) {
 	} else {
 		row("scope", "auto — just describe your target & exclusions in chat", "")
 	}
+	if app.egressGateway != nil {
+		up := app.egressGateway.UpstreamStatus()
+		if up.Locked {
+			row("proxy", "LOCKED ("+up.URL+" — "+up.LockReason+")", ansiRed)
+		} else if up.Enabled {
+			llmTag := "tools only"
+			if up.IncludeLLM {
+				llmTag = "tools + model API"
+			}
+			row("proxy", fmt.Sprintf("pinned -> %s (%s, fail-closed)", up.URL, llmTag), ansiGreen)
+		}
+	}
 	retryText := "disabled"
 	if !app.effective.Retry.Disabled && app.effective.Retry.MaxRetries > 0 {
 		retryText = fmt.Sprintf("%d× %s→%s (provider %d)",

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/platform"
@@ -36,6 +38,16 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 			a.config.Workflow = wf
 			_ = settings.Save(a.settings)
 			notes = append(notes, "workflow -> "+wf)
+		}
+	}
+
+	if ag := strings.TrimSpace(req.AutonomousGoal); ag != "" && a.goalManager != nil {
+		if strings.EqualFold(ag, "clear") || strings.EqualFold(ag, "off") || strings.EqualFold(ag, "none") {
+			a.goalManager.Clear()
+			notes = append(notes, "autonomous goal cleared")
+		} else {
+			out := a.goalCommand(ag)
+			notes = append(notes, out)
 		}
 	}
 
@@ -99,11 +111,62 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		if format == "" {
 			format = "markdown"
 		}
+		if format == "bundle" || format == "zip" {
+			a.taskMu.RLock()
+			cur := a.task
+			a.taskMu.RUnlock()
+			if cur == nil {
+				return "", fmt.Errorf("no task bound")
+			}
+			name, data, berr := a.platform.ExportBundle(ctx, cur.ID)
+			if berr != nil {
+				return "", berr
+			}
+			if name == "" {
+				name = cur.ID + "-bundle.zip"
+			}
+			outPath := filepath.Join(a.config.Cwd, name)
+			if err := os.WriteFile(outPath, data, 0o600); err != nil {
+				return "", err
+			}
+			a.recordLink(outPath, cur.ID+" evidence bundle (zip)")
+			return fmt.Sprintf("Evidence bundle exported to %s (%d bytes)", outPath, len(data)), nil
+		}
 		out := a.reportCommand([]string{format})
 		if strings.HasPrefix(out, "no task bound") || strings.HasPrefix(out, "workspace unavailable") {
 			return "", fmt.Errorf("%s", out)
 		}
 		return out, nil
+
+	case "pause", "resume", "stop":
+		targetID := strings.TrimSpace(req.TaskID)
+		if targetID == "" {
+			a.taskMu.RLock()
+			if a.task != nil {
+				targetID = a.task.ID
+			}
+			a.taskMu.RUnlock()
+		}
+		if targetID == "" {
+			return "", fmt.Errorf("no active task to %s", action)
+		}
+		nextStatus := platform.TaskRunning
+		switch action {
+		case "pause":
+			nextStatus = platform.TaskPaused
+		case "stop":
+			nextStatus = platform.TaskStopped
+		}
+		updated, serr := store.SetTaskStatus(ctx, targetID, nextStatus)
+		if serr != nil {
+			return "", serr
+		}
+		a.taskMu.Lock()
+		if a.task != nil && a.task.ID == updated.ID {
+			a.task = &updated
+		}
+		a.taskMu.Unlock()
+		return a.formatEngagementStatus("Engagement "+action+"d", &updated, notes), nil
 	}
 
 	incNew, _, combinedNew := tools.NormalizeScopeEntries(req.IncludeScope, req.ExcludeScope)
@@ -127,10 +190,20 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		if goal == "" {
 			return "", fmt.Errorf("provide goal or include_scope to start an engagement")
 		}
+		prio := 0
+		if req.Priority != nil {
+			prio = *req.Priority
+		}
+		initPolicy := buildPolicyPatch(platform.ScopePolicy{}, req)
+		initBudget := buildBudgetPatch(platform.TaskBudget{}, req)
 		task, err := store.CreateTask(ctx, platform.CreateTaskInput{
-			Name:  strings.TrimSpace(req.Name),
-			Goal:  goal,
-			Scope: combinedNew,
+			Name:        strings.TrimSpace(req.Name),
+			Goal:        goal,
+			Scope:       combinedNew,
+			ScopePolicy: initPolicy,
+			Budget:      initBudget,
+			Category:    strings.TrimSpace(req.Category),
+			Priority:    prio,
 		})
 		if err != nil {
 			return "", err
@@ -189,6 +262,12 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		a.rememberApprovedScopes(incNew)
 	}
 
+	if req.AllowPrivateIPs != nil && *req.AllowPrivateIPs && !existing.ScopePolicy.AllowPrivateIPs && len(existing.ScopePolicy.Include) > 0 {
+		if !a.confirmSingleAction(ctx, "configure_engagement", "allow_private_ips=true for "+strings.Join(existing.ScopePolicy.Include, ", "), "Allow target domains to resolve to private RFC1918 / loopback IPs") {
+			return "", fmt.Errorf("enabling allow_private_ips declined by operator")
+		}
+	}
+
 	var nextScope []string
 	if action == "replace_scope" {
 		nextScope = combinedNew
@@ -200,11 +279,32 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	if len(combinedNew) > 0 || action == "replace_scope" {
 		upd.Scope = &nextScope
 	}
+	if pol := buildPolicyPatch(existing.ScopePolicy, req); pol != nil {
+		if upd.Scope != nil {
+			inc, exc, _ := tools.NormalizeScopeEntries(*upd.Scope, nil)
+			pol.Include = inc
+			cleanExc := make([]string, 0, len(exc))
+			for _, e := range exc {
+				cleanExc = append(cleanExc, strings.TrimPrefix(e, "!"))
+			}
+			pol.Exclude = cleanExc
+		}
+		upd.ScopePolicy = pol
+	}
+	if bud := buildBudgetPatch(existing.Budget, req); bud != nil {
+		upd.Budget = bud
+	}
 	if g := strings.TrimSpace(req.Goal); g != "" && g != existing.Goal {
 		upd.Goal = &g
 	}
 	if n := strings.TrimSpace(req.Name); n != "" && n != existing.Name {
 		upd.Name = &n
+	}
+	if c := strings.TrimSpace(req.Category); c != "" && c != existing.Category {
+		upd.Category = &c
+	}
+	if req.Priority != nil && *req.Priority != existing.Priority {
+		upd.Priority = req.Priority
 	}
 
 	updated, err := store.UpdateTask(ctx, existing.ID, upd)
@@ -268,12 +368,102 @@ func (a *App) formatEngagementStatus(headline string, task *platform.Task, notes
 	}
 	if a.egressGateway != nil {
 		fmt.Fprintf(&b, "- Egress Scope Proxy: active (%s)\n", a.egressGateway.HTTPProxyURL())
+		if up := a.egressGateway.UpstreamStatus(); up.Enabled || up.Locked {
+			state := "pinned (" + up.URL + ")"
+			if up.Locked {
+				state = "LOCKED (kill-switch engaged: " + up.LockReason + ")"
+			}
+			fmt.Fprintf(&b, "- Outbound Proxy: %s\n", state)
+		}
+	}
+	var policyKnobs []string
+	if task.ScopePolicy.MaxRPS > 0 {
+		policyKnobs = append(policyKnobs, fmt.Sprintf("max_rps=%.1f", task.ScopePolicy.MaxRPS))
+	}
+	if len(task.ScopePolicy.AllowedPorts) > 0 {
+		policyKnobs = append(policyKnobs, fmt.Sprintf("ports=%v", task.ScopePolicy.AllowedPorts))
+	}
+	if task.ScopePolicy.AllowPrivateIPs {
+		policyKnobs = append(policyKnobs, "allow_private_ips=true")
+	}
+	if task.ScopePolicy.WAFErrorRatio > 0 {
+		policyKnobs = append(policyKnobs, fmt.Sprintf("waf_ratio=%.2f", task.ScopePolicy.WAFErrorRatio))
+	}
+	if len(policyKnobs) > 0 {
+		fmt.Fprintf(&b, "- Network policy: %s\n", strings.Join(policyKnobs, ", "))
 	}
 	if len(notes) > 0 {
 		fmt.Fprintf(&b, "- Changes: %s\n", strings.Join(notes, ", "))
 	}
 	b.WriteString("- Security workbench tools (http_request, upsert_identity, traffic_replay_matrix, propose_hypothesis, report_finding, session_open, …) are now active for this turn.")
 	return b.String()
+}
+
+func buildPolicyPatch(base platform.ScopePolicy, req tools.EngagementConfigRequest) *platform.ScopePolicy {
+	changed := false
+	pol := base
+	if req.ClearAllowedPorts {
+		pol.AllowedPorts = nil
+		changed = true
+	} else if len(req.AllowedPorts) > 0 {
+		ports := make([]int, 0, len(req.AllowedPorts))
+		for _, p := range req.AllowedPorts {
+			if p > 0 && p <= 65535 {
+				ports = append(ports, p)
+			}
+		}
+		pol.AllowedPorts = ports
+		changed = true
+	}
+	if req.AllowPrivateIPs != nil {
+		pol.AllowPrivateIPs = *req.AllowPrivateIPs
+		changed = true
+	}
+	if req.MaxRPS != nil {
+		if *req.MaxRPS <= 0 {
+			pol.MaxRPS = 0
+		} else {
+			pol.MaxRPS = *req.MaxRPS
+		}
+		changed = true
+	}
+	if req.WAFErrorRatio != nil && *req.WAFErrorRatio >= 0 {
+		pol.WAFErrorRatio = *req.WAFErrorRatio
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return &pol
+}
+
+func buildBudgetPatch(base platform.TaskBudget, req tools.EngagementConfigRequest) *platform.TaskBudget {
+	changed := false
+	b := base
+	if req.MaxTotalTurns != nil && *req.MaxTotalTurns >= 0 {
+		b.MaxTotalTurns = *req.MaxTotalTurns
+		changed = true
+	}
+	if req.MaxBranchTurns != nil && *req.MaxBranchTurns >= 0 {
+		b.MaxBranchTurns = *req.MaxBranchTurns
+		changed = true
+	}
+	if req.MaxStagnantTurns != nil && *req.MaxStagnantTurns >= 0 {
+		b.MaxStagnantTurns = *req.MaxStagnantTurns
+		changed = true
+	}
+	if req.MaxParallelWorkers != nil && *req.MaxParallelWorkers >= 0 {
+		b.MaxParallelWorkers = *req.MaxParallelWorkers
+		changed = true
+	}
+	if req.MaxCostUSD != nil && *req.MaxCostUSD >= 0 {
+		b.MaxCostUSD = *req.MaxCostUSD
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return &b
 }
 
 func (a *App) promptTaskContext() (taskID, goal string, scope, installed []string) {

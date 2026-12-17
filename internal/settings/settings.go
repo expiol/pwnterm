@@ -47,6 +47,13 @@ func DefaultRetrySettings() RetrySettings {
 	}
 }
 
+// ProxySettings optionally persists an outbound egress proxy across sessions
+// when the operator explicitly saves it (session-only by default).
+type ProxySettings struct {
+	URL        string `json:"url,omitempty"`
+	IncludeLLM bool   `json:"includeLlm,omitempty"`
+}
+
 // Config is the persisted CLI configuration.
 type Config struct {
 	Version         int                `json:"version"`
@@ -62,6 +69,7 @@ type Config struct {
 	// Automatic compaction triggers when system prompt + history exceed it.
 	ContextChars int           `json:"contextChars,omitempty"`
 	Retry        RetrySettings `json:"retry,omitempty"`
+	Proxy        ProxySettings `json:"proxy,omitempty"`
 }
 
 // Default returns the built-in defaults.

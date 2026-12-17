@@ -39,6 +39,7 @@ type HostTools struct {
 	TaskID         string
 	SessionManager *runtime.SessionManager
 	Engagement     EngagementController
+	Runtime        RuntimeController
 }
 
 // RegisterHostTools registers the host-injected tools on top of the canonical
@@ -61,6 +62,9 @@ func RegisterHostTools(r *Registry, host HostTools) {
 	}
 	if engTool := NewConfigureEngagementTool(host.Engagement, fallbackSet); engTool != nil {
 		r.Register(engTool)
+	}
+	if rtTool := NewConfigureRuntimeTool(host.Runtime); rtTool != nil {
+		r.Register(rtTool)
 	}
 	if fallbackSet != nil {
 		for _, platformTool := range NewPlatformToolsForTask(host.Platform, host.SessionID, host.TaskID) {
@@ -89,12 +93,12 @@ var coreAlwaysTools = map[string]bool{
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
 	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true,
 	"Skill": true, "Agent": true, "AskUserQuestion": true, "EnterPlanMode": true,
-	"ExitPlanMode": true, toolCatalogName: true, toolConfigureEngagement: true,
+	"ExitPlanMode": true, toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 }
 
 var reportWorkflowTools = map[string]bool{
 	"Read": true, "Write": true, "Edit": true, "MultiEdit": true, "Glob": true, "Grep": true,
-	"TodoWrite": true, "Skill": true, "AskUserQuestion": true, toolConfigureEngagement: true,
+	"TodoWrite": true, "Skill": true, "AskUserQuestion": true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"list_findings": true, "list_assets": true, "list_identities": true,
 	"list_hypotheses": true, "traffic_search": true, "read_artifact_slice": true,
 }
@@ -103,7 +107,7 @@ var auditWorkflowTools = map[string]bool{
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
 	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true, "Skill": true,
 	"Agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
-	toolCatalogName: true, toolConfigureEngagement: true,
+	toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"report_finding": true, "list_findings": true, "insert_assets": true, "list_assets": true,
 	"record_fact": true, "propose_hypothesis": true, "update_hypothesis": true,
 	"list_hypotheses": true, "read_artifact_slice": true, "goal_met": true,
@@ -112,7 +116,7 @@ var auditWorkflowTools = map[string]bool{
 var analysisWorkflowTools = map[string]bool{
 	"Read": true, "Glob": true, "Grep": true, "TodoWrite": true, "Skill": true,
 	"Agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
-	toolCatalogName: true, toolConfigureEngagement: true,
+	toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"list_findings": true, "report_finding": true, "list_assets": true,
 	"list_untested_assets": true, "list_identities": true, "traffic_search": true,
 	"propose_hypothesis": true, "update_hypothesis": true, "list_hypotheses": true,

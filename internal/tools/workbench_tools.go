@@ -408,6 +408,9 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
+					return conn, pErr
+				}
 				host, port, splitErr := net.SplitHostPort(addr)
 				if splitErr != nil {
 					host, port = addr, "80"

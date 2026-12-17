@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -62,6 +63,8 @@ type Config struct {
 	RetryBaseMs     int
 	RetryMaxDelayMs int
 	ProviderRetries int
+	ProxyURL        string
+	ProxyIncludeLLM bool
 }
 
 // App is the long-lived CLI session.
@@ -116,6 +119,10 @@ type App struct {
 	recentCodeBlocks  []string
 	lastAssistantText string
 	mouseSelectMode   bool
+
+	rawPinnedProxyURL   string
+	proxyAlertMu        sync.Mutex
+	proxyDisconnectHook func(egress.UpstreamStatus, int)
 }
 
 // NewApp constructs an uninitialized CLI app.
@@ -194,11 +201,7 @@ func (a *App) Initialize() error {
 	if err := a.initEgressGateway(); err != nil {
 		return err
 	}
-	var envHook func([]string) []string
-	if a.egressGateway != nil {
-		envHook = a.egressGateway.ApplyEnv
-	}
-	a.sessionManager = rtpkg.NewSessionManager(envHook)
+	a.sessionManager = rtpkg.NewSessionManager(tools.CommandEnvironment)
 	a.pluginRegistry = plugin.NewRegistry(layout.Home + "/plugins")
 	tools.SetCommandDistillHook(func(ctx context.Context, command string, raw []byte) string {
 		a.taskMu.RLock()
@@ -253,14 +256,35 @@ func (a *App) initEgressGateway() error {
 				})
 			}
 		},
+		OnProxyDisconnect: a.handleProxyDisconnect,
 	})
 	if err != nil {
 		return fmt.Errorf("start egress scope gateway: %w", err)
 	}
 	a.egressGateway = gw
 	tools.SetCommandEnvHook(gw.ApplyEnv)
+	tools.SetEgressTransportHook(gw.HasPinnedUpstreamOrLock, func(ctx context.Context, targetForScope, addr string) (net.Conn, error) {
+		conn, _, derr := gw.DialScoped(ctx, targetForScope, addr)
+		return conn, derr
+	})
 	if a.mcpManager != nil {
 		a.mcpManager.SetEnvHook(gw.ApplyEnv)
+	}
+
+	initProxyURL := strings.TrimSpace(a.config.ProxyURL)
+	initIncludeLLM := a.config.ProxyIncludeLLM
+	if initProxyURL == "" && a.settings != nil && strings.TrimSpace(a.settings.Proxy.URL) != "" {
+		initProxyURL = strings.TrimSpace(a.settings.Proxy.URL)
+		initIncludeLLM = initIncludeLLM || a.settings.Proxy.IncludeLLM
+	}
+	if initProxyURL != "" {
+		a.rawPinnedProxyURL = initProxyURL
+		if _, perr := gw.SetUpstream(a.ctx, egress.UpstreamConfig{
+			URL:        initProxyURL,
+			IncludeLLM: initIncludeLLM,
+		}, true); perr != nil {
+			fmt.Fprintf(os.Stderr, "[proxy] %v — egress is LOCKED (fail-closed) until `/proxy reconnect` or `/proxy clear`\n", perr)
+		}
 	}
 	return nil
 }
@@ -364,6 +388,16 @@ func (a *App) newAPIClient(eff settings.Effective) *api.Client {
 		APIKey:     eff.APIKey,
 		BaseURL:    eff.BaseURL,
 		MaxRetries: eff.Retry.ProviderMaxRetries,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if a.egressGateway != nil {
+				st := a.egressGateway.UpstreamStatus()
+				if (st.Enabled || st.Locked) && st.IncludeLLM {
+					return a.egressGateway.DialUpstreamOnly(ctx, network, addr)
+				}
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		},
 	})
 }
 
@@ -524,21 +558,32 @@ func (a *App) installedTools() []string {
 }
 
 func (a *App) dynamicPromptSections() []string {
+	var sections []string
+	if a.settings != nil && strings.TrimSpace(a.settings.Language) != "" {
+		sections = append(sections, fmt.Sprintf("# Language\nAlways respond in %s. Keep technical identifiers and commands in their original form.", strings.TrimSpace(a.settings.Language)))
+	}
+	if a.egressGateway != nil {
+		if up := a.egressGateway.UpstreamStatus(); up.Locked {
+			sections = append(sections, fmt.Sprintf("# Outbound Egress Proxy Status: LOCKED (KILL-SWITCH ENGAGED)\nPinned outbound proxy `%s` disconnected (%s). All outbound tool/network connections are currently blocked (fail-closed) to prevent direct IP leakage. Inform the operator and wait for them to restore the proxy and run `/proxy reconnect` (or ask you to reconnect/clear it).", up.URL, up.LockReason))
+		} else if up.Enabled {
+			sections = append(sections, fmt.Sprintf("# Outbound Egress Proxy Status: PINNED\nAll tool and target network traffic routes strictly through `%s` (fail-closed kill-switch armed, remote DNS enabled, include_llm=%v).", up.URL, up.IncludeLLM))
+		}
+	}
 	a.taskMu.RLock()
 	current := a.task
 	a.taskMu.RUnlock()
 	if current == nil || a.platform == nil {
-		return nil
+		return sections
 	}
 	board, err := a.platform.Store().BuildSituationBoard(context.Background(), current.ID)
 	if err != nil {
-		return nil
+		return sections
 	}
 	proxyURL := ""
 	if a.egressGateway != nil {
 		proxyURL = a.egressGateway.HTTPProxyURL()
 	}
-	sections := []string{orchestrator.RenderBoardForPrompt(board, proxyURL)}
+	sections = append(sections, orchestrator.RenderBoardForPrompt(board, proxyURL))
 	if a.pluginRegistry != nil {
 		for _, pack := range a.pluginRegistry.SelectActivePacks(a.settings.Workflow, board) {
 			if strings.TrimSpace(pack.Playbook) != "" {
@@ -592,7 +637,9 @@ func (a *App) bindTask(taskID string) error {
 		return err
 	}
 	if task.Status == platform.TaskQueued || task.Status == platform.TaskPaused {
-		_, _ = a.platform.Store().SetTaskStatus(context.Background(), task.ID, platform.TaskRunning)
+		if updated, serr := a.platform.Store().SetTaskStatus(context.Background(), task.ID, platform.TaskRunning); serr == nil {
+			task = updated
+		}
 	}
 	a.taskMu.Lock()
 	a.task = &task
@@ -620,6 +667,7 @@ func (a *App) hostTools() tools.HostTools {
 		SessionID:      a.sessionID,
 		SessionManager: a.sessionManager,
 		Engagement:     a,
+		Runtime:        a,
 	}
 }
 
@@ -857,6 +905,7 @@ func (a *App) Shutdown() {
 	}
 	tools.SetCommandEnvHook(nil)
 	tools.SetCommandDistillHook(nil)
+	tools.SetEgressTransportHook(nil, nil)
 	if a.cancel != nil {
 		a.cancel()
 	}

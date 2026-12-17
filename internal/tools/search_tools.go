@@ -222,8 +222,11 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	}
 	args_ = append(args_, input.Pattern, searchPath)
 
+	epochCtx, cancelEpoch := withSubprocessEpoch(ctx)
+	defer cancelEpoch()
+
 	// Try ripgrep first, fallback to grep
-	cmd := exec.CommandContext(ctx, "rg", args_...)
+	cmd := exec.CommandContext(epochCtx, "rg", args_...)
 	output, err := combinedOutputCapped(cmd, maxCommandOutputBytes)
 	if err != nil {
 		// Fallback to grep
@@ -232,7 +235,7 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 			grepArgs = append(grepArgs, "-i")
 		}
 		grepArgs = append(grepArgs, input.Pattern, searchPath)
-		cmd = exec.CommandContext(ctx, "grep", grepArgs...)
+		cmd = exec.CommandContext(epochCtx, "grep", grepArgs...)
 		output, err = combinedOutputCapped(cmd, maxCommandOutputBytes)
 		if err != nil {
 			return &types.ToolResult{

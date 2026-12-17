@@ -128,6 +128,9 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 			ForceAttemptHTTP2: true,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: insecure},
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
+					return conn, pErr
+				}
 				host, port, splitErr := net.SplitHostPort(addr)
 				if splitErr != nil {
 					host = addr

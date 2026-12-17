@@ -46,6 +46,8 @@ func NewWebFetchTool() *WebFetchTool {
 	}
 }
 
+type webFetchTargetKey struct{}
+
 // Call fetches content from URLs.
 func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
@@ -72,7 +74,8 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 			continue
 		}
 
-		req, err := http.NewRequestWithContext(ctx, "GET", parsedURL.String(), nil)
+		reqCtx := context.WithValue(ctx, webFetchTargetKey{}, parsedURL.String())
+		req, err := http.NewRequestWithContext(reqCtx, "GET", parsedURL.String(), nil)
 		if err != nil {
 			results = append(results, fmt.Sprintf("Error: failed to create request for %s: %v", rawURL, err))
 			continue
@@ -129,8 +132,23 @@ func newWebFetchClient(timeout time.Duration) *http.Client {
 	allowLocal := utils.IsEnvTruthy(os.Getenv("PWNTERM_WEBFETCH_ALLOW_LOCAL"))
 	baseDialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			hookMu.RLock()
+			hasPinned := egressPinnedHook
+			hookMu.RUnlock()
+			if hasPinned != nil && hasPinned() {
+				return nil, nil
+			}
+			return http.ProxyFromEnvironment(req)
+		},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			targetForScope, _ := ctx.Value(webFetchTargetKey{}).(string)
+			if targetForScope == "" {
+				targetForScope = "https://" + addr
+			}
+			if conn, used, pErr := dialPinnedEgressIfActive(ctx, targetForScope, addr); used {
+				return conn, pErr
+			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
@@ -162,6 +180,7 @@ func newWebFetchClient(timeout time.Duration) *http.Client {
 			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 				return fmt.Errorf("blocked redirect to unsupported scheme %q", req.URL.Scheme)
 			}
+			*req = *req.WithContext(context.WithValue(req.Context(), webFetchTargetKey{}, req.URL.String()))
 			return nil
 		},
 	}

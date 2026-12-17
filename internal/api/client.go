@@ -50,8 +50,16 @@ func NewClient(config Config) *Client {
 		config.MaxRetries = 0
 	}
 
-	httpClient := &http.Client{Timeout: config.Timeout}
-	streamClient := &http.Client{Timeout: config.StreamTimeout}
+	var transport http.RoundTripper
+	if config.DialContext != nil {
+		transport = &http.Transport{
+			Proxy:             nil,
+			ForceAttemptHTTP2: true,
+			DialContext:       config.DialContext,
+		}
+	}
+	httpClient := &http.Client{Timeout: config.Timeout, Transport: transport}
+	streamClient := &http.Client{Timeout: config.StreamTimeout, Transport: transport}
 	var provider Provider
 	switch normalizeProvider(config.Provider) {
 	case ProviderOpenAI:

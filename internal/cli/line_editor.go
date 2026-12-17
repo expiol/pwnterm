@@ -1040,6 +1040,9 @@ func (e *lineEditor) render() {
 		} else {
 			_, model, _, style := e.app.activeDisplay()
 			footer = fmt.Sprintf("/ commands · /model (%s · %s)", model, style)
+			if px := e.app.proxyActiveLabel(); px != "" {
+				footer += " · " + px
+			}
 			if rem := e.app.remoteActiveLabel(); rem != "" {
 				footer += " · " + rem
 			}

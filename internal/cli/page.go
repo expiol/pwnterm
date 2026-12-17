@@ -366,6 +366,8 @@ func (a *App) pickerSpecFor(cmd string) (pickerSpec, bool) {
 		return a.permissionPickerSpec(), true
 	case "mode":
 		return a.modePickerSpec(), true
+	case "proxy":
+		return a.proxyPickerSpec(), true
 	case "remote", "web":
 		return a.remotePickerSpec(), true
 	case "open":
@@ -723,7 +725,7 @@ func pickableSlashCommand(line string) (string, bool) {
 	}
 	cmd := strings.TrimPrefix(fields[0], "/")
 	switch cmd {
-	case "model", "provider", "providers", "profile", "prompt", "permissions", "permission", "mode", "remote", "web", "open", "copy":
+	case "model", "provider", "providers", "profile", "prompt", "permissions", "permission", "mode", "proxy", "remote", "web", "open", "copy":
 		return cmd, true
 	}
 	return "", false
