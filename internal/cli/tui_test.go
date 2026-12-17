@@ -737,20 +737,23 @@ func TestTUISessionAlwaysApprovalSkipsRepeatPrompt(t *testing.T) {
 		t.Fatal("first approval timed out")
 	}
 	before := strings.Count(h.buf.String(), "requires approval")
-	done := make(chan bool, 1)
-	go func() {
-		done <- h.app.confirmToolExecution(context.Background(), "Bash", "echo hi", "safe-ish command")
-	}()
-	select {
-	case ok := <-done:
-		if !ok {
-			t.Fatal("session allow did not persist")
+	for _, nextCmd := range []string{"echo hi", "subfinder -d example.com -silent", "python3 - <<'PY'\nprint(1)\nPY"} {
+		done := make(chan bool, 1)
+		cmd := nextCmd
+		go func() {
+			done <- h.app.confirmToolExecution(context.Background(), "Bash", cmd, "different command in same session")
+		}()
+		select {
+		case ok := <-done:
+			if !ok {
+				t.Fatalf("session allow did not persist for %q", cmd)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("subsequent approval for %q blocked instead of using session allow", cmd)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("repeat approval blocked instead of using session allow")
 	}
 	if after := strings.Count(h.buf.String(), "requires approval"); after != before {
-		t.Fatalf("repeat approval prompted again: before=%d after=%d", before, after)
+		t.Fatalf("subsequent commands prompted again after [a]lways: before=%d after=%d", before, after)
 	}
 	h.finishWithExit(t)
 }

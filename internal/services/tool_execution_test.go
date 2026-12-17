@@ -381,3 +381,39 @@ func TestToolExecutionServiceHandlesNilOutput(t *testing.T) {
 		t.Fatalf("nil output content = %q, want empty", messages[0].Content)
 	}
 }
+
+type panickingTool struct {
+	serviceFakeTool
+}
+
+func (p panickingTool) Call(context.Context, json.RawMessage, *types.ToolContext, types.CanUseToolFunc, *types.Message, func(any)) (*types.ToolResult, error) {
+	panic("boom inside tool Call")
+}
+
+func TestToolExecutionServiceRecoversPanicsInPrepareAndCall(t *testing.T) {
+	service := NewToolExecutionService()
+	tool := panickingTool{serviceFakeTool: serviceFakeTool{name: "PanicTool"}}
+
+	// 1. Panic inside CanUseTool (prepareToolUse)
+	prepMsgs := service.RunToolUseBatch(context.Background(), []ToolUseBlock{{
+		ID: "prep_panic", Name: "PanicTool", Input: json.RawMessage(`{}`),
+	}}, ToolExecutionOptions{
+		Tools: []types.Tool{tool},
+		CanUseTool: func(context.Context, string, json.RawMessage) (*types.PermissionDecision, error) {
+			panic("boom inside CanUseTool")
+		},
+	})
+	if len(prepMsgs) != 1 || !prepMsgs[0].IsError || !strings.Contains(prepMsgs[0].Content, "boom inside CanUseTool") {
+		t.Fatalf("prepare panic not recovered cleanly: %#v", prepMsgs)
+	}
+
+	// 2. Panic inside tool.Call (executePreparedToolUse)
+	execMsgs := service.RunToolUseBatch(context.Background(), []ToolUseBlock{{
+		ID: "exec_panic", Name: "PanicTool", Input: json.RawMessage(`{}`),
+	}}, ToolExecutionOptions{
+		Tools: []types.Tool{tool},
+	})
+	if len(execMsgs) != 1 || !execMsgs[0].IsError || !strings.Contains(execMsgs[0].Content, "boom inside tool Call") {
+		t.Fatalf("execution panic not recovered cleanly: %#v", execMsgs)
+	}
+}

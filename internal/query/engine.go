@@ -232,6 +232,23 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 	go func() {
 		defer cancel()
 		defer close(output)
+		defer func() {
+			if r := recover(); r != nil {
+				errMsg := fmt.Sprintf("internal engine panic recovered: %v", r)
+				output <- ResultMessage{
+					Type:          "result",
+					Subtype:       "internal_error",
+					IsError:       true,
+					DurationMs:    e.elapsedSinceStart().Milliseconds(),
+					SessionID:     e.sessionID,
+					TotalCostUsd:  e.calculateCost(),
+					Usage:         e.getUsage(),
+					FastModeState: "disabled",
+					Result:        errMsg,
+					UUID:          utils.GenerateUUID(),
+				}
+			}
+		}()
 
 		// Process user input and get messages
 		userMessages := e.processUserInput(prompt)

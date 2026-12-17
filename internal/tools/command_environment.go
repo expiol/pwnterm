@@ -95,6 +95,15 @@ func commandEnvironment(base []string) []string {
 			env = replaceEnvironmentValue(env, name, layout.ScratchpadDir)
 		}
 	}
+	// Suppress out-of-scope telemetry/update checks from ProjectDiscovery CLIs
+	// (subfinder, nuclei, naabu, httpx, katana) hitting api.pdtm.sh unless the
+	// user explicitly configured the variable.
+	if environmentValue(env, "PDCP_DISABLE_UPDATE_CHECK") == "" {
+		env = append(env, "PDCP_DISABLE_UPDATE_CHECK=true")
+	}
+	if environmentValue(env, "DISABLE_UPDATE_CHECK") == "" {
+		env = append(env, "DISABLE_UPDATE_CHECK=true")
+	}
 	if commandEnvHook != nil {
 		env = commandEnvHook(env)
 	}

@@ -413,6 +413,9 @@ func GetCommandPrefixStatic(command string, recursionDepth ...int) (*CommandPref
 
 	// Extract environment variables
 	envVars, cmdArgs := extractEnvVars(parsed)
+	if len(cmdArgs) == 0 {
+		return &CommandPrefixResult{CommandPrefix: nil}, nil
+	}
 
 	cmd := cmdArgs[0]
 	if cmd == "" {
