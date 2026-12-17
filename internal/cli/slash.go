@@ -84,8 +84,6 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.openCommand(args), true, false
 	case "copy":
 		return a.copyCommand(args, os.Stdout), true, false
-	case "mouse":
-		return a.mouseCommand(args), true, false
 	case "compact":
 		if a.queryEngine == nil {
 			return "context unavailable", true, false
@@ -143,7 +141,8 @@ func (a *App) helpText() string {
   Just describe your target, testing goal and off-limits paths in plain language
   (e.g. "对 api.acme.com 做越权测试，不要碰 /admin") — PwnTerm automatically binds
   the network-layer Egress Scope Proxy, tracks findings, and writes reports.
-  Drag with your mouse anywhere in the terminal to select & copy automatically.
+  Trackpad scrolling and terminal-native text selection work by default.
+  Press Alt+M to toggle optional mouse drag-to-copy.
 
 Slash commands:
   /model       connect or switch model, provider, API key & custom gateways
@@ -1156,21 +1155,11 @@ func (a *App) reportCommand(args []string) string {
 	return fmt.Sprintf("report written to %s (%d findings)", path, report.FindingCount)
 }
 
-func (a *App) mouseCommand(args []string) string {
+func (a *App) toggleMouseMode() string {
 	next := !a.mouseSelectMode
-	if len(args) > 0 {
-		switch strings.ToLower(strings.TrimSpace(args[0])) {
-		case "on", "true", "1", "enable":
-			next = true
-		case "off", "false", "0", "disable":
-			next = false
-		default:
-			return "usage: /mouse [on | off] (or press Alt+M in TUI)"
-		}
-	}
 	a.mouseSelectMode = next
 	if next {
-		return "🖱 Drag-to-copy selection ON — drag with left mouse button & release to auto-copy. Mouse capture intercepts trackpad/wheel scrolling; press Alt+M or `/mouse off` to restore native scroll."
+		return "🖱 Drag-to-copy selection ON — drag with left mouse button & release to auto-copy. Mouse capture intercepts trackpad/wheel scrolling; press Alt+M again to restore native scroll."
 	}
 	return "🖱 Drag-to-copy selection OFF — native terminal trackpad scrolling and scrollback restored (tip: press Ctrl+Y anytime to copy the latest code block)"
 }

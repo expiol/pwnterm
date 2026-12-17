@@ -210,7 +210,7 @@ func (a *App) copyPickerSpec() pickerSpec {
 	return pickerSpec{
 		Title:     "Copy to Clipboard (Ctrl+Y)",
 		Subtitle:  "Writes via OSC 52 (SSH-friendly) + system clipboard",
-		Context:   []string{"Tip: Press Ctrl+Y anytime to copy the latest code block, or run /mouse to toggle drag-to-copy"},
+		Context:   []string{"Tip: Press Ctrl+Y anytime to copy the latest code block; Alt+M toggles optional drag-to-copy"},
 		Items:     items,
 		EmptyText: "Nothing available to copy yet.",
 	}

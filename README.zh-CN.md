@@ -42,7 +42,6 @@ pwnterm
 - `/proxy` — 锁定、查看、重连或清除出口代理，切换是否代理大模型请求
 - `/remote` — 开启本机看板与证据工作台、手机 TLS 1.3 扫码，或连接/一键部署云端 `pwnterm hub`
 - `/board` / `/report` — 查看 `PWN-N` 实时态势看板或导出 Markdown/HTML/ZIP 证据包报告
-- `/mouse` — 切换鼠标拖拽复制；默认使用终端原生触控板滚动（Alt+M 也可切换拖拽复制）
 
 脚本或 CI 单次调用：`pwnterm -p "检查 https://staging.example.com 的暴露接口与响应头"`（支持 `--proxy socks5h://127.0.0.1:1080`）。
 启动独立云端中控：`pwnterm hub --listen 0.0.0.0:8787 --admin-user admin --admin-pass "<强密码>"`。
