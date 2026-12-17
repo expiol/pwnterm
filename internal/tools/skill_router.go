@@ -1,0 +1,145 @@
+package tools
+
+import (
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+)
+
+// SkillPromptSections builds the progressive skill context injected into the
+// main system prompt: a compact catalog of every available skill plus at most
+// one auto-loaded SKILL.md selected by trigger keywords in the current user
+// message. Deeper reference files stay on demand.
+func SkillPromptSections(userText string) []string {
+	skills, _ := LoadSkillDefinitions("")
+	if len(skills) == 0 {
+		return nil
+	}
+	sections := []string{formatSkillCatalog(skills)}
+	sections = append(sections, autoLoadedSkillSections(userText, skills)...)
+	return sections
+}
+
+// SkillAutoLoadedSections returns only the trigger-matched auto-loaded skill
+// content (without the catalog). It is available for hosts that build their
+// own system prompt.
+func SkillAutoLoadedSections(userText string) []string {
+	skills, _ := LoadSkillDefinitions("")
+	return autoLoadedSkillSections(userText, skills)
+}
+
+// MatchSkillsByTrigger returns skills whose trigger keywords (or explicit
+// skill name) occur in userText, ordered by priority descending and name.
+func MatchSkillsByTrigger(userText string, skills []SkillDefinition) []SkillDefinition {
+	text := strings.ToLower(strings.TrimSpace(userText))
+	if text == "" {
+		return nil
+	}
+	matched := make([]SkillDefinition, 0)
+	for _, skill := range skills {
+		if skillTriggered(text, skill) {
+			matched = append(matched, skill)
+		}
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].Priority != matched[j].Priority {
+			return matched[i].Priority > matched[j].Priority
+		}
+		return matched[i].Name < matched[j].Name
+	})
+	return matched
+}
+
+func skillTriggered(lowerText string, skill SkillDefinition) bool {
+	if name := strings.ToLower(strings.TrimSpace(skill.Name)); name != "" && containsBoundedSkillName(lowerText, name) {
+		return true
+	}
+	for _, trigger := range skill.Triggers {
+		trigger = strings.ToLower(strings.TrimSpace(trigger))
+		if trigger != "" && strings.Contains(lowerText, trigger) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsBoundedSkillName matches an explicit skill name as a standalone
+// token, so a short name such as "go" does not match inside "google".
+func containsBoundedSkillName(text, name string) bool {
+	for offset := 0; offset < len(text); {
+		idx := strings.Index(text[offset:], name)
+		if idx < 0 {
+			return false
+		}
+		idx += offset
+		beforeOK := idx == 0 || !isSkillNameByte(text[idx-1])
+		after := idx + len(name)
+		afterOK := after >= len(text) || !isSkillNameByte(text[after])
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = idx + 1
+	}
+	return false
+}
+
+func isSkillNameByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+func formatSkillCatalog(skills []SkillDefinition) string {
+	var b strings.Builder
+	b.WriteString("# Skill catalog (progressive loading)\n")
+	b.WriteString("A trigger-matched top-level SKILL.md is auto-loaded below when appropriate. If the operator's request clearly matches any skill described here and it is not already loaded, call the Skill tool before acting; load only referenced files with `file` when you need deeper detail.\n")
+	for _, skill := range skills {
+		b.WriteString("- ")
+		b.WriteString(skill.Name)
+		if skill.Description != "" {
+			b.WriteString(": ")
+			b.WriteString(skill.Description)
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func autoLoadedSkillSections(userText string, skills []SkillDefinition) []string {
+	matches := MatchSkillsByTrigger(userText, skills)
+	if len(matches) == 0 {
+		return nil
+	}
+	top := matches[0]
+	content, err := skillBody(top)
+	if err != nil || strings.TrimSpace(content) == "" {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("# Auto-loaded skill: ")
+	b.WriteString(top.Name)
+	b.WriteString("\nThe current operator message matched this skill's trigger keywords. Its top-level SKILL.md is already loaded below; do not reload the main SKILL.md. Use the Skill tool with `file` only for a listed reference, or load a different skill when the task calls for it.\n\n")
+	b.WriteString(formatSkillInstructions(top, content))
+	if len(matches) > 1 {
+		others := make([]string, 0, len(matches)-1)
+		for _, skill := range matches[1:] {
+			others = append(others, skill.Name)
+		}
+		b.WriteString("\nOther trigger-matched skills (load only if needed): ")
+		b.WriteString(strings.Join(others, ", "))
+	}
+	return []string{b.String()}
+}
+
+func skillBody(skill SkillDefinition) (string, error) {
+	if skill.Content != "" {
+		return skill.Content, nil
+	}
+	if strings.TrimSpace(skill.Path) == "" {
+		return "", fmt.Errorf("skill %s has no content", skill.Name)
+	}
+	data, err := os.ReadFile(skill.Path)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}

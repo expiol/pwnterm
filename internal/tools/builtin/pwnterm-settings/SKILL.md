@@ -1,11 +1,15 @@
 ---
 name: pwnterm-settings
 description: Progressive guide for PwnTerm runtime settings, fail-closed outbound proxy pinning, /remote Kanban & Evidence workspace, pwnterm hub cloud SSH deployment, MCP/notifications, and PWN-N board workflow.
+triggers: /remote, pwnterm hub, pwnterm 的 /remote, remote local, remote的local, remote 工作台, remote工作台, 加载remote, 加载 remote, 打开remote, 打开 remote, 启动remote, 启动 remote, 远程工作台, 远程看板, 出站代理, proxy, mcp, pwn-n, kanban, 看板, notification, 通知, configure_runtime, configure_engagement
+priority: 10
 ---
 
 # PwnTerm Settings & Remote Control Guide
 
 Load this skill whenever the operator asks in natural language to inspect or change PwnTerm settings, pin/manage an outbound proxy, launch `/remote`, connect or auto-deploy a cloud `pwnterm hub` over SSH, configure MCP servers or notifications, or organize `PWN-N` Kanban tasks and reports.
+
+This skill covers **runtime operation only**. For compiling, rebuilding, packaging, or releasing PwnTerm itself (including the `/remote` Web UI source and `pwnterm-web-ui.tar.gz`), load `pwnterm-dev` instead.
 
 ## Progressive Loading Map (Load Only What You Need)
 

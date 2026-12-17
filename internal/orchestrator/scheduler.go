@@ -432,8 +432,9 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets: s.targets(),
-		RetryPolicy:  s.retryPolicy(),
+		ModelTargets:  s.targets(),
+		RetryPolicy:   s.retryPolicy(),
+		SkillSections: tools.SkillPromptSections,
 		DynamicSections: func() []string {
 			return []string{
 				s.renderLiveSituation(ctx, task.ID),
@@ -556,8 +557,9 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets: s.targets(),
-		RetryPolicy:  s.retryPolicy(),
+		ModelTargets:  s.targets(),
+		RetryPolicy:   s.retryPolicy(),
+		SkillSections: tools.SkillPromptSections,
 		DynamicSections: func() []string {
 			sections := []string{
 				s.renderLiveSituation(workerCtx, task.ID),

@@ -140,7 +140,20 @@ func NewApp(cfg *Config, version string) *App {
 		ctx:             ctx,
 		cancel:          cancel,
 		reader:          bufio.NewReader(os.Stdin),
-		mouseSelectMode: strings.TrimSpace(os.Getenv("PWNTERM_NO_MOUSE")) == "",
+		mouseSelectMode: mouseSelectDefault(),
+	}
+}
+
+// mouseSelectDefault keeps native terminal trackpad/scrollback behavior as the
+// default: enabling mouse tracking to implement drag-to-copy intercepts wheel
+// events and stops native scrolling. Operators can opt in with
+// PWNTERM_MOUSE_SELECT=1, /mouse on, or Alt+M.
+func mouseSelectDefault() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PWNTERM_MOUSE_SELECT"))) {
+	case "1", "true", "on", "yes", "enable":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -531,6 +544,7 @@ func (a *App) rebuildEngine() error {
 		ModelTargets:       a.buildModelTargets(),
 		RetryPolicy:        a.retryPolicy(),
 		DynamicSections:    a.dynamicPromptSections,
+		SkillSections:      tools.SkillPromptSections,
 		Streaming:          true,
 		GetAppState: func() *types.AppState {
 			appState := &types.AppState{MainLoopModel: a.effective.Model}

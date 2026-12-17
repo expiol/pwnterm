@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/storage"
@@ -192,11 +193,40 @@ func parseSkillDefinition(path string, data []byte) (SkillDefinition, error) {
 	if description == "" {
 		return SkillDefinition{}, fmt.Errorf("skill %s missing required frontmatter field description", path)
 	}
+	priority := 0
+	if raw := strings.TrimSpace(fields["priority"]); raw != "" {
+		priority, _ = strconv.Atoi(raw)
+	}
 
 	return SkillDefinition{
 		Name:        name,
 		Description: description,
+		Triggers:    parseSkillTriggers(fields["triggers"]),
+		Priority:    priority,
 	}, nil
+}
+
+// parseSkillTriggers accepts a comma-separated list (optionally wrapped in
+// square brackets) from SKILL.md frontmatter.
+func parseSkillTriggers(value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	value = strings.TrimPrefix(value, "[")
+	value = strings.TrimSuffix(value, "]")
+	parts := strings.Split(value, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool)
+	for _, part := range parts {
+		trigger := strings.ToLower(trimSkillScalar(part))
+		if trigger == "" || seen[trigger] {
+			continue
+		}
+		seen[trigger] = true
+		out = append(out, trigger)
+	}
+	return out
 }
 
 func trimSkillScalar(value string) string {

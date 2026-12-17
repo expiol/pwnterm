@@ -64,6 +64,7 @@ type tuiSession struct {
 	interruptedNotice bool
 	autoOnboard       bool
 	mouseEnabled      bool
+	mouseWheelHinted  bool
 	dragActive        bool
 	dragMoved         bool
 	dragStartCol      int
@@ -1023,6 +1024,11 @@ func (s *tuiSession) handleMouseEvent(ev keyEvent) {
 	isMotion := (ev.mouseBtn & 32) != 0
 	isWheel := (ev.mouseBtn & 64) != 0
 	if isWheel {
+		if !s.mouseWheelHinted {
+			s.mouseWheelHinted = true
+			s.ed.setFlash("Mouse capture blocks trackpad scroll · Alt+M or /mouse off restores it", 5*time.Second)
+			s.render()
+		}
 		return
 	}
 	// Left button press starts selection.

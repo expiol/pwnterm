@@ -794,10 +794,10 @@ func TestTUICustomGatewayAutoDiscoversRemoteModels(t *testing.T) {
 
 func TestTUICtrlYCopyAndMouseDragAutoCopy(t *testing.T) {
 	t.Setenv("PWNTERM_NO_NATIVE_CLIPBOARD", "1")
-	t.Setenv("PWNTERM_NO_MOUSE", "")
+	t.Setenv("PWNTERM_MOUSE_SELECT", "1")
 	h := newTUIHarness(t)
 
-	// Mouse drag-to-copy is enabled out of the box (no Alt+M or Ctrl+Y needed).
+	// Opt-in mouse drag-to-copy is active for this session.
 	waitContains(t, h.buf, ansiEnableMouseSelect)
 
 	h.typeText("give me a payload\r")
@@ -816,9 +816,28 @@ func TestTUICtrlYCopyAndMouseDragAutoCopy(t *testing.T) {
 		t.Fatalf("expected OSC 52 clipboard sequence on mouse release")
 	}
 
-	// 2. Alt+M still toggles mouse mode off/on if native scrollback is wanted.
+	// 2. Alt+M toggles mouse mode off/on if native scrollback is wanted.
 	h.press(keyAltM)
 	waitContains(t, h.buf, "Drag-to-copy selection OFF")
+
+	h.finishWithExit(t)
+}
+
+func TestTUIDefaultKeepsNativeTrackpadScroll(t *testing.T) {
+	t.Setenv("PWNTERM_MOUSE_SELECT", "")
+	h := newTUIHarness(t)
+
+	// Without an explicit opt-in, mouse tracking stays off so the terminal
+	// handles trackpad/wheel scrolling and scrollback natively.
+	time.Sleep(150 * time.Millisecond)
+	if strings.Contains(h.buf.String(), ansiEnableMouseSelect) {
+		t.Fatalf("mouse tracking should be off by default; output:\n%s", h.buf.String())
+	}
+
+	// Alt+M remains the explicit drag-to-copy opt-in.
+	h.press(keyAltM)
+	waitContains(t, h.buf, "Drag-to-copy selection ON")
+	waitContains(t, h.buf, ansiEnableMouseSelect)
 
 	h.finishWithExit(t)
 }

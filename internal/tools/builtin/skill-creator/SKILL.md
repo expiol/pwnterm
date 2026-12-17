@@ -1,6 +1,8 @@
 ---
 name: skill-creator
 description: Create PwnTerm skills and custom tool adapter packs with progressive (on-demand) loading.
+triggers: 创建 skill, 新建 skill, 自定义 skill, skill-creator, skill creator, SKILL.md, 工具适配器, catalog.d
+priority: 5
 ---
 
 # Creating PwnTerm skills
@@ -25,14 +27,24 @@ Skills live under `~/.pwnterm/skills/<name>/` and require `SKILL.md`:
 ---
 name: my-skill
 description: One concise sentence describing when to load this skill.
+triggers: optional, comma-separated, trigger phrases
+priority: 10
 ---
 ```
 
+`triggers` and `priority` are optional. PwnTerm's skill router auto-loads the
+highest-priority trigger-matched top-level `SKILL.md` for the current operator
+message; deeper reference files remain on demand. Use `triggers` for
+high-signal phrases, not single common words.
+
 ## Progressive loading
 
-The system prompt lists only skill names and descriptions. The agent then:
+The system prompt carries a compact skill catalog and auto-loads the
+highest-priority trigger-matched top-level `SKILL.md` for the current operator
+message. The rest stays on demand:
 
-1. Calls `Skill` with `{"skill_name": "<name>"}` to load `SKILL.md`.
+1. If a matching skill was not auto-loaded, call `Skill` with
+   `{"skill_name": "<name>"}` to load `SKILL.md`.
 2. Reads the bundled file list returned by the tool.
 3. Loads only the needed reference/script with `Skill` and `"file": "references/..."` (or the `Read` tool).
 
