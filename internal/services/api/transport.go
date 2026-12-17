@@ -53,27 +53,36 @@ func OpenStreamWithRetry(ctx context.Context, options RequestOptions, method, ur
 	return openHTTPWithSharedRetry(ctx, options, method, url, body, setHeaders)
 }
 
-// ReadServerSentEvents reads Server-Sent Events and invokes onData for each
-// data payload. A [DONE] payload terminates the stream.
+// ReadServerSentEvents reads Server-Sent Events (as well as single-newline
+// back-to-back `data:` lines from reverse proxies/gateways and raw NDJSON lines
+// from local servers) and invokes onData for each payload. A [DONE] payload
+// terminates the stream cleanly.
 func ReadServerSentEvents(reader io.Reader, onData func(data []byte) error) error {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), constants.MaxToolResultBytes)
 
 	var dataLines []string
+	dispatch := func(payload string) error {
+		trimmed := strings.TrimSpace(payload)
+		if trimmed == "" {
+			return nil
+		}
+		if trimmed == "[DONE]" || strings.EqualFold(trimmed, "\"[DONE]\"") {
+			return io.EOF
+		}
+		return onData([]byte(payload))
+	}
 	flush := func() error {
 		if len(dataLines) == 0 {
 			return nil
 		}
 		payload := strings.Join(dataLines, "\n")
 		dataLines = dataLines[:0]
-		if strings.TrimSpace(payload) == "[DONE]" {
-			return io.EOF
-		}
-		return onData([]byte(payload))
+		return dispatch(payload)
 	}
 
 	for scanner.Scan() {
-		line := scanner.Text()
+		line := strings.TrimRight(scanner.Text(), "\r")
 		if line == "" {
 			if err := flush(); err != nil {
 				if errors.Is(err, io.EOF) {
@@ -86,8 +95,60 @@ func ReadServerSentEvents(reader io.Reader, onData func(data []byte) error) erro
 		if strings.HasPrefix(line, ":") {
 			continue
 		}
+		if strings.HasPrefix(line, "event:") || strings.HasPrefix(line, "id:") || strings.HasPrefix(line, "retry:") {
+			// A new SSE event header after an unflushed JSON data line flushes the prior event.
+			if len(dataLines) > 0 && json.Valid([]byte(strings.Join(dataLines, "\n"))) {
+				if err := flush(); err != nil {
+					if errors.Is(err, io.EOF) {
+						return nil
+					}
+					return err
+				}
+			}
+			continue
+		}
 		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			val := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if val == "[DONE]" {
+				if err := flush(); err != nil && !errors.Is(err, io.EOF) {
+					return err
+				}
+				return nil
+			}
+			// If we already buffered a complete JSON object and another `data:` line
+			// arrives without an intervening blank line (common on Nginx/OneAPI/DashScope
+			// proxies), flush the previous object before starting the next one.
+			if len(dataLines) > 0 && json.Valid([]byte(strings.Join(dataLines, "\n"))) {
+				if err := flush(); err != nil {
+					if errors.Is(err, io.EOF) {
+						return nil
+					}
+					return err
+				}
+			}
+			// Deliver self-contained single-line JSON chunks immediately without
+			// waiting for the trailing blank line packet to minimize token latency.
+			if len(dataLines) == 0 && strings.HasPrefix(val, "{") && json.Valid([]byte(val)) {
+				if err := dispatch(val); err != nil {
+					if errors.Is(err, io.EOF) {
+						return nil
+					}
+					return err
+				}
+				continue
+			}
+			dataLines = append(dataLines, val)
+			continue
+		}
+		// Raw NDJSON fallback (e.g. local/custom gateways returning `{...}\n` lines).
+		trimmed := strings.TrimSpace(line)
+		if len(dataLines) == 0 && strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
+			if err := dispatch(trimmed); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {

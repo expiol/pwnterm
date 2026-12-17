@@ -71,7 +71,8 @@ type ContentBlock struct {
 	Content    any             `json:"content,omitempty"`
 
 	// For thinking.
-	Thinking string `json:"thinking,omitempty"`
+	Thinking  string `json:"thinking,omitempty"`
+	Signature string `json:"signature,omitempty"`
 }
 
 // ContentBlockSource represents inline binary content for providers such as Anthropic.
@@ -164,6 +165,7 @@ type EventDelta struct {
 	Input       json.RawMessage `json:"input,omitempty"`
 	PartialJSON string          `json:"partial_json,omitempty"`
 	Thinking    string          `json:"thinking,omitempty"`
+	Signature   string          `json:"signature,omitempty"`
 }
 
 // StreamChunk is a provider-neutral incremental stream callback.

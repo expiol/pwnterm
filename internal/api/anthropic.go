@@ -99,6 +99,9 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 			if event.Delta.Thinking != "" {
 				return onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: event.Delta.Thinking})
 			}
+			if event.Delta.Signature != "" {
+				return onChunk(StreamChunk{Type: "thinking_signature", Role: "assistant", Text: event.Delta.Signature})
+			}
 			if event.Delta.Text != "" {
 				return onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: event.Delta.Text})
 			}
@@ -164,6 +167,11 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 			case "thinking":
 				if block.Thinking != "" {
 					if err := onEvent(StreamEvent{Type: "content_block_delta", Index: idx, Delta: &EventDelta{Type: "thinking_delta", Thinking: block.Thinking}}); err != nil {
+						return err
+					}
+				}
+				if block.Signature != "" {
+					if err := onEvent(StreamEvent{Type: "content_block_delta", Index: idx, Delta: &EventDelta{Type: "signature_delta", Signature: block.Signature}}); err != nil {
 						return err
 					}
 				}

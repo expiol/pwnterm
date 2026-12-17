@@ -41,6 +41,21 @@ func repairAnthropicToolPairs(messages []Message) []Message {
 			// Unanswered tool_use from a prior assistant turn must be resolved
 			// before another assistant turn begins.
 			flushPending()
+			// Anthropic's Messages API requires a cryptographic `signature` on any
+			// `thinking` block sent back in history. Strip unsigned thinking blocks
+			// (e.g. produced by DeepSeek/Ollama earlier in the session before a
+			// mid-session `/model claude-...` switch) so Anthropic never 400s.
+			filtered := make([]ContentBlock, 0, len(msg.Content))
+			for _, block := range msg.Content {
+				if block.Type == "thinking" && strings.TrimSpace(block.Signature) == "" {
+					continue
+				}
+				filtered = append(filtered, block)
+			}
+			if len(filtered) == 0 {
+				continue
+			}
+			msg.Content = filtered
 			out = append(out, msg)
 			for _, block := range msg.Content {
 				if block.Type == "tool_use" && block.ID != "" && !pendingSet[block.ID] {
