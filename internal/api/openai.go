@@ -62,6 +62,9 @@ func (p *OpenAIProvider) StreamMessage(ctx context.Context, req MessageRequest, 
 	return p.StreamChunks(ctx, req, func(chunk StreamChunk) error {
 		event := StreamEvent{Type: chunk.Type}
 		switch chunk.Type {
+		case "thinking_delta":
+			event.Type = "content_block_delta"
+			event.Delta = &EventDelta{Type: "thinking_delta", Thinking: chunk.Text}
 		case "text_delta":
 			event.Type = "content_block_delta"
 			event.Delta = &EventDelta{Type: "text_delta", Text: chunk.Text}
@@ -90,6 +93,16 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 	}
 	defer resp.Body.Close()
 
+	// Graceful fallback for gateways or mock endpoints that ignore `stream: true`
+	// and reply with a single `application/json` chat.completion object.
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
+		var single openAIChatResponse
+		if err := json.NewDecoder(resp.Body).Decode(&single); err != nil {
+			return fmt.Errorf("failed to decode non-stream JSON fallback: %w", err)
+		}
+		return emitChunksFromResponse(convertFromOpenAIResponse(single), onChunk)
+	}
+
 	tools := newStreamToolAccumulator()
 	flushed := false
 
@@ -103,6 +116,18 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 				return fmt.Errorf("stream error from OpenAI: %s", msg)
 			}
 		}
+		if event.Usage != nil && (event.Usage.PromptTokens > 0 || event.Usage.CompletionTokens > 0) {
+			if err := onChunk(StreamChunk{
+				Type: "usage",
+				Role: "assistant",
+				Usage: &Usage{
+					InputTokens:  event.Usage.PromptTokens,
+					OutputTokens: event.Usage.CompletionTokens,
+				},
+			}); err != nil {
+				return err
+			}
+		}
 		if len(event.Choices) == 0 {
 			return nil
 		}
@@ -110,6 +135,11 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 		choice := event.Choices[0]
 		if choice.Delta.Role != "" {
 			if err := onChunk(StreamChunk{Type: "start", Role: choice.Delta.Role}); err != nil {
+				return err
+			}
+		}
+		if choice.Delta.ReasoningContent != "" {
+			if err := onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: choice.Delta.ReasoningContent}); err != nil {
 				return err
 			}
 		}
@@ -187,10 +217,11 @@ type openAIChatRequest struct {
 }
 
 type openAIMessage struct {
-	Role       string           `json:"role"`
-	Content    any              `json:"content,omitempty"`
-	ToolCallID string           `json:"tool_call_id,omitempty"`
-	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+	Role             string           `json:"role"`
+	Content          any              `json:"content,omitempty"`
+	ReasoningContent *string          `json:"reasoning_content,omitempty"`
+	ToolCallID       string           `json:"tool_call_id,omitempty"`
+	ToolCalls        []openAIToolCall `json:"tool_calls,omitempty"`
 }
 
 type openAIContentPart struct {
@@ -255,12 +286,14 @@ type openAIStreamResponse struct {
 	Choices []struct {
 		Index int `json:"index"`
 		Delta struct {
-			Role      string           `json:"role,omitempty"`
-			Content   string           `json:"content,omitempty"`
-			ToolCalls []openAIToolCall `json:"tool_calls,omitempty"`
+			Role             string           `json:"role,omitempty"`
+			Content          string           `json:"content,omitempty"`
+			ReasoningContent string           `json:"reasoning_content,omitempty"`
+			ToolCalls        []openAIToolCall `json:"tool_calls,omitempty"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Usage *openAIUsage       `json:"usage,omitempty"`
 	Error *openAIStreamError `json:"error,omitempty"`
 }
 
@@ -320,6 +353,18 @@ func (p *OpenAIProvider) applyCompatibility(openAIReq *openAIChatRequest, req Me
 	if openAIReq == nil {
 		return
 	}
+	if isStrictOpenAIEndpoint(p.baseURL) {
+		for i := range openAIReq.Messages {
+			openAIReq.Messages[i].ReasoningContent = nil
+		}
+	} else if isDeepSeekThinkingEndpoint(p.baseURL, req.Model) {
+		empty := ""
+		for i := range openAIReq.Messages {
+			if openAIReq.Messages[i].Role == "assistant" && len(openAIReq.Messages[i].ToolCalls) > 0 && openAIReq.Messages[i].ReasoningContent == nil {
+				openAIReq.Messages[i].ReasoningContent = &empty
+			}
+		}
+	}
 	if !isMiMoCompatible(p.baseURL, req.Model) {
 		return
 	}
@@ -343,6 +388,59 @@ func isMiMoCompatible(baseURL, model string) bool {
 	baseURL = strings.ToLower(strings.TrimSpace(baseURL))
 	model = strings.ToLower(strings.TrimSpace(model))
 	return strings.Contains(baseURL, "xiaomimimo.com") || strings.HasPrefix(model, "mimo-")
+}
+
+func isStrictOpenAIEndpoint(baseURL string) bool {
+	lower := strings.ToLower(strings.TrimSpace(baseURL))
+	return strings.Contains(lower, "api.openai.com")
+}
+
+func isDeepSeekThinkingEndpoint(baseURL, model string) bool {
+	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(lowerURL, "api.deepseek.com") || strings.HasPrefix(lowerModel, "deepseek-")
+}
+
+func emitChunksFromResponse(resp *MessageResponse, onChunk func(chunk StreamChunk) error) error {
+	if resp == nil {
+		return nil
+	}
+	if err := onChunk(StreamChunk{Type: "start", Role: "assistant"}); err != nil {
+		return err
+	}
+	for _, block := range resp.Content {
+		switch block.Type {
+		case "thinking":
+			if block.Thinking != "" {
+				if err := onChunk(StreamChunk{Type: "thinking_delta", Role: "assistant", Text: block.Thinking}); err != nil {
+					return err
+				}
+			}
+		case "text":
+			if block.Text != "" {
+				if err := onChunk(StreamChunk{Type: "text_delta", Role: "assistant", Text: block.Text}); err != nil {
+					return err
+				}
+			}
+		case "tool_use":
+			if err := onChunk(StreamChunk{
+				Type:           "tool_use",
+				Role:           "assistant",
+				ToolID:         block.ID,
+				ToolName:       block.Name,
+				ToolInput:      block.Input,
+				ToolInputError: block.InputError,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	if resp.Usage.InputTokens > 0 || resp.Usage.OutputTokens > 0 {
+		if err := onChunk(StreamChunk{Type: "usage", Role: "assistant", Usage: &resp.Usage}); err != nil {
+			return err
+		}
+	}
+	return onChunk(StreamChunk{Type: "stop", Role: "assistant", StopReason: resp.StopReason})
 }
 
 func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
@@ -395,12 +493,17 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 		toolResults := make([]openAIMessage, 0)
 		var hoistedImages []openAIContentPart
 		assistant := openAIMessage{Role: msg.Role}
+		var thinkingParts []string
 		var textParts []string
 		var contentParts []openAIContentPart
 		var toolCalls []openAIToolCall
 
 		for _, block := range msg.Content {
 			switch block.Type {
+			case "thinking":
+				if block.Thinking != "" {
+					thinkingParts = append(thinkingParts, block.Thinking)
+				}
 			case "text":
 				if block.Text != "" {
 					textParts = append(textParts, block.Text)
@@ -460,8 +563,12 @@ func convertToOpenAIMessages(req MessageRequest) []openAIMessage {
 				flushOmittedToolResults()
 			}
 			assistant.Content = strings.Join(textParts, "\n")
+			if len(thinkingParts) > 0 {
+				joinedThinking := strings.Join(thinkingParts, "")
+				assistant.ReasoningContent = &joinedThinking
+			}
 			assistant.ToolCalls = toolCalls
-			if assistant.Content != "" || len(assistant.ToolCalls) > 0 {
+			if assistant.Content != "" || len(assistant.ToolCalls) > 0 || assistant.ReasoningContent != nil {
 				messages = append(messages, assistant)
 			}
 			setPendingToolCalls(toolCalls)
@@ -579,6 +686,12 @@ func convertFromOpenAIResponse(resp openAIChatResponse) *MessageResponse {
 	}
 	result.StopReason = openAIStopReason(choice.FinishReason)
 
+	if choice.Message.ReasoningContent != nil && *choice.Message.ReasoningContent != "" {
+		result.Content = append(result.Content, ContentBlock{
+			Type:     "thinking",
+			Thinking: *choice.Message.ReasoningContent,
+		})
+	}
 	if text := stringifyContent(choice.Message.Content); text != "" {
 		result.Content = append(result.Content, ContentBlock{
 			Type: "text",

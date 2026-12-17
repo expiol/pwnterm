@@ -88,122 +88,128 @@ func (u *ui) renderRichMarkdown(text string) {
 	diffFence := false
 	var tableBuf []string
 
-	flushTable := func() {
-		if len(tableBuf) == 0 {
-			return
-		}
-		u.renderMarkdownTable(tableBuf, width)
-		tableBuf = nil
-	}
-
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		if strings.HasPrefix(trimmed, "```") {
-			flushTable()
-			if !inFence {
-				fenceLang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
-				lowerLang := strings.ToLower(fenceLang)
-				diffFence = lowerLang == "diff" || lowerLang == "patch"
-				inFence = true
-				badge := fenceLang
-				if badge == "" {
-					badge = "code"
-				}
-				ruleLen := width - 7 - displayWidth(badge)
-				if ruleLen < 4 {
-					ruleLen = 4
-				}
-				fmt.Fprintf(u.out, "%s%s%s\n",
-					u.gray("╭─ "),
-					u.bold(u.magenta(badge)),
-					u.gray(" "+strings.Repeat("─", ruleLen)),
-				)
-			} else {
-				inFence = false
-				diffFence = false
-				fmt.Fprintln(u.out, u.gray("╰"+strings.Repeat("─", maxInt(8, width-3))))
-			}
-			continue
-		}
-
-		if inFence {
-			if diffFence {
-				fmt.Fprintln(u.out, u.gray("│ ")+colorDiffLine(u, line))
-			} else {
-				fmt.Fprintln(u.out, u.gray("│ ")+u.cyan(line))
-			}
-			continue
-		}
-
-		// Markdown pipe table row buffering
-		if strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") && strings.Count(trimmed, "|") >= 2 {
-			tableBuf = append(tableBuf, trimmed)
-			continue
-		}
-		flushTable()
-
-		// Horizontal rule
-		if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-			fmt.Fprintln(u.out, u.gray(strings.Repeat("─", maxInt(12, width-4))))
-			continue
-		}
-
-		// Headings: visual hierarchy without raw '#' clutter
-		if strings.HasPrefix(trimmed, "#") {
-			level := 0
-			for level < len(trimmed) && trimmed[level] == '#' {
-				level++
-			}
-			if level <= 6 && len(trimmed) > level && trimmed[level] == ' ' {
-				headingText := u.renderInlineMarkdown(strings.TrimSpace(trimmed[level+1:]))
-				switch level {
-				case 1:
-					plainW := displayWidth(stripANSI(headingText))
-					barW := maxInt(plainW+2, min(width-4, 48))
-					fmt.Fprintf(u.out, "\n%s %s\n%s\n",
-						u.cyan("▌"),
-						u.bold(u.cyan(headingText)),
-						u.gray(strings.Repeat("━", barW)),
-					)
-				case 2:
-					fmt.Fprintf(u.out, "\n%s %s\n", u.cyan("▎"), u.bold(u.cyan(headingText)))
-				case 3:
-					fmt.Fprintf(u.out, "%s %s\n", u.magenta("▸"), u.bold(headingText))
-				default:
-					fmt.Fprintf(u.out, "  %s\n", u.bold(headingText))
-				}
-				continue
-			}
-		}
-
-		// Blockquote
-		if strings.HasPrefix(trimmed, "> ") || trimmed == ">" {
-			quoteBody := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
-			fmt.Fprintf(u.out, "  %s %s\n", u.cyan("┃"), u.gray(u.renderInlineMarkdown(quoteBody)))
-			continue
-		}
-
-		// Checkboxes & Bullet Lists
-		indentLen := len(line) - len(strings.TrimLeft(line, " \t"))
-		indent := strings.Repeat(" ", min(indentLen, 12))
-		switch {
-		case strings.HasPrefix(trimmed, "- [x] "), strings.HasPrefix(trimmed, "- [X] "):
-			body := u.renderInlineMarkdown(trimmed[6:])
-			fmt.Fprintf(u.out, "%s  %s %s\n", indent, u.green("✓"), body)
-		case strings.HasPrefix(trimmed, "- [ ] "):
-			body := u.renderInlineMarkdown(trimmed[6:])
-			fmt.Fprintf(u.out, "%s  %s %s\n", indent, u.gray("☐"), body)
-		case strings.HasPrefix(trimmed, "- "), strings.HasPrefix(trimmed, "* "):
-			body := u.renderInlineMarkdown(trimmed[2:])
-			fmt.Fprintf(u.out, "%s  %s %s\n", indent, u.cyan("•"), body)
-		default:
-			fmt.Fprintln(u.out, u.renderInlineMarkdown(line))
-		}
+		u.formatMarkdownLine(line, width, &inFence, &diffFence, &tableBuf)
 	}
-	flushTable()
+	if len(tableBuf) > 0 {
+		u.renderMarkdownTable(tableBuf, width)
+	}
 	if inFence {
 		fmt.Fprintln(u.out, u.gray("╰"+strings.Repeat("─", maxInt(8, width-3))))
+	}
+}
+
+func (u *ui) formatMarkdownLine(line string, width int, inFence, diffFence *bool, tableBuf *[]string) {
+	flushTable := func() {
+		if len(*tableBuf) == 0 {
+			return
+		}
+		u.renderMarkdownTable(*tableBuf, width)
+		*tableBuf = nil
+	}
+
+	trimmed := strings.TrimSpace(line)
+
+	if strings.HasPrefix(trimmed, "```") {
+		flushTable()
+		if !*inFence {
+			fenceLang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+			lowerLang := strings.ToLower(fenceLang)
+			*diffFence = lowerLang == "diff" || lowerLang == "patch"
+			*inFence = true
+			badge := fenceLang
+			if badge == "" {
+				badge = "code"
+			}
+			ruleLen := width - 7 - displayWidth(badge)
+			if ruleLen < 4 {
+				ruleLen = 4
+			}
+			fmt.Fprintf(u.out, "%s%s%s\n",
+				u.gray("╭─ "),
+				u.bold(u.magenta(badge)),
+				u.gray(" "+strings.Repeat("─", ruleLen)),
+			)
+		} else {
+			*inFence = false
+			*diffFence = false
+			fmt.Fprintln(u.out, u.gray("╰"+strings.Repeat("─", maxInt(8, width-3))))
+		}
+		return
+	}
+
+	if *inFence {
+		if *diffFence {
+			fmt.Fprintln(u.out, u.gray("│ ")+colorDiffLine(u, line))
+		} else {
+			fmt.Fprintln(u.out, u.gray("│ ")+u.cyan(line))
+		}
+		return
+	}
+
+	// Markdown pipe table row buffering
+	if strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") && strings.Count(trimmed, "|") >= 2 {
+		*tableBuf = append(*tableBuf, trimmed)
+		return
+	}
+	flushTable()
+
+	// Horizontal rule
+	if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+		fmt.Fprintln(u.out, u.gray(strings.Repeat("─", maxInt(12, width-4))))
+		return
+	}
+
+	// Headings: visual hierarchy without raw '#' clutter
+	if strings.HasPrefix(trimmed, "#") {
+		level := 0
+		for level < len(trimmed) && trimmed[level] == '#' {
+			level++
+		}
+		if level <= 6 && len(trimmed) > level && trimmed[level] == ' ' {
+			headingText := u.renderInlineMarkdown(strings.TrimSpace(trimmed[level+1:]))
+			switch level {
+			case 1:
+				plainW := displayWidth(stripANSI(headingText))
+				barW := maxInt(plainW+2, min(width-4, 48))
+				fmt.Fprintf(u.out, "\n%s %s\n%s\n",
+					u.cyan("▌"),
+					u.bold(u.cyan(headingText)),
+					u.gray(strings.Repeat("━", barW)),
+				)
+			case 2:
+				fmt.Fprintf(u.out, "\n%s %s\n", u.cyan("▎"), u.bold(u.cyan(headingText)))
+			case 3:
+				fmt.Fprintf(u.out, "%s %s\n", u.magenta("▸"), u.bold(headingText))
+			default:
+				fmt.Fprintf(u.out, "  %s\n", u.bold(headingText))
+			}
+			return
+		}
+	}
+
+	// Blockquote
+	if strings.HasPrefix(trimmed, "> ") || trimmed == ">" {
+		quoteBody := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+		fmt.Fprintf(u.out, "  %s %s\n", u.cyan("┃"), u.gray(u.renderInlineMarkdown(quoteBody)))
+		return
+	}
+
+	// Checkboxes & Bullet Lists
+	indentLen := len(line) - len(strings.TrimLeft(line, " \t"))
+	indent := strings.Repeat(" ", min(indentLen, 12))
+	switch {
+	case strings.HasPrefix(trimmed, "- [x] "), strings.HasPrefix(trimmed, "- [X] "):
+		body := u.renderInlineMarkdown(trimmed[6:])
+		fmt.Fprintf(u.out, "%s  %s %s\n", indent, u.green("✓"), body)
+	case strings.HasPrefix(trimmed, "- [ ] "):
+		body := u.renderInlineMarkdown(trimmed[6:])
+		fmt.Fprintf(u.out, "%s  %s %s\n", indent, u.gray("☐"), body)
+	case strings.HasPrefix(trimmed, "- "), strings.HasPrefix(trimmed, "* "):
+		body := u.renderInlineMarkdown(trimmed[2:])
+		fmt.Fprintf(u.out, "%s  %s %s\n", indent, u.cyan("•"), body)
+	default:
+		fmt.Fprintln(u.out, u.renderInlineMarkdown(line))
 	}
 }
 

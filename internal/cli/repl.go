@@ -30,29 +30,119 @@ func (a *App) runPrintMode(prompt string) error {
 	u := a.newUI(false)
 	var runErr error
 	var result *query.ResultMessage
+	var sp *spinner
+	if !a.config.JSON {
+		sp = startSpinner(os.Stderr, colorEnabled(os.Stderr), "Thinking…")
+	}
+	stopSP := func() {
+		if sp != nil {
+			sp.Stop()
+			sp = nil
+		}
+	}
+	ensureSP := func(msg string) {
+		if a.config.JSON {
+			return
+		}
+		if sp == nil {
+			sp = startSpinner(os.Stderr, colorEnabled(os.Stderr), msg)
+		} else {
+			sp.SetMessage(msg)
+		}
+	}
+	defer stopSP()
+
+	mdStream := newMarkdownStream(u)
+	streamedTurn := false
+	thinkingChars := 0
+
 	for event := range output {
 		switch msg := event.(type) {
 		case query.SDKMessage:
+			if msg.Type == "stream_event" {
+				if a.config.JSON {
+					continue
+				}
+				ev := sdkSystemMap(msg.Message)
+				switch ev["subtype"] {
+				case "turn_start":
+					if streamedTurn {
+						if rem := mdStream.Flush(); rem != "" {
+							fmt.Fprint(u.out, rem)
+						}
+					}
+					mdStream = newMarkdownStream(u)
+					streamedTurn = false
+					thinkingChars = 0
+					ensureSP("Thinking…")
+				case "stream_reset":
+					mdStream = newMarkdownStream(u)
+					streamedTurn = false
+					thinkingChars = 0
+					ensureSP("Retrying…")
+				case "thinking_delta":
+					thinkingChars += len([]rune(ev["text"]))
+					ensureSP(fmt.Sprintf("Thinking (%d chars)…", thinkingChars))
+				case "text_delta":
+					if delta := ev["text"]; delta != "" {
+						stopSP()
+						streamedTurn = true
+						mdStream.Feed(delta)
+						if committed := mdStream.TakeCommitted(); committed != "" {
+							fmt.Fprint(u.out, committed)
+						}
+					}
+				case "tool_running":
+					if streamedTurn {
+						if rem := mdStream.Flush(); rem != "" {
+							fmt.Fprint(u.out, rem)
+						}
+					}
+					ensureSP("Running " + ev["name"] + "…")
+				}
+				continue
+			}
 			if a.config.JSON {
 				fmt.Println(jsonLine(msg))
 				continue
 			}
 			switch msg.Type {
 			case "assistant":
+				stopSP()
 				if text := assistantTextFromAny(msg.Message); text != "" {
 					a.recordArtifactsFromAssistant(text)
-					u.assistant(text)
+					if streamedTurn {
+						if rem := mdStream.Flush(); rem != "" {
+							fmt.Fprint(u.out, rem)
+						}
+					} else {
+						u.assistant(text)
+					}
+				} else if streamedTurn {
+					if rem := mdStream.Flush(); rem != "" {
+						fmt.Fprint(u.out, rem)
+					}
 				}
+				streamedTurn = false
 			case "tool_result":
+				stopSP()
 				if a.config.Verbose {
 					if data, ok := msg.Message.(map[string]any); ok {
 						u.toolCardTo(os.Stderr, data, true)
 					}
 				}
 			case "system":
+				stopSP()
 				u.systemEvent(sdkSystemMap(msg.Message), false)
 			}
 		case query.ResultMessage:
+			stopSP()
+			if streamedTurn {
+				if rem := mdStream.Flush(); rem != "" {
+					fmt.Fprint(u.out, rem)
+				}
+				streamedTurn = false
+			}
 			if a.config.JSON {
 				fmt.Println(jsonLine(msg))
 			}
@@ -172,7 +262,7 @@ func (a *App) activeDisplay() (profile, model, endpoint string, style prompt.Sty
 }
 
 func (a *App) promptString() string {
-	label := "autotest"
+	label := "pwnterm"
 	if a.task != nil {
 		label = "task:" + a.task.ID
 	}
@@ -198,35 +288,112 @@ func (a *App) submitTurn(prompt string) {
 		return
 	}
 	sp := startSpinner(os.Stderr, u.color, "Thinking…")
+	stopSP := func() {
+		if sp != nil {
+			sp.Stop()
+			sp = nil
+		}
+	}
+	ensureSP := func(msg string) {
+		if !u.interactive {
+			return
+		}
+		if sp == nil {
+			sp = startSpinner(os.Stderr, u.color, msg)
+		} else {
+			sp.SetMessage(msg)
+		}
+	}
+	defer stopSP()
+
+	mdStream := newMarkdownStream(u)
+	streamedTurn := false
+	thinkingChars := 0
+
 	for event := range output {
-		sp.Stop()
 		switch msg := event.(type) {
 		case query.SDKMessage:
+			if msg.Type == "stream_event" {
+				ev := sdkSystemMap(msg.Message)
+				switch ev["subtype"] {
+				case "turn_start":
+					if streamedTurn {
+						if rem := mdStream.Flush(); rem != "" {
+							fmt.Fprint(u.out, rem)
+						}
+					}
+					mdStream = newMarkdownStream(u)
+					streamedTurn = false
+					thinkingChars = 0
+					ensureSP("Thinking…")
+				case "stream_reset":
+					mdStream = newMarkdownStream(u)
+					streamedTurn = false
+					thinkingChars = 0
+					ensureSP("Retrying…")
+				case "thinking_delta":
+					thinkingChars += len([]rune(ev["text"]))
+					ensureSP(fmt.Sprintf("Thinking (%d chars)…", thinkingChars))
+				case "text_delta":
+					if delta := ev["text"]; delta != "" {
+						stopSP()
+						streamedTurn = true
+						mdStream.Feed(delta)
+						if committed := mdStream.TakeCommitted(); committed != "" {
+							fmt.Fprint(u.out, committed)
+						}
+					}
+				case "tool_running":
+					if streamedTurn {
+						if rem := mdStream.Flush(); rem != "" {
+							fmt.Fprint(u.out, rem)
+						}
+					}
+					ensureSP("Running " + ev["name"] + "…")
+				}
+				continue
+			}
+			stopSP()
 			switch msg.Type {
 			case "assistant":
 				if text := assistantTextFromAny(msg.Message); text != "" {
 					a.recordArtifactsFromAssistant(text)
-					u.assistant(text)
+					if streamedTurn {
+						if rem := mdStream.Flush(); rem != "" {
+							fmt.Fprint(u.out, rem)
+						}
+					} else {
+						u.assistant(text)
+					}
+				} else if streamedTurn {
+					if rem := mdStream.Flush(); rem != "" {
+						fmt.Fprint(u.out, rem)
+					}
 				}
+				streamedTurn = false
 			case "tool_result":
 				if data, ok := msg.Message.(map[string]any); ok {
 					u.toolCard(data, false)
 				}
+				ensureSP("Thinking…")
 			case "system":
 				u.systemEvent(sdkSystemMap(msg.Message), true)
 			}
 		case query.ResultMessage:
+			stopSP()
+			if streamedTurn {
+				if rem := mdStream.Flush(); rem != "" {
+					fmt.Fprint(u.out, rem)
+				}
+				streamedTurn = false
+			}
 			if msg.IsError && msg.Subtype != "interrupted" {
 				u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg)))
 			} else if msg.Subtype != "interrupted" {
 				u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage.InputTokens, msg.Usage.OutputTokens)
 			}
 		}
-		if _, isResult := event.(query.ResultMessage); !isResult && u.interactive {
-			sp = startSpinner(os.Stderr, u.color, "Working…")
-		}
 	}
-	sp.Stop()
 }
 
 func assistantTextFromAny(message any) string {

@@ -63,6 +63,12 @@ type tuiSession struct {
 	dragActive        bool
 	dragStartCol      int
 	dragStartRow      int
+	stream            *markdownStream
+	streamedTurn      bool
+	thinkingChars     int
+	thinkingTail      string
+	thinkingStart     time.Time
+	thoughtPrinted    bool
 	cancel            context.CancelFunc
 	events            <-chan any
 	queue             []string
@@ -181,7 +187,7 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 		s.app.pickOptionHook = nil
 		s.app.asyncPromptHook = nil
 	}()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 	if s.autoOnboard && s.app.NeedsSetup() {
 		s.autoOnboard = false
@@ -298,12 +304,16 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 		case event, ok := <-events:
 			if !ok {
 				s.events = nil
+				s.flushActiveStream()
 				if s.canceling && !s.interruptedNotice {
 					s.ed.clearForOutput()
 					fmt.Fprintln(s.out, s.u.gray("■ Interrupted"))
 				}
 				s.canceling = false
 				s.busy = false
+				s.ed.liveStreamLine = ""
+				s.ed.busyStatus = ""
+				s.ed.busyDetail = ""
 				s.cancel = nil
 				s.drainQueue()
 				if s.exiting {
@@ -319,7 +329,7 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			return nil
 		case <-ticker.C:
 			if s.busy {
-				s.ed.busyFrame = (s.ed.busyFrame + 1) % len(spinnerFrames)
+				s.ed.busyFrame++
 				s.render()
 			}
 		}
@@ -609,7 +619,18 @@ func (s *tuiSession) startTurn(prompt string) {
 	s.busy = true
 	s.canceling = false
 	s.interruptedNotice = false
+	s.stream = newMarkdownStream(s.u)
+	s.streamedTurn = false
+	s.thinkingChars = 0
+	s.thinkingTail = ""
+	s.thinkingStart = time.Now()
+	s.thoughtPrinted = false
+	_, model, _, _ := s.app.activeDisplay()
 	s.ed.busyFrame = 0
+	s.ed.busyStart = time.Now()
+	s.ed.busyStatus = "Thinking…"
+	s.ed.busyDetail = model
+	s.ed.liveStreamLine = ""
 }
 
 func (s *tuiSession) drainQueue() {
@@ -623,32 +644,143 @@ func (s *tuiSession) drainQueue() {
 	}
 }
 
+func (s *tuiSession) flushActiveStream() {
+	if s.stream == nil {
+		return
+	}
+	if rem := s.stream.Flush(); rem != "" {
+		s.printAbove(func() { fmt.Fprint(s.out, rem) })
+	}
+	s.ed.liveStreamLine = ""
+}
+
+func appendThinkingTail(prev, delta string, maxRunes int) string {
+	cleaned := strings.ReplaceAll(strings.ReplaceAll(delta, "\r", " "), "\n", " ")
+	combined := prev + cleaned
+	// Collapse repeated spaces slightly for readable 1-line preview.
+	for strings.Contains(combined, "  ") {
+		combined = strings.ReplaceAll(combined, "  ", " ")
+	}
+	runes := []rune(strings.TrimLeft(combined, " "))
+	if len(runes) > maxRunes {
+		runes = runes[len(runes)-maxRunes:]
+	}
+	return string(runes)
+}
+
+func (s *tuiSession) handleStreamEvent(ev map[string]string) {
+	switch ev["subtype"] {
+	case "turn_start":
+		s.flushActiveStream()
+		s.stream = newMarkdownStream(s.u)
+		s.streamedTurn = false
+		s.thinkingChars = 0
+		s.thinkingTail = ""
+		s.thinkingStart = time.Now()
+		s.thoughtPrinted = false
+		s.ed.busyStatus = "Thinking…"
+		if m := strings.TrimSpace(ev["model"]); m != "" {
+			s.ed.busyDetail = m
+		}
+		s.ed.liveStreamLine = ""
+	case "stream_reset":
+		s.stream = newMarkdownStream(s.u)
+		s.streamedTurn = false
+		s.thinkingChars = 0
+		s.thinkingTail = ""
+		s.thoughtPrinted = false
+		s.ed.liveStreamLine = ""
+		s.ed.busyStatus = "Retrying…"
+	case "thinking_delta":
+		delta := ev["text"]
+		if delta == "" {
+			return
+		}
+		s.thinkingChars += len([]rune(delta))
+		s.thinkingTail = appendThinkingTail(s.thinkingTail, delta, 72)
+		s.ed.busyStatus = fmt.Sprintf("Thinking (%d chars)", s.thinkingChars)
+		s.ed.busyDetail = s.thinkingTail
+	case "text_delta":
+		delta := ev["text"]
+		if delta == "" {
+			return
+		}
+		if s.thinkingChars > 0 && !s.thoughtPrinted {
+			s.thoughtPrinted = true
+			dur := time.Since(s.thinkingStart)
+			s.printAbove(func() {
+				fmt.Fprintln(s.out, s.u.gray(fmt.Sprintf("  ✦ Thought for %.1fs (%d chars)", dur.Seconds(), s.thinkingChars)))
+			})
+		}
+		if s.stream == nil {
+			s.stream = newMarkdownStream(s.u)
+		}
+		s.streamedTurn = true
+		s.stream.Feed(delta)
+		if committed := s.stream.TakeCommitted(); committed != "" {
+			s.printAbove(func() { fmt.Fprint(s.out, committed) })
+		}
+		s.ed.liveStreamLine = s.stream.PendingPreview(maxInt(20, s.ed.width-6))
+		s.ed.busyStatus = "Streaming…"
+		s.ed.busyDetail = fmt.Sprintf("%d chars", s.stream.TotalChars())
+	case "tool_start":
+		s.flushActiveStream()
+		if name := strings.TrimSpace(ev["name"]); name != "" {
+			s.ed.busyStatus = "Preparing " + name + "…"
+			s.ed.busyDetail = ""
+		}
+	case "tool_running":
+		s.flushActiveStream()
+		name := strings.TrimSpace(ev["name"])
+		if name == "" {
+			name = "tool"
+		}
+		s.ed.busyStatus = "Running " + name + "…"
+		s.ed.busyDetail = ev["input"]
+	}
+}
+
 func (s *tuiSession) handleEvent(event any) {
-	s.ed.clearForOutput()
 	switch msg := event.(type) {
 	case query.SDKMessage:
 		switch msg.Type {
+		case "stream_event":
+			s.handleStreamEvent(sdkSystemMap(msg.Message))
 		case "assistant":
 			if text := assistantTextFromAny(msg.Message); text != "" {
 				s.app.recordArtifactsFromAssistant(text)
-				s.u.assistant(text)
+				if s.streamedTurn {
+					s.flushActiveStream()
+				} else {
+					s.printAbove(func() { s.u.assistant(text) })
+				}
+			} else if s.streamedTurn {
+				s.flushActiveStream()
 			}
+			s.streamedTurn = false
+			s.ed.liveStreamLine = ""
 		case "tool_result":
+			s.flushActiveStream()
 			if data, ok := msg.Message.(map[string]any); ok {
-				s.u.toolCard(data, false)
+				s.printAbove(func() { s.u.toolCard(data, false) })
 			}
 		case "system":
-			event := sdkSystemMap(msg.Message)
-			if event["subtype"] == "interrupted" {
+			s.flushActiveStream()
+			ev := sdkSystemMap(msg.Message)
+			if ev["subtype"] == "interrupted" {
 				s.interruptedNotice = true
 			}
-			s.u.systemEvent(event, true)
+			s.printAbove(func() { s.u.systemEvent(ev, true) })
 		}
 	case query.ResultMessage:
+		s.flushActiveStream()
+		s.ed.liveStreamLine = ""
 		if msg.IsError && msg.Subtype != "interrupted" {
-			s.u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg)))
+			s.printAbove(func() { s.u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg))) })
 		} else if msg.Subtype != "interrupted" {
-			s.u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage.InputTokens, msg.Usage.OutputTokens)
+			s.printAbove(func() {
+				s.u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage.InputTokens, msg.Usage.OutputTokens)
+			})
 		}
 	}
 }

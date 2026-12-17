@@ -111,8 +111,38 @@ func TestRunModelTurnStreamingAccumulatesTextToolsAndStop(t *testing.T) {
 	if result.StopReason != "end_turn" {
 		t.Fatalf("StopReason = %q, want end_turn", result.StopReason)
 	}
-	if result.Response != nil {
-		t.Fatalf("streaming Response should be nil, got %+v", result.Response)
+	if result.Response == nil || len(result.Response.Content) != 2 {
+		t.Fatalf("streaming Response should carry text + tool_use blocks, got %+v", result.Response)
+	}
+}
+
+func TestRunModelTurnStreamingAccumulatesThinkingAndUsage(t *testing.T) {
+	caller := &fakeCaller{chunks: []api.StreamChunk{
+		{Type: "thinking_delta", Text: "step 1 "},
+		{Type: "thinking_delta", Text: "step 2"},
+		{Type: "text_delta", Text: "final answer"},
+		{Type: "usage", Usage: &api.Usage{InputTokens: 42, OutputTokens: 19}},
+		{Type: "stop", StopReason: "end_turn"},
+	}}
+	var gotThinking, gotText string
+	result, err := RunModelTurn(context.Background(), caller, api.MessageRequest{Model: "deepseek-flash"}, true, TurnSink{
+		OnThinking: func(s string) { gotThinking += s },
+		OnText:     func(s string) { gotText += s },
+	})
+	if err != nil {
+		t.Fatalf("RunModelTurn err = %v", err)
+	}
+	if gotThinking != "step 1 step 2" || result.Thinking != "step 1 step 2" {
+		t.Fatalf("thinking = %q / %q", gotThinking, result.Thinking)
+	}
+	if gotText != "final answer" || result.Text != "final answer" {
+		t.Fatalf("text = %q / %q", gotText, result.Text)
+	}
+	if result.Response == nil || result.Response.Usage.InputTokens != 42 || result.Response.Usage.OutputTokens != 19 {
+		t.Fatalf("response usage = %+v", result.Response)
+	}
+	if len(result.Response.Content) != 2 || result.Response.Content[0].Type != "thinking" {
+		t.Fatalf("response content = %+v", result.Response.Content)
 	}
 }
 

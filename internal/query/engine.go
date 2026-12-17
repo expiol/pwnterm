@@ -71,6 +71,8 @@ type QueryEngineConfig struct {
 	RetryPolicy RetryPolicy
 	// RetrySleep can be overridden in tests; default sleeps with context.
 	RetrySleep func(context.Context, time.Duration) error
+	// Streaming enables live SSE token/thinking streaming and TurnSink events.
+	Streaming bool
 }
 
 // ModelTarget is one provider profile endpoint in the fallback chain.
@@ -258,9 +260,50 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 
 // runModelTurnWithResilience calls the active model target with pi-style
 // automatic retry and optional profile fallback.
+func (e *QueryEngine) makeStreamSink(output chan<- any) agentloop.TurnSink {
+	if !e.config.Streaming || output == nil {
+		return agentloop.TurnSink{}
+	}
+	return agentloop.TurnSink{
+		OnThinking: func(text string) {
+			e.emitStreamEvent(output, map[string]string{
+				"subtype": "thinking_delta",
+				"text":    text,
+			})
+		},
+		OnText: func(text string) {
+			e.emitStreamEvent(output, map[string]string{
+				"subtype": "text_delta",
+				"text":    text,
+			})
+		},
+		OnToolCall: func(block api.ContentBlock) {
+			e.emitStreamEvent(output, map[string]string{
+				"subtype": "tool_start",
+				"name":    block.Name,
+			})
+		},
+	}
+}
+
+func (e *QueryEngine) emitStreamEvent(output chan<- any, payload map[string]string) {
+	if !e.config.Streaming || output == nil {
+		return
+	}
+	output <- SDKMessage{
+		Type:      "stream_event",
+		Message:   payload,
+		SessionID: e.sessionID,
+		UUID:      utils.GenerateUUID(),
+		Timestamp: time.Now().UnixMilli(),
+	}
+}
+
 func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.MessageRequest, output chan<- any) (agentloop.TurnResult, error) {
+	sink := e.makeStreamSink(output)
 	if len(e.targets) == 0 {
-		return agentloop.RunModelTurn(ctx, e.caller, req, false, agentloop.TurnSink{})
+		e.emitStreamEvent(output, map[string]string{"subtype": "turn_start", "model": req.Model})
+		return agentloop.RunModelTurn(ctx, e.caller, req, e.config.Streaming, sink)
 	}
 	start := e.currentTargetIndex()
 	var lastErr error
@@ -276,6 +319,7 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 				prev = e.targets[ti-1]
 			}
 			e.setActiveTarget(ti)
+			e.emitStreamEvent(output, map[string]string{"subtype": "stream_reset"})
 			e.emitSystem(output, map[string]string{
 				"subtype":      "model_fallback",
 				"from_profile": prev.ProfileName,
@@ -287,9 +331,13 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 		}
 		attempts := 0
 		for {
+			if attempts > 0 {
+				e.emitStreamEvent(output, map[string]string{"subtype": "stream_reset"})
+			}
+			e.emitStreamEvent(output, map[string]string{"subtype": "turn_start", "model": target.Model})
 			reqCopy := req
 			reqCopy.Model = target.Model
-			result, err := agentloop.RunModelTurn(ctx, target.Caller, reqCopy, false, agentloop.TurnSink{})
+			result, err := agentloop.RunModelTurn(ctx, target.Caller, reqCopy, e.config.Streaming, sink)
 			if err == nil {
 				if attempts > 0 {
 					e.emitSystem(output, map[string]string{
@@ -839,6 +887,26 @@ func (e *QueryEngine) convertToolsForAPI(ctx context.Context) []api.ToolDefiniti
 
 // runToolUseBatch delegates tool calls to the shared services executor.
 func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentBlock, output chan<- any) []types.Message {
+	if len(blocks) > 0 {
+		names := make([]string, 0, len(blocks))
+		for _, b := range blocks {
+			if b.Name != "" {
+				names = append(names, b.Name)
+			}
+		}
+		preview := ""
+		if len(blocks[0].Input) > 0 {
+			preview = strings.TrimSpace(string(blocks[0].Input))
+			if len(preview) > 120 {
+				preview = preview[:120] + "…"
+			}
+		}
+		e.emitStreamEvent(output, map[string]string{
+			"subtype": "tool_running",
+			"name":    strings.Join(names, ", "),
+			"input":   preview,
+		})
+	}
 	toolBlocks := make([]services.ToolUseBlock, 0, len(blocks))
 	for _, block := range blocks {
 		toolBlocks = append(toolBlocks, services.ToolUseBlock{
