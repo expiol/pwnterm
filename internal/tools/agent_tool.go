@@ -9,11 +9,22 @@ import (
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // =============================================================================
 // Agent Tool
 // =============================================================================
+
+// AgentRunRequest identifies one delegated run. Every sub-agent is the same
+// general-purpose agent; background/foreground and issue linkage are run
+// parameters, not agent types.
+type AgentRunRequest struct {
+	ID          string
+	Description string
+	Background  bool
+	TaskID      string
+}
 
 // AgentRunner executes a sub-agent prompt to completion and returns the final
 // assistant text. It is injected by the host CLI app so
@@ -21,7 +32,7 @@ import (
 // settings, or a QueryEngine. The runner is responsible for building a filtered
 // tool set for the sub-agent (typically via Registry.FilterToolsForAgent) so
 // that sub-agents cannot recursively spawn further agents.
-type AgentRunner func(ctx context.Context, agentType, prompt string) (string, error)
+type AgentRunner func(ctx context.Context, run AgentRunRequest, prompt string) (string, error)
 
 // AgentTool spawns and manages sub-agents. Foreground calls run synchronously
 // and return the sub-agent's final output to the parent. Background calls are
@@ -58,7 +69,7 @@ func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
 	return &AgentTool{
 		BaseTool: &BaseTool{
 			name:        constants.ToolAgent,
-			description: "Spawn a sub-agent to handle a complex, multi-step task autonomously. The sub-agent has its own context window and access to read, search, and execution tools, and returns a single consolidated result. Use this to delegate focused investigation or work without consuming the main conversation's context.",
+			description: "Spawn a general-purpose sub-agent to handle a complex, multi-step task autonomously. The sub-agent has its own context window, shares the session's connected tools (including MCP), and returns a single consolidated result. Use this to delegate focused investigation or work without consuming the main conversation's context. Sub-agents cannot spawn further agents or ask the operator questions.",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
 				Properties: map[string]map[string]any{
@@ -69,10 +80,6 @@ func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
 					"prompt": {
 						"type":        "string",
 						"description": "The task for the agent to perform",
-					},
-					"subagent_type": {
-						"type":        "string",
-						"description": "The type of specialized agent to use for this task",
 					},
 					"run_in_background": {
 						"type":        "boolean",
@@ -92,7 +99,6 @@ func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
 type agentToolInput struct {
 	Description     string `json:"description"`
 	Prompt          string `json:"prompt"`
-	SubagentType    string `json:"subagent_type,omitempty"`
 	RunInBackground bool   `json:"run_in_background,omitempty"`
 }
 
@@ -118,16 +124,17 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		}, nil
 	}
 
-	agentType := strings.TrimSpace(input.SubagentType)
-	if agentType == "" {
-		agentType = "general-agent"
+	agentPrompt := buildSubAgentPrompt(input)
+	runRequest := AgentRunRequest{
+		ID:          utils.GeneratePrefixedID("arun_"),
+		Description: strings.TrimSpace(input.Description),
+		Background:  input.RunInBackground,
 	}
-	agentPrompt := buildSubAgentPrompt(input, agentType)
 
 	// Background execution: track through the task manager and return the task
 	// ID immediately so the parent can continue working.
 	if input.RunInBackground && t.manager != nil {
-		task, err := t.manager.SpawnLocalAgent(ctx, agentPrompt, agentType, input.Description, true)
+		task, err := t.manager.SpawnLocalAgent(ctx, agentPrompt, "general-agent", input.Description, true)
 		if err != nil {
 			return &types.ToolResult{
 				Error:     fmt.Errorf("failed to spawn background agent: %w", err),
@@ -140,12 +147,13 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		// app-lifetime context so shutdown can cancel it.
 		runner := t.runner
 		prompt := agentPrompt
+		runRequest.TaskID = task.ID
 		if startErr := t.manager.StartExecutionWithNotification(t.backgroundContext(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
-			result, runErr := runner(execCtx, agentType, prompt)
+			result, runErr := runner(execCtx, runRequest, prompt)
 			if runErr != nil {
 				return "", runErr
 			}
-			return validateAgentOutput(result)
+			return ValidateAgentOutput(result)
 		}); startErr != nil {
 			return &types.ToolResult{
 				Error:     fmt.Errorf("failed to start background agent: %w", startErr),
@@ -159,14 +167,14 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	}
 
 	// Foreground execution: run synchronously and return the sub-agent result.
-	result, err := t.runner(ctx, agentType, agentPrompt)
+	result, err := t.runner(ctx, runRequest, agentPrompt)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("agent execution failed: %w", err),
 			ToolUseID: agentToolUseID(toolCtx),
 		}, nil
 	}
-	result, err = validateAgentOutput(result)
+	result, err = ValidateAgentOutput(result)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     err,
@@ -203,20 +211,14 @@ func agentToolUseID(toolCtx *types.ToolContext) string {
 	return toolCtx.ToolUseId
 }
 
-func buildSubAgentPrompt(input agentToolInput, agentType string) string {
+func buildSubAgentPrompt(input agentToolInput) string {
 	var b strings.Builder
 	description := strings.TrimSpace(input.Description)
-	agentType = strings.TrimSpace(agentType)
 
 	b.WriteString("You are a delegated sub-agent. Complete the task autonomously and return a substantive final report.\n")
 	if description != "" {
 		b.WriteString("\nTask: ")
 		b.WriteString(description)
-		b.WriteString("\n")
-	}
-	if agentType != "" {
-		b.WriteString("Agent type: ")
-		b.WriteString(agentType)
 		b.WriteString("\n")
 	}
 	b.WriteString("\nOriginal request:\n")
@@ -229,7 +231,9 @@ func buildSubAgentPrompt(input agentToolInput, agentType string) string {
 	return b.String()
 }
 
-func validateAgentOutput(output string) (string, error) {
+// ValidateAgentOutput rejects empty and boilerplate-only sub-agent results so
+// they cannot masquerade as a completed delegated run.
+func ValidateAgentOutput(output string) (string, error) {
 	text := strings.TrimSpace(output)
 	if text == "" {
 		return "", fmt.Errorf("sub-agent returned no output")

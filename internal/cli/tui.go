@@ -16,6 +16,7 @@ import (
 	"github.com/expiol/pwnterm/internal/egress"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/query"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // crlfWriter translates bare LF to CRLF while the terminal is in raw mode
@@ -82,6 +83,7 @@ type tuiSession struct {
 	proxyAlerts       chan proxyDisconnectAlert
 	remoteInputs      chan remoteInputMsg
 	remoteApprovals   chan string
+	agentEvents       chan types.AgentRun
 	liveStreamID      string
 	liveThinkID       string
 	liveStreamed      bool
@@ -190,6 +192,16 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 	s.proxyAlerts = make(chan proxyDisconnectAlert, 4)
 	s.remoteInputs = make(chan remoteInputMsg, 16)
 	s.remoteApprovals = make(chan string, 4)
+	s.agentEvents = make(chan types.AgentRun, 32)
+	var unsubAgentRuns func()
+	if s.app.agentRuns != nil {
+		unsubAgentRuns = s.app.agentRuns.Subscribe(func(run types.AgentRun) {
+			select {
+			case s.agentEvents <- run:
+			default:
+			}
+		})
+	}
 	s.app.webMu.Lock()
 	s.app.remoteInputCh = s.remoteInputs
 	s.app.remoteApprovalCh = s.remoteApprovals
@@ -231,6 +243,9 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 		s.app.proxyAlertMu.Lock()
 		s.app.proxyDisconnectHook = nil
 		s.app.proxyAlertMu.Unlock()
+		if unsubAgentRuns != nil {
+			unsubAgentRuns()
+		}
 		s.app.webMu.Lock()
 		if s.app.remoteInputCh == s.remoteInputs {
 			s.app.remoteInputCh = nil
@@ -352,6 +367,10 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			s.render()
 		case req := <-s.promptReqs:
 			s.handlePromptRequest(req)
+			s.render()
+			continue
+		case run := <-s.agentEvents:
+			s.handleAgentRunEvent(run)
 			s.render()
 			continue
 		case rmsg := <-s.remoteInputs:
@@ -872,6 +891,33 @@ func (s *tuiSession) handleStreamEvent(ev map[string]string) {
 		s.ed.busyStatus = "Running " + name + "…"
 		s.ed.busyDetail = ev["input"]
 	}
+}
+
+// handleAgentRunEvent keeps sub-agent progress visible without ever taking
+// over the composer. Foreground runs update the existing spinner; background
+// runs only flash a non-blocking notice when they reach a terminal state.
+func (s *tuiSession) handleAgentRunEvent(run types.AgentRun) {
+	if run.Background {
+		switch run.Status {
+		case types.AgentRunCompleted:
+			s.ed.setFlash("🤖 agent finished · "+truncateRunes(run.Title, 42), 6*time.Second)
+		case types.AgentRunFailed, types.AgentRunCancelled:
+			s.ed.setFlash("🤖 agent "+string(run.Status)+" · "+truncateRunes(run.Title, 38), 6*time.Second)
+		}
+		return
+	}
+	if !s.busy || run.Status != types.AgentRunRunning {
+		return
+	}
+	detail := strings.TrimSpace(run.CurrentTool)
+	if detail == "" {
+		detail = "working"
+	}
+	if run.ToolUseCount > 0 {
+		detail = fmt.Sprintf("%s · %d tools", detail, run.ToolUseCount)
+	}
+	s.ed.busyStatus = "Agent · " + truncateRunes(run.Title, 32)
+	s.ed.busyDetail = detail
 }
 
 func (s *tuiSession) handleEvent(event any) {

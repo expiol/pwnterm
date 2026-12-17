@@ -955,7 +955,7 @@ func requestToolNames(body map[string]any) []string {
 func TestCLIEndToEndSubAgentDelegationAndPlanMode(t *testing.T) {
 	home := t.TempDir()
 
-	const subagentMarker = "You are a focused red-team sub-agent"
+	const subagentMarker = "general-purpose delegated sub-agent"
 	model := newMockModel(t, func(call int, body map[string]any) mockReply {
 		system := requestSystem(body)
 		if strings.Contains(system, subagentMarker) {
@@ -965,11 +965,14 @@ func TestCLIEndToEndSubAgentDelegationAndPlanMode(t *testing.T) {
 					t.Errorf("sub-agent tool surface unexpectedly exposes Agent")
 				}
 			}
+			if strings.Contains(system, "configure_runtime") || strings.Contains(system, "configure_engagement") {
+				t.Errorf("sub-agent prompt leaked main-session management instructions")
+			}
 			return mockReply{text: "Sub-agent report: inspected example.com DNS records and found two A records; evidence saved."}
 		}
 		switch call {
 		case 1:
-			return mockReply{toolCalls: []mockToolCall{{name: "Agent", arguments: `{"description":"DNS inspection","prompt":"Inspect DNS records for example.com and report evidence.","subagent_type":"general-agent"}`}}}
+			return mockReply{toolCalls: []mockToolCall{{name: "Agent", arguments: `{"description":"DNS inspection","prompt":"Inspect DNS records for example.com and report evidence."}`}}}
 		default:
 			return mockReply{text: "Parent received the sub-agent report and finished."}
 		}

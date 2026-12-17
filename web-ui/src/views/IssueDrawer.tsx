@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { getApiBase } from "../api";
-import type { BoardColumn, Hypothesis, TaskComment, TaskDetailResponse } from "../types";
+import type { AgentRun, BoardColumn, Hypothesis, LiveTurnEntry, TaskComment, TaskDetailResponse } from "../types";
 import { COL_LABELS, COLUMNS } from "../lib/i18n";
 import { cx, fullTime, statusTone, timeAgo } from "../lib/format";
 import { issueRef, useWorkspace } from "../lib/workspace";
@@ -20,17 +20,38 @@ import {
   type Tone,
 } from "../components/ui";
 import { CliComposer } from "./CliView";
+import { AgentRunList, runMatchesIssue } from "./AgentRuns";
 import { FindingDetail } from "./FindingDetail";
 import { LiveEntry } from "./LiveEntry";
 
-type DrawerTab = "activity" | "assets" | "findings" | "graph" | "cli";
+type DrawerTab = "activity" | "assets" | "findings" | "graph" | "agents" | "cli";
 
 export function IssueDrawer() {
-  const { t, lang, activeIssueKey, issueDetail: d, issueError, closeIssue, moveIssue, runIssueOnCLI, refreshAll } =
-    useWorkspace();
+  const {
+    t,
+    lang,
+    board,
+    allAgentRuns,
+    activeIssueKey,
+    issueDetail: d,
+    issueError,
+    closeIssue,
+    moveIssue,
+    runIssueOnCLI,
+    refreshAll,
+  } = useWorkspace();
   const [tab, setTab] = useState<DrawerTab>("activity");
 
   const key = d ? issueRef(d.task) : activeIssueKey;
+  const allEntries: LiveTurnEntry[] = (board?.cliSnapshots || []).flatMap((snap) => snap.transcript || []);
+  const issueRuns: AgentRun[] = d ? allAgentRuns.filter((run) => runMatchesIssue(run, issueRef(d.task), d.task.id)) : [];
+  const issueEntries = d
+    ? allEntries.filter(
+        (entry) =>
+          (!!entry.issueKey && entry.issueKey === issueRef(d.task)) ||
+          (!!entry.taskId && (entry.taskId === d.task.id || entry.taskId === issueRef(d.task)))
+      )
+    : [];
 
   return (
     <Drawer label={`${key} ${d?.task.name || ""}`} onClose={closeIssue}>
@@ -117,6 +138,7 @@ export function IssueDrawer() {
               { key: "assets", label: t("资产", "Assets"), count: d.assets.length },
               { key: "findings", label: t("漏洞", "Findings"), count: d.findings.length },
               { key: "graph", label: t("攻击树", "Attack tree"), count: d.hypotheses.length },
+              { key: "agents", label: t("子 Agent", "Agents"), count: issueRuns.length },
               { key: "cli", label: "CLI" },
             ]}
           />
@@ -126,7 +148,8 @@ export function IssueDrawer() {
               {tab === "assets" && <AssetsTab d={d} />}
               {tab === "findings" && <FindingsTab d={d} />}
               {tab === "graph" && <GraphTab d={d} />}
-              {tab === "cli" && <CliTab issueKey={key} />}
+              {tab === "agents" && <AgentsTab runs={issueRuns} entries={issueEntries} />}
+              {tab === "cli" && <CliTab issueKey={key} taskId={d.task.id} />}
             </TabPanel>
           </div>
         </>
@@ -438,9 +461,28 @@ function GraphTab({ d }: { d: TaskDetailResponse }) {
   );
 }
 
-function CliTab({ issueKey }: { issueKey: string }) {
+function AgentsTab({ runs, entries }: { runs: AgentRun[]; entries: LiveTurnEntry[] }) {
+  const { t } = useWorkspace();
+  if (runs.length === 0) {
+    return <EmptyState compact icon="sparkle" title={t("暂无子 Agent 运行", "No agent runs yet")} />;
+  }
+  return (
+    <div className="tab-stack">
+      <AgentRunList runs={runs} entries={entries} maxSteps={20} />
+    </div>
+  );
+}
+
+function CliTab({ issueKey, taskId }: { issueKey: string; taskId: string }) {
   const { t, activeSnap } = useWorkspace();
-  const entries = (activeSnap?.transcript || []).slice(-25);
+  const entries = (activeSnap?.transcript || [])
+    .filter(
+      (entry) =>
+        !entry.agentRunId &&
+        ((!!entry.issueKey && entry.issueKey === issueKey) ||
+          (!!entry.taskId && (entry.taskId === taskId || entry.taskId === issueKey)))
+    )
+    .slice(-25);
   return (
     <div className="tab-stack">
       <CliComposer fixedTask={issueKey} />

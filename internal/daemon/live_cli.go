@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // LiveTurnEntry records one visible item in the interactive CLI session stream
@@ -20,6 +22,9 @@ type LiveTurnEntry struct {
 	DurationMs int64     `json:"durationMs,omitempty"`
 	IsError    bool      `json:"isError,omitempty"`
 	Streaming  bool      `json:"streaming,omitempty"`
+	AgentRunID string    `json:"agentRunId,omitempty"`
+	AgentName  string    `json:"agentName,omitempty"`
+	Depth      int       `json:"depth,omitempty"`
 	TaskID     string    `json:"taskId,omitempty"`
 	IssueKey   string    `json:"issueKey,omitempty"`
 	Timestamp  time.Time `json:"timestamp"`
@@ -55,6 +60,7 @@ type CLISnapshot struct {
 	ActiveIssueKey string                 `json:"activeIssueKey,omitempty"`
 	ProxyStatus    string                 `json:"proxyStatus,omitempty"`
 	PendingPrompt  *PendingApprovalPrompt `json:"pendingPrompt,omitempty"`
+	AgentRuns      []types.AgentRun       `json:"agentRuns,omitempty"`
 	Transcript     []LiveTurnEntry        `json:"transcript,omitempty"`
 	UpdatedAt      time.Time              `json:"updatedAt"`
 }
@@ -68,6 +74,7 @@ type LiveCLIEvent struct {
 	Field     string                 `json:"field,omitempty"` // text | thinking
 	Delta     string                 `json:"delta,omitempty"`
 	Approval  *PendingApprovalPrompt `json:"approval,omitempty"`
+	AgentRun  *types.AgentRun        `json:"agentRun,omitempty"`
 	Snapshot  *CLISnapshot           `json:"snapshot,omitempty"`
 	Timestamp time.Time              `json:"timestamp"`
 }
@@ -251,6 +258,14 @@ func (b *LiveTranscriptBuffer) SetPendingApproval(p *PendingApprovalPrompt) {
 	} else {
 		b.emit(LiveCLIEvent{Kind: "cli_approval_resolved"})
 	}
+}
+
+// PublishAgentRun mirrors a live sub-agent run update to local /remote and
+// hub subscribers. The run's current list is included in Snapshot(), so the
+// event itself only carries the changed run.
+func (b *LiveTranscriptBuffer) PublishAgentRun(run types.AgentRun) {
+	cp := run
+	b.emit(LiveCLIEvent{Kind: "cli_agent_run", AgentRun: &cp})
 }
 
 func (b *LiveTranscriptBuffer) State() (entries []LiveTurnEntry, pending *PendingApprovalPrompt, busy bool, queued int) {

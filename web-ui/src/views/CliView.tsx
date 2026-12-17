@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
 import { EmptyState, ErrorState, Pill, Skeleton } from "../components/ui";
+import { AgentRunList } from "./AgentRuns";
 import { ApprovalBanners } from "./ApprovalBanners";
 import { LiveEntry } from "./LiveEntry";
 
@@ -65,6 +66,8 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
   const streamRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const transcript = activeSnap?.transcript || [];
+  const parentTranscript = transcript.filter((entry) => !entry.agentRunId);
+  const agentRuns = activeSnap?.agentRuns || [];
   const lastText = transcript[transcript.length - 1]?.text?.length ?? 0;
 
   useEffect(() => {
@@ -145,6 +148,10 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
             )}
           </div>
 
+          {agentRuns.length > 0 && (
+            <AgentRunList runs={agentRuns.slice(0, 8)} entries={transcript} />
+          )}
+
           <div
             className="cli-stream"
             ref={streamRef}
@@ -154,10 +161,10 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
             }}
             aria-live="polite"
           >
-            {transcript.length === 0 ? (
+            {parentTranscript.length === 0 ? (
               <EmptyState compact icon="terminal" title={t("就绪", "Ready")} hint={t("发送一条指令开始。", "Send an instruction to start.")} />
             ) : (
-              transcript.map((entry) => <LiveEntry key={entry.id} entry={entry} />)
+              parentTranscript.map((entry) => <LiveEntry key={entry.id} entry={entry} />)
             )}
           </div>
 

@@ -393,6 +393,3 @@ Loop discipline:
 - On failure, diagnose and continue with a corrective action instead of summarizing early.
 - Finish only with concrete evidence. If a stop guard returns you to the loop, continue from the latest evidence.`
 }
-
-// SubAgentPrompt is the default prompt for delegated sub-agents.
-const SubAgentPrompt = "You are a focused red-team sub-agent for PwnTerm. Given the task, use the available tools to complete it fully. When finished, return a concise report of what was done, the evidence collected and any key findings; the caller relays only the essentials."

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, AuthError, exchangeHashTokenIfPresent, getApiBase, setApiBase } from "../api";
 import type {
+  AgentRun,
   Approval,
   BoardColumn,
   BoardResponse,
@@ -59,12 +60,24 @@ function applyCliEvent(prev: BoardResponse, msg: any): BoardResponse {
     snap.pendingPrompt = msg.approval;
   } else if (msg.kind === "cli_approval_resolved") {
     snap.pendingPrompt = undefined;
+  } else if (msg.kind === "cli_agent_run" && msg.agentRun) {
+    const runs: AgentRun[] = [...(snap.agentRuns || [])];
+    const i = runs.findIndex((run) => run.id === msg.agentRun.id);
+    if (i >= 0) runs[i] = msg.agentRun;
+    else runs.unshift(msg.agentRun);
+    snap.agentRuns = runs;
   }
   snaps[idx] = snap;
   return { ...prev, cliSnapshots: snaps };
 }
 
-const CLI_EVENTS = new Set(["cli_delta", "cli_entry_upsert", "cli_approval_prompt", "cli_approval_resolved"]);
+const CLI_EVENTS = new Set([
+  "cli_delta",
+  "cli_entry_upsert",
+  "cli_approval_prompt",
+  "cli_approval_resolved",
+  "cli_agent_run",
+]);
 
 function useDebounced<V>(value: V, ms: number): V {
   const [v, setV] = useState(value);
@@ -227,6 +240,14 @@ function useWorkspaceState() {
     const snaps = board?.cliSnapshots || [];
     return snaps.find((s) => s.runtimeId === selectedRuntimeId) || snaps[0];
   }, [board, selectedRuntimeId]);
+
+  const allAgentRuns = useMemo<AgentRun[]>(
+    () =>
+      (board?.cliSnapshots || []).flatMap((snap) =>
+        (snap.agentRuns || []).map((run) => ({ ...run, runtimeId: run.runtimeId || snap.runtimeId }))
+      ),
+    [board]
+  );
 
   const openIssue = useCallback((key: string) => {
     setIssueDetail((d) => (d && issueRef(d.task) === key ? d : null));
@@ -414,6 +435,7 @@ function useWorkspaceState() {
     selectedRuntimeId,
     setSelectedRuntimeId,
     activeSnap,
+    allAgentRuns,
     activeIssueKey,
     issueDetail,
     issueError,

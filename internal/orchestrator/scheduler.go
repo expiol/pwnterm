@@ -724,7 +724,7 @@ func (s *Scheduler) buildWorkerTools(sessionID, taskID string) []types.Tool {
 			reg.Register(extra)
 		}
 	}
-	return reg.FilterToolsForAgent("worker")
+	return reg.FilterToolsForAgent()
 }
 
 func (s *Scheduler) renderLiveSituation(ctx context.Context, taskID string) string {

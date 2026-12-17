@@ -29,10 +29,17 @@ type QueryEngineConfig struct {
 	Tools []types.Tool
 	// ToolsFunc, when non-nil, dynamically resolves the active toolset on every
 	// turn step so mid-turn engagement binding unlocks workbench tools immediately.
-	ToolsFunc          func() []types.Tool
-	Commands           []types.Command
-	CanUseTool         types.CanUseToolFunc
-	OnToolCall         func(ToolCallEvent)
+	ToolsFunc  func() []types.Tool
+	Commands   []types.Command
+	CanUseTool types.CanUseToolFunc
+	OnToolCall func(ToolCallEvent)
+	// OnStreamEvent receives every stream event (tool start/running, token
+	// deltas) even when the caller drains the engine through RunToCompletion.
+	// It lets a host observe sub-agent activity without consuming the SDK
+	// event channel itself.
+	OnStreamEvent func(map[string]string)
+	// OnUsage reports cumulative usage after each model turn.
+	OnUsage            func(Usage)
 	GetAppState        func() *types.AppState
 	InitialMessages    []types.Message
 	ReadFileCache      types.FileStateCache
@@ -300,15 +307,27 @@ func (e *QueryEngine) makeStreamSink(output chan<- any) agentloop.TurnSink {
 			})
 		},
 		OnToolCall: func(block api.ContentBlock) {
+			preview := ""
+			if len(block.Input) > 0 {
+				preview = strings.TrimSpace(string(block.Input))
+				if len(preview) > 200 {
+					preview = preview[:200] + "…"
+				}
+			}
 			e.emitStreamEvent(output, map[string]string{
-				"subtype": "tool_start",
-				"name":    block.Name,
+				"subtype":     "tool_start",
+				"name":        block.Name,
+				"tool_use_id": block.ID,
+				"input":       preview,
 			})
 		},
 	}
 }
 
 func (e *QueryEngine) emitStreamEvent(output chan<- any, payload map[string]string) {
+	if e.config.OnStreamEvent != nil {
+		e.config.OnStreamEvent(payload)
+	}
 	if !e.config.Streaming || output == nil {
 		return
 	}
@@ -577,6 +596,9 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			response.Usage.CacheCreationInputTokens,
 			response.Usage.CacheReadInputTokens,
 		)
+		if e.config.OnUsage != nil {
+			e.config.OnUsage(e.getUsage())
+		}
 
 		// Create assistant message
 		assistantMsg := types.Message{
