@@ -1,6 +1,6 @@
 # PwnTerm
 
-**The red-team agent for your terminal. Local SQLite attack graph, multi-role auth replay, fail-closed proxy pinning, and an opt-in `/remote` Security Kanban & Evidence Vault — in one static Go binary.**
+**The red-team agent for your terminal. Local SQLite attack graph, multi-role auth replay, fail-closed proxy pinning, and an opt-in `/remote` Security Board & Evidence Vault — in one static Go binary.**
 
 [pwnterm.sh](https://pwnterm.sh) · [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -31,7 +31,7 @@ On first launch, PwnTerm opens the model picker — connect DeepSeek, Claude, Op
 - **Multi-Role Auth Replay** — replay a request across `admin`, `user_b`, and `unauth` in one call (`traffic_replay_matrix`) to verify BOLA/IDOR via status, byte, and JSON diffs.
 - **Scanner Distillers** — `subfinder`, `httpx`, `naabu`, and `nuclei` outputs become structured graph assets while bulky raw output is archived out of context.
 - **Fail-Closed Proxy Pinning** — lock all tools, subprocesses, interactive sessions, and MCP servers (plus optional LLM API traffic) to a `socks5` / `socks5h` / `http` / `https` tunnel with remote DNS. If the tunnel drops, active sockets sever, subprocesses stop, scratch files wipe, and direct egress stays locked.
-- **Opt-In `/remote` Kanban, Asset Map & Evidence Vault** — zero listening ports and zero frontend bloat in normal CLI mode. When you run `/remote`, PwnTerm lazily fetches and SHA-256 verifies its Web workspace (`~/.pwnterm/web/`): track sequential `PWN-1`, `PWN-2` issues and sub-tasks across a 7-column board with automatic milestone reports, inspect live **Assets & Attack Surface**, audit **Findings & Raw HTTP Request/Response Evidence Chains**, and steer or approve (`[y/N/a]`) the live CLI remotely.
+- **Opt-In `/remote` Board, Asset Map & Evidence Vault** — zero listening ports and zero frontend bloat in normal CLI mode. When you run `/remote`, PwnTerm lazily fetches and SHA-256 verifies its Web workspace (`~/.pwnterm/web/`): track sequential `PWN-1`, `PWN-2` issues and sub-tasks across a 7-column board with automatic milestone reports, inspect live **Assets & Attack Surface**, audit **Findings & Raw HTTP Request/Response Evidence Chains**, and steer or approve (`[y/N/a]`) the live CLI remotely.
 - **Self-Hosted Cloud Hub (`pwnterm hub`)** — run your own TLS 1.3 control plane on any VPS (or tell PwnTerm your SSH host in plain language to auto-deploy it). Local and remote `pwnterm` CLIs connect outbound over encrypted reverse WebSockets (`pwn_rt_...` tokens + optional cert fingerprint pinning) with no inbound ports on your operator machine.
 
 ## Optional Shortcuts
@@ -40,7 +40,7 @@ Everything works via natural language; type `/` anytime if you prefer visual pic
 
 - `/model` — switch providers, API keys, or custom OpenAI/Anthropic gateways (auto-discovers `/models`)
 - `/proxy` — pin, inspect, reconnect, or clear an outbound SOCKS5/HTTP proxy and toggle LLM routing
-- `/remote` — open the local Kanban & Evidence workspace, pair a phone over TLS 1.3 QR, or link/deploy a `pwnterm hub` cloud server
+- `/remote` — open the local Board & Evidence workspace, pair a phone over TLS 1.3 QR, or link/deploy a `pwnterm hub` cloud server
 - `/board` / `/report` — view the live `PWN-N` situation board or export Markdown/HTML/ZIP evidence bundles
 
 For CI or one-shot scripts: `pwnterm -p "Check exposed endpoints and headers on https://staging.example.com"` (or `--proxy socks5h://127.0.0.1:1080`).
