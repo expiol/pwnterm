@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { BoardColumn } from "./types";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { Drawer } from "./components/Overlay";
 import { ToastProvider } from "./components/Toast";
+import { ErrorState } from "./components/ui";
 import { useTheme } from "./lib/theme";
 import { useWorkspace, WorkspaceProvider } from "./lib/workspace";
 import { Sidebar, type NavKey } from "./shell/Sidebar";
@@ -38,7 +41,7 @@ function Root() {
 
 function Shell() {
   const ws = useWorkspace();
-  const { t, activeIssueKey } = ws;
+  const { t, activeIssueKey, closeIssue } = ws;
   const theme = useTheme();
   const [nav, setNav] = useState<NavKey>("board");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -117,18 +120,43 @@ function Shell() {
           searchPlaceholder={placeholders[nav]}
         />
         <main id="main" className="page-body" tabIndex={-1}>
+          <ErrorBoundary resetKey={nav} fallback={(e, reset) => <Crash error={e} onRetry={reset} />}>
           {nav === "board" && <BoardView onNewIssue={(col) => setNewIssueCol(col || "todo")} />}
           {nav === "assets" && <AssetsView />}
           {nav === "findings" && <FindingsView />}
           {nav === "evidence" && <EvidenceView />}
           {nav === "cli" && <CliView onConnect={() => setShowRuntimes(true)} />}
           {nav === "traffic" && <TrafficView />}
+          </ErrorBoundary>
         </main>
       </div>
 
-      {activeIssueKey && <IssueDrawer />}
+      {activeIssueKey && (
+        <ErrorBoundary
+          resetKey={activeIssueKey}
+          fallback={(e, reset) => (
+            <Drawer label={activeIssueKey} onClose={closeIssue}>
+              <Crash error={e} onRetry={reset} />
+            </Drawer>
+          )}
+        >
+          <IssueDrawer />
+        </ErrorBoundary>
+      )}
       {newIssueCol && <NewIssueModal initialCol={newIssueCol} onClose={() => setNewIssueCol(null)} />}
       {showRuntimes && <RuntimeModal onClose={() => setShowRuntimes(false)} />}
     </div>
+  );
+}
+
+function Crash({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  const { t } = useWorkspace();
+  return (
+    <ErrorState
+      title={t("这部分显示出错了", "This part failed to render")}
+      message={error.message || String(error)}
+      onRetry={onRetry}
+      retryLabel={t("重试", "Retry")}
+    />
   );
 }
