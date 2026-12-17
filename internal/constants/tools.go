@@ -103,17 +103,12 @@ var AsyncAgentAllowedTools = map[string]bool{
 	"list_assets":          true,
 	"record_fact":          true,
 	"goal_met":             true,
-	"add_intent":           true,
-	"update_intent":        true,
 	"record_retest":        true,
 	"list_untested_assets": true,
 	"http_request":         true,
 	"add_task_scope":       true,
-	// Tool catalog tools for AI-assisted adapter selection.
-	"list_tool_catalog":   true,
-	"search_tool_catalog": true,
-	"get_tool_pack":       true,
-	"install_tool_pack":   true,
+	// Unified tool catalog for AI-assisted adapter selection.
+	"tool_catalog": true,
 	// v4 Security Workbench & Persistent Session tools.
 	"upsert_identity":       true,
 	"list_identities":       true,

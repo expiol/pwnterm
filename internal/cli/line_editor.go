@@ -41,12 +41,20 @@ const (
 	keyPaste
 	keyAltUp
 	keyNewline
+	keyCtrlO
+	keyCtrlY
+	keyAltM
+	keyMouse
 )
 
 type keyEvent struct {
-	kind keyKind
-	r    rune
-	text string
+	kind         keyKind
+	r            rune
+	text         string
+	mouseBtn     int
+	mouseCol     int
+	mouseRow     int
+	mouseRelease bool
 }
 
 type keyReader struct {
@@ -119,12 +127,16 @@ func (k *keyReader) read() (keyEvent, error) {
 		return keyEvent{kind: keyCtrlD}, nil
 	case 12:
 		return keyEvent{kind: keyCtrlL}, nil
+	case 15:
+		return keyEvent{kind: keyCtrlO}, nil
 	case 21:
 		return keyEvent{kind: keyCtrlU}, nil
 	case 18:
 		return keyEvent{kind: keyCtrlR}, nil
 	case 23:
 		return keyEvent{kind: keyCtrlW}, nil
+	case 25:
+		return keyEvent{kind: keyCtrlY}, nil
 	case 1:
 		return keyEvent{kind: keyHome}, nil
 	case 5:
@@ -154,12 +166,15 @@ func (k *keyReader) readEscape() (keyEvent, error) {
 		// Alt+Enter (ESC CR/LF) inserts a newline instead of submitting.
 		return keyEvent{kind: keyNewline}, nil
 	}
+	if next == 'm' || next == 'M' {
+		return keyEvent{kind: keyAltM}, nil
+	}
 	if next != '[' && next != 'O' {
 		k.unreadByte(next)
 		return keyEvent{kind: keyEsc}, nil
 	}
-	seq := make([]byte, 0, 4)
-	for len(seq) < 6 {
+	seq := make([]byte, 0, 8)
+	for len(seq) < 24 {
 		c, err := k.readByte()
 		if err != nil {
 			break
@@ -171,6 +186,18 @@ func (k *keyReader) readEscape() (keyEvent, error) {
 	}
 	if len(seq) == 0 {
 		return keyEvent{kind: keyEsc}, nil
+	}
+	if seq[0] == '<' {
+		final := seq[len(seq)-1]
+		if btn, col, row, rel, ok := parseSGRMouse(seq[:len(seq)-1], final); ok {
+			return keyEvent{
+				kind:         keyMouse,
+				mouseBtn:     btn,
+				mouseCol:     col,
+				mouseRow:     row,
+				mouseRelease: rel,
+			}, nil
+		}
 	}
 	if string(seq) == "200~" {
 		return k.readPaste()
@@ -318,10 +345,13 @@ type lineEditor struct {
 }
 
 type editorAction struct {
-	submit    string
-	exit      bool
-	interrupt bool
-	dequeue   bool
+	submit      string
+	exit        bool
+	interrupt   bool
+	dequeue     bool
+	openLinks   bool
+	copyLast    bool
+	toggleMouse bool
 }
 
 func (e *lineEditor) run() (string, error) {
@@ -454,6 +484,12 @@ func (e *lineEditor) handleKey(ev keyEvent, busy bool) editorAction {
 		}
 	case keyCtrlR:
 		e.reverseHistorySearch()
+	case keyCtrlO:
+		return editorAction{openLinks: true}
+	case keyCtrlY:
+		return editorAction{copyLast: true}
+	case keyAltM:
+		return editorAction{toggleMouse: true}
 	case keyCtrlU:
 		e.setBuffer("")
 		e.suppress = false
@@ -895,7 +931,13 @@ func (e *lineEditor) render() {
 			footer = "not connected — type /model to set up · / commands · Ctrl+C exit"
 		} else {
 			_, model, _, style := e.app.activeDisplay()
-			footer = fmt.Sprintf("/ commands · /model (%s · %s) · Ctrl+J newline · Ctrl+C exit", model, style)
+			footer = fmt.Sprintf("/ commands · /model (%s · %s) · Ctrl+Y copy · Ctrl+O open", model, style)
+			if rem := e.app.remoteActiveLabel(); rem != "" {
+				footer += " · " + rem
+			}
+			if e.app.mouseSelectMode {
+				footer += " · ● drag-copy (Alt+M)"
+			}
 		}
 	}
 	fmt.Fprint(e.out, "\r\n\x1b[2K", e.style(ansiGray, truncateRunes(footer, e.width-2)))

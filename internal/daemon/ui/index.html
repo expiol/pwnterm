@@ -184,6 +184,21 @@ function esc(s) {
 
 async function checkAuthAndBoot() {
   try {
+    if (location.hash && location.hash.length > 1) {
+      const hp = new URLSearchParams(location.hash.slice(1));
+      const autoTok = (hp.get("token") || hp.get("t") || "").trim();
+      if (autoTok) {
+        history.replaceState(null, "", location.pathname + location.search);
+        try {
+          await fetch(apiBase() + "/api/v1/auth/login", {
+            method: "POST",
+            credentials: "include",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({token: autoTok}),
+          });
+        } catch (_) {}
+      }
+    }
     const st = await fetch(apiBase() + "/api/v1/auth/status", {credentials:"include"}).then(r => r.json());
     const badge = document.getElementById("secBadge");
     badge.textContent = (st.tls ? "TLS 1.3" : "Local HTTP") + (st.tokenRequired ? " · Auth" : "");

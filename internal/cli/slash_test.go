@@ -121,4 +121,63 @@ func TestSlashBoardAndOptInWebCompanion(t *testing.T) {
 	if exit || !strings.Contains(stopOut, "web companion stopped") {
 		t.Fatalf("unexpected /web stop output: %q exit=%v", stopOut, exit)
 	}
+
+	// Test /remote qr zero-flag flow (renders scannable terminal QR + one-click #t= link)
+	qrOut, handled, _ := app.handleSlash("/remote qr")
+	if !handled || !strings.Contains(qrOut, "Encrypted Mobile / Remote Companion Active") || !strings.Contains(qrOut, "/#t=") || !strings.Contains(qrOut, "█") {
+		t.Fatalf("unexpected /remote qr output:\n%s", qrOut)
+	}
+	_, _, _ = app.handleSlash("/remote stop")
+}
+
+func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
+	t.Setenv("AUTOPENTEST_NO_NATIVE_CLIPBOARD", "1")
+	t.Setenv("AUTOPENTEST_NO_BROWSER", "1")
+	app := newSlashTestApp(t)
+
+	// 1. Unbound session mounts compact core toolset (16 tools instead of all 38)
+	if got := len(app.activeSessionTools()); got != 16 {
+		t.Fatalf("unbound active tools = %d, want 16", got)
+	}
+	if total := len(app.AgentTools()); total != 38 {
+		t.Fatalf("full registered tool count = %d, want 38", total)
+	}
+
+	// 2. Binding a task in attack mode mounts all 38 workbench tools; switching to
+	// report or audit dynamically prunes irrelevant tools!
+	_, _, _ = app.handleSlash(`/task create "audit api" scope=api.acme.test`)
+	if got := len(app.activeSessionTools()); got != 38 {
+		t.Fatalf("bound attack active tools = %d, want 38", got)
+	}
+	_, _, _ = app.handleSlash("/mode audit")
+	if got := len(app.activeSessionTools()); got != 26 {
+		t.Fatalf("bound audit active tools = %d, want 26", got)
+	}
+	_, _, _ = app.handleSlash("/mode report")
+	if got := len(app.activeSessionTools()); got != 15 {
+		t.Fatalf("bound report active tools = %d, want 15", got)
+	}
+
+	// 3. Extract code blocks & URLs from assistant markdown -> test /copy (OSC 52) & /open
+	app.recordArtifactsFromAssistant("See https://portal.acme.test/login\n```bash\ncurl -i https://portal.acme.test/api\n```")
+	links := app.recentLinksSnapshot()
+	if len(links) == 0 || links[0].URL != "https://portal.acme.test/api" {
+		t.Fatalf("recorded links = %+v", links)
+	}
+	openOut, _, _ := app.handleSlash("/open")
+	if !strings.Contains(openOut, "opened https://portal.acme.test/api") {
+		t.Fatalf("/open output = %q", openOut)
+	}
+	var oscBuf strings.Builder
+	copyMsg := app.copyCommand(nil, &oscBuf)
+	if !strings.Contains(copyMsg, "Copied code block") || !strings.Contains(oscBuf.String(), "\x1b]52;c;") {
+		t.Fatalf("copyCommand = %q osc=%q", copyMsg, oscBuf.String())
+	}
+
+	// 4. Screen mirror + SGR mouse drag selection extraction
+	mirror := newScreenMirror(nil, 60, 10)
+	_, _ = mirror.Write([]byte("line one target-token-12345\r\nsecond line"))
+	if sel := mirror.extractSelection(10, 1, 27, 1); sel != "target-token-12345" {
+		t.Fatalf("extractSelection = %q, want target-token-12345", sel)
+	}
 }

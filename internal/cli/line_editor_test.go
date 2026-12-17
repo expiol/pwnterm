@@ -299,7 +299,7 @@ func TestLineEditorRendersInlineSlashPalette(t *testing.T) {
 	}
 	ed.render()
 	out := buf.String()
-	for _, want := range []string{"/model", "connect or switch model", "❯ ", "↑↓ select", "Tab complete", "1/19"} {
+	for _, want := range []string{"/model", "connect or switch model", "❯ ", "↑↓ select", "Tab complete", "1/22"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("palette render missing %q:\n%q", want, out)
 		}

@@ -70,7 +70,7 @@ func TestToolCardRenderingAndInputSummary(t *testing.T) {
 }
 
 func TestAssistantMarkdownStylingOnlyWhenColor(t *testing.T) {
-	text := "# Title\n\n```bash\necho hi\n```\n- item"
+	text := "# Title\n\n## Section\n\n| Role | Status |\n| --- | --- |\n| alice | 200 |\n\n```bash\necho hi\n```\n- [HIGH] item at https://acme.example/api"
 	var plain bytes.Buffer
 	u := &ui{out: &plain, err: &plain, color: false}
 	u.assistant(text)
@@ -85,9 +85,15 @@ func TestAssistantMarkdownStylingOnlyWhenColor(t *testing.T) {
 	u = &ui{out: &colored, err: &colored, color: true}
 	u.assistant(text)
 	out := colored.String()
-	for _, want := range []string{ansiCyan, "# Title", "echo hi"} {
+	for _, want := range []string{
+		ansiCyan, "▌", "Title", "▎", "Section",
+		"┌", "│", "alice", "200",
+		"╭─ ", "bash", "echo hi",
+		"\x1b]8;;https://acme.example/api\x1b\\",
+		"[HIGH]",
+	} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("colored assistant output missing %q:\n%s", want, out)
+			t.Fatalf("colored rich markdown output missing %q:\n%s", want, out)
 		}
 	}
 }

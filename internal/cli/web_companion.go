@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -43,15 +45,190 @@ func (a *App) boardText() string {
 	return b.String()
 }
 
-// webCommand lets the operator attach or detach the optional Web remote companion
-// plugin on demand from inside the interactive CLI session without restarting.
-//
-// Usage:
-//
-//	/web                         show current Web companion status
-//	/web start [addr] [--tls]    start optional Web companion (auto-enables TLS 1.3 + random token on non-loopback)
-//	/web stop                    stop Web companion and close its port
-func (a *App) webCommand(args []string) string {
+// remoteActiveLabel returns a short status indicator (e.g. "● remote :8787")
+// when the optional remote Web companion is running, or "" when off.
+func (a *App) remoteActiveLabel() string {
+	if a == nil {
+		return ""
+	}
+	a.webMu.Lock()
+	srv := a.webServer
+	a.webMu.Unlock()
+	if srv == nil {
+		return ""
+	}
+	if u, err := url.Parse(srv.URL()); err == nil && u.Port() != "" {
+		if u.Scheme == "https" {
+			return "● remote tls:" + u.Port()
+		}
+		return "● local :" + u.Port()
+	}
+	return "● remote"
+}
+
+// detectPreferredRemoteIP selects the best reachable non-loopback IPv4 address
+// for phone/remote QR pairing, preferring Tailscale/CGNAT (100.64.0.0/10) first
+// and private LAN interfaces (192.168/10/172.16) second.
+func detectPreferredRemoteIP() string {
+	_, tailscaleNet, _ := net.ParseCIDR("100.64.0.0/10")
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "127.0.0.1"
+	}
+	var tailscaleIP, lanIP, otherIP string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			ip4 := ip.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			s := ip4.String()
+			switch {
+			case tailscaleNet != nil && tailscaleNet.Contains(ip4) && tailscaleIP == "":
+				tailscaleIP = s
+			case ip4.IsPrivate() && lanIP == "":
+				lanIP = s
+			case otherIP == "":
+				otherIP = s
+			}
+		}
+	}
+	switch {
+	case tailscaleIP != "":
+		return tailscaleIP
+	case lanIP != "":
+		return lanIP
+	case otherIP != "":
+		return otherIP
+	default:
+		return "127.0.0.1"
+	}
+}
+
+func (a *App) remotePairingURL(preferRemoteIP bool) (string, string, bool) {
+	a.webMu.Lock()
+	srv := a.webServer
+	tok := a.webToken
+	a.webMu.Unlock()
+	if srv == nil {
+		return "", "", false
+	}
+	rawURL := srv.URL()
+	fp := srv.CertFingerprintSHA256()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL, fp, true
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if host == "0.0.0.0" || host == "::" || preferRemoteIP {
+		if preferRemoteIP && (host == "0.0.0.0" || host == "::") {
+			u.Host = net.JoinHostPort(detectPreferredRemoteIP(), port)
+		} else if host == "0.0.0.0" || host == "::" {
+			u.Host = net.JoinHostPort("127.0.0.1", port)
+		}
+	}
+	pairing := u.String()
+	if tok != "" {
+		pairing += "/#t=" + tok
+	}
+	return pairing, fp, true
+}
+
+func (a *App) remotePickerSpec() pickerSpec {
+	a.webMu.Lock()
+	running := a.webServer != nil
+	var srvURL, fp string
+	if running {
+		srvURL = a.webServer.URL()
+		fp = a.webServer.CertFingerprintSHA256()
+	}
+	a.webMu.Unlock()
+
+	if !running {
+		lanIP := detectPreferredRemoteIP()
+		return pickerSpec{
+			Title:    "Remote Companion (/remote)",
+			Subtitle: "Status    off (pure CLI mode — zero open ports)",
+			Context: []string{
+				"Attach a read/approve companion only when you want a browser dashboard or phone access away from your desk",
+			},
+			Items: []pickerItem{
+				{
+					Value:   "local",
+					Label:   "Open local dashboard in browser",
+					Detail:  "127.0.0.1 · launches browser & logs in automatically (zero token copy-paste)",
+					Execute: "/remote local",
+					Active:  true,
+				},
+				{
+					Value:   "qr",
+					Label:   "Enable mobile / remote access (TLS 1.3 + QR code)",
+					Detail:  fmt.Sprintf("https://%s · scan QR from phone to view progress & approve L3 branches", lanIP),
+					Execute: "/remote qr",
+				},
+			},
+			EmptyText: "No matching remote options.",
+		}
+	}
+
+	ctxLines := []string{"Listening " + srvURL}
+	if fp != "" {
+		ctxLines = append(ctxLines, "TLS 1.3   "+fp)
+	}
+	return pickerSpec{
+		Title:    "Remote Companion (/remote)",
+		Subtitle: "Status    active · session cookies protected (HttpOnly)",
+		Context:  ctxLines,
+		Items: []pickerItem{
+			{
+				Value:   "open",
+				Label:   "Open dashboard in browser",
+				Detail:  "launches local browser with one-click session login",
+				Execute: "/remote open",
+				Active:  true,
+			},
+			{
+				Value:   "show-qr",
+				Label:   "Show mobile pairing QR code & link",
+				Detail:  "scan with phone camera to pair away from your desk",
+				Execute: "/remote show-qr",
+			},
+			{
+				Value:   "copy",
+				Label:   "Copy pairing link to clipboard",
+				Detail:  "writes one-click login URL via OSC 52 + system clipboard",
+				Execute: "/remote copy",
+			},
+			{
+				Value:   "stop",
+				Label:   "Stop remote companion",
+				Detail:  "closes port immediately and returns to pure CLI mode",
+				Execute: "/remote stop",
+			},
+		},
+		EmptyText: "No matching remote options.",
+	}
+}
+
+// webCommand implements both the zero-flag `/remote` UX (local auto-open,
+// TLS 1.3 mobile QR pairing, clipboard copy) and backward-compatible `/web`
+// subcommands (`status`, `start [addr] [--tls]`, `stop`).
+func (a *App) webCommand(args []string, oscOut io.Writer) string {
 	action := "status"
 	if len(args) > 0 {
 		action = strings.ToLower(strings.TrimSpace(args[0]))
@@ -64,17 +241,63 @@ func (a *App) webCommand(args []string) string {
 		tok := a.webToken
 		a.webMu.Unlock()
 		if srv == nil {
-			return "web companion: off (pure CLI mode — run `/web start` for local viewer or `/web start 0.0.0.0:8787 --tls` for encrypted remote access)"
+			return "web companion: off (pure CLI mode — run `/remote` for interactive setup, `/remote local` to open in browser, or `/remote qr` for mobile TLS 1.3 QR pairing)"
 		}
+		pairing, fp, _ := a.remotePairingURL(true)
 		var b strings.Builder
 		fmt.Fprintf(&b, "web companion: running at %s\n", srv.URL())
-		if fp := srv.CertFingerprintSHA256(); fp != "" {
+		if fp != "" {
 			fmt.Fprintf(&b, "tls 1.3 cert sha256: %s\n", fp)
 		}
 		if tok != "" {
-			fmt.Fprintf(&b, "access token: %s", tok)
+			fmt.Fprintf(&b, "one-click login URL: %s", osc8Link(pairing, pairing, colorEnabled(os.Stdout)))
 		}
 		return b.String()
+
+	case "local":
+		msg, err := a.ensureWebCompanionStarted("127.0.0.1:8787", false, nil, nil, true)
+		if err != nil {
+			return msg
+		}
+		localPair, _, _ := a.remotePairingURL(false)
+		a.recordLink(localPair, "AutoPentest Local Dashboard")
+		_ = openTargetInSystem(localPair)
+		linkDisp := osc8Link(localPair, localPair, colorEnabled(os.Stdout))
+		return fmt.Sprintf("✓ Local dashboard ready & opened in browser:\n  %s\n  (auto-authenticated via HttpOnly session cookie · run `/remote stop` anytime to close)", linkDisp)
+
+	case "qr", "mobile", "remote":
+		_, err := a.ensureWebCompanionStarted("0.0.0.0:8787", true, nil, nil, true)
+		if err != nil {
+			return "start remote companion failed: " + err.Error()
+		}
+		return a.renderQRPairingCard()
+
+	case "show-qr":
+		if _, _, ok := a.remotePairingURL(true); !ok {
+			return "remote companion is not running — use `/remote qr` to start"
+		}
+		return a.renderQRPairingCard()
+
+	case "open":
+		localPair, _, ok := a.remotePairingURL(false)
+		if !ok {
+			return a.webCommand([]string{"local"}, oscOut)
+		}
+		a.recordLink(localPair, "AutoPentest Dashboard")
+		if err := openTargetInSystem(localPair); err != nil {
+			return "open browser failed: " + err.Error() + "\nURL: " + localPair
+		}
+		return "↗ opened dashboard in browser"
+
+	case "copy":
+		pair, _, ok := a.remotePairingURL(true)
+		if !ok {
+			return "remote companion is off — start it first with `/remote`"
+		}
+		if err := copyToClipboard(oscOut, pair); err != nil {
+			return "copy failed: " + err.Error()
+		}
+		return "✓ Copied one-click pairing URL to clipboard"
 
 	case "stop", "off":
 		if !a.stopWebCompanion() {
@@ -83,19 +306,8 @@ func (a *App) webCommand(args []string) string {
 		return "web companion stopped (CLI session continues unaffected)"
 
 	case "start", "on":
-		a.webMu.Lock()
-		if a.webServer != nil {
-			url := a.webServer.URL()
-			a.webMu.Unlock()
-			return "web companion is already running at " + url
-		}
-		a.webMu.Unlock()
-
-		if a.platform == nil {
-			return "workspace database is unavailable; cannot start web companion"
-		}
-
 		listenAddr := "127.0.0.1:8787"
+		explicitAddr := false
 		tlsAuto := false
 		var allowCIDRs, corsOrigins []string
 
@@ -117,10 +329,9 @@ func (a *App) webCommand(args []string) string {
 				}
 			case !strings.HasPrefix(arg, "-"):
 				listenAddr = arg
+				explicitAddr = true
 			}
 		}
-
-		// Automatically enable TLS 1.3 whenever binding to a non-loopback interface.
 		if host, _, err := net.SplitHostPort(listenAddr); err == nil {
 			h := strings.ToLower(strings.TrimSpace(host))
 			ip := net.ParseIP(h)
@@ -128,39 +339,83 @@ func (a *App) webCommand(args []string) string {
 				tlsAuto = true
 			}
 		}
+		msg, _ := a.ensureWebCompanionStarted(listenAddr, tlsAuto, allowCIDRs, corsOrigins, !explicitAddr)
+		return msg
 
-		tok := strings.TrimSpace(os.Getenv("AUTOPENTEST_DAEMON_TOKEN"))
-		if tok == "" {
-			generated, err := daemon.GenerateRandomToken()
-			if err != nil {
-				return "generate access token: " + err.Error()
-			}
-			tok = generated
+	default:
+		return "usage: /remote [local | qr | open | show-qr | copy | stop | status]"
+	}
+}
+
+func (a *App) renderQRPairingCard() string {
+	pairURL, fp, ok := a.remotePairingURL(true)
+	if !ok {
+		return "remote companion is not active"
+	}
+	a.recordLink(pairURL, "AutoPentest Mobile Pairing")
+	var b strings.Builder
+	b.WriteString("📱 Encrypted Mobile / Remote Companion Active (TLS 1.3)\n")
+	if qr, err := RenderTerminalQR(pairURL); err == nil {
+		b.WriteString("\n")
+		b.WriteString(qr)
+		b.WriteString("\n\n")
+	}
+	linkDisp := osc8Link(pairURL, pairURL, colorEnabled(os.Stdout))
+	fmt.Fprintf(&b, "  Scan QR with phone or open: %s\n", linkDisp)
+	if fp != "" {
+		fmt.Fprintf(&b, "  TLS 1.3 cert SHA-256      : %s\n", fp)
+	}
+	b.WriteString("  (Note: accept the self-signed TLS 1.3 cert prompt once on mobile · `/remote stop` closes port)")
+	return b.String()
+}
+
+func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCIDRs, corsOrigins []string, fallbackFreePort bool) (string, error) {
+	a.webMu.Lock()
+	if a.webServer != nil {
+		existingURL := a.webServer.URL()
+		a.webMu.Unlock()
+		return "web companion is already running at " + existingURL, nil
+	}
+	a.webMu.Unlock()
+
+	if a.platform == nil {
+		err := fmt.Errorf("workspace database is unavailable")
+		return "workspace database is unavailable; cannot start web companion", err
+	}
+
+	tok := strings.TrimSpace(os.Getenv("AUTOPENTEST_DAEMON_TOKEN"))
+	if tok == "" {
+		generated, err := daemon.GenerateRandomToken()
+		if err != nil {
+			return "generate access token: " + err.Error(), err
 		}
+		tok = generated
+	}
 
-		webCtx, webCancel := context.WithCancel(a.ctx)
-		sched := orchestrator.New(orchestrator.Config{
-			Cwd:            a.config.Cwd,
-			Platform:       a.platform,
-			PluginRegistry: a.pluginRegistry,
-			SessionManager: a.sessionManager,
-			Egress:         a.egressGateway,
-			ModelTargets:   a.ModelTargets,
-			RetryPolicy:    a.EffectiveRetry,
-			ExtraTools:     a.MCPTools,
-		})
-		bridge := notify.NewBridge(notify.Config{
-			Platform:       a.platform,
-			Controller:     sched,
-			TelegramToken:  strings.TrimSpace(os.Getenv("AUTOPENTEST_TELEGRAM_TOKEN")),
-			TelegramChatID: strings.TrimSpace(os.Getenv("AUTOPENTEST_TELEGRAM_CHAT_ID")),
-		})
-		a.platform.SetNotifyHook(func(ev platform.NotifyEvent) {
-			go bridge.DispatchNotifyEvent(webCtx, ev)
-		})
+	webCtx, webCancel := context.WithCancel(a.ctx)
+	sched := orchestrator.New(orchestrator.Config{
+		Cwd:            a.config.Cwd,
+		Platform:       a.platform,
+		PluginRegistry: a.pluginRegistry,
+		SessionManager: a.sessionManager,
+		Egress:         a.egressGateway,
+		ModelTargets:   a.ModelTargets,
+		RetryPolicy:    a.EffectiveRetry,
+		ExtraTools:     a.MCPTools,
+	})
+	bridge := notify.NewBridge(notify.Config{
+		Platform:       a.platform,
+		Controller:     sched,
+		TelegramToken:  strings.TrimSpace(os.Getenv("AUTOPENTEST_TELEGRAM_TOKEN")),
+		TelegramChatID: strings.TrimSpace(os.Getenv("AUTOPENTEST_TELEGRAM_CHAT_ID")),
+	})
+	a.platform.SetNotifyHook(func(ev platform.NotifyEvent) {
+		go bridge.DispatchNotifyEvent(webCtx, ev)
+	})
 
-		srv, err := daemon.New(daemon.Config{
-			ListenAddr:     listenAddr,
+	tryNew := func(addr string) (*daemon.Server, error) {
+		return daemon.New(daemon.Config{
+			ListenAddr:     addr,
 			AuthToken:      tok,
 			AllowedCIDRs:   allowCIDRs,
 			AllowedOrigins: corsOrigins,
@@ -172,34 +427,41 @@ func (a *App) webCommand(args []string) string {
 			Sessions:       a.sessionManager,
 			NotifyBridge:   bridge,
 		})
-		if err != nil {
-			webCancel()
-			return "start web companion failed: " + err.Error()
-		}
-
-		a.webMu.Lock()
-		a.webServer = srv
-		a.webCancel = webCancel
-		a.webToken = tok
-		a.webScheduler = sched
-		a.webMu.Unlock()
-
-		go func() {
-			_ = srv.Serve(webCtx)
-		}()
-
-		var b strings.Builder
-		fmt.Fprintf(&b, "web companion attached: %s\n", srv.URL())
-		if fp := srv.CertFingerprintSHA256(); fp != "" {
-			fmt.Fprintf(&b, "tls 1.3 cert sha256: %s\n", fp)
-		}
-		fmt.Fprintf(&b, "access token: %s\n", tok)
-		b.WriteString("(use `/web stop` anytime to close the port)")
-		return b.String()
-
-	default:
-		return "usage: /web [status | start [listen_addr] [--tls] [--allow-cidr=...] [--cors-origin=...] | stop]"
 	}
+
+	srv, err := tryNew(listenAddr)
+	if err != nil && fallbackFreePort {
+		if host, _, splitErr := net.SplitHostPort(listenAddr); splitErr == nil {
+			srv, err = tryNew(net.JoinHostPort(host, "0"))
+		}
+	}
+	if err != nil {
+		webCancel()
+		return "start web companion failed: " + err.Error(), err
+	}
+
+	a.webMu.Lock()
+	a.webServer = srv
+	a.webCancel = webCancel
+	a.webToken = tok
+	a.webScheduler = sched
+	a.webMu.Unlock()
+
+	go func() {
+		_ = srv.Serve(webCtx)
+	}()
+
+	pairURL, _, _ := a.remotePairingURL(false)
+	a.recordLink(pairURL, "AutoPentest Companion")
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "web companion attached: %s\n", srv.URL())
+	if fp := srv.CertFingerprintSHA256(); fp != "" {
+		fmt.Fprintf(&b, "tls 1.3 cert sha256: %s\n", fp)
+	}
+	fmt.Fprintf(&b, "access token: %s\n", tok)
+	b.WriteString("(use `/remote stop` or `/web stop` anytime to close the port)")
+	return b.String(), nil
 }
 
 func (a *App) stopWebCompanion() bool {

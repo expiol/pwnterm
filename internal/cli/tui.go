@@ -48,16 +48,21 @@ type keyMsg struct {
 // running turn (empty idle Ctrl+C exits) and agent output is printed above the
 // composer like pi/Claude/Codex CLIs.
 type tuiSession struct {
-	app *App
-	u   *ui
-	out *crlfWriter
-	ed  *lineEditor
+	app    *App
+	u      *ui
+	out    *crlfWriter
+	mirror *screenMirror
+	ed     *lineEditor
 
 	busy              bool
 	exiting           bool
 	canceling         bool
 	interruptedNotice bool
 	autoOnboard       bool
+	mouseEnabled      bool
+	dragActive        bool
+	dragStartCol      int
+	dragStartRow      int
 	cancel            context.CancelFunc
 	events            <-chan any
 	queue             []string
@@ -102,8 +107,10 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 	if width < 34 {
 		width = 34
 	}
-	out := &crlfWriter{w: os.Stdout}
+	mirror := newScreenMirror(os.Stdout, width, height)
+	out := &crlfWriter{w: mirror}
 	errOut := &crlfWriter{w: os.Stderr}
+	defer fmt.Fprint(os.Stdout, ansiDisableMouseSelect)
 	u := a.newUI(true)
 	u.out = out
 	u.err = errOut
@@ -112,6 +119,7 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 		app:         a,
 		u:           u,
 		out:         out,
+		mirror:      mirror,
 		autoOnboard: strings.TrimSpace(os.Getenv("AUTOPENTEST_NO_ONBOARD")) == "" && strings.TrimSpace(initialPrompt) == "" && a.NeedsSetup(),
 	}
 	s.ed = &lineEditor{
@@ -149,12 +157,28 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 	s.keys = keyCh
 	s.promptReqs = make(chan promptRequest)
 	s.app.promptHook = s.readPromptFromKeys
+	s.app.pickOptionHook = s.pickOptionFromList
 	s.app.asyncPromptHook = s.requestUserPrompt
 	if s.ready != nil {
 		close(s.ready)
 	}
+	if s.mirror == nil && s.out != nil {
+		w, h := 100, 30
+		if s.ed != nil && s.ed.width > 0 {
+			w = s.ed.width
+		}
+		if s.ed != nil && s.ed.height > 0 {
+			h = s.ed.height
+		}
+		s.mirror = newScreenMirror(s.out.w, w, h)
+		s.out.w = s.mirror
+	}
 	defer func() {
+		if s.mouseEnabled {
+			fmt.Fprint(s.out, ansiDisableMouseSelect)
+		}
 		s.app.promptHook = nil
+		s.app.pickOptionHook = nil
 		s.app.asyncPromptHook = nil
 	}()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -191,10 +215,38 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 				s.shutdown()
 				return nil
 			}
+			if km.ev.kind == keyMouse {
+				s.handleMouseEvent(km.ev)
+				continue
+			}
 			action := s.ed.handleKey(km.ev, s.busy)
 			if action.exit {
 				s.shutdown()
 				return nil
+			}
+			if action.openLinks {
+				links := s.app.recentLinksSnapshot()
+				if len(links) <= 1 {
+					msg := s.app.openCommand(nil)
+					s.printAbove(func() { fmt.Fprintln(s.out, s.u.cyan(msg)) })
+				} else if !s.busy {
+					s.executeLine("/open")
+				}
+				s.render()
+				continue
+			}
+			if action.copyLast {
+				msg := s.app.copyCommand(nil, s.out)
+				s.printAbove(func() { fmt.Fprintln(s.out, s.u.green(msg)) })
+				s.render()
+				continue
+			}
+			if action.toggleMouse {
+				msg := s.app.mouseCommand(nil)
+				s.syncMouseTracking()
+				s.printAbove(func() { fmt.Fprintln(s.out, s.u.gray(msg)) })
+				s.render()
+				continue
 			}
 			if action.interrupt {
 				if s.canceling {
@@ -412,6 +464,29 @@ func (s *tuiSession) handlePromptRequest(req promptRequest) {
 // pickPage opens a dedicated full-screen picker page on the alternate screen.
 // The composer stays untouched underneath; on selection the alternate screen is
 // restored and the caller executes the chosen slash command.
+func (s *tuiSession) pickOptionFromList(title, subtitle string, options []string, allowCustom bool) (string, bool) {
+	items := make([]pickerItem, 0, len(options))
+	for _, opt := range options {
+		items = append(items, pickerItem{
+			Value:   opt,
+			Label:   opt,
+			Detail:  "discovered from remote /models endpoint",
+			Execute: opt,
+		})
+	}
+	spec := pickerSpec{
+		Title:       title,
+		Subtitle:    subtitle,
+		Context:     []string{"Select a discovered model or type any custom model ID and press Enter"},
+		Items:       items,
+		EmptyText:   "No matches; press Enter to use your typed model ID.",
+		AllowCustom: allowCustom,
+		CustomLabel: func(filter string) string { return "Use custom model \"" + filter + "\"" },
+		CustomExec:  func(filter string) string { return filter },
+	}
+	return s.pickPageWithSpec(spec)
+}
+
 func (s *tuiSession) pickPage(cmd string) (string, bool) {
 	spec, ok := s.app.pickerSpecFor(cmd)
 	if !ok {
@@ -467,6 +542,7 @@ func (s *tuiSession) executeLine(line string) bool {
 			s.printAbove(func() { fmt.Fprintln(s.out, output) })
 		}
 		if handled {
+			s.syncMouseTracking()
 			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "/clear") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "/cls") {
 				s.ed.drawn = false
 			}
@@ -554,6 +630,7 @@ func (s *tuiSession) handleEvent(event any) {
 		switch msg.Type {
 		case "assistant":
 			if text := assistantTextFromAny(msg.Message); text != "" {
+				s.app.recordArtifactsFromAssistant(text)
 				s.u.assistant(text)
 			}
 		case "tool_result":
@@ -576,6 +653,50 @@ func (s *tuiSession) handleEvent(event any) {
 	}
 }
 
+func (s *tuiSession) syncMouseTracking() {
+	want := s.app != nil && s.app.mouseSelectMode
+	if want == s.mouseEnabled {
+		return
+	}
+	s.mouseEnabled = want
+	s.dragActive = false
+	if want {
+		fmt.Fprint(s.out, ansiEnableMouseSelect)
+	} else {
+		fmt.Fprint(s.out, ansiDisableMouseSelect)
+	}
+}
+
+func (s *tuiSession) handleMouseEvent(ev keyEvent) {
+	if !s.mouseEnabled || s.mirror == nil {
+		return
+	}
+	// Left button press (btn == 0, release == false) starts selection;
+	// drag carries btn == 32; release carries btn == 0, release == true.
+	if ev.mouseBtn == 0 && !ev.mouseRelease {
+		s.dragActive = true
+		s.dragStartCol = ev.mouseCol
+		s.dragStartRow = ev.mouseRow
+		return
+	}
+	if ev.mouseRelease && s.dragActive {
+		s.dragActive = false
+		if ev.mouseCol == s.dragStartCol && ev.mouseRow == s.dragStartRow {
+			return
+		}
+		selected := s.mirror.extractSelection(s.dragStartCol, s.dragStartRow, ev.mouseCol, ev.mouseRow)
+		if selected == "" {
+			return
+		}
+		if err := copyToClipboard(s.out, selected); err == nil {
+			s.printAbove(func() {
+				fmt.Fprintln(s.out, s.u.green(fmt.Sprintf("✓ Auto-copied selection (%d chars)", len([]rune(selected)))))
+			})
+			s.render()
+		}
+	}
+}
+
 func isBusySafeSlash(line string) bool {
 	fields := strings.Fields(strings.ToLower(strings.TrimSpace(line)))
 	if len(fields) == 0 {
@@ -583,8 +704,10 @@ func isBusySafeSlash(line string) bool {
 	}
 	cmd := fields[0]
 	switch cmd {
-	case "/help", "/?", "/h", "/status", "/stats", "/doctor":
+	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy", "/mouse":
 		return true
+	case "/open", "/remote", "/web":
+		return len(fields) >= 2
 	case "/model", "/prompt", "/permissions", "/mode", "/profile", "/context":
 		return len(fields) == 1
 	case "/tools":

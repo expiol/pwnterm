@@ -208,15 +208,17 @@ func (u *ui) banner(app *App) {
 			shortDurationMs(app.effective.Retry.MaxAgentDelayMs),
 			app.effective.Retry.ProviderMaxRetries)
 	}
-	builtinCount := 0
+	totalCount := 0
+	activeCount := 0
 	if app.toolRegistry != nil {
-		builtinCount = len(app.toolRegistry.List())
+		totalCount = len(app.toolRegistry.List())
+		activeCount = len(app.activeSessionTools())
 	}
 	adapters := "none"
 	if installed := app.installedTools(); len(installed) > 0 {
 		adapters = strings.Join(installed, ", ")
 	}
-	row("runtime", fmt.Sprintf("retry %s · %d tools · adapters %s", retryText, builtinCount, adapters), "")
+	row("runtime", fmt.Sprintf("retry %s · %d/%d tools · adapters %s", retryText, activeCount, totalCount, adapters), "")
 	if app.queryEngine != nil {
 		status := app.queryEngine.ContextStatus()
 		row("context", fmt.Sprintf("%d / %d chars (%d%%) · %d messages", status.Chars, status.BudgetChars, status.Percent, status.Messages), "")
@@ -261,8 +263,9 @@ func (u *ui) prompt(label, model, style string) string {
 	return fmt.Sprintf("[%s|%s|%s] > ", label, model, style)
 }
 
-// assistant prints assistant text, styling markdown headings/code fences when
-// color is enabled while preserving the original characters.
+// assistant prints assistant text, rendering rich structured Markdown (headings,
+// bordered code blocks, diff highlighting, tables, badges & OSC 8 hyperlinks)
+// when color is enabled while keeping plain-text output verbatim when color is off.
 func (u *ui) assistant(text string) {
 	if strings.TrimSpace(text) == "" {
 		return
@@ -272,40 +275,7 @@ func (u *ui) assistant(text string) {
 		fmt.Fprintln(u.out, text)
 		return
 	}
-	lines := strings.Split(text, "\n")
-	inFence := false
-	diffFence := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			if !inFence {
-				lang := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "```")))
-				diffFence = lang == "diff" || lang == "patch"
-			} else {
-				diffFence = false
-			}
-			inFence = !inFence
-			fmt.Fprintln(u.out, u.gray(line))
-			continue
-		}
-		if inFence {
-			if diffFence {
-				fmt.Fprintln(u.out, colorDiffLine(u, line))
-			} else {
-				fmt.Fprintln(u.out, u.cyan(line))
-			}
-			continue
-		}
-		switch {
-		case strings.HasPrefix(trimmed, "#"):
-			fmt.Fprintln(u.out, u.bold(u.cyan(line)))
-		case strings.HasPrefix(trimmed, "- "), strings.HasPrefix(trimmed, "* "),
-			strings.HasPrefix(trimmed, "• "), strings.HasPrefix(trimmed, "1. "):
-			fmt.Fprintln(u.out, line)
-		default:
-			fmt.Fprintln(u.out, line)
-		}
-	}
+	u.renderRichMarkdown(text)
 }
 
 // colorDiffLine applies minimal diff coloring while preserving every original

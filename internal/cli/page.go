@@ -357,6 +357,12 @@ func (a *App) pickerSpecFor(cmd string) (pickerSpec, bool) {
 		return a.permissionPickerSpec(), true
 	case "mode":
 		return a.modePickerSpec(), true
+	case "remote", "web":
+		return a.remotePickerSpec(), true
+	case "open":
+		return a.openPickerSpec(), true
+	case "copy":
+		return a.copyPickerSpec(), true
 	}
 	return pickerSpec{}, false
 }
@@ -432,22 +438,46 @@ func (a *App) modelPickerItems(includeBareCurrent bool) []pickerItem {
 		)
 	}
 
-	// 2. Saved profiles (when multiple profiles exist, e.g. work vs local).
-	if a.settings != nil && len(a.settings.Profiles) > 1 {
+	// 2. Saved profiles (including all custom gateways/endpoints, so multiple
+	// custom gateways coexist and switch in one keystroke).
+	if a.settings != nil && len(a.settings.Profiles) > 0 {
 		for _, name := range a.settings.ProfileNames() {
 			p := a.settings.Profiles[name]
+			isCustom := strings.EqualFold(p.ProviderID, "custom") || strings.HasPrefix(name, "custom") || strings.HasPrefix(name, "local-")
+			if len(a.settings.Profiles) == 1 && !isCustom {
+				continue
+			}
 			prov := p.ProviderID
 			if prov == "" {
 				prov = p.Provider
 			}
+			badge := "saved profile"
+			if isCustom {
+				badge = "custom gateway"
+			}
 			add(
 				"profile:"+name,
-				"profile: "+name,
-				fmt.Sprintf("saved profile · %s / %s @ %s", prov, p.Model, p.BaseURL),
+				"profile: "+name+" ("+p.Model+")",
+				fmt.Sprintf("[%s] %s @ %s", badge, prov, p.BaseURL),
 				"/model use "+name,
 				name == a.settings.ActiveProfile && !unconfigured,
 			)
 		}
+	}
+
+	addCustomGatewayRow := func() {
+		add(
+			"custom",
+			"+ Add custom model / API gateway…",
+			"[custom] OpenAI or Anthropic compatible URL · auto-fetches /models · supports multiple gateways",
+			"/model custom",
+			false,
+		)
+	}
+	if !unconfigured {
+		// 2b. Dedicated action row right after current models & saved profiles so
+		// adding another custom gateway (OneAPI, NewAPI, LiteLLM, vLLM) is always in view.
+		addCustomGatewayRow()
 	}
 
 	// 3. Cross-provider catalog models (<provider>/<model>). Selecting an
@@ -472,22 +502,21 @@ func (a *App) modelPickerItems(includeBareCurrent bool) []pickerItem {
 		for i, model := range spec.Models {
 			val := spec.ID + "/" + model
 			badge := fmt.Sprintf("[%s] %s · %s · %s", spec.Category, spec.Name, credHint, promptStyle)
-			if unconfigured && spec.ID == "deepseek" && i == 0 {
+			isRecommendedFirst := unconfigured && spec.ID == "deepseek" && i == 0
+			if isRecommendedFirst {
 				badge = "★ recommended · " + badge
 			}
 			isActive := !unconfigured && spec.ID == activeProv && strings.EqualFold(model, a.effective.Model)
 			add(val, val, badge, "/model "+val, isActive)
+			if isRecommendedFirst {
+				// Keep ★ recommended at row 1 (default Enter selection on first run)
+				// and place + Add custom model / API gateway… immediately at row 2.
+				addCustomGatewayRow()
+			}
 		}
 	}
+	addCustomGatewayRow()
 
-	// 4. Custom OpenAI/Anthropic-compatible endpoint wizard.
-	add(
-		"custom",
-		"custom",
-		"[custom] OpenAI/Anthropic-compatible endpoint · asks base URL, model & key",
-		"/model custom",
-		!unconfigured && activeProv == "custom",
-	)
 	return items
 }
 
@@ -685,7 +714,7 @@ func pickableSlashCommand(line string) (string, bool) {
 	}
 	cmd := strings.TrimPrefix(fields[0], "/")
 	switch cmd {
-	case "model", "provider", "providers", "profile", "prompt", "permissions", "permission", "mode":
+	case "model", "provider", "providers", "profile", "prompt", "permissions", "permission", "mode", "remote", "web", "open", "copy":
 		return cmd, true
 	}
 	return "", false

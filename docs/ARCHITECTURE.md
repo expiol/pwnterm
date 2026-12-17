@@ -200,10 +200,10 @@ contract:
   stdin, making slash-command scripting and E2E terminal tests deterministic.
 
 `autopentest tools builtin [--json]` exposes the live agent tool inventory:
-43 built-in tools (core file/shell/web, persistent interactive sessions,
-planning/delegation, catalog, World Graph workspace, multi-identity HTTP
-workbench & hypothesis tools, plus dynamic MCP tools) with
-read-only/parallel-safe/destructive metadata.
+38 built-in tools (core file/shell/web, persistent interactive sessions,
+planning/delegation, unified `tool_catalog`, World Graph workspace,
+multi-identity HTTP workbench & hypothesis tools, plus dynamic MCP tools),
+dynamically pruned per task-binding and workflow posture (`FilterToolsForSession`).
 
 ## Data flow
 

@@ -546,7 +546,7 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 				`{"type":"domain","value":"example.com","title":"scope domain"},` +
 				fmt.Sprintf(`{"type":"url","value":%q,"url":%q,"title":"local target"}]}`, target.URL, target.URL)}}}
 		case 2:
-			return mockReply{toolCalls: []mockToolCall{{name: "add_intent", arguments: `{"title":"Probe target service","description":"exercise platform tools","priority":"high"}`}}}
+			return mockReply{toolCalls: []mockToolCall{{name: "propose_hypothesis", arguments: `{"title":"Probe target service","domain":"web","rationale":"exercise workbench tools","priority":80}`}}}
 		case 3:
 			return mockReply{toolCalls: []mockToolCall{{name: "record_fact", arguments: `{"title":"Target reachable","detail":"GET returned HTTP 200 with marker header","source":"e2e"}`}}}
 		case 4:
@@ -568,7 +568,13 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 			}
 			return mockReply{toolCalls: []mockToolCall{{name: "record_retest", arguments: fmt.Sprintf(`{"finding_id":%q,"result":"still_vulnerable","note":"reproduced on second request"}`, match)}}}
 		case 10:
-			return mockReply{toolCalls: []mockToolCall{{name: "update_intent", arguments: `{"title":"Probe target service","status":"done","result":"admin panel confirmed"}`}}}
+			hypRe := regexp.MustCompile(`hyp_[a-zA-Z0-9_]+`)
+			hypID := hypRe.FindString(allMessageText(body))
+			if hypID == "" {
+				t.Errorf("hypothesis id missing from transcript")
+				hypID = "hyp_missing"
+			}
+			return mockReply{toolCalls: []mockToolCall{{name: "update_hypothesis", arguments: fmt.Sprintf(`{"hypothesis_id":%q,"status":"verified","conclusion":"admin panel confirmed"}`, hypID)}}}
 		case 11:
 			return mockReply{toolCalls: []mockToolCall{{name: "add_task_scope", arguments: `{"target":"example.com","reason":"related domain discovered during engagement"}`}}}
 		case 12:
@@ -756,7 +762,7 @@ func TestCLIEndToEndScopeEnforcementAndBashPermissions(t *testing.T) {
 	if res.exitCode != 0 {
 		t.Fatalf("bash denied run failed: %+v", res)
 	}
-	if text := allMessageText(modelBash.requestsSnapshot()[1]); !strings.Contains(text, "denied") && !strings.Contains(text, "requires approval") && !strings.Contains(text, "not approved") {
+	if text := allMessageText(modelBash.requestsSnapshot()[1]); !strings.Contains(text, "user declined command") && !strings.Contains(text, "denied") && !strings.Contains(text, "requires approval") && !strings.Contains(text, "not approved") {
 		t.Fatalf("ask bash was not denied without --yes: %q", text)
 	}
 	modelBash2 := newMockModel(t, func(call int, body map[string]any) mockReply {
@@ -1476,8 +1482,8 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.stdout), &tools); err != nil {
 		t.Fatalf("tools builtin JSON: %v\n%s", err, res.stdout)
 	}
-	if len(tools) != 43 {
-		t.Fatalf("builtin tool count = %d, want 43", len(tools))
+	if len(tools) != 38 {
+		t.Fatalf("builtin tool count = %d, want 38", len(tools))
 	}
 	got := map[string]bool{}
 	for _, tool := range tools {
@@ -1489,9 +1495,9 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	for _, want := range []string{
 		"Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "WebFetch", "TodoWrite", "TaskGet", "Skill",
 		"Agent", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode",
-		"list_tool_catalog", "search_tool_catalog", "get_tool_pack", "install_tool_pack",
+		"tool_catalog",
 		"report_finding", "insert_assets", "list_findings", "list_assets", "record_fact",
-		"add_intent", "update_intent", "http_request", "list_untested_assets", "add_task_scope",
+		"http_request", "list_untested_assets", "add_task_scope",
 		"record_retest", "goal_met",
 		"upsert_identity", "list_identities", "traffic_search", "traffic_replay_matrix",
 		"propose_hypothesis", "update_hypothesis", "list_hypotheses", "read_artifact_slice",
@@ -1502,7 +1508,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		}
 	}
 	res = runCLI(t, home, nil, "tools", "builtin")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (43)") || !strings.Contains(res.stdout, "Bash") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (38)") || !strings.Contains(res.stdout, "Bash") {
 		t.Fatalf("tools builtin text: %+v", res)
 	}
 
