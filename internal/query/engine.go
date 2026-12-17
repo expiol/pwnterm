@@ -71,6 +71,10 @@ type QueryEngineConfig struct {
 	// DynamicSections, when non-nil, is invoked on every turn to append live
 	// world-graph situation boards and domain playbooks to the system prompt.
 	DynamicSections func() []string
+	// SkillSections, when non-nil, is invoked with the latest operator prompt
+	// to append the progressive skill catalog and any trigger-matched
+	// auto-loaded SKILL.md to the system prompt.
+	SkillSections func(userText string) []string
 	// ContextBudgetChars overrides the context character budget (0 = default
 	// or PWNTERM_CONTEXT_CHARS).
 	ContextBudgetChars int
@@ -129,6 +133,7 @@ type QueryEngine struct {
 	startTime       time.Time
 	compactionCount int
 	lastCompaction  CompactionStats
+	lastPrompt      string
 
 	targets      []ModelTarget
 	activeTarget int
@@ -229,6 +234,7 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan any, error) {
 	e.mu.Lock()
 	e.startTime = time.Now()
+	e.lastPrompt = prompt
 	runCtx, cancel := context.WithCancel(ctx)
 	e.abortController.Reset(cancel)
 	e.mu.Unlock()
@@ -823,6 +829,12 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	}
 	taskCtx := e.activeTaskContext()
 	sections := e.runtimeSections()
+	if e.config.SkillSections != nil && e.config.CustomSystemPrompt == "" {
+		e.mu.RLock()
+		lastPrompt := e.lastPrompt
+		e.mu.RUnlock()
+		sections = append(sections, e.config.SkillSections(lastPrompt)...)
+	}
 	if e.config.DynamicSections != nil {
 		sections = append(sections, e.config.DynamicSections()...)
 	}

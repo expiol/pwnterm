@@ -1049,7 +1049,7 @@ func (e *lineEditor) render() {
 			if e.app.mouseSelectMode {
 				footer += " · drag to copy"
 			} else {
-				footer += " · mouse off (Alt+M)"
+				footer += " · native scroll · Alt+M drag-copy"
 			}
 		}
 	}

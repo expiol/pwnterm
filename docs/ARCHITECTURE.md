@@ -108,15 +108,19 @@ platform→ (sqlite only)
 
 ## Skills and progressive loading
 
-- Embedded built-in skills: `pwnterm-config` (safe configuration guide for
-  models) and `skill-creator` (how to author skills/custom catalog packs).
+- Embedded built-in skills: `pwnterm-settings` (runtime settings, proxy,
+  `/remote`, hub, MCP and PWN-N guidance), `pwnterm-dev` (source build,
+  Web UI bundle and release workflow), and `skill-creator` (authoring skills).
 - Skill discovery merges built-ins with `~/.pwnterm/skills/<name>/`
   (installed skills override built-ins by name).
-- Progressive disclosure: the system prompt/tool description only exposes skill
-  names + descriptions; `Skill(skill_name)` loads `SKILL.md` and lists bundled
-  files (no eager file contents); `Skill(skill_name, file="references/...")`
-  loads one referenced file with traversal/size guards, or the model can use
-  `Read`.
+- Progressive disclosure: the system prompt injects a compact skill catalog and
+  auto-loads the highest-priority trigger-matched top-level `SKILL.md` for the
+  current operator message (frontmatter `triggers` + `priority`). Deeper files
+  still stay on demand: `Skill(skill_name, file="references/...")` loads one
+  referenced file with traversal/size guards, or the model can use `Read`.
+- `Skill(skill_name)` explicitly loads any skill; `Skill(skill_name, file=...)`
+  loads one referenced file. The `Skill` tool description lists available
+  names/descriptions for fallback routing.
 
 ## Tool execution pipeline
 

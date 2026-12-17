@@ -1170,9 +1170,9 @@ func (a *App) mouseCommand(args []string) string {
 	}
 	a.mouseSelectMode = next
 	if next {
-		return "🖱 Drag-to-copy selection ON — drag with left mouse button & release to auto-copy (press Alt+M or `/mouse off` to restore native scrollback)"
+		return "🖱 Drag-to-copy selection ON — drag with left mouse button & release to auto-copy. Mouse capture intercepts trackpad/wheel scrolling; press Alt+M or `/mouse off` to restore native scroll."
 	}
-	return "🖱 Drag-to-copy selection OFF — native terminal scrollback restored (tip: press Ctrl+Y anytime to copy the latest code block)"
+	return "🖱 Drag-to-copy selection OFF — native terminal trackpad scrolling and scrollback restored (tip: press Ctrl+Y anytime to copy the latest code block)"
 }
 
 func (a *App) goalCommand(args string) string {

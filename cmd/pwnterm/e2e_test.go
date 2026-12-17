@@ -1260,6 +1260,60 @@ func TestCLIEndToEndSkillLoadingAndProgressiveDisclosure(t *testing.T) {
 	}
 }
 
+func TestCLIEndToEndSkillAutoLoadByTrigger(t *testing.T) {
+	cases := []struct {
+		name       string
+		prompt     string
+		wantSkill  string
+		otherSkill string
+	}{
+		{
+			name:       "runtime remote",
+			prompt:     "打开 pwnterm 的 /remote local",
+			wantSkill:  "pwnterm-settings",
+			otherSkill: "pwnterm-dev",
+		},
+		{
+			name:       "rebuild remote web ui",
+			prompt:     "帮我重新编译最新的remote的local",
+			wantSkill:  "pwnterm-dev",
+			otherSkill: "pwnterm-settings",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			// The auto-loaded SKILL.md body must be present, but the referenced
+			// file bodies must stay on demand.
+			var sawAuto bool
+			model := newMockModel(t, func(call int, body map[string]any) mockReply {
+				system := requestSystem(body)
+				if strings.Contains(system, "# Auto-loaded skill: "+tc.wantSkill) {
+					sawAuto = true
+				}
+				if strings.Contains(system, "# Auto-loaded skill: "+tc.otherSkill) {
+					t.Errorf("unexpected auto-loaded skill %s for prompt %q", tc.otherSkill, tc.prompt)
+				}
+				for _, eager := range []string{"cloud_ssh_host", "COPYFILE_DISABLE"} {
+					if strings.Contains(system, eager) {
+						t.Errorf("skill reference body %q was eagerly injected", eager)
+					}
+				}
+				return mockReply{text: "Auto-loaded skill acknowledged."}
+			})
+			res := runCLI(t, home, nil, "-p", "--json", "--yes", "--max-turns", "2",
+				"--provider", "openai", "--base-url", model.server.URL+"/v1", "--api-key", "sk-e2e",
+				"--model", "mock-model", "--cwd", home, tc.prompt)
+			if res.exitCode != 0 {
+				t.Fatalf("auto skill run failed: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
+			}
+			if !sawAuto {
+				t.Fatalf("system prompt did not auto-load %s for prompt %q", tc.wantSkill, tc.prompt)
+			}
+		})
+	}
+}
+
 func TestCLIEndToEndUpdateNotification(t *testing.T) {
 	var calls int32
 	var latest atomic.Value

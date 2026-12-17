@@ -140,7 +140,7 @@ func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
 			},
 			"mouse_select": map[string]any{
 				"type":        "boolean",
-				"description": "Enable or disable terminal mouse drag-to-copy.",
+				"description": "Enable or disable mouse drag-to-copy. Enabling mouse capture disables native terminal trackpad/wheel scrolling.",
 			},
 			"retry_disabled":     map[string]any{"type": "boolean", "description": "Disable or enable automatic turn retry."},
 			"retry_max":          map[string]any{"type": "integer", "description": "Max turn retries on transient errors."},

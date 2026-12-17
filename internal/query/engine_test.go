@@ -28,6 +28,7 @@ type scriptedCaller struct {
 	mu        sync.Mutex
 	responses []*api.MessageResponse
 	calls     int
+	lastReq   api.MessageRequest
 }
 
 type cancelingCaller struct{}
@@ -58,6 +59,7 @@ func (cancelingCaller) StreamChunks(context.Context, api.MessageRequest, func(ap
 func (c *scriptedCaller) CreateMessage(ctx context.Context, req api.MessageRequest) (*api.MessageResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.lastReq = req
 	idx := c.calls
 	c.calls++
 	if idx < len(c.responses) {
@@ -255,6 +257,31 @@ func TestQueryEngineLoopStopsWhenNoToolUse(t *testing.T) {
 	}
 	if result.NumTurns != 0 {
 		t.Fatalf("NumTurns = %d, want 0", result.NumTurns)
+	}
+}
+
+func TestQueryEngineSkillSectionsUseLatestPrompt(t *testing.T) {
+	caller := &scriptedCaller{responses: []*api.MessageResponse{textResponse("done")}}
+	var seen string
+	engine := NewQueryEngine(QueryEngineConfig{
+		SkillSections: func(userText string) []string {
+			seen = userText
+			return []string{"# Auto-loaded skill: test-skill"}
+		},
+	})
+	engine.caller = caller
+
+	output, err := engine.SubmitMessage(context.Background(), "帮我重新编译最新的remote的local")
+	if err != nil {
+		t.Fatalf("SubmitMessage err = %v", err)
+	}
+	drainForResult(t, output)
+	if seen != "帮我重新编译最新的remote的local" {
+		t.Fatalf("SkillSections userText = %q", seen)
+	}
+	system, _ := caller.lastReq.System.(string)
+	if !strings.Contains(system, "# Auto-loaded skill: test-skill") {
+		t.Fatalf("system prompt missing skill section: %q", system)
 	}
 }
 

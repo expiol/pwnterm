@@ -29,10 +29,15 @@ type SkillTool struct {
 type SkillDefinition struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	Path        string `json:"path,omitempty"`
-	Source      string `json:"source,omitempty"`
-	Embedded    bool   `json:"embedded,omitempty"`
-	EmbeddedDir string `json:"-"`
+	// Triggers are optional, case-insensitive keywords/phrases from a skill's
+	// frontmatter. The harness auto-loads the highest-priority matching
+	// SKILL.md and leaves deeper references to explicit progressive loads.
+	Triggers    []string `json:"triggers,omitempty"`
+	Priority    int      `json:"priority,omitempty"`
+	Path        string   `json:"path,omitempty"`
+	Source      string   `json:"source,omitempty"`
+	Embedded    bool     `json:"embedded,omitempty"`
+	EmbeddedDir string   `json:"-"`
 	// Content holds embedded built-in skill text (file-backed skills are read
 	// lazily from disk).
 	Content string `json:"-"`
@@ -43,7 +48,7 @@ func NewSkillTool() *SkillTool {
 	return &SkillTool{
 		BaseTool: &BaseTool{
 			name:        constants.ToolSkill,
-			description: "Load PwnTerm skill instructions (SKILL.md) with progressive disclosure: first load the short SKILL.md for a named skill, then load only the referenced files you need with the file parameter.",
+			description: "Load PwnTerm skill instructions (SKILL.md) with progressive disclosure: first load the short SKILL.md for a named skill, then load only the referenced files you need with the file parameter. A trigger-matched top-level SKILL.md may already be auto-loaded into the system prompt; use this tool for explicit loads and bundled reference files.",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
 				Properties: map[string]map[string]any{
