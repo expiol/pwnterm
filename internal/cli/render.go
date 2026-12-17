@@ -177,7 +177,14 @@ func (u *ui) banner(app *App) {
 		profileLabel = "no profile"
 	}
 	row("model", strings.TrimSpace(model+" · "+string(style)+" · workflow "+app.settings.Workflow), ansiCyan)
-	row("provider", app.effective.Provider+" · "+profileLabel, ansiBold)
+	providerLabel := app.activeProviderID()
+	if strings.TrimSpace(providerLabel) == "" {
+		providerLabel = app.effective.Provider
+	}
+	if providerLabel != "" && app.effective.Provider != "" && providerLabel != app.effective.Provider {
+		providerLabel += " (" + app.effective.Provider + ")"
+	}
+	row("provider", providerLabel+" · "+profileLabel, ansiBold)
 	row("endpoint", endpoint, "")
 	if app.task != nil {
 		taskText := app.task.ID + " — " + app.task.Name
@@ -205,8 +212,12 @@ func (u *ui) banner(app *App) {
 		adapters = strings.Join(installed, ", ")
 	}
 	row("runtime", fmt.Sprintf("retry %s · %d tools · adapters %s", retryText, builtinCount, adapters), "")
+	if app.queryEngine != nil {
+		status := app.queryEngine.ContextStatus()
+		row("context", fmt.Sprintf("%d / %d chars (%d%%) · %d messages", status.Chars, status.BudgetChars, status.Percent, status.Messages), "")
+	}
 	if app.settings != nil && len(app.settings.Profiles) == 0 && strings.TrimSpace(app.effective.APIKey) == "" {
-		row("setup", "not configured — type /provider to pick a provider and model", ansiYellow)
+		row("setup", "not configured — /provider to connect · /model to pick a model", ansiYellow)
 	}
 	fmt.Fprintf(u.out, "%s\n", u.gray("╰"+strings.Repeat("─", width-2)+"╯"))
 	hint := truncateRunes("Type / for commands · /provider to configure · /help for help · /exit to quit", width-2)
@@ -426,6 +437,8 @@ func (u *ui) systemEvent(data map[string]string, interactive bool) {
 		fmt.Fprintf(u.err, "%s %s (%s) → %s (%s)\n", u.magenta("⇄ Fallback"), data["from_profile"], data["from_model"], data["to_profile"], data["to_model"])
 	case "compacted":
 		fmt.Fprintf(u.err, "%s context compacted: %s → %s chars\n", u.gray("◆ Context"), data["before_chars"], data["after_chars"])
+	case "output_token_recovery":
+		fmt.Fprintf(u.err, "%s output truncated, continuing (%s/%s)\n", u.gray("↻ Continue"), data["attempt"], data["max"])
 	case "stop_blocked":
 		fmt.Fprintf(u.err, "%s %s\n", u.gray("↻ Goal"), data["reason"])
 	case "interrupted":

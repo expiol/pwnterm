@@ -18,8 +18,9 @@
    prompt with authorization framing, approval gates, scope discipline,
    conservative rates, evidence preservation and redaction.
 5. **In-session configuration and resilience.** Typing `/provider` inside the
-   interactive CLI opens the provider palette and saves a 0600 profile; bare
-   `autopentest` starts the session immediately without a separate setup wizard.
+   interactive CLI opens the full-screen provider page and saves a 0600 profile,
+   while `/model` opens a separate model-only page; bare `autopentest` starts the
+   session immediately without a separate setup wizard.
    Runtime calls use pi-style retry classification/backoff plus ordered profile
    fallback.
 6. **Boring dependencies.** Only `cobra`, `go-sqlite3`, `doublestar`,
@@ -122,6 +123,16 @@ platform→ (sqlite only)
   model's original tool_use order.
 - Tool outputs are capped per tool and per aggregate message; failed commands
   preserve both head and tail diagnostics plus the compact error reason.
+- MCP tools/list `annotations` are parsed: `readOnlyHint && !destructiveHint`
+  marks a tool read-only and concurrency-safe, while unannotated tools stay
+  conservative. Workspace list tools (`list_findings`, `list_assets`,
+  `list_untested_assets`) are explicitly read-only and parallel-safe.
+- `http_request` validates task scope on initial requests and on every redirect
+  (max 10), and redacts credentials in displayed/stored traffic while keeping
+  response bodies and structure as evidence.
+- A model response ending with `max_tokens` and no tool calls triggers up to two
+  automatic continuation user messages (`output_token_recovery`) instead of
+  silently ending the turn.
 - Nil outputs are normalised to empty strings instead of `"<nil>"`.
 
 ## Terminal UI rendering
@@ -138,22 +149,32 @@ contract:
   empty / exits when idle, `Ctrl+D` exits idle, and `Alt+Up` restores queued
   messages to the editor.
 - The inline editor supports a live slash palette (typing `/` filters commands;
-  argument pickers expose provider/model/prompt/permission/profile/task/tool/
-  report/goal options; `/task use ` and `/task show ` list existing task IDs),
-  arrow selection, Tab completion, Enter run, Esc close, history navigation,
-  `Ctrl+L`/`Ctrl+U`/`Ctrl+W`, bracketed paste normalization, and soft wrapping
-  of long input with cursor row/column tracking. Escape sequences use a short
-  poll timeout so a lone Esc key works without blocking.
+  argument pickers expose task/tool/report/goal options; `/task use ` and
+  `/task show ` list existing task IDs), arrow selection, Tab completion, Enter
+  run, Esc close, history navigation, `Ctrl+L`/`Ctrl+U`/`Ctrl+W`, bracketed
+  paste normalization, multi-line composition (`Ctrl+J`, `Alt+Enter`, pasted
+  newlines) and soft wrapping with cursor row/column tracking. Escape sequences
+  use a short poll timeout so a lone Esc key works without blocking.
+- `/model`, `/provider`, `/prompt`, `/permissions`, `/profile` and `/mode` open
+  dedicated alternate-screen picker pages (`internal/cli/page.go`): filter input,
+  ranked matching, active-row highlight, bordered rows that fit the terminal
+  width, and Enter selection that restores the previous screen before running
+  the slash command. `/model` is model-only and accepts custom model IDs;
+  `/provider` owns API key, endpoint and profile setup.
+- Risky tool calls render an aligned approval card (`Tool`/`Reason`/`Detail`);
+  `y` approves once and `a` remembers that exact call for the session under a
+  mutex-protected map.
 - Operator prompts are single-reader safe: slash-command prompts (`/provider`
   secrets, custom base URL/model) run through `promptHook`; tool/engine
   goroutine prompts (approval gates, plan approval, `AskUserQuestion`) route
   through `asyncPromptHook` and the TUI prompt-request channel so raw-mode
   stdin is never read by two goroutines at once.
 - Input history is persisted in `~/.autopentest-go/prompt-history.jsonl` (mode
-  `0600`, capped at 500 entries / 1 MiB on load; inline `--api-key` lines are
-  skipped).
-- `internal/cli/input_unix.go` provides `poll(2)` readiness checks; a
-  `input_windows.go` fallback keeps cross-platform builds intact.
+  `0600`, capped at 500 entries / 1 MiB on load; entries JSON-encoded so
+  multi-line prompts round-trip; inline `--api-key` lines are skipped).
+- `internal/cli/input_unix.go` provides `poll(2)` readiness checks;
+  `input_windows.go` uses `WaitForSingleObject` with `WAIT_TIMEOUT` so lone Esc
+  detection works on Windows too.
 - Color policy: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`,
   `AUTOPENTEST_PLAIN`, `TERM=dumb`, TTY detection. When color is off the output
   is plain text; `--json` stdout never receives ANSI codes or extra prose.
@@ -162,7 +183,9 @@ contract:
   duration`, `⎿ preview`). `tool_result` SDK events carry `tool_input`,
   `duration_ms` and `is_error`; verbose mode expands the preview.
 - System events render inline notices: `auto_retry_start`/`auto_retry_end`,
-  `model_fallback`, `compacted`, `stop_blocked`, `interrupted` and errors.
+  `model_fallback`, `compacted`, `stop_blocked`, `interrupted`,
+  `output_token_recovery` and errors. The banner includes a live context
+  percentage/message count row.
 - Animated spinner on stderr only when stderr is a TTY and
   `AUTOPENTEST_NO_SPINNER` is unset.
 - `AUTOPENTEST_NO_TUI=1` or non-TTY stdin falls back to the cooked line reader,
@@ -186,7 +209,8 @@ plus dynamic MCP tools) with read-only/parallel-safe/destructive metadata.
    the model, execute tool calls through `services.ToolExecutionService`,
    append results, evaluate stop hooks, repeat until completion or `MaxTurns`.
 4. Workspace tools write assets/findings/facts/intents and record activity;
-   `http_request` enforces task scope and records traffic.
+   `http_request` enforces task scope (including redirects) and records
+   redacted traffic.
 5. `platform.Service` renders Markdown/HTML reports and ZIP/CSV exports.
 6. `catalog.Manager` installs adapter `SKILL.md` files into
    `~/.autopentest-go/skills/` so the `Skill` tool can load them; install state
@@ -228,10 +252,11 @@ profile and host classifier detects provider/model category for prompt auto
 selection.
 
 - Provider configuration lives inside the interactive session: typing `/` opens
-  the slash palette and `/provider <id>` configures API key, endpoint, model and
-  profile (also `--api-key`, `--base-url`, `--model`, `--profile`, `--fallbacks`),
-  saving an active profile to `config.json` mode `0600`. Bare `autopentest`
-  enters the session directly even before a provider is configured.
+  the slash palette, `/provider` opens the provider page and `/model` opens the
+  model page (also `--api-key`, `--base-url`, `--model`, `--profile`,
+  `--fallbacks`), saving an active profile to `config.json` mode `0600`. Bare
+  `autopentest` enters the session directly even before a provider is
+  configured.
 - `cli.App` constructs an ordered `ModelTarget` chain: the active profile followed
   by its `fallbacks` profile names. Each target has its own API client and
   resolved prompt style.
@@ -297,7 +322,7 @@ requires confirmation (or `--yes`). The agent gets `list_tool_catalog`,
 - Add a new provider to `internal/provider.All()` (catalog metadata/category)
   and, when a new protocol is needed, in `internal/api` (existing patterns for
   Anthropic, OpenAI-compatible, Bedrock, Vertex, Foundry).
-- Add MCP servers via the MCP config; the CLI connects them at session start and exposes each remote tool to the agent as `mcp__<server>__<tool>`, while `autopentest mcp list|tools` inspects them.
+- Add MCP servers via the MCP config; the CLI connects them at session start and exposes each remote tool to the agent as `mcp__<server>__<tool>`, while `autopentest mcp list|tools` inspects them. `tools/list` `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`) are preserved and map to read-only / concurrency-safe metadata.
 - Add skills under `~/.autopentest-go/skills/<name>/SKILL.md` (the `Skill` tool
   discovers them automatically).
 

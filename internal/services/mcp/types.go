@@ -233,6 +233,12 @@ type SerializedTool struct {
 	InputJSONSchema  map[string]any `json:"inputJSONSchema,omitempty"`
 	IsMCP            bool           `json:"isMcp,omitempty"`
 	OriginalToolName string         `json:"originalToolName,omitempty"`
+	// Tool annotations surfaced by MCP tools/list. They let the host mark
+	// explicitly read-only, non-destructive tools as concurrency-safe while
+	// keeping unknown tools conservative.
+	ReadOnlyHint    bool `json:"readOnlyHint,omitempty"`
+	DestructiveHint bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  bool `json:"idempotentHint,omitempty"`
 }
 
 // SerializedClient represents a serialized MCP client.

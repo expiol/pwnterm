@@ -61,9 +61,9 @@ func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool 
 			"Record a security finding in the engagement workspace. Call this for every meaningful issue you verify or suspect; include reproduction steps and remediation. Returns the finding id.", reportFindingSchema()), set: set},
 		&insertAssetsTool{BaseTool: newPlatformBase(toolInsertAssets,
 			"Insert or refresh assets (domains, IPs, URLs, services) discovered during the assessment. Deduplicated by (task,type,value).", insertAssetsSchema()), set: set},
-		&listFindingsTool{BaseTool: newPlatformBase(toolListFindings,
+		&listFindingsTool{BaseTool: newReadOnlyPlatformBase(toolListFindings,
 			"List findings already recorded for the current task, optionally filtered by severity or status.", listSchema([]string{"severity", "status", "query"})), set: set},
-		&listAssetsTool{BaseTool: newPlatformBase(toolListAssets,
+		&listAssetsTool{BaseTool: newReadOnlyPlatformBase(toolListAssets,
 			"List assets already recorded for the current task, optionally filtered by a search query.", listSchema([]string{"query"})), set: set},
 		&recordFactTool{BaseTool: newPlatformBase(toolRecordFact,
 			"Record a verified fact or observation in the task's exploration graph (for example an exposed service or a confirmed credential policy).", recordFactSchema()), set: set},
@@ -72,7 +72,7 @@ func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool 
 		&updateIntentTool{BaseTool: newPlatformBase(toolUpdateIntent,
 			"Update an intent's status (open|running|done|blocked) after finishing or hitting a wall. Use the intent id returned by add_intent.", updateIntentSchema()), set: set},
 		newHTTPRequestTool(set),
-		&untestedAssetsTool{BaseTool: newPlatformBase(toolUntestedAssets,
+		&untestedAssetsTool{BaseTool: newReadOnlyPlatformBase(toolUntestedAssets,
 			"List task assets with no recorded traffic or findings yet. Use it to pick the next highest-value target instead of re-testing covered assets.", untestedAssetsSchema()), set: set},
 		newAddTaskScopeTool(set),
 		&recordRetestTool{BaseTool: newPlatformBase(toolRecordRetest,
@@ -86,6 +86,15 @@ func newPlatformBase(name, description string, schema map[string]any) *BaseTool 
 	tool := NewBaseTool(name, description)
 	tool.inputSchema = convertSchema(schema)
 	tool.isReadOnly = false
+	return tool
+}
+
+// newReadOnlyPlatformBase marks workspace read tools as read-only and safe to
+// fan out in parallel alongside other read-only tools.
+func newReadOnlyPlatformBase(name, description string, schema map[string]any) *BaseTool {
+	tool := newPlatformBase(name, description, schema)
+	tool.isReadOnly = true
+	tool.isConcurrencySafe = true
 	return tool
 }
 

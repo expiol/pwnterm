@@ -17,7 +17,7 @@
 
 ## Why AutoPentest Go
 
-- **Codex/Claude-style terminal session** — run bare `autopentest`, type `/` for an inline command palette with selectable provider/model/prompt/tool/task options, queue follow-up messages while a turn is running, interrupt with Esc/Ctrl+C and recall persistent input history without leaving the session.
+- **Codex/Claude-style terminal session** — run bare `autopentest`, type `/` for an inline command palette, open dedicated full-screen picker pages for `/model`, `/provider`, `/prompt`, `/permissions`, `/profile` and `/mode`, compose multi-line prompts, queue follow-up messages while a turn runs, interrupt with Esc/Ctrl+C and recall persistent input history without leaving the session.
 - **Task-scoped execution** — every engagement is a task with a goal, authorized scope, assets, findings, evidence, traffic, reports and an exploration graph in local SQLite.
 - **Real tooling** — the agent runs shell commands, HTTP requests and installed security tools, and records reproducible findings through workspace tools.
 - **Embedded adapter catalog** — 40 common red-team tool packs with operating guidance, install recipes and verification commands; install manually or let the model recommend adapters in conversation.
@@ -31,26 +31,42 @@
 Bare `autopentest` starts the interactive session directly (no mandatory setup wizard). The boxed banner summarizes provider/model/endpoint, prompt posture, retry policy, active task/scope and tool adapters; the composer keeps a shortcut bar visible under the input. Type `/` to open the palette; arrow keys select, Tab completes, Enter runs and Esc closes:
 
 ```text
-╭─ AutoPentest Go v3.3.0 ──────────────────────────────────────────────────────╮
+╭─ AutoPentest Go v3.4.0 ──────────────────────────────────────────────────────╮
 │ model    claude-sonnet-4-20250514 · guarded · workflow attack                │
 │ provider anthropic · no profile                                              │
 │ endpoint https://api.anthropic.com/v1                                        │
 │ task     none (/task create or /task use <id>)                               │
 │ runtime  retry 3× 2s→60s (provider 0) · 31 tools · adapters none             │
-│ setup    not configured — type /provider to pick a provider and model        │
+│ context  0 / 300000 chars (0%) · 0 messages                                  │
+│ setup    not configured — /provider to connect · /model to pick a model      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   Type / for commands · /provider to configure · /help for help · /exit to quit
 
 ───────────────────────────────────────────────────────────────────────────────
 ❯ /pro
-❯ /provider  configure provider, API key, model and profile
+❯ /provider  select provider, API key, endpoint and profile
   /prompt  switch prompt template (auto/aggressive/relaxed/guarded)
-  /profile  switch or list saved provider profiles
+  /profile  switch saved provider profiles
 ───────────────────────────────────────────────────────────────────────────────
 ↑↓ select · Tab complete · Enter run · Esc close · 1/3
 ```
 
-Typing `/provider ` turns the same palette into a provider picker (`ollama`, `deepseek`, `anthropic`, `openrouter`, `custom`, ...); selecting a provider that needs an API key or custom endpoint prompts inline with masked input and persists an active profile in `~/.autopentest-go/config.json` (mode `0600`). `/model `, `/prompt `, `/permissions `, `/profile `, `/task use `, `/task show ` and `/tools ` expose option pickers the same way.
+`/model`, `/provider`, `/prompt`, `/permissions`, `/profile` and `/mode` open dedicated full-screen picker pages on the alternate screen: type to filter, arrow keys select, Enter confirms and restores the terminal, Esc cancels. `/provider` owns provider selection, API key, endpoint and profile setup (selecting a provider that needs a key or custom endpoint prompts inline with masked input and saves an active profile in `~/.autopentest-go/config.json`, mode `0600`); `/model` only selects a model for the current provider, with catalog models ranked by match and any unmatched filter offered as a custom model ID (`gpt-5` or a local tag) on Enter. `/task use`, `/task show`, `/task create` and `/tools` keep inline palette pickers.
+
+```text
+╭─ Model picker ───────────────────────────────────────────────────────────╮
+│ Provider  anthropic · global · guarded                                   │
+│ Endpoint  https://api.anthropic.com/v1                                   │
+│ Profile   no profile (using current effective settings)                  │
+│ Scope     model only — use /provider for endpoint, API key and profile   │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Filter  ▊                                                               │
+├──────────────────────────────────────────────────────────────────────────┤
+│ ❯ claude-sonnet-4-20250514  anthropic · global · default prompt guarded  │
+│   claude-opus-4-20250514  anthropic · global · default prompt guarded    │
+╰──────────────────────────────────────────────────────────────────────────╯
+ ↑↓ select · Type filter · Enter select · Esc cancel · custom IDs allowed
+```
 
 While an agent turn is running, the composer stays live and queues follow-up messages:
 
@@ -68,8 +84,9 @@ Interaction behavior:
 - `Esc` interrupts the running turn (or closes an open palette first). `Ctrl+C` clears typed input when non-empty, interrupts a running turn when empty, and exits cleanly when idle with an empty composer. `Ctrl+D` exits when idle.
 - `Alt+Up` restores queued messages to the editor for editing/resubmission.
 - `Up`/`Down` recall persistent prompt history stored in `~/.autopentest-go/prompt-history.jsonl` (mode `0600`; inline `--api-key` lines are skipped).
-- `Ctrl+L` clears the screen; `Ctrl+U`/`Ctrl+W` delete line/word; bracketed paste is normalized and submitted as one message; long input soft-wraps with continuation indent.
-- Operator prompts from `/provider` secrets, tool approval gates, plan approval and `AskUserQuestion` all use the same single-reader prompt path, so raw-mode TUI never competes for stdin.
+- Multi-line composer: `Ctrl+J`, `Alt+Enter` (and Kitty `13;2u`/`13;3u`) or a pasted newline inserts a line break without sending; `Enter` sends. Long input soft-wraps with continuation indent. `Ctrl+L` clears the screen; `Ctrl+U`/`Ctrl+W` delete line/word; bracketed paste is normalized and submitted as one message.
+- Operator prompts from `/provider` secrets, tool approval gates, plan approval and `AskUserQuestion` all use the same single-reader prompt path, so raw-mode TUI never competes for stdin. Risky tool calls render an aligned approval card with Tool/Reason/Detail; answer `y` once or `a` to remember that exact call for the session.
+- Evidence handling: stored traffic and HTTP tool output redact `Authorization`, `Cookie`/`Set-Cookie` values, common secret headers and sensitive query parameters while keeping structure and response bodies as evidence. `max_tokens` continuations automatically resume (up to two times) and render an inline notice; HTTP redirects are re-checked against task scope.
 - Scriptable slash input: `autopentest --repl < commands.txt`; `AUTOPENTEST_NO_TUI=1` forces the plain line reader where Ctrl+C still exits cleanly.
 - Claude/Codex-style tool cards (`⏺ Name(summary) · duration`, `⎿ preview`), markdown-aware assistant styling, inline retry/fallback/compaction notices and a TTY-only stderr spinner.
 - Color controls: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`, `AUTOPENTEST_PLAIN`; `AUTOPENTEST_NO_SPINNER=1`. `--json` stdout remains pure JSON (no ANSI or extra prose).
@@ -253,4 +270,4 @@ make lint       # golangci-lint
 make dist       # cross-compile 5 platforms into dist/ with checksums.txt
 ```
 
-The suite includes black-box CLI E2E tests covering in-CLI `/provider` onboarding (including raw-mode PTY secret prompts), config/prompts/doctor, catalog install and custom recipes, workspace/report exports, scope enforcement, Bash approval, long-task compaction, retry/backoff and profile fallback, sub-agents, plan mode, MCP tools, skill loading, PTY message queueing/interruption/Ctrl+C exit, terminal rendering and update notifications.
+The suite includes black-box CLI E2E tests covering in-CLI `/provider` onboarding (including raw-mode PTY secret prompts), full-screen `/model` and `/provider` picker pages, multi-line composer, session always-allow approval, config/prompts/doctor, catalog install and custom recipes, workspace/report exports, scope enforcement including HTTP redirect scope checks, traffic redaction, Bash approval, `max_tokens` continuation recovery, long-task compaction, retry/backoff and profile fallback, sub-agents, plan mode, MCP tools and annotations, skill loading, PTY message queueing/interruption/Ctrl+C exit, terminal rendering and update notifications.

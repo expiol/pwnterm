@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"autopentest-go/internal/hooks"
 	"autopentest-go/internal/platform"
 	"autopentest-go/internal/prompt"
+	providerpkg "autopentest-go/internal/provider"
 	"autopentest-go/internal/query"
 	"autopentest-go/internal/services/mcp"
 	"autopentest-go/internal/settings"
@@ -90,6 +92,8 @@ type App struct {
 	pendingPrompt     string
 	promptHook        func(label string, secret bool) (string, error)
 	asyncPromptHook   func(ctx context.Context, message, label string, secret bool) (string, error)
+	approvalMu        sync.Mutex
+	sessionAllowed    map[string]bool
 }
 
 // NewApp constructs an uninitialized CLI app.
@@ -229,6 +233,17 @@ func (a *App) reloadRuntime() error {
 		eff.Model = api.DefaultModelForProvider(provider)
 	}
 	providerKey := eff.ProviderID
+	if providerKey == "custom" && eff.ProfileName == "" && a.config.Provider == "" && a.config.Profile == "" &&
+		strings.ToLower(strings.TrimSpace(eff.Provider)) != "custom" {
+		// Fresh installs have no provider signal, so settings resolution cannot
+		// infer a catalog ID; infer it now that protocol/endpoint/model defaults
+		// have been applied.
+		if inferred := providerpkg.InferID("", eff.Provider, eff.BaseURL, eff.Model); inferred != "" && inferred != "custom" {
+			eff.ProviderID = inferred
+			eff.Category = string(providerpkg.Classify(inferred, eff.BaseURL, eff.Model))
+			providerKey = inferred
+		}
+	}
 	if providerKey == "" {
 		providerKey = eff.Provider
 	}

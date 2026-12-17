@@ -7,5 +7,5 @@ const (
 
 	// Version is the single source of truth for the product version. The CLI
 	// CLI binary reports this value from `autopentest version`.
-	Version = "3.3.0"
+	Version = "3.4.0"
 )

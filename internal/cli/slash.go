@@ -131,8 +131,8 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 
 func (a *App) helpText() string {
 	return `Slash commands:
-  /provider [id]                configure provider, API key, model and profile
-  /model [id]                   show or switch model (persisted to active profile)
+  /provider [id]                select provider, API key, endpoint and profile
+  /model [id]                   pick a model for the current provider (TUI picker) or switch directly
   /prompt [auto|aggressive|relaxed|guarded]  switch prompt template
   /permissions <default|acceptEdits|bypassPermissions|plan>
   /mode <attack|recon|audit|analysis|report>  switch workflow posture
@@ -155,8 +155,9 @@ Workflow shortcuts: /attack, /recon, /audit, /analysis, /report [prompt]
 
 Tips:
   Type / to open the interactive command palette (↑/↓ select, Tab complete,
-  Enter run, Esc close). Arguments such as /provider <id>, /model <id> and
-  /prompt <style> also expose selectable options in the palette.
+  Enter run, Esc close). Commands such as /model, /provider, /profile, /prompt,
+  /permissions and /mode open full-screen picker pages in the TUI; arguments
+  such as /model <id> and /provider <id> still work directly.
   Ask the agent: "which tools should I install for an external web assessment?" —
   it can search the embedded catalog and install adapter packs after confirmation.`
 }
@@ -219,6 +220,7 @@ func (a *App) switchModel(model string) string {
 		name = "default"
 		p := settings.Profile{
 			Provider:    a.effective.Provider,
+			ProviderID:  a.effective.ProviderID,
 			BaseURL:     a.effective.BaseURL,
 			APIKey:      a.effective.APIKey,
 			Model:       model,
@@ -299,10 +301,11 @@ func (a *App) profileCommand(args []string) string {
 func (a *App) modelListText() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "model: %s\n", a.effective.Model)
+	fmt.Fprintf(&b, "provider: %s · %s\n", a.activeProviderID(), providerpkg.Classify(a.activeProviderID(), a.effective.BaseURL, a.effective.Model))
 	if choices := a.modelChoices(); len(choices) > 0 {
 		fmt.Fprintf(&b, "available: %s\n", strings.Join(choices, ", "))
 	}
-	b.WriteString("use /model <id> to switch and persist, or press / to pick from the palette")
+	b.WriteString("use /model <id> to switch and persist; in the interactive TUI bare /model opens the model picker page")
 	return b.String()
 }
 
@@ -316,7 +319,7 @@ func (a *App) providerCatalogText() string {
 		{providerpkg.CategoryGlobal, "Global hosted (guarded prompt)"},
 	}
 	var b strings.Builder
-	b.WriteString("Provider catalog (use /provider <id>, or type /provider and pick from the palette):\n")
+	b.WriteString("Provider catalog (use /provider <id>, or type /provider in the TUI to open the provider setup page):\n")
 	for _, g := range groups {
 		fmt.Fprintf(&b, "%s\n", g.title)
 		for _, spec := range providerpkg.ByCategory(g.cat) {

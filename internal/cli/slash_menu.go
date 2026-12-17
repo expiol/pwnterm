@@ -28,12 +28,12 @@ type slashCommandDef struct {
 }
 
 var slashCommandDefs = []slashCommandDef{
-	{"provider", "configure provider, API key, model and profile", true},
-	{"model", "show or switch the active model", true},
+	{"provider", "select provider, API key, endpoint and profile", true},
+	{"model", "pick a model for the current provider", true},
 	{"prompt", "switch prompt template (auto/aggressive/relaxed/guarded)", true},
 	{"permissions", "switch permission mode", true},
 	{"mode", "switch workflow posture", true},
-	{"profile", "switch or list saved provider profiles", true},
+	{"profile", "switch saved provider profiles", true},
 	{"task", "list, show, use, create or scope engagement tasks", true},
 	{"tools", "browse, search, show, install or uninstall tool adapters", true},
 	{"finding", "list findings", true},
@@ -126,6 +126,11 @@ func slashTopItems(prefix string) []slashMenuItem {
 		submit := !def.HasArgs
 		if def.HasArgs {
 			insert += " "
+			// Picker commands submit the bare command so the TUI opens their
+			// dedicated full-screen page; Tab still completes "/cmd " for args.
+			if _, ok := pickableSlashCommand("/" + def.Name); ok {
+				submit = true
+			}
 		}
 		out = append(out, slashMenuItem{
 			Value:  def.Name,
@@ -155,12 +160,19 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 	case "model":
 		models := a.modelChoices()
 		spec, ok := providerpkg.Lookup(a.activeProviderID())
-		detail := "model"
+		baseDetail := "model"
 		if ok {
-			detail = spec.ID + " · " + string(spec.Category)
+			baseDetail = spec.ID + " · " + string(spec.Category)
 		}
 		for _, model := range models {
-			add(model, detail, "/model "+model, true)
+			detail := baseDetail
+			if strings.EqualFold(model, a.effective.Model) {
+				detail = "✓ active · " + detail
+			}
+			if prefix != "" && !strings.HasPrefix(strings.ToLower(model), prefix) {
+				continue
+			}
+			items = append(items, slashMenuItem{Value: model, Label: model, Detail: detail, Insert: "/model " + model, Submit: true})
 		}
 	case "prompt":
 		add("auto", "auto-select by provider category", "/prompt auto", true)

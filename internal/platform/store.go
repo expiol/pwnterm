@@ -850,6 +850,7 @@ func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error
 	if traffic.Method == "" {
 		traffic.Method = "GET"
 	}
+	traffic = RedactTraffic(traffic)
 	host := traffic.Host
 	if host == "" {
 		host = hostFromURL(traffic.URL)

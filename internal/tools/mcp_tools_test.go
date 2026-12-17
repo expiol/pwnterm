@@ -88,3 +88,24 @@ func TestNewMCPToolsHandlesNilAndErrors(t *testing.T) {
 		t.Fatal("expected invalid args error")
 	}
 }
+
+func TestMCPToolsHonorReadOnlyAnnotations(t *testing.T) {
+	source := &fakeMCPToolSource{tools: []mcp.SerializedTool{
+		{Name: "mcp__srv__read", Description: "read", ReadOnlyHint: true},
+		{Name: "mcp__srv__danger", Description: "danger", ReadOnlyHint: true, DestructiveHint: true},
+		{Name: "mcp__srv__unknown", Description: "unknown"},
+	}}
+	tools := NewMCPTools(source)
+	if len(tools) != 3 {
+		t.Fatalf("tools = %d", len(tools))
+	}
+	if !tools[0].IsReadOnly(nil) || !tools[0].IsConcurrencySafe(nil) {
+		t.Fatalf("readOnly/non-destructive MCP tool should be safe: RO=%v CS=%v", tools[0].IsReadOnly(nil), tools[0].IsConcurrencySafe(nil))
+	}
+	if !tools[1].IsReadOnly(nil) || tools[1].IsConcurrencySafe(nil) {
+		t.Fatalf("destructive MCP tool must not be concurrency safe")
+	}
+	if tools[2].IsReadOnly(nil) || tools[2].IsConcurrencySafe(nil) {
+		t.Fatalf("unannotated MCP tool must stay conservative")
+	}
+}

@@ -17,9 +17,9 @@ type MCPToolSource interface {
 }
 
 // NewMCPTools wraps connected MCP tools as agent tools named
-// mcp__<server>__<tool>. MCP tools are conservatively treated as
-// non-read-only and non-concurrency-safe unless the server explicitly marks
-// them otherwise (the wire metadata currently does not expose annotations).
+// mcp__<server>__<tool>. Tools explicitly annotated readOnlyHint and not
+// destructiveHint are marked read-only and concurrency-safe; everything else
+// stays conservative.
 func NewMCPTools(source MCPToolSource) []types.Tool {
 	if source == nil {
 		return nil
@@ -32,6 +32,8 @@ func NewMCPTools(source MCPToolSource) []types.Tool {
 		}
 		base := NewBaseTool(item.Name, item.Description)
 		base.inputSchema = convertSchema(item.InputJSONSchema)
+		base.isReadOnly = item.ReadOnlyHint
+		base.isConcurrencySafe = item.ReadOnlyHint && !item.DestructiveHint
 		out = append(out, &mcpTool{
 			BaseTool: base,
 			source:   source,

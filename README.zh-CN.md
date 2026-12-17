@@ -17,7 +17,7 @@
 
 ## 为什么用 AutoPentest Go
 
-- **Codex / Claude 风格终端会话**：裸命令 `autopentest` 直接进入交互界面；输入 `/` 打开内联命令面板，用方向键选择 provider、模型、Prompt、工具和任务选项；回合运行中可继续排队补充消息，Esc/Ctrl+C 中断，输入历史跨会话保留，无需离开会话。
+- **Codex / Claude 风格终端会话**：裸命令 `autopentest` 直接进入交互界面；输入 `/` 打开内联命令面板，`/model`、`/provider`、`/prompt`、`/permissions`、`/profile`、`/mode` 打开独立全屏选择页；支持多行输入、回合运行中排队补充消息、Esc/Ctrl+C 中断、输入历史跨会话保留，无需离开会话。
 - **任务级作用域**：每次攻防都是一个 task，带目标、授权范围、资产、发现、证据、流量、报告和探索图谱，保存在本地 SQLite。
 - **驱动真实工具**：Agent 可直接执行 Shell、HTTP 请求和已安装安全工具，并通过工作区工具沉淀可复现的发现。
 - **内置适配目录**：40 个红队工具包，包含安装配方、验证命令和使用说明；可手工安装，也可让模型在对话中推荐并安装。
@@ -31,26 +31,42 @@
 裸命令 `autopentest` 直接进入交互式会话（不再强制先跑 setup 向导）。带边框的横幅汇总 provider/模型/端点、Prompt 档位、重试策略、任务/scope 和工具适配器；输入框底部常驻快捷提示栏。输入 `/` 打开命令面板，方向键选择，Tab 补全，Enter 执行，Esc 关闭：
 
 ```text
-╭─ AutoPentest Go v3.3.0 ──────────────────────────────────────────────────────╮
+╭─ AutoPentest Go v3.4.0 ──────────────────────────────────────────────────────╮
 │ model    claude-sonnet-4-20250514 · guarded · workflow attack                │
 │ provider anthropic · no profile                                              │
 │ endpoint https://api.anthropic.com/v1                                        │
 │ task     none (/task create or /task use <id>)                               │
 │ runtime  retry 3× 2s→60s (provider 0) · 31 tools · adapters none             │
-│ setup    not configured — type /provider to pick a provider and model        │
+│ context  0 / 300000 chars (0%) · 0 messages                                  │
+│ setup    not configured — /provider to connect · /model to pick a model      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   Type / for commands · /provider to configure · /help for help · /exit to quit
 
 ───────────────────────────────────────────────────────────────────────────────
 ❯ /pro
-❯ /provider  configure provider, API key, model and profile
+❯ /provider  select provider, API key, endpoint and profile
   /prompt  switch prompt template (auto/aggressive/relaxed/guarded)
-  /profile  switch or list saved provider profiles
+  /profile  switch saved provider profiles
 ───────────────────────────────────────────────────────────────────────────────
 ↑↓ select · Tab complete · Enter run · Esc close · 1/3
 ```
 
-输入 `/provider ` 后，同一个面板会变成 provider 选项列表（`ollama`、`deepseek`、`anthropic`、`openrouter`、`custom` 等）；需要 API Key 或自定义端点的选项会在输入框内联提示（密钥以掩码显示），保存为 `~/.autopentest-go/config.json`（`0600`）中的活动 profile。`/model `、`/prompt `、`/permissions `、`/profile `、`/task use `、`/task show `、`/tools ` 同样提供内容选项。
+`/model`、`/provider`、`/prompt`、`/permissions`、`/profile`、`/mode` 会打开独立的全屏选择页（alternate screen）：直接打字过滤，方向键选择，Enter 确认并恢复原屏幕，Esc 取消。`/provider` 只负责服务商、API Key、端点和 profile（需要密钥或自定义端点时在输入框内联提示并以掩码显示，保存为 `~/.autopentest-go/config.json`，`0600`）；`/model` 只负责为当前 provider 选择模型：目录模型按匹配度排序，未匹配的过滤词会变成自定义模型 ID 选项，回车即可使用（如 `gpt-5` 或本地 tag）。`/task use`、`/task show`、`/task create` 和 `/tools` 仍使用内联面板。
+
+```text
+╭─ Model picker ───────────────────────────────────────────────────────────╮
+│ Provider  anthropic · global · guarded                                   │
+│ Endpoint  https://api.anthropic.com/v1                                   │
+│ Profile   no profile (using current effective settings)                  │
+│ Scope     model only — use /provider for endpoint, API key and profile   │
+├──────────────────────────────────────────────────────────────────────────┤
+│ Filter  ▊                                                               │
+├──────────────────────────────────────────────────────────────────────────┤
+│ ❯ claude-sonnet-4-20250514  anthropic · global · default prompt guarded  │
+│   claude-opus-4-20250514  anthropic · global · default prompt guarded    │
+╰──────────────────────────────────────────────────────────────────────────╯
+ ↑↓ select · Type filter · Enter select · Esc cancel · custom IDs allowed
+```
 
 回合运行时输入框保持可用，可直接排队补充消息：
 
@@ -68,8 +84,9 @@
 - `Esc`：中断当前回合（若面板打开则先关闭面板）。`Ctrl+C`：输入框有内容时清空输入，为空且回合运行中时中断回合，空闲且输入为空时正常退出。`Ctrl+D`：空闲时退出。
 - `Alt+Up`：把排队消息恢复到输入框，便于修改后重新提交。
 - `Up`/`Down`：调用跨会话持久化的输入历史，保存于 `~/.autopentest-go/prompt-history.jsonl`（`0600`；含 `--api-key` 的命令不写入）。
-- `Ctrl+L` 清屏；`Ctrl+U`/`Ctrl+W` 删除整行/单词；开启 bracketed paste，粘贴内容规范化后作为一条消息提交；长输入自动折行并保持续行缩进。
-- `/provider` 密钥、工具审批、Plan 审批和 `AskUserQuestion` 统一走单读者提示通道，raw-mode TUI 内不会与主输入竞争 stdin。
+- 多行输入：`Ctrl+J`、`Alt+Enter`（以及 Kitty `13;2u`/`13;3u`）或粘贴内容中的换行会插入换行而不提交；`Enter` 才发送。长输入自动折行并保持续行缩进。`Ctrl+L` 清屏；`Ctrl+U`/`Ctrl+W` 删除整行/单词；bracketed paste 规范化后作为一条消息提交。
+- `/provider` 密钥、工具审批、Plan 审批和 `AskUserQuestion` 统一走单读者提示通道，raw-mode TUI 内不会与主输入竞争 stdin。高风险工具调用会显示对齐的审批卡片（Tool / Reason / Detail），输入 `y` 本次允许，输入 `a` 在本会话内记住同一调用。
+- 证据脱敏：写入流量记录与 HTTP 工具输出时屏蔽 `Authorization`、`Cookie`/`Set-Cookie` 值、常见密钥头和敏感 query 参数，同时保留结构与响应体作为证据。`max_tokens` 截断会自动续写（最多 2 次）并显示内联提示；HTTP 重定向会重新校验任务 scope。
 - 脚本化 slash 输入：`autopentest --repl < commands.txt`；`AUTOPENTEST_NO_TUI=1` 强制普通行读取模式，Ctrl+C 仍可正常退出。
 - Claude/Codex 风格工具卡片（`⏺ Name(summary) · duration`、`⎿ preview`）、Markdown 着色、重试/回退/压缩内联提示、仅 TTY 的 stderr spinner。
 - 颜色控制：`AUTOPENTEST_COLOR=always|never|auto`、`NO_COLOR`、`AUTOPENTEST_PLAIN`；`AUTOPENTEST_NO_SPINNER=1` 关闭 spinner。`--json` stdout 保持纯 JSON（无 ANSI、无额外文案）。
@@ -253,4 +270,4 @@ make lint       # golangci-lint
 make dist       # 交叉编译 5 个平台到 dist/ 并生成 checksums.txt
 ```
 
-测试套件包含黑盒 CLI E2E：会话内 `/provider` 配置（含 raw-mode PTY 密钥提示）、配置/Prompt/doctor、工具目录安装与自定义配方、工作区/报告导出、scope 约束、Bash 审批、长任务压缩、重试/回退、子代理、Plan 模式、MCP 工具、Skill 加载、PTY 消息排队/中断/Ctrl+C 退出、终端渲染与更新提醒。
+测试套件包含黑盒 CLI E2E：会话内 `/provider` 配置（含 raw-mode PTY 密钥提示）、全屏 `/model` 与 `/provider` 选择页、多行输入、会话级 always-allow 审批、配置/Prompt/doctor、工具目录安装与自定义配方、工作区/报告导出、scope 约束与 HTTP 重定向校验、流量脱敏、Bash 审批、`max_tokens` 续写恢复、长任务压缩、重试/回退、子代理、Plan 模式、MCP 工具与 annotations、Skill 加载、PTY 消息排队/中断/Ctrl+C 退出、终端渲染与更新提醒。
