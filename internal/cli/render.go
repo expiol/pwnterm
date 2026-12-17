@@ -266,15 +266,26 @@ func (u *ui) assistant(text string) {
 	}
 	lines := strings.Split(text, "\n")
 	inFence := false
+	diffFence := false
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
+			if !inFence {
+				lang := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "```")))
+				diffFence = lang == "diff" || lang == "patch"
+			} else {
+				diffFence = false
+			}
 			inFence = !inFence
 			fmt.Fprintln(u.out, u.gray(line))
 			continue
 		}
 		if inFence {
-			fmt.Fprintln(u.out, u.cyan(line))
+			if diffFence {
+				fmt.Fprintln(u.out, colorDiffLine(u, line))
+			} else {
+				fmt.Fprintln(u.out, u.cyan(line))
+			}
 			continue
 		}
 		switch {
@@ -286,6 +297,28 @@ func (u *ui) assistant(text string) {
 		default:
 			fmt.Fprintln(u.out, line)
 		}
+	}
+}
+
+// colorDiffLine applies minimal diff coloring while preserving every original
+// character: additions green, deletions red, hunk headers magenta, metadata gray.
+func colorDiffLine(u *ui, line string) string {
+	if !u.color || line == "" {
+		return line
+	}
+	body := strings.TrimLeft(line, " \t")
+	switch {
+	case strings.HasPrefix(body, "+++"), strings.HasPrefix(body, "---"),
+		strings.HasPrefix(body, "diff "), strings.HasPrefix(body, "index "):
+		return u.gray(line)
+	case strings.HasPrefix(body, "@@"):
+		return u.magenta(line)
+	case strings.HasPrefix(body, "+"):
+		return u.green(line)
+	case strings.HasPrefix(body, "-"):
+		return u.red(line)
+	default:
+		return u.cyan(line)
 	}
 }
 

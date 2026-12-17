@@ -151,10 +151,11 @@ contract:
 - The inline editor supports a live slash palette (typing `/` filters commands;
   argument pickers expose task/tool/report/goal options; `/task use ` and
   `/task show ` list existing task IDs), arrow selection, Tab completion, Enter
-  run, Esc close, history navigation, `Ctrl+L`/`Ctrl+U`/`Ctrl+W`, bracketed
-  paste normalization, multi-line composition (`Ctrl+J`, `Alt+Enter`, pasted
-  newlines) and soft wrapping with cursor row/column tracking. Escape sequences
-  use a short poll timeout so a lone Esc key works without blocking.
+  run, Esc close, history navigation, `Ctrl+R` reverse history search,
+  `Ctrl+L`/`Ctrl+U`/`Ctrl+W`, bracketed paste normalization, multi-line
+  composition (`Ctrl+J`, `Alt+Enter`, pasted newlines) and soft wrapping with
+  cursor row/column tracking. Escape sequences use a short poll timeout so a
+  lone Esc key works without blocking.
 - `/model`, `/provider`, `/prompt`, `/permissions`, `/profile` and `/mode` open
   dedicated alternate-screen picker pages (`internal/cli/page.go`): filter input,
   ranked matching, active-row highlight, bordered rows that fit the terminal
@@ -179,8 +180,9 @@ contract:
   `AUTOPENTEST_PLAIN`, `TERM=dumb`, TTY detection. When color is off the output
   is plain text; `--json` stdout never receives ANSI codes or extra prose.
 - Interactive boxed banner, framed composer with shortcut footer, markdown-aware
-  assistant output, compact turn footer and tool cards (`⏺ Name(input-summary) ·
-  duration`, `⎿ preview`). `tool_result` SDK events carry `tool_input`,
+  assistant output (headings, fenced code and diff add/remove highlighting),
+  compact turn footer and tool cards (`⏺ Name(input-summary) · duration`,
+  `⎿ preview`). `tool_result` SDK events carry `tool_input`,
   `duration_ms` and `is_error`; verbose mode expands the preview.
 - System events render inline notices: `auto_retry_start`/`auto_retry_end`,
   `model_fallback`, `compacted`, `stop_blocked`, `interrupted`,

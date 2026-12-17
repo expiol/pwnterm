@@ -115,3 +115,16 @@ func TestPromptAndSystemEventRendering(t *testing.T) {
 		t.Fatalf("retry event not rendered: %s", buf.String())
 	}
 }
+
+func TestAssistantDiffFenceHighlighting(t *testing.T) {
+	text := "```diff\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n context\n```"
+	var buf bytes.Buffer
+	u := &ui{out: &buf, err: &buf, color: true}
+	u.assistant(text)
+	out := buf.String()
+	for _, want := range []string{ansiGreen + "+new", ansiRed + "-old", ansiMagenta + "@@", ansiGray + "+++ b/x", ansiCyan + " context"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("diff highlight missing %q in:\n%q", want, out)
+		}
+	}
+}

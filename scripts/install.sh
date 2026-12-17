@@ -2,7 +2,7 @@
 # One-line installer for AutoPentest Go (macOS / Linux).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/expiol/autopentest-go/main/scripts/install.sh | sh
-#   AUTOPENTEST_VERSION=3.4.0 AUTOPENTEST_INSTALL_DIR="$HOME/.local/bin" sh scripts/install.sh
+#   AUTOPENTEST_VERSION=3.4.1 AUTOPENTEST_INSTALL_DIR="$HOME/.local/bin" sh scripts/install.sh
 set -eu
 
 repo="expiol/autopentest-go"

@@ -35,6 +35,7 @@ const (
 	keyCtrlC
 	keyCtrlD
 	keyCtrlL
+	keyCtrlR
 	keyCtrlU
 	keyCtrlW
 	keyPaste
@@ -120,6 +121,8 @@ func (k *keyReader) read() (keyEvent, error) {
 		return keyEvent{kind: keyCtrlL}, nil
 	case 21:
 		return keyEvent{kind: keyCtrlU}, nil
+	case 18:
+		return keyEvent{kind: keyCtrlR}, nil
 	case 23:
 		return keyEvent{kind: keyCtrlW}, nil
 	case 1:
@@ -305,6 +308,9 @@ type lineEditor struct {
 	suppress    bool
 	historyIdx  int
 	historyText string
+	searchTerm  string
+	searchIdx   int
+	searching   bool
 	drawn       bool
 	busy        bool
 	busyFrame   int
@@ -375,6 +381,9 @@ func (e *lineEditor) rememberText(line string) {
 // with the completed line, an exit request (Ctrl+C on empty idle input or
 // Ctrl+D), or an interrupt request (Ctrl+C while busy).
 func (e *lineEditor) handleKey(ev keyEvent, busy bool) editorAction {
+	if ev.kind != keyCtrlR {
+		e.searching = false
+	}
 	switch ev.kind {
 	case keyEnter:
 		if len(e.menu) > 0 && e.sel >= 0 && e.sel < len(e.menu) {
@@ -443,6 +452,8 @@ func (e *lineEditor) handleKey(ev keyEvent, busy bool) editorAction {
 			e.suppress = false
 			e.sel = 0
 		}
+	case keyCtrlR:
+		e.reverseHistorySearch()
 	case keyCtrlU:
 		e.setBuffer("")
 		e.suppress = false
@@ -609,6 +620,35 @@ func (a *App) composerPrompt(width int) string {
 	// The line editor runs with OPOST disabled (raw mode), so a bare "\n"
 	// would only move down without returning to column 0.
 	return rule + "\r\n" + prefix
+}
+
+// reverseHistorySearch implements Ctrl+R: the current buffer is used as a
+// case-insensitive filter and repeated Ctrl+R presses walk backwards through
+// matching persistent history entries.
+func (e *lineEditor) reverseHistorySearch() {
+	history := e.app.lineHistory
+	if len(history) == 0 {
+		return
+	}
+	term := strings.TrimSpace(string(e.buf))
+	if !e.searching {
+		e.searching = true
+		e.searchTerm = term
+		e.searchIdx = len(history) - 1
+	} else {
+		term = e.searchTerm
+	}
+	lowerTerm := strings.ToLower(term)
+	for i := e.searchIdx; i >= 0; i-- {
+		entry := history[i]
+		if lowerTerm == "" || strings.Contains(strings.ToLower(entry), lowerTerm) {
+			e.suppress = false
+			e.setBuffer(entry)
+			e.historyIdx = len(history)
+			e.searchIdx = i - 1
+			return
+		}
+	}
 }
 
 func (e *lineEditor) historyPrev() {

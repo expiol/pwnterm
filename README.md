@@ -31,7 +31,7 @@
 Bare `autopentest` starts the interactive session directly (no mandatory setup wizard). The boxed banner summarizes provider/model/endpoint, prompt posture, retry policy, active task/scope and tool adapters; the composer keeps a shortcut bar visible under the input. Type `/` to open the palette; arrow keys select, Tab completes, Enter runs and Esc closes:
 
 ```text
-╭─ AutoPentest Go v3.4.0 ──────────────────────────────────────────────────────╮
+╭─ AutoPentest Go v3.4.1 ──────────────────────────────────────────────────────╮
 │ model    claude-sonnet-4-20250514 · guarded · workflow attack                │
 │ provider anthropic · no profile                                              │
 │ endpoint https://api.anthropic.com/v1                                        │
@@ -83,12 +83,12 @@ Interaction behavior:
 - `Enter` sends when idle; while a turn runs it queues a follow-up and shows it above the composer. Queued messages run in order after the current turn; read-only slashes such as `/status` and `/model` execute immediately while busy.
 - `Esc` interrupts the running turn (or closes an open palette first). `Ctrl+C` clears typed input when non-empty, interrupts a running turn when empty, and exits cleanly when idle with an empty composer. `Ctrl+D` exits when idle.
 - `Alt+Up` restores queued messages to the editor for editing/resubmission.
-- `Up`/`Down` recall persistent prompt history stored in `~/.autopentest-go/prompt-history.jsonl` (mode `0600`; inline `--api-key` lines are skipped).
+- `Up`/`Down` recall persistent prompt history stored in `~/.autopentest-go/prompt-history.jsonl` (mode `0600`; inline `--api-key` lines are skipped); `Ctrl+R` searches backwards through history using the current buffer as a filter.
 - Multi-line composer: `Ctrl+J`, `Alt+Enter` (and Kitty `13;2u`/`13;3u`) or a pasted newline inserts a line break without sending; `Enter` sends. Long input soft-wraps with continuation indent. `Ctrl+L` clears the screen; `Ctrl+U`/`Ctrl+W` delete line/word; bracketed paste is normalized and submitted as one message.
 - Operator prompts from `/provider` secrets, tool approval gates, plan approval and `AskUserQuestion` all use the same single-reader prompt path, so raw-mode TUI never competes for stdin. Risky tool calls render an aligned approval card with Tool/Reason/Detail; answer `y` once or `a` to remember that exact call for the session.
 - Evidence handling: stored traffic and HTTP tool output redact `Authorization`, `Cookie`/`Set-Cookie` values, common secret headers and sensitive query parameters while keeping structure and response bodies as evidence. `max_tokens` continuations automatically resume (up to two times) and render an inline notice; HTTP redirects are re-checked against task scope.
 - Scriptable slash input: `autopentest --repl < commands.txt`; `AUTOPENTEST_NO_TUI=1` forces the plain line reader where Ctrl+C still exits cleanly.
-- Claude/Codex-style tool cards (`⏺ Name(summary) · duration`, `⎿ preview`), markdown-aware assistant styling, inline retry/fallback/compaction notices and a TTY-only stderr spinner.
+- Claude/Codex-style tool cards (`⏺ Name(summary) · duration`, `⎿ preview`), markdown-aware assistant styling with diff-fence add/remove highlighting, inline retry/fallback/compaction notices and a TTY-only stderr spinner.
 - Color controls: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`, `AUTOPENTEST_PLAIN`; `AUTOPENTEST_NO_SPINNER=1`. `--json` stdout remains pure JSON (no ANSI or extra prose).
 
 ## Quick start

@@ -341,6 +341,35 @@ func TestLineEditorRedrawClearsMultilinePromptWithoutStacking(t *testing.T) {
 	}
 }
 
+func TestKeyReaderDecodesCtrlRAndReverseSearch(t *testing.T) {
+	kr := &keyReader{r: bytes.NewReader([]byte("\x12"))}
+	ev, err := kr.read()
+	if err != nil || ev.kind != keyCtrlR {
+		t.Fatalf("ctrl+r decode = %+v err=%v", ev, err)
+	}
+	app := &App{lineHistory: []string{"first command", "second command", "third prompt"}}
+	ed := &lineEditor{app: app}
+	ed.handleKey(keyEvent{kind: keyCtrlR}, false)
+	if got := string(ed.buf); got != "third prompt" {
+		t.Fatalf("first Ctrl+R = %q", got)
+	}
+	ed.handleKey(keyEvent{kind: keyCtrlR}, false)
+	if got := string(ed.buf); got != "second command" {
+		t.Fatalf("second Ctrl+R = %q", got)
+	}
+	ed.handleKey(keyEvent{kind: keyCtrlR}, false)
+	if got := string(ed.buf); got != "first command" {
+		t.Fatalf("third Ctrl+R = %q", got)
+	}
+	// Typing resets search state; a filtered search starts from the typed text.
+	ed.searching = false
+	ed.setBuffer("prompt")
+	ed.handleKey(keyEvent{kind: keyCtrlR}, false)
+	if got := string(ed.buf); got != "third prompt" {
+		t.Fatalf("filtered Ctrl+R = %q", got)
+	}
+}
+
 func TestKeyReaderDecodesNewlineSequences(t *testing.T) {
 	input := []byte("\n\x1b\r\x1b[13;2u\x1b[13;3u\r")
 	kr := &keyReader{r: bytes.NewReader(input)}
