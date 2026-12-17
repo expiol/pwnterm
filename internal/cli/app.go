@@ -508,10 +508,7 @@ func (a *App) rebuildEngine() error {
 		taskCtx.Goal = a.task.Goal
 		taskCtx.Scope = append([]string(nil), a.task.Scope...)
 	}
-	catalogSummary := ""
-	if a.catalog != nil {
-		catalogSummary = a.catalog.Catalog().CatalogSummary()
-	}
+	catalogSummary := a.catalogSummary()
 	activeTools := a.activeSessionTools()
 	buildTaskCtx := func() query.PromptTaskContext {
 		tid, goal, scope, installed := a.promptTaskContext()
