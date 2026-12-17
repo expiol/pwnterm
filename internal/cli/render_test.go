@@ -7,24 +7,24 @@ import (
 )
 
 func TestColorEnabledPolicy(t *testing.T) {
-	t.Setenv("AUTOPENTEST_COLOR", "")
+	t.Setenv("PWNTERM_COLOR", "")
 	t.Setenv("NO_COLOR", "")
-	t.Setenv("AUTOPENTEST_PLAIN", "")
+	t.Setenv("PWNTERM_PLAIN", "")
 	t.Setenv("TERM", "xterm-256color")
 	if !colorEnabled(nil) {
 		// nil file is not a TTY, so auto mode must be false.
 	} else {
 		t.Fatal("nil file should not be treated as a TTY")
 	}
-	t.Setenv("AUTOPENTEST_COLOR", "always")
+	t.Setenv("PWNTERM_COLOR", "always")
 	if !colorEnabled(nil) {
-		t.Fatal("AUTOPENTEST_COLOR=always should force color")
+		t.Fatal("PWNTERM_COLOR=always should force color")
 	}
-	t.Setenv("AUTOPENTEST_COLOR", "never")
+	t.Setenv("PWNTERM_COLOR", "never")
 	if colorEnabled(nil) {
-		t.Fatal("AUTOPENTEST_COLOR=never should disable color")
+		t.Fatal("PWNTERM_COLOR=never should disable color")
 	}
-	t.Setenv("AUTOPENTEST_COLOR", "")
+	t.Setenv("PWNTERM_COLOR", "")
 	t.Setenv("NO_COLOR", "1")
 	if colorEnabled(nil) {
 		t.Fatal("NO_COLOR should disable color")

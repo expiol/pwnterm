@@ -1,4 +1,4 @@
-// Package types contains core type definitions for the AutoPentest Go CLI.
+// Package types contains core type definitions for the PwnTerm CLI.
 // This file contains log-related types translated from TypeScript.
 package types
 
@@ -163,7 +163,7 @@ type FileHistorySnapshotMessage struct {
 	IsSnapshotUpdate bool   `json:"isSnapshotUpdate"`
 }
 
-// FileAttributionState tracks AutoPentest Go's contributions to a file.
+// FileAttributionState tracks PwnTerm's contributions to a file.
 type FileAttributionState struct {
 	ContentHash        string `json:"contentHash"`
 	ClaudeContribution int    `json:"claudeContribution"`

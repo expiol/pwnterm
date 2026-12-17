@@ -13,7 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // =============================================================================
@@ -429,7 +429,7 @@ func (c *Client) initialize(ctx context.Context) error {
 	params := map[string]any{
 		"protocolVersion": "2024-11-05",
 		"clientInfo": map[string]any{
-			"name":    "autopentest-go",
+			"name":    "pwnterm",
 			"version": "1.0.0",
 		},
 		"capabilities": map[string]any{},

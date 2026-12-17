@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 //go:embed builtin/*/SKILL.md
@@ -23,7 +23,7 @@ type skillSearchRoot struct {
 	embedded bool
 }
 
-// LoadSkillDefinitions discovers AutoPentest Go Skills from the unified global
+// LoadSkillDefinitions discovers PwnTerm Skills from the unified global
 // skills directory. cwd is retained for interface compatibility but no longer
 // controls where skills are stored or discovered.
 func LoadSkillDefinitions(cwd string) ([]SkillDefinition, []error) {

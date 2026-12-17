@@ -27,7 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"autopentest-go/internal/platform"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 const (
@@ -164,15 +164,15 @@ func (g *Gateway) ApplyEnv(env []string) []string {
 	httpURL := g.HTTPProxyURL()
 	socksURL := g.SOCKS5ProxyURL()
 	overrides := map[string]string{
-		"HTTP_PROXY":               httpURL,
-		"http_proxy":               httpURL,
-		"HTTPS_PROXY":              httpURL,
-		"https_proxy":              httpURL,
-		"ALL_PROXY":                socksURL,
-		"all_proxy":                socksURL,
-		"NO_PROXY":                 "",
-		"no_proxy":                 "",
-		"AUTOPENTEST_EGRESS_PROXY": httpURL,
+		"HTTP_PROXY":           httpURL,
+		"http_proxy":           httpURL,
+		"HTTPS_PROXY":          httpURL,
+		"https_proxy":          httpURL,
+		"ALL_PROXY":            socksURL,
+		"all_proxy":            socksURL,
+		"NO_PROXY":             "",
+		"no_proxy":             "",
+		"PWNTERM_EGRESS_PROXY": httpURL,
 	}
 	out := make([]string, 0, len(env)+len(overrides))
 	for _, entry := range env {

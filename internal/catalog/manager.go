@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // InstalledRecord tracks one installed adapter pack.
@@ -94,7 +94,7 @@ type InstallResult struct {
 func (m *Manager) Install(name string, opts InstallOptions) (InstallResult, error) {
 	pack, ok := m.cat.Find(name)
 	if !ok {
-		return InstallResult{}, fmt.Errorf("tool pack %q not found; run `autopentest tools search %s`", name, name)
+		return InstallResult{}, fmt.Errorf("tool pack %q not found; run `pwnterm tools search %s`", name, name)
 	}
 	layout := storage.Current()
 	if err := layout.Ensure(); err != nil {
@@ -125,9 +125,9 @@ func (m *Manager) Install(name string, opts InstallOptions) (InstallResult, erro
 		if !found {
 			_ = m.saveState(record)
 			if opts.Manager != "" {
-				return result, fmt.Errorf("adapter skill installed at %s, but install recipe %q for %s is not available or not listed on %s; run `autopentest tools show %s` to inspect recipes", skillPath, opts.Manager, pack.Name, runtime.GOOS, pack.Name)
+				return result, fmt.Errorf("adapter skill installed at %s, but install recipe %q for %s is not available or not listed on %s; run `pwnterm tools show %s` to inspect recipes", skillPath, opts.Manager, pack.Name, runtime.GOOS, pack.Name)
 			}
-			return result, fmt.Errorf("adapter skill installed at %s, but no supported install recipe for %s on %s; run `autopentest tools show %s` to inspect recipes", skillPath, pack.Name, runtime.GOOS, pack.Name)
+			return result, fmt.Errorf("adapter skill installed at %s, but no supported install recipe for %s on %s; run `pwnterm tools show %s` to inspect recipes", skillPath, pack.Name, runtime.GOOS, pack.Name)
 		}
 		if opts.Confirm != nil && !opts.Confirm(method.Command) {
 			_ = m.saveState(record)

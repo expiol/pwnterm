@@ -7,15 +7,15 @@ import (
 
 func TestSaveLoadAndResolveProfile(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 	t.Setenv("API_PROVIDER", "")
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("AUTOPENTEST_MODEL", "")
+	t.Setenv("PWNTERM_MODEL", "")
 	t.Setenv("OPENAI_MODEL", "")
-	t.Setenv("AUTOPENTEST_PROMPT_STYLE", "")
+	t.Setenv("PWNTERM_PROMPT_STYLE", "")
 
 	cfg := Default()
 	if err := cfg.SetProfile("local", Profile{Provider: "openai", BaseURL: "http://localhost:11434/v1", Model: "qwen", PromptStyle: "aggressive"}, true); err != nil {
@@ -48,8 +48,8 @@ func TestResolveOverrideWins(t *testing.T) {
 
 func TestContextCharsDefaultAndPrecedence(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
-	t.Setenv("AUTOPENTEST_CONTEXT_CHARS", "")
+	t.Setenv("PWNTERM_HOME", home)
+	t.Setenv("PWNTERM_CONTEXT_CHARS", "")
 	cfg := Default()
 	if cfg.ContextChars != 300000 {
 		t.Fatalf("default ContextChars = %d, want 300000", cfg.ContextChars)
@@ -62,7 +62,7 @@ func TestContextCharsDefaultAndPrecedence(t *testing.T) {
 	if got := cfg.Resolve(Overrides{}).ContextChars; got != 180000 {
 		t.Fatalf("config value = %d, want 180000", got)
 	}
-	t.Setenv("AUTOPENTEST_CONTEXT_CHARS", "220000")
+	t.Setenv("PWNTERM_CONTEXT_CHARS", "220000")
 	if got := cfg.Resolve(Overrides{}).ContextChars; got != 220000 {
 		t.Fatalf("env override = %d, want 220000", got)
 	}
@@ -73,7 +73,7 @@ func TestContextCharsDefaultAndPrecedence(t *testing.T) {
 
 func TestSaveLoadContextChars(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 	cfg := Default()
 	cfg.ContextChars = 150000
 	if err := Save(cfg); err != nil {
@@ -89,7 +89,7 @@ func TestSaveLoadContextChars(t *testing.T) {
 }
 
 func TestResolveInfersProviderFromEnvKeysAndEndpoint(t *testing.T) {
-	for _, name := range []string{"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENAI_MODEL", "AUTOPENTEST_MODEL", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY"} {
+	for _, name := range []string{"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENAI_MODEL", "PWNTERM_MODEL", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY"} {
 		t.Setenv(name, "")
 	}
 	cfg := Default()

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/platform"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 func TestDistillHTTPXIngestsInScopeAssetsAndArchivesArtifact(t *testing.T) {

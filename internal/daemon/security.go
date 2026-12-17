@@ -147,8 +147,8 @@ func generateECDSACertPEM(listenAddr string) ([]byte, []byte, error) {
 	tmpl := x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName:   "AutoPentest-Go-Daemon",
-			Organization: []string{"AutoPentest Local CA"},
+			CommonName:   "PwnTerm-Go-Daemon",
+			Organization: []string{"PwnTerm Local CA"},
 		},
 		NotBefore:             time.Now().Add(-5 * time.Minute),
 		NotAfter:              time.Now().Add(365 * 24 * time.Hour),

@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the AutoPentest Go CLI.
+// Package api provides API client functionality for the PwnTerm CLI.
 // This file contains Azure Foundry endpoint helpers. Foundry is accessed as an
 // Anthropic-compatible endpoint authenticated with a Foundry API key.
 package api
@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"os"
 
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // FoundryBaseURL returns the Azure Foundry Anthropic endpoint.
@@ -25,7 +25,7 @@ func FoundryBaseURL() string {
 
 // ConfigureFoundryHeaders adds the Azure Foundry API-key header when available.
 func ConfigureFoundryHeaders(_ context.Context, req *http.Request) error {
-	if utils.IsEnvTruthy(os.Getenv("AUTOPENTEST_SKIP_FOUNDRY_AUTH")) {
+	if utils.IsEnvTruthy(os.Getenv("PWNTERM_SKIP_FOUNDRY_AUTH")) {
 		return nil
 	}
 	if apiKey := os.Getenv("ANTHROPIC_FOUNDRY_API_KEY"); apiKey != "" {

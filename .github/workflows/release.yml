@@ -42,15 +42,15 @@ jobs:
           set -euo pipefail
           ext=""
           if [ "${{ matrix.goos }}" = "windows" ]; then ext=".exe"; fi
-          out="dist/autopentest-${{ matrix.goos }}-${{ matrix.goarch }}${ext}"
+          out="dist/pwnterm-${{ matrix.goos }}-${{ matrix.goarch }}${ext}"
           mkdir -p dist
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
-            go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" -o "$out" ./cmd/cli
+            go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" -o "$out" ./cmd/pwnterm
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: autopentest-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: pwnterm-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*
 
   publish:
@@ -66,14 +66,15 @@ jobs:
       - name: Generate checksums
         run: |
           cd dist
-          shasum -a 256 autopentest-* > checksums.txt
+          shasum -a 256 pwnterm-* > checksums.txt
           cat checksums.txt
       - name: Create or update release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          make_latest: true
           files: |
-            dist/autopentest-*
+            dist/pwnterm-*
             dist/checksums.txt
 
   brew-tap:
@@ -94,21 +95,21 @@ jobs:
           fi
           version="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          curl -fsSL "https://github.com/expiol/autopentest-go/releases/download/v${version}/checksums.txt" -o dist/checksums.txt
+          curl -fsSL "https://github.com/expiol/pwnterm/releases/download/v${version}/checksums.txt" -o dist/checksums.txt
           mkdir -p /tmp/tap/Formula
-          bash scripts/render-brew-formula.sh "$version" dist/checksums.txt > /tmp/tap/Formula/autopentest-go.rb
+          bash scripts/render-brew-formula.sh "$version" dist/checksums.txt > /tmp/tap/Formula/pwnterm.rb
           git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/expiol/homebrew-tap.git" /tmp/homebrew-tap
           mkdir -p /tmp/homebrew-tap/Formula
-          cp /tmp/tap/Formula/autopentest-go.rb /tmp/homebrew-tap/Formula/autopentest-go.rb
+          cp /tmp/tap/Formula/pwnterm.rb /tmp/homebrew-tap/Formula/pwnterm.rb
           cd /tmp/homebrew-tap
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Formula/autopentest-go.rb
+          git add Formula/pwnterm.rb
           if git diff --cached --quiet; then
             echo "formula already up to date"
             exit 0
           fi
-          git commit -m "autopentest-go ${version}"
+          git commit -m "pwnterm ${version}"
           git push
 
   npm-publish:
@@ -122,12 +123,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Publish autopentest-go to npm
+      - name: Publish pwnterm to npm
         shell: bash
         run: |
           set -euo pipefail
           if [ -z "${NPM_TOKEN:-}" ]; then
-            echo "::warning title=npm publish skipped::NPM_TOKEN not configured; set the repository secret to publish autopentest-go to npm."
+            echo "::warning title=npm publish skipped::NPM_TOKEN not configured; set the repository secret to publish pwnterm to npm."
             exit 0
           fi
           version="${GITHUB_REF_NAME#v}"

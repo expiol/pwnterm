@@ -2,10 +2,16 @@ package constants
 
 // Product identity.
 const (
+	// ProductName is the canonical display name.
+	ProductName = "PwnTerm"
+
+	// WebsiteURL is the official homepage and install portal.
+	WebsiteURL = "https://pwnterm.sh"
+
 	// ProductURL is the canonical project repository.
-	ProductURL = "https://github.com/expiol/autopentest-go"
+	ProductURL = "https://github.com/expiol/pwnterm"
 
 	// Version is the single source of truth for the product version. The CLI
-	// CLI binary reports this value from `autopentest version`.
-	Version = "4.1.0"
+	// binary reports this value from `pwnterm version`.
+	Version = "1.0.0"
 )

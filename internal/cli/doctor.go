@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // Diagnostic is one doctor check result.
@@ -26,7 +26,7 @@ func (a *App) Doctor() []Diagnostic {
 		out = append(out, Diagnostic{"ok", "home", layout.Home})
 	}
 	if a.effective.APIKey == "" {
-		out = append(out, Diagnostic{"warn", "credentials", "no API key resolved; set one with `autopentest config set --api-key ...` or environment variables"})
+		out = append(out, Diagnostic{"warn", "credentials", "no API key resolved; set one with `pwnterm config set --api-key ...` or environment variables"})
 	} else {
 		out = append(out, Diagnostic{"ok", "credentials", "API key present for provider " + a.effective.Provider})
 	}
@@ -63,7 +63,7 @@ func (a *App) Doctor() []Diagnostic {
 				}
 			}
 		} else {
-			out = append(out, Diagnostic{"warn", "adapters", "none installed; run `autopentest tools list` and `autopentest tools install <name>`"})
+			out = append(out, Diagnostic{"warn", "adapters", "none installed; run `pwnterm tools list` and `pwnterm tools install <name>`"})
 		}
 	}
 	for _, bin := range []string{"git", "sh"} {

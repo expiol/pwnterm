@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"autopentest-go/internal/platform"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 // TriggerRule specifies when a DomainPack's playbook and tools should activate.
@@ -49,7 +49,7 @@ type Registry struct {
 }
 
 // NewRegistry loads the built-in Domain Packs and merges any custom JSON packs
-// found in customDir (e.g. ~/.autopentest-go/plugins/*.json).
+// found in customDir (e.g. ~/.pwnterm/plugins/*.json).
 func NewRegistry(customDir string) *Registry {
 	byName := make(map[string]DomainPack)
 	for _, p := range builtinDomainPacks() {

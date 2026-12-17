@@ -1,6 +1,6 @@
-// Package update checks GitHub Releases for a newer AutoPentest Go version.
+// Package update checks GitHub Releases for a newer PwnTerm version.
 // The check is best-effort: results are cached on disk, network failures are
-// ignored by callers, and operators can disable it with AUTOPENTEST_NO_UPDATE_CHECK.
+// ignored by callers, and operators can disable it with PWNTERM_NO_UPDATE_CHECK.
 package update
 
 import (
@@ -18,7 +18,7 @@ import (
 
 const (
 	// DefaultAPIURL is the GitHub Releases latest endpoint.
-	DefaultAPIURL = "https://api.github.com/repos/expiol/autopentest-go/releases/latest"
+	DefaultAPIURL = "https://api.github.com/repos/expiol/pwnterm/releases/latest"
 	// DefaultCacheTTL limits network checks to once per day.
 	DefaultCacheTTL = 24 * time.Hour
 	// DefaultTimeout bounds startup latency when no fresh cache exists.
@@ -100,7 +100,7 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 		return result, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "autopentest-go/"+result.CurrentVersion)
+	req.Header.Set("User-Agent", "pwnterm/"+result.CurrentVersion)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

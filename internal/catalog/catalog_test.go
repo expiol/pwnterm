@@ -28,7 +28,7 @@ func TestEmbeddedCatalogHasPacksAcrossCategories(t *testing.T) {
 
 func TestInstallWritesSkillAndState(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 	if err := os.MkdirAll(filepath.Join(home, "skills"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestInstallWritesSkillAndState(t *testing.T) {
 }
 
 func TestInstallUnknownPackReportsSearchHint(t *testing.T) {
-	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	t.Setenv("PWNTERM_HOME", t.TempDir())
 	mgr, err := NewManager()
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestSelectInstallMethodDoesNotFallBackToIncompatibleRecipe(t *testing.T) {
 }
 
 func TestInstallRunWithUnavailableManagerErrorsClearly(t *testing.T) {
-	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	t.Setenv("PWNTERM_HOME", t.TempDir())
 	mgr, err := NewManager()
 	if err != nil {
 		t.Fatal(err)

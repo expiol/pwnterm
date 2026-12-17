@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 var (
@@ -75,7 +75,7 @@ var taskCreateCmd = &cobra.Command{
 			return err
 		}
 		fmt.Printf("Created task %s (%s)\n", task.ID, task.Name)
-		fmt.Printf("Bind it with: autopentest --task %s\n", task.ID)
+		fmt.Printf("Bind it with: pwnterm --task %s\n", task.ID)
 		return nil
 	},
 }

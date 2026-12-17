@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // ToolResultImage is a base64 image extracted from a tool's output, ready to be

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func testTextMessage(role, text string) types.Message {

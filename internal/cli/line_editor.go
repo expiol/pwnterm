@@ -270,7 +270,7 @@ func (k *keyReader) readPaste() (keyEvent, error) {
 // sessions keep working.
 func (a *App) readInteractiveLine() (string, error) {
 	prompt := a.promptString()
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("AUTOPENTEST_NO_TUI") != "" {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("PWNTERM_NO_TUI") != "" {
 		fmt.Print(prompt)
 		line, err := a.reader.ReadString('\n')
 		if err != nil {

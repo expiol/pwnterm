@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/state"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/state"
 )
 
 // evaluateGoalCompletion is the agent evaluator wired into the CLI goal manager

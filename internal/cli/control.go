@@ -8,9 +8,9 @@ import (
 	"os"
 	"strings"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/types"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {

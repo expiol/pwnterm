@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the AutoPentest Go CLI.
+// Package api provides API client functionality for the PwnTerm CLI.
 // This file contains AWS SigV4 signing utilities for Bedrock requests.
 package api
 

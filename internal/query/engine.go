@@ -11,16 +11,16 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/agentloop"
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/hooks"
-	"autopentest-go/internal/prompt"
-	"autopentest-go/internal/services"
-	"autopentest-go/internal/state"
-	"autopentest-go/internal/storage"
-	"autopentest-go/internal/types"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/agentloop"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/hooks"
+	"github.com/expiol/pwnterm/internal/prompt"
+	"github.com/expiol/pwnterm/internal/services"
+	"github.com/expiol/pwnterm/internal/state"
+	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // QueryEngineConfig contains configuration for the QueryEngine.
@@ -60,7 +60,7 @@ type QueryEngineConfig struct {
 	// world-graph situation boards and domain playbooks to the system prompt.
 	DynamicSections func() []string
 	// ContextBudgetChars overrides the context character budget (0 = default
-	// or AUTOPENTEST_CONTEXT_CHARS).
+	// or PWNTERM_CONTEXT_CHARS).
 	ContextBudgetChars int
 	// DisableCompaction turns off automatic history compaction.
 	DisableCompaction bool

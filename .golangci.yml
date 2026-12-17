@@ -19,7 +19,7 @@ linters:
     - errorlint     # error wrapping correctness
   settings:
     gosec:
-      # AutoPentest Go is an offensive-security / red-team tool. Several gosec
+      # PwnTerm is an offensive-security / red-team tool. Several gosec
       # rules flag behavior that is inherent and intentional for this domain;
       # they are excluded with justification rather than worked around.
       excludes:

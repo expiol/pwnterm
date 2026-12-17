@@ -7,9 +7,8 @@
 *.dll
 *.so
 *.dylib
-/autopentest
-/autopentest-go
-/autopentest-go-test
+/pwnterm
+/pwnterm-test
 /cli
 # Coverage output
 coverage.out

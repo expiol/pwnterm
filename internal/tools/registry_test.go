@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestNewToolRegistryExposesOnlyLiveDefaultTools(t *testing.T) {
@@ -211,7 +211,7 @@ func TestGrepToolReportsCorrectTruncatedLineCount(t *testing.T) {
 func TestWebFetchToolKeepsHTTPAndClosesBody(t *testing.T) {
 	// httptest binds to loopback, which the SSRF policy blocks by default; this
 	// test exercises plain-HTTP handling, so allow local targets explicitly.
-	t.Setenv("AUTOPENTEST_WEBFETCH_ALLOW_LOCAL", "1")
+	t.Setenv("PWNTERM_WEBFETCH_ALLOW_LOCAL", "1")
 	var sawHTTP bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawHTTP = r.TLS == nil

@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/term"
 
-	"autopentest-go/internal/query"
+	"github.com/expiol/pwnterm/internal/query"
 )
 
 // crlfWriter translates bare LF to CRLF while the terminal is in raw mode
@@ -32,7 +32,7 @@ func (c *crlfWriter) Write(p []byte) (int, error) {
 }
 
 func (a *App) canUseTUI() bool {
-	if strings.TrimSpace(os.Getenv("AUTOPENTEST_NO_TUI")) != "" {
+	if strings.TrimSpace(os.Getenv("PWNTERM_NO_TUI")) != "" {
 		return false
 	}
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
@@ -120,7 +120,7 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 		u:           u,
 		out:         out,
 		mirror:      mirror,
-		autoOnboard: strings.TrimSpace(os.Getenv("AUTOPENTEST_NO_ONBOARD")) == "" && strings.TrimSpace(initialPrompt) == "" && a.NeedsSetup(),
+		autoOnboard: strings.TrimSpace(os.Getenv("PWNTERM_NO_ONBOARD")) == "" && strings.TrimSpace(initialPrompt) == "" && a.NeedsSetup(),
 	}
 	s.ed = &lineEditor{
 		app:         a,

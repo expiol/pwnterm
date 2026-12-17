@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	internalapi "autopentest-go/internal/services/api"
+	internalapi "github.com/expiol/pwnterm/internal/services/api"
 )
 
 const (
@@ -88,7 +88,7 @@ func DefaultModelForProvider(provider string) string {
 		}
 		return "gpt-4o-mini"
 	default:
-		if model := os.Getenv("AUTOPENTEST_MODEL"); model != "" {
+		if model := os.Getenv("PWNTERM_MODEL"); model != "" {
 			return model
 		}
 		return "claude-sonnet-4-20250514"

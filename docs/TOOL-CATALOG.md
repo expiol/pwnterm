@@ -16,16 +16,16 @@ into the CLI. Each entry is an **adapter pack**, not a bundled binary:
 ## CLI
 
 ```bash
-autopentest tools list [--category <cat>] [--installed]
-autopentest tools search <query>
-autopentest tools show <name>
-autopentest tools install <name...> [--run] [--manager brew|apt|go|pipx]
-autopentest tools uninstall <name...>
-autopentest tools ai "<goal>" [--limit 6] [--run]
+pwnterm tools list [--category <cat>] [--installed]
+pwnterm tools search <query>
+pwnterm tools show <name>
+pwnterm tools install <name...> [--run] [--manager brew|apt|go|pipx]
+pwnterm tools uninstall <name...>
+pwnterm tools ai "<goal>" [--limit 6] [--run]
 ```
 
 Installing without `--run` only writes the adapter instructions to
-`~/.autopentest-go/skills/<name>/SKILL.md`; it never touches the host. With
+`~/.pwnterm/skills/<name>/SKILL.md`; it never touches the host. With
 `--run` the chosen package-manager recipe is executed after confirmation.
 
 ## AI-assisted selection
@@ -36,13 +36,13 @@ Inside a chat the agent can call:
 - `install_tool_pack` (`names`, `run`) — `run=true` triggers the operator
   confirmation gate.
 
-`autopentest tools ai "<goal>"` runs a one-shot planner call with the catalog
+`pwnterm tools ai "<goal>"` runs a one-shot planner call with the catalog
 index, validates that the model only selected existing pack names, prints the
 recommendation and offers to install the adapters.
 
 ## Custom packs
 
-Drop a JSON file in `~/.autopentest-go/tools/catalog.d/`:
+Drop a JSON file in `~/.pwnterm/tools/catalog.d/`:
 
 ```json
 {

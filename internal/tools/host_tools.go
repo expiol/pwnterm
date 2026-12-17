@@ -3,12 +3,12 @@ package tools
 import (
 	"strings"
 
-	"autopentest-go/internal/catalog"
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/runtime"
-	"autopentest-go/internal/tasks"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/catalog"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/runtime"
+	"github.com/expiol/pwnterm/internal/tasks"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // =============================================================================

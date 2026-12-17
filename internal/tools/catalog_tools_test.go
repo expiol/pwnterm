@@ -6,13 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/catalog"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/catalog"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func newTestCatalogTool(t *testing.T) types.Tool {
 	t.Helper()
-	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	t.Setenv("PWNTERM_HOME", t.TempDir())
 	mgr, err := catalog.NewManager()
 	if err != nil {
 		t.Fatalf("catalog.NewManager() error = %v", err)

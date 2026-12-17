@@ -1,11 +1,11 @@
 package tools
 
 import (
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/types"
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/types"
 	"os"
 	"os/exec"
 	"regexp"
@@ -98,7 +98,7 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	// Set environment
 	cmd.Env = commandEnvironment(os.Environ())
 	if toolCtx != nil && toolCtx.Options.Cwd != "" {
-		cmd.Env = append(cmd.Env, "AUTOPENTEST_WORKSPACE="+toolCtx.Options.Cwd)
+		cmd.Env = append(cmd.Env, "PWNTERM_WORKSPACE="+toolCtx.Options.Cwd)
 	}
 
 	output, err := combinedOutputCapped(cmd, maxCommandOutputBytes)

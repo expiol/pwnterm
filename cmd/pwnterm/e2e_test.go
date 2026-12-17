@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/platform"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 var (
@@ -31,12 +31,12 @@ var (
 
 func TestMain(m *testing.M) {
 	var err error
-	cliTmpDir, err = os.MkdirTemp("", "autopentest-cli-e2e-*")
+	cliTmpDir, err = os.MkdirTemp("", "pwnterm-cli-e2e-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "create temp dir: %v\n", err)
 		os.Exit(1)
 	}
-	cliBinary = filepath.Join(cliTmpDir, "autopentest")
+	cliBinary = filepath.Join(cliTmpDir, "pwnterm")
 	build := exec.Command("go", "build", "-o", cliBinary, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build CLI: %v\n%s\n", err, out)
@@ -51,18 +51,18 @@ func TestMain(m *testing.M) {
 var cleanEnvKeys = []string{
 	"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER",
 	"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL",
-	"AUTOPENTEST_MODEL", "OPENAI_MODEL", "AUTOPENTEST_PROMPT_STYLE",
-	"AUTOPENTEST_CONTEXT_CHARS", "AUTOPENTEST_WEBFETCH_ALLOW_LOCAL",
-	"AUTOPENTEST_PERMISSION_MODE", "AUTOPENTEST_WORKFLOW",
-	"AUTOPENTEST_NO_UPDATE_CHECK", "AUTOPENTEST_UPDATE_CHECK", "AUTOPENTEST_UPDATE_CHECK_URL",
-	"AUTOPENTEST_FALLBACK_PROFILES", "AUTOPENTEST_RETRY_MAX", "AUTOPENTEST_RETRY_BASE_DELAY_MS",
-	"AUTOPENTEST_RETRY_MAX_DELAY_MS", "AUTOPENTEST_PROVIDER_MAX_RETRIES",
-	"AUTOPENTEST_NO_RETRY", "AUTOPENTEST_RETRY_DISABLED", "AUTOPENTEST_NO_TUI",
+	"PWNTERM_MODEL", "OPENAI_MODEL", "PWNTERM_PROMPT_STYLE",
+	"PWNTERM_CONTEXT_CHARS", "PWNTERM_WEBFETCH_ALLOW_LOCAL",
+	"PWNTERM_PERMISSION_MODE", "PWNTERM_WORKFLOW",
+	"PWNTERM_NO_UPDATE_CHECK", "PWNTERM_UPDATE_CHECK", "PWNTERM_UPDATE_CHECK_URL",
+	"PWNTERM_FALLBACK_PROFILES", "PWNTERM_RETRY_MAX", "PWNTERM_RETRY_BASE_DELAY_MS",
+	"PWNTERM_RETRY_MAX_DELAY_MS", "PWNTERM_PROVIDER_MAX_RETRIES",
+	"PWNTERM_NO_RETRY", "PWNTERM_RETRY_DISABLED", "PWNTERM_NO_TUI",
 	"DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY", "ZHIPU_API_KEY",
 	"SILICONFLOW_API_KEY", "MINIMAX_API_KEY", "BAICHUAN_API_KEY", "GEMINI_API_KEY",
 	"OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "XAI_API_KEY",
 	"CEREBRAS_API_KEY", "TOGETHER_API_KEY", "FIREWORKS_API_KEY",
-	"AUTOPENTEST_COLOR", "NO_COLOR", "AUTOPENTEST_PLAIN", "AUTOPENTEST_NO_SPINNER", "COLUMNS",
+	"PWNTERM_COLOR", "NO_COLOR", "PWNTERM_PLAIN", "PWNTERM_NO_SPINNER", "COLUMNS",
 }
 
 type cliResult struct {
@@ -131,14 +131,14 @@ func baseEnv(home string, extra []string) []string {
 			name = kv[:i]
 			value = kv[i+1:]
 		}
-		if clean[name] || name == "AUTOPENTEST_HOME" {
+		if clean[name] || name == "PWNTERM_HOME" {
 			continue
 		}
 		values[name] = value
 	}
-	values["AUTOPENTEST_HOME"] = home
+	values["PWNTERM_HOME"] = home
 	// Keep E2E runs offline/deterministic unless a test opts back in.
-	values["AUTOPENTEST_NO_UPDATE_CHECK"] = "1"
+	values["PWNTERM_NO_UPDATE_CHECK"] = "1"
 	for _, kv := range extra {
 		if i := strings.Index(kv, "="); i >= 0 {
 			values[kv[:i]] = kv[i+1:]
@@ -333,7 +333,7 @@ func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "local (active)") {
 		t.Fatalf("profiles: %+v", res)
 	}
-	res = runCLI(t, home, []string{"AUTOPENTEST_CONTEXT_CHARS=210000"}, "config", "show")
+	res = runCLI(t, home, []string{"PWNTERM_CONTEXT_CHARS=210000"}, "config", "show")
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 210000 chars") {
 		t.Fatalf("env context override: %+v", res)
 	}
@@ -838,7 +838,7 @@ func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
 		}
 	})
 
-	res := runCLI(t, home, []string{"AUTOPENTEST_CONTEXT_CHARS=16000"}, "-p", "--json", "--yes", "--task", taskID,
+	res := runCLI(t, home, []string{"PWNTERM_CONTEXT_CHARS=16000"}, "-p", "--json", "--yes", "--task", taskID,
 		"--max-turns", "60", "--provider", "openai", "--base-url", model.server.URL+"/v1",
 		"--api-key", "sk-e2e", "--model", "mock-model", "--cwd", home,
 		"Run a long autonomous engagement.")
@@ -1151,7 +1151,7 @@ func TestCLIEndToEndSkillLoadingAndProgressiveDisclosure(t *testing.T) {
 		switch call {
 		case 1:
 			desc := findToolDescription(body, "Skill")
-			for _, want := range []string{"autopentest-config", "skill-creator", "probe-skill: Progressive E2E skill"} {
+			for _, want := range []string{"pwnterm-config", "skill-creator", "probe-skill: Progressive E2E skill"} {
 				if !strings.Contains(desc, want) {
 					t.Errorf("Skill tool description missing %q: %s", want, desc)
 				}
@@ -1162,7 +1162,7 @@ func TestCLIEndToEndSkillLoadingAndProgressiveDisclosure(t *testing.T) {
 			if !strings.Contains(desc, "Some skill files could not be loaded") {
 				t.Errorf("malformed skill warning missing from description: %s", desc)
 			}
-			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"autopentest-config"}`}}}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"pwnterm-config"}`}}}
 		case 2:
 			if !strings.Contains(allMessageText(body), "context-chars") || !strings.Contains(allMessageText(body), "Source: builtin") {
 				t.Errorf("built-in config skill did not load in CLI agent: %s", allMessageText(body))
@@ -1228,20 +1228,20 @@ func TestCLIEndToEndSkillLoadingAndProgressiveDisclosure(t *testing.T) {
 
 	// A global skill with the same name overrides the embedded built-in.
 	overrideHome := t.TempDir()
-	overrideDir := filepath.Join(overrideHome, "skills", "autopentest-config")
+	overrideDir := filepath.Join(overrideHome, "skills", "pwnterm-config")
 	if err := os.MkdirAll(overrideDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	override := "---\nname: autopentest-config\ndescription: Custom override\n---\n\nCUSTOM-OVERRIDE-BODY\n"
+	override := "---\nname: pwnterm-config\ndescription: Custom override\n---\n\nCUSTOM-OVERRIDE-BODY\n"
 	if err := os.WriteFile(filepath.Join(overrideDir, "SKILL.md"), []byte(override), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	overrideModel := newMockModel(t, func(call int, body map[string]any) mockReply {
 		if call == 1 {
-			if desc := findToolDescription(body, "Skill"); !strings.Contains(desc, "autopentest-config: Custom override") {
+			if desc := findToolDescription(body, "Skill"); !strings.Contains(desc, "pwnterm-config: Custom override") {
 				t.Errorf("override skill description not loaded: %s", desc)
 			}
-			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"autopentest-config"}`}}}
+			return mockReply{toolCalls: []mockToolCall{{name: "Skill", arguments: `{"skill_name":"pwnterm-config"}`}}}
 		}
 		text := allMessageText(body)
 		if !strings.Contains(text, "CUSTOM-OVERRIDE-BODY") || !strings.Contains(text, "Source: global") {
@@ -1272,7 +1272,7 @@ func TestCLIEndToEndUpdateNotification(t *testing.T) {
 	defer server.Close()
 
 	home := t.TempDir()
-	env := []string{"AUTOPENTEST_NO_UPDATE_CHECK=", "AUTOPENTEST_UPDATE_CHECK_URL=" + server.URL}
+	env := []string{"PWNTERM_NO_UPDATE_CHECK=", "PWNTERM_UPDATE_CHECK_URL=" + server.URL}
 	res := runCLI(t, home, env, "version")
 	if res.exitCode != 0 || !strings.Contains(res.stdout, constants.Version) {
 		t.Fatalf("version command failed: %+v", res)
@@ -1307,7 +1307,7 @@ func TestCLIEndToEndUpdateNotification(t *testing.T) {
 		t.Fatalf("expected notice before disabled check: %+v", res)
 	}
 	callsBefore := atomic.LoadInt32(&calls)
-	res = runCLI(t, t.TempDir(), []string{"AUTOPENTEST_UPDATE_CHECK_URL=" + server.URL}, "version")
+	res = runCLI(t, t.TempDir(), []string{"PWNTERM_UPDATE_CHECK_URL=" + server.URL}, "version")
 	if res.exitCode != 0 || strings.Contains(res.stderr, "Update available") {
 		t.Fatalf("default-disabled E2E env should suppress notice: %+v", res)
 	}
@@ -1513,12 +1513,12 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	}
 
 	// 2. Interactive terminal shows colorized banner/help when color is forced.
-	res = runCLIWithInput(t, home, "/help\n/exit\n", []string{"AUTOPENTEST_COLOR=always"}, "--repl")
+	res = runCLIWithInput(t, home, "/help\n/exit\n", []string{"PWNTERM_COLOR=always"}, "--repl")
 	if res.exitCode != 0 {
 		t.Fatalf("interactive color run: %+v", res)
 	}
 	interactive := res.stdout
-	if !strings.Contains(interactive, "\x1b[") || !strings.Contains(interactive, "AutoPentest Go") ||
+	if !strings.Contains(interactive, "\x1b[") || !strings.Contains(interactive, "PwnTerm") ||
 		!strings.Contains(interactive, "›") || !strings.Contains(interactive, "Slash commands:") {
 		t.Fatalf("colored interactive output missing ANSI/banner/help: %q stderr=%q", interactive, res.stderr)
 	}
@@ -1526,8 +1526,8 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		t.Fatalf("colored interactive output did not reset SGR: %q", interactive)
 	}
 
-	// 3. Color disabled (AUTOPENTEST_COLOR=never) produces plain text.
-	res = runCLIWithInput(t, home, "/exit\n", []string{"AUTOPENTEST_COLOR=never"}, "--repl")
+	// 3. Color disabled (PWNTERM_COLOR=never) produces plain text.
+	res = runCLIWithInput(t, home, "/exit\n", []string{"PWNTERM_COLOR=never"}, "--repl")
 	if res.exitCode != 0 || strings.Contains(res.stdout, "\x1b[") {
 		t.Fatalf("plain interactive output should not contain ANSI: %+v", res)
 	}
@@ -1537,12 +1537,12 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	model := newMockModel(t, func(call int, body map[string]any) mockReply {
 		switch call {
 		case 1:
-			return mockReply{toolCalls: []mockToolCall{{name: "Bash", arguments: `{"command":"printf autopentest-terminal-card"}`}}}
+			return mockReply{toolCalls: []mockToolCall{{name: "Bash", arguments: `{"command":"printf pwnterm-terminal-card"}`}}}
 		default:
 			return mockReply{text: "terminal render done"}
 		}
 	})
-	res = runCLI(t, home, []string{"AUTOPENTEST_COLOR=always"}, "-p", "--verbose", "--yes", "--max-turns", "3",
+	res = runCLI(t, home, []string{"PWNTERM_COLOR=always"}, "-p", "--verbose", "--yes", "--max-turns", "3",
 		"--provider", "openai", "--base-url", model.server.URL+"/v1", "--api-key", "sk-terminal",
 		"--model", "mock-model", "--cwd", home, "exercise terminal rendering")
 	if res.exitCode != 0 {
@@ -1551,7 +1551,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	if !strings.Contains(res.stdout, "terminal render done") {
 		t.Fatalf("assistant output missing in print mode: %q", res.stdout)
 	}
-	for _, want := range []string{"\x1b[", "Bash(printf autopentest-terminal-card)", "⎿", "autopentest-terminal-card"} {
+	for _, want := range []string{"\x1b[", "Bash(printf pwnterm-terminal-card)", "⎿", "pwnterm-terminal-card"} {
 		if !strings.Contains(res.stderr, want) {
 			t.Fatalf("verbose tool card missing %q in stderr: %q", want, res.stderr)
 		}
@@ -1761,8 +1761,8 @@ func TestCLIEndToEndCookedReplCtrlCExits(t *testing.T) {
 		"API_PROVIDER=openai",
 		"OPENAI_API_KEY=sk-cooked",
 		"OPENAI_MODEL=mock-model",
-		"AUTOPENTEST_NO_TUI=1",
-		"AUTOPENTEST_COLOR=never",
+		"PWNTERM_NO_TUI=1",
+		"PWNTERM_COLOR=never",
 	})
 	pty.WaitContains("] > ", 8*time.Second)
 	pty.Write("\x03")
@@ -1773,9 +1773,9 @@ func TestCLIEndToEndCookedReplCtrlCExits(t *testing.T) {
 
 func TestCLIEndToEndTUIProviderPrompt(t *testing.T) {
 	home := t.TempDir()
-	pty := startCLIPTY(t, home, []string{"AUTOPENTEST_COLOR=never"})
+	pty := startCLIPTY(t, home, []string{"PWNTERM_COLOR=never"})
 	// First run on an unconfigured workspace launches the guided Welcome picker automatically.
-	pty.WaitContains("Welcome to AutoPentest Go", 10*time.Second)
+	pty.WaitContains("Welcome to PwnTerm", 10*time.Second)
 	pty.WaitContains("deepseek/deepseek-flash", 8*time.Second)
 
 	// Press Esc to skip initial onboarding, then configure via unified /model command.
@@ -1805,8 +1805,8 @@ func TestCLIEndToEndTUIProviderPrompt(t *testing.T) {
 
 func TestCLIEndToEndTUIFirstRunOnboardingDirectSelect(t *testing.T) {
 	home := t.TempDir()
-	pty := startCLIPTY(t, home, []string{"AUTOPENTEST_COLOR=never"})
-	pty.WaitContains("Welcome to AutoPentest Go", 10*time.Second)
+	pty := startCLIPTY(t, home, []string{"PWNTERM_COLOR=never"})
+	pty.WaitContains("Welcome to PwnTerm", 10*time.Second)
 	// Row 1 is deepseek/deepseek-flash (recommended) — press Enter directly!
 	pty.Write("\r")
 	pty.WaitContains("API key for DeepSeek", 8*time.Second)
@@ -1832,9 +1832,9 @@ func TestCLIEndToEndTUIQueueInterruptAndCtrlCExit(t *testing.T) {
 		"OPENAI_API_KEY=sk-e2e-pty",
 		"OPENAI_BASE_URL=" + model.server.URL + "/v1",
 		"OPENAI_MODEL=mock-model",
-		"AUTOPENTEST_PROMPT_STYLE=aggressive",
-		"AUTOPENTEST_NO_RETRY=1",
-		"AUTOPENTEST_COLOR=never",
+		"PWNTERM_PROMPT_STYLE=aggressive",
+		"PWNTERM_NO_RETRY=1",
+		"PWNTERM_COLOR=never",
 	}
 	pty := startCLIPTY(t, home, env)
 	pty.WaitContains("Type a message or / for commands", 10*time.Second)

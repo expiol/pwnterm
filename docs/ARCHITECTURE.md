@@ -1,13 +1,13 @@
-# AutoPentest Go — Architecture
+# PwnTerm — Architecture
 
 ## Goals of the 4.0 Security-Native Harness architecture
 
 1. **CLI-First, Optional Encrypted Remote Companion.** The primary interface is a
-   Claude Code / Codex-style raw-mode terminal TUI (`autopentest`) with guided
+   Claude Code / Codex-style raw-mode terminal TUI (`pwnterm`) with guided
    first-run onboarding and a unified `/model` picker for models, providers, API
    keys and profiles. When the operator wants remote visibility or mobile
    approval away from their workstation, `/web start 0.0.0.0:8787 --tls` or
-   `autopentest daemon --tls-auto` attaches an optional TLS 1.3 Web companion
+   `pwnterm daemon --tls-auto` attaches an optional TLS 1.3 Web companion
    (enforcing non-loopback TLS, `HttpOnly` session cookies, brute-force lockout,
    CIDR allowlists and strict WebSocket Origin checks) plus Telegram / signed
    Webhook bridges (`internal/daemon`, `internal/notify`).
@@ -52,7 +52,7 @@
 ## Package map
 
 ```text
-cmd/cli/                 Cobra entry point and subcommands
+cmd/pwnterm/                 Cobra entry point and subcommands
 internal/
   cli/                   App lifecycle, REPL, print mode, permission prompts, slash commands, doctor
   prompt/                Three tiered system-prompt templates, workflow modes, style auto-selection
@@ -66,7 +66,7 @@ internal/
   tools/                 Built-in tools, workspace tools, catalog tools, skill loader
   platform/              SQLite engagement workspace (tasks/assets/findings/evidence/traffic/reports/graph)
   settings/              config.json and provider profiles (0600)
-  storage/               Unified ~/.autopentest-go layout and legacy migration
+  storage/               Unified ~/.pwnterm layout and legacy migration
   state/ hooks/ tasks/   Goal stop-guard, hook registry, background sub-task registry
   utils/ types/          Permissions, Bash safety analysis, shell parsing, shared types
 ```
@@ -74,7 +74,7 @@ internal/
 Dependency direction:
 
 ```text
-cmd/cli → cli → {query, tools, platform, catalog, settings, prompt, provider, storage, services}
+cmd/pwnterm → cli → {query, tools, platform, catalog, settings, prompt, provider, storage, services}
 query   → {agentloop, api, hooks, prompt, state, services, storage, types, utils}
 tools   → {catalog, platform, tasks, types, utils, constants, storage}
 catalog → storage
@@ -88,7 +88,7 @@ platform→ (sqlite only)
 `internal/query/compaction.go` implements a provider-agnostic context budget:
 
 - Budget is measured in characters (`DefaultContextCharBudget = 300000`, override
-  with `AUTOPENTEST_CONTEXT_CHARS`) so it works identically for Anthropic,
+  with `PWNTERM_CONTEXT_CHARS`) so it works identically for Anthropic,
   OpenAI-compatible and local endpoints.
 - Before every model request the engine estimates system + message size. When
   over budget it replaces the oldest messages with a compact summary while
@@ -97,8 +97,8 @@ platform→ (sqlite only)
   dropped messages, caps its own size, and reminds the model that workspace
   state is authoritative.
 - Operators can inspect usage with `/context`, configure the budget with
-  `autopentest config set --context-chars <n>`, `--context-chars`, `/context set <n>`
-  or `AUTOPENTEST_CONTEXT_CHARS`, and force a half-size pass with `/compact`;
+  `pwnterm config set --context-chars <n>`, `--context-chars`, `/context set <n>`
+  or `PWNTERM_CONTEXT_CHARS`, and force a half-size pass with `/compact`;
   every automatic compaction emits a `system` SDK event with `subtype=compacted`
   and before/after counters.
 - Engine state (messages, usage totals and compaction counters) is carried across
@@ -108,9 +108,9 @@ platform→ (sqlite only)
 
 ## Skills and progressive loading
 
-- Embedded built-in skills: `autopentest-config` (safe configuration guide for
+- Embedded built-in skills: `pwnterm-config` (safe configuration guide for
   models) and `skill-creator` (how to author skills/custom catalog packs).
-- Skill discovery merges built-ins with `~/.autopentest-go/skills/<name>/`
+- Skill discovery merges built-ins with `~/.pwnterm/skills/<name>/`
   (installed skills override built-ins by name).
 - Progressive disclosure: the system prompt/tool description only exposes skill
   names + descriptions; `Skill(skill_name)` loads `SKILL.md` and lists bundled
@@ -174,14 +174,14 @@ contract:
   goroutine prompts (approval gates, plan approval, `AskUserQuestion`) route
   through `asyncPromptHook` and the TUI prompt-request channel so raw-mode
   stdin is never read by two goroutines at once.
-- Input history is persisted in `~/.autopentest-go/prompt-history.jsonl` (mode
+- Input history is persisted in `~/.pwnterm/prompt-history.jsonl` (mode
   `0600`, capped at 500 entries / 1 MiB on load; entries JSON-encoded so
   multi-line prompts round-trip; inline `--api-key` lines are skipped).
 - `internal/cli/input_unix.go` provides `poll(2)` readiness checks;
   `input_windows.go` uses `WaitForSingleObject` with `WAIT_TIMEOUT` so lone Esc
   detection works on Windows too.
-- Color policy: `AUTOPENTEST_COLOR=always|never|auto`, `NO_COLOR`,
-  `AUTOPENTEST_PLAIN`, `TERM=dumb`, TTY detection. When color is off the output
+- Color policy: `PWNTERM_COLOR=always|never|auto`, `NO_COLOR`,
+  `PWNTERM_PLAIN`, `TERM=dumb`, TTY detection. When color is off the output
   is plain text; `--json` stdout never receives ANSI codes or extra prose.
 - Interactive boxed banner, framed composer with shortcut footer, markdown-aware
   assistant output (headings, fenced code and diff add/remove highlighting),
@@ -193,13 +193,13 @@ contract:
   `output_token_recovery` and errors. The banner includes a live context
   percentage/message count row.
 - Animated spinner on stderr only when stderr is a TTY and
-  `AUTOPENTEST_NO_SPINNER` is unset.
-- `AUTOPENTEST_NO_TUI=1` or non-TTY stdin falls back to the cooked line reader,
+  `PWNTERM_NO_SPINNER` is unset.
+- `PWNTERM_NO_TUI=1` or non-TTY stdin falls back to the cooked line reader,
   where SIGINT cancels `App.ctx` and unblocks the loop so Ctrl+C still exits
-  cleanly. `autopentest --repl` forces the interactive REPL even with piped
+  cleanly. `pwnterm --repl` forces the interactive REPL even with piped
   stdin, making slash-command scripting and E2E terminal tests deterministic.
 
-`autopentest tools builtin [--json]` exposes the live agent tool inventory:
+`pwnterm tools builtin [--json]` exposes the live agent tool inventory:
 38 built-in tools (core file/shell/web, persistent interactive sessions,
 planning/delegation, unified `tool_catalog`, World Graph workspace,
 multi-identity HTTP workbench & hypothesis tools, plus dynamic MCP tools),
@@ -221,8 +221,8 @@ dynamically pruned per task-binding and workflow posture (`FilterToolsForSession
    redacted traffic.
 5. `platform.Service` renders Markdown/HTML reports and ZIP/CSV exports.
 6. `catalog.Manager` installs adapter `SKILL.md` files into
-   `~/.autopentest-go/skills/` so the `Skill` tool can load them; install state
-   lives in `~/.autopentest-go/tools/installed.json`.
+   `~/.pwnterm/skills/` so the `Skill` tool can load them; install state
+   lives in `~/.pwnterm/tools/installed.json`.
 
 ## Prompt templates
 
@@ -263,7 +263,7 @@ selection.
   the slash palette, `/provider` opens the provider page and `/model` opens the
   model page (also `--api-key`, `--base-url`, `--model`, `--profile`,
   `--fallbacks`), saving an active profile to `config.json` mode `0600`. Bare
-  `autopentest` enters the session directly even before a provider is
+  `pwnterm` enters the session directly even before a provider is
   configured.
 - `cli.App` constructs an ordered `ModelTarget` chain: the active profile followed
   by its `fallbacks` profile names. Each target has its own API client and
@@ -282,8 +282,8 @@ selection.
   as SDK system messages; the active target updates for subsequent turns.
 - Configure via `config set --retry-max/--retry-base-ms/--retry-max-delay-ms/
   --provider-retries/--no-retry`, root flags, profile `fallbacks`, or environment
-  (`AUTOPENTEST_RETRY_*`, `AUTOPENTEST_PROVIDER_MAX_RETRIES`,
-  `AUTOPENTEST_FALLBACK_PROFILES`, `AUTOPENTEST_NO_RETRY`).
+  (`PWNTERM_RETRY_*`, `PWNTERM_PROVIDER_MAX_RETRIES`,
+  `PWNTERM_FALLBACK_PROFILES`, `PWNTERM_NO_RETRY`).
 
 ## Embedded tool catalog
 
@@ -295,10 +295,10 @@ selection.
 - `install` recipes (brew/apt/go/pipx/...), `verify` command
 - `usage` patterns and an `adapter` guidance paragraph
 
-Custom packs can be placed in `~/.autopentest-go/tools/catalog.d/*.json` and are
+Custom packs can be placed in `~/.pwnterm/tools/catalog.d/*.json` and are
 merged over embedded definitions by name.
 
-Installation writes `~/.autopentest-go/skills/<name>/SKILL.md` and records state
+Installation writes `~/.pwnterm/skills/<name>/SKILL.md` and records state
 in `tools/installed.json`; the underlying binary is not installed unless
 `--run` is passed. Recipe selection honors an explicit `--manager`, otherwise
 picks the first recipe whose package manager exists on this OS (brew/go/pipx/
@@ -320,30 +320,30 @@ requires confirmation (or `--yes`). The agent gets `list_tool_catalog`,
   `bypassPermissions`.
 - `catalog.Manager` only executes commands embedded in the trusted catalog or
   operator-provided `catalog.d` packs.
-- API keys are stored in `~/.autopentest-go/config.json` mode `0600` and masked
+- API keys are stored in `~/.pwnterm/config.json` mode `0600` and masked
   in `config show` / `profiles`.
 
 ## Extension points
 
 - Add a new tool pack by appending to `internal/catalog/catalog.json` or dropping
-  a JSON file into `~/.autopentest-go/tools/catalog.d/`.
+  a JSON file into `~/.pwnterm/tools/catalog.d/`.
 - Add a new provider to `internal/provider.All()` (catalog metadata/category)
   and, when a new protocol is needed, in `internal/api` (existing patterns for
   Anthropic, OpenAI-compatible, Bedrock, Vertex, Foundry).
-- Add MCP servers via the MCP config; the CLI connects them at session start and exposes each remote tool to the agent as `mcp__<server>__<tool>`, while `autopentest mcp list|tools` inspects them. `tools/list` `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`) are preserved and map to read-only / concurrency-safe metadata.
-- Add skills under `~/.autopentest-go/skills/<name>/SKILL.md` (the `Skill` tool
+- Add MCP servers via the MCP config; the CLI connects them at session start and exposes each remote tool to the agent as `mcp__<server>__<tool>`, while `pwnterm mcp list|tools` inspects them. `tools/list` `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`) are preserved and map to read-only / concurrency-safe metadata.
+- Add skills under `~/.pwnterm/skills/<name>/SKILL.md` (the `Skill` tool
   discovers them automatically).
 
 
 ## Release update notification
 
 `internal/update` checks GitHub Releases (`releases/latest`) at most once per
-24 hours. Results are cached in `~/.autopentest-go/update-check.json` (0600)
+24 hours. Results are cached in `~/.pwnterm/update-check.json` (0600)
 and only a newer semantic version prints a short stderr notice; JSON stdout and
 command exit codes are untouched. The check runs from `PersistentPreRun`,
 ignores network errors, and can be disabled with
-`AUTOPENTEST_NO_UPDATE_CHECK=1` or `AUTOPENTEST_UPDATE_CHECK=0`. The API URL is
-overridable for tests via `AUTOPENTEST_UPDATE_CHECK_URL`.
+`PWNTERM_NO_UPDATE_CHECK=1` or `PWNTERM_UPDATE_CHECK=0`. The API URL is
+overridable for tests via `PWNTERM_UPDATE_CHECK_URL`.
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
@@ -354,13 +354,13 @@ and redaction guidance.
 ## Distribution
 
 - `scripts/install.sh` downloads the platform release asset, verifies it
-  against `checksums.txt` and installs `autopentest` into
-  `${AUTOPENTEST_INSTALL_DIR:-$HOME/.local/bin}`.
-- `expiol/homebrew-tap` hosts `Formula/autopentest-go.rb`; the formula is
+  against `checksums.txt` and installs `pwnterm` into
+  `${PWNTERM_INSTALL_DIR:-$HOME/.local/bin}`.
+- `expiol/homebrew-tap` hosts `Formula/pwnterm.rb`; the formula is
   rendered from release checksums by `scripts/render-brew-formula.sh`.
-- `npm/` contains the `autopentest-go` npm package (`bin/autopentest.js` +
+- `npm/` contains the `pwnterm` npm package (`bin/pwnterm.js` +
   `scripts/postinstall.js`) which downloads and SHA-256 verifies the matching
-  release binary during `postinstall`. `npm install -g autopentest-go` exposes
-  the `autopentest` command.
+  release binary during `postinstall`. `npm install -g pwnterm` exposes
+  the `pwnterm` command.
 - The release workflow publishes GitHub release assets, then updates the tap and
   publishes npm when `HOMEBREW_TAP_TOKEN` / `NPM_TOKEN` secrets are configured.

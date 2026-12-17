@@ -7,8 +7,8 @@ import (
 	"os"
 	"strings"
 
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/catalog"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/catalog"
 )
 
 // Recommendation is one model-selected catalog pack.
@@ -30,7 +30,7 @@ func runToolAdvisor(goal string, limit int, run bool) error {
 		return err
 	}
 	if strings.TrimSpace(app.Effective().APIKey) == "" {
-		return fmt.Errorf("no API credentials resolved; configure a profile with `autopentest config set` or set provider environment variables")
+		return fmt.Errorf("no API credentials resolved; configure a profile with `pwnterm config set` or set provider environment variables")
 	}
 	mgr := app.CatalogManager()
 	if mgr == nil {

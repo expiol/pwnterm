@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/constants"
+	"github.com/expiol/pwnterm/internal/constants"
 )
 
 func TestCountTokensIncludesSystemAndTools(t *testing.T) {

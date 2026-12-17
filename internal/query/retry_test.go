@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/api"
-	internalapi "autopentest-go/internal/services/api"
+	"github.com/expiol/pwnterm/internal/api"
+	internalapi "github.com/expiol/pwnterm/internal/services/api"
 )
 
 type flakyCaller struct {

@@ -20,12 +20,12 @@ var (
 // package-init time. Explicit ConfigureLogger calls take precedence.
 func ensureLoggerConfigured() {
 	loggerInitOnce.Do(func() {
-		ConfigureLogger(os.Getenv("AUTOPENTEST_LOG_LEVEL"), os.Getenv("AUTOPENTEST_LOG_FORMAT"), logOutputFromEnv())
+		ConfigureLogger(os.Getenv("PWNTERM_LOG_LEVEL"), os.Getenv("PWNTERM_LOG_FORMAT"), logOutputFromEnv())
 	})
 }
 
 func logOutputFromEnv() io.Writer {
-	path := strings.TrimSpace(os.Getenv("AUTOPENTEST_LOG_FILE"))
+	path := strings.TrimSpace(os.Getenv("PWNTERM_LOG_FILE"))
 	if path == "" || path == "stderr" {
 		return os.Stderr
 	}

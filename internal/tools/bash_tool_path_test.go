@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestBashFindsToolsInstalledInUserGoBin(t *testing.T) {
@@ -22,7 +22,7 @@ func TestBashFindsToolsInstalledInUserGoBin(t *testing.T) {
 	if err := os.MkdirAll(goBin, 0o755); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
-	probe := filepath.Join(goBin, "autopentest-path-probe")
+	probe := filepath.Join(goBin, "pwnterm-path-probe")
 	if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf user-go-bin"), 0o755); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
@@ -33,7 +33,7 @@ func TestBashFindsToolsInstalledInUserGoBin(t *testing.T) {
 
 	result, err := NewBashTool().Call(
 		context.Background(),
-		json.RawMessage(`{"command":"autopentest-path-probe"}`),
+		json.RawMessage(`{"command":"pwnterm-path-probe"}`),
 		&types.ToolContext{ToolUseId: "bash-path"},
 		nil,
 		nil,
@@ -67,8 +67,8 @@ func TestCommandEnvironmentPreservesConfiguredPathPrecedence(t *testing.T) {
 }
 
 func TestCommandEnvironmentUsesManagedScratchpad(t *testing.T) {
-	appHome := filepath.Join(t.TempDir(), "autopentest-home")
-	t.Setenv("AUTOPENTEST_HOME", appHome)
+	appHome := filepath.Join(t.TempDir(), "pwnterm-home")
+	t.Setenv("PWNTERM_HOME", appHome)
 
 	env := commandEnvironment([]string{
 		"PATH=/usr/bin:/bin",
@@ -77,7 +77,7 @@ func TestCommandEnvironmentUsesManagedScratchpad(t *testing.T) {
 		"TEMP=/tmp",
 	})
 	want := filepath.Join(appHome, "scratchpad")
-	for _, name := range []string{"AUTOPENTEST_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
+	for _, name := range []string{"PWNTERM_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
 		if got := environmentValue(env, name); got != want {
 			t.Fatalf("%s = %q, want %q", name, got, want)
 		}
@@ -112,8 +112,8 @@ func TestBashFailureExplainsSuppressedStderr(t *testing.T) {
 	}
 
 	for _, command := range []string{
-		"autopentest-command-that-does-not-exist 2>/dev/null",
-		"autopentest-command-that-does-not-exist 2>/dev/null; false",
+		"pwnterm-command-that-does-not-exist 2>/dev/null",
+		"pwnterm-command-that-does-not-exist 2>/dev/null; false",
 	} {
 		args, err := json.Marshal(map[string]string{"command": command})
 		if err != nil {

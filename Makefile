@@ -1,7 +1,7 @@
-# AutoPentest Go — pure CLI red-team automation.
+# PwnTerm — pure CLI red-team automation.
 #
 # Runtime state (config, workspace DB, installed tool adapters, scratchpad)
-# lives under ~/.autopentest-go and is intentionally kept outside this tree.
+# lives under ~/.pwnterm and is intentionally kept outside this tree.
 
 GO            ?= go
 GOLANGCI_LINT ?= golangci-lint
@@ -21,12 +21,12 @@ build: ## Build all Go packages.
 	$(GO) build $(GO_PACKAGES)
 
 .PHONY: cli
-cli: ## Build the CLI binary into ./autopentest.
-	$(GO) build -o autopentest ./cmd/cli
+cli: ## Build the CLI binary into ./pwnterm.
+	$(GO) build -o pwnterm ./cmd/pwnterm
 
 .PHONY: install
 install: ## Install the CLI with go install.
-	$(GO) install ./cmd/cli
+	$(GO) install ./cmd/pwnterm
 
 .PHONY: fmt
 fmt: ## Format all Go source.
@@ -72,12 +72,12 @@ dist: ## Cross-compile release binaries into ./dist with checksums.
 	@for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do \
 		os=$${target%/*}; arch=$${target#*/}; ext=""; \
 		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
-		out="dist/autopentest-$$os-$$arch$$ext"; \
+		out="dist/pwnterm-$$os-$$arch$$ext"; \
 		echo "building $$out"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o "$$out" ./cmd/cli || exit 1; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o "$$out" ./cmd/pwnterm || exit 1; \
 	done
-	cd dist && shasum -a 256 autopentest-* > checksums.txt
+	cd dist && shasum -a 256 pwnterm-* > checksums.txt
 
 .PHONY: clean
 clean: ## Remove build, dist and coverage artifacts.
-	rm -rf autopentest autopentest-go $(COVERPROFILE) coverage.html dist
+	rm -rf pwnterm $(COVERPROFILE) coverage.html dist

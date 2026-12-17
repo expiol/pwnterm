@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/platform"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 func TestGatewayHTTPProxyScopeAndTrafficCapture(t *testing.T) {

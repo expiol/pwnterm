@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	internalapi "autopentest-go/internal/services/api"
+	internalapi "github.com/expiol/pwnterm/internal/services/api"
 )
 
 func TestIsRetryableErrorClassification(t *testing.T) {

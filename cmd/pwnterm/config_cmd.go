@@ -7,9 +7,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"autopentest-go/internal/provider"
-	"autopentest-go/internal/settings"
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/provider"
+	"github.com/expiol/pwnterm/internal/settings"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 var (
@@ -210,7 +210,7 @@ var configSetCmd = &cobra.Command{
 			changed = true
 		}
 		if !changed {
-			return fmt.Errorf("nothing to change; provide flags (see `autopentest config set --help`)")
+			return fmt.Errorf("nothing to change; provide flags (see `pwnterm config set --help`)")
 		}
 		if err := settings.Save(cfg); err != nil {
 			return err

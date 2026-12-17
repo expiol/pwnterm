@@ -12,12 +12,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"autopentest-go/internal/cli"
-	"autopentest-go/internal/daemon"
-	"autopentest-go/internal/notify"
-	"autopentest-go/internal/orchestrator"
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/storage"
+	"github.com/expiol/pwnterm/internal/cli"
+	"github.com/expiol/pwnterm/internal/daemon"
+	"github.com/expiol/pwnterm/internal/notify"
+	"github.com/expiol/pwnterm/internal/orchestrator"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 var (
@@ -201,7 +201,7 @@ var notifyRemoveCmd = &cobra.Command{
 
 func initDaemonCmds() {
 	daemonCmd.Flags().StringVar(&daemonListenFlag, "listen", "127.0.0.1:8787", "HTTP(S)/WebSocket control server listen address")
-	daemonCmd.Flags().StringVar(&daemonTokenFlag, "token", "", "Access token (auto-generated when --tls-auto is set and no token is supplied; env AUTOPENTEST_DAEMON_TOKEN)")
+	daemonCmd.Flags().StringVar(&daemonTokenFlag, "token", "", "Access token (auto-generated when --tls-auto is set and no token is supplied; env PWNTERM_DAEMON_TOKEN)")
 	daemonCmd.Flags().BoolVar(&daemonTLSAutoFlag, "tls-auto", false, "Enable TLS 1.3 with an auto-generated persistent ECDSA P-256 certificate")
 	daemonCmd.Flags().StringVar(&daemonTLSCertFlag, "tls-cert", "", "Path to TLS server certificate PEM")
 	daemonCmd.Flags().StringVar(&daemonTLSKeyFlag, "tls-key", "", "Path to TLS server private key PEM")
@@ -209,8 +209,8 @@ func initDaemonCmds() {
 	daemonCmd.Flags().StringSliceVar(&daemonAllowCIDRFlag, "allow-cidr", nil, "Restrict remote access to specific source IPs/CIDRs (comma-separated)")
 	daemonCmd.Flags().StringSliceVar(&daemonCORSOriginFlag, "cors-origin", nil, "Allowed frontend Origin URLs when hosting Web UI separately (e.g. https://panel.example.com)")
 	daemonCmd.Flags().BoolVar(&daemonInsecureHTTPFlag, "insecure-allow-http", false, "Allow plain HTTP on non-loopback interfaces (use only behind an encrypted tunnel)")
-	daemonCmd.Flags().StringVar(&daemonTGTokenFlag, "telegram-token", "", "Telegram Bot token for long-polling control (env AUTOPENTEST_TELEGRAM_TOKEN)")
-	daemonCmd.Flags().StringVar(&daemonTGChatFlag, "telegram-chat", "", "Authorized Telegram chat ID (env AUTOPENTEST_TELEGRAM_CHAT_ID)")
+	daemonCmd.Flags().StringVar(&daemonTGTokenFlag, "telegram-token", "", "Telegram Bot token for long-polling control (env PWNTERM_TELEGRAM_TOKEN)")
+	daemonCmd.Flags().StringVar(&daemonTGChatFlag, "telegram-chat", "", "Authorized Telegram chat ID (env PWNTERM_TELEGRAM_CHAT_ID)")
 	daemonCmd.Flags().StringVar(&daemonStartTask, "auto-start", "", "optional task ID to start autonomously immediately on boot")
 
 	approvalListCmd.Flags().StringVar(&apvTaskFlag, "task", "", "filter by task id")
@@ -254,7 +254,7 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 
 	authToken := strings.TrimSpace(daemonTokenFlag)
 	if authToken == "" {
-		authToken = strings.TrimSpace(os.Getenv("AUTOPENTEST_DAEMON_TOKEN"))
+		authToken = strings.TrimSpace(os.Getenv("PWNTERM_DAEMON_TOKEN"))
 	}
 	generatedToken := false
 	if authToken == "" && (daemonTLSAutoFlag || daemonTLSCertFlag != "") {
@@ -265,11 +265,11 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 	}
 	tgToken := strings.TrimSpace(daemonTGTokenFlag)
 	if tgToken == "" {
-		tgToken = strings.TrimSpace(os.Getenv("AUTOPENTEST_TELEGRAM_TOKEN"))
+		tgToken = strings.TrimSpace(os.Getenv("PWNTERM_TELEGRAM_TOKEN"))
 	}
 	tgChat := strings.TrimSpace(daemonTGChatFlag)
 	if tgChat == "" {
-		tgChat = strings.TrimSpace(os.Getenv("AUTOPENTEST_TELEGRAM_CHAT_ID"))
+		tgChat = strings.TrimSpace(os.Getenv("PWNTERM_TELEGRAM_CHAT_ID"))
 	}
 
 	bridge := notify.NewBridge(notify.Config{
@@ -304,7 +304,7 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "AutoPentest Go v%s Remote Companion Daemon running\n", version)
+	fmt.Fprintf(os.Stderr, "PwnTerm v%s Remote Companion Daemon running\n", version)
 	fmt.Fprintf(os.Stderr, "  Web Console URL    : %s\n", srv.URL())
 	if fp := srv.CertFingerprintSHA256(); fp != "" {
 		fmt.Fprintf(os.Stderr, "  TLS 1.3 Cert SHA256: %s\n", fp)

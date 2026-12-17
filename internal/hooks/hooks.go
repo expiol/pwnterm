@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync"
 
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // =============================================================================

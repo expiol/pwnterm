@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"autopentest-go/internal/services"
-	internalapi "autopentest-go/internal/services/api"
+	"github.com/expiol/pwnterm/internal/services"
+	internalapi "github.com/expiol/pwnterm/internal/services/api"
 )
 
 // OpenAIProvider calls OpenAI-compatible chat completion APIs.

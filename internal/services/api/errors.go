@@ -1,4 +1,4 @@
-// Package api provides API client functionality for the AutoPentest Go CLI.
+// Package api provides API client functionality for the PwnTerm CLI.
 // This file contains API error handling translated from TypeScript.
 package api
 
@@ -24,7 +24,7 @@ const (
 	Repeated529ErrorMessage                = "Repeated 529 Overloaded errors"
 	CustomOffSwitchMessage                 = "Opus is experiencing high load, please use /model to switch to Sonnet"
 	APITimeoutErrorMessage                 = "Request timed out"
-	OAuthOrgNotAllowedErrorMessage         = "Your account does not have access to AutoPentest Go. Please run /login."
+	OAuthOrgNotAllowedErrorMessage         = "Your account does not have access to PwnTerm. Please run /login."
 )
 
 // Error-classification patterns compiled once at package load rather than on
@@ -598,5 +598,5 @@ func GetMaxOutputTokensErrorMessage(stopReason string, maxOutputTokens int) stri
 	if stopReason == "model_context_window_exceeded" {
 		return APIErrorMessagePrefix + ": The model has reached its context window limit."
 	}
-	return fmt.Sprintf("%s: Claude's response exceeded the %d output token maximum. To configure this behavior, set the AUTOPENTEST_MAX_OUTPUT_TOKENS environment variable.", APIErrorMessagePrefix, maxOutputTokens)
+	return fmt.Sprintf("%s: Claude's response exceeded the %d output token maximum. To configure this behavior, set the PWNTERM_MAX_OUTPUT_TOKENS environment variable.", APIErrorMessagePrefix, maxOutputTokens)
 }

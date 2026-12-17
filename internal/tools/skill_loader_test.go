@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestParseSkillDefinitionRequiresFrontmatter(t *testing.T) {
@@ -20,7 +20,7 @@ func TestParseSkillDefinitionRequiresFrontmatter(t *testing.T) {
 
 func TestParseSkillDefinitionReadsNameAndDescription(t *testing.T) {
 	skill, err := parseSkillDefinition("SKILL.md", []byte(`---
-name: autopentest-security-tools
+name: pwnterm-security-tools
 description: "Run security tools"
 ---
 
@@ -29,8 +29,8 @@ description: "Run security tools"
 	if err != nil {
 		t.Fatalf("parseSkillDefinition() error = %v", err)
 	}
-	if skill.Name != "autopentest-security-tools" {
-		t.Fatalf("Name = %q, want autopentest-security-tools", skill.Name)
+	if skill.Name != "pwnterm-security-tools" {
+		t.Fatalf("Name = %q, want pwnterm-security-tools", skill.Name)
 	}
 	if skill.Description != "Run security tools" {
 		t.Fatalf("Description = %q, want Run security tools", skill.Description)
@@ -50,8 +50,8 @@ description: Bad name
 
 func TestLoadSkillDefinitionsDiscoversGlobalSkillFromNestedCwd(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
-	writeTestSkill(t, home, "autopentest-security-tools", "Use security tools")
+	t.Setenv("PWNTERM_HOME", home)
+	writeTestSkill(t, home, "pwnterm-security-tools", "Use security tools")
 
 	nested := filepath.Join(t.TempDir(), "cmd", "desktop")
 	if err := os.MkdirAll(nested, 0755); err != nil {
@@ -62,9 +62,9 @@ func TestLoadSkillDefinitionsDiscoversGlobalSkillFromNestedCwd(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("LoadSkillDefinitions() errors = %v", errs)
 	}
-	skill, ok := findSkillForTest(skills, "autopentest-security-tools")
+	skill, ok := findSkillForTest(skills, "pwnterm-security-tools")
 	if !ok {
-		t.Fatalf("skills = %#v, want autopentest-security-tools", skills)
+		t.Fatalf("skills = %#v, want pwnterm-security-tools", skills)
 	}
 	if skill.Source != "global" {
 		t.Fatalf("source = %q, want global", skill.Source)
@@ -73,25 +73,25 @@ func TestLoadSkillDefinitionsDiscoversGlobalSkillFromNestedCwd(t *testing.T) {
 
 func TestSkillToolDescriptionListsDiscoveredSkills(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", tmp)
-	writeTestSkill(t, tmp, "autopentest-security-tools", "Use security tools")
+	t.Setenv("PWNTERM_HOME", tmp)
+	writeTestSkill(t, tmp, "pwnterm-security-tools", "Use security tools")
 
 	description, err := NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: tmp})
 	if err != nil {
 		t.Fatalf("Description() error = %v", err)
 	}
-	if !strings.Contains(description, "autopentest-security-tools: Use security tools") {
+	if !strings.Contains(description, "pwnterm-security-tools: Use security tools") {
 		t.Fatalf("description = %q, want discovered skill", description)
 	}
 }
 
 func TestSkillToolCallReturnsSkillMarkdown(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", tmp)
-	writeTestSkill(t, tmp, "autopentest-security-tools", "Use security tools")
+	t.Setenv("PWNTERM_HOME", tmp)
+	writeTestSkill(t, tmp, "pwnterm-security-tools", "Use security tools")
 
 	args := mustSkillJSON(t, map[string]any{
-		"skill_name": "autopentest-security-tools",
+		"skill_name": "pwnterm-security-tools",
 	})
 	result, err := NewSkillTool().Call(context.Background(), args, &types.ToolContext{
 		ToolUseId: "tool-1",
@@ -107,23 +107,22 @@ func TestSkillToolCallReturnsSkillMarkdown(t *testing.T) {
 	if !ok {
 		t.Fatalf("output type = %T, want string", result.Output)
 	}
-	if !strings.Contains(output, "Skill: autopentest-security-tools") ||
-		!strings.Contains(output, "# autopentest-security-tools") {
+	if !strings.Contains(output, "Skill: pwnterm-security-tools") ||
+		!strings.Contains(output, "# pwnterm-security-tools") {
 		t.Fatalf("output = %q, want skill metadata and markdown", output)
 	}
 }
 
-func TestSkillToolCallResolvesRuntimePathsAndLegacyRepositoryLocations(t *testing.T) {
+func TestSkillToolCallResolvesRuntimePaths(t *testing.T) {
 	home := t.TempDir()
 	cwd := filepath.Join(t.TempDir(), "project")
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 
-	name := "autopentest-builtin-httpx"
+	name := "pwnterm-builtin-httpx"
 	skillDir := filepath.Join(home, "skills", name)
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
-	legacyRepository := filepath.Join(cwd, ".agents", "tool-repos", name)
 	content := `---
 name: ` + name + `
 description: Probe HTTP services
@@ -131,10 +130,7 @@ description: Probe HTTP services
 
 Skill directory: {{SKILL_DIR}}
 Repository placeholder: {{TOOL_REPOSITORY_DIR}}
-Legacy relative repository: {{SKILL_DIR}}/../tool-repos/` + name + `
-Legacy absolute repository: ` + legacyRepository + `
-Legacy project-relative repository: .agents/tool-repos/` + name + `
-Legacy Windows project-relative repository: .agents\tool-repos\` + name + `
+Home placeholder: {{PWNTERM_HOME}}
 `
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -165,16 +161,17 @@ Legacy Windows project-relative repository: .agents\tool-repos\` + name + `
 	repositoryDir := filepath.Join(home, "tool-repos", name)
 	if strings.Contains(output, "{{SKILL_DIR}}") ||
 		strings.Contains(output, "{{TOOL_REPOSITORY_DIR}}") ||
-		strings.Contains(output, legacyRepository) ||
-		strings.Contains(output, ".agents/tool-repos/") ||
-		strings.Contains(output, `.agents\tool-repos\`) {
-		t.Fatalf("output retained unresolved or legacy paths:\n%s", output)
+		strings.Contains(output, "{{PWNTERM_HOME}}") {
+		t.Fatalf("output retained unresolved placeholders:\n%s", output)
 	}
 	if !strings.Contains(output, "Skill directory: "+skillDir) {
 		t.Fatalf("output = %q, want resolved skill directory %q", output, skillDir)
 	}
-	if count := strings.Count(output, repositoryDir); count != 5 {
-		t.Fatalf("repository path count = %d, want 5 in output:\n%s", count, output)
+	if !strings.Contains(output, "Repository placeholder: "+repositoryDir) {
+		t.Fatalf("output = %q, want resolved repositoryDir %q", output, repositoryDir)
+	}
+	if !strings.Contains(output, "Home placeholder: "+home) {
+		t.Fatalf("output = %q, want resolved home %q", output, home)
 	}
 }
 
@@ -227,14 +224,14 @@ func findSkillForTest(skills []SkillDefinition, name string) (SkillDefinition, b
 }
 
 func TestLoadSkillDefinitionsIncludesBuiltinConfigSkill(t *testing.T) {
-	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	t.Setenv("PWNTERM_HOME", t.TempDir())
 	skills, errs := LoadSkillDefinitions(t.TempDir())
 	if len(errs) > 0 {
 		t.Fatalf("errors = %v", errs)
 	}
-	configSkill, ok := findSkillForTest(skills, "autopentest-config")
+	configSkill, ok := findSkillForTest(skills, "pwnterm-config")
 	if !ok {
-		t.Fatal("built-in autopentest-config skill not loaded")
+		t.Fatal("built-in pwnterm-config skill not loaded")
 	}
 	if configSkill.Source != "builtin" || !configSkill.Embedded {
 		t.Fatalf("config skill metadata = %+v", configSkill)
@@ -249,15 +246,15 @@ func TestLoadSkillDefinitionsIncludesBuiltinConfigSkill(t *testing.T) {
 
 func TestInstalledSkillOverridesBuiltinSkill(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
-	writeTestSkill(t, home, "autopentest-config", "Custom local override")
+	t.Setenv("PWNTERM_HOME", home)
+	writeTestSkill(t, home, "pwnterm-config", "Custom local override")
 	skills, errs := LoadSkillDefinitions(t.TempDir())
 	if len(errs) > 0 {
 		t.Fatalf("errors = %v", errs)
 	}
-	skill, ok := findSkillForTest(skills, "autopentest-config")
+	skill, ok := findSkillForTest(skills, "pwnterm-config")
 	if !ok {
-		t.Fatal("autopentest-config missing")
+		t.Fatal("pwnterm-config missing")
 	}
 	if skill.Source != "global" || skill.Description != "Custom local override" {
 		t.Fatalf("global skill did not override builtin: %+v", skill)
@@ -266,7 +263,7 @@ func TestInstalledSkillOverridesBuiltinSkill(t *testing.T) {
 
 func TestSkillToolProgressiveLoadingListsAndReadsReferencedFile(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
+	t.Setenv("PWNTERM_HOME", home)
 	skillDir := filepath.Join(home, "skills", "probe-skill")
 	if err := os.MkdirAll(filepath.Join(skillDir, "references"), 0o755); err != nil {
 		t.Fatal(err)
@@ -324,14 +321,14 @@ See references/checklist.md.
 }
 
 func TestBuiltinConfigSkillLoadsWithoutFiles(t *testing.T) {
-	t.Setenv("AUTOPENTEST_HOME", t.TempDir())
+	t.Setenv("PWNTERM_HOME", t.TempDir())
 	ctx := &types.ToolContext{ToolUseId: "cfg", Options: types.ToolOptions{Cwd: t.TempDir()}}
-	result, err := NewSkillTool().Call(context.Background(), mustSkillJSON(t, map[string]any{"skill_name": "autopentest-config"}), ctx, nil, nil, nil)
+	result, err := NewSkillTool().Call(context.Background(), mustSkillJSON(t, map[string]any{"skill_name": "pwnterm-config"}), ctx, nil, nil, nil)
 	if err != nil || result == nil || result.Error != nil {
-		t.Fatalf("Call(autopentest-config) = %v / %#v", err, result)
+		t.Fatalf("Call(pwnterm-config) = %v / %#v", err, result)
 	}
 	body, _ := result.Output.(string)
-	if !strings.Contains(body, "context-chars") || !strings.Contains(body, "autopentest config show") {
+	if !strings.Contains(body, "context-chars") || !strings.Contains(body, "pwnterm config show") {
 		t.Fatalf("builtin config skill body unexpected: %q", body)
 	}
 }

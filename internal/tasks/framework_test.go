@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestRegistryRegisterGetUpdateUnregister(t *testing.T) {

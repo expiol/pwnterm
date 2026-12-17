@@ -12,11 +12,11 @@ import (
 
 	"golang.org/x/term"
 
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/prompt"
-	providerpkg "autopentest-go/internal/provider"
-	"autopentest-go/internal/settings"
-	"autopentest-go/internal/state"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/prompt"
+	providerpkg "github.com/expiol/pwnterm/internal/provider"
+	"github.com/expiol/pwnterm/internal/settings"
+	"github.com/expiol/pwnterm/internal/state"
 )
 
 // handleSlash processes a REPL slash command. It returns textual output,

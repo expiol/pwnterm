@@ -1,4 +1,4 @@
-// Package platform is the product-domain layer of AutoPentest Go: tasks
+// Package platform is the product-domain layer of PwnTerm: tasks
 // (engagements), assets, findings, evidence, tool approvals, recorded HTTP
 // traffic, reports, the activity timeline and the exploration graph.
 //

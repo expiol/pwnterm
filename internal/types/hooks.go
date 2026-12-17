@@ -1,4 +1,4 @@
-// Package types contains core type definitions for the AutoPentest Go CLI.
+// Package types contains core type definitions for the PwnTerm CLI.
 // This file contains hook-related types translated from TypeScript.
 package types
 

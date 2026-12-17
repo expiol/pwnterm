@@ -6,9 +6,9 @@ import (
 	"errors"
 	"testing"
 
-	"autopentest-go/internal/api"
-	"autopentest-go/internal/hooks"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/hooks"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // fakeCaller is a scripted ModelCaller for exercising RunModelTurn.

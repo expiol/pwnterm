@@ -11,10 +11,9 @@ func TestCurrentUsesUnifiedHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(HomeEnv, "")
-	t.Setenv("AUTOPENTEST_CONFIG_HOME", "")
 
 	layout := Current()
-	if want := filepath.Join(home, ".autopentest-go"); layout.Home != want {
+	if want := filepath.Join(home, ".pwnterm"); layout.Home != want {
 		t.Fatalf("Home = %q, want %q", layout.Home, want)
 	}
 	if layout.SettingsFile != filepath.Join(layout.Home, "settings.json") {
@@ -34,7 +33,6 @@ func TestCurrentUsesUnifiedHome(t *testing.T) {
 func TestCurrentHonorsCanonicalHomeOverride(t *testing.T) {
 	custom := filepath.Join(t.TempDir(), "custom-home")
 	t.Setenv(HomeEnv, custom)
-	t.Setenv("AUTOPENTEST_CONFIG_HOME", filepath.Join(t.TempDir(), "legacy-alias"))
 
 	if got := Current().Home; got != custom {
 		t.Fatalf("Home = %q, want %q", got, custom)

@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"autopentest-go/internal/storage"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // EnterpriseMCPFileName is the filename for enterprise MCP config

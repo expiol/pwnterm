@@ -10,11 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"autopentest-go/internal/cli"
-	"autopentest-go/internal/prompt"
-	"autopentest-go/internal/services/mcp"
-	"autopentest-go/internal/storage"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/cli"
+	"github.com/expiol/pwnterm/internal/prompt"
+	"github.com/expiol/pwnterm/internal/services/mcp"
+	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 var promptShowStyle string
@@ -113,7 +113,7 @@ var promptStylesCmd = &cobra.Command{
 		fmt.Println("  China providers/models (DeepSeek, Moonshot/Kimi, DashScope/Qwen, Zhipu/GLM,")
 		fmt.Println("  SiliconFlow, MiniMax, Baichuan; also Qwen/DeepSeek via OpenRouter) -> relaxed")
 		fmt.Println("  GPT/Claude/Gemini/Groq/Mistral/Bedrock/Vertex and other hosted models -> guarded")
-		fmt.Println("  override with --prompt-style, `autopentest config set --prompt-style`,")
+		fmt.Println("  override with --prompt-style, `pwnterm config set --prompt-style`,")
 		fmt.Println("  or /prompt inside the REPL.")
 	},
 }

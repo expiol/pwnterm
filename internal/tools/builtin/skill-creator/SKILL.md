@@ -1,18 +1,18 @@
 ---
 name: skill-creator
-description: Create AutoPentest Go skills and custom tool adapter packs with progressive (on-demand) loading.
+description: Create PwnTerm skills and custom tool adapter packs with progressive (on-demand) loading.
 ---
 
-# Creating AutoPentest Go skills
+# Creating PwnTerm skills
 
 Use this skill when the operator wants to add a reusable skill or a custom red-team tool adapter pack.
 
 ## Skill layout
 
-Skills live under `~/.autopentest-go/skills/<name>/` and require `SKILL.md`:
+Skills live under `~/.pwnterm/skills/<name>/` and require `SKILL.md`:
 
 ```text
-~/.autopentest-go/skills/<name>/
+~/.pwnterm/skills/<name>/
 ├── SKILL.md              # short metadata + workflow instructions
 ├── references/           # long checklists, payload notes, references (loaded on demand)
 ├── scripts/              # helper scripts
@@ -40,7 +40,7 @@ Keep `SKILL.md` focused. Move large checklists, tables and examples into `refere
 
 ## Custom tool adapter packs
 
-Add JSON files under `~/.autopentest-go/tools/catalog.d/*.json` using the same shape as the embedded catalog:
+Add JSON files under `~/.pwnterm/tools/catalog.d/*.json` using the same shape as the embedded catalog:
 
 ```json
 {
@@ -59,4 +59,4 @@ Add JSON files under `~/.autopentest-go/tools/catalog.d/*.json` using the same s
 }
 ```
 
-Validate the pack with `autopentest tools show my-tool`, then install the adapter skill with `autopentest tools install my-tool`. Only run install recipes (`--run`) after operator confirmation.
+Validate the pack with `pwnterm tools show my-tool`, then install the adapter skill with `pwnterm tools install my-tool`. Only run install recipes (`--run`) after operator confirmation.

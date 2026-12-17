@@ -9,11 +9,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"autopentest-go/internal/cli"
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/provider"
-	"autopentest-go/internal/storage"
-	"autopentest-go/internal/update"
+	"github.com/expiol/pwnterm/internal/cli"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/provider"
+	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/update"
 )
 
 var (
@@ -47,9 +47,9 @@ func main() {
 }
 
 var rootCmd = &cobra.Command{
-	Use:   "autopentest [flags] [prompt]",
-	Short: "AutoPentest Go — red-team automation CLI",
-	Long: `AutoPentest Go is a pure-CLI red-team automation agent.
+	Use:   "pwnterm [flags] [prompt]",
+	Short: "PwnTerm — red-team automation CLI",
+	Long: `PwnTerm is a pure-CLI red-team automation agent.
 
 It drives real security tooling through an agent loop, keeps engagement state
 (assets, findings, evidence, reports) in a local workspace, and ships an
@@ -182,22 +182,22 @@ var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print version information",
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("AutoPentest Go v%s\n", version)
+		fmt.Printf("PwnTerm v%s\n", version)
 	},
 }
 
 // notifyUpdate prints a non-blocking update notice to stderr when a newer
 // GitHub release is known or discoverable. Network failures are silent; set
-// AUTOPENTEST_NO_UPDATE_CHECK=1 to disable checks and notices entirely.
+// PWNTERM_NO_UPDATE_CHECK=1 to disable checks and notices entirely.
 func notifyUpdate() {
-	if truthyEnv("AUTOPENTEST_NO_UPDATE_CHECK") || envDisabled("AUTOPENTEST_UPDATE_CHECK") {
+	if truthyEnv("PWNTERM_NO_UPDATE_CHECK") || envDisabled("PWNTERM_UPDATE_CHECK") {
 		return
 	}
 	layout := storage.Current()
 	result, err := update.Check(context.Background(), update.Options{
 		CurrentVersion: version,
 		CacheFile:      layout.UpdateCheckFile,
-		APIURL:         os.Getenv("AUTOPENTEST_UPDATE_CHECK_URL"),
+		APIURL:         os.Getenv("PWNTERM_UPDATE_CHECK_URL"),
 		Timeout:        update.DefaultTimeout,
 	})
 	if err != nil || !result.Available {
@@ -207,7 +207,7 @@ func notifyUpdate() {
 	if result.URL != "" {
 		fmt.Fprintf(os.Stderr, "Release: %s\n", result.URL)
 	}
-	fmt.Fprintln(os.Stderr, "Run `autopentest version` for details or download the latest release.")
+	fmt.Fprintln(os.Stderr, "Run `pwnterm version` for details or download the latest release.")
 }
 
 func truthyEnv(name string) bool {

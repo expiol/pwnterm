@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestBashAcceptsIntegralJSONNumberTimeouts(t *testing.T) {

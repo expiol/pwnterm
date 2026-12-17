@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/types"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func callTool(t *testing.T, tool types.Tool, input any) *types.ToolResult {

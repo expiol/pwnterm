@@ -8,8 +8,8 @@ import (
 func newSlashTestApp(t *testing.T) *App {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("AUTOPENTEST_HOME", home)
-	for _, key := range []string{"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "AUTOPENTEST_MODEL", "OPENAI_MODEL", "AUTOPENTEST_PROMPT_STYLE"} {
+	t.Setenv("PWNTERM_HOME", home)
+	for _, key := range []string{"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "PWNTERM_MODEL", "OPENAI_MODEL", "PWNTERM_PROMPT_STYLE"} {
 		t.Setenv(key, "")
 	}
 	app := NewApp(&Config{Cwd: t.TempDir(), PrintMode: true}, "test")
@@ -131,8 +131,8 @@ func TestSlashBoardAndOptInWebCompanion(t *testing.T) {
 }
 
 func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
-	t.Setenv("AUTOPENTEST_NO_NATIVE_CLIPBOARD", "1")
-	t.Setenv("AUTOPENTEST_NO_BROWSER", "1")
+	t.Setenv("PWNTERM_NO_NATIVE_CLIPBOARD", "1")
+	t.Setenv("PWNTERM_NO_BROWSER", "1")
 	app := newSlashTestApp(t)
 
 	// 1. Unbound session mounts compact core toolset (16 tools instead of all 38)

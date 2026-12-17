@@ -26,11 +26,11 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"autopentest-go/internal/egress"
-	"autopentest-go/internal/notify"
-	"autopentest-go/internal/orchestrator"
-	"autopentest-go/internal/platform"
-	"autopentest-go/internal/runtime"
+	"github.com/expiol/pwnterm/internal/egress"
+	"github.com/expiol/pwnterm/internal/notify"
+	"github.com/expiol/pwnterm/internal/orchestrator"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/runtime"
 )
 
 //go:embed ui/index.html
@@ -89,7 +89,7 @@ func New(cfg Config) (*Server, error) {
 	host, _, splitErr := net.SplitHostPort(cfg.ListenAddr)
 	if splitErr == nil && !isLoopbackHost(host) {
 		if strings.TrimSpace(cfg.AuthToken) == "" {
-			return nil, fmt.Errorf("binding to non-loopback %q requires an access token (--token or AUTOPENTEST_DAEMON_TOKEN)", cfg.ListenAddr)
+			return nil, fmt.Errorf("binding to non-loopback %q requires an access token (--token or PWNTERM_DAEMON_TOKEN)", cfg.ListenAddr)
 		}
 		if !tlsEnabled && !cfg.InsecureAllowHTTP {
 			return nil, fmt.Errorf("binding to non-loopback %q requires TLS 1.3 (--tls-auto or --tls-cert/--tls-key); pass --insecure-allow-http only behind an encrypted tunnel", cfg.ListenAddr)

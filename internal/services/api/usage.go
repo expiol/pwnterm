@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"autopentest-go/internal/constants"
-	"autopentest-go/internal/utils"
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/utils"
 )
 
 // =============================================================================
@@ -167,7 +167,7 @@ func FetchUtilization(apiKey, oauthToken string, isSubscriber bool) (*Utilizatio
 
 	// Set headers
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", utils.GetAutoPentestUserAgent())
+	req.Header.Set("User-Agent", utils.GetPwnTermUserAgent())
 	for key, value := range authResult.Headers {
 		req.Header.Set(key, value)
 	}
@@ -230,7 +230,7 @@ func FetchUtilizationWithContext(ctx context.Context, apiKey, oauthToken string,
 
 	// Set headers
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", utils.GetAutoPentestUserAgent())
+	req.Header.Set("User-Agent", utils.GetPwnTermUserAgent())
 	for key, value := range authResult.Headers {
 		req.Header.Set(key, value)
 	}
