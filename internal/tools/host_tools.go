@@ -3,6 +3,7 @@ package tools
 import (
 	"autopentest-go/internal/catalog"
 	"autopentest-go/internal/platform"
+	"autopentest-go/internal/runtime"
 	"autopentest-go/internal/tasks"
 	"autopentest-go/internal/types"
 )
@@ -30,8 +31,10 @@ type HostTools struct {
 	// Platform is the engagement workspace (assets, findings, facts, traffic).
 	// SessionID binds the platform tools to the chat session; when either is
 	// empty the workspace tools are skipped.
-	Platform  *platform.Service
-	SessionID string
+	Platform       *platform.Service
+	SessionID      string
+	TaskID         string
+	SessionManager *runtime.SessionManager
 }
 
 // RegisterHostTools registers the host-injected tools on top of the canonical
@@ -48,9 +51,17 @@ func RegisterHostTools(r *Registry, host HostTools) {
 	for _, catalogTool := range NewCatalogTools(host.Catalog) {
 		r.Register(catalogTool)
 	}
-	if host.Platform != nil && host.SessionID != "" {
-		for _, platformTool := range NewPlatformTools(host.Platform, host.SessionID) {
+	if host.Platform != nil && (host.SessionID != "" || host.TaskID != "") {
+		for _, platformTool := range NewPlatformToolsForTask(host.Platform, host.SessionID, host.TaskID) {
 			r.Register(platformTool)
+		}
+		set := &platformToolset{service: host.Platform, sessionID: host.SessionID, boundTaskID: host.TaskID}
+		for _, wbTool := range NewWorkbenchTools(set, host.SessionManager) {
+			r.Register(wbTool)
+		}
+	} else if host.SessionManager != nil {
+		for _, wbTool := range NewWorkbenchTools(nil, host.SessionManager) {
+			r.Register(wbTool)
 		}
 	}
 }

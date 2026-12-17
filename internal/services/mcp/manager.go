@@ -18,6 +18,14 @@ type ConnectionManager struct {
 	connections map[string]*MCPServerConnection
 	tools       map[string]SerializedTool
 	configPath  string
+	envHook     func([]string) []string
+}
+
+// SetEnvHook registers an environment mutator applied to every stdio MCP server subprocess.
+func (m *ConnectionManager) SetEnvHook(hook func([]string) []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.envHook = hook
 }
 
 // NewConnectionManager creates a new MCP connection manager
@@ -143,6 +151,12 @@ func (m *ConnectionManager) Connect(ctx context.Context, name string) error {
 		return err
 	}
 	client := NewClient(name, transportConfig)
+	m.mu.RLock()
+	hook := m.envHook
+	m.mu.RUnlock()
+	if hook != nil {
+		client.SetEnvHook(hook)
+	}
 
 	if err := client.Connect(ctx); err != nil {
 		m.mu.Lock()

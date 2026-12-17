@@ -29,12 +29,16 @@ const (
 )
 
 type platformToolset struct {
-	service   *platform.Service
-	sessionID string
+	service     *platform.Service
+	sessionID   string
+	boundTaskID string
 }
 
 func (p *platformToolset) resolveTask(inputTaskID string) (string, error) {
 	if taskID := strings.TrimSpace(inputTaskID); taskID != "" {
+		return taskID, nil
+	}
+	if taskID := strings.TrimSpace(p.boundTaskID); taskID != "" {
 		return taskID, nil
 	}
 	if p.service == nil {
@@ -52,10 +56,16 @@ func (p *platformToolset) resolveTask(inputTaskID string) (string, error) {
 
 // NewPlatformTools builds the workspace tools for one agent session.
 func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool {
+	return NewPlatformToolsForTask(service, sessionID, "")
+}
+
+// NewPlatformToolsForTask binds workspace tools directly to a specific taskID
+// so parallel workers never race on the single tasks.session_id column.
+func NewPlatformToolsForTask(service *platform.Service, sessionID, boundTaskID string) []types.Tool {
 	if service == nil {
 		return nil
 	}
-	set := &platformToolset{service: service, sessionID: sessionID}
+	set := &platformToolset{service: service, sessionID: sessionID, boundTaskID: strings.TrimSpace(boundTaskID)}
 	return []types.Tool{
 		&reportFindingTool{BaseTool: newPlatformBase(toolReportFinding,
 			"Record a security finding in the engagement workspace. Call this for every meaningful issue you verify or suspect; include reproduction steps and remediation. Returns the finding id.", reportFindingSchema()), set: set},

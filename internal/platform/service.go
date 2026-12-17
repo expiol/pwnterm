@@ -62,6 +62,20 @@ func (s *Service) NotifyTaskDone(ctx context.Context, taskID, summary string) {
 	})
 }
 
+// NotifyApprovalRequested emits a non-blocking approval request event for IM/Webhook channels.
+func (s *Service) NotifyApprovalRequested(app Approval, hyp Hypothesis) {
+	title := fmt.Sprintf("待审批 [%s] %s", app.RiskLevel, hyp.Title)
+	detail := fmt.Sprintf("工具: %s\n原因: %s\n参数: %s", app.ToolName, app.RiskReason, truncateRunes(app.ToolInput, 260))
+	s.emitNotify(NotifyEvent{
+		Kind:         NotifyEventApproval,
+		Title:        title,
+		Text:         detail,
+		TaskID:       app.TaskID,
+		ApprovalID:   app.ID,
+		HypothesisID: hyp.ID,
+	})
+}
+
 // SetActivitySink registers a callback invoked for every appended activity.
 // The callback must not block: it is called inline from agent-facing paths.
 func (s *Service) SetActivitySink(sink func(Activity)) {
@@ -124,20 +138,199 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 	return report, err
 }
 
-// ScopeAllows reports whether target falls inside one of the scope entries.
-// Entries may be domains (example.com matches example.com and *.example.com),
-// CIDRs (10.0.0.0/8), bare IPs, or URLs (matched by host).
+// ScopeAllows reports whether target falls inside the scope entries while
+// honoring "!" or "-" prefixed exclusion entries (exclusions always win).
 func ScopeAllows(scope []string, target string) bool {
+	_, policy := mergeScopeAndPolicy(scope, nil)
+	ok, _ := EvaluateScope(policy, target)
+	return ok
+}
+
+// EvaluateScope checks target (URL, host:port, IP) against a ScopePolicy,
+// returning whether it is allowed and a human-readable reason on denial.
+func EvaluateScope(policy ScopePolicy, target string) (bool, string) {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return false
+		return false, "empty target"
 	}
-	for _, entry := range scope {
-		if entryAllows(strings.TrimSpace(entry), target) {
+	if len(policy.Include) == 0 {
+		return false, "no authorized scope configured"
+	}
+	for _, ex := range policy.Exclude {
+		ex = strings.TrimSpace(ex)
+		if ex == "" {
+			continue
+		}
+		if entryMatches(ex, target) {
+			return false, fmt.Sprintf("target %q matches excluded scope rule %q", target, ex)
+		}
+	}
+	if len(policy.AllowedPorts) > 0 {
+		if port := portOf(target); port > 0 {
+			allowedPort := false
+			for _, p := range policy.AllowedPorts {
+				if p == port {
+					allowedPort = true
+					break
+				}
+			}
+			if !allowedPort {
+				return false, fmt.Sprintf("port %d is not in allowed ports %v", port, policy.AllowedPorts)
+			}
+		}
+	}
+	for _, inc := range policy.Include {
+		if entryMatches(strings.TrimSpace(inc), target) {
+			return true, ""
+		}
+	}
+	return false, fmt.Sprintf("target %q is outside authorized include scope (%s)", target, strings.Join(policy.Include, ", "))
+}
+
+// ValidateDialIP performs post-DNS IP verification to stop DNS rebinding,
+// cloud-metadata SSRF pivots, and CNAMEs pointing to out-of-scope private nets.
+func ValidateDialIP(policy ScopePolicy, host string, ip net.IP) (bool, string) {
+	if ip == nil {
+		return false, "resolved nil IP"
+	}
+	ipStr := ip.String()
+	// Check explicit IP/CIDR exclusions first.
+	for _, ex := range policy.Exclude {
+		ex = strings.TrimSpace(ex)
+		if ex == "" {
+			continue
+		}
+		if strings.Contains(ex, "/") && !strings.Contains(ex, "://") {
+			if _, network, err := net.ParseCIDR(ex); err == nil && network.Contains(ip) {
+				return false, fmt.Sprintf("resolved IP %s falls in excluded CIDR %s", ipStr, ex)
+			}
+		}
+		if exIP := net.ParseIP(hostOf(ex)); exIP != nil && exIP.Equal(ip) {
+			return false, fmt.Sprintf("resolved IP %s is explicitly excluded", ipStr)
+		}
+	}
+	// Cloud metadata link-local addresses (169.254.169.254, 100.100.100.200, fd00:ec2::254)
+	// are always blocked unless the exact metadata IP is explicitly listed in Include.
+	if isCloudMetadataIP(ip) && !explicitlyIncludesIP(policy.Include, ip, host) {
+		return false, fmt.Sprintf("resolved IP %s is a protected cloud metadata endpoint", ipStr)
+	}
+	// Loopback, private RFC1918, and link-local addresses are blocked when the
+	// policy relies on domain wildcards unless AllowPrivateIPs is true OR the
+	// private IP/CIDR/localhost was explicitly authorized in Include.
+	if (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) && !policy.AllowPrivateIPs {
+		if !explicitlyIncludesIP(policy.Include, ip, host) {
+			return false, fmt.Sprintf("host %q resolved to internal/private IP %s (DNS rebinding / internal pivot blocked)", host, ipStr)
+		}
+	}
+	return true, ""
+}
+
+func isCloudMetadataIP(ip net.IP) bool {
+	s := ip.String()
+	return s == "169.254.169.254" || s == "100.100.100.200" || strings.EqualFold(s, "fd00:ec2::254")
+}
+
+func explicitlyIncludesIP(includes []string, ip net.IP, dialHost string) bool {
+	lowerHost := strings.ToLower(strings.TrimSpace(hostOf(dialHost)))
+	for _, entry := range includes {
+		entry = strings.TrimSpace(entry)
+		if entry == "*" {
+			return true
+		}
+		if strings.Contains(entry, "/") && !strings.Contains(entry, "://") {
+			if _, network, err := net.ParseCIDR(entry); err == nil && network.Contains(ip) {
+				return true
+			}
+		}
+		eh := hostOf(entry)
+		if eh == "localhost" && (lowerHost == "localhost" || ip.IsLoopback()) {
+			return true
+		}
+		if parsedIP := net.ParseIP(eh); parsedIP != nil && parsedIP.Equal(ip) {
 			return true
 		}
 	}
 	return false
+}
+
+func entryMatches(entry, target string) bool {
+	if entry == "" {
+		return false
+	}
+	if entry == "*" {
+		return true
+	}
+	// Path or substring wildcard exclusion/inclusion (e.g. "*/logout*", "https://app.example.com/admin/*")
+	if strings.Contains(entry, "/") && (strings.Contains(entry, "://") || strings.HasPrefix(entry, "*/") || strings.HasPrefix(entry, "/")) {
+		return matchURLPattern(entry, target)
+	}
+	return entryAllows(entry, target)
+}
+
+func matchURLPattern(pattern, target string) bool {
+	pLower := strings.ToLower(strings.TrimSpace(pattern))
+	tLower := strings.ToLower(strings.TrimSpace(target))
+	if strings.HasPrefix(pLower, "/") {
+		// Path-only rule such as "/logout"
+		if strings.Contains(tLower, "://") {
+			if u, err := url.Parse(tLower); err == nil {
+				return wildcardMatch(pLower, u.Path)
+			}
+		}
+		return false
+	}
+	return wildcardMatch(pLower, tLower)
+}
+
+func wildcardMatch(pattern, value string) bool {
+	if pattern == "*" {
+		return true
+	}
+	parts := strings.Split(pattern, "*")
+	if len(parts) == 1 {
+		return value == pattern || strings.HasPrefix(value, strings.TrimSuffix(pattern, "/")+"/")
+	}
+	if !strings.HasPrefix(value, parts[0]) {
+		return false
+	}
+	rem := value[len(parts[0]):]
+	for i := 1; i < len(parts)-1; i++ {
+		if parts[i] == "" {
+			continue
+		}
+		idx := strings.Index(rem, parts[i])
+		if idx < 0 {
+			return false
+		}
+		rem = rem[idx+len(parts[i]):]
+	}
+	last := parts[len(parts)-1]
+	return strings.HasSuffix(rem, last)
+}
+
+func portOf(value string) int {
+	value = strings.TrimSpace(value)
+	if strings.Contains(value, "://") {
+		if u, err := url.Parse(value); err == nil {
+			if p := u.Port(); p != "" {
+				var port int
+				_, _ = fmt.Sscanf(p, "%d", &port)
+				return port
+			}
+			if u.Scheme == "https" {
+				return 443
+			}
+			if u.Scheme == "http" {
+				return 80
+			}
+		}
+	}
+	if _, p, err := net.SplitHostPort(value); err == nil {
+		var port int
+		_, _ = fmt.Sscanf(p, "%d", &port)
+		return port
+	}
+	return 0
 }
 
 func entryAllows(entry, target string) bool {

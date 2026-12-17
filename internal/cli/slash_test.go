@@ -94,3 +94,31 @@ func TestSlashContextSetPersistsBudget(t *testing.T) {
 		t.Fatalf("small budget validation = %q", out)
 	}
 }
+
+func TestSlashBoardAndOptInWebCompanion(t *testing.T) {
+	app := newSlashTestApp(t)
+
+	// Default CLI starts with Web companion OFF (pure CLI mode)
+	st, handled, _ := app.handleSlash("/web status")
+	if !handled || !strings.Contains(st, "off (pure CLI mode") {
+		t.Fatalf("expected web off by default, got %q", st)
+	}
+
+	_, _, _ = app.handleSlash(`/task create "assess acme.test" scope=*.acme.test,!pay.acme.test`)
+	boardOut, handled, _ := app.handleSlash("/board")
+	if !handled || !strings.Contains(boardOut, "Live Situation Board") || !strings.Contains(boardOut, "pay.acme.test") {
+		t.Fatalf("unexpected /board output: %q", boardOut)
+	}
+
+	// Attach encrypted TLS 1.3 Web companion on-demand inside the CLI
+	startOut, _, _ := app.handleSlash("/web start 127.0.0.1:0 --tls")
+	if !strings.Contains(startOut, "web companion attached: https://") || !strings.Contains(startOut, "tls 1.3 cert sha256:") {
+		t.Fatalf("unexpected /web start output: %q", startOut)
+	}
+
+	// Detach cleanly without exiting CLI
+	stopOut, _, exit := app.handleSlash("/web stop")
+	if exit || !strings.Contains(stopOut, "web companion stopped") {
+		t.Fatalf("unexpected /web stop output: %q exit=%v", stopOut, exit)
+	}
+}

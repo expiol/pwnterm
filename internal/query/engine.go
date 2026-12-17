@@ -56,6 +56,9 @@ type QueryEngineConfig struct {
 	TaskContext PromptTaskContext
 	// CatalogSummary is a compact listing of embedded tool adapter categories.
 	CatalogSummary string
+	// DynamicSections, when non-nil, is invoked on every turn to append live
+	// world-graph situation boards and domain playbooks to the system prompt.
+	DynamicSections func() []string
 	// ContextBudgetChars overrides the context character budget (0 = default
 	// or AUTOPENTEST_CONTEXT_CHARS).
 	ContextBudgetChars int
@@ -728,6 +731,10 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	if !ok {
 		workflow = prompt.DefaultWorkflow
 	}
+	sections := e.runtimeSections()
+	if e.config.DynamicSections != nil {
+		sections = append(sections, e.config.DynamicSections()...)
+	}
 	opts := prompt.Options{
 		Cwd:             cwd,
 		IsGit:           gitErr == nil,
@@ -743,7 +750,7 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		TaskScope:       e.config.TaskContext.Scope,
 		InstalledTools:  e.config.TaskContext.InstalledTools,
 		CatalogSummary:  e.config.CatalogSummary,
-		RuntimeSections: e.runtimeSections(),
+		RuntimeSections: sections,
 	}
 	if e.config.CustomSystemPrompt != "" {
 		return e.config.CustomSystemPrompt

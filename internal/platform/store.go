@@ -81,7 +81,20 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	if name == "" {
 		name = truncateRunes(goal, 60)
 	}
-	scope, err := marshalStrings(normalizeScope(in.Scope))
+	normScope, policy := mergeScopeAndPolicy(in.Scope, in.ScopePolicy)
+	scope, err := marshalStrings(normScope)
+	if err != nil {
+		return Task{}, err
+	}
+	policyJSON, err := json.Marshal(policy)
+	if err != nil {
+		return Task{}, err
+	}
+	var budget TaskBudget
+	if in.Budget != nil {
+		budget = *in.Budget
+	}
+	budgetJSON, err := json.Marshal(budget)
 	if err != nil {
 		return Task{}, err
 	}
@@ -92,7 +105,9 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 		Name:         name,
 		Goal:         goal,
 		Description:  strings.TrimSpace(in.Description),
-		Scope:        normalizeScope(in.Scope),
+		Scope:        normScope,
+		ScopePolicy:  policy,
+		Budget:       budget,
 		Status:       TaskQueued,
 		Category:     strings.TrimSpace(in.Category),
 		Priority:     in.Priority,
@@ -107,9 +122,9 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
-		(id, name, goal, description, scope_json, status, category, priority, session_id, llm_profile_id, auto_run, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		task.ID, task.Name, task.Goal, task.Description, scope, task.Status, task.Category,
+		(id, name, goal, description, scope_json, scope_policy_json, budget_json, status, category, priority, session_id, llm_profile_id, auto_run, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		task.ID, task.Name, task.Goal, task.Description, scope, string(policyJSON), string(budgetJSON), task.Status, task.Category,
 		task.Priority, task.SessionID, task.LLMProfileID, boolInt(task.AutoRun), ms(now), ms(now)); err != nil {
 		return Task{}, err
 	}
@@ -128,7 +143,7 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 
 // GetTask loads a task with rollup stats.
 func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
 		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
 		FROM tasks WHERE id = ?`, id)
 	task, err := scanTask(row)
@@ -163,7 +178,7 @@ func (s *Store) ListTasks(ctx context.Context, filter TaskFilter) ([]Task, error
 		where = " WHERE " + strings.Join(clauses, " AND ")
 	}
 	args = append(args, limit, clampOffset(filter.Offset))
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
 		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
 		FROM tasks`+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
@@ -215,13 +230,48 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 		sets = append(sets, "description = ?")
 		args = append(args, strings.TrimSpace(*in.Description))
 	}
-	if in.Scope != nil {
-		scope, err := marshalStrings(normalizeScope(*in.Scope))
+	if in.Scope != nil || in.ScopePolicy != nil {
+		rawScope := current.Scope
+		if in.Scope != nil {
+			rawScope = *in.Scope
+		}
+		var polPtr *ScopePolicy
+		if in.ScopePolicy != nil {
+			polPtr = in.ScopePolicy
+		} else if in.Scope == nil {
+			cp := current.ScopePolicy
+			polPtr = &cp
+		}
+		normScope, mergedPolicy := mergeScopeAndPolicy(rawScope, polPtr)
+		if in.Scope != nil && in.ScopePolicy == nil {
+			// Preserve existing non-scope policy knobs (MaxRPS, AllowedPorts, etc.)
+			mergedPolicy.AllowedPorts = current.ScopePolicy.AllowedPorts
+			mergedPolicy.AllowPrivateIPs = current.ScopePolicy.AllowPrivateIPs
+			mergedPolicy.MaxRPS = current.ScopePolicy.MaxRPS
+			mergedPolicy.WAFErrorRatio = current.ScopePolicy.WAFErrorRatio
+			// Also preserve explicit excludes unless overridden
+			if len(mergedPolicy.Exclude) == 0 && len(current.ScopePolicy.Exclude) > 0 {
+				mergedPolicy.Exclude = current.ScopePolicy.Exclude
+			}
+		}
+		scope, err := marshalStrings(normScope)
 		if err != nil {
 			return Task{}, err
 		}
-		sets = append(sets, "scope_json = ?")
-		args = append(args, scope)
+		polJSON, err := json.Marshal(mergedPolicy)
+		if err != nil {
+			return Task{}, err
+		}
+		sets = append(sets, "scope_json = ?", "scope_policy_json = ?")
+		args = append(args, scope, string(polJSON))
+	}
+	if in.Budget != nil {
+		bJSON, err := json.Marshal(*in.Budget)
+		if err != nil {
+			return Task{}, err
+		}
+		sets = append(sets, "budget_json = ?")
+		args = append(args, string(bJSON))
 	}
 	if in.Category != nil {
 		sets = append(sets, "category = ?")
@@ -1062,7 +1112,7 @@ func (s *Store) ListActivity(ctx context.Context, taskID string, afterSeq int64,
 
 // TaskForSession resolves the task bound to a chat session.
 func (s *Store) TaskForSession(ctx context.Context, sessionID string) (Task, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, status, category,
+	row := s.db.QueryRowContext(ctx, `SELECT id, name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
 		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns
 		FROM tasks WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`, sessionID)
 	task, err := scanTask(row)
@@ -1239,10 +1289,10 @@ type scanner interface {
 
 func scanTask(sc scanner) (Task, error) {
 	var t Task
-	var scope string
+	var scope, policyRaw, budgetRaw string
 	var created, updated, started, completed int64
 	var autoRun int
-	if err := sc.Scan(&t.ID, &t.Name, &t.Goal, &t.Description, &scope, &t.Status, &t.Category,
+	if err := sc.Scan(&t.ID, &t.Name, &t.Goal, &t.Description, &scope, &policyRaw, &budgetRaw, &t.Status, &t.Category,
 		&t.Priority, &t.SessionID, &t.LLMProfileID, &created, &updated, &started, &completed,
 		&autoRun, &t.AutoTurns); err != nil {
 		return Task{}, err
@@ -1252,10 +1302,51 @@ func scanTask(sc scanner) (Task, error) {
 	if t.Scope == nil {
 		t.Scope = []string{}
 	}
+	if policyRaw != "" && policyRaw != "{}" {
+		_ = json.Unmarshal([]byte(policyRaw), &t.ScopePolicy)
+	}
+	if len(t.ScopePolicy.Include) == 0 && len(t.Scope) > 0 {
+		_, t.ScopePolicy = mergeScopeAndPolicy(t.Scope, &t.ScopePolicy)
+	}
+	if budgetRaw != "" && budgetRaw != "{}" {
+		_ = json.Unmarshal([]byte(budgetRaw), &t.Budget)
+	}
 	t.CreatedAt, t.UpdatedAt = fromMS(created), fromMS(updated)
 	t.StartedAt = fromMSPtr(started)
 	t.CompletedAt = fromMSPtr(completed)
 	return t, nil
+}
+
+func mergeScopeAndPolicy(rawScope []string, explicit *ScopePolicy) ([]string, ScopePolicy) {
+	var policy ScopePolicy
+	if explicit != nil {
+		policy = *explicit
+	}
+	var inc, exc []string
+	inc = append(inc, policy.Include...)
+	exc = append(exc, policy.Exclude...)
+	for _, entry := range rawScope {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.HasPrefix(entry, "!") || strings.HasPrefix(entry, "-") {
+			trimmed := strings.TrimSpace(entry[1:])
+			if trimmed != "" {
+				exc = append(exc, trimmed)
+			}
+		} else {
+			inc = append(inc, entry)
+		}
+	}
+	policy.Include = normalizeScope(inc)
+	policy.Exclude = normalizeScope(exc)
+	combined := make([]string, 0, len(policy.Include)+len(policy.Exclude))
+	combined = append(combined, policy.Include...)
+	for _, e := range policy.Exclude {
+		combined = append(combined, "!"+e)
+	}
+	return combined, policy
 }
 
 func scanAsset(sc scanner) (Asset, error) {

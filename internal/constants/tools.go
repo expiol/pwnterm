@@ -114,6 +114,19 @@ var AsyncAgentAllowedTools = map[string]bool{
 	"search_tool_catalog": true,
 	"get_tool_pack":       true,
 	"install_tool_pack":   true,
+	// v4 Security Workbench & Persistent Session tools.
+	"upsert_identity":       true,
+	"list_identities":       true,
+	"traffic_search":        true,
+	"traffic_replay_matrix": true,
+	"propose_hypothesis":    true,
+	"update_hypothesis":     true,
+	"list_hypotheses":       true,
+	"read_artifact_slice":   true,
+	"session_open":          true,
+	"session_exec":          true,
+	"session_list":          true,
+	"session_close":         true,
 }
 
 // =============================================================================
@@ -187,51 +200,9 @@ While the Bash tool can do similar things, it's better to use the built-in tools
  - Avoid unnecessary ` + "`" + `sleep` + "`" + ` commands:
    - Do not sleep between commands that can run immediately — just run them.
    - Do not retry failing commands in a sleep loop — diagnose the root cause.
-
-# Committing changes with git
-
-Only create commits when requested by the user. If unclear, ask first. When the user asks you to create a new git commit, follow these steps carefully:
-
-Git Safety Protocol:
- - NEVER update the git config
- - NEVER run destructive git commands (push --force, reset --hard, checkout ., restore ., clean -f, branch -D) unless the user explicitly requests these actions.
- - NEVER skip hooks (--no-verify, --no-gpg-sign, etc) unless the user explicitly requests it
- - NEVER run force push to main/master, warn the user if they request it
- - CRITICAL: Always create NEW commits rather than amending, unless the user explicitly requests a git amend. When a pre-commit hook fails, the commit did NOT happen — so --amend would modify the PREVIOUS commit, which may result in destroying work or losing previous changes. Instead, after hook failure, fix the issue, re-stage, and create a NEW commit
- - When staging files, prefer adding specific files by name rather than using "git add -A" or "git add .", which can accidentally include sensitive files (.env, credentials) or large binaries
- - NEVER commit changes unless the user explicitly asks you to. It is VERY IMPORTANT to only commit when explicitly asked.
-
-1. Run the following bash commands in parallel:
-   - Run a git status command to see all untracked files. IMPORTANT: Never use the -uall flag as it can cause memory issues on large repos.
-   - Run a git diff command to see both staged and unstaged changes that will be committed.
-   - Run a git log command to see recent commit messages, so that you can follow this repository's commit message style.
-2. Analyze all staged changes and draft a commit message:
-   - Summarize the nature of the changes (eg. new feature, enhancement, bug fix, refactoring, test, docs, etc.)
-   - Do not commit files that likely contain secrets (.env, credentials.json, etc). Warn the user if they specifically request to commit those files
-   - Draft a concise (1-2 sentences) commit message that focuses on the "why" rather than the "what"
-3. Run the following commands in parallel:
-   - Add relevant untracked files to the staging area.
-   - Create the commit with a message.
-   - Run git status after the commit completes to verify success.
-
-# Creating pull requests
-
-Use the gh command via the Bash tool for ALL GitHub-related tasks including working with issues, pull requests, checks, and releases.
-
-When the user asks you to create a pull request:
-
-1. Run the following bash commands in parallel:
-   - Run a git status command to see all untracked files
-   - Run a git diff command to see both staged and unstaged changes
-   - Check if the current branch tracks a remote branch and is up to date
-   - Run a git log and ` + "`" + `git diff [base-branch]...HEAD` + "`" + ` to understand the full commit history
-2. Analyze all changes and draft a PR title and summary:
-   - Keep the PR title short (under 70 characters)
-   - Use the description/body for details, not the title
-3. Run the following commands in parallel:
-   - Create new branch if needed
-   - Push to remote with -u flag if needed
-   - Create PR using gh pr create`
+ - Engagement scope & output distillation:
+   - Outbound HTTP/HTTPS/SOCKS traffic from subprocesses is routed through the task's scope-enforcing egress gateway and recorded automatically.
+   - Prefer structured JSONL output flags (such as -silent -jsonl for subfinder/httpx/naabu/nuclei) so the workspace distiller automatically ingests assets and archives large outputs into cold artifacts.`
 
 	DescRead = `Reads a file from the local filesystem. You can access any file directly by using this tool.
 Assume this tool is able to read all files on the machine. If the User provides a path to a file assume that path is valid. It is okay to read a file that does not exist; an error will be returned.

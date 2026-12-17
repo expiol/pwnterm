@@ -39,6 +39,8 @@ var slashCommandDefs = []slashCommandDef{
 	{"finding", "list findings", true},
 	{"report", "write markdown or html report for the bound task", true},
 	{"goal", "set or clear the goal stop-guard", true},
+	{"board", "show live attack-graph situation board and egress stats", false},
+	{"web", "attach or detach optional encrypted Web remote companion", true},
 	{"status", "show active model, prompt style, task and adapters", false},
 	{"context", "show context usage or set the budget", false},
 	{"compact", "compact earlier context into a summary now", false},
@@ -221,6 +223,11 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 	case "goal":
 		add("status", "show the active goal", "/goal status", true)
 		add("clear", "clear the active goal", "/goal clear", true)
+	case "web":
+		add("status", "check whether the optional Web remote viewer is active", "/web status", true)
+		add("start", "attach optional Web remote viewer on 127.0.0.1:8787", "/web start", true)
+		add("start-tls", "attach TLS 1.3 encrypted Web viewer for remote access", "/web start 0.0.0.0:8787 --tls", true)
+		add("stop", "detach Web viewer and close its port", "/web stop", true)
 	case "context":
 		add("set", "set context budget in characters", "/context set ", false)
 	}

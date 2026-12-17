@@ -296,7 +296,7 @@ func TestLineEditorRendersInlineSlashPalette(t *testing.T) {
 	}
 	ed.render()
 	out := buf.String()
-	for _, want := range []string{"/provider", "select provider", "❯ ", "↑↓ select", "Tab complete", "1/19"} {
+	for _, want := range []string{"/provider", "select provider", "❯ ", "↑↓ select", "Tab complete", "1/21"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("palette render missing %q:\n%q", want, out)
 		}

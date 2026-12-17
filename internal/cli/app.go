@@ -16,11 +16,16 @@ import (
 
 	"autopentest-go/internal/api"
 	"autopentest-go/internal/catalog"
+	"autopentest-go/internal/daemon"
+	"autopentest-go/internal/egress"
 	"autopentest-go/internal/hooks"
+	"autopentest-go/internal/orchestrator"
 	"autopentest-go/internal/platform"
+	"autopentest-go/internal/plugin"
 	"autopentest-go/internal/prompt"
 	providerpkg "autopentest-go/internal/provider"
 	"autopentest-go/internal/query"
+	rtpkg "autopentest-go/internal/runtime"
 	"autopentest-go/internal/services/mcp"
 	"autopentest-go/internal/settings"
 	"autopentest-go/internal/state"
@@ -72,16 +77,20 @@ type App struct {
 	style     prompt.Style
 	styleWhy  string
 
-	apiClient    *api.Client
-	queryEngine  *query.QueryEngine
-	toolRegistry *tools.Registry
-	catalog      *catalog.Manager
-	platform     *platform.Service
-	mcpManager   *mcp.ConnectionManager
-	task         *platform.Task
-	taskManager  *tasks.Manager
-	goalManager  *state.GoalManager
-	hookRegistry *hooks.Registry
+	apiClient      *api.Client
+	queryEngine    *query.QueryEngine
+	toolRegistry   *tools.Registry
+	catalog        *catalog.Manager
+	platform       *platform.Service
+	egressGateway  *egress.Gateway
+	sessionManager *rtpkg.SessionManager
+	pluginRegistry *plugin.Registry
+	mcpManager     *mcp.ConnectionManager
+	task           *platform.Task
+	taskMu         sync.RWMutex
+	taskManager    *tasks.Manager
+	goalManager    *state.GoalManager
+	hookRegistry   *hooks.Registry
 
 	permissionManager *utils.PermissionManager
 	planMode          bool
@@ -94,6 +103,12 @@ type App struct {
 	asyncPromptHook   func(ctx context.Context, message, label string, secret bool) (string, error)
 	approvalMu        sync.Mutex
 	sessionAllowed    map[string]bool
+
+	webMu        sync.Mutex
+	webServer    *daemon.Server
+	webCancel    context.CancelFunc
+	webToken     string
+	webScheduler *orchestrator.Scheduler
 }
 
 // NewApp constructs an uninitialized CLI app.
@@ -174,7 +189,78 @@ func (a *App) Initialize() error {
 			return err
 		}
 	}
+	if err := a.initEgressGateway(); err != nil {
+		return err
+	}
+	var envHook func([]string) []string
+	if a.egressGateway != nil {
+		envHook = a.egressGateway.ApplyEnv
+	}
+	a.sessionManager = rtpkg.NewSessionManager(envHook)
+	a.pluginRegistry = plugin.NewRegistry(layout.Home + "/plugins")
+	tools.SetCommandDistillHook(func(ctx context.Context, command string, raw []byte) string {
+		a.taskMu.RLock()
+		current := a.task
+		a.taskMu.RUnlock()
+		if current == nil || a.platform == nil {
+			return string(raw)
+		}
+		res, derr := plugin.DistillAndIngest(ctx, a.platform.Store(), plugin.DistillRequest{
+			TaskID:      current.ID,
+			ToolName:    "Bash",
+			CommandHint: command,
+			RawOutput:   raw,
+		})
+		if derr != nil || res.DistilledText == "" {
+			return string(raw)
+		}
+		return res.DistilledText
+	})
 	return a.rebuildEngine()
+}
+
+func (a *App) initEgressGateway() error {
+	var trafficStore *platform.Store
+	if a.platform != nil {
+		trafficStore = a.platform.Store()
+	}
+	gw, err := egress.New(a.ctx, egress.Config{
+		TrafficStore: trafficStore,
+		Resolver: func(ctx context.Context) (string, platform.ScopePolicy, bool, error) {
+			a.taskMu.RLock()
+			current := a.task
+			a.taskMu.RUnlock()
+			if current == nil {
+				return "", platform.ScopePolicy{}, false, nil
+			}
+			if trafficStore != nil {
+				if fresh, gerr := trafficStore.GetTask(ctx, current.ID); gerr == nil {
+					return fresh.ID, fresh.ScopePolicy, true, nil
+				}
+			}
+			return current.ID, current.ScopePolicy, true, nil
+		},
+		OnBlock: func(ev egress.BlockedEvent) {
+			if a.platform != nil && ev.TaskID != "" {
+				_, _ = a.platform.RecordActivity(context.Background(), platform.Activity{
+					TaskID:  ev.TaskID,
+					Kind:    platform.ActivityError,
+					Title:   "出口网关拦截越界或风控请求",
+					Detail:  ev.Target + " — " + ev.Reason,
+					Payload: map[string]any{"target": ev.Target, "reason": ev.Reason},
+				})
+			}
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("start egress scope gateway: %w", err)
+	}
+	a.egressGateway = gw
+	tools.SetCommandEnvHook(gw.ApplyEnv)
+	if a.mcpManager != nil {
+		a.mcpManager.SetEnvHook(gw.ApplyEnv)
+	}
+	return nil
 }
 
 // reloadRuntime resolves effective provider/model/prompt settings and rebuilds
@@ -385,6 +471,7 @@ func (a *App) rebuildEngine() error {
 		UserSpecifiedModel: a.effective.Model,
 		ModelTargets:       a.buildModelTargets(),
 		RetryPolicy:        a.retryPolicy(),
+		DynamicSections:    a.dynamicPromptSections,
 		GetAppState: func() *types.AppState {
 			appState := &types.AppState{MainLoopModel: a.effective.Model}
 			if a.permissionManager != nil {
@@ -420,6 +507,32 @@ func (a *App) installedTools() []string {
 	return a.catalog.InstalledNames()
 }
 
+func (a *App) dynamicPromptSections() []string {
+	a.taskMu.RLock()
+	current := a.task
+	a.taskMu.RUnlock()
+	if current == nil || a.platform == nil {
+		return nil
+	}
+	board, err := a.platform.Store().BuildSituationBoard(context.Background(), current.ID)
+	if err != nil {
+		return nil
+	}
+	proxyURL := ""
+	if a.egressGateway != nil {
+		proxyURL = a.egressGateway.HTTPProxyURL()
+	}
+	sections := []string{orchestrator.RenderBoardForPrompt(board, proxyURL)}
+	if a.pluginRegistry != nil {
+		for _, pack := range a.pluginRegistry.SelectActivePacks(a.settings.Workflow, board) {
+			if strings.TrimSpace(pack.Playbook) != "" {
+				sections = append(sections, pack.Playbook)
+			}
+		}
+	}
+	return sections
+}
+
 func (a *App) applyPermissionMode() {
 	mode := a.config.PermissionMode
 	if mode == "" {
@@ -447,7 +560,9 @@ func parsePermissionMode(mode string) types.PermissionMode {
 func (a *App) bindTask(taskID string) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
+		a.taskMu.Lock()
 		a.task = nil
+		a.taskMu.Unlock()
 		return nil
 	}
 	if a.platform == nil {
@@ -463,7 +578,9 @@ func (a *App) bindTask(taskID string) error {
 	if task.Status == platform.TaskQueued || task.Status == platform.TaskPaused {
 		_, _ = a.platform.Store().SetTaskStatus(context.Background(), task.ID, platform.TaskRunning)
 	}
+	a.taskMu.Lock()
 	a.task = &task
+	a.taskMu.Unlock()
 	a.config.TaskID = task.ID
 	return nil
 }
@@ -485,6 +602,7 @@ func (a *App) hostTools() tools.HostTools {
 		Catalog:        a.catalog,
 		Platform:       a.platform,
 		SessionID:      a.sessionID,
+		SessionManager: a.sessionManager,
 	}
 }
 
@@ -516,6 +634,7 @@ func (a *App) newSubAgentRunner() tools.AgentRunner {
 			UserSpecifiedModel: a.effective.Model,
 			ModelTargets:       a.buildModelTargets(),
 			RetryPolicy:        a.retryPolicy(),
+			DynamicSections:    a.dynamicPromptSections,
 			GetAppState: func() *types.AppState {
 				appState := &types.AppState{MainLoopModel: a.effective.Model}
 				if a.permissionManager != nil {
@@ -622,11 +741,29 @@ func (a *App) connectMCPTools() {
 	}
 }
 
+// EgressGateway exposes the active outbound scope gateway.
+func (a *App) EgressGateway() *egress.Gateway        { return a.egressGateway }
+func (a *App) SessionManager() *rtpkg.SessionManager { return a.sessionManager }
+func (a *App) PluginRegistry() *plugin.Registry      { return a.pluginRegistry }
+func (a *App) ModelTargets() []query.ModelTarget     { return a.buildModelTargets() }
+func (a *App) EffectiveRetry() query.RetryPolicy     { return a.retryPolicy() }
+func (a *App) MCPTools() []types.Tool                { return tools.NewMCPTools(a.mcpManager) }
+func (a *App) ConnectMCP()                           { a.connectMCPTools() }
+
 // Shutdown releases resources.
 func (a *App) Shutdown() {
+	a.stopWebCompanion()
 	if a.mcpManager != nil {
 		a.mcpManager.DisconnectAll()
 	}
+	if a.sessionManager != nil {
+		a.sessionManager.CloseAll()
+	}
+	if a.egressGateway != nil {
+		_ = a.egressGateway.Close()
+	}
+	tools.SetCommandEnvHook(nil)
+	tools.SetCommandDistillHook(nil)
 	if a.cancel != nil {
 		a.cancel()
 	}

@@ -77,6 +77,10 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.goalCommand(strings.Join(args, " ")), true, false
 	case "stats":
 		return a.statsText(), true, false
+	case "board", "egress":
+		return a.boardText(), true, false
+	case "web":
+		return a.webCommand(args), true, false
 	case "compact":
 		if a.queryEngine == nil {
 			return "context unavailable", true, false
@@ -142,6 +146,8 @@ func (a *App) helpText() string {
   /finding list [task_id]       list findings
   /report [markdown|html]       generate a report for the bound task
   /goal <text> | status | clear run the goal stop-guard loop
+  /board                        live attack-graph situation board and egress scope stats
+  /web [start [addr] [--tls] | stop | status]  attach/detach optional encrypted Web remote viewer
   /context [set <chars>]        show or set context budget, usage and compaction state
   /compact                      compact earlier context into a summary now
   /stats                        workspace counters

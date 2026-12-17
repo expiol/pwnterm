@@ -52,6 +52,13 @@ type Client struct {
 	notificationHandler func(method string, params any)
 	capabilities        *ServerCapabilities
 	serverInfo          *ServerInfo
+	envHook             func([]string) []string
+}
+
+// SetEnvHook configures an environment mutator (e.g. egress proxy variables)
+// applied when spawning stdio MCP subprocesses.
+func (c *Client) SetEnvHook(hook func([]string) []string) {
+	c.envHook = hook
 }
 
 // NewClient creates a new MCP client.
@@ -99,6 +106,9 @@ func (c *Client) connectStdio(ctx context.Context, cfg *McpStdioServerConfig) er
 
 	// Set environment
 	cmd.Env = os.Environ()
+	if c.envHook != nil {
+		cmd.Env = c.envHook(cmd.Env)
+	}
 	for k, v := range cfg.Env {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", k, v))
 	}

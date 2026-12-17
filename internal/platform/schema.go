@@ -248,6 +248,76 @@ var migrations = []migration{
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_llm_profiles_default ON llm_profiles(is_default)`,
 	}},
+	{version: 8, stmts: []string{
+		`ALTER TABLE tasks ADD COLUMN scope_policy_json TEXT NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE tasks ADD COLUMN budget_json TEXT NOT NULL DEFAULT '{}'`,
+
+		`CREATE TABLE IF NOT EXISTS identities (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			role_name TEXT NOT NULL,
+			kind TEXT NOT NULL DEFAULT 'header_set',
+			headers_json TEXT NOT NULL DEFAULT '{}',
+			cookies_raw TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
+			valid INTEGER NOT NULL DEFAULT 1,
+			source TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			UNIQUE(task_id, role_name)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_identities_task ON identities(task_id, updated_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS hypotheses (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			parent_id TEXT NOT NULL DEFAULT '',
+			domain TEXT NOT NULL DEFAULT 'web',
+			target_asset_id TEXT NOT NULL DEFAULT '',
+			target_value TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			rationale TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			priority INTEGER NOT NULL DEFAULT 50,
+			risk_level TEXT NOT NULL DEFAULT 'L1',
+			attempts INTEGER NOT NULL DEFAULT 0,
+			max_turns INTEGER NOT NULL DEFAULT 15,
+			stagnant_turns INTEGER NOT NULL DEFAULT 0,
+			source_loc TEXT NOT NULL DEFAULT '',
+			conclusion TEXT NOT NULL DEFAULT '',
+			approval_id TEXT NOT NULL DEFAULT '',
+			checkpoint_json TEXT NOT NULL DEFAULT '{}',
+			finding_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_hypotheses_task_status ON hypotheses(task_id, status, priority DESC, created_at ASC)`,
+
+		`CREATE TABLE IF NOT EXISTS artifacts (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			hypothesis_id TEXT NOT NULL DEFAULT '',
+			tool_name TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT 'raw_output',
+			blob_path TEXT NOT NULL DEFAULT '',
+			sha256 TEXT NOT NULL DEFAULT '',
+			byte_size INTEGER NOT NULL DEFAULT 0,
+			distilled_summary TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_artifacts_task_created ON artifacts(task_id, created_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS steering_inbox (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			source TEXT NOT NULL DEFAULT 'cli',
+			author TEXT NOT NULL DEFAULT '',
+			instruction TEXT NOT NULL,
+			consumed_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_steering_task_unconsumed ON steering_inbox(task_id, consumed_at, seq ASC)`,
+	}},
 }
 
 func initializeSchema(ctx context.Context, db *sql.DB) error {

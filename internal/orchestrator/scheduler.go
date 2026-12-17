@@ -1,0 +1,822 @@
+// Package orchestrator runs unattended, scope-bounded security assessments as an
+// asynchronous Hypothesis DAG rather than a single blocking chat loop.
+//
+// Features:
+//   - Strategic Planner seeds and reprioritizes hypotheses from the Live Situation Board
+//     and real-time operator Steering Inbox messages.
+//   - Bounded parallel Scoped Workers execute individual hypotheses in isolated contexts.
+//   - Non-blocking L3 Approval Freeze: risky actions freeze ONLY the triggering branch,
+//     emit an approval notification (Web / Telegram / Webhook), and immediately free the
+//     worker slot to continue exploring low-risk branches.
+//   - Three-dimensional Stagnation & Budget Guard: aborts dead-end loops that fail to
+//     produce new World Graph progress within MaxStagnantTurns.
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"autopentest-go/internal/egress"
+	"autopentest-go/internal/platform"
+	"autopentest-go/internal/plugin"
+	"autopentest-go/internal/prompt"
+	"autopentest-go/internal/query"
+	"autopentest-go/internal/runtime"
+	"autopentest-go/internal/tools"
+	"autopentest-go/internal/types"
+	"autopentest-go/internal/utils"
+)
+
+// Event kinds broadcast to Daemon WebSockets, Web UI, and IM bots.
+const (
+	EventTaskStarted       = "task_started"
+	EventPlannerPass       = "planner_pass"
+	EventSteeringApplied   = "steering_applied"
+	EventBranchStarted     = "branch_started"
+	EventBranchCompleted   = "branch_completed"
+	EventBranchStalled     = "branch_stalled"
+	EventApprovalRequested = "approval_requested"
+	EventApprovalResolved  = "approval_resolved"
+	EventTaskCompleted     = "task_completed"
+	EventTaskPausedWaiting = "task_waiting_approvals"
+	EventTaskError         = "task_error"
+)
+
+var errBranchFrozen = errors.New("branch frozen awaiting operator approval")
+var errBranchStagnant = errors.New("branch aborted by stagnation guard")
+
+// Event is one real-time lifecycle update from the orchestrator.
+type Event struct {
+	Kind         string             `json:"kind"`
+	TaskID       string             `json:"taskId"`
+	HypothesisID string             `json:"hypothesisId,omitempty"`
+	Title        string             `json:"title"`
+	Detail       string             `json:"detail,omitempty"`
+	Approval     *platform.Approval `json:"approval,omitempty"`
+	Timestamp    time.Time          `json:"timestamp"`
+}
+
+// Config wires dependencies for the autonomous Scheduler.
+type Config struct {
+	Cwd            string
+	Platform       *platform.Service
+	PluginRegistry *plugin.Registry
+	SessionManager *runtime.SessionManager
+	Egress         *egress.Gateway
+	ModelTargets   func() []query.ModelTarget
+	RetryPolicy    func() query.RetryPolicy
+	ExtraTools     func() []types.Tool // e.g. MCP tools
+}
+
+type runningTask struct {
+	taskID     string
+	cancel     context.CancelFunc
+	wakeCh     chan struct{}
+	totalTurns atomic.Int32
+	done       chan struct{}
+}
+
+// Scheduler manages concurrent autonomous task executions.
+type Scheduler struct {
+	cfg Config
+
+	mu          sync.RWMutex
+	activeTasks map[string]*runningTask
+	subscribers map[int]func(Event)
+	nextSubID   int
+}
+
+// New constructs an autonomous Hypothesis DAG Scheduler.
+func New(cfg Config) *Scheduler {
+	if cfg.PluginRegistry == nil {
+		cfg.PluginRegistry = plugin.NewRegistry("")
+	}
+	return &Scheduler{
+		cfg:         cfg,
+		activeTasks: make(map[string]*runningTask),
+		subscribers: make(map[int]func(Event)),
+	}
+}
+
+// Subscribe registers a real-time event listener and returns an unsubscribe function.
+func (s *Scheduler) Subscribe(fn func(Event)) func() {
+	s.mu.Lock()
+	s.nextSubID++
+	id := s.nextSubID
+	s.subscribers[id] = fn
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.subscribers, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *Scheduler) emit(ev Event) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now()
+	}
+	if s.cfg.Platform != nil && ev.TaskID != "" {
+		_, _ = s.cfg.Platform.RecordActivity(context.Background(), platform.Activity{
+			TaskID:  ev.TaskID,
+			Kind:    platform.ActivityTask,
+			Title:   ev.Title,
+			Detail:  ev.Detail,
+			Payload: map[string]any{"event": ev.Kind, "hypothesisId": ev.HypothesisID},
+		})
+	}
+	s.mu.RLock()
+	subs := make([]func(Event), 0, len(s.subscribers))
+	for _, fn := range s.subscribers {
+		subs = append(subs, fn)
+	}
+	s.mu.RUnlock()
+	for _, fn := range subs {
+		fn(ev)
+	}
+}
+
+// StartTask launches (or wakes) unattended execution for taskID in the background.
+func (s *Scheduler) StartTask(parentCtx context.Context, taskID string) error {
+	if s.cfg.Platform == nil {
+		return fmt.Errorf("platform workspace is not configured")
+	}
+	taskID = strings.TrimSpace(taskID)
+	task, err := s.cfg.Platform.Store().GetTask(parentCtx, taskID)
+	if err != nil {
+		return err
+	}
+	if len(task.ScopePolicy.Include) == 0 {
+		return fmt.Errorf("task %s has no authorized scope; configure scope before autonomous run", taskID)
+	}
+
+	s.mu.Lock()
+	if existing, ok := s.activeTasks[taskID]; ok {
+		s.mu.Unlock()
+		s.nudge(existing)
+		return nil
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(parentCtx)
+	rt := &runningTask{
+		taskID: taskID,
+		cancel: cancel,
+		wakeCh: make(chan struct{}, 1),
+		done:   make(chan struct{}),
+	}
+	s.activeTasks[taskID] = rt
+	s.mu.Unlock()
+
+	_, _ = s.cfg.Platform.Store().SetTaskStatus(runCtx, taskID, platform.TaskRunning)
+	_ = s.cfg.Platform.Store().SetTaskAutoRun(runCtx, taskID, true)
+
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			delete(s.activeTasks, taskID)
+			s.mu.Unlock()
+			close(rt.done)
+		}()
+		s.runTaskLoop(runCtx, rt)
+	}()
+	return nil
+}
+
+// StopTask gracefully cancels an active autonomous task run.
+func (s *Scheduler) StopTask(taskID string) bool {
+	s.mu.RLock()
+	rt, ok := s.activeTasks[strings.TrimSpace(taskID)]
+	s.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	rt.cancel()
+	<-rt.done
+	if s.cfg.Platform != nil {
+		_, _ = s.cfg.Platform.Store().SetTaskStatus(context.Background(), taskID, platform.TaskPaused)
+	}
+	return true
+}
+
+// IsRunning reports whether taskID currently has an active scheduler loop.
+func (s *Scheduler) IsRunning(taskID string) bool {
+	s.mu.RLock()
+	_, ok := s.activeTasks[strings.TrimSpace(taskID)]
+	s.mu.RUnlock()
+	return ok
+}
+
+// ActiveTaskIDs returns all currently running task IDs.
+func (s *Scheduler) ActiveTaskIDs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.activeTasks))
+	for id := range s.activeTasks {
+		out = append(out, id)
+	}
+	return out
+}
+
+// Steer pushes a mid-flight operator instruction into the task's Steering Inbox
+// and immediately nudges the running orchestrator loop.
+func (s *Scheduler) Steer(ctx context.Context, taskID, source, author, instruction string) (platform.SteeringMessage, error) {
+	if s.cfg.Platform == nil {
+		return platform.SteeringMessage{}, fmt.Errorf("platform unavailable")
+	}
+	msg, err := s.cfg.Platform.Store().PushSteering(ctx, taskID, source, author, instruction)
+	if err != nil {
+		return platform.SteeringMessage{}, err
+	}
+	s.mu.RLock()
+	rt := s.activeTasks[strings.TrimSpace(taskID)]
+	s.mu.RUnlock()
+	if rt != nil {
+		s.nudge(rt)
+	}
+	return msg, nil
+}
+
+// ResolveApproval records an operator's approve/deny decision, unfreezes any
+// waiting hypothesis branch, and wakes the task scheduler immediately.
+func (s *Scheduler) ResolveApproval(ctx context.Context, approvalID, decision, by, feedback string) (platform.Approval, *platform.Hypothesis, error) {
+	if s.cfg.Platform == nil {
+		return platform.Approval{}, nil, fmt.Errorf("platform unavailable")
+	}
+	app, hyp, err := s.cfg.Platform.Store().ResolveHypothesisApproval(ctx, approvalID, decision, by, feedback)
+	if err != nil {
+		return platform.Approval{}, nil, err
+	}
+	title := fmt.Sprintf("审批已处理 (%s): %s", decision, app.ToolName)
+	hypID := ""
+	if hyp != nil {
+		hypID = hyp.ID
+	}
+	s.emit(Event{
+		Kind:         EventApprovalResolved,
+		TaskID:       app.TaskID,
+		HypothesisID: hypID,
+		Title:        title,
+		Detail:       feedback,
+		Approval:     &app,
+	})
+	if app.TaskID != "" && decision == platform.ApprovalApproved {
+		s.mu.RLock()
+		rt := s.activeTasks[app.TaskID]
+		s.mu.RUnlock()
+		if rt != nil {
+			s.nudge(rt)
+		}
+	}
+	return app, hyp, nil
+}
+
+func (s *Scheduler) nudge(rt *runningTask) {
+	select {
+	case rt.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
+	store := s.cfg.Platform.Store()
+	task, err := store.GetTask(ctx, rt.taskID)
+	if err != nil {
+		return
+	}
+
+	maxTotalTurns := task.Budget.MaxTotalTurns
+	if maxTotalTurns <= 0 {
+		maxTotalTurns = 120
+	}
+	maxParallel := task.Budget.MaxParallelWorkers
+	if maxParallel <= 0 {
+		maxParallel = 2
+	}
+	maxBranchTurns := task.Budget.MaxBranchTurns
+	if maxBranchTurns <= 0 {
+		maxBranchTurns = 15
+	}
+	maxStagnant := task.Budget.MaxStagnantTurns
+	if maxStagnant <= 0 {
+		maxStagnant = 5
+	}
+
+	s.emit(Event{
+		Kind:   EventTaskStarted,
+		TaskID: rt.taskID,
+		Title:  "自治红队调度启动：" + task.Name,
+		Detail: fmt.Sprintf("并发分支=%d · 总轮数预算=%d · 出口网关=%s", maxParallel, maxTotalTurns, s.egressAddr()),
+	})
+
+	plannerPasses := 0
+	const maxPlannerPasses = 8
+
+	for ctx.Err() == nil {
+		freshTask, gerr := store.GetTask(ctx, rt.taskID)
+		if gerr != nil || freshTask.Status == platform.TaskDone || freshTask.Status == platform.TaskStopped {
+			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "任务结束", Detail: freshTask.Status})
+			return
+		}
+		if int(rt.totalTurns.Load()) >= maxTotalTurns {
+			_, _ = store.SetTaskStatus(ctx, rt.taskID, platform.TaskPaused)
+			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "达到总轮数预算上限，自动暂停", Detail: fmt.Sprintf("turns=%d", rt.totalTurns.Load())})
+			return
+		}
+
+		// 1. Consume mid-flight operator steering instructions
+		steerings, _ := store.ConsumePendingSteering(ctx, rt.taskID)
+		var directives []string
+		for _, m := range steerings {
+			directives = append(directives, fmt.Sprintf("[%s] %s", m.Source, m.Instruction))
+		}
+		if len(directives) > 0 {
+			s.emit(Event{
+				Kind:   EventSteeringApplied,
+				TaskID: rt.taskID,
+				Title:  fmt.Sprintf("已接收 %d 条人工实时控盘指令", len(directives)),
+				Detail: strings.Join(directives, " | "),
+			})
+			if err := s.runPlannerPass(ctx, rt, freshTask, directives); err != nil && ctx.Err() == nil {
+				s.emit(Event{Kind: EventTaskError, TaskID: rt.taskID, Title: "主控重规划异常", Detail: err.Error()})
+			}
+		}
+
+		// 2. Check pending hypotheses; if none exist, run a Planner pass to seed or conclude
+		pending, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 10)
+		if len(pending) == 0 {
+			waiting, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisWaitingApproval, 10)
+			if plannerPasses < maxPlannerPasses && len(waiting) == 0 {
+				plannerPasses++
+				planErr := s.runPlannerPass(ctx, rt, freshTask, nil)
+				// Check if planner called goal_met even if it also hit turn limit
+				afterTask, _ := store.GetTask(ctx, rt.taskID)
+				if afterTask.Status == platform.TaskDone {
+					s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "评估目标已达成", Detail: afterTask.Goal})
+					return
+				}
+				if planErr != nil && ctx.Err() == nil {
+					s.emit(Event{Kind: EventTaskError, TaskID: rt.taskID, Title: "主控规划异常", Detail: planErr.Error()})
+					return
+				}
+				pending, _ = store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 10)
+			}
+
+			if len(pending) == 0 {
+				waiting, _ = store.ListHypotheses(ctx, rt.taskID, platform.HypothesisWaitingApproval, 10)
+				if len(waiting) > 0 {
+					// Non-blocking sleep waiting for human approval or new steering message!
+					s.emit(Event{
+						Kind:   EventTaskPausedWaiting,
+						TaskID: rt.taskID,
+						Title:  fmt.Sprintf("低风险分支已跑完，当前 %d 个高危分支挂起等待人工审批", len(waiting)),
+					})
+					select {
+					case <-ctx.Done():
+						return
+					case <-rt.wakeCh:
+						continue
+					case <-time.After(15 * time.Second):
+						continue
+					}
+				}
+				// Nothing pending and nothing waiting -> assessment wave complete
+				_, _ = store.SetTaskStatus(ctx, rt.taskID, platform.TaskDone)
+				s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "所有假设分支已探索完毕", Detail: freshTask.Name})
+				return
+			}
+		}
+
+		// 3. Dispatch bounded parallel workers across pending hypotheses
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, maxParallel)
+		for ctx.Err() == nil {
+			hyp, claimed, cerr := store.ClaimNextHypothesis(ctx, rt.taskID)
+			if cerr != nil || !claimed {
+				break
+			}
+			if hyp.MaxTurns <= 0 || hyp.MaxTurns > maxBranchTurns {
+				hyp.MaxTurns = maxBranchTurns
+			}
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(branch platform.Hypothesis) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				s.runBranchWorker(ctx, rt, freshTask, branch, maxStagnant)
+			}(hyp)
+
+			// Break wave early if new operator steering arrived so planner can re-prioritize
+			if b, berr := store.BuildSituationBoard(ctx, rt.taskID); berr == nil && b.PendingSteering > 0 {
+				break
+			}
+		}
+		wg.Wait()
+	}
+}
+
+func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task platform.Task, directives []string) error {
+	sessionID := fmt.Sprintf("planner_%s_%d", task.ID, time.Now().UnixNano())
+	plannerTools := s.buildPlannerTools(sessionID, task.ID)
+	s.emit(Event{
+		Kind:   EventPlannerPass,
+		TaskID: task.ID,
+		Title:  "主控 Planner 正在分析态势并编排假设分支",
+	})
+
+	engine := query.NewQueryEngine(query.QueryEngineConfig{
+		Cwd:          s.cfg.Cwd,
+		Tools:        plannerTools,
+		MaxTurns:     6,
+		SessionID:    sessionID,
+		WorkflowMode: "analysis",
+		TaskContext: query.PromptTaskContext{
+			TaskID: task.ID,
+			Goal:   task.Goal,
+			Scope:  task.Scope,
+		},
+		ModelTargets: s.targets(),
+		RetryPolicy:  s.retryPolicy(),
+		DynamicSections: func() []string {
+			return []string{
+				s.renderLiveSituation(ctx, task.ID),
+				prompt.PlannerRoleSection(directives),
+			}
+		},
+		OnToolCall: func(query.ToolCallEvent) {
+			rt.totalTurns.Add(1)
+		},
+	})
+
+	userMsg := "Inspect the Live Situation Board and queue the highest-value bounded investigation hypotheses with propose_hypothesis. If all in-scope goals are verified or exhausted, call goal_met."
+	if len(directives) > 0 {
+		userMsg = "Operator steering received:\n" + strings.Join(directives, "\n") + "\n\nUpdate and queue hypotheses accordingly."
+	}
+	_, err := engine.RunToCompletion(ctx, userMsg)
+	return err
+}
+
+func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, task platform.Task, hyp platform.Hypothesis, maxStagnant int) {
+	store := s.cfg.Platform.Store()
+	workerCtx, cancelWorker := context.WithCancel(parentCtx)
+	defer cancelWorker()
+
+	sessionID := fmt.Sprintf("worker_%s", hyp.ID)
+
+	s.emit(Event{
+		Kind:         EventBranchStarted,
+		TaskID:       task.ID,
+		HypothesisID: hyp.ID,
+		Title:        fmt.Sprintf("分支启动 [%s/%s] %s", hyp.Domain, hyp.RiskLevel, hyp.Title),
+		Detail:       hyp.TargetValue,
+	})
+
+	operatorApproved := false
+	operatorNote := ""
+	if hyp.Checkpoint != nil {
+		if v, ok := hyp.Checkpoint["operator_approved"].(bool); ok && v {
+			operatorApproved = true
+		}
+		if note, ok := hyp.Checkpoint["operator_feedback"].(string); ok {
+			operatorNote = note
+		}
+	}
+
+	var abortReason error
+	var abortMu sync.Mutex
+	setAbort := func(err error) {
+		abortMu.Lock()
+		if abortReason == nil {
+			abortReason = err
+		}
+		abortMu.Unlock()
+		cancelWorker()
+	}
+
+	// Track graph progress across turns for Stagnation Guard
+	lastSig := s.graphProgressSignature(workerCtx, task.ID)
+	stagnantCount := 0
+
+	workerTools := s.buildWorkerTools(sessionID, task.ID)
+
+	canUse := func(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+		risk, reason := s.classifyToolRisk(hyp, toolName, input)
+		if risk == platform.RiskL3HighImpact && !operatorApproved {
+			cp := map[string]any{
+				"pending_tool":  toolName,
+				"pending_input": string(input),
+				"frozen_at":     time.Now().Format(time.RFC3339),
+			}
+			frozenHyp, app, ferr := store.FreezeHypothesisForApproval(context.Background(), hyp.ID, cp, platform.Approval{
+				SessionID:  sessionID,
+				ToolUseID:  utils.GeneratePrefixedID("tu_"),
+				ToolName:   toolName,
+				ToolInput:  string(input),
+				RiskLevel:  platform.RiskL3HighImpact,
+				RiskReason: reason,
+			})
+			if ferr == nil {
+				s.emit(Event{
+					Kind:         EventApprovalRequested,
+					TaskID:       task.ID,
+					HypothesisID: frozenHyp.ID,
+					Title:        fmt.Sprintf("高危分支挂起待批 [%s]: %s", toolName, hyp.Title),
+					Detail:       reason,
+					Approval:     &app,
+				})
+				if s.cfg.Platform != nil {
+					s.cfg.Platform.NotifyApprovalRequested(app, frozenHyp)
+				}
+			}
+			setAbort(errBranchFrozen)
+			return &types.PermissionDecision{
+				Behavior: types.PermissionBehaviorDeny,
+				Message:  "branch frozen awaiting operator approval",
+			}, nil
+		}
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
+
+	engine := query.NewQueryEngine(query.QueryEngineConfig{
+		Cwd:        s.cfg.Cwd,
+		Tools:      workerTools,
+		MaxTurns:   hyp.MaxTurns,
+		SessionID:  sessionID,
+		CanUseTool: canUse,
+		TaskContext: query.PromptTaskContext{
+			TaskID: task.ID,
+			Goal:   task.Goal,
+			Scope:  task.Scope,
+		},
+		ModelTargets: s.targets(),
+		RetryPolicy:  s.retryPolicy(),
+		DynamicSections: func() []string {
+			sections := []string{
+				s.renderLiveSituation(workerCtx, task.ID),
+				prompt.WorkerRoleSection(hyp.ID, hyp.Domain, hyp.RiskLevel, hyp.Title, hyp.TargetValue, hyp.Rationale, hyp.SourceLoc, operatorNote, hyp.MaxTurns),
+			}
+			if board, berr := store.BuildSituationBoard(workerCtx, task.ID); berr == nil {
+				for _, pack := range s.cfg.PluginRegistry.SelectActivePacks(hyp.Domain, board) {
+					if strings.TrimSpace(pack.Playbook) != "" {
+						sections = append(sections, pack.Playbook)
+					}
+				}
+			}
+			return sections
+		},
+		OnToolCall: func(ev query.ToolCallEvent) {
+			rt.totalTurns.Add(1)
+			sig := s.graphProgressSignature(context.Background(), task.ID)
+			if sig == lastSig && ev.ToolName != "update_hypothesis" && ev.ToolName != "report_finding" {
+				stagnantCount++
+				if stagnantCount >= maxStagnant {
+					setAbort(errBranchStagnant)
+				}
+			} else {
+				lastSig = sig
+				stagnantCount = 0
+			}
+		},
+	})
+
+	workerPrompt := fmt.Sprintf("Execute hypothesis %s (%s). Verify or falsify within authorized scope and record outcome with update_hypothesis.", hyp.ID, hyp.Title)
+	summary, runErr := engine.RunToCompletion(workerCtx, workerPrompt)
+
+	abortMu.Lock()
+	abortedWhy := abortReason
+	abortMu.Unlock()
+
+	if errors.Is(abortedWhy, errBranchFrozen) {
+		// Frozen cleanly in WAITING_APPROVAL; worker slot is now free!
+		return
+	}
+
+	latest, gerr := store.GetHypothesis(context.Background(), hyp.ID)
+	if gerr != nil {
+		return
+	}
+	if errors.Is(abortedWhy, errBranchStagnant) {
+		latest.Status = platform.HypothesisStalled
+		latest.StagnantTurns = stagnantCount
+		if latest.Conclusion == "" {
+			latest.Conclusion = fmt.Sprintf("stagnation breaker stopped branch after %d turns without new World Graph evidence", stagnantCount)
+		}
+		_, _ = store.UpdateHypothesis(context.Background(), latest)
+		s.emit(Event{
+			Kind:         EventBranchStalled,
+			TaskID:       task.ID,
+			HypothesisID: hyp.ID,
+			Title:        "无进展熔断停止死磕分支：" + hyp.Title,
+			Detail:       latest.Conclusion,
+		})
+		return
+	}
+
+	// If worker finished without calling update_hypothesis explicitly, close it out deterministically.
+	if latest.Status == platform.HypothesisRunning {
+		if runErr != nil && parentCtx.Err() != nil {
+			latest.Status = platform.HypothesisPending
+		} else {
+			latest.Status = platform.HypothesisFalsified
+			if latest.Conclusion == "" {
+				latest.Conclusion = truncateConclusion(summary, runErr)
+			}
+		}
+		_, _ = store.UpdateHypothesis(context.Background(), latest)
+	}
+	s.emit(Event{
+		Kind:         EventBranchCompleted,
+		TaskID:       task.ID,
+		HypothesisID: hyp.ID,
+		Title:        fmt.Sprintf("分支完成 [%s]: %s", latest.Status, latest.Title),
+		Detail:       latest.Conclusion,
+	})
+}
+
+func (s *Scheduler) classifyToolRisk(hyp platform.Hypothesis, toolName string, input json.RawMessage) (string, string) {
+	switch toolName {
+	case "add_task_scope":
+		return platform.RiskL3HighImpact, "requesting expansion of authorized engagement scope"
+	case "install_tool_pack":
+		var payload struct {
+			Run bool `json:"run"`
+		}
+		_ = json.Unmarshal(input, &payload)
+		if payload.Run {
+			return platform.RiskL3HighImpact, "installing host packages via package manager"
+		}
+	case "Bash":
+		var payload struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal(input, &payload)
+		if safety := utils.BashCommandIsSafe(payload.Command); safety.Behavior == "ask" || safety.Behavior == "deny" {
+			return platform.RiskL3HighImpact, "high-risk shell construct: " + safety.Message
+		}
+		if hyp.RiskLevel == platform.RiskL3HighImpact {
+			return platform.RiskL3HighImpact, "executing shell command on L3 high-impact hypothesis branch"
+		}
+	}
+	if pol, ok := s.cfg.PluginRegistry.PolicyForTool(toolName); ok && pol.RiskLevel == platform.RiskL3HighImpact {
+		return platform.RiskL3HighImpact, "tool policy marked L3 high-impact"
+	}
+	if hyp.RiskLevel == platform.RiskL3HighImpact && (toolName == "http_request" || toolName == "traffic_replay_matrix" || toolName == "session_open" || toolName == "session_exec") {
+		return platform.RiskL3HighImpact, "active target interaction on L3 high-impact hypothesis: " + hyp.Title
+	}
+	return platform.RiskL1LowActive, ""
+}
+
+func (s *Scheduler) buildPlannerTools(sessionID, taskID string) []types.Tool {
+	reg := tools.NewToolRegistry()
+	tools.RegisterHostTools(reg, tools.HostTools{
+		Platform:       s.cfg.Platform,
+		SessionID:      sessionID,
+		TaskID:         taskID,
+		SessionManager: s.cfg.SessionManager,
+	})
+	allowed := map[string]bool{
+		"Read":                 true,
+		"Glob":                 true,
+		"Grep":                 true,
+		"list_assets":          true,
+		"list_untested_assets": true,
+		"list_findings":        true,
+		"list_identities":      true,
+		"list_hypotheses":      true,
+		"propose_hypothesis":   true,
+		"update_hypothesis":    true,
+		"traffic_search":       true,
+		"read_artifact_slice":  true,
+		"record_fact":          true,
+		"goal_met":             true,
+	}
+	var out []types.Tool
+	for _, t := range reg.List() {
+		if allowed[t.Name()] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (s *Scheduler) buildWorkerTools(sessionID, taskID string) []types.Tool {
+	reg := tools.NewToolRegistry()
+	tools.RegisterHostTools(reg, tools.HostTools{
+		Platform:       s.cfg.Platform,
+		SessionID:      sessionID,
+		TaskID:         taskID,
+		SessionManager: s.cfg.SessionManager,
+	})
+	if s.cfg.ExtraTools != nil {
+		for _, extra := range s.cfg.ExtraTools() {
+			reg.Register(extra)
+		}
+	}
+	return reg.FilterToolsForAgent("worker")
+}
+
+func (s *Scheduler) renderLiveSituation(ctx context.Context, taskID string) string {
+	if s.cfg.Platform == nil {
+		return ""
+	}
+	board, err := s.cfg.Platform.Store().BuildSituationBoard(ctx, taskID)
+	if err != nil {
+		return ""
+	}
+	return RenderBoardForPrompt(board, s.egressAddr())
+}
+
+// RenderBoardForPrompt converts a platform.SituationBoard into a prompt.SituationInput
+// and renders the Live Situation Board section.
+func RenderBoardForPrompt(board platform.SituationBoard, egressAddr string) string {
+	in := prompt.SituationInput{
+		TaskID:           board.TaskID,
+		Goal:             board.Goal,
+		IncludeScope:     board.IncludeScope,
+		ExcludeScope:     board.ExcludeScope,
+		TotalAssets:      board.TotalAssets,
+		TestedAssets:     board.TestedAssets,
+		IdentityRoles:    board.IdentityRoles,
+		HypothesisCounts: board.HypothesisCounts,
+		EgressProxy:      egressAddr,
+	}
+	for _, a := range board.UntestedTop {
+		val := a.URL
+		if val == "" {
+			val = a.Value
+		}
+		in.UntestedSurfaces = append(in.UntestedSurfaces, fmt.Sprintf("[%s] %s (%s)", a.Type, val, a.Title))
+	}
+	for _, w := range board.WaitingApprovals {
+		in.WaitingApprovals = append(in.WaitingApprovals, fmt.Sprintf("%s: %s (approval=%s)", w.ID, w.Title, w.ApprovalID))
+	}
+	for _, d := range board.FalsifiedDeadEnd {
+		in.DeadEnds = append(in.DeadEnds, fmt.Sprintf("[%s] %s — %s", d.Status, d.Title, d.Conclusion))
+	}
+	for _, f := range board.FindingsSummary {
+		in.RecentFindings = append(in.RecentFindings, fmt.Sprintf("[%s] %s @ %s", f.Severity, f.Title, f.Target))
+	}
+	return prompt.RenderSituationBoard(in)
+}
+
+func (s *Scheduler) graphProgressSignature(ctx context.Context, taskID string) string {
+	if s.cfg.Platform == nil {
+		return ""
+	}
+	store := s.cfg.Platform.Store()
+	task, err := store.GetTask(ctx, taskID)
+	if err != nil {
+		return ""
+	}
+	hyps, _ := store.ListHypotheses(ctx, taskID, "all", 500)
+	verified := 0
+	for _, h := range hyps {
+		if h.Status == platform.HypothesisVerified {
+			verified++
+		}
+	}
+	trf, _ := store.ListTraffic(ctx, platform.TrafficFilter{TaskID: taskID, Limit: 20})
+	return fmt.Sprintf("a=%d|f=%d|h=%d|v=%d|t=%d", task.Stats.Assets, task.Stats.Findings, len(hyps), verified, len(trf))
+}
+
+func (s *Scheduler) egressAddr() string {
+	if s.cfg.Egress != nil {
+		return s.cfg.Egress.HTTPProxyURL()
+	}
+	return ""
+}
+
+func (s *Scheduler) targets() []query.ModelTarget {
+	if s.cfg.ModelTargets != nil {
+		return s.cfg.ModelTargets()
+	}
+	return nil
+}
+
+func (s *Scheduler) retryPolicy() query.RetryPolicy {
+	if s.cfg.RetryPolicy != nil {
+		return s.cfg.RetryPolicy()
+	}
+	return query.RetryPolicy{Enabled: false}
+}
+
+func truncateConclusion(summary string, err error) string {
+	summary = strings.TrimSpace(summary)
+	if summary == "" && err != nil {
+		summary = "worker error: " + err.Error()
+	}
+	if len(summary) > 240 {
+		return summary[:240] + "…"
+	}
+	if summary == "" {
+		return "completed turn budget without positive verification"
+	}
+	return summary
+}
