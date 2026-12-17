@@ -122,11 +122,12 @@ type App struct {
 func NewApp(cfg *Config, version string) *App {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &App{
-		config:  cfg,
-		version: version,
-		ctx:     ctx,
-		cancel:  cancel,
-		reader:  bufio.NewReader(os.Stdin),
+		config:          cfg,
+		version:         version,
+		ctx:             ctx,
+		cancel:          cancel,
+		reader:          bufio.NewReader(os.Stdin),
+		mouseSelectMode: strings.TrimSpace(os.Getenv("PWNTERM_NO_MOUSE")) == "",
 	}
 }
 
@@ -455,9 +456,19 @@ func (a *App) rebuildEngine() error {
 		catalogSummary = a.catalog.Catalog().CatalogSummary()
 	}
 	activeTools := a.activeSessionTools()
+	buildTaskCtx := func() query.PromptTaskContext {
+		tid, goal, scope, installed := a.promptTaskContext()
+		return query.PromptTaskContext{
+			TaskID:         tid,
+			Goal:           goal,
+			Scope:          scope,
+			InstalledTools: installed,
+		}
+	}
 	a.queryEngine = query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                a.config.Cwd,
 		Tools:              activeTools,
+		ToolsFunc:          a.activeSessionTools,
 		MaxTurns:           maxTurns,
 		APIClient:          a.apiClient,
 		APIProvider:        a.effective.Provider,
@@ -467,7 +478,9 @@ func (a *App) rebuildEngine() error {
 		SessionID:          a.sessionID,
 		PromptStyle:        string(a.style),
 		WorkflowMode:       workflow,
+		WorkflowModeFunc:   a.activeWorkflow,
 		TaskContext:        taskCtx,
+		TaskContextFunc:    buildTaskCtx,
 		CatalogSummary:     catalogSummary,
 		ContextBudgetChars: a.effective.ContextChars,
 		UserSpecifiedModel: a.effective.Model,
@@ -606,6 +619,7 @@ func (a *App) hostTools() tools.HostTools {
 		Platform:       a.platform,
 		SessionID:      a.sessionID,
 		SessionManager: a.sessionManager,
+		Engagement:     a,
 	}
 }
 

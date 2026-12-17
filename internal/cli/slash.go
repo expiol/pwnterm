@@ -137,37 +137,26 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 }
 
 func (a *App) helpText() string {
-	return `Slash commands:
-  /model [provider/model | provider | id]  connect or switch model, provider, API key & profiles
-  /prompt [auto|aggressive|relaxed|guarded]  switch prompt template
-  /permissions <default|acceptEdits|bypassPermissions|plan>
-  /mode <attack|recon|audit|analysis|report>  switch workflow posture
-  /task list | show <id> | use <id> | create <goal> [scope=a,b] | scope add|set ...
-  /tools list [category] | search <q> | show <name> | install <name>... [--run] | uninstall <name>
-  /finding list [task_id]       list findings
-  /report [markdown|html]       generate a report for the bound task
-  /goal <text> | status | clear run the goal stop-guard loop
-  /board                        live attack-graph situation board and egress scope stats
-  /remote [local|qr|stop]       browser dashboard & mobile TLS 1.3 QR pairing (alias: /web)
-  /open [n|url]                 open recent URL or generated report in browser (Ctrl+O)
-  /copy [code|last|board]       copy latest code block, reply or board to clipboard (Ctrl+Y)
-  /mouse [on|off]               toggle terminal drag-to-copy selection mode (Alt+M)
-  /context [set <chars>]        show or set context budget, usage and compaction state
-  /compact                      compact earlier context into a summary now
-  /stats                        workspace counters
-  /doctor                       environment diagnostics
-  /status                       active model, prompt style, task and adapters
-  /clear                        clear screen
-  /help                         show this help
-  /exit                         quit
+	return `Everyday use:
+  Just describe your target, testing goal and off-limits paths in plain language
+  (e.g. "对 api.acme.com 做越权测试，不要碰 /admin") — PwnTerm automatically binds
+  the network-layer Egress Scope Proxy, tracks findings, and writes reports.
+  Drag with your mouse anywhere in the terminal to select & copy automatically.
 
-Workflow shortcuts: /attack, /recon, /audit, /analysis, /report [prompt]
-
-Tips:
-  Type / to open the interactive command palette (↑/↓ select, Tab complete,
-  Enter run, Esc close). Bare /model opens the unified model & provider setup
-  picker (automatically prompts for API key if needed); direct shortcuts like
-  /model deepseek/deepseek-flash, /model deepseek-v4-pro or /model ollama also work.`
+Slash commands:
+  /model       connect or switch model, provider, API key & custom gateways
+  /remote      optional browser dashboard or mobile TLS 1.3 QR pairing
+  /board       live attack-graph situation board and egress scope stats
+  /permissions switch approval mode (default, acceptEdits, bypassPermissions, plan)
+  /task        switch between saved engagement tasks
+  /tools       browse or install embedded red-team tool adapters
+  /report      export Markdown or HTML report (or just ask in chat)
+  /open        open a recent URL or generated report in browser (Ctrl+O)
+  /compact     compact conversation context into a summary
+  /status      active model, scope, adapters and context usage
+  /doctor      environment diagnostics
+  /clear       clear screen
+  /exit        quit`
 }
 
 func (a *App) statusText() string {

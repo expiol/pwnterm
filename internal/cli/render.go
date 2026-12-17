@@ -198,7 +198,7 @@ func (u *ui) banner(app *App) {
 		}
 		row("task", taskText, "")
 	} else {
-		row("task", "none (/task create or /task use <id>)", "")
+		row("scope", "auto — just describe your target & exclusions in chat", "")
 	}
 	retryText := "disabled"
 	if !app.effective.Retry.Disabled && app.effective.Retry.MaxRetries > 0 {
@@ -308,6 +308,30 @@ func summarizeToolInput(raw string) string {
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		return truncateRunes(oneLine(raw), 100)
+	}
+	if incRaw, hasInc := payload["include_scope"]; hasInc || payload["exclude_scope"] != nil {
+		var parts []string
+		if list, ok := incRaw.([]any); ok && len(list) > 0 {
+			inc := make([]string, 0, len(list))
+			for _, it := range list {
+				inc = append(inc, fmt.Sprint(it))
+			}
+			parts = append(parts, "scope: "+strings.Join(inc, ", "))
+		}
+		if excList, ok := payload["exclude_scope"].([]any); ok && len(excList) > 0 {
+			exc := make([]string, 0, len(excList))
+			for _, it := range excList {
+				s := strings.TrimSpace(fmt.Sprint(it))
+				if s != "" && !strings.HasPrefix(s, "!") {
+					s = "!" + s
+				}
+				exc = append(exc, s)
+			}
+			parts = append(parts, "exclude: "+strings.Join(exc, ", "))
+		}
+		if len(parts) > 0 {
+			return truncateRunes(oneLine(strings.Join(parts, " · ")), 110)
+		}
 	}
 	keys := []string{"command", "url", "file_path", "path", "pattern", "skill_name", "description", "name", "query", "task_id", "finding_id", "summary", "goal", "title"}
 	for _, key := range keys {
