@@ -31,7 +31,7 @@
 裸命令 `autopentest` 直接进入交互式会话（不再强制先跑 setup 向导）。带边框的横幅汇总 provider/模型/端点、Prompt 档位、重试策略、任务/scope 和工具适配器；输入框底部常驻快捷提示栏。输入 `/` 打开命令面板，方向键选择，Tab 补全，Enter 执行，Esc 关闭：
 
 ```text
-╭─ AutoPentest Go v3.4.0 ──────────────────────────────────────────────────────╮
+╭─ AutoPentest Go v3.4.1 ──────────────────────────────────────────────────────╮
 │ model    claude-sonnet-4-20250514 · guarded · workflow attack                │
 │ provider anthropic · no profile                                              │
 │ endpoint https://api.anthropic.com/v1                                        │
@@ -83,12 +83,12 @@
 - `Enter`：空闲时发送；回合运行中把补充消息排队并显示在输入框上方，当前回合结束后按顺序执行；`/status`、`/model` 等只读 slash 命令在运行中立即执行。
 - `Esc`：中断当前回合（若面板打开则先关闭面板）。`Ctrl+C`：输入框有内容时清空输入，为空且回合运行中时中断回合，空闲且输入为空时正常退出。`Ctrl+D`：空闲时退出。
 - `Alt+Up`：把排队消息恢复到输入框，便于修改后重新提交。
-- `Up`/`Down`：调用跨会话持久化的输入历史，保存于 `~/.autopentest-go/prompt-history.jsonl`（`0600`；含 `--api-key` 的命令不写入）。
+- `Up`/`Down`：调用跨会话持久化的输入历史，保存于 `~/.autopentest-go/prompt-history.jsonl`（`0600`；含 `--api-key` 的命令不写入）；`Ctrl+R` 以当前输入为过滤词在历史中反向搜索。
 - 多行输入：`Ctrl+J`、`Alt+Enter`（以及 Kitty `13;2u`/`13;3u`）或粘贴内容中的换行会插入换行而不提交；`Enter` 才发送。长输入自动折行并保持续行缩进。`Ctrl+L` 清屏；`Ctrl+U`/`Ctrl+W` 删除整行/单词；bracketed paste 规范化后作为一条消息提交。
 - `/provider` 密钥、工具审批、Plan 审批和 `AskUserQuestion` 统一走单读者提示通道，raw-mode TUI 内不会与主输入竞争 stdin。高风险工具调用会显示对齐的审批卡片（Tool / Reason / Detail），输入 `y` 本次允许，输入 `a` 在本会话内记住同一调用。
 - 证据脱敏：写入流量记录与 HTTP 工具输出时屏蔽 `Authorization`、`Cookie`/`Set-Cookie` 值、常见密钥头和敏感 query 参数，同时保留结构与响应体作为证据。`max_tokens` 截断会自动续写（最多 2 次）并显示内联提示；HTTP 重定向会重新校验任务 scope。
 - 脚本化 slash 输入：`autopentest --repl < commands.txt`；`AUTOPENTEST_NO_TUI=1` 强制普通行读取模式，Ctrl+C 仍可正常退出。
-- Claude/Codex 风格工具卡片（`⏺ Name(summary) · duration`、`⎿ preview`）、Markdown 着色、重试/回退/压缩内联提示、仅 TTY 的 stderr spinner。
+- Claude/Codex 风格工具卡片（`⏺ Name(summary) · duration`、`⎿ preview`）、Markdown 与 diff 代码块增删着色、重试/回退/压缩内联提示、仅 TTY 的 stderr spinner。
 - 颜色控制：`AUTOPENTEST_COLOR=always|never|auto`、`NO_COLOR`、`AUTOPENTEST_PLAIN`；`AUTOPENTEST_NO_SPINNER=1` 关闭 spinner。`--json` stdout 保持纯 JSON（无 ANSI、无额外文案）。
 
 ## 快速开始
