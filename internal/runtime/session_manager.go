@@ -16,8 +16,6 @@ import (
 	"time"
 )
 
-const maxSessionBufferBytes = 512 * 1024
-
 // SessionInfo is a serializable summary of a managed interactive session.
 type SessionInfo struct {
 	ID        string    `json:"id"`
@@ -625,12 +623,6 @@ func (m *SessionManager) persistSessionRecord(s *managedSession) {
 	_ = p.UpsertSessionRecord(context.Background(), rec)
 }
 
-func (m *SessionManager) persistRecord(rec SessionRecord) {
-	if p := m.persistenceRef(); p != nil {
-		_ = p.UpsertSessionRecord(context.Background(), rec)
-	}
-}
-
 func (s *managedSession) snapshotLocked() SessionInfo {
 	info := s.info
 	info.Running = s.isActiveLocked()
@@ -855,18 +847,9 @@ func (m *SessionManager) collectChunks(ctx context.Context, sess *managedSession
 	if p == nil {
 		return mem, nil
 	}
-	needPersistence := false
-	if len(mem) == 0 && lastSeq > afterSeq {
-		needPersistence = true
-	}
-	if len(mem) == 0 && oldestSeq == 0 && afterSeq == 0 {
-		// Allows a reattached/restarted manager to fetch historical chunks even
-		// if the stored session row had a stale LastSeq of zero.
-		needPersistence = true
-	}
-	if oldestSeq > 1 && afterSeq < oldestSeq-1 {
-		needPersistence = true
-	}
+	needPersistence := (len(mem) == 0 && lastSeq > afterSeq) ||
+		(len(mem) == 0 && oldestSeq == 0 && afterSeq == 0) ||
+		(oldestSeq > 1 && afterSeq < oldestSeq-1)
 	if !needPersistence {
 		return mem, nil
 	}

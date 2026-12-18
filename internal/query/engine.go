@@ -2017,9 +2017,9 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 		Trust:     "system",
 		SurfaceOp: "meta_only",
 		Data: string(mustMarshalJSON(map[string]any{
-			"unclosed_intents": len(unclosed),
+			"unclosed_intents":    len(unclosed),
 			"checkpoint_fallback": fellBack,
-			"warnings":         warnings,
+			"warnings":            warnings,
 		})),
 	})
 

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"strings"
@@ -157,13 +156,9 @@ func (a *App) resumeSlashCommand(args []string) string {
 		return err.Error()
 	}
 	events, _ := a.platform.Store().ListRunEvents(context.Background(), run.ID, 1, 0)
-	var envelope [] toFold
-	_ = envelope
 	return fmt.Sprintf("Bound and recovered durable run %s (task=%s, events=%d). Send your next message or type `continue` to proceed.",
 		run.ID, emptyDash(run.TaskID), len(events))
 }
-
-type toFold struct{}
 
 func (a *App) whyCommand(_ []string) string {
 	if a.platform == nil {
@@ -279,9 +274,4 @@ func emptyDash(s string) string {
 		return "-"
 	}
 	return s
-}
-
-func formatJSONPretty(v any) string {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return string(b)
 }

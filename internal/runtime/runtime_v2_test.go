@@ -389,10 +389,7 @@ func TestIdleTimeoutClosesSession(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if sessionByID(m.List("task-idle"), info.ID) == nil {
-			break
-		}
+	for sessionByID(m.List("task-idle"), info.ID) != nil {
 		if time.Now().After(deadline) {
 			t.Fatalf("idle session not cleaned up: %+v", m.List("task-idle"))
 		}

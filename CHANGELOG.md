@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.0.0] - 2026-12
+
+### Added
+
+- **Durable runs & crash recovery** — append-only event log, slim checkpoints, and `pwnterm resume` (`/resume`, `pwnterm runs`) recover interrupted or crashed engagements without replaying mutating tool calls.
+- **Unified PTY / tmux sessions & async listeners** — persistent `pipe`, `pty`, and `tmux` interactive sessions (`session_open`, single-RTT `session_send`, `session_read`, `session_resize`, `session_attach_info`) plus loopback callback listeners (`listener_open`, `listener_list`, `listener_close`).
+- **Structured Rules of Engagement (`--roe` & `/roe`)** — versioned authorization boundaries (target scope, forbidden systems, time windows, technique policies, and emergency stop) enforced both pre-execution and at the egress socket gateway.
+- **Evidence-gated completion & Bundle v2 offline verifier** — verifiable engagement objectives/criteria (`manage_criteria`, `record_evidence`, `sync_recon`, `record_graph_edge`, `attack_paths`, `memory_note`), `pwnterm.evidence-bundle/2` exports, and offline cryptographic/chain verification via `pwnterm verify-bundle`.
+- **Untrusted target isolation & refusal recovery** — streaming terminal control/OSC-52 sanitization, cross-boundary host credential taint guard, and automatic recovery from false-positive model refusals within authorized scope.
+
 ## [1.2.1] - 2026-12
 
 ### Fixed

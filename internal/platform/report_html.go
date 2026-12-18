@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-func renderReportHTML(task Task, findings []Finding, assets []Asset) string {
-	return renderReportHTMLV2(task, findings, assets, reportExtras{})
-}
-
 // renderReportHTMLV2 produces a self-contained, printable engagement report.
 // Everything interpolated is escaped; markdown is not involved so the output is
 // safe to open from the filesystem.

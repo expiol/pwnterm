@@ -162,7 +162,7 @@ func (h *ptyHandle) Resize(rows, cols int) error {
 		if errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.EIO) ||
 			errors.Is(err, syscall.EBADF) || errors.Is(err, syscall.ESRCH) ||
 			errors.Is(err, os.ErrClosed) || !h.Alive() {
-			return fmt.Errorf("%w: %v", ErrSessionExited, err)
+			return fmt.Errorf("%w: %s", ErrSessionExited, err.Error())
 		}
 		return fmt.Errorf("resize pty: %w", err)
 	}

@@ -159,7 +159,7 @@ If direct active probing remains restricted, perform passive read-only inspectio
 // DriftTracker monitors consecutive identical failing tool attempts (CTX-05)
 // so multi-day unattended runs re-ground or pause instead of looping forever.
 type DriftTracker struct {
-	lastKey       string
+	lastKey        string
 	repeatFailures int
 	totalFailures  int
 }

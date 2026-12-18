@@ -653,10 +653,6 @@ func (g *Gateway) ObserveStatus(taskID, host string, statusCode int, policy plat
 	}
 }
 
-func (g *Gateway) recordBlock(taskID, target, reason string, isWAF bool) {
-	g.recordBlockMeta(taskID, target, reason, "", "", 0, isWAF)
-}
-
 func (g *Gateway) recordBlockMeta(taskID, target, reason, ruleID, roeHash string, roeVersion int, isWAF bool) {
 	g.blockedCount.Add(1)
 	if isWAF {

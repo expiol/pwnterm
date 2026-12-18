@@ -67,10 +67,10 @@ type RoETargets struct {
 }
 
 type RoETimeWindow struct {
-	Days  []string `json:"days,omitempty"`  // Mon, Tue, Wed, Thu, Fri, Sat, Sun (empty = all days)
-	Start string   `json:"start"`           // HH:MM (24h)
-	End   string   `json:"end"`             // HH:MM (24h); End < Start indicates cross-midnight window
-	TZ    string   `json:"tz,omitempty"`    // IANA timezone, default UTC
+	Days  []string `json:"days,omitempty"` // Mon, Tue, Wed, Thu, Fri, Sat, Sun (empty = all days)
+	Start string   `json:"start"`          // HH:MM (24h)
+	End   string   `json:"end"`            // HH:MM (24h); End < Start indicates cross-midnight window
+	TZ    string   `json:"tz,omitempty"`   // IANA timezone, default UTC
 }
 
 type RoETechniques struct {
