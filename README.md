@@ -46,7 +46,9 @@ On first launch, PwnTerm opens the model picker — connect DeepSeek, Claude, Op
 - **Scanner Distillers** — `subfinder`, `httpx`, `naabu`, and `nuclei` outputs become structured graph assets while bulky raw output is archived out of context.
 - **Fail-Closed Proxy Pinning** — lock all tools, subprocesses, interactive sessions, and MCP servers (plus optional LLM API traffic) to a `socks5` / `socks5h` / `http` / `https` tunnel with remote DNS. If the tunnel drops, active sockets sever, subprocesses stop, scratch files wipe, and direct egress stays locked.
 - **Opt-In `/remote` Board, Asset Map & Evidence Vault** — zero listening ports and zero frontend bloat in normal CLI mode. When you run `/remote`, PwnTerm lazily fetches and SHA-256 verifies its Web workspace (`~/.pwnterm/web/`): track sequential `PWN-1`, `PWN-2` issues and sub-tasks across a 7-column board with automatic milestone reports, inspect live **Assets & Attack Surface**, audit **Findings & Raw HTTP Request/Response Evidence Chains**, and steer or approve (`[y/N/a]`) the live CLI remotely. A dismissible, non-blocking update chip reports newer releases; `/remote` never forces or performs an update.
-- **Self-Hosted Cloud Hub (`pwnterm hub`)** — run your own TLS 1.3 control plane on any VPS (or tell PwnTerm your SSH host in plain language to auto-deploy it). Local and remote `pwnterm` CLIs connect outbound over encrypted reverse WebSockets (`pwn_rt_...` tokens + optional cert fingerprint pinning) with no inbound ports on your operator machine.
+- **Self-Hosted Cloud Hub (`pwnterm hub`)** — run your own TLS 1.3 control plane on any VPS (or tell PwnTerm your SSH host in plain language to auto-deploy it). Cloud deploy keeps the master token server-side, mints a pre-bound revocable `pwn_rt_...` runtime token for this CLI, and connects outbound over encrypted reverse WebSockets with cert fingerprint pinning — no inbound ports on your operator machine and no admin token in URLs or local config.
+- **Evidence-grade exports & DB maintenance** — `pwnterm report bundle` (or `/report zip`) writes a self-verifying evidence ZIP with findings/assets/evidence JSON, captured HTTP traffic, raw artifact blobs, a SHA-256 manifest and `sha256sums.txt`; `pwnterm backup` runs an integrity check and `VACUUM INTO` snapshot, and `pwnterm prune` applies retention safely. Traffic capture is bounded (with explicit truncation markers) while proxy forwarding streams full bodies.
+- **Cloud provider protocols** — Anthropic Messages API on Amazon Bedrock (SigV4/bearer, body hash), Google Vertex AI (`rawPredict`/`streamRawPredict`, ADC/service-account JWT) and Azure AI Foundry (`/anthropic/v1/messages`) are supported with fail-closed configuration when credentials/project/resource are missing.
 
 ## Optional Shortcuts
 
@@ -55,7 +57,8 @@ Everything works via natural language; type `/` anytime if you prefer visual pic
 - `/model` — switch providers, API keys, or custom OpenAI/Anthropic gateways (auto-discovers `/models`)
 - `/proxy` — pin, inspect, reconnect, or clear an outbound SOCKS5/HTTP proxy and toggle LLM routing
 - `/remote` — open the local Board & Evidence workspace, pair a phone over TLS 1.3 QR, or link/deploy a `pwnterm hub` cloud server
-- `/board` / `/report` — view the live `PWN-N` situation board or export Markdown/HTML/ZIP evidence bundles
+- `/board` / `/report` — view the live `PWN-N` situation board or export Markdown/HTML/ZIP evidence bundles (`/report zip` includes traffic + SHA-256 manifest)
+- `pwnterm backup` / `pwnterm prune` — verify + snapshot the workspace DB, or prune old terminal tasks (dry-run by default)
 
 For CI or one-shot scripts: `pwnterm -p "Check exposed endpoints and headers on https://staging.example.com"` (or `--proxy socks5h://127.0.0.1:1080`).
 To run a standalone cloud control plane: `pwnterm hub --listen 0.0.0.0:8787 --admin-user admin --admin-pass "<strong-password>"`.
@@ -79,7 +82,7 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
   --config ~/.pwnterm/config.json --out /tmp/pwnterm-eval.json
 ```
 
-Use `--debug` or `PWNTERM_TRACE_FILE=/path/requests.jsonl` to emit a privacy-preserving request trace (tool count, schema/system sizes, prefix fingerprints, latency, cache-hit token metrics, model-aware prompt-token estimates and real prompt/context tokens — no prompts or credentials). Context accounting details are in [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md).
+Use `--debug` or `PWNTERM_TRACE_FILE=/path/requests.jsonl` to emit a privacy-preserving request trace (tool count, schema/system sizes, prefix fingerprints, latency, cache-hit token metrics, reasoning tokens, model-aware prompt-token estimates and real prompt/context tokens — no prompts or credentials). `--debug` also writes redacted API query/success/error logs to `~/.pwnterm/logs/pwnterm.log` (override with `PWNTERM_LOG_FILE`); no prompts, API keys or Authorization headers are logged. DeepSeek and regional model pricing now populate `total_cost_usd`. Context accounting details are in [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md).
 
 ## Security
 

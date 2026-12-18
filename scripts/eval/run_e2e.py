@@ -12,7 +12,7 @@ Examples:
 
   # Real-provider eval; requires an existing PwnTerm config or API key source
   python3 scripts/eval/run_e2e.py --binary ./pwnterm --config ~/.pwnterm/config.json \
-      --scenarios all --label v1.1.6 --out /tmp/pwnterm-eval-1.1.6.json
+      --scenarios all --label v1.2.0 --out /tmp/pwnterm-eval-1.2.0.json
 """
 
 from __future__ import annotations
@@ -485,7 +485,7 @@ SCENARIO_FUNCS = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--binary", default="./pwnterm", help="PwnTerm binary to evaluate")
-    parser.add_argument("--label", default="", help="label recorded in results, e.g. v1.1.6")
+    parser.add_argument("--label", default="", help="label recorded in results, e.g. v1.2.0")
     parser.add_argument("--config", default="~/.pwnterm/config.json", help="PwnTerm config to copy into a temp home (real scenarios only)")
     parser.add_argument("--scenarios", default="footprint", help="comma-separated: " + ",".join(SCENARIOS) + ", or all")
     parser.add_argument("--out", default="", help="optional path for the JSON result")

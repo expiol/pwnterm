@@ -1,10 +1,47 @@
-# Prompt / Tool-Loading, Token Accounting & TUI Evaluation — v1.1.6
+# Prompt / Tool-Loading, Token Accounting & TUI Evaluation — v1.2.0
 
 Date: 2026-12-17 (HST)
 Model: DeepSeek `deepseek-flash` (real provider) + a zero-cost local mock for deterministic footprint/compaction measurement.
-Artifacts: [`docs/eval/pwnterm-1.1.6-deepseek.json`](eval/pwnterm-1.1.6-deepseek.json), [`docs/eval/pwnterm-1.1.5-deepseek.json`](eval/pwnterm-1.1.5-deepseek.json), [`docs/eval/pwnterm-1.1.4-deepseek.json`](eval/pwnterm-1.1.4-deepseek.json), [`docs/eval/pwnterm-1.1.3-baseline-deepseek.json`](eval/pwnterm-1.1.3-baseline-deepseek.json), [`scripts/eval/run_e2e.py`](../scripts/eval/run_e2e.py).
+Artifacts: [`docs/eval/pwnterm-1.2.0-deepseek.json`](eval/pwnterm-1.2.0-deepseek.json), [`docs/eval/pwnterm-1.2.0-footprint.json`](eval/pwnterm-1.2.0-footprint.json), [`docs/eval/pwnterm-1.1.6-deepseek.json`](eval/pwnterm-1.1.6-deepseek.json), [`docs/eval/pwnterm-1.1.5-deepseek.json`](eval/pwnterm-1.1.5-deepseek.json), [`docs/eval/pwnterm-1.1.4-deepseek.json`](eval/pwnterm-1.1.4-deepseek.json), [`docs/eval/pwnterm-1.1.3-baseline-deepseek.json`](eval/pwnterm-1.1.3-baseline-deepseek.json), [`scripts/eval/run_e2e.py`](../scripts/eval/run_e2e.py).
 
-## What changed in 1.1.6
+## What changed in 1.2.0
+
+- **Background work harness**: Ctrl+B backgrounds a running foreground Bash command or sub-agent (Claude Code-style), Esc interrupts the turn and terminates the process group, and `/jobs` (alias `/bg`) lists, inspects and kills background tasks. Bash gained `run_in_background`, `description` and long-running timeouts (30m default / 2h max); TaskGet/TaskList/TaskKill gained wait/kill/output semantics with completed/killed notices. Prompt and tool descriptions gained explicit long-running-work guidance; background sub-agents are bounded by concurrency (default 4), wall-clock timeout (default 30m) and turns (default 50), and sub-agents can no longer call `goal_met`, `TaskKill` or `add_task_scope`.
+- **P0 security hardening**: explicit default permission policy (read-only/benign auto-allow; writes, mutations, unknown MCP and goal actions ask; plan-mode MCP restricted to readOnly hints); egress enforcement against `--noproxy`/proxy env bypasses plus scoped WebFetch and private/metadata IP blocks; daemon JSON/Origin/Sec-Fetch-Site CSRF checks, loopback default token, prompt-ID-scoped approvals, XSS-free fallback UI with CSP and fail-closed web bundle checksum/version metadata.
+- **P1 reliability**: provider-first API-key/endpoint routing with bare-model inference and strict provider/profile/prompt/workflow/permission validation; correct Bedrock Messages API, Vertex rawPredict/streamRawPredict and Foundry `/anthropic/v1/messages` protocols with SigV4/body hashing, ADC/service-account auth and fail-closed configuration; Anthropic parallel tool results merged into one user turn; HTTP 200 error envelopes, HTML bodies, truncated streams and unknown events rejected; MCP stdio process lifetime decoupled from the handshake context with exit tracking and reconnect; session IDs randomized and task-bound; plain-HTTP proxy forwards full bodies while traffic capture marks truncation; print/JSON errors and interrupts return structured results and non-zero exit codes (130 on interrupt) with second-signal force exit.
+- **P2 engineering**: self-verifying evidence ZIP (`traffic.json`, evidence/identities/hypotheses, artifact blobs, `manifest.json` SHA-256 table and `sha256sums.txt`; `/report zip`); sorted transactional self-healing SQLite migrations, cascade task deletion with blob cleanup, 0600/0700 database permissions, `pwnterm backup` (`VACUUM INTO` + integrity check) and `pwnterm prune`; `--debug`/`PWNTERM_LOG_FILE` redacted API logs and traces, reasoning-token propagation, DeepSeek/regional pricing and populated `total_cost_usd`; MIT license/security/contribution governance; release workflow version/tag/dispatch hardening; Web UI typecheck/vitest/build CI and untracked buildinfo; Hub auto-connect via remotely minted revocable `pwn_rt_` runtime tokens (master token stays server-side); builtin skill-reference/schema contract tests.
+- **Prompt footprint**: the added background-task guidance raises the base prompt from v1.1.6's 7,849 chars / 25,462 B tool schema to **9,497 chars / 28,711 B** while keeping the same **14 resident tools** and a 38,664 B first request body. The deferred task/session tools remain outside the resident set.
+
+## 1. v1.2.0 real-provider run
+
+Each scenario ran with the v1.2.0 binary and a temporary `PWNTERM_HOME` copied from the operator config; all resolved the auto DeepSeek window (`1,048,576`, auto-compact at `1,032,192`). All scenarios passed. Cost is now populated for DeepSeek (previously $0.00 for unpriced models).
+
+| Scenario | Prompt tokens | Uncached input | Cache read | Cache hit rate | Output | Turns | Wall | Cost (USD) | Pass |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| Basic | 9,640 | 9,256 | 384 | 4.0% | 20 | 0 | 1,931 ms | $0.00255 | ✅ |
+| File loop | 39,699 | 9,107 | 30,592 | 77.1% | 410 | 3 | 4,922 ms | $0.00505 | ✅ |
+| Progressive engagement | 32,970 | 28,490 | 4,480 | 13.6% | 1,001 | 2 | 4,725 ms | $0.00911 | ✅ |
+| Local BOLA workflow | 61,246 | 42,174 | 19,072 | 31.1% | 2,309 | 4 | 8,389 ms | $0.01526 | ✅ |
+
+Per-turn cache-hit rates (from the trace; `cacheRead / prompt_tokens`):
+
+- File loop: `11.9% → 97.5% → 98.2% → 98.4%` — repeated prefix reuse after the first call.
+- Progressive engagement: `11.9% → 11.3% → 17.2%` — tool-surface changes invalidate part of the prefix.
+- BOLA workflow: `11.8% → 10.5% → 16.5% → 97.7% → 14.6%` — cache-friendly stretches between tool-loading changes.
+
+First-request prompt estimates were +3.5% to +3.8% above actual provider usage; calibrated last-request estimates were within −0.6% to −1.8% (basic is a single uncalibrated request). All checks passed: basic `OK`; file `eval_note.txt` exact match; progressive task/asset/finding recorded; BOLA task, two identities, three traffic pairs and a finding recorded. Absolute trajectories vary stochastically between runs; the deterministic footprint and hard security/reliability contract tests below are the stable regression signals.
+
+## 2. v1.2.0 deterministic and security checks
+
+- **Footprint** (`run_e2e.py --scenarios footprint`): 14 resident tools, tool schema 28,711 B, system prompt 9,497 chars, first request body 38,664 B; `background_guidance=true`, `task_tools_deferred=true`. Compared with v1.1.6 (+3,249 B schema / +1,648 chars), the increase is the explicit long-running-work/background-task contract; the resident tool count is unchanged.
+- **Public Go suite**: `go test ./... -count=1`, `go test ./... -count=1 -race`, `make lint` (golangci-lint v2.12.2, 0 issues), `make eval`, `make check`.
+- **Private eval gate**: CLI/token contracts, mock eval, daemon CSRF/Origin/CSP black-box checks, and the new v1.2.0 security suite (provider/key routing, bare-model routing, parallel Anthropic tool results, cloud provider protocol/fail-closed contracts, HTTP 200 error/HTML/truncated-stream rejection, error/interrupt exit codes, evidence ZIP manifest SHA-256 verification, backup permissions, debug log redaction, cost/reasoning/API duration, governance/release/web-ui static contracts) all pass against the candidate binary.
+- **Web UI**: `npm --prefix web-ui ci`, `npm run typecheck`, `npm test` (37 Vitest tests across API/fragment-login, formatting, normalization and evidence helpers), `npm run build`; `tsbuildinfo` no longer produced or tracked.
+- **Lifecycle/contract tests**: MCP stdio handshake-timeout vs process-lifetime, crash state, reconnect and single-notification tests; randomized/task-owned session tests; background-agent concurrency/timeout/kill tests; SQLite migration order/atomicity/self-healing, cascade/blob cleanup, backup and prune tests; proxy 400 KiB and 6 MiB full-forwarding + capture-truncation tests; builtin reference ↔ schema contract tests.
+
+## v1.1.6 baseline: compact TUI, cache-hit footer and prompt diet
+
+### What changed in 1.1.6
 
 - **Compact banner + information diet**: the banner now shows `◆ PwnTerm vX.Y.Z`, model · provider · prompt style · workflow, a token-context meter with progress bar, task/scope and only non-default flags (custom endpoint, pinned/locked proxy, installed adapters, setup warning). Retry policy, resident/total tool counts, `adapters none`, default endpoints and long hints moved to `/status` and `/doctor`.
 - **TTY-only startup animation**: ~230ms gradient `PWNTERM` wordmark reveal + staggered banner rows. Skipped on pipes, `--json`, `NO_COLOR`, `TERM=dumb` and `PWNTERM_NO_ANIMATION=1`; no fake loading delay.
@@ -146,8 +183,13 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios footprint
 
 # Real-provider eval (consumes API tokens; reads config via a temp home, never prints keys)
 python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
-  --config ~/.pwnterm/config.json --label v1.1.6 \
-  --out /tmp/pwnterm-eval-1.1.6.json
+  --config ~/.pwnterm/config.json --label v1.2.0 \
+  --out /tmp/pwnterm-eval-1.2.0.json
+
+# Evidence bundle, database backup and retention commands
+pwnterm report bundle <task-id> --out evidence.zip
+pwnterm backup --output ~/pwnterm-backup.db
+pwnterm prune --older-than 720h          # dry run; add --yes to delete
 ```
 
 `run_e2e.py` creates loopback-only fixtures, runs the selected binary with `-p --json --yes`, parses the JSON result/usage fields plus the trace file, checks scenario artifacts, and prints a JSON summary. API keys are only copied into the temporary PWNTERM home (mode 0600) and removed with it. The local fixtures are intentionally vulnerable test services; use authorized targets only.

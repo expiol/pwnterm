@@ -1,0 +1,96 @@
+{
+  "label": "v1.2.0",
+  "binary": "/tmp/pwnterm-1.2.0",
+  "scenarios": [
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 20,
+      "duration_ms": 3,
+      "duration_api_ms": 1,
+      "num_turns": 0,
+      "prompt_tokens": 100,
+      "uncached_input_tokens": 100,
+      "cache_hit_rate": 0.0,
+      "input_tokens": 100,
+      "output_tokens": 5,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0,
+      "tool_results": [],
+      "assistant_text": "OK",
+      "result_text": "",
+      "trace": {
+        "requests": 1,
+        "responses": 1,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 28413,
+        "first_system_chars": 9511,
+        "max_tool_count": 14,
+        "prefix_hashes": [
+          "fb02ef90ad5905dd"
+        ],
+        "token_profiles": [
+          "local"
+        ],
+        "context_window_tokens": 32768,
+        "context_limit_tokens": 24576,
+        "first_estimated_prompt_tokens": 10762,
+        "last_estimated_prompt_tokens": 10762,
+        "estimated_prompt_tokens": [
+          10762
+        ],
+        "first_token_scale": 1,
+        "token_scales": [
+          1
+        ],
+        "response_context_tokens": [
+          105
+        ],
+        "response_prompt_tokens": [
+          100
+        ],
+        "response_cache_read_tokens": [
+          null
+        ],
+        "response_cache_hit_rates": [
+          0.0
+        ]
+      },
+      "stderr_tail": "",
+      "footprint": {
+        "body_bytes": 38664,
+        "system_chars": 9497,
+        "tool_count": 14,
+        "tool_schema_bytes": 28711,
+        "tool_names": [
+          "Agent",
+          "AskUserQuestion",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "Read",
+          "Skill",
+          "TodoWrite",
+          "ToolSearch",
+          "WebFetch",
+          "Write",
+          "configure_engagement",
+          "configure_runtime"
+        ],
+        "background_guidance": true,
+        "task_tools_deferred": true
+      },
+      "checks": {
+        "result_success": true,
+        "request_captured": true
+      },
+      "toolsearch_resident": true,
+      "success": true,
+      "scenario": "footprint",
+      "label": "v1.2.0"
+    }
+  ]
+}
