@@ -123,3 +123,58 @@ func TestRepairAnthropicToolPairsPartialAnswers(t *testing.T) {
 		t.Fatalf("expected 2 tool_results (1 real + 1 synthetic), got %+v", out)
 	}
 }
+
+// Parallel tool_use results emitted as separate user messages must be merged
+// into a single user message (Anthropic rejects split tool_result turns).
+func TestRepairAnthropicToolPairsMergesSplitParallelResults(t *testing.T) {
+	in := []Message{
+		toolUseMsg("a", "b", "c"),
+		toolResultMsg("a", "result a"),
+		toolResultMsg("b", "result b"),
+		// c missing; should be synthesized in the same merged user message
+	}
+	out := repairAnthropicToolPairs(in)
+	if len(out) != 2 {
+		t.Fatalf("len(out) = %d, want 2 (assistant + one merged user); got %+v", len(out), out)
+	}
+	if out[1].Role != "user" {
+		t.Fatalf("merged message role = %q, want user", out[1].Role)
+	}
+	if got := countBlocks(out, "tool_result"); got != 3 {
+		t.Fatalf("tool_result blocks = %d, want 3: %+v", got, out)
+	}
+	if countBlocks(out, "text") != 0 {
+		t.Fatalf("valid parallel results were downgraded to text: %+v", out)
+	}
+	// Ordering should follow pending tool_use order; real results preserved.
+	ids := make([]string, 0, 3)
+	for _, b := range out[1].Content {
+		if b.Type == "tool_result" {
+			ids = append(ids, b.ToolUseID)
+		}
+	}
+	wantOrder := []string{"a", "b", "c"}
+	for i := range wantOrder {
+		if i >= len(ids) || ids[i] != wantOrder[i] {
+			t.Fatalf("merged tool_result order = %v, want %v", ids, wantOrder)
+		}
+	}
+}
+
+// Interleaved parallel results in one message plus a second message with the
+// remaining result must still merge, while unrelated text/user turns stay.
+func TestRepairAnthropicToolPairsMergesInterleavedAndPreservesFollowup(t *testing.T) {
+	in := []Message{
+		{Role: "user", Content: []ContentBlock{{Type: "text", Text: "start"}}},
+		toolUseMsg("a", "b"),
+		{Role: "user", Content: []ContentBlock{{Type: "tool_result", ToolUseID: "a", Content: "A"}, {Type: "tool_result", ToolUseID: "b", Content: "B"}}},
+		{Role: "user", Content: []ContentBlock{{Type: "text", Text: "next user turn"}}},
+	}
+	out := repairAnthropicToolPairs(in)
+	if len(out) != 4 {
+		t.Fatalf("len(out) = %d, want 4: %+v", len(out), out)
+	}
+	if countBlocks(out, "tool_result") != 2 || countBlocks(out, "text") != 2 {
+		t.Fatalf("unexpected block counts: %+v", out)
+	}
+}

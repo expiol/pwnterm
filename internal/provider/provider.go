@@ -183,21 +183,21 @@ func All() []Spec {
 		},
 		{
 			ID: "bedrock", Name: "Amazon Bedrock", Category: CategoryGlobal,
-			APIProvider: "bedrock", BaseURL: "", DefaultModel: "claude-sonnet-4-20250514",
-			Models: []string{"claude-sonnet-4-20250514"}, KeyEnv: "AWS_ACCESS_KEY_ID", KeyOptional: true,
-			Description: "Amazon Bedrock (AWS credentials/ambient auth)",
+			APIProvider: "bedrock", BaseURL: "", DefaultModel: "anthropic.claude-sonnet-4-20250514-v1:0",
+			Models: []string{"anthropic.claude-sonnet-4-20250514-v1:0", "global.anthropic.claude-sonnet-4-20250514-v1:0"}, KeyEnv: "AWS_ACCESS_KEY_ID", KeyOptional: true,
+			Description: "Amazon Bedrock Anthropic Messages API (AWS SigV4/bearer, Messages API on bedrock-runtime)",
 		},
 		{
 			ID: "vertex", Name: "Google Vertex AI", Category: CategoryGlobal,
-			APIProvider: "vertex", BaseURL: "", DefaultModel: "claude-sonnet-4-20250514",
-			Models: []string{"claude-sonnet-4-20250514"}, KeyEnv: "GOOGLE_APPLICATION_CREDENTIALS", KeyOptional: true,
-			Description: "Google Vertex AI (GCP credentials/ambient auth)",
+			APIProvider: "vertex", BaseURL: "", DefaultModel: "claude-sonnet-4@20250514",
+			Models: []string{"claude-sonnet-4@20250514", "claude-sonnet-4-20250514"}, KeyEnv: "GOOGLE_APPLICATION_CREDENTIALS", KeyOptional: true,
+			Description: "Google Vertex AI Anthropic rawPredict/streamRawPredict (ADC or GOOGLE_ACCESS_TOKEN)",
 		},
 		{
 			ID: "foundry", Name: "Azure AI Foundry", Category: CategoryGlobal,
 			APIProvider: "foundry", BaseURL: "", DefaultModel: "claude-sonnet-4-20250514",
 			Models: []string{"claude-sonnet-4-20250514"}, KeyEnv: "ANTHROPIC_FOUNDRY_API_KEY", KeyOptional: true,
-			Description: "Azure AI Foundry Anthropic-compatible endpoint",
+			Description: "Azure AI Foundry Anthropic endpoint (API key or Entra ID bearer)",
 		},
 	}
 }
@@ -403,4 +403,75 @@ func EnvKey(raw string) string {
 		return spec.KeyEnv
 	}
 	return ""
+}
+
+// modelProviderPrefixes maps well-known bare model families to catalog
+// providers. It is deliberately conservative: ambiguous families (llama,
+// command-r, sonar, etc.) are left to endpoint/provider/key inference.
+var modelProviderPrefixes = []struct {
+	prefix string
+	id     string
+}{
+	{"gpt-", "openai"},
+	{"gpt4", "openai"},
+	{"chatgpt", "openai"},
+	{"o1", "openai"},
+	{"o3", "openai"},
+	{"o4", "openai"},
+	{"claude", "anthropic"},
+	{"gemini", "gemini"},
+	{"grok", "xai"},
+	{"mistral", "mistral"},
+	{"mixtral", "mistral"},
+	{"codestral", "mistral"},
+	{"deepseek", "deepseek"},
+	{"qwen", "dashscope"},
+	{"qwq", "dashscope"},
+	{"kimi", "moonshot"},
+	{"moonshot", "moonshot"},
+	{"glm", "zhipu"},
+	{"zhipu", "zhipu"},
+	{"chatglm", "zhipu"},
+	{"minimax", "minimax"},
+	{"baichuan", "baichuan"},
+}
+
+// ModelProvider infers a catalog provider from a bare model name (for example
+// gpt-4o-mini -> openai, claude-* -> anthropic, qwen* -> dashscope). It returns
+// false for ambiguous or unknown families so callers can fall back to endpoint,
+// environment or explicit provider selection instead of guessing wrong.
+func ModelProvider(model string) (Spec, bool) {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if lower == "" {
+		return Spec{}, false
+	}
+	// A prefixed model such as openai/gpt-4o-mini is handled by the explicit
+	// provider parser before this helper; leave generic names alone.
+	if strings.Contains(lower, "/") {
+		return Spec{}, false
+	}
+	for _, entry := range modelProviderPrefixes {
+		if strings.HasPrefix(lower, entry.prefix) {
+			if spec, ok := Lookup(entry.id); ok {
+				return spec, true
+			}
+		}
+	}
+	return Spec{}, false
+}
+
+// IsKnownProvider reports whether raw names a catalog provider or one of the
+// underlying API protocols understood by the client. Unknown values must be
+// rejected instead of silently falling back to a default provider.
+func IsKnownProvider(raw string) bool {
+	normalized := NormalizeID(raw)
+	if normalized == "" {
+		return false
+	}
+	switch normalized {
+	case "openai", "anthropic", "bedrock", "vertex", "foundry", "openrouter", "custom":
+		return true
+	}
+	_, ok := Lookup(normalized)
+	return ok
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/expiol/pwnterm/internal/contextbudget"
+	"github.com/expiol/pwnterm/internal/prompt"
 	"github.com/expiol/pwnterm/internal/provider"
 	"github.com/expiol/pwnterm/internal/settings"
 	"github.com/expiol/pwnterm/internal/storage"
@@ -109,6 +110,31 @@ var configSetCmd = &cobra.Command{
 			return err
 		}
 		changed := false
+		if cmd.Flags().Changed("provider") {
+			raw := strings.TrimSpace(cfgProvider)
+			if raw != "" && !provider.IsKnownProvider(raw) {
+				return fmt.Errorf("unknown provider %q; expected openai, anthropic, bedrock, vertex, foundry or a catalog provider ID", raw)
+			}
+		}
+		if cmd.Flags().Changed("prompt-style") {
+			raw := strings.ToLower(strings.TrimSpace(cfgPromptStyle))
+			if raw != "" && raw != "auto" && prompt.NormalizeStyle(raw) == prompt.StyleAuto {
+				return fmt.Errorf("unknown prompt style %q; expected auto, aggressive, relaxed or guarded", cfgPromptStyle)
+			}
+		}
+		if cmd.Flags().Changed("workflow") {
+			raw := strings.ToLower(strings.TrimSpace(cfgWorkflow))
+			if _, ok := prompt.WorkflowModes[raw]; !ok {
+				return fmt.Errorf("unknown workflow %q; expected attack, recon, audit, analysis or report", cfgWorkflow)
+			}
+		}
+		if cmd.Flags().Changed("permission-mode") {
+			switch strings.ToLower(strings.TrimSpace(cfgPermission)) {
+			case "default", "acceptedits", "accept-edits", "bypasspermissions", "bypass-permissions", "yolo", "dontask", "dont-ask", "plan":
+			default:
+				return fmt.Errorf("unknown permission mode %q; expected default, acceptEdits, bypassPermissions, plan or dontAsk", cfgPermission)
+			}
+		}
 
 		if cmd.Flags().Changed("prompt-style") {
 			cfg.PromptStyle = strings.ToLower(strings.TrimSpace(cfgPromptStyle))
