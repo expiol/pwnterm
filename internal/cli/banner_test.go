@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/expiol/pwnterm/internal/constants"
 )
 
 var testANSIPattern = regexp.MustCompile(`\x1b\[[0-9;]*m`)
@@ -32,7 +34,7 @@ func newBannerTestApp(t *testing.T, baseURL string) *App {
 		PromptStyle: "guarded",
 		Workflow:    "recon",
 		PrintMode:   true,
-	}, "1.1.6")
+	}, constants.Version)
 	if err := app.Initialize(); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
@@ -56,7 +58,7 @@ func TestBannerIsCompactAndMovesNoiseToStatus(t *testing.T) {
 	app := newBannerTestApp(t, "https://api.openai.com/v1")
 	out := renderPlainBanner(t, app)
 
-	for _, want := range []string{"PwnTerm v1.1.6", "gpt-4o · openai · guarded · recon", "context", "tokens", "▰", "scope", "auto", "/ commands · /help"} {
+	for _, want := range []string{"PwnTerm v" + constants.Version, "gpt-4o · openai · guarded · recon", "context", "tokens", "▰", "scope", "auto", "/ commands · /help"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("compact banner missing %q:\n%s", want, out)
 		}
@@ -94,7 +96,7 @@ func TestBannerFitsNarrowTerminal(t *testing.T) {
 	t.Setenv("COLUMNS", "40")
 	app := newBannerTestApp(t, "http://127.0.0.1:18080/v1")
 	out := renderPlainBanner(t, app)
-	if !strings.Contains(out, "PwnTerm v1.1.6") || !strings.Contains(out, "gpt-4o") {
+	if !strings.Contains(out, "PwnTerm v"+constants.Version) || !strings.Contains(out, "gpt-4o") {
 		t.Fatalf("narrow banner lost key identity:\n%s", out)
 	}
 	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
@@ -106,9 +108,9 @@ func TestBannerFitsNarrowTerminal(t *testing.T) {
 
 func TestStartupAnimationFramesAndDisableGates(t *testing.T) {
 	var buf bytes.Buffer
-	playStartupAnimation(&buf, "1.1.6", 80, true, func(time.Duration) {})
+	playStartupAnimation(&buf, constants.Version, 80, true, func(time.Duration) {})
 	out := buf.String()
-	if !strings.Contains(stripTestANSI(out), "PWNTERM") || !strings.Contains(stripTestANSI(out), "v1.1.6") || !strings.Contains(out, "\x1b[38;5;51m") {
+	if !strings.Contains(stripTestANSI(out), "PWNTERM") || !strings.Contains(stripTestANSI(out), "v"+constants.Version) || !strings.Contains(out, "\x1b[38;5;51m") {
 		t.Fatalf("startup animation missing wordmark/gradient: %q", out)
 	}
 	if !strings.HasSuffix(out, "\r\x1b[2K") {
@@ -119,7 +121,7 @@ func TestStartupAnimationFramesAndDisableGates(t *testing.T) {
 	}
 
 	var plain bytes.Buffer
-	playStartupAnimation(&plain, "1.1.6", 80, false, func(time.Duration) {})
+	playStartupAnimation(&plain, constants.Version, 80, false, func(time.Duration) {})
 	if plain.Len() != 0 {
 		t.Fatalf("no-color animation should be skipped, got %q", plain.String())
 	}

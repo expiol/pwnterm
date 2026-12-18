@@ -3,9 +3,15 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/storage"
+)
+
+var (
+	promptHistoryRuntimeTokenRE = regexp.MustCompile(`pwn_rt_[0-9A-Za-z_-]{8,}`)
+	promptHistoryMasterTokenRE  = regexp.MustCompile(`\bap_[0-9A-Za-z_-]{16,}`)
 )
 
 const (
@@ -52,14 +58,26 @@ func (a *App) loadPromptHistory(path string) {
 	a.lineHistory = history
 }
 
+// redactPromptHistoryLine removes credential material before a line is written
+// to the plain-text history file. Inline API-key flags are dropped entirely
+// (existing behavior); hub runtime/master tokens embedded in commands such as
+// `/remote connect <url> <token>` are replaced so a pasted token is not kept
+// on disk or recalled by Up-arrow.
+func redactPromptHistoryLine(line string) string {
+	line = promptHistoryRuntimeTokenRE.ReplaceAllString(line, "pwn_rt_[redacted]")
+	line = promptHistoryMasterTokenRE.ReplaceAllString(line, "ap_[redacted]")
+	return line
+}
+
 // recordPromptHistory appends one submitted line with 0600 permissions. Lines
-// carrying inline API keys are skipped so credentials are never persisted in
-// the plain-text history file.
+// carrying inline API keys are skipped, and hub tokens are redacted so
+// credentials are never persisted in the plain-text history file.
 func (a *App) recordPromptHistory(line string) {
 	line = strings.TrimSpace(line)
 	if line == "" || strings.Contains(line, "--api-key") || strings.Contains(line, "--api_key") || strings.Contains(line, "api_key=") {
 		return
 	}
+	line = redactPromptHistoryLine(line)
 	layout := storage.Current()
 	path := layout.PromptHistoryFile
 	if strings.TrimSpace(path) == "" {

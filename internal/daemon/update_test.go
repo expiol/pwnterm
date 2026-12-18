@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"github.com/expiol/pwnterm/internal/constants"
 )
 
 func getUpdateStatus(t *testing.T, baseURL, token string) updateCheckResponse {
@@ -58,7 +60,7 @@ func TestUpdateEndpointReportsCachedRelease(t *testing.T) {
 
 	srv, _, _ := newRuntimeWSTestServer(t)
 	first := getUpdateStatus(t, srv.URL(), srv.AuthToken())
-	if first.CurrentVersion != "1.1.6" || first.LatestVersion != "9.9.9" || !first.UpdateAvailable {
+	if first.CurrentVersion != constants.Version || first.LatestVersion != "9.9.9" || !first.UpdateAvailable {
 		t.Fatalf("first update status = %+v", first)
 	}
 	if first.URL != "https://example.test/releases/v9.9.9" || first.Error != "" || first.Disabled {
@@ -110,7 +112,7 @@ func TestUpdateEndpointReportsErrorWithoutFailing(t *testing.T) {
 	if status.UpdateAvailable || status.Error == "" {
 		t.Fatalf("error update status = %+v", status)
 	}
-	if status.CurrentVersion != "1.1.6" {
+	if status.CurrentVersion != constants.Version {
 		t.Fatalf("error status current version = %q", status.CurrentVersion)
 	}
 }
