@@ -1,0 +1,7 @@
+# Default owners for all files. Reviews are requested automatically on pull requests.
+* @expiol
+
+# Security- and release-sensitive paths
+/SECURITY.md @expiol
+/.github/ @expiol
+/scripts/ @expiol
