@@ -9,6 +9,12 @@ import (
 	"github.com/expiol/pwnterm/internal/types"
 )
 
+// CanBackground reports whether the active foreground run (Bash or Agent) can
+// currently be moved to the background with Ctrl+B.
+func (a *App) CanBackground() bool {
+	return a != nil && a.queryEngine != nil && a.queryEngine.CanBackground()
+}
+
 // backgroundTasksLabel returns a compact footer indicator when background
 // tasks are still running; empty when none are active.
 func (a *App) backgroundTasksLabel() string {

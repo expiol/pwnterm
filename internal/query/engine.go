@@ -72,9 +72,17 @@ type QueryEngineConfig struct {
 	TaskContextFunc func() PromptTaskContext
 	// CatalogSummary is a compact listing of embedded tool adapter categories.
 	CatalogSummary string
-	// DynamicSections, when non-nil, is invoked on every turn to append live
-	// world-graph situation boards and domain playbooks to the system prompt.
+	// DynamicSections, when non-nil, is invoked on every turn to append
+	// relatively stable runtime guidance (language, egress proxy status) to the
+	// system prompt.
 	DynamicSections func() []string
+	// ContextSections, when non-nil, is invoked on every turn and appended to
+	// the tail of the request messages instead of the system prompt. Use this
+	// for live world-graph boards and playbooks that change whenever assets,
+	// hypotheses, traffic or findings update: keeping them at the tail preserves
+	// the stable system+tools+history prefix so provider prompt caches keep
+	// hitting across turns.
+	ContextSections func() []string
 	// SkillSections, when non-nil, is invoked with the latest operator prompt
 	// to append the progressive skill catalog and any trigger-matched
 	// auto-loaded SKILL.md to the system prompt.
@@ -620,17 +628,29 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// Get the model to use
 		model := e.getModel()
 
-		// Create API request
+		// Create API request. Volatile runtime context (the live situation board
+		// and domain playbooks) is appended to the tail of the request messages,
+		// never to the system prompt: the system+tools+history prefix stays
+		// byte-identical across turns so DeepSeek/OpenAI/Anthropic prefix caches
+		// keep hitting while assets/hypotheses/traffic change between turns.
+		contextText := e.runtimeContextText()
 		req := api.MessageRequest{
 			Model:     model,
 			MaxTokens: 8192,
-			Messages:  e.convertMessagesForAPI(),
+			Messages:  appendTailContext(e.convertMessagesForAPI(), contextText),
 			System:    systemPrompt,
 			Tools:     tools,
 		}
 		requestMessages := e.snapshotMessages()
+		estimateMessages := requestMessages
+		if contextText != "" {
+			estimateMessages = append(append([]types.Message(nil), requestMessages...), types.Message{
+				Role:    "user",
+				Content: mustMarshalJSON([]api.ContentBlock{{Type: "text", Text: contextText}}),
+			})
+		}
 		requestEstimator := e.tokenEstimator()
-		requestEstimate := requestEstimator.EstimateRequest(systemPrompt, tools, requestMessages)
+		requestEstimate := requestEstimator.EstimateRequest(systemPrompt, tools, estimateMessages)
 		requestBudget := e.budget()
 
 		// Configure thinking if enabled
@@ -747,7 +767,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// then store the prefix estimate under the calibrated profile.
 		responseEstimator := e.tokenEstimator()
 		calibrationKey, _ := e.baseTokenEstimator()
-		estimatedPrompt := responseEstimator.EstimateRequest(systemPrompt, tools, requestMessages).TotalTokens
+		estimatedPrompt := responseEstimator.EstimateRequest(systemPrompt, tools, estimateMessages).TotalTokens
 		e.updateTokenCalibration(calibrationKey, response.Usage.PromptTokenCount(), estimatedPrompt)
 		responseEstimator = e.tokenEstimator()
 		responsePrefixTokens := responseEstimator.EstimateText(systemPrompt) + responseEstimator.EstimateTools(tools) + responseEstimator.requestOverhead()
@@ -1050,6 +1070,41 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	return result
 }
 
+// runtimeContextText joins the per-turn live runtime context sections.
+func (e *QueryEngine) runtimeContextText() string {
+	if e.config.ContextSections == nil {
+		return ""
+	}
+	sections := e.config.ContextSections()
+	cleaned := make([]string, 0, len(sections))
+	for _, section := range sections {
+		if trimmed := strings.TrimSpace(section); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	return strings.Join(cleaned, "\n\n")
+}
+
+// appendTailContext appends volatile runtime context to the tail of a request's
+// message list without mutating the persisted history. When the last message is
+// already a user turn (including Anthropic tool_result turns), the context is
+// added as a trailing text block in that message; otherwise a new user message
+// is appended. This keeps the context at the very end of the cached prefix.
+func appendTailContext(messages []api.Message, contextText string) []api.Message {
+	contextText = strings.TrimSpace(contextText)
+	if contextText == "" {
+		return messages
+	}
+	block := api.ContentBlock{Type: "text", Text: contextText}
+	out := append([]api.Message(nil), messages...)
+	if n := len(out); n > 0 && strings.EqualFold(strings.TrimSpace(out[n-1].Role), "user") {
+		content := append([]api.ContentBlock(nil), out[n-1].Content...)
+		out[n-1] = api.Message{Role: out[n-1].Role, Content: append(content, block)}
+		return out
+	}
+	return append(out, api.Message{Role: "user", Content: []api.ContentBlock{block}})
+}
+
 // runtimeSections returns the runtime guidance sections (plan mode) for the
 // current app state.
 func (e *QueryEngine) runtimeSections() []string {
@@ -1264,6 +1319,12 @@ func (e *QueryEngine) Interrupt() {
 // to the background. It returns false when no backgroundable command is active.
 func (e *QueryEngine) RequestBackground() bool {
 	return e.background.RequestBackground()
+}
+
+// CanBackground reports whether a foreground Bash command or sub-agent is
+// currently running with background detach armed.
+func (e *QueryEngine) CanBackground() bool {
+	return e.background.CanBackground()
 }
 
 // RunToCompletion submits a prompt, drains the query loop, and returns the

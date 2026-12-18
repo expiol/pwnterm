@@ -351,6 +351,11 @@ type lineEditor struct {
 	busyStatus     string
 	busyDetail     string
 	liveStreamLine string
+	// backgroundable is true while a foreground Bash command or sub-agent is
+	// armed for Ctrl+B detach, so the UI can show a contextual hint next to the
+	// running operation (Claude Code-style) instead of advertising Ctrl+B for
+	// non-backgroundable work.
+	backgroundable bool
 	queued         []string
 	flashNotice    string
 	flashUntil     time.Time
@@ -963,6 +968,16 @@ func (e *lineEditor) render() {
 		}
 		b.WriteString(e.formatBusyBanner() + "\r\n")
 		headerLines++
+		if e.backgroundable {
+			// Claude Code-style contextual hint directly under the running
+			// command/sub-agent: only shown while Ctrl+B would actually detach it.
+			hint := "  ↳ Ctrl+B to run in background · Esc to interrupt"
+			if e.width > 4 {
+				hint = truncateRunes(hint, e.width-2)
+			}
+			b.WriteString(e.style(ansiCyan+ansiBold, hint) + "\r\n")
+			headerLines++
+		}
 	}
 
 	if !e.busy && strings.TrimSpace(e.bgStatus) != "" {
@@ -1068,7 +1083,10 @@ func (e *lineEditor) render() {
 	if footer == "" {
 		if e.busy {
 			frame := spinnerFrames[e.busyFrame%len(spinnerFrames)]
-			footer = fmt.Sprintf("%s Working… · Enter queue · Esc interrupt · Ctrl+B background", frame)
+			footer = fmt.Sprintf("%s Working… · Enter queue · Esc interrupt", frame)
+			if e.backgroundable {
+				footer += " · Ctrl+B background"
+			}
 			if len(e.queued) > 0 {
 				footer += fmt.Sprintf(" · %d queued · Alt+Up restore", len(e.queued))
 			}

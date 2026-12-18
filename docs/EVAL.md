@@ -1,8 +1,29 @@
-# Prompt / Tool-Loading, Token Accounting & TUI Evaluation — v1.2.0
+# Prompt / Tool-Loading, Token Accounting & TUI Evaluation — v1.2.1
 
 Date: 2026-12-17 (HST)
 Model: DeepSeek `deepseek-flash` (real provider) + a zero-cost local mock for deterministic footprint/compaction measurement.
-Artifacts: [`docs/eval/pwnterm-1.2.0-deepseek.json`](eval/pwnterm-1.2.0-deepseek.json), [`docs/eval/pwnterm-1.2.0-footprint.json`](eval/pwnterm-1.2.0-footprint.json), [`docs/eval/pwnterm-1.1.6-deepseek.json`](eval/pwnterm-1.1.6-deepseek.json), [`docs/eval/pwnterm-1.1.5-deepseek.json`](eval/pwnterm-1.1.5-deepseek.json), [`docs/eval/pwnterm-1.1.4-deepseek.json`](eval/pwnterm-1.1.4-deepseek.json), [`docs/eval/pwnterm-1.1.3-baseline-deepseek.json`](eval/pwnterm-1.1.3-baseline-deepseek.json), [`scripts/eval/run_e2e.py`](../scripts/eval/run_e2e.py).
+Artifacts: [`docs/eval/pwnterm-1.2.1-deepseek.json`](eval/pwnterm-1.2.1-deepseek.json), [`docs/eval/pwnterm-1.2.0-deepseek.json`](eval/pwnterm-1.2.0-deepseek.json), [`docs/eval/pwnterm-1.2.0-footprint.json`](eval/pwnterm-1.2.0-footprint.json), [`docs/eval/pwnterm-1.1.6-deepseek.json`](eval/pwnterm-1.1.6-deepseek.json), [`docs/eval/pwnterm-1.1.5-deepseek.json`](eval/pwnterm-1.1.5-deepseek.json), [`docs/eval/pwnterm-1.1.4-deepseek.json`](eval/pwnterm-1.1.4-deepseek.json), [`docs/eval/pwnterm-1.1.3-baseline-deepseek.json`](eval/pwnterm-1.1.3-baseline-deepseek.json), [`scripts/eval/run_e2e.py`](../scripts/eval/run_e2e.py).
+
+## What changed in 1.2.1
+
+- **Contextual Ctrl+B hint** — while a foreground Bash command or sub-agent is armed for detach, the busy area renders `↳ Ctrl+B to run in background · Esc to interrupt` directly under the running operation (Claude Code-style). The footer only advertises `Ctrl+B background` when Ctrl+B is actionable; it is omitted for thinking/read/other non-backgroundable tools.
+- **Prompt-cache-friendly volatile context** — the Live Situation Board and active playbooks (`dynamicContextSections`) moved out of the system prompt into a per-request tail block (`QueryEngineConfig.ContextSections`), never persisted into history. Previously every asset/hypothesis/traffic/finding mutation changed the system prompt at the very start of the request, invalidating DeepSeek's prefix cache for the whole session; now system+tools+history stay byte-identical and only the tail changes. Trace hashes (`system_sha256`, `tools_sha256`, `prefix_sha256`) remain stable while the board changes, guarded by `internal/query/context_cache_test.go`.
+- **Measured effect** (real DeepSeek, same fixtures): task-bound session cache-hit rate rose from **13.6% → 44.3%** (progressive) and **31.1% → 72.5%** (BOLA); once the initial task bind and ToolSearch tool loads settle, per-turn hits are ~89–96% (v1.2.1 run: progressive `11.9 → 11.5 → 48.8 → 92.8%`, BOLA `11.8 → 11.1 → 94.3 → 93.8 → 93.1 → 88.7 → 92.8%`). A dedicated probe measured BOLA 85.2% session (89.9–96.1% per turn) and progressive 61.0% session (81.0–94.8% per turn). The unbound file loop is unchanged at ~98% per-turn after its first request.
+- **What still misses by design**: the first request of a new prefix; the one-time task-bind system change; each `ToolSearch` tool-schema change; and any session/system change (model/workflow/prompt mode/compaction). All are visible in the trace via changing `system_sha256`/`tools_sha256`; the session-level footer ratio is cumulative and includes these cold requests.
+
+## 1. v1.2.1 real-provider run (cache/UX patch)
+
+Each scenario ran with the v1.2.1 candidate and a temporary `PWNTERM_HOME` copied from the operator config; all scenarios passed. Cost is populated for DeepSeek.
+
+| Scenario | Prompt tokens | Cache read | Cache hit rate | Output | Turns | Wall | Cost (USD) | Pass |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| Footprint (mock) | 100 | 0 | 0.0% | 5 | 0 | 47 ms | $0 | ✅ |
+| Basic (single turn) | 9,638 | 1,152 | 12.0% | 2 | 0 | 415 ms | $0.00237 | ✅ |
+| File loop | 29,859 | 20,992 | 70.3% | 462 | 2 | 3,168 ms | $0.00437 | ✅ |
+| Progressive engagement | 45,993 | 20,352 | 44.3% | 1,159 | 3 | 5,056 ms | $0.00962 | ✅ |
+| Local BOLA workflow | 86,192 | 62,464 | 72.5% | 3,286 | 6 | 16,027 ms | $0.01439 | ✅ |
+
+All functional checks passed (basic `OK`; file exact `ALPHA-42`; progressive task/asset/finding; BOLA task, identities, traffic, finding). First-request hit rates are ~11–12% (provider warm prefix) and are included in the cumulative session ratio; after the initial task-bind and tool-set changes, per-turn hits reach 89–96%. The v1.2.0 baseline directly below shows the same fixtures before the tail-context fix (progressive 13.6%, BOLA 31.1%).
 
 ## What changed in 1.2.0
 
@@ -12,7 +33,7 @@ Artifacts: [`docs/eval/pwnterm-1.2.0-deepseek.json`](eval/pwnterm-1.2.0-deepseek
 - **P2 engineering**: self-verifying evidence ZIP (`traffic.json`, evidence/identities/hypotheses, artifact blobs, `manifest.json` SHA-256 table and `sha256sums.txt`; `/report zip`); sorted transactional self-healing SQLite migrations, cascade task deletion with blob cleanup, 0600/0700 database permissions, `pwnterm backup` (`VACUUM INTO` + integrity check) and `pwnterm prune`; `--debug`/`PWNTERM_LOG_FILE` redacted API logs and traces, reasoning-token propagation, DeepSeek/regional pricing and populated `total_cost_usd`; MIT license/security/contribution governance; release workflow version/tag/dispatch hardening; Web UI typecheck/vitest/build CI and untracked buildinfo; Hub auto-connect via remotely minted revocable `pwn_rt_` runtime tokens (master token stays server-side); builtin skill-reference/schema contract tests.
 - **Prompt footprint**: the added background-task guidance raises the base prompt from v1.1.6's 7,849 chars / 25,462 B tool schema to **9,497 chars / 28,711 B** while keeping the same **14 resident tools** and a 38,664 B first request body. The deferred task/session tools remain outside the resident set.
 
-## 1. v1.2.0 real-provider run
+## v1.2.0 baseline: real-provider run
 
 Each scenario ran with the v1.2.0 binary and a temporary `PWNTERM_HOME` copied from the operator config; all resolved the auto DeepSeek window (`1,048,576`, auto-compact at `1,032,192`). All scenarios passed. Cost is now populated for DeepSeek (previously $0.00 for unpriced models).
 
@@ -31,7 +52,7 @@ Per-turn cache-hit rates (from the trace; `cacheRead / prompt_tokens`):
 
 First-request prompt estimates were +3.5% to +3.8% above actual provider usage; calibrated last-request estimates were within −0.6% to −1.8% (basic is a single uncalibrated request). All checks passed: basic `OK`; file `eval_note.txt` exact match; progressive task/asset/finding recorded; BOLA task, two identities, three traffic pairs and a finding recorded. Absolute trajectories vary stochastically between runs; the deterministic footprint and hard security/reliability contract tests below are the stable regression signals.
 
-## 2. v1.2.0 deterministic and security checks
+## v1.2.0 baseline: deterministic and security checks
 
 - **Footprint** (`run_e2e.py --scenarios footprint`): 14 resident tools, tool schema 28,711 B, system prompt 9,497 chars, first request body 38,664 B; `background_guidance=true`, `task_tools_deferred=true`. Compared with v1.1.6 (+3,249 B schema / +1,648 chars), the increase is the explicit long-running-work/background-task contract; the resident tool count is unchanged.
 - **Public Go suite**: `go test ./... -count=1`, `go test ./... -count=1 -race`, `make lint` (golangci-lint v2.12.2, 0 issues), `make eval`, `make check`.
@@ -183,8 +204,8 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios footprint
 
 # Real-provider eval (consumes API tokens; reads config via a temp home, never prints keys)
 python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
-  --config ~/.pwnterm/config.json --label v1.2.0 \
-  --out /tmp/pwnterm-eval-1.2.0.json
+  --config ~/.pwnterm/config.json --label v1.2.1 \
+  --out /tmp/pwnterm-eval-1.2.1.json
 
 # Evidence bundle, database backup and retention commands
 pwnterm report bundle <task-id> --out evidence.zip

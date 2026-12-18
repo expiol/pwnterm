@@ -33,9 +33,15 @@
 6. **Progressive tool loading & prompt-cache telemetry.** Only a small resident
    core toolset is sent on every turn; workspace, session, plan and MCP tools are
    discovered and activated on demand through `ToolSearch` (Claude Code-style).
-   Tool schemas are deterministically sorted for stable prompt prefixes, and
+   Tool schemas are deterministically sorted for stable prompt prefixes.
+   Volatile runtime context (the Live Situation Board, active domain playbooks)
+   is appended to the **tail of the request messages** via
+   `QueryEngineConfig.ContextSections` rather than the system prompt, so
+   asset/hypothesis/traffic/finding mutations between turns do not invalidate
+   the stable system+tools+history prefix that provider prompt caches match.
    `--debug` / `PWNTERM_TRACE_FILE` emit privacy-preserving request metrics
-   (tool count/schema bytes, prefix fingerprints, latency and cache-hit tokens).
+   (tool count/schema bytes, system/tools/prefix fingerprints, latency and
+   cache-hit tokens) so prefix stability can be verified from traces.
 
 ## Open-source references
 
@@ -315,9 +321,12 @@ contract:
     name engagement tasks: `/jobs`, `/jobs output <id>`, `/jobs kill <id>`.
     Running background tasks add `⚙ N bg · /jobs` to the footer, and while the
     agent is idle a Grok-style `◎ N background task still running · /jobs` cue
-    renders above the composer. The busy footer advertises
-    `Esc interrupt · Ctrl+B background` (full-word hint) so long foreground runs
-    are discoverable; start/completion notices land above the composer.
+    renders above the composer. While a foreground Bash command or sub-agent is
+    armed for detach, the busy area shows a Claude Code-style contextual line
+    directly under the running operation — `↳ Ctrl+B to run in background ·
+    Esc to interrupt` — and the footer adds `Ctrl+B background`; the hint is
+    omitted for non-backgroundable work (thinking, reads, other tools) so it is
+    never misleading. Start/completion notices land above the composer.
   - Design references consulted for this UX: Claude Code interactive mode /
     tools reference (Ctrl+B background, background time limits, TaskOutput wait
     semantics), Claude Agent SDK tool descriptions, public Claude Code-style
@@ -349,7 +358,9 @@ dynamically pruned per task-binding and workflow posture (`FilterToolsForSession
 2. `cli.App.rebuildEngine` registers the canonical tool set plus host tools:
    task manager, sub-agent runner, ask-user, plan controller, catalog tools,
    workspace tools and skill tool.
-3. `query.QueryEngine` loops: build system prompt from `internal/prompt`, call
+3. `query.QueryEngine` loops: build system prompt from `internal/prompt`
+   (static prompt + rarely-changing runtime sections), attach the per-request
+   live runtime context (situation board/playbooks) to the message tail, call
    the model, execute tool calls through `services.ToolExecutionService`,
    append results, evaluate stop hooks, repeat until completion or `MaxTurns`.
 4. Workspace tools write assets/findings/facts/intents and record activity;

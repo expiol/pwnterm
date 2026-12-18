@@ -623,7 +623,8 @@ func (a *App) rebuildEngine() error {
 		UserSpecifiedModel:   a.effective.Model,
 		ModelTargets:         a.buildModelTargets(),
 		RetryPolicy:          a.retryPolicy(),
-		DynamicSections:      a.dynamicPromptSections,
+		DynamicSections:      a.staticPromptSections,
+		ContextSections:      a.dynamicContextSections,
 		SkillSections:        tools.SkillPromptSections,
 		Streaming:            true,
 		OnTrace:              a.recordTrace,
@@ -681,7 +682,9 @@ func (a *App) installedTools() []string {
 	return a.catalog.InstalledNames()
 }
 
-func (a *App) dynamicPromptSections() []string {
+// staticPromptSections returns sections that belong in the system prompt and
+// rarely change during a session (language preference, egress proxy mode).
+func (a *App) staticPromptSections() []string {
 	var sections []string
 	if a.settings != nil && strings.TrimSpace(a.settings.Language) != "" {
 		sections = append(sections, fmt.Sprintf("# Language\nAlways respond in %s. Keep technical identifiers and commands in their original form.", strings.TrimSpace(a.settings.Language)))
@@ -693,21 +696,29 @@ func (a *App) dynamicPromptSections() []string {
 			sections = append(sections, fmt.Sprintf("# Outbound Egress Proxy Status: PINNED\nAll tool and target network traffic routes strictly through `%s` (fail-closed kill-switch armed, remote DNS enabled, include_llm=%v).", up.URL, up.IncludeLLM))
 		}
 	}
+	return sections
+}
+
+// dynamicContextSections returns live world-graph context (the situation board
+// and active playbooks). It is sent at the tail of each request, not in the
+// system prompt, because every asset/hypothesis/traffic/finding mutation would
+// otherwise invalidate the provider prompt-cache prefix for the whole session.
+func (a *App) dynamicContextSections() []string {
 	a.taskMu.RLock()
 	current := a.task
 	a.taskMu.RUnlock()
 	if current == nil || a.platform == nil {
-		return sections
+		return nil
 	}
 	board, err := a.platform.Store().BuildSituationBoard(context.Background(), current.ID)
 	if err != nil {
-		return sections
+		return nil
 	}
 	proxyURL := ""
 	if a.egressGateway != nil {
 		proxyURL = a.egressGateway.HTTPProxyURL()
 	}
-	sections = append(sections, orchestrator.RenderBoardForPrompt(board, proxyURL))
+	sections := []string{orchestrator.RenderBoardForPrompt(board, proxyURL)}
 	if a.pluginRegistry != nil {
 		for _, pack := range a.pluginRegistry.SelectActivePacks(a.settings.Workflow, board) {
 			if strings.TrimSpace(pack.Playbook) != "" {

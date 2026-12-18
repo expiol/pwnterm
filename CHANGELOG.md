@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [1.2.1] - 2026-12
+
+### Fixed
+
+- **Contextual Ctrl+B guidance** — while a foreground Bash command or sub-agent is armed for background detach, the busy area now shows a Claude Code-style line directly under the running operation: `↳ Ctrl+B to run in background · Esc to interrupt`. The footer only advertises `Ctrl+B background` when Ctrl+B is actually actionable; it is no longer shown for thinking/read/non-backgroundable tools. Non-TUI `--repl`/`-p` modes remain cooked input and cannot receive raw Ctrl+B.
+- **Prompt-cache prefix stability** — volatile runtime context (Live Situation Board, active playbooks) moved out of the system prompt into a per-request tail block (`QueryEngineConfig.ContextSections`), never persisted into conversation history. Because system+tools+history now stay byte-identical while assets/hypotheses/traffic/findings change, DeepSeek prompt-cache hits on task-bound sessions rise substantially: v1.2.1 real-provider eval shows progressive `13.6% → 44.3%` session cache hit rate, BOLA `31.1% → 72.5%`, with stabilized turns at ~89–96% (a dedicated probe measured BOLA 85.2% and progressive 61.0%). First requests, the initial task-bind system change, and ToolSearch tool-schema loads still miss by design; the fix is covered by `internal/query/context_cache_test.go` asserting stable system/tools/prefix hashes across changing board content.
+
+### Added
+
+- Regression tests for the tail-context cache contract (`context_cache_test.go`) and contextual background hint rendering (`background_hint_test.go` + TUI integration assertion).
+- `docs/EVAL.md` v1.2.1 real-provider cache/UX run and archived artifact `docs/eval/pwnterm-1.2.1-deepseek.json`.
+
 ## [1.2.0] - 2026-12
 
 This release focuses on P0 security hardening, P1 reliability fixes for providers/MCP/sessions/egress, and first-class background tasks. Several defaults are intentionally stricter; see **Upgrade notes** below.

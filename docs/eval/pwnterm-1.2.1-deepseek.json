@@ -1,0 +1,460 @@
+{
+  "label": "v1.2.1-cachefix",
+  "binary": "/tmp/pwnterm-cachefix",
+  "scenarios": [
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 47,
+      "duration_ms": 6,
+      "duration_api_ms": 3,
+      "num_turns": 0,
+      "prompt_tokens": 100,
+      "uncached_input_tokens": 100,
+      "cache_hit_rate": 0.0,
+      "input_tokens": 100,
+      "output_tokens": 5,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0,
+      "tool_results": [],
+      "assistant_text": "OK",
+      "result_text": "",
+      "trace": {
+        "requests": 1,
+        "responses": 1,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 28413,
+        "first_system_chars": 9511,
+        "max_tool_count": 14,
+        "prefix_hashes": [
+          "446515eaa29eca21"
+        ],
+        "token_profiles": [
+          "local"
+        ],
+        "context_window_tokens": 32768,
+        "context_limit_tokens": 24576,
+        "first_estimated_prompt_tokens": 10762,
+        "last_estimated_prompt_tokens": 10762,
+        "estimated_prompt_tokens": [
+          10762
+        ],
+        "first_token_scale": 1,
+        "token_scales": [
+          1
+        ],
+        "response_context_tokens": [
+          105
+        ],
+        "response_prompt_tokens": [
+          100
+        ],
+        "response_cache_read_tokens": [
+          null
+        ],
+        "response_cache_hit_rates": [
+          0.0
+        ]
+      },
+      "stderr_tail": "",
+      "footprint": {
+        "body_bytes": 38664,
+        "system_chars": 9497,
+        "tool_count": 14,
+        "tool_schema_bytes": 28711,
+        "tool_names": [
+          "Agent",
+          "AskUserQuestion",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "Read",
+          "Skill",
+          "TodoWrite",
+          "ToolSearch",
+          "WebFetch",
+          "Write",
+          "configure_engagement",
+          "configure_runtime"
+        ],
+        "background_guidance": true,
+        "task_tools_deferred": true
+      },
+      "checks": {
+        "result_success": true,
+        "request_captured": true
+      },
+      "toolsearch_resident": true,
+      "success": true,
+      "scenario": "footprint",
+      "label": "v1.2.1-cachefix"
+    },
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 415,
+      "duration_ms": 397,
+      "duration_api_ms": 395,
+      "num_turns": 0,
+      "prompt_tokens": 9638,
+      "uncached_input_tokens": 8486,
+      "cache_hit_rate": 12.0,
+      "input_tokens": 9638,
+      "output_tokens": 2,
+      "cache_read_input_tokens": 1152,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0.00237406,
+      "tool_results": [],
+      "assistant_text": "OK",
+      "result_text": "",
+      "trace": {
+        "requests": 1,
+        "responses": 1,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 28413,
+        "first_system_chars": 9432,
+        "max_tool_count": 14,
+        "prefix_hashes": [
+          "c7c77447e7d61079"
+        ],
+        "token_profiles": [
+          "deepseek"
+        ],
+        "context_window_tokens": 1048576,
+        "context_limit_tokens": 1032192,
+        "first_estimated_prompt_tokens": 9983,
+        "last_estimated_prompt_tokens": 9983,
+        "estimated_prompt_tokens": [
+          9983
+        ],
+        "first_token_scale": 1,
+        "token_scales": [
+          1
+        ],
+        "response_context_tokens": [
+          9640
+        ],
+        "response_prompt_tokens": [
+          9638
+        ],
+        "response_cache_read_tokens": [
+          1152
+        ],
+        "response_cache_hit_rates": [
+          12.0
+        ]
+      },
+      "stderr_tail": "",
+      "checks": {
+        "result_success": true,
+        "ok_in_output": true
+      },
+      "success": true,
+      "scenario": "basic",
+      "label": "v1.2.1-cachefix"
+    },
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 3168,
+      "duration_ms": 3146,
+      "duration_api_ms": 3111,
+      "num_turns": 2,
+      "prompt_tokens": 29859,
+      "uncached_input_tokens": 8867,
+      "cache_hit_rate": 70.3,
+      "input_tokens": 29859,
+      "output_tokens": 462,
+      "cache_read_input_tokens": 20992,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0.00437173,
+      "tool_results": [
+        "Bash",
+        "Read"
+      ],
+      "assistant_text": "Created and verified: 8 bytes, no trailing newline (`od -c` shows only `A L P H A - 4 2`).\n\nExact contents:\n\n```\nALPHA-42\n```",
+      "result_text": "",
+      "trace": {
+        "requests": 3,
+        "responses": 3,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 28413,
+        "first_system_chars": 9430,
+        "max_tool_count": 14,
+        "prefix_hashes": [
+          "63bc7dae9b7eda4b"
+        ],
+        "token_profiles": [
+          "deepseek"
+        ],
+        "context_window_tokens": 1048576,
+        "context_limit_tokens": 1032192,
+        "first_estimated_prompt_tokens": 10019,
+        "last_estimated_prompt_tokens": 10071,
+        "estimated_prompt_tokens": [
+          10019,
+          9954,
+          10071
+        ],
+        "first_token_scale": 1,
+        "token_scales": [
+          1,
+          0.9651661842499252,
+          0.9694325407002966
+        ],
+        "response_context_tokens": [
+          10002,
+          10127,
+          10192
+        ],
+        "response_prompt_tokens": [
+          9670,
+          10042,
+          10147
+        ],
+        "response_cache_read_tokens": [
+          1152,
+          9856,
+          9984
+        ],
+        "response_cache_hit_rates": [
+          11.9,
+          98.1,
+          98.4
+        ]
+      },
+      "stderr_tail": "",
+      "checks": {
+        "result_success": true,
+        "file_created_exact": true
+      },
+      "success": true,
+      "scenario": "file",
+      "label": "v1.2.1-cachefix"
+    },
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 5056,
+      "duration_ms": 5035,
+      "duration_api_ms": 5011,
+      "num_turns": 3,
+      "prompt_tokens": 45993,
+      "uncached_input_tokens": 25641,
+      "cache_hit_rate": 44.3,
+      "input_tokens": 45993,
+      "output_tokens": 1159,
+      "cache_read_input_tokens": 20352,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0.00962261,
+      "tool_results": [
+        "configure_engagement",
+        "ToolSearch",
+        "ToolSearch",
+        "insert_assets",
+        "report_finding"
+      ],
+      "assistant_text": "Engagement initialized and both workspace records created — no network requests were made.\n\n**Engagement**\n- Issue: `PWN-1` (`tsk_8cc82137ed06`) — `eval-progressive-tools`, status `in_progress`\n- Goal: `Eval progressive tools`\n- Workflow: `recon`\n- Include scope: `127.0.0.1`, `example.test`\n- Excluded (fail-closed at egress proxy): `*/admin*`\n- Egress Scope Proxy: `http://127.0.0.1:63490`\n\n**Workspace records**\n- Asset: `domain example.test` (`ast_f460f05f98e1`)\n- Finding: `Eval Progressive Finding` — severity `high`, target `example.test`, id `fnd_132e242335f4`\n\nNote: the finding's evidence was recorded as an explicit synthetic placeholder (no HTTP response captured, no requests issued), so it is not a validated live vulnerability. Board coverage now shows 1/1 asset touched.",
+      "result_text": "",
+      "trace": {
+        "requests": 4,
+        "responses": 4,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 28413,
+        "first_system_chars": 9444,
+        "max_tool_count": 24,
+        "prefix_hashes": [
+          "38b7606934dd8cf7",
+          "a171ba05d529880d",
+          "b1ac2943020623ea"
+        ],
+        "token_profiles": [
+          "deepseek"
+        ],
+        "context_window_tokens": 1048576,
+        "context_limit_tokens": 1032192,
+        "first_estimated_prompt_tokens": 10073,
+        "last_estimated_prompt_tokens": 12769,
+        "estimated_prompt_tokens": [
+          10073,
+          11063,
+          12291,
+          12769
+        ],
+        "first_token_scale": 1,
+        "token_scales": [
+          1,
+          0.9634666931400774,
+          0.9664277224781197,
+          0.9680003003358661
+        ],
+        "response_context_tokens": [
+          10012,
+          11266,
+          12744,
+          13130
+        ],
+        "response_prompt_tokens": [
+          9705,
+          11131,
+          12331,
+          12826
+        ],
+        "response_cache_read_tokens": [
+          1152,
+          1280,
+          6016,
+          11904
+        ],
+        "response_cache_hit_rates": [
+          11.9,
+          11.5,
+          48.8,
+          92.8
+        ]
+      },
+      "stderr_tail": "",
+      "db_counts": {
+        "tasks": 1,
+        "assets": 1,
+        "findings": 1,
+        "traffic": 0
+      },
+      "checks": {
+        "result_success": true,
+        "task_created": true,
+        "asset_recorded": true,
+        "finding_recorded": true
+      },
+      "success": true,
+      "scenario": "progressive",
+      "label": "v1.2.1-cachefix"
+    },
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 16027,
+      "duration_ms": 16001,
+      "duration_api_ms": 15953,
+      "num_turns": 6,
+      "prompt_tokens": 86192,
+      "uncached_input_tokens": 23728,
+      "cache_hit_rate": 72.5,
+      "input_tokens": 86192,
+      "output_tokens": 3286,
+      "cache_read_input_tokens": 62464,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0.014393640000000003,
+      "tool_results": [
+        "configure_engagement",
+        "ToolSearch",
+        "upsert_identity",
+        "upsert_identity",
+        "traffic_replay_matrix",
+        "traffic_replay_matrix",
+        "report_finding",
+        "configure_engagement"
+      ],
+      "assistant_text": "I'll start by binding the engagement scope to the local API, then load the tools I need.Scope bound. Now registering both identities.Identities registered. Running the replay matrix across alice, bob, and unauth.Strong signal: alice received an object owned by bob. Let me run a control probe on a sibling object ID to confirm ownership is tracked and rule out a blanket \"everyone sees everything\" response.Control confirms the vulnerability is bidirectional, not a blanket leak — the API enforces authentication and tracks `owner` correctly, but never checks it. Recording the verified finding.Assessment complete. The vulnerability is verified and recorded.\n\n## Result: BOLA confirmed (high) — `fnd_5c576bfac20b`\n\n**Target:** `GET http://127.0.0.1:63496/api/orders/1002` | Issue **PWN-1** now `in_review`\n\n### Evidence\n\nReplay matrix (identical request, three identities):\n\n| Role | Status | Bytes | Body |\n|------|--------|-------|------|\n| alice | **200** | 68 | `{\"id\":\"1002\",\"owner\":\"bob\",\"item\":\"Secret Widget\",\"total\":99}` |\n| bob | 200 | 68 | same body (legitimate owner) |\n| unauth | 401 | 36 | `{\"error\":\"authentication required\"}` |\n\nAlice requested order `1002`, whose `owner` field is explicitly `bob`, and received Bob's full record. The 401 for the unauthenticated request rules out an auth bypass — this is purely a **missing object-level authorization check**.\n\n**Control (`/api/orders/1001`)** — ran to exclude a blanket leak: alice → 200 (owner alice), **bob → 200 with `owner: alice`**. The leak is bidirectional, proving the sequential object ID is the *only* access control.\n\n### Root cause\n`GET /api/orders/{id}` validates the bearer token but never compares the authenticated principal against `order.owner` before returning data.\n\n### Impact\nAny low-privilege account can enumerate `1001, 1002, …` and read other users' order owner, item, and total. Horizontal privilege escalation / data disclosure across the full order collection.\n\n### Remediation\n- Enforce `principal == order.owner` (or explicit admin role) **server-side** before responding; return `404` on mismatch to avoid ID enumeration.\n- Replace predictable sequential IDs with unguessable identifiers (defense in depth).\n- Add regression tests asserting user A gets 404/403 for user B's objects.\n\n### Verification\nRe-run the matrix after the fix: expect alice → `404/403` on `1002`, bob → `200` on `1002`, alice → `200` on `1001`, unauth → `401`.\n\n**Artifacts:** identities `idn_e62c065a4824` (alice), `idn_170a2ca6b291` (bob); traffic `trf_75968ea16d82`, `trf_561a2b9fed2a`, `trf_863ce002e461` (1002) and `trf_4f9258092c8f`, `trf_0a04bf4acfc1`, `trf_a43fe17ac276` (1001 control). All work stayed within `127.0.0.1:63496`; no background tasks remain running.",
+      "result_text": "",
+      "trace": {
+        "requests": 7,
+        "responses": 7,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 28413,
+        "first_system_chars": 9430,
+        "max_tool_count": 19,
+        "prefix_hashes": [
+          "56b30645bc11f14b",
+          "814cf5ef5a11516e"
+        ],
+        "token_profiles": [
+          "deepseek"
+        ],
+        "context_window_tokens": 1048576,
+        "context_limit_tokens": 1032192,
+        "first_estimated_prompt_tokens": 10096,
+        "last_estimated_prompt_tokens": 14357,
+        "estimated_prompt_tokens": [
+          10096,
+          11343,
+          11644,
+          11959,
+          12486,
+          13737,
+          14357
+        ],
+        "first_token_scale": 1,
+        "token_scales": [
+          1,
+          0.965431854199683,
+          0.9725387535936417,
+          0.9795546635302499,
+          0.9869674653572829,
+          0.9934097085437812,
+          0.9974955823541273
+        ],
+        "response_context_tokens": [
+          10002,
+          11729,
+          11930,
+          12437,
+          13767,
+          14456,
+          15157
+        ],
+        "response_prompt_tokens": [
+          9747,
+          11510,
+          11812,
+          12140,
+          12649,
+          13850,
+          14484
+        ],
+        "response_cache_read_tokens": [
+          1152,
+          1280,
+          11136,
+          11392,
+          11776,
+          12288,
+          13440
+        ],
+        "response_cache_hit_rates": [
+          11.8,
+          11.1,
+          94.3,
+          93.8,
+          93.1,
+          88.7,
+          92.8
+        ]
+      },
+      "stderr_tail": "",
+      "db_counts": {
+        "tasks": 1,
+        "identities": 2,
+        "traffic": 6,
+        "findings": 1
+      },
+      "checks": {
+        "result_success": true,
+        "task_created": true,
+        "identities_registered": true,
+        "traffic_recorded": true,
+        "finding_recorded": true
+      },
+      "success": true,
+      "scenario": "bola",
+      "label": "v1.2.1-cachefix"
+    }
+  ]
+}

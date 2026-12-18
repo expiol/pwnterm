@@ -65,6 +65,9 @@ func TestTUIBackgroundsRunningBashWithCtrlB(t *testing.T) {
 	}
 	close(first.gate)
 	waitContains(t, h.buf, "Working")
+	// Claude Code-style contextual hint appears directly under the running
+	// command while Ctrl+B can actually detach it.
+	waitContains(t, h.buf, "Ctrl+B to run in background")
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if data, err := os.ReadFile(marker); err == nil && strings.Contains(string(data), "tui-start") {
