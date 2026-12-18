@@ -173,6 +173,97 @@ func TestGoalMetToolFinishesTask(t *testing.T) {
 	}
 }
 
+func TestGoalMetToolBlockedByUnverifiedCriteriaUntilEvidenceLinked(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, err := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "verify with evidence", AutoRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Store().SetTaskSession(ctx, task.ID, "session-gate"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Store().SetTaskStatus(ctx, task.ID, platform.TaskRunning); err != nil {
+		t.Fatal(err)
+	}
+
+	var goalTool types.Tool
+	for _, candidate := range NewPlatformTools(service, "session-gate") {
+		if candidate.Name() == toolGoalMet {
+			goalTool = candidate
+		}
+	}
+	if goalTool == nil {
+		t.Fatal("goal_met not registered")
+	}
+	world := map[string]types.Tool{}
+	for _, candidate := range NewWorldV2Tools(service.Store(), func() string { return task.ID }, nil) {
+		world[candidate.Name()] = candidate
+	}
+
+	setObjective, _ := json.Marshal(map[string]any{
+		"action":    "set_objective",
+		"statement": "Demonstrate the vulnerability",
+		"criteria": []map[string]any{
+			{"id": "crt_gate", "statement": "Confirm exploit with reproducible evidence", "required": true, "status": "unmet"},
+		},
+	})
+	if _, err := world[toolManageCriteria].Call(ctx, setObjective, &types.ToolContext{ToolUseId: "tu-set"}, nil, nil, nil); err != nil {
+		t.Fatalf("set_objective: %v", err)
+	}
+
+	goalPayload, _ := json.Marshal(map[string]any{"summary": "done without evidence"})
+	if _, err := goalTool.Call(ctx, goalPayload, &types.ToolContext{ToolUseId: "tu-goal-blocked"}, nil, nil, nil); err == nil {
+		t.Fatal("goal_met succeeded with an unverified required criterion")
+	} else if !strings.Contains(err.Error(), "goal_met blocked by unverified criteria") || !strings.Contains(err.Error(), "crt_gate") {
+		t.Fatalf("unexpected goal_met block error: %v", err)
+	}
+	still, err := service.Store().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if still.Status == platform.TaskDone {
+		t.Fatalf("blocked goal_met must not mark task done: %+v", still)
+	}
+
+	evidencePayload, _ := json.Marshal(map[string]any{
+		"title":       "Exploit response",
+		"kind":        "http",
+		"host":        "api.example.com",
+		"source_tool": "http_request",
+		"content":     `{"proof":"reproducible"}`,
+	})
+	evResult, err := world[toolRecordEvidence].Call(ctx, evidencePayload, &types.ToolContext{ToolUseId: "tu-ev"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("record_evidence: %v", err)
+	}
+	evidenceID := fieldValue(t, fmt.Sprint(evResult.Output), "evidence_id")
+	if evidenceID == "" {
+		t.Fatalf("missing evidence id in %v", evResult)
+	}
+
+	verifyPayload, _ := json.Marshal(map[string]any{
+		"action":       "upsert_criterion",
+		"criterion_id": "crt_gate",
+		"status":       "verified",
+		"evidence_ids": []string{evidenceID},
+	})
+	if _, err := world[toolManageCriteria].Call(ctx, verifyPayload, &types.ToolContext{ToolUseId: "tu-verify"}, nil, nil, nil); err != nil {
+		t.Fatalf("verify criterion with evidence: %v", err)
+	}
+
+	if _, err := goalTool.Call(ctx, goalPayload, &types.ToolContext{ToolUseId: "tu-goal-ok"}, nil, nil, nil); err != nil {
+		t.Fatalf("goal_met after criteria verified: %v", err)
+	}
+	updated, err := service.Store().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != platform.TaskDone || updated.AutoRun {
+		t.Fatalf("task should be done with auto-run off after gate passes: %+v", updated)
+	}
+}
+
 func TestHTTPRequestToolEnforcesScopeAndRecordsTraffic(t *testing.T) {
 	ctx := context.Background()
 	service := newPlatformTestStore(t)

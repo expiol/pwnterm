@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -564,7 +566,7 @@ func (s *Store) AcquireLease(ctx context.Context, resource, owner, runID string,
 		case err != nil:
 			return err
 		default:
-			if curOwner != owner && curExp > ms(now) {
+			if curOwner != owner && curExp > ms(now) && !isDeadLocalLeaseOwner(curOwner) {
 				return fmt.Errorf("%w: resource %s held by %s until %s", ErrLeaseHeld, resource, curOwner, fromMS(curExp).UTC().Format(time.RFC3339))
 			}
 		}
@@ -635,4 +637,24 @@ func (s *Store) ReleaseLease(ctx context.Context, resource, owner string) error 
 			strings.TrimSpace(resource), strings.TrimSpace(owner))
 		return err
 	})
+}
+
+// isDeadLocalLeaseOwner detects leases formatted as "pid:<N>:..." whose local OS
+// process already terminated (for example via SIGKILL or OOM) so immediate
+// `pwnterm resume` reclaims the orphaned lease without waiting for TTL expiry,
+// while still blocking takeover when PID <N> is alive.
+func isDeadLocalLeaseOwner(owner string) bool {
+	if !strings.HasPrefix(owner, "pid:") {
+		return false
+	}
+	rest := strings.TrimPrefix(owner, "pid:")
+	pidStr := rest
+	if idx := strings.IndexByte(rest, ':'); idx >= 0 {
+		pidStr = rest[:idx]
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || pid <= 0 || pid == os.Getpid() {
+		return false
+	}
+	return !isLocalProcessAlive(pid)
 }

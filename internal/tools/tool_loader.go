@@ -17,7 +17,7 @@ import (
 // deferred tools and MCP tools).
 const ToolSearchName = "ToolSearch"
 
-const descToolSearch = `Load specialized tools that are not currently resident. Core tools are always available; use this before calling a tool such as http_request, traffic_replay_matrix, upsert_identity, report_finding, read_artifact_slice, session_open, EnterPlanMode, TaskGet, TaskList, TaskKill, tool_catalog or any MCP tool. Query can be a tool name or a natural-language capability (for example "BOLA replay", "http request", "persistent session", "evidence vault", "plan mode", "background task" or "MCP"). Matching tool schemas become available to call directly on the next turn and stay loaded for this session.`
+const descToolSearch = `Load specialized tools that are not currently resident. Core tools are always available; use this before calling a tool such as http_request, traffic_replay_matrix, upsert_identity, report_finding, read_artifact_slice, session_send, manage_criteria, attack_paths, EnterPlanMode, TaskGet, TaskList, TaskKill, tool_catalog or any MCP tool. Query can be a tool name or a natural-language capability (for example "BOLA replay", "http request", "persistent session", "evidence vault", "plan mode", "background task" or "MCP"). Matching schemas become callable on the next turn and stay loaded for this session.`
 
 var defaultResidentTools = map[string]bool{
 	"Bash":                 true,
@@ -284,9 +284,22 @@ var toolSearchAliases = map[string][]string{
 	"list_hypotheses":       {"hypothesis", "hypotheses", "theory", "lead"},
 	"read_artifact_slice":   {"artifact", "evidence", "slice", "file", "output", "scanner", "cold"},
 	"session_open":          {"session", "shell", "persistent", "interactive", "pty", "ssh"},
-	"session_exec":          {"session", "shell", "persistent", "interactive", "pty", "command"},
+	"session_send":          {"session", "shell", "persistent", "interactive", "pty", "tmux", "send", "command", "exec", "stdin"},
+	"session_read":          {"session", "shell", "persistent", "interactive", "pty", "tmux", "read", "output", "stdout"},
+	"session_resize":        {"session", "pty", "tmux", "resize", "terminal", "rows", "cols"},
+	"session_attach_info":   {"session", "tmux", "attach", "takeover", "operator", "tty"},
 	"session_list":          {"session", "shell", "persistent", "interactive", "pty", "list"},
 	"session_close":         {"session", "shell", "persistent", "interactive", "pty", "close", "stop"},
+	"listener_open":         {"listener", "callback", "reverse", "shell", "bind", "port", "tcp", "catch"},
+	"listener_list":         {"listener", "callback", "reverse", "list", "ports"},
+	"listener_close":        {"listener", "callback", "reverse", "close", "stop"},
+	"propose_roe":           {"roe", "rules", "engagement", "scope", "window", "authorization", "policy", "propose"},
+	"manage_criteria":       {"criteria", "criterion", "objective", "goal", "gate", "verify", "checklist", "milestone"},
+	"record_evidence":       {"evidence", "proof", "artifact", "traffic", "sha256", "bundle", "verify"},
+	"sync_recon":            {"recon", "httpx", "nuclei", "naabu", "subfinder", "nmap", "ingest", "import", "scanner", "assets"},
+	"record_graph_edge":     {"graph", "edge", "attack", "path", "pivot", "lateral", "credential", "node"},
+	"attack_paths":          {"attack", "path", "paths", "chain", "graph", "pivot", "route", "hops"},
+	"memory_note":           {"memory", "note", "notes", "remember", "decision", "constraint", "dead_end", "long_horizon"},
 	"record_fact":           {"fact", "evidence", "note", "finding", "record"},
 	"goal_met":              {"goal", "complete", "done", "finish", "objective"},
 	"record_retest":         {"retest", "verify", "finding", "evidence"},

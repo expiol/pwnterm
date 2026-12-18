@@ -188,6 +188,18 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 			fmt.Fprintf(&b, "[%s] %s: %s\n", d.Level, d.Name, d.Detail)
 		}
 		return strings.TrimRight(b.String(), "\n"), true, false
+	case "roe":
+		return a.roeCommand(args), true, false
+	case "runs":
+		return a.runsCommand(args), true, false
+	case "resume":
+		return a.resumeSlashCommand(args), true, false
+	case "why":
+		return a.whyCommand(args), true, false
+	case "timeline":
+		return a.timelineCommand(args), true, false
+	case "cleanup":
+		return a.cleanupCommand(args), true, false
 	default:
 		return "", false, false
 	}
@@ -227,6 +239,12 @@ Slash commands:
   /status      active model, scope, tools, adapters, context and cache usage
   /stats       session statistics
   /doctor      environment diagnostics
+  /roe         inspect active Rules of Engagement, history, explain <host>, or stop
+  /runs        list durable 2.0 agent runs and checkpoints
+  /resume      recover and continue an interrupted run (e.g. /resume last)
+  /why         explain recent RoE/policy/taint/refusal decisions
+  /timeline    chronological engagement progress, criteria gate & detections
+  /cleanup     inspect target cleanup manifest & operational footprints
   /clear       clear screen
   /help        show this guide
   /exit        quit`

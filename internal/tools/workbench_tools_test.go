@@ -101,10 +101,10 @@ func TestWorkbenchTrafficReplayMatrixAndPersistentSessions(t *testing.T) {
 		t.Fatalf("missing session id in %q", openRes.Output)
 	}
 	exec1, _ := json.Marshal(map[string]any{"session_id": sessionID, "input": "STATEFUL_MARKER=persisted_42", "wait_ms": 150})
-	_, _ = byName[toolSessionExec].Call(ctx, exec1, &types.ToolContext{ToolUseId: "se_1"}, nil, nil, nil)
+	_, _ = byName[toolSessionSend].Call(ctx, exec1, &types.ToolContext{ToolUseId: "se_1"}, nil, nil, nil)
 
 	exec2, _ := json.Marshal(map[string]any{"session_id": sessionID, "input": "echo VAL:$STATEFUL_MARKER", "wait_ms": 250})
-	res2, err := byName[toolSessionExec].Call(ctx, exec2, &types.ToolContext{ToolUseId: "se_2"}, nil, nil, nil)
+	res2, err := byName[toolSessionSend].Call(ctx, exec2, &types.ToolContext{ToolUseId: "se_2"}, nil, nil, nil)
 	if err != nil || !strings.Contains(res2.Output.(string), "VAL:persisted_42") {
 		t.Fatalf("expected shell variable persisted across turns, got %v (err=%v)", res2, err)
 	}

@@ -41,6 +41,9 @@ var (
 	replFlag           bool
 	proxyFlag          string
 	proxyLLMFlag       bool
+	resumeFlag         string
+	roeFlag            string
+	promptProfileFlag  string
 )
 
 func main() {
@@ -96,12 +99,15 @@ func init() {
 	pf.StringVar(&cwdFlag, "cwd", "", "working directory")
 	pf.StringVar(&proxyFlag, "proxy", "", "hard-pin outbound egress proxy (e.g. socks5://127.0.0.1:1080 or http://127.0.0.1:8080; fail-closed kill-switch)")
 	pf.BoolVar(&proxyLLMFlag, "proxy-llm", false, "also route Model API (LLM) requests through --proxy")
+	pf.StringVar(&resumeFlag, "resume", "", "resume an interrupted durable run by ID or 'last'")
+	pf.StringVar(&roeFlag, "roe", "", "path to operator-ratified Rules of Engagement (JSON or YAML)")
 	pf.BoolVarP(&verboseFlag, "verbose", "v", false, "show tool activity and verbose diagnostics")
 	pf.BoolVarP(&debugFlag, "debug", "d", false, "enable debug diagnostics")
 
 	// Advanced / script-only overrides remain supported without cluttering --help.
 	pf.StringVar(&profileFlag, "profile", "", "saved provider profile name")
 	pf.StringVar(&promptFlag, "prompt-style", "", "prompt template: auto | aggressive | relaxed | guarded")
+	pf.StringVar(&promptProfileFlag, "prompt-profile", "", "L2 model prompt profile: auto | deepseek | claude | openai | gemini | local")
 	pf.StringVar(&permissionFlag, "permission-mode", "", "permission mode: default | acceptEdits | bypassPermissions | plan")
 	pf.Var(&contextWindowFlag, "context-window", "context window in tokens (e.g. 300k, 1m; default: provider/model metadata)")
 	pf.Var(&contextReserveFlag, "context-reserve-tokens", "tokens reserved for model response before auto-compaction (default 16384)")
@@ -109,6 +115,7 @@ func init() {
 	pf.BoolVar(&replFlag, "repl", false, "force line-based REPL when stdin is piped")
 	_ = pf.MarkHidden("profile")
 	_ = pf.MarkHidden("prompt-style")
+	_ = pf.MarkHidden("prompt-profile")
 	_ = pf.MarkHidden("permission-mode")
 	_ = pf.MarkHidden("context-reserve-tokens")
 	_ = pf.MarkHidden("keep-recent-tokens")
@@ -122,6 +129,7 @@ func init() {
 	initPromptCmd()
 	initMCPCmd()
 	initDaemonCmds()
+	initV2Cmds()
 }
 
 func resolveProviderAndModelFlags(provRaw, modelRaw string) (string, string) {
@@ -168,6 +176,9 @@ func buildConfig() *cli.Config {
 		ProviderRetries:      -1,
 		ProxyURL:             proxyFlag,
 		ProxyIncludeLLM:      proxyLLMFlag,
+		ResumeRunID:          resumeFlag,
+		RoEFile:              roeFlag,
+		PromptProfile:        promptProfileFlag,
 	}
 }
 
@@ -177,7 +188,9 @@ func runRoot(cmd *cobra.Command, args []string) error {
 
 	// If stdin is piped and no prompt argument was given, read the prompt from
 	// stdin and treat the run as non-interactive.
-	if strings.TrimSpace(promptText) == "" && !printModeFlag && !replFlag {
+	if strings.TrimSpace(resumeFlag) != "" && strings.TrimSpace(promptText) == "" && !replFlag {
+		cfg.PrintMode = true
+	} else if strings.TrimSpace(promptText) == "" && !printModeFlag && !replFlag {
 		if info, err := os.Stdin.Stat(); err == nil && info.Mode()&os.ModeCharDevice == 0 {
 			data, _ := io.ReadAll(os.Stdin)
 			if strings.TrimSpace(string(data)) != "" {

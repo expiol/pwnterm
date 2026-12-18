@@ -44,6 +44,11 @@ type HostTools struct {
 	SessionManager *runtime.SessionManager
 	Engagement     EngagementController
 	Runtime        RuntimeController
+	// ConfirmRoE asks the operator to confirm a proposed Rules of Engagement
+	// draft before it can become active.
+	ConfirmRoE func(ctx context.Context, draft platform.RoEVersion) (bool, error)
+	// ActiveTaskID reports the currently bound task ID for 2.0 world/session tools.
+	ActiveTaskID func() string
 	// MCPTools supplies the currently connected MCP tools. It is evaluated per
 	// sub-agent run so newly connected servers are inherited without a restart.
 	// Main-session registration may continue to add these directly to its
@@ -75,6 +80,7 @@ func RegisterHostTools(r *Registry, host HostTools) {
 	if host.Platform != nil && (host.SessionID != "" || host.TaskID != "") {
 		fallbackSet = &platformToolset{service: host.Platform, sessionID: host.SessionID, boundTaskID: host.TaskID}
 	}
+	activeTaskFn := resolveActiveTaskID(host, fallbackSet)
 	if engTool := NewConfigureEngagementTool(host.Engagement, fallbackSet); engTool != nil {
 		r.Register(engTool)
 	}
@@ -85,13 +91,38 @@ func RegisterHostTools(r *Registry, host HostTools) {
 		for _, platformTool := range NewPlatformToolsForTask(host.Platform, host.SessionID, host.TaskID) {
 			r.Register(platformTool)
 		}
-		for _, wbTool := range NewWorkbenchTools(fallbackSet, host.SessionManager) {
+		for _, wbTool := range NewWorkbenchTools(fallbackSet, nil) {
 			r.Register(wbTool)
 		}
-	} else if host.SessionManager != nil {
-		for _, wbTool := range NewWorkbenchTools(nil, host.SessionManager) {
-			r.Register(wbTool)
+	}
+	if host.SessionManager != nil {
+		for _, sessionTool := range NewSessionV2Tools(host.SessionManager, activeTaskFn) {
+			r.Register(sessionTool)
 		}
+	}
+	if host.Platform != nil {
+		for _, worldTool := range NewWorldV2Tools(host.Platform.Store(), activeTaskFn, host.ConfirmRoE) {
+			r.Register(worldTool)
+		}
+	}
+}
+
+// resolveActiveTaskID builds the task resolver shared by the 2.0 session and
+// world-model tools. It prefers the host's live binding and falls back to the
+// session/task-bound platform toolset.
+func resolveActiveTaskID(host HostTools, fallbackSet *platformToolset) func() string {
+	return func() string {
+		if host.ActiveTaskID != nil {
+			if id := strings.TrimSpace(host.ActiveTaskID()); id != "" {
+				return id
+			}
+		}
+		if fallbackSet != nil {
+			if tid, err := fallbackSet.resolveTask(""); err == nil {
+				return tid
+			}
+		}
+		return ""
 	}
 }
 
@@ -122,6 +153,7 @@ var reportWorkflowTools = map[string]bool{
 	"TodoWrite": true, "Skill": true, "AskUserQuestion": true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"list_findings": true, "list_assets": true, "list_identities": true,
 	"list_hypotheses": true, "traffic_search": true, "read_artifact_slice": true,
+	"attack_paths": true, "manage_criteria": true, "memory_note": true,
 }
 
 var auditWorkflowTools = map[string]bool{
@@ -133,6 +165,8 @@ var auditWorkflowTools = map[string]bool{
 	"report_finding": true, "list_findings": true, "insert_assets": true, "list_assets": true,
 	"record_fact": true, "propose_hypothesis": true, "update_hypothesis": true,
 	"list_hypotheses": true, "read_artifact_slice": true, "goal_met": true,
+	"manage_criteria": true, "record_evidence": true, "record_graph_edge": true,
+	"attack_paths": true, "memory_note": true,
 }
 
 var analysisWorkflowTools = map[string]bool{
@@ -143,6 +177,8 @@ var analysisWorkflowTools = map[string]bool{
 	"list_untested_assets": true, "list_identities": true, "traffic_search": true,
 	"propose_hypothesis": true, "update_hypothesis": true, "list_hypotheses": true,
 	"read_artifact_slice": true, "record_fact": true, "goal_met": true,
+	"manage_criteria": true, "record_evidence": true, "record_graph_edge": true,
+	"attack_paths": true, "memory_note": true,
 }
 
 // FilterToolsForSession dynamically mounts only the tools relevant to the

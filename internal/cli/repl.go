@@ -15,18 +15,30 @@ import (
 	"github.com/expiol/pwnterm/internal/query"
 )
 
-// runPrintMode executes one prompt non-interactively.
+// runPrintMode executes one prompt (or resumes an interrupted run) non-interactively.
 func (a *App) runPrintMode(prompt string) error {
+	if strings.TrimSpace(a.config.ResumeRunID) != "" && strings.TrimSpace(prompt) == "" {
+		return a.runResumePrintMode(a.config.ResumeRunID)
+	}
 	if strings.TrimSpace(prompt) == "" {
 		return fmt.Errorf("no prompt provided in print mode")
 	}
 	if a.NeedsSetup() {
 		return fmt.Errorf("no model configured: run `pwnterm` to set up interactively via /model, pass `-m <provider>/<model> --api-key <key>`, or export DEEPSEEK_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY")
 	}
+	if strings.TrimSpace(a.config.ResumeRunID) != "" {
+		if _, err := a.prepareResumeRun(a.ctx, a.config.ResumeRunID); err != nil {
+			return err
+		}
+	}
 	output, err := a.queryEngine.SubmitMessage(a.ctx, prompt)
 	if err != nil {
 		return fmt.Errorf("submit prompt: %w", err)
 	}
+	return a.consumePrintStream(output)
+}
+
+func (a *App) consumePrintStream(output <-chan any) error {
 	u := a.newUI(false)
 	var runErr error
 	var result *query.ResultMessage
@@ -152,6 +164,7 @@ func (a *App) runPrintMode(prompt string) error {
 	if result == nil {
 		return fmt.Errorf("agent run ended without a structured result")
 	}
+	a.finalizeRunResult(result)
 	if result.IsError {
 		if result.Subtype == "interrupted" {
 			return fmt.Errorf("%w: %s", ErrInterrupted, resultErrorText(*result))
@@ -163,6 +176,11 @@ func (a *App) runPrintMode(prompt string) error {
 
 // runInteractive starts the terminal REPL.
 func (a *App) runInteractive(initialPrompt string) error {
+	if strings.TrimSpace(a.config.ResumeRunID) != "" {
+		if _, err := a.prepareResumeRun(a.ctx, a.config.ResumeRunID); err != nil {
+			return err
+		}
+	}
 	if a.canUseTUI() {
 		return a.runInteractiveTUI(initialPrompt)
 	}

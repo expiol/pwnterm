@@ -58,12 +58,25 @@ var defaultAutoAllowedTools = map[string]bool{
 	// targeted confirmation logic before this policy runs.
 	"add_task_scope": true,
 	"tool_catalog":   true,
-	// Persistent session lifecycle; session_open/session_exec are gated by the
-	// shared Bash safety classifier before this policy runs.
-	"session_list":  true,
-	"session_close": true,
-	"session_open":  true,
-	"session_exec":  true,
+	// Persistent session & async listener lifecycle; session_open/session_send
+	// are gated by the shared Bash safety classifier + active RoE PDP before this policy runs.
+	"session_list":        true,
+	"session_close":       true,
+	"session_open":        true,
+	"session_send":        true,
+	"session_read":        true,
+	"session_resize":      true,
+	"session_attach_info": true,
+	"listener_open":       true,
+	"listener_list":       true,
+	"listener_close":      true,
+	// 2.0 World-model & evidence tools (local workspace mutations).
+	"manage_criteria":   true,
+	"record_evidence":   true,
+	"sync_recon":        true,
+	"record_graph_edge": true,
+	"attack_paths":      true,
+	"memory_note":       true,
 }
 
 // toolIsReadOnly resolves the live tool metadata, including MCP readOnlyHint and
@@ -99,7 +112,7 @@ func shellDerivedCommand(toolName string, input json.RawMessage) (string, bool) 
 			return "", true
 		}
 		return args.Command, true
-	case "session_exec":
+	case "session_send", "session_exec":
 		var args struct {
 			Input string `json:"input"`
 		}
@@ -127,9 +140,14 @@ func (a *App) applyDefaultToolPolicy(ctx context.Context, toolName string, input
 	// configure_* and task-kill policies explicitly before the generic
 	// read-only fast path.
 	switch toolName {
-	case constants.ToolBash, "session_open", "session_exec", "add_task_scope", "tool_catalog":
+	case constants.ToolBash, "session_open", "session_send", "session_exec", "add_task_scope", "tool_catalog":
 		// Bash/session safety and the custom confirmation paths already ran in
 		// canUseTool; reaching here means they were approved or safe.
+		return allow
+
+	case "propose_roe":
+		// propose_roe drafts are persisted safely and confirmed inside proposeRoETool
+		// via confirmRoEProposal (interactive-only, never bypassed by --yes).
 		return allow
 
 	case constants.ToolWebFetch:

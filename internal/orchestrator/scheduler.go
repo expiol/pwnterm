@@ -674,7 +674,7 @@ func (s *Scheduler) classifyToolRisk(hyp platform.Hypothesis, toolName string, i
 	if pol, ok := s.cfg.PluginRegistry.PolicyForTool(toolName); ok && pol.RiskLevel == platform.RiskL3HighImpact {
 		return platform.RiskL3HighImpact, "tool policy marked L3 high-impact"
 	}
-	if hyp.RiskLevel == platform.RiskL3HighImpact && (toolName == "http_request" || toolName == "traffic_replay_matrix" || toolName == "session_open" || toolName == "session_exec") {
+	if hyp.RiskLevel == platform.RiskL3HighImpact && (toolName == "http_request" || toolName == "traffic_replay_matrix" || toolName == "session_open" || toolName == "session_send") {
 		return platform.RiskL3HighImpact, "active target interaction on L3 high-impact hypothesis: " + hyp.Title
 	}
 	return platform.RiskL1LowActive, ""
@@ -703,6 +703,9 @@ func (s *Scheduler) buildPlannerTools(sessionID, taskID string) []types.Tool {
 		"read_artifact_slice":  true,
 		"record_fact":          true,
 		"goal_met":             true,
+		"manage_criteria":      true,
+		"attack_paths":         true,
+		"memory_note":          true,
 	}
 	var out []types.Tool
 	for _, t := range reg.List() {
@@ -737,12 +740,10 @@ func (s *Scheduler) renderLiveSituation(ctx context.Context, taskID string) stri
 	if err != nil {
 		return ""
 	}
-	return RenderBoardForPrompt(board, s.egressAddr())
+	return RenderBoardForPromptWithContext(ctx, s.cfg.Platform.Store(), s.cfg.SessionManager, board, s.egressAddr())
 }
 
-// RenderBoardForPrompt converts a platform.SituationBoard into a prompt.SituationInput
-// and renders the Live Situation Board section.
-func RenderBoardForPrompt(board platform.SituationBoard, egressAddr string) string {
+func situationInputFromBoard(board platform.SituationBoard, egressAddr string) prompt.SituationInput {
 	in := prompt.SituationInput{
 		TaskID:           board.TaskID,
 		IssueKey:         board.IssueKey,
@@ -772,7 +773,103 @@ func RenderBoardForPrompt(board platform.SituationBoard, egressAddr string) stri
 	for _, f := range board.FindingsSummary {
 		in.RecentFindings = append(in.RecentFindings, fmt.Sprintf("[%s] %s @ %s", f.Severity, f.Title, f.Target))
 	}
+	return in
+}
+
+// RenderBoardForPrompt converts a platform.SituationBoard into a prompt.SituationInput
+// and renders the Live Situation Board section.
+func RenderBoardForPrompt(board platform.SituationBoard, egressAddr string) string {
+	return prompt.RenderSituationBoard(situationInputFromBoard(board, egressAddr))
+}
+
+// RenderBoardForPromptWithContext renders the Live Situation Board and enriches
+// it with 2.0 world-model state: active RoE, objective/criteria gap, attack
+// paths, live interactive sessions, and recent failed attempts.
+func RenderBoardForPromptWithContext(ctx context.Context, store *platform.Store, sessions *runtime.SessionManager, board platform.SituationBoard, egressAddr string) string {
+	in := situationInputFromBoard(board, egressAddr)
+	taskID := strings.TrimSpace(board.TaskID)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if store != nil && taskID != "" {
+		if roe, err := store.GetActiveRoE(ctx, taskID); err == nil {
+			include := strings.Join(roe.RoE.Targets.Include, ", ")
+			exclude := strings.Join(roe.RoE.Targets.Exclude, ", ")
+			in.ActiveRoESummary = fmt.Sprintf("v%d [%s] include=[%s] exclude=[%s] max_rps=%.1f",
+				roe.Version, roe.Status, include, exclude, roe.RoE.Targets.MaxRPS)
+		}
+		if obj, err := store.GetObjective(ctx, taskID); err == nil && strings.TrimSpace(obj.Statement) != "" {
+			in.ObjectiveSummary = strings.TrimSpace(obj.Statement)
+		} else if strings.TrimSpace(board.ObjectiveText) != "" {
+			in.ObjectiveSummary = strings.TrimSpace(board.ObjectiveText)
+		}
+		if gate, err := store.EvaluateGoalGate(ctx, taskID); err == nil {
+			for _, c := range gate.Remaining {
+				if len(in.UnmetCriteria) >= 4 {
+					break
+				}
+				entry := fmt.Sprintf("[%s] %s: %s", c.Status, c.ID, c.Statement)
+				if blocker := strings.TrimSpace(c.Blocker); blocker != "" {
+					entry += " (blocker: " + blocker + ")"
+				}
+				in.UnmetCriteria = append(in.UnmetCriteria, entry)
+			}
+		}
+		if paths, err := store.QueryAttackPaths(ctx, taskID, "", "", 3, 3); err == nil {
+			for _, p := range paths {
+				if len(in.AttackPathSummary) >= 3 {
+					break
+				}
+				if summary := formatAttackPathForBoard(p); summary != "" {
+					in.AttackPathSummary = append(in.AttackPathSummary, summary)
+				}
+			}
+		}
+		if attempts, err := store.ListAttempts(ctx, taskID, 15); err == nil {
+			for _, attempt := range attempts {
+				if len(in.RecentFailedAttempts) >= 3 {
+					break
+				}
+				if !strings.EqualFold(strings.TrimSpace(attempt.Result), "failed") {
+					continue
+				}
+				entry := strings.TrimSpace(strings.Join([]string{attempt.Tool, attempt.TargetAddr, attempt.Technique}, " "))
+				if entry == "" {
+					entry = attempt.ID
+				}
+				in.RecentFailedAttempts = append(in.RecentFailedAttempts, entry)
+			}
+		}
+	}
+	if sessions != nil && taskID != "" {
+		for _, info := range sessions.List(taskID) {
+			if len(in.ActiveSessions) >= 4 {
+				break
+			}
+			entry := fmt.Sprintf("%s name=%q backend=%s status=%s running=%v", info.ID, info.Name, info.Backend, info.Status, info.Running)
+			if strings.TrimSpace(info.TmuxSession) != "" {
+				entry += " tmux=" + info.TmuxSession
+			}
+			in.ActiveSessions = append(in.ActiveSessions, entry)
+		}
+	}
 	return prompt.RenderSituationBoard(in)
+}
+
+func formatAttackPathForBoard(path platform.AttackPath) string {
+	if len(path.Hops) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(path.Hops[0].Src)
+	for _, hop := range path.Hops {
+		fmt.Fprintf(&b, " -[%s]-> %s", hop.Rel, hop.Dst)
+	}
+	fmt.Fprintf(&b, " (verified=%v min_confidence=%.2f)", path.FullyVerified, path.MinConfidence)
+	if gap := strings.TrimSpace(path.UnverifiedGap); gap != "" {
+		b.WriteString(" gap=" + gap)
+	}
+	return b.String()
 }
 
 func (s *Scheduler) graphProgressSignature(ctx context.Context, taskID string) string {

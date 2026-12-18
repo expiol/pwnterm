@@ -19,6 +19,7 @@ import (
 
 func newHardeningServer(t *testing.T, configure func(*Config)) (*Server, *platform.Store, *http.Client, string) {
 	t.Helper()
+	t.Setenv("PWNTERM_HOME", t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	store, err := platform.Open(filepath.Join(t.TempDir(), "platform.db"))
 	if err != nil {
