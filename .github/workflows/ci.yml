@@ -76,6 +76,9 @@ jobs:
       - name: Test (coverage)
         run: go test $GO_PACKAGES -count=1 -coverprofile=coverage.out
 
+      - name: Eval lab unit tests
+        run: python3 -m unittest scripts.eval.test_kestrel_lab scripts.eval.test_compare_agents
+
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -1
 
