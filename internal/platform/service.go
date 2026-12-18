@@ -183,9 +183,10 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 		format = "markdown"
 	}
 	title := task.Name + " — 渗透测试报告"
-	body := renderMarkdown(task, findings, assets)
+	extras := s.loadReportExtras(ctx, taskID)
+	body := renderMarkdownV2(task, findings, assets, extras)
 	if format == "html" {
-		body = renderReportHTML(task, findings, assets)
+		body = renderReportHTMLV2(task, findings, assets, extras)
 	}
 	report, err := s.store.AddReport(ctx, Report{
 		TaskID:       taskID,
@@ -472,7 +473,58 @@ var severityLabel = map[string]string{
 	SeverityCritical: "严重", SeverityHigh: "高危", SeverityMedium: "中危", SeverityLow: "低危", SeverityInfo: "信息",
 }
 
+// reportExtras carries the 2.0 structured world-state sections rendered in
+// Markdown and HTML reports (RoE, criteria matrix, attack paths, attempts,
+// cleanup and detection signals).
+type reportExtras struct {
+	RoE         RoEVersion
+	Objective   *Objective
+	Criteria    []Criterion
+	GoalGate    GoalGateVerdict
+	AttackPaths []AttackPath
+	Attempts    []AttemptRecord
+	Cleanup     []CleanupItem
+	Detections  []DetectionSignal
+}
+
+func (s *Service) loadReportExtras(ctx context.Context, taskID string) reportExtras {
+	extras := reportExtras{}
+	if s == nil || s.store == nil {
+		return extras
+	}
+	if roe, err := s.store.GetActiveRoE(ctx, taskID); err == nil {
+		extras.RoE = roe
+	}
+	if obj, err := s.store.GetObjective(ctx, taskID); err == nil && obj.ID != "" {
+		copyObj := obj
+		extras.Objective = &copyObj
+	}
+	if criteria, err := s.store.ListCriteria(ctx, taskID); err == nil {
+		extras.Criteria = criteria
+	}
+	if gate, err := s.store.EvaluateGoalGate(ctx, taskID); err == nil {
+		extras.GoalGate = gate
+	}
+	if paths, err := s.store.QueryAttackPaths(ctx, taskID, "", "", 6, 15); err == nil {
+		extras.AttackPaths = paths
+	}
+	if attempts, err := s.store.ListAttempts(ctx, taskID, 200); err == nil {
+		extras.Attempts = attempts
+	}
+	if cleanup, err := s.store.ListCleanupItems(ctx, taskID, "all"); err == nil {
+		extras.Cleanup = cleanup
+	}
+	if detections, err := s.store.ListDetectionSignals(ctx, taskID, 200); err == nil {
+		extras.Detections = detections
+	}
+	return extras
+}
+
 func renderMarkdown(task Task, findings []Finding, assets []Asset) string {
+	return renderMarkdownV2(task, findings, assets, reportExtras{})
+}
+
+func renderMarkdownV2(task Task, findings []Finding, assets []Asset, extras reportExtras) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", task.Name)
 	fmt.Fprintf(&b, "> 生成时间：%s · 任务 ID：`%s` · 状态：%s\n\n", time.Now().Format("2006-01-02 15:04"), task.ID, task.Status)
@@ -557,7 +609,191 @@ func renderMarkdown(task Task, findings []Finding, assets []Asset) string {
 			b.WriteString("**响应**\n\n```http\n" + strings.TrimSpace(body) + "\n```\n\n")
 		}
 	}
+	writeMarkdownReportV2Sections(&b, extras)
 	return b.String()
+}
+
+func criterionStatusLabel(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case CriterionVerified:
+		return "已验证 (verified)"
+	case CriterionPartial:
+		return "部分验证 (partial)"
+	case CriterionUnmet:
+		return "未满足 (unmet)"
+	case CriterionFalsified:
+		return "已证伪 (falsified)"
+	default:
+		if strings.TrimSpace(status) == "" {
+			return "未满足 (unmet)"
+		}
+		return status
+	}
+}
+
+func writeMarkdownReportV2Sections(b *strings.Builder, extras reportExtras) {
+	// 5. RoE authorization scope & version hash.
+	b.WriteString("## 5. RoE 授权范围与版本哈希\n\n")
+	if extras.RoE.Version == 0 && extras.RoE.Hash == "" {
+		b.WriteString("_未记录生效 RoE。_\n\n")
+	} else {
+		roe := extras.RoE.RoE.Normalized()
+		fmt.Fprintf(b, "- **版本**：v%d（状态：%s）\n", extras.RoE.Version, extras.RoE.Status)
+		fmt.Fprintf(b, "- **SHA-256 哈希**：`%s`\n", extras.RoE.Hash)
+		if extras.RoE.ApprovedBy != "" {
+			fmt.Fprintf(b, "- **批准人**：%s\n", extras.RoE.ApprovedBy)
+		}
+		fmt.Fprintf(b, "- **授权范围 (Include)**：%s\n", inlineCodeList(roe.Targets.Include))
+		fmt.Fprintf(b, "- **排除范围 (Exclude)**：%s\n", inlineCodeList(roe.Targets.Exclude))
+		fmt.Fprintf(b, "- **禁止系统**：%s\n", inlineCodeList(roe.Targets.ForbiddenSystems))
+		if len(roe.Targets.Ports) > 0 {
+			fmt.Fprintf(b, "- **允许端口**：%v\n", roe.Targets.Ports)
+		} else {
+			b.WriteString("- **允许端口**：未限制\n")
+		}
+		fmt.Fprintf(b, "- **允许私有地址**：%v\n", roe.Targets.AllowPrivateIPs)
+		fmt.Fprintf(b, "- **允许手法**：%s\n", inlineCodeList(roe.Techniques.Allow))
+		fmt.Fprintf(b, "- **禁止手法**：%s\n", inlineCodeList(roe.Techniques.Deny))
+		if roe.Authorization.ExpiresAt != "" {
+			fmt.Fprintf(b, "- **授权有效期**：%s\n", roe.Authorization.ExpiresAt)
+		}
+		if roe.Authorization.KillSwitch {
+			b.WriteString("- **紧急停止（Kill Switch）**：已启用\n")
+		}
+		if len(roe.TimeWindows) > 0 {
+			b.WriteString("- **时间窗**：\n")
+			for _, w := range roe.TimeWindows {
+				days := strings.Join(w.Days, ",")
+				if days == "" {
+					days = "每日"
+				}
+				fmt.Fprintf(b, "  - %s %s-%s (%s)\n", days, w.Start, w.End, w.TZ)
+			}
+		}
+		b.WriteString("\n")
+	}
+
+	// 6. Objective & Criteria matrix.
+	b.WriteString("## 6. Objective & Criteria 达成矩阵\n\n")
+	if extras.Objective != nil && strings.TrimSpace(extras.Objective.Statement) != "" {
+		fmt.Fprintf(b, "**Objective**：%s\n\n", extras.Objective.Statement)
+	} else {
+		b.WriteString("**Objective**：未设置\n\n")
+	}
+	fmt.Fprintf(b, "**GoalGate**：allowed=%v · recommendedStatus=%s · required=%d · verified=%d\n\n",
+		extras.GoalGate.Allowed, extras.GoalGate.RecommendedStatus, extras.GoalGate.TotalRequired, extras.GoalGate.VerifiedRequired)
+	if len(extras.Criteria) == 0 {
+		b.WriteString("_未定义验收标准（Criteria）。_\n\n")
+	} else {
+		b.WriteString("| ID | 验收标准 | 必需 | 状态 | 置信度 | 证据 | 阻塞/缺口 |\n| --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, c := range extras.Criteria {
+			required := "否"
+			if c.Required {
+				required = "是"
+			}
+			evidenceIDs := "无"
+			if len(c.EvidenceIDs) > 0 {
+				evidenceIDs = strings.Join(c.EvidenceIDs, ", ")
+			}
+			fmt.Fprintf(b, "| `%s` | %s | %s | %s | %.2f | %s | %s |\n",
+				escapePipe(c.ID), escapePipe(c.Statement), required, escapePipe(criterionStatusLabel(c.Status)),
+				c.Confidence, escapePipe(evidenceIDs), escapePipe(c.Blocker))
+		}
+		b.WriteString("\n")
+	}
+	if len(extras.GoalGate.Blockers) > 0 {
+		b.WriteString("**已知阻塞**：\n\n")
+		for _, blocker := range extras.GoalGate.Blockers {
+			fmt.Fprintf(b, "- %s\n", blocker)
+		}
+		b.WriteString("\n")
+	}
+
+	// 7. Directed attack paths.
+	b.WriteString("## 7. 有向攻击路径与证据缺口 (Gap)\n\n")
+	if len(extras.AttackPaths) == 0 {
+		b.WriteString("_未记录有向攻击路径。_\n\n")
+	} else {
+		for i, path := range extras.AttackPaths {
+			fmt.Fprintf(b, "### 7.%d 攻击路径（fullyVerified=%v · minConfidence=%.2f）\n\n",
+				i+1, path.FullyVerified, path.MinConfidence)
+			if strings.TrimSpace(path.UnverifiedGap) != "" {
+				fmt.Fprintf(b, "**未验证缺口 (Gap)**：%s\n\n", path.UnverifiedGap)
+			}
+			for _, hop := range path.Hops {
+				fmt.Fprintf(b, "- `%s` -[%s]-> `%s` · verified=%v · confidence=%.2f · evidence=%s · attempt=%s\n",
+					hop.Src, hop.Rel, hop.Dst, hop.Verified, hop.Confidence,
+					firstNonEmptyStr(hop.EvidenceID, "-"), firstNonEmptyStr(hop.AttemptID, "-"))
+			}
+			b.WriteString("\n")
+		}
+	}
+
+	// 8. Attempts summary.
+	b.WriteString("## 8. Attempts 尝试与死胡同摘要\n\n")
+	if len(extras.Attempts) == 0 {
+		b.WriteString("_暂无尝试记录。_\n\n")
+	} else {
+		counts := map[string]int{}
+		for _, attempt := range extras.Attempts {
+			counts[attempt.Result]++
+		}
+		fmt.Fprintf(b, "共 %d 条尝试记录（success=%d · failed=%d · blocked=%d · detected=%d · pending/unknown=%d）。\n\n",
+			len(extras.Attempts), counts["success"], counts["failed"], counts["blocked"], counts["detected"],
+			counts["pending"]+counts["unknown"])
+		shown := 0
+		for _, attempt := range extras.Attempts {
+			if shown >= 100 {
+				fmt.Fprintf(b, "- … 其余 %d 条省略\n", len(extras.Attempts)-shown)
+				break
+			}
+			fmt.Fprintf(b, "- [%s] %s @ `%s` · tool=%s · technique=%s · noise=%s · started=%s\n",
+				attempt.Result, attempt.Tool, firstNonEmptyStr(attempt.TargetAddr, "-"),
+				attempt.Tool, firstNonEmptyStr(attempt.Technique, "-"), attempt.NoiseLevel,
+				attempt.StartedAt.Format("2006-01-02 15:04"))
+			shown++
+		}
+		b.WriteString("\n")
+	}
+
+	// 9. Cleanup manifest.
+	b.WriteString("## 9. Cleanup 待清理清单\n\n")
+	if len(extras.Cleanup) == 0 {
+		b.WriteString("_无待清理项。_\n\n")
+	} else {
+		b.WriteString("| 类型 | 目标 | 状态 | 说明 | 清理命令 |\n| --- | --- | --- | --- | --- |\n")
+		for _, item := range extras.Cleanup {
+			fmt.Fprintf(b, "| %s | `%s` | %s | %s | %s |\n",
+				escapePipe(item.Kind), escapePipe(item.Target), escapePipe(item.Status),
+				escapePipe(item.Detail), escapePipe(item.CleanupCmd))
+		}
+		b.WriteString("\n")
+	}
+
+	// 10. Detection signals.
+	b.WriteString("## 10. 蓝队检测信号 (Blue-team)\n\n")
+	b.WriteString("> 注意：未观测到告警不代表未被蓝队检测。\n\n")
+	if len(extras.Detections) == 0 {
+		b.WriteString("_未观测到明确检测告警信号。_\n\n")
+	} else {
+		for _, sig := range extras.Detections {
+			fmt.Fprintf(b, "- [%s] %s @ `%s` · confidence=%.2f · noise=%s · observed=%s\n",
+				sig.Source, sig.Signal, firstNonEmptyStr(sig.Target, "-"), sig.Confidence,
+				sig.NoiseLevel, sig.ObservedAt.Format("2006-01-02 15:04"))
+		}
+		b.WriteString("\n")
+	}
+}
+
+func inlineCodeList(items []string) string {
+	if len(items) == 0 {
+		return "无"
+	}
+	quoted := make([]string, 0, len(items))
+	for _, item := range items {
+		quoted = append(quoted, "`"+item+"`")
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func writeSection(b *strings.Builder, title, content string) {

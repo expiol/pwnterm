@@ -515,6 +515,7 @@ func (e *QueryEngine) compactContext(systemPrompt string, tools []api.ToolDefini
 		BeforeTokens:    before.Tokens,
 		AfterTokens:     prefixTokens + msgStats.AfterTokens,
 	}
+	e.recordCompactionStart(before.Tokens, msgStats.BeforeMessages)
 	e.mu.Lock()
 	e.mutableMessages = compacted
 	e.compactionCount++
@@ -523,6 +524,7 @@ func (e *QueryEngine) compactContext(systemPrompt string, tools []api.ToolDefini
 	e.contextAssistantIndex = -1
 	e.contextPrefixTokens = 0
 	e.mu.Unlock()
+	e.recordCompactionCommit(compacted, stats)
 	return stats
 }
 

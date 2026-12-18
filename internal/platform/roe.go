@@ -997,6 +997,9 @@ func matchesTargetRule(rule, host, pathPart string, resolvedIP net.IP) bool {
 	}
 	ruleHost, rulePath, _ := splitTargetHostPathPort(rule)
 	if ruleHost == "" {
+		if rulePath != "" && rulePath != "/" && pathPart != "" {
+			return strings.HasPrefix(pathPart, rulePath)
+		}
 		return false
 	}
 	if ruleIP := net.ParseIP(ruleHost); ruleIP != nil {

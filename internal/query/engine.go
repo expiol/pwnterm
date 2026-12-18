@@ -17,6 +17,7 @@ import (
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/hooks"
 	"github.com/expiol/pwnterm/internal/prompt"
+	"github.com/expiol/pwnterm/internal/sanitize"
 	"github.com/expiol/pwnterm/internal/services"
 	"github.com/expiol/pwnterm/internal/state"
 	"github.com/expiol/pwnterm/internal/storage"
@@ -104,6 +105,18 @@ type QueryEngineConfig struct {
 	RetrySleep func(context.Context, time.Duration) error
 	// Streaming enables live SSE token/thinking streaming and TurnSink events.
 	Streaming bool
+	// RunID and Recorder wire 2.0 durable event sourcing, safe-point checkpoints,
+	// write-ahead tool intents, and crash recovery (`pwnterm resume`).
+	RunID    string
+	Recorder RunRecorder
+	// PromptProfile selects an explicit L2 per-model prompt profile ("auto", "deepseek", "claude", "openai", "gemini", "local").
+	PromptProfile string
+	// ActiveRoESummaryFunc returns whether an operator-ratified RoE is active for
+	// this run, its L1 prompt summary struct, andwhether the latest prompt exceeded RoE.
+	ActiveRoESummaryFunc func() (active bool, summary prompt.RoEPromptSummary)
+	// EnableRefusalRecovery activates M4 refusal classification & bounded strip_turn recovery.
+	EnableRefusalRecovery bool
+	MaxRefusalRecoveries  int
 }
 
 // ModelTarget is one provider profile endpoint in the fallback chain.
@@ -168,6 +181,9 @@ type QueryEngine struct {
 	targetMu     sync.RWMutex
 	retryPolicy  RetryPolicy
 	retrySleep   func(context.Context, time.Duration) error
+
+	lastEventSeq int64
+	drift        DriftTracker
 }
 
 // Usage tracks API usage.
@@ -342,6 +358,10 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 		// Process user input and get messages
 		userMessages := e.processUserInput(prompt)
 		e.appendMessages(userMessages...)
+		for _, um := range userMessages {
+			e.recordUserMessageEvent(runCtx, um)
+		}
+		e.saveSafePointCheckpoint(runCtx, "")
 
 		// Yield user message
 		for _, msg := range userMessages {
@@ -592,6 +612,12 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 	outputRecoveries := 0
 	maxOverflowRecoveries := 1
 	overflowRecoveries := 0
+	maxRefusalRecoveries := e.config.MaxRefusalRecoveries
+	if maxRefusalRecoveries <= 0 {
+		maxRefusalRecoveries = 2
+	}
+	refusalRecoveries := 0
+	var forcedSubtype string
 	for maxTurns <= 0 || turnCount < maxTurns {
 		// Check for abort or external context cancellation. Emit an errored
 		// ResultMessage (not just an "interrupted" system note) so headless
@@ -761,6 +787,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		}
 		assistantIndex := len(e.snapshotMessages())
 		e.appendMessages(assistantMsg)
+		e.recordAssistantMessageEvent(ctx, assistantMsg, response.StopReason)
 		// A fallback during runModelTurnWithResilience may have switched the
 		// active target; response usage belongs to the responding model. Calibrate
 		// that model's heuristic estimator against the real prompt-token count,
@@ -832,20 +859,67 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// Check for tool use
 		toolUseBlocks := turnResult.ToolBlocks
 		if len(toolUseBlocks) == 0 {
+			// Refusal classification & bounded strip_turn recovery (DESIGN-2.0 §5.3).
+			hasRoE, roeSummary := e.activeRoESummary()
+			roeBlock := prompt.RenderL1RoESection(roeSummary)
+			verdict := ClassifyRefusal(response.StopReason, assistantText(response), 0, hasRoE, false)
+			if verdict.Category != RefusalNone {
+				e.recordMetaEvent(ctx, "refusal", response.StopReason, mustMarshalJSON(verdict))
+				if e.config.EnableRefusalRecovery && verdict.Recoverable && refusalRecoveries < maxRefusalRecoveries {
+					refusalRecoveries++
+					// Strip the sticky refusal turn from visible Surface while retaining the raw refusal event in run_events!
+					e.stripLastAssistantTurn(ctx, refusalRecoveries, verdict.Category)
+					recoveryPrompt := BuildRefusalRecoveryPrompt(refusalRecoveries, roeBlock)
+					recMsg := e.processUserInput(recoveryPrompt)[0]
+					e.appendMessages(recMsg)
+					e.recordUserMessageEvent(ctx, recMsg)
+					e.emitSystem(output, map[string]string{
+						"subtype":  "refusal_recovery",
+						"category": verdict.Category,
+						"attempt":  strconv.Itoa(refusalRecoveries),
+					})
+					turnCount++
+					continue
+				}
+				if e.config.EnableRefusalRecovery || response.StopReason == "refusal" || response.StopReason == "content_filter" {
+					msg := e.createResultMessage(turnCount, response.StopReason)
+					msg.Subtype = "refused"
+					msg.Result = assistantText(response)
+					output <- msg
+					return
+				}
+			}
+
 			if e.shouldContinueForStopHook(ctx, output) {
 				turnCount++
 				continue
 			}
 			// No tool use, we're done
-			output <- e.createResultMessage(turnCount, response.StopReason)
+			resMsg := e.createResultMessage(turnCount, response.StopReason)
+			if forcedSubtype != "" {
+				resMsg.Subtype = forcedSubtype
+			}
+			output <- resMsg
 			return
 		}
 
 		// Execute tools
-		toolResults := e.runToolUseBatch(ctx, toolUseBlocks, output)
+		toolResults, driftAction, driftMsg := e.runToolUseBatchWithHooks(ctx, toolUseBlocks, output)
 
 		// Add tool results to messages
 		e.appendMessages(toolResults...)
+		e.saveSafePointCheckpoint(ctx, prompt.ComputePromptHash(systemPrompt))
+
+		if driftAction == "halt_blocked" {
+			e.recordMetaEvent(ctx, "drift_halted", "loop_guard", mustMarshalJSON(map[string]string{"reason": driftMsg}))
+			e.emitErrorResult(output, turnCount+1, "blocked", driftMsg)
+			return
+		}
+		if driftAction == "reground" && driftMsg != "" {
+			regroundMsg := e.processUserInput(driftMsg)[0]
+			e.appendMessages(regroundMsg)
+			e.recordUserMessageEvent(ctx, regroundMsg)
+		}
 
 		turnCount++
 	}
@@ -1043,6 +1117,20 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	if e.config.DynamicSections != nil {
 		sections = append(sections, e.config.DynamicSections()...)
 	}
+	if hasRoE, roeSum := e.activeRoESummary(); hasRoE {
+		if l1 := prompt.RenderL1RoESection(roeSum); l1 != "" {
+			sections = append(sections, l1)
+		}
+	}
+	if strings.TrimSpace(e.config.PromptProfile) != "" && !strings.EqualFold(strings.TrimSpace(e.config.PromptProfile), "auto") {
+		prof := prompt.ResolveProfile(e.config.PromptProfile, providerKey, baseURL, model)
+		if style == prompt.StyleAuto || e.config.PromptStyle == "" || e.config.PromptStyle == "auto" {
+			style = prof.BaseStyle
+		}
+		if prof.Directives != "" {
+			sections = append(sections, "# Model Profile ("+string(prof.ID)+")\n- "+prof.Directives)
+		}
+	}
 	opts := prompt.Options{
 		Cwd:             cwd,
 		IsGit:           gitErr == nil,
@@ -1203,6 +1291,11 @@ func (e *QueryEngine) convertToolsForAPI(ctx context.Context) []api.ToolDefiniti
 
 // runToolUseBatch delegates tool calls to the shared services executor.
 func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentBlock, output chan<- any) []types.Message {
+	msgs, _, _ := e.runToolUseBatchWithHooks(ctx, blocks, output)
+	return msgs
+}
+
+func (e *QueryEngine) runToolUseBatchWithHooks(ctx context.Context, blocks []api.ContentBlock, output chan<- any) ([]types.Message, string, string) {
 	if len(blocks) > 0 {
 		names := make([]string, 0, len(blocks))
 		for _, b := range blocks {
@@ -1232,13 +1325,35 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 			InputError: block.InputError,
 		})
 	}
-	return services.NewToolExecutionService().RunToolUseBatchForTypes(ctx, toolBlocks, services.ToolExecutionOptions{
+
+	var driftMu sync.Mutex
+	var driftAction, driftMsg string
+
+	msgs := services.NewToolExecutionService().RunToolUseBatchForTypes(ctx, toolBlocks, services.ToolExecutionOptions{
 		Cwd:           e.config.Cwd,
 		Tools:         e.activeTools(),
 		CanUseTool:    e.config.CanUseTool,
 		ReadFileState: e.readFileState,
 		Messages:      e.snapshotMessages(),
 		Background:    e.background,
+		BeforeToolExecute: func(tCtx context.Context, b services.ToolUseBlock, tool types.Tool) (*services.ToolBeforeOutcome, error) {
+			return e.beforeToolExecuteHook(tCtx, b, tool)
+		},
+		AfterToolExecute: func(tCtx context.Context, b services.ToolUseBlock, tool types.Tool, before *services.ToolBeforeOutcome, rawOut string, res services.ToolExecutionResult) services.ToolExecutionResult {
+			updated := e.afterToolExecuteHook(tCtx, b, tool, before, rawOut, res)
+			inHash := ""
+			if before != nil {
+				inHash = before.InputHash
+			}
+			driftMu.Lock()
+			act, dmsg := e.drift.ObserveToolOutcome(b.Name, inHash, updated.IsError)
+			if act == "halt_blocked" || (act == "reground" && driftAction == "") {
+				driftAction = act
+				driftMsg = dmsg
+			}
+			driftMu.Unlock()
+			return updated
+		},
 		GetAppState: func() any {
 			if e.config.GetAppState == nil {
 				return nil
@@ -1270,6 +1385,29 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 			}
 		},
 	})
+
+	// Coalesce parallel tool_result messages into a single user message when
+	// multiple tools executed in one turn so surface/checkpoint matches H5!
+	if len(msgs) > 1 {
+		var combined []json.RawMessage
+		allValid := true
+		for _, m := range msgs {
+			var arr []json.RawMessage
+			if json.Unmarshal(m.Content, &arr) == nil && len(arr) > 0 {
+				combined = append(combined, arr...)
+			} else {
+				allValid = false
+				break
+			}
+		}
+		if allValid && len(combined) == len(msgs) {
+			msgs = []types.Message{{
+				Role:    "user",
+				Content: mustMarshalJSON(combined),
+			}}
+		}
+	}
+	return msgs, driftAction, driftMsg
 }
 
 func (e *QueryEngine) emitToolCallEvent(event ToolCallEvent) {
@@ -1529,4 +1667,363 @@ func (e *QueryEngine) SetCwd(cwd string) {
 func mustMarshalJSON(v any) json.RawMessage {
 	data, _ := json.Marshal(v)
 	return data
+}
+
+// =============================================================================
+// 2.0 Event-Sourced Recording, Safe-Point Checkpoints & Continue(ctx) Recovery
+// =============================================================================
+
+func (e *QueryEngine) activeRunID() string {
+	if strings.TrimSpace(e.config.RunID) != "" {
+		return strings.TrimSpace(e.config.RunID)
+	}
+	return e.sessionID
+}
+
+func (e *QueryEngine) activeRoESummary() (bool, prompt.RoEPromptSummary) {
+	if e.config.ActiveRoESummaryFunc == nil {
+		return false, prompt.RoEPromptSummary{}
+	}
+	return e.config.ActiveRoESummaryFunc()
+}
+
+func (e *QueryEngine) recordUserMessageEvent(ctx context.Context, msg types.Message) {
+	if e.config.Recorder == nil {
+		return
+	}
+	ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+		RunID:     e.activeRunID(),
+		Type:      "user_message",
+		Trust:     "operator",
+		SurfaceOp: "append",
+		Data:      string(mustMarshalJSON(loggedMessagePayload{Message: msg})),
+	})
+	if err == nil {
+		e.mu.Lock()
+		e.lastEventSeq = ev.Seq
+		e.mu.Unlock()
+	}
+}
+
+func (e *QueryEngine) recordAssistantMessageEvent(ctx context.Context, msg types.Message, stopReason string) {
+	if e.config.Recorder == nil {
+		return
+	}
+	ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+		RunID:      e.activeRunID(),
+		Type:       "assistant_message",
+		Trust:      "system",
+		StopReason: stopReason,
+		SurfaceOp:  "append",
+		Data:       string(mustMarshalJSON(loggedMessagePayload{Message: msg})),
+	})
+	if err == nil {
+		e.mu.Lock()
+		e.lastEventSeq = ev.Seq
+		e.mu.Unlock()
+	}
+}
+
+func (e *QueryEngine) recordMetaEvent(ctx context.Context, evType, stopReason string, data json.RawMessage) {
+	if e.config.Recorder == nil {
+		return
+	}
+	ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+		RunID:      e.activeRunID(),
+		Type:       evType,
+		Trust:      "system",
+		StopReason: stopReason,
+		SurfaceOp:  "meta_only",
+		Data:       string(data),
+	})
+	if err == nil {
+		e.mu.Lock()
+		e.lastEventSeq = ev.Seq
+		e.mu.Unlock()
+	}
+}
+
+func (e *QueryEngine) stripLastAssistantTurn(ctx context.Context, attempt int, category string) {
+	e.mu.Lock()
+	if n := len(e.mutableMessages); n > 0 && e.mutableMessages[n-1].Role == "assistant" {
+		e.mutableMessages = e.mutableMessages[:n-1]
+	}
+	e.mu.Unlock()
+	if e.config.Recorder != nil {
+		ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+			RunID:     e.activeRunID(),
+			Type:      "refusal_recovery",
+			Trust:     "system",
+			SurfaceOp: "strip_turn",
+			Data:      string(mustMarshalJSON(map[string]any{"attempt": attempt, "category": category})),
+		})
+		if err == nil {
+			e.mu.Lock()
+			e.lastEventSeq = ev.Seq
+			e.mu.Unlock()
+		}
+	}
+}
+
+func (e *QueryEngine) recordCompactionStart(beforeTokens, beforeMsgs int) {
+	if e.config.Recorder == nil {
+		return
+	}
+	_, _ = e.config.Recorder.AppendEvent(context.Background(), EventEnvelope{
+		RunID:     e.activeRunID(),
+		Type:      "compaction_start",
+		Trust:     "system",
+		SurfaceOp: "meta_only",
+		Data:      string(mustMarshalJSON(map[string]int{"before_tokens": beforeTokens, "before_messages": beforeMsgs})),
+	})
+}
+
+func (e *QueryEngine) recordCompactionCommit(compacted []types.Message, stats CompactionStats) {
+	if e.config.Recorder == nil {
+		return
+	}
+	ctx := context.Background()
+	_, _ = e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+		RunID:     e.activeRunID(),
+		Type:      "compaction_summary",
+		Trust:     "system",
+		SurfaceOp: "compact_replace",
+		Data:      string(mustMarshalJSON(loggedCompactionPayload{ReplacementMessages: compacted})),
+	})
+	endEv, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+		RunID:     e.activeRunID(),
+		Type:      "compaction_end",
+		Trust:     "system",
+		SurfaceOp: "meta_only",
+		Data:      string(mustMarshalJSON(stats)),
+	})
+	if err == nil {
+		e.mu.Lock()
+		e.lastEventSeq = endEv.Seq
+		e.mu.Unlock()
+		e.saveSafePointCheckpoint(ctx, "")
+	}
+}
+
+func (e *QueryEngine) saveSafePointCheckpoint(ctx context.Context, prefixHash string) {
+	if e.config.Recorder == nil {
+		return
+	}
+	e.mu.RLock()
+	seq := e.lastEventSeq
+	usage := e.totalUsage
+	e.mu.RUnlock()
+	if seq <= 0 {
+		return
+	}
+	_, _ = e.config.Recorder.SaveCheckpoint(ctx, CheckpointRecord{
+		RunID:            e.activeRunID(),
+		Seq:              seq,
+		SurfaceStartSeq:  1,
+		SummaryJSON:      string(mustMarshalJSON(map[string]any{"last_seq": seq})),
+		BudgetUsageJSON:  string(mustMarshalJSON(usage)),
+		PromptPrefixHash: prefixHash,
+	})
+}
+
+func (e *QueryEngine) beforeToolExecuteHook(ctx context.Context, block services.ToolUseBlock, tool types.Tool) (*services.ToolBeforeOutcome, error) {
+	runID := e.activeRunID()
+	sideEffect := ClassifyToolSideEffect(tool, block.Input)
+	idempKey, inHash := ComputeToolIdempotencyKey(runID, block.ID, block.Name, block.Input)
+	outcome := &services.ToolBeforeOutcome{
+		IdempotencyKey: idempKey,
+		InputHash:      inHash,
+	}
+	if e.config.Recorder == nil {
+		return outcome, nil
+	}
+
+	// Deduplicate idempotent/read-only calls if already completed under this key.
+	if sideEffect != SideEffectMutating {
+		if cachedContent, cachedIsErr, found, ferr := e.config.Recorder.FindIdempotentResult(ctx, runID, idempKey); ferr == nil && found {
+			outcome.CachedResult = &services.ToolExecutionResult{
+				ToolUseID: block.ID,
+				ToolName:  block.Name,
+				ToolInput: block.Input,
+				Content:   cachedContent,
+				IsError:   cachedIsErr,
+				Decision:  "cached_idempotent",
+			}
+			return outcome, nil
+		}
+	}
+
+	// Write-Ahead Intent BEFORE invoking tool.Call!
+	ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+		RunID:          runID,
+		Type:           "tool_call",
+		Trust:          "system",
+		Tool:           block.Name,
+		IdempotencyKey: idempKey,
+		InputHash:      inHash,
+		SurfaceOp:      "meta_only",
+		Data: string(mustMarshalJSON(loggedToolIntentPayload{
+			ToolUseID:      block.ID,
+			ToolName:       block.Name,
+			SideEffectKind: sideEffect,
+			RawInput:       string(block.Input),
+		})),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("write-ahead tool intent failed: %w", err)
+	}
+	outcome.IntentEventSeq = ev.Seq
+	e.mu.Lock()
+	e.lastEventSeq = ev.Seq
+	e.mu.Unlock()
+
+	if capInfo, cerr := e.config.Recorder.OnToolIntent(ctx, runID, block.ID, block.Name, sideEffect, idempKey, inHash, block.Input); cerr == nil {
+		outcome.AttemptID = capInfo.AttemptID
+	}
+	return outcome, nil
+}
+
+func isTargetFacingTool(name string) bool {
+	switch name {
+	case "http_request", "WebFetch", "traffic_replay_matrix", "Bash",
+		"session_open", "session_send", "session_read", "session_exec",
+		"listener_open", "sync_recon":
+		return true
+	}
+	return strings.HasPrefix(name, "mcp__")
+}
+
+func (e *QueryEngine) afterToolExecuteHook(ctx context.Context, block services.ToolUseBlock, _ types.Tool, before *services.ToolBeforeOutcome, rawOut string, result services.ToolExecutionResult) services.ToolExecutionResult {
+	// Always sanitize dangerous ANSI/OSC-52 sequences from target/external outputs.
+	if len(result.Images) == 0 && isTargetFacingTool(block.Name) && result.Content != "" {
+		result.Content = sanitize.StripTerminalControls([]byte(result.Content))
+	}
+
+	if e.config.Recorder == nil {
+		return result
+	}
+	runID := e.activeRunID()
+	attemptID := ""
+	idempKey := ""
+	inHash := ""
+	if before != nil {
+		attemptID = before.AttemptID
+		idempKey = before.IdempotencyKey
+		inHash = before.InputHash
+	}
+
+	var refs []string
+	if isTargetFacingTool(block.Name) {
+		if capOut, cerr := e.config.Recorder.OnToolCompleted(ctx, runID, attemptID, block.Name, rawOut, result.IsError); cerr == nil {
+			var parts []string
+			if capOut.AttemptID != "" {
+				parts = append(parts, "attempt="+capOut.AttemptID)
+				refs = append(refs, capOut.AttemptID)
+			}
+			if capOut.ArtifactID != "" {
+				parts = append(parts, "artifact="+capOut.ArtifactID)
+				refs = append(refs, capOut.ArtifactID)
+			}
+			if len(parts) > 0 && len(result.Images) == 0 {
+				header := "[ref: " + strings.Join(parts, " ") + "]"
+				if !strings.HasPrefix(result.Content, "[ref: ") {
+					result.Content = header + "\n" + result.Content
+				}
+			}
+		}
+	}
+
+	blockMap := map[string]any{
+		"type":        "tool_result",
+		"tool_use_id": block.ID,
+		"content":     result.Content,
+	}
+	if result.IsError {
+		blockMap["is_error"] = true
+	}
+	ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+		RunID:          runID,
+		Type:           "tool_result",
+		Trust:          "target",
+		Tool:           block.Name,
+		IdempotencyKey: idempKey,
+		InputHash:      inHash,
+		ResultRefs:     refs,
+		SurfaceOp:      "append",
+		Data: string(mustMarshalJSON(loggedToolResultPayload{
+			ToolUseID: block.ID,
+			ToolName:  block.Name,
+			IsError:   result.IsError,
+			Block:     mustMarshalJSON(blockMap),
+		})),
+	})
+	if err == nil {
+		e.mu.Lock()
+		e.lastEventSeq = ev.Seq
+		e.mu.Unlock()
+	}
+	return result
+}
+
+// Continue reconstructs EngineState from the durable event log via FoldSurface,
+// reconciles any unclosed tool_call intents (marking interrupted side-effect
+// mutations status=unknown without blind replay), emits a `resumed` system
+// event, and resumes the model loop (CORE-06).
+func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
+	if e.config.Recorder == nil {
+		return nil, fmt.Errorf("cannot resume run without a configured RunRecorder")
+	}
+	runID := e.activeRunID()
+	cp, fellBack, warnings, _ := e.config.Recorder.LatestCheckpoint(ctx, runID)
+	events, err := e.config.Recorder.ListEvents(ctx, runID, 1)
+	if err != nil {
+		return nil, fmt.Errorf("load run events for %s: %w", runID, err)
+	}
+	if len(events) == 0 {
+		return nil, fmt.Errorf("run %s has no recorded events to resume", runID)
+	}
+
+	surface, unclosed := FoldSurface(events)
+	e.mu.Lock()
+	e.mutableMessages = surface
+	e.lastEventSeq = events[len(events)-1].Seq
+	if cp != nil && cp.BudgetUsageJSON != "" {
+		_ = json.Unmarshal([]byte(cp.BudgetUsageJSON), &e.totalUsage)
+	}
+	e.startTime = time.Now()
+	e.apiDurationMs = 0
+	runCtx, cancel := context.WithCancel(ctx)
+	e.abortController.Reset(cancel)
+	e.mu.Unlock()
+
+	_, _ = e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+		RunID:     runID,
+		Type:      "resumed",
+		Trust:     "system",
+		SurfaceOp: "meta_only",
+		Data: string(mustMarshalJSON(map[string]any{
+			"unclosed_intents": len(unclosed),
+			"checkpoint_fallback": fellBack,
+			"warnings":         warnings,
+		})),
+	})
+
+	output := make(chan any, 100)
+	go func() {
+		defer cancel()
+		defer close(output)
+		cpSeq := int64(0)
+		if cp != nil {
+			cpSeq = cp.Seq
+		}
+		e.emitSystem(output, map[string]string{
+			"subtype":             "resumed",
+			"run_id":              runID,
+			"checkpoint_seq":      strconv.FormatInt(cpSeq, 10),
+			"unclosed_intents":    strconv.Itoa(len(unclosed)),
+			"checkpoint_fallback": strconv.FormatBool(fellBack),
+		})
+		e.executeQueryLoop(runCtx, output)
+	}()
+	return output, nil
 }

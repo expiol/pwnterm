@@ -86,18 +86,25 @@ func appendCaptureMetadata(headers string, capture *captureBuffer) string {
 	return headers + "\n" + marker
 }
 
-// ErrScopeDenied is returned when a target violates the active ScopePolicy.
+// ErrScopeDenied is returned when a target violates the active ScopePolicy or RoE.
 var ErrScopeDenied = errors.New("egress scope denied")
+
+// ErrOutsideTimeWindow wraps ErrScopeDenied when an action is blocked specifically
+// because the current time is outside authorized RoE timeWindows.
+var ErrOutsideTimeWindow = errors.New("egress outside RoE time window")
 
 // ErrWAFCircuitOpen is returned when a target host is cooling down after a 403/429 storm.
 var ErrWAFCircuitOpen = errors.New("egress WAF circuit breaker open")
 
 // BlockedEvent records a single denied connection or request for telemetry and audit.
 type BlockedEvent struct {
-	TaskID    string    `json:"taskId,omitempty"`
-	Target    string    `json:"target"`
-	Reason    string    `json:"reason"`
-	Timestamp time.Time `json:"timestamp"`
+	TaskID     string    `json:"taskId,omitempty"`
+	Target     string    `json:"target"`
+	Reason     string    `json:"reason"`
+	RuleID     string    `json:"ruleId,omitempty"`
+	RoEHash    string    `json:"roeHash,omitempty"`
+	RoEVersion int       `json:"roeVersion,omitempty"`
+	Timestamp  time.Time `json:"timestamp"`
 }
 
 // Stats summarizes gateway enforcement metrics.
@@ -114,17 +121,26 @@ type Stats struct {
 // Returning taskID == "" with an empty policy indicates no engagement is bound.
 type PolicyResolver func(ctx context.Context) (taskID string, policy platform.ScopePolicy, enforce bool, err error)
 
+// RoEResolver returns the active versioned RoE for full 2.0 pre-dial enforcement
+// (timeWindows, expiresAt, killSwitch, forbiddenSystems, ports, CIDR/domain).
+type RoEResolver func(ctx context.Context) (taskID string, roeVer *platform.RoEVersion, enforce bool, err error)
+
 // Config configures a Gateway instance.
 type Config struct {
 	ListenAddr   string // defaults to "127.0.0.1:0"
 	Resolver     PolicyResolver
+	RoEResolver  RoEResolver
 	TrafficStore *platform.Store
 	DialTimeout  time.Duration
 	WAFCoolDown  time.Duration
+	// NowFunc overrides wall clock in tests (e.g., deterministic RoE time-window gates).
+	NowFunc func() time.Time
 	// LookupIP overrides DNS lookup in tests.
 	LookupIP func(ctx context.Context, host string) ([]net.IP, error)
 	// OnBlock is notified asynchronously whenever a request is blocked or WAF circuit trips.
 	OnBlock func(BlockedEvent)
+	// OnPolicyDecision emits every allow/deny pre-dial RoE evaluation for run_events audit.
+	OnPolicyDecision func(taskID string, decision platform.PolicyDecision)
 	// OnProxyDisconnect is invoked once whenever a pinned upstream proxy disconnects
 	// and engages the fail-closed egress kill-switch.
 	OnProxyDisconnect func(UpstreamStatus)
@@ -299,20 +315,32 @@ func (g *Gateway) Close() error {
 	return err
 }
 
-// DialScoped validates targetURLOrAddr against the active ScopePolicy, enforces
-// rate-limiting and WAF circuit breaking, and either tunnels through the
-// hard-pinned upstream proxy (with remote DNS resolution and zero direct
-// fallback) or resolves DNS locally, validates the destination IP against
-// DNS-rebinding/metadata pivots, and dials the validated IP directly.
+func (g *Gateway) now() time.Time {
+	if g != nil && g.cfg.NowFunc != nil {
+		return g.cfg.NowFunc()
+	}
+	return time.Now()
+}
+
+func (g *Gateway) emitPolicyDecision(taskID string, dec platform.PolicyDecision) {
+	if g != nil && g.cfg.OnPolicyDecision != nil {
+		g.cfg.OnPolicyDecision(taskID, dec)
+	}
+}
+
+// DialScoped validates targetURLOrAddr against the active RoE / ScopePolicy, enforces
+// time windows, forbidden systems, rate-limiting and WAF circuit breaking, and either
+// tunnels through the hard-pinned upstream proxy or resolves DNS locally, validates
+// the destination IP against DNS-rebinding/metadata pivots, and dials directly.
 func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort string) (net.Conn, string, error) {
-	taskID, policy, enforce, err := g.resolvePolicy(ctx)
+	taskID, policy, roeVer, enforce, err := g.resolveEffectivePolicy(ctx)
 	if err != nil {
-		g.recordBlock(taskID, targetForScope, "policy resolution error: "+err.Error(), false)
+		g.recordBlockMeta(taskID, targetForScope, "policy resolution error: "+err.Error(), "roe.resolve_error", "", 0, false)
 		return nil, taskID, fmt.Errorf("%w: %w", ErrScopeDenied, err)
 	}
 
 	if ksErr := g.checkKillSwitch(); ksErr != nil {
-		g.recordBlock(taskID, targetForScope, ksErr.Error(), false)
+		g.recordBlockMeta(taskID, targetForScope, ksErr.Error(), "egress.proxy_kill_switch", "", 0, false)
 		return nil, taskID, ksErr
 	}
 
@@ -321,15 +349,40 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 		host = hostPort
 		port = "80"
 	}
+	portNum, _ := strconv.Atoi(port)
+	now := g.now()
 
 	if enforce {
+		if roeVer != nil {
+			var assetTags []string
+			if g.cfg.TrafficStore != nil && taskID != "" {
+				if assets, aerr := g.cfg.TrafficStore.ListAssets(ctx, taskID, host, 10); aerr == nil {
+					for _, a := range assets {
+						assetTags = append(assetTags, a.Tags...)
+					}
+				}
+			}
+			dec := roeVer.RoE.EvaluateNetworkTarget(targetForScope, nil, portNum, assetTags, now)
+			if dec.Outcome == platform.DecisionDeny {
+				g.emitPolicyDecision(taskID, dec)
+				g.recordBlockMeta(taskID, targetForScope, dec.Reason, dec.RuleID, dec.RoEHash, dec.RoEVersion, false)
+				if dec.WaitingWindow {
+					return nil, taskID, fmt.Errorf("%w: %w: %s", ErrScopeDenied, ErrOutsideTimeWindow, dec.Reason)
+				}
+				return nil, taskID, fmt.Errorf("%w [%s]: %s", ErrScopeDenied, dec.RuleID, dec.Reason)
+			}
+		}
 		if ok, reason := platform.EvaluateScope(policy, targetForScope); !ok {
-			g.recordBlock(taskID, targetForScope, reason, false)
+			roeHash, roeV := "", 0
+			if roeVer != nil {
+				roeHash, roeV = roeVer.Hash, roeVer.Version
+			}
+			g.recordBlockMeta(taskID, targetForScope, reason, "roe.scope_policy", roeHash, roeV, false)
 			return nil, taskID, fmt.Errorf("%w: %s", ErrScopeDenied, reason)
 		}
 		if err := g.checkHostGuard(ctx, host, policy); err != nil {
 			isWAF := errors.Is(err, ErrWAFCircuitOpen)
-			g.recordBlock(taskID, targetForScope, err.Error(), isWAF)
+			g.recordBlockMeta(taskID, targetForScope, err.Error(), "egress.host_guard", "", 0, isWAF)
 			return nil, taskID, err
 		}
 	}
@@ -339,21 +392,35 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 	g.upMu.RUnlock()
 
 	if up != nil {
-		// Still block literal cloud-metadata or unauthorized private literal IPs
-		// before handing the address to the upstream proxy; domain names skip
-		// local DNS so resolution happens solely on the proxy exit node.
 		if ip := net.ParseIP(host); ip != nil && enforce {
 			if ok, reason := platform.ValidateDialIP(policy, host, ip); !ok {
-				g.recordBlock(taskID, targetForScope, reason, false)
+				g.recordBlockMeta(taskID, targetForScope, reason, "roe.ip_guard", "", 0, false)
 				return nil, taskID, fmt.Errorf("%w: %s", ErrScopeDenied, reason)
+			}
+			if roeVer != nil {
+				if dec := roeVer.RoE.EvaluateNetworkTarget(targetForScope, ip, portNum, nil, now); dec.Outcome == platform.DecisionDeny {
+					g.emitPolicyDecision(taskID, dec)
+					g.recordBlockMeta(taskID, targetForScope, dec.Reason, dec.RuleID, dec.RoEHash, dec.RoEVersion, false)
+					return nil, taskID, fmt.Errorf("%w [%s]: %s", ErrScopeDenied, dec.RuleID, dec.Reason)
+				}
 			}
 		}
 		conn, uerr := g.dialThroughUpstream(ctx, up, net.JoinHostPort(host, port))
 		if uerr != nil {
 			if errors.Is(uerr, ErrProxyKillSwitch) {
-				g.recordBlock(taskID, targetForScope, uerr.Error(), false)
+				g.recordBlockMeta(taskID, targetForScope, uerr.Error(), "egress.proxy_kill_switch", "", 0, false)
 			}
 			return nil, taskID, uerr
+		}
+		if roeVer != nil {
+			g.emitPolicyDecision(taskID, platform.PolicyDecision{
+				Outcome:    platform.DecisionAllow,
+				RuleID:     "roe.targets.allowed",
+				Reason:     "allowed through pinned upstream proxy",
+				Target:     targetForScope,
+				RoEVersion: roeVer.Version,
+				RoEHash:    roeVer.Hash,
+			})
 		}
 		g.allowedCount.Add(1)
 		return conn, taskID, nil
@@ -361,7 +428,7 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 
 	// Re-check kill-switch right before direct DNS/dial so a race never leaks.
 	if ksErr := g.checkKillSwitch(); ksErr != nil {
-		g.recordBlock(taskID, targetForScope, ksErr.Error(), false)
+		g.recordBlockMeta(taskID, targetForScope, ksErr.Error(), "egress.proxy_kill_switch", "", 0, false)
 		return nil, taskID, ksErr
 	}
 
@@ -374,21 +441,43 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 	}
 
 	var validatedIP net.IP
-	var denyReason string
+	var denyReason, denyRule string
 	for _, ip := range ips {
 		if !enforce {
 			validatedIP = ip
 			break
 		}
-		if ok, reason := platform.ValidateDialIP(policy, host, ip); ok {
-			validatedIP = ip
-			break
-		} else {
+		ok, reason := platform.ValidateDialIP(policy, host, ip)
+		if !ok {
 			denyReason = reason
+			denyRule = "roe.ip_guard"
+			continue
 		}
+		if roeVer != nil {
+			dec := roeVer.RoE.EvaluateNetworkTarget(targetForScope, ip, portNum, nil, now)
+			if dec.Outcome == platform.DecisionDeny {
+				denyReason = dec.Reason
+				denyRule = dec.RuleID
+				continue
+			}
+		}
+		validatedIP = ip
+		break
 	}
 	if validatedIP == nil {
-		g.recordBlock(taskID, targetForScope, denyReason, false)
+		roeHash, roeV := "", 0
+		if roeVer != nil {
+			roeHash, roeV = roeVer.Hash, roeVer.Version
+			g.emitPolicyDecision(taskID, platform.PolicyDecision{
+				Outcome:    platform.DecisionDeny,
+				RuleID:     denyRule,
+				Reason:     denyReason,
+				Target:     targetForScope,
+				RoEVersion: roeV,
+				RoEHash:    roeHash,
+			})
+		}
+		g.recordBlockMeta(taskID, targetForScope, denyReason, denyRule, roeHash, roeV, false)
 		return nil, taskID, fmt.Errorf("%w: %s", ErrScopeDenied, denyReason)
 	}
 
@@ -397,15 +486,47 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 	if err != nil {
 		return nil, taskID, err
 	}
+	if roeVer != nil {
+		g.emitPolicyDecision(taskID, platform.PolicyDecision{
+			Outcome:    platform.DecisionAllow,
+			RuleID:     "roe.targets.allowed",
+			Reason:     "target within authorized RoE scope and time window",
+			Target:     targetForScope,
+			RoEVersion: roeVer.Version,
+			RoEHash:    roeVer.Hash,
+		})
+	}
 	g.allowedCount.Add(1)
 	return g.trackConn(conn), taskID, nil
 }
 
 func (g *Gateway) resolvePolicy(ctx context.Context) (string, platform.ScopePolicy, bool, error) {
-	if g.cfg.Resolver == nil {
-		return "", platform.ScopePolicy{}, false, nil
+	taskID, policy, _, enforce, err := g.resolveEffectivePolicy(ctx)
+	return taskID, policy, enforce, err
+}
+
+func (g *Gateway) resolveEffectivePolicy(ctx context.Context) (string, platform.ScopePolicy, *platform.RoEVersion, bool, error) {
+	if g.cfg.RoEResolver != nil {
+		taskID, roeVer, enforce, err := g.cfg.RoEResolver(ctx)
+		if err != nil {
+			return taskID, platform.ScopePolicy{}, nil, enforce, err
+		}
+		if roeVer != nil {
+			return taskID, roeVer.RoE.DeriveScopePolicy(), roeVer, enforce, nil
+		}
+		return taskID, platform.ScopePolicy{}, nil, enforce, nil
 	}
-	return g.cfg.Resolver(ctx)
+	if g.cfg.Resolver != nil {
+		taskID, policy, enforce, err := g.cfg.Resolver(ctx)
+		if err != nil || !enforce || taskID == "" || g.cfg.TrafficStore == nil {
+			return taskID, policy, nil, enforce, err
+		}
+		if roeVer, rerr := g.cfg.TrafficStore.GetActiveRoE(ctx, taskID); rerr == nil && strings.HasPrefix(roeVer.ID, "roe_") {
+			return taskID, roeVer.RoE.DeriveScopePolicy(), &roeVer, enforce, nil
+		}
+		return taskID, policy, nil, enforce, nil
+	}
+	return "", platform.ScopePolicy{}, nil, false, nil
 }
 
 func (g *Gateway) lookupIPs(ctx context.Context, host string) ([]net.IP, error) {
@@ -474,8 +595,33 @@ func (g *Gateway) checkHostGuard(ctx context.Context, host string, policy platfo
 }
 
 // ObserveStatus feeds an HTTP status code into the host's WAF circuit breaker
-// only when the operator explicitly configured policy.WAFErrorRatio > 0.
+// and automatically records blue-team detection signals (403/429) in 2.0 store.
 func (g *Gateway) ObserveStatus(taskID, host string, statusCode int, policy platform.ScopePolicy) {
+	if g != nil && g.cfg.TrafficStore != nil && taskID != "" {
+		switch statusCode {
+		case http.StatusTooManyRequests:
+			_, _ = g.cfg.TrafficStore.RecordDetectionSignal(g.ctx, platform.DetectionSignal{
+				TaskID:     taskID,
+				Source:     "rate_limit",
+				Signal:     fmt.Sprintf("HTTP 429 Too Many Requests observed from %s", host),
+				Target:     host,
+				Confidence: 0.9,
+				NoiseLevel: "high",
+				ObservedAt: g.now(),
+			})
+		case http.StatusForbidden:
+			_, _ = g.cfg.TrafficStore.RecordDetectionSignal(g.ctx, platform.DetectionSignal{
+				TaskID:     taskID,
+				Source:     "waf",
+				Signal:     fmt.Sprintf("HTTP 403 Forbidden / potential WAF block observed from %s", host),
+				Target:     host,
+				Confidence: 0.65,
+				NoiseLevel: "medium",
+				ObservedAt: g.now(),
+			})
+		}
+	}
+
 	threshold := policy.WAFErrorRatio
 	if threshold <= 0 {
 		return
@@ -495,7 +641,7 @@ func (g *Gateway) ObserveStatus(taskID, host string, statusCode int, policy plat
 			}
 		}
 		if float64(blocked)/float64(len(hg.recentCodes)) >= threshold {
-			hg.cooldownTill = time.Now().Add(g.cfg.WAFCoolDown)
+			hg.cooldownTill = g.now().Add(g.cfg.WAFCoolDown)
 			hg.recentCodes = nil
 			tripped = true
 		}
@@ -503,20 +649,27 @@ func (g *Gateway) ObserveStatus(taskID, host string, statusCode int, policy plat
 	hg.mu.Unlock()
 
 	if tripped {
-		g.recordBlock(taskID, host, "WAF/rate-limit storm detected (403/429 circuit breaker opened)", true)
+		g.recordBlockMeta(taskID, host, "WAF/rate-limit storm detected (403/429 circuit breaker opened)", "egress.waf_circuit", "", 0, true)
 	}
 }
 
 func (g *Gateway) recordBlock(taskID, target, reason string, isWAF bool) {
+	g.recordBlockMeta(taskID, target, reason, "", "", 0, isWAF)
+}
+
+func (g *Gateway) recordBlockMeta(taskID, target, reason, ruleID, roeHash string, roeVersion int, isWAF bool) {
 	g.blockedCount.Add(1)
 	if isWAF {
 		g.wafCount.Add(1)
 	}
 	ev := BlockedEvent{
-		TaskID:    taskID,
-		Target:    target,
-		Reason:    reason,
-		Timestamp: time.Now(),
+		TaskID:     taskID,
+		Target:     target,
+		Reason:     reason,
+		RuleID:     ruleID,
+		RoEHash:    roeHash,
+		RoEVersion: roeVersion,
+		Timestamp:  g.now(),
 	}
 	g.mu.Lock()
 	g.recentBlocked = append(g.recentBlocked, ev)

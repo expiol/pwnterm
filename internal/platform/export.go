@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -19,7 +20,7 @@ import (
 // task/evidence JSON + captured HTTP traffic + artifact blobs + SHA-256 manifest).
 
 // EvidenceBundleSchemaVersion identifies the bundle layout for consumers.
-const EvidenceBundleSchemaVersion = "pwnterm.evidence-bundle/1"
+const EvidenceBundleSchemaVersion = "pwnterm.evidence-bundle/2"
 
 type evidenceBundleFile struct {
 	name string
@@ -32,17 +33,66 @@ type evidenceBundleManifestFile struct {
 	SHA256    string `json:"sha256"`
 }
 
+type bundleCriteriaSummary struct {
+	TotalRequired     int    `json:"totalRequired"`
+	VerifiedRequired  int    `json:"verifiedRequired"`
+	RecommendedStatus string `json:"recommendedStatus"`
+}
+
 type evidenceBundleManifest struct {
-	SchemaVersion string                       `json:"schemaVersion"`
-	GeneratedAt   string                       `json:"generatedAt"`
-	TaskID        string                       `json:"taskId"`
-	TaskName      string                       `json:"taskName"`
-	Files         []evidenceBundleManifestFile `json:"files"`
-	TrafficCount  int                          `json:"trafficCount"`
-	EvidenceCount int                          `json:"evidenceCount"`
-	ArtifactCount int                          `json:"artifactCount"`
-	Warnings      []string                     `json:"warnings,omitempty"`
-	CaptureNote   string                       `json:"captureNote,omitempty"`
+	SchemaVersion   string                       `json:"schemaVersion"`
+	GeneratedAt     string                       `json:"generatedAt"`
+	TaskID          string                       `json:"taskId"`
+	TaskName        string                       `json:"taskName"`
+	RoEVersion      int                          `json:"roeVersion"`
+	RoEHash         string                       `json:"roeHash"`
+	CriteriaSummary bundleCriteriaSummary        `json:"criteriaSummary"`
+	Files           []evidenceBundleManifestFile `json:"files"`
+	TrafficCount    int                          `json:"trafficCount"`
+	EvidenceCount   int                          `json:"evidenceCount"`
+	ArtifactCount   int                          `json:"artifactCount"`
+	Warnings        []string                     `json:"warnings,omitempty"`
+	CaptureNote     string                       `json:"captureNote,omitempty"`
+}
+
+// bundleRoEDocument is the roe.json snapshot: the active RoE version plus the
+// immutable version history. The active RoE itself is preserved byte-for-byte
+// (canonical JSON) so offline verification can recompute manifest.roeHash;
+// free-text audit metadata is redacted with RedactText.
+type bundleRoEDocument struct {
+	SchemaVersion string       `json:"schemaVersion"`
+	RoEVersion    int          `json:"roeVersion"`
+	RoEHash       string       `json:"roeHash"`
+	Active        RoEVersion   `json:"active"`
+	Versions      []RoEVersion `json:"versions"`
+}
+
+type bundleObjectiveCriteria struct {
+	Objective       *Objective      `json:"objective"`
+	Criteria        []Criterion     `json:"criteria"`
+	GoalGateVerdict GoalGateVerdict `json:"goalGateVerdict"`
+}
+
+type bundleSessionsDocument struct {
+	Sessions  []StoredSession  `json:"sessions"`
+	Listeners []StoredListener `json:"listeners"`
+}
+
+var (
+	redactBearerRe = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{6,}`)
+	redactSecretRe = regexp.MustCompile(`(?i)((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id|cookie)\s*[:=]\s*["']?)([^"'\s,;&]+)`)
+)
+
+// RedactText removes common credential shapes from free-form audit text while
+// keeping the surrounding structure readable.
+func RedactText(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	out := RedactHeaderText(text)
+	out = redactBearerRe.ReplaceAllString(out, "${1}<redacted>")
+	out = redactSecretRe.ReplaceAllString(out, "${1}<redacted>")
+	return out
 }
 
 // FindingsCSV renders the task's findings as RFC 4180 CSV with a UTF-8 BOM so
@@ -106,12 +156,69 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ExportBundle builds a self-verifying ZIP evidence bundle containing the
-// rendered report, findings/assets CSV + JSON, captured HTTP traffic, evidence
-// rows, task activity, cold-stored artifact blobs, a SHA-256 manifest and a
-// standard sha256sums.txt. Capture-truncated traffic bodies carry explicit
-// X-Pwnterm-Capture-Truncated headers from the egress proxy; the manifest notes
-// that evidence capture is bounded while forwarding is not.
+func (s *Service) listTaskEvidenceLinks(ctx context.Context, taskID string) ([]EvidenceLink, error) {
+	rows, err := s.store.ReadDB().QueryContext(ctx, `SELECT l.evidence_id, l.target_kind, l.target_id, l.relation,
+		l.confidence, l.created_by, l.created_at
+		FROM evidence_links l
+		JOIN evidence e ON e.id = l.evidence_id
+		WHERE e.task_id = ?
+		ORDER BY l.created_at ASC, l.evidence_id ASC, l.target_kind ASC, l.target_id ASC, l.relation ASC`,
+		strings.TrimSpace(taskID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EvidenceLink
+	for rows.Next() {
+		var l EvidenceLink
+		var created int64
+		if err := rows.Scan(&l.EvidenceID, &l.TargetKind, &l.TargetID, &l.Relation, &l.Confidence, &l.CreatedBy, &created); err != nil {
+			return nil, err
+		}
+		l.CreatedAt = fromMS(created)
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) listTaskVerifications(ctx context.Context, taskID string) ([]EvidenceVerification, error) {
+	rows, err := s.store.ReadDB().QueryContext(ctx, `SELECT id, task_id, evidence_id, criterion_id, verifier_run_id,
+		verified_by, method, result, details, created_at
+		FROM evidence_verifications WHERE task_id = ?
+		ORDER BY created_at ASC, id ASC`, strings.TrimSpace(taskID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EvidenceVerification
+	for rows.Next() {
+		var v EvidenceVerification
+		var created int64
+		if err := rows.Scan(&v.ID, &v.TaskID, &v.EvidenceID, &v.CriterionID, &v.VerifierRunID,
+			&v.VerifiedBy, &v.Method, &v.Result, &v.Details, &created); err != nil {
+			return nil, err
+		}
+		v.CreatedAt = fromMS(created)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func redactRoEVersion(v RoEVersion) RoEVersion {
+	out := v
+	out.ProposedBy = RedactText(out.ProposedBy)
+	out.ApprovedBy = RedactText(out.ApprovedBy)
+	return out
+}
+
+// ExportBundle builds a self-verifying ZIP evidence bundle (v2) containing the
+// rendered report, findings/assets CSV + JSON, redacted captured HTTP traffic,
+// evidence & provenance tables, RoE snapshot/history, objectives/criteria,
+// evidence links/verifications, attack paths, attempts, sessions/listeners,
+// cleanup manifest, detection signals, cold-stored artifact blobs, a canonical
+// SHA-256 manifest and sha256sums.txt. Capture-truncated traffic bodies carry
+// explicit X-Pwnterm-Capture-Truncated headers from the egress proxy; the
+// manifest notes that evidence capture is bounded while forwarding is not.
 func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []byte, error) {
 	task, err := s.store.GetTask(ctx, taskID)
 	if err != nil {
@@ -139,14 +246,15 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	if activity == nil {
 		activity = []Activity{}
 	}
-	traffic, err := s.store.ListTrafficAll(ctx, task.ID, 100000)
+	trafficRaw, err := s.store.ListTrafficAll(ctx, task.ID, 100000)
 	if err != nil {
 		return "", nil, err
 	}
-	if traffic == nil {
-		traffic = []Traffic{}
+	traffic := make([]Traffic, 0, len(trafficRaw))
+	for _, item := range trafficRaw {
+		traffic = append(traffic, RedactTraffic(item))
 	}
-	evidence, err := s.store.ListEvidence(ctx, task.ID, "", 500)
+	evidence, err := s.store.ListEvidence(ctx, task.ID, "", 1000)
 	if err != nil {
 		return "", nil, err
 	}
@@ -169,11 +277,108 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	if err != nil {
 		return "", nil, err
 	}
-	report := renderMarkdown(task, findings, assets)
+
+	warnings := make([]string, 0)
+
+	// Active RoE + immutable version history.
+	activeRoE, roeErr := s.store.GetActiveRoE(ctx, task.ID)
+	if roeErr != nil {
+		warnings = append(warnings, fmt.Sprintf("load active RoE: %v", roeErr))
+	}
+	roeHash := activeRoE.RoE.Hash()
+	if roeHash == "" {
+		roeHash = activeRoE.Hash
+	}
+	activeRoE.Hash = roeHash
+	roeVersions, _ := s.store.ListRoEVersions(ctx, task.ID)
+	if roeVersions == nil {
+		roeVersions = []RoEVersion{}
+	}
+	redactedActiveRoE := redactRoEVersion(activeRoE)
+	redactedVersions := make([]RoEVersion, 0, len(roeVersions))
+	for _, version := range roeVersions {
+		redactedVersions = append(redactedVersions, redactRoEVersion(version))
+	}
+	roeDoc := bundleRoEDocument{
+		SchemaVersion: EvidenceBundleSchemaVersion,
+		RoEVersion:    activeRoE.Version,
+		RoEHash:       roeHash,
+		Active:        redactedActiveRoE,
+		Versions:      redactedVersions,
+	}
+
+	// Objectives, criteria and goal gate.
+	var objectivePtr *Objective
+	if obj, oerr := s.store.GetObjective(ctx, task.ID); oerr == nil && obj.ID != "" {
+		copyObj := obj
+		objectivePtr = &copyObj
+	}
+	criteria, _ := s.store.ListCriteria(ctx, task.ID)
+	if criteria == nil {
+		criteria = []Criterion{}
+	}
+	goalGate, _ := s.store.EvaluateGoalGate(ctx, task.ID)
+	objectiveCriteriaDoc := bundleObjectiveCriteria{
+		Objective:       objectivePtr,
+		Criteria:        criteria,
+		GoalGateVerdict: goalGate,
+	}
+
+	// Evidence chain tables.
+	links, lerr := s.listTaskEvidenceLinks(ctx, task.ID)
+	if lerr != nil {
+		warnings = append(warnings, fmt.Sprintf("list evidence links: %v", lerr))
+	}
+	if links == nil {
+		links = []EvidenceLink{}
+	}
+	verifications, verr := s.listTaskVerifications(ctx, task.ID)
+	if verr != nil {
+		warnings = append(warnings, fmt.Sprintf("list evidence verifications: %v", verr))
+	}
+	if verifications == nil {
+		verifications = []EvidenceVerification{}
+	}
+	paths, _ := s.store.QueryAttackPaths(ctx, task.ID, "", "", 6, 15)
+	if paths == nil {
+		paths = []AttackPath{}
+	}
+	attempts, _ := s.store.ListAttempts(ctx, task.ID, 1000)
+	if attempts == nil {
+		attempts = []AttemptRecord{}
+	}
+	sessions, _ := s.store.ListStoredSessions(ctx, task.ID)
+	if sessions == nil {
+		sessions = []StoredSession{}
+	}
+	listeners, _ := s.store.ListStoredListeners(ctx, task.ID)
+	if listeners == nil {
+		listeners = []StoredListener{}
+	}
+	cleanup, _ := s.store.ListCleanupItems(ctx, task.ID, "all")
+	if cleanup == nil {
+		cleanup = []CleanupItem{}
+	}
+	detections, _ := s.store.ListDetectionSignals(ctx, task.ID, 1000)
+	if detections == nil {
+		detections = []DetectionSignal{}
+	}
+
+	extras := reportExtras{
+		RoE:         activeRoE,
+		Objective:   objectivePtr,
+		Criteria:    criteria,
+		GoalGate:    goalGate,
+		AttackPaths: paths,
+		Attempts:    attempts,
+		Cleanup:     cleanup,
+		Detections:  detections,
+	}
+	report := renderMarkdownV2(task, findings, assets, extras)
 
 	files := []evidenceBundleFile{
 		{"report.md", []byte(report)},
-		{"report.html", []byte(renderReportHTML(task, findings, assets))},
+		{"report.html", []byte(renderReportHTMLV2(task, findings, assets, extras))},
 		{"findings.csv", findingsCSV},
 		{"assets.csv", assetsCSV},
 		{"findings.json", mustJSONIndent(findings)},
@@ -184,9 +389,29 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		{"hypotheses.json", mustJSONIndent(hypotheses)},
 		{"activity.json", mustJSONIndent(activity)},
 		{"task.json", mustJSONIndent(task)},
+		{"roe.json", mustJSONIndent(roeDoc)},
+		{"objective_criteria.json", mustJSONIndent(objectiveCriteriaDoc)},
+		{"evidence_links.json", mustJSONIndent(links)},
+		{"verifications.json", mustJSONIndent(verifications)},
+		{"attack_paths.json", mustJSONIndent(paths)},
+		{"attempts.json", mustJSONIndent(attempts)},
+		{"sessions.json", mustJSONIndent(bundleSessionsDocument{Sessions: sessions, Listeners: listeners})},
+		{"cleanup_manifest.json", mustJSONIndent(cleanup)},
+		{"detections.json", mustJSONIndent(detections)},
 	}
 
-	warnings := make([]string, 0)
+	seenFile := map[string]bool{}
+	for _, file := range files {
+		seenFile[file.name] = true
+	}
+	addFile := func(name string, data []byte) {
+		if seenFile[name] {
+			return
+		}
+		seenFile[name] = true
+		files = append(files, evidenceBundleFile{name, data})
+	}
+
 	// Include cold-stored raw tool output artifacts (content-addressed blobs).
 	artifacts, aerr := s.store.ListArtifacts(ctx, task.ID, 500)
 	if aerr != nil {
@@ -198,7 +423,7 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	artifactNames := make(map[string]string, len(artifacts))
 	seenBlob := map[string]bool{}
 	for _, artifact := range artifacts {
-		if artifact.SHA256 == "" || artifact.BlobPath == "" {
+		if artifact.SHA256 == "" {
 			continue
 		}
 		name := "artifacts/" + sanitizeArtifactName(artifact.SHA256) + ".blob"
@@ -207,36 +432,66 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 			continue
 		}
 		seenBlob[artifact.SHA256] = true
-		blob, rerr := os.ReadFile(artifact.BlobPath)
+		var blob []byte
+		var rerr error
+		if artifact.BlobPath != "" {
+			blob, rerr = os.ReadFile(artifact.BlobPath)
+		}
+		if len(blob) == 0 && artifact.SHA256 != "" {
+			if data, gerr := s.store.GetBlob(ctx, artifact.SHA256); gerr == nil {
+				blob, rerr = data, nil
+			} else if rerr == nil {
+				rerr = gerr
+			}
+		}
 		if rerr != nil {
 			warnings = append(warnings, fmt.Sprintf("artifact %s blob unreadable: %v", artifact.ID, rerr))
 			continue
 		}
-		files = append(files, evidenceBundleFile{name, blob})
+		addFile(name, blob)
 	}
-	files = append(files, evidenceBundleFile{"artifacts/index.json", mustJSONIndent(map[string]any{
+	addFile("artifacts/index.json", mustJSONIndent(map[string]any{
 		"artifacts": artifacts,
 		"blobs":     artifactNames,
-	})})
+	}))
 
-	// Validate referenced traffic IDs and include a per-transaction index for
-	// tools that expect one entry per file. The full bodies live in traffic.json.
-	// (Manifest is generated below after every file is final.)
-	_ = evidence
+	// Include CAS blobs referenced by externalized evidence records.
+	seenEvidenceBlob := map[string]bool{}
+	for _, ev := range evidence {
+		ref := strings.ToLower(strings.TrimSpace(ev.BlobRef))
+		if ref == "" || seenEvidenceBlob[ref] {
+			continue
+		}
+		seenEvidenceBlob[ref] = true
+		blob, gerr := s.store.GetBlob(ctx, ref)
+		if gerr != nil {
+			warnings = append(warnings, fmt.Sprintf("evidence %s blob %s unreadable: %v", ev.ID, ref, gerr))
+			continue
+		}
+		addFile("blobs/"+ref, blob)
+	}
 
-	// Deterministic ordering of files in the archive.
+	// Deterministic ordering of payload files in the archive.
 	sort.SliceStable(files, func(i, j int) bool { return files[i].name < files[j].name })
 
+	criteriaSummary := bundleCriteriaSummary{
+		TotalRequired:     goalGate.TotalRequired,
+		VerifiedRequired:  goalGate.VerifiedRequired,
+		RecommendedStatus: goalGate.RecommendedStatus,
+	}
 	manifest := evidenceBundleManifest{
-		SchemaVersion: EvidenceBundleSchemaVersion,
-		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-		TaskID:        task.ID,
-		TaskName:      task.Name,
-		TrafficCount:  len(traffic),
-		EvidenceCount: len(evidence),
-		ArtifactCount: len(artifacts),
-		Warnings:      warnings,
-		CaptureNote:   "HTTP traffic bodies are stored as captured (egress proxy capture is bounded; X-Pwnterm-Capture-Truncated marks truncated bodies). Forwarded traffic is streamed in full. Artifact blobs are content-addressed by SHA-256.",
+		SchemaVersion:   EvidenceBundleSchemaVersion,
+		GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
+		TaskID:          task.ID,
+		TaskName:        task.Name,
+		RoEVersion:      activeRoE.Version,
+		RoEHash:         roeHash,
+		CriteriaSummary: criteriaSummary,
+		TrafficCount:    len(traffic),
+		EvidenceCount:   len(evidence),
+		ArtifactCount:   len(artifacts),
+		Warnings:        warnings,
+		CaptureNote:     "HTTP traffic bodies are stored as captured and credential-bearing headers/query parameters are redacted (egress proxy capture is bounded; X-Pwnterm-Capture-Truncated marks truncated bodies). Forwarded traffic is streamed in full. Artifact and evidence blobs are content-addressed by SHA-256.",
 	}
 	for _, file := range files {
 		manifest.Files = append(manifest.Files, evidenceBundleManifestFile{
@@ -256,6 +511,9 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		fmt.Fprintf(&sums, "%s  %s\n", sha256Hex(file.data), file.name)
 	}
 	files = append(files, evidenceBundleFile{"sha256sums.txt", sums.Bytes()})
+
+	// Sort the complete archive entry list lexicographically for canonical output.
+	sort.SliceStable(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	var buf bytes.Buffer
 	archive := zip.NewWriter(&buf)
