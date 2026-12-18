@@ -210,22 +210,29 @@ type SteeringMessage struct {
 
 // SituationBoard is a compact real-time world-graph snapshot rendered into prompts and UIs.
 type SituationBoard struct {
-	TaskID           string         `json:"taskId"`
-	IssueKey         string         `json:"issueKey,omitempty"`
-	BoardStatus      string         `json:"boardStatus,omitempty"`
-	Goal             string         `json:"goal"`
-	IncludeScope     []string       `json:"includeScope"`
-	ExcludeScope     []string       `json:"excludeScope,omitempty"`
-	TotalAssets      int            `json:"totalAssets"`
-	TestedAssets     int            `json:"testedAssets"`
-	UntestedTop      []Asset        `json:"untestedTop,omitempty"`
-	IdentityRoles    []string       `json:"identityRoles,omitempty"`
-	HypothesisCounts map[string]int `json:"hypothesisCounts"`
-	ActiveHypotheses []Hypothesis   `json:"activeHypotheses,omitempty"`
-	WaitingApprovals []Hypothesis   `json:"waitingApprovals,omitempty"`
-	FalsifiedDeadEnd []Hypothesis   `json:"falsifiedDeadEnd,omitempty"`
-	FindingsSummary  []Finding      `json:"findingsSummary,omitempty"`
-	PendingSteering  int            `json:"pendingSteering"`
+	TaskID           string          `json:"taskId"`
+	IssueKey         string          `json:"issueKey,omitempty"`
+	BoardStatus      string          `json:"boardStatus,omitempty"`
+	Goal             string          `json:"goal"`
+	ObjectiveText    string          `json:"objectiveText,omitempty"`
+	RoEVersion       int             `json:"roeVersion,omitempty"`
+	RoEHash          string          `json:"roeHash,omitempty"`
+	IncludeScope     []string        `json:"includeScope"`
+	ExcludeScope     []string        `json:"excludeScope,omitempty"`
+	Criteria         []Criterion     `json:"criteria,omitempty"`
+	TotalAssets      int             `json:"totalAssets"`
+	TestedAssets     int             `json:"testedAssets"`
+	UntestedTop      []Asset         `json:"untestedTop,omitempty"`
+	IdentityRoles    []string        `json:"identityRoles,omitempty"`
+	HypothesisCounts map[string]int  `json:"hypothesisCounts"`
+	ActiveHypotheses []Hypothesis    `json:"activeHypotheses,omitempty"`
+	WaitingApprovals []Hypothesis    `json:"waitingApprovals,omitempty"`
+	FalsifiedDeadEnd []Hypothesis    `json:"falsifiedDeadEnd,omitempty"`
+	FindingsSummary  []Finding       `json:"findingsSummary,omitempty"`
+	ActiveSessions   []StoredSession `json:"activeSessions,omitempty"`
+	RecentAttempts   []AttemptRecord `json:"recentAttempts,omitempty"`
+	AttackPaths      []AttackPath    `json:"attackPaths,omitempty"`
+	PendingSteering  int             `json:"pendingSteering"`
 }
 
 // Task is one engagement / Kanban issue: key (PWN-N), goal, scope, lifecycle and rollup counters.
@@ -275,21 +282,28 @@ type TaskStats struct {
 
 // Asset is one discovered target surface item, deduplicated per task.
 type Asset struct {
-	ID          string    `json:"id"`
-	TaskID      string    `json:"taskId"`
-	Type        string    `json:"type"`
-	Value       string    `json:"value"`
-	RootDomain  string    `json:"rootDomain,omitempty"`
-	IP          string    `json:"ip,omitempty"`
-	Port        int       `json:"port,omitempty"`
-	URL         string    `json:"url,omitempty"`
-	Title       string    `json:"title,omitempty"`
-	StatusCode  int       `json:"statusCode,omitempty"`
-	Tech        []string  `json:"tech,omitempty"`
-	Tags        []string  `json:"tags,omitempty"`
-	Source      string    `json:"source,omitempty"`
-	FirstSeenAt time.Time `json:"firstSeenAt"`
-	LastSeenAt  time.Time `json:"lastSeenAt"`
+	ID               string    `json:"id"`
+	TaskID           string    `json:"taskId"`
+	Type             string    `json:"type"`
+	Value            string    `json:"value"`
+	RootDomain       string    `json:"rootDomain,omitempty"`
+	IP               string    `json:"ip,omitempty"`
+	Port             int       `json:"port,omitempty"`
+	Protocol         string    `json:"protocol,omitempty"`
+	Service          string    `json:"service,omitempty"`
+	Version          string    `json:"version,omitempty"`
+	Banner           string    `json:"banner,omitempty"`
+	TLSJSON          string    `json:"tlsJson,omitempty"`
+	URL              string    `json:"url,omitempty"`
+	Title            string    `json:"title,omitempty"`
+	StatusCode       int       `json:"statusCode,omitempty"`
+	Tech             []string  `json:"tech,omitempty"`
+	Tags             []string  `json:"tags,omitempty"`
+	Confidence       float64   `json:"confidence,omitempty"`
+	Source           string    `json:"source,omitempty"`
+	SourceEvidenceID string    `json:"sourceEvidenceId,omitempty"`
+	FirstSeenAt      time.Time `json:"firstSeenAt"`
+	LastSeenAt       time.Time `json:"lastSeenAt"`
 }
 
 // Finding is a confirmed or candidate vulnerability with reproduction detail.
@@ -392,19 +406,29 @@ type FindingRetestRecord struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// Evidence is a content-addressed artifact backing a finding or a timeline step.
+// Evidence is a content-addressed artifact backing a finding, criterion, or timeline step.
 type Evidence struct {
-	ID        string    `json:"id"`
-	TaskID    string    `json:"taskId"`
-	FindingID string    `json:"findingId,omitempty"`
-	SessionID string    `json:"sessionId,omitempty"`
-	Kind      string    `json:"kind"`
-	Title     string    `json:"title"`
-	Content   string    `json:"content,omitempty"`
-	Path      string    `json:"path,omitempty"`
-	SHA256    string    `json:"sha256,omitempty"`
-	Size      int64     `json:"size,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID                 string    `json:"id"`
+	TaskID             string    `json:"taskId"`
+	FindingID          string    `json:"findingId,omitempty"`
+	RunID              string    `json:"runId,omitempty"`
+	SessionID          string    `json:"sessionId,omitempty"`
+	ArtifactID         string    `json:"artifactId,omitempty"`
+	BlobRef            string    `json:"blobRef,omitempty"`
+	Kind               string    `json:"kind"`
+	Title              string    `json:"title"`
+	Content            string    `json:"content,omitempty"`
+	Path               string    `json:"path,omitempty"`
+	SHA256             string    `json:"sha256,omitempty"`
+	Size               int64     `json:"size,omitempty"`
+	SourceTool         string    `json:"sourceTool,omitempty"`
+	Host               string    `json:"host,omitempty"`
+	Trust              string    `json:"trust,omitempty"`
+	RedactionState     string    `json:"redactionState,omitempty"`
+	VerificationStatus string    `json:"verificationStatus,omitempty"`
+	VerifierRunID      string    `json:"verifierRunId,omitempty"`
+	CapturedAt         time.Time `json:"capturedAt,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
 }
 
 // Approval records a tool call that needed a human decision.

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -386,17 +385,14 @@ func (s *Store) SaveArtifact(ctx context.Context, art Artifact, rawData []byte) 
 		art.CreatedAt = time.Now()
 	}
 	if len(rawData) > 0 && art.BlobPath == "" {
-		blobDir := filepath.Join(filepath.Dir(s.path), "artifacts")
-		if err := os.MkdirAll(blobDir, 0o700); err != nil {
-			return Artifact{}, fmt.Errorf("create artifacts dir: %w", err)
+		blobRef, shaHex, err := s.PutBlob(ctx, rawData)
+		if err != nil {
+			return Artifact{}, fmt.Errorf("write artifact CAS blob: %w", err)
 		}
-		blobPath := filepath.Join(blobDir, art.SHA256+".blob")
-		if _, err := os.Stat(blobPath); os.IsNotExist(err) {
-			if err := os.WriteFile(blobPath, rawData, 0o600); err != nil {
-				return Artifact{}, fmt.Errorf("write artifact blob: %w", err)
-			}
+		art.SHA256 = shaHex
+		if p, perr := s.blobFilePath(blobRef); perr == nil {
+			art.BlobPath = p
 		}
-		art.BlobPath = blobPath
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO artifacts
 		(id, task_id, hypothesis_id, tool_name, kind, blob_path, sha256, byte_size, distilled_summary, created_at)
@@ -586,7 +582,32 @@ func (s *Store) BuildSituationBoard(ctx context.Context, taskID string) (Situati
 	if findings, ferr := s.ListFindings(ctx, FindingFilter{TaskID: taskID, Limit: 8}); ferr == nil {
 		board.FindingsSummary = findings
 	}
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM steering_inbox WHERE task_id = ? AND consumed_at = 0`, taskID).
+	if roeVer, rerr := s.GetActiveRoE(ctx, taskID); rerr == nil {
+		board.RoEVersion = roeVer.Version
+		board.RoEHash = roeVer.Hash
+		board.IncludeScope = roeVer.RoE.Targets.Include
+		board.ExcludeScope = roeVer.RoE.Targets.Exclude
+	}
+	if obj, oerr := s.GetObjective(ctx, taskID); oerr == nil {
+		board.ObjectiveText = obj.Statement
+	}
+	if crits, cerr := s.ListCriteria(ctx, taskID); cerr == nil {
+		board.Criteria = crits
+	}
+	if sess, serr := s.ListStoredSessions(ctx, taskID); serr == nil {
+		for _, item := range sess {
+			if item.Status == "running" || item.Status == "operator_takeover" {
+				board.ActiveSessions = append(board.ActiveSessions, item)
+			}
+		}
+	}
+	if atts, aerr := s.ListAttempts(ctx, taskID, 8); aerr == nil {
+		board.RecentAttempts = atts
+	}
+	if paths, perr := s.QueryAttackPaths(ctx, taskID, "", "", 5, 5); perr == nil {
+		board.AttackPaths = paths
+	}
+	_ = s.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM steering_inbox WHERE task_id = ? AND consumed_at = 0`, taskID).
 		Scan(&board.PendingSteering)
 	return board, nil
 }
