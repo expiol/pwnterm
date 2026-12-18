@@ -147,21 +147,28 @@ func (d *Drone) exec(ctx context.Context, payload json.RawMessage) (fleet.Remote
 	go func() { defer wg.Done(); forwardStream(stdout, "stdout", stream) }()
 	go func() { defer wg.Done(); forwardStream(stderr, "stderr", stream) }()
 
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	// Wait for pipe readers to finish BEFORE cmd.Wait(), per os/exec.StdoutPipe contract.
+	pipesDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(pipesDone)
+	}()
+
 	timedOut := false
 	if req.TimeoutMS > 0 {
+		timer := time.NewTimer(time.Duration(req.TimeoutMS) * time.Millisecond)
 		select {
-		case <-done:
-		case <-time.After(time.Duration(req.TimeoutMS) * time.Millisecond):
+		case <-pipesDone:
+			timer.Stop()
+		case <-timer.C:
 			timedOut = true
 			_ = cmd.Process.Kill()
-			<-done
+			<-pipesDone
 		}
 	} else {
-		<-done
+		<-pipesDone
 	}
-	wg.Wait()
+	_ = cmd.Wait()
 	mu.Lock()
 	output := buf.String()
 	mu.Unlock()
@@ -189,10 +196,10 @@ func forwardStream(r io.Reader, channel string, emit func(channel string, data [
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			emit(channel, buf[:n], false)
+			chunk := append([]byte(nil), buf[:n]...)
+			emit(channel, chunk, false)
 		}
 		if err != nil {
-			emit(channel, nil, true)
 			return
 		}
 	}

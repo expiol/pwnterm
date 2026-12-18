@@ -326,12 +326,14 @@ func (m *FleetManager) onStreamData(cr *connectedRuntime, sd *fleet.StreamDataPa
 		}
 		return
 	}
-	// DialViaNode consumer stream: deliver bytes + ack consumed. The ack is
-	// sent asynchronously so the RuntimeHub read loop never blocks while a
+	// Consumer stream (DialViaNode or StreamExec): deliver non-empty bytes + ack consumed.
+	// The ack is sent asynchronously so the RuntimeHub read loop never blocks while a
 	// sender (e.g. a drone mid-exec) is not yet reading its inbound frames.
-	select {
-	case st.readCh <- sd.Data:
-	default:
+	if len(sd.Data) > 0 {
+		select {
+		case st.readCh <- sd.Data:
+		default:
+		}
 	}
 	go func(rtID, streamID string, consumed int64) {
 		_ = m.sendTo(rtID, RuntimeFrame{Type: "stream_ack", StreamAck: &fleet.StreamAckPayload{StreamID: streamID, ConsumedBytes: consumed}})
