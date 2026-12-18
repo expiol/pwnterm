@@ -259,3 +259,64 @@ func TestTaskGetToolReportsRunningAndCompletedStates(t *testing.T) {
 		t.Fatalf("task retrieval flag = %#v, want retrieved", task)
 	}
 }
+
+func TestAgentToolCtrlBBackgroundsForegroundRun(t *testing.T) {
+	backgroundTestEnv(t)
+	manager := tasks.NewManager(types.NewAppStateStore())
+	started := make(chan struct{})
+	release := make(chan struct{})
+	tool := NewAgentTool(manager, func(ctx context.Context, run AgentRunRequest, prompt string) (string, error) {
+		close(started)
+		select {
+		case <-release:
+			return "background agent final result", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	})
+	control := types.NewBackgroundControl()
+	args, _ := json.Marshal(map[string]any{
+		"description": "ctrlb agent",
+		"prompt":      "investigate in the background",
+	})
+	done := make(chan *types.ToolResult, 1)
+	go func() {
+		res, _ := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "tu-agent-bg", Background: control}, nil, nil, nil)
+		done <- res
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("foreground agent did not start")
+	}
+	waitFor(t, 2*time.Second, "agent background armed", func() bool {
+		return control.RequestBackground()
+	})
+	var result *types.ToolResult
+	select {
+	case result = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Ctrl+B did not return the foreground agent promptly")
+	}
+	if result == nil || result.Error != nil {
+		t.Fatalf("backgrounded agent result = %#v", result)
+	}
+	output, _ := result.Output.(string)
+	if !strings.Contains(output, "moved to background") {
+		t.Fatalf("agent background output = %q", output)
+	}
+	taskID := extractTaskID(t, output)
+	close(release)
+	final := waitTaskTerminal(t, manager, taskID, 5*time.Second)
+	if final.GetBase().Status != tasks.TaskStatusCompleted {
+		t.Fatalf("background agent status = %s, want completed", final.GetBase().Status)
+	}
+	notification := nextTerminalNotification(t, manager, 5*time.Second)
+	if notification.TaskID != taskID || notification.Result != "background agent final result" {
+		t.Fatalf("notification = %+v", notification)
+	}
+	agentTask, ok := final.(*tasks.LocalAgentTaskState)
+	if !ok || agentTask.Result != "background agent final result" {
+		t.Fatalf("background agent result = %#v", final)
+	}
+}

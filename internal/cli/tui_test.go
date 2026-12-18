@@ -34,10 +34,11 @@ func (s *syncBuffer) String() string {
 }
 
 type modelCall struct {
-	body  string
-	gate  chan struct{}
-	reply string
-	usage map[string]any
+	body    string
+	gate    chan struct{}
+	reply   string
+	usage   map[string]any
+	message map[string]any
 }
 
 type gatedMockModel struct {
@@ -80,7 +81,10 @@ func (m *gatedMockModel) handle(w http.ResponseWriter, r *http.Request) {
 	if reply == "" {
 		reply = "MOCK_OK"
 	}
-	message := map[string]any{"role": "assistant", "content": reply}
+	message := call.message
+	if message == nil {
+		message = map[string]any{"role": "assistant", "content": reply}
+	}
 	usage := call.usage
 	if usage == nil {
 		usage = map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}

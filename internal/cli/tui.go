@@ -16,6 +16,7 @@ import (
 	"github.com/expiol/pwnterm/internal/egress"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/query"
+	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/types"
 )
 
@@ -262,6 +263,38 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 	}()
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
+	taskNotices := make(chan tasks.TaskNotification, 32)
+	taskDone := make(chan struct{})
+	defer close(taskDone)
+	if s.app.taskManager != nil {
+		go func() {
+			for {
+				select {
+				case notice, ok := <-s.app.taskManager.Notifications():
+					if !ok {
+						return
+					}
+					// Ignore creation/progress events; only terminal states are
+					// surfaced above the composer.
+					status := types.TaskStatus(notice.Status)
+					if !types.IsTerminalTaskStatus(status) {
+						continue
+					}
+					select {
+					case taskNotices <- notice:
+					case <-taskDone:
+						return
+					case <-s.app.ctx.Done():
+						return
+					}
+				case <-taskDone:
+					return
+				case <-s.app.ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 	if s.autoOnboard && s.app.NeedsSetup() {
 		s.autoOnboard = false
 		if selected, picked := s.pickPageWithSpec(s.app.onboardingPickerSpec()); picked && selected != "" {
@@ -303,6 +336,15 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 				s.shutdown()
 				return nil
 			}
+			if action.background {
+				if s.app.queryEngine != nil && s.app.queryEngine.RequestBackground() {
+					s.ed.setFlash("↳ Backgrounding current command (Ctrl+B)…", 3*time.Second)
+				} else {
+					s.ed.setFlash("No foreground Bash/Agent run to background · Ctrl+B while one runs · /jobs lists bg tasks", 5*time.Second)
+				}
+				s.render()
+				continue
+			}
 			if action.openLinks {
 				links := s.app.recentLinksSnapshot()
 				if len(links) <= 1 {
@@ -329,12 +371,20 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			}
 			if action.interrupt {
 				if s.canceling {
-					s.shutdown()
-					return nil
+					// A repeated Esc must never quit the app; Ctrl+C is the
+					// explicit emergency exit while cancellation is in flight.
+					if action.forceExit {
+						s.shutdown()
+						return nil
+					}
+					s.ed.setFlash("Interrupting…", 2*time.Second)
+					s.render()
+					continue
 				}
 				if s.cancel != nil {
 					s.cancel()
 					s.canceling = true
+					s.ed.setFlash("■ Interrupting…", 3*time.Second)
 				}
 				s.render()
 				continue
@@ -457,6 +507,10 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			s.handleEvent(event)
 			s.app.mirrorEngineEventToLive(event, &s.liveStreamID, &s.liveThinkID, &s.liveStreamed)
 			s.render()
+		case notice := <-taskNotices:
+			s.showTaskNotice(notice)
+			s.render()
+			continue
 		case <-s.resizeCh:
 			s.handleTerminalResize()
 			continue
@@ -1103,6 +1157,35 @@ func (s *tuiSession) handleMouseEvent(ev keyEvent) {
 	}
 }
 
+// showTaskNotice surfaces a completed/failed/killed background task above the
+// composer so the operator knows when output is ready.
+func (s *tuiSession) showTaskNotice(notice tasks.TaskNotification) {
+	if s.exiting {
+		return
+	}
+	icon := "✓"
+	color := s.u.green
+	switch types.TaskStatus(notice.Status) {
+	case types.TaskStatusFailed:
+		icon, color = "✗", s.u.red
+	case types.TaskStatusKilled:
+		icon, color = "■", s.u.gray
+	}
+	desc := strings.TrimSpace(notice.Description)
+	if desc == "" {
+		desc = notice.TaskID
+	}
+	line := fmt.Sprintf("↳ background %s %s: %s", notice.TaskID, notice.Status, desc)
+	if notice.ExitCode != nil {
+		line += fmt.Sprintf(" (exit %d)", *notice.ExitCode)
+	}
+	if notice.Error != "" && types.TaskStatus(notice.Status) == types.TaskStatusFailed {
+		line += " — " + notice.Error
+	}
+	line += " · /jobs output " + notice.TaskID
+	s.printAbove(func() { fmt.Fprintln(s.out, color(icon+" "+line)) })
+}
+
 func isBusySafeSlash(line string) bool {
 	fields := strings.Fields(strings.ToLower(strings.TrimSpace(line)))
 	if len(fields) == 0 {
@@ -1110,7 +1193,7 @@ func isBusySafeSlash(line string) bool {
 	}
 	cmd := fields[0]
 	switch cmd {
-	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy":
+	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy", "/jobs", "/bg":
 		return true
 	case "/open", "/remote", "/web", "/proxy":
 		return len(fields) >= 2

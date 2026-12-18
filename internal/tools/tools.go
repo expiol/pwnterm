@@ -140,6 +140,8 @@ func NewToolRegistry() *Registry {
 	// Register background task retrieval tool. Hosts that do not inject a task
 	// manager keep a stable tool surface but the tool reports unconfigured use.
 	r.Register(NewTaskGetTool(nil))
+	r.Register(NewTaskListTool(nil))
+	r.Register(NewTaskKillTool(nil))
 
 	// Register advanced editing tools
 	r.Register(NewMultiEditTool())

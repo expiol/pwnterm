@@ -3,25 +3,38 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/expiol/pwnterm/internal/constants"
-	"github.com/expiol/pwnterm/internal/types"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/tasks"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // BashTool executes shell commands.
 type BashTool struct {
 	*BaseTool
+	manager *tasks.Manager
+	bgCtx   context.Context
 }
 
 var stderrDevNullRedirectRE = regexp.MustCompile(`(?:^|[\s;|&()])(?:2|&)\s*>>?\s*["']?/dev/null["']?(?:[\s;|&()]|$)`)
 
-// NewBashTool creates a new Bash tool.
+// NewBashTool creates a new Bash tool (foreground only in unit tests; host
+// wiring replaces it with NewBashToolWithManager).
 func NewBashTool() *BashTool {
+	return NewBashToolWithManager(nil)
+}
+
+// NewBashToolWithManager creates a Bash tool that can move foreground commands
+// to the background and start run_in_background commands as managed tasks.
+func NewBashToolWithManager(manager *tasks.Manager) *BashTool {
 	return &BashTool{
 		BaseTool: &BaseTool{
 			name:          constants.ToolBash,
@@ -31,15 +44,40 @@ func NewBashTool() *BashTool {
 			isReadOnly:    false,
 			isDestructive: true,
 		},
+		manager: manager,
 	}
+}
+
+// SetBackgroundContext injects an app-lifetime context used as the parent for
+// background shells, so app shutdown/proxy kill-switch can terminate them.
+func (t *BashTool) SetBackgroundContext(ctx context.Context) {
+	t.bgCtx = ctx
+}
+
+func (t *BashTool) backgroundContext() context.Context {
+	if t.bgCtx != nil {
+		return t.bgCtx
+	}
+	return context.Background()
+}
+
+type bashCommandWait struct {
+	err error
+}
+
+type bashProcess struct {
+	cmd     *exec.Cmd
+	capture *commandOutputCapture
+	waitCh  chan bashCommandWait
 }
 
 // Call executes the bash command.
 func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		Command      string       `json:"command"`
-		Timeout      *toolInteger `json:"timeout,omitempty"`
-		IsBackground bool         `json:"is_background,omitempty"`
+		Command         string       `json:"command"`
+		Timeout         *toolInteger `json:"timeout,omitempty"`
+		RunInBackground bool         `json:"run_in_background,omitempty"`
+		Description     string       `json:"description,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
@@ -51,13 +89,17 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 			ToolUseID: toolUseID,
 		}, nil
 	}
-	if input.IsBackground {
+	if input.RunInBackground && t.manager == nil {
 		return &types.ToolResult{
-			Error:     fmt.Errorf("background execution is not supported by Bash; use a task tool instead"),
+			Error:     fmt.Errorf("background task manager is not configured in this environment"),
 			ToolUseID: toolUseID,
 		}, nil
 	}
-	timeout, err := commandTimeoutMilliseconds(input.Timeout)
+	defaultTimeout, maxTimeout := constants.DefaultCommandTimeoutMs, constants.MaxCommandTimeoutMs
+	if input.RunInBackground {
+		defaultTimeout, maxTimeout = constants.DefaultBackgroundTimeoutMs, constants.MaxBackgroundTimeoutMs
+	}
+	timeout, err := commandTimeoutMillisecondsFor(input.Timeout, defaultTimeout, maxTimeout)
 	if err != nil {
 		return &types.ToolResult{
 			Error:     err,
@@ -65,7 +107,7 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		}, nil
 	}
 
-	// Check permissions
+	// Check permissions (background commands still require the same approval).
 	permResult, err := t.CheckPermissions(ctx, args, toolCtx)
 	if err != nil {
 		return nil, err
@@ -77,58 +119,222 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		}, nil
 	}
 
-	epochCtx, cancelEpoch := withSubprocessEpoch(ctx)
-	defer cancelEpoch()
-	timeoutDuration := time.Duration(timeout) * time.Millisecond
-	execCtx, cancel := context.WithTimeout(epochCtx, timeoutDuration)
-	defer cancel()
-
-	// Determine shell based on OS
 	shell := "/bin/sh"
 	shellFlag := "-c"
 	if shellPath := os.Getenv("SHELL"); shellPath != "" {
 		shell = shellPath
 	}
-
-	cmd := exec.CommandContext(execCtx, shell, shellFlag, input.Command)
+	cmd := exec.Command(shell, shellFlag, input.Command)
+	dir := ""
 	if toolCtx != nil && toolCtx.Options.Cwd != "" {
-		cmd.Dir = toolCtx.Options.Cwd
+		dir = toolCtx.Options.Cwd
 	} else if cwd, err := os.Getwd(); err == nil {
-		cmd.Dir = cwd
+		dir = cwd
 	}
-
-	// Set environment
+	cmd.Dir = dir
 	cmd.Env = commandEnvironment(os.Environ())
-	if toolCtx != nil && toolCtx.Options.Cwd != "" {
-		cmd.Env = append(cmd.Env, "PWNTERM_WORKSPACE="+toolCtx.Options.Cwd)
+	if dir != "" {
+		cmd.Env = append(cmd.Env, "PWNTERM_WORKSPACE="+dir)
 	}
+	configureCommandProcessGroup(cmd)
 
-	output, err := combinedOutputCapped(cmd, maxCommandOutputBytes)
+	desc := strings.TrimSpace(input.Description)
+	if desc == "" {
+		desc = defaultCommandDescription(input.Command)
+	}
+	capture := newCommandOutputCapture(maxCommandOutputBytes)
+	proc, err := startBashProcess(cmd, capture)
 	if err != nil {
-		commandErr := fmt.Errorf("command failed: %w", err)
-		if stderrDevNullRedirectRE.MatchString(input.Command) {
-			commandErr = fmt.Errorf("%w; stderr was redirected to /dev/null, retry without stderr suppression to inspect diagnostics", commandErr)
-		}
+		capture.Close()
 		return &types.ToolResult{
-			Output:    string(output),
-			Error:     commandErr,
+			Error:     fmt.Errorf("command failed to start: %w", err),
 			ToolUseID: toolUseID,
 		}, nil
 	}
 
+	if input.RunInBackground {
+		res := t.launchBackgroundProcess(proc, desc, input.Command, dir, toolUseID, time.Duration(timeout)*time.Millisecond)
+		return res, nil
+	}
+
+	epochCtx, cancelEpoch := withSubprocessEpoch(ctx)
+	defer cancelEpoch()
+	runCtx, cancelRun := context.WithTimeout(epochCtx, time.Duration(timeout)*time.Millisecond)
+	defer cancelRun()
+
+	var backgroundCh <-chan struct{}
+	if toolCtx != nil && toolCtx.Background != nil && t.manager != nil {
+		ch, release := toolCtx.Background.Arm()
+		backgroundCh = ch
+		defer release()
+	}
+
+	select {
+	case res := <-proc.waitCh:
+		output := capture.Bytes()
+		capture.Close()
+		if res.err != nil {
+			commandErr := fmt.Errorf("command failed: %w", res.err)
+			if stderrDevNullRedirectRE.MatchString(input.Command) {
+				commandErr = fmt.Errorf("%w; stderr was redirected to /dev/null, retry without stderr suppression to inspect diagnostics", commandErr)
+			}
+			return &types.ToolResult{
+				Output:    string(output),
+				Error:     commandErr,
+				ToolUseID: toolUseID,
+			}, nil
+		}
+		return &types.ToolResult{
+			Output:    distillCommandOutput(ctx, input.Command, output),
+			ToolUseID: toolUseID,
+		}, nil
+	case <-backgroundCh:
+		// The operator pressed Ctrl+B: keep the running process alive and hand
+		// it to the task manager. The original foreground context is detached.
+		return t.detachToBackground(proc, capture, desc, input.Command, dir, toolUseID), nil
+	case <-runCtx.Done():
+		killCommandProcessTree(cmd)
+		// Wait briefly for Wait() to reap the process. The wait goroutine owns
+		// the only receive from waitCh, so a bounded wait cannot leak it.
+		select {
+		case <-proc.waitCh:
+		case <-time.After(2 * time.Second):
+		}
+		output := capture.Bytes()
+		capture.Close()
+		if ctx.Err() != nil {
+			return &types.ToolResult{
+				Output:    string(output),
+				Error:     fmt.Errorf("command interrupted: %w", ctx.Err()),
+				ToolUseID: toolUseID,
+			}, nil
+		}
+		if epochCtx.Err() != nil {
+			return &types.ToolResult{
+				Output:    string(output),
+				Error:     fmt.Errorf("command interrupted by egress kill-switch: %w", epochCtx.Err()),
+				ToolUseID: toolUseID,
+			}, nil
+		}
+		return &types.ToolResult{
+			Output:    string(output),
+			Error:     fmt.Errorf("command timed out after %dms", timeout),
+			ToolUseID: toolUseID,
+		}, nil
+	}
+}
+
+func startBashProcess(cmd *exec.Cmd, capture *commandOutputCapture) (*bashProcess, error) {
+	cmd.Stdout = capture
+	cmd.Stderr = capture
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	proc := &bashProcess{cmd: cmd, capture: capture, waitCh: make(chan bashCommandWait, 1)}
+	go func() {
+		proc.waitCh <- bashCommandWait{err: cmd.Wait()}
+	}()
+	return proc, nil
+}
+
+// launchBackgroundProcess registers an already-started process as a managed
+// LocalShell task and returns immediately with its task ID.
+func (t *BashTool) launchBackgroundProcess(proc *bashProcess, desc, command, dir, toolUseID string, timeout time.Duration) *types.ToolResult {
+	task, err := t.manager.SpawnLocalShell(t.backgroundContext(), command, dir, desc, true)
+	if err != nil {
+		killCommandProcessTree(proc.cmd)
+		proc.capture.Close()
+		return &types.ToolResult{Error: fmt.Errorf("failed to create background task: %w", err), ToolUseID: toolUseID}
+	}
+	t.manager.SetTaskToolUseID(task.ID, toolUseID)
+	outputFile, err := tasks.OpenTaskOutputFile(task.ID)
+	if err != nil {
+		killCommandProcessTree(proc.cmd)
+		proc.capture.Close()
+		_ = t.manager.KillTask(task.ID)
+		return &types.ToolResult{Error: fmt.Errorf("failed to prepare task output log: %w", err), ToolUseID: toolUseID}
+	}
+	if err := proc.capture.Detach(outputFile); err != nil {
+		_ = outputFile.Close()
+		killCommandProcessTree(proc.cmd)
+		proc.capture.Close()
+		_ = t.manager.KillTask(task.ID)
+		return &types.ToolResult{Error: fmt.Errorf("failed to attach task output log: %w", err), ToolUseID: toolUseID}
+	}
+	return t.startManagedShell(proc, task, timeout, toolUseID)
+}
+
+func (t *BashTool) detachToBackground(proc *bashProcess, capture *commandOutputCapture, desc, command, dir, toolUseID string) *types.ToolResult {
+	return t.launchBackgroundProcess(proc, desc, command, dir, toolUseID, time.Duration(constants.DefaultBackgroundTimeoutMs)*time.Millisecond)
+}
+
+// startManagedShell starts the task-manager watcher for an already-running
+// process. When the process finishes, the executor records its exit code; a
+// terminal notification is emitted by Manager.StartShellExecution.
+func (t *BashTool) startManagedShell(proc *bashProcess, task *tasks.LocalShellTaskState, timeout time.Duration, toolUseID string) *types.ToolResult {
+	baseCtx, cancelEpoch := withSubprocessEpoch(t.backgroundContext())
+	runCtx, cancelTimeout := context.WithTimeout(baseCtx, timeout)
+	handler := func(execCtx context.Context, _ *tasks.LocalShellTaskState) (*int, error) {
+		defer proc.capture.Close()
+		defer cancelTimeout()
+		defer cancelEpoch()
+		select {
+		case res := <-proc.waitCh:
+			if res.err == nil {
+				code := 0
+				return &code, nil
+			}
+			var exitErr *exec.ExitError
+			if errors.As(res.err, &exitErr) {
+				code := exitErr.ExitCode()
+				return &code, nil
+			}
+			return nil, res.err
+		case <-execCtx.Done():
+			killCommandProcessTree(proc.cmd)
+			select {
+			case <-proc.waitCh:
+			case <-time.After(2 * time.Second):
+			}
+			if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("background command exceeded its time limit (%s)", timeout)
+			}
+			return nil, fmt.Errorf("background task canceled: %w", execCtx.Err())
+		}
+	}
+	if err := t.manager.StartShellExecution(runCtx, task.ID, handler); err != nil {
+		cancelTimeout()
+		cancelEpoch()
+		killCommandProcessTree(proc.cmd)
+		proc.capture.Close()
+		_ = t.manager.KillTask(task.ID)
+		return &types.ToolResult{Error: fmt.Errorf("failed to start background task: %w", err), ToolUseID: toolUseID}
+	}
 	return &types.ToolResult{
-		Output:    distillCommandOutput(ctx, input.Command, output),
+		Output: fmt.Sprintf("Command running in background.\nTask ID: %s\nDescription: %s\nOutput log: %s\nContinue useful work; do not busy-poll. Use TaskGet to check status/output (load via ToolSearch if not resident), TaskList to enumerate tasks, and TaskKill to stop it. The operator can run /jobs; Ctrl+B backgrounds a foreground command and Esc interrupts it.",
+			task.ID, task.Description, tasks.GetTaskOutputPath(task.ID)),
 		ToolUseID: toolUseID,
-	}, nil
+	}
+}
+
+func defaultCommandDescription(command string) string {
+	text := strings.Join(strings.Fields(strings.ReplaceAll(strings.ReplaceAll(command, "\n", " "), "\t", " ")), " ")
+	runes := []rune(text)
+	if len(runes) > 80 {
+		return string(runes[:79]) + "…"
+	}
+	return text
 }
 
 func (t *BashTool) IsConcurrencySafe(input json.RawMessage) bool { return false }
 
-// maxCommandOutputBytes caps how much combined stdout+stderr a command tool
-// buffers in memory. Tool results are truncated far below this afterward; the
-// cap only exists so a runaway command (e.g. `cat huge.bin`, an infinite loop)
-// cannot exhaust memory before truncation runs.
+// maxCommandOutputBytes caps how much combined stdout+stderr a foreground
+// command buffers in memory.
 const maxCommandOutputBytes = 4 << 20 // 4 MiB
+
+// maxBackgroundOutputBytes bounds the on-disk log for a background command so
+// a runaway process cannot fill the disk. TaskGet reports truncation.
+const maxBackgroundOutputBytes = 16 << 20 // 16 MiB
 
 // cappedBuffer preserves the beginning and diagnostic tail of a stream while
 // bounding memory. Write always reports the full length so the child process is
@@ -171,6 +377,94 @@ func (c *cappedBuffer) Bytes() []byte {
 	output = append(output, c.head...)
 	output = append(output, c.tail...)
 	return output
+}
+
+// commandOutputCapture receives child output. Foreground commands keep a
+// bounded in-memory head/tail buffer; if the operator backgrounds the command,
+// Detach flushes that buffer to the task log and streams subsequent writes to
+// disk so the process never blocks.
+type commandOutputCapture struct {
+	mu          sync.Mutex
+	buf         *cappedBuffer
+	file        *os.File
+	fileLimit   int
+	fileWritten int
+	truncated   bool
+}
+
+func newCommandOutputCapture(limit int) *commandOutputCapture {
+	return &commandOutputCapture{buf: &cappedBuffer{limit: limit}, fileLimit: maxBackgroundOutputBytes}
+}
+
+func (w *commandOutputCapture) Write(p []byte) (int, error) {
+	written := len(p)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		if w.buf != nil {
+			_, _ = w.buf.Write(p)
+		}
+		return written, nil
+	}
+	if w.fileWritten >= w.fileLimit {
+		w.truncated = true
+		return written, nil
+	}
+	remaining := w.fileLimit - w.fileWritten
+	if len(p) > remaining {
+		p = p[:remaining]
+		w.truncated = true
+	}
+	if len(p) > 0 {
+		n, _ := w.file.Write(p)
+		w.fileWritten += n
+	}
+	return written, nil
+}
+
+func (w *commandOutputCapture) Bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.buf == nil {
+		return nil
+	}
+	return w.buf.Bytes()
+}
+
+// Detach writes buffered foreground output into file and switches the capture
+// to file-backed mode.
+func (w *commandOutputCapture) Detach(file *os.File) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file != nil {
+		return fmt.Errorf("output capture already detached")
+	}
+	if w.buf != nil {
+		existing := w.buf.Bytes()
+		if len(existing) > w.fileLimit {
+			existing = existing[:w.fileLimit]
+			w.truncated = true
+		}
+		if len(existing) > 0 {
+			n, err := file.Write(existing)
+			if err != nil {
+				return err
+			}
+			w.fileWritten = n
+		}
+		w.buf = nil
+	}
+	w.file = file
+	return nil
+}
+
+func (w *commandOutputCapture) Close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
 }
 
 // combinedOutputCapped runs cmd capturing stdout+stderr into a single bounded

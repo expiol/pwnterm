@@ -36,7 +36,7 @@ func TestVisibleSessionToolsUsesProgressiveLoading(t *testing.T) {
 	if !has(unboundVisible, tools.ToolSearchName) || !has(unboundVisible, "Bash") || !has(unboundVisible, "Read") {
 		t.Fatalf("unbound resident set missing core tools: %v", unboundVisible)
 	}
-	for _, deferred := range []string{"MultiEdit", "TaskGet", "EnterPlanMode", "ExitPlanMode", "tool_catalog"} {
+	for _, deferred := range []string{"MultiEdit", "TaskGet", "TaskList", "TaskKill", "EnterPlanMode", "ExitPlanMode", "tool_catalog"} {
 		if has(unboundVisible, deferred) {
 			t.Fatalf("deferred tool %s was resident before loading: %v", deferred, unboundVisible)
 		}
@@ -48,8 +48,8 @@ func TestVisibleSessionToolsUsesProgressiveLoading(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("ConfigureEngagement: %v", err)
 	}
-	if got := len(app.activeSessionTools()); got != 40 {
-		t.Fatalf("available bound tools = %d, want 40", got)
+	if got := len(app.activeSessionTools()); got != 42 {
+		t.Fatalf("available bound tools = %d, want 42", got)
 	}
 	boundVisible := visibleNames()
 	if len(boundVisible) != 14 {

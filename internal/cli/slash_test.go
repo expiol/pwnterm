@@ -158,15 +158,15 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	t.Setenv("PWNTERM_NO_BROWSER", "1")
 	app := newSlashTestApp(t)
 
-	// 1. Unbound session mounts compact core toolset (18 tools including configure_engagement & configure_runtime instead of all 40)
-	if got := len(app.activeSessionTools()); got != 18 {
-		t.Fatalf("unbound active tools = %d, want 18", got)
+	// 1. Unbound session mounts compact core toolset (20 tools including task controls and configure_* instead of all 42)
+	if got := len(app.activeSessionTools()); got != 20 {
+		t.Fatalf("unbound active tools = %d, want 20", got)
 	}
-	if total := len(app.AgentTools()); total != 40 {
-		t.Fatalf("full registered tool count = %d, want 40", total)
+	if total := len(app.AgentTools()); total != 42 {
+		t.Fatalf("full registered tool count = %d, want 42", total)
 	}
 
-	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 40 workbench tools!
+	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 42 workbench tools!
 	cfgOut, err := app.ConfigureEngagement(app.ctx, tools.EngagementConfigRequest{
 		Goal:         "对 api.acme.test 做认证与越权测试",
 		IncludeScope: []string{"api.acme.test"},
@@ -178,12 +178,12 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if !strings.Contains(cfgOut, "api.acme.test") || !strings.Contains(cfgOut, "!api.acme.test/admin") || !strings.Contains(cfgOut, "!*/logout*") {
 		t.Fatalf("unexpected ConfigureEngagement summary:\n%s", cfgOut)
 	}
-	if got := len(app.activeSessionTools()); got != 40 {
-		t.Fatalf("bound attack active tools = %d, want 40", got)
+	if got := len(app.activeSessionTools()); got != 42 {
+		t.Fatalf("bound attack active tools = %d, want 42", got)
 	}
 	_, _, _ = app.handleSlash("/mode audit")
-	if got := len(app.activeSessionTools()); got != 28 {
-		t.Fatalf("bound audit active tools = %d, want 28", got)
+	if got := len(app.activeSessionTools()); got != 30 {
+		t.Fatalf("bound audit active tools = %d, want 30", got)
 	}
 	_, _, _ = app.handleSlash("/mode report")
 	if got := len(app.activeSessionTools()); got != 17 {

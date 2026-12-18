@@ -42,6 +42,7 @@ var slashCommandDefs = []slashCommandDef{
 	{"report", "export markdown or html report (or ask in chat)", true},
 	{"copy", "copy the latest code block or URL", false},
 	{"open", "open a recent URL or report in browser (Ctrl+O)", true},
+	{"jobs", "list background commands/agents; output/kill by id (Ctrl+B backgrounds)", false},
 	{"context", "show token/cache budget or set window (e.g. /context set 300k)", false},
 	{"compact", "compact earlier context into a summary now", false},
 	{"status", "show model, scope, tools, context and cache usage", false},

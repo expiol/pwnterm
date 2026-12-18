@@ -30,6 +30,9 @@ type ToolContext struct {
 	ToolUseId       string
 	AgentId         AgentId
 	AgentType       string
+	// Background, when non-nil, lets a long-running foreground tool (Bash)
+	// detach into a managed background task when the operator presses Ctrl+B.
+	Background *BackgroundControl
 }
 
 // ToolOptions contains options for tool execution.

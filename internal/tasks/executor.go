@@ -325,6 +325,19 @@ func (m *Manager) GetTask(id string) TaskState {
 	return m.registry.Get(id)
 }
 
+// SetTaskToolUseID stamps the originating tool_use id onto a task so terminal
+// notifications can be correlated with the tool call that started it.
+func (m *Manager) SetTaskToolUseID(taskID, toolUseID string) {
+	if taskID == "" || toolUseID == "" {
+		return
+	}
+	_ = m.registry.Update(taskID, func(ts TaskState) TaskState {
+		base := ts.GetBase()
+		base.ToolUseId = toolUseID
+		return ts
+	})
+}
+
 // GetAllTasks returns all tasks.
 func (m *Manager) GetAllTasks() map[string]TaskState {
 	return m.registry.GetAll()
@@ -458,7 +471,8 @@ func (m *Manager) StartExecutionWithNotification(ctx context.Context, taskID str
 	})
 }
 
-// StartShellExecution starts executing a shell task.
+// StartShellExecution starts executing a shell task and emits a terminal
+// notification when it completes, fails or is killed.
 func (m *Manager) StartShellExecution(ctx context.Context, taskID string, handler ShellHandler) error {
 	task := m.registry.Get(taskID)
 	if task == nil {
@@ -470,7 +484,23 @@ func (m *Manager) StartShellExecution(ctx context.Context, taskID string, handle
 		return fmt.Errorf("task %s is not a shell task", taskID)
 	}
 
-	return m.executor.ExecuteLocalShell(ctx, shellTask, handler)
+	return m.executor.ExecuteLocalShell(ctx, shellTask, func(execCtx context.Context, task *LocalShellTaskState) (*int, error) {
+		exitCode, err := handler(execCtx, task)
+		// The executor's finishTask runs immediately after the handler returns;
+		// poll briefly for the canonical terminal state before notifying, the
+		// same ordering used by background agent notifications.
+		go func() {
+			for i := 0; i < 20; i++ {
+				latest := m.registry.Get(taskID)
+				if latest != nil && types.IsTerminalTaskStatus(types.TaskStatus(latest.GetBase().Status)) {
+					m.deliverNotification(CreateNotification(latest, ""))
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+		return exitCode, err
+	})
 }
 
 // StartRemoteExecution starts executing a remote agent task.
