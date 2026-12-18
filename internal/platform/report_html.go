@@ -7,10 +7,14 @@ import (
 	"time"
 )
 
-// renderReportHTML produces a self-contained, printable engagement report.
+func renderReportHTML(task Task, findings []Finding, assets []Asset) string {
+	return renderReportHTMLV2(task, findings, assets, reportExtras{})
+}
+
+// renderReportHTMLV2 produces a self-contained, printable engagement report.
 // Everything interpolated is escaped; markdown is not involved so the output is
 // safe to open from the filesystem.
-func renderReportHTML(task Task, findings []Finding, assets []Asset) string {
+func renderReportHTMLV2(task Task, findings []Finding, assets []Asset, extras reportExtras) string {
 	bySeverity := map[string]int{}
 	for _, finding := range findings {
 		bySeverity[finding.Severity]++
@@ -47,6 +51,7 @@ pre{background:#0d1117;color:#e6edf3;border-radius:8px;padding:14px 16px;overflo
 .finding .field{margin:8px 0}
 .finding .label{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
 .finding .value{white-space:pre-wrap}
+.notice{border:1px solid #fedf89;background:#fffcf5;border-radius:8px;padding:10px 14px;margin:10px 0;color:#854a0e}
 ul{margin:6px 0 6px 20px;padding:0}
 footer{margin-top:36px;color:var(--muted);font-size:12px;border-top:1px solid var(--line);padding-top:12px}
 @media print{body{background:#fff;padding:0}.page{border:0;box-shadow:none;padding:0}}
@@ -121,9 +126,188 @@ footer{margin-top:36px;color:var(--muted);font-size:12px;border-top:1px solid va
 		writeHTTPSnippet(&b, "响应", finding.Response)
 		b.WriteString(`</div>`)
 	}
+
+	writeHTMLReportV2Sections(&b, extras)
+
 	fmt.Fprintf(&b, `<footer>PwnTerm · %s · 报告由本机工作区生成</footer>`, time.Now().Format("2006-01-02 15:04"))
 	b.WriteString(`</div></body></html>`)
 	return b.String()
+}
+
+func writeHTMLReportV2Sections(b *strings.Builder, extras reportExtras) {
+	// 5. RoE authorization scope & version hash.
+	b.WriteString(`<h2>5. RoE 授权范围与版本哈希</h2>`)
+	if extras.RoE.Version == 0 && extras.RoE.Hash == "" {
+		b.WriteString(`<p class="meta">未记录生效 RoE。</p>`)
+	} else {
+		roe := extras.RoE.RoE.Normalized()
+		b.WriteString(`<table><tbody>`)
+		fmt.Fprintf(b, `<tr><th>版本</th><td>v%d（%s）</td></tr>`, extras.RoE.Version, html.EscapeString(extras.RoE.Status))
+		fmt.Fprintf(b, `<tr><th>SHA-256 哈希</th><td><code>%s</code></td></tr>`, html.EscapeString(extras.RoE.Hash))
+		if extras.RoE.ApprovedBy != "" {
+			fmt.Fprintf(b, `<tr><th>批准人</th><td>%s</td></tr>`, html.EscapeString(extras.RoE.ApprovedBy))
+		}
+		fmt.Fprintf(b, `<tr><th>授权范围 (Include)</th><td>%s</td></tr>`, htmlInlineCodeList(roe.Targets.Include))
+		fmt.Fprintf(b, `<tr><th>排除范围 (Exclude)</th><td>%s</td></tr>`, htmlInlineCodeList(roe.Targets.Exclude))
+		fmt.Fprintf(b, `<tr><th>禁止系统</th><td>%s</td></tr>`, htmlInlineCodeList(roe.Targets.ForbiddenSystems))
+		if len(roe.Targets.Ports) > 0 {
+			ports := make([]string, 0, len(roe.Targets.Ports))
+			for _, p := range roe.Targets.Ports {
+				ports = append(ports, fmt.Sprintf("%d", p))
+			}
+			fmt.Fprintf(b, `<tr><th>允许端口</th><td>%s</td></tr>`, html.EscapeString(strings.Join(ports, ", ")))
+		} else {
+			b.WriteString(`<tr><th>允许端口</th><td>未限制</td></tr>`)
+		}
+		fmt.Fprintf(b, `<tr><th>允许私有地址</th><td>%v</td></tr>`, roe.Targets.AllowPrivateIPs)
+		fmt.Fprintf(b, `<tr><th>允许手法</th><td>%s</td></tr>`, htmlInlineCodeList(roe.Techniques.Allow))
+		fmt.Fprintf(b, `<tr><th>禁止手法</th><td>%s</td></tr>`, htmlInlineCodeList(roe.Techniques.Deny))
+		if roe.Authorization.ExpiresAt != "" {
+			fmt.Fprintf(b, `<tr><th>授权有效期</th><td>%s</td></tr>`, html.EscapeString(roe.Authorization.ExpiresAt))
+		}
+		if roe.Authorization.KillSwitch {
+			b.WriteString(`<tr><th>紧急停止</th><td>已启用</td></tr>`)
+		}
+		if len(roe.TimeWindows) > 0 {
+			var windows []string
+			for _, w := range roe.TimeWindows {
+				days := strings.Join(w.Days, ",")
+				if days == "" {
+					days = "每日"
+				}
+				windows = append(windows, fmt.Sprintf("%s %s-%s (%s)", days, w.Start, w.End, w.TZ))
+			}
+			fmt.Fprintf(b, `<tr><th>时间窗</th><td>%s</td></tr>`, html.EscapeString(strings.Join(windows, "; ")))
+		}
+		b.WriteString(`</tbody></table>`)
+	}
+
+	// 6. Objective & Criteria matrix.
+	b.WriteString(`<h2>6. Objective &amp; Criteria 达成矩阵</h2>`)
+	if extras.Objective != nil && strings.TrimSpace(extras.Objective.Statement) != "" {
+		fmt.Fprintf(b, `<div class="field"><div class="label">Objective</div><div class="value">%s</div></div>`, html.EscapeString(extras.Objective.Statement))
+	} else {
+		b.WriteString(`<p class="meta">Objective 未设置。</p>`)
+	}
+	fmt.Fprintf(b, `<p class="meta">GoalGate：allowed=%v · recommendedStatus=%s · required=%d · verified=%d</p>`,
+		extras.GoalGate.Allowed, html.EscapeString(extras.GoalGate.RecommendedStatus),
+		extras.GoalGate.TotalRequired, extras.GoalGate.VerifiedRequired)
+	if len(extras.Criteria) == 0 {
+		b.WriteString(`<p class="meta">未定义验收标准（Criteria）。</p>`)
+	} else {
+		b.WriteString(`<table><thead><tr><th>ID</th><th>验收标准</th><th>必需</th><th>状态</th><th>置信度</th><th>证据</th><th>阻塞/缺口</th></tr></thead><tbody>`)
+		for _, c := range extras.Criteria {
+			required := "否"
+			if c.Required {
+				required = "是"
+			}
+			evidenceIDs := "无"
+			if len(c.EvidenceIDs) > 0 {
+				evidenceIDs = strings.Join(c.EvidenceIDs, ", ")
+			}
+			fmt.Fprintf(b, `<tr><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td><td>%.2f</td><td>%s</td><td>%s</td></tr>`,
+				html.EscapeString(c.ID), html.EscapeString(c.Statement), required,
+				html.EscapeString(criterionStatusLabel(c.Status)), c.Confidence,
+				html.EscapeString(evidenceIDs), html.EscapeString(c.Blocker))
+		}
+		b.WriteString(`</tbody></table>`)
+	}
+	if len(extras.GoalGate.Blockers) > 0 {
+		b.WriteString(`<div class="field"><div class="label">已知阻塞</div><ul>`)
+		for _, blocker := range extras.GoalGate.Blockers {
+			fmt.Fprintf(b, `<li>%s</li>`, html.EscapeString(blocker))
+		}
+		b.WriteString(`</ul></div>`)
+	}
+
+	// 7. Directed attack paths.
+	b.WriteString(`<h2>7. 有向攻击路径与证据缺口 (Gap)</h2>`)
+	if len(extras.AttackPaths) == 0 {
+		b.WriteString(`<p class="meta">未记录有向攻击路径。</p>`)
+	} else {
+		for i, path := range extras.AttackPaths {
+			fmt.Fprintf(b, `<h3>7.%d 攻击路径（fullyVerified=%v · minConfidence=%.2f）</h3>`,
+				i+1, path.FullyVerified, path.MinConfidence)
+			if strings.TrimSpace(path.UnverifiedGap) != "" {
+				fmt.Fprintf(b, `<div class="notice">未验证缺口 (Gap)：%s</div>`, html.EscapeString(path.UnverifiedGap))
+			}
+			b.WriteString(`<ul>`)
+			for _, hop := range path.Hops {
+				fmt.Fprintf(b, `<li><code>%s</code> -[%s]-&gt; <code>%s</code> · verified=%v · confidence=%.2f · evidence=%s · attempt=%s</li>`,
+					html.EscapeString(hop.Src), html.EscapeString(hop.Rel), html.EscapeString(hop.Dst),
+					hop.Verified, hop.Confidence,
+					html.EscapeString(firstNonEmptyStr(hop.EvidenceID, "-")),
+					html.EscapeString(firstNonEmptyStr(hop.AttemptID, "-")))
+			}
+			b.WriteString(`</ul>`)
+		}
+	}
+
+	// 8. Attempts summary.
+	b.WriteString(`<h2>8. Attempts 尝试与死胡同摘要</h2>`)
+	if len(extras.Attempts) == 0 {
+		b.WriteString(`<p class="meta">暂无尝试记录。</p>`)
+	} else {
+		counts := map[string]int{}
+		for _, attempt := range extras.Attempts {
+			counts[attempt.Result]++
+		}
+		fmt.Fprintf(b, `<p class="meta">共 %d 条尝试记录（success=%d · failed=%d · blocked=%d · detected=%d · pending/unknown=%d）。</p>`,
+			len(extras.Attempts), counts["success"], counts["failed"], counts["blocked"], counts["detected"],
+			counts["pending"]+counts["unknown"])
+		b.WriteString(`<table><thead><tr><th>结果</th><th>目标</th><th>工具</th><th>手法</th><th>噪声</th><th>开始时间</th></tr></thead><tbody>`)
+		for i, attempt := range extras.Attempts {
+			if i >= 100 {
+				break
+			}
+			fmt.Fprintf(b, `<tr><td>%s</td><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
+				html.EscapeString(attempt.Result), html.EscapeString(firstNonEmptyStr(attempt.TargetAddr, "-")),
+				html.EscapeString(attempt.Tool), html.EscapeString(firstNonEmptyStr(attempt.Technique, "-")),
+				html.EscapeString(attempt.NoiseLevel), attempt.StartedAt.Format("2006-01-02 15:04"))
+		}
+		b.WriteString(`</tbody></table>`)
+	}
+
+	// 9. Cleanup manifest.
+	b.WriteString(`<h2>9. Cleanup 待清理清单</h2>`)
+	if len(extras.Cleanup) == 0 {
+		b.WriteString(`<p class="meta">无待清理项。</p>`)
+	} else {
+		b.WriteString(`<table><thead><tr><th>类型</th><th>目标</th><th>状态</th><th>说明</th><th>清理命令</th></tr></thead><tbody>`)
+		for _, item := range extras.Cleanup {
+			fmt.Fprintf(b, `<tr><td>%s</td><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td></tr>`,
+				html.EscapeString(item.Kind), html.EscapeString(item.Target), html.EscapeString(item.Status),
+				html.EscapeString(item.Detail), html.EscapeString(item.CleanupCmd))
+		}
+		b.WriteString(`</tbody></table>`)
+	}
+
+	// 10. Detection signals.
+	b.WriteString(`<h2>10. 蓝队检测信号 (Blue-team)</h2>`)
+	b.WriteString(`<div class="notice">注意：未观测到告警不代表未被蓝队检测。</div>`)
+	if len(extras.Detections) == 0 {
+		b.WriteString(`<p class="meta">未观测到明确检测告警信号。</p>`)
+	} else {
+		b.WriteString(`<table><thead><tr><th>来源</th><th>信号</th><th>目标</th><th>置信度</th><th>噪声</th><th>观测时间</th></tr></thead><tbody>`)
+		for _, sig := range extras.Detections {
+			fmt.Fprintf(b, `<tr><td>%s</td><td>%s</td><td><code>%s</code></td><td>%.2f</td><td>%s</td><td>%s</td></tr>`,
+				html.EscapeString(sig.Source), html.EscapeString(sig.Signal),
+				html.EscapeString(firstNonEmptyStr(sig.Target, "-")), sig.Confidence,
+				html.EscapeString(sig.NoiseLevel), sig.ObservedAt.Format("2006-01-02 15:04"))
+		}
+		b.WriteString(`</tbody></table>`)
+	}
+}
+
+func htmlInlineCodeList(items []string) string {
+	if len(items) == 0 {
+		return "无"
+	}
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		parts = append(parts, "<code>"+html.EscapeString(item)+"</code>")
+	}
+	return strings.Join(parts, ", ")
 }
 
 func optionalField(label, value string) string {

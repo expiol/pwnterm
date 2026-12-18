@@ -47,6 +47,19 @@ type ToolUseBlock struct {
 	InputError string
 }
 
+// ToolBeforeOutcome is returned by BeforeToolExecute (CORE-04 / ROE-05 / TRUST-03).
+// It allows write-ahead intent logging, idempotent replay short-circuiting, or
+// policy denial at the single shared execution chokepoint.
+type ToolBeforeOutcome struct {
+	DenyMessage    string
+	CachedResult   *ToolExecutionResult
+	IntentEventSeq int64
+	AttemptID      string
+	Technique      string
+	IdempotencyKey string
+	InputHash      string
+}
+
 // ToolExecutionOptions carries the host-specific pieces needed to execute
 // canonical internal/types tools.
 type ToolExecutionOptions struct {
@@ -54,13 +67,20 @@ type ToolExecutionOptions struct {
 	Tools           []types.Tool
 	CanUseTool      types.CanUseToolFunc
 	CheckPermission func(ctx context.Context, toolUseID, toolName string, input json.RawMessage) (*types.PermissionDecision, error)
-	GetAppState     func() any
-	SetAppState     types.SetAppStateFunc
-	ReadFileState   types.FileStateCache
-	Messages        []types.Message
-	ParentMessage   *types.Message
-	OnProgress      func(progress any)
-	OnResult        func(ToolExecutionResult)
+	// BeforeToolExecute runs after permission approval and immediately before
+	// tool.Call, providing the single write-ahead intent & idempotency chokepoint.
+	BeforeToolExecute func(ctx context.Context, block ToolUseBlock, tool types.Tool) (*ToolBeforeOutcome, error)
+	// AfterToolExecute runs after tool.Call completes (or fails), recording
+	// tool_result events, auto-capturing CAS artifacts/attempts, and injecting
+	// [ref: attempt=... artifact=...] headers or untrusted data fences.
+	AfterToolExecute func(ctx context.Context, block ToolUseBlock, tool types.Tool, before *ToolBeforeOutcome, rawOutput string, result ToolExecutionResult) ToolExecutionResult
+	GetAppState      func() any
+	SetAppState      types.SetAppStateFunc
+	ReadFileState    types.FileStateCache
+	Messages         []types.Message
+	ParentMessage    *types.Message
+	OnProgress       func(progress any)
+	OnResult         func(ToolExecutionResult)
 	// Background carries the operator's background-request control channel to
 	// tools that can detach a running foreground operation (Bash).
 	Background *types.BackgroundControl
@@ -397,6 +417,40 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 	}
 	tool := prepared.tool
 
+	var beforeOutcome *ToolBeforeOutcome
+	if options.BeforeToolExecute != nil {
+		bo, berr := options.BeforeToolExecute(ctx, block, tool)
+		if berr != nil {
+			result.Content = TruncateToolResultContent(berr.Error(), tool.MaxResultSizeChars())
+			result.IsError = true
+			result.Decision = "skipped"
+			result.Error = berr.Error()
+			result.DurationMs = time.Since(start).Milliseconds()
+			return result
+		}
+		beforeOutcome = bo
+		if bo != nil {
+			if bo.DenyMessage != "" {
+				result.Content = TruncateToolResultContent(bo.DenyMessage, tool.MaxResultSizeChars())
+				result.IsError = true
+				result.Decision = "skipped"
+				result.Error = bo.DenyMessage
+				result.DurationMs = time.Since(start).Milliseconds()
+				return result
+			}
+			if bo.CachedResult != nil {
+				cached := *bo.CachedResult
+				cached.ToolUseID = block.ID
+				cached.ToolName = block.Name
+				cached.ToolInput = block.Input
+				if cached.Decision == "" {
+					cached.Decision = "cached_idempotent"
+				}
+				return cached
+			}
+		}
+	}
+
 	toolCtx := &types.ToolContext{
 		ToolUseId: block.ID,
 		Options: types.ToolOptions{
@@ -418,23 +472,35 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 		onProgress = func(any) {}
 	}
 
+	var rawOutputText string
 	toolResult, err := tool.Call(ctx, block.Input, toolCtx, options.CanUseTool, options.ParentMessage, onProgress)
 	if err != nil {
+		rawOutputText = err.Error()
 		result.Content = TruncateToolResultContent(err.Error(), tool.MaxResultSizeChars())
 		result.IsError = true
 		result.Error = err.Error()
 		result.DurationMs = time.Since(start).Milliseconds()
+		if options.AfterToolExecute != nil {
+			result = options.AfterToolExecute(ctx, block, tool, beforeOutcome, rawOutputText, result)
+		}
 		return result
 	}
 	if toolResult != nil && toolResult.Error != nil {
+		if toolResult.Output != nil {
+			rawOutputText = fmt.Sprintf("%v", toolResult.Output)
+		}
 		result.Content = FormatFailedToolResultContent(toolResult.Output, toolResult.Error, tool.MaxResultSizeChars())
 		result.IsError = true
 		result.Error = toolResult.Error.Error()
 		result.DurationMs = time.Since(start).Milliseconds()
+		if options.AfterToolExecute != nil {
+			result = options.AfterToolExecute(ctx, block, tool, beforeOutcome, rawOutputText, result)
+		}
 		return result
 	}
 	if toolResult != nil && toolResult.Output != nil {
 		outputText := fmt.Sprintf("%v", toolResult.Output)
+		rawOutputText = outputText
 		if image, ok := extractToolResultImage(outputText); ok {
 			result.Images = []ToolResultImage{image}
 			result.Content = "[image output]"
@@ -443,6 +509,9 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 		}
 	}
 	result.DurationMs = time.Since(start).Milliseconds()
+	if options.AfterToolExecute != nil {
+		result = options.AfterToolExecute(ctx, block, tool, beforeOutcome, rawOutputText, result)
+	}
 	return result
 }
 
