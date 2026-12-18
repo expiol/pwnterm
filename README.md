@@ -10,7 +10,7 @@
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-3a49a2?style=flat-square)](LICENSE)
 
-![PwnTerm interactive CLI demo](docs/assets/pwnterm-demo-8a49404b4c63.gif)
+![PwnTerm interactive CLI demo](docs/assets/pwnterm-demo-640a46c849b9.gif)
 
 ## Install
 

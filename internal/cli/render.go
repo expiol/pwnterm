@@ -497,10 +497,46 @@ func summarizeToolInput(raw string) string {
 			parts = append(parts, "exclude: "+strings.Join(exc, ", "))
 		}
 		if len(parts) > 0 {
-			return truncateRunes(oneLine(strings.Join(parts, " · ")), 110)
+			return truncateRunes(oneLine(strings.Join(parts, " · ")), 68)
 		}
 	}
-	keys := []string{"command", "url", "file_path", "path", "pattern", "skill_name", "description", "name", "query", "task_id", "finding_id", "summary", "goal", "title"}
+	if role, ok := payload["role_name"].(string); ok && strings.TrimSpace(role) != "" {
+		kind, _ := payload["kind"].(string)
+		if strings.TrimSpace(kind) != "" {
+			return truncateRunes(oneLine("role: "+strings.TrimSpace(role)+" · "+strings.TrimSpace(kind)), 80)
+		}
+		return truncateRunes(oneLine("role: "+strings.TrimSpace(role)), 80)
+	}
+	if inp, ok := payload["input"].(string); ok && strings.TrimSpace(inp) != "" {
+		sid, _ := payload["session_id"].(string)
+		cmdText := strings.TrimSpace(inp)
+		if strings.TrimSpace(sid) != "" {
+			return truncateRunes(oneLine(strings.TrimSpace(sid)+" · "+cmdText), 84)
+		}
+		return truncateRunes(oneLine(cmdText), 84)
+	}
+	if stmt, ok := payload["statement"].(string); ok && strings.TrimSpace(stmt) != "" {
+		prefix, _ := payload["status"].(string)
+		if strings.TrimSpace(prefix) == "" {
+			prefix, _ = payload["action"].(string)
+		}
+		if strings.TrimSpace(prefix) != "" {
+			return truncateRunes(oneLine(strings.TrimSpace(prefix)+": "+strings.TrimSpace(stmt)), 84)
+		}
+		return truncateRunes(oneLine(stmt), 84)
+	}
+	if bindAddr, ok := payload["bind_addr"].(string); ok && strings.TrimSpace(bindAddr) != "" {
+		if port, hasPort := payload["port"]; hasPort && port != nil {
+			return truncateRunes(oneLine(fmt.Sprintf("%s:%v", strings.TrimSpace(bindAddr), port)), 80)
+		}
+		return truncateRunes(oneLine(bindAddr), 80)
+	}
+	if srcID, ok := payload["src_id"].(string); ok && strings.TrimSpace(srcID) != "" {
+		rel, _ := payload["rel"].(string)
+		dstID, _ := payload["dst_id"].(string)
+		return truncateRunes(oneLine(fmt.Sprintf("%s -[%s]-> %s", srcID, rel, dstID)), 84)
+	}
+	keys := []string{"command", "url", "file_path", "path", "pattern", "skill_name", "description", "title", "name", "query", "text", "conclusion", "hypothesis", "rationale", "format", "session_id", "listener_id", "task_id", "finding_id", "summary", "goal"}
 	for _, key := range keys {
 		if value, ok := payload[key]; ok && value != nil {
 			text := fmt.Sprint(value)
@@ -512,7 +548,7 @@ func summarizeToolInput(raw string) string {
 				text = strings.Join(parts, ",")
 			}
 			if strings.TrimSpace(text) != "" {
-				return truncateRunes(oneLine(text), 110)
+				return truncateRunes(oneLine(text), 68)
 			}
 		}
 	}
@@ -532,7 +568,7 @@ func summarizeToolInput(raw string) string {
 
 // toolCard renders a tool result in the Claude/Codex style:
 //
-//	⏺ Bash(curl -s http://target)  1.2s
+//	● Bash(curl -s http://target)  1.2s
 //	  ⎿  HTTP/1.1 200 OK
 func (u *ui) toolCard(data map[string]any, forceDetail bool) {
 	u.toolCardTo(u.out, data, forceDetail)
@@ -561,7 +597,7 @@ func (u *ui) toolCardTo(out io.Writer, data map[string]any, forceDetail bool) {
 	if summary != "" {
 		title += "(" + summary + ")"
 	}
-	icon := "⏺"
+	icon := "●"
 	suffix := ""
 	if isError {
 		icon = "✗"
@@ -598,7 +634,11 @@ func (u *ui) toolCardTo(out io.Writer, data map[string]any, forceDetail bool) {
 	if utf8.RuneCountInString(preview) > maxChars {
 		preview = truncateRunes(preview, maxChars)
 	}
+	lineCap := maxInt(56, termWidth()-14)
 	for i, line := range strings.Split(preview, "\n") {
+		if !forceDetail && !u.verbose && utf8.RuneCountInString(line) > lineCap {
+			line = truncateRunes(line, lineCap)
+		}
 		prefix := "  ⎿  "
 		if i > 0 {
 			prefix = "     "

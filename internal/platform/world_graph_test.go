@@ -19,7 +19,7 @@ func TestScopePolicyExcludeAndDialIP(t *testing.T) {
 	task, err := store.CreateTask(ctx, CreateTaskInput{
 		Name:  "Bug Bounty Scope",
 		Goal:  "Assess app.example.com",
-		Scope: []string{"*.example.com", "!pay.example.com", "!*/logout*"},
+		Scope: []string{"*.example.com", "!pay.example.com", "!api.example.com/admin", "!*/logout*"},
 	})
 	if err != nil {
 		t.Fatalf("create task: %v", err)
@@ -27,6 +27,16 @@ func TestScopePolicyExcludeAndDialIP(t *testing.T) {
 
 	if ok, reason := EvaluateScope(task.ScopePolicy, "https://api.example.com/v1/users"); !ok {
 		t.Fatalf("expected api.example.com allowed, got false (%s)", reason)
+	}
+	if ok, _ := EvaluateScope(task.ScopePolicy, "https://api.example.com/admin/users"); ok {
+		t.Fatalf("expected scheme-less host/path exclusion api.example.com/admin to block /admin/users")
+	}
+	localPolicy := ScopePolicy{Include: []string{"localhost:8080"}, Exclude: []string{"localhost:8080/admin"}}
+	if ok, reason := EvaluateScope(localPolicy, "http://localhost:8080/api/v1/keys"); !ok {
+		t.Fatalf("expected localhost:8080/api/v1/keys allowed despite !localhost:8080/admin, got false (%s)", reason)
+	}
+	if ok, _ := EvaluateScope(localPolicy, "http://localhost:8080/admin/purge"); ok {
+		t.Fatalf("expected localhost:8080/admin/purge to be blocked")
 	}
 	if ok, _ := EvaluateScope(task.ScopePolicy, "https://pay.example.com/checkout"); ok {
 		t.Fatalf("expected excluded subdomain pay.example.com to be blocked")

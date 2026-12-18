@@ -954,7 +954,7 @@ func (s *tuiSession) handleStreamEvent(ev map[string]string) {
 			name = "tool"
 		}
 		s.ed.busyStatus = "Running " + name + "…"
-		s.ed.busyDetail = ev["input"]
+		s.ed.busyDetail = summarizeToolInput(ev["input"])
 	}
 }
 

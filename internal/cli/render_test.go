@@ -134,3 +134,20 @@ func TestAssistantDiffFenceHighlighting(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownTableFitsMaxWidth(t *testing.T) {
+	rows := []string{
+		"| Endpoint | Role | Tenant | Status | Notes |",
+		"| --- | --- | --- | --- | --- |",
+		"| `GET /api/v1/tenants/1/keys` | `guest_t2` | tenant 2 | **200** | **cross-tenant read** — `owner=acme-prod-root`, 2 prod keys leaked |",
+		"| `GET /api/v1/tenants/1/keys` | `unauth` | — | 401 | `missing bearer token` (control) |",
+	}
+	var buf bytes.Buffer
+	u := &ui{out: &buf, err: &buf, color: true}
+	u.renderMarkdownTable(rows, 80)
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if w := displayWidth(stripANSI(line)); w > 80 {
+			t.Fatalf("table line width %d > 80: %q", w, stripANSI(line))
+		}
+	}
+}

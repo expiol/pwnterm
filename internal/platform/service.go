@@ -348,8 +348,14 @@ func entryMatches(entry, target string) bool {
 	if entry == "*" {
 		return true
 	}
-	// Path or substring wildcard exclusion/inclusion (e.g. "*/logout*", "https://app.example.com/admin/*")
-	if strings.Contains(entry, "/") && (strings.Contains(entry, "://") || strings.HasPrefix(entry, "*/") || strings.HasPrefix(entry, "/")) {
+	// Path or substring wildcard exclusion/inclusion (e.g. "*/logout*",
+	// "https://app.example.com/admin/*", "api.acme.com/admin", "localhost:8080/admin")
+	if strings.Contains(entry, "/") {
+		if !strings.Contains(entry, "://") {
+			if _, _, err := net.ParseCIDR(entry); err == nil {
+				return entryAllows(entry, target)
+			}
+		}
 		return matchURLPattern(entry, target)
 	}
 	return entryAllows(entry, target)
@@ -366,6 +372,12 @@ func matchURLPattern(pattern, target string) bool {
 			}
 		}
 		return false
+	}
+	if !strings.Contains(pLower, "://") && !strings.HasPrefix(pLower, "*") {
+		// Scheme-less host[:port]/path rule such as "localhost:8080/admin" or "api.acme.com/admin*"
+		if idx := strings.Index(tLower, "://"); idx >= 0 {
+			tLower = tLower[idx+3:]
+		}
 	}
 	return wildcardMatch(pLower, tLower)
 }
