@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- **Fleet SSH nodes no longer drop offline after enrollment** — the SSH drone supervisor now lives for the server lifetime instead of inheriting the enrollment tool/HTTP request context, and `pwnterm node add` no longer panics from its `-p` shorthand colliding with the root `--print` flag. The CLI's `--no-upload` opt-out is preserved by the API handler's default-on upload behavior.
+- **Split-Pin now shows work running on each remote node** — Fleet-pinned `Agent` runs retain their canonical target runtime attribution, and each split pane merges the agent steps attributed to its node instead of showing “Waiting for execution…” while work streams elsewhere.
+- **Workspace provenance stores canonical runtime IDs** — explicit aliases such as `node="@recon-box"` passed to `insert_assets`, `report_finding`, or `record_evidence` are resolved to the runtime ID so node filters and provenance joins keep working.
+- **Relay audit no longer double-counts a stream** — the `allowed` start record and `closed` completion now share one ID and a single settled row carries byte counts for both cross-node HTTP relays and direct `DialViaNode` connections.
+- **Remote OOB callbacks are useful and task-scoped** — `listener_list` exposes the captured Summary and bounded full request payload inside `<untrusted_target_data>` fences with a SHA-256, HTTP capture reads the complete Content-Length/chunked body under a bounded deadline, and listener open/list/close enforce task ownership. Remote Fleet listener RPCs now carry a TaskID, so Coordinators and drones must be upgraded together.
+- **Remote HTTP exchanges are recorded once** — the drone no longer emits a duplicate traffic `sync_delta`; the coordinator's `http_request` path remains the single canonical writer with the real Host header and credential redaction.
+
 ## [2.1.1] - 2026-12
 
 ### Added

@@ -51,6 +51,10 @@ const DefaultStreamWindowBytes = 256 << 10
 // MaxStdioFrameBytes bounds a single newline-delimited JSON frame over stdio (16 MiB).
 const MaxStdioFrameBytes = 16 << 20
 
+// MaxRemoteListenerPayloadBytes bounds one captured OOB callback payload so a
+// single target request cannot exhaust the drone or coordinator transport.
+const MaxRemoteListenerPayloadBytes = 32 << 10
+
 // NormalizeRole canonicalizes user/config role aliases into the 6 standard roles.
 func NormalizeRole(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -323,7 +327,12 @@ type RemoteListenerOpenRequest struct {
 	Port     int    `json:"port,omitempty"`
 }
 
+type RemoteListenerListRequest struct {
+	TaskID string `json:"taskId"`
+}
+
 type RemoteListenerCloseRequest struct {
+	TaskID     string `json:"taskId"`
 	ListenerID string `json:"listenerId"`
 }
 
@@ -354,17 +363,18 @@ type RemoteListenerResult struct {
 
 // SSHNodeAddRequest describes an SSH host to enroll as a managed Drone worker.
 type SSHNodeAddRequest struct {
-	ID           string   `json:"id,omitempty"`
-	Name         string   `json:"name,omitempty"`
-	Target       string   `json:"target"`                 // user@host or host
-	Port         int      `json:"port,omitempty"`         // default 22
-	IdentityFile string   `json:"identityFile,omitempty"` // optional ~/.ssh/id_ed25519
-	Role         string   `json:"role,omitempty"`         // recon | verify | relay | oob | worker
-	Tags         []string `json:"tags,omitempty"`
-	DefaultVia   string   `json:"defaultVia,omitempty"`
-	RemoteBin    string   `json:"remoteBin,omitempty"`  // optional custom path to pwnterm on remote host
-	Ephemeral    bool     `json:"ephemeral,omitempty"`  // upload into /tmp and clean on disconnect
-	AutoUpload   bool     `json:"autoUpload,omitempty"` // upload local/matched binary if missing (default true)
+	ID            string   `json:"id,omitempty"`
+	Name          string   `json:"name,omitempty"`
+	Target        string   `json:"target"`                 // user@host or host
+	Port          int      `json:"port,omitempty"`         // default 22
+	IdentityFile  string   `json:"identityFile,omitempty"` // optional ~/.ssh/id_ed25519
+	Role          string   `json:"role,omitempty"`         // recon | verify | relay | oob | worker
+	Tags          []string `json:"tags,omitempty"`
+	DefaultVia    string   `json:"defaultVia,omitempty"`
+	RemoteBin     string   `json:"remoteBin,omitempty"`     // optional custom path to pwnterm on remote host
+	Ephemeral     bool     `json:"ephemeral,omitempty"`     // upload into /tmp and clean on disconnect
+	AutoUpload    bool     `json:"autoUpload,omitempty"`    // upload local/matched binary if missing (default true)
+	DisableUpload bool     `json:"disableUpload,omitempty"` // explicit operator opt-out; preserves default-on behavior when omitted
 }
 
 // =============================================================================
@@ -395,7 +405,7 @@ type FleetExecutor interface {
 	// Remote callback / OOB listeners
 	OpenRemoteListener(ctx context.Context, nodeRef string, req RemoteListenerOpenRequest) (RemoteListenerResult, error)
 	ListRemoteListeners(ctx context.Context, nodeRef, taskID string) (RemoteListenerResult, error)
-	CloseRemoteListener(ctx context.Context, nodeRef, listenerID string) error
+	CloseRemoteListener(ctx context.Context, nodeRef, taskID, listenerID string) error
 
 	// Parallel node-pinned sub-agent fan-out
 	DispatchNodeTask(ctx context.Context, nodeRef, viaRef, taskID, instruction string, background bool) (string, error)
