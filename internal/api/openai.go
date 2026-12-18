@@ -361,6 +361,7 @@ func (u openAIUsage) apiUsage() Usage {
 		InputTokens:          u.PromptTokens,
 		OutputTokens:         u.CompletionTokens,
 		CacheReadInputTokens: cacheRead,
+		PromptTokens:         u.PromptTokens,
 	}
 }
 

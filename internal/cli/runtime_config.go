@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/expiol/pwnterm/internal/contextbudget"
 	"github.com/expiol/pwnterm/internal/egress"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/prompt"
@@ -63,7 +64,9 @@ func hasRuntimeFieldUpdates(req tools.RuntimeConfigRequest) bool {
 		strings.TrimSpace(req.Workflow) != "" ||
 		strings.TrimSpace(req.PermissionMode) != "" ||
 		req.MaxTurns != nil ||
-		req.ContextChars != nil ||
+		req.ContextWindow != nil ||
+		req.ContextReserveTokens != nil ||
+		req.KeepRecentTokens != nil ||
 		req.Language != nil ||
 		strings.TrimSpace(req.Cwd) != "" ||
 		req.MouseSelect != nil ||
@@ -248,14 +251,36 @@ func (a *App) updateRuntimeSettingsFromAgent(ctx context.Context, req tools.Runt
 		}
 	}
 
-	if req.ContextChars != nil {
-		if *req.ContextChars < 2000 {
-			return "", fmt.Errorf("context_chars must be >= 2000")
+	if req.ContextWindow != nil {
+		if *req.ContextWindow < 0 || (*req.ContextWindow > 0 && *req.ContextWindow < contextbudget.MinWindowTokens) {
+			return "", fmt.Errorf("context_window must be 0 (auto) or >= %d tokens", contextbudget.MinWindowTokens)
 		}
-		a.settings.ContextChars = *req.ContextChars
-		a.config.ContextChars = *req.ContextChars
+		a.settings.ContextWindow = *req.ContextWindow
+		a.config.ContextWindow = *req.ContextWindow
 		saveDisk, needReload, needRebuild = true, true, true
-		changes = append(changes, fmt.Sprintf("context_chars -> %d", *req.ContextChars))
+		if *req.ContextWindow == 0 {
+			changes = append(changes, "context_window -> auto")
+		} else {
+			changes = append(changes, "context_window -> "+contextbudget.FormatTokens(*req.ContextWindow)+" tokens")
+		}
+	}
+	if req.ContextReserveTokens != nil {
+		if *req.ContextReserveTokens < 0 {
+			return "", fmt.Errorf("context_reserve_tokens must be >= 0")
+		}
+		a.settings.ContextReserveTokens = *req.ContextReserveTokens
+		a.config.ContextReserveTokens = *req.ContextReserveTokens
+		saveDisk, needReload, needRebuild = true, true, true
+		changes = append(changes, "context_reserve_tokens -> "+contextbudget.FormatTokens(*req.ContextReserveTokens))
+	}
+	if req.KeepRecentTokens != nil {
+		if *req.KeepRecentTokens < 0 {
+			return "", fmt.Errorf("keep_recent_tokens must be >= 0")
+		}
+		a.settings.KeepRecentTokens = *req.KeepRecentTokens
+		a.config.KeepRecentTokens = *req.KeepRecentTokens
+		saveDisk, needReload, needRebuild = true, true, true
+		changes = append(changes, "keep_recent_tokens -> "+contextbudget.FormatTokens(*req.KeepRecentTokens))
 	}
 
 	if req.Language != nil {
@@ -350,10 +375,10 @@ func (a *App) runCompactText() string {
 	}
 	stats := a.queryEngine.CompactNow()
 	if !stats.Compacted {
-		return fmt.Sprintf("nothing to compact (%d messages, %d chars)", stats.BeforeMessages, stats.BeforeChars)
+		return fmt.Sprintf("nothing to compact (%d messages, %s tokens)", stats.BeforeMessages, contextbudget.FormatTokens(stats.BeforeTokens))
 	}
-	return fmt.Sprintf("context compacted: %d -> %d messages, %d -> %d chars (removed %d)",
-		stats.BeforeMessages, stats.AfterMessages, stats.BeforeChars, stats.AfterChars, stats.RemovedMessages)
+	return fmt.Sprintf("context compacted: %d -> %d messages, %s -> %s tokens (removed %d)",
+		stats.BeforeMessages, stats.AfterMessages, contextbudget.FormatTokens(stats.BeforeTokens), contextbudget.FormatTokens(stats.AfterTokens), stats.RemovedMessages)
 }
 
 func (a *App) configureNotifyFromAgent(ctx context.Context, req tools.RuntimeConfigRequest) (string, error) {

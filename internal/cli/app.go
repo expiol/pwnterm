@@ -19,6 +19,7 @@ import (
 	"github.com/expiol/pwnterm/internal/agentruns"
 	"github.com/expiol/pwnterm/internal/api"
 	"github.com/expiol/pwnterm/internal/catalog"
+	"github.com/expiol/pwnterm/internal/contextbudget"
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/egress"
 	"github.com/expiol/pwnterm/internal/hooks"
@@ -41,32 +42,34 @@ import (
 
 // Config holds CLI runtime options (flags + derived configuration).
 type Config struct {
-	Debug           bool
-	Verbose         bool
-	PrintMode       bool
-	JSON            bool
-	Profile         string
-	Provider        string
-	BaseURL         string
-	APIKey          string
-	Model           string
-	PromptStyle     string
-	Workflow        string
-	PermissionMode  string
-	Cwd             string
-	MaxTurns        int
-	ContextChars    int
-	TaskID          string
-	SessionID       string
-	AutoApprove     bool
-	Fallbacks       string
-	NoRetry         bool
-	RetryMax        int
-	RetryBaseMs     int
-	RetryMaxDelayMs int
-	ProviderRetries int
-	ProxyURL        string
-	ProxyIncludeLLM bool
+	Debug                bool
+	Verbose              bool
+	PrintMode            bool
+	JSON                 bool
+	Profile              string
+	Provider             string
+	BaseURL              string
+	APIKey               string
+	Model                string
+	PromptStyle          string
+	Workflow             string
+	PermissionMode       string
+	Cwd                  string
+	MaxTurns             int
+	ContextWindow        int
+	ContextReserveTokens int
+	KeepRecentTokens     int
+	TaskID               string
+	SessionID            string
+	AutoApprove          bool
+	Fallbacks            string
+	NoRetry              bool
+	RetryMax             int
+	RetryBaseMs          int
+	RetryMaxDelayMs      int
+	ProviderRetries      int
+	ProxyURL             string
+	ProxyIncludeLLM      bool
 }
 
 // App is the long-lived CLI session.
@@ -369,13 +372,15 @@ func (a *App) recordTrace(ev query.TraceEvent) {
 // the API client.
 func (a *App) reloadRuntime() error {
 	ov := settings.Overrides{
-		Profile:      a.config.Profile,
-		Provider:     a.config.Provider,
-		BaseURL:      a.config.BaseURL,
-		APIKey:       a.config.APIKey,
-		Model:        a.config.Model,
-		PromptStyle:  a.config.PromptStyle,
-		ContextChars: a.config.ContextChars,
+		Profile:              a.config.Profile,
+		Provider:             a.config.Provider,
+		BaseURL:              a.config.BaseURL,
+		APIKey:               a.config.APIKey,
+		Model:                a.config.Model,
+		PromptStyle:          a.config.PromptStyle,
+		ContextWindow:        a.config.ContextWindow,
+		ContextReserveTokens: a.config.ContextReserveTokens,
+		KeepRecentTokens:     a.config.KeepRecentTokens,
 	}
 	if strings.TrimSpace(a.config.Fallbacks) != "" {
 		for _, part := range strings.Split(a.config.Fallbacks, ",") {
@@ -452,8 +457,14 @@ func (a *App) reloadRuntime() error {
 	if a.config.MaxTurns > 0 {
 		a.settings.MaxTurns = a.config.MaxTurns
 	}
-	if a.config.ContextChars > 0 {
-		a.settings.ContextChars = a.config.ContextChars
+	if a.config.ContextWindow > 0 {
+		a.settings.ContextWindow = a.config.ContextWindow
+	}
+	if a.config.ContextReserveTokens > 0 {
+		a.settings.ContextReserveTokens = a.config.ContextReserveTokens
+	}
+	if a.config.KeepRecentTokens > 0 {
+		a.settings.KeepRecentTokens = a.config.KeepRecentTokens
 	}
 	return nil
 }
@@ -573,30 +584,33 @@ func (a *App) rebuildEngine() error {
 		}
 	}
 	a.queryEngine = query.NewQueryEngine(query.QueryEngineConfig{
-		Cwd:                a.config.Cwd,
-		Tools:              activeTools,
-		ToolsFunc:          a.visibleSessionTools,
-		MaxTurns:           maxTurns,
-		APIClient:          a.apiClient,
-		APIProvider:        a.effective.Provider,
-		APIBaseURL:         a.effective.BaseURL,
-		HookRegistry:       a.hookRegistry,
-		CanUseTool:         a.canUseTool,
-		SessionID:          a.sessionID,
-		PromptStyle:        string(a.style),
-		WorkflowMode:       workflow,
-		WorkflowModeFunc:   a.activeWorkflow,
-		TaskContext:        taskCtx,
-		TaskContextFunc:    buildTaskCtx,
-		CatalogSummary:     catalogSummary,
-		ContextBudgetChars: a.effective.ContextChars,
-		UserSpecifiedModel: a.effective.Model,
-		ModelTargets:       a.buildModelTargets(),
-		RetryPolicy:        a.retryPolicy(),
-		DynamicSections:    a.dynamicPromptSections,
-		SkillSections:      tools.SkillPromptSections,
-		Streaming:          true,
-		OnTrace:            a.recordTrace,
+		Cwd:                  a.config.Cwd,
+		Tools:                activeTools,
+		ToolsFunc:            a.visibleSessionTools,
+		MaxTurns:             maxTurns,
+		APIClient:            a.apiClient,
+		APIProvider:          a.effective.Provider,
+		APIBaseURL:           a.effective.BaseURL,
+		HookRegistry:         a.hookRegistry,
+		CanUseTool:           a.canUseTool,
+		SessionID:            a.sessionID,
+		PromptStyle:          string(a.style),
+		WorkflowMode:         workflow,
+		WorkflowModeFunc:     a.activeWorkflow,
+		TaskContext:          taskCtx,
+		TaskContextFunc:      buildTaskCtx,
+		CatalogSummary:       catalogSummary,
+		ContextWindowTokens:  a.effective.ContextWindow,
+		ContextWindowSource:  a.effective.ContextWindowSource,
+		ContextReserveTokens: a.effective.ContextReserveTokens,
+		KeepRecentTokens:     a.effective.KeepRecentTokens,
+		UserSpecifiedModel:   a.effective.Model,
+		ModelTargets:         a.buildModelTargets(),
+		RetryPolicy:          a.retryPolicy(),
+		DynamicSections:      a.dynamicPromptSections,
+		SkillSections:        tools.SkillPromptSections,
+		Streaming:            true,
+		OnTrace:              a.recordTrace,
 		GetAppState: func() *types.AppState {
 			appState := &types.AppState{MainLoopModel: a.effective.Model}
 			if a.permissionManager != nil {
@@ -609,6 +623,25 @@ func (a *App) rebuildEngine() error {
 		a.queryEngine.ImportState(priorState)
 	}
 	return nil
+}
+
+// reloadAfterContextBudgetChange persists and applies token context-window,
+// reserve and keep-recent changes.
+func (a *App) reloadAfterContextBudgetChange() error {
+	if err := settings.Save(a.settings); err != nil {
+		return err
+	}
+	if err := a.reloadRuntime(); err != nil {
+		return err
+	}
+	return a.rebuildEngine()
+}
+
+func ifZeroAuto(n int) string {
+	if n <= 0 {
+		return "auto"
+	}
+	return contextbudget.FormatTokens(n)
 }
 
 // resetEngine rebuilds the engine with fresh conversation state; used when

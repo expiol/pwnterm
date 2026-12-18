@@ -47,12 +47,12 @@
 | ProjectDiscovery toolchain (`subfinder`, `httpx`, `nuclei`, `naabu`, `katana`, ...) | Default recon → probing → vulnerability validation pipeline and low-noise defaults. |
 | Claude Code / opencode | Tool-calling loop, permission model with allow/deny/ask rules, `AGENTS.md`-style skills, plan mode and slash-command REPL. |
 | MITRE ATT&CK / Atomic Red Team | Technique-oriented posture and reporting language (workflow modes include recon, attack, audit, analysis, report). |
-| pi-mono (`badlogic/pi-mono`) / pi coding agent | Provider-neutral agent loop, provider catalog/auth ergonomics, retry classification (`x-should-retry`, `Retry-After`, transient vs quota/billing), agent retry defaults (3 attempts, 2s base, 60s cap, provider retries 0), tool execution model, session context management/compaction patterns and TUI-free CLI ergonomics. |
+| Pi (`earendil-works/pi`, [pi.dev](https://pi.dev/)) | Provider-neutral agent loop, provider catalog/auth ergonomics, retry classification (`x-should-retry`, `Retry-After`, transient vs quota/billing), agent retry defaults (3 attempts, 2s base, 60s cap, provider retries 0), tool execution model, TUI-free CLI ergonomics, and token-native context management: per-model `contextWindow`, `reserveTokens` (16384), `keepRecentTokens` (20000), provider-usage-anchored context estimate, compact-and-retry overflow recovery. |
 | Shannon (`KeygraphHQ/shannon`) | Autonomous white-box/black-box pentest workflow boundaries, evidence-first reporting and phase gating. |
 | CAI (`aliasrobotics/cai`) | Modular offensive-security agent tooling, human-in-the-loop checkpoints and reproducible tool orchestration. |
 | OpenAI Codex CLI (`openai/codex`) / opencode (`sst/opencode`) | Sandbox/permission boundaries, `/compact`-style context compaction, non-interactive JSON event streams and headless operation. |
 | Crush (`charmbracelet/crush`) / Cline (`cline/cline`) | CLI/TUI UX patterns, project context discovery, tool call approvals and session persistence. |
-| Context compaction patterns from pi-mono / Codex / opencode | Deterministic context budgeting, summary-plus-recent-tail compaction that preserves tool_use/tool_result pairs, and explicit `/compact` / `/context` operator controls. |
+| Context compaction patterns from Pi / Codex / opencode | Token-native context accounting (see [TOKEN-ACCOUNTING.md](TOKEN-ACCOUNTING.md)), model-family tokenizer profiles with provider-usage calibration, summary-plus-recent-tail compaction preserving tool_use/tool_result pairs, and explicit `/compact` / `/context` operator controls. |
 | GoReleaser / GitHub release actions | Reproducible cross-platform binary builds, checksums and release automation. |
 
 ## Package map
@@ -62,9 +62,11 @@ cmd/pwnterm/                 Cobra entry point and subcommands
 internal/
   cli/                   App lifecycle, REPL, print mode, permission prompts, slash commands, doctor
   prompt/                Three tiered system-prompt templates, workflow modes, style auto-selection
-  provider/              Built-in provider catalog, aliases, categories and endpoint/model classification
+  provider/              Built-in provider catalog, aliases, categories, model context-window metadata and endpoint/model classification
   catalog/               Embedded catalog.json, install state, SKILL.md rendering
-  query/                 Model ⇄ tool loop, agent retry/fallback, SDK-style events, usage, stop hook
+  query/                 Model ⇄ tool loop, agent retry/fallback, token accounting, compaction, trace, stop hook
+  contextbudget/         Token budget parsing (300k/1m), defaults and reserve/keep clamping
+  tokenest/              Model-family tokenizer profiles and calibrated text estimation
   agentloop/             One model turn, tool schema projection, stop-hook evaluation
   api/                   Provider-neutral client: Anthropic, OpenAI-compatible, Bedrock, Vertex, Foundry; retry policy
   services/              Shared tool execution, result clipping, MCP client/manager
@@ -81,32 +83,58 @@ Dependency direction:
 
 ```text
 cmd/pwnterm → cli → {query, tools, platform, catalog, settings, prompt, provider, storage, services}
-query   → {agentloop, api, hooks, prompt, state, services, storage, types, utils}
+query   → {agentloop, api, contextbudget, hooks, prompt, state, services, storage, tokenest, types, utils}
 tools   → {catalog, platform, tasks, types, utils, constants, storage}
 catalog → storage
 prompt  → {provider}
-provider → (stdlib only)
+provider → {contextbudget, stdlib}
 platform→ (sqlite only)
 ```
 
 ## Context management and compaction
 
-`internal/query/compaction.go` implements a provider-agnostic context budget:
+`internal/query/compaction.go` implements token-native context accounting
+inspired by [Pi](https://pi.dev/) (see [TOKEN-ACCOUNTING.md](TOKEN-ACCOUNTING.md)
+for the full model and configuration reference):
 
-- Budget is measured in characters (`DefaultContextCharBudget = 300000`, override
-  with `PWNTERM_CONTEXT_CHARS`) so it works identically for Anthropic,
-  OpenAI-compatible and local endpoints.
-- Before every model request the engine estimates system + message size. When
-  over budget it replaces the oldest messages with a compact summary while
-  keeping the most recent complete `tool_use`/`tool_result` sequence intact.
-- The summary preserves the earliest user request as an anchor, keeps recent
-  dropped messages, caps its own size, and reminds the model that workspace
-  state is authoritative.
-- Operators can inspect usage with `/context`, configure the budget with
-  `pwnterm config set --context-chars <n>`, `--context-chars`, `/context set <n>`
-  or `PWNTERM_CONTEXT_CHARS`, and force a half-size pass with `/compact`;
-  every automatic compaction emits a `system` SDK event with `subtype=compacted`
-  and before/after counters.
+- **Token budgets, not characters.** The window defaults to per-model metadata
+  (`deepseek-flash`/DeepSeek V4 → 1,048,576; GPT-4.1 → 1,047,576; GPT-4o →
+  128,000; Claude → 200,000; local fallback 32,768) and can be overridden with
+  `contextWindow`, `--context-window 300k`, `PWNTERM_CONTEXT_WINDOW=1m` or
+  `/context set 300k`. `contextReserveTokens` (default 16,384) and
+  `keepRecentTokens` (default 20,000) follow Pi.
+- **Provider usage is ground truth.** Responses normalize total prompt tokens
+  (including cache reads/writes) and completion tokens; context is the last
+  provider usage plus model-aware estimates for trailing messages and any
+  prefix change. System prompt and tool schemas are included; the previous
+  character estimate ignored tools.
+- **Model-aware estimation + calibration.** Before real usage is available
+  (first request/trailing messages/cut sizing), `internal/tokenest` selects a
+  tokenizer-family profile (DeepSeek, OpenAI, Anthropic, Gemini, Qwen/GLM/Kimi,
+  Llama, local, default). Each response then learns a per-model
+  `actual/estimated` calibration scale, clamped and smoothed, which is shown as
+  `calibrated ×0.85` in `/context` and `token_scale` in traces.
+- **Trigger and cut rules.** Auto-compaction triggers at
+  `contextTokens > contextWindow - reserveTokens`; it keeps the newest valid
+  tail within `keepRecentTokens` plus a summary budget and never cuts between a
+  `tool_use` and its `tool_result`. Manual `/compact` and overflow recovery cap
+  the target at half of current message tokens so they make progress on short
+  sessions. The summary preserves the earliest user request as an anchor,
+  keeps recent dropped messages, caps its own tokens, and reminds the model
+  that workspace state is authoritative.
+- **Overflow recovery.** A provider context-overflow error triggers one
+  compact-and-retry attempt (emitting `subtype=compacted`, `reason=overflow`)
+  before the error is surfaced.
+- **Operators** inspect usage, window, trigger, breakdown, tokenizer profile and
+  calibration with `/context`, configure the budget with
+  `pwnterm config set --context-window 300k`, `--context-window 1m`,
+  `/context set 300k|1m|auto`, `/context reserve <n>`, `/context keep <n>` or
+  the environment variables, and force a pass with `/compact`. Every automatic
+  compaction emits a `system` SDK event with `subtype=compacted` and
+  `before_tokens`/`after_tokens`.
+- **Legacy migration.** v1 `contextChars` migrates 1:1 to tokens only when it
+  fits the model window; oversized legacy char budgets fall back to auto model
+  metadata. Deprecated `PWNTERM_CONTEXT_CHARS` is capped to the model window.
 - Engine state (messages, usage totals and compaction counters) is carried across
   provider/model/prompt/workflow/context-budget rebuilds, so changing settings
   mid-session does not discard conversation history or compaction accounting;
@@ -372,6 +400,15 @@ command exit codes are untouched. The check runs from `PersistentPreRun`,
 ignores network errors, and can be disabled with
 `PWNTERM_NO_UPDATE_CHECK=1` or `PWNTERM_UPDATE_CHECK=0`. The API URL is
 overridable for tests via `PWNTERM_UPDATE_CHECK_URL`.
+
+`/remote` (both `pwnterm hub` and the local companion) exposes the same check at
+`GET /api/v1/update` (authenticated with the workspace session). The React
+workspace and the embedded offline fallback render a dismissible, non-blocking
+"Update vX" chip that opens the GitHub release; they never download, install or
+force an update. The endpoint uses the shared cache, has a 1.5s network timeout
+and a 5-minute in-memory failure/success cache, and respects the same
+`PWNTERM_NO_UPDATE_CHECK` / `PWNTERM_UPDATE_CHECK` switches. Dismissal is
+remembered per release in browser `localStorage`.
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept

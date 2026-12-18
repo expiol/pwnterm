@@ -66,7 +66,7 @@ func TestSlashContextAndCompact(t *testing.T) {
 	if !handled || exit {
 		t.Fatalf("context not handled correctly: handled=%v exit=%v", handled, exit)
 	}
-	if !strings.Contains(out, "context:") || !strings.Contains(out, "budget") {
+	if !strings.Contains(out, "context:") || !strings.Contains(out, "tokens") || !strings.Contains(out, "window") {
 		t.Fatalf("unexpected /context output: %q", out)
 	}
 	out, handled, exit = app.handleSlash("/compact")
@@ -81,19 +81,40 @@ func TestSlashContextAndCompact(t *testing.T) {
 func TestSlashContextSetPersistsBudget(t *testing.T) {
 	app := newSlashTestApp(t)
 	out, handled, exit := app.handleSlash("/context set 123456")
-	if !handled || exit || !strings.Contains(out, "123456") {
+	if !handled || exit || !strings.Contains(out, "123,456") {
 		t.Fatalf("/context set = %q handled=%v exit=%v", out, handled, exit)
 	}
-	if app.Settings().ContextChars != 123456 {
-		t.Fatalf("persisted context chars = %d, want 123456", app.Settings().ContextChars)
+	if app.Settings().ContextWindow != 123456 {
+		t.Fatalf("persisted context window = %d, want 123456", app.Settings().ContextWindow)
 	}
 	status := app.QueryEngine().ContextStatus()
-	if status.BudgetChars != 123456 {
-		t.Fatalf("engine budget = %d, want 123456", status.BudgetChars)
+	if status.WindowTokens != 123456 {
+		t.Fatalf("engine window = %d, want 123456", status.WindowTokens)
 	}
 	out, _, _ = app.handleSlash("/context set 100")
-	if !strings.Contains(out, "minimum 2000") {
-		t.Fatalf("small budget validation = %q", out)
+	if !strings.Contains(out, "minimum 2048") {
+		t.Fatalf("small window validation = %q", out)
+	}
+	out, _, _ = app.handleSlash("/context set 300k")
+	if !handled || !strings.Contains(out, "300,000") {
+		t.Fatalf("/context set 300k = %q", out)
+	}
+	if app.Settings().ContextWindow != 300000 {
+		t.Fatalf("300k window not persisted: %d", app.Settings().ContextWindow)
+	}
+	out, _, _ = app.handleSlash("/context set 1m")
+	if !strings.Contains(out, "1,000,000") {
+		t.Fatalf("/context set 1m = %q", out)
+	}
+	if app.Settings().ContextWindow != 1000000 {
+		t.Fatalf("1m window not persisted: %d", app.Settings().ContextWindow)
+	}
+	out, _, _ = app.handleSlash("/context auto")
+	if !strings.Contains(out, "auto") {
+		t.Fatalf("/context auto = %q", out)
+	}
+	if app.Settings().ContextWindow != 0 {
+		t.Fatalf("/context auto did not clear override: %d", app.Settings().ContextWindow)
 	}
 }
 

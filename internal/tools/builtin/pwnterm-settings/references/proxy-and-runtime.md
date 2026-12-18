@@ -31,7 +31,10 @@ All accepted by `configure_runtime` with `"action":"update"` (or inferred when u
 - `permission_mode`: `default` | `acceptEdits` | `bypassPermissions` | `plan`. Escalating to `acceptEdits`/`bypassPermissions` asks for confirmation; use only when the operator explicitly requests it.
 - `language`: preferred response language, e.g. `"简体中文"` or `"English"`.
 - `prompt_style`: `auto` | `aggressive` | `relaxed` | `guarded`.
-- `context_chars`: auto-compaction character budget, minimum `2000`.
+- `context_window`: model context window in **tokens** (e.g. `300000` for 300k or `1000000` for 1m; minimum `2048`; omit or `0` for auto model metadata). Auto-compaction triggers at `context_window - context_reserve_tokens`.
+- `context_reserve_tokens`: tokens reserved for the model response (Pi-style; default `16384`).
+- `keep_recent_tokens`: recent conversation tokens kept verbatim during compaction (Pi-style; default `20000`).
+- Operators can also use `/context set 300k`, `/context set 1m`, `/context auto`, `/context reserve <n>`, `/context keep <n>`, or `pwnterm config set --context-window 300k`. The old `context_chars` field/flag/env is gone; legacy `contextChars` values migrate to tokens only when they fit the model window, and `PWNTERM_CONTEXT_WINDOW` / `PWNTERM_CONTEXT_TOKENS` are preferred over deprecated `PWNTERM_CONTEXT_CHARS`.
 - `max_turns`: `0` = unlimited; set a positive cap only when requested.
 - `cwd`: switch the session working directory (must exist).
 - `mouse_select`: enable/disable terminal drag-to-copy selection (`true`/`false`).

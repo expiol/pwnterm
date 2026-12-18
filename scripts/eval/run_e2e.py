@@ -12,7 +12,7 @@ Examples:
 
   # Real-provider eval; requires an existing PwnTerm config or API key source
   python3 scripts/eval/run_e2e.py --binary ./pwnterm --config ~/.pwnterm/config.json \
-      --scenarios all --label v1.1.4 --out /tmp/pwnterm-eval-1.1.4.json
+      --scenarios all --label v1.1.5 --out /tmp/pwnterm-eval-1.1.5.json
 """
 
 from __future__ import annotations
@@ -110,6 +110,7 @@ def _extract_metrics(events, stdout: str, stderr: str, exit_code: int, wall_ms: 
             reqs, resps = [], []
         if reqs or resps:
             first = reqs[0] if reqs else {}
+            last_req = reqs[-1] if reqs else {}
             trace = {
                 "requests": len(reqs),
                 "responses": len(resps),
@@ -118,6 +119,19 @@ def _extract_metrics(events, stdout: str, stderr: str, exit_code: int, wall_ms: 
                 "first_system_chars": first.get("system_chars"),
                 "max_tool_count": max((int(r.get("tool_count") or 0) for r in reqs), default=0),
                 "prefix_hashes": sorted({r.get("prefix_sha256") for r in reqs if r.get("prefix_sha256")}),
+                # Token-native context accounting (pi-style hybrid):
+                # model-aware estimates for requests, real prompt/context tokens
+                # for responses, plus the effective window and tokenizer profile.
+                "token_profiles": sorted({r.get("token_profile") for r in reqs if r.get("token_profile")}),
+                "context_window_tokens": last_req.get("context_window_tokens"),
+                "context_limit_tokens": last_req.get("context_limit_tokens"),
+                "first_estimated_prompt_tokens": first.get("estimated_prompt_tokens"),
+                "last_estimated_prompt_tokens": last_req.get("estimated_prompt_tokens"),
+                "estimated_prompt_tokens": [r.get("estimated_prompt_tokens") for r in reqs],
+                "first_token_scale": first.get("token_scale"),
+                "token_scales": [r.get("token_scale") for r in reqs],
+                "response_context_tokens": [r.get("context_tokens") for r in resps],
+                "response_prompt_tokens": [r.get("prompt_tokens") for r in resps],
             }
     return {
         "exit_code": exit_code,
@@ -127,6 +141,7 @@ def _extract_metrics(events, stdout: str, stderr: str, exit_code: int, wall_ms: 
         "duration_ms": result.get("duration_ms"),
         "duration_api_ms": result.get("duration_api_ms"),
         "num_turns": result.get("num_turns"),
+        "prompt_tokens": _usage_metric(usage, "prompt_tokens", "PromptTokens"),
         "input_tokens": _usage_metric(usage, "input_tokens", "InputTokens"),
         "output_tokens": _usage_metric(usage, "output_tokens", "OutputTokens"),
         "cache_read_input_tokens": _usage_metric(usage, "cache_read_input_tokens", "CacheReadInputTokens"),
@@ -446,7 +461,7 @@ SCENARIO_FUNCS = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--binary", default="./pwnterm", help="PwnTerm binary to evaluate")
-    parser.add_argument("--label", default="", help="label recorded in results, e.g. v1.1.4")
+    parser.add_argument("--label", default="", help="label recorded in results, e.g. v1.1.5")
     parser.add_argument("--config", default="~/.pwnterm/config.json", help="PwnTerm config to copy into a temp home (real scenarios only)")
     parser.add_argument("--scenarios", default="footprint", help="comma-separated: " + ",".join(SCENARIOS) + ", or all")
     parser.add_argument("--out", default="", help="optional path for the JSON result")

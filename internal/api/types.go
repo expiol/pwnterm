@@ -127,6 +127,18 @@ type Usage struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+	// PromptTokens is the total prompt/input token count, including cache hits
+	// and cache writes when the provider reports them separately. Providers
+	// with inclusive prompt accounting (OpenAI-compatible) set it to prompt_tokens.
+	PromptTokens int `json:"prompt_tokens,omitempty"`
+}
+
+// PromptTokenCount returns total prompt tokens including cache reads/writes.
+func (u Usage) PromptTokenCount() int {
+	if u.PromptTokens > 0 {
+		return u.PromptTokens
+	}
+	return u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
 }
 
 // StreamEvent represents a streaming event.

@@ -7,30 +7,33 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/expiol/pwnterm/internal/contextbudget"
 	"github.com/expiol/pwnterm/internal/provider"
 	"github.com/expiol/pwnterm/internal/settings"
 	"github.com/expiol/pwnterm/internal/storage"
 )
 
 var (
-	cfgProfile     string
-	cfgProvider    string
-	cfgBaseURL     string
-	cfgAPIKey      string
-	cfgModel       string
-	cfgPromptStyle string
-	cfgWorkflow    string
-	cfgPermission  string
-	cfgMaxTurns    int
-	cfgContext     int
-	cfgLanguage    string
-	cfgActivate    bool
-	cfgFallbacks   string
-	cfgNoRetry     bool
-	cfgRetryMax    int
-	cfgRetryBase   int
-	cfgRetryDelay  int
-	cfgProvRetries int
+	cfgProfile        string
+	cfgProvider       string
+	cfgBaseURL        string
+	cfgAPIKey         string
+	cfgModel          string
+	cfgPromptStyle    string
+	cfgWorkflow       string
+	cfgPermission     string
+	cfgMaxTurns       int
+	cfgContextWindow  tokenCountValue
+	cfgContextReserve tokenCountValue
+	cfgKeepRecent     tokenCountValue
+	cfgLanguage       string
+	cfgActivate       bool
+	cfgFallbacks      string
+	cfgNoRetry        bool
+	cfgRetryMax       int
+	cfgRetryBase      int
+	cfgRetryDelay     int
+	cfgProvRetries    int
 )
 
 var configCmd = &cobra.Command{
@@ -50,7 +53,9 @@ var configShowCmd = &cobra.Command{
 		eff := cfg.Resolve(settings.Overrides{
 			Profile: profileFlag, Provider: prov, BaseURL: baseURLFlag,
 			APIKey: apiKeyFlag, Model: mod, PromptStyle: promptFlag,
-			ContextChars: contextFlag,
+			ContextWindow:        contextWindowFlag.value,
+			ContextReserveTokens: contextReserveFlag.value,
+			KeepRecentTokens:     keepRecentFlag.value,
 		})
 		fmt.Printf("config file : %s\n", storage.Current().CLIConfigFile)
 		fmt.Printf("profile     : %s\n", eff.ProfileName)
@@ -68,7 +73,10 @@ var configShowCmd = &cobra.Command{
 		} else {
 			fmt.Printf("max turns   : %d\n", cfg.MaxTurns)
 		}
-		fmt.Printf("context     : %d chars\n", eff.ContextChars)
+		fmt.Printf("context     : %s tokens window (%s), auto-compact at %s, reserve %s, keep recent %s\n",
+			contextbudget.FormatTokens(eff.ContextWindow), eff.ContextWindowSource,
+			contextbudget.FormatTokens(eff.ContextWindow-eff.ContextReserveTokens),
+			contextbudget.FormatTokens(eff.ContextReserveTokens), contextbudget.FormatTokens(eff.KeepRecentTokens))
 		fmt.Printf("fallbacks   : %s\n", strings.Join(eff.Fallbacks, ", "))
 		if eff.Retry.Disabled {
 			fmt.Printf("retry       : disabled (provider retries=%d)\n", eff.Retry.ProviderMaxRetries)
@@ -121,11 +129,25 @@ var configSetCmd = &cobra.Command{
 			cfg.MaxTurns = cfgMaxTurns
 			changed = true
 		}
-		if cmd.Flags().Changed("context-chars") {
-			if cfgContext < 2000 {
-				return fmt.Errorf("--context-chars must be at least 2000")
+		if cmd.Flags().Changed("context-window") {
+			if cfgContextWindow.value > 0 && cfgContextWindow.value < contextbudget.MinWindowTokens {
+				return fmt.Errorf("--context-window must be auto or at least %d tokens", contextbudget.MinWindowTokens)
 			}
-			cfg.ContextChars = cfgContext
+			cfg.ContextWindow = cfgContextWindow.value
+			changed = true
+		}
+		if cmd.Flags().Changed("context-reserve-tokens") {
+			if cfgContextReserve.value < 0 {
+				return fmt.Errorf("--context-reserve-tokens must be >= 0")
+			}
+			cfg.ContextReserveTokens = cfgContextReserve.value
+			changed = true
+		}
+		if cmd.Flags().Changed("keep-recent-tokens") {
+			if cfgKeepRecent.value < 0 {
+				return fmt.Errorf("--keep-recent-tokens must be >= 0")
+			}
+			cfg.KeepRecentTokens = cfgKeepRecent.value
 			changed = true
 		}
 		if cmd.Flags().Changed("language") {
@@ -311,7 +333,9 @@ func initConfigCmd() {
 	f.StringVar(&cfgWorkflow, "workflow", "", "workflow: attack | recon | audit | analysis | report")
 	f.StringVar(&cfgPermission, "permission-mode", "", "permission mode")
 	f.IntVar(&cfgMaxTurns, "max-turns", 0, "default max turns")
-	f.IntVar(&cfgContext, "context-chars", 0, "context budget in characters (default 300000)")
+	f.Var(&cfgContextWindow, "context-window", "context window in tokens (e.g. 300k, 1m, auto)")
+	f.Var(&cfgContextReserve, "context-reserve-tokens", "tokens reserved for model response (default 16384)")
+	f.Var(&cfgKeepRecent, "keep-recent-tokens", "recent tokens kept during compaction (default 20000)")
 	f.StringVar(&cfgLanguage, "language", "", "preferred response language")
 	f.BoolVar(&cfgActivate, "default", false, "make the profile active")
 	f.StringVar(&cfgFallbacks, "fallbacks", "", "comma-separated fallback profile names")

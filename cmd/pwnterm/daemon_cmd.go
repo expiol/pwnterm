@@ -316,6 +316,7 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 	srv, err := daemon.New(daemon.Config{
 		ListenAddr:        daemonListenFlag,
 		AuthToken:         authToken,
+		Version:           version,
 		AllowedCIDRs:      daemonAllowCIDRFlag,
 		AllowedOrigins:    daemonCORSOriginFlag,
 		TLSCertFile:       daemonTLSCertFlag,

@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"fmt"
+
+	"github.com/expiol/pwnterm/internal/contextbudget"
 	"os/exec"
 	"strings"
 
@@ -32,7 +34,9 @@ func (a *App) Doctor() []Diagnostic {
 	}
 	out = append(out, Diagnostic{"ok", "model", a.effective.Model})
 	out = append(out, Diagnostic{"ok", "prompt", fmt.Sprintf("%s (%s)", a.style, a.styleWhy)})
-	out = append(out, Diagnostic{"ok", "context", fmt.Sprintf("%d chars budget", a.effective.ContextChars)})
+	out = append(out, Diagnostic{"ok", "context", fmt.Sprintf("%s tokens window (%s), reserve %s, keep recent %s",
+		contextbudget.FormatTokens(a.effective.ContextWindow), a.effective.ContextWindowSource,
+		contextbudget.FormatTokens(a.effective.ContextReserveTokens), contextbudget.FormatTokens(a.effective.KeepRecentTokens))})
 	if a.platform == nil {
 		out = append(out, Diagnostic{"warn", "workspace", "platform database unavailable"})
 	} else {

@@ -19,26 +19,28 @@ import (
 var (
 	version = constants.Version
 
-	debugFlag      bool
-	verboseFlag    bool
-	printModeFlag  bool
-	jsonFlag       bool
-	profileFlag    string
-	providerFlag   string
-	baseURLFlag    string
-	apiKeyFlag     string
-	modelFlag      string
-	promptFlag     string
-	workflowFlag   string
-	permissionFlag string
-	maxTurnsFlag   int
-	contextFlag    int
-	taskFlag       string
-	cwdFlag        string
-	autoYesFlag    bool
-	replFlag       bool
-	proxyFlag      string
-	proxyLLMFlag   bool
+	debugFlag          bool
+	verboseFlag        bool
+	printModeFlag      bool
+	jsonFlag           bool
+	profileFlag        string
+	providerFlag       string
+	baseURLFlag        string
+	apiKeyFlag         string
+	modelFlag          string
+	promptFlag         string
+	workflowFlag       string
+	permissionFlag     string
+	maxTurnsFlag       int
+	contextWindowFlag  tokenCountValue
+	contextReserveFlag tokenCountValue
+	keepRecentFlag     tokenCountValue
+	taskFlag           string
+	cwdFlag            string
+	autoYesFlag        bool
+	replFlag           bool
+	proxyFlag          string
+	proxyLLMFlag       bool
 )
 
 func main() {
@@ -101,12 +103,15 @@ func init() {
 	pf.StringVar(&profileFlag, "profile", "", "saved provider profile name")
 	pf.StringVar(&promptFlag, "prompt-style", "", "prompt template: auto | aggressive | relaxed | guarded")
 	pf.StringVar(&permissionFlag, "permission-mode", "", "permission mode: default | acceptEdits | bypassPermissions | plan")
-	pf.IntVar(&contextFlag, "context-chars", 0, "context budget in characters")
+	pf.Var(&contextWindowFlag, "context-window", "context window in tokens (e.g. 300k, 1m; default: provider/model metadata)")
+	pf.Var(&contextReserveFlag, "context-reserve-tokens", "tokens reserved for model response before auto-compaction (default 16384)")
+	pf.Var(&keepRecentFlag, "keep-recent-tokens", "recent conversation tokens kept verbatim during compaction (default 20000)")
 	pf.BoolVar(&replFlag, "repl", false, "force line-based REPL when stdin is piped")
 	_ = pf.MarkHidden("profile")
 	_ = pf.MarkHidden("prompt-style")
 	_ = pf.MarkHidden("permission-mode")
-	_ = pf.MarkHidden("context-chars")
+	_ = pf.MarkHidden("context-reserve-tokens")
+	_ = pf.MarkHidden("keep-recent-tokens")
 	_ = pf.MarkHidden("repl")
 
 	rootCmd.AddCommand(versionCmd)
@@ -138,29 +143,31 @@ func resolveProviderAndModelFlags(provRaw, modelRaw string) (string, string) {
 func buildConfig() *cli.Config {
 	prov, mod := resolveProviderAndModelFlags(providerFlag, modelFlag)
 	return &cli.Config{
-		Debug:           debugFlag,
-		Verbose:         verboseFlag,
-		PrintMode:       printModeFlag,
-		JSON:            jsonFlag,
-		Profile:         profileFlag,
-		Provider:        prov,
-		BaseURL:         baseURLFlag,
-		APIKey:          apiKeyFlag,
-		Model:           mod,
-		PromptStyle:     promptFlag,
-		Workflow:        workflowFlag,
-		PermissionMode:  permissionFlag,
-		Cwd:             cwdFlag,
-		MaxTurns:        maxTurnsFlag,
-		ContextChars:    contextFlag,
-		TaskID:          taskFlag,
-		AutoApprove:     autoYesFlag,
-		RetryMax:        -1,
-		RetryBaseMs:     -1,
-		RetryMaxDelayMs: -1,
-		ProviderRetries: -1,
-		ProxyURL:        proxyFlag,
-		ProxyIncludeLLM: proxyLLMFlag,
+		Debug:                debugFlag,
+		Verbose:              verboseFlag,
+		PrintMode:            printModeFlag,
+		JSON:                 jsonFlag,
+		Profile:              profileFlag,
+		Provider:             prov,
+		BaseURL:              baseURLFlag,
+		APIKey:               apiKeyFlag,
+		Model:                mod,
+		PromptStyle:          promptFlag,
+		Workflow:             workflowFlag,
+		PermissionMode:       permissionFlag,
+		Cwd:                  cwdFlag,
+		MaxTurns:             maxTurnsFlag,
+		ContextWindow:        contextWindowFlag.value,
+		ContextReserveTokens: contextReserveFlag.value,
+		KeepRecentTokens:     keepRecentFlag.value,
+		TaskID:               taskFlag,
+		AutoApprove:          autoYesFlag,
+		RetryMax:             -1,
+		RetryBaseMs:          -1,
+		RetryMaxDelayMs:      -1,
+		ProviderRetries:      -1,
+		ProxyURL:             proxyFlag,
+		ProxyIncludeLLM:      proxyLLMFlag,
 	}
 }
 

@@ -1,120 +1,209 @@
 package query
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/contextbudget"
 	"github.com/expiol/pwnterm/internal/types"
 )
 
-// Context management defaults. A character budget is used instead of a model
-// tokenizer so the same guard works for every provider and local model. The
-// conservative default keeps a typical 32k-token window comfortable; operators
-// can raise it with PWNTERM_CONTEXT_CHARS for larger-context models.
+// Token-native context management.
+//
+// The design mirrors pi's context-window accounting:
+//   - compaction triggers at contextTokens > contextWindow - reserveTokens
+//   - recent messages are kept up to keepRecentTokens
+//   - context tokens come from the provider's last real usage plus estimates
+//     for trailing messages; before the first usage they come from the local
+//     token estimator (system prompt + tool schemas + messages)
+//
+// Unlike a character budget, this accounts for model tokenizers, CJK text and
+// tool schemas, and lets operators configure windows such as 300000 or 1000000.
 const (
-	DefaultContextCharBudget = 300000
-	compactionSummaryMax     = 12000
-	minCompactTargetChars    = 2048
+	compactionSummaryMaxTokens = 3000
+	minCompactTargetTokens     = 256
+	minMessageTargetTokens     = 512
 )
 
-// CompactionStats describes one context-compaction pass.
+// CompactionStats describes one context-compaction pass in token units.
 type CompactionStats struct {
 	Compacted       bool
 	BeforeMessages  int
 	AfterMessages   int
 	RemovedMessages int
-	BeforeChars     int
-	AfterChars      int
+	BeforeTokens    int
+	AfterTokens     int
 }
 
-// ContextBudgetChars returns the configured context character budget.
-// Precedence: explicit override > PWNTERM_CONTEXT_CHARS > default.
-func ContextBudgetChars(override int) int {
-	if override > 0 {
-		return override
-	}
-	if parsed, ok := parseContextCharsEnv(); ok {
-		return parsed
-	}
-	return DefaultContextCharBudget
+// ContextSnapshot is a point-in-time token accounting result.
+type ContextSnapshot struct {
+	Tokens        int
+	SystemTokens  int
+	ToolTokens    int
+	MessageTokens int
+	Source        string
+	Profile       string
+	Scale         float64
 }
 
-func parseContextCharsEnv() (int, bool) {
-	raw := strings.TrimSpace(os.Getenv("PWNTERM_CONTEXT_CHARS"))
-	if raw == "" {
-		return 0, false
-	}
-	parsed, err := strconv.Atoi(raw)
-	if err != nil || parsed < 2000 {
-		return 0, false
-	}
-	return parsed, true
+// ContextStatus is a read-only snapshot for /context, /status and the banner.
+type ContextStatus struct {
+	Messages         int
+	Tokens           int
+	WindowTokens     int
+	ReserveTokens    int
+	KeepRecentTokens int
+	LimitTokens      int
+	WindowSource     string
+	TokenProfile     string
+	EstimateScale    float64
+	Percent          int
+	SystemTokens     int
+	ToolTokens       int
+	MessageTokens    int
+	Source           string
+	Compactions      int
+	LastCompaction   CompactionStats
 }
 
-// EstimateMessagesChars estimates the serialized character size of messages.
-// It intentionally counts decoded text/output rather than base64 image payloads
-// so a screenshot does not immediately trigger compaction.
-func EstimateMessagesChars(messages []types.Message) int {
-	total := 0
-	for _, msg := range messages {
-		total += len(msg.Role) + 16
-		var blocks []map[string]any
-		if err := json.Unmarshal(msg.Content, &blocks); err != nil {
-			total += utf8.RuneCountInString(string(msg.Content))
-			continue
-		}
-		for _, block := range blocks {
-			total += estimateContentBlockChars(block)
-		}
-	}
-	return total
+func effectiveBudget(window, reserve, keepRecent int) contextbudget.Budget {
+	return contextbudget.Resolve(window, reserve, keepRecent)
 }
 
-func estimateContentBlockChars(block map[string]any) int {
-	total := 16
-	if text, ok := block["text"].(string); ok {
-		total += utf8.RuneCountInString(text)
-	}
-	if content, ok := block["content"]; ok {
-		switch v := content.(type) {
-		case string:
-			total += utf8.RuneCountInString(v)
-		case []any:
-			for _, item := range v {
-				if m, ok := item.(map[string]any); ok {
-					if m["type"] == "image" {
-						total += 128
-						continue
-					}
-					if text, ok := m["text"].(string); ok {
-						total += utf8.RuneCountInString(text)
-						continue
-					}
-					total += 64
-				}
-			}
-		default:
-			total += 64
+// baseTokenEstimator returns the calibration key and uncalibrated model-family
+// estimator for the active target (including after a fallback switch). Without
+// an active target it uses the conservative default profile; provider usage is
+// still preferred whenever available.
+func (e *QueryEngine) baseTokenEstimator() (string, TokenEstimator) {
+	if target, ok := e.ActiveTargetInfo(); ok {
+		if target.Model != "" || target.ProviderID != "" || target.BaseURL != "" {
+			return target.ProviderID + "|" + target.BaseURL + "|" + target.Model,
+				NewTokenEstimator(target.ProviderID, target.BaseURL, target.Model)
 		}
 	}
-	if input, ok := block["input"]; ok {
-		if raw, err := json.Marshal(input); err == nil {
-			total += len(raw)
-		}
-	}
-	if name, ok := block["name"].(string); ok {
-		total += len(name)
-	}
-	return total
+	return "default", DefaultTokenEstimator()
 }
 
-// EstimateContextChars estimates the full request size including system prompt.
-func EstimateContextChars(systemPrompt string, messages []types.Message) int {
-	return utf8.RuneCountInString(systemPrompt) + EstimateMessagesChars(messages) + 64
+// tokenEstimator returns the active target's estimator with the calibration
+// factor learned from real provider usage, if any.
+func (e *QueryEngine) tokenEstimator() TokenEstimator {
+	key, est := e.baseTokenEstimator()
+	return est.WithScale(e.calibrationScale(key))
+}
+
+func (e *QueryEngine) calibrationScale(key string) float64 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.tokenCalibration == nil {
+		return 1
+	}
+	if scale, ok := e.tokenCalibration[key]; ok && scale > 0 {
+		return scale
+	}
+	return 1
+}
+
+// updateTokenCalibration learns actual/estimated prompt-token ratios from
+// provider usage. It ignores very small requests (noise) and clamps outliers so
+// a misreported usage field cannot make future estimates unusable.
+func (e *QueryEngine) updateTokenCalibration(key string, actualPrompt, estimatedPrompt int) {
+	if actualPrompt < 200 || estimatedPrompt < 200 {
+		return
+	}
+	observed := float64(actualPrompt) / float64(estimatedPrompt)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.tokenCalibration == nil {
+		e.tokenCalibration = map[string]float64{}
+	}
+	// estimatedPrompt already includes the current scale, so the new target
+	// scale is oldScale * (actual / estimated). Do not replace the scale with
+	// the raw ratio; that would undo previous calibration on every response.
+	oldScale := 1.0
+	if old, ok := e.tokenCalibration[key]; ok && old > 0 {
+		oldScale = old
+	}
+	targetScale := oldScale * observed
+	if targetScale < 0.4 {
+		targetScale = 0.4
+	}
+	if targetScale > 2.5 {
+		targetScale = 2.5
+	}
+	if _, ok := e.tokenCalibration[key]; ok {
+		targetScale = oldScale*0.5 + targetScale*0.5
+	}
+	e.tokenCalibration[key] = targetScale
+}
+
+// contextSnapshot estimates current context tokens. When the last assistant
+// response carried real provider usage, it uses that usage as the anchor and
+// estimates only messages added after it (plus any change to the system/tool
+// prefix since that request). This is the same hybrid model pi uses.
+func (e *QueryEngine) contextSnapshot(systemPrompt string, tools []api.ToolDefinition) ContextSnapshot {
+	msgs := e.snapshotMessages()
+	est := e.tokenEstimator()
+	systemTokens := est.EstimateText(systemPrompt)
+	toolTokens := est.EstimateTools(tools)
+	prefixTokens := systemTokens + toolTokens + est.requestOverhead()
+
+	e.mu.RLock()
+	lastUsage := e.contextUsage
+	assistantIndex := e.contextAssistantIndex
+	lastPrefixTokens := e.contextPrefixTokens
+	e.mu.RUnlock()
+
+	if lastUsage != nil && assistantIndex >= 0 && assistantIndex < len(msgs) && msgs[assistantIndex].Role == "assistant" {
+		trailing := est.EstimateMessages(msgs[assistantIndex+1:])
+		// The provider usage already covers the old prefix and that assistant
+		// response. Adjust for a system prompt or tool-schema change since then.
+		total := lastUsage.ContextTokens() + trailing + (prefixTokens - lastPrefixTokens)
+		if total < 0 {
+			total = 0
+		}
+		messageTokens := total - systemTokens - toolTokens
+		if messageTokens < 0 {
+			messageTokens = 0
+		}
+		return ContextSnapshot{
+			Tokens:        total,
+			SystemTokens:  systemTokens,
+			ToolTokens:    toolTokens,
+			MessageTokens: messageTokens,
+			Source:        "provider usage + estimate",
+			Profile:       est.profile().Name,
+			Scale:         est.scale(),
+		}
+	}
+
+	req := est.EstimateRequest(systemPrompt, tools, msgs)
+	return ContextSnapshot{
+		Tokens:        req.TotalTokens,
+		SystemTokens:  req.SystemTokens,
+		ToolTokens:    req.ToolTokens,
+		MessageTokens: req.MessageTokens,
+		Source:        "token estimate",
+		Profile:       req.Profile,
+		Scale:         req.Scale,
+	}
+}
+
+// recordContextUsage stores the newest real provider usage as the context
+// anchor. assistantIndex is the message index of the response that produced it.
+func (e *QueryEngine) recordContextUsage(u Usage, assistantIndex, prefixTokens int) {
+	if u.ContextTokens() <= 0 {
+		return
+	}
+	e.mu.Lock()
+	copyUsage := u
+	e.contextUsage = &copyUsage
+	e.contextAssistantIndex = assistantIndex
+	e.contextPrefixTokens = prefixTokens
+	e.mu.Unlock()
 }
 
 func isToolResultMessage(msg types.Message) bool {
@@ -143,51 +232,52 @@ func allowedCompactionCut(messages []types.Message, cut int) bool {
 	return messages[cut].Role == "user" && !isToolResultMessage(messages[cut])
 }
 
-// compactMessages deterministicly replaces the oldest messages with a compact
-// summary while preserving the most recent complete tool-call sequence.
-func compactMessages(messages []types.Message, targetChars int) ([]types.Message, CompactionStats) {
-	beforeChars := EstimateMessagesChars(messages)
+// compactMessages carries out deterministic token-budget compaction: it keeps
+// the newest valid tail whose tokens plus the summary fit within targetTokens,
+// and replaces older messages with a compact structured summary. Valid cut
+// points never split a tool_use from its tool_result.
+func compactMessages(messages []types.Message, targetTokens, summaryBudget int) ([]types.Message, CompactionStats) {
+	return compactMessagesWithEstimator(messages, targetTokens, summaryBudget, DefaultTokenEstimator())
+}
+
+func compactMessagesWithEstimator(messages []types.Message, targetTokens, summaryBudget int, est TokenEstimator) ([]types.Message, CompactionStats) {
+	beforeTokens := est.EstimateMessages(messages)
 	stats := CompactionStats{
 		BeforeMessages: len(messages),
-		BeforeChars:    beforeChars,
+		BeforeTokens:   beforeTokens,
 		AfterMessages:  len(messages),
-		AfterChars:     beforeChars,
+		AfterTokens:    beforeTokens,
 	}
-	if len(messages) <= 1 || targetChars < 512 {
+	if len(messages) <= 1 || targetTokens < minCompactTargetTokens {
 		return messages, stats
 	}
-	if beforeChars <= targetChars {
+	if summaryBudget < 64 {
+		summaryBudget = 64
+	}
+	if beforeTokens <= targetTokens {
 		return messages, stats
 	}
 
-	// Precompute per-message character sizes so each candidate tail can be
-	// measured without re-scanning the whole history.
+	// Precompute per-message token sizes so each candidate tail can be measured
+	// without re-scanning the whole history.
 	sizes := make([]int, len(messages))
 	for i, msg := range messages {
-		sizes[i] = EstimateMessagesChars([]types.Message{msg})
+		sizes[i] = est.EstimateMessages([]types.Message{msg})
 	}
-	tailChars := 0
+	tailTokens := 0
 	bestCut := -1
 	for i := len(messages) - 1; i > 0; i-- {
-		tailChars += sizes[i]
+		tailTokens += sizes[i]
 		if !allowedCompactionCut(messages, i) {
 			continue
 		}
-		// Reserve room for the summary inside the target budget.
-		reserve := compactionSummaryMax
-		if targetChars/6 < reserve {
-			reserve = targetChars / 6
-		}
-		if reserve < 256 {
-			reserve = 256
-		}
-		if tailChars+reserve <= targetChars {
+		if tailTokens+summaryBudget <= targetTokens {
 			bestCut = i
 		}
 	}
 	if bestCut < 0 {
-		// No cut fit the budget. Prefer the latest valid cut (keeping the most
-		// recent tool sequence) even if it slightly exceeds the target.
+		// No cut fit the target. Prefer the latest valid cut (keeping the most
+		// recent complete tool sequence) even if it slightly exceeds the target.
 		for i := len(messages) - 1; i > 0; i-- {
 			if allowedCompactionCut(messages, i) {
 				bestCut = i
@@ -201,14 +291,7 @@ func compactMessages(messages []types.Message, targetChars int) ([]types.Message
 
 	dropped := messages[:bestCut]
 	tail := append([]types.Message(nil), messages[bestCut:]...)
-	reserve := compactionSummaryMax
-	if targetChars/6 < reserve {
-		reserve = targetChars / 6
-	}
-	if reserve < 256 {
-		reserve = 256
-	}
-	summary := buildCompactionSummary(dropped, reserve)
+	summary := buildCompactionSummary(dropped, summaryBudget, est)
 	summaryMsg := types.Message{Role: "user", Content: mustMarshalJSON([]map[string]string{{"type": "text", "text": summary}})}
 	var out []types.Message
 	if len(tail) > 0 && tail[0].Role == "user" && !isToolResultMessage(tail[0]) {
@@ -223,19 +306,19 @@ func compactMessages(messages []types.Message, targetChars int) ([]types.Message
 	stats.Compacted = true
 	stats.AfterMessages = len(out)
 	stats.RemovedMessages = len(messages) - len(out)
-	stats.AfterChars = EstimateMessagesChars(out)
+	stats.AfterTokens = est.EstimateMessages(out)
 	return out, stats
 }
 
-// buildCompactionSummary keeps the most recent dropped messages first and drops
-// the oldest lines when the reserve is exhausted, then restores chronological
-// ordering. The summary tells the model to re-read workspace state when exact
-// details are needed.
-func buildCompactionSummary(dropped []types.Message, maxChars int) string {
+// buildCompactionSummary keeps the earliest dropped message as an anchor and
+// fills the remaining token budget with the newest dropped messages, restoring
+// chronological order. Workspace state remains authoritative, so the summary
+// tells the model to re-read state when exact details are required.
+func buildCompactionSummary(dropped []types.Message, maxTokens int, est TokenEstimator) string {
 	header := fmt.Sprintf("[context compacted] %d earlier messages were condensed to save context. Workspace state (task, assets, findings, intents) is authoritative; re-run tools if exact details are required.\n", len(dropped))
-	remaining := maxChars - utf8.RuneCountInString(header)
-	if remaining < 128 {
-		return truncateRunes(header, maxChars)
+	remaining := maxTokens - est.EstimateText(header)
+	if remaining < 32 {
+		return truncateTextToTokens(header, maxTokens, est)
 	}
 	var lines []string
 	omitted := 0
@@ -246,8 +329,9 @@ func buildCompactionSummary(dropped []types.Message, maxChars int) string {
 	// Preserve the earliest request/goal as an anchor even when the summary is
 	// tight; recent dropped messages fill the remaining budget.
 	if anchor != "" {
-		if utf8.RuneCountInString(anchor)+1 <= remaining {
-			remaining -= utf8.RuneCountInString(anchor) + 1
+		anchorTokens := est.EstimateText(anchor)
+		if anchorTokens <= remaining {
+			remaining -= anchorTokens
 		} else {
 			anchor = ""
 		}
@@ -257,7 +341,8 @@ func buildCompactionSummary(dropped []types.Message, maxChars int) string {
 		if line == "" || line == anchor {
 			continue
 		}
-		if utf8.RuneCountInString(line)+1 > remaining {
+		lineTokens := est.EstimateText(line)
+		if lineTokens > remaining {
 			omitted++
 			if len(lines) >= 2 {
 				break
@@ -265,7 +350,7 @@ func buildCompactionSummary(dropped []types.Message, maxChars int) string {
 			continue
 		}
 		lines = append(lines, line)
-		remaining -= utf8.RuneCountInString(line) + 1
+		remaining -= lineTokens
 	}
 	var b strings.Builder
 	b.WriteString(header)
@@ -280,7 +365,7 @@ func buildCompactionSummary(dropped []types.Message, maxChars int) string {
 		b.WriteString(lines[i])
 		b.WriteByte('\n')
 	}
-	return truncateRunes(b.String(), maxChars)
+	return truncateTextToTokens(strings.TrimRight(b.String(), "\n"), maxTokens, est)
 }
 
 func summarizeMessage(msg types.Message) string {
@@ -350,87 +435,156 @@ func truncateRunes(value string, limit int) string {
 	return string(runes[:limit]) + "…"
 }
 
-// maybeCompact compacts history when it exceeds the configured context budget.
-func (e *QueryEngine) maybeCompact(systemPrompt string) CompactionStats {
+// truncateTextToTokens trims text to at most maxTokens under the heuristic
+// estimator. It is used as a final guard for summary text.
+func truncateTextToTokens(value string, maxTokens int, est TokenEstimator) string {
+	if maxTokens <= 0 {
+		return ""
+	}
+	if est.EstimateText(value) <= maxTokens {
+		return value
+	}
+	runes := []rune(value)
+	lo, hi := 0, len(runes)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if est.EstimateText(string(runes[:mid])) <= maxTokens {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	if lo <= 0 {
+		return "…"
+	}
+	return string(runes[:lo]) + "…"
+}
+
+func (e *QueryEngine) budget() contextbudget.Budget {
+	return effectiveBudget(e.config.ContextWindowTokens, e.config.ContextReserveTokens, e.config.KeepRecentTokens)
+}
+
+// compactContext performs one token-budget compaction pass. maxTargetTokens
+// caps the post-compaction message budget; auto-compaction passes 0 to use the
+// keepRecentTokens target, while /compact and overflow recovery pass half of
+// the current message tokens so explicit compaction still makes progress.
+func (e *QueryEngine) compactContext(systemPrompt string, tools []api.ToolDefinition, before ContextSnapshot, maxTargetTokens int) CompactionStats {
+	budget := e.budget()
+	est := e.tokenEstimator()
+	prefixTokens := before.SystemTokens + before.ToolTokens + est.requestOverhead()
+	messageLimit := budget.Limit - prefixTokens
+	if messageLimit < minMessageTargetTokens {
+		messageLimit = minMessageTargetTokens
+	}
+	// Auto-compaction keeps keepRecentTokens plus a summary budget. Manual
+	// /compact and overflow recovery additionally cap the result at half of the
+	// current message history so explicit compaction still makes progress on
+	// sessions smaller than keepRecentTokens.
+	maxAfter := budget.KeepRecent + compactionSummaryMaxTokens
+	if maxAfter > messageLimit {
+		maxAfter = messageLimit
+	}
+	if maxTargetTokens > 0 && maxAfter > maxTargetTokens {
+		maxAfter = maxTargetTokens
+	}
+	if maxAfter < minCompactTargetTokens {
+		maxAfter = minCompactTargetTokens
+	}
+	summaryBudget := maxAfter / 6
+	if summaryBudget > compactionSummaryMaxTokens {
+		summaryBudget = compactionSummaryMaxTokens
+	}
+	if summaryBudget < 64 {
+		summaryBudget = 64
+	}
+	target := maxAfter
+	if target < summaryBudget+minCompactTargetTokens {
+		target = summaryBudget + minCompactTargetTokens
+	}
+
+	msgs := e.snapshotMessages()
+	compacted, msgStats := compactMessagesWithEstimator(msgs, target, summaryBudget, est)
+	if !msgStats.Compacted {
+		return msgStats
+	}
+	stats := CompactionStats{
+		Compacted:       true,
+		BeforeMessages:  msgStats.BeforeMessages,
+		AfterMessages:   msgStats.AfterMessages,
+		RemovedMessages: msgStats.RemovedMessages,
+		BeforeTokens:    before.Tokens,
+		AfterTokens:     prefixTokens + msgStats.AfterTokens,
+	}
+	e.mu.Lock()
+	e.mutableMessages = compacted
+	e.compactionCount++
+	e.lastCompaction = stats
+	e.contextUsage = nil
+	e.contextAssistantIndex = -1
+	e.contextPrefixTokens = 0
+	e.mu.Unlock()
+	return stats
+}
+
+// maybeCompact compacts history when the current request would cross the
+// token threshold: contextTokens > contextWindow - reserveTokens.
+func (e *QueryEngine) maybeCompact(systemPrompt string, tools []api.ToolDefinition) CompactionStats {
 	if e.config.DisableCompaction {
 		return CompactionStats{}
 	}
-	budget := ContextBudgetChars(e.config.ContextBudgetChars)
-	msgs := e.snapshotMessages()
-	if EstimateContextChars(systemPrompt, msgs) <= budget {
+	budget := e.budget()
+	before := e.contextSnapshot(systemPrompt, tools)
+	if before.Tokens <= budget.Limit {
 		return CompactionStats{}
 	}
-	// Leave headroom for the system prompt inside the message budget.
-	messageBudget := budget - utf8.RuneCountInString(systemPrompt) - 256
-	if messageBudget < minCompactTargetChars {
-		messageBudget = minCompactTargetChars
-	}
-	compacted, stats := compactMessages(msgs, messageBudget)
-	if !stats.Compacted {
-		return stats
-	}
-	e.mu.Lock()
-	e.mutableMessages = compacted
-	e.compactionCount++
-	e.lastCompaction = stats
-	e.mu.Unlock()
-	return stats
+	return e.compactContext(systemPrompt, tools, before, 0)
 }
 
-// CompactNow forces a half-size compaction pass regardless of the current
-// budget. It backs the /compact slash command.
+// CompactNow forces a compaction pass (used by /compact and overflow recovery).
+// It targets keepRecentTokens + summary rather than waiting for the threshold.
 func (e *QueryEngine) CompactNow() CompactionStats {
+	systemPrompt := e.buildSystemPrompt()
+	tools := e.convertToolsForAPI(context.Background())
+	before := e.contextSnapshot(systemPrompt, tools)
 	msgs := e.snapshotMessages()
-	budget := ContextBudgetChars(e.config.ContextBudgetChars)
-	current := EstimateMessagesChars(msgs)
-	target := current / 2
-	if target > budget {
-		target = budget
+	maxTarget := e.tokenEstimator().EstimateMessages(msgs) / 2
+	if maxTarget < minCompactTargetTokens {
+		maxTarget = minCompactTargetTokens
 	}
-	if target < minCompactTargetChars {
-		target = minCompactTargetChars
-	}
-	compacted, stats := compactMessages(msgs, target)
-	if !stats.Compacted {
-		return stats
-	}
-	e.mu.Lock()
-	e.mutableMessages = compacted
-	e.compactionCount++
-	e.lastCompaction = stats
-	e.mu.Unlock()
-	return stats
+	return e.compactContext(systemPrompt, tools, before, maxTarget)
 }
 
-// ContextStatus is a read-only snapshot for the /context command.
-type ContextStatus struct {
-	Messages       int
-	Chars          int
-	BudgetChars    int
-	Compactions    int
-	LastCompaction CompactionStats
-	Percent        int
-}
-
-// ContextStatus reports current context occupancy.
+// ContextStatus reports current token occupancy and the effective budget.
 func (e *QueryEngine) ContextStatus() ContextStatus {
 	msgs := e.snapshotMessages()
-	chars := EstimateMessagesChars(msgs)
-	budget := ContextBudgetChars(e.config.ContextBudgetChars)
+	budget := e.budget()
+	systemPrompt := e.buildSystemPrompt()
+	tools := e.convertToolsForAPI(context.Background())
+	snapshot := e.contextSnapshot(systemPrompt, tools)
 	e.mu.RLock()
 	compactions := e.compactionCount
 	last := e.lastCompaction
 	e.mu.RUnlock()
 	percent := 0
-	if budget > 0 {
-		percent = chars * 100 / budget
+	if budget.Window > 0 {
+		percent = snapshot.Tokens * 100 / budget.Window
 	}
 	return ContextStatus{
-		Messages:       len(msgs),
-		Chars:          chars,
-		BudgetChars:    budget,
-		Compactions:    compactions,
-		LastCompaction: last,
-		Percent:        percent,
+		Messages:         len(msgs),
+		Tokens:           snapshot.Tokens,
+		WindowTokens:     budget.Window,
+		ReserveTokens:    budget.Reserve,
+		KeepRecentTokens: budget.KeepRecent,
+		LimitTokens:      budget.Limit,
+		WindowSource:     e.config.ContextWindowSource,
+		TokenProfile:     snapshot.Profile,
+		EstimateScale:    snapshot.Scale,
+		Percent:          percent,
+		SystemTokens:     snapshot.SystemTokens,
+		ToolTokens:       snapshot.ToolTokens,
+		MessageTokens:    snapshot.MessageTokens,
+		Source:           snapshot.Source,
+		Compactions:      compactions,
+		LastCompaction:   last,
 	}
 }

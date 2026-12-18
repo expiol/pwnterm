@@ -12,6 +12,15 @@ All `/remote` and Cloud Hub actions are driven through `configure_runtime` (or i
   3. **Findings & Evidence Vault**: verified vulnerabilities with raw HTTP evidence, multi-role BOLA proof, SHA-256 records and `.zip` evidence bundles.
   4. **Live CLI & Runtimes**: bidirectional transcript streaming, prompt/steer controls, interrupts and remote tool approvals.
 
+## Optional update detection (non-forced)
+
+The `/remote` workspace checks whether a newer PwnTerm release exists and shows a small, dismissible "Update vX" chip in the top bar. It is strictly informational: clicking opens the GitHub release, and PwnTerm **never downloads, installs or forces an update** from `/remote`. Dismissing a version stores it in browser `localStorage`; a later release shows the chip again.
+
+- The server exposes `GET /api/v1/update` (workspace-session authenticated). It returns `currentVersion`, `latestVersion`, `updateAvailable`, `url`, `checkedAt`, `fromCache`, `disabled` and an optional `error`.
+- It reuses the CLI's `~/.pwnterm/update-check.json` cache, has a 1.5s network timeout and a 5-minute in-memory cache, and is best-effort (offline/error responses simply hide the chip).
+- Disable it with `PWNTERM_NO_UPDATE_CHECK=1` or `PWNTERM_UPDATE_CHECK=0` (the same switches as the CLI update notice). `PWNTERM_UPDATE_CHECK_URL` overrides the release API for mirrors/tests.
+- Works for both local/QR `/remote` and `pwnterm hub`; the embedded offline fallback UI shows the same chip.
+
 ## Actions via `configure_runtime`
 
 ### 1. Inspect Remote & Hub Status

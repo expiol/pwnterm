@@ -108,9 +108,45 @@ func IsFallbackEligibleError(err error) bool {
 
 func isContextOverflowMessage(msg string) bool {
 	lower := strings.ToLower(msg)
-	return strings.Contains(lower, "context_length_exceeded") ||
-		strings.Contains(lower, "prompt is too long") ||
-		strings.Contains(lower, "input length") && strings.Contains(lower, "exceed context limit")
+	for _, needle := range []string{
+		"context_length_exceeded",
+		"context length exceeded",
+		"maximum context length",
+		"prompt is too long",
+		"prompt too long",
+		"input is too long",
+		"input length",
+		"exceeds context limit",
+		"exceed context limit",
+		"reduce the length of the messages",
+		"too many tokens",
+		"token limit",
+		"context window",
+	} {
+		if strings.Contains(lower, needle) {
+			// Avoid treating generic model/context mentions as overflow unless
+			// they also carry an explicit limit/exceed cue.
+			if needle == "input length" || needle == "context window" || needle == "token limit" {
+				if !strings.Contains(lower, "exceed") && !strings.Contains(lower, "too long") &&
+					!strings.Contains(lower, "too small") && !strings.Contains(lower, "maximum") &&
+					!strings.Contains(lower, "max") && !strings.Contains(lower, "limit") {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// IsContextOverflowError reports whether err represents a provider
+// context-window / token-limit overflow. The query engine uses it to trigger
+// pi-style compact-and-retry recovery.
+func IsContextOverflowError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isContextOverflowMessage(err.Error())
 }
 
 // RetryDelay returns the pi-style exponential retry delay for a 1-based attempt,

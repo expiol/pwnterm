@@ -46,6 +46,17 @@ COPYFILE_DISABLE=1 tar -czf pwnterm-web-ui.tar.gz -C web-ui/dist .
 bundle and writes `dist/checksums.txt`. The GitHub release workflow does the
 same on a `v*` tag.
 
+## Update availability chip
+
+`GET /api/v1/update` (`internal/daemon/update.go`) performs a best-effort,
+non-forced release check using the shared `internal/update` cache. The React
+`workspace` provider fetches it after authentication and stores the result;
+`Topbar` renders a dismissible update chip linking to the GitHub release, and
+the fallback `internal/daemon/ui/index.html` renders the same chip. Neither UI
+downloads or installs updates. The endpoint has a 1.5s network timeout, a
+5-minute in-memory cache, and honours `PWNTERM_NO_UPDATE_CHECK` /
+`PWNTERM_UPDATE_CHECK`.
+
 ## Common mistakes
 
 - Editing `~/projects/pwnterm-web/public` (the website) when the task is the

@@ -7,11 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 
 	"golang.org/x/term"
 
+	"github.com/expiol/pwnterm/internal/contextbudget"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/prompt"
 	providerpkg "github.com/expiol/pwnterm/internal/provider"
@@ -90,41 +90,96 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		}
 		stats := a.queryEngine.CompactNow()
 		if !stats.Compacted {
-			return fmt.Sprintf("nothing to compact (%d messages, %d chars)", stats.BeforeMessages, stats.BeforeChars), true, false
+			return fmt.Sprintf("nothing to compact (%d messages, %s tokens)", stats.BeforeMessages, contextbudget.FormatTokens(stats.BeforeTokens)), true, false
 		}
-		return fmt.Sprintf("context compacted: %d → %d messages, %d → %d chars (removed %d)",
-			stats.BeforeMessages, stats.AfterMessages, stats.BeforeChars, stats.AfterChars, stats.RemovedMessages), true, false
+		return fmt.Sprintf("context compacted: %d → %d messages, %s → %s tokens (removed %d)",
+			stats.BeforeMessages, stats.AfterMessages, contextbudget.FormatTokens(stats.BeforeTokens), contextbudget.FormatTokens(stats.AfterTokens), stats.RemovedMessages), true, false
 	case "context":
 		if a.queryEngine == nil {
 			return "context unavailable", true, false
 		}
-		if len(args) >= 2 && args[0] == "set" {
-			n, err := strconv.Atoi(args[1])
-			if err != nil || n < 2000 {
-				return "usage: /context set <chars> (minimum 2000)", true, false
+		if len(args) >= 1 {
+			sub := strings.ToLower(strings.TrimSpace(args[0]))
+			switch sub {
+			case "set", "window", "auto":
+				if sub == "auto" && len(args) < 2 {
+					a.settings.ContextWindow = 0
+					a.config.ContextWindow = 0
+					if err := a.reloadAfterContextBudgetChange(); err != nil {
+						return err.Error(), true, false
+					}
+					return fmt.Sprintf("context window reset to auto (%s tokens)", contextbudget.FormatTokens(a.effective.ContextWindow)), true, false
+				}
+				if len(args) < 2 {
+					return "usage: /context set <tokens|auto> (e.g. 300k or 1m)", true, false
+				}
+				raw := strings.TrimSpace(args[1])
+				if strings.EqualFold(raw, "auto") {
+					a.settings.ContextWindow = 0
+					a.config.ContextWindow = 0
+					if err := a.reloadAfterContextBudgetChange(); err != nil {
+						return err.Error(), true, false
+					}
+					return fmt.Sprintf("context window reset to auto (%s tokens)", contextbudget.FormatTokens(a.effective.ContextWindow)), true, false
+				}
+				n, err := contextbudget.ParseTokens(raw)
+				if err != nil || n < contextbudget.MinWindowTokens {
+					return fmt.Sprintf("usage: /context set <tokens|auto> (minimum %d; e.g. 300k or 1m)", contextbudget.MinWindowTokens), true, false
+				}
+				a.settings.ContextWindow = n
+				a.config.ContextWindow = n
+				if err := a.reloadAfterContextBudgetChange(); err != nil {
+					return err.Error(), true, false
+				}
+				return fmt.Sprintf("context window set to %s tokens (auto-compact at %s, reserve %s)",
+					contextbudget.FormatTokens(a.effective.ContextWindow), contextbudget.FormatTokens(a.effective.ContextWindow-a.effective.ContextReserveTokens), contextbudget.FormatTokens(a.effective.ContextReserveTokens)), true, false
+			case "reserve", "keep", "keep-recent":
+				if len(args) < 2 {
+					return "usage: /context reserve <tokens|auto> or /context keep <tokens|auto>", true, false
+				}
+				raw := strings.TrimSpace(args[1])
+				n := 0
+				if !strings.EqualFold(raw, "auto") {
+					parsed, err := contextbudget.ParseTokens(raw)
+					if err != nil || parsed < 1 {
+						return fmt.Sprintf("invalid token count %q", raw), true, false
+					}
+					n = parsed
+				}
+				if sub == "reserve" {
+					a.settings.ContextReserveTokens = n
+					a.config.ContextReserveTokens = n
+					if err := a.reloadAfterContextBudgetChange(); err != nil {
+						return err.Error(), true, false
+					}
+					return fmt.Sprintf("context reserve set to %s tokens (effective %s)", ifZeroAuto(n), contextbudget.FormatTokens(a.effective.ContextReserveTokens)), true, false
+				}
+				a.settings.KeepRecentTokens = n
+				a.config.KeepRecentTokens = n
+				if err := a.reloadAfterContextBudgetChange(); err != nil {
+					return err.Error(), true, false
+				}
+				return fmt.Sprintf("keep-recent set to %s tokens (effective %s)", ifZeroAuto(n), contextbudget.FormatTokens(a.effective.KeepRecentTokens)), true, false
+			default:
+				if _, err := contextbudget.ParseTokens(sub); err == nil {
+					// Convenience: /context 300k behaves like /context set 300k.
+					raw := strings.TrimSpace(sub)
+					n, err := contextbudget.ParseTokens(raw)
+					if err != nil || n < contextbudget.MinWindowTokens {
+						return "usage: /context set <tokens|auto>", true, false
+					}
+					a.settings.ContextWindow = n
+					a.config.ContextWindow = n
+					if err := a.reloadAfterContextBudgetChange(); err != nil {
+						return err.Error(), true, false
+					}
+					return fmt.Sprintf("context window set to %s tokens", contextbudget.FormatTokens(a.effective.ContextWindow)), true, false
+				}
+				return "usage: /context [set <tokens|auto> | auto | reserve <tokens|auto> | keep <tokens|auto>]", true, false
 			}
-			a.settings.ContextChars = n
-			if err := settings.Save(a.settings); err != nil {
-				return err.Error(), true, false
-			}
-			a.config.ContextChars = n
-			if err := a.reloadRuntime(); err != nil {
-				return err.Error(), true, false
-			}
-			if err := a.rebuildEngine(); err != nil {
-				return err.Error(), true, false
-			}
-			return fmt.Sprintf("context budget set to %d chars", n), true, false
 		}
 		status := a.queryEngine.ContextStatus()
-		text := fmt.Sprintf("context: %d chars / %d budget (%d%%), %d messages, compactions=%d",
-			status.Chars, status.BudgetChars, status.Percent, status.Messages, status.Compactions)
-		if status.LastCompaction.Compacted {
-			text += fmt.Sprintf("\nlast compaction: %d → %d messages, %d → %d chars",
-				status.LastCompaction.BeforeMessages, status.LastCompaction.AfterMessages,
-				status.LastCompaction.BeforeChars, status.LastCompaction.AfterChars)
-		}
-		return text, true, false
+		return contextStatusDetail(status), true, false
 	case "doctor":
 		var b strings.Builder
 		for _, d := range a.Doctor() {
@@ -154,7 +209,8 @@ Slash commands:
   /tools       browse or install embedded red-team tool adapters
   /report      export Markdown or HTML report (or just ask in chat)
   /open        open a recent URL or generated report in browser (Ctrl+O)
-  /compact     compact conversation context into a summary
+  /compact     compact conversation context into a summary (token budget)
+  /context     show token budget breakdown or set window (e.g. /context set 300k)
   /status      active model, scope, adapters and context usage
   /doctor      environment diagnostics
   /clear       clear screen
@@ -193,8 +249,7 @@ func (a *App) statusText() string {
 	}
 	if a.queryEngine != nil {
 		status := a.queryEngine.ContextStatus()
-		fmt.Fprintf(&b, "context: %d/%d chars (%d%%) · %d messages · compactions=%d\n",
-			status.Chars, status.BudgetChars, status.Percent, status.Messages, status.Compactions)
+		fmt.Fprintf(&b, "context: %s · compactions=%d\n", contextStatusCompact(status), status.Compactions)
 	}
 	if a.task != nil {
 		fmt.Fprintf(&b, "task: %s — %s\nscope: %s\n", a.task.ID, a.task.Name, strings.Join(a.task.Scope, ", "))

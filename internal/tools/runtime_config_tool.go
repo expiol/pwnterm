@@ -24,20 +24,22 @@ type RuntimeConfigRequest struct {
 	ProxySave       bool   `json:"proxy_save,omitempty"`
 
 	// Runtime & session settings.
-	PromptStyle     string  `json:"prompt_style,omitempty"`
-	Workflow        string  `json:"workflow,omitempty"`
-	PermissionMode  string  `json:"permission_mode,omitempty"`
-	MaxTurns        *int    `json:"max_turns,omitempty"`
-	ContextChars    *int    `json:"context_chars,omitempty"`
-	CompactNow      bool    `json:"compact_now,omitempty"`
-	Language        *string `json:"language,omitempty"`
-	Cwd             string  `json:"cwd,omitempty"`
-	MouseSelect     *bool   `json:"mouse_select,omitempty"`
-	RetryDisabled   *bool   `json:"retry_disabled,omitempty"`
-	RetryMax        *int    `json:"retry_max,omitempty"`
-	RetryBaseMs     *int    `json:"retry_base_ms,omitempty"`
-	RetryMaxDelayMs *int    `json:"retry_max_delay_ms,omitempty"`
-	ProviderRetries *int    `json:"provider_retries,omitempty"`
+	PromptStyle          string  `json:"prompt_style,omitempty"`
+	Workflow             string  `json:"workflow,omitempty"`
+	PermissionMode       string  `json:"permission_mode,omitempty"`
+	MaxTurns             *int    `json:"max_turns,omitempty"`
+	ContextWindow        *int    `json:"context_window,omitempty"`
+	ContextReserveTokens *int    `json:"context_reserve_tokens,omitempty"`
+	KeepRecentTokens     *int    `json:"keep_recent_tokens,omitempty"`
+	CompactNow           bool    `json:"compact_now,omitempty"`
+	Language             *string `json:"language,omitempty"`
+	Cwd                  string  `json:"cwd,omitempty"`
+	MouseSelect          *bool   `json:"mouse_select,omitempty"`
+	RetryDisabled        *bool   `json:"retry_disabled,omitempty"`
+	RetryMax             *int    `json:"retry_max,omitempty"`
+	RetryBaseMs          *int    `json:"retry_base_ms,omitempty"`
+	RetryMaxDelayMs      *int    `json:"retry_max_delay_ms,omitempty"`
+	ProviderRetries      *int    `json:"provider_retries,omitempty"`
 
 	// Notification channels (Webhook / Feishu).
 	NotifyAction string   `json:"notify_action,omitempty"` // list | add | remove
@@ -123,9 +125,20 @@ func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
 				"type":        "integer",
 				"description": "Maximum agent loop turns per prompt (e.g. 100, 200).",
 			},
-			"context_chars": map[string]any{
+			"context_window": map[string]any{
 				"type":        "integer",
-				"description": "Context window character budget before automatic compaction (minimum 2000).",
+				"minimum":     0,
+				"description": "Model context window in tokens (e.g. 300000 for 300k, 1000000 for 1m). Omit or set 0 for auto-detection from provider/model metadata; any positive value must be at least 2048. Auto-compaction triggers at window minus reserve tokens.",
+			},
+			"context_reserve_tokens": map[string]any{
+				"type":        "integer",
+				"minimum":     0,
+				"description": "Tokens reserved below the context window for the model response (pi-style; default 16384).",
+			},
+			"keep_recent_tokens": map[string]any{
+				"type":        "integer",
+				"minimum":     0,
+				"description": "Tokens of recent conversation kept verbatim during compaction (pi-style; default 20000).",
 			},
 			"compact_now": map[string]any{
 				"type":        "boolean",
@@ -182,7 +195,7 @@ func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
 		toolConfigureRuntime,
 		"Inspect or configure PwnTerm runtime settings from natural language (everything except model/API-key setup): "+
 			"hard-pin an outbound egress proxy (SOCKS5/HTTP with fail-closed kill-switch & optional LLM API routing), "+
-			"adjust prompt_style, workflow, permission_mode, max_turns, context_chars, retry policy, language, cwd, mouse drag-copy, "+
+			"adjust prompt_style, workflow, permission_mode, max_turns, token context_window/reserve/keep_recent, retry policy, language, cwd, mouse drag-copy, "+
 			"trigger immediate context compaction, configure Feishu/Webhook alerts, or start/stop the optional remote companion.",
 	)
 	base.inputSchema = convertSchema(schema)
