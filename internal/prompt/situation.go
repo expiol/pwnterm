@@ -23,6 +23,8 @@ type SituationInput struct {
 	WaitingApprovals []string
 	DeadEnds         []string
 	RecentFindings   []string
+	EvidenceCount    int
+	RecentEvidence   []string
 	EgressProxy      string
 
 	// 2.0 world-model enrichment (all optional, rendered compactly).
@@ -136,6 +138,15 @@ func RenderSituationBoard(in SituationInput) string {
 			fmt.Fprintf(&b, "  * %s\n", f)
 		}
 	}
+	if in.EvidenceCount > 0 {
+		fmt.Fprintf(&b, "- Recorded Proofs (%d):\n", in.EvidenceCount)
+		for i, e := range in.RecentEvidence {
+			if i >= 4 {
+				break
+			}
+			fmt.Fprintf(&b, "  * %s\n", truncateSituationLine(e, 200))
+		}
+	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -194,7 +205,7 @@ func WorkerRoleSection(hypID, domain, riskLevel, title, target, rationale, sourc
 Execution Rules:
 1. Focus EXCLUSIVELY on verifying or falsifying this assigned hypothesis within authorized scope.
 2. If you discover a distinct side-lead on another endpoint or component, queue it with propose_hypothesis instead of derailing your current branch.
-3. If verified with reproducible evidence, call report_finding first, then call update_hypothesis(hypothesis_id, status="verified", finding_id=..., conclusion=...).
-4. If disproven or blocked by effective controls, call update_hypothesis(hypothesis_id, status="falsified", conclusion=...) with the exact observation so future workers do not repeat it, then stop.`)
+3. If verified with reproducible evidence, call report_finding first (pass evidence_ids=[trf_.../evd_...]), then call update_hypothesis(hypothesis_id, status="verified", finding_id=..., evidence_ids=[...], conclusion=...).
+4. If disproven or blocked by effective controls, call update_hypothesis(hypothesis_id, status="falsified", evidence_ids=[trf_.../evd_...], conclusion=...) with the exact observation so future workers do not repeat it, then stop.`)
 	return b.String()
 }

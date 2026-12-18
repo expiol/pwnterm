@@ -43,7 +43,7 @@ export function Sidebar({
       count: dash?.findings,
       alert: (dash?.critical || 0) + (dash?.high || 0) > 0,
     },
-    { key: "evidence", icon: "vault", label: t("证据库", "Evidence vault") },
+    { key: "evidence", icon: "vault", label: t("证据库", "Evidence vault"), count: dash?.evidence },
     {
       key: "cli",
       icon: "terminal",

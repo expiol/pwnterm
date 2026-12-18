@@ -979,10 +979,14 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 	}
 	for _, ev := range b.Evidence {
 		ev.TaskID = existing.ID
+		cat := NormalizeEvidenceCategory(ev.Category)
+		if cat == "" {
+			cat = EvidenceCategorySurfaceProof
+		}
 		_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO evidence
-			(id, task_id, finding_id, session_id, kind, title, content, path, sha256, size, runtime_id, via_runtime_id, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			ev.ID, ev.TaskID, ev.FindingID, ev.SessionID, ev.Kind, ev.Title, ev.Content, ev.Path, ev.SHA256, ev.Size, ev.RuntimeID, ev.ViaRuntimeID, ms(ev.CreatedAt))
+			(id, task_id, finding_id, session_id, kind, category, title, claim, repro_cmd, content, meta_json, path, sha256, size, runtime_id, via_runtime_id, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			ev.ID, ev.TaskID, ev.FindingID, ev.SessionID, ev.Kind, cat, ev.Title, ev.Claim, ev.ReproCmd, ev.Content, marshalEvidenceMeta(ev.Meta), ev.Path, ev.SHA256, ev.Size, ev.RuntimeID, ev.ViaRuntimeID, ms(ev.CreatedAt))
 	}
 	for _, h := range b.Hypotheses {
 		h.TaskID = existing.ID

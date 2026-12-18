@@ -1292,6 +1292,13 @@ func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, e
 	if evidence.Kind == "" {
 		evidence.Kind = EvidenceNote
 	}
+	if cat := NormalizeEvidenceCategory(evidence.Category); cat != "" {
+		evidence.Category = cat
+	} else if evidence.FindingID != "" {
+		evidence.Category = EvidenceCategoryFindingProof
+	} else {
+		evidence.Category = EvidenceCategorySurfaceProof
+	}
 	if evidence.Trust == "" {
 		evidence.Trust = TrustTarget
 	}
@@ -1328,12 +1335,13 @@ func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, e
 		}
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO evidence
-		(id, task_id, finding_id, run_id, session_id, artifact_id, blob_ref, kind, title, content,
-		 path, sha256, size, source_tool, host, trust, redaction_state, verification_status,
-		 verifier_run_id, runtime_id, via_runtime_id, captured_at, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(id, task_id, finding_id, run_id, session_id, artifact_id, blob_ref, kind, category, title,
+		 claim, repro_cmd, content, meta_json, path, sha256, size, source_tool, host, trust,
+		 redaction_state, verification_status, verifier_run_id, runtime_id, via_runtime_id, captured_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		evidence.ID, evidence.TaskID, evidence.FindingID, evidence.RunID, evidence.SessionID,
-		evidence.ArtifactID, evidence.BlobRef, evidence.Kind, evidence.Title, evidence.Content,
+		evidence.ArtifactID, evidence.BlobRef, evidence.Kind, evidence.Category, evidence.Title,
+		evidence.Claim, evidence.ReproCmd, evidence.Content, marshalEvidenceMeta(evidence.Meta),
 		evidence.Path, evidence.SHA256, evidence.Size, evidence.SourceTool, evidence.Host,
 		evidence.Trust, evidence.RedactionState, evidence.VerificationStatus,
 		evidence.VerifierRunID, evidence.RuntimeID, evidence.ViaRuntimeID,
@@ -1353,14 +1361,14 @@ func (s *Store) ListEvidence(ctx context.Context, taskID, findingID string, limi
 		args = append(args, taskID)
 	}
 	if findingID != "" {
-		clauses = append(clauses, "finding_id = ?")
-		args = append(args, findingID)
+		clauses = append(clauses, "(finding_id = ? OR id IN (SELECT evidence_id FROM evidence_links WHERE target_kind = 'finding' AND target_id = ?))")
+		args = append(args, findingID, findingID)
 	}
 	args = append(args, limit)
 	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, finding_id, run_id, session_id,
-		artifact_id, blob_ref, kind, title, content, path, sha256, size, source_tool, host,
-		trust, redaction_state, verification_status, verifier_run_id, runtime_id, via_runtime_id,
-		captured_at, created_at
+		artifact_id, blob_ref, kind, category, title, claim, repro_cmd, content, meta_json,
+		path, sha256, size, source_tool, host, trust, redaction_state, verification_status,
+		verifier_run_id, runtime_id, via_runtime_id, captured_at, created_at
 		FROM evidence WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1369,19 +1377,25 @@ func (s *Store) ListEvidence(ctx context.Context, taskID, findingID string, limi
 	var items []Evidence
 	for rows.Next() {
 		var e Evidence
+		var metaRaw string
 		var captured, created int64
 		if err := rows.Scan(&e.ID, &e.TaskID, &e.FindingID, &e.RunID, &e.SessionID,
-			&e.ArtifactID, &e.BlobRef, &e.Kind, &e.Title, &e.Content, &e.Path, &e.SHA256,
-			&e.Size, &e.SourceTool, &e.Host, &e.Trust, &e.RedactionState,
-			&e.VerificationStatus, &e.VerifierRunID, &e.RuntimeID, &e.ViaRuntimeID,
-			&captured, &created); err != nil {
+			&e.ArtifactID, &e.BlobRef, &e.Kind, &e.Category, &e.Title, &e.Claim, &e.ReproCmd,
+			&e.Content, &metaRaw, &e.Path, &e.SHA256, &e.Size, &e.SourceTool, &e.Host,
+			&e.Trust, &e.RedactionState, &e.VerificationStatus, &e.VerifierRunID,
+			&e.RuntimeID, &e.ViaRuntimeID, &captured, &created); err != nil {
 			return nil, err
 		}
+		e.Meta = unmarshalEvidenceMeta(metaRaw)
 		e.CapturedAt = fromMS(captured)
 		e.CreatedAt = fromMS(created)
 		items = append(items, e)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.enrichEvidenceList(ctx, items)
+	return items, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1891,6 +1905,7 @@ func (s *Store) Dashboard(ctx context.Context) (DashboardStats, error) {
 		{`SELECT COUNT(*) FROM findings WHERE severity = 'medium' AND status NOT IN ('false_positive','duplicate')`, &stats.Medium},
 		{`SELECT COUNT(*) FROM findings WHERE severity = 'low' AND status NOT IN ('false_positive','duplicate')`, &stats.Low},
 		{`SELECT COUNT(*) FROM findings WHERE severity = 'info' AND status NOT IN ('false_positive','duplicate')`, &stats.Info},
+		{`SELECT COUNT(*) FROM evidence`, &stats.Evidence},
 		{`SELECT COUNT(*) FROM traffic`, &stats.Traffic},
 		{`SELECT COUNT(*) FROM approvals WHERE status = 'pending'`, &stats.Pending},
 	}

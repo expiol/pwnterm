@@ -139,12 +139,17 @@ func updateHypothesisSchema() map[string]any {
 			"evidence_ids": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "optional evidence ids supporting or contradicting this hypothesis",
+				"description": "optional evidence ids (evd_ or trf_) supporting or contradicting this hypothesis",
 			},
 			"artifact_ids": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
 				"description": "optional cold artifact ids to bind as evidence for this hypothesis",
+			},
+			"traffic_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "optional traffic ids (trf_) to auto-materialize as control_verified or finding_proof evidence",
 			},
 		},
 		"required": []string{"hypothesis_id", "status"},
@@ -476,7 +481,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 			Host:            parsed.Host,
 			Path:            parsed.Path,
 			StatusCode:      resp.StatusCode,
-			RequestHeaders:  mapToHeaderText(platform.RedactHeadersMap(hdrs)),
+			RequestHeaders:  wireRequestHeaders(parsed.Host, nil, hdrs),
 			RequestBody:     reqBody,
 			ResponseHeaders: headerToText(resp.Header),
 			ResponseBody:    string(rawResp),
@@ -510,6 +515,31 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s |\n",
 			o.Role, o.StatusCode, o.BodyBytes, keys, o.TrafficID, o.Preview)
 	}
+
+	category := classifyMatrix(outcomes)
+	matrixContent := b.String()
+	ev, aerr := t.set.service.Store().AddEvidence(ctx, platform.Evidence{
+		TaskID:   taskID,
+		Kind:     platform.EvidenceAuthMatrix,
+		Category: category,
+		Title:    fmt.Sprintf("Authorization Replay Matrix: %s %s", method, platform.RedactURL(rawURL)),
+		Claim:    matrixSummary(outcomes),
+		ReproCmd: platform.BuildCurlRepro(method, rawURL, mapToHeaderText(platform.RedactHeadersMap(baseHeaders)), reqBody),
+		Content:  matrixContent,
+		Meta: &platform.EvidenceMeta{Matrix: &platform.EvidenceMatrixMeta{
+			Method:     method,
+			URL:        rawURL,
+			TrafficIDs: matrixTrafficIDs(outcomes),
+			Rows:       matrixRows(outcomes),
+			Summary:    matrixSummary(outcomes),
+		}},
+		SourceTool: "traffic_replay_matrix",
+		Host:       parsed.Host,
+	})
+	if aerr == nil {
+		fmt.Fprintf(&b, "\n[evidence recorded: %s · category=%s]", ev.ID, ev.Category)
+	}
+
 	return &types.ToolResult{Output: b.String(), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }
 
@@ -527,6 +557,96 @@ func extractTopJSONKeys(raw []byte) []string {
 		keys = append(keys[:8], "…")
 	}
 	return keys
+}
+
+func classifyMatrix(outcomes []replayOutcome) string {
+	unauthBlocked := false
+	var auth2xx []replayOutcome
+	for _, o := range outcomes {
+		if o.Err != "" {
+			continue
+		}
+		role := strings.ToLower(strings.TrimSpace(o.Role))
+		if role == "unauth" || role == "anonymous" {
+			if o.StatusCode == 401 || o.StatusCode == 403 {
+				unauthBlocked = true
+			}
+			continue
+		}
+		if o.StatusCode >= 200 && o.StatusCode < 300 && o.BodyBytes > 0 {
+			auth2xx = append(auth2xx, o)
+		}
+	}
+	if unauthBlocked {
+		if len(auth2xx) >= 2 && matrixRowsShareKeys(auth2xx) {
+			return platform.EvidenceCategoryFindingProof
+		}
+		if len(auth2xx) >= 1 {
+			return platform.EvidenceCategoryControlVerified
+		}
+	}
+	return platform.EvidenceCategorySurfaceProof
+}
+
+func matrixRowsShareKeys(rows []replayOutcome) bool {
+	keyCount := map[string]int{}
+	rowsWithKeys := 0
+	for _, r := range rows {
+		if len(r.JSONKeys) == 0 {
+			continue
+		}
+		rowsWithKeys++
+		for _, k := range r.JSONKeys {
+			keyCount[k]++
+		}
+	}
+	if rowsWithKeys < 2 {
+		return false
+	}
+	for _, n := range keyCount {
+		if n >= 2 {
+			return true
+		}
+	}
+	return false
+}
+
+func matrixRows(outcomes []replayOutcome) []platform.EvidenceMatrixRow {
+	rows := make([]platform.EvidenceMatrixRow, 0, len(outcomes))
+	for _, o := range outcomes {
+		rows = append(rows, platform.EvidenceMatrixRow{
+			Role:       o.Role,
+			StatusCode: o.StatusCode,
+			BodyBytes:  o.BodyBytes,
+			JSONKeys:   o.JSONKeys,
+			TrafficID:  o.TrafficID,
+			Preview:    o.Preview,
+			Error:      o.Err,
+		})
+	}
+	return rows
+}
+
+func matrixTrafficIDs(outcomes []replayOutcome) []string {
+	var ids []string
+	for _, o := range outcomes {
+		if o.TrafficID != "" {
+			ids = append(ids, o.TrafficID)
+		}
+	}
+	return ids
+}
+
+func matrixSummary(outcomes []replayOutcome) string {
+	parts := make([]string, 0, len(outcomes))
+	for _, o := range outcomes {
+		if o.Err != "" {
+			parts = append(parts, o.Role+"=ERR")
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s=%d", o.Role, o.StatusCode))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func singleLinePreview(s string, max int) string {
@@ -600,6 +720,7 @@ func (t *updateHypothesisTool) Call(ctx context.Context, args json.RawMessage, t
 		FindingID    string   `json:"finding_id"`
 		EvidenceIDs  []string `json:"evidence_ids"`
 		ArtifactIDs  []string `json:"artifact_ids"`
+		TrafficIDs   []string `json:"traffic_ids"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -621,10 +742,37 @@ func (t *updateHypothesisTool) Call(ctx context.Context, args json.RawMessage, t
 		return nil, err
 	}
 	relation := "supports"
-	if updated.Status == "falsified" {
+	if updated.Status == platform.HypothesisFalsified {
 		relation = "contradicts"
 	}
-	evidenceIDs := uniqueStrings(nil, in.EvidenceIDs...)
+	var evdRefs, trfRefs []string
+	for _, id := range uniqueStrings(nil, in.EvidenceIDs...) {
+		if strings.HasPrefix(strings.TrimSpace(id), "trf_") {
+			trfRefs = append(trfRefs, strings.TrimSpace(id))
+		} else {
+			evdRefs = append(evdRefs, strings.TrimSpace(id))
+		}
+	}
+	trfRefs = append(trfRefs, in.TrafficIDs...)
+	evidenceIDs := evdRefs
+	for _, rawID := range uniqueStrings(nil, trfRefs...) {
+		tr, terr := store.GetTraffic(ctx, rawID)
+		if terr != nil || tr.TaskID != updated.TaskID {
+			continue
+		}
+		cat := platform.EvidenceCategorySurfaceProof
+		if updated.Status == platform.HypothesisFalsified {
+			cat = platform.EvidenceCategoryControlVerified
+		} else if updated.FindingID != "" {
+			cat = platform.EvidenceCategoryFindingProof
+		}
+		ev := platform.BuildTrafficEvidence(tr, cat, "", updated.Conclusion, "")
+		if id, ok := dedupeEvidenceID(ctx, store, updated.TaskID, ev); ok {
+			evidenceIDs = uniqueStrings(evidenceIDs, id)
+		} else if added, aerr := store.AddEvidence(ctx, ev); aerr == nil {
+			evidenceIDs = uniqueStrings(evidenceIDs, added.ID)
+		}
+	}
 	if len(in.ArtifactIDs) > 0 {
 		artEvidenceIDs, aerr := ensureEvidenceForArtifacts(ctx, store, updated.TaskID, in.ArtifactIDs, "Hypothesis: "+updated.Title, updated.TargetValue)
 		if aerr != nil {

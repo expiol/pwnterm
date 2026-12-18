@@ -2073,6 +2073,142 @@ h3.finding-title {
   object-position: top left;
 }
 
+/* Structured Security Proof Vault */
+.proof-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 24px;
+}
+.proof-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--dur) var(--ease);
+}
+.proof-card:hover {
+  border-color: var(--border-strong);
+}
+.proof-card.proof-finding_proof {
+  border-left-color: var(--red);
+}
+.proof-card.proof-control_verified {
+  border-left-color: var(--green);
+}
+.proof-card.proof-surface_proof {
+  border-left-color: var(--blue);
+}
+.proof-card-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 13px 6px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+}
+.proof-copy-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.proof-card-main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 13px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.proof-card-title {
+  font-weight: 600;
+  font-size: var(--text-body);
+  color: var(--fg);
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+.proof-card-claim {
+  font-size: var(--text-label);
+  color: var(--fg-2);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.proof-anchors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.proof-anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 7px 2px 3px;
+  border-radius: 6px;
+  background: var(--muted-bg);
+  font-size: var(--text-caption);
+}
+.proof-anchor-title {
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 440px;
+}
+.proof-card-preview {
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proof-detail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.proof-claim-box,
+.proof-highlight {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--muted-bg);
+}
+.proof-claim-label {
+  font-size: var(--text-micro);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.proof-claim-text {
+  margin: 0;
+  font-size: var(--text-label);
+  color: var(--fg);
+  line-height: 1.5;
+}
+.proof-sha-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* =====================================================================
    Live CLI
    ===================================================================== */

@@ -187,18 +187,27 @@ func recordEvidenceSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"title":       map[string]any{"type": "string"},
-			"kind":        map[string]any{"type": "string", "enum": []string{"command", "http", "file", "screenshot", "note"}},
-			"host":        map[string]any{"type": "string"},
-			"source_tool": map[string]any{"type": "string"},
-			"content":     map[string]any{"type": "string", "description": "explicit text slice to register"},
-			"text":        map[string]any{"type": "string", "description": "alias for content"},
-			"traffic_id":  map[string]any{"type": "string", "description": "recorded HTTP traffic id to snapshot as evidence"},
-			"artifact_id": map[string]any{"type": "string", "description": "cold artifact id to bind as evidence"},
-			"session_id":  map[string]any{"type": "string"},
-			"finding_id":  map[string]any{"type": "string"},
-			"node":        map[string]any{"type": "string", "description": "optional fleet node provenance"},
-			"via":         map[string]any{"type": "string", "description": "optional relay node provenance"},
+			"title":         map[string]any{"type": "string"},
+			"kind":          map[string]any{"type": "string", "enum": []string{"command", "http", "file", "screenshot", "note"}},
+			"host":          map[string]any{"type": "string"},
+			"source_tool":   map[string]any{"type": "string"},
+			"content":       map[string]any{"type": "string", "description": "explicit text slice to register"},
+			"text":          map[string]any{"type": "string", "description": "alias for content"},
+			"traffic_id":    map[string]any{"type": "string", "description": "recorded HTTP traffic id to snapshot as evidence"},
+			"artifact_id":   map[string]any{"type": "string", "description": "cold artifact id to bind as evidence"},
+			"session_id":    map[string]any{"type": "string"},
+			"finding_id":    map[string]any{"type": "string"},
+			"hypothesis_id": map[string]any{"type": "string"},
+			"category": map[string]any{
+				"type": "string",
+				"enum": []string{"finding_proof", "control_verified", "surface_proof"},
+			},
+			"claim":     map[string]any{"type": "string"},
+			"repro_cmd": map[string]any{"type": "string"},
+			"highlight": map[string]any{"type": "string"},
+			"command":   map[string]any{"type": "string"},
+			"node":      map[string]any{"type": "string", "description": "optional fleet node provenance"},
+			"via":       map[string]any{"type": "string", "description": "optional relay node provenance"},
 		},
 	}
 }
@@ -621,18 +630,24 @@ type recordEvidenceTool struct {
 
 func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
-		Title      string `json:"title"`
-		Kind       string `json:"kind"`
-		Host       string `json:"host"`
-		SourceTool string `json:"source_tool"`
-		Content    string `json:"content"`
-		Text       string `json:"text"`
-		TrafficID  string `json:"traffic_id"`
-		ArtifactID string `json:"artifact_id"`
-		SessionID  string `json:"session_id"`
-		FindingID  string `json:"finding_id"`
-		Node       string `json:"node,omitempty"`
-		Via        string `json:"via,omitempty"`
+		Title        string `json:"title"`
+		Kind         string `json:"kind"`
+		Host         string `json:"host"`
+		SourceTool   string `json:"source_tool"`
+		Content      string `json:"content"`
+		Text         string `json:"text"`
+		TrafficID    string `json:"traffic_id"`
+		ArtifactID   string `json:"artifact_id"`
+		SessionID    string `json:"session_id"`
+		FindingID    string `json:"finding_id"`
+		HypothesisID string `json:"hypothesis_id"`
+		Category     string `json:"category"`
+		Claim        string `json:"claim"`
+		ReproCmd     string `json:"repro_cmd"`
+		Highlight    string `json:"highlight"`
+		Command      string `json:"command"`
+		Node         string `json:"node,omitempty"`
+		Via          string `json:"via,omitempty"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -701,6 +716,8 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 	}
 
 	var content string
+	var evCategory, evClaim, evRepro string
+	var evMeta *platform.EvidenceMeta
 	kind := strings.TrimSpace(in.Kind)
 	title := strings.TrimSpace(in.Title)
 	host := strings.TrimSpace(in.Host)
@@ -713,24 +730,30 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 		if tr.TaskID != taskID {
 			return nil, fmt.Errorf("traffic %s does not belong to the current task", tr.ID)
 		}
-		redacted := platform.RedactTraffic(tr)
-		content = fmt.Sprintf("HTTP %s %s\nStatus: %d\n--- request headers ---\n%s\n--- request body ---\n%s\n--- response headers ---\n%s\n--- response body ---\n%s",
-			redacted.Method, redacted.URL, redacted.StatusCode, redacted.RequestHeaders, redacted.RequestBody,
-			redacted.ResponseHeaders, redacted.ResponseBody)
+		cat := platform.NormalizeEvidenceCategory(in.Category)
+		if cat == "" {
+			cat = platform.EvidenceCategorySurfaceProof
+		}
+		built := platform.BuildTrafficEvidence(tr, cat, in.Title, in.Claim, in.Highlight)
+		if strings.TrimSpace(in.ReproCmd) != "" {
+			built.ReproCmd = strings.TrimSpace(in.ReproCmd)
+		}
+		content = built.Content
+		evCategory = built.Category
+		evClaim = built.Claim
+		evRepro = built.ReproCmd
+		evMeta = built.Meta
 		if kind == "" {
-			kind = platform.EvidenceHTTP
+			kind = built.Kind
 		}
 		if title == "" {
-			title = fmt.Sprintf("%s %s", redacted.Method, redacted.URL)
+			title = built.Title
 		}
 		if host == "" {
-			host = redacted.Host
+			host = built.Host
 		}
 		if sourceTool == "" {
-			sourceTool = redacted.Source
-		}
-		if sourceTool == "" {
-			sourceTool = "http_request"
+			sourceTool = built.SourceTool
 		}
 	} else {
 		content = in.Content
@@ -752,6 +775,22 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 	}
 	if sourceTool == "" {
 		sourceTool = "agent"
+	}
+	if evCategory == "" {
+		evCategory = platform.NormalizeEvidenceCategory(in.Category)
+	}
+	if evClaim == "" {
+		evClaim = strings.TrimSpace(in.Claim)
+	}
+	if evRepro == "" {
+		evRepro = strings.TrimSpace(in.ReproCmd)
+	}
+	if evMeta == nil && (kind == platform.EvidenceCommand || strings.TrimSpace(in.Command) != "") {
+		cmd := strings.TrimSpace(in.Command)
+		if cmd == "" {
+			cmd = title
+		}
+		evMeta = &platform.EvidenceMeta{Command: &platform.EvidenceCommandMeta{Command: cmd, Output: content, Highlight: strings.TrimSpace(in.Highlight)}}
 	}
 	sum := sha256.Sum256([]byte(content))
 	sha := hex.EncodeToString(sum[:])
@@ -777,8 +816,12 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 	ev, err := t.store.AddEvidence(ctx, platform.Evidence{
 		TaskID:       taskID,
 		Kind:         kind,
+		Category:     evCategory,
 		Title:        title,
+		Claim:        evClaim,
+		ReproCmd:     evRepro,
 		Content:      content,
+		Meta:         evMeta,
 		SourceTool:   sourceTool,
 		Host:         host,
 		SessionID:    strings.TrimSpace(in.SessionID),
@@ -790,10 +833,39 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 	if err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(in.FindingID) != "" {
+		_ = t.store.LinkEvidence(ctx, platform.EvidenceLink{EvidenceID: ev.ID, TargetKind: "finding", TargetID: strings.TrimSpace(in.FindingID), Relation: "supports", CreatedBy: "agent"})
+	}
+	if strings.TrimSpace(in.HypothesisID) != "" {
+		_ = t.store.LinkEvidence(ctx, platform.EvidenceLink{EvidenceID: ev.ID, TargetKind: "hypothesis", TargetID: strings.TrimSpace(in.HypothesisID), Relation: "supports", CreatedBy: "agent"})
+	}
 	return &types.ToolResult{
-		Output:    fmt.Sprintf("Evidence recorded: evidence_id=%s id=%s sha256=%s kind=%s title=%q", ev.ID, ev.ID, ev.SHA256, ev.Kind, ev.Title),
+		Output:    fmt.Sprintf("Evidence recorded: evidence_id=%s id=%s sha256=%s kind=%s category=%s title=%q", ev.ID, ev.ID, ev.SHA256, ev.Kind, ev.Category, ev.Title),
 		ToolUseID: toolUseIDFromContext(toolCtx),
 	}, nil
+}
+
+// dedupeEvidenceID returns an existing evidence id for taskID whose SHA-256
+// matches ev's canonical content, reusing ev.SHA256 when already populated.
+func dedupeEvidenceID(ctx context.Context, store *platform.Store, taskID string, ev platform.Evidence) (string, bool) {
+	sum := strings.TrimSpace(ev.SHA256)
+	if sum == "" && strings.TrimSpace(ev.Content) != "" {
+		s := sha256.Sum256([]byte(ev.Content))
+		sum = hex.EncodeToString(s[:])
+	}
+	if sum == "" {
+		return "", false
+	}
+	existing, err := store.ListEvidence(ctx, taskID, "", 1000)
+	if err != nil {
+		return "", false
+	}
+	for _, e := range existing {
+		if e.SHA256 != "" && strings.EqualFold(e.SHA256, sum) {
+			return e.ID, true
+		}
+	}
+	return "", false
 }
 
 func ensureEvidenceForArtifacts(ctx context.Context, store *platform.Store, taskID string, artifactIDs []string, defaultTitle, host string) ([]string, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -286,7 +287,16 @@ func compactMessagesWithEstimator(messages []types.Message, targetTokens, summar
 		}
 	}
 	if bestCut <= 0 {
-		return messages, stats
+		// Emergency cap: a single oversized message (e.g. a 200KB tool_result) has
+		// no valid cut point and would wedge the context window.
+		capped, changed := capOversizedMessages(messages, targetTokens, est)
+		if changed {
+			stats.Compacted = true
+			stats.AfterMessages = len(capped)
+			stats.RemovedMessages = 0
+			stats.AfterTokens = est.EstimateMessages(capped)
+		}
+		return capped, stats
 	}
 
 	dropped := messages[:bestCut]
@@ -320,22 +330,54 @@ func buildCompactionSummary(dropped []types.Message, maxTokens int, est TokenEst
 	if remaining < 32 {
 		return truncateTextToTokens(header, maxTokens, est)
 	}
-	var lines []string
-	omitted := 0
+
+	// Extract and preserve World Graph IDs from raw (pre-truncation) text.
+	seenIDs := map[string]bool{}
+	var ids []string
+	for _, msg := range dropped {
+		for _, id := range extractWorldGraphIDs(string(msg.Content)) {
+			if !seenIDs[id] {
+				seenIDs[id] = true
+				ids = append(ids, id)
+				if len(ids) >= 40 {
+					break
+				}
+			}
+		}
+		if len(ids) >= 40 {
+			break
+		}
+	}
+	idLine := ""
+	if len(ids) > 0 {
+		idLine = "- Preserved World Graph IDs: " + strings.Join(ids, ", ")
+	}
+
+	// Goal anchor priority: always keep the earliest dropped message, truncating
+	// to fit rather than silently dropping it when the budget is tight.
 	anchor := ""
 	if len(dropped) > 0 {
 		anchor = summarizeMessage(dropped[0])
 	}
-	// Preserve the earliest request/goal as an anchor even when the summary is
-	// tight; recent dropped messages fill the remaining budget.
 	if anchor != "" {
 		anchorTokens := est.EstimateText(anchor)
-		if anchorTokens <= remaining {
-			remaining -= anchorTokens
-		} else {
-			anchor = ""
+		if anchorTokens > remaining {
+			anchor = truncateTextToTokens(anchor, remaining, est)
+			anchorTokens = est.EstimateText(anchor)
 		}
+		remaining -= anchorTokens
 	}
+	if idLine != "" {
+		idTokens := est.EstimateText(idLine)
+		if idTokens > remaining {
+			idLine = truncateTextToTokens(idLine, remaining, est)
+			idTokens = est.EstimateText(idLine)
+		}
+		remaining -= idTokens
+	}
+
+	var lines []string
+	omitted := 0
 	for i := len(dropped) - 1; i >= 1; i-- {
 		line := summarizeMessage(dropped[i])
 		if line == "" || line == anchor {
@@ -358,6 +400,10 @@ func buildCompactionSummary(dropped []types.Message, maxTokens int, est TokenEst
 		b.WriteString(anchor)
 		b.WriteByte('\n')
 	}
+	if idLine != "" {
+		b.WriteString(idLine)
+		b.WriteByte('\n')
+	}
 	if omitted > 0 {
 		fmt.Fprintf(&b, "- ... %d older message(s) omitted ...\n", omitted)
 	}
@@ -366,6 +412,91 @@ func buildCompactionSummary(dropped []types.Message, maxTokens int, est TokenEst
 		b.WriteByte('\n')
 	}
 	return truncateTextToTokens(strings.TrimRight(b.String(), "\n"), maxTokens, est)
+}
+
+var worldGraphIDPattern = regexp.MustCompile(`\b(?:evd|fnd|hyp|trf|idn|ast|ses|art)_[a-zA-Z0-9_-]+\b`)
+
+// extractWorldGraphIDs deterministically extracts World Graph identifiers from
+// raw message text BEFORE truncation so compaction never loses re-anchorable IDs.
+func extractWorldGraphIDs(text string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range worldGraphIDPattern.FindAllString(text, -1) {
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+			if len(out) >= 40 {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// capOversizedMessages caps any single message whose token estimate exceeds
+// targetTokens by truncating its oversized tool_result content block. This
+// prevents a single huge response from permanently wedging the context window.
+func capOversizedMessages(messages []types.Message, targetTokens int, est TokenEstimator) ([]types.Message, bool) {
+	out := make([]types.Message, len(messages))
+	copy(out, messages)
+	changed := false
+	for i := range out {
+		if est.EstimateMessages([]types.Message{out[i]}) <= targetTokens {
+			continue
+		}
+		if capped, ok := capOversizedToolResult(out[i]); ok {
+			out[i] = capped
+			changed = true
+		}
+	}
+	if !changed {
+		return messages, false
+	}
+	return out, true
+}
+
+func capOversizedToolResult(msg types.Message) (types.Message, bool) {
+	var blocks []map[string]any
+	if err := json.Unmarshal(msg.Content, &blocks); err != nil {
+		return msg, false
+	}
+	changed := false
+	for _, block := range blocks {
+		if block["type"] != "tool_result" {
+			continue
+		}
+		content, ok := block["content"].(string)
+		if !ok {
+			continue
+		}
+		runes := []rune(content)
+		if len(runes) <= 1200 {
+			continue
+		}
+		head := runes
+		if len(head) > 400 {
+			head = head[:400]
+		}
+		tail := []rune{}
+		if len(runes) > 200 {
+			tail = runes[len(runes)-200:]
+		}
+		capped := string(head) + "\n...\n" + string(tail)
+		if ids := extractWorldGraphIDs(content); len(ids) > 0 {
+			capped += "\n[world graph ids: " + strings.Join(ids, ", ") + "]"
+		}
+		capped += "\n[...truncated oversized tool_result during context compaction...]"
+		block["content"] = capped
+		changed = true
+	}
+	if !changed {
+		return msg, false
+	}
+	raw, err := json.Marshal(blocks)
+	if err != nil {
+		return msg, false
+	}
+	return types.Message{Role: msg.Role, Content: raw}, true
 }
 
 func summarizeMessage(msg types.Message) string {
@@ -505,8 +636,14 @@ func (e *QueryEngine) compactContext(systemPrompt string, tools []api.ToolDefini
 	msgs := e.snapshotMessages()
 	compacted, msgStats := compactMessagesWithEstimator(msgs, target, summaryBudget, est)
 	if !msgStats.Compacted {
+		e.mu.Lock()
+		e.lastNoProgressMsgs = len(msgs)
+		e.mu.Unlock()
 		return msgStats
 	}
+	e.mu.Lock()
+	e.lastNoProgressMsgs = 0
+	e.mu.Unlock()
 	stats := CompactionStats{
 		Compacted:       true,
 		BeforeMessages:  msgStats.BeforeMessages,
@@ -539,12 +676,24 @@ func (e *QueryEngine) maybeCompact(systemPrompt string, tools []api.ToolDefiniti
 	if before.Tokens <= budget.Limit {
 		return CompactionStats{}
 	}
+	// Zero-progress oscillation guard: skip re-estimation when the last attempt
+	// removed nothing and no new messages have arrived.
+	msgs := e.snapshotMessages()
+	e.mu.RLock()
+	noProgress := e.lastNoProgressMsgs
+	e.mu.RUnlock()
+	if noProgress > 0 && len(msgs) <= noProgress {
+		return CompactionStats{}
+	}
 	return e.compactContext(systemPrompt, tools, before, 0)
 }
 
 // CompactNow forces a compaction pass (used by /compact and overflow recovery).
 // It targets keepRecentTokens + summary rather than waiting for the threshold.
 func (e *QueryEngine) CompactNow() CompactionStats {
+	e.mu.Lock()
+	e.lastNoProgressMsgs = 0
+	e.mu.Unlock()
 	systemPrompt := e.buildSystemPrompt()
 	tools := e.convertToolsForAPI(context.Background())
 	before := e.contextSnapshot(systemPrompt, tools)

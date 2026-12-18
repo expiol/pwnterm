@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.1.1] - 2026-12
+
+### Added
+
+- **Structured Security Proof Vault (`finding_proof` · `control_verified` · `surface_proof`)** — refactored the Evidence pipeline (SQLite migrations `v12`/`v13`) with semantic proof categories, 1-line claims, POSIX-safe copyable `curl` reproduction commands (omitting `<redacted>` auth headers with an explicit credential note), structured side-by-side HTTP Request/Response & Multi-Role Authorization Matrix metadata (`meta_json`), and 2-query batch enrichment of `evidence_links` (Findings, verified/falsified Hypotheses, and Criteria) while preserving canonical SHA-256 `VerifyBundle` integrity.
+- **Automatic proof materialization across tools** — `http_request` captures real wire request headers (`Host`, `User-Agent`, redacted caller headers); `traffic_replay_matrix` automatically records a conservatively classified `auth_matrix` proof referencing per-role `trf_` IDs; `update_hypothesis` auto-converts `trf_` IDs into `control_verified` / `finding_proof` records; `report_finding` auto-materializes a structured `finding_proof` card whenever HTTP or reproduction data is supplied; and `distiller` no longer pollutes cold `artifacts` on empty 0-result small scanner runs.
+- **Rebuilt Web UI Proof Vault & Compaction Anchor Hardening** — replaced the mixed file-manager grid in `EvidenceView` with a semantic **Security Proof Vault** (separating raw `Scanner Archives`, adding a sidebar proof counter and a dedicated **Evidence** tab inside `IssueDrawer`), injected `RecentEvidence` into the every-turn `SituationBoard`, and hardened `QueryEngine` compaction with pre-truncation World Graph ID extraction (`evd_`, `fnd_`, `hyp_`, `trf_`, `idn_`, `ast_`), initial goal-anchor budget priority, and an oversized-message oscillation guard.
+
 ## [2.1.0] - 2026-12
 
 ### Added

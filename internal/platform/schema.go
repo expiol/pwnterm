@@ -725,6 +725,17 @@ var migrations = []migration{
 		`CREATE INDEX IF NOT EXISTS idx_relay_audit_task_created ON relay_audit(task_id, created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_relay_audit_via ON relay_audit(via_runtime_id, created_at DESC)`,
 	}},
+	{version: 12, stmts: []string{
+		// PwnTerm 2.1.1 Structured Security Proof Vault Schema (purely additive)
+		`ALTER TABLE evidence ADD COLUMN category TEXT NOT NULL DEFAULT 'surface_proof'`,
+		`ALTER TABLE evidence ADD COLUMN claim TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE evidence ADD COLUMN repro_cmd TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE evidence ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'`,
+	}},
+	{version: 13, stmts: []string{
+		// Purge empty 0-result cold scanner artifact noise from legacy workspaces
+		`DELETE FROM artifacts WHERE byte_size < 4096 AND distilled_summary LIKE '%Auto-ingested 0 %'`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

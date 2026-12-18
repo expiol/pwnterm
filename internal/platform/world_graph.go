@@ -582,6 +582,10 @@ func (s *Store) BuildSituationBoard(ctx context.Context, taskID string) (Situati
 	if findings, ferr := s.ListFindings(ctx, FindingFilter{TaskID: taskID, Limit: 8}); ferr == nil {
 		board.FindingsSummary = findings
 	}
+	_ = s.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM evidence WHERE task_id = ?`, taskID).Scan(&board.EvidenceCount)
+	if evds, eerr := s.ListEvidence(ctx, taskID, "", 6); eerr == nil {
+		board.RecentEvidence = evds
+	}
 	if roeVer, rerr := s.GetActiveRoE(ctx, taskID); rerr == nil {
 		board.RoEVersion = roeVer.Version
 		board.RoEHash = roeVer.Hash

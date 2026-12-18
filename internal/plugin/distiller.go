@@ -71,9 +71,11 @@ func DistillAndIngest(ctx context.Context, store *platform.Store, req DistillReq
 		res = distillGenericLargeOutput(req.RawOutput)
 	}
 
-	// Persist raw output to cold Artifact Store whenever a structured parser matched
-	// or output exceeded the cold threshold.
-	if kind != "" || len(req.RawOutput) >= ColdArtifactThresholdBytes {
+	// Persist raw output to cold Artifact Store only when meaningful entities/signals
+	// were produced or raw output exceeded the cold threshold (never pollute the store
+	// with empty 0-result small scanner runs).
+	hasSignal := res.AssetsIngested > 0 || res.FindingsCreated > 0 || res.HypothesesCreated > 0 || res.Progressed
+	if (kind != "" && hasSignal) || len(req.RawOutput) >= ColdArtifactThresholdBytes {
 		toolLabel := req.ToolName
 		if kind != "" {
 			toolLabel = kind

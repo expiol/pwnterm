@@ -66,9 +66,18 @@ const (
 const (
 	EvidenceCommand    = "command"
 	EvidenceHTTP       = "http"
+	EvidenceAuthMatrix = "auth_matrix"
 	EvidenceFile       = "file"
 	EvidenceScreenshot = "screenshot"
 	EvidenceNote       = "note"
+)
+
+// Evidence semantic categories distinguish vulnerability proofs, verified
+// defensive controls (negative/falsified hypothesis proofs), and key surface exposures.
+const (
+	EvidenceCategoryFindingProof    = "finding_proof"
+	EvidenceCategoryControlVerified = "control_verified"
+	EvidenceCategorySurfaceProof    = "surface_proof"
 )
 
 // Approval states.
@@ -231,6 +240,8 @@ type SituationBoard struct {
 	WaitingApprovals []Hypothesis    `json:"waitingApprovals,omitempty"`
 	FalsifiedDeadEnd []Hypothesis    `json:"falsifiedDeadEnd,omitempty"`
 	FindingsSummary  []Finding       `json:"findingsSummary,omitempty"`
+	EvidenceCount    int             `json:"evidenceCount,omitempty"`
+	RecentEvidence   []Evidence      `json:"recentEvidence,omitempty"`
 	ActiveSessions   []StoredSession `json:"activeSessions,omitempty"`
 	RecentAttempts   []AttemptRecord `json:"recentAttempts,omitempty"`
 	AttackPaths      []AttackPath    `json:"attackPaths,omitempty"`
@@ -412,31 +423,95 @@ type FindingRetestRecord struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// Evidence is a content-addressed artifact backing a finding, criterion, or timeline step.
+// EvidenceHTTPMeta holds structured HTTP exchange details for side-by-side inspection.
+type EvidenceHTTPMeta struct {
+	TrafficID       string `json:"trafficId,omitempty"`
+	Method          string `json:"method,omitempty"`
+	URL             string `json:"url,omitempty"`
+	StatusCode      int    `json:"statusCode,omitempty"`
+	DurationMS      int64  `json:"durationMs,omitempty"`
+	RequestHeaders  string `json:"requestHeaders,omitempty"`
+	RequestBody     string `json:"requestBody,omitempty"`
+	ResponseHeaders string `json:"responseHeaders,omitempty"`
+	ResponseBody    string `json:"responseBody,omitempty"`
+	Highlight       string `json:"highlight,omitempty"`
+}
+
+// EvidenceMatrixRow captures one role's response in a multi-role authorization replay matrix.
+type EvidenceMatrixRow struct {
+	Role       string   `json:"role"`
+	StatusCode int      `json:"statusCode,omitempty"`
+	BodyBytes  int      `json:"bodyBytes,omitempty"`
+	JSONKeys   []string `json:"jsonKeys,omitempty"`
+	TrafficID  string   `json:"trafficId,omitempty"`
+	Preview    string   `json:"preview,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+// EvidenceMatrixMeta captures a multi-role authorization comparison proof.
+type EvidenceMatrixMeta struct {
+	Method     string              `json:"method,omitempty"`
+	URL        string              `json:"url,omitempty"`
+	TrafficIDs []string            `json:"trafficIds,omitempty"`
+	Rows       []EvidenceMatrixRow `json:"rows,omitempty"`
+	Summary    string              `json:"summary,omitempty"`
+}
+
+// EvidenceCommandMeta captures a structured command execution proof.
+type EvidenceCommandMeta struct {
+	Command   string `json:"command,omitempty"`
+	ExitCode  int    `json:"exitCode,omitempty"`
+	Output    string `json:"output,omitempty"`
+	Highlight string `json:"highlight,omitempty"`
+}
+
+// EvidenceMeta carries structured proof details alongside canonical flat Content.
+type EvidenceMeta struct {
+	HTTP    *EvidenceHTTPMeta    `json:"http,omitempty"`
+	Matrix  *EvidenceMatrixMeta  `json:"matrix,omitempty"`
+	Command *EvidenceCommandMeta `json:"command,omitempty"`
+}
+
+// EvidenceAnchor links an evidence item to the finding, hypothesis, or criterion it supports/contradicts.
+type EvidenceAnchor struct {
+	TargetKind string `json:"targetKind"` // finding | hypothesis | criterion
+	TargetID   string `json:"targetId"`
+	Relation   string `json:"relation,omitempty"` // supports | contradicts | reproduces
+	Title      string `json:"title,omitempty"`
+	Status     string `json:"status,omitempty"`
+	Severity   string `json:"severity,omitempty"`
+}
+
+// Evidence is a content-addressed proof backing a finding, hypothesis, criterion, or surface observation.
 type Evidence struct {
-	ID                 string    `json:"id"`
-	TaskID             string    `json:"taskId"`
-	FindingID          string    `json:"findingId,omitempty"`
-	RunID              string    `json:"runId,omitempty"`
-	SessionID          string    `json:"sessionId,omitempty"`
-	ArtifactID         string    `json:"artifactId,omitempty"`
-	BlobRef            string    `json:"blobRef,omitempty"`
-	Kind               string    `json:"kind"`
-	Title              string    `json:"title"`
-	Content            string    `json:"content,omitempty"`
-	Path               string    `json:"path,omitempty"`
-	SHA256             string    `json:"sha256,omitempty"`
-	Size               int64     `json:"size,omitempty"`
-	SourceTool         string    `json:"sourceTool,omitempty"`
-	Host               string    `json:"host,omitempty"`
-	Trust              string    `json:"trust,omitempty"`
-	RedactionState     string    `json:"redactionState,omitempty"`
-	VerificationStatus string    `json:"verificationStatus,omitempty"`
-	VerifierRunID      string    `json:"verifierRunId,omitempty"`
-	RuntimeID          string    `json:"runtimeId,omitempty"`
-	ViaRuntimeID       string    `json:"viaRuntimeId,omitempty"`
-	CapturedAt         time.Time `json:"capturedAt,omitempty"`
-	CreatedAt          time.Time `json:"createdAt"`
+	ID                 string           `json:"id"`
+	TaskID             string           `json:"taskId"`
+	FindingID          string           `json:"findingId,omitempty"`
+	RunID              string           `json:"runId,omitempty"`
+	SessionID          string           `json:"sessionId,omitempty"`
+	ArtifactID         string           `json:"artifactId,omitempty"`
+	BlobRef            string           `json:"blobRef,omitempty"`
+	Kind               string           `json:"kind"`
+	Category           string           `json:"category,omitempty"`
+	Title              string           `json:"title"`
+	Claim              string           `json:"claim,omitempty"`
+	ReproCmd           string           `json:"reproCmd,omitempty"`
+	Content            string           `json:"content,omitempty"`
+	Meta               *EvidenceMeta    `json:"meta,omitempty"`
+	Links              []EvidenceAnchor `json:"links,omitempty"`
+	Path               string           `json:"path,omitempty"`
+	SHA256             string           `json:"sha256,omitempty"`
+	Size               int64            `json:"size,omitempty"`
+	SourceTool         string           `json:"sourceTool,omitempty"`
+	Host               string           `json:"host,omitempty"`
+	Trust              string           `json:"trust,omitempty"`
+	RedactionState     string           `json:"redactionState,omitempty"`
+	VerificationStatus string           `json:"verificationStatus,omitempty"`
+	VerifierRunID      string           `json:"verifierRunId,omitempty"`
+	RuntimeID          string           `json:"runtimeId,omitempty"`
+	ViaRuntimeID       string           `json:"viaRuntimeId,omitempty"`
+	CapturedAt         time.Time        `json:"capturedAt,omitempty"`
+	CreatedAt          time.Time        `json:"createdAt"`
 }
 
 // Approval records a tool call that needed a human decision.
@@ -645,6 +720,7 @@ type DashboardStats struct {
 	Medium       int            `json:"medium"`
 	Low          int            `json:"low"`
 	Info         int            `json:"info"`
+	Evidence     int            `json:"evidence"`
 	Traffic      int            `json:"traffic"`
 	Pending      int            `json:"pendingApprovals"`
 	Tokens       int64          `json:"tokens"`
