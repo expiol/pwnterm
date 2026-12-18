@@ -3,7 +3,13 @@ name: CI
 on:
   push:
     branches: [main, master]
+    tags:
+      - "v*"
   pull_request:
+
+# CI only reads the repository; no job needs write access.
+permissions:
+  contents: read
 
 # Cancel superseded runs on the same ref to save CI minutes.
 concurrency:
@@ -18,6 +24,33 @@ jobs:
       GO_PACKAGES: ./cmd/... ./internal/...
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check version consistency
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_version="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*$/\1/p' internal/constants/product.go 2>/dev/null | head -n 1 || true)"
+          if [ -z "$source_version" ]; then
+            echo "::error::Could not read Version from internal/constants/product.go."
+            exit 1
+          fi
+          fail=0
+          check_version() {
+            local file="$1" actual="$2"
+            if [ "$actual" != "$source_version" ]; then
+              echo "::error::${file} version '${actual}' does not match internal/constants/product.go '${source_version}'."
+              fail=1
+            fi
+          }
+          check_version "npm/package.json" "$(python3 -c 'import json; print(json.load(open("npm/package.json"))["version"])')"
+          check_version "web-ui/package.json" "$(python3 -c 'import json; print(json.load(open("web-ui/package.json"))["version"])')"
+          check_version "web-ui/package-lock.json" "$(python3 -c 'import json; print(json.load(open("web-ui/package-lock.json"))["version"])')"
+          check_version "web-ui/package-lock.json packages[\"\"]" "$(python3 -c 'import json; print(json.load(open("web-ui/package-lock.json"))["packages"][""]["version"])')"
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::Version files are out of sync; update internal/constants/product.go, npm/package.json, web-ui/package.json and web-ui/package-lock.json together."
+            exit 1
+          fi
+          echo "Version files match internal/constants/product.go (${source_version})."
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -78,4 +111,34 @@ jobs:
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
 
       - name: golangci-lint
-        run: "$(go env GOPATH)/bin/golangci-lint run $GO_PACKAGES"
+        run: |
+          lint_bin="$(go env GOPATH)/bin/golangci-lint"
+          "$lint_bin" run $GO_PACKAGES
+
+  web-ui:
+    name: Web UI (typecheck, tests, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web-ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web-ui/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
