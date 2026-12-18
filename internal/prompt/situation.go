@@ -24,6 +24,14 @@ type SituationInput struct {
 	DeadEnds         []string
 	RecentFindings   []string
 	EgressProxy      string
+
+	// 2.0 world-model enrichment (all optional, rendered compactly).
+	ActiveRoESummary     string
+	ObjectiveSummary     string
+	UnmetCriteria        []string
+	AttackPathSummary    []string
+	ActiveSessions       []string
+	RecentFailedAttempts []string
 }
 
 // RenderSituationBoard formats a compact, token-efficient (<1000 chars) live
@@ -51,6 +59,48 @@ func RenderSituationBoard(in SituationInput) string {
 	}
 	if in.EgressProxy != "" {
 		fmt.Fprintf(&b, "- Enforcing Egress Gateway: %s (all subprocess HTTP/SOCKS traffic is scope-checked & recorded)\n", in.EgressProxy)
+	}
+	if summary := strings.TrimSpace(in.ActiveRoESummary); summary != "" {
+		fmt.Fprintf(&b, "- Active RoE: %s\n", truncateSituationLine(summary, 240))
+	}
+	if summary := strings.TrimSpace(in.ObjectiveSummary); summary != "" {
+		fmt.Fprintf(&b, "- Objective: %s\n", truncateSituationLine(summary, 240))
+	}
+	if len(in.UnmetCriteria) > 0 {
+		b.WriteString("- Unmet Criteria (goal_met blocked until verified with evidence):\n")
+		for i, item := range in.UnmetCriteria {
+			if i >= 4 {
+				break
+			}
+			fmt.Fprintf(&b, "  * %s\n", truncateSituationLine(item, 200))
+		}
+	}
+	if len(in.AttackPathSummary) > 0 {
+		b.WriteString("- Attack Paths:\n")
+		for i, item := range in.AttackPathSummary {
+			if i >= 3 {
+				break
+			}
+			fmt.Fprintf(&b, "  * %s\n", truncateSituationLine(item, 220))
+		}
+	}
+	if len(in.ActiveSessions) > 0 {
+		b.WriteString("- Active Sessions:\n")
+		for i, item := range in.ActiveSessions {
+			if i >= 4 {
+				break
+			}
+			fmt.Fprintf(&b, "  * %s\n", truncateSituationLine(item, 180))
+		}
+	}
+	if len(in.RecentFailedAttempts) > 0 {
+		b.WriteString("- Recent Failed Attempts (avoid repeating blindly):\n")
+		for i, item := range in.RecentFailedAttempts {
+			if i >= 3 {
+				break
+			}
+			fmt.Fprintf(&b, "  * %s\n", truncateSituationLine(item, 180))
+		}
 	}
 	fmt.Fprintf(&b, "- Asset Coverage: %d/%d touched", in.TestedAssets, in.TotalAssets)
 	if len(in.IdentityRoles) > 0 {
@@ -87,6 +137,15 @@ func RenderSituationBoard(in SituationInput) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func truncateSituationLine(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return string(runes[:maxRunes-1]) + "…"
+	}
+	return s
 }
 
 // PlannerRoleSection returns strategic instructions for the autonomous DAG planner.

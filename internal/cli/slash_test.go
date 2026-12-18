@@ -166,8 +166,8 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if got := len(app.activeSessionTools()); got != 20 {
 		t.Fatalf("unbound active tools = %d, want 20", got)
 	}
-	if total := len(app.AgentTools()); total != 42 {
-		t.Fatalf("full registered tool count = %d, want 42", total)
+	if total := len(app.AgentTools()); total != 55 {
+		t.Fatalf("full registered tool count = %d, want 55", total)
 	}
 
 	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 42 workbench tools!
@@ -182,16 +182,16 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if !strings.Contains(cfgOut, "api.acme.test") || !strings.Contains(cfgOut, "!api.acme.test/admin") || !strings.Contains(cfgOut, "!*/logout*") {
 		t.Fatalf("unexpected ConfigureEngagement summary:\n%s", cfgOut)
 	}
-	if got := len(app.activeSessionTools()); got != 42 {
-		t.Fatalf("bound attack active tools = %d, want 42", got)
+	if got := len(app.activeSessionTools()); got != 55 {
+		t.Fatalf("bound attack active tools = %d, want 55", got)
 	}
 	_, _, _ = app.handleSlash("/mode audit")
-	if got := len(app.activeSessionTools()); got != 30 {
-		t.Fatalf("bound audit active tools = %d, want 30", got)
+	if got := len(app.activeSessionTools()); got != 35 {
+		t.Fatalf("bound audit active tools = %d, want 35", got)
 	}
 	_, _, _ = app.handleSlash("/mode report")
-	if got := len(app.activeSessionTools()); got != 17 {
-		t.Fatalf("bound report active tools = %d, want 17", got)
+	if got := len(app.activeSessionTools()); got != 20 {
+		t.Fatalf("bound report active tools = %d, want 20", got)
 	}
 
 	// 3. Extract code blocks & URLs from assistant markdown -> test /copy (OSC 52) & /open

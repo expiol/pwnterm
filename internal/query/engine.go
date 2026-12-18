@@ -107,8 +107,9 @@ type QueryEngineConfig struct {
 	Streaming bool
 	// RunID and Recorder wire 2.0 durable event sourcing, safe-point checkpoints,
 	// write-ahead tool intents, and crash recovery (`pwnterm resume`).
-	RunID    string
-	Recorder RunRecorder
+	RunID       string
+	EnsureRunID func(ctx context.Context) (string, error)
+	Recorder    RunRecorder
 	// PromptProfile selects an explicit L2 per-model prompt profile ("auto", "deepseek", "claude", "openai", "gemini", "local").
 	PromptProfile string
 	// ActiveRoESummaryFunc returns whether an operator-ratified RoE is active for
@@ -354,6 +355,20 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 				}
 			}
 		}()
+
+		// Lazily allocate a durable 2.0 Run row on first prompt submission.
+		e.mu.Lock()
+		needRun := e.config.RunID == "" && e.config.EnsureRunID != nil
+		e.mu.Unlock()
+		if needRun {
+			if rid, rerr := e.config.EnsureRunID(runCtx); rerr == nil && rid != "" {
+				e.mu.Lock()
+				if e.config.RunID == "" {
+					e.config.RunID = rid
+				}
+				e.mu.Unlock()
+			}
+		}
 
 		// Process user input and get messages
 		userMessages := e.processUserInput(prompt)

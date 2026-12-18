@@ -129,6 +129,16 @@ func reportFindingSchema() map[string]any {
 			"response":     map[string]any{"type": "string", "description": "relevant response snippet"},
 			"cve":          map[string]any{"type": "string"},
 			"cvss":         map[string]any{"type": "number"},
+			"evidence_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "optional evidence ids supporting this finding",
+			},
+			"artifact_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "optional cold artifact ids to bind as evidence for this finding",
+			},
 		},
 		"required": []string{"title", "severity"},
 	}
@@ -212,21 +222,23 @@ type reportFindingTool struct {
 
 func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		TaskID       string  `json:"task_id"`
-		Title        string  `json:"title"`
-		Severity     string  `json:"severity"`
-		Target       string  `json:"target"`
-		URL          string  `json:"url"`
-		Category     string  `json:"category"`
-		Confidence   float64 `json:"confidence"`
-		Description  string  `json:"description"`
-		Impact       string  `json:"impact"`
-		Reproduction string  `json:"reproduction"`
-		Remediation  string  `json:"remediation"`
-		Request      string  `json:"request"`
-		Response     string  `json:"response"`
-		CVE          string  `json:"cve"`
-		CVSS         float64 `json:"cvss"`
+		TaskID       string   `json:"task_id"`
+		Title        string   `json:"title"`
+		Severity     string   `json:"severity"`
+		Target       string   `json:"target"`
+		URL          string   `json:"url"`
+		Category     string   `json:"category"`
+		Confidence   float64  `json:"confidence"`
+		Description  string   `json:"description"`
+		Impact       string   `json:"impact"`
+		Reproduction string   `json:"reproduction"`
+		Remediation  string   `json:"remediation"`
+		Request      string   `json:"request"`
+		Response     string   `json:"response"`
+		CVE          string   `json:"cve"`
+		CVSS         float64  `json:"cvss"`
+		EvidenceIDs  []string `json:"evidence_ids"`
+		ArtifactIDs  []string `json:"artifact_ids"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -246,6 +258,25 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		return nil, err
 	}
 	graph := t.set.service.Store()
+	evidenceIDs := uniqueStrings(nil, input.EvidenceIDs...)
+	if len(input.ArtifactIDs) > 0 {
+		artEvidenceIDs, aerr := ensureEvidenceForArtifacts(ctx, graph, taskID, input.ArtifactIDs, "Finding: "+finding.Title, finding.Target)
+		if aerr != nil {
+			return nil, aerr
+		}
+		evidenceIDs = uniqueStrings(evidenceIDs, artEvidenceIDs...)
+	}
+	for _, evidenceID := range evidenceIDs {
+		if err := graph.LinkEvidence(ctx, platform.EvidenceLink{
+			EvidenceID: evidenceID,
+			TargetKind: "finding",
+			TargetID:   finding.ID,
+			Relation:   "supports",
+			CreatedBy:  "agent",
+		}); err != nil {
+			return nil, err
+		}
+	}
 	if nodes, gerr := graph.GetGraph(ctx, taskID); gerr == nil {
 		node, nerr := graph.UpsertGraphNode(ctx, platform.GraphNode{
 			TaskID: taskID, Kind: platform.NodeFinding, Title: finding.Title, Status: finding.Status,
@@ -450,6 +481,23 @@ func (t *goalMetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 	taskID, err := t.set.resolveTask(input.TaskID)
 	if err != nil {
 		return nil, err
+	}
+	verdict, gerr := t.set.service.Store().EvaluateGoalGate(ctx, taskID)
+	if gerr == nil && verdict.TotalRequired > 0 && !verdict.Allowed {
+		var reasons []string
+		if len(verdict.Blockers) > 0 {
+			reasons = append(reasons, "blockers: "+strings.Join(verdict.Blockers, "; "))
+		}
+		if len(verdict.Remaining) > 0 {
+			var unmet []string
+			for _, c := range verdict.Remaining {
+				unmet = append(unmet, fmt.Sprintf("[%s] %s: %s", c.Status, c.ID, c.Statement))
+			}
+			reasons = append(reasons, "unmet criteria: "+strings.Join(unmet, "; "))
+		}
+		reasons = append(reasons, "Action: link supporting evidence via record_evidence, then manage_criteria(action=\"upsert_criterion\", status=\"verified\", evidence_ids=[...]); or report partial/blocked status to the operator instead of calling goal_met")
+		return nil, fmt.Errorf("goal_met blocked by unverified criteria (%d/%d required verified; recommended=%s): %s",
+			verdict.VerifiedRequired, verdict.TotalRequired, verdict.RecommendedStatus, strings.Join(reasons, "; "))
 	}
 	if _, err := t.set.service.Store().SetTaskStatus(ctx, taskID, platform.TaskDone); err != nil {
 		return nil, err

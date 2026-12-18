@@ -28,7 +28,6 @@ const (
 	toolListHypotheses      = "list_hypotheses"
 	toolReadArtifactSlice   = "read_artifact_slice"
 	toolSessionOpen         = "session_open"
-	toolSessionExec         = "session_exec"
 	toolSessionList         = "session_list"
 	toolSessionClose        = "session_close"
 )
@@ -59,16 +58,11 @@ func NewWorkbenchTools(set *platformToolset, sessions *runtime.SessionManager) [
 		)
 	}
 	if sessions != nil {
-		out = append(out,
-			&sessionOpenTool{BaseTool: newPlatformBase(toolSessionOpen,
-				"Open a persistent interactive subprocess session (shell, ssh, gdb, radare2, frida, etc.) that stays alive across turns.", sessionOpenSchema()), sessions: sessions, set: set},
-			&sessionExecTool{BaseTool: newPlatformBase(toolSessionExec,
-				"Send a line of input to a persistent session and read incremental output.", sessionExecSchema()), sessions: sessions, set: set},
-			&sessionListTool{BaseTool: newReadOnlyPlatformBase(toolSessionList,
-				"List active and exited persistent interactive sessions.", map[string]any{"type": "object", "properties": map[string]any{}}), sessions: sessions, set: set},
-			&sessionCloseTool{BaseTool: newPlatformBase(toolSessionClose,
-				"Terminate and close a persistent interactive session.", sessionCloseSchema()), sessions: sessions, set: set},
-		)
+		activeTaskID := func() string {
+			id, _ := resolveSessionTask(set)
+			return id
+		}
+		out = append(out, NewSessionV2Tools(sessions, activeTaskID)...)
 	}
 	return out
 }
@@ -142,6 +136,16 @@ func updateHypothesisSchema() map[string]any {
 			"status":        map[string]any{"type": "string", "enum": []string{"pending", "running", "verified", "falsified", "stalled"}},
 			"conclusion":    map[string]any{"type": "string"},
 			"finding_id":    map[string]any{"type": "string"},
+			"evidence_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "optional evidence ids supporting or contradicting this hypothesis",
+			},
+			"artifact_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "optional cold artifact ids to bind as evidence for this hypothesis",
+			},
 		},
 		"required": []string{"hypothesis_id", "status"},
 	}
@@ -156,28 +160,6 @@ func readArtifactSliceSchema() map[string]any {
 			"max_bytes":   map[string]any{"type": "integer", "description": "bytes to read (default 16384, max 65536)"},
 		},
 		"required": []string{"artifact_id"},
-	}
-}
-
-func sessionOpenSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"name":    map[string]any{"type": "string", "description": "human label for the session"},
-			"command": map[string]any{"type": "string", "description": "interactive command to start (default /bin/sh)"},
-		},
-	}
-}
-
-func sessionExecSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"session_id": map[string]any{"type": "string"},
-			"input":      map[string]any{"type": "string", "description": "line to write to stdin (empty reads buffered output)"},
-			"wait_ms":    map[string]any{"type": "integer", "description": "milliseconds to wait for output (default 400, max 30000)"},
-		},
-		"required": []string{"session_id"},
 	}
 }
 
@@ -612,15 +594,18 @@ type updateHypothesisTool struct {
 
 func (t *updateHypothesisTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
-		HypothesisID string `json:"hypothesis_id"`
-		Status       string `json:"status"`
-		Conclusion   string `json:"conclusion"`
-		FindingID    string `json:"finding_id"`
+		HypothesisID string   `json:"hypothesis_id"`
+		Status       string   `json:"status"`
+		Conclusion   string   `json:"conclusion"`
+		FindingID    string   `json:"finding_id"`
+		EvidenceIDs  []string `json:"evidence_ids"`
+		ArtifactIDs  []string `json:"artifact_ids"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
 	}
-	h, err := t.set.service.Store().GetHypothesis(ctx, in.HypothesisID)
+	store := t.set.service.Store()
+	h, err := store.GetHypothesis(ctx, in.HypothesisID)
 	if err != nil {
 		return nil, err
 	}
@@ -631,9 +616,32 @@ func (t *updateHypothesisTool) Call(ctx context.Context, args json.RawMessage, t
 	if in.FindingID != "" {
 		h.FindingID = in.FindingID
 	}
-	updated, err := t.set.service.Store().UpdateHypothesis(ctx, h)
+	updated, err := store.UpdateHypothesis(ctx, h)
 	if err != nil {
 		return nil, err
+	}
+	relation := "supports"
+	if updated.Status == "falsified" {
+		relation = "contradicts"
+	}
+	evidenceIDs := uniqueStrings(nil, in.EvidenceIDs...)
+	if len(in.ArtifactIDs) > 0 {
+		artEvidenceIDs, aerr := ensureEvidenceForArtifacts(ctx, store, updated.TaskID, in.ArtifactIDs, "Hypothesis: "+updated.Title, updated.TargetValue)
+		if aerr != nil {
+			return nil, aerr
+		}
+		evidenceIDs = uniqueStrings(evidenceIDs, artEvidenceIDs...)
+	}
+	for _, evidenceID := range evidenceIDs {
+		if err := store.LinkEvidence(ctx, platform.EvidenceLink{
+			EvidenceID: evidenceID,
+			TargetKind: "hypothesis",
+			TargetID:   updated.ID,
+			Relation:   relation,
+			CreatedBy:  "agent",
+		}); err != nil {
+			return nil, err
+		}
 	}
 	return &types.ToolResult{
 		Output:    fmt.Sprintf("Hypothesis %s -> %s (%s)", updated.ID, updated.Status, updated.Conclusion),
@@ -720,118 +728,4 @@ func resolveSessionTask(set *platformToolset) (string, error) {
 		return "", fmt.Errorf("persistent session tools require a task context")
 	}
 	return strings.TrimSpace(taskID), nil
-}
-
-type sessionOpenTool struct {
-	*BaseTool
-	sessions *runtime.SessionManager
-	set      *platformToolset
-}
-
-func (t *sessionOpenTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
-	var in struct {
-		Name    string `json:"name"`
-		Command string `json:"command"`
-	}
-	_ = json.Unmarshal(args, &in)
-	taskID, err := resolveSessionTask(t.set)
-	if err != nil {
-		return nil, err
-	}
-	cwd := ""
-	if toolCtx != nil {
-		cwd = toolCtx.Options.Cwd
-	}
-	info, err := t.sessions.Open(context.Background(), taskID, in.Name, in.Command, cwd)
-	if err != nil {
-		return nil, err
-	}
-	out, _, _ := t.sessions.Exec(ctx, taskID, info.ID, "", 250*time.Millisecond)
-	msg := fmt.Sprintf("Session opened: id=%s name=%q cmd=%q", info.ID, info.Name, info.Command)
-	if strings.TrimSpace(out) != "" {
-		msg += "\n" + out
-	}
-	return &types.ToolResult{Output: msg, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
-}
-
-type sessionExecTool struct {
-	*BaseTool
-	sessions *runtime.SessionManager
-	set      *platformToolset
-}
-
-func (t *sessionExecTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
-	var in struct {
-		SessionID string `json:"session_id"`
-		Input     string `json:"input"`
-		WaitMS    int    `json:"wait_ms"`
-	}
-	if err := json.Unmarshal(args, &in); err != nil {
-		return nil, fmt.Errorf("invalid input: %w", err)
-	}
-	taskID, err := resolveSessionTask(t.set)
-	if err != nil {
-		return nil, err
-	}
-	wait := time.Duration(in.WaitMS) * time.Millisecond
-	out, info, err := t.sessions.Exec(ctx, taskID, in.SessionID, in.Input, wait)
-	if err != nil {
-		return nil, err
-	}
-	status := "running"
-	if !info.Running {
-		status = "exited"
-		if info.ExitError != "" {
-			status += " (" + info.ExitError + ")"
-		}
-	}
-	return &types.ToolResult{
-		Output:    fmt.Sprintf("[%s · %s]\n%s", info.ID, status, out),
-		ToolUseID: toolUseIDFromContext(toolCtx),
-	}, nil
-}
-
-type sessionListTool struct {
-	*BaseTool
-	sessions *runtime.SessionManager
-	set      *platformToolset
-}
-
-func (t *sessionListTool) Call(ctx context.Context, _ json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
-	taskID, err := resolveSessionTask(t.set)
-	if err != nil {
-		return nil, err
-	}
-	list := t.sessions.List(taskID)
-	if len(list) == 0 {
-		return &types.ToolResult{Output: "No persistent sessions open.", ToolUseID: toolUseIDFromContext(toolCtx)}, nil
-	}
-	var b strings.Builder
-	for _, s := range list {
-		fmt.Fprintf(&b, "- %s (%s) cmd=%q running=%v\n", s.ID, s.Name, s.Command, s.Running)
-	}
-	return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
-}
-
-type sessionCloseTool struct {
-	*BaseTool
-	sessions *runtime.SessionManager
-	set      *platformToolset
-}
-
-func (t *sessionCloseTool) Call(_ context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
-	var in struct {
-		SessionID string `json:"session_id"`
-	}
-	if err := json.Unmarshal(args, &in); err != nil {
-		return nil, fmt.Errorf("invalid input: %w", err)
-	}
-	taskID, err := resolveSessionTask(t.set)
-	if err != nil {
-		return nil, err
-	}
-	if err := t.sessions.Close(taskID, in.SessionID); err != nil {
-		return nil, err
-	}
-	return &types.ToolResult{Output: "Closed session " + in.SessionID, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }

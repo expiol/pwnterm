@@ -70,6 +70,9 @@ type Config struct {
 	ProviderRetries      int
 	ProxyURL             string
 	ProxyIncludeLLM      bool
+	ResumeRunID          string
+	RoEFile              string
+	PromptProfile        string
 }
 
 // App is the long-lived CLI session.
@@ -137,6 +140,17 @@ type App struct {
 
 	traceMu   sync.Mutex
 	tracePath string
+
+	runMu       sync.Mutex
+	activeRunID string
+	runRecorder *storeRunRecorder
+	leaseCancel context.CancelFunc
+	leaseOwner  string
+
+	taintMu           sync.RWMutex
+	sessionTainted    bool
+	injectionDetected bool
+	taintSource       string
 }
 
 // NewApp constructs an uninitialized CLI app.
@@ -231,8 +245,14 @@ func (a *App) Initialize() error {
 	if a.platform, err = openPlatform(layout.PlatformFile); err != nil {
 		// Workspace is optional; the CLI still runs without it.
 		a.platform = nil
-	} else if a.config.TaskID != "" {
-		if err := a.bindTask(a.config.TaskID); err != nil {
+	} else {
+		a.runRecorder = newStoreRunRecorder(a, a.platform.Store())
+		if a.config.TaskID != "" {
+			if err := a.bindTask(a.config.TaskID); err != nil {
+				return err
+			}
+		}
+		if err := a.applyCLIProvidedRoE(); err != nil {
 			return err
 		}
 	}
@@ -240,6 +260,10 @@ func (a *App) Initialize() error {
 		return err
 	}
 	a.sessionManager = rtpkg.NewSessionManager(tools.CommandEnvironment)
+	if a.platform != nil {
+		a.sessionManager.SetPersistence(newStoreRuntimePersistence(a.platform.Store()))
+		_ = a.sessionManager.Reconcile(a.ctx)
+	}
 	a.pluginRegistry = plugin.NewRegistry(layout.Home + "/plugins")
 	tools.SetCommandDistillHook(func(ctx context.Context, command string, raw []byte) string {
 		a.taskMu.RLock()
@@ -282,6 +306,27 @@ func (a *App) initEgressGateway() error {
 				}
 			}
 			return current.ID, current.ScopePolicy, true, nil
+		},
+		RoEResolver: func(ctx context.Context) (string, *platform.RoEVersion, bool, error) {
+			a.taskMu.RLock()
+			current := a.task
+			a.taskMu.RUnlock()
+			if current == nil || trafficStore == nil {
+				return "", nil, false, nil
+			}
+			rv, rerr := trafficStore.GetActiveRoE(ctx, current.ID)
+			if rerr != nil {
+				return current.ID, nil, false, nil
+			}
+			enforce := len(rv.RoE.Targets.Include) > 0 || len(rv.RoE.TimeWindows) > 0 ||
+				len(rv.RoE.Targets.ForbiddenSystems) > 0 || rv.RoE.Authorization.KillSwitch ||
+				strings.TrimSpace(rv.RoE.Authorization.ExpiresAt) != ""
+			return current.ID, &rv, enforce, nil
+		},
+		OnPolicyDecision: func(taskID string, decision platform.PolicyDecision) {
+			if decision.Outcome != platform.DecisionAllow {
+				a.appendPolicyDecisionAudit(decision.Outcome, decision.RuleID, decision.Reason, "egress_gateway", decision.Technique)
+			}
 		},
 		OnBlock: func(ev egress.BlockedEvent) {
 			if a.platform != nil && ev.TaskID != "" {
@@ -628,6 +673,13 @@ func (a *App) rebuildEngine() error {
 		SkillSections:        tools.SkillPromptSections,
 		Streaming:            true,
 		OnTrace:              a.recordTrace,
+		RunID:                a.currentRunID(),
+		EnsureRunID:          a.ensureActiveRun,
+		Recorder:             a.activeRunRecorder(),
+		PromptProfile:        a.effectivePromptProfile(),
+		ActiveRoESummaryFunc: a.activeRoEPromptSummary,
+		EnableRefusalRecovery: true,
+		MaxRefusalRecoveries: 2,
 		GetAppState: func() *types.AppState {
 			appState := &types.AppState{MainLoopModel: a.effective.Model}
 			if a.permissionManager != nil {
@@ -718,7 +770,7 @@ func (a *App) dynamicContextSections() []string {
 	if a.egressGateway != nil {
 		proxyURL = a.egressGateway.HTTPProxyURL()
 	}
-	sections := []string{orchestrator.RenderBoardForPrompt(board, proxyURL)}
+	sections := []string{orchestrator.RenderBoardForPromptWithContext(context.Background(), a.platform.Store(), a.sessionManager, board, proxyURL)}
 	if a.pluginRegistry != nil {
 		for _, pack := range a.pluginRegistry.SelectActivePacks(a.settings.Workflow, board) {
 			if strings.TrimSpace(pack.Playbook) != "" {
@@ -804,6 +856,8 @@ func (a *App) hostTools() tools.HostTools {
 		SessionManager:    a.sessionManager,
 		Engagement:        a,
 		Runtime:           a,
+		ConfirmRoE:        a.confirmRoEProposal,
+		ActiveTaskID:      a.activeTaskID,
 		MCPTools: func() []types.Tool {
 			if a.mcpManager == nil {
 				return nil
@@ -1026,6 +1080,7 @@ func (a *App) providerCredentialStatus(providerID string) (savedProfile string, 
 
 // Shutdown releases resources.
 func (a *App) Shutdown() {
+	a.releaseRunLease()
 	a.disconnectRemoteHub()
 	a.stopWebCompanion()
 	if a.mcpManager != nil {
@@ -1045,6 +1100,19 @@ func (a *App) Shutdown() {
 	if a.cancel != nil {
 		a.cancel()
 	}
+}
+
+func (a *App) currentRunID() string {
+	a.runMu.Lock()
+	defer a.runMu.Unlock()
+	return a.activeRunID
+}
+
+func (a *App) activeRunRecorder() query.RunRecorder {
+	if a.runRecorder == nil {
+		return nil
+	}
+	return a.runRecorder
 }
 
 // MarshalJSONLine helper for machine-readable tool events.

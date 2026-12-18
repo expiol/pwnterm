@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -58,6 +59,13 @@ func IsRetryableError(err error) bool {
 		}
 	}
 	if retryableProviderPattern.MatchString(msg) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		strings.Contains(strings.ToLower(msg), "unexpected eof") ||
+		strings.HasSuffix(strings.ToLower(strings.TrimSpace(msg)), ": eof") ||
+		strings.Contains(strings.ToLower(msg), "broken pipe") ||
+		strings.Contains(strings.ToLower(msg), "client connection lost") {
 		return true
 	}
 	var timeoutErr *internalapi.APIConnectionTimeoutError

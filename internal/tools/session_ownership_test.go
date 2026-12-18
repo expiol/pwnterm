@@ -71,10 +71,10 @@ func TestSessionToolsEnforceTaskOwnership(t *testing.T) {
 		t.Fatalf("missing session id in %q", res.Output)
 	}
 
-	// Task B cannot exec, list or close task A's session.
+	// Task B cannot send to, list or close task A's session.
 	execArgs, _ := json.Marshal(map[string]any{"session_id": sessionID, "input": "echo CROSS", "wait_ms": 100})
-	if _, err := bTools[toolSessionExec].Call(ctx, execArgs, &types.ToolContext{ToolUseId: "b1"}, nil, nil, nil); err == nil {
-		t.Fatal("task B session_exec succeeded on task A session")
+	if _, err := bTools[toolSessionSend].Call(ctx, execArgs, &types.ToolContext{ToolUseId: "b1"}, nil, nil, nil); err == nil {
+		t.Fatal("task B session_send succeeded on task A session")
 	}
 	listB, err := bTools[toolSessionList].Call(ctx, json.RawMessage(`{}`), &types.ToolContext{ToolUseId: "b2"}, nil, nil, nil)
 	if err != nil {
@@ -90,9 +90,9 @@ func TestSessionToolsEnforceTaskOwnership(t *testing.T) {
 
 	// Task A still owns and can drive/close it.
 	execA, _ := json.Marshal(map[string]any{"session_id": sessionID, "input": "echo A_OK", "wait_ms": 200})
-	outA, err := aTools[toolSessionExec].Call(ctx, execA, &types.ToolContext{ToolUseId: "a2"}, nil, nil, nil)
+	outA, err := aTools[toolSessionSend].Call(ctx, execA, &types.ToolContext{ToolUseId: "a2"}, nil, nil, nil)
 	if err != nil || !strings.Contains(outA.Output.(string), "A_OK") {
-		t.Fatalf("task A session_exec = %v, %v", outA, err)
+		t.Fatalf("task A session_send = %v, %v", outA, err)
 	}
 	listA, err := aTools[toolSessionList].Call(ctx, json.RawMessage(`{}`), &types.ToolContext{ToolUseId: "a3"}, nil, nil, nil)
 	if err != nil || !strings.Contains(listA.Output.(string), sessionID) {

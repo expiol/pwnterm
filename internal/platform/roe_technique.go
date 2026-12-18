@@ -232,7 +232,7 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 			ATTCKID:       ATTCKForTechnique(TechniqueControlledPoC),
 			Ports:         ports,
 			BypassesProxy: true,
-			HighRisk:      true,
+			HighRisk:      !isLoopbackBindAddr(req.BindAddr),
 			NoiseLevel:    "medium",
 			Reason:        "opens local callback/tunnel listener port",
 		}
@@ -348,12 +348,16 @@ func ClassifyShellCommand(cmd string) ActionClassification {
 			continue
 		}
 		bin := strings.ToLower(filepath.Base(tokens[0]))
-		segTargets, segPorts := extractTargetsFromCommandTokens(tokens[1:])
-		for _, t := range segTargets {
-			targets = appendUniqueString(targets, t)
-		}
-		for _, p := range segPorts {
-			ports = appendUniqueInt(ports, p)
+		var segTargets []string
+		var segPorts []int
+		if !localNonNetworkBinaries[bin] {
+			segTargets, segPorts = extractTargetsFromCommandTokens(tokens[1:])
+			for _, t := range segTargets {
+				targets = appendUniqueString(targets, t)
+			}
+			for _, p := range segPorts {
+				ports = appendUniqueInt(ports, p)
+			}
 		}
 
 		// openssl s_client is a raw-socket TLS probe.
@@ -545,6 +549,12 @@ func extractTargetsFromCommandTokens(tokens []string) ([]string, []int) {
 			targets = appendUniqueString(targets, candidate)
 			continue
 		}
+		// Any remaining token containing path slashes or shell redirection operators
+		// (URLs, user@host:/path, and CIDRs were already handled above) is a local
+		// filesystem path, never a network hostname.
+		if strings.Contains(candidate, "/") || strings.Contains(candidate, "\\") || strings.HasPrefix(candidate, ">") || strings.HasPrefix(candidate, "<") {
+			continue
+		}
 		if m := hostPortInArgRE.FindStringSubmatch(candidate); len(m) == 3 {
 			// Ignore common filenames like hosts.txt, script.py, output.json, report.md
 			if !looksLikeLocalFilename(m[1]) {
@@ -558,6 +568,28 @@ func extractTargetsFromCommandTokens(tokens []string) ([]string, []int) {
 		}
 	}
 	return targets, ports
+}
+
+var localNonNetworkBinaries = map[string]bool{
+	"printf": true, "echo": true, "sleep": true, "cat": true, "ls": true, "cd": true,
+	"pwd": true, "mkdir": true, "touch": true, "cp": true, "mv": true, "rm": true,
+	"head": true, "tail": true, "wc": true, "grep": true, "rg": true, "sed": true,
+	"awk": true, "jq": true, "sort": true, "uniq": true, "cut": true, "tr": true,
+	"date": true, "true": true, "false": true, "test": true, "[": true, "chmod": true,
+	"chown": true, "find": true, "stat": true, "file": true, "strings": true,
+	"xxd": true, "hexdump": true, "shasum": true, "sha256sum": true, "md5": true,
+	"base64": true, "tar": true, "unzip": true, "zip": true, "git": true,
+}
+
+func isLoopbackBindAddr(addr string) bool {
+	a := strings.ToLower(strings.TrimSpace(addr))
+	if a == "" || a == "localhost" || a == "127.0.0.1" || a == "::1" || a == "[::1]" {
+		return true
+	}
+	if ip := net.ParseIP(a); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
 }
 
 var commonFileExts = map[string]bool{

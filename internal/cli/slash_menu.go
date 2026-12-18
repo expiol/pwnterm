@@ -46,6 +46,12 @@ var slashCommandDefs = []slashCommandDef{
 	{"context", "show token/cache budget or set window (e.g. /context set 300k)", false},
 	{"compact", "compact earlier context into a summary now", false},
 	{"status", "show model, scope, tools, context and cache usage", false},
+	{"roe", "inspect active Rules of Engagement, history, explain, or kill-switch", true},
+	{"runs", "list durable 2.0 runs and recovery status", false},
+	{"resume", "recover and continue an interrupted run", true},
+	{"why", "inspect policy, taint, RoE and refusal audit trail", false},
+	{"timeline", "show chronological task activity, criteria gate and detections", false},
+	{"cleanup", "show target cleanup manifest items", false},
 	{"stats", "show session statistics", false},
 	{"clear", "clear the screen", false},
 	{"doctor", "environment diagnostics", false},
@@ -247,6 +253,14 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 		add("markdown", "write a Markdown report", "/report markdown", true)
 		add("html", "write an HTML report", "/report html", true)
 		add("zip", "write a ZIP evidence bundle with traffic + SHA-256 manifest", "/report zip", true)
+	case "roe":
+		add("show", "show active Rules of Engagement and SHA-256 hash", "/roe show", true)
+		add("history", "list immutable RoE version history", "/roe history", true)
+		add("explain", "check why a target host/URL is allowed or blocked", "/roe explain ", false)
+		add("stop", "engage emergency RoE kill-switch", "/roe stop", true)
+		add("resume", "clear emergency RoE kill-switch", "/roe resume", true)
+	case "resume":
+		add("last", "resume the most recent durable run", "/resume last", true)
 	case "goal":
 		add("status", "show the active goal", "/goal status", true)
 		add("clear", "clear the active goal", "/goal clear", true)

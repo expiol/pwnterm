@@ -317,6 +317,17 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		if err := a.bindTask(task.ID); err != nil {
 			return "", err
 		}
+		// Persist baseline Conservative RoE v1 on task initialization.
+		initRoE := platform.DefaultConservativeRoE(task.IssueKey, task.ScopePolicy.Include, task.ScopePolicy.Exclude)
+		initRoE.Targets.AllowPrivateIPs = task.ScopePolicy.AllowPrivateIPs
+		initRoE.Targets.Ports = append([]int(nil), task.ScopePolicy.AllowedPorts...)
+		if task.ScopePolicy.MaxRPS > 0 {
+			initRoE.Targets.MaxRPS = task.ScopePolicy.MaxRPS
+		}
+		if task.ScopePolicy.WAFErrorRatio > 0 {
+			initRoE.Targets.WAFErrorRatio = task.ScopePolicy.WAFErrorRatio
+		}
+		_, _ = store.SaveActiveRoE(ctx, task.ID, initRoE, "agent_init", "operator")
 		a.rememberApprovedScopes(incNew)
 		_, _ = a.platform.RecordActivity(ctx, platform.Activity{
 			TaskID:  task.ID,
@@ -441,6 +452,24 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	updated, err := store.UpdateTask(ctx, existing.ID, upd)
 	if err != nil {
 		return "", err
+	}
+	// Keep active RoE Targets synchronized with approved scope/policy updates while
+	// preserving existing Techniques, TimeWindows, ForbiddenSystems, and Authorization.
+	if upd.Scope != nil || upd.ScopePolicy != nil {
+		if rv, rerr := store.GetActiveRoE(ctx, updated.ID); rerr == nil {
+			nextRoE := rv.RoE
+			nextRoE.Targets.Include = append([]string(nil), updated.ScopePolicy.Include...)
+			nextRoE.Targets.Exclude = append([]string(nil), updated.ScopePolicy.Exclude...)
+			nextRoE.Targets.AllowPrivateIPs = updated.ScopePolicy.AllowPrivateIPs
+			nextRoE.Targets.Ports = append([]int(nil), updated.ScopePolicy.AllowedPorts...)
+			if updated.ScopePolicy.MaxRPS > 0 {
+				nextRoE.Targets.MaxRPS = updated.ScopePolicy.MaxRPS
+			}
+			if updated.ScopePolicy.WAFErrorRatio > 0 {
+				nextRoE.Targets.WAFErrorRatio = updated.ScopePolicy.WAFErrorRatio
+			}
+			_, _ = store.SaveActiveRoE(ctx, updated.ID, nextRoE, "configure_engagement", "operator")
+		}
 	}
 	a.taskMu.Lock()
 	a.task = &updated

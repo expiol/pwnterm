@@ -45,6 +45,7 @@ func TestDaemonTLS13SessionCookieBruteForceLockoutAndNotify(t *testing.T) {
 	defer cancel()
 
 	tmp := t.TempDir()
+	t.Setenv("PWNTERM_HOME", tmp)
 	store, err := platform.Open(filepath.Join(tmp, "platform.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

@@ -110,6 +110,71 @@ func TestToolLoaderKeepsResidentSetSmallAndLoadsOnDemand(t *testing.T) {
 	}
 }
 
+func TestToolLoaderTurnOneInvariantAndV2Aliases(t *testing.T) {
+	all := []types.Tool{
+		stubLoaderTool("Bash", "run commands"),
+		stubLoaderTool("Read", "read files"),
+		stubLoaderTool("Write", "write files"),
+		stubLoaderTool("Edit", "edit files"),
+		stubLoaderTool("Glob", "glob files"),
+		stubLoaderTool("Grep", "search files"),
+		stubLoaderTool("WebFetch", "fetch web"),
+		stubLoaderTool("TodoWrite", "track todos"),
+		stubLoaderTool("Skill", "load skills"),
+		stubLoaderTool("Agent", "delegate"),
+		stubLoaderTool("AskUserQuestion", "ask user"),
+		stubLoaderTool("configure_engagement", "bind engagement"),
+		stubLoaderTool("configure_runtime", "configure runtime"),
+		stubLoaderTool("session_send", "send input to a session"),
+		stubLoaderTool("session_read", "read session output"),
+		stubLoaderTool("session_resize", "resize a session"),
+		stubLoaderTool("session_attach_info", "session attach metadata"),
+		stubLoaderTool("listener_open", "open a listener"),
+		stubLoaderTool("listener_list", "list listeners"),
+		stubLoaderTool("listener_close", "close a listener"),
+		stubLoaderTool("propose_roe", "propose rules of engagement"),
+		stubLoaderTool("manage_criteria", "manage objective criteria"),
+		stubLoaderTool("record_evidence", "record evidence"),
+		stubLoaderTool("sync_recon", "ingest recon output"),
+		stubLoaderTool("record_graph_edge", "record attack graph edge"),
+		stubLoaderTool("attack_paths", "query attack paths"),
+		stubLoaderTool("memory_note", "save memory notes"),
+	}
+	loader := NewToolLoader(nil, func() []types.Tool { return all })
+	if got := len(loader.Visible()); got != 14 {
+		t.Fatalf("initial Visible() len = %d, want 14 (13 resident + ToolSearch)", got)
+	}
+
+	cases := []struct {
+		query string
+		want  []string
+	}{
+		{query: "pty interactive session", want: []string{"session_send"}},
+		{query: "reverse shell listener", want: []string{"listener_open"}},
+		{query: "objective criteria evidence", want: []string{"manage_criteria", "record_evidence"}},
+		{query: "attack path graph", want: []string{"attack_paths"}},
+		{query: "ingest nmap httpx recon", want: []string{"sync_recon"}},
+	}
+	for _, tc := range cases {
+		results, _ := loader.SearchAndLoad(tc.query, 5)
+		got := map[string]bool{}
+		for _, r := range results {
+			got[r.Name] = true
+		}
+		for _, want := range tc.want {
+			if !got[want] {
+				t.Fatalf("query %q results = %+v, want %s loaded", tc.query, results, want)
+			}
+		}
+		visible := namesOf(loader.Visible())
+		for _, want := range tc.want {
+			if !hasName(visible, want) {
+				t.Fatalf("query %q did not make %s visible: %v", tc.query, want, visible)
+			}
+		}
+	}
+}
+
 func TestToolSearchToolLoadsForNextTurn(t *testing.T) {
 	all := []types.Tool{
 		stubLoaderTool("Bash", "run commands"),
