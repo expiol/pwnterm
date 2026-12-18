@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.0.6] - 2026-12
+
+### Fixed
+
+- **Embedded `/remote local` CLI runtime ID routing (`runtime "rt_..." is offline`)** — `/api/v1/cli/prompt`, `/api/v1/cli/interrupt`, `/api/v1/cli/approve`, and task dispatch (`Run on CLI` / comment steering) now match the embedded `LiveController` by its advertised `Snapshot().RuntimeID` / `RuntimeName` (e.g. `rt_<hostname>`) in addition to `""` / `"local"` / `"local-cli"`, preventing local `/remote` prompts from falling through to the remote WebSocket `RuntimeHub`.
+
 ## [2.0.5] - 2026-12
 
 ### Fixed

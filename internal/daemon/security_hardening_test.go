@@ -323,3 +323,37 @@ func TestBundleCSPAndVersionHashMetadata(t *testing.T) {
 func writeTestFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
+
+func TestLocalLiveControllerRoutesBySnapshotRuntimeID(t *testing.T) {
+	live := newMockLiveCLI()
+	live.buf.SetPendingApproval(&PendingApprovalPrompt{ID: "apv_local_rt", ToolName: "Bash", Detail: "id", Reason: "test"})
+	srv, _, client, tok := newHardeningServer(t, func(cfg *Config) {
+		cfg.LiveController = live
+	})
+	base := srv.URL()
+	if resp := loginForTest(t, client, base, tok); resp != http.StatusOK {
+		t.Fatalf("login = %d", resp)
+	}
+	rtID := live.Snapshot().RuntimeID // e.g. "rt_test_box"
+
+	// 1. Prompt routed to embedded LiveController using its advertised Snapshot().RuntimeID
+	pBody, _ := json.Marshal(map[string]string{"runtimeId": rtID, "taskId": "", "prompt": "你好"})
+	pResp, pRaw := doJSON(t, client, http.MethodPost, base+"/api/v1/cli/prompt", string(pBody), map[string]string{"Content-Type": "application/json"})
+	if pResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/cli/prompt (%s) = %d %s, want 200", rtID, pResp.StatusCode, pRaw)
+	}
+
+	// 2. Interrupt routed to embedded LiveController using its advertised Snapshot().RuntimeID
+	iBody, _ := json.Marshal(map[string]string{"runtimeId": rtID})
+	iResp, iRaw := doJSON(t, client, http.MethodPost, base+"/api/v1/cli/interrupt", string(iBody), map[string]string{"Content-Type": "application/json"})
+	if iResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/cli/interrupt (%s) = %d %s, want 200", rtID, iResp.StatusCode, iRaw)
+	}
+
+	// 3. Approval routed to embedded LiveController using its advertised Snapshot().RuntimeID
+	aBody, _ := json.Marshal(map[string]string{"runtimeId": rtID, "promptId": "apv_local_rt", "choice": "y"})
+	aResp, aRaw := doJSON(t, client, http.MethodPost, base+"/api/v1/cli/approve", string(aBody), map[string]string{"Content-Type": "application/json"})
+	if aResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/cli/approve (%s) = %d %s, want 200", rtID, aResp.StatusCode, aRaw)
+	}
+}
