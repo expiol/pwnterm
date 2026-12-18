@@ -27,6 +27,8 @@ const (
 	toolListenerClose     = "listener_close"
 )
 
+const maxRemoteListenerListOutputBytes = 96 << 10
+
 // NewSessionV2Tools builds the 2.0 interactive session and async listener tool
 // surface. Every operation is strictly scoped to the active task ID supplied
 // by activeTaskID; an empty/unbound task is rejected.
@@ -121,6 +123,26 @@ func truncateOutputBytes(text string, maxBytes int) string {
 		cut = cut[:len(cut)-1]
 	}
 	return cut
+}
+
+func wrapListenerEventText(source, text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return sanitize.WrapUntrustedData(source, hex.EncodeToString(sum[:]), text)
+}
+
+func formatRemoteListenerEvent(scopedID string, ev fleet.RemoteListenerEvent) string {
+	source := "listener:" + scopedID
+	var b strings.Builder
+	fmt.Fprintf(&b, "    callback from %s at %s:\n", ev.RemoteAddr, ev.Timestamp.Format(time.RFC3339))
+	fmt.Fprintf(&b, "      summary: %s\n", wrapListenerEventText(source, ev.Summary))
+	if ev.Payload != "" {
+		payload := truncateOutputBytes(ev.Payload, fleet.MaxRemoteListenerPayloadBytes)
+		if len(payload) < len(ev.Payload) {
+			payload += "\n...[listener payload truncated]"
+		}
+		fmt.Fprintf(&b, "      payload (%d bytes captured):\n%s\n", len(ev.Payload), wrapListenerEventText(source, payload))
+	}
+	return b.String()
 }
 
 // ---------------------------------------------------------------------------
@@ -756,13 +778,30 @@ func (t *listenerListV2Tool) Call(ctx context.Context, args json.RawMessage, too
 		var b strings.Builder
 		b.WriteString(formatFleetRouteTag(rtID, ""))
 		fmt.Fprintf(&b, "%d listener(s):\n", len(res.Listeners))
+		outputLimited := false
 		for _, l := range res.Listeners {
 			scopedID := encodeRemoteScopedID(rtID, l.ID)
-			fmt.Fprintf(&b, "- listener_id=%s id=%s node=%s protocol=%s bind_addr=%s port=%d status=%s events=%d\n",
+			line := fmt.Sprintf("- listener_id=%s id=%s node=%s protocol=%s bind_addr=%s port=%d status=%s events=%d\n",
 				scopedID, scopedID, rtID, l.Protocol, l.BindAddr, l.Port, l.Status, len(l.Events))
-			for _, ev := range l.Events {
-				fmt.Fprintf(&b, "    callback from %s at %s: %s\n", ev.RemoteAddr, ev.Timestamp.Format(time.RFC3339), sanitize.WrapUntrustedData("listener:"+scopedID, "", ev.Summary))
+			if b.Len()+len(line) > maxRemoteListenerListOutputBytes {
+				outputLimited = true
+				break
 			}
+			b.WriteString(line)
+			for _, ev := range l.Events {
+				block := formatRemoteListenerEvent(scopedID, ev)
+				if b.Len()+len(block) > maxRemoteListenerListOutputBytes {
+					outputLimited = true
+					break
+				}
+				b.WriteString(block)
+			}
+			if outputLimited {
+				break
+			}
+		}
+		if outputLimited {
+			b.WriteString("    ...[remaining listener callbacks omitted due to output limit]\n")
 		}
 		return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 	}
@@ -807,7 +846,7 @@ func (t *listenerCloseV2Tool) Call(ctx context.Context, args json.RawMessage, to
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		if err := t.fleet.CloseRemoteListener(ctx, rtID, remoteLisID); err != nil {
+		if err := t.fleet.CloseRemoteListener(ctx, rtID, taskID, remoteLisID); err != nil {
 			return nil, err
 		}
 		return &types.ToolResult{

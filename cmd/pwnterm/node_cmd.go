@@ -130,13 +130,14 @@ func newNodeAddCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			req := fleet.SSHNodeAddRequest{
-				Target:       args[0],
-				Name:         name,
-				Role:         role,
-				Port:         port,
-				IdentityFile: identityFile,
-				Ephemeral:    ephemeral,
-				AutoUpload:   !noUpload,
+				Target:        args[0],
+				Name:          name,
+				Role:          role,
+				Port:          port,
+				IdentityFile:  identityFile,
+				Ephemeral:     ephemeral,
+				AutoUpload:    !noUpload,
+				DisableUpload: noUpload,
 			}
 			out, err := nodeAPI(cmd, hub, tok, http.MethodPost, "/api/v1/fleet/nodes", map[string]any{"action": "add_ssh", "ssh": req})
 			if err != nil {
@@ -151,7 +152,9 @@ func newNodeAddCmd() *cobra.Command {
 	nodeTokenFlag(cmd, &tok)
 	cmd.Flags().StringVar(&name, "name", "", "Display name")
 	cmd.Flags().StringVar(&role, "role", "auto", "Role: recon | verify | relay | oob | worker")
-	cmd.Flags().IntVarP(&port, "port", "p", 0, "SSH port (default 22)")
+	// Do not use -p here: the root command reserves -p for --print, and Cobra
+	// panics while merging the persistent flag into this subcommand.
+	cmd.Flags().IntVar(&port, "port", 0, "SSH port (default 22)")
 	cmd.Flags().StringVarP(&identityFile, "identity", "i", "", "SSH identity file")
 	cmd.Flags().BoolVar(&ephemeral, "ephemeral", false, "Upload into /tmp and clean up on disconnect")
 	cmd.Flags().BoolVar(&noUpload, "no-upload", false, "Do not upload a binary; assume pwnterm is already installed")

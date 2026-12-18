@@ -92,7 +92,10 @@ func (m *SSHNodeManager) AddNode(ctx context.Context, req fleet.SSHNodeAddReques
 		}
 	}
 
-	supCtx, cancel := context.WithCancel(ctx)
+	// The supervisor outlives the enrollment RPC/tool call.  Tying it to ctx
+	// cancels the ssh child immediately after AddNode returns and marks the
+	// node offline.  Close() still owns shutdown for the server lifetime.
+	supCtx, cancel := context.WithCancel(context.Background())
 	node := &sshNode{id: id, cancel: cancel, done: make(chan struct{})}
 
 	runArgs := append([]string{}, sshArgs...)

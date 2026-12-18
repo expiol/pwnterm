@@ -71,7 +71,7 @@ func (d *Drone) execAction(ctx context.Context, cmd *command) (any, error) {
 	case "listener_open":
 		return d.listenerOpen(ctx, cmd.Payload)
 	case "listener_list":
-		return d.listenerList(ctx)
+		return d.listenerList(ctx, cmd.Payload)
 	case "listener_close":
 		return d.listenerClose(ctx, cmd.Payload)
 	default:
@@ -369,7 +369,9 @@ func (d *Drone) httpRequest(ctx context.Context, payload json.RawMessage) (fleet
 		ViaRuntimeID:    req.ViaRuntimeID,
 		CreatedAt:       time.Now(),
 	}
-	d.emitDelta(fleet.SyncDeltaPayload{TaskID: req.TaskID, RuntimeID: d.cfg.ID, ViaRuntimeID: req.ViaRuntimeID, Traffic: []platform.Traffic{tr}})
+	// The coordinator that issued this synchronous RPC persists the canonical
+	// traffic record with the real Host and credential redaction. Emitting the
+	// same exchange as a sync_delta here creates a duplicate traffic row.
 
 	return fleet.RemoteHTTPResponse{
 		RuntimeID:       d.cfg.ID,
@@ -649,6 +651,10 @@ func (d *Drone) listenerOpen(ctx context.Context, payload json.RawMessage) (flee
 	if err := decodePayload(payload, &req); err != nil {
 		return fleet.RemoteListenerResult{}, err
 	}
+	req.TaskID = strings.TrimSpace(req.TaskID)
+	if req.TaskID == "" {
+		return fleet.RemoteListenerResult{}, fmt.Errorf("listener taskId is required")
+	}
 	if req.Protocol == "" {
 		req.Protocol = "tcp"
 	}
@@ -707,21 +713,18 @@ func (l *listener) handleConn(conn net.Conn) {
 	defer conn.Close()
 	remote := conn.RemoteAddr().String()
 	var summary, payload string
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if l.protocol == "http" {
-		br := bufio.NewReader(conn)
-		line, _ := br.ReadString('\n')
-		summary = strings.TrimSpace(line)
-		rest := make([]byte, 2048)
-		n, _ := br.Read(rest)
-		payload = string(rest[:n])
+		summary, payload = captureHTTPListenerPayload(conn)
+		_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
 	} else {
-		buf := make([]byte, 4096)
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, fleet.MaxRemoteListenerPayloadBytes+1)
 		n, _ := conn.Read(buf)
 		payload = string(buf[:n])
 		summary = fmt.Sprintf("tcp connect from %s (%d bytes)", remote, n)
 	}
+	payload = capListenerPayload(payload)
 	ev := fleet.RemoteListenerEvent{Timestamp: time.Now(), RemoteAddr: remote, Summary: summary, Payload: payload}
 	l.mu.Lock()
 	l.events = append(l.events, ev)
@@ -731,10 +734,51 @@ func (l *listener) handleConn(conn net.Conn) {
 	l.mu.Unlock()
 }
 
-func (d *Drone) listenerList(ctx context.Context) (fleet.RemoteListenerResult, error) {
+func captureHTTPListenerPayload(conn net.Conn) (summary, payload string) {
+	// Bound total bytes read from the socket and tee the exact wire bytes while
+	// ReadRequest handles Content-Length and chunked bodies. The per-connection
+	// deadline prevents a slow or stalled callback from holding the handler.
+	var raw bytes.Buffer
+	limited := io.LimitReader(io.TeeReader(conn, &raw), int64(fleet.MaxRemoteListenerPayloadBytes)+1)
+	req, err := http.ReadRequest(bufio.NewReader(limited))
+	if err != nil {
+		return "malformed HTTP request: " + err.Error(), raw.String()
+	}
+	defer req.Body.Close()
+	summary = strings.TrimSpace(req.Method + " " + req.RequestURI)
+	// Drain the parsed body through the same tee so Content-Length and chunked
+	// bodies are captured in full up to the socket read limit.
+	_, _ = io.ReadAll(io.LimitReader(req.Body, int64(fleet.MaxRemoteListenerPayloadBytes)+1))
+	return summary, raw.String()
+}
+
+func capListenerPayload(payload string) string {
+	if len(payload) <= fleet.MaxRemoteListenerPayloadBytes {
+		return payload
+	}
+	const marker = "\n...[listener payload truncated]"
+	keep := fleet.MaxRemoteListenerPayloadBytes - len(marker)
+	if keep < 0 {
+		keep = 0
+	}
+	return payload[:keep] + marker
+}
+
+func (d *Drone) listenerList(ctx context.Context, payload json.RawMessage) (fleet.RemoteListenerResult, error) {
+	var req fleet.RemoteListenerListRequest
+	if err := decodePayload(payload, &req); err != nil {
+		return fleet.RemoteListenerResult{}, err
+	}
+	taskID := strings.TrimSpace(req.TaskID)
+	if taskID == "" {
+		return fleet.RemoteListenerResult{}, fmt.Errorf("listener taskId is required")
+	}
 	d.sessMu.Lock()
 	out := make([]fleet.RemoteListenerRecord, 0, len(d.listeners))
 	for _, l := range d.listeners {
+		if l.taskID != taskID {
+			continue
+		}
 		host, portStr, _ := net.SplitHostPort(l.ln.Addr().String())
 		port := 0
 		_, _ = fmt.Sscanf(portStr, "%d", &port)
@@ -755,9 +799,18 @@ func (d *Drone) listenerClose(ctx context.Context, payload json.RawMessage) (any
 	if err := decodePayload(payload, &req); err != nil {
 		return nil, err
 	}
+	taskID := strings.TrimSpace(req.TaskID)
+	if taskID == "" {
+		return nil, fmt.Errorf("listener taskId is required")
+	}
 	d.sessMu.Lock()
 	l, ok := d.listeners[req.ListenerID]
-	delete(d.listeners, req.ListenerID)
+	if ok && l.taskID != taskID {
+		ok = false
+	}
+	if ok {
+		delete(d.listeners, req.ListenerID)
+	}
 	d.sessMu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("listener not found")
