@@ -130,6 +130,8 @@ func init() {
 	initMCPCmd()
 	initDaemonCmds()
 	initV2Cmds()
+	rootCmd.AddCommand(newDroneCommand())
+	rootCmd.AddCommand(newNodeCommand())
 }
 
 func resolveProviderAndModelFlags(provRaw, modelRaw string) (string, string) {

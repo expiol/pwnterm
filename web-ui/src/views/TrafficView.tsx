@@ -3,19 +3,24 @@ import type { Traffic } from "../types";
 import { cx, fullTime, statusTone, timeAgo } from "../lib/format";
 import { useListQuery, useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
+import { NodeBadge, NodeFilterSelect } from "../components/NodeBadge";
 import { Code, EmptyState, ErrorState, Pill, Skeleton } from "../components/ui";
 
 const join = (head?: string, body?: string) => [head || "", body || ""].filter(Boolean).join("\n\n");
 
 export function TrafficView() {
-  const { t, lang, taskMap, query, openIssue } = useWorkspace();
+  const { t, lang, board, taskMap, query, openIssue } = useWorkspace();
   const [selectedId, setSelectedId] = useState("");
+  const [runtimeFilter, setRuntimeFilter] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
 
   const qs = new URLSearchParams();
   if (query) qs.set("query", query);
+  if (runtimeFilter) qs.set("runtime_id", runtimeFilter);
   const { data, loading, error, reload } = useListQuery<{ items: Traffic[] }>(`/api/v1/traffic?${qs}`, true);
-  const items = data?.items || [];
+  const items = (data?.items || []).filter(
+    (tr) => !runtimeFilter || tr.runtimeId === runtimeFilter || tr.viaRuntimeId === runtimeFilter
+  );
 
   useEffect(() => {
     if (items.length > 0 && !items.some((x) => x.id === selectedId)) setSelectedId(items[0].id);
@@ -40,6 +45,13 @@ export function TrafficView() {
     );
 
   return (
+    <div className="view">
+      {(board?.runtimes || []).length > 1 && (
+        <div className="toolbar">
+          <NodeFilterSelect value={runtimeFilter} onChange={setRuntimeFilter} />
+          <span className="toolbar-count">{items.length}</span>
+        </div>
+      )}
     <div className={cx("split", mobileDetail && "show-detail")}>
       <div className="split-list" role="listbox" aria-label={t("请求", "Requests")}>
         {items.map((tr) => (
@@ -59,6 +71,7 @@ export function TrafficView() {
               <span className="row-sub mono">{tr.host}</span>
             </span>
             <span className="row-side">
+              <NodeBadge runtimeId={tr.runtimeId} viaRuntimeId={tr.viaRuntimeId} compact />
               <Pill tone={statusTone(tr.statusCode)} mono>
                 {tr.statusCode}
               </Pill>
@@ -85,6 +98,7 @@ export function TrafficView() {
                   {tk.issueKey}
                 </button>
               )}
+              <NodeBadge runtimeId={sel.runtimeId} viaRuntimeId={sel.viaRuntimeId} />
               <span className="faint small" title={fullTime(sel.createdAt)}>
                 {timeAgo(sel.createdAt, lang)}
               </span>
@@ -97,6 +111,7 @@ export function TrafficView() {
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 }

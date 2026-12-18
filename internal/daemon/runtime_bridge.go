@@ -136,11 +136,6 @@ func (cr *connectedRuntime) send(frame RuntimeFrame) error {
 	return cr.transport.WriteFrame(raw)
 }
 
-func (cr *connectedRuntime) call(ctx context.Context, cmd RuntimeCommand) error {
-	_, err := cr.callRaw(ctx, cmd, 15*time.Second)
-	return err
-}
-
 func (cr *connectedRuntime) callRaw(ctx context.Context, cmd RuntimeCommand, timeout time.Duration) (json.RawMessage, error) {
 	if timeout <= 0 {
 		if cmd.TimeoutMS > 0 {

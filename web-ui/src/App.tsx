@@ -13,6 +13,7 @@ import { BoardView } from "./views/BoardView";
 import { CliView } from "./views/CliView";
 import { EvidenceView } from "./views/EvidenceView";
 import { FindingsView } from "./views/FindingsView";
+import { FleetView } from "./views/FleetView";
 import { IssueDrawer } from "./views/IssueDrawer";
 import { LoginView } from "./views/LoginView";
 import { NewIssueModal } from "./views/NewIssueModal";
@@ -79,15 +80,17 @@ function Shell() {
     findings: t("漏洞", "Findings"),
     evidence: t("证据库", "Evidence vault"),
     cli: t("实时 CLI", "Live CLI"),
+    fleet: t("机群节点", "Fleet"),
     traffic: t("HTTP 流量", "HTTP traffic"),
   };
   const placeholders: Record<NavKey, string> = {
     board: t("筛选 PWN-N、标题、范围…", "Filter issues…"),
-    assets: t("搜索域名、URL、IP…", "Search assets…"),
-    findings: t("搜索漏洞…", "Search findings…"),
+    assets: t("搜索域名、URL、IP、@节点…", "Search assets…"),
+    findings: t("搜索漏洞、@节点…", "Search findings…"),
     evidence: t("搜索证据…", "Search evidence…"),
     cli: t("搜索…", "Search…"),
-    traffic: t("搜索 URL、主机…", "Search traffic…"),
+    fleet: t("搜索机器、IP、网段…", "Search machines…"),
+    traffic: t("搜索 URL、主机、@节点…", "Search traffic…"),
   };
 
   return (
@@ -126,6 +129,15 @@ function Shell() {
           {nav === "findings" && <FindingsView />}
           {nav === "evidence" && <EvidenceView />}
           {nav === "cli" && <CliView onConnect={() => setShowRuntimes(true)} />}
+          {nav === "fleet" && (
+            <FleetView
+              onConnect={() => setShowRuntimes(true)}
+              onOpenCli={(rtId) => {
+                ws.setSelectedRuntimeId(rtId);
+                go("cli");
+              }}
+            />
+          )}
           {nav === "traffic" && <TrafficView />}
           </ErrorBoundary>
         </main>

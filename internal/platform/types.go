@@ -503,10 +503,10 @@ type Activity struct {
 
 // GraphNode is one exploration-graph node.
 type GraphNode struct {
-	ID        string         `json:"id"`
-	TaskID    string         `json:"taskId"`
-	Kind      string         `json:"kind"`
-	Title     string         `json:"title"`
+	ID           string         `json:"id"`
+	TaskID       string         `json:"taskId"`
+	Kind         string         `json:"kind"`
+	Title        string         `json:"title"`
 	Status       string         `json:"status,omitempty"`
 	Payload      map[string]any `json:"payload,omitempty"`
 	RuntimeID    string         `json:"runtimeId,omitempty"`

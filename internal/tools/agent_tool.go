@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
@@ -25,10 +26,13 @@ import (
 // general-purpose agent; background/foreground and issue linkage are run
 // parameters, not agent types.
 type AgentRunRequest struct {
-	ID          string
-	Description string
-	Background  bool
-	TaskID      string
+	ID               string
+	Description      string
+	Background       bool
+	TaskID           string
+	Node             string
+	Via              string
+	EngagementTaskID string
 }
 
 // AgentRunner executes a sub-agent prompt to completion and returns the final
@@ -44,8 +48,10 @@ type AgentRunner func(ctx context.Context, run AgentRunRequest, prompt string) (
 // tracked through the tasks.Manager and return immediately with a task ID.
 type AgentTool struct {
 	*BaseTool
-	manager *tasks.Manager
-	runner  AgentRunner
+	manager      *tasks.Manager
+	runner       AgentRunner
+	fleet        fleet.FleetExecutor
+	activeTaskID func() string
 	// baseCtx bounds background sub-agent execution. It is intentionally
 	// separate from the spawning tool call's context (so a background agent is
 	// not cancelled when that call returns) but is cancelled at app/session
@@ -55,6 +61,13 @@ type AgentTool struct {
 	// bgMu serializes the background concurrency check + task spawn so two
 	// simultaneous Agent calls cannot both slip past the limit.
 	bgMu sync.Mutex
+}
+
+// SetFleet wires multi-node resolution onto the Agent delegation tool so
+// Agent(node=..., via=..., task_id=...) can fan out node-pinned workers.
+func (t *AgentTool) SetFleet(exec fleet.FleetExecutor, activeTaskID func() string) {
+	t.fleet = exec
+	t.activeTaskID = activeTaskID
 }
 
 // backgroundLimits returns the wall-clock timeout and concurrency cap for
@@ -118,6 +131,18 @@ func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
 						"type":        "boolean",
 						"description": "Set to true to run this agent in the background and return immediately with a task ID. Use for long independent research/implementation you can parallelize; continue other work and retrieve with TaskGet wait_ms when needed.",
 					},
+					"node": {
+						"type":        "string",
+						"description": "Fleet node ID, @name, or role to pin this worker's execution to.",
+					},
+					"via": {
+						"type":        "string",
+						"description": "Relay node ID or @name for outbound network traffic from this worker.",
+					},
+					"task_id": {
+						"type":        "string",
+						"description": "Optional engagement issue key (e.g. PWN-2) or task ID for parallel multi-task runs.",
+					},
 				},
 				Required: []string{"description", "prompt"},
 			},
@@ -133,6 +158,9 @@ type agentToolInput struct {
 	Description     string `json:"description"`
 	Prompt          string `json:"prompt"`
 	RunInBackground bool   `json:"run_in_background,omitempty"`
+	Node            string `json:"node,omitempty"`
+	Via             string `json:"via,omitempty"`
+	TaskID          string `json:"task_id,omitempty"`
 }
 
 // Call spawns a sub-agent and (for foreground tasks) returns its final output.
@@ -157,11 +185,70 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		}, nil
 	}
 
+	resolvedNodeID := fleet.CleanNodeRef(input.Node)
+	resolvedNodeName := resolvedNodeID
+	resolvedViaID := fleet.CleanNodeRef(input.Via)
+	if !isLocalNodeRef(resolvedNodeID) && t.fleet != nil {
+		node, ok := t.fleet.ResolveNode(ctx, resolvedNodeID)
+		if !ok {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("fleet node %q not found; inspect online nodes via configure_runtime(action='fleet', node_action='list')", resolvedNodeID),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		if node.Status != "online" && node.Status != "busy" {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("fleet node %q (%s) is currently %s", node.Name, node.ID, node.Status),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		resolvedNodeID = node.ID
+		if node.Name != "" {
+			resolvedNodeName = node.Name
+		}
+		if resolvedViaID == "" && strings.TrimSpace(node.DefaultVia) != "" {
+			resolvedViaID = strings.TrimSpace(node.DefaultVia)
+		}
+	} else if isLocalNodeRef(resolvedNodeID) {
+		resolvedNodeID = ""
+		resolvedNodeName = ""
+	}
+	if !isLocalNodeRef(resolvedViaID) && t.fleet != nil {
+		viaNode, ok := t.fleet.ResolveNode(ctx, resolvedViaID)
+		if !ok {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("relay node %q not found", resolvedViaID),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		if viaNode.Status != "online" && viaNode.Status != "busy" {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("relay node %q (%s) is currently %s", viaNode.Name, viaNode.ID, viaNode.Status),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		resolvedViaID = viaNode.ID
+	} else if isLocalNodeRef(resolvedViaID) {
+		resolvedViaID = ""
+	}
+
+	engTaskID := strings.TrimSpace(input.TaskID)
+	if engTaskID == "" && resolvedNodeID != "" && t.activeTaskID != nil {
+		engTaskID = strings.TrimSpace(t.activeTaskID())
+	}
+
 	agentPrompt := buildSubAgentPrompt(input)
+	if resolvedNodeID != "" || resolvedViaID != "" {
+		agentPrompt = buildNodePinnedPrompt(firstNonEmptyString(resolvedNodeName, "local"), firstNonEmptyString(resolvedNodeID, "local"), resolvedViaID, engTaskID, agentPrompt)
+	}
+	routeTag := formatFleetRouteTag(resolvedNodeName, resolvedViaID)
 	runRequest := AgentRunRequest{
-		ID:          utils.GeneratePrefixedID("arun_"),
-		Description: strings.TrimSpace(input.Description),
-		Background:  input.RunInBackground,
+		ID:               utils.GeneratePrefixedID("arun_"),
+		Description:      strings.TrimSpace(input.Description),
+		Background:       input.RunInBackground,
+		Node:             resolvedNodeID,
+		Via:              resolvedViaID,
+		EngagementTaskID: engTaskID,
 	}
 
 	// Background execution: track through the task manager and return the task
@@ -201,7 +288,11 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 				}
 				return "", runErr
 			}
-			return ValidateAgentOutput(result)
+			valOut, verr := ValidateAgentOutput(result)
+			if verr != nil {
+				return "", verr
+			}
+			return routeTag + valOut, nil
 		})
 		t.bgMu.Unlock()
 		if startErr != nil {
@@ -269,7 +360,7 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 			}, nil
 		}
 		return &types.ToolResult{
-			Output:    result,
+			Output:    routeTag + result,
 			ToolUseID: agentToolUseID(toolCtx),
 		}, nil
 	case <-backgroundCh:

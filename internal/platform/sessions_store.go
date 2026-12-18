@@ -10,19 +10,19 @@ import (
 
 // StoredSession mirrors runtime.SessionRecord without coupling platform to runtime.
 type StoredSession struct {
-	ID          string    `json:"id"`
-	TaskID      string    `json:"taskId"`
-	OwnerRunID  string    `json:"ownerRunId,omitempty"`
-	Backend     string    `json:"backend"`
-	TargetScope string    `json:"targetScope"`
-	Name        string    `json:"name"`
-	Purpose     string    `json:"purpose,omitempty"`
-	Command     string    `json:"command"`
-	TmuxSession string    `json:"tmuxSession,omitempty"`
-	PID         int       `json:"pid,omitempty"`
-	PGID        int       `json:"pgid,omitempty"`
-	Rows        int       `json:"rows"`
-	Cols        int       `json:"cols"`
+	ID           string    `json:"id"`
+	TaskID       string    `json:"taskId"`
+	OwnerRunID   string    `json:"ownerRunId,omitempty"`
+	Backend      string    `json:"backend"`
+	TargetScope  string    `json:"targetScope"`
+	Name         string    `json:"name"`
+	Purpose      string    `json:"purpose,omitempty"`
+	Command      string    `json:"command"`
+	TmuxSession  string    `json:"tmuxSession,omitempty"`
+	PID          int       `json:"pid,omitempty"`
+	PGID         int       `json:"pgid,omitempty"`
+	Rows         int       `json:"rows"`
+	Cols         int       `json:"cols"`
 	Status       string    `json:"status"`
 	ExitCode     int       `json:"exitCode"`
 	LastSeq      int64     `json:"lastSeq"`
@@ -48,14 +48,14 @@ type StoredSessionChunk struct {
 
 // StoredListener stores one async callback/tunnel listener (`listeners`).
 type StoredListener struct {
-	ID         string    `json:"id"`
-	TaskID     string    `json:"taskId"`
-	RunID      string    `json:"runId,omitempty"`
-	SessionID  string    `json:"sessionId,omitempty"`
-	Protocol   string    `json:"protocol"`
-	BindAddr   string    `json:"bindAddr"`
-	Port       int       `json:"port"`
-	PID        int       `json:"pid,omitempty"`
+	ID           string    `json:"id"`
+	TaskID       string    `json:"taskId"`
+	RunID        string    `json:"runId,omitempty"`
+	SessionID    string    `json:"sessionId,omitempty"`
+	Protocol     string    `json:"protocol"`
+	BindAddr     string    `json:"bindAddr"`
+	Port         int       `json:"port"`
+	PID          int       `json:"pid,omitempty"`
 	Status       string    `json:"status"`
 	EventsJSON   string    `json:"eventsJson,omitempty"`
 	RuntimeID    string    `json:"runtimeId,omitempty"`

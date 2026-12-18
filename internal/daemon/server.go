@@ -880,6 +880,8 @@ func (s *Server) handleBoard(w http.ResponseWriter, r *http.Request) {
 			Model:        snap.Model,
 			Status:       status,
 			ActiveTaskID: snap.ActiveTaskID,
+			Role:         fleet.RoleBrain,
+			Transport:    fleet.TransportLocal,
 			LastSeenAt:   time.Now(),
 		}
 		found := false
@@ -1315,11 +1317,12 @@ func (s *Server) handleFindings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items, err := store.ListFindings(r.Context(), platform.FindingFilter{
-		TaskID:   taskRef,
-		Severity: r.URL.Query().Get("severity"),
-		Status:   r.URL.Query().Get("status"),
-		Query:    r.URL.Query().Get("query"),
-		Limit:    300,
+		TaskID:    taskRef,
+		RuntimeID: r.URL.Query().Get("runtime_id"),
+		Severity:  r.URL.Query().Get("severity"),
+		Status:    r.URL.Query().Get("status"),
+		Query:     r.URL.Query().Get("query"),
+		Limit:     300,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -1427,10 +1430,11 @@ func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items, err := s.cfg.Platform.Store().ListTraffic(r.Context(), platform.TrafficFilter{
-		TaskID: taskRef,
-		Host:   r.URL.Query().Get("host"),
-		Query:  r.URL.Query().Get("query"),
-		Limit:  150,
+		TaskID:    taskRef,
+		RuntimeID: r.URL.Query().Get("runtime_id"),
+		Host:      r.URL.Query().Get("host"),
+		Query:     r.URL.Query().Get("query"),
+		Limit:     150,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -1560,6 +1564,21 @@ func (s *Server) sendPromptToCLI(ctx context.Context, runtimeID, taskRef, prompt
 	if s.isLocalLiveRuntime(runtimeID) {
 		_, err := s.cfg.LiveController.SubmitPrompt(ctx, taskRef, promptText)
 		return err
+	}
+	if s.runtimeHub != nil && s.cfg.LiveController != nil {
+		// Stateless zero-key `pwnterm drone` nodes carry no LLM credentials (`Model == ""`).
+		// When selected in the Web UI, route natural-language prompts through the
+		// Coordinator Brain pinned to `@node` so the Coordinator's LLM executes tools on that Drone.
+		if cr, rerr := s.runtimeHub.resolveConnected(runtimeID); rerr == nil && cr != nil {
+			cr.mu.RLock()
+			node := cr.node
+			cr.mu.RUnlock()
+			if strings.TrimSpace(node.Model) == "" {
+				pinnedPrompt := fmt.Sprintf("[Target Fleet Node: @%s (id=%s)] %s", firstStr(node.Name, node.ID), node.ID, promptText)
+				_, err := s.cfg.LiveController.SubmitPrompt(ctx, taskRef, pinnedPrompt)
+				return err
+			}
+		}
 	}
 	if s.runtimeHub != nil {
 		return s.runtimeHub.DispatchCommand(ctx, runtimeID, RuntimeCommand{

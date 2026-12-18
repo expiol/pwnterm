@@ -35,6 +35,10 @@ const (
 // objective/criteria management with hard evidence gates, evidence registration,
 // recon JSON/XML ingestion, directed attack paths and durable memory notes.
 func NewWorldV2Tools(store *platform.Store, activeTaskID func() string, confirmRoE func(ctx context.Context, draft platform.RoEVersion) (bool, error)) []types.Tool {
+	return NewWorldV2ToolsWithProvenance(store, activeTaskID, confirmRoE, "", "")
+}
+
+func NewWorldV2ToolsWithProvenance(store *platform.Store, activeTaskID func() string, confirmRoE func(ctx context.Context, draft platform.RoEVersion) (bool, error), pinnedNode, pinnedVia string) []types.Tool {
 	if store == nil {
 		return nil
 	}
@@ -52,7 +56,7 @@ func NewWorldV2Tools(store *platform.Store, activeTaskID func() string, confirmR
 		&recordEvidenceTool{
 			BaseTool: newPlatformBase(toolRecordEvidence,
 				"Record a formal evidence item from a key text slice, an HTTP traffic_id, or a cold artifact_id. Returns evidence_id and SHA-256.", recordEvidenceSchema()),
-			store: store, activeTaskID: activeTaskID,
+			store: store, activeTaskID: activeTaskID, pinnedNode: pinnedNode, pinnedVia: pinnedVia,
 		},
 		&syncReconTool{
 			BaseTool: newPlatformBase(toolSyncRecon,
@@ -193,6 +197,8 @@ func recordEvidenceSchema() map[string]any {
 			"artifact_id": map[string]any{"type": "string", "description": "cold artifact id to bind as evidence"},
 			"session_id":  map[string]any{"type": "string"},
 			"finding_id":  map[string]any{"type": "string"},
+			"node":        map[string]any{"type": "string", "description": "optional fleet node provenance"},
+			"via":         map[string]any{"type": "string", "description": "optional relay node provenance"},
 		},
 	}
 }
@@ -609,6 +615,8 @@ type recordEvidenceTool struct {
 	*BaseTool
 	store        *platform.Store
 	activeTaskID func() string
+	pinnedNode   string
+	pinnedVia    string
 }
 
 func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
@@ -623,6 +631,8 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 		ArtifactID string `json:"artifact_id"`
 		SessionID  string `json:"session_id"`
 		FindingID  string `json:"finding_id"`
+		Node       string `json:"node,omitempty"`
+		Via        string `json:"via,omitempty"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -664,19 +674,22 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 		if sourceTool == "" {
 			sourceTool = art.ToolName
 		}
+		rtNode, rtVia := effectiveNodeAndVia(in.Node, in.Via, firstNonEmptyString(art.RuntimeID, t.pinnedNode), firstNonEmptyString(art.ViaRuntimeID, t.pinnedVia))
 		ev, err := t.store.AddEvidence(ctx, platform.Evidence{
-			TaskID:     taskID,
-			ArtifactID: art.ID,
-			BlobRef:    art.SHA256,
-			Kind:       kind,
-			Title:      title,
-			SHA256:     art.SHA256,
-			Size:       art.ByteSize,
-			SourceTool: sourceTool,
-			Host:       strings.TrimSpace(in.Host),
-			SessionID:  strings.TrimSpace(in.SessionID),
-			FindingID:  strings.TrimSpace(in.FindingID),
-			Trust:      platform.TrustTarget,
+			TaskID:       taskID,
+			ArtifactID:   art.ID,
+			BlobRef:      art.SHA256,
+			Kind:         kind,
+			Title:        title,
+			SHA256:       art.SHA256,
+			Size:         art.ByteSize,
+			SourceTool:   sourceTool,
+			Host:         strings.TrimSpace(in.Host),
+			SessionID:    strings.TrimSpace(in.SessionID),
+			FindingID:    strings.TrimSpace(in.FindingID),
+			Trust:        platform.TrustTarget,
+			RuntimeID:    rtNode,
+			ViaRuntimeID: rtVia,
 		})
 		if err != nil {
 			return nil, err
@@ -750,16 +763,29 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 			}, nil
 		}
 	}
+	rtNode, rtVia := effectiveNodeAndVia(in.Node, in.Via, t.pinnedNode, t.pinnedVia)
+	if strings.TrimSpace(in.TrafficID) != "" {
+		if tr, terr := t.store.GetTraffic(ctx, strings.TrimSpace(in.TrafficID)); terr == nil {
+			if rtNode == "" {
+				rtNode = tr.RuntimeID
+			}
+			if rtVia == "" {
+				rtVia = tr.ViaRuntimeID
+			}
+		}
+	}
 	ev, err := t.store.AddEvidence(ctx, platform.Evidence{
-		TaskID:     taskID,
-		Kind:       kind,
-		Title:      title,
-		Content:    content,
-		SourceTool: sourceTool,
-		Host:       host,
-		SessionID:  strings.TrimSpace(in.SessionID),
-		FindingID:  strings.TrimSpace(in.FindingID),
-		Trust:      platform.TrustTarget,
+		TaskID:       taskID,
+		Kind:         kind,
+		Title:        title,
+		Content:      content,
+		SourceTool:   sourceTool,
+		Host:         host,
+		SessionID:    strings.TrimSpace(in.SessionID),
+		RuntimeID:    rtNode,
+		ViaRuntimeID: rtVia,
+		FindingID:    strings.TrimSpace(in.FindingID),
+		Trust:        platform.TrustTarget,
 	})
 	if err != nil {
 		return nil, err

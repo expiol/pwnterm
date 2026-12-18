@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
 )
@@ -52,6 +53,12 @@ func newHTTPRequestTool(set *platformToolset) *httpRequestTool {
 			"follow_redirects": map[string]any{
 				"type": "boolean", "description": "follow 3xx redirects (default false so Location stays visible)",
 			},
+			"node": map[string]any{
+				"type": "string", "description": "optional fleet node ID, @name, or role to send this HTTP request from",
+			},
+			"via": map[string]any{
+				"type": "string", "description": "optional relay/gateway node ID or @name to tunnel this HTTP request through",
+			},
 		},
 		"required": []string{"url"},
 	}
@@ -69,6 +76,8 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		TimeoutSeconds  int               `json:"timeout_seconds"`
 		Insecure        *bool             `json:"insecure"`
 		FollowRedirects bool              `json:"follow_redirects"`
+		Node            string            `json:"node,omitempty"`
+		Via             string            `json:"via,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -102,6 +111,110 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
+	targetNode, targetVia := effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
+
+	// Remote node execution path via FleetExecutor.
+	if targetNode != "" {
+		if t.set.fleet == nil {
+			return nil, fmt.Errorf("fleet node %q requested, but no fleet coordinator is active", targetNode)
+		}
+		roeHash := ""
+		if roe, rerr := t.set.service.Store().GetActiveRoE(ctx, taskID); rerr == nil {
+			roeHash = roe.Hash
+		}
+		remoteResp, rerr := t.set.fleet.HTTPRequestOnNode(ctx, targetNode, targetVia, fleet.RemoteHTTPRequest{
+			TaskID:          taskID,
+			Method:          method,
+			URL:             rawURL,
+			Headers:         input.Headers,
+			Body:            input.Body,
+			FollowRedirects: input.FollowRedirects,
+			MaxBytes:        maxHTTPResponseBytes,
+			TimeoutSec:      int(timeout.Seconds()),
+			ViaRuntimeID:    targetVia,
+			RoEHash:         roeHash,
+		})
+		if rerr != nil {
+			_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+				TaskID: taskID, Kind: platform.ActivityError, Title: "HTTP 请求失败",
+				Detail: method + " " + platform.RedactURL(rawURL) + " (@" + targetNode + ") — " + rerr.Error(),
+			})
+			return nil, fmt.Errorf("remote request failed on %s: %w", targetNode, rerr)
+		}
+		recRuntimeID := firstNonEmptyString(remoteResp.RuntimeID, targetNode)
+		recViaID := firstNonEmptyString(remoteResp.ViaRuntimeID, targetVia)
+		respHdrText := remoteResp.RawRespHeaders
+		if respHdrText == "" && len(remoteResp.ResponseHeaders) > 0 {
+			respHdrText = mapToHeaderText(platform.RedactHeadersMap(remoteResp.ResponseHeaders))
+		}
+		body := remoteResp.Body
+		if remoteResp.Truncated && !strings.HasSuffix(body, "...[truncated]") {
+			body += "\n...[truncated]"
+		}
+		traffic, terr := t.set.service.Store().AddTraffic(ctx, platform.Traffic{
+			TaskID:          taskID,
+			Method:          method,
+			URL:             rawURL,
+			Host:            parsed.Host,
+			Path:            parsed.Path,
+			StatusCode:      remoteResp.StatusCode,
+			RequestHeaders:  mapToHeaderText(platform.RedactHeadersMap(input.Headers)),
+			RequestBody:     input.Body,
+			ResponseHeaders: respHdrText,
+			ResponseBody:    body,
+			DurationMS:      remoteResp.DurationMS,
+			Source:          "tool",
+			RuntimeID:       recRuntimeID,
+			ViaRuntimeID:    recViaID,
+		})
+		if terr == nil {
+			_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
+				TaskID: taskID, Kind: platform.ActivityTool, Title: "HTTP " + method + " " + parsed.Host,
+				Detail: fmt.Sprintf("%d · %dms · @%s", remoteResp.StatusCode, remoteResp.DurationMS, recRuntimeID),
+				Payload: map[string]any{
+					"trafficId":    traffic.ID,
+					"url":          platform.RedactURL(rawURL),
+					"status":       remoteResp.StatusCode,
+					"runtimeId":    recRuntimeID,
+					"viaRuntimeId": recViaID,
+				},
+			})
+		}
+		var out strings.Builder
+		out.WriteString(formatFleetRouteTag(recRuntimeID, recViaID))
+		statusText := remoteResp.Status
+		if statusText == "" {
+			statusText = http.StatusText(remoteResp.StatusCode)
+		}
+		fmt.Fprintf(&out, "HTTP %d %s (%d ms) [traffic_id=%s]\n", remoteResp.StatusCode, statusText, remoteResp.DurationMS, traffic.ID)
+		if len(remoteResp.ResponseHeaders) > 0 {
+			keys := make([]string, 0, len(remoteResp.ResponseHeaders))
+			for k := range remoteResp.ResponseHeaders {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				fmt.Fprintf(&out, "%s: %s\n", k, platform.RedactHeaderValue(k, remoteResp.ResponseHeaders[k]))
+			}
+		} else if respHdrText != "" {
+			out.WriteString(strings.TrimRight(respHdrText, "\n") + "\n")
+		}
+		out.WriteString("\n")
+		out.WriteString(clipString(body, maxHTTPOutputChars))
+		return &types.ToolResult{Output: out.String(), ToolUseID: toolCtx.ToolUseId}, nil
+	}
+
+	resolvedLocalVia := ""
+	if targetVia != "" {
+		if t.set.fleet == nil {
+			return nil, fmt.Errorf("relay node %q requested, but no fleet coordinator is active", targetVia)
+		}
+		if vNode, ok := t.set.fleet.ResolveNode(ctx, targetVia); ok {
+			resolvedLocalVia = vNode.ID
+		} else {
+			resolvedLocalVia = targetVia
+		}
+	}
 	insecure := true
 	if input.Insecure != nil {
 		insecure = *input.Insecure
@@ -125,6 +238,9 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 			ForceAttemptHTTP2: true,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: insecure},
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				if resolvedLocalVia != "" && t.set.fleet != nil {
+					return t.set.fleet.DialViaNode(dialCtx, resolvedLocalVia, taskID, rawURL, addr)
+				}
 				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
 					return conn, pErr
 				}
@@ -206,16 +322,22 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		ResponseBody:    body,
 		DurationMS:      elapsed,
 		Source:          "tool",
+		ViaRuntimeID:    resolvedLocalVia,
 	})
 	if terr == nil {
+		payload := map[string]any{"trafficId": traffic.ID, "url": platform.RedactURL(rawURL), "status": response.StatusCode}
+		if resolvedLocalVia != "" {
+			payload["viaRuntimeId"] = resolvedLocalVia
+		}
 		_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
 			TaskID: taskID, Kind: platform.ActivityTool, Title: "HTTP " + method + " " + parsed.Host,
 			Detail:  fmt.Sprintf("%d · %dms", response.StatusCode, elapsed),
-			Payload: map[string]any{"trafficId": traffic.ID, "url": platform.RedactURL(rawURL), "status": response.StatusCode},
+			Payload: payload,
 		})
 	}
 
 	var out strings.Builder
+	out.WriteString(formatFleetRouteTag("", resolvedLocalVia))
 	fmt.Fprintf(&out, "HTTP %d %s (%d ms)\n", response.StatusCode, http.StatusText(response.StatusCode), elapsed)
 	keys := make([]string, 0, len(response.Header))
 	for key := range response.Header {
