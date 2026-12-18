@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/runtime"
 	"github.com/expiol/pwnterm/internal/sanitize"
 	"github.com/expiol/pwnterm/internal/types"
@@ -30,26 +31,30 @@ const (
 // surface. Every operation is strictly scoped to the active task ID supplied
 // by activeTaskID; an empty/unbound task is rejected.
 func NewSessionV2Tools(mgr *runtime.SessionManager, activeTaskID func() string) []types.Tool {
+	return NewSessionV2ToolsWithFleet(mgr, activeTaskID, nil, "", "")
+}
+
+func NewSessionV2ToolsWithFleet(mgr *runtime.SessionManager, activeTaskID func() string, fleetExec fleet.FleetExecutor, pinnedNode, pinnedVia string) []types.Tool {
 	return []types.Tool{
 		&sessionOpenV2Tool{
 			BaseTool: newPlatformBase(toolSessionOpen,
-				"Open a persistent interactive session (pipe/pty/tmux) for the current task. Supports backend, target_scope, rows and cols for PTY/tmux.", sessionOpenV2Schema()),
-			mgr: mgr, activeTaskID: activeTaskID,
+				"Open a persistent interactive session (pipe/pty/tmux) for the current task locally or on a fleet `node`.", sessionOpenV2Schema()),
+			mgr: mgr, activeTaskID: activeTaskID, fleet: fleetExec, pinnedNode: pinnedNode, pinnedVia: pinnedVia,
 		},
 		&sessionSendV2Tool{
 			BaseTool: newPlatformBase(toolSessionSend,
 				"Send input to a persistent session and, in a single call, wait and return the incremental output (wrapped in an <untrusted_target_data> fence) plus the new monotonic cursor.", sessionSendV2Schema()),
-			mgr: mgr, activeTaskID: activeTaskID,
+			mgr: mgr, activeTaskID: activeTaskID, fleet: fleetExec,
 		},
 		&sessionReadV2Tool{
 			BaseTool: newPlatformBase(toolSessionRead,
 				"Read incremental output chunks after cursor from a persistent session, optionally waiting for new output.", sessionReadV2Schema()),
-			mgr: mgr, activeTaskID: activeTaskID,
+			mgr: mgr, activeTaskID: activeTaskID, fleet: fleetExec,
 		},
 		&sessionResizeV2Tool{
 			BaseTool: newPlatformBase(toolSessionResize,
 				"Resize the terminal geometry of a PTY or tmux-backed session.", sessionResizeV2Schema()),
-			mgr: mgr, activeTaskID: activeTaskID,
+			mgr: mgr, activeTaskID: activeTaskID, fleet: fleetExec,
 		},
 		&sessionListV2Tool{
 			BaseTool: newReadOnlyPlatformBase(toolSessionList,
@@ -59,7 +64,7 @@ func NewSessionV2Tools(mgr *runtime.SessionManager, activeTaskID func() string) 
 		&sessionCloseV2Tool{
 			BaseTool: newPlatformBase(toolSessionClose,
 				"Terminate and close a persistent session owned by the current task.", sessionCloseSchema()),
-			mgr: mgr, activeTaskID: activeTaskID,
+			mgr: mgr, activeTaskID: activeTaskID, fleet: fleetExec,
 		},
 		&sessionAttachInfoV2Tool{
 			BaseTool: newReadOnlyPlatformBase(toolSessionAttachInfo,
@@ -68,18 +73,18 @@ func NewSessionV2Tools(mgr *runtime.SessionManager, activeTaskID func() string) 
 		},
 		&listenerOpenV2Tool{
 			BaseTool: newPlatformBase(toolListenerOpen,
-				"Open an async loopback TCP listener (for callbacks/reverse shells) owned by the current task.", listenerOpenSchema()),
-			mgr: mgr, activeTaskID: activeTaskID,
+				"Open an async callback TCP/HTTP listener owned by the current task locally (loopback) or on a remote OOB `node`.", listenerOpenSchema()),
+			mgr: mgr, activeTaskID: activeTaskID, fleet: fleetExec, pinnedNode: pinnedNode,
 		},
 		&listenerListV2Tool{
 			BaseTool: newReadOnlyPlatformBase(toolListenerList,
-				"List active async listeners owned by the current task.", map[string]any{"type": "object", "properties": map[string]any{}}),
-			mgr: mgr, activeTaskID: activeTaskID,
+				"List active async listeners owned by the current task (optionally on a remote `node`).", listenerListSchema()),
+			mgr: mgr, activeTaskID: activeTaskID, fleet: fleetExec, pinnedNode: pinnedNode,
 		},
 		&listenerCloseV2Tool{
 			BaseTool: newPlatformBase(toolListenerClose,
 				"Close an async listener and any sessions accepted through it.", listenerCloseSchema()),
-			mgr: mgr, activeTaskID: activeTaskID,
+			mgr: mgr, activeTaskID: activeTaskID, fleet: fleetExec,
 		},
 	}
 }
@@ -133,6 +138,8 @@ func sessionOpenV2Schema() map[string]any {
 			"target_scope": map[string]any{"type": "string", "enum": []string{"local", "remote_target"}, "description": "scope marker (default local)"},
 			"rows":         map[string]any{"type": "integer", "description": "terminal rows (default 24)"},
 			"cols":         map[string]any{"type": "integer", "description": "terminal columns (default 80)"},
+			"node":         map[string]any{"type": "string", "description": "optional fleet node ID, @name, or role to open the session on"},
+			"via":          map[string]any{"type": "string", "description": "optional relay/gateway node ID or @name for outbound traffic"},
 		},
 	}
 }
@@ -189,9 +196,19 @@ func listenerOpenSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"protocol":  map[string]any{"type": "string", "enum": []string{"tcp"}, "description": "listener protocol (default tcp)"},
-			"bind_addr": map[string]any{"type": "string", "description": "bind host/address (default 127.0.0.1; loopback only)"},
+			"protocol":  map[string]any{"type": "string", "enum": []string{"tcp", "http"}, "description": "listener protocol (default tcp; http supported on remote OOB nodes)"},
+			"bind_addr": map[string]any{"type": "string", "description": "bind host/address (default 127.0.0.1 locally; 0.0.0.0 allowed on remote OOB nodes)"},
 			"port":      map[string]any{"type": "integer", "description": "port (0 = ephemeral)"},
+			"node":      map[string]any{"type": "string", "description": "optional remote OOB fleet node ID, @name, or role"},
+		},
+	}
+}
+
+func listenerListSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"node": map[string]any{"type": "string", "description": "optional remote OOB fleet node ID, @name, or role"},
 		},
 	}
 }
@@ -213,6 +230,9 @@ type sessionOpenV2Tool struct {
 	*BaseTool
 	mgr          *runtime.SessionManager
 	activeTaskID func() string
+	fleet        fleet.FleetExecutor
+	pinnedNode   string
+	pinnedVia    string
 }
 
 func (t *sessionOpenV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
@@ -225,17 +245,44 @@ func (t *sessionOpenV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 		TargetScope string `json:"target_scope"`
 		Rows        int    `json:"rows"`
 		Cols        int    `json:"cols"`
+		Node        string `json:"node,omitempty"`
+		Via         string `json:"via,omitempty"`
 	}
 	_ = json.Unmarshal(args, &in)
-	if err := sessionV2Manager(t.mgr); err != nil {
-		return nil, err
-	}
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
 		return nil, err
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	targetNode, targetVia := effectiveNodeAndVia(in.Node, in.Via, t.pinnedNode, t.pinnedVia)
+	if targetNode != "" {
+		if t.fleet == nil {
+			return nil, fmt.Errorf("fleet node %q requested, but no fleet coordinator is active", targetNode)
+		}
+		res, rerr := t.fleet.OpenRemoteSession(ctx, targetNode, targetVia, fleet.RemoteSessionOpenRequest{
+			TaskID:       taskID,
+			Name:         in.Name,
+			Purpose:      in.Purpose,
+			Command:      in.Command,
+			Backend:      in.Backend,
+			Rows:         in.Rows,
+			Cols:         in.Cols,
+			ViaRuntimeID: targetVia,
+		})
+		if rerr != nil {
+			return nil, rerr
+		}
+		rtID := firstNonEmptyString(res.RuntimeID, targetNode)
+		scopedID := encodeRemoteScopedID(rtID, res.Session.ID)
+		out := fmt.Sprintf("%sSession opened: id=%s session_id=%s node=%s name=%q backend=%s status=%s cursor=%d rows=%d cols=%d",
+			formatFleetRouteTag(rtID, firstNonEmptyString(res.ViaRuntimeID, targetVia)),
+			scopedID, scopedID, rtID, res.Session.Name, res.Session.Backend, res.Session.Status, res.LastSeq, res.Session.Rows, res.Session.Cols)
+		return &types.ToolResult{Output: out, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+	}
+	if err := sessionV2Manager(t.mgr); err != nil {
+		return nil, err
 	}
 	cwd := strings.TrimSpace(in.Cwd)
 	if cwd == "" && toolCtx != nil {
@@ -268,6 +315,7 @@ type sessionSendV2Tool struct {
 	*BaseTool
 	mgr          *runtime.SessionManager
 	activeTaskID func() string
+	fleet        fleet.FleetExecutor
 }
 
 func (t *sessionSendV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
@@ -283,9 +331,6 @@ func (t *sessionSendV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	}
 	if strings.TrimSpace(in.SessionID) == "" {
 		return nil, fmt.Errorf("session_id is required")
-	}
-	if err := sessionV2Manager(t.mgr); err != nil {
-		return nil, err
 	}
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
@@ -315,6 +360,27 @@ func (t *sessionSendV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if rtID, remoteSesID, isRemote := decodeRemoteScopedID(in.SessionID); isRemote && t.fleet != nil {
+		res, rerr := t.fleet.SendRemoteSession(ctx, rtID, fleet.RemoteSessionSendRequest{
+			SessionID: remoteSesID,
+			Input:     in.Input,
+			AppendNL:  appendEnter,
+			WaitMS:    waitMS,
+		})
+		if rerr != nil {
+			return nil, rerr
+		}
+		scopedID := encodeRemoteScopedID(rtID, remoteSesID)
+		text := truncateOutputBytes(res.Output, readLimit)
+		fenced := wrapSessionOutput(scopedID, text)
+		running := res.Session.Status == "running"
+		out := fmt.Sprintf("%s[session_id=%s id=%s status=%s running=%v exit_code=%d cursor=%d next_seq=%d]\n%s",
+			formatFleetRouteTag(rtID, res.ViaRuntimeID), scopedID, scopedID, res.Session.Status, running, res.Session.ExitCode, res.LastSeq, res.LastSeq, fenced)
+		return &types.ToolResult{Output: out, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+	}
+	if err := sessionV2Manager(t.mgr); err != nil {
+		return nil, err
+	}
 	res, err := t.mgr.Send(ctx, taskID, in.SessionID, in.Input, appendEnter, time.Duration(waitMS)*time.Millisecond, 256)
 	if err != nil {
 		return nil, err
@@ -330,6 +396,7 @@ type sessionReadV2Tool struct {
 	*BaseTool
 	mgr          *runtime.SessionManager
 	activeTaskID func() string
+	fleet        fleet.FleetExecutor
 }
 
 func (t *sessionReadV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
@@ -344,9 +411,6 @@ func (t *sessionReadV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	}
 	if strings.TrimSpace(in.SessionID) == "" {
 		return nil, fmt.Errorf("session_id is required")
-	}
-	if err := sessionV2Manager(t.mgr); err != nil {
-		return nil, err
 	}
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
@@ -372,6 +436,25 @@ func (t *sessionReadV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if rtID, remoteSesID, isRemote := decodeRemoteScopedID(in.SessionID); isRemote && t.fleet != nil {
+		res, rerr := t.fleet.ReadRemoteSession(ctx, rtID, fleet.RemoteSessionReadRequest{
+			SessionID: remoteSesID,
+			AfterSeq:  in.Cursor,
+			WaitMS:    waitMS,
+		})
+		if rerr != nil {
+			return nil, rerr
+		}
+		scopedID := encodeRemoteScopedID(rtID, remoteSesID)
+		fenced := wrapSessionOutput(scopedID, res.Output)
+		running := res.Session.Status == "running"
+		out := fmt.Sprintf("%s[session_id=%s id=%s status=%s running=%v exit_code=%d cursor=%d next_seq=%d]\n%s",
+			formatFleetRouteTag(rtID, res.ViaRuntimeID), scopedID, scopedID, res.Session.Status, running, res.Session.ExitCode, res.LastSeq, res.LastSeq, fenced)
+		return &types.ToolResult{Output: out, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+	}
+	if err := sessionV2Manager(t.mgr); err != nil {
+		return nil, err
+	}
 	res, err := t.mgr.Read(ctx, taskID, in.SessionID, in.Cursor, limit, time.Duration(waitMS)*time.Millisecond)
 	if err != nil {
 		return nil, err
@@ -386,9 +469,10 @@ type sessionResizeV2Tool struct {
 	*BaseTool
 	mgr          *runtime.SessionManager
 	activeTaskID func() string
+	fleet        fleet.FleetExecutor
 }
 
-func (t *sessionResizeV2Tool) Call(_ context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
+func (t *sessionResizeV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
 		SessionID string `json:"session_id"`
 		Rows      int    `json:"rows"`
@@ -403,11 +487,23 @@ func (t *sessionResizeV2Tool) Call(_ context.Context, args json.RawMessage, tool
 	if in.Rows <= 0 || in.Cols <= 0 {
 		return nil, fmt.Errorf("rows and cols must be positive")
 	}
-	if err := sessionV2Manager(t.mgr); err != nil {
-		return nil, err
-	}
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
+		return nil, err
+	}
+	if rtID, remoteSesID, isRemote := decodeRemoteScopedID(in.SessionID); isRemote && t.fleet != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := t.fleet.ResizeRemoteSession(ctx, rtID, fleet.RemoteSessionResizeRequest{SessionID: remoteSesID, Rows: in.Rows, Cols: in.Cols}); err != nil {
+			return nil, err
+		}
+		return &types.ToolResult{
+			Output:    fmt.Sprintf("Session resized: session_id=%s id=%s rows=%d cols=%d", in.SessionID, in.SessionID, in.Rows, in.Cols),
+			ToolUseID: toolUseIDFromContext(toolCtx),
+		}, nil
+	}
+	if err := sessionV2Manager(t.mgr); err != nil {
 		return nil, err
 	}
 	if err := t.mgr.Resize(taskID, in.SessionID, in.Rows, in.Cols); err != nil {
@@ -450,9 +546,10 @@ type sessionCloseV2Tool struct {
 	*BaseTool
 	mgr          *runtime.SessionManager
 	activeTaskID func() string
+	fleet        fleet.FleetExecutor
 }
 
-func (t *sessionCloseV2Tool) Call(_ context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
+func (t *sessionCloseV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
 		SessionID string `json:"session_id"`
 	}
@@ -462,11 +559,23 @@ func (t *sessionCloseV2Tool) Call(_ context.Context, args json.RawMessage, toolC
 	if strings.TrimSpace(in.SessionID) == "" {
 		return nil, fmt.Errorf("session_id is required")
 	}
-	if err := sessionV2Manager(t.mgr); err != nil {
-		return nil, err
-	}
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
+		return nil, err
+	}
+	if rtID, remoteSesID, isRemote := decodeRemoteScopedID(in.SessionID); isRemote && t.fleet != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, err := t.fleet.CloseRemoteSession(ctx, rtID, remoteSesID); err != nil {
+			return nil, err
+		}
+		return &types.ToolResult{
+			Output:    fmt.Sprintf("Session closed: session_id=%s id=%s", in.SessionID, in.SessionID),
+			ToolUseID: toolUseIDFromContext(toolCtx),
+		}, nil
+	}
+	if err := sessionV2Manager(t.mgr); err != nil {
 		return nil, err
 	}
 	if err := t.mgr.Close(taskID, in.SessionID); err != nil {
@@ -528,6 +637,8 @@ type listenerOpenV2Tool struct {
 	*BaseTool
 	mgr          *runtime.SessionManager
 	activeTaskID func() string
+	fleet        fleet.FleetExecutor
+	pinnedNode   string
 }
 
 func (t *listenerOpenV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
@@ -535,11 +646,9 @@ func (t *listenerOpenV2Tool) Call(ctx context.Context, args json.RawMessage, too
 		Protocol string `json:"protocol"`
 		BindAddr string `json:"bind_addr"`
 		Port     int    `json:"port"`
+		Node     string `json:"node,omitempty"`
 	}
 	_ = json.Unmarshal(args, &in)
-	if err := sessionV2Manager(t.mgr); err != nil {
-		return nil, err
-	}
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
 		return nil, err
@@ -548,12 +657,41 @@ func (t *listenerOpenV2Tool) Call(ctx context.Context, args json.RawMessage, too
 	if protocol == "" {
 		protocol = "tcp"
 	}
+	if in.Port < 0 || in.Port > 65535 {
+		return nil, fmt.Errorf("invalid listener port %d", in.Port)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	targetNode, _ := effectiveNodeAndVia(in.Node, "", t.pinnedNode, "")
+	if targetNode != "" {
+		if t.fleet == nil {
+			return nil, fmt.Errorf("fleet node %q requested, but no fleet coordinator is active", targetNode)
+		}
+		res, rerr := t.fleet.OpenRemoteListener(ctx, targetNode, fleet.RemoteListenerOpenRequest{
+			TaskID:   taskID,
+			Protocol: protocol,
+			BindAddr: strings.TrimSpace(in.BindAddr),
+			Port:     in.Port,
+		})
+		if rerr != nil {
+			return nil, rerr
+		}
+		rtID := firstNonEmptyString(res.RuntimeID, targetNode)
+		if res.Listener == nil {
+			return nil, fmt.Errorf("remote node %s returned empty listener metadata", rtID)
+		}
+		scopedID := encodeRemoteScopedID(rtID, res.Listener.ID)
+		out := fmt.Sprintf("%sListener opened: listener_id=%s id=%s node=%s protocol=%s bind_addr=%s port=%d status=%s",
+			formatFleetRouteTag(rtID, ""), scopedID, scopedID, rtID, res.Listener.Protocol, res.Listener.BindAddr, res.Listener.Port, res.Listener.Status)
+		return &types.ToolResult{Output: out, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+	}
+	if err := sessionV2Manager(t.mgr); err != nil {
+		return nil, err
+	}
 	bindAddr := strings.TrimSpace(in.BindAddr)
 	if bindAddr == "" {
 		bindAddr = "127.0.0.1"
-	}
-	if in.Port < 0 || in.Port > 65535 {
-		return nil, fmt.Errorf("invalid listener port %d", in.Port)
 	}
 	host := bindAddr
 	if h, _, splitErr := net.SplitHostPort(bindAddr); splitErr == nil {
@@ -586,14 +724,49 @@ type listenerListV2Tool struct {
 	*BaseTool
 	mgr          *runtime.SessionManager
 	activeTaskID func() string
+	fleet        fleet.FleetExecutor
+	pinnedNode   string
 }
 
-func (t *listenerListV2Tool) Call(_ context.Context, _ json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
-	if err := sessionV2Manager(t.mgr); err != nil {
-		return nil, err
+func (t *listenerListV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
+	var in struct {
+		Node string `json:"node,omitempty"`
 	}
+	_ = json.Unmarshal(args, &in)
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
+		return nil, err
+	}
+	targetNode, _ := effectiveNodeAndVia(in.Node, "", t.pinnedNode, "")
+	if targetNode != "" {
+		if t.fleet == nil {
+			return nil, fmt.Errorf("fleet node %q requested, but no fleet coordinator is active", targetNode)
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		res, rerr := t.fleet.ListRemoteListeners(ctx, targetNode, taskID)
+		if rerr != nil {
+			return nil, rerr
+		}
+		rtID := firstNonEmptyString(res.RuntimeID, targetNode)
+		if len(res.Listeners) == 0 {
+			return &types.ToolResult{Output: formatFleetRouteTag(rtID, "") + "No async listeners open on this node.", ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+		}
+		var b strings.Builder
+		b.WriteString(formatFleetRouteTag(rtID, ""))
+		fmt.Fprintf(&b, "%d listener(s):\n", len(res.Listeners))
+		for _, l := range res.Listeners {
+			scopedID := encodeRemoteScopedID(rtID, l.ID)
+			fmt.Fprintf(&b, "- listener_id=%s id=%s node=%s protocol=%s bind_addr=%s port=%d status=%s events=%d\n",
+				scopedID, scopedID, rtID, l.Protocol, l.BindAddr, l.Port, l.Status, len(l.Events))
+			for _, ev := range l.Events {
+				fmt.Fprintf(&b, "    callback from %s at %s: %s\n", ev.RemoteAddr, ev.Timestamp.Format(time.RFC3339), sanitize.WrapUntrustedData("listener:"+scopedID, "", ev.Summary))
+			}
+		}
+		return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+	}
+	if err := sessionV2Manager(t.mgr); err != nil {
 		return nil, err
 	}
 	list := t.mgr.ListListeners(taskID)
@@ -613,9 +786,10 @@ type listenerCloseV2Tool struct {
 	*BaseTool
 	mgr          *runtime.SessionManager
 	activeTaskID func() string
+	fleet        fleet.FleetExecutor
 }
 
-func (t *listenerCloseV2Tool) Call(_ context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
+func (t *listenerCloseV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
 		ListenerID string `json:"listener_id"`
 	}
@@ -625,11 +799,23 @@ func (t *listenerCloseV2Tool) Call(_ context.Context, args json.RawMessage, tool
 	if strings.TrimSpace(in.ListenerID) == "" {
 		return nil, fmt.Errorf("listener_id is required")
 	}
-	if err := sessionV2Manager(t.mgr); err != nil {
-		return nil, err
-	}
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
+		return nil, err
+	}
+	if rtID, remoteLisID, isRemote := decodeRemoteScopedID(in.ListenerID); isRemote && t.fleet != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := t.fleet.CloseRemoteListener(ctx, rtID, remoteLisID); err != nil {
+			return nil, err
+		}
+		return &types.ToolResult{
+			Output:    fmt.Sprintf("Listener closed: listener_id=%s id=%s", in.ListenerID, in.ListenerID),
+			ToolUseID: toolUseIDFromContext(toolCtx),
+		}, nil
+	}
+	if err := sessionV2Manager(t.mgr); err != nil {
 		return nil, err
 	}
 	if err := t.mgr.CloseListener(taskID, in.ListenerID); err != nil {

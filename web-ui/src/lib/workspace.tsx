@@ -15,6 +15,8 @@ import type {
   BoardResponse,
   CLISnapshot,
   LiveTurnEntry,
+  RuntimeNode,
+  SSHNodeEnrollInput,
   Task,
   TaskDetailResponse,
   UpdateApplyResponse,
@@ -45,9 +47,25 @@ export interface NewIssueInput {
 export const issueRef = (tk: Pick<Task, "issueKey" | "id">) => tk.issueKey || tk.id;
 
 /** Apply one streaming CLI event from the WebSocket to the board's snapshots. */
-function applyCliEvent(prev: BoardResponse, msg: any): BoardResponse {
+export function applyCliEvent(prev: BoardResponse, msg: any): BoardResponse {
   const snaps = [...(prev.cliSnapshots || [])];
-  let idx = snaps.findIndex((s) => s.runtimeId === msg.runtimeId);
+  const incomingRtId = typeof msg.runtimeId === "string" ? msg.runtimeId.trim() : "";
+  let idx = incomingRtId ? snaps.findIndex((s) => s.runtimeId === incomingRtId) : -1;
+  if (idx < 0 && incomingRtId) {
+    const rt = (prev.runtimes || []).find((r) => r.id === incomingRtId || r.name === incomingRtId);
+    snaps.push({
+      runtimeId: incomingRtId,
+      runtimeName: rt?.name || incomingRtId,
+      hostname: rt?.hostname || incomingRtId,
+      osArch: rt?.osArch || "",
+      version: rt?.version || "",
+      cwd: rt?.cwd || "",
+      model: rt?.model || "",
+      busy: false,
+      transcript: [],
+    });
+    idx = snaps.length - 1;
+  }
   if (idx < 0 && snaps.length > 0) idx = 0;
   if (idx < 0) return prev;
   const transcript: LiveTurnEntry[] = [...(snaps[idx].transcript || [])];
@@ -148,6 +166,7 @@ function useWorkspaceState() {
 
   // Runtime + issue selection
   const [selectedRuntimeId, setSelectedRuntimeId] = useState("");
+  const [pinnedRuntimeIds, setPinnedRuntimeIds] = useState<string[]>([]);
   const [activeIssueKey, setActiveIssueKey] = useState("");
   const [issueDetail, setIssueDetail] = useState<TaskDetailResponse | null>(null);
   const [issueError, setIssueError] = useState("");
@@ -379,6 +398,35 @@ function useWorkspaceState() {
     return m;
   }, [board]);
 
+  const runtimeMap = useMemo(() => {
+    const m = new Map<string, RuntimeNode>();
+    for (const rt of board?.runtimes || []) {
+      m.set(rt.id, rt);
+      if (rt.name) m.set(rt.name, rt);
+    }
+    return m;
+  }, [board]);
+
+  const resolveNodeLabel = useCallback(
+    (ref?: string) => {
+      const clean = (ref || "").trim().replace(/^@/, "");
+      if (!clean) return "";
+      const rt = runtimeMap.get(clean);
+      return rt?.name || clean.replace(/^rt_/, "");
+    },
+    [runtimeMap]
+  );
+
+  const togglePinRuntime = useCallback((runtimeId: string) => {
+    const id = runtimeId.trim();
+    if (!id) return;
+    setPinnedRuntimeIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      const next = [...prev, id];
+      return next.length > 3 ? next.slice(next.length - 3) : next;
+    });
+  }, []);
+
   const activeSnap = useMemo<CLISnapshot | undefined>(() => {
     const snaps = board?.cliSnapshots || [];
     return snaps.find((s) => s.runtimeId === selectedRuntimeId) || snaps[0];
@@ -523,21 +571,83 @@ function useWorkspaceState() {
     [act, refreshAll, selectedRuntimeId, t]
   );
 
+  const sendCLIPromptTo = useCallback(
+    (runtimeId: string, prompt: string, taskId: string) =>
+      act(() => post("/api/v1/cli/prompt", { runtimeId: runtimeId || selectedRuntimeId, taskId, prompt })),
+    [act, selectedRuntimeId]
+  );
+
   const sendCLIPrompt = useCallback(
-    (prompt: string, taskId: string) =>
-      act(() => post("/api/v1/cli/prompt", { runtimeId: selectedRuntimeId, taskId, prompt })),
+    (prompt: string, taskId: string) => sendCLIPromptTo(selectedRuntimeId, prompt, taskId),
+    [sendCLIPromptTo, selectedRuntimeId]
+  );
+
+  const interruptRuntime = useCallback(
+    (runtimeId: string) => act(() => post("/api/v1/cli/interrupt", { runtimeId: runtimeId || selectedRuntimeId })),
     [act, selectedRuntimeId]
   );
 
   const interruptCLI = useCallback(
-    () => act(() => post("/api/v1/cli/interrupt", { runtimeId: selectedRuntimeId })),
+    () => interruptRuntime(selectedRuntimeId),
+    [interruptRuntime, selectedRuntimeId]
+  );
+
+  const approveRuntime = useCallback(
+    (runtimeId: string, promptId: string, choice: "y" | "a" | "n") =>
+      act(() => post("/api/v1/cli/approve", { runtimeId: runtimeId || selectedRuntimeId, promptId, choice })),
     [act, selectedRuntimeId]
   );
 
   const approveCLI = useCallback(
-    (promptId: string, choice: "y" | "a" | "n") =>
-      act(() => post("/api/v1/cli/approve", { runtimeId: selectedRuntimeId, promptId, choice })),
-    [act, selectedRuntimeId]
+    (promptId: string, choice: "y" | "a" | "n") => approveRuntime(selectedRuntimeId, promptId, choice),
+    [approveRuntime, selectedRuntimeId]
+  );
+
+  const enrollSSHNode = useCallback(
+    async (input: SSHNodeEnrollInput): Promise<RuntimeNode | null> => {
+      let created: RuntimeNode | null = null;
+      await act(async () => {
+        const res = await apiFetch<{ node?: RuntimeNode } & RuntimeNode>("/api/v1/fleet/nodes", {
+          method: "POST",
+          body: JSON.stringify({ action: "add_ssh", ...input }),
+        });
+        created = res.node || (res.id ? res : null);
+        await refreshEverything();
+      }, t("SSH 机器已接入", "SSH machine connected"));
+      return created;
+    },
+    [act, refreshEverything, t]
+  );
+
+  const setNodeDefaultRelay = useCallback(
+    (nodeId: string, viaId: string) =>
+      act(
+        async () => {
+          await post(`/api/v1/fleet/nodes/${encodeURIComponent(nodeId)}/relay`, { defaultVia: viaId });
+          await refreshEverything();
+        },
+        viaId ? t("已设置默认跳板", "Default relay updated") : t("已切换为直连", "Cleared default relay")
+      ),
+    [act, refreshEverything, t]
+  );
+
+  const setNodeRole = useCallback(
+    (nodeId: string, role: string) =>
+      act(async () => {
+        await post(`/api/v1/fleet/nodes/${encodeURIComponent(nodeId)}/role`, { role });
+        await refreshEverything();
+      }, t("角色已更新", "Node role updated")),
+    [act, refreshEverything, t]
+  );
+
+  const removeFleetNode = useCallback(
+    (nodeId: string) =>
+      act(async () => {
+        await apiFetch(`/api/v1/fleet/nodes/${encodeURIComponent(nodeId)}`, { method: "DELETE" });
+        setPinnedRuntimeIds((prev) => prev.filter((x) => x !== nodeId));
+        await refreshEverything();
+      }, t("节点已断开并吊销凭证", "Node disconnected & token revoked")),
+    [act, refreshEverything, t]
   );
 
   const decideApproval = useCallback(
@@ -588,8 +698,12 @@ function useWorkspaceState() {
     setSearch,
     query,
     taskMap,
+    runtimeMap,
+    resolveNodeLabel,
     selectedRuntimeId,
     setSelectedRuntimeId,
+    pinnedRuntimeIds,
+    togglePinRuntime,
     activeSnap,
     allAgentRuns,
     activeIssueKey,
@@ -607,8 +721,15 @@ function useWorkspaceState() {
     addSubTask,
     runIssueOnCLI,
     sendCLIPrompt,
+    sendCLIPromptTo,
     interruptCLI,
+    interruptRuntime,
     approveCLI,
+    approveRuntime,
+    enrollSSHNode,
+    setNodeDefaultRelay,
+    setNodeRole,
+    removeFleetNode,
     decideApproval,
   };
 }

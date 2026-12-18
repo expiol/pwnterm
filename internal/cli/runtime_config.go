@@ -34,6 +34,8 @@ func (a *App) ConfigureRuntime(ctx context.Context, req tools.RuntimeConfigReque
 			action = "notify"
 		case req.RemoteAction != "":
 			action = "remote"
+		case req.NodeAction != "" || strings.TrimSpace(req.NodeTarget) != "":
+			action = "fleet"
 		case req.CompactNow && !hasRuntimeFieldUpdates(req):
 			action = "compact"
 		case hasRuntimeFieldUpdates(req):
@@ -54,10 +56,12 @@ func (a *App) ConfigureRuntime(ctx context.Context, req tools.RuntimeConfigReque
 		return a.configureNotifyFromAgent(ctx, req)
 	case "remote":
 		return a.configureRemoteFromAgent(ctx, req)
+	case "fleet":
+		return a.configureFleetFromAgent(ctx, req)
 	case "update":
 		return a.updateRuntimeSettingsFromAgent(ctx, req)
 	default:
-		return "", fmt.Errorf("unknown runtime action %q; expected status, update, proxy, compact, notify or remote", req.Action)
+		return "", fmt.Errorf("unknown runtime action %q; expected status, update, proxy, compact, notify, remote or fleet", req.Action)
 	}
 }
 

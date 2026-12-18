@@ -15,6 +15,8 @@ export interface VaultItem {
   path?: string;
   summary?: string;
   tool?: string;
+  runtimeId?: string;
+  viaRuntimeId?: string;
   image?: string;
   isImage: boolean;
 }
@@ -51,6 +53,8 @@ export function evidenceToItem(ev: Evidence): VaultItem {
     size: ev.size,
     content: image && ev.content === image ? undefined : ev.content,
     path: ev.path,
+    runtimeId: ev.runtimeId,
+    viaRuntimeId: ev.viaRuntimeId,
     image,
     isImage: !!image || kindLooksImage,
   };
@@ -69,6 +73,8 @@ export function artifactToItem(a: Artifact): VaultItem {
     path: a.blobPath,
     summary: a.distilledSummary,
     tool: a.toolName,
+    runtimeId: a.runtimeId,
+    viaRuntimeId: a.viaRuntimeId,
     isImage: false,
   };
 }

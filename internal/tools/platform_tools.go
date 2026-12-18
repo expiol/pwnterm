@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
 )
@@ -30,6 +32,9 @@ type platformToolset struct {
 	service     *platform.Service
 	sessionID   string
 	boundTaskID string
+	fleet       fleet.FleetExecutor
+	pinnedNode  string
+	pinnedVia   string
 }
 
 func (p *platformToolset) resolveTask(inputTaskID string) (string, error) {
@@ -60,10 +65,23 @@ func NewPlatformTools(service *platform.Service, sessionID string) []types.Tool 
 // NewPlatformToolsForTask binds workspace tools directly to a specific taskID
 // so parallel workers never race on the single tasks.session_id column.
 func NewPlatformToolsForTask(service *platform.Service, sessionID, boundTaskID string) []types.Tool {
+	return NewPlatformToolsForFleet(service, sessionID, boundTaskID, nil, "", "")
+}
+
+// NewPlatformToolsForFleet binds workspace tools to a task plus optional fleet
+// executor and session-pinned node/relay provenance.
+func NewPlatformToolsForFleet(service *platform.Service, sessionID, boundTaskID string, fleetExec fleet.FleetExecutor, pinnedNode, pinnedVia string) []types.Tool {
 	if service == nil {
 		return nil
 	}
-	set := &platformToolset{service: service, sessionID: sessionID, boundTaskID: strings.TrimSpace(boundTaskID)}
+	set := &platformToolset{
+		service:     service,
+		sessionID:   sessionID,
+		boundTaskID: strings.TrimSpace(boundTaskID),
+		fleet:       fleetExec,
+		pinnedNode:  strings.TrimSpace(pinnedNode),
+		pinnedVia:   strings.TrimSpace(pinnedVia),
+	}
 	return []types.Tool{
 		&reportFindingTool{BaseTool: newPlatformBase(toolReportFinding,
 			"Record a security finding in the engagement workspace. Call this for every meaningful issue you verify or suspect; include reproduction steps and remediation. Returns the finding id.", reportFindingSchema()), set: set},
@@ -139,6 +157,8 @@ func reportFindingSchema() map[string]any {
 				"items":       map[string]any{"type": "string"},
 				"description": "optional cold artifact ids to bind as evidence for this finding",
 			},
+			"node": map[string]any{"type": "string", "description": "optional fleet node provenance where this finding was verified"},
+			"via":  map[string]any{"type": "string", "description": "optional relay node provenance used to reach the target"},
 		},
 		"required": []string{"title", "severity"},
 	}
@@ -165,6 +185,8 @@ func insertAssetsSchema() map[string]any {
 					"required": []string{"type", "value"},
 				},
 			},
+			"node": map[string]any{"type": "string", "description": "optional fleet node provenance that discovered these assets"},
+			"via":  map[string]any{"type": "string", "description": "optional relay node provenance"},
 		},
 		"required": []string{"assets"},
 	}
@@ -239,6 +261,8 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		CVSS         float64  `json:"cvss"`
 		EvidenceIDs  []string `json:"evidence_ids"`
 		ArtifactIDs  []string `json:"artifact_ids"`
+		Node         string   `json:"node,omitempty"`
+		Via          string   `json:"via,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -267,9 +291,15 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 				body := fmt.Sprintf("HTTP %s %s\nStatus: %d\n--- request headers ---\n%s\n--- request body ---\n%s\n--- response headers ---\n%s\n--- response body ---\n%s",
 					redacted.Method, redacted.URL, redacted.StatusCode, redacted.RequestHeaders, redacted.RequestBody,
 					redacted.ResponseHeaders, redacted.ResponseBody)
+				evRuntimeID := tr.RuntimeID
+				evViaID := tr.ViaRuntimeID
+				if evRuntimeID == "" {
+					evRuntimeID, evViaID = effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
+				}
 				if ev, eerr := graph.AddEvidence(ctx, platform.Evidence{
 					TaskID: taskID, Kind: platform.EvidenceHTTP, Title: fmt.Sprintf("%s %s", redacted.Method, redacted.URL),
 					Content: body, Host: redacted.Host, SourceTool: "http_request",
+					RuntimeID: evRuntimeID, ViaRuntimeID: evViaID,
 				}); eerr == nil {
 					resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, ev.ID)
 					continue
@@ -291,12 +321,22 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		}
 		resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, artEvidenceIDs...)
 	}
+	rtNode, rtVia := effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
+	target := strings.TrimSpace(input.Target)
+	if target == "" && strings.TrimSpace(input.URL) != "" {
+		if u, uerr := url.Parse(strings.TrimSpace(input.URL)); uerr == nil && u.Host != "" {
+			target = u.Host
+		} else {
+			target = strings.TrimSpace(input.URL)
+		}
+	}
 	finding, err := graph.CreateFinding(ctx, platform.Finding{
-		TaskID: taskID, Title: input.Title, Severity: input.Severity, Target: input.Target,
+		TaskID: taskID, Title: input.Title, Severity: input.Severity, Target: target,
 		URL: input.URL, Category: input.Category, Confidence: input.Confidence,
 		Description: input.Description, Impact: input.Impact, Reproduction: input.Reproduction,
 		Remediation: input.Remediation, Request: input.Request, Response: input.Response,
-		CVE: input.CVE, CVSS: input.CVSS, Source: "agent", Tool: input.Target,
+		CVE: input.CVE, CVSS: input.CVSS, Source: "agent", Tool: target,
+		RuntimeID: rtNode, ViaRuntimeID: rtVia,
 	})
 	if err != nil {
 		return nil, err
@@ -315,6 +355,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	if nodes, gerr := graph.GetGraph(ctx, taskID); gerr == nil {
 		node, nerr := graph.UpsertGraphNode(ctx, platform.GraphNode{
 			TaskID: taskID, Kind: platform.NodeFinding, Title: finding.Title, Status: finding.Status,
+			RuntimeID: rtNode, ViaRuntimeID: rtVia,
 			Payload: map[string]any{"findingId": finding.ID, "severity": finding.Severity},
 		})
 		if nerr == nil {
@@ -352,6 +393,8 @@ type insertAssetsTool struct {
 func (t *insertAssetsTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		TaskID string `json:"task_id"`
+		Node   string `json:"node,omitempty"`
+		Via    string `json:"via,omitempty"`
 		Assets []struct {
 			Type       string   `json:"type"`
 			Value      string   `json:"value"`
@@ -372,11 +415,12 @@ func (t *insertAssetsTool) Call(ctx context.Context, args json.RawMessage, toolC
 	}
 	inserted := 0
 	var lines []string
+	rtNode, rtVia := effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
 	for _, item := range input.Assets {
 		asset, uerr := t.set.service.Store().UpsertAsset(ctx, platform.Asset{
 			TaskID: taskID, Type: item.Type, Value: item.Value, URL: item.URL, IP: item.IP,
 			Port: item.Port, Title: item.Title, StatusCode: item.StatusCode, Tech: item.Tech,
-			Source: "agent",
+			Source: "agent", RuntimeID: rtNode, ViaRuntimeID: rtVia,
 		})
 		if uerr != nil {
 			lines = append(lines, fmt.Sprintf("failed %s: %v", item.Value, uerr))

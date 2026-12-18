@@ -318,6 +318,14 @@ func GetBashToolSchema() map[string]any {
 				"type":        "string",
 				"description": "Short human-readable description for background task notifications and /jobs (defaults to a truncated command).",
 			},
+			"node": map[string]any{
+				"type":        "string",
+				"description": "Fleet node ID, @name, or role (omit for local).",
+			},
+			"via": map[string]any{
+				"type":        "string",
+				"description": "Relay node ID or @name for outbound traffic.",
+			},
 		},
 		"required": []string{"command"},
 	}

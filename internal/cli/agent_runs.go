@@ -26,6 +26,11 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	a.taskMu.RLock()
 	currentTask := a.task
 	a.taskMu.RUnlock()
+	if strings.TrimSpace(req.EngagementTaskID) != "" && a.platform != nil {
+		if explicitTask, terr := a.platform.Store().GetTask(ctx, strings.TrimSpace(req.EngagementTaskID)); terr == nil {
+			currentTask = &explicitTask
+		}
+	}
 
 	runID := strings.TrimSpace(req.ID)
 	if runID == "" {
@@ -54,8 +59,12 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	runSessionID := a.sessionID + ":agent:" + runID
 	host := a.hostTools()
 	host.SessionID = runSessionID
+	host.PinnedNode = strings.TrimSpace(req.Node)
+	host.PinnedVia = strings.TrimSpace(req.Via)
 	if currentTask != nil {
 		host.TaskID = currentTask.ID
+		currentID := currentTask.ID
+		host.ActiveTaskID = func() string { return currentID }
 	}
 
 	workflow := ""

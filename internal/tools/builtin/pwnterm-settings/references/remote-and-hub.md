@@ -159,6 +159,64 @@ Closes the local `/remote` or QR listening socket and returns to zero-port pure-
 
 This does not stop a separately connected Cloud Hub bridge; use `disconnect` for that.
 
+## Multi-Node Fleet Management (`action="fleet"`)
+
+When the operator wants to control multiple machines (reconnaissance hosts, verification workers, internal network gateways/relays, or callback listeners) from one Coordinator session or `/remote` console, use `node_action`:
+
+### 1. List Enrolled Fleet Nodes
+
+```json
+{
+  "action": "fleet",
+  "node_action": "list"
+}
+```
+
+### 2. Enroll a Remote Machine over SSH (`pwnterm drone --stdio`, Zero Open Ports)
+
+```json
+{
+  "action": "fleet",
+  "node_action": "add_ssh",
+  "node_target": "root@198.51.100.12",
+  "node_name": "recon-vps",
+  "node_role": "recon",
+  "node_ssh_port": 22,
+  "node_ssh_key": "~/.ssh/id_ed25519",
+  "node_ephemeral": false
+}
+```
+
+### 3. Pin a Default Relay / Gateway Node (`via`)
+
+```json
+{
+  "action": "fleet",
+  "node_action": "set_relay",
+  "node_target": "verify-01",
+  "node_via": "dmz-relay"
+}
+```
+
+### 4. Mint a Pairing Token or Remove / Revoke a Node
+
+```json
+{
+  "action": "fleet",
+  "node_action": "mint_token",
+  "node_name": "oob-listener",
+  "node_role": "oob"
+}
+```
+
+```json
+{
+  "action": "fleet",
+  "node_action": "remove",
+  "node_target": "recon-vps"
+}
+```
+
 ## Token Roles & Authentication
 
 - **Master/admin token (`ap_...`)**: supplied via `--token` / `PWNTERM_DAEMON_TOKEN`, or generated on the Hub host when no token and no admin user exist (printed once at startup). It authenticates Hub admin APIs and can be used for manual runtime connects. Keep it server-side; the one-click deploy keeps it only in `/etc/pwnterm/hub.env`.

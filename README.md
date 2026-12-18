@@ -43,7 +43,7 @@ First launch opens the model picker — connect DeepSeek, Claude, OpenAI, Gemini
 - **Multi-role auth replay** — replay one request across `admin`, `user`, and unauthenticated roles in a single call to prove BOLA/IDOR diffs.
 - **Proof, not prose** — findings and completion require linked HTTP or command evidence, exported as an offline-verifiable ZIP (`pwnterm report bundle` · `pwnterm verify-bundle`).
 - **Untrusted target isolation** — strips terminal control sequences and blocks target-triggered access to host credentials (`~/.ssh`, cloud keys).
-- **Optional `/remote` board** — zero open ports by default; opt in anytime for a local or self-hosted `pwnterm hub` board, asset map, and evidence vault.
+- **Optional `/remote` board & multi-machine fleet** — zero open ports by default; opt in anytime to control local and remote machines (jumpboxes, cloud workers, callback hosts over zero-port SSH or reverse WSS) from one board, asset map, and evidence vault.
 
 ## Common Commands
 

@@ -76,7 +76,7 @@ type / for the command palette, or pass -p for non-interactive one-shot runs.`,
 	Version: version,
 	Args:    cobra.ArbitraryArgs,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
-		if cmd != nil && (cmd.Name() == "update" || cmd.Name() == "upgrade") {
+		if cmd != nil && (cmd.Name() == "update" || cmd.Name() == "upgrade" || cmd.Name() == "drone") {
 			return
 		}
 		notifyUpdate(cmd)
@@ -130,6 +130,8 @@ func init() {
 	initMCPCmd()
 	initDaemonCmds()
 	initV2Cmds()
+	rootCmd.AddCommand(newDroneCommand())
+	rootCmd.AddCommand(newNodeCommand())
 }
 
 func resolveProviderAndModelFlags(provRaw, modelRaw string) (string, string) {

@@ -69,6 +69,8 @@ export interface Asset {
   tech?: string[];
   tags?: string[];
   source?: string;
+  runtimeId?: string;
+  viaRuntimeId?: string;
   firstSeenAt: string;
   lastSeenAt: string;
 }
@@ -95,6 +97,8 @@ export interface Finding {
   source?: string;
   tool?: string;
   evidenceIds?: string[];
+  runtimeId?: string;
+  viaRuntimeId?: string;
   createdAt: string;
 }
 
@@ -108,6 +112,8 @@ export interface Evidence {
   path?: string;
   sha256?: string;
   size?: number;
+  runtimeId?: string;
+  viaRuntimeId?: string;
   createdAt: string;
 }
 
@@ -121,6 +127,8 @@ export interface Artifact {
   sha256: string;
   byteSize: number;
   distilledSummary?: string;
+  runtimeId?: string;
+  viaRuntimeId?: string;
   createdAt: string;
 }
 
@@ -177,8 +185,12 @@ export interface Traffic {
   responseBody?: string;
   durationMs?: number;
   source?: string;
+  runtimeId?: string;
+  viaRuntimeId?: string;
   createdAt: string;
 }
+
+export type NodeRole = "brain" | "recon" | "verify" | "relay" | "oob" | "worker" | string;
 
 export interface RuntimeNode {
   id: string;
@@ -190,7 +202,44 @@ export interface RuntimeNode {
   model?: string;
   status: "online" | "busy" | "offline";
   activeTaskId?: string;
+  capabilities?: string[];
+  role?: NodeRole;
+  tags?: string[];
+  egressIp?: string;
+  internalCidrs?: string[];
+  tools?: string[];
+  transport?: "local" | "ssh-stdio" | "ws" | string;
+  sshTarget?: string;
+  defaultVia?: string;
+  activeSessions?: number;
+  activeListeners?: number;
+  latencyMs?: number;
   lastSeenAt: string;
+}
+
+export interface RelayAuditRecord {
+  id: string;
+  taskId?: string;
+  srcRuntimeId: string;
+  viaRuntimeId: string;
+  target: string;
+  roeHash?: string;
+  outcome: "allowed" | "denied" | "dial_error" | "closed" | string;
+  reason?: string;
+  bytesTx: number;
+  bytesRx: number;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface SSHNodeEnrollInput {
+  name?: string;
+  target: string;
+  port?: number;
+  identityFile?: string;
+  role?: string;
+  defaultVia?: string;
+  ephemeral?: boolean;
 }
 
 export interface RuntimeToken {

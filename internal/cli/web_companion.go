@@ -575,6 +575,7 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 	a.webToken = tok
 	a.webScheduler = sched
 	a.webMu.Unlock()
+	srv.SetNodeTaskDispatcher(a.dispatchNodeSubAgent)
 
 	go func() {
 		_ = srv.Serve(webCtx)
