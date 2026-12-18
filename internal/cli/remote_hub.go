@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/expiol/pwnterm/internal/api"
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
@@ -197,9 +196,9 @@ func (a *App) mirrorEngineEventToLive(event any, streamID, thinkID *string, stre
 	switch msg := event.(type) {
 	case query.SDKMessage:
 		switch msg.Type {
-		case "stream":
-			ev, ok := msg.Message.(map[string]string)
-			if !ok {
+		case "stream", "stream_event":
+			ev := sdkSystemMap(msg.Message)
+			if len(ev) == 0 {
 				return
 			}
 			switch ev["subtype"] {
@@ -218,27 +217,38 @@ func (a *App) mirrorEngineEventToLive(event any, streamID, thinkID *string, stre
 			case "tool_start":
 				buf.FinishStreaming(*thinkID)
 				buf.FinishStreaming(*streamID)
+			case "tool_running":
+				buf.FinishStreaming(*thinkID)
+				buf.FinishStreaming(*streamID)
+				tName := strings.TrimSpace(ev["name"])
+				tID := strings.TrimSpace(ev["id"])
+				if tID == "" {
+					tID = strings.TrimSpace(ev["tool_use_id"])
+				}
+				if tName != "" && tID != "" {
+					buf.UpsertEntry(daemon.LiveTurnEntry{
+						ID:        "tool_" + tID,
+						Kind:      "tool",
+						ToolName:  tName,
+						ToolInput: ev["input"],
+						Streaming: true,
+						TaskID:    tid,
+						IssueKey:  ikey,
+					})
+				}
 			}
 		case "assistant":
 			buf.FinishStreaming(*thinkID)
 			buf.FinishStreaming(*streamID)
 			if !*streamed {
-				if resp, ok := msg.Message.(*api.MessageResponse); ok && resp != nil {
-					var parts []string
-					for _, b := range resp.Content {
-						if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
-							parts = append(parts, b.Text)
-						}
-					}
-					if len(parts) > 0 {
-						buf.UpsertEntry(daemon.LiveTurnEntry{
-							ID:       platform.NewID("ast"),
-							Kind:     "assistant",
-							Text:     strings.Join(parts, "\n"),
-							TaskID:   tid,
-							IssueKey: ikey,
-						})
-					}
+				if text := strings.TrimSpace(assistantTextFromAny(msg.Message)); text != "" {
+					buf.UpsertEntry(daemon.LiveTurnEntry{
+						ID:       platform.NewID("ast"),
+						Kind:     "assistant",
+						Text:     text,
+						TaskID:   tid,
+						IssueKey: ikey,
+					})
 				}
 			}
 			*streamed = false
@@ -248,7 +258,15 @@ func (a *App) mirrorEngineEventToLive(event any, streamID, thinkID *string, stre
 				tID, _ := m["tool_use_id"].(string)
 				tIn, _ := m["tool_input"].(string)
 				tOut, _ := m["content"].(string)
-				dur, _ := m["duration_ms"].(int64)
+				var dur int64
+				switch v := m["duration_ms"].(type) {
+				case int64:
+					dur = v
+				case int:
+					dur = int64(v)
+				case float64:
+					dur = int64(v)
+				}
 				isErr, _ := m["is_error"].(bool)
 				if len(tOut) > 4000 {
 					tOut = tOut[:4000] + "\n…[truncated in live preview]"
@@ -264,11 +282,38 @@ func (a *App) mirrorEngineEventToLive(event any, streamID, thinkID *string, stre
 					ToolOutput: tOut,
 					DurationMs: dur,
 					IsError:    isErr,
+					Streaming:  false,
 					TaskID:     tid,
 					IssueKey:   ikey,
 				})
 			}
+		case "system":
+			ev := sdkSystemMap(msg.Message)
+			switch ev["subtype"] {
+			case "error":
+				if errMsg := strings.TrimSpace(ev["error"]); errMsg != "" {
+					buf.UpsertEntry(daemon.LiveTurnEntry{
+						ID:       platform.NewID("sys"),
+						Kind:     "system",
+						Text:     "Error: " + errMsg,
+						IsError:  true,
+						TaskID:   tid,
+						IssueKey: ikey,
+					})
+				}
+			case "compacted":
+				buf.UpsertEntry(daemon.LiveTurnEntry{
+					ID:       platform.NewID("sys"),
+					Kind:     "system",
+					Text:     fmt.Sprintf("Context compacted: %s → %s tokens (%s)", ev["before_tokens"], ev["after_tokens"], ev["reason"]),
+					TaskID:   tid,
+					IssueKey: ikey,
+				})
+			}
 		}
+	case query.ResultMessage:
+		buf.FinishStreaming(*thinkID)
+		buf.FinishStreaming(*streamID)
 	}
 }
 

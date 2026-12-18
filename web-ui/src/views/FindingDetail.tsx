@@ -3,6 +3,7 @@ import { formatBytes, shortSha } from "../lib/format";
 import { evidenceToItem } from "../lib/evidence";
 import { useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
+import { Markdown } from "../components/Markdown";
 import { Code, Pill, SectionLabel, SevBadge } from "../components/ui";
 
 /** Full proof for one finding: narrative, PoC, raw HTTP, evidence and raw scanner output. */
@@ -44,8 +45,8 @@ export function FindingDetail({
         {(f.url || f.target) && <div className="finding-target mono">{f.url || f.target}</div>}
       </div>
 
-      {f.description && <Prose label={t("详情", "Description")} text={f.description} />}
-      {f.impact && <Prose label={t("影响", "Impact")} text={f.impact} />}
+      {f.description && <Prose label={t("详情", "Description")} text={f.description} onIssueClick={openIssue} />}
+      {f.impact && <Prose label={t("影响", "Impact")} text={f.impact} onIssueClick={openIssue} />}
 
       {f.reproduction && (
         <section>
@@ -127,16 +128,16 @@ export function FindingDetail({
         </section>
       )}
 
-      {f.remediation && <Prose label={t("修复建议", "Remediation")} text={f.remediation} />}
+      {f.remediation && <Prose label={t("修复建议", "Remediation")} text={f.remediation} onIssueClick={openIssue} />}
     </div>
   );
 }
 
-function Prose({ label, text }: { label: string; text: string }) {
+function Prose({ label, text, onIssueClick }: { label: string; text: string; onIssueClick?: (k: string) => void }) {
   return (
     <section>
       <SectionLabel>{label}</SectionLabel>
-      <p className="prose">{text}</p>
+      <Markdown text={text} onIssueClick={onIssueClick} />
     </section>
   );
 }

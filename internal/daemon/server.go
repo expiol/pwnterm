@@ -517,11 +517,16 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		mode = "hub"
 	}
 	_, bundleReady, bundleMeta := s.bundleInfo()
+	csrfTok := ""
+	if ok {
+		csrfTok = s.guard.mintCSRFToken(r)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated":    ok,
 		"locked":           locked,
 		"tokenRequired":    s.guard.requireAuth || s.guard.token != "",
 		"passwordLogin":    hasUsers,
+		"csrfToken":        csrfTok,
 		"mode":             mode,
 		"tls":              s.tlsEnabled,
 		"fingerprint":      s.certFingerprint,
@@ -575,21 +580,27 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if len(s.guard.allowedHosts) > 0 && s.tlsEnabled {
 		sameSite = http.SameSiteNoneMode
 	}
-	s.setSessionCookie(w, sameSite)
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": username})
+	cookieVal := s.setSessionCookie(w, sameSite)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"username":      username,
+		"csrfToken":     s.guard.mintCSRFTokenForValue(cookieVal),
+	})
 }
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, sameSite http.SameSite) {
+func (s *Server) setSessionCookie(w http.ResponseWriter, sameSite http.SameSite) string {
+	val := s.guard.mintSessionCookieValue()
 	//nolint:gosec // G124: Secure is true for all TLS/remote listeners; plain HTTP is restricted to 127.0.0.1 loopback only.
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
-		Value:    s.guard.mintSessionCookieValue(),
+		Value:    val,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   s.tlsEnabled,
 		SameSite: sameSite,
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
+	return val
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {

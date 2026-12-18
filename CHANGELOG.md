@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.0.4] - 2026-12
+
+### Added
+
+- **Rich GFM Markdown rendering across Web Workspace & live CLI stream** — added a pure-React, zero-XSS `<Markdown />` renderer across Issue Timeline comments, Live CLI streaming entries, task goals/descriptions, hypothesis conclusions, and finding narratives (headings, syntax-labeled fenced code blocks with copy buttons, GFM pipe tables, task checkboxes, blockquotes, inline code pills, safe external links, and clickable `PWN-N` issue keys), plus collapsible live reasoning blocks and active tool execution spinners.
+- **Terminal CLI live pending-line Markdown preview** — `markdownStream.PendingPreview` now applies live heading, bullet, checkbox, blockquote, diff, inline code, and bold styling directly on the unfinished streaming line so terminal output never flashes raw Markdown symbols before newline commit.
+
+### Fixed
+
+- **Real-time CLI-to-Web streaming mirror (`stream_event`)** — `mirrorEngineEventToLive` now matches `QueryEngine`'s `stream_event` messages (including `thinking_delta`, `text_delta`, `tool_running`, `system`, and `ResultMessage`) and threads `taskId` / `issueKey` + `cli_status` over WebSocket so both `Live CLI` and per-issue `CLI` tabs render token-by-token in real time.
+- **Session-bound `X-PwnTerm-CSRF` header & version-checked `web/current` bundle** — `/api/v1/auth/status` and `/api/v1/auth/login` now issue an HMAC-SHA256 `csrfToken` paired with `X-PwnTerm-CSRF` / `X-PwnTerm-UI` auto-recovery, eliminating `cross-origin state-changing request rejected` false positives caused by Clash fake-IP, privacy extensions rewriting `Origin: null`, or local proxy header rewrites while keeping cross-site CSRF blocked. `HasCachedWebBundle` also verifies `bundle-meta.json` before falling back to `~/.pwnterm/web/current` so older uploaded bundles never mask newer releases.
+
 ## [2.0.3] - 2026-12
 
 ### Added

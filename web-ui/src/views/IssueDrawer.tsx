@@ -5,6 +5,7 @@ import { COL_LABELS, COLUMNS } from "../lib/i18n";
 import { cx, fullTime, statusTone, timeAgo } from "../lib/format";
 import { issueRef, useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
+import { Markdown } from "../components/Markdown";
 import { Drawer } from "../components/Overlay";
 import {
   EmptyState,
@@ -187,8 +188,10 @@ function ActivityTab({ d }: { d: TaskDetailResponse }) {
     <div className="activity">
       <section>
         <SectionLabel>{t("目标与范围", "Goal & scope")}</SectionLabel>
-        <p className="prose">{d.task.goal || <span className="faint">—</span>}</p>
-        {d.task.description && d.task.description !== d.task.goal && <p className="prose muted">{d.task.description}</p>}
+        {d.task.goal ? <Markdown text={d.task.goal} onIssueClick={openIssue} /> : <p className="prose faint">—</p>}
+        {d.task.description && d.task.description !== d.task.goal && (
+          <Markdown text={d.task.description} className="muted" onIssueClick={openIssue} />
+        )}
         {d.task.scope.length > 0 && (
           <div className="pill-row">
             {d.task.scope.map((s) => (
@@ -255,7 +258,9 @@ function ActivityTab({ d }: { d: TaskDetailResponse }) {
                       {timeAgo(c.createdAt, lang)}
                     </span>
                   </div>
-                  <div className="tl-body">{c.body}</div>
+                  <div className="tl-body">
+                    <Markdown text={c.body} onIssueClick={openIssue} />
+                  </div>
                 </div>
               </li>
             ))}
@@ -451,7 +456,11 @@ function GraphTab({ d }: { d: TaskDetailResponse }) {
                   <Pill mono>{h.riskLevel}</Pill>
                   {h.targetValue && <span className="mono muted small break">{h.targetValue}</span>}
                 </div>
-                {h.conclusion && <div className="hyp-conclusion">{h.conclusion}</div>}
+                {h.conclusion && (
+                  <div className="hyp-conclusion">
+                    <Markdown text={h.conclusion} />
+                  </div>
+                )}
               </div>
             ))}
           </div>

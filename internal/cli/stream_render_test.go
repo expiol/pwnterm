@@ -19,7 +19,7 @@ func TestMarkdownStreamIncrementalLinesAndLivePreview(t *testing.T) {
 	if got := ms.TakeCommitted(); got != "" {
 		t.Fatalf("unexpected early commit: %q", got)
 	}
-	if preview := ms.PendingPreview(60); !strings.Contains(preview, "## Verified Find") {
+	if preview := ms.PendingPreview(60); !strings.Contains(preview, "▎") || !strings.Contains(preview, "Verified Find") {
 		t.Fatalf("PendingPreview = %q", preview)
 	}
 

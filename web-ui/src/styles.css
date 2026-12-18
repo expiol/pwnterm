@@ -2248,17 +2248,50 @@ h3.finding-title {
   color: var(--muted);
 }
 .entry-thinking {
-  display: flex;
-  gap: 8px;
-  padding: 2px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+  background: color-mix(in oklab, var(--muted-bg) 55%, transparent);
   color: var(--muted);
   font-size: var(--text-caption);
-  font-style: italic;
+}
+.entry-thinking summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.entry-thinking summary::-webkit-details-marker {
+  display: none;
+}
+.entry-thinking .thinking-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+.entry-thinking[open] .tool-chevron {
+  transform: rotate(180deg);
+}
+.entry-thinking .thinking-body {
+  padding: 6px 10px 8px 28px;
+  white-space: pre-wrap;
+  line-height: 1.55;
+  border-top: 1px dashed var(--border);
+  color: var(--muted);
 }
 .entry-thinking .icon {
-  margin-top: 3px;
   flex-shrink: 0;
   color: var(--accent);
+}
+.tool-spin {
+  color: var(--amber);
+  flex-shrink: 0;
+}
+.entry-tool.is-running {
+  border-color: color-mix(in oklab, var(--amber) 45%, var(--border));
 }
 .entry-tool {
   border: 1px solid var(--border);
@@ -2505,10 +2538,147 @@ details[open] > summary .fold-chevron {
   color: var(--faint);
 }
 .tl-body {
-  white-space: pre-wrap;
   line-height: 1.55;
   color: var(--fg-2);
   overflow-wrap: anywhere;
+}
+
+/* Rich Markdown rendering (Timeline, Live CLI, Findings) */
+.md {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  white-space: normal;
+  line-height: 1.6;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.tl-body .md {
+  color: var(--fg-2);
+}
+.md-p {
+  white-space: pre-line;
+  margin: 0;
+}
+.md-h {
+  color: var(--fg);
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 4px;
+}
+.md-h:first-child {
+  margin-top: 0;
+}
+.md-h1 {
+  font-size: 16px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.md-h2 {
+  font-size: 14.5px;
+}
+.md-h3 {
+  font-size: 13.5px;
+}
+.md-h4 {
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.md-code {
+  display: inline-block;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  background: var(--muted-bg);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 0.91em;
+  line-height: 1.4;
+}
+.md-ul,
+.md-ol {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+.md-ul {
+  list-style: disc;
+}
+.md-ol {
+  list-style: decimal;
+}
+.md-li {
+  padding-left: 2px;
+}
+.md-li.md-task {
+  list-style: none;
+  margin-left: -18px;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+.md-checkbox {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--primary-fg);
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  transform: translateY(1px);
+}
+.md-checkbox.checked {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+.md-quote {
+  margin: 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in oklab, var(--accent) 6%, transparent);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  color: var(--fg-2);
+}
+.md-hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
+}
+.md-block {
+  min-width: 0;
+}
+.md-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-caption);
+}
+.md-table th,
+.md-table td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+.md-table th {
+  background: var(--muted-bg);
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+}
+.md-table tr:last-child td {
+  border-bottom: 0;
 }
 .comment-box {
   display: flex;

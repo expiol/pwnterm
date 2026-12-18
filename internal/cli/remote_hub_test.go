@@ -20,6 +20,7 @@ import (
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/orchestrator"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/query"
 )
 
 func testRuntimeToken() string {
@@ -494,5 +495,70 @@ func TestDeployCloudHubRefusesSilentFallbackWithoutMintedToken(t *testing.T) {
 				t.Fatalf("failed deploy recorded links: %+v", links)
 			}
 		})
+	}
+}
+
+func TestMirrorEngineEventToLiveStreamsRealSDKStreamEvents(t *testing.T) {
+	app := &App{
+		task: &platform.Task{ID: "task_1", IssueKey: "PWN-2"},
+	}
+	buf := app.ensureLiveBuffer()
+	var events []daemon.LiveCLIEvent
+	unsub := buf.Subscribe(func(ev daemon.LiveCLIEvent) {
+		events = append(events, ev)
+	})
+	defer unsub()
+
+	streamID := "ast_1"
+	thinkID := "thk_1"
+	streamed := false
+
+	// QueryEngine emits Type="stream_event" (not "stream").
+	app.mirrorEngineEventToLive(query.SDKMessage{
+		Type:    "stream_event",
+		Message: map[string]string{"subtype": "thinking_delta", "text": "analyzing headers "},
+	}, &streamID, &thinkID, &streamed)
+	app.mirrorEngineEventToLive(query.SDKMessage{
+		Type:    "stream_event",
+		Message: map[string]string{"subtype": "text_delta", "text": "## Findings\n- **TLS**: `ok`"},
+	}, &streamID, &thinkID, &streamed)
+	app.mirrorEngineEventToLive(query.SDKMessage{
+		Type:    "stream_event",
+		Message: map[string]string{"subtype": "tool_running", "id": "tu_1", "name": "http_request", "input": `{"url":"https://pat.bot"}`},
+	}, &streamID, &thinkID, &streamed)
+	app.mirrorEngineEventToLive(query.SDKMessage{
+		Type: "tool_result",
+		Message: map[string]any{
+			"tool_use_id": "tu_1",
+			"tool_name":   "http_request",
+			"tool_input":  `{"url":"https://pat.bot"}`,
+			"content":     "HTTP/2 200 OK",
+			"duration_ms": 142,
+		},
+	}, &streamID, &thinkID, &streamed)
+	app.mirrorEngineEventToLive(query.ResultMessage{Subtype: "success"}, &streamID, &thinkID, &streamed)
+
+	entries, _, _, _ := buf.State()
+	if len(entries) != 3 {
+		t.Fatalf("entries = %+v, want 3 (thinking, assistant, tool)", entries)
+	}
+	if entries[0].Kind != "thinking" || entries[0].Text != "analyzing headers " || entries[0].Streaming {
+		t.Fatalf("thinking entry = %+v", entries[0])
+	}
+	if entries[1].Kind != "assistant" || !strings.Contains(entries[1].Text, "## Findings") || entries[1].IssueKey != "PWN-2" || entries[1].Streaming {
+		t.Fatalf("assistant entry = %+v", entries[1])
+	}
+	if entries[2].Kind != "tool" || entries[2].DurationMs != 142 || entries[2].Streaming || entries[2].ToolOutput != "HTTP/2 200 OK" {
+		t.Fatalf("tool entry = %+v", entries[2])
+	}
+	hasDelta := false
+	for _, ev := range events {
+		if ev.Kind == "cli_delta" && ev.IssueKey == "PWN-2" {
+			hasDelta = true
+			break
+		}
+	}
+	if !hasDelta {
+		t.Fatalf("expected cli_delta carrying IssueKey=PWN-2, got %+v", events)
 	}
 }

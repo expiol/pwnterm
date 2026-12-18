@@ -5,6 +5,7 @@ import {
   exchangeHashTokenIfPresent,
   getApiBase,
   resetTransientApiBaseIfSameOrigin,
+  setCsrfToken,
   setSavedHubUrl,
 } from "../api";
 import type {
@@ -28,6 +29,7 @@ export interface AuthStatus {
   authenticated: boolean;
   passwordLogin: boolean;
   tokenRequired: boolean;
+  csrfToken?: string;
 }
 
 export interface NewIssueInput {
@@ -55,18 +57,30 @@ function applyCliEvent(prev: BoardResponse, msg: any): BoardResponse {
     if (i >= 0) transcript[i] = msg.entry;
     else transcript.push(msg.entry);
   } else if (msg.kind === "cli_delta" && msg.entryId) {
+    snap.busy = true;
     const i = transcript.findIndex((e) => e.id === msg.entryId);
     if (i >= 0) {
-      transcript[i] = { ...transcript[i], text: (transcript[i].text || "") + (msg.delta || ""), streaming: true };
+      transcript[i] = {
+        ...transcript[i],
+        text: (transcript[i].text || "") + (msg.delta || ""),
+        streaming: true,
+        taskId: transcript[i].taskId || msg.taskId,
+        issueKey: transcript[i].issueKey || msg.issueKey,
+      };
     } else {
       transcript.push({
         id: msg.entryId,
         kind: msg.field === "thinking" ? "thinking" : "assistant",
         text: msg.delta || "",
         streaming: true,
+        taskId: msg.taskId,
+        issueKey: msg.issueKey,
         timestamp: msg.timestamp || new Date().toISOString(),
       });
     }
+  } else if (msg.kind === "cli_status") {
+    if (typeof msg.busy === "boolean") snap.busy = msg.busy;
+    if (typeof msg.queuedCount === "number") snap.queuedCount = msg.queuedCount;
   } else if (msg.kind === "cli_approval_prompt") {
     snap.pendingPrompt = msg.approval;
   } else if (msg.kind === "cli_approval_resolved") {
@@ -85,6 +99,7 @@ function applyCliEvent(prev: BoardResponse, msg: any): BoardResponse {
 const CLI_EVENTS = new Set([
   "cli_delta",
   "cli_entry_upsert",
+  "cli_status",
   "cli_approval_prompt",
   "cli_approval_resolved",
   "cli_agent_run",
@@ -412,11 +427,14 @@ function useWorkspaceState() {
         const res = await fetch(getApiBase() + "/api/v1/auth/login", {
           method: "POST",
           credentials: "include",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-PwnTerm-UI": "1" },
           body: JSON.stringify(payload),
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) return body.error || t("鉴权失败", "Authentication failed");
+        if (typeof body.csrfToken === "string" && body.csrfToken) {
+          setCsrfToken(body.csrfToken);
+        }
         setLocked(false);
         setBootError("");
         await loadBoard();
@@ -430,7 +448,8 @@ function useWorkspaceState() {
   );
 
   const logout = useCallback(async () => {
-    await fetch(getApiBase() + "/api/v1/auth/logout", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+    await apiFetch("/api/v1/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
+    setCsrfToken("");
     setLocked(true);
     setUpdateStatus(null);
     closeIssue();
