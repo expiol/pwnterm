@@ -8,6 +8,7 @@
 [![Release](https://img.shields.io/github/v/release/expiol/pwnterm?style=flat-square)](https://github.com/expiol/pwnterm/releases/latest)
 [![npm](https://img.shields.io/npm/v/pwnterm?style=flat-square)](https://www.npmjs.com/package/pwnterm)
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
+[![License](https://img.shields.io/badge/license-MIT-3a49a2?style=flat-square)](LICENSE)
 
 ![PwnTerm interactive CLI demo](docs/assets/pwnterm-demo-a74221d768c9.gif)
 
@@ -69,6 +70,8 @@ make lint    # golangci-lint
 make web-ui  # build on-demand React Web workspace
 ```
 
+Development environment, required checks, and pull-request flow are documented in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 Real-provider E2E evaluation (consumes API tokens; reads config through a temporary `PWNTERM_HOME` and never prints or persists keys):
 
 ```bash
@@ -77,5 +80,20 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
 ```
 
 Use `--debug` or `PWNTERM_TRACE_FILE=/path/requests.jsonl` to emit a privacy-preserving request trace (tool count, schema/system sizes, prefix fingerprints, latency, cache-hit token metrics, model-aware prompt-token estimates and real prompt/context tokens — no prompts or credentials). Context accounting details are in [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md).
+
+## Security
+
+PwnTerm is for authorized security testing only. Scope, permission, and egress controls are fail-closed by default, but they are operator-configured and are not a sandbox — review approval prompts and run untrusted engagements in a disposable environment.
+
+- **Report a vulnerability privately:** use [GitHub private vulnerability reporting](https://github.com/expiol/pwnterm/security/advisories/new); please do not open public issues for security bugs. See [SECURITY.md](SECURITY.md) for supported versions, scope, safe harbor, and operator guidance.
+- **Security model:** see the *Security and safety controls* section of [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## License
+
+PwnTerm is released under the [MIT License](LICENSE).
+
+## Contributing
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), and the issue/PR templates.
 
 *For authorized security testing only.*

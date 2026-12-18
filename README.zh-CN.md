@@ -8,6 +8,7 @@
 [![Release](https://img.shields.io/github/v/release/expiol/pwnterm?style=flat-square)](https://github.com/expiol/pwnterm/releases/latest)
 [![npm](https://img.shields.io/npm/v/pwnterm?style=flat-square)](https://www.npmjs.com/package/pwnterm)
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
+[![License](https://img.shields.io/badge/license-MIT-3a49a2?style=flat-square)](LICENSE)
 
 ![PwnTerm 终端演示](docs/assets/pwnterm-demo-a74221d768c9.gif)
 
@@ -69,6 +70,8 @@ make lint    # golangci-lint
 make web-ui  # 构建按需加载的 React Web 工作台
 ```
 
+开发环境、必跑检查与 PR 流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 真实 provider 端到端评测（会消耗 API token；通过临时 `PWNTERM_HOME` 读取配置，不打印、不落盘 API Key）：
 
 ```bash
@@ -77,5 +80,20 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
 ```
 
 使用 `--debug` 或 `PWNTERM_TRACE_FILE=/path/requests.jsonl` 可输出隐私友好的请求 trace（工具数、schema/system 体积、前缀指纹、耗时、缓存命中 token、按模型估算的 prompt token 与真实 prompt/context token；不含 prompt 与凭据）。上下文 token 计算与配置详见 [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md)。
+
+## 安全
+
+PwnTerm 仅用于获得授权的安全测试。scope、权限与出口控制默认 fail-closed，但它们由操作者配置，且不构成沙箱——请仔细核对审批提示，并在一次性环境中运行高风险测试。
+
+- **私下报告漏洞：** 请使用 [GitHub 私下漏洞报告](https://github.com/expiol/pwnterm/security/advisories/new)，不要在公开 issue 中披露安全问题。支持版本、报告范围、安全港与使用建议见 [SECURITY.md](SECURITY.md)。
+- **安全模型：** 见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 中的 *Security and safety controls* 一节。
+
+## 许可证
+
+PwnTerm 基于 [MIT 许可证](LICENSE) 发布。
+
+## 参与贡献
+
+欢迎参与贡献——请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)、[CHANGELOG.md](CHANGELOG.md) 以及 issue/PR 模板。
 
 *请仅在获得授权的目标上使用。*

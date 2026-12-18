@@ -1,0 +1,61 @@
+name: Feature request
+description: Suggest an improvement or new capability for PwnTerm.
+title: "feat: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing an improvement. Please do not include real target data, credentials, or client material. Security vulnerabilities belong in [GitHub private vulnerability reporting](https://github.com/expiol/pwnterm/security/advisories/new), not in public issues.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI / TUI
+        - Tools or workbench
+        - Background tasks / sessions
+        - Providers and model routing
+        - /remote, hub, or Web UI
+        - MCP
+        - Packaging, installers, or release tooling
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and why is it hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it behave? Include commands, flags, tools, or UX sketches if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Current workarounds or other designs you considered.
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and safety considerations
+      description: Does this change scope, permission, egress, approval, credential handling, or remote-control behavior? If yes, explain how it stays fail-closed by default and what tests should cover it.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: This proposal is for authorized security testing and does not add an authorization or anti-abuse bypass.
+          required: true
+        - label: This is not a security vulnerability (those go through SECURITY.md).
+          required: true

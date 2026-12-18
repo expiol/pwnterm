@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to PwnTerm are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
+
+## [1.2.0] - 2026-12
+
+This release focuses on P0 security hardening, P1 reliability fixes for providers/MCP/sessions/egress, and first-class background tasks. Several defaults are intentionally stricter; see **Upgrade notes** below.
+
+### Security
+
+- **Fail-closed default permission policy** — unmatched tools no longer fall through to allow. Read-only inspection, benign classified shell commands, and scoped workbench primitives proceed; writes/edits, `WebFetch`, mutating or unannotated MCP tools, `TaskKill`, `goal_met`, `configure_engagement`/`configure_runtime` mutations, and unknown tools now require interactive approval. `--yes`/`bypassPermissions` approve session prompts, but hard shell-safety deny rules still win; `/tools install --yes` approves only that install recipe. Secrets are masked in approval detail cards, and scope expansion requires explicit confirmation.
+- **Egress and scope bypasses closed** — Bash/session tools reject proxy-bypass flags and environment tricks (`curl --noproxy/--proxy/-x/--socks*`, `wget --no-proxy`, proxy assignments/`export`/`unset`, `git -c http.proxy=...`); raw-socket/DNS tools that ignore proxy settings (`nmap`, `masscan`, `nc`, `socat`, `ssh`, `dig`, `openssl s_client`, ...) ask before running. `WebFetch` checks path/redirect scope against the active engagement policy and dials through the Egress Scope Gateway, refusing metadata/loopback/private IPs by default. `scope: ["*"]` no longer authorizes loopback, RFC1918, or cloud-metadata IPs; metadata targets additionally require `allow_private_ips` plus an exact metadata IP/CIDR include.
+- **Remote control-plane hardening** — `/remote` and `pwnterm hub` state-changing requests require JSON plus a same-origin or explicitly allowlisted `Origin` (or `Sec-Fetch-Site: same-origin|none`); null/cross-site origins and form-style CSRF are rejected. Approval requests require a non-empty, pending `promptId` owned by the target runtime. Loopback daemons generate an access token by default; non-loopback listeners require a token/admin account and TLS 1.3 unless explicitly overridden behind an encrypted tunnel. The fallback console uses DOM `textContent`, event delegation, and a nonce-based CSP without inline handlers; Web bundle installation fails closed on missing/mismatched checksums and records bundle metadata.
+- **Credential and provider isolation** — provider resolution happens before API-key lookup, cross-provider key fallback is removed, and missing Bedrock/Vertex/Foundry configuration fails closed instead of falling back to `api.anthropic.com`. HTTP 200 error envelopes, HTML/non-SSE bodies, unknown stream events, and streams missing a terminal event are rejected for Anthropic/OpenAI.
+- **Session, MCP, and agent isolation** — session IDs are randomized, and session `Exec`/`Close`/`List` enforce task ownership (session tools require a task-bound session). MCP stdio connections are decoupled from the handshake context, reap child processes, mark failed connections, drop stale tools, fail in-flight RPCs, tear down process groups, and reconnect/retry once when a transport dies. Background agents enforce concurrency and timeout bounds with a reduced tool allowlist.
+
+### Added
+
+- **Background tasks and harness controls** — `Ctrl+B` moves the running foreground Bash command or sub-agent to the background in place (no restart), and `Esc` interrupts a turn and terminates the command process group. The model can start managed background work with `run_in_background` for dev servers/watchers/fuzzers, long scans/builds/tests, and parallelizable tasks (default 30 min, max 2 h, `timeout=0` for servers that must stay up). `TaskGet` (with `wait_ms` up to 10 min), `TaskList`, `TaskKill`, and `/jobs` cover inspection and stopping; start/completion notices and the idle cue `◎ N background task still running · /jobs` keep the operator informed.
+- **Background-task guidance** — prompt, tool descriptions, and `/help` teach when to background work, when not to, and never to append shell `&` or busy-poll. Sub-agents default to a 50-turn bound, and stale background tasks are cleaned up on startup/`/jobs`.
+- **Governance documentation** — added [MIT `LICENSE`](LICENSE), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), this changelog, GitHub issue/PR templates, and `CODEOWNERS`; added MIT license metadata to the npm package and Homebrew formula, and Security/License/Contributing sections to both READMEs.
+
+### Changed
+
+- **Print/JSON error exits** — runs that fail or are interrupted now exit non-zero (`130` on interrupt, `1` on other errors) and return a structured result; a second signal force-exits after aborting subprocesses.
+- **Provider and model routing** — bare model names route by family (`gpt`/`qwen`/`deepseek`/`claude`/...), and unknown provider, profile, prompt style, workflow, or permission-mode values are rejected during config validation.
+- **Parallel Anthropic tool results** — parallel `tool_result` turns are merged into one user message with real result ordering and content preserved.
+
+### Fixed
+
+- **Cloud provider protocols** — Bedrock now uses the Messages API (`anthropic/v1/messages`, `anthropic_version`, SigV4 with body hashing/bearer); Vertex uses `rawPredict`/`streamRawPredict` (project/region/model URL, `vertex-version` body, ADC/service-account JWT); Foundry uses `/anthropic/v1/messages` with `x-api-key`.
+- **Egress proxy body streaming** — plain-HTTP request/response bodies are forwarded in full instead of being silently truncated at 256 KiB with a rewritten `Content-Length`. Only the stored traffic capture remains bounded; truncated captures are explicitly annotated with `X-Pwnterm-Capture-Truncated`, `X-Pwnterm-Captured-Bytes`, and `X-Pwnterm-Original-Bytes`.
+- **MCP lifecycle** — stdio connection lifetime, unexpected-exit detection, stale tool removal, in-flight RPC failure, reconnect/retry, and process-group teardown are fixed.
+- **Background agent lifecycle** — fixed the `ToolUseId` race via registry update, removed dangerous tools (`goal_met`, `TaskKill`, `add_task_scope`) from the sub-agent allowlist, ensured a single terminal notification for kills, and corrected killed `TaskGet` status.
+
+### Documentation
+
+- [README.md](README.md) and [README.zh-CN.md](README.zh-CN.md): added Security, License, and Contributing sections with links to the new policy files.
+- Added [SECURITY.md](SECURITY.md) (private vulnerability reporting, supported versions, scope, safe harbor, operator guidance) and [CONTRIBUTING.md](CONTRIBUTING.md) (development setup, tests, PR flow, security constraints, commit style).
+- Added `.github/ISSUE_TEMPLATE/` (bug report, feature request, security-contact links) and `.github/pull_request_template.md`.
+
+### Upgrade notes
+
+- In the default permission mode, writes/edits, `WebFetch`, mutating or unannotated MCP tools, `TaskKill`, `goal_met`, scope/proxy/permission/runtime changes, and unknown tools now prompt. Non-interactive runs that relied on implicit allow should add explicit permission rules or `--yes` (hard shell-safety denials still apply).
+- `scope: ["*"]` no longer authorizes loopback, RFC1918, or cloud-metadata targets; add explicit includes and `allow_private_ips` where required.
+- MCP servers that exit unexpectedly now surface as failed connections and may be retried once; restart the session if a server cannot be reconnected.
+- Scripts that check only stdout for print/JSON failures should also check the exit status (non-zero on errors, `130` on interrupt).
+- Traffic captures remain capped at 256 KiB per body; evidence viewers now show truncation markers for bounded captures.
+- Homebrew formula and npm package metadata now declare the MIT license; the formula is still generated by `scripts/render-brew-formula.sh`.

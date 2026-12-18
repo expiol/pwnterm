@@ -28,6 +28,7 @@ class Pwnterm < Formula
   desc "Autonomous red-team CLI agent with SQLite attack graph, BOLA matrix, proxy pinning and /remote Kanban"
   homepage "https://pwnterm.sh"
   version "${version}"
+  license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
