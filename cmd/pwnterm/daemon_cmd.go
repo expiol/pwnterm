@@ -33,6 +33,7 @@ var (
 	daemonAllowCIDRFlag    []string
 	daemonCORSOriginFlag   []string
 	daemonInsecureHTTPFlag bool
+	daemonDisableWebUpdate bool
 
 	notifyKindFlag   string
 	notifySecretFlag string
@@ -41,17 +42,18 @@ var (
 	apvTaskFlag   string
 	apvStatusFlag string
 
-	hubListenFlag     string
-	hubTokenFlag      string
-	hubAdminUserFlag  string
-	hubAdminPassFlag  string
-	hubPublicURLFlag  string
-	hubTLSAutoFlag    bool
-	hubTLSCertFlag    string
-	hubTLSKeyFlag     string
-	hubAllowCIDRFlag  []string
-	hubCORSOriginFlag []string
-	hubMintRuntimeTok string
+	hubListenFlag       string
+	hubTokenFlag        string
+	hubAdminUserFlag    string
+	hubAdminPassFlag    string
+	hubPublicURLFlag    string
+	hubTLSAutoFlag      bool
+	hubTLSCertFlag      string
+	hubTLSKeyFlag       string
+	hubAllowCIDRFlag    []string
+	hubCORSOriginFlag   []string
+	hubMintRuntimeTok   string
+	hubDisableWebUpdate bool
 )
 
 var hubCmd = &cobra.Command{
@@ -227,6 +229,7 @@ func initDaemonCmds() {
 	daemonCmd.Flags().StringSliceVar(&daemonAllowCIDRFlag, "allow-cidr", nil, "Restrict remote access to specific source IPs/CIDRs (comma-separated)")
 	daemonCmd.Flags().StringSliceVar(&daemonCORSOriginFlag, "cors-origin", nil, "Allowed frontend Origin URLs when hosting Web UI separately (e.g. https://panel.example.com)")
 	daemonCmd.Flags().BoolVar(&daemonInsecureHTTPFlag, "insecure-allow-http", false, "Allow plain HTTP on non-loopback interfaces (use only behind an encrypted tunnel)")
+	daemonCmd.Flags().BoolVar(&daemonDisableWebUpdate, "disable-web-update", false, "Disable one-click self-update from the Web Workspace (env PWNTERM_WEB_UPDATE=0 also disables)")
 	daemonCmd.Flags().StringVar(&daemonTGTokenFlag, "telegram-token", "", "Telegram Bot token for long-polling control (env PWNTERM_TELEGRAM_TOKEN)")
 	daemonCmd.Flags().StringVar(&daemonTGChatFlag, "telegram-chat", "", "Authorized Telegram chat ID (env PWNTERM_TELEGRAM_CHAT_ID)")
 	daemonCmd.Flags().StringVar(&daemonStartTask, "auto-start", "", "optional task ID to start autonomously immediately on boot")
@@ -251,8 +254,23 @@ func initDaemonCmds() {
 	hubCmd.Flags().StringSliceVar(&hubAllowCIDRFlag, "allow-cidr", nil, "Optional source IP/CIDR allowlist")
 	hubCmd.Flags().StringSliceVar(&hubCORSOriginFlag, "cors-origin", nil, "Optional allowed CORS Origin URLs")
 	hubCmd.Flags().StringVar(&hubMintRuntimeTok, "mint-runtime-token", "", "Mint a revocable pwn_rt_... runtime connection token on startup with this name")
+	hubCmd.Flags().BoolVar(&hubDisableWebUpdate, "disable-web-update", false, "Disable one-click self-update from the Hub Workspace (env PWNTERM_WEB_UPDATE=0 also disables)")
 
 	rootCmd.AddCommand(daemonCmd, hubCmd, steerCmd, approvalCmd, notifyCmd)
+}
+
+// webUpdateEnabled resolves the one-click Web update policy. It defaults to
+// enabled for standalone daemon/hub operators and can be turned off with the
+// --disable-web-update flag or PWNTERM_WEB_UPDATE=0/false.
+func webUpdateEnabled(disabled bool) bool {
+	if disabled {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PWNTERM_WEB_UPDATE"))) {
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
 }
 
 func runDaemonCmd(cmd *cobra.Command, args []string) error {
@@ -316,10 +334,20 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 		go bridge.DispatchNotifyEvent(ctx, ev)
 	})
 
+	bundleDir, exactCached := daemon.HasCachedWebBundle(version)
+	if !exactCached {
+		if bestDir, ok := daemon.BestAvailableWebBundle(version); ok {
+			bundleDir = bestDir
+		} else {
+			bundleDir = ""
+		}
+	}
+
 	layout := storage.Current()
 	srv, err := daemon.New(daemon.Config{
 		ListenAddr:        daemonListenFlag,
 		AuthToken:         authToken,
+		WebBundleDir:      bundleDir,
 		Version:           version,
 		AllowedCIDRs:      daemonAllowCIDRFlag,
 		AllowedOrigins:    daemonCORSOriginFlag,
@@ -329,14 +357,33 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 		TLSAutoDir:        layout.Home + "/tls",
 		TLSClientCAFile:   daemonTLSClientCAFlag,
 		InsecureAllowHTTP: daemonInsecureHTTPFlag,
-		Platform:          app.Platform(),
-		Scheduler:         sched,
-		Egress:            app.EgressGateway(),
-		Sessions:          app.SessionManager(),
-		NotifyBridge:      bridge,
+		UpdateMode:        "restart",
+		WebUpdateEnabled:  webUpdateEnabled(daemonDisableWebUpdate),
+		OnBeforeRestart: func() {
+			app.Shutdown()
+			if app.Platform() != nil && app.Platform().Store() != nil {
+				_ = app.Platform().Store().Close()
+			}
+		},
+		Platform:     app.Platform(),
+		Scheduler:    sched,
+		Egress:       app.EgressGateway(),
+		Sessions:     app.SessionManager(),
+		NotifyBridge: bridge,
 	})
 	if err != nil {
 		return err
+	}
+	if !exactCached {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			defer cancel()
+			if dir, derr := daemon.EnsureWebBundle(bgCtx, version, nil); derr == nil {
+				if srv.SetWebBundleDir(dir) {
+					srv.Broadcast(map[string]any{"kind": "ui_bundle_ready", "version": version})
+				}
+			}
+		}()
 	}
 
 	fmt.Fprintf(os.Stderr, "PwnTerm v%s Remote Companion Daemon running\n", version)
@@ -418,12 +465,12 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 		generatedToken = true
 	}
 
-	bundleDir, cached := daemon.HasCachedWebBundle(version)
-	if !cached {
-		if dir, derr := daemon.EnsureWebBundle(ctx, version, func(msg string) {
-			fmt.Fprintln(os.Stderr, "  "+msg)
-		}); derr == nil {
-			bundleDir = dir
+	bundleDir, exactCached := daemon.HasCachedWebBundle(version)
+	if !exactCached {
+		if bestDir, ok := daemon.BestAvailableWebBundle(version); ok {
+			bundleDir = bestDir
+		} else {
+			bundleDir = ""
 		}
 	}
 
@@ -449,26 +496,45 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 
 	layout := storage.Current()
 	srv, err := daemon.New(daemon.Config{
-		ListenAddr:     hubListenFlag,
-		AuthToken:      authToken,
-		HubMode:        true,
-		WebBundleDir:   bundleDir,
-		Version:        version,
-		PublicURL:      strings.TrimSpace(hubPublicURLFlag),
-		AllowedCIDRs:   hubAllowCIDRFlag,
-		AllowedOrigins: hubCORSOriginFlag,
-		TLSCertFile:    hubTLSCertFlag,
-		TLSKeyFile:     hubTLSKeyFlag,
-		TLSAuto:        hubTLSAutoFlag && hubTLSCertFlag == "",
-		TLSAutoDir:     layout.Home + "/tls",
-		Platform:       app.Platform(),
-		Scheduler:      sched,
-		Egress:         app.EgressGateway(),
-		Sessions:       app.SessionManager(),
-		NotifyBridge:   bridge,
+		ListenAddr:       hubListenFlag,
+		AuthToken:        authToken,
+		HubMode:          true,
+		WebBundleDir:     bundleDir,
+		Version:          version,
+		PublicURL:        strings.TrimSpace(hubPublicURLFlag),
+		AllowedCIDRs:     hubAllowCIDRFlag,
+		AllowedOrigins:   hubCORSOriginFlag,
+		TLSCertFile:      hubTLSCertFlag,
+		TLSKeyFile:       hubTLSKeyFlag,
+		TLSAuto:          hubTLSAutoFlag && hubTLSCertFlag == "",
+		TLSAutoDir:       layout.Home + "/tls",
+		UpdateMode:       "restart",
+		WebUpdateEnabled: webUpdateEnabled(hubDisableWebUpdate),
+		OnBeforeRestart: func() {
+			app.Shutdown()
+			if app.Platform() != nil && app.Platform().Store() != nil {
+				_ = app.Platform().Store().Close()
+			}
+		},
+		Platform:     app.Platform(),
+		Scheduler:    sched,
+		Egress:       app.EgressGateway(),
+		Sessions:     app.SessionManager(),
+		NotifyBridge: bridge,
 	})
 	if err != nil {
 		return err
+	}
+	if !exactCached {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			defer cancel()
+			if dir, derr := daemon.EnsureWebBundle(bgCtx, version, nil); derr == nil {
+				if srv.SetWebBundleDir(dir) {
+					srv.Broadcast(map[string]any{"kind": "ui_bundle_ready", "version": version})
+				}
+			}
+		}()
 	}
 
 	pubURL := strings.TrimSpace(hubPublicURLFlag)

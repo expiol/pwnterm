@@ -458,18 +458,26 @@ h3 {
   font-weight: 500;
   white-space: nowrap;
 }
-.update-chip-link {
+.update-chip-link,
+.update-chip-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 24px;
-  padding: 0 4px 0 8px;
+  padding: 0 6px 0 9px;
   color: inherit;
   text-decoration: none;
+  font-weight: 500;
 }
 .update-chip-link:hover,
-.update-chip-link:focus-visible {
+.update-chip-link:focus-visible,
+.update-chip-btn:hover:not(:disabled),
+.update-chip-btn:focus-visible {
   text-decoration: underline;
+}
+.update-chip-btn:disabled {
+  opacity: 0.85;
+  cursor: progress;
 }
 .update-chip-dismiss {
   display: inline-flex;
@@ -2682,6 +2690,165 @@ details[open] > summary .fold-chevron {
 .login-card .link-btn {
   align-self: flex-start;
 }
+.login-lang-wrap {
+  display: flex;
+  justify-content: center;
+}
+
+/* =====================================================================
+   Language Dropdown & Live Update Overlay
+   ===================================================================== */
+@keyframes pwn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: pwn-spin 0.9s linear infinite;
+}
+
+.lang-select {
+  position: relative;
+  display: inline-flex;
+}
+.lang-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.lang-trigger:hover,
+.lang-trigger.open {
+  background: var(--hover);
+  color: var(--fg);
+}
+.lang-trigger.open {
+  border-color: var(--border-strong);
+}
+.lang-chevron {
+  opacity: 0.7;
+  transition: transform var(--dur) var(--ease);
+}
+.lang-chevron.open {
+  transform: rotate(180deg);
+}
+.sb-lang {
+  flex: 1;
+}
+.sb-lang .lang-trigger {
+  width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.sb-lang .lang-trigger:hover,
+.sb-lang .lang-trigger.open {
+  background: var(--hover);
+  color: var(--fg);
+}
+.lang-menu {
+  position: absolute;
+  min-width: 138px;
+  padding: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  z-index: 85;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lang-select.dir-down .lang-menu {
+  top: calc(100% + 6px);
+  right: 0;
+}
+.lang-select.dir-up .lang-menu {
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+.sb-lang.dir-up .lang-menu {
+  left: 0;
+  transform: none;
+}
+.lang-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.lang-option:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.lang-option.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.update-restart-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: light-dark(rgb(15 23 42 / 0.36), rgb(0 0 0 / 0.65));
+  backdrop-filter: blur(4px);
+}
+.update-restart-card {
+  width: 100%;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 24px 22px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+}
+.update-restart-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2.5px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: pwn-spin 0.8s linear infinite;
+}
+.update-restart-title {
+  font-size: var(--text-title);
+  font-weight: 600;
+  color: var(--fg);
+}
+.update-restart-sub {
+  font-size: var(--text-caption);
+  color: var(--muted);
+  line-height: 1.5;
+}
 
 /* =====================================================================
    Responsive
@@ -2836,6 +3003,7 @@ details[open] > summary .fold-chevron {
   }
   .alert-chip-extra,
   .search .kbd,
+  .topbar-lang,
   .hide-sm {
     display: none;
   }

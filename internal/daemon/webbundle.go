@@ -97,6 +97,41 @@ func HasCachedWebBundle(version string) (string, bool) {
 	return dir, false
 }
 
+// BestAvailableWebBundle returns the exact cached bundle for version if present,
+// otherwise the most recently modified cached bundle under <PWNTERM_HOME>/web/*
+// so `/remote local` can launch the React SPA instantaneously while fetching the
+// exact version bundle in the background.
+func BestAvailableWebBundle(version string) (string, bool) {
+	if dir, ok := HasCachedWebBundle(version); ok {
+		return dir, true
+	}
+	webRoot := filepath.Join(storage.Current().Home, "web")
+	entries, err := os.ReadDir(webRoot)
+	if err != nil {
+		return "", false
+	}
+	var bestDir string
+	var bestMod time.Time
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		cand := filepath.Join(webRoot, entry.Name())
+		idxInfo, serr := os.Stat(filepath.Join(cand, "index.html"))
+		if serr != nil || idxInfo.IsDir() || idxInfo.Size() == 0 {
+			continue
+		}
+		if bestDir == "" || idxInfo.ModTime().After(bestMod) {
+			bestDir = cand
+			bestMod = idxInfo.ModTime()
+		}
+	}
+	if bestDir != "" {
+		return bestDir, true
+	}
+	return "", false
+}
+
 // EnsureWebBundle lazily downloads and verifies the standalone React Kanban & Remote Control
 // Web bundle on first `/remote` or `pwnterm hub` launch so normal CLI usage carries zero
 // frontend payload overhead.
@@ -108,11 +143,15 @@ func EnsureWebBundle(ctx context.Context, version string, progress func(string))
 
 	baseDownload := strings.TrimRight(strings.TrimSpace(os.Getenv("PWNTERM_WEB_BUNDLE_BASE_URL")), "/")
 	if baseDownload == "" {
+		releaseRoot := strings.TrimRight(strings.TrimSpace(os.Getenv("PWNTERM_UPDATE_DOWNLOAD_BASE_URL")), "/")
+		if releaseRoot == "" {
+			releaseRoot = "https://github.com/" + defaultReleaseRepo
+		}
 		tag := sanitizeVersionTag(version)
 		if tag == "latest" {
-			baseDownload = "https://github.com/" + defaultReleaseRepo + "/releases/latest/download"
+			baseDownload = releaseRoot + "/releases/latest/download"
 		} else {
-			baseDownload = "https://github.com/" + defaultReleaseRepo + "/releases/download/v" + tag
+			baseDownload = releaseRoot + "/releases/download/v" + tag
 		}
 	}
 

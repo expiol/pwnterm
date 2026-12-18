@@ -131,6 +131,29 @@ func detectPreferredRemoteIP() string {
 	}
 }
 
+func (a *App) localLaunchURL() (openURL string, displayURL string, ok bool) {
+	pairURL, _, ok := a.remotePairingURL(false)
+	if !ok {
+		return "", "", false
+	}
+	a.webMu.Lock()
+	srv := a.webServer
+	a.webMu.Unlock()
+	if srv != nil {
+		if nonce, bootURL, err := srv.IssueBootstrapNonce(); err == nil && nonce != "" && bootURL != "" {
+			if u, perr := url.Parse(bootURL); perr == nil {
+				host := u.Hostname()
+				if host == "0.0.0.0" || host == "::" {
+					u.Host = net.JoinHostPort("127.0.0.1", u.Port())
+					bootURL = u.String()
+				}
+			}
+			return bootURL, srv.URL(), true
+		}
+	}
+	return pairURL, pairURL, true
+}
+
 func (a *App) remotePairingURL(preferRemoteIP bool) (string, string, bool) {
 	a.webMu.Lock()
 	srv := a.webServer
@@ -346,10 +369,14 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 		if err != nil {
 			return msg
 		}
+		openURL, _, _ := a.localLaunchURL()
 		localPair, _, _ := a.remotePairingURL(false)
 		a.recordLink(localPair, "PwnTerm Local Dashboard")
-		_ = openTargetInSystem(localPair)
+		openErr := openTargetInSystem(openURL)
 		linkDisp := osc8Link(localPair, localPair, colorEnabled(os.Stdout))
+		if openErr != nil {
+			return fmt.Sprintf("✓ Local dashboard ready (browser auto-open warning: %v):\n  %s\n  (Cmd/Ctrl+Click the link above to open · run `/remote stop` anytime to close)", openErr, linkDisp)
+		}
 		return fmt.Sprintf("✓ Local dashboard ready & opened in browser:\n  %s\n  (auto-authenticated via HttpOnly session cookie · run `/remote stop` anytime to close)", linkDisp)
 
 	case "qr", "mobile", "remote":
@@ -366,12 +393,13 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 		return a.renderQRPairingCard()
 
 	case "open":
-		localPair, _, ok := a.remotePairingURL(false)
+		openURL, _, ok := a.localLaunchURL()
 		if !ok {
 			return a.webCommand([]string{"local"}, oscOut)
 		}
+		localPair, _, _ := a.remotePairingURL(false)
 		a.recordLink(localPair, "PwnTerm Dashboard")
-		if err := openTargetInSystem(localPair); err != nil {
+		if err := openTargetInSystem(openURL); err != nil {
 			return "open browser failed: " + err.Error() + "\nURL: " + localPair
 		}
 		return "↗ opened dashboard in browser"
@@ -500,31 +528,33 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 		go bridge.DispatchNotifyEvent(webCtx, ev)
 	})
 
-	bundleDir, hasCached := daemon.HasCachedWebBundle(a.version)
-	if !hasCached {
-		if fetchedDir, derr := daemon.EnsureWebBundle(a.ctx, a.version, func(msg string) {
-			fmt.Fprintln(os.Stderr, "  "+msg)
-		}); derr == nil {
-			bundleDir = fetchedDir
+	bundleDir, hasExactCached := daemon.HasCachedWebBundle(a.version)
+	if !hasExactCached {
+		if bestDir, ok := daemon.BestAvailableWebBundle(a.version); ok {
+			bundleDir = bestDir
+		} else {
+			bundleDir = ""
 		}
 	}
 
 	tryNew := func(addr string) (*daemon.Server, error) {
 		return daemon.New(daemon.Config{
-			ListenAddr:     addr,
-			AuthToken:      tok,
-			WebBundleDir:   bundleDir,
-			Version:        a.version,
-			AllowedCIDRs:   allowCIDRs,
-			AllowedOrigins: corsOrigins,
-			TLSAuto:        tlsAuto,
-			TLSAutoDir:     storage.Current().Home + "/tls",
-			Platform:       a.platform,
-			Scheduler:      sched,
-			Egress:         a.egressGateway,
-			Sessions:       a.sessionManager,
-			NotifyBridge:   bridge,
-			LiveController: a,
+			ListenAddr:       addr,
+			AuthToken:        tok,
+			WebBundleDir:     bundleDir,
+			Version:          a.version,
+			UpdateMode:       "stage-only",
+			WebUpdateEnabled: true,
+			AllowedCIDRs:     allowCIDRs,
+			AllowedOrigins:   corsOrigins,
+			TLSAuto:          tlsAuto,
+			TLSAutoDir:       storage.Current().Home + "/tls",
+			Platform:         a.platform,
+			Scheduler:        sched,
+			Egress:           a.egressGateway,
+			Sessions:         a.sessionManager,
+			NotifyBridge:     bridge,
+			LiveController:   a,
 		})
 	}
 
@@ -549,6 +579,14 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 	go func() {
 		_ = srv.Serve(webCtx)
 	}()
+
+	if !hasExactCached {
+		go func(targetSrv *daemon.Server, ver string) {
+			if fetchedDir, derr := daemon.EnsureWebBundle(webCtx, ver, nil); derr == nil && fetchedDir != "" {
+				targetSrv.SetWebBundleDir(fetchedDir)
+			}
+		}(srv, a.version)
+	}
 
 	pairURL, _, _ := a.remotePairingURL(false)
 	a.recordLink(pairURL, "PwnTerm Companion")

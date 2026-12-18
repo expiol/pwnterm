@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiFetch, AuthError, exchangeHashTokenIfPresent, getApiBase, setApiBase } from "./api";
+import {
+  apiFetch,
+  AuthError,
+  exchangeHashTokenIfPresent,
+  getApiBase,
+  getSavedHubUrl,
+  resetTransientApiBaseIfSameOrigin,
+  setApiBase,
+  setSavedHubUrl,
+} from "./api";
+import { LANG_LABELS, loadLang, persistLang } from "./lib/i18n";
 
 function memoryStorage(): Storage {
   const data = new Map<string, string>();
@@ -21,10 +31,10 @@ function memoryStorage(): Storage {
   };
 }
 
-function stubWindow(hash: string) {
+function stubWindow(hash: string, origin = "http://127.0.0.1:8787", hostname = "127.0.0.1", port = "8787") {
   const replaceState = vi.fn();
   vi.stubGlobal("window", {
-    location: { hash, pathname: "/remote", search: "?tab=board" },
+    location: { hash, pathname: "/remote", search: "?tab=board", origin, hostname, port, protocol: "http:" },
     history: { replaceState },
   });
   return replaceState;
@@ -32,6 +42,7 @@ function stubWindow(hash: string) {
 
 beforeEach(() => {
   vi.stubGlobal("sessionStorage", memoryStorage());
+  vi.stubGlobal("localStorage", memoryStorage());
 });
 
 afterEach(() => {
@@ -56,6 +67,37 @@ describe("API base URL helpers", () => {
   it("strips any trailing slashes present in stored values", () => {
     sessionStorage.setItem("pwnterm_api_base", "https://hub.example.test//");
     expect(getApiBase()).toBe("https://hub.example.test");
+  });
+
+  it("clears stale cross-port loopback sessionStorage on local boot while preserving explicit remote Hub URLs", () => {
+    stubWindow("", "http://127.0.0.1:54321", "127.0.0.1", "54321");
+    sessionStorage.setItem("pwnterm_api_base", "http://localhost:8787");
+    resetTransientApiBaseIfSameOrigin();
+    expect(getApiBase()).toBe("");
+
+    // Even if localStorage had an old local port, boot on another local port ignores & clears it.
+    setSavedHubUrl("http://127.0.0.1:8787/");
+    resetTransientApiBaseIfSameOrigin();
+    expect(getApiBase()).toBe("");
+    expect(getSavedHubUrl()).toBe("");
+
+    // Explicit remote HTTPS Hub URL is restored cleanly.
+    setSavedHubUrl("https://hub.example.test/");
+    sessionStorage.removeItem("pwnterm_api_base");
+    resetTransientApiBaseIfSameOrigin();
+    expect(getSavedHubUrl()).toBe("https://hub.example.test");
+    expect(getApiBase()).toBe("https://hub.example.test");
+  });
+});
+
+describe("Language preference helpers", () => {
+  it("persists and loads active language labels cleanly", () => {
+    expect(LANG_LABELS.zh).toBe("简体中文");
+    expect(LANG_LABELS.en).toBe("English");
+    persistLang("en");
+    expect(loadLang()).toBe("en");
+    persistLang("zh");
+    expect(loadLang()).toBe("zh");
   });
 });
 

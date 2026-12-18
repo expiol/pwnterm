@@ -17,6 +17,7 @@ import (
 	providerpkg "github.com/expiol/pwnterm/internal/provider"
 	"github.com/expiol/pwnterm/internal/settings"
 	"github.com/expiol/pwnterm/internal/state"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 // handleSlash processes a REPL slash command. It returns textual output,
@@ -979,19 +980,63 @@ func (a *App) permissionCommand(args []string) string {
 	if len(args) == 0 {
 		return "permission mode: " + string(a.permissionManager.GetMode()) + "\nAvailable: default, acceptEdits, bypassPermissions, plan"
 	}
-	mode := strings.ToLower(strings.TrimSpace(args[0]))
-	switch mode {
+	raw := strings.ToLower(strings.TrimSpace(args[0]))
+	switch raw {
 	case "default", "acceptedits", "accept-edits", "bypasspermissions", "bypass-permissions", "yolo", "dontask", "dont-ask", "plan":
 	default:
 		return "unknown permission mode"
 	}
-	a.settings.PermissionMode = mode
+	targetMode := parsePermissionMode(raw)
+	if targetMode == types.PermissionModeBypassPermissions && !a.isBypassActive() {
+		if !a.confirmSlashBypassPermissions() {
+			return "cancelled: permission mode remains " + string(a.permissionManager.GetMode())
+		}
+		a.markBypassRatified()
+	}
+	canonical := string(targetMode)
+	a.settings.PermissionMode = canonical
 	if err := settings.Save(a.settings); err != nil {
 		return err.Error()
 	}
-	a.config.PermissionMode = mode
+	a.config.PermissionMode = canonical
 	a.applyPermissionMode()
 	return "permission mode set to " + string(a.permissionManager.GetMode())
+}
+
+// confirmSlashBypassPermissions performs the synchronous secondary [y/N]
+// confirmation when the operator selects `/permissions bypassPermissions`
+// (either typed directly or chosen from the `/permissions` picker).
+func (a *App) confirmSlashBypassPermissions() bool {
+	if a.isBypassActive() {
+		return true
+	}
+	card := approvalCard(
+		"/permissions",
+		"Enable bypassPermissions (auto-approve tool & scope prompts)",
+		"Subsequent tool calls, file edits, and engagement updates run without prompts. Active RoE boundaries and hard shell-safety blocks stay enforced.",
+	)
+	label := "Confirm enabling bypassPermissions? [y/N]: "
+	if a.promptHook != nil {
+		ans, err := a.promptHook(card+"\n"+label, false)
+		if err != nil {
+			return false
+		}
+		v := strings.ToLower(strings.TrimSpace(ans))
+		return v == "y" || v == "yes"
+	}
+	if a.config != nil && a.config.PrintMode {
+		return false
+	}
+	if a.reader != nil || a.interactivePromptAvailable() {
+		fmt.Fprintln(os.Stdout, card)
+		ans, err := a.promptInput(label)
+		if err != nil {
+			return false
+		}
+		v := strings.ToLower(strings.TrimSpace(ans))
+		return v == "y" || v == "yes"
+	}
+	return false
 }
 
 func (a *App) toolsCommand(args []string) string {

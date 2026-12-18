@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.0.3] - 2026-12
+
+### Added
+
+- **Web UI live update push & one-click auto-restart** — `/remote` and `pwnterm hub` poll for newer releases in the background (respecting `PWNTERM_NO_UPDATE_CHECK` and pinned egress proxies) and push `update_status` over WebSocket. Clicking the topbar update pill invokes `POST /api/v1/update/apply` to download and SHA-256 verify both the `pwnterm` binary and `pwnterm-web-ui.tar.gz`, streaming progress over WebSocket; standalone `pwnterm hub` / `daemon` processes gracefully self-restart (`syscall.Exec` on Unix preserving the active session cookie key, `.old` swap + spawn on Windows, or `os.Exit(0)` under systemd) while embedded TUI `/remote` hot-swaps the Web UI bundle and stages the new binary without interrupting active turns or PTYs.
+- **Active-language dropdown selector** — replaced the inverted toggle button across `Topbar`, `Sidebar`, `LoginView`, and the embedded fallback console with an accessible `<LanguageSelect />` dropdown that displays the current active language (`简体中文` / `English`) and persists selection to `localStorage`.
+
+### Fixed
+
+- **Instant `<50ms` `/remote` local launch** — `/remote` (`local` / `open`) no longer blocks server startup or system browser launch on synchronous GitHub Web UI downloads (up to 60s). `daemon.Server` starts immediately using the exact or best cached bundle (hot-swapping in the background once fetched) and opens the browser through a 60s loopback bootstrap cookie endpoint (`/api/v1/auth/bootstrap?nonce=...`) with bounded launcher error reporting.
+- **Loopback CSRF / WebSocket origin alias false positives (`cross-origin state-changing request rejected`)** — literal loopback aliases (`127.0.0.1`, `localhost`, `[::1]`) sharing the exact same scheme and port are now treated as same-origin across CSRF state checks, CORS preflight, and WebSocket `CheckOrigin` (while still blocking cross-port local CSRF), and stale cross-port loopback `sessionStorage` API bases are automatically cleared on boot.
+- **`bypassPermissions` secondary confirmation & zero-prompt execution** — switching into `bypassPermissions` via `/permissions` or `configure_runtime` now requires an explicit secondary `[y/N]` confirmation, and once active, `PermissionManager` and RoE `scope_unverifiable` / engagement / runtime actions auto-approve without repetitive prompts (while preserving hard shell-safety blocks, explicit deny rules, and authorized RoE target boundaries). Non-scope `configure_engagement` actions (`comment`, `report`, `subtask`, board status notes) also proceed without approval prompts in `default` mode.
+
 ## [2.0.2] - 2026-12
 
 ### Added

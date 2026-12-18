@@ -41,7 +41,7 @@ function Root() {
 
 function Shell() {
   const ws = useWorkspace();
-  const { t, activeIssueKey, closeIssue } = ws;
+  const { t, activeIssueKey, closeIssue, updateProgress } = ws;
   const theme = useTheme();
   const [nav, setNav] = useState<NavKey>("board");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -145,6 +145,22 @@ function Shell() {
       )}
       {newIssueCol && <NewIssueModal initialCol={newIssueCol} onClose={() => setNewIssueCol(null)} />}
       {showRuntimes && <RuntimeModal onClose={() => setShowRuntimes(false)} />}
+      {updateProgress?.stage === "restarting" && (
+        <div className="update-restart-overlay" role="status" aria-live="polite">
+          <div className="update-restart-card">
+            <div className="update-restart-spinner" aria-hidden="true" />
+            <div className="update-restart-title">
+              {t(
+                `正在自动重启并应用 PwnTerm v${updateProgress.version || ""}…`,
+                `Restarting PwnTerm into v${updateProgress.version || ""}…`
+              )}
+            </div>
+            <div className="update-restart-sub">
+              {t("校验已完成，新服务就绪后页面将自动刷新连接。", "Verification complete — this page will reconnect automatically.")}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

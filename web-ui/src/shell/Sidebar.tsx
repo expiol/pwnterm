@@ -2,6 +2,7 @@ import { compactNumber, cx } from "../lib/format";
 import type { ThemeMode } from "../lib/theme";
 import { useWorkspace } from "../lib/workspace";
 import { Icon, type IconName } from "../components/Icon";
+import { LanguageSelect } from "../components/LanguageSelect";
 import { Dot, IconButton } from "../components/ui";
 
 export type NavKey = "board" | "assets" | "findings" | "evidence" | "cli" | "traffic";
@@ -25,7 +26,7 @@ export function Sidebar({
   theme: ThemeMode;
   onCycleTheme: () => void;
 }) {
-  const { t, lang, setLang, board, wsLive, activeSnap, selectedRuntimeId, setSelectedRuntimeId, logout } = useWorkspace();
+  const { t, board, wsLive, activeSnap, selectedRuntimeId, setSelectedRuntimeId, logout } = useWorkspace();
   const dash = board?.dashboard;
   const egress = board?.egress;
   const runtimes = board?.runtimes || [];
@@ -152,10 +153,7 @@ export function Sidebar({
               <Icon name={themeIcon} size={14} />
               <span>{themeLabel}</span>
             </button>
-            <button className="sb-tool" onClick={() => setLang(lang === "zh" ? "en" : "zh")} title={t("语言", "Language")}>
-              <Icon name="globe" size={14} />
-              <span>{lang === "zh" ? "EN" : "中文"}</span>
-            </button>
+            <LanguageSelect direction="up" className="sb-lang" />
             <button className="sb-tool" onClick={() => void logout()} title={t("锁定工作区", "Lock workspace")}>
               <Icon name="lock" size={14} />
               <span>{t("锁定", "Lock")}</span>

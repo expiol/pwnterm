@@ -334,7 +334,11 @@ func (a *App) updateRuntimeSettingsFromAgent(ctx context.Context, req tools.Runt
 		if strings.ToLower(pm) != "default" && parsed == types.PermissionModeDefault {
 			return "", fmt.Errorf("unknown permission_mode %q; expected default, acceptEdits, bypassPermissions or plan", pm)
 		}
-		if parsed == types.PermissionModeBypassPermissions || parsed == types.PermissionModeAcceptEdits {
+		if parsed == types.PermissionModeBypassPermissions {
+			if !a.confirmBypassActivation(ctx, "configure_runtime", "permission_mode -> "+string(parsed)) {
+				return "", fmt.Errorf("operator declined escalating permission_mode to %s", parsed)
+			}
+		} else if parsed == types.PermissionModeAcceptEdits {
 			if !a.confirmSingleAction(ctx, "configure_runtime", "permission_mode -> "+string(parsed), "Escalate session tool approval mode") {
 				return "", fmt.Errorf("operator declined escalating permission_mode to %s", parsed)
 			}

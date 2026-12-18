@@ -332,9 +332,30 @@ export interface UpdateStatus {
   currentVersion: string;
   latestVersion?: string;
   updateAvailable: boolean;
+  updateEnabled?: boolean;
+  updateMode?: string;
   url?: string;
   checkedAt?: string;
   fromCache?: boolean;
   disabled?: boolean;
+  error?: string;
+}
+
+export interface UpdateProgressEvent {
+  stage: "checking" | "downloading_binary" | "downloading_web_ui" | "installing" | "restarting" | "completed" | "error" | string;
+  percent?: number;
+  version?: string;
+  message?: string;
+  instanceId?: string;
+}
+
+export interface UpdateApplyResponse {
+  ok: boolean;
+  installed?: boolean;
+  version?: string;
+  mode?: string;
+  restarting?: boolean;
+  restartRequired?: boolean;
+  previousInstanceId?: string;
   error?: string;
 }

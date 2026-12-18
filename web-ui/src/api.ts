@@ -1,9 +1,85 @@
+const TRANSIENT_API_BASE_KEY = "pwnterm_api_base";
+const SAVED_HUB_URL_KEY = "pwnterm_hub_url";
+
+function cleanBase(raw: string | null | undefined): string {
+  return (raw || "").trim().replace(/\/+$/, "");
+}
+
 export function getApiBase(): string {
-  return (sessionStorage.getItem("pwnterm_api_base") || "").replace(/\/+$/, "");
+  try {
+    const transient = cleanBase(sessionStorage.getItem(TRANSIENT_API_BASE_KEY));
+    if (transient) return transient;
+  } catch {
+    // ignore storage errors
+  }
+  return getSavedHubUrl();
 }
 
 export function setApiBase(url: string): void {
-  sessionStorage.setItem("pwnterm_api_base", url.trim().replace(/\/+$/, ""));
+  const cleaned = cleanBase(url);
+  try {
+    if (cleaned) sessionStorage.setItem(TRANSIENT_API_BASE_KEY, cleaned);
+    else sessionStorage.removeItem(TRANSIENT_API_BASE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getSavedHubUrl(): string {
+  try {
+    return cleanBase(localStorage.getItem(SAVED_HUB_URL_KEY));
+  } catch {
+    return "";
+  }
+}
+
+export function setSavedHubUrl(url: string): void {
+  const cleaned = cleanBase(url);
+  try {
+    if (cleaned) localStorage.setItem(SAVED_HUB_URL_KEY, cleaned);
+    else localStorage.removeItem(SAVED_HUB_URL_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  setApiBase(cleaned);
+}
+
+/**
+ * Clears any stale per-tab `pwnterm_api_base` left over from an earlier port or
+ * session when the user has not explicitly configured a remote Hub URL, or when
+ * a one-click `#t=` / same-origin loopback page is opened on a new port.
+ */
+export function resetTransientApiBaseIfSameOrigin(): void {
+  const hasHashToken =
+    typeof window !== "undefined" &&
+    !!window.location?.hash &&
+    (/(?:^|[#&])(t|token)=/.test(window.location.hash));
+  if (hasHashToken) {
+    setSavedHubUrl("");
+    setApiBase("");
+    return;
+  }
+  const saved = getSavedHubUrl();
+  if (!saved) {
+    setApiBase("");
+    return;
+  }
+  // If saved Hub URL points to a local loopback port different from the page's
+  // own loopback port, prefer the current page's origin to avoid cross-port 403s.
+  if (typeof window !== "undefined" && window.location?.hostname) {
+    try {
+      const u = new URL(saved);
+      const isLoop = (h: string) => h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1";
+      if (isLoop(u.hostname.toLowerCase()) && isLoop(window.location.hostname.toLowerCase())) {
+        if (u.port !== window.location.port) {
+          setSavedHubUrl("");
+          setApiBase("");
+        }
+      }
+    } catch {
+      // ignore invalid saved URL
+    }
+  }
 }
 
 export class AuthError extends Error {
