@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Artifact, Evidence } from "../types";
-import { artifactToItem, evidenceToItem } from "./evidence";
+import { artifactToItem, evidenceToItem, formatHTTPRequestWire, parseLegacyHTTP, resolveProofCategory } from "./evidence";
 
 const evidence = (over: Partial<Evidence> = {}): Evidence => ({
   id: "ev-1",
@@ -36,7 +36,6 @@ describe("evidenceToItem", () => {
       isImage: true,
       image: uri,
     });
-    // The data URI is rendered as an <img>, so the raw text view is dropped.
     expect(item.content).toBeUndefined();
   });
 
@@ -69,11 +68,46 @@ describe("evidenceToItem", () => {
     expect(item.image).toBeUndefined();
   });
 
-  it("leaves ordinary text evidence non-image", () => {
-    const item = evidenceToItem(evidence({ content: "hello", path: "/tmp/notes.txt" }));
-    expect(item.isImage).toBe(false);
-    expect(item.image).toBeUndefined();
-    expect(item.content).toBe("hello");
+  it("parses legacy flat HTTP text into structured HTTP exchange and safe curl repro", () => {
+    const raw = [
+      "HTTP POST https://api.acme.test/api/auth/sign-up/email",
+      "Status: 400",
+      "--- request headers ---",
+      "Authorization: Bearer <redacted>",
+      "Content-Type: application/json",
+      "--- request body ---",
+      '{"email":"probe@acme.test"}',
+      "--- response headers ---",
+      "Content-Type: application/json",
+      "--- response body ---",
+      '{"code":"INVITE_CODE_REQUIRED"}',
+    ].join("\n");
+    const parsed = parseLegacyHTTP(raw);
+    expect(parsed?.method).toBe("POST");
+    expect(parsed?.statusCode).toBe(400);
+    expect(parsed?.requestHeaders).toContain("Host: api.acme.test");
+
+    const item = evidenceToItem(
+      evidence({
+        kind: "http",
+        content: raw,
+        links: [{ targetKind: "hypothesis", targetId: "hyp_1", relation: "contradicts", status: "falsified", title: "Invite gate bypass" }],
+      })
+    );
+    expect(item.category).toBe("control_verified");
+    expect(item.reproCmd).toContain("# NOTE: redacted auth/cookie headers omitted");
+    expect(item.reproCmd).not.toContain("<redacted>");
+    expect(formatHTTPRequestWire(item.http!)).toContain("POST /api/auth/sign-up/email HTTP/1.1");
+  });
+
+  it("resolves proof categories from explicit category, finding links, or falsified hypothesis links", () => {
+    expect(resolveProofCategory(evidence({ findingId: "fnd_1" }))).toBe("finding_proof");
+    expect(
+      resolveProofCategory(
+        evidence({ links: [{ targetKind: "hypothesis", targetId: "hyp_2", relation: "contradicts", status: "falsified" }] })
+      )
+    ).toBe("control_verified");
+    expect(resolveProofCategory(evidence({}))).toBe("surface_proof");
   });
 });
 

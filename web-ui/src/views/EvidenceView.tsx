@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import type { Artifact, Evidence, Finding } from "../types";
 import { artifactToItem, evidenceToItem, type VaultItem } from "../lib/evidence";
-import { cx, formatBytes, fullTime, shortSha, timeAgo } from "../lib/format";
+import { formatBytes, fullTime, shortSha, timeAgo } from "../lib/format";
 import { useListQuery, useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
 import { NodeBadge, NodeFilterSelect } from "../components/NodeBadge";
 import { Lightbox } from "../components/Overlay";
+import { ProofBody, ProofCard, ProofCategoryBadge, ProofKindSummaryPill } from "../components/ProofCard";
 import { Code, CopyButton, EmptyState, ErrorState, IconButton, Pill, Segmented, Skeleton } from "../components/ui";
 
 interface FindingsResponse {
@@ -14,99 +15,103 @@ interface FindingsResponse {
   artifacts: Artifact[];
 }
 
-type Category = "all" | "image" | "text" | "raw";
-type Layout = "grid" | "list";
+type ProofFilter = "all" | "finding_proof" | "control_verified" | "surface_proof" | "archives";
 type Since = "any" | "24h" | "7d" | "30d";
 const SINCE_MS: Record<Since, number> = { any: 0, "24h": 864e5, "7d": 7 * 864e5, "30d": 30 * 864e5 };
-const LAYOUT_KEY = "pwnterm_vault_layout";
-
-function readLayout(): Layout {
-  try {
-    return localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "grid";
-  } catch {
-    return "grid";
-  }
-}
 
 export function EvidenceView() {
   const { t, lang, board, taskMap, query, openIssue } = useWorkspace();
-  const [category, setCategory] = useState<Category>("all");
+  const [filter, setFilter] = useState<ProofFilter>("all");
   const [taskId, setTaskId] = useState("");
   const [runtimeFilter, setRuntimeFilter] = useState("");
-  const [kind, setKind] = useState("");
   const [since, setSince] = useState<Since>("any");
-  const [layout, setLayoutState] = useState<Layout>(readLayout);
   const [openId, setOpenId] = useState("");
-
-  const setLayout = (l: Layout) => {
-    setLayoutState(l);
-    try {
-      localStorage.setItem(LAYOUT_KEY, l);
-    } catch {
-      // per-browser convenience only
-    }
-  };
 
   const qs = new URLSearchParams();
   if (query) qs.set("query", query);
   const { data, loading, error, reload } = useListQuery<FindingsResponse>(`/api/v1/findings?${qs}`, true);
 
-  const all = useMemo<VaultItem[]>(() => {
-    const ev = (data?.evidence || []).map(evidenceToItem);
-    const ar = (data?.artifacts || []).map(artifactToItem);
-    return [...ev, ...ar].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const proofs = useMemo<VaultItem[]>(() => {
+    return (data?.evidence || [])
+      .map(evidenceToItem)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }, [data]);
+
+  const archives = useMemo<VaultItem[]>(() => {
+    return (data?.artifacts || [])
+      .map(artifactToItem)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }, [data]);
 
   const findingById = useMemo(() => new Map((data?.items || []).map((f) => [f.id, f])), [data]);
-  const kinds = useMemo(() => Array.from(new Set(all.map((i) => i.kind))).sort(), [all]);
 
-  const items = useMemo(() => {
-    const q = query.toLowerCase();
-    const cutoff = SINCE_MS[since] ? Date.now() - SINCE_MS[since] : 0;
-    return all.filter((it) => {
-      if (category === "image" && !it.isImage) return false;
-      if (category === "text" && (it.isImage || it.origin !== "evidence")) return false;
-      if (category === "raw" && it.origin !== "artifact") return false;
-      if (taskId && it.taskId !== taskId) return false;
-      if (runtimeFilter && it.runtimeId !== runtimeFilter && it.viaRuntimeId !== runtimeFilter) return false;
-      if (kind && it.kind !== kind) return false;
-      if (cutoff && Date.parse(it.createdAt) < cutoff) return false;
-      if (q) {
-        const hay = [it.title, it.kind, it.tool, it.summary, it.sha256, it.path, it.content, taskMap.get(it.taskId)?.issueKey]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+  const matchCommon = (it: VaultItem, q: string, cutoff: number) => {
+    if (taskId && it.taskId !== taskId) return false;
+    if (runtimeFilter && it.runtimeId !== runtimeFilter && it.viaRuntimeId !== runtimeFilter) return false;
+    if (cutoff && Date.parse(it.createdAt) < cutoff) return false;
+    if (q) {
+      const hay = [
+        it.title,
+        it.claim,
+        it.host,
+        it.kind,
+        it.tool,
+        it.summary,
+        it.sha256,
+        it.reproCmd,
+        it.content,
+        ...it.links.map((l) => l.title),
+        taskMap.get(it.taskId)?.issueKey,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  };
+
+  const q = query.toLowerCase();
+  const cutoff = SINCE_MS[since] ? Date.now() - SINCE_MS[since] : 0;
+
+  const filteredProofs = useMemo(() => {
+    return proofs.filter((it) => {
+      if (filter !== "all" && filter !== "archives" && it.category !== filter) return false;
+      return matchCommon(it, q, cutoff);
     });
-  }, [all, category, taskId, runtimeFilter, kind, since, query, taskMap]);
+  }, [proofs, filter, taskId, runtimeFilter, since, q, cutoff, taskMap]);
+
+  const filteredArchives = useMemo(() => {
+    return archives.filter((it) => matchCommon(it, q, cutoff));
+  }, [archives, taskId, runtimeFilter, since, q, cutoff, taskMap]);
 
   const counts = useMemo(
     () => ({
-      all: all.length,
-      image: all.filter((i) => i.isImage).length,
-      text: all.filter((i) => !i.isImage && i.origin === "evidence").length,
-      raw: all.filter((i) => i.origin === "artifact").length,
+      all: proofs.length,
+      finding_proof: proofs.filter((i) => i.category === "finding_proof").length,
+      control_verified: proofs.filter((i) => i.category === "control_verified").length,
+      surface_proof: proofs.filter((i) => i.category === "surface_proof").length,
+      archives: archives.length,
     }),
-    [all]
+    [proofs, archives]
   );
 
-  const openIndex = items.findIndex((i) => i.id === openId);
-  const filtered = category !== "all" || !!taskId || !!kind || since !== "any" || !!query;
+  const activeList = filter === "archives" ? filteredArchives : filteredProofs;
+  const openIndex = activeList.findIndex((i) => i.id === openId);
+  const hasActiveFilter = filter !== "all" || !!taskId || !!runtimeFilter || since !== "any" || !!query;
 
   return (
     <div className="view">
       <div className="toolbar">
         <Segmented
-          label={t("类别", "Category")}
-          value={category}
-          onChange={setCategory}
+          label={t("证据分类", "Proof category")}
+          value={filter === "archives" ? "all" : filter}
+          onChange={(v) => setFilter(v)}
           options={[
-            { key: "all", label: <>{t("全部", "All")} <span className="seg-count">{counts.all}</span></> },
-            { key: "image", label: <>{t("图片", "Images")} <span className="seg-count">{counts.image}</span></> },
-            { key: "text", label: <>{t("文本", "Text")} <span className="seg-count">{counts.text}</span></> },
-            { key: "raw", label: <>{t("原始输出", "Raw output")} <span className="seg-count">{counts.raw}</span></> },
+            { key: "all", label: <>{t("全部证据", "All proofs")} <span className="seg-count">{counts.all}</span></> },
+            { key: "finding_proof", label: <>{t("漏洞实证", "Findings")} <span className="seg-count">{counts.finding_proof}</span></> },
+            { key: "control_verified", label: <>{t("门禁已验证", "Controls")} <span className="seg-count">{counts.control_verified}</span></> },
+            { key: "surface_proof", label: <>{t("暴露面实证", "Surface")} <span className="seg-count">{counts.surface_proof}</span></> },
           ]}
         />
         <div className="toolbar-group">
@@ -119,16 +124,6 @@ export function EvidenceView() {
             ))}
           </select>
           <NodeFilterSelect value={runtimeFilter} onChange={setRuntimeFilter} />
-          {kinds.length > 1 && (
-            <select className="select" value={kind} onChange={(e) => setKind(e.target.value)} aria-label={t("类型", "Kind")}>
-              <option value="">{t("全部类型", "All kinds")}</option>
-              {kinds.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-          )}
           <select className="select" value={since} onChange={(e) => setSince(e.target.value as Since)} aria-label={t("时间", "Time")}>
             <option value="any">{t("任意时间", "Any time")}</option>
             <option value="24h">{t("24 小时内", "Last 24h")}</option>
@@ -137,15 +132,19 @@ export function EvidenceView() {
           </select>
         </div>
         <span className="toolbar-spacer" />
-        <Segmented
-          label={t("布局", "Layout")}
-          value={layout}
-          onChange={setLayout}
-          options={[
-            { key: "grid", label: <Icon name="grid" size={14} />, title: t("网格", "Grid") },
-            { key: "list", label: <Icon name="list" size={14} />, title: t("列表", "List") },
-          ]}
-        />
+        {counts.archives > 0 && (
+          <button
+            type="button"
+            className={filter === "archives" ? "btn btn-primary btn-sm" : "btn btn-sm"}
+            onClick={() => setFilter(filter === "archives" ? "all" : "archives")}
+            title={t("查看扫描器冷归档原始输出（与正式证据分离）", "Inspect cold scanner archives (kept separate from formal proofs)")}
+          >
+            <Icon name="terminal" size={13} />
+            <span>
+              {t("扫描归档", "Scanner archives")} ({counts.archives})
+            </span>
+          </button>
+        )}
       </div>
 
       {error ? (
@@ -154,19 +153,32 @@ export function EvidenceView() {
         <div className="pad">
           <Skeleton />
         </div>
-      ) : items.length === 0 ? (
+      ) : activeList.length === 0 ? (
         <EmptyState
           icon="vault"
-          title={filtered ? t("没有匹配的证据", "No matching evidence") : t("证据库为空", "The vault is empty")}
-          hint={filtered ? undefined : t("截图、请求记录和扫描输出会保存在这里。", "Screenshots, captured requests and scanner output are kept here.")}
+          title={
+            filter === "archives"
+              ? t("暂无扫描归档", "No scanner archives")
+              : hasActiveFilter
+                ? t("没有匹配的证据", "No matching proofs")
+                : t("暂无正式安全证据", "No formal proofs yet")
+          }
+          hint={
+            hasActiveFilter
+              ? undefined
+              : t(
+                  "漏洞实证、多角色越权对比矩阵、已验证的安全门禁排除证明和关键暴露报文都会结构化归档在这里。",
+                  "Vulnerability proofs, multi-role auth matrices, verified defensive controls, and key HTTP/command proofs appear here."
+                )
+          }
           action={
-            filtered && (category !== "all" || taskId || kind || since !== "any") ? (
+            hasActiveFilter ? (
               <button
                 className="btn"
                 onClick={() => {
-                  setCategory("all");
+                  setFilter("all");
                   setTaskId("");
-                  setKind("");
+                  setRuntimeFilter("");
                   setSince("any");
                 }}
               >
@@ -175,66 +187,50 @@ export function EvidenceView() {
             ) : undefined
           }
         />
-      ) : layout === "grid" ? (
-        <div className="vault-grid">
-          {items.map((it) => (
-            <button key={it.id} className="tile" onClick={() => setOpenId(it.id)} aria-label={it.title}>
-              <div className={cx("tile-thumb", it.isImage ? "is-image" : "is-text")}>
-                <Thumb item={it} />
-              </div>
-              <div className="tile-body">
-                <span className="tile-title">{it.title}</span>
-                <span className="tile-meta">
-                  <Pill>{it.kind}</Pill>
-                  <NodeBadge runtimeId={it.runtimeId} viaRuntimeId={it.viaRuntimeId} compact />
-                  <span className="issue-key">{taskMap.get(it.taskId)?.issueKey || ""}</span>
-                  <span className="faint">{timeAgo(it.createdAt, lang)}</span>
-                </span>
-              </div>
+      ) : filter === "archives" ? (
+        <div className="vault-list" role="list">
+          {filteredArchives.map((it) => (
+            <button key={it.id} role="listitem" className="row vault-row" onClick={() => setOpenId(it.id)}>
+              <span className="vault-row-icon">
+                <Icon name="terminal" size={15} />
+              </span>
+              <span className="row-main">
+                <span className="row-title">{it.tool || it.title}</span>
+                <span className="row-sub">{it.summary?.split("\n")[0] || it.path || ""}</span>
+              </span>
+              <span className="row-side">
+                <NodeBadge runtimeId={it.runtimeId} viaRuntimeId={it.viaRuntimeId} compact />
+                <Pill mono>{t("冷归档", "archive")}</Pill>
+                <span className="issue-key">{taskMap.get(it.taskId)?.issueKey || ""}</span>
+                <span className="faint small hide-sm">{formatBytes(it.size)}</span>
+                <span className="faint small">{timeAgo(it.createdAt, lang)}</span>
+              </span>
             </button>
           ))}
         </div>
       ) : (
-        <div className="vault-list" role="list">
-          {items.map((it) => {
-            const finding = it.findingId ? findingById.get(it.findingId) : undefined;
-            return (
-              <button key={it.id} role="listitem" className="row vault-row" onClick={() => setOpenId(it.id)}>
-                <span className="vault-row-icon">
-                  {it.image ? (
-                    <img src={it.image} alt="" loading="lazy" />
-                  ) : (
-                    <Icon name={it.isImage ? "image" : it.origin === "artifact" ? "terminal" : "file"} size={15} />
-                  )}
-                </span>
-                <span className="row-main">
-                  <span className="row-title">{it.title}</span>
-                  <span className="row-sub">
-                    {finding ? finding.title : it.summary || (it.content ? it.content.split("\n")[0] : it.path || "")}
-                  </span>
-                </span>
-                <span className="row-side">
-                  <NodeBadge runtimeId={it.runtimeId} viaRuntimeId={it.viaRuntimeId} compact />
-                  <Pill>{it.kind}</Pill>
-                  <span className="issue-key">{taskMap.get(it.taskId)?.issueKey || ""}</span>
-                  <span className="faint small hide-sm">{formatBytes(it.size)}</span>
-                  <span className="faint small">{timeAgo(it.createdAt, lang)}</span>
-                </span>
-              </button>
-            );
-          })}
+        <div className="proof-feed">
+          {filteredProofs.map((it) => (
+            <ProofCard
+              key={it.id}
+              item={it}
+              issueKey={taskMap.get(it.taskId)?.issueKey}
+              onInspect={() => setOpenId(it.id)}
+              onOpenIssue={openIssue}
+            />
+          ))}
         </div>
       )}
 
       {openIndex >= 0 && (
         <EvidenceLightbox
-          item={items[openIndex]}
+          item={activeList[openIndex]}
           index={openIndex}
-          total={items.length}
-          finding={items[openIndex].findingId ? findingById.get(items[openIndex].findingId!) : undefined}
+          total={activeList.length}
+          finding={activeList[openIndex].findingId ? findingById.get(activeList[openIndex].findingId!) : undefined}
           onClose={() => setOpenId("")}
-          onPrev={openIndex > 0 ? () => setOpenId(items[openIndex - 1].id) : undefined}
-          onNext={openIndex < items.length - 1 ? () => setOpenId(items[openIndex + 1].id) : undefined}
+          onPrev={openIndex > 0 ? () => setOpenId(activeList[openIndex - 1].id) : undefined}
+          onNext={openIndex < activeList.length - 1 ? () => setOpenId(activeList[openIndex + 1].id) : undefined}
           onOpenIssue={(k) => {
             setOpenId("");
             openIssue(k);
@@ -242,22 +238,6 @@ export function EvidenceView() {
         />
       )}
     </div>
-  );
-}
-
-function Thumb({ item }: { item: VaultItem }) {
-  if (item.image) return <img src={item.image} alt="" loading="lazy" />;
-  if (item.isImage)
-    return (
-      <span className="thumb-placeholder">
-        <Icon name="image" size={22} />
-      </span>
-    );
-  const text = item.content || item.summary || item.path || "";
-  return (
-    <pre className="thumb-text" aria-hidden="true">
-      {item.origin === "artifact" ? `$ ${item.tool}\n${text}` : text.split("\n").slice(0, 9).join("\n")}
-    </pre>
   );
 }
 
@@ -288,7 +268,14 @@ function EvidenceLightbox({
     <Lightbox label={item.title} onClose={onClose} onPrev={onPrev} onNext={onNext}>
       <div className="lb-head">
         <div className="lb-title">
-          <Pill>{item.kind}</Pill>
+          {item.origin === "evidence" ? (
+            <>
+              <ProofCategoryBadge category={item.category} />
+              <ProofKindSummaryPill item={item} />
+            </>
+          ) : (
+            <Pill mono>{item.tool || item.kind}</Pill>
+          )}
           <NodeBadge runtimeId={item.runtimeId} viaRuntimeId={item.viaRuntimeId} />
           <span className="lb-name">{item.title}</span>
         </div>
@@ -302,15 +289,7 @@ function EvidenceLightbox({
 
       <div className="lb-body">
         <div className="lb-stage">
-          {item.image ? (
-            <img className="lb-img" src={item.image} alt={item.title} />
-          ) : item.isImage ? (
-            <EmptyState
-              icon="image"
-              title={t("无法预览此图片", "No preview for this image")}
-              hint={item.path || t("记录中没有可加载的图片地址。", "The record has no loadable image source.")}
-            />
-          ) : item.origin === "artifact" ? (
+          {item.origin === "artifact" ? (
             <div className="lb-text">
               {item.summary && <p className="prose">{item.summary}</p>}
               {slice ? (
@@ -324,28 +303,34 @@ function EvidenceLightbox({
                 </button>
               )}
             </div>
-          ) : item.content ? (
-            <div className="lb-text">
-              <Code label={item.kind} className="lb-code">
-                {item.content}
-              </Code>
-            </div>
           ) : (
-            <EmptyState icon="file" title={t("没有内容", "No inline content")} hint={item.path} />
+            <div className="lb-text">
+              <ProofBody item={item} maxHeight={420} />
+            </div>
           )}
         </div>
 
         <dl className="lb-meta">
           <div>
             <dt>{t("来源", "Source")}</dt>
-            <dd>{item.origin === "artifact" ? `${t("扫描输出", "Scanner output")} · ${item.tool}` : t("证据记录", "Evidence record")}</dd>
+            <dd>
+              {item.origin === "artifact"
+                ? `${t("扫描归档", "Scanner archive")} · ${item.tool}`
+                : item.sourceTool || t("结构化安全证据", "Structured proof")}
+            </dd>
           </div>
+          {item.host && (
+            <div>
+              <dt>{t("目标主机", "Target host")}</dt>
+              <dd className="mono">{item.host}</dd>
+            </div>
+          )}
           <div>
-            <dt>{t("时间", "Captured")}</dt>
+            <dt>{t("采集时间", "Captured")}</dt>
             <dd>{fullTime(item.createdAt)}</dd>
           </div>
           <div>
-            <dt>{t("任务", "Issue")}</dt>
+            <dt>{t("所属任务", "Issue")}</dt>
             <dd>
               {tk ? (
                 <button className="key-link" onClick={() => onOpenIssue(tk.issueKey || tk.id)}>
@@ -359,7 +344,7 @@ function EvidenceLightbox({
           </div>
           {finding && (
             <div>
-              <dt>{t("漏洞", "Finding")}</dt>
+              <dt>{t("关联漏洞", "Finding")}</dt>
               <dd>{finding.title}</dd>
             </div>
           )}
@@ -378,12 +363,6 @@ function EvidenceLightbox({
                 </span>
                 <CopyButton text={item.sha256} label={t("复制 SHA-256", "Copy SHA-256")} />
               </dd>
-            </div>
-          )}
-          {item.path && !item.path.startsWith("data:") && (
-            <div>
-              <dt>{t("路径", "Path")}</dt>
-              <dd className="mono break">{item.path}</dd>
             </div>
           )}
         </dl>

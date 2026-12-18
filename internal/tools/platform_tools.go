@@ -287,21 +287,17 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 			artCandidates = append(artCandidates, rawID)
 		case strings.HasPrefix(rawID, "trf_"):
 			if tr, terr := graph.GetTraffic(ctx, rawID); terr == nil && tr.TaskID == taskID {
-				redacted := platform.RedactTraffic(tr)
-				body := fmt.Sprintf("HTTP %s %s\nStatus: %d\n--- request headers ---\n%s\n--- request body ---\n%s\n--- response headers ---\n%s\n--- response body ---\n%s",
-					redacted.Method, redacted.URL, redacted.StatusCode, redacted.RequestHeaders, redacted.RequestBody,
-					redacted.ResponseHeaders, redacted.ResponseBody)
-				evRuntimeID := tr.RuntimeID
-				evViaID := tr.ViaRuntimeID
-				if evRuntimeID == "" {
-					evRuntimeID, evViaID = effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
+				claim := firstNonEmptyString(input.Impact, input.Title)
+				ev := platform.BuildTrafficEvidence(tr, platform.EvidenceCategoryFindingProof, "", claim, "")
+				if ev.RuntimeID == "" {
+					ev.RuntimeID, ev.ViaRuntimeID = effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
 				}
-				if ev, eerr := graph.AddEvidence(ctx, platform.Evidence{
-					TaskID: taskID, Kind: platform.EvidenceHTTP, Title: fmt.Sprintf("%s %s", redacted.Method, redacted.URL),
-					Content: body, Host: redacted.Host, SourceTool: "http_request",
-					RuntimeID: evRuntimeID, ViaRuntimeID: evViaID,
-				}); eerr == nil {
-					resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, ev.ID)
+				if id, ok := dedupeEvidenceID(ctx, graph, taskID, ev); ok {
+					resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, id)
+					continue
+				}
+				if added, eerr := graph.AddEvidence(ctx, ev); eerr == nil {
+					resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, added.ID)
 					continue
 				}
 			}
@@ -350,6 +346,44 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 			CreatedBy:  "agent",
 		}); err != nil {
 			return nil, err
+		}
+	}
+	// Auto-materialize a finding_proof card when no evidence was resolved but the
+	// finding carries inline PoC/HTTP data.
+	if len(resolvedEvidenceIDs) == 0 && (strings.TrimSpace(input.Request) != "" || strings.TrimSpace(input.Response) != "" || strings.TrimSpace(input.Reproduction) != "") {
+		claim := firstNonEmptyString(input.Impact, input.Title)
+		kind := platform.EvidenceNote
+		content := strings.TrimSpace(input.Request)
+		if content == "" {
+			content = strings.TrimSpace(input.Response)
+		}
+		if content == "" {
+			content = strings.TrimSpace(input.Reproduction)
+		}
+		var meta *platform.EvidenceMeta
+		if strings.TrimSpace(input.Request) != "" || strings.TrimSpace(input.Response) != "" {
+			kind = platform.EvidenceHTTP
+			meta = &platform.EvidenceMeta{HTTP: &platform.EvidenceHTTPMeta{
+				URL:          strings.TrimSpace(input.URL),
+				RequestBody:  strings.TrimSpace(input.Request),
+				ResponseBody: strings.TrimSpace(input.Response),
+				Highlight:    strings.TrimSpace(input.Response),
+			}}
+		} else if strings.TrimSpace(input.Reproduction) != "" {
+			kind = platform.EvidenceCommand
+			meta = &platform.EvidenceMeta{Command: &platform.EvidenceCommandMeta{
+				Command:   strings.TrimSpace(input.Reproduction),
+				Output:    strings.TrimSpace(input.Response),
+				Highlight: strings.TrimSpace(input.Response),
+			}}
+		}
+		if ev, eerr := graph.AddEvidence(ctx, platform.Evidence{
+			TaskID: taskID, Kind: kind, Category: platform.EvidenceCategoryFindingProof,
+			Title: input.Title, Claim: claim, ReproCmd: strings.TrimSpace(input.Reproduction),
+			Content: content, Meta: meta, SourceTool: "report_finding",
+			FindingID: finding.ID, RuntimeID: rtNode, ViaRuntimeID: rtVia, Trust: platform.TrustTarget,
+		}); eerr == nil {
+			_ = graph.LinkEvidence(ctx, platform.EvidenceLink{EvidenceID: ev.ID, TargetKind: "finding", TargetID: finding.ID, Relation: "supports", CreatedBy: "agent"})
 		}
 	}
 	if nodes, gerr := graph.GetGraph(ctx, taskID); gerr == nil {
