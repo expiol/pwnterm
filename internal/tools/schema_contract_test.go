@@ -468,9 +468,9 @@ func validateDocToolRequestBlock(t *testing.T, dc docContract, block docJSONBloc
 		}
 	}
 	switch proxyAction {
-	case "set":
+	case "set", "probe":
 		if objStringMissing(obj, "proxy_url") {
-			t.Fatalf("%s: proxy_action=set requires proxy_url", path)
+			t.Fatalf("%s: proxy_action=%s requires proxy_url", path, proxyAction)
 		}
 	}
 	switch notifyAction {

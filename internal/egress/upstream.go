@@ -752,3 +752,99 @@ func minDuration(a, b time.Duration) time.Duration {
 	}
 	return b
 }
+
+// UpstreamProbeReport summarizes a non-mutating pre-flight connectivity check
+// against a candidate outbound proxy endpoint and optional Model API host:port.
+type UpstreamProbeReport struct {
+	ResolvedURL      string
+	RedactedURL      string
+	Scheme           string
+	AutoDetected     bool
+	HandshakeOK      bool
+	HandshakeLatency time.Duration
+	HandshakeErr     string
+	LLMTarget        string
+	LLMTested        bool
+	LLMReachable     bool
+	LLMLatency       time.Duration
+	LLMErr           string
+}
+
+// ProbeUpstream validates proxy reachability (and auto-detects socks5h:// vs
+// http:// when rawURL has no scheme) plus optional tunnel reachability to
+// llmTargetHostPort without mutating active gateway state.
+func ProbeUpstream(ctx context.Context, rawURL, llmTargetHostPort string) (UpstreamProbeReport, error) {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return UpstreamProbeReport{}, fmt.Errorf("proxy_url is required")
+	}
+
+	var candidates []string
+	autoDetect := false
+	if strings.Contains(raw, "://") {
+		candidates = []string{raw}
+	} else {
+		autoDetect = true
+		candidates = []string{"socks5h://" + raw, "http://" + raw}
+	}
+
+	var chosen *parsedUpstream
+	var hsLatency time.Duration
+	var lastErr error
+	for _, cand := range candidates {
+		up, perr := parseUpstreamConfig(UpstreamConfig{URL: cand})
+		if perr != nil {
+			lastErr = perr
+			continue
+		}
+		start := time.Now()
+		if err := probeUpstreamEndpoint(ctx, up, 2500*time.Millisecond); err != nil {
+			lastErr = err
+			if chosen == nil {
+				chosen = up
+				hsLatency = time.Since(start)
+			}
+			continue
+		}
+		// For HTTP proxies without TLS/SOCKS5 greeting, probeUpstreamEndpoint only
+		// verifies TCP accept; when auto-detecting scheme, socks5h:// is tested first,
+		// so falling through to http:// means the listener accepted TCP cleanly.
+		chosen = up
+		hsLatency = time.Since(start)
+		lastErr = nil
+		break
+	}
+
+	if chosen == nil {
+		return UpstreamProbeReport{}, lastErr
+	}
+	rep := UpstreamProbeReport{
+		ResolvedURL:      chosen.rawURL,
+		RedactedURL:      chosen.redactedURL,
+		Scheme:           chosen.scheme,
+		AutoDetected:     autoDetect,
+		HandshakeOK:      lastErr == nil,
+		HandshakeLatency: hsLatency,
+	}
+	if lastErr != nil {
+		rep.HandshakeErr = lastErr.Error()
+		return rep, nil
+	}
+
+	llmHostPort := strings.TrimSpace(llmTargetHostPort)
+	if llmHostPort != "" {
+		rep.LLMTarget = llmHostPort
+		rep.LLMTested = true
+		start := time.Now()
+		conn, terr := dialUpstreamTunnel(ctx, chosen, llmHostPort, 3500*time.Millisecond)
+		rep.LLMLatency = time.Since(start)
+		if terr != nil {
+			rep.LLMReachable = false
+			rep.LLMErr = terr.Error()
+		} else {
+			_ = conn.Close()
+			rep.LLMReachable = true
+		}
+	}
+	return rep, nil
+}

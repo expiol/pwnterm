@@ -18,7 +18,7 @@ type RuntimeConfigRequest struct {
 	Action string `json:"action"` // status | update | proxy | compact | notify | remote
 
 	// Hard-pinned outbound egress proxy controls.
-	ProxyAction     string `json:"proxy_action"` // status | set | reconnect | clear | toggle_llm
+	ProxyAction     string `json:"proxy_action"` // status | probe | set | reconnect | clear | toggle_llm
 	ProxyURL        string `json:"proxy_url"`
 	ProxyIncludeLLM *bool  `json:"proxy_include_llm,omitempty"`
 	ProxySave       bool   `json:"proxy_save,omitempty"`
@@ -91,12 +91,12 @@ func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
 			},
 			"proxy_action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"status", "set", "reconnect", "clear", "toggle_llm"},
-				"description": "Outbound egress proxy operation: 'set' (pin strict fail-closed egress proxy; disconnects trigger kill-switch & clear active connections/queue/scratchpad), 'reconnect' (re-probe and unlock after proxy recovers), 'clear' (unpin proxy and unlock), 'toggle_llm' (toggle whether LLM API calls also use the proxy), or 'status'.",
+				"enum":        []string{"status", "probe", "set", "reconnect", "clear", "toggle_llm"},
+				"description": "Outbound egress proxy operation: 'probe' (non-mutating connectivity pre-flight check: verifies proxy handshake, auto-detects socks5h vs http if scheme omitted, and tests whether the active Model API is reachable through it), 'set' (pin strict fail-closed egress proxy; disconnects trigger kill-switch & clear active connections/queue/scratchpad), 'reconnect' (re-probe and unlock after proxy recovers), 'clear' (unpin proxy and unlock), 'toggle_llm' (toggle whether LLM API calls also use the proxy), or 'status'.",
 			},
 			"proxy_url": map[string]any{
 				"type":        "string",
-				"description": "Upstream proxy URL when proxy_action='set', e.g. 'socks5://127.0.0.1:1080', 'socks5h://user:pass@127.0.0.1:7890', or 'http://127.0.0.1:8080'.",
+				"description": "Upstream proxy URL when proxy_action='probe' or 'set', e.g. 'socks5h://127.0.0.1:7890', 'socks5://127.0.0.1:1080', 'http://127.0.0.1:8080', or bare '127.0.0.1:7890' (auto-detected).",
 			},
 			"proxy_include_llm": map[string]any{
 				"type":        "boolean",

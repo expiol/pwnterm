@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.0.2] - 2026-12
+
+### Added
+
+- **Agent-driven conversational proxy setup (`probe` → scope choice → `set`)** — `configure_runtime` (`action="proxy"`) adds non-mutating `proxy_action="probe"` pre-flight checks (protocol auto-detection for bare `host:port`, handshake latency, and active Model API tunnel reachability verification) plus automatic self-lockout protection before enabling `proxy_include_llm=true`. Built-in `pwnterm-settings` guides the agent to probe connectivity first, clarify whether to proxy **tools/testing egress only** or **both tools + Model API** when unspecified, and pin the fail-closed proxy directly from natural language.
+
+### Changed
+
+- **Minimal `/model` surface** — removed manual proxy entries/flags from `/model` and `pwnterm config set` so `/model` focuses exclusively on model selection and API credentials while all proxy/runtime settings are operated conversationally by the agent.
+
 ## [2.0.1] - 2026-12
 
 ### Added

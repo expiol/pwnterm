@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,6 +101,45 @@ func (a *App) configureProxyFromAgent(ctx context.Context, req tools.RuntimeConf
 	case "status":
 		return a.proxyStatusText(), nil
 
+	case "probe":
+		rawURL := strings.TrimSpace(req.ProxyURL)
+		if rawURL == "" {
+			return "", fmt.Errorf("proxy_url is required when proxy_action='probe'")
+		}
+		llmHostPort := a.activeLLMHostPort()
+		// Skip tunneling to a loopback mock/local Ollama endpoint during probe so
+		// local proxy tests don't require the proxy to dial back into 127.0.0.1 unless remote.
+		probeLLM := llmHostPort
+		if isLoopbackHostPort(probeLLM) {
+			probeLLM = ""
+		}
+		rep, err := egress.ProbeUpstream(ctx, rawURL, probeLLM)
+		if err != nil {
+			return "", err
+		}
+		var b strings.Builder
+		if !rep.HandshakeOK {
+			fmt.Fprintf(&b, "Proxy probe FAILED for %s: %s\n", rep.RedactedURL, rep.HandshakeErr)
+			b.WriteString("Do NOT pin this proxy until the listener/tunnel is running and reachable.")
+			return b.String(), nil
+		}
+		autoNote := ""
+		if rep.AutoDetected {
+			autoNote = fmt.Sprintf(" (auto-detected %s protocol)", rep.Scheme)
+		}
+		fmt.Fprintf(&b, "Proxy probe OK: %s%s — handshake %dms\n", rep.RedactedURL, autoNote, rep.HandshakeLatency.Milliseconds())
+		if rep.LLMTested {
+			if rep.LLMReachable {
+				fmt.Fprintf(&b, "- Active Model API (%s) via proxy: REACHABLE (%dms) — both tools-only (`proxy_include_llm=false`) and global tools+LLM (`proxy_include_llm=true`) are safe to enable.\n",
+					rep.LLMTarget, rep.LLMLatency.Milliseconds())
+			} else {
+				fmt.Fprintf(&b, "- Active Model API (%s) via proxy: UNREACHABLE (%s) — use `proxy_include_llm=false` (tools/target egress only) so you do NOT cut off your own Model API connection.\n",
+					rep.LLMTarget, rep.LLMErr)
+			}
+		}
+		b.WriteString("- Next step: if the operator has not yet specified scope, ask whether to route **only tools/testing traffic** (`proxy_include_llm=false`, default) or **both tools and Model API** (`proxy_include_llm=true`), then apply with `proxy_action=\"set\"` and `proxy_url=\"" + rep.RedactedURL + "\"`.")
+		return b.String(), nil
+
 	case "clear", "off", "disable":
 		if cur.Enabled || cur.Locked {
 			detail := cur.URL
@@ -124,11 +165,25 @@ func (a *App) configureProxyFromAgent(ctx context.Context, req tools.RuntimeConf
 		if req.ProxyIncludeLLM != nil {
 			next = *req.ProxyIncludeLLM
 		}
+		if next && cur.Enabled {
+			if llmHP := a.activeLLMHostPort(); llmHP != "" && !isLoopbackHostPort(llmHP) {
+				probeURL := a.rawPinnedProxyURL
+				if probeURL == "" {
+					probeURL = cur.URL
+				}
+				if rep, perr := egress.ProbeUpstream(ctx, probeURL, llmHP); perr == nil && rep.LLMTested && !rep.LLMReachable {
+					return "", fmt.Errorf("refusing to enable proxy_include_llm=true: active Model API (%s) is unreachable through %s (%s); keep proxy_include_llm=false so only testing/tool traffic uses the proxy", llmHP, cur.URL, rep.LLMErr)
+				}
+			}
+		}
 		st, err := a.egressGateway.SetUpstreamIncludeLLM(next)
 		if err != nil {
 			return "", err
 		}
-		if req.ProxySave && a.settings != nil && a.settings.Proxy.URL != "" {
+		if req.ProxySave && a.settings != nil && (a.settings.Proxy.URL != "" || a.rawPinnedProxyURL != "") {
+			if a.settings.Proxy.URL == "" {
+				a.settings.Proxy.URL = a.rawPinnedProxyURL
+			}
 			a.settings.Proxy.IncludeLLM = st.IncludeLLM
 			_ = settings.Save(a.settings)
 		}
@@ -138,6 +193,16 @@ func (a *App) configureProxyFromAgent(ctx context.Context, req tools.RuntimeConf
 		rawURL := strings.TrimSpace(req.ProxyURL)
 		if rawURL == "" {
 			return "", fmt.Errorf("proxy_url is required when proxy_action='set'")
+		}
+		if !strings.Contains(rawURL, "://") {
+			rep, perr := egress.ProbeUpstream(ctx, rawURL, "")
+			if perr != nil {
+				return "", perr
+			}
+			if !rep.HandshakeOK {
+				return "", fmt.Errorf("proxy %s handshake failed: %s", rep.RedactedURL, rep.HandshakeErr)
+			}
+			rawURL = rep.ResolvedURL
 		}
 		// Security guard: if a proxy is already pinned or locked, switching to a
 		// different proxy endpoint requires operator confirmation so untrusted
@@ -151,6 +216,13 @@ func (a *App) configureProxyFromAgent(ctx context.Context, req tools.RuntimeConf
 		if req.ProxyIncludeLLM != nil {
 			incLLM = *req.ProxyIncludeLLM
 		}
+		if incLLM {
+			if llmHP := a.activeLLMHostPort(); llmHP != "" && !isLoopbackHostPort(llmHP) {
+				if rep, perr := egress.ProbeUpstream(ctx, rawURL, llmHP); perr == nil && rep.LLMTested && !rep.LLMReachable {
+					return "", fmt.Errorf("proxy %s is reachable, but active Model API (%s) cannot connect through it (%s); set proxy_include_llm=false to route only tools/testing traffic through this proxy", rep.RedactedURL, llmHP, rep.LLMErr)
+				}
+			}
+		}
 		st, err := a.egressGateway.SetUpstream(ctx, egress.UpstreamConfig{
 			URL:        rawURL,
 			IncludeLLM: incLLM,
@@ -158,6 +230,7 @@ func (a *App) configureProxyFromAgent(ctx context.Context, req tools.RuntimeConf
 		if err != nil {
 			return "", err
 		}
+		a.rawPinnedProxyURL = rawURL
 		persistence := "session-only in memory (auto-cleared on exit)"
 		if req.ProxySave && a.settings != nil {
 			a.settings.Proxy = settings.ProxySettings{
@@ -172,8 +245,44 @@ func (a *App) configureProxyFromAgent(ctx context.Context, req tools.RuntimeConf
 			st.URL, st.IncludeLLM, persistence), nil
 
 	default:
-		return "", fmt.Errorf("unknown proxy_action %q; expected status, set, reconnect, clear or toggle_llm", req.ProxyAction)
+		return "", fmt.Errorf("unknown proxy_action %q; expected status, probe, set, reconnect, clear or toggle_llm", req.ProxyAction)
 	}
+}
+
+func (a *App) activeLLMHostPort() string {
+	raw := strings.TrimSpace(a.effective.BaseURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "http") {
+			port = "80"
+		} else {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+func isLoopbackHostPort(hostPort string) bool {
+	if hostPort == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		host = hostPort
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (a *App) updateRuntimeSettingsFromAgent(ctx context.Context, req tools.RuntimeConfigRequest) (string, error) {
