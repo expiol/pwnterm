@@ -246,6 +246,7 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 	case "report":
 		add("markdown", "write a Markdown report", "/report markdown", true)
 		add("html", "write an HTML report", "/report html", true)
+		add("zip", "write a ZIP evidence bundle with traffic + SHA-256 manifest", "/report zip", true)
 	case "goal":
 		add("status", "show the active goal", "/goal status", true)
 		add("clear", "clear the active goal", "/goal clear", true)

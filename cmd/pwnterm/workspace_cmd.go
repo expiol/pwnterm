@@ -228,7 +228,7 @@ var reportGenerateCmd = &cobra.Command{
 
 var reportBundleCmd = &cobra.Command{
 	Use:   "bundle <task-id>",
-	Short: "Export a ZIP bundle (report + findings/assets CSV + JSON)",
+	Short: "Export a ZIP evidence bundle (report + traffic + evidence + artifacts + SHA-256 manifest)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, closeDB, err := openWorkspace()

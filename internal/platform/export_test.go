@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -115,4 +116,129 @@ func keysOf(m map[string][]byte) []string {
 		out = append(out, key)
 	}
 	return out
+}
+
+func TestEvidenceBundleIncludesTrafficArtifactsAndManifest(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	service := NewService(store)
+	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "evidence bundle", Name: "Evidence Task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertAsset(ctx, Asset{TaskID: task.ID, Type: AssetDomain, Value: "evidence.example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := store.AddTraffic(ctx, Traffic{
+		TaskID:          task.ID,
+		Method:          "POST",
+		URL:             "http://evidence.example.test/api/upload?token=secret",
+		Path:            "/api/upload",
+		StatusCode:      201,
+		RequestHeaders:  "Content-Type: application/json\nAuthorization: Bearer super-secret\nX-Pwnterm-Capture-Truncated: true\nX-Pwnterm-Original-Bytes: 409600",
+		RequestBody:     `{"captured":"prefix"}`,
+		ResponseHeaders: "Content-Type: application/json\nX-Pwnterm-Capture-Truncated: true",
+		ResponseBody:    `{"ok":true,"id":42}`,
+		Source:          "egress_proxy",
+	})
+	if err != nil {
+		t.Fatalf("AddTraffic: %v", err)
+	}
+	artifact, err := store.SaveArtifact(ctx, Artifact{TaskID: task.ID, ToolName: "Bash", Kind: "raw_output"}, []byte("raw artifact bytes for evidence"))
+	if err != nil {
+		t.Fatalf("SaveArtifact: %v", err)
+	}
+
+	name, bundle, err := service.ExportBundle(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+	if !strings.HasSuffix(name, ".zip") {
+		t.Fatalf("name = %q, want .zip", name)
+	}
+	reader, err := zip.NewReader(bytes.NewReader(bundle), int64(len(bundle)))
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	files := map[string][]byte{}
+	for _, file := range reader.File {
+		rc, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(rc)
+		_ = rc.Close()
+		files[file.Name] = buf.Bytes()
+	}
+	for _, want := range []string{
+		"report.md", "report.html", "findings.csv", "findings.json", "assets.csv", "assets.json",
+		"traffic.json", "evidence.json", "activity.json", "task.json", "artifacts/index.json",
+		"manifest.json", "sha256sums.txt", "artifacts/" + artifact.SHA256 + ".blob",
+	} {
+		if _, ok := files[want]; !ok {
+			t.Fatalf("evidence bundle missing %s (have %v)", want, keysOf(files))
+		}
+	}
+	var trafficList []Traffic
+	if err := json.Unmarshal(files["traffic.json"], &trafficList); err != nil {
+		t.Fatalf("traffic.json decode: %v", err)
+	}
+	if len(trafficList) != 1 || trafficList[0].ID != tr.ID || trafficList[0].Path != "/api/upload" {
+		t.Fatalf("traffic.json = %+v, want recorded exchange", trafficList)
+	}
+	if !strings.Contains(trafficList[0].ResponseHeaders, "X-Pwnterm-Capture-Truncated: true") {
+		t.Fatalf("truncation marker lost in traffic.json: %q", trafficList[0].ResponseHeaders)
+	}
+	if string(files["artifacts/"+artifact.SHA256+".blob"]) != "raw artifact bytes for evidence" {
+		t.Fatalf("artifact blob content mismatch: %q", files["artifacts/"+artifact.SHA256+".blob"])
+	}
+
+	var manifest evidenceBundleManifest
+	if err := json.Unmarshal(files["manifest.json"], &manifest); err != nil {
+		t.Fatalf("manifest.json decode: %v", err)
+	}
+	if manifest.SchemaVersion != EvidenceBundleSchemaVersion || manifest.TaskID != task.ID {
+		t.Fatalf("manifest header = %+v", manifest)
+	}
+	if manifest.TrafficCount != 1 || manifest.ArtifactCount != 1 {
+		t.Fatalf("manifest counts traffic=%d artifacts=%d, want 1/1", manifest.TrafficCount, manifest.ArtifactCount)
+	}
+	if len(manifest.Files) == 0 {
+		t.Fatal("manifest has no files")
+	}
+	manifestPaths := map[string]bool{}
+	for _, entry := range manifest.Files {
+		manifestPaths[entry.Path] = true
+		data, ok := files[entry.Path]
+		if !ok {
+			t.Fatalf("manifest references missing file %q", entry.Path)
+		}
+		if entry.SizeBytes != len(data) {
+			t.Fatalf("manifest size for %s = %d, actual %d", entry.Path, entry.SizeBytes, len(data))
+		}
+		if entry.SHA256 != sha256Hex(data) {
+			t.Fatalf("manifest SHA-256 for %s = %s, actual %s", entry.Path, entry.SHA256, sha256Hex(data))
+		}
+	}
+	// Every payload file must be covered by both manifest and sha256sums.txt.
+	sums := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(files["sha256sums.txt"])), "\n") {
+		parts := strings.SplitN(line, "  ", 2)
+		if len(parts) != 2 {
+			t.Fatalf("malformed sha256sums line %q", line)
+		}
+		sums[parts[1]] = parts[0]
+	}
+	for path, data := range files {
+		if path == "manifest.json" || path == "sha256sums.txt" {
+			continue
+		}
+		if !manifestPaths[path] {
+			t.Fatalf("file %s missing from manifest", path)
+		}
+		if sums[path] != sha256Hex(data) {
+			t.Fatalf("sha256sums hash for %s = %q, actual %s", path, sums[path], sha256Hex(data))
+		}
+	}
 }

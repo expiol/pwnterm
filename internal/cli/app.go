@@ -173,6 +173,7 @@ func (a *App) Initialize() error {
 	if err := layout.Ensure(); err != nil {
 		return fmt.Errorf("prepare %s: %w", layout.Home, err)
 	}
+	a.configureLogging(layout)
 	a.configureTrace(layout)
 	a.loadPromptHistory(layout.PromptHistoryFile)
 
@@ -489,6 +490,7 @@ func (a *App) newAPIClient(eff settings.Effective) *api.Client {
 		APIKey:     eff.APIKey,
 		BaseURL:    eff.BaseURL,
 		MaxRetries: eff.Retry.ProviderMaxRetries,
+		Debug:      a.config != nil && a.config.Debug,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if a.egressGateway != nil {
 				st := a.egressGateway.UpstreamStatus()

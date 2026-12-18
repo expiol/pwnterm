@@ -217,7 +217,7 @@ Slash commands:
   /finding     list or inspect findings
   /goal        manage the keyword/evaluator goal stop hook
   /board       live attack-graph situation board and egress scope stats
-  /report      export Markdown, HTML, or evidence-bundle report
+  /report      export Markdown, HTML, or ZIP evidence bundle (zip/bundle)
   /copy        copy the latest code block or URL
   /open        open a recent URL or generated report in browser (Ctrl+O)
   /jobs        list background commands/agents; output <id> · kill <id> (Ctrl+B backgrounds)
@@ -1203,6 +1203,28 @@ func (a *App) findingCommand(args []string) string {
 	return "usage: /finding list [task_id]"
 }
 
+// exportEvidenceBundle writes the self-verifying ZIP evidence bundle (report +
+// traffic + evidence + artifacts + SHA-256 manifest) to the working directory.
+func (a *App) exportEvidenceBundle() string {
+	ctx := context.Background()
+	name, data, err := a.platform.ExportBundle(ctx, a.task.ID)
+	if err != nil {
+		return err.Error()
+	}
+	if strings.TrimSpace(name) == "" {
+		name = a.task.ID + "-evidence.zip"
+	}
+	path := filepath.Join(a.config.Cwd, name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err.Error()
+	}
+	_, _ = a.platform.RecordActivity(ctx, platform.Activity{
+		TaskID: a.task.ID, Kind: platform.ActivityReport, Title: "证据包已导出", Detail: path,
+	})
+	a.recordLink(path, fmt.Sprintf("%s evidence bundle (zip, SHA-256 manifest)", a.task.ID))
+	return fmt.Sprintf("Evidence bundle written to %s (%d bytes; includes report, traffic.json, evidence.json, artifacts and SHA-256 manifest)", path, len(data))
+}
+
 func (a *App) reportCommand(args []string) string {
 	if a.platform == nil {
 		return "workspace unavailable"
@@ -1212,7 +1234,10 @@ func (a *App) reportCommand(args []string) string {
 	}
 	format := "markdown"
 	if len(args) > 0 {
-		format = strings.ToLower(args[0])
+		format = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	if format == "zip" || format == "bundle" || format == "evidence" {
+		return a.exportEvidenceBundle()
 	}
 	report, err := a.platform.GenerateReport(context.Background(), a.task.ID, format)
 	if err != nil {

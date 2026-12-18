@@ -160,6 +160,9 @@ func runStreamingTurn(ctx context.Context, caller ModelCaller, req api.MessageRe
 				if chunk.Usage.PromptTokens > 0 {
 					usage.PromptTokens = chunk.Usage.PromptTokens
 				}
+				if chunk.Usage.ReasoningTokens > 0 {
+					usage.ReasoningTokens = chunk.Usage.ReasoningTokens
+				}
 			}
 		case "stop":
 			if chunk.StopReason != "" {

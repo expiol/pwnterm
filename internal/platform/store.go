@@ -39,8 +39,12 @@ func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, fmt.Errorf("platform database path is required")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
+	}
+	_ = os.Chmod(filepath.Dir(path), 0o700)
+	if _, err := os.Stat(path); err == nil {
+		_ = os.Chmod(path, 0o600)
 	}
 	dsn := "file:" + filepath.ToSlash(path) + "?_txlock=immediate&_pragma=busy_timeout(10000)"
 	db, err := driver.Open(dsn)
@@ -52,7 +56,19 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	securePlatformFiles(path)
 	return &Store{db: db, path: path}, nil
+}
+
+// securePlatformFiles tightens the SQLite database and its WAL/SHM sidecars to
+// owner-only permissions. The database contains identities, evidence, token
+// hashes and LLM configuration, so it must not be world/group readable.
+func securePlatformFiles(path string) {
+	for _, candidate := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+		if _, err := os.Stat(candidate); err == nil {
+			_ = os.Chmod(candidate, 0o600)
+		}
+	}
 }
 
 // Close releases the database handle.
@@ -487,13 +503,66 @@ func (s *Store) SetTaskSession(ctx context.Context, id, sessionID string) error 
 	return err
 }
 
-// DeleteTask removes a task (by ID or PWN-N key) and all dependent rows.
+// DeleteTask removes a task (by ID or PWN-N key) and every dependent record in
+// one transaction, then removes artifact blobs that are no longer referenced by
+// any task. Several legacy tables (traffic, activities, approvals, evidence)
+// predate foreign-key cascades, so explicit cleanup is required; otherwise
+// deleted engagements left orphaned traffic/evidence and dangling blob files.
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	targetID := strings.TrimSpace(id)
-	if t, err := s.GetTask(ctx, targetID); err == nil {
-		targetID = t.ID
+	t, err := s.GetTask(ctx, targetID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, targetID)
+	targetID = t.ID
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	blobPaths, err := taskArtifactBlobsTx(ctx, tx, targetID)
+	if err != nil {
+		return err
+	}
+	statements := []string{
+		`DELETE FROM finding_retests WHERE finding_id IN (SELECT id FROM findings WHERE task_id = ?)`,
+		`DELETE FROM findings WHERE task_id = ?`,
+		`DELETE FROM evidence WHERE task_id = ?`,
+		`DELETE FROM approvals WHERE task_id = ?`,
+		`DELETE FROM traffic WHERE task_id = ?`,
+		`DELETE FROM reports WHERE task_id = ?`,
+		`DELETE FROM activities WHERE task_id = ?`,
+		`DELETE FROM graph_edges WHERE task_id = ?`,
+		`DELETE FROM graph_nodes WHERE task_id = ?`,
+		`DELETE FROM identities WHERE task_id = ?`,
+		`DELETE FROM hypotheses WHERE task_id = ?`,
+		`DELETE FROM artifacts WHERE task_id = ?`,
+		`DELETE FROM steering_inbox WHERE task_id = ?`,
+		`DELETE FROM task_comments WHERE task_id = ?`,
+		`DELETE FROM assets WHERE task_id = ?`,
+	}
+	for _, stmt := range statements {
+		if _, err := tx.ExecContext(ctx, stmt, targetID); err != nil {
+			return fmt.Errorf("delete task dependents: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET parent_id = '' WHERE parent_id = ?`, targetID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE runtimes SET active_task_id = '' WHERE active_task_id = ?`, targetID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, targetID)
 	if err != nil {
 		return err
 	}
@@ -501,7 +570,151 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+
+	// Content-addressed blobs may be shared by multiple tasks; delete only when
+	// no remaining artifact row references the file.
+	if len(blobPaths) > 0 {
+		artifactsDir := filepath.Join(filepath.Dir(s.path), "artifacts")
+		for _, blob := range blobPaths {
+			clean := filepath.Clean(blob)
+			rel, rerr := filepath.Rel(artifactsDir, clean)
+			if rerr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+				continue
+			}
+			var refs int
+			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifacts WHERE blob_path = ?`, blob).Scan(&refs); err != nil {
+				continue
+			}
+			if refs == 0 {
+				_ = os.Remove(clean)
+			}
+		}
+	}
 	return nil
+}
+
+func taskArtifactBlobsTx(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT blob_path FROM artifacts WHERE task_id = ? AND blob_path != ''`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		out = append(out, path)
+	}
+	return out, rows.Err()
+}
+
+// IntegrityCheck runs SQLite's integrity check and fails unless it reports ok.
+func (s *Store) IntegrityCheck(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA integrity_check`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var messages []string
+	for rows.Next() {
+		var msg string
+		if err := rows.Scan(&msg); err != nil {
+			return err
+		}
+		messages = append(messages, msg)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(messages) == 1 && strings.EqualFold(strings.TrimSpace(messages[0]), "ok") {
+		return nil
+	}
+	return fmt.Errorf("platform database integrity check failed: %s", strings.Join(messages, "; "))
+}
+
+// Backup writes a consistent, owner-only snapshot using SQLite VACUUM INTO.
+// The destination must not already exist; parent directories are created 0700.
+func (s *Store) Backup(ctx context.Context, destPath string) error {
+	destPath = strings.TrimSpace(destPath)
+	if destPath == "" {
+		return fmt.Errorf("backup destination is required")
+	}
+	if filepath.Clean(destPath) == filepath.Clean(s.path) {
+		return fmt.Errorf("backup destination must differ from the live database path")
+	}
+	if _, err := os.Stat(destPath); err == nil {
+		return fmt.Errorf("backup destination already exists: %s", destPath)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := s.IntegrityCheck(ctx); err != nil {
+		return fmt.Errorf("integrity check before backup: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
+		return err
+	}
+	escaped := strings.ReplaceAll(filepath.ToSlash(destPath), "'", "''")
+	if _, err := s.db.ExecContext(ctx, "VACUUM INTO '"+escaped+"'"); err != nil {
+		return fmt.Errorf("vacuum into backup: %w", err)
+	}
+	if err := os.Chmod(destPath, 0o600); err != nil {
+		return err
+	}
+	return nil
+}
+
+// PruneTerminalTasks deletes done/failed/stopped tasks whose completion (or
+// last update when completion is unset) predates the cutoff. When dryRun is
+// true it only returns the matching task IDs.
+func (s *Store) PruneTerminalTasks(ctx context.Context, before time.Time, dryRun bool) ([]string, error) {
+	cutoff := before.UnixMilli()
+	rows, err := s.db.QueryContext(ctx, `SELECT id, completed_at, updated_at FROM tasks
+		WHERE status IN ('done','failed','stopped') ORDER BY updated_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		var completedAt, updatedAt int64
+		if err := rows.Scan(&id, &completedAt, &updatedAt); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		reference := completedAt
+		if reference == 0 {
+			reference = updatedAt
+		}
+		if reference < cutoff {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if dryRun {
+		return ids, nil
+	}
+	removed := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if err := s.DeleteTask(ctx, id); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			return removed, err
+		}
+		removed = append(removed, id)
+	}
+	return removed, nil
 }
 
 func (s *Store) fillTaskStats(ctx context.Context, task *Task) error {
@@ -1100,6 +1313,33 @@ func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error
 }
 
 // ListTraffic filters recorded exchanges, newest first.
+// ListTrafficAll returns traffic for evidence export without the UI-facing 500
+// row clamp. Callers pass an explicit upper bound (ExportBundle uses 100000).
+func (s *Store) ListTrafficAll(ctx context.Context, taskID string, limit int) ([]Traffic, error) {
+	if limit <= 0 || limit > 100000 {
+		limit = 100000
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
+		request_headers, request_body, response_headers, response_body, duration_ms, source, created_at
+		FROM traffic WHERE task_id = ? ORDER BY created_at ASC LIMIT ?`, strings.TrimSpace(taskID), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Traffic, 0)
+	for rows.Next() {
+		var t Traffic
+		var created int64
+		if err := rows.Scan(&t.ID, &t.TaskID, &t.Method, &t.URL, &t.Host, &t.Path, &t.StatusCode,
+			&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody, &t.DurationMS, &t.Source, &created); err != nil {
+			return nil, err
+		}
+		t.CreatedAt = fromMS(created)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffic, error) {
 	limit := clampLimit(filter.Limit, 500)
 	clauses := []string{"1=1"}

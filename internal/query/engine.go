@@ -172,6 +172,8 @@ type Usage struct {
 	// provider reports them separately. InputTokens preserves the provider's
 	// native input field for backwards-compatible accounting.
 	PromptTokens int `json:"prompt_tokens,omitempty"`
+	// ReasoningTokens is the output-token subset spent on hidden reasoning.
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
 }
 
 // ContextTokens returns the total number of tokens that the latest model
@@ -726,6 +728,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			response.Usage.CacheCreationInputTokens,
 			response.Usage.CacheReadInputTokens,
 			response.Usage.PromptTokens,
+			response.Usage.ReasoningTokens,
 		)
 		if e.config.OnUsage != nil {
 			e.config.OnUsage(e.getUsage())
@@ -1354,12 +1357,15 @@ func (e *QueryEngine) snapshotMessages() []types.Message {
 	return out
 }
 
-func (e *QueryEngine) addUsage(inputTokens, outputTokens, cacheCreation, cacheRead, promptTokens int) {
+func (e *QueryEngine) addUsage(inputTokens, outputTokens, cacheCreation, cacheRead, promptTokens int, reasoningTokens ...int) {
 	e.mu.Lock()
 	e.totalUsage.InputTokens += inputTokens
 	e.totalUsage.OutputTokens += outputTokens
 	e.totalUsage.CacheCreationInputTokens += cacheCreation
 	e.totalUsage.CacheReadInputTokens += cacheRead
+	for _, reasoning := range reasoningTokens {
+		e.totalUsage.ReasoningTokens += reasoning
+	}
 	e.totalUsage.PromptTokens += promptTokens
 	e.mu.Unlock()
 }
