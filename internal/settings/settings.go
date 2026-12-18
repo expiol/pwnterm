@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/expiol/pwnterm/internal/contextbudget"
 	"github.com/expiol/pwnterm/internal/provider"
 	"github.com/expiol/pwnterm/internal/storage"
 )
@@ -65,25 +66,30 @@ type Config struct {
 	MaxTurns        int                `json:"maxTurns,omitempty"`
 	Language        string             `json:"language,omitempty"`
 	AutoInstallDeps bool               `json:"autoInstallDeps,omitempty"`
-	// ContextChars is the provider-agnostic context budget in characters.
-	// Automatic compaction triggers when system prompt + history exceed it.
-	ContextChars int           `json:"contextChars,omitempty"`
-	Retry        RetrySettings `json:"retry,omitempty"`
-	Proxy        ProxySettings `json:"proxy,omitempty"`
+	// Token-native context budgeting. ContextWindow is an optional model
+	// context-window override in tokens; 0 means auto-detect from provider/model
+	// metadata. Automatic compaction triggers at Window - ReserveTokens.
+	ContextWindow        int           `json:"contextWindow,omitempty"`
+	ContextReserveTokens int           `json:"contextReserveTokens,omitempty"`
+	KeepRecentTokens     int           `json:"keepRecentTokens,omitempty"`
+	Retry                RetrySettings `json:"retry,omitempty"`
+	Proxy                ProxySettings `json:"proxy,omitempty"`
 }
 
 // Default returns the built-in defaults.
 func Default() *Config {
 	return &Config{
-		Version:        1,
-		Profiles:       map[string]Profile{},
-		PromptStyle:    "auto",
-		Workflow:       "attack",
-		PermissionMode: "default",
-		MaxTurns:       0,
-		Language:       "",
-		ContextChars:   300000,
-		Retry:          DefaultRetrySettings(),
+		Version:              2,
+		Profiles:             map[string]Profile{},
+		PromptStyle:          "auto",
+		Workflow:             "attack",
+		PermissionMode:       "default",
+		MaxTurns:             0,
+		Language:             "",
+		ContextWindow:        0,
+		ContextReserveTokens: contextbudget.DefaultReserveTokens,
+		KeepRecentTokens:     contextbudget.DefaultKeepRecentTokens,
+		Retry:                DefaultRetrySettings(),
 	}
 }
 
@@ -101,9 +107,29 @@ func Load() (*Config, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return cfg, nil
 	}
-	if err := json.Unmarshal(data, cfg); err != nil {
+	// v1 configs stored contextChars (characters). Migrate that budget 1:1 into
+	// the new token window so existing operators keep an explicit limit; the
+	// token estimator and model metadata take over when no override is present.
+	type configAlias Config
+	var wire struct {
+		*configAlias
+		LegacyContextChars *int `json:"contextChars,omitempty"`
+	}
+	wire.configAlias = (*configAlias)(cfg)
+	if err := json.Unmarshal(data, &wire); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	if cfg.ContextWindow == 0 && wire.LegacyContextChars != nil && *wire.LegacyContextChars > 0 {
+		// Migrate a legacy character budget 1:1 only when it fits the model's
+		// token window. A 2.2M-char budget, for example, must not become a 2.2M
+		// token budget that lets a 1M-token model overflow before compaction;
+		// for oversized legacy values fall back to auto model metadata instead.
+		legacy := *wire.LegacyContextChars
+		if legacy <= legacyAutoWindow(cfg) {
+			cfg.ContextWindow = legacy
+		}
+	}
+	cfg.Version = 2
 	if cfg.Profiles == nil {
 		cfg.Profiles = map[string]Profile{}
 	}
@@ -119,8 +145,14 @@ func Load() (*Config, error) {
 	if cfg.MaxTurns < 0 {
 		cfg.MaxTurns = 0
 	}
-	if cfg.ContextChars < 2000 {
-		cfg.ContextChars = 300000
+	if cfg.ContextWindow < 0 {
+		cfg.ContextWindow = 0
+	}
+	if cfg.ContextReserveTokens < 0 {
+		cfg.ContextReserveTokens = 0
+	}
+	if cfg.KeepRecentTokens < 0 {
+		cfg.KeepRecentTokens = 0
 	}
 	if cfg.Retry.MaxRetries <= 0 {
 		cfg.Retry.MaxRetries = 3
@@ -146,7 +178,7 @@ func Save(cfg *Config) error {
 	if cfg.Profiles == nil {
 		cfg.Profiles = map[string]Profile{}
 	}
-	cfg.Version = 1
+	cfg.Version = 2
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -213,42 +245,45 @@ func (c *Config) DeleteProfile(name string) error {
 
 // Effective is the fully resolved runtime connection setting.
 type Effective struct {
-	Provider     string
-	ProviderID   string
-	Category     string
-	BaseURL      string
-	APIKey       string
-	Model        string
-	PromptStyle  string
-	ProfileName  string
-	ContextChars int
-	Fallbacks    []string
-	Retry        RetrySettings
+	Provider             string
+	ProviderID           string
+	Category             string
+	BaseURL              string
+	APIKey               string
+	Model                string
+	PromptStyle          string
+	ProfileName          string
+	ContextWindow        int
+	ContextWindowSource  string
+	ContextReserveTokens int
+	KeepRecentTokens     int
+	Fallbacks            []string
+	Retry                RetrySettings
 }
 
 // Overrides are command-line flag values; empty/zero means unset.
 type Overrides struct {
-	Profile      string
-	Provider     string
-	BaseURL      string
-	APIKey       string
-	Model        string
-	PromptStyle  string
-	ContextChars int
-	Fallbacks    []string
-	Retry        *RetrySettings
+	Profile              string
+	Provider             string
+	BaseURL              string
+	APIKey               string
+	Model                string
+	PromptStyle          string
+	ContextWindow        int
+	ContextReserveTokens int
+	KeepRecentTokens     int
+	Fallbacks            []string
+	Retry                *RetrySettings
 }
 
 // Resolve applies precedence overrides > environment > active profile > config.
 func (c *Config) Resolve(ov Overrides) Effective {
 	eff := Effective{
-		PromptStyle:  c.PromptStyle,
-		ProfileName:  c.ActiveProfile,
-		ContextChars: c.ContextChars,
-		Retry:        c.Retry,
-	}
-	if eff.ContextChars < 2000 {
-		eff.ContextChars = 300000
+		PromptStyle:          c.PromptStyle,
+		ProfileName:          c.ActiveProfile,
+		ContextReserveTokens: c.ContextReserveTokens,
+		KeepRecentTokens:     c.KeepRecentTokens,
+		Retry:                c.Retry,
 	}
 	if eff.Retry.MaxRetries <= 0 {
 		eff.Retry.MaxRetries = 3
@@ -287,9 +322,6 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	if envStyle := os.Getenv("PWNTERM_PROMPT_STYLE"); envStyle != "" {
 		eff.PromptStyle = envStyle
 	}
-	if parsed, err := strconv.Atoi(strings.TrimSpace(os.Getenv("PWNTERM_CONTEXT_CHARS"))); err == nil && parsed >= 2000 {
-		eff.ContextChars = parsed
-	}
 	if raw := strings.TrimSpace(os.Getenv("PWNTERM_FALLBACK_PROFILES")); raw != "" {
 		eff.Fallbacks = splitCSV(raw)
 	}
@@ -303,19 +335,12 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	if eff.PromptStyle == "" {
 		eff.PromptStyle = "auto"
 	}
-	if ov.ContextChars > 0 {
-		eff.ContextChars = ov.ContextChars
-	}
 	if len(ov.Fallbacks) > 0 {
 		eff.Fallbacks = append([]string(nil), ov.Fallbacks...)
 	}
 	if ov.Retry != nil {
 		eff.Retry = *ov.Retry
 	}
-	if eff.ContextChars < 2000 {
-		eff.ContextChars = 300000
-	}
-
 	if eff.Retry.MaxRetries < 0 {
 		eff.Retry.MaxRetries = 0
 	}
@@ -446,7 +471,96 @@ func (c *Config) Resolve(ov Overrides) Effective {
 			}
 		}
 	}
+
+	// Token-native context budget resolution. Precedence for the window:
+	// CLI override > env > config override > model/provider metadata.
+	// Existing contextChars values are migrated to tokens by Load().
+	autoWindow := provider.ContextWindowFor(eff.ProviderID, eff.BaseURL, eff.Model)
+	window := c.ContextWindow
+	windowSource := ""
+	if window > 0 {
+		windowSource = "config"
+	}
+	if v, ok := tokenEnv("PWNTERM_CONTEXT_WINDOW", "PWNTERM_CONTEXT_TOKENS"); ok {
+		window = v
+		windowSource = "env"
+	} else if v, ok := tokenEnv("PWNTERM_CONTEXT_CHARS"); ok {
+		// Deprecated character-budget env from v1.1.4: interpret the value as
+		// a token window so existing shell scripts keep an explicit limit, but
+		// never let a legacy char budget exceed the model token window.
+		window = v
+		windowSource = "env (legacy contextChars→tokens)"
+		if autoWindow > 0 && window > autoWindow {
+			window = autoWindow
+			windowSource = "auto (legacy contextChars capped to model window)"
+		}
+	}
+	if ov.ContextWindow > 0 {
+		window = ov.ContextWindow
+		windowSource = "flag"
+	}
+	if window <= 0 {
+		window = autoWindow
+		windowSource = "auto"
+	}
+	reserve := c.ContextReserveTokens
+	if reserve <= 0 {
+		reserve = contextbudget.DefaultReserveTokens
+	}
+	if v, ok := tokenEnv("PWNTERM_CONTEXT_RESERVE_TOKENS"); ok {
+		reserve = v
+	}
+	if ov.ContextReserveTokens > 0 {
+		reserve = ov.ContextReserveTokens
+	}
+	keepRecent := c.KeepRecentTokens
+	if keepRecent <= 0 {
+		keepRecent = contextbudget.DefaultKeepRecentTokens
+	}
+	if v, ok := tokenEnv("PWNTERM_KEEP_RECENT_TOKENS"); ok {
+		keepRecent = v
+	}
+	if ov.KeepRecentTokens > 0 {
+		keepRecent = ov.KeepRecentTokens
+	}
+	budget := contextbudget.Resolve(window, reserve, keepRecent)
+	eff.ContextWindow = budget.Window
+	eff.ContextWindowSource = windowSource
+	eff.ContextReserveTokens = budget.Reserve
+	eff.KeepRecentTokens = budget.KeepRecent
 	return eff
+}
+
+func tokenEnv(names ...string) (int, bool) {
+	for _, name := range names {
+		raw := strings.TrimSpace(os.Getenv(name))
+		if raw == "" {
+			continue
+		}
+		if parsed, err := contextbudget.ParseTokens(raw); err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+// legacyAutoWindow estimates the model window from the active profile without
+// applying CLI/env overrides. It is only used while migrating v1 contextChars.
+func legacyAutoWindow(cfg *Config) int {
+	profile, ok := cfg.Profiles[cfg.ActiveProfile]
+	if !ok && len(cfg.Profiles) == 1 {
+		for _, only := range cfg.Profiles {
+			profile, ok = only, true
+		}
+	}
+	if ok {
+		providerID := profile.ProviderID
+		if providerID == "" {
+			providerID = profile.Provider
+		}
+		return provider.ContextWindowFor(providerID, profile.BaseURL, profile.Model)
+	}
+	return provider.ContextWindowFor("", "", "")
 }
 
 func splitCSV(raw string) []string {

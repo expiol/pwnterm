@@ -141,25 +141,33 @@ func TestAgentConfigureEngagementAndRuntimeSettings(t *testing.T) {
 
 	// Update runtime settings via ConfigureRuntime.
 	newTurns := 150
-	newCtx := 240000
+	newWindow := 240000
+	newReserve := 8000
+	newKeep := 10000
 	newRetry := 5
 	lang := "Chinese"
 	mouseOff := false
 	rtOut, err := app.ConfigureRuntime(context.Background(), tools.RuntimeConfigRequest{
-		Action:       "update",
-		PromptStyle:  "relaxed",
-		Workflow:     "attack",
-		MaxTurns:     &newTurns,
-		ContextChars: &newCtx,
-		RetryMax:     &newRetry,
-		Language:     &lang,
-		MouseSelect:  &mouseOff,
+		Action:               "update",
+		PromptStyle:          "relaxed",
+		Workflow:             "attack",
+		MaxTurns:             &newTurns,
+		ContextWindow:        &newWindow,
+		ContextReserveTokens: &newReserve,
+		KeepRecentTokens:     &newKeep,
+		RetryMax:             &newRetry,
+		Language:             &lang,
+		MouseSelect:          &mouseOff,
 	}, app.canUseTool)
 	if err != nil {
 		t.Fatalf("ConfigureRuntime update: %v", err)
 	}
-	if !strings.Contains(rtOut, "prompt_style -> relaxed") || !strings.Contains(rtOut, "max_turns -> 150") {
+	if !strings.Contains(rtOut, "prompt_style -> relaxed") || !strings.Contains(rtOut, "max_turns -> 150") ||
+		!strings.Contains(rtOut, "context_window -> 240,000 tokens") {
 		t.Fatalf("unexpected ConfigureRuntime output:\n%s", rtOut)
+	}
+	if app.effective.ContextWindow != 240000 || app.effective.ContextReserveTokens != 8000 || app.effective.KeepRecentTokens != 10000 {
+		t.Fatalf("effective token context = window %d reserve %d keep %d", app.effective.ContextWindow, app.effective.ContextReserveTokens, app.effective.KeepRecentTokens)
 	}
 	if app.mouseSelectMode {
 		t.Fatal("mouseSelectMode should be false after update")

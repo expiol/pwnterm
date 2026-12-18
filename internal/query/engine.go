@@ -78,9 +78,12 @@ type QueryEngineConfig struct {
 	// to append the progressive skill catalog and any trigger-matched
 	// auto-loaded SKILL.md to the system prompt.
 	SkillSections func(userText string) []string
-	// ContextBudgetChars overrides the context character budget (0 = default
-	// or PWNTERM_CONTEXT_CHARS).
-	ContextBudgetChars int
+	// Token-native context window and compaction budget. App resolves these
+	// from config/model metadata; zero values fall back to safe defaults.
+	ContextWindowTokens  int
+	ContextWindowSource  string
+	ContextReserveTokens int
+	KeepRecentTokens     int
 	// DisableCompaction turns off automatic history compaction.
 	DisableCompaction bool
 	// ModelTargets is the ordered primary + fallback profile chain. When empty
@@ -138,6 +141,17 @@ type QueryEngine struct {
 	compactionCount int
 	lastCompaction  CompactionStats
 	lastPrompt      string
+	// Context-meter anchor for pi-style token accounting: the newest real
+	// provider usage, the assistant message it belongs to, and the estimated
+	// system+tools prefix of that request.
+	contextUsage          *Usage
+	contextAssistantIndex int
+	contextPrefixTokens   int
+	// tokenCalibration stores actual/estimated prompt-token ratios learned from
+	// provider usage, keyed by provider|baseURL|model. It adapts the heuristic
+	// estimator to the active model's real tokenizer without bundling tokenizer
+	// runtimes for every provider.
+	tokenCalibration map[string]float64
 
 	targets      []ModelTarget
 	activeTarget int
@@ -152,6 +166,24 @@ type Usage struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+	// PromptTokens is total prompt tokens including cache hits/writes when the
+	// provider reports them separately. InputTokens preserves the provider's
+	// native input field for backwards-compatible accounting.
+	PromptTokens int `json:"prompt_tokens,omitempty"`
+}
+
+// ContextTokens returns the total number of tokens that the latest model
+// response added to the conversation window (prompt + completion). It is the
+// same basis pi uses for its context-window accounting.
+func (u Usage) PromptTokenCount() int {
+	if u.PromptTokens > 0 {
+		return u.PromptTokens
+	}
+	return u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
+}
+
+func (u Usage) ContextTokens() int {
+	return u.PromptTokenCount() + u.OutputTokens
 }
 
 // EngineState is a snapshot of conversation state that hosts can carry across
@@ -210,16 +242,18 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 	}
 
 	engine := &QueryEngine{
-		config:          config,
-		mutableMessages: config.InitialMessages,
-		abortController: abortController,
-		totalUsage:      Usage{},
-		readFileState:   config.ReadFileCache,
-		sessionID:       config.SessionID,
-		targets:         append([]ModelTarget(nil), config.ModelTargets...),
-		activeTarget:    -1,
-		retryPolicy:     config.RetryPolicy,
-		retrySleep:      config.RetrySleep,
+		config:                config,
+		mutableMessages:       config.InitialMessages,
+		abortController:       abortController,
+		totalUsage:            Usage{},
+		readFileState:         config.ReadFileCache,
+		sessionID:             config.SessionID,
+		targets:               append([]ModelTarget(nil), config.ModelTargets...),
+		activeTarget:          -1,
+		retryPolicy:           config.RetryPolicy,
+		retrySleep:            config.RetrySleep,
+		contextAssistantIndex: -1,
+		tokenCalibration:      map[string]float64{},
 	}
 	if len(engine.targets) > 0 {
 		engine.activeTarget = 0
@@ -520,6 +554,8 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 
 	maxOutputRecoveries := 2
 	outputRecoveries := 0
+	maxOverflowRecoveries := 1
+	overflowRecoveries := 0
 	for maxTurns <= 0 || turnCount < maxTurns {
 		// Check for abort or external context cancellation. Emit an errored
 		// ResultMessage (not just an "interrupted" system note) so headless
@@ -532,17 +568,20 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 
 		// Build system prompt
 		systemPrompt := e.buildSystemPrompt()
+		tools := e.convertToolsForAPI(ctx)
 
-		// Compact history when the request would exceed the context budget.
-		if stats := e.maybeCompact(systemPrompt); stats.Compacted {
+		// Compact history when the request would exceed the token budget
+		// (window - reserve, matching pi's compaction trigger).
+		if stats := e.maybeCompact(systemPrompt, tools); stats.Compacted {
 			output <- SDKMessage{
 				Type: "system",
 				Message: map[string]string{
 					"subtype":         "compacted",
 					"before_messages": fmt.Sprintf("%d", stats.BeforeMessages),
 					"after_messages":  fmt.Sprintf("%d", stats.AfterMessages),
-					"before_chars":    fmt.Sprintf("%d", stats.BeforeChars),
-					"after_chars":     fmt.Sprintf("%d", stats.AfterChars),
+					"before_tokens":   fmt.Sprintf("%d", stats.BeforeTokens),
+					"after_tokens":    fmt.Sprintf("%d", stats.AfterTokens),
+					"reason":          "threshold",
 				},
 				SessionID: e.sessionID,
 				UUID:      utils.GenerateUUID(),
@@ -559,8 +598,12 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			MaxTokens: 8192,
 			Messages:  e.convertMessagesForAPI(),
 			System:    systemPrompt,
-			Tools:     e.convertToolsForAPI(ctx),
+			Tools:     tools,
 		}
+		requestMessages := e.snapshotMessages()
+		requestEstimator := e.tokenEstimator()
+		requestEstimate := requestEstimator.EstimateRequest(systemPrompt, tools, requestMessages)
+		requestBudget := e.budget()
 
 		// Configure thinking if enabled
 		if e.config.ThinkingConfig != nil && e.config.ThinkingConfig.Enabled {
@@ -582,13 +625,46 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			return
 		}
 		traceStart := time.Now()
-		e.emitTrace(traceRequest(req, systemPrompt, e.config.Streaming))
+		e.emitTrace(traceRequest(req, systemPrompt, e.config.Streaming, traceTokenInfo{
+			Estimate:            requestEstimate,
+			ContextWindowTokens: requestBudget.Window,
+			ContextLimitTokens:  requestBudget.Limit,
+		}))
 		turnResult, err := e.runModelTurnWithResilience(ctx, req, output)
 		e.emitTrace(traceResponse(req, turnResult.Response, time.Since(traceStart), err))
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
 				e.emitInterrupted(output, turnCount)
 				return
+			}
+			// pi-style overflow recovery: on a provider context-overflow error,
+			// compact once and retry the same turn before surfacing an error.
+			if api.IsContextOverflowError(err) && overflowRecoveries < maxOverflowRecoveries && !e.config.DisableCompaction {
+				overflowRecoveries++
+				before := e.contextSnapshot(systemPrompt, tools)
+				msgs := e.snapshotMessages()
+				maxTarget := e.tokenEstimator().EstimateMessages(msgs) / 2
+				if maxTarget < minCompactTargetTokens {
+					maxTarget = minCompactTargetTokens
+				}
+				stats := e.compactContext(systemPrompt, tools, before, maxTarget)
+				if stats.Compacted {
+					output <- SDKMessage{
+						Type: "system",
+						Message: map[string]string{
+							"subtype":         "compacted",
+							"before_messages": fmt.Sprintf("%d", stats.BeforeMessages),
+							"after_messages":  fmt.Sprintf("%d", stats.AfterMessages),
+							"before_tokens":   fmt.Sprintf("%d", stats.BeforeTokens),
+							"after_tokens":    fmt.Sprintf("%d", stats.AfterTokens),
+							"reason":          "overflow",
+						},
+						SessionID: e.sessionID,
+						UUID:      utils.GenerateUUID(),
+						Timestamp: time.Now().UnixMilli(),
+					}
+					continue
+				}
 			}
 			output <- SDKMessage{
 				Type:      "system",
@@ -608,6 +684,8 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			}
 			return
 		}
+		// A successful model call ends any overflow-recovery streak.
+		overflowRecoveries = 0
 
 		// Update usage
 		e.addUsage(
@@ -615,6 +693,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			response.Usage.OutputTokens,
 			response.Usage.CacheCreationInputTokens,
 			response.Usage.CacheReadInputTokens,
+			response.Usage.PromptTokens,
 		)
 		if e.config.OnUsage != nil {
 			e.config.OnUsage(e.getUsage())
@@ -625,7 +704,25 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			Role:    "assistant",
 			Content: mustMarshalJSON(response.Content),
 		}
+		assistantIndex := len(e.snapshotMessages())
 		e.appendMessages(assistantMsg)
+		// A fallback during runModelTurnWithResilience may have switched the
+		// active target; response usage belongs to the responding model. Calibrate
+		// that model's heuristic estimator against the real prompt-token count,
+		// then store the prefix estimate under the calibrated profile.
+		responseEstimator := e.tokenEstimator()
+		calibrationKey, _ := e.baseTokenEstimator()
+		estimatedPrompt := responseEstimator.EstimateRequest(systemPrompt, tools, requestMessages).TotalTokens
+		e.updateTokenCalibration(calibrationKey, response.Usage.PromptTokenCount(), estimatedPrompt)
+		responseEstimator = e.tokenEstimator()
+		responsePrefixTokens := responseEstimator.EstimateText(systemPrompt) + responseEstimator.EstimateTools(tools) + responseEstimator.requestOverhead()
+		e.recordContextUsage(Usage{
+			InputTokens:              response.Usage.InputTokens,
+			OutputTokens:             response.Usage.OutputTokens,
+			CacheCreationInputTokens: response.Usage.CacheCreationInputTokens,
+			CacheReadInputTokens:     response.Usage.CacheReadInputTokens,
+			PromptTokens:             response.Usage.PromptTokens,
+		}, assistantIndex, responsePrefixTokens)
 
 		// Yield assistant message
 		output <- SDKMessage{
@@ -1181,12 +1278,13 @@ func (e *QueryEngine) snapshotMessages() []types.Message {
 	return out
 }
 
-func (e *QueryEngine) addUsage(inputTokens, outputTokens, cacheCreation, cacheRead int) {
+func (e *QueryEngine) addUsage(inputTokens, outputTokens, cacheCreation, cacheRead, promptTokens int) {
 	e.mu.Lock()
 	e.totalUsage.InputTokens += inputTokens
 	e.totalUsage.OutputTokens += outputTokens
 	e.totalUsage.CacheCreationInputTokens += cacheCreation
 	e.totalUsage.CacheReadInputTokens += cacheRead
+	e.totalUsage.PromptTokens += promptTokens
 	e.mu.Unlock()
 }
 
@@ -1250,6 +1348,9 @@ func (e *QueryEngine) ImportState(state EngineState) {
 	e.totalUsage = state.Usage
 	e.compactionCount = state.CompactionCount
 	e.lastCompaction = state.LastCompaction
+	e.contextUsage = nil
+	e.contextAssistantIndex = -1
+	e.contextPrefixTokens = 0
 	if state.ReadFileState != nil {
 		e.readFileState = state.ReadFileState
 	}

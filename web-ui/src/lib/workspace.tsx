@@ -9,6 +9,7 @@ import type {
   LiveTurnEntry,
   Task,
   TaskDetailResponse,
+  UpdateStatus,
 } from "../types";
 import { useToast } from "../components/Toast";
 import { normalizeBoard, normalizeDetail, normalizeLists } from "./normalize";
@@ -106,6 +107,14 @@ function useWorkspaceState() {
   const [wsLive, setWsLive] = useState(false);
   const [search, setSearch] = useState("");
   const query = useDebounced(search.trim(), 250);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [dismissedUpdate, setDismissedUpdate] = useState<string>(() => {
+    try {
+      return localStorage.getItem("pwnterm_update_dismissed") || "";
+    } catch {
+      return "";
+    }
+  });
 
   // Runtime + issue selection
   const [selectedRuntimeId, setSelectedRuntimeId] = useState("");
@@ -127,6 +136,25 @@ function useWorkspaceState() {
     },
     [toast]
   );
+
+  const loadUpdateStatus = useCallback(async () => {
+    try {
+      const status = await apiFetch<UpdateStatus>("/api/v1/update");
+      setUpdateStatus(status);
+    } catch {
+      // Update detection is optional and must never block the workspace.
+    }
+  }, []);
+
+  const dismissUpdate = useCallback(() => {
+    if (!updateStatus?.latestVersion) return;
+    try {
+      localStorage.setItem("pwnterm_update_dismissed", updateStatus.latestVersion);
+    } catch {
+      // ignore storage failures (private mode)
+    }
+    setDismissedUpdate(updateStatus.latestVersion);
+  }, [updateStatus]);
 
   const loadBoard = useCallback(async () => {
     try {
@@ -164,8 +192,9 @@ function useWorkspaceState() {
   const [listNonce, setListNonce] = useState(0);
   const refreshEverything = useCallback(() => {
     setListNonce((n) => n + 1);
+    void loadUpdateStatus();
     return refreshAll();
-  }, [refreshAll]);
+  }, [refreshAll, loadUpdateStatus]);
 
   // Boot: hash-token exchange, auth status, first board load.
   useEffect(() => {
@@ -175,7 +204,10 @@ function useWorkspaceState() {
         const st = await apiFetch<AuthStatus>("/api/v1/auth/status");
         setPasswordSupported(!!st.passwordLogin);
         if (!st.authenticated && st.tokenRequired) setLocked(true);
-        else await loadBoard();
+        else {
+          await loadBoard();
+          void loadUpdateStatus();
+        }
       } catch (e) {
         setLocked(true);
         if (!(e instanceof AuthError)) setBootError((e as Error).message);
@@ -183,7 +215,7 @@ function useWorkspaceState() {
         setBooted(true);
       }
     })();
-  }, [loadBoard]);
+  }, [loadBoard, loadUpdateStatus]);
 
   useEffect(() => {
     if (!locked && activeIssueKey) void loadIssueDetail(activeIssueKey);
@@ -293,17 +325,19 @@ function useWorkspaceState() {
         setLocked(false);
         setBootError("");
         await loadBoard();
+        void loadUpdateStatus();
         return "";
       } catch (err) {
         return (err as Error).message;
       }
     },
-    [loadBoard, t]
+    [loadBoard, loadUpdateStatus, t]
   );
 
   const logout = useCallback(async () => {
     await fetch(getApiBase() + "/api/v1/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
     setLocked(true);
+    setUpdateStatus(null);
     closeIssue();
   }, [closeIssue]);
 
@@ -429,6 +463,10 @@ function useWorkspaceState() {
     refreshEverything,
     listNonce,
     wsLive,
+    updateStatus,
+    dismissedUpdate,
+    dismissUpdate,
+    loadUpdateStatus,
     search,
     setSearch,
     query,

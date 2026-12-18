@@ -7,9 +7,17 @@ export const Topbar = forwardRef<
   HTMLInputElement,
   { title: string; onMenu: () => void; onGoCli: () => void; searchPlaceholder: string }
 >(function Topbar({ title, onMenu, onGoCli, searchPlaceholder }, searchRef) {
-  const { t, board, activeSnap, search, setSearch, refreshEverything } = useWorkspace();
+  const { t, board, activeSnap, search, setSearch, refreshEverything, updateStatus, dismissedUpdate, dismissUpdate } = useWorkspace();
   const pending = board?.pendingApprovals?.length || 0;
   const prompt = activeSnap?.pendingPrompt;
+  const showUpdate =
+    !!updateStatus?.updateAvailable &&
+    !!updateStatus?.latestVersion &&
+    updateStatus.latestVersion !== dismissedUpdate;
+  const updateURL =
+    updateStatus?.url && /^https:\/\//i.test(updateStatus.url)
+      ? updateStatus.url
+      : "https://github.com/expiol/pwnterm/releases";
 
   return (
     <header className="topbar">
@@ -30,6 +38,23 @@ export const Topbar = forwardRef<
             {pending}
             <span className="alert-chip-extra">{t("项待批", pending === 1 ? "approval" : "approvals")}</span>
           </button>
+        )}
+        {showUpdate && (
+          <span className="update-chip" title={t("发现可选的新版本；不会自动更新", "Optional update available; PwnTerm never updates automatically")}>
+            <a className="update-chip-link" href={updateURL} target="_blank" rel="noopener noreferrer">
+              <Icon name="download" size={13} />
+              <span>{t("新版本", "Update")} v{updateStatus?.latestVersion}</span>
+            </a>
+            <button
+              type="button"
+              className="update-chip-dismiss"
+              onClick={dismissUpdate}
+              aria-label={t("忽略此版本", "Dismiss this version")}
+              title={t("忽略此版本", "Dismiss this version")}
+            >
+              <Icon name="x" size={11} />
+            </button>
+          </span>
         )}
       </div>
 

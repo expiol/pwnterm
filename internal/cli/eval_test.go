@@ -143,13 +143,20 @@ func (m *evalMockServer) handle(w http.ResponseWriter, r *http.Request) {
 		message["content"] = "Engagement complete: recorded assets and one high-severity finding."
 	}
 	m.mu.Unlock()
+	// Return usage proportional to the actual request size so token-budget
+	// compaction tests behave like a real provider (100/20 fixed tokens would
+	// make a huge mocked conversation look tiny under provider-usage accounting).
+	promptTokens := len(rawBody) / 4
+	if promptTokens < 100 {
+		promptTokens = 100
+	}
 	resp := map[string]any{
 		"id":      "chatcmpl-eval",
 		"object":  "chat.completion",
 		"created": 1,
 		"model":   body.Model,
 		"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": finish}},
-		"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+		"usage":   map[string]any{"prompt_tokens": promptTokens, "completion_tokens": 20, "total_tokens": promptTokens + 20},
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
@@ -178,7 +185,8 @@ func setupEvalWorkspace(t *testing.T) string {
 	for _, key := range []string{
 		"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
 		"OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "PWNTERM_MODEL", "OPENAI_MODEL",
-		"PWNTERM_PROMPT_STYLE", "PWNTERM_CONTEXT_CHARS",
+		"PWNTERM_PROMPT_STYLE", "PWNTERM_CONTEXT_CHARS", "PWNTERM_CONTEXT_WINDOW", "PWNTERM_CONTEXT_TOKENS",
+		"PWNTERM_CONTEXT_RESERVE_TOKENS", "PWNTERM_KEEP_RECENT_TOKENS",
 	} {
 		t.Setenv(key, "")
 	}
@@ -357,10 +365,14 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 					if ev.ToolCount == 0 || ev.ToolSchemaBytes == 0 || ev.SystemChars == 0 || ev.PrefixSHA256 == "" || ev.ToolsSHA256 == "" {
 						t.Fatalf("incomplete request trace: %+v", ev)
 					}
+					if ev.EstimatedPromptTokens <= 0 || ev.SystemTokens <= 0 || ev.ToolTokens <= 0 ||
+						ev.TokenProfile == "" || ev.ContextWindowTokens <= 0 || ev.ContextLimitTokens <= 0 {
+						t.Fatalf("request trace missing token accounting: %+v", ev)
+					}
 				case "response":
 					tracedResponses++
-					if ev.InputTokens != 100 || ev.OutputTokens != 20 {
-						t.Fatalf("response trace usage = %+v, want 100/20", ev)
+					if ev.InputTokens <= 0 || ev.OutputTokens != 20 || ev.PromptTokens <= 0 || ev.ContextTokens != ev.PromptTokens+ev.OutputTokens {
+						t.Fatalf("response trace usage = %+v, want positive prompt/context tokens and 20 output tokens", ev)
 					}
 				}
 			}
@@ -397,7 +409,9 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 
 func TestEvalContextCompactionKeepsLongEngagementWithinBudget(t *testing.T) {
 	taskID := setupEvalWorkspace(t)
-	t.Setenv("PWNTERM_CONTEXT_CHARS", "2500")
+	t.Setenv("PWNTERM_CONTEXT_WINDOW", "12000")
+	t.Setenv("PWNTERM_CONTEXT_RESERVE_TOKENS", "1000")
+	t.Setenv("PWNTERM_KEEP_RECENT_TOKENS", "1500")
 	mock := newEvalMockServer(t)
 	app := NewApp(&Config{
 		Cwd:         t.TempDir(),
@@ -433,7 +447,7 @@ func TestEvalContextCompactionKeepsLongEngagementWithinBudget(t *testing.T) {
 	}
 	// Run the workspace loop first, then a follow-up prompt in the same session.
 	drain("Start asset discovery and record a finding.")
-	compacted := drain("Continue the assessment with a long follow-up prompt " + strings.Repeat("detail ", 300))
+	compacted := drain("Continue the assessment with a long follow-up prompt " + strings.Repeat("detail ", 1500))
 	if !compacted {
 		t.Fatal("expected automatic compaction event in long engagement")
 	}
@@ -441,7 +455,7 @@ func TestEvalContextCompactionKeepsLongEngagementWithinBudget(t *testing.T) {
 	if status.Compactions == 0 {
 		t.Fatalf("context compaction count = 0: %+v", status)
 	}
-	if !status.LastCompaction.Compacted || status.LastCompaction.AfterChars >= status.LastCompaction.BeforeChars {
+	if !status.LastCompaction.Compacted || status.LastCompaction.AfterTokens >= status.LastCompaction.BeforeTokens {
 		t.Fatalf("compaction did not reduce context: %+v", status.LastCompaction)
 	}
 }
@@ -632,8 +646,8 @@ func TestEvalInteractiveREPLSlashLoop(t *testing.T) {
 	if app.task == nil || app.task.ID != taskID {
 		t.Fatalf("task not bound by /task use: %+v", app.task)
 	}
-	if app.settings.ContextChars != 120000 {
-		t.Fatalf("context chars = %d, want 120000", app.settings.ContextChars)
+	if app.settings.ContextWindow != 120000 {
+		t.Fatalf("context window = %d, want 120000", app.settings.ContextWindow)
 	}
 	if app.settings.PromptStyle != "guarded" {
 		t.Fatalf("prompt style = %q, want guarded", app.settings.PromptStyle)
@@ -650,7 +664,7 @@ func TestEvalInteractiveREPLSlashLoop(t *testing.T) {
 	}
 	text := string(out)
 	for _, want := range []string{
-		"Slash commands:", "context budget set to 120000 chars",
+		"Slash commands:", "context window set to 120,000 tokens",
 		"prompt style set to guarded", "workflow set to recon",
 		"goal set (keyword mode): DONE", "active goal: DONE (keyword)",
 		"report written to", "context", "doctor",
@@ -674,11 +688,16 @@ func TestEvalInteractiveREPLCompactWithRealMessages(t *testing.T) {
 	var mu sync.Mutex
 	callCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		var body struct {
 			Model    string           `json:"model"`
 			Messages []map[string]any `json:"messages"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.Unmarshal(rawBody, &body); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -716,13 +735,17 @@ func TestEvalInteractiveREPLCompactWithRealMessages(t *testing.T) {
 			text = "unexpected call"
 		}
 		message := map[string]any{"role": "assistant", "content": text}
+		promptTokens := len(rawBody) / 4
+		if promptTokens < 100 {
+			promptTokens = 100
+		}
 		resp := map[string]any{
 			"id":      "chatcmpl-compact-repl",
 			"object":  "chat.completion",
 			"created": 1,
 			"model":   body.Model,
 			"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": "stop"}},
-			"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+			"usage":   map[string]any{"prompt_tokens": promptTokens, "completion_tokens": 20, "total_tokens": promptTokens + 20},
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
@@ -789,11 +812,11 @@ func TestEvalInteractiveREPLCompactWithRealMessages(t *testing.T) {
 	if status.Compactions != 1 || !status.LastCompaction.Compacted {
 		t.Fatalf("context status = %+v", status)
 	}
-	if status.LastCompaction.AfterChars >= status.LastCompaction.BeforeChars {
+	if status.LastCompaction.AfterTokens >= status.LastCompaction.BeforeTokens {
 		t.Fatalf("compaction did not reduce real history: %+v", status.LastCompaction)
 	}
-	if status.BudgetChars != 150000 {
-		t.Fatalf("context budget after /context set = %d, want 150000", status.BudgetChars)
+	if status.WindowTokens != 150000 {
+		t.Fatalf("context window after /context set = %d, want 150000", status.WindowTokens)
 	}
 	if app.settings.PromptStyle != "guarded" || app.settings.Workflow != "recon" {
 		t.Fatalf("mid-session settings not applied: prompt=%q workflow=%q", app.settings.PromptStyle, app.settings.Workflow)

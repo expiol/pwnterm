@@ -327,3 +327,14 @@ export interface TaskDetailResponse {
   traffic: Traffic[];
   identities: Identity[];
 }
+
+export interface UpdateStatus {
+  currentVersion: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  url?: string;
+  checkedAt?: string;
+  fromCache?: boolean;
+  disabled?: boolean;
+  error?: string;
+}

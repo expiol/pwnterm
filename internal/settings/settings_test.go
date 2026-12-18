@@ -1,7 +1,9 @@
 package settings
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -46,36 +48,84 @@ func TestResolveOverrideWins(t *testing.T) {
 	}
 }
 
-func TestContextCharsDefaultAndPrecedence(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("PWNTERM_HOME", home)
-	t.Setenv("PWNTERM_CONTEXT_CHARS", "")
-	cfg := Default()
-	if cfg.ContextChars != 300000 {
-		t.Fatalf("default ContextChars = %d, want 300000", cfg.ContextChars)
-	}
-	eff := cfg.Resolve(Overrides{})
-	if eff.ContextChars != 300000 {
-		t.Fatalf("resolved default = %d, want 300000", eff.ContextChars)
-	}
-	cfg.ContextChars = 180000
-	if got := cfg.Resolve(Overrides{}).ContextChars; got != 180000 {
-		t.Fatalf("config value = %d, want 180000", got)
-	}
-	t.Setenv("PWNTERM_CONTEXT_CHARS", "220000")
-	if got := cfg.Resolve(Overrides{}).ContextChars; got != 220000 {
-		t.Fatalf("env override = %d, want 220000", got)
-	}
-	if got := cfg.Resolve(Overrides{ContextChars: 120000}).ContextChars; got != 120000 {
-		t.Fatalf("flag override = %d, want 120000", got)
+func clearContextEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"PWNTERM_CONTEXT_WINDOW", "PWNTERM_CONTEXT_TOKENS", "PWNTERM_CONTEXT_CHARS",
+		"PWNTERM_CONTEXT_RESERVE_TOKENS", "PWNTERM_KEEP_RECENT_TOKENS",
+	} {
+		t.Setenv(name, "")
 	}
 }
 
-func TestSaveLoadContextChars(t *testing.T) {
+func TestContextWindowDefaultsAutoAndPrecedence(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("PWNTERM_HOME", home)
+	clearContextEnv(t)
+
 	cfg := Default()
-	cfg.ContextChars = 150000
+	if cfg.Version != 2 || cfg.ContextWindow != 0 {
+		t.Fatalf("default config = version %d window %d; want version 2 and auto window", cfg.Version, cfg.ContextWindow)
+	}
+	if cfg.ContextReserveTokens != 16384 || cfg.KeepRecentTokens != 20000 {
+		t.Fatalf("default reserve/keep = %d/%d", cfg.ContextReserveTokens, cfg.KeepRecentTokens)
+	}
+	cfg.SetProfile("ds", Profile{Provider: "deepseek", ProviderID: "deepseek", Model: "deepseek-flash"}, true)
+	eff := cfg.Resolve(Overrides{})
+	if eff.ContextWindow != 1048576 || eff.ContextWindowSource != "auto" {
+		t.Fatalf("deepseek auto window = %d (%s), want 1048576 auto", eff.ContextWindow, eff.ContextWindowSource)
+	}
+	if eff.ContextReserveTokens != 16384 || eff.KeepRecentTokens != 20000 {
+		t.Fatalf("deepseek reserve/keep = %d/%d", eff.ContextReserveTokens, eff.KeepRecentTokens)
+	}
+
+	cfg.ContextWindow = 300000
+	if got := cfg.Resolve(Overrides{}).ContextWindow; got != 300000 {
+		t.Fatalf("config window = %d, want 300000", got)
+	}
+	t.Setenv("PWNTERM_CONTEXT_WINDOW", "1m")
+	if got := cfg.Resolve(Overrides{}).ContextWindow; got != 1000000 {
+		t.Fatalf("env window = %d, want 1000000", got)
+	}
+	if got := cfg.Resolve(Overrides{}).ContextWindowSource; got != "env" {
+		t.Fatalf("env source = %q", got)
+	}
+	t.Setenv("PWNTERM_CONTEXT_WINDOW", "")
+	t.Setenv("PWNTERM_CONTEXT_CHARS", "220000")
+	if got := cfg.Resolve(Overrides{}).ContextWindow; got != 220000 {
+		t.Fatalf("legacy env window = %d, want 220000", got)
+	}
+	if got := cfg.Resolve(Overrides{ContextWindow: 120000}).ContextWindow; got != 120000 {
+		t.Fatalf("flag window = %d, want 120000", got)
+	}
+
+	// A legacy char budget larger than the model token window is capped/falls
+	// back to auto instead of letting a 1M model overflow.
+	cfg.SetProfile("gpt", Profile{Provider: "openai", ProviderID: "openai", Model: "gpt-4o"}, true)
+	t.Setenv("PWNTERM_CONTEXT_CHARS", "300000")
+	capped := cfg.Resolve(Overrides{})
+	if capped.ContextWindow != 128000 || !strings.Contains(capped.ContextWindowSource, "capped") {
+		t.Fatalf("legacy env cap = window %d source %q, want 128000 capped", capped.ContextWindow, capped.ContextWindowSource)
+	}
+
+	// Small model windows scale reserve/keep so compaction can actually move
+	// context below the trigger threshold.
+	t.Setenv("PWNTERM_CONTEXT_CHARS", "")
+	cfg.ContextWindow = 32768
+	small := cfg.Resolve(Overrides{})
+	if small.ContextReserveTokens >= 16384 || small.KeepRecentTokens > (small.ContextWindow-small.ContextReserveTokens)/2 {
+		t.Fatalf("small window was not normalized: %+v", small)
+	}
+}
+
+func TestSaveLoadContextWindow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PWNTERM_HOME", home)
+	clearContextEnv(t)
+	cfg := Default()
+	cfg.ContextWindow = 300000
+	cfg.ContextReserveTokens = 8000
+	cfg.KeepRecentTokens = 10000
 	if err := Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -83,8 +133,65 @@ func TestSaveLoadContextChars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.ContextChars != 150000 {
-		t.Fatalf("loaded ContextChars = %d, want 150000", loaded.ContextChars)
+	if loaded.ContextWindow != 300000 || loaded.ContextReserveTokens != 8000 || loaded.KeepRecentTokens != 10000 {
+		t.Fatalf("loaded token context = window %d reserve %d keep %d", loaded.ContextWindow, loaded.ContextReserveTokens, loaded.KeepRecentTokens)
+	}
+}
+
+func TestLoadMigratesLegacyContextCharsAsTokens(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PWNTERM_HOME", home)
+	clearContextEnv(t)
+	path := filepath.Join(home, "config.json")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"version":1,"contextChars":300000,"profiles":{"ds":{"provider":"deepseek","model":"deepseek-flash"}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Version != 2 || cfg.ContextWindow != 300000 {
+		t.Fatalf("legacy migration = version %d window %d, want version 2 window 300000", cfg.Version, cfg.ContextWindow)
+	}
+	if err := Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	// An oversized legacy char budget (common when operators set a huge char
+	// limit) must not become an oversized token override. It falls back to auto
+	// and resolves to the model's 1M token window.
+	bigHome := t.TempDir()
+	bigPath := filepath.Join(bigHome, "config.json")
+	if err := os.MkdirAll(bigHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bigPath, []byte(`{"version":1,"contextChars":2200000,"activeProfile":"ds","profiles":{"ds":{"provider":"openai","providerId":"deepseek","model":"deepseek-flash"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PWNTERM_HOME", bigHome)
+	big, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if big.ContextWindow != 0 {
+		t.Fatalf("oversized legacy budget migrated to explicit window %d, want auto", big.ContextWindow)
+	}
+	if got := big.Resolve(Overrides{}).ContextWindow; got != 1048576 {
+		t.Fatalf("oversized legacy budget resolved window = %d, want 1048576", got)
+	}
+	t.Setenv("PWNTERM_HOME", home)
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "contextChars") {
+		t.Fatalf("legacy contextChars should not be written after migration: %s", saved)
+	}
+	if !strings.Contains(string(saved), `"contextWindow": 300000`) {
+		t.Fatalf("migrated token window missing from config: %s", saved)
 	}
 }
 

@@ -65,6 +65,7 @@
 <header>
   <div class="brand"><span id="wsDot" class="dot"></span> PwnTerm · Remote Companion Console</div>
   <div style="display:flex;gap:8px;align-items:center;">
+    <a id="updateChip" class="badge" target="_blank" rel="noopener" style="display:none;color:var(--accent);border-color:var(--accent);text-decoration:none;"></a>
     <span id="secBadge" class="badge">checking</span>
     <button class="sec" onclick="refreshAll()">Refresh</button>
     <button class="sec" onclick="doLogout()">Lock</button>
@@ -210,6 +211,7 @@ async function checkAuthAndBoot() {
     document.getElementById("lockOverlay").style.display = "none";
     await refreshAll();
     connectWS();
+    void checkUpdateChip();
   } catch (e) {
     showLock("Cannot reach daemon: " + e.message);
   }
@@ -353,6 +355,23 @@ function pushFeed(title, detail) {
   div.className = "feed-item";
   div.innerHTML = `<time>${new Date().toLocaleTimeString()}</time> <strong>${esc(title)}</strong><div class="sub">${esc(detail||"")}</div>`;
   box.prepend(div);
+}
+
+async function checkUpdateChip() {
+  try {
+    const u = await api("/api/v1/update");
+    const chip = document.getElementById("updateChip");
+    if (!chip) return;
+    if (u && u.updateAvailable && u.latestVersion) {
+      const href = /^https:\/\//i.test(u.url || "") ? u.url : "https://github.com/expiol/pwnterm/releases";
+      chip.textContent = "Update v" + u.latestVersion;
+      chip.href = href;
+      chip.title = "Optional update available; PwnTerm never updates automatically.";
+      chip.style.display = "inline-block";
+    } else {
+      chip.style.display = "none";
+    }
+  } catch (_) {}
 }
 
 function connectWS() {

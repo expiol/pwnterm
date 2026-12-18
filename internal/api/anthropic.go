@@ -65,6 +65,7 @@ func (p *AnthropicProvider) CreateMessage(ctx context.Context, req MessageReques
 	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.endpoint("/messages", req.Model), body, p.setHeadersForModel(req.Model), &result); err != nil {
 		return nil, formatAPIError("Anthropic", err)
 	}
+	result.Usage = normalizeAnthropicUsage(result.Usage)
 
 	return &result, nil
 }
@@ -82,7 +83,7 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 		switch event.Type {
 		case "message_start":
 			if event.Message != nil && (event.Message.Usage.InputTokens > 0 || event.Message.Usage.OutputTokens > 0) {
-				u := event.Message.Usage
+				u := normalizeAnthropicUsage(event.Message.Usage)
 				if err := onChunk(StreamChunk{Type: "usage", Role: "assistant", Usage: &u}); err != nil {
 					return err
 				}
@@ -112,7 +113,7 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 			return tools.emit(event.Index, onChunk)
 		case "message_delta":
 			if event.Usage != nil && (event.Usage.InputTokens > 0 || event.Usage.OutputTokens > 0) {
-				u := *event.Usage
+				u := normalizeAnthropicUsage(*event.Usage)
 				if err := onChunk(StreamChunk{Type: "usage", Role: "assistant", Usage: &u}); err != nil {
 					return err
 				}
@@ -158,6 +159,7 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 		if err := json.NewDecoder(resp.Body).Decode(&single); err != nil {
 			return fmt.Errorf("failed to decode non-stream JSON fallback: %w", err)
 		}
+		single.Usage = normalizeAnthropicUsage(single.Usage)
 		if err := onEvent(StreamEvent{Type: "message_start", Message: &single}); err != nil {
 			return err
 		}
@@ -212,8 +214,25 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 			}
 			return fmt.Errorf("stream error from Anthropic: %s", msg)
 		}
+		if event.Message != nil {
+			event.Message.Usage = normalizeAnthropicUsage(event.Message.Usage)
+		}
+		if event.Usage != nil {
+			u := normalizeAnthropicUsage(*event.Usage)
+			event.Usage = &u
+		}
 		return onEvent(event)
 	})
+}
+
+// normalizeAnthropicUsage computes the total prompt-token count. Anthropic's
+// input_tokens excludes cache reads/writes while OpenAI-compatible providers
+// report an inclusive prompt_tokens; PromptTokens normalizes both.
+func normalizeAnthropicUsage(u Usage) Usage {
+	if u.PromptTokens == 0 {
+		u.PromptTokens = u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
+	}
+	return u
 }
 
 // CountTokens counts tokens for a message.

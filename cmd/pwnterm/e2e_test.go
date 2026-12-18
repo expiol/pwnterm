@@ -52,7 +52,8 @@ var cleanEnvKeys = []string{
 	"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER",
 	"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL",
 	"PWNTERM_MODEL", "OPENAI_MODEL", "PWNTERM_PROMPT_STYLE",
-	"PWNTERM_CONTEXT_CHARS", "PWNTERM_WEBFETCH_ALLOW_LOCAL",
+	"PWNTERM_CONTEXT_CHARS", "PWNTERM_CONTEXT_WINDOW", "PWNTERM_CONTEXT_TOKENS",
+	"PWNTERM_CONTEXT_RESERVE_TOKENS", "PWNTERM_KEEP_RECENT_TOKENS", "PWNTERM_WEBFETCH_ALLOW_LOCAL",
 	"PWNTERM_PERMISSION_MODE", "PWNTERM_WORKFLOW",
 	"PWNTERM_NO_UPDATE_CHECK", "PWNTERM_UPDATE_CHECK", "PWNTERM_UPDATE_CHECK_URL",
 	"PWNTERM_FALLBACK_PROFILES", "PWNTERM_RETRY_MAX", "PWNTERM_RETRY_BASE_DELAY_MS",
@@ -180,8 +181,13 @@ func newMockModel(t *testing.T, handler func(call int, body map[string]any) mock
 }
 
 func (m *mockModel) handle(w http.ResponseWriter, r *http.Request) {
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	var body map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal(rawBody, &body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -216,13 +222,17 @@ func (m *mockModel) handle(w http.ResponseWriter, r *http.Request) {
 		message["tool_calls"] = calls
 	}
 	model, _ := body["model"].(string)
+	promptTokens := len(rawBody) / 4
+	if promptTokens < 100 {
+		promptTokens = 100
+	}
 	resp := map[string]any{
 		"id":      fmt.Sprintf("chatcmpl-e2e-%d", call),
 		"object":  "chat.completion",
 		"created": 1,
 		"model":   model,
 		"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": finish}},
-		"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+		"usage":   map[string]any{"prompt_tokens": promptTokens, "completion_tokens": 20, "total_tokens": promptTokens + 20},
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
@@ -284,7 +294,10 @@ func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "--model") || !strings.Contains(res.stdout, "--task") || !strings.Contains(res.stdout, "red-team automation") {
 		t.Fatalf("help: exit=%d out=%q err=%q", res.exitCode, res.stdout, res.stderr)
 	}
-	for _, hiddenOrRemoved := range []string{"--retry-base-ms", "--provider-retries", "--session-id", "--repl", "--context-chars"} {
+	if !strings.Contains(res.stdout, "--context-window") {
+		t.Fatalf("--help should expose --context-window:\n%s", res.stdout)
+	}
+	for _, hiddenOrRemoved := range []string{"--retry-base-ms", "--provider-retries", "--session-id", "--repl", "--context-chars", "--context-reserve-tokens", "--keep-recent-tokens"} {
 		if strings.Contains(res.stdout, hiddenOrRemoved) {
 			t.Fatalf("--help should not expose low-level flag %s:\n%s", hiddenOrRemoved, res.stdout)
 		}
@@ -312,20 +325,20 @@ func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
 	}
 
 	res = runCLI(t, home, nil, "config", "show")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 300000 chars") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 128,000 tokens window (auto)") {
 		t.Fatalf("default config: %+v", res)
 	}
 
 	res = runCLI(t, home, nil, "config", "set", "--profile", "local", "--provider", "openai",
 		"--base-url", "http://127.0.0.1:11434/v1", "--api-key", "sk-local-secret",
-		"--model", "qwen-local", "--prompt-style", "aggressive", "--context-chars", "180000", "--default")
+		"--model", "qwen-local", "--prompt-style", "aggressive", "--context-window", "180k", "--default")
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "configuration saved") {
 		t.Fatalf("config set: %+v", res)
 	}
 	res = runCLI(t, home, nil, "config", "show")
 	if res.exitCode != 0 ||
 		!strings.Contains(res.stdout, "profile     : local") ||
-		!strings.Contains(res.stdout, "context     : 180000 chars") ||
+		!strings.Contains(res.stdout, "context     : 180,000 tokens window (config)") ||
 		!strings.Contains(res.stdout, "sk-l...cret") {
 		t.Fatalf("configured show: %+v", res)
 	}
@@ -333,12 +346,12 @@ func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "local (active)") {
 		t.Fatalf("profiles: %+v", res)
 	}
-	res = runCLI(t, home, []string{"PWNTERM_CONTEXT_CHARS=210000"}, "config", "show")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 210000 chars") {
+	res = runCLI(t, home, []string{"PWNTERM_CONTEXT_WINDOW=210000"}, "config", "show")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 210,000 tokens window (env)") {
 		t.Fatalf("env context override: %+v", res)
 	}
-	res = runCLI(t, home, nil, "--context-chars", "230000", "config", "show")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 230000 chars") {
+	res = runCLI(t, home, nil, "--context-window", "230k", "config", "show")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "context     : 230,000 tokens window (flag)") {
 		t.Fatalf("flag context override: %+v", res)
 	}
 
@@ -863,7 +876,11 @@ func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
 		}
 	})
 
-	res := runCLI(t, home, []string{"PWNTERM_CONTEXT_CHARS=16000"}, "-p", "--json", "--yes", "--task", taskID,
+	res := runCLI(t, home, []string{
+		"PWNTERM_CONTEXT_WINDOW=16000",
+		"PWNTERM_CONTEXT_RESERVE_TOKENS=2000",
+		"PWNTERM_KEEP_RECENT_TOKENS=2000",
+	}, "-p", "--json", "--yes", "--task", taskID,
 		"--max-turns", "60", "--provider", "openai", "--base-url", model.server.URL+"/v1",
 		"--api-key", "sk-e2e", "--model", "mock-model", "--cwd", home,
 		"Run a long autonomous engagement.")

@@ -1,6 +1,6 @@
 {
   "name": "pwnterm",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "Security-native CLI red-team agent with SQLite attack graph, multi-role auth replay, scanner distillers, fail-closed proxy pinning, and opt-in /remote Kanban & Evidence Vault",
   "bin": {
     "pwnterm": "bin/pwnterm.js"

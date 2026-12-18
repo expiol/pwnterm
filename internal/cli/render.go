@@ -233,7 +233,7 @@ func (u *ui) banner(app *App) {
 	row("runtime", fmt.Sprintf("retry %s · %d/%d tools · adapters %s", retryText, activeCount, totalCount, adapters), "")
 	if app.queryEngine != nil {
 		status := app.queryEngine.ContextStatus()
-		row("context", fmt.Sprintf("%d / %d chars (%d%%) · %d messages", status.Chars, status.BudgetChars, status.Percent, status.Messages), "")
+		row("context", contextStatusCompact(status), "")
 	}
 	if app.NeedsSetup() {
 		row("setup", "not configured — use /model to connect DeepSeek, Claude, GPT, Ollama...", ansiYellow)
@@ -483,7 +483,7 @@ func (u *ui) systemEvent(data map[string]string, interactive bool) {
 	case "model_fallback":
 		fmt.Fprintf(u.err, "%s %s (%s) → %s (%s)\n", u.magenta("⇄ Fallback"), data["from_profile"], data["from_model"], data["to_profile"], data["to_model"])
 	case "compacted":
-		fmt.Fprintf(u.err, "%s context compacted: %s → %s chars\n", u.gray("◆ Context"), data["before_chars"], data["after_chars"])
+		fmt.Fprintf(u.err, "%s context compacted: %s → %s tokens (%s)\n", u.gray("◆ Context"), data["before_tokens"], data["after_tokens"], data["reason"])
 	case "output_token_recovery":
 		fmt.Fprintf(u.err, "%s output truncated, continuing (%s/%s)\n", u.gray("↻ Continue"), data["attempt"], data["max"])
 	case "stop_blocked":

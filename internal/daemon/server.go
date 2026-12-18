@@ -28,6 +28,7 @@ import (
 	"github.com/expiol/pwnterm/internal/orchestrator"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/runtime"
+	"github.com/expiol/pwnterm/internal/update"
 )
 
 //go:embed ui/index.html
@@ -73,6 +74,11 @@ type Server struct {
 	clients   map[*websocket.Conn]struct{}
 	unsub     func()
 	unsubLive func()
+
+	updateMu      sync.Mutex
+	updateResult  update.Result
+	updateChecked time.Time
+	updateErr     string
 }
 
 // New constructs, validates security invariants, and binds a Server ready to Serve().
@@ -134,6 +140,7 @@ func New(cfg Config) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.withEdgeGuards(s.handleUI))
 	mux.HandleFunc("/api/v1/health", s.withEdgeGuards(s.handleHealth))
+	mux.HandleFunc("/api/v1/update", s.withAuth(s.handleUpdate))
 	mux.HandleFunc("/api/v1/auth/status", s.withEdgeGuards(s.handleAuthStatus))
 	mux.HandleFunc("/api/v1/auth/login", s.withEdgeGuards(s.handleAuthLogin))
 	mux.HandleFunc("/api/v1/auth/logout", s.withEdgeGuards(s.handleAuthLogout))
