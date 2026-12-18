@@ -495,7 +495,9 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 	}
 	if mintName := strings.TrimSpace(hubMintRuntimeTok); mintName != "" {
 		runtimeID := platform.NewID("rt")
-		if _, plain, merr := store.CreateHubRuntimeToken(ctx, mintName, runtimeID); merr == nil {
+		if _, plain, merr := store.CreateHubRuntimeToken(ctx, mintName, runtimeID); merr != nil {
+			fmt.Fprintf(os.Stderr, "  Runtime Token Mint : failed (%v)\n", merr)
+		} else {
 			pinArg := ""
 			if fp := srv.CertFingerprintSHA256(); fp != "" {
 				pinArg = " --pin " + fp

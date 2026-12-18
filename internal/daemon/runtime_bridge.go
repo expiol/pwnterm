@@ -510,7 +510,7 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 // RuntimeClientConfig configures an encrypted outbound CLI -> Cloud Hub connection.
 type RuntimeClientConfig struct {
 	HubURL           string // e.g. "https://board.example.com:8787"
-	RuntimeToken     string // "pwn_rt_..." or master token
+	RuntimeToken     string // Hub-minted revocable "pwn_rt_..." runtime token (legacy master token still accepted for manual connections)
 	RuntimeID        string // Persistent stable machine ID (e.g. "rt_macbook")
 	RuntimeName      string // Display name (e.g. "macbook-pro")
 	Hostname         string

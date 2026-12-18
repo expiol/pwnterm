@@ -40,6 +40,15 @@ func NewAnthropicProvider(config Config, httpClient, streamClient *http.Client) 
 			baseURL = DefaultAnthropicBaseURL
 		}
 	}
+	if explicitBaseURL && normalizeProvider(config.Provider) == ProviderFoundry {
+		// Foundry's Messages API lives under .../anthropic/v1; accept either
+		// .../anthropic or .../anthropic/v1 as an explicit base URL (matching the
+		// ANTHROPIC_FOUNDRY_BASE_URL normalization).
+		trimmed := strings.TrimRight(baseURL, "/")
+		if strings.HasSuffix(strings.ToLower(trimmed), "/anthropic") {
+			baseURL = trimmed + "/v1"
+		}
+	}
 	if streamClient == nil {
 		streamClient = httpClient
 	}
@@ -68,7 +77,11 @@ func (p *AnthropicProvider) validateCloudConfig(ctx context.Context, model strin
 	case ProviderVertex:
 		return internalapi.ValidateVertexConfig(ctx, model)
 	case ProviderFoundry:
-		return internalapi.ValidateFoundryConfig()
+		baseURL := internalapi.FoundryBaseURL()
+		if p.explicitBaseURL {
+			baseURL = p.baseURL
+		}
+		return internalapi.ValidateFoundryConfigWithBaseURL(baseURL)
 	default:
 		return nil
 	}

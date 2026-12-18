@@ -51,6 +51,9 @@ var configShowCmd = &cobra.Command{
 			return err
 		}
 		prov, mod := resolveProviderAndModelFlags(providerFlag, modelFlag)
+		if strings.TrimSpace(prov) != "" && !provider.IsKnownProvider(prov) {
+			return fmt.Errorf("unknown provider %q; expected openai, anthropic, bedrock, vertex, foundry or a catalog provider ID", prov)
+		}
 		eff := cfg.Resolve(settings.Overrides{
 			Profile: profileFlag, Provider: prov, BaseURL: baseURLFlag,
 			APIKey: apiKeyFlag, Model: mod, PromptStyle: promptFlag,
@@ -58,6 +61,9 @@ var configShowCmd = &cobra.Command{
 			ContextReserveTokens: contextReserveFlag.value,
 			KeepRecentTokens:     keepRecentFlag.value,
 		})
+		if strings.TrimSpace(eff.Provider) != "" && !provider.IsKnownProvider(eff.Provider) {
+			return fmt.Errorf("unknown provider %q in effective configuration; expected openai, anthropic, bedrock, vertex, foundry or a catalog provider ID", eff.Provider)
+		}
 		fmt.Printf("config file : %s\n", storage.Current().CLIConfigFile)
 		fmt.Printf("profile     : %s\n", eff.ProfileName)
 		fmt.Printf("provider    : %s\n", eff.Provider)

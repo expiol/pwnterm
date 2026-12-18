@@ -73,7 +73,7 @@ func TestCloudDeployFunctionRejectsUnsafeInputsBeforeConfirmation(t *testing.T) 
 }
 
 func TestCloudDeployScriptIsPinnedAndChecksumVerified(t *testing.T) {
-	script := buildCloudHubDeployScript("1.2.3", "master_token", "admin", "Pwn_0123456789abc", "https://203.0.113.10:8787", 8787)
+	script := buildCloudHubDeployScript("1.2.3", "admin", "Pwn_0123456789abc", "https://203.0.113.10:8787", "operator-laptop", 8787)
 	for _, want := range []string{
 		"releases/download/v1.2.3",
 		"checksums.txt",
@@ -90,6 +90,11 @@ func TestCloudDeployScriptIsPinnedAndChecksumVerified(t *testing.T) {
 	}
 	if strings.Contains(script, "releases/latest") {
 		t.Fatal("deploy script still downloads the mutable latest release")
+	}
+	// The local CLI must not pass a master token to the remote host; the script
+	// generates it server-side and only prints the minted pwn_rt_ runtime token.
+	if strings.Contains(script, "master_token") {
+		t.Fatal("deploy script still receives a local master token")
 	}
 	if bash, err := exec.LookPath("bash"); err == nil {
 		if out, err := exec.Command(bash, "-n", "-c", script).CombinedOutput(); err != nil {

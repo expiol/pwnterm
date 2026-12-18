@@ -191,3 +191,78 @@ func TestHTTPProxyStreamsLargeBodiesAndMarksTruncatedCapture(t *testing.T) {
 		t.Fatalf("small exchange marked truncated: req=%q resp=%q", small.RequestHeaders, small.ResponseHeaders)
 	}
 }
+
+func TestHTTPProxyStreamsBodiesAboveBufferingThreshold(t *testing.T) {
+	ctx := context.Background()
+	store, err := platform.Open(filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	huge := bytes.Repeat([]byte("0123456789abcdef"), 384*1024) // 6 MiB > 4 MiB buffer threshold
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(huge)))
+		_, _ = w.Write(huge)
+	}))
+	defer srv.Close()
+	srvURL, _ := url.Parse(srv.URL)
+	_, srvPort, _ := net.SplitHostPort(srvURL.Host)
+
+	task, err := store.CreateTask(ctx, platform.CreateTaskInput{Goal: "huge streaming", Scope: []string{"allowed.example.test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := task.ScopePolicy
+	policy.AllowPrivateIPs = true
+	gw, err := New(ctx, Config{
+		TrafficStore: store,
+		WAFCoolDown:  5 * time.Second,
+		Resolver: func(context.Context) (string, platform.ScopePolicy, bool, error) {
+			return task.ID, policy, true, nil
+		},
+		LookupIP: func(context.Context, string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+	proxyURL, _ := url.Parse(gw.HTTPProxyURL())
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+	resp, err := client.Get("http://allowed.example.test:" + srvPort + "/huge")
+	if err != nil {
+		t.Fatalf("GET /huge: %v", err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read /huge: %v", err)
+	}
+	if len(got) != len(huge) || !bytes.Equal(got, huge) {
+		t.Fatalf("streamed body = %d bytes (equal=%v), want %d", len(got), bytes.Equal(got, huge), len(huge))
+	}
+	// Traffic is recorded after the final streamed byte; poll briefly.
+	var entry platform.Traffic
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, _ := store.ListTraffic(ctx, platform.TrafficFilter{TaskID: task.ID})
+		if len(entries) == 1 {
+			entry = entries[0]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if entry.ID == "" {
+		t.Fatal("traffic was not recorded for streamed response")
+	}
+	if len(entry.ResponseBody) != maxCapturedBodyBytes {
+		t.Fatalf("captured response = %d bytes, want %d", len(entry.ResponseBody), maxCapturedBodyBytes)
+	}
+	if !strings.Contains(entry.ResponseHeaders, "X-Pwnterm-Capture-Truncated: true") ||
+		!strings.Contains(entry.ResponseHeaders, "X-Pwnterm-Original-Bytes: 6291456") {
+		t.Fatalf("missing truncation metadata: %q", entry.ResponseHeaders)
+	}
+}

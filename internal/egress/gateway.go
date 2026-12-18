@@ -36,8 +36,13 @@ const (
 	// silently forwarded only this many bytes and rewrote Content-Length, which
 	// corrupted large uploads/downloads/evidence).
 	maxCapturedBodyBytes = 256 * 1024
-	defaultWAFWindowSize = 10
-	defaultWAFCoolDown   = 25 * time.Second
+	// Responses up to this size are read fully so the traffic record is
+	// committed before the client sees the last byte (clients query the store
+	// immediately after a request). Larger/unknown-length bodies stream through
+	// without truncation and are recorded after the final byte is forwarded.
+	maxBufferedResponseBytes = 4 * 1024 * 1024
+	defaultWAFWindowSize     = 10
+	defaultWAFCoolDown       = 25 * time.Second
 )
 
 // captureBuffer tees a streamed body into a bounded capture buffer while
@@ -640,16 +645,15 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	}
 	g.ObserveStatus(taskID, hostOnly, resp.StatusCode, policy)
 
-	// Forward the complete response body to the client as a stream, teeing the
-	// first maxCapturedBodyBytes into the traffic capture. Do not rewrite
-	// Content-Length or buffer the whole body: large responses must arrive
-	// intact, and the capture explicitly records when it was truncated.
-	respCapture := &captureBuffer{limit: maxCapturedBodyBytes}
-	resp.Body = io.NopCloser(io.TeeReader(resp.Body, respCapture))
-	_ = resp.Write(clientConn)
-	elapsed := time.Since(start).Milliseconds()
-
-	if g.cfg.TrafficStore != nil && taskID != "" {
+	// Forward the response body without truncating it. Small/medium responses
+	// are buffered (up to maxBufferedResponseBytes) so the traffic record is
+	// committed before the client can observe completion; larger or
+	// unknown-length responses stream through in full while the capture keeps
+	// the bounded prefix and explicit truncation markers.
+	recordTraffic := func(respCapture *captureBuffer, elapsed int64) {
+		if g.cfg.TrafficStore == nil || taskID == "" {
+			return
+		}
 		_, _ = g.cfg.TrafficStore.AddTraffic(g.ctx, platform.Traffic{
 			TaskID:          taskID,
 			Method:          req.Method,
@@ -665,6 +669,31 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 			Source:          "egress_proxy",
 		})
 	}
+
+	buffered, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBufferedResponseBytes+1))
+	if readErr != nil {
+		_, _ = fmt.Fprintf(clientConn, "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\n\r\n%s\n",
+			http.StatusBadGateway, http.StatusText(http.StatusBadGateway), "upstream response read failed")
+		return
+	}
+	if len(buffered) <= maxBufferedResponseBytes {
+		respCapture := &captureBuffer{limit: maxCapturedBodyBytes}
+		_, _ = respCapture.Write(buffered)
+		recordTraffic(respCapture, time.Since(start).Milliseconds())
+
+		resp.Body = io.NopCloser(bytes.NewReader(buffered))
+		resp.ContentLength = int64(len(buffered))
+		_ = resp.Write(clientConn)
+		return
+	}
+
+	// Larger than the buffering threshold: forward buffered prefix + remaining
+	// stream unchanged. Capture is bounded and marked truncated.
+	respCapture := &captureBuffer{limit: maxCapturedBodyBytes}
+	stream := io.MultiReader(bytes.NewReader(buffered), resp.Body)
+	resp.Body = io.NopCloser(io.TeeReader(stream, respCapture))
+	_ = resp.Write(clientConn)
+	recordTraffic(respCapture, time.Since(start).Milliseconds())
 }
 
 func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {

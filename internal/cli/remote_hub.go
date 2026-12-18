@@ -391,6 +391,42 @@ func (a *App) connectRemoteHub(hubURL, token, pinnedSHA256, runtimeID string) (s
 	return fmt.Sprintf("✓ Runtime bridge started for %s", hubURL), nil
 }
 
+const hubRuntimeTokenPrefix = "pwn_rt_"
+
+var (
+	hubRuntimeTokenPattern   = regexp.MustCompile(`^pwn_rt_[0-9a-f]{32,128}$`)
+	cloudFingerprintPattern  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	cloudDeploySecretPattern = regexp.MustCompile(`(pwn_rt_[0-9a-f]{16,}|ap_[0-9a-f]{32,})`)
+)
+
+// validateHubRuntimeToken enforces that automatic CLI -> Hub connections use a
+// revocable, Hub-minted runtime credential ("pwn_rt_<hex>"). Master/admin
+// tokens ("ap_...") must stay on the server and are never accepted here.
+func validateHubRuntimeToken(token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return fmt.Errorf("runtime token is required")
+	}
+	if !hubRuntimeTokenPattern.MatchString(token) {
+		return fmt.Errorf("expected a revocable hub-minted %s... runtime token", hubRuntimeTokenPrefix)
+	}
+	return nil
+}
+
+// connectRemoteHubWithRuntimeToken is the strict auto-connect path used by
+// one-click cloud deployment. It never falls back to the master admin token.
+func (a *App) connectRemoteHubWithRuntimeToken(hubURL, token, pinnedSHA256, runtimeID string) (string, error) {
+	token = strings.TrimSpace(token)
+	runtimeID = strings.TrimSpace(runtimeID)
+	if err := validateHubRuntimeToken(token); err != nil {
+		return "", fmt.Errorf("auto-connect requires a hub-minted runtime token: %w", err)
+	}
+	if runtimeID == "" {
+		return "", fmt.Errorf("auto-connect requires the runtime id bound to the minted runtime token")
+	}
+	return a.connectRemoteHub(hubURL, token, pinnedSHA256, runtimeID)
+}
+
 func (a *App) disconnectRemoteHub() bool {
 	a.webMu.Lock()
 	cl := a.hubClient
@@ -474,7 +510,35 @@ func validateCloudPublicHost(host string) error {
 	return nil
 }
 
-func buildCloudHubDeployScript(version, masterToken, adminUser, adminPass, publicURL string, listenPort int) string {
+// runCloudDeploySSH executes the provisioning script over SSH with the script
+// on stdin (never in argv or a temporary file). It is a variable so tests can
+// simulate a remote host without opening a real SSH connection.
+var runCloudDeploySSH = func(ctx context.Context, sshArgs []string, script string) (string, error) {
+	cmd := exec.CommandContext(ctx, "ssh", sshArgs...)
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+const (
+	cloudDeployMarkerHealth       = "PWNTERM_HUB_HEALTH"
+	cloudDeployMarkerRuntimeID    = "PWNTERM_RUNTIME_ID"
+	cloudDeployMarkerRuntimeToken = "PWNTERM_RUNTIME_TOKEN"
+)
+
+// buildCloudHubDeployScript renders the remote provisioning script.
+//
+// Master-token handling: the master token is generated on the remote host and
+// persisted only in /etc/pwnterm/hub.env (0600). It is never supplied by the
+// local CLI, never echoed, and never placed in argv. After the Hub is healthy
+// the script uses that server-side master auth to mint a revocable, pre-bound
+// runtime token via POST /api/v1/runtimes/tokens and prints only the resulting
+// PWNTERM_RUNTIME_ID / PWNTERM_RUNTIME_TOKEN lines for the CLI to auto-connect.
+func buildCloudHubDeployScript(version, adminUser, adminPass, publicURL, runtimeName string, listenPort int) string {
+	runtimeName = sanitizeIdentifier(runtimeName)
+	if runtimeName == "" {
+		runtimeName = "pwnterm-cli"
+	}
 	return fmt.Sprintf(`set -euo pipefail
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -510,7 +574,9 @@ WEBSHA="$(awk -v a="pwnterm-web-ui.tar.gz" '$2==a {print $1}' "$CHECKSUMS")"
 $SUDO install -d -m 755 /usr/local/bin
 $SUDO install -m 755 "$WORKDIR/pwnterm.new" /usr/local/bin/pwnterm
 $SUDO install -d -m 700 /var/lib/pwnterm /etc/pwnterm
+$SUDO chmod 700 /var/lib/pwnterm /etc/pwnterm
 $SUDO rm -rf /var/lib/pwnterm/web.new
+$SUDO install -d -m 700 /var/lib/pwnterm/web
 $SUDO install -d -m 700 /var/lib/pwnterm/web.new
 $SUDO tar -xzf "$WORKDIR/pwnterm-web-ui.tar.gz" -C /var/lib/pwnterm/web.new
 $SUDO rm -rf /var/lib/pwnterm/web/current
@@ -520,13 +586,20 @@ $SUDO tee /var/lib/pwnterm/web/current/bundle-meta.json >/dev/null <<EOF
 EOF
 $SUDO chmod 600 /var/lib/pwnterm/web/current/bundle-meta.json
 
+$SUDO install -m 600 /dev/null /etc/pwnterm/hub.env
 cat <<'EOF' | $SUDO tee /etc/pwnterm/hub.env >/dev/null
 PWNTERM_HOME=/var/lib/pwnterm
 PWNTERM_WEB_DIR=/var/lib/pwnterm/web/current
-PWNTERM_DAEMON_TOKEN=%s
 PWNTERM_HUB_ADMIN_USER=%s
 PWNTERM_HUB_ADMIN_PASS=%s
 EOF
+# The master admin token is generated on the VPS and stays server-side only.
+MASTER_TOKEN="ap_$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+if [ "${#MASTER_TOKEN}" -ne 67 ]; then
+  echo "ERROR: failed to generate a server-side master token" >&2
+  exit 1
+fi
+printf 'PWNTERM_DAEMON_TOKEN=%%s\n' "$MASTER_TOKEN" | $SUDO tee -a /etc/pwnterm/hub.env >/dev/null
 $SUDO chmod 600 /etc/pwnterm/hub.env
 
 cat <<'EOF' | $SUDO tee /etc/systemd/system/pwnterm-hub.service >/dev/null
@@ -547,23 +620,123 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
+lock_down_hub_state() {
+  $SUDO chmod 700 /var/lib/pwnterm /etc/pwnterm
+  $SUDO find /var/lib/pwnterm -maxdepth 1 -type f \
+    \( -name 'platform.db' -o -name 'platform.db-wal' -o -name 'platform.db-shm' \
+       -o -name 'usage.db' -o -name 'usage.db-wal' -o -name 'usage.db-shm' \) \
+    -exec chmod 600 {} +
+  $SUDO chmod 600 /etc/pwnterm/hub.env
+}
+lock_down_hub_state
+
 $SUDO systemctl daemon-reload
 $SUDO systemctl enable --now pwnterm-hub.service
 $SUDO systemctl restart pwnterm-hub.service
 
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  if HEALTH="$(curl -sk "https://127.0.0.1:%d/api/v1/health" 2>/dev/null)" && [ -n "$HEALTH" ]; then
+HEALTH=""
+attempt=0
+while [ "$attempt" -lt 30 ]; do
+  attempt=$((attempt + 1))
+  if HEALTH="$(curl -q -sk --max-time 2 "https://127.0.0.1:%d/api/v1/health" 2>/dev/null)" && [ -n "$HEALTH" ]; then
     echo "PWNTERM_HUB_HEALTH=$HEALTH"
     break
   fi
   sleep 1
 done
-`, version, version, masterToken, adminUser, adminPass, listenPort, publicURL, listenPort)
+if [ -z "$HEALTH" ]; then
+  echo "ERROR: pwnterm-hub failed to become healthy on 127.0.0.1:%d after 30 attempts" >&2
+  $SUDO systemctl status pwnterm-hub.service --no-pager -l >&2 || true
+  $SUDO journalctl -u pwnterm-hub.service -n 50 --no-pager >&2 || true
+  exit 1
+fi
+lock_down_hub_state
+
+# Mint a revocable, pre-bound runtime token using the server-side master token.
+MASTER_TOKEN="$($SUDO sed -n 's/^PWNTERM_DAEMON_TOKEN=//p' /etc/pwnterm/hub.env | head -n 1)"
+if [ -z "$MASTER_TOKEN" ]; then
+  echo "ERROR: PWNTERM_DAEMON_TOKEN is missing from /etc/pwnterm/hub.env" >&2
+  exit 1
+fi
+MINT_CURLRC="$WORKDIR/mint.curlrc"
+( umask 077; printf 'header = "Authorization: Bearer %%s"\n' "$MASTER_TOKEN" > "$MINT_CURLRC" )
+MINT_BODY="$WORKDIR/mint.json"
+MINT_ERR="$WORKDIR/mint.err"
+MINT_CODE="$(curl -q -sk --max-time 15 --config "$MINT_CURLRC" -X POST \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"%s"}' \
+  -o "$MINT_BODY" -w '%%{http_code}' \
+  "https://127.0.0.1:%d/api/v1/runtimes/tokens" 2>"$MINT_ERR" || true)"
+if [ "$MINT_CODE" != "201" ]; then
+  echo "ERROR: failed to mint a revocable pwn_rt_ runtime token via the hub admin API (HTTP ${MINT_CODE:-000}); refusing to fall back to the master token" >&2
+  if [ -s "$MINT_BODY" ]; then head -c 500 "$MINT_BODY" >&2; echo >&2; fi
+  if [ -s "$MINT_ERR" ]; then head -c 500 "$MINT_ERR" >&2; fi
+  exit 1
+fi
+RUNTIME_TOKEN="$(sed -n 's/.*"token":"\(pwn_rt_[0-9a-f]*\)".*/\1/p' "$MINT_BODY" | head -n 1)"
+RUNTIME_ID="$(sed -n 's/.*"runtimeId":"\([A-Za-z0-9_.-]*\)".*/\1/p' "$MINT_BODY" | head -n 1)"
+if [ -z "$RUNTIME_TOKEN" ] || [ -z "$RUNTIME_ID" ]; then
+  echo "ERROR: hub admin API returned HTTP 201 but no pwn_rt_ runtime token and runtimeId could be parsed" >&2
+  exit 1
+fi
+echo "PWNTERM_RUNTIME_ID=$RUNTIME_ID"
+echo "PWNTERM_RUNTIME_TOKEN=$RUNTIME_TOKEN"
+`, version, version, adminUser, adminPass, listenPort, publicURL, listenPort, listenPort, runtimeName, listenPort)
+}
+
+type cloudDeployOutcome struct {
+	Fingerprint  string
+	RuntimeID    string
+	RuntimeToken string
+}
+
+func extractDeployMarker(output, name string) string {
+	prefix := name + "="
+	value := ""
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, prefix) {
+			value = strings.TrimSpace(strings.TrimPrefix(line, prefix))
+		}
+	}
+	return value
+}
+
+func redactCloudDeploySecrets(output string) string {
+	return cloudDeploySecretPattern.ReplaceAllString(output, "[redacted]")
+}
+
+// parseCloudDeployOutput extracts the TLS pin and the remotely minted runtime
+// credential from the provisioning script's stdout. It fails closed: there is
+// no fallback to the master admin token.
+func parseCloudDeployOutput(output string) (cloudDeployOutcome, error) {
+	out := cloudDeployOutcome{
+		Fingerprint:  extractJSONFieldSimple(output, "fingerprint"),
+		RuntimeID:    extractDeployMarker(output, cloudDeployMarkerRuntimeID),
+		RuntimeToken: extractDeployMarker(output, cloudDeployMarkerRuntimeToken),
+	}
+	if extractDeployMarker(output, cloudDeployMarkerHealth) == "" {
+		return cloudDeployOutcome{}, fmt.Errorf("hub deployment did not report a healthy hub; refusing to auto-connect")
+	}
+	if out.RuntimeToken == "" || out.RuntimeID == "" {
+		return cloudDeployOutcome{}, fmt.Errorf("hub deployment did not report a minted runtime token; refusing to fall back to the master token")
+	}
+	if err := validateHubRuntimeToken(out.RuntimeToken); err != nil {
+		return cloudDeployOutcome{}, fmt.Errorf("hub deployment emitted an invalid runtime token: %w", err)
+	}
+	if err := platform.ValidateRuntimeID(out.RuntimeID); err != nil {
+		return cloudDeployOutcome{}, fmt.Errorf("hub deployment emitted an invalid runtime id: %w", err)
+	}
+	if !cloudFingerprintPattern.MatchString(out.Fingerprint) {
+		return cloudDeployOutcome{}, fmt.Errorf("hub deployment did not report a valid TLS certificate SHA-256 fingerprint; refusing to auto-connect without pinning")
+	}
+	return out, nil
 }
 
 // deployCloudHub provisions `pwnterm hub` onto an operator-provided Linux server over SSH,
 // downloads the release binary + React Web Workspace bundle there, starts systemd with TLS 1.3
-// and PBKDF2 admin authentication, mints a runtime token, and connects this local CLI to it.
+// and PBKDF2 admin authentication, remotely mints a revocable pwn_rt_ runtime token, and
+// connects this local CLI to it without ever handling the master admin token locally.
 func (a *App) deployCloudHub(ctx context.Context, spec CloudDeploySpec) (string, error) {
 	target := strings.TrimSpace(spec.SSHTarget)
 	if target == "" {
@@ -626,12 +799,12 @@ func (a *App) deployCloudHub(ctx context.Context, spec CloudDeploySpec) (string,
 		return "", fmt.Errorf("cloud hub deployment declined by operator")
 	}
 
-	masterTok, err := daemon.GenerateRandomToken()
-	if err != nil {
-		return "", err
+	host, _ := os.Hostname()
+	runtimeName := sanitizeIdentifier(host)
+	if runtimeName == "" {
+		runtimeName = "pwnterm-cli"
 	}
-
-	script := buildCloudHubDeployScript(version, masterTok, adminUser, adminPass, publicURL, listenPort)
+	script := buildCloudHubDeployScript(version, adminUser, adminPass, publicURL, runtimeName, listenPort)
 
 	sshArgs := []string{
 		"-p", strconv.Itoa(sshPort),
@@ -650,30 +823,33 @@ func (a *App) deployCloudHub(ctx context.Context, spec CloudDeploySpec) (string,
 
 	deployCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(deployCtx, "ssh", sshArgs...)
-	cmd.Stdin = strings.NewReader(script)
-	outBytes, err := cmd.CombinedOutput()
-	outStr := string(outBytes)
+	outStr, err := runCloudDeploySSH(deployCtx, sshArgs, script)
 	if err != nil {
-		return "", fmt.Errorf("SSH provisioning failed: %w\nOutput:\n%s", err, strings.TrimSpace(outStr))
+		return "", fmt.Errorf("SSH provisioning failed: %w\nOutput:\n%s", err, strings.TrimSpace(redactCloudDeploySecrets(outStr)))
 	}
 
-	fingerprint := extractJSONFieldSimple(outStr, "fingerprint")
-	connectMsg, cerr := a.connectRemoteHub(publicURL, masterTok, fingerprint, "")
+	outcome, err := parseCloudDeployOutput(outStr)
+	if err != nil {
+		return "", fmt.Errorf("hub provisioning on %s finished but auto-connect was refused: %w", publicURL, err)
+	}
+	fingerprint := outcome.Fingerprint
+	connectMsg, cerr := a.connectRemoteHubWithRuntimeToken(publicURL, outcome.RuntimeToken, fingerprint, outcome.RuntimeID)
 	if cerr != nil {
 		connectMsg = "Auto-connect note: " + cerr.Error()
 	}
 
-	oneClickURL := publicURL + "/#t=" + masterTok
-	a.recordLink(oneClickURL, "PwnTerm Cloud Hub")
+	// Never put the master token in a URL fragment: the operator signs in with
+	// the admin credentials on the clean workspace URL instead.
+	workspaceURL := publicURL + "/"
+	a.recordLink(workspaceURL, "PwnTerm Cloud Hub")
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "✓ Cloud PwnTerm Hub deployed & running on %s\n", publicURL)
 	fmt.Fprintf(&b, "  Admin Login     : %s / %s\n", adminUser, adminPass)
-	fmt.Fprintf(&b, "  One-Click URL   : %s\n", oneClickURL)
-	if fingerprint != "" {
-		fmt.Fprintf(&b, "  TLS 1.3 SHA-256 : %s\n", fingerprint)
-	}
+	fmt.Fprintf(&b, "  Workspace URL   : %s  (sign in with the admin credentials above)\n", workspaceURL)
+	fmt.Fprintf(&b, "  TLS 1.3 SHA-256 : %s\n", fingerprint)
+	fmt.Fprintf(&b, "  Runtime Token   : pwn_rt_… (revocable, bound to %s; revoke under Live CLI & Runtimes)\n", outcome.RuntimeID)
+	fmt.Fprintf(&b, "  Master Token    : generated on the VPS, stored only in /etc/pwnterm/hub.env (0600)\n")
 	fmt.Fprintf(&b, "  Runtime Bridge  : %s", connectMsg)
 	return b.String(), nil
 }

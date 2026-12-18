@@ -37,7 +37,18 @@ func FoundryBaseURL() string {
 // ValidateFoundryConfig checks that a Foundry endpoint and credentials exist
 // before any request is sent.
 func ValidateFoundryConfig() error {
-	if FoundryBaseURL() == "" {
+	return ValidateFoundryConfigWithBaseURL("")
+}
+
+// ValidateFoundryConfigWithBaseURL validates an explicit base URL (for example
+// --base-url or a profile BaseURL) in addition to the environment-configured
+// Foundry resource. An explicit endpoint is a valid configuration even when
+// ANTHROPIC_FOUNDRY_RESOURCE is unset.
+func ValidateFoundryConfigWithBaseURL(baseURL string) error {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = FoundryBaseURL()
+	}
+	if strings.TrimSpace(baseURL) == "" {
 		return fmt.Errorf("azure AI Foundry is not configured: set ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL")
 	}
 	if utils.IsEnvTruthy(os.Getenv("PWNTERM_SKIP_FOUNDRY_AUTH")) {
