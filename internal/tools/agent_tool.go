@@ -3,8 +3,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
@@ -47,6 +51,34 @@ type AgentTool struct {
 	// not cancelled when that call returns) but is cancelled at app/session
 	// shutdown. When nil, background agents run under context.Background().
 	baseCtx context.Context
+
+	// bgMu serializes the background concurrency check + task spawn so two
+	// simultaneous Agent calls cannot both slip past the limit.
+	bgMu sync.Mutex
+}
+
+// backgroundLimits returns the wall-clock timeout and concurrency cap for
+// background sub-agents. Environment overrides are bounded to safe ranges.
+func (t *AgentTool) backgroundLimits() (time.Duration, int) {
+	timeout := time.Duration(constants.DefaultBackgroundAgentTimeoutMs) * time.Millisecond
+	maxConcurrent := constants.DefaultBackgroundAgentMaxConcurrent
+	if raw := strings.TrimSpace(os.Getenv("PWNTERM_BG_AGENT_TIMEOUT_MS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			timeout = time.Duration(n) * time.Millisecond
+			if maxTimeout := time.Duration(constants.MaxBackgroundAgentTimeoutMs) * time.Millisecond; timeout > maxTimeout {
+				timeout = maxTimeout
+			}
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("PWNTERM_BG_AGENT_MAX")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			maxConcurrent = n
+			if maxConcurrent > 32 {
+				maxConcurrent = 32
+			}
+		}
+	}
+	return timeout, maxConcurrent
 }
 
 // SetBackgroundContext injects an app-lifetime context used as the parent for
@@ -135,27 +167,44 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	// Background execution: track through the task manager and return the task
 	// ID immediately so the parent can continue working.
 	if input.RunInBackground && t.manager != nil {
+		timeout, maxConcurrent := t.backgroundLimits()
+		t.bgMu.Lock()
+		if running := t.manager.CountRunningBackgroundAgents(); running >= maxConcurrent {
+			t.bgMu.Unlock()
+			return &types.ToolResult{
+				Error:     fmt.Errorf("background agent limit reached (%d running, max %d); wait for one to finish or stop one with /jobs kill or TaskKill", running, maxConcurrent),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
 		task, err := t.manager.SpawnLocalAgent(ctx, agentPrompt, "general-agent", input.Description, true)
 		if err != nil {
+			t.bgMu.Unlock()
 			return &types.ToolResult{
 				Error:     fmt.Errorf("failed to spawn background agent: %w", err),
 				ToolUseID: agentToolUseID(toolCtx),
 			}, nil
 		}
-		task.ToolUseId = agentToolUseID(toolCtx)
+		t.manager.SetTaskToolUseID(task.ID, agentToolUseID(toolCtx))
 		// Detach from the caller's context so the background task is not
 		// cancelled when the triggering tool call returns, but stay bound to the
 		// app-lifetime context so shutdown can cancel it.
 		runner := t.runner
 		prompt := agentPrompt
 		runRequest.TaskID = task.ID
-		if startErr := t.manager.StartExecutionWithNotification(t.backgroundContext(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
-			result, runErr := runner(execCtx, runRequest, prompt)
+		startErr := t.manager.StartExecutionWithNotification(t.backgroundContext(), task.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
+			runCtx, cancel := context.WithTimeout(execCtx, timeout)
+			defer cancel()
+			result, runErr := runner(runCtx, runRequest, prompt)
 			if runErr != nil {
+				if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+					return "", fmt.Errorf("background agent exceeded its %s time limit", timeout)
+				}
 				return "", runErr
 			}
 			return ValidateAgentOutput(result)
-		}); startErr != nil {
+		})
+		t.bgMu.Unlock()
+		if startErr != nil {
 			return &types.ToolResult{
 				Error:     fmt.Errorf("failed to start background agent: %w", startErr),
 				ToolUseID: agentToolUseID(toolCtx),
@@ -225,9 +274,24 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		}, nil
 	case <-backgroundCh:
 		close(stopWatch)
+		timeout, maxConcurrent := t.backgroundLimits()
+		t.bgMu.Lock()
+		if running := t.manager.CountRunningBackgroundAgents(); running >= maxConcurrent {
+			t.bgMu.Unlock()
+			cancelRun()
+			select {
+			case <-resultCh:
+			case <-time.After(2 * time.Second):
+			}
+			return &types.ToolResult{
+				Error:     fmt.Errorf("background agent limit reached (%d running, max %d); wait for one to finish or stop one with /jobs kill or TaskKill", running, maxConcurrent),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
 		// The runner keeps running under runCtx; hand it to the task manager.
 		task, err := t.manager.SpawnLocalAgent(t.backgroundContext(), agentPrompt, "general-agent", input.Description, true)
 		if err != nil {
+			t.bgMu.Unlock()
 			cancelRun()
 			return &types.ToolResult{
 				Error:     fmt.Errorf("failed to move agent to background: %w", err),
@@ -236,10 +300,12 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		}
 		t.manager.SetTaskToolUseID(task.ID, agentToolUseID(toolCtx))
 		handler := func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
+			runCtx, cancel := context.WithTimeout(execCtx, timeout)
+			defer cancel()
 			stopCancel := make(chan struct{})
 			go func() {
 				select {
-				case <-execCtx.Done():
+				case <-runCtx.Done():
 					cancelRun()
 				case <-stopCancel:
 				}
@@ -252,16 +318,21 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 					return "", res.err
 				}
 				return ValidateAgentOutput(res.output)
-			case <-execCtx.Done():
+			case <-runCtx.Done():
 				cancelRun()
 				select {
 				case <-resultCh:
 				case <-time.After(2 * time.Second):
 				}
-				return "", execCtx.Err()
+				if errors.Is(runCtx.Err(), context.DeadlineExceeded) && execCtx.Err() == nil {
+					return "", fmt.Errorf("background agent exceeded its %s time limit", timeout)
+				}
+				return "", runCtx.Err()
 			}
 		}
-		if startErr := t.manager.StartExecutionWithNotification(t.backgroundContext(), task.ID, handler); startErr != nil {
+		startErr := t.manager.StartExecutionWithNotification(t.backgroundContext(), task.ID, handler)
+		t.bgMu.Unlock()
+		if startErr != nil {
 			cancelRun()
 			_ = t.manager.KillTask(task.ID)
 			return &types.ToolResult{

@@ -197,6 +197,9 @@ func (a *App) Initialize() error {
 	}
 
 	a.taskManager = tasks.NewManager(types.NewAppStateStore())
+	// Production cleanup entry: drop terminal background tasks older than the
+	// retention window so stale jobs and their log files do not accumulate.
+	a.taskManager.Cleanup(tasks.DefaultTaskRetention)
 	a.agentRuns = agentruns.New()
 	a.agentRuns.Subscribe(func(run types.AgentRun) {
 		a.ensureLiveBuffer().PublishAgentRun(run)
@@ -887,6 +890,9 @@ func (a *App) Reader() *bufio.Reader           { return a.reader }
 
 // Run starts the app in print or interactive mode.
 func (a *App) Run(initialPrompt string) error {
+	if a.taskManager != nil {
+		a.taskManager.Cleanup(tasks.DefaultTaskRetention)
+	}
 	a.connectMCPTools()
 	// Handle signals in a loop: the first interrupt cancels the active run
 	// gracefully (so print/JSON modes emit an interrupted result and exit 130);

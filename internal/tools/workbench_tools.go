@@ -63,11 +63,11 @@ func NewWorkbenchTools(set *platformToolset, sessions *runtime.SessionManager) [
 			&sessionOpenTool{BaseTool: newPlatformBase(toolSessionOpen,
 				"Open a persistent interactive subprocess session (shell, ssh, gdb, radare2, frida, etc.) that stays alive across turns.", sessionOpenSchema()), sessions: sessions, set: set},
 			&sessionExecTool{BaseTool: newPlatformBase(toolSessionExec,
-				"Send a line of input to a persistent session and read incremental output.", sessionExecSchema()), sessions: sessions},
+				"Send a line of input to a persistent session and read incremental output.", sessionExecSchema()), sessions: sessions, set: set},
 			&sessionListTool{BaseTool: newReadOnlyPlatformBase(toolSessionList,
 				"List active and exited persistent interactive sessions.", map[string]any{"type": "object", "properties": map[string]any{}}), sessions: sessions, set: set},
 			&sessionCloseTool{BaseTool: newPlatformBase(toolSessionClose,
-				"Terminate and close a persistent interactive session.", sessionCloseSchema()), sessions: sessions},
+				"Terminate and close a persistent interactive session.", sessionCloseSchema()), sessions: sessions, set: set},
 		)
 	}
 	return out
@@ -705,6 +705,23 @@ func (t *readArtifactSliceTool) Call(ctx context.Context, args json.RawMessage, 
 // ---------------------------------------------------------------------------
 // Persistent Interactive Session Tools
 
+// resolveSessionTask requires a task-bound session for every persistent-session
+// operation. Without this, an unbound or low-privilege branch could list, drive
+// or close sessions belonging to another engagement task.
+func resolveSessionTask(set *platformToolset) (string, error) {
+	if set == nil {
+		return "", fmt.Errorf("persistent session tools require a task-bound session")
+	}
+	taskID, err := set.resolveTask("")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(taskID) == "" {
+		return "", fmt.Errorf("persistent session tools require a task context")
+	}
+	return strings.TrimSpace(taskID), nil
+}
+
 type sessionOpenTool struct {
 	*BaseTool
 	sessions *runtime.SessionManager
@@ -717,9 +734,9 @@ func (t *sessionOpenTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		Command string `json:"command"`
 	}
 	_ = json.Unmarshal(args, &in)
-	taskID := ""
-	if t.set != nil {
-		taskID, _ = t.set.resolveTask("")
+	taskID, err := resolveSessionTask(t.set)
+	if err != nil {
+		return nil, err
 	}
 	cwd := ""
 	if toolCtx != nil {
@@ -729,7 +746,7 @@ func (t *sessionOpenTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	if err != nil {
 		return nil, err
 	}
-	out, _, _ := t.sessions.Exec(ctx, info.ID, "", 250*time.Millisecond)
+	out, _, _ := t.sessions.Exec(ctx, taskID, info.ID, "", 250*time.Millisecond)
 	msg := fmt.Sprintf("Session opened: id=%s name=%q cmd=%q", info.ID, info.Name, info.Command)
 	if strings.TrimSpace(out) != "" {
 		msg += "\n" + out
@@ -740,6 +757,7 @@ func (t *sessionOpenTool) Call(ctx context.Context, args json.RawMessage, toolCt
 type sessionExecTool struct {
 	*BaseTool
 	sessions *runtime.SessionManager
+	set      *platformToolset
 }
 
 func (t *sessionExecTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
@@ -751,8 +769,12 @@ func (t *sessionExecTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
 	}
+	taskID, err := resolveSessionTask(t.set)
+	if err != nil {
+		return nil, err
+	}
 	wait := time.Duration(in.WaitMS) * time.Millisecond
-	out, info, err := t.sessions.Exec(ctx, in.SessionID, in.Input, wait)
+	out, info, err := t.sessions.Exec(ctx, taskID, in.SessionID, in.Input, wait)
 	if err != nil {
 		return nil, err
 	}
@@ -776,9 +798,9 @@ type sessionListTool struct {
 }
 
 func (t *sessionListTool) Call(ctx context.Context, _ json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
-	taskID := ""
-	if t.set != nil {
-		taskID, _ = t.set.resolveTask("")
+	taskID, err := resolveSessionTask(t.set)
+	if err != nil {
+		return nil, err
 	}
 	list := t.sessions.List(taskID)
 	if len(list) == 0 {
@@ -794,6 +816,7 @@ func (t *sessionListTool) Call(ctx context.Context, _ json.RawMessage, toolCtx *
 type sessionCloseTool struct {
 	*BaseTool
 	sessions *runtime.SessionManager
+	set      *platformToolset
 }
 
 func (t *sessionCloseTool) Call(_ context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
@@ -803,7 +826,11 @@ func (t *sessionCloseTool) Call(_ context.Context, args json.RawMessage, toolCtx
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
 	}
-	if err := t.sessions.Close(in.SessionID); err != nil {
+	taskID, err := resolveSessionTask(t.set)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.sessions.Close(taskID, in.SessionID); err != nil {
 		return nil, err
 	}
 	return &types.ToolResult{Output: "Closed session " + in.SessionID, ToolUseID: toolUseIDFromContext(toolCtx)}, nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -355,6 +356,28 @@ func (m *Manager) GetBackgroundTasks() []TaskState {
 	return result
 }
 
+// CountRunningBackgroundAgents returns the number of non-terminal background
+// sub-agent tasks. AgentTool uses it to enforce a concurrency limit so delegated
+// runs cannot grow without bound.
+func (m *Manager) CountRunningBackgroundAgents() int {
+	tasks := m.registry.GetAll()
+	count := 0
+	for _, task := range tasks {
+		agentTask, ok := task.(*LocalAgentTaskState)
+		if !ok || agentTask == nil || !agentTask.IsBackgrounded {
+			continue
+		}
+		if !types.IsTerminalTaskStatus(agentTask.Status) {
+			count++
+		}
+	}
+	return count
+}
+
+// DefaultTaskRetention is how long completed/failed/killed background tasks are
+// kept before automatic cleanup.
+const DefaultTaskRetention = 24 * time.Hour
+
 // KillTask kills a task by ID.
 func (m *Manager) KillTask(id string) error {
 	if m.registry.Get(id) == nil {
@@ -396,7 +419,7 @@ func (m *Manager) RetrieveTask(id string) (any, error) {
 		return nil, fmt.Errorf("task %s is not a local agent task", id)
 	}
 
-	if agentTask.Status != TaskStatusCompleted && agentTask.Status != TaskStatusFailed {
+	if !types.IsTerminalTaskStatus(agentTask.Status) {
 		return nil, fmt.Errorf("task %s is still running", id)
 	}
 
@@ -460,7 +483,11 @@ func (m *Manager) StartExecutionWithNotification(ctx context.Context, taskID str
 				for i := 0; i < 20; i++ {
 					latest, ok := m.registry.Get(taskID).(*LocalAgentTaskState)
 					if ok && types.IsTerminalTaskStatus(latest.Status) {
-						m.notifyTaskCompleted(latest)
+						// KillTask already emitted the single terminal notification
+						// for a killed task; do not emit a duplicate completion.
+						if latest.Status != TaskStatusKilled {
+							m.notifyTaskCompleted(latest)
+						}
 						return
 					}
 					time.Sleep(10 * time.Millisecond)
@@ -493,7 +520,9 @@ func (m *Manager) StartShellExecution(ctx context.Context, taskID string, handle
 			for i := 0; i < 20; i++ {
 				latest := m.registry.Get(taskID)
 				if latest != nil && types.IsTerminalTaskStatus(types.TaskStatus(latest.GetBase().Status)) {
-					m.deliverNotification(CreateNotification(latest, ""))
+					if types.TaskStatus(latest.GetBase().Status) != TaskStatusKilled {
+						m.deliverNotification(CreateNotification(latest, ""))
+					}
 					return
 				}
 				time.Sleep(10 * time.Millisecond)
@@ -527,14 +556,32 @@ func (m *Manager) Cleanup(olderThan time.Duration) int {
 	cleaned := 0
 	now := time.Now()
 
+	removed := make([]string, 0)
 	for id, task := range tasks {
 		base := task.GetBase()
-		if base.Status == TaskStatusCompleted || base.Status == TaskStatusFailed || base.Status == TaskStatusKilled {
+		if types.IsTerminalTaskStatus(base.Status) {
 			if base.EndTime != nil && now.Sub(*base.EndTime) > olderThan {
 				m.registry.Unregister(id)
+				removed = append(removed, id)
 				cleaned++
 			}
 		}
+	}
+	if len(removed) > 0 {
+		removedSet := make(map[string]bool, len(removed))
+		for _, id := range removed {
+			removedSet[id] = true
+			// Shell output logs are per-task files; drop them with the task.
+			if path := GetTaskOutputPath(id); path != "" {
+				_ = os.Remove(path)
+			}
+		}
+		m.store.Update(func(state *types.AppState) *types.AppState {
+			for id := range removedSet {
+				delete(state.Tasks, id)
+			}
+			return state
+		})
 	}
 
 	return cleaned

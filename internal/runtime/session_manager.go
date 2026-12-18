@@ -6,6 +6,8 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -46,8 +48,18 @@ type managedSession struct {
 type SessionManager struct {
 	mu       sync.RWMutex
 	sessions map[string]*managedSession
-	seq      int
 	envFn    func([]string) []string
+}
+
+// newSessionID returns an unpredictable session identifier. Sequential IDs
+// (ses_0001) let a low-privilege caller guess and address another task's
+// session; 64 bits of randomness makes that impractical.
+func newSessionID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("ses_%d", time.Now().UnixNano())
+	}
+	return "ses_" + hex.EncodeToString(b[:])
 }
 
 // NewSessionManager constructs an empty session pool.
@@ -114,8 +126,13 @@ func (m *SessionManager) Open(parentCtx context.Context, taskID, name, command, 
 	}
 
 	m.mu.Lock()
-	m.seq++
-	id := fmt.Sprintf("ses_%04d", m.seq)
+	id := newSessionID()
+	for {
+		if _, exists := m.sessions[id]; !exists {
+			break
+		}
+		id = newSessionID()
+	}
 	if strings.TrimSpace(name) == "" {
 		name = id
 	}
@@ -163,14 +180,30 @@ func (m *SessionManager) Open(parentCtx context.Context, taskID, name, command, 
 	return sess.snapshot(), nil
 }
 
-// Exec writes input (appending a newline if missing) to a running session,
-// waits up to waitDuration for output quiescence, and returns incremental output.
-func (m *SessionManager) Exec(ctx context.Context, sessionID, input string, waitDuration time.Duration) (string, SessionInfo, error) {
+// ownedSession returns the session only when it belongs to taskID. Mismatches
+// and unknown IDs return the same "not found" error so a caller cannot probe
+// which session IDs exist in other tasks.
+func (m *SessionManager) ownedSession(taskID, sessionID string) (*managedSession, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, fmt.Errorf("session access requires a task context")
+	}
 	m.mu.RLock()
 	sess, ok := m.sessions[strings.TrimSpace(sessionID)]
 	m.mu.RUnlock()
-	if !ok {
-		return "", SessionInfo{}, fmt.Errorf("session %q not found", sessionID)
+	if !ok || sess.info.TaskID != taskID {
+		return nil, fmt.Errorf("session %q not found", sessionID)
+	}
+	return sess, nil
+}
+
+// Exec writes input (appending a newline if missing) to a running session,
+// waits up to waitDuration for output quiescence, and returns incremental output.
+// The session must belong to taskID (binding check prevents cross-task access).
+func (m *SessionManager) Exec(ctx context.Context, taskID, sessionID, input string, waitDuration time.Duration) (string, SessionInfo, error) {
+	sess, err := m.ownedSession(taskID, sessionID)
+	if err != nil {
+		return "", SessionInfo{}, err
 	}
 
 	if waitDuration <= 0 {
@@ -209,7 +242,7 @@ func (m *SessionManager) List(taskID string) []SessionInfo {
 	out := make([]SessionInfo, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		snap := s.snapshot()
-		if taskID != "" && snap.TaskID != "" && snap.TaskID != taskID {
+		if taskID != "" && snap.TaskID != taskID {
 			continue
 		}
 		out = append(out, snap)
@@ -220,15 +253,15 @@ func (m *SessionManager) List(taskID string) []SessionInfo {
 	return out
 }
 
-// Close terminates a specific session.
-func (m *SessionManager) Close(sessionID string) error {
+// Close terminates a specific session owned by taskID.
+func (m *SessionManager) Close(taskID, sessionID string) error {
+	sess, err := m.ownedSession(taskID, sessionID)
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
-	sess, ok := m.sessions[strings.TrimSpace(sessionID)]
 	delete(m.sessions, strings.TrimSpace(sessionID))
 	m.mu.Unlock()
-	if !ok {
-		return fmt.Errorf("session %q not found", sessionID)
-	}
 	_ = sess.stdin.Close()
 	sess.cancel()
 	select {
@@ -247,7 +280,16 @@ func (m *SessionManager) CloseAll() {
 	}
 	m.mu.Unlock()
 	for _, id := range ids {
-		_ = m.Close(id)
+		m.mu.RLock()
+		sess, ok := m.sessions[id]
+		taskID := ""
+		if ok {
+			taskID = sess.info.TaskID
+		}
+		m.mu.RUnlock()
+		if ok {
+			_ = m.Close(taskID, id)
+		}
 	}
 }
 

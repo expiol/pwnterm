@@ -98,6 +98,14 @@ func (t *TaskGetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		}, nil
 	}
 
+	if base.Status == tasks.TaskStatusKilled {
+		msg := fmt.Sprintf("Task %s was killed.", input.TaskID)
+		if agentTask, ok := task.(*tasks.LocalAgentTaskState); ok && strings.TrimSpace(agentTask.Error) != "" {
+			msg += " " + strings.TrimSpace(agentTask.Error)
+		}
+		return &types.ToolResult{Output: msg, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+	}
+
 	result, err := t.manager.RetrieveTask(input.TaskID)
 	if err != nil {
 		return &types.ToolResult{

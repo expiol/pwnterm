@@ -63,6 +63,8 @@ func (a *App) jobsCommand(args []string) string {
 	if a.taskManager == nil {
 		return "background task manager unavailable"
 	}
+	// Opportunistic retention cleanup whenever the operator inspects jobs.
+	a.taskManager.Cleanup(tasks.DefaultTaskRetention)
 	if len(args) == 0 || args[0] == "list" || args[0] == "ls" {
 		return a.jobsList("")
 	}
