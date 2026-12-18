@@ -301,6 +301,11 @@ func (a *App) initEgressGateway() error {
 		conn, _, derr := gw.DialScoped(ctx, targetForScope, addr)
 		return conn, derr
 	})
+	tools.SetScopedDialHook(func(ctx context.Context, targetForScope, addr string) (net.Conn, error) {
+		conn, _, derr := gw.DialScoped(ctx, targetForScope, addr)
+		return conn, derr
+	})
+	tools.SetWebFetchScopeHook(a.webFetchScopeCheck)
 	if a.mcpManager != nil {
 		a.mcpManager.SetEnvHook(gw.ApplyEnv)
 	}
@@ -987,6 +992,8 @@ func (a *App) Shutdown() {
 	tools.SetCommandEnvHook(nil)
 	tools.SetCommandDistillHook(nil)
 	tools.SetEgressTransportHook(nil, nil)
+	tools.SetScopedDialHook(nil)
+	tools.SetWebFetchScopeHook(nil)
 	if a.cancel != nil {
 		a.cancel()
 	}

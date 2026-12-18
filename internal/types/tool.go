@@ -33,6 +33,10 @@ type ToolContext struct {
 	// Background, when non-nil, lets a long-running foreground tool (Bash)
 	// detach into a managed background task when the operator presses Ctrl+B.
 	Background *BackgroundControl
+	// ToolIsReadOnly carries the resolved tool's read-only metadata (including
+	// MCP readOnlyHint / per-call read-only inputs) so plan mode can allow only
+	// genuinely read-only MCP tools.
+	ToolIsReadOnly bool
 }
 
 // ToolOptions contains options for tool execution.

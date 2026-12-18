@@ -156,3 +156,64 @@ func TestWorldGraphLifecycle(t *testing.T) {
 		t.Fatalf("consume steering: len=%d err=%v", len(msgs), err)
 	}
 }
+
+func TestWildcardScopeDoesNotAuthorizeMetadataOrPrivateIPs(t *testing.T) {
+	wildcard := ScopePolicy{Include: []string{"*"}}
+	for _, ip := range []string{"169.254.169.254", "100.100.100.200", "127.0.0.1", "10.0.0.5", "192.168.1.9"} {
+		parsed := net.ParseIP(ip)
+		if ok, reason := ValidateDialIP(wildcard, "anything.example", parsed); ok {
+			t.Errorf("wildcard scope allowed %s (%s)", ip, reason)
+		}
+	}
+	// Metadata stays blocked even when a wildcard plus the literal metadata IP
+	// are both present without AllowPrivateIPs, and even with AllowPrivateIPs
+	// unless the exact IP is included.
+	explicitMetaNoPolicy := ScopePolicy{Include: []string{"*", "169.254.169.254"}}
+	if ok, _ := ValidateDialIP(explicitMetaNoPolicy, "anything.example", net.ParseIP("169.254.169.254")); ok {
+		t.Error("metadata IP allowed without AllowPrivateIPs policy")
+	}
+	allowPrivateWildcard := ScopePolicy{Include: []string{"*"}, AllowPrivateIPs: true}
+	if ok, _ := ValidateDialIP(allowPrivateWildcard, "anything.example", net.ParseIP("169.254.169.254")); ok {
+		t.Error("metadata IP allowed by AllowPrivateIPs + wildcard without explicit metadata include")
+	}
+	if ok, reason := ValidateDialIP(allowPrivateWildcard, "lab.internal", net.ParseIP("10.0.0.5")); !ok {
+		t.Errorf("AllowPrivateIPs + wildcard should permit private IPs, got %s", reason)
+	}
+	// An explicit metadata include plus AllowPrivateIPs is the only way through.
+	explicitMeta := ScopePolicy{Include: []string{"169.254.169.254"}, AllowPrivateIPs: true}
+	if ok, reason := ValidateDialIP(explicitMeta, "169.254.169.254", net.ParseIP("169.254.169.254")); !ok {
+		t.Errorf("explicit metadata allow should pass with AllowPrivateIPs, got %s", reason)
+	}
+}
+
+func TestExplicitTaskIDAndIssueKeyValidation(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	badIDs := []string{
+		`x' onmouseover='alert(1)`,
+		`"><script>alert(1)</script>`,
+		"bad\nid",
+		"bad id",
+		strings.Repeat("a", 65),
+	}
+	for _, id := range badIDs {
+		if _, err := store.CreateTask(ctx, CreateTaskInput{Goal: "g", ExplicitID: id}); err == nil {
+			t.Errorf("CreateTask accepted malicious ExplicitID %q", id)
+		}
+	}
+	if _, err := store.CreateTask(ctx, CreateTaskInput{Goal: "g", ExplicitIssueKey: "PWN-1<script>"}); err == nil {
+		t.Error("CreateTask accepted malicious ExplicitIssueKey")
+	}
+	good, err := store.CreateTask(ctx, CreateTaskInput{Goal: "g", ExplicitID: "tsk_custom-1.2:abc", ExplicitIssueNumber: 42, ExplicitIssueKey: "PWN-42"})
+	if err != nil {
+		t.Fatalf("CreateTask rejected safe ExplicitID/IssueKey: %v", err)
+	}
+	if good.ID != "tsk_custom-1.2:abc" || good.IssueKey != "PWN-42" {
+		t.Fatalf("created task = id %q issue %q", good.ID, good.IssueKey)
+	}
+}

@@ -302,12 +302,13 @@ func (a *App) ResolveApprovalPrompt(promptID, choice string) bool {
 	default:
 		choice = "n"
 	}
-	buf := a.ensureLiveBuffer()
-	_, pending, _, _ := buf.State()
-	if pending == nil {
+	promptID = strings.TrimSpace(promptID)
+	if promptID == "" {
 		return false
 	}
-	if promptID != "" && pending.ID != promptID {
+	buf := a.ensureLiveBuffer()
+	_, pending, _, _ := buf.State()
+	if pending == nil || pending.ID != promptID {
 		return false
 	}
 	a.webMu.Lock()
@@ -504,6 +505,7 @@ fetch_verified() {
 
 fetch_verified "pwnterm-linux-${GOARCH}" "$WORKDIR/pwnterm.new"
 fetch_verified "pwnterm-web-ui.tar.gz" "$WORKDIR/pwnterm-web-ui.tar.gz"
+WEBSHA="$(awk -v a="pwnterm-web-ui.tar.gz" '$2==a {print $1}' "$CHECKSUMS")"
 
 $SUDO install -d -m 755 /usr/local/bin
 $SUDO install -m 755 "$WORKDIR/pwnterm.new" /usr/local/bin/pwnterm
@@ -513,6 +515,10 @@ $SUDO install -d -m 700 /var/lib/pwnterm/web.new
 $SUDO tar -xzf "$WORKDIR/pwnterm-web-ui.tar.gz" -C /var/lib/pwnterm/web.new
 $SUDO rm -rf /var/lib/pwnterm/web/current
 $SUDO mv /var/lib/pwnterm/web.new /var/lib/pwnterm/web/current
+$SUDO tee /var/lib/pwnterm/web/current/bundle-meta.json >/dev/null <<EOF
+{"version":"%s","asset":"pwnterm-web-ui.tar.gz","sha256":"${WEBSHA}","installedAt":"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"}
+EOF
+$SUDO chmod 600 /var/lib/pwnterm/web/current/bundle-meta.json
 
 cat <<'EOF' | $SUDO tee /etc/pwnterm/hub.env >/dev/null
 PWNTERM_HOME=/var/lib/pwnterm
@@ -552,7 +558,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
   fi
   sleep 1
 done
-`, version, masterToken, adminUser, adminPass, listenPort, publicURL, listenPort)
+`, version, version, masterToken, adminUser, adminPass, listenPort, publicURL, listenPort)
 }
 
 // deployCloudHub provisions `pwnterm hub` onto an operator-provided Linux server over SSH,

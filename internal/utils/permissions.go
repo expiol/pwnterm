@@ -158,7 +158,8 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 	// themselves. This is enforced before user allow rules so plan mode cannot
 	// be bypassed by stale session/project rules.
 	if pm.mode == types.PermissionModePlan {
-		if isPlanModeAllowedTool(toolName) {
+		mcpReadOnly := toolCtx != nil && toolCtx.ToolIsReadOnly
+		if isPlanModeAllowedTool(toolName, mcpReadOnly) {
 			return &types.PermissionResult{
 				Behavior: types.PermissionBehaviorAllow,
 			}, nil
@@ -259,15 +260,18 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 	}, nil
 }
 
-func isPlanModeAllowedTool(toolName string) bool {
+func isPlanModeAllowedTool(toolName string, mcpReadOnly bool) bool {
 	switch toolName {
 	case constants.ToolFileRead, constants.ToolGlob, constants.ToolGrep, constants.ToolLSP,
-		constants.ToolWebFetch, constants.ToolSkill,
+		constants.ToolSkill,
 		constants.ToolAskUser, constants.ToolEnterPlanMode, constants.ToolExitPlanMode,
 		constants.ToolCronList, constants.ToolTodoWrite:
 		return true
 	default:
-		return strings.HasPrefix(toolName, "mcp__")
+		// MCP tools are allowed in plan mode only when the server annotated
+		// them readOnlyHint (and not destructive); unknown/unannotated MCP
+		// tools remain denied.
+		return mcpReadOnly && strings.HasPrefix(toolName, "mcp__")
 	}
 }
 

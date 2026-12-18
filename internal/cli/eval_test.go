@@ -379,7 +379,7 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 			if tracedRequests == 0 || tracedResponses == 0 || firstRequest == nil {
 				t.Fatalf("trace missing request/response events: requests=%d responses=%d", tracedRequests, tracedResponses)
 			}
-			if firstRequest.ToolCount > 15 || firstRequest.ToolSchemaBytes >= 30000 || firstRequest.SystemChars >= 8800 {
+			if firstRequest.ToolCount > 15 || firstRequest.ToolSchemaBytes >= 30000 || firstRequest.SystemChars >= 10200 {
 				t.Fatalf("initial prompt/tool footprint not compact: tools=%d schema_bytes=%d system_chars=%d",
 					firstRequest.ToolCount, firstRequest.ToolSchemaBytes, firstRequest.SystemChars)
 			}

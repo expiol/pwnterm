@@ -335,7 +335,7 @@ function useWorkspaceState() {
   );
 
   const logout = useCallback(async () => {
-    await fetch(getApiBase() + "/api/v1/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
+    await fetch(getApiBase() + "/api/v1/auth/logout", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
     setLocked(true);
     setUpdateStatus(null);
     closeIssue();

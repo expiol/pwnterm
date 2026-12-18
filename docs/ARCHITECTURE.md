@@ -283,20 +283,47 @@ contract:
     Claude Code's split between background tasks and the transcript/open
     control.
   - `Bash` accepts `run_in_background`, optional `description`, and `timeout`:
-    foreground default 2 min / max 10 min; background default 30 min / max 2 h.
-    Managed `LocalShell` tasks run under the app-lifetime context (cancelled on
-    shutdown or egress kill-switch), appear in `TaskList`, and emit terminal
-    notifications consumed by the TUI (`↳ background <id> completed …`).
+    foreground default 2 min / max 10 min; background default 30 min / max 2 h;
+    `timeout=0` is valid only with `run_in_background` and means no task time
+    limit (for dev servers/watchers; the process still dies with `TaskKill`, app
+    shutdown, or egress kill-switch). Managed `LocalShell` tasks run under the
+    app-lifetime context, appear in `TaskList`, and emit start/terminal
+    notifications consumed by the TUI (`↳ background <id> started …` /
+    `completed …`).
+  - **Model-initiated background work** follows Claude Code / Grok Build prompt
+    patterns: the agent chooses `run_in_background=true` for dev servers,
+    watchers/fuzzers, full-range scans, long builds/tests, or parallelizable
+    work; it never appends shell `&`/`nohup`, passes a short `description`, and
+    continues useful work instead of polling. When a result is required before
+    a decision/report, `TaskGet` accepts `wait_ms` (0–600000 ms) and blocks
+    efficiently like Claude Code `TaskOutput` / Grok `get_task_output`; `wait_ms`
+    defaults to 0 (non-blocking snapshot), so existing snapshot semantics remain
+    available. The prompt tells the model to check `TaskList` before finalizing,
+    collect required output with `wait_ms`, and kill or explicitly report
+    still-running work. A foreground command that runs long can be moved to the
+    background by the operator with `Ctrl+B` (the model result states this) or
+    interrupted with `Esc`; the model is told never to ask for `&`/manual kills.
   - Background output is streamed to `~/.pwnterm/tasks/<id>.log` (mode `0600`,
     16 MiB cap) and read back through bounded head/tail excerpts. `TaskGet`
     handles both agents and shells (`running` peeks partial output; terminal
     reports status/exit code/output), while `TaskList` and `TaskKill` cover
     discovery and process-tree termination. All three stay deferred behind
-    `ToolSearch`; `Bash`'s description and the system prompt tell the model to
-    load them, avoid busy-polling and never claim completion without checking.
+    `ToolSearch`; `Bash`/`Agent` descriptions and the system prompt tell the
+    model to load them, avoid busy-polling and never claim completion without
+    checking.
   - `/jobs` (alias `/bg`) is the operator view because `/task`/`/tasks` already
     name engagement tasks: `/jobs`, `/jobs output <id>`, `/jobs kill <id>`.
-    Running background tasks add `⚙ N bg · /jobs` to the footer.
+    Running background tasks add `⚙ N bg · /jobs` to the footer, and while the
+    agent is idle a Grok-style `◎ N background task still running · /jobs` cue
+    renders above the composer. The busy footer advertises
+    `Esc interrupt · Ctrl+B background` (full-word hint) so long foreground runs
+    are discoverable; start/completion notices land above the composer.
+  - Design references consulted for this UX: Claude Code interactive mode /
+    tools reference (Ctrl+B background, background time limits, TaskOutput wait
+    semantics), Claude Agent SDK tool descriptions, public Claude Code-style
+    background-task prompt guidance (decision heuristics and parallelization),
+    and the local Grok Build user guide/prompt (background terminals, started/
+    completed task chips, idle still-running status line, `timeout_ms` waits).
 - System events render inline notices: `auto_retry_start`/`auto_retry_end`,
   `model_fallback`, `compacted`, `stop_blocked`, `interrupted`,
   `output_token_recovery` and errors. `usage` events are consumed by the live
@@ -418,11 +445,62 @@ requires confirmation (or `--yes`). The agent gets `list_tool_catalog`,
 
 ## Security and safety controls
 
+- **Explicit default permission policy** (`internal/cli/permission_policy.go`):
+  default mode no longer lets unmatched tools fall through to allow. Read-only
+  inspection, benign Bash (after the safety classifier), scoped egress/workbench
+  primitives (`http_request`, `traffic_replay_matrix`, engagement state), the
+  safe `/tasks`-adjacent controls and Agent delegation proceed; **Write/Edit/
+  MultiEdit, WebFetch, mutating or unannotated MCP tools, `TaskKill`,
+  `goal_met`, configure_engagement/configure_runtime mutations, and unknown
+  tools require interactive approval**. `--yes`/`bypassPermissions` auto-approve
+  these prompts, but hard shell-safety deny rules still win. Explicit allow/ask
+  rules, `acceptEdits` for files, and `plan` mode behave as before; rules are
+  evaluated before the default policy.
+- **Plan mode** allows only read-only tools and MCP tools annotated
+  `readOnlyHint` (unannotated/mutating MCP and WebFetch are denied); the MCP
+  metadata is resolved from the live tool registry for each call.
+- **Shell-derived tools share one safety classifier**: Bash, `session_open` and
+  `session_exec` all run `utils.BashCommandIsSafe`. It now also blocks managed
+  egress bypasses (`curl --noproxy`/`--proxy`/`-x`/`--socks*`, `wget --no-proxy`,
+  `env -u`/`env -i`/proxy assignments, `export`/`unset *_PROXY`,
+  `git -c http.proxy=...`) and asks before raw-socket/DNS tools that ignore
+  proxy env (`nmap`, `masscan`, `nc`, `socat`, `ssh`, `dig`, `openssl s_client`,
+  ...).
+- **WebFetch is scope-bound**: path/redirect scoping uses the active engagement
+  `ScopePolicy`; when a task is bound it dials through the Egress Scope Gateway
+  even without a pinned upstream, and refuses metadata/loopback/private IPs by
+  default (`PWNTERM_WEBFETCH_ALLOW_LOCAL=1` only overrides the IP block, not
+  scope). `scope: ["*"]` never counts as explicit authorization for loopback,
+  RFC1918 or cloud-metadata IPs; metadata additionally requires
+  `allow_private_ips` plus an exact metadata IP/CIDR include.
+- **Remote control boundary** (`internal/daemon`): every state-changing request
+  requires `application/json` plus a same-origin or explicitly allowlisted
+  Origin (or `Sec-Fetch-Site: same-origin|none`); null/cross-site origins and
+  form-style CSRF are rejected. Cookies are `SameSite=Strict` in same-origin
+  mode and `SameSite=None` only for allowlisted split-frontends with TLS.
+  Loopback daemons generate a random access token by default, and
+  `/api/v1/cli/approve` requires a non-empty `promptId` that is currently pending
+  on the specified local/remote runtime (stale/foreign prompts return 409/404).
+- **Web bundle integrity**: `EnsureWebBundle` fails closed when checksums are
+  missing/unreachable/malformed or the SHA-256 mismatches; it never silently
+  falls back to another release. Installs write `bundle-meta.json`
+  (version/asset/SHA-256), exposed by `/api/v1/health`, `/api/v1/auth/status` and
+  startup logs; cloud deploy fixes the release version and records the same
+  metadata (`/var/lib/pwnterm/web/current` mode 0700, env file 0600, systemd
+  `UMask=0077`).
+- **Fallback UI** (`internal/daemon/ui/index.html`) uses DOM `textContent`,
+  `data-*` attributes and event delegation instead of inline `onclick` handlers;
+  explicit task IDs/issue keys are validated in the store (`[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`
+  and `[A-Z][A-Z0-9_-]{0,31}`). Its CSP is `default-src 'none'` with a per-response
+  script nonce and no `unsafe-inline` scripts; the built SPA uses external
+  modules with `script-src 'self'` and an allowlisted `connect-src`.
+- **`/tools install --yes`** approves only that install recipe; it no longer
+  flips the whole session's `AutoApprove`. Agent-initiated configure_engagement/
+  configure_runtime mutations (proxy, permission mode, scope, private IPs) are
+  confirmed; secrets are masked in the approval detail card.
 - Scope allow/deny on `http_request`; scope expansion requires explicit
   confirmation (`add_task_scope`), deduplicated so the inner tool check does not
   prompt twice.
-- Bash safety gate (`utils.BashCommandIsSafe`) denies or asks for dangerous
-  constructs (`curl | sh`, `eval`, command substitution).
 - Permission rules (allow/deny/ask) plus modes: `default`, `acceptEdits`,
   `bypassPermissions`, `plan`, `dontAsk`.
 - Non-interactive mode fails closed for confirmations unless `--yes` or

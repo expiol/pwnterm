@@ -30,6 +30,32 @@ func (a *App) backgroundTasksLabel() string {
 	return fmt.Sprintf("⚙ %d bg · /jobs", running)
 }
 
+// backgroundTasksStatusLine returns a persistent idle status cue above the
+// composer while background work is still running (Grok-style "still running"
+// line). Empty when idle with no background work.
+func (a *App) backgroundTasksStatusLine() string {
+	if a == nil || a.taskManager == nil {
+		return ""
+	}
+	running := 0
+	for _, task := range a.taskManager.GetAllTasks() {
+		if task == nil {
+			continue
+		}
+		if !types.IsTerminalTaskStatus(types.TaskStatus(task.GetBase().Status)) {
+			running++
+		}
+	}
+	if running == 0 {
+		return ""
+	}
+	label := "background tasks"
+	if running == 1 {
+		label = "background task"
+	}
+	return fmt.Sprintf("◎ %d %s still running · /jobs", running, label)
+}
+
 // jobsCommand implements /jobs (alias /bg) for listing, inspecting and killing
 // background Bash commands and agents. /tasks remains the engagement-task
 // command, so background jobs use their own namespace.

@@ -167,7 +167,7 @@ func TestIntegerToolSchemasMatchRuntimeContracts(t *testing.T) {
 			t.Fatalf("Bash schema missing %s", field)
 		}
 	}
-	assertIntegerSchema(t, bash, "timeout", 1, constants.MaxBackgroundTimeoutMs)
+	assertIntegerSchema(t, bash, "timeout", 0, constants.MaxBackgroundTimeoutMs)
 
 	read := convertSchema(constants.GetReadToolSchema())
 	assertIntegerSchema(t, read, "offset", 0, 0)

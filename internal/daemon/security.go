@@ -14,6 +14,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -403,4 +404,75 @@ func (g *accessGuard) applySecurityHeaders(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	return false
+}
+
+// isStateChangingMethod reports whether method can mutate server state and
+// therefore needs Origin/Sec-Fetch-Site and JSON Content-Type validation.
+func isStateChangingMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+// stateOriginAllowed enforces CSRF protection for state-changing requests:
+//   - Browser requests with an Origin must be same-origin or an explicitly
+//     allowlisted split-frontend origin; `Origin: null` is rejected.
+//   - Requests without Origin but with a browser Sec-Fetch-Site header are only
+//     accepted for same-origin/none; cross-site/same-site browser requests must
+//     present an allowlisted Origin.
+//   - Non-browser clients (CLI/curl) without Origin/Sec-Fetch-Site remain
+//     usable with Bearer auth; cookie-authenticated cross-site browsers cannot
+//     suppress these headers in modern browsers.
+func (g *accessGuard) stateOriginAllowed(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if strings.EqualFold(origin, "null") {
+			return false
+		}
+		normalized := strings.TrimRight(strings.ToLower(origin), "/")
+		if g.allowedHosts[normalized] {
+			return true
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		return strings.EqualFold(u.Host, r.Host)
+	}
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
+	case "", "same-origin", "none":
+		return true
+	default:
+		return false
+	}
+}
+
+// stateRequestNeedsJSON reports whether a state-changing request must carry an
+// application/json Content-Type. POST/PUT/PATCH always do; DELETE only when a
+// body is present (bodyless DELETE remains usable by token-authenticated CLI).
+func stateRequestNeedsJSON(r *http.Request) bool {
+	switch strings.ToUpper(strings.TrimSpace(r.Method)) {
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		return true
+	case http.MethodDelete:
+		return r.ContentLength > 0
+	default:
+		return false
+	}
+}
+
+func isJSONContentType(r *http.Request) bool {
+	raw := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if raw == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		return false
+	}
+	mediaType = strings.ToLower(mediaType)
+	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 }

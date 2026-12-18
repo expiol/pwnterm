@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
@@ -19,7 +18,8 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	if a.permissionManager == nil {
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 	}
-	result, err := a.permissionManager.CheckPermission(ctx, toolName, input, &types.ToolContext{})
+	readOnly := a.toolIsReadOnly(toolName, input)
+	result, err := a.permissionManager.CheckPermission(ctx, toolName, input, &types.ToolContext{ToolIsReadOnly: readOnly})
 	if err != nil {
 		return nil, err
 	}
@@ -31,24 +31,24 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		}, nil
 	}
 
-	// Shell safety gate for Bash.
-	if toolName == constants.ToolBash {
-		if command := extractCommandArg(input); command != "" {
-			switch safety := utils.BashCommandIsSafe(command); safety.Behavior {
-			case "deny":
+	// Hard shell-safety gate shared by Bash and the shell-derived session tools.
+	// It runs even after a broad allow rule/bypass match so dangerous constructs
+	// are denied and ambiguous ones require explicit approval.
+	if command, isShellDerived := shellDerivedCommand(toolName, input); isShellDerived && strings.TrimSpace(command) != "" {
+		switch safety := utils.BashCommandIsSafe(command); safety.Behavior {
+		case "deny":
+			return &types.PermissionDecision{
+				Behavior: types.PermissionBehaviorDeny,
+				Message:  "command blocked by shell safety policy: " + safety.Message,
+			}, nil
+		case "ask":
+			if !a.confirmToolExecution(ctx, toolName, command, safety.Message) {
 				return &types.PermissionDecision{
 					Behavior: types.PermissionBehaviorDeny,
-					Message:  "command blocked by shell safety policy: " + safety.Message,
+					Message:  "user declined command: " + safety.Message,
 				}, nil
-			case "ask":
-				if !a.confirmToolExecution(ctx, toolName, command, safety.Message) {
-					return &types.PermissionDecision{
-						Behavior: types.PermissionBehaviorDeny,
-						Message:  "user declined command: " + safety.Message,
-					}, nil
-				}
-				return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 			}
+			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 		}
 	}
 
@@ -113,19 +113,21 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 				Message:  "user declined: " + result.Message,
 			}, nil
 		}
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 	}
 
-	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
-}
+	// An explicit allow rule or an allowing mode (bypassPermissions,
+	// acceptEdits for file edits, plan mode for read-only tools) wins over the
+	// default policy. Shell safety above still applied.
+	if result != nil && result.Behavior == types.PermissionBehaviorAllow {
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
 
-func extractCommandArg(input json.RawMessage) string {
-	var args struct {
-		Command string `json:"command"`
-	}
-	if err := json.Unmarshal(input, &args); err != nil {
-		return ""
-	}
-	return args.Command
+	// Default ask: apply the documented default safe policy. Read-only, scoped
+	// workbench and benign-Bash operations proceed; writes, arbitrary network
+	// fetches, mutating MCP tools, runtime/proxy changes and unknown tools are
+	// explicitly confirmed.
+	return a.applyDefaultToolPolicy(ctx, toolName, input, readOnly), nil
 }
 
 // askOperatorPrompt dispatches an operator prompt to the active TUI session.

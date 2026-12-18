@@ -287,9 +287,11 @@ func ValidateDialIP(policy ScopePolicy, host string, ip net.IP) (bool, string) {
 			return false, fmt.Sprintf("resolved IP %s is explicitly excluded", ipStr)
 		}
 	}
-	// Cloud metadata link-local addresses (169.254.169.254, 100.100.100.200, fd00:ec2::254)
-	// are always blocked unless the exact metadata IP is explicitly listed in Include.
-	if isCloudMetadataIP(ip) && !explicitlyIncludesIP(policy.Include, ip, host) {
+	// Cloud metadata link-local/shared addresses (169.254.169.254,
+	// 100.100.100.200, fd00:ec2::254) are hard-blocked: a wildcard or domain
+	// entry never authorizes them. Reaching one requires both the explicit
+	// AllowPrivateIPs policy and an exact metadata IP/CIDR include.
+	if isCloudMetadataIP(ip) && !(policy.AllowPrivateIPs && explicitlyIncludesIP(policy.Include, ip, host)) {
 		return false, fmt.Sprintf("resolved IP %s is a protected cloud metadata endpoint", ipStr)
 	}
 	// Loopback, private RFC1918, and link-local addresses are blocked when the
@@ -308,12 +310,19 @@ func isCloudMetadataIP(ip net.IP) bool {
 	return s == "169.254.169.254" || s == "100.100.100.200" || strings.EqualFold(s, "fd00:ec2::254")
 }
 
+// IsCloudMetadataIP reports whether ip is a protected cloud metadata address
+// (AWS/GCP/Azure 169.254.169.254, Alibaba 100.100.100.200, AWS IPv6 fd00:ec2::254).
+func IsCloudMetadataIP(ip net.IP) bool { return isCloudMetadataIP(ip) }
+
+// explicitlyIncludesIP reports whether the scope literally authorizes this
+// IP/CIDR/localhost. Wildcard entries ("*", "*.example.com") deliberately do
+// NOT count: they authorize hostnames, not arbitrary private/metadata IPs.
 func explicitlyIncludesIP(includes []string, ip net.IP, dialHost string) bool {
 	lowerHost := strings.ToLower(strings.TrimSpace(hostOf(dialHost)))
 	for _, entry := range includes {
 		entry = strings.TrimSpace(entry)
-		if entry == "*" {
-			return true
+		if entry == "" || entry == "*" || strings.HasPrefix(entry, "*.") || strings.HasPrefix(entry, "*/") {
+			continue
 		}
 		if strings.Contains(entry, "/") && !strings.Contains(entry, "://") {
 			if _, network, err := net.ParseCIDR(entry); err == nil && network.Contains(ip) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/tasks"
@@ -34,12 +35,23 @@ func NewTaskGetTool(manager *tasks.Manager) *TaskGetTool {
 
 func (t *TaskGetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		TaskID string `json:"task_id"`
+		TaskID string       `json:"task_id"`
+		WaitMS *toolInteger `json:"wait_ms,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
 	}
 	input.TaskID = strings.TrimSpace(input.TaskID)
+	waitMS := 0
+	if input.WaitMS != nil {
+		waitMS = int(*input.WaitMS)
+		if waitMS < 0 || waitMS > constants.MaxTaskWaitMs {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("wait_ms must be between 0 and %d milliseconds", constants.MaxTaskWaitMs),
+				ToolUseID: toolUseIDFromContext(toolCtx),
+			}, nil
+		}
+	}
 	if input.TaskID == "" {
 		return &types.ToolResult{
 			Error:     fmt.Errorf("task_id is required"),
@@ -62,12 +74,26 @@ func (t *TaskGetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 	}
 
 	base := task.GetBase()
+	if waitMS > 0 && !types.IsTerminalTaskStatus(types.TaskStatus(base.Status)) {
+		task = t.waitForTask(ctx, input.TaskID, waitMS)
+		if task == nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("task %s not found", input.TaskID),
+				ToolUseID: toolUseIDFromContext(toolCtx),
+			}, nil
+		}
+		base = task.GetBase()
+	}
 	if shellTask, ok := task.(*tasks.LocalShellTaskState); ok {
-		return t.shellTaskResult(input.TaskID, shellTask, toolCtx), nil
+		return t.shellTaskResult(input.TaskID, shellTask, toolCtx, waitMS), nil
 	}
 	if !types.IsTerminalTaskStatus(types.TaskStatus(base.Status)) {
+		note := ""
+		if waitMS > 0 {
+			note = fmt.Sprintf(" (waited %dms; still running)", waitMS)
+		}
 		return &types.ToolResult{
-			Output:    fmt.Sprintf("Task %s is still running (%s).", input.TaskID, base.Status),
+			Output:    fmt.Sprintf("Task %s is still running (%s)%s.", input.TaskID, base.Status, note),
 			ToolUseID: toolUseIDFromContext(toolCtx),
 		}, nil
 	}
@@ -101,7 +127,7 @@ func (t *TaskGetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 // shellTaskResult renders a background Bash task's status, exit code and
 // bounded output. Running tasks return partial output so the model can peek
 // without blocking; terminal tasks return the final tail plus the full log path.
-func (t *TaskGetTool) shellTaskResult(taskID string, task *tasks.LocalShellTaskState, toolCtx *types.ToolContext) *types.ToolResult {
+func (t *TaskGetTool) shellTaskResult(taskID string, task *tasks.LocalShellTaskState, toolCtx *types.ToolContext, waitMS int) *types.ToolResult {
 	base := task.GetBase()
 	output, truncated, readErr := tasks.ReadTaskOutputBounded(taskID, 96*1024)
 	output = strings.TrimRight(output, "\n")
@@ -123,8 +149,12 @@ func (t *TaskGetTool) shellTaskResult(taskID string, task *tasks.LocalShellTaskS
 
 	switch types.TaskStatus(base.Status) {
 	case types.TaskStatusRunning, types.TaskStatusPending:
+		waitNote := ""
+		if waitMS > 0 {
+			waitNote = fmt.Sprintf(" (waited %dms; still running)", waitMS)
+		}
 		return &types.ToolResult{
-			Output:    fmt.Sprintf("Task %s is still running (%s).\nOutput so far:\n%s\n(Log: %s)", taskID, base.Status, output, logPath),
+			Output:    fmt.Sprintf("Task %s is still running (%s)%s.\nOutput so far:\n%s\n(Log: %s)", taskID, base.Status, waitNote, output, logPath),
 			ToolUseID: useID,
 		}
 	case types.TaskStatusKilled:
@@ -149,6 +179,32 @@ func (t *TaskGetTool) shellTaskResult(taskID string, task *tasks.LocalShellTaskS
 		return &types.ToolResult{
 			Output:    fmt.Sprintf("Task %s completed%s.\nOutput:\n%s%s\n(Log: %s)", taskID, exit, output, outputNote, logPath),
 			ToolUseID: useID,
+		}
+	}
+}
+
+// waitForTask blocks (without busy-looping the model) until taskID reaches a
+// terminal state or waitMS elapses. It polls the registry at a low frequency
+// and honors context cancellation (Esc).
+func (t *TaskGetTool) waitForTask(ctx context.Context, taskID string, waitMS int) types.TaskState {
+	deadline := time.Now().Add(time.Duration(waitMS) * time.Millisecond)
+	for {
+		current := t.manager.PeekTask(taskID)
+		if current == nil || types.IsTerminalTaskStatus(types.TaskStatus(current.GetBase().Status)) {
+			return current
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return current
+		}
+		delay := 25 * time.Millisecond
+		if remaining < delay {
+			delay = remaining
+		}
+		select {
+		case <-ctx.Done():
+			return t.manager.PeekTask(taskID)
+		case <-time.After(delay):
 		}
 	}
 }

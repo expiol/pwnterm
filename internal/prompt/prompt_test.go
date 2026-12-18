@@ -87,10 +87,18 @@ func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 			ModelID:       "test-model",
 			ScratchpadDir: "/tmp/scratchpad",
 		})
-		if len(out) > 7200 {
-			t.Fatalf("%s base system prompt = %d chars, want <=7200", style, len(out))
+		if len(out) > 8600 {
+			t.Fatalf("%s base system prompt = %d chars, want <=8600", style, len(out))
 		}
-		for _, want := range []string{"ToolSearch", "configure_engagement", "configure_runtime"} {
+		t.Logf("%s base system prompt = %d chars", style, len(out))
+		for _, want := range []string{
+			"ToolSearch", "configure_engagement", "configure_runtime",
+			"# Long-running work & background tasks",
+			"run_in_background=true", "never append shell & or nohup",
+			"wait_ms", "Ctrl+B", "Esc to interrupt",
+			"Before finishing a goal or report, check TaskList",
+			"timeout=0",
+		} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("%s prompt missing %q", style, want)
 			}

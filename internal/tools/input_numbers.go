@@ -27,11 +27,14 @@ func (value *toolInteger) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func commandTimeoutMillisecondsFor(value *toolInteger, defaultMs, maxMs int) (int, error) {
+func commandTimeoutMillisecondsFor(value *toolInteger, defaultMs, maxMs int, allowZero bool) (int, error) {
 	if value == nil {
 		return defaultMs, nil
 	}
 	timeout := int(*value)
+	if timeout == 0 && allowZero {
+		return 0, nil
+	}
 	if timeout < 1 || timeout > maxMs {
 		return 0, fmt.Errorf("timeout must be between 1 and %d milliseconds", maxMs)
 	}

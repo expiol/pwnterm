@@ -331,4 +331,103 @@ func TestEnsureWebBundleLazyDownloadAndSHA256Verify(t *testing.T) {
 	if cachedDir, ok := HasCachedWebBundle("1.1.0"); !ok || cachedDir != dir {
 		t.Fatalf("expected cached bundle at %s, got ok=%v dir=%s", dir, ok, cachedDir)
 	}
+	meta, ok := ReadWebBundleMetadata(dir)
+	if !ok || meta.Version != "1.1.0" || meta.SHA256 != hex.EncodeToString(sum[:]) || meta.Asset != webBundleAssetName {
+		t.Fatalf("bundle metadata = %+v ok=%v, want version 1.1.0 and matching sha", meta, ok)
+	}
+	_, activeMeta, active := ActiveWebBundle("1.1.0")
+	if !active || activeMeta.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("ActiveWebBundle = %+v ok=%v", activeMeta, active)
+	}
+}
+
+func TestEnsureWebBundleFailsClosedOnChecksumProblems(t *testing.T) {
+	bundleBytes := buildMiniWebBundle(t)
+	sum := sha256.Sum256(bundleBytes)
+
+	cases := []struct {
+		name      string
+		checksums func(w http.ResponseWriter)
+	}{
+		{
+			name: "checksums-404",
+			checksums: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusNotFound)
+			},
+		},
+		{
+			name: "checksums-missing-asset",
+			checksums: func(w http.ResponseWriter) {
+				_, _ = w.Write([]byte(strings.Repeat("a", 64) + "  pwnterm-linux-amd64\n"))
+			},
+		},
+		{
+			name: "checksums-malformed-digest",
+			checksums: func(w http.ResponseWriter) {
+				_, _ = w.Write([]byte("not-a-sha  " + webBundleAssetName + "\n"))
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PWNTERM_HOME", t.TempDir())
+			t.Setenv("PWNTERM_WEB_DIR", "")
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/checksums.txt"):
+					tc.checksums(w)
+				case strings.HasSuffix(r.URL.Path, "/"+webBundleAssetName):
+					_, _ = w.Write(bundleBytes)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			t.Setenv("PWNTERM_WEB_BUNDLE_BASE_URL", srv.URL)
+			if _, err := EnsureWebBundle(context.Background(), "1.1.0", nil); err == nil {
+				t.Fatal("EnsureWebBundle succeeded despite invalid checksums; want fail-closed error")
+			}
+			if _, ok := HasCachedWebBundle("1.1.0"); ok {
+				t.Fatal("invalid bundle was installed")
+			}
+		})
+	}
+
+	t.Run("checksum-mismatch", func(t *testing.T) {
+		t.Setenv("PWNTERM_HOME", t.TempDir())
+		t.Setenv("PWNTERM_WEB_DIR", "")
+		wrong := strings.Repeat("0", 64)
+		_ = sum
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/checksums.txt"):
+				_, _ = w.Write([]byte(wrong + "  " + webBundleAssetName + "\n"))
+			case strings.HasSuffix(r.URL.Path, "/"+webBundleAssetName):
+				_, _ = w.Write(bundleBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		t.Setenv("PWNTERM_WEB_BUNDLE_BASE_URL", srv.URL)
+		if _, err := EnsureWebBundle(context.Background(), "1.1.0", nil); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+			t.Fatalf("EnsureWebBundle mismatch error = %v, want SHA-256 mismatch", err)
+		}
+		if _, ok := HasCachedWebBundle("1.1.0"); ok {
+			t.Fatal("mismatched bundle was installed")
+		}
+	})
+}
+
+func buildMiniWebBundle(t *testing.T) []byte {
+	t.Helper()
+	var archiveBuf bytes.Buffer
+	gz := gzip.NewWriter(&archiveBuf)
+	tw := tar.NewWriter(gz)
+	indexHTML := []byte(`<!DOCTYPE html><html><head><title>PwnTerm — Remote Companion SPA</title></head><body>ok</body></html>`)
+	_ = tw.WriteHeader(&tar.Header{Name: "index.html", Mode: 0o644, Size: int64(len(indexHTML))})
+	_, _ = tw.Write(indexHTML)
+	_ = tw.Close()
+	_ = gz.Close()
+	return archiveBuf.Bytes()
 }

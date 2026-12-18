@@ -20,8 +20,16 @@ var (
 	commandDistillHook func(ctx context.Context, command string, raw []byte) string
 	// egressPinnedHook reports whether an upstream egress proxy or kill-switch is active.
 	egressPinnedHook func() bool
-	// egressDialHook routes native Go tool HTTP sockets through the Egress Scope Gateway.
+	// egressDialHook routes native Go tool HTTP sockets through the Egress Scope Gateway
+	// when an upstream proxy is pinned or the kill-switch is locked.
 	egressDialHook func(ctx context.Context, targetForScope, addr string) (net.Conn, error)
+	// scopedDialHook routes WebFetch (and other scope-aware native tools) through
+	// the Egress Scope Gateway even when no upstream proxy is pinned, so task
+	// scope and private/metadata IP guards always apply.
+	scopedDialHook func(ctx context.Context, targetForScope, addr string) (net.Conn, error)
+	// webFetchScopeHook performs pre-request URL scope validation for WebFetch
+	// (including redirect hops and the no-task case).
+	webFetchScopeHook func(ctx context.Context, rawURL string) error
 
 	epochMu sync.Mutex
 	epochCh = make(chan struct{})
@@ -41,6 +49,21 @@ func SetCommandDistillHook(hook func(ctx context.Context, command string, raw []
 	hookMu.Unlock()
 }
 
+// SetScopedDialHook installs a scope-aware gateway dialer used by WebFetch even
+// when no upstream proxy is pinned.
+func SetScopedDialHook(dial func(ctx context.Context, targetForScope, addr string) (net.Conn, error)) {
+	hookMu.Lock()
+	scopedDialHook = dial
+	hookMu.Unlock()
+}
+
+// SetWebFetchScopeHook installs the pre-request WebFetch URL scope validator.
+func SetWebFetchScopeHook(hook func(ctx context.Context, rawURL string) error) {
+	hookMu.Lock()
+	webFetchScopeHook = hook
+	hookMu.Unlock()
+}
+
 // SetEgressTransportHook installs the unified egress dialer used by native Go
 // HTTP tools (http_request, traffic_replay_matrix, WebFetch) whenever an
 // upstream proxy is pinned or the egress kill-switch is locked.
@@ -49,6 +72,27 @@ func SetEgressTransportHook(hasPinned func() bool, dial func(ctx context.Context
 	egressPinnedHook = hasPinned
 	egressDialHook = dial
 	hookMu.Unlock()
+}
+
+func dialScopedIfActive(ctx context.Context, targetForScope, addr string) (net.Conn, bool, error) {
+	hookMu.RLock()
+	dial := scopedDialHook
+	hookMu.RUnlock()
+	if dial == nil {
+		return nil, false, nil
+	}
+	conn, err := dial(ctx, targetForScope, addr)
+	return conn, true, err
+}
+
+func webFetchScopeError(ctx context.Context, rawURL string) error {
+	hookMu.RLock()
+	hook := webFetchScopeHook
+	hookMu.RUnlock()
+	if hook == nil {
+		return nil
+	}
+	return hook(ctx, rawURL)
 }
 
 func dialPinnedEgressIfActive(ctx context.Context, targetForScope, addr string) (net.Conn, bool, error) {

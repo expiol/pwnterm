@@ -70,7 +70,7 @@ func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
 	return &AgentTool{
 		BaseTool: &BaseTool{
 			name:        constants.ToolAgent,
-			description: "Spawn a general-purpose sub-agent to handle a complex, multi-step task autonomously. The sub-agent has its own context window, shares the session's connected tools (including MCP), and returns a single consolidated result. Use this to delegate focused investigation or work without consuming the main conversation's context. Sub-agents cannot spawn further agents or ask the operator questions.",
+			description: "Spawn a general-purpose sub-agent to handle a complex, multi-step task autonomously. The sub-agent has its own context window, shares the session's connected tools (including MCP), and returns a single consolidated result. Use this to delegate focused investigation or work without consuming the main conversation's context. Sub-agents cannot spawn further agents or ask the operator questions. For long independent investigations or parallel work you do not need to block on, set run_in_background=true and continue other work; retrieve the result with TaskGet (wait_ms) and stop it with TaskKill. Prefer foreground when you need the result before your next step.",
 			inputSchema: types.ToolInputJSONSchema{
 				Type: "object",
 				Properties: map[string]map[string]any{
@@ -84,7 +84,7 @@ func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
 					},
 					"run_in_background": {
 						"type":        "boolean",
-						"description": "Set to true to run this agent in the background and return immediately with a task ID",
+						"description": "Set to true to run this agent in the background and return immediately with a task ID. Use for long independent research/implementation you can parallelize; continue other work and retrieve with TaskGet wait_ms when needed.",
 					},
 				},
 				Required: []string{"description", "prompt"},

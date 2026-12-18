@@ -235,7 +235,7 @@ func TestBashCtrlBDetachesRunningCommandWithoutCancelling(t *testing.T) {
 			t.Fatalf("detached Call() result = %#v", got.result)
 		}
 		output, _ := got.result.Output.(string)
-		if !strings.Contains(output, "Command running in background") {
+		if !strings.Contains(output, "moved this running command to the background with Ctrl+B") {
 			t.Fatalf("detach output = %q", output)
 		}
 		if elapsed := time.Since(start); elapsed > 2*time.Second {
@@ -392,6 +392,35 @@ func TestBashBackgroundTimeoutAndTaskKill(t *testing.T) {
 	}
 }
 
+func TestBashBackgroundTimeoutZeroMeansNoTaskLimit(t *testing.T) {
+	backgroundTestEnv(t)
+	manager := tasks.NewManager(types.NewAppStateStore())
+	tool := NewBashToolWithManager(manager)
+	args, _ := json.Marshal(map[string]any{
+		"command":           "printf 'no-limit-ok\n'",
+		"run_in_background": true,
+		"timeout":           0,
+		"description":       "server mode no timeout",
+	})
+	res, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "tu-bg-zero"}, nil, nil, nil)
+	if err != nil || res == nil || res.Error != nil {
+		t.Fatalf("background timeout=0 Call = %#v, err=%v", res, err)
+	}
+	if out, _ := res.Output.(string); !strings.Contains(out, "no task time limit") {
+		t.Fatalf("timeout=0 output = %q, want no-task-time-limit note", out)
+	}
+	taskID := extractTaskID(t, res.Output.(string))
+	final := waitTaskTerminal(t, manager, taskID, 5*time.Second)
+	if final.GetBase().Status != tasks.TaskStatusCompleted {
+		t.Fatalf("timeout=0 task status = %s, want completed", final.GetBase().Status)
+	}
+	// Foreground timeout=0 remains invalid (only background may disable the limit).
+	bad, _ := tool.Call(context.Background(), json.RawMessage(`{"command":"printf nope","timeout":0}`), &types.ToolContext{ToolUseId: "tu-fg-zero"}, nil, nil, nil)
+	if bad == nil || bad.Error == nil || !strings.Contains(bad.Error.Error(), "timeout must be between 1 and") {
+		t.Fatalf("foreground timeout=0 result = %#v, want validation error", bad)
+	}
+}
+
 func TestTaskListFiltersAndUnknownStatus(t *testing.T) {
 	backgroundTestEnv(t)
 	manager := tasks.NewManager(types.NewAppStateStore())
@@ -419,5 +448,72 @@ func TestTaskListFiltersAndUnknownStatus(t *testing.T) {
 	bad, _ := listTool.Call(context.Background(), json.RawMessage(`{"status":"bogus"}`), &types.ToolContext{ToolUseId: "tu-list-bad"}, nil, nil, nil)
 	if bad == nil || bad.Error == nil {
 		t.Fatalf("invalid status should return an error, got %#v", bad)
+	}
+}
+
+func TestTaskGetWaitMSWaitsForCompletionAndHonorsTimeout(t *testing.T) {
+	backgroundTestEnv(t)
+	manager := tasks.NewManager(types.NewAppStateStore())
+	tool := NewBashToolWithManager(manager)
+	getTool := NewTaskGetTool(manager)
+	args, _ := json.Marshal(map[string]any{
+		"command":           "sleep 0.25; printf 'waited-output\\n'",
+		"run_in_background": true,
+		"description":       "wait test",
+	})
+	res, err := tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "tu-wait"}, nil, nil, nil)
+	if err != nil || res == nil || res.Error != nil {
+		t.Fatalf("background Call = %#v, err=%v", res, err)
+	}
+	taskID := extractTaskID(t, res.Output.(string))
+
+	// wait_ms blocks until completion and returns the final output/exit code.
+	start := time.Now()
+	getRes, err := getTool.Call(context.Background(), json.RawMessage(`{"task_id":"`+taskID+`","wait_ms":3000}`), &types.ToolContext{ToolUseId: "tu-get-wait"}, nil, nil, nil)
+	if err != nil || getRes.Error != nil {
+		t.Fatalf("TaskGet wait error = %v / %v", err, getRes.Error)
+	}
+	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
+		t.Fatalf("TaskGet wait returned after %v, want it to wait for the running task", elapsed)
+	}
+	out, _ := getRes.Output.(string)
+	for _, want := range []string{"completed", "exit code 0", "waited-output"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("TaskGet wait output missing %q:\n%s", want, out)
+		}
+	}
+
+	// A short wait returns a running snapshot plus wait note, then the task can
+	// still be inspected/stopped normally.
+	args, _ = json.Marshal(map[string]any{
+		"command":           "sleep 5",
+		"run_in_background": true,
+		"description":       "wait timeout",
+	})
+	res, err = tool.Call(context.Background(), args, &types.ToolContext{ToolUseId: "tu-wait-timeout"}, nil, nil, nil)
+	if err != nil || res == nil || res.Error != nil {
+		t.Fatalf("second background Call = %#v, err=%v", res, err)
+	}
+	slowID := extractTaskID(t, res.Output.(string))
+	start = time.Now()
+	short, err := getTool.Call(context.Background(), json.RawMessage(`{"task_id":"`+slowID+`","wait_ms":120}`), &types.ToolContext{ToolUseId: "tu-get-short"}, nil, nil, nil)
+	if err != nil || short.Error != nil {
+		t.Fatalf("short wait error = %v / %v", err, short.Error)
+	}
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("short wait elapsed = %v, want ~120ms", elapsed)
+	}
+	if shortOut, _ := short.Output.(string); !strings.Contains(shortOut, "still running") || !strings.Contains(shortOut, "waited 120ms") {
+		t.Fatalf("short wait output = %q, want running + waited note", shortOut)
+	}
+	if err := manager.KillTask(slowID); err != nil {
+		t.Fatalf("KillTask: %v", err)
+	}
+	waitTaskTerminal(t, manager, slowID, 5*time.Second)
+
+	// Out-of-range wait_ms is rejected before waiting.
+	bad, err := getTool.Call(context.Background(), json.RawMessage(`{"task_id":"`+slowID+`","wait_ms":600001}`), &types.ToolContext{ToolUseId: "tu-get-bad"}, nil, nil, nil)
+	if err != nil || bad.Error == nil || !strings.Contains(bad.Error.Error(), "wait_ms must be between") {
+		t.Fatalf("invalid wait_ms result = %#v, err=%v", bad, err)
 	}
 }

@@ -150,6 +150,10 @@ const (
 	DefaultBackgroundTimeoutMs = 1800000 // 30 minutes
 	MaxBackgroundTimeoutMs     = 7200000 // 2 hours
 
+	// Maximum wait for TaskGet's wait_ms (10 minutes), matching Claude Code
+	// TaskOutput / Grok get_task_output wait semantics.
+	MaxTaskWaitMs = 600000
+
 	// Default file read limit
 	DefaultFileReadLimit = 2000
 
@@ -166,7 +170,7 @@ const (
 const CommandExecutionGuidance = `- Resolve an installed CLI with command -v/type -a before first use; verify identity/version when names collide; never guess paths from stale Skill text.
 - On initial/diagnostic runs, preserve stderr: never redirect to /dev/null; keep it in combined output or 2>&1 until executable and syntax are verified.
 - Keep output bounded: for minified or single-line files prefer targeted searches and byte limits such as head -c over line-based head/tail.
-- Long-running commands (servers, fuzzers, full-range scans, watch loops): set run_in_background=true and continue useful work instead of blocking. The tool returns a task ID; load TaskGet/TaskList/TaskKill with ToolSearch if not resident. Do not busy-poll: check once after other work, or rely on the operator/next turn. The operator can press Ctrl+B to move a running foreground Bash command or sub-agent to the background (Esc interrupts it), and /jobs lists/kills background tasks.`
+- Long-running commands (servers, fuzzers, full-range scans, watch loops): set run_in_background=true and continue useful work instead of blocking. The tool returns a task ID; load TaskGet/TaskList/TaskKill with ToolSearch if not resident. Do not busy-poll: check once after other work, or rely on the operator/next turn. The operator can press Ctrl+B to move a running foreground Bash command or sub-agent to the background (Esc interrupts it), and /jobs lists/kills background tasks. Set background timeout=0 for dev servers/watchers that must stay up until stopped; otherwise background tasks stop at their time limit (default 30 min, max 2h).`
 
 const (
 	// DescBash is the complete description for the Bash tool
@@ -179,8 +183,11 @@ Do not use Bash for find, grep, cat, head, tail, sed, awk, or echo unless explic
 Instructions:
 - Before creating files/dirs, ls the parent to confirm it exists and is correct.
 - Quote paths with spaces; prefer absolute paths and avoid cd unless the user requests it.
-- Optional timeout in ms: foreground default 120000 (2 min), max 600000 (10 min); background default 1800000 (30 min), max 7200000 (2 hours).
-- For long-running work, set run_in_background=true (optional description for notifications). It returns immediately with a task ID; use TaskGet/TaskList/TaskKill (load via ToolSearch if needed) and do not busy-poll. The operator can press Ctrl+B to move a running foreground Bash command or sub-agent to the background; Esc interrupts it.
+- Optional timeout in ms: foreground default 120000 (2 min), max 600000 (10 min); background default 1800000 (30 min), max 7200000 (2 hours); background timeout=0 means no task time limit.
+- Background decision: set run_in_background=true for dev servers/watchers/fuzzers, full-range scans, long builds or test suites (expected >~30s), and work you can parallelize. Do NOT background quick reads/checks, setup steps whose output determines your next action, or interactive/TTY programs (use session_open/session_exec for those).
+- Model-started background work: pass a short description and do NOT append shell & / nohup. It returns a Task ID immediately; the command has no stdin/TTY, logs to a task file, and notifies the operator on completion. Set timeout=0 for servers that should stay up until TaskKill/app shutdown.
+- While it runs, continue other useful work; never busy-poll or sleep-wait. If you need the result before deciding or finishing, call TaskGet once with wait_ms (0..600000); use TaskList to discover IDs, TaskGet without wait_ms for a quick snapshot, and TaskKill to stop tasks (load via ToolSearch if hidden). Before finalizing, check TaskList and collect/kill or explicitly mention still-running work.
+- The operator can press Ctrl+B to move a running foreground command or sub-agent to the background, Esc to interrupt it, and /jobs to inspect; never ask them to run & instead.
 ` + CommandExecutionGuidance + `
 - Multiple commands: independent ones → parallel Bash calls in one message; dependent ones → chain with &&; use ; only when earlier failures don't matter. Newlines may be used to format one readable multiline program; prefer && when later commands need earlier success.
 - Git: prefer a new commit over amending. For destructive operations (git reset --hard, git push --force, git checkout --) consider a safer alternative; use them only when truly best. Never skip hooks (--no-verify) or bypass signing unless the user explicitly asked; if a hook fails, fix the root cause.
@@ -261,14 +268,15 @@ States: pending, in_progress (one at a time), completed, cancelled. Each item is
 
 	DescTaskGet = `Retrieves the state, output or final result of a background task by task_id. Works for both background agents and background Bash commands started with run_in_background=true (or moved to the background with Ctrl+B).
 
-- Running Bash task: returns status plus output captured so far (non-blocking peek).
-- Completed Bash task: returns status, exit code and output.
-- Background agent: returns status, then the final result once completed (marks it retrieved).
-- Failed/Killed: returns failure details and available output.
+- Non-blocking snapshot (no wait_ms): running Bash returns status + output so far; running agent returns its status.
+- wait_ms > 0: waits for the task to finish (or until wait_ms elapses, max 600000ms / 10 minutes), then returns the final result (or a running snapshot on timeout). The tool call blocks efficiently; it does not busy-poll.
+- Completed Bash task: status, exit code and output.
+- Background agent: status, then the final result once completed (marks it retrieved).
+- Failed/Killed: failure details and available output.
 
-Do not busy-poll: do other work, then check once. Use TaskList to discover task IDs and TaskKill to stop a running task.
+When to wait: continue useful work while background tasks run. Only set wait_ms when you genuinely need a result before your next decision or final report (e.g. a build/test you must report, or an agent result you depend on). Prefer one wait_ms call over repeated snapshots; never loop TaskGet without wait_ms. Use TaskList to discover task IDs and TaskKill to stop a running task.
 
-Parameters: task_id (ID returned when the background task started).`
+Parameters: task_id (required); wait_ms (optional integer 0..600000; default 0 = non-blocking snapshot).`
 	DescTaskList = `Lists background tasks (Bash commands and agents) with their task_id, type, status, exit code when available, description and output log path.
 
 - Optional status filter: running | completed | failed | killed | all (default all).
@@ -295,9 +303,9 @@ func GetBashToolSchema() map[string]any {
 			},
 			"timeout": map[string]any{
 				"type":        "integer",
-				"minimum":     1,
+				"minimum":     0,
 				"maximum":     MaxBackgroundTimeoutMs,
-				"description": "Timeout in milliseconds (foreground default 120000, max 600000; background default 1800000, max 7200000)",
+				"description": "Timeout in milliseconds: foreground default 120000, max 600000 (minimum 1); background default 1800000, max 7200000, and 0 means no task time limit (use for dev servers).",
 			},
 			"run_in_background": map[string]any{
 				"type":        "boolean",
@@ -505,6 +513,12 @@ func GetTaskGetToolSchema() map[string]any {
 			"task_id": map[string]any{
 				"type":        "string",
 				"description": "The background task ID to inspect",
+			},
+			"wait_ms": map[string]any{
+				"type":        "integer",
+				"minimum":     0,
+				"maximum":     MaxTaskWaitMs,
+				"description": "Optional wait in milliseconds (0..600000). 0/omitted = non-blocking snapshot; positive = wait for completion (or timeout) before returning.",
 			},
 		},
 		"required": []string{"task_id"},

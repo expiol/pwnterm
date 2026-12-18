@@ -99,8 +99,14 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	if input.RunInBackground {
 		defaultTimeout, maxTimeout = constants.DefaultBackgroundTimeoutMs, constants.MaxBackgroundTimeoutMs
 	}
-	timeout, err := commandTimeoutMillisecondsFor(input.Timeout, defaultTimeout, maxTimeout)
+	timeout, err := commandTimeoutMillisecondsFor(input.Timeout, defaultTimeout, maxTimeout, input.RunInBackground)
 	if err != nil {
+		if input.RunInBackground {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("timeout must be 0 (no limit) or between 1 and %d milliseconds", maxTimeout),
+				ToolUseID: toolUseID,
+			}, nil
+		}
 		return &types.ToolResult{
 			Error:     err,
 			ToolUseID: toolUseID,
@@ -153,7 +159,7 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	}
 
 	if input.RunInBackground {
-		res := t.launchBackgroundProcess(proc, desc, input.Command, dir, toolUseID, time.Duration(timeout)*time.Millisecond)
+		res := t.launchBackgroundProcess(proc, desc, input.Command, dir, toolUseID, time.Duration(timeout)*time.Millisecond, false)
 		return res, nil
 	}
 
@@ -239,7 +245,7 @@ func startBashProcess(cmd *exec.Cmd, capture *commandOutputCapture) (*bashProces
 
 // launchBackgroundProcess registers an already-started process as a managed
 // LocalShell task and returns immediately with its task ID.
-func (t *BashTool) launchBackgroundProcess(proc *bashProcess, desc, command, dir, toolUseID string, timeout time.Duration) *types.ToolResult {
+func (t *BashTool) launchBackgroundProcess(proc *bashProcess, desc, command, dir, toolUseID string, timeout time.Duration, operatorDetached bool) *types.ToolResult {
 	task, err := t.manager.SpawnLocalShell(t.backgroundContext(), command, dir, desc, true)
 	if err != nil {
 		killCommandProcessTree(proc.cmd)
@@ -261,19 +267,23 @@ func (t *BashTool) launchBackgroundProcess(proc *bashProcess, desc, command, dir
 		_ = t.manager.KillTask(task.ID)
 		return &types.ToolResult{Error: fmt.Errorf("failed to attach task output log: %w", err), ToolUseID: toolUseID}
 	}
-	return t.startManagedShell(proc, task, timeout, toolUseID)
+	return t.startManagedShell(proc, task, timeout, toolUseID, operatorDetached)
 }
 
 func (t *BashTool) detachToBackground(proc *bashProcess, capture *commandOutputCapture, desc, command, dir, toolUseID string) *types.ToolResult {
-	return t.launchBackgroundProcess(proc, desc, command, dir, toolUseID, time.Duration(constants.DefaultBackgroundTimeoutMs)*time.Millisecond)
+	return t.launchBackgroundProcess(proc, desc, command, dir, toolUseID, time.Duration(constants.DefaultBackgroundTimeoutMs)*time.Millisecond, true)
 }
 
 // startManagedShell starts the task-manager watcher for an already-running
 // process. When the process finishes, the executor records its exit code; a
 // terminal notification is emitted by Manager.StartShellExecution.
-func (t *BashTool) startManagedShell(proc *bashProcess, task *tasks.LocalShellTaskState, timeout time.Duration, toolUseID string) *types.ToolResult {
+func (t *BashTool) startManagedShell(proc *bashProcess, task *tasks.LocalShellTaskState, timeout time.Duration, toolUseID string, operatorDetached bool) *types.ToolResult {
 	baseCtx, cancelEpoch := withSubprocessEpoch(t.backgroundContext())
-	runCtx, cancelTimeout := context.WithTimeout(baseCtx, timeout)
+	runCtx := baseCtx
+	cancelTimeout := func() {}
+	if timeout > 0 {
+		runCtx, cancelTimeout = context.WithTimeout(baseCtx, timeout)
+	}
 	handler := func(execCtx context.Context, _ *tasks.LocalShellTaskState) (*int, error) {
 		defer proc.capture.Close()
 		defer cancelTimeout()
@@ -310,9 +320,17 @@ func (t *BashTool) startManagedShell(proc *bashProcess, task *tasks.LocalShellTa
 		_ = t.manager.KillTask(task.ID)
 		return &types.ToolResult{Error: fmt.Errorf("failed to start background task: %w", err), ToolUseID: toolUseID}
 	}
+	lead := "Command running in background."
+	if operatorDetached {
+		lead = "The operator moved this running command to the background with Ctrl+B (it kept running; it was not restarted)."
+	}
+	timeoutNote := "no task time limit (timeout=0); kill it with TaskKill when done"
+	if timeout > 0 {
+		timeoutNote = fmt.Sprintf("task time limit %s", timeout)
+	}
 	return &types.ToolResult{
-		Output: fmt.Sprintf("Command running in background.\nTask ID: %s\nDescription: %s\nOutput log: %s\nContinue useful work; do not busy-poll. Use TaskGet to check status/output (load via ToolSearch if not resident), TaskList to enumerate tasks, and TaskKill to stop it. The operator can run /jobs; Ctrl+B backgrounds a foreground command and Esc interrupts it.",
-			task.ID, task.Description, tasks.GetTaskOutputPath(task.ID)),
+		Output: fmt.Sprintf("%s\nTask ID: %s\nDescription: %s\nOutput log: %s\nTime limit: %s\nContinue useful work; do not busy-poll or sleep-wait. Check status/output with TaskGet (load via ToolSearch if not resident); set wait_ms only if you need the result before proceeding, up to 600000ms. Use TaskList to enumerate tasks and TaskKill to stop it. The operator can run /jobs; Ctrl+B backgrounds a foreground command and Esc interrupts it.",
+			lead, task.ID, task.Description, tasks.GetTaskOutputPath(task.ID), timeoutNote),
 		ToolUseID: toolUseID,
 	}
 }
