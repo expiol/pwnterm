@@ -294,22 +294,13 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 	}
 	if s.autoOnboard && s.app.NeedsSetup() {
 		s.autoOnboard = false
-		for step := 0; step < 3 && s.app.NeedsSetup(); step++ {
-			selected, picked := s.pickPageWithSpec(s.app.onboardingPickerSpec())
-			if !picked || selected == "" {
-				if step == 0 {
-					fmt.Fprintln(s.out, s.u.gray("Setup skipped — type /model anytime to connect a model."))
-				}
-				break
-			}
+		if selected, picked := s.pickPageWithSpec(s.app.onboardingPickerSpec()); picked && selected != "" {
 			if s.executeLine(selected) {
 				s.shutdown()
 				return nil
 			}
-			// If the operator configured /proxy first, re-open onboarding so they can pick a model next.
-			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(selected)), "/proxy") {
-				break
-			}
+		} else {
+			fmt.Fprintln(s.out, s.u.gray("Setup skipped — type /model anytime to connect a model."))
 		}
 	}
 	s.render()
@@ -801,21 +792,16 @@ func (s *tuiSession) startTurn(prompt string) {
 		s.printAbove(func() {
 			fmt.Fprintln(s.out, s.u.yellow("⚠ No model connected yet — select a model to continue:"))
 		})
-		for step := 0; step < 3 && s.app.NeedsSetup(); step++ {
-			selected, picked := s.pickPageWithSpec(s.app.onboardingPickerSpec())
-			if !picked || selected == "" {
-				s.printAbove(func() {
-					fmt.Fprintln(s.out, s.u.gray("Canceled — type /model when ready to connect."))
-				})
-				return
-			}
-			if s.executeLine(selected) {
-				s.shutdown()
-				return
-			}
-			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(selected)), "/proxy") {
-				break
-			}
+		selected, picked := s.pickPageWithSpec(s.app.onboardingPickerSpec())
+		if !picked || selected == "" {
+			s.printAbove(func() {
+				fmt.Fprintln(s.out, s.u.gray("Canceled — type /model when ready to connect."))
+			})
+			return
+		}
+		if s.executeLine(selected) {
+			s.shutdown()
+			return
 		}
 		if s.app.NeedsSetup() {
 			return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -265,6 +266,9 @@ func runtimeRequestMutates(req tools.RuntimeConfigRequest) bool {
 		if p == "status" || (p == "" && strings.TrimSpace(req.ProxyURL) == "" && req.ProxyIncludeLLM == nil) {
 			return false
 		}
+		if p == "probe" && isLoopbackProxyCandidate(req.ProxyURL) {
+			return false
+		}
 		return true
 	case "notify":
 		n := strings.ToLower(strings.TrimSpace(req.NotifyAction))
@@ -277,6 +281,26 @@ func runtimeRequestMutates(req tools.RuntimeConfigRequest) bool {
 	default:
 		return true
 	}
+}
+
+func isLoopbackProxyCandidate(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if !strings.Contains(s, "://") {
+		s = "socks5h://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func engagementPolicyDetail(req tools.EngagementConfigRequest) string {

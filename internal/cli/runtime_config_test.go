@@ -309,7 +309,7 @@ func TestPinnedProxySessionMemoryAndDisconnectWipe(t *testing.T) {
 	}
 }
 
-func TestHasExternalScopeTargetAndModelPickerProxyRow(t *testing.T) {
+func TestAgentDrivenProxyProbeAndCleanModelPicker(t *testing.T) {
 	if hasExternalScopeTarget([]string{"localhost:8080", "127.0.0.1:9000", "192.168.1.10", "10.0.0.0/8", "api.acme.test", "app.local"}) {
 		t.Fatal("local/private/test scope targets should not be classified as external")
 	}
@@ -327,27 +327,62 @@ func TestHasExternalScopeTargetAndModelPickerProxyRow(t *testing.T) {
 		RetryBaseMs:     -1,
 		RetryMaxDelayMs: -1,
 		ProviderRetries: -1,
-	}, "2.0.1")
+	}, "2.0.2")
 	if err := app.Initialize(); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	defer app.Shutdown()
 
+	// /model onboarding picker stays minimal (no manual /proxy clutter row), while keeping model context badges.
 	spec := app.onboardingPickerSpec()
-	foundProxy := false
 	foundCtxBadge := false
 	for _, item := range spec.Items {
 		if item.Execute == "/proxy" {
-			foundProxy = true
+			t.Fatalf("onboarding picker should not expose manual /proxy row; proxy is agent-driven via pwnterm-settings")
 		}
 		if item.Value == "deepseek/deepseek-flash" && strings.Contains(item.Detail, "1M ctx") {
 			foundCtxBadge = true
 		}
 	}
-	if !foundProxy {
-		t.Fatalf("onboarding picker missing /proxy configuration row: %+v", spec.Items)
-	}
 	if !foundCtxBadge {
 		t.Fatalf("onboarding picker missing 1M ctx badge on deepseek-flash")
+	}
+
+	// Agent pre-flight probe auto-detects bare host:port SOCKS5 listener without mutating pinned state.
+	socksLn := startMinimalSOCKS5(t, "127.0.0.1:9")
+	defer socksLn.Close()
+	probeReq := tools.RuntimeConfigRequest{
+		Action:      "proxy",
+		ProxyAction: "probe",
+		ProxyURL:    socksLn.Addr().String(),
+	}
+	if runtimeRequestMutates(probeReq) {
+		t.Fatal("loopback proxy probe should be classified as non-mutating")
+	}
+	if !runtimeRequestMutates(tools.RuntimeConfigRequest{Action: "proxy", ProxyAction: "probe", ProxyURL: "socks5://203.0.113.9:1080"}) {
+		t.Fatal("external proxy probe should require confirmation")
+	}
+	probeOut, err := app.ConfigureRuntime(context.Background(), probeReq, app.canUseTool)
+	if err != nil {
+		t.Fatalf("ConfigureRuntime probe: %v", err)
+	}
+	if !strings.Contains(probeOut, "Proxy probe OK:") || !strings.Contains(probeOut, "socks5h") {
+		t.Fatalf("unexpected probe output:\n%s", probeOut)
+	}
+	if app.EgressGateway().UpstreamStatus().Enabled {
+		t.Fatal("probe must not pin or mutate active upstream proxy")
+	}
+
+	// Setting bare host:port auto-resolves protocol and pins cleanly.
+	setOut, err := app.ConfigureRuntime(context.Background(), tools.RuntimeConfigRequest{
+		Action:      "proxy",
+		ProxyAction: "set",
+		ProxyURL:    socksLn.Addr().String(),
+	}, app.canUseTool)
+	if err != nil {
+		t.Fatalf("ConfigureRuntime set bare host:port: %v", err)
+	}
+	if !strings.Contains(setOut, "Hard-pinned outbound egress proxy active") || !app.EgressGateway().UpstreamStatus().Enabled {
+		t.Fatalf("expected pinned proxy active, got:\n%s", setOut)
 	}
 }

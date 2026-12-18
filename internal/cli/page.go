@@ -488,32 +488,10 @@ func (a *App) modelPickerItems(includeBareCurrent bool) []pickerItem {
 			false,
 		)
 	}
-	addProxyRow := func() {
-		proxyDetail := "[proxy] direct egress · pin SOCKS5/HTTP proxy for Model API & tools (fail-closed)"
-		if a.egressGateway != nil {
-			if st := a.egressGateway.UpstreamStatus(); st.Locked {
-				proxyDetail = "[proxy] 🔒 LOCKED (" + st.URL + " — " + st.LockReason + ") · reconnect or clear"
-			} else if st.Enabled {
-				scopeTag := "tools only"
-				if st.IncludeLLM {
-					scopeTag = "Model API + tools"
-				}
-				proxyDetail = fmt.Sprintf("[proxy] 🛡 pinned -> %s (%s, fail-closed)", st.URL, scopeTag)
-			}
-		}
-		add(
-			"proxy",
-			"⇄ Configure proxy (Model API & fail-closed tool egress)…",
-			proxyDetail,
-			"/proxy",
-			false,
-		)
-	}
 	if !unconfigured {
-		// 2b. Dedicated action rows right after current models & saved profiles so
-		// adding another custom gateway or configuring proxy routing is always in view.
+		// 2b. Dedicated action row right after current models & saved profiles so
+		// adding another custom gateway (OneAPI, NewAPI, LiteLLM, vLLM) is always in view.
 		addCustomGatewayRow()
-		addProxyRow()
 	}
 
 	// 3. Cross-provider catalog models (<provider>/<model>). Selecting an
@@ -547,14 +525,12 @@ func (a *App) modelPickerItems(includeBareCurrent bool) []pickerItem {
 			add(val, val, badge, "/model "+val, isActive)
 			if isRecommendedFirst {
 				// Keep ★ recommended at row 1 (default Enter selection on first run)
-				// and place + Add custom gateway… and ⇄ Configure proxy… right below it.
+				// and place + Add custom model / API gateway… immediately at row 2.
 				addCustomGatewayRow()
-				addProxyRow()
 			}
 		}
 	}
 	addCustomGatewayRow()
-	addProxyRow()
 
 	return items
 }
@@ -572,20 +548,12 @@ func (a *App) modelPickerSpec() pickerSpec {
 		subtitle = "Status    not connected — pick any model below to configure API key & start"
 	}
 	ctxLine := fmt.Sprintf("Context   %s tokens (%s)", contextbudget.FormatTokens(a.effective.ContextWindow), a.effective.ContextWindowSource)
-	proxyLine := "Proxy     direct (select '⇄ Configure proxy…' below or /proxy for SOCKS5/HTTP)"
-	if a.egressGateway != nil {
-		if st := a.egressGateway.UpstreamStatus(); st.Locked {
-			proxyLine = "Proxy     🔒 LOCKED (" + st.URL + " — " + st.LockReason + ")"
-		} else if st.Enabled {
-			proxyLine = fmt.Sprintf("Proxy     🛡 pinned -> %s (include_llm=%v, fail-closed)", st.URL, st.IncludeLLM)
-		}
-	}
 	return pickerSpec{
 		Title:    "Model picker",
 		Subtitle: subtitle,
 		Context: []string{
-			"Endpoint  " + endpoint + "  ·  Profile " + profileText + "  ·  " + ctxLine,
-			proxyLine,
+			"Endpoint  " + endpoint + "  ·  Profile " + profileText,
+			ctxLine,
 			"Scope     model, provider, API key & saved profiles (type provider or model to filter)",
 		},
 		Items:       a.modelPickerItems(true),
@@ -598,18 +566,12 @@ func (a *App) modelPickerSpec() pickerSpec {
 
 func (a *App) onboardingPickerSpec() pickerSpec {
 	cfgFile := storage.Current().CLIConfigFile
-	proxyHint := "Proxy: direct (pick '⇄ Configure proxy…' first if your Model API needs SOCKS5/HTTP)"
-	if a.egressGateway != nil {
-		if st := a.egressGateway.UpstreamStatus(); st.Enabled {
-			proxyHint = fmt.Sprintf("Proxy: 🛡 pinned -> %s (include_llm=%v)", st.URL, st.IncludeLLM)
-		}
-	}
 	return pickerSpec{
 		Title:    "Welcome to PwnTerm — Connect a Model",
 		Subtitle: "Pick a model to get started · Enter to connect · Esc to skip for now",
 		Context: []string{
 			"Credentials save locally to " + cfgFile + " (mode 0600)",
-			proxyHint,
+			"Tip: type 'deepseek', 'claude', 'gpt', 'ollama' or 'custom' to filter; use /model anytime later",
 		},
 		Items:       a.modelPickerItems(false),
 		EmptyText:   "No providers matched; type 'custom' for a custom OpenAI/Anthropic endpoint.",

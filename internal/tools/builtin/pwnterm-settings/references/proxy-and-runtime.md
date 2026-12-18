@@ -6,7 +6,24 @@ Use `configure_runtime` to inspect (`{"action":"status"}`) or change runtime set
 
 ## 1. Hard-Pinned Outbound Proxy & Fail-Closed Kill-Switch
 
-When an engagement requires traffic to exit through a specific SOCKS5/HTTP jumpbox, VPN proxy, or Burp/mitmproxy listener:
+When the operator asks in natural language to configure or switch an outbound proxy (SOCKS5/HTTP jumpbox, Clash/Mihomo, VPN proxy, or Burp/Caido listener), follow this 3-step agent workflow:
+
+1. **Pre-flight connectivity probe (`proxy_action="probe"`)** — always probe first before pinning. `probe` checks TCP/TLS/SOCKS5 handshake latency, auto-detects `socks5h://` vs `http://` when the operator gave a bare `host:port`, and verifies whether the active Model API host is reachable through the proxy:
+
+```json
+{
+  "action": "proxy",
+  "proxy_action": "probe",
+  "proxy_url": "socks5h://127.0.0.1:7890"
+}
+```
+
+2. **Clarify routing scope if unspecified** — if the probe succeeds and the operator did not specify whether Model API requests should also use the proxy, report the probe latency and ask concisely (via `AskUserQuestion` or one short question):
+   - **Tools & testing traffic only (`proxy_include_llm=false`, recommended default)**: all recon/exploit tools, `http_request`, replay matrix, `Bash`, PTY sessions, and stdio MCP exit strictly via the proxy (with fail-closed kill-switch), while the Model API stays direct.
+   - **Tools + Model API (`proxy_include_llm=true`)**: routes LLM provider API traffic through the proxy as well so all outbound IPs match (only offer when probe reported Model API `REACHABLE`; if `UNREACHABLE`, warn the operator and keep `proxy_include_llm=false`).
+   - Optionally ask whether to keep it **session-only in memory** (`proxy_save=false`, default) or **save across restarts** (`proxy_save=true`). If the operator already stated their preference, skip asking and proceed directly to step 3.
+
+3. **Pin the proxy (`proxy_action="set"`)**:
 
 ```json
 {
@@ -18,7 +35,7 @@ When an engagement requires traffic to exit through a specific SOCKS5/HTTP jumpb
 }
 ```
 
-- **`proxy_action`**: `status` | `set` | `reconnect` | `clear` | `toggle_llm`.
+- **`proxy_action`**: `status` | `probe` | `set` | `reconnect` | `clear` | `toggle_llm`.
 - **Supported URL schemes**: `socks5://`, `socks5h://` (recommended — remote DNS through the tunnel), `http://`, `https://`.
 - **Routing**: `http_request`, `traffic_replay_matrix`, `WebFetch`, `Bash` subprocesses, `session_open`/`session_exec` shells and stdio MCP servers use the local Egress Scope Gateway → pinned upstream proxy.
 - **`proxy_include_llm`**: defaults `false` (only testing/tool egress is proxied). Set `true` to also send model provider requests through the pinned proxy.
@@ -179,4 +196,4 @@ MCP servers are configured by editing `~/.pwnterm/mcp.json` (or the file named b
 
 ## 5. Model & Provider Credentials (`/model`)
 
-Switching providers, API keys, models or custom gateways is handled by the operator via `/model` in the TUI (which also includes a `⇄ Configure proxy…` row and accepts `--proxy <url> [--proxy-llm]`) or `pwnterm config set --profile <name> --provider ... --model ... [--api-key ...] [--base-url ...] [--proxy <url> --proxy-llm]`, so raw keys stay out of chat. API keys live in `~/.pwnterm/config.json` (mode 0600) and are masked by `pwnterm config show` / `pwnterm config profiles`. Model provider credentials and profile selection stay outside `configure_runtime` (as does MCP server configuration), while outbound proxy pinning and `proxy_include_llm` can be updated anytime via `configure_runtime` (`action="proxy"`).
+Switching providers, API keys, models or custom gateways is handled by the operator via `/model` in the TUI or `pwnterm config set --profile <name> --provider ... --model ... [--api-key ...] [--base-url ...]`, so raw keys stay out of chat. API keys live in `~/.pwnterm/config.json` (mode 0600) and are masked by `pwnterm config show` / `pwnterm config profiles`. Model provider credentials and profile selection stay outside `configure_runtime` (as does MCP server configuration); all proxy pinning and `proxy_include_llm` routing are configured directly by the agent via `configure_runtime` (`action="proxy"`).

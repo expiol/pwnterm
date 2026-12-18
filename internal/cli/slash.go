@@ -651,8 +651,6 @@ func (a *App) providerCommand(args []string) string {
 		promptStyle string
 		fallbacks   string
 		protocol    string
-		proxyURL    string
-		proxyLLM    = true
 	)
 	for rest := args; len(rest) > 0; {
 		arg := rest[0]
@@ -662,7 +660,7 @@ func (a *App) providerCommand(args []string) string {
 				rawID = arg
 				continue
 			}
-			return "unexpected argument: " + arg + "\nusage: /model <provider>[/<model>] [--api-key KEY] [--base-url URL] [--model ID] [--profile NAME] [--prompt-style auto|aggressive|relaxed|guarded] [--fallbacks a,b] [--protocol openai|anthropic] [--proxy URL] [--proxy-llm]"
+			return "unexpected argument: " + arg + "\nusage: /model <provider>[/<model>] [--api-key KEY] [--base-url URL] [--model ID] [--profile NAME] [--prompt-style auto|aggressive|relaxed|guarded] [--fallbacks a,b] [--protocol openai|anthropic]"
 		}
 		name := strings.TrimPrefix(arg, "--")
 		value := ""
@@ -671,17 +669,6 @@ func (a *App) providerCommand(args []string) string {
 			name, value, hasValue = k, v, true
 		}
 		if name == "yes" || name == "y" {
-			continue
-		}
-		if name == "proxy-llm" || name == "include-llm" {
-			proxyLLM = true
-			if hasValue && (strings.EqualFold(value, "false") || value == "0" || strings.EqualFold(value, "no")) {
-				proxyLLM = false
-			}
-			continue
-		}
-		if name == "no-proxy-llm" {
-			proxyLLM = false
 			continue
 		}
 		if !hasValue {
@@ -706,22 +693,8 @@ func (a *App) providerCommand(args []string) string {
 			fallbacks = value
 		case "protocol":
 			protocol = value
-		case "proxy":
-			proxyURL = strings.TrimSpace(value)
 		default:
 			return "unknown flag: --" + name
-		}
-	}
-	if proxyURL != "" {
-		proxyArgs := []string{proxyURL}
-		if proxyLLM {
-			proxyArgs = append(proxyArgs, "--include-llm")
-		} else {
-			proxyArgs = append(proxyArgs, "--no-llm")
-		}
-		proxyOut := a.proxyCommand(proxyArgs)
-		if strings.HasPrefix(proxyOut, "✗") || strings.HasPrefix(proxyOut, "usage:") {
-			return proxyOut
 		}
 	}
 	if strings.TrimSpace(rawID) == "" {
@@ -911,11 +884,6 @@ func (a *App) providerCommand(args []string) string {
 	fmt.Fprintf(&b, "  endpoint : %s\n", baseURL)
 	fmt.Fprintf(&b, "  prompt   : %s (%s)\n", a.style, a.styleWhy)
 	fmt.Fprintf(&b, "  API key  : %s\n", settings.MaskKey(apiKey))
-	if a.egressGateway != nil {
-		if st := a.egressGateway.UpstreamStatus(); st.Enabled {
-			fmt.Fprintf(&b, "  proxy    : %s (include_llm=%v, fail-closed)\n", st.URL, st.IncludeLLM)
-		}
-	}
 	if len(fallbackProfiles) > 0 {
 		fmt.Fprintf(&b, "  fallbacks: %s\n", strings.Join(fallbackProfiles, ", "))
 	}
