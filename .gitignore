@@ -7,6 +7,7 @@
 *.dll
 *.so
 *.dylib
+*.tsbuildinfo
 /pwnterm
 /pwnterm-test
 /cli

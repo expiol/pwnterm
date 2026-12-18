@@ -5,27 +5,267 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (stable SemVer MAJOR.MINOR.PATCH, e.g. 1.2.0 or v1.2.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Run validation and builds only; skip GitHub release, npm and Homebrew publishing"
+        required: false
+        default: false
+        type: boolean
 
+# Least privilege by default. Only the publish job opts into contents: write.
 permissions:
-  contents: write
+  contents: read
+
+# Serialize releases per version; never cancel an in-flight release.
+# Tag pushes key on ref_name (vX.Y.Z); workflow_dispatch normalizes the
+# explicit version input to vX.Y.Z so both entry points share one queue.
+concurrency:
+  group: "release-${{ github.event_name == 'workflow_dispatch' && (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) || github.ref_name }}"
+  cancel-in-progress: false
 
 jobs:
-  test:
-    name: Pre-release tests
+  resolve:
+    name: Resolve and validate version
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+      target_commitish: ${{ steps.resolve.outputs.target_commitish }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+        with:
+          # Full history/tags are needed to compare a manually dispatched
+          # version against an existing vX.Y.Z tag (see below).
+          fetch-depth: 0
+
+      - name: Validate release version
+        id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          # Stable SemVer releases only: the npm, Homebrew and "latest"
+          # GitHub release steps assume a stable MAJOR.MINOR.PATCH version.
+          # Prerelease/build suffixes and branch/ref names are rejected.
+          version_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          tag_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+          normalized=""
+          tag=""
+          target_commitish=""
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            raw="${INPUT_VERSION:-}"
+            if [ -z "$raw" ]; then
+              echo "::error::workflow_dispatch requires the 'version' input (e.g. 1.2.0)."
+              exit 1
+            fi
+            if [[ "$raw" =~ [[:space:]] ]]; then
+              echo "::error::Version '${raw}' contains whitespace; pass a plain SemVer version such as 1.2.0 or v1.2.0."
+              exit 1
+            fi
+            if [[ "$raw" == refs/* || "$raw" == */* ]]; then
+              echo "::error::Version '${raw}' looks like a branch or ref name; pass a SemVer version such as 1.2.0 or v1.2.0."
+              exit 1
+            fi
+            # Allow an optional leading "v" and normalize it away.
+            normalized="${raw#v}"
+            if ! [[ "$normalized" =~ $version_re ]]; then
+              echo "::error::Invalid version '${raw}'. Pass a stable SemVer version such as 1.2.0 or v1.2.0; branch names and prerelease/build suffixes are rejected."
+              exit 1
+            fi
+            if [ "${REF_TYPE}" = "branch" ] && { [ "$raw" = "${REF_NAME}" ] || [ "$normalized" = "${REF_NAME#v}" ]; }; then
+              echo "::error::Version '${raw}' matches the dispatched branch '${REF_NAME}'. Pass an explicit release version, not the branch name."
+              exit 1
+            fi
+            tag="v${normalized}"
+            head_sha="$(git rev-parse HEAD)"
+            # Publish the release against the exact dispatched commit. The tag
+            # is created there when it does not exist yet (instead of on the
+            # repository's default branch).
+            target_commitish="${head_sha}"
+            # A manual dispatch builds the selected branch/commit and may
+            # create the tag there (target_commitish in the publish job). If
+            # the tag already exists it must point at the same commit.
+            if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+              tag_sha="$(git rev-parse "refs/tags/${tag}^{commit}")"
+              if [ "$tag_sha" != "$head_sha" ]; then
+                echo "::error::Tag ${tag} already exists at ${tag_sha}, but this dispatch is building ${head_sha}. Run from the tagged commit or choose a new version."
+                exit 1
+              fi
+            fi
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            if [ "${REF_TYPE}" != "tag" ]; then
+              echo "::error::Release pushes must be v* tags; got ref type '${REF_TYPE}'."
+              exit 1
+            fi
+            raw="${REF_NAME:-}"
+            if ! [[ "$raw" =~ $tag_re ]]; then
+              echo "::error::Release tag '${raw}' is not a valid vMAJOR.MINOR.PATCH tag (e.g. v1.2.0)."
+              exit 1
+            fi
+            normalized="${raw#v}"
+            tag="v${normalized}"
+            head_sha="$(git rev-parse HEAD)"
+            tag_sha="$(git rev-parse "refs/tags/${tag}^{commit}")"
+            if [ "$tag_sha" != "$head_sha" ]; then
+              echo "::error::Checked-out commit ${head_sha} does not match tag ${tag} (${tag_sha})."
+              exit 1
+            fi
+          else
+            echo "::error::Unsupported event '${EVENT_NAME}'; releases run only on v* tag pushes and workflow_dispatch."
+            exit 1
+          fi
+
+          # Keep the built binary and the rest of the source tree in sync:
+          # main.version is overridden with -X, but other code paths (for
+          # example the update user agent and remote hub deploy) read
+          # constants.Version directly, so it must match the release version.
+          source_version="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*$/\1/p' internal/constants/product.go 2>/dev/null | head -n 1 || true)"
+          if [ -z "$source_version" ]; then
+            echo "::error::Could not read Version from internal/constants/product.go."
+            exit 1
+          fi
+          if [ "$source_version" != "$normalized" ]; then
+            echo "::error::Release version ${normalized} does not match internal/constants/product.go Version '${source_version}'. Bump the version files (constants, npm, web-ui) before tagging or dispatching a release."
+            exit 1
+          fi
+
+          dry_run="false"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
+            dry_run="true"
+          fi
+
+          echo "Resolved release version: ${normalized} (tag ${tag}, dry_run=${dry_run})"
+          {
+            echo "version=${normalized}"
+            echo "tag=${tag}"
+            echo "dry_run=${dry_run}"
+            echo "target_commitish=${target_commitish}"
+          } >> "${GITHUB_OUTPUT:?GITHUB_OUTPUT is not set}"
+
+  test:
+    name: Test gate (fmt, vet, test)
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GO_PACKAGES: ./cmd/... ./internal/...
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
           go-version: "1.26.5"
           cache: true
-      - name: Run Go test suite
-        run: go test ./cmd/... ./internal/... -count=1
+
+      - name: Verify formatting
+        run: |
+          out=$(gofmt -l internal cmd)
+          if [ -n "$out" ]; then
+            echo "The following files are not gofmt-clean:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet $GO_PACKAGES
+
+      - name: Go test suite
+        run: go test $GO_PACKAGES -count=1
+
+  race:
+    name: Race test gate
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GO_PACKAGES: ./cmd/... ./internal/...
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.5"
+          cache: true
+
+      - name: Go test suite (race)
+        run: go test $GO_PACKAGES -count=1 -race
+
+  lint:
+    name: Lint gate
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GO_PACKAGES: ./cmd/... ./internal/...
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.5"
+          cache: true
+
+      - name: Install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
+
+      - name: golangci-lint
+        run: |
+          lint_bin="$(go env GOPATH)/bin/golangci-lint"
+          "$lint_bin" run $GO_PACKAGES
+
+  web-ui:
+    name: Web UI gate (typecheck, tests, build)
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: web-ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web-ui/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
 
   release:
-    name: Build and publish release
-    needs: test
+    name: Build release binaries
+    needs: [resolve, test, race, lint, web-ui]
     runs-on: ubuntu-latest
+    # The version comes from the resolve job for both tag pushes and
+    # workflow_dispatch; never from a branch name or GITHUB_REF_NAME.
+    env:
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -58,7 +298,7 @@ jobs:
           out="dist/pwnterm-${{ matrix.goos }}-${{ matrix.goarch }}${ext}"
           mkdir -p dist
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
-            go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" -o "$out" ./cmd/pwnterm
+            go build -trimpath -ldflags "-s -w -X main.version=${RELEASE_VERSION}" -o "$out" ./cmd/pwnterm
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -67,20 +307,29 @@ jobs:
           path: dist/*
 
   publish:
-    name: Publish GitHub release
-    needs: release
+    name: Package assets and publish GitHub release
+    needs: [resolve, release]
     runs-on: ubuntu-latest
+    # The only job allowed to write repository contents (GitHub release/tag).
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+      RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: web-ui/package-lock.json
+
       - name: Build on-demand Web UI bundle
         shell: bash
         run: |
@@ -89,14 +338,32 @@ jobs:
           npm --prefix web-ui run build
           mkdir -p dist
           tar -czf dist/pwnterm-web-ui.tar.gz -C web-ui/dist .
+
       - name: Generate checksums
         run: |
+          set -euo pipefail
           cd dist
           shasum -a 256 pwnterm-* > checksums.txt
           cat checksums.txt
+
+      - name: Upload dry-run release assets
+        if: ${{ needs.resolve.outputs.dry_run == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-release-assets
+          path: |
+            dist/pwnterm-web-ui.tar.gz
+            dist/checksums.txt
+
       - name: Create or update release
+        if: ${{ needs.resolve.outputs.dry_run != 'true' }}
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.resolve.outputs.tag }}
+          # Empty for tag pushes (the tag already exists at the checked-out
+          # commit). For manual dispatch this is the dispatched commit SHA, so
+          # a new tag is created there rather than on the default branch.
+          target_commitish: ${{ needs.resolve.outputs.target_commitish }}
           generate_release_notes: true
           make_latest: true
           files: |
@@ -105,12 +372,16 @@ jobs:
 
   brew-tap:
     name: Update Homebrew tap formula
-    needs: publish
+    needs: [resolve, publish]
+    if: ${{ needs.resolve.outputs.dry_run != 'true' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+      RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+
       - name: Render and push formula
         shell: bash
         run: |
@@ -119,9 +390,9 @@ jobs:
             echo "::warning title=Homebrew tap skipped::HOMEBREW_TAP_TOKEN not configured; run scripts/render-brew-formula.sh and push to expiol/homebrew-tap manually, or add the secret."
             exit 0
           fi
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_VERSION}"
           mkdir -p dist
-          curl -fsSL "https://github.com/expiol/pwnterm/releases/download/v${version}/checksums.txt" -o dist/checksums.txt
+          curl -fsSL "https://github.com/expiol/pwnterm/releases/download/${RELEASE_TAG}/checksums.txt" -o dist/checksums.txt
           mkdir -p /tmp/tap/Formula
           bash scripts/render-brew-formula.sh "$version" dist/checksums.txt > /tmp/tap/Formula/pwnterm.rb
           git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/expiol/homebrew-tap.git" /tmp/homebrew-tap
@@ -140,15 +411,19 @@ jobs:
 
   npm-publish:
     name: Publish npm package
-    needs: publish
+    needs: [resolve, publish]
+    if: ${{ needs.resolve.outputs.dry_run != 'true' && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
+
       - name: Publish pwnterm to npm
         shell: bash
         run: |
@@ -157,7 +432,10 @@ jobs:
             echo "::warning title=npm publish skipped::NPM_TOKEN not configured; set the repository secret to publish pwnterm to npm."
             exit 0
           fi
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_VERSION}"
+          # npm only packs npm/*, so make the repository LICENSE part of the
+          # published package root (npm always includes package-root LICENSE).
+          cp LICENSE npm/LICENSE
           node -e 'const fs=require("fs");const p=require("./npm/package.json");p.version=process.argv[1];fs.writeFileSync("npm/package.json",JSON.stringify(p,null,2)+"\n")' "$version"
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$HOME/.npmrc"
           npm publish ./npm --access public

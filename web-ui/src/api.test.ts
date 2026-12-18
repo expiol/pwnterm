@@ -1,0 +1,168 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { apiFetch, AuthError, exchangeHashTokenIfPresent, getApiBase, setApiBase } from "./api";
+
+function memoryStorage(): Storage {
+  const data = new Map<string, string>();
+  return {
+    get length() {
+      return data.size;
+    },
+    clear: () => {
+      data.clear();
+    },
+    getItem: (key: string) => data.get(key) ?? null,
+    key: (index: number) => Array.from(data.keys())[index] ?? null,
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      data.set(key, value);
+    },
+  };
+}
+
+function stubWindow(hash: string) {
+  const replaceState = vi.fn();
+  vi.stubGlobal("window", {
+    location: { hash, pathname: "/remote", search: "?tab=board" },
+    history: { replaceState },
+  });
+  return replaceState;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("sessionStorage", memoryStorage());
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("API base URL helpers", () => {
+  it("defaults to same-origin when unset", () => {
+    expect(getApiBase()).toBe("");
+  });
+
+  it("trims whitespace and strips trailing slashes on set", () => {
+    setApiBase("  https://hub.example.test///  ");
+    expect(getApiBase()).toBe("https://hub.example.test");
+    setApiBase("/proxy/");
+    expect(getApiBase()).toBe("/proxy");
+    setApiBase("");
+    expect(getApiBase()).toBe("");
+  });
+
+  it("strips any trailing slashes present in stored values", () => {
+    sessionStorage.setItem("pwnterm_api_base", "https://hub.example.test//");
+    expect(getApiBase()).toBe("https://hub.example.test");
+  });
+});
+
+describe("apiFetch", () => {
+  it("prefixes the API base, sends credentials and JSON content type, and parses JSON", async () => {
+    setApiBase("https://hub.example.test/");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    const result = await apiFetch<{ ok: boolean }>("/api/v1/ping", {
+      method: "POST",
+      body: JSON.stringify({ hello: "world" }),
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://hub.example.test/api/v1/ping");
+    expect(calls[0].init?.method).toBe("POST");
+    expect(calls[0].init?.credentials).toBe("include");
+    expect(new Headers(calls[0].init?.headers).get("Content-Type")).toBe("application/json");
+  });
+
+  it("does not invent a content type for bodyless GET requests", async () => {
+    const calls: Array<{ init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ init });
+      return new Response("{}", { status: 200 });
+    });
+    await apiFetch("/api/v1/state");
+    expect(new Headers(calls[0].init?.headers).has("Content-Type")).toBe(false);
+  });
+
+  it("maps 401 responses to AuthError", async () => {
+    vi.stubGlobal("fetch", async () => new Response("", { status: 401 }));
+    await expect(apiFetch("/api/v1/state")).rejects.toBeInstanceOf(AuthError);
+    await expect(apiFetch("/api/v1/state")).rejects.toThrow("Authentication required");
+  });
+
+  it("surfaces a JSON error field from failed responses", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(JSON.stringify({ error: "issue not found" }), { status: 404 }),
+    );
+    await expect(apiFetch("/api/v1/boards/x")).rejects.toThrow("issue not found");
+  });
+
+  it("falls back to raw body text, then the HTTP status, for failed responses", async () => {
+    vi.stubGlobal("fetch", async () => new Response("upstream unavailable", { status: 502 }));
+    await expect(apiFetch("/api/v1/update")).rejects.toThrow("upstream unavailable");
+
+    vi.stubGlobal("fetch", async () => new Response("", { status: 500 }));
+    await expect(apiFetch("/api/v1/update")).rejects.toThrow("HTTP 500");
+  });
+});
+
+describe("exchangeHashTokenIfPresent", () => {
+  it("exchanges a fragment token, clears the fragment, and reports success", async () => {
+    const replaceState = stubWindow("#t=secret-token");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return new Response("{}", { status: 200 });
+    });
+
+    await expect(exchangeHashTokenIfPresent()).resolves.toBe(true);
+
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/remote?tab=board");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/v1/auth/login");
+    expect(calls[0].init?.method).toBe("POST");
+    expect(calls[0].init?.credentials).toBe("include");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ token: "secret-token" });
+  });
+
+  it("accepts the token= query alias and uses the configured API base", async () => {
+    setApiBase("https://hub.example.test");
+    stubWindow("#token=alias-token&tab=board");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return new Response("", { status: 401 });
+    });
+
+    await expect(exchangeHashTokenIfPresent()).resolves.toBe(false);
+    expect(calls[0].url).toBe("https://hub.example.test/api/v1/auth/login");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ token: "alias-token" });
+  });
+
+  it("ignores fragments without a token and leaves them untouched", async () => {
+    const replaceState = stubWindow("#tab=evidence");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(exchangeHashTokenIfPresent()).resolves.toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(replaceState).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the URL has no fragment", async () => {
+    stubWindow("");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(exchangeHashTokenIfPresent()).resolves.toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
