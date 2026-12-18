@@ -317,7 +317,8 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	// Environment layer.
 	eff.Provider = firstNonEmpty(os.Getenv("API_PROVIDER"), os.Getenv("LLM_PROVIDER"), os.Getenv("AI_PROVIDER"), eff.Provider)
 	eff.BaseURL = firstNonEmpty(eff.BaseURL, os.Getenv("OPENAI_BASE_URL"), os.Getenv("ANTHROPIC_BASE_URL"))
-	eff.APIKey = firstNonEmpty(eff.APIKey, os.Getenv("OPENAI_API_KEY"), os.Getenv("ANTHROPIC_API_KEY"))
+	// API keys are resolved only after the provider is known (see below): a
+	// blanket OPENAI/ANTHROPIC fallback here sent one provider's key to another.
 	eff.Model = firstNonEmpty(eff.Model, os.Getenv("PWNTERM_MODEL"), os.Getenv("OPENAI_MODEL"))
 	if envStyle := os.Getenv("PWNTERM_PROMPT_STYLE"); envStyle != "" {
 		eff.PromptStyle = envStyle
@@ -375,37 +376,14 @@ func (c *Config) Resolve(ov Overrides) Effective {
 		eff.Retry.Disabled = true
 	}
 
-	// If no provider was selected explicitly, infer one from generic API key
-	// environment variables, a provider-specific key variable, or the configured
-	// base URL/model, so a bare command works with env-only setup.
+	// If no provider was selected explicitly, infer one in this order:
+	//   1. an explicit base URL (custom/local/China endpoints are authoritative);
+	//   2. the bare model family (gpt-* -> openai, claude-* -> anthropic,
+	//      qwen* -> dashscope, deepseek* -> deepseek, ...);
+	//   3. environment API keys (generic first, then provider-specific).
+	// A bare model therefore never silently lands on an unrelated provider.
 	if eff.Provider == "" {
-		switch {
-		case strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "":
-			eff.Provider = "openai"
-		case strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "":
-			eff.Provider = "anthropic"
-		default:
-			for _, spec := range provider.All() {
-				if spec.KeyEnv == "" || spec.KeyEnv == "OPENAI_API_KEY" || spec.KeyEnv == "ANTHROPIC_API_KEY" {
-					continue
-				}
-				if key := strings.TrimSpace(os.Getenv(spec.KeyEnv)); key != "" {
-					eff.Provider = spec.APIProvider
-					eff.ProviderID = spec.ID
-					if eff.BaseURL == "" {
-						eff.BaseURL = spec.BaseURL
-					}
-					if eff.Model == "" {
-						eff.Model = spec.DefaultModel
-					}
-					if eff.APIKey == "" {
-						eff.APIKey = key
-					}
-					break
-				}
-			}
-		}
-		if eff.Provider == "" && (strings.TrimSpace(eff.BaseURL) != "" || strings.TrimSpace(eff.Model) != "") {
+		if strings.TrimSpace(eff.BaseURL) != "" {
 			inferred := provider.InferID("", "", eff.BaseURL, eff.Model)
 			if spec, ok := provider.Lookup(inferred); ok {
 				eff.Provider = spec.APIProvider
@@ -418,8 +396,41 @@ func (c *Config) Resolve(ov Overrides) Effective {
 				}
 			} else if strings.Contains(strings.ToLower(eff.BaseURL), "anthropic") || strings.HasPrefix(strings.ToLower(eff.Model), "claude") {
 				eff.Provider = "anthropic"
-			} else if strings.TrimSpace(eff.BaseURL) != "" {
+			} else {
 				eff.Provider = "openai"
+			}
+		} else if strings.TrimSpace(eff.Model) != "" {
+			if spec, ok := provider.ModelProvider(eff.Model); ok {
+				eff.Provider = spec.APIProvider
+				eff.ProviderID = spec.ID
+				if eff.BaseURL == "" {
+					eff.BaseURL = spec.BaseURL
+				}
+			}
+		}
+		if eff.Provider == "" {
+			switch {
+			case strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "":
+				eff.Provider = "openai"
+			case strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "":
+				eff.Provider = "anthropic"
+			default:
+				for _, spec := range provider.All() {
+					if spec.KeyEnv == "" || spec.KeyEnv == "OPENAI_API_KEY" || spec.KeyEnv == "ANTHROPIC_API_KEY" {
+						continue
+					}
+					if key := strings.TrimSpace(os.Getenv(spec.KeyEnv)); key != "" {
+						eff.Provider = spec.APIProvider
+						eff.ProviderID = spec.ID
+						if eff.BaseURL == "" {
+							eff.BaseURL = spec.BaseURL
+						}
+						if eff.Model == "" {
+							eff.Model = spec.DefaultModel
+						}
+						break
+					}
+				}
 			}
 		}
 	}
@@ -446,15 +457,35 @@ func (c *Config) Resolve(ov Overrides) Effective {
 		}
 	}
 	eff.ProviderID = provider.InferID(eff.ProviderID, eff.Provider, eff.BaseURL, eff.Model)
-	if spec, ok := provider.Lookup(eff.ProviderID); ok {
-		if eff.APIKey == "" && spec.KeyEnv != "" {
-			eff.APIKey = os.Getenv(spec.KeyEnv)
-		}
+	spec, specOK := provider.Lookup(eff.ProviderID)
+	if specOK {
 		if eff.BaseURL == "" {
 			eff.BaseURL = spec.BaseURL
 		}
 		if eff.Model == "" {
 			eff.Model = spec.DefaultModel
+		}
+	}
+	// Resolve the API key for the *selected* provider only. Never reuse an
+	// unrelated provider's key (e.g. an Anthropic key for OpenAI/DeepSeek).
+	// Bedrock/Vertex use their SDK credential chains and stay keyless here.
+	if eff.APIKey == "" {
+		switch {
+		case specOK && (spec.ID == "bedrock" || spec.ID == "vertex"):
+			// Cloud credential chain (AWS SigV4/bearer, Google ADC/token).
+		case specOK && spec.KeyEnv != "" && spec.KeyEnv != "OPENAI_API_KEY" && spec.KeyEnv != "ANTHROPIC_API_KEY":
+			eff.APIKey = strings.TrimSpace(os.Getenv(spec.KeyEnv))
+		case specOK && spec.KeyEnv != "":
+			eff.APIKey = strings.TrimSpace(os.Getenv(spec.KeyEnv))
+		default:
+			switch strings.ToLower(strings.TrimSpace(eff.Provider)) {
+			case "openai":
+				eff.APIKey = strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+			case "anthropic":
+				eff.APIKey = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+			case "foundry":
+				eff.APIKey = strings.TrimSpace(os.Getenv("ANTHROPIC_FOUNDRY_API_KEY"))
+			}
 		}
 	}
 	eff.Category = string(provider.Classify(eff.ProviderID, eff.BaseURL, eff.Model))

@@ -4,10 +4,18 @@ package api
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,6 +99,14 @@ func (g *GoogleAuthManager) GetAccessToken(ctx context.Context) (string, error) 
 
 // getCredentials attempts to get Google credentials from multiple sources.
 func (g *GoogleAuthManager) getCredentials(ctx context.Context) (*GoogleCredentials, error) {
+	// 0. Explicit access token (useful for CI, tests and short-lived tokens).
+	if token := strings.TrimSpace(os.Getenv("GOOGLE_ACCESS_TOKEN")); token != "" {
+		return &GoogleCredentials{
+			AccessToken: token,
+			TokenType:   "Bearer",
+			Expiry:      time.Now().Add(defaultGoogleCredentialTTL),
+		}, nil
+	}
 	// 1. Check for explicit credentials file
 	if credsFile := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); credsFile != "" {
 		creds, err := g.getCredsFromFile(credsFile)
@@ -140,8 +156,6 @@ func (g *GoogleAuthManager) getCredsFromFile(filePath string) (*GoogleCredential
 	}
 
 	if serviceAccount.Type == "service_account" {
-		// For service accounts, we need to use OAuth2 to get an access token
-		// This is a simplified implementation - in production, we'd use golang.org/x/oauth2
 		return g.getServiceAccountToken(serviceAccount)
 	}
 
@@ -164,8 +178,8 @@ func (g *GoogleAuthManager) getCredsFromFile(filePath string) (*GoogleCredential
 	return nil, fmt.Errorf("unknown credentials format")
 }
 
-// getServiceAccountToken gets an access token using service account credentials.
-// Note: This is a simplified implementation. In production, use golang.org/x/oauth2/google.
+// getServiceAccountToken exchanges a service-account JSON key for an OAuth2
+// access token using an RS256-signed JWT assertion (stdlib only, no SDK).
 func (g *GoogleAuthManager) getServiceAccountToken(sa struct {
 	Type          string `json:"type"`
 	ProjectID     string `json:"project_id"`
@@ -178,9 +192,86 @@ func (g *GoogleAuthManager) getServiceAccountToken(sa struct {
 	AuthProvider  string `json:"auth_provider_x509_cert_url"`
 	ClientCertURL string `json:"client_x509_cert_url"`
 }) (*GoogleCredentials, error) {
-	// This would require JWT signing and OAuth2 flow
-	// For now, we'll fall back to gcloud CLI
-	return nil, fmt.Errorf("service account token generation not implemented, use gcloud auth")
+	if strings.TrimSpace(sa.ClientEmail) == "" || strings.TrimSpace(sa.PrivateKey) == "" {
+		return nil, fmt.Errorf("service account credentials missing client_email or private_key")
+	}
+	tokenURI := strings.TrimSpace(sa.TokenURI)
+	if tokenURI == "" {
+		tokenURI = "https://oauth2.googleapis.com/token"
+	}
+	block, _ := pem.Decode([]byte(sa.PrivateKey))
+	if block == nil {
+		return nil, fmt.Errorf("invalid service account private key PEM")
+	}
+	var rsaKey *rsa.PrivateKey
+	if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		parsed, ok := key.(*rsa.PrivateKey)
+		if !ok {
+			return nil, fmt.Errorf("service account key is not RSA")
+		}
+		rsaKey = parsed
+	} else if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		rsaKey = key
+	} else {
+		return nil, fmt.Errorf("parse service account private key: %w", err)
+	}
+	now := time.Now().Unix()
+	headerJSON, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
+	claimsJSON, _ := json.Marshal(map[string]any{
+		"iss":   sa.ClientEmail,
+		"scope": "https://www.googleapis.com/auth/cloud-platform",
+		"aud":   tokenURI,
+		"iat":   now,
+		"exp":   now + 3600,
+	})
+	enc := base64.RawURLEncoding
+	signingInput := enc.EncodeToString(headerJSON) + "." + enc.EncodeToString(claimsJSON)
+	digest := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, rsaKey, crypto.SHA256, digest[:])
+	if err != nil {
+		return nil, fmt.Errorf("sign service account assertion: %w", err)
+	}
+	assertion := signingInput + "." + enc.EncodeToString(sig)
+
+	form := url.Values{}
+	form.Set("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+	form.Set("assertion", assertion)
+	req, err := http.NewRequest(http.MethodPost, tokenURI, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("service account token request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("service account token exchange failed: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var tokenResp struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &tokenResp); err != nil {
+		return nil, fmt.Errorf("parse service account token response: %w", err)
+	}
+	if tokenResp.AccessToken == "" {
+		return nil, fmt.Errorf("service account token response had no access_token")
+	}
+	if tokenResp.ExpiresIn <= 0 {
+		tokenResp.ExpiresIn = 3600
+	}
+	return &GoogleCredentials{
+		AccessToken: tokenResp.AccessToken,
+		TokenType:   tokenResp.TokenType,
+		ExpiresIn:   tokenResp.ExpiresIn,
+		Expiry:      time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second),
+	}, nil
 }
 
 // getADCToken refreshes an ADC token.
@@ -395,27 +486,84 @@ func (g *GoogleAuthManager) CheckGCPCredentialsValid(ctx context.Context) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-// VertexBaseURL returns the Google Vertex Anthropic endpoint for the model.
-func VertexBaseURL(model string) string {
-	region := utils.GetVertexRegionForModel(model)
-	projectID := os.Getenv("ANTHROPIC_VERTEX_PROJECT_ID")
-	return fmt.Sprintf(
-		"https://%s-aiplatform.googleapis.com/v1/projects/%s/locations/%s/publishers/anthropic",
-		region, projectID, region,
-	)
+// VertexProjectID resolves the Google Cloud project for Anthropic-on-Vertex.
+func VertexProjectID() string {
+	for _, key := range []string{"ANTHROPIC_VERTEX_PROJECT_ID", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT"} {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
-// ConfigureVertexHeaders adds Vertex authentication headers when available.
+// VertexBaseURL returns the Google Vertex Anthropic publisher base URL. The
+// provider appends /models/{model}:rawPredict or :streamRawPredict. Missing
+// project configuration returns "" so callers fail closed instead of sending
+// requests to a malformed or wrong endpoint.
+func VertexBaseURL(model string) string {
+	projectID := VertexProjectID()
+	if projectID == "" {
+		return ""
+	}
+	region := utils.GetVertexRegionForModel(model)
+	if region == "" {
+		region = "us-east5"
+	}
+	host := region + "-aiplatform.googleapis.com"
+	if region == "global" {
+		host = "aiplatform.googleapis.com"
+	}
+	return fmt.Sprintf("https://%s/v1/projects/%s/locations/%s/publishers/anthropic", host, projectID, region)
+}
+
+// ValidateVertexConfig checks project/region and credentials before a request.
+func ValidateVertexConfig(ctx context.Context, model string) error {
+	if utils.IsEnvTruthy(os.Getenv("PWNTERM_SKIP_VERTEX_AUTH")) {
+		return nil
+	}
+	if VertexProjectID() == "" {
+		return fmt.Errorf("vertex AI is not configured: set ANTHROPIC_VERTEX_PROJECT_ID or GOOGLE_CLOUD_PROJECT")
+	}
+	if VertexBaseURL(model) == "" {
+		return fmt.Errorf("vertex AI endpoint could not be resolved (missing project/location)")
+	}
+	if strings.TrimSpace(os.Getenv("GOOGLE_ACCESS_TOKEN")) != "" {
+		return nil
+	}
+	if _, err := GetGoogleAuthManager().GetAccessToken(ctx); err != nil {
+		return fmt.Errorf("vertex AI credentials are not configured: %w (set GOOGLE_APPLICATION_CREDENTIALS, run gcloud auth application-default login, or set GOOGLE_ACCESS_TOKEN)", err)
+	}
+	return nil
+}
+
+// ConfigureVertexHeaders sets the Bearer token header. It fails closed when no
+// Google credentials are available instead of silently sending an unauthenticated
+// request (or falling back to a different endpoint).
 func ConfigureVertexHeaders(ctx context.Context, req *http.Request) error {
 	if utils.IsEnvTruthy(os.Getenv("PWNTERM_SKIP_VERTEX_AUTH")) {
 		return nil
 	}
-
-	token, err := GetGoogleAuthManager().GetAccessToken(ctx)
-	if err != nil {
-		utils.Warnf("failed to get Google credentials: %v", err)
-		return nil
+	token := strings.TrimSpace(os.Getenv("GOOGLE_ACCESS_TOKEN"))
+	if token == "" {
+		var err error
+		token, err = GetGoogleAuthManager().GetAccessToken(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to get Google credentials: %w", err)
+		}
+	}
+	if token == "" {
+		return fmt.Errorf("google access token is empty")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	return nil
+}
+
+// ResetGoogleAuthCache clears cached Google credentials (tests/rotation).
+func ResetGoogleAuthCache() {
+	if googleAuthManager != nil {
+		googleAuthManager.mu.Lock()
+		googleAuthManager.credentials = nil
+		googleAuthManager.lastRefresh = time.Time{}
+		googleAuthManager.mu.Unlock()
+	}
 }

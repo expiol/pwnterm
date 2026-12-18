@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	internalapi "github.com/expiol/pwnterm/internal/services/api"
@@ -31,10 +33,9 @@ func NewAnthropicProvider(config Config, httpClient, streamClient *http.Client) 
 		case ProviderVertex:
 			baseURL = internalapi.VertexBaseURL("")
 		case ProviderFoundry:
+			// Never fall back to api.anthropic.com: a missing Foundry resource
+			// must fail closed instead of sending data to another provider.
 			baseURL = internalapi.FoundryBaseURL()
-			if baseURL == "" {
-				baseURL = DefaultAnthropicBaseURL
-			}
 		default:
 			baseURL = DefaultAnthropicBaseURL
 		}
@@ -53,17 +54,134 @@ func NewAnthropicProvider(config Config, httpClient, streamClient *http.Client) 
 	}
 }
 
-// CreateMessage sends a message request.
-func (p *AnthropicProvider) CreateMessage(ctx context.Context, req MessageRequest) (*MessageResponse, error) {
-	req.Messages = repairAnthropicToolPairs(sanitizeToolResultsForProvider(req.Messages))
-	body, err := json.Marshal(req)
+// providerKind returns the normalized underlying provider protocol.
+func (p *AnthropicProvider) providerKind() string {
+	return normalizeProvider(p.config.Provider)
+}
+
+// validateCloudConfig fails closed before any cloud request when endpoint or
+// credentials are missing.
+func (p *AnthropicProvider) validateCloudConfig(ctx context.Context, model string) error {
+	switch p.providerKind() {
+	case ProviderBedrock:
+		return internalapi.ValidateBedrockAuth(ctx, model)
+	case ProviderVertex:
+		return internalapi.ValidateVertexConfig(ctx, model)
+	case ProviderFoundry:
+		return internalapi.ValidateFoundryConfig()
+	default:
+		return nil
+	}
+}
+
+// apiPathFor returns the provider-specific messages path.
+func (p *AnthropicProvider) apiPathFor(model string, streaming bool) string {
+	switch p.providerKind() {
+	case ProviderBedrock:
+		// AWS Bedrock Runtime Anthropic Messages API: <base>/anthropic/v1/messages
+		return "/v1/messages"
+	case ProviderVertex:
+		suffix := ":rawPredict"
+		if streaming {
+			suffix = ":streamRawPredict"
+		}
+		return "/models/" + vertexModelSegment(model) + suffix
+	default:
+		return "/messages"
+	}
+}
+
+func (p *AnthropicProvider) countTokensPathFor(model string) string {
+	switch p.providerKind() {
+	case ProviderBedrock:
+		return "/v1/messages/count_tokens"
+	case ProviderVertex:
+		return "/models/" + vertexModelSegment(model) + ":countTokens"
+	default:
+		return "/messages/count_tokens"
+	}
+}
+
+// vertexModelSegment encodes a Vertex model ID path segment while preserving the
+// characters commonly used in Claude model IDs (for example the "@" in
+// claude-sonnet-4@20250514).
+func vertexModelSegment(model string) string {
+	escaped := url.PathEscape(strings.TrimSpace(model))
+	escaped = strings.ReplaceAll(escaped, "%40", "@")
+	escaped = strings.ReplaceAll(escaped, "%3A", ":")
+	return escaped
+}
+
+// marshalRequestBody adapts the provider-neutral request to each cloud
+// protocol's required body shape:
+//   - Bedrock Messages API: adds anthropic_version=bedrock-2023-05-31 and keeps
+//     model/stream in the body.
+//   - Vertex Anthropic: adds anthropic_version=vertex-2023-10-16; model is in
+//     the URL and streaming uses :streamRawPredict, so both are stripped.
+//   - Anthropic direct / Foundry: body unchanged.
+func (p *AnthropicProvider) marshalRequestBody(req MessageRequest, streaming bool) ([]byte, error) {
+	kind := p.providerKind()
+	if kind != ProviderBedrock && kind != ProviderVertex {
+		data, err := json.Marshal(req)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal request: %w", err)
+		}
+		return data, nil
+	}
+	raw, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("failed to prepare cloud request: %w", err)
+	}
+	switch kind {
+	case ProviderBedrock:
+		payload["anthropic_version"] = "bedrock-2023-05-31"
+		if !streaming {
+			delete(payload, "stream")
+		}
+	case ProviderVertex:
+		payload["anthropic_version"] = "vertex-2023-10-16"
+		delete(payload, "model")
+		delete(payload, "stream")
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal cloud request: %w", err)
+	}
+	return data, nil
+}
 
-	var result MessageResponse
-	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.endpoint("/messages", req.Model), body, p.setHeadersForModel(req.Model), &result); err != nil {
+// CreateMessage sends a message request.
+func (p *AnthropicProvider) CreateMessage(ctx context.Context, req MessageRequest) (*MessageResponse, error) {
+	req.Messages = repairAnthropicToolPairs(sanitizeToolResultsForProvider(req.Messages))
+	if err := p.validateCloudConfig(ctx, req.Model); err != nil {
+		return nil, err
+	}
+	body, err := p.marshalRequestBody(req, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var envelope struct {
+		MessageResponse
+		Error *StreamError `json:"error,omitempty"`
+	}
+	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.endpoint(p.apiPathFor(req.Model, false), req.Model), body, p.setHeadersForModel(req.Model), &envelope); err != nil {
 		return nil, formatAPIError("Anthropic", err)
+	}
+	if envelope.Error != nil || strings.EqualFold(envelope.Type, "error") {
+		msg := "unknown API error"
+		if envelope.Error != nil && envelope.Error.text() != "" {
+			msg = envelope.Error.text()
+		}
+		return nil, fmt.Errorf("anthropic API error: %s", msg)
+	}
+	result := envelope.MessageResponse
+	if err := validateAnthropicMessageResponse(&result); err != nil {
+		return nil, err
 	}
 	result.Usage = normalizeAnthropicUsage(result.Usage)
 
@@ -142,25 +260,36 @@ func (p *AnthropicProvider) StreamChunks(ctx context.Context, req MessageRequest
 func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest, onEvent func(event StreamEvent) error) error {
 	req.Stream = true
 	req.Messages = repairAnthropicToolPairs(sanitizeToolResultsForProvider(req.Messages))
-
-	body, err := json.Marshal(req)
-	if err != nil {
-		return fmt.Errorf("failed to marshal request: %w", err)
+	if err := p.validateCloudConfig(ctx, req.Model); err != nil {
+		return err
 	}
 
-	resp, err := internalapi.OpenStreamWithRetry(ctx, requestOptions(p.streamClient, p.config, req.Model), http.MethodPost, p.endpoint("/messages", req.Model), body, p.setHeadersForModel(req.Model))
+	body, err := p.marshalRequestBody(req, true)
+	if err != nil {
+		return err
+	}
+
+	resp, err := internalapi.OpenStreamWithRetry(ctx, requestOptions(p.streamClient, p.config, req.Model), http.MethodPost, p.endpoint(p.apiPathFor(req.Model, true), req.Model), body, p.setHeadersForModel(req.Model))
 	if err != nil {
 		return formatAPIError("Anthropic", err)
 	}
 	defer resp.Body.Close()
 
-	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
-		var single MessageResponse
-		if err := json.NewDecoder(resp.Body).Decode(&single); err != nil {
-			return fmt.Errorf("failed to decode non-stream JSON fallback: %w", err)
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !isEventStreamContentType(ct) {
+		if !isJSONContentType(ct) {
+			return unexpectedResponseError("Anthropic", resp)
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxNonStreamBodyBytes))
+		if rerr != nil {
+			return fmt.Errorf("failed to read non-stream JSON fallback: %w", rerr)
+		}
+		single, derr := decodeAnthropicJSONBody(raw)
+		if derr != nil {
+			return derr
 		}
 		single.Usage = normalizeAnthropicUsage(single.Usage)
-		if err := onEvent(StreamEvent{Type: "message_start", Message: &single}); err != nil {
+		if err := onEvent(StreamEvent{Type: "message_start", Message: single}); err != nil {
 			return err
 		}
 		for idx, block := range single.Content {
@@ -200,12 +329,22 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 		return onEvent(StreamEvent{Type: "message_delta", Delta: &EventDelta{StopReason: single.StopReason}})
 	}
 
-	return internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
+	sawMessageStop := false
+	sawStopReason := false
+	knownEventTypes := map[string]bool{
+		"message_start": true, "message_delta": true, "message_stop": true,
+		"content_block_start": true, "content_block_delta": true, "content_block_stop": true,
+		"ping": true,
+	}
+	err = internalapi.ReadServerSentEvents(resp.Body, func(data []byte) error {
 		var event StreamEvent
 		if err := json.Unmarshal(data, &event); err != nil {
 			return fmt.Errorf("failed to decode event: %w", err)
 		}
-		if event.Type == "error" {
+		if event.Type == "" && event.Error != nil {
+			event.Type = "error"
+		}
+		if event.Type == "error" || event.Error != nil {
 			msg := "unknown stream error"
 			if event.Error != nil {
 				if t := event.Error.text(); t != "" {
@@ -213,6 +352,17 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 				}
 			}
 			return fmt.Errorf("stream error from Anthropic: %s", msg)
+		}
+		if event.Type == "" || !knownEventTypes[event.Type] {
+			return fmt.Errorf("unrecognized Anthropic stream event %q: %s", event.Type, truncateForError(string(data)))
+		}
+		switch event.Type {
+		case "message_stop":
+			sawMessageStop = true
+		case "message_delta":
+			if event.Delta != nil && strings.TrimSpace(event.Delta.StopReason) != "" {
+				sawStopReason = true
+			}
 		}
 		if event.Message != nil {
 			event.Message.Usage = normalizeAnthropicUsage(event.Message.Usage)
@@ -223,6 +373,13 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 		}
 		return onEvent(event)
 	})
+	if err != nil {
+		return err
+	}
+	if !sawMessageStop && !sawStopReason {
+		return fmt.Errorf("anthropic stream ended before a terminal event (message_stop/message_delta); response was truncated or not SSE")
+	}
+	return nil
 }
 
 // normalizeAnthropicUsage computes the total prompt-token count. Anthropic's
@@ -238,31 +395,26 @@ func normalizeAnthropicUsage(u Usage) Usage {
 // CountTokens counts tokens for a message.
 func (p *AnthropicProvider) CountTokens(ctx context.Context, req MessageRequest) (int, error) {
 	req.Messages = repairAnthropicToolPairs(sanitizeToolResultsForProvider(req.Messages))
+	if err := p.validateCloudConfig(ctx, req.Model); err != nil {
+		return 0, err
+	}
 	// system and tools both count toward the context window; omitting them (as
 	// this did) underestimates usage and makes auto-compaction fire too late.
-	payload := map[string]any{
-		"model":    req.Model,
-		"messages": req.Messages,
+	payload := MessageRequest{
+		Model:    req.Model,
+		Messages: req.Messages,
+		System:   req.System,
+		Tools:    req.Tools,
 	}
-	if s, ok := req.System.(string); ok {
-		if s != "" {
-			payload["system"] = req.System
-		}
-	} else if req.System != nil {
-		payload["system"] = req.System
-	}
-	if len(req.Tools) > 0 {
-		payload["tools"] = req.Tools
-	}
-	body, err := json.Marshal(payload)
+	body, err := p.marshalRequestBody(payload, false)
 	if err != nil {
-		return 0, fmt.Errorf("failed to marshal request: %w", err)
+		return 0, err
 	}
 
 	var result struct {
 		InputTokens int `json:"input_tokens"`
 	}
-	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.endpoint("/messages/count_tokens", req.Model), body, p.setHeadersForModel(req.Model), &result); err != nil {
+	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.endpoint(p.countTokensPathFor(req.Model), req.Model), body, p.setHeadersForModel(req.Model), &result); err != nil {
 		return 0, formatAPIError("Anthropic", err)
 	}
 
@@ -305,15 +457,18 @@ func (p *AnthropicProvider) setHeadersForModel(model string) func(*http.Request)
 
 func (p *AnthropicProvider) setHeaders(req *http.Request, model string) {
 	req.Header.Set("Content-Type", "application/json")
-	switch normalizeProvider(p.config.Provider) {
+	switch p.providerKind() {
 	case ProviderBedrock:
+		// SigV4/bearer auth; anthropic_version travels in the body for Bedrock.
 		_ = internalapi.ConfigureBedrockHeaders(req.Context(), req, model)
 	case ProviderVertex:
+		// OAuth bearer auth; anthropic_version travels in the body for Vertex.
 		_ = internalapi.ConfigureVertexHeaders(req.Context(), req)
 	case ProviderFoundry:
 		_ = internalapi.ConfigureFoundryHeaders(req.Context(), req)
+		req.Header.Set("anthropic-version", "2023-06-01")
 	default:
 		req.Header.Set("x-api-key", p.apiKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
 	}
-	req.Header.Set("anthropic-version", "2023-06-01")
 }

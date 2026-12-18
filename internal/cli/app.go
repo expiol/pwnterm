@@ -376,6 +376,9 @@ func (a *App) recordTrace(ev query.TraceEvent) {
 // reloadRuntime resolves effective provider/model/prompt settings and rebuilds
 // the API client.
 func (a *App) reloadRuntime() error {
+	if err := a.validateExplicitConfig(); err != nil {
+		return err
+	}
 	ov := settings.Overrides{
 		Profile:              a.config.Profile,
 		Provider:             a.config.Provider,
@@ -417,6 +420,9 @@ func (a *App) reloadRuntime() error {
 		ov.Retry = &retry
 	}
 	eff := a.settings.Resolve(ov)
+	if err := validateResolvedProvider(eff.Provider, eff.Model, a.config.Provider); err != nil {
+		return err
+	}
 	provider := api.ResolveProvider(eff.Provider)
 	eff.Provider = provider
 	if eff.BaseURL == "" {
@@ -882,11 +888,34 @@ func (a *App) Reader() *bufio.Reader           { return a.reader }
 // Run starts the app in print or interactive mode.
 func (a *App) Run(initialPrompt string) error {
 	a.connectMCPTools()
-	sigChan := make(chan os.Signal, 1)
+	// Handle signals in a loop: the first interrupt cancels the active run
+	// gracefully (so print/JSON modes emit an interrupted result and exit 130);
+	// a second signal force-aborts subprocesses and exits immediately so a
+	// wedged run cannot trap the operator.
+	sigChan := make(chan os.Signal, 2)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	defer signal.Stop(sigChan)
+	defer close(done)
 	go func() {
-		<-sigChan
-		a.cancel()
+		signals := 0
+		for {
+			select {
+			case sig := <-sigChan:
+				signals++
+				a.cancel()
+				if signals >= 2 {
+					tools.AbortAllSubprocesses()
+					code := 130
+					if sig == syscall.SIGTERM {
+						code = 143
+					}
+					os.Exit(code)
+				}
+			case <-done:
+				return
+			}
+		}
 	}()
 	if a.config.PrintMode {
 		return a.runPrintMode(initialPrompt)

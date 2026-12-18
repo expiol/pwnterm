@@ -169,15 +169,18 @@ func normalizeProvider(provider string) string {
 func apiKeyFromEnv(provider string) string {
 	switch normalizeProvider(provider) {
 	case ProviderOpenAI:
-		if apiKey := os.Getenv("OPENAI_API_KEY"); apiKey != "" {
-			return apiKey
-		}
+		return strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+	case ProviderAnthropic:
+		return strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 	case ProviderFoundry:
-		if apiKey := os.Getenv("ANTHROPIC_FOUNDRY_API_KEY"); apiKey != "" {
-			return apiKey
-		}
+		return strings.TrimSpace(os.Getenv("ANTHROPIC_FOUNDRY_API_KEY"))
+	case ProviderBedrock, ProviderVertex:
+		// Bedrock/Vertex authenticate through AWS SigV4/bearer and Google ADC;
+		// never fall back to an unrelated Anthropic/OpenAI key.
+		return ""
+	default:
+		return ""
 	}
-	return os.Getenv("ANTHROPIC_API_KEY")
 }
 
 func baseURLFromEnv(provider string) string {

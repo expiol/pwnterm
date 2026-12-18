@@ -19,21 +19,34 @@ func repairAnthropicToolPairs(messages []Message) []Message {
 	out := make([]Message, 0, len(messages)+1)
 	var pending []string
 	pendingSet := map[string]bool{}
+	answered := map[string]bool{}
+	var combined []ContentBlock
+	combining := false
 
-	resetPending := func() {
+	reset := func() {
 		pending = nil
 		pendingSet = map[string]bool{}
+		answered = map[string]bool{}
+		combined = nil
+		combining = false
 	}
+	// flushPending emits the accumulated user tool_result turn, synthesizing
+	// placeholder results for any tool_use that was never answered.
 	flushPending := func() {
-		if len(pending) == 0 {
+		if len(pending) == 0 && !combining {
 			return
 		}
-		blocks := make([]ContentBlock, 0, len(pending))
+		blocks := make([]ContentBlock, 0, len(combined)+len(pending))
+		blocks = append(blocks, combined...)
 		for _, id := range pending {
-			blocks = append(blocks, syntheticToolResult(id))
+			if !answered[id] {
+				blocks = append(blocks, syntheticToolResult(id))
+			}
 		}
-		out = append(out, Message{Role: "user", Content: blocks})
-		resetPending()
+		if len(blocks) > 0 {
+			out = append(out, Message{Role: "user", Content: blocks})
+		}
+		reset()
 	}
 
 	for _, msg := range messages {
@@ -71,27 +84,49 @@ func repairAnthropicToolPairs(messages []Message) []Message {
 			continue
 		}
 
-		answered := map[string]bool{}
-		newContent := make([]ContentBlock, 0, len(msg.Content)+len(pending))
+		hasToolResult := false
+		for _, block := range msg.Content {
+			if block.Type == "tool_result" {
+				hasToolResult = true
+				break
+			}
+		}
+		if !hasToolResult {
+			// A new user message without tool results ends the tool-result turn;
+			// synthesize any missing answers first.
+			flushPending()
+			out = append(out, downgradeOrphanToolResults(msg))
+			continue
+		}
+
+		// Anthropic requires all tool_result blocks for parallel tool_use calls
+		// to live in the SAME user message, immediately after the assistant
+		// message. The engine may emit one user message per result, so collect
+		// consecutive tool-result messages until every pending tool_use is
+		// answered (or the turn boundary ends).
+		combining = true
 		for _, block := range msg.Content {
 			if block.Type != "tool_result" {
-				newContent = append(newContent, block)
+				combined = append(combined, block)
 				continue
 			}
 			if pendingSet[block.ToolUseID] && !answered[block.ToolUseID] {
 				answered[block.ToolUseID] = true
-				newContent = append(newContent, block)
+				combined = append(combined, block)
 			} else {
-				newContent = append(newContent, orphanToolResultToText(block))
+				combined = append(combined, orphanToolResultToText(block))
 			}
 		}
+		allAnswered := true
 		for _, id := range pending {
 			if !answered[id] {
-				newContent = append(newContent, syntheticToolResult(id))
+				allAnswered = false
+				break
 			}
 		}
-		out = append(out, Message{Role: msg.Role, Content: newContent})
-		resetPending()
+		if allAnswered {
+			flushPending()
+		}
 	}
 	flushPending()
 	return out

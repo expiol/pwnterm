@@ -53,9 +53,13 @@ func (a *AWSAuthManager) RefreshAndGetAWSCredentials(ctx context.Context) (*AWSC
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	// Check if credentials are still valid
+	// Check if credentials are still valid. When explicit env credentials are
+	// present, never reuse a cached identity from a different key (tests and
+	// long-lived processes may rotate env/config).
 	if a.credentials != nil && time.Since(a.lastRefresh) < defaultAWSSTSTTL {
-		return a.credentials, nil
+		if envAccess := os.Getenv("AWS_ACCESS_KEY_ID"); envAccess == "" || envAccess == a.credentials.AccessKeyID {
+			return a.credentials, nil
+		}
 	}
 
 	// Try to get credentials from various sources
@@ -84,11 +88,22 @@ func (a *AWSAuthManager) getCredentials(ctx context.Context) (*AWSCredentials, e
 
 	// 2. Check for explicit AWS credentials from environment
 	if accessKey := os.Getenv("AWS_ACCESS_KEY_ID"); accessKey != "" {
+		secret := os.Getenv("AWS_SECRET_ACCESS_KEY")
+		if secret == "" {
+			return nil, fmt.Errorf("AWS_ACCESS_KEY_ID is set but AWS_SECRET_ACCESS_KEY is missing")
+		}
 		return &AWSCredentials{
 			AccessKeyID:     accessKey,
-			SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+			SecretAccessKey: secret,
 			SessionToken:    os.Getenv("AWS_SESSION_TOKEN"),
 		}, nil
+	}
+
+	// 2b. ECS/container credentials endpoint (full URI form).
+	if fullURI := strings.TrimSpace(os.Getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI")); fullURI != "" {
+		if creds, cerr := fetchContainerCredentials(ctx, fullURI); cerr == nil && creds != nil {
+			return creds, nil
+		}
 	}
 
 	// 3. Try AWS credential export command (similar to TypeScript's awsCredentialExport)
@@ -104,6 +119,50 @@ func (a *AWSAuthManager) getCredentials(ctx context.Context) (*AWSCredentials, e
 	}
 
 	return nil, fmt.Errorf("no AWS credentials found")
+}
+
+// fetchContainerCredentials retrieves ECS/container task-role credentials.
+func fetchContainerCredentials(ctx context.Context, endpoint string) (*AWSCredentials, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil) //nolint:gosec // G704: endpoint comes from operator-controlled AWS_CONTAINER_CREDENTIALS_FULL_URI
+	if err != nil {
+		return nil, err
+	}
+	if token := strings.TrimSpace(os.Getenv("AWS_CONTAINER_AUTHORIZATION_TOKEN")); token != "" {
+		req.Header.Set("Authorization", token)
+	}
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704: operator-controlled ECS credential endpoint
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("container credentials endpoint returned HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		AccessKeyID     string `json:"AccessKeyId"`
+		SecretAccessKey string `json:"SecretAccessKey"`
+		Token           string `json:"Token"`
+		Expiration      string `json:"Expiration"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	if payload.AccessKeyID == "" || payload.SecretAccessKey == "" {
+		return nil, fmt.Errorf("container credentials response is missing keys")
+	}
+	creds := &AWSCredentials{
+		AccessKeyID:     payload.AccessKeyID,
+		SecretAccessKey: payload.SecretAccessKey,
+		SessionToken:    payload.Token,
+	}
+	if payload.Expiration != "" {
+		if exp, perr := time.Parse(time.RFC3339, payload.Expiration); perr == nil {
+			creds.Expiration = exp
+		}
+	}
+	return creds, nil
 }
 
 // getAWSCredsFromCredentialExport runs the awsCredentialExport command if configured.
@@ -255,9 +314,13 @@ func (a *AWSAuthManager) ClearCache() {
 }
 
 // BedrockBaseURL returns the AWS Bedrock runtime endpoint for the selected model.
+// BedrockBaseURL returns the Bedrock Runtime Anthropic Messages API base URL.
+// AWS exposes the Messages API at https://bedrock-runtime.<region>.amazonaws.com/anthropic
+// (the provider appends /v1/messages); the legacy root + /messages path was
+// invalid.
 func BedrockBaseURL(model string) string {
 	region := BedrockRegion(model)
-	return fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com", region)
+	return fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com/anthropic", region)
 }
 
 // BedrockRegion returns the AWS region used for the selected model.
@@ -269,20 +332,54 @@ func BedrockRegion(model string) string {
 	return region
 }
 
-// ConfigureBedrockHeaders adds Bedrock authentication headers when available.
+// ValidateBedrockAuth verifies Bedrock authentication before any request is
+// sent, so missing AWS credentials fail closed with a clear error instead of an
+// unsigned request to the wrong endpoint.
+func ValidateBedrockAuth(ctx context.Context, model string) error {
+	if utils.IsEnvTruthy(os.Getenv("PWNTERM_SKIP_BEDROCK_AUTH")) {
+		return nil
+	}
+	if strings.TrimSpace(os.Getenv("AWS_BEARER_TOKEN_BEDROCK")) != "" {
+		return nil
+	}
+	creds, err := GetAWSAuthManager().RefreshAndGetAWSCredentials(ctx)
+	if err != nil {
+		return fmt.Errorf("bedrock authentication is not configured: %w (set AWS_BEARER_TOKEN_BEDROCK, AWS_ACCESS_KEY_ID+AWS_SECRET_ACCESS_KEY, AWS_PROFILE, or configure AWS CLI)", err)
+	}
+	if creds == nil || creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
+		return fmt.Errorf("bedrock authentication is not configured: no AWS SigV4 credentials available")
+	}
+	return nil
+}
+
+// ConfigureBedrockHeaders adds Bedrock authentication headers (bearer token or
+// SigV4). Missing credentials return an error instead of sending unsigned
+// requests.
 func ConfigureBedrockHeaders(ctx context.Context, req *http.Request, model string) error {
 	if utils.IsEnvTruthy(os.Getenv("PWNTERM_SKIP_BEDROCK_AUTH")) {
 		return nil
 	}
-	if bearerToken := os.Getenv("AWS_BEARER_TOKEN_BEDROCK"); bearerToken != "" {
+	if bearerToken := strings.TrimSpace(os.Getenv("AWS_BEARER_TOKEN_BEDROCK")); bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 		return nil
 	}
-
 	creds, err := GetAWSAuthManager().RefreshAndGetAWSCredentials(ctx)
 	if err != nil {
-		utils.Warnf("failed to get AWS credentials: %v", err)
-		return nil
+		return fmt.Errorf("failed to get AWS credentials: %w", err)
+	}
+	if creds == nil || creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
+		return fmt.Errorf("no AWS SigV4 credentials available")
 	}
 	return NewAWSSigner(creds, BedrockRegion(model)).SignRequest(req)
+}
+
+// ResetAWSAuthCache clears cached AWS credentials (used by tests and after
+// profile/credential changes).
+func ResetAWSAuthCache() {
+	if awsAuthManager != nil {
+		awsAuthManager.mu.Lock()
+		awsAuthManager.credentials = nil
+		awsAuthManager.lastRefresh = time.Time{}
+		awsAuthManager.mu.Unlock()
+	}
 }

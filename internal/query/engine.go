@@ -642,12 +642,14 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// Call the API through the shared turn executor (non-streaming),
 		// applying agent-level retry and profile fallback when configured.
 		if e.caller == nil && len(e.targets) == 0 {
+			msg := "API client not configured"
 			output <- SDKMessage{
 				Type:      "system",
-				Message:   map[string]string{"subtype": "error", "error": "API client not configured"},
+				Message:   map[string]string{"subtype": "error", "error": msg},
 				SessionID: e.sessionID,
 				UUID:      utils.GenerateUUID(),
 			}
+			e.emitErrorResult(output, turnCount, "error", msg)
 			return
 		}
 		traceStart := time.Now()
@@ -692,22 +694,26 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 					continue
 				}
 			}
+			msg := err.Error()
 			output <- SDKMessage{
 				Type:      "system",
-				Message:   map[string]string{"subtype": "error", "error": err.Error()},
+				Message:   map[string]string{"subtype": "error", "error": msg},
 				SessionID: e.sessionID,
 				UUID:      utils.GenerateUUID(),
 			}
+			e.emitErrorResult(output, turnCount, "error", msg)
 			return
 		}
 		response := turnResult.Response
 		if response == nil {
+			msg := "model returned an empty response"
 			output <- SDKMessage{
 				Type:      "system",
-				Message:   map[string]string{"subtype": "error", "error": "model returned an empty response"},
+				Message:   map[string]string{"subtype": "error", "error": msg},
 				SessionID: e.sessionID,
 				UUID:      utils.GenerateUUID(),
 			}
+			e.emitErrorResult(output, turnCount, "error", msg)
 			return
 		}
 		// A successful model call ends any overflow-recovery streak.
@@ -856,6 +862,25 @@ func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
 		Usage:         e.getUsage(),
 		FastModeState: "disabled",
 		Result:        "run interrupted before completion",
+		UUID:          utils.GenerateUUID(),
+	}
+}
+
+// emitErrorResult emits a structured error result so headless/CI consumers get
+// a parseable final event and a non-zero exit instead of a silent empty run.
+func (e *QueryEngine) emitErrorResult(output chan<- any, turnCount int, subtype, message string) {
+	output <- ResultMessage{
+		Type:          "result",
+		Subtype:       subtype,
+		IsError:       true,
+		DurationMs:    e.elapsedSinceStart().Milliseconds(),
+		DurationApiMs: e.apiDurationMsSnapshot(),
+		NumTurns:      turnCount,
+		SessionID:     e.sessionID,
+		TotalCostUsd:  e.calculateCost(),
+		Usage:         e.getUsage(),
+		FastModeState: "disabled",
+		Result:        message,
 		UUID:          utils.GenerateUUID(),
 	}
 }

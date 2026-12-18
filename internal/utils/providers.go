@@ -91,6 +91,9 @@ func GetVertexRegionForModel(model string) string {
 	}
 
 	// Global region fallback
+	if region := os.Getenv("GOOGLE_CLOUD_LOCATION"); region != "" {
+		return region
+	}
 	if region := os.Getenv("CLOUD_ML_REGION"); region != "" {
 		return region
 	}

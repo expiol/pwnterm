@@ -149,8 +149,14 @@ func (a *App) runPrintMode(prompt string) error {
 			result = &msg
 		}
 	}
-	if result != nil && result.IsError && result.Subtype != "interrupted" {
-		runErr = fmt.Errorf("%s", resultErrorText(*result))
+	if result == nil {
+		return fmt.Errorf("agent run ended without a structured result")
+	}
+	if result.IsError {
+		if result.Subtype == "interrupted" {
+			return fmt.Errorf("%w: %s", ErrInterrupted, resultErrorText(*result))
+		}
+		return fmt.Errorf("%s", resultErrorText(*result))
 	}
 	return runErr
 }

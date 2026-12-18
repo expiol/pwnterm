@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -53,6 +54,9 @@ func (p *OpenAIProvider) CreateMessage(ctx context.Context, req MessageRequest) 
 	if err := internalapi.DoJSONWithRetry(ctx, requestOptions(p.httpClient, p.config, req.Model), http.MethodPost, p.baseURL+"/chat/completions", body, p.setHeaders, &result); err != nil {
 		return nil, formatAPIError("OpenAI", err)
 	}
+	if err := validateOpenAIChatResponse(&result); err != nil {
+		return nil, err
+	}
 
 	return convertFromOpenAIResponse(result), nil
 }
@@ -96,12 +100,24 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 	}
 	defer resp.Body.Close()
 
-	// Graceful fallback for gateways or mock endpoints that ignore `stream: true`
-	// and reply with a single `application/json` chat.completion object.
-	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
+	// A 200 response that is neither SSE/NDJSON nor a valid JSON completion is an
+	// error (HTML proxy pages, error JSON, truncated/empty bodies), never a
+	// successful empty turn.
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !isEventStreamContentType(ct) {
+		if !isJSONContentType(ct) {
+			return unexpectedResponseError("OpenAI-compatible provider", resp)
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxNonStreamBodyBytes))
+		if rerr != nil {
+			return fmt.Errorf("failed to read non-stream JSON fallback: %w", rerr)
+		}
 		var single openAIChatResponse
-		if err := json.NewDecoder(resp.Body).Decode(&single); err != nil {
+		if err := json.Unmarshal(raw, &single); err != nil {
 			return fmt.Errorf("failed to decode non-stream JSON fallback: %w", err)
+		}
+		if err := validateOpenAIChatResponse(&single); err != nil {
+			return err
 		}
 		return emitChunksFromResponse(convertFromOpenAIResponse(single), onChunk)
 	}
@@ -172,7 +188,12 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 			}
 		}
 		if len(event.Choices) == 0 {
-			return nil
+			// Usage-only trailing chunks are valid; a data payload with neither
+			// choices, usage nor an error object is an unrecognized event.
+			if event.Usage != nil {
+				return nil
+			}
+			return fmt.Errorf("unrecognized OpenAI-compatible stream event: %s", truncateForError(string(data)))
 		}
 
 		choice := event.Choices[0]
@@ -238,6 +259,9 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 			return err
 		}
 		return onChunk(StreamChunk{Type: "stop", Role: "assistant", StopReason: "tool_use"})
+	}
+	if !flushed {
+		return fmt.Errorf("OpenAI-compatible stream ended without finish_reason (truncated or non-SSE response)")
 	}
 	return nil
 }
@@ -336,7 +360,8 @@ type openAIChatResponse struct {
 		Message      openAIMessage `json:"message"`
 		FinishReason string        `json:"finish_reason"`
 	} `json:"choices"`
-	Usage openAIUsage `json:"usage"`
+	Usage openAIUsage        `json:"usage"`
+	Error *openAIStreamError `json:"error,omitempty"`
 }
 
 type openAIUsage struct {
