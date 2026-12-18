@@ -15,7 +15,7 @@ const toolConfigureRuntime = "configure_runtime"
 // settings, hard-pinned outbound egress proxy, context compaction, notification
 // webhooks, and the optional remote viewer (everything outside model/API-key setup).
 type RuntimeConfigRequest struct {
-	Action string `json:"action"` // status | update | proxy | compact | notify | remote
+	Action string `json:"action"` // status | update | proxy | compact | notify | remote | fleet
 
 	// Hard-pinned outbound egress proxy controls.
 	ProxyAction     string `json:"proxy_action"` // status | probe | set | reconnect | clear | toggle_llm
@@ -63,6 +63,16 @@ type RuntimeConfigRequest struct {
 	CloudListenPort int    `json:"cloud_listen_port,omitempty"`
 	CloudAdminUser  string `json:"cloud_admin_user,omitempty"`
 	CloudAdminPass  string `json:"cloud_admin_pass,omitempty"`
+
+	// Multi-node Fleet management (action="fleet").
+	NodeAction    string `json:"node_action,omitempty"` // list | add_ssh | remove | set_relay | mint_token
+	NodeTarget    string `json:"node_target,omitempty"` // user@host for add_ssh, or node ID/@name for remove/set_relay
+	NodeName      string `json:"node_name,omitempty"`
+	NodeRole      string `json:"node_role,omitempty"` // recon | verify | relay | oob | worker
+	NodeVia       string `json:"node_via,omitempty"`  // default relay node ref (or 'none')
+	NodeSSHPort   int    `json:"node_ssh_port,omitempty"`
+	NodeSSHKey    string `json:"node_ssh_key,omitempty"`
+	NodeEphemeral bool   `json:"node_ephemeral,omitempty"`
 }
 
 // RuntimeController inspects or updates harness runtime settings and egress proxy state.
@@ -86,25 +96,25 @@ func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"status", "update", "proxy", "compact", "notify", "remote"},
-				"description": "Operation: 'status' (inspect current proxy & runtime settings), 'update' (change runtime settings), 'proxy' (pin/reconnect/clear outbound egress proxy), 'compact' (compact conversation context now), 'notify' (manage webhook/feishu notifications), or 'remote' (manage optional browser/QR companion).",
+				"enum":        []string{"status", "update", "proxy", "compact", "notify", "remote", "fleet"},
+				"description": "Operation: status, update, proxy, compact, notify, remote, or fleet.",
 			},
 			"proxy_action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"status", "probe", "set", "reconnect", "clear", "toggle_llm"},
-				"description": "Outbound egress proxy operation: 'probe' (non-mutating connectivity pre-flight check: verifies proxy handshake, auto-detects socks5h vs http if scheme omitted, and tests whether the active Model API is reachable through it), 'set' (pin strict fail-closed egress proxy; disconnects trigger kill-switch & clear active connections/queue/scratchpad), 'reconnect' (re-probe and unlock after proxy recovers), 'clear' (unpin proxy and unlock), 'toggle_llm' (toggle whether LLM API calls also use the proxy), or 'status'.",
+				"description": "Proxy action: probe (pre-flight check + LLM reachability), set (pin fail-closed egress proxy), reconnect, clear, toggle_llm, or status.",
 			},
 			"proxy_url": map[string]any{
 				"type":        "string",
-				"description": "Upstream proxy URL when proxy_action='probe' or 'set', e.g. 'socks5h://127.0.0.1:7890', 'socks5://127.0.0.1:1080', 'http://127.0.0.1:8080', or bare '127.0.0.1:7890' (auto-detected).",
+				"description": "Upstream proxy URL (e.g. socks5h://127.0.0.1:7890 or http://127.0.0.1:8080).",
 			},
 			"proxy_include_llm": map[string]any{
 				"type":        "boolean",
-				"description": "When true, model API requests (DeepSeek/OpenAI/Claude/etc.) also route through the pinned proxy. Default false (only testing/tool egress is proxied).",
+				"description": "Also route Model API requests through the pinned proxy (default false).",
 			},
 			"proxy_save": map[string]any{
 				"type":        "boolean",
-				"description": "Persist proxy configuration to ~/.pwnterm/config.json across sessions (default false: session-only in memory, auto-cleared on exit).",
+				"description": "Persist proxy to ~/.pwnterm/config.json (default false: session-only).",
 			},
 			"prompt_style": map[string]any{
 				"type":        "string",
@@ -175,19 +185,31 @@ func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
 			"remote_action": map[string]any{
 				"type":        "string",
 				"enum":        []string{"status", "local", "qr", "connect", "disconnect", "deploy", "download_ui", "stop"},
-				"description": "Control optional Kanban & Security Evidence Web Workspace ('local' opens browser on 127.0.0.1, 'qr' enables TLS 1.3 mobile QR pairing, 'connect' links this CLI as an online Runtime to an existing Cloud Hub, 'deploy' auto-provisions `pwnterm hub` onto an operator-provided Linux server over SSH and links this CLI, 'disconnect' unlinks Cloud Hub, 'stop' closes local listener).",
+				"description": "Manage /remote Web Workspace or Cloud Hub connection (local, qr, connect, deploy, disconnect, stop, status).",
 			},
-			"remote_hub_url":    map[string]any{"type": "string", "description": "Remote `pwnterm hub` HTTPS URL when remote_action='connect'."},
-			"remote_hub_token":  map[string]any{"type": "string", "description": "Runtime token (pwn_rt_... or ap_...) when remote_action='connect'."},
-			"remote_hub_pin":    map[string]any{"type": "string", "description": "Optional 64-hex TLS 1.3 certificate SHA-256 fingerprint pin for self-signed Cloud Hub IPs."},
-			"remote_runtime_id": map[string]any{"type": "string", "description": "Runtime ID printed by the Hub connect command (required for Hub-issued pre-bound pwn_rt_ tokens; optional for legacy tokens)."},
-			"cloud_ssh_host":    map[string]any{"type": "string", "description": "SSH target (e.g. 'root@203.0.113.10') when remote_action='deploy' to auto-install and start `pwnterm hub` on the user's cloud server."},
-			"cloud_ssh_port":    map[string]any{"type": "integer", "description": "Optional SSH port for cloud deployment (default 22)."},
-			"cloud_ssh_key":     map[string]any{"type": "string", "description": "Optional path to SSH private key file for cloud deployment."},
-			"cloud_domain":      map[string]any{"type": "string", "description": "Optional domain name pointing to the cloud server."},
-			"cloud_listen_port": map[string]any{"type": "integer", "description": "HTTPS port for `pwnterm hub` on the cloud server (default 8787)."},
-			"cloud_admin_user":  map[string]any{"type": "string", "description": "Admin username for the deployed Cloud Hub (default 'admin')."},
-			"cloud_admin_pass":  map[string]any{"type": "string", "description": "Optional admin password (auto-generated securely if omitted)."},
+			"remote_hub_url":    map[string]any{"type": "string", "description": "Remote Hub HTTPS URL for connect."},
+			"remote_hub_token":  map[string]any{"type": "string", "description": "Runtime token (pwn_rt_...) for connect."},
+			"remote_hub_pin":    map[string]any{"type": "string", "description": "Optional 64-hex TLS cert SHA-256 pin."},
+			"remote_runtime_id": map[string]any{"type": "string", "description": "Runtime ID bound to pwn_rt_ token."},
+			"cloud_ssh_host":    map[string]any{"type": "string", "description": "SSH target (user@host) for Hub deploy."},
+			"cloud_ssh_port":    map[string]any{"type": "integer", "description": "SSH port for deploy (default 22)."},
+			"cloud_ssh_key":     map[string]any{"type": "string", "description": "SSH key path for deploy."},
+			"cloud_domain":      map[string]any{"type": "string", "description": "Optional domain for deployed Hub."},
+			"cloud_listen_port": map[string]any{"type": "integer", "description": "HTTPS port for deployed Hub (default 8787)."},
+			"cloud_admin_user":  map[string]any{"type": "string", "description": "Admin username (default 'admin')."},
+			"cloud_admin_pass":  map[string]any{"type": "string", "description": "Optional admin password."},
+			"node_action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"list", "add_ssh", "remove", "set_relay", "mint_token"},
+				"description": "Fleet node action: list, add_ssh (enroll zero-key SSH drone), set_relay (pin default via), mint_token, or remove.",
+			},
+			"node_target":    map[string]any{"type": "string", "description": "SSH user@host for add_ssh, or node ID/@name for remove/set_relay."},
+			"node_name":      map[string]any{"type": "string", "description": "Display name for the fleet node."},
+			"node_role":      map[string]any{"type": "string", "enum": []string{"recon", "verify", "relay", "oob", "worker"}},
+			"node_via":       map[string]any{"type": "string", "description": "Relay node ID/@name (or 'none')."},
+			"node_ssh_port":  map[string]any{"type": "integer"},
+			"node_ssh_key":   map[string]any{"type": "string"},
+			"node_ephemeral": map[string]any{"type": "boolean"},
 		},
 	}
 
@@ -214,6 +236,9 @@ func (t *configureRuntimeTool) IsReadOnly(input json.RawMessage) bool {
 			return true
 		}
 		if act == "proxy" && strings.EqualFold(strings.TrimSpace(req.ProxyAction), "status") {
+			return true
+		}
+		if (act == "fleet" || req.NodeAction != "") && strings.EqualFold(strings.TrimSpace(req.NodeAction), "list") {
 			return true
 		}
 	}

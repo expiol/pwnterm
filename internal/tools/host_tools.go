@@ -65,16 +65,36 @@ type HostTools struct {
 // RegisterHostTools registers the host-injected tools on top of the canonical
 // base set from NewToolRegistry.
 func RegisterHostTools(r *Registry, host HostTools) {
+	var fallbackSet *platformToolset
+	if host.Platform != nil && (host.SessionID != "" || host.TaskID != "") {
+		fallbackSet = &platformToolset{
+			service:     host.Platform,
+			sessionID:   host.SessionID,
+			boundTaskID: host.TaskID,
+			fleet:       host.Fleet,
+			pinnedNode:  host.PinnedNode,
+			pinnedVia:   host.PinnedVia,
+		}
+	}
+	activeTaskFn := resolveActiveTaskID(host, fallbackSet)
+
 	if host.TaskManager != nil {
 		bashTool := NewBashToolWithManager(host.TaskManager)
 		bashTool.SetBackgroundContext(host.BackgroundContext)
+		bashTool.SetFleet(host.Fleet, activeTaskFn, host.PinnedNode, host.PinnedVia)
 		r.Register(bashTool)
 		agentTool := NewAgentTool(host.TaskManager, host.SubAgentRunner)
 		agentTool.SetBackgroundContext(host.BackgroundContext)
+		agentTool.SetFleet(host.Fleet, activeTaskFn)
 		r.Register(agentTool)
 		r.Register(NewTaskGetTool(host.TaskManager))
 		r.Register(NewTaskListTool(host.TaskManager))
 		r.Register(NewTaskKillTool(host.TaskManager))
+	} else if host.Fleet != nil || host.PinnedNode != "" || host.PinnedVia != "" {
+		bashTool := NewBashTool()
+		bashTool.SetBackgroundContext(host.BackgroundContext)
+		bashTool.SetFleet(host.Fleet, activeTaskFn, host.PinnedNode, host.PinnedVia)
+		r.Register(bashTool)
 	}
 	r.Register(NewAskUserQuestionTool(host.AskUser))
 	r.Register(NewEnterPlanModeTool(host.PlanController))
@@ -82,11 +102,6 @@ func RegisterHostTools(r *Registry, host HostTools) {
 	for _, catalogTool := range NewCatalogTools(host.Catalog) {
 		r.Register(catalogTool)
 	}
-	var fallbackSet *platformToolset
-	if host.Platform != nil && (host.SessionID != "" || host.TaskID != "") {
-		fallbackSet = &platformToolset{service: host.Platform, sessionID: host.SessionID, boundTaskID: host.TaskID}
-	}
-	activeTaskFn := resolveActiveTaskID(host, fallbackSet)
 	if engTool := NewConfigureEngagementTool(host.Engagement, fallbackSet); engTool != nil {
 		r.Register(engTool)
 	}
@@ -94,20 +109,20 @@ func RegisterHostTools(r *Registry, host HostTools) {
 		r.Register(rtTool)
 	}
 	if fallbackSet != nil {
-		for _, platformTool := range NewPlatformToolsForTask(host.Platform, host.SessionID, host.TaskID) {
+		for _, platformTool := range NewPlatformToolsForFleet(host.Platform, host.SessionID, host.TaskID, host.Fleet, host.PinnedNode, host.PinnedVia) {
 			r.Register(platformTool)
 		}
 		for _, wbTool := range NewWorkbenchTools(fallbackSet, nil) {
 			r.Register(wbTool)
 		}
 	}
-	if host.SessionManager != nil {
-		for _, sessionTool := range NewSessionV2Tools(host.SessionManager, activeTaskFn) {
+	if host.SessionManager != nil || host.Fleet != nil {
+		for _, sessionTool := range NewSessionV2ToolsWithFleet(host.SessionManager, activeTaskFn, host.Fleet, host.PinnedNode, host.PinnedVia) {
 			r.Register(sessionTool)
 		}
 	}
 	if host.Platform != nil {
-		for _, worldTool := range NewWorldV2Tools(host.Platform.Store(), activeTaskFn, host.ConfirmRoE) {
+		for _, worldTool := range NewWorldV2ToolsWithProvenance(host.Platform.Store(), activeTaskFn, host.ConfirmRoE, host.PinnedNode, host.PinnedVia) {
 			r.Register(worldTool)
 		}
 	}

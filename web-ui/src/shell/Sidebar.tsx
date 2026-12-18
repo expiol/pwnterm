@@ -3,9 +3,10 @@ import type { ThemeMode } from "../lib/theme";
 import { useWorkspace } from "../lib/workspace";
 import { Icon, type IconName } from "../components/Icon";
 import { LanguageSelect } from "../components/LanguageSelect";
+import { RolePill } from "../components/NodeBadge";
 import { Dot, IconButton } from "../components/ui";
 
-export type NavKey = "board" | "assets" | "findings" | "evidence" | "cli" | "traffic";
+export type NavKey = "board" | "assets" | "findings" | "evidence" | "cli" | "fleet" | "traffic";
 
 export function Sidebar({
   nav,
@@ -49,6 +50,12 @@ export function Sidebar({
       label: t("实时 CLI", "Live CLI"),
       count: board ? onlineRuntimes || (activeSnap ? 1 : 0) : undefined,
       alert: !!activeSnap?.pendingPrompt || (board?.pendingApprovals?.length || 0) > 0,
+    },
+    {
+      key: "fleet",
+      icon: "server",
+      label: t("机群节点", "Fleet"),
+      count: runtimes.length > 0 ? onlineRuntimes : undefined,
     },
     { key: "traffic", icon: "traffic", label: t("HTTP 流量", "HTTP traffic"), count: dash?.traffic },
   ];
@@ -117,11 +124,13 @@ export function Sidebar({
                 setSelectedRuntimeId(rt.id);
                 onNav("cli");
               }}
-              title={`${rt.hostname} · ${rt.osArch}`}
+              title={[rt.hostname, rt.osArch, rt.egressIp ? `egress ${rt.egressIp}` : "", (rt.internalCidrs || []).join(", ")]
+                .filter(Boolean)
+                .join(" · ")}
             >
               <Dot tone={rt.status === "busy" ? "warn" : rt.status === "online" ? "ok" : "muted"} />
-              <span className="sb-item-label">{rt.name}</span>
-              <span className="sb-meta">{rt.status}</span>
+              <span className="sb-item-label mono">@{rt.name}</span>
+              <RolePill role={rt.role} small />
             </button>
           ))}
         </div>

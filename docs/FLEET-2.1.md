@@ -108,8 +108,8 @@ Appended idempotently in `internal/platform/schema.go`:
    - `http_request`: optional `node` and `via`.
    - `session_open`: optional `node` and `via` (returns `session_id` bound to that node so `session_send`, `session_read`, `session_close` route transparently).
    - `listener_open`: optional `node` (binds callback listener on the designated OOB worker and streams callback events back to the task).
-2. **Parallel Sub-Task Fan-Out (`dispatch_node_task`)**:
-   - Runs an isolated sub-agent worker pinned to `node` (and optional `via`) against a shared or child `task_id` (`run_in_background` supported), mirroring live progress to that node's CLI stream and merging all structured discoveries into the shared World Graph.
+2. **Parallel Sub-Task Fan-Out (`Agent` with `node` / `via` / `task_id`)**:
+   - Extends the resident `Agent` tool with optional `node`, `via`, and `task_id` parameters (`run_in_background` supported), running an isolated sub-agent worker pinned to `node` (and optional `via`) against a shared or separate `PWN-N` engagement, mirroring live progress to that node's CLI stream and merging all structured discoveries into the shared World Graph.
 3. **Natural-Language Fleet Management (`configure_runtime`)**:
    - Supports `action="fleet"` (`node_action`: `list` | `add_ssh` | `remove` | `set_relay` | `mint_token`) synchronized with `pwnterm-settings` and `schema_contract_test.go`.
 4. **Prompt Discipline**:

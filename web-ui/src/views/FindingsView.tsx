@@ -3,6 +3,7 @@ import type { Artifact, Evidence, Finding } from "../types";
 import { cx, SEVERITIES, type Severity, timeAgo } from "../lib/format";
 import { useListQuery, useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
+import { NodeBadge, NodeFilterSelect } from "../components/NodeBadge";
 import { EmptyState, ErrorState, Segmented, SevBadge, Skeleton } from "../components/ui";
 import { FindingDetail } from "./FindingDetail";
 
@@ -15,15 +16,19 @@ interface FindingsResponse {
 export function FindingsView() {
   const { t, lang, taskMap, query } = useWorkspace();
   const [sev, setSev] = useState<"" | Severity>("");
+  const [runtimeFilter, setRuntimeFilter] = useState("");
   const [selectedId, setSelectedId] = useState("");
   // On narrow screens the detail replaces the list; this tracks whether it is shown.
   const [mobileDetail, setMobileDetail] = useState(false);
 
   const qs = new URLSearchParams();
   if (sev) qs.set("severity", sev);
+  if (runtimeFilter) qs.set("runtime_id", runtimeFilter);
   if (query) qs.set("query", query);
   const { data, loading, error, reload } = useListQuery<FindingsResponse>(`/api/v1/findings?${qs}`, true);
-  const items = data?.items || [];
+  const items = (data?.items || []).filter(
+    (f) => !runtimeFilter || f.runtimeId === runtimeFilter || f.viaRuntimeId === runtimeFilter
+  );
 
   useEffect(() => {
     if (items.length > 0 && !items.some((f) => f.id === selectedId)) setSelectedId(items[0].id);
@@ -51,6 +56,7 @@ export function FindingsView() {
             ...SEVERITIES.map((s) => ({ key: s, label: <SevBadge sev={s} /> })),
           ]}
         />
+        <NodeFilterSelect value={runtimeFilter} onChange={setRuntimeFilter} />
         <span className="toolbar-count">{data ? items.length : ""}</span>
       </div>
 
@@ -89,6 +95,7 @@ export function FindingsView() {
                     <span className="row-sub mono">{f.url || f.target}</span>
                   </span>
                   <span className="row-side">
+                    <NodeBadge runtimeId={f.runtimeId} viaRuntimeId={f.viaRuntimeId} compact />
                     <span className="issue-key">{tk?.issueKey || f.taskId.slice(0, 8)}</span>
                     <span className="faint small">{timeAgo(f.createdAt, lang)}</span>
                   </span>

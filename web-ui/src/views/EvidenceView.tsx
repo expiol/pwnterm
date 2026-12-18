@@ -4,6 +4,7 @@ import { artifactToItem, evidenceToItem, type VaultItem } from "../lib/evidence"
 import { cx, formatBytes, fullTime, shortSha, timeAgo } from "../lib/format";
 import { useListQuery, useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
+import { NodeBadge, NodeFilterSelect } from "../components/NodeBadge";
 import { Lightbox } from "../components/Overlay";
 import { Code, CopyButton, EmptyState, ErrorState, IconButton, Pill, Segmented, Skeleton } from "../components/ui";
 
@@ -31,6 +32,7 @@ export function EvidenceView() {
   const { t, lang, board, taskMap, query, openIssue } = useWorkspace();
   const [category, setCategory] = useState<Category>("all");
   const [taskId, setTaskId] = useState("");
+  const [runtimeFilter, setRuntimeFilter] = useState("");
   const [kind, setKind] = useState("");
   const [since, setSince] = useState<Since>("any");
   const [layout, setLayoutState] = useState<Layout>(readLayout);
@@ -66,6 +68,7 @@ export function EvidenceView() {
       if (category === "text" && (it.isImage || it.origin !== "evidence")) return false;
       if (category === "raw" && it.origin !== "artifact") return false;
       if (taskId && it.taskId !== taskId) return false;
+      if (runtimeFilter && it.runtimeId !== runtimeFilter && it.viaRuntimeId !== runtimeFilter) return false;
       if (kind && it.kind !== kind) return false;
       if (cutoff && Date.parse(it.createdAt) < cutoff) return false;
       if (q) {
@@ -77,7 +80,7 @@ export function EvidenceView() {
       }
       return true;
     });
-  }, [all, category, taskId, kind, since, query, taskMap]);
+  }, [all, category, taskId, runtimeFilter, kind, since, query, taskMap]);
 
   const counts = useMemo(
     () => ({
@@ -115,6 +118,7 @@ export function EvidenceView() {
               </option>
             ))}
           </select>
+          <NodeFilterSelect value={runtimeFilter} onChange={setRuntimeFilter} />
           {kinds.length > 1 && (
             <select className="select" value={kind} onChange={(e) => setKind(e.target.value)} aria-label={t("类型", "Kind")}>
               <option value="">{t("全部类型", "All kinds")}</option>
@@ -182,6 +186,7 @@ export function EvidenceView() {
                 <span className="tile-title">{it.title}</span>
                 <span className="tile-meta">
                   <Pill>{it.kind}</Pill>
+                  <NodeBadge runtimeId={it.runtimeId} viaRuntimeId={it.viaRuntimeId} compact />
                   <span className="issue-key">{taskMap.get(it.taskId)?.issueKey || ""}</span>
                   <span className="faint">{timeAgo(it.createdAt, lang)}</span>
                 </span>
@@ -209,6 +214,7 @@ export function EvidenceView() {
                   </span>
                 </span>
                 <span className="row-side">
+                  <NodeBadge runtimeId={it.runtimeId} viaRuntimeId={it.viaRuntimeId} compact />
                   <Pill>{it.kind}</Pill>
                   <span className="issue-key">{taskMap.get(it.taskId)?.issueKey || ""}</span>
                   <span className="faint small hide-sm">{formatBytes(it.size)}</span>
@@ -283,6 +289,7 @@ function EvidenceLightbox({
       <div className="lb-head">
         <div className="lb-title">
           <Pill>{item.kind}</Pill>
+          <NodeBadge runtimeId={item.runtimeId} viaRuntimeId={item.viaRuntimeId} />
           <span className="lb-name">{item.title}</span>
         </div>
         <span className="lb-count mono">
