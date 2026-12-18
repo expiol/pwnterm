@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -35,6 +36,9 @@ var (
 	cfgRetryBase      int
 	cfgRetryDelay     int
 	cfgProvRetries    int
+	cfgProxyURL       string
+	cfgProxyLLM       bool
+	cfgClearProxy     bool
 )
 
 var configCmd = &cobra.Command{
@@ -84,6 +88,11 @@ var configShowCmd = &cobra.Command{
 			contextbudget.FormatTokens(eff.ContextWindow), eff.ContextWindowSource,
 			contextbudget.FormatTokens(eff.ContextWindow-eff.ContextReserveTokens),
 			contextbudget.FormatTokens(eff.ContextReserveTokens), contextbudget.FormatTokens(eff.KeepRecentTokens))
+		if strings.TrimSpace(cfg.Proxy.URL) == "" {
+			fmt.Println("proxy       : direct (unpinned)")
+		} else {
+			fmt.Printf("proxy       : %s (include_llm=%v, fail-closed)\n", maskProxyURL(cfg.Proxy.URL), cfg.Proxy.IncludeLLM)
+		}
 		fmt.Printf("fallbacks   : %s\n", strings.Join(eff.Fallbacks, ", "))
 		if eff.Retry.Disabled {
 			fmt.Printf("retry       : disabled (provider retries=%d)\n", eff.Retry.ProviderMaxRetries)
@@ -222,6 +231,33 @@ var configSetCmd = &cobra.Command{
 			}
 			cfg.Retry.ProviderMaxRetries = cfgProvRetries
 			changed = true
+		}
+		if cfgClearProxy {
+			cfg.Proxy = settings.ProxySettings{}
+			changed = true
+		} else {
+			if cmd.Flags().Changed("proxy") {
+				rawProxy := strings.TrimSpace(cfgProxyURL)
+				if rawProxy == "" || strings.EqualFold(rawProxy, "off") || strings.EqualFold(rawProxy, "clear") || strings.EqualFold(rawProxy, "none") {
+					cfg.Proxy = settings.ProxySettings{}
+				} else {
+					parsed, perr := url.Parse(rawProxy)
+					if perr != nil || parsed.Host == "" {
+						return fmt.Errorf("invalid --proxy URL %q; expected socks5://host:port or http(s)://host:port", rawProxy)
+					}
+					switch strings.ToLower(parsed.Scheme) {
+					case "socks5", "socks5h", "http", "https":
+					default:
+						return fmt.Errorf("unsupported --proxy scheme %q; expected socks5, socks5h, http or https", parsed.Scheme)
+					}
+					cfg.Proxy.URL = rawProxy
+				}
+				changed = true
+			}
+			if cmd.Flags().Changed("proxy-llm") {
+				cfg.Proxy.IncludeLLM = cfgProxyLLM
+				changed = true
+			}
 		}
 
 		profileTouched := cmd.Flags().Changed("provider") || cmd.Flags().Changed("base-url") ||
@@ -376,7 +412,22 @@ func initConfigCmd() {
 	f.IntVar(&cfgRetryBase, "retry-base-ms", -1, "initial retry backoff in ms")
 	f.IntVar(&cfgRetryDelay, "retry-max-delay-ms", -1, "max retry delay in ms")
 	f.IntVar(&cfgProvRetries, "provider-retries", -1, "provider-level HTTP retries")
+	f.StringVar(&cfgProxyURL, "proxy", "", "persist outbound egress proxy URL (socks5://, socks5h://, http://, https://; 'clear' to remove)")
+	f.BoolVar(&cfgProxyLLM, "proxy-llm", false, "also route Model API (LLM) traffic through persisted --proxy")
+	f.BoolVar(&cfgClearProxy, "clear-proxy", false, "remove persisted outbound proxy from config.json")
 	_ = os.Stdout
+}
+
+func maskProxyURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User == nil {
+		return strings.TrimSpace(raw)
+	}
+	user := u.User.Username()
+	if _, hasPass := u.User.Password(); hasPass {
+		u.User = url.UserPassword(user, "***")
+	}
+	return u.String()
 }
 
 func profileProviderLabel(p settings.Profile) string {

@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.0.1] - 2026-12
+
+### Added
+
+- **Model-native context windows & `/model` proxy workflow** — automatic context-window metadata expanded across 2026 model families (DeepSeek V4.1 Flash 1M, Claude 4.6 1M, Gemini 3 1M, MiniMax 1M, Qwen-Plus/Long 1M, GLM-4.5/5 200k, Grok-4 256k), surfaced directly in `/model` picker badges and `pwnterm config show`. First-run onboarding and `/model` now include a dedicated `⇄ Configure proxy…` row, `--proxy` / `--proxy-llm` flags, and proxy-routed remote `/models` discovery; `pwnterm config set` adds `--proxy`, `--proxy-llm`, and `--clear-proxy`.
+- **External-target OPSEC egress proxy guidance** — when an operator binds an external (non-local) target while outbound egress is unpinned, the harness surfaces a non-blocking 1-line OPSEC tip so the agent can offer to hard-pin a fail-closed SOCKS5/HTTP proxy (SSH tunnel, jumpbox, Clash, Burp/Caido) via `configure_runtime`.
+
+### Fixed
+
+- **TUI rendering & scope/finding polish** — universally compatible `●` tool bullets, compact single-line tool input/output summaries, terminal-width-clamped Markdown tables, scheme-less `host[:port]/path` scope exclusions (e.g. `!localhost:8080/admin`), and automatic `trf_*` traffic-to-evidence promotion in `report_finding`.
+
 ## [2.0.0] - 2026-12
 
 ### Added

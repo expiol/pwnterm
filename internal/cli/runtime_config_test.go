@@ -308,3 +308,46 @@ func TestPinnedProxySessionMemoryAndDisconnectWipe(t *testing.T) {
 		t.Fatalf("task status = %q, want paused after proxy disconnect", freshTask.Status)
 	}
 }
+
+func TestHasExternalScopeTargetAndModelPickerProxyRow(t *testing.T) {
+	if hasExternalScopeTarget([]string{"localhost:8080", "127.0.0.1:9000", "192.168.1.10", "10.0.0.0/8", "api.acme.test", "app.local"}) {
+		t.Fatal("local/private/test scope targets should not be classified as external")
+	}
+	if !hasExternalScopeTarget([]string{"localhost:8080", "api.acme.com"}) {
+		t.Fatal("public domain api.acme.com should be classified as external")
+	}
+	if !hasExternalScopeTarget([]string{"203.0.113.10:8443"}) {
+		t.Fatal("public IP should be classified as external")
+	}
+
+	t.Setenv("PWNTERM_HOME", t.TempDir())
+	app := NewApp(&Config{
+		Cwd:             t.TempDir(),
+		RetryMax:        -1,
+		RetryBaseMs:     -1,
+		RetryMaxDelayMs: -1,
+		ProviderRetries: -1,
+	}, "2.0.1")
+	if err := app.Initialize(); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	defer app.Shutdown()
+
+	spec := app.onboardingPickerSpec()
+	foundProxy := false
+	foundCtxBadge := false
+	for _, item := range spec.Items {
+		if item.Execute == "/proxy" {
+			foundProxy = true
+		}
+		if item.Value == "deepseek/deepseek-flash" && strings.Contains(item.Detail, "1M ctx") {
+			foundCtxBadge = true
+		}
+	}
+	if !foundProxy {
+		t.Fatalf("onboarding picker missing /proxy configuration row: %+v", spec.Items)
+	}
+	if !foundCtxBadge {
+		t.Fatalf("onboarding picker missing 1M ctx badge on deepseek-flash")
+	}
+}

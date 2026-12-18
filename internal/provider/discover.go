@@ -87,10 +87,19 @@ func SuggestCustomProfileName(baseURL string, exists func(name string) bool) str
 	return fmt.Sprintf("%s-%d", base, time.Now().Unix()%1000)
 }
 
+// DialContextFunc dials a TCP connection (optionally routed through a pinned proxy).
+type DialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
 // DiscoverRemoteModels queries GET <baseURL>/models (supporting both OpenAI/Anthropic
 // `{"data":[{"id":...}]}` and Ollama `{"models":[{"name":...}]}` responses) with a
 // short timeout so custom endpoint setup can offer live model selection.
 func DiscoverRemoteModels(ctx context.Context, baseURL, apiKey, protocol string) ([]string, error) {
+	return DiscoverRemoteModelsWithDialer(ctx, baseURL, apiKey, protocol, nil)
+}
+
+// DiscoverRemoteModelsWithDialer is like DiscoverRemoteModels but uses dialer when
+// non-nil (for example when a fail-closed outbound proxy with include_llm is active).
+func DiscoverRemoteModelsWithDialer(ctx context.Context, baseURL, apiKey, protocol string, dialer DialContextFunc) ([]string, error) {
 	cleanURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if cleanURL == "" {
 		return nil, fmt.Errorf("empty base URL")
@@ -116,14 +125,19 @@ func DiscoverRemoteModels(ctx context.Context, baseURL, apiKey, protocol string)
 		}
 	}
 
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout: 2 * time.Second,
+		}).DialContext,
+	}
+	if dialer != nil {
+		transport.Proxy = nil
+		transport.DialContext = dialer
+	}
 	client := &http.Client{
-		Timeout: 3500 * time.Millisecond,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout: 2 * time.Second,
-			}).DialContext,
-		},
+		Timeout:   3500 * time.Millisecond,
+		Transport: transport,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
