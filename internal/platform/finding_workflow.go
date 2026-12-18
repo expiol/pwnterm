@@ -140,7 +140,7 @@ func (s *Store) FindSimilarFindings(ctx context.Context, findingID string, limit
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, asset_id, title, severity, confidence, status,
 		category, target, url, description, impact, reproduction, remediation, request, response, cve,
 		cvss, source, tool, evidence_ids_json, merged_into, retest_count, last_retested_at,
-		created_at, updated_at FROM findings
+		runtime_id, via_runtime_id, created_at, updated_at FROM findings
 		WHERE task_id = ? AND id != ? AND status NOT IN (?, ?)
 		  AND (
 			(LOWER(TRIM(target)) != '' AND LOWER(TRIM(target)) = LOWER(TRIM(?))) OR

@@ -140,20 +140,32 @@ type TaskComment struct {
 	UpdatedAt  time.Time      `json:"updatedAt"`
 }
 
-// RuntimeNode represents one connected PwnTerm CLI machine registered with local /remote or pwnterm hub.
+// RuntimeNode represents one connected PwnTerm node (Coordinator, CLI runtime, or stateless Drone)
+// registered with local /remote or pwnterm hub.
 type RuntimeNode struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	Hostname     string    `json:"hostname"`
-	OSArch       string    `json:"osArch"`
-	Version      string    `json:"version"`
-	Cwd          string    `json:"cwd,omitempty"`
-	Model        string    `json:"model,omitempty"`
-	Status       string    `json:"status"` // online | busy | offline
-	ActiveTaskID string    `json:"activeTaskId,omitempty"`
-	Capabilities []string  `json:"capabilities,omitempty"`
-	LastSeenAt   time.Time `json:"lastSeenAt"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Hostname        string    `json:"hostname"`
+	OSArch          string    `json:"osArch"`
+	Version         string    `json:"version"`
+	Cwd             string    `json:"cwd,omitempty"`
+	Model           string    `json:"model,omitempty"`
+	Status          string    `json:"status"` // online | busy | offline
+	ActiveTaskID    string    `json:"activeTaskId,omitempty"`
+	Capabilities    []string  `json:"capabilities,omitempty"`
+	Role            string    `json:"role,omitempty"` // brain | recon | verify | relay | oob | worker
+	Tags            []string  `json:"tags,omitempty"`
+	EgressIP        string    `json:"egressIp,omitempty"`
+	InternalCIDRs   []string  `json:"internalCidrs,omitempty"`
+	Tools           []string  `json:"tools,omitempty"`
+	Transport       string    `json:"transport,omitempty"` // local | ssh-stdio | ws
+	SSHTarget       string    `json:"sshTarget,omitempty"`
+	DefaultVia      string    `json:"defaultVia,omitempty"`
+	ActiveSessions  int       `json:"activeSessions,omitempty"`
+	ActiveListeners int       `json:"activeListeners,omitempty"`
+	LatencyMS       int64     `json:"latencyMs,omitempty"`
+	LastSeenAt      time.Time `json:"lastSeenAt"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 // HubUser is an authenticated administrator/operator account on pwnterm hub.
@@ -290,7 +302,11 @@ func (s *Store) ListSubTasks(ctx context.Context, parentRef string) ([]Task, err
 	return s.ListTasks(ctx, TaskFilter{ParentID: parent.ID, Limit: 200})
 }
 
-// UpsertRuntime registers or refreshes a connected CLI runtime node.
+const runtimeSelectColumns = `id, name, hostname, os_arch, version, cwd, model, status, active_task_id,
+		capabilities_json, role, tags_json, egress_ip, internal_cidrs_json, tools_json, transport,
+		ssh_target, default_via, active_sessions, active_listeners, latency_ms, last_seen_at, created_at`
+
+// UpsertRuntime registers or refreshes a connected CLI or Drone runtime node.
 func (s *Store) UpsertRuntime(ctx context.Context, rt RuntimeNode) (RuntimeNode, error) {
 	rt.ID = strings.TrimSpace(rt.ID)
 	if rt.ID == "" {
@@ -305,6 +321,12 @@ func (s *Store) UpsertRuntime(ctx context.Context, rt RuntimeNode) (RuntimeNode,
 	if strings.TrimSpace(rt.Status) == "" {
 		rt.Status = "online"
 	}
+	if strings.TrimSpace(rt.Role) == "" {
+		rt.Role = "worker"
+	}
+	if strings.TrimSpace(rt.Transport) == "" {
+		rt.Transport = "ws"
+	}
 	now := time.Now()
 	if rt.CreatedAt.IsZero() {
 		rt.CreatedAt = now
@@ -313,9 +335,14 @@ func (s *Store) UpsertRuntime(ctx context.Context, rt RuntimeNode) (RuntimeNode,
 		rt.LastSeenAt = now
 	}
 	capsJSON, _ := marshalStrings(rt.Capabilities)
+	tagsJSON, _ := marshalStrings(rt.Tags)
+	cidrsJSON, _ := marshalStrings(rt.InternalCIDRs)
+	toolsJSON, _ := marshalStrings(rt.Tools)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runtimes
-		(id, name, hostname, os_arch, version, cwd, model, status, active_task_id, capabilities_json, last_seen_at, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		(id, name, hostname, os_arch, version, cwd, model, status, active_task_id, capabilities_json,
+		 role, tags_json, egress_ip, internal_cidrs_json, tools_json, transport, ssh_target, default_via,
+		 active_sessions, active_listeners, latency_ms, last_seen_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			hostname = CASE WHEN excluded.hostname != '' THEN excluded.hostname ELSE runtimes.hostname END,
@@ -325,9 +352,22 @@ func (s *Store) UpsertRuntime(ctx context.Context, rt RuntimeNode) (RuntimeNode,
 			model = CASE WHEN excluded.model != '' THEN excluded.model ELSE runtimes.model END,
 			status = excluded.status,
 			active_task_id = excluded.active_task_id,
-			capabilities_json = excluded.capabilities_json,
+			capabilities_json = CASE WHEN excluded.capabilities_json != '[]' THEN excluded.capabilities_json ELSE runtimes.capabilities_json END,
+			role = CASE WHEN excluded.role != '' AND excluded.role != 'worker' THEN excluded.role ELSE runtimes.role END,
+			tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE runtimes.tags_json END,
+			egress_ip = CASE WHEN excluded.egress_ip != '' THEN excluded.egress_ip ELSE runtimes.egress_ip END,
+			internal_cidrs_json = CASE WHEN excluded.internal_cidrs_json != '[]' THEN excluded.internal_cidrs_json ELSE runtimes.internal_cidrs_json END,
+			tools_json = CASE WHEN excluded.tools_json != '[]' THEN excluded.tools_json ELSE runtimes.tools_json END,
+			transport = CASE WHEN excluded.transport != '' THEN excluded.transport ELSE runtimes.transport END,
+			ssh_target = CASE WHEN excluded.ssh_target != '' THEN excluded.ssh_target ELSE runtimes.ssh_target END,
+			default_via = CASE WHEN excluded.default_via != '' THEN excluded.default_via ELSE runtimes.default_via END,
+			active_sessions = excluded.active_sessions,
+			active_listeners = excluded.active_listeners,
+			latency_ms = CASE WHEN excluded.latency_ms > 0 THEN excluded.latency_ms ELSE runtimes.latency_ms END,
 			last_seen_at = excluded.last_seen_at`,
-		rt.ID, rt.Name, rt.Hostname, rt.OSArch, rt.Version, rt.Cwd, rt.Model, rt.Status, rt.ActiveTaskID, capsJSON, ms(rt.LastSeenAt), ms(rt.CreatedAt))
+		rt.ID, rt.Name, rt.Hostname, rt.OSArch, rt.Version, rt.Cwd, rt.Model, rt.Status, rt.ActiveTaskID,
+		capsJSON, rt.Role, tagsJSON, rt.EgressIP, cidrsJSON, toolsJSON, rt.Transport, rt.SSHTarget, rt.DefaultVia,
+		rt.ActiveSessions, rt.ActiveListeners, rt.LatencyMS, ms(rt.LastSeenAt), ms(rt.CreatedAt))
 	if err != nil {
 		return RuntimeNode{}, err
 	}
@@ -336,7 +376,7 @@ func (s *Store) UpsertRuntime(ctx context.Context, rt RuntimeNode) (RuntimeNode,
 
 // GetRuntime loads a runtime node by ID.
 func (s *Store) GetRuntime(ctx context.Context, id string) (RuntimeNode, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, name, hostname, os_arch, version, cwd, model, status, active_task_id, capabilities_json, last_seen_at, created_at
+	row := s.db.QueryRowContext(ctx, `SELECT `+runtimeSelectColumns+`
 		FROM runtimes WHERE id = ?`, strings.TrimSpace(id))
 	rt, err := scanRuntimeNode(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -347,7 +387,7 @@ func (s *Store) GetRuntime(ctx context.Context, id string) (RuntimeNode, error) 
 
 // ListRuntimes lists all known runtime nodes ordered by online status and last heartbeat.
 func (s *Store) ListRuntimes(ctx context.Context) ([]RuntimeNode, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, hostname, os_arch, version, cwd, model, status, active_task_id, capabilities_json, last_seen_at, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runtimeSelectColumns+`
 		FROM runtimes ORDER BY CASE WHEN status = 'online' OR status = 'busy' THEN 0 ELSE 1 END, last_seen_at DESC`)
 	if err != nil {
 		return nil, err
@@ -371,15 +411,128 @@ func (s *Store) SetRuntimeStatus(ctx context.Context, id, status, activeTaskID s
 	return err
 }
 
+// SetRuntimeDefaultVia updates a runtime's default relay node reference (or clears it when via == "").
+func (s *Store) SetRuntimeDefaultVia(ctx context.Context, id, via string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE runtimes SET default_via = ? WHERE id = ?`,
+		strings.TrimSpace(via), strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetRuntimeRole updates a runtime's explicit role designation.
+func (s *Store) SetRuntimeRole(ctx context.Context, id, role string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE runtimes SET role = ? WHERE id = ?`,
+		strings.TrimSpace(role), strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteRuntime removes a runtime node record and revokes any bound runtime tokens.
+func (s *Store) DeleteRuntime(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("runtime id is required")
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE hub_runtime_tokens SET revoked = 1 WHERE runtime_id = ?`, id)
+	_, _ = s.db.ExecContext(ctx, `UPDATE runtimes SET default_via = '' WHERE default_via = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM runtimes WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RecordRelayAudit appends or updates a cross-node relay audit entry.
+func (s *Store) RecordRelayAudit(ctx context.Context, rec RelayAuditRecord) (RelayAuditRecord, error) {
+	if strings.TrimSpace(rec.ID) == "" {
+		rec.ID = NewID("rly")
+	}
+	if strings.TrimSpace(rec.Outcome) == "" {
+		rec.Outcome = "allowed"
+	}
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = time.Now()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO relay_audit
+		(id, task_id, src_runtime_id, via_runtime_id, target, roe_hash, outcome, reason, bytes_tx, bytes_rx, duration_ms, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			outcome = excluded.outcome,
+			reason = CASE WHEN excluded.reason != '' THEN excluded.reason ELSE relay_audit.reason END,
+			bytes_tx = excluded.bytes_tx,
+			bytes_rx = excluded.bytes_rx,
+			duration_ms = excluded.duration_ms`,
+		rec.ID, strings.TrimSpace(rec.TaskID), strings.TrimSpace(rec.SrcRuntimeID), strings.TrimSpace(rec.ViaRuntimeID),
+		strings.TrimSpace(rec.Target), strings.TrimSpace(rec.RoEHash), strings.TrimSpace(rec.Outcome),
+		strings.TrimSpace(rec.Reason), rec.BytesTX, rec.BytesRX, rec.DurationMS, ms(rec.CreatedAt))
+	return rec, err
+}
+
+// ListRelayAudit lists cross-node relay audit records filtered by taskID and/or viaRuntimeID.
+func (s *Store) ListRelayAudit(ctx context.Context, taskID, viaRuntimeID string, limit int) ([]RelayAuditRecord, error) {
+	limit = clampLimit(limit, 200)
+	clauses := []string{"1=1"}
+	var args []any
+	if tid := strings.TrimSpace(taskID); tid != "" {
+		if tk, err := s.GetTask(ctx, tid); err == nil {
+			tid = tk.ID
+		}
+		clauses = append(clauses, "task_id = ?")
+		args = append(args, tid)
+	}
+	if via := strings.TrimSpace(viaRuntimeID); via != "" {
+		clauses = append(clauses, "(via_runtime_id = ? OR src_runtime_id = ?)")
+		args = append(args, via, via)
+	}
+	args = append(args, limit)
+	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, src_runtime_id, via_runtime_id, target, roe_hash,
+		outcome, reason, bytes_tx, bytes_rx, duration_ms, created_at
+		FROM relay_audit WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RelayAuditRecord
+	for rows.Next() {
+		var r RelayAuditRecord
+		var created int64
+		if err := rows.Scan(&r.ID, &r.TaskID, &r.SrcRuntimeID, &r.ViaRuntimeID, &r.Target, &r.RoEHash,
+			&r.Outcome, &r.Reason, &r.BytesTX, &r.BytesRX, &r.DurationMS, &created); err != nil {
+			return nil, err
+		}
+		r.CreatedAt = fromMS(created)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func scanRuntimeNode(sc scanner) (RuntimeNode, error) {
 	var rt RuntimeNode
-	var capsRaw string
+	var capsRaw, tagsRaw, cidrsRaw, toolsRaw string
 	var lastSeen, created int64
 	if err := sc.Scan(&rt.ID, &rt.Name, &rt.Hostname, &rt.OSArch, &rt.Version, &rt.Cwd, &rt.Model,
-		&rt.Status, &rt.ActiveTaskID, &capsRaw, &lastSeen, &created); err != nil {
+		&rt.Status, &rt.ActiveTaskID, &capsRaw, &rt.Role, &tagsRaw, &rt.EgressIP, &cidrsRaw, &toolsRaw,
+		&rt.Transport, &rt.SSHTarget, &rt.DefaultVia, &rt.ActiveSessions, &rt.ActiveListeners,
+		&rt.LatencyMS, &lastSeen, &created); err != nil {
 		return RuntimeNode{}, err
 	}
 	_ = json.Unmarshal([]byte(capsRaw), &rt.Capabilities)
+	_ = json.Unmarshal([]byte(tagsRaw), &rt.Tags)
+	_ = json.Unmarshal([]byte(cidrsRaw), &rt.InternalCIDRs)
+	_ = json.Unmarshal([]byte(toolsRaw), &rt.Tools)
 	rt.LastSeenAt = fromMS(lastSeen)
 	rt.CreatedAt = fromMS(created)
 	return rt, nil
@@ -685,7 +838,7 @@ func (s *Store) RevokeHubRuntimeToken(ctx context.Context, id string) error {
 // ListArtifacts returns cold-stored raw tool output artifacts for a task (or all tasks when taskID == "").
 func (s *Store) ListArtifacts(ctx context.Context, taskID string, limit int) ([]Artifact, error) {
 	limit = clampLimit(limit, 200)
-	query := `SELECT id, task_id, hypothesis_id, tool_name, kind, blob_path, sha256, byte_size, distilled_summary, created_at FROM artifacts`
+	query := `SELECT id, task_id, hypothesis_id, tool_name, kind, blob_path, sha256, byte_size, distilled_summary, runtime_id, via_runtime_id, created_at FROM artifacts`
 	var args []any
 	if tid := strings.TrimSpace(taskID); tid != "" {
 		if tk, err := s.GetTask(ctx, tid); err == nil {
@@ -705,7 +858,7 @@ func (s *Store) ListArtifacts(ctx context.Context, taskID string, limit int) ([]
 	for rows.Next() {
 		var a Artifact
 		var created int64
-		if err := rows.Scan(&a.ID, &a.TaskID, &a.HypothesisID, &a.ToolName, &a.Kind, &a.BlobPath, &a.SHA256, &a.ByteSize, &a.DistilledSummary, &created); err != nil {
+		if err := rows.Scan(&a.ID, &a.TaskID, &a.HypothesisID, &a.ToolName, &a.Kind, &a.BlobPath, &a.SHA256, &a.ByteSize, &a.DistilledSummary, &a.RuntimeID, &a.ViaRuntimeID, &created); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = fromMS(created)
@@ -827,9 +980,9 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 	for _, ev := range b.Evidence {
 		ev.TaskID = existing.ID
 		_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO evidence
-			(id, task_id, finding_id, session_id, kind, title, content, path, sha256, size, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			ev.ID, ev.TaskID, ev.FindingID, ev.SessionID, ev.Kind, ev.Title, ev.Content, ev.Path, ev.SHA256, ev.Size, ms(ev.CreatedAt))
+			(id, task_id, finding_id, session_id, kind, title, content, path, sha256, size, runtime_id, via_runtime_id, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			ev.ID, ev.TaskID, ev.FindingID, ev.SessionID, ev.Kind, ev.Title, ev.Content, ev.Path, ev.SHA256, ev.Size, ev.RuntimeID, ev.ViaRuntimeID, ms(ev.CreatedAt))
 	}
 	for _, h := range b.Hypotheses {
 		h.TaskID = existing.ID
@@ -842,10 +995,10 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 	for _, tr := range b.Traffic {
 		tr.TaskID = existing.ID
 		_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO traffic
-			(id, task_id, method, url, host, path, status_code, request_headers, request_body, response_headers, response_body, duration_ms, source, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			(id, task_id, method, url, host, path, status_code, request_headers, request_body, response_headers, response_body, duration_ms, source, runtime_id, via_runtime_id, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			tr.ID, tr.TaskID, tr.Method, tr.URL, tr.Host, tr.Path, tr.StatusCode,
-			tr.RequestHeaders, tr.RequestBody, tr.ResponseHeaders, tr.ResponseBody, tr.DurationMS, tr.Source, ms(tr.CreatedAt))
+			tr.RequestHeaders, tr.RequestBody, tr.ResponseHeaders, tr.ResponseBody, tr.DurationMS, tr.Source, tr.RuntimeID, tr.ViaRuntimeID, ms(tr.CreatedAt))
 	}
 	return s.GetTask(ctx, existing.ID)
 }

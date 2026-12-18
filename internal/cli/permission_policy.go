@@ -285,6 +285,8 @@ func runtimeRequestMutates(req tools.RuntimeConfigRequest) bool {
 			action = "notify"
 		case req.RemoteAction != "":
 			action = "remote"
+		case req.NodeAction != "" || strings.TrimSpace(req.NodeTarget) != "":
+			action = "fleet"
 		case req.CompactNow && !hasRuntimeFieldUpdates(req):
 			action = "compact"
 		case hasRuntimeFieldUpdates(req):
@@ -311,6 +313,9 @@ func runtimeRequestMutates(req tools.RuntimeConfigRequest) bool {
 	case "remote":
 		r := strings.ToLower(strings.TrimSpace(req.RemoteAction))
 		return r != "" && r != "status"
+	case "fleet":
+		n := strings.ToLower(strings.TrimSpace(req.NodeAction))
+		return n != "" && n != "list" && n != "status"
 	case "update":
 		return hasRuntimeFieldUpdates(req)
 	default:

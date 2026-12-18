@@ -760,14 +760,25 @@ func (a *App) staticPromptSections() []string {
 // system prompt, because every asset/hypothesis/traffic/finding mutation would
 // otherwise invalidate the provider prompt-cache prefix for the whole session.
 func (a *App) dynamicContextSections() []string {
+	if a.platform == nil {
+		return nil
+	}
 	a.taskMu.RLock()
 	current := a.task
 	a.taskMu.RUnlock()
-	if current == nil || a.platform == nil {
+
+	fleetRoster := a.renderOnlineFleetPromptSection(context.Background())
+	if current == nil {
+		if fleetRoster != "" {
+			return []string{fleetRoster}
+		}
 		return nil
 	}
 	board, err := a.platform.Store().BuildSituationBoard(context.Background(), current.ID)
 	if err != nil {
+		if fleetRoster != "" {
+			return []string{fleetRoster}
+		}
 		return nil
 	}
 	proxyURL := ""
@@ -775,6 +786,9 @@ func (a *App) dynamicContextSections() []string {
 		proxyURL = a.egressGateway.HTTPProxyURL()
 	}
 	sections := []string{orchestrator.RenderBoardForPromptWithContext(context.Background(), a.platform.Store(), a.sessionManager, board, proxyURL)}
+	if fleetRoster != "" {
+		sections = append(sections, fleetRoster)
+	}
 	if a.pluginRegistry != nil {
 		for _, pack := range a.pluginRegistry.SelectActivePacks(a.settings.Workflow, board) {
 			if strings.TrimSpace(pack.Playbook) != "" {
@@ -860,6 +874,7 @@ func (a *App) hostTools() tools.HostTools {
 		SessionManager:    a.sessionManager,
 		Engagement:        a,
 		Runtime:           a,
+		Fleet:             a.fleetBridge(),
 		ConfirmRoE:        a.confirmRoEProposal,
 		ActiveTaskID:      a.activeTaskID,
 		MCPTools: func() []types.Tool {

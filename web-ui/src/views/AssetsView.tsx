@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Asset } from "../types";
 import { statusTone } from "../lib/format";
 import { useListQuery, useWorkspace } from "../lib/workspace";
+import { NodeBadge, NodeFilterSelect } from "../components/NodeBadge";
 import { EmptyState, ErrorState, Pill, Segmented, Skeleton } from "../components/ui";
 
 const TYPES = ["all", "domain", "ip", "service", "url", "endpoint"] as const;
@@ -18,13 +19,16 @@ export function AssetsView() {
   const { t, board, taskMap, query, openIssue } = useWorkspace();
   const [type, setType] = useState<AssetType>("all");
   const [taskId, setTaskId] = useState("");
+  const [runtimeFilter, setRuntimeFilter] = useState("");
 
   const qs = new URLSearchParams();
   if (taskId) qs.set("task_id", taskId);
   if (type !== "all") qs.set("type", type);
   if (query) qs.set("query", query);
   const { data, loading, error, reload } = useListQuery<{ items: Asset[] }>(`/api/v1/assets?${qs}`, true);
-  const items = data?.items || [];
+  const items = (data?.items || []).filter(
+    (a) => !runtimeFilter || a.runtimeId === runtimeFilter || a.viaRuntimeId === runtimeFilter
+  );
 
   return (
     <div className="view">
@@ -43,6 +47,7 @@ export function AssetsView() {
             </option>
           ))}
         </select>
+        <NodeFilterSelect value={runtimeFilter} onChange={setRuntimeFilter} />
         <span className="toolbar-count">{data ? items.length : ""}</span>
       </div>
 
@@ -111,7 +116,11 @@ export function AssetsView() {
                       {!a.title && !(a.tech || []).length && <span className="faint">—</span>}
                     </td>
                     <td className="mono muted" data-label={t("来源", "Source")}>
-                      {a.source || "agent"}
+                      {a.runtimeId || a.viaRuntimeId ? (
+                        <NodeBadge runtimeId={a.runtimeId} viaRuntimeId={a.viaRuntimeId} compact />
+                      ) : (
+                        a.source || "agent"
+                      )}
                     </td>
                     <td data-label={t("任务", "Issue")}>
                       <button className="key-link" onClick={() => openIssue(key)}>

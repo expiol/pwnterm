@@ -13,15 +13,20 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/types"
 )
 
-// BashTool executes shell commands.
+// BashTool executes shell commands locally or on a designated fleet node.
 type BashTool struct {
 	*BaseTool
-	manager *tasks.Manager
-	bgCtx   context.Context
+	manager      *tasks.Manager
+	bgCtx        context.Context
+	fleet        fleet.FleetExecutor
+	activeTaskID func() string
+	pinnedNode   string
+	pinnedVia    string
 }
 
 var stderrDevNullRedirectRE = regexp.MustCompile(`(?:^|[\s;|&()])(?:2|&)\s*>>?\s*["']?/dev/null["']?(?:[\s;|&()]|$)`)
@@ -54,6 +59,14 @@ func (t *BashTool) SetBackgroundContext(ctx context.Context) {
 	t.bgCtx = ctx
 }
 
+// SetFleet wires multi-node execution and optional session-pinned node/relay defaults.
+func (t *BashTool) SetFleet(exec fleet.FleetExecutor, activeTaskID func() string, pinnedNode, pinnedVia string) {
+	t.fleet = exec
+	t.activeTaskID = activeTaskID
+	t.pinnedNode = pinnedNode
+	t.pinnedVia = pinnedVia
+}
+
 func (t *BashTool) backgroundContext() context.Context {
 	if t.bgCtx != nil {
 		return t.bgCtx
@@ -78,6 +91,8 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		Timeout         *toolInteger `json:"timeout,omitempty"`
 		RunInBackground bool         `json:"run_in_background,omitempty"`
 		Description     string       `json:"description,omitempty"`
+		Node            string       `json:"node,omitempty"`
+		Via             string       `json:"via,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
@@ -125,6 +140,108 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		}, nil
 	}
 
+	targetNode, targetVia := effectiveNodeAndVia(input.Node, input.Via, t.pinnedNode, t.pinnedVia)
+	taskID := ""
+	if t.activeTaskID != nil {
+		taskID = strings.TrimSpace(t.activeTaskID())
+	}
+
+	// Remote node execution path via FleetExecutor.
+	if targetNode != "" {
+		if t.fleet == nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("fleet node %q requested, but no fleet coordinator is active (start /remote or pwnterm hub first)", targetNode),
+				ToolUseID: toolUseID,
+			}, nil
+		}
+		desc := strings.TrimSpace(input.Description)
+		if desc == "" {
+			desc = fmt.Sprintf("@%s: %s", targetNode, defaultCommandDescription(input.Command))
+		}
+		dur := time.Duration(timeout) * time.Millisecond
+		if input.RunInBackground && t.manager != nil {
+			bgTask, err := t.manager.SpawnLocalAgent(ctx, input.Command, "remote-bash", desc, true)
+			if err != nil {
+				return &types.ToolResult{Error: fmt.Errorf("spawn background remote command: %w", err), ToolUseID: toolUseID}, nil
+			}
+			t.manager.SetTaskToolUseID(bgTask.ID, toolUseID)
+			fleetExec := t.fleet
+			cmdStr := input.Command
+			startErr := t.manager.StartExecutionWithNotification(t.backgroundContext(), bgTask.ID, func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
+				runCtx := execCtx
+				var cancel context.CancelFunc
+				if dur > 0 {
+					runCtx, cancel = context.WithTimeout(execCtx, dur)
+					defer cancel()
+				}
+				res, rerr := fleetExec.ExecOnNode(runCtx, targetNode, targetVia, taskID, cmdStr, dur, nil)
+				prefix := formatFleetRouteTag(firstNonEmptyString(res.RuntimeID, targetNode), firstNonEmptyString(res.ViaRuntimeID, targetVia))
+				if rerr != nil {
+					return prefix + res.Output, rerr
+				}
+				if res.ExitCode != 0 {
+					return prefix + res.Output, fmt.Errorf("remote command exited with code %d", res.ExitCode)
+				}
+				return prefix + distillCommandOutput(runCtx, cmdStr, []byte(res.Output)), nil
+			})
+			if startErr != nil {
+				return &types.ToolResult{Error: startErr, ToolUseID: toolUseID}, nil
+			}
+			return &types.ToolResult{
+				Output:    fmt.Sprintf("%sRemote command started in background.\nTask ID: %s", formatFleetRouteTag(targetNode, targetVia), bgTask.ID),
+				ToolUseID: toolUseID,
+			}, nil
+		}
+
+		res, rerr := t.fleet.ExecOnNode(ctx, targetNode, targetVia, taskID, input.Command, dur, func(_ string, chunk string) {
+			if onProgress != nil && chunk != "" {
+				onProgress(chunk)
+			}
+		})
+		prefix := formatFleetRouteTag(firstNonEmptyString(res.RuntimeID, targetNode), firstNonEmptyString(res.ViaRuntimeID, targetVia))
+		if rerr != nil {
+			return &types.ToolResult{
+				Output:    prefix + res.Output,
+				Error:     fmt.Errorf("remote command failed: %w", rerr),
+				ToolUseID: toolUseID,
+			}, nil
+		}
+		if res.ExitCode != 0 {
+			return &types.ToolResult{
+				Output:    prefix + res.Output,
+				Error:     fmt.Errorf("remote command exited with code %d", res.ExitCode),
+				ToolUseID: toolUseID,
+			}, nil
+		}
+		return &types.ToolResult{
+			Output:    prefix + distillCommandOutput(ctx, input.Command, []byte(res.Output)),
+			ToolUseID: toolUseID,
+		}, nil
+	}
+
+	var viaCleanup func()
+	var socksViaURL, httpViaURL string
+	if targetVia != "" {
+		if t.fleet == nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("relay node %q requested, but no fleet coordinator is active", targetVia),
+				ToolUseID: toolUseID,
+			}, nil
+		}
+		proxyParentCtx := ctx
+		if input.RunInBackground {
+			proxyParentCtx = t.backgroundContext()
+		}
+		sURL, hURL, cleanup, perr := startLocalViaProxy(proxyParentCtx, t.fleet, targetVia, taskID)
+		if perr != nil {
+			return &types.ToolResult{Error: perr, ToolUseID: toolUseID}, nil
+		}
+		socksViaURL, httpViaURL, viaCleanup = sURL, hURL, cleanup
+		if !input.RunInBackground {
+			defer viaCleanup()
+		}
+	}
+
 	shell := "/bin/sh"
 	shellFlag := "-c"
 	if shellPath := os.Getenv("SHELL"); shellPath != "" {
@@ -141,6 +258,16 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	cmd.Env = commandEnvironment(os.Environ())
 	if dir != "" {
 		cmd.Env = append(cmd.Env, "PWNTERM_WORKSPACE="+dir)
+	}
+	if socksViaURL != "" {
+		cmd.Env = append(cmd.Env,
+			"ALL_PROXY="+socksViaURL,
+			"all_proxy="+socksViaURL,
+			"HTTP_PROXY="+httpViaURL,
+			"http_proxy="+httpViaURL,
+			"HTTPS_PROXY="+httpViaURL,
+			"https_proxy="+httpViaURL,
+		)
 	}
 	configureCommandProcessGroup(cmd)
 

@@ -10,25 +10,27 @@ import (
 
 // StoredSession mirrors runtime.SessionRecord without coupling platform to runtime.
 type StoredSession struct {
-	ID          string    `json:"id"`
-	TaskID      string    `json:"taskId"`
-	OwnerRunID  string    `json:"ownerRunId,omitempty"`
-	Backend     string    `json:"backend"`
-	TargetScope string    `json:"targetScope"`
-	Name        string    `json:"name"`
-	Purpose     string    `json:"purpose,omitempty"`
-	Command     string    `json:"command"`
-	TmuxSession string    `json:"tmuxSession,omitempty"`
-	PID         int       `json:"pid,omitempty"`
-	PGID        int       `json:"pgid,omitempty"`
-	Rows        int       `json:"rows"`
-	Cols        int       `json:"cols"`
-	Status      string    `json:"status"`
-	ExitCode    int       `json:"exitCode"`
-	LastSeq     int64     `json:"lastSeq"`
-	LastSeen    time.Time `json:"lastSeen"`
-	ExpiresAt   time.Time `json:"expiresAt,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID           string    `json:"id"`
+	TaskID       string    `json:"taskId"`
+	OwnerRunID   string    `json:"ownerRunId,omitempty"`
+	Backend      string    `json:"backend"`
+	TargetScope  string    `json:"targetScope"`
+	Name         string    `json:"name"`
+	Purpose      string    `json:"purpose,omitempty"`
+	Command      string    `json:"command"`
+	TmuxSession  string    `json:"tmuxSession,omitempty"`
+	PID          int       `json:"pid,omitempty"`
+	PGID         int       `json:"pgid,omitempty"`
+	Rows         int       `json:"rows"`
+	Cols         int       `json:"cols"`
+	Status       string    `json:"status"`
+	ExitCode     int       `json:"exitCode"`
+	LastSeq      int64     `json:"lastSeq"`
+	RuntimeID    string    `json:"runtimeId,omitempty"`
+	ViaRuntimeID string    `json:"viaRuntimeId,omitempty"`
+	LastSeen     time.Time `json:"lastSeen"`
+	ExpiresAt    time.Time `json:"expiresAt,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 // StoredSessionChunk stores one coalesced PTY/pipe output chunk (`session_chunks`).
@@ -46,18 +48,20 @@ type StoredSessionChunk struct {
 
 // StoredListener stores one async callback/tunnel listener (`listeners`).
 type StoredListener struct {
-	ID         string    `json:"id"`
-	TaskID     string    `json:"taskId"`
-	RunID      string    `json:"runId,omitempty"`
-	SessionID  string    `json:"sessionId,omitempty"`
-	Protocol   string    `json:"protocol"`
-	BindAddr   string    `json:"bindAddr"`
-	Port       int       `json:"port"`
-	PID        int       `json:"pid,omitempty"`
-	Status     string    `json:"status"`
-	EventsJSON string    `json:"eventsJson,omitempty"`
-	CreatedAt  time.Time `json:"createdAt"`
-	ClosedAt   time.Time `json:"closedAt,omitempty"`
+	ID           string    `json:"id"`
+	TaskID       string    `json:"taskId"`
+	RunID        string    `json:"runId,omitempty"`
+	SessionID    string    `json:"sessionId,omitempty"`
+	Protocol     string    `json:"protocol"`
+	BindAddr     string    `json:"bindAddr"`
+	Port         int       `json:"port"`
+	PID          int       `json:"pid,omitempty"`
+	Status       string    `json:"status"`
+	EventsJSON   string    `json:"eventsJson,omitempty"`
+	RuntimeID    string    `json:"runtimeId,omitempty"`
+	ViaRuntimeID string    `json:"viaRuntimeId,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	ClosedAt     time.Time `json:"closedAt,omitempty"`
 }
 
 // =============================================================================
@@ -88,8 +92,8 @@ func (s *Store) UpsertStoredSession(ctx context.Context, rec StoredSession) erro
 	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO sessions
 			(id, task_id, owner_run_id, backend, target_scope, name, purpose, command, tmux_session,
-			 pid, pgid, rows, cols, status, exit_code, last_seq, last_seen, expires_at, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			 pid, pgid, rows, cols, status, exit_code, last_seq, runtime_id, via_runtime_id, last_seen, expires_at, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET
 				owner_run_id = CASE WHEN excluded.owner_run_id != '' THEN excluded.owner_run_id ELSE sessions.owner_run_id END,
 				tmux_session = CASE WHEN excluded.tmux_session != '' THEN excluded.tmux_session ELSE sessions.tmux_session END,
@@ -100,18 +104,22 @@ func (s *Store) UpsertStoredSession(ctx context.Context, rec StoredSession) erro
 				status = excluded.status,
 				exit_code = excluded.exit_code,
 				last_seq = CASE WHEN excluded.last_seq > sessions.last_seq THEN excluded.last_seq ELSE sessions.last_seq END,
+				runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE sessions.runtime_id END,
+				via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE sessions.via_runtime_id END,
 				last_seen = excluded.last_seen,
 				expires_at = CASE WHEN excluded.expires_at > 0 THEN excluded.expires_at ELSE sessions.expires_at END`,
 			rec.ID, strings.TrimSpace(rec.TaskID), rec.OwnerRunID, rec.Backend, rec.TargetScope,
 			rec.Name, rec.Purpose, rec.Command, rec.TmuxSession, rec.PID, rec.PGID, rec.Rows, rec.Cols,
-			rec.Status, rec.ExitCode, rec.LastSeq, ms(rec.LastSeen), ms(rec.ExpiresAt), ms(rec.CreatedAt))
+			rec.Status, rec.ExitCode, rec.LastSeq, rec.RuntimeID, rec.ViaRuntimeID,
+			ms(rec.LastSeen), ms(rec.ExpiresAt), ms(rec.CreatedAt))
 		return err
 	})
 }
 
 func (s *Store) ListStoredSessions(ctx context.Context, taskID string) ([]StoredSession, error) {
 	query := `SELECT id, task_id, owner_run_id, backend, target_scope, name, purpose, command,
-		tmux_session, pid, pgid, rows, cols, status, exit_code, last_seq, last_seen, expires_at, created_at
+		tmux_session, pid, pgid, rows, cols, status, exit_code, last_seq, runtime_id, via_runtime_id,
+		last_seen, expires_at, created_at
 		FROM sessions`
 	var args []any
 	if t := strings.TrimSpace(taskID); t != "" {
@@ -130,7 +138,8 @@ func (s *Store) ListStoredSessions(ctx context.Context, taskID string) ([]Stored
 		var lastSeen, exp, created int64
 		if err := rows.Scan(&rec.ID, &rec.TaskID, &rec.OwnerRunID, &rec.Backend, &rec.TargetScope,
 			&rec.Name, &rec.Purpose, &rec.Command, &rec.TmuxSession, &rec.PID, &rec.PGID,
-			&rec.Rows, &rec.Cols, &rec.Status, &rec.ExitCode, &rec.LastSeq, &lastSeen, &exp, &created); err != nil {
+			&rec.Rows, &rec.Cols, &rec.Status, &rec.ExitCode, &rec.LastSeq, &rec.RuntimeID, &rec.ViaRuntimeID,
+			&lastSeen, &exp, &created); err != nil {
 			return nil, err
 		}
 		rec.LastSeen, rec.ExpiresAt, rec.CreatedAt = fromMS(lastSeen), fromMS(exp), fromMS(created)
@@ -222,22 +231,25 @@ func (s *Store) UpsertStoredListener(ctx context.Context, rec StoredListener) er
 	}
 	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO listeners
-			(id, task_id, run_id, session_id, protocol, bind_addr, port, pid, status, events_json, created_at, closed_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+			(id, task_id, run_id, session_id, protocol, bind_addr, port, pid, status, events_json, runtime_id, via_runtime_id, created_at, closed_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET
 				session_id = CASE WHEN excluded.session_id != '' THEN excluded.session_id ELSE listeners.session_id END,
 				pid = CASE WHEN excluded.pid > 0 THEN excluded.pid ELSE listeners.pid END,
 				status = excluded.status,
 				events_json = excluded.events_json,
+				runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE listeners.runtime_id END,
+				via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE listeners.via_runtime_id END,
 				closed_at = CASE WHEN excluded.closed_at > 0 THEN excluded.closed_at ELSE listeners.closed_at END`,
 			rec.ID, strings.TrimSpace(rec.TaskID), rec.RunID, rec.SessionID, rec.Protocol,
-			rec.BindAddr, rec.Port, rec.PID, rec.Status, rec.EventsJSON, ms(rec.CreatedAt), ms(rec.ClosedAt))
+			rec.BindAddr, rec.Port, rec.PID, rec.Status, rec.EventsJSON, rec.RuntimeID, rec.ViaRuntimeID,
+			ms(rec.CreatedAt), ms(rec.ClosedAt))
 		return err
 	})
 }
 
 func (s *Store) ListStoredListeners(ctx context.Context, taskID string) ([]StoredListener, error) {
-	query := `SELECT id, task_id, run_id, session_id, protocol, bind_addr, port, pid, status, events_json, created_at, closed_at
+	query := `SELECT id, task_id, run_id, session_id, protocol, bind_addr, port, pid, status, events_json, runtime_id, via_runtime_id, created_at, closed_at
 		FROM listeners`
 	var args []any
 	if t := strings.TrimSpace(taskID); t != "" {
@@ -255,7 +267,7 @@ func (s *Store) ListStoredListeners(ctx context.Context, taskID string) ([]Store
 		var l StoredListener
 		var created, closed int64
 		if err := rows.Scan(&l.ID, &l.TaskID, &l.RunID, &l.SessionID, &l.Protocol,
-			&l.BindAddr, &l.Port, &l.PID, &l.Status, &l.EventsJSON, &created, &closed); err != nil {
+			&l.BindAddr, &l.Port, &l.PID, &l.Status, &l.EventsJSON, &l.RuntimeID, &l.ViaRuntimeID, &created, &closed); err != nil {
 			return nil, err
 		}
 		l.CreatedAt, l.ClosedAt = fromMS(created), fromMS(closed)
