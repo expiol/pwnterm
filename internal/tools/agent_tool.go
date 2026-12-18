@@ -24,12 +24,14 @@ import (
 
 // AgentRunRequest identifies one delegated run. Every sub-agent is the same
 // general-purpose agent; background/foreground and issue linkage are run
-// parameters, not agent types.
+// parameters, not agent types. RuntimeID is the canonical runtime the run is
+// attributed to; it is empty for local runs.
 type AgentRunRequest struct {
 	ID               string
 	Description      string
 	Background       bool
 	TaskID           string
+	RuntimeID        string
 	Node             string
 	Via              string
 	EngagementTaskID string
@@ -246,6 +248,7 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		ID:               utils.GeneratePrefixedID("arun_"),
 		Description:      strings.TrimSpace(input.Description),
 		Background:       input.RunInBackground,
+		RuntimeID:        resolvedNodeID,
 		Node:             resolvedNodeID,
 		Via:              resolvedViaID,
 		EngagementTaskID: engTaskID,

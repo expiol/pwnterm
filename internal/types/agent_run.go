@@ -23,6 +23,9 @@ func IsTerminalAgentRunStatus(status AgentRunStatus) bool {
 // A run may be foreground or background; both use the same general-purpose
 // sub-agent. Runs are associated with the parent engagement issue so CLI,
 // terminal spinner and /remote views can attribute progress consistently.
+// RuntimeID names the runtime the run is attributed to: a node-pinned Fleet
+// sub-agent uses its canonical target runtime ID, while local runs inherit
+// their owning snapshot's runtime when that snapshot is assembled.
 type AgentRun struct {
 	ID            string         `json:"id"`
 	RuntimeID     string         `json:"runtimeId,omitempty"`

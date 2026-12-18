@@ -689,7 +689,7 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 		if sourceTool == "" {
 			sourceTool = art.ToolName
 		}
-		rtNode, rtVia := effectiveNodeAndVia(in.Node, in.Via, firstNonEmptyString(art.RuntimeID, t.pinnedNode), firstNonEmptyString(art.ViaRuntimeID, t.pinnedVia))
+		rtNode, rtVia := canonicalProvenance(ctx, t.store, in.Node, in.Via, firstNonEmptyString(art.RuntimeID, t.pinnedNode), firstNonEmptyString(art.ViaRuntimeID, t.pinnedVia))
 		ev, err := t.store.AddEvidence(ctx, platform.Evidence{
 			TaskID:       taskID,
 			ArtifactID:   art.ID,
@@ -802,7 +802,7 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 			}, nil
 		}
 	}
-	rtNode, rtVia := effectiveNodeAndVia(in.Node, in.Via, t.pinnedNode, t.pinnedVia)
+	rtNode, rtVia := canonicalProvenance(ctx, t.store, in.Node, in.Via, t.pinnedNode, t.pinnedVia)
 	if strings.TrimSpace(in.TrafficID) != "" {
 		if tr, terr := t.store.GetTraffic(ctx, strings.TrimSpace(in.TrafficID)); terr == nil {
 			if rtNode == "" {

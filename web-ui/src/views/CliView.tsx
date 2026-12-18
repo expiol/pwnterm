@@ -5,7 +5,7 @@ import { useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
 import { NodeBadge, normalizeNodeRole, RolePill } from "../components/NodeBadge";
 import { EmptyState, ErrorState, Pill, Segmented, Skeleton } from "../components/ui";
-import { AgentRunList } from "./AgentRuns";
+import { AgentRunList, agentRunsByRuntime, splitPaneEntries } from "./AgentRuns";
 import { ApprovalBanners } from "./ApprovalBanners";
 import { LiveEntry } from "./LiveEntry";
 
@@ -166,6 +166,7 @@ export function CliComposer({ fixedTask, autoFocus }: { fixedTask?: string; auto
 
 function LiveStreamPane({
   snap,
+  entries,
   role,
   pinned,
   onTogglePin,
@@ -174,6 +175,7 @@ function LiveStreamPane({
   openIssue,
 }: {
   snap: CLISnapshot;
+  entries: LiveTurnEntry[];
   role?: string;
   pinned: boolean;
   onTogglePin: () => void;
@@ -184,7 +186,6 @@ function LiveStreamPane({
   const { t } = useWorkspace();
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const entries = (snap.transcript || []).filter((e) => !e.agentRunId);
   const lastLen = entries[entries.length - 1]?.text?.length ?? 0;
 
   useEffect(() => {
@@ -306,6 +307,8 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
     }
     return allSnaps.slice(0, 3);
   }, [allSnaps, pinnedRuntimeIds]);
+
+  const runsByRuntime = useMemo(() => agentRunsByRuntime(allSnaps), [allSnaps]);
 
   const unifiedEntries = useMemo(() => {
     const items: Array<{ runtimeId: string; entry: LiveTurnEntry }> = [];
@@ -453,6 +456,7 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
                 <LiveStreamPane
                   key={snap.runtimeId}
                   snap={snap}
+                  entries={splitPaneEntries(snap, allSnaps, runsByRuntime)}
                   role={runtimeMap.get(snap.runtimeId)?.role}
                   pinned={pinnedRuntimeIds.includes(snap.runtimeId)}
                   onTogglePin={() => togglePinRuntime(snap.runtimeId)}

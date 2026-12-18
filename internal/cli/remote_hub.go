@@ -82,7 +82,12 @@ func (a *App) Snapshot() daemon.CLISnapshot {
 	if a.agentRuns != nil {
 		agentRuns = a.agentRuns.List()
 		for i := range agentRuns {
-			agentRuns[i].RuntimeID = buf.RuntimeID()
+			// Preserve explicit attribution (for example a Fleet sub-agent
+			// pinned to @recon-box); only local runs without a target inherit
+			// the runtime that owns this live snapshot.
+			if strings.TrimSpace(agentRuns[i].RuntimeID) == "" {
+				agentRuns[i].RuntimeID = buf.RuntimeID()
+			}
 		}
 	}
 	return daemon.CLISnapshot{

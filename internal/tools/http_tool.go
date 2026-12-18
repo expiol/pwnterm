@@ -161,6 +161,9 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		if remoteResp.Truncated && !strings.HasSuffix(body, "...[truncated]") {
 			body += "\n...[truncated]"
 		}
+		// Drone http_request is a synchronous RPC: persist the sole canonical
+		// coordinator-side traffic row here (with Host and credential redaction)
+		// rather than also accepting a drone traffic sync_delta for the exchange.
 		traffic, terr := t.set.service.Store().AddTraffic(ctx, platform.Traffic{
 			TaskID:          taskID,
 			Method:          method,
