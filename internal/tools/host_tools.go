@@ -6,6 +6,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/catalog"
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/runtime"
 	"github.com/expiol/pwnterm/internal/tasks"
@@ -44,6 +45,11 @@ type HostTools struct {
 	SessionManager *runtime.SessionManager
 	Engagement     EngagementController
 	Runtime        RuntimeController
+	Fleet          fleet.FleetExecutor
+	// PinnedNode / PinnedVia optionally pin all node-capable tools in this
+	// session (used by node-pinned sub-agent workers spawned via dispatch_node_task).
+	PinnedNode string
+	PinnedVia  string
 	// ConfirmRoE asks the operator to confirm a proposed Rules of Engagement
 	// draft before it can become active.
 	ConfirmRoE func(ctx context.Context, draft platform.RoEVersion) (bool, error)

@@ -675,6 +675,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		`DELETE FROM assets WHERE task_id = ?`,
 		`DELETE FROM sessions WHERE task_id = ?`,
 		`DELETE FROM listeners WHERE task_id = ?`,
+		`DELETE FROM relay_audit WHERE task_id = ?`,
 		`DELETE FROM runs WHERE task_id = ?`,
 	}
 	for _, stmt := range statements {
@@ -1013,8 +1014,9 @@ func (s *Store) UpsertAsset(ctx context.Context, asset Asset) (Asset, error) {
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO assets
 		(id, task_id, type, value, root_domain, ip, port, protocol, service, version, banner, tls_json,
-		 url, title, status_code, tech_json, tags_json, confidence, source, source_evidence_id, first_seen_at, last_seen_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 url, title, status_code, tech_json, tags_json, confidence, source, source_evidence_id,
+		 runtime_id, via_runtime_id, first_seen_at, last_seen_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(task_id, type, value) DO UPDATE SET
 			root_domain = CASE WHEN excluded.root_domain != '' THEN excluded.root_domain ELSE assets.root_domain END,
 			ip = CASE WHEN excluded.ip != '' THEN excluded.ip ELSE assets.ip END,
@@ -1032,17 +1034,20 @@ func (s *Store) UpsertAsset(ctx context.Context, asset Asset) (Asset, error) {
 			confidence = CASE WHEN excluded.confidence > assets.confidence THEN excluded.confidence ELSE assets.confidence END,
 			source = CASE WHEN excluded.source != '' THEN excluded.source ELSE assets.source END,
 			source_evidence_id = CASE WHEN excluded.source_evidence_id != '' THEN excluded.source_evidence_id ELSE assets.source_evidence_id END,
+			runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE assets.runtime_id END,
+			via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE assets.via_runtime_id END,
 			last_seen_at = excluded.last_seen_at`,
 		asset.ID, asset.TaskID, asset.Type, asset.Value, asset.RootDomain, asset.IP, asset.Port,
 		asset.Protocol, asset.Service, asset.Version, asset.Banner, asset.TLSJSON,
 		asset.URL, asset.Title, asset.StatusCode, tech, tags, asset.Confidence,
-		asset.Source, asset.SourceEvidenceID, ms(asset.FirstSeenAt), ms(now))
+		asset.Source, asset.SourceEvidenceID, asset.RuntimeID, asset.ViaRuntimeID,
+		ms(asset.FirstSeenAt), ms(now))
 	if err != nil {
 		return Asset{}, err
 	}
 	row := s.ReadDB().QueryRowContext(ctx, `SELECT id, task_id, type, value, root_domain, ip, port, protocol,
 		service, version, banner, tls_json, url, title, status_code, tech_json, tags_json, confidence,
-		source, source_evidence_id, first_seen_at, last_seen_at
+		source, source_evidence_id, runtime_id, via_runtime_id, first_seen_at, last_seen_at
 		FROM assets WHERE task_id = ? AND type = ? AND value = ?`, asset.TaskID, asset.Type, asset.Value)
 	return scanAsset(row)
 }
@@ -1058,13 +1063,13 @@ func (s *Store) ListAssets(ctx context.Context, taskID, query string, limit int)
 	}
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + q + "%"
-		clauses = append(clauses, "(value LIKE ? OR url LIKE ? OR title LIKE ? OR ip LIKE ? OR service LIKE ? OR version LIKE ?)")
-		args = append(args, like, like, like, like, like, like)
+		clauses = append(clauses, "(value LIKE ? OR url LIKE ? OR title LIKE ? OR ip LIKE ? OR service LIKE ? OR version LIKE ? OR runtime_id LIKE ?)")
+		args = append(args, like, like, like, like, like, like, like)
 	}
 	args = append(args, limit)
 	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, type, value, root_domain, ip, port, protocol,
 		service, version, banner, tls_json, url, title, status_code, tech_json, tags_json, confidence,
-		source, source_evidence_id, first_seen_at, last_seen_at
+		source, source_evidence_id, runtime_id, via_runtime_id, first_seen_at, last_seen_at
 		FROM assets WHERE `+strings.Join(clauses, " AND ")+` ORDER BY last_seen_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1128,12 +1133,13 @@ func (s *Store) CreateFinding(ctx context.Context, finding Finding) (Finding, er
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO findings
 		(id, task_id, asset_id, title, severity, confidence, status, category, target, url, description,
 		 impact, reproduction, remediation, request, response, cve, cvss, source, tool, evidence_ids_json,
-		 created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 runtime_id, via_runtime_id, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		finding.ID, finding.TaskID, finding.AssetID, finding.Title, finding.Severity, finding.Confidence,
 		finding.Status, finding.Category, finding.Target, finding.URL, finding.Description, finding.Impact,
 		finding.Reproduction, finding.Remediation, finding.Request, finding.Response, finding.CVE,
-		finding.CVSS, finding.Source, finding.Tool, evidence, ms(now), ms(now)); err != nil {
+		finding.CVSS, finding.Source, finding.Tool, evidence, finding.RuntimeID, finding.ViaRuntimeID,
+		ms(now), ms(now)); err != nil {
 		return Finding{}, err
 	}
 	return finding, nil
@@ -1168,15 +1174,23 @@ func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, er
 	if err != nil {
 		return Finding{}, err
 	}
+	if finding.RuntimeID == "" {
+		finding.RuntimeID = current.RuntimeID
+	}
+	if finding.ViaRuntimeID == "" {
+		finding.ViaRuntimeID = current.ViaRuntimeID
+	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE findings SET
 		asset_id = ?, title = ?, severity = ?, confidence = ?, status = ?, category = ?, target = ?,
 		url = ?, description = ?, impact = ?, reproduction = ?, remediation = ?, request = ?,
-		response = ?, cve = ?, cvss = ?, source = ?, tool = ?, evidence_ids_json = ?, updated_at = ?
+		response = ?, cve = ?, cvss = ?, source = ?, tool = ?, evidence_ids_json = ?,
+		runtime_id = ?, via_runtime_id = ?, updated_at = ?
 		WHERE id = ?`,
 		finding.AssetID, finding.Title, finding.Severity, finding.Confidence, finding.Status,
 		finding.Category, finding.Target, finding.URL, finding.Description, finding.Impact,
 		finding.Reproduction, finding.Remediation, finding.Request, finding.Response, finding.CVE,
-		finding.CVSS, finding.Source, finding.Tool, evidence, ms(finding.UpdatedAt), finding.ID); err != nil {
+		finding.CVSS, finding.Source, finding.Tool, evidence, finding.RuntimeID, finding.ViaRuntimeID,
+		ms(finding.UpdatedAt), finding.ID); err != nil {
 		return Finding{}, err
 	}
 	return s.GetFinding(ctx, finding.ID)
@@ -1187,7 +1201,7 @@ func (s *Store) GetFinding(ctx context.Context, id string) (Finding, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, asset_id, title, severity, confidence, status,
 		category, target, url, description, impact, reproduction, remediation, request, response, cve,
 		cvss, source, tool, evidence_ids_json, merged_into, retest_count, last_retested_at,
-		created_at, updated_at FROM findings WHERE id = ?`, id)
+		runtime_id, via_runtime_id, created_at, updated_at FROM findings WHERE id = ?`, id)
 	finding, err := scanFinding(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Finding{}, ErrNotFound
@@ -1204,6 +1218,10 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]Findi
 		clauses = append(clauses, "task_id = ?")
 		args = append(args, taskID)
 	}
+	if rtID := strings.TrimSpace(filter.RuntimeID); rtID != "" && rtID != "all" {
+		clauses = append(clauses, "(runtime_id = ? OR via_runtime_id = ?)")
+		args = append(args, rtID, rtID)
+	}
 	if severity := strings.TrimSpace(filter.Severity); severity != "" && severity != "all" {
 		clauses = append(clauses, "severity = ?")
 		args = append(args, NormalizeSeverity(severity))
@@ -1214,14 +1232,14 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]Findi
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		like := "%" + q + "%"
-		clauses = append(clauses, "(title LIKE ? OR target LIKE ? OR url LIKE ? OR category LIKE ?)")
-		args = append(args, like, like, like, like)
+		clauses = append(clauses, "(title LIKE ? OR target LIKE ? OR url LIKE ? OR category LIKE ? OR runtime_id LIKE ?)")
+		args = append(args, like, like, like, like, like)
 	}
 	args = append(args, limit, clampOffset(filter.Offset))
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, asset_id, title, severity, confidence, status,
 		category, target, url, description, impact, reproduction, remediation, request, response, cve,
 		cvss, source, tool, evidence_ids_json, merged_into, retest_count, last_retested_at,
-		created_at, updated_at FROM findings WHERE `+
+		runtime_id, via_runtime_id, created_at, updated_at FROM findings WHERE `+
 		strings.Join(clauses, " AND ")+
 		` ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
 			WHEN 'low' THEN 3 ELSE 4 END, created_at DESC LIMIT ? OFFSET ?`, args...)
@@ -1312,13 +1330,14 @@ func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, e
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO evidence
 		(id, task_id, finding_id, run_id, session_id, artifact_id, blob_ref, kind, title, content,
 		 path, sha256, size, source_tool, host, trust, redaction_state, verification_status,
-		 verifier_run_id, captured_at, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 verifier_run_id, runtime_id, via_runtime_id, captured_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		evidence.ID, evidence.TaskID, evidence.FindingID, evidence.RunID, evidence.SessionID,
 		evidence.ArtifactID, evidence.BlobRef, evidence.Kind, evidence.Title, evidence.Content,
 		evidence.Path, evidence.SHA256, evidence.Size, evidence.SourceTool, evidence.Host,
 		evidence.Trust, evidence.RedactionState, evidence.VerificationStatus,
-		evidence.VerifierRunID, ms(evidence.CapturedAt), ms(evidence.CreatedAt)); err != nil {
+		evidence.VerifierRunID, evidence.RuntimeID, evidence.ViaRuntimeID,
+		ms(evidence.CapturedAt), ms(evidence.CreatedAt)); err != nil {
 		return Evidence{}, err
 	}
 	return evidence, nil
@@ -1340,7 +1359,8 @@ func (s *Store) ListEvidence(ctx context.Context, taskID, findingID string, limi
 	args = append(args, limit)
 	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, finding_id, run_id, session_id,
 		artifact_id, blob_ref, kind, title, content, path, sha256, size, source_tool, host,
-		trust, redaction_state, verification_status, verifier_run_id, captured_at, created_at
+		trust, redaction_state, verification_status, verifier_run_id, runtime_id, via_runtime_id,
+		captured_at, created_at
 		FROM evidence WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1353,7 +1373,8 @@ func (s *Store) ListEvidence(ctx context.Context, taskID, findingID string, limi
 		if err := rows.Scan(&e.ID, &e.TaskID, &e.FindingID, &e.RunID, &e.SessionID,
 			&e.ArtifactID, &e.BlobRef, &e.Kind, &e.Title, &e.Content, &e.Path, &e.SHA256,
 			&e.Size, &e.SourceTool, &e.Host, &e.Trust, &e.RedactionState,
-			&e.VerificationStatus, &e.VerifierRunID, &captured, &created); err != nil {
+			&e.VerificationStatus, &e.VerifierRunID, &e.RuntimeID, &e.ViaRuntimeID,
+			&captured, &created); err != nil {
 			return nil, err
 		}
 		e.CapturedAt = fromMS(captured)
@@ -1495,11 +1516,11 @@ func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO traffic
 		(id, task_id, method, url, host, path, status_code, request_headers, request_body,
-		 response_headers, response_body, duration_ms, source, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 response_headers, response_body, duration_ms, source, runtime_id, via_runtime_id, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		traffic.ID, traffic.TaskID, traffic.Method, traffic.URL, host, traffic.Path, traffic.StatusCode,
 		traffic.RequestHeaders, traffic.RequestBody, traffic.ResponseHeaders, traffic.ResponseBody,
-		traffic.DurationMS, traffic.Source, ms(traffic.CreatedAt)); err != nil {
+		traffic.DurationMS, traffic.Source, traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); err != nil {
 		return Traffic{}, err
 	}
 	traffic.Host = host
@@ -1514,7 +1535,8 @@ func (s *Store) ListTrafficAll(ctx context.Context, taskID string, limit int) ([
 		limit = 100000
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
-		request_headers, request_body, response_headers, response_body, duration_ms, source, created_at
+		request_headers, request_body, response_headers, response_body, duration_ms, source,
+		runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE task_id = ? ORDER BY created_at ASC LIMIT ?`, strings.TrimSpace(taskID), limit)
 	if err != nil {
 		return nil, err
@@ -1522,13 +1544,10 @@ func (s *Store) ListTrafficAll(ctx context.Context, taskID string, limit int) ([
 	defer rows.Close()
 	out := make([]Traffic, 0)
 	for rows.Next() {
-		var t Traffic
-		var created int64
-		if err := rows.Scan(&t.ID, &t.TaskID, &t.Method, &t.URL, &t.Host, &t.Path, &t.StatusCode,
-			&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody, &t.DurationMS, &t.Source, &created); err != nil {
+		t, err := scanTraffic(rows)
+		if err != nil {
 			return nil, err
 		}
-		t.CreatedAt = fromMS(created)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -1542,18 +1561,23 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 		clauses = append(clauses, "task_id = ?")
 		args = append(args, taskID)
 	}
+	if rtID := strings.TrimSpace(filter.RuntimeID); rtID != "" && rtID != "all" {
+		clauses = append(clauses, "(runtime_id = ? OR via_runtime_id = ?)")
+		args = append(args, rtID, rtID)
+	}
 	if host := strings.TrimSpace(filter.Host); host != "" {
 		clauses = append(clauses, "host = ?")
 		args = append(args, host)
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		like := "%" + q + "%"
-		clauses = append(clauses, "(url LIKE ? OR host LIKE ?)")
-		args = append(args, like, like)
+		clauses = append(clauses, "(url LIKE ? OR host LIKE ? OR runtime_id LIKE ?)")
+		args = append(args, like, like, like)
 	}
 	args = append(args, limit, clampOffset(filter.Offset))
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
-		request_headers, request_body, response_headers, response_body, duration_ms, source, created_at
+		request_headers, request_body, response_headers, response_body, duration_ms, source,
+		runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1573,7 +1597,8 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 // GetTraffic loads one exchange.
 func (s *Store) GetTraffic(ctx context.Context, id string) (Traffic, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
-		request_headers, request_body, response_headers, response_body, duration_ms, source, created_at
+		request_headers, request_body, response_headers, response_body, duration_ms, source,
+		runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE id = ?`, id)
 	t, err := scanTraffic(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1761,11 +1786,14 @@ func (s *Store) UpsertGraphNode(ctx context.Context, node GraphNode) (GraphNode,
 		payload = string(encoded)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO graph_nodes
-		(id, task_id, kind, title, status, payload_json, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?)
+		(id, task_id, kind, title, status, payload_json, runtime_id, via_runtime_id, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET title = excluded.title, status = excluded.status,
-		 payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
-		node.ID, node.TaskID, node.Kind, node.Title, node.Status, payload, ms(node.CreatedAt), ms(now)); err != nil {
+		 payload_json = excluded.payload_json,
+		 runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE graph_nodes.runtime_id END,
+		 via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE graph_nodes.via_runtime_id END,
+		 updated_at = excluded.updated_at`,
+		node.ID, node.TaskID, node.Kind, node.Title, node.Status, payload, node.RuntimeID, node.ViaRuntimeID, ms(node.CreatedAt), ms(now)); err != nil {
 		return GraphNode{}, err
 	}
 	return node, nil
@@ -1785,7 +1813,7 @@ func (s *Store) AddGraphEdge(ctx context.Context, edge GraphEdge) error {
 // GetGraph loads a task's exploration graph.
 func (s *Store) GetGraph(ctx context.Context, taskID string) (Graph, error) {
 	var graph Graph
-	nodeRows, err := s.db.QueryContext(ctx, `SELECT id, task_id, kind, title, status, payload_json, created_at, updated_at
+	nodeRows, err := s.db.QueryContext(ctx, `SELECT id, task_id, kind, title, status, payload_json, runtime_id, via_runtime_id, created_at, updated_at
 		FROM graph_nodes WHERE task_id = ? ORDER BY created_at ASC`, taskID)
 	if err != nil {
 		return graph, err
@@ -1794,7 +1822,7 @@ func (s *Store) GetGraph(ctx context.Context, taskID string) (Graph, error) {
 		var n GraphNode
 		var payload string
 		var created, updated int64
-		if err := nodeRows.Scan(&n.ID, &n.TaskID, &n.Kind, &n.Title, &n.Status, &payload, &created, &updated); err != nil {
+		if err := nodeRows.Scan(&n.ID, &n.TaskID, &n.Kind, &n.Title, &n.Status, &payload, &n.RuntimeID, &n.ViaRuntimeID, &created, &updated); err != nil {
 			_ = nodeRows.Close()
 			return graph, err
 		}
@@ -1974,7 +2002,7 @@ func scanAsset(sc scanner) (Asset, error) {
 	if err := sc.Scan(&a.ID, &a.TaskID, &a.Type, &a.Value, &a.RootDomain, &a.IP, &a.Port,
 		&a.Protocol, &a.Service, &a.Version, &a.Banner, &a.TLSJSON,
 		&a.URL, &a.Title, &a.StatusCode, &tech, &tags, &a.Confidence,
-		&a.Source, &a.SourceEvidenceID, &first, &last); err != nil {
+		&a.Source, &a.SourceEvidenceID, &a.RuntimeID, &a.ViaRuntimeID, &first, &last); err != nil {
 		return Asset{}, err
 	}
 	_ = json.Unmarshal([]byte(tech), &a.Tech)
@@ -1991,7 +2019,7 @@ func scanFinding(sc scanner) (Finding, error) {
 	if err := sc.Scan(&f.ID, &f.TaskID, &f.AssetID, &f.Title, &f.Severity, &f.Confidence, &f.Status,
 		&f.Category, &f.Target, &f.URL, &f.Description, &f.Impact, &f.Reproduction, &f.Remediation,
 		&f.Request, &f.Response, &f.CVE, &f.CVSS, &f.Source, &f.Tool, &evidence,
-		&f.MergedInto, &f.RetestCount, &lastRetested, &created, &updated); err != nil {
+		&f.MergedInto, &f.RetestCount, &lastRetested, &f.RuntimeID, &f.ViaRuntimeID, &created, &updated); err != nil {
 		return Finding{}, err
 	}
 	_ = json.Unmarshal([]byte(evidence), &f.EvidenceIDs)
@@ -2018,7 +2046,7 @@ func scanTraffic(sc scanner) (Traffic, error) {
 	var created int64
 	if err := sc.Scan(&t.ID, &t.TaskID, &t.Method, &t.URL, &t.Host, &t.Path, &t.StatusCode,
 		&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody, &t.DurationMS,
-		&t.Source, &created); err != nil {
+		&t.Source, &t.RuntimeID, &t.ViaRuntimeID, &created); err != nil {
 		return Traffic{}, err
 	}
 	t.CreatedAt = fromMS(created)

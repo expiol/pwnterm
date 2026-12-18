@@ -194,6 +194,8 @@ type Artifact struct {
 	SHA256           string    `json:"sha256"`
 	ByteSize         int64     `json:"byteSize"`
 	DistilledSummary string    `json:"distilledSummary,omitempty"`
+	RuntimeID        string    `json:"runtimeId,omitempty"`
+	ViaRuntimeID     string    `json:"viaRuntimeId,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 }
 
@@ -302,6 +304,8 @@ type Asset struct {
 	Confidence       float64   `json:"confidence,omitempty"`
 	Source           string    `json:"source,omitempty"`
 	SourceEvidenceID string    `json:"sourceEvidenceId,omitempty"`
+	RuntimeID        string    `json:"runtimeId,omitempty"`
+	ViaRuntimeID     string    `json:"viaRuntimeId,omitempty"`
 	FirstSeenAt      time.Time `json:"firstSeenAt"`
 	LastSeenAt       time.Time `json:"lastSeenAt"`
 }
@@ -332,6 +336,8 @@ type Finding struct {
 	MergedInto     string     `json:"mergedInto,omitempty"`
 	RetestCount    int        `json:"retestCount"`
 	LastRetestedAt *time.Time `json:"lastRetestedAt,omitempty"`
+	RuntimeID      string     `json:"runtimeId,omitempty"`
+	ViaRuntimeID   string     `json:"viaRuntimeId,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
 }
@@ -427,6 +433,8 @@ type Evidence struct {
 	RedactionState     string    `json:"redactionState,omitempty"`
 	VerificationStatus string    `json:"verificationStatus,omitempty"`
 	VerifierRunID      string    `json:"verifierRunId,omitempty"`
+	RuntimeID          string    `json:"runtimeId,omitempty"`
+	ViaRuntimeID       string    `json:"viaRuntimeId,omitempty"`
 	CapturedAt         time.Time `json:"capturedAt,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
 }
@@ -465,6 +473,8 @@ type Traffic struct {
 	ResponseBody    string    `json:"responseBody,omitempty"`
 	DurationMS      int64     `json:"durationMs,omitempty"`
 	Source          string    `json:"source,omitempty"`
+	RuntimeID       string    `json:"runtimeId,omitempty"`
+	ViaRuntimeID    string    `json:"viaRuntimeId,omitempty"`
 	CreatedAt       time.Time `json:"createdAt"`
 }
 
@@ -497,10 +507,12 @@ type GraphNode struct {
 	TaskID    string         `json:"taskId"`
 	Kind      string         `json:"kind"`
 	Title     string         `json:"title"`
-	Status    string         `json:"status,omitempty"`
-	Payload   map[string]any `json:"payload,omitempty"`
-	CreatedAt time.Time      `json:"createdAt"`
-	UpdatedAt time.Time      `json:"updatedAt"`
+	Status       string         `json:"status,omitempty"`
+	Payload      map[string]any `json:"payload,omitempty"`
+	RuntimeID    string         `json:"runtimeId,omitempty"`
+	ViaRuntimeID string         `json:"viaRuntimeId,omitempty"`
+	CreatedAt    time.Time      `json:"createdAt"`
+	UpdatedAt    time.Time      `json:"updatedAt"`
 }
 
 // GraphEdge links two exploration nodes.
@@ -586,21 +598,39 @@ type TaskFilter struct {
 
 // FindingFilter narrows ListFindings.
 type FindingFilter struct {
-	TaskID   string `json:"taskId,omitempty"`
-	Severity string `json:"severity,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Query    string `json:"query,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
-	Offset   int    `json:"offset,omitempty"`
+	TaskID    string `json:"taskId,omitempty"`
+	RuntimeID string `json:"runtimeId,omitempty"`
+	Severity  string `json:"severity,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Query     string `json:"query,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
 }
 
 // TrafficFilter narrows ListTraffic.
 type TrafficFilter struct {
-	TaskID string `json:"taskId,omitempty"`
-	Host   string `json:"host,omitempty"`
-	Query  string `json:"query,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
-	Offset int    `json:"offset,omitempty"`
+	TaskID    string `json:"taskId,omitempty"`
+	RuntimeID string `json:"runtimeId,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Query     string `json:"query,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+}
+
+// RelayAuditRecord logs one cross-node TCP/HTTP relay attempt and its RoE verdict.
+type RelayAuditRecord struct {
+	ID           string    `json:"id"`
+	TaskID       string    `json:"taskId,omitempty"`
+	SrcRuntimeID string    `json:"srcRuntimeId"`
+	ViaRuntimeID string    `json:"viaRuntimeId"`
+	Target       string    `json:"target"`
+	RoEHash      string    `json:"roeHash,omitempty"`
+	Outcome      string    `json:"outcome"` // allowed | denied | dial_error | closed
+	Reason       string    `json:"reason,omitempty"`
+	BytesTX      int64     `json:"bytesTx"`
+	BytesRX      int64     `json:"bytesRx"`
+	DurationMS   int64     `json:"durationMs"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 // DashboardStats powers the overview page.
