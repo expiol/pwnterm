@@ -4,6 +4,7 @@ import { evidenceToItem } from "../lib/evidence";
 import { useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
+import { ProofBody, ProofCategoryBadge, ProofKindSummaryPill } from "../components/ProofCard";
 import { Code, Pill, SectionLabel, SevBadge } from "../components/ui";
 
 /** Full proof for one finding: narrative, PoC, raw HTTP, evidence and raw scanner output. */
@@ -72,7 +73,7 @@ export function FindingDetail({
       {evidence.length > 0 && (
         <section>
           <SectionLabel>
-            {t("证据", "Evidence")} <span className="count">{evidence.length}</span>
+            {t("关联证据", "Linked Proofs")} <span className="count">{evidence.length}</span>
           </SectionLabel>
           <div className="stack-list">
             {evidence.map((ev) => {
@@ -80,7 +81,8 @@ export function FindingDetail({
               return (
                 <div key={ev.id} className="ev-row">
                   <div className="ev-row-head">
-                    <Pill>{ev.kind}</Pill>
+                    <ProofCategoryBadge category={item.category} />
+                    <ProofKindSummaryPill item={item} />
                     <span className="ev-row-title">{ev.title}</span>
                     {ev.sha256 && (
                       <span className="sha mono" title={ev.sha256}>
@@ -88,11 +90,7 @@ export function FindingDetail({
                       </span>
                     )}
                   </div>
-                  {item.image ? (
-                    <img className="ev-inline-img" src={item.image} alt={ev.title} loading="lazy" />
-                  ) : (
-                    item.content && <Code maxHeight={260}>{item.content}</Code>
-                  )}
+                  <ProofBody item={item} maxHeight={260} />
                 </div>
               );
             })}

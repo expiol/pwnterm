@@ -102,13 +102,75 @@ export interface Finding {
   createdAt: string;
 }
 
+export type EvidenceCategory = "finding_proof" | "control_verified" | "surface_proof";
+
+export interface EvidenceHTTPMeta {
+  trafficId?: string;
+  method?: string;
+  url?: string;
+  statusCode?: number;
+  durationMs?: number;
+  requestHeaders?: string;
+  requestBody?: string;
+  responseHeaders?: string;
+  responseBody?: string;
+  highlight?: string;
+}
+
+export interface EvidenceMatrixRow {
+  role: string;
+  statusCode?: number;
+  bodyBytes?: number;
+  jsonKeys?: string[];
+  trafficId?: string;
+  preview?: string;
+  error?: string;
+}
+
+export interface EvidenceMatrixMeta {
+  method?: string;
+  url?: string;
+  trafficIds?: string[];
+  rows?: EvidenceMatrixRow[];
+  summary?: string;
+}
+
+export interface EvidenceCommandMeta {
+  command?: string;
+  exitCode?: number;
+  output?: string;
+  highlight?: string;
+}
+
+export interface EvidenceMeta {
+  http?: EvidenceHTTPMeta;
+  matrix?: EvidenceMatrixMeta;
+  command?: EvidenceCommandMeta;
+}
+
+export interface EvidenceAnchor {
+  targetKind: "finding" | "hypothesis" | "criterion" | string;
+  targetId: string;
+  relation?: string;
+  title?: string;
+  status?: string;
+  severity?: string;
+}
+
 export interface Evidence {
   id: string;
   taskId: string;
   findingId?: string;
   kind: string;
+  category?: EvidenceCategory | string;
   title: string;
+  claim?: string;
+  reproCmd?: string;
   content?: string;
+  meta?: EvidenceMeta;
+  links?: EvidenceAnchor[];
+  host?: string;
+  sourceTool?: string;
   path?: string;
   sha256?: string;
   size?: number;
@@ -346,6 +408,7 @@ export interface DashboardStats {
   medium: number;
   low: number;
   info: number;
+  evidence?: number;
   traffic: number;
   pendingApprovals: number;
 }

@@ -147,6 +147,16 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		if respHdrText == "" && len(remoteResp.ResponseHeaders) > 0 {
 			respHdrText = mapToHeaderText(platform.RedactHeadersMap(remoteResp.ResponseHeaders))
 		}
+		reqHdrMap := headerTextToMap(remoteResp.RawReqHeaders)
+		if len(reqHdrMap) == 0 {
+			reqHdrMap = input.Headers
+		}
+		if reqHdrMap == nil {
+			reqHdrMap = map[string]string{}
+		}
+		if parsed.Host != "" {
+			reqHdrMap["Host"] = parsed.Host
+		}
 		body := remoteResp.Body
 		if remoteResp.Truncated && !strings.HasSuffix(body, "...[truncated]") {
 			body += "\n...[truncated]"
@@ -158,7 +168,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 			Host:            parsed.Host,
 			Path:            parsed.Path,
 			StatusCode:      remoteResp.StatusCode,
-			RequestHeaders:  mapToHeaderText(platform.RedactHeadersMap(input.Headers)),
+			RequestHeaders:  mapToHeaderText(platform.RedactHeadersMap(reqHdrMap)),
 			RequestBody:     input.Body,
 			ResponseHeaders: respHdrText,
 			ResponseBody:    body,
@@ -316,7 +326,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		Host:            parsed.Host,
 		Path:            parsed.Path,
 		StatusCode:      response.StatusCode,
-		RequestHeaders:  mapToHeaderText(platform.RedactHeadersMap(input.Headers)),
+		RequestHeaders:  wireRequestHeaders(parsed.Host, request.Header, input.Headers),
 		RequestBody:     input.Body,
 		ResponseHeaders: headerToText(response.Header),
 		ResponseBody:    body,
@@ -444,6 +454,43 @@ func mapToHeaderText(headers map[string]string) string {
 		b.WriteString("\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// wireRequestHeaders renders the effective sent request headers (Host, outgoing
+// request headers including User-Agent, and caller-supplied headers) redacted, so
+// Traffic.RequestHeaders is never blank.
+func wireRequestHeaders(host string, header http.Header, input map[string]string) string {
+	m := make(map[string]string, len(header)+len(input)+1)
+	for k, vs := range header {
+		if len(vs) > 0 {
+			m[k] = vs[0]
+		}
+	}
+	for k, v := range input {
+		m[k] = v
+	}
+	if host != "" {
+		m["Host"] = host
+	}
+	return mapToHeaderText(platform.RedactHeadersMap(m))
+}
+
+// headerTextToMap parses a "Key: Value\n" header block into a map, ignoring
+// malformed lines. It is used to redact remote wire headers before persistence.
+func headerTextToMap(text string) map[string]string {
+	m := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		m[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	return m
 }
 
 func headerToText(header http.Header) string {

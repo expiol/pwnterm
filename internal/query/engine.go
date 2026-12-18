@@ -151,19 +151,20 @@ type PromptTaskContext struct {
 // It extracts the core logic from ask() into a standalone class that can be
 // used by both the headless/SDK path and the REPL.
 type QueryEngine struct {
-	config          QueryEngineConfig
-	caller          agentloop.ModelCaller
-	mutableMessages []types.Message
-	abortController *types.AbortController
-	totalUsage      Usage
-	apiDurationMs   int64
-	readFileState   types.FileStateCache
-	mu              sync.RWMutex
-	sessionID       string
-	startTime       time.Time
-	compactionCount int
-	lastCompaction  CompactionStats
-	lastPrompt      string
+	config             QueryEngineConfig
+	caller             agentloop.ModelCaller
+	mutableMessages    []types.Message
+	abortController    *types.AbortController
+	totalUsage         Usage
+	apiDurationMs      int64
+	readFileState      types.FileStateCache
+	mu                 sync.RWMutex
+	sessionID          string
+	startTime          time.Time
+	compactionCount    int
+	lastCompaction     CompactionStats
+	lastNoProgressMsgs int
+	lastPrompt         string
 	// Context-meter anchor for pi-style token accounting: the newest real
 	// provider usage, the assistant message it belongs to, and the estimated
 	// system+tools prefix of that request.
