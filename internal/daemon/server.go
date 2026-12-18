@@ -937,9 +937,30 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// isLocalLiveRuntime reports whether runtimeID refers to this server's embedded
+// LiveController (empty, "local", "local-cli", or matching the local snapshot's
+// RuntimeID / RuntimeName, e.g. "rt_yangdemacbook-pro-local").
+func (s *Server) isLocalLiveRuntime(runtimeID string) bool {
+	if s == nil || s.cfg.LiveController == nil {
+		return false
+	}
+	rtID := strings.TrimSpace(runtimeID)
+	if rtID == "" || rtID == "local" || rtID == "local-cli" {
+		return true
+	}
+	snap := s.cfg.LiveController.Snapshot()
+	if snap.RuntimeID != "" && strings.EqualFold(rtID, strings.TrimSpace(snap.RuntimeID)) {
+		return true
+	}
+	if snap.RuntimeName != "" && strings.EqualFold(rtID, strings.TrimSpace(snap.RuntimeName)) {
+		return true
+	}
+	return false
+}
+
 func (s *Server) dispatchTaskToRuntime(ctx context.Context, task platform.Task, customPrompt string) error {
 	rtID := strings.TrimSpace(task.AssigneeRuntime)
-	if (rtID == "" || rtID == "local" || rtID == "local-cli") && s.cfg.LiveController != nil {
+	if s.isLocalLiveRuntime(rtID) {
 		p := customPrompt
 		if strings.TrimSpace(p) == "" {
 			p = fmt.Sprintf("Start working on %s (%s): %s", task.IssueKey, task.Name, task.Goal)
@@ -1520,7 +1541,7 @@ func (s *Server) handleCLIState(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sendPromptToCLI(ctx context.Context, runtimeID, taskRef, promptText string) error {
 	runtimeID = strings.TrimSpace(runtimeID)
-	if (runtimeID == "" || runtimeID == "local" || runtimeID == "local-cli") && s.cfg.LiveController != nil {
+	if s.isLocalLiveRuntime(runtimeID) {
 		_, err := s.cfg.LiveController.SubmitPrompt(ctx, taskRef, promptText)
 		return err
 	}
@@ -1569,7 +1590,7 @@ func (s *Server) handleCLIInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	rtID := strings.TrimSpace(body.RuntimeID)
-	if (rtID == "" || rtID == "local" || rtID == "local-cli") && s.cfg.LiveController != nil {
+	if s.isLocalLiveRuntime(rtID) {
 		s.cfg.LiveController.Interrupt()
 		writeJSON(w, http.StatusOK, map[string]any{"interrupted": true})
 		return
@@ -1617,7 +1638,7 @@ func (s *Server) handleCLIApprove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choice must be y, a or n"})
 		return
 	}
-	if rtID == "" || rtID == "local" || rtID == "local-cli" {
+	if s.isLocalLiveRuntime(rtID) || ((rtID == "" || rtID == "local" || rtID == "local-cli") && s.cfg.LiveController == nil) {
 		if s.cfg.LiveController == nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no local CLI runtime"})
 			return
