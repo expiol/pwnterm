@@ -274,12 +274,9 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 					if !ok {
 						return
 					}
-					// Ignore creation/progress events; only terminal states are
-					// surfaced above the composer.
-					status := types.TaskStatus(notice.Status)
-					if !types.IsTerminalTaskStatus(status) {
-						continue
-					}
+					// Surface both background-task starts and terminal states above
+					// the composer, like Grok/Claude task started/completed chips.
+					// Progress-only duplicate notices are not emitted by the manager.
 					select {
 					case taskNotices <- notice:
 					case <-taskDone:
@@ -543,6 +540,11 @@ func (s *tuiSession) render() {
 	}
 	s.ed.busy = s.busy
 	s.ed.queued = append([]string(nil), s.queue...)
+	if s.busy {
+		s.ed.bgStatus = ""
+	} else {
+		s.ed.bgStatus = s.app.backgroundTasksStatusLine()
+	}
 	s.ed.render()
 }
 
@@ -1163,6 +1165,16 @@ func (s *tuiSession) showTaskNotice(notice tasks.TaskNotification) {
 	if s.exiting {
 		return
 	}
+	desc := strings.TrimSpace(notice.Description)
+	if desc == "" {
+		desc = notice.TaskID
+	}
+	if !types.IsTerminalTaskStatus(types.TaskStatus(notice.Status)) {
+		s.printAbove(func() {
+			fmt.Fprintln(s.out, s.u.cyan(fmt.Sprintf("↳ background %s started: %s · /jobs", notice.TaskID, desc)))
+		})
+		return
+	}
 	icon := "✓"
 	color := s.u.green
 	switch types.TaskStatus(notice.Status) {
@@ -1170,10 +1182,6 @@ func (s *tuiSession) showTaskNotice(notice tasks.TaskNotification) {
 		icon, color = "✗", s.u.red
 	case types.TaskStatusKilled:
 		icon, color = "■", s.u.gray
-	}
-	desc := strings.TrimSpace(notice.Description)
-	if desc == "" {
-		desc = notice.TaskID
 	}
 	line := fmt.Sprintf("↳ background %s %s: %s", notice.TaskID, notice.Status, desc)
 	if notice.ExitCode != nil {

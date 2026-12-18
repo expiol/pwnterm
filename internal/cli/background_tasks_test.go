@@ -176,6 +176,9 @@ func TestJobsCommandListsOutputsAndKillsBackgroundTasks(t *testing.T) {
 	if label := app.backgroundTasksLabel(); !strings.Contains(label, "⚙ 1 bg") || !strings.Contains(label, "/jobs") {
 		t.Fatalf("backgroundTasksLabel = %q", label)
 	}
+	if status := app.backgroundTasksStatusLine(); !strings.Contains(status, "◎ 1 background task still running") || !strings.Contains(status, "/jobs") {
+		t.Fatalf("backgroundTasksStatusLine = %q", status)
+	}
 	killOut := app.jobsCommand([]string{"kill", running.ID})
 	if !strings.Contains(killOut, "killed") {
 		t.Fatalf("/jobs kill = %q", killOut)

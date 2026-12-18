@@ -56,9 +56,9 @@
     <label class="sub">Remote Endpoint (leave empty when embedded)</label>
     <input id="apiBaseInput" placeholder="https://your-cli-host:8787" />
     <label class="sub">Access Token</label>
-    <input id="loginTokenInput" type="password" placeholder="ap_..." onkeydown="if(event.key==='Enter')doLogin()" />
+    <input id="loginTokenInput" type="password" placeholder="ap_..." />
     <div id="loginErr" class="sub" style="color:var(--red);margin-bottom:8px;"></div>
-    <button style="width:100%;" onclick="doLogin()">Unlock Encrypted Session</button>
+    <button id="loginBtn" style="width:100%;">Unlock Encrypted Session</button>
   </div>
 </div>
 
@@ -67,8 +67,8 @@
   <div style="display:flex;gap:8px;align-items:center;">
     <a id="updateChip" class="badge" target="_blank" rel="noopener" style="display:none;color:var(--accent);border-color:var(--accent);text-decoration:none;"></a>
     <span id="secBadge" class="badge">checking</span>
-    <button class="sec" onclick="refreshAll()">Refresh</button>
-    <button class="sec" onclick="doLogout()">Lock</button>
+    <button id="refreshBtn" class="sec">Refresh</button>
+    <button id="logoutBtn" class="sec">Lock</button>
   </div>
 </header>
 
@@ -87,7 +87,7 @@
     <input id="tName" placeholder="Task Name (e.g. BugBounty-Acme)" />
     <input id="tGoal" placeholder="Goal (e.g. Assess API authz & SSRF)" />
     <textarea id="tScope" rows="2" placeholder="Scope: *.acme.com, !pay.acme.com, !*/logout*"></textarea>
-    <button style="width:100%;margin-bottom:16px;" onclick="createTask()">+ Create Scoped Task</button>
+    <button id="createTaskBtn" style="width:100%;margin-bottom:16px;">+ Create Scoped Task</button>
 
     <h3>Engagements</h3>
     <div id="taskList"></div>
@@ -97,22 +97,22 @@
     <div id="taskHeader" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <div><strong id="curTitle">Select or create a task</strong> <span id="curScope" class="sub"></span></div>
       <div style="display:flex;gap:6px;">
-        <button class="ok" onclick="startTask()">▶ Start Autonomous</button>
-        <button class="danger" onclick="stopTask()">⏸ Pause</button>
+        <button id="startTaskBtn" class="ok">▶ Start Autonomous</button>
+        <button id="stopTaskBtn" class="danger">⏸ Pause</button>
       </div>
     </div>
 
     <div class="steer-bar">
-      <input id="steerText" placeholder="Remote steering directive to running CLI/Daemon..." onkeydown="if(event.key==='Enter')sendSteer()" />
-      <button onclick="sendSteer()">Steer</button>
+      <input id="steerText" placeholder="Remote steering directive to running CLI/Daemon..." />
+      <button id="steerBtn">Steer</button>
     </div>
 
     <div class="tabs">
-      <button id="tabBtn-hyp" class="sec active" onclick="setTab('hyp')">Attack Tree</button>
-      <button id="tabBtn-apv" class="sec" onclick="setTab('apv')">L3 Approvals</button>
-      <button id="tabBtn-fnd" class="sec" onclick="setTab('fnd')">Findings & Assets</button>
-      <button id="tabBtn-trf" class="sec" onclick="setTab('trf')">Egress Traffic</button>
-      <button id="tabBtn-idn" class="sec" onclick="setTab('idn')">Identities</button>
+      <button id="tabBtn-hyp" class="sec active" data-tab="hyp">Attack Tree</button>
+      <button id="tabBtn-apv" class="sec" data-tab="apv">L3 Approvals</button>
+      <button id="tabBtn-fnd" class="sec" data-tab="fnd">Findings & Assets</button>
+      <button id="tabBtn-trf" class="sec" data-tab="trf">Egress Traffic</button>
+      <button id="tabBtn-idn" class="sec" data-tab="idn">Identities</button>
     </div>
 
     <div id="tabBody"></div>
@@ -174,7 +174,7 @@ async function doLogin() {
 }
 
 async function doLogout() {
-  try { await fetch(apiBase() + "/api/v1/auth/logout", {method:"POST", credentials:"include"}); } catch (_) {}
+  try { await fetch(apiBase() + "/api/v1/auth/logout", {method:"POST", credentials:"include", headers:{"Content-Type":"application/json"}, body:"{}"}); } catch (_) {}
   if (ws) try { ws.close(); } catch (_) {}
   showLock("Session locked.");
 }
@@ -231,7 +231,7 @@ async function refreshAll() {
     if (!currentTask && tasks.items && tasks.items.length) currentTask = tasks.items[0].id;
     const runningSet = new Set(ov.runningTasks || []);
     document.getElementById("taskList").innerHTML = (tasks.items || []).map(t => `
-      <div class="task-item ${t.id===currentTask?'active':''}" onclick="selectTask('${esc(t.id)}')">
+      <div class="task-item ${t.id===currentTask?'active':''}" data-task-id="${esc(t.id)}">
         <div style="display:flex;justify-content:space-between;">
           <strong>${esc(t.name)}</strong>
           <span class="badge ${runningSet.has(t.id)?'running':esc(t.status)}">${runningSet.has(t.id)?'running':esc(t.status)}</span>
@@ -282,8 +282,8 @@ function renderTab() {
         <div class="sub">Reason: ${esc(a.riskReason)}</div>
         <pre class="sub" style="margin:6px 0;white-space:pre-wrap;background:var(--bg);padding:6px;border-radius:4px;">${esc(a.toolInput)}</pre>
         ${a.status === "pending" ? `<div style="display:flex;gap:8px;margin-top:6px;">
-          <button class="ok" onclick="decideApproval('${esc(a.id)}','approved')">Approve & Resume</button>
-          <button class="danger" onclick="decideApproval('${esc(a.id)}','denied')">Deny Branch</button>
+          <button class="ok" data-approval-id="${esc(a.id)}" data-decision="approved">Approve & Resume</button>
+          <button class="danger" data-approval-id="${esc(a.id)}" data-decision="denied">Deny Branch</button>
         </div>` : `<div class="sub">Decision: ${esc(a.decision)} by ${esc(a.decidedBy)}</div>`}
       </div>`).join("") : `<div class="sub">No approvals queued.</div>`;
   } else if (currentTab === "fnd") {
@@ -309,7 +309,7 @@ function renderTab() {
         <input id="idRole" placeholder="Role Name (e.g. admin, user_a)" />
         <input id="idAuth" placeholder="Authorization Header (optional)" />
         <input id="idCookie" placeholder="Raw Cookie (optional)" />
-        <button onclick="saveIdentity()">Save Identity</button>
+        <button id="saveIdentityBtn">Save Identity</button>
       </div>
       ${list}`;
   }
@@ -353,7 +353,17 @@ function pushFeed(title, detail) {
   const box = document.getElementById("liveFeed");
   const div = document.createElement("div");
   div.className = "feed-item";
-  div.innerHTML = `<time>${new Date().toLocaleTimeString()}</time> <strong>${esc(title)}</strong><div class="sub">${esc(detail||"")}</div>`;
+  const timeEl = document.createElement("time");
+  timeEl.textContent = new Date().toLocaleTimeString();
+  const strong = document.createElement("strong");
+  strong.textContent = title == null ? "" : String(title);
+  const sub = document.createElement("div");
+  sub.className = "sub";
+  sub.textContent = detail == null ? "" : String(detail);
+  div.appendChild(timeEl);
+  div.appendChild(document.createTextNode(" "));
+  div.appendChild(strong);
+  div.appendChild(sub);
   box.prepend(div);
 }
 
@@ -395,6 +405,35 @@ function connectWS() {
     } catch (_) {}
   };
 }
+function wireEvents() {
+  const byId = (id) => document.getElementById(id);
+  byId("loginBtn").addEventListener("click", doLogin);
+  byId("loginTokenInput").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
+  byId("refreshBtn").addEventListener("click", refreshAll);
+  byId("logoutBtn").addEventListener("click", doLogout);
+  byId("createTaskBtn").addEventListener("click", createTask);
+  byId("startTaskBtn").addEventListener("click", startTask);
+  byId("stopTaskBtn").addEventListener("click", stopTask);
+  byId("steerBtn").addEventListener("click", sendSteer);
+  byId("steerText").addEventListener("keydown", (e) => { if (e.key === "Enter") sendSteer(); });
+  document.querySelectorAll(".tabs [data-tab]").forEach(btn => {
+    btn.addEventListener("click", () => setTab(btn.getAttribute("data-tab")));
+  });
+  byId("taskList").addEventListener("click", (e) => {
+    const item = e.target.closest("[data-task-id]");
+    if (item) selectTask(item.getAttribute("data-task-id"));
+  });
+  byId("tabBody").addEventListener("click", (e) => {
+    const decision = e.target.closest("[data-decision]");
+    if (decision) {
+      decideApproval(decision.getAttribute("data-approval-id"), decision.getAttribute("data-decision"));
+      return;
+    }
+    if (e.target.closest("#saveIdentityBtn")) saveIdentity();
+  });
+}
+
+wireEvents();
 checkAuthAndBoot();
 setInterval(() => { if (document.getElementById("lockOverlay").style.display === "none") refreshAll(); }, 6000);
 </script>

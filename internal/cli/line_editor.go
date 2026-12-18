@@ -355,6 +355,9 @@ type lineEditor struct {
 	flashNotice    string
 	flashUntil     time.Time
 	// usage holds cumulative session token/cache usage for the DSH-style
+	// bgStatus is the idle "still running" cue shown above the composer while
+	// background tasks are active (set by the TUI on render/notification).
+	bgStatus string
 	// footer metrics. hasUsage becomes true after the first provider response.
 	usage    query.Usage
 	hasUsage bool
@@ -962,6 +965,11 @@ func (e *lineEditor) render() {
 		headerLines++
 	}
 
+	if !e.busy && strings.TrimSpace(e.bgStatus) != "" {
+		b.WriteString(e.style(ansiCyan, e.bgStatus) + "\r\n")
+		headerLines++
+	}
+
 	b.WriteString(e.prompt)
 	rows, cursorRow, cursorCol := e.layoutBuffer()
 	if len(e.buf) == 0 {
@@ -1060,7 +1068,7 @@ func (e *lineEditor) render() {
 	if footer == "" {
 		if e.busy {
 			frame := spinnerFrames[e.busyFrame%len(spinnerFrames)]
-			footer = fmt.Sprintf("%s Working… · Enter queue · Esc interrupt · Ctrl+B bg", frame)
+			footer = fmt.Sprintf("%s Working… · Enter queue · Esc interrupt · Ctrl+B background", frame)
 			if len(e.queued) > 0 {
 				footer += fmt.Sprintf(" · %d queued · Alt+Up restore", len(e.queued))
 			}

@@ -558,6 +558,9 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 	if fp := srv.CertFingerprintSHA256(); fp != "" {
 		fmt.Fprintf(&b, "tls 1.3 cert sha256: %s\n", fp)
 	}
+	if dir, meta, ok := daemon.ActiveWebBundle(a.version); ok && meta.SHA256 != "" {
+		fmt.Fprintf(&b, "web bundle: v%s sha256=%s (%s)\n", meta.Version, meta.SHA256, dir)
+	}
 	fmt.Fprintf(&b, "access token: %s\n", tok)
 	b.WriteString("(use `/remote stop` or `/web stop` anytime to close the port)")
 	return b.String(), nil

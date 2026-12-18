@@ -447,6 +447,17 @@ def _scenario_footprint(binary, label, config_path):
                 "tool_count": len(tools),
                 "tool_schema_bytes": len(json.dumps(tools, ensure_ascii=False, separators=(",", ":"))),
                 "tool_names": names,
+                # Model-facing background-task guidance (Grok/Claude-style) and
+                # progressive loading of the task control tools.
+                "background_guidance": all(needle in system for needle in (
+                    "# Long-running work & background tasks",
+                    "run_in_background=true",
+                    "wait_ms",
+                    "Ctrl+B",
+                    "Esc to interrupt",
+                    "timeout=0",
+                )),
+                "task_tools_deferred": not any(n in names for n in ("TaskGet", "TaskList", "TaskKill")),
             }
         metrics["footprint"] = footprint
         metrics["checks"] = {

@@ -5,14 +5,17 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -98,6 +101,16 @@ func New(cfg Config) (*Server, error) {
 
 	hasUsers := cfg.Platform.Store().CountHubUsers(context.Background()) > 0
 	host, _, splitErr := net.SplitHostPort(cfg.ListenAddr)
+	// Loopback daemons also require authentication by default: generate a
+	// random token when the caller supplied none. This prevents local web pages,
+	// DNS-rebinding and unauthenticated local processes from driving the CLI.
+	if splitErr == nil && isLoopbackHost(host) && strings.TrimSpace(cfg.AuthToken) == "" && !hasUsers && !cfg.HubMode {
+		tok, tokErr := GenerateRandomToken()
+		if tokErr != nil {
+			return nil, fmt.Errorf("generate loopback access token: %w", tokErr)
+		}
+		cfg.AuthToken = tok
+	}
 	if splitErr == nil && !isLoopbackHost(host) {
 		if strings.TrimSpace(cfg.AuthToken) == "" && !hasUsers {
 			return nil, fmt.Errorf("binding to non-loopback %q requires an access token (--token) or admin user account (--admin-user/--admin-pass)", cfg.ListenAddr)
@@ -215,6 +228,15 @@ func (s *Server) CertFingerprintSHA256() string {
 	return s.certFingerprint
 }
 
+// AuthToken returns the effective access token. Loopback servers generate one
+// when the caller did not provide a token; CLI/tests can print or use it.
+func (s *Server) AuthToken() string {
+	if s == nil || s.guard == nil {
+		return ""
+	}
+	return s.guard.token
+}
+
 // Serve runs the HTTP(S)/WS server and optional Telegram long-polling loop until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context) error {
 	if s.cfg.NotifyBridge != nil {
@@ -287,6 +309,16 @@ func (s *Server) withEdgeGuards(next http.HandlerFunc) http.HandlerFunc {
 		if handledPreflight := s.guard.applySecurityHeaders(w, r); handledPreflight {
 			return
 		}
+		if isStateChangingMethod(r.Method) {
+			if !s.guard.stateOriginAllowed(r) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin state-changing request rejected"})
+				return
+			}
+			if stateRequestNeedsJSON(r) && !isJSONContentType(r) {
+				writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+				return
+			}
+		}
 		next(w, r)
 	}
 }
@@ -311,13 +343,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if s.cfg.HubMode {
 		mode = "hub"
 	}
-	_, bundleCached := s.resolveBundleDir()
+	_, bundleCached, bundleMeta := s.bundleInfo()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"mode":        mode,
-		"tls":         s.tlsEnabled,
-		"fingerprint": s.certFingerprint,
-		"webBundle":   bundleCached,
+		"ok":               true,
+		"mode":             mode,
+		"tls":              s.tlsEnabled,
+		"fingerprint":      s.certFingerprint,
+		"webBundle":        bundleCached,
+		"webBundleVersion": bundleMeta.Version,
+		"webBundleSha256":  bundleMeta.SHA256,
 	})
 }
 
@@ -328,16 +362,18 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.HubMode {
 		mode = "hub"
 	}
-	_, bundleReady := s.resolveBundleDir()
+	_, bundleReady, bundleMeta := s.bundleInfo()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"authenticated": ok,
-		"locked":        locked,
-		"tokenRequired": s.guard.requireAuth || s.guard.token != "",
-		"passwordLogin": hasUsers,
-		"mode":          mode,
-		"tls":           s.tlsEnabled,
-		"fingerprint":   s.certFingerprint,
-		"webBundle":     bundleReady,
+		"authenticated":    ok,
+		"locked":           locked,
+		"tokenRequired":    s.guard.requireAuth || s.guard.token != "",
+		"passwordLogin":    hasUsers,
+		"mode":             mode,
+		"tls":              s.tlsEnabled,
+		"fingerprint":      s.certFingerprint,
+		"webBundle":        bundleReady,
+		"webBundleVersion": bundleMeta.Version,
+		"webBundleSha256":  bundleMeta.SHA256,
 	})
 }
 
@@ -398,7 +434,11 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": username})
 }
 
-func (s *Server) handleAuthLogout(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
 	//nolint:gosec // G124: matches login cookie Secure attribute for loopback vs TLS.
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -421,14 +461,76 @@ func (s *Server) resolveBundleDir() (string, bool) {
 	return HasCachedWebBundle(s.cfg.Version)
 }
 
+// bundleInfo reports the resolved web bundle directory and the verified
+// version/SHA-256 metadata shown in health/status responses and operator logs.
+func (s *Server) bundleInfo() (string, bool, WebBundleMetadata) {
+	dir, ok := s.resolveBundleDir()
+	if !ok {
+		return "", false, WebBundleMetadata{}
+	}
+	if meta, mok := ReadWebBundleMetadata(dir); mok {
+		return dir, true, meta
+	}
+	return dir, true, WebBundleMetadata{Version: strings.TrimPrefix(strings.TrimSpace(s.cfg.Version), "v"), Asset: webBundleAssetName}
+}
+
+func randomCSPNonce() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return base64.RawStdEncoding.EncodeToString(buf[:]), nil
+}
+
+// bundleCSP builds a CSP for the built React SPA: scripts must be external
+// same-origin modules, and connect-src is limited to self, loopback, and the
+// explicitly configured split-frontend/public origins.
+func (s *Server) bundleCSP() string {
+	connect := []string{"'self'", "http://127.0.0.1:*", "http://localhost:*", "ws://127.0.0.1:*", "ws://localhost:*"}
+	seen := make(map[string]bool, len(connect))
+	for _, c := range connect {
+		seen[c] = true
+	}
+	addOrigin := func(raw string) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return
+		}
+		origin := strings.ToLower(u.Scheme + "://" + u.Host)
+		wsScheme := "ws"
+		if strings.EqualFold(u.Scheme, "https") {
+			wsScheme = "wss"
+		}
+		for _, entry := range []string{origin, wsScheme + "://" + strings.ToLower(u.Host)} {
+			if !seen[entry] {
+				seen[entry] = true
+				connect = append(connect, entry)
+			}
+		}
+	}
+	for origin := range s.guard.allowedHosts {
+		addOrigin(origin)
+	}
+	addOrigin(s.cfg.PublicURL)
+	return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src " +
+		strings.Join(connect, " ") + "; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+// fallbackCSP is the minimal privilege CSP for the embedded fallback UI. Its
+// single inline script receives a per-response nonce; inline event handlers are
+// not allowed at all.
+func (s *Server) fallbackCSP(nonce string) string {
+	return "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
 func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src *")
 
 	if bundleDir, ok := s.resolveBundleDir(); ok {
+		w.Header().Set("Content-Security-Policy", s.bundleCSP())
 		fsys := os.DirFS(bundleDir)
 		fileServer := http.FileServer(http.FS(fsys))
 		cleanRel := path.Clean(strings.TrimLeft(r.URL.Path, "/"))
@@ -461,8 +563,15 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "embedded UI missing", http.StatusInternalServerError)
 		return
 	}
+	nonce, nerr := randomCSPNonce()
+	if nerr != nil {
+		http.Error(w, "cannot initialize CSP nonce", http.StatusInternalServerError)
+		return
+	}
+	html := strings.Replace(string(data), "<script>", `<script nonce="`+nonce+`">`, 1)
+	w.Header().Set("Content-Security-Policy", s.fallbackCSP(nonce))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(data)
+	_, _ = w.Write([]byte(html))
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -1302,24 +1411,66 @@ func (s *Server) handleCLIApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rtID := strings.TrimSpace(body.RuntimeID)
-	if (rtID == "" || rtID == "local" || rtID == "local-cli") && s.cfg.LiveController != nil {
-		ok := s.cfg.LiveController.ResolveApprovalPrompt(body.PromptID, body.Choice)
-		writeJSON(w, http.StatusOK, map[string]any{"resolved": ok})
+	promptID := strings.TrimSpace(body.PromptID)
+	if promptID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "promptId is required"})
 		return
 	}
-	if s.runtimeHub != nil {
-		if err := s.runtimeHub.DispatchCommand(r.Context(), rtID, RuntimeCommand{
-			Action:   "approve",
-			PromptID: body.PromptID,
-			Choice:   body.Choice,
-		}); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	choice := strings.ToLower(strings.TrimSpace(body.Choice))
+	switch choice {
+	case "y", "yes", "approve", "approved":
+		choice = "y"
+	case "a", "always":
+		choice = "a"
+	case "n", "no", "deny", "denied":
+		choice = "n"
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choice must be y, a or n"})
+		return
+	}
+	if rtID == "" || rtID == "local" || rtID == "local-cli" {
+		if s.cfg.LiveController == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no local CLI runtime"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"resolved": true})
+		// The prompt must be currently pending on this runtime. An unknown,
+		// stale or empty promptId must never resolve a different approval.
+		snap := s.cfg.LiveController.Snapshot()
+		if snap.PendingPrompt == nil || snap.PendingPrompt.ID != promptID {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "approval prompt is not pending for the local runtime"})
+			return
+		}
+		if !s.cfg.LiveController.ResolveApprovalPrompt(promptID, choice) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "approval prompt could not be resolved"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "promptId": promptID, "choice": choice})
 		return
 	}
-	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no connected CLI runtime"})
+	if s.runtimeHub == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no connected CLI runtime"})
+		return
+	}
+	// Only an explicit remote runtime ID is accepted; verify the prompt belongs
+	// to that runtime before forwarding.
+	snap, ok := s.runtimeHub.SnapshotFor(rtID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": fmt.Sprintf("runtime %q is not connected", rtID)})
+		return
+	}
+	if snap.PendingPrompt == nil || snap.PendingPrompt.ID != promptID {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "approval prompt is not pending for that runtime"})
+		return
+	}
+	if err := s.runtimeHub.DispatchCommand(r.Context(), rtID, RuntimeCommand{
+		Action:   "approve",
+		PromptID: promptID,
+		Choice:   choice,
+	}); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "promptId": promptID, "choice": choice})
 }
 
 func (s *Server) handleInboundWebhookCommand(w http.ResponseWriter, r *http.Request) {

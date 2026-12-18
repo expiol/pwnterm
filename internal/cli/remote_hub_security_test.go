@@ -81,6 +81,8 @@ func TestCloudDeployScriptIsPinnedAndChecksumVerified(t *testing.T) {
 		"--proto '=https'",
 		"UMask=0077",
 		"PWNTERM_HUB_HEALTH",
+		"bundle-meta.json",
+		"WEBSHA=",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("deploy script missing %q", want)

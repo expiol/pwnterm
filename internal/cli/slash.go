@@ -202,6 +202,7 @@ func (a *App) helpText() string {
   Press Alt+M to toggle optional mouse drag-to-copy.
   Footer: ↑uncached-input ↓output · cache <hit-rate>% (cache read / total prompt).
   Keys: Esc interrupts a running turn/command · Ctrl+B moves the running Bash command or sub-agent to the background · Ctrl+O /open · Ctrl+Y /copy.
+  Background: model-started work uses Bash/Agent run_in_background (returns a task ID; collect with TaskGet wait_ms); /jobs lists, outputs or kills; Ctrl+B backgrounds the foreground run.
 
 Slash commands:
   /model       connect or switch model, provider, API key & custom gateways
@@ -1014,18 +1015,21 @@ func (a *App) toolsCommand(args []string) string {
 			return "usage: /tools install <name>... [--run] [--yes]"
 		}
 		run := false
+		yes := false
 		names := []string{}
 		for _, arg := range args[1:] {
 			switch arg {
 			case "--run":
 				run = true
 			case "--yes", "-y":
-				a.config.AutoApprove = true
+				// One-shot approval for this install only; never escalates the
+				// whole session to AutoApprove.
+				yes = true
 			default:
 				names = append(names, arg)
 			}
 		}
-		return a.installPacks(names, run)
+		return a.installPacks(names, run, yes)
 	case "uninstall", "remove":
 		if len(args) < 2 {
 			return "usage: /tools uninstall <name>"
@@ -1044,10 +1048,10 @@ func (a *App) toolsCommand(args []string) string {
 	}
 }
 
-func (a *App) installPacks(names []string, run bool) string {
+func (a *App) installPacks(names []string, run, yes bool) string {
 	var b strings.Builder
 	for _, name := range names {
-		result, err := a.catalog.Install(name, catalogInstallOptions(run, a))
+		result, err := a.catalog.Install(name, catalogInstallOptions(run, a, yes))
 		if err != nil {
 			fmt.Fprintf(&b, "- %s: FAILED %v\n", name, err)
 			continue

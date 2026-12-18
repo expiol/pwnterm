@@ -405,11 +405,12 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 			QuerySource:  "tool_execution",
 			RefreshTools: func() []types.Tool { return options.Tools },
 		},
-		ReadFileState: options.ReadFileState,
-		GetAppState:   options.GetAppState,
-		SetAppState:   options.SetAppState,
-		Messages:      options.Messages,
-		Background:    options.Background,
+		ReadFileState:  options.ReadFileState,
+		GetAppState:    options.GetAppState,
+		SetAppState:    options.SetAppState,
+		Messages:       options.Messages,
+		Background:     options.Background,
+		ToolIsReadOnly: tool.IsReadOnly(block.Input),
 	}
 
 	onProgress := options.OnProgress

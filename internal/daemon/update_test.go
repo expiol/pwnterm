@@ -8,9 +8,16 @@ import (
 	"testing"
 )
 
-func getUpdateStatus(t *testing.T, baseURL string) updateCheckResponse {
+func getUpdateStatus(t *testing.T, baseURL, token string) updateCheckResponse {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/api/v1/update")
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/update", nil)
+	if err != nil {
+		t.Fatalf("build update request: %v", err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET /api/v1/update: %v", err)
 	}
@@ -50,7 +57,7 @@ func TestUpdateEndpointReportsCachedRelease(t *testing.T) {
 	t.Setenv("PWNTERM_UPDATE_CHECK_URL", api.URL)
 
 	srv, _, _ := newRuntimeWSTestServer(t)
-	first := getUpdateStatus(t, srv.URL())
+	first := getUpdateStatus(t, srv.URL(), srv.AuthToken())
 	if first.CurrentVersion != "1.1.6" || first.LatestVersion != "9.9.9" || !first.UpdateAvailable {
 		t.Fatalf("first update status = %+v", first)
 	}
@@ -60,7 +67,7 @@ func TestUpdateEndpointReportsCachedRelease(t *testing.T) {
 	if first.FromCache {
 		t.Fatalf("first update status should not come from cache: %+v", first)
 	}
-	second := getUpdateStatus(t, srv.URL())
+	second := getUpdateStatus(t, srv.URL(), srv.AuthToken())
 	if !second.UpdateAvailable || !second.FromCache {
 		t.Fatalf("second update status = %+v", second)
 	}
@@ -81,7 +88,7 @@ func TestUpdateEndpointCanBeDisabled(t *testing.T) {
 	t.Setenv("PWNTERM_UPDATE_CHECK_URL", api.URL)
 
 	srv, _, _ := newRuntimeWSTestServer(t)
-	status := getUpdateStatus(t, srv.URL())
+	status := getUpdateStatus(t, srv.URL(), srv.AuthToken())
 	if !status.Disabled || status.UpdateAvailable {
 		t.Fatalf("disabled update status = %+v", status)
 	}
@@ -99,7 +106,7 @@ func TestUpdateEndpointReportsErrorWithoutFailing(t *testing.T) {
 	t.Setenv("PWNTERM_UPDATE_CHECK_URL", api.URL)
 
 	srv, _, _ := newRuntimeWSTestServer(t)
-	status := getUpdateStatus(t, srv.URL())
+	status := getUpdateStatus(t, srv.URL(), srv.AuthToken())
 	if status.UpdateAvailable || status.Error == "" {
 		t.Fatalf("error update status = %+v", status)
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
 )
@@ -75,6 +76,10 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 		}
 
 		reqCtx := context.WithValue(ctx, webFetchTargetKey{}, parsedURL.String())
+		if serr := webFetchScopeError(reqCtx, parsedURL.String()); serr != nil {
+			results = append(results, fmt.Sprintf("Error: %s", serr.Error()))
+			continue
+		}
 		req, err := http.NewRequestWithContext(reqCtx, "GET", parsedURL.String(), nil)
 		if err != nil {
 			results = append(results, fmt.Sprintf("Error: failed to create request for %s: %v", rawURL, err))
@@ -146,6 +151,9 @@ func newWebFetchClient(timeout time.Duration) *http.Client {
 			if targetForScope == "" {
 				targetForScope = "https://" + addr
 			}
+			if conn, used, pErr := dialScopedIfActive(ctx, targetForScope, addr); used {
+				return conn, pErr
+			}
 			if conn, used, pErr := dialPinnedEgressIfActive(ctx, targetForScope, addr); used {
 				return conn, pErr
 			}
@@ -180,6 +188,9 @@ func newWebFetchClient(timeout time.Duration) *http.Client {
 			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 				return fmt.Errorf("blocked redirect to unsupported scheme %q", req.URL.Scheme)
 			}
+			if serr := webFetchScopeError(req.Context(), req.URL.String()); serr != nil {
+				return serr
+			}
 			*req = *req.WithContext(context.WithValue(req.Context(), webFetchTargetKey{}, req.URL.String()))
 			return nil
 		},
@@ -188,7 +199,9 @@ func newWebFetchClient(timeout time.Duration) *http.Client {
 
 // isBlockedFetchIP reports whether an address must never be reached by WebFetch.
 func isBlockedFetchIP(ip net.IP) bool {
-	return ip.IsLoopback() ||
+	return platform.IsCloudMetadataIP(ip) ||
+		ip.IsLoopback() ||
+		ip.IsPrivate() ||
 		ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() ||

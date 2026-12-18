@@ -219,7 +219,7 @@ var notifyRemoveCmd = &cobra.Command{
 
 func initDaemonCmds() {
 	daemonCmd.Flags().StringVar(&daemonListenFlag, "listen", "127.0.0.1:8787", "HTTP(S)/WebSocket control server listen address")
-	daemonCmd.Flags().StringVar(&daemonTokenFlag, "token", "", "Access token (auto-generated when --tls-auto is set and no token is supplied; env PWNTERM_DAEMON_TOKEN)")
+	daemonCmd.Flags().StringVar(&daemonTokenFlag, "token", "", "Access token (auto-generated and printed when none is supplied; env PWNTERM_DAEMON_TOKEN)")
 	daemonCmd.Flags().BoolVar(&daemonTLSAutoFlag, "tls-auto", false, "Enable TLS 1.3 with an auto-generated persistent ECDSA P-256 certificate")
 	daemonCmd.Flags().StringVar(&daemonTLSCertFlag, "tls-cert", "", "Path to TLS server certificate PEM")
 	daemonCmd.Flags().StringVar(&daemonTLSKeyFlag, "tls-key", "", "Path to TLS server private key PEM")
@@ -287,11 +287,15 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 		authToken = strings.TrimSpace(os.Getenv("PWNTERM_DAEMON_TOKEN"))
 	}
 	generatedToken := false
-	if authToken == "" && (daemonTLSAutoFlag || daemonTLSCertFlag != "") {
-		if tok, gerr := daemon.GenerateRandomToken(); gerr == nil {
-			authToken = tok
-			generatedToken = true
+	if authToken == "" {
+		// Loopback daemons are authenticated by default too; otherwise any local
+		// browser page could drive the CLI via no-cors POST/DNS rebinding.
+		tok, gerr := daemon.GenerateRandomToken()
+		if gerr != nil {
+			return fmt.Errorf("generate daemon access token: %w", gerr)
 		}
+		authToken = tok
+		generatedToken = true
 	}
 	tgToken := strings.TrimSpace(daemonTGTokenFlag)
 	if tgToken == "" {
@@ -339,6 +343,13 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(os.Stderr, "  Web Console URL    : %s\n", srv.URL())
 	if fp := srv.CertFingerprintSHA256(); fp != "" {
 		fmt.Fprintf(os.Stderr, "  TLS 1.3 Cert SHA256: %s\n", fp)
+	}
+	if dir, meta, ok := daemon.ActiveWebBundle(version); ok {
+		if meta.SHA256 != "" {
+			fmt.Fprintf(os.Stderr, "  Web Bundle         : v%s sha256=%s (%s)\n", meta.Version, meta.SHA256, dir)
+		} else {
+			fmt.Fprintf(os.Stderr, "  Web Bundle         : v%s sha256=unverified-upload (%s)\n", meta.Version, dir)
+		}
 	}
 	if generatedToken {
 		fmt.Fprintf(os.Stderr, "  Access Token (save): %s\n", authToken)
@@ -468,6 +479,13 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(os.Stderr, "  Workspace URL      : %s\n", pubURL)
 	if fp := srv.CertFingerprintSHA256(); fp != "" {
 		fmt.Fprintf(os.Stderr, "  TLS 1.3 Cert SHA256: %s\n", fp)
+	}
+	if dir, meta, ok := daemon.ActiveWebBundle(version); ok {
+		if meta.SHA256 != "" {
+			fmt.Fprintf(os.Stderr, "  Web Bundle         : v%s sha256=%s (%s)\n", meta.Version, meta.SHA256, dir)
+		} else {
+			fmt.Fprintf(os.Stderr, "  Web Bundle         : v%s sha256=unverified-upload (%s)\n", meta.Version, dir)
+		}
 	}
 	if adminUser != "" && adminPass != "" {
 		fmt.Fprintf(os.Stderr, "  Admin Account      : %s (PBKDF2-SHA256 password login enabled)\n", adminUser)

@@ -477,6 +477,7 @@ func BashCommandIsSafe(command string) BashSecurityCheckResult {
 	validators := []func(string) BashSecurityCheckResult{
 		ValidateIncompleteCommands,
 		ValidateDangerousPatterns,
+		ValidateEgressBypass,
 		ValidateZshDangerousCommands,
 		ValidateShellMetacharacters,
 		ValidateObfuscatedFlags,
@@ -1043,5 +1044,264 @@ func validateWrapperCommandWords(words []string) BashSecurityCheckResult {
 		return BashSecurityCheckResult{Behavior: "passthrough"}
 	}
 
+	return BashSecurityCheckResult{Behavior: "passthrough"}
+}
+
+// =============================================================================
+// Egress proxy bypass validation (H2)
+// =============================================================================
+
+// rawEgressTools are commands that open raw sockets/DNS/TLS or otherwise do
+// not honor HTTP(S)_PROXY/ALL_PROXY. They can bypass the managed Egress Scope
+// Proxy even when proxy environment variables are present, so they require
+// explicit operator approval instead of running silently.
+var rawEgressTools = map[string]bool{
+	"nmap":        true,
+	"masscan":     true,
+	"nc":          true,
+	"ncat":        true,
+	"netcat":      true,
+	"socat":       true,
+	"ssh":         true,
+	"scp":         true,
+	"sftp":        true,
+	"telnet":      true,
+	"ping":        true,
+	"ping6":       true,
+	"traceroute":  true,
+	"traceroute6": true,
+	"mtr":         true,
+	"dig":         true,
+	"nslookup":    true,
+	"host":        true,
+	"sslscan":     true,
+	"sslyze":      true,
+	"testssl.sh":  true,
+	"openssl":     true, // only s_client/s_server
+}
+
+func isProxyEnvName(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY",
+		"PWNTERM_EGRESS_PROXY":
+		return true
+	default:
+		return false
+	}
+}
+
+func isProxyEnvAssignment(word string) bool {
+	key, _, ok := strings.Cut(word, "=")
+	if !ok {
+		return false
+	}
+	key = strings.TrimSuffix(key, "+")
+	return isProxyEnvName(key)
+}
+
+func egressCommandName(token string) string {
+	token = strings.TrimSpace(token)
+	if idx := strings.LastIndex(token, "/"); idx != -1 {
+		token = token[idx+1:]
+	}
+	return token
+}
+
+// ValidateEgressBypass blocks or confirms commands that can bypass the managed
+// Egress Scope Proxy:
+//   - explicit proxy bypass flags (curl --noproxy, curl -x/--proxy/--socks*,
+//     wget --no-proxy)
+//   - proxy environment manipulation (leading/export/env assignments,
+//     `env -u`, `env -i`, `unset HTTP_PROXY ...`)
+//   - raw-socket/network tools that ignore proxy environment variables
+//     (nmap, masscan, nc, socat, ssh, telnet, dig, ...)
+//
+// Unambiguous bypass attempts are denied even with --yes. Raw tools return ask
+// so the operator must explicitly accept that the command is not proxied.
+func ValidateEgressBypass(command string) BashSecurityCheckResult {
+	for _, segment := range splitIntoCommandSegments(command) {
+		words := strings.Fields(ExtractQuotedContent(segment).FullyUnquoted)
+		if len(words) == 0 {
+			continue
+		}
+		// Ignore pure output commands: `echo HTTP_PROXY=x` prints text and does
+		// not mutate the environment or connect anywhere.
+		first := egressCommandName(words[0])
+		pureOutput := first == "echo" || first == "printf"
+		if !pureOutput {
+			// Leading VAR=value assignments can clear or override the proxy env.
+			for idx := 0; idx < len(words) && varAssignRE.MatchString(words[idx]); idx++ {
+				if isProxyEnvAssignment(words[idx]) {
+					return BashSecurityCheckResult{
+						Behavior: "deny",
+						Message:  "overriding proxy environment variables is blocked by the managed egress policy",
+					}
+				}
+			}
+		}
+		hasCurl := false
+		hasWget := false
+		opensslRemote := false
+		for _, word := range words {
+			name := egressCommandName(word)
+			switch name {
+			case "curl":
+				hasCurl = true
+			case "wget":
+				hasWget = true
+			case "openssl":
+				opensslRemote = true
+			}
+			if strings.HasPrefix(word, "http.proxy=") || strings.HasPrefix(word, "https.proxy=") ||
+				strings.HasPrefix(word, "HTTP_PROXY=") || strings.HasPrefix(word, "HTTPS_PROXY=") {
+				if !pureOutput {
+					return BashSecurityCheckResult{
+						Behavior: "deny",
+						Message:  "overriding proxy settings is blocked by the managed egress policy",
+					}
+				}
+			}
+		}
+		for i, word := range words {
+			if pureOutput {
+				break
+			}
+			name := egressCommandName(word)
+			// Proxy-bypass flags.
+			if word == "--noproxy" || strings.HasPrefix(word, "--noproxy=") {
+				return BashSecurityCheckResult{
+					Behavior: "deny",
+					Message:  "'--noproxy' bypasses the managed egress proxy and is blocked",
+				}
+			}
+			if (hasCurl || hasWget) && (word == "--no-proxy" || strings.HasPrefix(word, "--no-proxy=")) {
+				return BashSecurityCheckResult{
+					Behavior: "deny",
+					Message:  "'--no-proxy' bypasses the managed egress proxy and is blocked",
+				}
+			}
+			if hasCurl {
+				switch {
+				case word == "-x", strings.HasPrefix(word, "-x") && !strings.HasPrefix(word, "-X"):
+					// `-x proxy` / `-xhttp://...` overrides the managed proxy.
+					return BashSecurityCheckResult{
+						Behavior: "deny",
+						Message:  "explicit curl -x proxy overrides the managed egress proxy and is blocked",
+					}
+				case word == "--proxy", strings.HasPrefix(word, "--proxy="),
+					word == "--preproxy", strings.HasPrefix(word, "--preproxy="),
+					word == "--socks4", strings.HasPrefix(word, "--socks4="),
+					word == "--socks4a", strings.HasPrefix(word, "--socks4a="),
+					word == "--socks5", strings.HasPrefix(word, "--socks5="),
+					word == "--socks5-hostname", strings.HasPrefix(word, "--socks5-hostname="):
+					return BashSecurityCheckResult{
+						Behavior: "deny",
+						Message:  "explicit curl proxy/socks flags override the managed egress proxy and are blocked",
+					}
+				}
+			}
+			// Environment-clearing wrappers.
+			if name == "env" {
+				for j := i + 1; j < len(words); j++ {
+					arg := words[j]
+					switch {
+					case arg == "-i", arg == "-", arg == "--ignore-environment":
+						return BashSecurityCheckResult{
+							Behavior: "deny",
+							Message:  "clearing the process environment with env -i/- bypasses the managed egress proxy",
+						}
+					case arg == "-u" || arg == "--unset":
+						if j+1 < len(words) && isProxyEnvName(words[j+1]) {
+							return BashSecurityCheckResult{
+								Behavior: "deny",
+								Message:  "unsetting proxy environment variables bypasses the managed egress proxy",
+							}
+						}
+						j++
+					case strings.HasPrefix(arg, "--unset="):
+						if isProxyEnvName(strings.TrimPrefix(arg, "--unset=")) {
+							return BashSecurityCheckResult{
+								Behavior: "deny",
+								Message:  "unsetting proxy environment variables bypasses the managed egress proxy",
+							}
+						}
+					case strings.HasPrefix(arg, "-u") && len(arg) > 2:
+						if isProxyEnvName(arg[2:]) {
+							return BashSecurityCheckResult{
+								Behavior: "deny",
+								Message:  "unsetting proxy environment variables bypasses the managed egress proxy",
+							}
+						}
+					case isProxyEnvAssignment(arg):
+						return BashSecurityCheckResult{
+							Behavior: "deny",
+							Message:  "overriding proxy environment variables via env is blocked by the managed egress policy",
+						}
+					case strings.HasPrefix(arg, "-"):
+						// Other env flags; continue scanning.
+					case varAssignRE.MatchString(arg):
+						// Non-proxy assignment; continue.
+					default:
+						j = len(words) // wrapped command reached
+					}
+				}
+			}
+			// unset/export/declare proxy env manipulation anywhere in a segment
+			// (covers `sudo unset HTTP_PROXY` and `env ... unset ...` wrappers).
+			if name == "unset" {
+				for _, arg := range words[i+1:] {
+					if strings.HasPrefix(arg, "-") {
+						continue
+					}
+					if isProxyEnvName(arg) || isProxyEnvAssignment(arg) {
+						return BashSecurityCheckResult{
+							Behavior: "deny",
+							Message:  "unsetting proxy environment variables bypasses the managed egress proxy",
+						}
+					}
+				}
+			}
+			if name == "export" || name == "declare" || name == "typeset" {
+				for _, arg := range words[i+1:] {
+					arg = strings.TrimPrefix(arg, "-x")
+					arg = strings.TrimPrefix(arg, "-")
+					if isProxyEnvName(arg) || isProxyEnvAssignment(arg) {
+						return BashSecurityCheckResult{
+							Behavior: "deny",
+							Message:  "overriding proxy environment variables is blocked by the managed egress policy",
+						}
+					}
+				}
+			}
+		}
+
+		// Raw-socket tools that ignore proxy env vars require explicit approval.
+		for _, word := range words {
+			name := egressCommandName(word)
+			if !rawEgressTools[name] {
+				continue
+			}
+			if name == "openssl" && !opensslRemote {
+				continue
+			}
+			if name == "openssl" {
+				// Only s_client/s_server speak to a remote endpoint.
+				remote := false
+				for _, arg := range words {
+					if arg == "s_client" || arg == "s_server" {
+						remote = true
+						break
+					}
+				}
+				if !remote {
+					continue
+				}
+			}
+			return BashSecurityCheckResult{
+				Behavior: "ask",
+				Message:  fmt.Sprintf("'%s' can open raw network connections and does not honor the managed egress proxy; confirm the target is inside the authorized scope", name),
+			}
+		}
+	}
 	return BashSecurityCheckResult{Behavior: "passthrough"}
 }

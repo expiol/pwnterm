@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,6 +29,11 @@ type Store struct {
 }
 
 // Open creates (or opens) the platform database at path and applies migrations.
+var (
+	taskIDPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+	issueKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_-]{0,31}$`)
+)
+
 func Open(path string) (*Store, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -117,6 +123,9 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	taskStatus := TaskStatusFromBoardStatus(boardStatus)
 
 	taskID := strings.TrimSpace(in.ExplicitID)
+	if taskID != "" && !taskIDPattern.MatchString(taskID) {
+		return Task{}, fmt.Errorf("invalid explicit task id: must match [A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+	}
 	if taskID == "" {
 		taskID = NewID("tsk")
 	}
@@ -130,6 +139,9 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 
 	issueNum := in.ExplicitIssueNumber
 	issueKey := strings.ToUpper(strings.TrimSpace(in.ExplicitIssueKey))
+	if issueKey != "" && !issueKeyPattern.MatchString(issueKey) {
+		return Task{}, fmt.Errorf("invalid explicit issue key: must match [A-Z][A-Z0-9_-]{0,31}")
+	}
 	if issueNum <= 0 || issueKey == "" {
 		var seqVal, maxTaskNum int
 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(val, 0) FROM workspace_counters WHERE name = 'issue_seq'`).Scan(&seqVal)

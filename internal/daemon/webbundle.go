@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,9 +21,40 @@ import (
 
 const (
 	webBundleAssetName = "pwnterm-web-ui.tar.gz"
+	webBundleMetaFile  = "bundle-meta.json"
 	maxWebBundleBytes  = 40 << 20 // 40 MiB safety cap
 	defaultReleaseRepo = "expiol/pwnterm"
 )
+
+// WebBundleMetadata records exactly which verified release bundle is installed
+// so the daemon and operator can display the active version and SHA-256.
+type WebBundleMetadata struct {
+	Version     string    `json:"version"`
+	Asset       string    `json:"asset"`
+	SHA256      string    `json:"sha256"`
+	InstalledAt time.Time `json:"installedAt"`
+}
+
+// ReadWebBundleMetadata reads bundle-meta.json from a bundle directory.
+func ReadWebBundleMetadata(dir string) (WebBundleMetadata, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, webBundleMetaFile))
+	if err != nil {
+		return WebBundleMetadata{}, false
+	}
+	var meta WebBundleMetadata
+	if json.Unmarshal(raw, &meta) != nil || meta.SHA256 == "" {
+		return WebBundleMetadata{}, false
+	}
+	return meta, true
+}
+
+func writeWebBundleMetadata(dir string, meta WebBundleMetadata) error {
+	raw, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, webBundleMetaFile), append(raw, '\n'), 0o644)
+}
 
 // WebBundlePath returns the local directory caching the downloaded Web Workspace bundle
 // for version (or PWNTERM_WEB_DIR when overridden for local dev / offline deployments).
@@ -100,14 +132,12 @@ func EnsureWebBundle(ctx context.Context, version string, progress func(string))
 
 	client := &http.Client{Timeout: 60 * time.Second}
 
-	expectedSHA := fetchExpectedBundleSHA(dlCtx, client, checksumsURL)
-	if expectedSHA == "" && baseDownload != "https://github.com/"+defaultReleaseRepo+"/releases/latest/download" {
-		// If current dev/unreleased version tag has no uploaded asset yet, fall back to latest release.
-		fallbackBase := "https://github.com/" + defaultReleaseRepo + "/releases/latest/download"
-		if sha := fetchExpectedBundleSHA(dlCtx, client, fallbackBase+"/checksums.txt"); sha != "" {
-			expectedSHA = sha
-			bundleURL = fallbackBase + "/" + webBundleAssetName
-		}
+	// Fail closed: the expected SHA-256 must come from the checksums file of the
+	// exact requested release. Missing/unreachable/malformed checksums or a
+	// silent fallback to another version would make verification meaningless.
+	expectedSHA, err := fetchExpectedBundleSHA(dlCtx, client, checksumsURL)
+	if err != nil {
+		return "", fmt.Errorf("refusing to install unverified web bundle: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, bundleURL, nil) //nolint:gosec // G704: release bundle URL comes from pinned GitHub repo or explicit operator PWNTERM_WEB_BUNDLE_BASE_URL
@@ -145,7 +175,10 @@ func EnsureWebBundle(ctx context.Context, version string, progress func(string))
 	}
 
 	actualSHA := hex.EncodeToString(hasher.Sum(nil))
-	if expectedSHA != "" && !strings.EqualFold(actualSHA, expectedSHA) {
+	if expectedSHA == "" {
+		return "", errors.New("refusing to install unverified web bundle: empty expected checksum")
+	}
+	if !strings.EqualFold(actualSHA, expectedSHA) {
 		return "", fmt.Errorf("web bundle SHA-256 mismatch: got %s, want %s", actualSHA, expectedSHA)
 	}
 
@@ -157,6 +190,15 @@ func EnsureWebBundle(ctx context.Context, version string, progress func(string))
 	if _, err := os.Stat(filepath.Join(stageDir, "index.html")); err != nil {
 		return "", fmt.Errorf("extracted web bundle missing index.html: %w", err)
 	}
+	meta := WebBundleMetadata{
+		Version:     strings.TrimPrefix(strings.TrimSpace(version), "v"),
+		Asset:       webBundleAssetName,
+		SHA256:      actualSHA,
+		InstalledAt: time.Now().UTC(),
+	}
+	if err := writeWebBundleMetadata(stageDir, meta); err != nil {
+		return "", fmt.Errorf("write web bundle metadata: %w", err)
+	}
 	_ = os.RemoveAll(targetDir)
 	if err := os.Rename(stageDir, targetDir); err != nil {
 		return "", err
@@ -167,30 +209,37 @@ func EnsureWebBundle(ctx context.Context, version string, progress func(string))
 	return targetDir, nil
 }
 
-func fetchExpectedBundleSHA(ctx context.Context, client *http.Client, checksumsURL string) string {
+func fetchExpectedBundleSHA(ctx context.Context, client *http.Client, checksumsURL string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil) //nolint:gosec // G704: release checksums URL comes from pinned GitHub repo or explicit operator PWNTERM_WEB_BUNDLE_BASE_URL
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("build checksum request: %w", err)
 	}
 	resp, err := client.Do(req) //nolint:gosec // G704: see above
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("fetch checksums %s: %w", checksumsURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ""
+		return "", fmt.Errorf("fetch checksums %s: HTTP %d", checksumsURL, resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("read checksums %s: %w", checksumsURL, err)
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) >= 2 && strings.TrimPrefix(fields[1], "*") == webBundleAssetName && len(fields[0]) == 64 {
-			return strings.ToLower(fields[0])
+		if len(fields) >= 2 && strings.TrimPrefix(fields[1], "*") == webBundleAssetName {
+			digest := strings.ToLower(fields[0])
+			if len(digest) != 64 {
+				return "", fmt.Errorf("malformed checksum entry for %s", webBundleAssetName)
+			}
+			if _, derr := hex.DecodeString(digest); derr != nil {
+				return "", fmt.Errorf("malformed checksum entry for %s: %w", webBundleAssetName, derr)
+			}
+			return digest, nil
 		}
 	}
-	return ""
+	return "", fmt.Errorf("checksums file %s has no entry for %s", checksumsURL, webBundleAssetName)
 }
 
 func extractTarGzSafe(archivePath, destDir string) error {
@@ -255,4 +304,19 @@ func extractTarGzSafe(archivePath, destDir string) error {
 		}
 	}
 	return nil
+}
+
+// ActiveWebBundle returns the currently resolved Web bundle directory and its
+// verified metadata. When the bundle was provisioned outside EnsureWebBundle
+// (for example a cloud deploy's web/current), metadata is synthesized from the
+// requested version and SHA-256 is empty.
+func ActiveWebBundle(version string) (string, WebBundleMetadata, bool) {
+	dir, ok := HasCachedWebBundle(version)
+	if !ok {
+		return "", WebBundleMetadata{}, false
+	}
+	if meta, mok := ReadWebBundleMetadata(dir); mok {
+		return dir, meta, true
+	}
+	return dir, WebBundleMetadata{Version: strings.TrimPrefix(strings.TrimSpace(version), "v"), Asset: webBundleAssetName}, true
 }

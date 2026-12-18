@@ -1,0 +1,413 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/tools"
+	"github.com/expiol/pwnterm/internal/types"
+)
+
+// defaultAutoAllowedTools are safe or scope-enforced, low-risk operations that
+// the default permission mode allows without an interactive prompt. Everything
+// not listed here (and not explicitly allowed by an operator rule) is denied or
+// confirmed. This is the explicit default policy replacing the previous
+// "default ask falls through to allow" behaviour.
+var defaultAutoAllowedTools = map[string]bool{
+	// Read-only inspection and planning.
+	"Read":            true,
+	"Glob":            true,
+	"Grep":            true,
+	"LSP":             true,
+	"TodoWrite":       true,
+	"Skill":           true,
+	"AskUserQuestion": true,
+	"EnterPlanMode":   true,
+	"ExitPlanMode":    true,
+	"ToolSearch":      true,
+	// Delegation; the sub-agent inherits the same permission checks.
+	"Agent": true,
+	// Background task inspection; TaskKill is confirmed separately.
+	"TaskGet":  true,
+	"TaskList": true,
+	// Scope/egress-enforced network and engagement-workbench primitives. These
+	// are the autonomous security workflow: asking for each finding or scoped
+	// HTTP probe would make the product unusable, while scope and egress remain
+	// enforced at the socket/proxy layer.
+	"http_request":          true,
+	"traffic_replay_matrix": true,
+	// Local engagement state mutations (no host filesystem/process access).
+	"upsert_identity":     true,
+	"list_identities":     true,
+	"traffic_search":      true,
+	"read_artifact_slice": true,
+	"report_finding":      true,
+	"insert_assets":       true,
+	"list_findings":       true,
+	"list_assets":         true,
+	"record_fact":         true,
+	"record_retest":       true,
+	"propose_hypothesis":  true,
+	"update_hypothesis":   true,
+	"list_hypotheses":     true,
+	// Custom-controlled tools: add_task_scope and tool_catalog carry their own
+	// targeted confirmation logic before this policy runs.
+	"add_task_scope": true,
+	"tool_catalog":   true,
+	// Persistent session lifecycle; session_open/session_exec are gated by the
+	// shared Bash safety classifier before this policy runs.
+	"session_list":  true,
+	"session_close": true,
+	"session_open":  true,
+	"session_exec":  true,
+}
+
+// toolIsReadOnly resolves the live tool metadata, including MCP readOnlyHint and
+// per-input read-only decisions (for example configure_engagement list).
+func (a *App) toolIsReadOnly(toolName string, input json.RawMessage) bool {
+	if a == nil || a.toolRegistry == nil {
+		return false
+	}
+	tool, ok := a.toolRegistry.Get(toolName)
+	if !ok || tool == nil {
+		return false
+	}
+	return tool.IsReadOnly(input)
+}
+
+// shellDerivedCommand extracts the shell command from Bash or the persistent
+// session tools so they share one BashCommandIsSafe policy.
+func shellDerivedCommand(toolName string, input json.RawMessage) (string, bool) {
+	switch toolName {
+	case constants.ToolBash:
+		var args struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(input, &args) != nil {
+			return "", true
+		}
+		return args.Command, true
+	case "session_open":
+		var args struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(input, &args) != nil {
+			return "", true
+		}
+		return args.Command, true
+	case "session_exec":
+		var args struct {
+			Input string `json:"input"`
+		}
+		if json.Unmarshal(input, &args) != nil {
+			return "", true
+		}
+		return args.Input, true
+	default:
+		return "", false
+	}
+}
+
+// applyDefaultToolPolicy handles the PermissionBehaviorAsk result with an
+// explicit, documented policy. It returns a decision and whether policy handled
+// the call (currently always true for default-ask calls).
+func (a *App) applyDefaultToolPolicy(ctx context.Context, toolName string, input json.RawMessage, readOnly bool) *types.PermissionDecision {
+	deny := func(msg string) *types.PermissionDecision {
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorDeny, Message: msg}
+	}
+	allow := &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}
+
+	// Tools that must be confirmed even when their static metadata marks them
+	// read-only: WebFetch performs arbitrary outbound requests, and file edits
+	// are gated by the operator in default mode. The switch also handles
+	// configure_* and task-kill policies explicitly before the generic
+	// read-only fast path.
+	switch toolName {
+	case constants.ToolBash, "session_open", "session_exec", "add_task_scope", "tool_catalog":
+		// Bash/session safety and the custom confirmation paths already ran in
+		// canUseTool; reaching here means they were approved or safe.
+		return allow
+
+	case constants.ToolWebFetch:
+		detail := compactPolicyDetail(input)
+		if !a.confirmToolExecution(ctx, toolName, detail, "Fetch an arbitrary URL outside scope-enforced tools") {
+			return deny("operator declined tool: " + toolName)
+		}
+		return allow
+
+	case constants.ToolFileWrite, constants.ToolFileEdit, "MultiEdit":
+		detail := compactPolicyDetail(input)
+		if !a.confirmToolExecution(ctx, toolName, detail, "Modify workspace files") {
+			return deny("operator declined tool: " + toolName)
+		}
+		return allow
+
+	case "goal_met":
+		detail := compactPolicyDetail(input)
+		if !a.confirmToolExecution(ctx, toolName, detail, "Mark the engagement goal as met") {
+			return deny("operator declined tool: " + toolName)
+		}
+		return allow
+
+	case "configure_engagement":
+		var req tools.EngagementConfigRequest
+		_ = json.Unmarshal(input, &req)
+		action := strings.ToLower(strings.TrimSpace(req.Action))
+		if action == "list" {
+			return allow
+		}
+		detail := engagementPolicyDetail(req)
+		if !a.confirmSingleAction(ctx, toolName, detail, "Configure engagement goal/scope via agent") {
+			return deny("operator declined engagement configuration: " + detail)
+		}
+		inc, _, _ := tools.NormalizeScopeEntries(req.IncludeScope, req.ExcludeScope)
+		if len(inc) > 0 {
+			a.rememberApprovedScopes(inc)
+		}
+		return allow
+
+	case "configure_runtime":
+		var req tools.RuntimeConfigRequest
+		_ = json.Unmarshal(input, &req)
+		if !runtimeRequestMutates(req) {
+			return allow
+		}
+		detail := runtimePolicyDetail(req)
+		if !a.confirmSingleAction(ctx, toolName, detail, "Change outbound proxy / runtime security settings via agent") {
+			return deny("operator declined runtime configuration: " + detail)
+		}
+		return allow
+
+	case "TaskKill":
+		detail := compactPolicyDetail(input)
+		if !a.confirmToolExecution(ctx, toolName, detail, "Stop a running background task") {
+			return deny("operator declined stopping background task")
+		}
+		return allow
+	}
+
+	// A tool that declares itself read-only (MCP readOnlyHint, list_* tools,
+	// configure_engagement list, configure_runtime status, etc.) is safe.
+	if readOnly {
+		return allow
+	}
+
+	if defaultAutoAllowedTools[toolName] {
+		return allow
+	}
+
+	if strings.HasPrefix(toolName, "mcp__") {
+		// Read-only MCP tools were handled above; mutating or unannotated tools
+		// require explicit approval in the default mode.
+		detail := compactPolicyDetail(input)
+		if !a.confirmToolExecution(ctx, toolName, detail, "MCP tool is not annotated read-only") {
+			return deny("operator declined MCP tool: " + toolName)
+		}
+		return allow
+	}
+
+	// Explicitly confirm every other tool: Write/Edit/MultiEdit, WebFetch,
+	// unknown tools and anything new that has not been classified as safe.
+	detail := compactPolicyDetail(input)
+	if !a.confirmToolExecution(ctx, toolName, detail, "Tool is not in the default safe policy") {
+		return deny("operator declined tool: " + toolName)
+	}
+	return allow
+}
+
+// runtimeRequestMutates reports whether a configure_runtime request changes
+// proxy/runtime security state (as opposed to status/compact reads).
+func runtimeRequestMutates(req tools.RuntimeConfigRequest) bool {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		switch {
+		case req.ProxyAction != "" || strings.TrimSpace(req.ProxyURL) != "":
+			action = "proxy"
+		case req.NotifyAction != "":
+			action = "notify"
+		case req.RemoteAction != "":
+			action = "remote"
+		case req.CompactNow && !hasRuntimeFieldUpdates(req):
+			action = "compact"
+		case hasRuntimeFieldUpdates(req):
+			action = "update"
+		default:
+			action = "status"
+		}
+	}
+	switch action {
+	case "status", "compact":
+		return false
+	case "proxy":
+		p := strings.ToLower(strings.TrimSpace(req.ProxyAction))
+		if p == "status" || (p == "" && strings.TrimSpace(req.ProxyURL) == "" && req.ProxyIncludeLLM == nil) {
+			return false
+		}
+		return true
+	case "notify":
+		n := strings.ToLower(strings.TrimSpace(req.NotifyAction))
+		return n != "" && n != "list" && n != "status"
+	case "remote":
+		r := strings.ToLower(strings.TrimSpace(req.RemoteAction))
+		return r != "" && r != "status"
+	case "update":
+		return hasRuntimeFieldUpdates(req)
+	default:
+		return true
+	}
+}
+
+func engagementPolicyDetail(req tools.EngagementConfigRequest) string {
+	var parts []string
+	action := strings.TrimSpace(req.Action)
+	if action == "" {
+		action = "start_or_update"
+	}
+	parts = append(parts, "action="+action)
+	if strings.TrimSpace(req.TaskID) != "" {
+		parts = append(parts, "task_id="+strings.TrimSpace(req.TaskID))
+	}
+	if strings.TrimSpace(req.Goal) != "" {
+		parts = append(parts, "goal="+strings.TrimSpace(req.Goal))
+	}
+	if len(req.IncludeScope) > 0 {
+		parts = append(parts, "include_scope="+strings.Join(req.IncludeScope, ","))
+	}
+	if len(req.ExcludeScope) > 0 {
+		parts = append(parts, "exclude_scope="+strings.Join(req.ExcludeScope, ","))
+	}
+	if req.AllowPrivateIPs != nil {
+		parts = append(parts, fmt.Sprintf("allow_private_ips=%v", *req.AllowPrivateIPs))
+	}
+	if len(req.AllowedPorts) > 0 {
+		parts = append(parts, fmt.Sprintf("allowed_ports=%v", req.AllowedPorts))
+	}
+	if strings.TrimSpace(req.Workflow) != "" {
+		parts = append(parts, "workflow="+strings.TrimSpace(req.Workflow))
+	}
+	if strings.TrimSpace(req.BoardStatus) != "" {
+		parts = append(parts, "board_status="+strings.TrimSpace(req.BoardStatus))
+	}
+	if req.MaxCostUSD != nil {
+		parts = append(parts, fmt.Sprintf("max_cost_usd=%g", *req.MaxCostUSD))
+	}
+	if strings.TrimSpace(req.ReportFormat) != "" {
+		parts = append(parts, "report_format="+strings.TrimSpace(req.ReportFormat))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func runtimePolicyDetail(req tools.RuntimeConfigRequest) string {
+	var parts []string
+	if a := strings.TrimSpace(req.Action); a != "" {
+		parts = append(parts, "action="+a)
+	}
+	if p := strings.TrimSpace(req.ProxyAction); p != "" {
+		parts = append(parts, "proxy_action="+p)
+	}
+	if raw := strings.TrimSpace(req.ProxyURL); raw != "" {
+		parts = append(parts, "proxy_url="+maskProxyURL(raw))
+	}
+	if req.ProxyIncludeLLM != nil {
+		parts = append(parts, fmt.Sprintf("proxy_include_llm=%v", *req.ProxyIncludeLLM))
+	}
+	if req.ProxySave {
+		parts = append(parts, "proxy_save=true")
+	}
+	if p := strings.TrimSpace(req.PermissionMode); p != "" {
+		parts = append(parts, "permission_mode="+p)
+	}
+	if p := strings.TrimSpace(req.PromptStyle); p != "" {
+		parts = append(parts, "prompt_style="+p)
+	}
+	if w := strings.TrimSpace(req.Workflow); w != "" {
+		parts = append(parts, "workflow="+w)
+	}
+	if c := strings.TrimSpace(req.Cwd); c != "" {
+		parts = append(parts, "cwd="+c)
+	}
+	if req.MaxTurns != nil {
+		parts = append(parts, fmt.Sprintf("max_turns=%d", *req.MaxTurns))
+	}
+	if req.ContextWindow != nil {
+		parts = append(parts, fmt.Sprintf("context_window=%d", *req.ContextWindow))
+	}
+	if req.NotifyAction != "" {
+		parts = append(parts, "notify_action="+req.NotifyAction)
+	}
+	if req.NotifyURL != "" {
+		parts = append(parts, "notify_url="+maskProxyURL(req.NotifyURL))
+	}
+	if req.NotifySecret != "" {
+		parts = append(parts, "notify_secret=(set)")
+	}
+	if req.RemoteAction != "" {
+		parts = append(parts, "remote_action="+req.RemoteAction)
+	}
+	if req.RemoteHubURL != "" {
+		parts = append(parts, "remote_hub_url="+maskProxyURL(req.RemoteHubURL))
+	}
+	if req.RemoteHubToken != "" {
+		parts = append(parts, "remote_hub_token=(set)")
+	}
+	if req.CloudSSHHost != "" {
+		parts = append(parts, "cloud_ssh_host="+req.CloudSSHHost)
+	}
+	if req.CloudSSHPort != 0 {
+		parts = append(parts, fmt.Sprintf("cloud_ssh_port=%d", req.CloudSSHPort))
+	}
+	if req.CloudSSHKey != "" {
+		parts = append(parts, "cloud_ssh_key=(set)")
+	}
+	if req.CloudAdminUser != "" {
+		parts = append(parts, "cloud_admin_user="+req.CloudAdminUser)
+	}
+	if req.CloudAdminPass != "" {
+		parts = append(parts, "cloud_admin_pass=(set)")
+	}
+	if req.CloudDomain != "" {
+		parts = append(parts, "cloud_domain="+req.CloudDomain)
+	}
+	if len(parts) == 0 {
+		return compactPolicyDetail(mustJSON(req))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// maskProxyURL keeps host/port visible for approval while hiding credentials.
+func maskProxyURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	if u.User != nil {
+		u.User = nil
+		masked := u.String()
+		if u.Scheme != "" {
+			masked = strings.Replace(masked, u.Scheme+"://", u.Scheme+"://***@", 1)
+		}
+		return masked
+	}
+	return raw
+}
+
+func compactPolicyDetail(input json.RawMessage) string {
+	text := strings.TrimSpace(string(input))
+	if text == "" || text == "null" {
+		return "(no arguments)"
+	}
+	runes := []rune(text)
+	if len(runes) > 500 {
+		return string(runes[:499]) + "…"
+	}
+	return text
+}
+
+func mustJSON(v any) json.RawMessage {
+	data, _ := json.Marshal(v)
+	return data
+}
