@@ -773,6 +773,14 @@ func situationInputFromBoard(board platform.SituationBoard, egressAddr string) p
 	for _, f := range board.FindingsSummary {
 		in.RecentFindings = append(in.RecentFindings, fmt.Sprintf("[%s] %s @ %s", f.Severity, f.Title, f.Target))
 	}
+	in.EvidenceCount = board.EvidenceCount
+	for _, e := range board.RecentEvidence {
+		cat := e.Category
+		if cat == "" {
+			cat = "proof"
+		}
+		in.RecentEvidence = append(in.RecentEvidence, fmt.Sprintf("[%s] %s: %s — %s", cat, e.ID, e.Title, e.Claim))
+	}
 	return in
 }
 

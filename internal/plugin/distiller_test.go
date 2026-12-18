@@ -59,4 +59,18 @@ func TestDistillHTTPXIngestsInScopeAssetsAndArchivesArtifact(t *testing.T) {
 	if len(packs) == 0 {
 		t.Fatalf("expected web-api-workbench pack to auto-trigger on URL assets")
 	}
+
+	// Empty 0-result subfinder run under 8KiB must NOT pollute cold artifacts.
+	emptyRes, err := DistillAndIngest(ctx, store, DistillRequest{
+		TaskID:      task.ID,
+		ToolName:    "Bash",
+		CommandHint: "subfinder -d acme.test -silent",
+		RawOutput:   []byte("thirdparty.org\n"),
+	})
+	if err != nil {
+		t.Fatalf("distill empty subfinder: %v", err)
+	}
+	if emptyRes.AssetsIngested != 0 || emptyRes.ArtifactID != "" {
+		t.Fatalf("0-result subfinder should not create cold artifact, got %+v", emptyRes)
+	}
 }

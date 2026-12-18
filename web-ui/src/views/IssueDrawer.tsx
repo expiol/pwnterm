@@ -4,9 +4,12 @@ import type { AgentRun, BoardColumn, Hypothesis, LiveTurnEntry, TaskComment, Tas
 import { COL_LABELS, COLUMNS } from "../lib/i18n";
 import { cx, fullTime, statusTone, timeAgo } from "../lib/format";
 import { issueRef, useWorkspace } from "../lib/workspace";
+import { evidenceToItem } from "../lib/evidence";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
+import { NodeBadge } from "../components/NodeBadge";
 import { Drawer } from "../components/Overlay";
+import { ProofBody, ProofCategoryBadge, ProofKindSummaryPill } from "../components/ProofCard";
 import {
   EmptyState,
   ErrorState,
@@ -25,7 +28,7 @@ import { AgentRunList, runMatchesIssue } from "./AgentRuns";
 import { FindingDetail } from "./FindingDetail";
 import { LiveEntry } from "./LiveEntry";
 
-type DrawerTab = "activity" | "assets" | "findings" | "graph" | "agents" | "cli";
+type DrawerTab = "activity" | "assets" | "findings" | "evidence" | "graph" | "agents" | "cli";
 
 export function IssueDrawer() {
   const {
@@ -138,6 +141,7 @@ export function IssueDrawer() {
               { key: "activity", label: t("进展", "Activity"), count: d.comments.length },
               { key: "assets", label: t("资产", "Assets"), count: d.assets.length },
               { key: "findings", label: t("漏洞", "Findings"), count: d.findings.length },
+              { key: "evidence", label: t("证据", "Evidence"), count: d.evidence.length },
               { key: "graph", label: t("攻击树", "Attack tree"), count: d.hypotheses.length },
               { key: "agents", label: t("子 Agent", "Agents"), count: issueRuns.length },
               { key: "cli", label: "CLI" },
@@ -148,6 +152,7 @@ export function IssueDrawer() {
               {tab === "activity" && <ActivityTab d={d} />}
               {tab === "assets" && <AssetsTab d={d} />}
               {tab === "findings" && <FindingsTab d={d} />}
+              {tab === "evidence" && <EvidenceTab d={d} />}
               {tab === "graph" && <GraphTab d={d} />}
               {tab === "agents" && <AgentsTab runs={issueRuns} entries={issueEntries} />}
               {tab === "cli" && <CliTab issueKey={key} taskId={d.task.id} />}
@@ -399,7 +404,7 @@ function FindingsTab({ d }: { d: TaskDetailResponse }) {
           <div className="fold-body">
             <FindingDetail
               finding={f}
-              evidence={d.evidence.filter((e) => !e.findingId || e.findingId === f.id)}
+              evidence={d.evidence.filter((e) => e.findingId === f.id || e.links?.some((l) => l.targetKind === "finding" && l.targetId === f.id))}
               artifacts={d.artifacts}
               headingLevel={3}
               inFold
@@ -407,6 +412,44 @@ function FindingsTab({ d }: { d: TaskDetailResponse }) {
           </div>
         </details>
       ))}
+    </div>
+  );
+}
+
+function EvidenceTab({ d }: { d: TaskDetailResponse }) {
+  const { t } = useWorkspace();
+  if (d.evidence.length === 0) {
+    return (
+      <EmptyState
+        compact
+        icon="vault"
+        title={t("暂无正式证据", "No proofs recorded yet")}
+        hint={t(
+          "已验证的漏洞实证、安全门禁排除证明与关键暴露面报文会在此集中展示。",
+          "Vulnerability proofs, verified defensive controls, and key HTTP/command proofs for this issue appear here."
+        )}
+      />
+    );
+  }
+  return (
+    <div className="tab-stack">
+      {d.evidence.map((ev, i) => {
+        const item = evidenceToItem(ev);
+        return (
+          <details key={ev.id} className="fold" open={i === 0}>
+            <summary>
+              <ProofCategoryBadge category={item.category} />
+              <ProofKindSummaryPill item={item} />
+              <span className="fold-title">{item.title}</span>
+              <NodeBadge runtimeId={item.runtimeId} viaRuntimeId={item.viaRuntimeId} compact />
+              <Icon name="chevronDown" size={14} className="fold-chevron" />
+            </summary>
+            <div className="fold-body">
+              <ProofBody item={item} maxHeight={280} />
+            </div>
+          </details>
+        );
+      })}
     </div>
   );
 }

@@ -337,3 +337,84 @@ func TestTokenCalibrationLearnsMultiplicatively(t *testing.T) {
 		t.Fatalf("calibrated estimate %d should be below base %d", scaled, base)
 	}
 }
+
+func TestExtractWorldGraphIDs(t *testing.T) {
+	text := "found finding fnd_cafe00000002 and evidence evd_123456789abc; retry hypothesis hyp_abcd, traffic trf_1111"
+	ids := extractWorldGraphIDs(text)
+	want := map[string]bool{"fnd_cafe00000002": true, "evd_123456789abc": true, "hyp_abcd": true, "trf_1111": true}
+	for _, id := range ids {
+		if !want[id] {
+			t.Fatalf("unexpected id %q", id)
+		}
+		delete(want, id)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing ids %v", want)
+	}
+}
+
+func TestCompactionSummaryPreservesWorldGraphIDs(t *testing.T) {
+	messages := []types.Message{
+		testTextMessage("user", "goal touching ast_deadbeef0001"),
+		testToolUseMessage("call_1", "bash", `{"command":"run"}`),
+		testToolResultMessage("call_1", "found fnd_cafe00000002 and evd_123456789abc "+strings.Repeat("x", 300)),
+	}
+	summary := buildCompactionSummary(messages, 900, DefaultTokenEstimator())
+	if !strings.Contains(summary, "Preserved World Graph IDs") {
+		t.Fatalf("summary missing ID line: %s", summary)
+	}
+	for _, id := range []string{"ast_deadbeef0001", "fnd_cafe00000002", "evd_123456789abc"} {
+		if !strings.Contains(summary, id) {
+			t.Fatalf("summary missing %s: %s", id, summary)
+		}
+	}
+}
+
+func TestCompactionSummaryGoalAnchorPriority(t *testing.T) {
+	dropped := []types.Message{
+		testTextMessage("user", "Original goal: verify SQLi on api.example.com/login"),
+		testTextMessage("assistant", strings.Repeat("long intermediate ", 60)),
+		testTextMessage("user", strings.Repeat("another intermediate ", 60)),
+	}
+	summary := buildCompactionSummary(dropped, 220, DefaultTokenEstimator())
+	if !strings.Contains(summary, "verify SQLi") {
+		t.Fatalf("goal anchor dropped under tight budget: %s", summary)
+	}
+}
+
+func TestCompactionOversizedToolResultEmergencyCap(t *testing.T) {
+	huge := strings.Repeat("H", 200000)
+	messages := []types.Message{
+		testTextMessage("user", "please scan"),
+		testToolResultMessage("call_big", huge),
+	}
+	compacted, stats := compactMessages(messages, 500, 100)
+	if !stats.Compacted {
+		t.Fatalf("expected emergency cap compaction: %+v", stats)
+	}
+	var joined strings.Builder
+	for _, m := range compacted {
+		joined.WriteString(string(m.Content))
+	}
+	if !strings.Contains(joined.String(), "truncated oversized tool_result") {
+		t.Fatalf("oversized tool_result not capped")
+	}
+	if joined.Len() > 100000 {
+		t.Fatalf("oversized content not reduced: %d bytes", joined.Len())
+	}
+}
+
+func TestMaybeCompactZeroProgressGuardUsesMessageCount(t *testing.T) {
+	engine := NewQueryEngine(QueryEngineConfig{
+		ContextWindowTokens:  2000,
+		ContextReserveTokens: 500,
+		KeepRecentTokens:     400,
+		SessionID:            "osc",
+	})
+	engine.mutableMessages = []types.Message{testTextMessage("user", strings.Repeat("x", 10000))}
+	engine.lastNoProgressMsgs = 1
+	stats := engine.maybeCompact("sys", nil)
+	if stats.Compacted || stats.RemovedMessages != 0 {
+		t.Fatalf("guarded maybeCompact should short-circuit: %+v", stats)
+	}
+}
