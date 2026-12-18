@@ -176,6 +176,27 @@ type HubRuntimeToken struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 }
 
+// ValidateRuntimeID validates the stable runtime identifier exchanged by the
+// Hub and a CLI runtime. Runtime IDs are used as Hub connection keys, WebSocket
+// ownership keys and task attribution, so they must stay small and shell/URL
+// friendly.
+func ValidateRuntimeID(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("runtime id is required")
+	}
+	if len(id) > 128 {
+		return fmt.Errorf("runtime id is too long (max 128 characters)")
+	}
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return fmt.Errorf("runtime id may only contain [A-Za-z0-9_.-]")
+	}
+	return nil
+}
+
 // AddTaskComment appends a comment or milestone report onto a task's timeline.
 func (s *Store) AddTaskComment(ctx context.Context, c TaskComment) (TaskComment, error) {
 	task, err := s.GetTask(ctx, c.TaskID)
@@ -498,6 +519,12 @@ func (s *Store) CreateHubRuntimeToken(ctx context.Context, name, runtimeID strin
 	if name == "" {
 		name = "cli-runtime"
 	}
+	runtimeID = strings.TrimSpace(runtimeID)
+	if runtimeID != "" {
+		if err := ValidateRuntimeID(runtimeID); err != nil {
+			return HubRuntimeToken{}, "", err
+		}
+	}
 	var raw [24]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return HubRuntimeToken{}, "", err
@@ -511,17 +538,88 @@ func (s *Store) CreateHubRuntimeToken(ctx context.Context, name, runtimeID strin
 		ID:          NewID("rtk"),
 		Name:        name,
 		TokenPrefix: prefix,
-		RuntimeID:   strings.TrimSpace(runtimeID),
+		RuntimeID:   runtimeID,
 		CreatedAt:   now,
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO hub_runtime_tokens
-		(id, name, token_prefix, token_hash, runtime_id, revoked, last_used_at, created_at)
-		VALUES(?,?,?,?,?,0,0,?)`,
-		tok.ID, tok.Name, tok.TokenPrefix, hashHex, tok.RuntimeID, ms(now))
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return HubRuntimeToken{}, "", err
 	}
+	defer func() { _ = tx.Rollback() }()
+	if runtimeID != "" {
+		var active int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM hub_runtime_tokens WHERE runtime_id = ? AND revoked = 0`, runtimeID).Scan(&active); err != nil {
+			return HubRuntimeToken{}, "", err
+		}
+		if active > 0 {
+			return HubRuntimeToken{}, "", fmt.Errorf("runtime %q already has an active token", runtimeID)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO hub_runtime_tokens
+		(id, name, token_prefix, token_hash, runtime_id, revoked, last_used_at, created_at)
+		VALUES(?,?,?,?,?,0,0,?)`,
+		tok.ID, tok.Name, tok.TokenPrefix, hashHex, tok.RuntimeID, ms(now)); err != nil {
+		return HubRuntimeToken{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return HubRuntimeToken{}, "", err
+	}
 	return tok, plain, nil
+}
+
+// BindHubRuntimeTokenRuntimeID binds an existing, previously unbound runtime
+// token to the first runtime identity that uses it. New tokens are bound at
+// creation by the Hub; this method covers legacy tokens and prevents a token
+// that has been used once from later switching to another runtime ID.
+func (s *Store) BindHubRuntimeTokenRuntimeID(ctx context.Context, tokenID, runtimeID string) error {
+	tokenID = strings.TrimSpace(tokenID)
+	runtimeID = strings.TrimSpace(runtimeID)
+	if tokenID == "" {
+		return fmt.Errorf("runtime token id is required")
+	}
+	if err := ValidateRuntimeID(runtimeID); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var current string
+	var revoked int
+	err = tx.QueryRowContext(ctx, `SELECT runtime_id, revoked FROM hub_runtime_tokens WHERE id = ?`, tokenID).Scan(&current, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if revoked != 0 {
+		return fmt.Errorf("runtime token is revoked")
+	}
+	current = strings.TrimSpace(current)
+	if current != "" && current != runtimeID {
+		return fmt.Errorf("runtime token is already bound to %q", current)
+	}
+	var active int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM hub_runtime_tokens WHERE runtime_id = ? AND revoked = 0 AND id <> ?`, runtimeID, tokenID).Scan(&active); err != nil {
+		return err
+	}
+	if active > 0 {
+		return fmt.Errorf("runtime %q already has an active token", runtimeID)
+	}
+	if current == runtimeID {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE hub_runtime_tokens SET runtime_id = ? WHERE id = ? AND revoked = 0 AND runtime_id = ''`, runtimeID, tokenID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("runtime token binding changed concurrently")
+	}
+	return tx.Commit()
 }
 
 // VerifyHubRuntimeToken checks an incoming pwn_rt_... bearer token and stamps last_used_at.
@@ -750,4 +848,117 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 			tr.RequestHeaders, tr.RequestBody, tr.ResponseHeaders, tr.ResponseBody, tr.DurationMS, tr.Source, ms(tr.CreatedAt))
 	}
 	return s.GetTask(ctx, existing.ID)
+}
+
+// TaskAssignedToRuntime loads a task and verifies that it is assigned to the
+// given runtime. Use this before accepting write-side sync operations from a
+// runtime connection (comments, bundles, etc.).
+func (s *Store) TaskAssignedToRuntime(ctx context.Context, taskRef, runtimeID string) (Task, error) {
+	taskRef = strings.TrimSpace(taskRef)
+	runtimeID = strings.TrimSpace(runtimeID)
+	if taskRef == "" {
+		return Task{}, fmt.Errorf("task id is required")
+	}
+	if runtimeID == "" {
+		return Task{}, fmt.Errorf("runtime id is required")
+	}
+	task, err := s.GetTask(ctx, taskRef)
+	if err != nil {
+		return Task{}, err
+	}
+	if strings.TrimSpace(task.AssigneeRuntime) != runtimeID {
+		return Task{}, fmt.Errorf("task %s is not assigned to runtime %s", task.IssueKey, runtimeID)
+	}
+	return task, nil
+}
+
+// AddTaskCommentForRuntime appends a runtime-authored comment only when the
+// target task is assigned to that runtime.
+func (s *Store) AddTaskCommentForRuntime(ctx context.Context, runtimeID string, c TaskComment) (TaskComment, error) {
+	if _, err := s.TaskAssignedToRuntime(ctx, c.TaskID, runtimeID); err != nil {
+		return TaskComment{}, err
+	}
+	return s.AddTaskComment(ctx, c)
+}
+
+// ImportTaskSyncBundleForRuntime applies a TaskSyncBundle received from an
+// authenticated runtime connection. It enforces task ownership and rejects
+// nested records that belong to another task, so a compromised runtime cannot
+// overwrite unrelated issues/findings/comments by reusing their IDs.
+func (s *Store) ImportTaskSyncBundleForRuntime(ctx context.Context, runtimeID string, b TaskSyncBundle) (Task, error) {
+	runtimeID = strings.TrimSpace(runtimeID)
+	if err := ValidateRuntimeID(runtimeID); err != nil {
+		return Task{}, err
+	}
+	taskID := strings.TrimSpace(b.Task.ID)
+	if taskID == "" {
+		return Task{}, fmt.Errorf("bundle task ID is required")
+	}
+
+	existing, err := s.GetTask(ctx, taskID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		if owner := strings.TrimSpace(b.Task.AssigneeRuntime); owner != "" && owner != runtimeID {
+			return Task{}, fmt.Errorf("runtime %s cannot create a task assigned to %s", runtimeID, owner)
+		}
+		b.Task.AssigneeRuntime = runtimeID
+	case err != nil:
+		return Task{}, err
+	default:
+		if strings.TrimSpace(existing.AssigneeRuntime) != runtimeID {
+			return Task{}, fmt.Errorf("task %s is not assigned to runtime %s", existing.IssueKey, runtimeID)
+		}
+		b.Task.AssigneeRuntime = runtimeID
+	}
+
+	if parentID := strings.TrimSpace(b.Task.ParentID); parentID != "" {
+		parent, perr := s.GetTask(ctx, parentID)
+		if perr == nil && strings.TrimSpace(parent.AssigneeRuntime) != runtimeID {
+			return Task{}, fmt.Errorf("parent task %s is not assigned to runtime %s", parent.IssueKey, runtimeID)
+		}
+		if perr != nil && !errors.Is(perr, ErrNotFound) {
+			return Task{}, perr
+		}
+	}
+
+	for _, f := range b.Findings {
+		if strings.TrimSpace(f.ID) == "" {
+			continue
+		}
+		if !s.recordBelongsToTask(ctx, "findings", f.ID, taskID) {
+			return Task{}, fmt.Errorf("finding %s is not part of task %s", f.ID, taskID)
+		}
+	}
+	for _, h := range b.Hypotheses {
+		if strings.TrimSpace(h.ID) == "" {
+			continue
+		}
+		if !s.recordBelongsToTask(ctx, "hypotheses", h.ID, taskID) {
+			return Task{}, fmt.Errorf("hypothesis %s is not part of task %s", h.ID, taskID)
+		}
+	}
+	for _, c := range b.Comments {
+		if strings.TrimSpace(c.ID) == "" {
+			continue
+		}
+		if !s.recordBelongsToTask(ctx, "task_comments", c.ID, taskID) {
+			return Task{}, fmt.Errorf("comment %s is not part of task %s", c.ID, taskID)
+		}
+	}
+	return s.ImportTaskSyncBundle(ctx, b)
+}
+
+// recordBelongsToTask returns true when a record ID does not exist yet or
+// exists under taskID. It is used by runtime sync validation to prevent
+// cross-task ID collisions from mutating another issue's nested records.
+func (s *Store) recordBelongsToTask(ctx context.Context, table, recordID, taskID string) bool {
+	var owner string
+	err := s.db.QueryRowContext(ctx, `SELECT task_id FROM `+table+` WHERE id = ?`, strings.TrimSpace(recordID)).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	return owner == taskID
 }

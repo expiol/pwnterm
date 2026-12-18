@@ -1,0 +1,458 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/expiol/pwnterm/internal/types"
+)
+
+// ToolSearchName is the always-resident meta-tool used to load specialized
+// tool schemas on demand. Keeping most tools behind ToolSearch reduces the
+// per-request prompt/schema footprint (the same approach Claude Code uses for
+// deferred tools and MCP tools).
+const ToolSearchName = "ToolSearch"
+
+const descToolSearch = `Load specialized tools that are not currently resident. Core tools are always available; use this before calling a tool such as http_request, traffic_replay_matrix, upsert_identity, report_finding, read_artifact_slice, session_open, EnterPlanMode, TaskGet, tool_catalog or any MCP tool. Query can be a tool name or a natural-language capability (for example "BOLA replay", "http request", "persistent session", "evidence vault", "plan mode" or "MCP"). Matching tool schemas become available to call directly on the next turn and stay loaded for this session.`
+
+var defaultResidentTools = map[string]bool{
+	"Bash":                 true,
+	"Read":                 true,
+	"Write":                true,
+	"Edit":                 true,
+	"Glob":                 true,
+	"Grep":                 true,
+	"WebFetch":             true,
+	"TodoWrite":            true,
+	"Skill":                true,
+	"Agent":                true,
+	"AskUserQuestion":      true,
+	"configure_engagement": true,
+	"configure_runtime":    true,
+}
+
+// ResidentToolNames returns a copy of the always-resident tool set used by the
+// progressive loader. The set intentionally stays small; everything else is
+// discoverable through ToolSearch.
+func ResidentToolNames() map[string]bool {
+	out := make(map[string]bool, len(defaultResidentTools))
+	for name := range defaultResidentTools {
+		out[name] = true
+	}
+	return out
+}
+
+// ToolSearchResult describes a tool matched by ToolSearch.
+type ToolSearchResult struct {
+	Name        string
+	Description string
+	Loaded      bool
+}
+
+// ToolLoader owns the resident/deferred tool surface for one CLI session or
+// sub-agent run. Resident tools plus tools previously loaded through ToolSearch
+// are sent to the model; all other available tools stay out of the live schema
+// list until requested.
+type ToolLoader struct {
+	mu        sync.RWMutex
+	always    map[string]bool
+	loaded    map[string]bool
+	available func() []types.Tool
+	search    *ToolSearchTool
+}
+
+// NewToolLoader builds a loader over the currently allowed tool universe. The
+// available callback should return the full filtered tool set for the active
+// session; it may change over time as an engagement task is bound/unbound or
+// MCP servers connect.
+func NewToolLoader(always map[string]bool, available func() []types.Tool) *ToolLoader {
+	if len(always) == 0 {
+		always = ResidentToolNames()
+	}
+	copied := make(map[string]bool, len(always))
+	for name := range always {
+		copied[name] = true
+	}
+	l := &ToolLoader{
+		always:    copied,
+		loaded:    make(map[string]bool),
+		available: available,
+	}
+	l.search = NewToolSearchTool(l)
+	return l
+}
+
+// SearchTool returns the always-resident ToolSearch meta-tool.
+func (l *ToolLoader) SearchTool() types.Tool {
+	return l.search
+}
+
+func (l *ToolLoader) availableTools() []types.Tool {
+	if l == nil || l.available == nil {
+		return nil
+	}
+	return l.available()
+}
+
+// Visible returns the tools to send to the model: resident tools, tools loaded
+// through ToolSearch, and the ToolSearch meta-tool itself.
+func (l *ToolLoader) Visible() []types.Tool {
+	if l == nil {
+		return nil
+	}
+	all := l.availableTools()
+	l.mu.RLock()
+	always := l.always
+	loaded := l.loaded
+	l.mu.RUnlock()
+
+	out := make([]types.Tool, 0, len(all)+1)
+	hasSearch := false
+	for _, tool := range all {
+		if tool == nil || !tool.IsEnabled() {
+			continue
+		}
+		name := tool.Name()
+		if name == ToolSearchName {
+			hasSearch = true
+			out = append(out, tool)
+			continue
+		}
+		if always[name] || loaded[name] {
+			out = append(out, tool)
+		}
+	}
+	if !hasSearch {
+		out = append(out, l.search)
+	}
+	return out
+}
+
+// LoadedNames returns a sorted snapshot of tools loaded through ToolSearch.
+func (l *ToolLoader) LoadedNames() []string {
+	if l == nil {
+		return nil
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	out := make([]string, 0, len(l.loaded))
+	for name := range l.loaded {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SearchAndLoad finds matching deferred tools and marks the best matches as
+// loaded for subsequent turns. Already-loaded tools are only returned when no
+// unloaded match exists, so a query does not consume its result budget on tools
+// the model can already call.
+func (l *ToolLoader) SearchAndLoad(query string, maxResults int) ([]ToolSearchResult, []string) {
+	if l == nil {
+		return nil, nil
+	}
+	query = strings.TrimSpace(query)
+	if maxResults <= 0 {
+		maxResults = 5
+	}
+	if maxResults > 8 {
+		maxResults = 8
+	}
+	all := l.availableTools()
+	l.mu.RLock()
+	loaded := make(map[string]bool, len(l.loaded))
+	for name := range l.loaded {
+		loaded[name] = true
+	}
+	l.mu.RUnlock()
+
+	candidates := make([]types.Tool, 0, len(all))
+	deferredNames := make([]string, 0)
+	for _, tool := range all {
+		if tool == nil || !tool.IsEnabled() {
+			continue
+		}
+		name := tool.Name()
+		if name == ToolSearchName {
+			continue
+		}
+		candidates = append(candidates, tool)
+		if !loaded[name] && !l.always[name] {
+			deferredNames = append(deferredNames, name)
+		}
+	}
+	sort.Strings(deferredNames)
+
+	if query == "*" {
+		results := make([]ToolSearchResult, 0, maxResults)
+		for _, tool := range candidates {
+			if len(results) >= maxResults {
+				break
+			}
+			name := tool.Name()
+			if loaded[name] || l.always[name] {
+				continue
+			}
+			results = append(results, ToolSearchResult{Name: name, Description: summarizeToolDescription(tool), Loaded: false})
+		}
+		l.markLoaded(results)
+		return results, deferredNames
+	}
+
+	terms := searchTerms(query)
+	if len(terms) == 0 {
+		return nil, deferredNames
+	}
+	type scored struct {
+		tool  types.Tool
+		score int
+	}
+	unloaded := make([]scored, 0)
+	loadedMatches := make([]scored, 0)
+	for _, tool := range candidates {
+		score := scoreTool(tool, query, terms)
+		if score <= 0 {
+			continue
+		}
+		name := tool.Name()
+		item := scored{tool: tool, score: score}
+		if loaded[name] {
+			loadedMatches = append(loadedMatches, item)
+		} else if !l.always[name] {
+			unloaded = append(unloaded, item)
+		}
+	}
+	sortScored := func(items []scored) {
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].score != items[j].score {
+				return items[i].score > items[j].score
+			}
+			return items[i].tool.Name() < items[j].tool.Name()
+		})
+	}
+	sortScored(unloaded)
+	sortScored(loadedMatches)
+
+	results := make([]ToolSearchResult, 0, maxResults)
+	for _, item := range unloaded {
+		if len(results) >= maxResults {
+			break
+		}
+		results = append(results, ToolSearchResult{Name: item.tool.Name(), Description: summarizeToolDescription(item.tool)})
+	}
+	if len(results) == 0 {
+		for _, item := range loadedMatches {
+			if len(results) >= maxResults {
+				break
+			}
+			results = append(results, ToolSearchResult{Name: item.tool.Name(), Description: summarizeToolDescription(item.tool), Loaded: true})
+		}
+	}
+	l.markLoaded(results)
+	return results, deferredNames
+}
+
+func (l *ToolLoader) markLoaded(results []ToolSearchResult) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, r := range results {
+		if !r.Loaded {
+			l.loaded[r.Name] = true
+		}
+	}
+}
+
+// toolSearchAliases adds natural-language capability words that may not appear
+// verbatim in a tool's trimmed description. It only affects ToolSearch ranking.
+var toolSearchAliases = map[string][]string{
+	"http_request":          {"http", "https", "request", "curl", "fetch", "api", "endpoint", "web"},
+	"traffic_search":        {"traffic", "proxy", "history", "captured", "requests", "http"},
+	"traffic_replay_matrix": {"bola", "idor", "replay", "authz", "authorization", "access", "cross-tenant", "multi-role", "matrix"},
+	"upsert_identity":       {"identity", "identities", "token", "session", "cookie", "bearer", "role", "credential", "auth"},
+	"list_identities":       {"identity", "identities", "token", "role", "credential", "auth"},
+	"report_finding":        {"finding", "findings", "vulnerability", "report", "issue", "evidence"},
+	"list_findings":         {"finding", "findings", "vulnerability", "report", "issue"},
+	"list_assets":           {"asset", "assets", "surface", "target", "host", "port", "url", "inventory"},
+	"insert_assets":         {"asset", "assets", "surface", "target", "host", "port", "url", "inventory"},
+	"list_untested_assets":  {"asset", "assets", "untested", "surface", "target", "coverage"},
+	"propose_hypothesis":    {"hypothesis", "hypotheses", "theory", "lead", "test"},
+	"update_hypothesis":     {"hypothesis", "hypotheses", "theory", "lead", "result"},
+	"list_hypotheses":       {"hypothesis", "hypotheses", "theory", "lead"},
+	"read_artifact_slice":   {"artifact", "evidence", "slice", "file", "output", "scanner", "cold"},
+	"session_open":          {"session", "shell", "persistent", "interactive", "pty", "ssh"},
+	"session_exec":          {"session", "shell", "persistent", "interactive", "pty", "command"},
+	"session_list":          {"session", "shell", "persistent", "interactive", "pty", "list"},
+	"session_close":         {"session", "shell", "persistent", "interactive", "pty", "close", "stop"},
+	"record_fact":           {"fact", "evidence", "note", "finding", "record"},
+	"goal_met":              {"goal", "complete", "done", "finish", "objective"},
+	"record_retest":         {"retest", "verify", "finding", "evidence"},
+	"add_task_scope":        {"scope", "task", "target", "engagement", "authorization"},
+	"tool_catalog":          {"catalog", "adapter", "tool", "install", "capability"},
+	"EnterPlanMode":         {"plan", "planning", "design", "approval", "mode"},
+	"ExitPlanMode":          {"plan", "planning", "approval", "exit", "ready"},
+	"TaskGet":               {"task", "background", "async", "result", "status"},
+	"MultiEdit":             {"edit", "multi", "batch", "replace"},
+}
+
+func searchTerms(query string) []string {
+	query = strings.ToLower(strings.TrimSpace(query))
+	var b strings.Builder
+	for _, r := range query {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteByte(' ')
+		}
+	}
+	raw := strings.Fields(b.String())
+	stop := map[string]bool{
+		"a": true, "an": true, "the": true, "to": true, "for": true, "and": true, "or": true, "of": true, "in": true, "on": true,
+		"with": true, "tools": true, "tool": true, "me": true, "my": true, "i": true, "need": true, "use": true, "load": true,
+		"get": true, "find": true, "run": true, "show": true, "please": true, "can": true, "you": true, "this": true,
+		"that": true, "is": true, "are": true, "be": true, "do": true, "it": true, "some": true, "any": true,
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool)
+	for _, t := range raw {
+		if len(t) < 2 || stop[t] || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func scoreTool(tool types.Tool, rawQuery string, terms []string) int {
+	name := tool.Name()
+	normName := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(name, "__", " "), "_", " "))
+	desc, _ := tool.Description(context.Background(), nil, types.ToolOptions{})
+	desc = strings.ToLower(desc)
+	aliasText := strings.ToLower(strings.Join(toolSearchAliases[name], " "))
+	query := strings.ToLower(strings.TrimSpace(rawQuery))
+	score := 0
+	if query != "" && normName == query {
+		score += 1000
+	}
+	if len(terms) > 1 && strings.Contains(normName, strings.Join(terms, " ")) {
+		score += 250
+	}
+	for _, term := range terms {
+		if strings.Contains(normName, term) {
+			score += 40
+		}
+		if strings.Contains(aliasText, term) {
+			score += 18
+		}
+		if strings.Contains(desc, term) {
+			score += 6
+		}
+	}
+	return score
+}
+
+func summarizeToolDescription(tool types.Tool) string {
+	desc, _ := tool.Description(context.Background(), nil, types.ToolOptions{})
+	desc = strings.TrimSpace(desc)
+	if desc == "" {
+		return ""
+	}
+	desc = strings.Join(strings.Fields(desc), " ")
+	const max = 230
+	runes := []rune(desc)
+	if len(runes) > max {
+		desc = string(runes[:max-1]) + "…"
+	}
+	return desc
+}
+
+// ToolSearchTool is the resident meta-tool that finds and enables deferred
+// tools for the next model turn.
+type ToolSearchTool struct {
+	*BaseTool
+	loader *ToolLoader
+}
+
+func NewToolSearchTool(loader *ToolLoader) *ToolSearchTool {
+	return &ToolSearchTool{
+		BaseTool: &BaseTool{
+			name:        ToolSearchName,
+			description: descToolSearch,
+			inputSchema: types.ToolInputJSONSchema{
+				Type: "object",
+				Properties: map[string]map[string]any{
+					"query": {
+						"type":        "string",
+						"description": "Tool name or capability to search for (for example 'traffic_replay_matrix', 'BOLA replay', 'http request', 'persistent session', 'evidence', 'plan mode', 'MCP'). Use '*' to load the first deferred tools.",
+					},
+					"max_results": {
+						"type":        "integer",
+						"description": "Maximum number of tools to load (default 5, max 8).",
+						"minimum":     1,
+						"maximum":     8,
+					},
+				},
+				Required: []string{"query"},
+			},
+			isEnabled:         true,
+			isReadOnly:        true,
+			isConcurrencySafe: true,
+		},
+		loader: loader,
+	}
+}
+
+func (t *ToolSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
+	toolUseID := toolUseIDFromContext(toolCtx)
+	var input struct {
+		Query      string `json:"query"`
+		MaxResults int    `json:"max_results"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+	query := strings.TrimSpace(input.Query)
+	if query == "" {
+		return &types.ToolResult{Error: fmt.Errorf("query is required"), ToolUseID: toolUseID}, nil
+	}
+	if t.loader == nil {
+		return &types.ToolResult{Error: fmt.Errorf("tool search is not configured"), ToolUseID: toolUseID}, nil
+	}
+	results, deferred := t.loader.SearchAndLoad(query, input.MaxResults)
+	if len(results) == 0 {
+		msg := "No deferred tools matched " + fmt.Sprintf("%q", query) + "."
+		if len(deferred) > 0 {
+			msg += "\nDeferred tools available: " + strings.Join(deferred, ", ")
+			msg += "\nRetry with an exact tool name from that list."
+		}
+		return &types.ToolResult{Output: msg, ToolUseID: toolUseID}, nil
+	}
+	loadedNew := make([]string, 0, len(results))
+	already := make([]string, 0, len(results))
+	var b strings.Builder
+	for _, r := range results {
+		if r.Loaded {
+			already = append(already, r.Name)
+			continue
+		}
+		loadedNew = append(loadedNew, r.Name)
+	}
+	if len(loadedNew) > 0 {
+		fmt.Fprintf(&b, "Loaded %d tool(s) for this session: %s.\nTheir full schemas are available starting on your next turn; call them directly then.\n", len(loadedNew), strings.Join(loadedNew, ", "))
+	}
+	if len(already) > 0 {
+		fmt.Fprintf(&b, "Already loaded: %s.\n", strings.Join(already, ", "))
+	}
+	for _, r := range results {
+		if r.Description == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", r.Name, r.Description)
+	}
+	return &types.ToolResult{Output: strings.TrimSpace(b.String()), ToolUseID: toolUseID}, nil
+}

@@ -81,6 +81,9 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 	req.Stream = true
 	openAIReq := convertToOpenAIRequest(req)
 	p.applyCompatibility(&openAIReq, req)
+	if supportsStreamUsage(p.baseURL, req.Model) {
+		openAIReq.StreamOptions = &openAIStreamOptions{IncludeUsage: true}
+	}
 
 	body, err := json.Marshal(openAIReq)
 	if err != nil {
@@ -159,13 +162,11 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 			}
 		}
 		if event.Usage != nil && (event.Usage.PromptTokens > 0 || event.Usage.CompletionTokens > 0) {
+			usage := event.Usage.apiUsage()
 			if err := onChunk(StreamChunk{
-				Type: "usage",
-				Role: "assistant",
-				Usage: &Usage{
-					InputTokens:  event.Usage.PromptTokens,
-					OutputTokens: event.Usage.CompletionTokens,
-				},
+				Type:  "usage",
+				Role:  "assistant",
+				Usage: &usage,
 			}); err != nil {
 				return err
 			}
@@ -264,16 +265,21 @@ func (p *OpenAIProvider) setHeaders(req *http.Request) {
 }
 
 type openAIChatRequest struct {
-	Model               string          `json:"model"`
-	Messages            []openAIMessage `json:"messages"`
-	MaxTokens           int             `json:"max_tokens,omitempty"`
-	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
-	Temperature         *float64        `json:"temperature,omitempty"`
-	Tools               []openAITool    `json:"tools,omitempty"`
-	ToolChoice          any             `json:"tool_choice,omitempty"`
-	Thinking            any             `json:"thinking,omitempty"`
-	Stream              bool            `json:"stream,omitempty"`
-	Metadata            any             `json:"metadata,omitempty"`
+	Model               string               `json:"model"`
+	Messages            []openAIMessage      `json:"messages"`
+	MaxTokens           int                  `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int                  `json:"max_completion_tokens,omitempty"`
+	Temperature         *float64             `json:"temperature,omitempty"`
+	Tools               []openAITool         `json:"tools,omitempty"`
+	ToolChoice          any                  `json:"tool_choice,omitempty"`
+	Thinking            any                  `json:"thinking,omitempty"`
+	Stream              bool                 `json:"stream,omitempty"`
+	StreamOptions       *openAIStreamOptions `json:"stream_options,omitempty"`
+	Metadata            any                  `json:"metadata,omitempty"`
+}
+
+type openAIStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 type openAIMessage struct {
@@ -334,9 +340,28 @@ type openAIChatResponse struct {
 }
 
 type openAIUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens          int                       `json:"prompt_tokens"`
+	CompletionTokens      int                       `json:"completion_tokens"`
+	TotalTokens           int                       `json:"total_tokens"`
+	PromptCacheHitTokens  int                       `json:"prompt_cache_hit_tokens,omitempty"`
+	PromptCacheMissTokens int                       `json:"prompt_cache_miss_tokens,omitempty"`
+	PromptTokensDetails   *openAIPromptTokenDetails `json:"prompt_tokens_details,omitempty"`
+}
+
+type openAIPromptTokenDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
+func (u openAIUsage) apiUsage() Usage {
+	cacheRead := u.PromptCacheHitTokens
+	if cacheRead == 0 && u.PromptTokensDetails != nil {
+		cacheRead = u.PromptTokensDetails.CachedTokens
+	}
+	return Usage{
+		InputTokens:          u.PromptTokens,
+		OutputTokens:         u.CompletionTokens,
+		CacheReadInputTokens: cacheRead,
+	}
 }
 
 type openAIStreamResponse struct {
@@ -538,6 +563,31 @@ func isDeepSeekThinkingEndpoint(baseURL, model string) bool {
 	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
 	lowerModel := strings.ToLower(strings.TrimSpace(model))
 	return strings.Contains(lowerURL, "api.deepseek.com") || strings.HasPrefix(lowerModel, "deepseek-")
+}
+
+// supportsStreamUsage reports whether the upstream is known to accept OpenAI's
+// stream_options.include_usage field. Unknown gateways may reject unknown
+// request fields, so we only opt in for documented providers.
+func supportsStreamUsage(baseURL, model string) bool {
+	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	for _, host := range []string{
+		"api.openai.com",
+		"api.deepseek.com",
+		"openrouter.ai",
+		"api.moonshot.cn",
+		"openai.azure.com",
+	} {
+		if strings.Contains(lowerURL, host) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"deepseek-", "gpt-4", "gpt-5", "o1", "o3", "o4"} {
+		if strings.HasPrefix(lowerModel, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func emitChunksFromResponse(resp *MessageResponse, onChunk func(chunk StreamChunk) error) error {
@@ -809,10 +859,7 @@ func convertFromOpenAIResponse(resp openAIChatResponse) *MessageResponse {
 		Type:  resp.Object,
 		Role:  "assistant",
 		Model: resp.Model,
-		Usage: Usage{
-			InputTokens:  resp.Usage.PromptTokens,
-			OutputTokens: resp.Usage.CompletionTokens,
-		},
+		Usage: resp.Usage.apiUsage(),
 	}
 	if len(resp.Choices) == 0 {
 		return result

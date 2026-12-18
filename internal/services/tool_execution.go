@@ -304,7 +304,7 @@ func (s *ToolExecutionService) prepareToolUse(ctx context.Context, block ToolUse
 	}()
 	tool := findCanonicalTool(options.Tools, block.Name)
 	if tool == nil {
-		errText := fmt.Sprintf("Unknown tool: %s", block.Name)
+		errText := fmt.Sprintf("Unknown tool: %s. If this is a specialized/deferred tool, call ToolSearch with its name to load it, then call it on the next turn.", block.Name)
 		failure := &ToolExecutionResult{
 			ToolUseID: block.ID,
 			ToolName:  block.Name,

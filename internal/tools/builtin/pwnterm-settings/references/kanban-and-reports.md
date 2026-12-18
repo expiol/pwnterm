@@ -25,7 +25,7 @@ When the operator names a target or exclusion in plain language (e.g. *"测一�
   "exclude_scope": ["api.acme.com/admin"]
 }
 ```
-This automatically binds/creates the `PWN-N` issue, moves it to `in_progress`, activates the network-layer **Egress Scope Proxy** (blocking out-of-scope hosts at the socket layer), and mounts the full offensive toolset (`http_request`, `upsert_identity`, `traffic_replay_matrix`, `propose_hypothesis`, `report_finding`, `session_open`, …).
+This automatically binds/creates the `PWN-N` issue, moves it to `in_progress`, activates the network-layer **Egress Scope Proxy** (blocking out-of-scope hosts at the socket layer), and unlocks the full offensive toolset (`http_request`, `upsert_identity`, `traffic_replay_matrix`, `propose_hypothesis`, `report_finding`, `session_open`, …). Specialized tools stay deferred; load what you need with `ToolSearch` (for example `"BOLA replay"` or `"http request"`).
 
 ## 3. Parent / Sub-Issues & Milestone Timeline Reports
 

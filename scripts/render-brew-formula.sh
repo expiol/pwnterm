@@ -25,8 +25,8 @@ linux_amd64="$(hash_for pwnterm-linux-amd64)"
 linux_arm64="$(hash_for pwnterm-linux-arm64)"
 cat <<FORMULA
 class Pwnterm < Formula
-  desc "Autonomous red-team CLI agent with picker pages, fallback, retry and MCP"
-  homepage "https://github.com/${repo}"
+  desc "Autonomous red-team CLI agent with SQLite attack graph, BOLA matrix, proxy pinning and /remote Kanban"
+  homepage "https://pwnterm.sh"
   version "${version}"
 
   on_macos do

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,15 +19,21 @@ import (
 )
 
 // evalMockServer imitates an OpenAI-compatible model for end-to-end UX eval
-// runs. It records every system prompt it receives and drives a two-tool
-// workspace workflow (insert_assets -> report_finding -> final answer).
+// runs. It records every system prompt/tool surface it receives and drives a
+// progressive workflow: ToolSearch -> insert_assets -> ToolSearch/report_finding
+// -> final answer. The server deliberately only calls tools that are present in
+// the request, so it also proves deferred schemas are activated for later turns.
 type evalMockServer struct {
-	t            *testing.T
-	mu           sync.Mutex
-	systemSeen   []string
-	requestSizes []int
-	calls        int
-	server       *httptest.Server
+	t               *testing.T
+	mu              sync.Mutex
+	systemSeen      []string
+	requestSizes    []int
+	toolNamesSeen   [][]string
+	toolSchemaSeen  []int
+	calls           int
+	insertedAssets  bool
+	reportedFinding bool
+	server          *httptest.Server
 }
 
 func newEvalMockServer(t *testing.T) *evalMockServer {
@@ -37,18 +44,38 @@ func newEvalMockServer(t *testing.T) *evalMockServer {
 }
 
 func (m *evalMockServer) handle(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Model    string           `json:"model"`
-		Messages []map[string]any `json:"messages"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	var body struct {
+		Model    string            `json:"model"`
+		Messages []map[string]any  `json:"messages"`
+		Tools    []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	toolNames := make([]string, 0, len(body.Tools))
+	toolSchemaBytes := 0
+	for _, rawTool := range body.Tools {
+		var def struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		}
+		if err := json.Unmarshal(rawTool, &def); err == nil && def.Function.Name != "" {
+			toolNames = append(toolNames, def.Function.Name)
+		}
+		toolSchemaBytes += len(rawTool)
+	}
 	m.mu.Lock()
 	m.calls++
-	call := m.calls
 	m.requestSizes = append(m.requestSizes, len(body.Messages))
+	m.toolNamesSeen = append(m.toolNamesSeen, toolNames)
+	m.toolSchemaSeen = append(m.toolSchemaSeen, toolSchemaBytes)
 	for _, msg := range body.Messages {
 		if msg["role"] == "system" {
 			if text, ok := msg["content"].(string); ok {
@@ -56,12 +83,29 @@ func (m *evalMockServer) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	m.mu.Unlock()
+	toolSet := make(map[string]bool, len(toolNames))
+	for _, name := range toolNames {
+		toolSet[name] = true
+	}
 
+	m.mu.Unlock()
 	message := map[string]any{"role": "assistant"}
 	finish := "stop"
-	switch call {
-	case 1:
+	m.mu.Lock()
+	switch {
+	case !toolSet["insert_assets"] && toolSet["ToolSearch"]:
+		finish = "tool_calls"
+		message["content"] = ""
+		message["tool_calls"] = []map[string]any{{
+			"id":   "call_search_assets",
+			"type": "function",
+			"function": map[string]any{
+				"name":      "ToolSearch",
+				"arguments": `{"query":"asset finding","max_results":8}`,
+			},
+		}}
+	case !m.insertedAssets && toolSet["insert_assets"]:
+		m.insertedAssets = true
 		finish = "tool_calls"
 		message["content"] = ""
 		message["tool_calls"] = []map[string]any{{
@@ -72,7 +116,19 @@ func (m *evalMockServer) handle(w http.ResponseWriter, r *http.Request) {
 				"arguments": `{"assets":[{"type":"domain","value":"example.com","title":"example"}]}`,
 			},
 		}}
-	case 2:
+	case !toolSet["report_finding"] && toolSet["ToolSearch"]:
+		finish = "tool_calls"
+		message["content"] = ""
+		message["tool_calls"] = []map[string]any{{
+			"id":   "call_search_finding",
+			"type": "function",
+			"function": map[string]any{
+				"name":      "ToolSearch",
+				"arguments": `{"query":"report_finding","max_results":3}`,
+			},
+		}}
+	case !m.reportedFinding && toolSet["report_finding"]:
+		m.reportedFinding = true
 		finish = "tool_calls"
 		message["content"] = ""
 		message["tool_calls"] = []map[string]any{{
@@ -86,6 +142,7 @@ func (m *evalMockServer) handle(w http.ResponseWriter, r *http.Request) {
 	default:
 		message["content"] = "Engagement complete: recorded assets and one high-severity finding."
 	}
+	m.mu.Unlock()
 	resp := map[string]any{
 		"id":      "chatcmpl-eval",
 		"object":  "chat.completion",
@@ -102,6 +159,16 @@ func (m *evalMockServer) systems() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.systemSeen...)
+}
+
+func (m *evalMockServer) toolSurfaces() [][]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([][]string, 0, len(m.toolNamesSeen))
+	for _, names := range m.toolNamesSeen {
+		out = append(out, append([]string(nil), names...))
+	}
+	return out
 }
 
 func setupEvalWorkspace(t *testing.T) string {
@@ -161,6 +228,8 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			taskID := setupEvalWorkspace(t)
+			tracePath := filepath.Join(t.TempDir(), "trace.jsonl")
+			t.Setenv("PWNTERM_TRACE_FILE", tracePath)
 			mock := newEvalMockServer(t)
 			app := NewApp(&Config{
 				Cwd:         t.TempDir(),
@@ -227,6 +296,80 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 			}
 			if !strings.Contains(sys, "tool_catalog") {
 				t.Fatal("system prompt missing catalog tool guidance")
+			}
+			// Progressive tool loading eval: the initial request must stay small
+			// (core resident set + ToolSearch), while specialized schemas appear
+			// only after the model asks for them.
+			surfaces := mock.toolSurfaces()
+			if len(surfaces) == 0 {
+				t.Fatal("no model requests captured")
+			}
+			containsTool := func(names []string, want string) bool {
+				for _, name := range names {
+					if name == want {
+						return true
+					}
+				}
+				return false
+			}
+			if len(surfaces[0]) > 15 {
+				t.Fatalf("initial resident tool count = %d (%v), want <=15", len(surfaces[0]), surfaces[0])
+			}
+			if !containsTool(surfaces[0], "ToolSearch") {
+				t.Fatalf("initial tool surface missing ToolSearch: %v", surfaces[0])
+			}
+			if containsTool(surfaces[0], "insert_assets") || containsTool(surfaces[0], "report_finding") {
+				t.Fatalf("specialized workbench tools leaked into initial resident set: %v", surfaces[0])
+			}
+			loadedWorkbench := false
+			for _, names := range surfaces[1:] {
+				if containsTool(names, "insert_assets") && containsTool(names, "report_finding") {
+					loadedWorkbench = true
+					break
+				}
+			}
+			if !loadedWorkbench {
+				t.Fatalf("ToolSearch did not activate workbench schemas for a later turn: %v", surfaces)
+			}
+			// The opt-in request trace must expose enough metrics for eval and
+			// cache analysis without recording prompts or credentials.
+			traceBytes, err := os.ReadFile(tracePath)
+			if err != nil {
+				t.Fatalf("read trace file: %v", err)
+			}
+			var tracedRequests, tracedResponses int
+			var firstRequest *query.TraceEvent
+			for _, line := range strings.Split(strings.TrimSpace(string(traceBytes)), "\n") {
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				var ev query.TraceEvent
+				if err := json.Unmarshal([]byte(line), &ev); err != nil {
+					t.Fatalf("decode trace line %q: %v", line, err)
+				}
+				switch ev.Phase {
+				case "request":
+					tracedRequests++
+					if firstRequest == nil {
+						first := ev
+						firstRequest = &first
+					}
+					if ev.ToolCount == 0 || ev.ToolSchemaBytes == 0 || ev.SystemChars == 0 || ev.PrefixSHA256 == "" || ev.ToolsSHA256 == "" {
+						t.Fatalf("incomplete request trace: %+v", ev)
+					}
+				case "response":
+					tracedResponses++
+					if ev.InputTokens != 100 || ev.OutputTokens != 20 {
+						t.Fatalf("response trace usage = %+v, want 100/20", ev)
+					}
+				}
+			}
+			if tracedRequests == 0 || tracedResponses == 0 || firstRequest == nil {
+				t.Fatalf("trace missing request/response events: requests=%d responses=%d", tracedRequests, tracedResponses)
+			}
+			if firstRequest.ToolCount > 15 || firstRequest.ToolSchemaBytes >= 30000 || firstRequest.SystemChars >= 8800 {
+				t.Fatalf("initial prompt/tool footprint not compact: tools=%d schema_bytes=%d system_chars=%d",
+					firstRequest.ToolCount, firstRequest.ToolSchemaBytes, firstRequest.SystemChars)
 			}
 
 			ctx := context.Background()

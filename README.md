@@ -29,6 +29,7 @@ On first launch, PwnTerm opens the model picker — connect DeepSeek, Claude, Op
 
 - **Attack-Graph Memory** — assets, credentials, hypotheses, traffic, and findings persist in local SQLite (`~/.pwnterm/platform.db`) and survive context compaction with no artificial turn caps.
 - **Multi-Role Auth Replay** — replay a request across `admin`, `user_b`, and `unauth` in one call (`traffic_replay_matrix`) to verify BOLA/IDOR via status, byte, and JSON diffs.
+- **Progressive Tool Loading** — a small core toolset stays resident; specialized workspace, session and MCP tools are discovered and activated on demand through `ToolSearch` (Claude Code-style). Stable tool ordering plus compact schemas cut prompt overhead while preserving the full security workbench.
 - **Scanner Distillers** — `subfinder`, `httpx`, `naabu`, and `nuclei` outputs become structured graph assets while bulky raw output is archived out of context.
 - **Fail-Closed Proxy Pinning** — lock all tools, subprocesses, interactive sessions, and MCP servers (plus optional LLM API traffic) to a `socks5` / `socks5h` / `http` / `https` tunnel with remote DNS. If the tunnel drops, active sockets sever, subprocesses stop, scratch files wipe, and direct egress stays locked.
 - **Opt-In `/remote` Board, Asset Map & Evidence Vault** — zero listening ports and zero frontend bloat in normal CLI mode. When you run `/remote`, PwnTerm lazily fetches and SHA-256 verifies its Web workspace (`~/.pwnterm/web/`): track sequential `PWN-1`, `PWN-2` issues and sub-tasks across a 7-column board with automatic milestone reports, inspect live **Assets & Attack Surface**, audit **Findings & Raw HTTP Request/Response Evidence Chains**, and steer or approve (`[y/N/a]`) the live CLI remotely.
@@ -50,9 +51,19 @@ To run a standalone cloud control plane: `pwnterm hub --listen 0.0.0.0:8787 --ad
 
 ```bash
 make check   # gofmt + go vet + tests
+make eval    # deterministic mock-provider eval suite (no API key needed)
 make race    # race detector
 make lint    # golangci-lint
 make web-ui  # build on-demand React Web workspace
 ```
+
+Real-provider E2E evaluation (consumes API tokens; reads config through a temporary `PWNTERM_HOME` and never prints or persists keys):
+
+```bash
+python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
+  --config ~/.pwnterm/config.json --out /tmp/pwnterm-eval.json
+```
+
+Use `--debug` or `PWNTERM_TRACE_FILE=/path/requests.jsonl` to emit a privacy-preserving request trace (tool count, schema/system sizes, prefix fingerprints, latency and cache-hit token metrics — no prompts or credentials).
 
 *For authorized security testing only.*

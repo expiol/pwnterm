@@ -195,25 +195,104 @@ func (h *RuntimeHub) CloseAll() {
 	}
 }
 
-func (s *Server) authenticateRuntimeWS(r *http.Request) (tokenID string, ok bool) {
+// DisconnectToken closes every active runtime connection authenticated with
+// the given revocable runtime-token ID. Their connection cleanup marks the
+// runtime offline, and future reconnect attempts fail at token verification.
+func (h *RuntimeHub) DisconnectToken(tokenID string) {
+	tokenID = strings.TrimSpace(tokenID)
+	if tokenID == "" {
+		return
+	}
+	h.mu.RLock()
+	conns := make([]*connectedRuntime, 0)
+	for _, cr := range h.conns {
+		if cr.tokenID == tokenID {
+			conns = append(conns, cr)
+		}
+	}
+	h.mu.RUnlock()
+	for _, cr := range conns {
+		_ = cr.conn.Close()
+	}
+}
+
+func (s *Server) authenticateRuntimeWS(r *http.Request) (tokenID, boundRuntimeID string, master, ok bool) {
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
-		return "", false
+		return "", "", false, false
 	}
 	bearer := strings.TrimSpace(authHdr[7:])
 	if bearer == "" {
-		return "", false
+		return "", "", false, false
 	}
 	if strings.HasPrefix(bearer, "pwn_rt_") && s.cfg.Platform != nil {
 		if tok, valid := s.cfg.Platform.Store().VerifyHubRuntimeToken(r.Context(), bearer); valid {
-			return tok.ID, true
+			return tok.ID, strings.TrimSpace(tok.RuntimeID), false, true
 		}
-		return "", false
+		return "", "", false, false
 	}
 	if s.guard.token != "" && s.guard.verifyToken(bearer) {
-		return "master", true
+		return "master", "", true, true
 	}
-	return "", false
+	return "", "", false, false
+}
+
+// claimRuntimeIdentity binds an incoming runtime connection to exactly one
+// runtime ID. Newly-created tokens are already bound at mint time; legacy
+// unbound tokens are bound on first use. A token can never switch identities,
+// and two different tokens cannot own/overwrite the same runtime.
+func (s *Server) claimRuntimeIdentity(ctx context.Context, cr *connectedRuntime, nodeID, boundRuntimeID string, master bool) (old *connectedRuntime, effectiveBoundID string, err error) {
+	nodeID = strings.TrimSpace(nodeID)
+	if boundRuntimeID != "" {
+		if nodeID == "" {
+			nodeID = boundRuntimeID
+		}
+		if nodeID != boundRuntimeID {
+			return nil, "", fmt.Errorf("runtime token is bound to %s", boundRuntimeID)
+		}
+	}
+	if err := platform.ValidateRuntimeID(nodeID); err != nil {
+		return nil, "", err
+	}
+
+	cr.mu.RLock()
+	currentID := strings.TrimSpace(cr.id)
+	cr.mu.RUnlock()
+	if currentID != "" && currentID != nodeID {
+		return nil, "", fmt.Errorf("runtime identity cannot change while connected")
+	}
+
+	s.runtimeHub.mu.Lock()
+	defer s.runtimeHub.mu.Unlock()
+	effectiveBoundID = boundRuntimeID
+	if existing := s.runtimeHub.conns[nodeID]; existing != nil && existing != cr {
+		if existing.tokenID != cr.tokenID {
+			return nil, "", fmt.Errorf("runtime %s is already connected", nodeID)
+		}
+		old = existing
+	}
+	if !master && currentID == "" {
+		if strings.TrimSpace(cr.tokenID) == "" {
+			return nil, "", fmt.Errorf("runtime token id is missing")
+		}
+		if err := s.cfg.Platform.Store().BindHubRuntimeTokenRuntimeID(ctx, cr.tokenID, nodeID); err != nil {
+			return nil, "", err
+		}
+		effectiveBoundID = nodeID
+	}
+	s.runtimeHub.conns[nodeID] = cr
+	cr.mu.Lock()
+	cr.id = nodeID
+	cr.mu.Unlock()
+	return old, effectiveBoundID, nil
+}
+
+func closeRuntimeWS(conn *websocket.Conn, reason string) {
+	if conn == nil {
+		return
+	}
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
+	_ = conn.Close()
 }
 
 func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +304,7 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "IP temporarily locked"})
 		return
 	}
-	tokID, ok := s.authenticateRuntimeWS(r)
+	tokID, boundRuntimeID, master, ok := s.authenticateRuntimeWS(r)
 	if !ok {
 		s.guard.recordAuthResult(r.RemoteAddr, false)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid runtime token"})
@@ -278,15 +357,19 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 		rtID := cr.id
 		cr.mu.RUnlock()
 		if rtID != "" {
+			removed := false
 			s.runtimeHub.mu.Lock()
 			if s.runtimeHub.conns[rtID] == cr {
 				delete(s.runtimeHub.conns, rtID)
+				removed = true
 			}
 			s.runtimeHub.mu.Unlock()
-			if s.cfg.Platform != nil {
-				_ = s.cfg.Platform.Store().SetRuntimeStatus(context.Background(), rtID, "offline", "")
+			if removed {
+				if s.cfg.Platform != nil {
+					_ = s.cfg.Platform.Store().SetRuntimeStatus(context.Background(), rtID, "offline", "")
+				}
+				s.Broadcast(map[string]any{"kind": "runtime_status", "runtimeId": rtID, "status": "offline", "timestamp": time.Now()})
 			}
-			s.Broadcast(map[string]any{"kind": "runtime_status", "runtimeId": rtID, "status": "offline", "timestamp": time.Now()})
 		}
 	}()
 
@@ -307,22 +390,27 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 		case "hello", "heartbeat":
 			if frame.Runtime != nil {
 				node := *frame.Runtime
-				if strings.TrimSpace(node.ID) == "" {
-					node.ID = platform.NewID("rt")
-				}
+				node.ID = strings.TrimSpace(node.ID)
 				if frame.Snapshot != nil && frame.Snapshot.Busy {
 					node.Status = "busy"
 				} else {
 					node.Status = "online"
 				}
 				node.LastSeenAt = time.Now()
+				oldConn, newBoundID, identityErr := s.claimRuntimeIdentity(context.Background(), cr, node.ID, boundRuntimeID, master)
+				if identityErr != nil {
+					closeRuntimeWS(conn, "runtime identity rejected")
+					return
+				}
+				boundRuntimeID = newBoundID
+				if oldConn != nil {
+					_ = oldConn.conn.Close()
+				}
 				saved, uerr := store.UpsertRuntime(context.Background(), node)
 				if uerr == nil {
 					node = saved
 				}
 				cr.mu.Lock()
-				prevID := cr.id
-				cr.id = node.ID
 				cr.node = node
 				if frame.Snapshot != nil {
 					snap := *frame.Snapshot
@@ -330,13 +418,6 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 					cr.snapshot = snap
 				}
 				cr.mu.Unlock()
-
-				s.runtimeHub.mu.Lock()
-				if prevID != "" && prevID != node.ID {
-					delete(s.runtimeHub.conns, prevID)
-				}
-				s.runtimeHub.conns[node.ID] = cr
-				s.runtimeHub.mu.Unlock()
 
 				s.Broadcast(map[string]any{
 					"kind":      "runtime_status",
@@ -346,22 +427,39 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 					"timestamp": time.Now(),
 				})
 			}
-			for _, b := range frame.Bundles {
-				if imported, ierr := store.ImportTaskSyncBundle(context.Background(), b); ierr == nil {
-					s.Broadcast(map[string]any{"kind": "task_synced", "task": imported, "timestamp": time.Now()})
+			cr.mu.RLock()
+			runtimeID := cr.id
+			cr.mu.RUnlock()
+			if runtimeID != "" {
+				for _, b := range frame.Bundles {
+					if imported, ierr := store.ImportTaskSyncBundleForRuntime(context.Background(), runtimeID, b); ierr == nil {
+						s.Broadcast(map[string]any{"kind": "task_synced", "task": imported, "timestamp": time.Now()})
+					}
 				}
 			}
 
 		case "sync_bundle":
 			if frame.Bundle != nil {
-				if imported, ierr := store.ImportTaskSyncBundle(context.Background(), *frame.Bundle); ierr == nil {
+				cr.mu.RLock()
+				runtimeID := cr.id
+				cr.mu.RUnlock()
+				if runtimeID == "" {
+					continue
+				}
+				if imported, ierr := store.ImportTaskSyncBundleForRuntime(context.Background(), runtimeID, *frame.Bundle); ierr == nil {
 					s.Broadcast(map[string]any{"kind": "task_synced", "task": imported, "timestamp": time.Now()})
 				}
 			}
 
 		case "sync_comment":
 			if frame.Comment != nil {
-				if saved, cerr := store.AddTaskComment(context.Background(), *frame.Comment); cerr == nil {
+				cr.mu.RLock()
+				runtimeID := cr.id
+				cr.mu.RUnlock()
+				if runtimeID == "" {
+					continue
+				}
+				if saved, cerr := store.AddTaskCommentForRuntime(context.Background(), runtimeID, *frame.Comment); cerr == nil {
 					s.Broadcast(map[string]any{"kind": "comment_added", "comment": saved, "timestamp": time.Now()})
 				}
 			}
@@ -370,9 +468,11 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 			if frame.CLIEvent != nil {
 				ev := *frame.CLIEvent
 				cr.mu.Lock()
-				if ev.RuntimeID == "" {
-					ev.RuntimeID = cr.id
+				if cr.id == "" {
+					cr.mu.Unlock()
+					continue
 				}
+				ev.RuntimeID = cr.id
 				if frame.Snapshot != nil {
 					snap := *frame.Snapshot
 					snap.RuntimeID = cr.id

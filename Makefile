@@ -49,6 +49,15 @@ lint: ## Run golangci-lint.
 test: ## Run the test suite.
 	$(GO) test $(GO_PACKAGES) -count=1
 
+.PHONY: eval
+eval: ## Run the deterministic eval suite (mock provider, no API key needed).
+	$(GO) test ./internal/cli -run 'TestEval' -count=1
+	$(GO) test ./cmd/pwnterm -run 'TestCLIEndToEnd' -count=1
+
+.PHONY: eval-real
+eval-real: cli ## Run the real-provider E2E eval (consumes API tokens; uses ~/.pwnterm/config.json).
+	python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all --config $$HOME/.pwnterm/config.json
+
 .PHONY: race
 race: ## Run the test suite with the race detector.
 	$(GO) test $(GO_PACKAGES) -count=1 -race

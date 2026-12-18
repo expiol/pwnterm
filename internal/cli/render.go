@@ -224,7 +224,7 @@ func (u *ui) banner(app *App) {
 	activeCount := 0
 	if app.toolRegistry != nil {
 		totalCount = len(app.toolRegistry.List())
-		activeCount = len(app.activeSessionTools())
+		activeCount = len(app.visibleSessionTools())
 	}
 	adapters := "none"
 	if installed := app.installedTools(); len(installed) > 0 {

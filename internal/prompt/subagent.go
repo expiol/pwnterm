@@ -82,18 +82,22 @@ func BuildSubAgent(opts SubAgentOptions) string {
 		b.WriteString("- Authorized scope: not recorded for the parent engagement; stay within targets the delegated task explicitly names and never touch unrelated third parties.\n")
 	}
 
-	b.WriteString("\n# Mounted tools\n")
+	b.WriteString("\n# Available tools\n")
 	if len(opts.Tools) == 0 {
 		b.WriteString("No tools are mounted for this run. Report the blocker instead of inventing tool calls.\n")
 	} else {
-		b.WriteString("Only these tools are mounted for this run:\n")
+		b.WriteString("Only these tools are available for this run. Core tools are resident; specialized tool schemas are loaded progressively with ToolSearch:\n")
 		for _, name := range opts.Tools {
 			fmt.Fprintf(&b, "- %s\n", name)
 		}
 	}
 
 	b.WriteString("\n# Operating rules\n")
-	b.WriteString("- Use only the mounted tools listed above. Never claim a tool is unavailable as a reason to stall, and never invent results.\n")
+	if opts.hasTool("ToolSearch") {
+		b.WriteString("- Use only the available tools listed above. If a specialized capability is not currently resident, call ToolSearch with a short query to load it; never claim a tool is unavailable without searching, and never invent results.\n")
+	} else {
+		b.WriteString("- Use only the mounted tools listed above. Never claim a tool is unavailable as a reason to stall, and never invent results.\n")
+	}
 	b.WriteString("- Stay inside the parent engagement scope. Do not pivot to unrelated hosts or third parties; report a scope need as a blocker.\n")
 	b.WriteString("- Work evidence-first: verify impact with concrete tool output (status/body/diff/file line) before asserting a finding. Keep failures and inconclusive checks distinct.\n")
 	b.WriteString("- Never modify engagement scope, runtime settings, permissions, or the PWN-N board configuration. Those operations belong to the parent session and are deliberately not mounted here.\n")

@@ -74,3 +74,6 @@ npm/vendor/
 # On-demand Web UI build artifacts
 web-ui/node_modules/
 web-ui/dist/
+
+# Eval helper caches
+__pycache__/
