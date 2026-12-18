@@ -45,6 +45,18 @@ func (b *BackgroundControl) Arm() (<-chan struct{}, func()) {
 	return b.ch, release
 }
 
+// CanBackground reports whether a foreground operation is currently armed to
+// accept a background request. The TUI uses it to show the Ctrl+B hint only
+// while pressing Ctrl+B would do something.
+func (b *BackgroundControl) CanBackground() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.armed > 0
+}
+
 // RequestBackground asks the currently armed foreground operation to move to
 // the background. It reports false when no backgroundable operation is
 // running, so the UI can show an accurate hint instead of queuing a stale

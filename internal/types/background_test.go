@@ -55,3 +55,22 @@ func TestBackgroundControlNilSafety(t *testing.T) {
 	}
 	release()
 }
+
+func TestBackgroundControlCanBackground(t *testing.T) {
+	control := NewBackgroundControl()
+	if control.CanBackground() {
+		t.Fatal("CanBackground() before Arm = true, want false")
+	}
+	_, release := control.Arm()
+	if !control.CanBackground() {
+		t.Fatal("CanBackground() while armed = false, want true")
+	}
+	release()
+	if control.CanBackground() {
+		t.Fatal("CanBackground() after release = true, want false")
+	}
+	var nilControl *BackgroundControl
+	if nilControl.CanBackground() {
+		t.Fatal("nil CanBackground() = true, want false")
+	}
+}

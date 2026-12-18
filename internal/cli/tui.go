@@ -539,6 +539,7 @@ func (s *tuiSession) render() {
 		s.ed.sel = 0
 	}
 	s.ed.busy = s.busy
+	s.ed.backgroundable = s.busy && s.app.CanBackground()
 	s.ed.queued = append([]string(nil), s.queue...)
 	if s.busy {
 		s.ed.bgStatus = ""

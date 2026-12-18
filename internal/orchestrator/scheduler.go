@@ -436,10 +436,10 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		RetryPolicy:   s.retryPolicy(),
 		SkillSections: tools.SkillPromptSections,
 		DynamicSections: func() []string {
-			return []string{
-				s.renderLiveSituation(ctx, task.ID),
-				prompt.PlannerRoleSection(directives),
-			}
+			return []string{prompt.PlannerRoleSection(directives)}
+		},
+		ContextSections: func() []string {
+			return []string{s.renderLiveSituation(ctx, task.ID)}
 		},
 		OnToolCall: func(query.ToolCallEvent) {
 			rt.totalTurns.Add(1)
@@ -561,10 +561,10 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		RetryPolicy:   s.retryPolicy(),
 		SkillSections: tools.SkillPromptSections,
 		DynamicSections: func() []string {
-			sections := []string{
-				s.renderLiveSituation(workerCtx, task.ID),
-				prompt.WorkerRoleSection(hyp.ID, hyp.Domain, hyp.RiskLevel, hyp.Title, hyp.TargetValue, hyp.Rationale, hyp.SourceLoc, operatorNote, hyp.MaxTurns),
-			}
+			return []string{prompt.WorkerRoleSection(hyp.ID, hyp.Domain, hyp.RiskLevel, hyp.Title, hyp.TargetValue, hyp.Rationale, hyp.SourceLoc, operatorNote, hyp.MaxTurns)}
+		},
+		ContextSections: func() []string {
+			sections := []string{s.renderLiveSituation(workerCtx, task.ID)}
 			if board, berr := store.BuildSituationBoard(workerCtx, task.ID); berr == nil {
 				for _, pack := range s.cfg.PluginRegistry.SelectActivePacks(hyp.Domain, board) {
 					if strings.TrimSpace(pack.Playbook) != "" {
