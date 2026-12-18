@@ -247,7 +247,51 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	if err != nil {
 		return nil, err
 	}
-	finding, err := t.set.service.Store().CreateFinding(ctx, platform.Finding{
+	graph := t.set.service.Store()
+	knownEvidence := map[string]bool{}
+	if existingEv, lerr := graph.ListEvidence(ctx, taskID, "", 1000); lerr == nil {
+		for _, item := range existingEv {
+			knownEvidence[item.ID] = true
+		}
+	}
+	var resolvedEvidenceIDs []string
+	var skippedRefs []string
+	artCandidates := append([]string(nil), input.ArtifactIDs...)
+	for _, rawID := range uniqueStrings(nil, input.EvidenceIDs...) {
+		switch {
+		case strings.HasPrefix(rawID, "art_"):
+			artCandidates = append(artCandidates, rawID)
+		case strings.HasPrefix(rawID, "trf_"):
+			if tr, terr := graph.GetTraffic(ctx, rawID); terr == nil && tr.TaskID == taskID {
+				redacted := platform.RedactTraffic(tr)
+				body := fmt.Sprintf("HTTP %s %s\nStatus: %d\n--- request headers ---\n%s\n--- request body ---\n%s\n--- response headers ---\n%s\n--- response body ---\n%s",
+					redacted.Method, redacted.URL, redacted.StatusCode, redacted.RequestHeaders, redacted.RequestBody,
+					redacted.ResponseHeaders, redacted.ResponseBody)
+				if ev, eerr := graph.AddEvidence(ctx, platform.Evidence{
+					TaskID: taskID, Kind: platform.EvidenceHTTP, Title: fmt.Sprintf("%s %s", redacted.Method, redacted.URL),
+					Content: body, Host: redacted.Host, SourceTool: "http_request",
+				}); eerr == nil {
+					resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, ev.ID)
+					continue
+				}
+			}
+			skippedRefs = append(skippedRefs, rawID)
+		default:
+			if knownEvidence[rawID] {
+				resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, rawID)
+			} else {
+				skippedRefs = append(skippedRefs, rawID)
+			}
+		}
+	}
+	if len(artCandidates) > 0 {
+		artEvidenceIDs, aerr := ensureEvidenceForArtifacts(ctx, graph, taskID, uniqueStrings(nil, artCandidates...), "Finding: "+input.Title, input.Target)
+		if aerr != nil {
+			return nil, aerr
+		}
+		resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, artEvidenceIDs...)
+	}
+	finding, err := graph.CreateFinding(ctx, platform.Finding{
 		TaskID: taskID, Title: input.Title, Severity: input.Severity, Target: input.Target,
 		URL: input.URL, Category: input.Category, Confidence: input.Confidence,
 		Description: input.Description, Impact: input.Impact, Reproduction: input.Reproduction,
@@ -257,16 +301,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	if err != nil {
 		return nil, err
 	}
-	graph := t.set.service.Store()
-	evidenceIDs := uniqueStrings(nil, input.EvidenceIDs...)
-	if len(input.ArtifactIDs) > 0 {
-		artEvidenceIDs, aerr := ensureEvidenceForArtifacts(ctx, graph, taskID, input.ArtifactIDs, "Finding: "+finding.Title, finding.Target)
-		if aerr != nil {
-			return nil, aerr
-		}
-		evidenceIDs = uniqueStrings(evidenceIDs, artEvidenceIDs...)
-	}
-	for _, evidenceID := range evidenceIDs {
+	for _, evidenceID := range resolvedEvidenceIDs {
 		if err := graph.LinkEvidence(ctx, platform.EvidenceLink{
 			EvidenceID: evidenceID,
 			TargetKind: "finding",
@@ -297,6 +332,9 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	})
 	t.set.service.NotifyFinding(ctx, finding)
 	output := fmt.Sprintf("Finding recorded: %s (%s, id=%s)", finding.Title, finding.Severity, finding.ID)
+	if len(skippedRefs) > 0 {
+		output += fmt.Sprintf(" [ignored non-evidence refs: %s]", strings.Join(skippedRefs, ", "))
+	}
 	if similar, serr := t.set.service.Store().FindSimilarFindings(ctx, finding.ID, 5); serr == nil && len(similar) > 0 {
 		output += "\nPossible duplicates (ask the operator to merge if confirmed):"
 		for _, item := range similar {

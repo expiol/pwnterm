@@ -264,10 +264,49 @@ func (u *ui) renderMarkdownTable(rawRows []string, maxWidth int) {
 		return
 	}
 
+	natWidths := make([]int, cols)
+	for _, r := range rows {
+		for cIdx := 0; cIdx < cols && cIdx < len(r); cIdx++ {
+			w := displayWidth(stripMarkdownSyntax(r[cIdx]))
+			if w > natWidths[cIdx] {
+				natWidths[cIdx] = w
+			}
+		}
+	}
+
+	colCaps := make([]int, cols)
+	totalContent := 0
+	for cIdx, w := range natWidths {
+		if w < 1 {
+			w = 1
+		}
+		colCaps[cIdx] = w
+		totalContent += w
+	}
+	contentBudget := maxWidth - (3*cols + 1) - 1
+	minColFloor := 6
+	if contentBudget < cols*minColFloor {
+		minColFloor = maxInt(3, contentBudget/maxInt(1, cols))
+	}
+	for totalContent > contentBudget {
+		widestIdx := -1
+		widestVal := minColFloor
+		for cIdx, w := range colCaps {
+			if w > widestVal {
+				widestVal = w
+				widestIdx = cIdx
+			}
+		}
+		if widestIdx < 0 {
+			break
+		}
+		colCaps[widestIdx]--
+		totalContent--
+	}
+
 	colWidths := make([]int, cols)
 	rendered := make([][]string, len(rows))
 	plainWidths := make([][]int, len(rows))
-	maxCellCap := maxInt(28, maxWidth-cols*4)
 
 	for rIdx, r := range rows {
 		rendered[rIdx] = make([]string, cols)
@@ -277,10 +316,11 @@ func (u *ui) renderMarkdownTable(rawRows []string, maxWidth int) {
 			if cIdx < len(r) {
 				cell = r[cIdx]
 			}
+			cellCap := colCaps[cIdx]
 			cleanPlain := stripMarkdownSyntax(cell)
-			plain := fitDisplay(cleanPlain, maxCellCap)
+			plain := fitDisplay(cleanPlain, cellCap)
 			var styled string
-			if displayWidth(cleanPlain) > maxCellCap {
+			if displayWidth(cleanPlain) > cellCap {
 				styled = plain
 			} else {
 				styled = u.renderInlineMarkdown(cell)
@@ -289,6 +329,13 @@ func (u *ui) renderMarkdownTable(rawRows []string, maxWidth int) {
 				styled = u.bold(u.cyan(plain))
 			}
 			w := displayWidth(stripANSI(styled))
+			if w > cellCap {
+				styled = fitDisplay(stripANSI(styled), cellCap)
+				if rIdx == 0 && hasHeader {
+					styled = u.bold(u.cyan(styled))
+				}
+				w = displayWidth(stripANSI(styled))
+			}
 			rendered[rIdx][cIdx] = styled
 			plainWidths[rIdx][cIdx] = w
 			if w > colWidths[cIdx] {
