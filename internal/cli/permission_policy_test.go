@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/expiol/pwnterm/internal/services/mcp"
+	"github.com/expiol/pwnterm/internal/settings"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
@@ -276,5 +277,94 @@ func TestRuntimePolicyMasksSecretsInApprovalDetail(t *testing.T) {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("runtime detail missing %q: %s", want, detail)
 		}
+	}
+}
+
+func TestConfigureEngagementCommentAllowedInDefaultAndBypassConfirmationFlow(t *testing.T) {
+	t.Setenv("PWNTERM_HOME", t.TempDir())
+
+	app := newPermissionTestApp(false)
+	app.toolRegistry = tools.NewToolRegistry()
+	app.settings = settings.Default()
+
+	prompts := 0
+	app.promptHook = func(label string, secret bool) (string, error) {
+		prompts++
+		return "n", nil
+	}
+
+	// 1. Even in default mode, non-scope engagement actions (comment, report, subtask without scope)
+	// must NOT interrupt the operator with an approval prompt.
+	for _, tc := range []map[string]any{
+		{"action": "comment", "comment": "completed initial HTTP header check"},
+		{"action": "report", "report_format": "markdown"},
+		{"action": "subtask", "name": "Check /api/v2 auth"},
+	} {
+		dec, err := app.canUseTool(context.Background(), "configure_engagement", rawJSON(t, tc))
+		if err != nil || dec.Behavior != types.PermissionBehaviorAllow {
+			t.Fatalf("default mode configure_engagement(%v) = %+v, err=%v; want allow", tc, dec, err)
+		}
+	}
+	if prompts != 0 {
+		t.Fatalf("non-scope configure_engagement triggered %d prompts, want 0", prompts)
+	}
+
+	// 2. Switching to bypassPermissions via /permissions MUST demand secondary confirmation;
+	// declining ("n") cancels and keeps default mode.
+	out := app.permissionCommand([]string{"bypassPermissions"})
+	if !strings.Contains(out, "cancelled") {
+		t.Fatalf("declined /permissions bypassPermissions output = %q, want cancelled", out)
+	}
+	if prompts != 1 {
+		t.Fatalf("bypass secondary confirmation prompts = %d, want 1", prompts)
+	}
+	if got := app.permissionManager.GetMode(); got != types.PermissionModeDefault {
+		t.Fatalf("mode after declining bypass = %s, want default", got)
+	}
+
+	// 3. Approving ("y") the secondary confirmation enables bypassPermissions, and subsequent
+	// risky/scope/runtime tools run with ZERO further prompts while hard-deny rules stay enforced.
+	app.promptHook = func(label string, secret bool) (string, error) {
+		prompts++
+		return "y", nil
+	}
+	out = app.permissionCommand([]string{"bypassPermissions"})
+	if !strings.Contains(out, "bypassPermissions") || app.permissionManager.GetMode() != types.PermissionModeBypassPermissions {
+		t.Fatalf("approved /permissions bypassPermissions output = %q, mode=%s", out, app.permissionManager.GetMode())
+	}
+	if !app.permissionManager.GetContext().IsBypassPermissionsModeAvailable {
+		t.Fatal("PermissionManager.IsBypassPermissionsModeAvailable should be true in bypassPermissions mode")
+	}
+	promptsAfterEnable := prompts
+
+	for _, tc := range []struct {
+		name  string
+		input json.RawMessage
+	}{
+		{"Write", rawJSON(t, map[string]string{"file_path": "poc.py", "content": "print(1)"})},
+		{"WebFetch", rawJSON(t, map[string]string{"url": "https://pat.bot/"})},
+		{"Bash", rawJSON(t, map[string]string{"command": "subfinder -d pat.bot -silent"})},
+		{"configure_engagement", rawJSON(t, map[string]any{"action": "start_or_update", "goal": "assess pat.bot", "include_scope": []string{"pat.bot"}})},
+		{"add_task_scope", rawJSON(t, map[string]string{"target": "pat.bot"})},
+		{"configure_runtime", rawJSON(t, map[string]any{"action": "proxy", "proxy_action": "set", "proxy_url": "socks5://127.0.0.1:1080"})},
+	} {
+		dec, err := app.canUseTool(context.Background(), tc.name, tc.input)
+		if err != nil || dec.Behavior != types.PermissionBehaviorAllow {
+			t.Fatalf("bypassPermissions %s = %+v, err=%v; want allow", tc.name, dec, err)
+		}
+	}
+	if prompts != promptsAfterEnable {
+		t.Fatalf("bypassPermissions still prompted %d time(s) after activation, want 0", prompts-promptsAfterEnable)
+	}
+
+	// Hard shell-safety deny and explicit deny rules MUST still block even in bypassPermissions.
+	danger, err := app.canUseTool(context.Background(), "Bash", rawJSON(t, map[string]string{"command": "zmodload zsh/system"}))
+	if err != nil || danger.Behavior != types.PermissionBehaviorDeny {
+		t.Fatalf("bypassPermissions hard-deny Bash = %+v, err=%v; want deny", danger, err)
+	}
+	app.permissionManager.AddDenyRule(types.SourceSession, "WebFetch")
+	explicitDeny, err := app.canUseTool(context.Background(), "WebFetch", rawJSON(t, map[string]string{"url": "https://pat.bot/"}))
+	if err != nil || explicitDeny.Behavior != types.PermissionBehaviorDeny {
+		t.Fatalf("bypassPermissions explicit deny rule = %+v, err=%v; want deny", explicitDeny, err)
 	}
 }

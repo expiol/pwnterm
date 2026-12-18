@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -54,12 +56,20 @@ type Config struct {
 	TLSClientCAFile   string // Optional mTLS client CA PEM
 	InsecureAllowHTTP bool   // Explicit override for reverse-proxy / WireGuard / Tailscale tunnels
 
-	Platform       *platform.Service
-	Scheduler      *orchestrator.Scheduler
-	Egress         *egress.Gateway
-	Sessions       *runtime.SessionManager
-	NotifyBridge   *notify.Bridge
-	LiveController LiveCLIController
+	// UpdateMode controls how POST /api/v1/update/apply finalizes an update:
+	// "restart" (standalone hub/daemon re-execs or exits for supervisor),
+	// "stage-only" (embedded TUI /remote hot-swaps Web UI & stages binary on disk),
+	// or ""/"none" (disables apply).
+	UpdateMode       string
+	WebUpdateEnabled bool
+
+	Platform        *platform.Service
+	Scheduler       *orchestrator.Scheduler
+	Egress          *egress.Gateway
+	Sessions        *runtime.SessionManager
+	NotifyBridge    *notify.Bridge
+	LiveController  LiveCLIController
+	OnBeforeRestart func()
 }
 
 // Server owns the HTTP(S)/WebSocket control API, RuntimeHub, and static Web Workspace handler.
@@ -78,10 +88,28 @@ type Server struct {
 	unsub     func()
 	unsubLive func()
 
-	updateMu      sync.Mutex
-	updateResult  update.Result
-	updateChecked time.Time
-	updateErr     string
+	bundleMu      sync.RWMutex
+	bundleDir     string
+	activeVersion string
+	instanceID    string
+
+	bootstrapMu sync.Mutex
+	bootstraps  map[string]time.Time
+
+	updateMu       sync.Mutex
+	updateResult   update.Result
+	updateChecked  time.Time
+	updateErr      string
+	updateApplyMu  sync.Mutex
+	updateApplying bool
+
+	serving         atomic.Bool
+	shutdownOnce    sync.Once
+	shutdownDone    chan struct{}
+	restartMu       sync.Mutex
+	restartArmed    bool
+	restartExecPath string
+	restartEnv      []string
 }
 
 // New constructs, validates security invariants, and binds a Server ready to Serve().
@@ -137,6 +165,20 @@ func New(cfg Config) (*Server, error) {
 		ln = tls.NewListener(rawLn, tlsCfg)
 	}
 
+	var instBuf [12]byte
+	_, _ = rand.Read(instBuf[:])
+	initBundle := strings.TrimSpace(cfg.WebBundleDir)
+	if initBundle != "" {
+		if info, serr := os.Stat(filepath.Join(initBundle, "index.html")); serr != nil || info.IsDir() {
+			initBundle = ""
+		}
+	}
+	if initBundle == "" {
+		if cached, ok := HasCachedWebBundle(cfg.Version); ok {
+			initBundle = cached
+		}
+	}
+
 	s := &Server{
 		cfg:             cfg,
 		guard:           guard,
@@ -144,6 +186,11 @@ func New(cfg Config) (*Server, error) {
 		certFingerprint: fingerprint,
 		listener:        ln,
 		clients:         make(map[*websocket.Conn]struct{}),
+		bundleDir:       initBundle,
+		activeVersion:   strings.TrimSpace(cfg.Version),
+		instanceID:      "inst_" + hex.EncodeToString(instBuf[:]),
+		bootstraps:      make(map[string]time.Time),
+		shutdownDone:    make(chan struct{}),
 	}
 	s.runtimeHub = newRuntimeHub(s)
 	s.upgrader = websocket.Upgrader{
@@ -154,7 +201,9 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("/", s.withEdgeGuards(s.handleUI))
 	mux.HandleFunc("/api/v1/health", s.withEdgeGuards(s.handleHealth))
 	mux.HandleFunc("/api/v1/update", s.withAuth(s.handleUpdate))
+	mux.HandleFunc("/api/v1/update/apply", s.withAuth(s.handleUpdateApply))
 	mux.HandleFunc("/api/v1/auth/status", s.withEdgeGuards(s.handleAuthStatus))
+	mux.HandleFunc("/api/v1/auth/bootstrap", s.withEdgeGuards(s.handleAuthBootstrap))
 	mux.HandleFunc("/api/v1/auth/login", s.withEdgeGuards(s.handleAuthLogin))
 	mux.HandleFunc("/api/v1/auth/logout", s.withEdgeGuards(s.handleAuthLogout))
 
@@ -237,11 +286,100 @@ func (s *Server) AuthToken() string {
 	return s.guard.token
 }
 
+// InstanceID returns the unique per-process boot identifier used by the Web UI
+// to detect when an updated daemon has finished restarting.
+func (s *Server) InstanceID() string {
+	if s == nil {
+		return ""
+	}
+	return s.instanceID
+}
+
+// CurrentVersion returns the active server version (updated in-place in stage-only mode).
+func (s *Server) CurrentVersion() string {
+	if s == nil {
+		return ""
+	}
+	s.bundleMu.RLock()
+	v := s.activeVersion
+	s.bundleMu.RUnlock()
+	if v != "" {
+		return v
+	}
+	return s.cfg.Version
+}
+
+// SetVersion updates the reported active version after an in-place stage-only update.
+func (s *Server) SetVersion(version string) {
+	if s == nil {
+		return
+	}
+	s.bundleMu.Lock()
+	s.activeVersion = strings.TrimSpace(version)
+	s.bundleMu.Unlock()
+}
+
+// SetWebBundleDir atomically switches the static SPA directory once verified
+// on disk and notifies connected browsers that a new UI bundle is ready.
+func (s *Server) SetWebBundleDir(dir string) bool {
+	if s == nil {
+		return false
+	}
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(clean, "index.html"))
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return false
+	}
+	s.bundleMu.Lock()
+	s.bundleDir = clean
+	s.bundleMu.Unlock()
+	meta, _ := ReadWebBundleMetadata(clean)
+	s.Broadcast(map[string]any{
+		"kind":    "ui_bundle_ready",
+		"version": meta.Version,
+		"sha256":  meta.SHA256,
+	})
+	return true
+}
+
+// armRestart records a pending self-restart target so Serve()'s caller can tear
+// down workspace resources (SQLite, Egress proxy, sessions) cleanly before
+// invoking update.ExecRestart.
+func (s *Server) armRestart(execPath string, extraEnv []string) {
+	if s == nil {
+		return
+	}
+	s.restartMu.Lock()
+	s.restartArmed = true
+	s.restartExecPath = execPath
+	s.restartEnv = append([]string(nil), extraEnv...)
+	s.restartMu.Unlock()
+}
+
+// PendingRestart reports whether a Web UI self-update requested an in-place
+// process restart after Serve() exits.
+func (s *Server) PendingRestart() (execPath string, extraEnv []string, ok bool) {
+	if s == nil {
+		return "", nil, false
+	}
+	s.restartMu.Lock()
+	defer s.restartMu.Unlock()
+	if !s.restartArmed {
+		return "", nil, false
+	}
+	return s.restartExecPath, append([]string(nil), s.restartEnv...), true
+}
+
 // Serve runs the HTTP(S)/WS server and optional Telegram long-polling loop until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context) error {
+	s.serving.Store(true)
 	if s.cfg.NotifyBridge != nil {
 		go s.cfg.NotifyBridge.StartTelegramPolling(ctx)
 	}
+	go s.startUpdatePoller(ctx)
 	errCh := make(chan error, 1)
 	go func() {
 		if err := s.httpSrv.Serve(s.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -256,12 +394,24 @@ func (s *Server) Serve(ctx context.Context) error {
 		defer cancel()
 		return s.Shutdown(shutCtx)
 	case err := <-errCh:
+		if execPath, extraEnv, restarting := s.PendingRestart(); restarting {
+			<-s.shutdownDone
+			if s.cfg.OnBeforeRestart != nil {
+				s.cfg.OnBeforeRestart()
+			}
+			return daemonRestartFn(execPath, os.Args, extraEnv)
+		}
 		return err
 	}
 }
 
 // Shutdown closes WebSocket clients, runtime connections, and stops the server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	defer s.shutdownOnce.Do(func() {
+		if s.shutdownDone != nil {
+			close(s.shutdownDone)
+		}
+	})
 	if s.unsub != nil {
 		s.unsub()
 	}
@@ -347,6 +497,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"mode":             mode,
+		"version":          update.NormalizeVersion(s.CurrentVersion()),
+		"instanceId":       s.instanceID,
+		"updateEnabled":    s.cfg.WebUpdateEnabled,
+		"updateMode":       s.cfg.UpdateMode,
 		"tls":              s.tlsEnabled,
 		"fingerprint":      s.certFingerprint,
 		"webBundle":        bundleCached,
@@ -421,6 +575,11 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if len(s.guard.allowedHosts) > 0 && s.tlsEnabled {
 		sameSite = http.SameSiteNoneMode
 	}
+	s.setSessionCookie(w, sameSite)
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": username})
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, sameSite http.SameSite) {
 	//nolint:gosec // G124: Secure is true for all TLS/remote listeners; plain HTTP is restricted to 127.0.0.1 loopback only.
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -431,7 +590,6 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: sameSite,
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": username})
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
@@ -453,12 +611,26 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resolveBundleDir() (string, bool) {
-	if dir := strings.TrimSpace(s.cfg.WebBundleDir); dir != "" {
-		if info, err := os.Stat(filepath.Join(dir, "index.html")); err == nil && !info.IsDir() {
-			return dir, true
-		}
+	s.bundleMu.RLock()
+	cachedDir := s.bundleDir
+	ver := s.activeVersion
+	s.bundleMu.RUnlock()
+	if cachedDir != "" {
+		return cachedDir, true
 	}
-	return HasCachedWebBundle(s.cfg.Version)
+	if ver == "" {
+		ver = s.cfg.Version
+	}
+	if dir, ok := HasCachedWebBundle(ver); ok {
+		s.bundleMu.Lock()
+		if s.bundleDir == "" {
+			s.bundleDir = dir
+		}
+		d := s.bundleDir
+		s.bundleMu.Unlock()
+		return d, true
+	}
+	return "", false
 }
 
 // bundleInfo reports the resolved web bundle directory and the verified
@@ -471,7 +643,7 @@ func (s *Server) bundleInfo() (string, bool, WebBundleMetadata) {
 	if meta, mok := ReadWebBundleMetadata(dir); mok {
 		return dir, true, meta
 	}
-	return dir, true, WebBundleMetadata{Version: strings.TrimPrefix(strings.TrimSpace(s.cfg.Version), "v"), Asset: webBundleAssetName}
+	return dir, true, WebBundleMetadata{Version: strings.TrimPrefix(strings.TrimSpace(s.CurrentVersion()), "v"), Asset: webBundleAssetName}
 }
 
 func randomCSPNonce() (string, error) {
@@ -486,7 +658,13 @@ func randomCSPNonce() (string, error) {
 // same-origin modules, and connect-src is limited to self, loopback, and the
 // explicitly configured split-frontend/public origins.
 func (s *Server) bundleCSP() string {
-	connect := []string{"'self'", "http://127.0.0.1:*", "http://localhost:*", "ws://127.0.0.1:*", "ws://localhost:*"}
+	connect := []string{
+		"'self'",
+		"http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*",
+		"https://127.0.0.1:*", "https://localhost:*", "https://[::1]:*",
+		"ws://127.0.0.1:*", "ws://localhost:*", "ws://[::1]:*",
+		"wss://127.0.0.1:*", "wss://localhost:*", "wss://[::1]:*",
+	}
 	seen := make(map[string]bool, len(connect))
 	for _, c := range connect {
 		seen[c] = true

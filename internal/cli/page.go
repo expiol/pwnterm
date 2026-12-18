@@ -680,7 +680,7 @@ func (a *App) permissionPickerSpec() pickerSpec {
 	options := []pickerItem{
 		{Value: "default", Label: "default", Detail: "prompt for risky tools (recommended)", Execute: "/permissions default"},
 		{Value: "acceptEdits", Label: "acceptEdits", Detail: "auto-accept file edits", Execute: "/permissions acceptEdits"},
-		{Value: "bypassPermissions", Label: "bypassPermissions", Detail: "auto-approve tool execution", Execute: "/permissions bypassPermissions"},
+		{Value: "bypassPermissions", Label: "bypassPermissions", Detail: "auto-approve tool execution (requires confirmation)", Execute: "/permissions bypassPermissions"},
 		{Value: "plan", Label: "plan", Detail: "read-only planning mode", Execute: "/permissions plan"},
 	}
 	for i := range options {

@@ -175,8 +175,7 @@ func (a *App) applyDefaultToolPolicy(ctx context.Context, toolName string, input
 	case "configure_engagement":
 		var req tools.EngagementConfigRequest
 		_ = json.Unmarshal(input, &req)
-		action := strings.ToLower(strings.TrimSpace(req.Action))
-		if action == "list" {
+		if !engagementRequestMutatesScope(req) {
 			return allow
 		}
 		detail := engagementPolicyDetail(req)
@@ -196,6 +195,12 @@ func (a *App) applyDefaultToolPolicy(ctx context.Context, toolName string, input
 			return allow
 		}
 		detail := runtimePolicyDetail(req)
+		if parsePermissionMode(req.PermissionMode) == types.PermissionModeBypassPermissions && !a.isBypassActive() {
+			if !a.confirmBypassActivation(ctx, toolName, detail) {
+				return deny("operator declined enabling bypassPermissions: " + detail)
+			}
+			return allow
+		}
 		if !a.confirmSingleAction(ctx, toolName, detail, "Change outbound proxy / runtime security settings via agent") {
 			return deny("operator declined runtime configuration: " + detail)
 		}
@@ -236,6 +241,36 @@ func (a *App) applyDefaultToolPolicy(ctx context.Context, toolName string, input
 		return deny("operator declined tool: " + toolName)
 	}
 	return allow
+}
+
+// engagementRequestMutatesScope reports whether a configure_engagement call
+// creates a new task scope or alters authorized target/network boundaries.
+// Board comments, status transitions, reports, and child sub-issues inheriting
+// existing parent scope proceed without interrupting the operator.
+func engagementRequestMutatesScope(req tools.EngagementConfigRequest) bool {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "start_or_update"
+	}
+	if len(req.IncludeScope) > 0 || len(req.ExcludeScope) > 0 || len(req.AllowedPorts) > 0 {
+		return true
+	}
+	if req.AllowPrivateIPs != nil && *req.AllowPrivateIPs {
+		return true
+	}
+	if ag := strings.TrimSpace(req.AutonomousGoal); ag != "" && !strings.EqualFold(ag, "clear") && !strings.EqualFold(ag, "off") && !strings.EqualFold(ag, "none") {
+		return true
+	}
+	switch action {
+	case "list", "comment", "report", "pause", "resume", "stop", "switch", "subtask":
+		return false
+	case "new", "replace_scope":
+		return true
+	case "start_or_update":
+		return strings.TrimSpace(req.Goal) != ""
+	default:
+		return true
+	}
 }
 
 // runtimeRequestMutates reports whether a configure_runtime request changes

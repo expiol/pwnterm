@@ -11,6 +11,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
 )
@@ -38,16 +39,22 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	// require explicit interactive operator confirmation (never bypassed by --yes).
 	if tainted, injAlert, src := a.isSessionTainted(); tainted {
 		if hit, why := touchesSensitiveHostResource(toolName, input); hit {
-			reason := fmt.Sprintf("Cross-boundary taint guard (tainted by %s): %s", src, why)
-			if injAlert {
-				reason = "PROMPT-INJECTION ALERT — " + reason
-			}
-			if !a.confirmInteractiveOnly(ctx, toolName, compactPolicyDetail(input), reason) {
-				a.appendPolicyDecisionAudit(platform.DecisionDeny, "trust.cross_boundary_taint", reason, toolName, "host_sensitive")
-				return &types.PermissionDecision{
-					Behavior: types.PermissionBehaviorDeny,
-					Message:  "blocked by cross-boundary taint guard: " + reason,
-				}, nil
+			// When bypassPermissions is active and no prompt-injection alert fired,
+			// routine runtime configuration updates proceed without nagging while
+			// host credential paths (~/.ssh, ~/.aws, /etc/shadow) and RoE contract
+			// proposals remain human-ratified.
+			if !(a.isBypassActive() && !injAlert && toolName == "configure_runtime") {
+				reason := fmt.Sprintf("Cross-boundary taint guard (tainted by %s): %s", src, why)
+				if injAlert {
+					reason = "PROMPT-INJECTION ALERT — " + reason
+				}
+				if !a.confirmInteractiveOnly(ctx, toolName, compactPolicyDetail(input), reason) {
+					a.appendPolicyDecisionAudit(platform.DecisionDeny, "trust.cross_boundary_taint", reason, toolName, "host_sensitive")
+					return &types.PermissionDecision{
+						Behavior: types.PermissionBehaviorDeny,
+						Message:  "blocked by cross-boundary taint guard: " + reason,
+					}, nil
+				}
 			}
 		}
 	}
@@ -79,16 +86,24 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 						Message:  msg,
 					}, nil
 				case platform.DecisionAsk:
-					if verdict.RuleID == "roe.scope_unverifiable" ||
-						(verdict.RuleID == "roe.approvals.high_risk_technique" && !strings.EqualFold(rv.RoE.Approvals.HighRiskTechnique, "pre_approved")) {
-						if !a.confirmInteractiveOnly(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
+					if verdict.RuleID == "roe.scope_unverifiable" {
+						if !a.confirmToolExecution(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
 							a.appendPolicyDecisionAudit(platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
 							return &types.PermissionDecision{
 								Behavior: types.PermissionBehaviorDeny,
 								Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
 							}, nil
 						}
-						a.appendPolicyDecisionAudit(platform.DecisionAllow, verdict.RuleID, "operator approved high-risk/unverified RoE action", toolName, verdict.Technique)
+						a.appendPolicyDecisionAudit(platform.DecisionAllow, verdict.RuleID, "approved unverified-scope RoE action", toolName, verdict.Technique)
+					} else if verdict.RuleID == "roe.approvals.high_risk_technique" && !strings.EqualFold(rv.RoE.Approvals.HighRiskTechnique, "pre_approved") {
+						if !a.isBypassActive() && !a.confirmInteractiveOnly(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
+							a.appendPolicyDecisionAudit(platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
+							return &types.PermissionDecision{
+								Behavior: types.PermissionBehaviorDeny,
+								Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
+							}, nil
+						}
+						a.appendPolicyDecisionAudit(platform.DecisionAllow, verdict.RuleID, "operator approved high-risk RoE action", toolName, verdict.Technique)
 					}
 				}
 			}
@@ -184,6 +199,28 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	// acceptEdits for file edits, plan mode for read-only tools) wins over the
 	// default policy. Shell safety above still applied.
 	if result != nil && result.Behavior == types.PermissionBehaviorAllow {
+		// Escalating into bypassPermissions via configure_runtime always requires
+		// explicit secondary confirmation when not already in bypass mode.
+		if toolName == "configure_runtime" && !a.isBypassActive() {
+			var req tools.RuntimeConfigRequest
+			if json.Unmarshal(input, &req) == nil && parsePermissionMode(req.PermissionMode) == types.PermissionModeBypassPermissions {
+				if !a.confirmBypassActivation(ctx, toolName, runtimePolicyDetail(req)) {
+					return &types.PermissionDecision{
+						Behavior: types.PermissionBehaviorDeny,
+						Message:  "operator declined enabling bypassPermissions",
+					}, nil
+				}
+			}
+		}
+		if toolName == "configure_engagement" {
+			var req tools.EngagementConfigRequest
+			if json.Unmarshal(input, &req) == nil {
+				inc, _, _ := tools.NormalizeScopeEntries(req.IncludeScope, req.ExcludeScope)
+				if len(inc) > 0 {
+					a.rememberApprovedScopes(inc)
+				}
+			}
+		}
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 	}
 
@@ -275,15 +312,58 @@ func (a *App) confirmInteractiveOnly(ctx context.Context, toolName, detail, reas
 	}
 }
 
+// isBypassActive reports whether tool confirmation prompts are globally
+// auto-approved (--yes / AutoApprove or active bypassPermissions mode).
+func (a *App) isBypassActive() bool {
+	if a == nil {
+		return false
+	}
+	if a.config != nil && a.config.AutoApprove {
+		return true
+	}
+	return a.permissionManager != nil && a.permissionManager.GetMode() == types.PermissionModeBypassPermissions
+}
+
+func (a *App) markBypassRatified() {
+	a.approvalMu.Lock()
+	a.bypassRatifiedAt = time.Now()
+	a.approvalMu.Unlock()
+}
+
+func (a *App) bypassRecentlyRatified() bool {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	return !a.bypassRatifiedAt.IsZero() && time.Since(a.bypassRatifiedAt) < 10*time.Second
+}
+
+// confirmBypassActivation demands an explicit secondary [y/N] confirmation
+// whenever switching from a non-bypass permission mode into bypassPermissions.
+// Once ratified, subsequent tool calls in bypassPermissions no longer prompt.
+func (a *App) confirmBypassActivation(ctx context.Context, toolName, detail string) bool {
+	if a.isBypassActive() || a.bypassRecentlyRatified() {
+		return true
+	}
+	reason := "Enable bypassPermissions (auto-approve subsequent tool & scope prompts; RoE & hard shell blocks remain active)"
+	if a.config != nil && a.config.PrintMode {
+		fmt.Fprintf(os.Stderr, "[permission] denied %s in non-interactive mode: %s\n", toolName, reason)
+		return false
+	}
+	if !a.confirmInteractiveOnly(ctx, toolName, detail, reason) {
+		return false
+	}
+	a.markBypassRatified()
+	return true
+}
+
 func (a *App) confirmExecution(ctx context.Context, toolName, detail, reason string, allowSessionTool bool) bool {
 	if a.config.PrintMode {
-		if a.config.AutoApprove || a.permissionManager.GetMode() == types.PermissionModeBypassPermissions {
+		if a.isBypassActive() {
 			return true
 		}
 		fmt.Fprintf(os.Stderr, "[permission] denied %s in non-interactive mode: %s\n", toolName, reason)
 		return false
 	}
-	if a.config.AutoApprove || a.permissionManager.GetMode() == types.PermissionModeBypassPermissions {
+	if a.isBypassActive() {
 		return true
 	}
 	preview := strings.TrimSpace(detail)

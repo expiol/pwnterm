@@ -203,8 +203,14 @@ type accessGuard struct {
 
 func newAccessGuard(token string, tlsEnabled bool, allowedCIDRs, allowedOrigins []string) (*accessGuard, error) {
 	var secret [32]byte
-	if _, err := rand.Read(secret[:]); err != nil {
-		return nil, err
+	if hexStr := strings.TrimSpace(os.Getenv("PWNTERM_COOKIE_SECRET_HEX")); hexStr != "" {
+		if decoded, derr := hex.DecodeString(hexStr); derr == nil && len(decoded) == 32 {
+			copy(secret[:], decoded)
+		} else if _, rerr := rand.Read(secret[:]); rerr != nil {
+			return nil, rerr
+		}
+	} else if _, rerr := rand.Read(secret[:]); rerr != nil {
+		return nil, rerr
 	}
 	var nets []*net.IPNet
 	for _, raw := range allowedCIDRs {
@@ -375,11 +381,7 @@ func (g *accessGuard) originAllowed(r *http.Request) bool {
 	if g.allowedHosts[normalized] {
 		return true
 	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	return strings.EqualFold(u.Host, r.Host)
+	return sameOrigin(origin, r.Host, r.TLS != nil)
 }
 
 func (g *accessGuard) applySecurityHeaders(w http.ResponseWriter, r *http.Request) bool {
@@ -391,16 +393,20 @@ func (g *accessGuard) applySecurityHeaders(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	}
 
-	origin := strings.TrimRight(strings.ToLower(strings.TrimSpace(r.Header.Get("Origin"))), "/")
-	if origin != "" && g.allowedHosts[origin] {
-		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
-		w.Header().Set("Access-Control-Allow-Credentials", "true")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
-		w.Header().Set("Vary", "Origin")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return true
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		normalized := strings.TrimRight(strings.ToLower(origin), "/")
+		corsAllowed := g.allowedHosts[normalized] || sameOrigin(origin, r.Host, r.TLS != nil)
+		if corsAllowed {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+			w.Header().Set("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return true
+			}
 		}
 	}
 	return false
@@ -436,11 +442,7 @@ func (g *accessGuard) stateOriginAllowed(r *http.Request) bool {
 		if g.allowedHosts[normalized] {
 			return true
 		}
-		u, err := url.Parse(origin)
-		if err != nil || u.Host == "" {
-			return false
-		}
-		return strings.EqualFold(u.Host, r.Host)
+		return sameOrigin(origin, r.Host, r.TLS != nil)
 	}
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
 	case "", "same-origin", "none":
@@ -475,4 +477,72 @@ func isJSONContentType(r *http.Request) bool {
 	}
 	mediaType = strings.ToLower(mediaType)
 	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
+}
+
+// sameOrigin reports whether an Origin URL is same-origin with the request
+// (request host plus scheme derived from whether the connection is TLS).
+// Literal loopback aliases (127.0.0.1, localhost, ::1) are considered
+// equivalent only when the scheme and the port match exactly. DNS is never
+// consulted and different ports (e.g. :3000 -> :8787) are always rejected.
+func sameOrigin(originRaw, requestHost string, requestTLS bool) bool {
+	u, err := url.Parse(strings.TrimSpace(originRaw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	originScheme := strings.ToLower(u.Scheme)
+	reqScheme := "http"
+	if requestTLS {
+		reqScheme = "https"
+	}
+	if originScheme != reqScheme {
+		return false
+	}
+	oh, op := splitHostPortDefault(u.Host, originScheme)
+	rh, rp := splitHostPortDefault(requestHost, reqScheme)
+	if op != rp {
+		return false
+	}
+	noh := normalizeLoopbackHost(oh)
+	nrh := normalizeLoopbackHost(rh)
+	if noh == nrh {
+		return true
+	}
+	return isLoopbackAlias(noh) && isLoopbackAlias(nrh)
+}
+
+// splitHostPortDefault splits host[:port], folding absent ports to the
+// scheme default (80 for http, 443 for https). IPv6 literals are returned
+// without brackets.
+func splitHostPortDefault(hostport, scheme string) (string, string) {
+	hostport = strings.TrimSpace(hostport)
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		return h, p
+	}
+	if strings.HasPrefix(hostport, "[") && strings.HasSuffix(hostport, "]") {
+		return strings.TrimSuffix(strings.TrimPrefix(hostport, "["), "]"), defaultPortForScheme(scheme)
+	}
+	return hostport, defaultPortForScheme(scheme)
+}
+
+func defaultPortForScheme(scheme string) string {
+	if strings.EqualFold(scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+func normalizeLoopbackHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+	return host
+}
+
+func isLoopbackAlias(host string) bool {
+	switch normalizeLoopbackHost(host) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
 }

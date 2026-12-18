@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type recordedLink struct {
@@ -83,6 +85,8 @@ func (a *App) recentLinksSnapshot() []recordedLink {
 }
 
 // openTargetInSystem launches a URL or file path using the OS desktop handler.
+// It waits up to 2s so immediate launch errors (and macOS `open` exits) are
+// reaped and surfaced cleanly without blocking on long-lived Linux xdg-open wrappers.
 func openTargetInSystem(target string) error {
 	target = strings.TrimSpace(target)
 	if target == "" {
@@ -96,11 +100,32 @@ func openTargetInSystem(target string) error {
 	case "darwin":
 		cmd = exec.Command("open", target)
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+		cmd = exec.Command("cmd", "/c", "start", "", target)
 	default:
 		cmd = exec.Command("xdg-open", target)
 	}
-	return cmd.Start()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			detail := strings.TrimSpace(stderr.String())
+			if detail != "" {
+				return fmt.Errorf("%w (%s)", err, detail)
+			}
+			return err
+		}
+		return nil
+	case <-time.After(2 * time.Second):
+		return nil
+	}
 }
 
 // copyToClipboard writes text to the terminal host clipboard via OSC 52 (works

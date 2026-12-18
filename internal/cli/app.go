@@ -117,6 +117,7 @@ type App struct {
 	asyncPromptHook   func(ctx context.Context, message, label string, secret bool) (string, error)
 	approvalMu        sync.Mutex
 	sessionAllowed    map[string]bool
+	bypassRatifiedAt  time.Time
 
 	webMu            sync.Mutex
 	webServer        *daemon.Server
@@ -525,6 +526,9 @@ func (a *App) reloadRuntime() error {
 	}
 	if a.config.KeepRecentTokens > 0 {
 		a.settings.KeepRecentTokens = a.config.KeepRecentTokens
+	}
+	if a.permissionManager != nil {
+		a.applyPermissionMode()
 	}
 	return nil
 }

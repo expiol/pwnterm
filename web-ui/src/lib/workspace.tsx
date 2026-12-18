@@ -1,5 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch, AuthError, exchangeHashTokenIfPresent, getApiBase, setApiBase } from "../api";
+import {
+  apiFetch,
+  AuthError,
+  exchangeHashTokenIfPresent,
+  getApiBase,
+  resetTransientApiBaseIfSameOrigin,
+  setSavedHubUrl,
+} from "../api";
 import type {
   AgentRun,
   Approval,
@@ -9,11 +16,13 @@ import type {
   LiveTurnEntry,
   Task,
   TaskDetailResponse,
+  UpdateApplyResponse,
+  UpdateProgressEvent,
   UpdateStatus,
 } from "../types";
 import { useToast } from "../components/Toast";
 import { normalizeBoard, normalizeDetail, normalizeLists } from "./normalize";
-import { detectLang, type Lang, type T } from "./i18n";
+import { loadLang, persistLang, type Lang, type T } from "./i18n";
 
 export interface AuthStatus {
   authenticated: boolean;
@@ -92,7 +101,11 @@ function useDebounced<V>(value: V, ms: number): V {
 
 function useWorkspaceState() {
   const toast = useToast();
-  const [lang, setLang] = useState<Lang>(detectLang);
+  const [lang, setLangState] = useState<Lang>(loadLang);
+  const setLang = useCallback((next: Lang) => {
+    setLangState(next);
+    persistLang(next);
+  }, []);
   const t = useCallback<T>((zh, en) => (lang === "zh" ? zh : en), [lang]);
 
   // Auth
@@ -108,6 +121,8 @@ function useWorkspaceState() {
   const [search, setSearch] = useState("");
   const query = useDebounced(search.trim(), 250);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [dismissedUpdate, setDismissedUpdate] = useState<string>(() => {
     try {
       return localStorage.getItem("pwnterm_update_dismissed") || "";
@@ -146,6 +161,73 @@ function useWorkspaceState() {
     }
   }, []);
 
+  const applySystemUpdate = useCallback(async () => {
+    if (updating) return;
+    setUpdating(true);
+    const targetVer = updateStatus?.latestVersion || "";
+    setUpdateProgress({
+      stage: "checking",
+      version: targetVer,
+      message: t("正在下载并校验更新…", "Downloading and verifying update…"),
+    });
+    try {
+      let prevInstanceId = "";
+      try {
+        const health = await apiFetch<{ instanceId?: string }>("/api/v1/health");
+        prevInstanceId = health?.instanceId || "";
+      } catch {
+        // ignore pre-check error
+      }
+
+      const res = await apiFetch<UpdateApplyResponse>("/api/v1/update/apply", {
+        method: "POST",
+        body: "{}",
+      });
+      const verLabel = res.version || targetVer;
+      if (res.restarting || res.mode === "restart") {
+        const baselineId = res.previousInstanceId || prevInstanceId;
+        setUpdateProgress({
+          stage: "restarting",
+          version: verLabel,
+          message: t(`正在自动重启并切换至 v${verLabel}…`, `Automatically restarting into v${verLabel}…`),
+        });
+        const deadline = Date.now() + 25_000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => window.setTimeout(r, 850));
+          try {
+            const hRes = await fetch(getApiBase() + "/api/v1/health", { cache: "no-store" });
+            if (hRes.ok) {
+              const hBody = (await hRes.json()) as { instanceId?: string; version?: string };
+              if (
+                (baselineId && hBody.instanceId && hBody.instanceId !== baselineId) ||
+                (!baselineId && verLabel && hBody.version === verLabel)
+              ) {
+                window.location.reload();
+                return;
+              }
+            }
+          } catch {
+            // Expected briefly while listener restarts.
+          }
+        }
+        window.location.reload();
+        return;
+      }
+
+      // stage-only mode (embedded inside active CLI TUI): Web UI bundle was already hot-swapped!
+      toast.success(
+        t(
+          `已更新至 v${verLabel}，正在刷新新版 Web 工作台（终端 CLI 下次启动即生效）`,
+          `Updated to v${verLabel}; reloading Web UI (CLI takes effect on next launch)`
+        )
+      );
+      window.setTimeout(() => window.location.reload(), 650);
+    } catch (e) {
+      setUpdating(false);
+      setUpdateProgress(null);
+      handleError(e);
+    }
+  }, [updating, updateStatus, t, toast, handleError]);
   const dismissUpdate = useCallback(() => {
     if (!updateStatus?.latestVersion) return;
     try {
@@ -196,9 +278,10 @@ function useWorkspaceState() {
     return refreshAll();
   }, [refreshAll, loadUpdateStatus]);
 
-  // Boot: hash-token exchange, auth status, first board load.
+  // Boot: clean stale transient API base, hash-token exchange, auth status, first board load.
   useEffect(() => {
     (async () => {
+      resetTransientApiBaseIfSameOrigin();
       await exchangeHashTokenIfPresent().catch(() => false);
       try {
         const st = await apiFetch<AuthStatus>("/api/v1/auth/status");
@@ -244,6 +327,18 @@ function useWorkspaceState() {
           const msg = JSON.parse(ev.data);
           if (CLI_EVENTS.has(msg.kind)) {
             setBoard((prev) => (prev ? applyCliEvent(prev, msg) : prev));
+            return;
+          }
+          if (msg.kind === "update_status" && msg.update) {
+            setUpdateStatus(msg.update as UpdateStatus);
+            return;
+          }
+          if (msg.kind === "update_progress") {
+            setUpdateProgress(msg as UpdateProgressEvent);
+            return;
+          }
+          if (msg.kind === "ui_bundle_ready") {
+            // If an async initial bundle fetch finished while showing fallback or older assets, reload once when idle.
             return;
           }
           void refreshAll();
@@ -312,7 +407,7 @@ function useWorkspaceState() {
 
   const login = useCallback(
     async (endpoint: string, payload: Record<string, string>): Promise<string> => {
-      setApiBase(endpoint);
+      setSavedHubUrl(endpoint);
       try {
         const res = await fetch(getApiBase() + "/api/v1/auth/login", {
           method: "POST",
@@ -464,6 +559,9 @@ function useWorkspaceState() {
     listNonce,
     wsLive,
     updateStatus,
+    updating,
+    updateProgress,
+    applySystemUpdate,
     dismissedUpdate,
     dismissUpdate,
     loadUpdateStatus,

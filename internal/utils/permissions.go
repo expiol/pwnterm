@@ -73,6 +73,7 @@ func (pm *PermissionManager) SetMode(mode types.PermissionMode) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	pm.mode = mode
+	pm.bypassPermissionsEnabled = (mode == types.PermissionModeBypassPermissions)
 }
 
 // GetContext returns the current permission context.
@@ -147,6 +148,27 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 
+	// Check explicit deny rules first in every mode so hard operator/project
+	// blocks cannot be bypassed by mode switches.
+	for _, source := range ruleSourcePriority {
+		for _, rule := range pm.alwaysDenyRules[source] {
+			if pm.matchesRule(toolName, rule, input, false) {
+				return &types.PermissionResult{
+					Behavior: types.PermissionBehaviorDeny,
+					Message:  fmt.Sprintf("Denied by rule '%s' from %s", rule, source),
+					DecisionReason: &types.PermissionDecisionReason{
+						Type: "rule",
+						Rule: &types.PermissionRule{
+							Source:       source,
+							RuleBehavior: types.PermissionBehaviorDeny,
+							RuleValue:    types.PermissionRuleValue{ToolName: toolName, RuleContent: rule},
+						},
+					},
+				}, nil
+			}
+		}
+	}
+
 	// Check bypass mode
 	if pm.mode == types.PermissionModeBypassPermissions && pm.bypassPermissionsEnabled {
 		return &types.PermissionResult{
@@ -193,27 +215,6 @@ func (pm *PermissionManager) CheckPermission(ctx context.Context, toolName strin
 				Mode: types.PermissionModeDontAsk,
 			},
 		}, nil
-	}
-
-	// Check deny rules first, then allow, then ask. Within each behavior
-	// class rules are evaluated in source-priority order for determinism.
-	for _, source := range ruleSourcePriority {
-		for _, rule := range pm.alwaysDenyRules[source] {
-			if pm.matchesRule(toolName, rule, input, false) {
-				return &types.PermissionResult{
-					Behavior: types.PermissionBehaviorDeny,
-					Message:  fmt.Sprintf("Denied by rule '%s' from %s", rule, source),
-					DecisionReason: &types.PermissionDecisionReason{
-						Type: "rule",
-						Rule: &types.PermissionRule{
-							Source:       source,
-							RuleBehavior: types.PermissionBehaviorDeny,
-							RuleValue:    types.PermissionRuleValue{ToolName: toolName, RuleContent: rule},
-						},
-					},
-				}, nil
-			}
-		}
 	}
 
 	for _, source := range ruleSourcePriority {

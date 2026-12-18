@@ -34,6 +34,39 @@ export const COL_LABELS: Record<Lang, Record<BoardColumn, string>> = {
   },
 };
 
+export const LANG_LABELS: Record<Lang, string> = {
+  zh: "简体中文",
+  en: "English",
+};
+
+export const LANG_OPTIONS: Array<{ value: Lang; label: string }> = [
+  { value: "zh", label: "简体中文" },
+  { value: "en", label: "English" },
+];
+
+const LANG_STORAGE_KEY = "pwnterm_lang";
+
 export function detectLang(): Lang {
-  return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
+  if (typeof navigator !== "undefined" && navigator.language) {
+    return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
+  }
+  return "en";
+}
+
+export function loadLang(): Lang {
+  try {
+    const saved = localStorage.getItem(LANG_STORAGE_KEY);
+    if (saved === "zh" || saved === "en") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return detectLang();
+}
+
+export function persistLang(lang: Lang): void {
+  try {
+    localStorage.setItem(LANG_STORAGE_KEY, lang);
+  } catch {
+    // ignore storage errors
+  }
 }

@@ -26,7 +26,8 @@
   h3 { font-size: 12px; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; letter-spacing: 0.5px; }
   input, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 7px 9px; font-family: inherit; font-size: 12px; margin-bottom: 8px; }
   button { background: var(--accent); color: #061018; border: none; border-radius: 4px; padding: 6px 11px; font-weight: 600; cursor: pointer; font-size: 12px; }
-  button.sec { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+  button:disabled { opacity: 0.65; cursor: progress; }
+  button.sec, select.sec { background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px 9px; font-family: inherit; font-size: 12px; }
   button.ok { background: var(--green); color: #04130a; }
   button.danger { background: var(--red); color: #fff; }
   .task-item { padding: 10px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px; cursor: pointer; background: var(--panel); }
@@ -63,10 +64,14 @@
 </div>
 
 <header>
-  <div class="brand"><span id="wsDot" class="dot"></span> PwnTerm · Remote Companion Console</div>
+  <div class="brand"><span id="wsDot" class="dot"></span> <span id="brandTitle">PwnTerm · Remote Companion Console</span></div>
   <div style="display:flex;gap:8px;align-items:center;">
-    <a id="updateChip" class="badge" target="_blank" rel="noopener" style="display:none;color:var(--accent);border-color:var(--accent);text-decoration:none;"></a>
+    <button id="updateChip" class="sec" style="display:none;color:var(--accent);border-color:var(--accent);"></button>
     <span id="secBadge" class="badge">checking</span>
+    <select id="langSelect" class="sec" aria-label="Display language">
+      <option value="zh">简体中文</option>
+      <option value="en">English</option>
+    </select>
     <button id="refreshBtn" class="sec">Refresh</button>
     <button id="logoutBtn" class="sec">Lock</button>
   </div>
@@ -129,8 +134,39 @@ let currentTask = "";
 let currentTab = "hyp";
 let boardData = null;
 let ws;
+let latestUpdate = null;
+let updateApplying = false;
+let currentLang = (localStorage.getItem("pwnterm_lang") === "en" || localStorage.getItem("pwnterm_lang") === "zh")
+  ? localStorage.getItem("pwnterm_lang")
+  : (/^zh\b/i.test(navigator.language || "") ? "zh" : "en");
 
-function apiBase() { return (sessionStorage.getItem("ap_api_base") || "").replace(/\/+$/, ""); }
+function tr(zh, en) { return currentLang === "zh" ? zh : en; }
+
+function applyLangUI() {
+  document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+  const sel = document.getElementById("langSelect");
+  if (sel) sel.value = currentLang;
+  document.getElementById("brandTitle").textContent = tr("PwnTerm · 远程协同工作台", "PwnTerm · Remote Companion Console");
+  document.getElementById("refreshBtn").textContent = tr("刷新", "Refresh");
+  document.getElementById("logoutBtn").textContent = tr("锁定", "Lock");
+  document.getElementById("loginBtn").textContent = tr("解锁工作区", "Unlock Encrypted Session");
+  renderUpdateChip();
+}
+
+function apiBase() { return (sessionStorage.getItem("pwnterm_api_base") || sessionStorage.getItem("ap_api_base") || "").replace(/\/+$/, ""); }
+// Prevent stale cross-port loopback API base on local launches.
+(function resetStaleLocalApiBase() {
+  const saved = apiBase();
+  if (!saved) return;
+  try {
+    const u = new URL(saved, location.origin);
+    const isLoop = (h) => h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+    if (isLoop(u.hostname) && u.port !== location.port) {
+      sessionStorage.removeItem("pwnterm_api_base");
+      sessionStorage.removeItem("ap_api_base");
+    }
+  } catch (_) {}
+})();
 document.getElementById("apiBaseInput").value = apiBase();
 
 async function api(path, opts = {}) {
@@ -367,21 +403,73 @@ function pushFeed(title, detail) {
   box.prepend(div);
 }
 
+function renderUpdateChip(progressText) {
+  const chip = document.getElementById("updateChip");
+  if (!chip) return;
+  if (updateApplying) {
+    chip.textContent = progressText || tr("正在更新并重启…", "Updating & restarting…");
+    chip.disabled = true;
+    chip.style.display = "inline-block";
+    return;
+  }
+  chip.disabled = false;
+  if (latestUpdate && latestUpdate.updateAvailable && latestUpdate.latestVersion) {
+    chip.textContent = tr("一键更新 v" + latestUpdate.latestVersion, "Update to v" + latestUpdate.latestVersion);
+    chip.title = tr("点击自动下载校验并重启更新", "Click to download, verify SHA-256, and auto-restart");
+    chip.style.display = "inline-block";
+  } else {
+    chip.style.display = "none";
+  }
+}
+
 async function checkUpdateChip() {
   try {
-    const u = await api("/api/v1/update");
-    const chip = document.getElementById("updateChip");
-    if (!chip) return;
-    if (u && u.updateAvailable && u.latestVersion) {
-      const href = /^https:\/\//i.test(u.url || "") ? u.url : "https://github.com/expiol/pwnterm/releases";
-      chip.textContent = "Update v" + u.latestVersion;
-      chip.href = href;
-      chip.title = "Optional update available; PwnTerm never updates automatically.";
-      chip.style.display = "inline-block";
-    } else {
-      chip.style.display = "none";
-    }
+    latestUpdate = await api("/api/v1/update");
+    renderUpdateChip();
   } catch (_) {}
+}
+
+async function triggerSystemUpdate() {
+  if (updateApplying || !latestUpdate) return;
+  if (latestUpdate.updateEnabled === false) {
+    const href = /^https:\/\//i.test(latestUpdate.url || "") ? latestUpdate.url : "https://github.com/expiol/pwnterm/releases";
+    window.open(href, "_blank", "noopener,noreferrer");
+    return;
+  }
+  updateApplying = true;
+  renderUpdateChip();
+  let prevInstance = "";
+  try {
+    const h0 = await fetch(apiBase() + "/api/v1/health", {cache: "no-store"}).then(r => r.json());
+    prevInstance = h0.instanceId || "";
+  } catch (_) {}
+  try {
+    const res = await api("/api/v1/update/apply", {method: "POST", body: "{}"});
+    if (!res || !res.restarting) {
+      location.reload();
+      return;
+    }
+    renderUpdateChip(tr("正在重启服务…", "Restarting daemon…"));
+    const deadline = Date.now() + 45000;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 800));
+      try {
+        const r = await fetch(apiBase() + "/api/v1/health", {cache: "no-store"});
+        if (r.ok) {
+          const h = await r.json();
+          if (!prevInstance || (h.instanceId && h.instanceId !== prevInstance)) {
+            location.reload();
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+    location.reload();
+  } catch (e) {
+    updateApplying = false;
+    renderUpdateChip();
+    alert(tr("自动更新失败：", "Update failed: ") + (e.message || e));
+  }
 }
 
 function connectWS() {
@@ -400,6 +488,22 @@ function connectWS() {
   ws.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data);
+      if (msg.kind === "update_status" && msg.update) {
+        latestUpdate = msg.update;
+        renderUpdateChip();
+        return;
+      }
+      if (msg.kind === "update_progress") {
+        if (updateApplying) {
+          const pct = msg.percent ? ` ${msg.percent}%` : "";
+          renderUpdateChip(msg.stage === "restarting" ? tr("正在重启…", "Restarting…") : tr(`更新中${pct}…`, `Updating${pct}…`));
+        }
+        return;
+      }
+      if (msg.kind === "ui_bundle_ready") {
+        location.reload();
+        return;
+      }
       pushFeed(msg.title || msg.kind, msg.detail || msg.taskId);
       refreshAll();
     } catch (_) {}
@@ -409,6 +513,12 @@ function wireEvents() {
   const byId = (id) => document.getElementById(id);
   byId("loginBtn").addEventListener("click", doLogin);
   byId("loginTokenInput").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
+  byId("updateChip").addEventListener("click", triggerSystemUpdate);
+  byId("langSelect").addEventListener("change", (e) => {
+    currentLang = e.target.value === "en" ? "en" : "zh";
+    localStorage.setItem("pwnterm_lang", currentLang);
+    applyLangUI();
+  });
   byId("refreshBtn").addEventListener("click", refreshAll);
   byId("logoutBtn").addEventListener("click", doLogout);
   byId("createTaskBtn").addEventListener("click", createTask);
@@ -434,6 +544,7 @@ function wireEvents() {
 }
 
 wireEvents();
+applyLangUI();
 checkAuthAndBoot();
 setInterval(() => { if (document.getElementById("lockOverlay").style.display === "none") refreshAll(); }, 6000);
 </script>

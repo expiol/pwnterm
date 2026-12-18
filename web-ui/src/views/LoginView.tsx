@@ -1,19 +1,20 @@
 import { useState } from "react";
-import { getApiBase } from "../api";
+import { getSavedHubUrl } from "../api";
 import { useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
+import { LanguageSelect } from "../components/LanguageSelect";
 import { Field, Segmented } from "../components/ui";
 
 export function LoginView() {
-  const { t, lang, setLang, passwordSupported, bootError, login } = useWorkspace();
+  const { t, passwordSupported, bootError, login } = useWorkspace();
   const [mode, setMode] = useState<"password" | "token">(passwordSupported ? "password" : "token");
-  const [endpoint, setEndpoint] = useState(getApiBase());
+  const [endpoint, setEndpoint] = useState(getSavedHubUrl);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [token, setToken] = useState("");
   const [err, setErr] = useState(bootError);
   const [busy, setBusy] = useState(false);
-  const [showEndpoint, setShowEndpoint] = useState(!!getApiBase());
+  const [showEndpoint, setShowEndpoint] = useState(!!getSavedHubUrl());
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,10 +110,9 @@ export function LoginView() {
           {busy ? t("验证中…", "Signing in…") : t("解锁工作区", "Unlock workspace")}
         </button>
       </form>
-      <button className="login-lang link-btn" onClick={() => setLang(lang === "zh" ? "en" : "zh")}>
-        <Icon name="globe" size={13} />
-        {lang === "zh" ? "English" : "中文"}
-      </button>
+      <div className="login-lang-wrap">
+        <LanguageSelect direction="up" />
+      </div>
     </div>
   );
 }
