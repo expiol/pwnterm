@@ -1,6 +1,6 @@
 # PwnTerm
 
-**The red-team agent for your terminal. Local SQLite attack graph, multi-role auth replay, fail-closed proxy pinning, and an opt-in `/remote` Security Board & Evidence Vault — in one static Go binary.**
+**The red-team agent for your terminal. Local SQLite attack graph, multi-role auth replay, scanner output distillers, and fail-closed proxy pinning — in one static Go binary.**
 
 [pwnterm.sh](https://pwnterm.sh) · [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -21,6 +21,14 @@ curl -fsSL https://pwnterm.sh/install.sh | sh
 pwnterm
 ```
 
+```powershell
+# Windows (PowerShell)
+irm https://pwnterm.sh/install.ps1 | iex
+
+# Start
+pwnterm
+```
+
 Also available via Homebrew (`brew tap expiol/tap && brew install pwnterm`), npm (`npm install -g pwnterm`), or Go (`go install github.com/expiol/pwnterm/cmd/pwnterm@latest`).
 
 On first launch, PwnTerm opens the model picker — connect DeepSeek, Claude, OpenAI, Gemini, local Ollama/vLLM, or any custom gateway, then work in plain language.
@@ -28,11 +36,12 @@ On first launch, PwnTerm opens the model picker — connect DeepSeek, Claude, Op
 ## Highlights
 
 - **Attack-Graph Memory** — assets, credentials, hypotheses, traffic, and findings persist in local SQLite (`~/.pwnterm/platform.db`) and survive context compaction with no artificial turn caps.
+- **Token-Native Context Budgets** — Pi-style context accounting uses real provider prompt/completion usage as ground truth, model-family tokenizer profiles + per-model calibration, and configurable token windows such as `300k` or `1m` (`--context-window 1m`, `/context set 300k`, `contextWindow`), with `reserveTokens` / `keepRecentTokens` compaction and overflow recovery. See [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md).
 - **Multi-Role Auth Replay** — replay a request across `admin`, `user_b`, and `unauth` in one call (`traffic_replay_matrix`) to verify BOLA/IDOR via status, byte, and JSON diffs.
 - **Progressive Tool Loading** — a small core toolset stays resident; specialized workspace, session and MCP tools are discovered and activated on demand through `ToolSearch` (Claude Code-style). Stable tool ordering plus compact schemas cut prompt overhead while preserving the full security workbench.
 - **Scanner Distillers** — `subfinder`, `httpx`, `naabu`, and `nuclei` outputs become structured graph assets while bulky raw output is archived out of context.
 - **Fail-Closed Proxy Pinning** — lock all tools, subprocesses, interactive sessions, and MCP servers (plus optional LLM API traffic) to a `socks5` / `socks5h` / `http` / `https` tunnel with remote DNS. If the tunnel drops, active sockets sever, subprocesses stop, scratch files wipe, and direct egress stays locked.
-- **Opt-In `/remote` Board, Asset Map & Evidence Vault** — zero listening ports and zero frontend bloat in normal CLI mode. When you run `/remote`, PwnTerm lazily fetches and SHA-256 verifies its Web workspace (`~/.pwnterm/web/`): track sequential `PWN-1`, `PWN-2` issues and sub-tasks across a 7-column board with automatic milestone reports, inspect live **Assets & Attack Surface**, audit **Findings & Raw HTTP Request/Response Evidence Chains**, and steer or approve (`[y/N/a]`) the live CLI remotely.
+- **Opt-In `/remote` Board, Asset Map & Evidence Vault** — zero listening ports and zero frontend bloat in normal CLI mode. When you run `/remote`, PwnTerm lazily fetches and SHA-256 verifies its Web workspace (`~/.pwnterm/web/`): track sequential `PWN-1`, `PWN-2` issues and sub-tasks across a 7-column board with automatic milestone reports, inspect live **Assets & Attack Surface**, audit **Findings & Raw HTTP Request/Response Evidence Chains**, and steer or approve (`[y/N/a]`) the live CLI remotely. A dismissible, non-blocking update chip reports newer releases; `/remote` never forces or performs an update.
 - **Self-Hosted Cloud Hub (`pwnterm hub`)** — run your own TLS 1.3 control plane on any VPS (or tell PwnTerm your SSH host in plain language to auto-deploy it). Local and remote `pwnterm` CLIs connect outbound over encrypted reverse WebSockets (`pwn_rt_...` tokens + optional cert fingerprint pinning) with no inbound ports on your operator machine.
 
 ## Optional Shortcuts
@@ -64,6 +73,6 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
   --config ~/.pwnterm/config.json --out /tmp/pwnterm-eval.json
 ```
 
-Use `--debug` or `PWNTERM_TRACE_FILE=/path/requests.jsonl` to emit a privacy-preserving request trace (tool count, schema/system sizes, prefix fingerprints, latency and cache-hit token metrics — no prompts or credentials).
+Use `--debug` or `PWNTERM_TRACE_FILE=/path/requests.jsonl` to emit a privacy-preserving request trace (tool count, schema/system sizes, prefix fingerprints, latency, cache-hit token metrics, model-aware prompt-token estimates and real prompt/context tokens — no prompts or credentials). Context accounting details are in [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md).
 
 *For authorized security testing only.*
