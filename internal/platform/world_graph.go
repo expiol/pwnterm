@@ -395,10 +395,10 @@ func (s *Store) SaveArtifact(ctx context.Context, art Artifact, rawData []byte) 
 		}
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO artifacts
-		(id, task_id, hypothesis_id, tool_name, kind, blob_path, sha256, byte_size, distilled_summary, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		(id, task_id, hypothesis_id, tool_name, kind, blob_path, sha256, byte_size, distilled_summary, runtime_id, via_runtime_id, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		art.ID, art.TaskID, art.HypothesisID, art.ToolName, art.Kind, art.BlobPath,
-		art.SHA256, art.ByteSize, art.DistilledSummary, ms(art.CreatedAt))
+		art.SHA256, art.ByteSize, art.DistilledSummary, art.RuntimeID, art.ViaRuntimeID, ms(art.CreatedAt))
 	if err != nil {
 		return Artifact{}, err
 	}
@@ -409,9 +409,9 @@ func (s *Store) SaveArtifact(ctx context.Context, art Artifact, rawData []byte) 
 func (s *Store) GetArtifact(ctx context.Context, id string) (Artifact, error) {
 	var a Artifact
 	var created int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, task_id, hypothesis_id, tool_name, kind, blob_path, sha256, byte_size, distilled_summary, created_at
+	err := s.db.QueryRowContext(ctx, `SELECT id, task_id, hypothesis_id, tool_name, kind, blob_path, sha256, byte_size, distilled_summary, runtime_id, via_runtime_id, created_at
 		FROM artifacts WHERE id = ?`, strings.TrimSpace(id)).
-		Scan(&a.ID, &a.TaskID, &a.HypothesisID, &a.ToolName, &a.Kind, &a.BlobPath, &a.SHA256, &a.ByteSize, &a.DistilledSummary, &created)
+		Scan(&a.ID, &a.TaskID, &a.HypothesisID, &a.ToolName, &a.Kind, &a.BlobPath, &a.SHA256, &a.ByteSize, &a.DistilledSummary, &a.RuntimeID, &a.ViaRuntimeID, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Artifact{}, ErrNotFound
 	}

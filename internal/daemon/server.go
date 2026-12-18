@@ -29,6 +29,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/expiol/pwnterm/internal/egress"
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/notify"
 	"github.com/expiol/pwnterm/internal/orchestrator"
 	"github.com/expiol/pwnterm/internal/platform"
@@ -82,6 +83,7 @@ type Server struct {
 	listener        net.Listener
 	upgrader        websocket.Upgrader
 	runtimeHub      *RuntimeHub
+	fleetMgr        *FleetManager
 
 	wsMu      sync.Mutex
 	clients   map[*websocket.Conn]struct{}
@@ -229,6 +231,7 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("/api/v1/cli/interrupt", s.withAuth(s.handleCLIInterrupt))
 	mux.HandleFunc("/api/v1/cli/approve", s.withAuth(s.handleCLIApprove))
 	mux.HandleFunc("/api/v1/webhook/command", s.withAuth(s.handleInboundWebhookCommand))
+	s.initFleet(mux)
 
 	s.httpSrv = &http.Server{
 		Handler:           mux,
@@ -296,6 +299,18 @@ func (s *Server) InstanceID() string {
 }
 
 // CurrentVersion returns the active server version (updated in-place in stage-only mode).
+func (s *Server) Fleet() fleet.FleetExecutor {
+	if s == nil || s.fleetMgr == nil {
+		return nil
+	}
+	return s.fleetMgr
+}
+
+func (s *Server) SetNodeTaskDispatcher(fn func(ctx context.Context, nodeRef, viaRef, taskID, instruction string, background bool) (string, error)) {
+	if s != nil && s.fleetMgr != nil {
+		s.fleetMgr.SetTaskDispatcher(fn)
+	}
+}
 func (s *Server) CurrentVersion() string {
 	if s == nil {
 		return ""
@@ -418,6 +433,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.unsubLive != nil {
 		s.unsubLive()
 	}
+	s.closeFleet()
 	if s.runtimeHub != nil {
 		s.runtimeHub.CloseAll()
 	}

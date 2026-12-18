@@ -17,6 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
 )
 
@@ -27,41 +28,101 @@ const (
 )
 
 // RuntimeFrame is the multiplexed JSON message envelope exchanged over /api/v1/runtime/ws
-// between pwnterm hub and connected CLI Runtime daemons.
+// or `pwnterm drone --stdio` between the Coordinator/Hub and connected CLI or Drone runtimes.
 type RuntimeFrame struct {
-	Type      string                    `json:"type"`
-	ReqID     string                    `json:"reqId,omitempty"`
-	Runtime   *platform.RuntimeNode     `json:"runtime,omitempty"`
-	Snapshot  *CLISnapshot              `json:"snapshot,omitempty"`
-	CLIEvent  *LiveCLIEvent             `json:"cliEvent,omitempty"`
-	Bundle    *platform.TaskSyncBundle  `json:"bundle,omitempty"`
-	Bundles   []platform.TaskSyncBundle `json:"bundles,omitempty"`
-	Comment   *platform.TaskComment     `json:"comment,omitempty"`
-	Command   *RuntimeCommand           `json:"command,omitempty"`
-	AckOK     bool                      `json:"ackOk,omitempty"`
-	AckErr    string                    `json:"ackErr,omitempty"`
-	Timestamp time.Time                 `json:"timestamp"`
+	Type        string                    `json:"type"`
+	ReqID       string                    `json:"reqId,omitempty"`
+	Runtime     *platform.RuntimeNode     `json:"runtime,omitempty"`
+	Snapshot    *CLISnapshot              `json:"snapshot,omitempty"`
+	CLIEvent    *LiveCLIEvent             `json:"cliEvent,omitempty"`
+	Bundle      *platform.TaskSyncBundle  `json:"bundle,omitempty"`
+	Bundles     []platform.TaskSyncBundle `json:"bundles,omitempty"`
+	Comment     *platform.TaskComment     `json:"comment,omitempty"`
+	Command     *RuntimeCommand           `json:"command,omitempty"`
+	StreamOpen  *fleet.StreamOpenPayload  `json:"streamOpen,omitempty"`
+	StreamData  *fleet.StreamDataPayload  `json:"streamData,omitempty"`
+	StreamAck   *fleet.StreamAckPayload   `json:"streamAck,omitempty"`
+	StreamClose *fleet.StreamClosePayload `json:"streamClose,omitempty"`
+	RoESync     *fleet.RoESyncPayload     `json:"roeSync,omitempty"`
+	SyncDelta   *fleet.SyncDeltaPayload   `json:"syncDelta,omitempty"`
+	Result      json.RawMessage           `json:"result,omitempty"`
+	AckOK       bool                      `json:"ackOk,omitempty"`
+	AckErr      string                    `json:"ackErr,omitempty"`
+	Timestamp   time.Time                 `json:"timestamp"`
 }
 
-// RuntimeCommand is sent from pwnterm hub down to a specific connected CLI Runtime.
+// RuntimeCommand is sent from the Coordinator/Hub down to a specific connected CLI or Drone runtime.
 type RuntimeCommand struct {
-	Action   string         `json:"action"` // prompt | interrupt | approve | run_task
-	TaskRef  string         `json:"taskRef,omitempty"`
-	Prompt   string         `json:"prompt,omitempty"`
-	PromptID string         `json:"promptId,omitempty"`
-	Choice   string         `json:"choice,omitempty"` // y | a | n
-	Task     *platform.Task `json:"task,omitempty"`
+	Action    string          `json:"action"` // prompt | interrupt | approve | run_task | exec | http_request | session_* | listener_* | probe_profile
+	TaskRef   string          `json:"taskRef,omitempty"`
+	Prompt    string          `json:"prompt,omitempty"`
+	PromptID  string          `json:"promptId,omitempty"`
+	Choice    string          `json:"choice,omitempty"` // y | a | n
+	Task      *platform.Task  `json:"task,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	TimeoutMS int64           `json:"timeoutMs,omitempty"`
+}
+
+// RuntimeTransport abstracts frame I/O so WebSocket connections and zero-port
+// SSH stdio pipes share the exact same RuntimeHub lifecycle and multiplexer.
+type RuntimeTransport interface {
+	ReadFrame() ([]byte, error)
+	WriteFrame(raw []byte) error
+	Ping() error
+	CloseReason(reason string) error
+	Close() error
+}
+
+type wsRuntimeTransport struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
+
+func newWSRuntimeTransport(conn *websocket.Conn) *wsRuntimeTransport {
+	return &wsRuntimeTransport{conn: conn}
+}
+
+func (t *wsRuntimeTransport) ReadFrame() ([]byte, error) {
+	_, raw, err := t.conn.ReadMessage()
+	if err == nil {
+		_ = t.conn.SetReadDeadline(time.Now().Add(runtimePongWait))
+	}
+	return raw, err
+}
+
+func (t *wsRuntimeTransport) WriteFrame(raw []byte) error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	_ = t.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return t.conn.WriteMessage(websocket.TextMessage, raw)
+}
+
+func (t *wsRuntimeTransport) Ping() error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	_ = t.conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
+	return t.conn.WriteMessage(websocket.PingMessage, nil)
+}
+
+func (t *wsRuntimeTransport) CloseReason(reason string) error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	closeRuntimeWS(t.conn, reason)
+	return nil
+}
+
+func (t *wsRuntimeTransport) Close() error {
+	return t.conn.Close()
 }
 
 type connectedRuntime struct {
-	id       string
-	tokenID  string
-	conn     *websocket.Conn
-	writeMu  sync.Mutex
-	mu       sync.RWMutex
-	node     platform.RuntimeNode
-	snapshot CLISnapshot
-	waiters  map[string]chan RuntimeFrame
+	id        string
+	tokenID   string
+	transport RuntimeTransport
+	mu        sync.RWMutex
+	node      platform.RuntimeNode
+	snapshot  CLISnapshot
+	waiters   map[string]chan RuntimeFrame
 }
 
 func (cr *connectedRuntime) send(frame RuntimeFrame) error {
@@ -72,13 +133,22 @@ func (cr *connectedRuntime) send(frame RuntimeFrame) error {
 	if err != nil {
 		return err
 	}
-	cr.writeMu.Lock()
-	defer cr.writeMu.Unlock()
-	_ = cr.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return cr.conn.WriteMessage(websocket.TextMessage, raw)
+	return cr.transport.WriteFrame(raw)
 }
 
 func (cr *connectedRuntime) call(ctx context.Context, cmd RuntimeCommand) error {
+	_, err := cr.callRaw(ctx, cmd, 15*time.Second)
+	return err
+}
+
+func (cr *connectedRuntime) callRaw(ctx context.Context, cmd RuntimeCommand, timeout time.Duration) (json.RawMessage, error) {
+	if timeout <= 0 {
+		if cmd.TimeoutMS > 0 {
+			timeout = time.Duration(cmd.TimeoutMS)*time.Millisecond + 10*time.Second
+		} else {
+			timeout = 15 * time.Second
+		}
+	}
 	reqID := platform.NewID("rpc")
 	ch := make(chan RuntimeFrame, 1)
 	cr.mu.Lock()
@@ -91,33 +161,35 @@ func (cr *connectedRuntime) call(ctx context.Context, cmd RuntimeCommand) error 
 	}()
 
 	if err := cr.send(RuntimeFrame{Type: "command", ReqID: reqID, Command: &cmd}); err != nil {
-		return err
+		return nil, err
 	}
 	waitCtx := ctx
 	if waitCtx == nil {
 		waitCtx = context.Background()
 	}
-	tctx, cancel := context.WithTimeout(waitCtx, 15*time.Second)
+	tctx, cancel := context.WithTimeout(waitCtx, timeout)
 	defer cancel()
 	select {
 	case resp := <-ch:
 		if !resp.AckOK {
 			if resp.AckErr != "" {
-				return errors.New(resp.AckErr)
+				return nil, errors.New(resp.AckErr)
 			}
-			return errors.New("runtime rejected command")
+			return nil, errors.New("runtime rejected command")
 		}
-		return nil
+		return resp.Result, nil
 	case <-tctx.Done():
-		return fmt.Errorf("runtime command timed out: %w", tctx.Err())
+		return nil, fmt.Errorf("runtime command timed out: %w", tctx.Err())
 	}
 }
 
-// RuntimeHub manages all reverse-connected CLI runtimes attached to a daemon.Server.
+// RuntimeHub manages all reverse-connected CLI and Drone runtimes attached to a daemon.Server.
 type RuntimeHub struct {
-	server *Server
-	mu     sync.RWMutex
-	conns  map[string]*connectedRuntime
+	server       *Server
+	mu           sync.RWMutex
+	conns        map[string]*connectedRuntime
+	onFleetFrame func(cr *connectedRuntime, frame RuntimeFrame)
+	onDisconnect func(runtimeID string)
 }
 
 func newRuntimeHub(s *Server) *RuntimeHub {
@@ -164,22 +236,98 @@ func (h *RuntimeHub) FirstOnlineID() string {
 }
 
 func (h *RuntimeHub) DispatchCommand(ctx context.Context, runtimeID string, cmd RuntimeCommand) error {
-	runtimeID = strings.TrimSpace(runtimeID)
+	_, err := h.CallRaw(ctx, runtimeID, cmd, 15*time.Second)
+	return err
+}
+
+func (h *RuntimeHub) CallRaw(ctx context.Context, runtimeID string, cmd RuntimeCommand, timeout time.Duration) (json.RawMessage, error) {
+	target, err := h.resolveConnected(runtimeID)
+	if err != nil {
+		return nil, err
+	}
+	return target.callRaw(ctx, cmd, timeout)
+}
+
+func (h *RuntimeHub) SendFrame(runtimeID string, frame RuntimeFrame) error {
+	target, err := h.resolveConnected(runtimeID)
+	if err != nil {
+		return err
+	}
+	return target.send(frame)
+}
+
+func (h *RuntimeHub) BroadcastFrame(frame RuntimeFrame) {
 	h.mu.RLock()
-	var target *connectedRuntime
-	if runtimeID != "" {
-		target = h.conns[runtimeID]
-	} else {
-		for _, cr := range h.conns {
-			target = cr
-			break
-		}
+	conns := make([]*connectedRuntime, 0, len(h.conns))
+	for _, cr := range h.conns {
+		conns = append(conns, cr)
 	}
 	h.mu.RUnlock()
-	if target == nil {
-		return fmt.Errorf("runtime %q is offline", runtimeID)
+	for _, cr := range conns {
+		_ = cr.send(frame)
 	}
-	return target.call(ctx, cmd)
+}
+
+func (h *RuntimeHub) ConnectedNodes() []platform.RuntimeNode {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]platform.RuntimeNode, 0, len(h.conns))
+	for _, cr := range h.conns {
+		cr.mu.RLock()
+		n := cr.node
+		cr.mu.RUnlock()
+		if n.ID != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (h *RuntimeHub) IsOnline(runtimeID string) bool {
+	_, err := h.resolveConnected(runtimeID)
+	return err == nil
+}
+
+func (h *RuntimeHub) DisconnectRuntime(runtimeID string) {
+	runtimeID = strings.TrimSpace(runtimeID)
+	if runtimeID == "" {
+		return
+	}
+	h.mu.RLock()
+	cr := h.conns[runtimeID]
+	h.mu.RUnlock()
+	if cr != nil {
+		_ = cr.transport.Close()
+	}
+}
+
+func (h *RuntimeHub) resolveConnected(runtimeID string) (*connectedRuntime, error) {
+	runtimeID = strings.TrimSpace(runtimeID)
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if runtimeID != "" {
+		if target := h.conns[runtimeID]; target != nil {
+			return target, nil
+		}
+		var nodes []platform.RuntimeNode
+		for _, cr := range h.conns {
+			cr.mu.RLock()
+			if cr.node.ID != "" {
+				nodes = append(nodes, cr.node)
+			}
+			cr.mu.RUnlock()
+		}
+		if matched, ok := fleet.ResolveNode(nodes, runtimeID); ok {
+			if target := h.conns[matched.ID]; target != nil {
+				return target, nil
+			}
+		}
+		return nil, fmt.Errorf("runtime %q is offline", runtimeID)
+	}
+	for _, cr := range h.conns {
+		return cr, nil
+	}
+	return nil, fmt.Errorf("runtime %q is offline", runtimeID)
 }
 
 func (h *RuntimeHub) CloseAll() {
@@ -191,7 +339,7 @@ func (h *RuntimeHub) CloseAll() {
 	}
 	h.mu.Unlock()
 	for _, cr := range conns {
-		_ = cr.conn.Close()
+		_ = cr.transport.Close()
 	}
 }
 
@@ -212,7 +360,7 @@ func (h *RuntimeHub) DisconnectToken(tokenID string) {
 	}
 	h.mu.RUnlock()
 	for _, cr := range conns {
-		_ = cr.conn.Close()
+		_ = cr.transport.Close()
 	}
 }
 
@@ -323,10 +471,20 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 		return conn.SetReadDeadline(time.Now().Add(runtimePongWait))
 	})
 
+	s.ServeRuntimeTransport(r.Context(), tokID, boundRuntimeID, master, newWSRuntimeTransport(conn))
+}
+
+// ServeRuntimeTransport runs the bidirectional Coordinator <-> Runtime loop over
+// any RuntimeTransport (WebSocket or SSH stdio pipe). It blocks until the
+// transport closes or context is cancelled.
+func (s *Server) ServeRuntimeTransport(ctx context.Context, tokID, boundRuntimeID string, master bool, transport RuntimeTransport) {
+	if transport == nil {
+		return
+	}
 	cr := &connectedRuntime{
-		tokenID: tokID,
-		conn:    conn,
-		waiters: make(map[string]chan RuntimeFrame),
+		tokenID:   tokID,
+		transport: transport,
+		waiters:   make(map[string]chan RuntimeFrame),
 	}
 
 	done := make(chan struct{})
@@ -337,13 +495,12 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-done:
 				return
+			case <-ctx.Done():
+				_ = transport.Close()
+				return
 			case <-ticker.C:
-				cr.writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
-				err := conn.WriteMessage(websocket.PingMessage, nil)
-				cr.writeMu.Unlock()
-				if err != nil {
-					_ = conn.Close()
+				if err := transport.Ping(); err != nil {
+					_ = transport.Close()
 					return
 				}
 			}
@@ -352,19 +509,23 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 
 	defer func() {
 		close(done)
-		_ = conn.Close()
+		_ = transport.Close()
 		cr.mu.RLock()
 		rtID := cr.id
 		cr.mu.RUnlock()
 		if rtID != "" {
 			removed := false
 			s.runtimeHub.mu.Lock()
+			onDisc := s.runtimeHub.onDisconnect
 			if s.runtimeHub.conns[rtID] == cr {
 				delete(s.runtimeHub.conns, rtID)
 				removed = true
 			}
 			s.runtimeHub.mu.Unlock()
 			if removed {
+				if onDisc != nil {
+					onDisc(rtID)
+				}
 				if s.cfg.Platform != nil {
 					_ = s.cfg.Platform.Store().SetRuntimeStatus(context.Background(), rtID, "offline", "")
 				}
@@ -373,14 +534,16 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	store := s.cfg.Platform.Store()
+	var store *platform.Store
+	if s.cfg.Platform != nil {
+		store = s.cfg.Platform.Store()
+	}
 
 	for {
-		_, raw, err := conn.ReadMessage()
+		raw, err := transport.ReadFrame()
 		if err != nil {
 			return
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(runtimePongWait))
 		var frame RuntimeFrame
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			continue
@@ -399,16 +562,17 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 				node.LastSeenAt = time.Now()
 				oldConn, newBoundID, identityErr := s.claimRuntimeIdentity(context.Background(), cr, node.ID, boundRuntimeID, master)
 				if identityErr != nil {
-					closeRuntimeWS(conn, "runtime identity rejected")
+					_ = transport.CloseReason("runtime identity rejected")
 					return
 				}
 				boundRuntimeID = newBoundID
 				if oldConn != nil {
-					_ = oldConn.conn.Close()
+					_ = oldConn.transport.Close()
 				}
-				saved, uerr := store.UpsertRuntime(context.Background(), node)
-				if uerr == nil {
-					node = saved
+				if store != nil {
+					if saved, uerr := store.UpsertRuntime(context.Background(), node); uerr == nil {
+						node = saved
+					}
 				}
 				cr.mu.Lock()
 				cr.node = node
@@ -426,11 +590,19 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 					"snapshot":  frame.Snapshot,
 					"timestamp": time.Now(),
 				})
+				if frame.Type == "hello" {
+					s.runtimeHub.mu.RLock()
+					hook := s.runtimeHub.onFleetFrame
+					s.runtimeHub.mu.RUnlock()
+					if hook != nil {
+						hook(cr, frame)
+					}
+				}
 			}
 			cr.mu.RLock()
 			runtimeID := cr.id
 			cr.mu.RUnlock()
-			if runtimeID != "" {
+			if runtimeID != "" && store != nil {
 				for _, b := range frame.Bundles {
 					if imported, ierr := store.ImportTaskSyncBundleForRuntime(context.Background(), runtimeID, b); ierr == nil {
 						s.Broadcast(map[string]any{"kind": "task_synced", "task": imported, "timestamp": time.Now()})
@@ -439,7 +611,7 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case "sync_bundle":
-			if frame.Bundle != nil {
+			if frame.Bundle != nil && store != nil {
 				cr.mu.RLock()
 				runtimeID := cr.id
 				cr.mu.RUnlock()
@@ -452,7 +624,7 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case "sync_comment":
-			if frame.Comment != nil {
+			if frame.Comment != nil && store != nil {
 				cr.mu.RLock()
 				runtimeID := cr.id
 				cr.mu.RUnlock()
@@ -481,7 +653,9 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 					if snap.Busy {
 						status = "busy"
 					}
-					_ = store.SetRuntimeStatus(context.Background(), cr.id, status, snap.ActiveTaskID)
+					if store != nil {
+						_ = store.SetRuntimeStatus(context.Background(), cr.id, status, snap.ActiveTaskID)
+					}
 				}
 				cr.mu.Unlock()
 				s.Broadcast(ev)
@@ -498,6 +672,14 @@ func (s *Server) handleRuntimeWS(w http.ResponseWriter, r *http.Request) {
 					default:
 					}
 				}
+			}
+
+		case "stream_open", "stream_data", "stream_ack", "stream_close", "sync_delta":
+			s.runtimeHub.mu.RLock()
+			hook := s.runtimeHub.onFleetFrame
+			s.runtimeHub.mu.RUnlock()
+			if hook != nil {
+				hook(cr, frame)
 			}
 		}
 	}
