@@ -253,6 +253,8 @@ func TestPromptHistoryPersistsAcrossSessionsAndSkipsSecrets(t *testing.T) {
 	}
 	app.recordPromptHistory("scan example.com")
 	app.recordPromptHistory("/provider deepseek --api-key sk-secret --yes")
+	app.recordPromptHistory("/remote connect https://hub.example.test pwn_rt_0123456789abcdef0123456789abcdef")
+	app.recordPromptHistory("/remote connect https://hub.example.test ap_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	app.recordPromptHistory("follow up\nsecond line")
 	app.Shutdown()
 
@@ -267,6 +269,12 @@ func TestPromptHistoryPersistsAcrossSessionsAndSkipsSecrets(t *testing.T) {
 	}
 	if strings.Contains(joined, "sk-secret") {
 		t.Fatalf("history leaked inline API key: %q", joined)
+	}
+	if strings.Contains(joined, "0123456789abcdef") {
+		t.Fatalf("history leaked hub runtime/master token: %q", joined)
+	}
+	if !strings.Contains(joined, "pwn_rt_[redacted]") || !strings.Contains(joined, "ap_[redacted]") {
+		t.Fatalf("history should keep redacted command context: %q", joined)
 	}
 	info, err := os.Stat(filepath.Join(home, "prompt-history.jsonl"))
 	if err != nil || info.Mode().Perm() != 0o600 {
