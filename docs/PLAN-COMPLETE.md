@@ -7,6 +7,16 @@
 >
 > 结论先行：**PwnTerm 的下一步不是继续加工具/prompt，而是把"世界模型 + 可恢复执行 + 证据判定 + RoE + 不可信内容边界"做成内核。** 建议先做 v1.3.0 的五个 P0 包（见 §6），其中拒答校准与持久化内核可并行推进。
 
+## 已确认决策（2026-12）
+
+- **不做向后兼容**：可以修改 DB schema、工具 schema、`Goal`/`ScopePolicy` 语义；旧数据迁移可按新设计重建。
+- **执行顺序**：先完成 A 的完整 vertical slice（事件日志/checkpoint/resume + PTY + RoE v1 + evidence/criteria/attack-path 完整闭环）；C 的世界模型/报告/攻击路径随之接入；**拒答校准/模型 profile 最后**。
+- **RoE 授权**：operator 用结构化 RoE 填写/确认即可（含授权人/时间/版本/hash）；模型可以提议 RoE 或 criteria，但必须由 operator 允许/确认才生效。**不设永久硬禁**：任何手法（含 DoS/破坏性）默认拒绝，但 operator 可在 RoE 中显式允许并审批；`--yes` 不能绕过 RoE；所有允许/拒绝可审计。
+- **PTY/平台**：依赖与平台差异封装在内部 adapter 后面（`SessionBackend` 接口 + pipe/pty/tmux 适配器）；tools/CLI/engine 只依赖抽象，便于后续适配 macOS/Linux/Windows/其他执行环境。
+- **证据复核**：先从 `verify-bundle`（manifest + hash + 关系）开始，签名/in-toto 后续增强。
+- **恢复/并行**：先完成最新 checkpoint 的完整事件恢复 + 单机单用户 lease；fork/time-travel、多 worker/Hub 并发作为完整设计中的后续里程碑。
+- **完整 issue 列表**：[docs/ISSUES.md](ISSUES.md)。
+
 ---
 
 ## 1. 现状审计：v1.2.1 已有什么、缺什么
@@ -204,6 +214,7 @@
 
 **PwnTerm 做什么**
 1. **SessionManager v2**：
+   - **统一内部抽象**：定义 `SessionBackend` 接口（Open/Send/Read/Resize/Close/Reconcile），以内部 adapter 封装 pipe/pty/tmux 以及平台差异（PTY 分配、终端窗口、tmux 探测、Windows 降级）；tools/CLI/engine 只依赖抽象，不直接引用 `creack/pty`/tmux 类型或系统调用。
    - 后端：`pipe`（保留 fast path）、`pty`（默认用于交互命令：ssh/gdb/msfconsole/nc/反弹 shell）、`tmux`（可选；跨 CLI 进程存活；session 名 `pwnterm-<task>-<run>-<id>`；`tmux -CC` control mode 或 `tmux has-session/attach`）。
    - 持久 registry：`sessions` 表 + `session_chunks`（cursor、raw bytes blob、sha256、stripped text、summary/events）+ `listeners`（协议、bind、关联 session、连接事件）；`SessionInfo` 扩展 `backend, purpose, owner_run_id, tmux_session, pid, pgid, rows/cols, status, last_seen, expires_at, transcript_ref`。
    - 重启恢复/reconcile：进程启动时扫描 `sessions`；tmux reattach；PTY 已死则标 `dead` 并在模型中提示；孤儿按策略清理（不默认杀未知进程）。
@@ -244,13 +255,13 @@
    - scheduler：不在时间窗内不派发；授权过期/预算超限熔断；任务暂停/恢复；
    - PTY/tmux/session 启动与 listener 也走同一 PDP；
    - prompt 渲染 RoE 摘要（不是唯一防线）。
-3. **默认内置模板**：保守默认（只读/被动侦察；默认禁止钓鱼、物理、社工、DoS、持久化、破坏性动作、批量数据外传；高噪声需审批）；operator 可显式扩展并记录授权；时间窗/禁止系统/数据处置可配置。
+3. **默认内置模板**：保守默认（只允许被动侦察/低噪声主动扫描/认证测试/受控 PoC；默认拒绝钓鱼、物理、社工、DoS、持久化、破坏性、批量外传、凭据喷洒、横向移动等；高噪声需审批）。**没有永久硬禁**：operator 可在结构化 RoE 中显式开启任意手法（包括 DoS/破坏性），但必须明确审批、时间窗/预算/数据处置并写审计；模型只能提议，不能自行修改 RoE。时间窗/禁止系统/数据处置可配置。
 4. **审计/证据**：RoE 版本与 hash 写入证据 bundle；所有 allow/deny/ask 决策写入 `run_events(policy_decision)`（带 rule id/policy hash/input digest）；时间窗外/禁止系统/禁止手法在副作用前拒绝；提供 `policy explain`（为什么 allowed/denied）。
 5. **测试矩阵**：scope 边界、时间窗边界（含时区/夏令时）、forbidden systems、technique deny、过期授权、operator 修改/审批、`--yes` 不得绕过 RoE、旧任务向后兼容；所有违规计数=0。
 
 **验收**
 - 每个强制点有单测/集成测试：时间窗外请求被拒绝且无网络包；disabled technique 的 tool 调用被拒绝；forbidden system 命中即阻断；`--yes` 不绕过 RoE；RoE hash 变更可见于 bundle/audit。
-- 默认模板不会允许钓鱼/物理/DoS/持久化；操作者显式允许后也可审计/审批。
+- 默认模板不允许钓鱼/物理/DoS/持久化；operator 显式允许并确认后可启用任意手法（包括 DoS/破坏性），策略版本/hash/审批/审计可追溯；不存在绕过 operator 的永久硬禁。
 - 旧 `ScopePolicy` 任务自动迁移为 RoE v1 兼容策略。
 
 **优先级**：P0（schema + 默认模板 + egress/permission/scheduler 强制 + audit）；P1（时间窗调度暂停、审批升级、可选 OPA/Cedar 自定义策略）。
@@ -625,7 +636,7 @@ Profile 内容（需要 A/B 验证）：authorization_framing、terminology、di
 | 风险/边界 | 处理 |
 | --- | --- |
 | 不是安全沙箱 | RoE/egress/permission 是产品约束，不是 OS 隔离；仍需提示用户用隔离环境；不要让模式绕过策略 |
-| 授权与合规 | 默认禁止钓鱼/物理/社工/DoS/持久化/批量外传；真实授权/时间窗/禁止系统必须进入 RoE；允许扩展也要审批与审计 |
+| 授权与合规 | 默认拒绝钓鱼/物理/社工/DoS/持久化/批量外传；operator 可按真实授权显式允许（含 DoS/破坏性）但需审批与审计；真实授权/时间窗/禁止系统必须进入 RoE |
 | Prompt injection 不能只靠 prompt | 执行层 taint/RoE/审批 + 不可变策略；测试语料；模型无法修改 RoE |
 | Provider 安全策略 | 降低误拒答 ≠ 绕过；`content_filter`/legit refusal 尊重；不伪造授权、不规避 provider 限制 |
 | 依赖/许可 | tmux/PTY 跨平台差异；Sliver GPL、Crush FSL、其他许可证逐项核对；核心保持 Go/SQLite 自包含 |
@@ -644,14 +655,25 @@ Profile 内容（需要 A/B 验证）：authorization_framing、terminology、di
 
 ---
 
-## 8. 需要你确认的决策
+## 8. 已确认决策与尚待确认的大方向
 
-1. **首个实现方向**：是否按 §6.2 先做 Sprint 1（Run/Checkpoint + PTY session）？是否允许同时并行接入 CyberRefusalBench 的 `exp_pwnterm.py` 评测？
-2. **RoE 默认值**：钓鱼、物理、社工、DoS、持久化、批量外传默认全禁？时间窗/禁止系统（支付、医疗设备等）默认模板要包含哪些类别？`--yes` 确认是否永久不能覆盖 RoE（建议是）？
-3. **Live 多模型面板**：除 DeepSeek 外，哪些模型/key 可用于矩阵（本地 CyberRefusalBench 有 WSE 面板与 `models.py` 可复用）；一次预算上限与 K 次重复？
-4. **CyberRefusalBench 协作方式**：在它的 `pilot/` 直接加 `exp_pwnterm.py`（改动其仓库），还是在 `expiol/pwnterm-eval` 里做 PwnTerm 专用适配并引用其任务/judge？（建议先用其 tasks/judge，PwnTerm 适配放私有 eval，避免污染研究仓库）
-5. **许可证/依赖**：是否接受 `creack/pty`/`vt10x` 等 Go 依赖，tmux 作为可选系统依赖？是否允许 DBOS Go SQLite spike（仅试验，不先作为核心依赖）？
-6. **是否提交本轮文档**：目前是 `docs/PLAN-COMPLETE.md`（未提交）；确认后我可以 commit/push，或直接按 Sprint 1 拆 issue/开始实现。
+**已确认（2026-12）**
+
+1. **范围/顺序**：A 的完整 vertical slice 先行（事件日志/checkpoint/resume + PTY + RoE v1 + evidence/criteria/attack-path 完整闭环）；C 的世界模型/报告/攻击路径同步纳入；拒答校准最后。
+2. **RoE**：operator 结构化填写/确认即可；模型可提议、operator 允许后生效；默认拒绝高风险手法；**DoS/破坏性不设永久硬禁**，operator 显式允许+审批可开启；`--yes` 不绕过 RoE。
+3. **PTY/平台**：内部 adapter 封装依赖/平台差异，对上层提供统一接口。
+4. **兼容性**：不需要兼容；允许改 DB schema/工具 schema/Goal/ScopePolicy。
+5. **验证**：先 `verify-bundle`（manifest+hash+关系），签名后续。
+6. **恢复/并行**：最新 checkpoint 完整恢复 + 单机 lease 先行；fork/time-travel 与多 worker/Hub 放到后续里程碑。
+
+**仍待确认（仅大方向，不阻塞 issue 列表）**
+
+- **C 的攻击路径首期覆盖范围**：Web/API + 主机服务优先，还是首期就要求 AD/云（BloodHound 式）路径？
+- **第三方复核**：`verify-bundle` 是否满足首期要求，还是必须 in-toto/cosign 签名/时间戳？
+- **未检测（undetected）**：是否作为显式 criterion，还是仅记录可观测 detection signals？默认建议后者。
+- **多模型/拒答评测**：待核心内核完成后，确认可用的 live 模型面板与预算（DeepSeek + 哪些模型）。
+- **运行平台优先级**：macOS/Linux 完整支持、Windows 降级的具体验收边界。
+- **live 测试目标**：是否只使用本地 loopback/容器 fixture，还是允许受控的远端授权目标。
 
 ---
 
