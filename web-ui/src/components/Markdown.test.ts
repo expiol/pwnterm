@@ -1,7 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdownBlocks } from "./Markdown";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import { Markdown, parseMarkdownBlocks } from "./Markdown";
 
 describe("parseMarkdownBlocks", () => {
+  it("renders nested bold with PWN-N issue keys and inline code without RegExp lastIndex recursion hang", () => {
+    const html = renderToStaticMarkup(
+      createElement(Markdown, {
+        text: "Started **PWN-2** — 对 pat.bot 做被动侦察\n- **Scope**: `pat.bot`, `*.pat.bot`, `!/admin`\n- ~~old **nested** item~~ and https://pat.bot/",
+        onIssueClick: () => {},
+      })
+    );
+    expect(html).toContain("<strong><button");
+    expect(html).toContain("PWN-2</button></strong>");
+    expect(html).toContain("<code class=\"md-code\">pat.bot</code>");
+    expect(html).toContain("href=\"https://pat.bot/\"");
+  });
+
   it("parses headings, bold/code lists, tables, blockquotes, and closed/open code fences", () => {
     const sample = [
       "## 被动侦察与指纹识别（阶段完成）",

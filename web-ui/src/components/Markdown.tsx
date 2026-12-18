@@ -19,7 +19,7 @@ type Block =
   | { kind: "hr" }
   | { kind: "paragraph"; text: string };
 
-const HEADING_RE = /^(#{1,6})\s+(.+?)\s*$/;
+const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const UL_ITEM_RE = /^\s*[-*+]\s+(?:\[([ xX])\]\s+)?(.*)$/;
 const OL_ITEM_RE = /^\s*\d+[.)]\s+(.*)$/;
 const HR_RE = /^(?:---+|\*\*\*+|___+)$/;
@@ -102,9 +102,9 @@ export function parseMarkdownBlocks(raw: string): Block[] {
 
     // 4. Heading
     const hm = HEADING_RE.exec(trimmed);
-    if (hm) {
+    if (hm && hm[2].trim()) {
       const lvl = Math.min(4, hm[1].length) as 1 | 2 | 3 | 4;
-      blocks.push({ kind: "heading", level: lvl, text: hm[2] });
+      blocks.push({ kind: "heading", level: lvl, text: hm[2].trim() });
       i++;
       continue;
     }
@@ -177,18 +177,23 @@ export function parseMarkdownBlocks(raw: string): Block[] {
   return blocks;
 }
 
-const INLINE_TOKEN_RE =
-  /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>()"'`\]]+|\bPWN-\d+\b|\*(?!\s)([^*\n]+?)(?<!\s)\*)/g;
+const INLINE_TOKEN_SOURCE =
+  "(`[^`\\n]+`|\\*\\*[^*\\n]+\\*\\*|~~[^~\\n]+~~|\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)|https?:\\/\\/[^\\s<>()\"'`\\]]+|\\bPWN-\\d+\\b|\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*)";
 
-function renderInline(text: string, onIssueClick?: (issueKey: string) => void): ReactNode[] {
+export function renderInline(text: string, onIssueClick?: (issueKey: string) => void, depth = 0): ReactNode[] {
   if (!text) return [];
+  if (depth > 4) return [text];
+  const re = new RegExp(INLINE_TOKEN_SOURCE, "g");
   const out: ReactNode[] = [];
   let lastIdx = 0;
   let k = 0;
-  INLINE_TOKEN_RE.lastIndex = 0;
 
   let m: RegExpExecArray | null;
-  while ((m = INLINE_TOKEN_RE.exec(text)) !== null) {
+  while ((m = re.exec(text)) !== null) {
+    if (m[0].length === 0) {
+      re.lastIndex++;
+      continue;
+    }
     if (m.index > lastIdx) {
       out.push(text.slice(lastIdx, m.index));
     }
@@ -200,9 +205,9 @@ function renderInline(text: string, onIssueClick?: (issueKey: string) => void): 
         </code>
       );
     } else if (tok.startsWith("**") && tok.endsWith("**")) {
-      out.push(<strong key={k++}>{renderInline(tok.slice(2, -2), onIssueClick)}</strong>);
+      out.push(<strong key={k++}>{renderInline(tok.slice(2, -2), onIssueClick, depth + 1)}</strong>);
     } else if (tok.startsWith("~~") && tok.endsWith("~~")) {
-      out.push(<del key={k++}>{renderInline(tok.slice(2, -2), onIssueClick)}</del>);
+      out.push(<del key={k++}>{renderInline(tok.slice(2, -2), onIssueClick, depth + 1)}</del>);
     } else if (m[2] !== undefined && m[3] !== undefined) {
       const url = m[3];
       if (SAFE_HTTP_RE.test(url)) {
