@@ -31,10 +31,55 @@ import (
 )
 
 const (
+	// maxCapturedBodyBytes limits only what is stored in the traffic capture.
+	// Forwarded request/response bodies are streamed in full (the previous code
+	// silently forwarded only this many bytes and rewrote Content-Length, which
+	// corrupted large uploads/downloads/evidence).
 	maxCapturedBodyBytes = 256 * 1024
 	defaultWAFWindowSize = 10
 	defaultWAFCoolDown   = 25 * time.Second
 )
+
+// captureBuffer tees a streamed body into a bounded capture buffer while
+// always reporting the full byte count so truncation can be recorded explicitly.
+type captureBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	total     int64
+	truncated bool
+}
+
+func (c *captureBuffer) Write(p []byte) (int, error) {
+	c.total += int64(len(p))
+	if remaining := c.limit - c.buf.Len(); remaining > 0 {
+		if len(p) <= remaining {
+			_, _ = c.buf.Write(p)
+		} else {
+			_, _ = c.buf.Write(p[:remaining])
+		}
+	}
+	if c.total > int64(c.buf.Len()) {
+		c.truncated = true
+	}
+	return len(p), nil
+}
+
+func (c *captureBuffer) String() string { return c.buf.String() }
+
+// appendCaptureMetadata appends explicit truncation markers to captured headers
+// so evidence viewers and traffic search never mistake a bounded capture for the
+// complete exchange.
+func appendCaptureMetadata(headers string, capture *captureBuffer) string {
+	if capture == nil || !capture.truncated {
+		return headers
+	}
+	marker := fmt.Sprintf("X-Pwnterm-Capture-Truncated: true\nX-Pwnterm-Captured-Bytes: %d\nX-Pwnterm-Original-Bytes: %d",
+		capture.buf.Len(), capture.total)
+	if strings.TrimSpace(headers) == "" {
+		return marker
+	}
+	return headers + "\n" + marker
+}
 
 // ErrScopeDenied is returned when a target violates the active ScopePolicy.
 var ErrScopeDenied = errors.New("egress scope denied")
@@ -553,9 +598,12 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 		hostPort += ":80"
 	}
 
-	reqBodyBytes, _ := io.ReadAll(io.LimitReader(req.Body, maxCapturedBodyBytes+1))
-	req.Body = io.NopCloser(bytes.NewReader(reqBodyBytes))
-	req.ContentLength = int64(len(reqBodyBytes))
+	// Stream the request body in full to the upstream while capturing only the
+	// first maxCapturedBodyBytes for the traffic store.
+	reqCapture := &captureBuffer{limit: maxCapturedBodyBytes}
+	if req.Body != nil {
+		req.Body = io.NopCloser(io.TeeReader(req.Body, reqCapture))
+	}
 	req.RequestURI = ""
 	req.Header.Del("Proxy-Connection")
 	req.Header.Del("Proxy-Authorization")
@@ -586,14 +634,20 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxCapturedBodyBytes+1))
-	elapsed := time.Since(start).Milliseconds()
-
 	hostOnly, _, splitErr := net.SplitHostPort(hostPort)
 	if splitErr != nil {
 		hostOnly = hostPort
 	}
 	g.ObserveStatus(taskID, hostOnly, resp.StatusCode, policy)
+
+	// Forward the complete response body to the client as a stream, teeing the
+	// first maxCapturedBodyBytes into the traffic capture. Do not rewrite
+	// Content-Length or buffer the whole body: large responses must arrive
+	// intact, and the capture explicitly records when it was truncated.
+	respCapture := &captureBuffer{limit: maxCapturedBodyBytes}
+	resp.Body = io.NopCloser(io.TeeReader(resp.Body, respCapture))
+	_ = resp.Write(clientConn)
+	elapsed := time.Since(start).Milliseconds()
 
 	if g.cfg.TrafficStore != nil && taskID != "" {
 		_, _ = g.cfg.TrafficStore.AddTraffic(g.ctx, platform.Traffic{
@@ -603,19 +657,14 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 			Host:            req.URL.Host,
 			Path:            req.URL.Path,
 			StatusCode:      resp.StatusCode,
-			RequestHeaders:  formatHeader(req.Header),
-			RequestBody:     string(reqBodyBytes),
-			ResponseHeaders: formatHeader(resp.Header),
-			ResponseBody:    string(respBody),
+			RequestHeaders:  appendCaptureMetadata(formatHeader(req.Header), reqCapture),
+			RequestBody:     reqCapture.String(),
+			ResponseHeaders: appendCaptureMetadata(formatHeader(resp.Header), respCapture),
+			ResponseBody:    respCapture.String(),
 			DurationMS:      elapsed,
 			Source:          "egress_proxy",
 		})
 	}
-
-	// Forward complete response back to the client
-	resp.Body = io.NopCloser(bytes.NewReader(respBody))
-	resp.ContentLength = int64(len(respBody))
-	_ = resp.Write(clientConn)
 }
 
 func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
