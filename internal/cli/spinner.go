@@ -24,6 +24,33 @@ type spinner struct {
 	done     chan struct{}
 }
 
+var (
+	spinnerSuspendMu sync.Mutex
+	spinnerSuspended int
+)
+
+// suspendActiveSpinner pauses ALL active stderr spinners until the returned
+// resume function runs. Operator prompts (tool approval, plan approval, API
+// key entry) use it so a 80ms spinner tick cannot overwrite "Proceed? [y/N]".
+func suspendActiveSpinner() func() {
+	spinnerSuspendMu.Lock()
+	spinnerSuspended++
+	spinnerSuspendMu.Unlock()
+	return func() {
+		spinnerSuspendMu.Lock()
+		if spinnerSuspended > 0 {
+			spinnerSuspended--
+		}
+		spinnerSuspendMu.Unlock()
+	}
+}
+
+func spinnerIsSuspended() bool {
+	spinnerSuspendMu.Lock()
+	defer spinnerSuspendMu.Unlock()
+	return spinnerSuspended > 0
+}
+
 func spinnerEnabled() bool {
 	if strings.TrimSpace(os.Getenv("PWNTERM_NO_SPINNER")) != "" {
 		return false
@@ -73,7 +100,9 @@ func startSpinner(out io.Writer, color bool, message string) *spinner {
 		ticker := time.NewTicker(80 * time.Millisecond)
 		defer ticker.Stop()
 		idx := 0
-		fmt.Fprint(out, styled(0, message, 0))
+		if !spinnerIsSuspended() {
+			fmt.Fprint(out, styled(0, message, 0))
+		}
 		for {
 			select {
 			case <-s.stop:
@@ -84,6 +113,9 @@ func startSpinner(out io.Writer, color bool, message string) *spinner {
 				s.mu.Lock()
 				msg := s.message
 				s.mu.Unlock()
+				if spinnerIsSuspended() {
+					continue
+				}
 				fmt.Fprint(out, styled(idx, msg, time.Since(started)))
 			}
 		}

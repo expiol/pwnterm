@@ -24,7 +24,7 @@ func newRuntimeWSTestServer(t *testing.T) (*Server, *platform.Store, context.Can
 	}
 	svc := platform.NewService(store)
 	sched := orchestrator.New(orchestrator.Config{Cwd: t.TempDir(), Platform: svc})
-	srv, err := New(Config{ListenAddr: "127.0.0.1:0", Version: "1.1.5", Platform: svc, Scheduler: sched})
+	srv, err := New(Config{ListenAddr: "127.0.0.1:0", Version: "1.1.6", Platform: svc, Scheduler: sched})
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}

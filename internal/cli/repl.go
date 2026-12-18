@@ -161,7 +161,7 @@ func (a *App) runInteractive(initialPrompt string) error {
 		return a.runInteractiveTUI(initialPrompt)
 	}
 	u := a.newUI(true)
-	u.banner(a)
+	u.bannerAnimated(a)
 	return a.runCookedInteractive(initialPrompt)
 }
 
@@ -394,7 +394,7 @@ func (a *App) submitTurn(prompt string) {
 			if msg.IsError && msg.Subtype != "interrupted" {
 				u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg)))
 			} else if msg.Subtype != "interrupted" {
-				u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage.InputTokens, msg.Usage.OutputTokens)
+				u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage)
 			}
 		}
 	}

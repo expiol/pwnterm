@@ -80,6 +80,7 @@ type tuiSession struct {
 	events            <-chan any
 	queue             []string
 	keys              <-chan keyMsg
+	resizeCh          <-chan os.Signal
 	promptReqs        chan promptRequest
 	proxyAlerts       chan proxyDisconnectAlert
 	remoteInputs      chan remoteInputMsg
@@ -114,7 +115,7 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 	oldState, err := term.MakeRaw(fd)
 	if err != nil {
 		u := a.newUI(true)
-		u.banner(a)
+		u.bannerAnimated(a)
 		return a.runCookedInteractive(initialPrompt)
 	}
 	defer func() { _ = term.Restore(fd, oldState) }()
@@ -147,7 +148,7 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 	u.out = out
 	u.err = errOut
 	u.color = colorEnabled(os.Stdout)
-	u.banner(a)
+	u.bannerAnimated(a)
 	s := &tuiSession{
 		app:         a,
 		u:           u,
@@ -166,6 +167,8 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 		color:       u.color,
 	}
 
+	resizeCh, stopResize := notifyResizeSignal()
+	defer stopResize()
 	keyCh := make(chan keyMsg, 32)
 	done := make(chan struct{})
 	defer close(done)
@@ -184,6 +187,7 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 		}
 	}()
 
+	s.resizeCh = resizeCh
 	return s.run(keyCh, initialPrompt)
 }
 
@@ -453,6 +457,9 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			s.handleEvent(event)
 			s.app.mirrorEngineEventToLive(event, &s.liveStreamID, &s.liveThinkID, &s.liveStreamed)
 			s.render()
+		case <-s.resizeCh:
+			s.handleTerminalResize()
+			continue
 		case <-s.app.ctx.Done():
 			s.shutdown()
 			return nil
@@ -946,8 +953,14 @@ func (s *tuiSession) handleEvent(event any) {
 				s.printAbove(func() { s.u.toolCard(data, false) })
 			}
 		case "system":
-			s.flushActiveStream()
 			ev := sdkSystemMap(msg.Message)
+			if ev["subtype"] == "usage" {
+				if usage, ok := usageFromSystemEvent(ev); ok {
+					s.ed.setUsage(usage)
+				}
+				return
+			}
+			s.flushActiveStream()
 			if ev["subtype"] == "interrupted" {
 				s.interruptedNotice = true
 			}
@@ -955,23 +968,22 @@ func (s *tuiSession) handleEvent(event any) {
 		}
 	case query.ResultMessage:
 		s.flushActiveStream()
+		s.ed.setUsage(msg.Usage)
 		s.ed.liveStreamLine = ""
 		if msg.IsError && msg.Subtype != "interrupted" {
 			s.printAbove(func() { s.u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg))) })
 		} else if msg.Subtype != "interrupted" {
 			s.printAbove(func() {
-				s.u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage.InputTokens, msg.Usage.OutputTokens)
+				s.u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage)
 			})
 		}
 	}
 }
 
-func (s *tuiSession) refreshTermSize() {
-	if s.ttyFd <= 0 {
-		return
-	}
-	pw, ph, err := term.GetSize(s.ttyFd)
-	if err != nil || pw <= 0 || ph <= 0 {
+// applyTermSize updates the mirror/editor geometry. It is separate from the
+// ioctl read so resize behaviour is testable without a PTY.
+func (s *tuiSession) applyTermSize(pw, ph int) {
+	if pw <= 0 || ph <= 0 {
 		return
 	}
 	if s.mirror != nil {
@@ -991,6 +1003,27 @@ func (s *tuiSession) refreshTermSize() {
 			s.ed.prompt = s.app.composerPrompt(bw)
 		}
 	}
+}
+
+func (s *tuiSession) refreshTermSize() {
+	if s.ttyFd <= 0 {
+		return
+	}
+	pw, ph, err := term.GetSize(s.ttyFd)
+	if err != nil || pw <= 0 || ph <= 0 {
+		return
+	}
+	s.applyTermSize(pw, ph)
+}
+
+// handleTerminalResize clears the old composer before reflowing to the new
+// width, then repaints using the updated geometry.
+func (s *tuiSession) handleTerminalResize() {
+	if s.ed != nil {
+		s.ed.clearForOutput()
+	}
+	s.refreshTermSize()
+	s.render()
 }
 
 func (s *tuiSession) syncMouseTracking() {

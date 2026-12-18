@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,18 @@ func TestSlashPaletteTopLevelAndArgumentOptions(t *testing.T) {
 	}
 	if !foundModel {
 		t.Fatal("top-level palette missing /model")
+	}
+	for _, want := range []string{"/context", "/goal", "/finding", "/copy", "/prompt", "/mode", "/stats"} {
+		found := false
+		for _, item := range top {
+			if item.Label == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("top-level palette missing %s: %+v", want, top)
+		}
 	}
 	filtered := app.slashMenu("/pro")
 	for _, item := range filtered {
@@ -299,7 +312,8 @@ func TestLineEditorRendersInlineSlashPalette(t *testing.T) {
 	}
 	ed.render()
 	out := buf.String()
-	for _, want := range []string{"/model", "/proxy", "connect or switch model", "❯ ", "↑↓ select", "Tab complete", "1/15"} {
+	menuCount := len(app.slashMenu("/"))
+	for _, want := range []string{"/model", "/proxy", "connect or switch model", "❯ ", "↑↓ select", "Tab complete", fmt.Sprintf("1/%d", menuCount)} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("palette render missing %q:\n%q", want, out)
 		}

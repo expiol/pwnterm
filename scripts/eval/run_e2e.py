@@ -12,7 +12,7 @@ Examples:
 
   # Real-provider eval; requires an existing PwnTerm config or API key source
   python3 scripts/eval/run_e2e.py --binary ./pwnterm --config ~/.pwnterm/config.json \
-      --scenarios all --label v1.1.5 --out /tmp/pwnterm-eval-1.1.5.json
+      --scenarios all --label v1.1.6 --out /tmp/pwnterm-eval-1.1.6.json
 """
 
 from __future__ import annotations
@@ -132,7 +132,18 @@ def _extract_metrics(events, stdout: str, stderr: str, exit_code: int, wall_ms: 
                 "token_scales": [r.get("token_scale") for r in reqs],
                 "response_context_tokens": [r.get("context_tokens") for r in resps],
                 "response_prompt_tokens": [r.get("prompt_tokens") for r in resps],
+                "response_cache_read_tokens": [r.get("cache_read_input_tokens") for r in resps],
+                "response_cache_hit_rates": [
+                    round((r.get("cache_read_input_tokens") or 0) * 100.0 / r["prompt_tokens"], 1)
+                    if r.get("prompt_tokens") else 0.0
+                    for r in resps
+                ],
             }
+    prompt_tokens = _usage_metric(usage, "prompt_tokens", "PromptTokens")
+    cache_read_tokens = _usage_metric(usage, "cache_read_input_tokens", "CacheReadInputTokens")
+    cache_write_tokens = _usage_metric(usage, "cache_creation_input_tokens", "CacheCreationInputTokens")
+    uncached_input_tokens = max(0, prompt_tokens - cache_read_tokens - cache_write_tokens)
+    cache_hit_rate = round(cache_read_tokens * 100.0 / prompt_tokens, 1) if prompt_tokens else 0.0
     return {
         "exit_code": exit_code,
         "subtype": result.get("subtype"),
@@ -141,11 +152,13 @@ def _extract_metrics(events, stdout: str, stderr: str, exit_code: int, wall_ms: 
         "duration_ms": result.get("duration_ms"),
         "duration_api_ms": result.get("duration_api_ms"),
         "num_turns": result.get("num_turns"),
-        "prompt_tokens": _usage_metric(usage, "prompt_tokens", "PromptTokens"),
+        "prompt_tokens": prompt_tokens,
+        "uncached_input_tokens": uncached_input_tokens,
+        "cache_hit_rate": cache_hit_rate,
         "input_tokens": _usage_metric(usage, "input_tokens", "InputTokens"),
         "output_tokens": _usage_metric(usage, "output_tokens", "OutputTokens"),
-        "cache_read_input_tokens": _usage_metric(usage, "cache_read_input_tokens", "CacheReadInputTokens"),
-        "cache_creation_input_tokens": _usage_metric(usage, "cache_creation_input_tokens", "CacheCreationInputTokens"),
+        "cache_read_input_tokens": cache_read_tokens,
+        "cache_creation_input_tokens": cache_write_tokens,
         "total_cost_usd": result.get("total_cost_usd"),
         "tool_results": tool_results,
         "assistant_text": "".join(assistant_text).strip(),
@@ -461,7 +474,7 @@ SCENARIO_FUNCS = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--binary", default="./pwnterm", help="PwnTerm binary to evaluate")
-    parser.add_argument("--label", default="", help="label recorded in results, e.g. v1.1.5")
+    parser.add_argument("--label", default="", help="label recorded in results, e.g. v1.1.6")
     parser.add_argument("--config", default="~/.pwnterm/config.json", help="PwnTerm config to copy into a temp home (real scenarios only)")
     parser.add_argument("--scenarios", default="footprint", help="comma-separated: " + ",".join(SCENARIOS) + ", or all")
     parser.add_argument("--out", default="", help="optional path for the JSON result")
