@@ -3,11 +3,14 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	goruntime "runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/prompt"
 	"github.com/expiol/pwnterm/internal/query"
@@ -143,11 +146,21 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	return result, err
 }
 
+// maxTurnsForSubAgent bounds delegated runs. A global MaxTurns of 0 means
+// "unlimited" for the interactive main loop, but letting a sub-agent run
+// unbounded turns in the background can consume unlimited budget; default to
+// constants.DefaultSubAgentMaxTurns unless the operator configured a positive
+// cap (or PWNTERM_SUBAGENT_MAX_TURNS).
 func (a *App) maxTurnsForSubAgent() int {
-	if a.settings == nil {
-		return 0
+	if raw := strings.TrimSpace(os.Getenv("PWNTERM_SUBAGENT_MAX_TURNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
 	}
-	return a.settings.MaxTurns
+	if a.settings != nil && a.settings.MaxTurns > 0 {
+		return a.settings.MaxTurns
+	}
+	return constants.DefaultSubAgentMaxTurns
 }
 
 func (a *App) finishAgentRun(runID, result string, runErr error, ctx context.Context) {

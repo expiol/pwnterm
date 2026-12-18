@@ -54,6 +54,7 @@ func (c *Client) readWSLoop(conn *websocket.Conn) {
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
+			c.markDisconnected(fmt.Sprintf("mcp websocket closed: %v", err))
 			return
 		}
 		c.dispatchMessage(data)

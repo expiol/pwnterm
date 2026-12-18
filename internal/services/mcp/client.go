@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -35,6 +36,16 @@ type Client struct {
 	stdin  io.WriteCloser
 	stdout io.Reader
 	stderr io.Reader
+	// done is closed when the stdio process exits (cmd.Wait returned). The
+	// process lifetime is intentionally independent of the handshake context.
+	done    chan struct{}
+	exitErr error
+	// processDead is true once the stdio process/stream is known to have exited.
+	processDead bool
+	// exitHandler is invoked once when a connected transport dies unexpectedly
+	// (not on an explicit Disconnect), so the manager can mark the connection
+	// failed and drop stale tools.
+	exitHandler func(error)
 
 	// websocket transport
 	wsConn *websocket.Conn
@@ -74,6 +85,12 @@ func NewClient(name string, config McpServerConfig) *Client {
 func (c *Client) Connect(ctx context.Context) error {
 	c.mu.Lock()
 	already := c.connected
+	if !already {
+		// Allow a fresh connect after an earlier Disconnect/exit.
+		c.closed = false
+		c.processDead = false
+		c.exitErr = nil
+	}
 	c.mu.Unlock()
 	if already {
 		return nil
@@ -101,8 +118,12 @@ func (c *Client) Connect(ctx context.Context) error {
 
 // connectStdio connects to a stdio-based MCP server.
 func (c *Client) connectStdio(ctx context.Context, cfg *McpStdioServerConfig) error {
-	// Create command
-	cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
+	// Create command. Do NOT use exec.CommandContext(ctx): ctx is only the
+	// handshake/build timeout. A stdio MCP server must stay alive for the whole
+	// session after the handshake context is canceled (previously every server
+	// was killed 15s after startup when App canceled the connect context).
+	cmd := exec.Command(cfg.Command, cfg.Args...)
+	configureMCPProcessGroup(cmd)
 
 	// Set environment
 	cmd.Env = os.Environ()
@@ -134,56 +155,164 @@ func (c *Client) connectStdio(ctx context.Context, cfg *McpStdioServerConfig) er
 		return fmt.Errorf("failed to start command: %w", err)
 	}
 
+	done := make(chan struct{})
+	c.mu.Lock()
 	c.cmd = cmd
 	c.stdin = stdin
 	c.stdout = stdout
 	c.stderr = stderr
+	c.done = done
+	c.exitErr = nil
+	c.processDead = false
+	c.mu.Unlock()
+
+	// Monitor process exit independently of the handshake context.
+	go func() {
+		waitErr := cmd.Wait()
+		c.mu.Lock()
+		c.exitErr = waitErr
+		c.mu.Unlock()
+		close(done)
+		reason := "mcp stdio process exited"
+		if waitErr != nil {
+			reason = fmt.Sprintf("mcp stdio process exited: %v", waitErr)
+		}
+		c.markDisconnected(reason)
+	}()
 
 	// Start reading responses
 	go c.readResponses()
 	go c.readStderr()
 
-	// Initialize connection
+	// Initialize connection (ctx only bounds the handshake calls).
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Disconnect()
 		return err
 	}
 
+	c.mu.Lock()
+	if c.processDead {
+		err := c.exitErr
+		c.mu.Unlock()
+		_ = c.Disconnect()
+		if err != nil {
+			return fmt.Errorf("mcp stdio server exited during handshake: %w", err)
+		}
+		return fmt.Errorf("mcp stdio server exited during handshake")
+	}
 	c.connected = true
+	c.mu.Unlock()
 	return nil
 }
 
-// Disconnect disconnects from the MCP server.
+// Disconnect disconnects from the MCP server. It tears down whichever transport
+// was started, even if the handshake never completed (previously a failed
+// handshake left the process running), and waits briefly for the stdio process
+// to exit so no child is leaked.
 func (c *Client) Disconnect() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// Mark closed first so any in-flight or racing Call fails fast with a clear
-	// "disconnected" error instead of writing to a transport we are tearing down.
 	c.closed = true
-
-	if !c.connected {
-		return nil
-	}
-
-	// Close stdin
-	if c.stdin != nil {
-		_ = c.stdin.Close()
-	}
-
-	// Kill process
-	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
-		_ = c.cmd.Wait()
-	}
-
-	// Close websocket
-	if c.wsConn != nil {
-		_ = c.wsConn.Close()
-	}
-
+	cmd := c.cmd
+	stdin := c.stdin
+	done := c.done
+	ws := c.wsConn
+	httpT := c.httpTransport
 	c.connected = false
+	c.mu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		killMCPProcessTree(cmd)
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}
+	if ws != nil {
+		_ = ws.Close()
+	}
+	c.mu.Lock()
+	c.wsConn = nil
+	c.httpTransport = nil
+	c.cmd = nil
+	c.stdin = nil
+	c.stdout = nil
+	c.stderr = nil
+	c.done = nil
+	handlers := c.handlers
+	c.handlers = make(map[int64]chan *Response)
+	c.mu.Unlock()
+	_ = httpT
+	for _, ch := range handlers {
+		select {
+		case ch <- &Response{Error: &RPCError{Code: -32000, Message: "mcp client disconnected"}}:
+		default:
+		}
+	}
 	return nil
+}
+
+// SetExitHandler registers a callback invoked once when a connected transport
+// exits unexpectedly. Explicit Disconnect calls do not invoke it.
+func (c *Client) SetExitHandler(handler func(error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.exitHandler = handler
+}
+
+// TransportDead reports whether the underlying transport (process/stream) is
+// known to be dead/disconnected, so callers can fail fast or reconnect.
+func (c *Client) TransportDead() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.processDead {
+		return true
+	}
+	return c.cmd == nil && c.wsConn == nil && c.httpTransport == nil
+}
+
+// markDisconnected marks the transport dead, fails in-flight calls and notifies
+// the exit handler once if it was previously connected and not explicitly
+// closed. It is safe to call from both the process waiter and reader loops.
+func (c *Client) markDisconnected(reason string) {
+	c.mu.Lock()
+	wasConnected := c.connected
+	closed := c.closed
+	c.connected = false
+	c.processDead = true
+	handlers := c.handlers
+	c.handlers = make(map[int64]chan *Response)
+	handler := c.exitHandler
+	c.mu.Unlock()
+
+	for _, ch := range handlers {
+		select {
+		case ch <- &Response{Error: &RPCError{Code: -32000, Message: reason}}:
+		default:
+		}
+	}
+	if wasConnected && !closed && handler != nil {
+		handler(errors.New(reason))
+	}
+}
+
+// failPending resolves all in-flight calls with an error (used when the reader
+// loop ends before cmd.Wait reports exit, or a write fails).
+func (c *Client) failPending(reason string) {
+	c.mu.Lock()
+	handlers := c.handlers
+	c.handlers = make(map[int64]chan *Response)
+	c.mu.Unlock()
+	for _, ch := range handlers {
+		select {
+		case ch <- &Response{Error: &RPCError{Code: -32000, Message: reason}}:
+		default:
+		}
+	}
 }
 
 // =============================================================================
@@ -244,7 +373,7 @@ func (c *Client) Call(ctx context.Context, method string, params any) (any, erro
 	}
 
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || c.processDead {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("mcp client %q is disconnected", c.name)
 	}
@@ -287,6 +416,10 @@ func (c *Client) Call(ctx context.Context, method string, params any) (any, erro
 
 	// Send request
 	if err := c.sendRequest(req); err != nil {
+		c.failPending(fmt.Sprintf("mcp write failed: %v", err))
+		if c.httpTransport == nil && c.wsConn != nil {
+			c.markDisconnected(fmt.Sprintf("mcp write failed: %v", err))
+		}
 		return nil, err
 	}
 
@@ -387,6 +520,20 @@ func (c *Client) readResponses() {
 	scanner.Buffer(make([]byte, 0, 64*1024), maxMCPLineBytes)
 	for scanner.Scan() {
 		c.dispatchMessage(scanner.Bytes())
+	}
+	// The stdout stream closed. Fail in-flight calls immediately; for stdio the
+	// process waiter reports the authoritative exit (and notifies the manager),
+	// while other streaming transports notify here.
+	reason := "mcp response stream closed"
+	if err := scanner.Err(); err != nil {
+		reason = fmt.Sprintf("mcp response stream error: %v", err)
+	}
+	c.failPending(reason)
+	c.mu.Lock()
+	isStdio := c.cmd != nil
+	c.mu.Unlock()
+	if !isStdio {
+		c.markDisconnected(reason)
 	}
 }
 

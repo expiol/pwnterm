@@ -99,18 +99,15 @@ var AsyncAgentAllowedTools = map[string]bool{
 	ToolCronList:      true,
 	ToolTaskGet:       true,
 	ToolTaskList:      true,
-	ToolTaskKill:      true,
 	// Engagement workspace tools (bound to the parent session).
 	"report_finding":       true,
 	"insert_assets":        true,
 	"list_findings":        true,
 	"list_assets":          true,
 	"record_fact":          true,
-	"goal_met":             true,
 	"record_retest":        true,
 	"list_untested_assets": true,
 	"http_request":         true,
-	"add_task_scope":       true,
 	// Unified tool catalog for AI-assisted adapter selection.
 	"tool_catalog": true,
 	// v4 Security Workbench & Persistent Session tools.
@@ -149,6 +146,12 @@ const (
 	// matching Claude Code's background Bash limits.
 	DefaultBackgroundTimeoutMs = 1800000 // 30 minutes
 	MaxBackgroundTimeoutMs     = 7200000 // 2 hours
+
+	// Background sub-agent limits (concurrency, wall-clock timeout, turns).
+	DefaultBackgroundAgentTimeoutMs     = 1800000 // 30 minutes
+	MaxBackgroundAgentTimeoutMs         = 7200000 // 2 hours
+	DefaultBackgroundAgentMaxConcurrent = 4
+	DefaultSubAgentMaxTurns             = 50
 
 	// Maximum wait for TaskGet's wait_ms (10 minutes), matching Claude Code
 	// TaskOutput / Grok get_task_output wait semantics.

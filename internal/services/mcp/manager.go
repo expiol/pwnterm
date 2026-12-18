@@ -157,6 +157,9 @@ func (m *ConnectionManager) Connect(ctx context.Context, name string) error {
 	if hook != nil {
 		client.SetEnvHook(hook)
 	}
+	client.SetExitHandler(func(err error) {
+		m.handleClientExit(name, client, err)
+	})
 
 	if err := client.Connect(ctx); err != nil {
 		m.mu.Lock()
@@ -174,10 +177,31 @@ func (m *ConnectionManager) Connect(ctx context.Context, name string) error {
 	tools, err := client.ListTools(ctx)
 	if err != nil {
 		_ = client.Disconnect()
+		m.mu.Lock()
+		m.connections[name] = &MCPServerConnection{
+			Name:   name,
+			Type:   ServerConnectionFailed,
+			Config: conn.Config,
+			Error:  fmt.Sprintf("failed to list tools: %v", err),
+		}
+		m.mu.Unlock()
 		return fmt.Errorf("failed to list tools: %w", err)
 	}
 
 	m.mu.Lock()
+	// The server may have crashed between initialize and tools/list; never
+	// publish a dead client as connected.
+	if client.TransportDead() {
+		m.connections[name] = &MCPServerConnection{
+			Name:   name,
+			Type:   ServerConnectionFailed,
+			Config: conn.Config,
+			Error:  "MCP server exited during handshake",
+		}
+		m.mu.Unlock()
+		_ = client.Disconnect()
+		return fmt.Errorf("MCP server %q exited during handshake", name)
+	}
 	m.clients[name] = client
 
 	// Register tools with the mcp__<server>__<tool> prefix.
@@ -199,46 +223,75 @@ func (m *ConnectionManager) Connect(ctx context.Context, name string) error {
 	return nil
 }
 
-// Disconnect disconnects from a specific MCP server
-func (m *ConnectionManager) Disconnect(name string) error {
+// handleClientExit updates manager state when a connected MCP transport exits
+// unexpectedly: the connection becomes failed and its tools are removed so the
+// model no longer sees stale tools and status never claims "connected" for a
+// dead process.
+func (m *ConnectionManager) handleClientExit(name string, client *Client, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	client, ok := m.clients[name]
-	if !ok {
-		return nil
+	if m.clients[name] != client {
+		return
 	}
-
-	if err := client.Disconnect(); err != nil {
-		return err
-	}
-
 	delete(m.clients, name)
-
 	if conn, ok := m.connections[name]; ok {
-		conn.Type = "disabled"
+		conn.Type = ServerConnectionFailed
+		if err != nil {
+			conn.Error = err.Error()
+		} else {
+			conn.Error = "MCP transport closed unexpectedly"
+		}
 	}
-
-	// Remove tools
 	for toolName, tool := range m.tools {
-		if tool.IsMCP && utils.Contains([]string{name}, extractServerFromToolName(toolName)) {
+		if tool.IsMCP && extractServerFromToolName(toolName) == name {
 			delete(m.tools, toolName)
 		}
 	}
+}
 
-	return nil
+// Disconnect disconnects from a specific MCP server. The client teardown runs
+// outside the manager lock so a slow process wait never blocks status reads or
+// other server disconnects.
+func (m *ConnectionManager) Disconnect(name string) error {
+	m.mu.Lock()
+	client, ok := m.clients[name]
+	if !ok {
+		m.mu.Unlock()
+		return nil
+	}
+	delete(m.clients, name)
+	if conn, ok := m.connections[name]; ok {
+		conn.Type = ServerConnectionDisabled
+		conn.Error = ""
+	}
+	for toolName, tool := range m.tools {
+		if tool.IsMCP && extractServerFromToolName(toolName) == name {
+			delete(m.tools, toolName)
+		}
+	}
+	m.mu.Unlock()
+	return client.Disconnect()
 }
 
 // DisconnectAll disconnects from all MCP servers
 func (m *ConnectionManager) DisconnectAll() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	clients := make([]*Client, 0, len(m.clients))
 	for _, client := range m.clients {
-		_ = client.Disconnect()
+		clients = append(clients, client)
 	}
 	m.clients = make(map[string]*Client)
 	m.tools = make(map[string]SerializedTool)
+	for _, conn := range m.connections {
+		if conn.Type == ServerConnectionConnected {
+			conn.Type = ServerConnectionDisabled
+			conn.Error = ""
+		}
+	}
+	m.mu.Unlock()
+	for _, client := range clients {
+		_ = client.Disconnect()
+	}
 }
 
 // GetClient returns the client for a server
@@ -254,9 +307,15 @@ func (m *ConnectionManager) GetConnections() map[string]*MCPServerConnection {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	result := make(map[string]*MCPServerConnection)
+	result := make(map[string]*MCPServerConnection, len(m.connections))
 	for k, v := range m.connections {
-		result[k] = v
+		if v == nil {
+			continue
+		}
+		// Return snapshots so callers (CLI status/UI) cannot race with the exit
+		// handler mutating connection state under the manager lock.
+		copy := *v
+		result[k] = &copy
 	}
 	return result
 }
@@ -273,25 +332,53 @@ func (m *ConnectionManager) GetTools() []SerializedTool {
 	return result
 }
 
-// CallTool calls an MCP tool
+// CallTool calls an MCP tool. If the stdio server process exited (crash or an
+// external kill), it reconnects once and retries rather than surfacing a broken
+// pipe while the manager still looks connected.
 func (m *ConnectionManager) CallTool(ctx context.Context, toolName string, args map[string]any) (any, error) {
 	serverName := extractServerFromToolName(toolName)
 	if serverName == "" {
 		return nil, fmt.Errorf("invalid MCP tool name: %s", toolName)
 	}
 
-	m.mu.RLock()
-	client, ok := m.clients[serverName]
-	originalName := ""
-	if tool, ok := m.tools[toolName]; ok {
-		originalName = tool.OriginalToolName
+	lookup := func() (*Client, string, bool) {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		client, ok := m.clients[serverName]
+		originalName := ""
+		if tool, exists := m.tools[toolName]; exists {
+			originalName = tool.OriginalToolName
+		}
+		return client, originalName, ok
 	}
-	m.mu.RUnlock()
 
+	client, originalName, ok := lookup()
+	if !ok || client.TransportDead() {
+		if err := m.Connect(ctx, serverName); err != nil {
+			return nil, fmt.Errorf("MCP server %q is not connected and reconnect failed: %w", serverName, err)
+		}
+		client, originalName, ok = lookup()
+		if !ok {
+			return nil, fmt.Errorf("MCP server not connected: %s", serverName)
+		}
+	}
+
+	out, err := client.CallTool(ctx, originalName, args)
+	if err == nil {
+		return out, nil
+	}
+	// Only retry when the transport actually died; tool-level errors and context
+	// cancellation must be returned unchanged.
+	if ctx.Err() != nil || !client.TransportDead() {
+		return nil, err
+	}
+	if rerr := m.Connect(ctx, serverName); rerr != nil {
+		return nil, fmt.Errorf("MCP tool %s failed (%w) and reconnect failed: %w", toolName, err, rerr)
+	}
+	client, originalName, ok = lookup()
 	if !ok {
-		return nil, fmt.Errorf("MCP server not connected: %s", serverName)
+		return nil, err
 	}
-
 	return client.CallTool(ctx, originalName, args)
 }
 
