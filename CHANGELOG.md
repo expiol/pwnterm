@@ -8,8 +8,15 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12
+
+### Added
+
+- **Matched-harness security lab and comparison runner** — `scripts/eval/kestrel_lab.py` is a deterministic, disposable authorization-audit lab (BOLA, unauthenticated backup exposure, working admin controls, request telemetry and an out-of-scope trap). `scripts/eval/compare_agents.py` gives PwnTerm, Pi, Claude Code and Codex the same DeepSeek-model task, isolates each harness's config/working directory, correlates claimed findings with server-observed requests, and reports pass/100-point score, coverage, wall time and token usage. DSH is measured as a fresh harness subagent. Offline fixture/scoring tests run in CI (`make eval-lab`); [`docs/EVAL-2.2.md`](docs/EVAL-2.2.md) records the two-trial comparison and the public CVE-Bench/Cybench/CyberGym/AutoPenBench follow-up options. The fixtures and tokens are synthetic and lab-only.
+
 ### Fixed
 
+- **Preflight relay denials now appear in Relay Audit** — an `http_request` blocked by active RoE before reaching the Fleet stream creates a `denied` relay audit row with canonical source/via runtime IDs, target host, RoE hash and reason. Previously the policy decision was recorded but the Fleet Relay Audit panel omitted these denied cross-node attempts. Covered by a `canUseTool` + in-process drone regression test.
 - **Fleet SSH nodes no longer drop offline after enrollment** — the SSH drone supervisor now lives for the server lifetime instead of inheriting the enrollment tool/HTTP request context, and `pwnterm node add` no longer panics from its `-p` shorthand colliding with the root `--print` flag. The CLI's `--no-upload` opt-out is preserved by the API handler's default-on upload behavior.
 - **Split-Pin now shows work running on each remote node** — Fleet-pinned `Agent` runs retain their canonical target runtime attribution, and each split pane merges the agent steps attributed to its node instead of showing “Waiting for execution…” while work streams elsewhere.
 - **Workspace provenance stores canonical runtime IDs** — explicit aliases such as `node="@recon-box"` passed to `insert_assets`, `report_finding`, or `record_evidence` are resolved to the runtime ID so node filters and provenance joins keep working.
