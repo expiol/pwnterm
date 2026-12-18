@@ -89,10 +89,18 @@ func HasCachedWebBundle(version string) (string, bool) {
 	if info, err := os.Stat(filepath.Join(dir, "index.html")); err == nil && !info.IsDir() && info.Size() > 0 {
 		return dir, true
 	}
-	// Also check ~/.pwnterm/web/current fallback (e.g. uploaded via cloud auto-deploy)
+	// Check ~/.pwnterm/web/current only when its recorded bundle version matches
+	// the requested version (or when version is unset/"latest"), so an older
+	// uploaded bundle never masks a newer release version.
 	curDir := filepath.Join(storage.Current().Home, "web", "current")
 	if info, err := os.Stat(filepath.Join(curDir, "index.html")); err == nil && !info.IsDir() && info.Size() > 0 {
-		return curDir, true
+		wantTag := sanitizeVersionTag(version)
+		if wantTag == "latest" {
+			return curDir, true
+		}
+		if meta, ok := ReadWebBundleMetadata(curDir); ok && sanitizeVersionTag(meta.Version) == wantTag {
+			return curDir, true
+		}
 	}
 	return dir, false
 }

@@ -67,16 +67,20 @@ type CLISnapshot struct {
 
 // LiveCLIEvent streams incremental terminal deltas over WebSocket to Web & Cloud Hub viewers.
 type LiveCLIEvent struct {
-	Kind      string                 `json:"kind"` // cli_snapshot | cli_entry_upsert | cli_delta | cli_approval_prompt | cli_approval_resolved | cli_status
-	RuntimeID string                 `json:"runtimeId"`
-	Entry     *LiveTurnEntry         `json:"entry,omitempty"`
-	EntryID   string                 `json:"entryId,omitempty"`
-	Field     string                 `json:"field,omitempty"` // text | thinking
-	Delta     string                 `json:"delta,omitempty"`
-	Approval  *PendingApprovalPrompt `json:"approval,omitempty"`
-	AgentRun  *types.AgentRun        `json:"agentRun,omitempty"`
-	Snapshot  *CLISnapshot           `json:"snapshot,omitempty"`
-	Timestamp time.Time              `json:"timestamp"`
+	Kind        string                 `json:"kind"` // cli_snapshot | cli_entry_upsert | cli_delta | cli_approval_prompt | cli_approval_resolved | cli_status
+	RuntimeID   string                 `json:"runtimeId"`
+	Entry       *LiveTurnEntry         `json:"entry,omitempty"`
+	EntryID     string                 `json:"entryId,omitempty"`
+	Field       string                 `json:"field,omitempty"` // text | thinking
+	Delta       string                 `json:"delta,omitempty"`
+	TaskID      string                 `json:"taskId,omitempty"`
+	IssueKey    string                 `json:"issueKey,omitempty"`
+	Busy        *bool                  `json:"busy,omitempty"`
+	QueuedCount int                    `json:"queuedCount,omitempty"`
+	Approval    *PendingApprovalPrompt `json:"approval,omitempty"`
+	AgentRun    *types.AgentRun        `json:"agentRun,omitempty"`
+	Snapshot    *CLISnapshot           `json:"snapshot,omitempty"`
+	Timestamp   time.Time              `json:"timestamp"`
 }
 
 // LiveCLIController lets local `/remote` or a remote `pwnterm hub` drive and observe
@@ -164,7 +168,8 @@ func (b *LiveTranscriptBuffer) SetBusy(busy bool, queued int) {
 	b.queuedCount = queued
 	rtID := b.runtimeID
 	b.mu.Unlock()
-	b.emit(LiveCLIEvent{Kind: "cli_status", RuntimeID: rtID})
+	busyCopy := busy
+	b.emit(LiveCLIEvent{Kind: "cli_status", RuntimeID: rtID, Busy: &busyCopy, QueuedCount: queued})
 }
 
 func (b *LiveTranscriptBuffer) UpsertEntry(entry LiveTurnEntry) {
@@ -227,6 +232,8 @@ func (b *LiveTranscriptBuffer) AppendDelta(entryID, kind, field, delta, taskID, 
 		EntryID:   entryID,
 		Field:     field,
 		Delta:     delta,
+		TaskID:    taskID,
+		IssueKey:  issueKey,
 		Timestamp: now,
 	})
 }

@@ -105,7 +105,8 @@ func (m *markdownStream) TakeCommitted() string {
 }
 
 // PendingPreview returns a single-line styled preview of the active unfinished
-// line so operators see tokens appear word-by-word before '\n' arrives.
+// line so operators see tokens appear word-by-word with live Markdown styling
+// (headings, bullets, code spans, bold, diff colors) before '\n' arrives.
 func (m *markdownStream) PendingPreview(maxCols int) string {
 	raw := m.pending.String()
 	if strings.TrimSpace(raw) == "" {
@@ -114,29 +115,89 @@ func (m *markdownStream) PendingPreview(maxCols int) string {
 	if maxCols < 16 {
 		maxCols = 16
 	}
-	trimmed := strings.ReplaceAll(raw, "\t", "  ")
-	if displayWidth(trimmed) > maxCols {
-		// Show the active tail of very long lines so the streaming cursor stays visible.
-		runes := []rune(trimmed)
+	expanded := strings.ReplaceAll(raw, "\t", "  ")
+	trimmed := strings.TrimSpace(expanded)
+
+	clipTail := func(plain string, budget int) string {
+		if budget < 4 {
+			budget = 4
+		}
+		if displayWidth(plain) <= budget {
+			return plain
+		}
+		runes := []rune(plain)
 		w := 0
 		start := len(runes)
 		for start > 0 {
 			rw := runeCellWidth(runes[start-1])
-			if w+rw > maxCols-1 {
+			if w+rw > budget-1 {
 				break
 			}
 			w += rw
 			start--
 		}
-		trimmed = "…" + string(runes[start:])
+		return "…" + string(runes[start:])
 	}
+
 	if !m.color || m.u == nil {
-		return trimmed
+		return clipTail(expanded, maxCols)
 	}
 	if m.inFence {
-		return m.u.gray("│ ") + m.u.cyan(trimmed)
+		body := clipTail(expanded, maxCols-3)
+		if m.diffFence {
+			return m.u.gray("│ ") + colorDiffLine(m.u, body)
+		}
+		return m.u.gray("│ ") + m.u.cyan(body)
 	}
-	return m.u.cyan(trimmed)
+
+	// Live block-prefix styling matching formatMarkdownLine so streaming lines
+	// never jump visually when '\n' commits them to scrollback.
+	if strings.HasPrefix(trimmed, "```") {
+		badge := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+		if badge == "" {
+			badge = "code"
+		}
+		return m.u.gray("╭─ ") + m.u.bold(m.u.magenta(clipTail(badge, maxCols-4)))
+	}
+	if strings.HasPrefix(trimmed, "#") {
+		level := 0
+		for level < len(trimmed) && trimmed[level] == '#' {
+			level++
+		}
+		if level <= 6 && len(trimmed) > level && trimmed[level] == ' ' {
+			body := clipTail(strings.TrimSpace(trimmed[level+1:]), maxCols-3)
+			styled := m.u.renderInlineMarkdown(body)
+			switch level {
+			case 1:
+				return m.u.cyan("▌") + " " + m.u.bold(m.u.cyan(styled))
+			case 2:
+				return m.u.cyan("▎") + " " + m.u.bold(m.u.cyan(styled))
+			case 3:
+				return m.u.magenta("▸") + " " + m.u.bold(styled)
+			default:
+				return "  " + m.u.bold(styled)
+			}
+		}
+	}
+	if strings.HasPrefix(trimmed, "> ") || trimmed == ">" {
+		body := clipTail(strings.TrimSpace(strings.TrimPrefix(trimmed, ">")), maxCols-5)
+		return "  " + m.u.cyan("┃") + " " + m.u.gray(m.u.renderInlineMarkdown(body))
+	}
+	indentLen := len(expanded) - len(strings.TrimLeft(expanded, " "))
+	indent := strings.Repeat(" ", min(indentLen, 8))
+	switch {
+	case strings.HasPrefix(trimmed, "- [x] "), strings.HasPrefix(trimmed, "- [X] "):
+		body := clipTail(trimmed[6:], maxCols-len(indent)-5)
+		return indent + "  " + m.u.green("✓") + " " + m.u.renderInlineMarkdown(body)
+	case strings.HasPrefix(trimmed, "- [ ] "):
+		body := clipTail(trimmed[6:], maxCols-len(indent)-5)
+		return indent + "  " + m.u.gray("☐") + " " + m.u.renderInlineMarkdown(body)
+	case strings.HasPrefix(trimmed, "- "), strings.HasPrefix(trimmed, "* "):
+		body := clipTail(trimmed[2:], maxCols-len(indent)-5)
+		return indent + "  " + m.u.cyan("•") + " " + m.u.renderInlineMarkdown(body)
+	default:
+		return m.u.renderInlineMarkdown(clipTail(expanded, maxCols))
+	}
 }
 
 // Flush finalizes any trailing partial line, open Markdown table, or unclosed

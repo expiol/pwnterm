@@ -4,9 +4,11 @@ import {
   AuthError,
   exchangeHashTokenIfPresent,
   getApiBase,
+  getCsrfToken,
   getSavedHubUrl,
   resetTransientApiBaseIfSameOrigin,
   setApiBase,
+  setCsrfToken,
   setSavedHubUrl,
 } from "./api";
 import { LANG_LABELS, loadLang, persistLang } from "./lib/i18n";
@@ -43,6 +45,7 @@ function stubWindow(hash: string, origin = "http://127.0.0.1:8787", hostname = "
 beforeEach(() => {
   vi.stubGlobal("sessionStorage", memoryStorage());
   vi.stubGlobal("localStorage", memoryStorage());
+  setCsrfToken("");
 });
 
 afterEach(() => {
@@ -121,6 +124,32 @@ describe("apiFetch", () => {
     expect(calls[0].init?.method).toBe("POST");
     expect(calls[0].init?.credentials).toBe("include");
     expect(new Headers(calls[0].init?.headers).get("Content-Type")).toBe("application/json");
+    expect(new Headers(calls[0].init?.headers).get("X-PwnTerm-UI")).toBe("1");
+  });
+
+  it("captures csrfToken from auth status and auto-recovers once on 403 CSRF rejection", async () => {
+    const calls: Array<{ url: string; headers: Headers }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      calls.push({ url, headers });
+      if (url === "/api/v1/auth/status") {
+        return new Response(JSON.stringify({ authenticated: true, csrfToken: "csrf_hmac_123" }), { status: 200 });
+      }
+      if (headers.get("X-PwnTerm-CSRF") === "csrf_hmac_123") {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "cross-origin state-changing request rejected" }), { status: 403 });
+    });
+
+    const res = await apiFetch<{ ok: boolean }>("/api/v1/cli/prompt", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "你好" }),
+    });
+    expect(res).toEqual({ ok: true });
+    expect(getCsrfToken()).toBe("csrf_hmac_123");
+    expect(calls.map((c) => c.url)).toEqual(["/api/v1/cli/prompt", "/api/v1/auth/status", "/api/v1/cli/prompt"]);
+    expect(calls[2].headers.get("X-PwnTerm-CSRF")).toBe("csrf_hmac_123");
   });
 
   it("does not invent a content type for bodyless GET requests", async () => {

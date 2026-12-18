@@ -28,6 +28,8 @@ import (
 
 const (
 	sessionCookieName    = "ap_session"
+	csrfHeaderName       = "X-PwnTerm-CSRF"
+	uiHeaderName         = "X-PwnTerm-UI"
 	sessionTTL           = 12 * time.Hour
 	maxFailedAuthPerIP   = 5
 	authLockoutWindow    = 5 * time.Minute
@@ -349,6 +351,45 @@ func (g *accessGuard) verifySessionCookie(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(sigHex), []byte(expectedSig)) == 1
 }
 
+func (g *accessGuard) mintCSRFTokenForValue(sessionVal string) string {
+	if strings.TrimSpace(sessionVal) == "" {
+		sessionVal = "open"
+	}
+	mac := hmac.New(sha256.New, g.cookieSecret)
+	_, _ = mac.Write([]byte("csrf:" + sessionVal))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (g *accessGuard) mintCSRFToken(r *http.Request) string {
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" && g.verifySessionCookie(r) {
+		return g.mintCSRFTokenForValue(c.Value)
+	}
+	if !g.requireAuth && g.token == "" {
+		return g.mintCSRFTokenForValue("open")
+	}
+	return ""
+}
+
+func (g *accessGuard) verifyCSRFToken(r *http.Request) bool {
+	candidate := strings.TrimSpace(r.Header.Get(csrfHeaderName))
+	if candidate == "" {
+		return false
+	}
+	expected := g.mintCSRFToken(r)
+	if expected == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
+}
+
+func (g *accessGuard) hasValidBearerToken(r *http.Request) bool {
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
+		return false
+	}
+	return g.verifyToken(strings.TrimSpace(authHdr[7:]))
+}
+
 func (g *accessGuard) isAuthenticated(r *http.Request) (bool, bool) {
 	if !g.requireAuth && g.token == "" {
 		return true, false
@@ -400,7 +441,7 @@ func (g *accessGuard) applySecurityHeaders(w http.ResponseWriter, r *http.Reques
 		if corsAllowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-PwnTerm-CSRF, X-PwnTerm-UI")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
 			w.Header().Set("Vary", "Origin")
 			if r.Method == http.MethodOptions {
@@ -434,17 +475,39 @@ func isStateChangingMethod(method string) bool {
 //     suppress these headers in modern browsers.
 func (g *accessGuard) stateOriginAllowed(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	normalizedOrigin := strings.TrimRight(strings.ToLower(origin), "/")
+	secFetch := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+
+	// Non-ambient Bearer token authentication cannot be forged via browser CSRF.
+	if g.hasValidBearerToken(r) {
+		return true
+	}
+
+	// Cryptographic session-bound X-PwnTerm-CSRF header: custom headers are
+	// non-CORS-safelisted (requiring a preflight that cross-origin sites fail)
+	// and the HMAC is derived from the HttpOnly session cookie. Accepting this
+	// whenever Sec-Fetch-Site is not cross-site (or Origin is allowlisted)
+	// prevents false positives from Clash fake-IP, privacy extensions rewriting
+	// Origin: null, reverse proxies, or loopback hostname aliases.
+	if secFetch != "cross-site" || g.allowedHosts[normalizedOrigin] {
+		if g.verifyCSRFToken(r) {
+			return true
+		}
+		if r.URL != nil && r.URL.Path == "/api/v1/auth/login" && strings.TrimSpace(r.Header.Get(uiHeaderName)) == "1" {
+			return true
+		}
+	}
+
 	if origin != "" {
 		if strings.EqualFold(origin, "null") {
 			return false
 		}
-		normalized := strings.TrimRight(strings.ToLower(origin), "/")
-		if g.allowedHosts[normalized] {
+		if g.allowedHosts[normalizedOrigin] {
 			return true
 		}
 		return sameOrigin(origin, r.Host, r.TLS != nil)
 	}
-	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))) {
+	switch secFetch {
 	case "", "same-origin", "none":
 		return true
 	default:
