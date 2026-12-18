@@ -13,10 +13,16 @@
 ```bash
 cd /path/to/pwnterm
 npm --prefix web-ui ci
-npm --prefix web-ui run build       # or: make web-ui
+npm --prefix web-ui run typecheck   # tsc --noEmit
+npm --prefix web-ui test            # vitest run (pure-logic unit tests)
+npm --prefix web-ui run build       # tsc --noEmit && vite build; or: make web-ui
 go build -o pwnterm ./cmd/pwnterm
 PWNTERM_WEB_DIR="$PWD/web-ui/dist" ./pwnterm
 ```
+
+CI (`.github/workflows/ci.yml`) and the release workflow use Node 22 and run
+the same Web UI gate: `npm ci`, `npm run typecheck`, `npm test`, `npm run
+build`.
 
 Then use the CLI's `/remote local` command (or ask the agent in natural
 language) to launch the workspace. The same UI is used for the local `/remote`

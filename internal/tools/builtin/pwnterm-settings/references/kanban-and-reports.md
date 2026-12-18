@@ -1,58 +1,190 @@
 # `PWN-N` Kanban Workflow, Sub-Issues & Evidence Reports
 
-Every engagement task in PwnTerm is tracked as a sequential issue (`PWN-1`, `PWN-2`, …) in `~/.pwnterm/platform.db` (and synced live to `/remote` or `pwnterm hub` when connected). Manage everything through `configure_engagement`.
+Every engagement task is tracked as a sequential issue (`PWN-1`, `PWN-2`, …) in `~/.pwnterm/platform.db` and synced live to `/remote` or `pwnterm hub` when a runtime is connected. Manage tasks, scope, comments and reports through `configure_engagement`.
 
 ## 1. 7-Column Kanban Lifecycle (`board_status`)
 
-Align status transitions with real operational progress:
+`board_status` accepts `backlog` | `todo` | `in_progress` | `in_review` | `blocked` | `done` | `cancelled`:
 
 - `backlog` — queued ideas or out-of-band follow-ups not yet scheduled.
 - `todo` — scoped and ready to execute (default for newly created sub-issues).
-- `in_progress` — actively probing, mapping assets, or verifying hypotheses.
-- `blocked` — waiting on L3 operator approval, missing test credentials, or a disconnected proxy kill-switch.
-- `in_review` — verified findings & evidence bundle ready for operator review.
+- `in_progress` — actively probing, mapping assets, or verifying hypotheses (default for a newly created engagement).
+- `blocked` — waiting on L3 operator approval, missing test credentials, or a locked proxy kill-switch.
+- `in_review` — verified findings and evidence are ready for operator review.
 - `done` — engagement objective verified and signed off.
 - `cancelled` — dropped or out-of-scope work item.
 
-## 2. Binding Targets, Scope & Exclusions
+## 2. Actions Reference
 
-When the operator names a target or exclusion in plain language (e.g. *"测一下 api.acme.com，别碰 /admin"*):
+`action` accepts `start_or_update` (default when omitted) | `replace_scope` | `new` | `subtask` | `comment` | `switch` | `list` | `report` | `pause` | `resume` | `stop`.
+
+Where an action accepts `task_id`, it accepts a `PWN-N` key or task ID.
+
+### Start, Update or Re-Scope an Engagement
+
+When the operator names a target, objective, exclusion, or budget in plain language (e.g. *"测一下 api.acme.com，别碰 /admin"*):
+
 ```json
 {
-  "action": "configure",
+  "action": "start_or_update",
   "goal": "Assess authentication and cross-tenant authorization on api.acme.com",
+  "name": "acme-api-bola",
+  "category": "api",
+  "priority": 2,
   "include_scope": ["api.acme.com"],
-  "exclude_scope": ["api.acme.com/admin"]
+  "exclude_scope": ["api.acme.com/admin"],
+  "allowed_ports": [443],
+  "clear_allowed_ports": false,
+  "allow_private_ips": false,
+  "max_rps": 5,
+  "waf_error_ratio": 0.65,
+  "max_total_turns": 100,
+  "max_branch_turns": 20,
+  "max_stagnant_turns": 8,
+  "max_parallel_workers": 3,
+  "max_cost_usd": 10,
+  "autonomous_goal": "Confirm cross-tenant BOLA and stop when covered",
+  "workflow": "attack",
+  "board_status": "in_progress",
+  "comment": "Engagement initialized; scope and exclusions confirmed with the operator.",
+  "milestone": "surface_mapped"
 }
 ```
-This automatically binds/creates the `PWN-N` issue, moves it to `in_progress`, activates the network-layer **Egress Scope Proxy** (blocking out-of-scope hosts at the socket layer), and unlocks the full offensive toolset (`http_request`, `upsert_identity`, `traffic_replay_matrix`, `propose_hypothesis`, `report_finding`, `session_open`, …). Specialized tools stay deferred; load what you need with `ToolSearch` (for example `"BOLA replay"` or `"http request"`).
 
-## 3. Parent / Sub-Issues & Milestone Timeline Reports
+- If no task is bound (or `action="new"`), this creates and binds a new `PWN-N` issue. Otherwise it updates the active bound issue (only the fields provided are changed).
+- `include_scope` / `exclude_scope` accept hosts, wildcard domains, URLs, IPs and CIDRs. Exclusions are merged into the task scope as `!`-prefixed boundaries and enforced at the network layer by the Egress Scope Proxy; an existing scoped task prompts the operator before a brand-new host is added to `include_scope`.
+- `allowed_ports` (whitelist) and `clear_allowed_ports` (remove the whitelist), `max_rps` (per-host rate limit), `waf_error_ratio` (403/429/503 ratio that triggers WAF cooldown) and `allow_private_ips` (allow target domains resolving to RFC1918/loopback; enabling it on an existing scoped task prompts for confirmation) are enforced by the Egress Scope Proxy.
+- `max_total_turns`, `max_branch_turns`, `max_stagnant_turns`, `max_parallel_workers` and `max_cost_usd` set optional task budgets; `autonomous_goal` sets the persistent stop-hook objective (or `"clear"` to stop unattended continuation).
+- `workflow` accepts `attack` | `recon` | `audit` | `analysis` | `report`.
 
-For multi-surface engagements, break work into focused sub-issues under the active `PWN-N` parent:
+Use `replace_scope` to replace the whole include/exclude list instead of merging entries:
+
+```json
+{
+  "action": "replace_scope",
+  "include_scope": ["api.acme.com", "*.acme.com"],
+  "exclude_scope": ["api.acme.com/admin", "*/logout*"]
+}
+```
+
+`replace_scope` applies to the currently bound issue; use `switch` with `task_id` first to target a different `PWN-N` issue.
+
+Start a separate issue explicitly with `new`:
+
+```json
+{
+  "action": "new",
+  "goal": "Audit the staging admin console",
+  "name": "staging-admin-audit",
+  "include_scope": ["staging.acme.com"],
+  "workflow": "audit"
+}
+```
+
+### Switch, List, Pause, Resume, Stop
+
+```json
+{ "action": "switch", "task_id": "PWN-2" }
+```
+
+```json
+{ "action": "list" }
+```
+
+```json
+{ "action": "pause" }
+```
+
+```json
+{ "action": "resume" }
+```
+
+```json
+{ "action": "stop" }
+```
+
+- `switch` binds the session to an issue by `PWN-N` key or task ID (`task_id` is required).
+- `list` lists saved engagement tasks with scope and rollup counts (read-only).
+- `pause`, `resume` and `stop` act on the active task unless `task_id` is supplied.
+
+### Parent / Sub-Issues
+
+Break multi-surface engagements into focused sub-issues under the active `PWN-N` parent (or the explicit `parent_task`):
+
 ```json
 {
   "action": "subtask",
   "goal": "Verify multi-tenant BOLA across /api/v1/tenants/* endpoints",
+  "name": "acme-bola",
   "parent_task": "PWN-1",
-  "board_status": "todo"
+  "board_status": "todo",
+  "assignee_runtime": "rt_laptop",
+  "include_scope": ["api.acme.com"],
+  "comment": "Scope inherited from the parent engagement.",
+  "milestone": "started"
 }
 ```
 
-Post concise Markdown progress comments (`action="comment"` or alongside `action="configure"`) at **meaningful milestones** so an operator watching `/remote` or `pwnterm hub` sees crisp updates without reading raw logs:
-- Attack surface mapped (`milestone: "recon_complete"`)
-- High/Critical vulnerability confirmed with PoC evidence (`milestone: "finding_verified"`)
-- Blocked on credentials / L3 approval (`board_status: "blocked"`, `milestone: "blocked"`)
-- Ready for human review (`board_status: "in_review"`, `milestone: "ready_for_review"`)
+Sub-issues default to `board_status: "todo"` and inherit the parent's scope when no `include_scope`/`exclude_scope` is provided. `assignee_runtime` optionally assigns the issue to a connected Runtime ID/name.
 
-## 4. Exporting Reports & Reproducible Evidence Bundles
+### Milestone Timeline Comments
 
-Unlike generic coding harnesses where output is a Git diff, PwnTerm engagements deliver **asset coverage + reproducible evidence chains**:
-- Export Markdown or standalone HTML report:
-  ```json
-  { "action": "export_report", "report_format": "html" }
-  ```
-- Export full `.zip` evidence bundle (`report.md`, `report.html`, `findings.json`, raw HTTP traffic proofs, and SHA-256 evidence records):
-  ```json
-  { "action": "export_report", "report_format": "zip" }
-  ```
+Post concise Markdown progress updates with `action="comment"`, or alongside `start_or_update`/`subtask` by supplying `comment`:
+
+```json
+{
+  "action": "comment",
+  "task_id": "PWN-1",
+  "comment": "Attack surface mapped: 12 assets, 3 auth endpoints. Proceeding to token replay.",
+  "milestone": "surface_mapped",
+  "board_status": "in_progress"
+}
+```
+
+- `comment` is required for `action="comment"`; `board_status` is optional and updates the column at the same time.
+- `milestone` is a free-form tag. Conventional values: `started` (default for a new engagement), `surface_mapped`, `hypothesis_verified`, `finding_confirmed`, `blocker`, `in_review`, `completed`.
+- Comment kind is derived from the milestone: `blocker` → blocker; `in_review` / `completed` → deliverable; other non-empty milestones → milestone; no milestone → comment.
+- Timeline comments and milestone updates are visible on the local `/remote` board and on `pwnterm hub`.
+
+## 3. Generating Reports & Evidence Bundles
+
+Reports deliver asset coverage plus reproducible evidence chains. Generate them through `configure_engagement` with `action="report"` and `report_format` (`markdown` | `html` | `bundle`, default `markdown`):
+
+```json
+{ "action": "report", "report_format": "markdown" }
+```
+
+```json
+{ "action": "report", "report_format": "html" }
+```
+
+```json
+{ "action": "report", "report_format": "bundle" }
+```
+
+- **`markdown` / `html`** render the persisted report from the task overview, risk summary, asset inventory and finding details (description, impact, reproduction, request/response, remediation, CVE/CVSS when recorded). The report is stored in the workspace, a `report_generated` notification is emitted, the task moves to `in_review` if it was in `todo`/`in_progress`, and a deliverable comment with milestone `in_review` is posted.
+- **`bundle`** exports the self-verifying ZIP evidence bundle to the working directory. It does not generate a stored report or move the board column.
+- Bundle export uses the active task (or binds `task_id` first when supplied).
+
+### ZIP Evidence Bundle Contents
+
+`bundle` (also `pwnterm report bundle` and the issue-drawer `.zip` button) writes a ZIP archive named from the task with a timestamp (or the path passed to `--out`) containing:
+
+- `report.md`, `report.html` — rendered engagement report.
+- `findings.csv`, `assets.csv` — spreadsheet-friendly CSVs (UTF-8 BOM).
+- `findings.json`, `assets.json`, `traffic.json`, `evidence.json`, `identities.json`, `hypotheses.json`, `activity.json`, `task.json` — machine-readable records.
+- `artifacts/index.json` and `artifacts/<sha256>.blob` — cold-stored raw artifact blobs (content-addressed).
+- `manifest.json` — `schemaVersion` (`pwnterm.evidence-bundle/1`), `generatedAt`, `taskId`, `taskName`, `files` (path, sizeBytes, SHA-256), `trafficCount`, `evidenceCount`, `artifactCount`, `warnings`, `captureNote`.
+- `sha256sums.txt` — standard checksum manifest for the archive members.
+
+HTTP traffic is redacted at capture time (sensitive headers and URL credentials are masked) before it is stored, so both Hub sync and the local bundle carry the same redacted request/response records. Traffic bodies are stored as captured; egress capture is bounded while forwarding is streamed in full, and capture-truncated bodies carry explicit `X-Pwnterm-Capture-Truncated` headers (noted in `manifest.json`).
+
+### Where to Export
+
+- **Agent tool**: `configure_engagement` with `action="report"` and `report_format` `markdown` | `html` | `bundle`.
+- **Slash command**: `/report markdown`, `/report html`, `/report zip` (also `bundle` / `evidence`). Markdown/HTML write `<task-id>-report.md` or `.html`; ZIP writes the bundle to the working directory.
+- **CLI**:
+  - `pwnterm report generate <task-id> [--format markdown|html] [--out <path>]`
+  - `pwnterm report bundle <task-id> [--out <path>]`
+  - `pwnterm report findings-csv <task-id> [--out <path>]`
+- **Web workspace**: the issue drawer has a `.zip` download button that fetches `GET /api/v1/tasks/<issue-key-or-task-id>/report?format=bundle` from the authenticated workspace. `GET`/`POST /api/v1/tasks/<task>/report` with `format=markdown|html` returns the report JSON, and `format=bundle|zip` returns the ZIP archive.

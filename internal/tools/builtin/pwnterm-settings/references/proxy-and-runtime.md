@@ -1,6 +1,8 @@
 # Outbound Proxy Pinning & Runtime Settings
 
-Use `configure_runtime` to inspect (`{"action":"status"}`) or update runtime settings live without restarting.
+Use `configure_runtime` to inspect (`{"action":"status"}`) or change runtime settings live without restarting the session.
+
+`action` accepts `status` | `update` | `proxy` | `compact` | `notify` | `remote` (`remote` is covered in `remote-and-hub.md`). When `action` is omitted, PwnTerm infers it: `proxy_action`/`proxy_url` implies `proxy`; `notify_action` implies `notify`; `remote_action` implies `remote`; `compact_now` alone implies `compact`; other update fields imply `update`; otherwise `status`. Prefer setting `action` explicitly in tool calls.
 
 ## 1. Hard-Pinned Outbound Proxy & Fail-Closed Kill-Switch
 
@@ -16,32 +18,92 @@ When an engagement requires traffic to exit through a specific SOCKS5/HTTP jumpb
 }
 ```
 
-- **Supported schemes**: `socks5://`, `socks5h://` (recommended — remote DNS through the tunnel), `http://`, `https://`.
-- **Routing**: `http_request`, `traffic_replay_matrix`, `WebFetch`, `Bash` subprocesses, `session_open`/`session_exec` shells and stdio MCP servers use the Egress Scope Gateway → pinned upstream proxy.
-- **`proxy_include_llm`**: defaults `false`; set `true` to send model provider requests through the same proxy.
-- **Fail-closed**: on upstream disconnect PwnTerm never falls back to direct egress; it aborts active tool turns, severs sockets, terminates sessions, wipes scratchpad and locks egress (`LOCKED`). Recover with `{"proxy_action":"reconnect"}`; intentionally disable with `{"proxy_action":"clear"}` (also clears a saved proxy). `{"proxy_action":"toggle_llm"}` flips LLM routing.
-- `proxy_save: true` persists the proxy to `~/.pwnterm/config.json`; otherwise it is session-only.
-- Other `proxy_action` values: `status`, `reconnect`, `clear` / `off` / `disable`, `toggle_llm`.
+- **`proxy_action`**: `status` | `set` | `reconnect` | `clear` | `toggle_llm`.
+- **Supported URL schemes**: `socks5://`, `socks5h://` (recommended — remote DNS through the tunnel), `http://`, `https://`.
+- **Routing**: `http_request`, `traffic_replay_matrix`, `WebFetch`, `Bash` subprocesses, `session_open`/`session_exec` shells and stdio MCP servers use the local Egress Scope Gateway → pinned upstream proxy.
+- **`proxy_include_llm`**: defaults `false` (only testing/tool egress is proxied). Set `true` to also send model provider requests through the pinned proxy.
+- **`proxy_save`**: defaults `false` (session-only in memory, cleared on exit). Set `true` to persist the endpoint and LLM flag to `~/.pwnterm/config.json` (mode 0600) under `proxy.url` / `proxy.includeLlm`:
 
-## 2. Workflow, Permissions, Language, Context & Retry
+```json
+{
+  "proxy": {
+    "url": "socks5h://127.0.0.1:1080",
+    "includeLlm": false
+  }
+}
+```
 
-All accepted by `configure_runtime` with `"action":"update"` (or inferred when update fields are present):
+- **Fail-closed**: if the upstream proxy disconnects, PwnTerm never falls back to direct egress. It aborts active tool turns, severs sockets, closes sessions/subprocesses, wipes the managed scratchpad, pauses the active task and locks egress (`LOCKED`). Proxy credentials are redacted in status and approval output.
+- **Recovery**: once the tunnel is healthy, re-probe and unlock with `reconnect`; intentionally disable pinning with `clear` (also removes any saved proxy from `config.json`). Switching an already-pinned endpoint to a different URL, or clearing a pinned/locked proxy, asks the operator to confirm.
 
-- `workflow`: `attack` | `recon` | `audit` | `analysis` | `report`.
-- `permission_mode`: `default` | `acceptEdits` | `bypassPermissions` | `plan`. Escalating to `acceptEdits`/`bypassPermissions` asks for confirmation; use only when the operator explicitly requests it.
-- `language`: preferred response language, e.g. `"简体中文"` or `"English"`.
-- `prompt_style`: `auto` | `aggressive` | `relaxed` | `guarded`.
-- `context_window`: model context window in **tokens** (e.g. `300000` for 300k or `1000000` for 1m; minimum `2048`; omit or `0` for auto model metadata). Auto-compaction triggers at `context_window - context_reserve_tokens`.
-- `context_reserve_tokens`: tokens reserved for the model response (Pi-style; default `16384`).
-- `keep_recent_tokens`: recent conversation tokens kept verbatim during compaction (Pi-style; default `20000`).
-- Operators can also use `/context set 300k`, `/context set 1m`, `/context auto`, `/context reserve <n>`, `/context keep <n>`, or `pwnterm config set --context-window 300k`. The old `context_chars` field/flag/env is gone; legacy `contextChars` values migrate to tokens only when they fit the model window, and `PWNTERM_CONTEXT_WINDOW` / `PWNTERM_CONTEXT_TOKENS` are preferred over deprecated `PWNTERM_CONTEXT_CHARS`.
-- `max_turns`: `0` = unlimited; set a positive cap only when requested.
-- `cwd`: switch the session working directory (must exist).
-- `mouse_select`: enable/disable terminal drag-to-copy selection (`true`/`false`).
-- Retry controls: `retry_disabled` (bool), `retry_max` (agent retries; `0` disables), `retry_base_ms`, `retry_max_delay_ms`, `provider_retries`. There is no `fallbacks` / `retry_enabled` field on this tool.
-- `compact_now: true` triggers compaction immediately.
+```json
+{ "action": "proxy", "proxy_action": "status" }
+```
 
-## 3. Webhook Notifications
+```json
+{ "action": "proxy", "proxy_action": "reconnect" }
+```
+
+```json
+{ "action": "proxy", "proxy_action": "clear" }
+```
+
+```json
+{ "action": "proxy", "proxy_action": "toggle_llm", "proxy_include_llm": true }
+```
+
+`toggle_llm` flips LLM routing; when `proxy_include_llm` is provided it sets that value explicitly. `/proxy` exposes the same controls: `/proxy status`, `/proxy <url> [--include-llm] [--save]`, `/proxy llm [on|off|toggle]`, `/proxy save`, `/proxy reconnect`, `/proxy clear`, `/proxy custom`.
+
+## 2. Runtime Settings (`action="update"` or `"compact"`)
+
+All settings below are accepted by `configure_runtime` with `"action": "update"`:
+
+```json
+{
+  "action": "update",
+  "prompt_style": "auto",
+  "workflow": "attack",
+  "permission_mode": "default",
+  "max_turns": 100,
+  "context_window": 300000,
+  "context_reserve_tokens": 16384,
+  "keep_recent_tokens": 20000,
+  "language": "English",
+  "cwd": "/path/to/project",
+  "mouse_select": false,
+  "retry_disabled": false,
+  "retry_max": 3,
+  "retry_base_ms": 2000,
+  "retry_max_delay_ms": 60000,
+  "provider_retries": 0,
+  "compact_now": false
+}
+```
+
+- **`prompt_style`**: `auto` | `aggressive` | `relaxed` | `guarded`.
+- **`workflow`**: `attack` | `recon` | `audit` | `analysis` | `report`.
+- **`permission_mode`**: `default` | `acceptEdits` | `bypassPermissions` | `plan`. Escalating to `acceptEdits` or `bypassPermissions` asks for operator confirmation; only do that when the operator explicitly requests it.
+- **`language`**: preferred response language, e.g. `"简体中文"` or `"English"`; empty string means automatic.
+- **`max_turns`**: maximum agent loop turns per prompt (`0` = unlimited).
+- **`context_window`**: model context window in **tokens** (e.g. `300000` for 300k, `1000000` for 1m). Omit or set `0` for auto-detection from provider/model metadata; any positive explicit value must be at least `2048` tokens. Auto-compaction triggers at `context_window - context_reserve_tokens`.
+- **`context_reserve_tokens`**: tokens reserved below the window for the model response (default `16384`).
+- **`keep_recent_tokens`**: recent conversation tokens kept verbatim during compaction (default `20000`).
+- **`cwd`**: switch the active session working directory; it must exist and be a directory, and is added to the permitted working directories.
+- **`mouse_select`**: `true` enables drag-to-copy selection; mouse capture disables native terminal trackpad/wheel scrolling.
+- **Retry controls**: `retry_disabled` (bool), `retry_max` (max agent retries; `0` disables), `retry_base_ms` (default `2000`), `retry_max_delay_ms` (default `60000`), `provider_retries` (provider HTTP retry count, default `0`). Keep values non-negative.
+- **`compact_now`**: set `true` to compact older conversation turns immediately as part of an `update`; `{"action":"compact"}` does the same without other changes.
+
+```json
+{ "action": "compact" }
+```
+
+Slash/CLI equivalents:
+
+- Context: `/context` (status), `/context set 300k`, `/context set 1m`, `/context set auto`, `/context auto`, `/context 300k`, `/context reserve <tokens|auto>`, `/context keep <tokens|auto>`.
+- Persistent config: `pwnterm config set --context-window 300k`, `--context-reserve-tokens <n>`, `--keep-recent-tokens <n>`, `--workflow <mode>`, `--prompt-style <style>`, `--permission-mode <mode>`, `--max-turns <n>`, `--language <lang>`, `--no-retry`, `--retry-max <n>`, `--retry-base-ms <n>`, `--retry-max-delay-ms <n>`, `--provider-retries <n>`.
+- Environment: `PWNTERM_CONTEXT_WINDOW` / `PWNTERM_CONTEXT_TOKENS` (preferred), `PWNTERM_CONTEXT_RESERVE_TOKENS`, `PWNTERM_KEEP_RECENT_TOKENS`. Legacy character-budget settings (`contextChars` in `config.json` and `PWNTERM_CONTEXT_CHARS`) are still honoured for migration: they are interpreted as tokens only when they fit the model window; oversized values are capped to the model window (env) or fall back to automatic model metadata (config).
+
+## 3. Webhook & Feishu Notifications
 
 Managed with `notify_action` = `list` | `add` | `remove`:
 
@@ -53,18 +115,68 @@ Managed with `notify_action` = `list` | `add` | `remove`:
   "notify_name": "ops-slack",
   "notify_url": "https://hooks.slack.com/services/...",
   "notify_secret": "optional-signing-secret",
+  "notify_events": ["finding", "approval_requested", "report_generated", "task_done"]
+}
+```
+
+```json
+{
+  "action": "notify",
+  "notify_action": "add",
+  "notify_kind": "feishu",
+  "notify_name": "sec-feishu",
+  "notify_url": "https://open.feishu.cn/open-apis/bot/v2/hook/...",
   "notify_events": ["all"]
 }
 ```
 
-- `notify_kind`: `webhook` (default) or `feishu`.
-- Remove with `notify_action: "remove"` and `notify_id`.
-- There are no `notify_webhook_url`, `notify_min_severity` or `notify_on_approval` fields.
+```json
+{ "action": "notify", "notify_action": "list" }
+```
+
+```json
+{ "action": "notify", "notify_action": "remove", "notify_id": "nch_..." }
+```
+
+- **`notify_kind`**: `webhook` (default) or `feishu`.
+- **`notify_name` and `notify_url`** are required for `add`; `notify_url` must be an absolute `http(s)` URL. Adding a channel through `configure_runtime` asks for operator confirmation.
+- **`notify_events`**: defaults to `["all"]`; valid event names are `finding`, `approval_requested`, `report_generated`, `task_done`, or `all` / `*`.
+- **`notify_secret`**: optional HMAC-SHA256 signing secret; when set, webhook requests carry `X-PwnTerm-Signature: sha256=<hex>` over the request body. Feishu channels receive a `msg_type: "text"` payload instead of the raw event JSON.
+- **`notify_id`** is required for `remove` (use the ID returned by `list`/`add`).
+- Channels are stored in `~/.pwnterm/platform.db`. Events are dispatched only while a notification bridge is running: the local `/remote` companion, `pwnterm daemon`, or `pwnterm hub` process.
+- CLI equivalents: `pwnterm notify list`, `pwnterm notify add <name> <url> --kind webhook|feishu --secret <s> --events <e1,e2>`, `pwnterm notify remove <channel-id>`.
 
 ## 4. MCP Servers
 
-MCP servers are configured via the `/mcp` command or `pwnterm mcp ...` CLI subcommands; `configure_runtime` does not accept `mcp_action` fields. After an MCP server connects, its tools are deferred and discoverable through `ToolSearch` (for example query `"MCP"`).
+MCP servers are configured by editing `~/.pwnterm/mcp.json` (or the file named by `PWNTERM_MCP_CONFIG`), not through `configure_runtime`:
+
+```json
+{
+  "mcpServers": {
+    "semgrep": {
+      "type": "stdio",
+      "command": "semgrep-mcp",
+      "args": [],
+      "env": {
+        "SEMGREP_LOG_LEVEL": "info"
+      }
+    },
+    "playwright": {
+      "type": "http",
+      "url": "https://mcp.example.test/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+- **Transports**: `stdio` (the default when `type` is omitted; requires `command`, optional `args`/`env`), `http`, `sse` and `ws` (require `url`; optional `headers`/`headersHelper`, plus `oauth` on HTTP and SSE). IDE/SDK transport variants are also recognized. Environment variables in `command`, `args`, `env` and URLs are expanded.
+- **Lifecycle**: configured servers are connected at session start; a failing server is reported as a warning and does not abort startup. Each remote tool is exposed to the agent as `mcp__<server>__<tool>`. MCP tools are deferred; load them on demand with `ToolSearch` (for example query `"MCP"`). Mutating or unannotated MCP tools require operator confirmation.
+- **Inspection**: `pwnterm mcp list` shows configured servers and their transport types; `pwnterm mcp tools` connects and lists available MCP tools. There is no `/mcp` slash command, and `configure_runtime` does not add, remove or reconnect MCP servers.
+- Stdio MCP server subprocesses inherit the pinned outbound egress proxy environment when proxy pinning is active.
 
 ## 5. Model & Provider Credentials (`/model`)
 
-Switching providers, API keys or custom gateways is handled by the operator via `/model` in the TUI (or `pwnterm config set --profile ...`), so raw keys stay out of chat. Only LLM provider credentials stay outside `configure_runtime`.
+Switching providers, API keys, models or custom gateways is handled by the operator via `/model` in the TUI or `pwnterm config set --profile <name> --provider ... --model ... [--api-key ...] [--base-url ...]`, so raw keys stay out of chat. API keys live in `~/.pwnterm/config.json` (mode 0600) and are masked by `pwnterm config show` / `pwnterm config profiles`. Model provider credentials and profile selection stay outside `configure_runtime` (as does MCP server configuration).
