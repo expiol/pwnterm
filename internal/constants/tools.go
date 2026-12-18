@@ -40,6 +40,8 @@ const (
 	ToolCronDelete = "CronDelete"
 	ToolCronList   = "CronList"
 	ToolTaskGet    = "TaskGet"
+	ToolTaskList   = "TaskList"
+	ToolTaskKill   = "TaskKill"
 
 	// MCP tools
 	ToolMCP = "mcp__"
@@ -96,6 +98,8 @@ var AsyncAgentAllowedTools = map[string]bool{
 	ToolCronDelete:    true,
 	ToolCronList:      true,
 	ToolTaskGet:       true,
+	ToolTaskList:      true,
+	ToolTaskKill:      true,
 	// Engagement workspace tools (bound to the parent session).
 	"report_finding":       true,
 	"insert_assets":        true,
@@ -138,8 +142,13 @@ const (
 	// Default command timeout in milliseconds
 	DefaultCommandTimeoutMs = 120000 // 2 minutes
 
-	// Maximum command timeout in milliseconds
+	// Maximum foreground command timeout in milliseconds
 	MaxCommandTimeoutMs = 600000 // 10 minutes
+
+	// Background commands default to 30 minutes and may request up to 2 hours,
+	// matching Claude Code's background Bash limits.
+	DefaultBackgroundTimeoutMs = 1800000 // 30 minutes
+	MaxBackgroundTimeoutMs     = 7200000 // 2 hours
 
 	// Default file read limit
 	DefaultFileReadLimit = 2000
@@ -156,7 +165,8 @@ const (
 // command diagnosis behavior does not drift between agent entry points.
 const CommandExecutionGuidance = `- Resolve an installed CLI with command -v/type -a before first use; verify identity/version when names collide; never guess paths from stale Skill text.
 - On initial/diagnostic runs, preserve stderr: never redirect to /dev/null; keep it in combined output or 2>&1 until executable and syntax are verified.
-- Keep output bounded: for minified or single-line files prefer targeted searches and byte limits such as head -c over line-based head/tail.`
+- Keep output bounded: for minified or single-line files prefer targeted searches and byte limits such as head -c over line-based head/tail.
+- Long-running commands (servers, fuzzers, full-range scans, watch loops): set run_in_background=true and continue useful work instead of blocking. The tool returns a task ID; load TaskGet/TaskList/TaskKill with ToolSearch if not resident. Do not busy-poll: check once after other work, or rely on the operator/next turn. The operator can press Ctrl+B to move a running foreground Bash command or sub-agent to the background (Esc interrupts it), and /jobs lists/kills background tasks.`
 
 const (
 	// DescBash is the complete description for the Bash tool
@@ -169,7 +179,8 @@ Do not use Bash for find, grep, cat, head, tail, sed, awk, or echo unless explic
 Instructions:
 - Before creating files/dirs, ls the parent to confirm it exists and is correct.
 - Quote paths with spaces; prefer absolute paths and avoid cd unless the user requests it.
-- Optional timeout in ms: default 120000 (2 min), max 600000 (10 min). Background execution is unsupported; use task tools for async work.
+- Optional timeout in ms: foreground default 120000 (2 min), max 600000 (10 min); background default 1800000 (30 min), max 7200000 (2 hours).
+- For long-running work, set run_in_background=true (optional description for notifications). It returns immediately with a task ID; use TaskGet/TaskList/TaskKill (load via ToolSearch if needed) and do not busy-poll. The operator can press Ctrl+B to move a running foreground Bash command or sub-agent to the background; Esc interrupts it.
 ` + CommandExecutionGuidance + `
 - Multiple commands: independent ones → parallel Bash calls in one message; dependent ones → chain with &&; use ; only when earlier failures don't matter. Newlines may be used to format one readable multiline program; prefer && when later commands need earlier success.
 - Git: prefer a new commit over amending. For destructive operations (git reset --hard, git push --force, git checkout --) consider a safer alternative; use them only when truly best. Never skip hooks (--no-verify) or bypass signing unless the user explicitly asked; if a hook fails, fix the root cause.
@@ -248,11 +259,23 @@ States: pending, in_progress (one at a time), completed, cancelled. Each item is
 - Only mark completed when FULLY accomplished: never with failing tests, partial work, unresolved errors, or missing files/dependencies. If blocked, keep it in_progress and add a task describing what must be resolved.
 - Keep items specific, actionable, clearly named.`
 
-	DescTaskGet = `Retrieves the state or final result of a background task by task_id, to check whether a background agent finished or to consume its final output.
+	DescTaskGet = `Retrieves the state, output or final result of a background task by task_id. Works for both background agents and background Bash commands started with run_in_background=true (or moved to the background with Ctrl+B).
 
-- Running: returns status without blocking.
-- Completed: returns the final result and marks it retrieved.
-- Failed: returns failure details and marks it retrieved.
+- Running Bash task: returns status plus output captured so far (non-blocking peek).
+- Completed Bash task: returns status, exit code and output.
+- Background agent: returns status, then the final result once completed (marks it retrieved).
+- Failed/Killed: returns failure details and available output.
+
+Do not busy-poll: do other work, then check once. Use TaskList to discover task IDs and TaskKill to stop a running task.
+
+Parameters: task_id (ID returned when the background task started).`
+	DescTaskList = `Lists background tasks (Bash commands and agents) with their task_id, type, status, exit code when available, description and output log path.
+
+- Optional status filter: running | completed | failed | killed | all (default all).
+- Use before deciding whether to call TaskGet or TaskKill; task IDs may be lost after context compaction.
+
+Parameters: status (optional).`
+	DescTaskKill = `Stops a running background task (Bash command or agent) by task_id. Sends cancellation to the task; for Bash it terminates the command process group. Returns the resulting task state. Use TaskGet after a short wait if you need final output.
 
 Parameters: task_id (ID returned when the background task started).`
 )
@@ -273,8 +296,16 @@ func GetBashToolSchema() map[string]any {
 			"timeout": map[string]any{
 				"type":        "integer",
 				"minimum":     1,
-				"maximum":     MaxCommandTimeoutMs,
-				"description": "Timeout in milliseconds",
+				"maximum":     MaxBackgroundTimeoutMs,
+				"description": "Timeout in milliseconds (foreground default 120000, max 600000; background default 1800000, max 7200000)",
+			},
+			"run_in_background": map[string]any{
+				"type":        "boolean",
+				"description": "Run the command as a managed background task and return immediately with a task ID. Use for servers, long scans, fuzzers or watch loops; inspect with TaskGet/TaskList and stop with TaskKill. Do not busy-poll.",
+			},
+			"description": map[string]any{
+				"type":        "string",
+				"description": "Short human-readable description for background task notifications and /jobs (defaults to a truncated command).",
 			},
 		},
 		"required": []string{"command"},
@@ -474,6 +505,34 @@ func GetTaskGetToolSchema() map[string]any {
 			"task_id": map[string]any{
 				"type":        "string",
 				"description": "The background task ID to inspect",
+			},
+		},
+		"required": []string{"task_id"},
+	}
+}
+
+// GetTaskListToolSchema returns the input schema for the TaskList tool.
+func GetTaskListToolSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"status": map[string]any{
+				"type":        "string",
+				"enum":        []string{"all", "running", "completed", "failed", "killed"},
+				"description": "Optional task status filter (default all)",
+			},
+		},
+	}
+}
+
+// GetTaskKillToolSchema returns the input schema for the TaskKill tool.
+func GetTaskKillToolSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"task_id": map[string]any{
+				"type":        "string",
+				"description": "The background task ID to stop",
 			},
 		},
 		"required": []string{"task_id"},

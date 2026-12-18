@@ -17,7 +17,7 @@ import (
 // deferred tools and MCP tools).
 const ToolSearchName = "ToolSearch"
 
-const descToolSearch = `Load specialized tools that are not currently resident. Core tools are always available; use this before calling a tool such as http_request, traffic_replay_matrix, upsert_identity, report_finding, read_artifact_slice, session_open, EnterPlanMode, TaskGet, tool_catalog or any MCP tool. Query can be a tool name or a natural-language capability (for example "BOLA replay", "http request", "persistent session", "evidence vault", "plan mode" or "MCP"). Matching tool schemas become available to call directly on the next turn and stay loaded for this session.`
+const descToolSearch = `Load specialized tools that are not currently resident. Core tools are always available; use this before calling a tool such as http_request, traffic_replay_matrix, upsert_identity, report_finding, read_artifact_slice, session_open, EnterPlanMode, TaskGet, TaskList, TaskKill, tool_catalog or any MCP tool. Query can be a tool name or a natural-language capability (for example "BOLA replay", "http request", "persistent session", "evidence vault", "plan mode", "background task" or "MCP"). Matching tool schemas become available to call directly on the next turn and stay loaded for this session.`
 
 var defaultResidentTools = map[string]bool{
 	"Bash":                 true,
@@ -294,7 +294,9 @@ var toolSearchAliases = map[string][]string{
 	"tool_catalog":          {"catalog", "adapter", "tool", "install", "capability"},
 	"EnterPlanMode":         {"plan", "planning", "design", "approval", "mode"},
 	"ExitPlanMode":          {"plan", "planning", "approval", "exit", "ready"},
-	"TaskGet":               {"task", "background", "async", "result", "status"},
+	"TaskGet":               {"task", "background", "async", "result", "status", "output", "shell"},
+	"TaskList":              {"task", "background", "async", "jobs", "list", "running"},
+	"TaskKill":              {"task", "background", "async", "jobs", "kill", "stop", "cancel"},
 	"MultiEdit":             {"edit", "multi", "batch", "replace"},
 }
 

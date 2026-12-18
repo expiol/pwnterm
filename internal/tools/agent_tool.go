@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/tasks"
@@ -167,24 +168,124 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	}
 
 	// Foreground execution: run synchronously and return the sub-agent result.
-	result, err := t.runner(ctx, runRequest, agentPrompt)
-	if err != nil {
+	// The runner context is detached from the tool-call context but still
+	// watches it until the operator either lets it finish (Esc cancels it) or
+	// presses Ctrl+B to move this run into a managed background task.
+	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-ctx.Done():
+			cancelRun()
+		case <-t.backgroundContext().Done():
+			cancelRun()
+		case <-stopWatch:
+		}
+	}()
+	type agentRunResult struct {
+		output string
+		err    error
+	}
+	resultCh := make(chan agentRunResult, 1)
+	go func() {
+		out, runErr := t.runner(runCtx, runRequest, agentPrompt)
+		resultCh <- agentRunResult{output: out, err: runErr}
+	}()
+
+	var backgroundCh <-chan struct{}
+	var releaseBackground func()
+	if toolCtx != nil && toolCtx.Background != nil && t.manager != nil {
+		backgroundCh, releaseBackground = toolCtx.Background.Arm()
+		defer releaseBackground()
+	}
+
+	select {
+	case res := <-resultCh:
+		close(stopWatch)
+		cancelRun()
+		<-watchDone
+		if res.err != nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("agent execution failed: %w", res.err),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		result, err := ValidateAgentOutput(res.output)
+		if err != nil {
+			return &types.ToolResult{
+				Error:     err,
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
 		return &types.ToolResult{
-			Error:     fmt.Errorf("agent execution failed: %w", err),
+			Output:    result,
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
+	case <-backgroundCh:
+		close(stopWatch)
+		// The runner keeps running under runCtx; hand it to the task manager.
+		task, err := t.manager.SpawnLocalAgent(t.backgroundContext(), agentPrompt, "general-agent", input.Description, true)
+		if err != nil {
+			cancelRun()
+			return &types.ToolResult{
+				Error:     fmt.Errorf("failed to move agent to background: %w", err),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		t.manager.SetTaskToolUseID(task.ID, agentToolUseID(toolCtx))
+		handler := func(execCtx context.Context, _ *tasks.LocalAgentTaskState) (any, error) {
+			stopCancel := make(chan struct{})
+			go func() {
+				select {
+				case <-execCtx.Done():
+					cancelRun()
+				case <-stopCancel:
+				}
+			}()
+			defer close(stopCancel)
+			select {
+			case res := <-resultCh:
+				cancelRun()
+				if res.err != nil {
+					return "", res.err
+				}
+				return ValidateAgentOutput(res.output)
+			case <-execCtx.Done():
+				cancelRun()
+				select {
+				case <-resultCh:
+				case <-time.After(2 * time.Second):
+				}
+				return "", execCtx.Err()
+			}
+		}
+		if startErr := t.manager.StartExecutionWithNotification(t.backgroundContext(), task.ID, handler); startErr != nil {
+			cancelRun()
+			_ = t.manager.KillTask(task.ID)
+			return &types.ToolResult{
+				Error:     fmt.Errorf("failed to start background agent: %w", startErr),
+				ToolUseID: agentToolUseID(toolCtx),
+			}, nil
+		}
+		return &types.ToolResult{
+			Output:    fmt.Sprintf("Agent task %q moved to background with Ctrl+B.\nTask ID: %s\nThe sub-agent keeps working; use TaskGet/TaskList to check it and TaskKill to stop it. The operator can run /jobs.", input.Description, task.ID),
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
+	case <-ctx.Done():
+		close(stopWatch)
+		cancelRun()
+		<-watchDone
+		select {
+		case <-resultCh:
+		case <-time.After(2 * time.Second):
+		}
+		return &types.ToolResult{
+			Error:     fmt.Errorf("agent execution interrupted: %w", ctx.Err()),
 			ToolUseID: agentToolUseID(toolCtx),
 		}, nil
 	}
-	result, err = ValidateAgentOutput(result)
-	if err != nil {
-		return &types.ToolResult{
-			Error:     err,
-			ToolUseID: agentToolUseID(toolCtx),
-		}, nil
-	}
-	return &types.ToolResult{
-		Output:    result,
-		ToolUseID: agentToolUseID(toolCtx),
-	}, nil
 }
 
 // CheckPermissions allows agent spawning by default; the sub-agent's own tool

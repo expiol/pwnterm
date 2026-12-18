@@ -44,6 +44,7 @@ const (
 	keyAltUp
 	keyNewline
 	keyCtrlO
+	keyCtrlB
 	keyCtrlY
 	keyAltM
 	keyMouse
@@ -131,6 +132,8 @@ func (k *keyReader) read() (keyEvent, error) {
 		return keyEvent{kind: keyCtrlL}, nil
 	case 15:
 		return keyEvent{kind: keyCtrlO}, nil
+	case 2:
+		return keyEvent{kind: keyCtrlB}, nil
 	case 21:
 		return keyEvent{kind: keyCtrlU}, nil
 	case 18:
@@ -370,6 +373,8 @@ type editorAction struct {
 	submit      string
 	exit        bool
 	interrupt   bool
+	forceExit   bool
+	background  bool
 	dequeue     bool
 	openLinks   bool
 	copyLast    bool
@@ -507,7 +512,13 @@ func (e *lineEditor) handleKey(ev keyEvent, busy bool) editorAction {
 	case keyCtrlR:
 		e.reverseHistorySearch()
 	case keyCtrlO:
+		// Claude Code uses Ctrl+O for the transcript viewer; PwnTerm keeps its
+		// existing /open shortcut here. Backgrounding is Ctrl+B.
 		return editorAction{openLinks: true}
+	case keyCtrlB:
+		if busy {
+			return editorAction{background: true}
+		}
 	case keyCtrlY:
 		return editorAction{copyLast: true}
 	case keyAltM:
@@ -544,7 +555,7 @@ func (e *lineEditor) handleKey(ev keyEvent, busy bool) editorAction {
 			return editorAction{}
 		}
 		if busy {
-			return editorAction{interrupt: true}
+			return editorAction{interrupt: true, forceExit: true}
 		}
 		return editorAction{exit: true}
 	case keyCtrlD:
@@ -1049,9 +1060,12 @@ func (e *lineEditor) render() {
 	if footer == "" {
 		if e.busy {
 			frame := spinnerFrames[e.busyFrame%len(spinnerFrames)]
-			footer = fmt.Sprintf("%s Working… · Enter queue · Esc interrupt", frame)
+			footer = fmt.Sprintf("%s Working… · Enter queue · Esc interrupt · Ctrl+B bg", frame)
 			if len(e.queued) > 0 {
 				footer += fmt.Sprintf(" · %d queued · Alt+Up restore", len(e.queued))
+			}
+			if bg := e.app.backgroundTasksLabel(); bg != "" {
+				footer += " · " + bg
 			}
 		} else if e.app.NeedsSetup() {
 			footer = "not connected — type /model to set up · / commands · Ctrl+C exit"
@@ -1062,6 +1076,9 @@ func (e *lineEditor) render() {
 			}
 			if rem := e.app.remoteActiveLabel(); rem != "" {
 				footer += " · " + rem
+			}
+			if bg := e.app.backgroundTasksLabel(); bg != "" {
+				footer += " · " + bg
 			}
 		}
 		maxFooter := e.width - 2 - flashWidth

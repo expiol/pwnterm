@@ -167,9 +167,10 @@ for the full model and configuration reference):
   model turns. Loaded tools stay active for the session; task/workflow changes
   still gate what can be loaded.
 - The resident/deferred boundary is applied in `internal/tools/tool_loader.go`
-  and wired into the main engine and sub-agent runs. Dynamic task tools remain
-  available behind `ToolSearch`, so binding an engagement still unlocks the full
-  workbench without putting 40 schemas on every request.
+  and wired into the main engine and sub-agent runs. Dynamic task tools
+  (`TaskGet`, `TaskList`, `TaskKill`) remain available behind `ToolSearch`, so
+  binding an engagement still unlocks the full workbench without putting 42
+  schemas on every request.
 - Optional trace output (`--debug` or `PWNTERM_TRACE_FILE`) records request/response
   metrics only — system and tool-schema sizes, names, SHA-256 prefixes, token
   usage/cache hits and latency — never prompts, tool output or credentials.
@@ -266,6 +267,36 @@ contract:
   (`⏺ Name(input-summary) · duration`, `⎿ preview`) keep their existing
   behaviour. `tool_result` SDK events carry `tool_input`, `duration_ms` and
   `is_error`; verbose mode expands the preview.
+- **Background commands, interrupts and task controls** (Claude Code-aligned):
+  - `Esc` cancels the active turn and terminates the command process group
+    (`internal/tools/process_unix.go` / `process_windows.go`), so child
+    processes cannot keep pipes open or outlive the turn. Repeated `Esc` never
+    exits the app; `Ctrl+C` while cancellation is in flight is the explicit
+    emergency exit.
+  - `Ctrl+B` while a foreground Bash command or sub-agent runs moves that
+    execution to the background without killing or restarting it
+    (`types.BackgroundControl` is armed by Bash and Agent, the engine forwards
+    `RequestBackground()`; Bash flushes its in-memory output buffer to a `0600`
+    task log while subsequent output streams to disk, and a detached Agent
+    runner keeps its own context until the task manager cancels it). `Ctrl+B` is
+    inert when idle; `Ctrl+O` keeps its existing `/open` shortcut, matching
+    Claude Code's split between background tasks and the transcript/open
+    control.
+  - `Bash` accepts `run_in_background`, optional `description`, and `timeout`:
+    foreground default 2 min / max 10 min; background default 30 min / max 2 h.
+    Managed `LocalShell` tasks run under the app-lifetime context (cancelled on
+    shutdown or egress kill-switch), appear in `TaskList`, and emit terminal
+    notifications consumed by the TUI (`↳ background <id> completed …`).
+  - Background output is streamed to `~/.pwnterm/tasks/<id>.log` (mode `0600`,
+    16 MiB cap) and read back through bounded head/tail excerpts. `TaskGet`
+    handles both agents and shells (`running` peeks partial output; terminal
+    reports status/exit code/output), while `TaskList` and `TaskKill` cover
+    discovery and process-tree termination. All three stay deferred behind
+    `ToolSearch`; `Bash`'s description and the system prompt tell the model to
+    load them, avoid busy-polling and never claim completion without checking.
+  - `/jobs` (alias `/bg`) is the operator view because `/task`/`/tasks` already
+    name engagement tasks: `/jobs`, `/jobs output <id>`, `/jobs kill <id>`.
+    Running background tasks add `⚙ N bg · /jobs` to the footer.
 - System events render inline notices: `auto_retry_start`/`auto_retry_end`,
   `model_fallback`, `compacted`, `stop_blocked`, `interrupted`,
   `output_token_recovery` and errors. `usage` events are consumed by the live
@@ -278,7 +309,7 @@ contract:
   stdin, making slash-command scripting and E2E terminal tests deterministic.
 
 `pwnterm tools builtin [--json]` exposes the live agent tool inventory:
-40 built-in tools (core file/shell/web, persistent interactive sessions,
+42 built-in tools (core file/shell/web, background task control, persistent interactive sessions,
 planning/delegation, unified `tool_catalog`, World Graph workspace,
 multi-identity HTTP workbench & hypothesis tools, plus dynamic MCP tools),
 dynamically pruned per task-binding and workflow posture (`FilterToolsForSession`).

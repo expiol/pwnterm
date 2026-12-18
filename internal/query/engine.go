@@ -148,6 +148,7 @@ type QueryEngine struct {
 	contextUsage          *Usage
 	contextAssistantIndex int
 	contextPrefixTokens   int
+	background            *types.BackgroundControl
 	// tokenCalibration stores actual/estimated prompt-token ratios learned from
 	// provider usage, keyed by provider|baseURL|model. It adapts the heuristic
 	// estimator to the active model's real tokenizer without bundling tokenizer
@@ -278,6 +279,7 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 		retrySleep:            config.RetrySleep,
 		contextAssistantIndex: -1,
 		tokenCalibration:      map[string]float64{},
+		background:            types.NewBackgroundControl(),
 	}
 	if len(engine.targets) > 0 {
 		engine.activeTarget = 0
@@ -1153,6 +1155,7 @@ func (e *QueryEngine) runToolUseBatch(ctx context.Context, blocks []api.ContentB
 		CanUseTool:    e.config.CanUseTool,
 		ReadFileState: e.readFileState,
 		Messages:      e.snapshotMessages(),
+		Background:    e.background,
 		GetAppState: func() any {
 			if e.config.GetAppState == nil {
 				return nil
@@ -1227,6 +1230,12 @@ func (e *QueryEngine) calculateCost() float64 {
 // Interrupt interrupts the current query.
 func (e *QueryEngine) Interrupt() {
 	e.abortController.Abort()
+}
+
+// RequestBackground asks a currently running foreground Bash command to move
+// to the background. It returns false when no backgroundable command is active.
+func (e *QueryEngine) RequestBackground() bool {
+	return e.background.RequestBackground()
 }
 
 // RunToCompletion submits a prompt, drains the query loop, and returns the

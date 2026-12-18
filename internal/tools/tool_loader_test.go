@@ -57,6 +57,8 @@ func TestToolLoaderKeepsResidentSetSmallAndLoadsOnDemand(t *testing.T) {
 		stubLoaderTool("configure_runtime", "configure runtime"),
 		stubLoaderTool("MultiEdit", "batch edit"),
 		stubLoaderTool("TaskGet", "background task"),
+		stubLoaderTool("TaskList", "list background tasks"),
+		stubLoaderTool("TaskKill", "kill background task"),
 		stubLoaderTool("EnterPlanMode", "enter plan"),
 		stubLoaderTool("ExitPlanMode", "exit plan"),
 		stubLoaderTool("tool_catalog", "adapter catalog"),
@@ -74,7 +76,7 @@ func TestToolLoaderKeepsResidentSetSmallAndLoadsOnDemand(t *testing.T) {
 			t.Fatalf("visible tools missing %s: %v", name, visible)
 		}
 	}
-	for _, name := range []string{"MultiEdit", "TaskGet", "EnterPlanMode", "ExitPlanMode", "tool_catalog", "traffic_replay_matrix", "session_open", "http_request"} {
+	for _, name := range []string{"MultiEdit", "TaskGet", "TaskList", "TaskKill", "EnterPlanMode", "ExitPlanMode", "tool_catalog", "traffic_replay_matrix", "session_open", "http_request"} {
 		if hasName(visible, name) {
 			t.Fatalf("deferred tool %s leaked into resident set: %v", name, visible)
 		}
@@ -154,7 +156,7 @@ func TestResidentToolNamesExcludePlanAndWorkbenchTools(t *testing.T) {
 			t.Fatalf("resident set missing %s", name)
 		}
 	}
-	for _, name := range []string{"MultiEdit", "TaskGet", "EnterPlanMode", "ExitPlanMode", "tool_catalog", "traffic_replay_matrix", "session_open", "http_request"} {
+	for _, name := range []string{"MultiEdit", "TaskGet", "TaskList", "TaskKill", "EnterPlanMode", "ExitPlanMode", "tool_catalog", "traffic_replay_matrix", "session_open", "http_request"} {
 		if resident[name] {
 			t.Fatalf("resident set should not contain %s", name)
 		}

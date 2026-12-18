@@ -66,6 +66,8 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.toolsCommand(args), true, false
 	case "task", "tasks":
 		return a.taskCommand(args), true, false
+	case "jobs", "bg":
+		return a.jobsCommand(args), true, false
 	case "finding", "findings":
 		return a.findingCommand(args), true, false
 	case "report":
@@ -199,6 +201,7 @@ func (a *App) helpText() string {
   Trackpad scrolling and terminal-native text selection work by default.
   Press Alt+M to toggle optional mouse drag-to-copy.
   Footer: ↑uncached-input ↓output · cache <hit-rate>% (cache read / total prompt).
+  Keys: Esc interrupts a running turn/command · Ctrl+B moves the running Bash command or sub-agent to the background · Ctrl+O /open · Ctrl+Y /copy.
 
 Slash commands:
   /model       connect or switch model, provider, API key & custom gateways
@@ -216,6 +219,7 @@ Slash commands:
   /report      export Markdown, HTML, or evidence-bundle report
   /copy        copy the latest code block or URL
   /open        open a recent URL or generated report in browser (Ctrl+O)
+  /jobs        list background commands/agents; output <id> · kill <id> (Ctrl+B backgrounds)
   /tools       browse or install embedded red-team tool adapters
   /proxy       hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch
   /remote      optional browser dashboard or mobile TLS 1.3 QR pairing

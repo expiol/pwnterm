@@ -5,8 +5,6 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
-
-	"github.com/expiol/pwnterm/internal/constants"
 )
 
 type toolInteger int
@@ -29,13 +27,13 @@ func (value *toolInteger) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func commandTimeoutMilliseconds(value *toolInteger) (int, error) {
+func commandTimeoutMillisecondsFor(value *toolInteger, defaultMs, maxMs int) (int, error) {
 	if value == nil {
-		return constants.DefaultCommandTimeoutMs, nil
+		return defaultMs, nil
 	}
 	timeout := int(*value)
-	if timeout < 1 || timeout > constants.MaxCommandTimeoutMs {
-		return 0, fmt.Errorf("timeout must be between 1 and %d milliseconds", constants.MaxCommandTimeoutMs)
+	if timeout < 1 || timeout > maxMs {
+		return 0, fmt.Errorf("timeout must be between 1 and %d milliseconds", maxMs)
 	}
 	return timeout, nil
 }

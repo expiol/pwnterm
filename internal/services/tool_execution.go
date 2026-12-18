@@ -61,6 +61,9 @@ type ToolExecutionOptions struct {
 	ParentMessage   *types.Message
 	OnProgress      func(progress any)
 	OnResult        func(ToolExecutionResult)
+	// Background carries the operator's background-request control channel to
+	// tools that can detach a running foreground operation (Bash).
+	Background *types.BackgroundControl
 }
 
 // ToolExecutionResult is emitted once per tool_use block.
@@ -406,6 +409,7 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 		GetAppState:   options.GetAppState,
 		SetAppState:   options.SetAppState,
 		Messages:      options.Messages,
+		Background:    options.Background,
 	}
 
 	onProgress := options.OnProgress

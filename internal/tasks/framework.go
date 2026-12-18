@@ -3,6 +3,7 @@ package tasks
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -105,6 +106,7 @@ func CreateLocalAgentTask(id, prompt, agentType, description string) *LocalAgent
 			Status:      TaskStatusPending,
 			Description: description,
 			StartTime:   time.Now(),
+			OutputFile:  GetTaskOutputPath(id),
 			Notified:    false,
 		},
 		AgentID:         id,
@@ -127,6 +129,7 @@ func CreateLocalShellTask(id, command, directory, description string) *LocalShel
 			Status:      TaskStatusPending,
 			Description: description,
 			StartTime:   time.Now(),
+			OutputFile:  GetTaskOutputPath(id),
 			Notified:    false,
 		},
 		Command:        command,
@@ -207,6 +210,59 @@ func ReadTaskOutput(taskID string) (string, error) {
 	return string(data), nil
 }
 
+// OpenTaskOutputFile creates/truncates a task output log with private
+// permissions (0700 dir, 0600 file). Bash background tasks stream into it and
+// TaskGet reads it back.
+func OpenTaskOutputFile(taskID string) (*os.File, error) {
+	path := GetTaskOutputPath(taskID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("failed to create task output directory: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create task output file: %w", err)
+	}
+	_ = os.Chmod(path, 0o600)
+	return f, nil
+}
+
+// ReadTaskOutputBounded reads at most maxBytes from a task log. When the log
+// is larger it returns a head+tail excerpt and truncated=true so callers can
+// point at the full file.
+func ReadTaskOutputBounded(taskID string, maxBytes int) (string, bool, error) {
+	path := GetTaskOutputPath(taskID)
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if info.Size() <= int64(maxBytes) {
+		data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+		return string(data), false, err
+	}
+	headSize := maxBytes * 2 / 3
+	tailSize := maxBytes - headSize
+	head := make([]byte, headSize)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return "", false, err
+	}
+	if _, err := f.Seek(-int64(tailSize), io.SeekEnd); err != nil {
+		return "", false, err
+	}
+	tail := make([]byte, tailSize)
+	if _, err := io.ReadFull(f, tail); err != nil {
+		return "", false, err
+	}
+	return string(head) + "\n… [middle omitted] …\n" + string(tail), true, nil
+}
+
 // EvictTaskOutput removes the task output file.
 func EvictTaskOutput(taskID string) error {
 	outputPath := GetTaskOutputPath(taskID)
@@ -230,6 +286,7 @@ type TaskNotification struct {
 	Error       string    `json:"error,omitempty"`
 	ToolUseID   string    `json:"toolUseId,omitempty"`
 	Result      string    `json:"result,omitempty"`
+	ExitCode    *int      `json:"exitCode,omitempty"`
 	Retrieved   bool      `json:"retrieved,omitempty"`
 	Notified    bool      `json:"notified,omitempty"`
 	OutputPath  string    `json:"outputPath"`
@@ -255,6 +312,12 @@ func CreateNotification(task TaskState, errMsg string) TaskNotification {
 		}
 		notification.Result = taskResultString(agentTask.Result)
 		notification.Retrieved = agentTask.Retrieved
+	}
+	if shellTask, ok := task.(*LocalShellTaskState); ok {
+		if notification.Error == "" {
+			notification.Error = shellTask.Error
+		}
+		notification.ExitCode = shellTask.ExitCode
 	}
 	return notification
 }

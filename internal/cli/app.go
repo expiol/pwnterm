@@ -766,16 +766,17 @@ func openPlatform(path string) (*platform.Service, error) {
 
 func (a *App) hostTools() tools.HostTools {
 	return tools.HostTools{
-		TaskManager:    a.taskManager,
-		SubAgentRunner: a.newSubAgentRunner(),
-		AskUser:        a.askUserQuestion,
-		PlanController: a,
-		Catalog:        a.catalog,
-		Platform:       a.platform,
-		SessionID:      a.sessionID,
-		SessionManager: a.sessionManager,
-		Engagement:     a,
-		Runtime:        a,
+		TaskManager:       a.taskManager,
+		BackgroundContext: a.ctx,
+		SubAgentRunner:    a.newSubAgentRunner(),
+		AskUser:           a.askUserQuestion,
+		PlanController:    a,
+		Catalog:           a.catalog,
+		Platform:          a.platform,
+		SessionID:         a.sessionID,
+		SessionManager:    a.sessionManager,
+		Engagement:        a,
+		Runtime:           a,
 		MCPTools: func() []types.Tool {
 			if a.mcpManager == nil {
 				return nil

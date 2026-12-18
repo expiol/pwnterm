@@ -414,7 +414,6 @@ func TestQueryEngineConvertToolsForAPIExcludesRemovedDefaultTools(t *testing.T) 
 	for _, removed := range []string{
 		"WebSearch",
 		"Task",
-		"TaskList",
 		"TaskStop",
 		"TaskUpdate",
 		"ListMcpResources",

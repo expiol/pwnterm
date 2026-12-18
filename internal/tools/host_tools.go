@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/catalog"
@@ -24,10 +25,13 @@ import (
 // Zero-valued fields are tolerated: the corresponding tool registers itself and
 // reports "not configured" when invoked, which keeps the tool surface stable.
 type HostTools struct {
-	TaskManager    *tasks.Manager
-	SubAgentRunner AgentRunner
-	AskUser        AskUserFunc
-	PlanController PlanModeController
+	TaskManager *tasks.Manager
+	// BackgroundContext is the app-lifetime parent used by background shells
+	// and agents (cancelled on app shutdown / proxy kill-switch).
+	BackgroundContext context.Context
+	SubAgentRunner    AgentRunner
+	AskUser           AskUserFunc
+	PlanController    PlanModeController
 	// Catalog exposes the embedded red-team tool adapters for AI-assisted
 	// selection and installation.
 	Catalog *catalog.Manager
@@ -51,9 +55,15 @@ type HostTools struct {
 // base set from NewToolRegistry.
 func RegisterHostTools(r *Registry, host HostTools) {
 	if host.TaskManager != nil {
+		bashTool := NewBashToolWithManager(host.TaskManager)
+		bashTool.SetBackgroundContext(host.BackgroundContext)
+		r.Register(bashTool)
 		agentTool := NewAgentTool(host.TaskManager, host.SubAgentRunner)
+		agentTool.SetBackgroundContext(host.BackgroundContext)
 		r.Register(agentTool)
 		r.Register(NewTaskGetTool(host.TaskManager))
+		r.Register(NewTaskListTool(host.TaskManager))
+		r.Register(NewTaskKillTool(host.TaskManager))
 	}
 	r.Register(NewAskUserQuestionTool(host.AskUser))
 	r.Register(NewEnterPlanModeTool(host.PlanController))
@@ -102,6 +112,7 @@ func SubAgentTools(host HostTools) []types.Tool {
 var coreAlwaysTools = map[string]bool{
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
 	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true,
+	"TaskList": true, "TaskKill": true,
 	"Skill": true, "Agent": true, "AskUserQuestion": true, "EnterPlanMode": true,
 	"ExitPlanMode": true, toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 }
@@ -115,7 +126,8 @@ var reportWorkflowTools = map[string]bool{
 
 var auditWorkflowTools = map[string]bool{
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
-	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true, "Skill": true,
+	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true,
+	"TaskList": true, "TaskKill": true, "Skill": true,
 	"Agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
 	toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"report_finding": true, "list_findings": true, "insert_assets": true, "list_assets": true,

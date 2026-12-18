@@ -85,11 +85,11 @@ func TestBashRejectsEmptyCommand(t *testing.T) {
 	}
 }
 
-func TestBashRejectsBackgroundExecutionWithoutStartingCommand(t *testing.T) {
+func TestBashBackgroundRequiresTaskManager(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "background-ran")
 	args, err := json.Marshal(map[string]any{
-		"command":       "printf done > " + marker,
-		"is_background": true,
+		"command":           "printf done > " + marker,
+		"run_in_background": true,
 	})
 	if err != nil {
 		t.Fatalf("json.Marshal() error = %v", err)
@@ -106,8 +106,8 @@ func TestBashRejectsBackgroundExecutionWithoutStartingCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Bash.Call() error = %v", err)
 	}
-	if result == nil || result.Error == nil || !strings.Contains(result.Error.Error(), "background execution is not supported") {
-		t.Fatalf("Bash.Call() result = %#v, want unsupported background error", result)
+	if result == nil || result.Error == nil || !strings.Contains(result.Error.Error(), "background task manager is not configured") {
+		t.Fatalf("Bash.Call() result = %#v, want manager-not-configured error", result)
 	}
 	time.Sleep(100 * time.Millisecond)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -162,7 +162,12 @@ func TestIntegerToolSchemasMatchRuntimeContracts(t *testing.T) {
 	if _, exists := bash.Properties["is_background"]; exists {
 		t.Fatal("Bash schema still advertises is_background")
 	}
-	assertIntegerSchema(t, bash, "timeout", 1, constants.MaxCommandTimeoutMs)
+	for _, field := range []string{"run_in_background", "description"} {
+		if _, exists := bash.Properties[field]; !exists {
+			t.Fatalf("Bash schema missing %s", field)
+		}
+	}
+	assertIntegerSchema(t, bash, "timeout", 1, constants.MaxBackgroundTimeoutMs)
 
 	read := convertSchema(constants.GetReadToolSchema())
 	assertIntegerSchema(t, read, "offset", 0, 0)

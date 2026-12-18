@@ -36,6 +36,8 @@ func TestNewToolRegistryExposesOnlyLiveDefaultTools(t *testing.T) {
 		"MultiEdit",
 		"Skill",
 		"TaskGet",
+		"TaskList",
+		"TaskKill",
 	} {
 		if got[want] != 1 {
 			t.Fatalf("tool %q count = %d, want 1", want, got[want])
@@ -48,7 +50,6 @@ func TestNewToolRegistryExposesOnlyLiveDefaultTools(t *testing.T) {
 		"TaskOutput",
 		"AgentOutputTool",
 		"BashOutputTool",
-		"TaskList",
 		"TaskStop",
 		"TaskUpdate",
 		"ListMcpResources",
