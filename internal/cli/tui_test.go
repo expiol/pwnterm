@@ -855,8 +855,9 @@ func TestNaturalLanguageEngagementUnlocksWorkbenchMidTurn(t *testing.T) {
 	defer targetSrv.Close()
 
 	var step int
-	var step1SawHTTPRequestTool bool
-	var step1SawAuthorizedScope bool
+	var sawDeferredWorkbench bool
+	var sawLoadedWorkbench bool
+	var sawAuthorizedScope bool
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rawBody, _ := io.ReadAll(r.Body)
 		bodyStr := string(rawBody)
@@ -885,12 +886,33 @@ func TestNaturalLanguageEngagementUnlocksWorkbenchMidTurn(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(resp)
 		case 2:
-			// Same user turn, step 2: http_request and authorized scope must ALREADY be live!
-			step1SawHTTPRequestTool = strings.Contains(bodyStr, `"http_request"`) && strings.Contains(bodyStr, `"traffic_replay_matrix"`)
-			step1SawAuthorizedScope = strings.Contains(bodyStr, "!*/admin*")
+			// Same user turn, step 2: the authorization scope must already be live,
+			// while specialized workbench schemas are still deferred behind ToolSearch.
+			sawAuthorizedScope = strings.Contains(bodyStr, "!*/admin*")
+			sawDeferredWorkbench = strings.Contains(bodyStr, `"ToolSearch"`) &&
+				!strings.Contains(bodyStr, `"http_request"`) &&
+				!strings.Contains(bodyStr, `"traffic_replay_matrix"`)
+			argsJSON, _ := json.Marshal(map[string]any{"query": "http_request traffic_replay_matrix", "max_results": 8})
+			resp := map[string]any{
+				"id": "chatcmpl-search", "object": "chat.completion",
+				"choices": []map[string]any{{
+					"index": 0, "finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_search_1", "type": "function",
+							"function": map[string]any{"name": "ToolSearch", "arguments": string(argsJSON)},
+						}},
+					},
+				}},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case 3:
+			// ToolSearch has loaded specialized schemas for this turn.
+			sawLoadedWorkbench = strings.Contains(bodyStr, `"http_request"`) && strings.Contains(bodyStr, `"traffic_replay_matrix"`)
 			argsJSON, _ := json.Marshal(map[string]any{"url": targetSrv.URL + "/v1/ping"})
 			resp := map[string]any{
-				"id": "chatcmpl-2", "object": "chat.completion",
+				"id": "chatcmpl-3", "object": "chat.completion",
 				"choices": []map[string]any{{
 					"index": 0, "finish_reason": "tool_calls",
 					"message": map[string]any{
@@ -905,7 +927,7 @@ func TestNaturalLanguageEngagementUnlocksWorkbenchMidTurn(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(resp)
 		default:
 			resp := map[string]any{
-				"id": "chatcmpl-3", "object": "chat.completion",
+				"id": "chatcmpl-4", "object": "chat.completion",
 				"choices": []map[string]any{{
 					"index": 0, "finish_reason": "stop",
 					"message": map[string]any{"role": "assistant", "content": "NATURAL_SCOPE_VERIFIED"},
@@ -940,10 +962,13 @@ func TestNaturalLanguageEngagementUnlocksWorkbenchMidTurn(t *testing.T) {
 	if !strings.Contains(res, "NATURAL_SCOPE_VERIFIED") {
 		t.Fatalf("unexpected completion: %q", res)
 	}
-	if !step1SawHTTPRequestTool {
-		t.Fatal("workbench tools (http_request, traffic_replay_matrix) were not dynamically mounted mid-turn after configure_engagement")
+	if !sawDeferredWorkbench {
+		t.Fatal("specialized workbench tools should stay deferred initially after configure_engagement, with ToolSearch resident")
 	}
-	if !step1SawAuthorizedScope {
+	if !sawLoadedWorkbench {
+		t.Fatal("ToolSearch did not activate http_request/traffic_replay_matrix for the following turn")
+	}
+	if !sawAuthorizedScope {
 		t.Fatal("updated !*/admin* scope was not injected into system prompt mid-turn")
 	}
 	// Also verify Egress Scope Proxy actively blocks /admin at the network layer!

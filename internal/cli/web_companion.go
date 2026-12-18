@@ -293,8 +293,9 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 		if err != nil || strings.TrimSpace(rtTok) == "" {
 			return "remote hub connection canceled"
 		}
+		runtimeID, _ := a.askOperatorPrompt(a.ctx, "", "Runtime ID from the Hub connect command (optional for legacy tokens): ", false)
 		pin, _ := a.askOperatorPrompt(a.ctx, "", "Optional TLS SHA-256 fingerprint pin (leave empty for public CA): ", false)
-		msg, cerr := a.connectRemoteHub(hubURL, rtTok, pin)
+		msg, cerr := a.connectRemoteHub(hubURL, rtTok, pin, runtimeID)
 		if cerr != nil {
 			return "connect failed: " + cerr.Error()
 		}
@@ -302,18 +303,24 @@ func (a *App) webCommand(args []string, oscOut io.Writer) string {
 
 	case "connect":
 		if len(args) < 3 {
-			return "usage: /remote connect <https://hub-host:port> <token> [--pin <sha256>]"
+			return "usage: /remote connect <https://hub-host:port> <token> [--runtime-id <rt_...>] [--pin <sha256>]"
 		}
 		pin := ""
+		runtimeID := ""
 		for i := 3; i < len(args); i++ {
 			if (args[i] == "--pin" || args[i] == "--fingerprint") && i+1 < len(args) {
 				pin = args[i+1]
 				i++
 			} else if strings.HasPrefix(args[i], "--pin=") {
 				pin = strings.TrimPrefix(args[i], "--pin=")
+			} else if args[i] == "--runtime-id" && i+1 < len(args) {
+				runtimeID = args[i+1]
+				i++
+			} else if strings.HasPrefix(args[i], "--runtime-id=") {
+				runtimeID = strings.TrimPrefix(args[i], "--runtime-id=")
 			}
 		}
-		msg, cerr := a.connectRemoteHub(args[1], args[2], pin)
+		msg, cerr := a.connectRemoteHub(args[1], args[2], pin, runtimeID)
 		if cerr != nil {
 			return "connect failed: " + cerr.Error()
 		}

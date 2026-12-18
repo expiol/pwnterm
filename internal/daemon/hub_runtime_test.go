@@ -99,7 +99,7 @@ func TestHubPasswordAuthKanbanAssetsEvidenceAndReverseRuntimeSync(t *testing.T) 
 	if _, err := hubStore.UpsertHubUser(ctx, "admin", "RedTeamPass!2026", "admin"); err != nil {
 		t.Fatalf("upsert hub user: %v", err)
 	}
-	_, rtToken, err := hubStore.CreateHubRuntimeToken(ctx, "kali-jumpbox", "")
+	_, rtToken, err := hubStore.CreateHubRuntimeToken(ctx, "kali-jumpbox", "rt_test_box")
 	if err != nil {
 		t.Fatalf("create runtime token: %v", err)
 	}
@@ -234,6 +234,28 @@ func TestHubPasswordAuthKanbanAssetsEvidenceAndReverseRuntimeSync(t *testing.T) 
 		t.Fatalf("hub admin password login failed: status=%v err=%v", lResp, err)
 	}
 	_ = lResp.Body.Close()
+
+	// The operator token API must pre-bind each minted pwn_rt_ token to a
+	// runtime ID and include that ID in the generated connect command.
+	tokenResp, err := webClient.Post(hubSrv.URL()+"/api/v1/runtimes/tokens", "application/json", strings.NewReader(`{"name":"new-cli"}`))
+	if err != nil || tokenResp.StatusCode != http.StatusCreated {
+		t.Fatalf("mint runtime token failed: status=%v err=%v", tokenResp, err)
+	}
+	var tokenResult struct {
+		RuntimeID      string                   `json:"runtimeId"`
+		ConnectCommand string                   `json:"connectCommand"`
+		Meta           platform.HubRuntimeToken `json:"meta"`
+	}
+	if err := json.NewDecoder(tokenResp.Body).Decode(&tokenResult); err != nil {
+		t.Fatalf("decode runtime token response: %v", err)
+	}
+	_ = tokenResp.Body.Close()
+	if tokenResult.RuntimeID == "" || tokenResult.Meta.RuntimeID != tokenResult.RuntimeID {
+		t.Fatalf("minted runtime token was not pre-bound: %+v", tokenResult)
+	}
+	if !strings.Contains(tokenResult.ConnectCommand, "--runtime-id "+tokenResult.RuntimeID) {
+		t.Fatalf("connect command missing runtime id: %s", tokenResult.ConnectCommand)
+	}
 
 	detailResp, err := webClient.Get(hubSrv.URL() + "/api/v1/tasks/PWN-1")
 	if err != nil || detailResp.StatusCode != http.StatusOK {

@@ -64,10 +64,12 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		workflow,
 		currentTask != nil,
 	)
+	subLoader := tools.NewToolLoader(nil, func() []types.Tool { return subTools })
 	toolNames := make([]string, 0, len(subTools))
 	for _, tool := range subTools {
 		toolNames = append(toolNames, tool.Name())
 	}
+	toolNames = append(toolNames, tools.ToolSearchName)
 	sort.Strings(toolNames)
 
 	subOpts := prompt.SubAgentOptions{
@@ -89,7 +91,8 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                a.config.Cwd,
-		Tools:              subTools,
+		Tools:              subLoader.Visible(),
+		ToolsFunc:          subLoader.Visible,
 		MaxTurns:           a.maxTurnsForSubAgent(),
 		APIClient:          a.apiClient,
 		APIProvider:        a.effective.Provider,
@@ -105,6 +108,7 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		ModelTargets:       a.buildModelTargets(),
 		RetryPolicy:        a.retryPolicy(),
 		Streaming:          true,
+		OnTrace:            a.recordTrace,
 		OnStreamEvent: func(ev map[string]string) {
 			a.handleAgentStreamEvent(runID, ev)
 		},

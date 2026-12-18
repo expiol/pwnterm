@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/constants"
@@ -173,6 +174,7 @@ func (r *Registry) List() []types.Tool {
 			seen[tool.Name()] = true
 		}
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Name() < result[j].Name() })
 	return result
 }
 
@@ -186,6 +188,7 @@ func (r *Registry) ListEnabled() []types.Tool {
 			seen[tool.Name()] = true
 		}
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Name() < result[j].Name() })
 	return result
 }
 

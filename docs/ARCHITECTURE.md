@@ -30,6 +30,12 @@
    models get `aggressive`; China/regional providers get `relaxed`; global hosted
    models get `guarded`, paired with pi-style exponential retry and ordered
    profile fallback.
+6. **Progressive tool loading & prompt-cache telemetry.** Only a small resident
+   core toolset is sent on every turn; workspace, session, plan and MCP tools are
+   discovered and activated on demand through `ToolSearch` (Claude Code-style).
+   Tool schemas are deterministically sorted for stable prompt prefixes, and
+   `--debug` / `PWNTERM_TRACE_FILE` emit privacy-preserving request metrics
+   (tool count/schema bytes, prefix fingerprints, latency and cache-hit tokens).
 
 ## Open-source references
 
@@ -63,7 +69,7 @@ internal/
   api/                   Provider-neutral client: Anthropic, OpenAI-compatible, Bedrock, Vertex, Foundry; retry policy
   services/              Shared tool execution, result clipping, MCP client/manager
   services/api/          Auth/transport/retry primitives for the provider clients
-  tools/                 Built-in tools, workspace tools, catalog tools, skill loader
+  tools/                 Built-in tools, workspace tools, catalog tools, skill loader, ToolSearch/progressive tool loader
   platform/              SQLite engagement workspace (tasks/assets/findings/evidence/traffic/reports/graph)
   settings/              config.json and provider profiles (0600)
   storage/               Unified ~/.pwnterm layout and legacy migration
@@ -121,6 +127,24 @@ platform→ (sqlite only)
 - `Skill(skill_name)` explicitly loads any skill; `Skill(skill_name, file=...)`
   loads one referenced file. The `Skill` tool description lists available
   names/descriptions for fallback routing.
+
+## Progressive tool loading
+
+- Resident core: Bash, Read, Write, Edit, Glob, Grep, WebFetch, TodoWrite,
+  Skill, Agent, AskUserQuestion, configure_engagement, configure_runtime and the
+  `ToolSearch` meta-tool. All other task/workflow-eligible tools (including MCP
+  tools) remain deferred and are not projected into the API tool array.
+- `ToolSearch` accepts a tool name or natural-language capability query, returns
+  concise descriptions, and activates matching tools for the next and subsequent
+  model turns. Loaded tools stay active for the session; task/workflow changes
+  still gate what can be loaded.
+- The resident/deferred boundary is applied in `internal/tools/tool_loader.go`
+  and wired into the main engine and sub-agent runs. Dynamic task tools remain
+  available behind `ToolSearch`, so binding an engagement still unlocks the full
+  workbench without putting 40 schemas on every request.
+- Optional trace output (`--debug` or `PWNTERM_TRACE_FILE`) records request/response
+  metrics only — system and tool-schema sizes, names, SHA-256 prefixes, token
+  usage/cache hits and latency — never prompts, tool output or credentials.
 
 ## Tool execution pipeline
 

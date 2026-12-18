@@ -1,13 +1,14 @@
 # Outbound Proxy Pinning & Runtime Settings
 
-Use `configure_runtime` to inspect (`{"action":"status"}`) or update runtime settings in real time without restarting the session.
+Use `configure_runtime` to inspect (`{"action":"status"}`) or update runtime settings live without restarting.
 
 ## 1. Hard-Pinned Outbound Proxy & Fail-Closed Kill-Switch
 
-When an engagement requires all traffic to exit through a specific SOCKS5/HTTP jumpbox, VPN proxy, or Burp/mitmproxy listener:
+When an engagement requires traffic to exit through a specific SOCKS5/HTTP jumpbox, VPN proxy, or Burp/mitmproxy listener:
 
 ```json
 {
+  "action": "proxy",
   "proxy_action": "set",
   "proxy_url": "socks5h://127.0.0.1:1080",
   "proxy_include_llm": false,
@@ -15,54 +16,52 @@ When an engagement requires all traffic to exit through a specific SOCKS5/HTTP j
 }
 ```
 
-- **Supported schemes**: `socks5://`, `socks5h://` (recommended — enforces remote DNS resolution through the SOCKS5 tunnel), `http://`, `https://`.
-- **Full-coverage pinning**: Routes `http_request`, `traffic_replay_matrix`, `WebFetch`, `Bash` subprocesses, interactive `session_open`/`session_exec` shells, and stdio MCP servers through the local Egress Scope Gateway -> pinned upstream proxy.
-- **LLM API traffic (`proxy_include_llm`)**: Defaults to `false` so model streaming stays fast and reachable even through internal-only SOCKS tunnels. Set `"proxy_include_llm": true` when the operator wants model provider requests routed through the same proxy too.
-- **Fail-Closed Kill-Switch on Disconnect**:
-  - PwnTerm probes the upstream proxy before pinning and continuously monitors dial/tunnel health.
-  - If the upstream proxy drops mid-run, PwnTerm **never falls back to direct local IP**: it immediately aborts active tool turns, severs all active TCP/tunnel sockets, terminates persistent subprocess sessions, wipes `~/.pwnterm/scratchpad`, and locks outbound egress (`LOCKED`).
-  - Recovery once the operator restores their tunnel: `{ "proxy_action": "reconnect" }`.
-  - Intentionally disable proxy pinning and return to direct egress: `{ "proxy_action": "clear" }`.
+- **Supported schemes**: `socks5://`, `socks5h://` (recommended — remote DNS through the tunnel), `http://`, `https://`.
+- **Routing**: `http_request`, `traffic_replay_matrix`, `WebFetch`, `Bash` subprocesses, `session_open`/`session_exec` shells and stdio MCP servers use the Egress Scope Gateway → pinned upstream proxy.
+- **`proxy_include_llm`**: defaults `false`; set `true` to send model provider requests through the same proxy.
+- **Fail-closed**: on upstream disconnect PwnTerm never falls back to direct egress; it aborts active tool turns, severs sockets, terminates sessions, wipes scratchpad and locks egress (`LOCKED`). Recover with `{"proxy_action":"reconnect"}`; intentionally disable with `{"proxy_action":"clear"}` (also clears a saved proxy). `{"proxy_action":"toggle_llm"}` flips LLM routing.
+- `proxy_save: true` persists the proxy to `~/.pwnterm/config.json`; otherwise it is session-only.
+- Other `proxy_action` values: `status`, `reconnect`, `clear` / `off` / `disable`, `toggle_llm`.
 
-## 2. Workflow Posture, Permissions, Language & Context Budget
+## 2. Workflow, Permissions, Language, Context & Retry
 
-All configurable via `configure_runtime`:
+All accepted by `configure_runtime` with `"action":"update"` (or inferred when update fields are present):
 
-- **`workflow`**: `"attack"` (default offensive verification) | `"recon"` (low-noise asset mapping) | `"audit"` (white-box source-to-sink review) | `"analysis"` (threat hypothesis correlation) | `"report"` (assessment reporting).
-- **`permission_mode`**:
-  - `"default"` — prompts `[y/N/a]` for shell commands, intrusive tools, or L3 hypotheses (`a` approves for the active session).
-  - `"acceptEdits"` — auto-approves local file edits while keeping command/network gates.
-  - `"plan"` — read-only planning posture until `ExitPlanMode`.
-  - `"bypassPermissions"` / `"dontAsk"` — change only when the operator explicitly asks.
-- **`language`**: Preferred response language (e.g. `"简体中文"`, `"English"`).
-- **`prompt_style`**: `"auto"` | `"aggressive"` | `"relaxed"` | `"guarded"`.
-- **`context_chars`**: Auto-compaction character budget (minimum `2000`, default `300000`).
-- **`max_turns`**: `0` means unlimited turns (default — no artificial turn cap); set `> 0` only if the operator explicitly requests a per-prompt cap.
-- **`retry_enabled` / `retry_max`**: Toggle automatic transient API retry/backoff and fallback profile chaining (`fallbacks`: `["backup-profile"]`).
+- `workflow`: `attack` | `recon` | `audit` | `analysis` | `report`.
+- `permission_mode`: `default` | `acceptEdits` | `bypassPermissions` | `plan`. Escalating to `acceptEdits`/`bypassPermissions` asks for confirmation; use only when the operator explicitly requests it.
+- `language`: preferred response language, e.g. `"简体中文"` or `"English"`.
+- `prompt_style`: `auto` | `aggressive` | `relaxed` | `guarded`.
+- `context_chars`: auto-compaction character budget, minimum `2000`.
+- `max_turns`: `0` = unlimited; set a positive cap only when requested.
+- `cwd`: switch the session working directory (must exist).
+- `mouse_select`: enable/disable terminal drag-to-copy selection (`true`/`false`).
+- Retry controls: `retry_disabled` (bool), `retry_max` (agent retries; `0` disables), `retry_base_ms`, `retry_max_delay_ms`, `provider_retries`. There is no `fallbacks` / `retry_enabled` field on this tool.
+- `compact_now: true` triggers compaction immediately.
 
-## 3. Webhook Notifications & MCP Servers
+## 3. Webhook Notifications
 
-- **Webhook notifications** (Slack / Feishu / Discord / generic JSON webhook on verified high/critical findings or L3 approval blockers):
-  ```json
-  {
-    "notify_webhook_url": "https://hooks.slack.com/services/...",
-    "notify_min_severity": "high",
-    "notify_on_approval": true
-  }
-  ```
-- **MCP servers** (`stdio`, `sse`, or `http` — e.g. headless Ghidra, radare2, Semgrep, browser/Playwright):
-  - Add & hot-connect immediately:
-    ```json
-    {
-      "mcp_action": "add",
-      "mcp_name": "semgrep",
-      "mcp_type": "stdio",
-      "mcp_command": "semgrep-mcp",
-      "mcp_args": []
-    }
-    ```
-  - Remove: `{ "mcp_action": "remove", "mcp_name": "semgrep" }`.
+Managed with `notify_action` = `list` | `add` | `remove`:
 
-## 4. Model & Provider Credentials (`/model`)
+```json
+{
+  "action": "notify",
+  "notify_action": "add",
+  "notify_kind": "webhook",
+  "notify_name": "ops-slack",
+  "notify_url": "https://hooks.slack.com/services/...",
+  "notify_secret": "optional-signing-secret",
+  "notify_events": ["all"]
+}
+```
 
-- Switching LLM providers, pasting API keys, or adding custom OpenAI/Anthropic-compatible gateways (with automatic `/models` endpoint discovery) is handled by the operator via `/model` in the TUI (or `pwnterm config set --profile ...` in terminal) so secret keys are masked and never enter LLM context.
+- `notify_kind`: `webhook` (default) or `feishu`.
+- Remove with `notify_action: "remove"` and `notify_id`.
+- There are no `notify_webhook_url`, `notify_min_severity` or `notify_on_approval` fields.
+
+## 4. MCP Servers
+
+MCP servers are configured via the `/mcp` command or `pwnterm mcp ...` CLI subcommands; `configure_runtime` does not accept `mcp_action` fields. After an MCP server connects, its tools are deferred and discoverable through `ToolSearch` (for example query `"MCP"`).
+
+## 5. Model & Provider Credentials (`/model`)
+
+Switching providers, API keys or custom gateways is handled by the operator via `/model` in the TUI (or `pwnterm config set --profile ...`), so raw keys stay out of chat. Only LLM provider credentials stay outside `configure_runtime`.

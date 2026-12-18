@@ -220,7 +220,12 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	if input.OutputMode == "files_with_matches" {
 		args_ = append(args_, "-l")
 	}
-	args_ = append(args_, input.Pattern, searchPath)
+	// Terminate option parsing before the user-controlled pattern/path. Without
+	// the "--" separator, a pattern such as "--pre=/bin/sh" is interpreted by
+	// ripgrep as a preprocessor option and can execute a script in the searched
+	// workspace (a read-only Grep call would otherwise bypass Bash approval and
+	// plan-mode restrictions).
+	args_ = append(args_, "--", input.Pattern, searchPath)
 
 	epochCtx, cancelEpoch := withSubprocessEpoch(ctx)
 	defer cancelEpoch()
@@ -234,7 +239,7 @@ func (t *GrepTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		if input.CaseInsensitive {
 			grepArgs = append(grepArgs, "-i")
 		}
-		grepArgs = append(grepArgs, input.Pattern, searchPath)
+		grepArgs = append(grepArgs, "--", input.Pattern, searchPath)
 		cmd = exec.CommandContext(epochCtx, "grep", grepArgs...)
 		output, err = combinedOutputCapped(cmd, maxCommandOutputBytes)
 		if err != nil {

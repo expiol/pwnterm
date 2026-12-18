@@ -53,6 +53,7 @@ type RuntimeConfigRequest struct {
 	RemoteHubURL    string `json:"remote_hub_url,omitempty"`
 	RemoteHubToken  string `json:"remote_hub_token,omitempty"`
 	RemoteHubPin    string `json:"remote_hub_pin,omitempty"`
+	RemoteRuntimeID string `json:"remote_runtime_id,omitempty"`
 	CloudSSHHost    string `json:"cloud_ssh_host,omitempty"`
 	CloudSSHPort    int    `json:"cloud_ssh_port,omitempty"`
 	CloudSSHKey     string `json:"cloud_ssh_key,omitempty"`
@@ -166,6 +167,7 @@ func NewConfigureRuntimeTool(controller RuntimeController) types.Tool {
 			"remote_hub_url":    map[string]any{"type": "string", "description": "Remote `pwnterm hub` HTTPS URL when remote_action='connect'."},
 			"remote_hub_token":  map[string]any{"type": "string", "description": "Runtime token (pwn_rt_... or ap_...) when remote_action='connect'."},
 			"remote_hub_pin":    map[string]any{"type": "string", "description": "Optional 64-hex TLS 1.3 certificate SHA-256 fingerprint pin for self-signed Cloud Hub IPs."},
+			"remote_runtime_id": map[string]any{"type": "string", "description": "Runtime ID printed by the Hub connect command (required for Hub-issued pre-bound pwn_rt_ tokens; optional for legacy tokens)."},
 			"cloud_ssh_host":    map[string]any{"type": "string", "description": "SSH target (e.g. 'root@203.0.113.10') when remote_action='deploy' to auto-install and start `pwnterm hub` on the user's cloud server."},
 			"cloud_ssh_port":    map[string]any{"type": "integer", "description": "Optional SSH port for cloud deployment (default 22)."},
 			"cloud_ssh_key":     map[string]any{"type": "string", "description": "Optional path to SSH private key file for cloud deployment."},

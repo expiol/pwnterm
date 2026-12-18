@@ -39,7 +39,10 @@ type QueryEngineConfig struct {
 	// event channel itself.
 	OnStreamEvent func(map[string]string)
 	// OnUsage reports cumulative usage after each model turn.
-	OnUsage            func(Usage)
+	OnUsage func(Usage)
+	// OnTrace receives privacy-preserving request/response metrics for eval
+	// and prompt-cache analysis. It is optional.
+	OnTrace            func(TraceEvent)
 	GetAppState        func() *types.AppState
 	InitialMessages    []types.Message
 	ReadFileCache      types.FileStateCache
@@ -127,6 +130,7 @@ type QueryEngine struct {
 	mutableMessages []types.Message
 	abortController *types.AbortController
 	totalUsage      Usage
+	apiDurationMs   int64
 	readFileState   types.FileStateCache
 	mu              sync.RWMutex
 	sessionID       string
@@ -144,10 +148,10 @@ type QueryEngine struct {
 
 // Usage tracks API usage.
 type Usage struct {
-	InputTokens              int
-	OutputTokens             int
-	CacheCreationInputTokens int
-	CacheReadInputTokens     int
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
 }
 
 // EngineState is a snapshot of conversation state that hosts can carry across
@@ -234,6 +238,7 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan any, error) {
 	e.mu.Lock()
 	e.startTime = time.Now()
+	e.apiDurationMs = 0
 	e.lastPrompt = prompt
 	runCtx, cancel := context.WithCancel(ctx)
 	e.abortController.Reset(cancel)
@@ -253,6 +258,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 					Subtype:       "internal_error",
 					IsError:       true,
 					DurationMs:    e.elapsedSinceStart().Milliseconds(),
+					DurationApiMs: e.apiDurationMsSnapshot(),
 					SessionID:     e.sessionID,
 					TotalCostUsd:  e.calculateCost(),
 					Usage:         e.getUsage(),
@@ -350,7 +356,10 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 	sink := e.makeStreamSink(output)
 	if len(e.targets) == 0 {
 		e.emitStreamEvent(output, map[string]string{"subtype": "turn_start", "model": req.Model})
-		return agentloop.RunModelTurn(ctx, e.caller, req, e.config.Streaming, sink)
+		callStart := time.Now()
+		result, err := agentloop.RunModelTurn(ctx, e.caller, req, e.config.Streaming, sink)
+		e.addAPIDuration(time.Since(callStart))
+		return result, err
 	}
 	start := e.currentTargetIndex()
 	var lastErr error
@@ -384,7 +393,9 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 			e.emitStreamEvent(output, map[string]string{"subtype": "turn_start", "model": target.Model})
 			reqCopy := req
 			reqCopy.Model = target.Model
+			callStart := time.Now()
 			result, err := agentloop.RunModelTurn(ctx, target.Caller, reqCopy, e.config.Streaming, sink)
+			e.addAPIDuration(time.Since(callStart))
 			if err == nil {
 				if attempts > 0 {
 					e.emitSystem(output, map[string]string{
@@ -570,7 +581,10 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			}
 			return
 		}
+		traceStart := time.Now()
+		e.emitTrace(traceRequest(req, systemPrompt, e.config.Streaming))
 		turnResult, err := e.runModelTurnWithResilience(ctx, req, output)
+		e.emitTrace(traceResponse(req, turnResult.Response, time.Since(traceStart), err))
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
 				e.emitInterrupted(output, turnCount)
@@ -672,6 +686,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		Subtype:       "max_turns_reached",
 		IsError:       true,
 		DurationMs:    e.elapsedSinceStart().Milliseconds(),
+		DurationApiMs: e.apiDurationMsSnapshot(),
 		NumTurns:      turnCount,
 		SessionID:     e.sessionID,
 		TotalCostUsd:  e.calculateCost(),
@@ -693,6 +708,7 @@ func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
 		Subtype:       "interrupted",
 		IsError:       true,
 		DurationMs:    e.elapsedSinceStart().Milliseconds(),
+		DurationApiMs: e.apiDurationMsSnapshot(),
 		NumTurns:      turnCount,
 		SessionID:     e.sessionID,
 		TotalCostUsd:  e.calculateCost(),
@@ -1044,6 +1060,7 @@ func (e *QueryEngine) createResultMessage(turnCount int, stopReason string) Resu
 		Subtype:       "success",
 		IsError:       false,
 		DurationMs:    e.elapsedSinceStart().Milliseconds(),
+		DurationApiMs: e.apiDurationMsSnapshot(),
 		NumTurns:      turnCount,
 		SessionID:     e.sessionID,
 		TotalCostUsd:  e.calculateCost(),
@@ -1183,6 +1200,27 @@ func (e *QueryEngine) elapsedSinceStart() time.Duration {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return time.Since(e.startTime)
+}
+
+func (e *QueryEngine) addAPIDuration(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	e.mu.Lock()
+	e.apiDurationMs += d.Milliseconds()
+	e.mu.Unlock()
+}
+
+func (e *QueryEngine) apiDurationMsSnapshot() int64 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.apiDurationMs
+}
+
+func (e *QueryEngine) emitTrace(ev TraceEvent) {
+	if e.config.OnTrace != nil {
+		e.config.OnTrace(ev)
+	}
 }
 
 // ExportState returns a deep-enough snapshot of the conversation state for a

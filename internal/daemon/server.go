@@ -1136,12 +1136,17 @@ func (s *Server) handleRuntimeTokens(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": tokens})
 	case http.MethodPost:
 		var body struct {
-			Name string `json:"name"`
+			Name      string `json:"name"`
+			RuntimeID string `json:"runtimeId"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		meta, plain, err := s.cfg.Platform.Store().CreateHubRuntimeToken(r.Context(), body.Name, "")
+		runtimeID := strings.TrimSpace(body.RuntimeID)
+		if runtimeID == "" {
+			runtimeID = platform.NewID("rt")
+		}
+		meta, plain, err := s.cfg.Platform.Store().CreateHubRuntimeToken(r.Context(), body.Name, runtimeID)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		publicURL := strings.TrimSpace(s.cfg.PublicURL)
@@ -1157,11 +1162,13 @@ func (s *Server) handleRuntimeTokens(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cmd := fmt.Sprintf("/remote connect %s %s", publicURL, plain)
+		cmd += " --runtime-id " + meta.RuntimeID
 		if s.certFingerprint != "" {
 			cmd += " --pin " + s.certFingerprint
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"token":          plain,
+			"runtimeId":      meta.RuntimeID,
 			"meta":           meta,
 			"hubUrl":         publicURL,
 			"fingerprint":    s.certFingerprint,
@@ -1181,6 +1188,9 @@ func (s *Server) handleRuntimeTokenDelete(w http.ResponseWriter, r *http.Request
 	if err := s.cfg.Platform.Store().RevokeHubRuntimeToken(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
+	}
+	if s.runtimeHub != nil {
+		s.runtimeHub.DisconnectToken(id)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "id": id})
 }

@@ -452,7 +452,7 @@ func (a *App) configureRemoteFromAgent(ctx context.Context, req tools.RuntimeCon
 		if !a.confirmSingleAction(ctx, "configure_runtime", fmt.Sprintf("Connect this CLI runtime to Cloud Hub %s", strings.TrimSpace(req.RemoteHubURL)), "Attach CLI to remote Cloud Hub") {
 			return "", fmt.Errorf("operator declined connecting to remote hub")
 		}
-		return a.connectRemoteHub(req.RemoteHubURL, req.RemoteHubToken, req.RemoteHubPin)
+		return a.connectRemoteHub(req.RemoteHubURL, req.RemoteHubToken, req.RemoteHubPin, req.RemoteRuntimeID)
 	case "disconnect":
 		if !a.disconnectRemoteHub() {
 			return "cloud hub bridge is not active", nil

@@ -76,3 +76,24 @@ func TestBuildIncludesScratchpadAndPlanGuidance(t *testing.T) {
 		t.Fatal("prompt should not ask operator to type /task create DSL commands")
 	}
 }
+
+func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
+	for _, style := range []Style{StyleAggressive, StyleRelaxed, StyleGuarded} {
+		out := Build(Options{
+			Style:         style,
+			Cwd:           "/tmp",
+			Platform:      "linux",
+			Shell:         "/bin/sh",
+			ModelID:       "test-model",
+			ScratchpadDir: "/tmp/scratchpad",
+		})
+		if len(out) > 7200 {
+			t.Fatalf("%s base system prompt = %d chars, want <=7200", style, len(out))
+		}
+		for _, want := range []string{"ToolSearch", "configure_engagement", "configure_runtime"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%s prompt missing %q", style, want)
+			}
+		}
+	}
+}

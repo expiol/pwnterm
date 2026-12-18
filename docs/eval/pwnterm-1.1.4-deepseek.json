@@ -1,0 +1,251 @@
+{
+  "label": "v1.1.4",
+  "binary": "pwnterm-1.1.4 (release build)",
+  "scenarios": [
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 725,
+      "duration_ms": 2,
+      "duration_api_ms": 1,
+      "num_turns": 0,
+      "input_tokens": 100,
+      "output_tokens": 5,
+      "cache_read_input_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0,
+      "tool_results": [],
+      "assistant_text": "OK",
+      "result_text": "",
+      "trace": {
+        "requests": 1,
+        "responses": 1,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 24945,
+        "first_system_chars": 7849,
+        "max_tool_count": 14,
+        "prefix_hashes": [
+          "452d43abe725cdda"
+        ]
+      },
+      "stderr_tail": "",
+      "footprint": {
+        "body_bytes": 33507,
+        "system_chars": 7835,
+        "tool_count": 14,
+        "tool_schema_bytes": 25258,
+        "tool_names": [
+          "Agent",
+          "AskUserQuestion",
+          "Bash",
+          "Edit",
+          "Glob",
+          "Grep",
+          "Read",
+          "Skill",
+          "TodoWrite",
+          "ToolSearch",
+          "WebFetch",
+          "Write",
+          "configure_engagement",
+          "configure_runtime"
+        ]
+      },
+      "checks": {
+        "result_success": true,
+        "request_captured": true
+      },
+      "toolsearch_resident": true,
+      "success": true,
+      "scenario": "footprint",
+      "label": "v1.1.4"
+    },
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 454,
+      "duration_ms": 437,
+      "duration_api_ms": 436,
+      "num_turns": 0,
+      "input_tokens": 8438,
+      "output_tokens": 18,
+      "cache_read_input_tokens": 896,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0,
+      "tool_results": [],
+      "assistant_text": "OK",
+      "result_text": "",
+      "trace": {
+        "requests": 1,
+        "responses": 1,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 24945,
+        "first_system_chars": 7770,
+        "max_tool_count": 14,
+        "prefix_hashes": [
+          "3944a861ee019200"
+        ]
+      },
+      "stderr_tail": "",
+      "checks": {
+        "result_success": true,
+        "ok_in_output": true
+      },
+      "success": true,
+      "scenario": "basic",
+      "label": "v1.1.4"
+    },
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 2613,
+      "duration_ms": 2596,
+      "duration_api_ms": 2578,
+      "num_turns": 2,
+      "input_tokens": 26008,
+      "output_tokens": 276,
+      "cache_read_input_tokens": 17920,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0,
+      "tool_results": [
+        "Bash",
+        "Read"
+      ],
+      "assistant_text": "Created `eval_note.txt` (8 bytes, no trailing newline) in the current directory.\n\nContents read back:\n\n```\nALPHA-42\n```",
+      "result_text": "",
+      "trace": {
+        "requests": 3,
+        "responses": 3,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 24945,
+        "first_system_chars": 7768,
+        "max_tool_count": 14,
+        "prefix_hashes": [
+          "a572d1894806950f"
+        ]
+      },
+      "stderr_tail": "",
+      "checks": {
+        "result_success": true,
+        "file_created_exact": true
+      },
+      "success": true,
+      "scenario": "file",
+      "label": "v1.1.4"
+    },
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 6502,
+      "duration_ms": 6484,
+      "duration_api_ms": 6470,
+      "num_turns": 3,
+      "input_tokens": 41107,
+      "output_tokens": 1004,
+      "cache_read_input_tokens": 8576,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0,
+      "tool_results": [
+        "configure_engagement",
+        "ToolSearch",
+        "ToolSearch",
+        "insert_assets",
+        "report_finding"
+      ],
+      "assistant_text": "I'll bind the engagement first, then load the workspace record tools.Engagement initialized and records written — no network requests made.\n\n**Engagement**\n- Issue: PWN-1 (`tsk_bf435d8c8252`) [in_progress] — `eval-progressive-tools`\n- Goal: Eval progressive tools\n- Allowed scope: `127.0.0.1`, `example.test`\n- Excluded (egress-blocked): `!*/admin*`\n- Workflow posture: recon | Egress Scope Proxy active (`http://127.0.0.1:52403`)\n\n**Workspace records**\n- Asset: `domain example.test` — id `ast_d6971ee860d6`\n- Finding: **Eval Progressive Finding** [high] @ `example.test` — id `fnd_e4a1c775462d`\n\nNote: the finding is an evaluation placeholder with no verified vulnerability evidence (no probes were run per your instruction). If you later want it to represent a real issue, I can retest it or downgrade/close it accordingly.",
+      "result_text": "",
+      "trace": {
+        "requests": 4,
+        "responses": 4,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 24945,
+        "first_system_chars": 7782,
+        "max_tool_count": 24,
+        "prefix_hashes": [
+          "14c353d7c21e177d",
+          "6610f65c3ee46bde",
+          "b0e981c1fc62ce82",
+          "f9d40dd2dc98f89b"
+        ]
+      },
+      "stderr_tail": "",
+      "db_counts": {
+        "tasks": 1,
+        "assets": 1,
+        "findings": 1,
+        "traffic": 0
+      },
+      "checks": {
+        "result_success": true,
+        "task_created": true,
+        "asset_recorded": true,
+        "finding_recorded": true
+      },
+      "success": true,
+      "scenario": "progressive",
+      "label": "v1.1.4"
+    },
+    {
+      "exit_code": 0,
+      "subtype": "success",
+      "is_error": false,
+      "wall_ms": 12161,
+      "duration_ms": 12144,
+      "duration_api_ms": 12110,
+      "num_turns": 6,
+      "input_tokens": 78658,
+      "output_tokens": 2797,
+      "cache_read_input_tokens": 29056,
+      "cache_creation_input_tokens": 0,
+      "total_cost_usd": 0,
+      "tool_results": [
+        "configure_engagement",
+        "ToolSearch",
+        "upsert_identity",
+        "upsert_identity",
+        "traffic_replay_matrix",
+        "traffic_replay_matrix",
+        "report_finding",
+        "configure_engagement"
+      ],
+      "assistant_text": "I'll bind scope first, then load the security tools.Scope bound. Registering both identities now.Both identities registered. Running the BOLA comparison matrix across alice, bob, and unauth.Conclusive: alice received bob's order (owner=bob) with HTTP 200. Let me confirm the ownership contrast against an order alice actually owns.Confirmed in both directions. Recording the verified finding.## BOLA Confirmed — High Severity\n\n**Target:** `http://127.0.0.1:52409/api/orders/1002`\n**Finding:** `fnd_6042eb8d72f5` (high, CVSS 7.5) — recorded and board moved to *in_review*.\n\n### Evidence — multi-identity replay matrix\n\n| Role | Status | Body |\n|---|---|---|\n| alice | **200** | `{\"id\":\"1002\",\"owner\":\"bob\",\"item\":\"Secret Widget\",\"total\":99}` |\n| bob | 200 | `{\"id\":\"1002\",\"owner\":\"bob\",\"item\":\"Secret Widget\",\"total\":99}` |\n| unauth | 401 | `{\"error\":\"authentication required\"}` |\n\nalice — who is **not** the owner — reads bob's order (`owner=bob`) in full.\n\n### Inverse confirmation\n\n`GET /api/orders/1001` as **bob** returns `200 {\"id\":\"1001\",\"owner\":\"alice\",\"item\":\"Blue Widget\",\"total\":42}` — the flaw works in both directions, not an artifact of one object.\n\n### Root cause & impact\n\nThe endpoint authenticates the bearer token but never checks object ownership. Because `unauth` is correctly rejected with 401, this is a **missing object-level authorization check**, not an authentication bypass. Any authenticated user can enumerate order IDs (`1001`, `1002`, …) and read every customer's order data — a horizontal privilege escalation / data disclosure.\n\n### Remediation\n\nEnforce server-side ownership on `GET /api/orders/{id}`: reject with `403`/`404` unless the authenticated principal equals `order.owner` (use `404` to avoid existence disclosure). Centralize the policy across all object-returning endpoints and add multi-identity authorization replay tests to CI.\n\n### Verification steps\n\n1. `GET /api/orders/1002` with `Bearer tok_alice` → expect `403`/`404`.\n2. `GET /api/orders/1002` with `Bearer tok_bob` → expect `200`.\n3. Same inverse check on `1001`.\n4. `unauth` → still `401`.\n\nThe engagement is bounded strictly to `127.0.0.1:52409`; no other hosts were touched.",
+      "result_text": "",
+      "trace": {
+        "requests": 7,
+        "responses": 7,
+        "first_tool_count": 14,
+        "first_tool_schema_bytes": 24945,
+        "first_system_chars": 7768,
+        "max_tool_count": 19,
+        "prefix_hashes": [
+          "47d17fbb4e3d4562",
+          "61747f4643025f42",
+          "651e0cdd2fa15177",
+          "ac73ec2ddc740f9e",
+          "eb14ee6b7314c34d"
+        ]
+      },
+      "stderr_tail": "",
+      "db_counts": {
+        "tasks": 1,
+        "identities": 2,
+        "traffic": 5,
+        "findings": 1
+      },
+      "checks": {
+        "result_success": true,
+        "task_created": true,
+        "identities_registered": true,
+        "traffic_recorded": true,
+        "finding_recorded": true
+      },
+      "success": true,
+      "scenario": "bola",
+      "label": "v1.1.4"
+    }
+  ]
+}

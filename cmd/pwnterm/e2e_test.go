@@ -534,13 +534,23 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 	taskID := newTask(t, home, "Assess local target end to end", "127.0.0.1")
 	findingRe := regexp.MustCompile(`fnd_[a-zA-Z0-9_]+`)
 
+	step := 0
+	required := []string{
+		"insert_assets", "propose_hypothesis", "record_fact", "http_request",
+		"list_untested_assets", "report_finding", "list_findings", "list_assets",
+		"record_retest", "update_hypothesis", "add_task_scope", "goal_met",
+	}
 	model := newMockModel(t, func(call int, body map[string]any) mockReply {
 		system := requestSystem(body)
 		if !strings.Contains(system, "Goal: Assess local target end to end") ||
 			!strings.Contains(system, "Authorized scope: 127.0.0.1") {
 			t.Errorf("system prompt missing bound task context")
 		}
-		switch call {
+		if reply, loading := ensureMockTools(body, required...); loading {
+			return reply
+		}
+		step++
+		switch step {
 		case 1:
 			return mockReply{toolCalls: []mockToolCall{{name: "insert_assets", arguments: `{"assets":[` +
 				`{"type":"domain","value":"example.com","title":"scope domain"},` +
@@ -702,8 +712,13 @@ func TestCLIEndToEndScopeEnforcementAndBashPermissions(t *testing.T) {
 
 	// Task with scope that does not cover 127.0.0.1: HTTP must be rejected.
 	taskID := newTask(t, home, "Scoped target", "example.com")
+	step := 0
 	model := newMockModel(t, func(call int, body map[string]any) mockReply {
-		switch call {
+		if reply, loading := ensureMockTools(body, "http_request"); loading {
+			return reply
+		}
+		step++
+		switch step {
 		case 1:
 			return mockReply{toolCalls: []mockToolCall{{name: "http_request", arguments: fmt.Sprintf(`{"url":%q,"method":"GET"}`, target.URL)}}}
 		case 2:
@@ -718,10 +733,10 @@ func TestCLIEndToEndScopeEnforcementAndBashPermissions(t *testing.T) {
 	if res.exitCode != 0 {
 		t.Fatalf("scope run failed: %+v", res)
 	}
-	if !strings.Contains(allMessageText(model.requestsSnapshot()[1]), "outside the authorized scope") {
+	if !requestsContain(model.requestsSnapshot(), "outside the authorized scope") {
 		t.Fatalf("out-of-scope request did not return scope error to model")
 	}
-	if !strings.Contains(allMessageText(model.requestsSnapshot()[2]), "safe-ok") {
+	if !requestsContain(model.requestsSnapshot(), "safe-ok") {
 		t.Fatalf("safe bash result not returned to model")
 	}
 	store := openStore(t, home)
@@ -732,8 +747,13 @@ func TestCLIEndToEndScopeEnforcementAndBashPermissions(t *testing.T) {
 
 	// Task without any scope: HTTP must report missing authorized scope.
 	taskNoScope := newTask(t, home, "No scope target")
+	noScopeStep := 0
 	modelNoScope := newMockModel(t, func(call int, body map[string]any) mockReply {
-		if call == 1 {
+		if reply, loading := ensureMockTools(body, "http_request"); loading {
+			return reply
+		}
+		noScopeStep++
+		if noScopeStep == 1 {
 			return mockReply{toolCalls: []mockToolCall{{name: "http_request", arguments: fmt.Sprintf(`{"url":%q,"method":"GET"}`, target.URL)}}}
 		}
 		return mockReply{text: "Done."}
@@ -744,7 +764,7 @@ func TestCLIEndToEndScopeEnforcementAndBashPermissions(t *testing.T) {
 	if res.exitCode != 0 {
 		t.Fatalf("missing-scope run failed: %+v", res)
 	}
-	if !strings.Contains(allMessageText(modelNoScope.requestsSnapshot()[1]), "no authorized scope") {
+	if !requestsContain(modelNoScope.requestsSnapshot(), "no authorized scope") {
 		t.Fatalf("missing scope error not returned to model")
 	}
 
@@ -826,12 +846,17 @@ func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
 	taskID := newTask(t, home, "Long-running autonomous assessment", "example.com")
 
 	const totalTurns = 40
+	turn := 0
 	model := newMockModel(t, func(call int, body map[string]any) mockReply {
+		if reply, loading := ensureMockTools(body, "record_fact", "goal_met"); loading {
+			return reply
+		}
+		turn++
 		switch {
-		case call < totalTurns:
-			args := fmt.Sprintf(`{"title":"long-fact-%d","detail":%q,"source":"long-e2e"}`, call, strings.Repeat("detail-", 80)+fmt.Sprintf("#%d", call))
+		case turn < totalTurns:
+			args := fmt.Sprintf(`{"title":"long-fact-%d","detail":%q,"source":"long-e2e"}`, turn, strings.Repeat("detail-", 80)+fmt.Sprintf("#%d", turn))
 			return mockReply{toolCalls: []mockToolCall{{name: "record_fact", arguments: args}}}
-		case call == totalTurns:
+		case turn == totalTurns:
 			return mockReply{toolCalls: []mockToolCall{{name: "goal_met", arguments: `{"summary":"Long engagement finished"}`}}}
 		default:
 			return mockReply{text: "Long engagement complete after repeated context compaction."}
@@ -914,8 +939,13 @@ func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
 	}
 
 	// Max-turns failure path must surface a structured error with non-zero exit.
+	maxStep := 0
 	maxModel := newMockModel(t, func(call int, body map[string]any) mockReply {
-		return mockReply{toolCalls: []mockToolCall{{name: "record_fact", arguments: fmt.Sprintf(`{"title":"max-turn-%d","detail":"loop"}`, call)}}}
+		if reply, loading := ensureMockTools(body, "record_fact"); loading {
+			return reply
+		}
+		maxStep++
+		return mockReply{toolCalls: []mockToolCall{{name: "record_fact", arguments: fmt.Sprintf(`{"title":"max-turn-%d","detail":"loop"}`, maxStep)}}}
 	})
 	res = runCLI(t, home, nil, "-p", "--json", "--yes", "--task", taskID, "--max-turns", "3",
 		"--provider", "openai", "--base-url", maxModel.server.URL+"/v1", "--api-key", "sk-e2e",
@@ -950,6 +980,42 @@ func requestToolNames(body map[string]any) []string {
 		}
 	}
 	return names
+}
+
+func requestHasAllTools(body map[string]any, required ...string) bool {
+	have := make(map[string]bool)
+	for _, name := range requestToolNames(body) {
+		have[name] = true
+	}
+	for _, name := range required {
+		if !have[name] {
+			return false
+		}
+	}
+	return true
+}
+
+// ensureMockTools returns a ToolSearch call whenever a mock model needs a
+// deferred tool that is not yet in the request's tool surface. The next model
+// turn receives the loaded schema, mirroring real progressive tool loading.
+func ensureMockTools(body map[string]any, required ...string) (mockReply, bool) {
+	if requestHasAllTools(body, required...) {
+		return mockReply{}, false
+	}
+	args, _ := json.Marshal(map[string]any{
+		"query":       strings.Join(required, " "),
+		"max_results": 8,
+	})
+	return mockReply{toolCalls: []mockToolCall{{name: "ToolSearch", arguments: string(args)}}}, true
+}
+
+func requestsContain(requests []map[string]any, substr string) bool {
+	for _, body := range requests {
+		if strings.Contains(allMessageText(body), substr) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestCLIEndToEndSubAgentDelegationAndPlanMode(t *testing.T) {
@@ -1081,8 +1147,13 @@ func TestCLIEndToEndMCPAgentTools(t *testing.T) {
 		t.Fatalf("mcp tools: %+v", res)
 	}
 
+	step := 0
 	model := newMockModel(t, func(call int, body map[string]any) mockReply {
-		switch call {
+		if reply, loading := ensureMockTools(body, "mcp__httpsrv__scan"); loading {
+			return reply
+		}
+		step++
+		switch step {
 		case 1:
 			return mockReply{toolCalls: []mockToolCall{{name: "mcp__httpsrv__scan", arguments: `{"target":"example.test"}`}}}
 		default:
@@ -1098,8 +1169,8 @@ func TestCLIEndToEndMCPAgentTools(t *testing.T) {
 	if res.exitCode != 0 {
 		t.Fatalf("MCP agent run failed: exit=%d stderr=%s stdout=%s", res.exitCode, res.stderr, res.stdout)
 	}
-	if len(model.requestsSnapshot()) != 2 {
-		t.Fatalf("MCP agent model calls = %d, want 2", len(model.requestsSnapshot()))
+	if len(model.requestsSnapshot()) != 3 {
+		t.Fatalf("MCP agent model calls = %d, want 3 (ToolSearch + MCP tool + final)", len(model.requestsSnapshot()))
 	}
 }
 

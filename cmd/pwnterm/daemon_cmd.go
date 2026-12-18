@@ -475,12 +475,13 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "  Access Token (save): %s\n", authToken)
 	}
 	if mintName := strings.TrimSpace(hubMintRuntimeTok); mintName != "" {
-		if _, plain, merr := store.CreateHubRuntimeToken(ctx, mintName, ""); merr == nil {
+		runtimeID := platform.NewID("rt")
+		if _, plain, merr := store.CreateHubRuntimeToken(ctx, mintName, runtimeID); merr == nil {
 			pinArg := ""
 			if fp := srv.CertFingerprintSHA256(); fp != "" {
 				pinArg = " --pin " + fp
 			}
-			fmt.Fprintf(os.Stderr, "  CLI Connect Cmd    : /remote connect %s %s%s\n", pubURL, plain, pinArg)
+			fmt.Fprintf(os.Stderr, "  CLI Connect Cmd    : /remote connect %s %s --runtime-id %s%s\n", pubURL, plain, runtimeID, pinArg)
 		}
 	}
 

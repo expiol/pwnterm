@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -84,6 +85,7 @@ type App struct {
 	apiClient      *api.Client
 	queryEngine    *query.QueryEngine
 	toolRegistry   *tools.Registry
+	toolLoader     *tools.ToolLoader
 	catalog        *catalog.Manager
 	platform       *platform.Service
 	egressGateway  *egress.Gateway
@@ -129,12 +131,15 @@ type App struct {
 	rawPinnedProxyURL   string
 	proxyAlertMu        sync.Mutex
 	proxyDisconnectHook func(egress.UpstreamStatus, int)
+
+	traceMu   sync.Mutex
+	tracePath string
 }
 
 // NewApp constructs an uninitialized CLI app.
 func NewApp(cfg *Config, version string) *App {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &App{
+	app := &App{
 		config:          cfg,
 		version:         version,
 		ctx:             ctx,
@@ -142,6 +147,8 @@ func NewApp(cfg *Config, version string) *App {
 		reader:          bufio.NewReader(os.Stdin),
 		mouseSelectMode: mouseSelectDefault(),
 	}
+	app.toolLoader = tools.NewToolLoader(nil, app.activeSessionTools)
+	return app
 }
 
 // mouseSelectDefault keeps native terminal trackpad/scrollback behavior as the
@@ -163,6 +170,7 @@ func (a *App) Initialize() error {
 	if err := layout.Ensure(); err != nil {
 		return fmt.Errorf("prepare %s: %w", layout.Home, err)
 	}
+	a.configureTrace(layout)
 	a.loadPromptHistory(layout.PromptHistoryFile)
 
 	cwd := a.config.Cwd
@@ -310,6 +318,51 @@ func (a *App) initEgressGateway() error {
 		}
 	}
 	return nil
+}
+
+// configureTrace sets up the optional structured model-request trace. Passing
+// --debug enables the default trace under the PwnTerm home; PWNTERM_TRACE_FILE
+// can point at an explicit JSONL path for eval or CI runs. Traces intentionally
+// contain only sizes, fingerprints, tool names and token usage, never prompts,
+// tool output or credentials.
+func (a *App) configureTrace(layout storage.Layout) {
+	path := strings.TrimSpace(os.Getenv("PWNTERM_TRACE_FILE"))
+	if path == "" && a.config != nil && a.config.Debug {
+		path = filepath.Join(layout.Home, "logs", "requests.jsonl")
+	}
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "[trace] cannot create trace directory: %v\n", err)
+		return
+	}
+	a.tracePath = path
+	if a.config != nil && a.config.Debug {
+		fmt.Fprintf(os.Stderr, "[debug] model request trace: %s\n", path)
+	}
+}
+
+func (a *App) recordTrace(ev query.TraceEvent) {
+	a.traceMu.Lock()
+	defer a.traceMu.Unlock()
+	if a.tracePath == "" {
+		return
+	}
+	line, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(a.tracePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[trace] cannot append trace: %v\n", err)
+		return
+	}
+	_, werr := f.Write(append(line, '\n'))
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		fmt.Fprintf(os.Stderr, "[trace] trace write failed: %v %v\n", werr, cerr)
+	}
 }
 
 // reloadRuntime resolves effective provider/model/prompt settings and rebuilds
@@ -509,7 +562,7 @@ func (a *App) rebuildEngine() error {
 		taskCtx.Scope = append([]string(nil), a.task.Scope...)
 	}
 	catalogSummary := a.catalogSummary()
-	activeTools := a.activeSessionTools()
+	activeTools := a.visibleSessionTools()
 	buildTaskCtx := func() query.PromptTaskContext {
 		tid, goal, scope, installed := a.promptTaskContext()
 		return query.PromptTaskContext{
@@ -522,7 +575,7 @@ func (a *App) rebuildEngine() error {
 	a.queryEngine = query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                a.config.Cwd,
 		Tools:              activeTools,
-		ToolsFunc:          a.activeSessionTools,
+		ToolsFunc:          a.visibleSessionTools,
 		MaxTurns:           maxTurns,
 		APIClient:          a.apiClient,
 		APIProvider:        a.effective.Provider,
@@ -543,6 +596,7 @@ func (a *App) rebuildEngine() error {
 		DynamicSections:    a.dynamicPromptSections,
 		SkillSections:      tools.SkillPromptSections,
 		Streaming:          true,
+		OnTrace:            a.recordTrace,
 		GetAppState: func() *types.AppState {
 			appState := &types.AppState{MainLoopModel: a.effective.Model}
 			if a.permissionManager != nil {
@@ -754,8 +808,8 @@ func (a *App) AgentTools() []types.Tool {
 	return a.toolRegistry.List()
 }
 
-// activeSessionTools returns the dynamically mounted tool surface for the
-// active task and workflow posture.
+// activeSessionTools returns the full dynamically allowed tool surface for the
+// active task and workflow posture, before progressive resident/deferred gating.
 func (a *App) activeSessionTools() []types.Tool {
 	if a.toolRegistry == nil {
 		return nil
@@ -768,6 +822,15 @@ func (a *App) activeSessionTools() []types.Tool {
 		wf = a.settings.Workflow
 	}
 	return tools.FilterToolsForSession(a.toolRegistry.List(), wf, hasTask)
+}
+
+// visibleSessionTools returns the tools actually sent to the model: the small
+// resident core, ToolSearch, and any deferred tools loaded during this session.
+func (a *App) visibleSessionTools() []types.Tool {
+	if a.toolLoader == nil {
+		return a.activeSessionTools()
+	}
+	return a.toolLoader.Visible()
 }
 func (a *App) Platform() *platform.Service     { return a.platform }
 func (a *App) QueryEngine() *query.QueryEngine { return a.queryEngine }
