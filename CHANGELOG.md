@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.1.0] - 2026-12
+
+### Added
+
+- **Multi-node distributed `/remote` control plane (`pwnterm drone` & `pwnterm node`)** — coordinate multiple machines (attack boxes, internal jumpboxes/relays, and OOB callback servers) from one browser workspace or Coordinator CLI. Edge nodes run as stateless, zero-credential `pwnterm drone` workers (`--stdio` zero-port over SSH via `pwnterm node add user@host` or reverse WebSocket `--connect` with `--token-stdin`) holding zero LLM API keys and zero SQLite databases while automatically probing egress IP, internal CIDRs, role, and installed security tooling.
+- **Cross-node multiplexed TCP relay (`node` + `via`) with dual-end RoE audit** — `Bash`, `http_request`, persistent PTY sessions (`session_open/send/read/resize/close`), OOB callback listeners (`listener_open/list/close`), and background `Agent(node, via, task_id)` sub-agents execute directly on any `@node` and tunnel traffic through any `@relay` jumpbox (`via`) with Coordinator + relay `roeHash` verification, fail-closed egress enforcement, and full `relay_audit` telemetry.
+- **Fleet Web UI & end-to-end node provenance** — added a dedicated **Fleet** machine control view (role & default-relay `via` selectors, one-click SSH / `pwn_rt_` enrollment modal, token revocation, and live Relay RoE Audit table), multi-node **Live CLI** modes (**Single**, **Split-Pin Grid**, and **Unified Fleet Stream** with `@node` mention autocomplete and `via @relay` routing), and SQLite schema `v11` provenance (`runtime_id` / `via_runtime_id` badges & node filters across Assets, Findings, Evidence Vault, HTTP Traffic, and offline-verifiable ZIP bundles).
+
 ## [2.0.6] - 2026-12
 
 ### Fixed
