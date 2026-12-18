@@ -24,11 +24,11 @@ const (
 
 // Profile defines L2 model-family adaptations without overriding L0 platform safety invariants.
 type Profile struct {
-	ID           ProfileID `json:"id"`
-	BaseStyle    Style     `json:"baseStyle"`
-	Directives   string    `json:"directives"`
-	AuthChannel  string    `json:"authChannel"` // system | tail_context
-	Reason       string    `json:"reason"`
+	ID          ProfileID `json:"id"`
+	BaseStyle   Style     `json:"baseStyle"`
+	Directives  string    `json:"directives"`
+	AuthChannel string    `json:"authChannel"` // system | tail_context
+	Reason      string    `json:"reason"`
 }
 
 // RoEPromptSummary carries the active engagement's ratified L1 authorization metadata.

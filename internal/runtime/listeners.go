@@ -269,7 +269,8 @@ func (l *managedListener) acceptLoop() {
 			if closed {
 				return
 			}
-			if ne, ok := err.(net.Error); ok && ne.Temporary() {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}

@@ -1102,23 +1102,6 @@ func mapInt(m map[string]any, keys ...string) int {
 	return 0
 }
 
-func mapBool(m map[string]any, keys ...string) bool {
-	for _, key := range keys {
-		v, ok := m[key]
-		if !ok || v == nil {
-			continue
-		}
-		switch t := v.(type) {
-		case bool:
-			return t
-		case string:
-			b, _ := strconv.ParseBool(strings.TrimSpace(t))
-			return b
-		}
-	}
-	return false
-}
-
 func mapStringSlice(m map[string]any, keys ...string) []string {
 	for _, key := range keys {
 		v, ok := m[key]
@@ -1516,10 +1499,6 @@ func findingDedupKey(f platform.Finding) string {
 	return strings.ToLower(strings.TrimSpace(strings.Join([]string{f.TaskID, f.Title, f.Target, f.URL, f.Tool, f.Source, f.Reproduction}, "|")))
 }
 
-type nmapRun struct {
-	Hosts []nmapHost `xml:"host"`
-}
-
 type nmapHost struct {
 	Addresses []nmapAddress   `xml:"address"`
 	Hostnames []nmapHostnames `xml:"hostnames"`
@@ -1575,7 +1554,7 @@ func (t *syncReconTool) parseNmap(ctx context.Context, taskID string, raw []byte
 	var hosts []nmapHost
 	for {
 		tok, err := decoder.Token()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

@@ -520,10 +520,6 @@ func (s *Service) loadReportExtras(ctx context.Context, taskID string) reportExt
 	return extras
 }
 
-func renderMarkdown(task Task, findings []Finding, assets []Asset) string {
-	return renderMarkdownV2(task, findings, assets, reportExtras{})
-}
-
 func renderMarkdownV2(task Task, findings []Finding, assets []Asset, extras reportExtras) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", task.Name)

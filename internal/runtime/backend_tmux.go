@@ -252,12 +252,12 @@ func ensureTmuxPipe(sock, name, outPath string) error {
 func tmuxResize(sock, name string, rows, cols int) error {
 	if _, err := runTmux("resize-window", "-t", name, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows)); err != nil {
 		if !tmuxHasSession(sock, name) {
-			return fmt.Errorf("%w: %v", ErrSessionExited, err)
+			return fmt.Errorf("%w: %s", ErrSessionExited, err.Error())
 		}
 		// Older tmux may only offer resize-pane.
 		if _, err2 := runTmux("resize-pane", "-t", name, "-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows)); err2 != nil {
 			if !tmuxHasSession(sock, name) {
-				return fmt.Errorf("%w: %v", ErrSessionExited, err2)
+				return fmt.Errorf("%w: %s", ErrSessionExited, err2.Error())
 			}
 			return err2
 		}
