@@ -290,7 +290,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 				claim := firstNonEmptyString(input.Impact, input.Title)
 				ev := platform.BuildTrafficEvidence(tr, platform.EvidenceCategoryFindingProof, "", claim, "")
 				if ev.RuntimeID == "" {
-					ev.RuntimeID, ev.ViaRuntimeID = effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
+					ev.RuntimeID, ev.ViaRuntimeID = canonicalProvenance(ctx, graph, input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
 				}
 				if id, ok := dedupeEvidenceID(ctx, graph, taskID, ev); ok {
 					resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, id)
@@ -317,7 +317,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		}
 		resolvedEvidenceIDs = uniqueStrings(resolvedEvidenceIDs, artEvidenceIDs...)
 	}
-	rtNode, rtVia := effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
+	rtNode, rtVia := canonicalProvenance(ctx, graph, input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
 	target := strings.TrimSpace(input.Target)
 	if target == "" && strings.TrimSpace(input.URL) != "" {
 		if u, uerr := url.Parse(strings.TrimSpace(input.URL)); uerr == nil && u.Host != "" {
@@ -449,7 +449,7 @@ func (t *insertAssetsTool) Call(ctx context.Context, args json.RawMessage, toolC
 	}
 	inserted := 0
 	var lines []string
-	rtNode, rtVia := effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
+	rtNode, rtVia := canonicalProvenance(ctx, t.set.service.Store(), input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
 	for _, item := range input.Assets {
 		asset, uerr := t.set.service.Store().UpsertAsset(ctx, platform.Asset{
 			TaskID: taskID, Type: item.Type, Value: item.Value, URL: item.URL, IP: item.IP,

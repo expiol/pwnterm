@@ -195,12 +195,12 @@ func (b *appFleetBridge) ListRemoteListeners(ctx context.Context, nodeRef, taskI
 	return f.ListRemoteListeners(ctx, nodeRef, taskID)
 }
 
-func (b *appFleetBridge) CloseRemoteListener(ctx context.Context, nodeRef, listenerID string) error {
+func (b *appFleetBridge) CloseRemoteListener(ctx context.Context, nodeRef, taskID, listenerID string) error {
 	f, err := b.serverFleet(false)
 	if err != nil {
 		return err
 	}
-	return f.CloseRemoteListener(ctx, nodeRef, listenerID)
+	return f.CloseRemoteListener(ctx, nodeRef, taskID, listenerID)
 }
 
 func (b *appFleetBridge) DispatchNodeTask(ctx context.Context, nodeRef, viaRef, taskID, instruction string, background bool) (string, error) {

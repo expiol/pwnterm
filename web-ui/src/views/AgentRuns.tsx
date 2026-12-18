@@ -1,4 +1,4 @@
-import type { AgentRun, LiveTurnEntry } from "../types";
+import type { AgentRun, CLISnapshot, LiveTurnEntry } from "../types";
 import { timeAgo } from "../lib/format";
 import { useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
@@ -32,6 +32,73 @@ export function runMatchesIssue(run: AgentRun, issueKey: string, taskId?: string
   return !!issueKey && run.issueKey === issueKey;
 }
 
+/**
+ * Group runs by the runtime they should be attributed to. A Fleet-pinned
+ * sub-agent may be shipped inside the coordinator's snapshot; its explicit
+ * runtimeId still places it under the target node. Local runs inherit the
+ * owning snapshot's runtime.
+ */
+export function agentRunsByRuntime(snapshots: CLISnapshot[]): Map<string, AgentRun[]> {
+  const grouped = new Map<string, AgentRun[]>();
+  for (const snap of snapshots) {
+    for (const original of snap.agentRuns || []) {
+      const runtimeId = (original.runtimeId || snap.runtimeId || "").trim();
+      if (!runtimeId) continue;
+      const run = original.runtimeId === runtimeId ? original : { ...original, runtimeId };
+      const runs = grouped.get(runtimeId) || [];
+      if (!runs.some((existing) => existing.id === run.id)) runs.push(run);
+      grouped.set(runtimeId, runs);
+    }
+  }
+  return grouped;
+}
+
+/** Entries belonging to one sub-agent run (optionally its latest steps only). */
+export function agentRunSteps(entries: LiveTurnEntry[], runId: string, maxSteps?: number): LiveTurnEntry[] {
+  const matching = entries.filter((entry) => entry.agentRunId === runId);
+  if (maxSteps == null) return matching;
+  if (maxSteps <= 0) return [];
+  return matching.slice(-maxSteps);
+}
+
+/**
+ * Build a Split pane's stream from its own top-level transcript plus the
+ * sub-agent entries attributed to that runtime. Agent entries are emitted by
+ * the coordinator's live buffer, so they must be found across all snapshots
+ * via their run ID rather than only in the pane's transcript.
+ */
+export function splitPaneEntries(
+  snap: CLISnapshot,
+  snapshots: CLISnapshot[],
+  runsByRuntime: Map<string, AgentRun[]>,
+): LiveTurnEntry[] {
+  const runIds = new Set((runsByRuntime.get(snap.runtimeId) || []).map((run) => run.id));
+  const merged = new Map<string, { entry: LiveTurnEntry; order: number }>();
+  let order = 0;
+  const add = (entry: LiveTurnEntry) => {
+    const existing = merged.get(entry.id);
+    merged.set(entry.id, { entry, order: existing?.order ?? order++ });
+  };
+
+  for (const entry of snap.transcript || []) {
+    if (!entry.agentRunId) add(entry);
+  }
+  for (const source of snapshots) {
+    for (const entry of source.transcript || []) {
+      if (entry.agentRunId && runIds.has(entry.agentRunId)) add(entry);
+    }
+  }
+
+  return Array.from(merged.values())
+    .sort((a, b) => {
+      const aTime = Date.parse(a.entry.timestamp || "");
+      const bTime = Date.parse(b.entry.timestamp || "");
+      if (!Number.isNaN(aTime) && !Number.isNaN(bTime) && aTime !== bTime) return aTime - bTime;
+      return a.order - b.order;
+    })
+    .map(({ entry }) => entry);
+}
+
 /** Live sub-agent cards with their tool/session steps nested underneath. */
 export function AgentRunList({
   runs,
@@ -47,7 +114,7 @@ export function AgentRunList({
   return (
     <div className="agent-runs" aria-label={t("子 Agent 运行", "Agent runs")}>
       {runs.map((run) => {
-        const steps = entries.filter((e) => e.agentRunId === run.id).slice(-maxSteps);
+        const steps = agentRunSteps(entries, run.id, maxSteps);
         const active = isActiveAgentRun(run);
         const label = RUN_LABEL[run.status] || [run.status, run.status];
         return (

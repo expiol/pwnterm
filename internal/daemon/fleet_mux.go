@@ -280,11 +280,9 @@ func (m *FleetManager) onStreamOpen(cr *connectedRuntime, open *fleet.StreamOpen
 	dstStream := m.newStream(viaNode.ID, open.Kind, taskID, open.Target, roeHash, srcID, viaNode.ID)
 	srcStream.peerID = dstStream.id
 	dstStream.peerID = srcStream.id
-	auditID := "rly_" + platform.NewID("rly")[4:]
+	auditID := m.recordAudit(taskID, srcID, viaNode.ID, open.Target, roeHash, "allowed", "", 0, 0, 0)
 	srcStream.auditID = auditID
 	dstStream.auditID = auditID
-
-	m.recordAudit(taskID, srcID, viaNode.ID, open.Target, roeHash, "allowed", "", 0, 0, 0)
 
 	if err := m.sendTo(viaNode.ID, RuntimeFrame{
 		Type: "stream_open",
@@ -411,15 +409,19 @@ func (m *FleetManager) validateRelayTarget(ctx context.Context, taskID, roeHash,
 	return "", true
 }
 
-func (m *FleetManager) recordAudit(taskID, src, via, target, roeHash, outcome, reason string, tx, rx, dur int64) {
+func (m *FleetManager) recordAudit(taskID, src, via, target, roeHash, outcome, reason string, tx, rx, dur int64) string {
 	store := m.store()
 	if store == nil {
-		return
+		return ""
 	}
-	_, _ = store.RecordRelayAudit(context.Background(), platform.RelayAuditRecord{
+	rec, err := store.RecordRelayAudit(context.Background(), platform.RelayAuditRecord{
 		TaskID: taskID, SrcRuntimeID: src, ViaRuntimeID: via, Target: target,
 		RoEHash: roeHash, Outcome: outcome, Reason: reason, BytesTX: tx, BytesRX: rx, DurationMS: dur,
 	})
+	if err != nil {
+		return ""
+	}
+	return rec.ID
 }
 
 func (m *FleetManager) finishAudit(st *muxStream, code string) {
@@ -740,8 +742,9 @@ func (m *FleetManager) DialViaNode(ctx context.Context, viaRef, taskID, scopeTar
 		m.recordAudit(taskID, "", via.ID, scopeTarget, roeHash, "denied", reason, 0, 0, 0)
 		return nil, fmt.Errorf("relay denied: %s", reason)
 	}
-	m.recordAudit(taskID, "", via.ID, scopeTarget, roeHash, "allowed", "", 0, 0, 0)
+	auditID := m.recordAudit(taskID, "", via.ID, scopeTarget, roeHash, "allowed", "", 0, 0, 0)
 	st := m.newStream(via.ID, fleet.StreamTCP, taskID, hostPort, roeHash, "", via.ID)
+	st.auditID = auditID
 	if err := m.sendTo(via.ID, RuntimeFrame{
 		Type: "stream_open",
 		StreamOpen: &fleet.StreamOpenPayload{
@@ -829,6 +832,7 @@ func (c *relayNetConn) Write(p []byte) (int, error) {
 }
 
 func (c *relayNetConn) Close() error {
+	c.m.finishAudit(c.st, "ok")
 	_ = c.m.sendTo(c.st.runtimeID, RuntimeFrame{Type: "stream_close", StreamClose: &fleet.StreamClosePayload{StreamID: c.st.id, Code: "ok"}})
 	c.st.close("ok", "")
 	c.m.dropStream(c.st.id)
@@ -937,7 +941,8 @@ func (m *FleetManager) ListRemoteListeners(ctx context.Context, nodeRef, taskID 
 	if err != nil {
 		return fleet.RemoteListenerResult{}, err
 	}
-	raw, err := m.server.runtimeHub.CallRaw(ctx, node.ID, RuntimeCommand{Action: "listener_list", Payload: json.RawMessage("{}")}, 10*time.Second)
+	payload, _ := json.Marshal(fleet.RemoteListenerListRequest{TaskID: taskID})
+	raw, err := m.server.runtimeHub.CallRaw(ctx, node.ID, RuntimeCommand{Action: "listener_list", Payload: payload}, 10*time.Second)
 	if err != nil {
 		return fleet.RemoteListenerResult{}, err
 	}
@@ -946,12 +951,12 @@ func (m *FleetManager) ListRemoteListeners(ctx context.Context, nodeRef, taskID 
 	return res, nil
 }
 
-func (m *FleetManager) CloseRemoteListener(ctx context.Context, nodeRef, listenerID string) error {
+func (m *FleetManager) CloseRemoteListener(ctx context.Context, nodeRef, taskID, listenerID string) error {
 	node, err := m.resolveOnlineNode(ctx, nodeRef)
 	if err != nil {
 		return err
 	}
-	payload, _ := json.Marshal(fleet.RemoteListenerCloseRequest{ListenerID: listenerID})
+	payload, _ := json.Marshal(fleet.RemoteListenerCloseRequest{TaskID: taskID, ListenerID: listenerID})
 	_, err = m.server.runtimeHub.CallRaw(ctx, node.ID, RuntimeCommand{Action: "listener_close", Payload: payload}, 10*time.Second)
 	return err
 }
@@ -1009,7 +1014,9 @@ func (m *FleetManager) handleFleetNodes(w http.ResponseWriter, r *http.Request) 
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "target (user@host) is required"})
 				return
 			}
-			if !sshReq.AutoUpload {
+			// Auto-upload defaults to true for API/Web callers that omit the
+			// field, while preserving the CLI's explicit --no-upload opt-out.
+			if !sshReq.AutoUpload && !sshReq.DisableUpload {
 				sshReq.AutoUpload = true
 			}
 			node, err := m.AddSSHNode(r.Context(), sshReq)

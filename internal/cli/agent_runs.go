@@ -38,6 +38,7 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	}
 	run := types.AgentRun{
 		ID:           runID,
+		RuntimeID:    agentRunRuntimeID(req),
 		TaskID:       req.TaskID,
 		Title:        strings.TrimSpace(req.Description),
 		Status:       types.AgentRunRunning,
@@ -153,6 +154,18 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	}
 	a.finishAgentRun(runID, result, err, ctx)
 	return result, err
+}
+
+// agentRunRuntimeID attributes a delegated run to its canonical target
+// runtime. AgentTool resolves node aliases before constructing the request;
+// falling back to Node also covers callers that construct AgentRunRequest
+// directly. Local runs remain empty so Snapshot can attach their owning
+// runtime at serialization time.
+func agentRunRuntimeID(req tools.AgentRunRequest) string {
+	if runtimeID := strings.TrimSpace(req.RuntimeID); runtimeID != "" {
+		return runtimeID
+	}
+	return strings.TrimSpace(req.Node)
 }
 
 // maxTurnsForSubAgent bounds delegated runs. A global MaxTurns of 0 means
