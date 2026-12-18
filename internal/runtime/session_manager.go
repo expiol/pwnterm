@@ -4,14 +4,12 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -30,43 +28,137 @@ type SessionInfo struct {
 	ExitError string    `json:"exitError,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	LastUsed  time.Time `json:"lastUsed"`
+
+	// v2 fields.
+	OwnerRunID  string    `json:"ownerRunId,omitempty"`
+	Backend     string    `json:"backend,omitempty"`
+	TargetScope string    `json:"targetScope,omitempty"`
+	Purpose     string    `json:"purpose,omitempty"`
+	TmuxSession string    `json:"tmuxSession,omitempty"`
+	PID         int       `json:"pid,omitempty"`
+	PGID        int       `json:"pgid,omitempty"`
+	Rows        int       `json:"rows,omitempty"`
+	Cols        int       `json:"cols,omitempty"`
+	Status      string    `json:"status,omitempty"`
+	ExitCode    int       `json:"exitCode,omitempty"`
+	LastSeq     int64     `json:"lastSeq,omitempty"`
+	Takeover    bool      `json:"takeover,omitempty"`
+	ExpiresAt   time.Time `json:"expiresAt,omitempty"`
+}
+
+// OpenOptions controls OpenSession.
+type OpenOptions struct {
+	TaskID      string
+	OwnerRunID  string
+	Name        string
+	Command     string
+	Cwd         string
+	Backend     BackendKind // auto | pipe | pty | tmux
+	Purpose     string
+	TargetScope string // local | remote_target
+	Rows        int
+	Cols        int
+}
+
+// ReadResult is returned by Send and Read. Cursor is the highest chunk seq
+// consumed by this call and is strictly monotonic (never moves backwards).
+type ReadResult struct {
+	SessionID string   `json:"sessionId"`
+	Text      string   `json:"text"`
+	Cursor    int64    `json:"cursor"`
+	NextSeq   int64    `json:"nextSeq"`
+	Running   bool     `json:"running"`
+	Status    string   `json:"status"`
+	ExitCode  int      `json:"exitCode"`
+	Events    []string `json:"events,omitempty"`
+}
+
+// SessionLimits controls per-task/global quotas and idle/lifetime expiry.
+type SessionLimits struct {
+	MaxSessionsPerTask int           `json:"maxSessionsPerTask"`
+	MaxSessionsTotal   int           `json:"maxSessionsTotal"`
+	IdleTimeout        time.Duration `json:"idleTimeout"`
+	MaxLifetime        time.Duration `json:"maxLifetime"`
+}
+
+// DefaultSessionLimits are conservative defaults for daemon operation.
+var DefaultSessionLimits = SessionLimits{
+	MaxSessionsPerTask: 32,
+	MaxSessionsTotal:   128,
+	IdleTimeout:        2 * time.Hour,
+	MaxLifetime:        24 * time.Hour,
 }
 
 type managedSession struct {
-	info   SessionInfo
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	cancel context.CancelFunc
+	m           *SessionManager
+	handle      BackendSession
+	backendKind BackendKind
+	tmuxName    string
+	taskID      string
+	ownerRunID  string
+	purpose     string
+	targetScope string
 
-	mu      sync.Mutex
-	buf     bytes.Buffer
-	readPos int
-	done    chan struct{}
+	mu        sync.Mutex
+	info      SessionInfo
+	status    string
+	takeover  bool
+	exitCode  int
+	exitError string
+	lastSeq   int64
+	rawOffset int64
+	chunks    []ChunkRecord
+
+	legacyCursor int64
+	lastCursor   int64
+
+	notifyCh chan struct{}
+	done     chan struct{}
+	doneOnce sync.Once
+
+	closing   bool
+	detached  bool
+	expiresAt time.Time
+	pumpDone  chan struct{}
+	chunker   *sessionChunker
 }
 
-// SessionManager owns active interactive sessions for the daemon/CLI process.
+// SessionManager owns active interactive sessions and async listeners for the
+// daemon/CLI process.
 type SessionManager struct {
-	mu       sync.RWMutex
-	sessions map[string]*managedSession
-	envFn    func([]string) []string
+	mu          sync.RWMutex
+	sessions    map[string]*managedSession
+	listeners   map[string]*managedListener
+	envFn       func([]string) []string
+	persistence Persistence
+	limits      SessionLimits
+
+	reaperStop chan struct{}
+	reaperDone chan struct{}
 }
 
 // newSessionID returns an unpredictable session identifier. Sequential IDs
 // (ses_0001) let a low-privilege caller guess and address another task's
 // session; 64 bits of randomness makes that impractical.
 func newSessionID() string {
+	return newRandomID("ses_")
+}
+
+func newRandomID(prefix string) string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("ses_%d", time.Now().UnixNano())
+		return fmt.Sprintf("%s%d", prefix, time.Now().UnixNano())
 	}
-	return "ses_" + hex.EncodeToString(b[:])
+	return prefix + hex.EncodeToString(b[:])
 }
 
 // NewSessionManager constructs an empty session pool.
 func NewSessionManager(envFn func([]string) []string) *SessionManager {
 	return &SessionManager{
-		sessions: make(map[string]*managedSession),
-		envFn:    envFn,
+		sessions:  make(map[string]*managedSession),
+		listeners: make(map[string]*managedListener),
+		envFn:     envFn,
+		limits:    DefaultSessionLimits,
 	}
 }
 
@@ -77,25 +169,192 @@ func (m *SessionManager) SetEnvHook(fn func([]string) []string) {
 	m.envFn = fn
 }
 
-// Open spawns a persistent interactive subprocess with piped stdin/stdout/stderr.
-func (m *SessionManager) Open(parentCtx context.Context, taskID, name, command, cwd string) (SessionInfo, error) {
-	command = strings.TrimSpace(command)
-	if command == "" {
-		command = "/bin/sh"
+// SetPersistence configures the structural persistence port. When nil, the
+// manager operates purely in memory.
+func (m *SessionManager) SetPersistence(p Persistence) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.persistence = p
+}
+
+// Persistence returns the configured persistence port (may be nil).
+func (m *SessionManager) Persistence() Persistence {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.persistence
+}
+
+func (m *SessionManager) persistenceRef() Persistence {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.persistence
+}
+
+// SetLimits replaces session quotas and timeout controls. A zero or negative
+// max disables that quota; a zero timeout disables expiry.
+func (m *SessionManager) SetLimits(limits SessionLimits) {
+	m.mu.Lock()
+	m.limits = limits
+	m.mu.Unlock()
+}
+
+// SetSessionLimits is an alias for SetLimits.
+func (m *SessionManager) SetSessionLimits(limits SessionLimits) {
+	m.SetLimits(limits)
+}
+
+// Limits returns the current session limits.
+func (m *SessionManager) Limits() SessionLimits {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.limits
+}
+
+// Capabilities probes supported backends on this host.
+func (m *SessionManager) Capabilities() Capabilities {
+	return DetectCapabilities()
+}
+
+func (m *SessionManager) ensureReaperLocked() {
+	if m.reaperStop != nil {
+		return
 	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	m.reaperStop = stop
+	m.reaperDone = done
+	go m.reaperLoop(stop, done)
+}
+
+func (m *SessionManager) reaperLoop(stop <-chan struct{}, done chan struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			m.sweepLimits()
+		}
+	}
+}
+
+func (m *SessionManager) sweepLimits() {
+	m.mu.RLock()
+	limits := m.limits
+	sessions := make([]*managedSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.RUnlock()
+	if limits.IdleTimeout <= 0 && limits.MaxLifetime <= 0 {
+		return
+	}
+	now := time.Now()
+	for _, s := range sessions {
+		s.mu.Lock()
+		active := s.isActiveLocked()
+		lastUsed := s.info.LastUsed
+		expires := s.expiresAt
+		s.mu.Unlock()
+		if !active {
+			continue
+		}
+		expired := false
+		if limits.IdleTimeout > 0 && now.Sub(lastUsed) > limits.IdleTimeout {
+			expired = true
+		}
+		if !expired && limits.MaxLifetime > 0 && !expires.IsZero() && now.After(expires) {
+			expired = true
+		}
+		if expired {
+			m.closeSessionInternal(s, SessionStatusClosed)
+		}
+	}
+}
+
+func (m *SessionManager) checkQuota(taskID string) error {
+	m.mu.RLock()
+	limits := m.limits
+	list := make([]*managedSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		list = append(list, s)
+	}
+	m.mu.RUnlock()
+	totalActive := 0
+	taskActive := 0
+	for _, s := range list {
+		s.mu.Lock()
+		active := s.isActiveLocked()
+		owner := s.taskID
+		s.mu.Unlock()
+		if !active {
+			continue
+		}
+		totalActive++
+		if owner == taskID {
+			taskActive++
+		}
+	}
+	if limits.MaxSessionsPerTask > 0 && taskActive >= limits.MaxSessionsPerTask {
+		return fmt.Errorf("session quota exceeded: task %s has %d active sessions (limit %d)", taskID, taskActive, limits.MaxSessionsPerTask)
+	}
+	if limits.MaxSessionsTotal > 0 && totalActive >= limits.MaxSessionsTotal {
+		return fmt.Errorf("session quota exceeded: %d active sessions (global limit %d)", totalActive, limits.MaxSessionsTotal)
+	}
+	return nil
+}
+
+// Open spawns a persistent interactive subprocess using the legacy pipe
+// backend. It is kept for API compatibility with existing callers.
+func (m *SessionManager) Open(parentCtx context.Context, taskID, name, command, cwd string) (SessionInfo, error) {
+	return m.OpenSession(parentCtx, OpenOptions{
+		TaskID:  taskID,
+		Name:    name,
+		Command: command,
+		Cwd:     cwd,
+		Backend: BackendPipe,
+	})
+}
+
+// OpenSession opens an interactive session using the requested backend
+// (auto|pipe|pty|tmux) with quota, scope and persistence metadata.
+func (m *SessionManager) OpenSession(parentCtx context.Context, opts OpenOptions) (SessionInfo, error) {
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	ctx, cancel := context.WithCancel(parentCtx)
+	m.sweepLimits()
+	if err := m.checkQuota(strings.TrimSpace(opts.TaskID)); err != nil {
+		return SessionInfo{}, err
+	}
 
-	shell := "/bin/sh"
-	if s := os.Getenv("SHELL"); s != "" {
-		shell = s
+	backend, err := m.resolveBackend(opts.Backend)
+	if err != nil {
+		return SessionInfo{}, err
 	}
-	cmd := exec.CommandContext(ctx, shell, "-c", command)
-	if cwd != "" {
-		cmd.Dir = cwd
+	actualKind := backend.Kind()
+
+	command := strings.TrimSpace(opts.Command)
+	if command == "" {
+		command = platformDefaultCommand()
 	}
+	cwd := strings.TrimSpace(opts.Cwd)
+	rows, cols := opts.Rows, opts.Cols
+	if rows <= 0 {
+		rows = 24
+	}
+	if cols <= 0 {
+		cols = 80
+	}
+	taskID := strings.TrimSpace(opts.TaskID)
+	ownerRunID := strings.TrimSpace(opts.OwnerRunID)
+	purpose := strings.TrimSpace(opts.Purpose)
+	targetScope := strings.TrimSpace(opts.TargetScope)
+	if targetScope == "" {
+		targetScope = "local"
+	}
+
 	env := os.Environ()
 	m.mu.RLock()
 	envFn := m.envFn
@@ -103,81 +362,121 @@ func (m *SessionManager) Open(parentCtx context.Context, taskID, name, command, 
 	if envFn != nil {
 		env = envFn(env)
 	}
-	cmd.Env = env
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		cancel()
-		return SessionInfo{}, fmt.Errorf("create session stdin: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return SessionInfo{}, fmt.Errorf("create session stdout: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		cancel()
-		return SessionInfo{}, fmt.Errorf("create session stderr: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return SessionInfo{}, fmt.Errorf("start session %q: %w", command, err)
-	}
-
-	m.mu.Lock()
-	id := newSessionID()
-	for {
-		if _, exists := m.sessions[id]; !exists {
-			break
+	if actualKind == BackendPTY || actualKind == BackendTmux {
+		if !envHasKey(env, "TERM") {
+			env = append(env, "TERM=xterm-256color")
 		}
-		id = newSessionID()
 	}
-	if strings.TrimSpace(name) == "" {
+
+	id := newSessionID()
+	m.mu.RLock()
+	_, collision := m.sessions[id]
+	m.mu.RUnlock()
+	for collision {
+		id = newSessionID()
+		m.mu.RLock()
+		_, collision = m.sessions[id]
+		m.mu.RUnlock()
+	}
+	name := strings.TrimSpace(opts.Name)
+	if name == "" {
 		name = id
 	}
-	now := time.Now()
-	sess := &managedSession{
-		info: SessionInfo{
-			ID:        id,
-			TaskID:    strings.TrimSpace(taskID),
-			Name:      strings.TrimSpace(name),
-			Command:   command,
-			Running:   true,
-			CreatedAt: now,
-			LastUsed:  now,
-		},
-		cmd:    cmd,
-		stdin:  stdin,
-		cancel: cancel,
-		done:   make(chan struct{}),
+
+	handle, err := backend.Open(parentCtx, OpenOpts{
+		SessionID:   id,
+		TaskID:      taskID,
+		OwnerRunID:  ownerRunID,
+		Name:        name,
+		Command:     command,
+		Cwd:         cwd,
+		Env:         env,
+		Rows:        rows,
+		Cols:        cols,
+		TargetScope: targetScope,
+		Purpose:     purpose,
+	})
+	if err != nil {
+		return SessionInfo{}, err
 	}
+
+	now := time.Now()
+	info := SessionInfo{
+		ID:          id,
+		TaskID:      taskID,
+		Name:        name,
+		Command:     command,
+		Running:     true,
+		CreatedAt:   now,
+		LastUsed:    now,
+		OwnerRunID:  ownerRunID,
+		Backend:     string(actualKind),
+		TargetScope: targetScope,
+		Purpose:     purpose,
+		TmuxSession: handle.TmuxSession(),
+		PID:         handle.PID(),
+		PGID:        handle.PGID(),
+		Rows:        rows,
+		Cols:        cols,
+		Status:      SessionStatusRunning,
+	}
+	m.mu.RLock()
+	limits := m.limits
+	m.mu.RUnlock()
+	if limits.MaxLifetime > 0 {
+		info.ExpiresAt = now.Add(limits.MaxLifetime)
+	}
+	sess := &managedSession{
+		m:           m,
+		handle:      handle,
+		backendKind: actualKind,
+		tmuxName:    handle.TmuxSession(),
+		taskID:      taskID,
+		ownerRunID:  ownerRunID,
+		purpose:     purpose,
+		targetScope: targetScope,
+		info:        info,
+		status:      SessionStatusRunning,
+		notifyCh:    make(chan struct{}),
+		done:        make(chan struct{}),
+		expiresAt:   info.ExpiresAt,
+		pumpDone:    make(chan struct{}),
+	}
+	sess.chunker = newSessionChunker(m, sess)
+
+	m.mu.Lock()
 	m.sessions[id] = sess
+	m.ensureReaperLocked()
 	m.mu.Unlock()
 
-	var streamWG sync.WaitGroup
-	streamWG.Add(2)
-	go func() {
-		defer streamWG.Done()
-		sess.captureStream(stdout)
-	}()
-	go func() {
-		defer streamWG.Done()
-		sess.captureStream(stderr)
-	}()
-	go func() {
-		streamWG.Wait()
-		waitErr := cmd.Wait()
+	// Persist the initial session row before returning. If the registry write
+	// fails, tear the newly spawned backend down so callers see a clean error.
+	if p := m.persistenceRef(); p != nil {
 		sess.mu.Lock()
-		sess.info.Running = false
-		if waitErr != nil {
-			sess.info.ExitError = waitErr.Error()
-		}
+		rec := sess.recordLocked()
 		sess.mu.Unlock()
-		close(sess.done)
-	}()
+		if err := p.UpsertSessionRecord(context.Background(), rec); err != nil {
+			m.mu.Lock()
+			delete(m.sessions, id)
+			m.mu.Unlock()
+			_ = handle.Close()
+			return SessionInfo{}, fmt.Errorf("persist session %s: %w", id, err)
+		}
+	}
 
+	go sess.pumpOutput()
+	go sess.waitLoop()
 	return sess.snapshot(), nil
+}
+
+func envHasKey(env []string, key string) bool {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownedSession returns the session only when it belongs to taskID. Mismatches
@@ -191,56 +490,176 @@ func (m *SessionManager) ownedSession(taskID, sessionID string) (*managedSession
 	m.mu.RLock()
 	sess, ok := m.sessions[strings.TrimSpace(sessionID)]
 	m.mu.RUnlock()
-	if !ok || sess.info.TaskID != taskID {
+	if !ok || sess.taskID != taskID {
 		return nil, fmt.Errorf("session %q not found", sessionID)
 	}
 	return sess, nil
 }
 
-// Exec writes input (appending a newline if missing) to a running session,
-// waits up to waitDuration for output quiescence, and returns incremental output.
-// The session must belong to taskID (binding check prevents cross-task access).
-func (m *SessionManager) Exec(ctx context.Context, taskID, sessionID, input string, waitDuration time.Duration) (string, SessionInfo, error) {
-	sess, err := m.ownedSession(taskID, sessionID)
-	if err != nil {
-		return "", SessionInfo{}, err
+func (s *managedSession) markChangedLocked() {
+	if s.notifyCh == nil {
+		s.notifyCh = make(chan struct{})
+		return
 	}
+	close(s.notifyCh)
+	s.notifyCh = make(chan struct{})
+}
 
-	if waitDuration <= 0 {
-		waitDuration = 400 * time.Millisecond
-	}
-	if waitDuration > 30*time.Second {
-		waitDuration = 30 * time.Second
-	}
+func (s *managedSession) isActiveLocked() bool {
+	return s.status == SessionStatusRunning || s.status == SessionStatusTakeover
+}
 
-	if input != "" {
-		if !strings.HasSuffix(input, "\n") {
-			input += "\n"
+func (s *managedSession) isTerminalLocked() bool {
+	switch s.status {
+	case SessionStatusExited, SessionStatusDead, SessionStatusClosed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *managedSession) pumpOutput() {
+	defer close(s.pumpDone)
+	r := s.handle.Output()
+	if r == nil {
+		return
+	}
+	buf := make([]byte, 8192)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			s.chunker.Add(buf[:n])
+			s.mu.Lock()
+			s.info.LastUsed = time.Now()
+			s.mu.Unlock()
 		}
-		if _, err := io.WriteString(sess.stdin, input); err != nil {
-			return sess.drainUnread(), sess.snapshot(), fmt.Errorf("write to session %s: %w", sessionID, err)
+		if err != nil {
+			return
 		}
 	}
+}
 
-	deadline := time.NewTimer(waitDuration)
-	defer deadline.Stop()
+func (s *managedSession) waitLoop() {
+	err := s.handle.Wait()
 	select {
-	case <-ctx.Done():
-		return sess.drainUnread(), sess.snapshot(), ctx.Err()
-	case <-sess.done:
-	case <-deadline.C:
+	case <-s.pumpDone:
+	case <-time.After(2 * time.Second):
+	}
+	s.chunker.Close()
+
+	s.mu.Lock()
+	detached := s.detached
+	closing := s.closing
+	if closing && !detached {
+		s.status = SessionStatusClosed
+		s.info.Status = SessionStatusClosed
+		s.info.Running = false
+		s.takeover = false
+	} else if !detached && !errors.Is(err, ErrDetached) {
+		if s.status != SessionStatusDead {
+			s.status = SessionStatusExited
+		}
+		s.exitCode = s.handle.ExitCode()
+		s.exitError = s.handle.ExitError()
+		s.info.ExitCode = s.exitCode
+		s.info.ExitError = s.exitError
+		s.info.Status = s.status
+		s.info.Running = false
+		s.takeover = false
+	}
+	s.info.Status = s.status
+	s.info.Running = s.isActiveLocked()
+	s.info.LastSeq = s.lastSeq
+	rec := s.recordLocked()
+	s.markChangedLocked()
+	s.mu.Unlock()
+
+	if !detached {
+		if p := s.m.persistenceRef(); p != nil {
+			_ = p.UpsertSessionRecord(context.Background(), rec)
+		}
 	}
 
-	return sess.drainUnread(), sess.snapshot(), nil
+	s.mu.Lock()
+	s.doneOnce.Do(func() { close(s.done) })
+	s.markChangedLocked()
+	s.mu.Unlock()
+}
+
+func (s *managedSession) recordLocked() SessionRecord {
+	status := s.status
+	if status == "" {
+		status = SessionStatusRunning
+	}
+	return SessionRecord{
+		ID:          s.info.ID,
+		TaskID:      s.taskID,
+		OwnerRunID:  s.ownerRunID,
+		Backend:     string(s.backendKind),
+		TargetScope: s.targetScope,
+		Name:        s.info.Name,
+		Purpose:     s.purpose,
+		Command:     s.info.Command,
+		TmuxSession: s.tmuxName,
+		PID:         s.info.PID,
+		PGID:        s.info.PGID,
+		Rows:        s.info.Rows,
+		Cols:        s.info.Cols,
+		Status:      status,
+		ExitCode:    s.exitCode,
+		LastSeq:     s.lastSeq,
+		LastSeen:    s.info.LastUsed,
+		ExpiresAt:   s.expiresAt,
+		CreatedAt:   s.info.CreatedAt,
+	}
+}
+
+func (m *SessionManager) persistSessionRecord(s *managedSession) {
+	p := m.persistenceRef()
+	if p == nil {
+		return
+	}
+	s.mu.Lock()
+	rec := s.recordLocked()
+	s.mu.Unlock()
+	_ = p.UpsertSessionRecord(context.Background(), rec)
+}
+
+func (m *SessionManager) persistRecord(rec SessionRecord) {
+	if p := m.persistenceRef(); p != nil {
+		_ = p.UpsertSessionRecord(context.Background(), rec)
+	}
+}
+
+func (s *managedSession) snapshotLocked() SessionInfo {
+	info := s.info
+	info.Running = s.isActiveLocked()
+	info.Status = s.status
+	info.Takeover = s.takeover || s.status == SessionStatusTakeover
+	info.LastSeq = s.lastSeq
+	info.ExitCode = s.exitCode
+	info.ExitError = s.exitError
+	return info
+}
+
+func (s *managedSession) snapshot() SessionInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshotLocked()
 }
 
 // List returns active and exited sessions (optionally filtered by taskID).
 func (m *SessionManager) List(taskID string) []SessionInfo {
+	m.sweepLimits()
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	taskID = strings.TrimSpace(taskID)
-	out := make([]SessionInfo, 0, len(m.sessions))
+	list := make([]*managedSession, 0, len(m.sessions))
 	for _, s := range m.sessions {
+		list = append(list, s)
+	}
+	m.mu.RUnlock()
+	taskID = strings.TrimSpace(taskID)
+	out := make([]SessionInfo, 0, len(list))
+	for _, s := range list {
 		snap := s.snapshot()
 		if taskID != "" && snap.TaskID != taskID {
 			continue
@@ -253,88 +672,668 @@ func (m *SessionManager) List(taskID string) []SessionInfo {
 	return out
 }
 
+func normalizePTYInput(input string) string {
+	input = strings.ReplaceAll(input, "\r\n", "\r")
+	input = strings.ReplaceAll(input, "\n", "\r")
+	return input
+}
+
+// Send writes input to a session, waits up to waitDuration, flushes pending
+// output into a chunk, and returns incremental sanitized output from the
+// session's model cursor. readLimit caps the number of chunk records returned.
+func (m *SessionManager) Send(ctx context.Context, taskID, sessionID, input string, appendEnter bool, waitDuration time.Duration, readLimit int) (ReadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sess, err := m.ownedSession(taskID, sessionID)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	sess.mu.Lock()
+	if sess.takeover || sess.status == SessionStatusTakeover {
+		sess.mu.Unlock()
+		return ReadResult{}, ErrOperatorTakeover
+	}
+	if sess.isTerminalLocked() {
+		sess.mu.Unlock()
+		return ReadResult{}, ErrSessionExited
+	}
+	cursor := sess.lastCursor
+	sess.mu.Unlock()
+
+	payload := input
+	if appendEnter && !strings.HasSuffix(payload, "\n") && !strings.HasSuffix(payload, "\r") {
+		payload += "\n"
+	}
+	if sess.backendKind == BackendPTY || sess.backendKind == BackendTmux {
+		payload = normalizePTYInput(payload)
+	}
+	if payload != "" {
+		if _, err := sess.handle.Write([]byte(payload)); err != nil {
+			if errors.Is(err, ErrSessionExited) {
+				return m.readResultFromSession(ctx, sess, cursor, readLimit, ErrSessionExited)
+			}
+			return ReadResult{}, fmt.Errorf("write to session %s: %w", sessionID, err)
+		}
+		sess.mu.Lock()
+		sess.info.LastUsed = time.Now()
+		sess.mu.Unlock()
+	}
+	if waitDuration < 0 {
+		waitDuration = 0
+	}
+	if waitDuration > 30*time.Second {
+		waitDuration = 30 * time.Second
+	}
+	var ctxErr error
+	if waitDuration > 0 {
+		timer := time.NewTimer(waitDuration)
+		select {
+		case <-ctx.Done():
+			ctxErr = ctx.Err()
+		case <-sess.done:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	sess.chunker.Flush()
+	res, err := m.readResultFromSession(ctx, sess, cursor, readLimit, nil)
+	if err != nil {
+		return res, err
+	}
+	if ctxErr != nil {
+		return res, ctxErr
+	}
+	return res, nil
+}
+
+// Read waits up to waitDuration for chunks with seq > afterSeq and returns
+// them in strict monotonic cursor order.
+func (m *SessionManager) Read(ctx context.Context, taskID, sessionID string, afterSeq int64, limit int, waitDuration time.Duration) (ReadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sess, err := m.ownedSession(taskID, sessionID)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	if afterSeq < 0 {
+		afterSeq = 0
+	}
+	if limit <= 0 {
+		limit = 64
+	}
+	if limit > 256 {
+		limit = 256
+	}
+	var waitErr error
+	if waitDuration > 0 {
+		waitErr = m.waitForSeq(ctx, sess, afterSeq, waitDuration)
+	}
+	res, err := m.readResultFromSession(ctx, sess, afterSeq, limit, nil)
+	if err != nil {
+		return res, err
+	}
+	if waitErr != nil {
+		return res, waitErr
+	}
+	return res, nil
+}
+
+func (m *SessionManager) waitForSeq(ctx context.Context, sess *managedSession, afterSeq int64, waitDuration time.Duration) error {
+	if waitDuration > 30*time.Second {
+		waitDuration = 30 * time.Second
+	}
+	timer := time.NewTimer(waitDuration)
+	defer timer.Stop()
+	for {
+		sess.mu.Lock()
+		hasNew := sess.lastSeq > afterSeq
+		terminal := sess.isTerminalLocked()
+		ch := sess.notifyCh
+		sess.mu.Unlock()
+		if hasNew || terminal {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-sess.done:
+			return nil
+		case <-timer.C:
+			return nil
+		case <-ch:
+		}
+	}
+}
+
+func (m *SessionManager) readResultFromSession(ctx context.Context, sess *managedSession, afterSeq int64, limit int, overrideErr error) (ReadResult, error) {
+	if limit <= 0 {
+		limit = 64
+	}
+	if limit > 256 {
+		limit = 256
+	}
+	chunks, err := m.collectChunks(ctx, sess, afterSeq, limit)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	res := m.buildReadResult(sess, chunks, afterSeq)
+	if len(chunks) > 0 {
+		sess.mu.Lock()
+		if res.Cursor > sess.lastCursor {
+			sess.lastCursor = res.Cursor
+		}
+		sess.mu.Unlock()
+	}
+	if overrideErr != nil {
+		return res, overrideErr
+	}
+	return res, nil
+}
+
+func (m *SessionManager) collectChunks(ctx context.Context, sess *managedSession, afterSeq int64, limit int) ([]ChunkRecord, error) {
+	sess.mu.Lock()
+	mem := make([]ChunkRecord, 0, minInt(limit, len(sess.chunks)))
+	var oldestSeq int64
+	if len(sess.chunks) > 0 {
+		oldestSeq = sess.chunks[0].Seq
+	}
+	for _, ch := range sess.chunks {
+		if ch.Seq > afterSeq {
+			mem = append(mem, ch)
+			if len(mem) >= limit {
+				break
+			}
+		}
+	}
+	lastSeq := sess.lastSeq
+	sessionID := sess.info.ID
+	sess.mu.Unlock()
+
+	p := m.persistenceRef()
+	if p == nil {
+		return mem, nil
+	}
+	needPersistence := false
+	if len(mem) == 0 && lastSeq > afterSeq {
+		needPersistence = true
+	}
+	if len(mem) == 0 && oldestSeq == 0 && afterSeq == 0 {
+		// Allows a reattached/restarted manager to fetch historical chunks even
+		// if the stored session row had a stale LastSeq of zero.
+		needPersistence = true
+	}
+	if oldestSeq > 1 && afterSeq < oldestSeq-1 {
+		needPersistence = true
+	}
+	if !needPersistence {
+		return mem, nil
+	}
+	pchunks, err := p.ReadSessionChunkRecords(ctx, sessionID, afterSeq, limit)
+	if err != nil {
+		if len(mem) == 0 {
+			return nil, err
+		}
+		return mem, nil
+	}
+	filtered := make([]ChunkRecord, 0, len(pchunks))
+	lastSeen := afterSeq
+	for _, ch := range pchunks {
+		if ch.Seq <= lastSeen {
+			continue
+		}
+		filtered = append(filtered, ch)
+		lastSeen = ch.Seq
+	}
+	if len(filtered) == 0 {
+		return mem, nil
+	}
+	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Seq < filtered[j].Seq })
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+	return filtered, nil
+}
+
+func (m *SessionManager) buildReadResult(sess *managedSession, chunks []ChunkRecord, afterSeq int64) ReadResult {
+	sess.mu.Lock()
+	status := sess.status
+	exitCode := sess.exitCode
+	running := sess.isActiveLocked()
+	id := sess.info.ID
+	sess.mu.Unlock()
+
+	cursor := afterSeq
+	var text strings.Builder
+	for _, ch := range chunks {
+		if ch.Seq <= cursor {
+			continue
+		}
+		text.WriteString(ch.StrippedText)
+		cursor = ch.Seq
+	}
+	return ReadResult{
+		SessionID: id,
+		Text:      text.String(),
+		Cursor:    cursor,
+		NextSeq:   cursor,
+		Running:   running,
+		Status:    status,
+		ExitCode:  exitCode,
+	}
+}
+
+// Exec writes input (appending a newline if missing) to a running session,
+// waits up to waitDuration for output quiescence, and returns incremental output.
+// The session must belong to taskID (binding check prevents cross-task access).
+func (m *SessionManager) Exec(ctx context.Context, taskID, sessionID, input string, waitDuration time.Duration) (string, SessionInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sess, err := m.ownedSession(taskID, sessionID)
+	if err != nil {
+		return "", SessionInfo{}, err
+	}
+
+	sess.mu.Lock()
+	if sess.takeover || sess.status == SessionStatusTakeover {
+		snap := sess.snapshotLocked()
+		sess.mu.Unlock()
+		return "", snap, ErrOperatorTakeover
+	}
+	backendKind := sess.backendKind
+	cursor := sess.legacyCursor
+	sess.mu.Unlock()
+
+	if waitDuration <= 0 {
+		waitDuration = 400 * time.Millisecond
+	}
+	if waitDuration > 30*time.Second {
+		waitDuration = 30 * time.Second
+	}
+
+	var writeErr error
+	if input != "" {
+		payload := input
+		if !strings.HasSuffix(payload, "\n") {
+			payload += "\n"
+		}
+		if backendKind == BackendPTY || backendKind == BackendTmux {
+			payload = normalizePTYInput(payload)
+		}
+		if _, err := sess.handle.Write([]byte(payload)); err != nil {
+			writeErr = fmt.Errorf("write to session %s: %w", sessionID, err)
+		}
+	}
+
+	timer := time.NewTimer(waitDuration)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		text, snap := m.collectLegacyOutput(ctx, sess, cursor)
+		return text, snap, ctx.Err()
+	case <-sess.done:
+		timer.Stop()
+	case <-timer.C:
+	}
+
+	sess.chunker.Flush()
+	text, snap := m.collectLegacyOutput(ctx, sess, cursor)
+	if writeErr != nil {
+		return text, snap, writeErr
+	}
+	return text, snap, nil
+}
+
+func (m *SessionManager) collectLegacyOutput(ctx context.Context, sess *managedSession, cursor int64) (string, SessionInfo) {
+	chunks, err := m.collectChunks(ctx, sess, cursor, 256)
+	if err != nil {
+		return "", sess.snapshot()
+	}
+	var b strings.Builder
+	last := cursor
+	for _, ch := range chunks {
+		if ch.Seq <= last {
+			continue
+		}
+		b.WriteString(ch.StrippedText)
+		last = ch.Seq
+	}
+	sess.mu.Lock()
+	if last > sess.legacyCursor {
+		sess.legacyCursor = last
+	}
+	if last > sess.lastCursor {
+		sess.lastCursor = last
+	}
+	snap := sess.snapshotLocked()
+	sess.mu.Unlock()
+	return b.String(), snap
+}
+
+// Resize changes the terminal geometry of a PTY/tmux-backed session.
+func (m *SessionManager) Resize(taskID, sessionID string, rows, cols int) error {
+	sess, err := m.ownedSession(taskID, sessionID)
+	if err != nil {
+		return err
+	}
+	if rows <= 0 || cols <= 0 {
+		return fmt.Errorf("invalid resize dimensions %dx%d", rows, cols)
+	}
+	if err := sess.handle.Resize(rows, cols); err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	sess.info.Rows = rows
+	sess.info.Cols = cols
+	sess.markChangedLocked()
+	sess.mu.Unlock()
+	m.persistSessionRecord(sess)
+	return nil
+}
+
+// SetOperatorTakeover toggles operator ownership of an interactive session.
+// While active, model-side Send/Exec calls are rejected with ErrOperatorTakeover.
+func (m *SessionManager) SetOperatorTakeover(taskID, sessionID string, active bool) error {
+	sess, err := m.ownedSession(taskID, sessionID)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	if active {
+		if sess.isTerminalLocked() {
+			sess.mu.Unlock()
+			return ErrSessionExited
+		}
+		sess.takeover = true
+		sess.status = SessionStatusTakeover
+		sess.info.Status = SessionStatusTakeover
+		sess.info.Takeover = true
+		sess.info.Running = true
+		sess.markChangedLocked()
+		sess.mu.Unlock()
+		m.persistSessionRecord(sess)
+		return nil
+	}
+	wasTakeover := sess.takeover || sess.status == SessionStatusTakeover
+	sess.takeover = false
+	sess.info.Takeover = false
+	if wasTakeover && sess.status == SessionStatusTakeover {
+		if sess.handle.Alive() {
+			sess.status = SessionStatusRunning
+			sess.info.Running = true
+		} else {
+			sess.status = SessionStatusExited
+			sess.info.Running = false
+		}
+		sess.info.Status = sess.status
+	}
+	sess.markChangedLocked()
+	sess.mu.Unlock()
+	if wasTakeover {
+		m.persistSessionRecord(sess)
+	}
+	return nil
+}
+
 // Close terminates a specific session owned by taskID.
 func (m *SessionManager) Close(taskID, sessionID string) error {
 	sess, err := m.ownedSession(taskID, sessionID)
 	if err != nil {
 		return err
 	}
+	m.closeSessionInternal(sess, SessionStatusClosed)
+	return nil
+}
+
+func (m *SessionManager) closeSessionInternal(sess *managedSession, finalStatus string) {
+	id := sess.info.ID
 	m.mu.Lock()
-	delete(m.sessions, strings.TrimSpace(sessionID))
+	if cur, ok := m.sessions[id]; ok && cur == sess {
+		delete(m.sessions, id)
+	}
 	m.mu.Unlock()
-	_ = sess.stdin.Close()
-	sess.cancel()
+
+	sess.mu.Lock()
+	sess.closing = true
+	sess.takeover = false
+	sess.status = finalStatus
+	sess.info.Status = finalStatus
+	sess.info.Running = false
+	sess.info.Takeover = false
+	sess.markChangedLocked()
+	sess.mu.Unlock()
+
+	_ = sess.handle.Close()
 	select {
 	case <-sess.done:
 	case <-time.After(2 * time.Second):
 	}
+	sess.chunker.Close()
+	m.persistSessionRecord(sess)
+}
+
+func (m *SessionManager) detachSession(sess *managedSession) {
+	sess.mu.Lock()
+	sess.detached = true
+	sess.mu.Unlock()
+	_ = sess.handle.Detach()
+	select {
+	case <-sess.done:
+	case <-time.After(2 * time.Second):
+	}
+	sess.chunker.Close()
+	m.persistSessionRecord(sess)
+}
+
+// CloseAll shuts down all managed sessions on daemon/app shutdown. tmux
+// sessions are detached (left alive for a future process to Reconcile) while
+// pipe/pty sessions and all listeners are terminated and cleaned up.
+func (m *SessionManager) CloseAll() {
+	m.mu.Lock()
+	stop := m.reaperStop
+	done := m.reaperDone
+	m.reaperStop = nil
+	m.reaperDone = nil
+	m.mu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-done
+	}
+
+	m.mu.Lock()
+	listeners := make([]*managedListener, 0, len(m.listeners))
+	for id, l := range m.listeners {
+		listeners = append(listeners, l)
+		delete(m.listeners, id)
+	}
+	m.mu.Unlock()
+	for _, l := range listeners {
+		l.closeSocketOnly()
+		m.persistListener(l)
+	}
+
+	m.mu.Lock()
+	sessions := make([]*managedSession, 0, len(m.sessions))
+	for id, s := range m.sessions {
+		sessions = append(sessions, s)
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	for _, s := range sessions {
+		if s.backendKind == BackendTmux {
+			m.detachSession(s)
+		} else {
+			m.closeSessionInternal(s, SessionStatusClosed)
+		}
+	}
+}
+
+// Reconcile reconciles persisted session/listener records with the live
+// runtime. Live tmux sessions are reattached into this manager; missing
+// tmux/non-tmux records are marked dead. Non-PwnTerm tmux sessions are never
+// touched.
+func (m *SessionManager) Reconcile(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p := m.persistenceRef()
+	if p == nil {
+		return nil
+	}
+	records, err := p.ListSessionRecords(ctx, "")
+	if err != nil {
+		return fmt.Errorf("list session records: %w", err)
+	}
+	tmuxOK, _ := tmuxAvailable()
+	now := time.Now()
+	for _, rec := range records {
+		if rec.ID == "" {
+			continue
+		}
+		m.mu.RLock()
+		_, live := m.sessions[rec.ID]
+		m.mu.RUnlock()
+		if live {
+			continue
+		}
+		terminal := rec.Status == SessionStatusClosed || rec.Status == SessionStatusExited || rec.Status == SessionStatusDead
+		if rec.Backend == string(BackendTmux) && !terminal && rec.TmuxSession != "" {
+			if !tmuxOK {
+				rec.Status = SessionStatusDead
+				rec.LastSeen = now
+				_ = p.UpsertSessionRecord(ctx, rec)
+				continue
+			}
+			handle, attachErr := attachTmuxHandle(rec)
+			if attachErr != nil {
+				rec.Status = SessionStatusDead
+				rec.LastSeen = now
+				_ = p.UpsertSessionRecord(ctx, rec)
+				continue
+			}
+			if err := m.restoreManagedSession(rec, handle, SessionStatusRunning); err != nil {
+				_ = handle.Close()
+				return err
+			}
+			rec.Status = SessionStatusRunning
+			rec.LastSeen = now
+			_ = p.UpsertSessionRecord(ctx, rec)
+			continue
+		}
+		if terminal {
+			continue
+		}
+		// Non-tmux processes cannot be reattached across a manager restart.
+		// Terminate any orphaned process group left behind and mark the row dead.
+		if rec.PID > 0 && processAlive(rec.PID) {
+			terminateProcessGroup(rec.PID, false)
+		}
+		rec.Status = SessionStatusDead
+		rec.LastSeen = now
+		_ = p.UpsertSessionRecord(ctx, rec)
+	}
+
+	// Reconcile listeners: sockets owned by the dead process cannot be
+	// recovered; mark any non-closed records closed.
+	if lrecs, lerr := p.ListListenerRecords(ctx, ""); lerr == nil {
+		for _, lr := range lrecs {
+			if lr.Status == "closed" {
+				continue
+			}
+			lr.Status = "closed"
+			lr.ClosedAt = now
+			_ = p.UpsertListenerRecord(ctx, lr)
+		}
+	}
 	return nil
 }
 
-// CloseAll terminates all managed sessions on daemon/app shutdown.
-func (m *SessionManager) CloseAll() {
+func (m *SessionManager) restoreManagedSession(rec SessionRecord, handle BackendSession, status string) error {
+	rows, cols := rec.Rows, rec.Cols
+	if rows <= 0 {
+		rows = 24
+	}
+	if cols <= 0 {
+		cols = 80
+	}
+	targetScope := rec.TargetScope
+	if targetScope == "" {
+		targetScope = "local"
+	}
+	created := rec.CreatedAt
+	if created.IsZero() {
+		created = time.Now()
+	}
+	lastSeen := rec.LastSeen
+	if lastSeen.IsZero() {
+		lastSeen = time.Now()
+	}
+	info := SessionInfo{
+		ID:          rec.ID,
+		TaskID:      rec.TaskID,
+		Name:        rec.Name,
+		Command:     rec.Command,
+		Running:     true,
+		CreatedAt:   created,
+		LastUsed:    lastSeen,
+		OwnerRunID:  rec.OwnerRunID,
+		Backend:     rec.Backend,
+		TargetScope: targetScope,
+		Purpose:     rec.Purpose,
+		TmuxSession: handle.TmuxSession(),
+		PID:         handle.PID(),
+		PGID:        handle.PGID(),
+		Rows:        rows,
+		Cols:        cols,
+		Status:      status,
+		LastSeq:     rec.LastSeq,
+		ExpiresAt:   rec.ExpiresAt,
+	}
+	if info.Name == "" {
+		info.Name = rec.ID
+	}
+	if info.TmuxSession == "" {
+		info.TmuxSession = rec.TmuxSession
+	}
+	sess := &managedSession{
+		m:            m,
+		handle:       handle,
+		backendKind:  BackendKind(rec.Backend),
+		tmuxName:     info.TmuxSession,
+		taskID:       rec.TaskID,
+		ownerRunID:   rec.OwnerRunID,
+		purpose:      rec.Purpose,
+		targetScope:  targetScope,
+		info:         info,
+		status:       status,
+		lastSeq:      rec.LastSeq,
+		lastCursor:   rec.LastSeq,
+		legacyCursor: rec.LastSeq,
+		notifyCh:     make(chan struct{}),
+		done:         make(chan struct{}),
+		expiresAt:    rec.ExpiresAt,
+		pumpDone:     make(chan struct{}),
+	}
+	sess.chunker = newSessionChunker(m, sess)
+
 	m.mu.Lock()
-	ids := make([]string, 0, len(m.sessions))
-	for id := range m.sessions {
-		ids = append(ids, id)
+	if _, exists := m.sessions[rec.ID]; exists {
+		m.mu.Unlock()
+		return fmt.Errorf("session %s already exists", rec.ID)
 	}
+	m.sessions[rec.ID] = sess
+	m.ensureReaperLocked()
 	m.mu.Unlock()
-	for _, id := range ids {
-		m.mu.RLock()
-		sess, ok := m.sessions[id]
-		taskID := ""
-		if ok {
-			taskID = sess.info.TaskID
-		}
-		m.mu.RUnlock()
-		if ok {
-			_ = m.Close(taskID, id)
-		}
-	}
+	go sess.pumpOutput()
+	go sess.waitLoop()
+	return nil
 }
 
-func (s *managedSession) captureStream(r io.Reader) {
-	buf := make([]byte, 4096)
-	for {
-		n, err := r.Read(buf)
-		if n > 0 {
-			s.mu.Lock()
-			if s.buf.Len()+n > maxSessionBufferBytes {
-				// Trim oldest half while adjusting unread pointer
-				data := s.buf.Bytes()
-				drop := len(data) / 2
-				remaining := append([]byte(nil), data[drop:]...)
-				s.buf.Reset()
-				_, _ = s.buf.Write(remaining)
-				s.readPos -= drop
-				if s.readPos < 0 {
-					s.readPos = 0
-				}
-			}
-			_, _ = s.buf.Write(buf[:n])
-			s.info.LastUsed = time.Now()
-			s.mu.Unlock()
-		}
-		if err != nil {
-			return
-		}
+func minInt(a, b int) int {
+	if a < b {
+		return a
 	}
-}
-
-func (s *managedSession) drainUnread() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	data := s.buf.Bytes()
-	if s.readPos >= len(data) {
-		return ""
-	}
-	out := string(data[s.readPos:])
-	s.readPos = len(data)
-	return out
-}
-
-func (s *managedSession) snapshot() SessionInfo {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.info
+	return b
 }

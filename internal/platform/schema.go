@@ -384,6 +384,299 @@ var migrations = []migration{
 			created_at INTEGER NOT NULL
 		)`,
 	}},
+	{version: 10, stmts: []string{
+		// PwnTerm 2.0.0 Long-Horizon Harness Core Schema
+		`CREATE TABLE IF NOT EXISTS roe_versions (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			version INTEGER NOT NULL,
+			status TEXT NOT NULL DEFAULT 'active',
+			hash TEXT NOT NULL,
+			roe_json TEXT NOT NULL,
+			proposed_by TEXT NOT NULL DEFAULT 'operator',
+			approved_by TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			UNIQUE(task_id, version)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_roe_versions_task_status ON roe_versions(task_id, status, version DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS objectives (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+			statement TEXT NOT NULL,
+			authorization_ref TEXT NOT NULL DEFAULT '',
+			roe_version_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS criteria (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			statement TEXT NOT NULL,
+			check_mode TEXT NOT NULL DEFAULT 'evidence',
+			check_config_json TEXT NOT NULL DEFAULT '{}',
+			required_evidence_kinds TEXT NOT NULL DEFAULT '[]',
+			required INTEGER NOT NULL DEFAULT 1,
+			status TEXT NOT NULL DEFAULT 'unmet',
+			confidence REAL NOT NULL DEFAULT 0,
+			blocker TEXT NOT NULL DEFAULT '',
+			verifier_run_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_criteria_task_status ON criteria(task_id, status, created_at ASC)`,
+
+		`ALTER TABLE evidence ADD COLUMN run_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE evidence ADD COLUMN artifact_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE evidence ADD COLUMN blob_ref TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE evidence ADD COLUMN source_tool TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE evidence ADD COLUMN host TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE evidence ADD COLUMN trust TEXT NOT NULL DEFAULT 'target'`,
+		`ALTER TABLE evidence ADD COLUMN redaction_state TEXT NOT NULL DEFAULT 'redacted'`,
+		`ALTER TABLE evidence ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'unverified'`,
+		`ALTER TABLE evidence ADD COLUMN verifier_run_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE evidence ADD COLUMN captured_at INTEGER NOT NULL DEFAULT 0`,
+
+		`CREATE TABLE IF NOT EXISTS evidence_links (
+			evidence_id TEXT NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,
+			target_kind TEXT NOT NULL,
+			target_id TEXT NOT NULL,
+			relation TEXT NOT NULL,
+			confidence REAL NOT NULL DEFAULT 1.0,
+			created_by TEXT NOT NULL DEFAULT 'host_auto',
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (evidence_id, target_kind, target_id, relation)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_evidence_links_target ON evidence_links(target_kind, target_id)`,
+
+		`CREATE TABLE IF NOT EXISTS evidence_verifications (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			evidence_id TEXT NOT NULL DEFAULT '',
+			criterion_id TEXT NOT NULL DEFAULT '',
+			verifier_run_id TEXT NOT NULL DEFAULT '',
+			verified_by TEXT NOT NULL DEFAULT 'verifier_agent',
+			method TEXT NOT NULL DEFAULT '',
+			result TEXT NOT NULL,
+			details TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_evidence_verifications_criterion ON evidence_verifications(criterion_id, created_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS runs (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL DEFAULT '',
+			parent_run_id TEXT NOT NULL DEFAULT '',
+			forked_from_seq INTEGER NOT NULL DEFAULT 0,
+			kind TEXT NOT NULL DEFAULT 'main',
+			status TEXT NOT NULL DEFAULT 'running',
+			result_subtype TEXT NOT NULL DEFAULT '',
+			model_id TEXT NOT NULL DEFAULT '',
+			prompt_profile TEXT NOT NULL DEFAULT '',
+			prompt_hash TEXT NOT NULL DEFAULT '',
+			roe_hash TEXT NOT NULL DEFAULT '',
+			checkpoint_id TEXT NOT NULL DEFAULT '',
+			resume_after INTEGER NOT NULL DEFAULT 0,
+			world_rev INTEGER NOT NULL DEFAULT 0,
+			budget_json TEXT NOT NULL DEFAULT '{}',
+			usage_json TEXT NOT NULL DEFAULT '{}',
+			error_text TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			ended_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_runs_task_updated ON runs(task_id, updated_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status, resume_after ASC)`,
+
+		`CREATE TABLE IF NOT EXISTS run_events (
+			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+			seq INTEGER NOT NULL,
+			type TEXT NOT NULL,
+			time INTEGER NOT NULL,
+			trust TEXT NOT NULL DEFAULT 'system',
+			tool TEXT NOT NULL DEFAULT '',
+			technique TEXT NOT NULL DEFAULT '',
+			idempotency_key TEXT NOT NULL DEFAULT '',
+			input_hash TEXT NOT NULL DEFAULT '',
+			stop_reason TEXT NOT NULL DEFAULT '',
+			result_refs TEXT NOT NULL DEFAULT '[]',
+			world_rev INTEGER NOT NULL DEFAULT 0,
+			surface_op TEXT NOT NULL DEFAULT 'append',
+			decision_context TEXT NOT NULL DEFAULT '{}',
+			prev_event_hash TEXT NOT NULL DEFAULT '',
+			data TEXT NOT NULL DEFAULT '{}',
+			PRIMARY KEY (run_id, seq)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_run_events_idemp ON run_events(run_id, type, idempotency_key)`,
+
+		`CREATE TABLE IF NOT EXISTS run_checkpoints (
+			id TEXT PRIMARY KEY,
+			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+			seq INTEGER NOT NULL,
+			surface_start_seq INTEGER NOT NULL DEFAULT 1,
+			summary_json TEXT NOT NULL DEFAULT '{}',
+			world_rev INTEGER NOT NULL DEFAULT 0,
+			pending_actions_json TEXT NOT NULL DEFAULT '[]',
+			budget_usage_json TEXT NOT NULL DEFAULT '{}',
+			prompt_prefix_hash TEXT NOT NULL DEFAULT '',
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_run_checkpoints_run_seq ON run_checkpoints(run_id, seq DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS leases (
+			resource TEXT PRIMARY KEY,
+			owner TEXT NOT NULL,
+			run_id TEXT NOT NULL DEFAULT '',
+			expires_at INTEGER NOT NULL,
+			heartbeat_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_leases_expires ON leases(expires_at ASC)`,
+
+		`CREATE TABLE IF NOT EXISTS sessions (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL DEFAULT '',
+			owner_run_id TEXT NOT NULL DEFAULT '',
+			backend TEXT NOT NULL DEFAULT 'pipe',
+			target_scope TEXT NOT NULL DEFAULT 'local',
+			name TEXT NOT NULL DEFAULT '',
+			purpose TEXT NOT NULL DEFAULT '',
+			command TEXT NOT NULL DEFAULT '',
+			tmux_session TEXT NOT NULL DEFAULT '',
+			pid INTEGER NOT NULL DEFAULT 0,
+			pgid INTEGER NOT NULL DEFAULT 0,
+			rows INTEGER NOT NULL DEFAULT 24,
+			cols INTEGER NOT NULL DEFAULT 80,
+			status TEXT NOT NULL DEFAULT 'running',
+			exit_code INTEGER NOT NULL DEFAULT 0,
+			last_seq INTEGER NOT NULL DEFAULT 0,
+			last_seen INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_task_status ON sessions(task_id, status, created_at ASC)`,
+
+		`CREATE TABLE IF NOT EXISTS session_chunks (
+			session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+			seq INTEGER NOT NULL,
+			start_offset INTEGER NOT NULL DEFAULT 0,
+			end_offset INTEGER NOT NULL DEFAULT 0,
+			raw_blob_ref TEXT NOT NULL DEFAULT '',
+			sha256 TEXT NOT NULL DEFAULT '',
+			stripped_text TEXT NOT NULL DEFAULT '',
+			events_json TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (session_id, seq)
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS listeners (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL DEFAULT '',
+			run_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			protocol TEXT NOT NULL DEFAULT 'tcp',
+			bind_addr TEXT NOT NULL DEFAULT '127.0.0.1',
+			port INTEGER NOT NULL DEFAULT 0,
+			pid INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'open',
+			events_json TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL,
+			closed_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_listeners_task_status ON listeners(task_id, status)`,
+
+		`ALTER TABLE assets ADD COLUMN service TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN protocol TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN banner TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE assets ADD COLUMN tls_json TEXT NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE assets ADD COLUMN confidence REAL NOT NULL DEFAULT 1.0`,
+		`ALTER TABLE assets ADD COLUMN source_evidence_id TEXT NOT NULL DEFAULT ''`,
+
+		`ALTER TABLE graph_edges ADD COLUMN evidence_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE graph_edges ADD COLUMN attempt_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE graph_edges ADD COLUMN confidence REAL NOT NULL DEFAULT 1.0`,
+		`ALTER TABLE graph_edges ADD COLUMN verified INTEGER NOT NULL DEFAULT 0`,
+
+		`CREATE TABLE IF NOT EXISTS payloads (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL DEFAULT 'generic',
+			sha256 TEXT NOT NULL,
+			blob_ref TEXT NOT NULL DEFAULT '',
+			preview TEXT NOT NULL DEFAULT '',
+			notes TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			UNIQUE(task_id, sha256)
+		)`,
+
+		`CREATE TABLE IF NOT EXISTS attempts (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			run_id TEXT NOT NULL DEFAULT '',
+			hypothesis_id TEXT NOT NULL DEFAULT '',
+			target_asset_id TEXT NOT NULL DEFAULT '',
+			target_addr TEXT NOT NULL DEFAULT '',
+			technique TEXT NOT NULL DEFAULT '',
+			tool TEXT NOT NULL,
+			input_hash TEXT NOT NULL,
+			payload_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			artifact_id TEXT NOT NULL DEFAULT '',
+			result TEXT NOT NULL DEFAULT 'pending',
+			noise_level TEXT NOT NULL DEFAULT 'low',
+			started_at INTEGER NOT NULL,
+			ended_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_attempts_task_started ON attempts(task_id, started_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_attempts_dedup ON attempts(task_id, target_addr, technique, input_hash)`,
+
+		`CREATE TABLE IF NOT EXISTS cleanup_items (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			attempt_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			listener_id TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT 'file',
+			target TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '',
+			cleanup_cmd TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'open',
+			evidence_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_cleanup_task_status ON cleanup_items(task_id, status)`,
+
+		`CREATE TABLE IF NOT EXISTS detection_signals (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			attempt_id TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT 'waf',
+			signal TEXT NOT NULL,
+			target TEXT NOT NULL DEFAULT '',
+			confidence REAL NOT NULL DEFAULT 0.8,
+			noise_level TEXT NOT NULL DEFAULT 'medium',
+			evidence_id TEXT NOT NULL DEFAULT '',
+			observed_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_detection_task_obs ON detection_signals(task_id, observed_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS memory_notes (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			run_id TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT 'fact',
+			text TEXT NOT NULL,
+			refs_json TEXT NOT NULL DEFAULT '[]',
+			importance INTEGER NOT NULL DEFAULT 1,
+			source_event_seq INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_memory_notes_task ON memory_notes(task_id, kind, importance DESC)`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
@@ -392,10 +685,17 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode = WAL`); err != nil {
-		return err
+	var journalMode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode = WAL`).Scan(&journalMode); err != nil {
+		return fmt.Errorf("enable SQLite WAL journal_mode: %w", err)
+	}
+	if journalMode != "wal" && journalMode != "WAL" {
+		return fmt.Errorf("SQLite journal_mode=%q (expected wal on local filesystem)", journalMode)
 	}
 	if _, err := db.ExecContext(ctx, `PRAGMA synchronous = NORMAL`); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA wal_autocheckpoint = 1000`); err != nil {
 		return err
 	}
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS platform_migrations (
@@ -407,7 +707,12 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 	if err := applyMigrations(ctx, db, migrations); err != nil {
 		return err
 	}
-	return backfillTaskIssueKeys(ctx, db)
+	if err := backfillTaskIssueKeys(ctx, db); err != nil {
+		return err
+	}
+	// Trigger sidecar creation immediately so securePlatformFiles can chmod 0600 -wal/-shm.
+	_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	return nil
 }
 
 // applyMigrations applies pending migrations in strict ascending version order.

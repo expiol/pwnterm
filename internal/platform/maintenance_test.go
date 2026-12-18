@@ -106,8 +106,8 @@ func TestMigrationsRepairLegacyOutOfOrderState(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM platform_migrations`).Scan(&versions); err != nil {
 		t.Fatal(err)
 	}
-	if versions != 9 {
-		t.Fatalf("recorded migrations = %d, want 9", versions)
+	if versions != len(migrations) {
+		t.Fatalf("recorded migrations = %d, want %d", versions, len(migrations))
 	}
 }
 

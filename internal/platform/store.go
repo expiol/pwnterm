@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,12 +21,16 @@ import (
 // ErrNotFound is returned when a record does not exist.
 var ErrNotFound = errors.New("record not found")
 
-// Store is the SQLite-backed platform repository. It is safe for concurrent
-// use: the underlying database is opened with a single connection, matching the
-// memory store's pattern, so writers serialize instead of returning SQLITE_BUSY.
+const maxReaderPoolConns = 4
+
+// Store is the SQLite-backed platform repository.
+// In PwnTerm 2.0, writes serialize through a single writer connection (`db`)
+// with `_txlock=immediate`, while concurrent reads run on a separate `readerDB`
+// pool (`mode=rw&_pragma=query_only(1)`) under WAL mode.
 type Store struct {
-	db   *sql.DB
-	path string
+	db       *sql.DB
+	readerDB *sql.DB
+	path     string
 }
 
 // Open creates (or opens) the platform database at path and applies migrations.
@@ -34,30 +39,98 @@ var (
 	issueKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_-]{0,31}$`)
 )
 
+func sqliteFileDSN(absPath, rawQuery string) string {
+	u := url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(absPath),
+		RawQuery: rawQuery,
+	}
+	return u.String()
+}
+
+// ArchiveLegacyPre20DB inspects an existing database file at path and, if it
+// predates PwnTerm 2.0 (missing migration version 10), safely archives the
+// SQLite file and its sidecars to `<dir>/platform.v1.bak-<ts>.db` so 2.0 starts
+// cleanly without destroying user files (REL-03).
+func ArchiveLegacyPre20DB(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 {
+		return "", nil
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		absPath = path
+	}
+	probe, err := driver.Open(sqliteFileDSN(absPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=query_only(1)"))
+	if err != nil {
+		return "", nil
+	}
+	var hasV10 int
+	_ = probe.QueryRow(`SELECT COUNT(*) FROM platform_migrations WHERE version >= 10`).Scan(&hasV10)
+	var migCount int
+	_ = probe.QueryRow(`SELECT COUNT(*) FROM platform_migrations`).Scan(&migCount)
+	_ = probe.Close()
+	if hasV10 > 0 || migCount == 0 {
+		return "", nil
+	}
+	ts := time.Now().UTC().Format("20060102-150405")
+	ext := filepath.Ext(path)
+	base := strings.TrimSuffix(path, ext)
+	backupPath := fmt.Sprintf("%s.v1.bak-%s%s", base, ts, ext)
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		src := path + suffix
+		if _, serr := os.Stat(src); serr == nil {
+			if rerr := os.Rename(src, backupPath+suffix); rerr != nil {
+				return "", fmt.Errorf("archive legacy pre-2.0 db %s: %w", src, rerr)
+			}
+			_ = os.Chmod(backupPath+suffix, 0o600)
+		}
+	}
+	return backupPath, nil
+}
+
 func Open(path string) (*Store, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, fmt.Errorf("platform database path is required")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		absPath = path
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
 		return nil, err
 	}
-	_ = os.Chmod(filepath.Dir(path), 0o700)
-	if _, err := os.Stat(path); err == nil {
-		_ = os.Chmod(path, 0o600)
+	_ = os.Chmod(filepath.Dir(absPath), 0o700)
+	if _, err := os.Stat(absPath); err == nil {
+		_ = os.Chmod(absPath, 0o600)
 	}
-	dsn := "file:" + filepath.ToSlash(path) + "?_txlock=immediate&_pragma=busy_timeout(10000)"
-	db, err := driver.Open(dsn)
+
+	writerDSN := sqliteFileDSN(absPath, "_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)")
+	writerDB, err := driver.Open(writerDSN)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	if err := initializeSchema(context.Background(), db); err != nil {
-		_ = db.Close()
+	writerDB.SetMaxOpenConns(1)
+	writerDB.SetMaxIdleConns(1)
+	if err := initializeSchema(context.Background(), writerDB); err != nil {
+		_ = writerDB.Close()
 		return nil, err
 	}
-	securePlatformFiles(path)
-	return &Store{db: db, path: path}, nil
+	securePlatformFiles(absPath)
+
+	readerDSN := sqliteFileDSN(absPath, "mode=rw&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=query_only(1)")
+	readerDB, err := driver.Open(readerDSN)
+	if err != nil {
+		_ = writerDB.Close()
+		return nil, err
+	}
+	readerDB.SetMaxOpenConns(maxReaderPoolConns)
+	readerDB.SetMaxIdleConns(2)
+	readerDB.SetConnMaxIdleTime(5 * time.Minute)
+
+	return &Store{db: writerDB, readerDB: readerDB, path: absPath}, nil
 }
 
 // securePlatformFiles tightens the SQLite database and its WAL/SHM sidecars to
@@ -71,12 +144,24 @@ func securePlatformFiles(path string) {
 	}
 }
 
-// Close releases the database handle.
+// Close flushes WAL sidecars and releases reader and writer pools cleanly.
 func (s *Store) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	return s.db.Close()
+	var firstErr error
+	if s.readerDB != nil {
+		if err := s.readerDB.Close(); err != nil {
+			firstErr = err
+		}
+	}
+	if s.db != nil {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		if err := s.db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // Path returns the database file path.
@@ -87,8 +172,46 @@ func (s *Store) Path() string {
 	return s.path
 }
 
-// DB exposes the handle for advanced callers (tests, maintenance).
+// DB exposes the writer handle for advanced callers (tests, maintenance).
 func (s *Store) DB() *sql.DB { return s.db }
+
+// ReadDB returns the concurrent read-only WAL connection pool (`query_only=1`).
+func (s *Store) ReadDB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	if s.readerDB != nil {
+		return s.readerDB
+	}
+	return s.db
+}
+
+// WithWriteTx runs fn inside a short, serialized immediate write transaction on
+// the single writer connection. Callers MUST NOT perform network I/O, LLM calls,
+// or large blob disk writes inside fn.
+func (s *Store) WithWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("platform store is not initialized")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
 
 // ---------------------------------------------------------------------------
 // Tasks
@@ -550,6 +673,9 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		`DELETE FROM steering_inbox WHERE task_id = ?`,
 		`DELETE FROM task_comments WHERE task_id = ?`,
 		`DELETE FROM assets WHERE task_id = ?`,
+		`DELETE FROM sessions WHERE task_id = ?`,
+		`DELETE FROM listeners WHERE task_id = ?`,
+		`DELETE FROM runs WHERE task_id = ?`,
 	}
 	for _, stmt := range statements {
 		if _, err := tx.ExecContext(ctx, stmt, targetID); err != nil {
@@ -576,17 +702,34 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	committed = true
 
 	// Content-addressed blobs may be shared by multiple tasks; delete only when
-	// no remaining artifact row references the file.
+	// no remaining row in artifacts, evidence, payloads, or session_chunks references the file.
 	if len(blobPaths) > 0 {
 		artifactsDir := filepath.Join(filepath.Dir(s.path), "artifacts")
+		blobsRoot := s.BlobDir()
+		isManagedBlobPath := func(clean string) bool {
+			for _, root := range []string{artifactsDir, blobsRoot} {
+				if root == "" {
+					continue
+				}
+				if rel, rerr := filepath.Rel(root, clean); rerr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+					return true
+				}
+			}
+			return false
+		}
 		for _, blob := range blobPaths {
 			clean := filepath.Clean(blob)
-			rel, rerr := filepath.Rel(artifactsDir, clean)
-			if rerr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			if !isManagedBlobPath(clean) {
 				continue
 			}
+			baseHash := strings.TrimSuffix(filepath.Base(clean), ".blob")
 			var refs int
-			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifacts WHERE blob_path = ?`, blob).Scan(&refs); err != nil {
+			if err := s.db.QueryRowContext(ctx, `SELECT
+				(SELECT COUNT(*) FROM artifacts WHERE blob_path = ? OR sha256 = ?) +
+				(SELECT COUNT(*) FROM evidence WHERE blob_ref = ?) +
+				(SELECT COUNT(*) FROM payloads WHERE blob_ref = ?) +
+				(SELECT COUNT(*) FROM session_chunks WHERE raw_blob_ref = ?)`,
+				blob, baseHash, baseHash, baseHash, baseHash).Scan(&refs); err != nil {
 				continue
 			}
 			if refs == 0 {
@@ -862,27 +1005,44 @@ func (s *Store) UpsertAsset(ctx context.Context, asset Asset) (Asset, error) {
 	if err != nil {
 		return Asset{}, err
 	}
+	if asset.TLSJSON == "" {
+		asset.TLSJSON = "{}"
+	}
+	if asset.Confidence <= 0 {
+		asset.Confidence = 1.0
+	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO assets
-		(id, task_id, type, value, root_domain, ip, port, url, title, status_code, tech_json, tags_json, source, first_seen_at, last_seen_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		(id, task_id, type, value, root_domain, ip, port, protocol, service, version, banner, tls_json,
+		 url, title, status_code, tech_json, tags_json, confidence, source, source_evidence_id, first_seen_at, last_seen_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(task_id, type, value) DO UPDATE SET
 			root_domain = CASE WHEN excluded.root_domain != '' THEN excluded.root_domain ELSE assets.root_domain END,
 			ip = CASE WHEN excluded.ip != '' THEN excluded.ip ELSE assets.ip END,
 			port = CASE WHEN excluded.port != 0 THEN excluded.port ELSE assets.port END,
+			protocol = CASE WHEN excluded.protocol != '' THEN excluded.protocol ELSE assets.protocol END,
+			service = CASE WHEN excluded.service != '' THEN excluded.service ELSE assets.service END,
+			version = CASE WHEN excluded.version != '' THEN excluded.version ELSE assets.version END,
+			banner = CASE WHEN excluded.banner != '' THEN excluded.banner ELSE assets.banner END,
+			tls_json = CASE WHEN excluded.tls_json != '{}' AND excluded.tls_json != '' THEN excluded.tls_json ELSE assets.tls_json END,
 			url = CASE WHEN excluded.url != '' THEN excluded.url ELSE assets.url END,
 			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE assets.title END,
 			status_code = CASE WHEN excluded.status_code != 0 THEN excluded.status_code ELSE assets.status_code END,
 			tech_json = CASE WHEN excluded.tech_json != '[]' THEN excluded.tech_json ELSE assets.tech_json END,
 			tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE assets.tags_json END,
+			confidence = CASE WHEN excluded.confidence > assets.confidence THEN excluded.confidence ELSE assets.confidence END,
 			source = CASE WHEN excluded.source != '' THEN excluded.source ELSE assets.source END,
+			source_evidence_id = CASE WHEN excluded.source_evidence_id != '' THEN excluded.source_evidence_id ELSE assets.source_evidence_id END,
 			last_seen_at = excluded.last_seen_at`,
 		asset.ID, asset.TaskID, asset.Type, asset.Value, asset.RootDomain, asset.IP, asset.Port,
-		asset.URL, asset.Title, asset.StatusCode, tech, tags, asset.Source, ms(asset.FirstSeenAt), ms(now))
+		asset.Protocol, asset.Service, asset.Version, asset.Banner, asset.TLSJSON,
+		asset.URL, asset.Title, asset.StatusCode, tech, tags, asset.Confidence,
+		asset.Source, asset.SourceEvidenceID, ms(asset.FirstSeenAt), ms(now))
 	if err != nil {
 		return Asset{}, err
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, type, value, root_domain, ip, port, url, title,
-		status_code, tech_json, tags_json, source, first_seen_at, last_seen_at
+	row := s.ReadDB().QueryRowContext(ctx, `SELECT id, task_id, type, value, root_domain, ip, port, protocol,
+		service, version, banner, tls_json, url, title, status_code, tech_json, tags_json, confidence,
+		source, source_evidence_id, first_seen_at, last_seen_at
 		FROM assets WHERE task_id = ? AND type = ? AND value = ?`, asset.TaskID, asset.Type, asset.Value)
 	return scanAsset(row)
 }
@@ -898,12 +1058,13 @@ func (s *Store) ListAssets(ctx context.Context, taskID, query string, limit int)
 	}
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + q + "%"
-		clauses = append(clauses, "(value LIKE ? OR url LIKE ? OR title LIKE ? OR ip LIKE ?)")
-		args = append(args, like, like, like, like)
+		clauses = append(clauses, "(value LIKE ? OR url LIKE ? OR title LIKE ? OR ip LIKE ? OR service LIKE ? OR version LIKE ?)")
+		args = append(args, like, like, like, like, like, like)
 	}
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, type, value, root_domain, ip, port, url, title,
-		status_code, tech_json, tags_json, source, first_seen_at, last_seen_at
+	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, type, value, root_domain, ip, port, protocol,
+		service, version, banner, tls_json, url, title, status_code, tech_json, tags_json, confidence,
+		source, source_evidence_id, first_seen_at, last_seen_at
 		FROM assets WHERE `+strings.Join(clauses, " AND ")+` ORDER BY last_seen_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1101,7 +1262,7 @@ func (s *Store) FindingCount(ctx context.Context, taskID string) (int, error) {
 // ---------------------------------------------------------------------------
 // Evidence
 
-// AddEvidence stores an evidence artifact, hashing content when no digest given.
+// AddEvidence stores an evidence artifact, offloading payloads >16 KiB to CAS blobs.
 func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, error) {
 	evidence.TaskID = strings.TrimSpace(evidence.TaskID)
 	if evidence.TaskID == "" {
@@ -1113,22 +1274,51 @@ func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, e
 	if evidence.Kind == "" {
 		evidence.Kind = EvidenceNote
 	}
+	if evidence.Trust == "" {
+		evidence.Trust = TrustTarget
+	}
+	if evidence.RedactionState == "" {
+		evidence.RedactionState = "redacted"
+	}
+	if evidence.VerificationStatus == "" {
+		evidence.VerificationStatus = "unverified"
+	}
+	now := time.Now().UTC()
 	if evidence.CreatedAt.IsZero() {
-		evidence.CreatedAt = time.Now()
+		evidence.CreatedAt = now
 	}
-	if evidence.SHA256 == "" && evidence.Content != "" {
-		sum := sha256.Sum256([]byte(evidence.Content))
-		evidence.SHA256 = hex.EncodeToString(sum[:])
+	if evidence.CapturedAt.IsZero() {
+		evidence.CapturedAt = evidence.CreatedAt
 	}
-	if evidence.Size == 0 {
-		evidence.Size = int64(len(evidence.Content))
+	if evidence.Content != "" {
+		raw := []byte(evidence.Content)
+		if evidence.SHA256 == "" {
+			sum := sha256.Sum256(raw)
+			evidence.SHA256 = hex.EncodeToString(sum[:])
+		}
+		if evidence.Size == 0 {
+			evidence.Size = int64(len(raw))
+		}
+		if len(raw) > InlineBlobMaxBytes {
+			blobRef, shaHex, err := s.PutBlob(ctx, raw)
+			if err != nil {
+				return Evidence{}, err
+			}
+			evidence.BlobRef = blobRef
+			evidence.SHA256 = shaHex
+			evidence.Content = truncateRunes(evidence.Content, 4096)
+		}
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO evidence
-		(id, task_id, finding_id, session_id, kind, title, content, path, sha256, size, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		evidence.ID, evidence.TaskID, evidence.FindingID, evidence.SessionID, evidence.Kind,
-		evidence.Title, evidence.Content, evidence.Path, evidence.SHA256, evidence.Size,
-		ms(evidence.CreatedAt)); err != nil {
+		(id, task_id, finding_id, run_id, session_id, artifact_id, blob_ref, kind, title, content,
+		 path, sha256, size, source_tool, host, trust, redaction_state, verification_status,
+		 verifier_run_id, captured_at, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		evidence.ID, evidence.TaskID, evidence.FindingID, evidence.RunID, evidence.SessionID,
+		evidence.ArtifactID, evidence.BlobRef, evidence.Kind, evidence.Title, evidence.Content,
+		evidence.Path, evidence.SHA256, evidence.Size, evidence.SourceTool, evidence.Host,
+		evidence.Trust, evidence.RedactionState, evidence.VerificationStatus,
+		evidence.VerifierRunID, ms(evidence.CapturedAt), ms(evidence.CreatedAt)); err != nil {
 		return Evidence{}, err
 	}
 	return evidence, nil
@@ -1148,9 +1338,10 @@ func (s *Store) ListEvidence(ctx context.Context, taskID, findingID string, limi
 		args = append(args, findingID)
 	}
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, finding_id, session_id, kind, title, content,
-		path, sha256, size, created_at FROM evidence WHERE `+strings.Join(clauses, " AND ")+
-		` ORDER BY created_at DESC LIMIT ?`, args...)
+	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, finding_id, run_id, session_id,
+		artifact_id, blob_ref, kind, title, content, path, sha256, size, source_tool, host,
+		trust, redaction_state, verification_status, verifier_run_id, captured_at, created_at
+		FROM evidence WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1158,11 +1349,14 @@ func (s *Store) ListEvidence(ctx context.Context, taskID, findingID string, limi
 	var items []Evidence
 	for rows.Next() {
 		var e Evidence
-		var created int64
-		if err := rows.Scan(&e.ID, &e.TaskID, &e.FindingID, &e.SessionID, &e.Kind, &e.Title, &e.Content,
-			&e.Path, &e.SHA256, &e.Size, &created); err != nil {
+		var captured, created int64
+		if err := rows.Scan(&e.ID, &e.TaskID, &e.FindingID, &e.RunID, &e.SessionID,
+			&e.ArtifactID, &e.BlobRef, &e.Kind, &e.Title, &e.Content, &e.Path, &e.SHA256,
+			&e.Size, &e.SourceTool, &e.Host, &e.Trust, &e.RedactionState,
+			&e.VerificationStatus, &e.VerifierRunID, &captured, &created); err != nil {
 			return nil, err
 		}
+		e.CapturedAt = fromMS(captured)
 		e.CreatedAt = fromMS(created)
 		items = append(items, e)
 	}
@@ -1777,8 +1971,10 @@ func scanAsset(sc scanner) (Asset, error) {
 	var a Asset
 	var tech, tags string
 	var first, last int64
-	if err := sc.Scan(&a.ID, &a.TaskID, &a.Type, &a.Value, &a.RootDomain, &a.IP, &a.Port, &a.URL,
-		&a.Title, &a.StatusCode, &tech, &tags, &a.Source, &first, &last); err != nil {
+	if err := sc.Scan(&a.ID, &a.TaskID, &a.Type, &a.Value, &a.RootDomain, &a.IP, &a.Port,
+		&a.Protocol, &a.Service, &a.Version, &a.Banner, &a.TLSJSON,
+		&a.URL, &a.Title, &a.StatusCode, &tech, &tags, &a.Confidence,
+		&a.Source, &a.SourceEvidenceID, &first, &last); err != nil {
 		return Asset{}, err
 	}
 	_ = json.Unmarshal([]byte(tech), &a.Tech)

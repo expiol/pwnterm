@@ -257,11 +257,12 @@ PwnTerm 2.0.0 不是“带更多安全提示词的终端 Coding Agent”，而�
 
 ### 4.1 存储与并发硬契约（解决 `SQLITE_BUSY` 与大体积膨胀）
 
-1. **连接池读写分离**：打开 `~/.pwnterm/platform.db` 时统一执行：
-   `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`
-   Go 进程内维护 **`writerDB`（`SetMaxOpenConns(1)`，串行化所有写事务）** 与 **`readerDB`（`SetMaxOpenConns(4..8)`，供 TUI 渲染、Board 构建、`/remote` 与 Hub 并发无锁读取）**。
+1. **连接池读写分离（适配 `ncruces/go-sqlite3` WASM 特性）**：
+   - 路径统一经 `url.URL{Scheme: "file", Path: path}` 转义；先打开单连接 **`writerDB`（`SetMaxOpenConns(1)`）**，DSN 携带 `_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)`；在非事务态显式执行并校验 `PRAGMA journal_mode=WAL` 返回 `"wal"`，随后执行一次 `PRAGMA wal_checkpoint(TRUNCATE)` 强制落盘生成 `-wal/-shm` 并立即统一 `chmod 0600`。
+   - Schema 初始化完毕后再打开 **`readerDB`（`SetMaxOpenConns(4)`，`SetConnMaxIdleTime(5m)` 控制 WASM 实例内存）**，DSN 使用 `mode=rw&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=query_only(1)`（**禁止**复制 `_txlock=immediate`、禁止使用无法建 `-shm` 的 `mode=ro` 或看不到新提交的 `immutable=1`）。
+   - 写事务严格保持微秒/毫秒级纯内存参数落盘（**事务内严禁做网络请求、LLM 调用或 CAS 文件写盘**：先原子 `rename` 写好 CAS Blob，再开短写事务落引用）。
 2. **CAS Blob 外置存储**：所有 `>16 KiB` 的原始 HTTP 报文、扫描器输出、PTY 原始字节流、浏览器截图统一按 SHA-256 内容寻址写入 `~/.pwnterm/blobs/sha256/<前2字节>/<完整sha256>`（目录 `0700`，文件 `0600`）。SQLite 字段仅存 `blob_ref`（即 `sha256`）与短摘要文本。
-3. **凭据零明文落库**：`identities` 与捕获的凭据不向 Prompt、默认日志或默认 Bundle 回显明文；敏感 Secret 值通过本地加密密钥（OS Keyring 或 `~/.pwnterm/master.key` `0600` AEAD 封装）存储或以句柄引用。
+3. **跨分块流式 `internal/sanitize` 与凭据零明文落库**：终端/目标清洗器必须采用**跨 chunk 有状态字节状态机**（防 OSC 52 剪贴板写入或控制序列在 `250ms/32KiB` 分块边界被切开绕过正则，并对单条 OSC 序列设硬长度上限）；`identities` 与捕获的凭据通过本地加密密钥（OS Keyring 或 `~/.pwnterm/master.key` `0600` AEAD 封装）存储或以句柄引用。
 
 ### 4.2 核心表结构（2.0 Clean Schema）
 
