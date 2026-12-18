@@ -18,7 +18,7 @@ func contextStatusCompact(status query.ContextStatus) string {
 }
 
 // contextStatusDetail formats the full token budget breakdown for /context.
-func contextStatusDetail(status query.ContextStatus) string {
+func contextStatusDetail(status query.ContextStatus, usage query.Usage) string {
 	source := status.WindowSource
 	if source == "" {
 		source = "config"
@@ -53,11 +53,12 @@ func contextStatusDetail(status query.ContextStatus) string {
 		profile,
 		usageSource)
 	if status.LastCompaction.Compacted {
-		text += fmt.Sprintf("last compaction: %d → %d messages · %s → %s tokens",
+		text += fmt.Sprintf("last compaction: %d → %d messages · %s → %s tokens\n",
 			status.LastCompaction.BeforeMessages,
 			status.LastCompaction.AfterMessages,
 			contextbudget.FormatTokens(status.LastCompaction.BeforeTokens),
 			contextbudget.FormatTokens(status.LastCompaction.AfterTokens))
 	}
+	text += usageDetailLine(usage)
 	return text
 }

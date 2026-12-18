@@ -37,6 +37,7 @@ type modelCall struct {
 	body  string
 	gate  chan struct{}
 	reply string
+	usage map[string]any
 }
 
 type gatedMockModel struct {
@@ -80,13 +81,17 @@ func (m *gatedMockModel) handle(w http.ResponseWriter, r *http.Request) {
 		reply = "MOCK_OK"
 	}
 	message := map[string]any{"role": "assistant", "content": reply}
+	usage := call.usage
+	if usage == nil {
+		usage = map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+	}
 	resp := map[string]any{
 		"id":      "chatcmpl-tui",
 		"object":  "chat.completion",
 		"created": 1,
 		"model":   body.Model,
 		"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": "stop"}},
-		"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		"usage":   usage,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
@@ -524,7 +529,7 @@ func TestTUIIdleCtrlCExitsAndSlashPaletteRenders(t *testing.T) {
 	h.typeText("/")
 	waitContains(t, h.buf, "/model")
 	waitContains(t, h.buf, "Enter run")
-	h.typeText("mo")
+	h.typeText("odel")
 	waitContains(t, h.buf, "1/1")
 
 	h.press(keyCtrlC)
@@ -981,5 +986,65 @@ func TestNaturalLanguageEngagementUnlocksWorkbenchMidTurn(t *testing.T) {
 	_ = blockedResp.Body.Close()
 	if blockedResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected Egress Scope Proxy to block /admin/delete with 403, got %d", blockedResp.StatusCode)
+	}
+}
+
+func TestTUICacheMetricsFooterUpdatesLive(t *testing.T) {
+	h := newTUIHarness(t)
+	h.typeText("show cache metrics\r")
+	call := h.nextCall()
+	call.reply = "CACHE_METRICS_OK"
+	call.usage = map[string]any{
+		"prompt_tokens":           1000,
+		"completion_tokens":       20,
+		"total_tokens":            1020,
+		"prompt_cache_hit_tokens": 800,
+	}
+	close(call.gate)
+	waitContains(t, h.buf, "CACHE_METRICS_OK")
+	waitContains(t, h.buf, "cache 80.0%")
+	out := h.buf.String()
+	if !strings.Contains(out, "↑200 ↓20") {
+		t.Fatalf("live footer missing uncached/output metrics:\n%s", out)
+	}
+	// The turn footer carries the same DSH-style token/cache summary; cost is
+	// omitted for an unknown-price model instead of printing $0.0000.
+	if strings.Contains(out, "$0.0000") {
+		t.Fatalf("unknown-price model should not print a zero cost:\n%s", out)
+	}
+	h.finishWithExit(t)
+}
+
+func TestApplyTermSizeUpdatesEditorGeometry(t *testing.T) {
+	app := newSlashTestApp(t)
+	buf := &syncBuffer{}
+	out := &crlfWriter{w: buf}
+	s := &tuiSession{
+		app: app,
+		out: out,
+		ed: &lineEditor{
+			app:    app,
+			out:    out,
+			prompt: app.composerPrompt(90),
+			width:  90,
+			height: 30,
+		},
+	}
+	s.applyTermSize(50, 20)
+	if s.ed.width != 50 || s.ed.height != 20 {
+		t.Fatalf("editor size = %dx%d, want 50x20", s.ed.width, s.ed.height)
+	}
+	if got := strings.Count(s.ed.prompt, "─"); got != 49 {
+		t.Fatalf("composer rule width = %d, want 49", got)
+	}
+	// Wide terminals keep the content column capped at 100 while preserving height.
+	s.applyTermSize(160, 44)
+	if s.ed.width != 100 || s.ed.height != 44 {
+		t.Fatalf("capped editor size = %dx%d, want 100x44", s.ed.width, s.ed.height)
+	}
+	// Narrow terminals clamp at 34 columns.
+	s.applyTermSize(20, 12)
+	if s.ed.width != 34 || s.ed.height != 12 {
+		t.Fatalf("narrow editor size = %dx%d, want 34x12", s.ed.width, s.ed.height)
 	}
 }

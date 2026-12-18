@@ -1,10 +1,49 @@
-# Prompt / Tool-Loading & Token Accounting Evaluation — v1.1.5
+# Prompt / Tool-Loading, Token Accounting & TUI Evaluation — v1.1.6
 
 Date: 2026-12-17 (HST)
 Model: DeepSeek `deepseek-flash` (real provider) + a zero-cost local mock for deterministic footprint/compaction measurement.
-Artifacts: [`docs/eval/pwnterm-1.1.5-deepseek.json`](eval/pwnterm-1.1.5-deepseek.json), [`docs/eval/pwnterm-1.1.4-deepseek.json`](eval/pwnterm-1.1.4-deepseek.json), [`docs/eval/pwnterm-1.1.3-baseline-deepseek.json`](eval/pwnterm-1.1.3-baseline-deepseek.json), [`scripts/eval/run_e2e.py`](../scripts/eval/run_e2e.py).
+Artifacts: [`docs/eval/pwnterm-1.1.6-deepseek.json`](eval/pwnterm-1.1.6-deepseek.json), [`docs/eval/pwnterm-1.1.5-deepseek.json`](eval/pwnterm-1.1.5-deepseek.json), [`docs/eval/pwnterm-1.1.4-deepseek.json`](eval/pwnterm-1.1.4-deepseek.json), [`docs/eval/pwnterm-1.1.3-baseline-deepseek.json`](eval/pwnterm-1.1.3-baseline-deepseek.json), [`scripts/eval/run_e2e.py`](../scripts/eval/run_e2e.py).
 
-## What changed in 1.1.5
+## What changed in 1.1.6
+
+- **Compact banner + information diet**: the banner now shows `◆ PwnTerm vX.Y.Z`, model · provider · prompt style · workflow, a token-context meter with progress bar, task/scope and only non-default flags (custom endpoint, pinned/locked proxy, installed adapters, setup warning). Retry policy, resident/total tool counts, `adapters none`, default endpoints and long hints moved to `/status` and `/doctor`.
+- **TTY-only startup animation**: ~230ms gradient `PWNTERM` wordmark reveal + staggered banner rows. Skipped on pipes, `--json`, `NO_COLOR`, `TERM=dumb` and `PWNTERM_NO_ANIMATION=1`; no fake loading delay.
+- **DeepSeek-Harness-style cache-hit footer**: `↑uncached-input ↓output · cache <rate>%`, where `rate = cacheRead / (uncachedInput + cacheRead + cacheWrite)`. A cumulative `usage` system event updates the TUI footer live after every model response; `/status` and `/context` show exact read/write/uncached/context totals.
+- **Correct token/cost semantics**: footer counts now use `PromptTokens - cacheRead - cacheWrite` for the uncached input; cost uses the same uncached billing base and is omitted for unknown-price models instead of printing `$0.0000`.
+- **TUI/CLI fixes**: SIGWINCH resize reflows the composer (34–100 columns); cooked-REPL terminal prompts suspend/clear the stderr spinner so `Proceed? [y/N]` and plan/credential prompts cannot be overwritten; `/help` and the `/` palette now cover the full slash command set (context, prompt, mode, finding, goal, stats, copy).
+- **Tests**: banner layout/narrow width/endpoint/task rows, animation gates/frames, DSH cache math for DeepSeek (inclusive) and Anthropic (exclusive) usage, live TUI footer update, `/status`+`/context` cache lines, `/help` completeness, resize geometry, spinner suspension and prompt clearing. Full Go suite, race, lint and `make eval` pass.
+
+## 1. v1.1.6 real-provider run
+
+Each scenario ran with the v1.1.6 binary and a temporary `PWNTERM_HOME` copied from the operator config; all resolved the auto DeepSeek window (`1,048,576`, auto-compact at `1,032,192`). All scenarios passed.
+
+| Scenario | Prompt tokens | Uncached input | Cache read | Cache hit rate | Output | Turns | Wall | Pass |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| Basic | 8,582 | 7,686 | 896 | 10.4% | 2 | 0 | 561 ms | ✅ |
+| File loop | 35,453 | 8,445 | 27,008 | 76.2% | 408 | 3 | 3,345 ms | ✅ |
+| Progressive engagement | 41,070 | 32,494 | 8,576 | 20.9% | 900 | 3 | 4,086 ms | ✅ |
+| Local BOLA workflow | 79,263 | 50,207 | 29,056 | 36.7% | 2,901 | 6 | 11,087 ms | ✅ |
+
+Per-turn cache-hit rates (from the trace; `cacheRead / prompt_tokens`):
+
+- File loop: `8.9% → 97.5% → 97.7% → 98.1%` — repeated prefix reuse after the first call.
+- Progressive engagement: `10.4% → 8.9% → 46.5% → 14.6%` — tool-surface changes invalidate part of the prefix.
+- BOLA workflow: `10.3% → 8.5% → 15.3% → 98.0% → 97.3% → 12.9% → 11.5%` — cache-friendly stretches between tool-loading changes.
+
+Mapping to the TUI footer: Basic renders `↑7.7k ↓2 · cache 10.4%`, File renders `↑8.4k ↓408 · cache 76.2%` for the session total; each turn footer/status line uses the same formula and exact `/status` breakdown.
+
+Token-estimate calibration was re-verified in the same run: first-request estimates were +2.3% to +2.6% above actual prompt tokens, and calibrated last-request estimates were within −1.6% to −0.7% (scales settled at 0.977–1.017). Note that scenario trajectories and token totals vary stochastically from the v1.1.5 run; prompts, resident tools and per-request estimates remain consistent.
+
+## 2. v1.1.6 deterministic UI/cache checks
+
+- `make eval` (mock suite) passes; deterministic footprint remains 14 resident tools, 25,462 B tool schema and 7,849-char system prompt.
+- `make check`, `go test ./... -count=1 -race`, `golangci-lint` (0 issues), `make dist VERSION=1.1.6`.
+- New UI/cache regression coverage: compact banner/no noise/narrow width; custom endpoint + task row; startup animation frames and all disable gates; DeepSeek inclusive vs Anthropic exclusive cache math; live TUI footer via `usage` event; `/status` and `/context` cache lines; per-turn footer cost omission; `/help` covers all 24 slash commands; resize geometry clamping; spinner suspend/resume and prompt clearing.
+- Real PTY preview confirmed the animated banner renders and clears cleanly; interactive behavior remains covered by the existing TUI PTY suite.
+
+## v1.1.5 baseline: token-native context accounting
+
+### What changed in 1.1.5
 
 - **Token-native context accounting (Pi-style)**: every model response's real prompt + completion usage is the context anchor; trailing messages, the first request and compaction cut sizing use model-aware token estimates. Auto-compaction triggers at `contextTokens > contextWindow - reserveTokens` (`reserveTokens = 16384`, `keepRecentTokens = 20000`); a provider context-overflow error triggers one compact-and-retry recovery.
 - **Per-model windows and profiles**: model metadata supplies context windows (for example DeepSeek V4 `deepseek-flash` = 1,048,576; GPT-4.1 = 1,047,576; GPT-4o = 128,000; Claude = 200,000; local fallback 32,768). Operators can set `300k` / `1m` token windows with `--context-window`, `/context set`, `contextWindow`, or environment variables. Tokenizer-family profiles (DeepSeek, OpenAI, Anthropic, Gemini, Qwen/GLM/Kimi, Llama, local, default) are calibrated online from provider usage; no external tokenizer runtime is bundled.
@@ -13,7 +52,7 @@ Artifacts: [`docs/eval/pwnterm-1.1.5-deepseek.json`](eval/pwnterm-1.1.5-deepseek
 - **Non-forced `/remote` update detection**: `GET /api/v1/update` + a dismissible top-bar chip in the React workspace and embedded fallback UI; clicking opens the release, and nothing is downloaded/installed/forced.
 - **Tests**: model-profile, calibration, prefix-delta, reserve/keep clamping, legacy migration, auto-compaction, manual `/compact`, REPL `/context set 300k`/`1m`/`auto`, overflow compact-and-retry and `/remote` update endpoint (success, cache, disabled, error).
 
-## 1. v1.1.5 token accounting (real provider)
+### 1. v1.1.5 token accounting (real provider)
 
 Each scenario ran with the release-candidate `v1.1.5` binary and a temporary `PWNTERM_HOME` copied from the operator config (legacy `contextChars: 2200000`). All runs resolved the auto DeepSeek window: `1,048,576` tokens, auto-compact limit `1,032,192`, reserve `16,384`, keep-recent `20,000`.
 
@@ -31,7 +70,7 @@ Observations:
 - **Context reality**: all scenarios ran far below the 1M window (last context 8.6k–14.5k tokens). The 1M auto window and `reserve`/`keepRecent` settings were still exercised through the smaller-window deterministic tests below.
 - **Trajectory variance**: absolute input/output totals differ from the v1.1.4 baseline table below (for example BOLA used 92,766 input tokens / 3,430 output tokens across 8 requests vs 78,658 / 2,797 / 6 requests in v1.1.4); prompts and resident tools are unchanged, so this reflects stochastic model trajectories, not a regression in prompt footprint.
 
-## 2. v1.1.5 deterministic footprint and compaction checks
+### 2. v1.1.5 deterministic footprint and compaction checks
 
 - **Footprint** (`run_e2e.py --scenarios footprint`): 14 resident tools, tool schema 25,462 B, system prompt 7,849 chars. That is +204 B schema / +14 chars versus v1.1.4 (25,258 B / 7,835 chars), from the new token-context fields/descriptions in `configure_runtime`; still ~36% below v1.1.3's tool schema (40,010 B).
 - **Auto-compaction under small windows** (`TestEvalContextCompactionKeepsLongEngagementWithinBudget`, window 12,000 / reserve 1,000 / keep-recent 1,500): token accounting triggered compaction during a long mocked engagement, reduced context tokens, and the next real provider-usage request was smaller than the pre-compaction context; model profile `local` + calibration handled the mock provider's usage.
@@ -107,8 +146,8 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios footprint
 
 # Real-provider eval (consumes API tokens; reads config via a temp home, never prints keys)
 python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
-  --config ~/.pwnterm/config.json --label v1.1.5 \
-  --out /tmp/pwnterm-eval-1.1.5.json
+  --config ~/.pwnterm/config.json --label v1.1.6 \
+  --out /tmp/pwnterm-eval-1.1.6.json
 ```
 
 `run_e2e.py` creates loopback-only fixtures, runs the selected binary with `-p --json --yes`, parses the JSON result/usage fields plus the trace file, checks scenario artifacts, and prints a JSON summary. API keys are only copied into the temporary PWNTERM home (mode 0600) and removed with it. The local fixtures are intentionally vulnerable test services; use authorized targets only.
@@ -119,6 +158,8 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
 - One model family (`deepseek-flash`) was exercised against a real provider in this report. Tokenizer profiles and calibration for other families are covered by deterministic tests, not live-provider runs here.
 - The local estimator is heuristic (not a bundled byte-exact tokenizer); provider usage is authoritative whenever available. Calibration adapts per model during a session but is not persisted across restarts.
 - The footprint mock reports fixed usage (100 prompt / 5 completion tokens), so its token metrics do not validate tokenizer accuracy; real-provider scenarios do.
+- The real-provider run exercises cache accounting through provider usage; the cache-hit footer formula itself is additionally covered by deterministic DeepSeek/Anthropic unit tests.
+- Startup animation and live footer rendering are covered by unit tests plus a manual PTY preview; headless CI cannot verify pixel-level terminal aesthetics.
 - The footprint measurement uses a trivial one-request mock session (best for isolating system/tool overhead); real task conversations add message history and tool output costs.
 - Loading deferred tools changes the tool prefix and can invalidate provider prompt caches once per load. The design favors lower resident schema cost and explicit capability discovery; models that load many tools lose part of the savings.
 - Baseline cache-hit tokens and API latency were not instrumented in v1.1.3; those comparisons are limited to the new metrics.

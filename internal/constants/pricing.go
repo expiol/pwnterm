@@ -56,8 +56,11 @@ func LookupModelPricing(model string) (ModelPricing, bool) {
 }
 
 // EstimateCostUSD computes the approximate USD cost of a request given token
-// counts. It returns 0 when the model's pricing is unknown, so callers never
-// display a fabricated cost for an unrecognized model.
+// counts. inputTokens is uncached/billable input (cacheReadTokens and
+// cacheWriteTokens are billed separately; callers with an inclusive prompt
+// total should subtract cache reads/writes first). It returns 0 when the
+// model's pricing is unknown, so callers never display a fabricated cost for
+// an unrecognized model.
 func EstimateCostUSD(model string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int) float64 {
 	pricing, ok := LookupModelPricing(model)
 	if !ok {

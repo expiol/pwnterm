@@ -7,9 +7,14 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/term"
+
+	"github.com/expiol/pwnterm/internal/contextbudget"
+	providerpkg "github.com/expiol/pwnterm/internal/provider"
+	"github.com/expiol/pwnterm/internal/query"
 )
 
 // ansi styles. Output is plain text unless color is enabled (TTY or explicit
@@ -134,126 +139,276 @@ func oneLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
+// toolSurfaceCounts returns resident/active tool counts plus the total built-in
+// surface; used by the compact banner and /status.
+func (a *App) toolSurfaceCounts() (active, total int) {
+	if a == nil || a.toolRegistry == nil {
+		return 0, 0
+	}
+	return len(a.visibleSessionTools()), len(a.toolRegistry.List())
+}
+
 // banner prints a compact boxed session header that fits the terminal width.
+// Low-signal details (retry policy, resident tool counts, empty adapters, the
+// full endpoint list) stay in /status and /doctor; the banner keeps the model,
+// context meter, scope/task and only non-default warning/security flags.
 func (u *ui) banner(app *App) {
-	profile, model, endpoint, style := app.activeDisplay()
+	u.bannerWithDelay(app, nil)
+}
+
+// bannerAnimated plays a short TTY-only wordmark reveal before the banner.
+// Pipes, --json, NO_COLOR, TERM=dumb and PWNTERM_NO_ANIMATION=1 skip it.
+func (u *ui) bannerAnimated(app *App) {
+	if startupAnimationEnabled() {
+		playStartupAnimation(u.out, app.version, termWidth(), u.color, time.Sleep)
+		u.bannerWithDelay(app, func() { time.Sleep(14 * time.Millisecond) })
+		return
+	}
+	u.banner(app)
+}
+
+func startupAnimationEnabled() bool {
+	if v := strings.TrimSpace(os.Getenv("PWNTERM_NO_ANIMATION")); v != "" && !strings.EqualFold(v, "0") && !strings.EqualFold(v, "false") {
+		return false
+	}
+	if !colorEnabled(os.Stdout) {
+		return false
+	}
+	termEnv := strings.ToLower(strings.TrimSpace(os.Getenv("TERM")))
+	if termEnv == "" || termEnv == "dumb" {
+		return false
+	}
+	info, err := os.Stdout.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+var startupGradient = []string{
+	"\x1b[38;5;51m", "\x1b[38;5;45m", "\x1b[38;5;39m", "\x1b[38;5;63m",
+	"\x1b[38;5;99m", "\x1b[38;5;135m", "\x1b[38;5;171m",
+}
+
+// playStartupAnimation reveals the PWNTERM wordmark over ~230ms. It is only
+// called on a colour TTY; sleep is injectable for tests.
+func playStartupAnimation(w io.Writer, version string, width int, color bool, sleep func(time.Duration)) {
+	if w == nil || !color || width < 34 {
+		return
+	}
+	word := "PWNTERM"
+	versionText := ""
+	if v := strings.TrimSpace(version); v != "" {
+		versionText = "  v" + v
+	}
+	frame := func(reveal int, diamond string) string {
+		var b strings.Builder
+		b.WriteString("\r\x1b[2K")
+		diamondColor := ansiGray
+		if reveal > 0 {
+			diamondColor = ansiCyan + ansiBold
+		}
+		b.WriteString(diamondColor + diamond + ansiReset + " ")
+		for i, ch := range word {
+			if i < reveal {
+				colorCode := startupGradient[i%len(startupGradient)]
+				b.WriteString(colorCode + ansiBold + string(ch) + ansiReset)
+			} else {
+				b.WriteString(ansiGray + string(ch) + ansiReset)
+			}
+		}
+		if versionText != "" {
+			b.WriteString(ansiGray + versionText + ansiReset)
+		}
+		return b.String()
+	}
+	steps := []struct {
+		reveal  int
+		diamond string
+	}{{0, "◇"}, {3, "◆"}, {len(word), "◆"}}
+	for i, step := range steps {
+		fmt.Fprint(w, frame(step.reveal, step.diamond))
+		if i < len(steps)-1 {
+			sleep(70 * time.Millisecond)
+		}
+	}
+	sleep(90 * time.Millisecond)
+	fmt.Fprint(w, "\r\x1b[2K")
+}
+
+func sameEndpoint(a, b string) bool {
+	a = strings.TrimRight(strings.ToLower(strings.TrimSpace(a)), "/")
+	b = strings.TrimRight(strings.ToLower(strings.TrimSpace(b)), "/")
+	return a != "" && a == b
+}
+
+func (u *ui) bannerWithDelay(app *App, rowDelay func()) {
+	_, model, endpoint, style := app.activeDisplay()
 	width := termWidth()
 	inner := width - 4
-	title := "PwnTerm v" + app.version
-	if utf8.RuneCountInString(title) > width-5 {
-		title = truncateRunes(title, width-5)
+	version := strings.TrimSpace(app.version)
+	titlePlain := "◆ PwnTerm"
+	if version != "" {
+		titlePlain += " v" + version
 	}
-	fill := width - 5 - utf8.RuneCountInString(title)
+	truncatedTitle := false
+	if utf8.RuneCountInString(titlePlain) > width-5 {
+		titlePlain = truncateRunes(titlePlain, width-5)
+		truncatedTitle = true
+	}
+	fill := width - 5 - utf8.RuneCountInString(titlePlain)
 	if fill < 0 {
 		fill = 0
 	}
-	fmt.Fprintln(u.out)
-	fmt.Fprintf(u.out, "%s%s %s\n",
-		u.gray("╭─ "),
-		u.bold(title),
-		u.gray(strings.Repeat("─", fill)+"╮"),
-	)
-	row := func(label, value, colorCode string) {
+	emit := func(line string) {
+		fmt.Fprintln(u.out, line)
+		if rowDelay != nil {
+			rowDelay()
+		}
+	}
+	titleStyled := ""
+	if truncatedTitle {
+		titleStyled = u.bold(u.cyan(titlePlain))
+	} else {
+		titleStyled = u.magenta("◆ ") + u.bold(u.cyan("PwnTerm"))
+		if version != "" {
+			titleStyled += u.dim(" v" + version)
+		}
+	}
+	emit(u.gray("╭─ ") + titleStyled + u.gray(" "+strings.Repeat("─", fill)+"╮"))
+
+	row := func(label, plain, styled string) {
 		label = padRight(label, 9)
 		limit := inner - utf8.RuneCountInString(label)
 		if limit < 4 {
 			limit = 4
 		}
-		value = truncateRunes(oneLine(value), limit)
-		pad := inner - utf8.RuneCountInString(label) - utf8.RuneCountInString(value)
+		if utf8.RuneCountInString(plain) > limit {
+			plain = truncateRunes(plain, limit)
+			styled = u.cyan(plain)
+		}
+		pad := inner - utf8.RuneCountInString(label) - utf8.RuneCountInString(plain)
 		if pad < 0 {
 			pad = 0
 		}
-		fmt.Fprintf(u.out, "%s %s%s%s %s\n",
-			u.gray("│"),
-			u.gray(label),
-			u.style(colorCode, value),
-			strings.Repeat(" ", pad),
-			u.gray("│"),
-		)
+		emit(u.gray("│") + " " + u.gray(label) + styled + strings.Repeat(" ", pad) + " " + u.gray("│"))
 	}
-	profileLabel := profile
-	if strings.TrimSpace(profileLabel) == "" {
-		profileLabel = "no profile"
-	}
-	if app.NeedsSetup() {
-		row("model", "not connected — select a model or run /model", ansiYellow)
-		row("workflow", app.settings.Workflow, "")
+
+	needsSetup := app.NeedsSetup()
+	if needsSetup {
+		row("model", "not connected — select a model or run /model", u.yellow("not connected — select a model or run /model"))
 	} else {
-		row("model", strings.TrimSpace(model+" · "+string(style)+" · workflow "+app.settings.Workflow), ansiCyan)
-		providerLabel := app.activeProviderID()
-		if strings.TrimSpace(providerLabel) == "" {
-			providerLabel = app.effective.Provider
+		modelName := strings.TrimSpace(model)
+		if modelName == "" {
+			modelName = "unset"
 		}
-		if providerLabel != "" && app.effective.Provider != "" && providerLabel != app.effective.Provider {
-			providerLabel += " (" + app.effective.Provider + ")"
+		providerLabel := strings.TrimSpace(app.activeProviderID())
+		if providerLabel == "" {
+			providerLabel = strings.TrimSpace(app.effective.Provider)
 		}
-		row("provider", providerLabel+" · "+profileLabel, ansiBold)
-		row("endpoint", endpoint, "")
+		parts := []string{modelName}
+		if providerLabel != "" {
+			parts = append(parts, providerLabel)
+		}
+		parts = append(parts, string(style))
+		workflow := strings.TrimSpace(app.settings.Workflow)
+		if workflow != "" {
+			parts = append(parts, workflow)
+		}
+		plain := strings.Join(parts, " · ")
+		styled := u.bold(u.cyan(modelName))
+		if providerLabel != "" {
+			styled += u.gray(" · ") + providerLabel
+		}
+		styled += u.gray(" · ") + u.style(ansiGreen, string(style))
+		if workflow != "" {
+			styled += u.gray(" · ") + u.style(ansiMagenta, workflow)
+		}
+		row("model", plain, styled)
 	}
+
+	if app.queryEngine != nil {
+		status := app.queryEngine.ContextStatus()
+		tokens := contextbudget.FormatTokens(status.Tokens)
+		window := contextbudget.FormatTokens(status.WindowTokens)
+		percent := status.Percent
+		if percent < 0 {
+			percent = 0
+		}
+		barWidth := 8
+		filled := percent * barWidth / 100
+		if percent > 0 && filled == 0 {
+			filled = 1
+		}
+		if filled > barWidth {
+			filled = barWidth
+		}
+		bar := strings.Repeat("▰", filled) + strings.Repeat("▱", barWidth-filled)
+		plain := fmt.Sprintf("%s / %s tokens (%d%%)  %s", tokens, window, percent, bar)
+		barColor := ansiGreen
+		if percent >= 85 {
+			barColor = ansiRed
+		} else if percent >= 60 {
+			barColor = ansiYellow
+		}
+		styled := u.cyan(tokens) + u.gray(" / ") + window + u.gray(" tokens ") +
+			u.style(barColor, fmt.Sprintf("(%d%%)", percent)) + "  " + u.style(barColor, bar)
+		row("context", plain, styled)
+	}
+
 	if app.task != nil {
-		taskText := app.task.ID + " — " + app.task.Name
-		if len(app.task.Scope) > 0 {
-			taskText += " · scope " + strings.Join(app.task.Scope, ", ")
+		taskLabel := strings.TrimSpace(app.task.IssueKey)
+		if taskLabel == "" {
+			taskLabel = app.task.ID
 		}
-		row("task", taskText, "")
+		taskPlain := taskLabel + " · " + app.task.Name
+		taskStyled := u.bold(taskLabel) + u.gray(" · ") + app.task.Name
+		if len(app.task.Scope) > 0 {
+			scope := strings.Join(app.task.Scope, ", ")
+			taskPlain += " · scope " + scope
+			taskStyled += u.gray(" · scope ") + scope
+		}
+		row("task", taskPlain, taskStyled)
 	} else {
-		row("scope", "auto — just describe your target & exclusions in chat", "")
+		row("scope", "auto", u.gray("auto"))
 	}
+
+	if !needsSetup && endpoint != "" {
+		defaultURL := ""
+		if spec, ok := providerpkg.Lookup(app.activeProviderID()); ok {
+			defaultURL = spec.BaseURL
+		}
+		if defaultURL == "" || !sameEndpoint(endpoint, defaultURL) {
+			row("endpoint", endpoint, u.dim(endpoint))
+		}
+	}
+
 	if app.egressGateway != nil {
 		up := app.egressGateway.UpstreamStatus()
 		if up.Locked {
-			row("proxy", "LOCKED ("+up.URL+" — "+up.LockReason+")", ansiRed)
+			plain := "LOCKED (" + up.URL + " — " + up.LockReason + ")"
+			row("proxy", plain, u.red(plain))
 		} else if up.Enabled {
 			llmTag := "tools only"
 			if up.IncludeLLM {
 				llmTag = "tools + model API"
 			}
-			row("proxy", fmt.Sprintf("pinned -> %s (%s, fail-closed)", up.URL, llmTag), ansiGreen)
+			plain := fmt.Sprintf("pinned → %s (fail-closed, %s)", up.URL, llmTag)
+			row("proxy", plain, u.green(plain))
 		}
 	}
-	retryText := "disabled"
-	if !app.effective.Retry.Disabled && app.effective.Retry.MaxRetries > 0 {
-		retryText = fmt.Sprintf("%d× %s→%s (provider %d)",
-			app.effective.Retry.MaxRetries,
-			shortDurationMs(app.effective.Retry.BaseDelayMs),
-			shortDurationMs(app.effective.Retry.MaxAgentDelayMs),
-			app.effective.Retry.ProviderMaxRetries)
-	}
-	totalCount := 0
-	activeCount := 0
-	if app.toolRegistry != nil {
-		totalCount = len(app.toolRegistry.List())
-		activeCount = len(app.visibleSessionTools())
-	}
-	adapters := "none"
-	if installed := app.installedTools(); len(installed) > 0 {
-		adapters = strings.Join(installed, ", ")
-	}
-	row("runtime", fmt.Sprintf("retry %s · %d/%d tools · adapters %s", retryText, activeCount, totalCount, adapters), "")
-	if app.queryEngine != nil {
-		status := app.queryEngine.ContextStatus()
-		row("context", contextStatusCompact(status), "")
-	}
-	if app.NeedsSetup() {
-		row("setup", "not configured — use /model to connect DeepSeek, Claude, GPT, Ollama...", ansiYellow)
-	}
-	fmt.Fprintf(u.out, "%s\n", u.gray("╰"+strings.Repeat("─", width-2)+"╯"))
-	hint := truncateRunes("Type / for commands · /model to switch model · /board for situation · /exit to quit", width-2)
-	if app.NeedsSetup() {
-		hint = truncateRunes("Type /model to connect a model · / for commands · /help for help · /exit to quit", width-2)
-	}
-	fmt.Fprintf(u.out, "  %s\n\n", u.gray(hint))
-}
 
-func shortDurationMs(ms int) string {
-	if ms <= 0 {
-		return "0s"
+	if installed := app.installedTools(); len(installed) > 0 {
+		names := strings.Join(installed, ", ")
+		row("adapters", names, names)
 	}
-	if ms%1000 == 0 {
-		return fmt.Sprintf("%ds", ms/1000)
+
+	if needsSetup {
+		row("setup", "not configured — use /model to connect DeepSeek, Claude, GPT, Ollama...", u.yellow("not configured — use /model to connect DeepSeek, Claude, GPT, Ollama..."))
 	}
-	return fmt.Sprintf("%dms", ms)
+	emit(u.gray("╰" + strings.Repeat("─", width-2) + "╯"))
+	hint := "/ commands · /help · /exit"
+	if needsSetup {
+		hint = "/model to connect · /help · /exit"
+	}
+	fmt.Fprintf(u.out, "  %s\n\n", u.gray(truncateRunes(hint, width-2)))
 }
 
 // padRight pads a plain text label to a fixed rune width.
@@ -488,6 +643,9 @@ func (u *ui) systemEvent(data map[string]string, interactive bool) {
 		fmt.Fprintf(u.err, "%s output truncated, continuing (%s/%s)\n", u.gray("↻ Continue"), data["attempt"], data["max"])
 	case "stop_blocked":
 		fmt.Fprintf(u.err, "%s %s\n", u.gray("↻ Goal"), data["reason"])
+	case "usage":
+		// Live token/cache metrics are consumed by the TUI footer; cooked and
+		// print renderers do not print a separate event line for them.
 	case "interrupted":
 		fmt.Fprintf(u.err, "\n%s\n", u.yellow("■ Interrupted"))
 	default:
@@ -504,8 +662,15 @@ func failureSuffix(errText string) string {
 	return ": " + truncateRunes(oneLine(errText), 160)
 }
 
-func (u *ui) compactTurnFooter(turns int, durationMs int64, cost float64, inTokens, outTokens int) {
-	text := fmt.Sprintf("%d turns · %.2fs · $%.4f · %d in / %d out", turns, float64(durationMs)/1000, cost, inTokens, outTokens)
+func (u *ui) compactTurnFooter(turns int, durationMs int64, cost float64, usage query.Usage) {
+	parts := []string{fmt.Sprintf("%d turns", turns), fmt.Sprintf("%.2fs", float64(durationMs)/1000)}
+	if metrics := usageMetricsPlain(usage); metrics != "" {
+		parts = append(parts, metrics)
+	}
+	if cost > 0 {
+		parts = append(parts, fmt.Sprintf("$%.4f", cost))
+	}
+	text := strings.Join(parts, " · ")
 	fmt.Fprintf(u.out, "\n%s %s\n", u.gray("─"), u.gray(text))
 }
 

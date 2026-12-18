@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/term"
+
+	"github.com/expiol/pwnterm/internal/query"
 )
 
 var (
@@ -349,6 +351,19 @@ type lineEditor struct {
 	queued         []string
 	flashNotice    string
 	flashUntil     time.Time
+	// usage holds cumulative session token/cache usage for the DSH-style
+	// footer metrics. hasUsage becomes true after the first provider response.
+	usage    query.Usage
+	hasUsage bool
+}
+
+// setUsage updates the live footer metrics from cumulative engine usage.
+func (e *lineEditor) setUsage(usage query.Usage) {
+	if usage.PromptTokenCount() <= 0 && usage.OutputTokens <= 0 {
+		return
+	}
+	e.usage = usage
+	e.hasUsage = true
 }
 
 type editorAction struct {
@@ -1023,11 +1038,14 @@ func (e *lineEditor) render() {
 	lines++
 	footer := menuFooter
 	flashPrefix := ""
+	flashWidth := 0
 	if e.flashNotice != "" && time.Now().Before(e.flashUntil) {
 		flashPrefix = e.style(ansiGreen+ansiBold, e.flashNotice) + e.style(ansiGray, " · ")
+		flashWidth = utf8.RuneCountInString(e.flashNotice) + 3
 	} else if e.flashNotice != "" {
 		e.flashNotice = ""
 	}
+	footerStyled := ""
 	if footer == "" {
 		if e.busy {
 			frame := spinnerFrames[e.busyFrame%len(spinnerFrames)]
@@ -1038,29 +1056,46 @@ func (e *lineEditor) render() {
 		} else if e.app.NeedsSetup() {
 			footer = "not connected — type /model to set up · / commands · Ctrl+C exit"
 		} else {
-			_, model, _, style := e.app.activeDisplay()
-			footer = fmt.Sprintf("/ commands · /model (%s · %s)", model, style)
+			footer = "/ commands · /help"
 			if px := e.app.proxyActiveLabel(); px != "" {
 				footer += " · " + px
 			}
 			if rem := e.app.remoteActiveLabel(); rem != "" {
 				footer += " · " + rem
 			}
-			if e.app.mouseSelectMode {
-				footer += " · drag to copy"
-			} else {
-				footer += " · native scroll · Alt+M drag-copy"
-			}
 		}
-	}
-	maxFooter := e.width - 2
-	if flashPrefix != "" {
-		maxFooter -= utf8.RuneCountInString(e.flashNotice) + 3
+		maxFooter := e.width - 2 - flashWidth
 		if maxFooter < 12 {
 			maxFooter = 12
 		}
+		metricsPlain := ""
+		metricsStyled := ""
+		if e.hasUsage {
+			metricsPlain = usageMetricsPlain(e.usage)
+			metricsStyled = usageMetricsStyled(e.usage, e.style)
+		}
+		combined := footer
+		if metricsPlain != "" {
+			combined = metricsPlain + " · " + footer
+		}
+		switch {
+		case metricsPlain != "" && utf8.RuneCountInString(combined) <= maxFooter:
+			footerStyled = metricsStyled + e.style(ansiGray, " · "+footer)
+		case utf8.RuneCountInString(footer) <= maxFooter:
+			footerStyled = e.style(ansiGray, footer)
+		case metricsPlain != "" && utf8.RuneCountInString(metricsPlain) <= maxFooter:
+			footerStyled = metricsStyled
+		default:
+			footerStyled = e.style(ansiGray, truncateRunes(combined, maxFooter))
+		}
+	} else {
+		maxFooter := e.width - 2 - flashWidth
+		if maxFooter < 12 {
+			maxFooter = 12
+		}
+		footerStyled = e.style(ansiGray, truncateRunes(footer, maxFooter))
 	}
-	b.WriteString("\r\n\x1b[2K" + flashPrefix + e.style(ansiGray, truncateRunes(footer, maxFooter)))
+	b.WriteString("\r\n\x1b[2K" + flashPrefix + footerStyled)
 	lines++
 	if lines > 0 {
 		fmt.Fprintf(&b, "\x1b[%dA", lines)

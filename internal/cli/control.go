@@ -146,11 +146,7 @@ func (a *App) askOperatorPrompt(ctx context.Context, message, label string, secr
 		}
 		return a.promptHook(full, secret)
 	}
-	if strings.TrimSpace(message) != "" {
-		fmt.Fprintln(os.Stderr, message)
-	}
-	fmt.Fprint(os.Stderr, label)
-	return a.readLine()
+	return a.promptOnTerminal(message, label, false)
 }
 
 // confirmToolExecution asks the operator to approve a risky tool call. Choosing
@@ -217,8 +213,7 @@ func (a *App) confirmExecution(ctx context.Context, toolName, detail, reason str
 	if a.asyncPromptHook != nil || a.promptHook != nil {
 		line, _ = a.askOperatorPrompt(ctx, body, label, false)
 	} else {
-		fmt.Fprintf(os.Stderr, "\n%s\n%s", body, label)
-		line, _ = a.readLine()
+		line, _ = a.promptOnTerminal(body, label, true)
 	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
@@ -347,8 +342,7 @@ func (a *App) ExitPlanMode(ctx context.Context, planSummary string) (bool, error
 		if a.asyncPromptHook != nil || a.promptHook != nil {
 			line, _ = a.askOperatorPrompt(ctx, "Approve plan?\n\n"+planSummary, "Proceed? [y/N] ", false)
 		} else {
-			fmt.Printf("\nApprove plan?\n\n%s\n\nProceed? [y/N] ", planSummary)
-			line, _ = a.readLine()
+			line, _ = a.promptOnTerminal("Approve plan?\n\n"+planSummary, "Proceed? [y/N] ", true)
 		}
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			return false, nil
@@ -362,6 +356,23 @@ func (a *App) ExitPlanMode(ctx context.Context, planSummary string) (bool, error
 	a.planMode = false
 	a.prePlanMode = ""
 	return true, nil
+}
+
+// promptOnTerminal renders a terminal prompt while pausing any active spinner,
+// then reads one line from the shared REPL reader. It prevents spinner frames
+// from overwriting approval/credential prompts in cooked REPL mode.
+func (a *App) promptOnTerminal(message, label string, leadingNewline bool) (string, error) {
+	resume := suspendActiveSpinner()
+	defer resume()
+	fmt.Fprint(os.Stderr, "\r\x1b[2K")
+	if leadingNewline {
+		fmt.Fprintln(os.Stderr)
+	}
+	if strings.TrimSpace(message) != "" {
+		fmt.Fprintln(os.Stderr, message)
+	}
+	fmt.Fprint(os.Stderr, label)
+	return a.readLine()
 }
 
 // readLine reads one line from the shared REPL reader when available so

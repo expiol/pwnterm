@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -184,6 +185,29 @@ func (u Usage) PromptTokenCount() int {
 
 func (u Usage) ContextTokens() int {
 	return u.PromptTokenCount() + u.OutputTokens
+}
+
+// UncachedInputTokens returns provider-billed prompt tokens that were not
+// served from cache. It handles both provider conventions: OpenAI/DeepSeek
+// report an inclusive prompt_tokens while Anthropic's input_tokens excludes
+// cache reads/writes; PromptTokens is normalized to the total in both cases.
+func (u Usage) UncachedInputTokens() int {
+	uncached := u.PromptTokenCount() - u.CacheReadInputTokens - u.CacheCreationInputTokens
+	if uncached < 0 {
+		return 0
+	}
+	return uncached
+}
+
+// CacheHitRate returns the percentage of billed prompt tokens served from the
+// provider prompt cache, matching DeepSeek Harness's cacheRead / prompt-total
+// definition. It returns 0 when no prompt usage was reported.
+func (u Usage) CacheHitRate() float64 {
+	prompt := u.PromptTokenCount()
+	if prompt <= 0 {
+		return 0
+	}
+	return float64(u.CacheReadInputTokens) * 100 / float64(prompt)
 }
 
 // EngineState is a snapshot of conversation state that hosts can carry across
@@ -732,6 +756,24 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			UUID:      utils.GenerateUUID(),
 			Timestamp: time.Now().UnixMilli(),
 		}
+		// Publish cumulative usage so interactive UIs can show live token/cache
+		// metrics during multi-turn tool loops (before the final ResultMessage).
+		sessionUsage := e.getUsage()
+		output <- SDKMessage{
+			Type: "system",
+			Message: map[string]string{
+				"subtype":               "usage",
+				"prompt_tokens":         strconv.Itoa(sessionUsage.PromptTokenCount()),
+				"uncached_input_tokens": strconv.Itoa(sessionUsage.UncachedInputTokens()),
+				"cache_read_tokens":     strconv.Itoa(sessionUsage.CacheReadInputTokens),
+				"cache_creation_tokens": strconv.Itoa(sessionUsage.CacheCreationInputTokens),
+				"output_tokens":         strconv.Itoa(sessionUsage.OutputTokens),
+				"cache_hit_rate":        fmt.Sprintf("%.1f", sessionUsage.CacheHitRate()),
+			},
+			SessionID: e.sessionID,
+			UUID:      utils.GenerateUUID(),
+			Timestamp: time.Now().UnixMilli(),
+		}
 
 		// Recover from output-token truncation by asking the model to continue
 		// where it stopped. Limited to avoid infinite loops.
@@ -1175,7 +1217,7 @@ func (e *QueryEngine) calculateCost() float64 {
 	usage := e.getUsage()
 	return constants.EstimateCostUSD(
 		e.getModel(),
-		usage.InputTokens,
+		usage.UncachedInputTokens(),
 		usage.OutputTokens,
 		usage.CacheReadInputTokens,
 		usage.CacheCreationInputTokens,
@@ -1292,6 +1334,12 @@ func (e *QueryEngine) getUsage() Usage {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return e.totalUsage
+}
+
+// UsageSnapshot returns cumulative session usage (prompt, output, cache) for
+// CLI status/footer rendering.
+func (e *QueryEngine) UsageSnapshot() Usage {
+	return e.getUsage()
 }
 
 func (e *QueryEngine) elapsedSinceStart() time.Duration {

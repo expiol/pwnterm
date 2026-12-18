@@ -229,7 +229,9 @@ contract:
   secrets, custom base URL/model) run through `promptHook`; tool/engine
   goroutine prompts (approval gates, plan approval, `AskUserQuestion`) route
   through `asyncPromptHook` and the TUI prompt-request channel so raw-mode
-  stdin is never read by two goroutines at once.
+  stdin is never read by two goroutines at once. In the cooked REPL, direct
+  terminal prompts suspend/clear any active stderr spinner, so `Proceed? [y/N]`
+  and plan/credential prompts are never overwritten by spinner frames.
 - Input history is persisted in `~/.pwnterm/prompt-history.jsonl` (mode
   `0600`, capped at 500 entries / 1 MiB on load; entries JSON-encoded so
   multi-line prompts round-trip; inline `--api-key` lines are skipped).
@@ -239,15 +241,35 @@ contract:
 - Color policy: `PWNTERM_COLOR=always|never|auto`, `NO_COLOR`,
   `PWNTERM_PLAIN`, `TERM=dumb`, TTY detection. When color is off the output
   is plain text; `--json` stdout never receives ANSI codes or extra prose.
-- Interactive boxed banner, framed composer with shortcut footer, markdown-aware
-  assistant output (headings, fenced code and diff add/remove highlighting),
-  compact turn footer and tool cards (`⏺ Name(input-summary) · duration`,
-  `⎿ preview`). `tool_result` SDK events carry `tool_input`,
-  `duration_ms` and `is_error`; verbose mode expands the preview.
+- **Compact banner**: `◆ PwnTerm vX.Y.Z` title; model · provider · prompt style ·
+  workflow; token context meter with a progress bar; task/scope; and only
+  non-default flags (custom endpoint, pinned/locked proxy, installed adapters,
+  setup warning). Retry policy, resident/total tool counts, adapters `none`,
+  default endpoints and verbose hints stay in `/status` and `/doctor`.
+- **TTY-only startup animation** (`internal/cli/render.go`): a ~230ms gradient
+  `PWNTERM` wordmark reveal followed by staggered banner rows. It is skipped on
+  pipes, `--json`, `NO_COLOR`, `TERM=dumb`, non-TTY output and
+  `PWNTERM_NO_ANIMATION=1`; no artificial loading delay is added.
+- **DSH-style token/cache footer**: each model response emits a lightweight
+  cumulative `usage` system event (`prompt_tokens`, `uncached_input_tokens`,
+  `cache_read_tokens`, `cache_creation_tokens`, `output_tokens`,
+  `cache_hit_rate`) so the TUI footer updates mid-turn. Footer format:
+  `↑<uncached input> ↓<output> · cache <rate>%`, where hit rate =
+  `cacheRead / (uncachedInput + cacheRead + cacheWrite)` (normalized
+  `PromptTokens` denominator). Unknown-price models omit cost instead of
+  printing `$0.0000`; known models use uncached input for cost accounting.
+  `/status` and `/context` add exact cache read/write/uncached/context totals.
+- **Resize and output**: SIGWINCH (Unix) clears/reflows the composer at the new
+  terminal width, with the 34–100 column clamp; Windows has a no-op resize
+  hook. The composer, markdown-aware assistant output (headings, fenced code
+  and diff add/remove highlighting), compact turn footer and tool cards
+  (`⏺ Name(input-summary) · duration`, `⎿ preview`) keep their existing
+  behaviour. `tool_result` SDK events carry `tool_input`, `duration_ms` and
+  `is_error`; verbose mode expands the preview.
 - System events render inline notices: `auto_retry_start`/`auto_retry_end`,
   `model_fallback`, `compacted`, `stop_blocked`, `interrupted`,
-  `output_token_recovery` and errors. The banner includes a live context
-  percentage/message count row.
+  `output_token_recovery` and errors. `usage` events are consumed by the live
+  footer and do not print a separate line.
 - Animated spinner on stderr only when stderr is a TTY and
   `PWNTERM_NO_SPINNER` is unset.
 - `PWNTERM_NO_TUI=1` or non-TTY stdin falls back to the cooked line reader,
@@ -256,7 +278,7 @@ contract:
   stdin, making slash-command scripting and E2E terminal tests deterministic.
 
 `pwnterm tools builtin [--json]` exposes the live agent tool inventory:
-38 built-in tools (core file/shell/web, persistent interactive sessions,
+40 built-in tools (core file/shell/web, persistent interactive sessions,
 planning/delegation, unified `tool_catalog`, World Graph workspace,
 multi-identity HTTP workbench & hypothesis tools, plus dynamic MCP tools),
 dynamically pruned per task-binding and workflow posture (`FilterToolsForSession`).

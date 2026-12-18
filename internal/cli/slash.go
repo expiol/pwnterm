@@ -179,7 +179,7 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 			}
 		}
 		status := a.queryEngine.ContextStatus()
-		return contextStatusDetail(status), true, false
+		return contextStatusDetail(status, a.queryEngine.UsageSnapshot()), true, false
 	case "doctor":
 		var b strings.Builder
 		for _, d := range a.Doctor() {
@@ -198,22 +198,32 @@ func (a *App) helpText() string {
   the network-layer Egress Scope Proxy, tracks findings, and writes reports.
   Trackpad scrolling and terminal-native text selection work by default.
   Press Alt+M to toggle optional mouse drag-to-copy.
+  Footer: ↑uncached-input ↓output · cache <hit-rate>% (cache read / total prompt).
 
 Slash commands:
   /model       connect or switch model, provider, API key & custom gateways
+  /provider    provider catalog / switch provider (also aliased under /model)
+  /profile     list, use, or create saved profiles
+  /prompt      switch prompt template: auto, aggressive, relaxed, guarded
+  /mode        switch workflow mode: attack, recon, audit, analysis, report
+  /permissions switch approval mode (default, acceptEdits, bypassPermissions, plan)
+  /context     show token/cache budget or set window (e.g. /context set 300k)
+  /compact     compact conversation context into a summary (token budget)
+  /task        switch between saved engagement tasks
+  /finding     list or inspect findings
+  /goal        manage the keyword/evaluator goal stop hook
+  /board       live attack-graph situation board and egress scope stats
+  /report      export Markdown, HTML, or evidence-bundle report
+  /copy        copy the latest code block or URL
+  /open        open a recent URL or generated report in browser (Ctrl+O)
+  /tools       browse or install embedded red-team tool adapters
   /proxy       hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch
   /remote      optional browser dashboard or mobile TLS 1.3 QR pairing
-  /board       live attack-graph situation board and egress scope stats
-  /permissions switch approval mode (default, acceptEdits, bypassPermissions, plan)
-  /task        switch between saved engagement tasks
-  /tools       browse or install embedded red-team tool adapters
-  /report      export Markdown or HTML report (or just ask in chat)
-  /open        open a recent URL or generated report in browser (Ctrl+O)
-  /compact     compact conversation context into a summary (token budget)
-  /context     show token budget breakdown or set window (e.g. /context set 300k)
-  /status      active model, scope, adapters and context usage
+  /status      active model, scope, tools, adapters, context and cache usage
+  /stats       session statistics
   /doctor      environment diagnostics
   /clear       clear screen
+  /help        show this guide
   /exit        quit`
 }
 
@@ -250,6 +260,11 @@ func (a *App) statusText() string {
 	if a.queryEngine != nil {
 		status := a.queryEngine.ContextStatus()
 		fmt.Fprintf(&b, "context: %s · compactions=%d\n", contextStatusCompact(status), status.Compactions)
+		fmt.Fprintf(&b, "%s\n", usageDetailLine(a.queryEngine.UsageSnapshot()))
+	}
+	activeTools, totalTools := a.toolSurfaceCounts()
+	if totalTools > 0 {
+		fmt.Fprintf(&b, "tools: %d resident / %d available\n", activeTools, totalTools)
 	}
 	if a.task != nil {
 		fmt.Fprintf(&b, "task: %s — %s\nscope: %s\n", a.task.ID, a.task.Name, strings.Join(a.task.Scope, ", "))

@@ -183,6 +183,32 @@ is gone). `compact_now: true` still triggers immediate compaction.
 - `contextWindow` in v2 config is explicit and is not capped (use it for
   custom/proxy models); remove it or use `auto` to return to metadata.
 
+
+## CLI cache-hit display (DeepSeek Harness style)
+
+PwnTerm 1.1.6 shows prompt-cache effectiveness in the interactive footer and
+status views using the DeepSeek Harness definition:
+
+```text
+cache hit rate = cacheRead / (uncachedInput + cacheRead + cacheWrite)
+               = cacheRead / PromptTokens
+```
+
+- `PromptTokens` is the normalized total prompt count (OpenAI/DeepSeek's
+  inclusive `prompt_tokens`; Anthropic's `input + cacheRead + cacheWrite`).
+- `UncachedInputTokens = PromptTokens - cacheRead - cacheWrite`; this is the
+  `↑` number shown in the footer, not the inclusive `prompt_tokens` value.
+- The TUI footer updates live after every model response via a lightweight
+  cumulative `usage` system event; it shows `↑7.7k ↓2 · cache 10.4%`.
+- The per-turn footer shows the same DSH-style summary plus turns/wall time;
+  cost is only printed for priced models (unknown models no longer print
+  `$0.0000`) and is computed from uncached input + separate cache read/write
+  pricing.
+- `/status` and `/context` include exact totals:
+  `cache: 10.4% hit · read 896 / prompt 8,576 · write 0 · uncached 7,680 · output 2 · context 8,578`.
+- `/help` documents the footer convention. The formula also matches the
+  `cache_read_input_tokens` / `prompt_tokens` values in `--debug` traces.
+
 ## Trace and eval observability
 
 Request traces (`--debug` or `PWNTERM_TRACE_FILE`) now include:
