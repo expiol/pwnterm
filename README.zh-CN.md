@@ -1,6 +1,6 @@
 # PwnTerm
 
-**终端里的原生红队 Agent。本地 SQLite 攻击图谱、多身份越权回放、断连即锁的出口代理，以及按需开启的 `/remote` 任务看板、资产地图与完整证据库——一个静态 Go 二进制。**
+**终端里的原生红队 Agent。本地 SQLite 攻击图谱、多身份越权回放、扫描输出蒸馏与断连即锁的出口代理——一个静态 Go 二进制。**
 
 [官网 (pwnterm.sh)](https://pwnterm.sh/zh/) · [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -21,6 +21,14 @@ curl -fsSL https://pwnterm.sh/install.sh | sh
 pwnterm
 ```
 
+```powershell
+# Windows (PowerShell) 一键安装
+irm https://pwnterm.sh/install.ps1 | iex
+
+# 直接启动
+pwnterm
+```
+
 也可通过 Homebrew（`brew tap expiol/tap && brew install pwnterm`）、npm（`npm install -g pwnterm`）或 Go（`go install github.com/expiol/pwnterm/cmd/pwnterm@latest`）安装。
 
 首次运行自动打开模型选择页，接入 DeepSeek、Claude、OpenAI、Gemini、本地 Ollama/vLLM 或任意自定义网关后，直接用自然语言对话即可工作。
@@ -28,11 +36,12 @@ pwnterm
 ## 核心特性
 
 - **攻击图谱记忆** — 资产、身份凭证、假设、脱敏流量与漏洞证据持久化在本地 SQLite（`~/.pwnterm/platform.db`），长对话上下文压缩不丢状态，无内部硬编码轮数上限。
+- **Token 原生上下文预算（Pi 风格）** — 以 provider 返回的真实 prompt/completion token 为基准，结合按模型族选择的 tokenizer 估算与在线校准，支持 `300k` / `1m` 等 token 窗口配置（`--context-window 1m`、`/context set 300k`、`contextWindow`），并提供 `reserveTokens` / `keepRecentTokens` 压缩与超限自动压缩重试。详见 [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md)。
 - **多身份越权矩阵** — 一次调用（`traffic_replay_matrix`）即可在 `admin`、`user_b`、未登录等多角色间重放请求并对比状态码、长度与 JSON 字段差异。
 - **渐进式工具加载** — 常驻工具保持精简；安全工作台、持久会话、MCP 等专用工具通过 `ToolSearch` 按需发现并激活（Claude Code 风格）。配合稳定的工具排序与精简 schema，大幅降低每轮 prompt 开销，同时保留完整红队工具面。
 - **扫描结果蒸馏** — `subfinder`、`httpx`、`naabu`、`nuclei` 输出自动解析为结构化图谱资产，大体积原始输出归档冷存储，不刷爆上下文。
 - **出口代理硬锁定（断连熔断清空）** — 全链路锁定工具、子进程、交互会话与 MCP（可选含大模型 API）走 `socks5` / `socks5h` / `http` / `https` 代理与远端 DNS；一旦代理断连，立即掐断活动连接与子进程、清空临时目录并锁死直连出口，绝不回退本机真实 IP。
-- **按需 `/remote` 安全看板、资产面与证据链** — 正常 CLI 启动零端口监听、零前端包体积负担。执行 `/remote` 时按需拉取并 SHA-256 校验 Web 工作台（`~/.pwnterm/web/`）：以 `PWN-1`、`PWN-2` 编号与父子任务管理 7 列看板并在关键节点自动汇报，直观检视**资产覆盖（主机/端口/存活接口）**与**漏洞完整证据链（原始 HTTP 请求/响应对、PoC 命令、SHA-256 证据包）**，同时支持网页双向流式查看与远程操控/审批 CLI（`[y/N/a]`）。
+- **按需 `/remote` 安全看板、资产面与证据链** — 正常 CLI 启动零端口监听、零前端包体积负担。执行 `/remote` 时按需拉取并 SHA-256 校验 Web 工作台（`~/.pwnterm/web/`）：以 `PWN-1`、`PWN-2` 编号与父子任务管理 7 列看板并在关键节点自动汇报，直观检视**资产覆盖（主机/端口/存活接口）**与**漏洞完整证据链（原始 HTTP 请求/响应对、PoC 命令、SHA-256 证据包）**，同时支持网页双向流式查看与远程操控/审批 CLI（`[y/N/a]`）。顶部会以可忽略的轻量提示显示新版本，`/remote` 不会强制或自动更新。
 - **自建云端中控（`pwnterm hub`）** — 支持在任意云服务器上运行带账密鉴权与 TLS 1.3 的中控台（甚至直接在对话中把服务器 SSH 发给 Agent 自动部署并连上）；本机或内网 `pwnterm` 通过加密反向 WebSocket（`pwn_rt_...` 令牌 + 证书指纹绑定）主动连入，操作机无需开放任何公网入站端口。
 
 ## 可选快捷面板
@@ -64,6 +73,6 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
   --config ~/.pwnterm/config.json --out /tmp/pwnterm-eval.json
 ```
 
-使用 `--debug` 或 `PWNTERM_TRACE_FILE=/path/requests.jsonl` 可输出隐私友好的请求 trace（工具数、schema/system 体积、前缀指纹、耗时与缓存命中 token；不含 prompt 与凭据）。
+使用 `--debug` 或 `PWNTERM_TRACE_FILE=/path/requests.jsonl` 可输出隐私友好的请求 trace（工具数、schema/system 体积、前缀指纹、耗时、缓存命中 token、按模型估算的 prompt token 与真实 prompt/context token；不含 prompt 与凭据）。上下文 token 计算与配置详见 [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md)。
 
 *请仅在获得授权的目标上使用。*
