@@ -16,12 +16,15 @@ import (
 func TestRelayAuditFinalizesSameRecordWithBytes(t *testing.T) {
 	srv, store, _, _ := newFleetServer(t)
 	task := createTaskWithRoE(t, store, []string{"*"})
-	srv.fleetMgr.SyncTaskRoE(context.Background(), task.ID)
 
 	wireDroneNode(t, srv, "rt_audit_worker", "audit-worker", "worker")
 	wireDroneNode(t, srv, "rt_audit_relay", "audit-relay", "relay")
 	waitOnline(t, srv, "rt_audit_worker")
 	waitOnline(t, srv, "rt_audit_relay")
+	// Push RoE after both nodes are connected so the sync frame is queued
+	// before the HTTP command; relying on the async hello broadcast raced
+	// under CI coverage instrumentation.
+	srv.fleetMgr.SyncTaskRoE(context.Background(), task.ID)
 
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "audit-response")
@@ -67,9 +70,9 @@ func TestRelayAuditFinalizesSameRecordWithBytes(t *testing.T) {
 func TestDialViaNodeAuditFinalizesSameRecordWithBytes(t *testing.T) {
 	srv, store, _, _ := newFleetServer(t)
 	task := createTaskWithRoE(t, store, []string{"*"})
-	srv.fleetMgr.SyncTaskRoE(context.Background(), task.ID)
 	wireDroneNode(t, srv, "rt_direct_relay", "direct-relay", "relay")
 	waitOnline(t, srv, "rt_direct_relay")
+	srv.fleetMgr.SyncTaskRoE(context.Background(), task.ID)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
