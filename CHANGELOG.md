@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [2.0.5] - 2026-12
+
+### Fixed
+
+- **Web UI nested inline Markdown crash (`**PWN-N**`)** — `renderInline` in `Markdown.tsx` now allocates a fresh per-call `RegExp` instance with bounded nesting depth instead of sharing a module-global `/g` `RegExp` across recursive `**bold**` / `~~strike~~` calls, fixing an infinite `lastIndex` reset loop (`Aw, Snap! Error code: 5`) when opening issues whose comments contain bolded `**PWN-N**` keys or nested inline spans.
+
 ## [2.0.4] - 2026-12
 
 ### Added
