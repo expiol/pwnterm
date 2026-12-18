@@ -54,6 +54,10 @@ func TestSlashPromptAndTaskFlow(t *testing.T) {
 	if !strings.Contains(out, "report written") {
 		t.Fatalf("report = %q", out)
 	}
+	out, _, _ = app.handleSlash("/report zip")
+	if !strings.Contains(out, "Evidence bundle written") || !strings.Contains(out, "SHA-256 manifest") {
+		t.Fatalf("/report zip = %q", out)
+	}
 	out, _, _ = app.handleSlash("/status")
 	if !strings.Contains(out, "guarded") || !strings.Contains(out, "task:") {
 		t.Fatalf("status = %q", out)

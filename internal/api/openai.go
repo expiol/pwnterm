@@ -365,16 +365,21 @@ type openAIChatResponse struct {
 }
 
 type openAIUsage struct {
-	PromptTokens          int                       `json:"prompt_tokens"`
-	CompletionTokens      int                       `json:"completion_tokens"`
-	TotalTokens           int                       `json:"total_tokens"`
-	PromptCacheHitTokens  int                       `json:"prompt_cache_hit_tokens,omitempty"`
-	PromptCacheMissTokens int                       `json:"prompt_cache_miss_tokens,omitempty"`
-	PromptTokensDetails   *openAIPromptTokenDetails `json:"prompt_tokens_details,omitempty"`
+	PromptTokens            int                           `json:"prompt_tokens"`
+	CompletionTokens        int                           `json:"completion_tokens"`
+	TotalTokens             int                           `json:"total_tokens"`
+	PromptCacheHitTokens    int                           `json:"prompt_cache_hit_tokens,omitempty"`
+	PromptCacheMissTokens   int                           `json:"prompt_cache_miss_tokens,omitempty"`
+	PromptTokensDetails     *openAIPromptTokenDetails     `json:"prompt_tokens_details,omitempty"`
+	CompletionTokensDetails *openAICompletionTokenDetails `json:"completion_tokens_details,omitempty"`
 }
 
 type openAIPromptTokenDetails struct {
 	CachedTokens int `json:"cached_tokens"`
+}
+
+type openAICompletionTokenDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
 func (u openAIUsage) apiUsage() Usage {
@@ -382,11 +387,16 @@ func (u openAIUsage) apiUsage() Usage {
 	if cacheRead == 0 && u.PromptTokensDetails != nil {
 		cacheRead = u.PromptTokensDetails.CachedTokens
 	}
+	reasoning := 0
+	if u.CompletionTokensDetails != nil {
+		reasoning = u.CompletionTokensDetails.ReasoningTokens
+	}
 	return Usage{
 		InputTokens:          u.PromptTokens,
 		OutputTokens:         u.CompletionTokens,
 		CacheReadInputTokens: cacheRead,
 		PromptTokens:         u.PromptTokens,
+		ReasoningTokens:      reasoning,
 	}
 }
 

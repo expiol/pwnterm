@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
+	"sort"
 )
 
 // Migrations are append-only and idempotent: each open replays entries newer
@@ -384,6 +386,8 @@ var migrations = []migration{
 	}},
 }
 
+var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
+
 func initializeSchema(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
 		return err
@@ -400,26 +404,119 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 	)`); err != nil {
 		return err
 	}
-	var current int
-	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM platform_migrations`).Scan(&current); err != nil {
+	if err := applyMigrations(ctx, db, migrations); err != nil {
 		return err
 	}
-	for _, m := range migrations {
-		if m.version <= current {
+	return backfillTaskIssueKeys(ctx, db)
+}
+
+// applyMigrations applies pending migrations in strict ascending version order.
+// The previous implementation iterated the slice in declaration order (1,2,3,7,6,5,4,8,9)
+// and trusted MAX(version), so a crash after v7 permanently skipped v4/v5/v6.
+// Each migration now runs in a single transaction together with its version row;
+// ADD COLUMN statements pre-check existing columns so a previously half-applied
+// migration heals instead of failing with "duplicate column".
+func applyMigrations(ctx context.Context, db *sql.DB, list []migration) error {
+	sorted := append([]migration(nil), list...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].version < sorted[j].version })
+	seen := make(map[int]bool, len(sorted))
+	for _, m := range sorted {
+		if m.version <= 0 {
+			return fmt.Errorf("platform migration has invalid version %d", m.version)
+		}
+		if seen[m.version] {
+			return fmt.Errorf("platform migration version %d is duplicated", m.version)
+		}
+		seen[m.version] = true
+	}
+
+	rows, err := db.QueryContext(ctx, `SELECT version FROM platform_migrations`)
+	if err != nil {
+		return err
+	}
+	applied := make(map[int]bool)
+	for rows.Next() {
+		var version int
+		if err := rows.Scan(&version); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		applied[version] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, m := range sorted {
+		if applied[m.version] {
 			continue
 		}
-		for _, stmt := range m.stmts {
-			if _, err := db.ExecContext(ctx, stmt); err != nil {
-				return fmt.Errorf("platform migration %d: %w", m.version, err)
+		if err := applyMigration(ctx, db, m); err != nil {
+			return fmt.Errorf("platform migration %d: %w", m.version, err)
+		}
+	}
+	return nil
+}
+
+func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	for _, stmt := range m.stmts {
+		if match := addColumnStmtRE.FindStringSubmatch(stmt); match != nil {
+			exists, err := columnExistsTx(ctx, tx, match[1], match[2])
+			if err != nil {
+				return err
+			}
+			if exists {
+				continue
 			}
 		}
-		if _, err := db.ExecContext(ctx,
-			`INSERT INTO platform_migrations(version, applied_at) VALUES(?, strftime('%s','now') * 1000)`,
-			m.version); err != nil {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
 	}
-	return backfillTaskIssueKeys(ctx, db)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO platform_migrations(version, applied_at) VALUES(?, strftime('%s','now') * 1000)`,
+		m.version); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func columnExistsTx(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func backfillTaskIssueKeys(ctx context.Context, db *sql.DB) error {

@@ -49,6 +49,7 @@ type TraceEvent struct {
 	OutputTokens             int    `json:"output_tokens,omitempty"`
 	CacheReadInputTokens     int    `json:"cache_read_input_tokens,omitempty"`
 	CacheCreationInputTokens int    `json:"cache_creation_input_tokens,omitempty"`
+	ReasoningTokens          int    `json:"reasoning_tokens,omitempty"`
 	Error                    string `json:"error,omitempty"`
 }
 
@@ -111,6 +112,7 @@ func traceResponse(req api.MessageRequest, resp *api.MessageResponse, duration t
 		ev.OutputTokens = resp.Usage.OutputTokens
 		ev.CacheReadInputTokens = resp.Usage.CacheReadInputTokens
 		ev.CacheCreationInputTokens = resp.Usage.CacheCreationInputTokens
+		ev.ReasoningTokens = resp.Usage.ReasoningTokens
 		ev.PromptTokens = resp.Usage.PromptTokens
 		if ev.PromptTokens == 0 {
 			ev.PromptTokens = resp.Usage.InputTokens + resp.Usage.CacheReadInputTokens + resp.Usage.CacheCreationInputTokens

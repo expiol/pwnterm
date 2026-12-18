@@ -47,3 +47,25 @@ func TestEstimateCostUSDUnknownModelIsZero(t *testing.T) {
 		t.Fatalf("unknown model cost = %v, want 0", got)
 	}
 }
+
+func TestEstimateCostUSDDeepSeekAndCache(t *testing.T) {
+	// DeepSeek must not report a fabricated zero cost for its catalog models.
+	for _, model := range []string{"deepseek-chat", "deepseek-reasoner", "deepseek-flash", "deepseek-v4-pro"} {
+		if _, ok := LookupModelPricing(model); !ok {
+			t.Fatalf("missing pricing entry for %s", model)
+		}
+		got := EstimateCostUSD(model, 1_000_000, 1_000_000, 0, 0)
+		if got <= 0 {
+			t.Fatalf("cost for %s = %v, want > 0", model, got)
+		}
+	}
+	// deepseek-chat: 1M input + 1M output = 0.27 + 1.10 = 1.37; cache reads billed separately.
+	got := EstimateCostUSD("deepseek-chat", 1_000_000, 1_000_000, 0, 0)
+	if !almostEqual(got, 0.27+1.10) {
+		t.Fatalf("deepseek-chat cost = %v, want %v", got, 0.27+1.10)
+	}
+	got = EstimateCostUSD("deepseek-chat", 0, 0, 1_000_000, 0)
+	if !almostEqual(got, 0.07) {
+		t.Fatalf("deepseek-chat cache-read cost = %v, want 0.07", got)
+	}
+}

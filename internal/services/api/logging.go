@@ -2,11 +2,31 @@ package api
 
 import (
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/expiol/pwnterm/internal/utils"
 )
+
+var apiLoggingEnabled atomic.Bool
+
+// SetAPILoggingEnabled turns on structured API request/success/error logging.
+// It is enabled by --debug or a non-empty PWNTERM_LOG_FILE.
+func SetAPILoggingEnabled(enabled bool) {
+	apiLoggingEnabled.Store(enabled)
+}
+
+// APILoggingEnabled reports whether API logging is active. A PWNTERM_LOG_FILE
+// env var also enables it so standalone clients (eval/tests) can capture logs
+// without the CLI wiring.
+func APILoggingEnabled() bool {
+	if apiLoggingEnabled.Load() {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv("PWNTERM_LOG_FILE")) != ""
+}
 
 // GlobalCacheStrategy represents the strategy used for global prompt caching
 type GlobalCacheStrategy string
@@ -98,22 +118,29 @@ func NewAPILogger() *APILogger {
 	return &APILogger{}
 }
 
-// LogAPIQuery logs an API query event
+// LogAPIQuery logs an API query event (metadata only; never prompts or keys).
 func (l *APILogger) LogAPIQuery(params LogAPIQueryParams) {
-	// TODO: Implement full logging with analytics
-	if params.Debug {
-		utils.Debugf("[API Query] model=%s messages=%d temp=%.2f",
-			params.Model, params.MessagesLength, params.Temperature)
+	if !params.Debug && !APILoggingEnabled() {
+		return
 	}
+	utils.Infof("[API Query] model=%s messages=%d temp=%.2f source=%s",
+		params.Model, params.MessagesLength, params.Temperature, params.QuerySource)
 }
 
 // LogAPIError logs an API error event
 func (l *APILogger) LogAPIError(params LogAPIErrorParams) {
+	if !params.Debug && !APILoggingEnabled() {
+		return
+	}
 	// Detect gateway
 	gateway := DetectGateway(params.Headers, params.BaseURL)
 
-	utils.Warnf("[API Error] model=%s error=%s status=%s gateway=%s attempt=%d",
-		params.Model, params.Error, params.Status, gateway, params.Attempt)
+	errText := ""
+	if params.Error != nil {
+		errText = params.Error.Error()
+	}
+	utils.Warnf("[API Error] model=%s level=error error=%s status=%s gateway=%s attempt=%d duration=%dms",
+		params.Model, errText, params.Status, gateway, params.Attempt, params.DurationMs)
 }
 
 // LogAPISuccess logs a successful API call
@@ -121,11 +148,17 @@ func (l *APILogger) LogAPISuccess(params LogAPISuccessParams) {
 	// Detect gateway
 	gateway := DetectGateway(params.Headers, params.BaseURL)
 
-	if params.Debug {
-		utils.Debugf("[API Success] model=%s tokens_in=%d tokens_out=%d duration=%dms gateway=%s",
-			params.Model, params.Usage.InputTokens, params.Usage.OutputTokens,
-			params.DurationMs, gateway)
+	if !params.Debug && !APILoggingEnabled() {
+		return
 	}
+	if params.Usage != nil {
+		utils.Infof("[API Success] model=%s tokens_in=%d tokens_out=%d cache_read=%d cache_write=%d duration=%dms gateway=%s stop=%s",
+			params.Model, params.Usage.InputTokens, params.Usage.OutputTokens,
+			params.Usage.CacheReadInputTokens, params.Usage.CacheCreationInputTokens,
+			params.DurationMs, gateway, params.StopReason)
+		return
+	}
+	utils.Infof("[API Success] model=%s duration=%dms gateway=%s", params.Model, params.DurationMs, gateway)
 }
 
 // LogAPIQueryParams contains parameters for logging an API query

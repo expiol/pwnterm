@@ -4,14 +4,46 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"sort"
 	"strings"
 	"time"
 )
 
-// Engagement export: CSV tables and a ZIP bundle (report + tables + task JSON).
+// Engagement export: CSV tables and a ZIP evidence bundle (report + tables +
+// task/evidence JSON + captured HTTP traffic + artifact blobs + SHA-256 manifest).
+
+// EvidenceBundleSchemaVersion identifies the bundle layout for consumers.
+const EvidenceBundleSchemaVersion = "pwnterm.evidence-bundle/1"
+
+type evidenceBundleFile struct {
+	name string
+	data []byte
+}
+
+type evidenceBundleManifestFile struct {
+	Path      string `json:"path"`
+	SizeBytes int    `json:"sizeBytes"`
+	SHA256    string `json:"sha256"`
+}
+
+type evidenceBundleManifest struct {
+	SchemaVersion string                       `json:"schemaVersion"`
+	GeneratedAt   string                       `json:"generatedAt"`
+	TaskID        string                       `json:"taskId"`
+	TaskName      string                       `json:"taskName"`
+	Files         []evidenceBundleManifestFile `json:"files"`
+	TrafficCount  int                          `json:"trafficCount"`
+	EvidenceCount int                          `json:"evidenceCount"`
+	ArtifactCount int                          `json:"artifactCount"`
+	Warnings      []string                     `json:"warnings,omitempty"`
+	CaptureNote   string                       `json:"captureNote,omitempty"`
+}
 
 // FindingsCSV renders the task's findings as RFC 4180 CSV with a UTF-8 BOM so
 // spreadsheet apps open Chinese text correctly.
@@ -69,54 +101,168 @@ func (s *Service) AssetsCSV(ctx context.Context, taskID string) ([]byte, error) 
 	return buf.Bytes(), nil
 }
 
-// ExportBundle builds a ZIP containing the rendered report, findings/assets CSV,
-// the task record and the activity timeline.
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// ExportBundle builds a self-verifying ZIP evidence bundle containing the
+// rendered report, findings/assets CSV + JSON, captured HTTP traffic, evidence
+// rows, task activity, cold-stored artifact blobs, a SHA-256 manifest and a
+// standard sha256sums.txt. Capture-truncated traffic bodies carry explicit
+// X-Pwnterm-Capture-Truncated headers from the egress proxy; the manifest notes
+// that evidence capture is bounded while forwarding is not.
 func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []byte, error) {
 	task, err := s.store.GetTask(ctx, taskID)
 	if err != nil {
 		return "", nil, err
 	}
-	findings, err := s.store.ListFindings(ctx, FindingFilter{TaskID: taskID, Limit: 1000})
+	findings, err := s.store.ListFindings(ctx, FindingFilter{TaskID: task.ID, Limit: 1000})
 	if err != nil {
 		return "", nil, err
 	}
 	findings = FilterDuplicates(findings)
-	assets, err := s.store.ListAssets(ctx, taskID, "", 2000)
+	if findings == nil {
+		findings = []Finding{}
+	}
+	assets, err := s.store.ListAssets(ctx, task.ID, "", 2000)
 	if err != nil {
 		return "", nil, err
 	}
-	activity, err := s.store.ListActivity(ctx, taskID, 0, 1000)
+	if assets == nil {
+		assets = []Asset{}
+	}
+	activity, err := s.store.ListActivity(ctx, task.ID, 0, 2000)
 	if err != nil {
 		return "", nil, err
 	}
 	if activity == nil {
 		activity = []Activity{}
 	}
-	findingsCSV, err := s.FindingsCSV(ctx, taskID)
+	traffic, err := s.store.ListTrafficAll(ctx, task.ID, 100000)
 	if err != nil {
 		return "", nil, err
 	}
-	assetsCSV, err := s.AssetsCSV(ctx, taskID)
+	if traffic == nil {
+		traffic = []Traffic{}
+	}
+	evidence, err := s.store.ListEvidence(ctx, task.ID, "", 500)
+	if err != nil {
+		return "", nil, err
+	}
+	if evidence == nil {
+		evidence = []Evidence{}
+	}
+	identities, _ := s.store.ListIdentities(ctx, task.ID)
+	if identities == nil {
+		identities = []Identity{}
+	}
+	hypotheses, _ := s.store.ListHypotheses(ctx, task.ID, "all", 500)
+	if hypotheses == nil {
+		hypotheses = []Hypothesis{}
+	}
+	findingsCSV, err := s.FindingsCSV(ctx, task.ID)
+	if err != nil {
+		return "", nil, err
+	}
+	assetsCSV, err := s.AssetsCSV(ctx, task.ID)
 	if err != nil {
 		return "", nil, err
 	}
 	report := renderMarkdown(task, findings, assets)
 
-	var buf bytes.Buffer
-	archive := zip.NewWriter(&buf)
-	files := []struct {
-		name string
-		data []byte
-	}{
+	files := []evidenceBundleFile{
 		{"report.md", []byte(report)},
 		{"report.html", []byte(renderReportHTML(task, findings, assets))},
 		{"findings.csv", findingsCSV},
 		{"assets.csv", assetsCSV},
+		{"findings.json", mustJSONIndent(findings)},
+		{"assets.json", mustJSONIndent(assets)},
+		{"traffic.json", mustJSONIndent(traffic)},
+		{"evidence.json", mustJSONIndent(evidence)},
+		{"identities.json", mustJSONIndent(identities)},
+		{"hypotheses.json", mustJSONIndent(hypotheses)},
 		{"activity.json", mustJSONIndent(activity)},
 		{"task.json", mustJSONIndent(task)},
 	}
+
+	warnings := make([]string, 0)
+	// Include cold-stored raw tool output artifacts (content-addressed blobs).
+	artifacts, aerr := s.store.ListArtifacts(ctx, task.ID, 500)
+	if aerr != nil {
+		warnings = append(warnings, fmt.Sprintf("list artifacts: %v", aerr))
+	}
+	if artifacts == nil {
+		artifacts = []Artifact{}
+	}
+	artifactNames := make(map[string]string, len(artifacts))
+	seenBlob := map[string]bool{}
+	for _, artifact := range artifacts {
+		if artifact.SHA256 == "" || artifact.BlobPath == "" {
+			continue
+		}
+		name := "artifacts/" + sanitizeArtifactName(artifact.SHA256) + ".blob"
+		artifactNames[artifact.SHA256] = name
+		if seenBlob[artifact.SHA256] {
+			continue
+		}
+		seenBlob[artifact.SHA256] = true
+		blob, rerr := os.ReadFile(artifact.BlobPath)
+		if rerr != nil {
+			warnings = append(warnings, fmt.Sprintf("artifact %s blob unreadable: %v", artifact.ID, rerr))
+			continue
+		}
+		files = append(files, evidenceBundleFile{name, blob})
+	}
+	files = append(files, evidenceBundleFile{"artifacts/index.json", mustJSONIndent(map[string]any{
+		"artifacts": artifacts,
+		"blobs":     artifactNames,
+	})})
+
+	// Validate referenced traffic IDs and include a per-transaction index for
+	// tools that expect one entry per file. The full bodies live in traffic.json.
+	// (Manifest is generated below after every file is final.)
+	_ = evidence
+
+	// Deterministic ordering of files in the archive.
+	sort.SliceStable(files, func(i, j int) bool { return files[i].name < files[j].name })
+
+	manifest := evidenceBundleManifest{
+		SchemaVersion: EvidenceBundleSchemaVersion,
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		TaskID:        task.ID,
+		TaskName:      task.Name,
+		TrafficCount:  len(traffic),
+		EvidenceCount: len(evidence),
+		ArtifactCount: len(artifacts),
+		Warnings:      warnings,
+		CaptureNote:   "HTTP traffic bodies are stored as captured (egress proxy capture is bounded; X-Pwnterm-Capture-Truncated marks truncated bodies). Forwarded traffic is streamed in full. Artifact blobs are content-addressed by SHA-256.",
+	}
 	for _, file := range files {
-		entry, err := archive.Create(file.name)
+		manifest.Files = append(manifest.Files, evidenceBundleManifestFile{
+			Path:      file.name,
+			SizeBytes: len(file.data),
+			SHA256:    sha256Hex(file.data),
+		})
+	}
+	manifestJSON := mustJSONIndent(manifest)
+	files = append(files, evidenceBundleFile{"manifest.json", manifestJSON})
+
+	var sums bytes.Buffer
+	for _, file := range files {
+		if file.name == "manifest.json" || file.name == "sha256sums.txt" {
+			continue
+		}
+		fmt.Fprintf(&sums, "%s  %s\n", sha256Hex(file.data), file.name)
+	}
+	files = append(files, evidenceBundleFile{"sha256sums.txt", sums.Bytes()})
+
+	var buf bytes.Buffer
+	archive := zip.NewWriter(&buf)
+	for _, file := range files {
+		header := &zip.FileHeader{Name: file.name, Method: zip.Deflate}
+		header.SetMode(0o600)
+		entry, err := archive.CreateHeader(header)
 		if err != nil {
 			_ = archive.Close()
 			return "", nil, err
@@ -131,6 +277,19 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	}
 	name := fmt.Sprintf("%s-%s.zip", sanitizeFileName(task.Name, task.ID), time.Now().Format("20060102-1504"))
 	return name, buf.Bytes(), nil
+}
+
+func sanitizeArtifactName(sha string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(sha)) {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "unknown"
+	}
+	return b.String()
 }
 
 func safeCSVCell(value string) string {

@@ -31,6 +31,22 @@ var modelPricingTable = map[string]ModelPricing{
 	"gpt-4.1-mini": {InputPerMTok: 0.40, OutputPerMTok: 1.60},
 	"gpt-4.1":      {InputPerMTok: 2, OutputPerMTok: 8},
 	"o4-mini":      {InputPerMTok: 1.10, OutputPerMTok: 4.40},
+
+	// DeepSeek (API list pricing; cache-hit input billed at the lower rate,
+	// cache-miss input at the standard input rate).
+	"deepseek-chat":     {InputPerMTok: 0.27, OutputPerMTok: 1.10, CacheReadPerMTok: 0.07},
+	"deepseek-reasoner": {InputPerMTok: 0.55, OutputPerMTok: 2.19, CacheReadPerMTok: 0.14},
+	// PwnTerm's DeepSeek catalog aliases (flash/v4-pro). Approximate list prices
+	// until the provider publishes dedicated rates; update here when they do.
+	"deepseek-flash":  {InputPerMTok: 0.27, OutputPerMTok: 1.10, CacheReadPerMTok: 0.07},
+	"deepseek-v4-pro": {InputPerMTok: 0.55, OutputPerMTok: 2.19, CacheReadPerMTok: 0.14},
+
+	// Other China/regional hosted families (approximate list prices).
+	"qwen-max":  {InputPerMTok: 1.60, OutputPerMTok: 6.40},
+	"qwen-plus": {InputPerMTok: 0.40, OutputPerMTok: 1.20},
+	"kimi-k2":   {InputPerMTok: 0.60, OutputPerMTok: 2.50},
+	"glm-4.6":   {InputPerMTok: 0.60, OutputPerMTok: 2.20},
+	"glm-4.5":   {InputPerMTok: 0.60, OutputPerMTok: 2.20},
 }
 
 // LookupModelPricing returns the pricing entry whose prefix best matches the

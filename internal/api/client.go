@@ -29,6 +29,7 @@ type Provider interface {
 // Client delegates provider-neutral API calls to a configured provider.
 type Client struct {
 	provider Provider
+	config   Config
 }
 
 // NewClient creates a new API client.
@@ -49,6 +50,9 @@ func NewClient(config Config) *Client {
 	if config.MaxRetries < 0 {
 		config.MaxRetries = 0
 	}
+	if config.Debug {
+		internalapi.SetAPILoggingEnabled(true)
+	}
 
 	var transport http.RoundTripper
 	if config.DialContext != nil {
@@ -68,7 +72,7 @@ func NewClient(config Config) *Client {
 		provider = NewAnthropicProvider(config, httpClient, streamClient)
 	}
 
-	return &Client{provider: provider}
+	return &Client{provider: provider, config: config}
 }
 
 // ResolveProvider normalizes an explicit provider or infers one from environment variables.
@@ -108,7 +112,21 @@ func (c *Client) CreateMessage(ctx context.Context, req MessageRequest) (*Messag
 	if c.provider == nil {
 		return nil, fmt.Errorf("API provider not configured")
 	}
-	return c.provider.CreateMessage(ctx, req)
+	start := time.Now()
+	logAPIQuery(c.config, req)
+	resp, err := c.provider.CreateMessage(ctx, req)
+	if err != nil {
+		logAPIError(c.config, req, start, err)
+		return nil, err
+	}
+	usage := Usage{}
+	stopReason := ""
+	if resp != nil {
+		usage = resp.Usage
+		stopReason = resp.StopReason
+	}
+	logAPISuccess(c.config, req, start, usage, stopReason)
+	return resp, nil
 }
 
 // StreamMessage sends a message request with streaming.
@@ -116,7 +134,28 @@ func (c *Client) StreamMessage(ctx context.Context, req MessageRequest, onEvent 
 	if c.provider == nil {
 		return fmt.Errorf("API provider not configured")
 	}
-	return c.provider.StreamMessage(ctx, req, onEvent)
+	start := time.Now()
+	logAPIQuery(c.config, req)
+	var usage Usage
+	stopReason := ""
+	wrapped := func(event StreamEvent) error {
+		if event.Message != nil && (event.Message.Usage.InputTokens > 0 || event.Message.Usage.OutputTokens > 0) {
+			usage = event.Message.Usage
+		}
+		if event.Usage != nil {
+			usage = *event.Usage
+		}
+		if event.Delta != nil && event.Delta.StopReason != "" {
+			stopReason = event.Delta.StopReason
+		}
+		return onEvent(event)
+	}
+	if err := c.provider.StreamMessage(ctx, req, wrapped); err != nil {
+		logAPIError(c.config, req, start, err)
+		return err
+	}
+	logAPISuccess(c.config, req, start, usage, stopReason)
+	return nil
 }
 
 // StreamChunks sends a message request with provider-neutral streaming chunks.
@@ -124,7 +163,25 @@ func (c *Client) StreamChunks(ctx context.Context, req MessageRequest, onChunk f
 	if c.provider == nil {
 		return fmt.Errorf("API provider not configured")
 	}
-	return c.provider.StreamChunks(ctx, req, onChunk)
+	start := time.Now()
+	logAPIQuery(c.config, req)
+	var usage Usage
+	stopReason := ""
+	wrapped := func(chunk StreamChunk) error {
+		if chunk.Usage != nil {
+			usage = *chunk.Usage
+		}
+		if chunk.Type == "stop" && chunk.StopReason != "" {
+			stopReason = chunk.StopReason
+		}
+		return onChunk(chunk)
+	}
+	if err := c.provider.StreamChunks(ctx, req, wrapped); err != nil {
+		logAPIError(c.config, req, start, err)
+		return err
+	}
+	logAPISuccess(c.config, req, start, usage, stopReason)
+	return nil
 }
 
 // CountTokens counts tokens for a message.

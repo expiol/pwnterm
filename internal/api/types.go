@@ -32,7 +32,9 @@ type Config struct {
 	StreamTimeout time.Duration
 	MaxTokens     int
 	QuerySource   string
-	DialContext   func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Debug enables structured API telemetry (metadata only; never prompts or keys).
+	Debug       bool
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // MessageRequest represents a provider-neutral message request.
@@ -131,6 +133,10 @@ type Usage struct {
 	// and cache writes when the provider reports them separately. Providers
 	// with inclusive prompt accounting (OpenAI-compatible) set it to prompt_tokens.
 	PromptTokens int `json:"prompt_tokens,omitempty"`
+	// ReasoningTokens is the subset of output tokens spent on hidden reasoning
+	// (DeepSeek completion_tokens_details.reasoning_tokens / OpenAI reasoning
+	// models). Anthropic extended-thinking tokens are already part of output_tokens.
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
 }
 
 // PromptTokenCount returns total prompt tokens including cache reads/writes.
