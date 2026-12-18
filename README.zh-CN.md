@@ -46,7 +46,9 @@ pwnterm
 - **扫描结果蒸馏** — `subfinder`、`httpx`、`naabu`、`nuclei` 输出自动解析为结构化图谱资产，大体积原始输出归档冷存储，不刷爆上下文。
 - **出口代理硬锁定（断连熔断清空）** — 全链路锁定工具、子进程、交互会话与 MCP（可选含大模型 API）走 `socks5` / `socks5h` / `http` / `https` 代理与远端 DNS；一旦代理断连，立即掐断活动连接与子进程、清空临时目录并锁死直连出口，绝不回退本机真实 IP。
 - **按需 `/remote` 安全看板、资产面与证据链** — 正常 CLI 启动零端口监听、零前端包体积负担。执行 `/remote` 时按需拉取并 SHA-256 校验 Web 工作台（`~/.pwnterm/web/`）：以 `PWN-1`、`PWN-2` 编号与父子任务管理 7 列看板并在关键节点自动汇报，直观检视**资产覆盖（主机/端口/存活接口）**与**漏洞完整证据链（原始 HTTP 请求/响应对、PoC 命令、SHA-256 证据包）**，同时支持网页双向流式查看与远程操控/审批 CLI（`[y/N/a]`）。顶部会以可忽略的轻量提示显示新版本，`/remote` 不会强制或自动更新。
-- **自建云端中控（`pwnterm hub`）** — 支持在任意云服务器上运行带账密鉴权与 TLS 1.3 的中控台（甚至直接在对话中把服务器 SSH 发给 Agent 自动部署并连上）；本机或内网 `pwnterm` 通过加密反向 WebSocket（`pwn_rt_...` 令牌 + 证书指纹绑定）主动连入，操作机无需开放任何公网入站端口。
+- **自建云端中控（`pwnterm hub`）** — 支持在任意云服务器上运行带账密鉴权与 TLS 1.3 的中控台（甚至直接在对话中把服务器 SSH 发给 Agent 自动部署并连上）；一键部署时 master token 只留在服务器端，远端铸造绑定本机的可吊销 `pwn_rt_...` 运行时令牌，本机用该令牌 + 证书指纹通过加密反向 WebSocket 主动连入，操作机无需开放任何公网入站端口，也不会把管理员令牌写入 URL 或本地配置。
+- **可自校验证据包与数据库维护** — `pwnterm report bundle`（或 `/report zip`）导出 ZIP 证据包，包含 findings/assets/evidence JSON、HTTP 流量、原始 artifact blob、逐文件 SHA-256 的 `manifest.json` 与 `sha256sums.txt`；`pwnterm backup` 先做完整性检查再 `VACUUM INTO` 生成 0600 快照，`pwnterm prune` 安全清理历史终态任务。代理转发完整请求/响应体，仅在流量捕获超限时写入显式截断标记。
+- **云厂商协议支持** — 支持 Amazon Bedrock 上的 Anthropic Messages API（SigV4/bearer + body hash）、Google Vertex AI（`rawPredict`/`streamRawPredict` + ADC/服务账号 JWT）与 Azure AI Foundry（`/anthropic/v1/messages`）；缺少凭据/项目/资源时 fail-closed。
 
 ## 可选快捷面板
 
@@ -55,7 +57,8 @@ pwnterm
 - `/model` — 切换模型、API Key 或自定义网关（自动拉取 `/models` 模型列表）
 - `/proxy` — 锁定、查看、重连或清除出口代理，切换是否代理大模型请求
 - `/remote` — 开启本机看板与证据工作台、手机 TLS 1.3 扫码，或连接/一键部署云端 `pwnterm hub`
-- `/board` / `/report` — 查看 `PWN-N` 实时态势看板或导出 Markdown/HTML/ZIP 证据包报告
+- `/board` / `/report` — 查看 `PWN-N` 实时态势看板或导出 Markdown/HTML/ZIP 证据包报告（`/report zip` 含流量与 SHA-256 清单）
+- `pwnterm backup` / `pwnterm prune` — 校验并快照工作区数据库，或清理历史终态任务（默认仅 dry-run）
 
 脚本或 CI 单次调用：`pwnterm -p "检查 https://staging.example.com 的暴露接口与响应头"`（支持 `--proxy socks5h://127.0.0.1:1080`）。
 启动独立云端中控：`pwnterm hub --listen 0.0.0.0:8787 --admin-user admin --admin-pass "<强密码>"`。
@@ -79,7 +82,7 @@ python3 scripts/eval/run_e2e.py --binary ./pwnterm --scenarios all \
   --config ~/.pwnterm/config.json --out /tmp/pwnterm-eval.json
 ```
 
-使用 `--debug` 或 `PWNTERM_TRACE_FILE=/path/requests.jsonl` 可输出隐私友好的请求 trace（工具数、schema/system 体积、前缀指纹、耗时、缓存命中 token、按模型估算的 prompt token 与真实 prompt/context token；不含 prompt 与凭据）。上下文 token 计算与配置详见 [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md)。
+使用 `--debug` 或 `PWNTERM_TRACE_FILE=/path/requests.jsonl` 可输出隐私友好的请求 trace（工具数、schema/system 体积、前缀指纹、耗时、缓存命中 token、reasoning token、按模型估算的 prompt token 与真实 prompt/context token；不含 prompt 与凭据）。`--debug` 还会把脱敏的 API query/success/error 日志写入 `~/.pwnterm/logs/pwnterm.log`（可用 `PWNTERM_LOG_FILE` 覆盖）；日志不会包含 prompt、API Key 或 Authorization 头。DeepSeek 与区域模型已接入价格表，`total_cost_usd` 不再恒为 0。上下文 token 计算与配置详见 [docs/TOKEN-ACCOUNTING.md](docs/TOKEN-ACCOUNTING.md)。
 
 ## 安全
 
