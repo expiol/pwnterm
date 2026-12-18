@@ -309,7 +309,11 @@ func (m *FleetManager) onStreamData(cr *connectedRuntime, sd *fleet.StreamDataPa
 	if st == nil {
 		return
 	}
-	st.bytesRX += int64(len(sd.Data))
+	dataLen := int64(len(sd.Data))
+	st.mu.Lock()
+	st.bytesRX += dataLen
+	consumedBytes := st.bytesRX
+	st.mu.Unlock()
 	if st.peerID != "" {
 		peer := m.getStream(st.peerID)
 		if peer != nil {
@@ -317,7 +321,9 @@ func (m *FleetManager) onStreamData(cr *connectedRuntime, sd *fleet.StreamDataPa
 				Type:       "stream_data",
 				StreamData: &fleet.StreamDataPayload{StreamID: peer.id, Seq: sd.Seq, Channel: sd.Channel, Data: sd.Data, ExitCode: sd.ExitCode, EOF: sd.EOF},
 			})
-			peer.bytesTX += int64(len(sd.Data))
+			peer.mu.Lock()
+			peer.bytesTX += dataLen
+			peer.mu.Unlock()
 		}
 		if sd.EOF {
 			st.close("ok", "")
@@ -335,7 +341,7 @@ func (m *FleetManager) onStreamData(cr *connectedRuntime, sd *fleet.StreamDataPa
 	}
 	go func(rtID, streamID string, consumed int64) {
 		_ = m.sendTo(rtID, RuntimeFrame{Type: "stream_ack", StreamAck: &fleet.StreamAckPayload{StreamID: streamID, ConsumedBytes: consumed}})
-	}(st.runtimeID, st.id, st.bytesRX)
+	}(st.runtimeID, st.id, consumedBytes)
 	if sd.EOF {
 		st.close("ok", "")
 	}
@@ -434,9 +440,12 @@ func (m *FleetManager) finishAudit(st *muxStream, code string) {
 	if code != "" && code != "ok" {
 		outcome = code
 	}
+	st.mu.Lock()
+	bytesTX, bytesRX := st.bytesTX, st.bytesRX
+	st.mu.Unlock()
 	_, _ = store.RecordRelayAudit(context.Background(), platform.RelayAuditRecord{
 		ID: st.auditID, TaskID: st.taskID, SrcRuntimeID: st.srcRuntimeID, ViaRuntimeID: st.viaRuntimeID,
-		Target: st.target, RoEHash: st.roeHash, Outcome: outcome, BytesTX: st.bytesTX, BytesRX: st.bytesRX, DurationMS: dur,
+		Target: st.target, RoEHash: st.roeHash, Outcome: outcome, BytesTX: bytesTX, BytesRX: bytesRX, DurationMS: dur,
 	})
 }
 
