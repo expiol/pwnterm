@@ -531,7 +531,11 @@ func (a *App) switchModel(model string) string {
 	if err := a.rebuildEngine(); err != nil {
 		return "rebuild failed: " + err.Error()
 	}
-	return fmt.Sprintf("model set to %s (style now %s: %s)", a.effective.Model, a.style, a.styleWhy)
+	ctxNotice := fmt.Sprintf(", context %s tokens [%s]", contextbudget.FormatTokens(a.effective.ContextWindow), a.effective.ContextWindowSource)
+	if a.settings != nil && a.settings.ContextWindow > 0 {
+		ctxNotice += " — manual override active; run /context auto to use model default"
+	}
+	return fmt.Sprintf("model set to %s (style now %s: %s%s)", a.effective.Model, a.style, a.styleWhy, ctxNotice)
 }
 
 func (a *App) profileCommand(args []string) string {
@@ -647,6 +651,8 @@ func (a *App) providerCommand(args []string) string {
 		promptStyle string
 		fallbacks   string
 		protocol    string
+		proxyURL    string
+		proxyLLM    = true
 	)
 	for rest := args; len(rest) > 0; {
 		arg := rest[0]
@@ -656,7 +662,7 @@ func (a *App) providerCommand(args []string) string {
 				rawID = arg
 				continue
 			}
-			return "unexpected argument: " + arg + "\nusage: /model <provider>[/<model>] [--api-key KEY] [--base-url URL] [--model ID] [--profile NAME] [--prompt-style auto|aggressive|relaxed|guarded] [--fallbacks a,b] [--protocol openai|anthropic]"
+			return "unexpected argument: " + arg + "\nusage: /model <provider>[/<model>] [--api-key KEY] [--base-url URL] [--model ID] [--profile NAME] [--prompt-style auto|aggressive|relaxed|guarded] [--fallbacks a,b] [--protocol openai|anthropic] [--proxy URL] [--proxy-llm]"
 		}
 		name := strings.TrimPrefix(arg, "--")
 		value := ""
@@ -665,6 +671,17 @@ func (a *App) providerCommand(args []string) string {
 			name, value, hasValue = k, v, true
 		}
 		if name == "yes" || name == "y" {
+			continue
+		}
+		if name == "proxy-llm" || name == "include-llm" {
+			proxyLLM = true
+			if hasValue && (strings.EqualFold(value, "false") || value == "0" || strings.EqualFold(value, "no")) {
+				proxyLLM = false
+			}
+			continue
+		}
+		if name == "no-proxy-llm" {
+			proxyLLM = false
 			continue
 		}
 		if !hasValue {
@@ -689,8 +706,22 @@ func (a *App) providerCommand(args []string) string {
 			fallbacks = value
 		case "protocol":
 			protocol = value
+		case "proxy":
+			proxyURL = strings.TrimSpace(value)
 		default:
 			return "unknown flag: --" + name
+		}
+	}
+	if proxyURL != "" {
+		proxyArgs := []string{proxyURL}
+		if proxyLLM {
+			proxyArgs = append(proxyArgs, "--include-llm")
+		} else {
+			proxyArgs = append(proxyArgs, "--no-llm")
+		}
+		proxyOut := a.proxyCommand(proxyArgs)
+		if strings.HasPrefix(proxyOut, "✗") || strings.HasPrefix(proxyOut, "usage:") {
+			return proxyOut
 		}
 	}
 	if strings.TrimSpace(rawID) == "" {
@@ -734,7 +765,14 @@ func (a *App) providerCommand(args []string) string {
 			apiKey = a.promptSecret("API key (optional for local gateway, Enter to skip): ")
 		}
 		if strings.TrimSpace(model) == "" && a.interactivePromptAvailable() {
-			discovered, derr := providerpkg.DiscoverRemoteModels(context.Background(), baseURL, apiKey, spec.APIProvider)
+			var dialer providerpkg.DialContextFunc
+			if a.egressGateway != nil {
+				st := a.egressGateway.UpstreamStatus()
+				if (st.Enabled || st.Locked) && st.IncludeLLM {
+					dialer = a.egressGateway.DialUpstreamOnly
+				}
+			}
+			discovered, derr := providerpkg.DiscoverRemoteModelsWithDialer(context.Background(), baseURL, apiKey, spec.APIProvider, dialer)
 			if derr == nil && len(discovered) > 0 {
 				if a.pickOptionHook != nil {
 					if picked, ok := a.pickOptionHook(
@@ -869,9 +907,15 @@ func (a *App) providerCommand(args []string) string {
 	fmt.Fprintf(&b, "  profile  : %s\n", name)
 	fmt.Fprintf(&b, "  provider : %s (%s, category %s)\n", spec.ID, spec.APIProvider, category)
 	fmt.Fprintf(&b, "  model    : %s\n", model)
+	fmt.Fprintf(&b, "  context  : %s tokens (%s)\n", contextbudget.FormatTokens(a.effective.ContextWindow), a.effective.ContextWindowSource)
 	fmt.Fprintf(&b, "  endpoint : %s\n", baseURL)
 	fmt.Fprintf(&b, "  prompt   : %s (%s)\n", a.style, a.styleWhy)
 	fmt.Fprintf(&b, "  API key  : %s\n", settings.MaskKey(apiKey))
+	if a.egressGateway != nil {
+		if st := a.egressGateway.UpstreamStatus(); st.Enabled {
+			fmt.Fprintf(&b, "  proxy    : %s (include_llm=%v, fail-closed)\n", st.URL, st.IncludeLLM)
+		}
+	}
 	if len(fallbackProfiles) > 0 {
 		fmt.Fprintf(&b, "  fallbacks: %s\n", strings.Join(fallbackProfiles, ", "))
 	}

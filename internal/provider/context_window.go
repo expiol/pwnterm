@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/contextbudget"
@@ -29,8 +30,12 @@ func ContextWindowFor(providerID, baseURL, model string) int {
 
 	// Known model families (longest/most specific prefixes first).
 	switch {
+	case strings.HasPrefix(modelLower, "deepseek-v3"),
+		strings.HasPrefix(modelLower, "deepseek-r1"),
+		strings.HasPrefix(modelLower, "deepseek-reasoner"):
+		return 128000
 	case strings.HasPrefix(modelLower, "deepseek"):
-		// DeepSeek V4 official models advertise a 1M-token context window.
+		// DeepSeek V4 / V4.1 Flash official models advertise a 1M-token context window.
 		return 1048576
 	case strings.HasPrefix(modelLower, "gpt-4.1"):
 		return 1047576
@@ -45,22 +50,41 @@ func ContextWindowFor(providerID, baseURL, model string) int {
 	case strings.HasPrefix(modelLower, "o1"), strings.HasPrefix(modelLower, "o3"), strings.HasPrefix(modelLower, "o4"):
 		return 200000
 	case strings.HasPrefix(modelLower, "claude-"):
-		if strings.Contains(modelLower, "-1m") || strings.Contains(modelLower, "1m-") {
+		if strings.Contains(modelLower, "-1m") ||
+			strings.Contains(modelLower, "1m-") ||
+			strings.Contains(modelLower, "4-6") ||
+			strings.Contains(modelLower, "4.6") {
 			return 1000000
 		}
 		return 200000
-	case strings.HasPrefix(modelLower, "gemini-2.5"):
+	case strings.HasPrefix(modelLower, "gemini-3"),
+		strings.HasPrefix(modelLower, "gemini-2.5"),
+		strings.HasPrefix(modelLower, "gemini-2.0"),
+		strings.HasPrefix(modelLower, "gemini-1.5"):
 		return 1048576
-	case strings.HasPrefix(modelLower, "gemini-1.5"):
-		return 1048576
+	case strings.HasPrefix(modelLower, "minimax-text-01"),
+		strings.HasPrefix(modelLower, "minimax-m2"):
+		return 1000000
 	case strings.HasPrefix(modelLower, "kimi-k2"):
 		return 256000
+	case strings.HasPrefix(modelLower, "qwen-long"),
+		strings.HasPrefix(modelLower, "qwen-plus"),
+		strings.HasPrefix(modelLower, "qwen-turbo"),
+		strings.HasPrefix(modelLower, "qwen3-coder-plus"):
+		return 1000000
 	case strings.HasPrefix(modelLower, "qwen"):
 		return 131072
+	case strings.HasPrefix(modelLower, "glm-4-long"):
+		return 1000000
+	case strings.HasPrefix(modelLower, "glm-5"),
+		strings.HasPrefix(modelLower, "glm-4.5"):
+		return 200000
 	case strings.HasPrefix(modelLower, "glm-"):
 		return 131072
 	case strings.HasPrefix(modelLower, "llama-3"), strings.HasPrefix(modelLower, "llama-4"):
 		return 131072
+	case strings.HasPrefix(modelLower, "grok-4"):
+		return 256000
 	case strings.HasPrefix(modelLower, "grok-"):
 		return 131072
 	}
@@ -71,18 +95,44 @@ func ContextWindowFor(providerID, baseURL, model string) int {
 		return 1048576
 	case "gemini":
 		return 1048576
+	case "minimax":
+		return 1000000
 	case "anthropic", "bedrock", "vertex", "foundry":
 		return 200000
 	case "moonshot":
 		return 256000
 	case "openai":
 		return 128000
-	case "dashscope":
+	case "dashscope", "zhipu", "xai":
 		return 131072
 	}
 
 	// Unknown custom/hosted gateways.
 	return contextbudget.DefaultHostedWindowTokens
+}
+
+// FormatWindowShort renders a compact human badge such as "1M ctx" or "200k ctx"
+// for model picker rows.
+func FormatWindowShort(tokens int) string {
+	switch {
+	case tokens >= 1000000:
+		return "1M ctx"
+	case tokens >= 1000:
+		// Normalize power-of-two windows like 131072 -> 128k and 32768 -> 32k.
+		switch tokens {
+		case 131072:
+			return "128k ctx"
+		case 65536:
+			return "64k ctx"
+		case 32768:
+			return "32k ctx"
+		case 16384, 16385:
+			return "16k ctx"
+		}
+		return strconv.Itoa(tokens/1000) + "k ctx"
+	default:
+		return contextbudget.FormatTokens(tokens) + " ctx"
+	}
 }
 
 func isLocalEndpoint(baseURL string) bool {

@@ -1,7 +1,7 @@
 ---
 name: pwnterm-settings
 description: Progressive guide for PwnTerm runtime settings, fail-closed outbound proxy pinning, /remote Kanban & Evidence workspace, pwnterm hub cloud SSH deployment, MCP/notifications, and PWN-N board workflow.
-triggers: /remote, pwnterm hub, pwnterm 的 /remote, remote local, remote的local, remote 工作台, remote工作台, 加载remote, 加载 remote, 打开remote, 打开 remote, 启动remote, 启动 remote, 远程工作台, 远程看板, 出站代理, proxy, mcp, pwn-n, kanban, 看板, notification, 通知, configure_runtime, configure_engagement
+triggers: /remote, pwnterm hub, pwnterm 的 /remote, remote local, remote的local, remote 工作台, remote工作台, 加载remote, 加载 remote, 打开remote, 打开 remote, 启动remote, 启动 remote, 远程工作台, 远程看板, 出站代理, 出口代理, 全局代理, 模型代理, 走代理, 挂代理, proxy, socks5, burp, caido, mcp, pwn-n, kanban, 看板, notification, 通知, configure_runtime, configure_engagement
 priority: 10
 ---
 

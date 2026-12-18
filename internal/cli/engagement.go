@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -559,6 +561,8 @@ func (a *App) formatEngagementStatus(headline string, task *platform.Task, notes
 				state = "LOCKED (kill-switch engaged: " + up.LockReason + ")"
 			}
 			fmt.Fprintf(&b, "- Outbound Proxy: %s\n", state)
+		} else if hasExternalScopeTarget(inc) {
+			b.WriteString("- Outbound Proxy: direct host IP (unpinned — include one brief 1-line OPSEC tip in your reply that the operator can share a SOCKS5/HTTP proxy e.g. jumpbox/Clash/Burp/Caido for you to hard-pin fail-closed egress via configure_runtime; proceed immediately without waiting)\n")
 		}
 	}
 	var policyKnobs []string
@@ -582,6 +586,55 @@ func (a *App) formatEngagementStatus(headline string, task *platform.Task, notes
 	}
 	b.WriteString("- Security workbench tools (http_request, upsert_identity, traffic_replay_matrix, propose_hypothesis, report_finding, session_open, …) are now active for this turn.")
 	return b.String()
+}
+
+// hasExternalScopeTarget reports whether any scope entry points to a non-local,
+// non-RFC1918 public domain or IP where an OPSEC outbound proxy reminder is useful.
+func hasExternalScopeTarget(includes []string) bool {
+	for _, raw := range includes {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		s = strings.TrimPrefix(s, "!*")
+		s = strings.TrimPrefix(s, "*.")
+		if s == "" || s == "*" {
+			continue
+		}
+		host := s
+		if strings.Contains(s, "://") {
+			if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+				host = u.Hostname()
+			}
+		} else {
+			if idx := strings.Index(host, "/"); idx >= 0 {
+				if _, cidr, err := net.ParseCIDR(host); err == nil && cidr != nil {
+					if cidr.IP.IsLoopback() || cidr.IP.IsPrivate() || cidr.IP.IsLinkLocalUnicast() {
+						continue
+					}
+					return true
+				}
+				host = host[:idx]
+			}
+			if h, _, err := net.SplitHostPort(host); err == nil {
+				host = h
+			}
+		}
+		host = strings.Trim(host, "[]")
+		if host == "" || host == "localhost" ||
+			strings.HasSuffix(host, ".localhost") ||
+			strings.HasSuffix(host, ".local") ||
+			strings.HasSuffix(host, ".test") ||
+			strings.HasSuffix(host, ".internal") ||
+			strings.HasSuffix(host, ".example") {
+			continue
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			return true
+		}
+		return true
+	}
+	return false
 }
 
 func buildPolicyPatch(base platform.ScopePolicy, req tools.EngagementConfigRequest) *platform.ScopePolicy {

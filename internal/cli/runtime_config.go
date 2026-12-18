@@ -768,11 +768,18 @@ func (a *App) proxyPickerSpec() pickerSpec {
 			Execute: "/proxy custom",
 		},
 		pickerItem{
+			Value:   "socks5://127.0.0.1:7890 --include-llm",
+			Label:   "socks5://127.0.0.1:7890  (Model API + tools)",
+			Detail:  "local Clash / Mihomo / Sing-box SOCKS5 for BOTH LLM API & tool egress (fail-closed)",
+			Execute: "/proxy socks5://127.0.0.1:7890 --include-llm",
+			Active:  st.Enabled && st.URL == "socks5://127.0.0.1:7890" && st.IncludeLLM,
+		},
+		pickerItem{
 			Value:   "socks5://127.0.0.1:7890",
-			Label:   "socks5://127.0.0.1:7890",
+			Label:   "socks5://127.0.0.1:7890  (tools only)",
 			Detail:  "local Clash / Mihomo / Sing-box mixed SOCKS5 port (remote DNS, fail-closed)",
 			Execute: "/proxy socks5://127.0.0.1:7890",
-			Active:  st.Enabled && st.URL == "socks5://127.0.0.1:7890",
+			Active:  st.Enabled && st.URL == "socks5://127.0.0.1:7890" && !st.IncludeLLM,
 		},
 		pickerItem{
 			Value:   "socks5://127.0.0.1:1080",
