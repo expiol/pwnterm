@@ -27,23 +27,21 @@ func (a *App) configureLogging(layout storage.Layout) {
 		return
 	}
 
-	var out io.Writer = os.Stderr
+	var out io.Writer = os.Stderr // default/fallback target
 	switch effective {
 	case "", "stderr":
-		out = os.Stderr
+		// keep stderr
 	case "stdout":
 		out = os.Stdout
 	default:
 		if err := os.MkdirAll(filepath.Dir(effective), 0o700); err != nil {
 			fmt.Fprintf(os.Stderr, "[logging] cannot create log directory: %v\n", err)
 			effective = "stderr"
-			out = os.Stderr
 		} else {
 			file, err := os.OpenFile(effective, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[logging] cannot open log file %s: %v\n", effective, err)
 				effective = "stderr"
-				out = os.Stderr
 			} else {
 				out = file
 			}
