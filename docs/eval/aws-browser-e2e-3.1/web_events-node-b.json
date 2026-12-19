@@ -1,0 +1,42 @@
+{
+  "status": 200,
+  "body": {
+    "count": 3,
+    "events": [
+      {
+        "id": "evt_1797664006734_6",
+        "time": "2026-12-19T07:06:46.73468078Z",
+        "type": "open",
+        "actor": "agent",
+        "summary": "opened remote browser session at http://44.211.184.248:8080/b",
+        "url": "http://44.211.184.248:8080/b",
+        "tab_id": "tab-1"
+      },
+      {
+        "id": "evt_1797664006954_7",
+        "time": "2026-12-19T07:06:46.954045293Z",
+        "type": "snapshot",
+        "actor": "agent",
+        "summary": "captured snapshot (12 AX nodes)",
+        "url": "http://44.211.184.248:8080/b",
+        "title": "PWNTERM AWS E2E B",
+        "tab_id": "tab-1"
+      },
+      {
+        "id": "evt_1797664007034_8",
+        "time": "2026-12-19T07:06:47.034153967Z",
+        "type": "screenshot",
+        "actor": "agent",
+        "summary": "captured full_page screenshot (16921 bytes)",
+        "url": "http://44.211.184.248:8080/b",
+        "title": "PWNTERM AWS E2E B",
+        "tab_id": "tab-1",
+        "artifact_id": "art_0b4b793854cc",
+        "evidence_id": "evd_efb59f9e619f",
+        "sha256": "1777926e140fd47a35528c069a6fa24b203a8bb8db38998726a726a489dba683"
+      }
+    ],
+    "limit": 500,
+    "session_id": "br_1797663997814_1"
+  }
+}

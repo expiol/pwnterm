@@ -1,0 +1,85 @@
+{
+  "status": 200,
+  "body": {
+    "nodes": [
+      {
+        "id": "rt_98.84.49.4",
+        "name": "aws-browser-a",
+        "hostname": "ip-10-30-1-10",
+        "osArch": "linux/amd64",
+        "version": "",
+        "cwd": "/home/ubuntu",
+        "status": "online",
+        "capabilities": [
+          "drone_v1",
+          "exec_v1",
+          "http_v1",
+          "session_v1",
+          "listener_v1",
+          "relay_v1",
+          "browser_v1"
+        ],
+        "role": "relay",
+        "egressIp": "98.84.49.4",
+        "internalCidrs": [
+          "10.30.1.10/24"
+        ],
+        "tools": [
+          "curl",
+          "dig",
+          "git",
+          "jq",
+          "nc",
+          "openssl",
+          "python3",
+          "ssh",
+          "tcpdump",
+          "wget"
+        ],
+        "transport": "ssh-stdio",
+        "sshTarget": "ubuntu@98.84.49.4",
+        "lastSeenAt": "2026-12-19T07:07:00.372Z",
+        "createdAt": "2026-12-19T07:06:35.372Z"
+      },
+      {
+        "id": "rt_13.220.142.105",
+        "name": "aws-browser-b",
+        "hostname": "ip-10-30-1-121",
+        "osArch": "linux/amd64",
+        "version": "",
+        "cwd": "/home/ubuntu",
+        "status": "online",
+        "capabilities": [
+          "drone_v1",
+          "exec_v1",
+          "http_v1",
+          "session_v1",
+          "listener_v1",
+          "relay_v1",
+          "browser_v1"
+        ],
+        "role": "relay",
+        "egressIp": "13.220.142.105",
+        "internalCidrs": [
+          "10.30.1.121/24"
+        ],
+        "tools": [
+          "curl",
+          "dig",
+          "git",
+          "jq",
+          "nc",
+          "openssl",
+          "python3",
+          "ssh",
+          "tcpdump",
+          "wget"
+        ],
+        "transport": "ssh-stdio",
+        "sshTarget": "ubuntu@13.220.142.105",
+        "lastSeenAt": "2026-12-19T07:06:59.752Z",
+        "createdAt": "2026-12-19T07:06:34.752Z"
+      }
+    ]
+  }
+}

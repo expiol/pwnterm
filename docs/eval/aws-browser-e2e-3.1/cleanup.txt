@@ -1,0 +1,24 @@
+cleanup region: us-east-1
+terminating instances: i-08c2c2511fa8fbde6	i-034f8bd96747cb381	i-0cf14e94f8ca970ba	i-0a374937b9b04cdb1
+removing ENI eni-07ba38a9c216ec714 (available)
+removing ENI eni-001ec2b5aa28791d7 (available)
+deleting security group sg-0e33d6a7bf525c912
+deleting security group sg-09aabd5830905dbba
+deleting security group sg-07494abce9d355c73
+deleting security group sg-0aaf65c52e2662281
+deleting security group sg-0d2599871c14daaa6
+deleting security group sg-06a2d03bf0c91f4da
+deleting route table rtb-03d6f351f4e58f74f
+deleting internet gateway igw-054c77c423d995c06
+deleting subnet subnet-06d6a36b410b26fc2
+deleting subnet subnet-0fc9d5680fa6f6b44
+deleting vpc vpc-0e3830b8ef50704a7
+leftovers:
+instances=
+enis=
+security_groups=
+vpcs=
+FINAL_ACTIVE=0
+FINAL_VPCS=0
+FINAL_KEYS=0
+AWS_CLEANUP_DONE
