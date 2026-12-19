@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -39,6 +40,7 @@ type droneBrowserSession struct {
 	id      string
 	taskID  string
 	viaID   string
+	profile string
 	manager *browser.Manager
 	egress  *egress.Gateway
 	tunnel  *tunnelProxy
@@ -54,6 +56,7 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 	req.TaskID = strings.TrimSpace(req.TaskID)
 	req.URL = strings.TrimSpace(req.URL)
 	req.ViaRuntimeID = strings.TrimSpace(req.ViaRuntimeID)
+	req.Profile = strings.TrimSpace(req.Profile)
 	if req.TaskID == "" {
 		return fleet.RemoteBrowserResult{}, fmt.Errorf("browser_open requires taskId")
 	}
@@ -65,6 +68,21 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 			return fleet.RemoteBrowserResult{}, err
 		}
 	}
+	if req.Profile != "" {
+		if err := browser.ValidateProfileName(req.Profile); err != nil {
+			return fleet.RemoteBrowserResult{}, fmt.Errorf("browser_open: %w", err)
+		}
+	}
+	// Named drone profiles are task-scoped, so only a live session for the same
+	// task can conflict with this profile directory.
+	d.browserMu.Lock()
+	for _, other := range d.browserSessions {
+		if other != nil && other.taskID == req.TaskID && other.profile != "" && other.profile == req.Profile {
+			d.browserMu.Unlock()
+			return fleet.RemoteBrowserResult{}, fmt.Errorf("browser profile %q is already in use by browser session %s for task %s on this drone; close it first", req.Profile, other.id, req.TaskID)
+		}
+	}
+	d.browserMu.Unlock()
 	chrome := strings.TrimSpace(d.cfg.BrowserChromePath)
 	if chrome == "" {
 		chrome = browser.FindChromeExecutable()
@@ -80,7 +98,7 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 	}
 	d.browserMu.Unlock()
 
-	s := &droneBrowserSession{taskID: req.TaskID, viaID: req.ViaRuntimeID}
+	s := &droneBrowserSession{taskID: req.TaskID, viaID: req.ViaRuntimeID, profile: req.Profile}
 	cleanup := func() {
 		_ = teardownDroneBrowserSession(s)
 	}
@@ -102,13 +120,15 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 		proxyURL = gw.HTTPProxyURL()
 	}
 
+	headless := effectiveDroneBrowserHeadless(&req)
 	s.manager = browser.NewManager(browser.Config{
-		ChromePath: chrome,
-		Headless:   true,
-		ProxyURL:   proxyURL,
-		Timeout:    browser.DefaultTimeout,
+		ChromePath:  chrome,
+		Headless:    headless,
+		ProxyURL:    proxyURL,
+		ProfilesDir: d.browserProfilesDirForTask(req.TaskID),
+		Timeout:     browser.DefaultTimeout,
 	})
-	sess, err := s.manager.Launch(ctx)
+	sess, err := s.manager.LaunchWithOptions(ctx, browser.BrowserOpenOptions{Profile: req.Profile})
 	if err != nil {
 		cleanup()
 		return fleet.RemoteBrowserResult{}, fmt.Errorf("launch remote browser: %w", err)
@@ -133,12 +153,17 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 	d.browserSessions[s.id] = s
 	d.browserMu.Unlock()
 
-	out, err := json.Marshal(map[string]any{
+	openPayload := map[string]any{
 		"session_id": s.id,
 		"status":     "opened",
 		"url":        req.URL,
 		"tab_id":     sess.ActiveTabID(),
-	})
+		"headed":     !headless,
+	}
+	if req.Profile != "" {
+		openPayload["profile"] = req.Profile
+	}
+	out, err := json.Marshal(openPayload)
 	if err != nil {
 		return fleet.RemoteBrowserResult{}, err
 	}
@@ -314,6 +339,33 @@ func (d *Drone) closeBrowserSessions() {
 	for _, s := range sessions {
 		_ = teardownDroneBrowserSession(s)
 	}
+}
+
+// effectiveDroneBrowserHeadless resolves the per-open headless override for a
+// remote session. The drone default stays headless; Headless=false (headed)
+// launches a visible Chrome window and requires a desktop session on the drone
+// host, just like a local headed session.
+func effectiveDroneBrowserHeadless(req *fleet.RemoteBrowserOpenRequest) bool {
+	if req != nil && req.Headless != nil {
+		return *req.Headless
+	}
+	return true
+}
+
+// droneBrowserProfilesDirForTask returns the task-scoped profile root on a
+// drone: <profiles root>/tasks/<sha256(taskID)[:32]>. Scoping by task keeps a
+// profile name from leaking cookies/localStorage between different tasks on the
+// same drone, while persistence across sessions of the same task is unchanged.
+func droneBrowserProfilesDirForTask(root, taskID string) string {
+	sum := sha256.Sum256([]byte(taskID))
+	return filepath.Join(root, "tasks", hex.EncodeToString(sum[:16]))
+}
+
+// browserProfilesDirForTask resolves the drone profiles root (config override,
+// PWNTERM_BROWSER_PROFILES_DIR or <pwnterm home>/browser-profiles) and returns
+// the task-scoped directory for taskID.
+func (d *Drone) browserProfilesDirForTask(taskID string) string {
+	return droneBrowserProfilesDirForTask(browser.ProfilesRoot(d.cfg.BrowserProfilesDir), taskID)
 }
 
 func validateRemoteBrowserURL(raw string) error {

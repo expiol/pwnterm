@@ -142,3 +142,45 @@ func TestClassifyBrowserAgentDelegationIsNonTarget(t *testing.T) {
 		t.Fatalf("browser_agent technique = %q, want non_target (delegation wrapper; inner browser actions are classified separately)", cls.Technique)
 	}
 }
+
+func TestClassifyBrowserProfileActions(t *testing.T) {
+	// Listing local named profiles is local metadata only: non-target/none,
+	// even when URL/domain hints are passed alongside.
+	for _, raw := range []string{
+		`{"action":"profiles"}`,
+		`{"action":"profiles","url":"https://api.acme.test:8443/admin","domain":"api.acme.test"}`,
+	} {
+		got := ClassifyToolAction("browser", json.RawMessage(raw))
+		if got.Technique != TechniqueNonTarget || got.NoiseLevel != "none" {
+			t.Errorf("%s: technique=%q noise=%q, want non_target/none", raw, got.Technique, got.NoiseLevel)
+		}
+		if len(got.Targets) != 0 || len(got.Ports) != 0 {
+			t.Errorf("%s: targets=%v ports=%v, want none", raw, got.Targets, got.Ports)
+		}
+	}
+
+	// Deleting a local profile directory is local administration, not target
+	// traffic: local_admin/none with no extracted targets.
+	for _, raw := range []string{
+		`{"action":"profile_delete","profile":"work"}`,
+		`{"action":"profile_delete","profile":"work","url":"https://api.acme.test:8443/admin","domain":"api.acme.test"}`,
+	} {
+		got := ClassifyToolAction("browser", json.RawMessage(raw))
+		if got.Technique != TechniqueLocalAdmin || got.NoiseLevel != "none" {
+			t.Errorf("%s: technique=%q noise=%q, want local_admin/none", raw, got.Technique, got.NoiseLevel)
+		}
+		if len(got.Targets) != 0 || len(got.Ports) != 0 {
+			t.Errorf("%s: targets=%v ports=%v, want none", raw, got.Targets, got.Ports)
+		}
+	}
+
+	// profile/headed are open options; opening with them is still classified by
+	// the URL like a plain open (recon with extracted target/port).
+	open := ClassifyToolAction("browser", json.RawMessage(`{"action":"open","url":"https://api.acme.test:8443/admin","profile":"work","headed":false}`))
+	if open.Technique != TechniqueRecon || open.NoiseLevel != "low" {
+		t.Fatalf("open with profile/headed technique=%q noise=%q, want recon/low", open.Technique, open.NoiseLevel)
+	}
+	if len(open.Targets) != 1 || open.Targets[0] != "api.acme.test" || len(open.Ports) != 1 || open.Ports[0] != 8443 {
+		t.Fatalf("open with profile/headed targets=%v ports=%v, want api.acme.test:8443", open.Targets, open.Ports)
+	}
+}
