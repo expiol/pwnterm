@@ -153,10 +153,14 @@ func TestPluginUXCatalogAddSetupCLIEndToEnd(t *testing.T) {
 		"pwnterm plugin setup c2-caldera --url <https-url> --task <task-ref>",
 		"pwnterm plugin setup c2-sliver --config <sliver-operator.cfg> --bridge-url <https-url> --task <task-ref>",
 		"pwnterm plugin add mcp-cve-kb --task <task-ref>",
-		"Your own plugin:", "pwnterm plugin use <bundle.pwnterm-plugin|dir|zip> --task <task-ref>", "pwnterm plugin keygen / sign / pack",
-		"Internal test-only adapters are hidden")
-	if strings.Contains(res.stdout, "c2-mock") || strings.Contains(strings.ToLower(res.stdout), "demo") {
-		t.Fatalf("default catalog advertises c2-mock or mentions demo:\n%s", res.stdout)
+		"Your own plugin:", "pwnterm plugin use <bundle.pwnterm-plugin|dir|zip> --task <task-ref>", "pwnterm plugin keygen / sign / pack")
+	for _, leak := range []string{"c2-mock", "test-only", "include-test", "--test-only"} {
+		if strings.Contains(res.stdout, leak) {
+			t.Fatalf("default catalog leaks hidden test-only integration %q:\n%s", leak, res.stdout)
+		}
+	}
+	if strings.Contains(strings.ToLower(res.stdout), "demo") {
+		t.Fatalf("default catalog mentions demo:\n%s", res.stdout)
 	}
 	// Hidden backwards-compatible alias examples.
 	res = runCLI(t, home, nil, "plugin", "examples")
@@ -232,10 +236,16 @@ func TestPluginUXCatalogAddSetupCLIEndToEnd(t *testing.T) {
 		t.Fatalf("bad-task add generated the operator key: %v", err)
 	}
 
-	// c2-mock is hidden/test-only: without --test-only it is refused.
+	// c2-mock is hidden/test-only: without the hidden --test-only flag it looks
+	// like any unknown bundled id (no c2-mock/--test-only hint is printed).
 	res = runCLI(t, home, nil, "plugin", "add", "c2-mock")
-	if res.exitCode == 0 || !strings.Contains(res.stderr, "test-only internal reference adapter") || !strings.Contains(res.stderr, "--test-only c2-mock") {
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "unknown bundled plugin") {
 		t.Fatalf("add c2-mock without --test-only: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	for _, leak := range []string{"--test-only", "test-only", "plugin add --test-only"} {
+		if strings.Contains(res.stderr, leak) {
+			t.Fatalf("add c2-mock without flag leaks %q: %s", leak, res.stderr)
+		}
 	}
 	uxNoDemo(t, res, "plugin add c2-mock (refused)")
 	if _, err := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(err) {
@@ -375,8 +385,21 @@ func TestPluginUXCatalogAddSetupCLIEndToEnd(t *testing.T) {
 	// plugin; a fresh home stays untouched (and points at add/setup).
 	freshHome := t.TempDir()
 	res = runCLI(t, freshHome, nil, "plugin", "use", "c2-mock")
-	if res.exitCode == 0 || !strings.Contains(res.stderr, "not installed") || !strings.Contains(res.stderr, "plugin add --test-only c2-mock") {
-		t.Fatalf("use on missing plugin should fail with add hint: exit=%d stderr=%s", res.exitCode, res.stderr)
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not installed") || !strings.Contains(res.stderr, "plugin use <dir|zip|.pwnterm-plugin>") {
+		t.Fatalf("use on missing hidden c2-mock should fail with generic local-package hint: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	if strings.Contains(res.stderr, "--test-only") || strings.Contains(res.stderr, "plugin add") || strings.Contains(res.stderr, "plugin catalog") {
+		t.Fatalf("use on missing c2-mock advertises hidden catalog/add: %s", res.stderr)
+	}
+	res = runCLI(t, freshHome, nil, "plugin", "doctor", "c2-mock")
+	if res.exitCode == 0 {
+		t.Fatalf("doctor for missing c2-mock should exit non-zero:\n%s", res.stdout)
+	}
+	if strings.Contains(res.stdout+res.stderr, "--test-only") || strings.Contains(res.stdout+res.stderr, "plugin add") || strings.Contains(res.stdout, "bundled first-party plugin available") {
+		t.Fatalf("doctor for missing c2-mock advertises hidden test-only add:\nstdout:%s\nstderr:%s", res.stdout, res.stderr)
+	}
+	if !strings.Contains(res.stdout, "plugin use <dir|zip|.pwnterm-plugin>") {
+		t.Fatalf("doctor for missing c2-mock should give generic local-package guidance:\n%s", res.stdout)
 	}
 	res = runCLI(t, freshHome, nil, "plugin", "doctor", "mcp-cve-kb")
 	if res.exitCode == 0 || !strings.Contains(res.stdout, "pwnterm plugin add mcp-cve-kb") {
@@ -471,6 +494,28 @@ func TestPluginUXCatalogAddSetupCLIEndToEnd(t *testing.T) {
 	uxMustOK(t, res, "plugin help")
 	uxMustContain(t, res, "plugin help", "plugin catalog", "plugin setup c2-caldera", "plugin add mcp-cve-kb", "plugin doctor")
 	uxNoDemo(t, res, "plugin help")
+	// Hidden test-only integration and its hidden flags never appear in help.
+	for _, args := range [][]string{
+		{"plugin", "--help"},
+		{"plugin", "help"},
+		{"plugin", "catalog", "--help"},
+		{"plugin", "add", "--help"},
+		{"plugin", "setup", "--help"},
+		{"plugin", "use", "--help"},
+		{"plugin", "secret", "--help"},
+	} {
+		h := runCLI(t, home, nil, args...)
+		uxMustOK(t, h, strings.Join(args, " "))
+		for _, leak := range []string{"c2-mock", "test-only", "include-test", "--include-test", "--test-only"} {
+			if strings.Contains(h.stdout+h.stderr, leak) {
+				t.Errorf("%v help leaks hidden test-only integration %q:\n%s", args, leak, h.stdout+h.stderr)
+			}
+		}
+	}
+	// Hidden flags still work when used explicitly.
+	res = runCLI(t, home, nil, "plugin", "catalog", "--include-test")
+	uxMustOK(t, res, "plugin catalog --include-test (hidden flag)")
+	uxMustContain(t, res, "plugin catalog --include-test (hidden flag)", "Bundled first-party plugins (6)", "c2-mock")
 	res = runCLI(t, home, nil, "plugin", "install", "--help")
 	uxMustOK(t, res, "plugin install --help")
 	if strings.Contains(res.stdout, "never sufficient") {
@@ -584,7 +629,12 @@ func TestPluginUXSetupSecretCLIEndToEnd(t *testing.T) {
 	uxMustContain(t, res, "plugin setup c2-caldera",
 		"Set up c2-caldera v1.0.0", "permissions.network=[127.0.0.1:8888]", "operator key:", "plugin-keys/default.key", "created now", "official=false",
 		"AUTHORIZED", "env store:", "plugin-env/c2-caldera.env", "stored vars:", "CALDERA_API_KEY", "CALDERA_URL",
-		"export CALDERA_API_KEY=<your Caldera API key>", "pwnterm plugin doctor c2-caldera --task "+taskRef, "c2_list_sessions")
+		"pwnterm plugin doctor c2-caldera --task "+taskRef, "c2_list_sessions")
+	for _, noExport := range []string{"export CALDERA_API_KEY=", "export CALDERA_URL="} {
+		if strings.Contains(res.stdout, noExport) {
+			t.Fatalf("stored setup printed export hint %q for an already-stored value:\n%s", noExport, res.stdout)
+		}
+	}
 	uxNoDemo(t, res, "plugin setup c2-caldera")
 	if strings.Contains(res.stdout+res.stderr, apiKey) {
 		t.Fatalf("setup output leaked the API key:\n%s\n%s", res.stdout, res.stderr)
@@ -705,6 +755,23 @@ func TestPluginUXSetupSecretCLIEndToEnd(t *testing.T) {
 		t.Fatal("matching setup reinstall/replaced c2-caldera")
 	}
 
+	// --no-store with an existing stored env file: warn explicitly that the
+	// old file remains (and keep it); never claim "nothing was stored".
+	res = runCLI(t, home, uxClearPluginEnv, "plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:8888", "--task", taskRef, "--no-store")
+	uxMustOK(t, res, "plugin setup --no-store with existing env")
+	uxMustContain(t, res, "plugin setup --no-store with existing env",
+		"existing stored env file", "remains untouched", "--no-store does not remove it", "plugin secret clear c2-caldera",
+		"no new values were stored", "existing stored env file "+envFile+" remains")
+	if strings.Contains(res.stdout, "nothing was stored") {
+		t.Fatalf("--no-store with existing env falsely claims nothing is stored:\n%s", res.stdout)
+	}
+	if stored, rerr := plugin.ReadPluginEnv(home, "c2-caldera"); rerr != nil || stored["CALDERA_API_KEY"] != envKey {
+		t.Fatalf("--no-store removed/changed the existing stored env: %v err=%v", stored, rerr)
+	}
+	if _, serr := os.Stat(envFile); serr != nil {
+		t.Fatalf("--no-store removed the existing env file: %v", serr)
+	}
+
 	// Different configuration while installed is refused; manifest unchanged.
 	res = runCLI(t, home, uxClearPluginEnv, "plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:9999", "--task", taskRef, "--no-store")
 	if res.exitCode == 0 || !strings.Contains(res.stderr, "different configuration") || !strings.Contains(res.stderr, "plugin remove c2-caldera") {
@@ -714,17 +781,32 @@ func TestPluginUXSetupSecretCLIEndToEnd(t *testing.T) {
 		t.Fatalf("refused setup changed the installed manifest: %v", man.Permissions.Network)
 	}
 
-	// ---- c2-sliver: real cfg + bridge URL + bridge token from stdin ----
-	cfgPath := filepath.Join(t.TempDir(), "operator.cfg")
+	// ---- c2-sliver: real cfg + bridge URL + bridge token from stdin. The
+	// --config path is given RELATIVE from the process cwd (runCLI sets cwd to
+	// the home dir); setup must resolve + store an ABSOLUTE path because the
+	// adapter launches with a private cwd. ----
+	cfgPath := filepath.Join(home, "operator.cfg")
 	if err := os.WriteFile(cfgPath, []byte(uxSliverCfgJSON()), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The real binary resolves the relative path against its cwd; on macOS the
+	// cwd reported by the child can be the /private/var physical path.
+	realHome, rerr := filepath.EvalSymlinks(home)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	realCfgPath := filepath.Join(realHome, "operator.cfg")
 	const bridgeToken = "sliver-bridge-token-secret-789"
-	res = runCLIWithInput(t, home, bridgeToken+"\n", uxClearPluginEnv, "plugin", "setup", "c2-sliver", "--config", cfgPath, "--bridge-url", "http://127.0.0.1:8080", "--task", taskRef, "--bridge-token-stdin")
+	res = runCLIWithInput(t, home, bridgeToken+"\n", uxClearPluginEnv, "plugin", "setup", "c2-sliver", "--config", "operator.cfg", "--bridge-url", "http://127.0.0.1:8080", "--task", taskRef, "--bridge-token-stdin")
 	uxMustOK(t, res, "plugin setup c2-sliver")
 	uxMustContain(t, res, "plugin setup c2-sliver",
-		"Set up c2-sliver v1.0.0", "permissions.network=[127.0.0.1:8080]", "AUTHORIZED", "sliver config:", "SLIVER_CONFIG", "SLIVER_BRIDGE_URL", "SLIVER_BRIDGE_TOKEN",
-		"export SLIVER_CONFIG='"+cfgPath+"'", "export SLIVER_BRIDGE_URL='http://127.0.0.1:8080'", "pwnterm plugin doctor c2-sliver --task "+taskRef, "c2_list_sessions")
+		"Set up c2-sliver v1.0.0", "permissions.network=[127.0.0.1:8080]", "AUTHORIZED", "sliver config: "+realCfgPath, "SLIVER_CONFIG", "SLIVER_BRIDGE_URL", "SLIVER_BRIDGE_TOKEN",
+		"pwnterm plugin doctor c2-sliver --task "+taskRef, "c2_list_sessions")
+	for _, noExport := range []string{"export SLIVER_CONFIG=", "export SLIVER_BRIDGE_URL=", "export SLIVER_BRIDGE_TOKEN="} {
+		if strings.Contains(res.stdout, noExport) {
+			t.Fatalf("stored sliver setup printed export hint %q for an already-stored value:\n%s", noExport, res.stdout)
+		}
+	}
 	if strings.Contains(res.stdout+res.stderr, bridgeToken) || strings.Contains(res.stdout+res.stderr, "cfg-token-secret") {
 		t.Fatalf("sliver setup output leaked a secret:\n%s\n%s", res.stdout, res.stderr)
 	}
@@ -733,8 +815,8 @@ func TestPluginUXSetupSecretCLIEndToEnd(t *testing.T) {
 		t.Fatalf("c2-sliver permissions.network = %v", slMan.Permissions.Network)
 	}
 	slEnvFile, _ := plugin.PluginEnvFile(home, "c2-sliver")
-	if stored, rerr := plugin.ReadPluginEnv(home, "c2-sliver"); rerr != nil || stored["SLIVER_BRIDGE_TOKEN"] != bridgeToken || stored["SLIVER_CONFIG"] != cfgPath || stored["SLIVER_BRIDGE_URL"] != "http://127.0.0.1:8080" {
-		t.Fatalf("stored sliver env mismatch (err=%v)", rerr)
+	if stored, rerr := plugin.ReadPluginEnv(home, "c2-sliver"); rerr != nil || stored["SLIVER_BRIDGE_TOKEN"] != bridgeToken || stored["SLIVER_CONFIG"] != realCfgPath || !filepath.IsAbs(stored["SLIVER_CONFIG"]) || stored["SLIVER_BRIDGE_URL"] != "http://127.0.0.1:8080" {
+		t.Fatalf("stored sliver env mismatch or non-absolute SLIVER_CONFIG (err=%v)", rerr)
 	}
 	res = runCLI(t, home, uxClearPluginEnv, "plugin", "doctor", "c2-sliver", "--task", taskRef)
 	uxMustOK(t, res, "plugin doctor c2-sliver")
@@ -763,6 +845,38 @@ func TestPluginUXSetupSecretCLIEndToEnd(t *testing.T) {
 	uxMustContain(t, res, "plugin remove c2-sliver", "Removed plugin c2-sliver v1.0.0", "plugin-env secrets")
 	if _, serr := os.Stat(slEnvFile); !os.IsNotExist(serr) {
 		t.Fatalf("remove left the plugin-env file behind: %v", serr)
+	}
+
+	// CLI --no-store on a fresh home exports every required var (nothing was
+	// persisted), and a second --no-store without an env file still has no
+	// "existing env remains" warning.
+	noStoreHome := t.TempDir()
+	noStoreTask := newTask(t, noStoreHome, "Plugin UX no-store exports", "127.0.0.1")
+	res = runCLI(t, noStoreHome, uxClearPluginEnv, "plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:8888", "--task", noStoreTask, "--no-store")
+	uxMustOK(t, res, "plugin setup --no-store fresh")
+	uxMustContain(t, res, "plugin setup --no-store fresh",
+		"export CALDERA_API_KEY=<your Caldera API key>", "export CALDERA_URL='http://127.0.0.1:8888'",
+		"--no-store: nothing was stored", "CALDERA_API_KEY is not set")
+	if _, serr := os.Stat(filepath.Join(noStoreHome, "plugin-env")); !os.IsNotExist(serr) {
+		t.Fatalf("--no-store fresh wrote plugin-env: %v", serr)
+	}
+
+	// CLI ~/config: expanded via HOME (the operator's OS home), resolved to an
+	// absolute path at setup time.
+	opHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(opHome, "operator.cfg"), []byte(uxSliverCfgJSON()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tildeHome := t.TempDir()
+	tildeTask := newTask(t, tildeHome, "Plugin UX tilde config", "127.0.0.1")
+	res = runCLI(t, tildeHome, append([]string{"HOME=" + opHome}, uxClearPluginEnv...), "plugin", "setup", "c2-sliver", "--config", "~/operator.cfg", "--bridge-url", "http://127.0.0.1:8080", "--task", tildeTask, "--no-store")
+	uxMustOK(t, res, "plugin setup c2-sliver ~/config --no-store")
+	uxMustContain(t, res, "plugin setup c2-sliver ~/config --no-store",
+		"sliver config: "+filepath.Join(opHome, "operator.cfg"),
+		"export SLIVER_CONFIG='"+filepath.Join(opHome, "operator.cfg")+"'",
+		"export SLIVER_BRIDGE_URL='http://127.0.0.1:8080'", "export SLIVER_BRIDGE_TOKEN=<optional bearer token>")
+	if _, serr := os.Stat(filepath.Join(tildeHome, "plugin-env")); !os.IsNotExist(serr) {
+		t.Fatalf("tilde --no-store wrote plugin-env: %v", serr)
 	}
 }
 

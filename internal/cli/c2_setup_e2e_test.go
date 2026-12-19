@@ -225,3 +225,113 @@ func TestC2SliverSetupStoresEnvAndListsViaRealAdapter(t *testing.T) {
 		t.Fatalf("doctor output leaked a Sliver secret:\n%s", doc)
 	}
 }
+
+// TestC2SliverSetupRelativeAndTildeConfigPaths is the regression for the
+// adapter-cwd ENOENT bug: `--config` given as a cwd-relative path or with a
+// leading `~/` must be resolved to an absolute path at setup time, stored as
+// SLIVER_CONFIG, and still launch the real builtin c2-sliver adapter after the
+// operator changes cwd (adapters run in a private temp cwd/HOME).
+func TestC2SliverSetupRelativeAndTildeConfigPaths(t *testing.T) {
+	const bridgeToken = "sliver-path-token"
+	t.Setenv("CALDERA_API_KEY", "")
+	t.Setenv("CALDERA_URL", "")
+	t.Setenv("SLIVER_CONFIG", "")
+	t.Setenv("SLIVER_BRIDGE_URL", "")
+	t.Setenv("SLIVER_BRIDGE_TOKEN", "")
+
+	// ---- relative --config from the current working directory ----
+	bridge1 := &c2FakeSliverBridge{auth: "Bearer " + bridgeToken, operator: "op"}
+	srv1 := httptest.NewServer(bridge1)
+	defer srv1.Close()
+	u1, _ := url.Parse(srv1.URL)
+	cfgDir := t.TempDir()
+	relCfg := filepath.Join(cfgDir, "operator.cfg")
+	if err := os.WriteFile(relCfg, []byte(uxSliverCfg()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app1, task1, _ := newC2E2EApp(t)
+	ref1 := task1.IssueKey
+	if ref1 == "" {
+		ref1 = task1.ID
+	}
+	app1.promptHook = func(label string, secret bool) (string, error) {
+		if strings.Contains(label, "Sliver bridge bearer token") {
+			return bridgeToken, nil
+		}
+		return "", nil
+	}
+	t.Chdir(cfgDir)
+	out, _, _ := app1.handleSlash("/plugin setup c2-sliver --config operator.cfg --bridge-url " + srv1.URL + " --task " + ref1)
+	app1.promptHook = nil
+	for _, want := range []string{"Set up c2-sliver", "sliver config: " + relCfg, "permissions.network=[" + u1.Host + "]", "AUTHORIZED"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("relative --config setup missing %q:\n%s", want, out)
+		}
+	}
+	home1 := app1.PluginStore().Layout().Home
+	stored1, rerr := plugin.ReadPluginEnv(home1, "c2-sliver")
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if stored1["SLIVER_CONFIG"] != relCfg || !filepath.IsAbs(stored1["SLIVER_CONFIG"]) {
+		t.Fatalf("stored SLIVER_CONFIG = %q, want absolute %q", stored1["SLIVER_CONFIG"], relCfg)
+	}
+	man1, merr := app1.PluginStore().InstalledManifest("c2-sliver")
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	if len(man1.Permissions.Network) != 1 || man1.Permissions.Network[0] != u1.Host {
+		t.Fatalf("permissions.network = %v, want [%s]", man1.Permissions.Network, u1.Host)
+	}
+	// Change cwd AFTER setup: the adapter still launches (private cwd, absolute
+	// stored SLIVER_CONFIG) and lists sessions from the fake bridge.
+	t.Chdir(t.TempDir())
+	listOut := c2Run(t, app1, "c2_list_sessions", map[string]any{})
+	c2MustContain(t, listOut, "c2-sliver v1.0.0", "slv-1", "sliver-host.test", "plugin:c2-sliver")
+
+	// ---- ~/ --config: expanded via the operator's OS home, not cwd ----
+	opHome := t.TempDir()
+	t.Setenv("HOME", opHome)
+	tildeCfg := filepath.Join(opHome, "operator.cfg")
+	if err := os.WriteFile(tildeCfg, []byte(uxSliverCfg()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bridge2 := &c2FakeSliverBridge{auth: "Bearer " + bridgeToken, operator: "op"}
+	srv2 := httptest.NewServer(bridge2)
+	defer srv2.Close()
+	u2, _ := url.Parse(srv2.URL)
+	app2, task2, _ := newC2E2EApp(t)
+	ref2 := task2.IssueKey
+	if ref2 == "" {
+		ref2 = task2.ID
+	}
+	app2.promptHook = func(label string, secret bool) (string, error) {
+		if strings.Contains(label, "Sliver bridge bearer token") {
+			return bridgeToken, nil
+		}
+		return "", nil
+	}
+	// Run from an unrelated cwd that has no operator.cfg: only ~ expansion can
+	// find the file.
+	t.Chdir(t.TempDir())
+	out, _, _ = app2.handleSlash("/plugin setup c2-sliver --config ~/operator.cfg --bridge-url " + srv2.URL + " --task " + ref2)
+	app2.promptHook = nil
+	for _, want := range []string{"Set up c2-sliver", "sliver config: " + tildeCfg, "permissions.network=[" + u2.Host + "]", "AUTHORIZED"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("~/ --config setup missing %q:\n%s", want, out)
+		}
+	}
+	home2 := app2.PluginStore().Layout().Home
+	stored2, rerr := plugin.ReadPluginEnv(home2, "c2-sliver")
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if stored2["SLIVER_CONFIG"] != tildeCfg || !filepath.IsAbs(stored2["SLIVER_CONFIG"]) {
+		t.Fatalf("stored SLIVER_CONFIG = %q, want expanded absolute %q", stored2["SLIVER_CONFIG"], tildeCfg)
+	}
+	// Change cwd again and verify the real adapter lists sessions with the
+	// stored, expanded config.
+	t.Chdir(t.TempDir())
+	listOut = c2Run(t, app2, "c2_list_sessions", map[string]any{})
+	c2MustContain(t, listOut, "c2-sliver v1.0.0", "slv-1", "sliver-host.test", "plugin:c2-sliver")
+}

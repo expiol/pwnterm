@@ -276,3 +276,83 @@ func TestPluginEnvFileErrorsAreValueFree(t *testing.T) {
 		t.Fatalf("ReadPluginEnv error = %v", err)
 	}
 }
+
+func TestPluginEnvParentDirSafety(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, PluginEnvDirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "c2-caldera.env")
+	if err := os.WriteFile(path, []byte("CALDERA_API_KEY=parent-dir-secret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Happy path: 0700 dir + 0600 file.
+	if got, err := ReadPluginEnv(home, "c2-caldera"); err != nil || got["CALDERA_API_KEY"] != "parent-dir-secret-value" {
+		t.Fatalf("ReadPluginEnv baseline = %v err=%v", got, err)
+	}
+
+	// Parent dir with group/other bits must be rejected by ReadPluginEnv (same
+	// rule as the write path), and the error must not echo secret values.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadPluginEnv(home, "c2-caldera"); err == nil || !strings.Contains(err.Error(), "plugin env directory") || !strings.Contains(err.Error(), "insecure permissions") || !strings.Contains(err.Error(), "chmod 700") {
+		t.Fatalf("ReadPluginEnv with 0755 plugin-env dir error = %v", err)
+	} else if strings.Contains(err.Error(), "parent-dir-secret-value") {
+		t.Fatalf("parent dir permission error echoed a value: %v", err)
+	}
+	// The write path refuses the insecure parent too (no silent chmod fix).
+	if _, err := SetPluginEnvValues(home, "c2-caldera", map[string]string{"CALDERA_API_KEY": "new"}); err == nil || !strings.Contains(err.Error(), "insecure permissions") {
+		t.Fatalf("SetPluginEnvValues with 0755 plugin-env dir error = %v", err)
+	}
+	// Clear-all and Remove also refuse to operate through an insecure dir.
+	if err := ClearPluginEnvValues(home, "c2-caldera"); err == nil || !strings.Contains(err.Error(), "insecure permissions") {
+		t.Fatalf("ClearPluginEnvValues with 0755 plugin-env dir error = %v", err)
+	}
+	if err := RemovePluginEnv(home, "c2-caldera"); err == nil || !strings.Contains(err.Error(), "insecure permissions") {
+		t.Fatalf("RemovePluginEnv with 0755 plugin-env dir error = %v", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadPluginEnv(home, "c2-caldera"); err != nil {
+		t.Fatalf("ReadPluginEnv after chmod 700: %v", err)
+	}
+
+	// Parent dir is a symlink: rejected, even if target is 0700 and the file
+	// looks valid.
+	home2 := t.TempDir()
+	target := t.TempDir()
+	if err := os.Chmod(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "c2-caldera.env"), []byte("CALDERA_API_KEY=symlink-target-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home2, PluginEnvDirName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadPluginEnv(home2, "c2-caldera"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("ReadPluginEnv with symlinked plugin-env dir error = %v", err)
+	} else if strings.Contains(err.Error(), "symlink-target-secret") {
+		t.Fatalf("symlink parent error echoed a value: %v", err)
+	}
+	if _, err := SetPluginEnvValues(home2, "c2-caldera", map[string]string{"CALDERA_API_KEY": "new"}); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("SetPluginEnvValues with symlinked plugin-env dir error = %v", err)
+	}
+
+	// Parent path exists but is a regular file.
+	home3 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home3, PluginEnvDirName), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadPluginEnv(home3, "c2-caldera"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("ReadPluginEnv with file as plugin-env dir error = %v", err)
+	}
+
+	// Missing plugin-env dir is fine (nothing stored).
+	if got, err := ReadPluginEnv(t.TempDir(), "c2-caldera"); err != nil || len(got) != 0 {
+		t.Fatalf("ReadPluginEnv missing dir = %v err=%v, want empty+nil", got, err)
+	}
+}

@@ -76,15 +76,43 @@ func PluginEnvFile(home, id string) (string, error) {
 	return filepath.Join(PluginEnvDir(home), id+".env"), nil
 }
 
-// ReadPluginEnv parses <home>/plugin-env/<id>.env. A missing file returns an
-// empty map and nil error. The file must be a regular file (symlinks rejected)
-// with no group/other permission bits (0600 on Unix). Errors never include
-// secret values.
+// checkPluginEnvDir validates the operator plugin-env directory when it
+// exists: it must be a real directory (not a symlink) with no group/other
+// permission bits (0700 on Unix). A missing directory is fine. The same rule
+// applies to reading and writing.
+func checkPluginEnvDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("plugin env directory %s: %w", dir, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("plugin env directory %s is a symlink; refusing to store or load operator secrets", dir)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("plugin env directory %s is not a directory", dir)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("plugin env directory %s has insecure permissions %#o; run `chmod 700 %s` (must not be group/other accessible)", dir, info.Mode().Perm(), dir)
+	}
+	return nil
+}
+
+// ReadPluginEnv parses <home>/plugin-env/<id>.env. A missing file (or missing
+// plugin-env directory) returns an empty map and nil error. Both the
+// plugin-env directory and the file are Lstat-checked: must be real (not
+// symlinks) with no group/other permission bits (0700 dir / 0600 file on
+// Unix). Errors never include secret values.
 func ReadPluginEnv(home, id string) (map[string]string, error) {
 	out := map[string]string{}
 	path, err := PluginEnvFile(home, id)
 	if err != nil {
 		return nil, err
+	}
+	if derr := checkPluginEnvDir(filepath.Dir(path)); derr != nil {
+		return nil, derr
 	}
 	info, lerr := os.Lstat(path)
 	if lerr != nil {
@@ -167,14 +195,9 @@ func writePluginEnvAtomic(home, id string, values map[string]string) (string, er
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("prepare plugin env directory: %w", err)
 	}
-	if info, serr := os.Lstat(dir); serr != nil {
-		return "", fmt.Errorf("plugin env directory %s: %w", dir, serr)
-	} else if info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("plugin env directory %s is a symlink; refusing to store operator secrets", dir)
-	} else if !info.IsDir() {
-		return "", fmt.Errorf("plugin env directory %s is not a directory", dir)
+	if derr := checkPluginEnvDir(dir); derr != nil {
+		return "", derr
 	}
-	_ = os.Chmod(dir, 0o700)
 	if len(values) == 0 {
 		if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return "", fmt.Errorf("remove plugin env file: %w", rerr)
@@ -232,6 +255,9 @@ func ClearPluginEnvValues(home, id string, names ...string) error {
 		if err != nil {
 			return err
 		}
+		if derr := checkPluginEnvDir(filepath.Dir(path)); derr != nil {
+			return derr
+		}
 		if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			return fmt.Errorf("remove plugin env file: %w", rerr)
 		}
@@ -260,6 +286,9 @@ func RemovePluginEnv(home, id string) error {
 	path, err := PluginEnvFile(home, id)
 	if err != nil {
 		return err
+	}
+	if derr := checkPluginEnvDir(filepath.Dir(path)); derr != nil {
+		return derr
 	}
 	if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 		return fmt.Errorf("remove plugin env file: %w", rerr)

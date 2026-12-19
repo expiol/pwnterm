@@ -203,8 +203,8 @@ func UseInstalled(ctx context.Context, opts UseOptions) (UseResult, error) {
 
 	entry, gerr := opts.Store.Get(id)
 	if gerr != nil {
-		res.Catalog, res.CatalogAvailable = GetCatalogEntry(id)
-		if res.CatalogAvailable {
+		if c, ok := GetCatalogEntry(id); ok && !c.TestOnly {
+			res.Catalog, res.CatalogAvailable = c, true
 			return res, fmt.Errorf("plugin %s is not installed — run `%s` (or install a package with `pwnterm plugin use <dir|zip|.pwnterm-plugin>`)", id, catalogInstallHintForTask(id, res.TaskRef))
 		}
 		return res, fmt.Errorf("plugin %s is not installed — install it first with `pwnterm plugin use <dir|zip|.pwnterm-plugin>%s` or `pwnterm plugin install <dir|zip|url> --sha256 <hex>%s`", id, taskHint(res.TaskRef), taskHint(res.TaskRef))

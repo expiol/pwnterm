@@ -193,6 +193,13 @@ func TestEmbeddedDemoCatalog(t *testing.T) {
 	if got := CatalogInstallHint("not-bundled"); !strings.Contains(got, "plugin use") {
 		t.Errorf("CatalogInstallHint(not-bundled) = %q", got)
 	}
+	if got := CatalogInstallHint("c2-mock"); strings.Contains(got, "test-only") || strings.Contains(got, "c2-mock") {
+		t.Errorf("CatalogInstallHint(c2-mock) must not advertise the hidden test-only add: %q", got)
+	}
+	// Without --test-only, c2-mock looks like any unknown bundled id (no hint).
+	if _, err := EnsureAdd(testCtx(), AddOptions{Store: NewStore(t.TempDir()), ID: "c2-mock"}); err == nil || !strings.Contains(err.Error(), "unknown bundled plugin") || strings.Contains(err.Error(), "--test-only") {
+		t.Errorf("EnsureAdd(c2-mock without TestOnly) error = %v, want unknown bundled plugin without hidden-flag hint", err)
+	}
 }
 
 // TestDemoInstallVerifyIdempotentAndTaskValidation drives the one-step demo
@@ -531,10 +538,13 @@ func TestDemoReuseRefusesDifferentSameIDPackage(t *testing.T) {
 		if derr == nil {
 			t.Fatalf("EnsureAdd(dry=%v) accepted a different same-id package as the embedded demo", dry)
 		}
-		for _, want := range []string{"NOT the bundled first-party package", "bundled sha256", "plugin remove c2-mock", "plugin add --test-only c2-mock", "plugin use c2-mock"} {
+		for _, want := range []string{"NOT the bundled first-party package", "bundled sha256", "plugin remove c2-mock", "plugin use <dir|zip|.pwnterm-plugin>", "plugin use c2-mock"} {
 			if !strings.Contains(derr.Error(), want) {
 				t.Errorf("EnsureAdd(dry=%v) error missing %q: %v", dry, want, derr)
 			}
+		}
+		if strings.Contains(derr.Error(), "--test-only") || strings.Contains(derr.Error(), "plugin add c2-mock") {
+			t.Errorf("provenance error must not advertise the hidden test-only add path: %v", derr)
 		}
 		if res.InstalledNow || res.Reused || res.Entry.ID != "" {
 			t.Errorf("EnsureAdd(dry=%v) claimed reuse/install of a different package: %+v", dry, res)

@@ -372,10 +372,12 @@ func deriveCatalogRequirements(m *Manifest) []string {
 
 // CatalogInstallHint returns the operator command that installs or sets up
 // bundled plugin id (with placeholders). It is used in errors/doctor/next-step
-// hints so those never point at the removed demo flow.
+// hints so those never point at the removed demo flow. Hidden test-only
+// adapters never advertise their hidden add command: callers get the generic
+// local-package hint instead.
 func CatalogInstallHint(id string) string {
 	entry, ok := GetCatalogEntry(id)
-	if !ok {
+	if !ok || entry.TestOnly {
 		return "pwnterm plugin use <dir|zip|.pwnterm-plugin> --task <task-ref>"
 	}
 	return entry.Command
@@ -485,7 +487,10 @@ func EnsureAdd(ctx context.Context, opts AddOptions) (AddResult, error) {
 		return res, fmt.Errorf("bundled plugin %s needs real configuration and is not installed by `plugin add`: run `%s`", id, entryInfo.Command)
 	}
 	if entryInfo.TestOnly && !opts.TestOnly {
-		return res, fmt.Errorf("%s is a test-only internal reference adapter and is not a user plugin (hidden from the default catalog): use `pwnterm plugin add --test-only %s` only for development/testing", id, id)
+		// Hidden internal adapters are not advertised: without the explicit
+		// hidden --test-only flag they look like any unknown bundled id (no
+		// c2-mock / --test-only hint is printed).
+		return res, fmt.Errorf("unknown bundled plugin %q — run `pwnterm plugin catalog` to list the bundled first-party plugins", opts.ID)
 	}
 
 	// Task validation FIRST, before any install/enable/grant/key creation.

@@ -127,8 +127,15 @@ func TestSetupC2Caldera(t *testing.T) {
 	if res.Entry.SignerKeyID != res.KeyID || res.KeyPath == "" || res.KeyID == "" {
 		t.Fatalf("setup key info = path:%q id:%q entrySigner:%q", res.KeyPath, res.KeyID, res.Entry.SignerKeyID)
 	}
-	if !strings.Contains(res.Exports[0], "export CALDERA_API_KEY=<your Caldera API key>") {
-		t.Fatalf("exports = %v", res.Exports)
+	// Values were stored: no export steps for already-set vars.
+	if len(res.Exports) != 0 {
+		t.Fatalf("stored setup must not print export hints for stored values; exports = %v", res.Exports)
+	}
+	calTxt := FormatSetupResult(res)
+	for _, unwanted := range []string{"export CALDERA_API_KEY=", "export CALDERA_URL="} {
+		if strings.Contains(calTxt, unwanted) {
+			t.Errorf("stored setup output contains export hint %q:\n%s", unwanted, calTxt)
+		}
 	}
 	if len(res.Warnings) != 0 {
 		t.Fatalf("warnings after storing key = %v", res.Warnings)
@@ -315,10 +322,17 @@ func TestSetupC2Sliver(t *testing.T) {
 		t.Fatalf("stored sliver env = %v err=%v", stored, rerr)
 	}
 	txt := FormatSetupResult(res)
-	for _, want := range []string{"export SLIVER_CONFIG='" + cfgPath + "'", "export SLIVER_BRIDGE_URL='http://127.0.0.1:8080'", "export SLIVER_BRIDGE_TOKEN=<optional bearer token>", "pwnterm plugin doctor c2-sliver --task " + task.IssueKey} {
-		if !strings.Contains(txt, want) {
-			t.Errorf("sliver setup text missing %q:\n%s", want, txt)
+	// Config path, bridge URL and token were stored: no export hints for them.
+	for _, unwanted := range []string{"export SLIVER_CONFIG=", "export SLIVER_BRIDGE_URL=", "export SLIVER_BRIDGE_TOKEN="} {
+		if strings.Contains(txt, unwanted) {
+			t.Errorf("stored sliver setup contains export hint %q:\n%s", unwanted, txt)
 		}
+	}
+	if len(res.Exports) != 0 {
+		t.Fatalf("stored sliver setup exports = %v, want none", res.Exports)
+	}
+	if !strings.Contains(txt, "pwnterm plugin doctor c2-sliver --task "+task.IssueKey) {
+		t.Errorf("sliver setup text missing doctor command:\n%s", txt)
 	}
 	if strings.Contains(txt, token) || strings.Contains(txt, "cfg-token-secret") {
 		t.Fatalf("sliver setup text leaked a secret:\n%s", txt)
@@ -391,4 +405,236 @@ func TestSetupC2Sliver(t *testing.T) {
 
 func setupSliverCFGJSON(operator string) string {
 	return `{"operator":"` + operator + `","lhost":"127.0.0.1","lport":31337,"token":"cfg-token-secret","ca_certificate":"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----","certificate":"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"}`
+}
+
+func TestResolveSliverConfigPathAndRelativeSetup(t *testing.T) {
+	opHome := t.TempDir()
+	t.Setenv("HOME", opHome)
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "operator.cfg")
+	if err := os.WriteFile(cfgPath, []byte(setupSliverCFGJSON("pwnterm-operator")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tildeCfg := filepath.Join(opHome, "operator.cfg")
+	if err := os.WriteFile(tildeCfg, []byte(setupSliverCFGJSON("pwnterm-operator")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cfgDir)
+
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"operator.cfg", cfgPath},
+		{"./operator.cfg", cfgPath},
+		{"../" + filepath.Base(cfgDir) + "/operator.cfg", cfgPath},
+		{cfgPath, cfgPath},
+		{tildeCfg, tildeCfg},
+		{"~/operator.cfg", tildeCfg},
+		{"  ~/operator.cfg  ", tildeCfg},
+	} {
+		got, err := ResolveSliverConfigPath(tc.in)
+		if err != nil {
+			t.Errorf("ResolveSliverConfigPath(%q): %v", tc.in, err)
+			continue
+		}
+		if got != tc.want || !filepath.IsAbs(got) {
+			t.Errorf("ResolveSliverConfigPath(%q) = %q, want absolute %q", tc.in, got, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "   "} {
+		if _, err := ResolveSliverConfigPath(bad); err == nil {
+			t.Errorf("ResolveSliverConfigPath(%q) accepted an empty path", bad)
+		}
+	}
+
+	// Setup stores the ABSOLUTE resolved SLIVER_CONFIG even when given a
+	// relative path: the adapter launches with a private cwd, so a relative
+	// stored value would cause ENOENT.
+	home := t.TempDir()
+	store := NewStore(home)
+	ps, task := newPlatformTask(t, home, "relative sliver cfg")
+	res, err := SetupC2Sliver(testCtx(), SetupC2Options{
+		Store: store, Platform: ps,
+		ConfigPath: "operator.cfg", BridgeURL: "http://127.0.0.1:8080",
+		TaskRef: task.IssueKey, BridgeToken: "tok",
+		Env: func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("SetupC2Sliver relative path: %v", err)
+	}
+	if res.ConfigPath != cfgPath || !filepath.IsAbs(res.ConfigPath) {
+		t.Fatalf("res.ConfigPath = %q, want absolute %q", res.ConfigPath, cfgPath)
+	}
+	stored, rerr := ReadPluginEnv(home, "c2-sliver")
+	if rerr != nil || stored["SLIVER_CONFIG"] != cfgPath {
+		t.Fatalf("stored SLIVER_CONFIG = %q (err=%v), want absolute %q", stored["SLIVER_CONFIG"], rerr, cfgPath)
+	}
+	man, merr := store.InstalledManifest("c2-sliver")
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	if len(man.Permissions.Network) != 1 || man.Permissions.Network[0] != "127.0.0.1:8080" {
+		t.Fatalf("permissions.network = %v", man.Permissions.Network)
+	}
+
+	// ~/ path works too: stored value is the expanded absolute path.
+	home2 := t.TempDir()
+	store2 := NewStore(home2)
+	ps2, task2 := newPlatformTask(t, home2, "tilde sliver cfg")
+	res2, err := SetupC2Sliver(testCtx(), SetupC2Options{
+		Store: store2, Platform: ps2,
+		ConfigPath: "~/operator.cfg", BridgeURL: "http://127.0.0.1:8080",
+		TaskRef: task2.IssueKey,
+		Env:     func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("SetupC2Sliver ~/ path: %v", err)
+	}
+	if res2.ConfigPath != tildeCfg {
+		t.Fatalf("res2.ConfigPath = %q, want %q", res2.ConfigPath, tildeCfg)
+	}
+	stored2, rerr := ReadPluginEnv(home2, "c2-sliver")
+	if rerr != nil || stored2["SLIVER_CONFIG"] != tildeCfg {
+		t.Fatalf("stored SLIVER_CONFIG = %q (err=%v), want %q", stored2["SLIVER_CONFIG"], rerr, tildeCfg)
+	}
+}
+
+func TestSetupNoStoreExistingEnvFileWarns(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	ps, task := newPlatformTask(t, home, "no-store existing env")
+	ctx := testCtx()
+	emptyEnv := func(string) string { return "" }
+	const key = "existing-caldera-key-123"
+
+	// First setup stores the env file.
+	first, err := SetupC2Caldera(ctx, SetupC2Options{Store: store, Platform: ps, URL: "http://127.0.0.1:8888", TaskRef: task.IssueKey, APIKey: key, Env: emptyEnv})
+	if err != nil {
+		t.Fatalf("initial setup: %v", err)
+	}
+	envFile, _ := PluginEnvFile(home, "c2-caldera")
+	if first.EnvFile != envFile || len(first.ExistingEnvFile) != 0 {
+		t.Fatalf("first setup env fields = file:%q existing:%q", first.EnvFile, first.ExistingEnvFile)
+	}
+	if _, serr := os.Stat(envFile); serr != nil {
+		t.Fatalf("env file missing after first setup: %v", serr)
+	}
+
+	// --no-store with an existing env file: warn explicitly, keep the file,
+	// do not claim "nothing was stored".
+	second, err := SetupC2Caldera(ctx, SetupC2Options{Store: store, Platform: ps, URL: "http://127.0.0.1:8888", TaskRef: task.IssueKey, NoStore: true, Env: emptyEnv})
+	if err != nil {
+		t.Fatalf("--no-store setup: %v", err)
+	}
+	if !second.NoStore || second.ExistingEnvFile != envFile {
+		t.Fatalf("no-store result = noStore:%v existing:%q, want existing %q", second.NoStore, second.ExistingEnvFile, envFile)
+	}
+	warnText := strings.Join(second.Warnings, "\n")
+	for _, want := range []string{"existing stored env file " + envFile + " remains untouched", "--no-store does not remove it", "pwnterm plugin secret clear c2-caldera"} {
+		if !strings.Contains(warnText, want) {
+			t.Errorf("no-store warnings missing %q:\n%s", want, warnText)
+		}
+	}
+	txt := FormatSetupResult(second)
+	for _, want := range []string{"existing stored env file " + envFile + " remains", "pwnterm plugin secret clear c2-caldera", "export CALDERA_API_KEY=<your Caldera API key>", "export CALDERA_URL='http://127.0.0.1:8888'"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("no-store-with-existing output missing %q:\n%s", want, txt)
+		}
+	}
+	if strings.Contains(txt, "nothing was stored") {
+		t.Fatalf("no-store-with-existing output falsely claims nothing is stored:\n%s", txt)
+	}
+	// The old stored env file is left intact (not removed implicitly).
+	if stored, rerr := ReadPluginEnv(home, "c2-caldera"); rerr != nil || stored["CALDERA_API_KEY"] != key {
+		t.Fatalf("--no-store modified/removed the existing env file: %v err=%v", stored, rerr)
+	}
+
+	// Dry-run --no-store also warns that the existing file would remain.
+	dry, err := SetupC2Caldera(ctx, SetupC2Options{Store: store, Platform: ps, URL: "http://127.0.0.1:8888", TaskRef: task.IssueKey, DryRun: true, NoStore: true, Env: emptyEnv})
+	if err != nil {
+		t.Fatalf("dry-run no-store: %v", err)
+	}
+	if dry.ExistingEnvFile != envFile {
+		t.Fatalf("dry-run ExistingEnvFile = %q, want %q", dry.ExistingEnvFile, envFile)
+	}
+	if !strings.Contains(strings.Join(dry.Warnings, "\n"), "existing stored env file") {
+		t.Fatalf("dry-run warnings = %v, want existing env file warning", dry.Warnings)
+	}
+	if !strings.Contains(strings.Join(dry.Plan, "\n"), "existing stored env file") {
+		t.Fatalf("dry-run plan = %v, want existing env file note", dry.Plan)
+	}
+
+	// A fresh home with --no-store has no existing file and may say nothing
+	// was stored.
+	home2 := t.TempDir()
+	store2 := NewStore(home2)
+	ps2, task2 := newPlatformTask(t, home2, "no-store fresh")
+	fresh, err := SetupC2Caldera(ctx, SetupC2Options{Store: store2, Platform: ps2, URL: "http://127.0.0.1:8888", TaskRef: task2.IssueKey, NoStore: true, Env: emptyEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.ExistingEnvFile != "" {
+		t.Fatalf("fresh --no-store ExistingEnvFile = %q, want empty", fresh.ExistingEnvFile)
+	}
+	freshTxt := FormatSetupResult(fresh)
+	if !strings.Contains(freshTxt, "--no-store: nothing was stored") {
+		t.Fatalf("fresh --no-store output should say nothing was stored:\n%s", freshTxt)
+	}
+	for _, w := range fresh.Warnings {
+		if strings.Contains(w, "existing stored env file") {
+			t.Fatalf("fresh --no-store unexpectedly warns about an existing env file: %v", fresh.Warnings)
+		}
+	}
+}
+
+func TestSetupExportsOnlyMissingOrNoStore(t *testing.T) {
+	// Caldera in store mode without an API key: CALDERA_URL is stored (no
+	// export), only the missing API key gets an export placeholder.
+	home := t.TempDir()
+	store := NewStore(home)
+	ps, task := newPlatformTask(t, home, "exports missing caldera key")
+	res, err := SetupC2Caldera(testCtx(), SetupC2Options{Store: store, Platform: ps, URL: "http://127.0.0.1:8888", TaskRef: task.IssueKey, Env: func(string) string { return "" }})
+	if err != nil {
+		t.Fatalf("SetupC2Caldera without key: %v", err)
+	}
+	if got := strings.Join(res.StoredVars, ","); got != "CALDERA_URL" {
+		t.Fatalf("stored vars = %q, want CALDERA_URL", got)
+	}
+	if len(res.Exports) != 1 || res.Exports[0] != "export CALDERA_API_KEY=<your Caldera API key>" {
+		t.Fatalf("exports = %v, want only the missing CALDERA_API_KEY export", res.Exports)
+	}
+	txt := FormatSetupResult(res)
+	if strings.Contains(txt, "export CALDERA_URL=") {
+		t.Fatalf("stored CALDERA_URL still has an export hint:\n%s", txt)
+	}
+	if !strings.Contains(txt, "export CALDERA_API_KEY=<your Caldera API key>") {
+		t.Fatalf("missing CALDERA_API_KEY export hint absent:\n%s", txt)
+	}
+
+	// Sliver in store mode without a token: config + bridge URL are stored (no
+	// export); only the still-missing optional token gets an export hint.
+	home2 := t.TempDir()
+	store2 := NewStore(home2)
+	ps2, task2 := newPlatformTask(t, home2, "exports missing sliver token")
+	cfgPath := filepath.Join(t.TempDir(), "operator.cfg")
+	if err := os.WriteFile(cfgPath, []byte(setupSliverCFGJSON("pwnterm-operator")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sl, err := SetupC2Sliver(testCtx(), SetupC2Options{Store: store2, Platform: ps2, ConfigPath: cfgPath, BridgeURL: "http://127.0.0.1:8080", TaskRef: task2.IssueKey, Env: func(string) string { return "" }})
+	if err != nil {
+		t.Fatalf("SetupC2Sliver without token: %v", err)
+	}
+	if len(sl.Exports) != 1 || sl.Exports[0] != "export SLIVER_BRIDGE_TOKEN=<optional bearer token>" {
+		t.Fatalf("sliver exports = %v, want only the missing optional token export", sl.Exports)
+	}
+	slTxt := FormatSetupResult(sl)
+	for _, unwanted := range []string{"export SLIVER_CONFIG=", "export SLIVER_BRIDGE_URL="} {
+		if strings.Contains(slTxt, unwanted) {
+			t.Errorf("stored sliver value still has an export hint %q:\n%s", unwanted, slTxt)
+		}
+	}
+	if !strings.Contains(slTxt, "export SLIVER_BRIDGE_TOKEN=<optional bearer token>") {
+		t.Errorf("missing sliver token export hint absent:\n%s", slTxt)
+	}
 }

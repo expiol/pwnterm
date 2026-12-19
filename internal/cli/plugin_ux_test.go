@@ -53,14 +53,17 @@ func TestSlashPluginCatalogAndAddWithoutTask(t *testing.T) {
 		"requirements:", "state: not installed", "/plugin setup c2-caldera --url", "/plugin setup c2-sliver --config",
 		"/plugin add mcp-cve-kb --task <task-ref>", "/plugin add playbook-authz-review", "/plugin add report-executive-brief",
 		"Your own plugin:", "/plugin use <bundle.pwnterm-plugin|dir|zip>", "plugin keygen / sign / pack",
-		"Internal test-only adapters are hidden",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("/plugin catalog missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "c2-mock") {
-		t.Errorf("/plugin catalog advertises the test-only c2-mock:\n%s", out)
+	// Default catalog must not advertise test-only integration at all (no
+	// c2-mock, no --include-test/--test-only hint).
+	for _, leak := range []string{"c2-mock", "test-only", "include-test", "--test-only"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("/plugin catalog leaks %q:\n%s", leak, out)
+		}
 	}
 	uxNoDemo(t, out)
 	// Hidden alias /plugin examples still works but carries no demo wording.
@@ -137,10 +140,16 @@ func TestSlashPluginCatalogAndAddWithoutTask(t *testing.T) {
 		t.Fatalf("/plugin add --dry-run wrote plugin-lock.json: %v", err)
 	}
 
-	// c2-mock without --test-only: test-only refused, hidden from users.
+	// c2-mock without the hidden --test-only flag: indistinguishable from an
+	// unknown bundled id (no c2-mock/--test-only hint is printed).
 	out, _, _ = app.handleSlash("/plugin add c2-mock")
-	if !strings.Contains(out, "test-only internal reference adapter") || !strings.Contains(out, "--test-only c2-mock") {
+	if !strings.Contains(out, "unknown bundled plugin") {
 		t.Fatalf("/plugin add c2-mock without --test-only = %q", out)
+	}
+	for _, leak := range []string{"--test-only", "test-only", "plugin add --test-only"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("/plugin add c2-mock without flag leaks %q: %q", leak, out)
+		}
 	}
 	uxNoDemo(t, out)
 	if _, err := app.PluginStore().Get("c2-mock"); err == nil {
@@ -348,6 +357,11 @@ func TestSlashPluginCatalogAndAddWithoutTask(t *testing.T) {
 	uxNoDemo(t, out)
 	if strings.Contains(out, "/plugin examples") || strings.Contains(out, "/plugin demo") {
 		t.Errorf("/plugin help still advertises examples/demo:\n%s", out)
+	}
+	for _, leak := range []string{"c2-mock", "test-only", "include-test", "--test-only"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("/plugin help leaks hidden test-only integration %q:\n%s", leak, out)
+		}
 	}
 }
 
@@ -980,6 +994,24 @@ func TestSlashPluginSetupAndSecretStore(t *testing.T) {
 	}
 	if envData, _ := os.ReadFile(envFile); !strings.Contains(string(envData), envSecret) {
 		t.Fatal("--api-key-env value was not stored")
+	}
+
+	// --no-store with an existing stored env file: warn that the old file
+	// remains and keep it; do not claim nothing is stored.
+	out, _, _ = app.handleSlash("/plugin setup c2-caldera --url http://127.0.0.1:8888 --task " + ref + " --no-store")
+	for _, want := range []string{"existing stored env file", "remains untouched", "--no-store does not remove it", "plugin secret clear c2-caldera", "no new values were stored"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("/plugin setup --no-store with existing env missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "nothing was stored") {
+		t.Fatalf("/plugin setup --no-store with existing env falsely claims nothing is stored:\n%s", out)
+	}
+	if _, serr := os.Stat(envFile); serr != nil {
+		t.Fatalf("--no-store removed the existing env file: %v", serr)
+	}
+	if data, _ := os.ReadFile(envFile); !strings.Contains(string(data), envSecret) {
+		t.Fatal("--no-store changed the existing stored env file")
 	}
 
 	// Different configuration while installed with another URL is refused.

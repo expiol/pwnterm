@@ -84,8 +84,7 @@ command to add or set up each one.
   report-executive-brief   example report    -> pwnterm plugin add <id> --task <ref>
 
 Bring your own plugin: pwnterm plugin use <bundle|dir|zip> --task <ref> (build
-with plugin keygen/sign/pack). Core PwnTerm tools work without any plugin.
-The internal c2-mock test adapter is hidden; --include-test lists it.`,
+with plugin keygen/sign/pack). Core PwnTerm tools work without any plugin.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runPluginCatalog(pluginCatalogIncludeTest)
@@ -122,8 +121,7 @@ existing install is verified/re-enabled and granted, never replaced. A bad
 
 c2-caldera / c2-sliver are real integrations that need your endpoint/config:
 use pwnterm plugin setup c2-caldera ... / pwnterm plugin setup c2-sliver ...
-instead. c2-mock is an internal test-only adapter (hidden; --test-only).
-No --yes flag exists.`,
+instead. No --yes flag exists.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
@@ -467,16 +465,19 @@ Exits non-zero when not usable/ready; --json emits the machine-readable report.`
 }
 
 func initPluginUXCmd() {
-	pluginCatalogCmd.Flags().BoolVar(&pluginCatalogIncludeTest, "include-test", false, "include the internal test-only adapter (c2-mock; not a user plugin)")
+	pluginCatalogCmd.Flags().BoolVar(&pluginCatalogIncludeTest, "include-test", false, "include hidden internal test-only adapters (development/testing only)")
 	pluginCatalogCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
-	pluginExamplesAliasCmd.Flags().BoolVar(&pluginCatalogIncludeTest, "include-test", false, "include the internal test-only adapter (c2-mock)")
+	_ = pluginCatalogCmd.Flags().MarkHidden("include-test")
+	pluginExamplesAliasCmd.Flags().BoolVar(&pluginCatalogIncludeTest, "include-test", false, "include hidden internal test-only adapters (development/testing only)")
 	pluginExamplesAliasCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
+	_ = pluginExamplesAliasCmd.Flags().MarkHidden("include-test")
 
 	for _, c := range []*cobra.Command{pluginAddCmd, pluginDemoAliasCmd} {
 		c.Flags().StringVar(&pluginAddTask, "task", "", "task reference (PWN-N or task id) to allow the plugin for")
 		c.Flags().BoolVar(&pluginAddDryRun, "dry-run", false, "print the plan without installing/enabling/granting")
 		c.Flags().StringVar(&pluginAddKey, "key", "", "operator signing key name under <home>/plugin-keys or a key file path (default: auto-created \"default\")")
-		c.Flags().BoolVar(&pluginAddTestOnly, "test-only", false, "allow adding a hidden test-only internal adapter (c2-mock); not a user plugin")
+		c.Flags().BoolVar(&pluginAddTestOnly, "test-only", false, "allow adding a hidden internal test-only adapter (development/testing only)")
+		_ = c.Flags().MarkHidden("test-only")
 	}
 
 	pluginSetupCmd.Flags().StringVar(&pluginSetupURL, "url", "", "Caldera URL (c2-caldera): https for non-loopback, loopback http allowed")
@@ -586,9 +587,7 @@ func runPluginCatalog(includeTest bool) error {
 	fmt.Println("    pwnterm plugin keygen / sign / pack    (local operator key, detached signature, single-file bundle)")
 	fmt.Println()
 	if includeTest {
-		fmt.Println("Test-only internal adapters are listed above; c2-mock is not a user plugin.")
-	} else {
-		fmt.Println("Internal test-only adapters are hidden; run `pwnterm plugin catalog --include-test` to list them.")
+		fmt.Println("Test-only internal adapters are listed above; they are not user plugins.")
 	}
 	fmt.Println("Next: `pwnterm plugin setup c2-caldera --url <https-url> --task <task-ref>` or `pwnterm plugin add mcp-cve-kb --task <task-ref>`")
 	return nil
@@ -840,6 +839,11 @@ func runPluginSetup(cmd *cobra.Command, sub string) error {
 		if bridge == "" {
 			return fmt.Errorf("--bridge-url <https URL of the operator HTTP/JSON bridge> is required (you are prompted for it in a terminal)")
 		}
+		absCfg, aerr := plugin.ResolveSliverConfigPath(cfg)
+		if aerr != nil {
+			return aerr
+		}
+		cfg = absCfg
 		if err := plugin.ValidateSliverConfigFile(cfg); err != nil {
 			return err
 		}
@@ -974,7 +978,13 @@ func runPluginSecretSet(id, name string) error {
 	name = strings.TrimSpace(name)
 	manifest, err := store.InstalledManifest(id)
 	if err != nil {
+		if strings.Contains(err.Error(), "permissions.secrets") {
+			return err
+		}
 		return fmt.Errorf("plugin %s is not installed — add/setup/use it first: %w", id, err)
+	}
+	if serr := plugin.ValidateSecretSupport(manifest); serr != nil {
+		return serr
 	}
 	if err := plugin.ValidatePluginEnvName(name); err != nil {
 		return err
@@ -1052,7 +1062,13 @@ func runPluginSecretList(id string) error {
 	id = plugin.NormalizePluginID(id)
 	manifest, err := store.InstalledManifest(id)
 	if err != nil {
+		if strings.Contains(err.Error(), "permissions.secrets") {
+			return err
+		}
 		return fmt.Errorf("plugin %s is not installed — add/setup/use it first: %w", id, err)
+	}
+	if serr := plugin.ValidateSecretSupport(manifest); serr != nil {
+		return serr
 	}
 	names := manifest.SecretEnvNames()
 	states, err := plugin.PluginSecretStates(store.Layout().Home, id, names, os.LookupEnv)

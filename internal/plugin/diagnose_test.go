@@ -162,13 +162,27 @@ func TestDoctorNotInstalledDemoHint(t *testing.T) {
 	if !strings.Contains(repSetup.NextCommand, "pwnterm plugin setup c2-caldera --url") || !strings.Contains(repSetup.NextCommand, "--task PWN-7") {
 		t.Fatalf("c2-caldera NextCommand = %q, want plugin setup hint", repSetup.NextCommand)
 	}
-	// c2-mock is test-only: the hint uses the explicit --test-only add.
+	// c2-mock is hidden/test-only: doctor must not advertise the hidden add
+	// command or --test-only flag; the not-installed id gets generic guidance.
 	repMock, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "c2-mock"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(repMock.NextCommand, "pwnterm plugin add --test-only c2-mock") {
-		t.Fatalf("c2-mock NextCommand = %q, want --test-only add hint", repMock.NextCommand)
+	if strings.Contains(repMock.NextCommand, "--test-only") || strings.Contains(repMock.NextCommand, "plugin add") || strings.Contains(repMock.NextCommand, "plugin setup") {
+		t.Fatalf("c2-mock NextCommand advertises hidden test-only add/setup: %q", repMock.NextCommand)
+	}
+	if repMock.NextCommand != "pwnterm plugin use <dir|zip|.pwnterm-plugin>" {
+		t.Fatalf("c2-mock NextCommand = %q, want generic local-package hint", repMock.NextCommand)
+	}
+	if repMock.Bundled {
+		t.Fatalf("c2-mock uninstalled doctor marks it as a bundled catalog entry: %+v", repMock)
+	}
+	if mockInstalled := requireCheck(t, repMock, "installed", false); strings.Contains(mockInstalled.Detail, "bundled first-party") {
+		t.Fatalf("c2-mock not-installed detail advertises bundled plugin: %+v", mockInstalled)
+	}
+	mockText := FormatDoctor(repMock)
+	if strings.Contains(mockText, "--test-only") || strings.Contains(mockText, "plugin add --test-only") {
+		t.Fatalf("c2-mock doctor text advertises hidden test-only add:\n%s", mockText)
 	}
 	// A non-demo id points at plugin use instead.
 	repOther, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "my-custom"})
@@ -827,5 +841,105 @@ func TestDoctorC2NonLoopbackHTTPSAndRedaction(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("mock report has %d c2-network checks, want exactly 1: %v", n, checkNames(mockRep))
+	}
+}
+
+// TestDoctorLegacyHTTPMCPWithSecretsIsNotGreen: http-mcp has no env/header
+// injection. New manifests declaring permissions.secrets are rejected at
+// validation; an already-installed legacy manifest with env refs (constructed
+// by tampering here) must not make doctor report a false green for
+// set/stored values that are never delivered.
+func TestDoctorLegacyHTTPMCPWithSecretsIsNotGreen(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	ps, task := newPlatformTask(t, home, "legacy http-mcp secrets")
+	ctx := testCtx()
+	emptyEnv := func(string) string { return "" }
+
+	m := execManifest("legacy-http-mcp", KindHTTPMCP, Entrypoint{Type: EntrypointHTTP, URL: "https://mcp.example.test/mcp"})
+	m.Permissions = &Permissions{Network: []string{"mcp.example.test:443"}}
+	dir, digest, manifestBytes := stagePackage(t, m, execFiles())
+	pub, priv, kerr := GenerateSigningKey()
+	if kerr != nil {
+		t.Fatal(kerr)
+	}
+	if _, ierr := store.Install(ctx, InstallOptions{
+		Source: dir, SHA256: digest,
+		Signature:   SignManifestEd25519(priv, manifestBytes),
+		TrustedKeys: []TrustedKey{TrustedKeyFromEd25519(pub)},
+	}); ierr != nil {
+		t.Fatalf("install valid http-mcp: %v", ierr)
+	}
+	if _, serr := store.SetEnabled("legacy-http-mcp", true); serr != nil {
+		t.Fatal(serr)
+	}
+	if _, gerr := GrantPluginForTask(ctx, ps, store, "legacy-http-mcp", task.IssueKey); gerr != nil {
+		t.Fatal(gerr)
+	}
+	// Sanity: a valid http-mcp without secrets is usable (no environment check).
+	rep, derr := Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "legacy-http-mcp", TaskRef: task.IssueKey, Env: emptyEnv})
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	if !rep.Usable {
+		t.Fatalf("valid http-mcp without secrets not usable:\n%s", FormatDoctor(rep))
+	}
+
+	// Legacy/tampered manifest: add an env: secret ref without updating the
+	// lockfile (current validation would reject this at install time).
+	pkgDir, _ := store.PackageDir("legacy-http-mcp", "1.0.0")
+	mp := filepath.Join(pkgDir, ManifestFileName)
+	raw, rerr := os.ReadFile(mp)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	var mm Manifest
+	if uerr := json.Unmarshal(raw, &mm); uerr != nil {
+		t.Fatal(uerr)
+	}
+	mm.Permissions.Secrets = []string{"env:API_TOKEN"}
+	newRaw, jerr := json.MarshalIndent(&mm, "", "  ")
+	if jerr != nil {
+		t.Fatal(jerr)
+	}
+	if werr := os.WriteFile(mp, newRaw, 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	// A secret value exists in the operator store and in the process env, and
+	// the plugin is authorized; none of that may make the plugin look green.
+	if _, serr := SetPluginEnvValues(home, "legacy-http-mcp", map[string]string{"API_TOKEN": "legacy-http-secret-value"}); serr != nil {
+		t.Fatal(serr)
+	}
+	envWithToken := func(name string) string {
+		if name == "API_TOKEN" {
+			return "env-http-secret-value"
+		}
+		return ""
+	}
+	rep, derr = Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "legacy-http-mcp", TaskRef: task.IssueKey, Env: envWithToken})
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	if rep.Usable || rep.Ready {
+		t.Fatalf("legacy http-mcp with permissions.secrets reported usable/ready:\n%s", FormatDoctor(rep))
+	}
+	envCheck := requireCheck(t, rep, "environment", false)
+	for _, want := range []string{"http-mcp", "permissions.secrets", "NOT used"} {
+		if !strings.Contains(envCheck.Detail, want) {
+			t.Errorf("environment check missing %q: %+v", want, envCheck)
+		}
+	}
+	if !strings.Contains(envCheck.Next, "plugin remove legacy-http-mcp") {
+		t.Errorf("environment next = %q, want plugin remove guidance", envCheck.Next)
+	}
+	txt := FormatDoctor(rep)
+	for _, bad := range []string{"Result: USABLE", "set (stored, hidden)", "set (env)", "legacy-http-secret-value", "env-http-secret-value"} {
+		if strings.Contains(txt, bad) {
+			t.Errorf("legacy http-mcp doctor must not contain %q:\n%s", bad, txt)
+		}
+	}
+	// The validation error is clear and value-free for secret set/list too.
+	if _, merr := store.InstalledManifest("legacy-http-mcp"); merr == nil || !strings.Contains(merr.Error(), "http-mcp") || !strings.Contains(merr.Error(), "permissions.secrets") {
+		t.Fatalf("InstalledManifest(legacy http-mcp with secrets) = %v, want clear validation error", merr)
 	}
 }

@@ -119,6 +119,35 @@ func ValidateSetupURL(raw string) (SetupEndpoint, error) {
 	}, nil
 }
 
+// ResolveSliverConfigPath expands a leading "~/" (or bare "~") to the
+// operator's OS home directory and forces an absolute, cleaned path. Adapters
+// are launched with a private working directory and HOME, so a relative or
+// tilde SLIVER_CONFIG would otherwise fail with ENOENT at adapter launch. The
+// path is resolved against the caller's cwd at setup time and that absolute
+// path is what gets validated and stored.
+func ResolveSliverConfigPath(path string) (string, error) {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return "", fmt.Errorf("sliver operator config path is empty")
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		home, herr := os.UserHomeDir()
+		if herr != nil || strings.TrimSpace(home) == "" {
+			return "", fmt.Errorf("cannot resolve ~ in the Sliver operator config path: operator home directory is unavailable")
+		}
+		if p == "~" {
+			p = home
+		} else {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	abs, aerr := filepath.Abs(p)
+	if aerr != nil {
+		return "", fmt.Errorf("resolve Sliver operator config path: %w", aerr)
+	}
+	return abs, nil
+}
+
 // ValidateSliverConfigFile reads and structurally validates a Sliver operator
 // .cfg JSON (lhost/lport + PEM certificate/key material) with the same rules
 // the c2-sliver adapter and doctor use. Errors never echo the path or content
@@ -216,6 +245,10 @@ type SetupResult struct {
 	EnvFile           string       `json:"envFile,omitempty"`
 	StoredVars        []string     `json:"storedVars,omitempty"`
 	NoStore           bool         `json:"noStore,omitempty"`
+	// ExistingEnvFile is the pre-existing <id>.env path that --no-store left
+	// untouched (it is never removed implicitly; warn instead of claiming
+	// nothing is stored).
+	ExistingEnvFile string `json:"existingEnvFile,omitempty"`
 }
 
 type setupSpec struct {
@@ -265,6 +298,14 @@ func SetupC2Sliver(ctx context.Context, opts SetupC2Options) (SetupResult, error
 	if cfg == "" {
 		return SetupResult{}, fmt.Errorf("c2-sliver requires --config <path to the Sliver operator .cfg JSON>")
 	}
+	// Adapters launch with a private cwd/HOME: resolve relative and ~/ paths
+	// to an absolute path at setup time, validate that file, and store that
+	// absolute path as SLIVER_CONFIG.
+	absCfg, aerr := ResolveSliverConfigPath(cfg)
+	if aerr != nil {
+		return SetupResult{}, aerr
+	}
+	cfg = absCfg
 	if err := ValidateSliverConfigFile(cfg); err != nil {
 		return SetupResult{}, err
 	}
@@ -408,6 +449,10 @@ func runSetup(ctx context.Context, opts SetupC2Options, spec *setupSpec) (SetupR
 	envFile, _ := PluginEnvFile(home, spec.id)
 	if !opts.NoStore {
 		res.EnvFile = envFile
+	} else {
+		// --no-store never removes an existing stored env file: record it so
+		// output/warnings do not claim that nothing is stored.
+		res.ExistingEnvFile = existingPluginEnvFile(home, spec.id)
 	}
 
 	existing, gerr := opts.Store.Get(spec.id)
@@ -472,12 +517,16 @@ func runSetup(ctx context.Context, opts SetupC2Options, spec *setupSpec) (SetupR
 			}
 		}
 		if opts.NoStore {
-			res.Plan = append(res.Plan, "would NOT store any secrets (--no-store); export hints below")
+			plan := "would NOT store any secrets (--no-store); export hints below"
+			if res.ExistingEnvFile != "" {
+				plan = "would NOT store any new secrets (--no-store); the existing stored env file " + res.ExistingEnvFile + " would remain in use — clear it with `pwnterm plugin secret clear " + spec.id + "` to stop using stored values"
+			}
+			res.Plan = append(res.Plan, plan)
 		} else {
 			res.Plan = append(res.Plan, fmt.Sprintf("would store env values %v in %s (0600; values never shown)", sortedStringKeys(spec.storeValues), envFile))
 		}
 		res.Warnings = setupWarnings(spec, opts, envFn, home, res.StoredVars)
-		res.Exports = setupExports(spec, opts, envFile)
+		res.Exports = setupExports(spec, opts, envFn, home)
 		if res.TaskRef == "" {
 			res.NextCommand = fmt.Sprintf("pwnterm plugin use %s --task <task-ref>", spec.id)
 		}
@@ -578,7 +627,7 @@ func runSetup(ctx context.Context, opts SetupC2Options, spec *setupSpec) (SetupR
 	}
 
 	res.Warnings = setupWarnings(spec, opts, envFn, home, res.StoredVars)
-	res.Exports = setupExports(spec, opts, envFile)
+	res.Exports = setupExports(spec, opts, envFn, home)
 	if res.TaskRef == "" {
 		res.NextCommand = fmt.Sprintf("pwnterm plugin use %s --task <task-ref>", spec.id)
 	}
@@ -603,6 +652,11 @@ func sortedStringKeys(m map[string]string) []string {
 // result reflects what the adapter will actually see.
 func setupWarnings(spec *setupSpec, opts SetupC2Options, env func(string) string, home string, storedVars []string) []string {
 	var warnings []string
+	if opts.NoStore {
+		if existing := existingPluginEnvFile(home, spec.id); existing != "" {
+			warnings = append(warnings, "an existing stored env file "+existing+" remains untouched (--no-store does not remove it): its values may still be used — remove it with `pwnterm plugin secret clear "+spec.id+"`")
+		}
+	}
 	lookup := envLookupFrom(env)
 	switch spec.id {
 	case C2CalderaID:
@@ -648,24 +702,71 @@ func setupWarnings(spec *setupSpec, opts SetupC2Options, env func(string) string
 	return warnings
 }
 
-// setupExports builds the operator export hints. Secret values are always
+// setupExports builds operator export hints. Export steps are printed only for
+// --no-store (nothing is persisted) or for variables that remain missing after
+// this setup (not in the process env and not stored in the plugin-env file).
+// Already-stored values get no export line. Secret values are always
 // placeholders; non-secret sliver config path/URL are shown (shell-quoted).
-func setupExports(spec *setupSpec, opts SetupC2Options, envFile string) []string {
-	switch spec.id {
-	case C2CalderaID:
-		lines := []string{"export CALDERA_API_KEY=<your Caldera API key>"}
-		if opts.NoStore {
-			lines = append(lines, "export CALDERA_URL="+shellQuote(spec.endpoint.URL))
+func setupExports(spec *setupSpec, opts SetupC2Options, env func(string) string, home string) []string {
+	if opts.NoStore {
+		switch spec.id {
+		case C2CalderaID:
+			return []string{
+				"export CALDERA_API_KEY=<your Caldera API key>",
+				"export CALDERA_URL=" + shellQuote(spec.endpoint.URL),
+			}
+		case C2SliverID:
+			return []string{
+				"export SLIVER_CONFIG=" + shellQuote(spec.configPath),
+				"export SLIVER_BRIDGE_URL=" + shellQuote(spec.endpoint.URL),
+				"export SLIVER_BRIDGE_TOKEN=<optional bearer token>",
+			}
 		}
-		return lines
-	case C2SliverID:
-		return []string{
-			"export SLIVER_CONFIG=" + shellQuote(spec.configPath),
-			"export SLIVER_BRIDGE_URL=" + shellQuote(spec.endpoint.URL),
-			"export SLIVER_BRIDGE_TOKEN=<optional bearer token>",
+		return nil
+	}
+	lookup := envLookupFrom(env)
+	// effective reports whether name is (or will be) set for the adapter:
+	// process env wins; otherwise a value being stored by this setup or an
+	// already-stored value counts. Missing vars get export hints.
+	effective := func(name string) bool {
+		if strings.TrimSpace(env(name)) != "" {
+			return true
+		}
+		if strings.TrimSpace(spec.storeValues[name]) != "" {
+			return true
+		}
+		val, _, err := ResolvePluginSecret(home, spec.id, name, lookup)
+		return err == nil && strings.TrimSpace(val) != ""
+	}
+	var lines []string
+	add := func(name string, line string) {
+		if !effective(name) {
+			lines = append(lines, line)
 		}
 	}
-	return nil
+	switch spec.id {
+	case C2CalderaID:
+		add("CALDERA_API_KEY", "export CALDERA_API_KEY=<your Caldera API key>")
+		add("CALDERA_URL", "export CALDERA_URL="+shellQuote(spec.endpoint.URL))
+	case C2SliverID:
+		add("SLIVER_CONFIG", "export SLIVER_CONFIG="+shellQuote(spec.configPath))
+		add("SLIVER_BRIDGE_URL", "export SLIVER_BRIDGE_URL="+shellQuote(spec.endpoint.URL))
+		add("SLIVER_BRIDGE_TOKEN", "export SLIVER_BRIDGE_TOKEN=<optional bearer token>")
+	}
+	return lines
+}
+
+// existingPluginEnvFile returns the plugin-env file path when a file (regular,
+// symlink, anything) already exists at that location; empty otherwise.
+func existingPluginEnvFile(home, id string) string {
+	path, err := PluginEnvFile(home, id)
+	if err != nil {
+		return ""
+	}
+	if _, lerr := os.Lstat(path); lerr == nil {
+		return path
+	}
+	return ""
 }
 
 // FormatSetupResult renders a SetupResult as human-readable text: plan (dry
@@ -693,7 +794,7 @@ func FormatSetupResult(res SetupResult) string {
 			}
 		}
 		if len(res.Exports) > 0 {
-			b.WriteString("Export hints (for reference; nothing was stored):\n")
+			b.WriteString("Export hints (for reference):\n")
 			for _, e := range res.Exports {
 				fmt.Fprintf(&b, "  %s\n", e)
 			}
@@ -782,7 +883,11 @@ func FormatSetupResult(res SetupResult) string {
 		b.WriteString("  Stored values are used only when the matching environment variable is unset (process env takes precedence). PwnTerm never prints stored values.\n")
 	}
 	if res.NoStore {
-		b.WriteString("  --no-store: nothing was stored; export the variables above in your shell before using the plugin.\n")
+		if res.ExistingEnvFile != "" {
+			b.WriteString("  --no-store: no new values were stored, but the existing stored env file " + res.ExistingEnvFile + " remains and may still be used. Remove it with `pwnterm plugin secret clear " + res.ID + "` to stop using stored values.\n")
+		} else {
+			b.WriteString("  --no-store: nothing was stored; export the variables above in your shell before using the plugin.\n")
+		}
 	}
 	if res.NextCommand != "" {
 		fmt.Fprintf(&b, "Next: %s\n", res.NextCommand)

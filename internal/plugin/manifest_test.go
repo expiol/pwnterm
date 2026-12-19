@@ -3,6 +3,8 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -407,5 +409,74 @@ func TestErrorsAreWrapped(t *testing.T) {
 	// Sentinel errors must be usable with errors.Is by MCP/C2/CLI callers.
 	if !errors.Is(ErrSignatureRequired, ErrSignatureRequired) {
 		t.Fatal("unreachable")
+	}
+}
+
+func TestHTTPMCPRejectsPermissionsSecrets(t *testing.T) {
+	// Until HTTP MCP has env/header mapping, manifest validation must reject
+	// env: (and any other) permissions.secrets refs instead of accepting
+	// values that can never reach the remote server.
+	for _, refs := range [][]string{{"env:API_TOKEN"}, {"env:API_TOKEN", "env:OTHER"}, {"keychain:token"}} {
+		m := execManifest("http-secret-mcp", KindHTTPMCP, Entrypoint{Type: EntrypointHTTP, URL: "https://api.example.com/mcp"})
+		m.Permissions = &Permissions{Network: []string{"api.example.com:443"}, Secrets: refs}
+		err := m.Validate()
+		if err == nil {
+			t.Fatalf("http-mcp manifest with permissions.secrets %v accepted", refs)
+		}
+		if !strings.Contains(err.Error(), "http-mcp") || !strings.Contains(err.Error(), "permissions.secrets") {
+			t.Fatalf("http-mcp secrets validation error = %v, want clear http-mcp/permissions.secrets message", err)
+		}
+		// The same rejection must hold through ParseManifest (install path).
+		if _, perr := ParseManifest(marshalManifest(t, m)); perr == nil || !strings.Contains(perr.Error(), "permissions.secrets") {
+			t.Fatalf("ParseManifest accepted http-mcp env secret refs %v: %v", refs, perr)
+		}
+		if serr := ValidateSecretSupport(&m); serr == nil || !strings.Contains(serr.Error(), "http-mcp") {
+			t.Fatalf("ValidateSecretSupport(http-mcp with secrets) = %v", serr)
+		}
+	}
+	// same URL without secrets stays valid.
+	m := execManifest("http-secret-mcp", KindHTTPMCP, Entrypoint{Type: EntrypointHTTP, URL: "https://api.example.com/mcp"})
+	m.Permissions = &Permissions{Network: []string{"api.example.com:443"}}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("valid http-mcp manifest without secrets rejected: %v", err)
+	}
+	if err := ValidateSecretSupport(&m); err != nil {
+		t.Fatalf("ValidateSecretSupport(http-mcp without secrets) = %v", err)
+	}
+	// stdio-mcp and c2-adapter still support declared env: secrets (injected at
+	// adapter launch).
+	sm := execManifest("stdio-secret-mcp", KindStdioMCP, Entrypoint{Type: EntrypointBuiltin})
+	sm.Permissions.Secrets = []string{"env:API_TOKEN"}
+	if err := sm.Validate(); err != nil {
+		t.Fatalf("stdio-mcp with env secret rejected: %v", err)
+	}
+	if err := ValidateSecretSupport(&sm); err != nil {
+		t.Fatalf("ValidateSecretSupport(stdio-mcp) = %v", err)
+	}
+}
+
+func TestInstallHTTPMCPWithPermissionsSecretsRejected(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	m := execManifest("http-secret-install", KindHTTPMCP, Entrypoint{Type: EntrypointHTTP, URL: "https://api.example.com/mcp"})
+	m.Permissions = &Permissions{Network: []string{"api.example.com:443"}, Secrets: []string{"env:API_TOKEN"}}
+	dir, digest, manifestBytes := stagePackage(t, m, execFiles())
+	pub, priv, err := GenerateSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ierr := store.Install(testCtx(), InstallOptions{
+		Source: dir, SHA256: digest,
+		Signature:   SignManifestEd25519(priv, manifestBytes),
+		TrustedKeys: []TrustedKey{TrustedKeyFromEd25519(pub)},
+	})
+	if ierr == nil || !strings.Contains(ierr.Error(), "http-mcp") || !strings.Contains(ierr.Error(), "permissions.secrets") {
+		t.Fatalf("Install(http-mcp with env secrets) error = %v, want manifest validation rejection", ierr)
+	}
+	if _, gerr := store.Get("http-secret-install"); gerr == nil {
+		t.Fatal("http-mcp with env secrets was installed despite rejection")
+	}
+	if _, serr := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(serr) {
+		t.Fatalf("rejected http-mcp install wrote a lockfile: %v", serr)
 	}
 }

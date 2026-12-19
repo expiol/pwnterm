@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -76,7 +77,7 @@ func InspectInstalled(store *Store, ps *platform.Store, id, taskRef string) (Ins
 	id = NormalizePluginID(id)
 	entry, err := store.Get(id)
 	if err != nil {
-		if _, ok := GetCatalogEntry(id); ok {
+		if c, ok := GetCatalogEntry(id); ok && !c.TestOnly {
 			return out, fmt.Errorf("%w: %s — install it with `%s`, or inspect an installed plugin id", err, id, catalogInstallHintForTask(id, taskRef))
 		}
 		return out, err
@@ -336,7 +337,10 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 		return v, v != ""
 	}
 
-	if _, bundledOK := GetCatalogEntry(rep.ID); bundledOK {
+	// Hidden test-only adapters are never advertised as bundled catalog entries
+	// in doctor: for an uninstalled test-only id, use the generic unknown/
+	// local-package guidance (no --test-only add hint).
+	if c, bundledOK := GetCatalogEntry(rep.ID); bundledOK && !c.TestOnly {
 		rep.Bundled = true
 	}
 
@@ -472,6 +476,17 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 		}
 	}
 	if manifest == nil {
+		// ParseManifest rejects manifests that declare secrets on kinds with no
+		// injection (http-mcp). For an already-installed legacy package still
+		// surface that as a failing environment check so doctor never reports
+		// a false green for stored/exported values that are never delivered.
+		if perr == nil {
+			if lenient, lerr := readInstalledManifestLenient(pkgDir); lerr == nil {
+				if serr := ValidateSecretSupport(lenient); serr != nil {
+					add("environment", false, false, "installed manifest is invalid: "+serr.Error()+" (stored/exported values are NOT used; values not shown)", fmt.Sprintf("pwnterm plugin remove %s && reinstall a manifest without permissions.secrets", entry.ID))
+				}
+			}
+		}
 		addSkip("signature", "not checked: installed manifest could not be read/parsed", "")
 		addSkip("sandbox", "not checked: installed manifest could not be read/parsed", "")
 		addSkip("content", "not checked: installed manifest could not be read/parsed", "")
@@ -538,36 +553,43 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 			addSkip("content", "not a content pack ("+string(manifest.Kind)+")", "")
 		}
 		if manifest.C2 == nil && manifest.Permissions != nil && len(manifest.Permissions.Secrets) > 0 {
-			// Generic adapter: report env refs as set (env) / set (stored,
-			// hidden) / not set. Values are never read into the report.
-			var names []string
-			for _, ref := range manifest.Permissions.Secrets {
-				if strings.HasPrefix(ref, "env:") {
-					names = append(names, strings.TrimPrefix(ref, "env:"))
-				}
-			}
-			states, serr := PluginSecretStates(home, manifest.ID, names, envLookup)
-			if serr != nil {
-				add("environment", false, false, "operator plugin-env store is not readable: "+serr.Error()+" (values not shown; no secret values echoed)", fmt.Sprintf("fix the plugin env file permissions (chmod 600) or clear it: pwnterm plugin secret clear %s", manifest.ID))
+			if serr := ValidateSecretSupport(manifest); serr != nil {
+				// A legacy installed manifest that declares secrets on a kind
+				// with no injection (http-mcp) must never look green: the
+				// values are stored/exported but never delivered.
+				add("environment", false, false, serr.Error()+" (stored/exported values are NOT used; values not shown)", fmt.Sprintf("pwnterm plugin remove %s && reinstall a manifest without permissions.secrets", manifest.ID))
 			} else {
-				var rows []string
-				missing := 0
-				for _, st := range states {
-					rows = append(rows, st.Name+"="+st.State)
-					if st.State == string(SecretStateMissing) {
-						missing++
-					}
-				}
+				// Generic adapter: report env refs as set (env) / set (stored,
+				// hidden) / not set. Values are never read into the report.
+				var names []string
 				for _, ref := range manifest.Permissions.Secrets {
-					if strings.HasPrefix(ref, "keychain:") {
-						rows = append(rows, ref+" (resolved at launch)")
+					if strings.HasPrefix(ref, "env:") {
+						names = append(names, strings.TrimPrefix(ref, "env:"))
 					}
 				}
-				detail := "declared env refs: " + strings.Join(rows, "; ")
-				if missing > 0 {
-					addSkip("environment", detail+" — not-set vars are declared optional for this generic adapter; set them with `pwnterm plugin secret set "+manifest.ID+" <VAR>` or export them if the adapter requires them", "")
+				states, serr := PluginSecretStates(home, manifest.ID, names, envLookup)
+				if serr != nil {
+					add("environment", false, false, "operator plugin-env store is not readable: "+serr.Error()+" (values not shown; no secret values echoed)", fmt.Sprintf("fix the plugin env file permissions (chmod 600) or clear it: pwnterm plugin secret clear %s", manifest.ID))
 				} else {
-					add("environment", true, false, detail, "")
+					var rows []string
+					missing := 0
+					for _, st := range states {
+						rows = append(rows, st.Name+"="+st.State)
+						if st.State == string(SecretStateMissing) {
+							missing++
+						}
+					}
+					for _, ref := range manifest.Permissions.Secrets {
+						if strings.HasPrefix(ref, "keychain:") {
+							rows = append(rows, ref+" (resolved at launch)")
+						}
+					}
+					detail := "declared env refs: " + strings.Join(rows, "; ")
+					if missing > 0 {
+						addSkip("environment", detail+" — not-set vars are declared optional for this generic adapter; set them with `pwnterm plugin secret set "+manifest.ID+" <VAR>` or export them if the adapter requires them", "")
+					} else {
+						add("environment", true, false, detail, "")
+					}
 				}
 			}
 		}
@@ -836,8 +858,24 @@ func validateSliverOperatorConfigLocal(raw []byte) error {
 	return nil
 }
 
+// readInstalledManifestLenient decodes an installed manifest without running
+// validation. Doctor uses it only to diagnose already-installed packages that
+// the current validator rejects (e.g. a legacy http-mcp manifest declaring
+// permissions.secrets): such a plugin must never appear green.
+func readInstalledManifestLenient(staged string) (*Manifest, error) {
+	raw, err := os.ReadFile(filepath.Join(staged, ManifestFileName))
+	if err != nil {
+		return nil, err
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
 func bundledLabel(id string) string {
-	if _, ok := GetCatalogEntry(id); ok {
+	if c, ok := GetCatalogEntry(id); ok && !c.TestOnly {
 		return ", bundled first-party"
 	}
 	return ""

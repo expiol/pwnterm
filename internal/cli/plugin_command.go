@@ -323,8 +323,8 @@ Core PwnTerm tools work without plugins. Plugins are optional operator-configure
 
 usage:
   /plugin [list]                              installed plugins + authorization for the active task
-  /plugin catalog [--include-test]            bundled first-party plugins: requirements, state, add/setup command
-  /plugin add <bundled-id> [--task <ref>] [--dry-run] [--key <name|path>] [--test-only]
+  /plugin catalog                            bundled first-party plugins: requirements, state, add/setup command
+  /plugin add <bundled-id> [--task <ref>] [--dry-run] [--key <name|path>]
                                               install bundled plugin + enable + allow the task (default: active task)
   /plugin setup c2-caldera --url <url> [--task <ref>] [--dry-run] [--key <name|path>] [--no-store] [--api-key-env <VAR>]
   /plugin setup c2-sliver --config <cfg> --bridge-url <url> [--task <ref>] [--dry-run] [--key <name|path>] [--no-store] [--bridge-token-env <VAR>]

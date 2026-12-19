@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	pluginCatalogUsage = "/plugin catalog [--include-test]"
-	pluginAddUsage     = "/plugin add <bundled-id> [--task <task-ref>] [--dry-run] [--key <name|path>] [--test-only]"
+	pluginCatalogUsage = "/plugin catalog"
+	pluginAddUsage     = "/plugin add <bundled-id> [--task <task-ref>] [--dry-run] [--key <name|path>]"
 	pluginSetupUsage   = "/plugin setup <c2-caldera --url <url> | c2-sliver --config <path> --bridge-url <url>> [--task <task-ref>] [--dry-run] [--key <name|path>] [--no-store] [--api-key-env <VAR>] [--bridge-token-env <VAR>]"
 	pluginSecretUsage  = "/plugin secret set <id> <VAR> | clear <id> [VAR] | list <id>"
 	pluginUseUsage     = "/plugin use <id|.pwnterm-plugin> [--task <task-ref>] [--dry-run] [--pubkey <file>] [--sha256 <hex>]"
@@ -198,9 +198,7 @@ func (a *App) pluginCatalogText(includeTest bool) string {
 	b.WriteString("  /plugin use <bundle.pwnterm-plugin|dir|zip> --task <task-ref>\n")
 	b.WriteString("  pwnterm plugin keygen / sign / pack   (local operator key, detached signature, single-file bundle)\n")
 	if includeTest {
-		b.WriteString("\nTest-only internal adapters are listed above; c2-mock is not a user plugin.\n")
-	} else {
-		b.WriteString("\nInternal test-only adapters are hidden; `/plugin catalog --include-test` lists them.\n")
+		b.WriteString("\nTest-only internal adapters are listed above; they are not user plugins.\n")
 	}
 	b.WriteString("\nNext: /plugin setup c2-caldera --url <https-url> --task <task-ref>  or  /plugin add mcp-cve-kb --task <task-ref>\n")
 	if task == nil {
@@ -418,6 +416,11 @@ func (a *App) pluginSetupSlash(args []string) string {
 		if bridge == "" {
 			return "✗ /plugin setup c2-sliver requires --bridge-url <https URL of the operator HTTP/JSON bridge>\nusage: " + usage
 		}
+		absCfg, aerr := plugin.ResolveSliverConfigPath(cfg)
+		if aerr != nil {
+			return "✗ " + aerr.Error()
+		}
+		cfg = absCfg
 		if err := plugin.ValidateSliverConfigFile(cfg); err != nil {
 			return "✗ " + err.Error()
 		}
@@ -517,7 +520,13 @@ func (a *App) pluginSecretSlash(args []string) string {
 		name := strings.TrimSpace(rest[1])
 		manifest, err := a.pluginStore.InstalledManifest(id)
 		if err != nil {
+			if strings.Contains(err.Error(), "permissions.secrets") {
+				return "✗ " + err.Error()
+			}
 			return fmt.Sprintf("✗ plugin %s is not installed — `/plugin catalog` lists bundled plugins (`/plugin add`, `/plugin setup`)", id)
+		}
+		if serr := plugin.ValidateSecretSupport(manifest); serr != nil {
+			return "✗ " + serr.Error()
 		}
 		if err := plugin.ValidatePluginEnvName(name); err != nil {
 			return "✗ " + err.Error()
@@ -570,7 +579,13 @@ func (a *App) pluginSecretSlash(args []string) string {
 		id := plugin.NormalizePluginID(rest[0])
 		manifest, err := a.pluginStore.InstalledManifest(id)
 		if err != nil {
+			if strings.Contains(err.Error(), "permissions.secrets") {
+				return "✗ " + err.Error()
+			}
 			return fmt.Sprintf("✗ plugin %s is not installed — `/plugin catalog` lists bundled plugins (`/plugin add`, `/plugin setup`)", id)
+		}
+		if serr := plugin.ValidateSecretSupport(manifest); serr != nil {
+			return "✗ " + serr.Error()
 		}
 		names := manifest.SecretEnvNames()
 		states, serr := plugin.PluginSecretStates(home, id, names, os.LookupEnv)
