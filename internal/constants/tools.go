@@ -18,7 +18,8 @@ const (
 	// Web tools
 	ToolWebFetch = "WebFetch"
 	// Browser tools (native CDP session routed through the egress gateway).
-	ToolBrowser = "browser"
+	ToolBrowser      = "browser"
+	ToolBrowserAgent = "browser_agent"
 
 	// Agent tools
 	ToolAgent   = "Agent"

@@ -94,6 +94,10 @@ func RegisterHostTools(r *Registry, host HostTools) {
 		r.Register(NewTaskGetTool(host.TaskManager))
 		r.Register(NewTaskListTool(host.TaskManager))
 		r.Register(NewTaskKillTool(host.TaskManager))
+		browserAgentTool := NewBrowserAgentTool(host.TaskManager, host.SubAgentRunner)
+		browserAgentTool.SetBackgroundContext(host.BackgroundContext)
+		browserAgentTool.SetFleet(host.Fleet, activeTaskFn)
+		r.Register(browserAgentTool)
 	} else if host.Fleet != nil || host.PinnedNode != "" || host.PinnedVia != "" {
 		bashTool := NewBashTool()
 		bashTool.SetBackgroundContext(host.BackgroundContext)
@@ -190,7 +194,7 @@ var auditWorkflowTools = map[string]bool{
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
 	"Glob": true, "Grep": true, "WebFetch": true, "browser": true, "TodoWrite": true, "TaskGet": true,
 	"TaskList": true, "TaskKill": true, "Skill": true,
-	"Agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
+	"Agent": true, "browser_agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
 	toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"report_finding": true, "list_findings": true, "insert_assets": true, "list_assets": true,
 	"record_fact": true, "propose_hypothesis": true, "update_hypothesis": true,
