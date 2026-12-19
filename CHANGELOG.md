@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [Unreleased]
+
+### Added
+
+- **v3.4 OS sandbox for third-party binary plugins** — new `internal/sandbox` provides a macOS Seatbelt (`sandbox-exec`) backend and a Linux bubblewrap (`bwrap`) backend; Windows/unsupported systems fail closed. Default-deny profiles expose only the plugin package (read-only runtime/system paths + package dir), a private writable work dir, and network only when the manifest declares `permissions.network` (macOS additionally filters TCP/UDP ports; Linux is offline vs shared-net). `entrypoint.type=binary` plugins signed by an operator `--pubkey` trusted key (or an official key) now install and run **only through the sandbox**; signature remains mandatory and official is just a trust label. `LaunchModeSandboxedBinary` / `SandboxArgv` structurally prevent raw binary spawning; both MCP stdio launcher and C2 ProcessRunner launch via the sandbox; network-enabled sandboxed adapters respect the host egress/kill-switch guard. Real E2E: unsandboxed canary reads a host secret/writes outside/dials/execs a child, sandboxed helper is denied all of those while reading its package, writing its private dir and calling MCP/C2 tools works; macOS Seatbelt and Ubuntu 24.04 bubblewrap both verified. CI installs bubblewrap (with userns sysctl) and adds a `sandbox-macos` job; unsupported OS fail-closed tests.
+
+### Security
+
+- v3.4 sandbox hardening: canonical real-path SBPL/bwrap mounts, symlink target/escape rejection, read-only package/root, private-only writes, macOS process-fork/child-exec denial, Linux userns probe fail-closed, network-enabled adapters refused when host egress is locked/pinned, sandbox errors mapped to safe fail-closed errors. Operator-signed binary only, no unsigned path.
+
 ## [3.3.0] - 2026-12-19
 
 ### Added
