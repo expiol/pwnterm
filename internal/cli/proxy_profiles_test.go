@@ -933,15 +933,25 @@ func TestProxyProfileSessionOpenInheritsRoute(t *testing.T) {
 		_, _ = callToolJSON(t, appTool(t, app, "session_close"), context.Background(), map[string]any{"session_id": sessionID})
 	})
 
-	readRes, err := callToolJSON(t, appTool(t, app, "session_read"), context.Background(), map[string]any{
-		"session_id": sessionID, "wait_ms": 800,
-	})
-	if err != nil || readRes.Error != nil {
-		t.Fatalf("session_read: err=%v result=%+v", err, readRes)
-	}
-	readOut := fmt.Sprint(readRes.Output)
-	if !strings.Contains(readOut, "SESSION_PROFILE_MARKER") {
-		t.Fatalf("session output missing marker: %q", readOut)
+	// Under -race the pipe session can take longer than the nominal 800ms wait
+	// to emit its first output. Poll (and accumulate) within a bounded window
+	// instead of failing on one early empty read.
+	deadline := time.Now().Add(5 * time.Second)
+	readOut := ""
+	for {
+		readRes, rerr := callToolJSON(t, appTool(t, app, "session_read"), context.Background(), map[string]any{
+			"session_id": sessionID, "wait_ms": 800,
+		})
+		if rerr != nil || readRes.Error != nil {
+			t.Fatalf("session_read: err=%v result=%+v", rerr, readRes)
+		}
+		readOut += fmt.Sprint(readRes.Output)
+		if strings.Contains(readOut, "SESSION_PROFILE_MARKER") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session output missing marker after polling: %q", readOut)
+		}
 	}
 	if !strings.Contains(readOut, "HTTP_PROXY=http://tsk_") || !strings.Contains(readOut, "@127.0.0.1:") {
 		t.Fatalf("session child env missing task-bound authenticated profile gateway: %q", readOut)
