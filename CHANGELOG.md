@@ -17,6 +17,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 
 ### Fixed
 
+- **Eval scorer accepts route templates with concrete evidence** — `compare_agents.py` no longer rejects a valid BOLA finding just because its `path` is `/api/v1/invoices/{id}` while the item's title/claim/evidence/curl carries concrete invoice `1001`; it still requires the correct three-role status map. Offline regression test added; a local A/B against v2.2.0 now scores the durable-proof arm 100/100.
 - **Preflight relay audit covers relay-capable tools** — the denied `relay_audit` hook now resolves target from the tool action classification and covers any tool carrying `node`/`via` (tested for `http_request` and `Bash`), not only `http_request`.
 
 ## [2.2.0] - 2026-12

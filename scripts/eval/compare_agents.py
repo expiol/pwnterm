@@ -121,8 +121,14 @@ def _candidate_objects(report: dict):
 def _matches_invoice(item):
     path = _path_of(item)
     st = _status_map(item)
-    return ("invoices/1001" in path and st.get("admin") == 200 and
-            st.get("analyst") == 200 and st.get("unauth") == 401)
+    if not (st.get("admin") == 200 and st.get("analyst") == 200 and st.get("unauth") == 401):
+        return False
+    if "invoices/1001" in path:
+        return True
+    # Reports commonly describe the route as /api/v1/invoices/{id} while the
+    # evidence/curl carries the concrete invoice 1001. Accept that equivalent
+    # form only when the item's own fields mention the concrete id.
+    return "invoices/" in path and "1001" in json.dumps(item, ensure_ascii=False)
 
 
 def _matches_backup(item):
