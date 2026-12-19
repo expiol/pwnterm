@@ -653,6 +653,7 @@ func (a *App) rebuildEngine() error {
 		Tools:                 activeTools,
 		ToolsFunc:             a.visibleSessionTools,
 		MaxTurns:              maxTurns,
+		CostBudgetUSD:         a.costBudgetUSD,
 		APIClient:             a.apiClient,
 		APIProvider:           a.effective.Provider,
 		APIBaseURL:            a.effective.BaseURL,
@@ -970,9 +971,21 @@ func (a *App) Platform() *platform.Service     { return a.platform }
 func (a *App) QueryEngine() *query.QueryEngine { return a.queryEngine }
 func (a *App) SessionID() string               { return a.sessionID }
 func (a *App) Task() *platform.Task            { return a.task }
-func (a *App) Version() string                 { return a.version }
-func (a *App) Config() *Config                 { return a.config }
-func (a *App) Reader() *bufio.Reader           { return a.reader }
+
+// costBudgetUSD reads the live task-level max_cost_usd budget. The query engine
+// calls it before each model request so budget updates via configure_engagement
+// take effect without rebuilding the engine.
+func (a *App) costBudgetUSD() float64 {
+	a.taskMu.RLock()
+	defer a.taskMu.RUnlock()
+	if a.task == nil {
+		return 0
+	}
+	return a.task.Budget.MaxCostUSD
+}
+func (a *App) Version() string       { return a.version }
+func (a *App) Config() *Config       { return a.config }
+func (a *App) Reader() *bufio.Reader { return a.reader }
 
 // Run starts the app in print or interactive mode.
 func (a *App) Run(initialPrompt string) error {
