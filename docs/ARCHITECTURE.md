@@ -587,9 +587,13 @@ The Web UI now has a read-only **Browser** workspace backed by auth-guarded
 `GET /api/v1/browser/sessions` (cached id/url/title metadata) and
 `GET /api/v1/browser/sessions/{id}/frame` (no-store viewport PNG, fetched as an
 authenticated blob). It refreshes about once per second, pauses when hidden, and
-supports manual refresh; no keyboard/mouse input is exposed yet. Still to come in
-the same v3.0.0 branch: operator takeover, profiles/multi-tab/uploads/downloads,
-browser agent/browser-use adapter, and full remote browser workers.
+supports manual refresh. The daemon also exposes `POST .../{id}/control`
+(take/release an expiring operator lease) and `POST .../{id}/input`
+(normalized click, text, special keys, scroll); operator input is rejected
+without an active lease and the agent `browser` tool is blocked while the lease
+is held. The React input UI for these endpoints is the next slice. Still to come
+in the same v3.0.0 branch: full operator input UI, profiles/multi-tab/uploads/
+downloads, browser agent/browser-use adapter, and full remote browser workers.
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept

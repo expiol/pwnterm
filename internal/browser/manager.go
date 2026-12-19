@@ -67,6 +67,9 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[string]*Session
+
+	controlMu sync.Mutex
+	controls  map[string]ControlInfo
 }
 
 // NewManager returns a Manager. No browser is launched until Launch.
@@ -264,6 +267,7 @@ func (s *Session) Close() error {
 			s.owner.mu.Lock()
 			delete(s.owner.sessions, s.ID)
 			s.owner.mu.Unlock()
+			s.owner.forgetControl(s.ID)
 		}
 	})
 	return s.closeErr

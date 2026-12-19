@@ -154,6 +154,9 @@ func (t *BrowserTool) session(id string, create bool) (*browser.Session, error) 
 	}
 	if id != "" {
 		if sess, ok := t.manager.Get(id); ok {
+			if t.manager.OperatorControlled(sess.ID) {
+				return nil, fmt.Errorf("operator takeover is active for browser session %s; wait for release", sess.ID)
+			}
 			return sess, nil
 		}
 		if id == t.getActive() {
@@ -215,6 +218,9 @@ func (t *BrowserTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		var sess *browser.Session
 		if id := strings.TrimSpace(in.SessionID); id != "" {
 			if existing, ok := t.manager.Get(id); ok {
+				if t.manager.OperatorControlled(existing.ID) {
+					return fail("operator takeover is active for browser session %s; wait for release", existing.ID)
+				}
 				sess = existing
 			}
 		}
@@ -406,6 +412,9 @@ func (t *BrowserTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		if !ok {
 			t.maybeCloseActive(id)
 			return fail("browser session %q not found", id)
+		}
+		if t.manager.OperatorControlled(id) {
+			return fail("operator takeover is active for browser session %s; wait for release", id)
 		}
 		if err := sess.Close(); err != nil {
 			return fail("close browser %s: %v", id, err)
