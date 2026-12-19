@@ -425,41 +425,48 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 
 // schedulerSkillSections returns the SkillSections hook used by the scheduler
 // planner and worker engines. The fixed planner/worker prompt templates carry
-// no task intent, so the persistent intent is joined with the turn prompt
-// before trigger matching: a trigger-only playbook loads only when a trigger
-// phrase actually occurs in the task goal or hypothesis intent, and only the
-// top-priority playbook is injected.
-func schedulerSkillSections(intent string) func(string) []string {
+// no task intent, so intent tiers (the current subtask/hypothesis first, the
+// broad task goal last) are matched together with the turn prompt: the first
+// tier with a trigger wins, so a specific hypothesis playbook is never shadowed
+// by a higher-priority parent goal keyword, and only one playbook is injected.
+func schedulerSkillSections(tiers []string) func(string) []string {
 	return func(userText string) []string {
-		return tools.SkillPromptSectionsForIntent(intent, userText)
+		return tools.SkillPromptSectionsForTiers(tiers, userText)
 	}
 }
 
-// plannerSkillIntent is the persistent intent matched for planner passes: the
-// task goal plus any operator steering for this pass. The fixed planner prompt
-// itself only asks to inspect the situation board and cannot trigger a playbook.
-func plannerSkillIntent(task platform.Task, directives []string) string {
-	parts := make([]string, 0, 1+len(directives))
-	parts = append(parts, strings.TrimSpace(task.Goal))
-	for _, directive := range directives {
-		parts = append(parts, strings.TrimSpace(directive))
+// plannerSkillTiers orders planner intent from most specific to broadest:
+// current operator steering first, then the persistent task goal fallback. The
+// fixed planner prompt itself only asks to inspect the situation board.
+func plannerSkillTiers(task platform.Task, directives []string) []string {
+	tiers := make([]string, 0, 2)
+	if steering := strings.TrimSpace(strings.Join(directives, "\n")); steering != "" {
+		tiers = append(tiers, steering)
 	}
-	return strings.Join(parts, "\n")
+	tiers = append(tiers, strings.TrimSpace(task.Goal))
+	return tiers
 }
 
-// workerSkillIntent is the persistent intent matched for a branch worker: the
-// task goal plus the hypothesis title, target, rationale and operator note. The
-// worker prompt only names the hypothesis ID and title, so without the goal a
-// task-level playbook (for example a BOLA task with a generic hypothesis title)
-// would never auto-load.
-func workerSkillIntent(task platform.Task, hyp platform.Hypothesis, operatorNote string) string {
-	return strings.Join([]string{
-		strings.TrimSpace(task.Goal),
-		strings.TrimSpace(hyp.Title),
-		strings.TrimSpace(hyp.TargetValue),
-		strings.TrimSpace(hyp.Rationale),
-		strings.TrimSpace(operatorNote),
-	}, "\n")
+// workerSkillTiers orders branch-worker intent from the current hypothesis to
+// the parent task fallback: the hypothesis title first, then an explicit
+// operator note, then the hypothesis rationale, and finally task.Goal. Each
+// tier is tried only when every more specific tier has no trigger, so a broad
+// parent keyword cannot shadow the hypothesis playbook. hyp.TargetValue is
+// deliberately excluded: it can contain untrusted, target-scraped text and must
+// not steer the worker's system playbook.
+func workerSkillTiers(task platform.Task, hyp platform.Hypothesis, operatorNote string) []string {
+	tiers := make([]string, 0, 4)
+	if title := strings.TrimSpace(hyp.Title); title != "" {
+		tiers = append(tiers, title)
+	}
+	if note := strings.TrimSpace(operatorNote); note != "" {
+		tiers = append(tiers, note)
+	}
+	if rationale := strings.TrimSpace(hyp.Rationale); rationale != "" {
+		tiers = append(tiers, rationale)
+	}
+	tiers = append(tiers, strings.TrimSpace(task.Goal))
+	return tiers
 }
 
 func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task platform.Task, directives []string) error {
@@ -470,7 +477,7 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		TaskID: task.ID,
 		Title:  "主控 Planner 正在分析态势并编排假设分支",
 	})
-	plannerIntent := plannerSkillIntent(task, directives)
+	plannerTiers := plannerSkillTiers(task, directives)
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:          s.cfg.Cwd,
@@ -490,10 +497,10 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		},
 		ModelTargets: s.targets(),
 		RetryPolicy:  s.retryPolicy(),
-		// The planner prompt is a fixed template; join the persistent task goal
-		// (and current operator steering) so a trigger-only playbook auto-loads
-		// from task intent even when the template has no trigger phrase.
-		SkillSections: schedulerSkillSections(plannerIntent),
+		// The planner prompt is a fixed template; match current operator steering
+		// first and fall back to the task goal, so a specific subtask playbook is
+		// not shadowed by a higher-priority parent keyword.
+		SkillSections: schedulerSkillSections(plannerTiers),
 		DynamicSections: func() []string {
 			return []string{prompt.PlannerRoleSection(directives)}
 		},
@@ -583,7 +590,7 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 	stagnantCount := 0
 
 	workerTools := s.buildWorkerTools(sessionID, task.ID)
-	workerIntent := workerSkillIntent(task, hyp, operatorNote)
+	workerTiers := workerSkillTiers(task, hyp, operatorNote)
 
 	canUse := func(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
 		if decision, err := s.authorizeWorkerTool(callCtx, toolName, input); err != nil || decision != nil {
@@ -650,10 +657,10 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		},
 		ModelTargets: s.targets(),
 		RetryPolicy:  s.retryPolicy(),
-		// Workers execute a hypothesis title template; join the task goal and
-		// hypothesis intent so a playbook auto-loads from what the task is
-		// actually about, not only from the hypothesis title wording.
-		SkillSections: schedulerSkillSections(workerIntent),
+		// Workers execute a hypothesis title template; match the hypothesis
+		// title, operator note and rationale first and fall back to the task
+		// goal, so the playbook fits the branch rather than a broad parent keyword.
+		SkillSections: schedulerSkillSections(workerTiers),
 		DynamicSections: func() []string {
 			return []string{prompt.WorkerRoleSection(hyp.ID, hyp.Domain, hyp.RiskLevel, hyp.Title, hyp.TargetValue, hyp.Rationale, hyp.SourceLoc, operatorNote, hyp.MaxTurns)}
 		},

@@ -206,6 +206,62 @@ func TestSubAgentAutoLoadsPlaybookFromTaskAndPrompt(t *testing.T) {
 	if strings.Contains(systems[2], "# Auto-loaded skill: bughunt-bola") {
 		t.Fatal("sub-agent system prompt appended a playbook body already present in the delegated prompt")
 	}
+
+	// 4. A subtask explicitly about SSRF under a BOLA-goal parent must load the
+	// SSRF playbook, not the higher-priority parent BOLA playbook.
+	if _, err := app.runSubAgent(context.Background(), tools.AgentRunRequest{
+		Description:      "Test SSRF image_url",
+		EngagementTaskID: taskID,
+	}, "Check whether the image_url parameter is vulnerable to server-side request forgery (SSRF) and can reach internal metadata."); err != nil {
+		t.Fatalf("runSubAgent(SSRF child): %v", err)
+	}
+	systems = mock.allSystems()
+	if len(systems) != 4 {
+		t.Fatalf("sub-agent model requests = %d, want 4", len(systems))
+	}
+	if !strings.Contains(systems[3], "# Auto-loaded skill: bughunt-ssrf") {
+		t.Fatalf("SSRF sub-agent under BOLA-goal parent did not load bughunt-ssrf (len=%d)", len(systems[3]))
+	}
+	if strings.Contains(systems[3], "# Auto-loaded skill: bughunt-bola") {
+		t.Fatal("SSRF sub-agent under BOLA-goal parent was shadowed by the parent BOLA playbook")
+	}
+	if got := strings.Count(systems[3], tools.AutoLoadedSkillSectionPrefix); got != 1 {
+		t.Fatalf("SSRF sub-agent auto-loaded sections = %d, want 1", got)
+	}
+
+	// 5. An auth-boundary subtask under a BOLA-goal parent loads auth-boundary.
+	if _, err := app.runSubAgent(context.Background(), tools.AgentRunRequest{
+		Description:      "Check admin-only endpoint",
+		EngagementTaskID: taskID,
+	}, "Check whether a low-privilege user can access the admin-only endpoint /api/admin/users."); err != nil {
+		t.Fatalf("runSubAgent(auth-boundary child): %v", err)
+	}
+	systems = mock.allSystems()
+	if len(systems) != 5 {
+		t.Fatalf("sub-agent model requests = %d, want 5", len(systems))
+	}
+	if !strings.Contains(systems[4], "# Auto-loaded skill: bughunt-auth-boundary") {
+		t.Fatalf("auth-boundary sub-agent under BOLA-goal parent did not load its own playbook (len=%d)", len(systems[4]))
+	}
+	if strings.Contains(systems[4], "# Auto-loaded skill: bughunt-bola") {
+		t.Fatal("auth-boundary sub-agent under BOLA-goal parent was shadowed by the parent BOLA playbook")
+	}
+
+	// 6. The short description label is less specific than the delegated prompt:
+	// a BOLA description with an SSRF prompt still loads SSRF.
+	if _, err := app.runSubAgent(context.Background(), tools.AgentRunRequest{
+		Description:      "BOLA order access audit",
+		EngagementTaskID: taskID,
+	}, "Check whether the image_url parameter is vulnerable to server-side request forgery (SSRF)."); err != nil {
+		t.Fatalf("runSubAgent(SSRF prompt + BOLA description): %v", err)
+	}
+	systems = mock.allSystems()
+	if len(systems) != 6 {
+		t.Fatalf("sub-agent model requests = %d, want 6", len(systems))
+	}
+	if !strings.Contains(systems[5], "# Auto-loaded skill: bughunt-ssrf") || strings.Contains(systems[5], "# Auto-loaded skill: bughunt-bola") {
+		t.Fatalf("BOLA description outranked the SSRF delegated prompt: %s", systems[5])
+	}
 }
 
 // reconPlaybookServer scripts the recon trigger-miss discovery path

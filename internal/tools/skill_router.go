@@ -29,20 +29,47 @@ func SkillAutoLoadedSections(userText string) []string {
 	return autoLoadedSkillSections(userText, skills)
 }
 
-// SkillPromptSectionsForIntent builds the progressive skill context for a
-// persistent intent (for example a scheduler task goal) combined with the
-// latest prompt. Hosts whose prompt template is fixed use it so a trigger-only
-// playbook still auto-loads from the task intent when the template itself has
-// no trigger phrase.
-func SkillPromptSectionsForIntent(intent, userText string) []string {
-	return SkillPromptSections(joinSkillIntent(intent, userText))
+// SkillPromptSectionsForTiers builds the progressive skill context for intent
+// tiers ordered from most specific to broadest. Each tier is matched together
+// with the latest prompt; the first tier that triggers at least one skill wins
+// and later tiers are fallbacks. Hosts use this so the current subtask,
+// hypothesis or operator steering selects its playbook before the broad parent
+// task goal: a higher-priority parent keyword (for example BOLA) can no longer
+// shadow an explicitly scoped SSRF or auth-boundary subtask. The resident
+// catalog is always included once and at most one playbook body is auto-loaded.
+func SkillPromptSectionsForTiers(tiers []string, userText string) []string {
+	skills, _ := LoadSkillDefinitions("")
+	if len(skills) == 0 {
+		return nil
+	}
+	sections := []string{formatSkillCatalog(skills)}
+	sections = append(sections, autoLoadedSkillSectionsForTiers(tiers, userText, skills)...)
+	return sections
 }
 
-// SkillAutoLoadedSectionsForIntent is the auto-load-only counterpart of
-// SkillPromptSectionsForIntent for hosts that build a custom system prompt and
+// SkillAutoLoadedSectionsForTiers is the auto-load-only counterpart of
+// SkillPromptSectionsForTiers for hosts that build a custom system prompt and
 // therefore must not receive the resident skill catalog inline.
-func SkillAutoLoadedSectionsForIntent(intent, userText string) []string {
-	return SkillAutoLoadedSections(joinSkillIntent(intent, userText))
+func SkillAutoLoadedSectionsForTiers(tiers []string, userText string) []string {
+	skills, _ := LoadSkillDefinitions("")
+	return autoLoadedSkillSectionsForTiers(tiers, userText, skills)
+}
+
+// autoLoadedSkillSectionsForTiers returns the first non-empty auto-load result
+// across tiers, in order. A tier with no trigger match falls through to the
+// next tier; tiers are never combined, so a broad fallback cannot outrank a
+// specific match and playbooks never accumulate.
+func autoLoadedSkillSectionsForTiers(tiers []string, userText string, skills []SkillDefinition) []string {
+	for _, tier := range tiers {
+		text := joinSkillIntent(tier, userText)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		if sections := autoLoadedSkillSections(text, skills); len(sections) > 0 {
+			return sections
+		}
+	}
+	return nil
 }
 
 // joinSkillIntent merges a persistent intent with the latest prompt without

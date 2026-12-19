@@ -580,3 +580,70 @@ func TestBugHuntPlaybooksDiscoverableInReconTriggerMiss(t *testing.T) {
 		t.Fatalf("Skill(bughunt-bola) did not return the BOLA playbook: %q", output)
 	}
 }
+
+// TestBugHuntTieredIntentPrefersSpecificOverParentGoal pins the tiered match
+// contract used by delegated sub-agents and scheduler branches: the most
+// specific intent tier wins outright and the broad parent goal is consulted
+// only when no specific tier triggers. A high-priority parent BOLA keyword must
+// never shadow an explicitly SSRF/auth-boundary subtask.
+func TestBugHuntTieredIntentPrefersSpecificOverParentGoal(t *testing.T) {
+	bugHuntTestEnv(t)
+	parentGoal := "权限审计：审计 /api/orders 的 broken access control 和 IDOR"
+
+	// Specific SSRF tier beats a higher-priority parent BOLA tier.
+	ssrf := strings.Join(SkillAutoLoadedSectionsForTiers([]string{
+		"Check whether the image_url parameter is vulnerable to server-side request forgery (SSRF)",
+		parentGoal,
+	}, "Inspect the image_url handler"), "\n")
+	if !strings.Contains(ssrf, "# Auto-loaded skill: bughunt-ssrf") {
+		t.Fatalf("specific SSRF tier did not win over parent BOLA goal:\n%s", ssrf)
+	}
+	if strings.Contains(ssrf, "# Auto-loaded skill: bughunt-bola") || strings.Contains(ssrf, "BOLA / IDOR — object-level authorization playbook") {
+		t.Fatalf("parent BOLA goal shadowed the specific SSRF tier:\n%s", ssrf)
+	}
+
+	// A tier that does not trigger falls through to the parent goal.
+	fallback := strings.Join(SkillPromptSectionsForTiers([]string{
+		"Inspect the order endpoint response behavior",
+		parentGoal,
+	}, "Inspect the order endpoint"), "\n")
+	if !strings.Contains(fallback, "# Auto-loaded skill: bughunt-bola") || !strings.Contains(fallback, "# BOLA / IDOR — object-level authorization playbook") {
+		t.Fatalf("untriggered specific tier did not fall back to the parent goal playbook:\n%s", fallback)
+	}
+	if !strings.Contains(fallback, "# Skill catalog (progressive loading)") {
+		t.Fatal("tiered prompt sections lost the resident skill catalog")
+	}
+	if got := strings.Count(fallback, AutoLoadedSkillSectionPrefix); got != 1 {
+		t.Fatalf("fallback auto-loaded %d playbooks, want exactly 1", got)
+	}
+
+	// No tier triggers: no auto-loaded playbook (catalog only).
+	none := strings.Join(SkillPromptSectionsForTiers([]string{
+		"Inspect response headers",
+		"Assess example.com externally",
+	}, "Inspect the homepage"), "\n")
+	if strings.Contains(none, "bughunt-") || strings.Contains(none, "# Auto-loaded skill:") {
+		t.Fatalf("untriggered tiers injected a playbook:\n%s", none)
+	}
+	if !strings.Contains(none, "# Skill catalog (progressive loading)") {
+		t.Fatal("untriggered tiered prompt lost the resident skill catalog")
+	}
+
+	// Multi-intent text inside one tier still loads only the highest-priority
+	// body and lists the other matched names.
+	multi := strings.Join(SkillAutoLoadedSectionsForTiers([]string{
+		"Audit BOLA/IDOR and SSRF on /api/orders",
+	}, ""), "\n")
+	if got := strings.Count(multi, AutoLoadedSkillSectionPrefix); got != 1 {
+		t.Fatalf("multi-intent single tier auto-loaded %d playbooks, want exactly 1", got)
+	}
+	if !strings.Contains(multi, "# Auto-loaded skill: bughunt-bola") {
+		t.Fatalf("multi-intent single tier did not load top-priority BOLA:\n%s", multi)
+	}
+	if strings.Contains(multi, "# Auto-loaded skill: bughunt-ssrf") {
+		t.Fatalf("multi-intent single tier loaded a second playbook body:\n%s", multi)
+	}
+	if !strings.Contains(multi, "Other trigger-matched skills (load only if needed):") {
+		t.Fatal("multi-intent single tier lost the other trigger-matched skill names")
+	}
+}

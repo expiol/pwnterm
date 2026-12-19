@@ -252,7 +252,7 @@ func TestQueryEngineCustomSystemPromptReceivesTriggeredPlaybook(t *testing.T) {
 	const custom = "# Sub-agent prompt\nYou are a delegated worker."
 	const goal = "Audit /api/orders for BOLA/IDOR cross-tenant access"
 	skillSections := func(userText string) []string {
-		return tools.SkillAutoLoadedSectionsForIntent(goal, userText)
+		return tools.SkillAutoLoadedSectionsForTiers([]string{goal}, userText)
 	}
 
 	t.Run("triggered playbook appended", func(t *testing.T) {
@@ -289,7 +289,7 @@ func TestQueryEngineCustomSystemPromptReceivesTriggeredPlaybook(t *testing.T) {
 			SessionID:          "session_sub_untriggered",
 			CustomSystemPrompt: custom,
 			SkillSections: func(userText string) []string {
-				return tools.SkillAutoLoadedSectionsForIntent("Assess example.com", userText)
+				return tools.SkillAutoLoadedSectionsForTiers([]string{"Assess example.com"}, userText)
 			},
 		})
 		engine.caller = caller
@@ -304,7 +304,7 @@ func TestQueryEngineCustomSystemPromptReceivesTriggeredPlaybook(t *testing.T) {
 	})
 
 	t.Run("body already in custom prompt not duplicated", func(t *testing.T) {
-		auto := tools.SkillAutoLoadedSectionsForIntent(goal, "")
+		auto := tools.SkillAutoLoadedSectionsForTiers([]string{goal}, "")
 		if len(auto) != 1 {
 			t.Fatalf("expected one auto-loaded section for the goal, got %d", len(auto))
 		}

@@ -185,15 +185,18 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 }
 
 // subAgentSkillSections returns the SkillSections callback for one delegated
-// run. It matches trigger-only playbooks against the delegated prompt, the run
-// description and the parent task goal (so a task-level intent such as BOLA is
-// not lost to the sub-agent's custom prompt), and returns only the auto-loaded
-// SKILL.md section — the sub-agent already gets the Skill catalog through the
-// resident Skill tool description. Nothing is injected when no trigger matches.
+// run. Intent is matched in decreasing specificity: the delegated prompt first,
+// then the run description, then the parent task goal as a fallback. The first
+// tier with a trigger wins, so a child explicitly tasked with SSRF or
+// auth-boundary gets its own playbook even when the parent goal carries a
+// broader, higher-priority keyword such as BOLA. Only the auto-loaded SKILL.md
+// section is returned — the sub-agent already gets the Skill catalog through
+// the resident Skill tool description. Nothing is injected when no tier
+// triggers.
 func subAgentSkillSections(agentPrompt, description, taskGoal string) func(string) []string {
-	intent := strings.Join([]string{agentPrompt, description, taskGoal}, "\n")
+	tiers := []string{strings.TrimSpace(agentPrompt), strings.TrimSpace(description), strings.TrimSpace(taskGoal)}
 	return func(userText string) []string {
-		return tools.SkillAutoLoadedSectionsForIntent(intent, userText)
+		return tools.SkillAutoLoadedSectionsForTiers(tiers, userText)
 	}
 }
 
