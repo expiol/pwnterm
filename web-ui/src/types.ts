@@ -257,6 +257,8 @@ export interface BrowserSession {
   id: string;
   url: string;
   title: string;
+  control?: string;
+  control_until?: string;
 }
 
 export type NodeRole = "brain" | "recon" | "verify" | "relay" | "oob" | "worker" | string;

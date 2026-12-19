@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   BROWSER_FRAME_INTERVAL_MS,
   BROWSER_SESSIONS_INTERVAL_MS,
+  browserControlActive,
+  browserControlPath,
   browserFramePath,
+  browserInputPath,
   browserSessionLabel,
   normalizeBrowserSessions,
   reconcileBrowserSelection,
@@ -53,6 +56,24 @@ describe("browser live view helpers", () => {
     expect(browserFramePath(" br_a/b ")).toBe("/api/v1/browser/sessions/br_a%2Fb/frame");
     expect(browserFramePath("")).toBe("");
     expect(browserFramePath("   ")).toBe("");
+  });
+
+  it("preserves optional operator control state and builds control/input paths", () => {
+    const sessions = normalizeBrowserSessions({
+      sessions: [
+        { id: "br_1", url: "https://one.test/", title: "One", control: "operator", control_until: "2026-12-19T01:00:00Z" },
+        { id: "br_2", url: "", title: "", control: 42 },
+      ],
+    });
+    expect(sessions[0].control).toBe("operator");
+    expect(sessions[0].control_until).toBe("2026-12-19T01:00:00Z");
+    expect(sessions[1].control).toBeUndefined();
+    expect(browserControlActive(sessions[0])).toBe(true);
+    expect(browserControlActive(sessions[1])).toBe(false);
+    expect(browserControlPath("br_1")).toBe("/api/v1/browser/sessions/br_1/control");
+    expect(browserInputPath(" br_a/b ")).toBe("/api/v1/browser/sessions/br_a%2Fb/input");
+    expect(browserControlPath("")).toBe("");
+    expect(browserInputPath("   ")).toBe("");
   });
 
   it("labels sessions by title, then URL, then id", () => {
