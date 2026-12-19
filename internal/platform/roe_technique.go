@@ -215,7 +215,7 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		_ = json.Unmarshal(rawInput, &req)
 		action := strings.ToLower(strings.TrimSpace(req.Action))
 		switch action {
-		case "snapshot", "screenshot", "list", "close":
+		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage":
 			return ActionClassification{
 				Technique:  TechniqueNonTarget,
 				NoiseLevel: "none",
