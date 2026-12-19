@@ -28,6 +28,14 @@ type FleetManager struct {
 	sshMgr *SSHNodeManager
 }
 
+var _ fleet.BrowserExecutor = (*FleetManager)(nil)
+
+const (
+	fleetBrowserOpenTimeout   = 120 * time.Second
+	fleetBrowserActionTimeout = 60 * time.Second
+	fleetBrowserCloseTimeout  = 20 * time.Second
+)
+
 func (s *Server) initFleet(mux *http.ServeMux) {
 	fm := &FleetManager{server: s, streams: make(map[string]*muxStream)}
 	s.fleetMgr = fm
@@ -737,6 +745,94 @@ func (m *FleetManager) HTTPRequestOnNode(ctx context.Context, nodeRef, viaRef st
 	var res fleet.RemoteHTTPResponse
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return fleet.RemoteHTTPResponse{}, err
+	}
+	return res, nil
+}
+
+// BrowserOpenOnNode starts a controlled browser session on a Fleet node. The
+// drone enforces the task's synced RoE scope through a per-session egress
+// gateway; a non-empty effective via routes browser traffic over the relay.
+// Remote browser sessions require an active task with a synced RoE.
+func (m *FleetManager) BrowserOpenOnNode(ctx context.Context, nodeRef, viaRef string, req fleet.RemoteBrowserOpenRequest) (fleet.RemoteBrowserResult, error) {
+	node, err := m.resolveOnlineNode(ctx, nodeRef)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	effectiveViaID, err := m.resolveEffectiveViaID(ctx, node, firstStr(viaRef, req.ViaRuntimeID))
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	req.TaskID = strings.TrimSpace(req.TaskID)
+	if req.TaskID == "" {
+		return fleet.RemoteBrowserResult{}, fmt.Errorf("remote browser requires an active task with a synced RoE")
+	}
+	req.ViaRuntimeID = effectiveViaID
+	if req.RoEHash == "" {
+		if h, ok := m.roeHashForTask(ctx, req.TaskID); ok {
+			req.RoEHash = h
+		}
+	}
+	if strings.TrimSpace(req.RoEHash) == "" {
+		return fleet.RemoteBrowserResult{}, fmt.Errorf("remote browser requires an active RoE for task %s", req.TaskID)
+	}
+	// Drones only receive the task scope when they connect (hello) unless a RoE
+	// is explicitly synced; push the current scope now so a browser session
+	// opened for a newer task is not rejected as unsynced. Frames written here
+	// precede the browser_open command on the same ordered transport.
+	m.pushRoEForTask(ctx, req.TaskID)
+	payload, _ := json.Marshal(req)
+	raw, err := m.server.runtimeHub.CallRaw(ctx, node.ID, RuntimeCommand{Action: "browser_open", Payload: payload}, fleetBrowserOpenTimeout)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	return decodeBrowserRPCResult(raw, node.ID, effectiveViaID)
+}
+
+// BrowserActionOnNode runs one browser tool action against a remote session.
+func (m *FleetManager) BrowserActionOnNode(ctx context.Context, nodeRef string, req fleet.RemoteBrowserActionRequest) (fleet.RemoteBrowserResult, error) {
+	node, err := m.resolveOnlineNode(ctx, nodeRef)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	if strings.TrimSpace(req.SessionID) == "" {
+		return fleet.RemoteBrowserResult{}, fmt.Errorf("remote browser action requires a session id")
+	}
+	payload, _ := json.Marshal(req)
+	raw, err := m.server.runtimeHub.CallRaw(ctx, node.ID, RuntimeCommand{Action: "browser_action", Payload: payload}, fleetBrowserActionTimeout)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	return decodeBrowserRPCResult(raw, node.ID, "")
+}
+
+// BrowserCloseOnNode closes a remote browser session and its drone-side
+// browser process, scope gateway, and via tunnel proxy.
+func (m *FleetManager) BrowserCloseOnNode(ctx context.Context, nodeRef string, req fleet.RemoteBrowserCloseRequest) (fleet.RemoteBrowserResult, error) {
+	node, err := m.resolveOnlineNode(ctx, nodeRef)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	if strings.TrimSpace(req.SessionID) == "" {
+		return fleet.RemoteBrowserResult{}, fmt.Errorf("remote browser close requires a session id")
+	}
+	payload, _ := json.Marshal(req)
+	raw, err := m.server.runtimeHub.CallRaw(ctx, node.ID, RuntimeCommand{Action: "browser_close", Payload: payload}, fleetBrowserCloseTimeout)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	return decodeBrowserRPCResult(raw, node.ID, "")
+}
+
+func decodeBrowserRPCResult(raw json.RawMessage, runtimeID, viaID string) (fleet.RemoteBrowserResult, error) {
+	var res fleet.RemoteBrowserResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return fleet.RemoteBrowserResult{}, fmt.Errorf("decode remote browser result: %w", err)
+	}
+	if res.RuntimeID == "" {
+		res.RuntimeID = runtimeID
+	}
+	if res.ViaRuntimeID == "" {
+		res.ViaRuntimeID = viaID
 	}
 	return res, nil
 }

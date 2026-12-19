@@ -17,6 +17,11 @@ type appFleetBridge struct {
 	app *App
 }
 
+var (
+	_ fleet.FleetExecutor   = (*appFleetBridge)(nil)
+	_ fleet.BrowserExecutor = (*appFleetBridge)(nil)
+)
+
 func (a *App) fleetBridge() fleet.FleetExecutor {
 	if a == nil {
 		return nil
@@ -137,6 +142,45 @@ func (b *appFleetBridge) DialViaNode(ctx context.Context, viaRef, taskID, scopeT
 		return nil, err
 	}
 	return f.DialViaNode(ctx, viaRef, taskID, scopeTarget, hostPort)
+}
+
+// browserExecutor returns the browser-capable fleet backend. Remote browser
+// sessions require the coordinator daemon, so this fails closed with a clear
+// error instead of silently falling back to a local browser.
+func (b *appFleetBridge) browserExecutor(autoStart bool) (fleet.BrowserExecutor, error) {
+	f, err := b.serverFleet(autoStart)
+	if err != nil {
+		return nil, err
+	}
+	be, ok := f.(fleet.BrowserExecutor)
+	if !ok {
+		return nil, fmt.Errorf("this fleet backend does not support remote browser sessions")
+	}
+	return be, nil
+}
+
+func (b *appFleetBridge) BrowserOpenOnNode(ctx context.Context, nodeRef, viaRef string, req fleet.RemoteBrowserOpenRequest) (fleet.RemoteBrowserResult, error) {
+	be, err := b.browserExecutor(true)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	return be.BrowserOpenOnNode(ctx, nodeRef, viaRef, req)
+}
+
+func (b *appFleetBridge) BrowserActionOnNode(ctx context.Context, nodeRef string, req fleet.RemoteBrowserActionRequest) (fleet.RemoteBrowserResult, error) {
+	be, err := b.browserExecutor(false)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	return be.BrowserActionOnNode(ctx, nodeRef, req)
+}
+
+func (b *appFleetBridge) BrowserCloseOnNode(ctx context.Context, nodeRef string, req fleet.RemoteBrowserCloseRequest) (fleet.RemoteBrowserResult, error) {
+	be, err := b.browserExecutor(false)
+	if err != nil {
+		return fleet.RemoteBrowserResult{}, err
+	}
+	return be.BrowserCloseOnNode(ctx, nodeRef, req)
 }
 
 func (b *appFleetBridge) OpenRemoteSession(ctx context.Context, nodeRef, viaRef string, req fleet.RemoteSessionOpenRequest) (fleet.RemoteSessionResult, error) {

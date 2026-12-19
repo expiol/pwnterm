@@ -110,7 +110,9 @@ func RegisterHostTools(r *Registry, host HostTools) {
 		r.Register(engTool)
 	}
 	if host.Browser != nil {
-		r.Register(NewBrowserTool(host.Browser, host.Platform, activeTaskFn, host.SessionID))
+		browserTool := NewBrowserTool(host.Browser, host.Platform, activeTaskFn, host.SessionID)
+		browserTool.SetFleet(host.Fleet, host.PinnedNode, host.PinnedVia)
+		r.Register(browserTool)
 	}
 	if rtTool := NewConfigureRuntimeTool(host.Runtime); rtTool != nil {
 		r.Register(rtTool)

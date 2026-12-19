@@ -2,7 +2,9 @@ package fleet
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/expiol/pwnterm/internal/platform"
@@ -47,5 +49,64 @@ func TestStdioFrameConnSkipsNonJSONLinesAndCompactsMultilineJSON(t *testing.T) {
 	}
 	if string(frame) != `{"type":"hello","ackOk":true}` {
 		t.Fatalf("unexpected frame: %s", string(frame))
+	}
+}
+
+func TestRemoteBrowserProtocolPayloadsRoundTrip(t *testing.T) {
+	if MaxRemoteBrowserScreenshotBytes*4/3 >= MaxStdioFrameBytes {
+		t.Fatalf("screenshot cap %d would overflow stdio frame limit %d after base64", MaxRemoteBrowserScreenshotBytes, MaxStdioFrameBytes)
+	}
+
+	openReq := RemoteBrowserOpenRequest{
+		TaskID: "task-1", URL: "http://example.test/", ViaRuntimeID: "rt_relay", RoEHash: "h1",
+	}
+	raw, err := json.Marshal(openReq)
+	if err != nil {
+		t.Fatalf("marshal open: %v", err)
+	}
+	for _, want := range []string{`"taskId":"task-1"`, `"viaRuntimeId":"rt_relay"`, `"roeHash":"h1"`, `"url":"http://example.test/"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("open request JSON %s missing %s", raw, want)
+		}
+	}
+	var openBack RemoteBrowserOpenRequest
+	if err := json.Unmarshal(raw, &openBack); err != nil || openBack != openReq {
+		t.Fatalf("open request round trip = %+v err=%v", openBack, err)
+	}
+
+	action := RemoteBrowserActionRequest{
+		TaskID: "task-1", SessionID: "br_1", Action: "type", Selector: "#name", Text: "hello",
+		Expression: "1+1", FullPage: true, TimeoutMS: 1500, DeltaY: 300, TabID: "tab-2",
+		Name: "sid", Value: "v", Domain: "example.test", Path: "/", HTTPOnly: true, Secure: true, SameSite: "Lax",
+	}
+	raw, err = json.Marshal(action)
+	if err != nil {
+		t.Fatalf("marshal action: %v", err)
+	}
+	for _, want := range []string{`"sessionId":"br_1"`, `"fullPage":true`, `"timeoutMs":1500`, `"deltaY":300`, `"tabId":"tab-2"`, `"httpOnly":true`, `"sameSite":"Lax"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("action request JSON %s missing %s", raw, want)
+		}
+	}
+	var actionBack RemoteBrowserActionRequest
+	if err := json.Unmarshal(raw, &actionBack); err != nil || actionBack != action {
+		t.Fatalf("action request round trip = %+v err=%v", actionBack, err)
+	}
+
+	res := RemoteBrowserResult{
+		RuntimeID: "rt_worker", ViaRuntimeID: "rt_relay", SessionID: "br_1",
+		Payload: json.RawMessage(`{"session_id":"br_1","status":"opened"}`),
+	}
+	raw, err = json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	var resBack RemoteBrowserResult
+	if err := json.Unmarshal(raw, &resBack); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(resBack.Payload, &payload); err != nil || payload["status"] != "opened" || resBack.SessionID != "br_1" {
+		t.Fatalf("result round trip = %+v payload=%v err=%v", resBack, payload, err)
 	}
 }
