@@ -206,12 +206,14 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 	case "browser":
 		// One browser tool covers both observation and page interaction. Opening
 		// or navigating to a URL (including opening a new tab with a URL) is
-		// treated like a recon request; clicking/typing, evaluating page JS or
+		// treated like a recon request; clicking/typing, evaluating page JS,
+		// uploading local files, triggering downloads, handling JS dialogs or
 		// setting/deleting cookies can cause state changes and is classified as a
 		// controlled PoC. Snapshot/screenshot/list/close/wait/scroll/storage/dom,
-		// plus local tab bookkeeping (tabs/switch_tab/close_tab), the CDP-level
-		// cookie listing and the read-only operator annotations listing, are
-		// non-target.
+		// the local file/download/console/HAR observation actions (downloads,
+		// download_wait, console, console_clear, har, har_clear), plus local tab
+		// bookkeeping (tabs/switch_tab/close_tab), the CDP-level cookie listing and
+		// the read-only operator annotations listing, are non-target.
 		var req struct {
 			Action string `json:"action"`
 			URL    string `json:"url"`
@@ -220,7 +222,8 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		_ = json.Unmarshal(rawInput, &req)
 		action := strings.ToLower(strings.TrimSpace(req.Action))
 		switch action {
-		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage", "dom", "tabs", "switch_tab", "close_tab", "cookies", "annotations":
+		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage", "dom", "tabs", "switch_tab", "close_tab", "cookies", "annotations",
+			"downloads", "download_wait", "console", "console_clear", "har", "har_clear":
 			return ActionClassification{
 				Technique:  TechniqueNonTarget,
 				NoiseLevel: "none",
@@ -230,7 +233,9 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		tech := TechniqueRecon
 		noise := "low"
 		switch action {
-		case "click", "type", "evaluate":
+		case "click", "type", "evaluate", "upload", "download", "dialog":
+			// Data transfer into the page (upload), page-initiated file download
+			// and explicit JS dialog handling are conservatively controlled PoCs.
 			tech = TechniqueControlledPoC
 			noise = "medium"
 		case "cookie_set", "cookie_delete":

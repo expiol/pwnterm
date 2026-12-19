@@ -94,3 +94,44 @@ func TestClassifyBrowserAnnotationsNonTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyBrowserFileObservationAndTransferActions(t *testing.T) {
+	// Local file/download/console/HAR observation (and clearing those local
+	// buffers) does not create target traffic: non-target/none even with URL
+	// hints passed alongside.
+	for _, raw := range []string{
+		`{"action":"downloads"}`,
+		`{"action":"download_wait"}`,
+		`{"action":"console"}`,
+		`{"action":"console_clear"}`,
+		`{"action":"har"}`,
+		`{"action":"har_clear"}`,
+		`{"action":"downloads","url":"https://api.acme.test:8443/x","domain":"api.acme.test"}`,
+	} {
+		got := ClassifyToolAction("browser", json.RawMessage(raw))
+		if got.Technique != TechniqueNonTarget || got.NoiseLevel != "none" {
+			t.Errorf("%s: technique=%q noise=%q, want non_target/none", raw, got.Technique, got.NoiseLevel)
+		}
+		if len(got.Targets) != 0 || len(got.Ports) != 0 {
+			t.Errorf("%s: targets=%v ports=%v, want none", raw, got.Targets, got.Ports)
+		}
+	}
+
+	// Upload (data into the page), page-triggered download and explicit dialog
+	// handling are conservatively controlled PoCs; a URL hint attributes scope.
+	for _, raw := range []string{
+		`{"action":"upload","selector":"#file","paths":["/tmp/evidence.txt"]}`,
+		`{"action":"download","selector":"#dl"}`,
+		`{"action":"dialog","accept":true}`,
+		`{"action":"dialog","accept":false}`,
+	} {
+		got := ClassifyToolAction("browser", json.RawMessage(raw))
+		if got.Technique != TechniqueControlledPoC || got.NoiseLevel != "medium" {
+			t.Errorf("%s: technique=%q noise=%q, want controlled_poc/medium", raw, got.Technique, got.NoiseLevel)
+		}
+	}
+	up := ClassifyToolAction("browser", json.RawMessage(`{"action":"upload","selector":"#file","url":"https://api.acme.test:8443/upload"}`))
+	if up.Technique != TechniqueControlledPoC || len(up.Targets) != 1 || up.Targets[0] != "api.acme.test" || len(up.Ports) != 1 || up.Ports[0] != 8443 {
+		t.Fatalf("upload with url hint = %+v, want controlled_poc with api.acme.test:8443", up)
+	}
+}

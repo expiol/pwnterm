@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 )
 
@@ -138,6 +139,40 @@ type Session struct {
 	annotations []Annotation
 	eventMu     sync.Mutex
 	events      []Event
+
+	// Download state (see downloads.go). downloadDir is fixed at Launch and
+	// removed by Close; downloadsConfigured records whether Chrome was pointed
+	// at it; downloadMu serializes downloads/download_wait operations while
+	// they poll the filesystem without holding s.mu.
+	downloadDir         string
+	downloadsConfigured atomic.Bool
+	downloadMu          sync.Mutex
+	downloadAck         map[string]int64 // files already reported by download/download_wait; guarded by downloadMu
+
+	// dlEventsMu guards download lifecycle state fed by browser-level
+	// Browser.downloadWillBegin/downloadProgress events (see downloads.go).
+	// The event handler only takes this lock so it never blocks on a page
+	// action.
+	dlEventsMu sync.Mutex
+	dlStates   map[string]*downloadEventState
+	dlOrder    []string
+
+	// obsMu guards the dialog/console/HAR capture state written by CDP event
+	// listeners (see observe.go, dialogs.go, console.go, har.go). It is separate
+	// from mu so event handlers and read-only console/HAR snapshots never wait
+	// on a slow page action.
+	obsMu              sync.Mutex
+	obsSetupErr        error
+	autoDismissDialogs bool
+	console            []ConsoleEntry
+	consoleSeq         int64
+	consoleDropped     int
+	harEntries         []*harEntry
+	harByReq           map[network.RequestID]*harEntry
+	harDropped         int
+	dialogs            []*DialogInfo
+	pendingDialogs     map[string]*DialogInfo
+	dialogPolicy       *dialogPolicy
 }
 
 // Launch starts a browser process and returns a ready session. The caller owns
@@ -203,17 +238,23 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 	// request context: a browser session outlives a single tool call.
 	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
 	sessionCtx, sessionCancel := chromedp.NewContext(allocCtx)
+	id := newSessionID()
 	s := &Session{
-		ID:          newSessionID(),
-		cfg:         cfg,
-		ctx:         sessionCtx,
-		cancel:      sessionCancel,
-		allocCancel: allocCancel,
-		owner:       m,
+		ID:                 id,
+		cfg:                cfg,
+		ctx:                sessionCtx,
+		cancel:             sessionCancel,
+		allocCancel:        allocCancel,
+		owner:              m,
+		downloadDir:        downloadDirFor(id),
+		autoDismissDialogs: true,
 	}
 
 	// chromedp documents that a deadline on the first Run stops the entire
 	// browser. Use a startup watchdog instead, and stop it once Run returns.
+	// The browser-level listener receives download events; it is registered
+	// before the first Run so chromedp installs it on the browser session.
+	chromedp.ListenBrowser(sessionCtx, func(ev any) { s.handleBrowserEvent(ev) })
 	timer := time.AfterFunc(cfg.Timeout, func() { sessionCancel() })
 	err := chromedp.Run(sessionCtx)
 	if !timer.Stop() && err == nil && sessionCtx.Err() != nil {
@@ -225,6 +266,21 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 		return nil, fmt.Errorf("start chrome: %w", err)
 	}
 	s.initDefaultTab(sessionCtx)
+	// Dialogs auto-dismiss by default, so install the event listener before the
+	// browser is handed to the caller. Enabling the observation domains is
+	// best-effort: a browser missing a domain still launches, and console/har
+	// report the setup error rather than pretending capture works.
+	if tab := s.tabs[defaultTabID]; tab != nil {
+		s.registerTabObservers(tab)
+	}
+	if err := chromedp.Run(sessionCtx, observerEnableActions()...); err != nil {
+		s.setObsSetupError(err)
+	}
+	// Point Chrome at the per-session download directory up front so a plain
+	// click followed by download_wait works even when no download action ran
+	// first. Best-effort: download/download_wait retry and report a
+	// configuration error if this failed.
+	_ = s.configureDownloads()
 
 	m.mu.Lock()
 	if m.sessions == nil {
@@ -281,6 +337,8 @@ func (s *Session) Close() error {
 		// In-memory notes and timeline are scoped to the live session; drop them
 		// as soon as it closes (the manager also forgets the session below).
 		s.clearEphemeralState()
+		s.clearObservationState()
+		s.clearDownloadEvents()
 		// chromedp.Cancel performs a graceful browser close when possible. Use a
 		// bounded child of the session context and always fall back to cancel.
 		closeCtx, cancelClose := context.WithTimeout(s.ctx, 5*time.Second)
@@ -288,6 +346,11 @@ func (s *Session) Close() error {
 		cancelClose()
 		s.cancel()
 		s.allocCancel()
+		// Downloads are temporary unless they were copied into the task artifact
+		// store; remove the per-session download directory with the session.
+		if s.downloadDir != "" {
+			_ = os.RemoveAll(s.downloadDir)
+		}
 		if s.owner != nil {
 			s.owner.mu.Lock()
 			delete(s.owner.sessions, s.ID)
@@ -345,8 +408,15 @@ func (s *Session) setTabMeta(tab *Tab, url, title string) {
 
 // withActiveTab serializes an action on the session's active tab. Tab state
 // and chromedp actions share s.mu, so switching or closing a tab cannot
-// interleave with an in-flight action.
+// interleave with an in-flight action. When a JavaScript dialog is pending on
+// the active tab (possible only when auto-dismiss is disabled) the action
+// fails fast with ErrDialogPending instead of blocking until the dialog is
+// handled with action=dialog.
 func (s *Session) withActiveTab(fn func(tab *Tab) error) error {
+	return s.withActiveTabMode(fn, true)
+}
+
+func (s *Session) withActiveTabMode(fn func(tab *Tab) error, blockOnDialog bool) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
 	}
@@ -357,6 +427,14 @@ func (s *Session) withActiveTab(fn func(tab *Tab) error) error {
 	}
 	if s.activeTab == nil {
 		return fmt.Errorf("browser session has no active tab")
+	}
+	if blockOnDialog {
+		// Wait briefly for a dialog that is already being auto-dismissed or
+		// policy-handled; fail fast for a dialog left pending because
+		// dialog_auto_dismiss=false.
+		if err := s.waitPendingDialogSettled(s.activeTab.ID, 3*time.Second); err != nil {
+			return err
+		}
 	}
 	return fn(s.activeTab)
 }

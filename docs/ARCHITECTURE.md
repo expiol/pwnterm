@@ -585,7 +585,7 @@ common macOS/Linux/Windows locations; real-Chrome tests skip cleanly when no
 browser is installed.
 
 The deferred `browser` tool (action `open|navigate|snapshot|wait|click|type|scroll|
-evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|list|close`)
+evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|upload|downloads|download|download_wait|dialog|console|console_clear|har|har_clear|list|close`)
 is registered through `HostTools` for the main session
 and subagents, and the App lazily creates one process-wide `browser.Manager`
 with the active gateway proxy (`PWNTERM_BROWSER_HEADED=1` opts into a headed
@@ -653,9 +653,72 @@ A `browser_agent` tool wraps the existing sub-agent runner with a browser-first
 prompt (natural-language task + optional `start_url`), so multi-step browser work
 can be delegated with the same RoE/model/evidence workspace; it is a thin
 browser-specialized Agent wrapper, not the optional browser-use engine adapter.
-Still to come in the same v3.0.0 branch: profiles, uploads/downloads,
-console/HAR, full video replay, browser-use adapter, and remote operator
-takeover/persistence (including remote annotations/timeline).
+
+Local-only file transfer and observation actions. The `browser` tool also exposes
+`upload`, `download`, `downloads`, `download_wait`, `dialog`, `console`,
+`console_clear`, `har` and `har_clear`; all nine are implemented against the
+local Session/CDP state, and targeting a remote Fleet session (or passing
+`node`/`via`) returns an explicit unsupported error (the drone's remote action
+set is unchanged). `upload` attaches at most 8 explicit local files (64 MiB
+total) to the first `<input type=file>` matching `selector` via
+`DOM.setFileInputFiles`; paths are absolute or workspace-relative (resolved
+against the tool cwd; relative symlinks that escape the cwd are rejected), must
+be regular files, and are validated from metadata before Chrome is touched.
+Because upload sends local file contents to a page, the default permission
+policy confirms it with a one-off prompt whose detail lists file base names and
+the selector only (`--yes` / bypassPermissions keep their existing auto-approval
+semantics; explicit allow rules still take precedence). Upload results and
+timeline events carry names, sizes and the selector, never file contents.
+
+Downloads use `Browser.setDownloadBehavior(allowAndName, eventsEnabled)` on the
+browser-level session for the per-session directory
+`<OS temp>/pwnterm-browser-downloads/<session>`;
+`Browser.downloadWillBegin/downloadProgress` events rename completed GUID files
+to sanitised, collision-free names (`report.txt`, `report (1).txt`). `download`
+clicks `selector` and waits (default 15 s, max 60 s), `download_wait` waits for
+downloads triggered by an earlier click, and `downloads` lists completed files.
+The directory is bounded to 32 files / 64 MiB per file / 256 MiB total (oldest
+files are evicted and reported; an oversized file is removed and reported as an
+error) and is removed on Close. When a task is bound the files are also
+persisted as `browser_download` artifacts and `file` Evidence (SHA-256, size,
+host); unbound runs keep the 0600 temp files only. Download results carry
+`artifact_id`/`evidence_id`/`sha256` per file; timeline events carry names,
+counts, bytes and the first artifact reference only.
+
+Dialogs are captured from `Page.javascriptDialogOpening/Closed` per tab
+(bounded 20-entry history) and auto-dismissed with accept=false by default
+(alert acknowledged; confirm/prompt resolve to false/null) so a page alert
+cannot stall later actions. `dialog` takes `accept` and optional `prompt_text`:
+with an open dialog on the active tab it resolves that dialog; with none open it
+arms one-shot handling for the next dialog (accept/prompt_text for prompts, or
+dismiss); later dialogs revert to auto-dismiss. `open` accepts
+`dialog_auto_dismiss=false` (local only): dialogs then stay pending, other page
+actions fail fast with a dialog-pending error instead of blocking, and `dialog`
+resolves the pending dialog. A selector click that synchronously opens a
+still-pending dialog blocks inside CDP input dispatch until the dialog is
+handled, so explicit pending handling uses an asynchronous trigger (e.g.
+`evaluate` with `setTimeout`) or the armed-policy flow. Snapshot includes recent
+`dialogs` and any `pending_dialog`.
+
+Console/HAR capture is event-driven: `Runtime.consoleAPICalled`,
+`exceptionThrown` and `Log.entryAdded` feed a 500-entry console ring (text <=
+4096 bytes per entry, sequence, source `console-api`/`exception`/`log`, URL/line,
+tab id) exposed by `console` and cleared by `console_clear`.
+`Network.requestWillBeSent/responseReceived/loadingFinished/loadingFailed` feed
+a bounded HAR 1.2 subset (200 entries, 512 KiB JSON; oldest dropped with counts)
+exposed by `har` and cleared by `har_clear`: request/response headers, status,
+mime type, query string, timing and encoded body sizes only. Bodies, cookies and
+auth are not captured; sensitive headers (Cookie, Set-Cookie, Authorization,
+Proxy-Authorization and token/secret/password/api-key style names) are exported
+as `(redacted)`. Full URLs (including query strings) and non-sensitive headers
+are retained; POST bodies are not captured. Console/HAR content is untrusted
+page data and is never copied into the timeline (counts only). All observation
+state is in-memory per session and cleared on Close. These actions are
+local-only: remote drone sessions return an explicit unsupported error.
+
+Still to come in the same v3.0.0 branch: profiles, full video replay,
+browser-use adapter, and remote operator takeover/persistence (including remote
+annotations/timeline and remote file/dialog/console/HAR support).
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept

@@ -52,6 +52,15 @@ const (
 	EventAnnotation       = "annotation"
 	EventAnnotationDelete = "annotation_delete"
 	EventControl          = "control"
+	EventUpload           = "upload"
+	EventDownloads        = "downloads"
+	EventDownload         = "download"
+	EventDownloadWait     = "download_wait"
+	EventDialog           = "dialog"
+	EventConsole          = "console"
+	EventConsoleClear     = "console_clear"
+	EventHAR              = "har"
+	EventHARClear         = "har_clear"
 )
 
 // Event is one entry of a browser session's bounded in-memory action timeline.
