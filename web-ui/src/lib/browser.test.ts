@@ -7,6 +7,8 @@ import {
   browserFramePath,
   browserInputPath,
   browserSessionLabel,
+  browserSessionOrigin,
+  browserSessionRemote,
   normalizeBrowserSessions,
   reconcileBrowserSelection,
 } from "./browser";
@@ -37,6 +39,44 @@ describe("browser live view helpers", () => {
       { id: "br_1", url: "https://example.test/", title: "Example" },
       { id: "br_2", url: "", title: "" },
     ]);
+  });
+
+  it("normalizes additive remote session metadata and keeps local sessions unchanged", () => {
+    const sessions = normalizeBrowserSessions({
+      sessions: [
+        { id: "br_local", url: "https://local.test/", title: "Local" },
+        {
+          id: "br_remote",
+          url: "https://remote.test/",
+          title: "Remote",
+          remote: true,
+          node: " worker-a ",
+          via: " relay-a ",
+          task_id: " tsk_1 ",
+          runtime_id: " rt_worker ",
+          profile: " default ",
+          headed: false,
+          control: "operator",
+        },
+        { id: "br_bad", remote: "yes", node: 42, via: "", task_id: "  ", headed: "no" },
+      ],
+    });
+    expect(sessions[0]).toEqual({ id: "br_local", url: "https://local.test/", title: "Local" });
+    expect(sessions[1].remote).toBe(true);
+    expect(sessions[1].node).toBe("worker-a");
+    expect(sessions[1].via).toBe("relay-a");
+    expect(sessions[1].task_id).toBe("tsk_1");
+    expect(sessions[1].runtime_id).toBe("rt_worker");
+    expect(sessions[1].profile).toBe("default");
+    expect(sessions[1].headed).toBe(false);
+    expect(sessions[1].control).toBe("operator");
+    expect(sessions[2]).toEqual({ id: "br_bad", url: "", title: "" });
+    expect(browserSessionRemote(sessions[0])).toBe(false);
+    expect(browserSessionRemote(sessions[1])).toBe(true);
+    expect(browserSessionOrigin(sessions[0])).toBe("");
+    expect(browserSessionOrigin(sessions[1])).toBe("worker-a · via relay-a");
+    expect(browserSessionOrigin({ id: "br_x", url: "", title: "", remote: true })).toBe("remote");
+    expect(browserSessionOrigin(null)).toBe("");
   });
 
   it("keeps a still-live selection and falls back to the first remaining session", () => {

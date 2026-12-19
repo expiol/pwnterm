@@ -3226,6 +3226,22 @@ details[open] > summary .fold-chevron {
   flex-wrap: wrap;
   gap: 8px;
 }
+.browser-remote-badge {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.browser-remote-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+.browser-remote-origin {
+  color: var(--accent);
+}
+.browser-row-side {
+  flex-shrink: 0;
+}
 .browser-inline-error {
   display: flex;
   align-items: center;

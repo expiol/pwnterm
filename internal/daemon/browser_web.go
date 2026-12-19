@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -33,6 +32,16 @@ type browserSessionView struct {
 	Title        string `json:"title"`
 	Control      string `json:"control,omitempty"`
 	ControlUntil string `json:"control_until,omitempty"`
+	// Additive remote-session fields. They are omitted for local sessions so
+	// the local list shape is unchanged. Node/via/task_id are opaque ids the
+	// caller already chose; no CDP endpoint, file path or URL is added here.
+	Remote    bool   `json:"remote,omitempty"`
+	Node      string `json:"node,omitempty"`
+	Via       string `json:"via,omitempty"`
+	TaskID    string `json:"task_id,omitempty"`
+	RuntimeID string `json:"runtime_id,omitempty"`
+	Profile   string `json:"profile,omitempty"`
+	Headed    *bool  `json:"headed,omitempty"`
 }
 
 // browserSessionViews builds the metadata-only list payload. It is a pure
@@ -74,6 +83,8 @@ func (s *Server) handleBrowserSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	views := browserSessionViews(mgr.List())
+	views = append(views, browserRemoteSessionViews(mgr)...)
+	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
 	for i := range views {
 		if info := mgr.Control(views[i].ID); info.Owner != "" && !info.ExpiresAt.IsZero() {
 			views[i].Control = info.Owner
@@ -222,6 +233,10 @@ func (s *Server) handleBrowserFrame(w http.ResponseWriter, r *http.Request, id s
 	}
 	sess, ok := mgr.Get(id)
 	if !ok || sess == nil {
+		if remote, rok := mgr.Remote(id); rok && remote != nil {
+			s.handleRemoteBrowserFrame(w, r, remote)
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "browser session not found"})
 		return
 	}
@@ -313,7 +328,7 @@ func (s *Server) handleBrowserAnnotationCreate(w http.ResponseWriter, r *http.Re
 	if mgr == nil {
 		return
 	}
-	if _, ok := mgr.Get(id); !ok {
+	if !mgr.HasSession(id) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "browser session not found"})
 		return
 	}
@@ -447,22 +462,6 @@ func (s *Server) handleBrowserEventScreenshot(w http.ResponseWriter, r *http.Req
 	_, _ = w.Write(png)
 }
 
-// recordOperatorEvent appends a timeline event for an operator action. The
-// summary is built by the caller from coordinates/counts/keys only; never pass
-// typed text, cookie values or page content.
-func recordOperatorEvent(sess *browser.Session, typ, summary string, x, y *float64) {
-	if sess == nil {
-		return
-	}
-	sess.RecordEvent(browser.EventInput{
-		Type:    typ,
-		Actor:   browser.EventActorOperator,
-		Summary: summary,
-		X:       x,
-		Y:       y,
-	})
-}
-
 type browserControlRequest struct {
 	Action     string `json:"action"`
 	TTLSeconds int    `json:"ttl_seconds,omitempty"`
@@ -475,8 +474,9 @@ func (s *Server) handleBrowserControl(w http.ResponseWriter, r *http.Request, id
 	if mgr == nil {
 		return
 	}
-	sess, ok := mgr.Get(id)
-	if !ok || sess == nil {
+	sess, isLocal := mgr.Get(id)
+	remote, isRemote := mgr.Remote(id)
+	if (!isLocal || sess == nil) && (!isRemote || remote == nil) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "browser session not found"})
 		return
 	}
@@ -500,7 +500,13 @@ func (s *Server) handleBrowserControl(w http.ResponseWriter, r *http.Request, id
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "browser session not found"})
 			return
 		}
-		recordOperatorEvent(sess, browser.EventControl, fmt.Sprintf("took operator control (lease %s)", ttl.Round(time.Second)), nil, nil)
+		// Control/lease events are shared by local and remote sessions through
+		// the manager (the operator lease map is keyed by session id for both).
+		mgr.RecordEvent(id, browser.EventInput{
+			Type:    browser.EventControl,
+			Actor:   browser.EventActorOperator,
+			Summary: fmt.Sprintf("took operator control (lease %s)", ttl.Round(time.Second)),
+		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"session_id": id,
 			"control":    info.Owner,
@@ -508,7 +514,11 @@ func (s *Server) handleBrowserControl(w http.ResponseWriter, r *http.Request, id
 		})
 	case "release":
 		if mgr.ReleaseControl(id) {
-			recordOperatorEvent(sess, browser.EventControl, "released operator control", nil, nil)
+			mgr.RecordEvent(id, browser.EventInput{
+				Type:    browser.EventControl,
+				Actor:   browser.EventActorOperator,
+				Summary: "released operator control",
+			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"session_id": id, "control": "agent"})
 	default:
@@ -530,13 +540,15 @@ func (s *Server) handleBrowserInput(w http.ResponseWriter, r *http.Request, id s
 	if mgr == nil {
 		return
 	}
-	sess, ok := mgr.Get(id)
-	if !ok || sess == nil {
+	sess, isLocal := mgr.Get(id)
+	remote, isRemote := mgr.Remote(id)
+	if (!isLocal || sess == nil) && (!isRemote || remote == nil) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "browser session not found"})
 		return
 	}
 	// Agent tools are blocked while an operator lease is active; the inverse is
-	// also true: operator input requires the explicit take-control lease.
+	// also true: operator input requires the explicit take-control lease. The
+	// same shared lease gates local and remote sessions.
 	if !mgr.OperatorControlled(id) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "take operator control before sending input"})
 		return
@@ -547,93 +559,27 @@ func (s *Server) handleBrowserInput(w http.ResponseWriter, r *http.Request, id s
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
-	// Timeline summaries are built from coordinates, counts and validated key
-	// names only: operator-typed text is deliberately never recorded.
 	var evType, evSummary string
 	var evX, evY *float64
-	switch strings.ToLower(strings.TrimSpace(in.Type)) {
-	case "click":
-		if math.IsNaN(in.X) || math.IsNaN(in.Y) || math.IsInf(in.X, 0) || math.IsInf(in.Y, 0) ||
-			in.X < 0 || in.X > 1 || in.Y < 0 || in.Y > 1 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "x and y must be normalized 0..1 coordinates"})
-			return
-		}
-		var vp struct {
-			W float64 `json:"w"`
-			H float64 `json:"h"`
-		}
-		if err := sess.Evaluate(`({w: window.innerWidth, h: window.innerHeight})`, &vp); err != nil {
-			s.browserInputFailure(w, err)
-			return
-		}
-		if vp.W <= 0 || vp.H <= 0 {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "browser viewport is unavailable"})
-			return
-		}
-		if err := sess.ClickAt(in.X*vp.W, in.Y*vp.H); err != nil {
-			s.browserInputFailure(w, err)
-			return
-		}
-		evType = browser.EventClick
-		evX, evY = &in.X, &in.Y
-		evSummary = fmt.Sprintf("clicked at %.3f, %.3f", in.X, in.Y)
-	case "text":
-		if len(in.Text) == 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
-			return
-		}
-		if len(in.Text) > 8000 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is too long (max 8000 bytes)"})
-			return
-		}
-		if err := sess.TypeText(in.Text); err != nil {
-			s.browserInputFailure(w, err)
-			return
-		}
-		evType = browser.EventTypeText
-		evSummary = fmt.Sprintf("typed %d chars", len([]rune(in.Text)))
-	case "key":
-		key := strings.TrimSpace(in.Key)
-		if key == "" || len(key) > 32 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "key is required"})
-			return
-		}
-		if err := sess.PressKey(key); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported key"})
-			return
-		}
-		evType = browser.EventKeyPress
-		evSummary = fmt.Sprintf("pressed %s", key)
-	case "scroll":
-		delta := in.DeltaY
-		if delta == 0 {
-			delta = 600
-		}
-		if delta < -10000 {
-			delta = -10000
-		}
-		if delta > 10000 {
-			delta = 10000
-		}
-		if err := sess.Evaluate(fmt.Sprintf("window.scrollBy(0, %d); window.scrollY", delta), nil); err != nil {
-			s.browserInputFailure(w, err)
-			return
-		}
-		evType = browser.EventScroll
-		evSummary = fmt.Sprintf("scrolled by %d px", delta)
-	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "type must be click, text, key or scroll"})
+	var status int
+	var errMsg string
+	if isLocal && sess != nil {
+		evType, evSummary, evX, evY, status, errMsg = s.browserLocalInput(sess, &in)
+	} else {
+		evType, evSummary, evX, evY, status, errMsg = s.browserRemoteInput(r.Context(), remote, &in)
+	}
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": errMsg})
 		return
 	}
-	recordOperatorEvent(sess, evType, evSummary, evX, evY)
+	// Timeline summaries are built from coordinates, counts and validated key
+	// names only: operator-typed text is deliberately never recorded.
+	mgr.RecordEvent(id, browser.EventInput{
+		Type:    evType,
+		Actor:   browser.EventActorOperator,
+		Summary: evSummary,
+		X:       evX,
+		Y:       evY,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session_id": id})
-}
-
-func (s *Server) browserInputFailure(w http.ResponseWriter, err error) {
-	if errors.Is(err, browser.ErrSessionClosed) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "browser session closed"})
-		return
-	}
-	// Do not echo engine errors: they may contain local paths or page data.
-	writeJSON(w, http.StatusBadGateway, map[string]string{"error": "browser input failed"})
 }

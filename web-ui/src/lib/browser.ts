@@ -40,6 +40,15 @@ export function normalizeBrowserSessions(raw: unknown): BrowserSession[] {
     if (typeof rec.control_until === "string" && rec.control_until.trim()) {
       session.control_until = rec.control_until.trim();
     }
+    // Additive remote-session metadata; older daemons omit it and local
+    // sessions keep the exact shape they had before.
+    if (rec.remote === true) session.remote = true;
+    if (typeof rec.node === "string" && rec.node.trim()) session.node = rec.node.trim();
+    if (typeof rec.via === "string" && rec.via.trim()) session.via = rec.via.trim();
+    if (typeof rec.task_id === "string" && rec.task_id.trim()) session.task_id = rec.task_id.trim();
+    if (typeof rec.runtime_id === "string" && rec.runtime_id.trim()) session.runtime_id = rec.runtime_id.trim();
+    if (typeof rec.profile === "string" && rec.profile.trim()) session.profile = rec.profile.trim();
+    if (typeof rec.headed === "boolean") session.headed = rec.headed;
     out.push(session);
   }
   return out;
@@ -61,6 +70,24 @@ export function browserFramePath(id: string): string {
 /** Human-friendly session label: title, then URL, then the opaque session id. */
 export function browserSessionLabel(session: BrowserSession): string {
   return session.title || session.url || session.id;
+}
+
+/**
+ * Short origin label for a remote session: node, optional relay via, or a
+ * generic "remote" when a daemon reported remote:true without node details.
+ * Returns "" for a local session so callers can render it only when present.
+ */
+export function browserSessionOrigin(session: BrowserSession | null | undefined): string {
+  if (!session || session.remote !== true) return "";
+  const parts: string[] = [];
+  if (session.node) parts.push(session.node);
+  if (session.via) parts.push(`via ${session.via}`);
+  return parts.length > 0 ? parts.join(" · ") : "remote";
+}
+
+/** True when the session is a remote Fleet browser session. */
+export function browserSessionRemote(session: BrowserSession | null | undefined): boolean {
+  return !!session && session.remote === true;
 }
 
 /** Builds the auth-guarded operator-control path from the session id only. */

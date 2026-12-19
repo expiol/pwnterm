@@ -60,6 +60,20 @@ const MaxRemoteListenerPayloadBytes = 32 << 10
 // comfortably below MaxStdioFrameBytes.
 const MaxRemoteBrowserScreenshotBytes = 8 << 20
 
+// MaxRemoteBrowserTransferBytes bounds the raw bytes transferred in one remote
+// browser upload or download action. Remote file transfer is deliberately much
+// smaller than the local browser's 64 MiB upload / 256 MiB download bounds
+// because the bytes travel inside one JSON RPC frame: 8 MiB raw is ~10.7 MiB
+// base64, which keeps the whole frame below MaxStdioFrameBytes (16 MiB). A
+// transfer above this cap fails with an explicit error; the files are not
+// silently truncated.
+const MaxRemoteBrowserTransferBytes int64 = 8 << 20
+
+// MaxRemoteBrowserTransferFiles bounds the number of files in one remote
+// upload or download transfer (mirrors browser.MaxUploadFiles for uploads and
+// keeps a bounded number of base64 blobs in a single response for downloads).
+const MaxRemoteBrowserTransferFiles = 8
+
 // NormalizeRole canonicalizes user/config role aliases into the 6 standard roles.
 func NormalizeRole(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -386,6 +400,19 @@ type RemoteBrowserOpenRequest struct {
 	// session. Nil keeps the default (headless); false launches a visible
 	// Chrome window on the drone host and requires a desktop session there.
 	Headless *bool `json:"headless,omitempty"`
+	// DialogAutoDismiss optionally overrides the drone session's JavaScript
+	// dialog policy. Nil keeps the default (true: auto-dismiss so alerts cannot
+	// hang); false leaves dialogs pending for action=dialog.
+	DialogAutoDismiss *bool `json:"dialogAutoDismiss,omitempty"`
+}
+
+// RemoteBrowserUploadFile is one bounded file transferred from the coordinator
+// to the drone for action=upload. Data is raw bytes (base64 on the wire); it is
+// written to a private temp file on the drone for Chrome to read and never
+// enters a timeline event or a tool result. Name is a basename only.
+type RemoteBrowserUploadFile struct {
+	Name string `json:"name"`
+	Data []byte `json:"data"`
 }
 
 // RemoteBrowserActionRequest performs one browser tool action against a
@@ -410,6 +437,25 @@ type RemoteBrowserActionRequest struct {
 	HTTPOnly   bool   `json:"httpOnly,omitempty"`
 	Secure     bool   `json:"secure,omitempty"`
 	SameSite   string `json:"sameSite,omitempty"`
+
+	// Key is the special key for action=press and the operator input key path
+	// (Enter, Tab, Escape, Backspace, Delete, Arrow*).
+	Key string `json:"key,omitempty"`
+	// Accept and PromptText carry action=dialog semantics (nil Accept dismisses
+	// like the local tool; prompt_text requires accept=true).
+	Accept     *bool  `json:"accept,omitempty"`
+	PromptText string `json:"promptText,omitempty"`
+	// DialogAutoDismiss is used by the internal dialog_auto action to change an
+	// existing remote session's dialog policy (mirrors local open on an
+	// existing session with dialog_auto_dismiss set).
+	DialogAutoDismiss *bool `json:"dialogAutoDismiss,omitempty"`
+	// Files carries bounded upload contents for action=upload.
+	Files []RemoteBrowserUploadFile `json:"files,omitempty"`
+	// X and Y are absolute CSS-pixel coordinates for the internal click_at
+	// action used by operator takeover input (the Web endpoint validates and
+	// normalizes the caller's 0..1 coordinates before converting).
+	X float64 `json:"x,omitempty"`
+	Y float64 `json:"y,omitempty"`
 }
 
 type RemoteBrowserCloseRequest struct {
