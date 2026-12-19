@@ -918,6 +918,16 @@ func (a *App) browserManager() *browserpkg.Manager {
 	return a.browserEngine
 }
 
+// BrowserManager returns the process-wide controlled browser engine used by
+// the agent browser tool and the read-only Web live view. It does not launch a
+// browser until a session is requested.
+func (a *App) BrowserManager() *browserpkg.Manager {
+	if a == nil {
+		return nil
+	}
+	return a.browserManager()
+}
+
 func (a *App) askUserQuestion(ctx context.Context, question string, suggestions []string) (string, error) {
 	if a.config.PrintMode {
 		return "", fmt.Errorf("running in non-interactive print mode")

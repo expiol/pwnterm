@@ -126,6 +126,21 @@ async function refreshCsrfTokenOnce(): Promise<string> {
   return "";
 }
 
+async function errorFromResponse(res: Response): Promise<Error> {
+  if (res.status === 401) {
+    return new AuthError("Authentication required");
+  }
+  const raw = await res.text();
+  let msg = raw;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.error) msg = parsed.error;
+  } catch {
+    // ignore
+  }
+  return new Error(msg || `HTTP ${res.status}`);
+}
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const mutating = isMutatingMethod(init.method);
   const buildHeaders = () => {
@@ -161,19 +176,8 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     }
   }
 
-  if (res.status === 401) {
-    throw new AuthError("Authentication required");
-  }
-  if (!res.ok) {
-    const raw = await res.text();
-    let msg = raw;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.error) msg = parsed.error;
-    } catch {
-      // ignore
-    }
-    throw new Error(msg || `HTTP ${res.status}`);
+  if (res.status === 401 || !res.ok) {
+    throw await errorFromResponse(res);
   }
   const data = (await res.json()) as T;
   if (data && typeof data === "object" && "csrfToken" in (data as Record<string, unknown>)) {
@@ -183,6 +187,23 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     }
   }
   return data;
+}
+
+/**
+ * Fetches a binary endpoint with the same API-base, credentials and error
+ * semantics as apiFetch. Used for authenticated browser frames, which must not
+ * be loaded through a bare, unauthenticated <img src>.
+ */
+export async function apiFetchBlob(path: string, init: RequestInit = {}): Promise<Blob> {
+  const res = await fetch(getApiBase() + path, {
+    ...init,
+    credentials: "include",
+    headers: new Headers(init.headers || {}),
+  });
+  if (res.status === 401 || !res.ok) {
+    throw await errorFromResponse(res);
+  }
+  return res.blob();
 }
 
 export async function exchangeHashTokenIfPresent(): Promise<boolean> {

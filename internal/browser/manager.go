@@ -108,6 +108,12 @@ type Session struct {
 	closed   atomic.Bool
 	once     sync.Once
 	closeErr error
+
+	// metaMu guards the best-effort navigation metadata exposed to read-only
+	// listings. It is separate from mu so a slow action never blocks a list.
+	metaMu sync.RWMutex
+	url    string
+	title  string
 }
 
 // Launch starts a browser process and returns a ready session. The caller owns
@@ -263,6 +269,29 @@ func (s *Session) Close() error {
 	return s.closeErr
 }
 
+// Meta returns the last known URL and title for the session. It is best-effort
+// metadata for read-only listings: Navigate records the requested URL,
+// Snapshot records the observed URL and title, and in-page changes (clicks,
+// scripted navigation) are only reflected after the next Navigate or Snapshot.
+func (s *Session) Meta() (url, title string) {
+	if s == nil {
+		return "", ""
+	}
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.url, s.title
+}
+
+func (s *Session) setMeta(url, title string) {
+	if s == nil {
+		return
+	}
+	s.metaMu.Lock()
+	s.url = url
+	s.title = title
+	s.metaMu.Unlock()
+}
+
 func (s *Session) do(actions ...chromedp.Action) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
@@ -303,7 +332,14 @@ func (s *Session) Navigate(rawURL string) error {
 	if err := validNavigateURL(rawURL); err != nil {
 		return err
 	}
-	return s.do(chromedp.Navigate(strings.TrimSpace(rawURL)))
+	target := strings.TrimSpace(rawURL)
+	if err := s.do(chromedp.Navigate(target)); err != nil {
+		return err
+	}
+	// The new document has a different title; the previous title is stale
+	// until the next Snapshot observes the new one.
+	s.setMeta(target, "")
+	return nil
 }
 
 // Snapshot is a bounded observation of the current page.
@@ -348,13 +384,15 @@ func (s *Session) Snapshot() (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	ax, axCount := formatAXTree(nodes)
-	return Snapshot{
+	snap := Snapshot{
 		URL:     strings.TrimSpace(loc),
 		Title:   strings.TrimSpace(title),
 		Text:    truncate(strings.TrimSpace(text), maxSnapshotText),
 		AXText:  ax,
 		AXNodes: axCount,
-	}, nil
+	}
+	s.setMeta(snap.URL, snap.Title)
+	return snap, nil
 }
 
 // Screenshot captures the current viewport as PNG bytes. fullPage captures the
