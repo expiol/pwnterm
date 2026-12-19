@@ -585,7 +585,8 @@ common macOS/Linux/Windows locations; real-Chrome tests skip cleanly when no
 browser is installed.
 
 The deferred `browser` tool (action `open|navigate|snapshot|wait|click|type|scroll|
-evaluate|storage|dom|screenshot|list|close`) is registered through `HostTools` for the main session
+evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|list|close`)
+is registered through `HostTools` for the main session
 and subagents, and the App lazily creates one process-wide `browser.Manager`
 with the active gateway proxy (`PWNTERM_BROWSER_HEADED=1` opts into a headed
 local window; default is headless). RoE preflight classifies `open`/`navigate`
@@ -604,9 +605,11 @@ supports manual refresh. The daemon also exposes `POST .../{id}/control`
 without an active lease and the agent `browser` tool is blocked while the lease
 is held. The React Browser workspace now exposes Take/Release control, a
 clickable viewport (normalized coordinates) and text/key/scroll controls with
-lease/error feedback. Still to come in the same v3.0.0 branch: multi-tab/profiles/
-uploads/downloads, browser agent/browser-use adapter, and full remote browser
-workers.
+lease/error feedback. Browser sessions also support multiple tabs (tab-1 is the
+initial tab; last-tab close is rejected) and CDP-level cookie export (including
+HttpOnly) plus set/delete. Still to come in the same v3.0.0 branch: profiles,
+uploads/downloads, console/HAR, browser agent/browser-use adapter, and full
+remote browser workers.
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
