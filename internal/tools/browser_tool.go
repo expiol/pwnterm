@@ -1272,6 +1272,11 @@ func truncateText(s string, max int) string {
 // Remote Fleet browser routing
 // =============================================================================
 
+// remoteBrowserTrafficSource marks allowed proxy exchanges that were captured
+// by a remote browser session's drone-side egress gateway and persisted into
+// the coordinator platform TrafficStore.
+const remoteBrowserTrafficSource = "remote_browser"
+
 // remoteBrowserTarget is the routing decision for one browser action.
 type remoteBrowserTarget struct {
 	sessionID string
@@ -1326,6 +1331,81 @@ func mergeRemoteBrowserMeta(payload map[string]any, node, runtimeID, via string)
 	}
 	if v := strings.TrimSpace(via); v != "" {
 		payload["via"] = v
+	}
+}
+
+// persistRemoteBrowserTraffic writes the bounded traffic batch carried by a
+// remote browser RPC reply into the coordinator platform TrafficStore. It pins
+// every record to the coordinator-resolved task and routing identity (wire
+// values are never trusted for assignment), skips persistence entirely when no
+// platform or task is bound, and lets AddTraffic perform the same header/query
+// redaction as the local egress path.
+//
+// The coordinator re-applies the batch caps defensively (a misbehaving/older
+// drone cannot flood the store): only the oldest records within the record and
+// byte bounds are persisted and the remainder is added to the reported dropped
+// count. It returns how many records were persisted and the total dropped count.
+//
+// The drone drains its per-session buffer atomically into exactly one reply, so
+// calling this once per result cannot duplicate a record.
+func (t *BrowserTool) persistRemoteBrowserTraffic(ctx context.Context, taskID, runtimeID, via string, records []platform.Traffic, dropped int) (int, int) {
+	if t.platform == nil || len(records) == 0 {
+		return 0, dropped
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0, dropped
+	}
+	store := t.platform.Store()
+	if store == nil {
+		return 0, dropped
+	}
+	// Defensive coordinator-side cap mirroring the drone's wire batch cap.
+	if len(records) > fleet.MaxRemoteBrowserTrafficRecords {
+		dropped += len(records) - fleet.MaxRemoteBrowserTrafficRecords
+		records = records[:fleet.MaxRemoteBrowserTrafficRecords]
+	}
+	runtimeID = strings.TrimSpace(runtimeID)
+	via = strings.TrimSpace(via)
+	recorded := 0
+	wireBytes := 0
+	for i, tr := range records {
+		// Approximate decoded footprint; a batch within the wire cap fits, and a
+		// hostile oversized batch is cut off rather than persisted in full.
+		wireBytes += len(tr.URL) + len(tr.Host) + len(tr.Path) + len(tr.RequestHeaders) +
+			len(tr.RequestBody) + len(tr.ResponseHeaders) + len(tr.ResponseBody) + 256
+		if wireBytes > fleet.MaxRemoteBrowserTrafficBytes {
+			dropped += len(records) - i
+			break
+		}
+		tr.ID = ""
+		tr.TaskID = taskID
+		tr.Source = remoteBrowserTrafficSource
+		if runtimeID != "" {
+			tr.RuntimeID = runtimeID
+		}
+		if via != "" {
+			tr.ViaRuntimeID = via
+		}
+		if _, err := store.AddTraffic(ctx, tr); err == nil {
+			recorded++
+		}
+	}
+	return recorded, dropped
+}
+
+// annotateRemoteBrowserTraffic adds only capture counts to a tool payload. It
+// never copies traffic URLs, headers, bodies or other content into the tool
+// result or the timeline/annotation summaries.
+func annotateRemoteBrowserTraffic(payload map[string]any, recorded, dropped int) {
+	if payload == nil {
+		return
+	}
+	if recorded > 0 {
+		payload["traffic_recorded"] = recorded
+	}
+	if dropped > 0 {
+		payload["traffic_dropped"] = dropped
 	}
 }
 
@@ -1720,7 +1800,7 @@ func (t *BrowserTool) callRemote(ctx context.Context, toolCtx *types.ToolContext
 			return remoteBrowserToolFail(useID, "no active remote browser session on node %q; call action=open with node first", target.node)
 		}
 		// Local navigate without a session launches one; mirror that remotely.
-		rs, err := t.remoteOpenSession(ctx, ex, target, taskID, "", nil)
+		rs, _, _, err := t.remoteOpenSession(ctx, ex, target, taskID, "", nil)
 		if err != nil {
 			return remoteBrowserToolFail(useID, "remote browser open on node %q: %v", target.node, err)
 		}
@@ -1737,7 +1817,9 @@ func (t *BrowserTool) callRemote(ctx context.Context, toolCtx *types.ToolContext
 // optional profile/headed open options (nil means defaults); they are forwarded
 // to the drone in RemoteBrowserOpenRequest and validated there. The returned
 // remoteBrowserSession records the drone-acknowledged profile/headed state.
-func (t *BrowserTool) remoteOpenSession(ctx context.Context, ex fleet.BrowserExecutor, target remoteBrowserTarget, taskID, rawURL string, in *browserToolInput) (*remoteBrowserSession, error) {
+// It also returns the number of captured traffic records persisted and the
+// number the drone reported as dropped.
+func (t *BrowserTool) remoteOpenSession(ctx context.Context, ex fleet.BrowserExecutor, target remoteBrowserTarget, taskID, rawURL string, in *browserToolInput) (*remoteBrowserSession, int, int, error) {
 	req := fleet.RemoteBrowserOpenRequest{
 		TaskID:       taskID,
 		URL:          strings.TrimSpace(rawURL),
@@ -1756,18 +1838,23 @@ func (t *BrowserTool) remoteOpenSession(ctx context.Context, ex fleet.BrowserExe
 	}
 	res, err := ex.BrowserOpenOnNode(ctx, target.node, target.via, req)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
+	openVia := strings.TrimSpace(target.via)
+	if openVia == "" {
+		openVia = strings.TrimSpace(res.ViaRuntimeID)
+	}
+	recorded, dropped := t.persistRemoteBrowserTraffic(ctx, taskID, strings.TrimSpace(res.RuntimeID), openVia, res.Traffic, res.TrafficDropped)
 	payload, err := decodeRemoteBrowserPayload(res.Payload)
 	if err != nil {
-		return nil, fmt.Errorf("decode remote browser open result: %w", err)
+		return nil, 0, 0, fmt.Errorf("decode remote browser open result: %w", err)
 	}
 	sid := strings.TrimSpace(res.SessionID)
 	if v := remoteBrowserStr(payload["session_id"]); v != "" {
 		sid = v
 	}
 	if sid == "" {
-		return nil, fmt.Errorf("drone returned no browser session id")
+		return nil, 0, 0, fmt.Errorf("drone returned no browser session id")
 	}
 	via := strings.TrimSpace(target.via)
 	if via == "" {
@@ -1816,12 +1903,12 @@ func (t *BrowserTool) remoteOpenSession(ctx context.Context, ex fleet.BrowserExe
 		}); herr != nil {
 			// Never leave an unregistered drone session behind: best-effort close.
 			_, _ = ex.BrowserCloseOnNode(ctx, target.node, fleet.RemoteBrowserCloseRequest{TaskID: taskID, SessionID: sid})
-			return nil, fmt.Errorf("register remote browser session: %w", herr)
+			return nil, 0, 0, fmt.Errorf("register remote browser session: %w", herr)
 		}
 	}
 	t.putRemote(rs)
 	t.setActive(sid)
-	return rs, nil
+	return rs, recorded, dropped, nil
 }
 
 func (t *BrowserTool) remoteOpen(ctx context.Context, ex fleet.BrowserExecutor, target remoteBrowserTarget, in *browserToolInput, useID string) (*types.ToolResult, error) {
@@ -1874,7 +1961,7 @@ func (t *BrowserTool) remoteOpen(ctx context.Context, ex fleet.BrowserExecutor, 
 	if taskID == "" {
 		return remoteBrowserToolFail(useID, "remote browser open requires an active task with a synced RoE")
 	}
-	rs, err := t.remoteOpenSession(ctx, ex, target, taskID, in.URL, in)
+	rs, recorded, dropped, err := t.remoteOpenSession(ctx, ex, target, taskID, in.URL, in)
 	if err != nil {
 		return remoteBrowserToolFail(useID, "remote browser open on node %q: %v", target.node, err)
 	}
@@ -1895,6 +1982,7 @@ func (t *BrowserTool) remoteOpen(ctx context.Context, ex fleet.BrowserExecutor, 
 		payload["dialog_auto_dismiss"] = *rs.DialogAutoDismiss
 	}
 	mergeRemoteBrowserMeta(payload, rs.Node, rs.RuntimeID, rs.Via)
+	annotateRemoteBrowserTraffic(payload, recorded, dropped)
 	t.recordRemoteAction(rs.SessionID, "open", in, payload)
 	return remoteBrowserToolResult(useID, payload)
 }
@@ -2189,6 +2277,17 @@ func (t *BrowserTool) sendRemoteAction(ctx context.Context, ex fleet.BrowserExec
 	if err != nil {
 		return nil, "", err
 	}
+	runtimeID := strings.TrimSpace(res.RuntimeID)
+	// Persist the captured batch before decoding the action payload so traffic
+	// is not lost if a malformed reply makes the action fail.
+	via := strings.TrimSpace(target.via)
+	if rs != nil && strings.TrimSpace(rs.Via) != "" {
+		via = rs.Via
+	}
+	if via == "" {
+		via = strings.TrimSpace(res.ViaRuntimeID)
+	}
+	recorded, dropped := t.persistRemoteBrowserTraffic(ctx, req.TaskID, runtimeID, via, res.Traffic, res.TrafficDropped)
 	payload, err := decodeRemoteBrowserPayload(res.Payload)
 	if err != nil {
 		return nil, "", fmt.Errorf("decode remote browser %s result: %w", req.Action, err)
@@ -2199,7 +2298,6 @@ func (t *BrowserTool) sendRemoteAction(ctx context.Context, ex fleet.BrowserExec
 	if tab == "" {
 		tab = remoteBrowserStr(payload["tab_id"])
 	}
-	runtimeID := strings.TrimSpace(res.RuntimeID)
 	if rs != nil {
 		t.updateRemote(sid, func(rs *remoteBrowserSession) {
 			if url != "" {
@@ -2216,6 +2314,9 @@ func (t *BrowserTool) sendRemoteAction(ctx context.Context, ex fleet.BrowserExec
 	if t.manager != nil {
 		t.manager.RemoteTouch(sid, url, title, tab)
 	}
+	// Every remote action path that goes through sendRemoteAction (navigate,
+	// click, upload, download, dialog_auto, ...) stores its traffic exactly once.
+	annotateRemoteBrowserTraffic(payload, recorded, dropped)
 	return payload, runtimeID, nil
 }
 
@@ -2520,6 +2621,11 @@ func (t *BrowserTool) remoteScreenshot(ctx context.Context, ex fleet.BrowserExec
 	if err != nil {
 		return remoteBrowserToolFail(useID, "remote browser screenshot on node %q: %v", node, err)
 	}
+	// A screenshot reply can also carry the traffic batch captured since the
+	// previous action (e.g. a navigation the operator just performed): persist
+	// it here because this path calls BrowserActionOnNode directly. Do it before
+	// decoding so a malformed screenshot payload cannot lose the batch.
+	recorded, trafficDropped := t.persistRemoteBrowserTraffic(ctx, taskID, strings.TrimSpace(res.RuntimeID), via, res.Traffic, res.TrafficDropped)
 	var shot struct {
 		Screenshot []byte `json:"screenshot"`
 		URL        string `json:"url"`
@@ -2581,6 +2687,19 @@ func (t *BrowserTool) remoteScreenshot(ctx context.Context, ex fleet.BrowserExec
 	if out != nil {
 		if rawOut, ok := out.Output.(string); ok {
 			_ = json.Unmarshal([]byte(rawOut), &meta)
+		}
+	}
+	if recorded > 0 || trafficDropped > 0 {
+		// Keep the output shape stable and only add capture counts (never
+		// traffic content). saveScreenshot returns a JSON object string.
+		if rawOut, ok := out.Output.(string); ok {
+			annotated, aerr := decodeRemoteBrowserPayload(json.RawMessage(rawOut))
+			if aerr == nil && annotated != nil {
+				annotateRemoteBrowserTraffic(annotated, recorded, trafficDropped)
+				if raw, merr := json.Marshal(annotated); merr == nil {
+					out.Output = string(raw)
+				}
+			}
 		}
 	}
 	mode := "viewport"
@@ -2652,6 +2771,8 @@ func (t *BrowserTool) remoteClose(ctx context.Context, ex fleet.BrowserExecutor,
 	if rid := strings.TrimSpace(res.RuntimeID); rid != "" {
 		runtimeID = rid
 	}
+	recorded, trafficDropped := t.persistRemoteBrowserTraffic(ctx, taskID, runtimeID, via, res.Traffic, res.TrafficDropped)
+	annotateRemoteBrowserTraffic(payload, recorded, trafficDropped)
 	mergeRemoteBrowserMeta(payload, node, runtimeID, via)
 	return remoteBrowserToolResult(useID, payload)
 }
