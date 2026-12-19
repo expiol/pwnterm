@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -209,7 +210,7 @@ func TestSessionCookiesIncludeHttpOnlyAndSetDelete(t *testing.T) {
 	if err := sess.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := sess.Cookies(); err != ErrSessionClosed {
+	if _, err := sess.Cookies(); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("Cookies after Close = %v, want ErrSessionClosed", err)
 	}
 }

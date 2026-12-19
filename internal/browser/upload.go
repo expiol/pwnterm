@@ -110,14 +110,14 @@ func ResolveUploadPaths(paths []string, cwd string) ([]UploadFile, error) {
 			if os.IsNotExist(err) {
 				return nil, fmt.Errorf("upload file %q does not exist", p)
 			}
-			return nil, fmt.Errorf("resolve upload file %q: %v", p, err)
+			return nil, fmt.Errorf("resolve upload file %q: %w", p, err)
 		}
 		if relative && !pathWithin(base, real) {
 			return nil, fmt.Errorf("upload path %q resolves outside the working directory (symlink escape); use an absolute path to upload it", p)
 		}
 		info, err := os.Stat(real)
 		if err != nil {
-			return nil, fmt.Errorf("stat upload file %q: %v", p, err)
+			return nil, fmt.Errorf("stat upload file %q: %w", p, err)
 		}
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("upload path %q is not a regular file", p)
