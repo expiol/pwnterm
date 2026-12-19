@@ -20,6 +20,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 
 ### Security
 
+- v3.5.1 agent-install hardening: `plugin_install` runs task RoE checks (kill-switch, expiry, explicit local_admin deny) + taint/injection warning before the approval card; headless/non-interactive is denied before any config-path stat (no host-file probing); c2-sliver config paths are canonicalized (session cwd/`~`/symlinks), shown in the card and bound in the one-shot ticket; preflight rejects same-id conflicts/task restrictions without prompting; delegated subagent contexts are explicitly denied via `ProxyRunScope.Delegated`; `plugin_install` config under `~/.pwnterm` is blocked; hidden test adapters never named in agent errors.
 - v3.5.1 hardening: `plugin-env` parent dir Lstat/permission checks, `--no-store` warns about existing stored file; setup export hints only for missing/no-store values; hidden test-only adapters removed from user-facing help/catalog/tool descriptions; agent install always live-approved, ticket-bound, no secret parameters; `plugin_search` read-only in plan mode; agent install denied in subagents/read-only.
 
 ## [3.5.0] - 2026-12-19
