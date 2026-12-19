@@ -30,10 +30,15 @@ import (
 const (
 	// DefaultTimeout bounds a single browser-engine startup. It does not cap the
 	// lifetime of a running session.
-	DefaultTimeout  = 45 * time.Second
-	maxSnapshotText = 64 * 1024
-	maxAXText       = 48 * 1024
-	maxAXNodes      = 500
+	DefaultTimeout = 45 * time.Second
+	// Action timeouts bound every CDP operation so a hidden selector, a stuck
+	// renderer or a hung page load cannot stall a tool call indefinitely.
+	defaultActionTimeout    = 20 * time.Second
+	navigationActionTimeout = 45 * time.Second
+	snapshotActionTimeout   = 20 * time.Second
+	maxSnapshotText         = 64 * 1024
+	maxAXText               = 48 * 1024
+	maxAXNodes              = 500
 )
 
 // ErrSessionClosed is returned when an action targets a closed session.
@@ -558,10 +563,21 @@ func (s *Session) withActiveTabMode(fn func(tab *Tab) error, blockOnDialog bool)
 }
 
 // runTabLocked runs chromedp actions against tab while the caller holds s.mu.
-func (s *Session) runTabLocked(tab *Tab, actions ...chromedp.Action) error {
-	if err := chromedp.Run(tab.ctx, actions...); err != nil {
+// The child context bounds every action: chromedp query actions retry
+// NodeVisible forever otherwise, which turns a hidden legacy input (for
+// example #kw on a redesigned page) into an unbounded tool hang.
+func (s *Session) runTabLocked(tab *Tab, timeout time.Duration, actions ...chromedp.Action) error {
+	if timeout <= 0 {
+		timeout = defaultActionTimeout
+	}
+	ctx, cancel := context.WithTimeout(tab.ctx, timeout)
+	defer cancel()
+	if err := chromedp.Run(ctx, actions...); err != nil {
 		if s.closed.Load() || errors.Is(s.ctx.Err(), context.Canceled) {
 			return ErrSessionClosed
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("browser action timed out after %s: %w", timeout, err)
 		}
 		return err
 	}
@@ -570,7 +586,7 @@ func (s *Session) runTabLocked(tab *Tab, actions ...chromedp.Action) error {
 
 func (s *Session) do(actions ...chromedp.Action) error {
 	return s.withActiveTab(func(tab *Tab) error {
-		return s.runTabLocked(tab, actions...)
+		return s.runTabLocked(tab, defaultActionTimeout, actions...)
 	})
 }
 
@@ -598,7 +614,7 @@ func (s *Session) Navigate(rawURL string) error {
 	}
 	target := strings.TrimSpace(rawURL)
 	return s.withActiveTab(func(tab *Tab) error {
-		if err := s.runTabLocked(tab, chromedp.Navigate(target)); err != nil {
+		if err := s.runTabLocked(tab, navigationActionTimeout, chromedp.Navigate(target)); err != nil {
 			return err
 		}
 		// The new document has a different title; the previous title is stale
@@ -610,11 +626,12 @@ func (s *Session) Navigate(rawURL string) error {
 
 // Snapshot is a bounded observation of the current page.
 type Snapshot struct {
-	URL     string `json:"url"`
-	Title   string `json:"title"`
-	Text    string `json:"text"`
-	AXText  string `json:"ax_text,omitempty"`
-	AXNodes int    `json:"ax_nodes,omitempty"`
+	URL      string        `json:"url"`
+	Title    string        `json:"title"`
+	Text     string        `json:"text"`
+	AXText   string        `json:"ax_text,omitempty"`
+	AXNodes  int           `json:"ax_nodes,omitempty"`
+	Elements []ElementHint `json:"elements,omitempty"`
 }
 
 // Snapshot returns the current URL/title, visible body text and a bounded
@@ -626,7 +643,8 @@ func (s *Session) Snapshot() (Snapshot, error) {
 	err := s.withActiveTab(func(tab *Tab) error {
 		var loc, title, text string
 		var nodes []rawAXNode
-		err := s.runTabLocked(tab,
+		var elements []ElementHint
+		err := s.runTabLocked(tab, snapshotActionTimeout,
 			chromedp.Location(&loc),
 			chromedp.Title(&title),
 			chromedp.Evaluate(`(document.body && document.body.innerText) || ''`, &text),
@@ -648,17 +666,19 @@ func (s *Session) Snapshot() (Snapshot, error) {
 				nodes = tree.Nodes
 				return nil
 			}),
+			chromedp.Evaluate(visibleElementsJS, &elements),
 		)
 		if err != nil {
 			return err
 		}
 		ax, axCount := formatAXTree(nodes)
 		snap = Snapshot{
-			URL:     strings.TrimSpace(loc),
-			Title:   strings.TrimSpace(title),
-			Text:    truncate(strings.TrimSpace(text), maxSnapshotText),
-			AXText:  ax,
-			AXNodes: axCount,
+			URL:      strings.TrimSpace(loc),
+			Title:    strings.TrimSpace(title),
+			Text:     truncate(strings.TrimSpace(text), maxSnapshotText),
+			AXText:   ax,
+			AXNodes:  axCount,
+			Elements: elements,
 		}
 		s.setTabMeta(tab, snap.URL, snap.Title)
 		return nil
@@ -690,18 +710,60 @@ func (s *Session) Screenshot(fullPage bool) ([]byte, error) {
 
 // ClickSelector scrolls to and clicks the first element matching selector.
 func (s *Session) ClickSelector(selector string) error {
-	if strings.TrimSpace(selector) == "" {
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
 		return fmt.Errorf("empty selector")
 	}
-	return s.do(chromedp.Click(selector, chromedp.ByQuery))
+	// Resolve a visible match first with a short bound. This avoids chromedp's
+	// unbounded NodeVisible retry on hidden elements and also lets us scroll the
+	// target into view before dispatching a trusted coordinate click.
+	target, err := s.waitVisibleSelector(selector, 1500*time.Millisecond, false, false)
+	if err != nil {
+		return err
+	}
+	return s.ClickAt(target.X, target.Y)
 }
 
-// TypeSelector focuses the first element matching selector and types text.
+// TypeSelector focuses the first visible element matching selector and types
+// text into it. It returns an error when only hidden matches exist (for example
+// a legacy #kw input on a redesigned Baidu page).
 func (s *Session) TypeSelector(selector, text string) error {
-	if strings.TrimSpace(selector) == "" {
+	selector = strings.TrimSpace(selector)
+	if selector == "" {
 		return fmt.Errorf("empty selector")
 	}
-	return s.do(chromedp.SendKeys(selector, text, chromedp.ByQuery))
+	if _, err := s.waitVisibleSelector(selector, 1500*time.Millisecond, true, true); err != nil {
+		return err
+	}
+	return s.TypeText(text)
+}
+
+// TypeSelectorWithFallback focuses a visible selector match and inserts text.
+// If the explicit selector has only hidden/non-visible matches, it falls back to
+// the first visible editable control on the page (reported via fallback=true)
+// so simple search flows survive stale selectors. Pages with no visible editable
+// field still fail. An empty selector explicitly targets the first visible
+// editable field.
+func (s *Session) TypeSelectorWithFallback(selector, text string) (fallback bool, err error) {
+	selector = strings.TrimSpace(selector)
+	if selector != "" {
+		if _, perr := s.waitVisibleSelector(selector, 1000*time.Millisecond, true, true); perr == nil {
+			return false, s.TypeText(text)
+		} else if strings.Contains(perr.Error(), "invalid selector") {
+			return false, perr
+		}
+	}
+	if _, ferr := s.focusVisibleEditable(); ferr != nil {
+		if selector != "" {
+			// Preserve the selector-specific error when no editable fallback exists.
+			_, origErr := s.waitVisibleSelector(selector, 300*time.Millisecond, true, true)
+			if origErr != nil {
+				return false, origErr
+			}
+		}
+		return false, fmt.Errorf("%w: %v", errNoVisibleEditable, ferr)
+	}
+	return true, s.TypeText(text)
 }
 
 // Evaluate evaluates a JavaScript expression in the page and decodes its JSON

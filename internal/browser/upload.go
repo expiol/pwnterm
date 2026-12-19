@@ -187,7 +187,7 @@ func (s *Session) UploadFiles(selector string, paths []string) (UploadResult, er
 	}
 	expr := "document.querySelector(" + string(selJSON) + ")"
 	err = s.withActiveTab(func(tab *Tab) error {
-		return s.runTabLocked(tab, chromedp.ActionFunc(func(ctx context.Context) error {
+		return s.runTabLocked(tab, defaultActionTimeout, chromedp.ActionFunc(func(ctx context.Context) error {
 			obj, ex, err := runtime.Evaluate(expr).Do(ctx)
 			if err != nil {
 				return fmt.Errorf("query selector %q: %w (if the page is still loading, call action=wait for the selector first)", sel, err)
