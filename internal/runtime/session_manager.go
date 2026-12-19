@@ -42,6 +42,10 @@ type SessionInfo struct {
 	LastSeq     int64     `json:"lastSeq,omitempty"`
 	Takeover    bool      `json:"takeover,omitempty"`
 	ExpiresAt   time.Time `json:"expiresAt,omitempty"`
+	// ProxyProfile is the named egress proxy profile bound when the session
+	// was opened ("" = default route). It is immutable for the session and is
+	// re-validated against the task allowlist on session_send.
+	ProxyProfile string `json:"proxyProfile,omitempty"`
 }
 
 // OpenOptions controls OpenSession.
@@ -56,6 +60,16 @@ type OpenOptions struct {
 	TargetScope string // local | remote_target
 	Rows        int
 	Cols        int
+	// ProxyProfile records the named egress proxy profile bound at open ("" for
+	// the default route). Stored on SessionInfo for audit and allowlist
+	// re-validation on later sends.
+	ProxyProfile string
+	// EnvFn optionally post-processes the child environment after the manager's
+	// global envFn. It is used by session_open(proxy_profile=...) to point a
+	// persistent session at its egress proxy profile's authenticated gateway.
+	// An error aborts the open (fail closed; the session never falls back to
+	// the default route).
+	EnvFn func([]string) ([]string, error)
 }
 
 // ReadResult is returned by Send and Read. Cursor is the highest chunk seq
@@ -360,6 +374,13 @@ func (m *SessionManager) OpenSession(parentCtx context.Context, opts OpenOptions
 	if envFn != nil {
 		env = envFn(env)
 	}
+	if opts.EnvFn != nil {
+		next, eerr := opts.EnvFn(env)
+		if eerr != nil {
+			return SessionInfo{}, eerr
+		}
+		env = next
+	}
 	if actualKind == BackendPTY || actualKind == BackendTmux {
 		if !envHasKey(env, "TERM") {
 			env = append(env, "TERM=xterm-256color")
@@ -400,23 +421,24 @@ func (m *SessionManager) OpenSession(parentCtx context.Context, opts OpenOptions
 
 	now := time.Now()
 	info := SessionInfo{
-		ID:          id,
-		TaskID:      taskID,
-		Name:        name,
-		Command:     command,
-		Running:     true,
-		CreatedAt:   now,
-		LastUsed:    now,
-		OwnerRunID:  ownerRunID,
-		Backend:     string(actualKind),
-		TargetScope: targetScope,
-		Purpose:     purpose,
-		TmuxSession: handle.TmuxSession(),
-		PID:         handle.PID(),
-		PGID:        handle.PGID(),
-		Rows:        rows,
-		Cols:        cols,
-		Status:      SessionStatusRunning,
+		ID:           id,
+		TaskID:       taskID,
+		Name:         name,
+		Command:      command,
+		Running:      true,
+		CreatedAt:    now,
+		LastUsed:     now,
+		OwnerRunID:   ownerRunID,
+		Backend:      string(actualKind),
+		TargetScope:  targetScope,
+		Purpose:      purpose,
+		TmuxSession:  handle.TmuxSession(),
+		PID:          handle.PID(),
+		PGID:         handle.PGID(),
+		Rows:         rows,
+		Cols:         cols,
+		Status:       SessionStatusRunning,
+		ProxyProfile: strings.TrimSpace(opts.ProxyProfile),
 	}
 	m.mu.RLock()
 	limits := m.limits

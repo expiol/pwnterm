@@ -34,6 +34,7 @@ type AgentRunRequest struct {
 	RuntimeID        string
 	Node             string
 	Via              string
+	ProxyProfile     string
 	EngagementTaskID string
 }
 
@@ -145,6 +146,10 @@ func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
 						"type":        "string",
 						"description": "Optional engagement issue key (e.g. PWN-2) or task ID for parallel multi-task runs.",
 					},
+					"proxy_profile": {
+						"type":        "string",
+						"description": "Egress proxy profile id inherited by every network tool in this run (task allowlist; not with node/via).",
+					},
 				},
 				Required: []string{"description", "prompt"},
 			},
@@ -163,6 +168,7 @@ type agentToolInput struct {
 	Node            string `json:"node,omitempty"`
 	Via             string `json:"via,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
+	ProxyProfile    string `json:"proxy_profile,omitempty"`
 }
 
 // Call spawns a sub-agent and (for foreground tasks) returns its final output.
@@ -238,6 +244,22 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	if engTaskID == "" && resolvedNodeID != "" && t.activeTaskID != nil {
 		engTaskID = strings.TrimSpace(t.activeTaskID())
 	}
+	if engTaskID != "" {
+		ctx = WithProxyTaskScope(ctx, engTaskID)
+	}
+	proxyRoute, _, proxyErr := resolveProxyRouteForTool(ctx, constants.ToolAgent, input.ProxyProfile, engTaskID, resolvedNodeID != "" || resolvedViaID != "")
+	if proxyErr != nil {
+		return &types.ToolResult{
+			Error:     proxyErr,
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
+	}
+	if !proxyRoute.IsDefault() && (resolvedNodeID != "" || resolvedViaID != "") {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("proxy_profile %q cannot be combined with node/via (node=%q via=%q); remote Fleet/drone proxy profiles are not supported in this slice", proxyRoute.ProfileID, resolvedNodeID, resolvedViaID),
+			ToolUseID: agentToolUseID(toolCtx),
+		}, nil
+	}
 
 	agentPrompt := buildSubAgentPrompt(input)
 	if resolvedNodeID != "" || resolvedViaID != "" {
@@ -251,6 +273,7 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		RuntimeID:        resolvedNodeID,
 		Node:             resolvedNodeID,
 		Via:              resolvedViaID,
+		ProxyProfile:     proxyRoute.ProfileID,
 		EngagementTaskID: engTaskID,
 	}
 

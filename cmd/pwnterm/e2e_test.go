@@ -659,10 +659,25 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 	if len(task.Scope) < 2 {
 		t.Fatalf("approved scope addition missing: %v", task.Scope)
 	}
+	// The agent-reported finding is an unverified candidate. Operator review is
+	// the only path that can promote it: attach real evidence, then run the
+	// operator-only CLI command.
+	operatorEvidence, err := store.AddEvidence(ctx, platform.Evidence{
+		TaskID: taskID, FindingID: findings[0].ID, Kind: platform.EvidenceHTTP,
+		Title: "Operator reviewed proof", Content: "HTTP/1.1 200 OK\nhello-target",
+		SourceTool: "http_request", Trust: platform.TrustTarget,
+	})
+	if err != nil {
+		t.Fatalf("add operator evidence: %v", err)
+	}
+	res = runCLI(t, home, nil, "evidence", "verify", "--task", taskID, "--evidence", operatorEvidence.ID, "--result", "verified", "--note", "e2e operator review")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "operator") || !strings.Contains(res.stdout, "-> confirmed") {
+		t.Fatalf("operator evidence verify: %+v", res)
+	}
 
 	// Workspace CLI commands over the generated data.
 	res = runCLI(t, home, nil, "task", "show", taskID)
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "status: done") || !strings.Contains(res.stdout, "findings: 1") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "status: done") || !strings.Contains(res.stdout, "verified findings: 1") {
 		t.Fatalf("task show: %+v", res)
 	}
 	res = runCLI(t, home, nil, "task", "scope", "add", taskID, "extra.example")
@@ -678,7 +693,7 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 		t.Fatalf("asset list: %+v", res)
 	}
 	res = runCLI(t, home, nil, "stats")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "findings: 1") || !strings.Contains(res.stdout, "traffic: 1") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "verified findings: 1") || !strings.Contains(res.stdout, "traffic: 1") {
 		t.Fatalf("stats: %+v", res)
 	}
 
@@ -1627,8 +1642,8 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.stdout), &tools); err != nil {
 		t.Fatalf("tools builtin JSON: %v\n%s", err, res.stdout)
 	}
-	if len(tools) != 57 {
-		t.Fatalf("builtin tool count = %d, want 57", len(tools))
+	if len(tools) != 59 {
+		t.Fatalf("builtin tool count = %d, want 59 (includes run_oracle and search_worker_traces)", len(tools))
 	}
 	got := map[string]bool{}
 	for _, tool := range tools {
@@ -1644,8 +1659,9 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		"report_finding", "insert_assets", "list_findings", "list_assets", "record_fact",
 		"http_request", "list_untested_assets", "add_task_scope",
 		"record_retest", "goal_met",
-		"upsert_identity", "list_identities", "traffic_search", "traffic_replay_matrix",
+		"upsert_identity", "list_identities", "traffic_search", "traffic_replay_matrix", "run_oracle",
 		"propose_hypothesis", "update_hypothesis", "list_hypotheses", "read_artifact_slice",
+		"search_worker_traces",
 		"session_open", "session_send", "session_read", "session_resize", "session_list", "session_close", "session_attach_info",
 		"listener_open", "listener_list", "listener_close",
 		"propose_roe", "manage_criteria", "record_evidence", "sync_recon", "record_graph_edge", "attack_paths", "memory_note",
@@ -1655,7 +1671,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		}
 	}
 	res = runCLI(t, home, nil, "tools", "builtin")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (57)") || !strings.Contains(res.stdout, "Bash") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (59)") || !strings.Contains(res.stdout, "Bash") {
 		t.Fatalf("tools builtin text: %+v", res)
 	}
 

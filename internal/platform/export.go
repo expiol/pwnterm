@@ -51,8 +51,20 @@ type evidenceBundleManifest struct {
 	TrafficCount    int                          `json:"trafficCount"`
 	EvidenceCount   int                          `json:"evidenceCount"`
 	ArtifactCount   int                          `json:"artifactCount"`
-	Warnings        []string                     `json:"warnings,omitempty"`
-	CaptureNote     string                       `json:"captureNote,omitempty"`
+	// Finding counts follow the same evidence-derived semantics as
+	// Report.FindingCount: findingCount counts formal verified findings only,
+	// candidateFindingCount counts appendix-only unverified candidates and
+	// totalFindingCount = findingCount + candidateFindingCount.
+	FindingCount          int      `json:"findingCount"`
+	CandidateFindingCount int      `json:"candidateFindingCount"`
+	TotalFindingCount     int      `json:"totalFindingCount"`
+	Warnings              []string `json:"warnings,omitempty"`
+	CaptureNote           string   `json:"captureNote,omitempty"`
+	// IdentitiesRedacted is always true for bundles produced by this version:
+	// identities.json carries header/cookie placeholders instead of live
+	// credentials. RedactionNote documents the export redaction policy.
+	IdentitiesRedacted bool   `json:"identitiesRedacted"`
+	RedactionNote      string `json:"redactionNote,omitempty"`
 }
 
 // bundleRoEDocument is the roe.json snapshot: the active RoE version plus the
@@ -96,9 +108,15 @@ func RedactText(text string) string {
 }
 
 // FindingsCSV renders the task's findings as RFC 4180 CSV with a UTF-8 BOM so
-// spreadsheet apps open Chinese text correctly.
+// spreadsheet apps open Chinese text correctly. The verification column is the
+// evidence-derived level ("verified" or "candidate"); candidates are never
+// marked verified here.
 func (s *Service) FindingsCSV(ctx context.Context, taskID string) ([]byte, error) {
 	findings, err := s.store.ListFindings(ctx, FindingFilter{TaskID: taskID, Limit: 1000})
+	if err != nil {
+		return nil, err
+	}
+	split, err := s.store.SplitFindingsByVerification(ctx, taskID, findings)
 	if err != nil {
 		return nil, err
 	}
@@ -106,12 +124,21 @@ func (s *Service) FindingsCSV(ctx context.Context, taskID string) ([]byte, error
 	buf.WriteString("\uFEFF")
 	writer := csv.NewWriter(&buf)
 	_ = writer.Write([]string{
-		"id", "title", "severity", "status", "confidence", "category", "target", "url",
+		"id", "title", "severity", "status", "verification", "confidence", "category", "target", "url",
 		"cve", "cvss", "description", "impact", "reproduction", "remediation", "created_at",
 	})
 	for _, finding := range findings {
+		verification := split.Truths[finding.ID].Level
+		if verification == "" {
+			if truth, terr := s.store.EvaluateFindingVerification(ctx, finding); terr == nil {
+				verification = truth.Level
+			}
+		}
+		if verification == "" {
+			verification = VerificationCandidate
+		}
 		_ = writer.Write([]string{
-			safeCSVCell(finding.ID), safeCSVCell(finding.Title), finding.Severity, finding.Status,
+			safeCSVCell(finding.ID), safeCSVCell(finding.Title), finding.Severity, finding.Status, verification,
 			fmt.Sprintf("%.2f", finding.Confidence), safeCSVCell(finding.Category),
 			safeCSVCell(finding.Target), safeCSVCell(finding.URL), safeCSVCell(finding.CVE),
 			fmt.Sprintf("%.1f", finding.CVSS), safeCSVCell(finding.Description),
@@ -232,6 +259,10 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	if findings == nil {
 		findings = []Finding{}
 	}
+	sections, serr := s.store.SplitFindingsByVerification(ctx, task.ID, findings)
+	if serr != nil {
+		return "", nil, serr
+	}
 	assets, err := s.store.ListAssets(ctx, task.ID, "", 2000)
 	if err != nil {
 		return "", nil, err
@@ -246,6 +277,7 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	if activity == nil {
 		activity = []Activity{}
 	}
+	activity = redactActivitiesForExport(activity)
 	trafficRaw, err := s.store.ListTrafficAll(ctx, task.ID, 100000)
 	if err != nil {
 		return "", nil, err
@@ -265,10 +297,14 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	if identities == nil {
 		identities = []Identity{}
 	}
+	// Export copies only: raw header values / cookies must never leave the
+	// workspace in a shareable bundle. The store rows stay untouched.
+	identities = RedactIdentitiesForExport(identities)
 	hypotheses, _ := s.store.ListHypotheses(ctx, task.ID, "all", 500)
 	if hypotheses == nil {
 		hypotheses = []Hypothesis{}
 	}
+	hypotheses = redactHypothesesForExport(hypotheses)
 	findingsCSV, err := s.FindingsCSV(ctx, task.ID)
 	if err != nil {
 		return "", nil, err
@@ -347,22 +383,32 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	if attempts == nil {
 		attempts = []AttemptRecord{}
 	}
+	attempts = redactAttemptsForExport(attempts)
 	sessions, _ := s.store.ListStoredSessions(ctx, task.ID)
 	if sessions == nil {
 		sessions = []StoredSession{}
 	}
+	sessions = redactSessionsForExport(sessions)
 	listeners, _ := s.store.ListStoredListeners(ctx, task.ID)
 	if listeners == nil {
 		listeners = []StoredListener{}
 	}
+	listeners = redactListenersForExport(listeners)
 	cleanup, _ := s.store.ListCleanupItems(ctx, task.ID, "all")
 	if cleanup == nil {
 		cleanup = []CleanupItem{}
 	}
+	cleanup = redactCleanupForExport(cleanup)
 	detections, _ := s.store.ListDetectionSignals(ctx, task.ID, 1000)
 	if detections == nil {
 		detections = []DetectionSignal{}
 	}
+	detections = redactDetectionsForExport(detections)
+
+	// Best-effort free-text redaction for the task snapshot. The report is
+	// rendered from the redacted copy too so goal/description/scope text cannot
+	// bypass export redaction.
+	exportTask := redactTaskForExport(task)
 
 	extras := reportExtras{
 		RoE:         activeRoE,
@@ -374,21 +420,36 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		Cleanup:     cleanup,
 		Detections:  detections,
 	}
-	report := renderMarkdownV2(task, findings, assets, extras)
+	reportExtrasForExport := redactReportExtrasForExport(extras)
+	report := renderMarkdownV2(exportTask, sections, assets, reportExtrasForExport)
+
+	// Evidence-derived verification state per finding, exported as its own
+	// report JSON so downstream consumers never have to infer verified vs
+	// candidate from the workflow status column alone.
+	truthIDs := make([]string, 0, len(sections.Truths))
+	for id := range sections.Truths {
+		truthIDs = append(truthIDs, id)
+	}
+	sort.Strings(truthIDs)
+	truths := make([]FindingVerification, 0, len(truthIDs))
+	for _, id := range truthIDs {
+		truths = append(truths, sections.Truths[id])
+	}
 
 	files := []evidenceBundleFile{
 		{"report.md", []byte(report)},
-		{"report.html", []byte(renderReportHTMLV2(task, findings, assets, extras))},
+		{"report.html", []byte(renderReportHTMLV2(exportTask, sections, assets, reportExtrasForExport))},
 		{"findings.csv", findingsCSV},
 		{"assets.csv", assetsCSV},
 		{"findings.json", mustJSONIndent(findings)},
+		{"finding_verification.json", mustJSONIndent(truths)},
 		{"assets.json", mustJSONIndent(assets)},
 		{"traffic.json", mustJSONIndent(traffic)},
 		{"evidence.json", mustJSONIndent(evidence)},
 		{"identities.json", mustJSONIndent(identities)},
 		{"hypotheses.json", mustJSONIndent(hypotheses)},
 		{"activity.json", mustJSONIndent(activity)},
-		{"task.json", mustJSONIndent(task)},
+		{"task.json", mustJSONIndent(exportTask)},
 		{"roe.json", mustJSONIndent(roeDoc)},
 		{"objective_criteria.json", mustJSONIndent(objectiveCriteriaDoc)},
 		{"evidence_links.json", mustJSONIndent(links)},
@@ -398,6 +459,7 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		{"sessions.json", mustJSONIndent(bundleSessionsDocument{Sessions: sessions, Listeners: listeners})},
 		{"cleanup_manifest.json", mustJSONIndent(cleanup)},
 		{"detections.json", mustJSONIndent(detections)},
+		{"README.txt", []byte(bundleREADME())},
 	}
 
 	seenFile := map[string]bool{}
@@ -480,18 +542,23 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		RecommendedStatus: goalGate.RecommendedStatus,
 	}
 	manifest := evidenceBundleManifest{
-		SchemaVersion:   EvidenceBundleSchemaVersion,
-		GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
-		TaskID:          task.ID,
-		TaskName:        task.Name,
-		RoEVersion:      activeRoE.Version,
-		RoEHash:         roeHash,
-		CriteriaSummary: criteriaSummary,
-		TrafficCount:    len(traffic),
-		EvidenceCount:   len(evidence),
-		ArtifactCount:   len(artifacts),
-		Warnings:        warnings,
-		CaptureNote:     "HTTP traffic bodies are stored as captured and credential-bearing headers/query parameters are redacted (egress proxy capture is bounded; X-Pwnterm-Capture-Truncated marks truncated bodies). Forwarded traffic is streamed in full. Artifact and evidence blobs are content-addressed by SHA-256.",
+		SchemaVersion:         EvidenceBundleSchemaVersion,
+		GeneratedAt:           time.Now().UTC().Format(time.RFC3339),
+		TaskID:                task.ID,
+		TaskName:              exportTask.Name,
+		RoEVersion:            activeRoE.Version,
+		RoEHash:               roeHash,
+		CriteriaSummary:       criteriaSummary,
+		TrafficCount:          len(traffic),
+		EvidenceCount:         len(evidence),
+		ArtifactCount:         len(artifacts),
+		FindingCount:          sections.VerifiedCount(),
+		CandidateFindingCount: sections.CandidateCount(),
+		TotalFindingCount:     sections.Total(),
+		Warnings:              warnings,
+		CaptureNote:           "HTTP traffic bodies are stored as captured and credential-bearing headers/query parameters are redacted (egress proxy capture is bounded; X-Pwnterm-Capture-Truncated marks truncated bodies). Forwarded traffic is streamed in full. Artifact and evidence blobs are content-addressed by SHA-256.",
+		IdentitiesRedacted:    true,
+		RedactionNote:         bundleRedactionNote,
 	}
 	for _, file := range files {
 		manifest.Files = append(manifest.Files, evidenceBundleManifestFile{
@@ -533,7 +600,7 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	if err := archive.Close(); err != nil {
 		return "", nil, err
 	}
-	name := fmt.Sprintf("%s-%s.zip", sanitizeFileName(task.Name, task.ID), time.Now().Format("20060102-1504"))
+	name := fmt.Sprintf("%s-%s.zip", sanitizeFileName(exportTask.Name, task.ID), time.Now().Format("20060102-1504"))
 	return name, buf.Bytes(), nil
 }
 

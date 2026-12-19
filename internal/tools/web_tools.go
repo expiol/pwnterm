@@ -52,10 +52,23 @@ type webFetchTargetKey struct{}
 // Call fetches content from URLs.
 func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		URLs []string `json:"urls"`
+		URL          string   `json:"url"`
+		URLs         []string `json:"urls"`
+		ProxyProfile string   `json:"proxy_profile,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+	urls := append([]string(nil), input.URLs...)
+	if u := strings.TrimSpace(input.URL); u != "" {
+		urls = append(urls, u)
+	}
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("failed to parse input: url or urls is required")
+	}
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, constants.ToolWebFetch, input.ProxyProfile, ProxyRunScopeFrom(ctx).TaskID, false)
+	if proxyErr != nil {
+		return nil, proxyErr
 	}
 
 	var results []string
@@ -63,8 +76,43 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	if client == nil {
 		client = newWebFetchClient(30 * time.Second)
 	}
+	var idleCleanup func()
+	if haveProxyRoute {
+		// Route every hop through the unified ProfileRouter egress path and
+		// disable the environment-proxy fallback so a host HTTP(S)_PROXY can
+		// never hijack WebFetch away from the scope-enforcing gateway. Never
+		// mutate a shared/injected client or its transport: clone the transport
+		// and build a per-call client, then close idle connections at the end.
+		resolver := currentProxyRouteResolver()
+		base := client
+		var tr *http.Transport
+		redirect := base.CheckRedirect
+		if bt, ok := base.Transport.(*http.Transport); ok && bt != nil {
+			tr = bt.Clone()
+		} else {
+			fresh := newWebFetchClient(30 * time.Second)
+			tr = fresh.Transport.(*http.Transport)
+			redirect = fresh.CheckRedirect
+		}
+		tr.Proxy = nil
+		tr.DialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			targetForScope, _ := dialCtx.Value(webFetchTargetKey{}).(string)
+			if targetForScope == "" {
+				targetForScope = "https://" + addr
+			}
+			return resolver.DialProxyRoute(dialCtx, proxyRoute, targetForScope, addr)
+		}
+		client = &http.Client{Transport: tr, CheckRedirect: redirect, Jar: base.Jar, Timeout: base.Timeout}
+		idleCleanup = tr.CloseIdleConnections
+	} else if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
+		// Per-call client created above: release idle keep-alive connections.
+		idleCleanup = tr.CloseIdleConnections
+	}
+	if idleCleanup != nil {
+		defer idleCleanup()
+	}
 
-	for _, rawURL := range input.URLs {
+	for _, rawURL := range urls {
 		parsedURL, err := url.Parse(rawURL)
 		if err != nil {
 			results = append(results, fmt.Sprintf("Error: invalid URL %s: %v", rawURL, err))

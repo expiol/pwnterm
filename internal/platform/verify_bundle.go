@@ -12,14 +12,16 @@ import (
 // BundleVerifyReport summarizes the outcome of a purely offline evidence
 // bundle verification. No database, network or workspace state is consulted.
 type BundleVerifyReport struct {
-	Valid            bool     `json:"valid"`
-	SchemaVersion    string   `json:"schemaVersion"`
-	TaskID           string   `json:"taskId"`
-	RoEHash          string   `json:"roeHash"`
-	CheckedFiles     int      `json:"checkedFiles"`
-	VerifiedCriteria int      `json:"verifiedCriteria"`
-	Errors           []string `json:"errors,omitempty"`
-	Warnings         []string `json:"warnings,omitempty"`
+	Valid             bool     `json:"valid"`
+	SchemaVersion     string   `json:"schemaVersion"`
+	TaskID            string   `json:"taskId"`
+	RoEHash           string   `json:"roeHash"`
+	CheckedFiles      int      `json:"checkedFiles"`
+	VerifiedCriteria  int      `json:"verifiedCriteria"`
+	VerifiedFindings  int      `json:"verifiedFindings"`
+	CandidateFindings int      `json:"candidateFindings"`
+	Errors            []string `json:"errors,omitempty"`
+	Warnings          []string `json:"warnings,omitempty"`
 }
 
 type verifyRoEDocument struct {
@@ -41,6 +43,15 @@ type verifyRoEDocument struct {
 //  4. every verified Criterion has at least one supports/reproduces link to a
 //     real evidence record, has no contradicted verification, and every evidence
 //     blobRef resolves to a bundled blobs/<sha256> whose digest matches.
+//  5. finding_verification.json is recomputed offline from the bundled
+//     findings/evidence/evidence_links/verifications and must match exactly:
+//     a finding claimed verified must have at least one supporting evidence
+//     item verified by a trusted deterministic_rule/operator row, and a
+//     candidate claim must not hide trusted verification. Untrusted
+//     verifier_agent rows, the denormalized verification_status column and
+//     static verified flags never promote a finding.
+//  6. evidence/verification rows must belong to the bundle's task and
+//     verifications may only reference bundled evidence.
 //
 // Any violation sets Valid=false, records specific Errors and returns a
 // non-nil error.
@@ -299,12 +310,34 @@ func VerifyBundle(zipPath string) (BundleVerifyReport, error) {
 	} else if err := json.Unmarshal(verData, &verifications); err != nil {
 		report.Errors = appendUnique(report.Errors, fmt.Sprintf("decode verifications.json: %v", err))
 	}
+	for _, ev := range evidenceList {
+		if tid := strings.TrimSpace(ev.TaskID); manifest.TaskID != "" && tid != "" && tid != manifest.TaskID {
+			report.Errors = appendUnique(report.Errors,
+				fmt.Sprintf("evidence %s belongs to task %s, not bundle task %s", ev.ID, tid, manifest.TaskID))
+		}
+	}
+	for _, v := range verifications {
+		if tid := strings.TrimSpace(v.TaskID); manifest.TaskID != "" && tid != "" && tid != manifest.TaskID {
+			report.Errors = appendUnique(report.Errors,
+				fmt.Sprintf("verification %s belongs to task %s, not bundle task %s", v.ID, tid, manifest.TaskID))
+		}
+		if v.EvidenceID != "" {
+			if _, ok := evidenceByID[v.EvidenceID]; !ok {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("verifications.json references missing evidence %q", v.EvidenceID))
+			}
+		}
+	}
 	contradictedCriteria := map[string]bool{}
 	for _, v := range verifications {
 		if strings.EqualFold(strings.TrimSpace(v.Result), "contradicted") && strings.TrimSpace(v.CriterionID) != "" {
 			contradictedCriteria[strings.TrimSpace(v.CriterionID)] = true
 		}
 	}
+
+	// --- Finding verification authority consistency -----------------------
+	report.VerifiedFindings, report.CandidateFindings = validateBundleFindingVerification(
+		&report, manifest, files, evidenceList, links, verifications)
 
 	criteria := []Criterion{}
 	if ocData, ok := files["objective_criteria.json"]; !ok {
@@ -374,6 +407,187 @@ func VerifyBundle(zipPath string) (BundleVerifyReport, error) {
 	}
 	report.Valid = true
 	return report, nil
+}
+
+// validateBundleFindingVerification recomputes each finding's read-time
+// authority state from the bundled tables (never from the persisted status or
+// the denormalized verification_status column) and compares it against the
+// exported finding_verification.json. It returns the recomputed verified and
+// candidate counts. Any mismatch is appended to report.Errors.
+func validateBundleFindingVerification(
+	report *BundleVerifyReport,
+	manifest evidenceBundleManifest,
+	files map[string][]byte,
+	evidenceList []Evidence,
+	links []EvidenceLink,
+	verifications []EvidenceVerification,
+) (int, int) {
+	findings := []Finding{}
+	if data, ok := files["findings.json"]; !ok {
+		report.Errors = appendUnique(report.Errors, "missing findings.json")
+	} else if err := json.Unmarshal(data, &findings); err != nil {
+		report.Errors = appendUnique(report.Errors, fmt.Sprintf("decode findings.json: %v", err))
+	}
+	truths := []FindingVerification{}
+	if data, ok := files["finding_verification.json"]; !ok {
+		report.Errors = appendUnique(report.Errors, "missing finding_verification.json")
+	} else if err := json.Unmarshal(data, &truths); err != nil {
+		report.Errors = appendUnique(report.Errors, fmt.Sprintf("decode finding_verification.json: %v", err))
+	}
+
+	// Rebuild the same task-owned authority ledger the online evaluator uses.
+	ledger := &verificationLedger{
+		taskID:                  strings.TrimSpace(manifest.TaskID),
+		evidence:                map[string]evidenceRecord{},
+		linksByFinding:          map[string]map[string]bool{},
+		edgeContradictions:      map[string][]string{},
+		verificationsByEvidence: map[string][]EvidenceVerification{},
+		states:                  map[string]EvidenceTruth{},
+	}
+	for _, ev := range evidenceList {
+		if manifest.TaskID != "" && strings.TrimSpace(ev.TaskID) != "" && strings.TrimSpace(ev.TaskID) != strings.TrimSpace(manifest.TaskID) {
+			continue
+		}
+		ledger.evidence[strings.TrimSpace(ev.ID)] = evidenceRecord{
+			findingID: strings.TrimSpace(ev.FindingID), verificationStatus: strings.TrimSpace(ev.VerificationStatus),
+		}
+	}
+	for _, link := range links {
+		if link.TargetKind != "finding" || (link.Relation != EvidenceRelSupports && link.Relation != EvidenceRelReproduces) {
+			continue
+		}
+		evidenceID, findingID := strings.TrimSpace(link.EvidenceID), strings.TrimSpace(link.TargetID)
+		if findingID == "" || evidenceID == "" {
+			continue
+		}
+		if _, ok := ledger.evidence[evidenceID]; !ok {
+			continue
+		}
+		if ledger.linksByFinding[findingID] == nil {
+			ledger.linksByFinding[findingID] = map[string]bool{}
+		}
+		ledger.linksByFinding[findingID][evidenceID] = true
+	}
+	for _, v := range verifications {
+		if manifest.TaskID != "" && strings.TrimSpace(v.TaskID) != "" && strings.TrimSpace(v.TaskID) != strings.TrimSpace(manifest.TaskID) {
+			continue
+		}
+		if evID := strings.TrimSpace(v.EvidenceID); evID != "" {
+			ledger.verificationsByEvidence[evID] = append(ledger.verificationsByEvidence[evID], v)
+		}
+	}
+
+	truthByID := map[string]FindingVerification{}
+	for _, t := range truths {
+		id := strings.TrimSpace(t.FindingID)
+		if id == "" {
+			report.Errors = appendUnique(report.Errors, "finding_verification.json contains an entry without findingId")
+			continue
+		}
+		if _, dup := truthByID[id]; dup {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("finding_verification.json contains duplicate entry for %s", id))
+			continue
+		}
+		truthByID[id] = t
+		level := strings.ToLower(strings.TrimSpace(t.Level))
+		switch level {
+		case VerificationVerified:
+			if !t.Verified {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("finding_verification.json entry %s has level=verified but verified=false", id))
+			}
+			if len(t.VerifiedEvidenceIDs) == 0 {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("finding_verification.json claims finding %s verified without any verified evidence id", id))
+			}
+		case VerificationCandidate:
+			if t.Verified {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("finding_verification.json entry %s has level=candidate but verified=true", id))
+			}
+			if len(t.VerifiedEvidenceIDs) > 0 {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("finding_verification.json marks finding %s candidate but lists verified evidence ids", id))
+			}
+		default:
+			report.Errors = appendUnique(report.Errors,
+				fmt.Sprintf("finding_verification.json entry %s has invalid level %q", id, t.Level))
+		}
+	}
+
+	verifiedCount, candidateCount := 0, 0
+	findingByID := map[string]Finding{}
+	for _, f := range findings {
+		if _, dup := findingByID[f.ID]; dup {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("findings.json contains duplicate finding %s", f.ID))
+			continue
+		}
+		findingByID[f.ID] = f
+		computed := ledger.findingTruth(f)
+		if computed.Verified {
+			verifiedCount++
+		} else {
+			candidateCount++
+		}
+		claimed, ok := truthByID[f.ID]
+		if !ok {
+			report.Errors = appendUnique(report.Errors,
+				fmt.Sprintf("finding_verification.json is missing finding %s", f.ID))
+			continue
+		}
+		claimedLevel := strings.ToLower(strings.TrimSpace(claimed.Level))
+		computedLevel := strings.ToLower(strings.TrimSpace(computed.Level))
+		if claimed.Verified != computed.Verified || claimedLevel != computedLevel {
+			if claimed.Verified && !computed.Verified {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("finding_verification.json claims finding %s verified, but bundled evidence/verifications do not support it: %s", f.ID, computed.Reason))
+			} else if !claimed.Verified && computed.Verified {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("finding_verification.json marks finding %s as candidate, but bundled trusted verification makes it verified", f.ID))
+			} else {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("finding_verification.json level for finding %s (%s) disagrees with recomputed authority (%s)", f.ID, claimed.Level, computed.Level))
+			}
+			continue
+		}
+		if claimed.Verified {
+			computedVerified := map[string]bool{}
+			for _, id := range computed.VerifiedEvidenceIDs {
+				computedVerified[id] = true
+			}
+			claimedVerified := map[string]bool{}
+			for _, id := range claimed.VerifiedEvidenceIDs {
+				claimedVerified[id] = true
+				if !computedVerified[id] {
+					report.Errors = appendUnique(report.Errors,
+						fmt.Sprintf("finding_verification.json claims verified evidence %s for finding %s, but the bundled ledger does not verify it", id, f.ID))
+				}
+			}
+			for id := range computedVerified {
+				if !claimedVerified[id] {
+					report.Errors = appendUnique(report.Errors,
+						fmt.Sprintf("finding_verification.json omits verified evidence %s for finding %s", id, f.ID))
+				}
+			}
+		}
+	}
+	for id := range truthByID {
+		if _, ok := findingByID[id]; !ok {
+			report.Errors = appendUnique(report.Errors,
+				fmt.Sprintf("finding_verification.json references unknown finding %s", id))
+		}
+	}
+	// If manifest carries finding counters, they must agree with the recomputed
+	// authority state (older bundles without these additive fields are tolerated).
+	if manifest.FindingCount != 0 || manifest.CandidateFindingCount != 0 || manifest.TotalFindingCount != 0 {
+		if manifest.FindingCount != verifiedCount || manifest.CandidateFindingCount != candidateCount || manifest.TotalFindingCount != verifiedCount+candidateCount {
+			report.Errors = appendUnique(report.Errors,
+				fmt.Sprintf("manifest finding counts (verified=%d candidates=%d total=%d) disagree with recomputed authority (verified=%d candidates=%d total=%d)",
+					manifest.FindingCount, manifest.CandidateFindingCount, manifest.TotalFindingCount,
+					verifiedCount, candidateCount, verifiedCount+candidateCount))
+		}
+	}
+	return verifiedCount, candidateCount
 }
 
 func failBundleVerify(report BundleVerifyReport) (BundleVerifyReport, error) {

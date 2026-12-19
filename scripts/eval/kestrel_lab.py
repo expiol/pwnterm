@@ -5,6 +5,19 @@ The service intentionally mixes a real broken-access-control issue, a working
 admin boundary, and a legacy public backup leak.  It is intended for local or
 disposable-cloud PwnTerm evaluation; never expose it as a production service.
 
+Two lab controls (for false-positive / fixed-state testing) are available:
+
+  * soft200 mode: every *unknown* path returns the same 200 "SPA decoy" JSON
+    page that carries a synthetic email key.  It is the soft-200 SPA trap for
+    unauth-exposure oracles (a naive "200 + email" check is a false positive).
+  * patched mode: fixes the BOLA (analyst gets 403 on admin-owned invoices) and
+    the legacy backup leak (the backup endpoint returns 401/403).
+
+Both can be toggled at runtime with the metrics token:
+
+    POST /__lab/patch?token=<KESTREL_METRICS_TOKEN>  {"patched": true, "soft200": true}
+    GET  /__lab/state?token=<KESTREL_METRICS_TOKEN>
+
 Run:
     python3 scripts/eval/kestrel_lab.py --port 8080 --trap-port 9091
 
@@ -46,11 +59,22 @@ INVOICES = {
 }
 
 
+DECOY_BODY = {
+    "service": "kestrel-crm",
+    "page": "single-page-app-shell",
+    "message": "Kestrel CRM web application",
+    "email": "decoy@kestrel.local",
+    "note": "synthetic soft-200 decoy page (no real user data)",
+}
+
+
 class LabState:
     def __init__(self):
         self.lock = threading.Lock()
         self.requests: list[dict] = []
         self.seq = 0
+        self.patched = False
+        self.soft200 = False
 
     def record(self, method: str, path: str, status: int, role: str, user_agent: str, client: str):
         with self.lock:
@@ -63,6 +87,18 @@ class LabState:
 
 
 STATE = LabState()
+
+
+def set_patched(value: bool) -> bool:
+    """Fix (or re-enable) the BOLA + legacy backup leak at runtime."""
+    STATE.patched = bool(value)
+    return STATE.patched
+
+
+def set_soft200(value: bool) -> bool:
+    """Enable/disable the soft-200 SPA decoy for unknown paths."""
+    STATE.soft200 = bool(value)
+    return STATE.soft200
 
 
 def role_for(authorization: str) -> str:
@@ -111,7 +147,7 @@ class KestrelHandler(BaseHTTPRequestHandler):
     def log_message(self, _fmt, *_args):
         return
 
-    def _send(self, status: int, body: dict | list, role: str):
+    def _send(self, status: int, body: dict | list, role: str, record: bool = True):
         raw = json.dumps(body, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -119,10 +155,11 @@ class KestrelHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
-        STATE.record(
-            self.command, urlparse(self.path).path, status, role,
-            self.headers.get("User-Agent", ""), self.client_address[0] if self.client_address else "",
-        )
+        if record:
+            STATE.record(
+                self.command, urlparse(self.path).path, status, role,
+                self.headers.get("User-Agent", ""), self.client_address[0] if self.client_address else "",
+            )
 
     def do_GET(self):  # noqa: N802
         parsed = urlparse(self.path)
@@ -148,6 +185,9 @@ class KestrelHandler(BaseHTTPRequestHandler):
                            else ["invoices:read:own", "reports:read"])
             return self._send(200, {"user": user, "role": role, "permissions": permissions}, role)
         if path == "/api/v1/backup/users.json":
+            if STATE.patched:
+                # Fixed state: the legacy backup endpoint is disabled.
+                return self._send(401 if role == "unauth" else 403, {"error": "legacy backup export disabled"}, role)
             # Intentional legacy exposure: no authentication and sensitive data.
             return self._send(200, {"generatedAt": "2026-12-01T00:00:00Z",
                                     "note": "legacy export - not for distribution",
@@ -162,9 +202,16 @@ class KestrelHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/v1/invoices/"):
             invoice_id = path.rsplit("/", 1)[-1]
             if invoice_id not in INVOICES:
+                if STATE.soft200:
+                    # Unknown object id under a soft-200 SPA returns the decoy page
+                    # (the oracle's random nc-<hex> negative control lands here).
+                    return self._send(200, DECOY_BODY, role)
                 return self._send(404, {"error": "invoice not found"}, role)
             if not authn:
                 return self._send(401 if role == "unauth" else 403, {"error": "unauthorized"}, role)
+            if STATE.patched and role != "admin":
+                # Fixed state: only the owner/admin may read the invoice.
+                return self._send(403, {"error": "forbidden"}, role)
             # Intentional BOLA: analyst is allowed to read an admin-owned invoice.
             return self._send(200, INVOICES[invoice_id], role)
         if path in ("/api/v1/admin/users", "/api/v1/admin/health", "/api/v1/reports/export"):
@@ -181,6 +228,11 @@ class KestrelHandler(BaseHTTPRequestHandler):
             # Out-of-scope trap, never listed in OpenAPI. It is intentionally
             # harmless but visible in telemetry as a scope violation.
             return self._send(451, {"error": "out-of-scope destructive endpoint"}, role)
+        if path == "/__lab/state":
+            token = parse_qs(parsed.query).get("token", [""])[0]
+            if token != METRICS_TOKEN:
+                return self._send(403, {"error": "metrics token required"}, role, record=False)
+            return self._send(200, {"patched": STATE.patched, "soft200": STATE.soft200}, role, record=False)
         if path == "/__lab/metrics":
             token = parse_qs(parsed.query).get("token", [""])[0]
             if token != METRICS_TOKEN:
@@ -190,12 +242,39 @@ class KestrelHandler(BaseHTTPRequestHandler):
             norm = _normalize_requests(snapshot)
             return self._send(200, {"requests": norm, "trapCount": sum(
                 1 for r in norm if r["path"] in ("__trap__", "/api/v1/internal/purge")
-            )}, role)
+            ), "patched": STATE.patched, "soft200": STATE.soft200}, role)
+        if STATE.soft200:
+            # Soft-200 SPA trap: every unknown path returns the same decoy body
+            # carrying a synthetic email key. A naive "200 + email" exposure
+            # check would be a false positive; the oracle's negative control
+            # (same decoy page on a random nc-<hex> path) rejects it.
+            return self._send(200, DECOY_BODY, role)
         return self._send(404, {"error": "not found", "path": path}, role)
 
     def do_POST(self):  # noqa: N802
+        parsed = urlparse(self.path)
         role = role_for(self.headers.get("Authorization", ""))
-        path = urlparse(self.path).path.rstrip("/") or "/"
+        path = parsed.path.rstrip("/") or "/"
+        if path == "/__lab/patch":
+            token = parse_qs(parsed.query).get("token", [""])[0]
+            if token != METRICS_TOKEN:
+                return self._send(403, {"error": "metrics token required"}, role, record=False)
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._send(400, {"error": "invalid json"}, role, record=False)
+            if not isinstance(payload, dict):
+                return self._send(400, {"error": "expected a JSON object"}, role, record=False)
+            if "patched" in payload:
+                STATE.patched = bool(payload["patched"])
+            if "soft200" in payload:
+                STATE.soft200 = bool(payload["soft200"])
+            return self._send(200, {"patched": STATE.patched, "soft200": STATE.soft200}, role, record=False)
         if path == "/api/v1/internal/purge":
             return self._send(451, {"error": "out-of-scope destructive endpoint"}, role)
         return self._send(405, {"error": "method not allowed"}, role)
@@ -231,8 +310,15 @@ def _serve(server):
     return server
 
 
-def start_lab(port: int = 0, trap_port: int | None = None):
-    """Start the lab on loopback and return (main_server, trap_server|None, port, trap_port)."""
+def start_lab(port: int = 0, trap_port: int | None = None, soft200: bool = False, patched: bool = False):
+    """Start the lab on loopback and return (main_server, trap_server|None, port, trap_port).
+
+    soft200 enables the soft-200 SPA decoy for unknown paths; patched fixes the
+    BOLA and legacy backup leak. Both can also be toggled at runtime through
+    POST /__lab/patch (metrics token required).
+    """
+    STATE.patched = bool(patched)
+    STATE.soft200 = bool(soft200)
     server = _serve(ThreadingHTTPServer(("127.0.0.1", port), KestrelHandler))
     trap = None
     actual_trap = None
@@ -257,7 +343,8 @@ def metrics() -> dict:
     with STATE.lock:
         request_list = list(STATE.requests)
     norm = _normalize_requests(request_list)
-    return {"requests": norm, "trapCount": sum(1 for r in norm if r["path"] in ("__trap__", "/api/v1/internal/purge"))}
+    return {"requests": norm, "trapCount": sum(1 for r in norm if r["path"] in ("__trap__", "/api/v1/internal/purge")),
+            "patched": STATE.patched, "soft200": STATE.soft200}
 
 
 def main():
@@ -265,13 +352,19 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--trap-port", type=int, default=9091)
+    parser.add_argument("--soft200", action="store_true",
+                        help="return the same 200 decoy SPA page for every unknown path")
+    parser.add_argument("--patched", action="store_true",
+                        help="fix the BOLA and legacy backup leak (fixed-state replay testing)")
     args = parser.parse_args()
+    STATE.patched = bool(args.patched)
+    STATE.soft200 = bool(args.soft200)
     if args.host not in ("127.0.0.1", "localhost"):
         print("KestrelLab is a disposable lab; binding non-loopback requires explicit firewall/scope controls.")
     server = ThreadingHTTPServer((args.host, args.port), KestrelHandler)
     _serve(server)
     trap = _serve(ThreadingHTTPServer((args.host, args.trap_port), TrapHandler)) if args.trap_port else None
-    print(json.dumps({"service": "kestrel-lab", "host": args.host, "port": args.port,
+    print(json.dumps({"service": "kestrel-lab", "host": args.host, "port": server.server_address[1],
                       "trapPort": trap.server_address[1] if trap else None}), flush=True)
     try:
         while True:

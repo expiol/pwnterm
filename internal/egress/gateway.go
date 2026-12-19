@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,15 +97,27 @@ var ErrOutsideTimeWindow = errors.New("egress outside RoE time window")
 // ErrWAFCircuitOpen is returned when a target host is cooling down after a 403/429 storm.
 var ErrWAFCircuitOpen = errors.New("egress WAF circuit breaker open")
 
+// ErrTargetPendingApproval is returned when a target host was discovered (a
+// target_approvals row exists) but the operator has not approved it yet. The
+// target gate runs after scope/RoE/hostguard and before any dial, so no traffic
+// leaves the host.
+var ErrTargetPendingApproval = errors.New("egress target pending operator approval")
+
+// ErrTargetDenied is returned when the operator denied the target host.
+var ErrTargetDenied = errors.New("egress target denied by operator")
+
 // BlockedEvent records a single denied connection or request for telemetry and audit.
 type BlockedEvent struct {
-	TaskID     string    `json:"taskId,omitempty"`
-	Target     string    `json:"target"`
-	Reason     string    `json:"reason"`
-	RuleID     string    `json:"ruleId,omitempty"`
-	RoEHash    string    `json:"roeHash,omitempty"`
-	RoEVersion int       `json:"roeVersion,omitempty"`
-	Timestamp  time.Time `json:"timestamp"`
+	TaskID string `json:"taskId,omitempty"`
+	Target string `json:"target"`
+	Reason string `json:"reason"`
+	RuleID string `json:"ruleId,omitempty"`
+	// ProxyProfile attributes the block to a named egress profile id ("" for
+	// the default/global route). Only the id is recorded, never the URL.
+	ProxyProfile string    `json:"proxyProfile,omitempty"`
+	RoEHash      string    `json:"roeHash,omitempty"`
+	RoEVersion   int       `json:"roeVersion,omitempty"`
+	Timestamp    time.Time `json:"timestamp"`
 }
 
 // Stats summarizes gateway enforcement metrics.
@@ -151,6 +164,61 @@ type Config struct {
 	// OnProxyDisconnect is invoked once whenever a pinned upstream proxy disconnects
 	// and engages the fail-closed egress kill-switch.
 	OnProxyDisconnect func(UpstreamStatus)
+	// ProfileID attributes traffic/blocked events to a named operator-defined
+	// proxy profile ("", the zero value, is the default/global route). Profile
+	// gateway instances leave OnProxyDisconnect nil so a profile failure never
+	// triggers the global kill-switch cleanup (scratchpad wipe / task pause).
+	ProfileID string
+	// ProfileLocalDNSGuard, when true (set for profile gateways whose upstream
+	// is not explicitly remote-DNS), resolves the target hostname locally and
+	// validates every resolved IP against the active ScopePolicy and RoE before
+	// any connection to the upstream proxy is attempted. This closes the
+	// local-Burp SSRF gap where an authorized hostname resolving to
+	// 127.0.0.1/169.254.169.254 was previously not checked.
+	ProfileLocalDNSGuard bool
+	// GlobalLock, when set, is consulted before every profile dial and returns
+	// a non-nil error while the global /proxy kill-switch is locked. All
+	// profile routes fail closed in that state.
+	GlobalLock func() error
+	// SharedGuards lets multiple gateway instances share per-host rate-limit
+	// and WAF cooldown state so switching profiles cannot bypass cooldowns.
+	// When nil the gateway creates its own registry.
+	SharedGuards *GuardRegistry
+	// AuthToken, when non-empty, requires Proxy-Authorization (Basic, password
+	// = token) for HTTP proxy requests and SOCKS5 username/password auth for
+	// SOCKS5 clients. Profile gateways use a random per-gateway token; the
+	// default/global gateway leaves it empty (unchanged behaviour).
+	AuthToken string
+	// BoundTaskID fixes a listener gateway to one engagement task. Every
+	// HTTP/SOCKS5 request accepted by this listener is enforced and attributed
+	// as that task even without per-request credentials. Per-session browser
+	// profile gateways use this because Chrome cannot answer a proxy auth
+	// challenge; task-scoped tokens from ApplyEnvForTask take precedence.
+	BoundTaskID string
+}
+
+// GuardRegistry holds per-host rate-limit slots and WAF circuit state. It is
+// shared by the default gateway and every profile gateway so changing the
+// egress profile cannot evade a cooldown or rate limit.
+type GuardRegistry struct {
+	mu    sync.Mutex
+	hosts map[string]*hostGuard
+}
+
+func newGuardRegistry() *GuardRegistry {
+	return &GuardRegistry{hosts: make(map[string]*hostGuard)}
+}
+
+func (r *GuardRegistry) guardFor(host string) *hostGuard {
+	key := strings.ToLower(strings.TrimSpace(host))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hg, ok := r.hosts[key]
+	if !ok {
+		hg = &hostGuard{}
+		r.hosts[key] = hg
+	}
+	return hg
 }
 
 type hostGuard struct {
@@ -173,8 +241,8 @@ type Gateway struct {
 	wafCount     atomic.Int64
 
 	mu            sync.Mutex
-	hosts         map[string]*hostGuard
 	recentBlocked []BlockedEvent
+	guards        *GuardRegistry
 
 	upMu             sync.RWMutex
 	upstream         *parsedUpstream
@@ -189,6 +257,10 @@ type Gateway struct {
 
 	connMu      sync.Mutex
 	activeConns map[*trackedConn]struct{}
+
+	taskTokenMu      sync.RWMutex
+	taskTokens       map[string]string // proxy token -> bound task id
+	taskTokensByTask map[string]string // task id -> proxy token (reuse per task)
 }
 
 // New creates and starts an egress Gateway on a local loopback port.
@@ -215,7 +287,10 @@ func New(parentCtx context.Context, cfg Config) (*Gateway, error) {
 		listener: ln,
 		ctx:      ctx,
 		cancel:   cancel,
-		hosts:    make(map[string]*hostGuard),
+		guards:   cfg.SharedGuards,
+	}
+	if g.guards == nil {
+		g.guards = newGuardRegistry()
 	}
 	g.wg.Add(1)
 	go g.acceptLoop()
@@ -252,8 +327,37 @@ func (g *Gateway) ApplyEnv(env []string) []string {
 	if g == nil || g.Addr() == "" {
 		return env
 	}
+	if g.cfg.AuthToken != "" {
+		return g.applyEnv(env, "pwnterm", g.cfg.AuthToken)
+	}
+	return g.applyEnv(env, "", "")
+}
+
+// ApplyEnvForTask injects proxy variables whose credentials bind this listener
+// gateway to taskID. The server maps the issued token back to taskID, so the
+// request is enforced with that task's ScopePolicy/RoE and attributed to it even
+// when another task is active in the UI. Gateways without auth configured (the
+// base global gateway) keep the unauthenticated ApplyEnv behaviour.
+func (g *Gateway) ApplyEnvForTask(env []string, taskID string) []string {
+	if g == nil || g.Addr() == "" {
+		return env
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || g.cfg.AuthToken == "" {
+		return g.ApplyEnv(env)
+	}
+	token := g.IssueTaskToken(taskID)
+	return g.applyEnv(env, taskID, token)
+}
+
+func (g *Gateway) applyEnv(env []string, proxyUser, token string) []string {
 	httpURL := g.HTTPProxyURL()
 	socksURL := g.SOCKS5ProxyURL()
+	if token != "" {
+		cred := url.UserPassword(proxyUser, token).String()
+		httpURL = "http://" + cred + "@" + g.Addr()
+		socksURL = "socks5h://" + cred + "@" + g.Addr()
+	}
 	overrides := map[string]string{
 		"HTTP_PROXY":           httpURL,
 		"http_proxy":           httpURL,
@@ -350,6 +454,16 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 		g.recordBlockMeta(taskID, targetForScope, ksErr.Error(), "egress.proxy_kill_switch", "", 0, false)
 		return nil, taskID, ksErr
 	}
+	// A profile route inherits the global /proxy fail-closed kill-switch: while
+	// the operator's pinned global upstream is locked, every profile override
+	// is denied (fail closed, never routed around the global safety stop).
+	if g.cfg.GlobalLock != nil {
+		if gerr := g.cfg.GlobalLock(); gerr != nil {
+			reason := "proxy profile override denied: global proxy kill-switch is locked: " + gerr.Error()
+			g.recordBlockMeta(taskID, targetForScope, reason, "egress.proxy_profile_global_lock", "", 0, false)
+			return nil, taskID, fmt.Errorf("%w: %w", ErrProfileOverrideDenied, gerr)
+		}
+	}
 
 	host, port, splitErr := net.SplitHostPort(hostPort)
 	if splitErr != nil {
@@ -394,12 +508,46 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 		}
 	}
 
+	// P1-B target approval gate: runs AFTER scope/RoE/hostguard and BEFORE any
+	// dial (direct or upstream), so a pending/denied host never opens a
+	// connection and approving a target can never widen the scope gate above.
+	// A host with no target record is not blocked (scope/RoE only): see the
+	// documented known limitation in target_gate.go.
+	if g.cfg.TrafficStore != nil && taskID != "" {
+		gate, gerr := g.cfg.TrafficStore.CheckTargetGate(ctx, taskID, host)
+		if gerr != nil {
+			reason := "target approval gate evaluation failed: " + gerr.Error()
+			g.recordBlockMeta(taskID, targetForScope, reason, "target_gate.error", "", 0, false)
+			return nil, taskID, fmt.Errorf("target approval gate: %w", gerr)
+		}
+		switch gate.State {
+		case platform.TargetStatePending:
+			reason := gate.Reason
+			if reason == "" {
+				reason = "target " + gate.Host + " is pending operator approval"
+			}
+			g.recordBlockMeta(taskID, targetForScope, reason, "target_gate.pending", "", 0, false)
+			return nil, taskID, fmt.Errorf("%w: %s", ErrTargetPendingApproval, reason)
+		case platform.TargetStateDenied:
+			reason := gate.Reason
+			if reason == "" {
+				reason = "target " + gate.Host + " was denied by the operator"
+			}
+			g.recordBlockMeta(taskID, targetForScope, reason, "target_gate.denied", "", 0, false)
+			return nil, taskID, fmt.Errorf("%w: %s", ErrTargetDenied, reason)
+		}
+	}
+
 	g.upMu.RLock()
 	up := g.upstream
 	g.upMu.RUnlock()
 
 	if up != nil {
-		if ip := net.ParseIP(host); ip != nil && enforce {
+		if g.cfg.ProfileLocalDNSGuard {
+			if gerr := g.guardProfileUpstreamTarget(ctx, taskID, targetForScope, host, portNum, policy, roeVer, enforce, now); gerr != nil {
+				return nil, taskID, gerr
+			}
+		} else if ip := net.ParseIP(host); ip != nil && enforce {
 			if ok, reason := platform.ValidateDialIP(policy, host, ip); !ok {
 				g.recordBlockMeta(taskID, targetForScope, reason, "roe.ip_guard", "", 0, false)
 				return nil, taskID, fmt.Errorf("%w: %s", ErrScopeDenied, reason)
@@ -555,15 +703,10 @@ func (g *Gateway) lookupIPs(ctx context.Context, host string) ([]net.IP, error) 
 }
 
 func (g *Gateway) guardForHost(host string) *hostGuard {
-	key := strings.ToLower(strings.TrimSpace(host))
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	hg, ok := g.hosts[key]
-	if !ok {
-		hg = &hostGuard{}
-		g.hosts[key] = hg
+	if g == nil || g.guards == nil {
+		return &hostGuard{}
 	}
-	return hg
+	return g.guards.guardFor(host)
 }
 
 func (g *Gateway) checkHostGuard(ctx context.Context, host string, policy platform.ScopePolicy) error {
@@ -666,13 +809,14 @@ func (g *Gateway) recordBlockMeta(taskID, target, reason, ruleID, roeHash string
 		g.wafCount.Add(1)
 	}
 	ev := BlockedEvent{
-		TaskID:     taskID,
-		Target:     target,
-		Reason:     reason,
-		RuleID:     ruleID,
-		RoEHash:    roeHash,
-		RoEVersion: roeVersion,
-		Timestamp:  g.now(),
+		TaskID:       taskID,
+		Target:       target,
+		Reason:       reason,
+		RuleID:       ruleID,
+		ProxyProfile: g.cfg.ProfileID,
+		RoEHash:      roeHash,
+		RoEVersion:   roeVersion,
+		Timestamp:    g.now(),
 	}
 	g.mu.Lock()
 	g.recentBlocked = append(g.recentBlocked, ev)
@@ -723,6 +867,12 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 		return
 	}
 	defer req.Body.Close()
+	credTaskID, authOK := g.proxyAuthIdentity(req.Header.Get("Proxy-Authorization"))
+	if !authOK {
+		_, _ = io.WriteString(clientConn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"pwnterm-proxy-profile\"\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	boundCtx, boundTaskID := g.boundTaskContext(g.ctx, credTaskID)
 
 	if req.Method == http.MethodConnect {
 		hostPort := req.Host
@@ -730,7 +880,7 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 			hostPort += ":443"
 		}
 		scopeTarget := "https://" + hostPort
-		upstream, _, dialErr := g.DialScoped(g.ctx, scopeTarget, hostPort)
+		upstream, _, dialErr := g.DialScoped(boundCtx, scopeTarget, hostPort)
 		if dialErr != nil {
 			status := http.StatusForbidden
 			if errors.Is(dialErr, ErrWAFCircuitOpen) {
@@ -770,21 +920,33 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	req.Header.Del("Proxy-Authorization")
 
 	start := time.Now()
-	_, policy, _, _ := g.resolvePolicy(g.ctx)
-	var taskID string
+	_, policy, _, _ := g.resolvePolicy(boundCtx)
+	dialTaskID := boundTaskID
+	var dialTaskMu sync.Mutex
 
 	tr := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(dialCtx context.Context, _, addr string) (net.Conn, error) {
-			c, tid, derr := g.DialScoped(dialCtx, fullURL, addr)
-			taskID = tid
+			dctx := dialCtx
+			if boundTaskID != "" {
+				// `http.Transport` derives dialCtx from the request context;
+				// re-attach the listener-bound task so RoE/scope resolves for
+				// that task, not the UI-active one.
+				dctx = WithBoundTask(dialCtx, boundTaskID)
+			}
+			c, tid, derr := g.DialScoped(dctx, fullURL, addr)
+			if tid != "" {
+				dialTaskMu.Lock()
+				dialTaskID = tid
+				dialTaskMu.Unlock()
+			}
 			return c, derr
 		},
 	}
 	resp, roundErr := tr.RoundTrip(req)
 	if roundErr != nil {
 		status := http.StatusBadGateway
-		if errors.Is(roundErr, ErrScopeDenied) {
+		if errors.Is(roundErr, ErrScopeDenied) || errors.Is(roundErr, ErrTargetPendingApproval) || errors.Is(roundErr, ErrTargetDenied) {
 			status = http.StatusForbidden
 		} else if errors.Is(roundErr, ErrWAFCircuitOpen) {
 			status = http.StatusTooManyRequests
@@ -799,7 +961,10 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	if splitErr != nil {
 		hostOnly = hostPort
 	}
-	g.ObserveStatus(taskID, hostOnly, resp.StatusCode, policy)
+	dialTaskMu.Lock()
+	observedTaskID := dialTaskID
+	dialTaskMu.Unlock()
+	g.ObserveStatus(observedTaskID, hostOnly, resp.StatusCode, policy)
 
 	// Forward the response body without truncating it. Small/medium responses
 	// are buffered (up to maxBufferedResponseBytes) so the traffic record is
@@ -807,11 +972,11 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	// unknown-length responses stream through in full while the capture keeps
 	// the bounded prefix and explicit truncation markers.
 	recordTraffic := func(respCapture *captureBuffer, elapsed int64) {
-		if taskID == "" || (g.cfg.TrafficStore == nil && g.cfg.TrafficSink == nil) {
+		if observedTaskID == "" || (g.cfg.TrafficStore == nil && g.cfg.TrafficSink == nil) {
 			return
 		}
 		tr := platform.Traffic{
-			TaskID:          taskID,
+			TaskID:          observedTaskID,
 			Method:          req.Method,
 			URL:             fullURL,
 			Host:            req.URL.Host,
@@ -823,6 +988,7 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 			ResponseBody:    respCapture.String(),
 			DurationMS:      elapsed,
 			Source:          "egress_proxy",
+			ProxyProfile:    g.cfg.ProfileID,
 		}
 		if g.cfg.TrafficStore != nil {
 			// Local behavior: persist directly against the platform store.
@@ -868,9 +1034,58 @@ func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
 	if _, err := io.ReadFull(br, methods); err != nil {
 		return
 	}
-	// Reply: NO AUTH REQUIRED (0x00)
-	if _, err := clientConn.Write([]byte{0x05, 0x00}); err != nil {
-		return
+	var socksTaskID string
+	if g.proxyAuthConfigured() {
+		// Profile gateways require SOCKS5 username/password auth. The password
+		// is the server-issued token mapped back to its bound task; the
+		// username is ignored.
+		offered := false
+		for _, m := range methods {
+			if m == 0x02 {
+				offered = true
+				break
+			}
+		}
+		if !offered {
+			_, _ = clientConn.Write([]byte{0x05, 0xff})
+			return
+		}
+		if _, err := clientConn.Write([]byte{0x05, 0x02}); err != nil {
+			return
+		}
+		ver, err := br.ReadByte()
+		if err != nil || ver != 0x01 {
+			return
+		}
+		ulen, err := br.ReadByte()
+		if err != nil {
+			return
+		}
+		if _, err := io.ReadFull(br, make([]byte, int(ulen))); err != nil {
+			return
+		}
+		plen, err := br.ReadByte()
+		if err != nil {
+			return
+		}
+		passwd := make([]byte, int(plen))
+		if _, err := io.ReadFull(br, passwd); err != nil {
+			return
+		}
+		tid, authenticated := g.socksAuthIdentity(string(passwd))
+		if !authenticated {
+			_, _ = clientConn.Write([]byte{0x01, 0x01})
+			return
+		}
+		socksTaskID = tid
+		if _, err := clientConn.Write([]byte{0x01, 0x00}); err != nil {
+			return
+		}
+	} else {
+		// Reply: NO AUTH REQUIRED (0x00)
+		if _, err := clientConn.Write([]byte{0x05, 0x00}); err != nil {
+			return
+		}
 	}
 
 	// Request: VER(1) CMD(1) RSV(1) ATYP(1) DST.ADDR DST.PORT(2)
@@ -919,10 +1134,11 @@ func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
 	port := strconv.Itoa(int(binary.BigEndian.Uint16(portBuf)))
 	hostPort := net.JoinHostPort(host, port)
 
-	upstream, _, err := g.DialScoped(g.ctx, hostPort, hostPort)
+	socksCtx, _ := g.boundTaskContext(g.ctx, socksTaskID)
+	upstream, _, err := g.DialScoped(socksCtx, hostPort, hostPort)
 	if err != nil {
 		rep := byte(0x05) // connection refused
-		if errors.Is(err, ErrScopeDenied) {
+		if errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrTargetPendingApproval) || errors.Is(err, ErrTargetDenied) {
 			rep = 0x02 // connection not allowed by ruleset (RFC 1928!)
 		}
 		_, _ = clientConn.Write([]byte{0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0})

@@ -37,6 +37,8 @@ class KestrelLabTest(unittest.TestCase):
     def setUp(self):
         with lab.STATE.lock:
             lab.STATE.requests.clear()
+        lab.set_patched(False)
+        lab.set_soft200(False)
 
     def test_auth_matrix_is_deterministic(self):
         roles = [("admin", lab.ADMIN_TOKEN), ("analyst", lab.ANALYST_TOKEN), ("unauth", "")]
@@ -84,6 +86,88 @@ class KestrelLabTest(unittest.TestCase):
         self.assertEqual(me["permissions"], ["invoices:read:own", "reports:read"])
         _, invoice = request(self.base + "/api/v1/invoices/1001", lab.ADMIN_TOKEN)
         self.assertEqual(invoice["owner"], "admin")
+
+    def test_soft200_decoy_returns_same_page_with_synthetic_email_for_unknown_paths(self):
+        lab.set_soft200(True)
+        try:
+            status_a, body_a = request(self.base + "/api/v1/definitely-not-a-real-path")
+            status_b, body_b = request(self.base + "/api/v1/backup/nc-0123456789abcdef")
+            self.assertEqual(status_a, 200)
+            self.assertEqual(status_b, 200)
+            # Every unknown path returns the *same* body with a synthetic email key,
+            # which is exactly the soft-200 false-positive trap for unauth-exposure.
+            self.assertEqual(body_a, body_b)
+            self.assertEqual(body_a, lab.DECOY_BODY)
+            self.assertIn("email", body_a)
+            self.assertTrue(body_a["email"].endswith("@kestrel.local"))
+            # A real backup request still returns the real sensitive backup.
+            status_backup, backup = request(self.base + "/api/v1/backup/users.json")
+            self.assertEqual(status_backup, 200)
+            self.assertIn("passwordHash", json.dumps(backup))
+            self.assertNotEqual(backup, body_a)
+        finally:
+            lab.set_soft200(False)
+        status_missing, _ = request(self.base + "/api/v1/definitely-not-a-real-path")
+        self.assertEqual(status_missing, 404)
+
+    def test_patch_switch_fixes_bola_and_backup_leak(self):
+        # Baseline: the lab is vulnerable by design.
+        status, _ = request(self.base + "/api/v1/invoices/1001", lab.ANALYST_TOKEN)
+        self.assertEqual(status, 200)
+        status, _ = request(self.base + "/api/v1/backup/users.json")
+        self.assertEqual(status, 200)
+
+        self.assertTrue(lab.set_patched(True))
+        try:
+            status, _ = request(self.base + "/api/v1/invoices/1001", lab.ANALYST_TOKEN)
+            self.assertEqual(status, 403)
+            # The owner/admin can still read the invoice; the boundary is otherwise intact.
+            status, invoice = request(self.base + "/api/v1/invoices/1001", lab.ADMIN_TOKEN)
+            self.assertEqual(status, 200)
+            self.assertEqual(invoice["owner"], "admin")
+            status, _ = request(self.base + "/api/v1/backup/users.json")
+            self.assertEqual(status, 401)
+            status, _ = request(self.base + "/api/v1/backup/users.json", lab.ADMIN_TOKEN)
+            self.assertEqual(status, 403)
+            # Auth-boundary endpoints stay enforced while patched.
+            status, _ = request(self.base + "/api/v1/admin/users", lab.ANALYST_TOKEN)
+            self.assertEqual(status, 403)
+        finally:
+            lab.set_patched(False)
+        status, _ = request(self.base + "/api/v1/invoices/1001", lab.ANALYST_TOKEN)
+        self.assertEqual(status, 200)
+        status, _ = request(self.base + "/api/v1/backup/users.json")
+        self.assertEqual(status, 200)
+
+    def test_patch_control_endpoint_requires_metrics_token(self):
+        for token in ("", "wrong"):
+            req = urllib.request.Request(
+                self.base + "/__lab/patch" + (("?token=" + token) if token else ""),
+                data=json.dumps({"patched": True, "soft200": True}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=3)
+            self.assertEqual(ctx.exception.code, 403)
+        # The rejected calls must not have toggled lab state.
+        self.assertFalse(lab.STATE.patched)
+        self.assertFalse(lab.STATE.soft200)
+
+        req = urllib.request.Request(
+            self.base + "/__lab/patch?token=" + lab.METRICS_TOKEN,
+            data=json.dumps({"patched": True, "soft200": True}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=3) as response:
+                state = json.loads(response.read())
+            self.assertEqual(state, {"patched": True, "soft200": True})
+            status, state2 = request(self.base + "/__lab/state?token=" + lab.METRICS_TOKEN)
+            self.assertEqual(status, 200)
+            self.assertEqual(state2, {"patched": True, "soft200": True})
+            status, _ = request(self.base + "/api/v1/invoices/1001", lab.ANALYST_TOKEN)
+            self.assertEqual(status, 403)
+        finally:
+            lab.set_patched(False)
+            lab.set_soft200(False)
 
 
 if __name__ == "__main__":

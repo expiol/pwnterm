@@ -27,11 +27,14 @@ func IsTerminalAgentRunStatus(status AgentRunStatus) bool {
 // sub-agent uses its canonical target runtime ID, while local runs inherit
 // their owning snapshot's runtime when that snapshot is assembled.
 type AgentRun struct {
-	ID            string         `json:"id"`
-	RuntimeID     string         `json:"runtimeId,omitempty"`
-	ParentTaskID  string         `json:"parentTaskId,omitempty"`
-	IssueKey      string         `json:"issueKey,omitempty"`
-	TaskID        string         `json:"taskId,omitempty"`
+	ID           string `json:"id"`
+	RuntimeID    string `json:"runtimeId,omitempty"`
+	ParentTaskID string `json:"parentTaskId,omitempty"`
+	IssueKey     string `json:"issueKey,omitempty"`
+	TaskID       string `json:"taskId,omitempty"`
+	// ProxyProfile is the run-level egress proxy profile pinned by
+	// Agent/browser_agent and inherited by every child network tool call.
+	ProxyProfile  string         `json:"proxyProfile,omitempty"`
 	Title         string         `json:"title"`
 	Status        AgentRunStatus `json:"status"`
 	Background    bool           `json:"background,omitempty"`

@@ -229,7 +229,7 @@ func ParseLegacyHTTPContent(content, fallbackHost string) *EvidenceHTTPMeta {
 }
 
 func marshalEvidenceMeta(meta *EvidenceMeta) string {
-	if meta == nil || (meta.HTTP == nil && meta.Matrix == nil && meta.Command == nil) {
+	if meta == nil || (meta.HTTP == nil && meta.Matrix == nil && meta.Command == nil && len(meta.Oracle) == 0) {
 		return "{}"
 	}
 	raw, err := json.Marshal(meta)
@@ -248,7 +248,7 @@ func unmarshalEvidenceMeta(raw string) *EvidenceMeta {
 	if json.Unmarshal([]byte(trimmed), &m) != nil {
 		return nil
 	}
-	if m.HTTP == nil && m.Matrix == nil && m.Command == nil {
+	if m.HTTP == nil && m.Matrix == nil && m.Command == nil && len(m.Oracle) == 0 {
 		return nil
 	}
 	return &m

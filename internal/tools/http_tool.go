@@ -59,6 +59,15 @@ func newHTTPRequestTool(set *platformToolset) *httpRequestTool {
 			"via": map[string]any{
 				"type": "string", "description": "optional relay/gateway node ID or @name to tunnel this HTTP request through",
 			},
+			"proxy_profile": map[string]any{
+				"type": "string", "description": "Egress proxy profile id for this call (task allowlist; not with node/via). Omit for task-default/global.",
+			},
+			"role": map[string]any{
+				"type": "string",
+				"description": "Optional identity role for endpoint×role coverage. A registered role name attaches that identity's headers/cookie and records traffic.identity_role = that role name. " +
+					"'unauth' (or anonymous) strips credential/session headers and records identity_role = 'unauth'. " +
+					"When omitted, a request with no credential-like header is recorded as 'unauth'; a request carrying raw auth headers is recorded with identity_role = '' (unattributed, never guessed).",
+			},
 		},
 		"required": []string{"url"},
 	}
@@ -78,6 +87,8 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		FollowRedirects bool              `json:"follow_redirects"`
 		Node            string            `json:"node,omitempty"`
 		Via             string            `json:"via,omitempty"`
+		ProxyProfile    string            `json:"proxy_profile,omitempty"`
+		Role            string            `json:"role,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -91,6 +102,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	if err != nil {
 		return nil, err
 	}
+	ctx = WithProxyTaskScope(ctx, taskID)
 	task, err := t.set.service.Store().GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -102,6 +114,11 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		return nil, fmt.Errorf("target %q is outside the authorized scope (%s); call add_task_scope to request expansion",
 			parsed.Host, reason)
 	}
+	effectiveHeaders, identityRole, roleErr := t.applyHTTPRequestRole(ctx, taskID, input.Role, input.Headers)
+	if roleErr != nil {
+		return nil, roleErr
+	}
+	input.Headers = effectiveHeaders
 
 	method := strings.ToUpper(strings.TrimSpace(input.Method))
 	if method == "" {
@@ -112,6 +129,13 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		timeout = 20 * time.Second
 	}
 	targetNode, targetVia := effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolHTTPRequest, input.ProxyProfile, taskID, targetNode != "" || targetVia != "")
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
+	if !proxyRoute.IsDefault() && (targetNode != "" || targetVia != "") {
+		return nil, fmt.Errorf("proxy_profile %q cannot be combined with node/via (node=%q via=%q); remote Fleet/drone proxy profiles are not supported in this slice", proxyRoute.ProfileID, targetNode, targetVia)
+	}
 
 	// Remote node execution path via FleetExecutor.
 	if targetNode != "" {
@@ -177,6 +201,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 			ResponseBody:    body,
 			DurationMS:      remoteResp.DurationMS,
 			Source:          "tool",
+			IdentityRole:    identityRole,
 			RuntimeID:       recRuntimeID,
 			ViaRuntimeID:    recViaID,
 		})
@@ -253,6 +278,9 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
 				if resolvedLocalVia != "" && t.set.fleet != nil {
 					return t.set.fleet.DialViaNode(dialCtx, resolvedLocalVia, taskID, rawURL, addr)
+				}
+				if haveProxyRoute {
+					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, rawURL, addr)
 				}
 				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
 					return conn, pErr
@@ -335,6 +363,8 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		ResponseBody:    body,
 		DurationMS:      elapsed,
 		Source:          "tool",
+		ProxyProfile:    proxyRoute.ProfileID,
+		IdentityRole:    identityRole,
 		ViaRuntimeID:    resolvedLocalVia,
 	})
 	if terr == nil {
@@ -342,6 +372,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		if resolvedLocalVia != "" {
 			payload["viaRuntimeId"] = resolvedLocalVia
 		}
+		addProxyRoutePayload(payload, proxyRoute)
 		_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
 			TaskID: taskID, Kind: platform.ActivityTool, Title: "HTTP " + method + " " + parsed.Host,
 			Detail:  fmt.Sprintf("%d · %dms", response.StatusCode, elapsed),
@@ -367,6 +398,73 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		fmt.Fprintf(&out, "\n\n[traffic %s]", traffic.ID)
 	}
 	return &types.ToolResult{Output: out.String(), ToolUseID: toolCtx.ToolUseId}, nil
+}
+
+// applyHTTPRequestRole resolves the optional role argument of http_request.
+// It returns the effective headers and the identity_role to persist on traffic:
+//
+//   - role = a registered identity role: that identity's headers and cookie are
+//     attached (overriding any caller-supplied credential headers) and its
+//     registered role name is recorded;
+//   - role = "unauth"/"anonymous"/...: credential/session-shaped headers are
+//     stripped and "unauth" is recorded;
+//   - role omitted: no identity lookup. A request without credential-like
+//     headers is recorded as "unauth"; a request with raw auth headers is
+//     recorded as "" (unattributed) because a credential supplied inline
+//     cannot be safely mapped to a registered role. Use role= to attribute it.
+func (t *httpRequestTool) applyHTTPRequestRole(ctx context.Context, taskID, role string, headers map[string]string) (map[string]string, string, error) {
+	effective := make(map[string]string, len(headers)+4)
+	for name, value := range headers {
+		effective[name] = value
+	}
+	role = strings.TrimSpace(role)
+	if role == "" {
+		if requestHasCredentialHeader(effective) {
+			return effective, "", nil
+		}
+		return effective, platform.EndpointRoleUnauth, nil
+	}
+	if isUnauthRoleLabel(role) {
+		return stripUnauthHeaders(effective), platform.EndpointRoleUnauth, nil
+	}
+	ident, err := t.set.service.Store().GetIdentityByRole(ctx, taskID, role)
+	if err != nil {
+		// Accept case-insensitive role labels (e.g. "Admin" for "admin").
+		if identities, lerr := t.set.service.Store().ListIdentities(ctx, taskID); lerr == nil {
+			for _, candidate := range identities {
+				if strings.EqualFold(strings.TrimSpace(candidate.RoleName), role) {
+					ident, err = candidate, nil
+					break
+				}
+			}
+		}
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("identity role %q is not registered for this task; call upsert_identity first, or use role=\"unauth\" for a credential-stripped request", role)
+	}
+	for name, value := range ident.Headers {
+		effective[name] = value
+	}
+	if ident.CookiesRaw != "" {
+		effective["Cookie"] = ident.CookiesRaw
+	}
+	return effective, ident.RoleName, nil
+}
+
+// addProxyRoutePayload adds secret-free egress attribution (profile id plus
+// scheme/host only) to a tool activity payload.
+func addProxyRoutePayload(payload map[string]any, route ProxyRoute) {
+	if payload == nil || route.IsDefault() {
+		return
+	}
+	payload["proxyProfile"] = route.ProfileID
+	payload["proxySource"] = route.Source
+	if route.Scheme != "" {
+		payload["proxyScheme"] = route.Scheme
+	}
+	if route.Host != "" {
+		payload["proxyHost"] = route.Host
+	}
 }
 
 // addTaskScopeTool lets the agent request an explicit scope expansion. The

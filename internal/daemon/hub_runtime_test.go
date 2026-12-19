@@ -164,6 +164,13 @@ func TestHubPasswordAuthKanbanAssetsEvidenceAndReverseRuntimeSync(t *testing.T) 
 		Content: "HTTP/1.1 200 OK\n{\"api_keys\":[\"sk_live_redacted\"]}",
 		SHA256:  "deadbeefcafebabe",
 	})
+	// The finding is a genuinely verified one: operator confirms the evidence,
+	// so the notification milestone is finding_confirmed (not finding_candidate).
+	if _, err := cliStore.RecordEvidenceVerification(ctx, platform.EvidenceVerification{
+		TaskID: task1.ID, EvidenceID: ev.ID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("operator verify evidence: %v", err)
+	}
 	fnd, _ := cliStore.CreateFinding(ctx, platform.Finding{
 		TaskID:       task1.ID,
 		Title:        "Cross-Tenant BOLA on /v1/tenants/{id}/keys",

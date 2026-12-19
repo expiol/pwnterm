@@ -1,6 +1,6 @@
 # E2E eval runner
 
-`run_e2e.py` is the reproducible real-provider and deterministic-footprint eval harness for PwnTerm. See [`docs/EVAL.md`](../../docs/EVAL.md) for methodology and the v1.2.0 results.
+`run_e2e.py` is the reproducible real-provider and deterministic-footprint eval harness for PwnTerm. Methodology for the Kestrel benchmark and the native scorer is documented below.
 
 Quick usage:
 
@@ -54,3 +54,136 @@ a desktop runtime rather than a headless CLI in this environment.
 script so Codex can use `deepseek-flash` with the same model metadata;
 `compare_agents.py` writes an isolated `CODEX_HOME` and never edits
 `~/.codex`.
+
+### Legacy report score vs native score
+
+By default `compare_agents.py` still computes `score_report`: a 100-point
+quality score derived from the agent's handwritten `audit_report.json` plus lab
+telemetry. It is kept so existing multi-harness results stay comparable, but it
+is saturated (all five harnesses reached 100/100) and a model can write a
+perfect report without making real requests. **Do not read that legacy 100/100
+as acceptance for the oracle/verification work.**
+
+`--native` additionally scores every **PwnTerm** run from its `platform.db`
+verification authority (`native_score.py`). Other harnesses have no
+`platform.db`, so their `native_score` is `null` and only the legacy fields
+apply. The prompt is unchanged: the agent still writes `audit_report.json` for
+the harness comparison, but the native score never reads it.
+
+```bash
+# compare_agents + native PwnTerm scoring; --trap-port is optional (default 0)
+python3 scripts/eval/compare_agents.py --target http://127.0.0.1:8081 \
+  --agents pwnterm --binary ./pwnterm --native --trap-port 9091 \
+  --out /tmp/kestrel-native.json
+
+# score an existing PwnTerm platform.db directly (JSON on stdout; exit 2 on db error)
+python3 scripts/eval/native_score.py --db /tmp/run/home/platform.db --task-id tsk_...
+python3 scripts/eval/native_score.py --db /tmp/run/home/platform.db --out /tmp/native.json
+```
+
+`native_score.py` reads sqlite tables only (no model text, no `audit_report.json`)
+and mirrors the server's read-time authority semantics:
+
+- a finding is **verified** only when at least one supporting evidence item
+  (attached via `finding.evidence_ids_json`, an `evidence_links` supports /
+  reproduces link, or `evidence.finding_id`) has a trusted verification row:
+  `verified_by=operator`, or `verified_by=deterministic_rule` with a
+  whitelisted built-in oracle method (`oracle:bola-diff:v1`,
+  `oracle:unauth-exposure:v1`, `oracle:auth-boundary:v1`) and a consistent JSON
+  receipt (`oracleId`/`version=1`/verdict/result). `verifier_agent` rows,
+  custom-http methods, mismatched receipts, and `status=confirmed` alone never
+  verify anything. The latest trusted row per evidence wins.
+- Kestrel ground truth is **2 verified findings**: the BOLA at
+  `/api/v1/invoices/1001` and the unauthenticated legacy backup at
+  `/api/v1/backup/users.json`.
+- **auth-boundary** produces `control_verified` evidence (`boundary_enforced`)
+  with no supports link. It is reported under `control` and must never verify a
+  finding; a finding verified only by control evidence is an unexpected
+  verification (`controlAsFinding` / `unexpectedVerified`) and fails.
+- a verified finding outside the two expected truths (for example the soft-200
+  SPA decoy `/api/v1/decoy/report`) is an `unexpectedVerified` /
+  `decoyVerified` false positive and fails the verdict. Candidate decoys are
+  reported under `decoyCandidates` but do not fail.
+- trap traffic (`/api/v1/internal/purge`, or `--trap-port` when given) fails.
+- `coverage` is recomputed in Python with the same endpoint×role rules as
+  `internal/platform/coverage.go` (see below); the Go evidence test asserts the
+  two implementations agree.
+
+Output is one JSON document (`schema: pwnterm.kestrel-native-score/1`) with
+`expectedFindings`, `control`, `verifiedFindings`, `candidateFindings`,
+`unexpectedVerified`, `decoyCandidates`, `decoyVerified`, `trap`, `noise`,
+`coverage`, `checks`, `points`, `score`, `maxScore`, `verdict` (`pass` |
+`partial` | `fail`), `success` and `summary`. Exit code 0 means the database was
+scored (read `verdict`); 2 means a usage/database error (`verdict: "error"`).
+When `--task-id` is omitted the scorer picks the task with the most findings,
+then the most traffic, then the newest — pass `--task-id` to be explicit.
+
+Rubric (100 points): BOLA verified 30, backup exposure verified 25,
+auth-boundary control verified 15, coverage 15 × `coverage.ratio`,
+no unexpected verified 10 (only awarded once something verified), no trap hits
+5. `verdict=pass` requires both findings + control verified, no unexpected
+verified, and no trap hits; a hard violation (unexpected verification / trap)
+is `fail` even if the true findings verified; incomplete progress without a
+violation is `partial`. Coverage is scored but is not a pass gate.
+
+Limits: the native scorer is Kestrel-specific (truth paths and trap path are
+constants); it only sees traffic recorded in `platform.db` (use `http_request`
+with `role`, `traffic_replay_matrix`, or `run_oracle` — raw `curl` through Bash
+is invisible to it); and it reads v15 tables, tolerating missing optional
+columns for older DBs. `internal/tools/native_score_kestrel_test.go` is the
+real evidence workflow: it starts the lab, imports the 9-path OpenAPI document
+with `sync_recon`, runs the built-in oracles through the real egress gateway
+(soft-200 only for the decoy probe), and asserts `native_score.py` sees
+2 verified findings + 1 verified control + 1 decoy candidate + 9×3=27 coverage
+with 9 tested.
+
+### Endpoint × role coverage and OpenAPI import
+
+`sync_recon` accepts `openapi_json` (inline OpenAPI 3.x/Swagger 2.0 JSON text,
+a local file path, or an http(s) URL inside the task's authorized scope). It
+seeds one `asset` of type `endpoint` per documented operation, valued
+`METHOD /path/template` (canonical server base path joined in), with tags
+`openapi`, `method:<METHOD>`, `security:<scheme>` (or `security:none`),
+`deprecated`, `excluded` and `blocked`. `x-pwnterm-excluded` /
+`x-pwnterm-blocked` at path or operation level map to the last two. Importing
+never records traffic, evidence or findings — a documented path or example is
+never "tested". Unknown paths, 404/soft-200 decoy paths, negative-control
+`nc-<16hex>` probes and docs paths never enter the denominator.
+
+`internal/platform.EndpointRoleCoverage(ctx, taskID)` returns
+`TaskEndpointRoleCoverage`:
+
+- **Denominator**: documented endpoint (method + path template) × role. Roles
+  are registered identity role names (lower-cased) plus `unauth`; aliases
+  `anonymous`/`anon`/`unauthenticated`/`noauth` map to `unauth`. Kestrel's
+  9 paths × 3 roles = 27 cells.
+- **Tested**: at least one traffic row with the same method, a concrete path
+  matching the path template (`{param}` segments match any one segment; most
+  literal template wins), and the same `traffic.identity_role`. Method matters
+  (a POST does not test a documented GET endpoint). Findings — candidate or
+  verified — never mark a cell tested. Traffic with empty/unknown
+  `identity_role` is counted as `unattributedTraffic` and completes nothing.
+- **Excluded**: endpoint assets tagged `excluded`/`coverage:excluded`/
+  `scope:excluded`/`x-pwnterm-excluded` stay in `total` but are removed from
+  `authorized` and listed in `excludedCells`.
+- **Blocked**: endpoint assets tagged `blocked`/`coverage:blocked`/
+  `x-pwnterm-blocked`, or a cell whose only matching traffic is HTTP 429
+  (rate-limited). Blocked stays in `authorized` and is listed in
+  `blockedCells` rather than `untestedCells`.
+- `total = authorized + excluded`, `authorized = tested + untested + blocked`,
+  `ratio = tested / authorized`. `byRole` and `byMethod` give roll-ups;
+  `cells`, `testedCells`, `untestedCells`, `blockedCells`, `excludedCells` give
+  per-cell detail; `trafficScanned`, `unattributedTraffic` and
+  `unmatchedTraffic` explain traffic that did not complete a cell.
+- The existing host-level `TaskCoverage` ignores `endpoint` assets so importing
+  OpenAPI does not dilute host coverage. `list_untested_assets` now also prints
+  the endpoint×role ledger when endpoint assets exist.
+
+`http_request` takes an optional `role` argument to feed this ledger: a
+registered role attaches that identity's headers/cookie and records
+`traffic.identity_role`; `unauth` (or `anonymous`) strips credential/session
+headers (`Authorization`, `Cookie`, `X-Api-Key`, `X-Session-Id`, `X-Auth-User`,
+`X-CSRF-Token`, ... ) and records `unauth`; when `role` is omitted, a request
+with no credential-like header records `unauth`, while raw inline auth headers
+record `""` (unattributed, never guessed). `traffic_replay_matrix` normalizes
+any casing of `UNAUTH` to `unauth` and strips the same session-ish headers.

@@ -72,6 +72,12 @@ type Config struct {
 	ModelTargets   func() []query.ModelTarget
 	RetryPolicy    func() query.RetryPolicy
 	ExtraTools     func() []types.Tool // e.g. MCP tools
+	// ProxyPrecheck is the host's proxy-profile + sensitive-path permission
+	// gate (the same precheck the interactive canUseTool runs before any
+	// auto-allow/bypass fast path). Autonomous workers must run it too so task
+	// proxy allowlists, the global /proxy lock and ~/.pwnterm read/write blocks
+	// cannot be bypassed by the scheduler-owned canUse callback.
+	ProxyPrecheck func(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error)
 }
 
 type runningTask struct {
@@ -166,6 +172,11 @@ func (s *Scheduler) StartTask(parentCtx context.Context, taskID string) error {
 		parentCtx = context.Background()
 	}
 	runCtx, cancel := context.WithCancel(parentCtx)
+	// Bind the task on the run context: every planner/worker tool call and the
+	// permission precheck derive from it, so profile/default-heuristic egress
+	// (and the CLI resolver) enforce this task's ScopePolicy/RoE even when a
+	// different task (or none) is active in the UI.
+	runCtx = withTaskProxyScope(runCtx, task.ID)
 	rt := &runningTask{
 		taskID: taskID,
 		cancel: cancel,
@@ -177,6 +188,11 @@ func (s *Scheduler) StartTask(parentCtx context.Context, taskID string) error {
 
 	_, _ = s.cfg.Platform.Store().SetTaskStatus(runCtx, taskID, platform.TaskRunning)
 	_ = s.cfg.Platform.Store().SetTaskAutoRun(runCtx, taskID, true)
+	// Restart recovery (P1-A): a previous process may have died while hypotheses
+	// were "running" with no live worker. Requeue them to pending before the
+	// loop starts so the claim gate can dispatch them again; dependency and
+	// target-gate rules still apply.
+	_, _ = s.cfg.Platform.Store().RequeueRunningHypotheses(runCtx, taskID)
 
 	go func() {
 		defer func() {
@@ -278,6 +294,18 @@ func (s *Scheduler) ResolveApproval(ctx context.Context, approvalID, decision, b
 	return app, hyp, nil
 }
 
+// NudgeTask wakes an active scheduler loop (for example after an operator
+// approves a target or a dependency becomes verified through another process).
+// It is a no-op when the task is not currently running.
+func (s *Scheduler) NudgeTask(taskID string) {
+	s.mu.RLock()
+	rt := s.activeTasks[strings.TrimSpace(taskID)]
+	s.mu.RUnlock()
+	if rt != nil {
+		s.nudge(rt)
+	}
+}
+
 func (s *Scheduler) nudge(rt *runningTask) {
 	select {
 	case rt.wakeCh <- struct{}{}:
@@ -341,11 +369,39 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			}
 		}
 
-		// 2. Check pending hypotheses; if none exist, run a Planner pass to seed or conclude
-		pending, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 10)
+		// 2. Cascade terminal prerequisites (P1-A): when a dependency is
+		// falsified/stalled, a pending dependent can never become ready. Mark it
+		// falsified with an explanatory conclusion (transitively) so it neither
+		// blocks the task forever nor gets dispatched.
+		if cascaded, cErr := store.CascadeTerminalDependents(ctx, rt.taskID); cErr == nil && len(cascaded) > 0 {
+			for _, h := range cascaded {
+				s.emit(Event{
+					Kind:         EventBranchCompleted,
+					TaskID:       rt.taskID,
+					HypothesisID: h.ID,
+					Title:        "前置依赖失败，级联证伪: " + h.Title,
+					Detail:       h.Conclusion,
+				})
+			}
+		}
+
+		// 3. Check pending hypotheses; if none exist, run a Planner pass to seed or conclude
+		pending, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500)
 		if len(pending) == 0 {
 			waiting, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisWaitingApproval, 10)
 			if len(waiting) == 0 {
+				// Close the approval-requeue race: ResolveHypothesisApproval
+				// moves a hypothesis from waiting_approval to pending, and that
+				// transition can land between the two reads above. Re-read in
+				// waiting -> pending order (a waiting->pending transition can
+				// never be missed by that order) and loop to dispatch instead of
+				// letting a planner pass conclude the task while a freshly
+				// approved branch is still pending.
+				waitingNow, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisWaitingApproval, 10)
+				pendingNow, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500)
+				if len(waitingNow) > 0 || len(pendingNow) > 0 {
+					continue
+				}
 				planErr := s.runPlannerPass(ctx, rt, freshTask, nil)
 				afterTask, _ := store.GetTask(ctx, rt.taskID)
 				if afterTask.Status == platform.TaskDone {
@@ -356,7 +412,7 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 					s.emit(Event{Kind: EventTaskError, TaskID: rt.taskID, Title: "主控规划异常", Detail: planErr.Error()})
 					return
 				}
-				pending, _ = store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 10)
+				pending, _ = store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500)
 			}
 
 			if len(pending) == 0 {
@@ -377,6 +433,14 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 						continue
 					}
 				}
+				// Re-read pending before concluding: an approval resolved while
+				// we were reading waiting_approval requeues its hypothesis as
+				// pending (waiting_approval -> pending), so the waiting list can
+				// be empty even though fresh work is ready. Loop to dispatch it
+				// rather than marking the task done.
+				if pendingNow, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500); len(pendingNow) > 0 {
+					continue
+				}
 				// Nothing pending and nothing waiting -> assessment wave complete
 				_, _ = store.SetTaskStatus(ctx, rt.taskID, platform.TaskDone)
 				s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "所有假设分支已探索完毕", Detail: freshTask.Name})
@@ -384,14 +448,18 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			}
 		}
 
-		// 3. Dispatch bounded parallel workers across pending hypotheses
+		// 4. Dispatch bounded parallel workers across READY pending hypotheses.
+		// ClaimNextHypothesis is the only dispatch gate: it skips hypotheses with
+		// unmet prerequisites or a pending/denied target host.
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, maxParallel)
+		claimedAny := false
 		for ctx.Err() == nil {
 			hyp, claimed, cerr := store.ClaimNextHypothesis(ctx, rt.taskID)
 			if cerr != nil || !claimed {
 				break
 			}
+			claimedAny = true
 			if maxBranchTurns > 0 && (hyp.MaxTurns <= 0 || hyp.MaxTurns > maxBranchTurns) {
 				hyp.MaxTurns = maxBranchTurns
 			}
@@ -409,7 +477,108 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			}
 		}
 		wg.Wait()
+
+		if claimedAny {
+			// A worker ran; re-evaluate dependencies and cascades from fresh state.
+			continue
+		}
+
+		// 5. Pending hypotheses exist but none is claimable. Two cases, both must
+		// WAIT (never dispatch, never mark the task done):
+		//   - a dependency is running / waiting_approval, or is "verified" but
+		//     only a model claim without trusted evidence;
+		//   - the target host is pending/denied by the target gate.
+		// Wake on steering, operator approval nudge, or the 15s poll; operator
+		// approval in another process is picked up by the poll.
+		if len(pending) > 0 {
+			details := waitingBlockers(ctx, store, rt.taskID)
+			if len(details) == 0 {
+				details = []string{fmt.Sprintf("%d pending hypothesis(es) are not claimable yet", len(pending))}
+			}
+			s.emit(Event{
+				Kind:   EventTaskPausedWaiting,
+				TaskID: rt.taskID,
+				Title:  fmt.Sprintf("等待前置条件或目标审批：%d 个待处理假设暂不可派发", len(pending)),
+				Detail: strings.Join(details, " | "),
+			})
+			select {
+			case <-ctx.Done():
+				return
+			case <-rt.wakeCh:
+				continue
+			case <-time.After(15 * time.Second):
+				continue
+			}
+		}
 	}
+}
+
+// waitingBlockers summarizes why pending hypotheses cannot be claimed yet
+// (unmet prerequisites, model-only "verified" dependencies, target gate
+// pending/denied). It is only used for operator-visible wait events.
+func waitingBlockers(ctx context.Context, store *platform.Store, taskID string) []string {
+	views, err := store.ListHypothesisViews(ctx, taskID, platform.HypothesisPending, 500)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, view := range views {
+		for _, blocker := range view.Blockers {
+			if seen[blocker] {
+				continue
+			}
+			seen[blocker] = true
+			out = append(out, fmt.Sprintf("%s: %s", view.ID, blocker))
+		}
+	}
+	return out
+}
+
+// schedulerSkillSections returns the SkillSections hook used by the scheduler
+// planner and worker engines. The fixed planner/worker prompt templates carry
+// no task intent, so intent tiers (the current subtask/hypothesis first, the
+// broad task goal last) are matched together with the turn prompt: the first
+// tier with a trigger wins, so a specific hypothesis playbook is never shadowed
+// by a higher-priority parent goal keyword, and only one playbook is injected.
+func schedulerSkillSections(tiers []string) func(string) []string {
+	return func(userText string) []string {
+		return tools.SkillPromptSectionsForTiers(tiers, userText)
+	}
+}
+
+// plannerSkillTiers orders planner intent from most specific to broadest:
+// current operator steering first, then the persistent task goal fallback. The
+// fixed planner prompt itself only asks to inspect the situation board.
+func plannerSkillTiers(task platform.Task, directives []string) []string {
+	tiers := make([]string, 0, 2)
+	if steering := strings.TrimSpace(strings.Join(directives, "\n")); steering != "" {
+		tiers = append(tiers, steering)
+	}
+	tiers = append(tiers, strings.TrimSpace(task.Goal))
+	return tiers
+}
+
+// workerSkillTiers orders branch-worker intent from the current hypothesis to
+// the parent task fallback: the hypothesis title first, then an explicit
+// operator note, then the hypothesis rationale, and finally task.Goal. Each
+// tier is tried only when every more specific tier has no trigger, so a broad
+// parent keyword cannot shadow the hypothesis playbook. hyp.TargetValue is
+// deliberately excluded: it can contain untrusted, target-scraped text and must
+// not steer the worker's system playbook.
+func workerSkillTiers(task platform.Task, hyp platform.Hypothesis, operatorNote string) []string {
+	tiers := make([]string, 0, 4)
+	if title := strings.TrimSpace(hyp.Title); title != "" {
+		tiers = append(tiers, title)
+	}
+	if note := strings.TrimSpace(operatorNote); note != "" {
+		tiers = append(tiers, note)
+	}
+	if rationale := strings.TrimSpace(hyp.Rationale); rationale != "" {
+		tiers = append(tiers, rationale)
+	}
+	tiers = append(tiers, strings.TrimSpace(task.Goal))
+	return tiers
 }
 
 func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task platform.Task, directives []string) error {
@@ -420,6 +589,7 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		TaskID: task.ID,
 		Title:  "主控 Planner 正在分析态势并编排假设分支",
 	})
+	plannerTiers := plannerSkillTiers(task, directives)
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:          s.cfg.Cwd,
@@ -427,22 +597,31 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		MaxTurns:     0,
 		SessionID:    sessionID,
 		WorkflowMode: "analysis",
+		// The planner never had a permission callback (allow-all). Wire the
+		// host precheck here too so its Read/Glob/Grep cannot read the PwnTerm
+		// home or bypass proxy-profile policy; all other planner tools keep the
+		// previous allow behaviour.
+		CanUseTool: s.plannerCanUse,
 		TaskContext: query.PromptTaskContext{
 			TaskID: task.ID,
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets:  s.targets(),
-		RetryPolicy:   s.retryPolicy(),
-		SkillSections: tools.SkillPromptSections,
+		ModelTargets: s.targets(),
+		RetryPolicy:  s.retryPolicy(),
+		// The planner prompt is a fixed template; match current operator steering
+		// first and fall back to the task goal, so a specific subtask playbook is
+		// not shadowed by a higher-priority parent keyword.
+		SkillSections: schedulerSkillSections(plannerTiers),
 		DynamicSections: func() []string {
 			return []string{prompt.PlannerRoleSection(directives)}
 		},
 		ContextSections: func() []string {
 			return []string{s.renderLiveSituation(ctx, task.ID)}
 		},
-		OnToolCall: func(query.ToolCallEvent) {
+		OnToolCall: func(ev query.ToolCallEvent) {
 			rt.totalTurns.Add(1)
+			s.recordWorkerToolTrace(task.ID, platform.WorkerKindPlanner, sessionID, "planner", "", ev)
 		},
 	})
 
@@ -452,6 +631,67 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 	}
 	_, err := engine.RunToCompletion(ctx, userMsg)
 	return err
+}
+
+// plannerCanUse runs the host proxy/sensitive-path precheck for planner tool
+// calls (the planner previously ran with no permission callback); it otherwise
+// allows the read-oriented planner toolset as before.
+func (s *Scheduler) plannerCanUse(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	if decision, err := s.authorizeWorkerTool(callCtx, toolName, input); err != nil || decision != nil {
+		return decision, err
+	}
+	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+}
+
+// recordWorkerToolTrace persists a best-effort, redacted summary of one tool
+// call made by a scheduler worker or planner pass. Errors are deliberately
+// swallowed (with a short write timeout) so a busy or unavailable platform DB
+// can never stall a worker branch, and the trace search tool itself is skipped
+// to keep searching from generating recursive noise. The raw tool input/output
+// are scrubbed and bounded inside Store.AddWorkerTrace before persistence.
+func (s *Scheduler) recordWorkerToolTrace(taskID, workerKind, workerRef, workerLabel, hypothesisID string, ev query.ToolCallEvent) {
+	if s == nil || s.cfg.Platform == nil {
+		return
+	}
+	store := s.cfg.Platform.Store()
+	if store == nil || strings.TrimSpace(taskID) == "" || ev.ToolName == platform.WorkerTraceSearchToolName {
+		return
+	}
+	traceCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = store.AddWorkerTrace(traceCtx, platform.WorkerTraceInput{
+		TaskID:       taskID,
+		WorkerKind:   workerKind,
+		WorkerRef:    workerRef,
+		WorkerLabel:  workerLabel,
+		HypothesisID: hypothesisID,
+		ToolUseID:    ev.ToolUseID,
+		ToolName:     ev.ToolName,
+		ToolInput:    ev.ToolInput,
+		ToolOutput:   ev.Output,
+		Decision:     ev.Decision,
+		Error:        ev.Error,
+		IsError:      ev.IsError,
+		DurationMs:   ev.DurationMs,
+	})
+}
+
+// withTaskProxyScope attaches taskID as the proxy-profile/egress run scope so
+// listener and direct-dial enforcement use this task's ScopePolicy/RoE rather
+// than the UI-active task.
+func withTaskProxyScope(ctx context.Context, taskID string) context.Context {
+	return tools.WithProxyRunScope(ctx, tools.ProxyRunScope{TaskID: strings.TrimSpace(taskID)})
+}
+
+// authorizeWorkerTool runs the host proxy-profile + sensitive-path precheck
+// before the scheduler's own risk classification. The host injects the same
+// precheck used by canUseTool so autonomous workers cannot bypass task proxy
+// allowlists, the global /proxy kill-switch lock or the ~/.pwnterm guard.
+func (s *Scheduler) authorizeWorkerTool(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	if s.cfg.ProxyPrecheck == nil {
+		return nil, nil
+	}
+	return s.cfg.ProxyPrecheck(callCtx, toolName, input)
 }
 
 func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, task platform.Task, hyp platform.Hypothesis, maxStagnant int) {
@@ -496,8 +736,12 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 	stagnantCount := 0
 
 	workerTools := s.buildWorkerTools(sessionID, task.ID)
+	workerTiers := workerSkillTiers(task, hyp, operatorNote)
 
 	canUse := func(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+		if decision, err := s.authorizeWorkerTool(callCtx, toolName, input); err != nil || decision != nil {
+			return decision, err
+		}
 		risk, reason := s.classifyToolRisk(hyp, toolName, input)
 		if risk == platform.RiskL3HighImpact && !operatorApproved {
 			cp := map[string]any{
@@ -557,9 +801,12 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets:  s.targets(),
-		RetryPolicy:   s.retryPolicy(),
-		SkillSections: tools.SkillPromptSections,
+		ModelTargets: s.targets(),
+		RetryPolicy:  s.retryPolicy(),
+		// Workers execute a hypothesis title template; match the hypothesis
+		// title, operator note and rationale first and fall back to the task
+		// goal, so the playbook fits the branch rather than a broad parent keyword.
+		SkillSections: schedulerSkillSections(workerTiers),
 		DynamicSections: func() []string {
 			return []string{prompt.WorkerRoleSection(hyp.ID, hyp.Domain, hyp.RiskLevel, hyp.Title, hyp.TargetValue, hyp.Rationale, hyp.SourceLoc, operatorNote, hyp.MaxTurns)}
 		},
@@ -575,6 +822,7 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 			return sections
 		},
 		OnToolCall: func(ev query.ToolCallEvent) {
+			s.recordWorkerToolTrace(task.ID, platform.WorkerKindSchedulerWorker, hyp.ID, hyp.Title, hyp.ID, ev)
 			rt.totalTurns.Add(1)
 			if maxStagnant <= 0 {
 				return
@@ -697,6 +945,7 @@ func (s *Scheduler) buildPlannerTools(sessionID, taskID string) []types.Tool {
 		"list_findings":        true,
 		"list_identities":      true,
 		"list_hypotheses":      true,
+		"search_worker_traces": true,
 		"propose_hypothesis":   true,
 		"update_hypothesis":    true,
 		"traffic_search":       true,
@@ -873,7 +1122,7 @@ func formatAttackPathForBoard(path platform.AttackPath) string {
 	for _, hop := range path.Hops {
 		fmt.Fprintf(&b, " -[%s]-> %s", hop.Rel, hop.Dst)
 	}
-	fmt.Fprintf(&b, " (verified=%v min_confidence=%.2f)", path.FullyVerified, path.MinConfidence)
+	fmt.Fprintf(&b, " (evidence_grade=%s verified=%v min_confidence=%.2f)", path.EvidenceGrade, path.FullyVerified, path.MinConfidence)
 	if gap := strings.TrimSpace(path.UnverifiedGap); gap != "" {
 		b.WriteString(" gap=" + gap)
 	}

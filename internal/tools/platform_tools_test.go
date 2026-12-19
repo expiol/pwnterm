@@ -248,6 +248,19 @@ func TestGoalMetToolBlockedByUnverifiedCriteriaUntilEvidenceLinked(t *testing.T)
 		"status":       "verified",
 		"evidence_ids": []string{evidenceID},
 	})
+	// Model-authored text evidence must not self-verify the criterion: only a
+	// trusted deterministic_rule/operator verification can do that.
+	if _, err := world[toolManageCriteria].Call(ctx, verifyPayload, &types.ToolContext{ToolUseId: "tu-self-verify"}, nil, nil, nil); err == nil {
+		t.Fatal("criterion was marked verified using untrusted model-authored text evidence")
+	} else if !strings.Contains(err.Error(), "deterministic_rule or operator") {
+		t.Fatalf("unexpected self-verify rejection: %v", err)
+	}
+	// The operator verifies the evidence out-of-band (CLI `pwnterm evidence verify`).
+	if _, err := service.Store().RecordEvidenceVerification(ctx, platform.EvidenceVerification{
+		TaskID: task.ID, EvidenceID: evidenceID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("operator verify evidence: %v", err)
+	}
 	if _, err := world[toolManageCriteria].Call(ctx, verifyPayload, &types.ToolContext{ToolUseId: "tu-verify"}, nil, nil, nil); err != nil {
 		t.Fatalf("verify criterion with evidence: %v", err)
 	}
@@ -463,6 +476,68 @@ func TestUntestedAssetsTool(t *testing.T) {
 	}
 	if strings.Contains(output, tested.URL) {
 		t.Fatalf("tested asset should not be listed as untested: %s", output)
+	}
+}
+
+func TestUntestedAssetsToolReportsEndpointRoleCoverage(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, _ := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "endpoint role coverage"})
+	if err := service.Store().SetTaskSession(ctx, task.ID, "session-endpoint-cov"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Store().UpsertIdentity(ctx, platform.Identity{TaskID: task.ID, RoleName: "admin", Kind: "bearer"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, asset := range []platform.Asset{
+		{TaskID: task.ID, Type: platform.AssetEndpoint, Value: "GET /api/v1/me", Tags: []string{"openapi"}},
+		{TaskID: task.ID, Type: platform.AssetEndpoint, Value: "GET /api/v1/admin/users", Tags: []string{"openapi", "blocked"}},
+		{TaskID: task.ID, Type: platform.AssetEndpoint, Value: "GET /api/v1/legacy", Tags: []string{"openapi", "excluded"}},
+	} {
+		if _, err := service.Store().UpsertAsset(ctx, asset); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := service.Store().AddTraffic(ctx, platform.Traffic{
+		TaskID: task.ID, Method: "GET", URL: "http://127.0.0.1:8080/api/v1/me", Path: "/api/v1/me",
+		StatusCode: 200, IdentityRole: "admin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var tool types.Tool
+	for _, candidate := range NewPlatformTools(service, "session-endpoint-cov") {
+		if candidate.Name() == toolUntestedAssets {
+			tool = candidate
+		}
+	}
+	if tool == nil {
+		t.Fatal("list_untested_assets not registered")
+	}
+	result, err := tool.Call(ctx, json.RawMessage(`{}`), &types.ToolContext{ToolUseId: "tu-c"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	output := fmt.Sprint(result.Output)
+	if !strings.Contains(output, "Endpoint×role coverage: 1/4 authorized cells tested (25%), 1 untested, 2 blocked, 2 excluded; roles=admin,unauth.") {
+		t.Fatalf("endpoint role summary missing/wrong: %s", output)
+	}
+	for _, want := range []string{
+		"- GET /api/v1/me [role=unauth]\n",
+		"- GET /api/v1/admin/users [role=admin] — blocked",
+		"- GET /api/v1/legacy [role=admin] — excluded",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("endpoint role output missing %q: %s", want, output)
+		}
+	}
+	if strings.Contains(output, "- GET /api/v1/me [role=admin]") {
+		t.Fatalf("tested endpoint cell must not be listed as untested: %s", output)
+	}
+	// The excluded/blocked endpoint assets are path-level and must not leak
+	// into the host-level asset coverage above.
+	if !strings.Contains(output, "Coverage: 0/0 assets touched") {
+		t.Fatalf("endpoint assets leaked into host asset coverage: %s", output)
 	}
 }
 

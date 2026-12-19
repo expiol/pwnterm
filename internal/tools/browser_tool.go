@@ -213,6 +213,10 @@ func browserToolSchema() map[string]any {
 				"type":        "boolean",
 				"description": "For action=open: per-session override of the global headless default. true launches a visible Chrome window and requires a desktop session on the host running Chrome (local or drone); false forces headless; omit to keep the default (PWNTERM_BROWSER_HEADED for local sessions, headless for drones).",
 			},
+			"proxy_profile": map[string]any{
+				"type":        "string",
+				"description": "For action=open only: operator-defined egress proxy profile id bound immutably to the new session (task allowlist applies; not with node/via). Close + reopen to switch.",
+			},
 		},
 		"required": []string{"action"},
 	}
@@ -246,6 +250,7 @@ type browserToolInput struct {
 	DialogAutoDismiss *bool    `json:"dialog_auto_dismiss,omitempty"`
 	Profile           string   `json:"profile,omitempty"`
 	Headed            *bool    `json:"headed,omitempty"`
+	ProxyProfile      string   `json:"proxy_profile,omitempty"`
 }
 
 // IsReadOnly marks pure observation actions as read-only for plan mode and
@@ -335,6 +340,129 @@ func (t *BrowserTool) session(id string, create bool) (*browser.Session, error) 
 	return sess, nil
 }
 
+// browserTaskID resolves the task this browser call is bound to (pinned
+// sub-agent task first, then the run scope, then the active task).
+func (t *BrowserTool) browserTaskID(ctx context.Context) string {
+	if t.activeTaskID != nil {
+		if id := strings.TrimSpace(t.activeTaskID()); id != "" {
+			return id
+		}
+	}
+	return strings.TrimSpace(ProxyRunScopeFrom(ctx).TaskID)
+}
+
+// resolveBrowserRoute resolves/validates the effective egress route for a
+// browser session launch (explicit proxy_profile > run-inherited > task
+// default > global default).
+func (t *BrowserTool) resolveBrowserRoute(ctx context.Context, requested string, remote bool) (ProxyRoute, bool, error) {
+	taskID := t.browserTaskID(ctx)
+	if taskID != "" {
+		ctx = WithProxyTaskScope(ctx, taskID)
+	}
+	return resolveProxyRouteForTool(ctx, constants.ToolBrowser, requested, taskID, remote)
+}
+
+// buildBrowserOpenOptions folds a non-default proxy route into launch options:
+// it asks the host for a short-lived per-session profile gateway (Chrome cannot
+// answer a proxy auth challenge) and wires its cleanup to Session.Close.
+// Callers must invoke cleanup themselves only if LaunchWithOptions fails.
+func (t *BrowserTool) buildBrowserOpenOptions(ctx context.Context, route ProxyRoute, have bool, openOpts browser.BrowserOpenOptions) (browser.BrowserOpenOptions, func(), error) {
+	if !have || route.IsDefault() {
+		return openOpts, nil, nil
+	}
+	resolver := currentProxyRouteResolver()
+	if resolver == nil {
+		return openOpts, nil, fmt.Errorf("proxy_profile %q requested, but proxy profiles are not configured in this host", route.ProfileID)
+	}
+	proxyURL, closeFn, err := resolver.BrowserProxyRoute(ctx, route)
+	if err != nil {
+		return openOpts, nil, err
+	}
+	openOpts.ProxyURL = proxyURL
+	openOpts.ProxyProfile = route.ProfileID
+	var once sync.Once
+	cleanup := func() {
+		if closeFn != nil {
+			once.Do(closeFn)
+		}
+	}
+	openOpts.OnClose = cleanup
+	return openOpts, cleanup, nil
+}
+
+// autoLaunchSession launches a browser for actions (currently navigate) that
+// historically auto-created a session, honoring inherited run / task-default
+// proxy profiles exactly like action=open.
+func (t *BrowserTool) autoLaunchSession(ctx context.Context) (*browser.Session, error) {
+	if t.manager == nil {
+		return nil, fmt.Errorf("browser manager is not configured")
+	}
+	route, have, err := t.resolveBrowserRoute(ctx, "", t.pinnedNode != "" || t.pinnedVia != "")
+	if err != nil {
+		return nil, err
+	}
+	opts, cleanup, err := t.buildBrowserOpenOptions(ctx, route, have, browser.BrowserOpenOptions{})
+	if err != nil {
+		return nil, err
+	}
+	sess, err := t.manager.LaunchWithOptions(context.Background(), opts)
+	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, err
+	}
+	return sess, nil
+}
+
+// browserActionSkipsProxyRevalidation are session-independent or
+// session-teardown actions that must keep working even after a bound profile
+// was removed from the task allowlist.
+var browserActionSkipsProxyRevalidation = map[string]bool{
+	"list": true, "profiles": true, "profile_delete": true, "annotations": true, "close": true,
+}
+
+// revalidateBrowserProxyProfile re-runs the host route authorization for a
+// browser session's already-bound proxy profile (allowlist, task binding,
+// global /proxy lock, profile lock). Used on open reuse and follow-up actions so
+// revoking a profile takes effect for existing sessions too.
+func (t *BrowserTool) revalidateBrowserProxyProfile(ctx context.Context, profile string) error {
+	profile = strings.TrimSpace(profile)
+	if profile == "" {
+		return nil
+	}
+	resolver := currentProxyRouteResolver()
+	if resolver == nil {
+		return nil
+	}
+	_, err := resolver.ResolveProxyRoute(ctx, ProxyRouteRequest{
+		ToolName:  constants.ToolBrowser,
+		Inherited: profile,
+		TaskID:    t.browserTaskID(ctx),
+	})
+	return err
+}
+
+// boundSessionProxyProfile returns the immutable proxy profile bound to the
+// browser session targeted by this call (explicit session_id or the active
+// session), or "" for the default route/unknown session.
+func (t *BrowserTool) boundSessionProxyProfile(in *browserToolInput) string {
+	if t == nil || t.manager == nil || in == nil {
+		return ""
+	}
+	id := strings.TrimSpace(in.SessionID)
+	if id == "" {
+		id = t.getActive()
+	}
+	if id == "" {
+		return ""
+	}
+	if sess, ok := t.manager.Get(id); ok {
+		return sess.ProxyProfile()
+	}
+	return ""
+}
+
 func (t *BrowserTool) maybeCloseActive(id string) {
 	t.mu.Lock()
 	if t.activeID == id {
@@ -371,10 +499,38 @@ func (t *BrowserTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 	if p := strings.TrimSpace(in.Profile); p != "" && action != "open" && action != "profile_delete" {
 		return fail("profile is only supported with action=open or action=profile_delete")
 	}
+	if p := strings.TrimSpace(in.ProxyProfile); p != "" && action != "open" {
+		return fail("proxy_profile is only supported with action=open (session-level binding); a browser session's proxy profile is immutable, so close and reopen to switch")
+	}
 	if action == "open" {
 		if p := strings.TrimSpace(in.Profile); p != "" {
 			if err := browser.ValidateProfileName(p); err != nil {
 				return fail("%v", err)
+			}
+		}
+	}
+	// Resolve the effective egress proxy route for a browser session launch.
+	// Only action=open accepts an execution override; other actions inherit
+	// the profile bound to the session at launch (or the default route).
+	var openRoute ProxyRoute
+	var openHaveRoute bool
+	if action == "open" {
+		var rerr error
+		remoteTarget := strings.TrimSpace(in.Node) != "" || strings.TrimSpace(in.Via) != "" || t.pinnedNode != "" || t.pinnedVia != ""
+		openRoute, openHaveRoute, rerr = t.resolveBrowserRoute(ctx, in.ProxyProfile, remoteTarget)
+		if rerr != nil {
+			return fail("%v", rerr)
+		}
+		if !openRoute.IsDefault() {
+			node, via := strings.TrimSpace(in.Node), strings.TrimSpace(in.Via)
+			if node == "" {
+				node = t.pinnedNode
+			}
+			if via == "" {
+				via = t.pinnedVia
+			}
+			if node != "" || via != "" {
+				return fail("proxy_profile %q cannot be combined with node/via (node=%q via=%q); remote Fleet/drone proxy profiles are not supported in this slice", openRoute.ProfileID, node, via)
 			}
 		}
 	}
@@ -399,6 +555,17 @@ func (t *BrowserTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 
 	if t.manager == nil {
 		return fail("browser manager is not configured")
+	}
+	// A browser session's proxy profile is immutable, but the task allowlist /
+	// global lock can change while the session is open. Re-validate the bound
+	// profile on session-targeting follow-up actions so revoking a profile
+	// takes effect for an already open session too (close/list remain allowed).
+	if action != "open" && !browserActionSkipsProxyRevalidation[action] {
+		if bound := t.boundSessionProxyProfile(&in); bound != "" {
+			if rerr := t.revalidateBrowserProxyProfile(ctx, bound); rerr != nil {
+				return fail("%v", rerr)
+			}
+		}
 	}
 
 	switch action {
@@ -431,12 +598,48 @@ func (t *BrowserTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 					}
 					return fail("browser session %s is already running %s; close it and open a new session to change headed mode", existing.ID, mode)
 				}
+				// An existing session keeps its immutable proxy-profile binding,
+				// but the authorization is re-checked on EVERY open reuse:
+				// revoking the profile from the task allowlist must stop the old
+				// session too, regardless of whether this call supplies a
+				// proxy_profile or happens to resolve to the default route.
+				existingProfile := strings.TrimSpace(existing.ProxyProfile())
+				intentProfile := strings.TrimSpace(in.ProxyProfile)
+				if intentProfile == "" {
+					intentProfile = strings.TrimSpace(ProxyRunScopeFrom(ctx).InheritedProfile)
+				}
+				if existingProfile != "" {
+					if rerr := t.revalidateBrowserProxyProfile(ctx, existingProfile); rerr != nil {
+						return fail("browser session %s uses proxy profile %q which is no longer authorized: %v; close the session and open a new session (or ask the operator to re-authorize the profile)", existing.ID, existingProfile, rerr)
+					}
+					if intentProfile != "" && existingProfile != intentProfile {
+						return fail("browser session %s uses proxy profile %q, not %q; close it and open a new session to switch proxy profiles", existing.ID, existingProfile, intentProfile)
+					}
+					if !openRoute.IsDefault() && existingProfile != openRoute.ProfileID {
+						return fail("browser session %s uses egress route %s, not proxy profile %q; close it and open a new session to switch proxy profiles", existing.ID, existingProfile, openRoute.ProfileID)
+					}
+				} else {
+					want := intentProfile
+					if want == "" && !openRoute.IsDefault() {
+						want = openRoute.ProfileID
+					}
+					if want != "" {
+						return fail("browser session %s uses the default egress route, not proxy profile %q; close it and open a new session to switch proxy profiles", existing.ID, want)
+					}
+				}
 				sess = existing
 			}
 		}
 		if sess == nil {
-			launched, err := t.manager.LaunchWithOptions(ctx, openOpts)
+			launchOpts, cleanup, oerr := t.buildBrowserOpenOptions(ctx, openRoute, openHaveRoute, openOpts)
+			if oerr != nil {
+				return fail("%v", oerr)
+			}
+			launched, err := t.manager.LaunchWithOptions(ctx, launchOpts)
 			if err != nil {
+				if cleanup != nil {
+					cleanup()
+				}
 				return fail("launch browser: %v", err)
 			}
 			sess = launched
@@ -457,6 +660,9 @@ func (t *BrowserTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		if host := summaryURL(in.URL); host != "" {
 			openSummary += " at " + host
 		}
+		if pp := sess.ProxyProfile(); pp != "" {
+			openSummary += " via proxy profile " + pp
+		}
 		recordBrowserAction(sess, browser.EventOpen, openSummary)
 		payload := map[string]any{
 			"session_id": sess.ID, "status": "opened", "url": strings.TrimSpace(in.URL),
@@ -466,16 +672,25 @@ func (t *BrowserTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		if p := sess.Profile(); p != "" {
 			payload["profile"] = p
 		}
+		if pp := sess.ProxyProfile(); pp != "" {
+			payload["proxy_profile"] = pp
+		}
 		return result(payload)
 
 	case "navigate":
 		if strings.TrimSpace(in.URL) == "" {
 			return fail("action=navigate requires url")
 		}
-		sess, err := t.session(in.SessionID, true)
+		sess, err := t.session(in.SessionID, false)
+		if err != nil {
+			// Auto-create the same way action=open would, honoring the
+			// inherited run profile / task-default profile for the new session.
+			sess, err = t.autoLaunchSession(ctx)
+		}
 		if err != nil {
 			return fail("%v", err)
 		}
+		t.setActive(sess.ID)
 		if err := sess.Navigate(in.URL); err != nil {
 			return fail("navigate %q: %v", in.URL, err)
 		}

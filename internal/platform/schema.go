@@ -736,6 +736,72 @@ var migrations = []migration{
 		// Purge empty 0-result cold scanner artifact noise from legacy workspaces
 		`DELETE FROM artifacts WHERE byte_size < 4096 AND distilled_summary LIKE '%Auto-ingested 0 %'`,
 	}},
+	{version: 14, stmts: []string{
+		// v3.2 Proxy Profiles: task-scoped default/allowlist binding and
+		// per-exchange egress attribution. Additive and safe for old databases
+		// (empty default = current global /proxy behaviour).
+		`ALTER TABLE tasks ADD COLUMN default_proxy_profile TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tasks ADD COLUMN allowed_proxy_profiles_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE traffic ADD COLUMN proxy_profile TEXT NOT NULL DEFAULT ''`,
+	}},
+	{version: 15, stmts: []string{
+		// v3.2 Oracle core: per-exchange identity attribution. Every traffic row
+		// records which registered role (or "unauth") produced it so multi-role
+		// authorization matrices / deterministic oracles can be audited and
+		// endpoint x role coverage can be computed. Additive and safe for old
+		// databases (empty default = attribution unknown / legacy exchange).
+		// Must stay strictly after v14 so existing proxy-profile databases
+		// migrate in order (v14 before v15).
+		`ALTER TABLE traffic ADD COLUMN identity_role TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_traffic_task_role ON traffic(task_id, identity_role)`,
+	}},
+	{version: 16, stmts: []string{
+		// P1 minimal slice: attack-chain prerequisites on hypotheses and the
+		// operator-approved target gate for newly discovered hosts. Additive:
+		// no new attack_chain table, no target status column on assets.
+		`ALTER TABLE hypotheses ADD COLUMN depends_on_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE tasks ADD COLUMN target_gate_enabled INTEGER NOT NULL DEFAULT 1`,
+		`CREATE TABLE IF NOT EXISTS target_approvals (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			host TEXT NOT NULL,
+			state TEXT NOT NULL DEFAULT 'pending',
+			source TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			decided_at INTEGER NOT NULL DEFAULT 0,
+			decided_by TEXT NOT NULL DEFAULT '',
+			feedback TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY(task_id, host)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_target_approvals_task_state ON target_approvals(task_id, state, created_at)`,
+	}},
+	{version: 17, stmts: []string{
+		// P1b worker trace sharing: task-scoped, redacted and bounded summaries
+		// of tool calls made by scheduler workers, subagents and the planner.
+		// Only summaries live here — raw tool input/output never does. The
+		// table cascades on task deletion and is pruned to the newest rows per
+		// task on insert (see worker_traces.go).
+		`CREATE TABLE IF NOT EXISTS worker_traces (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			worker_kind TEXT NOT NULL DEFAULT '',
+			worker_ref TEXT NOT NULL DEFAULT '',
+			worker_label TEXT NOT NULL DEFAULT '',
+			hypothesis_id TEXT NOT NULL DEFAULT '',
+			agent_run_id TEXT NOT NULL DEFAULT '',
+			tool_name TEXT NOT NULL DEFAULT '',
+			tool_use_id TEXT NOT NULL DEFAULT '',
+			decision TEXT NOT NULL DEFAULT '',
+			input_summary TEXT NOT NULL DEFAULT '',
+			output_summary TEXT NOT NULL DEFAULT '',
+			error_summary TEXT NOT NULL DEFAULT '',
+			is_error INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_worker_traces_task_created ON worker_traces(task_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_worker_traces_task_tool ON worker_traces(task_id, tool_name, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_worker_traces_task_kind ON worker_traces(task_id, worker_kind, created_at DESC)`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

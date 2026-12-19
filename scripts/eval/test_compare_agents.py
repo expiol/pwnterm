@@ -93,5 +93,48 @@ class ScoreTest(unittest.TestCase):
         self.assertFalse(score["success"])
 
 
+class NativeSummaryTest(unittest.TestCase):
+    """compare_agents keeps the legacy report score and adds opt-in native
+    platform.db scores for PwnTerm only; other harnesses have native_score None."""
+
+    def test_summarize_includes_native_scores_when_present(self):
+        records = [
+            {"agent": "pwnterm", "score": {"success": True, "score": 100}, "wall_seconds": 1.0,
+             "usage": {"input_tokens_total": 10}, "native_score": {"verdict": "pass", "success": True, "score": 90.0}},
+            {"agent": "pwnterm", "score": {"success": True, "score": 100}, "wall_seconds": 2.0,
+             "usage": {"input_tokens_total": 20}, "native_score": {"verdict": "fail", "success": False, "score": 40.0}},
+            {"agent": "pi", "score": {"success": True, "score": 100}, "wall_seconds": 1.0,
+             "usage": {"input_tokens_total": 10}, "native_score": None},
+        ]
+        summary = compare.summarize(records)
+        pwn = summary["pwnterm"]
+        self.assertEqual(pwn["native_runs"], 2)
+        self.assertEqual(pwn["native_successes"], 1)
+        self.assertEqual(pwn["native_pass_rate"], 0.5)
+        self.assertEqual(pwn["native_score_avg"], 65.0)
+        # Legacy fields stay intact for every harness.
+        self.assertEqual(pwn["score_avg"], 100.0)
+        self.assertEqual(pwn["successes"], 2)
+        self.assertEqual(summary["pi"]["score_avg"], 100.0)
+        self.assertNotIn("native_score_avg", summary["pi"])
+        self.assertNotIn("native_runs", summary["pi"])
+
+    def test_summarize_omits_native_fields_without_native_scores(self):
+        records = [
+            {"agent": "pi", "score": {"success": True, "score": 100}, "wall_seconds": 1.0,
+             "usage": {}, "native_score": None},
+        ]
+        summary = compare.summarize(records)
+        self.assertNotIn("native_score_avg", summary["pi"])
+        self.assertNotIn("native_runs", summary["pi"])
+        self.assertEqual(summary["pi"]["score_avg"], 100.0)
+
+    def test_native_scorer_module_is_wired_and_ignores_reports(self):
+        # compare_agents imports the native scorer; it has no report input.
+        self.assertTrue(hasattr(compare, "native_score"))
+        self.assertEqual(compare.native_score.SCHEMA, "pwnterm.kestrel-native-score/1")
+        self.assertNotIn("report", compare.native_score.score_database.__code__.co_varnames)
+
+
 if __name__ == "__main__":
     unittest.main()

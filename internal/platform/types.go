@@ -10,6 +10,7 @@ package platform
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -95,6 +96,7 @@ const (
 	ActivityTool     = "tool"
 	ActivityFinding  = "finding"
 	ActivityAsset    = "asset"
+	ActivityTarget   = "target"
 	ActivityApproval = "approval"
 	ActivityReport   = "report"
 	ActivityError    = "error"
@@ -189,8 +191,12 @@ type Hypothesis struct {
 	ApprovalID    string         `json:"approvalId,omitempty"`
 	Checkpoint    map[string]any `json:"checkpoint,omitempty"`
 	FindingID     string         `json:"findingId,omitempty"`
-	CreatedAt     time.Time      `json:"createdAt"`
-	UpdatedAt     time.Time      `json:"updatedAt"`
+	// DependsOn lists same-task prerequisite hypothesis IDs that must be
+	// evidence-verified before this branch may be dispatched. It is immutable
+	// after creation (UpdateHypothesis never writes depends_on_json).
+	DependsOn []string  `json:"dependsOn,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // Artifact points to cold-stored raw tool output paired with its distilled summary.
@@ -269,13 +275,22 @@ type Task struct {
 	Priority        int         `json:"priority"`
 	SessionID       string      `json:"sessionId"`
 	LLMProfileID    string      `json:"llmProfileId,omitempty"`
-	CreatedAt       time.Time   `json:"createdAt"`
-	UpdatedAt       time.Time   `json:"updatedAt"`
-	StartedAt       *time.Time  `json:"startedAt,omitempty"`
-	CompletedAt     *time.Time  `json:"completedAt,omitempty"`
-	AutoRun         bool        `json:"autoRun"`
-	AutoTurns       int         `json:"autoTurns"`
-	Stats           TaskStats   `json:"stats"`
+	// DefaultProxyProfile optionally binds this task to a named egress proxy
+	// profile. Empty keeps the current global /proxy behaviour. Mutating these
+	// fields requires operator confirmation (configure_engagement).
+	DefaultProxyProfile  string   `json:"defaultProxyProfile,omitempty"`
+	AllowedProxyProfiles []string `json:"allowedProxyProfiles,omitempty"`
+	// TargetGateEnabled gates newly discovered hosts behind operator approval
+	// (default true). Only an operator can disable it; the agent path requires
+	// interactive-only confirmation in configure_engagement.
+	TargetGateEnabled bool       `json:"targetGateEnabled"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+	StartedAt         *time.Time `json:"startedAt,omitempty"`
+	CompletedAt       *time.Time `json:"completedAt,omitempty"`
+	AutoRun           bool       `json:"autoRun"`
+	AutoTurns         int        `json:"autoTurns"`
+	Stats             TaskStats  `json:"stats"`
 }
 
 // TaskStats are derived counters shown on task cards and the dashboard.
@@ -471,6 +486,12 @@ type EvidenceMeta struct {
 	HTTP    *EvidenceHTTPMeta    `json:"http,omitempty"`
 	Matrix  *EvidenceMatrixMeta  `json:"matrix,omitempty"`
 	Command *EvidenceCommandMeta `json:"command,omitempty"`
+	// Oracle carries the verbatim deterministic-oracle receipt JSON (see
+	// internal/verify.Receipt) for run_oracle evidence. It is raw JSON so the
+	// platform layer does not depend on the oracle implementation package; the
+	// receipt is also stored in evidence_verifications.details so the trusted
+	// authority row is self-describing.
+	Oracle json.RawMessage `json:"oracle,omitempty"`
 }
 
 // EvidenceAnchor links an evidence item to the finding, hypothesis, or criterion it supports/contradicts.
@@ -536,22 +557,31 @@ type Approval struct {
 
 // Traffic is one recorded HTTP exchange.
 type Traffic struct {
-	ID              string    `json:"id"`
-	TaskID          string    `json:"taskId"`
-	Method          string    `json:"method"`
-	URL             string    `json:"url"`
-	Host            string    `json:"host"`
-	Path            string    `json:"path,omitempty"`
-	StatusCode      int       `json:"statusCode"`
-	RequestHeaders  string    `json:"requestHeaders,omitempty"`
-	RequestBody     string    `json:"requestBody,omitempty"`
-	ResponseHeaders string    `json:"responseHeaders,omitempty"`
-	ResponseBody    string    `json:"responseBody,omitempty"`
-	DurationMS      int64     `json:"durationMs,omitempty"`
-	Source          string    `json:"source,omitempty"`
-	RuntimeID       string    `json:"runtimeId,omitempty"`
-	ViaRuntimeID    string    `json:"viaRuntimeId,omitempty"`
-	CreatedAt       time.Time `json:"createdAt"`
+	ID              string `json:"id"`
+	TaskID          string `json:"taskId"`
+	Method          string `json:"method"`
+	URL             string `json:"url"`
+	Host            string `json:"host"`
+	Path            string `json:"path,omitempty"`
+	StatusCode      int    `json:"statusCode"`
+	RequestHeaders  string `json:"requestHeaders,omitempty"`
+	RequestBody     string `json:"requestBody,omitempty"`
+	ResponseHeaders string `json:"responseHeaders,omitempty"`
+	ResponseBody    string `json:"responseBody,omitempty"`
+	DurationMS      int64  `json:"durationMs,omitempty"`
+	Source          string `json:"source,omitempty"`
+	// ProxyProfile attributes the exchange to a named egress proxy profile id
+	// ("" = default/global route). Only the operator-defined id is recorded;
+	// profile URLs and credentials are never persisted here.
+	ProxyProfile string `json:"proxyProfile,omitempty"`
+	// IdentityRole records which registered identity role produced the exchange
+	// ("unauth" for credential-stripped probes; "" for legacy/unattributed
+	// traffic). It is populated by traffic_replay_matrix and run_oracle and is
+	// the attribution key for endpoint x role coverage.
+	IdentityRole string    `json:"identityRole,omitempty"`
+	RuntimeID    string    `json:"runtimeId,omitempty"`
+	ViaRuntimeID string    `json:"viaRuntimeId,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 // Report is a rendered engagement deliverable.
@@ -623,19 +653,24 @@ type LLMProfile struct {
 
 // CreateTaskInput is the payload for creating an engagement / Kanban issue.
 type CreateTaskInput struct {
-	Name            string       `json:"name"`
-	Goal            string       `json:"goal"`
-	Description     string       `json:"description"`
-	Scope           []string     `json:"scope"`
-	ScopePolicy     *ScopePolicy `json:"scopePolicy,omitempty"`
-	Budget          *TaskBudget  `json:"budget,omitempty"`
-	Category        string       `json:"category"`
-	Priority        int          `json:"priority"`
-	BoardStatus     string       `json:"boardStatus,omitempty"`
-	ParentID        string       `json:"parentId,omitempty"`
-	AssigneeRuntime string       `json:"assigneeRuntime,omitempty"`
-	LLMProfileID    string       `json:"llmProfileId"`
-	AutoRun         bool         `json:"autoRun"`
+	Name                 string       `json:"name"`
+	Goal                 string       `json:"goal"`
+	Description          string       `json:"description"`
+	Scope                []string     `json:"scope"`
+	ScopePolicy          *ScopePolicy `json:"scopePolicy,omitempty"`
+	Budget               *TaskBudget  `json:"budget,omitempty"`
+	Category             string       `json:"category"`
+	Priority             int          `json:"priority"`
+	BoardStatus          string       `json:"boardStatus,omitempty"`
+	ParentID             string       `json:"parentId,omitempty"`
+	AssigneeRuntime      string       `json:"assigneeRuntime,omitempty"`
+	LLMProfileID         string       `json:"llmProfileId"`
+	DefaultProxyProfile  string       `json:"defaultProxyProfile,omitempty"`
+	AllowedProxyProfiles []string     `json:"allowedProxyProfiles,omitempty"`
+	// TargetGateEnabled optionally disables the new-host approval gate at
+	// creation. Nil defaults to true (gate ON).
+	TargetGateEnabled *bool `json:"targetGateEnabled,omitempty"`
+	AutoRun           bool  `json:"autoRun"`
 	// ExplicitID & ExplicitIssueKey are used when syncing issues across Hub <-> CLI Runtime.
 	ExplicitID          string `json:"explicitId,omitempty"`
 	ExplicitIssueNumber int    `json:"explicitIssueNumber,omitempty"`
@@ -644,21 +679,24 @@ type CreateTaskInput struct {
 
 // UpdateTaskInput patches task metadata; nil fields are left untouched.
 type UpdateTaskInput struct {
-	Name            *string      `json:"name,omitempty"`
-	Goal            *string      `json:"goal,omitempty"`
-	Description     *string      `json:"description,omitempty"`
-	Scope           *[]string    `json:"scope,omitempty"`
-	ScopePolicy     *ScopePolicy `json:"scopePolicy,omitempty"`
-	Budget          *TaskBudget  `json:"budget,omitempty"`
-	Category        *string      `json:"category,omitempty"`
-	Priority        *int         `json:"priority,omitempty"`
-	Status          *string      `json:"status,omitempty"`
-	BoardStatus     *string      `json:"boardStatus,omitempty"`
-	ParentID        *string      `json:"parentId,omitempty"`
-	AssigneeRuntime *string      `json:"assigneeRuntime,omitempty"`
-	Position        *float64     `json:"position,omitempty"`
-	LLMProfileID    *string      `json:"llmProfileId,omitempty"`
-	AutoRun         *bool        `json:"autoRun,omitempty"`
+	Name                 *string      `json:"name,omitempty"`
+	Goal                 *string      `json:"goal,omitempty"`
+	Description          *string      `json:"description,omitempty"`
+	Scope                *[]string    `json:"scope,omitempty"`
+	ScopePolicy          *ScopePolicy `json:"scopePolicy,omitempty"`
+	Budget               *TaskBudget  `json:"budget,omitempty"`
+	Category             *string      `json:"category,omitempty"`
+	Priority             *int         `json:"priority,omitempty"`
+	Status               *string      `json:"status,omitempty"`
+	BoardStatus          *string      `json:"boardStatus,omitempty"`
+	ParentID             *string      `json:"parentId,omitempty"`
+	AssigneeRuntime      *string      `json:"assigneeRuntime,omitempty"`
+	Position             *float64     `json:"position,omitempty"`
+	LLMProfileID         *string      `json:"llmProfileId,omitempty"`
+	DefaultProxyProfile  *string      `json:"defaultProxyProfile,omitempty"`
+	AllowedProxyProfiles *[]string    `json:"allowedProxyProfiles,omitempty"`
+	TargetGateEnabled    *bool        `json:"targetGateEnabled,omitempty"`
+	AutoRun              *bool        `json:"autoRun,omitempty"`
 }
 
 // TaskFilter narrows ListTasks.

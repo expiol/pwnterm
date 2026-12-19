@@ -102,6 +102,20 @@ func sessionV2TaskID(activeTaskID func() string) (string, error) {
 	return taskID, nil
 }
 
+// localSessionProxyProfile returns the proxy profile bound to a local session
+// owned by taskID ("" when not found or the default route).
+func localSessionProxyProfile(mgr *runtime.SessionManager, taskID, sessionID string) string {
+	if mgr == nil {
+		return ""
+	}
+	for _, info := range mgr.List(taskID) {
+		if info.ID == sessionID {
+			return strings.TrimSpace(info.ProxyProfile)
+		}
+	}
+	return ""
+}
+
 func sessionV2Manager(mgr *runtime.SessionManager) error {
 	if mgr == nil {
 		return fmt.Errorf("session manager is not configured")
@@ -152,16 +166,17 @@ func sessionOpenV2Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"backend":      map[string]any{"type": "string", "enum": []string{"auto", "pipe", "pty", "tmux"}, "description": "session backend (default auto)"},
-			"name":         map[string]any{"type": "string", "description": "human label for the session"},
-			"purpose":      map[string]any{"type": "string", "description": "why this session exists"},
-			"command":      map[string]any{"type": "string", "description": "interactive command to start (default /bin/sh)"},
-			"cwd":          map[string]any{"type": "string", "description": "working directory"},
-			"target_scope": map[string]any{"type": "string", "enum": []string{"local", "remote_target"}, "description": "scope marker (default local)"},
-			"rows":         map[string]any{"type": "integer", "description": "terminal rows (default 24)"},
-			"cols":         map[string]any{"type": "integer", "description": "terminal columns (default 80)"},
-			"node":         map[string]any{"type": "string", "description": "optional fleet node ID, @name, or role to open the session on"},
-			"via":          map[string]any{"type": "string", "description": "optional relay/gateway node ID or @name for outbound traffic"},
+			"backend":       map[string]any{"type": "string", "enum": []string{"auto", "pipe", "pty", "tmux"}, "description": "session backend (default auto)"},
+			"name":          map[string]any{"type": "string", "description": "human label for the session"},
+			"purpose":       map[string]any{"type": "string", "description": "why this session exists"},
+			"command":       map[string]any{"type": "string", "description": "interactive command to start (default /bin/sh)"},
+			"cwd":           map[string]any{"type": "string", "description": "working directory"},
+			"target_scope":  map[string]any{"type": "string", "enum": []string{"local", "remote_target"}, "description": "scope marker (default local)"},
+			"rows":          map[string]any{"type": "integer", "description": "terminal rows (default 24)"},
+			"cols":          map[string]any{"type": "integer", "description": "terminal columns (default 80)"},
+			"node":          map[string]any{"type": "string", "description": "optional fleet node ID, @name, or role to open the session on"},
+			"via":           map[string]any{"type": "string", "description": "optional relay/gateway node ID or @name for outbound traffic"},
+			"proxy_profile": map[string]any{"type": "string", "description": "Optional operator-defined egress proxy profile id bound to this persistent session's child env (task allowlist applies; not with node/via)."},
 		},
 	}
 }
@@ -259,16 +274,17 @@ type sessionOpenV2Tool struct {
 
 func (t *sessionOpenV2Tool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
-		Backend     string `json:"backend"`
-		Name        string `json:"name"`
-		Purpose     string `json:"purpose"`
-		Command     string `json:"command"`
-		Cwd         string `json:"cwd"`
-		TargetScope string `json:"target_scope"`
-		Rows        int    `json:"rows"`
-		Cols        int    `json:"cols"`
-		Node        string `json:"node,omitempty"`
-		Via         string `json:"via,omitempty"`
+		Backend      string `json:"backend"`
+		Name         string `json:"name"`
+		Purpose      string `json:"purpose"`
+		Command      string `json:"command"`
+		Cwd          string `json:"cwd"`
+		TargetScope  string `json:"target_scope"`
+		Rows         int    `json:"rows"`
+		Cols         int    `json:"cols"`
+		Node         string `json:"node,omitempty"`
+		Via          string `json:"via,omitempty"`
+		ProxyProfile string `json:"proxy_profile,omitempty"`
 	}
 	_ = json.Unmarshal(args, &in)
 	taskID, err := sessionV2TaskID(t.activeTaskID)
@@ -279,6 +295,14 @@ func (t *sessionOpenV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 		ctx = context.Background()
 	}
 	targetNode, targetVia := effectiveNodeAndVia(in.Node, in.Via, t.pinnedNode, t.pinnedVia)
+	ctx = WithProxyTaskScope(ctx, taskID)
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolSessionOpen, in.ProxyProfile, taskID, targetNode != "" || targetVia != "")
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
+	if !proxyRoute.IsDefault() && (targetNode != "" || targetVia != "") {
+		return nil, fmt.Errorf("proxy_profile %q cannot be combined with node/via (node=%q via=%q); remote Fleet/drone proxy profiles are not supported in this slice", proxyRoute.ProfileID, targetNode, targetVia)
+	}
 	if targetNode != "" {
 		if t.fleet == nil {
 			return nil, fmt.Errorf("fleet node %q requested, but no fleet coordinator is active", targetNode)
@@ -314,7 +338,7 @@ func (t *sessionOpenV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	if backend == "" {
 		backend = runtime.BackendAuto
 	}
-	info, err := t.mgr.OpenSession(ctx, runtime.OpenOptions{
+	openOpts := runtime.OpenOptions{
 		TaskID:      taskID,
 		Name:        in.Name,
 		Command:     in.Command,
@@ -324,7 +348,15 @@ func (t *sessionOpenV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 		TargetScope: in.TargetScope,
 		Rows:        in.Rows,
 		Cols:        in.Cols,
-	})
+	}
+	if haveProxyRoute && !proxyRoute.IsDefault() {
+		resolver := currentProxyRouteResolver()
+		openOpts.ProxyProfile = proxyRoute.ProfileID
+		openOpts.EnvFn = func(env []string) ([]string, error) {
+			return resolver.ProxyRouteEnv(ctx, proxyRoute, env)
+		}
+	}
+	info, err := t.mgr.OpenSession(ctx, openOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -357,6 +389,21 @@ func (t *sessionSendV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
 		return nil, err
+	}
+	// A persistent session's proxy profile is bound at open, but the task
+	// allowlist (and global /proxy lock) can change while it is open. Re-check
+	// before sending input so a revoked profile cannot keep executing commands
+	// through the old session.
+	if profile := localSessionProxyProfile(t.mgr, taskID, in.SessionID); profile != "" {
+		if resolver := currentProxyRouteResolver(); resolver != nil {
+			if _, rerr := resolver.ResolveProxyRoute(ctx, ProxyRouteRequest{
+				ToolName:  toolSessionSend,
+				Inherited: profile,
+				TaskID:    taskID,
+			}); rerr != nil {
+				return nil, fmt.Errorf("session %s uses proxy profile %q which is no longer authorized: %w; close the session and reopen it after re-authorizing", in.SessionID, profile, rerr)
+			}
+		}
 	}
 	appendEnter := true
 	if in.AppendEnter != nil {

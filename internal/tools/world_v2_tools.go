@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -55,12 +57,12 @@ func NewWorldV2ToolsWithProvenance(store *platform.Store, activeTaskID func() st
 		},
 		&recordEvidenceTool{
 			BaseTool: newPlatformBase(toolRecordEvidence,
-				"Record a formal evidence item from a key text slice, an HTTP traffic_id, or a cold artifact_id. Returns evidence_id and SHA-256.", recordEvidenceSchema()),
+				"Record an evidence item from a key text slice, an HTTP traffic_id, or a cold artifact_id. Returns evidence_id and SHA-256. Pure text content is model-authored and recorded with agent/untrusted trust; it can never promote a finding by itself. Only real traffic_id/artifact_id captures are trustworthy target evidence, and still need a deterministic_rule oracle or operator verification before a finding is verified.", recordEvidenceSchema()),
 			store: store, activeTaskID: activeTaskID, pinnedNode: pinnedNode, pinnedVia: pinnedVia,
 		},
 		&syncReconTool{
 			BaseTool: newPlatformBase(toolSyncRecon,
-				"Ingest structured recon output (httpx_json, nuclei_jsonl, naabu_json, subfinder_json, nmap_xml) into the world model idempotently while storing the raw output as a CAS artifact.", syncReconSchema()),
+				"Ingest structured recon output (httpx_json, nuclei_jsonl, naabu_json, subfinder_json, nmap_xml, openapi_json) into the world model idempotently while storing the raw output as a CAS artifact. openapi_json seeds documented endpoint assets (method + path template) for endpoint×role coverage without recording any traffic.", syncReconSchema()),
 			store: store, activeTaskID: activeTaskID,
 		},
 		&recordGraphEdgeTool{
@@ -147,10 +149,10 @@ func criterionInputSchema() map[string]any {
 			"check_mode":              map[string]any{"type": "string", "enum": []string{"evidence", "regex", "command", "verifier"}},
 			"required":                map[string]any{"type": "boolean"},
 			"required_evidence_kinds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"status":                  map[string]any{"type": "string", "enum": []string{"unmet", "partial", "verified", "falsified"}},
+			"status":                  map[string]any{"type": "string", "enum": []string{"unmet", "partial", "verified", "falsified"}, "description": "status=verified requires at least one evidence_ids item already verified by a deterministic_rule oracle or operator; model-authored text evidence cannot self-verify and the call is rejected with ErrCriterionUnverified"},
 			"confidence":              map[string]any{"type": "number"},
 			"blocker":                 map[string]any{"type": "string"},
-			"evidence_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"evidence_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "evidence ids (evd_/trf_/art_); for status=verified at least one must carry trusted deterministic_rule/operator verification"},
 			"artifact_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		},
 	}
@@ -216,10 +218,16 @@ func syncReconSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"format":      map[string]any{"type": "string", "enum": []string{"auto", "httpx_json", "nuclei_jsonl", "naabu_json", "subfinder_json", "nmap_xml"}},
-			"content":     map[string]any{"type": "string", "description": "raw scanner output text"},
+			"format":      map[string]any{"type": "string", "enum": []string{"auto", "httpx_json", "nuclei_jsonl", "naabu_json", "subfinder_json", "nmap_xml", "openapi_json"}},
+			"content":     map[string]any{"type": "string", "description": "raw scanner output text (or OpenAPI JSON text when format=openapi_json)"},
 			"artifact_id": map[string]any{"type": "string", "description": "existing CAS artifact containing scanner output"},
 			"file_path":   map[string]any{"type": "string", "description": "local file containing scanner output"},
+			"openapi_json": map[string]any{
+				"type": "string",
+				"description": "OpenAPI 3.x / Swagger 2.0 JSON document to import as endpoint assets. Accepts inline JSON text, a local file path, or an http(s) URL inside the task's authorized scope. " +
+					"Seeds one endpoint asset per documented operation, canonically valued 'METHOD /path/template' (with openapi/method:/security: tags), and never records traffic or marks endpoints tested. " +
+					"format is implied as openapi_json; do not combine with content/artifact_id/file_path.",
+			},
 		},
 	}
 }
@@ -813,6 +821,13 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 			}
 		}
 	}
+	// Trust classification: only a real captured traffic snapshot is
+	// TrustTarget. Pure model-authored text (content/text/command) is
+	// TrustAgent and can never be authoritative verification evidence.
+	trust := platform.TrustAgent
+	if strings.TrimSpace(in.TrafficID) != "" {
+		trust = platform.TrustTarget
+	}
 	ev, err := t.store.AddEvidence(ctx, platform.Evidence{
 		TaskID:       taskID,
 		Kind:         kind,
@@ -828,7 +843,7 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 		RuntimeID:    rtNode,
 		ViaRuntimeID: rtVia,
 		FindingID:    strings.TrimSpace(in.FindingID),
-		Trust:        platform.TrustTarget,
+		Trust:        trust,
 	})
 	if err != nil {
 		return nil, err
@@ -950,10 +965,11 @@ func (s *reconStats) addDiag(msg string) {
 
 func (t *syncReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
-		Format     string `json:"format"`
-		Content    string `json:"content"`
-		ArtifactID string `json:"artifact_id"`
-		FilePath   string `json:"file_path"`
+		Format      string `json:"format"`
+		Content     string `json:"content"`
+		ArtifactID  string `json:"artifact_id"`
+		FilePath    string `json:"file_path"`
+		OpenAPIJSON string `json:"openapi_json"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -967,7 +983,23 @@ func (t *syncReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 	}
 	var raw []byte
 	var artifact platform.Artifact
+	openapiRef := strings.TrimSpace(in.OpenAPIJSON)
+	forcedFormat := ""
 	switch {
+	case openapiRef != "":
+		if strings.TrimSpace(in.Content) != "" || strings.TrimSpace(in.ArtifactID) != "" || strings.TrimSpace(in.FilePath) != "" {
+			return nil, fmt.Errorf("openapi_json cannot be combined with content/artifact_id/file_path; pass exactly one source")
+		}
+		declared := strings.ToLower(strings.TrimSpace(in.Format))
+		if declared != "" && declared != "auto" && declared != "openapi_json" {
+			return nil, fmt.Errorf("openapi_json implies format=openapi_json (got format=%q)", in.Format)
+		}
+		data, rerr := t.readOpenAPIJSON(ctx, taskID, openapiRef)
+		if rerr != nil {
+			return nil, rerr
+		}
+		forcedFormat = "openapi_json"
+		raw = data
 	case strings.TrimSpace(in.Content) != "":
 		raw = []byte(in.Content)
 	case strings.TrimSpace(in.ArtifactID) != "":
@@ -1007,12 +1039,19 @@ func (t *syncReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		return nil, fmt.Errorf("recon output is empty")
 	}
 
-	format := strings.ToLower(strings.TrimSpace(in.Format))
-	if format == "" || format == "auto" {
-		format = detectReconFormat(raw)
+	format := forcedFormat
+	if format == "" {
+		format = strings.ToLower(strings.TrimSpace(in.Format))
+		if format == "" || format == "auto" {
+			format = detectReconFormat(raw)
+		}
 	}
 	switch format {
 	case "httpx_json", "nuclei_jsonl", "naabu_json", "subfinder_json", "nmap_xml":
+	case "openapi_json":
+		if err := validateOpenAPIDocument(raw); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, fmt.Errorf("unsupported recon format %q", in.Format)
 	}
@@ -1041,6 +1080,8 @@ func (t *syncReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		t.parseSubfinder(ctx, taskID, raw, stats)
 	case "nmap_xml":
 		t.parseNmap(ctx, taskID, raw, stats)
+	case "openapi_json":
+		t.parseOpenAPI(ctx, taskID, raw, stats)
 	}
 
 	var b strings.Builder
@@ -1064,6 +1105,22 @@ func detectReconFormat(raw []byte) string {
 	}
 	if strings.HasPrefix(strings.TrimSpace(head), "<") || strings.Contains(strings.ToLower(head), "<nmaprun") {
 		return "nmap_xml"
+	}
+	// OpenAPI is one JSON document (not JSONL): "paths" plus a version/info
+	// marker identifies it before the generic single-record heuristics below.
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &doc); err == nil {
+		if _, hasPaths := doc["paths"]; hasPaths {
+			if _, ok := doc["openapi"]; ok {
+				return "openapi_json"
+			}
+			if _, ok := doc["swagger"]; ok {
+				return "openapi_json"
+			}
+			if _, ok := doc["info"]; ok {
+				return "openapi_json"
+			}
+		}
 	}
 	records, _ := parseJSONRecords(raw)
 	if len(records) > 0 {
@@ -1099,6 +1156,399 @@ func detectReconFormat(raw []byte) string {
 		}
 	}
 	return ""
+}
+
+// ---------------------------------------------------------------------------
+// OpenAPI import (endpoint assets)
+//
+// The importer is deliberately minimal: it needs only enough of OpenAPI 3.x /
+// Swagger 2.0 to seed the endpoint×role coverage denominator. It creates one
+// "endpoint" asset per documented operation with the canonical value
+// "METHOD /path/template" and does NOT record any traffic, evidence or finding:
+// a documented path/example is never treated as tested.
+//
+// Security metadata is stored as tags (security:<scheme> or security:none,
+// method:<METHOD>, openapi, deprecated). x-pwnterm-excluded / x-pwnterm-blocked
+// at path or operation level map to "excluded" / "blocked" coverage tags.
+
+const maxOpenAPIJSONBytes = 4 << 20
+
+type openAPIDocument struct {
+	OpenAPI string `json:"openapi"`
+	Swagger string `json:"swagger"`
+	Info    struct {
+		Title   string `json:"title"`
+		Version string `json:"version"`
+	} `json:"info"`
+	Servers []struct {
+		URL string `json:"url"`
+	} `json:"servers"`
+	BasePath   string                     `json:"basePath"`
+	Security   json.RawMessage            `json:"security"`
+	Paths      map[string]json.RawMessage `json:"paths"`
+	Components struct {
+		SecuritySchemes map[string]json.RawMessage `json:"securitySchemes"`
+	} `json:"components"`
+	SecurityDefinitions map[string]json.RawMessage `json:"securityDefinitions"`
+}
+
+type openAPIOperation struct {
+	Summary     string          `json:"summary"`
+	Description string          `json:"description"`
+	OperationID string          `json:"operationId"`
+	Deprecated  bool            `json:"deprecated"`
+	Security    json.RawMessage `json:"security"`
+	Excluded    bool            `json:"x-pwnterm-excluded"`
+	Blocked     bool            `json:"x-pwnterm-blocked"`
+}
+
+var openAPIMethodOrder = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+
+// validateOpenAPIDocument gives the caller a clear error for input that is not
+// an importable OpenAPI/Swagger JSON document. Per-operation issues are
+// reported as diagnostics by parseOpenAPI instead.
+func validateOpenAPIDocument(raw []byte) error {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte("\xef\xbb\xbf")))
+	var doc openAPIDocument
+	if err := json.Unmarshal(trimmed, &doc); err != nil {
+		return fmt.Errorf("openapi_json is not valid JSON: %w", err)
+	}
+	if strings.TrimSpace(doc.OpenAPI) == "" && strings.TrimSpace(doc.Swagger) == "" {
+		return fmt.Errorf("openapi_json is not an OpenAPI/Swagger document: missing openapi/swagger version field")
+	}
+	if doc.Paths == nil {
+		return fmt.Errorf("openapi_json is not an OpenAPI document: missing paths object")
+	}
+	if len(doc.Paths) == 0 {
+		return fmt.Errorf("openapi_json has no documented paths")
+	}
+	return nil
+}
+
+// readOpenAPIJSON resolves the openapi_json argument: inline JSON text, a local
+// file path, or an http(s) URL that must be inside the task's authorized scope.
+func (t *syncReconTool) readOpenAPIJSON(ctx context.Context, taskID, ref string) ([]byte, error) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ref), "\ufeff"))
+	switch {
+	case strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "["):
+		return []byte(trimmed), nil
+	case strings.HasPrefix(strings.ToLower(trimmed), "http://") || strings.HasPrefix(strings.ToLower(trimmed), "https://"):
+		return t.fetchOpenAPIJSONURL(ctx, taskID, trimmed)
+	default:
+		data, err := os.ReadFile(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("read openapi_json file %q: %w", trimmed, err)
+		}
+		return data, nil
+	}
+}
+
+// fetchOpenAPIJSONURL fetches a spec over HTTP under the same guards as the
+// native HTTP tools: the URL must be inside the task's authorized scope, every
+// redirect hop is re-checked, the scope-aware dial hook is used when installed,
+// and resolved IPs pass ValidateDialIP. The fetch is not recorded as traffic
+// and never marks an endpoint tested.
+func (t *syncReconTool) fetchOpenAPIJSONURL(ctx context.Context, taskID, rawURL string) ([]byte, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, fmt.Errorf("openapi_json URL must be an absolute http(s) URL")
+	}
+	task, err := t.store.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if len(task.ScopePolicy.Include) == 0 {
+		return nil, fmt.Errorf("task %s has no authorized scope; refusing to fetch openapi_json URL %q (pass inline JSON or a local file instead)", task.ID, rawURL)
+	}
+	if ok, reason := platform.EvaluateScope(task.ScopePolicy, rawURL); !ok {
+		return nil, fmt.Errorf("openapi_json URL %q is outside the authorized scope (%s)", rawURL, reason)
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			if conn, used, derr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
+				return conn, derr
+			}
+			if conn, used, derr := dialScopedIfActive(dialCtx, rawURL, addr); used {
+				return conn, derr
+			}
+			host, port, splitErr := net.SplitHostPort(addr)
+			if splitErr != nil {
+				host, port = addr, "80"
+				if parsed.Scheme == "https" {
+					port = "443"
+				}
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if ok, reason := platform.ValidateDialIP(task.ScopePolicy, host, ip); !ok {
+					return nil, fmt.Errorf("scope IP guard blocked %s: %s", ip, reason)
+				}
+				return dialer.DialContext(dialCtx, network, net.JoinHostPort(ip.String(), port))
+			}
+			addrs, lerr := net.DefaultResolver.LookupIPAddr(dialCtx, host)
+			if lerr != nil {
+				return nil, lerr
+			}
+			var lastReason string
+			for _, candidate := range addrs {
+				if ok, reason := platform.ValidateDialIP(task.ScopePolicy, host, candidate.IP); ok {
+					return dialer.DialContext(dialCtx, network, net.JoinHostPort(candidate.IP.String(), port))
+				} else {
+					lastReason = reason
+				}
+			}
+			return nil, fmt.Errorf("scope IP guard blocked %s: %s", host, lastReason)
+		},
+	}
+	client := &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) > 5 {
+				return fmt.Errorf("too many redirects fetching openapi_json")
+			}
+			if ok, reason := platform.EvaluateScope(task.ScopePolicy, next.URL.String()); !ok {
+				return fmt.Errorf("redirect target %q is outside the authorized scope (%s)", next.URL.Host, reason)
+			}
+			return nil
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "PwnTerm-Go/2")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch openapi_json URL: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("fetch openapi_json URL: HTTP %d", resp.StatusCode)
+	}
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxOpenAPIJSONBytes+1))
+	if rerr != nil {
+		return nil, rerr
+	}
+	if len(raw) > maxOpenAPIJSONBytes {
+		return nil, fmt.Errorf("openapi_json document exceeds %d bytes", maxOpenAPIJSONBytes)
+	}
+	return raw, nil
+}
+
+func openAPIRawBool(raw json.RawMessage) bool {
+	var value bool
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false
+	}
+	return value
+}
+
+// openAPISecuritySchemes flattens a security requirement array into the sorted
+// names of the schemes it references. It is metadata only; coverage roles come
+// from registered identities plus "unauth", never from scheme names.
+func openAPISecuritySchemes(raw json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil
+	}
+	var requirements []map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &requirements); err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(requirements))
+	for _, requirement := range requirements {
+		for name := range requirement {
+			name = strings.TrimSpace(name)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func normalizeOpenAPIBasePath(path string) string {
+	path = strings.TrimSpace(path)
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	if path == "" || path == "/" {
+		return ""
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	path = strings.TrimRight(path, "/")
+	if path == "/" {
+		return ""
+	}
+	return path
+}
+
+// openAPIServerBase returns the absolute server base URL (when usable) and its
+// base path for a servers[].url entry. Relative server URLs (e.g. "/") and
+// templated hosts (e.g. "https://{region}.example.com/v1") contribute only the
+// base path: the importer never invents a concrete host.
+func openAPIServerBase(serverURL string) (baseURL, basePath string) {
+	serverURL = strings.TrimSpace(serverURL)
+	if serverURL == "" {
+		return "", ""
+	}
+	lower := strings.ToLower(serverURL)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		if parsed, err := url.Parse(serverURL); err == nil && parsed.Host != "" && !strings.Contains(parsed.Host, "{") {
+			// The origin alone is used to build absolute endpoint URLs; the
+			// server base path is joined into the endpoint path template.
+			return parsed.Scheme + "://" + parsed.Host, normalizeOpenAPIBasePath(parsed.Path)
+		}
+		rest := serverURL[strings.Index(serverURL, "://")+3:]
+		if i := strings.Index(rest, "/"); i >= 0 {
+			return "", normalizeOpenAPIBasePath(rest[i:])
+		}
+		return "", ""
+	}
+	return "", normalizeOpenAPIBasePath(serverURL)
+}
+
+func joinOpenAPIPaths(basePath, path string) string {
+	basePath = strings.TrimRight(basePath, "/")
+	if basePath == "" {
+		return path
+	}
+	if path == "/" {
+		return basePath
+	}
+	return basePath + "/" + strings.TrimPrefix(path, "/")
+}
+
+func openAPIURLMetadata(baseURL, pathTemplate string) (endpointURL, rootDomain, protocol string) {
+	if baseURL == "" || strings.Contains(baseURL, "{") {
+		return "", "", ""
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Host == "" {
+		return "", "", ""
+	}
+	return strings.TrimRight(baseURL, "/") + pathTemplate, parsed.Hostname(), parsed.Scheme
+}
+
+func (t *syncReconTool) parseOpenAPI(ctx context.Context, taskID string, raw []byte, stats *reconStats) {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte("\xef\xbb\xbf")))
+	var doc openAPIDocument
+	if err := json.Unmarshal(trimmed, &doc); err != nil {
+		stats.Skipped++
+		stats.addDiag("openapi: invalid JSON: " + err.Error())
+		return
+	}
+	if len(doc.Paths) == 0 {
+		stats.Skipped++
+		stats.addDiag("openapi: document has no paths")
+		return
+	}
+	baseURL, basePath := "", ""
+	if len(doc.Servers) > 0 {
+		baseURL, basePath = openAPIServerBase(doc.Servers[0].URL)
+	}
+	if basePath == "" && strings.TrimSpace(doc.BasePath) != "" {
+		basePath = normalizeOpenAPIBasePath(doc.BasePath)
+	}
+	topSecurity := openAPISecuritySchemes(doc.Security)
+
+	paths := make([]string, 0, len(doc.Paths))
+	for path := range doc.Paths {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, rawPath := range paths {
+		if !strings.HasPrefix(rawPath, "/") {
+			stats.Skipped++
+			stats.addDiag(fmt.Sprintf("openapi: path %q must start with '/'", rawPath))
+			continue
+		}
+		var item map[string]json.RawMessage
+		if err := json.Unmarshal(doc.Paths[rawPath], &item); err != nil {
+			stats.Skipped++
+			stats.addDiag(fmt.Sprintf("openapi: path %q is not an object", rawPath))
+			continue
+		}
+		if _, isRef := item["$ref"]; isRef {
+			stats.Skipped++
+			stats.addDiag(fmt.Sprintf("openapi: path %q uses $ref (not supported); skipped", rawPath))
+			continue
+		}
+		pathExcluded := openAPIRawBool(item["x-pwnterm-excluded"])
+		pathBlocked := openAPIRawBool(item["x-pwnterm-blocked"])
+		for _, method := range openAPIMethodOrder {
+			opRaw, present := item[method]
+			if !present {
+				continue
+			}
+			var op openAPIOperation
+			if err := json.Unmarshal(opRaw, &op); err != nil || string(bytes.TrimSpace(opRaw)) == "null" {
+				stats.Skipped++
+				stats.addDiag(fmt.Sprintf("openapi: %s %s operation is not an object", strings.ToUpper(method), rawPath))
+				continue
+			}
+			stats.Parsed++
+			methodUpper := strings.ToUpper(method)
+			pathTemplate := joinOpenAPIPaths(basePath, rawPath)
+			security := topSecurity
+			if len(bytes.TrimSpace(op.Security)) > 0 {
+				security = openAPISecuritySchemes(op.Security)
+			}
+			tags := []string{"openapi", "method:" + methodUpper}
+			if len(security) == 0 {
+				tags = append(tags, "security:none")
+			} else {
+				for _, scheme := range security {
+					tags = append(tags, "security:"+scheme)
+				}
+			}
+			if op.Deprecated {
+				tags = append(tags, "deprecated")
+			}
+			if pathExcluded || op.Excluded {
+				tags = append(tags, "excluded")
+			}
+			if pathBlocked || op.Blocked {
+				tags = append(tags, "blocked")
+			}
+			title := strings.TrimSpace(op.Summary)
+			if title == "" {
+				title = strings.TrimSpace(op.OperationID)
+			}
+			if title == "" {
+				title = pathTemplate
+			}
+			endpointURL, rootDomain, protocol := openAPIURLMetadata(baseURL, pathTemplate)
+			upsertReconAsset(ctx, t.store, stats, platform.Asset{
+				TaskID:     taskID,
+				Type:       platform.AssetEndpoint,
+				Value:      methodUpper + " " + pathTemplate,
+				RootDomain: rootDomain,
+				Protocol:   protocol,
+				URL:        endpointURL,
+				Title:      title,
+				Service:    strings.TrimSpace(doc.Info.Title),
+				Version:    strings.TrimSpace(doc.Info.Version),
+				Tags:       tags,
+				Source:     "sync_recon:openapi_json",
+			})
+		}
+	}
+	if stats.Parsed == 0 {
+		stats.addDiag("openapi: no HTTP operations found")
+	}
 }
 
 func parseJSONRecords(raw []byte) ([]map[string]any, []string) {
@@ -1560,11 +2010,13 @@ func (t *syncReconTool) parseNuclei(ctx context.Context, taskID string, artifact
 			description = fmt.Sprintf("Scanner template %s matched at %s (unverified candidate).", templateID, matchedAt)
 		}
 		finding := platform.Finding{
-			TaskID:       taskID,
-			AssetID:      assetID,
-			Title:        title,
-			Severity:     severity,
-			Status:       platform.FindingOpen,
+			TaskID:   taskID,
+			AssetID:  assetID,
+			Title:    title,
+			Severity: severity,
+			// Scanner template matches are unverified candidates until a trusted
+			// oracle or operator verifies supporting evidence.
+			Status:       platform.FindingCandidate,
 			Category:     strings.Join(tags, ","),
 			Target:       host,
 			URL:          assetURL,
@@ -1938,9 +2390,10 @@ func (t *attackPathsTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		return &types.ToolResult{Output: "No attack paths found for this task.", ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d attack path(s):\n", len(paths))
+	fmt.Fprintf(&b, "%d attack path(s) (model-summarized; evidence grade follows the evidence ledger, not the narrative):\n", len(paths))
 	for i, path := range paths {
-		fmt.Fprintf(&b, "Path %d: fully_verified=%v min_confidence=%.2f hops=%d\n", i+1, path.FullyVerified, path.MinConfidence, len(path.Hops))
+		fmt.Fprintf(&b, "Path %d: evidence_grade=%s fully_verified=%v min_confidence=%.2f hops=%d\n",
+			i+1, path.EvidenceGrade, path.FullyVerified, path.MinConfidence, len(path.Hops))
 		if strings.TrimSpace(path.UnverifiedGap) != "" {
 			fmt.Fprintf(&b, "  gap: %s\n", path.UnverifiedGap)
 		}

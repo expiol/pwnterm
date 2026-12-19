@@ -21,6 +21,7 @@ type browserAgentInput struct {
 	Node            string `json:"node,omitempty"`
 	Via             string `json:"via,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
+	ProxyProfile    string `json:"proxy_profile,omitempty"`
 }
 
 // BrowserAgentTool is a browser-specialized Agent wrapper. It shares the exact
@@ -73,6 +74,10 @@ func browserAgentSchema() map[string]any {
 				"type":        "string",
 				"description": "Optional engagement issue key or task ID for a parallel sub-task.",
 			},
+			"proxy_profile": map[string]any{
+				"type":        "string",
+				"description": "Optional operator-defined egress proxy profile id inherited by this browser sub-agent run (task allowlist applies; not with node/via).",
+			},
 		},
 		"required": []string{"task"},
 	}
@@ -122,6 +127,7 @@ func (t *BrowserAgentTool) Call(ctx context.Context, args json.RawMessage, toolC
 		Node:            strings.TrimSpace(in.Node),
 		Via:             strings.TrimSpace(in.Via),
 		TaskID:          strings.TrimSpace(in.TaskID),
+		ProxyProfile:    strings.TrimSpace(in.ProxyProfile),
 	})
 	if err != nil {
 		return nil, err

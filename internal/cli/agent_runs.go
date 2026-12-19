@@ -12,6 +12,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/daemon"
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/prompt"
 	"github.com/expiol/pwnterm/internal/query"
 	"github.com/expiol/pwnterm/internal/tools"
@@ -31,6 +32,13 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 			currentTask = &explicitTask
 		}
 	}
+	// Worker traces follow the run's resolved task (explicit EngagementTaskID
+	// first, otherwise the active task captured above), never the UI-active
+	// task when the two differ.
+	traceTaskID := ""
+	if currentTask != nil {
+		traceTaskID = currentTask.ID
+	}
 
 	runID := strings.TrimSpace(req.ID)
 	if runID == "" {
@@ -40,6 +48,7 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		ID:           runID,
 		RuntimeID:    agentRunRuntimeID(req),
 		TaskID:       req.TaskID,
+		ProxyProfile: strings.TrimSpace(req.ProxyProfile),
 		Title:        strings.TrimSpace(req.Description),
 		Status:       types.AgentRunRunning,
 		Background:   req.Background,
@@ -66,6 +75,22 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		host.TaskID = currentTask.ID
 		currentID := currentTask.ID
 		host.ActiveTaskID = func() string { return currentID }
+	}
+	// Run-level proxy context: child network tools inherit the Agent/
+	// browser_agent proxy profile (and the pinned task) through ctx. A child
+	// call may override with another profile only when the task allowlist
+	// permits it; the host resolver enforces that and cannot be widened by the
+	// child. Model API calls are not routed by run-level profiles.
+	runCtx := ctx
+	runScope := tools.ProxyRunScope{
+		InheritedProfile: strings.TrimSpace(req.ProxyProfile),
+		RemotePinned:     strings.TrimSpace(req.Node) != "" || strings.TrimSpace(req.Via) != "",
+	}
+	if currentTask != nil {
+		runScope.TaskID = currentTask.ID
+	}
+	if runScope.InheritedProfile != "" || runScope.TaskID != "" || runScope.RemotePinned {
+		runCtx = tools.WithProxyRunScope(ctx, runScope)
 	}
 
 	workflow := ""
@@ -101,6 +126,10 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		subOpts.Scope = append([]string(nil), currentTask.Scope...)
 	}
 	systemPrompt := prompt.BuildSubAgent(subOpts)
+	taskGoal := ""
+	if currentTask != nil {
+		taskGoal = currentTask.Goal
+	}
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                  a.config.Cwd,
@@ -122,15 +151,21 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		ContextReserveTokens: a.effective.ContextReserveTokens,
 		KeepRecentTokens:     a.effective.KeepRecentTokens,
 		CustomSystemPrompt:   systemPrompt,
-		UserSpecifiedModel:   a.effective.Model,
-		ModelTargets:         a.buildModelTargets(),
-		RetryPolicy:          a.retryPolicy(),
-		Streaming:            true,
-		OnTrace:              a.recordTrace,
+		// The sub-agent uses its own prompt template, so match trigger-only
+		// playbooks against the delegated prompt plus the parent task goal and
+		// append only a trigger-matched SKILL.md to the custom prompt. The
+		// engine keeps that playbook sticky across the run's model turns.
+		SkillSections:      subAgentSkillSections(agentPrompt, req.Description, taskGoal),
+		UserSpecifiedModel: a.effective.Model,
+		ModelTargets:       a.buildModelTargets(),
+		RetryPolicy:        a.retryPolicy(),
+		Streaming:          true,
+		OnTrace:            a.recordTrace,
 		OnStreamEvent: func(ev map[string]string) {
 			a.handleAgentStreamEvent(runID, ev)
 		},
 		OnToolCall: func(ev query.ToolCallEvent) {
+			a.recordSubAgentToolTrace(run, traceTaskID, ev)
 			a.handleAgentToolResult(runID, ev)
 		},
 		OnUsage: func(u query.Usage) {
@@ -150,12 +185,61 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		},
 	})
 
-	result, err := engine.RunToCompletion(ctx, agentPrompt)
+	result, err := engine.RunToCompletion(runCtx, agentPrompt)
 	if err == nil {
 		result, err = tools.ValidateAgentOutput(result)
 	}
 	a.finishAgentRun(runID, result, err, ctx)
 	return result, err
+}
+
+// recordSubAgentToolTrace persists a best-effort, redacted summary of one
+// sub-agent tool call. traceTaskID is the run's resolved task: an explicit
+// req.EngagementTaskID can differ from the UI-active task, and the trace must
+// follow the delegated run, not the active task. Errors are swallowed (with a
+// short write timeout) so a DB failure can never stall the sub-agent, and the
+// trace search tool itself is skipped to avoid recursive trace noise.
+func (a *App) recordSubAgentToolTrace(run types.AgentRun, taskID string, ev query.ToolCallEvent) {
+	if a == nil || a.platform == nil {
+		return
+	}
+	store := a.platform.Store()
+	if store == nil || strings.TrimSpace(taskID) == "" || ev.ToolName == platform.WorkerTraceSearchToolName {
+		return
+	}
+	traceCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = store.AddWorkerTrace(traceCtx, platform.WorkerTraceInput{
+		TaskID:      taskID,
+		WorkerKind:  platform.WorkerKindSubagent,
+		WorkerRef:   run.ID,
+		WorkerLabel: run.Title,
+		AgentRunID:  run.ID,
+		ToolUseID:   ev.ToolUseID,
+		ToolName:    ev.ToolName,
+		ToolInput:   ev.ToolInput,
+		ToolOutput:  ev.Output,
+		Decision:    ev.Decision,
+		Error:       ev.Error,
+		IsError:     ev.IsError,
+		DurationMs:  ev.DurationMs,
+	})
+}
+
+// subAgentSkillSections returns the SkillSections callback for one delegated
+// run. Intent is matched in decreasing specificity: the delegated prompt first,
+// then the run description, then the parent task goal as a fallback. The first
+// tier with a trigger wins, so a child explicitly tasked with SSRF or
+// auth-boundary gets its own playbook even when the parent goal carries a
+// broader, higher-priority keyword such as BOLA. Only the auto-loaded SKILL.md
+// section is returned — the sub-agent already gets the Skill catalog through
+// the resident Skill tool description. Nothing is injected when no tier
+// triggers.
+func subAgentSkillSections(agentPrompt, description, taskGoal string) func(string) []string {
+	tiers := []string{strings.TrimSpace(agentPrompt), strings.TrimSpace(description), strings.TrimSpace(taskGoal)}
+	return func(userText string) []string {
+		return tools.SkillAutoLoadedSectionsForTiers(tiers, userText)
+	}
 }
 
 // agentRunRuntimeID attributes a delegated run to its canonical target

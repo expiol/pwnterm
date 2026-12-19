@@ -400,8 +400,11 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GenerateReport: %v", err)
 			}
-			if !strings.Contains(report.Content, "Exposed admin panel") || report.FindingCount != 1 {
-				t.Fatalf("report missing finding: count=%d", report.FindingCount)
+			// The mock agent only supplies inline model text: it is an unverified
+			// candidate in the appendix and must NOT count as a verified finding.
+			if !strings.Contains(report.Content, "Exposed admin panel") ||
+				!strings.Contains(report.Content, "附录：未验证候选") || report.FindingCount != 0 {
+				t.Fatalf("candidate report wrong: count=%d (want 0 verified; candidate in appendix)", report.FindingCount)
 			}
 		})
 	}

@@ -29,6 +29,24 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	if action == "" {
 		action = "start_or_update"
 	}
+	// v3.2 Proxy Profiles: task default/allowlist are operator-confirmed
+	// authorization changes. The interactive-only confirmation happens in
+	// canUseTool (agent path); operator-typed commands are inherently explicit.
+	if req.DefaultProxyProfile != nil || req.AllowedProxyProfiles != nil {
+		if !proxyTaskPolicyActionAllowed(action) {
+			return "", fmt.Errorf("default_proxy_profile/allowed_proxy_profiles are only supported with action start_or_update, new or replace_scope (got %q)", action)
+		}
+		if err := a.validateProxyTaskPolicyRequest(req); err != nil {
+			return "", err
+		}
+	}
+	// P1-B target approval gate switch. Disabling is operator-only: the
+	// interactive-only confirmation happens in canUseTool (agent path) before
+	// this controller is reached; a verified/clean human approval then applies
+	// here. Enabling (tightening) needs no confirmation.
+	if req.TargetGateEnabled != nil && !targetGateActionAllowed(action) {
+		return "", fmt.Errorf("target_gate_enabled is only supported with action start_or_update, new or replace_scope (got %q)", action)
+	}
 
 	var notes []string
 	if wf := strings.ToLower(strings.TrimSpace(req.Workflow)); wf != "" {
@@ -117,6 +135,10 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		if format == "" {
 			format = "markdown"
 		}
+		template, terr := platform.NormalizeReportTemplate(req.ReportTemplate)
+		if terr != nil {
+			return "", terr
+		}
 		if format == "bundle" || format == "zip" {
 			a.taskMu.RLock()
 			cur := a.task
@@ -138,7 +160,11 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 			a.recordLink(outPath, cur.ID+" evidence bundle (zip)")
 			return fmt.Sprintf("Evidence bundle exported to %s (%d bytes)", outPath, len(data)), nil
 		}
-		out := a.reportCommand([]string{format})
+		args := []string{format}
+		if template != platform.ReportTemplateStandard {
+			args = append(args, template)
+		}
+		out := a.reportCommand(args)
 		if strings.HasPrefix(out, "no task bound") || strings.HasPrefix(out, "workspace unavailable") {
 			return "", fmt.Errorf("%s", out)
 		}
@@ -301,17 +327,30 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		}
 		initPolicy := buildPolicyPatch(platform.ScopePolicy{}, req)
 		initBudget := buildBudgetPatch(platform.TaskBudget{}, req)
+		proxyDefault := ""
+		var proxyAllowed []string
+		if req.DefaultProxyProfile != nil || req.AllowedProxyProfiles != nil {
+			var perr error
+			proxyDefault, proxyAllowed, perr = a.applyProxyTaskPolicy("", nil, req)
+			if perr != nil {
+				return "", perr
+			}
+			notes = append(notes, fmt.Sprintf("proxy_default=%q proxy_allowed=%v", proxyDefault, proxyAllowed))
+		}
 		task, err := store.CreateTask(ctx, platform.CreateTaskInput{
-			Name:            strings.TrimSpace(req.Name),
-			Goal:            goal,
-			Scope:           combinedNew,
-			ScopePolicy:     initPolicy,
-			Budget:          initBudget,
-			Category:        strings.TrimSpace(req.Category),
-			Priority:        prio,
-			BoardStatus:     firstBoardStatus(req.BoardStatus, platform.BoardInProgress),
-			ParentID:        strings.TrimSpace(req.ParentTask),
-			AssigneeRuntime: strings.TrimSpace(req.AssigneeRuntime),
+			Name:                 strings.TrimSpace(req.Name),
+			Goal:                 goal,
+			Scope:                combinedNew,
+			ScopePolicy:          initPolicy,
+			Budget:               initBudget,
+			Category:             strings.TrimSpace(req.Category),
+			Priority:             prio,
+			BoardStatus:          firstBoardStatus(req.BoardStatus, platform.BoardInProgress),
+			ParentID:             strings.TrimSpace(req.ParentTask),
+			AssigneeRuntime:      strings.TrimSpace(req.AssigneeRuntime),
+			DefaultProxyProfile:  proxyDefault,
+			AllowedProxyProfiles: proxyAllowed,
+			TargetGateEnabled:    req.TargetGateEnabled,
 		})
 		if err != nil {
 			return "", err
@@ -450,6 +489,23 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	if ar := strings.TrimSpace(req.AssigneeRuntime); ar != "" {
 		upd.AssigneeRuntime = &ar
 	}
+	if req.DefaultProxyProfile != nil || req.AllowedProxyProfiles != nil {
+		nextDefault, nextAllowed, perr := a.applyProxyTaskPolicy(existing.DefaultProxyProfile, existing.AllowedProxyProfiles, req)
+		if perr != nil {
+			return "", perr
+		}
+		upd.DefaultProxyProfile = &nextDefault
+		upd.AllowedProxyProfiles = &nextAllowed
+		notes = append(notes, fmt.Sprintf("proxy_default=%q proxy_allowed=%v", nextDefault, nextAllowed))
+	}
+	if req.TargetGateEnabled != nil && *req.TargetGateEnabled != existing.TargetGateEnabled {
+		upd.TargetGateEnabled = req.TargetGateEnabled
+		state := "off"
+		if *req.TargetGateEnabled {
+			state = "on"
+		}
+		notes = append(notes, "target_gate_enabled -> "+state)
+	}
 
 	updated, err := store.UpdateTask(ctx, existing.ID, upd)
 	if err != nil {
@@ -564,6 +620,18 @@ func (a *App) formatEngagementStatus(headline string, task *platform.Task, notes
 		} else if hasExternalScopeTarget(inc) {
 			b.WriteString("- Outbound Proxy: direct host IP (unpinned — include one brief 1-line OPSEC tip in your reply that the operator can share a SOCKS5/HTTP proxy e.g. jumpbox/Clash/Burp/Caido for you to hard-pin fail-closed egress via configure_runtime; proceed immediately without waiting)\n")
 		}
+	}
+	if task.DefaultProxyProfile != "" || len(task.AllowedProxyProfiles) > 0 {
+		def := task.DefaultProxyProfile
+		if def == "" {
+			def = "(none)"
+		}
+		fmt.Fprintf(&b, "- Egress proxy profiles: default=%s allowed=[%s] (override via tool `proxy_profile`; operator-managed)\n", def, strings.Join(proxyAllowedSet(*task), ", "))
+	}
+	if task.TargetGateEnabled {
+		b.WriteString("- Target approval gate: ON — newly discovered hosts outside exact include scope / known hosts need operator approval (`pwnterm target list --task <id>`, `pwnterm target approve|deny <task> <host>`, or `/targets`, `/target approve|deny`); approving a target never widens scope\n")
+	} else {
+		b.WriteString("- Target approval gate: OFF (operator-disabled; scope/RoE still enforced)\n")
 	}
 	var policyKnobs []string
 	if task.ScopePolicy.MaxRPS > 0 {

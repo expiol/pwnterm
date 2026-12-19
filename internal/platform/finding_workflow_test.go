@@ -65,9 +65,16 @@ func TestFindingRetestAndMerge(t *testing.T) {
 	if len(FilterDuplicates(all)) != 2 {
 		t.Fatalf("FilterDuplicates should drop the merged row: %+v", all)
 	}
+	// Only a finding with trusted-verified evidence counts in stats; the merged
+	// duplicate is excluded and the remaining "开放重定向" finding is a candidate.
+	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
+		TaskID: task.ID, EvidenceID: evidence.ID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("operator verify merged evidence: %v", err)
+	}
 	stats, _ := store.GetTask(ctx, task.ID)
-	if stats.Stats.Findings != 2 {
-		t.Fatalf("stats should exclude duplicates: %+v", stats.Stats)
+	if stats.Stats.Findings != 1 || stats.Stats.High != 1 {
+		t.Fatalf("stats should count only the verified finding and exclude duplicates/candidates: %+v", stats.Stats)
 	}
 
 	// Retest history drives the finding status.

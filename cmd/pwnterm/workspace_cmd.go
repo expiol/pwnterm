@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,11 +23,20 @@ var (
 	wsSeverity string
 	wsQuery    string
 	wsFormat   string
+	wsTemplate string
 	wsOut      string
 	wsGoal     string
 	wsName     string
 	wsScope    []string
 	wsCategory string
+
+	wsEvidenceTask   string
+	wsEvidenceID     string
+	wsEvidenceResult string
+	wsEvidenceNote   string
+	wsEvidenceJSON   bool
+
+	wsTargetTask string
 )
 
 var taskCmd = &cobra.Command{Use: "task", Short: "Manage engagement tasks"}
@@ -48,7 +58,7 @@ var taskListCmd = &cobra.Command{
 			return nil
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "ID\tSTATUS\tFINDINGS\tASSETS\tUPDATED\tNAME")
+		fmt.Fprintln(w, "ID\tSTATUS\tVERIFIED FINDINGS\tASSETS\tUPDATED\tNAME")
 		for _, task := range tasks {
 			fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\n", task.ID, task.Status, task.Stats.Findings, task.Stats.Assets, task.UpdatedAt.Format("2006-01-02 15:04"), task.Name)
 		}
@@ -100,7 +110,7 @@ var taskShowCmd = &cobra.Command{
 		if len(task.Scope) > 0 {
 			fmt.Printf("scope: %s\n", strings.Join(task.Scope, ", "))
 		}
-		fmt.Printf("assets: %d  findings: %d (critical %d / high %d / medium %d / low %d)\n",
+		fmt.Printf("assets: %d  verified findings: %d (critical %d / high %d / medium %d / low %d)\n",
 			task.Stats.Assets, task.Stats.Findings, task.Stats.Critical, task.Stats.High, task.Stats.Medium, task.Stats.Low)
 		return nil
 	},
@@ -165,6 +175,58 @@ var findingListCmd = &cobra.Command{
 	},
 }
 
+var evidenceCmd = &cobra.Command{
+	Use:   "evidence",
+	Short: "Operator-only evidence verification (promotes genuinely evidenced findings)",
+}
+var evidenceVerifyCmd = &cobra.Command{
+	Use:   "verify",
+	Short: "Record an operator verification for one evidence item and reconcile finding status",
+	Long: "Operator-only manual review. Records VerifiedBy=operator for the evidence item, " +
+		"promotes linked findings to confirmed only when the evidence supports them, and " +
+		"demotes linked confirmed findings when the operator contradicts or fails to verify " +
+		"their evidence. This command is local CLI-only and is not exposed as an agent tool.",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(wsEvidenceTask) == "" || strings.TrimSpace(wsEvidenceID) == "" {
+			return fmt.Errorf("--task and --evidence are required")
+		}
+		if strings.TrimSpace(wsEvidenceResult) == "" {
+			return fmt.Errorf("--result is required (verified|contradicted|partial|insufficient)")
+		}
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		outcome, err := svc.VerifyEvidenceAsOperator(context.Background(), wsEvidenceTask, wsEvidenceID, wsEvidenceResult, wsEvidenceNote)
+		if err != nil {
+			return err
+		}
+		if wsEvidenceJSON || jsonFlag {
+			raw, err := json.MarshalIndent(outcome, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
+		fmt.Printf("Recorded operator verification: verification_id=%s evidence=%s result=%s verified_by=%s\n",
+			outcome.Verification.ID, outcome.Verification.EvidenceID, outcome.Verification.Result, outcome.Verification.VerifiedBy)
+		if len(outcome.Findings) == 0 {
+			fmt.Println("No linked finding workflow status changed.")
+		} else {
+			for _, tr := range outcome.Findings {
+				fmt.Printf("Finding %s (%s): status %s -> %s (verification=%s verified=%v)\n",
+					tr.FindingID, tr.Title, tr.PreviousStatus, tr.Status, tr.Verification, tr.Verified)
+			}
+		}
+		for _, tr := range outcome.Criteria {
+			fmt.Printf("Criterion %s (%s): status %s -> %s\n", tr.CriterionID, tr.Statement, tr.PreviousStatus, tr.Status)
+		}
+		return nil
+	},
+}
+
 var assetCmd = &cobra.Command{Use: "asset", Short: "Inspect assets"}
 var assetListCmd = &cobra.Command{
 	Use:   "list",
@@ -207,7 +269,7 @@ var reportGenerateCmd = &cobra.Command{
 			return err
 		}
 		defer closeDB()
-		report, err := svc.GenerateReport(context.Background(), args[0], wsFormat)
+		report, err := svc.GenerateReportWithOptions(context.Background(), args[0], wsFormat, platform.ReportOptions{Template: wsTemplate})
 		if err != nil {
 			return err
 		}
@@ -218,7 +280,15 @@ var reportGenerateCmd = &cobra.Command{
 			if err := os.WriteFile(wsOut, []byte(report.Content), 0o600); err != nil {
 				return err
 			}
-			fmt.Printf("Wrote %s (%d findings)\n", wsOut, report.FindingCount)
+			candidates := 0
+			if counts, cerr := svc.Store().FindingCounts(context.Background(), args[0]); cerr == nil {
+				candidates = counts.Candidates
+			}
+			templateName := strings.ToLower(strings.TrimSpace(wsTemplate))
+			if templateName == "" {
+				templateName = platform.ReportTemplateStandard
+			}
+			fmt.Printf("Wrote %s (%d verified findings, %d unverified candidates in appendix; template=%s)\n", wsOut, report.FindingCount, candidates, templateName)
 			return nil
 		}
 		fmt.Print(report.Content)
@@ -293,17 +363,130 @@ var statsCmd = &cobra.Command{
 		}
 		fmt.Printf("tasks: %d (active %d, done %d)\n", stats.Tasks, stats.ActiveTasks, stats.Completed)
 		fmt.Printf("assets: %d\n", stats.Assets)
-		fmt.Printf("findings: %d (critical %d, high %d, medium %d, low %d, info %d)\n",
+		fmt.Printf("verified findings: %d (critical %d, high %d, medium %d, low %d, info %d)\n",
 			stats.Findings, stats.Critical, stats.High, stats.Medium, stats.Low, stats.Info)
 		fmt.Printf("traffic: %d  pending approvals: %d\n", stats.Traffic, stats.Pending)
 		return nil
 	},
 }
 
+// ---------------------------------------------------------------------------
+// Operator target approval gate (P1-B). Approve/deny are operator-only CLI
+// actions; no agent-callable approval tool exists.
+
+var targetCmd = &cobra.Command{
+	Use:   "target",
+	Short: "Operator approval gate for newly discovered target hosts",
+}
+var targetListCmd = &cobra.Command{
+	Use:   "list --task <task>",
+	Short: "List target approval gate hosts (pending/approved/denied)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(wsTargetTask) == "" {
+			return fmt.Errorf("--task is required (task id or issue key)")
+		}
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		ctx := context.Background()
+		task, err := svc.Store().GetTask(ctx, wsTargetTask)
+		if err != nil {
+			return err
+		}
+		rows, err := svc.Store().ListTargetApprovals(ctx, task.ID)
+		if err != nil {
+			return err
+		}
+		gate := "ON"
+		if !task.TargetGateEnabled {
+			gate = "OFF (operator-disabled; scope/RoE still enforced)"
+		}
+		key := task.IssueKey
+		if key == "" {
+			key = task.ID
+		}
+		fmt.Printf("task %s (%s) target gate: %s\n", key, task.ID, gate)
+		if len(rows) == 0 {
+			fmt.Println("No target hosts recorded yet. Newly discovered hosts are auto-approved when known or explicitly enumerated in the exact include scope; otherwise they start pending.")
+			return nil
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "STATE\tHOST\tSOURCE\tDECIDED BY\tDECIDED AT\tFEEDBACK")
+		for _, row := range rows {
+			decidedAt := "-"
+			if row.DecidedAt != nil {
+				decidedAt = row.DecidedAt.Format("2006-01-02 15:04")
+			}
+			decidedBy := row.DecidedBy
+			if decidedBy == "" {
+				decidedBy = "-"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", row.State, row.Host, row.Source, decidedBy, decidedAt, row.Feedback)
+		}
+		return w.Flush()
+	},
+}
+
+var targetApproveCmd = &cobra.Command{
+	Use:   "approve <task> <host> [feedback...]",
+	Short: "Approve a discovered target host for egress (operator-only; never widens scope)",
+	Args:  cobra.MinimumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runTargetDecision(args, true)
+	},
+}
+
+var targetDenyCmd = &cobra.Command{
+	Use:   "deny <task> <host> [feedback...]",
+	Short: "Deny a target host (sticky; rediscovery never re-approves it)",
+	Args:  cobra.MinimumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runTargetDecision(args, false)
+	},
+}
+
+func runTargetDecision(args []string, approve bool) error {
+	svc, closeDB, err := openWorkspace()
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+	ctx := context.Background()
+	task, err := svc.Store().GetTask(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	host := platform.TargetHost(args[1])
+	if host == "" {
+		return fmt.Errorf("a host (hostname, URL, or IP) is required")
+	}
+	feedback := strings.Join(args[2:], " ")
+	var row platform.TargetApproval
+	if approve {
+		row, err = svc.Store().ApproveTarget(ctx, task.ID, host, "operator:cli", feedback)
+	} else {
+		row, err = svc.Store().DenyTarget(ctx, task.ID, host, "operator:cli", feedback)
+	}
+	if err != nil {
+		return err
+	}
+	action := "approved"
+	if !approve {
+		action = "denied"
+	}
+	fmt.Printf("Target %s: %s (task=%s, decided_by=%s). Scope/RoE enforcement is unchanged; approving a target never widens scope.\n",
+		action, row.Host, task.ID, row.DecidedBy)
+	return nil
+}
+
 func initWorkspaceCmds() {
-	rootCmd.AddCommand(taskCmd, findingCmd, assetCmd, reportCmd, statsCmd)
+	rootCmd.AddCommand(taskCmd, findingCmd, evidenceCmd, assetCmd, reportCmd, statsCmd, targetCmd)
 	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd, taskScopeCmd)
+	targetCmd.AddCommand(targetListCmd, targetApproveCmd, targetDenyCmd)
 	findingCmd.AddCommand(findingListCmd)
+	evidenceCmd.AddCommand(evidenceVerifyCmd)
 	assetCmd.AddCommand(assetListCmd)
 	reportCmd.AddCommand(reportGenerateCmd, reportBundleCmd, reportFindingsCSVCmd)
 
@@ -318,10 +501,18 @@ func initWorkspaceCmds() {
 	findingListCmd.Flags().StringVar(&wsStatus, "status", "", "filter by status")
 	findingListCmd.Flags().StringVar(&wsQuery, "query", "", "search title/target")
 	findingListCmd.Flags().IntVar(&wsLimit, "limit", 500, "max rows")
+	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceTask, "task", "", "task id (or issue key) owning the evidence")
+	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceID, "evidence", "", "evidence id (evd_...) to verify")
+	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceResult, "result", "", "operator result: verified|contradicted|partial|insufficient (required)")
+	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceNote, "note", "", "audit note / reason for the operator decision")
+	evidenceVerifyCmd.Flags().BoolVar(&wsEvidenceJSON, "json", false, "output the recorded verification and finding transitions as JSON")
 	assetListCmd.Flags().StringVar(&wsTask, "task", "", "filter by task id")
 	assetListCmd.Flags().StringVar(&wsQuery, "query", "", "search assets")
 	assetListCmd.Flags().IntVar(&wsLimit, "limit", 500, "max rows")
+	targetListCmd.Flags().StringVar(&wsTargetTask, "task", "", "task id or issue key (required)")
 	reportGenerateCmd.Flags().StringVar(&wsFormat, "format", "markdown", "markdown or html")
+	reportGenerateCmd.Flags().StringVar(&wsTemplate, "template", platform.ReportTemplateStandard,
+		"report template: "+strings.Join(platform.AllowedReportTemplates(), ", "))
 	reportGenerateCmd.Flags().StringVar(&wsOut, "out", "", "write to file instead of stdout")
 	reportBundleCmd.Flags().StringVar(&wsOut, "out", "", "output ZIP path")
 	reportFindingsCSVCmd.Flags().StringVar(&wsOut, "out", "", "output CSV path")

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -218,7 +219,25 @@ func (s *Store) WithWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) erro
 
 const taskSelectColumns = `id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
-		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns`
+		priority, session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json,
+		target_gate_enabled, created_at, updated_at, started_at, completed_at, auto_run, auto_turns`
+
+// normalizeProxyProfileList trims, deduplicates and sorts operator-supplied
+// proxy profile ids. Ordering is stable so task updates are idempotent.
+func normalizeProxyProfileList(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, item := range in {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // CreateTask inserts a task (assigned sequential PWN-N issue key) and its origin goal node.
 func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error) {
@@ -303,27 +322,33 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	position := maxPos + 1024
 
 	task := Task{
-		AutoRun:         in.AutoRun,
-		ID:              taskID,
-		IssueNumber:     issueNum,
-		IssueKey:        issueKey,
-		BoardStatus:     boardStatus,
-		ParentID:        parentID,
-		AssigneeRuntime: strings.TrimSpace(in.AssigneeRuntime),
-		Position:        position,
-		Name:            name,
-		Goal:            goal,
-		Description:     strings.TrimSpace(in.Description),
-		Scope:           normScope,
-		ScopePolicy:     policy,
-		Budget:          budget,
-		Status:          taskStatus,
-		Category:        strings.TrimSpace(in.Category),
-		Priority:        in.Priority,
-		SessionID:       "",
-		LLMProfileID:    strings.TrimSpace(in.LLMProfileID),
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		AutoRun:              in.AutoRun,
+		ID:                   taskID,
+		IssueNumber:          issueNum,
+		IssueKey:             issueKey,
+		BoardStatus:          boardStatus,
+		ParentID:             parentID,
+		AssigneeRuntime:      strings.TrimSpace(in.AssigneeRuntime),
+		Position:             position,
+		Name:                 name,
+		Goal:                 goal,
+		Description:          strings.TrimSpace(in.Description),
+		Scope:                normScope,
+		ScopePolicy:          policy,
+		Budget:               budget,
+		Status:               taskStatus,
+		Category:             strings.TrimSpace(in.Category),
+		Priority:             in.Priority,
+		SessionID:            "",
+		LLMProfileID:         strings.TrimSpace(in.LLMProfileID),
+		DefaultProxyProfile:  strings.TrimSpace(in.DefaultProxyProfile),
+		AllowedProxyProfiles: normalizeProxyProfileList(in.AllowedProxyProfiles),
+		TargetGateEnabled:    true,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}
+	if in.TargetGateEnabled != nil {
+		task.TargetGateEnabled = *in.TargetGateEnabled
 	}
 	if taskStatus == TaskRunning {
 		task.StartedAt = &now
@@ -332,15 +357,20 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 		task.CompletedAt = &now
 	}
 
+	allowedProxyJSON, err := json.Marshal(task.AllowedProxyProfiles)
+	if err != nil {
+		return Task{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
 		(id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		 name, goal, description, scope_json, scope_policy_json, budget_json, status, category, priority,
-		 session_id, llm_profile_id, auto_run, started_at, completed_at, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json, target_gate_enabled,
+		 auto_run, started_at, completed_at, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		task.ID, task.IssueNumber, task.IssueKey, task.BoardStatus, task.ParentID, task.AssigneeRuntime, task.Position,
 		task.Name, task.Goal, task.Description, scope, string(policyJSON), string(budgetJSON), task.Status, task.Category,
-		task.Priority, task.SessionID, task.LLMProfileID, boolInt(task.AutoRun),
-		msPtr(task.StartedAt), msPtr(task.CompletedAt), ms(now), ms(now)); err != nil {
+		task.Priority, task.SessionID, task.LLMProfileID, task.DefaultProxyProfile, string(allowedProxyJSON), boolInt(task.TargetGateEnabled),
+		boolInt(task.AutoRun), msPtr(task.StartedAt), msPtr(task.CompletedAt), ms(now), ms(now)); err != nil {
 		return Task{}, err
 	}
 	payload, _ := json.Marshal(map[string]any{"scope": task.Scope, "issueKey": task.IssueKey})
@@ -530,6 +560,23 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 		sets = append(sets, "llm_profile_id = ?")
 		args = append(args, strings.TrimSpace(*in.LLMProfileID))
 	}
+	if in.DefaultProxyProfile != nil {
+		sets = append(sets, "default_proxy_profile = ?")
+		args = append(args, strings.TrimSpace(*in.DefaultProxyProfile))
+	}
+	if in.AllowedProxyProfiles != nil {
+		rawList := normalizeProxyProfileList(*in.AllowedProxyProfiles)
+		allowedJSON, aerr := json.Marshal(rawList)
+		if aerr != nil {
+			return Task{}, aerr
+		}
+		sets = append(sets, "allowed_proxy_profiles_json = ?")
+		args = append(args, string(allowedJSON))
+	}
+	if in.TargetGateEnabled != nil {
+		sets = append(sets, "target_gate_enabled = ?")
+		args = append(args, boolInt(*in.TargetGateEnabled))
+	}
 	if in.AutoRun != nil {
 		sets = append(sets, "auto_run = ?")
 		args = append(args, boolInt(*in.AutoRun))
@@ -676,6 +723,8 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		`DELETE FROM sessions WHERE task_id = ?`,
 		`DELETE FROM listeners WHERE task_id = ?`,
 		`DELETE FROM relay_audit WHERE task_id = ?`,
+		`DELETE FROM target_approvals WHERE task_id = ?`,
+		`DELETE FROM worker_traces WHERE task_id = ?`,
 		`DELETE FROM runs WHERE task_id = ?`,
 	}
 	for _, stmt := range statements {
@@ -878,10 +927,12 @@ func (s *Store) fillTaskStatsBatch(ctx context.Context, tasks []Task) error {
 	}
 	byID := make(map[string]*Task, len(tasks))
 	ids := make([]any, 0, len(tasks))
+	taskIDs := make([]string, 0, len(tasks))
 	placeholders := make([]string, 0, len(tasks))
 	for i := range tasks {
 		byID[tasks[i].ID] = &tasks[i]
 		ids = append(ids, tasks[i].ID)
+		taskIDs = append(taskIDs, tasks[i].ID)
 		placeholders = append(placeholders, "?")
 	}
 	in := "(" + strings.Join(placeholders, ",") + ")"
@@ -906,39 +957,34 @@ func (s *Store) fillTaskStatsBatch(ctx context.Context, tasks []Task) error {
 		return err
 	}
 
-	findingRows, err := s.db.QueryContext(ctx,
-		`SELECT task_id, severity, COUNT(*) FROM findings WHERE task_id IN `+in+
-			` AND status NOT IN ('false_positive','duplicate') GROUP BY task_id, severity`, ids...)
+	// Finding counters are evidence-derived: only findings verified by a trusted
+	// deterministic_rule/operator authority count towards Findings/Critical/...
+	// Candidate findings are excluded so unverified model claims do not alarm on
+	// the board.
+	severityByTask, err := s.verifiedFindingSeverityCounts(ctx, taskIDs)
 	if err != nil {
 		return err
 	}
-	for findingRows.Next() {
-		var id, severity string
-		var n int
-		if err := findingRows.Scan(&id, &severity, &n); err != nil {
-			_ = findingRows.Close()
-			return err
-		}
-		t := byID[id]
+	for taskID, counts := range severityByTask {
+		t := byID[taskID]
 		if t == nil {
 			continue
 		}
-		t.Stats.Findings += n
-		switch severity {
-		case SeverityCritical:
-			t.Stats.Critical += n
-		case SeverityHigh:
-			t.Stats.High += n
-		case SeverityMedium:
-			t.Stats.Medium += n
-		case SeverityLow:
-			t.Stats.Low += n
-		default:
-			t.Stats.Info += n
+		for severity, n := range counts {
+			t.Stats.Findings += n
+			switch severity {
+			case SeverityCritical:
+				t.Stats.Critical += n
+			case SeverityHigh:
+				t.Stats.High += n
+			case SeverityMedium:
+				t.Stats.Medium += n
+			case SeverityLow:
+				t.Stats.Low += n
+			default:
+				t.Stats.Info += n
+			}
 		}
-	}
-	if err := findingRows.Close(); err != nil {
-		return err
 	}
 
 	commentRows, err := s.db.QueryContext(ctx,
@@ -1012,36 +1058,47 @@ func (s *Store) UpsertAsset(ctx context.Context, asset Asset) (Asset, error) {
 	if asset.Confidence <= 0 {
 		asset.Confidence = 1.0
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO assets
-		(id, task_id, type, value, root_domain, ip, port, protocol, service, version, banner, tls_json,
-		 url, title, status_code, tech_json, tags_json, confidence, source, source_evidence_id,
-		 runtime_id, via_runtime_id, first_seen_at, last_seen_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(task_id, type, value) DO UPDATE SET
-			root_domain = CASE WHEN excluded.root_domain != '' THEN excluded.root_domain ELSE assets.root_domain END,
-			ip = CASE WHEN excluded.ip != '' THEN excluded.ip ELSE assets.ip END,
-			port = CASE WHEN excluded.port != 0 THEN excluded.port ELSE assets.port END,
-			protocol = CASE WHEN excluded.protocol != '' THEN excluded.protocol ELSE assets.protocol END,
-			service = CASE WHEN excluded.service != '' THEN excluded.service ELSE assets.service END,
-			version = CASE WHEN excluded.version != '' THEN excluded.version ELSE assets.version END,
-			banner = CASE WHEN excluded.banner != '' THEN excluded.banner ELSE assets.banner END,
-			tls_json = CASE WHEN excluded.tls_json != '{}' AND excluded.tls_json != '' THEN excluded.tls_json ELSE assets.tls_json END,
-			url = CASE WHEN excluded.url != '' THEN excluded.url ELSE assets.url END,
-			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE assets.title END,
-			status_code = CASE WHEN excluded.status_code != 0 THEN excluded.status_code ELSE assets.status_code END,
-			tech_json = CASE WHEN excluded.tech_json != '[]' THEN excluded.tech_json ELSE assets.tech_json END,
-			tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE assets.tags_json END,
-			confidence = CASE WHEN excluded.confidence > assets.confidence THEN excluded.confidence ELSE assets.confidence END,
-			source = CASE WHEN excluded.source != '' THEN excluded.source ELSE assets.source END,
-			source_evidence_id = CASE WHEN excluded.source_evidence_id != '' THEN excluded.source_evidence_id ELSE assets.source_evidence_id END,
-			runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE assets.runtime_id END,
-			via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE assets.via_runtime_id END,
-			last_seen_at = excluded.last_seen_at`,
-		asset.ID, asset.TaskID, asset.Type, asset.Value, asset.RootDomain, asset.IP, asset.Port,
-		asset.Protocol, asset.Service, asset.Version, asset.Banner, asset.TLSJSON,
-		asset.URL, asset.Title, asset.StatusCode, tech, tags, asset.Confidence,
-		asset.Source, asset.SourceEvidenceID, asset.RuntimeID, asset.ViaRuntimeID,
-		ms(asset.FirstSeenAt), ms(now))
+	// Single discovery hook for the target approval gate (P1-B). It runs in the
+	// same write transaction as the asset insert, BEFORE the insert, so a host
+	// is only "already known" when another asset for it existed before. The
+	// hook only INSERT OR IGNOREs target_approvals rows; rediscovery/updates
+	// never change an operator's approve/deny decision.
+	err = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if herr := registerTargetForAsset(ctx, tx, asset); herr != nil {
+			return herr
+		}
+		_, xerr := tx.ExecContext(ctx, `INSERT INTO assets
+			(id, task_id, type, value, root_domain, ip, port, protocol, service, version, banner, tls_json,
+			 url, title, status_code, tech_json, tags_json, confidence, source, source_evidence_id,
+			 runtime_id, via_runtime_id, first_seen_at, last_seen_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(task_id, type, value) DO UPDATE SET
+				root_domain = CASE WHEN excluded.root_domain != '' THEN excluded.root_domain ELSE assets.root_domain END,
+				ip = CASE WHEN excluded.ip != '' THEN excluded.ip ELSE assets.ip END,
+				port = CASE WHEN excluded.port != 0 THEN excluded.port ELSE assets.port END,
+				protocol = CASE WHEN excluded.protocol != '' THEN excluded.protocol ELSE assets.protocol END,
+				service = CASE WHEN excluded.service != '' THEN excluded.service ELSE assets.service END,
+				version = CASE WHEN excluded.version != '' THEN excluded.version ELSE assets.version END,
+				banner = CASE WHEN excluded.banner != '' THEN excluded.banner ELSE assets.banner END,
+				tls_json = CASE WHEN excluded.tls_json != '{}' AND excluded.tls_json != '' THEN excluded.tls_json ELSE assets.tls_json END,
+				url = CASE WHEN excluded.url != '' THEN excluded.url ELSE assets.url END,
+				title = CASE WHEN excluded.title != '' THEN excluded.title ELSE assets.title END,
+				status_code = CASE WHEN excluded.status_code != 0 THEN excluded.status_code ELSE assets.status_code END,
+				tech_json = CASE WHEN excluded.tech_json != '[]' THEN excluded.tech_json ELSE assets.tech_json END,
+				tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE assets.tags_json END,
+				confidence = CASE WHEN excluded.confidence > assets.confidence THEN excluded.confidence ELSE assets.confidence END,
+				source = CASE WHEN excluded.source != '' THEN excluded.source ELSE assets.source END,
+				source_evidence_id = CASE WHEN excluded.source_evidence_id != '' THEN excluded.source_evidence_id ELSE assets.source_evidence_id END,
+				runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE assets.runtime_id END,
+				via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE assets.via_runtime_id END,
+				last_seen_at = excluded.last_seen_at`,
+			asset.ID, asset.TaskID, asset.Type, asset.Value, asset.RootDomain, asset.IP, asset.Port,
+			asset.Protocol, asset.Service, asset.Version, asset.Banner, asset.TLSJSON,
+			asset.URL, asset.Title, asset.StatusCode, tech, tags, asset.Confidence,
+			asset.Source, asset.SourceEvidenceID, asset.RuntimeID, asset.ViaRuntimeID,
+			ms(asset.FirstSeenAt), ms(now))
+		return xerr
+	})
 	if err != nil {
 		return Asset{}, err
 	}
@@ -1299,8 +1356,11 @@ func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, e
 	} else {
 		evidence.Category = EvidenceCategorySurfaceProof
 	}
+	// Fail safe: evidence is only TrustTarget when the caller explicitly proves
+	// it came from captured target traffic or a raw artifact. Model-authored or
+	// otherwise unclassified content defaults to untrusted.
 	if evidence.Trust == "" {
-		evidence.Trust = TrustTarget
+		evidence.Trust = TrustUntrusted
 	}
 	if evidence.RedactionState == "" {
 		evidence.RedactionState = "redacted"
@@ -1530,11 +1590,13 @@ func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO traffic
 		(id, task_id, method, url, host, path, status_code, request_headers, request_body,
-		 response_headers, response_body, duration_ms, source, runtime_id, via_runtime_id, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 response_headers, response_body, duration_ms, source, proxy_profile, identity_role,
+		 runtime_id, via_runtime_id, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		traffic.ID, traffic.TaskID, traffic.Method, traffic.URL, host, traffic.Path, traffic.StatusCode,
 		traffic.RequestHeaders, traffic.RequestBody, traffic.ResponseHeaders, traffic.ResponseBody,
-		traffic.DurationMS, traffic.Source, traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); err != nil {
+		traffic.DurationMS, traffic.Source, traffic.ProxyProfile, traffic.IdentityRole,
+		traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); err != nil {
 		return Traffic{}, err
 	}
 	traffic.Host = host
@@ -1550,7 +1612,7 @@ func (s *Store) ListTrafficAll(ctx context.Context, taskID string, limit int) ([
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		runtime_id, via_runtime_id, created_at
+		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE task_id = ? ORDER BY created_at ASC LIMIT ?`, strings.TrimSpace(taskID), limit)
 	if err != nil {
 		return nil, err
@@ -1591,7 +1653,7 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 	args = append(args, limit, clampOffset(filter.Offset))
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		runtime_id, via_runtime_id, created_at
+		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1612,7 +1674,7 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 func (s *Store) GetTraffic(ctx context.Context, id string) (Traffic, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		runtime_id, via_runtime_id, created_at
+		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE id = ?`, id)
 	t, err := scanTraffic(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1899,12 +1961,6 @@ func (s *Store) Dashboard(ctx context.Context) (DashboardStats, error) {
 		dest  *int
 	}{
 		{`SELECT COUNT(*) FROM assets`, &stats.Assets},
-		{`SELECT COUNT(*) FROM findings WHERE status NOT IN ('false_positive','duplicate')`, &stats.Findings},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'critical' AND status NOT IN ('false_positive','duplicate')`, &stats.Critical},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'high' AND status NOT IN ('false_positive','duplicate')`, &stats.High},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'medium' AND status NOT IN ('false_positive','duplicate')`, &stats.Medium},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'low' AND status NOT IN ('false_positive','duplicate')`, &stats.Low},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'info' AND status NOT IN ('false_positive','duplicate')`, &stats.Info},
 		{`SELECT COUNT(*) FROM evidence`, &stats.Evidence},
 		{`SELECT COUNT(*) FROM traffic`, &stats.Traffic},
 		{`SELECT COUNT(*) FROM approvals WHERE status = 'pending'`, &stats.Pending},
@@ -1912,6 +1968,27 @@ func (s *Store) Dashboard(ctx context.Context) (DashboardStats, error) {
 	for _, c := range counts {
 		if err := s.db.QueryRowContext(ctx, c.query).Scan(c.dest); err != nil {
 			return stats, err
+		}
+	}
+	// Findings counters use the read-time verification ledger: candidates,
+	// false positives and duplicates never count as verified findings.
+	severityTotals, err := s.allVerifiedFindingSeverityCounts(ctx)
+	if err != nil {
+		return stats, err
+	}
+	for severity, n := range severityTotals {
+		stats.Findings += n
+		switch severity {
+		case SeverityCritical:
+			stats.Critical += n
+		case SeverityHigh:
+			stats.High += n
+		case SeverityMedium:
+			stats.Medium += n
+		case SeverityLow:
+			stats.Low += n
+		default:
+			stats.Info += n
 		}
 	}
 
@@ -1946,15 +2023,16 @@ type scanner interface {
 
 func scanTask(sc scanner) (Task, error) {
 	var t Task
-	var scope, policyRaw, budgetRaw string
+	var scope, policyRaw, budgetRaw, allowedProxyRaw string
 	var created, updated, started, completed int64
-	var autoRun int
+	var autoRun, targetGate int
 	if err := sc.Scan(&t.ID, &t.IssueNumber, &t.IssueKey, &t.BoardStatus, &t.ParentID, &t.AssigneeRuntime, &t.Position,
 		&t.Name, &t.Goal, &t.Description, &scope, &policyRaw, &budgetRaw, &t.Status, &t.Category,
-		&t.Priority, &t.SessionID, &t.LLMProfileID, &created, &updated, &started, &completed,
+		&t.Priority, &t.SessionID, &t.LLMProfileID, &t.DefaultProxyProfile, &allowedProxyRaw, &targetGate, &created, &updated, &started, &completed,
 		&autoRun, &t.AutoTurns); err != nil {
 		return Task{}, err
 	}
+	t.TargetGateEnabled = targetGate != 0
 	if t.BoardStatus == "" {
 		t.BoardStatus = BoardStatusFromTaskStatus(t.Status, "")
 	}
@@ -1971,6 +2049,9 @@ func scanTask(sc scanner) (Task, error) {
 	}
 	if budgetRaw != "" && budgetRaw != "{}" {
 		_ = json.Unmarshal([]byte(budgetRaw), &t.Budget)
+	}
+	if allowedProxyRaw != "" && allowedProxyRaw != "[]" {
+		_ = json.Unmarshal([]byte(allowedProxyRaw), &t.AllowedProxyProfiles)
 	}
 	t.CreatedAt, t.UpdatedAt = fromMS(created), fromMS(updated)
 	t.StartedAt = fromMSPtr(started)
@@ -2061,7 +2142,7 @@ func scanTraffic(sc scanner) (Traffic, error) {
 	var created int64
 	if err := sc.Scan(&t.ID, &t.TaskID, &t.Method, &t.URL, &t.Host, &t.Path, &t.StatusCode,
 		&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody, &t.DurationMS,
-		&t.Source, &t.RuntimeID, &t.ViaRuntimeID, &created); err != nil {
+		&t.Source, &t.ProxyProfile, &t.IdentityRole, &t.RuntimeID, &t.ViaRuntimeID, &created); err != nil {
 		return Traffic{}, err
 	}
 	t.CreatedAt = fromMS(created)

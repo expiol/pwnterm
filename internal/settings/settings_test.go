@@ -215,3 +215,82 @@ func TestResolveInfersProviderFromEnvKeysAndEndpoint(t *testing.T) {
 		t.Fatalf("openai env inference = %+v", eff)
 	}
 }
+
+func TestProxyProfilesConfigRoundTripAndLegacyCompatibility(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PWNTERM_HOME", home)
+	// Write a legacy v3.1 config with no proxyProfiles key at all.
+	legacy := `{"version":2,"activeProfile":"","promptStyle":"auto","workflow":"attack","permissionMode":"default"}`
+	path := filepath.Join(home, "config.json")
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("legacy Load: %v", err)
+	}
+	if len(cfg.ProxyProfiles) != 0 {
+		t.Fatalf("legacy config should have no proxy profiles, got %v", cfg.ProxyProfiles)
+	}
+	if names := cfg.ProxyProfileNames(); len(names) != 0 {
+		t.Fatalf("ProxyProfileNames on legacy config = %v", names)
+	}
+
+	cfg.ProxyProfiles = map[string]ProxyProfile{
+		"default-cn": {URL: "socks5h://127.0.0.1:7897", Description: "clash"},
+		"burp":       {URL: "http://user:${PROXY_BURP_PASS}@127.0.0.1:8080", RemoteDNS: false, AllowedTasks: []string{"PWN-1"}},
+	}
+	if err := Save(cfg); err != nil {
+		t.Fatalf("Save with profiles: %v", err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("config.json mode = %o, want 600", st.Mode().Perm())
+	}
+	loaded, err := Load()
+	if err != nil {
+		t.Fatalf("Load with profiles: %v", err)
+	}
+	if names := loaded.ProxyProfileNames(); strings.Join(names, ",") != "burp,default-cn" {
+		t.Fatalf("ProxyProfileNames = %v", names)
+	}
+	if p := loaded.ProxyProfiles["burp"]; p.URL != "http://user:${PROXY_BURP_PASS}@127.0.0.1:8080" || p.RemoteDNS || len(p.AllowedTasks) != 1 {
+		t.Fatalf("loaded burp profile = %+v", p)
+	}
+}
+
+func TestProxyProfileEnvRefsAndResolution(t *testing.T) {
+	refs := ProxyProfileEnvRefs("http://u:${A}@h:1?x=${B}&y=${A}")
+	if strings.Join(refs, ",") != "A,B" {
+		t.Fatalf("refs = %v, want [A B]", refs)
+	}
+	t.Setenv("A", "pa:ss")
+	t.Setenv("B", "bbb")
+	resolved, refs, err := ResolveProxyProfileEnv("http://u:${A}@h:1/${B}", nil)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if resolved != "http://u:pa:ss@h:1/bbb" || strings.Join(refs, ",") != "A,B" {
+		t.Fatalf("resolved = %q refs=%v", resolved, refs)
+	}
+	t.Setenv("B", "")
+	if _, _, err := ResolveProxyProfileEnv("http://u:${A}@h:1/${B}", nil); err == nil || !strings.Contains(err.Error(), "B") {
+		t.Fatalf("missing env ref should be explicit error, got %v", err)
+	}
+}
+
+func TestValidateProxyProfileID(t *testing.T) {
+	for _, good := range []string{"burp", "us-exit", "profile_b", "a1"} {
+		if err := ValidateProxyProfileID(good); err != nil {
+			t.Errorf("ValidateProxyProfileID(%q) = %v, want nil", good, err)
+		}
+	}
+	for _, bad := range []string{"", "Burp", "has space", "user:pass@host", "a/b", "a.b", strings.Repeat("a", 65)} {
+		if err := ValidateProxyProfileID(bad); err == nil {
+			t.Errorf("ValidateProxyProfileID(%q) = nil, want error", bad)
+		}
+	}
+}

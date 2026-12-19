@@ -160,14 +160,30 @@ func (s *Store) CreateHypothesis(ctx context.Context, h Hypothesis) (Hypothesis,
 			cpJSON = string(raw)
 		}
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO hypotheses
-		(id, task_id, parent_id, domain, target_asset_id, target_value, title, rationale, status,
-		 priority, risk_level, attempts, max_turns, stagnant_turns, source_loc, conclusion,
-		 approval_id, checkpoint_json, finding_id, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		h.ID, h.TaskID, h.ParentID, h.Domain, h.TargetAssetID, h.TargetValue, h.Title, h.Rationale,
-		h.Status, h.Priority, h.RiskLevel, h.Attempts, h.MaxTurns, h.StagnantTurns, h.SourceLoc,
-		h.Conclusion, h.ApprovalID, cpJSON, h.FindingID, ms(now), ms(now))
+	// depends_on is validated and inserted atomically with the row: dedupe, no
+	// self, max 16, same-task existing deps, no dependency cycle. It is
+	// immutable afterwards (UpdateHypothesis never writes depends_on_json).
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if verr := validateHypothesisDependencies(ctx, tx, &h); verr != nil {
+			return verr
+		}
+		depsJSON, merr := json.Marshal(normalizeHypothesisDependencyList(h.DependsOn))
+		if merr != nil {
+			return merr
+		}
+		if string(depsJSON) == "null" {
+			depsJSON = []byte("[]")
+		}
+		_, xerr := tx.ExecContext(ctx, `INSERT INTO hypotheses
+			(id, task_id, parent_id, domain, target_asset_id, target_value, title, rationale, status,
+			 priority, risk_level, attempts, max_turns, stagnant_turns, source_loc, conclusion,
+			 approval_id, checkpoint_json, finding_id, depends_on_json, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			h.ID, h.TaskID, h.ParentID, h.Domain, h.TargetAssetID, h.TargetValue, h.Title, h.Rationale,
+			h.Status, h.Priority, h.RiskLevel, h.Attempts, h.MaxTurns, h.StagnantTurns, h.SourceLoc,
+			h.Conclusion, h.ApprovalID, cpJSON, h.FindingID, string(depsJSON), ms(now), ms(now))
+		return xerr
+	})
 	if err != nil {
 		return Hypothesis{}, err
 	}
@@ -178,7 +194,7 @@ func (s *Store) CreateHypothesis(ctx context.Context, h Hypothesis) (Hypothesis,
 func (s *Store) GetHypothesis(ctx context.Context, id string) (Hypothesis, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, parent_id, domain, target_asset_id, target_value,
 		title, rationale, status, priority, risk_level, attempts, max_turns, stagnant_turns,
-		source_loc, conclusion, approval_id, checkpoint_json, finding_id, created_at, updated_at
+		source_loc, conclusion, approval_id, checkpoint_json, finding_id, depends_on_json, created_at, updated_at
 		FROM hypotheses WHERE id = ?`, strings.TrimSpace(id))
 	h, err := scanHypothesis(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -199,7 +215,7 @@ func (s *Store) ListHypotheses(ctx context.Context, taskID, status string, limit
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, parent_id, domain, target_asset_id, target_value,
 		title, rationale, status, priority, risk_level, attempts, max_turns, stagnant_turns,
-		source_loc, conclusion, approval_id, checkpoint_json, finding_id, created_at, updated_at
+		source_loc, conclusion, approval_id, checkpoint_json, finding_id, depends_on_json, created_at, updated_at
 		FROM hypotheses WHERE `+strings.Join(clauses, " AND ")+` ORDER BY priority DESC, created_at ASC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -216,37 +232,63 @@ func (s *Store) ListHypotheses(ctx context.Context, taskID, status string, limit
 	return out, rows.Err()
 }
 
-// ClaimNextHypothesis atomically claims the highest-priority pending hypothesis
-// for a worker goroutine so parallel workers never execute the same branch.
+// ClaimNextHypothesis atomically claims the highest-priority READY pending
+// hypothesis for a worker goroutine so parallel workers never execute the same
+// branch. Claim is the only dispatch gate:
+//
+//   - hypotheses with unmet prerequisites are skipped (a dependency must be
+//     status=verified AND trusted-evidence-backed);
+//   - hypotheses whose target host is pending/denied by the target gate are
+//     skipped as well.
+//
+// The status transition is a conditional UPDATE (WHERE status='pending'), so
+// two concurrent claimers can never both take the same hypothesis.
 func (s *Store) ClaimNextHypothesis(ctx context.Context, taskID string) (Hypothesis, bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	taskID = strings.TrimSpace(taskID)
+	hyps, err := s.ListHypotheses(ctx, taskID, "all", 500)
 	if err != nil {
 		return Hypothesis{}, false, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var id string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM hypotheses
-		WHERE task_id = ? AND status = ?
-		ORDER BY priority DESC, created_at ASC LIMIT 1`,
-		strings.TrimSpace(taskID), HypothesisPending).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Hypothesis{}, false, nil
-	}
+	auth, err := s.loadHypothesisAuthority(ctx, taskID, hyps)
 	if err != nil {
 		return Hypothesis{}, false, err
 	}
-	now := ms(time.Now())
-	if _, err := tx.ExecContext(ctx, `UPDATE hypotheses
-		SET status = ?, attempts = attempts + 1, updated_at = ?
-		WHERE id = ?`, HypothesisRunning, now, id); err != nil {
-		return Hypothesis{}, false, err
+	byID := make(map[string]Hypothesis, len(hyps))
+	for _, h := range hyps {
+		byID[h.ID] = h
 	}
-	if err := tx.Commit(); err != nil {
-		return Hypothesis{}, false, err
+	for _, h := range hyps {
+		if !strings.EqualFold(h.Status, HypothesisPending) {
+			continue
+		}
+		if blockers, _ := dependencyBlockersFor(h, byID, auth.truths); len(blockers) > 0 {
+			continue
+		}
+		blocked, _, gerr := s.TargetGateBlocksHypothesis(ctx, taskID, h.TargetValue)
+		if gerr != nil {
+			return Hypothesis{}, false, gerr
+		}
+		if blocked {
+			continue
+		}
+		now := ms(time.Now())
+		res, uerr := s.db.ExecContext(ctx, `UPDATE hypotheses
+			SET status = ?, attempts = attempts + 1, updated_at = ?
+			WHERE id = ? AND status = ?`, HypothesisRunning, now, h.ID, HypothesisPending)
+		if uerr != nil {
+			return Hypothesis{}, false, uerr
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			// Lost a race to another claimer; try the next ready candidate.
+			continue
+		}
+		claimed, gerr := s.GetHypothesis(ctx, h.ID)
+		if gerr != nil {
+			return Hypothesis{}, false, gerr
+		}
+		return claimed, true, nil
 	}
-	h, err := s.GetHypothesis(ctx, id)
-	return h, err == nil, err
+	return Hypothesis{}, false, nil
 }
 
 // UpdateHypothesis updates mutable progress fields on a hypothesis node.
@@ -308,7 +350,7 @@ func (s *Store) ResolveHypothesisApproval(ctx context.Context, approvalID, decis
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, parent_id, domain, target_asset_id, target_value,
 		title, rationale, status, priority, risk_level, attempts, max_turns, stagnant_turns,
-		source_loc, conclusion, approval_id, checkpoint_json, finding_id, created_at, updated_at
+		source_loc, conclusion, approval_id, checkpoint_json, finding_id, depends_on_json, created_at, updated_at
 		FROM hypotheses WHERE approval_id = ? LIMIT 1`, app.ID)
 	hyp, herr := scanHypothesis(row)
 	if errors.Is(herr, sql.ErrNoRows) {
@@ -346,17 +388,18 @@ func (s *Store) ResolveHypothesisApproval(ctx context.Context, approvalID, decis
 
 func scanHypothesis(sc scanner) (Hypothesis, error) {
 	var h Hypothesis
-	var cpRaw string
+	var cpRaw, depsRaw string
 	var created, updated int64
 	if err := sc.Scan(&h.ID, &h.TaskID, &h.ParentID, &h.Domain, &h.TargetAssetID, &h.TargetValue,
 		&h.Title, &h.Rationale, &h.Status, &h.Priority, &h.RiskLevel, &h.Attempts, &h.MaxTurns,
-		&h.StagnantTurns, &h.SourceLoc, &h.Conclusion, &h.ApprovalID, &cpRaw, &h.FindingID,
+		&h.StagnantTurns, &h.SourceLoc, &h.Conclusion, &h.ApprovalID, &cpRaw, &h.FindingID, &depsRaw,
 		&created, &updated); err != nil {
 		return Hypothesis{}, err
 	}
 	if cpRaw != "" && cpRaw != "{}" {
 		_ = json.Unmarshal([]byte(cpRaw), &h.Checkpoint)
 	}
+	h.DependsOn = parseHypothesisDependencies(depsRaw)
 	h.CreatedAt, h.UpdatedAt = fromMS(created), fromMS(updated)
 	return h, nil
 }

@@ -166,11 +166,11 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if got := len(app.activeSessionTools()); got != 21 {
 		t.Fatalf("unbound active tools = %d, want 21", got)
 	}
-	if total := len(app.AgentTools()); total != 57 {
-		t.Fatalf("full registered tool count = %d, want 57", total)
+	if total := len(app.AgentTools()); total != 59 {
+		t.Fatalf("full registered tool count = %d, want 59 (includes run_oracle and search_worker_traces)", total)
 	}
 
-	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 57 workbench tools!
+	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 59 workbench tools!
 	cfgOut, err := app.ConfigureEngagement(app.ctx, tools.EngagementConfigRequest{
 		Goal:         "对 api.acme.test 做认证与越权测试",
 		IncludeScope: []string{"api.acme.test"},
@@ -182,16 +182,16 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if !strings.Contains(cfgOut, "api.acme.test") || !strings.Contains(cfgOut, "!api.acme.test/admin") || !strings.Contains(cfgOut, "!*/logout*") {
 		t.Fatalf("unexpected ConfigureEngagement summary:\n%s", cfgOut)
 	}
-	if got := len(app.activeSessionTools()); got != 57 {
-		t.Fatalf("bound attack active tools = %d, want 57", got)
+	if got := len(app.activeSessionTools()); got != 59 {
+		t.Fatalf("bound attack active tools = %d, want 59", got)
 	}
 	_, _, _ = app.handleSlash("/mode audit")
-	if got := len(app.activeSessionTools()); got != 37 {
-		t.Fatalf("bound audit active tools = %d, want 37", got)
+	if got := len(app.activeSessionTools()); got != 38 {
+		t.Fatalf("bound audit active tools = %d, want 38", got)
 	}
 	_, _, _ = app.handleSlash("/mode report")
-	if got := len(app.activeSessionTools()); got != 20 {
-		t.Fatalf("bound report active tools = %d, want 20", got)
+	if got := len(app.activeSessionTools()); got != 21 {
+		t.Fatalf("bound report active tools = %d, want 21", got)
 	}
 
 	// 3. Extract code blocks & URLs from assistant markdown -> test /copy (OSC 52) & /open

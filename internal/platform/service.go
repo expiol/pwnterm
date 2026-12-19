@@ -55,7 +55,12 @@ func (s *Service) PostTaskComment(ctx context.Context, c TaskComment) (TaskComme
 	return saved, nil
 }
 
-// NotifyFinding emits a finding event and posts a Multica-style milestone comment on the issue card.
+// NotifyFinding emits a finding event and posts a Multica-style milestone comment
+// on the issue card. Findings without server-verified supporting evidence are
+// announced as unverified candidates (milestone "finding_candidate") and never
+// as confirmed findings. Classification is always derived from the evidence
+// ledger: a legacy FindingConfirmed/open workflow status without a trusted
+// deterministic_rule/operator verification is still announced as a candidate.
 func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
 	taskName := finding.TaskID
 	issueKey := ""
@@ -67,9 +72,16 @@ func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
 	if issueKey != "" {
 		prefix = "[" + issueKey + "] "
 	}
-	title := fmt.Sprintf("%s发现 [%s] %s", prefix, finding.Severity, finding.Title)
+	truth, terr := s.store.EvaluateFindingVerification(ctx, finding)
+	verified := terr == nil && truth.Verified
+	title := fmt.Sprintf("%s候选发现（未验证） [%s] %s", prefix, finding.Severity, finding.Title)
+	text := strings.TrimSpace("未验证候选 (candidate) · " + finding.Target)
+	if verified {
+		title = fmt.Sprintf("%s发现 [%s] %s", prefix, finding.Severity, finding.Title)
+		text = finding.Target
+	}
 	s.emitNotify(NotifyEvent{
-		Kind: NotifyEventFinding, Title: title, Text: finding.Target, TaskID: finding.TaskID,
+		Kind: NotifyEventFinding, Title: title, Text: text, TaskID: finding.TaskID,
 		TaskName: taskName, Severity: finding.Severity, URL: finding.URL,
 	})
 	body := fmt.Sprintf("### [%s] %s\n- **Target**: `%s`\n", strings.ToUpper(finding.Severity), finding.Title, firstNonEmptyStr(finding.URL, finding.Target))
@@ -79,14 +91,29 @@ func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
 	if finding.Reproduction != "" {
 		body += "- **Proof**: " + truncateRunes(finding.Reproduction, 280)
 	}
+	milestone := "finding_confirmed"
+	metadata := map[string]any{"findingId": finding.ID, "severity": finding.Severity, "verification": VerificationCandidate}
+	if !verified {
+		milestone = "finding_candidate"
+		body += "- **验证状态**: 未验证候选 (candidate) — 未经确定性 oracle 或人工复核，仅列入报告附录，不是已确认漏洞。\n"
+		if terr == nil && strings.TrimSpace(truth.Reason) != "" {
+			body += "- **验证缺口**: " + truncateRunes(truth.Reason, 280) + "\n"
+		}
+		metadata["verification"] = VerificationCandidate
+	} else {
+		metadata["verification"] = VerificationVerified
+		if len(truth.VerifiedBy) > 0 {
+			metadata["verifiedBy"] = strings.Join(truth.VerifiedBy, ",")
+		}
+	}
 	_, _ = s.PostTaskComment(ctx, TaskComment{
 		TaskID:     finding.TaskID,
 		AuthorType: "agent",
 		AuthorName: "pwnterm",
 		Kind:       "milestone",
-		Milestone:  "finding_confirmed",
+		Milestone:  milestone,
 		Body:       body,
-		Metadata:   map[string]any{"findingId": finding.ID, "severity": finding.Severity},
+		Metadata:   metadata,
 	})
 }
 
@@ -163,8 +190,40 @@ func (s *Service) RecordActivity(ctx context.Context, activity Activity) (int64,
 	return seq, nil
 }
 
-// GenerateReport renders and persists a Markdown or HTML engagement report.
+// GenerateReport renders and persists a Markdown or HTML engagement report
+// using the default "standard" template. It is equivalent to
+// GenerateReportWithOptions(ctx, taskID, format, ReportOptions{}).
 func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Report, error) {
+	return s.GenerateReportWithOptions(ctx, taskID, format, ReportOptions{})
+}
+
+// GenerateReportWithOptions renders and persists a Markdown or HTML engagement
+// report with an optional template preset:
+//
+//   - standard (default): the historical detailed report;
+//   - executive: concise management view (scope, verified finding
+//     title/severity/CVSS with key impact/remediation, candidate count and
+//     limitations) that never includes raw request/response, reproduction
+//     steps, evidence bodies, traffic or identity secrets;
+//   - technical: the standard detailed report plus technical appendices for
+//     evidence inventory, verification ledger, coverage and attack-path
+//     evidence index.
+//
+// The persisted Report keeps the same schema and Report.Format; only Title and
+// Content reflect the selected template. Findings are split by evidence-derived
+// verification authority (see verification_truth.go): only verified findings
+// appear in the formal findings section; unverified candidates appear only in
+// the appendix and are never presented as confirmed. The persisted
+// Report.FindingCount counts only the formal verified findings (merged
+// duplicates and false positives excluded, and candidates excluded). Candidate
+// totals are exposed separately in the report body, in task comment metadata
+// (candidateFindingCount/totalFindingCount, reportTemplate) and in the evidence
+// bundle manifest.
+func (s *Service) GenerateReportWithOptions(ctx context.Context, taskID, format string, opts ReportOptions) (Report, error) {
+	template, err := NormalizeReportTemplate(opts.Template)
+	if err != nil {
+		return Report{}, err
+	}
 	task, err := s.store.GetTask(ctx, taskID)
 	if err != nil {
 		return Report{}, err
@@ -174,6 +233,10 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 		return Report{}, err
 	}
 	findings = FilterDuplicates(findings)
+	sections, err := s.store.SplitFindingsByVerification(ctx, taskID, findings)
+	if err != nil {
+		return Report{}, err
+	}
 	assets, err := s.store.ListAssets(ctx, taskID, "", 1000)
 	if err != nil {
 		return Report{}, err
@@ -182,22 +245,42 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 	if format != "html" {
 		format = "markdown"
 	}
-	title := task.Name + " — 渗透测试报告"
+	title := reportTitleForTemplate(task, template)
 	extras := s.loadReportExtras(ctx, taskID)
-	body := renderMarkdownV2(task, findings, assets, extras)
-	if format == "html" {
-		body = renderReportHTMLV2(task, findings, assets, extras)
+	var body string
+	switch template {
+	case ReportTemplateExecutive:
+		if format == "html" {
+			body = renderExecutiveHTML(task, sections, assets, extras)
+		} else {
+			body = renderExecutiveMarkdown(task, sections, assets, extras)
+		}
+	case ReportTemplateTechnical:
+		data := s.loadReportTemplateData(ctx, taskID)
+		if format == "html" {
+			body = renderTechnicalHTML(task, sections, assets, extras, data)
+		} else {
+			body = renderTechnicalMarkdown(task, sections, assets, extras, data)
+		}
+	default:
+		body = renderMarkdownV2(task, sections, assets, extras)
+		if format == "html" {
+			body = renderReportHTMLV2(task, sections, assets, extras)
+		}
 	}
+	verifiedCount, candidateCount := len(sections.Verified), len(sections.Candidates)
+	totalFindings := sections.Count()
 	report, err := s.store.AddReport(ctx, Report{
 		TaskID:       taskID,
 		Title:        title,
 		Format:       format,
 		Content:      body,
-		FindingCount: len(findings),
+		FindingCount: verifiedCount,
 	})
 	if err == nil {
 		s.emitNotify(NotifyEvent{
-			Kind: NotifyEventReport, Title: "报告已生成：" + task.Name, Text: title,
+			Kind: NotifyEventReport, Title: "报告已生成：" + task.Name,
+			Text:   fmt.Sprintf("%s — %d verified findings, %d unverified candidates", title, verifiedCount, candidateCount),
 			TaskID: taskID, TaskName: task.Name,
 		})
 		inRev := BoardInReview
@@ -210,8 +293,13 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 			AuthorName: "pwnterm",
 			Kind:       "deliverable",
 			Milestone:  "in_review",
-			Body:       fmt.Sprintf("### Report Ready for Review (%s)\nGenerated **%s** covering **%d** verified findings across **%d** discovered assets.", strings.ToUpper(format), title, len(findings), len(assets)),
-			Metadata:   map[string]any{"reportId": report.ID, "format": format, "findingCount": len(findings)},
+			Body: fmt.Sprintf("### Report Ready for Review (%s)\nGenerated **%s** covering **%d** verified finding(s) and **%d** unverified candidate(s) in the appendix across **%d** discovered asset(s).\n\nOnly verified findings (supporting evidence confirmed by a deterministic oracle or operator) are formal conclusions; candidates are not confirmed findings.",
+				strings.ToUpper(format), title, verifiedCount, candidateCount, len(assets)),
+			Metadata: map[string]any{
+				"reportId": report.ID, "format": format, "reportTemplate": template,
+				"findingCount": verifiedCount, "verifiedFindingCount": verifiedCount,
+				"candidateFindingCount": candidateCount, "totalFindingCount": totalFindings,
+			},
 		})
 	}
 	return report, err
@@ -532,7 +620,7 @@ func (s *Service) loadReportExtras(ctx context.Context, taskID string) reportExt
 	return extras
 }
 
-func renderMarkdownV2(task Task, findings []Finding, assets []Asset, extras reportExtras) string {
+func renderMarkdownV2(task Task, sections ReportFindings, assets []Asset, extras reportExtras) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", task.Name)
 	fmt.Fprintf(&b, "> 生成时间：%s · 任务 ID：`%s` · 状态：%s\n\n", time.Now().Format("2006-01-02 15:04"), task.ID, task.Status)
@@ -554,16 +642,26 @@ func renderMarkdownV2(task Task, findings []Finding, assets []Asset, extras repo
 		b.WriteString("\n")
 	}
 
-	bySeverity := map[string]int{}
-	for _, f := range findings {
-		bySeverity[f.Severity]++
-	}
 	b.WriteString("## 2. 风险概览\n\n")
-	b.WriteString("| 等级 | 数量 |\n| --- | --- |\n")
-	for _, sev := range severityOrder {
-		fmt.Fprintf(&b, "| %s | %d |\n", severityLabel[sev], bySeverity[sev])
+	b.WriteString("> 只有经服务端验证（确定性 oracle 或人工复核）的“已验证发现”属于正式漏洞结论；“未验证候选”仅列入附录，**不是已确认漏洞**。\n\n")
+	bySeverityVerified := map[string]int{}
+	bySeverityCandidate := map[string]int{}
+	for _, f := range sections.Verified {
+		bySeverityVerified[f.Severity]++
 	}
-	fmt.Fprintf(&b, "| **合计** | **%d** |\n\n", len(findings))
+	for _, f := range sections.Candidates {
+		bySeverityCandidate[f.Severity]++
+	}
+	b.WriteString("| 等级 | 已验证发现 | 未验证候选 | 合计 |\n| --- | --- | --- | --- |\n")
+	for _, sev := range severityOrder {
+		fmt.Fprintf(&b, "| %s | %d | %d | %d |\n", severityLabel[sev],
+			bySeverityVerified[sev], bySeverityCandidate[sev], bySeverityVerified[sev]+bySeverityCandidate[sev])
+	}
+	fmt.Fprintf(&b, "| **合计** | **%d** | **%d** | **%d** |\n\n",
+		len(sections.Verified), len(sections.Candidates), sections.Count())
+	if len(sections.FalsePositives) > 0 {
+		fmt.Fprintf(&b, "另有 %d 条已标记为误报（false_positive）的记录未计入发现清单。\n\n", len(sections.FalsePositives))
+	}
 
 	b.WriteString("## 3. 资产清单\n\n")
 	if len(assets) == 0 {
@@ -581,44 +679,83 @@ func renderMarkdownV2(task Task, findings []Finding, assets []Asset, extras repo
 		b.WriteString("\n")
 	}
 
-	b.WriteString("## 4. 漏洞详情\n\n")
-	if len(findings) == 0 {
-		b.WriteString("_本次评估未记录漏洞。_\n\n")
+	b.WriteString("## 4. 已验证漏洞详情 (Verified Findings)\n\n")
+	b.WriteString("> 本节只包含支持证据已被服务端验证（deterministic_rule 或 operator）的发现。未验证候选见附录 11。\n\n")
+	if len(sections.Verified) == 0 {
+		b.WriteString("_本次评估尚无经服务端验证的漏洞。_\n\n")
 	}
-	for i, f := range findings {
-		fmt.Fprintf(&b, "### 4.%d %s\n\n", i+1, f.Title)
-		fmt.Fprintf(&b, "- **等级**：%s（置信度 %.0f%%）\n", severityLabel[NormalizeSeverity(f.Severity)], f.Confidence*100)
-		fmt.Fprintf(&b, "- **状态**：%s\n", f.Status)
-		if f.Target != "" {
-			fmt.Fprintf(&b, "- **目标**：`%s`\n", f.Target)
-		}
-		if f.URL != "" {
-			fmt.Fprintf(&b, "- **URL**：%s\n", f.URL)
-		}
-		if f.CVE != "" {
-			fmt.Fprintf(&b, "- **CVE**：%s\n", f.CVE)
-		}
-		if f.CVSS > 0 {
-			fmt.Fprintf(&b, "- **CVSS**：%.1f\n", f.CVSS)
-		}
-		b.WriteString("\n")
-		writeSection(&b, "描述", f.Description)
-		writeSection(&b, "影响", f.Impact)
-		writeSection(&b, "复现步骤", f.Reproduction)
-		writeSection(&b, "修复建议", f.Remediation)
-		if f.Request != "" {
-			b.WriteString("**请求**\n\n```http\n" + strings.TrimSpace(f.Request) + "\n```\n\n")
-		}
-		if f.Response != "" {
-			body := f.Response
-			if len(body) > 4000 {
-				body = body[:4000] + "\n… (截断)"
-			}
-			b.WriteString("**响应**\n\n```http\n" + strings.TrimSpace(body) + "\n```\n\n")
-		}
+	for i, f := range sections.Verified {
+		writeMarkdownFinding(&b, fmt.Sprintf("4.%d", i+1), f, sections.Truths[f.ID], false)
 	}
 	writeMarkdownReportV2Sections(&b, extras)
+	writeMarkdownCandidateAppendix(&b, sections)
 	return b.String()
+}
+
+// writeMarkdownFinding renders one finding detail block. Candidate blocks are
+// explicitly marked unverified and never use confirmed wording.
+func writeMarkdownFinding(b *strings.Builder, number string, f Finding, truth FindingVerification, candidate bool) {
+	fmt.Fprintf(b, "### %s %s\n\n", number, f.Title)
+	fmt.Fprintf(b, "- **等级**：%s（置信度 %.0f%%）\n", severityLabel[NormalizeSeverity(f.Severity)], f.Confidence*100)
+	fmt.Fprintf(b, "- **工作流状态**：%s\n", f.Status)
+	if candidate {
+		b.WriteString("- **验证状态**：未验证候选（candidate）— 不是已确认漏洞，未进入正式发现段。\n")
+		if strings.TrimSpace(truth.Reason) != "" {
+			fmt.Fprintf(b, "- **验证缺口**：%s\n", truth.Reason)
+		}
+		if len(truth.SupportingEvidenceIDs) > 0 {
+			fmt.Fprintf(b, "- **关联证据**：%s（未通过可信验证）\n", strings.Join(truth.SupportingEvidenceIDs, ", "))
+		} else {
+			b.WriteString("- **关联证据**：无\n")
+		}
+	} else {
+		fmt.Fprintf(b, "- **验证状态**：verified（证据：%s；验证者：%s）\n",
+			strings.Join(truth.VerifiedEvidenceIDs, ", "), strings.Join(truth.VerifiedBy, ", "))
+	}
+	if f.Target != "" {
+		fmt.Fprintf(b, "- **目标**：`%s`\n", f.Target)
+	}
+	if f.URL != "" {
+		fmt.Fprintf(b, "- **URL**：%s\n", f.URL)
+	}
+	if f.CVE != "" {
+		fmt.Fprintf(b, "- **CVE**：%s\n", f.CVE)
+	}
+	if f.CVSS > 0 {
+		fmt.Fprintf(b, "- **CVSS**：%.1f\n", f.CVSS)
+	}
+	b.WriteString("\n")
+	if candidate {
+		b.WriteString("> 以下描述、PoC 与请求/响应为 finding 自述字段，服务端未验证；可能包含误报。\n\n")
+	}
+	writeSection(b, "描述", f.Description)
+	writeSection(b, "影响", f.Impact)
+	writeSection(b, "复现步骤", f.Reproduction)
+	writeSection(b, "修复建议", f.Remediation)
+	if f.Request != "" {
+		b.WriteString("**请求**\n\n```http\n" + strings.TrimSpace(f.Request) + "\n```\n\n")
+	}
+	if f.Response != "" {
+		body := f.Response
+		if len(body) > 4000 {
+			body = body[:4000] + "\n… (截断)"
+		}
+		b.WriteString("**响应**\n\n```http\n" + strings.TrimSpace(body) + "\n```\n\n")
+	}
+}
+
+// writeMarkdownCandidateAppendix renders unverified candidates in a clearly
+// separated appendix. Candidates are never presented as confirmed findings.
+func writeMarkdownCandidateAppendix(b *strings.Builder, sections ReportFindings) {
+	b.WriteString("## 11. 附录：未验证候选 (Unverified Candidates / Appendix)\n\n")
+	b.WriteString("> 以下记录**未通过服务端验证**（没有经 deterministic_rule 或 operator 验证过的支持证据），**不是已确认漏洞**，不得作为正式发现引用或计入验收结论。它们来自模型/工具声明或未经复核的证据，可能包含误报。\n\n")
+	if len(sections.Candidates) == 0 {
+		b.WriteString("_无未验证候选。_\n\n")
+		return
+	}
+	for i, f := range sections.Candidates {
+		writeMarkdownFinding(b, fmt.Sprintf("A.%d", i+1), f, sections.Truths[f.ID], true)
+	}
 }
 
 func criterionStatusLabel(status string) string {
@@ -719,12 +856,14 @@ func writeMarkdownReportV2Sections(b *strings.Builder, extras reportExtras) {
 
 	// 7. Directed attack paths.
 	b.WriteString("## 7. 有向攻击路径与证据缺口 (Gap)\n\n")
+	b.WriteString("> 模型整理，等级以证据为准（paths/steps are model-summarized; the evidence grade follows the evidence ledger, not the narrative）。\n\n")
+	b.WriteString("> 路径的 Evidence Grade / fullyVerified / 缺口在每次读取时按任务内证据及其可信验证动态计算；删除证据、反证或跨任务证据会立即降级。\n\n")
 	if len(extras.AttackPaths) == 0 {
 		b.WriteString("_未记录有向攻击路径。_\n\n")
 	} else {
 		for i, path := range extras.AttackPaths {
-			fmt.Fprintf(b, "### 7.%d 攻击路径（fullyVerified=%v · minConfidence=%.2f）\n\n",
-				i+1, path.FullyVerified, path.MinConfidence)
+			fmt.Fprintf(b, "### 7.%d 攻击路径（Evidence Grade: %s · fullyVerified=%v · minConfidence=%.2f）\n\n",
+				i+1, path.EvidenceGrade, path.FullyVerified, path.MinConfidence)
 			if strings.TrimSpace(path.UnverifiedGap) != "" {
 				fmt.Fprintf(b, "**未验证缺口 (Gap)**：%s\n\n", path.UnverifiedGap)
 			}

@@ -43,6 +43,16 @@ type EngagementConfigRequest struct {
 	Comment            string   `json:"comment,omitempty"`
 	Milestone          string   `json:"milestone,omitempty"`
 	ReportFormat       string   `json:"report_format"`
+	ReportTemplate     string   `json:"report_template,omitempty"`
+	// v3.2 task-level egress proxy binding. Changing these requires interactive
+	// operator confirmation (the model can request it but cannot widen its own
+	// egress authorization; --yes/AutoApprove/bypassPermissions cannot bypass).
+	DefaultProxyProfile  *string   `json:"default_proxy_profile,omitempty"`
+	AllowedProxyProfiles *[]string `json:"allowed_proxy_profiles,omitempty"`
+	// P1-B target approval gate switch. The gate defaults ON; disabling it
+	// requires interactive-only operator confirmation (--yes/bypass cannot).
+	// The agent can request it but cannot silently widen egress authorization.
+	TargetGateEnabled *bool `json:"target_gate_enabled,omitempty"`
 }
 
 // EngagementController binds and updates the active engagement task, egress
@@ -141,7 +151,7 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			"board_status": map[string]any{
 				"type":        "string",
 				"enum":        []string{"backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"},
-				"description": "Multica-aligned Kanban column for the issue (e.g. 'in_progress' when starting, 'blocked' when waiting on credentials/approval, 'in_review' when handing findings back for review, 'done' when closed).",
+				"description": "Kanban column for the issue: backlog, todo, in_progress, in_review, blocked, done, cancelled.",
 			},
 			"parent_task": map[string]any{
 				"type":        "string",
@@ -157,19 +167,37 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			},
 			"milestone": map[string]any{
 				"type":        "string",
-				"description": "Optional milestone tag for comment (e.g. 'surface_mapped', 'hypothesis_verified', 'finding_confirmed', 'blocker', 'in_review', 'completed').",
+				"description": "Optional milestone tag for comments, e.g. 'surface_mapped', 'in_review', 'completed'.",
 			},
 			"report_format": map[string]any{
 				"type":        "string",
 				"enum":        []string{"markdown", "html", "bundle"},
-				"description": "Report output format when action='report' ('markdown', 'html', or 'bundle' for full ZIP evidence package).",
+				"description": "Format for action='report': markdown, html, bundle.",
+			},
+			"report_template": map[string]any{
+				"type":        "string",
+				"enum":        []string{"standard", "executive", "technical"},
+				"description": "Report template for action='report': standard (default), executive, technical.",
+			},
+			"default_proxy_profile": map[string]any{
+				"type":        "string",
+				"description": "Task default egress proxy profile id (\"\" clears; operator confirmation; must exist).",
+			},
+			"allowed_proxy_profiles": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Proxy profile ids allowed for overrides ([] clears; default implicitly allowed; operator confirmation).",
+			},
+			"target_gate_enabled": map[string]any{
+				"type":        "boolean",
+				"description": "Target approval gate for new hosts (default true).",
 			},
 		},
 	}
 	base := NewBaseTool(
 		toolConfigureEngagement,
-		"Create, bind, or update the active security engagement task, network-layer Egress Scope Proxy (allowed targets + excluded paths/endpoints), workflow posture, or assessment report directly from the operator's natural-language instructions. "+
-			"Call this automatically whenever the operator names a target, defines off-limits paths (such as 'don't touch /admin'), switches tasks, or asks for a report — never ask the operator to type `/task` slash commands.",
+		"Create, bind, or update the active security engagement task, Egress Scope Proxy (allowed targets + exclusions), workflow posture, or assessment report from the operator's natural-language instructions. "+
+			"Call this automatically whenever the operator names a target, defines off-limits paths (e.g. 'don't touch /admin'), switches tasks, or asks for a report.",
 	)
 	base.inputSchema = convertSchema(schema)
 	base.isReadOnly = false
@@ -258,6 +286,12 @@ func NormalizeScopeEntries(include, exclude []string) (incClean, excClean, combi
 }
 
 func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req EngagementConfigRequest) (string, error) {
+	// P1-B: without the interactive host controller there is no way to obtain
+	// the required operator confirmation, so target gate mutations (especially
+	// disabling) are rejected outright rather than silently applied.
+	if req.TargetGateEnabled != nil {
+		return "", fmt.Errorf("target_gate_enabled requires interactive operator confirmation; it cannot be changed through the headless configure_engagement fallback (use `pwnterm target ...` or an interactive PwnTerm session)")
+	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	if action == "" {
 		action = "start_or_update"
@@ -302,7 +336,7 @@ func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req 
 		if format == "" {
 			format = "markdown"
 		}
-		rep, err := set.service.GenerateReport(ctx, taskID, format)
+		rep, err := set.service.GenerateReportWithOptions(ctx, taskID, format, platform.ReportOptions{Template: req.ReportTemplate})
 		if err != nil {
 			return "", err
 		}

@@ -945,6 +945,7 @@ var targetDataProducingTools = map[string]bool{
 	"http_request":          true,
 	"WebFetch":              true,
 	"traffic_replay_matrix": true,
+	"run_oracle":            true,
 	"traffic_search":        true,
 	"session_open":          true,
 	"session_send":          true,
@@ -1031,6 +1032,10 @@ var sensitiveHostTokens = []string{
 	"/.config/gcloud",
 	"/.pwnterm/config.json",
 	".pwnterm/config.json",
+	// v3.2: the whole PwnTerm home directory holds operator proxy-profile
+	// definitions (${ENV} refs) and other credentials; never only config.json.
+	"/.pwnterm/",
+	".pwnterm/",
 	"/.pi/agent/auth.json",
 	"/etc/shadow",
 	"/etc/sudoers",

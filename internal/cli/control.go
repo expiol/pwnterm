@@ -33,6 +33,30 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		}, nil
 	}
 
+	// v3.2 Proxy Profiles gate. Runs BEFORE the taint/RoE/default-policy paths
+	// and before any explicit-allow / --yes / bypassPermissions fast path:
+	//   - proxy_profile on an unsupported tool, browser non-open actions, or
+	//     combined with node/via is an explicit denial (never ignored);
+	//   - task default/allowlist mutations require interactive-only operator
+	//     confirmation (--yes cannot widen egress authorization);
+	//   - every effective profile route must be task-bound + allowed and is
+	//     denied while the global /proxy kill-switch is locked; accepted
+	//     routes are audited without secrets.
+	if proxyDecision, proxyErr := a.proxyPermissionPrecheck(ctx, toolName, input); proxyErr != nil {
+		return nil, proxyErr
+	} else if proxyDecision != nil {
+		return proxyDecision, nil
+	}
+
+	// P1-B target approval gate: disabling the gate via configure_engagement is
+	// operator-only. Runs before any taint/RoE/--yes/bypassPermissions fast
+	// path; the interactive-only [y/N] confirmation is never bypassed.
+	if targetDecision, targetErr := a.targetGatePermissionPrecheck(ctx, toolName, input); targetErr != nil {
+		return nil, targetErr
+	} else if targetDecision != nil {
+		return targetDecision, nil
+	}
+
 	// 2.0 Cross-Boundary Taint Guard (TRUST-03): once untrusted target data has
 	// entered the session, sensitive host credential paths (~/.ssh, ~/.aws,
 	// ~/.pwnterm/config.json, /etc/shadow) and host runtime/boundary mutations

@@ -119,14 +119,17 @@ var AsyncAgentAllowedTools = map[string]bool{
 	"list_identities":       true,
 	"traffic_search":        true,
 	"traffic_replay_matrix": true,
+	"run_oracle":            true,
 	"propose_hypothesis":    true,
 	"update_hypothesis":     true,
 	"list_hypotheses":       true,
-	"read_artifact_slice":   true,
-	"session_open":          true,
-	"session_exec":          true,
-	"session_list":          true,
-	"session_close":         true,
+	// P1b: read-only, task-scoped search over redacted worker tool-call summaries.
+	"search_worker_traces": true,
+	"read_artifact_slice":  true,
+	"session_open":         true,
+	"session_exec":         true,
+	"session_list":         true,
+	"session_close":        true,
 }
 
 // =============================================================================
@@ -330,6 +333,10 @@ func GetBashToolSchema() map[string]any {
 				"type":        "string",
 				"description": "Relay node ID or @name for outbound traffic.",
 			},
+			"proxy_profile": map[string]any{
+				"type":        "string",
+				"description": "Egress proxy profile id for this command (task allowlist; not with node/via).",
+			},
 		},
 		"required": []string{"command"},
 	}
@@ -474,12 +481,20 @@ func GetWebFetchToolSchema() map[string]any {
 				"type":        "string",
 				"description": "The URL to fetch (must be a fully-formed valid URL)",
 			},
+			"urls": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Optional batch of URLs to fetch (alternative to url).",
+			},
 			"prompt": map[string]any{
 				"type":        "string",
 				"description": "The prompt describing what information to extract from the page",
 			},
+			"proxy_profile": map[string]any{
+				"type":        "string",
+				"description": "Egress proxy profile id for these fetches (task allowlist).",
+			},
 		},
-		"required": []string{"url"},
 	}
 }
 

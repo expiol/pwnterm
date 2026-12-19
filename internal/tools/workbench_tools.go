@@ -47,6 +47,7 @@ func NewWorkbenchTools(set *platformToolset, sessions *runtime.SessionManager) [
 				"Search recorded HTTP traffic (from http_request and tools routed through the egress proxy) by host, URL/path query, or limit.", trafficSearchSchema()), set: set},
 			&trafficReplayMatrixTool{BaseTool: newPlatformBase(toolTrafficReplayMatrix,
 				"Replay a baseline HTTP request (by traffic_id or explicit method+url) across multiple registered identity roles (plus 'unauth') and compute a structural status/length/JSON-key comparison matrix to verify IDOR / broken access control.", trafficReplayMatrixSchema()), set: set},
+			newRunOracleTool(set),
 			&proposeHypothesisTool{BaseTool: newPlatformBase(toolProposeHypothesis,
 				"Propose a structured investigation hypothesis in the task's attack graph (supports domain routing and SAST->DAST source_loc handoff).", proposeHypothesisSchema()), set: set},
 			&updateHypothesisTool{BaseTool: newPlatformBase(toolUpdateHypothesis,
@@ -107,6 +108,7 @@ func trafficReplayMatrixSchema() map[string]any {
 			"roles":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "identity role_names to test (use 'unauth' for stripped credentials)"},
 			"timeout_seconds":  map[string]any{"type": "integer"},
 			"follow_redirects": map[string]any{"type": "boolean"},
+			"proxy_profile":    map[string]any{"type": "string", "description": "Optional operator-defined egress proxy profile id for the whole replay matrix (task allowlist applies)."},
 		},
 		"required": []string{"roles"},
 	}
@@ -123,6 +125,11 @@ func proposeHypothesisSchema() map[string]any {
 			"priority":     map[string]any{"type": "integer", "description": "1..100 (default 50)"},
 			"risk_level":   map[string]any{"type": "string", "enum": []string{"L0", "L1", "L2", "L3"}},
 			"source_loc":   map[string]any{"type": "string", "description": "optional white-box file:line anchor"},
+			"depends_on": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "optional same-task prerequisite hypothesis ids (max 16, no cycles). This branch is only dispatched after every prerequisite has status=verified AND trusted evidence (deterministic_rule/operator); immutable after creation.",
+			},
 		},
 		"required": []string{"title"},
 	}
@@ -322,6 +329,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		Roles           []string          `json:"roles"`
 		TimeoutSeconds  int               `json:"timeout_seconds"`
 		FollowRedirects bool              `json:"follow_redirects"`
+		ProxyProfile    string            `json:"proxy_profile,omitempty"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -333,6 +341,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 	if err != nil {
 		return nil, err
 	}
+	ctx = WithProxyTaskScope(ctx, taskID)
 	task, err := t.set.service.Store().GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -384,6 +393,10 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 	if ok, reason := platform.EvaluateScope(task.ScopePolicy, rawURL); !ok {
 		return nil, fmt.Errorf("target %q is outside the authorized scope (%s)", parsed.Host, reason)
 	}
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolTrafficReplayMatrix, in.ProxyProfile, taskID, false)
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
 
 	timeout := time.Duration(in.TimeoutSeconds) * time.Second
 	if timeout <= 0 || timeout > 60*time.Second {
@@ -395,6 +408,9 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				if haveProxyRoute {
+					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, rawURL, addr)
+				}
 				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
 					return conn, pErr
 				}
@@ -435,13 +451,10 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		for k, v := range baseHeaders {
 			hdrs[k] = v
 		}
-		if strings.EqualFold(role, "unauth") || strings.EqualFold(role, "anonymous") {
-			for k := range hdrs {
-				kl := strings.ToLower(k)
-				if kl == "authorization" || kl == "cookie" || strings.Contains(kl, "token") || strings.Contains(kl, "api-key") {
-					delete(hdrs, k)
-				}
-			}
+		if isUnauthRoleLabel(role) {
+			// The credential-stripped role must not forward any auth/session
+			// header, including custom ones such as X-Session-Id or X-Auth-User.
+			hdrs = stripUnauthHeaders(hdrs)
 		} else {
 			ident, ierr := t.set.service.Store().GetIdentityByRole(ctx, taskID, role)
 			if ierr != nil {
@@ -487,6 +500,8 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 			ResponseBody:    string(rawResp),
 			DurationMS:      elapsed,
 			Source:          "replay:" + role,
+			ProxyProfile:    proxyRoute.ProfileID,
+			IdentityRole:    replayIdentityRole(role),
 		})
 
 		outcomes = append(outcomes, replayOutcome{
@@ -535,6 +550,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		}},
 		SourceTool: "traffic_replay_matrix",
 		Host:       parsed.Host,
+		Trust:      platform.TrustTarget,
 	})
 	if aerr == nil {
 		fmt.Fprintf(&b, "\n[evidence recorded: %s · category=%s]", ev.ID, ev.Category)
@@ -637,6 +653,18 @@ func matrixTrafficIDs(outcomes []replayOutcome) []string {
 	return ids
 }
 
+// replayIdentityRole normalizes the role label recorded on a replayed traffic
+// row. Any casing of "unauth" and the "anonymous" aliases are normalized to the
+// canonical lowercase "unauth"; everything else is stored as supplied so it
+// can be matched against the registered identity role name.
+func replayIdentityRole(role string) string {
+	role = strings.TrimSpace(role)
+	if isUnauthRoleLabel(role) {
+		return platform.EndpointRoleUnauth
+	}
+	return role
+}
+
 func matrixSummary(outcomes []replayOutcome) string {
 	parts := make([]string, 0, len(outcomes))
 	for _, o := range outcomes {
@@ -665,14 +693,15 @@ type proposeHypothesisTool struct {
 
 func (t *proposeHypothesisTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
-		TaskID      string `json:"task_id"`
-		Title       string `json:"title"`
-		Domain      string `json:"domain"`
-		TargetValue string `json:"target_value"`
-		Rationale   string `json:"rationale"`
-		Priority    int    `json:"priority"`
-		RiskLevel   string `json:"risk_level"`
-		SourceLoc   string `json:"source_loc"`
+		TaskID      string   `json:"task_id"`
+		Title       string   `json:"title"`
+		Domain      string   `json:"domain"`
+		TargetValue string   `json:"target_value"`
+		Rationale   string   `json:"rationale"`
+		Priority    int      `json:"priority"`
+		RiskLevel   string   `json:"risk_level"`
+		SourceLoc   string   `json:"source_loc"`
+		DependsOn   []string `json:"depends_on"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -690,6 +719,7 @@ func (t *proposeHypothesisTool) Call(ctx context.Context, args json.RawMessage, 
 		Priority:    in.Priority,
 		RiskLevel:   in.RiskLevel,
 		SourceLoc:   in.SourceLoc,
+		DependsOn:   in.DependsOn,
 	})
 	if err != nil {
 		return nil, err
@@ -813,7 +843,7 @@ func (t *listHypothesesTool) Call(ctx context.Context, args json.RawMessage, too
 	if err != nil {
 		return nil, err
 	}
-	items, err := t.set.service.Store().ListHypotheses(ctx, taskID, in.Status, in.Limit)
+	items, err := t.set.service.Store().ListHypothesisViews(ctx, taskID, in.Status, in.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -830,8 +860,12 @@ func (t *listHypothesesTool) Call(ctx context.Context, args json.RawMessage, too
 		if h.Conclusion != "" {
 			extra += " -> " + h.Conclusion
 		}
-		fmt.Fprintf(&b, "- [%s] (%s/%s p=%d) %s @ %s (id=%s)%s\n",
-			h.Status, h.Domain, h.RiskLevel, h.Priority, h.Title, h.TargetValue, h.ID, extra)
+		fmt.Fprintf(&b, "- [%s] (%s/%s p=%d) %s @ %s (id=%s) depends_on=[%s] ready=%v evidence=%s%s\n",
+			h.Status, h.Domain, h.RiskLevel, h.Priority, h.Title, h.TargetValue, h.ID,
+			strings.Join(h.DependsOn, ","), h.Ready, h.EvidenceGrade, extra)
+		if len(h.Blockers) > 0 {
+			fmt.Fprintf(&b, "    blockers: %s\n", strings.Join(h.Blockers, "; "))
+		}
 	}
 	return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }

@@ -19,6 +19,10 @@ var sensitiveHeaders = map[string]bool{
 	"x-csrf-token":         true,
 	"x-xsrf-token":         true,
 	"x-amz-security-token": true,
+	"x-session-id":         true,
+	"session-id":           true,
+	"x-auth":               true,
+	"x-authentication":     true,
 }
 
 var cookieAttributes = map[string]bool{
@@ -127,36 +131,48 @@ func sensitiveQueryKey(key string) bool {
 	return false
 }
 
-// RedactURL masks sensitive query parameter values without reordering or
-// dropping other parameters.
+// RedactURL masks sensitive query parameter values and URL userinfo without
+// reordering or dropping other parameters.
 func RedactURL(raw string) string {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.RawQuery == "" {
+	if err != nil {
 		return raw
 	}
-	parts := strings.Split(parsed.RawQuery, "&")
 	changed := false
-	for i, part := range parts {
-		if part == "" {
-			continue
+	if parsed.User != nil {
+		// Credentials embedded in a URL (scheme://user:pass@host) must never be
+		// echoed back in reports, traces or evidence text.
+		if _, hasPass := parsed.User.Password(); hasPass {
+			parsed.User = url.UserPassword("redacted", "redacted")
+		} else {
+			parsed.User = url.User("redacted")
 		}
-		key, _, hasValue := strings.Cut(part, "=")
-		if !hasValue {
-			continue
+		changed = true
+	}
+	if parsed.RawQuery != "" {
+		parts := strings.Split(parsed.RawQuery, "&")
+		for i, part := range parts {
+			if part == "" {
+				continue
+			}
+			key, _, hasValue := strings.Cut(part, "=")
+			if !hasValue {
+				continue
+			}
+			decodedKey, err := url.QueryUnescape(key)
+			if err != nil {
+				decodedKey = key
+			}
+			if sensitiveQueryKey(decodedKey) {
+				parts[i] = key + "=REDACTED"
+				changed = true
+			}
 		}
-		decodedKey, err := url.QueryUnescape(key)
-		if err != nil {
-			decodedKey = key
-		}
-		if sensitiveQueryKey(decodedKey) {
-			parts[i] = key + "=REDACTED"
-			changed = true
-		}
+		parsed.RawQuery = strings.Join(parts, "&")
 	}
 	if !changed {
 		return raw
 	}
-	parsed.RawQuery = strings.Join(parts, "&")
 	return parsed.String()
 }
 

@@ -47,6 +47,9 @@ When the operator names a target, objective, exclusion, or budget in plain langu
   "autonomous_goal": "Confirm cross-tenant BOLA and stop when covered",
   "workflow": "attack",
   "board_status": "in_progress",
+  "default_proxy_profile": "default-cn",
+  "allowed_proxy_profiles": ["default-cn", "burp"],
+  "target_gate_enabled": true,
   "comment": "Engagement initialized; scope and exclusions confirmed with the operator.",
   "milestone": "surface_mapped"
 }
@@ -57,6 +60,8 @@ When the operator names a target, objective, exclusion, or budget in plain langu
 - `allowed_ports` (whitelist) and `clear_allowed_ports` (remove the whitelist), `max_rps` (per-host rate limit), `waf_error_ratio` (403/429/503 ratio that triggers WAF cooldown) and `allow_private_ips` (allow target domains resolving to RFC1918/loopback; enabling it on an existing scoped task prompts for confirmation) are enforced by the Egress Scope Proxy.
 - `max_total_turns`, `max_branch_turns`, `max_stagnant_turns`, `max_parallel_workers` and `max_cost_usd` / `max_cost_cny` set optional task budgets; `max_cost_cny` is the native DeepSeek currency cap and `max_cost_usd` remains the compatibility USD cap. `autonomous_goal` sets the persistent stop-hook objective (or `"clear"` to stop unattended continuation).
 - `workflow` accepts `attack` | `recon` | `audit` | `analysis` | `report`.
+- `default_proxy_profile` / `allowed_proxy_profiles` bind operator-defined named egress proxy profiles to the task (v3.2; ids configured under `proxyProfiles` in `~/.pwnterm/config.json`). The default profile is automatically authorized for its task; single-execution/session/run overrides may select only the default or an allowlisted id. Changing either field always requires explicit interactive operator confirmation — `--yes` / AutoApprove / bypassPermissions cannot widen the allowlist. Set `default_proxy_profile` to `""` and `allowed_proxy_profiles` to `[]` to clear. Only valid with `start_or_update`, `new` or `replace_scope`.
+- `target_gate_enabled` (default `true`) gates NEWLY DISCOVERED target hosts behind operator approval: a host that was already known or is explicitly enumerated as an exact host in the include scope is auto-approved, while a new subdomain matched only by a wildcard (`*.acme.com`) or path rule starts `pending` and is blocked at the egress gateway until approved. Approving a target never widens scope or RoE. Only the operator can decide (`pwnterm target list --task PWN-1`, `pwnterm target approve|deny PWN-1 <host>`, or `/targets`, `/target approve|deny`); there is no agent-callable approval tool. Disabling the gate via `target_gate_enabled=false` requires explicit interactive-only operator confirmation (`--yes`/bypass cannot); only valid with `start_or_update`, `new` or `replace_scope`. Known limit: the gate is host-level; a host with no target record (not discovered/registered) is governed by scope/RoE only.
 
 Use `replace_scope` to replace the whole include/exclude list instead of merging entries:
 
@@ -149,10 +154,10 @@ Post concise Markdown progress updates with `action="comment"`, or alongside `st
 
 ## 3. Generating Reports & Evidence Bundles
 
-Reports deliver asset coverage plus reproducible evidence chains. Generate them through `configure_engagement` with `action="report"` and `report_format` (`markdown` | `html` | `bundle`, default `markdown`):
+Reports deliver asset coverage plus reproducible evidence chains. Generate them through `configure_engagement` with `action="report"`, `report_format` (`markdown` | `html` | `bundle`, default `markdown`) and optional `report_template` (`standard` | `executive` | `technical`, default `standard`; markdown/html only):
 
 ```json
-{ "action": "report", "report_format": "markdown" }
+{ "action": "report", "report_format": "markdown", "report_template": "executive" }
 ```
 
 ```json
@@ -164,6 +169,7 @@ Reports deliver asset coverage plus reproducible evidence chains. Generate them 
 ```
 
 - **`markdown` / `html`** render the persisted report from the task overview, risk summary, asset inventory and finding details (description, impact, reproduction, request/response, remediation, CVE/CVSS when recorded). The report is stored in the workspace, a `report_generated` notification is emitted, the task moves to `in_review` if it was in `todo`/`in_progress`, and a deliverable comment with milestone `in_review` is posted.
+- **`report_template`** selects a preset when rendering `markdown`/`html`: `standard` (default) is the detailed report above; `executive` is a concise management view (scope, verified finding title/severity/CVSS, key impact/remediation, candidate count and limitations) that never renders raw requests/responses, reproduction steps, evidence bodies, traffic or identity secrets, and lists unverified candidates as a count only; `technical` is the standard report plus evidence-inventory, verification-ledger, coverage and attack-path evidence-index appendices. Unknown template names fail with a clear error naming the allowed values. `bundle` always embeds the standard report.
 - **`bundle`** exports the self-verifying ZIP evidence bundle to the working directory. It does not generate a stored report or move the board column.
 - Bundle export uses the active task (or binds `task_id` first when supplied).
 
@@ -173,19 +179,22 @@ Reports deliver asset coverage plus reproducible evidence chains. Generate them 
 
 - `report.md`, `report.html` — rendered engagement report.
 - `findings.csv`, `assets.csv` — spreadsheet-friendly CSVs (UTF-8 BOM).
-- `findings.json`, `assets.json`, `traffic.json`, `evidence.json`, `identities.json`, `hypotheses.json`, `activity.json`, `task.json` — machine-readable records.
+- `findings.json`, `assets.json`, `traffic.json`, `evidence.json`, `identities.json`, `hypotheses.json`, `activity.json`, `task.json` — machine-readable records. **`identities.json` is redacted for export**: every non-empty header value and `cookiesRaw` is replaced with `<redacted>` while header names, `roleName`, `kind`, `id`, `source` and timestamps are preserved; the live workspace database is unchanged and exported identities are not replayable. Secret-like `note`/`source` fragments and free text in activity/task/session/hypothesis/attempt/cleanup/detection entries are best-effort redacted.
 - `artifacts/index.json` and `artifacts/<sha256>.blob` — cold-stored raw artifact blobs (content-addressed).
-- `manifest.json` — `schemaVersion` (`pwnterm.evidence-bundle/1`), `generatedAt`, `taskId`, `taskName`, `files` (path, sizeBytes, SHA-256), `trafficCount`, `evidenceCount`, `artifactCount`, `warnings`, `captureNote`.
+- `manifest.json` — `schemaVersion` (`pwnterm.evidence-bundle/2`), `generatedAt`, `taskId`, `taskName`, `files` (path, sizeBytes, SHA-256), `trafficCount`, `evidenceCount`, `artifactCount`, `warnings`, `captureNote`, plus `identitiesRedacted` and a `redactionNote`.
 - `sha256sums.txt` — standard checksum manifest for the archive members.
+- `README.txt` — bundle layout and export-redaction policy (also listed in the manifest).
 
 HTTP traffic is redacted at capture time (sensitive headers and URL credentials are masked) before it is stored, so both Hub sync and the local bundle carry the same redacted request/response records. Traffic bodies are stored as captured; egress capture is bounded while forwarding is streamed in full, and capture-truncated bodies carry explicit `X-Pwnterm-Capture-Truncated` headers (noted in `manifest.json`).
 
+Export redaction is documented in the bundle `README.txt`/`manifest.json`: identities, credential-bearing traffic headers/URLs and best-effort credential-shaped free text are redacted, while finding request/response text, evidence content/blobs, traffic bodies and raw artifact blobs are preserved as captured proof and may still contain target secrets — review a bundle before external sharing.
+
 ### Where to Export
 
-- **Agent tool**: `configure_engagement` with `action="report"` and `report_format` `markdown` | `html` | `bundle`.
-- **Slash command**: `/report markdown`, `/report html`, `/report zip` (also `bundle` / `evidence`). Markdown/HTML write `<task-id>-report.md` or `.html`; ZIP writes the bundle to the working directory.
+- **Agent tool**: `configure_engagement` with `action="report"`, `report_format` `markdown` | `html` | `bundle`, and optional `report_template` `standard` | `executive` | `technical`.
+- **Slash command**: `/report markdown`, `/report html`, `/report zip` (also `bundle` / `evidence`), plus optional template: `/report markdown executive`, `/report html --template technical`. Markdown/HTML write `<task-id>-report.md` or `.html` (non-standard templates add `-<template>`); ZIP writes the bundle to the working directory.
 - **CLI**:
-  - `pwnterm report generate <task-id> [--format markdown|html] [--out <path>]`
+  - `pwnterm report generate <task-id> [--format markdown|html] [--template standard|executive|technical] [--out <path>]`
   - `pwnterm report bundle <task-id> [--out <path>]`
   - `pwnterm report findings-csv <task-id> [--out <path>]`
-- **Web workspace**: the issue drawer has a `.zip` download button that fetches `GET /api/v1/tasks/<issue-key-or-task-id>/report?format=bundle` from the authenticated workspace. `GET`/`POST /api/v1/tasks/<task>/report` with `format=markdown|html` returns the report JSON, and `format=bundle|zip` returns the ZIP archive.
+- **Web workspace**: the issue drawer has a `.zip` download button that fetches `GET /api/v1/tasks/<issue-key-or-task-id>/report?format=bundle` from the authenticated workspace. `GET`/`POST /api/v1/tasks/<task>/report` with `format=markdown|html` (and optional `template=standard|executive|technical`) returns the report JSON, and `format=bundle|zip` returns the ZIP archive.

@@ -291,6 +291,13 @@ const (
 )
 
 // AttackEdge is a typed, evidence-backed directed edge in the attack graph.
+//
+// The persisted graph_edges.verified flag is only a legacy record-time hint and
+// is NOT authoritative: QueryAttackPaths recomputes each hop's Verified state
+// at read time from the referenced evidence and its trusted verification
+// records (see verification_truth.go). A model-supplied verified=true or
+// verified=1 flag, or evidence that is missing/foreign/unverified/contradicted,
+// never makes a hop or path "fully verified".
 type AttackEdge struct {
 	ID         int64     `json:"id"`
 	TaskID     string    `json:"taskId"`
@@ -304,10 +311,15 @@ type AttackEdge struct {
 	CreatedAt  time.Time `json:"createdAt"`
 }
 
-// AttackPath represents one discovered multi-hop path with overall verification state.
+// AttackPath represents one discovered multi-hop path with overall verification
+// state. FullyVerified, EvidenceGrade and UnverifiedGap are derived at query
+// time from the task's current evidence/verification ledger, not from stored
+// flags. EvidenceGrade is "evidence_backed" when every hop is verified and
+// "possible" otherwise; FullyVerified is kept for compatibility.
 type AttackPath struct {
 	Hops          []AttackEdge `json:"hops"`
 	FullyVerified bool         `json:"fullyVerified"`
+	EvidenceGrade string       `json:"evidenceGrade"`
 	MinConfidence float64      `json:"minConfidence"`
 	UnverifiedGap string       `json:"unverifiedGap,omitempty"`
 }
@@ -323,7 +335,9 @@ func (s *Store) RecordAttackEdge(ctx context.Context, edge AttackEdge) (AttackEd
 	if edge.Confidence <= 0 {
 		edge.Confidence = 0.7
 	}
-	// An edge cannot claim Verified=true unless backed by an evidence_id!
+	// An edge cannot claim Verified=true unless backed by an evidence_id. This
+	// is only a record-time sanity check: QueryAttackPaths ignores the stored
+	// flag and derives verification from the evidence ledger at read time.
 	if edge.Verified && strings.TrimSpace(edge.EvidenceID) == "" {
 		edge.Verified = false
 	}
@@ -342,6 +356,14 @@ func (s *Store) RecordAttackEdge(ctx context.Context, edge AttackEdge) (AttackEd
 			edge.Confidence, boolInt(edge.Verified), ms(now))
 		return err
 	})
+	if err == nil && edge.ID == 0 {
+		// The insert uses ON CONFLICT, so LastInsertId is not reliable; resolve
+		// the natural-key row id so callers (and edge-level evidence links that
+		// reference target_id) get the persisted edge id.
+		_ = s.ReadDB().QueryRowContext(ctx, `SELECT id FROM graph_edges
+			WHERE task_id = ? AND src = ? AND dst = ? AND rel = ?`,
+			edge.TaskID, edge.Src, edge.Dst, edge.Rel).Scan(&edge.ID)
+	}
 	return edge, err
 }
 
@@ -384,6 +406,38 @@ func (s *Store) QueryAttackPaths(ctx context.Context, taskID, startNode, targetN
 	}
 	if len(edges) == 0 {
 		return nil, nil
+	}
+	// Dynamic evidence authority: ignore the static graph_edges.verified flag
+	// and recompute hop verification from the same-task evidence referenced by
+	// the hop plus its trusted verification records. This makes deletion,
+	// contradiction, or cross-task evidence immediately downgrade paths.
+	ledger, err := s.loadVerificationLedger(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	hopVerdicts := make(map[int64]EvidenceTruth, len(edges))
+	for i := range edges {
+		verdict := ledger.evidenceTruth(edges[i].EvidenceID)
+		// Edge-level contradiction links only carry authority when the
+		// contradicting evidence item is itself trusted-verified (for example an
+		// operator-confirmed negative control). Untrusted contradiction links are
+		// advisory and never downgrade a verified hop.
+		if verdict.Verified {
+			for _, contradictionID := range ledger.edgeContradictions[fmt.Sprintf("%d", edges[i].ID)] {
+				ct := ledger.evidenceTruth(contradictionID)
+				if !ct.Verified {
+					continue
+				}
+				verdict = EvidenceTruth{
+					EvidenceID: contradictionID, Exists: ct.Exists, Contradicted: true,
+					VerifiedBy: ct.VerifiedBy, LastResult: ct.LastResult,
+					Reason: fmt.Sprintf("edge contradicted by trusted-verified evidence %s", contradictionID),
+				}
+				break
+			}
+		}
+		edges[i].Verified = verdict.Verified
+		hopVerdicts[edges[i].ID] = verdict
 	}
 
 	adj := map[string][]AttackEdge{}
@@ -435,7 +489,7 @@ func (s *Store) QueryAttackPaths(ctx context.Context, taskID, startNode, targetN
 
 		nextEdges := adj[cur.node]
 		if len(cur.hops) > 0 && ((targetNode != "" && cur.node == targetNode) || (targetNode == "" && len(nextEdges) == 0)) {
-			results = append(results, summarizeAttackPath(cur.hops))
+			results = append(results, summarizeAttackPath(cur.hops, hopVerdicts))
 			if targetNode != "" && cur.node == targetNode {
 				continue
 			}
@@ -465,7 +519,7 @@ func (s *Store) QueryAttackPaths(ctx context.Context, taskID, startNode, targetN
 	return results, nil
 }
 
-func summarizeAttackPath(hops []AttackEdge) AttackPath {
+func summarizeAttackPath(hops []AttackEdge, verdicts map[int64]EvidenceTruth) AttackPath {
 	p := AttackPath{
 		Hops:          hops,
 		FullyVerified: len(hops) > 0,
@@ -478,9 +532,18 @@ func summarizeAttackPath(hops []AttackEdge) AttackPath {
 		if !h.Verified {
 			p.FullyVerified = false
 			if p.UnverifiedGap == "" {
-				p.UnverifiedGap = fmt.Sprintf("%s -[%s]-> %s (unverified)", h.Src, h.Rel, h.Dst)
+				reason := ""
+				if verdict, ok := verdicts[h.ID]; ok {
+					reason = strings.TrimSpace(verdict.Reason)
+				}
+				if reason != "" {
+					p.UnverifiedGap = fmt.Sprintf("%s -[%s]-> %s (unverified: %s)", h.Src, h.Rel, h.Dst, reason)
+				} else {
+					p.UnverifiedGap = fmt.Sprintf("%s -[%s]-> %s (unverified)", h.Src, h.Rel, h.Dst)
+				}
 			}
 		}
 	}
+	p.EvidenceGrade = evidenceGrade(p.FullyVerified)
 	return p
 }

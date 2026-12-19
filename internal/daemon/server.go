@@ -1038,6 +1038,14 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			hyps, _ := store.ListHypotheses(r.Context(), taskID, "all", 250)
 			apvs, _ := store.ListApprovals(r.Context(), taskID, "all", 100)
 			fnds, _ := store.ListFindings(r.Context(), platform.FindingFilter{TaskID: taskID, Limit: 200})
+			// Attach read-time verification truth so consumers can distinguish a
+			// formal verified finding from an appendix-only candidate without
+			// trusting the workflow status column.
+			verifiedFnds, verr := store.VerifyFindings(r.Context(), fnds)
+			if verr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": verr.Error()})
+				return
+			}
 			evds, _ := store.ListEvidence(r.Context(), taskID, "", 300)
 			arts, _ := store.ListArtifacts(r.Context(), taskID, 150)
 			reps, _ := store.ListReports(r.Context(), taskID, 50)
@@ -1055,22 +1063,23 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 				safeIdents = append(safeIdents, id)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
-				"task":       task,
-				"running":    s.cfg.Scheduler.IsRunning(taskID),
-				"situation":  board,
-				"comments":   cmts,
-				"subTasks":   subs,
-				"hypotheses": hyps,
-				"approvals":  apvs,
-				"findings":   fnds,
-				"evidence":   evds,
-				"artifacts":  arts,
-				"reports":    reps,
-				"assets":     asts,
-				"coverage":   cov,
-				"traffic":    trf,
-				"activities": acts,
-				"identities": safeIdents,
+				"task":                       task,
+				"running":                    s.cfg.Scheduler.IsRunning(taskID),
+				"situation":                  board,
+				"comments":                   cmts,
+				"subTasks":                   subs,
+				"hypotheses":                 hyps,
+				"approvals":                  apvs,
+				"findings":                   verifiedFnds,
+				"findingVerificationSummary": platform.SummarizeFindingVerifications(verifiedFnds),
+				"evidence":                   evds,
+				"artifacts":                  arts,
+				"reports":                    reps,
+				"assets":                     asts,
+				"coverage":                   cov,
+				"traffic":                    trf,
+				"activities":                 acts,
+				"identities":                 safeIdents,
 			})
 		case http.MethodPatch, http.MethodPut:
 			var upd platform.UpdateTaskInput
@@ -1177,14 +1186,24 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 
 	case "report":
 		format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+		template := strings.TrimSpace(r.URL.Query().Get("template"))
 		if r.Method == http.MethodPost {
 			var body struct {
-				Format string `json:"format"`
+				Format   string `json:"format"`
+				Template string `json:"template"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if body.Format != "" {
 				format = strings.ToLower(strings.TrimSpace(body.Format))
 			}
+			if body.Template != "" {
+				template = strings.TrimSpace(body.Template)
+			}
+		}
+		template, terr := platform.NormalizeReportTemplate(template)
+		if terr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": terr.Error()})
+			return
 		}
 		if format == "bundle" || format == "zip" {
 			name, data, berr := s.cfg.Platform.ExportBundle(r.Context(), taskID)
@@ -1203,9 +1222,21 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 		if format == "" {
 			format = "markdown"
 		}
-		rep, rerr := s.cfg.Platform.GenerateReport(r.Context(), taskID, format)
+		rep, rerr := s.cfg.Platform.GenerateReportWithOptions(r.Context(), taskID, format, platform.ReportOptions{Template: template})
 		if rerr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": rerr.Error()})
+			return
+		}
+		// Report.FindingCount is verified-only. Additive candidate/total counts
+		// keep the JSON response coherent without changing the stored Report
+		// schema or existing top-level fields.
+		if counts, cerr := store.FindingCounts(r.Context(), taskID); cerr == nil {
+			writeJSON(w, http.StatusOK, struct {
+				platform.Report
+				VerifiedFindingCount  int `json:"verifiedFindingCount"`
+				CandidateFindingCount int `json:"candidateFindingCount"`
+				TotalFindingCount     int `json:"totalFindingCount"`
+			}{rep, counts.Verified, counts.Candidates, counts.Total})
 			return
 		}
 		writeJSON(w, http.StatusOK, rep)
@@ -1334,12 +1365,18 @@ func (s *Server) handleFindings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	views, verr := store.VerifyFindings(r.Context(), items)
+	if verr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": verr.Error()})
+		return
+	}
 	evds, _ := store.ListEvidence(r.Context(), taskRef, "", 500)
 	arts, _ := store.ListArtifacts(r.Context(), taskRef, 200)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":     items,
-		"evidence":  evds,
-		"artifacts": arts,
+		"items":                      views,
+		"evidence":                   evds,
+		"artifacts":                  arts,
+		"findingVerificationSummary": platform.SummarizeFindingVerifications(views),
 	})
 }
 
