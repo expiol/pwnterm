@@ -94,6 +94,17 @@ func startProfileTestTarget(t *testing.T) (*httptest.Server, string, *atomic.Int
 
 func newTestBaseGateway(t *testing.T, policy platform.ScopePolicy, lookup func(context.Context, string) ([]net.IP, error)) *Gateway {
 	t.Helper()
+	if lookup == nil {
+		// The mock CONNECT proxies always tunnel to a local target; keep the
+		// guard's local resolution hermetic so these tests do not depend on an
+		// external resolver (CI has no `/etc/hosts`/DNS entry for `.test`).
+		lookup = func(ctx context.Context, host string) ([]net.IP, error) {
+			if host == "target.test" {
+				return []net.IP{net.ParseIP("127.0.0.1")}, nil
+			}
+			return net.DefaultResolver.LookupIP(ctx, "ip", host)
+		}
+	}
 	gw, err := New(context.Background(), Config{
 		Resolver: func(context.Context) (string, platform.ScopePolicy, bool, error) {
 			return "tsk_profile_test", policy, true, nil

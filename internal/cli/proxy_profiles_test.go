@@ -89,19 +89,26 @@ type cliProxyTarget struct {
 	srv  *httptest.Server
 	host string
 	hits *atomic.Int64
+	// deniedHits counts requests to the path the browser task-scope test uses
+	// as its forbidden navigation. Index-page favicon requests may arrive after
+	// the snapshot and must not be mistaken for a scope bypass.
+	deniedHits *atomic.Int64
 }
 
 func startCLIProxyTarget(t *testing.T) *cliProxyTarget {
 	t.Helper()
-	var hits atomic.Int64
+	var hits, deniedHits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		if r.URL.Path == "/browser-denied" {
+			deniedHits.Add(1)
+		}
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = io.WriteString(w, "TARGET_OK")
 	}))
 	t.Cleanup(srv.Close)
 	u, _ := url.Parse(srv.URL)
-	return &cliProxyTarget{srv: srv, host: u.Host, hits: &hits}
+	return &cliProxyTarget{srv: srv, host: u.Host, hits: &hits, deniedHits: &deniedHits}
 }
 
 // newProxyCLIApp initializes a real App with the given operator-defined proxy
@@ -1321,17 +1328,15 @@ func TestProxyProfileBrowserSessionUsesRunTaskScope(t *testing.T) {
 	if target.hits.Load() == 0 || proxyB.count() == 0 || proxyA.count() != 0 {
 		t.Fatalf("browser task B routing wrong: target=%d B=%d A=%d", target.hits.Load(), proxyB.count(), proxyA.count())
 	}
-	hitsAfterAllowed := target.hits.Load()
-
 	// A target in the active task A's broader scope but NOT in B's scope must be
-	// blocked by the per-session B-bound gateway.
-	// Navigation may "succeed" with the proxy's 403 error page; the target must
-	// still not have been reached.
+	// blocked by the per-session B-bound gateway. Navigation may "succeed" with
+	// the proxy's 403 error page; the forbidden path must never be reached.
+	// (Do not compare total hits: an index favicon request may arrive late.)
 	_, _ = callToolJSON(t, browser, context.Background(), map[string]any{
 		"action": "navigate", "session_id": sessionID, "url": "http://127.0.0.1:" + port + "/browser-denied",
 	})
-	if target.hits.Load() != hitsAfterAllowed {
-		t.Fatalf("browser session B-bound gateway applied active task A's broader scope: target hit (%d -> %d)", hitsAfterAllowed, target.hits.Load())
+	if n := target.deniedHits.Load(); n != 0 {
+		t.Fatalf("browser session B-bound gateway applied active task A's broader scope: forbidden path hit %d times", n)
 	}
 }
 
