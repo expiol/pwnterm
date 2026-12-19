@@ -274,6 +274,40 @@ type CostState struct {
 	EffectiveAt string
 }
 
+// checkpointBudgetSnapshot is the JSON payload stored in a safe-point
+// checkpoint's BudgetUsageJSON. Older checkpoints stored a bare Usage object;
+// decodeCheckpointBudget accepts both forms so resume remains compatible.
+type checkpointBudgetSnapshot struct {
+	Usage Usage     `json:"usage"`
+	Cost  CostState `json:"cost,omitempty"`
+}
+
+func encodeCheckpointBudget(usage Usage, cost CostState) string {
+	return string(mustMarshalJSON(checkpointBudgetSnapshot{Usage: usage, Cost: cost}))
+}
+
+func decodeCheckpointBudget(raw string) (Usage, CostState, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return Usage{}, CostState{}, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return Usage{}, CostState{}, false
+	}
+	if _, wrapped := fields["usage"]; wrapped {
+		var snap checkpointBudgetSnapshot
+		if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+			return Usage{}, CostState{}, false
+		}
+		return snap.Usage, snap.Cost, true
+	}
+	var legacy Usage
+	if err := json.Unmarshal([]byte(raw), &legacy); err != nil {
+		return Usage{}, CostState{}, false
+	}
+	return legacy, CostState{}, true
+}
+
 // SDKMessage represents a message sent to SDK consumers.
 type SDKMessage struct {
 	Type      string `json:"type"`
@@ -1991,6 +2025,7 @@ func (e *QueryEngine) saveSafePointCheckpoint(ctx context.Context, prefixHash st
 	e.mu.RLock()
 	seq := e.lastEventSeq
 	usage := e.totalUsage
+	cost := e.cost
 	e.mu.RUnlock()
 	if seq <= 0 {
 		return
@@ -2000,7 +2035,7 @@ func (e *QueryEngine) saveSafePointCheckpoint(ctx context.Context, prefixHash st
 		Seq:              seq,
 		SurfaceStartSeq:  1,
 		SummaryJSON:      string(mustMarshalJSON(map[string]any{"last_seq": seq})),
-		BudgetUsageJSON:  string(mustMarshalJSON(usage)),
+		BudgetUsageJSON:  encodeCheckpointBudget(usage, cost),
 		PromptPrefixHash: prefixHash,
 	})
 }
@@ -2167,7 +2202,15 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 	e.mutableMessages = surface
 	e.lastEventSeq = events[len(events)-1].Seq
 	if cp != nil && cp.BudgetUsageJSON != "" {
-		_ = json.Unmarshal([]byte(cp.BudgetUsageJSON), &e.totalUsage)
+		usage, cost, ok := decodeCheckpointBudget(cp.BudgetUsageJSON)
+		if ok {
+			e.totalUsage = usage
+			// Only restore the accumulator when the checkpoint carried one;
+			// legacy checkpoints fall back to aggregate-usage pricing.
+			if cost.Tracked {
+				e.cost = cost
+			}
+		}
 	}
 	e.startTime = time.Now()
 	e.apiDurationMs = 0

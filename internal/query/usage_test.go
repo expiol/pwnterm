@@ -162,6 +162,23 @@ func TestCostAccumulatorMixedProviderCurrency(t *testing.T) {
 	}
 }
 
+func TestCheckpointBudgetCostRoundTripAndLegacyDecode(t *testing.T) {
+	usage := Usage{InputTokens: 123, PromptTokens: 123, OutputTokens: 45, CacheReadInputTokens: 67}
+	cost := CostState{TotalUSD: 0.42, TotalCNY: 2.98, HasCNY: true, SawPeak: true, Tracked: true, SourceURL: "https://example.test/pricing", EffectiveAt: "2026-12-18"}
+	gotUsage, gotCost, ok := decodeCheckpointBudget(encodeCheckpointBudget(usage, cost))
+	if !ok || gotUsage != usage || !gotCost.Tracked || gotCost.TotalCNY != cost.TotalCNY || !gotCost.SawPeak || gotCost.SourceURL != cost.SourceURL {
+		t.Fatalf("round-trip usage=%+v cost=%+v ok=%v", gotUsage, gotCost, ok)
+	}
+	// Old checkpoints stored a bare Usage object and must stay readable.
+	legacyUsage, legacyCost, ok := decodeCheckpointBudget(string(mustMarshalJSON(usage)))
+	if !ok || legacyUsage != usage || legacyCost.Tracked {
+		t.Fatalf("legacy decode usage=%+v cost=%+v ok=%v", legacyUsage, legacyCost, ok)
+	}
+	if _, _, ok := decodeCheckpointBudget("{not-json"); ok {
+		t.Fatal("invalid checkpoint budget JSON unexpectedly decoded")
+	}
+}
+
 func TestCostBudgetCNYStopsBeforeNextModelCall(t *testing.T) {
 	limitCNY := 5.0
 	engine := NewQueryEngine(QueryEngineConfig{

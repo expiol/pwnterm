@@ -237,6 +237,9 @@ The TUI footer displays `¥` for CNY-only sessions and `$` for USD sessions.
 Task budgets can be set with `max_cost_cny` (native DeepSeek cap) and/or the
 compatibility `max_cost_usd`; the engine checks the accumulated CNY/USD totals
 before each model call and emits `cost_budget_reached` when either cap is hit.
+Safe-point checkpoints store both usage and the per-response cost accumulator
+(legacy bare-usage checkpoints still resume); this preserves peak/mixed-model
+cost totals across `pwnterm resume`.
 Chinese public holidays are not encoded in the price schedule: a weekday
 holiday is conservatively treated as peak. Unknown models still produce no
 fabricated cost. Static USD tables for non-DeepSeek providers remain
