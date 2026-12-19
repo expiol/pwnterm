@@ -15,10 +15,11 @@
 <a href="./README.zh-CN.md">简体中文</a> •
 <a href="https://pwnterm.sh/">Website</a> •
 <a href="https://pwnterm.sh/docs/">Docs</a> •
-<a href="https://pwnterm.sh/docs/#quickstart">Quick Start</a> •
-<a href="https://pwnterm.sh/docs/#verification">Oracles &amp; Proof</a> •
-<a href="https://pwnterm.sh/docs/#browser-fleet">Browser &amp; Fleet</a> •
-<a href="https://pwnterm.sh/docs/#plugins">Plugins &amp; Sandbox</a>
+<a href="https://pwnterm.sh/docs/install-and-first-task/">Quick Start</a> •
+<a href="https://pwnterm.sh/docs/verification-and-proof/">Oracles &amp; Proof</a> •
+<a href="https://pwnterm.sh/docs/browser-workbench/">Browser</a> •
+<a href="https://pwnterm.sh/docs/remote-and-fleet/">Fleet</a> •
+<a href="https://pwnterm.sh/docs/plugins-overview/">Plugins &amp; Sandbox</a>
 </p>
 
 <p align="center">
@@ -64,7 +65,7 @@ pwnterm
 
 Also available via Homebrew (`brew tap expiol/tap && brew install pwnterm`), npm (`npm install -g pwnterm`), or Go (`go install github.com/expiol/pwnterm/cmd/pwnterm@latest`).
 
-See the [Quick Start](https://pwnterm.sh/docs/#quickstart) and [Scope & Proxy Profiles](https://pwnterm.sh/docs/#egress) guides for setup details.
+See the [Install & First Engagement](https://pwnterm.sh/docs/install-and-first-task/) and [RoE, Target Gate & Proxy Profiles](https://pwnterm.sh/docs/egress-and-proxies/) guides for setup details.
 
 ## How to Use
 
@@ -103,17 +104,20 @@ pwnterm plugin pack ./my-plugin --key team
 pwnterm plugin use ./my-plugin.pwnterm-plugin --task PWN-1
 ```
 
-Inside the TUI, use `/plugin examples`, `/plugin demo <id>`, `/plugin use <id>`, or `/plugin doctor <id>`. Deep technical architecture for signing, per-task allowlists, MCP/C2 adapters, and OS kernel sandboxing lives in the [Plugin & Sandbox Documentation](https://pwnterm.sh/docs/#plugins).
+Inside the TUI, use `/plugin examples`, `/plugin demo <id>`, `/plugin use <id>`, or `/plugin doctor <id>`. Deep technical architecture for signing, per-task allowlists, MCP/C2 adapters, and OS kernel sandboxing lives in [Plugin Platform Overview](https://pwnterm.sh/docs/plugins-overview/), [Authoring & Packing Plugins](https://pwnterm.sh/docs/plugins-authoring/), and [OS Kernel Sandbox](https://pwnterm.sh/docs/os-sandbox/).
 
 ## Resources
 
 | Need | Link |
 | --- | --- |
-| Read the full technical documentation | [Documentation Portal (`pwnterm.sh/docs`)](https://pwnterm.sh/docs/) |
-| Configure scope, Target Gate, and proxy profiles | [Egress & Proxy Architecture](https://pwnterm.sh/docs/#egress) |
-| Understand candidate vs. oracle-verified findings | [Server Truth, Oracles & Proof Capsules](https://pwnterm.sh/docs/#verification) |
-| Drive Chrome or multi-machine jumpbox fleets | [Controlled Browser & Zero-Key Fleet](https://pwnterm.sh/docs/#browser-fleet) |
-| Build and sandbox plugins, MCP, or C2 bridges | [Plugin Platform & OS Sandbox](https://pwnterm.sh/docs/#plugins) |
+| Read the 18-chapter technical manual | [Documentation Portal (`pwnterm.sh/docs`)](https://pwnterm.sh/docs/) |
+| Understand the SQLite World Graph & compaction | [System Architecture & World Graph](https://pwnterm.sh/docs/architecture/) |
+| Configure RoE, Target Gate, and named proxy profiles | [RoE, Target Gate & Proxy Profiles](https://pwnterm.sh/docs/egress-and-proxies/) |
+| Understand candidate vs. oracle-verified findings | [Server Truth, Oracles & Proof Capsules](https://pwnterm.sh/docs/verification-and-proof/) |
+| Explore 11 bug-hunt playbooks & OpenAPI coverage | [Playbooks & Endpoint×Role Coverage](https://pwnterm.sh/docs/playbooks-and-coverage/) |
+| Drive controlled Chrome or zero-key jumpbox fleets | [Browser Workbench](https://pwnterm.sh/docs/browser-workbench/) · [/remote & Distributed Fleet](https://pwnterm.sh/docs/remote-and-fleet/) |
+| Build and sandbox plugins, MCP, or C2 bridges | [Plugin Authoring](https://pwnterm.sh/docs/plugins-authoring/) · [Seatbelt & bubblewrap Sandbox](https://pwnterm.sh/docs/os-sandbox/) |
+| Look up every file path, config key, CLI flag & 65 tools | [Appendix A: Paths & Config](https://pwnterm.sh/docs/reference-paths-and-config/) · [Appendix B: CLI & 65 Tools](https://pwnterm.sh/docs/reference-commands-and-tools/) |
 | Track releases and security advisories | [Changelog](./CHANGELOG.md) · [Security Policy](./SECURITY.md) |
 
 ## FAQ

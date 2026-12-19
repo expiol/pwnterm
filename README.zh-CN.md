@@ -15,10 +15,11 @@
 <a href="./README.md">English</a> •
 <a href="https://pwnterm.sh/zh/">官网</a> •
 <a href="https://pwnterm.sh/zh/docs/">技术文档</a> •
-<a href="https://pwnterm.sh/zh/docs/#quickstart">快速开始</a> •
-<a href="https://pwnterm.sh/zh/docs/#verification">真值验证与证据胶囊</a> •
-<a href="https://pwnterm.sh/zh/docs/#browser-fleet">受控浏览器与多机集群</a> •
-<a href="https://pwnterm.sh/zh/docs/#plugins">插件与系统沙箱</a>
+<a href="https://pwnterm.sh/zh/docs/install-and-first-task/">快速开始</a> •
+<a href="https://pwnterm.sh/zh/docs/verification-and-proof/">真值与证据胶囊</a> •
+<a href="https://pwnterm.sh/zh/docs/browser-workbench/">受控浏览器</a> •
+<a href="https://pwnterm.sh/zh/docs/remote-and-fleet/">多机集群</a> •
+<a href="https://pwnterm.sh/zh/docs/plugins-overview/">插件与系统沙箱</a>
 </p>
 
 <p align="center">
@@ -64,7 +65,7 @@ pwnterm
 
 也可通过 Homebrew（`brew tap expiol/tap && brew install pwnterm`）、npm（`npm install -g pwnterm`）或 Go（`go install github.com/expiol/pwnterm/cmd/pwnterm@latest`）安装。
 
-完整配置说明请查阅 [快速开始文档](https://pwnterm.sh/zh/docs/#quickstart) 与 [出口边界与代理架构](https://pwnterm.sh/zh/docs/#egress)。
+完整配置说明请查阅 [安装与第一场评估任务](https://pwnterm.sh/zh/docs/install-and-first-task/) 与 [授权规则 RoE、目标门禁与命名代理](https://pwnterm.sh/zh/docs/egress-and-proxies/)。
 
 ## 使用方式
 
@@ -103,17 +104,20 @@ pwnterm plugin pack ./my-plugin --key team
 pwnterm plugin use ./my-plugin.pwnterm-plugin --task PWN-1
 ```
 
-在交互终端内也可直接使用 `/plugin examples`、`/plugin demo <id>`、`/plugin use <id>`、`/plugin doctor <id>`。签名机制、任务级白名单、MCP/C2 协议与系统内核沙箱细节详见 [插件与系统沙箱文档](https://pwnterm.sh/zh/docs/#plugins)。
+在交互终端内也可直接使用 `/plugin examples`、`/plugin demo <id>`、`/plugin use <id>`、`/plugin doctor <id>`。签名机制、任务级白名单、MCP/C2 协议与系统内核沙箱细节详见 [插件平台总览](https://pwnterm.sh/zh/docs/plugins-overview/)、[开发与打包插件](https://pwnterm.sh/zh/docs/plugins-authoring/) 与 [OS 内核级沙箱](https://pwnterm.sh/zh/docs/os-sandbox/)。
 
 ## 文档与资源
 
 | 场景需求 | 直达链接 |
 | --- | --- |
-| 查阅完整架构与技术细节 | [PwnTerm 技术文档中心 (`pwnterm.sh/zh/docs`)](https://pwnterm.sh/zh/docs/) |
-| 配置授权范围、目标门禁与多代理路由 | [范围控制与命名代理配置](https://pwnterm.sh/zh/docs/#egress) |
-| 了解候选线索与验证器真值晋升机制 | [真值体系、在线验证器与证据胶囊](https://pwnterm.sh/zh/docs/#verification) |
-| 远程操控浏览器或跨跳板机群协同 | [受控浏览器与免密钥多机集群](https://pwnterm.sh/zh/docs/#browser-fleet) |
-| 开发签名插件、MCP 适配器或沙箱二进制 | [插件平台与 OS 内核沙箱](https://pwnterm.sh/zh/docs/#plugins) |
+| 查阅全部 18 篇架构与操作员手册 | [PwnTerm 技术文档中心 (`pwnterm.sh/zh/docs`)](https://pwnterm.sh/zh/docs/) |
+| 了解 SQLite 攻防世界图、扫描蒸馏与抗损压缩 | [系统总体架构与攻防世界图](https://pwnterm.sh/zh/docs/architecture/) |
+| 配置 RoE、目标门禁与任务级命名代理路由 | [RoE、目标门禁与命名代理配置](https://pwnterm.sh/zh/docs/egress-and-proxies/) |
+| 了解候选线索与在线验证器真值晋升机制 | [服务端真值、在线验证器与证据胶囊](https://pwnterm.sh/zh/docs/verification-and-proof/) |
+| 查看 11 套漏洞挖掘 Playbook 与接口覆盖率账本 | [11 套战术 Playbook 与覆盖率矩阵](https://pwnterm.sh/zh/docs/playbooks-and-coverage/) |
+| 远程操控受控浏览器或跨跳板机免密钥协同 | [受控浏览器工作台](https://pwnterm.sh/zh/docs/browser-workbench/) · [/remote 与分布式集群](https://pwnterm.sh/zh/docs/remote-and-fleet/) |
+| 开发签名插件、只读 MCP、C2 桥接或沙箱二进制 | [自定义插件开发规范](https://pwnterm.sh/zh/docs/plugins-authoring/) · [Seatbelt 与 bubblewrap 沙箱](https://pwnterm.sh/zh/docs/os-sandbox/) |
+| 查阅目录字典、配置项、24 个子命令与 65 个内置工具 | [附录 A：路径与配置规范](https://pwnterm.sh/zh/docs/reference-paths-and-config/) · [附录 B：命令与 65 个工具速查](https://pwnterm.sh/zh/docs/reference-commands-and-tools/) |
 | 查看版本演进与安全披露策略 | [更新日志 (CHANGELOG)](./CHANGELOG.md) · [安全策略 (SECURITY)](./SECURITY.md) |
 
 ## 常见问题
