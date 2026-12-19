@@ -70,6 +70,17 @@ jobs:
       - name: go vet
         run: go vet $GO_PACKAGES
 
+      - name: Install bubblewrap (OS sandbox E2E)
+        # The OS sandbox E2E (internal/sandbox + binary MCP/C2 plugin E2E) must
+        # actually run on Linux CI, not skip. Ubuntu 24.04 restricts
+        # unprivileged user namespaces by default, so lift that restriction
+        # for the runner (tests with CI=true fail rather than skip when no
+        # usable bwrap is available).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Build
         run: go build $GO_PACKAGES
 
@@ -82,6 +93,27 @@ jobs:
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -1
 
+  sandbox-macos:
+    name: OS Sandbox E2E (macOS Seatbelt)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.5"
+          cache: true
+
+      # Runs the real Seatbelt sandbox probes plus the operator-signed binary
+      # stdio-MCP and C2 adapter E2E. macos-latest always provides
+      # /usr/bin/sandbox-exec; the tests fail (not skip) on CI if unavailable.
+      - name: OS sandbox E2E (Seatbelt, binary MCP + C2 plugins)
+        run: |
+          go test ./internal/sandbox/... -count=1
+          go test ./internal/plugin/mcplauncher/... -count=1 -run 'TestSandboxedBinary|TestValidateSandboxedBinaryPolicy'
+          go test ./internal/plugin/c2broker/... -count=1 -run 'TestSandboxedBinary|TestC2PolicyAllowsSandboxedBinary'
+
   race:
     name: Race
     runs-on: ubuntu-latest
@@ -93,6 +125,17 @@ jobs:
         with:
           go-version: "1.26.5"
           cache: true
+      - name: Install bubblewrap (OS sandbox E2E)
+        # The OS sandbox E2E (internal/sandbox + binary MCP/C2 plugin E2E) must
+        # actually run on Linux CI, not skip. Ubuntu 24.04 restricts
+        # unprivileged user namespaces by default, so lift that restriction
+        # for the runner (tests with CI=true fail rather than skip when no
+        # usable bwrap is available).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Test (race)
         run: go test $GO_PACKAGES -count=1 -race
 

@@ -842,9 +842,11 @@ func (b *Broker) resolvePolicy(task platform.Task, requested, op string) (plugin
 	}
 }
 
-// checkC2Policy enforces the per-plugin gates: kind c2-adapter, v3.3 builtin
-// entrypoint only, known provider, and the requested operation explicitly
-// declared in c2.operations.
+// checkC2Policy enforces the per-plugin gates: kind c2-adapter, a v3.4
+// allowed launch mode (first-party builtin OR OS-sandboxed binary), known
+// provider, and the requested operation explicitly declared in
+// c2.operations. A sandboxed-binary policy must be complete: the raw binary
+// is only ever spawned through ProcessRunner -> policy.SandboxArgv.
 func checkC2Policy(pol plugin.LaunchPolicy, op string) error {
 	if pol.Kind != plugin.KindC2Adapter {
 		return fmt.Errorf("plugin %s is kind %q, not c2-adapter", pol.PluginID, pol.Kind)
@@ -852,8 +854,14 @@ func checkC2Policy(pol plugin.LaunchPolicy, op string) error {
 	if pol.C2 == nil {
 		return fmt.Errorf("plugin %s has no c2 declaration", pol.PluginID)
 	}
-	if pol.Mode != plugin.LaunchModeBuiltin {
-		return fmt.Errorf("plugin %s: c2-adapter launch mode %q is not supported in v3.3 (first-party builtin adapters only)", pol.PluginID, pol.Mode)
+	switch pol.Mode {
+	case plugin.LaunchModeBuiltin:
+	case plugin.LaunchModeSandboxedBinary:
+		if !pol.SandboxRequired || strings.TrimSpace(pol.BinaryPath) == "" || strings.TrimSpace(pol.PackageDir) == "" {
+			return fmt.Errorf("plugin %s: sandboxed binary c2-adapter policy is incomplete (sandboxRequired/binaryPath/packageDir are required)", pol.PluginID)
+		}
+	default:
+		return fmt.Errorf("plugin %s: c2-adapter launch mode %q is not supported in v3.4 (first-party builtin adapters and OS-sandboxed binaries only)", pol.PluginID, pol.Mode)
 	}
 	if op == "" || !containsString(pol.C2.Operations, op) {
 		return fmt.Errorf("plugin %s does not declare c2 operation %q in manifest c2.operations", pol.PluginID, op)
@@ -901,7 +909,17 @@ func (b *Broker) callAdapter(ctx context.Context, task platform.Task, pol plugin
 	// routed through the host egress gateway, so ANY locked or pinned egress
 	// policy blocks the call before a request frame is written. The message is
 	// explicit about the policy that blocked it.
-	if guard := b.currentEgressGuard(); guard != nil {
+	//
+	// A network-enabled OS-sandboxed binary adapter is subject to the same
+	// rule and additionally fails closed when no guard is configured at all:
+	// the OS sandbox only enforces network on/off (macOS: declared ports), it
+	// does not tunnel through the host proxy.
+	guard := b.currentEgressGuard()
+	if guard == nil && pol.Mode == plugin.LaunchModeSandboxedBinary && len(pol.Network) > 0 {
+		return c2protocol.Envelope{}, &CallError{Stage: "egress", Code: "egress_guard_blocked",
+			Message: "no host egress guard is configured; refusing network-enabled sandboxed C2 adapter " + pol.PluginID, Unknown: false}
+	}
+	if guard != nil {
 		if gerr := guard(ctx, task, providerOf(pol)); gerr != nil {
 			return c2protocol.Envelope{}, &CallError{Stage: "egress", Code: "egress_guard_blocked",
 				Message: redactAdapterText(gerr.Error()), Unknown: false}

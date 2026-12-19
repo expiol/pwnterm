@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/sandbox"
 )
 
 func testCtx() context.Context { return context.Background() }
@@ -511,38 +512,111 @@ func TestExecutableKindsRequireVerifiedSignature(t *testing.T) {
 		t.Fatalf("policy tools = %+v", policy.Tools)
 	}
 
-	// 4) Binary entrypoint signed by operator key: not official => rejected.
+	// 4) Binary entrypoint signed by an operator --pubkey trusted key is
+	// accepted since v3.4 (the official-only install gate is gone). Launch
+	// still requires the OS sandbox; a raw binary argv is never returned.
 	binEp := Entrypoint{Type: EntrypointBinary, Path: "adapter/config.json"}
 	bm := execManifest("bin-mcp", KindStdioMCP, binEp)
 	bdir, bdigest, bmanifest := stagePackage(t, bm, execFiles())
 	bsig := signManifest(t, bmanifest, priv)
-	if _, err := store.Install(testCtx(), InstallOptions{Source: bdir, SHA256: bdigest, Signature: bsig, TrustedKeys: []TrustedKey{trusted}}); !errors.Is(err, ErrOfficialSignatureRequired) {
-		t.Fatalf("operator-signed binary err = %v, want ErrOfficialSignatureRequired", err)
+	binRes, err := store.Install(testCtx(), InstallOptions{Source: bdir, SHA256: bdigest, Signature: bsig, TrustedKeys: []TrustedKey{trusted}})
+	if err != nil {
+		t.Fatalf("operator-signed binary install: %v", err)
+	}
+	if binRes.Entry.SignatureStatus != SignatureVerified || binRes.Entry.SignatureOfficial || binRes.Entry.SignerKeyID == "" {
+		t.Fatalf("operator-signed binary entry = %+v", binRes.Entry)
+	}
+	if _, err := store.SetEnabled("bin-mcp", true); err != nil {
+		t.Fatalf("enable operator binary: %v", err)
 	}
 
-	// 5) Binary entrypoint signed by an injected official key: installs, but
-	// launch fails closed until the OS sandbox lands.
+	// Sandbox unavailable => PrepareLaunch fails closed; no raw argv path.
+	restoreUnavailable := sandbox.ForcedUnavailableForTest("plugin store test: no backend")
+	unavailPolicy, uerr := store.PrepareLaunch("bin-mcp")
+	if !errors.Is(uerr, ErrThirdPartyExecRequiresSandbox) {
+		t.Fatalf("binary PrepareLaunch without sandbox err = %v, want ErrThirdPartyExecRequiresSandbox", uerr)
+	}
+	if unavailPolicy.Mode != LaunchModeSandboxedBinary || !unavailPolicy.SandboxRequired || unavailPolicy.BinaryPath == "" || unavailPolicy.SandboxKind != "" {
+		t.Fatalf("binary policy (no sandbox) = %+v", unavailPolicy)
+	}
+	if _, err := unavailPolicy.Argv(); !errors.Is(err, ErrThirdPartyExecRequiresSandbox) {
+		t.Fatalf("binary Argv err = %v, want ErrThirdPartyExecRequiresSandbox", err)
+	}
+	if _, err := unavailPolicy.SandboxArgv(t.TempDir()); err == nil {
+		t.Fatal("SandboxArgv succeeded with no usable OS sandbox")
+	}
+	restoreUnavailable()
+
+	info, sandboxErr := sandbox.Detect()
+	if sandboxErr != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("OS sandbox backend required on CI: %v", sandboxErr)
+		}
+		t.Logf("OS sandbox backend unavailable on this host; skipping available-path assertions: %v", sandboxErr)
+	} else {
+		policy, err = store.PrepareLaunch("bin-mcp")
+		if err != nil {
+			t.Fatalf("binary PrepareLaunch with sandbox: %v", err)
+		}
+		if policy.Mode != LaunchModeSandboxedBinary || !policy.SandboxRequired || policy.BinaryPath == "" || policy.PackageDir == "" || policy.SandboxKind != string(info.Backend) {
+			t.Fatalf("binary policy = %+v", policy)
+		}
+		if policy.Entrypoint.Path != "adapter/config.json" {
+			t.Fatalf("binary entrypoint = %+v", policy.Entrypoint)
+		}
+		if _, err := policy.Argv(); !errors.Is(err, ErrThirdPartyExecRequiresSandbox) {
+			t.Fatalf("binary Argv err = %v, want refusal of raw binary argv", err)
+		}
+		sandboxArgv, err := policy.SandboxArgv(t.TempDir())
+		if err != nil {
+			t.Fatalf("SandboxArgv: %v", err)
+		}
+		if len(sandboxArgv) < 3 || sandboxArgv[0] != info.Path || sandboxArgv[0] == policy.BinaryPath {
+			t.Fatalf("sandbox argv = %v", sandboxArgv)
+		}
+		wantTarget, terr := filepath.EvalSymlinks(policy.BinaryPath)
+		if terr != nil {
+			t.Fatalf("resolve BinaryPath: %v", terr)
+		}
+		foundTarget := false
+		for _, a := range sandboxArgv {
+			if a == wantTarget {
+				foundTarget = true
+			}
+		}
+		if !foundTarget {
+			t.Fatalf("sandbox argv does not contain the canonical binary %q: %v", wantTarget, sandboxArgv)
+		}
+		if report, verr := store.Verify("bin-mcp"); verr != nil || !report.OK || !report.SignatureOK {
+			t.Fatalf("operator binary verify: %+v err=%v", report, verr)
+		}
+	}
+
+	// 5) Binary entrypoint signed by an injected official key still installs;
+	// the official flag is only a trust label (the sandbox is still required).
 	prev := OfficialKeys
 	OfficialKeys = []TrustedKey{{Algorithm: "ed25519", KeyID: "TESTOFFICIALKEY", PublicKey: pub, Official: true}}
 	t.Cleanup(func() { OfficialKeys = prev })
-	if _, err := store.Install(testCtx(), InstallOptions{Source: bdir, SHA256: bdigest, Signature: bsig}); err != nil {
+	om := execManifest("bin-official-mcp", KindStdioMCP, binEp)
+	odir, odigest, omanifest := stagePackage(t, om, execFiles())
+	osig := signManifest(t, omanifest, priv)
+	ores, err := store.Install(testCtx(), InstallOptions{Source: odir, SHA256: odigest, Signature: osig})
+	if err != nil {
 		t.Fatalf("official-signed binary install: %v", err)
 	}
-	if _, err := store.SetEnabled("bin-mcp", true); err != nil {
+	if !ores.Entry.SignatureOfficial || ores.Entry.SignatureStatus != SignatureVerified {
+		t.Fatalf("official binary entry = %+v", ores.Entry)
+	}
+	if _, err := store.SetEnabled("bin-official-mcp", true); err != nil {
 		t.Fatalf("enable official binary: %v", err)
 	}
-	policy, err = store.PrepareLaunch("bin-mcp")
-	if !errors.Is(err, ErrThirdPartyExecRequiresSandbox) {
-		t.Fatalf("binary PrepareLaunch err = %v, want ErrThirdPartyExecRequiresSandbox", err)
-	}
-	if policy.Mode != LaunchModeOfficialBinary || !policy.SandboxRequired || policy.BinaryPath == "" {
-		t.Fatalf("binary policy = %+v", policy)
-	}
-	if _, err := policy.Argv(); !errors.Is(err, ErrThirdPartyExecRequiresSandbox) {
-		t.Fatalf("binary Argv err = %v", err)
-	}
-	if report, verr := store.Verify("bin-mcp"); verr != nil || !report.OK || !report.SignatureOK {
+	if report, verr := store.Verify("bin-official-mcp"); verr != nil || !report.OK || !report.SignatureOK {
 		t.Fatalf("official binary verify: %+v err=%v", report, verr)
+	}
+	if sandboxErr == nil {
+		if _, err := store.PrepareLaunch("bin-official-mcp"); err != nil {
+			t.Fatalf("official-signed binary PrepareLaunch with sandbox: %v", err)
+		}
 	}
 }
 
@@ -1325,5 +1399,47 @@ func TestPlaybookFilesWhitelistAndTaskRefResolution(t *testing.T) {
 	t.Setenv("PWNTERM_HOME", t.TempDir())
 	if skills, _ := PlaybookSkillsForTaskRef(task.IssueKey); len(skills) != 0 {
 		t.Fatalf("no-DB workspace returned playbooks: %+v", skills)
+	}
+}
+
+// TestOfficialLabelOnOperatorSignatureIsTamper proves the official flag is
+// still protected after dropping the official-only install gate: flipping
+// signatureOfficial=true on an operator-signed plugin's lock entry must fail
+// verification (the compiled-in official keys do not verify the signature).
+func TestOfficialLabelOnOperatorSignatureIsTamper(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	pub, priv, _ := GenerateSigningKey()
+	trusted := TrustedKeyFromEd25519(pub)
+
+	bm := execManifest("bin-label-mcp", KindStdioMCP, Entrypoint{Type: EntrypointBinary, Path: "adapter/config.json"})
+	dir, digest, manifestBytes := stagePackage(t, bm, execFiles())
+	sig := signManifest(t, manifestBytes, priv)
+	res, err := store.Install(testCtx(), InstallOptions{Source: dir, SHA256: digest, Signature: sig, TrustedKeys: []TrustedKey{trusted}})
+	if err != nil {
+		t.Fatalf("operator-signed binary install: %v", err)
+	}
+	if res.Entry.SignatureOfficial {
+		t.Fatalf("operator-signed binary unexpectedly recorded official=true: %+v", res.Entry)
+	}
+	if report, verr := store.Verify("bin-label-mcp"); verr != nil || !report.OK || !report.SignatureOK {
+		t.Fatalf("operator-signed binary verify: %+v err=%v", report, verr)
+	}
+
+	// Tamper: claim the operator signature was made by a compiled-in official key.
+	lock, err := store.LoadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := lock.Plugins["bin-label-mcp"]
+	e.SignatureOfficial = true
+	lock.Plugins["bin-label-mcp"] = e
+	raw, _ := json.MarshalIndent(lock, "", "  ")
+	if err := os.WriteFile(store.LockPath(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, verr := store.Verify("bin-label-mcp")
+	if verr == nil || report.OK || report.SignatureOK || !containsAny(report.Problems, "official") {
+		t.Fatalf("forged official label accepted: report=%+v err=%v", report, verr)
 	}
 }

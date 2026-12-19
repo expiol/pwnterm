@@ -42,11 +42,11 @@ type TrustedKey struct {
 
 // OfficialKeys is the compiled-in trust root for executable plugin signatures.
 //
-// v3.3 ships it EMPTY on purpose: there is no release signing key yet and no
-// OS sandbox, so binary entrypoints fail closed. A future release provisions
-// the official public key(s) here; Operator-supplied --pubkey trusts are
-// accepted for non-binary executable kinds (builtin stdio MCP / HTTP MCP / C2
-// adapters) but never satisfy the binary entrypoint requirement.
+// It ships EMPTY on purpose: there is no release signing key yet. Operator
+// supplied --pubkey trusts are accepted for every executable kind, including
+// entrypoint.type=binary, which only ever launches inside the OS sandbox. The
+// official flag remains a trust label recorded in the lockfile and displayed by
+// plugin list/show (and protected against lockfile tampering by Verify).
 var OfficialKeys []TrustedKey
 
 // SignatureVerifyOptions controls manifest signature verification.
@@ -341,7 +341,9 @@ func verifyMinisignSignature(manifest []byte, text string, keys []TrustedKey) (S
 func SignatureRequired(kind Kind) bool { return IsExecutableKind(kind) }
 
 // SignatureRequiredBinary reports whether the package ships a third-party
-// binary that must be signed by a compiled-in official key.
+// binary entrypoint. Since v3.4 such a binary is accepted with a verified
+// signature from any trusted key (compiled-in official OR operator --pubkey);
+// launch is always gated on the OS sandbox (see Store.PrepareLaunch).
 func SignatureRequiredBinary(m *Manifest) bool {
 	return m != nil && m.Kind != KindHTTPMCP && m.Entrypoint != nil && m.Entrypoint.Type == EntrypointBinary
 }

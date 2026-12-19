@@ -18,7 +18,7 @@ import (
 
 // Operator-only plugin registry CLI.
 //
-// Security model (v3.3):
+// Security model (v3.4):
 //   - there is NO --yes / --allow-unsigned flag on any plugin mutation;
 //   - SHA-256 is mandatory for every install; executable plugin kinds also
 //     require a verified detached manifest signature (official key or --pubkey);
@@ -52,8 +52,10 @@ task's allowedPlugins. There is no marketplace and no auto-upgrade.
 Four-layer gate: installed -> globally enabled -> task allowedPlugins AND plugin
 allowedTasks -> per-call policy. Content packs (playbook/report) may be unsigned
 with a mandatory SHA-256 pin. Executable kinds (stdio-mcp/http-mcp/c2-adapter)
-require a verified detached signature; binary entrypoints require a compiled-in
-official key and still fail closed until the OS sandbox lands (v3.4).`,
+require a verified detached signature (compiled-in official key or --pubkey).
+Binary entrypoints are accepted with either trust source and ONLY launch inside
+the OS sandbox (macOS Seatbelt /usr/bin/sandbox-exec or Linux bubblewrap); when
+no sandbox backend is usable they fail closed and are never run unsandboxed.`,
 	Args: cobra.NoArgs,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// Fail closed when invoked from an agent-spawned Bash/session child

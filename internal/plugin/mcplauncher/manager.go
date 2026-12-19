@@ -259,18 +259,23 @@ func (m *Manager) CircuitOpen(id string) bool {
 	return slot.circuitOpen
 }
 
-// validateLaunchPolicy fails closed on any launch mode outside the v3.3
+// validateLaunchPolicy fails closed on any launch mode outside the v3.4
 // read-only MCP policy. plugin.Store.PrepareLaunchForTask already blocks
-// binary entrypoints with ErrThirdPartyExecRequiresSandbox; this second gate
-// exists so a future policy regression cannot turn into a third-party exec or
-// a C2 adapter launched through the MCP surface.
+// binary entrypoints when no OS sandbox backend is usable
+// (ErrThirdPartyExecRequiresSandbox); this second gate exists so a future
+// policy regression cannot turn into a raw third-party exec or a C2 adapter
+// launched through the MCP surface.
 func validateLaunchPolicy(policy plugin.LaunchPolicy) error {
 	switch policy.Kind {
 	case plugin.KindStdioMCP:
-		if policy.Mode != plugin.LaunchModeBuiltin {
-			return fmt.Errorf("%w: stdio-mcp plugin %s resolved to launch mode %q; only first-party builtin adapters may launch in v3.3", ErrLaunchDenied, policy.PluginID, policy.Mode)
+		switch policy.Mode {
+		case plugin.LaunchModeBuiltin:
+			return validateBuiltinArgv(policy)
+		case plugin.LaunchModeSandboxedBinary:
+			return validateSandboxedBinaryPolicy(policy)
+		default:
+			return fmt.Errorf("%w: stdio-mcp plugin %s resolved to launch mode %q; only first-party builtin adapters and OS-sandboxed binaries may launch in v3.4", ErrLaunchDenied, policy.PluginID, policy.Mode)
 		}
-		return validateBuiltinArgv(policy)
 	case plugin.KindHTTPMCP:
 		if policy.Mode != plugin.LaunchModeHTTP {
 			return fmt.Errorf("%w: http-mcp plugin %s resolved to launch mode %q", ErrLaunchDenied, policy.PluginID, policy.Mode)
@@ -279,6 +284,42 @@ func validateLaunchPolicy(policy plugin.LaunchPolicy) error {
 	default:
 		return fmt.Errorf("%w: plugin %s kind %q is not a read-only MCP plugin", ErrLaunchDenied, policy.PluginID, policy.Kind)
 	}
+}
+
+// validateSandboxedBinaryPolicy is the second gate for entrypoint.type=binary
+// stdio MCP plugins. Store.PrepareLaunchForTask has already verified the
+// package and confirmed that an OS sandbox backend is usable. This check pins
+// the exact contract the connect path relies on and refuses any policy that
+// could be spawned raw:
+//
+//   - LaunchModeSandboxedBinary with SandboxRequired=true;
+//   - entrypoint.type=binary;
+//   - an absolute BinaryPath inside the verified PackageDir;
+//   - no BuiltinArgv (a binary policy must never carry a first-party argv).
+//
+// The raw binary argv is never used by this package: connectStdio always
+// builds it through policy.SandboxArgv(root), which calls sandbox.Wrap.
+func validateSandboxedBinaryPolicy(policy plugin.LaunchPolicy) error {
+	if !policy.SandboxRequired {
+		return fmt.Errorf("%w: sandboxed binary plugin %s does not require the OS sandbox", ErrLaunchDenied, policy.PluginID)
+	}
+	if policy.Entrypoint.Type != plugin.EntrypointBinary {
+		return fmt.Errorf("%w: sandboxed binary plugin %s has entrypoint type %q", ErrLaunchDenied, policy.PluginID, policy.Entrypoint.Type)
+	}
+	if policy.BinaryPath == "" || !filepath.IsAbs(policy.BinaryPath) {
+		return fmt.Errorf("%w: sandboxed binary plugin %s has no absolute binaryPath", ErrLaunchDenied, policy.PluginID)
+	}
+	if policy.PackageDir == "" || !filepath.IsAbs(policy.PackageDir) {
+		return fmt.Errorf("%w: sandboxed binary plugin %s has no absolute packageDir", ErrLaunchDenied, policy.PluginID)
+	}
+	if len(policy.BuiltinArgv) != 0 {
+		return fmt.Errorf("%w: sandboxed binary plugin %s must not carry a builtin argv", ErrLaunchDenied, policy.PluginID)
+	}
+	rel, err := filepath.Rel(policy.PackageDir, policy.BinaryPath)
+	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("%w: sandboxed binary plugin %s binaryPath escapes the package directory", ErrLaunchDenied, policy.PluginID)
+	}
+	return nil
 }
 
 // validateBuiltinArgv pins the exact first-party argv contract: the running
@@ -359,6 +400,17 @@ func (m *Manager) ensureSession(ctx context.Context, task platform.Task, id stri
 			return nil, gerr
 		}
 	}
+	// A network-enabled third-party binary adapter makes its own connections
+	// from the child process and cannot be routed through the host egress
+	// gateway. Like HTTP MCP, refuse it while the host egress kill-switch is
+	// locked / an upstream proxy is pinned / a proxy profile applies. A nil
+	// guard fails closed here as well.
+	if policy.Mode == plugin.LaunchModeSandboxedBinary && len(policy.Network) > 0 {
+		if gerr := m.checkBinaryNetworkEgress(ctx, task, policy); gerr != nil {
+			dropCached()
+			return nil, gerr
+		}
+	}
 	// A reinstall / new package version is an operator lifecycle change: give
 	// the plugin a fresh crash circuit.
 	if slot.archiveSHA != "" && slot.archiveSHA != policy.ArchiveSHA256 {
@@ -434,6 +486,7 @@ func sameLaunchPolicy(a, b plugin.LaunchPolicy) bool {
 		a.ManifestSHA256 == b.ManifestSHA256 && a.ArchiveSHA256 == b.ArchiveSHA256 &&
 		a.Signature.Status == b.Signature.Status && a.Signature.KeyID == b.Signature.KeyID &&
 		strings.Join(a.Network, ",") == strings.Join(b.Network, ",") &&
+		a.BinaryPath == b.BinaryPath && a.PackageDir == b.PackageDir && a.SandboxKind == b.SandboxKind &&
 		strings.Join(a.BuiltinArgv, "\x00") == strings.Join(b.BuiltinArgv, "\x00")
 }
 
@@ -579,6 +632,22 @@ func (m *Manager) checkTargetGate(ctx context.Context, task platform.Task, spec 
 		if gerr := m.opt.TargetGate(ctx, task, target); gerr != nil {
 			return fmt.Errorf("%w: %w", ErrTargetGateDenied, gerr)
 		}
+	}
+	return nil
+}
+
+// checkBinaryNetworkEgress enforces the host-injected egress policy guard for
+// a network-enabled OS-sandboxed binary stdio plugin. The OS sandbox only
+// enforces on/off (macOS: declared ports) network access; it is not a proxy
+// tunnel, so a locked kill-switch / pinned proxy profile must block the
+// launch. It is fail-closed: a nil guard refuses the launch as well.
+func (m *Manager) checkBinaryNetworkEgress(ctx context.Context, task platform.Task, policy plugin.LaunchPolicy) error {
+	if m.opt.EgressGuard == nil {
+		return fmt.Errorf("%w: no egress guard is configured; refusing network-enabled sandboxed plugin %s", ErrEgressBlocked, policy.PluginID)
+	}
+	endpoint := "plugin-binary:" + policy.PluginID + ":" + strings.Join(policy.Network, ",")
+	if gerr := m.opt.EgressGuard(ctx, task, endpoint); gerr != nil {
+		return fmt.Errorf("%w: %w", ErrEgressBlocked, gerr)
 	}
 	return nil
 }
@@ -852,6 +921,12 @@ func (m *Manager) connectStdio(ctx context.Context, policy plugin.LaunchPolicy) 
 	if err != nil {
 		return nil, fmt.Errorf("%w: create private adapter directory: %w", ErrAdapterStart, err)
 	}
+	// Use the canonical temp path for HOME/TMPDIR/cwd and for the OS sandbox
+	// spec: the sandbox mounts real paths (macOS /var -> /private/var); the
+	// same path must resolve inside and outside the sandbox.
+	if real, rerr := filepath.EvalSymlinks(root); rerr == nil {
+		root = real
+	}
 	cleanup := func() { _ = os.RemoveAll(root) }
 	homeDir := filepath.Join(root, "home")
 	tmpDir := filepath.Join(root, "tmp")
@@ -866,7 +941,18 @@ func (m *Manager) connectStdio(ctx context.Context, policy plugin.LaunchPolicy) 
 		cleanup()
 		return nil, err
 	}
-	tr, err := startStdioTransport(policy.BuiltinArgv, env, root, m.opt.MaxFrameBytes)
+	// First-party builtin adapters keep their exact argv contract. A
+	// third-party binary is ONLY ever spawned through the OS sandbox wrapper:
+	// policy.SandboxArgv calls sandbox.Wrap and fails closed on any error.
+	argv := policy.BuiltinArgv
+	if policy.Mode == plugin.LaunchModeSandboxedBinary {
+		argv, err = policy.SandboxArgv(root)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("%w: %w", ErrLaunchDenied, err)
+		}
+	}
+	tr, err := startStdioTransport(argv, env, root, m.opt.MaxFrameBytes)
 	if err != nil {
 		cleanup()
 		return nil, err

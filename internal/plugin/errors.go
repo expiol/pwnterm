@@ -22,15 +22,19 @@ var (
 	// ErrSignatureInvalid means a signature was supplied but did not verify
 	// against any trusted key.
 	ErrSignatureInvalid = errors.New("plugin signature is invalid")
-	// ErrOfficialSignatureRequired means a binary entrypoint was not signed by
-	// a compiled-in official PwnTerm key.
-	ErrOfficialSignatureRequired = errors.New("binary plugin entrypoints require a compiled-in official PwnTerm signing key")
-	// ErrThirdPartyExecRequiresSandbox is returned by launch preparation for
-	// every binary entrypoint in v3.3: OS sandboxing is deferred to v3.4, so
-	// third-party executables fail closed.
-	ErrThirdPartyExecRequiresSandbox = errors.New("third-party plugin executables require an OS sandbox, which is not available in v3.3; only builtin self-subcommand adapters may launch")
+	// ErrOfficialSignatureRequired is retained for source compatibility only.
+	// Since v3.4 a binary entrypoint may be signed by a compiled-in official
+	// key OR by an operator --pubkey trusted key, so this sentinel is no
+	// longer returned.
+	ErrOfficialSignatureRequired = errors.New("binary plugin entrypoints no longer require a compiled-in official PwnTerm signing key")
+	// ErrThirdPartyExecRequiresSandbox is returned by launch preparation for a
+	// binary entrypoint when no usable OS sandbox backend exists on this host
+	// (macOS Seatbelt / Linux bubblewrap), and by LaunchPolicy.Argv when a
+	// caller asks for the raw binary argv. Third-party executables are never
+	// launched unsandboxed.
+	ErrThirdPartyExecRequiresSandbox = errors.New("third-party plugin executables require an OS sandbox, but no usable OS sandbox backend is available on this host (macOS Seatbelt /usr/bin/sandbox-exec or Linux bubblewrap); refusing to launch unsandboxed")
 	// ErrUnsupportedEntrypoint means the manifest entrypoint cannot be launched
-	// under the v3.3 policy.
+	// under the v3.4 policy.
 	ErrUnsupportedEntrypoint = errors.New("unsupported plugin entrypoint")
 	// ErrHashMismatch means the operator-supplied SHA-256 did not match the
 	// downloaded archive or local directory digest.

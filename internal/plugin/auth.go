@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/sandbox"
 )
 
 // BuiltinAdapterCommand is the hidden PwnTerm subcommand that runs a builtin
@@ -43,9 +44,14 @@ const (
 	LaunchModeNone LaunchMode = "none"
 	// LaunchModeBuiltin runs os.Executable() with BuiltinAdapterCommand.
 	LaunchModeBuiltin LaunchMode = "builtin"
-	// LaunchModeOfficialBinary is an official-key-signed binary entrypoint.
-	// v3.3 still refuses to launch it until the OS sandbox lands.
-	LaunchModeOfficialBinary LaunchMode = "official-binary"
+	// LaunchModeSandboxedBinary is a package-shipped binary entrypoint. It is
+	// accepted when signed by a compiled-in official key OR an operator
+	// --pubkey trusted key, and is only ever launched through the OS sandbox
+	// (macOS Seatbelt / Linux bubblewrap).
+	LaunchModeSandboxedBinary LaunchMode = "sandboxed-binary"
+	// LaunchModeOfficialBinary is a deprecated alias for
+	// LaunchModeSandboxedBinary. The mode no longer implies an official key.
+	LaunchModeOfficialBinary = LaunchModeSandboxedBinary
 	// LaunchModeHTTP is a remote MCP endpoint (https or loopback http).
 	LaunchModeHTTP LaunchMode = "http"
 )
@@ -55,13 +61,15 @@ const (
 // PrepareLaunchForTask) and consume this struct instead of re-reading the
 // manifest/lockfile themselves.
 //
-// v3.3 policy:
+// v3.4 policy:
 //   - builtin: allowed; argv = [os.Executable(), "__plugin-adapter", id].
 //   - http: allowed; URL must be https or loopback http and its host:port must
 //     appear in Network (the MCP client must pin its dialer to this allowlist).
-//   - official-binary: ErrThirdPartyExecRequiresSandbox from PrepareLaunch
-//     (OS sandbox deferred to v3.4). ResolveLaunchPolicy still reports the
-//     policy so callers can detect it and fail closed explicitly.
+//   - sandboxed-binary: allowed when a usable OS sandbox backend exists;
+//     PrepareLaunch fails closed with ErrThirdPartyExecRequiresSandbox
+//     otherwise. Raw Argv() refuses to return the binary; callers must use
+//     SandboxArgv(privateDir)/LaunchArgv(privateDir), which wrap it with
+//     sandbox.Wrap (macOS seatbelt / Linux bubblewrap).
 type LaunchPolicy struct {
 	PluginID        string        `json:"pluginId"`
 	Version         string        `json:"version"`
@@ -81,18 +89,24 @@ type LaunchPolicy struct {
 	ManifestSHA256  string        `json:"manifestSha256"`
 	ArchiveSHA256   string        `json:"archiveSha256"`
 	SandboxRequired bool          `json:"sandboxRequired,omitempty"`
-	PackageDir      string        `json:"packageDir,omitempty"`
+	// SandboxKind names the OS sandbox backend that will wrap a sandboxed
+	// binary launch ("seatbelt" or "bubblewrap"); empty for non-binary modes
+	// and when no sandbox backend is available.
+	SandboxKind string `json:"sandboxKind,omitempty"`
+	PackageDir  string `json:"packageDir,omitempty"`
 }
 
 // ExecutesCode reports whether the policy launches local executable code
-// (builtin adapter or official binary).
+// (builtin adapter or sandboxed binary).
 func (p LaunchPolicy) ExecutesCode() bool {
-	return p.Mode == LaunchModeBuiltin || p.Mode == LaunchModeOfficialBinary
+	return p.Mode == LaunchModeBuiltin || p.Mode == LaunchModeSandboxedBinary
 }
 
-// Argv returns the exact argv to spawn for executable launch modes. It never
-// uses a shell. For official-binary it fails closed with
-// ErrThirdPartyExecRequiresSandbox in v3.3.
+// Argv returns the exact argv to spawn for the first-party builtin adapter.
+// It never uses a shell. For a sandboxed binary it deliberately fails closed
+// with ErrThirdPartyExecRequiresSandbox: the raw binary argv is never
+// returned, so callers cannot spawn a third-party executable without going
+// through SandboxArgv/LaunchArgv (which call sandbox.Wrap).
 func (p LaunchPolicy) Argv() ([]string, error) {
 	switch p.Mode {
 	case LaunchModeBuiltin:
@@ -100,8 +114,8 @@ func (p LaunchPolicy) Argv() ([]string, error) {
 			return BuiltinAdapterArgv(p.PluginID)
 		}
 		return append([]string(nil), p.BuiltinArgv...), nil
-	case LaunchModeOfficialBinary:
-		return nil, ErrThirdPartyExecRequiresSandbox
+	case LaunchModeSandboxedBinary:
+		return nil, fmt.Errorf("%w: binary plugin %s must be launched via SandboxArgv (raw argv is never returned)", ErrThirdPartyExecRequiresSandbox, p.PluginID)
 	default:
 		return nil, fmt.Errorf("%w: launch mode %q has no process argv", ErrUnsupportedEntrypoint, p.Mode)
 	}
@@ -148,10 +162,12 @@ func ResolveLaunchPolicy(m *Manifest, sig SignatureInfo) (LaunchPolicy, error) {
 			policy.BuiltinArgv = append([]string{"<pwnterm>"}, BuiltinAdapterArgs(m.ID)...)
 			return policy, nil
 		case EntrypointBinary:
-			if !sig.Official {
-				return LaunchPolicy{}, fmt.Errorf("%w: binary entrypoint %q", ErrOfficialSignatureRequired, m.Entrypoint.Path)
-			}
-			policy.Mode = LaunchModeOfficialBinary
+			// Any verified signature (compiled-in official key OR operator
+			// --pubkey trusted key) satisfies the binary entrypoint. Launch
+			// still requires the OS sandbox: PrepareLaunch fails closed when
+			// no backend is usable, and the binary is only spawned through
+			// SandboxArgv (never a raw argv path).
+			policy.Mode = LaunchModeSandboxedBinary
 			policy.SandboxRequired = true
 			return policy, nil
 		default:
@@ -267,14 +283,20 @@ func (s *Store) buildLaunchPolicyLocked(entry LockEntry) (LaunchPolicy, error) {
 			return LaunchPolicy{}, aerr
 		}
 		policy.BuiltinArgv = argv
-	case LaunchModeOfficialBinary:
+	case LaunchModeSandboxedBinary:
 		full, jerr := safeJoin(pkgDir, manifest.Entrypoint.Path)
 		if jerr != nil {
 			return LaunchPolicy{}, jerr
 		}
 		policy.BinaryPath = full
-		// v3.3: no OS sandbox, so a third-party executable must never launch.
-		return policy, ErrThirdPartyExecRequiresSandbox
+		// Fail closed when no OS sandbox backend is usable on this host: a
+		// third-party executable is never launched unsandboxed.
+		info, serr := sandbox.Detect()
+		if serr != nil {
+			return policy, fmt.Errorf("%w: %w", ErrThirdPartyExecRequiresSandbox, serr)
+		}
+		policy.SandboxKind = string(info.Backend)
+		return policy, nil
 	case LaunchModeHTTP:
 		// HTTP MCP is remote: no local process, no sandbox needed. The MCP
 		// client MUST pin its dialer to policy.Network.

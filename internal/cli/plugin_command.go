@@ -10,6 +10,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/sandbox"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 )
@@ -507,7 +508,15 @@ func (a *App) pluginShowText(id string) string {
 				}
 				sig := plugin.SignatureInfo{Status: entry.SignatureStatus, Algorithm: entry.SignatureAlgorithm, KeyID: entry.SignerKeyID, Official: entry.SignatureOfficial}
 				if policy, lerr := plugin.ResolveLaunchPolicy(&m, sig); lerr == nil {
-					fmt.Fprintf(&b, "  launch: mode=%s executable=%v sandboxRequired=%v\n", policy.Mode, policy.ExecutesCode(), policy.SandboxRequired)
+					sandboxKind := policy.SandboxKind
+					if sandboxKind == "" && policy.SandboxRequired {
+						if info, serr := sandbox.Detect(); serr == nil {
+							sandboxKind = string(info.Backend)
+						} else {
+							sandboxKind = "unavailable"
+						}
+					}
+					fmt.Fprintf(&b, "  launch: mode=%s executable=%v sandboxRequired=%v sandboxKind=%s\n", policy.Mode, policy.ExecutesCode(), policy.SandboxRequired, sandboxKind)
 				} else {
 					fmt.Fprintf(&b, "  launch: %v\n", lerr)
 				}
