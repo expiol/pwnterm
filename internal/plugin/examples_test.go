@@ -30,6 +30,26 @@ func TestExampleContentPacksInstallAndLoad(t *testing.T) {
 		if _, statErr := os.Stat(filepath.Join(dir, ManifestFileName)); statErr != nil {
 			continue
 		}
+		// Executable examples (stdio-mcp/http-mcp/c2-adapter) need an
+		// operator/test signing key and are exercised by their own E2E tests
+		// (internal/plugin/mcplauncher, internal/cli, cmd/pwnterm); this sweep
+		// only covers unsigned content packs. Inspect the manifest before
+		// installing so an executable example does not fail here on its
+		// mandatory signature.
+		rawManifest, rerr := os.ReadFile(filepath.Join(dir, ManifestFileName))
+		if rerr != nil {
+			t.Fatalf("%s: read example manifest: %v", id, rerr)
+		}
+		exampleManifest, perr := ParseManifest(rawManifest)
+		if perr != nil {
+			t.Fatalf("%s: parse example manifest: %v", id, perr)
+		}
+		if exampleManifest.Kind != KindPlaybook && exampleManifest.Kind != KindReport {
+			if exampleManifest.Kind != KindStdioMCP && exampleManifest.Kind != KindHTTPMCP && exampleManifest.Kind != KindC2Adapter {
+				t.Fatalf("%s: unknown example kind %q", id, exampleManifest.Kind)
+			}
+			continue
+		}
 		seen++
 		digest, herr := ComputeDirSHA256(dir)
 		if herr != nil {

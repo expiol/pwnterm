@@ -104,6 +104,13 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	// or bypassPermissions.
 	if tid := a.activeTaskID(); tid != "" && a.platform != nil {
 		cls := platform.ClassifyToolAction(toolName, input)
+		// Read-only plugin MCP tools are manifest-declared and task-gated; do
+		// not treat them as scope-unverifiable external MCP actions. Tools with
+		// manifest scopeArgs are reclassified as recon against those targets so
+		// RoE target/time-window checks still apply.
+		if pluginCls, ok := a.pluginMCPRoEClassification(toolName, input); ok {
+			cls = pluginCls
+		}
 		if cls.Technique != "" && cls.Technique != platform.TechniqueNonTarget {
 			if rv, rerr := a.platform.Store().GetActiveRoE(ctx, tid); rerr == nil {
 				verdict := rv.RoE.EvaluateAction(cls, time.Now())

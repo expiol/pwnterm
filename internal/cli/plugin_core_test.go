@@ -441,7 +441,11 @@ func TestPluginMCPAndC2ToolsRequireTaskAuthorization(t *testing.T) {
 	installSignedCLIExec(t, app, "demo-mcp", plugin.KindStdioMCP, plugin.Entrypoint{Type: plugin.EntrypointBuiltin})
 	installSignedCLIExec(t, app, "c2-mock", plugin.KindC2Adapter, plugin.Entrypoint{Type: plugin.EntrypointBuiltin})
 
-	mcpArgs, _ := json.Marshal(map[string]any{"target": "example.test"})
+	// `scan-target` declares scopeArgs=["target"]; use an in-scope target so the
+	// v3.3 plugin MCP scopeArgs precheck (ScopePolicy + RoE) passes once the
+	// plugin itself is task-authorized. (The task scope from bindProxyTestTask
+	// is 127.0.0.1.)
+	mcpArgs, _ := json.Marshal(map[string]any{"target": "127.0.0.1"})
 	// Installed+enabled but not task-authorized: denied by plugin gate.
 	msg := decisionDenied(t, app, "mcp__demo-mcp__scan-target", json.RawMessage(mcpArgs))
 	if !strings.Contains(msg, "not authorized for this task") {

@@ -104,6 +104,7 @@ type App struct {
 	sessionManager *rtpkg.SessionManager
 	pluginRegistry *plugin.Registry
 	pluginStore    *plugin.Store
+	pluginMCP      *pluginMCPRuntime
 	mcpManager     *mcp.ConnectionManager
 	task           *platform.Task
 	taskMu         sync.RWMutex
@@ -287,6 +288,7 @@ func (a *App) Initialize() error {
 	// removed; hash-pinned, operator-installed content lives in plugin.Store.
 	a.pluginRegistry = plugin.NewRegistry("")
 	a.pluginStore = plugin.NewStore(layout.Home)
+	a.pluginMCP = newPluginMCPRuntime(a)
 	tools.SetPluginSkillProvider(a.AuthorizedPluginSkills)
 	tools.SetCommandDistillHook(func(ctx context.Context, command string, raw []byte) string {
 		a.taskMu.RLock()
@@ -935,6 +937,8 @@ func (a *App) bindTask(taskID string) error {
 		a.taskMu.Lock()
 		a.task = nil
 		a.taskMu.Unlock()
+		// No bound task: no plugin is authorized, so kill live adapter processes.
+		a.reconcilePluginMCP()
 		return nil
 	}
 	if a.platform == nil {
@@ -956,6 +960,9 @@ func (a *App) bindTask(taskID string) error {
 	a.task = &task
 	a.taskMu.Unlock()
 	a.config.TaskID = task.ID
+	// Task binding changed: kill adapter sessions no longer authorized for the
+	// newly bound task. Re-authorization launches lazily on the next turn.
+	a.reconcilePluginMCP()
 	return nil
 }
 
@@ -1109,7 +1116,16 @@ func (a *App) activeSessionTools() []types.Tool {
 	if a.settings != nil && a.settings.Workflow != "" {
 		wf = a.settings.Workflow
 	}
-	return tools.FilterToolsForSession(a.toolRegistry.List(), wf, hasTask)
+	all := tools.FilterToolsForSession(a.toolRegistry.List(), wf, hasTask)
+	// v3.3 read-only plugin MCP tools are appended dynamically for the ACTIVE
+	// task only: discovered from the launcher each turn (manifest-declared
+	// read-only tools only), filtered by the task's plugin allowlist, and
+	// absent when no plugin is installed/enabled/authorized so the default
+	// tool footprint is unchanged.
+	if pluginTools := a.PluginMCPTools(); len(pluginTools) > 0 {
+		all = append(all, pluginTools...)
+	}
+	return all
 }
 
 // visibleSessionTools returns the tools actually sent to the model: the small
@@ -1281,6 +1297,9 @@ func (a *App) Shutdown() {
 	a.stopWebCompanion()
 	if a.mcpManager != nil {
 		a.mcpManager.DisconnectAll()
+	}
+	if a.pluginMCP != nil {
+		a.pluginMCP.Close()
 	}
 	if a.sessionManager != nil {
 		a.sessionManager.CloseAll()

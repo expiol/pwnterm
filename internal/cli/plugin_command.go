@@ -244,6 +244,14 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 				a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.tool_not_authorized", err.Error(), toolName, "")
 				return deny(err.Error()), nil
 			}
+			// v3.3 read-only MCP tool gate: reject tools not declared read-only
+			// by the manifest and enforce manifest scopeArgs against the task's
+			// ScopePolicy before any allow/bypass fast path. The call path
+			// re-checks the same rules before one non-retried invocation.
+			if perr := a.precheckPluginMCPCall(*task, toolName, input); perr != nil {
+				a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.mcp_tool_precheck", perr.Error(), toolName, "")
+				return deny(perr.Error()), nil
+			}
 		}
 	}
 
@@ -362,6 +370,9 @@ func (a *App) pluginCommand(args []string) string {
 			return "✗ " + err.Error()
 		}
 		_ = a.pluginStore.AppendAudit("enable", entry, nil)
+		// Re-enabling is an operator lifecycle change: clear any crash circuit
+		// so the read-only MCP adapter may launch again.
+		a.resetPluginMCPCircuit(entry.ID)
 		return fmt.Sprintf("✓ plugin %s v%s enabled (still requires task authorization: /plugin task allow %s <task>)", entry.ID, entry.Version, entry.ID)
 	case "disable":
 		if len(args) < 2 {
@@ -372,6 +383,8 @@ func (a *App) pluginCommand(args []string) string {
 			return "✗ " + err.Error()
 		}
 		_ = a.pluginStore.AppendAudit("disable", entry, nil)
+		// Kill any live read-only MCP adapter process immediately.
+		a.closePluginMCP(entry.ID)
 		return fmt.Sprintf("✓ plugin %s v%s disabled (no task can load/launch it while disabled)", entry.ID, entry.Version)
 	case "remove", "uninstall", "rm":
 		if len(args) < 2 {
@@ -385,6 +398,8 @@ func (a *App) pluginCommand(args []string) string {
 			return "✗ " + err.Error()
 		}
 		_ = a.pluginStore.AppendAudit("remove", entry, nil)
+		// Kill the live adapter process before its package disappears.
+		a.closePluginMCP(entry.ID)
 		return fmt.Sprintf("✓ plugin %s v%s removed (packages, archive, signature, lockfile entry). Task allowlists that still name it are ignored.", entry.ID, entry.Version)
 	case "task", "tasks":
 		return a.pluginTaskSlash(args[1:])
@@ -658,6 +673,7 @@ func (a *App) pluginTaskSlash(args []string) string {
 		if updated, uerr := a.pluginStore.Get(id); uerr == nil {
 			_ = a.pluginStore.AppendAudit("task_allow", updated, map[string]any{"tasks": rest[1:]})
 		}
+		a.reconcilePluginMCP()
 		return strings.TrimRight(b.String(), "\n")
 	case "deny", "revoke", "disallow":
 		if len(rest) < 2 {
@@ -679,6 +695,7 @@ func (a *App) pluginTaskSlash(args []string) string {
 		if updated, uerr := a.pluginStore.Get(id); uerr == nil {
 			_ = a.pluginStore.AppendAudit("task_deny", updated, map[string]any{"tasks": rest[1:]})
 		}
+		a.reconcilePluginMCP()
 		return strings.TrimRight(b.String(), "\n")
 	case "restrict", "allowed-tasks":
 		if len(rest) < 1 {
@@ -698,6 +715,7 @@ func (a *App) pluginTaskSlash(args []string) string {
 			return "✗ " + serr.Error()
 		}
 		_ = a.pluginStore.AppendAudit("task_restrict", entry, map[string]any{"allowedTasks": entry.AllowedTasks})
+		a.reconcilePluginMCP()
 		return fmt.Sprintf("✓ plugin %s plugin-side allowedTasks=%v (empty = no plugin-side restriction)", entry.ID, entry.AllowedTasks)
 	default:
 		return "usage: /plugin task [list] | allow <plugin-id> <task-ref>... | deny <plugin-id> <task-ref>... | restrict <plugin-id> <task-ref,...|none>"
