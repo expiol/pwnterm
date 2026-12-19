@@ -131,8 +131,15 @@ type Config struct {
 	Resolver     PolicyResolver
 	RoEResolver  RoEResolver
 	TrafficStore *platform.Store
-	DialTimeout  time.Duration
-	WAFCoolDown  time.Duration
+	// TrafficSink, when TrafficStore is nil, receives every allowed proxy
+	// exchange the gateway records. It lets a drone (which has no platform DB)
+	// forward bounded traffic captures to the coordinator. The sink is invoked
+	// synchronously from the proxy handler, must not block, and must be safe for
+	// concurrent use; it never influences allow/deny decisions. When
+	// TrafficStore is set it wins and TrafficSink is not called.
+	TrafficSink func(platform.Traffic)
+	DialTimeout time.Duration
+	WAFCoolDown time.Duration
 	// NowFunc overrides wall clock in tests (e.g., deterministic RoE time-window gates).
 	NowFunc func() time.Time
 	// LookupIP overrides DNS lookup in tests.
@@ -800,10 +807,10 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	// unknown-length responses stream through in full while the capture keeps
 	// the bounded prefix and explicit truncation markers.
 	recordTraffic := func(respCapture *captureBuffer, elapsed int64) {
-		if g.cfg.TrafficStore == nil || taskID == "" {
+		if taskID == "" || (g.cfg.TrafficStore == nil && g.cfg.TrafficSink == nil) {
 			return
 		}
-		_, _ = g.cfg.TrafficStore.AddTraffic(g.ctx, platform.Traffic{
+		tr := platform.Traffic{
 			TaskID:          taskID,
 			Method:          req.Method,
 			URL:             fullURL,
@@ -816,7 +823,13 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 			ResponseBody:    respCapture.String(),
 			DurationMS:      elapsed,
 			Source:          "egress_proxy",
-		})
+		}
+		if g.cfg.TrafficStore != nil {
+			// Local behavior: persist directly against the platform store.
+			_, _ = g.cfg.TrafficStore.AddTraffic(g.ctx, tr)
+			return
+		}
+		g.cfg.TrafficSink(tr)
 	}
 
 	buffered, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBufferedResponseBytes+1))

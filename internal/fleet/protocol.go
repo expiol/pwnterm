@@ -74,6 +74,18 @@ const MaxRemoteBrowserTransferBytes int64 = 8 << 20
 // keeps a bounded number of base64 blobs in a single response for downloads).
 const MaxRemoteBrowserTransferFiles = 8
 
+// MaxRemoteBrowserTrafficRecords bounds the number of captured egress traffic
+// records the drone returns in one RemoteBrowserResult reply. The drone's
+// per-session buffer is bounded too; records over this cap are reported through
+// TrafficDropped rather than sent as an unbounded payload.
+const MaxRemoteBrowserTrafficRecords = 64
+
+// MaxRemoteBrowserTrafficBytes bounds the JSON-encoded Traffic batch carried in
+// one RemoteBrowserResult. It stays far below MaxStdioFrameBytes so a
+// maximum-size screenshot payload can share the same reply without overflowing
+// the stdio frame limit (8 MiB PNG ~= 10.7 MiB base64 + 2 MiB traffic < 16 MiB).
+const MaxRemoteBrowserTrafficBytes = 2 << 20
+
 // NormalizeRole canonicalizes user/config role aliases into the 6 standard roles.
 func NormalizeRole(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -471,6 +483,14 @@ type RemoteBrowserResult struct {
 	ViaRuntimeID string          `json:"viaRuntimeId,omitempty"`
 	SessionID    string          `json:"sessionId,omitempty"`
 	Payload      json.RawMessage `json:"payload,omitempty"`
+	// Traffic carries the bounded batch of allowed egress exchanges captured
+	// by the drone's per-session browser gateway since the previous browser RPC
+	// reply (oldest first). The coordinator stamps TaskID/runtime identity when
+	// persisting it to the platform TrafficStore.
+	Traffic []platform.Traffic `json:"traffic,omitempty"`
+	// TrafficDropped reports how many captured exchanges the drone discarded
+	// because its per-session buffer or the per-reply batch cap was exceeded.
+	TrafficDropped int `json:"trafficDropped,omitempty"`
 }
 
 // SSHNodeAddRequest describes an SSH host to enroll as a managed Drone worker.

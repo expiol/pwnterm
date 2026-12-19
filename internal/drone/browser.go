@@ -41,6 +41,10 @@ const (
 	// Staged files must stay readable for Chrome after UploadFiles returns, so
 	// they are kept in a private per-session dir and removed on teardown.
 	maxDroneBrowserUploadTotalBytes int64 = 32 << 20
+	// droneBrowserTrafficBufferCap bounds the allowed proxy traffic captures a
+	// remote browser session buffers between two RPC replies (drop-oldest, with
+	// the dropped count reported through RemoteBrowserResult.TrafficDropped).
+	droneBrowserTrafficBufferCap = 128
 )
 
 // droneBrowserSession is the drone-side state for one remote browser session.
@@ -52,6 +56,11 @@ type droneBrowserSession struct {
 	manager *browser.Manager
 	egress  *egress.Gateway
 	tunnel  *tunnelProxy
+	// traffic receives allowed proxy exchanges recorded by the session's scope
+	// gateway (nil on the via tunnel path, which carries raw relay streams
+	// rather than HTTP proxy exchanges). Every browser RPC reply drains it so
+	// the coordinator can persist the batch into the platform TrafficStore.
+	traffic *egress.TrafficBuffer
 
 	// uploadDir is the private session-scoped staging dir for upload bytes
 	// transferred from the coordinator. Files persist until the session is torn
@@ -128,7 +137,8 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 		s.tunnel = p
 		proxyURL = "http://" + p.Addr()
 	} else {
-		gw, err := d.newBrowserScopeGateway(req.TaskID)
+		s.traffic = egress.NewTrafficBuffer(droneBrowserTrafficBufferCap)
+		gw, err := d.newBrowserScopeGateway(req.TaskID, d.browserTrafficSink(s))
 		if err != nil {
 			return fleet.RemoteBrowserResult{}, err
 		}
@@ -189,11 +199,14 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 	if err != nil {
 		return fleet.RemoteBrowserResult{}, err
 	}
+	traffic, dropped := d.drainBrowserTraffic(s)
 	return fleet.RemoteBrowserResult{
-		RuntimeID:    d.cfg.ID,
-		ViaRuntimeID: s.viaID,
-		SessionID:    s.id,
-		Payload:      out,
+		RuntimeID:      d.cfg.ID,
+		ViaRuntimeID:   s.viaID,
+		SessionID:      s.id,
+		Payload:        out,
+		Traffic:        traffic,
+		TrafficDropped: dropped,
 	}, nil
 }
 
@@ -201,9 +214,12 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 // policy resolver is pinned to taskID. The resolver reads the latest synced
 // ScopePolicy on every request so a RoE sync update applies to new traffic; a
 // missing RoE fails closed (enforce=true with an error).
-func (d *Drone) newBrowserScopeGateway(taskID string) (*egress.Gateway, error) {
+// When trafficSink is non-nil it receives every allowed proxy exchange the
+// gateway records (the drone has no platform TrafficStore).
+func (d *Drone) newBrowserScopeGateway(taskID string, trafficSink func(platform.Traffic)) (*egress.Gateway, error) {
 	cfg := egress.Config{
-		ListenAddr: "127.0.0.1:0",
+		ListenAddr:  "127.0.0.1:0",
+		TrafficSink: trafficSink,
 		Resolver: func(context.Context) (string, platform.ScopePolicy, bool, error) {
 			roeSync, ok := d.roeFor(taskID)
 			if !ok || strings.TrimSpace(roeSync.RoEHash) == "" {
@@ -226,6 +242,82 @@ func (d *Drone) newBrowserScopeGateway(taskID string) (*egress.Gateway, error) {
 		return nil, fmt.Errorf("start browser egress gateway: %w", err)
 	}
 	return gw, nil
+}
+
+// browserTrafficSink returns the egress.Config.TrafficSink for one remote
+// browser session. Only allowed proxy exchanges reach it (the gateway calls it
+// from recordTraffic after a successful upstream exchange); it never
+// participates in a policy decision. The sink stamps the capture time and the
+// session task/runtime identity and only appends to the bounded per-session
+// buffer, so it never blocks on the coordinator or the platform DB.
+func (d *Drone) browserTrafficSink(s *droneBrowserSession) func(platform.Traffic) {
+	return func(tr platform.Traffic) {
+		if s == nil || s.traffic == nil {
+			return
+		}
+		if tr.CreatedAt.IsZero() {
+			tr.CreatedAt = time.Now()
+		}
+		tr.ID = ""
+		tr.TaskID = s.taskID
+		tr.RuntimeID = d.cfg.ID
+		if s.viaID != "" {
+			tr.ViaRuntimeID = s.viaID
+		}
+		s.traffic.Add(tr)
+	}
+}
+
+// drainBrowserTraffic atomically drains the session's captured traffic and
+// bounds the batch that travels in one RemoteBrowserResult. Records it cannot
+// fit are reported as dropped (oldest-first prefix is kept). The final close
+// reply drains after teardown so a last request or buffered delayed fetch is
+// not lost.
+func (d *Drone) drainBrowserTraffic(s *droneBrowserSession) ([]platform.Traffic, int) {
+	if s == nil || s.traffic == nil {
+		return nil, 0
+	}
+	records, dropped := s.traffic.Drain()
+	for i := range records {
+		records[i].ID = ""
+		records[i].TaskID = s.taskID
+		records[i].RuntimeID = d.cfg.ID
+		if s.viaID != "" {
+			records[i].ViaRuntimeID = s.viaID
+		}
+	}
+	bounded, batchDropped := boundBrowserTrafficBatch(records)
+	return bounded, dropped + batchDropped
+}
+
+// boundBrowserTrafficBatch keeps the oldest prefix of records that fits the
+// per-reply record and JSON byte caps. The rest are counted as dropped instead
+// of sending a giant payload (or overflowing the stdio frame limit).
+func boundBrowserTrafficBatch(records []platform.Traffic) ([]platform.Traffic, int) {
+	if len(records) == 0 {
+		return nil, 0
+	}
+	kept := make([]platform.Traffic, 0, len(records))
+	// JSON array brackets; a comma separates encoded records.
+	wireBytes := 2
+	for _, tr := range records {
+		if len(kept) >= fleet.MaxRemoteBrowserTrafficRecords {
+			break
+		}
+		raw, err := json.Marshal(tr)
+		if err != nil {
+			continue
+		}
+		if wireBytes+len(raw)+1 > fleet.MaxRemoteBrowserTrafficBytes {
+			break
+		}
+		wireBytes += len(raw) + 1
+		kept = append(kept, tr)
+	}
+	if len(kept) == 0 {
+		return nil, len(records)
+	}
+	return kept, len(records) - len(kept)
 }
 
 // browserAction runs one action against an existing remote browser session.
@@ -261,11 +353,14 @@ func (d *Drone) browserAction(ctx context.Context, payload json.RawMessage) (fle
 	if err != nil {
 		return fleet.RemoteBrowserResult{}, err
 	}
+	traffic, dropped := d.drainBrowserTraffic(s)
 	return fleet.RemoteBrowserResult{
-		RuntimeID:    d.cfg.ID,
-		ViaRuntimeID: s.viaID,
-		SessionID:    s.id,
-		Payload:      raw,
+		RuntimeID:      d.cfg.ID,
+		ViaRuntimeID:   s.viaID,
+		SessionID:      s.id,
+		Payload:        raw,
+		Traffic:        traffic,
+		TrafficDropped: dropped,
 	}, nil
 }
 
@@ -318,15 +413,21 @@ func (d *Drone) browserClose(ctx context.Context, payload json.RawMessage) (flee
 		return fleet.RemoteBrowserResult{}, fmt.Errorf("browser session %q not found on drone", id)
 	}
 	_ = teardownDroneBrowserSession(s)
+	// Drain only after teardown: closing Chrome and the scope gateway waits for
+	// in-flight proxy handlers, so any final allowed exchange (including a
+	// delayed fetch recorded just before close) is already in the buffer.
+	traffic, dropped := d.drainBrowserTraffic(s)
 	out, err := json.Marshal(map[string]any{"session_id": id, "status": "closed"})
 	if err != nil {
 		return fleet.RemoteBrowserResult{}, err
 	}
 	return fleet.RemoteBrowserResult{
-		RuntimeID:    d.cfg.ID,
-		ViaRuntimeID: s.viaID,
-		SessionID:    id,
-		Payload:      out,
+		RuntimeID:      d.cfg.ID,
+		ViaRuntimeID:   s.viaID,
+		SessionID:      id,
+		Payload:        out,
+		Traffic:        traffic,
+		TrafficDropped: dropped,
 	}, nil
 }
 

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/expiol/pwnterm/internal/platform"
 )
@@ -59,6 +61,14 @@ func TestRemoteBrowserProtocolPayloadsRoundTrip(t *testing.T) {
 	}
 	if MaxRemoteBrowserTransferBytes*4/3+64<<10 >= MaxStdioFrameBytes {
 		t.Fatalf("remote transfer cap %d would overflow stdio frame limit %d after base64", MaxRemoteBrowserTransferBytes, MaxStdioFrameBytes)
+	}
+	// A reply can carry a maximum-size screenshot and a full traffic batch
+	// together: both caps must still leave room under the stdio frame limit.
+	if MaxRemoteBrowserTrafficBytes+MaxRemoteBrowserScreenshotBytes*4/3+64<<10 >= MaxStdioFrameBytes {
+		t.Fatalf("traffic batch cap %d + screenshot cap %d would overflow stdio frame limit %d", MaxRemoteBrowserTrafficBytes, MaxRemoteBrowserScreenshotBytes*4/3, MaxStdioFrameBytes)
+	}
+	if MaxRemoteBrowserTrafficRecords <= 0 || MaxRemoteBrowserTrafficBytes <= 0 {
+		t.Fatalf("remote browser traffic caps must be positive")
 	}
 
 	openReq := RemoteBrowserOpenRequest{
@@ -118,13 +128,46 @@ func TestRemoteBrowserProtocolPayloadsRoundTrip(t *testing.T) {
 		}
 	}
 
-	res := RemoteBrowserResult{
+	// A plain result keeps the old wire shape: no traffic keys appear.
+	plainRes := RemoteBrowserResult{
 		RuntimeID: "rt_worker", ViaRuntimeID: "rt_relay", SessionID: "br_1",
 		Payload: json.RawMessage(`{"session_id":"br_1","status":"opened"}`),
+	}
+	plainResRaw, err := json.Marshal(plainRes)
+	if err != nil {
+		t.Fatalf("marshal plain result: %v", err)
+	}
+	for _, unwanted := range []string{`"traffic"`, `"trafficDropped"`} {
+		if strings.Contains(string(plainResRaw), unwanted) {
+			t.Fatalf("plain result gained %s: %s", unwanted, plainResRaw)
+		}
+	}
+
+	// RemoteBrowserResult carries the bounded traffic batch drained from the
+	// drone's per-session browser gateway, including host/status/runtime/body.
+	captured := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+	traffic := []platform.Traffic{{
+		TaskID: "task-1", Method: http.MethodGet, URL: "http://example.test/api/ping?token=REDACTED",
+		Host: "example.test", Path: "/api/ping", StatusCode: http.StatusOK,
+		RequestHeaders:  "User-Agent: test\nAuthorization: Bearer <redacted>\n",
+		ResponseHeaders: "Content-Type: text/plain\n", ResponseBody: "pong",
+		DurationMS: 12, Source: "egress_proxy", RuntimeID: "rt_worker", ViaRuntimeID: "rt_relay",
+		CreatedAt: captured,
+	}}
+	res := RemoteBrowserResult{
+		RuntimeID: "rt_worker", ViaRuntimeID: "rt_relay", SessionID: "br_1",
+		Payload:        json.RawMessage(`{"session_id":"br_1","status":"opened"}`),
+		Traffic:        traffic,
+		TrafficDropped: 3,
 	}
 	raw, err = json.Marshal(res)
 	if err != nil {
 		t.Fatalf("marshal result: %v", err)
+	}
+	for _, want := range []string{`"traffic":[{`, `"host":"example.test"`, `"statusCode":200`, `"runtimeId":"rt_worker"`, `"viaRuntimeId":"rt_relay"`, `"responseBody":"pong"`, `"trafficDropped":3`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("result JSON missing %s: %s", want, raw)
+		}
 	}
 	var resBack RemoteBrowserResult
 	if err := json.Unmarshal(raw, &resBack); err != nil {
@@ -133,6 +176,16 @@ func TestRemoteBrowserProtocolPayloadsRoundTrip(t *testing.T) {
 	var payload map[string]any
 	if err := json.Unmarshal(resBack.Payload, &payload); err != nil || payload["status"] != "opened" || resBack.SessionID != "br_1" {
 		t.Fatalf("result round trip = %+v payload=%v err=%v", resBack, payload, err)
+	}
+	if resBack.TrafficDropped != 3 || !reflect.DeepEqual(resBack.Traffic, traffic) {
+		t.Fatalf("traffic batch round trip = %+v dropped=%d, want %+v dropped=3", resBack.Traffic, resBack.TrafficDropped, traffic)
+	}
+	var rawBack map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawBack); err != nil {
+		t.Fatalf("unmarshal raw result: %v", err)
+	}
+	if got := string(rawBack["traffic"]); !strings.Contains(got, `"createdAt":"2026-12-18T20:00:00Z"`) {
+		t.Fatalf("traffic createdAt did not round trip: %s", got)
 	}
 }
 
