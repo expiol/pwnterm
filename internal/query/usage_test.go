@@ -3,7 +3,9 @@ package query
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/expiol/pwnterm/internal/api"
 )
@@ -106,5 +108,80 @@ func TestCalculateCostUsesUncachedInput(t *testing.T) {
 	}
 	if got := engine.calculateCost(); math.Abs(got-3.30) > 0.0001 {
 		t.Fatalf("cost = %.4f, want 3.30", got)
+	}
+}
+
+func TestCostAccumulatorTracksPeakOffpeakAndNativeCurrency(t *testing.T) {
+	engine := NewQueryEngine(QueryEngineConfig{
+		SessionID: "cost-deepseek",
+		ModelTargets: []ModelTarget{{
+			ProfileName: "deepseek", ProviderID: "deepseek", Model: "deepseek-flash",
+		}},
+	})
+	cst := time.FixedZone("CST", 8*60*60)
+	offpeak := time.Date(2026, 12, 19, 10, 0, 0, 0, cst) // Saturday
+	peak := time.Date(2026, 12, 22, 10, 0, 0, 0, cst)    // Tuesday
+	u := Usage{InputTokens: 1_000_000, PromptTokens: 1_000_000, OutputTokens: 1_000_000}
+	engine.addCost("deepseek-flash", u, offpeak)
+	engine.addCost("deepseek-flash", u, peak)
+	usd, cny, currency, period, source, effective := engine.costTotals()
+	if currency != "CNY" || period != "mixed" {
+		t.Fatalf("currency/period = %q/%q, want CNY/mixed", currency, period)
+	}
+	if math.Abs(cny-15.0) > 1e-9 { // 5 + 10 = 15 (no cache reads in this usage)
+		t.Fatalf("CNY total = %v, want 15", cny)
+	}
+	if math.Abs(usd-15.0/7.1) > 1e-9 {
+		t.Fatalf("USD approx total = %v, want 15/7.1", usd)
+	}
+	if source == "" || effective == "" {
+		t.Fatalf("missing price provenance: source=%q effective=%q", source, effective)
+	}
+	msg := engine.finalizeResult(ResultMessage{Type: "result"})
+	if msg.CostCurrency != "CNY" || msg.CostPeriod != "mixed" || msg.TotalCostCny == 0 || msg.TotalCostUsd == 0 {
+		t.Fatalf("finalized result cost fields = %+v", msg)
+	}
+	if msg.TotalCostCny != cny || msg.TotalCostUsd != usd {
+		t.Fatalf("finalized cost totals = %v/%v, want %v/%v", msg.TotalCostCny, msg.TotalCostUsd, cny, usd)
+	}
+}
+
+func TestCostAccumulatorMixedProviderCurrency(t *testing.T) {
+	engine := NewQueryEngine(QueryEngineConfig{SessionID: "cost-mixed"})
+	cst := time.FixedZone("CST", 8*60*60)
+	at := time.Date(2026, 12, 19, 10, 0, 0, 0, cst)
+	oneM := Usage{InputTokens: 1_000_000, PromptTokens: 1_000_000, OutputTokens: 1_000_000}
+	engine.addCost("deepseek-flash", oneM, at)  // 5 CNY
+	engine.addCost("claude-sonnet-4", oneM, at) // 18 USD
+	usd, cny, currency, period, _, _ := engine.costTotals()
+	if currency != "MIXED" || period != "mixed" {
+		t.Fatalf("currency/period = %q/%q, want MIXED/mixed", currency, period)
+	}
+	if math.Abs(cny-5.0) > 1e-9 || math.Abs(usd-(5.0/7.1+18)) > 1e-9 {
+		t.Fatalf("mixed totals cny=%v usd=%v", cny, usd)
+	}
+}
+
+func TestCostBudgetStopsBeforeNextModelCall(t *testing.T) {
+	limit := 0.0
+	engine := NewQueryEngine(QueryEngineConfig{
+		SessionID:     "cost-budget",
+		CostBudgetUSD: func() float64 { return limit },
+	})
+	cst := time.FixedZone("CST", 8*60*60)
+	at := time.Date(2026, 12, 19, 10, 0, 0, 0, cst) // off-peak Saturday
+	// 1M output tokens at ¥4/M = ¥4 ≈ $0.5634, above the $0.10 budget.
+	engine.addCost("deepseek-flash", Usage{InputTokens: 0, OutputTokens: 1_000_000, PromptTokens: 0}, at)
+	limit = 0.10
+	stop, message := engine.costBudgetStop()
+	if !stop {
+		t.Fatal("costBudgetStop = false, want true after crossing the live budget")
+	}
+	if !strings.Contains(message, "max_cost_usd") || !strings.Contains(message, "¥4.0000") {
+		t.Fatalf("budget message = %q", message)
+	}
+	limit = 10 // raising the live budget lets the next call proceed
+	if stop, _ := engine.costBudgetStop(); stop {
+		t.Fatal("costBudgetStop = true after budget was raised")
 	}
 }

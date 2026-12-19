@@ -1035,7 +1035,7 @@ func (s *tuiSession) handleEvent(event any) {
 			s.printAbove(func() { s.u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg))) })
 		} else if msg.Subtype != "interrupted" {
 			s.printAbove(func() {
-				s.u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage)
+				s.u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.TotalCostCny, msg.CostCurrency, msg.Usage)
 			})
 		}
 	}

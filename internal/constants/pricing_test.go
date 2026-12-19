@@ -3,6 +3,7 @@ package constants
 import (
 	"math"
 	"testing"
+	"time"
 )
 
 func almostEqual(a, b float64) bool {
@@ -49,8 +50,8 @@ func TestEstimateCostUSDUnknownModelIsZero(t *testing.T) {
 }
 
 func TestEstimateCostUSDDeepSeekAndCache(t *testing.T) {
-	// DeepSeek must not report a fabricated zero cost for its catalog models.
-	for _, model := range []string{"deepseek-chat", "deepseek-reasoner", "deepseek-flash", "deepseek-v4-pro"} {
+	// Legacy static DeepSeek models remain priced through the USD table.
+	for _, model := range []string{"deepseek-chat", "deepseek-reasoner"} {
 		if _, ok := LookupModelPricing(model); !ok {
 			t.Fatalf("missing pricing entry for %s", model)
 		}
@@ -67,5 +68,69 @@ func TestEstimateCostUSDDeepSeekAndCache(t *testing.T) {
 	got = EstimateCostUSD("deepseek-chat", 0, 0, 1_000_000, 0)
 	if !almostEqual(got, 0.07) {
 		t.Fatalf("deepseek-chat cache-read cost = %v, want 0.07", got)
+	}
+}
+
+func cst(t *testing.T, year int, month time.Month, day, hour, minute int) time.Time {
+	t.Helper()
+	return time.Date(year, month, day, hour, minute, 0, 0, chinaStandardTime)
+}
+
+func TestEstimateCostAtDeepSeekSchedule(t *testing.T) {
+	// Saturday 10:00 Beijing = off-peak even inside the weekday peak window.
+	saturday := cst(t, 2026, time.December, 19, 10, 0)
+	// Tuesday 10:00 Beijing = peak.
+	tuesday := cst(t, 2026, time.December, 22, 10, 0)
+
+	off := EstimateCostAt("deepseek-flash", 1_000_000, 1_000_000, 1_000_000, 0, saturday)
+	if off.Currency != "CNY" || off.Period != "offpeak" {
+		t.Fatalf("saturday estimate = %+v, want CNY/offpeak", off)
+	}
+	// 1M cache-miss input + 1M output + 1M cache-hit input = 1 + 4 + 0.02 CNY.
+	if !almostEqual(off.Amount, 5.02) {
+		t.Fatalf("flush off-peak amount = %v, want 5.02 CNY", off.Amount)
+	}
+	if !almostEqual(off.USDApprox, 5.02/ApproxCNYPerUSD) {
+		t.Fatalf("USD approximate = %v, want %v", off.USDApprox, 5.02/ApproxCNYPerUSD)
+	}
+
+	peak := EstimateCostAt("deepseek-flash", 1_000_000, 1_000_000, 1_000_000, 0, tuesday)
+	if peak.Period != "peak" || !almostEqual(peak.Amount, 10.04) {
+		t.Fatalf("tuesday peak estimate = %+v, want 10.04 CNY peak", peak)
+	}
+	// Provider/model prefixes and the historical alias resolve to the same schedule.
+	for _, model := range []string{"deepseek/deepseek-flash", "deepseek-flash[1m]", "deepseek-v4-flash"} {
+		got := EstimateCostAt(model, 1_000_000, 0, 0, 0, tuesday)
+		if got.Period != "peak" || !almostEqual(got.Amount, 2) {
+			t.Fatalf("%s peak 1M cache-miss = %+v, want 2 CNY", model, got)
+		}
+	}
+	pro := EstimateCostAt("deepseek-v4-pro", 1_000_000, 1_000_000, 1_000_000, 0, saturday)
+	if pro.Currency != "CNY" || !almostEqual(pro.Amount, 18.15) {
+		t.Fatalf("v4-pro off-peak = %+v, want 18.15 CNY", pro)
+	}
+}
+
+func TestChinaPeakBoundaries(t *testing.T) {
+	cases := []struct {
+		name string
+		at   time.Time
+		want bool
+	}{
+		{"weekday 08:59 offpeak", cst(t, 2026, time.December, 22, 8, 59), false},
+		{"weekday 09:00 peak", cst(t, 2026, time.December, 22, 9, 0), true},
+		{"weekday 11:59 peak", cst(t, 2026, time.December, 22, 11, 59), true},
+		{"weekday 12:00 offpeak", cst(t, 2026, time.December, 22, 12, 0), false},
+		{"weekday 13:59 offpeak", cst(t, 2026, time.December, 22, 13, 59), false},
+		{"weekday 14:00 peak", cst(t, 2026, time.December, 22, 14, 0), true},
+		{"weekday 17:59 peak", cst(t, 2026, time.December, 22, 17, 59), true},
+		{"weekday 18:00 offpeak", cst(t, 2026, time.December, 22, 18, 0), false},
+		{"saturday midday offpeak", cst(t, 2026, time.December, 19, 10, 0), false},
+		{"sunday midday offpeak", cst(t, 2026, time.December, 20, 15, 0), false},
+	}
+	for _, tc := range cases {
+		if got := isChinaPeakTime(tc.at); got != tc.want {
+			t.Errorf("%s: isChinaPeakTime = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
