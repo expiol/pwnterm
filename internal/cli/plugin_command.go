@@ -318,7 +318,7 @@ func pluginUsage() string {
   /plugin task [list]                         per-task plugin grants
   /plugin task allow <plugin-id> <task-ref> [<task-ref>...]
   /plugin task deny  <plugin-id> <task-ref> [<task-ref>...]
-  /plugin task restrict <plugin-id> <task-ref,...|none>
+  /plugin task restrict <plugin-id> <task-ref,...|none|clear>
   /plugin render <id> --task <task-ref> [--out <file>]
 All mutations are operator-only; the model cannot install, enable or grant plugins, and --yes cannot widen allowed_plugins.`
 }
@@ -433,8 +433,11 @@ func (a *App) pluginListText(taskRef string) string {
 				sig += "/official"
 			}
 			allowed := "any"
-			if len(e.AllowedTasks) > 0 {
-				allowed = strings.Join(e.AllowedTasks, ",")
+			if e.TaskRestricted {
+				allowed = "(none)"
+				if len(e.AllowedTasks) > 0 {
+					allowed = strings.Join(e.AllowedTasks, ",")
+				}
 			}
 			fmt.Fprintf(&b, "- %s v%s [%s] %s sig=%s taskAuth=%s allowedTasks=%s — %s\n", e.ID, e.Version, e.Kind, state, sig, auth, allowed, e.Name)
 		}
@@ -463,7 +466,7 @@ func (a *App) pluginShowText(id string) string {
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "  source: %s (%s)\n", entry.Source, entry.SourceType)
 	fmt.Fprintf(&b, "  archiveSha256: %s\n  manifestSha256: %s\n", entry.ArchiveSHA256, entry.ManifestSHA256)
-	fmt.Fprintf(&b, "  pluginAllowedTasks: %v\n", entry.AllowedTasks)
+	fmt.Fprintf(&b, "  pluginAllowedTasks: %v (taskRestricted=%v; empty + restricted means no tasks allowed)\n", entry.AllowedTasks, entry.TaskRestricted)
 	fmt.Fprintf(&b, "  verify: %s", verifyLabel(report))
 	if len(report.Warnings) > 0 {
 		fmt.Fprintf(&b, " warnings=%v", report.Warnings)
@@ -653,7 +656,7 @@ func (a *App) pluginTaskSlash(args []string) string {
 				fmt.Fprintf(&b, "✗ %s: %v\n", ref, err)
 				continue
 			}
-			fmt.Fprintf(&b, "✓ plugin %s v%s allowed for task %s (task allowedPlugins + plugin allowedTasks)\n", entry.ID, entry.Version, ref)
+			fmt.Fprintf(&b, "✓ plugin %s v%s allowed for task %s (task-side allowedPlugins; plugin-side restriction unchanged)\n", entry.ID, entry.Version, ref)
 		}
 		if updated, uerr := a.pluginStore.Get(id); uerr == nil {
 			_ = a.pluginStore.AppendAudit("task_allow", updated, map[string]any{"tasks": rest[1:]})
@@ -684,26 +687,38 @@ func (a *App) pluginTaskSlash(args []string) string {
 		return strings.TrimRight(b.String(), "\n")
 	case "restrict", "allowed-tasks":
 		if len(rest) < 1 {
-			return "usage: /plugin task restrict <plugin-id> <task-ref,...|none>"
+			return "usage: /plugin task restrict <plugin-id> <task-ref,...|none|clear>"
 		}
 		id := rest[0]
 		var refs []string
-		if len(rest) > 1 && !strings.EqualFold(rest[1], "none") && !strings.EqualFold(rest[1], "clear") {
+		clearRestriction := false
+		if len(rest) > 1 && (strings.EqualFold(rest[1], "clear") || strings.EqualFold(rest[1], "--clear")) {
+			clearRestriction = true
+		} else if len(rest) > 1 && !strings.EqualFold(rest[1], "none") {
 			for _, part := range strings.Split(strings.Join(rest[1:], ","), ",") {
 				if ref := strings.TrimSpace(part); ref != "" {
 					refs = append(refs, ref)
 				}
 			}
 		}
-		entry, serr := a.pluginStore.SetAllowedTasks(id, refs)
+		var entry plugin.LockEntry
+		var serr error
+		if clearRestriction {
+			entry, serr = a.pluginStore.ClearAllowedTasks(id)
+		} else {
+			entry, serr = a.pluginStore.SetAllowedTasks(id, refs)
+		}
 		if serr != nil {
 			return "✗ " + serr.Error()
 		}
-		_ = a.pluginStore.AppendAudit("task_restrict", entry, map[string]any{"allowedTasks": entry.AllowedTasks})
+		_ = a.pluginStore.AppendAudit("task_restrict", entry, map[string]any{"allowedTasks": entry.AllowedTasks, "taskRestricted": entry.TaskRestricted})
 		a.reconcilePluginMCP()
-		return fmt.Sprintf("✓ plugin %s plugin-side allowedTasks=%v (empty = no plugin-side restriction)", entry.ID, entry.AllowedTasks)
+		if clearRestriction {
+			return fmt.Sprintf("✓ plugin %s plugin-side restriction cleared (allowedTasks=%v; task-side allowlist still applies)", entry.ID, entry.AllowedTasks)
+		}
+		return fmt.Sprintf("✓ plugin %s plugin-side allowedTasks=%v taskRestricted=%v (empty + restricted = no tasks allowed)", entry.ID, entry.AllowedTasks, entry.TaskRestricted)
 	default:
-		return "usage: /plugin task [list] | allow <plugin-id> <task-ref>... | deny <plugin-id> <task-ref>... | restrict <plugin-id> <task-ref,...|none>"
+		return "usage: /plugin task [list] | allow <plugin-id> <task-ref>... | deny <plugin-id> <task-ref>... | restrict <plugin-id> <task-ref,...|none|clear>"
 	}
 }
 
