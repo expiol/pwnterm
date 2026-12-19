@@ -332,7 +332,7 @@ func GetBashToolSchema() map[string]any {
 			},
 			"proxy_profile": map[string]any{
 				"type":        "string",
-				"description": "Optional operator-defined egress proxy profile id for this command's proxy env (task allowlist applies; not with node/via).",
+				"description": "Egress proxy profile id for this command (task allowlist; not with node/via).",
 			},
 		},
 		"required": []string{"command"},
@@ -489,7 +489,7 @@ func GetWebFetchToolSchema() map[string]any {
 			},
 			"proxy_profile": map[string]any{
 				"type":        "string",
-				"description": "Optional operator-defined egress proxy profile id for these fetches (task allowlist applies).",
+				"description": "Egress proxy profile id for these fetches (task allowlist).",
 			},
 		},
 	}

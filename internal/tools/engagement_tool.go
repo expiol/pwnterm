@@ -171,12 +171,12 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			},
 			"default_proxy_profile": map[string]any{
 				"type":        "string",
-				"description": "Task default egress proxy profile id (\"\" clears). Requires interactive operator confirmation; profile must exist in config.",
+				"description": "Task default egress proxy profile id (\"\" clears; operator confirmation; must exist).",
 			},
 			"allowed_proxy_profiles": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "Proxy profile ids single-call/session/run overrides may select ([] clears; default is implicitly allowed). Requires interactive operator confirmation.",
+				"description": "Proxy profile ids allowed for overrides ([] clears; default implicitly allowed; operator confirmation).",
 			},
 		},
 	}

@@ -60,7 +60,7 @@ func newHTTPRequestTool(set *platformToolset) *httpRequestTool {
 				"type": "string", "description": "optional relay/gateway node ID or @name to tunnel this HTTP request through",
 			},
 			"proxy_profile": map[string]any{
-				"type": "string", "description": "Optional operator-defined egress proxy profile id for this call (task allowlist applies; not with node/via). Omit for task-default/global route.",
+				"type": "string", "description": "Egress proxy profile id for this call (task allowlist; not with node/via). Omit for task-default/global.",
 			},
 		},
 		"required": []string{"url"},

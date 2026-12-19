@@ -148,7 +148,7 @@ func NewAgentTool(manager *tasks.Manager, runner AgentRunner) *AgentTool {
 					},
 					"proxy_profile": {
 						"type":        "string",
-						"description": "Optional operator-defined egress proxy profile id inherited by every network tool in this run (task allowlist applies; not with node/via).",
+						"description": "Egress proxy profile id inherited by every network tool in this run (task allowlist; not with node/via).",
 					},
 				},
 				Required: []string{"description", "prompt"},
