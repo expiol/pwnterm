@@ -315,6 +315,7 @@ func (l *ToolLoader) markLoaded(results []ToolSearchResult) {
 var toolSearchAliases = map[string][]string{
 	"http_request":          {"http", "https", "request", "curl", "fetch", "api", "endpoint", "web"},
 	"browser":               {"browser", "chrome", "chromium", "headless", "navigate", "page", "screenshot", "click", "dom", "accessibility", "ui", "web app"},
+	"browser_agent":         {"browser agent", "browser_agent", "web automation", "browse", "multi-step web", "ui flow", "browser task"},
 	"traffic_search":        {"traffic", "proxy", "history", "captured", "requests", "http"},
 	"traffic_replay_matrix": {"bola", "idor", "replay", "authz", "authorization", "access", "cross-tenant", "multi-role", "matrix"},
 	"upsert_identity":       {"identity", "identities", "token", "session", "cookie", "bearer", "role", "credential", "auth"},

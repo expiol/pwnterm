@@ -166,11 +166,11 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if got := len(app.activeSessionTools()); got != 21 {
 		t.Fatalf("unbound active tools = %d, want 21", got)
 	}
-	if total := len(app.AgentTools()); total != 56 {
-		t.Fatalf("full registered tool count = %d, want 56", total)
+	if total := len(app.AgentTools()); total != 57 {
+		t.Fatalf("full registered tool count = %d, want 57", total)
 	}
 
-	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 56 workbench tools!
+	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 57 workbench tools!
 	cfgOut, err := app.ConfigureEngagement(app.ctx, tools.EngagementConfigRequest{
 		Goal:         "对 api.acme.test 做认证与越权测试",
 		IncludeScope: []string{"api.acme.test"},
@@ -182,12 +182,12 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if !strings.Contains(cfgOut, "api.acme.test") || !strings.Contains(cfgOut, "!api.acme.test/admin") || !strings.Contains(cfgOut, "!*/logout*") {
 		t.Fatalf("unexpected ConfigureEngagement summary:\n%s", cfgOut)
 	}
-	if got := len(app.activeSessionTools()); got != 56 {
-		t.Fatalf("bound attack active tools = %d, want 56", got)
+	if got := len(app.activeSessionTools()); got != 57 {
+		t.Fatalf("bound attack active tools = %d, want 57", got)
 	}
 	_, _, _ = app.handleSlash("/mode audit")
-	if got := len(app.activeSessionTools()); got != 36 {
-		t.Fatalf("bound audit active tools = %d, want 36", got)
+	if got := len(app.activeSessionTools()); got != 37 {
+		t.Fatalf("bound audit active tools = %d, want 37", got)
 	}
 	_, _, _ = app.handleSlash("/mode report")
 	if got := len(app.activeSessionTools()); got != 20 {
