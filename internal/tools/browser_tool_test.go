@@ -22,7 +22,7 @@ func TestBrowserToolOpenSnapshotScreenshotAndEvidence(t *testing.T) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Browser Tool OK</title></head><body><h1>Tool Hello</h1></body></html>`))
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Browser Tool OK</title></head><body><h1>Tool Hello</h1><div style="height:2000px"></div><script>localStorage.setItem("browser_test_key","hello"); sessionStorage.setItem("session_key","v"); document.cookie="client_cookie=abc; path=/";</script></body></html>`))
 	}))
 	defer srv.Close()
 
@@ -76,6 +76,21 @@ func TestBrowserToolOpenSnapshotScreenshotAndEvidence(t *testing.T) {
 	}
 	if ax, _ := snap["ax_text"].(string); !strings.Contains(ax, "Tool Hello") {
 		t.Fatalf("snapshot accessibility tree = %q", ax)
+	}
+	waited := call(map[string]any{"action": "wait", "session_id": sessionID, "selector": "h1", "timeout_ms": 2000})
+	if waited["status"] != "visible" {
+		t.Fatalf("wait result = %v", waited)
+	}
+	storage := call(map[string]any{"action": "storage", "session_id": sessionID})
+	stdump, _ := json.Marshal(storage)
+	for _, want := range []string{"browser_test_key", "hello", "session_key", "client_cookie"} {
+		if !strings.Contains(string(stdump), want) {
+			t.Fatalf("storage missing %q: %v", want, storage)
+		}
+	}
+	scrolled := call(map[string]any{"action": "scroll", "session_id": sessionID, "delta_y": 500})
+	if scrolled["status"] != "scrolled" {
+		t.Fatalf("scroll result = %v", scrolled)
 	}
 	shot := call(map[string]any{"action": "screenshot", "session_id": sessionID, "full_page": true})
 	if shot["evidence_id"] == "" || shot["artifact_id"] == "" || shot["sha256"] == "" {
