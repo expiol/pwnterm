@@ -186,7 +186,7 @@ var reportWorkflowTools = map[string]bool{
 	"Read": true, "Write": true, "Edit": true, "MultiEdit": true, "Glob": true, "Grep": true,
 	"TodoWrite": true, "Skill": true, "AskUserQuestion": true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"list_findings": true, "list_assets": true, "list_identities": true,
-	"list_hypotheses": true, "traffic_search": true, "read_artifact_slice": true,
+	"list_hypotheses": true, "traffic_search": true, "read_artifact_slice": true, "search_worker_traces": true,
 	"attack_paths": true, "manage_criteria": true, "memory_note": true,
 }
 
@@ -198,7 +198,7 @@ var auditWorkflowTools = map[string]bool{
 	toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"report_finding": true, "list_findings": true, "insert_assets": true, "list_assets": true,
 	"record_fact": true, "propose_hypothesis": true, "update_hypothesis": true,
-	"list_hypotheses": true, "read_artifact_slice": true, "goal_met": true,
+	"list_hypotheses": true, "read_artifact_slice": true, "search_worker_traces": true, "goal_met": true,
 	"manage_criteria": true, "record_evidence": true, "record_graph_edge": true,
 	"attack_paths": true, "memory_note": true,
 }
@@ -209,7 +209,7 @@ var analysisWorkflowTools = map[string]bool{
 	toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"list_findings": true, "report_finding": true, "list_assets": true,
 	"list_untested_assets": true, "list_identities": true, "traffic_search": true,
-	"propose_hypothesis": true, "update_hypothesis": true, "list_hypotheses": true,
+	"propose_hypothesis": true, "update_hypothesis": true, "list_hypotheses": true, "search_worker_traces": true,
 	"read_artifact_slice": true, "record_fact": true, "goal_met": true,
 	"manage_criteria": true, "record_evidence": true, "record_graph_edge": true,
 	"attack_paths": true, "memory_note": true,

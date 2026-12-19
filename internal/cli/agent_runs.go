@@ -12,6 +12,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/daemon"
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/prompt"
 	"github.com/expiol/pwnterm/internal/query"
 	"github.com/expiol/pwnterm/internal/tools"
@@ -30,6 +31,13 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		if explicitTask, terr := a.platform.Store().GetTask(ctx, strings.TrimSpace(req.EngagementTaskID)); terr == nil {
 			currentTask = &explicitTask
 		}
+	}
+	// Worker traces follow the run's resolved task (explicit EngagementTaskID
+	// first, otherwise the active task captured above), never the UI-active
+	// task when the two differ.
+	traceTaskID := ""
+	if currentTask != nil {
+		traceTaskID = currentTask.ID
 	}
 
 	runID := strings.TrimSpace(req.ID)
@@ -157,6 +165,7 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 			a.handleAgentStreamEvent(runID, ev)
 		},
 		OnToolCall: func(ev query.ToolCallEvent) {
+			a.recordSubAgentToolTrace(run, traceTaskID, ev)
 			a.handleAgentToolResult(runID, ev)
 		},
 		OnUsage: func(u query.Usage) {
@@ -182,6 +191,39 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	}
 	a.finishAgentRun(runID, result, err, ctx)
 	return result, err
+}
+
+// recordSubAgentToolTrace persists a best-effort, redacted summary of one
+// sub-agent tool call. traceTaskID is the run's resolved task: an explicit
+// req.EngagementTaskID can differ from the UI-active task, and the trace must
+// follow the delegated run, not the active task. Errors are swallowed (with a
+// short write timeout) so a DB failure can never stall the sub-agent, and the
+// trace search tool itself is skipped to avoid recursive trace noise.
+func (a *App) recordSubAgentToolTrace(run types.AgentRun, taskID string, ev query.ToolCallEvent) {
+	if a == nil || a.platform == nil {
+		return
+	}
+	store := a.platform.Store()
+	if store == nil || strings.TrimSpace(taskID) == "" || ev.ToolName == platform.WorkerTraceSearchToolName {
+		return
+	}
+	traceCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = store.AddWorkerTrace(traceCtx, platform.WorkerTraceInput{
+		TaskID:      taskID,
+		WorkerKind:  platform.WorkerKindSubagent,
+		WorkerRef:   run.ID,
+		WorkerLabel: run.Title,
+		AgentRunID:  run.ID,
+		ToolUseID:   ev.ToolUseID,
+		ToolName:    ev.ToolName,
+		ToolInput:   ev.ToolInput,
+		ToolOutput:  ev.Output,
+		Decision:    ev.Decision,
+		Error:       ev.Error,
+		IsError:     ev.IsError,
+		DurationMs:  ev.DurationMs,
+	})
 }
 
 // subAgentSkillSections returns the SkillSections callback for one delegated

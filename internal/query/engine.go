@@ -362,6 +362,7 @@ type ToolCallEvent struct {
 	Decision   string
 	DurationMs int64
 	Error      string
+	IsError    bool
 }
 
 // NewQueryEngine creates a new query engine.
@@ -1526,6 +1527,7 @@ func (e *QueryEngine) runToolUseBatchWithHooks(ctx context.Context, blocks []api
 				Decision:   result.Decision,
 				DurationMs: result.DurationMs,
 				Error:      result.Error,
+				IsError:    result.IsError || result.Error != "",
 			})
 			output <- SDKMessage{
 				Type: "tool_result",

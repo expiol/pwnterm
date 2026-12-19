@@ -1642,8 +1642,8 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.stdout), &tools); err != nil {
 		t.Fatalf("tools builtin JSON: %v\n%s", err, res.stdout)
 	}
-	if len(tools) != 58 {
-		t.Fatalf("builtin tool count = %d, want 58 (includes run_oracle)", len(tools))
+	if len(tools) != 59 {
+		t.Fatalf("builtin tool count = %d, want 59 (includes run_oracle and search_worker_traces)", len(tools))
 	}
 	got := map[string]bool{}
 	for _, tool := range tools {
@@ -1661,6 +1661,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		"record_retest", "goal_met",
 		"upsert_identity", "list_identities", "traffic_search", "traffic_replay_matrix", "run_oracle",
 		"propose_hypothesis", "update_hypothesis", "list_hypotheses", "read_artifact_slice",
+		"search_worker_traces",
 		"session_open", "session_send", "session_read", "session_resize", "session_list", "session_close", "session_attach_info",
 		"listener_open", "listener_list", "listener_close",
 		"propose_roe", "manage_criteria", "record_evidence", "sync_recon", "record_graph_edge", "attack_paths", "memory_note",
@@ -1670,7 +1671,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		}
 	}
 	res = runCLI(t, home, nil, "tools", "builtin")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (58)") || !strings.Contains(res.stdout, "Bash") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (59)") || !strings.Contains(res.stdout, "Bash") {
 		t.Fatalf("tools builtin text: %+v", res)
 	}
 

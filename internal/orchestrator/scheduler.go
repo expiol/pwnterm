@@ -390,6 +390,18 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 		if len(pending) == 0 {
 			waiting, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisWaitingApproval, 10)
 			if len(waiting) == 0 {
+				// Close the approval-requeue race: ResolveHypothesisApproval
+				// moves a hypothesis from waiting_approval to pending, and that
+				// transition can land between the two reads above. Re-read in
+				// waiting -> pending order (a waiting->pending transition can
+				// never be missed by that order) and loop to dispatch instead of
+				// letting a planner pass conclude the task while a freshly
+				// approved branch is still pending.
+				waitingNow, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisWaitingApproval, 10)
+				pendingNow, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500)
+				if len(waitingNow) > 0 || len(pendingNow) > 0 {
+					continue
+				}
 				planErr := s.runPlannerPass(ctx, rt, freshTask, nil)
 				afterTask, _ := store.GetTask(ctx, rt.taskID)
 				if afterTask.Status == platform.TaskDone {
@@ -420,6 +432,14 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 					case <-time.After(15 * time.Second):
 						continue
 					}
+				}
+				// Re-read pending before concluding: an approval resolved while
+				// we were reading waiting_approval requeues its hypothesis as
+				// pending (waiting_approval -> pending), so the waiting list can
+				// be empty even though fresh work is ready. Loop to dispatch it
+				// rather than marking the task done.
+				if pendingNow, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500); len(pendingNow) > 0 {
+					continue
 				}
 				// Nothing pending and nothing waiting -> assessment wave complete
 				_, _ = store.SetTaskStatus(ctx, rt.taskID, platform.TaskDone)
@@ -599,8 +619,9 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		ContextSections: func() []string {
 			return []string{s.renderLiveSituation(ctx, task.ID)}
 		},
-		OnToolCall: func(query.ToolCallEvent) {
+		OnToolCall: func(ev query.ToolCallEvent) {
 			rt.totalTurns.Add(1)
+			s.recordWorkerToolTrace(task.ID, platform.WorkerKindPlanner, sessionID, "planner", "", ev)
 		},
 	})
 
@@ -620,6 +641,39 @@ func (s *Scheduler) plannerCanUse(callCtx context.Context, toolName string, inpu
 		return decision, err
 	}
 	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+}
+
+// recordWorkerToolTrace persists a best-effort, redacted summary of one tool
+// call made by a scheduler worker or planner pass. Errors are deliberately
+// swallowed (with a short write timeout) so a busy or unavailable platform DB
+// can never stall a worker branch, and the trace search tool itself is skipped
+// to keep searching from generating recursive noise. The raw tool input/output
+// are scrubbed and bounded inside Store.AddWorkerTrace before persistence.
+func (s *Scheduler) recordWorkerToolTrace(taskID, workerKind, workerRef, workerLabel, hypothesisID string, ev query.ToolCallEvent) {
+	if s == nil || s.cfg.Platform == nil {
+		return
+	}
+	store := s.cfg.Platform.Store()
+	if store == nil || strings.TrimSpace(taskID) == "" || ev.ToolName == platform.WorkerTraceSearchToolName {
+		return
+	}
+	traceCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _ = store.AddWorkerTrace(traceCtx, platform.WorkerTraceInput{
+		TaskID:       taskID,
+		WorkerKind:   workerKind,
+		WorkerRef:    workerRef,
+		WorkerLabel:  workerLabel,
+		HypothesisID: hypothesisID,
+		ToolUseID:    ev.ToolUseID,
+		ToolName:     ev.ToolName,
+		ToolInput:    ev.ToolInput,
+		ToolOutput:   ev.Output,
+		Decision:     ev.Decision,
+		Error:        ev.Error,
+		IsError:      ev.IsError,
+		DurationMs:   ev.DurationMs,
+	})
 }
 
 // withTaskProxyScope attaches taskID as the proxy-profile/egress run scope so
@@ -768,6 +822,7 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 			return sections
 		},
 		OnToolCall: func(ev query.ToolCallEvent) {
+			s.recordWorkerToolTrace(task.ID, platform.WorkerKindSchedulerWorker, hyp.ID, hyp.Title, hyp.ID, ev)
 			rt.totalTurns.Add(1)
 			if maxStagnant <= 0 {
 				return
@@ -890,6 +945,7 @@ func (s *Scheduler) buildPlannerTools(sessionID, taskID string) []types.Tool {
 		"list_findings":        true,
 		"list_identities":      true,
 		"list_hypotheses":      true,
+		"search_worker_traces": true,
 		"propose_hypothesis":   true,
 		"update_hypothesis":    true,
 		"traffic_search":       true,

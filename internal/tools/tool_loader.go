@@ -351,6 +351,7 @@ var toolSearchAliases = map[string][]string{
 	"propose_hypothesis":    {"hypothesis", "hypotheses", "theory", "lead", "test"},
 	"update_hypothesis":     {"hypothesis", "hypotheses", "theory", "lead", "result"},
 	"list_hypotheses":       {"hypothesis", "hypotheses", "theory", "lead"},
+	"search_worker_traces":  {"worker", "workers", "worker trace", "worker traces", "trace", "traces", "tool call", "tool calls", "subagent", "subagents", "scheduler", "planner", "activity", "history", "what did", "audit trail"},
 	"read_artifact_slice":   {"artifact", "evidence", "slice", "file", "output", "scanner", "cold"},
 	"session_open":          {"session", "shell", "persistent", "interactive", "pty", "ssh"},
 	"session_send":          {"session", "shell", "persistent", "interactive", "pty", "tmux", "send", "command", "exec", "stdin"},

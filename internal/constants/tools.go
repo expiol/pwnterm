@@ -123,11 +123,13 @@ var AsyncAgentAllowedTools = map[string]bool{
 	"propose_hypothesis":    true,
 	"update_hypothesis":     true,
 	"list_hypotheses":       true,
-	"read_artifact_slice":   true,
-	"session_open":          true,
-	"session_exec":          true,
-	"session_list":          true,
-	"session_close":         true,
+	// P1b: read-only, task-scoped search over redacted worker tool-call summaries.
+	"search_worker_traces": true,
+	"read_artifact_slice":  true,
+	"session_open":         true,
+	"session_exec":         true,
+	"session_list":         true,
+	"session_close":        true,
 }
 
 // =============================================================================

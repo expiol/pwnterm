@@ -724,6 +724,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		`DELETE FROM listeners WHERE task_id = ?`,
 		`DELETE FROM relay_audit WHERE task_id = ?`,
 		`DELETE FROM target_approvals WHERE task_id = ?`,
+		`DELETE FROM worker_traces WHERE task_id = ?`,
 		`DELETE FROM runs WHERE task_id = ?`,
 	}
 	for _, stmt := range statements {

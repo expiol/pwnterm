@@ -18,14 +18,15 @@ import (
 // passes an explicit task_id.
 
 const (
-	toolReportFinding  = "report_finding"
-	toolInsertAssets   = "insert_assets"
-	toolListFindings   = "list_findings"
-	toolListAssets     = "list_assets"
-	toolRecordFact     = "record_fact"
-	toolGoalMet        = "goal_met"
-	toolRecordRetest   = "record_retest"
-	toolUntestedAssets = "list_untested_assets"
+	toolReportFinding      = "report_finding"
+	toolInsertAssets       = "insert_assets"
+	toolListFindings       = "list_findings"
+	toolListAssets         = "list_assets"
+	toolRecordFact         = "record_fact"
+	toolGoalMet            = "goal_met"
+	toolRecordRetest       = "record_retest"
+	toolUntestedAssets     = "list_untested_assets"
+	toolSearchWorkerTraces = platform.WorkerTraceSearchToolName
 )
 
 type platformToolset struct {
@@ -91,6 +92,7 @@ func NewPlatformToolsForFleet(service *platform.Service, sessionID, boundTaskID 
 			"List findings already recorded for the current task, optionally filtered by severity or status.", listSchema([]string{"severity", "status", "query"})), set: set},
 		&listAssetsTool{BaseTool: newReadOnlyPlatformBase(toolListAssets,
 			"List assets already recorded for the current task, optionally filtered by a search query.", listSchema([]string{"query"})), set: set},
+		newSearchWorkerTracesTool(set),
 		&recordFactTool{BaseTool: newPlatformBase(toolRecordFact,
 			"Record a verified fact or observation in the task's exploration graph (for example an exposed service or a confirmed credential policy).", recordFactSchema()), set: set},
 		newHTTPRequestTool(set),
