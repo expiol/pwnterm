@@ -23,6 +23,7 @@ var (
 	wsSeverity string
 	wsQuery    string
 	wsFormat   string
+	wsTemplate string
 	wsOut      string
 	wsGoal     string
 	wsName     string
@@ -268,7 +269,7 @@ var reportGenerateCmd = &cobra.Command{
 			return err
 		}
 		defer closeDB()
-		report, err := svc.GenerateReport(context.Background(), args[0], wsFormat)
+		report, err := svc.GenerateReportWithOptions(context.Background(), args[0], wsFormat, platform.ReportOptions{Template: wsTemplate})
 		if err != nil {
 			return err
 		}
@@ -283,7 +284,11 @@ var reportGenerateCmd = &cobra.Command{
 			if counts, cerr := svc.Store().FindingCounts(context.Background(), args[0]); cerr == nil {
 				candidates = counts.Candidates
 			}
-			fmt.Printf("Wrote %s (%d verified findings, %d unverified candidates in appendix)\n", wsOut, report.FindingCount, candidates)
+			templateName := strings.ToLower(strings.TrimSpace(wsTemplate))
+			if templateName == "" {
+				templateName = platform.ReportTemplateStandard
+			}
+			fmt.Printf("Wrote %s (%d verified findings, %d unverified candidates in appendix; template=%s)\n", wsOut, report.FindingCount, candidates, templateName)
 			return nil
 		}
 		fmt.Print(report.Content)
@@ -506,6 +511,8 @@ func initWorkspaceCmds() {
 	assetListCmd.Flags().IntVar(&wsLimit, "limit", 500, "max rows")
 	targetListCmd.Flags().StringVar(&wsTargetTask, "task", "", "task id or issue key (required)")
 	reportGenerateCmd.Flags().StringVar(&wsFormat, "format", "markdown", "markdown or html")
+	reportGenerateCmd.Flags().StringVar(&wsTemplate, "template", platform.ReportTemplateStandard,
+		"report template: "+strings.Join(platform.AllowedReportTemplates(), ", "))
 	reportGenerateCmd.Flags().StringVar(&wsOut, "out", "", "write to file instead of stdout")
 	reportBundleCmd.Flags().StringVar(&wsOut, "out", "", "output ZIP path")
 	reportFindingsCSVCmd.Flags().StringVar(&wsOut, "out", "", "output CSV path")

@@ -1186,14 +1186,24 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 
 	case "report":
 		format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+		template := strings.TrimSpace(r.URL.Query().Get("template"))
 		if r.Method == http.MethodPost {
 			var body struct {
-				Format string `json:"format"`
+				Format   string `json:"format"`
+				Template string `json:"template"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if body.Format != "" {
 				format = strings.ToLower(strings.TrimSpace(body.Format))
 			}
+			if body.Template != "" {
+				template = strings.TrimSpace(body.Template)
+			}
+		}
+		template, terr := platform.NormalizeReportTemplate(template)
+		if terr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": terr.Error()})
+			return
 		}
 		if format == "bundle" || format == "zip" {
 			name, data, berr := s.cfg.Platform.ExportBundle(r.Context(), taskID)
@@ -1212,7 +1222,7 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 		if format == "" {
 			format = "markdown"
 		}
-		rep, rerr := s.cfg.Platform.GenerateReport(r.Context(), taskID, format)
+		rep, rerr := s.cfg.Platform.GenerateReportWithOptions(r.Context(), taskID, format, platform.ReportOptions{Template: template})
 		if rerr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": rerr.Error()})
 			return

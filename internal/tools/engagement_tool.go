@@ -43,6 +43,7 @@ type EngagementConfigRequest struct {
 	Comment            string   `json:"comment,omitempty"`
 	Milestone          string   `json:"milestone,omitempty"`
 	ReportFormat       string   `json:"report_format"`
+	ReportTemplate     string   `json:"report_template,omitempty"`
 	// v3.2 task-level egress proxy binding. Changing these requires interactive
 	// operator confirmation (the model can request it but cannot widen its own
 	// egress authorization; --yes/AutoApprove/bypassPermissions cannot bypass).
@@ -150,7 +151,7 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			"board_status": map[string]any{
 				"type":        "string",
 				"enum":        []string{"backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"},
-				"description": "Multica-aligned Kanban column for the issue (e.g. 'in_progress' when starting, 'blocked' when waiting on credentials/approval, 'in_review' when handing findings back for review, 'done' when closed).",
+				"description": "Kanban column for the issue: backlog, todo, in_progress, in_review, blocked, done, cancelled.",
 			},
 			"parent_task": map[string]any{
 				"type":        "string",
@@ -166,12 +167,17 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			},
 			"milestone": map[string]any{
 				"type":        "string",
-				"description": "Optional milestone tag for comment (e.g. 'surface_mapped', 'hypothesis_verified', 'finding_confirmed', 'blocker', 'in_review', 'completed').",
+				"description": "Optional milestone tag for comments, e.g. 'surface_mapped', 'in_review', 'completed'.",
 			},
 			"report_format": map[string]any{
 				"type":        "string",
 				"enum":        []string{"markdown", "html", "bundle"},
-				"description": "Report output format when action='report' ('markdown', 'html', or 'bundle' for full ZIP evidence package).",
+				"description": "Format for action='report': markdown, html, bundle.",
+			},
+			"report_template": map[string]any{
+				"type":        "string",
+				"enum":        []string{"standard", "executive", "technical"},
+				"description": "Report template for action='report': standard (default), executive, technical.",
 			},
 			"default_proxy_profile": map[string]any{
 				"type":        "string",
@@ -330,7 +336,7 @@ func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req 
 		if format == "" {
 			format = "markdown"
 		}
-		rep, err := set.service.GenerateReport(ctx, taskID, format)
+		rep, err := set.service.GenerateReportWithOptions(ctx, taskID, format, platform.ReportOptions{Template: req.ReportTemplate})
 		if err != nil {
 			return "", err
 		}

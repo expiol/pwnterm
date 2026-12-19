@@ -257,6 +257,8 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 		add("markdown", "write a Markdown report", "/report markdown", true)
 		add("html", "write an HTML report", "/report html", true)
 		add("zip", "write a ZIP evidence bundle with traffic + SHA-256 manifest", "/report zip", true)
+		add("executive", "write a concise management report (no raw request/response or secrets)", "/report markdown executive", true)
+		add("technical", "write a detailed report with evidence, verification and coverage appendices", "/report markdown technical", true)
 	case "roe":
 		add("show", "show active Rules of Engagement and SHA-256 hash", "/roe show", true)
 		add("history", "list immutable RoE version history", "/roe history", true)

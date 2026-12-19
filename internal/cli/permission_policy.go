@@ -415,6 +415,9 @@ func engagementPolicyDetail(req tools.EngagementConfigRequest) string {
 	if strings.TrimSpace(req.ReportFormat) != "" {
 		parts = append(parts, "report_format="+strings.TrimSpace(req.ReportFormat))
 	}
+	if strings.TrimSpace(req.ReportTemplate) != "" {
+		parts = append(parts, "report_template="+strings.TrimSpace(req.ReportTemplate))
+	}
 	return strings.Join(parts, "; ")
 }
 

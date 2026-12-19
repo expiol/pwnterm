@@ -190,17 +190,40 @@ func (s *Service) RecordActivity(ctx context.Context, activity Activity) (int64,
 	return seq, nil
 }
 
-// GenerateReport renders and persists a Markdown or HTML engagement report.
-//
-// Findings are split by evidence-derived verification authority (see
-// verification_truth.go): only verified findings appear in the formal findings
-// section; unverified candidates appear only in the appendix and are never
-// presented as confirmed. The persisted Report.FindingCount counts only the
-// formal verified findings (merged duplicates and false positives excluded, and
-// candidates excluded). Candidate totals are exposed separately in the report
-// body, in task comment metadata (candidateFindingCount/totalFindingCount) and
-// in the evidence bundle manifest.
+// GenerateReport renders and persists a Markdown or HTML engagement report
+// using the default "standard" template. It is equivalent to
+// GenerateReportWithOptions(ctx, taskID, format, ReportOptions{}).
 func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Report, error) {
+	return s.GenerateReportWithOptions(ctx, taskID, format, ReportOptions{})
+}
+
+// GenerateReportWithOptions renders and persists a Markdown or HTML engagement
+// report with an optional template preset:
+//
+//   - standard (default): the historical detailed report;
+//   - executive: concise management view (scope, verified finding
+//     title/severity/CVSS with key impact/remediation, candidate count and
+//     limitations) that never includes raw request/response, reproduction
+//     steps, evidence bodies, traffic or identity secrets;
+//   - technical: the standard detailed report plus technical appendices for
+//     evidence inventory, verification ledger, coverage and attack-path
+//     evidence index.
+//
+// The persisted Report keeps the same schema and Report.Format; only Title and
+// Content reflect the selected template. Findings are split by evidence-derived
+// verification authority (see verification_truth.go): only verified findings
+// appear in the formal findings section; unverified candidates appear only in
+// the appendix and are never presented as confirmed. The persisted
+// Report.FindingCount counts only the formal verified findings (merged
+// duplicates and false positives excluded, and candidates excluded). Candidate
+// totals are exposed separately in the report body, in task comment metadata
+// (candidateFindingCount/totalFindingCount, reportTemplate) and in the evidence
+// bundle manifest.
+func (s *Service) GenerateReportWithOptions(ctx context.Context, taskID, format string, opts ReportOptions) (Report, error) {
+	template, err := NormalizeReportTemplate(opts.Template)
+	if err != nil {
+		return Report{}, err
+	}
 	task, err := s.store.GetTask(ctx, taskID)
 	if err != nil {
 		return Report{}, err
@@ -222,11 +245,28 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 	if format != "html" {
 		format = "markdown"
 	}
-	title := task.Name + " — 渗透测试报告"
+	title := reportTitleForTemplate(task, template)
 	extras := s.loadReportExtras(ctx, taskID)
-	body := renderMarkdownV2(task, sections, assets, extras)
-	if format == "html" {
-		body = renderReportHTMLV2(task, sections, assets, extras)
+	var body string
+	switch template {
+	case ReportTemplateExecutive:
+		if format == "html" {
+			body = renderExecutiveHTML(task, sections, assets, extras)
+		} else {
+			body = renderExecutiveMarkdown(task, sections, assets, extras)
+		}
+	case ReportTemplateTechnical:
+		data := s.loadReportTemplateData(ctx, taskID)
+		if format == "html" {
+			body = renderTechnicalHTML(task, sections, assets, extras, data)
+		} else {
+			body = renderTechnicalMarkdown(task, sections, assets, extras, data)
+		}
+	default:
+		body = renderMarkdownV2(task, sections, assets, extras)
+		if format == "html" {
+			body = renderReportHTMLV2(task, sections, assets, extras)
+		}
 	}
 	verifiedCount, candidateCount := len(sections.Verified), len(sections.Candidates)
 	totalFindings := sections.Count()
@@ -256,7 +296,7 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 			Body: fmt.Sprintf("### Report Ready for Review (%s)\nGenerated **%s** covering **%d** verified finding(s) and **%d** unverified candidate(s) in the appendix across **%d** discovered asset(s).\n\nOnly verified findings (supporting evidence confirmed by a deterministic oracle or operator) are formal conclusions; candidates are not confirmed findings.",
 				strings.ToUpper(format), title, verifiedCount, candidateCount, len(assets)),
 			Metadata: map[string]any{
-				"reportId": report.ID, "format": format,
+				"reportId": report.ID, "format": format, "reportTemplate": template,
 				"findingCount": verifiedCount, "verifiedFindingCount": verifiedCount,
 				"candidateFindingCount": candidateCount, "totalFindingCount": totalFindings,
 			},

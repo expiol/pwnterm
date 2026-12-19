@@ -7,24 +7,9 @@ import (
 	"time"
 )
 
-// renderReportHTMLV2 produces a self-contained, printable engagement report.
-// Everything interpolated is escaped; markdown is not involved so the output is
-// safe to open from the filesystem. Only evidence-verified findings appear in
-// the formal findings section; unverified candidates appear only in the
-// appendix and are explicitly labelled as not confirmed.
-func renderReportHTMLV2(task Task, sections ReportFindings, assets []Asset, extras reportExtras) string {
-	bySeverityVerified := map[string]int{}
-	bySeverityCandidate := map[string]int{}
-	for _, finding := range sections.Verified {
-		bySeverityVerified[finding.Severity]++
-	}
-	for _, finding := range sections.Candidates {
-		bySeverityCandidate[finding.Severity]++
-	}
-	var b strings.Builder
-	b.WriteString(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`)
-	fmt.Fprintf(&b, `<title>%s</title>`, html.EscapeString(task.Name))
-	b.WriteString(`<style>
+// reportHTMLStyle is the self-contained stylesheet shared by the standard,
+// executive and technical HTML report templates.
+const reportHTMLStyle = `<style>
 :root{--fg:#1f2328;--muted:#57606a;--line:#d0d7de;--accent:#0f766e;--bg:#fff}
 *{box-sizing:border-box}
 body{margin:0;padding:48px 24px;background:#f6f8fa;color:var(--fg);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
@@ -57,7 +42,27 @@ pre{background:#0d1117;color:#e6edf3;border-radius:8px;padding:14px 16px;overflo
 ul{margin:6px 0 6px 20px;padding:0}
 footer{margin-top:36px;color:var(--muted);font-size:12px;border-top:1px solid var(--line);padding-top:12px}
 @media print{body{background:#fff;padding:0}.page{border:0;box-shadow:none;padding:0}}
-</style></head><body><div class="page">`)
+</style>`
+
+// renderReportHTMLV2 produces a self-contained, printable engagement report.
+// Everything interpolated is escaped; markdown is not involved so the output is
+// safe to open from the filesystem. Only evidence-verified findings appear in
+// the formal findings section; unverified candidates appear only in the
+// appendix and are explicitly labelled as not confirmed.
+func renderReportHTMLV2(task Task, sections ReportFindings, assets []Asset, extras reportExtras) string {
+	bySeverityVerified := map[string]int{}
+	bySeverityCandidate := map[string]int{}
+	for _, finding := range sections.Verified {
+		bySeverityVerified[finding.Severity]++
+	}
+	for _, finding := range sections.Candidates {
+		bySeverityCandidate[finding.Severity]++
+	}
+	var b strings.Builder
+	b.WriteString(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`)
+	fmt.Fprintf(&b, `<title>%s</title>`, html.EscapeString(task.Name))
+	b.WriteString(reportHTMLStyle)
+	b.WriteString(`</head><body><div class="page">`)
 	fmt.Fprintf(&b, "<h1>%s</h1>", html.EscapeString(task.Name))
 	fmt.Fprintf(&b, `<div class="meta">生成时间 %s · 任务 <code>%s</code> · 状态 %s</div>`,
 		time.Now().Format("2006-01-02 15:04"), html.EscapeString(task.ID), html.EscapeString(task.Status))

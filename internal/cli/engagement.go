@@ -135,6 +135,10 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		if format == "" {
 			format = "markdown"
 		}
+		template, terr := platform.NormalizeReportTemplate(req.ReportTemplate)
+		if terr != nil {
+			return "", terr
+		}
 		if format == "bundle" || format == "zip" {
 			a.taskMu.RLock()
 			cur := a.task
@@ -156,7 +160,11 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 			a.recordLink(outPath, cur.ID+" evidence bundle (zip)")
 			return fmt.Sprintf("Evidence bundle exported to %s (%d bytes)", outPath, len(data)), nil
 		}
-		out := a.reportCommand([]string{format})
+		args := []string{format}
+		if template != platform.ReportTemplateStandard {
+			args = append(args, template)
+		}
+		out := a.reportCommand(args)
 		if strings.HasPrefix(out, "no task bound") || strings.HasPrefix(out, "workspace unavailable") {
 			return "", fmt.Errorf("%s", out)
 		}

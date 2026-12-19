@@ -236,7 +236,8 @@ Slash commands:
   /finding     list or inspect findings
   /goal        manage the keyword/evaluator goal stop hook
   /board       live attack-graph situation board and egress scope stats
-  /report      export Markdown, HTML, or ZIP evidence bundle (zip/bundle)
+  /report      export Markdown, HTML, or ZIP evidence bundle (zip/bundle); templates: standard, executive, technical
+               e.g. /report markdown executive · /report html --template technical
   /copy        copy the latest code block or URL
   /open        open a recent URL or generated report in browser (Ctrl+O)
   /jobs        list background commands/agents; output <id> · kill <id> (Ctrl+B backgrounds)
@@ -1318,13 +1319,47 @@ func (a *App) reportCommand(args []string) string {
 		return "no task bound; use /task use <id>"
 	}
 	format := "markdown"
-	if len(args) > 0 {
-		format = strings.ToLower(strings.TrimSpace(args[0]))
+	template := platform.ReportTemplateStandard
+	positionals := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		lower := strings.ToLower(arg)
+		switch {
+		case lower == "--template" || lower == "-t":
+			if i+1 >= len(args) {
+				return "usage: /report [markdown|html|bundle] [standard|executive|technical] [--template <name>]"
+			}
+			i++
+			template = strings.ToLower(strings.TrimSpace(args[i]))
+		case strings.HasPrefix(lower, "--template="):
+			template = strings.TrimSpace(lower[len("--template="):])
+		case strings.HasPrefix(lower, "-t="):
+			template = strings.TrimSpace(lower[len("-t="):])
+		default:
+			positionals = append(positionals, lower)
+		}
 	}
+	if len(positionals) > 0 {
+		format = positionals[0]
+	}
+	if len(positionals) > 1 {
+		template = positionals[1]
+	}
+	if len(positionals) > 2 {
+		return "usage: /report [markdown|html|bundle] [standard|executive|technical] [--template <name>]"
+	}
+	if format == "" || format == "md" {
+		format = "markdown"
+	}
+	normalizedTemplate, terr := platform.NormalizeReportTemplate(template)
+	if terr != nil {
+		return terr.Error()
+	}
+	template = normalizedTemplate
 	if format == "zip" || format == "bundle" || format == "evidence" {
 		return a.exportEvidenceBundle()
 	}
-	report, err := a.platform.GenerateReport(context.Background(), a.task.ID, format)
+	report, err := a.platform.GenerateReportWithOptions(context.Background(), a.task.ID, format, platform.ReportOptions{Template: template})
 	if err != nil {
 		return err.Error()
 	}
@@ -1332,19 +1367,23 @@ func (a *App) reportCommand(args []string) string {
 	if format == "html" {
 		ext = "html"
 	}
-	path := filepath.Join(a.config.Cwd, fmt.Sprintf("%s-report.%s", a.task.ID, ext))
+	suffix := ""
+	if template != platform.ReportTemplateStandard {
+		suffix = "-" + template
+	}
+	path := filepath.Join(a.config.Cwd, fmt.Sprintf("%s-report%s.%s", a.task.ID, suffix, ext))
 	if err := os.WriteFile(path, []byte(report.Content), 0o600); err != nil {
 		return err.Error()
 	}
 	_, _ = a.platform.RecordActivity(context.Background(), platform.Activity{
 		TaskID: a.task.ID, Kind: platform.ActivityReport, Title: "报告已生成", Detail: path,
 	})
-	a.recordLink(path, fmt.Sprintf("%s report (%s)", a.task.ID, format))
+	a.recordLink(path, fmt.Sprintf("%s report (%s, template=%s)", a.task.ID, format, template))
 	candidates := 0
 	if counts, cerr := a.platform.Store().FindingCounts(context.Background(), a.task.ID); cerr == nil {
 		candidates = counts.Candidates
 	}
-	return fmt.Sprintf("report written to %s (%d verified findings, %d unverified candidates in appendix)", path, report.FindingCount, candidates)
+	return fmt.Sprintf("report written to %s (%d verified findings, %d unverified candidates in appendix; template=%s)", path, report.FindingCount, candidates, template)
 }
 
 func (a *App) toggleMouseMode() string {
