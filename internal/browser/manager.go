@@ -95,8 +95,10 @@ func newSessionID() string {
 	return fmt.Sprintf("br_%d_%d", time.Now().UnixMilli(), sessionCounter.Add(1))
 }
 
-// Session is one controlled browser (one Chrome process and its target page).
-// Actions are serialized; one session is intended for one agent/task at a time.
+// Session is one controlled browser (one Chrome process and its tabs). Actions
+// are serialized; one session is intended for one agent/task at a time. The
+// session always starts with the tab "tab-1"; NewTab, SwitchTab, CloseTab and
+// Tabs manage additional tabs, and every page action targets the active tab.
 type Session struct {
 	ID string
 
@@ -112,11 +114,21 @@ type Session struct {
 	once     sync.Once
 	closeErr error
 
+	// tabs, tabOrder, activeTab and tabSeq are guarded by mu. tabOrder keeps
+	// creation order; ids are monotonic and never reused within the session.
+	tabs      map[string]*Tab
+	tabOrder  []string
+	activeTab *Tab
+	tabSeq    uint64
+
 	// metaMu guards the best-effort navigation metadata exposed to read-only
 	// listings. It is separate from mu so a slow action never blocks a list.
-	metaMu sync.RWMutex
-	url    string
-	title  string
+	// url/title mirror the active tab; each Tab keeps its own last-known
+	// metadata under the same lock.
+	metaMu  sync.RWMutex
+	metaTab *Tab
+	url     string
+	title   string
 }
 
 // Launch starts a browser process and returns a ready session. The caller owns
@@ -203,6 +215,7 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 		allocCancel()
 		return nil, fmt.Errorf("start chrome: %w", err)
 	}
+	s.initDefaultTab(sessionCtx)
 
 	m.mu.Lock()
 	if m.sessions == nil {
@@ -273,10 +286,12 @@ func (s *Session) Close() error {
 	return s.closeErr
 }
 
-// Meta returns the last known URL and title for the session. It is best-effort
-// metadata for read-only listings: Navigate records the requested URL,
-// Snapshot records the observed URL and title, and in-page changes (clicks,
-// scripted navigation) are only reflected after the next Navigate or Snapshot.
+// Meta returns the last known URL and title for the active tab. It is
+// best-effort metadata for read-only listings: Navigate records the requested
+// URL, Snapshot records the observed URL and title, SwitchTab swaps in the new
+// tab's cached metadata, and in-page changes (clicks, scripted navigation) are
+// only reflected after the next Navigate or Snapshot. It never blocks on a slow
+// action.
 func (s *Session) Meta() (url, title string) {
 	if s == nil {
 		return "", ""
@@ -293,10 +308,33 @@ func (s *Session) setMeta(url, title string) {
 	s.metaMu.Lock()
 	s.url = url
 	s.title = title
+	if s.metaTab != nil {
+		s.metaTab.url = url
+		s.metaTab.title = title
+	}
 	s.metaMu.Unlock()
 }
 
-func (s *Session) do(actions ...chromedp.Action) error {
+// setTabMeta records metadata for tab and, when it is the active tab, mirrors
+// it into the Meta snapshot. Callers hold s.mu.
+func (s *Session) setTabMeta(tab *Tab, url, title string) {
+	if s == nil || tab == nil {
+		return
+	}
+	s.metaMu.Lock()
+	tab.url = url
+	tab.title = title
+	if s.metaTab == tab {
+		s.url = url
+		s.title = title
+	}
+	s.metaMu.Unlock()
+}
+
+// withActiveTab serializes an action on the session's active tab. Tab state
+// and chromedp actions share s.mu, so switching or closing a tab cannot
+// interleave with an in-flight action.
+func (s *Session) withActiveTab(fn func(tab *Tab) error) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
 	}
@@ -305,13 +343,27 @@ func (s *Session) do(actions ...chromedp.Action) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
 	}
-	if err := chromedp.Run(s.ctx, actions...); err != nil {
+	if s.activeTab == nil {
+		return fmt.Errorf("browser session has no active tab")
+	}
+	return fn(s.activeTab)
+}
+
+// runTabLocked runs chromedp actions against tab while the caller holds s.mu.
+func (s *Session) runTabLocked(tab *Tab, actions ...chromedp.Action) error {
+	if err := chromedp.Run(tab.ctx, actions...); err != nil {
 		if s.closed.Load() || errors.Is(s.ctx.Err(), context.Canceled) {
 			return ErrSessionClosed
 		}
 		return err
 	}
 	return nil
+}
+
+func (s *Session) do(actions ...chromedp.Action) error {
+	return s.withActiveTab(func(tab *Tab) error {
+		return s.runTabLocked(tab, actions...)
+	})
 }
 
 func validNavigateURL(raw string) error {
@@ -329,21 +381,23 @@ func validNavigateURL(raw string) error {
 	return nil
 }
 
-// Navigate opens an http/https URL (or about:blank) and waits for the load
-// event. Scope and network policy are enforced by the PwnTerm egress gateway
-// configured as ProxyURL.
+// Navigate opens an http/https URL (or about:blank) in the active tab and
+// waits for the load event. Scope and network policy are enforced by the
+// PwnTerm egress gateway configured as ProxyURL.
 func (s *Session) Navigate(rawURL string) error {
 	if err := validNavigateURL(rawURL); err != nil {
 		return err
 	}
 	target := strings.TrimSpace(rawURL)
-	if err := s.do(chromedp.Navigate(target)); err != nil {
-		return err
-	}
-	// The new document has a different title; the previous title is stale
-	// until the next Snapshot observes the new one.
-	s.setMeta(target, "")
-	return nil
+	return s.withActiveTab(func(tab *Tab) error {
+		if err := s.runTabLocked(tab, chromedp.Navigate(target)); err != nil {
+			return err
+		}
+		// The new document has a different title; the previous title is stale
+		// until the next Snapshot observes the new one.
+		s.setTabMeta(tab, target, "")
+		return nil
+	})
 }
 
 // Snapshot is a bounded observation of the current page.
@@ -357,45 +411,53 @@ type Snapshot struct {
 
 // Snapshot returns the current URL/title, visible body text and a bounded
 // accessibility tree representation. Large pages are truncated; callers
-// should use targeted reads/evals for deep interaction.
+// should use targeted reads/evals for deep interaction. It observes the active
+// tab and updates that tab's metadata.
 func (s *Session) Snapshot() (Snapshot, error) {
-	var loc, title, text string
-	var nodes []rawAXNode
-	err := s.do(
-		chromedp.Location(&loc),
-		chromedp.Title(&title),
-		chromedp.Evaluate(`(document.body && document.body.innerText) || ''`, &text),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			// Decode the AX payload ourselves instead of via the generated
-			// accessibility.Node type. Chrome adds new ignoredReasons enum values
-			// (e.g. "uninteresting") faster than cdproto's strict enum tables, which
-			// should not make a whole snapshot fail.
-			var raw json.RawMessage
-			if err := cdp.Execute(ctx, "Accessibility.getFullAXTree", nil, &raw); err != nil {
-				return err
-			}
-			var tree struct {
-				Nodes []rawAXNode `json:"nodes"`
-			}
-			if err := json.Unmarshal(raw, &tree); err != nil {
-				return err
-			}
-			nodes = tree.Nodes
-			return nil
-		}),
-	)
+	var snap Snapshot
+	err := s.withActiveTab(func(tab *Tab) error {
+		var loc, title, text string
+		var nodes []rawAXNode
+		err := s.runTabLocked(tab,
+			chromedp.Location(&loc),
+			chromedp.Title(&title),
+			chromedp.Evaluate(`(document.body && document.body.innerText) || ''`, &text),
+			chromedp.ActionFunc(func(ctx context.Context) error {
+				// Decode the AX payload ourselves instead of via the generated
+				// accessibility.Node type. Chrome adds new ignoredReasons enum values
+				// (e.g. "uninteresting") faster than cdproto's strict enum tables, which
+				// should not make a whole snapshot fail.
+				var raw json.RawMessage
+				if err := cdp.Execute(ctx, "Accessibility.getFullAXTree", nil, &raw); err != nil {
+					return err
+				}
+				var tree struct {
+					Nodes []rawAXNode `json:"nodes"`
+				}
+				if err := json.Unmarshal(raw, &tree); err != nil {
+					return err
+				}
+				nodes = tree.Nodes
+				return nil
+			}),
+		)
+		if err != nil {
+			return err
+		}
+		ax, axCount := formatAXTree(nodes)
+		snap = Snapshot{
+			URL:     strings.TrimSpace(loc),
+			Title:   strings.TrimSpace(title),
+			Text:    truncate(strings.TrimSpace(text), maxSnapshotText),
+			AXText:  ax,
+			AXNodes: axCount,
+		}
+		s.setTabMeta(tab, snap.URL, snap.Title)
+		return nil
+	})
 	if err != nil {
 		return Snapshot{}, err
 	}
-	ax, axCount := formatAXTree(nodes)
-	snap := Snapshot{
-		URL:     strings.TrimSpace(loc),
-		Title:   strings.TrimSpace(title),
-		Text:    truncate(strings.TrimSpace(text), maxSnapshotText),
-		AXText:  ax,
-		AXNodes: axCount,
-	}
-	s.setMeta(snap.URL, snap.Title)
 	return snap, nil
 }
 
