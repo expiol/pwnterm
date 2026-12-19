@@ -249,9 +249,10 @@ func (a *App) pluginMCPTargetGate(ctx context.Context, task platform.Task, targe
 	return fmt.Errorf("target approval gate blocked %s (state=%s): %s", dec.Host, dec.State, reason)
 }
 
-// pluginMCPEgressGuard is the host-injected egress policy guard for HTTP MCP.
-// HTTP MCP is a direct dial that does not tunnel through the egress gateway or
-// task/run proxy profiles in v3.3, so it fails closed when:
+// pluginMCPEgressGuard is the host-injected egress policy guard for HTTP MCP
+// and for network-enabled OS-sandboxed binary stdio plugins. Both are direct
+// network paths that do not tunnel through the egress gateway or task/run
+// proxy profiles in v3.4, so they fail closed when:
 //   - the global egress proxy kill-switch is locked;
 //   - a global upstream proxy is pinned (direct dial would leak outside it);
 //   - the task has a default proxy profile, or the run inherited a profile.
@@ -260,12 +261,12 @@ func (a *App) pluginMCPTargetGate(ctx context.Context, task platform.Task, targe
 // already redacts the proxy URL).
 func (a *App) pluginMCPEgressGuard(ctx context.Context, task platform.Task, endpoint string) error {
 	if a == nil {
-		return fmt.Errorf("egress guard unavailable: app is nil; refusing direct HTTP MCP dial to %s", endpoint)
+		return fmt.Errorf("egress guard unavailable: app is nil; refusing direct plugin dial to %s", endpoint)
 	}
 	if a.egressGateway == nil {
 		// Without an initialized egress gateway there is no kill-switch/proxy
 		// state to consult; fail closed rather than allowing a direct dial.
-		return fmt.Errorf("egress gateway is not initialized; refusing direct HTTP MCP dial to %s", endpoint)
+		return fmt.Errorf("egress gateway is not initialized; refusing direct plugin dial to %s", endpoint)
 	}
 	st := a.egressGateway.UpstreamStatus()
 	if st.Locked {
@@ -273,20 +274,20 @@ func (a *App) pluginMCPEgressGuard(ctx context.Context, task platform.Task, endp
 		if reason == "" {
 			reason = "kill-switch engaged"
 		}
-		return fmt.Errorf("global egress proxy kill-switch is locked (%s); refusing direct HTTP MCP dial to %s", reason, endpoint)
+		return fmt.Errorf("global egress proxy kill-switch is locked (%s); refusing direct plugin dial to %s", reason, endpoint)
 	}
 	if st.Enabled {
 		proxyURL := strings.TrimSpace(st.URL)
 		if proxyURL == "" {
 			proxyURL = "pinned upstream proxy"
 		}
-		return fmt.Errorf("global egress proxy is pinned (%s); plugin MCP HTTP transport does not tunnel through the upstream proxy in v3.3; refusing direct dial to %s", proxyURL, endpoint)
+		return fmt.Errorf("global egress proxy is pinned (%s); the plugin network transport (HTTP MCP / sandboxed binary) does not tunnel through the upstream proxy in v3.4; refusing direct dial to %s", proxyURL, endpoint)
 	}
 	if def := strings.TrimSpace(task.DefaultProxyProfile); def != "" {
-		return fmt.Errorf("task %s has default proxy profile %q; plugin MCP HTTP transport does not tunnel through task proxy profiles in v3.3; refusing direct dial to %s", task.IssueKey, def, endpoint)
+		return fmt.Errorf("task %s has default proxy profile %q; the plugin network transport (HTTP MCP / sandboxed binary) does not tunnel through task proxy profiles in v3.4; refusing direct dial to %s", task.IssueKey, def, endpoint)
 	}
 	if scope := tools.ProxyRunScopeFrom(ctx); strings.TrimSpace(scope.InheritedProfile) != "" {
-		return fmt.Errorf("run-level proxy profile %q is inherited; plugin MCP HTTP transport does not tunnel through run proxy profiles in v3.3; refusing direct dial to %s", scope.InheritedProfile, endpoint)
+		return fmt.Errorf("run-level proxy profile %q is inherited; the plugin network transport (HTTP MCP / sandboxed binary) does not tunnel through run proxy profiles in v3.4; refusing direct dial to %s", scope.InheritedProfile, endpoint)
 	}
 	return nil
 }

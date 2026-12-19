@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/plugin/c2protocol"
+	"github.com/expiol/pwnterm/internal/sandbox"
 )
 
 // Runner executes exactly one pwnterm-c2/1 operation against a verified
@@ -60,9 +62,16 @@ func (e *CallError) ErrorCode() string {
 	return "adapter_error"
 }
 
-// ProcessRunner is the production Runner: it spawns the verified first-party
-// builtin adapter (`os.Executable() __plugin-adapter <plugin-id>`, see
-// plugin.LaunchPolicy.Argv) with a clean environment and a real stdio pipe.
+// ProcessRunner is the production Runner: it spawns the verified adapter with
+// a clean environment and a real stdio pipe.
+//
+//   - LaunchModeBuiltin: the first-party adapter (`os.Executable()
+//     __plugin-adapter <plugin-id>`), unchanged from v3.3.
+//   - LaunchModeSandboxedBinary: a package-shipped third-party binary, ONLY
+//     ever through plugin.LaunchPolicy.SandboxArgv(privateDir) — i.e.
+//     macOS Seatbelt or Linux bubblewrap with the package dir read-only and
+//     the private dir read-write. A sandbox error fails closed; the raw
+//     binary path is never returned by LaunchPolicy.Argv().
 //
 // It deliberately does NOT use internal/services/mcp (that manager inherits
 // os.Environ and retries on disconnect). One Call = one process = one
@@ -214,22 +223,11 @@ func (r *ProcessRunner) Call(ctx context.Context, policy plugin.LaunchPolicy, me
 	if policy.Kind != plugin.KindC2Adapter {
 		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "not_c2_adapter", Message: "launch policy is not a c2-adapter"}
 	}
-	if policy.Mode != plugin.LaunchModeBuiltin {
-		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "c2_requires_builtin",
-			Message: "v3.3 only launches first-party builtin C2 adapters; third-party binaries require the OS sandbox"}
-	}
-	var argv []string
-	if strings.TrimSpace(r.Executable) != "" {
-		argv = append([]string{strings.TrimSpace(r.Executable)}, plugin.BuiltinAdapterArgs(policy.PluginID)...)
-	} else {
-		var aerr error
-		argv, aerr = policy.Argv()
-		if aerr != nil {
-			return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "launch_denied", Message: aerr.Error()}
-		}
-	}
-	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
-		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "launch_denied", Message: "empty adapter argv"}
+	switch policy.Mode {
+	case plugin.LaunchModeBuiltin, plugin.LaunchModeSandboxedBinary:
+	default:
+		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "c2_requires_builtin_or_sandboxed_binary",
+			Message: "v3.4 only launches first-party builtin C2 adapters or OS-sandboxed binary adapters; raw third-party executables are never spawned"}
 	}
 
 	privateDir, err := os.MkdirTemp("", "pwnterm-c2-*")
@@ -240,7 +238,40 @@ func (r *ProcessRunner) Call(ctx context.Context, policy plugin.LaunchPolicy, me
 		_ = os.RemoveAll(privateDir)
 		return c2protocol.Envelope{}, &CallError{Stage: "spawn", Code: "private_dir_failed", Message: "could not secure the private adapter directory"}
 	}
+	// Canonical private path: the OS sandbox mounts real paths (macOS
+	// /var -> /private/var) and the adapter's HOME/TMPDIR/cwd must be the
+	// same path inside and outside the sandbox.
+	if real, rerr := filepath.EvalSymlinks(privateDir); rerr == nil {
+		privateDir = real
+	}
 	defer os.RemoveAll(privateDir)
+
+	var argv []string
+	switch policy.Mode {
+	case plugin.LaunchModeBuiltin:
+		if strings.TrimSpace(r.Executable) != "" {
+			argv = append([]string{strings.TrimSpace(r.Executable)}, plugin.BuiltinAdapterArgs(policy.PluginID)...)
+		} else {
+			var aerr error
+			argv, aerr = policy.Argv()
+			if aerr != nil {
+				return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "launch_denied", Message: aerr.Error()}
+			}
+		}
+	case plugin.LaunchModeSandboxedBinary:
+		var aerr error
+		argv, aerr = policy.SandboxArgv(privateDir)
+		if aerr != nil {
+			code := "launch_denied"
+			if errors.Is(aerr, sandbox.ErrUnavailable) {
+				code = "sandbox_unavailable"
+			}
+			return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: code, Message: aerr.Error()}
+		}
+	}
+	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "launch_denied", Message: "empty adapter argv"}
+	}
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = AdapterEnv(policy, privateDir)
@@ -257,7 +288,7 @@ func (r *ProcessRunner) Call(ctx context.Context, policy plugin.LaunchPolicy, me
 	stderr := &cappedBuffer{max: 1024}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
-		return c2protocol.Envelope{}, &CallError{Stage: "spawn", Code: "spawn_failed", Message: "could not start the builtin C2 adapter process"}
+		return c2protocol.Envelope{}, &CallError{Stage: "spawn", Code: "spawn_failed", Message: "could not start the C2 adapter process"}
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -334,7 +365,12 @@ func (r *ProcessRunner) Call(ctx context.Context, policy plugin.LaunchPolicy, me
 			code, msg = "adapter_timeout", "adapter did not answer within the RPC timeout"
 		case errors.Is(ctx.Err(), context.Canceled):
 			code, msg = "adapter_cancelled", "adapter call was cancelled"
-		case errors.Is(rerr, io.EOF):
+		case errors.Is(rerr, io.EOF), errors.Is(rerr, os.ErrClosed):
+			// os.ErrClosed ("file already closed") is the same event as EOF
+			// seen through a scheduling race: the Wait goroutine closed the
+			// stdout pipe after the adapter exited without answering. It
+			// must still classify as an ambiguous post-send crash (EOF), not
+			// as a protocol error.
 			code, msg = "adapter_eof", "adapter closed stdout without answering"
 		case errors.Is(rerr, c2protocol.ErrFrameTooLarge):
 			code, msg = "adapter_frame_too_large", "adapter wrote a frame larger than 1 MiB"

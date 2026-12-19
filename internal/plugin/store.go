@@ -297,8 +297,9 @@ type InstallOptions struct {
 	// 64-byte Ed25519 signature.
 	Signature []byte
 	// TrustedKeys are operator-supplied `--pubkey` trust roots. Official
-	// compiled-in keys are always trusted. Binary entrypoints require an
-	// official key (operator keys are insufficient).
+	// compiled-in keys are always trusted. Since v3.4 either trust source
+	// satisfies a binary entrypoint, which only ever launches inside the OS
+	// sandbox (see Store.PrepareLaunch).
 	TrustedKeys []TrustedKey
 	// HTTPClient is the egress-aware client used for direct zip URL sources.
 	// URL installs FAIL CLOSED when it is nil (ErrDownloadClientRequired): the
@@ -438,8 +439,8 @@ func (s *Store) Install(ctx context.Context, opts InstallOptions) (InstallResult
 	if err := ValidatePackageContent(staged, &manifest); err != nil {
 		return InstallResult{}, err
 	}
-	// A future binary entrypoint ships an executable file; permission bits are
-	// not taken from the archive. v3.3 never launches it (sandbox deferred).
+	// A binary entrypoint ships an executable file; permission bits are not
+	// taken from the archive. It is only ever launched inside the OS sandbox.
 	if m := manifest; m.Entrypoint != nil && m.Entrypoint.Type == EntrypointBinary {
 		if p, _ := safeJoin(staged, m.Entrypoint.Path); p != "" {
 			_ = os.Chmod(p, 0o700)
@@ -453,9 +454,11 @@ func (s *Store) Install(ctx context.Context, opts InstallOptions) (InstallResult
 	if SignatureRequired(manifest.Kind) && info.Status != SignatureVerified {
 		return InstallResult{}, fmt.Errorf("%w: kind %s requires a detached manifest signature (--signature) verified by an official or --pubkey trusted key", ErrSignatureRequired, manifest.Kind)
 	}
-	if SignatureRequiredBinary(&manifest) && !info.Official {
-		return InstallResult{}, fmt.Errorf("%w: binary entrypoint %q must be signed by a compiled-in official PwnTerm key", ErrOfficialSignatureRequired, manifest.Entrypoint.Path)
-	}
+	// v3.4: binary entrypoints are accepted with any verified signature
+	// (compiled-in official key OR operator --pubkey trusted key). The
+	// official flag is a trust label only; the OS sandbox is what keeps the
+	// binary from running unsandboxed (Store.PrepareLaunch fails closed when
+	// no backend is usable).
 
 	lock, lerr := s.loadLockLocked()
 	if lerr != nil {
@@ -828,10 +831,10 @@ func (s *Store) verifyLocked(entry LockEntry) VerifyReport {
 			report.SignatureOK = false
 			problem("lockfile records an official signature but no compiled-in official key verifies it")
 		}
-		if SignatureRequiredBinary(&manifest) && !info.Official {
-			report.SignatureOK = false
-			problem("binary entrypoint is not signed by a compiled-in official key")
-		}
+		// v3.4: a binary entrypoint is valid with any verified trusted-key
+		// signature (official OR operator --pubkey). The official label is
+		// still protected above: an entry recorded as official must verify
+		// against a compiled-in official key.
 	case SignatureUnsigned:
 		if SignatureRequired(entry.Kind) {
 			problem("executable plugin kind %s requires a verified signature", entry.Kind)

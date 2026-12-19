@@ -19,7 +19,7 @@ import (
 // ManifestFileName is the single entry document of a PwnTerm plugin package.
 const ManifestFileName = "pwnterm-plugin.json"
 
-// ManifestSchemaVersion is the only manifest schema version accepted by v3.3.
+// ManifestSchemaVersion is the only manifest schema version accepted by v3.4.
 const ManifestSchemaVersion = 1
 
 // Kind is the declared plugin category. Each kind has a strict, mutually
@@ -31,9 +31,9 @@ const (
 	KindPlaybook Kind = "playbook"
 	// KindReport is a read-only, non-executing report template content pack.
 	KindReport Kind = "report"
-	// KindStdioMCP is a stdio MCP adapter. In v3.3 only the builtin
-	// self-subcommand entrypoint can be launched; official-signed binaries are
-	// gated behind OS sandbox work (ErrThirdPartyExecRequiresSandbox).
+	// KindStdioMCP is a stdio MCP adapter. v3.4 supports the first-party
+	// builtin self-subcommand entrypoint and entrypoint.type=binary, which is
+	// only ever launched inside the OS sandbox (Seatbelt / bubblewrap).
 	KindStdioMCP Kind = "stdio-mcp"
 	// KindHTTPMCP is a remote HTTP MCP adapter (https or loopback http only).
 	KindHTTPMCP Kind = "http-mcp"
@@ -66,9 +66,10 @@ const (
 	// BuiltinAdapterCommand subcommand. No third-party executable ships in the
 	// package.
 	EntrypointBuiltin EntrypointType = "builtin"
-	// EntrypointBinary launches a binary shipped inside the package. Official
-	// compiled-in key signature is mandatory; launch is fail-closed until the
-	// OS sandbox lands (v3.4).
+	// EntrypointBinary launches a binary shipped inside the package. It must
+	// be signed by a trusted key (compiled-in official OR operator --pubkey)
+	// and is only ever launched inside the OS sandbox; if no sandbox backend
+	// is usable the launch fails closed.
 	EntrypointBinary EntrypointType = "binary"
 	// EntrypointHTTP talks to a remote MCP endpoint (https or loopback http).
 	EntrypointHTTP EntrypointType = "http"
