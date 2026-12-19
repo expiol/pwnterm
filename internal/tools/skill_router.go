@@ -88,11 +88,30 @@ func isSkillNameByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
 }
 
+// bugHuntPlaybookPrefix marks the on-demand bug-hunt playbook skills. They are
+// trigger-only: they are left out of the always-resident skill catalog so the
+// first-prompt budget stays flat, and are injected only when the current
+// operator message matches one of their frontmatter triggers. They stay
+// discoverable and loadable by name through the Skill tool's description.
+const bugHuntPlaybookPrefix = "bughunt-"
+
+// isBugHuntPlaybook reports whether a skill is one of the trigger-only
+// bug-hunt playbooks. Custom operator skills keep their normal catalog entry
+// unless they intentionally adopt the bughunt-* prefix.
+func isBugHuntPlaybook(name string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), bugHuntPlaybookPrefix)
+}
+
 func formatSkillCatalog(skills []SkillDefinition) string {
 	var b strings.Builder
 	b.WriteString("# Skill catalog (progressive loading)\n")
 	b.WriteString("A trigger-matched top-level SKILL.md is auto-loaded below when appropriate. If the operator's request clearly matches any skill described here and it is not already loaded, call the Skill tool before acting; load only referenced files with `file` when you need deeper detail.\n")
 	for _, skill := range skills {
+		if isBugHuntPlaybook(skill.Name) {
+			// Trigger-only playbooks stay out of the resident catalog; their
+			// name and description remain in the Skill tool's own listing.
+			continue
+		}
 		b.WriteString("- ")
 		b.WriteString(skill.Name)
 		if skill.Description != "" {

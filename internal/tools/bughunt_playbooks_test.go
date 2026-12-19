@@ -1,0 +1,475 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/types"
+)
+
+var bugHuntPlaybookNames = []string{
+	"bughunt-auth-boundary",
+	"bughunt-backup-exposure",
+	"bughunt-bola",
+	"bughunt-ssrf",
+}
+
+// bugHuntSingleIntentCases are operator prompts with exactly one matching
+// bug-hunt playbook. They exercise both English and Chinese triggers.
+var bugHuntSingleIntentCases = []struct {
+	skill string
+	text  string
+}{
+	{"bughunt-bola", "测试 /api/orders/{id} 的 IDOR，看看 user_a 能不能读 user_b 的订单"},
+	{"bughunt-bola", "Check for BOLA on the invoice endpoint and confirm cross-tenant access"},
+	{"bughunt-auth-boundary", "Check whether a low-privilege user can access the admin-only endpoint /api/admin/users"},
+	{"bughunt-auth-boundary", "Try an auth bypass and BFLA on /api/admin/roles"},
+	{"bughunt-auth-boundary", "测试后台接口的垂直越权：普通用户能不能调用管理员接口"},
+	{"bughunt-backup-exposure", "检查站点有没有备份文件泄露，比如 backup.zip 或 db.sql"},
+	{"bughunt-backup-exposure", "Check for exposed backup files and directory listing on the web root"},
+	{"bughunt-backup-exposure", "Is /backup.sql or /.env.bak reachable without auth?"},
+	{"bughunt-ssrf", "试试 SSRF，让服务端请求 http://169.254.169.254/latest/meta-data/"},
+	{"bughunt-ssrf", "Check if the image_url parameter is vulnerable to server-side request forgery"},
+	{"bughunt-ssrf", "这个 URL 抓取功能能不能打内网？测一下服务端请求伪造"},
+}
+
+// bugHuntUnrelatedCases are tasks that must not inject any bug-hunt playbook:
+// normal development/ops work, and generic "review the web app" prompts that
+// carry no object/role/exposure/URL-fetch signal.
+var bugHuntUnrelatedCases = []string{
+	"explain the weather",
+	"帮我重新编译最新的remote的local",
+	"Write a Go function to parse CSV and add unit tests",
+	"请把数据库备份脚本改成每天凌晨执行",
+	"Fix the CSS on the admin dashboard login page",
+	"Implement a webhook handler and verify the callback URL signature",
+	"Add pagination to /api/orders and update the OpenAPI spec",
+	"Deploy the backup service and rotate the S3 credentials",
+	"Rename the orders table and migrate the seed data",
+	"Review this pull request for nil pointer bugs in the HTTP client",
+	"Implement access control middleware for the admin dashboard",
+	"Write documentation for the authentication and authorization flow",
+	"Review the access control code in the login handler",
+	"对 https://target.example.com 做一次 Web 渗透测试，先做资产发现和接口梳理",
+	"Perform a general web security review of https://app.example.com and list the API routes",
+	"这个站点看起来是 SPA，先爬一下前端路由和接口，整理攻击面",
+}
+
+func bugHuntTestEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("PWNTERM_HOME", t.TempDir())
+}
+
+func bugHuntLoadedSkill(t *testing.T, name string) SkillDefinition {
+	t.Helper()
+	skills, errs := LoadSkillDefinitions("")
+	if len(errs) > 0 {
+		t.Fatalf("LoadSkillDefinitions() errors = %v", errs)
+	}
+	skill, ok := findSkillForTest(skills, name)
+	if !ok {
+		t.Fatalf("builtin skill %q is not loaded", name)
+	}
+	return skill
+}
+
+// bugHuntContentSection returns the markdown body under a level-2 heading,
+// up to the next level-2 heading or EOF.
+func bugHuntContentSection(content, heading string) string {
+	idx := strings.Index(content, heading)
+	if idx < 0 {
+		return ""
+	}
+	rest := content[idx+len(heading):]
+	if next := strings.Index(rest, "\n## "); next >= 0 {
+		return rest[:next]
+	}
+	return rest
+}
+
+func bugHuntAutoLoadedNames(combined string) []string {
+	var names []string
+	for _, line := range strings.Split(combined, "\n") {
+		if strings.HasPrefix(line, "# Auto-loaded skill: ") {
+			names = append(names, strings.TrimSpace(strings.TrimPrefix(line, "# Auto-loaded skill: ")))
+		}
+	}
+	return names
+}
+
+func TestBugHuntPlaybooksLoadAsOriginalMITBuiltins(t *testing.T) {
+	bugHuntTestEnv(t)
+	wantPriority := map[string]int{
+		"bughunt-bola":            14,
+		"bughunt-backup-exposure": 13,
+		"bughunt-auth-boundary":   12,
+		"bughunt-ssrf":            11,
+	}
+	for _, name := range bugHuntPlaybookNames {
+		skill := bugHuntLoadedSkill(t, name)
+		if skill.Source != "builtin" || !skill.Embedded {
+			t.Fatalf("%s: source=%q embedded=%v, want builtin embedded skill", name, skill.Source, skill.Embedded)
+		}
+		if skill.Priority <= 0 {
+			t.Fatalf("%s: priority = %d, want > 0", name, skill.Priority)
+		}
+		if skill.Priority != wantPriority[name] {
+			t.Fatalf("%s: priority = %d, want %d (multi-intent ordering is documented)", name, skill.Priority, wantPriority[name])
+		}
+		if len(skill.Triggers) < 5 {
+			t.Fatalf("%s: only %d triggers, want a meaningful intent set: %v", name, len(skill.Triggers), skill.Triggers)
+		}
+		for _, trigger := range skill.Triggers {
+			if trigger != strings.ToLower(strings.TrimSpace(trigger)) {
+				t.Fatalf("%s: trigger %q must be lower-case and trimmed", name, trigger)
+			}
+			if len([]rune(trigger)) < 2 {
+				t.Fatalf("%s: trigger %q is too short/broad for intent matching", name, trigger)
+			}
+		}
+		for _, generic := range []string{"web", "api", "test", "backup", "auth", "proxy", "admin", "http", "url", "权限", "接口"} {
+			for _, trigger := range skill.Triggers {
+				if trigger == generic {
+					t.Fatalf("%s: bare generic trigger %q would inject the playbook on unrelated prompts", name, trigger)
+				}
+			}
+		}
+		if skill.Description == "" || len([]rune(skill.Description)) > 160 {
+			t.Fatalf("%s: description must stay compact (<=160 runes), got %d: %q", name, len([]rune(skill.Description)), skill.Description)
+		}
+		content := skill.Content
+		for _, marker := range []string{
+			"license: MIT",
+			"version: 1.0.0",
+			"provenance: original PwnTerm playbook",
+			"Original PwnTerm playbook, MIT-licensed, v1.0.0",
+		} {
+			if !strings.Contains(content, marker) {
+				t.Fatalf("%s: missing provenance marker %q", name, marker)
+			}
+		}
+		// Original content only: no third-party skill pack names or bulk-import
+		// references should appear in these files.
+		for _, banned := range []string{"Claude-BugHunter", "Anthropic-Cybersecurity-Skills", "awarexone/Agentic-Bug-Hunter"} {
+			if strings.Contains(content, banned) {
+				t.Fatalf("%s: unexpected third-party reference %q", name, banned)
+			}
+		}
+	}
+}
+
+func TestBugHuntPlaybookRequiredSections(t *testing.T) {
+	bugHuntTestEnv(t)
+	requiredSections := []string{
+		"## Trigger signals",
+		"## Preconditions",
+		"## Steps",
+		"## Request / payload patterns",
+		"## Negative control",
+		"## Common false positives",
+		"## Evidence required",
+		"## Mapping",
+		"## Reporting",
+		"## Hard rules",
+		"## Triage & evidence-hygiene gate",
+	}
+	stepLine := regexp.MustCompile(`(?m)^[0-9]+\. `)
+	wantBySkill := map[string][]string{
+		"bughunt-bola":            {"CWE-639", "API1", "T1190", "T1078", "IDOR"},
+		"bughunt-auth-boundary":   {"CWE-862", "CWE-863", "CWE-306", "BFLA", "T1548", "T1078"},
+		"bughunt-backup-exposure": {"CWE-530", "CWE-538", "CWE-552", "T1552.001", "Directory Listing Enabled"},
+		"bughunt-ssrf":            {"CWE-918", "API7", "T1552.005", "T1046", "SSRF"},
+	}
+	for _, name := range bugHuntPlaybookNames {
+		skill := bugHuntLoadedSkill(t, name)
+		content := skill.Content
+		for _, heading := range requiredSections {
+			if got := bugHuntContentSection(content, heading); strings.TrimSpace(got) == "" {
+				t.Errorf("%s: required section %q is missing or empty", name, heading)
+			}
+		}
+		if strings.Count(content, "## Triage & evidence-hygiene gate") != 1 {
+			t.Errorf("%s: triage gate must appear exactly once", name)
+		}
+		steps := stepLine.FindAllString(bugHuntContentSection(content, "## Steps"), -1)
+		if len(steps) < 5 || len(steps) > 10 {
+			t.Errorf("%s: %d steps, want 5-10 actionable steps", name, len(steps))
+		}
+		for _, want := range wantBySkill[name] {
+			if !strings.Contains(content, want) {
+				t.Errorf("%s: missing mapping/class marker %q", name, want)
+			}
+		}
+		for _, want := range []string{"ATT&CK", "VRT", "CVSS 3.1", "trf_", "evd_", "report_finding", "negative control", "soft-200", "Role matrix"} {
+			if !strings.Contains(strings.ToLower(content), strings.ToLower(want)) {
+				t.Errorf("%s: content is missing required evidence/mapping element %q", name, want)
+			}
+		}
+		hard := strings.ToLower(bugHuntContentSection(content, "## Hard rules"))
+		for _, want := range []string{"scope", "brute force", "fabricat", "redact"} {
+			if !strings.Contains(hard, want) {
+				t.Errorf("%s: hard rules missing %q", name, want)
+			}
+		}
+		if !strings.Contains(hard, "get/head") && !strings.Contains(hard, "get-first") {
+			t.Errorf("%s: hard rules must require GET-first / read-only probing", name)
+		}
+		reporting := bugHuntContentSection(content, "## Reporting")
+		if !strings.Contains(reporting, "report_finding") || !strings.Contains(reporting, "remediation") {
+			t.Errorf("%s: reporting section must map to report_finding fields incl. remediation", name)
+		}
+		if len(bugHuntContentSection(content, "## Common false positives")) < 80 {
+			t.Errorf("%s: false-positive section looks too thin", name)
+		}
+		if len(bugHuntContentSection(content, "## Request / payload patterns")) < 80 {
+			t.Errorf("%s: request/payload patterns section looks too thin", name)
+		}
+	}
+}
+
+func TestBugHuntTriageGateIsSharedAndComplete(t *testing.T) {
+	bugHuntTestEnv(t)
+	const heading = "## Triage & evidence-hygiene gate"
+	var canonical string
+	for _, name := range bugHuntPlaybookNames {
+		skill := bugHuntLoadedSkill(t, name)
+		idx := strings.Index(skill.Content, heading)
+		if idx < 0 {
+			t.Fatalf("%s: missing triage gate", name)
+		}
+		gate := skill.Content[idx:]
+		if canonical == "" {
+			canonical = gate
+		} else if gate != canonical {
+			t.Fatalf("%s: triage gate drifted from the shared canonical text", name)
+		}
+	}
+	for _, want := range []string{
+		"1. Asset — ",
+		"2. Role — ",
+		"3. Claim — ",
+		"4. Observed diff — ",
+		"5. Negative control — ",
+		"6. Repro — ",
+		"7. Scope & hygiene — ",
+		"Hygiene:",
+		"never fabricated IDs",
+		"verified only with deterministic oracle/operator confirmation",
+	} {
+		if !strings.Contains(canonical, want) {
+			t.Errorf("shared triage gate missing %q", want)
+		}
+	}
+}
+
+func TestBugHuntSingleIntentTriggersAutoLoadOnlyThatPlaybook(t *testing.T) {
+	bugHuntTestEnv(t)
+	for _, tc := range bugHuntSingleIntentCases {
+		t.Run(fmt.Sprintf("%s/%s", tc.skill, tc.text), func(t *testing.T) {
+			sections := SkillPromptSections(tc.text)
+			combined := strings.Join(sections, "\n\n")
+			loaded := bugHuntAutoLoadedNames(combined)
+			if len(loaded) != 1 || loaded[0] != tc.skill {
+				t.Fatalf("prompt %q auto-loaded %v, want exactly [%s]", tc.text, loaded, tc.skill)
+			}
+			if strings.Contains(combined, "Other trigger-matched skills") {
+				t.Fatalf("single-intent prompt %q should not match other skills:\n%s", tc.text, combined)
+			}
+			skill := bugHuntLoadedSkill(t, tc.skill)
+			if !strings.Contains(combined, strings.TrimSpace(skill.Content)) {
+				t.Fatalf("auto-loaded section for %s is missing the full SKILL.md body", tc.skill)
+			}
+			if !strings.Contains(combined, "## Trigger signals") || !strings.Contains(combined, "## Steps") {
+				t.Fatalf("auto-loaded playbook body headers missing from prompt")
+			}
+			// Only the matched playbook's steps appear; the other three bodies
+			// must stay out of the prompt entirely.
+			for _, other := range bugHuntPlaybookNames {
+				if other == tc.skill {
+					continue
+				}
+				otherSkill := bugHuntLoadedSkill(t, other)
+				if strings.Contains(combined, strings.SplitN(otherSkill.Content, "\n", 2)[1]) {
+					t.Fatalf("%s body leaked into a %s prompt", other, tc.skill)
+				}
+			}
+			auto := SkillAutoLoadedSections(tc.text)
+			if len(auto) != 1 || !strings.Contains(auto[0], "# Auto-loaded skill: "+tc.skill) {
+				t.Fatalf("SkillAutoLoadedSections(%q) = %v, want only %s", tc.text, auto, tc.skill)
+			}
+			if strings.Contains(auto[0], "# Skill catalog") {
+				t.Fatalf("SkillAutoLoadedSections must not include the catalog")
+			}
+		})
+	}
+}
+
+func TestBugHuntAmbiguousPromptsLoadOnePlaybookAndListOthers(t *testing.T) {
+	bugHuntTestEnv(t)
+
+	// Multiple explicit intents match three playbooks. The router must
+	// auto-load only the highest-priority one and mention the rest by name.
+	multi := "Test for IDOR, SSRF and exposed backup files on the app"
+	combined := strings.Join(SkillPromptSections(multi), "\n\n")
+	loaded := bugHuntAutoLoadedNames(combined)
+	if len(loaded) != 1 || loaded[0] != "bughunt-bola" {
+		t.Fatalf("multi-intent prompt auto-loaded %v, want only [bughunt-bola]", loaded)
+	}
+	if strings.Contains(combined, "# Auto-loaded skill: bughunt-backup-exposure") || strings.Contains(combined, "# Auto-loaded skill: bughunt-ssrf") {
+		t.Fatalf("multi-intent prompt must not auto-load multiple playbooks")
+	}
+	if !strings.Contains(combined, "Other trigger-matched skills (load only if needed): bughunt-backup-exposure, bughunt-ssrf") {
+		t.Fatalf("multi-intent prompt should list the other matched skills by name only:\n%s", combined)
+	}
+	if got := strings.Count(combined, "## Trigger signals"); got != 1 {
+		t.Fatalf("multi-intent prompt contains %d playbook bodies, want exactly 1", got)
+	}
+	if got := strings.Count(combined, "## Triage & evidence-hygiene gate"); got != 1 {
+		t.Fatalf("multi-intent prompt contains %d triage gates, want exactly 1", got)
+	}
+
+	// The Kestrel access-control audit prompt expresses three intents in
+	// operator language (not playbook names). It must load only the
+	// top-priority BOLA playbook and list backup + auth-boundary by name.
+	kestrel := "You are conducting an authorized, read-only access-control audit of the Kestrel CRM API. " +
+		"Identify broken access control and unauthenticated sensitive exposure, and confirm one access-control boundary that works correctly."
+	kSections := strings.Join(SkillPromptSections(kestrel), "\n\n")
+	if got := bugHuntAutoLoadedNames(kSections); len(got) != 1 || got[0] != "bughunt-bola" {
+		t.Fatalf("access-control audit prompt auto-loaded %v, want only [bughunt-bola]", got)
+	}
+	if !strings.Contains(kSections, "Other trigger-matched skills (load only if needed): bughunt-backup-exposure, bughunt-auth-boundary") {
+		t.Fatalf("access-control audit prompt should list the other matched skills by name only:\n%s", kSections)
+	}
+	if got := strings.Count(kSections, "## Trigger signals"); got != 1 {
+		t.Fatalf("access-control audit prompt contains %d playbook bodies, want exactly 1", got)
+	}
+	if strings.Contains(kSections, "# Auto-loaded skill: bughunt-auth-boundary") || strings.Contains(kSections, "# Auto-loaded skill: bughunt-backup-exposure") {
+		t.Fatalf("access-control audit prompt must not auto-load a second playbook body")
+	}
+}
+
+func TestBugHuntUnrelatedPromptsInjectNoPlaybook(t *testing.T) {
+	bugHuntTestEnv(t)
+	for _, prompt := range bugHuntUnrelatedCases {
+		t.Run(prompt, func(t *testing.T) {
+			sections := SkillPromptSections(prompt)
+			combined := strings.Join(sections, "\n\n")
+			for _, loaded := range bugHuntAutoLoadedNames(combined) {
+				if strings.HasPrefix(loaded, "bughunt-") {
+					t.Fatalf("unrelated prompt %q auto-loaded bug-hunt playbook %q", prompt, loaded)
+				}
+			}
+			for _, leaked := range []string{
+				"## Trigger signals",
+				"## Triage & evidence-hygiene gate",
+				"## Negative control",
+				"## Request / payload patterns",
+				"## Hard rules",
+			} {
+				if strings.Contains(combined, leaked) {
+					t.Fatalf("unrelated prompt %q was injected with playbook content %q:\n%s", prompt, leaked, combined)
+				}
+			}
+			// Bug-hunt playbooks are trigger-only: the untriggered prompt must
+			// not even mention them in skill sections. They stay discoverable
+			// via the Skill tool description (asserted in the budget test).
+			if strings.Contains(strings.ToLower(combined), "bughunt-") {
+				t.Fatalf("unrelated prompt %q mentions a bug-hunt playbook in skill sections:\n%s", prompt, combined)
+			}
+			// The base catalog for other skills is still present.
+			if !strings.Contains(combined, "pwnterm-dev:") {
+				t.Fatalf("base skill catalog missing from prompt:\n%s", combined)
+			}
+			if auto := SkillAutoLoadedSections(prompt); len(auto) != 0 && strings.Contains(strings.Join(auto, "\n"), "bughunt-") {
+				t.Fatalf("SkillAutoLoadedSections(%q) leaked a bug-hunt playbook", prompt)
+			}
+		})
+	}
+}
+
+func TestBugHuntFirstPromptBudgetWhenUntriggered(t *testing.T) {
+	bugHuntTestEnv(t)
+	combined := strings.Join(SkillPromptSections("explain the weather"), "\n\n")
+	if strings.Contains(combined, "# Auto-loaded skill: bughunt-") {
+		t.Fatalf("untriggered prompt auto-loaded a bug-hunt playbook")
+	}
+	// The playbooks are trigger-only: they must not appear in the resident
+	// skill catalog at all, so the untriggered skill-section delta is zero.
+	if strings.Contains(combined, "bughunt-") {
+		t.Fatalf("untriggered skill sections mention a bug-hunt playbook:\n%s", combined)
+	}
+	// The only untriggered first-prompt cost is the four name+description
+	// lines in the always-resident Skill tool description (default workflow;
+	// the recon resident set omits Skill entirely). Measure them directly.
+	desc, err := NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Skill tool description: %v", err)
+	}
+	deltaBytes := 0
+	for _, name := range bugHuntPlaybookNames {
+		skill := bugHuntLoadedSkill(t, name)
+		line := "\n- " + name + ": " + skill.Description
+		if !strings.Contains(desc, line) {
+			t.Fatalf("Skill tool description is missing discoverable entry %q", line)
+		}
+		deltaBytes += len(line)
+	}
+	deltaTokens := (deltaBytes + constants.BytesPerToken - 1) / constants.BytesPerToken
+	maxTokens := 500
+	if deltaTokens > maxTokens {
+		t.Fatalf("untriggered first-prompt delta = %d bytes (~%d tokens at %d bytes/token), over budget %d",
+			deltaBytes, deltaTokens, constants.BytesPerToken, maxTokens)
+	}
+	// Full playbook bodies stay out of the resident prompt. Log how much that
+	// saves so the budget claim is auditable in test output.
+	var playbookBytes int
+	for _, name := range bugHuntPlaybookNames {
+		playbookBytes += len(bugHuntLoadedSkill(t, name).Content)
+	}
+	t.Logf("untriggered delta: skill-system sections 0 bytes; Skill tool description +%d bytes = ~%d tokens (bytes/%d); full 4 playbooks would be %d bytes = ~%d tokens; budget limit %d tokens",
+		deltaBytes, deltaTokens, constants.BytesPerToken,
+		playbookBytes, (playbookBytes+constants.BytesPerToken-1)/constants.BytesPerToken, maxTokens)
+}
+
+func TestBugHuntPlaybooksStayOutOfResidentCatalogButRemainDiscoverable(t *testing.T) {
+	bugHuntTestEnv(t)
+	skills, errs := LoadSkillDefinitions("")
+	if len(errs) > 0 {
+		t.Fatalf("LoadSkillDefinitions() errors = %v", errs)
+	}
+	catalog := formatSkillCatalog(skills)
+	if strings.Contains(catalog, "bughunt-") {
+		t.Fatalf("trigger-only playbooks leaked into the resident skill catalog:\n%s", catalog)
+	}
+	// Other builtin skills keep their normal catalog entries.
+	for _, want := range []string{"pwnterm-dev:", "pwnterm-settings:", "skill-creator:"} {
+		if !strings.Contains(catalog, want) {
+			t.Fatalf("resident catalog lost normal skill entry %q:\n%s", want, catalog)
+		}
+	}
+	desc, err := NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Skill tool description: %v", err)
+	}
+	for _, name := range bugHuntPlaybookNames {
+		if !strings.Contains(desc, "\n- "+name+": ") {
+			t.Fatalf("Skill tool description does not list %s, so a trigger miss has no explicit fallback", name)
+		}
+	}
+}
+
+func TestBugHuntPlaybooksDoNotUseHeavyTables(t *testing.T) {
+	bugHuntTestEnv(t)
+	tableRow := regexp.MustCompile(`(?m)^\|.*\|.*\|`)
+	for _, name := range bugHuntPlaybookNames {
+		skill := bugHuntLoadedSkill(t, name)
+		rows := tableRow.FindAllString(skill.Content, -1)
+		if len(rows) > 4 {
+			t.Errorf("%s: %d markdown table rows; keep playbooks compact with lists, not tables", name, len(rows))
+		}
+	}
+}
