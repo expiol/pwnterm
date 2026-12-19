@@ -554,6 +554,27 @@ and a 5-minute in-memory failure/success cache, and respects the same
 `PWNTERM_NO_UPDATE_CHECK` / `PWNTERM_UPDATE_CHECK` switches. Dismissal is
 remembered per release in browser `localStorage`.
 
+## Controlled browser engine (v3.0.0 foundation)
+
+`internal/browser` is the native Go CDP browser engine (chromedp, direct
+dependency). A `Manager` launches one Chrome/Chromium process per `Session`
+with a dedicated ephemeral user-data profile unless `Config.UserDataDir` pins
+an explicit profile. `Config.ProxyURL` is passed to Chrome as
+`--proxy-server` together with `--proxy-bypass-list=<-loopback>`, so both
+ordinary hosts and loopback targets are evaluated by the PwnTerm Egress Scope
+Gateway instead of Chrome's implicit localhost bypass. Production callers
+should always supply the active gateway proxy URL.
+
+The first engine slice exposes `Navigate`, `Snapshot` (URL/title, visible body
+text and a bounded accessibility-tree rendering), `Screenshot`/full-page
+screenshot, `ClickSelector`, `TypeSelector`, `Evaluate` and idempotent `Close`.
+Accessibility payloads are decoded tolerantly so new Chrome
+`ignoredReasons` values do not break snapshots. Chrome discovery checks
+`PWNTERM_CHROME_PATH` and common macOS/Linux/Windows locations; real-Chrome
+tests skip cleanly when no browser is installed. Tool-surface integration, Web
+UI live view/takeover, profiles, download/upload and evidence binding are the
+next slices of the same v3.0.0 branch.
+
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
 validation end-to-end without over-refusal; DeepSeek now auto-selects the
