@@ -535,13 +535,15 @@ requires confirmation (or `--yes`). The agent gets `list_tool_catalog`,
 
 ## Release update notification
 
-`internal/update` checks GitHub Releases (`releases/latest`) at most once per
-24 hours. Results are cached in `~/.pwnterm/update-check.json` (0600)
-and only a newer semantic version prints a short stderr notice; JSON stdout and
-command exit codes are untouched. The check runs from `PersistentPreRun`,
-ignores network errors, and can be disabled with
-`PWNTERM_NO_UPDATE_CHECK=1` or `PWNTERM_UPDATE_CHECK=0`. The API URL is
-overridable for tests via `PWNTERM_UPDATE_CHECK_URL`.
+`internal/update` checks GitHub Releases (`releases/latest`) on every CLI
+launch, refreshing even when a fresh cached result exists. Results are cached in
+`~/.pwnterm/update-check.json` (0600) and only a newer semantic version prints a
+short stderr notice; JSON stdout and command exit codes are untouched. The
+check runs from `PersistentPreRun` with the default 1.5s network timeout and
+ignores network errors. It is skipped for `update`/`upgrade`/`drone`, when an
+outbound proxy is pinned, and when disabled with `PWNTERM_NO_UPDATE_CHECK=1` or
+`PWNTERM_UPDATE_CHECK=0`. The API URL is overridable for tests via
+`PWNTERM_UPDATE_CHECK_URL`.
 
 `/remote` (both `pwnterm hub` and the local companion) exposes the same check at
 `GET /api/v1/update` (authenticated with the workspace session). The React

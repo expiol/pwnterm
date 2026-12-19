@@ -8,6 +8,16 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 
 ## [Unreleased]
 
+### Added
+
+- **Every-launch update check** — the CLI now forces a fresh GitHub Releases check on each launch (except `update`/`upgrade`/`drone`, opted-out environments and pinned-proxy sessions), prints the existing short stderr notice when a newer version exists, and keeps the 1.5s timeout/0600 cache. `PWNTERM_NO_UPDATE_CHECK` / `PWNTERM_UPDATE_CHECK` opt-outs remain.
+- **Time-aware DeepSeek cost estimates** — `deepseek-flash` / `deepseek-v4-pro` use the current CNY peak/off-peak schedule, price each response with the answering model and timestamp, expose `total_cost_cny` / `cost_currency` / `cost_period` / price provenance alongside the compatible `total_cost_usd`, and display CNY-native cost in the footer. The live `max_cost_usd` task budget is now enforced before the next model call.
+- **Durable-proof prompt + evaluation instrumentation** — audit-report workflows are instructed to mirror findings/evidence into the workspace; `compare_agents.py` captures PwnTerm tool-name sequences and first-request footprint.
+
+### Fixed
+
+- **Preflight relay audit covers relay-capable tools** — the denied `relay_audit` hook now resolves target from the tool action classification and covers any tool carrying `node`/`via` (tested for `http_request` and `Bash`), not only `http_request`.
+
 ## [2.2.0] - 2026-12
 
 ### Added

@@ -1436,13 +1436,13 @@ func TestCLIEndToEndUpdateNotification(t *testing.T) {
 		t.Fatalf("update cache mode = %o, want 600", cacheInfo.Mode().Perm())
 	}
 
-	// Second run uses the cached result without hitting the API again.
+	// Every launch checks the API again, even when a fresh cache exists.
 	res = runCLI(t, home, env, "version")
 	if res.exitCode != 0 || !strings.Contains(res.stderr, "Update available: v9.9.9") {
-		t.Fatalf("cached update notice missing: %+v", res)
+		t.Fatalf("repeat-startup update notice missing: %+v", res)
 	}
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("cached run made update API calls: %d", got)
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("repeat-startup update API calls = %d, want 2 (fresh check per launch)", got)
 	}
 
 	// Disabled check emits nothing and does not touch the network.

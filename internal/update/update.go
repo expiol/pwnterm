@@ -34,7 +34,10 @@ type Options struct {
 	CacheTTL       time.Duration
 	Disabled       bool
 	CacheOnly      bool
-	Now            func() time.Time
+	// ForceRefresh bypasses a fresh cache and performs the release API request.
+	// Startup checks set this so every launch actually checks for a newer release.
+	ForceRefresh bool
+	Now          func() time.Time
 }
 
 // Result reports the latest release and whether a newer version is available.
@@ -76,7 +79,7 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	}
 	if entry, ok := readCache(opts.CacheFile); ok {
 		age := now.Sub(entry.CheckedAt)
-		if age >= 0 && age < ttl {
+		if !opts.ForceRefresh && age >= 0 && age < ttl {
 			result.LatestVersion = NormalizeVersion(entry.LatestVersion)
 			result.URL = entry.URL
 			result.CheckedAt = entry.CheckedAt
