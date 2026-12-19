@@ -346,7 +346,22 @@ func TestCriteriaHardGateCheckpointsLeasesAndAttackPaths(t *testing.T) {
 	}
 
 	// 4. Directed Attack Path BFS (cycle-safe, distinguishes verified vs unverified gap).
-	_, _ = store.RecordAttackEdge(ctx, AttackEdge{TaskID: task.ID, Src: "asset:entry", Dst: "id:user_token", Rel: EdgeYields, EvidenceID: ev.ID, Confidence: 0.95, Verified: true})
+	// Dynamic authority: a hop only counts as verified when its evidence is
+	// verified by a trusted deterministic_rule/operator record. ev above was
+	// contradicted, so seed a separately operator-verified proof for hop 1.
+	evHop, err := store.AddEvidence(ctx, Evidence{
+		TaskID: task.ID, Kind: EvidenceHTTP, Title: "Operator-verified entry proof",
+		Content: `{"token":"user_a"}`, SourceTool: "traffic_replay_matrix", Host: "api.acme.test",
+	})
+	if err != nil {
+		t.Fatalf("AddEvidence hop: %v", err)
+	}
+	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
+		TaskID: task.ID, EvidenceID: evHop.ID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("RecordEvidenceVerification hop: %v", err)
+	}
+	_, _ = store.RecordAttackEdge(ctx, AttackEdge{TaskID: task.ID, Src: "asset:entry", Dst: "id:user_token", Rel: EdgeYields, EvidenceID: evHop.ID, Confidence: 0.95, Verified: true})
 	_, _ = store.RecordAttackEdge(ctx, AttackEdge{TaskID: task.ID, Src: "id:user_token", Dst: "svc:admin_api", Rel: EdgeExploits, Confidence: 0.6, Verified: false})
 	_, _ = store.RecordAttackEdge(ctx, AttackEdge{TaskID: task.ID, Src: "svc:admin_api", Dst: "asset:entry", Rel: EdgeReaches, Confidence: 0.5, Verified: false}) // cycle
 	paths, err := store.QueryAttackPaths(ctx, task.ID, "asset:entry", "svc:admin_api", 5, 10)
@@ -355,6 +370,9 @@ func TestCriteriaHardGateCheckpointsLeasesAndAttackPaths(t *testing.T) {
 	}
 	if paths[0].FullyVerified || !strings.Contains(paths[0].UnverifiedGap, "svc:admin_api") {
 		t.Fatalf("expected unverified hop gap to be flagged: %+v", paths[0])
+	}
+	if !paths[0].Hops[0].Verified {
+		t.Fatalf("operator-verified first hop should be dynamically verified: %+v", paths[0].Hops[0])
 	}
 }
 

@@ -96,9 +96,15 @@ func RedactText(text string) string {
 }
 
 // FindingsCSV renders the task's findings as RFC 4180 CSV with a UTF-8 BOM so
-// spreadsheet apps open Chinese text correctly.
+// spreadsheet apps open Chinese text correctly. The verification column is the
+// evidence-derived level ("verified" or "candidate"); candidates are never
+// marked verified here.
 func (s *Service) FindingsCSV(ctx context.Context, taskID string) ([]byte, error) {
 	findings, err := s.store.ListFindings(ctx, FindingFilter{TaskID: taskID, Limit: 1000})
+	if err != nil {
+		return nil, err
+	}
+	split, err := s.store.SplitFindingsByVerification(ctx, taskID, findings)
 	if err != nil {
 		return nil, err
 	}
@@ -106,12 +112,21 @@ func (s *Service) FindingsCSV(ctx context.Context, taskID string) ([]byte, error
 	buf.WriteString("\uFEFF")
 	writer := csv.NewWriter(&buf)
 	_ = writer.Write([]string{
-		"id", "title", "severity", "status", "confidence", "category", "target", "url",
+		"id", "title", "severity", "status", "verification", "confidence", "category", "target", "url",
 		"cve", "cvss", "description", "impact", "reproduction", "remediation", "created_at",
 	})
 	for _, finding := range findings {
+		verification := split.Truths[finding.ID].Level
+		if verification == "" {
+			if truth, terr := s.store.EvaluateFindingVerification(ctx, finding); terr == nil {
+				verification = truth.Level
+			}
+		}
+		if verification == "" {
+			verification = VerificationCandidate
+		}
 		_ = writer.Write([]string{
-			safeCSVCell(finding.ID), safeCSVCell(finding.Title), finding.Severity, finding.Status,
+			safeCSVCell(finding.ID), safeCSVCell(finding.Title), finding.Severity, finding.Status, verification,
 			fmt.Sprintf("%.2f", finding.Confidence), safeCSVCell(finding.Category),
 			safeCSVCell(finding.Target), safeCSVCell(finding.URL), safeCSVCell(finding.CVE),
 			fmt.Sprintf("%.1f", finding.CVSS), safeCSVCell(finding.Description),
@@ -231,6 +246,10 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	findings = FilterDuplicates(findings)
 	if findings == nil {
 		findings = []Finding{}
+	}
+	sections, serr := s.store.SplitFindingsByVerification(ctx, task.ID, findings)
+	if serr != nil {
+		return "", nil, serr
 	}
 	assets, err := s.store.ListAssets(ctx, task.ID, "", 2000)
 	if err != nil {
@@ -374,14 +393,28 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		Cleanup:     cleanup,
 		Detections:  detections,
 	}
-	report := renderMarkdownV2(task, findings, assets, extras)
+	report := renderMarkdownV2(task, sections, assets, extras)
+
+	// Evidence-derived verification state per finding, exported as its own
+	// report JSON so downstream consumers never have to infer verified vs
+	// candidate from the workflow status column alone.
+	truthIDs := make([]string, 0, len(sections.Truths))
+	for id := range sections.Truths {
+		truthIDs = append(truthIDs, id)
+	}
+	sort.Strings(truthIDs)
+	truths := make([]FindingVerification, 0, len(truthIDs))
+	for _, id := range truthIDs {
+		truths = append(truths, sections.Truths[id])
+	}
 
 	files := []evidenceBundleFile{
 		{"report.md", []byte(report)},
-		{"report.html", []byte(renderReportHTMLV2(task, findings, assets, extras))},
+		{"report.html", []byte(renderReportHTMLV2(task, sections, assets, extras))},
 		{"findings.csv", findingsCSV},
 		{"assets.csv", assetsCSV},
 		{"findings.json", mustJSONIndent(findings)},
+		{"finding_verification.json", mustJSONIndent(truths)},
 		{"assets.json", mustJSONIndent(assets)},
 		{"traffic.json", mustJSONIndent(traffic)},
 		{"evidence.json", mustJSONIndent(evidence)},

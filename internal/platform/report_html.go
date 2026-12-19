@@ -9,11 +9,17 @@ import (
 
 // renderReportHTMLV2 produces a self-contained, printable engagement report.
 // Everything interpolated is escaped; markdown is not involved so the output is
-// safe to open from the filesystem.
-func renderReportHTMLV2(task Task, findings []Finding, assets []Asset, extras reportExtras) string {
-	bySeverity := map[string]int{}
-	for _, finding := range findings {
-		bySeverity[finding.Severity]++
+// safe to open from the filesystem. Only evidence-verified findings appear in
+// the formal findings section; unverified candidates appear only in the
+// appendix and are explicitly labelled as not confirmed.
+func renderReportHTMLV2(task Task, sections ReportFindings, assets []Asset, extras reportExtras) string {
+	bySeverityVerified := map[string]int{}
+	bySeverityCandidate := map[string]int{}
+	for _, finding := range sections.Verified {
+		bySeverityVerified[finding.Severity]++
+	}
+	for _, finding := range sections.Candidates {
+		bySeverityCandidate[finding.Severity]++
 	}
 	var b strings.Builder
 	b.WriteString(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`)
@@ -27,7 +33,7 @@ h1{margin:0 0 6px;font-size:28px;line-height:1.3}
 h2{margin:34px 0 12px;font-size:19px;border-bottom:1px solid var(--line);padding-bottom:6px}
 h3{margin:24px 0 8px;font-size:16px}
 .meta{color:var(--muted);font-size:13px}
-.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:22px 0 6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin:22px 0 6px}
 .kpi{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fbfcfd}
 .kpi b{display:block;font-size:24px;line-height:1.2}
 .kpi span{color:var(--muted);font-size:12px}
@@ -75,12 +81,20 @@ footer{margin-top:36px;color:var(--muted);font-size:12px;border-top:1px solid va
 	}
 	b.WriteString(`</div>`)
 
-	b.WriteString(`<h2>2. 风险概览</h2><div class="grid">`)
+	b.WriteString(`<h2>2. 风险概览</h2>`)
+	b.WriteString(`<div class="notice">只有经服务端验证（确定性 oracle 或人工复核）的“已验证发现”属于正式漏洞结论；“未验证候选”仅列入附录，不是已确认漏洞。</div>`)
+	b.WriteString(`<div class="grid">`)
+	fmt.Fprintf(&b, `<div class="kpi"><b>%d</b><span>已验证发现</span></div>`, len(sections.Verified))
+	fmt.Fprintf(&b, `<div class="kpi"><b>%d</b><span>未验证候选</span></div>`, len(sections.Candidates))
 	for _, severity := range severityOrder {
-		fmt.Fprintf(&b, `<div class="kpi"><b>%d</b><span>%s</span></div>`, bySeverity[severity], severityLabel[severity])
+		fmt.Fprintf(&b, `<div class="kpi"><b>%d</b><span>%s（已验证）</span></div>`, bySeverityVerified[severity], severityLabel[severity])
 	}
 	b.WriteString(`</div>`)
-	fmt.Fprintf(&b, `<div class="meta">共 %d 条发现</div>`, len(findings))
+	fmt.Fprintf(&b, `<div class="meta">共 %d 条发现：已验证 %d 条（正式发现）+ 未验证候选 %d 条（附录 11）</div>`,
+		sections.Count(), len(sections.Verified), len(sections.Candidates))
+	if len(sections.FalsePositives) > 0 {
+		fmt.Fprintf(&b, `<div class="meta">另有 %d 条已标记为误报（false_positive）的记录未计入发现清单。</div>`, len(sections.FalsePositives))
+	}
 
 	b.WriteString(`<h2>3. 资产清单</h2>`)
 	if len(assets) == 0 {
@@ -99,35 +113,78 @@ footer{margin-top:36px;color:var(--muted);font-size:12px;border-top:1px solid va
 		b.WriteString(`</tbody></table>`)
 	}
 
-	b.WriteString(`<h2>4. 漏洞详情</h2>`)
-	if len(findings) == 0 {
-		b.WriteString(`<p class="meta">本次评估未记录漏洞。</p>`)
+	b.WriteString(`<h2>4. 已验证漏洞详情 (Verified Findings)</h2>`)
+	b.WriteString(`<div class="notice">本节只包含支持证据已被服务端验证（deterministic_rule 或 operator）的发现。未验证候选见附录 11。</div>`)
+	if len(sections.Verified) == 0 {
+		b.WriteString(`<p class="meta">本次评估尚无经服务端验证的漏洞。</p>`)
 	}
-	for index, finding := range findings {
-		severity := NormalizeSeverity(finding.Severity)
-		fmt.Fprintf(&b, `<div class="finding"><h3><span class="badge %s">%s</span>4.%d %s</h3>`,
-			severity, severityLabel[severity], index+1, html.EscapeString(finding.Title))
-		fmt.Fprintf(&b, `<div class="meta">状态 %s · 置信度 %.0f%%%s%s</div>`,
-			html.EscapeString(finding.Status), finding.Confidence*100,
-			optionalField(" · CVE ", finding.CVE), optionalCVSS(finding.CVSS))
-		if finding.Target != "" || finding.URL != "" {
-			fmt.Fprintf(&b, `<div class="field"><div class="label">目标</div><div class="value"><code>%s</code> %s</div></div>`,
-				html.EscapeString(finding.Target), html.EscapeString(finding.URL))
-		}
-		writeHTMLField(&b, "描述", finding.Description)
-		writeHTMLField(&b, "影响", finding.Impact)
-		writeHTMLField(&b, "复现步骤", finding.Reproduction)
-		writeHTMLField(&b, "修复建议", finding.Remediation)
-		writeHTTPSnippet(&b, "请求", finding.Request)
-		writeHTTPSnippet(&b, "响应", finding.Response)
-		b.WriteString(`</div>`)
+	for index, finding := range sections.Verified {
+		writeHTMLFinding(&b, fmt.Sprintf("4.%d", index+1), finding, sections.Truths[finding.ID], false)
 	}
 
 	writeHTMLReportV2Sections(&b, extras)
+	writeHTMLCandidateAppendix(&b, sections)
 
 	fmt.Fprintf(&b, `<footer>PwnTerm · %s · 报告由本机工作区生成</footer>`, time.Now().Format("2006-01-02 15:04"))
 	b.WriteString(`</div></body></html>`)
 	return b.String()
+}
+
+// writeHTMLFinding renders one finding card. Candidate cards are explicitly
+// labelled unverified and never use confirmed wording.
+func writeHTMLFinding(b *strings.Builder, number string, finding Finding, truth FindingVerification, candidate bool) {
+	severity := NormalizeSeverity(finding.Severity)
+	fmt.Fprintf(b, `<div class="finding"><h3><span class="badge %s">%s</span>%s %s</h3>`,
+		severity, severityLabel[severity], number, html.EscapeString(finding.Title))
+	if candidate {
+		fmt.Fprintf(b, `<div class="meta">工作流状态 %s · 未验证候选（unverified candidate） · 置信度 %.0f%%%s%s</div>`,
+			html.EscapeString(finding.Status), finding.Confidence*100,
+			optionalField(" · CVE ", finding.CVE), optionalCVSS(finding.CVSS))
+		b.WriteString(`<div class="notice">未验证候选（candidate）— 不是已确认漏洞，未进入正式发现段。</div>`)
+		if strings.TrimSpace(truth.Reason) != "" {
+			fmt.Fprintf(b, `<div class="field"><div class="label">验证缺口</div><div class="value">%s</div></div>`, html.EscapeString(truth.Reason))
+		}
+		if len(truth.SupportingEvidenceIDs) > 0 {
+			fmt.Fprintf(b, `<div class="field"><div class="label">关联证据（未通过可信验证）</div><div class="value">%s</div></div>`, html.EscapeString(strings.Join(truth.SupportingEvidenceIDs, ", ")))
+		} else {
+			b.WriteString(`<div class="field"><div class="label">关联证据</div><div class="value">无</div></div>`)
+		}
+	} else {
+		fmt.Fprintf(b, `<div class="meta">工作流状态 %s · 验证 verified · 置信度 %.0f%%%s%s</div>`,
+			html.EscapeString(finding.Status), finding.Confidence*100,
+			optionalField(" · CVE ", finding.CVE), optionalCVSS(finding.CVSS))
+		fmt.Fprintf(b, `<div class="field"><div class="label">验证状态</div><div class="value">verified（证据：%s；验证者：%s）</div></div>`,
+			html.EscapeString(strings.Join(truth.VerifiedEvidenceIDs, ", ")),
+			html.EscapeString(strings.Join(truth.VerifiedBy, ", ")))
+	}
+	if finding.Target != "" || finding.URL != "" {
+		fmt.Fprintf(b, `<div class="field"><div class="label">目标</div><div class="value"><code>%s</code> %s</div></div>`,
+			html.EscapeString(finding.Target), html.EscapeString(finding.URL))
+	}
+	if candidate {
+		b.WriteString(`<div class="notice">以下描述、PoC 与请求/响应为 finding 自述字段，服务端未验证；可能包含误报。</div>`)
+	}
+	writeHTMLField(b, "描述", finding.Description)
+	writeHTMLField(b, "影响", finding.Impact)
+	writeHTMLField(b, "复现步骤", finding.Reproduction)
+	writeHTMLField(b, "修复建议", finding.Remediation)
+	writeHTTPSnippet(b, "请求", finding.Request)
+	writeHTTPSnippet(b, "响应", finding.Response)
+	b.WriteString(`</div>`)
+}
+
+// writeHTMLCandidateAppendix renders the unverified-candidate appendix, clearly
+// separated from formal verified findings.
+func writeHTMLCandidateAppendix(b *strings.Builder, sections ReportFindings) {
+	b.WriteString(`<h2>11. 附录：未验证候选 (Unverified Candidates / Appendix)</h2>`)
+	b.WriteString(`<div class="notice">以下记录<b>未通过服务端验证</b>（没有经 deterministic_rule 或 operator 验证过的支持证据），<b>不是已确认漏洞</b>，不得作为正式发现引用或计入验收结论。它们来自模型/工具声明或未经复核的证据，可能包含误报。</div>`)
+	if len(sections.Candidates) == 0 {
+		b.WriteString(`<p class="meta">无未验证候选。</p>`)
+		return
+	}
+	for index, finding := range sections.Candidates {
+		writeHTMLFinding(b, fmt.Sprintf("A.%d", index+1), finding, sections.Truths[finding.ID], true)
+	}
 }
 
 func writeHTMLReportV2Sections(b *strings.Builder, extras reportExtras) {
@@ -218,6 +275,7 @@ func writeHTMLReportV2Sections(b *strings.Builder, extras reportExtras) {
 
 	// 7. Directed attack paths.
 	b.WriteString(`<h2>7. 有向攻击路径与证据缺口 (Gap)</h2>`)
+	b.WriteString(`<div class="notice">路径的 fullyVerified / 缺口在每次读取时按任务内证据及其可信验证动态计算；删除证据、反证或跨任务证据会立即降级。</div>`)
 	if len(extras.AttackPaths) == 0 {
 		b.WriteString(`<p class="meta">未记录有向攻击路径。</p>`)
 	} else {

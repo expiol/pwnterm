@@ -84,7 +84,7 @@ func NewPlatformToolsForFleet(service *platform.Service, sessionID, boundTaskID 
 	}
 	return []types.Tool{
 		&reportFindingTool{BaseTool: newPlatformBase(toolReportFinding,
-			"Record a security finding in the engagement workspace. Call this for every meaningful issue you verify or suspect; include reproduction steps and remediation. Returns the finding id.", reportFindingSchema()), set: set},
+			"Record a finding in the engagement workspace as an unverified candidate by default. Inline request/response/reproduction are untrusted narrative fields and never become evidence. Only real evidence referenced via evidence_ids/artifact_ids (evd_/trf_/art_) can support the finding; real evidence alone still yields a candidate, and only evidence verified by a deterministic_rule oracle or operator promotes it to verified. Returns the finding id and verification state.", reportFindingSchema()), set: set},
 		&insertAssetsTool{BaseTool: newPlatformBase(toolInsertAssets,
 			"Insert or refresh assets (domains, IPs, URLs, services) discovered during the assessment. Deduplicated by (task,type,value).", insertAssetsSchema()), set: set},
 		&listFindingsTool{BaseTool: newReadOnlyPlatformBase(toolListFindings,
@@ -141,21 +141,21 @@ func reportFindingSchema() map[string]any {
 			"confidence":   map[string]any{"type": "number", "description": "0..1"},
 			"description":  map[string]any{"type": "string"},
 			"impact":       map[string]any{"type": "string"},
-			"reproduction": map[string]any{"type": "string"},
+			"reproduction": map[string]any{"type": "string", "description": "untrusted finding narrative; not evidence and never promoted to trusted evidence"},
 			"remediation":  map[string]any{"type": "string"},
-			"request":      map[string]any{"type": "string", "description": "raw HTTP request or command"},
-			"response":     map[string]any{"type": "string", "description": "relevant response snippet"},
+			"request":      map[string]any{"type": "string", "description": "untrusted finding narrative (not evidence): raw HTTP request or command"},
+			"response":     map[string]any{"type": "string", "description": "untrusted finding narrative (not evidence): relevant response snippet"},
 			"cve":          map[string]any{"type": "string"},
 			"cvss":         map[string]any{"type": "number"},
 			"evidence_ids": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "optional evidence ids supporting this finding",
+				"description": "optional real evidence ids supporting this finding: existing evd_ ids or trf_ traffic ids from this task (trf_ becomes real evidence). Real evidence alone = unverified candidate; only deterministic_rule/operator verification yields verified.",
 			},
 			"artifact_ids": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "optional cold artifact ids to bind as evidence for this finding",
+				"description": "optional real artifact ids (art_/existing artifact id) to bind as evidence for this finding; still a candidate until trusted verification",
 			},
 			"node": map[string]any{"type": "string", "description": "optional fleet node provenance where this finding was verified"},
 			"via":  map[string]any{"type": "string", "description": "optional relay node provenance used to reach the target"},
@@ -333,6 +333,11 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		Remediation: input.Remediation, Request: input.Request, Response: input.Response,
 		CVE: input.CVE, CVSS: input.CVSS, Source: "agent", Tool: target,
 		RuntimeID: rtNode, ViaRuntimeID: rtVia,
+		// P0-0: a new finding starts as an unverified candidate. Inline
+		// model-authored text never mints server-trusted evidence; the status is
+		// promoted to confirmed only when the linked real evidence carries a
+		// trusted deterministic_rule/operator verification (checked below).
+		Status: platform.FindingCandidate,
 	})
 	if err != nil {
 		return nil, err
@@ -348,43 +353,25 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 			return nil, err
 		}
 	}
-	// Auto-materialize a finding_proof card when no evidence was resolved but the
-	// finding carries inline PoC/HTTP data.
-	if len(resolvedEvidenceIDs) == 0 && (strings.TrimSpace(input.Request) != "" || strings.TrimSpace(input.Response) != "" || strings.TrimSpace(input.Reproduction) != "") {
-		claim := firstNonEmptyString(input.Impact, input.Title)
-		kind := platform.EvidenceNote
-		content := strings.TrimSpace(input.Request)
-		if content == "" {
-			content = strings.TrimSpace(input.Response)
+	// P0-0: deliberately NO auto-materialization of inline PoC/HTTP text into
+	// TrustTarget evidence. Inline request/response/reproduction stay on the
+	// finding as untrusted narrative fields; only explicit evd_/trf_/art_ refs
+	// resolved above (real same-task evidence) may support the finding.
+
+	truth, terr := graph.EvaluateFindingVerification(ctx, finding)
+	if terr != nil {
+		truth = platform.FindingVerification{
+			FindingID: finding.ID, Level: platform.VerificationCandidate,
+			Reason: "verification evaluation failed: " + terr.Error(),
 		}
-		if content == "" {
-			content = strings.TrimSpace(input.Reproduction)
+	}
+	if truth.Verified {
+		finding.Status = platform.FindingConfirmed
+		updated, uerr := graph.UpdateFinding(ctx, finding)
+		if uerr != nil {
+			return nil, fmt.Errorf("finding %s is verified but status promotion failed: %w", finding.ID, uerr)
 		}
-		var meta *platform.EvidenceMeta
-		if strings.TrimSpace(input.Request) != "" || strings.TrimSpace(input.Response) != "" {
-			kind = platform.EvidenceHTTP
-			meta = &platform.EvidenceMeta{HTTP: &platform.EvidenceHTTPMeta{
-				URL:          strings.TrimSpace(input.URL),
-				RequestBody:  strings.TrimSpace(input.Request),
-				ResponseBody: strings.TrimSpace(input.Response),
-				Highlight:    strings.TrimSpace(input.Response),
-			}}
-		} else if strings.TrimSpace(input.Reproduction) != "" {
-			kind = platform.EvidenceCommand
-			meta = &platform.EvidenceMeta{Command: &platform.EvidenceCommandMeta{
-				Command:   strings.TrimSpace(input.Reproduction),
-				Output:    strings.TrimSpace(input.Response),
-				Highlight: strings.TrimSpace(input.Response),
-			}}
-		}
-		if ev, eerr := graph.AddEvidence(ctx, platform.Evidence{
-			TaskID: taskID, Kind: kind, Category: platform.EvidenceCategoryFindingProof,
-			Title: input.Title, Claim: claim, ReproCmd: strings.TrimSpace(input.Reproduction),
-			Content: content, Meta: meta, SourceTool: "report_finding",
-			FindingID: finding.ID, RuntimeID: rtNode, ViaRuntimeID: rtVia, Trust: platform.TrustTarget,
-		}); eerr == nil {
-			_ = graph.LinkEvidence(ctx, platform.EvidenceLink{EvidenceID: ev.ID, TargetKind: "finding", TargetID: finding.ID, Relation: "supports", CreatedBy: "agent"})
-		}
+		finding = updated
 	}
 	if nodes, gerr := graph.GetGraph(ctx, taskID); gerr == nil {
 		node, nerr := graph.UpsertGraphNode(ctx, platform.GraphNode{
@@ -401,12 +388,32 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 			}
 		}
 	}
+	activityTitle := "Agent 记录候选发现（未验证）：" + finding.Title
+	if truth.Verified {
+		activityTitle = "Agent 记录已验证发现：" + finding.Title
+	}
 	_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
-		TaskID: taskID, Kind: platform.ActivityFinding, Title: "Agent 记录发现：" + finding.Title,
-		Detail: finding.Target, Payload: map[string]any{"findingId": finding.ID, "severity": finding.Severity},
+		TaskID: taskID, Kind: platform.ActivityFinding, Title: activityTitle,
+		Detail: finding.Target, Payload: map[string]any{
+			"findingId": finding.ID, "severity": finding.Severity, "verification": truth.Level,
+		},
 	})
 	t.set.service.NotifyFinding(ctx, finding)
-	output := fmt.Sprintf("Finding recorded: %s (%s, id=%s)", finding.Title, finding.Severity, finding.ID)
+	var output string
+	if truth.Verified {
+		output = fmt.Sprintf("Verified finding recorded: %s (%s, id=%s, status=%s, verification=verified, evidence=%s, verifiedBy=%s)",
+			finding.Title, finding.Severity, finding.ID, finding.Status,
+			strings.Join(truth.VerifiedEvidenceIDs, ","), strings.Join(truth.VerifiedBy, ","))
+	} else {
+		output = fmt.Sprintf("Candidate finding recorded (UNVERIFIED — not a confirmed finding): %s (%s, id=%s, status=%s, verification=candidate). Reason: %s.",
+			finding.Title, finding.Severity, finding.ID, finding.Status, truth.Reason)
+		if len(resolvedEvidenceIDs) > 0 {
+			output += fmt.Sprintf(" Linked real evidence (not trusted-verified): %s.", strings.Join(resolvedEvidenceIDs, ", "))
+		} else {
+			output += " No real evidence was linked; inline request/response/reproduction are stored only as untrusted finding fields."
+		}
+		output += " It appears only in the report appendix until supporting evidence is verified by a deterministic_rule oracle or operator via evidence_verifications."
+	}
 	if len(skippedRefs) > 0 {
 		output += fmt.Sprintf(" [ignored non-evidence refs: %s]", strings.Join(skippedRefs, ", "))
 	}
@@ -500,9 +507,18 @@ func (t *listFindingsTool) Call(ctx context.Context, args json.RawMessage, toolC
 		return &types.ToolResult{Output: "No findings recorded for this task yet.", ToolUseID: toolCtx.ToolUseId}, nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d finding(s):\n", len(findings))
+	fmt.Fprintf(&b, "%d finding(s) (verification is evidence-derived; candidate = unverified, not a confirmed finding):\n", len(findings))
 	for _, f := range findings {
-		fmt.Fprintf(&b, "- [%s] %s | %s | %s | id=%s\n", f.Severity, f.Title, f.Status, f.Target, f.ID)
+		verification := platform.VerificationCandidate
+		reason := ""
+		if truth, terr := t.set.service.Store().EvaluateFindingVerification(ctx, f); terr == nil {
+			verification = truth.Level
+			reason = truth.Reason
+		}
+		fmt.Fprintf(&b, "- [%s] %s | %s | verification=%s | %s | id=%s\n", f.Severity, f.Title, f.Status, verification, f.Target, f.ID)
+		if verification != platform.VerificationVerified && strings.TrimSpace(reason) != "" {
+			fmt.Fprintf(&b, "  gap: %s\n", reason)
+		}
 	}
 	return &types.ToolResult{Output: b.String(), ToolUseID: toolCtx.ToolUseId}, nil
 }
@@ -672,9 +688,13 @@ func (t *recordRetestTool) Call(ctx context.Context, args json.RawMessage, toolC
 		Detail:  record.Status + " " + record.Note,
 		Payload: map[string]any{"findingId": updated.ID, "retestId": record.ID, "result": record.Status},
 	})
+	verification := platform.VerificationCandidate
+	if truth, terr := t.set.service.Store().EvaluateFindingVerification(ctx, updated); terr == nil {
+		verification = truth.Level
+	}
 	return &types.ToolResult{
-		Output: fmt.Sprintf("Retest recorded for %s: %s -> finding status %s (retests=%d)",
-			updated.Title, record.Status, updated.Status, updated.RetestCount),
+		Output: fmt.Sprintf("Retest recorded for %s: %s -> finding status %s (retests=%d, verification=%s; retest results are not deterministic/operator evidence verification)",
+			updated.Title, record.Status, updated.Status, updated.RetestCount, verification),
 		ToolUseID: toolCtx.ToolUseId,
 	}, nil
 }
