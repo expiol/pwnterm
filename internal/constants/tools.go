@@ -119,6 +119,7 @@ var AsyncAgentAllowedTools = map[string]bool{
 	"list_identities":       true,
 	"traffic_search":        true,
 	"traffic_replay_matrix": true,
+	"run_oracle":            true,
 	"propose_hypothesis":    true,
 	"update_hypothesis":     true,
 	"list_hypotheses":       true,

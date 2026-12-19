@@ -303,8 +303,9 @@ func TestCriteriaHardGateCheckpointsLeasesAndAttackPaths(t *testing.T) {
 		EvidenceID:  ev.ID,
 		CriterionID: c1.ID,
 		VerifiedBy:  "deterministic_rule",
+		Method:      OracleMethod(OracleUnauthExposure),
 		Result:      "contradicted",
-		Details:     "ord_99 actually belongs to public demo catalog",
+		Details:     oracleDecisionDetails(OracleUnauthExposure, OracleVerdictInsufficient),
 	}); err != nil {
 		t.Fatalf("RecordEvidenceVerification: %v", err)
 	}

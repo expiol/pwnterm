@@ -348,7 +348,7 @@ func (l *verificationLedger) evidenceTruth(evidenceID string) EvidenceTruth {
 	rows := l.verificationsByEvidence[evidenceID]
 	for i := range rows {
 		v := rows[i]
-		if TrustedVerificationAuthority(v.VerifiedBy) {
+		if TrustedVerificationRow(v) {
 			lastTrusted = &rows[i]
 			continue
 		}

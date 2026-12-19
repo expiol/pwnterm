@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -21,12 +22,31 @@ func addAuthorityEvidence(t *testing.T, store *Store, taskID, title string) Evid
 
 func verifyEvidence(t *testing.T, store *Store, taskID, evidenceID, verifiedBy, result string) {
 	t.Helper()
+	method := "test_" + verifiedBy
+	details := "test verification"
+	if verifiedBy == VerifierDeterministicRule {
+		// P0 Oracle authority: a trusted deterministic_rule row must use one of
+		// the three built-in oracle methods and carry a consistent receipt.
+		method = OracleMethod(OracleUnauthExposure)
+		verdict := OracleVerdictInsufficient
+		if result == "verified" {
+			verdict = OracleVerdictVulnerable
+		}
+		details = fmt.Sprintf(`{"oracleId":%q,"version":%d,"verdict":%q}`, OracleUnauthExposure, OracleReceiptVersion, verdict)
+	}
 	if _, err := store.RecordEvidenceVerification(context.Background(), EvidenceVerification{
 		TaskID: taskID, EvidenceID: evidenceID, VerifiedBy: verifiedBy,
-		Method: "test_" + verifiedBy, Result: result, Details: "test verification",
+		Method: method, Result: result, Details: details,
 	}); err != nil {
 		t.Fatalf("RecordEvidenceVerification(%s/%s): %v", verifiedBy, result, err)
 	}
+}
+
+// oracleDecisionDetails builds the minimal oracle receipt stamp accepted by the
+// deterministic_rule method whitelist for tests that exercise trusted
+// contradiction semantics directly.
+func oracleDecisionDetails(oracleID, verdict string) string {
+	return fmt.Sprintf(`{"oracleId":%q,"version":%d,"verdict":%q}`, oracleID, OracleReceiptVersion, verdict)
 }
 
 func linkFindingEvidence(t *testing.T, store *Store, findingID, evidenceID string) {

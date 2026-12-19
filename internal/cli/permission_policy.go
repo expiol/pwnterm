@@ -42,6 +42,10 @@ var defaultAutoAllowedTools = map[string]bool{
 	// enforced at the socket/proxy layer.
 	"http_request":          true,
 	"traffic_replay_matrix": true,
+	// run_oracle sends only read-only GET/HEAD/OPTIONS probes through the same
+	// scope/RoE egress gateway as http_request and only writes server-derived
+	// evidence/verification state (no host filesystem/process access).
+	"run_oracle": true,
 	// Browser actions are routed through the same scope-enforced egress gateway
 	// (and RoE precheck for navigations), so default mode can run them unattended.
 	"browser": true,

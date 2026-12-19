@@ -10,6 +10,7 @@ package platform
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -476,6 +477,12 @@ type EvidenceMeta struct {
 	HTTP    *EvidenceHTTPMeta    `json:"http,omitempty"`
 	Matrix  *EvidenceMatrixMeta  `json:"matrix,omitempty"`
 	Command *EvidenceCommandMeta `json:"command,omitempty"`
+	// Oracle carries the verbatim deterministic-oracle receipt JSON (see
+	// internal/verify.Receipt) for run_oracle evidence. It is raw JSON so the
+	// platform layer does not depend on the oracle implementation package; the
+	// receipt is also stored in evidence_verifications.details so the trusted
+	// authority row is self-describing.
+	Oracle json.RawMessage `json:"oracle,omitempty"`
 }
 
 // EvidenceAnchor links an evidence item to the finding, hypothesis, or criterion it supports/contradicts.
@@ -557,7 +564,12 @@ type Traffic struct {
 	// ProxyProfile attributes the exchange to a named egress proxy profile id
 	// ("" = default/global route). Only the operator-defined id is recorded;
 	// profile URLs and credentials are never persisted here.
-	ProxyProfile string    `json:"proxyProfile,omitempty"`
+	ProxyProfile string `json:"proxyProfile,omitempty"`
+	// IdentityRole records which registered identity role produced the exchange
+	// ("unauth" for credential-stripped probes; "" for legacy/unattributed
+	// traffic). It is populated by traffic_replay_matrix and run_oracle and is
+	// the attribution key for endpoint x role coverage.
+	IdentityRole string    `json:"identityRole,omitempty"`
 	RuntimeID    string    `json:"runtimeId,omitempty"`
 	ViaRuntimeID string    `json:"viaRuntimeId,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`

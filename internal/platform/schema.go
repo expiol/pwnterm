@@ -744,6 +744,17 @@ var migrations = []migration{
 		`ALTER TABLE tasks ADD COLUMN allowed_proxy_profiles_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE traffic ADD COLUMN proxy_profile TEXT NOT NULL DEFAULT ''`,
 	}},
+	{version: 15, stmts: []string{
+		// v3.2 Oracle core: per-exchange identity attribution. Every traffic row
+		// records which registered role (or "unauth") produced it so multi-role
+		// authorization matrices / deterministic oracles can be audited and
+		// endpoint x role coverage can be computed. Additive and safe for old
+		// databases (empty default = attribution unknown / legacy exchange).
+		// Must stay strictly after v14 so existing proxy-profile databases
+		// migrate in order (v14 before v15).
+		`ALTER TABLE traffic ADD COLUMN identity_role TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_traffic_task_role ON traffic(task_id, identity_role)`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

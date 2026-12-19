@@ -265,7 +265,8 @@ func TestReportFindingToolEvidenceAuthority(t *testing.T) {
 
 	// A deterministic built-in oracle result promotes the evidence.
 	if _, err := service.Store().RecordEvidenceVerification(ctx, platform.EvidenceVerification{
-		TaskID: task.ID, EvidenceID: ev.ID, VerifiedBy: "deterministic_rule", Method: "auth-boundary", Result: "verified",
+		TaskID: task.ID, EvidenceID: ev.ID, VerifiedBy: "deterministic_rule", Method: platform.OracleMethod(platform.OracleBolaDiff), Result: "verified",
+		Details: `{"oracleId":"bola-diff","version":1,"verdict":"vulnerable"}`,
 	}); err != nil {
 		t.Fatal(err)
 	}

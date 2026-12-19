@@ -498,12 +498,22 @@ func (s *Store) RecordEvidenceVerification(ctx context.Context, v EvidenceVerifi
 	if v.Method == "" {
 		v.Method = "cross_artifact_check"
 	}
+	// P0 Oracle authority: only the three built-in deterministic oracle methods
+	// may carry trusted deterministic_rule authority. Model-defined or unknown
+	// methods (e.g. oracle:custom-http:v1) are rejected here, before any row is
+	// written, so they can never promote evidence/findings. Operator rows are
+	// not method-restricted; verifier_agent rows stay advisory.
+	if strings.EqualFold(v.VerifiedBy, VerifierDeterministicRule) {
+		if verr := ValidateOracleVerification(v); verr != nil {
+			return EvidenceVerification{}, verr
+		}
+	}
 	now := time.Now().UTC()
 	v.CreatedAt = now
 	// Only trusted authorities (deterministic_rule/operator) may change
 	// authoritative state (evidence.verification_status, criteria.status).
 	// verifier_agent and unknown authorities are recorded as advisory rows only.
-	trusted := TrustedVerificationAuthority(v.VerifiedBy)
+	trusted := TrustedVerificationRow(v)
 	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		// Never write through across tasks: both the evidence/criterion row and
 		// the verification row must belong to v.TaskID.

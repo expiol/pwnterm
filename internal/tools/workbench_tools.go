@@ -47,6 +47,7 @@ func NewWorkbenchTools(set *platformToolset, sessions *runtime.SessionManager) [
 				"Search recorded HTTP traffic (from http_request and tools routed through the egress proxy) by host, URL/path query, or limit.", trafficSearchSchema()), set: set},
 			&trafficReplayMatrixTool{BaseTool: newPlatformBase(toolTrafficReplayMatrix,
 				"Replay a baseline HTTP request (by traffic_id or explicit method+url) across multiple registered identity roles (plus 'unauth') and compute a structural status/length/JSON-key comparison matrix to verify IDOR / broken access control.", trafficReplayMatrixSchema()), set: set},
+			newRunOracleTool(set),
 			&proposeHypothesisTool{BaseTool: newPlatformBase(toolProposeHypothesis,
 				"Propose a structured investigation hypothesis in the task's attack graph (supports domain routing and SAST->DAST source_loc handoff).", proposeHypothesisSchema()), set: set},
 			&updateHypothesisTool{BaseTool: newPlatformBase(toolUpdateHypothesis,
@@ -498,6 +499,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 			DurationMS:      elapsed,
 			Source:          "replay:" + role,
 			ProxyProfile:    proxyRoute.ProfileID,
+			IdentityRole:    replayIdentityRole(role),
 		})
 
 		outcomes = append(outcomes, replayOutcome{
@@ -647,6 +649,18 @@ func matrixTrafficIDs(outcomes []replayOutcome) []string {
 		}
 	}
 	return ids
+}
+
+// replayIdentityRole normalizes the role label recorded on a replayed traffic
+// row. "anonymous" is an accepted alias for the credential-stripped "unauth"
+// role; everything else is stored as supplied so it can be matched against the
+// registered identity role name.
+func replayIdentityRole(role string) string {
+	role = strings.TrimSpace(role)
+	if strings.EqualFold(role, "anonymous") {
+		return "unauth"
+	}
+	return role
 }
 
 func matrixSummary(outcomes []replayOutcome) string {

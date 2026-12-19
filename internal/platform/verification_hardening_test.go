@@ -176,7 +176,8 @@ func TestRecordEvidenceVerificationTaskScopingAndAuthority(t *testing.T) {
 	}
 	// Trusted contradiction updates status and state.
 	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
-		TaskID: taskB.ID, EvidenceID: evB.ID, VerifiedBy: "deterministic_rule", Method: "oracle", Result: "contradicted",
+		TaskID: taskB.ID, EvidenceID: evB.ID, VerifiedBy: "deterministic_rule", Method: OracleMethod(OracleUnauthExposure), Result: "contradicted",
+		Details: oracleDecisionDetails(OracleUnauthExposure, OracleVerdictInsufficient),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +360,8 @@ func TestGoalGateRequiresTrustedVerification(t *testing.T) {
 	// A trusted contradiction demotes the criterion and blocks the gate.
 	contradiction, err := service.RecordTrustedEvidenceVerification(ctx, EvidenceVerification{
 		TaskID: task.ID, EvidenceID: modelEv.ID, VerifiedBy: "deterministic_rule",
-		Method: "test_oracle", Result: "contradicted", Details: "negative control failed",
+		Method: OracleMethod(OracleUnauthExposure), Result: "contradicted",
+		Details: oracleDecisionDetails(OracleUnauthExposure, OracleVerdictInsufficient),
 	})
 	if err != nil {
 		t.Fatalf("trusted contradiction: %v", err)

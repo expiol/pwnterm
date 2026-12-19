@@ -93,6 +93,15 @@ func (s *Service) RecordTrustedEvidenceVerification(ctx context.Context, v Evide
 	default:
 		return EvidenceVerificationOutcome{}, fmt.Errorf("unsupported verification result %q (want verified|contradicted|partial|insufficient)", v.Result)
 	}
+	// Only the three built-in oracle methods may carry deterministic_rule
+	// authority; their Details must be a matching oracle receipt. Anything else
+	// (for example a model-defined oracle:custom-http:v1) is rejected before any
+	// verification row is written.
+	if strings.EqualFold(v.VerifiedBy, VerifierDeterministicRule) {
+		if verr := ValidateOracleVerification(v); verr != nil {
+			return EvidenceVerificationOutcome{}, verr
+		}
+	}
 	task, err := s.store.GetTask(ctx, v.TaskID)
 	if err != nil {
 		return EvidenceVerificationOutcome{}, err

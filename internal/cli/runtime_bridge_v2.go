@@ -945,6 +945,7 @@ var targetDataProducingTools = map[string]bool{
 	"http_request":          true,
 	"WebFetch":              true,
 	"traffic_replay_matrix": true,
+	"run_oracle":            true,
 	"traffic_search":        true,
 	"session_open":          true,
 	"session_send":          true,

@@ -1569,11 +1569,13 @@ func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO traffic
 		(id, task_id, method, url, host, path, status_code, request_headers, request_body,
-		 response_headers, response_body, duration_ms, source, proxy_profile, runtime_id, via_runtime_id, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 response_headers, response_body, duration_ms, source, proxy_profile, identity_role,
+		 runtime_id, via_runtime_id, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		traffic.ID, traffic.TaskID, traffic.Method, traffic.URL, host, traffic.Path, traffic.StatusCode,
 		traffic.RequestHeaders, traffic.RequestBody, traffic.ResponseHeaders, traffic.ResponseBody,
-		traffic.DurationMS, traffic.Source, traffic.ProxyProfile, traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); err != nil {
+		traffic.DurationMS, traffic.Source, traffic.ProxyProfile, traffic.IdentityRole,
+		traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); err != nil {
 		return Traffic{}, err
 	}
 	traffic.Host = host
@@ -1589,7 +1591,7 @@ func (s *Store) ListTrafficAll(ctx context.Context, taskID string, limit int) ([
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		proxy_profile, runtime_id, via_runtime_id, created_at
+		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE task_id = ? ORDER BY created_at ASC LIMIT ?`, strings.TrimSpace(taskID), limit)
 	if err != nil {
 		return nil, err
@@ -1630,7 +1632,7 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 	args = append(args, limit, clampOffset(filter.Offset))
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		proxy_profile, runtime_id, via_runtime_id, created_at
+		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1651,7 +1653,7 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 func (s *Store) GetTraffic(ctx context.Context, id string) (Traffic, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		proxy_profile, runtime_id, via_runtime_id, created_at
+		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE id = ?`, id)
 	t, err := scanTraffic(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -2118,7 +2120,7 @@ func scanTraffic(sc scanner) (Traffic, error) {
 	var created int64
 	if err := sc.Scan(&t.ID, &t.TaskID, &t.Method, &t.URL, &t.Host, &t.Path, &t.StatusCode,
 		&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody, &t.DurationMS,
-		&t.Source, &t.ProxyProfile, &t.RuntimeID, &t.ViaRuntimeID, &created); err != nil {
+		&t.Source, &t.ProxyProfile, &t.IdentityRole, &t.RuntimeID, &t.ViaRuntimeID, &created); err != nil {
 		return Traffic{}, err
 	}
 	t.CreatedAt = fromMS(created)
