@@ -649,9 +649,13 @@ only (no remote takeover/lease), remote browser traffic is not recorded in the
 coordinator TrafficStore, and remote session state is in-memory per tool
 instance (not persisted across restart/session list).
 
+A `browser_agent` tool wraps the existing sub-agent runner with a browser-first
+prompt (natural-language task + optional `start_url`), so multi-step browser work
+can be delegated with the same RoE/model/evidence workspace; it is a thin
+browser-specialized Agent wrapper, not the optional browser-use engine adapter.
 Still to come in the same v3.0.0 branch: profiles, uploads/downloads,
-console/HAR, full video replay, browser agent/browser-use adapter, and remote
-operator takeover/persistence (including remote annotations/timeline).
+console/HAR, full video replay, browser-use adapter, and remote operator
+takeover/persistence (including remote annotations/timeline).
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
