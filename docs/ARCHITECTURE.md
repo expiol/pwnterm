@@ -573,13 +573,13 @@ values do not break snapshots. Chrome discovery checks `PWNTERM_CHROME_PATH` and
 common macOS/Linux/Windows locations; real-Chrome tests skip cleanly when no
 browser is installed.
 
-The deferred `browser` tool (action `open|navigate|snapshot|click|type|evaluate|
-screenshot|list|close`) is registered through `HostTools` for the main session
+The deferred `browser` tool (action `open|navigate|snapshot|wait|click|type|scroll|
+evaluate|storage|dom|screenshot|list|close`) is registered through `HostTools` for the main session
 and subagents, and the App lazily creates one process-wide `browser.Manager`
 with the active gateway proxy (`PWNTERM_BROWSER_HEADED=1` opts into a headed
 local window; default is headless). RoE preflight classifies `open`/`navigate`
 as recon with extracted URL targets, `click`/`type`/`evaluate` as
-controlled_poc, and `snapshot`/`screenshot`/`list`/`close` as non-target; actual
+controlled_poc, and `snapshot`/`wait`/`scroll`/`storage`/`dom`/`screenshot`/`list`/`close` as non-target; actual
 subresource and redirect enforcement remains at the gateway. A screenshot with
 a bound task saves a `browser_screenshot` artifact and a `screenshot` Evidence
 record (SHA-256, session, URL, host); unbound runs fall back to a 0600 temp PNG.
