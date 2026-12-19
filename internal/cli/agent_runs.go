@@ -27,9 +27,26 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	a.taskMu.RLock()
 	currentTask := a.task
 	a.taskMu.RUnlock()
-	if strings.TrimSpace(req.EngagementTaskID) != "" && a.platform != nil {
-		if explicitTask, terr := a.platform.Store().GetTask(ctx, strings.TrimSpace(req.EngagementTaskID)); terr == nil {
-			currentTask = &explicitTask
+	if explicit := strings.TrimSpace(req.EngagementTaskID); explicit != "" {
+		// An explicit delegated task is authoritative: load it fresh and FAIL
+		// CLOSED when it cannot be loaded. Silently falling back to the
+		// UI-active task would run the sub-agent (and its plugin calls) under
+		// the wrong task's authorization.
+		if a.platform == nil || a.platform.Store() == nil {
+			return "", fmt.Errorf("engagement task %s requested for sub-agent run, but the workspace store is unavailable", explicit)
+		}
+		explicitTask, terr := a.platform.Store().GetTask(ctx, explicit)
+		if terr != nil {
+			return "", fmt.Errorf("load engagement task %s for sub-agent run: %w", explicit, terr)
+		}
+		currentTask = &explicitTask
+	} else if currentTask != nil && a.platform != nil && a.platform.Store() != nil {
+		// Reload the active task fresh so a grant/revoke applied after it was
+		// bound is honored for this run's plugin visibility.
+		if fresh, ferr := a.platform.Store().GetTask(ctx, currentTask.ID); ferr == nil {
+			currentTask = &fresh
+		} else {
+			currentTask = nil
 		}
 	}
 	// Worker traces follow the run's resolved task (explicit EngagementTaskID
@@ -76,6 +93,13 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		currentID := currentTask.ID
 		host.ActiveTaskID = func() string { return currentID }
 	}
+	// C2 tools are exposed to the delegated run only when the RUN task
+	// authorizes at least one enabled c2-adapter plugin (fresh state) —
+	// exactly like plugin MCP tools below. SubAgentTools itself drops c2_* by
+	// default; the broker re-resolves the same run task from
+	// ProxyRunScope.TaskID on every call.
+	c2Visible := a.c2ToolsAuthorizedForTask(currentTask)
+	host.C2Visible = c2Visible
 	// Run-level proxy context: child network tools inherit the Agent/
 	// browser_agent proxy profile (and the pinned task) through ctx. A child
 	// call may override with another profile only when the task allowlist
@@ -97,11 +121,22 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	if a.settings != nil {
 		workflow = a.settings.Workflow
 	}
-	subTools := tools.FilterToolsForSession(
+	subTools := tools.FilterToolsForSessionWithC2(
 		tools.SubAgentTools(host),
 		workflow,
 		currentTask != nil,
+		c2Visible,
 	)
+	// v3.3 read-only plugin MCP tools for the DELEGATED run task only (the run
+	// task is resolved above: explicit EngagementTaskID first, else the active
+	// task; no task → none). Calls from the sub-agent carry
+	// ProxyRunScope.TaskID, and canUseTool/CallPluginMCPTool use that same run
+	// task, so a task grant for one task never leaks into another run. The
+	// tool list is a snapshot taken at run start (mid-run plugin lifecycle
+	// changes require a new run; main-session tool exposure refreshes per turn).
+	if pluginTools := a.PluginMCPToolsForTask(runCtx, currentTask); len(pluginTools) > 0 {
+		subTools = append(subTools, pluginTools...)
+	}
 	subLoader := tools.NewToolLoader(nil, func() []types.Tool { return subTools })
 	toolNames := make([]string, 0, len(subTools))
 	for _, tool := range subTools {

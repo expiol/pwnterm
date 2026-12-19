@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/expiol/pwnterm/internal/orchestrator"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/plugin/c2broker"
 	"github.com/expiol/pwnterm/internal/prompt"
 	providerpkg "github.com/expiol/pwnterm/internal/provider"
 	"github.com/expiol/pwnterm/internal/query"
@@ -38,6 +40,7 @@ import (
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/update"
 	"github.com/expiol/pwnterm/internal/utils"
 )
 
@@ -101,6 +104,8 @@ type App struct {
 	browserMu      sync.Mutex
 	sessionManager *rtpkg.SessionManager
 	pluginRegistry *plugin.Registry
+	pluginStore    *plugin.Store
+	pluginMCP      *pluginMCPRuntime
 	mcpManager     *mcp.ConnectionManager
 	task           *platform.Task
 	taskMu         sync.RWMutex
@@ -108,6 +113,9 @@ type App struct {
 	agentRuns      *agentruns.Registry
 	goalManager    *state.GoalManager
 	hookRegistry   *hooks.Registry
+	// v3.3 C2 broker: fixed c2_* tools, adapter launch and c2_actions state
+	// machine. Created lazily in c2BrokerOrNew (see internal/cli/c2_broker.go).
+	c2Broker *c2broker.Broker
 
 	permissionManager *utils.PermissionManager
 	planMode          bool
@@ -156,6 +164,15 @@ type App struct {
 	sessionTainted    bool
 	injectionDetected bool
 	taintSource       string
+
+	// v3.3 Codex-style update UX state. installedVersion records the release
+	// installed during this process (the running binary is still a.version);
+	// updating serializes in-session self-updates. updateCheckFn/updateApplyFn
+	// are test seams around internal/update.
+	installedVersion string
+	updating         atomic.Bool
+	updateCheckFn    func(ctx context.Context, opts update.Options) (update.Result, error)
+	updateApplyFn    func(ctx context.Context, opts update.ApplyOptions) (update.ApplyResult, error)
 }
 
 // NewApp constructs an uninitialized CLI app.
@@ -270,7 +287,13 @@ func (a *App) Initialize() error {
 		a.sessionManager.SetPersistence(newStoreRuntimePersistence(a.platform.Store()))
 		_ = a.sessionManager.Reconcile(a.ctx)
 	}
-	a.pluginRegistry = plugin.NewRegistry(layout.Home + "/plugins")
+	// v3.3 plugin core: DomainPacks are compiled-in only. The legacy
+	// ~/.pwnterm/plugins/*.json auto-load (unverified prompt/MCP injection) is
+	// removed; hash-pinned, operator-installed content lives in plugin.Store.
+	a.pluginRegistry = plugin.NewRegistry("")
+	a.pluginStore = plugin.NewStore(layout.Home)
+	a.pluginMCP = newPluginMCPRuntime(a)
+	tools.SetPluginSkillProvider(a.AuthorizedPluginSkills)
 	tools.SetCommandDistillHook(func(ctx context.Context, command string, raw []byte) string {
 		a.taskMu.RLock()
 		current := a.task
@@ -915,9 +938,30 @@ func parsePermissionMode(mode string) types.PermissionMode {
 func (a *App) bindTask(taskID string) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
+		a.taskMu.RLock()
+		prev := a.task
+		a.taskMu.RUnlock()
+		// Unbinding must also clear the durable session_id mapping, otherwise
+		// TaskForSession (and any legacy session-based attribution) would keep
+		// resolving the old task after the operator unbound it. Fail closed: if
+		// the DB update fails, keep the in-memory binding intact.
+		if prev != nil && a.platform != nil {
+			if err := a.platform.Store().SetTaskSession(context.Background(), prev.ID, ""); err != nil {
+				return fmt.Errorf("clear session binding for task %s: %w", prev.ID, err)
+			}
+		}
 		a.taskMu.Lock()
 		a.task = nil
 		a.taskMu.Unlock()
+		if a.config != nil {
+			a.config.TaskID = ""
+		}
+		// No bound task: every pending one-shot C2 approval ticket is stale.
+		if a.c2Broker != nil {
+			a.c2Broker.DropApprovalsForTask("")
+		}
+		// No bound task: no plugin is authorized, so kill live adapter processes.
+		a.reconcilePluginMCP()
 		return nil
 	}
 	if a.platform == nil {
@@ -926,6 +970,16 @@ func (a *App) bindTask(taskID string) error {
 	task, err := a.platform.Store().GetTask(context.Background(), taskID)
 	if err != nil {
 		return fmt.Errorf("load task %s: %w", taskID, err)
+	}
+	a.taskMu.RLock()
+	prev := a.task
+	a.taskMu.RUnlock()
+	if prev != nil && prev.ID != task.ID {
+		// Task switch: drop the previous task's pending C2 approval tickets. Its
+		// session_id is cleared by SetTaskSession below (one task per session).
+		if a.c2Broker != nil {
+			a.c2Broker.DropApprovalsForTask(prev.ID)
+		}
 	}
 	if err := a.platform.Store().SetTaskSession(context.Background(), task.ID, a.sessionID); err != nil {
 		return err
@@ -939,6 +993,9 @@ func (a *App) bindTask(taskID string) error {
 	a.task = &task
 	a.taskMu.Unlock()
 	a.config.TaskID = task.ID
+	// Task binding changed: kill adapter sessions no longer authorized for the
+	// newly bound task. Re-authorization launches lazily on the next turn.
+	a.reconcilePluginMCP()
 	return nil
 }
 
@@ -977,6 +1034,7 @@ func (a *App) hostTools() tools.HostTools {
 		Browser:           a.browserManager(),
 		ConfirmRoE:        a.confirmRoEProposal,
 		ActiveTaskID:      a.activeTaskID,
+		C2:                a.c2BrokerOrNew(),
 		MCPTools: func() []types.Tool {
 			if a.mcpManager == nil {
 				return nil
@@ -1092,7 +1150,23 @@ func (a *App) activeSessionTools() []types.Tool {
 	if a.settings != nil && a.settings.Workflow != "" {
 		wf = a.settings.Workflow
 	}
-	return tools.FilterToolsForSession(a.toolRegistry.List(), wf, hasTask)
+	// C2 visibility is resolved per call from FRESH task/plugin state for the
+	// ACTIVE task (never a process-global singleton), so binding/switching/
+	// unbinding a task or revoking a plugin immediately changes the surface.
+	c2Visible := false
+	if hasTask {
+		c2Visible = a.c2ToolsAuthorized()
+	}
+	all := tools.FilterToolsForSessionWithC2(a.toolRegistry.List(), wf, hasTask, c2Visible)
+	// v3.3 read-only plugin MCP tools are appended dynamically for the ACTIVE
+	// task only: discovered from the launcher each turn (manifest-declared
+	// read-only tools only), filtered by the task's plugin allowlist, and
+	// absent when no plugin is installed/enabled/authorized so the default
+	// tool footprint is unchanged.
+	if pluginTools := a.PluginMCPTools(); len(pluginTools) > 0 {
+		all = append(all, pluginTools...)
+	}
+	return all
 }
 
 // visibleSessionTools returns the tools actually sent to the model: the small
@@ -1265,6 +1339,15 @@ func (a *App) Shutdown() {
 	if a.mcpManager != nil {
 		a.mcpManager.DisconnectAll()
 	}
+	if a.pluginMCP != nil {
+		a.pluginMCP.Close()
+	}
+	// Invalidate the C2 broker: pending one-shot approval tickets are dropped
+	// and any C2 call after shutdown fails closed. (C2 adapters are per-call
+	// child processes, so there is no persistent adapter session to kill.)
+	if a.c2Broker != nil {
+		a.c2Broker.Close()
+	}
 	if a.sessionManager != nil {
 		a.sessionManager.CloseAll()
 	}
@@ -1284,6 +1367,7 @@ func (a *App) Shutdown() {
 	tools.SetEgressTransportHook(nil, nil)
 	tools.SetScopedDialHook(nil)
 	tools.SetWebFetchScopeHook(nil)
+	tools.SetPluginSkillProvider(nil)
 	if a.cancel != nil {
 		a.cancel()
 	}

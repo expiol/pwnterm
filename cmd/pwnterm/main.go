@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"github.com/expiol/pwnterm/internal/cli"
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/provider"
-	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/update"
 )
 
@@ -47,6 +45,9 @@ var (
 )
 
 func main() {
+	// Silently remove a leftover "<exe>.old" backup produced by a previous
+	// Windows self-update. Safe on every platform; must run before any command.
+	update.CleanupOldExecutable()
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(cli.ExitCode(err))
@@ -75,20 +76,7 @@ model setup automatically). Type /model anytime to switch models or providers,
 type / for the command palette, or pass -p for non-interactive one-shot runs.`,
 	Version: version,
 	Args:    cobra.ArbitraryArgs,
-	PersistentPreRun: func(cmd *cobra.Command, args []string) {
-		if cmd != nil {
-			if cmd.Name() == "update" || cmd.Name() == "upgrade" || cmd.Name() == "drone" {
-				return
-			}
-			// Proof capsule commands are offline, deterministic verification
-			// tools: never stall or emit notices for an update check.
-			if cmd.Name() == "proof" || (cmd.Parent() != nil && cmd.Parent().Name() == "proof") {
-				return
-			}
-		}
-		notifyUpdate()
-	},
-	RunE: runRoot,
+	RunE:    runRoot,
 }
 
 func init() {
@@ -138,6 +126,7 @@ func init() {
 	initDaemonCmds()
 	initV2Cmds()
 	initProofCmds()
+	initPluginCmd()
 	rootCmd.AddCommand(newDroneCommand())
 	rootCmd.AddCommand(newNodeCommand())
 }
@@ -224,53 +213,4 @@ var versionCmd = &cobra.Command{
 	Run: func(cmd *cobra.Command, args []string) {
 		fmt.Printf("PwnTerm v%s\n", version)
 	},
-}
-
-// notifyUpdate checks the latest GitHub release on every CLI launch (except the
-// update/drone commands, opted-out environments and pinned-proxy sessions) and
-// prints a short notice when a newer version exists. The check uses a bounded
-// timeout so an unreachable GitHub API only delays startup briefly; the release
-// cache is still written for other callers/tools.
-func notifyUpdate() {
-	if truthyEnv("PWNTERM_NO_UPDATE_CHECK") || envDisabled("PWNTERM_UPDATE_CHECK") {
-		return
-	}
-	// Never issue direct update checks when an outbound proxy is pinned.
-	if strings.TrimSpace(proxyFlag) != "" || strings.TrimSpace(os.Getenv("PWNTERM_EGRESS_PROXY")) != "" {
-		return
-	}
-	layout := storage.Current()
-	result, err := update.Check(context.Background(), update.Options{
-		CurrentVersion: version,
-		CacheFile:      layout.UpdateCheckFile,
-		APIURL:         os.Getenv("PWNTERM_UPDATE_CHECK_URL"),
-		Timeout:        update.DefaultTimeout,
-		ForceRefresh:   true,
-	})
-	if err != nil || !result.Available {
-		return
-	}
-	fmt.Fprintf(os.Stderr, "\nUpdate available: v%s (current v%s)\n", result.LatestVersion, result.CurrentVersion)
-	if result.URL != "" {
-		fmt.Fprintf(os.Stderr, "Release: %s\n", result.URL)
-	}
-	fmt.Fprintln(os.Stderr, "Run `pwnterm update` or `curl -fsSL https://pwnterm.sh/install.sh | sh` to upgrade.")
-}
-
-func truthyEnv(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}
-
-func envDisabled(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-	case "0", "false", "off", "no":
-		return true
-	default:
-		return false
-	}
 }

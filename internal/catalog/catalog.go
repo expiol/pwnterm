@@ -6,12 +6,8 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
-
-	"github.com/expiol/pwnterm/internal/storage"
 )
 
 //go:embed catalog.json
@@ -45,14 +41,19 @@ type Pack struct {
 	Adapter       string          `json:"adapter"`
 }
 
-// Catalog is the merged view of embedded and user-provided packs.
+// Catalog is the embedded tool adapter catalog.
 type Catalog struct {
 	Version int    `json:"version"`
 	Packs   []Pack `json:"packs"`
 }
 
-// Load reads the embedded catalog and merges custom packs from
-// <home>/tools/catalog.d/*.json (later definitions override earlier ones).
+// Load reads only the embedded catalog.
+//
+// v3.3 plugin core: the legacy <home>/tools/catalog.d/*.json auto-merge was
+// removed. Those files were unverified, unversioned and could inject arbitrary
+// adapter guidance / install recipes into model-visible packs without any
+// operator approval or hash pin. Unreviewed custom adapters must now be
+// installed as signed/hashed plugin packages (`pwnterm plugin install`).
 func Load() (*Catalog, error) {
 	raw, err := embeddedFS.ReadFile("catalog.json")
 	if err != nil {
@@ -66,30 +67,6 @@ func Load() (*Catalog, error) {
 	for _, p := range cat.Packs {
 		p.Name = strings.ToLower(strings.TrimSpace(p.Name))
 		byName[p.Name] = p
-	}
-	customDir := filepath.Join(storage.Current().ToolsDir, "catalog.d")
-	if entries, err := os.ReadDir(customDir); err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(customDir, entry.Name()))
-			if err != nil {
-				continue
-			}
-			var custom Catalog
-			if err := json.Unmarshal(data, &custom); err != nil {
-				continue
-			}
-			for _, p := range custom.Packs {
-				name := strings.ToLower(strings.TrimSpace(p.Name))
-				if name == "" {
-					continue
-				}
-				p.Name = name
-				byName[name] = p
-			}
-		}
 	}
 	cat.Packs = cat.Packs[:0]
 	for _, p := range byName {

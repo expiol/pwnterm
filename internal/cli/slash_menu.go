@@ -39,6 +39,7 @@ var slashCommandDefs = []slashCommandDef{
 	{"finding", "list or inspect findings", false},
 	{"goal", "manage the keyword/evaluator goal stop hook", true},
 	{"tools", "browse or install embedded red-team tool adapters", true},
+	{"plugin", "operator-only plugin registry: list/show/verify/install/enable/disable/remove/task/render", true},
 	{"report", "export markdown or html report (or ask in chat)", true},
 	{"copy", "copy the latest code block or URL", false},
 	{"open", "open a recent URL or report in browser (Ctrl+O)", true},
@@ -55,7 +56,7 @@ var slashCommandDefs = []slashCommandDef{
 	{"stats", "show session statistics", false},
 	{"clear", "clear the screen", false},
 	{"doctor", "environment diagnostics", false},
-	{"update", "check or install the latest PwnTerm release", true},
+	{"update", "check for and install the latest PwnTerm release", false},
 	{"help", "show quick guide and shortcuts", false},
 	{"exit", "quit", false},
 }
@@ -163,9 +164,17 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 		items = append(items, slashMenuItem{Value: value, Label: value, Detail: detail, Insert: insert, Submit: submit})
 	}
 	switch cmd {
-	case "update", "upgrade":
-		add("check", "check for a newer release without installing", "/update check", true)
-		add("force", "reinstall the latest release even when up to date", "/update force", true)
+	case "plugin", "plugins":
+		add("list", "list installed plugin packages", "/plugin list", true)
+		add("show", "show one installed plugin (id)", "/plugin show ", false)
+		add("verify", "verify a plugin package/archive", "/plugin verify ", false)
+		add("install", "install a signed plugin package", "/plugin install ", false)
+		add("enable", "enable an installed plugin", "/plugin enable ", false)
+		add("disable", "disable an installed plugin", "/plugin disable ", false)
+		add("remove", "remove an installed plugin", "/plugin remove ", false)
+		add("task", "grant/revoke a plugin for the bound task", "/plugin task ", false)
+		add("render", "render an authorized plugin playbook", "/plugin render ", false)
+		add("help", "show the plugin command guide", "/plugin help", true)
 	case "provider", "providers":
 		for _, spec := range providerpkg.All() {
 			add(spec.ID, fmt.Sprintf("%s · %s · default %s", spec.Category, spec.Name, spec.DefaultModel), "/provider "+spec.ID, true)

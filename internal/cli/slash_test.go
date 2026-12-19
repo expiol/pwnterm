@@ -166,8 +166,8 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if got := len(app.activeSessionTools()); got != 21 {
 		t.Fatalf("unbound active tools = %d, want 21", got)
 	}
-	if total := len(app.AgentTools()); total != 59 {
-		t.Fatalf("full registered tool count = %d, want 59 (includes run_oracle and search_worker_traces)", total)
+	if total := len(app.AgentTools()); total != 65 {
+		t.Fatalf("full registered tool count = %d, want 65 (includes run_oracle, search_worker_traces and the 6 v3.3 c2_* broker tools)", total)
 	}
 
 	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 59 workbench tools!

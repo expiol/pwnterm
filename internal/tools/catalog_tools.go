@@ -13,43 +13,44 @@ import (
 const toolCatalogName = "tool_catalog"
 
 type toolCatalogInput struct {
-	Action        string   `json:"action"`
-	Category      string   `json:"category"`
-	InstalledOnly bool     `json:"installed_only"`
-	Query         string   `json:"query"`
-	Limit         int      `json:"limit"`
-	Name          string   `json:"name"`
-	Names         []string `json:"names"`
-	Run           bool     `json:"run"`
+	Action        string `json:"action"`
+	Category      string `json:"category"`
+	InstalledOnly bool   `json:"installed_only"`
+	Query         string `json:"query"`
+	Limit         int    `json:"limit"`
+	Name          string `json:"name"`
 }
 
 // NewCatalogTools exposes the embedded red-team tool catalog as a single
-// action-multiplexed tool (list | search | show | install), keeping the model's
-// tool schema surface compact.
+// read-only, action-multiplexed tool (list | search | show).
+//
+// v3.3 plugin core: the model-side install/uninstall actions were removed.
+// Installing a tool adapter skill writes to the operator's home directory and
+// MUST go through the operator CLI (`pwnterm tools install ...`), never through
+// a model tool call. This surface is read-only.
 func NewCatalogTools(manager *catalog.Manager) []types.Tool {
 	if manager == nil {
 		return nil
 	}
 	base := NewBaseTool(
 		toolCatalogName,
-		"Browse, search, inspect or install embedded red-team tool adapter packs (40 tools across recon, web, vuln, creds, ad, cloud, exploit, utility). "+
-			"Set action='list' (optional category/installed_only), 'search' (with query), 'show' (with name), or 'install' (with names or name; set run=true only when operator-approved package-manager installation is needed).",
+		"Browse, search and inspect the embedded red-team tool adapter catalog (40 tools across recon, web, vuln, creds, ad, cloud, exploit, utility). "+
+			"Read-only: action='list' (optional category/installed_only), 'search' (with query), or 'show' (with name). "+
+			"Installing adapter skills or host packages is operator-only and is NOT available to the model; ask the operator to run `pwnterm tools install <name>`.",
 	)
 	base.inputSchema = convertSchema(map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"action": map[string]any{
 				"type":        "string",
-				"enum":        []string{"list", "search", "show", "install", "uninstall"},
-				"description": "Operation to perform on the embedded red-team adapter catalog",
+				"enum":        []string{"list", "search", "show"},
+				"description": "Read-only operation on the embedded red-team adapter catalog",
 			},
 			"category":       map[string]any{"type": "string", "description": "For list: recon, web, vuln, creds, ad, cloud, exploit, utility"},
 			"installed_only": map[string]any{"type": "boolean", "description": "For list: only return installed adapters"},
 			"query":          map[string]any{"type": "string", "description": "For search: keyword, capability or tool name"},
 			"limit":          map[string]any{"type": "integer", "description": "For search: max results (default 10)"},
-			"name":           map[string]any{"type": "string", "description": "For show (or single-pack install): pack name such as nuclei, httpx, ffuf"},
-			"names":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "For install: one or more pack names"},
-			"run":            map[string]any{"type": "boolean", "description": "For install: also execute the package-manager install recipe (requires approval)"},
+			"name":           map[string]any{"type": "string", "description": "For show: pack name such as nuclei, httpx, ffuf"},
 		},
 		"required": []string{"action"},
 	})
@@ -63,18 +64,11 @@ type unifiedCatalogTool struct {
 	manager *catalog.Manager
 }
 
-func (t *unifiedCatalogTool) IsReadOnly(input json.RawMessage) bool {
-	var in toolCatalogInput
-	if len(input) > 0 && json.Unmarshal(input, &in) == nil {
-		act := strings.ToLower(strings.TrimSpace(in.Action))
-		return act != "install" && act != "uninstall" && act != "remove"
-	}
-	return true
-}
+// IsReadOnly is true for every supported action; install/uninstall were
+// removed so the tool cannot mutate the operator's home directory.
+func (t *unifiedCatalogTool) IsReadOnly(input json.RawMessage) bool { return true }
 
-func (t *unifiedCatalogTool) IsConcurrencySafe(input json.RawMessage) bool {
-	return t.IsReadOnly(input)
-}
+func (t *unifiedCatalogTool) IsConcurrencySafe(input json.RawMessage) bool { return true }
 
 func (t *unifiedCatalogTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var in toolCatalogInput
@@ -89,12 +83,10 @@ func (t *unifiedCatalogTool) Call(ctx context.Context, args json.RawMessage, too
 		return t.callSearch(in, toolCtx)
 	case "show", "get":
 		return t.callShow(in, toolCtx)
-	case "install":
-		return t.callInstall(in, toolCtx)
-	case "uninstall", "remove":
-		return t.callUninstall(in, toolCtx)
+	case "install", "uninstall", "remove":
+		return nil, fmt.Errorf("action %q was removed: tool_catalog is read-only; ask the operator to run `pwnterm tools install|uninstall` (the model cannot install adapter skills or host packages)", in.Action)
 	default:
-		return nil, fmt.Errorf("unknown action %q; expected list, search, show, install or uninstall", in.Action)
+		return nil, fmt.Errorf("unknown action %q; expected list, search or show (tool_catalog is read-only)", in.Action)
 	}
 }
 
@@ -148,15 +140,12 @@ func (t *unifiedCatalogTool) callSearch(in toolCatalogInput, toolCtx *types.Tool
 		}
 		fmt.Fprintf(&b, "- %s [%s|risk=%s|scope=%v|%s]: %s\n", pack.Name, pack.Category, pack.Risk, pack.RequiresScope, state, pack.Summary)
 	}
-	b.WriteString("Call tool_catalog with action='show' for full details or action='install' to install an adapter skill.")
+	b.WriteString("Call tool_catalog with action='show' for full details. Installing an adapter skill is operator-only: ask the operator to run `pwnterm tools install <name>`.")
 	return &types.ToolResult{Output: b.String(), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }
 
 func (t *unifiedCatalogTool) callShow(in toolCatalogInput, toolCtx *types.ToolContext) (*types.ToolResult, error) {
 	name := strings.TrimSpace(in.Name)
-	if name == "" && len(in.Names) > 0 {
-		name = strings.TrimSpace(in.Names[0])
-	}
 	if name == "" {
 		return nil, fmt.Errorf("name is required for action='show'")
 	}
@@ -165,58 +154,4 @@ func (t *unifiedCatalogTool) callShow(in toolCatalogInput, toolCtx *types.ToolCo
 		return &types.ToolResult{Output: fmt.Sprintf("Pack %q not found.", name), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 	}
 	return &types.ToolResult{Output: pack.SkillMarkdown(), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
-}
-
-func (t *unifiedCatalogTool) callInstall(in toolCatalogInput, toolCtx *types.ToolContext) (*types.ToolResult, error) {
-	names := append([]string(nil), in.Names...)
-	if strings.TrimSpace(in.Name) != "" {
-		names = append(names, strings.TrimSpace(in.Name))
-	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("names (or name) is required for action='install'")
-	}
-	var b strings.Builder
-	failures := 0
-	for _, name := range names {
-		result, err := t.manager.Install(name, catalog.InstallOptions{Run: in.Run})
-		if err != nil {
-			failures++
-			fmt.Fprintf(&b, "- %s: FAILED %v\n", name, err)
-			continue
-		}
-		fmt.Fprintf(&b, "- %s: adapter skill installed at %s", result.Name, result.SkillPath)
-		if result.RanCommand != "" {
-			fmt.Fprintf(&b, " (ran: %s)", result.RanCommand)
-		}
-		b.WriteString("\n")
-	}
-	output := b.String()
-	if failures > 0 {
-		return &types.ToolResult{Output: output, Error: fmt.Errorf("%d install(s) failed", failures), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
-	}
-	return &types.ToolResult{Output: output, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
-}
-
-func (t *unifiedCatalogTool) callUninstall(in toolCatalogInput, toolCtx *types.ToolContext) (*types.ToolResult, error) {
-	names := append([]string(nil), in.Names...)
-	if strings.TrimSpace(in.Name) != "" {
-		names = append(names, strings.TrimSpace(in.Name))
-	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("names (or name) is required for action='uninstall'")
-	}
-	var b strings.Builder
-	failures := 0
-	for _, name := range names {
-		if err := t.manager.Uninstall(name); err != nil {
-			failures++
-			fmt.Fprintf(&b, "- %s: FAILED %v\n", name, err)
-			continue
-		}
-		fmt.Fprintf(&b, "- %s: uninstalled\n", name)
-	}
-	if failures > 0 {
-		return &types.ToolResult{Output: b.String(), Error: fmt.Errorf("%d uninstall(s) failed", failures), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
-	}
-	return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }

@@ -53,6 +53,10 @@ type EngagementConfigRequest struct {
 	// requires interactive-only operator confirmation (--yes/bypass cannot).
 	// The agent can request it but cannot silently widen egress authorization.
 	TargetGateEnabled *bool `json:"target_gate_enabled,omitempty"`
+	// v3.3 plugin task allowlist. Operator-only: changing it always requires
+	// live interactive confirmation (--yes/AutoApprove/bypassPermissions cannot
+	// widen it). The model may only select plugin ids already present here.
+	AllowedPlugins *[]string `json:"allowed_plugins,omitempty"`
 }
 
 // EngagementController binds and updates the active engagement task, egress
@@ -181,16 +185,21 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			},
 			"default_proxy_profile": map[string]any{
 				"type":        "string",
-				"description": "Task default egress proxy profile id (\"\" clears; operator confirmation; must exist).",
+				"description": "Task egress proxy profile id (operator-confirmed).",
 			},
 			"allowed_proxy_profiles": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
-				"description": "Proxy profile ids allowed for overrides ([] clears; default implicitly allowed; operator confirmation).",
+				"description": "Allowed proxy override ids ([] clears; operator-confirmed).",
 			},
 			"target_gate_enabled": map[string]any{
 				"type":        "boolean",
-				"description": "Target approval gate for new hosts (default true).",
+				"description": "New-host approval gate (default true).",
+			},
+			"allowed_plugins": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Operator-only plugin ids (live confirm; [] clears).",
 			},
 		},
 	}
@@ -291,6 +300,9 @@ func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req 
 	// disabling) are rejected outright rather than silently applied.
 	if req.TargetGateEnabled != nil {
 		return "", fmt.Errorf("target_gate_enabled requires interactive operator confirmation; it cannot be changed through the headless configure_engagement fallback (use `pwnterm target ...` or an interactive PwnTerm session)")
+	}
+	if req.AllowedPlugins != nil {
+		return "", fmt.Errorf("allowed_plugins requires interactive operator confirmation; it cannot be changed through the headless configure_engagement fallback (use `pwnterm plugin task allow|deny` or an interactive PwnTerm session)")
 	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	if action == "" {

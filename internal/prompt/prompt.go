@@ -324,10 +324,10 @@ func toolsInstalledSection(opts Options) string {
 	var b strings.Builder
 	b.WriteString("# Tool adapters\n")
 	if len(opts.InstalledTools) == 0 {
-		b.WriteString("No optional adapter skills installed. Use tool_catalog (search/list, then install; load it with ToolSearch) to add embedded red-team adapters, or /tools in the session.")
+		b.WriteString("No optional adapter skills installed. tool_catalog is read-only (search/list/show; load via ToolSearch) for embedded adapters; installing adapters is operator-only.")
 	} else {
 		fmt.Fprintf(&b, "Installed adapters (load manual via Skill): %s\n", strings.Join(opts.InstalledTools, ", "))
-		b.WriteString("Load an adapter's SKILL.md before unfamiliar flags and verify the binary on PATH. Use tool_catalog to discover or install more.")
+		b.WriteString("Load an adapter's SKILL.md before unfamiliar flags; verify the binary on PATH. tool_catalog is read-only; installing adapters is operator-only.")
 	}
 	if opts.CatalogSummary != "" {
 		b.WriteString("\nAvailable catalog categories:\n")

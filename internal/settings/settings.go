@@ -89,6 +89,11 @@ type Config struct {
 	MaxTurns        int                `json:"maxTurns,omitempty"`
 	Language        string             `json:"language,omitempty"`
 	AutoInstallDeps bool               `json:"autoInstallDeps,omitempty"`
+	// AutoUpdateCheck controls the silent TUI update hint / background cache
+	// refresh. Nil means enabled (the default); set false to opt out, or use
+	// PWNTERM_NO_UPDATE_CHECK=1 / PWNTERM_UPDATE_CHECK=0. Explicit /update
+	// and `pwnterm update` always work regardless of this switch.
+	AutoUpdateCheck *bool `json:"autoUpdateCheck,omitempty"`
 	// Token-native context budgeting. ContextWindow is an optional model
 	// context-window override in tokens; 0 means auto-detect from provider/model
 	// metadata. Automatic compaction triggers at Window - ReserveTokens.

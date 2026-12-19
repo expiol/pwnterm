@@ -58,6 +58,16 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
+	// Same fail-closed egress guard as the poller and /api/v1/update/apply: a
+	// pinned upstream proxy or engaged kill-switch forbids this endpoint from
+	// dialing the release API directly (and from reporting a stale cache as a
+	// fresh answer). Never bypass an operator-enforced isolation boundary.
+	if s.updateBlockedByEgress() {
+		resp := s.withUpdateMeta(updateCheckResponse{CurrentVersion: current})
+		resp.Error = "update check is blocked while an outbound proxy is pinned or the kill-switch is engaged"
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 
 	now := time.Now()
 	s.updateMu.Lock()

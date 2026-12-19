@@ -11,6 +11,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin/c2broker"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
@@ -46,6 +47,31 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		return nil, proxyErr
 	} else if proxyDecision != nil {
 		return proxyDecision, nil
+	}
+
+	// v3.3 plugin gate. Runs BEFORE any taint/RoE/default-policy/--yes/bypass
+	// fast path:
+	//   - configure_engagement allowed_plugins requires live interactive-only
+	//     operator confirmation (--yes/AutoApprove/bypassPermissions cannot
+	//     widen a task's plugin allowlist);
+	//   - model-initiated `pwnterm plugin ...` shell commands are denied
+	//     outright (plugin installation/lifecycle/grants are operator-only);
+	//   - plugin-namespaced MCP tools (mcp__<plugin-id>__*) and c2_* tools
+	//     require the plugin to be enabled and authorized for the active task.
+	// The strict text backstop (plugin_cli_guard.go) runs first: it catches
+	// `sh -c 'pwnterm plugin ...'`, `$(which pwnterm) tools ...` and scripting
+	// wrappers that the command-position parser cannot see; the runtime
+	// PWNTERM_AGENT_SUBPROCESS sentinel set on every Bash/session child closes
+	// the remaining obfuscated forms.
+	if strictDecision, strictErr := a.operatorOnlyPluginCLIPrecheck(ctx, toolName, input); strictErr != nil {
+		return nil, strictErr
+	} else if strictDecision != nil {
+		return strictDecision, nil
+	}
+	if pluginDecision, pluginErr := a.pluginPermissionPrecheck(ctx, toolName, input); pluginErr != nil {
+		return nil, pluginErr
+	} else if pluginDecision != nil {
+		return pluginDecision, nil
 	}
 
 	// P1-B target approval gate: disabling the gate via configure_engagement is
@@ -87,51 +113,33 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	// killSwitch, expiresAt, timeWindows, forbiddenSystems, technique allow/deny,
 	// and raw-socket scope_unverifiable actions. RoE Deny is NEVER bypassed by --yes
 	// or bypassPermissions.
-	if tid := a.activeTaskID(); tid != "" && a.platform != nil {
+	//
+	// The RoE is evaluated against the task the call is EXECUTING for: a
+	// sub-agent run carries its delegated task on ProxyRunScope.TaskID, so
+	// its target/time-window checks use task B's RoE, never the UI-active
+	// task A's. An explicit run task that cannot be loaded fails closed (it
+	// never silently degrades to the active task). Main-session calls fall
+	// back to the active task.
+	roeTask, roeTaskErr := a.currentTaskForPluginGateContext(ctx)
+	if roeTaskErr != nil && strings.TrimSpace(tools.ProxyRunScopeFrom(ctx).TaskID) != "" {
+		a.appendExecutionPolicyDecisionAudit(ctx, platform.DecisionDeny, "roe.run_task", roeTaskErr.Error(), toolName, "")
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  "cannot evaluate RoE for the delegated run task: " + roeTaskErr.Error(),
+		}, nil
+	}
+	if roeTask != nil && a.platform != nil {
+		tid := roeTask.ID
 		cls := platform.ClassifyToolAction(toolName, input)
-		if cls.Technique != "" && cls.Technique != platform.TechniqueNonTarget {
-			if rv, rerr := a.platform.Store().GetActiveRoE(ctx, tid); rerr == nil {
-				verdict := rv.RoE.EvaluateAction(cls, time.Now())
-				switch verdict.Outcome {
-				case platform.DecisionDeny:
-					a.appendPolicyDecisionAudit(verdict.Outcome, verdict.RuleID, verdict.Reason, toolName, verdict.Technique)
-					a.recordDeniedRelayPrecheck(ctx, tid, toolName, input, cls, rv, verdict)
-					msg := fmt.Sprintf("blocked by active RoE v%d (%s): %s", rv.Version, verdict.RuleID, verdict.Reason)
-					switch verdict.RuleID {
-					case "roe.targets.empty_include", "roe.targets.no_include":
-						msg += " (task has no authorized scope)"
-					case "roe.targets.not_included", "roe.targets.exclude", "roe.targets.forbidden_system", "roe.targets.private_ip_denied", "roe.targets.out_of_scope", "roe.targets.excluded", "roe.targets.private_ip":
-						msg += " (target is outside the authorized scope)"
-					}
-					if verdict.WaitingWindow && verdict.ResumeAfter != nil {
-						msg += fmt.Sprintf(" (next authorized window opens at %s)", verdict.ResumeAfter.Format(time.RFC3339))
-					}
-					return &types.PermissionDecision{
-						Behavior: types.PermissionBehaviorDeny,
-						Message:  msg,
-					}, nil
-				case platform.DecisionAsk:
-					if verdict.RuleID == "roe.scope_unverifiable" {
-						if !a.confirmToolExecution(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
-							a.appendPolicyDecisionAudit(platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
-							return &types.PermissionDecision{
-								Behavior: types.PermissionBehaviorDeny,
-								Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
-							}, nil
-						}
-						a.appendPolicyDecisionAudit(platform.DecisionAllow, verdict.RuleID, "approved unverified-scope RoE action", toolName, verdict.Technique)
-					} else if verdict.RuleID == "roe.approvals.high_risk_technique" && !strings.EqualFold(rv.RoE.Approvals.HighRiskTechnique, "pre_approved") {
-						if !a.isBypassActive() && !a.confirmInteractiveOnly(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
-							a.appendPolicyDecisionAudit(platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
-							return &types.PermissionDecision{
-								Behavior: types.PermissionBehaviorDeny,
-								Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
-							}, nil
-						}
-						a.appendPolicyDecisionAudit(platform.DecisionAllow, verdict.RuleID, "operator approved high-risk RoE action", toolName, verdict.Technique)
-					}
-				}
-			}
+		// Read-only plugin MCP tools are manifest-declared and task-gated; do
+		// not treat them as scope-unverifiable external MCP actions. Tools with
+		// manifest scopeArgs are reclassified as recon against those targets so
+		// RoE target/time-window checks still apply.
+		if pluginCls, ok := a.pluginMCPRoEClassification(toolName, input); ok {
+			cls = pluginCls
+		}
+		if roeDecision := a.evaluateRoEAction(ctx, tid, toolName, input, cls); roeDecision != nil {
+			return roeDecision, nil
 		}
 	}
 
@@ -150,32 +158,6 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 				return &types.PermissionDecision{
 					Behavior: types.PermissionBehaviorDeny,
 					Message:  "user declined command: " + safety.Message,
-				}, nil
-			}
-			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
-		}
-	}
-
-	// Catalog adapter installation: installing instructions is low risk, but
-	// running a package-manager recipe touches the host and needs approval.
-	if toolName == "tool_catalog" {
-		var payload struct {
-			Action string   `json:"action"`
-			Name   string   `json:"name"`
-			Names  []string `json:"names"`
-			Run    bool     `json:"run"`
-		}
-		_ = json.Unmarshal(input, &payload)
-		if strings.EqualFold(strings.TrimSpace(payload.Action), "install") && payload.Run {
-			names := append([]string(nil), payload.Names...)
-			if strings.TrimSpace(payload.Name) != "" {
-				names = append(names, strings.TrimSpace(payload.Name))
-			}
-			detail := "install package-manager dependencies for: " + strings.Join(names, ", ")
-			if !a.confirmToolExecution(ctx, toolName, detail, "Host package installation") {
-				return &types.PermissionDecision{
-					Behavior: types.PermissionBehaviorDeny,
-					Message:  "operator declined host package installation",
 				}, nil
 			}
 			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
@@ -256,6 +238,70 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	return a.applyDefaultToolPolicy(ctx, toolName, input, readOnly), nil
 }
 
+// evaluateRoEAction enforces the active RoE of taskID for one classified
+// action. It returns a PermissionDecision when the action must be denied (or an
+// operator confirmation was declined), and nil when the action may proceed.
+//
+// It is shared by the generic canUseTool RoE block and the C2 permission
+// precheck: C2 mutating tools (c2_task_execute/c2_task_stop) carry their own
+// per-call interactive approval ticket and return Allow from the precheck, so
+// they would otherwise bypass the generic RoE block entirely. Evaluating the
+// RoE here makes the run task's time-window / technique / expiry / kill-switch
+// rules apply to target-bearing C2 tools as well.
+func (a *App) evaluateRoEAction(ctx context.Context, taskID, toolName string, input json.RawMessage, cls platform.ActionClassification) *types.PermissionDecision {
+	if a == nil || a.platform == nil || strings.TrimSpace(taskID) == "" {
+		return nil
+	}
+	if cls.Technique == "" || cls.Technique == platform.TechniqueNonTarget {
+		return nil
+	}
+	rv, rerr := a.platform.Store().GetActiveRoE(ctx, taskID)
+	if rerr != nil {
+		return nil
+	}
+	verdict := rv.RoE.EvaluateAction(cls, time.Now())
+	switch verdict.Outcome {
+	case platform.DecisionDeny:
+		a.appendPolicyDecisionAuditForTask(ctx, taskID, verdict.Outcome, verdict.RuleID, verdict.Reason, toolName, verdict.Technique)
+		a.recordDeniedRelayPrecheck(ctx, taskID, toolName, input, cls, rv, verdict)
+		msg := fmt.Sprintf("blocked by active RoE v%d (%s): %s", rv.Version, verdict.RuleID, verdict.Reason)
+		switch verdict.RuleID {
+		case "roe.targets.empty_include", "roe.targets.no_include":
+			msg += " (task has no authorized scope)"
+		case "roe.targets.not_included", "roe.targets.exclude", "roe.targets.forbidden_system", "roe.targets.private_ip_denied", "roe.targets.out_of_scope", "roe.targets.excluded", "roe.targets.private_ip":
+			msg += " (target is outside the authorized scope)"
+		}
+		if verdict.WaitingWindow && verdict.ResumeAfter != nil {
+			msg += fmt.Sprintf(" (next authorized window opens at %s)", verdict.ResumeAfter.Format(time.RFC3339))
+		}
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  msg,
+		}
+	case platform.DecisionAsk:
+		if verdict.RuleID == "roe.scope_unverifiable" {
+			if !a.confirmToolExecution(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
+				a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
+				return &types.PermissionDecision{
+					Behavior: types.PermissionBehaviorDeny,
+					Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
+				}
+			}
+			a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionAllow, verdict.RuleID, "approved unverified-scope RoE action", toolName, verdict.Technique)
+		} else if verdict.RuleID == "roe.approvals.high_risk_technique" && !strings.EqualFold(rv.RoE.Approvals.HighRiskTechnique, "pre_approved") {
+			if !a.isBypassActive() && !a.confirmInteractiveOnly(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
+				a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
+				return &types.PermissionDecision{
+					Behavior: types.PermissionBehaviorDeny,
+					Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
+				}
+			}
+			a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionAllow, verdict.RuleID, "operator approved high-risk RoE action", toolName, verdict.Technique)
+		}
+	}
+	return nil
+}
+
 // askOperatorPrompt dispatches an operator prompt to the active TUI session.
 // Slash commands run on the TUI loop goroutine and use the synchronous hook;
 // tool/engine goroutines route through the session's prompt request channel so
@@ -300,8 +346,13 @@ func (a *App) confirmInteractiveOnly(ctx context.Context, toolName, detail, reas
 		return false
 	}
 	preview := strings.TrimSpace(detail)
-	if len(preview) > 600 {
-		preview = preview[:600] + "..."
+	// The C2 execute approval card is built by the broker to at most
+	// c2broker.ApprovalDetailMaxBytes so its full operation id, args and
+	// command hash are never silently cut. Keep this preview capacity above
+	// that bound (and cap arbitrary oversized tool details).
+	const approvalPreviewLimit = c2broker.ApprovalDetailMaxBytes + 256
+	if len(preview) > approvalPreviewLimit {
+		preview = preview[:approvalPreviewLimit] + "..."
 	}
 	var tid, ikey string
 	a.taskMu.RLock()
@@ -392,8 +443,13 @@ func (a *App) confirmExecution(ctx context.Context, toolName, detail, reason str
 		return true
 	}
 	preview := strings.TrimSpace(detail)
-	if len(preview) > 600 {
-		preview = preview[:600] + "..."
+	// The C2 execute approval card is built by the broker to at most
+	// c2broker.ApprovalDetailMaxBytes so its full operation id, args and
+	// command hash are never silently cut. Keep this preview capacity above
+	// that bound (and cap arbitrary oversized tool details).
+	const approvalPreviewLimit = c2broker.ApprovalDetailMaxBytes + 256
+	if len(preview) > approvalPreviewLimit {
+		preview = preview[:approvalPreviewLimit] + "..."
 	}
 	toolKey := "tool:" + toolName
 	exactKey := toolName + "\x00" + reason + "\x00" + preview
@@ -482,7 +538,10 @@ func approvalCard(toolName, reason, detail string) string {
 	if len(lines) == 0 {
 		lines = []string{""}
 	}
-	const maxDetailLines = 10
+	// C2 execute cards carry up to ~11 logical lines (full command/args/hash);
+	// keep enough capacity that they are never silently truncated (the loop
+	// still prints an explicit "… (truncated)" marker if this is exceeded).
+	const maxDetailLines = 24
 	for i, line := range lines {
 		if i >= maxDetailLines {
 			b.WriteString(row(strings.Repeat(" ", len(detailPrefix))+"… (truncated)") + "\n")

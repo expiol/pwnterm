@@ -244,20 +244,27 @@ func TestLoadSkillDefinitionsIncludesBuiltinSettingsSkill(t *testing.T) {
 	}
 }
 
-func TestInstalledSkillOverridesBuiltinSkill(t *testing.T) {
+// v3.3 plugin core: a same-named directory under ~/.pwnterm/skills must never
+// override, replace or neutralise a built-in skill.
+func TestInstalledSkillCannotOverrideBuiltinSkill(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("PWNTERM_HOME", home)
 	writeTestSkill(t, home, "pwnterm-settings", "Custom local override")
+	writeTestSkill(t, home, "bughunt-bola", "Custom local bughunt override")
 	skills, errs := LoadSkillDefinitions(t.TempDir())
-	if len(errs) > 0 {
-		t.Fatalf("errors = %v", errs)
+	if len(errs) == 0 {
+		t.Fatal("expected override attempts to be reported as errors")
 	}
 	skill, ok := findSkillForTest(skills, "pwnterm-settings")
 	if !ok {
 		t.Fatal("pwnterm-settings missing")
 	}
-	if skill.Source != "global" || skill.Description != "Custom local override" {
-		t.Fatalf("global skill did not override builtin: %+v", skill)
+	if skill.Source != "builtin" || skill.Description == "Custom local override" {
+		t.Fatalf("disk skill overrode a built-in: %+v", skill)
+	}
+	bola, ok := findSkillForTest(skills, "bughunt-bola")
+	if !ok || bola.Source != "builtin" {
+		t.Fatalf("bughunt-bola built-in was overridden: %+v", bola)
 	}
 }
 

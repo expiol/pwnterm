@@ -802,6 +802,58 @@ var migrations = []migration{
 		`CREATE INDEX IF NOT EXISTS idx_worker_traces_task_tool ON worker_traces(task_id, tool_name, created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_worker_traces_task_kind ON worker_traces(task_id, worker_kind, created_at DESC)`,
 	}},
+	{version: 18, stmts: []string{
+		// v3.3 plugin core (purely additive):
+		//   - tasks.allowed_plugins_json: operator-maintained per-task plugin
+		//     allowlist (same pattern as allowed_proxy_profiles_json). Empty
+		//     means no plugin is authorized for the task; the model can only
+		//     select ids already present here.
+		//   - tasks.report_plugin_id: optional operator-selected report content
+		//     pack reference (minimal placeholder for future report wiring).
+		//   - c2_actions: durable state machine for the future C2 broker
+		//     (pwnterm-c2/1). Rows are created by the broker before/after an
+		//     adapter call so a crash/timeout is recorded as unknown_crash and
+		//     is NEVER automatically retried. No C2 credentials live here.
+		`ALTER TABLE tasks ADD COLUMN allowed_plugins_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE tasks ADD COLUMN report_plugin_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE IF NOT EXISTS c2_actions (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			plugin_id TEXT NOT NULL DEFAULT '',
+			plugin_version TEXT NOT NULL DEFAULT '',
+			action_id TEXT NOT NULL DEFAULT '',
+			provider TEXT NOT NULL DEFAULT '',
+			provider_task_id TEXT NOT NULL DEFAULT '',
+			operation TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			target TEXT NOT NULL DEFAULT '',
+			command_hash TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			output_artifact_id TEXT NOT NULL DEFAULT '',
+			output_summary TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '',
+			error_code TEXT NOT NULL DEFAULT '',
+			approval_id TEXT NOT NULL DEFAULT '',
+			retryable INTEGER NOT NULL DEFAULT 0,
+			accepted_at INTEGER NOT NULL DEFAULT 0,
+			completed_at INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_c2_actions_task_created ON c2_actions(task_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_c2_actions_task_action ON c2_actions(task_id, action_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_c2_actions_status ON c2_actions(status, updated_at DESC)`,
+	}},
+	{version: 19, stmts: []string{
+		// v3.3 C2 broker idempotency (task-27): one c2_actions row per
+		// (task_id, action_id). action_id is the broker-injected idempotency key
+		// for a single approved execute/stop; a partial unique index ignores
+		// legacy/empty action ids (''). This is the database-level guarantee
+		// behind "replaying the same action_id never executes twice": the
+		// broker checks + creates under a mutex and falls back to the existing
+		// row if a concurrent process wins the insert.
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_c2_actions_task_action_unique ON c2_actions(task_id, action_id) WHERE action_id <> ''`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

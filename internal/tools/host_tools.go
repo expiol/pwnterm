@@ -9,6 +9,7 @@ import (
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin/c2broker"
 	"github.com/expiol/pwnterm/internal/runtime"
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/types"
@@ -63,7 +64,20 @@ type HostTools struct {
 	// sub-agent run so newly connected servers are inherited without a restart.
 	// Main-session registration may continue to add these directly to its
 	// registry; sub-agents in particular rely on this provider.
+	// Plugin-provided read-only MCP tools are NOT included here: the CLI runner
+	// appends the delegated run task's authorized plugin tools separately
+	// (App.PluginMCPToolsForTask) so they follow the run task, not the UI task.
 	MCPTools func() []types.Tool
+	// C2 is the fixed pwnterm-c2/1 broker. When non-nil the six c2_* tools are
+	// registered; the task/plugin gate (including per-call interactive approval
+	// for execute/stop) lives in the broker and the CLI permission precheck.
+	C2 *c2broker.Broker
+	// C2Visible reports whether the fixed c2_* broker tools are authorized for
+	// THIS sub-agent run's task. SubAgentTools only adds them to the agent
+	// surface when true (false/nil hides them: fail closed). The caller computes
+	// it fresh from the delegated run task's plugin authorization; it is never
+	// a process-wide flag.
+	C2Visible bool
 }
 
 // RegisterHostTools registers the host-injected tools on top of the canonical
@@ -139,6 +153,11 @@ func RegisterHostTools(r *Registry, host HostTools) {
 			r.Register(worldTool)
 		}
 	}
+	if host.C2 != nil {
+		for _, c2Tool := range NewC2Tools(host.C2) {
+			r.Register(c2Tool)
+		}
+	}
 }
 
 // resolveActiveTaskID builds the task resolver shared by the 2.0 session and
@@ -171,7 +190,19 @@ func SubAgentTools(host HostTools) []types.Tool {
 			registry.Register(mcpTool)
 		}
 	}
-	return registry.FilterToolsForAgent()
+	out := registry.FilterToolsForAgent()
+	// The agent allowlist predates the v3.3 C2 broker, so the fixed c2_* tools
+	// are not in it. Add them back only when the run task authorizes at least
+	// one enabled c2-adapter plugin (C2Visible, resolved by the host for this
+	// run); the broker + canUseTool re-validate every call against the run task.
+	if host.C2 != nil && host.C2Visible {
+		for _, name := range c2broker.ToolNames() {
+			if tl, ok := registry.Get(name); ok && tl != nil && tl.IsEnabled() {
+				out = append(out, tl)
+			}
+		}
+	}
+	return out
 }
 
 var coreAlwaysTools = map[string]bool{
@@ -218,7 +249,25 @@ var analysisWorkflowTools = map[string]bool{
 // FilterToolsForSession dynamically mounts only the tools relevant to the
 // current task-binding and workflow posture, cutting unused tool-schema tokens
 // by 35%–55% when unbound or running specialized workflows (audit/analysis/report).
+//
+// C2 broker tools are hidden by default: callers that resolved a per-task /
+// per-run authorization predicate use FilterToolsForSessionWithC2 instead. There
+// is intentionally no process-global visibility toggle, so one run's (or one
+// App's) C2 authorization can never leak into another.
 func FilterToolsForSession(all []types.Tool, workflow string, hasTask bool) []types.Tool {
+	return filterToolsForSession(all, workflow, hasTask, false)
+}
+
+// FilterToolsForSessionWithC2 is FilterToolsForSession with an explicit,
+// caller-resolved c2Visible flag. The host computes it fresh for the execution
+// scope (active task for main-session tools, the delegated run task for a
+// sub-agent) from the task's plugin authorization. false hides every c2_* tool
+// (fail closed, and the default footprint when no c2-adapter is authorized).
+func FilterToolsForSessionWithC2(all []types.Tool, workflow string, hasTask bool, c2Visible bool) []types.Tool {
+	return filterToolsForSession(all, workflow, hasTask, c2Visible)
+}
+
+func filterToolsForSession(all []types.Tool, workflow string, hasTask bool, c2Visible bool) []types.Tool {
 	wf := strings.ToLower(strings.TrimSpace(workflow))
 	var allow map[string]bool
 	switch {
@@ -231,8 +280,21 @@ func FilterToolsForSession(all []types.Tool, workflow string, hasTask bool) []ty
 	case wf == "analysis":
 		allow = analysisWorkflowTools
 	default:
-		// "attack" and "recon" with an active task mount the full workbench.
-		return all
+		// "attack" and "recon" with an active task mount the full workbench,
+		// except the fixed c2_* broker tools unless the execution scope's task
+		// authorizes at least one enabled c2-adapter plugin (fresh-state
+		// predicate resolved by the host for this call).
+		if c2Visible {
+			return all
+		}
+		out := make([]types.Tool, 0, len(all))
+		for _, t := range all {
+			if strings.HasPrefix(t.Name(), "c2_") {
+				continue
+			}
+			out = append(out, t)
+		}
+		return out
 	}
 	out := make([]types.Tool, 0, len(allow)+4)
 	for _, t := range all {

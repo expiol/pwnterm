@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/types"
 )
@@ -41,6 +42,12 @@ type SkillDefinition struct {
 	// Content holds embedded built-in skill text (file-backed skills are read
 	// lazily from disk).
 	Content string `json:"-"`
+	// AllowedFiles is the closed whitelist of package-relative sidecar files
+	// for plugin-backed playbooks (`plugin:<id>`). When non-nil, only these
+	// manifest.files entries may be listed or read through the Skill tool;
+	// pwnterm-plugin.json is never exposed. nil leaves the legacy behavior for
+	// built-in and operator-installed skills (walk the skill directory).
+	AllowedFiles []string `json:"-"`
 }
 
 // NewSkillTool creates a new skill tool.
@@ -94,6 +101,17 @@ func (t *SkillTool) Description(ctx context.Context, input json.RawMessage, opti
 	if len(loadErrs) > 0 {
 		b.WriteString("\nSome skill files could not be loaded; ignore malformed entries unless the user asks to fix them.")
 	}
+	if pluginSkills := pluginSkillsForContext(ctx); len(pluginSkills) > 0 {
+		b.WriteString("\n Authorized plugin playbooks for the active task (explicit load only via `plugin:<id>`; never auto-injected):")
+		for _, skill := range pluginSkills {
+			b.WriteString("\n- ")
+			b.WriteString(skill.Name)
+			if skill.Description != "" {
+				b.WriteString(": ")
+				b.WriteString(skill.Description)
+			}
+		}
+	}
 	return b.String(), nil
 }
 
@@ -115,6 +133,21 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		}, nil
 	}
 
+	// Plugin playbooks live in the `plugin:<id>` namespace and are served only
+	// when the plugin is installed, enabled and authorized for the active task.
+	// They never fall back to built-in/global skills, never shadow built-ins and
+	// are never auto-loaded.
+	if IsPluginSkillName(input.SkillName) {
+		targetSkill, found := resolvePluginSkill(ctx, input.SkillName)
+		if !found {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("plugin playbook %q is not available: it is not installed/enabled, or the active task is not authorized for it (operator: `pwnterm plugin task allow <plugin-id> <task>`); plugin playbooks are loadable only from the task allowlist", input.SkillName),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+		return serveSkillResult(targetSkill, input.File, toolCtx)
+	}
+
 	cwd := ""
 	if toolCtx != nil {
 		cwd = toolCtx.Options.Cwd
@@ -122,24 +155,7 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	skills, loadErrs := LoadSkillDefinitions(cwd)
 	targetSkill, found := resolveSkillByName(skills, input.SkillName)
 	if found {
-		if input.File != "" {
-			return readSkillFile(targetSkill, input.File, toolCtx)
-		}
-		content := targetSkill.Content
-		if content == "" {
-			data, err := os.ReadFile(targetSkill.Path)
-			if err != nil {
-				return &types.ToolResult{
-					Error:     fmt.Errorf("failed to read skill %q: %w", targetSkill.Name, err),
-					ToolUseID: skillToolUseID(toolCtx),
-				}, nil
-			}
-			content = string(data)
-		}
-		return &types.ToolResult{
-			Output:    formatSkillInstructions(targetSkill, content),
-			ToolUseID: skillToolUseID(toolCtx),
-		}, nil
+		return serveSkillResult(targetSkill, input.File, toolCtx)
 	}
 
 	message := fmt.Sprintf("skill %q not found", input.SkillName)
@@ -148,6 +164,29 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	}
 	return &types.ToolResult{
 		Error:     fmt.Errorf("%s", message),
+		ToolUseID: skillToolUseID(toolCtx),
+	}, nil
+}
+
+// serveSkillResult loads either SKILL.md or one bundled reference file for an
+// already-resolved skill (built-in, global or authorized plugin playbook).
+func serveSkillResult(targetSkill SkillDefinition, file string, toolCtx *types.ToolContext) (*types.ToolResult, error) {
+	if file != "" {
+		return readSkillFile(targetSkill, file, toolCtx)
+	}
+	content := targetSkill.Content
+	if content == "" {
+		data, err := os.ReadFile(targetSkill.Path)
+		if err != nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("failed to read skill %q: %w", targetSkill.Name, err),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+		content = string(data)
+	}
+	return &types.ToolResult{
+		Output:    formatSkillInstructions(targetSkill, content),
 		ToolUseID: skillToolUseID(toolCtx),
 	}, nil
 }
@@ -228,6 +267,27 @@ func listSkillResources(skill SkillDefinition) []string {
 		return nil
 	}
 	root := filepath.Dir(skill.Path)
+	// Plugin playbooks (`plugin:<id>`): sidecar reads are strictly limited to
+	// files declared in the package manifest. The manifest itself, and any
+	// undeclared file that happens to live in the package directory, are never
+	// listed or readable.
+	if allowed, isPlugin := skillAllowedFileSet(skill); isPlugin {
+		resources := make([]string, 0, len(allowed))
+		for rel := range allowed {
+			rel = filepath.ToSlash(rel)
+			if rel == "" || rel == "SKILL.md" || rel == plugin.ManifestFileName {
+				continue
+			}
+			if strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") {
+				continue
+			}
+			if len(resources) < 60 {
+				resources = append(resources, rel)
+			}
+		}
+		sort.Strings(resources)
+		return resources
+	}
 	var resources []string
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -303,6 +363,15 @@ func readSkillFile(skill SkillDefinition, relPath string, toolCtx *types.ToolCon
 			ToolUseID: skillToolUseID(toolCtx),
 		}, nil
 	}
+	if allowed, isPlugin := skillAllowedFileSet(skill); isPlugin {
+		relSlash := filepath.ToSlash(rel)
+		if relSlash == plugin.ManifestFileName || !allowed[relSlash] {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("skill file %q is not declared in the plugin manifest files whitelist for %q", relPath, skill.Name),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+	}
 	info, err := os.Stat(full)
 	if err != nil {
 		return &types.ToolResult{
@@ -333,6 +402,44 @@ func readSkillFile(skill SkillDefinition, relPath string, toolCtx *types.ToolCon
 	fmt.Fprintf(&b, "Skill: %s\nFile: %s\n\n", skill.Name, filepath.ToSlash(rel))
 	b.WriteString(resolveSkillInstructionPaths(skill, string(data)))
 	return &types.ToolResult{Output: b.String(), ToolUseID: skillToolUseID(toolCtx)}, nil
+}
+
+// skillAllowedFileSet returns the closed sidecar whitelist for a plugin-backed
+// skill. isPlugin=true means callers MUST enforce the whitelist (never fall
+// back to walking the package directory). It derives the whitelist from
+// manifest.files when AllowedFiles was not pre-populated; if the manifest is
+// missing or unreadable it fails closed with an empty set. Non-plugin skills
+// return isPlugin=false and keep the legacy skill-directory behavior.
+func skillAllowedFileSet(skill SkillDefinition) (allowed map[string]bool, isPlugin bool) {
+	if skill.AllowedFiles != nil {
+		set := make(map[string]bool, len(skill.AllowedFiles))
+		for _, rel := range skill.AllowedFiles {
+			rel = filepath.ToSlash(strings.TrimSpace(rel))
+			if rel != "" {
+				set[rel] = true
+			}
+		}
+		return set, true
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(skill.Source)), "plugin:") {
+		return nil, false
+	}
+	set := map[string]bool{}
+	if strings.TrimSpace(skill.Path) == "" {
+		return set, true
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(skill.Path), plugin.ManifestFileName))
+	if err != nil {
+		return set, true
+	}
+	m, err := plugin.ParseManifest(data)
+	if err != nil {
+		return set, true
+	}
+	for rel := range m.Files {
+		set[filepath.ToSlash(rel)] = true
+	}
+	return set, true
 }
 
 func resolveSkillInstructionPaths(skill SkillDefinition, content string) string {

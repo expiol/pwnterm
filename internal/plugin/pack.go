@@ -4,9 +4,6 @@
 package plugin
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -48,29 +45,18 @@ type Registry struct {
 	toolPolicy map[string]ToolPolicy
 }
 
-// NewRegistry loads the built-in Domain Packs and merges any custom JSON packs
-// found in customDir (e.g. ~/.pwnterm/plugins/*.json).
+// NewRegistry returns a registry of compiled-in Domain Packs only.
+//
+// v3.3 plugin core: the legacy customDir auto-merge (~/.pwnterm/plugins/*.json)
+// was removed. Those JSON packs were unversioned, unverified and could inject
+// arbitrary system-prompt text and MCP command/env configuration without an
+// operator install step. customDir is accepted for source compatibility and is
+// deliberately ignored; the new plugin registry lives in Store.
 func NewRegistry(customDir string) *Registry {
+	_ = customDir
 	byName := make(map[string]DomainPack)
 	for _, p := range builtinDomainPacks() {
 		byName[p.Name] = p
-	}
-	if strings.TrimSpace(customDir) != "" {
-		if entries, err := os.ReadDir(customDir); err == nil {
-			for _, entry := range entries {
-				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-					continue
-				}
-				raw, err := os.ReadFile(filepath.Join(customDir, entry.Name()))
-				if err != nil {
-					continue
-				}
-				var custom DomainPack
-				if err := json.Unmarshal(raw, &custom); err == nil && strings.TrimSpace(custom.Name) != "" {
-					byName[strings.ToLower(strings.TrimSpace(custom.Name))] = custom
-				}
-			}
-		}
 	}
 	packs := make([]DomainPack, 0, len(byName))
 	policies := make(map[string]ToolPolicy)

@@ -220,7 +220,26 @@ func (s *Store) WithWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) erro
 const taskSelectColumns = `id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
 		priority, session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json,
-		target_gate_enabled, created_at, updated_at, started_at, completed_at, auto_run, auto_turns`
+		allowed_plugins_json, report_plugin_id, target_gate_enabled, created_at, updated_at, started_at,
+		completed_at, auto_run, auto_turns`
+
+// normalizeAllowedPluginList trims, lowercases, deduplicates and sorts the
+// operator-maintained plugin allowlist (mirrors plugin.NormalizeIDList without
+// importing the plugin package from platform).
+func normalizeAllowedPluginList(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // normalizeProxyProfileList trims, deduplicates and sorts operator-supplied
 // proxy profile ids. Ordering is stable so task updates are idempotent.
@@ -343,6 +362,8 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 		LLMProfileID:         strings.TrimSpace(in.LLMProfileID),
 		DefaultProxyProfile:  strings.TrimSpace(in.DefaultProxyProfile),
 		AllowedProxyProfiles: normalizeProxyProfileList(in.AllowedProxyProfiles),
+		AllowedPlugins:       normalizeAllowedPluginList(in.AllowedPlugins),
+		ReportPluginID:       strings.TrimSpace(in.ReportPluginID),
 		TargetGateEnabled:    true,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -361,15 +382,21 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	if err != nil {
 		return Task{}, err
 	}
+	allowedPluginsJSON, err := json.Marshal(task.AllowedPlugins)
+	if err != nil {
+		return Task{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
 		(id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		 name, goal, description, scope_json, scope_policy_json, budget_json, status, category, priority,
-		 session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json, target_gate_enabled,
+		 session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json,
+		 allowed_plugins_json, report_plugin_id, target_gate_enabled,
 		 auto_run, started_at, completed_at, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		task.ID, task.IssueNumber, task.IssueKey, task.BoardStatus, task.ParentID, task.AssigneeRuntime, task.Position,
 		task.Name, task.Goal, task.Description, scope, string(policyJSON), string(budgetJSON), task.Status, task.Category,
-		task.Priority, task.SessionID, task.LLMProfileID, task.DefaultProxyProfile, string(allowedProxyJSON), boolInt(task.TargetGateEnabled),
+		task.Priority, task.SessionID, task.LLMProfileID, task.DefaultProxyProfile, string(allowedProxyJSON),
+		string(allowedPluginsJSON), task.ReportPluginID, boolInt(task.TargetGateEnabled),
 		boolInt(task.AutoRun), msPtr(task.StartedAt), msPtr(task.CompletedAt), ms(now), ms(now)); err != nil {
 		return Task{}, err
 	}
@@ -573,6 +600,19 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 		sets = append(sets, "allowed_proxy_profiles_json = ?")
 		args = append(args, string(allowedJSON))
 	}
+	if in.AllowedPlugins != nil {
+		rawList := normalizeAllowedPluginList(*in.AllowedPlugins)
+		allowedJSON, aerr := json.Marshal(rawList)
+		if aerr != nil {
+			return Task{}, aerr
+		}
+		sets = append(sets, "allowed_plugins_json = ?")
+		args = append(args, string(allowedJSON))
+	}
+	if in.ReportPluginID != nil {
+		sets = append(sets, "report_plugin_id = ?")
+		args = append(args, strings.TrimSpace(*in.ReportPluginID))
+	}
 	if in.TargetGateEnabled != nil {
 		sets = append(sets, "target_gate_enabled = ?")
 		args = append(args, boolInt(*in.TargetGateEnabled))
@@ -666,11 +706,29 @@ func (s *Store) IncrementTaskAutoTurns(ctx context.Context, id string) (int, err
 	return turns, err
 }
 
-// SetTaskSession binds a chat session to a task (idempotent).
+// SetTaskSession binds a chat session to a task (idempotent). A chat session
+// binds at most one task at a time: any other task previously bound to the
+// same session is unbound in the same transaction, so TaskForSession never
+// resolves a stale task after a task switch. Passing an empty sessionID
+// unbinds the task from its session.
 func (s *Store) SetTaskSession(ctx context.Context, id, sessionID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET session_id = ?, updated_at = ? WHERE id = ?`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE tasks SET session_id = ?, updated_at = ? WHERE id = ?`,
 		sessionID, ms(time.Now()), id)
-	return err
+	if err != nil {
+		return err
+	}
+	if affected, _ := res.RowsAffected(); affected > 0 && sessionID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET session_id = '', updated_at = ? WHERE session_id = ? AND id <> ?`,
+			ms(time.Now()), sessionID, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // DeleteTask removes a task (by ID or PWN-N key) and every dependent record in
@@ -2023,12 +2081,13 @@ type scanner interface {
 
 func scanTask(sc scanner) (Task, error) {
 	var t Task
-	var scope, policyRaw, budgetRaw, allowedProxyRaw string
+	var scope, policyRaw, budgetRaw, allowedProxyRaw, allowedPluginsRaw string
 	var created, updated, started, completed int64
 	var autoRun, targetGate int
 	if err := sc.Scan(&t.ID, &t.IssueNumber, &t.IssueKey, &t.BoardStatus, &t.ParentID, &t.AssigneeRuntime, &t.Position,
 		&t.Name, &t.Goal, &t.Description, &scope, &policyRaw, &budgetRaw, &t.Status, &t.Category,
-		&t.Priority, &t.SessionID, &t.LLMProfileID, &t.DefaultProxyProfile, &allowedProxyRaw, &targetGate, &created, &updated, &started, &completed,
+		&t.Priority, &t.SessionID, &t.LLMProfileID, &t.DefaultProxyProfile, &allowedProxyRaw,
+		&allowedPluginsRaw, &t.ReportPluginID, &targetGate, &created, &updated, &started, &completed,
 		&autoRun, &t.AutoTurns); err != nil {
 		return Task{}, err
 	}
@@ -2052,6 +2111,9 @@ func scanTask(sc scanner) (Task, error) {
 	}
 	if allowedProxyRaw != "" && allowedProxyRaw != "[]" {
 		_ = json.Unmarshal([]byte(allowedProxyRaw), &t.AllowedProxyProfiles)
+	}
+	if allowedPluginsRaw != "" && allowedPluginsRaw != "[]" {
+		_ = json.Unmarshal([]byte(allowedPluginsRaw), &t.AllowedPlugins)
 	}
 	t.CreatedAt, t.UpdatedAt = fromMS(created), fromMS(updated)
 	t.StartedAt = fromMSPtr(started)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,9 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/egress"
+	"github.com/expiol/pwnterm/internal/orchestrator"
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/update"
 )
 
@@ -384,5 +388,97 @@ func TestUpdateBlockedByEgress(t *testing.T) {
 	t.Setenv("PWNTERM_EGRESS_PROXY", "")
 	if srv.updateBlockedByEgress() {
 		t.Fatal("no proxy and nil gateway should not block update")
+	}
+}
+
+// TestUpdateEndpointRespectsEgressGuard pins that GET /api/v1/update uses the
+// same fail-closed egress guard as the poller and POST /api/v1/update/apply: a
+// pinned environment or a locked/pinned gateway must not cause a direct GitHub
+// dial, and must not surface a stale cached result as an available update.
+func TestUpdateEndpointRespectsEgressGuard(t *testing.T) {
+	clearUpdateEnv(t)
+	var calls int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v9.9.9"})
+	}))
+	defer api.Close()
+	t.Setenv("PWNTERM_UPDATE_CHECK_URL", api.URL)
+
+	srv, _, _ := newRuntimeWSTestServer(t)
+	// Seed a fresh in-memory result: the guard must run before the cache path.
+	srv.updateMu.Lock()
+	srv.updateChecked = time.Now()
+	srv.updateResult = update.Result{CurrentVersion: constants.Version, LatestVersion: "9.9.9", Available: true}
+	srv.updateMu.Unlock()
+
+	t.Setenv("PWNTERM_EGRESS_PROXY", "socks5://127.0.0.1:1080")
+	status := getUpdateStatus(t, srv.URL(), srv.AuthToken())
+	if status.UpdateAvailable || !strings.Contains(status.Error, "blocked") {
+		t.Fatalf("pinned-env update status = %+v, want blocked error without an available update", status)
+	}
+	if status.CurrentVersion != constants.Version {
+		t.Fatalf("blocked status CurrentVersion = %q, want %q", status.CurrentVersion, constants.Version)
+	}
+	if got := atomic.LoadInt32(&calls); got != 0 {
+		t.Fatalf("pinned-env GET /api/v1/update made %d release API calls, want 0", got)
+	}
+
+	// A pinned/locked egress gateway (not just the env marker) blocks too.
+	t.Setenv("PWNTERM_EGRESS_PROXY", "")
+	gw, err := egress.New(context.Background(), egress.Config{
+		Resolver: func(context.Context) (string, platform.ScopePolicy, bool, error) {
+			return "", platform.ScopePolicy{}, false, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("egress.New: %v", err)
+	}
+	defer gw.Close()
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := dead.Addr().String()
+	_ = dead.Close()
+	if _, err := gw.SetUpstream(context.Background(), egress.UpstreamConfig{URL: "http://" + deadAddr}, true); err != nil {
+		// expected: probe failure arms the fail-closed lock
+		_ = err
+	}
+	if !gw.UpstreamStatus().Locked {
+		t.Fatal("test setup: gateway should be locked after a failed upstream probe")
+	}
+
+	// Build the server with the gateway already in its Config: Serve starts the
+	// update poller concurrently, so mutating cfg.Egress afterwards would race.
+	ctx, cancel := context.WithCancel(context.Background())
+	store, err := platform.Open(filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	svc := platform.NewService(store)
+	sched := orchestrator.New(orchestrator.Config{Cwd: t.TempDir(), Platform: svc})
+	locked, err := New(Config{
+		ListenAddr: "127.0.0.1:0",
+		Version:    constants.Version,
+		Platform:   svc,
+		Scheduler:  sched,
+		Egress:     gw,
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	go func() { _ = locked.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		_ = locked.Shutdown(context.Background())
+		_ = store.Close()
+	})
+	status = getUpdateStatus(t, locked.URL(), locked.AuthToken())
+	if status.UpdateAvailable || !strings.Contains(status.Error, "blocked") {
+		t.Fatalf("locked-gateway update status = %+v, want blocked error", status)
+	}
+	if got := atomic.LoadInt32(&calls); got != 0 {
+		t.Fatalf("locked-gateway GET /api/v1/update made %d release API calls, want 0", got)
 	}
 }

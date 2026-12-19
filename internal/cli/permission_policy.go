@@ -96,7 +96,11 @@ func (a *App) toolIsReadOnly(toolName string, input json.RawMessage) bool {
 	}
 	tool, ok := a.toolRegistry.Get(toolName)
 	if !ok || tool == nil {
-		return false
+		// v3.3 read-only plugin MCP tools are exposed dynamically (not in the
+		// static registry); consume the manifest-declared read-only flag so the
+		// default policy treats an authorized plugin tool as read-only. The
+		// plugin precheck still gates authorization before any allow path.
+		return a.pluginMCPToolIsReadOnly(toolName)
 	}
 	return tool.IsReadOnly(input)
 }

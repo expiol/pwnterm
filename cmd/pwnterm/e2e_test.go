@@ -446,7 +446,9 @@ func TestCLIEndToEndToolsCatalogAIAndCustomRecipe(t *testing.T) {
 		t.Fatalf("tools ai did not install adapter: %v", err)
 	}
 
-	// Custom catalog pack with a safe --run recipe, then unavailable-manager failure.
+	// v3.3 plugin core: the legacy <home>/tools/catalog.d/*.json auto-merge is
+	// disabled. A custom pack dropped there must NOT become model-visible,
+	// installable, or able to run its recipe.
 	customDir := filepath.Join(home, "tools", "catalog.d")
 	if err := os.MkdirAll(customDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -473,18 +475,20 @@ func TestCLIEndToEndToolsCatalogAIAndCustomRecipe(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(customDir, "custom.json"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	res = runCLI(t, home, nil, "tools", "show", "custom-adapter")
+	if res.exitCode == 0 || !strings.Contains(res.stdout+res.stderr, "not found") {
+		t.Fatalf("catalog.d custom pack must be ignored by `tools show`: %+v", res)
+	}
 	res = runCLI(t, home, nil, "tools", "install", "custom-adapter", "--run", "--manager", "go", "--yes")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "ran: printf custom") {
-		t.Fatalf("custom recipe install: %+v", res)
+	if res.exitCode == 0 {
+		t.Fatalf("catalog.d custom pack must not be installable: %+v", res)
 	}
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "custom" {
-		t.Fatalf("custom recipe marker: data=%q err=%v", data, err)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("catalog.d custom recipe executed despite auto-merge being disabled: %v", err)
 	}
-	res = runCLI(t, home, nil, "tools", "uninstall", "custom-adapter")
-	if res.exitCode != 0 {
-		t.Fatalf("uninstall custom: %+v", res)
-	}
-	res = runCLI(t, home, nil, "tools", "install", "custom-adapter", "--run", "--manager", "missing-manager", "--yes")
+	// Built-in catalog installs still work through the operator CLI; an
+	// unavailable package manager still fails clearly.
+	res = runCLI(t, home, nil, "tools", "install", "nuclei", "--run", "--manager", "missing-manager", "--yes")
 	if res.exitCode == 0 || !strings.Contains(res.stderr, "missing-manager") {
 		t.Fatalf("unavailable manager should fail: %+v", res)
 	}
@@ -1417,72 +1421,6 @@ func TestCLIEndToEndSkillAutoLoadByTrigger(t *testing.T) {
 	}
 }
 
-func TestCLIEndToEndUpdateNotification(t *testing.T) {
-	var calls int32
-	var latest atomic.Value
-	latest.Store("v9.9.9")
-	releaseURL := "https://example.test/releases/v9.9.9"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&calls, 1)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tag_name": latest.Load().(string),
-			"html_url": releaseURL,
-		})
-	}))
-	defer server.Close()
-
-	home := t.TempDir()
-	env := []string{"PWNTERM_NO_UPDATE_CHECK=", "PWNTERM_UPDATE_CHECK_URL=" + server.URL}
-	res := runCLI(t, home, env, "version")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, constants.Version) {
-		t.Fatalf("version command failed: %+v", res)
-	}
-	if !strings.Contains(res.stderr, "Update available: v9.9.9") || !strings.Contains(res.stderr, releaseURL) {
-		t.Fatalf("update notice missing: %+v", res)
-	}
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("update API calls = %d, want 1", got)
-	}
-	cacheInfo, err := os.Stat(filepath.Join(home, "update-check.json"))
-	if err != nil {
-		t.Fatalf("update cache missing: %v", err)
-	}
-	if cacheInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("update cache mode = %o, want 600", cacheInfo.Mode().Perm())
-	}
-
-	// Every launch checks the API again, even when a fresh cache exists.
-	res = runCLI(t, home, env, "version")
-	if res.exitCode != 0 || !strings.Contains(res.stderr, "Update available: v9.9.9") {
-		t.Fatalf("repeat-startup update notice missing: %+v", res)
-	}
-	if got := atomic.LoadInt32(&calls); got != 2 {
-		t.Fatalf("repeat-startup update API calls = %d, want 2 (fresh check per launch)", got)
-	}
-
-	// Disabled check emits nothing and does not touch the network.
-	disabledHome := t.TempDir()
-	res = runCLI(t, disabledHome, env, "version")
-	if !strings.Contains(res.stderr, "Update available") {
-		t.Fatalf("expected notice before disabled check: %+v", res)
-	}
-	callsBefore := atomic.LoadInt32(&calls)
-	res = runCLI(t, t.TempDir(), []string{"PWNTERM_UPDATE_CHECK_URL=" + server.URL}, "version")
-	if res.exitCode != 0 || strings.Contains(res.stderr, "Update available") {
-		t.Fatalf("default-disabled E2E env should suppress notice: %+v", res)
-	}
-	if got := atomic.LoadInt32(&calls); got != callsBefore {
-		t.Fatalf("disabled check made API call")
-	}
-
-	// Up-to-date release produces no notice.
-	latest.Store("v0.0.1")
-	res = runCLI(t, t.TempDir(), env, "version")
-	if strings.Contains(res.stderr, "Update available") {
-		t.Fatalf("unexpected update notice for older release: %+v", res)
-	}
-}
-
 func TestCLIEndToEndProviderOnboardingInsideCLI(t *testing.T) {
 	home := t.TempDir()
 	// /provider lists the built-in provider catalog inside the session.
@@ -1642,8 +1580,8 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.stdout), &tools); err != nil {
 		t.Fatalf("tools builtin JSON: %v\n%s", err, res.stdout)
 	}
-	if len(tools) != 59 {
-		t.Fatalf("builtin tool count = %d, want 59 (includes run_oracle and search_worker_traces)", len(tools))
+	if len(tools) != 65 {
+		t.Fatalf("builtin tool count = %d, want 65 (includes run_oracle, search_worker_traces and the 6 v3.3 c2_* broker tools)", len(tools))
 	}
 	got := map[string]bool{}
 	for _, tool := range tools {
@@ -1665,13 +1603,18 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		"session_open", "session_send", "session_read", "session_resize", "session_list", "session_close", "session_attach_info",
 		"listener_open", "listener_list", "listener_close",
 		"propose_roe", "manage_criteria", "record_evidence", "sync_recon", "record_graph_edge", "attack_paths", "memory_note",
+		// v3.3 fixed C2 broker tools (registered always; exposed only while the
+		// active task authorizes a c2-adapter plugin, and execute/stop require
+		// live interactive per-call operator approval).
+		"c2_list_sessions", "c2_list_listeners", "c2_list_operations",
+		"c2_task_execute", "c2_task_output", "c2_task_stop",
 	} {
 		if !got[want] {
 			t.Fatalf("builtin tool inventory missing %q", want)
 		}
 	}
 	res = runCLI(t, home, nil, "tools", "builtin")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (59)") || !strings.Contains(res.stdout, "Bash") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (65)") || !strings.Contains(res.stdout, "Bash") {
 		t.Fatalf("tools builtin text: %+v", res)
 	}
 

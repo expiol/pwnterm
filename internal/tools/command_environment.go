@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/storage"
 	"net"
 	"os"
@@ -234,6 +235,14 @@ func commandEnvironment(base []string) []string {
 	if envHook != nil {
 		env = envHook(env)
 	}
+	// v3.3 plugin/operator boundary: mark every agent-spawned Bash/session child
+	// so operator-only CLI paths (`pwnterm plugin ...`, `pwnterm tools
+	// install|uninstall|ai`, `pwnterm __plugin-adapter`) fail closed even when
+	// the command is wrapped in `sh -c`, `$(which pwnterm)` or a scripting
+	// language. Applied AFTER the host env hook so it cannot be stripped by
+	// proxy/env rewriting. The first-party MCP/C2 launcher removes it again for
+	// adapter subprocesses via plugin.AdapterEnvironment.
+	env = replaceEnvironmentValue(env, plugin.AgentSubprocessEnv, "1")
 	return env
 }
 
