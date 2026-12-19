@@ -180,6 +180,12 @@ type Config struct {
 	// SOCKS5 clients. Profile gateways use a random per-gateway token; the
 	// default/global gateway leaves it empty (unchanged behaviour).
 	AuthToken string
+	// BoundTaskID fixes a listener gateway to one engagement task. Every
+	// HTTP/SOCKS5 request accepted by this listener is enforced and attributed
+	// as that task even without per-request credentials. Per-session browser
+	// profile gateways use this because Chrome cannot answer a proxy auth
+	// challenge; task-scoped tokens from ApplyEnvForTask take precedence.
+	BoundTaskID string
 }
 
 // GuardRegistry holds per-host rate-limit slots and WAF circuit state. It is
@@ -242,6 +248,10 @@ type Gateway struct {
 
 	connMu      sync.Mutex
 	activeConns map[*trackedConn]struct{}
+
+	taskTokenMu      sync.RWMutex
+	taskTokens       map[string]string // proxy token -> bound task id
+	taskTokensByTask map[string]string // task id -> proxy token (reuse per task)
 }
 
 // New creates and starts an egress Gateway on a local loopback port.
@@ -308,10 +318,34 @@ func (g *Gateway) ApplyEnv(env []string) []string {
 	if g == nil || g.Addr() == "" {
 		return env
 	}
+	if g.cfg.AuthToken != "" {
+		return g.applyEnv(env, "pwnterm", g.cfg.AuthToken)
+	}
+	return g.applyEnv(env, "", "")
+}
+
+// ApplyEnvForTask injects proxy variables whose credentials bind this listener
+// gateway to taskID. The server maps the issued token back to taskID, so the
+// request is enforced with that task's ScopePolicy/RoE and attributed to it even
+// when another task is active in the UI. Gateways without auth configured (the
+// base global gateway) keep the unauthenticated ApplyEnv behaviour.
+func (g *Gateway) ApplyEnvForTask(env []string, taskID string) []string {
+	if g == nil || g.Addr() == "" {
+		return env
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || g.cfg.AuthToken == "" {
+		return g.ApplyEnv(env)
+	}
+	token := g.IssueTaskToken(taskID)
+	return g.applyEnv(env, taskID, token)
+}
+
+func (g *Gateway) applyEnv(env []string, proxyUser, token string) []string {
 	httpURL := g.HTTPProxyURL()
 	socksURL := g.SOCKS5ProxyURL()
-	if g.cfg.AuthToken != "" {
-		cred := url.UserPassword("pwnterm", g.cfg.AuthToken).String()
+	if token != "" {
+		cred := url.UserPassword(proxyUser, token).String()
 		httpURL = "http://" + cred + "@" + g.Addr()
 		socksURL = "socks5h://" + cred + "@" + g.Addr()
 	}
@@ -794,10 +828,12 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 		return
 	}
 	defer req.Body.Close()
-	if !g.proxyAuthOK(req.Header.Get("Proxy-Authorization")) {
+	credTaskID, authOK := g.proxyAuthIdentity(req.Header.Get("Proxy-Authorization"))
+	if !authOK {
 		_, _ = io.WriteString(clientConn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"pwnterm-proxy-profile\"\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
 	}
+	boundCtx, boundTaskID := g.boundTaskContext(g.ctx, credTaskID)
 
 	if req.Method == http.MethodConnect {
 		hostPort := req.Host
@@ -805,7 +841,7 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 			hostPort += ":443"
 		}
 		scopeTarget := "https://" + hostPort
-		upstream, _, dialErr := g.DialScoped(g.ctx, scopeTarget, hostPort)
+		upstream, _, dialErr := g.DialScoped(boundCtx, scopeTarget, hostPort)
 		if dialErr != nil {
 			status := http.StatusForbidden
 			if errors.Is(dialErr, ErrWAFCircuitOpen) {
@@ -845,14 +881,26 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	req.Header.Del("Proxy-Authorization")
 
 	start := time.Now()
-	_, policy, _, _ := g.resolvePolicy(g.ctx)
-	var taskID string
+	_, policy, _, _ := g.resolvePolicy(boundCtx)
+	dialTaskID := boundTaskID
+	var dialTaskMu sync.Mutex
 
 	tr := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(dialCtx context.Context, _, addr string) (net.Conn, error) {
-			c, tid, derr := g.DialScoped(dialCtx, fullURL, addr)
-			taskID = tid
+			dctx := dialCtx
+			if boundTaskID != "" {
+				// `http.Transport` derives dialCtx from the request context;
+				// re-attach the listener-bound task so RoE/scope resolves for
+				// that task, not the UI-active one.
+				dctx = WithBoundTask(dialCtx, boundTaskID)
+			}
+			c, tid, derr := g.DialScoped(dctx, fullURL, addr)
+			if tid != "" {
+				dialTaskMu.Lock()
+				dialTaskID = tid
+				dialTaskMu.Unlock()
+			}
 			return c, derr
 		},
 	}
@@ -874,7 +922,10 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	if splitErr != nil {
 		hostOnly = hostPort
 	}
-	g.ObserveStatus(taskID, hostOnly, resp.StatusCode, policy)
+	dialTaskMu.Lock()
+	observedTaskID := dialTaskID
+	dialTaskMu.Unlock()
+	g.ObserveStatus(observedTaskID, hostOnly, resp.StatusCode, policy)
 
 	// Forward the response body without truncating it. Small/medium responses
 	// are buffered (up to maxBufferedResponseBytes) so the traffic record is
@@ -882,11 +933,11 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	// unknown-length responses stream through in full while the capture keeps
 	// the bounded prefix and explicit truncation markers.
 	recordTraffic := func(respCapture *captureBuffer, elapsed int64) {
-		if taskID == "" || (g.cfg.TrafficStore == nil && g.cfg.TrafficSink == nil) {
+		if observedTaskID == "" || (g.cfg.TrafficStore == nil && g.cfg.TrafficSink == nil) {
 			return
 		}
 		tr := platform.Traffic{
-			TaskID:          taskID,
+			TaskID:          observedTaskID,
 			Method:          req.Method,
 			URL:             fullURL,
 			Host:            req.URL.Host,
@@ -944,9 +995,11 @@ func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
 	if _, err := io.ReadFull(br, methods); err != nil {
 		return
 	}
-	if g.cfg.AuthToken != "" {
+	var socksTaskID string
+	if g.proxyAuthConfigured() {
 		// Profile gateways require SOCKS5 username/password auth. The password
-		// is the per-gateway random token; the username is ignored.
+		// is the server-issued token mapped back to its bound task; the
+		// username is ignored.
 		offered := false
 		for _, m := range methods {
 			if m == 0x02 {
@@ -980,10 +1033,12 @@ func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
 		if _, err := io.ReadFull(br, passwd); err != nil {
 			return
 		}
-		if !g.socksProxyAuth(string(passwd)) {
+		tid, authenticated := g.socksAuthIdentity(string(passwd))
+		if !authenticated {
 			_, _ = clientConn.Write([]byte{0x01, 0x01})
 			return
 		}
+		socksTaskID = tid
 		if _, err := clientConn.Write([]byte{0x01, 0x00}); err != nil {
 			return
 		}
@@ -1040,7 +1095,8 @@ func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
 	port := strconv.Itoa(int(binary.BigEndian.Uint16(portBuf)))
 	hostPort := net.JoinHostPort(host, port)
 
-	upstream, _, err := g.DialScoped(g.ctx, hostPort, hostPort)
+	socksCtx, _ := g.boundTaskContext(g.ctx, socksTaskID)
+	upstream, _, err := g.DialScoped(socksCtx, hostPort, hostPort)
 	if err != nil {
 		rep := byte(0x05) // connection refused
 		if errors.Is(err, ErrScopeDenied) {

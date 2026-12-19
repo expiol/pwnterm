@@ -247,7 +247,7 @@ func (t *AgentTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	if engTaskID != "" {
 		ctx = WithProxyTaskScope(ctx, engTaskID)
 	}
-	proxyRoute, _, proxyErr := resolveProxyRouteForTool(ctx, constants.ToolAgent, input.ProxyProfile, engTaskID)
+	proxyRoute, _, proxyErr := resolveProxyRouteForTool(ctx, constants.ToolAgent, input.ProxyProfile, engTaskID, resolvedNodeID != "" || resolvedViaID != "")
 	if proxyErr != nil {
 		return &types.ToolResult{
 			Error:     proxyErr,

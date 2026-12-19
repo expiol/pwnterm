@@ -72,6 +72,12 @@ type Config struct {
 	ModelTargets   func() []query.ModelTarget
 	RetryPolicy    func() query.RetryPolicy
 	ExtraTools     func() []types.Tool // e.g. MCP tools
+	// ProxyPrecheck is the host's proxy-profile + sensitive-path permission
+	// gate (the same precheck the interactive canUseTool runs before any
+	// auto-allow/bypass fast path). Autonomous workers must run it too so task
+	// proxy allowlists, the global /proxy lock and ~/.pwnterm read/write blocks
+	// cannot be bypassed by the scheduler-owned canUse callback.
+	ProxyPrecheck func(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error)
 }
 
 type runningTask struct {
@@ -166,6 +172,11 @@ func (s *Scheduler) StartTask(parentCtx context.Context, taskID string) error {
 		parentCtx = context.Background()
 	}
 	runCtx, cancel := context.WithCancel(parentCtx)
+	// Bind the task on the run context: every planner/worker tool call and the
+	// permission precheck derive from it, so profile/default-heuristic egress
+	// (and the CLI resolver) enforce this task's ScopePolicy/RoE even when a
+	// different task (or none) is active in the UI.
+	runCtx = withTaskProxyScope(runCtx, task.ID)
 	rt := &runningTask{
 		taskID: taskID,
 		cancel: cancel,
@@ -427,6 +438,11 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		MaxTurns:     0,
 		SessionID:    sessionID,
 		WorkflowMode: "analysis",
+		// The planner never had a permission callback (allow-all). Wire the
+		// host precheck here too so its Read/Glob/Grep cannot read the PwnTerm
+		// home or bypass proxy-profile policy; all other planner tools keep the
+		// previous allow behaviour.
+		CanUseTool: s.plannerCanUse,
 		TaskContext: query.PromptTaskContext{
 			TaskID: task.ID,
 			Goal:   task.Goal,
@@ -452,6 +468,34 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 	}
 	_, err := engine.RunToCompletion(ctx, userMsg)
 	return err
+}
+
+// plannerCanUse runs the host proxy/sensitive-path precheck for planner tool
+// calls (the planner previously ran with no permission callback); it otherwise
+// allows the read-oriented planner toolset as before.
+func (s *Scheduler) plannerCanUse(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	if decision, err := s.authorizeWorkerTool(callCtx, toolName, input); err != nil || decision != nil {
+		return decision, err
+	}
+	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+}
+
+// withTaskProxyScope attaches taskID as the proxy-profile/egress run scope so
+// listener and direct-dial enforcement use this task's ScopePolicy/RoE rather
+// than the UI-active task.
+func withTaskProxyScope(ctx context.Context, taskID string) context.Context {
+	return tools.WithProxyRunScope(ctx, tools.ProxyRunScope{TaskID: strings.TrimSpace(taskID)})
+}
+
+// authorizeWorkerTool runs the host proxy-profile + sensitive-path precheck
+// before the scheduler's own risk classification. The host injects the same
+// precheck used by canUseTool so autonomous workers cannot bypass task proxy
+// allowlists, the global /proxy kill-switch lock or the ~/.pwnterm guard.
+func (s *Scheduler) authorizeWorkerTool(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	if s.cfg.ProxyPrecheck == nil {
+		return nil, nil
+	}
+	return s.cfg.ProxyPrecheck(callCtx, toolName, input)
 }
 
 func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, task platform.Task, hyp platform.Hypothesis, maxStagnant int) {
@@ -498,6 +542,9 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 	workerTools := s.buildWorkerTools(sessionID, task.ID)
 
 	canUse := func(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+		if decision, err := s.authorizeWorkerTool(callCtx, toolName, input); err != nil || decision != nil {
+			return decision, err
+		}
 		risk, reason := s.classifyToolRisk(hyp, toolName, input)
 		if risk == platform.RiskL3HighImpact && !operatorApproved {
 			cp := map[string]any{

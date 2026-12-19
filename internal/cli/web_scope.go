@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/tools"
 )
 
 // webFetchScopeCheck enforces the active engagement's authorized scope for
@@ -17,13 +18,17 @@ func (a *App) webFetchScopeCheck(ctx context.Context, rawURL string) error {
 	if a == nil || a.platform == nil {
 		return fmt.Errorf("WebFetch requires the engagement workspace and an authorized scope")
 	}
-	a.taskMu.RLock()
-	current := a.task
-	a.taskMu.RUnlock()
-	if current == nil {
+	// Prefer the explicit Agent/sub-agent run task carried on ctx over the
+	// UI-active task, otherwise Agent(task_id="PWN-2") WebFetch calls would be
+	// validated against the wrong task's scope.
+	taskID := strings.TrimSpace(tools.ProxyRunScopeFrom(ctx).TaskID)
+	if taskID == "" {
+		taskID = a.activeTaskID()
+	}
+	if taskID == "" {
 		return fmt.Errorf("WebFetch requires a bound engagement scope; bind a task with configure_engagement or use http_request after binding scope")
 	}
-	task, err := a.platform.Store().GetTask(ctx, current.ID)
+	task, err := a.platform.Store().GetTask(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("WebFetch scope check failed: %w", err)
 	}

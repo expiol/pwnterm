@@ -517,6 +517,7 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 		ModelTargets:   a.ModelTargets,
 		RetryPolicy:    a.EffectiveRetry,
 		ExtraTools:     a.MCPTools,
+		ProxyPrecheck:  a.ProxyPermissionPrecheck,
 	})
 	bridge := notify.NewBridge(notify.Config{
 		Platform:       a.platform,

@@ -182,6 +182,10 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// tmuxShellCommandArgs wraps the pane command with env(1) KEY=VALUE pairs
+// instead of exporting them into the tmux server's global environment. Proxy
+// profile sessions therefore keep their task-bound gateway token scoped to that
+// pane/child process (as with Bash); unrelated tmux sessions do not inherit it.
 func tmuxShellCommandArgs(command string, env []string) []string {
 	shell := platformShell()
 	var shellArgs []string

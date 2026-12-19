@@ -210,6 +210,18 @@ func proxyAllowedSet(task platform.Task) []string {
 	return out
 }
 
+// proxyRouterTaskIDForRoute resolves the task that owns a route when the route
+// itself did not carry one (defensive; ResolveProxyRoute normally sets TaskID).
+func (a *App) proxyRouterTaskIDForRoute(ctx context.Context, route tools.ProxyRoute) string {
+	if tid := strings.TrimSpace(route.TaskID); tid != "" {
+		return tid
+	}
+	if scope := tools.ProxyRunScopeFrom(ctx); scope.TaskID != "" {
+		return strings.TrimSpace(scope.TaskID)
+	}
+	return a.activeTaskID()
+}
+
 // DialProxyRoute routes a native-tool socket through the unified ProfileRouter
 // dial path (same RoE/ScopePolicy/hostGuard/WAF/TrafficStore enforcement for
 // the default route and every profile).
@@ -230,7 +242,11 @@ func (a *App) ProxyRouteEnv(ctx context.Context, route tools.ProxyRoute, env []s
 		}
 		return nil, fmt.Errorf("proxy routing is not initialized")
 	}
-	return a.proxyRouter.ApplyProfileEnv(ctx, route.ProfileID, env)
+	taskID := strings.TrimSpace(route.TaskID)
+	if taskID == "" {
+		taskID = a.proxyRouterTaskIDForRoute(ctx, route)
+	}
+	return a.proxyRouter.ApplyProfileEnv(ctx, route.ProfileID, taskID, env)
 }
 
 // BrowserProxyRoute returns the proxy URL for a browser launch. A named
@@ -243,7 +259,11 @@ func (a *App) BrowserProxyRoute(ctx context.Context, route tools.ProxyRoute) (st
 	if a == nil || a.proxyRouter == nil {
 		return "", nil, fmt.Errorf("proxy routing is not initialized")
 	}
-	gw, err := a.proxyRouter.NewBrowserSessionGateway(ctx, route.ProfileID)
+	taskID := strings.TrimSpace(route.TaskID)
+	if taskID == "" {
+		taskID = a.proxyRouterTaskIDForRoute(ctx, route)
+	}
+	gw, err := a.proxyRouter.NewBrowserSessionGateway(ctx, route.ProfileID, taskID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -330,6 +350,16 @@ func (a *App) proxyPermissionPrecheck(ctx context.Context, toolName string, inpu
 		}
 	}
 	requested, _, _ := tools.ExtractProxyProfileArg(input)
+	scope := tools.ProxyRunScopeFrom(ctx)
+	// Fleet node/via executions do not use the local task-default profile. Only
+	// an explicit proxy_profile (or Agent run inheritance) conflicts with
+	// node/via — those are handled by ValidateProxyProfileArg / the tool Call.
+	// Skipping the local route resolution here keeps node/via tasks working
+	// when the task has a default profile.
+	node, via := tools.ExtractNodeViaArg(input)
+	if requested == "" && scope.InheritedProfile == "" && (node != "" || via != "" || scope.RemotePinned) {
+		return nil, nil
+	}
 	route, err := a.ResolveProxyRoute(ctx, tools.ProxyRouteRequest{
 		ToolName:  toolName,
 		Requested: requested,
@@ -345,18 +375,44 @@ func (a *App) proxyPermissionPrecheck(ctx context.Context, toolName string, inpu
 	return nil, nil
 }
 
-// pwntermHomeReadBlock blocks agent Read/Glob/Grep access to the entire
-// PwnTerm home directory (~/.pwnterm, or PWNTERM_HOME), not just config.json:
-// it holds operator proxy profile definitions (${ENV} references), provider
-// credentials and other operator state. This is a hard block independent of
-// the taint guard so a fresh session cannot read proxy configuration.
+// ProxyPermissionPrecheck is the exported host precheck used by external
+// orchestrator/scheduler wiring (daemon/hub autopilot) so autonomous worker
+// canUse callbacks cannot bypass proxy-profile allowlists, the global /proxy
+// lock or the ~/.pwnterm guard.
+func (a *App) ProxyPermissionPrecheck(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	return a.proxyPermissionPrecheck(ctx, toolName, input)
+}
+
+// pwntermHomeReadBlock hard-blocks agent access to the entire PwnTerm home
+// directory (~/.pwnterm, or PWNTERM_HOME), not just config.json: it holds
+// operator proxy profile definitions (${ENV} references), provider credentials
+// and other operator state. The block is independent of the taint guard (a
+// fresh, untainted session cannot read or write these files through Read/
+// Glob/Grep/Write/Edit/MultiEdit or via Bash/session commands). Touching the
+// directory through shell commands is blocked as well because Bash is
+// auto-allowed in default mode once its safety classifier passes.
 func (a *App) pwntermHomeReadBlock(toolName string, input json.RawMessage) error {
+	var pathFields, commandFields []string
 	switch toolName {
-	case constants.ToolFileRead, constants.ToolGlob, constants.ToolGrep:
+	case constants.ToolFileRead:
+		pathFields = []string{"target_file"}
+	case constants.ToolFileWrite, constants.ToolFileEdit, "MultiEdit":
+		pathFields = []string{"file_path"}
+	case constants.ToolGlob:
+		pathFields = []string{"target_directory", "pattern"}
+	case constants.ToolGrep:
+		pathFields = []string{"path", "glob", "pattern"}
+	case constants.ToolBash:
+		commandFields = []string{"command"}
+	case "session_open":
+		pathFields = []string{"cwd"}
+		commandFields = []string{"command"}
+	case "session_send", "session_exec":
+		commandFields = []string{"input", "command"}
 	default:
 		return nil
 	}
-	var fields map[string]any
+	var fields map[string]json.RawMessage
 	if len(input) == 0 || json.Unmarshal(input, &fields) != nil {
 		return nil
 	}
@@ -364,16 +420,68 @@ func (a *App) pwntermHomeReadBlock(toolName string, input json.RawMessage) error
 	if a != nil && a.config != nil {
 		cwd = a.config.Cwd
 	}
-	for _, raw := range fields {
-		value, ok := raw.(string)
-		if !ok || strings.TrimSpace(value) == "" {
+	// Path fields are resolved as filesystem paths (relative to the tool cwd,
+	// with symlink resolution); command/input strings are matched textually
+	// against the home path / env var / `.pwnterm` component. A literal command
+	// like "printf ok" must NOT be treated as a relative path even when the
+	// process cwd happens to be under PWNTERM_HOME (e.g. tests or operator cwd).
+	blocked := false
+	for _, name := range pathFields {
+		raw, ok := fields[name]
+		if !ok {
 			continue
 		}
-		if pwntermSensitivePath(value, cwd) {
-			return fmt.Errorf("access to the PwnTerm home directory (~/.pwnterm) is blocked for %s: operator proxy profiles/credentials and local config live there; ask the operator for the needed setting instead", toolName)
+		var value string
+		if json.Unmarshal(raw, &value) == nil && value != "" && pwntermSensitivePath(value, cwd) {
+			blocked = true
+			break
 		}
 	}
+	if !blocked {
+		for _, name := range commandFields {
+			raw, ok := fields[name]
+			if !ok {
+				continue
+			}
+			var value string
+			if json.Unmarshal(raw, &value) == nil && value != "" && pwntermCommandTouchesHome(value) {
+				blocked = true
+				break
+			}
+		}
+	}
+	if blocked {
+		return fmt.Errorf("access to the PwnTerm home directory (~/.pwnterm) is blocked for %s: operator proxy profiles/credentials and local config live there; ask the operator for the needed setting instead", toolName)
+	}
 	return nil
+}
+
+// pwntermCommandTouchesHome reports whether a shell/session command string
+// references the PwnTerm home directory or its environment variable. It is
+// deliberately conservative: `.pwnterm`, `PWNTERM_HOME` and the resolved home
+// path (including the macOS /private symlink form) are treated as sensitive.
+func pwntermCommandTouchesHome(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, ".pwnterm") || strings.Contains(lower, "pwnterm_home") {
+		return true
+	}
+	layoutHome := filepath.Clean(storage.Current().Home)
+	if layoutHome == "" || layoutHome == "." {
+		return false
+	}
+	homes := []string{strings.ToLower(layoutHome)}
+	if resolved, err := filepath.EvalSymlinks(layoutHome); err == nil && resolved != "" && resolved != layoutHome {
+		homes = append(homes, strings.ToLower(filepath.Clean(resolved)))
+	}
+	for _, homeDir := range homes {
+		if homeDir != "" && strings.Contains(lower, homeDir) {
+			return true
+		}
+	}
+	return false
 }
 
 // pwntermSensitivePath reports whether raw resolves under the PwnTerm home
@@ -666,8 +774,15 @@ func (a *App) proxyProfilesText() string {
 			}
 		}
 	}
-	if a.task != nil {
-		b.WriteString(a.proxyTaskSummary(*a.task))
+	a.taskMu.RLock()
+	curTask := a.task
+	var curTaskCopy platform.Task
+	if curTask != nil {
+		curTaskCopy = *curTask
+	}
+	a.taskMu.RUnlock()
+	if curTask != nil {
+		b.WriteString(a.proxyTaskSummary(curTaskCopy))
 	} else {
 		b.WriteString("Task proxy binding: no task bound (single overrides are denied until a task is bound).\n")
 	}

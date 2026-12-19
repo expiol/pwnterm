@@ -149,7 +149,7 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	if taskID != "" {
 		ctx = WithProxyTaskScope(ctx, taskID)
 	}
-	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, constants.ToolBash, input.ProxyProfile, taskID)
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, constants.ToolBash, input.ProxyProfile, taskID, targetNode != "" || targetVia != "")
 	if proxyErr != nil {
 		return &types.ToolResult{Error: proxyErr, ToolUseID: toolUseID}, nil
 	}

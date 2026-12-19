@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -388,7 +389,7 @@ func TestProfileRouterEnvHasPerGatewayTokenAndGatewayRequiresIt(t *testing.T) {
 	}
 	t.Cleanup(router.Close)
 
-	env, err := router.ApplyProfileEnv(context.Background(), "profile-b", []string{"KEEP=1"})
+	env, err := router.ApplyProfileEnv(context.Background(), "profile-b", "tsk_profile_test", []string{"KEEP=1"})
 	if err != nil {
 		t.Fatalf("ApplyProfileEnv: %v", err)
 	}
@@ -398,12 +399,18 @@ func TestProfileRouterEnvHasPerGatewayTokenAndGatewayRequiresIt(t *testing.T) {
 			proxyVal = strings.TrimPrefix(entry, "HTTP_PROXY=")
 		}
 	}
-	if !strings.HasPrefix(proxyVal, "http://pwnterm:") {
-		t.Fatalf("profile HTTP_PROXY missing auth token: %q", proxyVal)
-	}
 	authURL, err := url.Parse(proxyVal)
 	if err != nil {
 		t.Fatalf("parse profile proxy env: %v", err)
+	}
+	if authURL.User == nil {
+		t.Fatalf("profile HTTP_PROXY missing task-bound auth token: %q", proxyVal)
+	}
+	if user := authURL.User.Username(); user != "tsk_profile_test" {
+		t.Fatalf("profile HTTP_PROXY username = %q, want bound task id", user)
+	}
+	if pass, _ := authURL.User.Password(); pass == "" {
+		t.Fatalf("profile HTTP_PROXY missing auth token password: %q", proxyVal)
 	}
 	plainURL := *authURL
 	plainURL.User = nil
@@ -539,4 +546,163 @@ func portOfHostPort(t *testing.T, hostPort string) string {
 		t.Fatalf("split %q: %v", hostPort, err)
 	}
 	return port
+}
+
+func TestProfileRouterBrowserGatewayClosedWhenProbeFails(t *testing.T) {
+	base := newTestBaseGateway(t, platform.ScopePolicy{Include: []string{"target.test"}, AllowPrivateIPs: true}, nil)
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen dead: %v", err)
+	}
+	deadAddr := dead.Addr().String()
+	_ = dead.Close()
+
+	router, err := NewProfileRouter(context.Background(), base, []ProfileDefinition{
+		{ID: "profile-b", URL: "http://" + deadAddr},
+	})
+	if err != nil {
+		t.Fatalf("NewProfileRouter: %v", err)
+	}
+	t.Cleanup(router.Close)
+
+	gw, gerr := router.NewBrowserSessionGateway(context.Background(), "profile-b", "tsk_browser_task")
+	if gerr == nil || gw != nil {
+		t.Fatalf("unreachable browser profile gateway should fail: gw=%v err=%v", gw, gerr)
+	}
+	// The old implementation registered the failed (still-listening) gateway in
+	// r.extra and never closed it, leaking a loopback port per failed open.
+	router.mu.Lock()
+	extras := len(router.extra)
+	router.mu.Unlock()
+	if extras != 0 {
+		t.Fatalf("failed browser gateway leaked into router.extra: %d entries", extras)
+	}
+	// Repeated failed opens must not accumulate listener accept-loop goroutines.
+	before := runtime.NumGoroutine()
+	for i := 0; i < 8; i++ {
+		if _, gerr := router.NewBrowserSessionGateway(context.Background(), "profile-b", "tsk_browser_task"); gerr == nil {
+			t.Fatal("unreachable browser profile gateway unexpectedly succeeded")
+		}
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for runtime.NumGoroutine() > before+5 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > before+5 {
+		t.Fatalf("failed browser gateway opens leaked goroutines: before=%d after=%d", before, after)
+	}
+}
+
+func TestProfileGatewayProbeDoesNotHoldRouterLock(t *testing.T) {
+	policy := platform.ScopePolicy{Include: []string{"target.test"}, AllowPrivateIPs: true}
+	base, err := New(context.Background(), Config{
+		Resolver: func(context.Context) (string, platform.ScopePolicy, bool, error) {
+			return "tsk_lock_test", policy, true, nil
+		},
+		DialTimeout: 300 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("new base gateway: %v", err)
+	}
+	t.Cleanup(func() { _ = base.Close() })
+
+	// A TCP listener that accepts but never answers the SOCKS5 greeting: the
+	// profile's first-use probe blocks until the 300ms dial timeout.
+	slowLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen slow: %v", err)
+	}
+	t.Cleanup(func() { _ = slowLn.Close() })
+	go func() {
+		for {
+			c, aerr := slowLn.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				time.Sleep(time.Second)
+			}(c)
+		}
+	}()
+
+	router, err := NewProfileRouter(context.Background(), base, []ProfileDefinition{
+		{ID: "slow-socks", URL: "socks5://" + slowLn.Addr().String()},
+	})
+	if err != nil {
+		t.Fatalf("NewProfileRouter: %v", err)
+	}
+	t.Cleanup(router.Close)
+
+	done := make(chan error, 1)
+	go func() {
+		_, derr := router.DialScoped(context.Background(), "slow-socks", "http://target.test/", "target.test:80")
+		done <- derr
+	}()
+	// Give the creator a moment to enter the probe.
+	time.Sleep(30 * time.Millisecond)
+	start := time.Now()
+	_ = router.Statuses()
+	elapsed := time.Since(start)
+	if elapsed > 150*time.Millisecond {
+		t.Fatalf("Statuses blocked %s on an in-flight profile probe (probe must not hold the router lock)", elapsed)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow profile dial did not finish")
+	}
+}
+
+func TestProfileRouterReconnectReconnectsBrowserSessionGateways(t *testing.T) {
+	_, targetAddr, _ := startProfileTestTarget(t)
+	proxyB := startMockConnectProxy(t, targetAddr)
+	base := newTestBaseGateway(t, platform.ScopePolicy{Include: []string{"target.test"}, AllowPrivateIPs: true}, nil)
+	router, err := NewProfileRouter(context.Background(), base, []ProfileDefinition{
+		{ID: "profile-b", URL: "http://" + proxyB.addr()},
+	})
+	if err != nil {
+		t.Fatalf("NewProfileRouter: %v", err)
+	}
+	t.Cleanup(router.Close)
+
+	gw, gerr := router.NewBrowserSessionGateway(context.Background(), "profile-b", "tsk_browser_task")
+	if gerr != nil {
+		t.Fatalf("NewBrowserSessionGateway: %v", gerr)
+	}
+	if gw.UpstreamStatus().Locked {
+		t.Fatal("fresh browser gateway should not be locked")
+	}
+	// Simulate the per-session gateway's watchdog tripping on a transient
+	// upstream failure.
+	gw.tripKillSwitch("simulated browser upstream disconnect")
+	if !gw.UpstreamStatus().Locked {
+		t.Fatal("browser gateway should be locked after simulated disconnect")
+	}
+	// The shared profile gateway was never started; ReconnectProfile must still
+	// reconnect the per-session browser gateway(s) bound to this profile.
+	if _, rerr := router.ReconnectProfile(context.Background(), "profile-b"); rerr != nil {
+		t.Fatalf("ReconnectProfile: %v", rerr)
+	}
+	if gw.UpstreamStatus().Locked {
+		t.Fatal("ReconnectProfile did not reconnect the locked per-session browser gateway")
+	}
+}
+
+func TestParseUpstreamRedactedURLStripsPathQueryAndPassword(t *testing.T) {
+	up, err := parseUpstreamConfig(UpstreamConfig{URL: "http://user:s3cr3t@127.0.0.1:8080/secret-path?token=qs3cr3t#frag"})
+	if err != nil {
+		t.Fatalf("parseUpstreamConfig: %v", err)
+	}
+	if up.rawURL != "http://user:s3cr3t@127.0.0.1:8080/secret-path?token=qs3cr3t#frag" {
+		t.Fatalf("rawURL must be preserved for dialing, got %q", up.rawURL)
+	}
+	for _, leak := range []string{"s3cr3t", "qs3cr3t", "secret-path", "token=", "frag"} {
+		if strings.Contains(up.redactedURL, leak) {
+			t.Fatalf("redactedURL leaked %q: %q", leak, up.redactedURL)
+		}
+	}
+	if up.redactedURL != "http://user@127.0.0.1:8080" {
+		t.Fatalf("redactedURL = %q, want scheme://user@host:port only", up.redactedURL)
+	}
 }

@@ -122,6 +122,13 @@ func parseUpstreamConfig(cfg UpstreamConfig) (*parsedUpstream, error) {
 	}
 
 	redacted := *u
+	// Never echo URL paths/queries/fragments in status, errors or lock reasons:
+	// some proxies embed tokens there. Only scheme://[user@]host:port is shown.
+	redacted.Path = ""
+	redacted.RawPath = ""
+	redacted.RawQuery = ""
+	redacted.ForceQuery = false
+	redacted.Fragment = ""
 	if u.User != nil {
 		if user != "" {
 			redacted.User = url.User(user)

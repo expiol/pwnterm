@@ -301,34 +301,48 @@ func (a *App) initEgressGateway() error {
 	// call context (HTTP tools, Agent runs with task_id) before falling back to
 	// the active UI task. This fixes explicit-task sub-agent calls using the
 	// wrong task's RoE/ScopePolicy during direct gateway dials.
-	currentTaskForEgress := func(ctx context.Context) *platform.Task {
-		if scope := tools.ProxyRunScopeFrom(ctx); strings.TrimSpace(scope.TaskID) != "" {
-			taskID := strings.TrimSpace(scope.TaskID)
+	currentTaskForEgress := func(ctx context.Context) (*platform.Task, error) {
+		// A listener-bound task (per-task proxy credential or per-session
+		// browser gateway) is authoritative; direct tool dials carry the run
+		// task via ProxyRunScope. Only when neither is present do we fall back
+		// to the UI-active task (legacy behaviour).
+		taskID := strings.TrimSpace(egress.BoundTaskFromContext(ctx))
+		if taskID == "" {
+			taskID = strings.TrimSpace(tools.ProxyRunScopeFrom(ctx).TaskID)
+		}
+		if taskID != "" {
 			if trafficStore != nil {
 				if fresh, gerr := trafficStore.GetTask(ctx, taskID); gerr == nil {
-					return &fresh
+					return &fresh, nil
 				}
 			}
 			a.taskMu.RLock()
-			defer a.taskMu.RUnlock()
 			if a.task != nil && (a.task.ID == taskID || strings.EqualFold(a.task.IssueKey, taskID)) {
 				cp := *a.task
-				return &cp
+				a.taskMu.RUnlock()
+				return &cp, nil
 			}
-			return nil
+			a.taskMu.RUnlock()
+			// Fail closed: an explicitly bound task that cannot be loaded must
+			// never degrade to "no task" (which would skip scope/RoE checks and
+			// turn a profile listener into an open proxy).
+			return nil, fmt.Errorf("egress task %q is not available; refusing to bypass scope/RoE enforcement", taskID)
 		}
 		a.taskMu.RLock()
 		defer a.taskMu.RUnlock()
 		if a.task == nil {
-			return nil
+			return nil, nil
 		}
 		cp := *a.task
-		return &cp
+		return &cp, nil
 	}
 	gw, err := egress.New(a.ctx, egress.Config{
 		TrafficStore: trafficStore,
 		Resolver: func(ctx context.Context) (string, platform.ScopePolicy, bool, error) {
-			current := currentTaskForEgress(ctx)
+			current, cerr := currentTaskForEgress(ctx)
+			if cerr != nil {
+				return "", platform.ScopePolicy{}, false, cerr
+			}
 			if current == nil {
 				return "", platform.ScopePolicy{}, false, nil
 			}
@@ -340,7 +354,10 @@ func (a *App) initEgressGateway() error {
 			return current.ID, current.ScopePolicy, true, nil
 		},
 		RoEResolver: func(ctx context.Context) (string, *platform.RoEVersion, bool, error) {
-			current := currentTaskForEgress(ctx)
+			current, cerr := currentTaskForEgress(ctx)
+			if cerr != nil {
+				return "", nil, false, cerr
+			}
 			if current == nil || trafficStore == nil {
 				return "", nil, false, nil
 			}

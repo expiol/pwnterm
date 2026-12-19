@@ -74,11 +74,14 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	// permits it; the host resolver enforces that and cannot be widened by the
 	// child. Model API calls are not routed by run-level profiles.
 	runCtx := ctx
-	runScope := tools.ProxyRunScope{InheritedProfile: strings.TrimSpace(req.ProxyProfile)}
+	runScope := tools.ProxyRunScope{
+		InheritedProfile: strings.TrimSpace(req.ProxyProfile),
+		RemotePinned:     strings.TrimSpace(req.Node) != "" || strings.TrimSpace(req.Via) != "",
+	}
 	if currentTask != nil {
 		runScope.TaskID = currentTask.ID
 	}
-	if runScope.InheritedProfile != "" || runScope.TaskID != "" {
+	if runScope.InheritedProfile != "" || runScope.TaskID != "" || runScope.RemotePinned {
 		runCtx = tools.WithProxyRunScope(ctx, runScope)
 	}
 

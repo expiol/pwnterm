@@ -117,7 +117,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		timeout = 20 * time.Second
 	}
 	targetNode, targetVia := effectiveNodeAndVia(input.Node, input.Via, t.set.pinnedNode, t.set.pinnedVia)
-	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolHTTPRequest, input.ProxyProfile, taskID)
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolHTTPRequest, input.ProxyProfile, taskID, targetNode != "" || targetVia != "")
 	if proxyErr != nil {
 		return nil, proxyErr
 	}

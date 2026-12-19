@@ -106,6 +106,12 @@ func currentProxyRouteResolver() ProxyRouteResolver {
 type ProxyRunScope struct {
 	TaskID           string
 	InheritedProfile string
+	// RemotePinned is true when this run is pinned to a Fleet node or relay
+	// (via): local task-default proxy profiles must not be applied to its tool
+	// calls (they execute on the remote node/relay instead). Explicit
+	// proxy_profile / Agent run inheritance still conflict with node/via and are
+	// rejected by the tools.
+	RemotePinned bool
 }
 
 type proxyRunScopeKey struct{}
@@ -215,18 +221,27 @@ func ValidateProxyProfileArg(toolName string, input json.RawMessage) error {
 // ok=false for the default route and an explicit error for an override
 // request, so a caller can fall back to the legacy dial path without silently
 // ignoring a profile.
-func resolveProxyRouteForTool(ctx context.Context, toolName, requested, taskID string) (route ProxyRoute, ok bool, err error) {
+func resolveProxyRouteForTool(ctx context.Context, toolName, requested, taskID string, remote bool) (route ProxyRoute, ok bool, err error) {
 	r := currentProxyRouteResolver()
 	requested = strings.TrimSpace(requested)
+	scope := ProxyRunScopeFrom(ctx)
+	if strings.TrimSpace(taskID) == "" {
+		taskID = scope.TaskID
+	}
+	if remote && requested == "" && strings.TrimSpace(scope.InheritedProfile) == "" {
+		// Fleet node/via execution (or a node-pinned run): the local
+		// task-default profile must NOT be applied — the call runs on the
+		// remote node/relay. Only an explicit override (or Agent run
+		// inheritance) conflicts with node/via and the caller reports that as
+		// an explicit error. Return the default route with ok=false so tools
+		// keep their legacy node/via dial paths and do not error out.
+		return ProxyRoute{Source: "global", TaskID: taskID}, false, nil
+	}
 	if r == nil {
 		if requested != "" {
 			return ProxyRoute{}, false, fmt.Errorf("proxy_profile %q requested, but proxy profiles are not configured in this host", requested)
 		}
 		return ProxyRoute{}, false, nil
-	}
-	scope := ProxyRunScopeFrom(ctx)
-	if strings.TrimSpace(taskID) == "" {
-		taskID = scope.TaskID
 	}
 	route, err = r.ResolveProxyRoute(ctx, ProxyRouteRequest{
 		ToolName:  toolName,

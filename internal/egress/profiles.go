@@ -3,8 +3,6 @@ package egress
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -71,7 +69,10 @@ type profileEntry struct {
 	remoteDNS bool
 	configErr error
 	gw        *Gateway
-	lastUsed  time.Time
+	// creating is non-nil while the shared gateway probe/creation is in flight;
+	// waiters block on it instead of doing network I/O under r.mu.
+	creating chan struct{}
+	lastUsed time.Time
 }
 
 // ProfileRouter owns the per-profile egress gateways and provides the single
@@ -88,7 +89,7 @@ type ProfileRouter struct {
 	mu             sync.Mutex
 	defs           map[string]*profileEntry
 	order          []string
-	extra          map[*Gateway]struct{}
+	extra          map[*Gateway]string // per-session browser gateway -> profile id
 	secretEnvNames []string
 }
 
@@ -107,7 +108,7 @@ func NewProfileRouter(ctx context.Context, base *Gateway, defs []ProfileDefiniti
 		ctx:   ctx,
 		base:  base,
 		defs:  make(map[string]*profileEntry, len(defs)),
-		extra: make(map[*Gateway]struct{}),
+		extra: make(map[*Gateway]string),
 	}
 	refsSeen := map[string]bool{}
 	for _, def := range defs {
@@ -243,8 +244,9 @@ func (r *ProfileRouter) globalLock() error {
 // newProfileGateway creates a dedicated gateway for one profile definition.
 // authToken may be empty only for the short-lived per-browser-session gateway
 // (Chrome cannot supply proxy credentials); HTTP/Bash routes always use a
-// random token.
-func (r *ProfileRouter) newProfileGateway(e *profileEntry, authToken string) (*Gateway, error) {
+// random token. fixedTaskID, when non-empty, pins every listener request to
+// that task (per-session browser gateways).
+func (r *ProfileRouter) newProfileGateway(e *profileEntry, authToken, fixedTaskID string) (*Gateway, error) {
 	bc := r.base.cfg
 	cfg := Config{
 		Resolver:             bc.Resolver,
@@ -262,6 +264,7 @@ func (r *ProfileRouter) newProfileGateway(e *profileEntry, authToken string) (*G
 		GlobalLock:           r.globalLock,
 		SharedGuards:         r.base.guards,
 		AuthToken:            authToken,
+		BoundTaskID:          fixedTaskID,
 	}
 	gw, err := New(r.ctx, cfg)
 	if err != nil {
@@ -270,7 +273,6 @@ func (r *ProfileRouter) newProfileGateway(e *profileEntry, authToken string) (*G
 	if _, serr := gw.SetUpstream(r.ctx, UpstreamConfig{URL: e.resolved}, true); serr != nil {
 		// lockOnFail=true above already pinned the upstream and armed this
 		// profile's own fail-closed lock; there is no direct fallback.
-		_ = gw
 		return gw, fmt.Errorf("%w: proxy profile %q is unreachable (fail-closed): %s", ErrProfileOverrideDenied, e.def.ID, sanitizeProfileReason(gw.UpstreamStatus().LockReason))
 	}
 	return gw, nil
@@ -282,6 +284,46 @@ func randomProxyToken() string {
 		return hex.EncodeToString([]byte(time.Now().Format(time.RFC3339Nano)))
 	}
 	return hex.EncodeToString(buf)
+}
+
+// ensureSharedGateway returns the profile's shared gateway, creating and
+// probing it on first use. The network probe runs WITHOUT r.mu held: a single
+// creator is elected via e.creating and concurrent callers wait on that
+// channel. If the probe fails the (locked) gateway is retained so status keeps
+// reporting LOCKED and a later reconnect can unlock it; there is no fallback.
+func (r *ProfileRouter) ensureSharedGateway(e *profileEntry) (*Gateway, error) {
+	for {
+		r.mu.Lock()
+		if e.gw != nil {
+			gw := e.gw
+			e.lastUsed = time.Now()
+			r.mu.Unlock()
+			return gw, nil
+		}
+		if e.creating != nil {
+			ch := e.creating
+			r.mu.Unlock()
+			<-ch
+			continue
+		}
+		e.creating = make(chan struct{})
+		r.mu.Unlock()
+
+		gw, gerr := r.newProfileGateway(e, randomProxyToken(), "")
+
+		r.mu.Lock()
+		if gw != nil {
+			e.gw = gw
+		}
+		e.lastUsed = time.Now()
+		close(e.creating)
+		e.creating = nil
+		r.mu.Unlock()
+		if gerr != nil {
+			return gw, gerr
+		}
+		return gw, nil
+	}
 }
 
 // profileGateway returns the shared gateway for id, creating and probing it on
@@ -301,21 +343,12 @@ func (r *ProfileRouter) profileGateway(id string) (*Gateway, error) {
 		r.mu.Unlock()
 		return nil, fmt.Errorf("%w: %w", ErrProfileOverrideDenied, e.configErr)
 	}
-	if e.gw == nil {
-		gw, gerr := r.newProfileGateway(e, randomProxyToken())
-		if gw != nil {
-			e.gw = gw
-		}
-		e.lastUsed = time.Now()
-		r.mu.Unlock()
-		if gerr != nil {
-			return e.gw, gerr
-		}
-		return gw, nil
-	}
-	e.lastUsed = time.Now()
-	gw := e.gw
 	r.mu.Unlock()
+
+	gw, err := r.ensureSharedGateway(e)
+	if err != nil {
+		return nil, err
+	}
 	if st := gw.UpstreamStatus(); st.Locked {
 		return nil, fmt.Errorf("%w: proxy profile %q is locked after an upstream failure (%s); operator can run `/proxy profile reconnect %s`", ErrProfileOverrideDenied, id, sanitizeProfileReason(st.LockReason), id)
 	}
@@ -347,9 +380,12 @@ func (r *ProfileRouter) DialScoped(ctx context.Context, profileID, targetForScop
 }
 
 // ApplyProfileEnv returns env with all proxy variables pointed at the profile
-// gateway (including its per-gateway random proxy token). profileID "" returns
-// env unchanged (the default command env hook already applied the base gateway).
-func (r *ProfileRouter) ApplyProfileEnv(ctx context.Context, profileID string, env []string) ([]string, error) {
+// gateway, bound to taskID through a server-issued proxy token. Listener
+// requests authenticated with that token are enforced with taskID's
+// ScopePolicy/RoE and attributed to taskID (not the UI-active task). profileID
+// "" returns env unchanged (the default command env hook already applied the
+// base gateway). A profile route always requires a bound task.
+func (r *ProfileRouter) ApplyProfileEnv(ctx context.Context, profileID, taskID string, env []string) ([]string, error) {
 	profileID = strings.TrimSpace(profileID)
 	if profileID == "" {
 		return env, nil
@@ -358,7 +394,11 @@ func (r *ProfileRouter) ApplyProfileEnv(ctx context.Context, profileID string, e
 	if err != nil {
 		return nil, err
 	}
-	return gw.ApplyEnv(env), nil
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, fmt.Errorf("%w: proxy profile %q listener env requires a bound task id", ErrProfileOverrideDenied, profileID)
+	}
+	return gw.ApplyEnvForTask(env, taskID), nil
 }
 
 // ProfileProxyURL returns the loopback HTTP proxy URL for a profile (no
@@ -373,14 +413,20 @@ func (r *ProfileRouter) ProfileProxyURL(ctx context.Context, profileID string) (
 }
 
 // NewBrowserSessionGateway creates a short-lived per-session gateway for a
-// named profile for Chrome (which cannot send Proxy-Authorization). The caller
-// must close the returned gateway when the browser session closes. It shares
-// the hostGuard/WAF state and global-lock gate with all other routes and has
-// its own independent upstream fail-closed lock.
-func (r *ProfileRouter) NewBrowserSessionGateway(ctx context.Context, profileID string) (*Gateway, error) {
+// named profile for Chrome (which cannot send Proxy-Authorization). fixedTaskID
+// binds every listener request from this gateway to that task so ScopePolicy/
+// RoE and traffic attribution are correct even when another task is UI-active or
+// no UI task is bound. The caller must close the returned gateway when the
+// browser session closes. On probe failure the listener is closed immediately
+// (no leaked port) and the error is returned; there is no fallback.
+func (r *ProfileRouter) NewBrowserSessionGateway(ctx context.Context, profileID, fixedTaskID string) (*Gateway, error) {
 	profileID = strings.TrimSpace(profileID)
 	if r == nil {
 		return nil, fmt.Errorf("%w: proxy profiles are not initialized", ErrProfileOverrideDenied)
+	}
+	fixedTaskID = strings.TrimSpace(fixedTaskID)
+	if fixedTaskID == "" {
+		return nil, fmt.Errorf("%w: browser proxy profile %q requires a bound task id", ErrProfileOverrideDenied, profileID)
 	}
 	r.mu.Lock()
 	e, ok := r.defs[profileID]
@@ -393,20 +439,25 @@ func (r *ProfileRouter) NewBrowserSessionGateway(ctx context.Context, profileID 
 		return nil, fmt.Errorf("%w: %w", ErrProfileOverrideDenied, e.configErr)
 	}
 	r.mu.Unlock()
-	gw, gerr := r.newProfileGateway(e, "")
-	if gw != nil {
-		r.mu.Lock()
-		r.extra[gw] = struct{}{}
-		r.mu.Unlock()
-	}
+
+	gw, gerr := r.newProfileGateway(e, "", fixedTaskID)
 	if gerr != nil {
 		if gw != nil {
-			if st := gw.UpstreamStatus(); st.Locked {
-				return nil, fmt.Errorf("%w: proxy profile %q is unreachable (fail-closed): %s", ErrProfileOverrideDenied, profileID, sanitizeProfileReason(st.LockReason))
+			locked := gw.UpstreamStatus().Locked
+			lockReason := sanitizeProfileReason(gw.UpstreamStatus().LockReason)
+			// Probe failed after the listener was already started: close it now
+			// so every failed browser open does not leak a loopback port and
+			// accept/serve goroutines.
+			_ = gw.Close()
+			if locked {
+				return nil, fmt.Errorf("%w: proxy profile %q is unreachable (fail-closed): %s", ErrProfileOverrideDenied, profileID, lockReason)
 			}
 		}
 		return nil, gerr
 	}
+	r.mu.Lock()
+	r.extra[gw] = profileID
+	r.mu.Unlock()
 	return gw, nil
 }
 
@@ -423,8 +474,10 @@ func (r *ProfileRouter) CloseBrowserSessionGateway(gw *Gateway) {
 }
 
 // ReconnectProfile re-probes the profile upstream and unlocks its independent
-// fail-closed circuit when connectivity is restored. It does not affect the
-// global /proxy lock or any other profile.
+// fail-closed circuit when connectivity is restored. It also reconnects every
+// per-session browser gateway bound to this profile, so already-open sessions
+// recover after the operator fixes the upstream. It does not affect the global
+// /proxy lock or any other profile.
 func (r *ProfileRouter) ReconnectProfile(ctx context.Context, profileID string) (ProfileStatus, error) {
 	profileID = strings.TrimSpace(profileID)
 	if r == nil {
@@ -440,24 +493,33 @@ func (r *ProfileRouter) ReconnectProfile(ctx context.Context, profileID string) 
 		r.mu.Unlock()
 		return ProfileStatus{}, e.configErr
 	}
-	gw := e.gw
-	if gw == nil {
-		var gerr error
-		gw, gerr = r.newProfileGateway(e, randomProxyToken())
-		if gw != nil {
-			e.gw = gw
+	extras := make([]*Gateway, 0, len(r.extra))
+	for gw, pid := range r.extra {
+		if pid == profileID {
+			extras = append(extras, gw)
 		}
-		r.mu.Unlock()
-		if gerr != nil {
-			return r.statusFor(e), errors.New(sanitizeProfileReason(gerr.Error()))
-		}
-		return r.statusFor(e), nil
 	}
+	hadShared := e.gw != nil
 	r.mu.Unlock()
-	if _, err := gw.ReconnectUpstream(ctx); err != nil {
-		return r.statusFor(e), errors.New(sanitizeProfileReason(err.Error()))
+
+	var firstErr error
+	sharedGW, sharedErr := r.ensureSharedGateway(e)
+	if sharedErr != nil {
+		firstErr = errors.New(sanitizeProfileReason(sharedErr.Error()))
+	} else if hadShared && sharedGW != nil {
+		if _, err := sharedGW.ReconnectUpstream(ctx); err != nil {
+			firstErr = errors.New(sanitizeProfileReason(err.Error()))
+		}
 	}
-	return r.statusFor(e), nil
+	for _, ex := range extras {
+		if ex == sharedGW {
+			continue
+		}
+		if _, err := ex.ReconnectUpstream(ctx); err != nil && firstErr == nil {
+			firstErr = errors.New(sanitizeProfileReason(err.Error()))
+		}
+	}
+	return r.statusFor(e), firstErr
 }
 
 func (r *ProfileRouter) statusFor(e *profileEntry) ProfileStatus {
@@ -515,47 +577,11 @@ func (r *ProfileRouter) Close() {
 	for gw := range r.extra {
 		gateways = append(gateways, gw)
 	}
-	r.extra = map[*Gateway]struct{}{}
+	r.extra = map[*Gateway]string{}
 	r.mu.Unlock()
 	for _, gw := range gateways {
 		_ = gw.Close()
 	}
-}
-
-// ---------------------------------------------------------------- auth helpers
-
-func (g *Gateway) proxyAuthDisabled() bool {
-	return g == nil || g.cfg.AuthToken == ""
-}
-
-// proxyAuthOK validates HTTP Proxy-Authorization for an authenticated profile
-// gateway. With no token configured (default gateway) every request is allowed.
-func (g *Gateway) proxyAuthOK(header string) bool {
-	if g.proxyAuthDisabled() {
-		return true
-	}
-	parts := strings.SplitN(strings.TrimSpace(header), " ", 2)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Basic") {
-		return false
-	}
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(parts[1]))
-	if err != nil {
-		return false
-	}
-	_, password, ok := strings.Cut(string(decoded), ":")
-	if !ok {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(password), []byte(g.cfg.AuthToken)) == 1
-}
-
-// socksProxyAuth verifies SOCKS5 username/password authentication for an
-// authenticated profile gateway.
-func (g *Gateway) socksProxyAuth(password string) bool {
-	if g.proxyAuthDisabled() {
-		return true
-	}
-	return subtle.ConstantTimeCompare([]byte(password), []byte(g.cfg.AuthToken)) == 1
 }
 
 // guardProfileUpstreamTarget implements the default local DNS + ValidateDialIP

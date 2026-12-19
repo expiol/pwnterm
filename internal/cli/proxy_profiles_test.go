@@ -410,8 +410,8 @@ func TestProxyProfileBashEnvSecretStrippingAndActualRoute(t *testing.T) {
 	if strings.Contains(envOut, "super-secret-proxy-pw") || strings.Contains(envOut, "PROXY_PROFILE_SECRET_PW=") {
 		t.Fatalf("Bash child env leaked proxy secret: %s", envOut)
 	}
-	if !strings.Contains(envOut, "HTTP_PROXY=http://pwnterm:") {
-		t.Fatalf("Bash child env missing authenticated profile gateway URL: %s", envOut)
+	if !strings.Contains(envOut, "HTTP_PROXY=http://tsk_") || !strings.Contains(envOut, "@127.0.0.1:") {
+		t.Fatalf("Bash child env missing task-bound authenticated profile gateway URL: %s", envOut)
 	}
 	if proxyA.count() != 0 || proxyB.count() != 0 {
 		t.Fatalf("env command unexpectedly dialed upstreams A=%d B=%d", proxyA.count(), proxyB.count())
@@ -845,7 +845,7 @@ func TestProxyProfileBrowserSessionRealChrome(t *testing.T) {
 	switchRes, err := callToolJSON(t, browser, context.Background(), map[string]any{
 		"action": "open", "session_id": sessionID, "proxy_profile": "profile-a",
 	})
-	if err == nil && (switchRes == nil || switchRes.Error == nil || !strings.Contains(switchRes.Error.Error(), "not proxy profile")) {
+	if err == nil && (switchRes == nil || switchRes.Error == nil || !strings.Contains(switchRes.Error.Error(), "switch proxy profiles")) {
 		t.Fatalf("switching proxy profile on an existing session was not refused: err=%v result=%+v", err, switchRes)
 	}
 	if proxyA.count() != 0 {
@@ -876,6 +876,15 @@ func TestProxyProfileBrowserSessionRealChrome(t *testing.T) {
 	if out := app.proxyTaskCommand([]string{"set", "allowlist", "none"}); !strings.Contains(out, "proxy binding: none") {
 		t.Fatalf("clear allowlist output: %s", out)
 	}
+	// Reusing the existing session via action=open WITHOUT proxy_profile must
+	// also be rejected after revocation (previously the default openRoute
+	// skipped the allowlist check and kept using the revoked profile).
+	reopenRes, reopenErr := callToolJSON(t, browser, context.Background(), map[string]any{
+		"action": "open", "session_id": sessionID, "url": target.srv.URL + "/revoked",
+	})
+	if reopenErr == nil && (reopenRes == nil || reopenRes.Error == nil || !strings.Contains(reopenRes.Error.Error(), "no longer authorized")) {
+		t.Fatalf("revoked browser profile was reused via action=open: err=%v result=%+v", reopenErr, reopenRes)
+	}
 	snapRes, err = callToolJSON(t, browser, context.Background(), map[string]any{
 		"action": "snapshot", "session_id": sessionID,
 	})
@@ -901,7 +910,7 @@ func TestProxyProfileSessionOpenInheritsRoute(t *testing.T) {
 	bindProxyTestTask(t, app, "", []string{"profile-b"})
 
 	openRes, err := callToolJSON(t, appTool(t, app, "session_open"), context.Background(), map[string]any{
-		"command": "env; echo SESSION_PROFILE_MARKER", "backend": "pipe", "proxy_profile": "profile-b",
+		"command": "env; echo SESSION_PROFILE_MARKER; while IFS= read -r line; do echo \"GOT:$line\"; done", "backend": "pipe", "proxy_profile": "profile-b",
 	})
 	if err != nil || openRes.Error != nil {
 		t.Fatalf("session_open proxy_profile: err=%v result=%+v", err, openRes)
@@ -927,8 +936,8 @@ func TestProxyProfileSessionOpenInheritsRoute(t *testing.T) {
 	if !strings.Contains(readOut, "SESSION_PROFILE_MARKER") {
 		t.Fatalf("session output missing marker: %q", readOut)
 	}
-	if !strings.Contains(readOut, "HTTP_PROXY=http://pwnterm:") {
-		t.Fatalf("session child env missing authenticated profile gateway: %q", readOut)
+	if !strings.Contains(readOut, "HTTP_PROXY=http://tsk_") || !strings.Contains(readOut, "@127.0.0.1:") {
+		t.Fatalf("session child env missing task-bound authenticated profile gateway: %q", readOut)
 	}
 	if strings.Contains(readOut, "session-secret-pw") || strings.Contains(readOut, "PROXY_SESSION_SECRET=") {
 		t.Fatalf("session child env leaked proxy secret: %q", readOut)
@@ -941,6 +950,29 @@ func TestProxyProfileSessionOpenInheritsRoute(t *testing.T) {
 	msg := decisionDenied(t, app, "session_send", map[string]any{"session_id": sessionID, "input": "echo hi", "proxy_profile": "profile-b"})
 	if !strings.Contains(msg, "not supported by tool") {
 		t.Fatalf("session_send proxy_profile denial = %q", msg)
+	}
+	// Revoking the profile from the task allowlist must stop session_send from
+	// feeding commands into the already-open session.
+	if out := app.proxyTaskCommand([]string{"set", "allowlist", "none"}); !strings.Contains(out, "proxy binding: none") {
+		t.Fatalf("clear allowlist output: %s", out)
+	}
+	if _, serr := callToolJSON(t, appTool(t, app, "session_send"), context.Background(), map[string]any{
+		"session_id": sessionID, "input": "echo REVOKED_SEND",
+	}); serr == nil || !strings.Contains(serr.Error(), "no longer authorized") {
+		t.Fatalf("session_send after allowlist revocation = %v, want no-longer-authorized error", serr)
+	}
+	// Re-authorizing the profile lets the same session send again.
+	if out := app.proxyTaskCommand([]string{"set", "allowlist", "profile-b"}); !strings.Contains(out, "profile-b") {
+		t.Fatalf("re-allow output: %s", out)
+	}
+	sendRes, serr := callToolJSON(t, appTool(t, app, "session_send"), context.Background(), map[string]any{
+		"session_id": sessionID, "input": "echo AFTER_REAUTH", "wait_ms": 600,
+	})
+	if serr != nil || sendRes == nil || sendRes.Error != nil {
+		t.Fatalf("session_send after re-authorization failed: err=%v result=%+v", serr, sendRes)
+	}
+	if out := fmt.Sprint(sendRes.Output); !strings.Contains(out, "GOT:echo AFTER_REAUTH") {
+		t.Fatalf("session_send after re-authorization missing marker: %q", out)
 	}
 }
 
@@ -1011,5 +1043,443 @@ func TestProxyProfileFailureIsolatedFromGlobalKillSwitchState(t *testing.T) {
 	}
 	if proxyA.count() != 1 || target.hits.Load() != 1 {
 		t.Fatalf("default route after B failure counts A=%d target=%d, want 1/1", proxyA.count(), target.hits.Load())
+	}
+}
+
+// createProxyTaskWithScope creates and binds a new task (action=new) with the
+// given scope and optional proxy-profile binding, returning the stored task.
+func createProxyTaskWithScope(t *testing.T, app *App, scope []string, defaultProfile string, allowed []string) platform.Task {
+	t.Helper()
+	req := tools.EngagementConfigRequest{Action: "new", Goal: "proxy listener scope task", IncludeScope: scope}
+	if defaultProfile != "" {
+		d := defaultProfile
+		req.DefaultProxyProfile = &d
+	}
+	if allowed != nil {
+		a := append([]string(nil), allowed...)
+		req.AllowedProxyProfiles = &a
+	}
+	if _, err := app.ConfigureEngagement(context.Background(), req, nil); err != nil {
+		t.Fatalf("create task with scope %v: %v", scope, err)
+	}
+	app.taskMu.RLock()
+	task := *app.task
+	app.taskMu.RUnlock()
+	if task.ID == "" {
+		t.Fatal("task not bound after create")
+	}
+	return task
+}
+
+func proxyTargetPort(t *testing.T, rawURL string) string {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Port() == "" {
+		t.Fatalf("parse target URL %q: %v", rawURL, err)
+	}
+	return u.Port()
+}
+
+// TestProxyProfileListenerEnforcesSubagentTaskScopeAndNilUITask covers
+// MUST-FIX (1): a Bash/session/browser listener gateway used with an explicit
+// non-active run task must enforce THAT task's narrow RoE/ScopePolicy (not the
+// broader UI-active task's), must not become an open proxy when no UI task is
+// bound, and must attribute gateway traffic to the bound task.
+func TestProxyProfileListenerEnforcesSubagentTaskScopeAndNilUITask(t *testing.T) {
+	target := startCLIProxyTarget(t)
+	proxyA := startCLIMockProxy(t, target.host)
+	proxyB := startCLIMockProxy(t, target.host)
+	app := newProxyCLIApp(t, map[string]settings.ProxyProfile{
+		"profile-a": {URL: "http://" + proxyA.addr()},
+		"profile-b": {URL: "http://" + proxyB.addr()},
+	})
+	setCLIGlobalProxyA(t, app, proxyA)
+
+	// Task A is the active, broader task. Task B is the explicit sub-agent task
+	// with a narrower scope.
+	taskA := createProxyTaskWithScope(t, app, []string{"localhost", "127.0.0.1"}, "", []string{"profile-b"})
+	taskB := createProxyTaskWithScope(t, app, []string{"localhost"}, "", []string{"profile-b"})
+	if err := app.bindTask(taskA.ID); err != nil {
+		t.Fatalf("bind task A: %v", err)
+	}
+	port := proxyTargetPort(t, target.srv.URL)
+	allowedURL := "http://localhost:" + port + "/allowed"
+	deniedURL := "http://127.0.0.1:" + port + "/denied" // in A's scope, NOT in B's
+
+	// Simulate a sub-agent run for explicit task B: HostTools.ActiveTaskID is
+	// pinned to B (runSubAgent overrides it) while the UI-active task remains A.
+	bashB := tools.NewBashTool()
+	bashB.SetFleet(nil, func() string { return taskB.ID }, "", "")
+	runCtx := tools.WithProxyRunScope(context.Background(), tools.ProxyRunScope{TaskID: taskB.ID, InheritedProfile: "profile-b"})
+	runCurl := func(ctx context.Context, targetURL string) (string, string) {
+		res, err := callToolJSON(t, bashB, ctx, map[string]any{
+			"command":       fmt.Sprintf("curl -sS -m 8 -o /dev/null -w '%%{http_code}' %s", targetURL),
+			"proxy_profile": "profile-b",
+		})
+		if err != nil {
+			return "", err.Error()
+		}
+		if res != nil && res.Error != nil {
+			return fmt.Sprint(res.Output), res.Error.Error()
+		}
+		return fmt.Sprint(res.Output), ""
+	}
+
+	// Positive: B's own scoped target succeeds through profile B.
+	out, errStr := runCurl(runCtx, allowedURL)
+	if errStr != "" || !strings.Contains(out, "200") {
+		t.Fatalf("sub-agent task B allowed target failed: err=%q out=%q", errStr, out)
+	}
+	hitsAfterAllowed := target.hits.Load()
+	if hitsAfterAllowed == 0 || proxyB.count() == 0 || proxyA.count() != 0 {
+		t.Fatalf("B listener routing wrong: target=%d B=%d A=%d", hitsAfterAllowed, proxyB.count(), proxyA.count())
+	}
+	// Gateway traffic must be attributed to task B (not active task A).
+	rowsB, err := app.platform.Store().ListTraffic(context.Background(), platform.TrafficFilter{TaskID: taskB.ID})
+	if err != nil {
+		t.Fatalf("ListTraffic B: %v", err)
+	}
+	bAttributed := false
+	for _, row := range rowsB {
+		if row.Source == "egress_proxy" && row.ProxyProfile == "profile-b" {
+			bAttributed = true
+		}
+	}
+	if !bAttributed {
+		t.Fatalf("gateway traffic for sub-agent task B not attributed to B/profile-b: %+v", rowsB)
+	}
+	rowsA, err := app.platform.Store().ListTraffic(context.Background(), platform.TrafficFilter{TaskID: taskA.ID})
+	if err != nil {
+		t.Fatalf("ListTraffic A: %v", err)
+	}
+	if len(rowsA) != 0 {
+		t.Fatalf("sub-agent task B traffic was wrongly attributed to active task A: %+v", rowsA)
+	}
+
+	// Negative: a target allowed only by the active broader task A must be
+	// denied for the B-bound listener (if A's policy leaked in, target is hit).
+	out, errStr = runCurl(runCtx, deniedURL)
+	if target.hits.Load() != hitsAfterAllowed {
+		t.Fatalf("sub-agent task B listener applied active task A's broader scope: target hit (%d -> %d)", hitsAfterAllowed, target.hits.Load())
+	}
+	if strings.Contains(out, "200") || strings.Contains(errStr, "200") {
+		t.Fatalf("out-of-B-scope request unexpectedly succeeded: out=%q err=%q", out, errStr)
+	}
+
+	// No UI task bound at all: the B-bound listener must still enforce B's scope
+	// (no open-proxy fallback) and still attribute traffic to B.
+	app.taskMu.Lock()
+	app.task = nil
+	app.taskMu.Unlock()
+	out, errStr = runCurl(runCtx, "http://localhost:"+port+"/allowed-second")
+	if errStr != "" || !strings.Contains(out, "200") {
+		t.Fatalf("nil-UI-task sub-agent B allowed target failed: err=%q out=%q", errStr, out)
+	}
+	hitsAfterNilAllowed := target.hits.Load()
+	if hitsAfterNilAllowed != hitsAfterAllowed+1 {
+		t.Fatalf("nil-UI-task allowed request hits = %d, want %d", hitsAfterNilAllowed, hitsAfterAllowed+1)
+	}
+	out, _ = runCurl(runCtx, "http://127.0.0.1:"+port+"/denied-second")
+	if target.hits.Load() != hitsAfterNilAllowed {
+		t.Fatalf("nil UI task turned the profile listener into an open proxy: out-of-scope target hit (%d -> %d)", hitsAfterNilAllowed, target.hits.Load())
+	}
+	if strings.Contains(out, "200") {
+		t.Fatalf("nil-UI-task out-of-scope request unexpectedly succeeded: %q", out)
+	}
+	rowsB, err = app.platform.Store().ListTraffic(context.Background(), platform.TrafficFilter{TaskID: taskB.ID})
+	if err != nil {
+		t.Fatalf("ListTraffic B after nil UI task: %v", err)
+	}
+	bAttributed = false
+	for _, row := range rowsB {
+		if row.Source == "egress_proxy" && row.ProxyProfile == "profile-b" && strings.Contains(row.URL, "localhost") {
+			bAttributed = true
+		}
+	}
+	if !bAttributed {
+		t.Fatalf("nil-UI-task gateway traffic not attributed to task B: %+v", rowsB)
+	}
+}
+
+// TestProxyProfileSessionOpenListenerBindsSubagentTask covers MUST-FIX (1) for
+// session_open: the per-task proxy token must bind the listener gateway to the
+// explicit run task so the child shell enforces that task's scope, not the
+// active UI task's broader one.
+func TestProxyProfileSessionOpenListenerBindsSubagentTask(t *testing.T) {
+	target := startCLIProxyTarget(t)
+	proxyA := startCLIMockProxy(t, target.host)
+	proxyB := startCLIMockProxy(t, target.host)
+	app := newProxyCLIApp(t, map[string]settings.ProxyProfile{
+		"profile-a": {URL: "http://" + proxyA.addr()},
+		"profile-b": {URL: "http://" + proxyB.addr()},
+	})
+	setCLIGlobalProxyA(t, app, proxyA)
+	taskA := createProxyTaskWithScope(t, app, []string{"localhost", "127.0.0.1"}, "", []string{"profile-b"})
+	taskB := createProxyTaskWithScope(t, app, []string{"localhost"}, "", []string{"profile-b"})
+	if err := app.bindTask(taskA.ID); err != nil {
+		t.Fatalf("bind task A: %v", err)
+	}
+	port := proxyTargetPort(t, target.srv.URL)
+
+	// Session tools pinned to explicit task B (as runSubAgent's HostTools does).
+	sessionTools := map[string]types.Tool{}
+	for _, tool := range tools.NewSessionV2ToolsWithFleet(app.sessionManager, func() string { return taskB.ID }, nil, "", "") {
+		sessionTools[tool.Name()] = tool
+	}
+	cmd := fmt.Sprintf("printf 'A='; curl -sS -m 8 -o /dev/null -w '%%{http_code}' http://localhost:%s/session-ok; printf ' B='; curl -sS -m 8 -o /dev/null -w '%%{http_code}' http://127.0.0.1:%s/session-denied; echo ' END'", port, port)
+	openRes, err := callToolJSON(t, sessionTools["session_open"], context.Background(), map[string]any{
+		"command": cmd, "backend": "pipe", "proxy_profile": "profile-b",
+	})
+	if err != nil || openRes.Error != nil {
+		t.Fatalf("session_open proxy_profile: err=%v result=%+v", err, openRes)
+	}
+	out := fmt.Sprint(openRes.Output)
+	idx := strings.Index(out, "session_id=")
+	if idx < 0 {
+		t.Fatalf("session_open output missing session_id: %q", out)
+	}
+	sessionID := strings.Fields(out[idx+len("session_id="):])[0]
+	t.Cleanup(func() {
+		_, _ = callToolJSON(t, sessionTools["session_close"], context.Background(), map[string]any{"session_id": sessionID})
+	})
+	readRes, err := callToolJSON(t, sessionTools["session_read"], context.Background(), map[string]any{
+		"session_id": sessionID, "wait_ms": 1500,
+	})
+	if err != nil || readRes.Error != nil {
+		t.Fatalf("session_read: err=%v result=%+v", err, readRes)
+	}
+	readOut := fmt.Sprint(readRes.Output)
+	if !strings.Contains(readOut, "A=200") {
+		t.Fatalf("session child first (B-scoped) curl did not succeed: %q", readOut)
+	}
+	if strings.Contains(readOut, "B=200") {
+		t.Fatalf("session child out-of-B-scope curl unexpectedly succeeded (active task A scope leaked): %q", readOut)
+	}
+	if target.hits.Load() != 1 {
+		t.Fatalf("session child target hits = %d, want 1 (denied target must not be reached)", target.hits.Load())
+	}
+	if proxyB.count() == 0 || proxyA.count() != 0 {
+		t.Fatalf("session profile listener routing A=%d B=%d, want A=0 B>0", proxyA.count(), proxyB.count())
+	}
+	rows, lerr := app.platform.Store().ListTraffic(context.Background(), platform.TrafficFilter{TaskID: taskB.ID})
+	if lerr != nil {
+		t.Fatalf("ListTraffic B: %v", lerr)
+	}
+	attributed := false
+	for _, row := range rows {
+		if row.Source == "egress_proxy" && row.ProxyProfile == "profile-b" {
+			attributed = true
+		}
+	}
+	if !attributed {
+		t.Fatalf("session gateway traffic not attributed to task B: %+v", rows)
+	}
+}
+
+// TestProxyProfileBrowserSessionUsesRunTaskScope covers MUST-FIX (1) for real
+// Chrome: the per-session browser gateway is fixed to the explicit run task, so
+// page requests enforce that task's narrow scope even while a broader task is
+// active.
+func TestProxyProfileBrowserSessionUsesRunTaskScope(t *testing.T) {
+	if browserpkg.FindChromeExecutable() == "" {
+		t.Skip("no Chrome/Chromium executable available")
+	}
+	target := startCLIProxyTarget(t)
+	proxyA := startCLIMockProxy(t, target.host)
+	proxyB := startCLIMockProxy(t, target.host)
+	app := newProxyCLIApp(t, map[string]settings.ProxyProfile{
+		"profile-a": {URL: "http://" + proxyA.addr()},
+		"profile-b": {URL: "http://" + proxyB.addr()},
+	})
+	setCLIGlobalProxyA(t, app, proxyA)
+	taskA := createProxyTaskWithScope(t, app, []string{"localhost", "127.0.0.1"}, "", []string{"profile-b"})
+	taskB := createProxyTaskWithScope(t, app, []string{"localhost"}, "", []string{"profile-b"})
+	if err := app.bindTask(taskA.ID); err != nil {
+		t.Fatalf("bind task A: %v", err)
+	}
+	port := proxyTargetPort(t, target.srv.URL)
+
+	// Browser tool pinned to explicit task B while task A stays UI-active.
+	browser := tools.NewBrowserTool(app.browserManager(), app.platform, func() string { return taskB.ID }, "session-proxy-browser")
+	openRes, err := callToolJSON(t, browser, context.Background(), map[string]any{
+		"action": "open", "url": "http://localhost:" + port + "/browser-ok", "proxy_profile": "profile-b",
+	})
+	if err != nil || openRes.Error != nil {
+		t.Fatalf("browser open pinned to task B: err=%v result=%+v", err, openRes)
+	}
+	var payload map[string]any
+	if jerr := json.Unmarshal([]byte(fmt.Sprint(openRes.Output)), &payload); jerr != nil {
+		t.Fatalf("decode browser open payload: %v out=%v", jerr, openRes.Output)
+	}
+	sessionID, _ := payload["session_id"].(string)
+	if sessionID == "" {
+		t.Fatalf("browser open payload missing session_id: %v", payload)
+	}
+	t.Cleanup(func() {
+		_, _ = callToolJSON(t, browser, context.Background(), map[string]any{"action": "close", "session_id": sessionID})
+	})
+	if target.hits.Load() == 0 || proxyB.count() == 0 || proxyA.count() != 0 {
+		t.Fatalf("browser task B routing wrong: target=%d B=%d A=%d", target.hits.Load(), proxyB.count(), proxyA.count())
+	}
+	hitsAfterAllowed := target.hits.Load()
+
+	// A target in the active task A's broader scope but NOT in B's scope must be
+	// blocked by the per-session B-bound gateway.
+	// Navigation may "succeed" with the proxy's 403 error page; the target must
+	// still not have been reached.
+	_, _ = callToolJSON(t, browser, context.Background(), map[string]any{
+		"action": "navigate", "session_id": sessionID, "url": "http://127.0.0.1:" + port + "/browser-denied",
+	})
+	if target.hits.Load() != hitsAfterAllowed {
+		t.Fatalf("browser session B-bound gateway applied active task A's broader scope: target hit (%d -> %d)", hitsAfterAllowed, target.hits.Load())
+	}
+}
+
+// TestUntaintedBashAndWritesCannotTouchPwntermHome covers MUST-FIX (2): the
+// ~/.pwnterm hard block is independent of session taint and covers shell/session
+// commands and file writes, not just Read.
+func TestUntaintedBashAndWritesCannotTouchPwntermHome(t *testing.T) {
+	app := newProxyCLIApp(t, nil)
+	home := os.Getenv("PWNTERM_HOME")
+	if home == "" {
+		t.Fatal("PWNTERM_HOME not set by test helper")
+	}
+	if tainted, _, _ := app.isSessionTainted(); tainted {
+		t.Fatal("fresh session should be untainted for this test")
+	}
+	// 1) Untainted Bash commands touching the PwnTerm home are hard-blocked.
+	for _, cmd := range []string{
+		"cat ~/.pwnterm/config.json",
+		"cat " + home + "/config.json",
+		"cat $PWNTERM_HOME/config.json",
+		"ls -la ~/.pwnterm",
+		"python3 -c \"print(open('" + home + "/config.json').read())\"",
+		"cd $PWNTERM_HOME && cat config.json",
+	} {
+		msg := decisionDenied(t, app, "Bash", map[string]any{"command": cmd})
+		if !strings.Contains(msg, "PwnTerm home directory") {
+			t.Fatalf("untainted Bash %q was not hard-blocked: %q", cmd, msg)
+		}
+	}
+	// 2) session_open / session_send commands and session cwd are blocked.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"session_open", map[string]any{"command": "cat ~/.pwnterm/config.json"}},
+		{"session_open", map[string]any{"command": "cat config.json", "cwd": home}},
+		{"session_send", map[string]any{"session_id": "ses_x", "input": "cat $PWNTERM_HOME/config.json"}},
+	} {
+		msg := decisionDenied(t, app, tc.tool, tc.args)
+		if !strings.Contains(msg, "PwnTerm home directory") {
+			t.Fatalf("untainted %s %v was not hard-blocked: %q", tc.tool, tc.args, msg)
+		}
+	}
+	// 3) Write / Edit / MultiEdit to the PwnTerm home are hard-blocked.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"Write", map[string]any{"file_path": home + "/config.json", "contents": "{}"}},
+		{"Edit", map[string]any{"file_path": home + "/config.json", "old_string": "a", "new_string": "b"}},
+		{"MultiEdit", map[string]any{"file_path": "~/.pwnterm/config.json", "edits": []any{}}},
+	} {
+		msg := decisionDenied(t, app, tc.tool, tc.args)
+		if !strings.Contains(msg, "PwnTerm home directory") {
+			t.Fatalf("untainted %s to PwnTerm home was not hard-blocked: %q", tc.tool, msg)
+		}
+	}
+	// 4) Benign tools/commands are not caught by the home guard.
+	if msg := decisionDenied(t, app, "Bash", map[string]any{"command": "echo hello"}); msg != "" {
+		t.Fatalf("benign Bash was denied by the home guard: %q", msg)
+	}
+	normal := app.config.Cwd + "/notes.txt"
+	if msg := decisionDenied(t, app, "Write", map[string]any{"file_path": normal, "contents": "hello"}); strings.Contains(msg, "PwnTerm home directory") {
+		t.Fatalf("normal workspace Write was blocked by the home guard: %q", msg)
+	}
+}
+
+// TestProxyProfileTaskDefaultDoesNotBreakFleetNodeVia covers MUST-FIX (5): a
+// task default profile must not turn node/via calls into proxy/node conflicts.
+func TestProxyProfileTaskDefaultDoesNotBreakFleetNodeVia(t *testing.T) {
+	target := startCLIProxyTarget(t)
+	proxyA := startCLIMockProxy(t, target.host)
+	proxyB := startCLIMockProxy(t, target.host)
+	app := newProxyCLIApp(t, map[string]settings.ProxyProfile{
+		"profile-a": {URL: "http://" + proxyA.addr()},
+		"profile-b": {URL: "http://" + proxyB.addr()},
+	})
+	setCLIGlobalProxyA(t, app, proxyA)
+	bindProxyTestTask(t, app, "profile-b", []string{"profile-b"})
+	targetURL := target.srv.URL + "/probe"
+
+	// canUseTool must not deny a node-targeted call because of the local task default.
+	mustAllow(t, app, "http_request", map[string]any{"url": targetURL, "node": "worker-1"})
+	// The call proceeds to the Fleet path (no coordinator => fleet error), NOT a
+	// proxy_profile/node-via conflict.
+	_, err := callToolJSON(t, appTool(t, app, "http_request"), context.Background(), map[string]any{"url": targetURL, "node": "worker-1"})
+	if err == nil || !strings.Contains(err.Error(), "fleet coordinator") || strings.Contains(err.Error(), "cannot be combined with node/via") {
+		t.Fatalf("http_request(node=...) with task default = %v, want fleet path (no proxy/node conflict)", err)
+	}
+	if proxyB.count() != 0 || proxyA.count() != 0 || target.hits.Load() != 0 {
+		t.Fatalf("node-targeted request used local proxies A=%d B=%d target=%d", proxyA.count(), proxyB.count(), target.hits.Load())
+	}
+	// An explicit proxy_profile still conflicts with node/via (never ignored).
+	msg := decisionDenied(t, app, "http_request", map[string]any{"url": targetURL, "node": "worker-1", "proxy_profile": "profile-b"})
+	if !strings.Contains(msg, "cannot be combined with node/via") {
+		t.Fatalf("explicit proxy_profile + node denial = %q", msg)
+	}
+	// Agent(node=...) with task default runs with no inherited profile.
+	var got tools.AgentRunRequest
+	agent := tools.NewAgentTool(nil, func(ctx context.Context, req tools.AgentRunRequest, prompt string) (string, error) {
+		got = req
+		return "AGENT_OK", nil
+	})
+	mustAllow(t, app, "Agent", map[string]any{"description": "d", "prompt": "p", "node": "worker-1"})
+	res, err := callToolJSON(t, agent, context.Background(), map[string]any{"description": "d", "prompt": "p", "node": "worker-1"})
+	if err != nil || res.Error != nil {
+		t.Fatalf("Agent(node=...) with task default failed: err=%v result=%+v", err, res)
+	}
+	if got.ProxyProfile != "" {
+		t.Fatalf("task-default profile leaked into node-pinned Agent run: ProxyProfile=%q", got.ProxyProfile)
+	}
+	// Bash(via=...) with task default must use the legacy relay path, never a
+	// proxy_profile/node-via conflict and never the local task-default profile.
+	bashRes, _ := callToolJSON(t, appTool(t, app, "Bash"), context.Background(), map[string]any{"command": "echo hi", "via": "relay-1"})
+	if bashRes != nil && bashRes.Error != nil && strings.Contains(bashRes.Error.Error(), "cannot be combined with node/via") {
+		t.Fatalf("Bash(via=...) with task default wrongly reported a proxy/node-via conflict: %v", bashRes.Error)
+	}
+	if proxyB.count() != 0 {
+		t.Fatalf("Bash(via=...) with task default used the local profile B: %d", proxyB.count())
+	}
+}
+
+// TestProxyProfileWebFetchUsesRunTaskScope covers MUST-FIX (5): WebFetch scope
+// validation must read the explicit run task from ctx, not the UI-active task.
+func TestProxyProfileWebFetchUsesRunTaskScope(t *testing.T) {
+	target := startCLIProxyTarget(t)
+	app := newProxyCLIApp(t, nil)
+	taskA := createProxyTaskWithScope(t, app, []string{"localhost"}, "", nil)
+	taskB := createProxyTaskWithScope(t, app, []string{"127.0.0.1"}, "", nil)
+	if err := app.bindTask(taskA.ID); err != nil {
+		t.Fatalf("bind task A: %v", err)
+	}
+	runCtx := tools.WithProxyRunScope(context.Background(), tools.ProxyRunScope{TaskID: taskB.ID})
+	targetURL := target.srv.URL + "/probe"
+
+	// Active task A scope is localhost; explicit run task B scope is 127.0.0.1.
+	if err := app.webFetchScopeCheck(context.Background(), targetURL); err == nil {
+		t.Fatal("active task A scope should not allow 127.0.0.1")
+	}
+	if err := app.webFetchScopeCheck(runCtx, targetURL); err != nil {
+		t.Fatalf("run task B scope should allow 127.0.0.1: %v", err)
+	}
+	wf := appTool(t, app, "WebFetch")
+	res, err := callToolJSON(t, wf, runCtx, map[string]any{"url": targetURL})
+	if err != nil || res.Error != nil {
+		t.Fatalf("WebFetch with run task B: err=%v result=%+v", err, res)
+	}
+	if out := fmt.Sprint(res.Output); !strings.Contains(out, "TARGET_OK") {
+		t.Fatalf("WebFetch with run task B did not reach B-scoped target: %q", out)
 	}
 }

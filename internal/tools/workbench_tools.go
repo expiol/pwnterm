@@ -387,7 +387,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 	if ok, reason := platform.EvaluateScope(task.ScopePolicy, rawURL); !ok {
 		return nil, fmt.Errorf("target %q is outside the authorized scope (%s)", parsed.Host, reason)
 	}
-	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolTrafficReplayMatrix, in.ProxyProfile, taskID)
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolTrafficReplayMatrix, in.ProxyProfile, taskID, false)
 	if proxyErr != nil {
 		return nil, proxyErr
 	}

@@ -102,6 +102,20 @@ func sessionV2TaskID(activeTaskID func() string) (string, error) {
 	return taskID, nil
 }
 
+// localSessionProxyProfile returns the proxy profile bound to a local session
+// owned by taskID ("" when not found or the default route).
+func localSessionProxyProfile(mgr *runtime.SessionManager, taskID, sessionID string) string {
+	if mgr == nil {
+		return ""
+	}
+	for _, info := range mgr.List(taskID) {
+		if info.ID == sessionID {
+			return strings.TrimSpace(info.ProxyProfile)
+		}
+	}
+	return ""
+}
+
 func sessionV2Manager(mgr *runtime.SessionManager) error {
 	if mgr == nil {
 		return fmt.Errorf("session manager is not configured")
@@ -282,7 +296,7 @@ func (t *sessionOpenV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	}
 	targetNode, targetVia := effectiveNodeAndVia(in.Node, in.Via, t.pinnedNode, t.pinnedVia)
 	ctx = WithProxyTaskScope(ctx, taskID)
-	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolSessionOpen, in.ProxyProfile, taskID)
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolSessionOpen, in.ProxyProfile, taskID, targetNode != "" || targetVia != "")
 	if proxyErr != nil {
 		return nil, proxyErr
 	}
@@ -337,6 +351,7 @@ func (t *sessionOpenV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	}
 	if haveProxyRoute && !proxyRoute.IsDefault() {
 		resolver := currentProxyRouteResolver()
+		openOpts.ProxyProfile = proxyRoute.ProfileID
 		openOpts.EnvFn = func(env []string) ([]string, error) {
 			return resolver.ProxyRouteEnv(ctx, proxyRoute, env)
 		}
@@ -374,6 +389,21 @@ func (t *sessionSendV2Tool) Call(ctx context.Context, args json.RawMessage, tool
 	taskID, err := sessionV2TaskID(t.activeTaskID)
 	if err != nil {
 		return nil, err
+	}
+	// A persistent session's proxy profile is bound at open, but the task
+	// allowlist (and global /proxy lock) can change while it is open. Re-check
+	// before sending input so a revoked profile cannot keep executing commands
+	// through the old session.
+	if profile := localSessionProxyProfile(t.mgr, taskID, in.SessionID); profile != "" {
+		if resolver := currentProxyRouteResolver(); resolver != nil {
+			if _, rerr := resolver.ResolveProxyRoute(ctx, ProxyRouteRequest{
+				ToolName:  toolSessionSend,
+				Inherited: profile,
+				TaskID:    taskID,
+			}); rerr != nil {
+				return nil, fmt.Errorf("session %s uses proxy profile %q which is no longer authorized: %w; close the session and reopen it after re-authorizing", in.SessionID, profile, rerr)
+			}
+		}
 	}
 	appendEnter := true
 	if in.AppendEnter != nil {
