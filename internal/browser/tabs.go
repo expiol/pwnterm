@@ -200,11 +200,19 @@ func (s *Session) NewTab(rawURL string) (TabInfo, error) {
 	s.tabSeq++
 	id := fmt.Sprintf("tab-%d", s.tabSeq)
 	tabCtx, tabCancel := chromedp.NewContext(s.ctx)
+	tab := &Tab{ID: id, ctx: tabCtx, cancel: tabCancel}
+	// Register the observer before the first Run so no event is missed; the
+	// first Run attaches the target, then the observation domains are enabled
+	// (best-effort, like Launch).
+	s.registerTabObservers(tab)
 	if err := chromedp.Run(tabCtx); err != nil {
 		tabCancel()
 		return TabInfo{}, fmt.Errorf("open tab: %w", err)
 	}
-	tab := &Tab{ID: id, ctx: tabCtx, cancel: tabCancel, targetID: targetIDFromContext(tabCtx)}
+	tab.targetID = targetIDFromContext(tabCtx)
+	if err := chromedp.Run(tabCtx, observerEnableActions()...); err != nil {
+		s.setObsSetupError(err)
+	}
 	if s.tabs == nil {
 		s.tabs = make(map[string]*Tab)
 	}
@@ -307,6 +315,7 @@ func (s *Session) removeTabLocked(tab *Tab) {
 	if tab == nil {
 		return
 	}
+	s.dropPendingDialogsForTab(tab.ID)
 	delete(s.tabs, tab.ID)
 	for i, id := range s.tabOrder {
 		if id == tab.ID {
