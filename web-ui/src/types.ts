@@ -307,6 +307,52 @@ export interface BrowserEvent {
   sha256?: string;
 }
 
+/**
+ * One retained frame of a local browser session's in-memory screencast
+ * recording. `index` is a session-stable monotonic frame number used to fetch
+ * the JPEG (`GET .../recording/{index}`); `time_ms` is relative to the oldest
+ * retained frame and `at` is the absolute UTC capture time used to map
+ * timeline events to the nearest frame.
+ */
+export interface BrowserRecordingFrame {
+  index: number;
+  time_ms: number;
+  at: string;
+  bytes?: number;
+  tab_id?: string;
+}
+
+/** Read-only ring bounds reported by the recording manifest. */
+export interface BrowserRecordingLimits {
+  max_frames: number;
+  max_duration_ms: number;
+  max_bytes: number;
+  max_frame_bytes?: number;
+  jpeg_quality?: number;
+  max_width?: number;
+  max_height?: number;
+  every_nth_frame?: number;
+}
+
+/**
+ * Bounded screencast recording manifest for one live browser session. Local
+ * sessions report `available: true` (even before the first frame), remote
+ * Fleet sessions report `available: false` with `remote: true` and a reason.
+ * Frames are in-memory only and cleared when the session closes.
+ */
+export interface BrowserRecording {
+  session_id?: string;
+  available: boolean;
+  remote?: boolean;
+  reason?: string;
+  frame_count: number;
+  duration_ms: number;
+  frames: BrowserRecordingFrame[];
+  dropped: number;
+  bytes?: number;
+  limits: BrowserRecordingLimits;
+}
+
 export type NodeRole = "brain" | "recon" | "verify" | "relay" | "oob" | "worker" | string;
 
 export interface RuntimeNode {

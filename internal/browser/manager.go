@@ -70,6 +70,12 @@ type Config struct {
 	// 1280x900.
 	WindowWidth  int
 	WindowHeight int
+	// Recording configures automatic in-memory screencast recording for local
+	// browser sessions (see recording.go). Nil uses DefaultRecordingConfig();
+	// PWNTERM_BROWSER_RECORDING=0/false/off/no disables recording regardless.
+	// Remote Fleet sessions are never recorded: the coordinator only holds the
+	// live view/action proxy for them.
+	Recording *RecordingConfig
 }
 
 // BrowserOpenOptions overrides manager-level launch defaults for one session.
@@ -117,6 +123,8 @@ func NewManager(cfg Config) *Manager {
 	if cfg.WindowHeight <= 0 {
 		cfg.WindowHeight = 900
 	}
+	recCfg := normalizeRecordingConfig(cfg.Recording)
+	cfg.Recording = &recCfg
 	return &Manager{
 		cfg:             cfg,
 		sessions:        make(map[string]*Session),
@@ -213,6 +221,12 @@ type Session struct {
 	dialogs            []*DialogInfo
 	pendingDialogs     map[string]*DialogInfo
 	dialogPolicy       *dialogPolicy
+
+	// rec is the bounded in-memory screencast recorder for this local session
+	// (see recording.go). It is created at Launch even when recording is
+	// disabled so RecordingManifest can explain why; cleared by Close. Its
+	// locks are independent of mu so frame capture never blocks actions.
+	rec *recorder
 }
 
 // Launch starts an ephemeral browser process using the manager defaults and
@@ -330,6 +344,7 @@ func (m *Manager) LaunchWithOptions(ctx context.Context, openOpts BrowserOpenOpt
 		owner:              m,
 		downloadDir:        downloadDirFor(id),
 		autoDismissDialogs: true,
+		rec:                newRecorder(normalizeRecordingConfig(cfg.Recording)),
 	}
 
 	// chromedp documents that a deadline on the first Run stops the entire
@@ -357,6 +372,14 @@ func (m *Manager) LaunchWithOptions(ctx context.Context, openOpts BrowserOpenOpt
 	}
 	if err := chromedp.Run(sessionCtx, observerEnableActions()...); err != nil {
 		s.setObsSetupError(err)
+	}
+	// Start automatic local screencast recording on the initial tab. It is
+	// best-effort and asynchronous: a browser/domain without Page.startScreencast
+	// still launches, and the manifest reports available=false if it fails.
+	// Remote Fleet sessions use separate drone-side managers; the coordinator
+	// never records them (see recording.go).
+	if tab := s.tabs[defaultTabID]; tab != nil {
+		s.switchRecordingTo(tab)
 	}
 	// Point Chrome at the per-session download directory up front so a plain
 	// click followed by download_wait works even when no download action ran
@@ -468,6 +491,10 @@ func (s *Session) Close() error {
 	}
 	s.once.Do(func() {
 		s.closed.Store(true)
+		// Stop the screencast stream and drop its frames as soon as the session
+		// closes. This runs before the CDP target/browser is torn down so the
+		// stream goroutine can exit cleanly.
+		s.closeRecording()
 		// In-memory notes and timeline are scoped to the live session; drop them
 		// as soon as it closes (the manager also forgets the session below).
 		s.clearEphemeralState()
