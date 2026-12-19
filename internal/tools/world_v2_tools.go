@@ -2390,9 +2390,10 @@ func (t *attackPathsTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		return &types.ToolResult{Output: "No attack paths found for this task.", ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d attack path(s):\n", len(paths))
+	fmt.Fprintf(&b, "%d attack path(s) (model-summarized; evidence grade follows the evidence ledger, not the narrative):\n", len(paths))
 	for i, path := range paths {
-		fmt.Fprintf(&b, "Path %d: fully_verified=%v min_confidence=%.2f hops=%d\n", i+1, path.FullyVerified, path.MinConfidence, len(path.Hops))
+		fmt.Fprintf(&b, "Path %d: evidence_grade=%s fully_verified=%v min_confidence=%.2f hops=%d\n",
+			i+1, path.EvidenceGrade, path.FullyVerified, path.MinConfidence, len(path.Hops))
 		if strings.TrimSpace(path.UnverifiedGap) != "" {
 			fmt.Fprintf(&b, "  gap: %s\n", path.UnverifiedGap)
 		}

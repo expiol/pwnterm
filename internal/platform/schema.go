@@ -755,6 +755,25 @@ var migrations = []migration{
 		`ALTER TABLE traffic ADD COLUMN identity_role TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_traffic_task_role ON traffic(task_id, identity_role)`,
 	}},
+	{version: 16, stmts: []string{
+		// P1 minimal slice: attack-chain prerequisites on hypotheses and the
+		// operator-approved target gate for newly discovered hosts. Additive:
+		// no new attack_chain table, no target status column on assets.
+		`ALTER TABLE hypotheses ADD COLUMN depends_on_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE tasks ADD COLUMN target_gate_enabled INTEGER NOT NULL DEFAULT 1`,
+		`CREATE TABLE IF NOT EXISTS target_approvals (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			host TEXT NOT NULL,
+			state TEXT NOT NULL DEFAULT 'pending',
+			source TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			decided_at INTEGER NOT NULL DEFAULT 0,
+			decided_by TEXT NOT NULL DEFAULT '',
+			feedback TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY(task_id, host)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_target_approvals_task_state ON target_approvals(task_id, state, created_at)`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

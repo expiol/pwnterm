@@ -49,6 +49,7 @@ When the operator names a target, objective, exclusion, or budget in plain langu
   "board_status": "in_progress",
   "default_proxy_profile": "default-cn",
   "allowed_proxy_profiles": ["default-cn", "burp"],
+  "target_gate_enabled": true,
   "comment": "Engagement initialized; scope and exclusions confirmed with the operator.",
   "milestone": "surface_mapped"
 }
@@ -60,6 +61,7 @@ When the operator names a target, objective, exclusion, or budget in plain langu
 - `max_total_turns`, `max_branch_turns`, `max_stagnant_turns`, `max_parallel_workers` and `max_cost_usd` / `max_cost_cny` set optional task budgets; `max_cost_cny` is the native DeepSeek currency cap and `max_cost_usd` remains the compatibility USD cap. `autonomous_goal` sets the persistent stop-hook objective (or `"clear"` to stop unattended continuation).
 - `workflow` accepts `attack` | `recon` | `audit` | `analysis` | `report`.
 - `default_proxy_profile` / `allowed_proxy_profiles` bind operator-defined named egress proxy profiles to the task (v3.2; ids configured under `proxyProfiles` in `~/.pwnterm/config.json`). The default profile is automatically authorized for its task; single-execution/session/run overrides may select only the default or an allowlisted id. Changing either field always requires explicit interactive operator confirmation — `--yes` / AutoApprove / bypassPermissions cannot widen the allowlist. Set `default_proxy_profile` to `""` and `allowed_proxy_profiles` to `[]` to clear. Only valid with `start_or_update`, `new` or `replace_scope`.
+- `target_gate_enabled` (default `true`) gates NEWLY DISCOVERED target hosts behind operator approval: a host that was already known or is explicitly enumerated as an exact host in the include scope is auto-approved, while a new subdomain matched only by a wildcard (`*.acme.com`) or path rule starts `pending` and is blocked at the egress gateway until approved. Approving a target never widens scope or RoE. Only the operator can decide (`pwnterm target list --task PWN-1`, `pwnterm target approve|deny PWN-1 <host>`, or `/targets`, `/target approve|deny`); there is no agent-callable approval tool. Disabling the gate via `target_gate_enabled=false` requires explicit interactive-only operator confirmation (`--yes`/bypass cannot); only valid with `start_or_update`, `new` or `replace_scope`. Known limit: the gate is host-level; a host with no target record (not discovered/registered) is governed by scope/RoE only.
 
 Use `replace_scope` to replace the whole include/exclude list instead of merging entries:
 

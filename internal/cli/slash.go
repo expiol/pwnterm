@@ -83,6 +83,10 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.boardText(), true, false
 	case "proxy":
 		return a.proxyCommand(args), true, false
+	case "targets":
+		return a.targetsCommand(args), true, false
+	case "target":
+		return a.targetCommand(args), true, false
 	case "remote", "web":
 		return a.webCommand(args, os.Stdout), true, false
 	case "open":
@@ -238,6 +242,8 @@ Slash commands:
   /jobs        list background commands/agents; output <id> · kill <id> (Ctrl+B backgrounds)
   /tools       browse or install embedded red-team tool adapters
   /proxy       hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch
+  /targets     list target-approval gate hosts (pending/approved/denied) for the task
+  /target      approve|deny a discovered target host (operator-only; never widens scope)
   /remote      optional browser dashboard or mobile TLS 1.3 QR pairing
   /status      active model, scope, tools, adapters, context and cache usage
   /stats       session statistics

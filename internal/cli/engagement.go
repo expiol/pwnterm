@@ -40,6 +40,13 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 			return "", err
 		}
 	}
+	// P1-B target approval gate switch. Disabling is operator-only: the
+	// interactive-only confirmation happens in canUseTool (agent path) before
+	// this controller is reached; a verified/clean human approval then applies
+	// here. Enabling (tightening) needs no confirmation.
+	if req.TargetGateEnabled != nil && !targetGateActionAllowed(action) {
+		return "", fmt.Errorf("target_gate_enabled is only supported with action start_or_update, new or replace_scope (got %q)", action)
+	}
 
 	var notes []string
 	if wf := strings.ToLower(strings.TrimSpace(req.Workflow)); wf != "" {
@@ -335,6 +342,7 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 			AssigneeRuntime:      strings.TrimSpace(req.AssigneeRuntime),
 			DefaultProxyProfile:  proxyDefault,
 			AllowedProxyProfiles: proxyAllowed,
+			TargetGateEnabled:    req.TargetGateEnabled,
 		})
 		if err != nil {
 			return "", err
@@ -482,6 +490,14 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		upd.AllowedProxyProfiles = &nextAllowed
 		notes = append(notes, fmt.Sprintf("proxy_default=%q proxy_allowed=%v", nextDefault, nextAllowed))
 	}
+	if req.TargetGateEnabled != nil && *req.TargetGateEnabled != existing.TargetGateEnabled {
+		upd.TargetGateEnabled = req.TargetGateEnabled
+		state := "off"
+		if *req.TargetGateEnabled {
+			state = "on"
+		}
+		notes = append(notes, "target_gate_enabled -> "+state)
+	}
 
 	updated, err := store.UpdateTask(ctx, existing.ID, upd)
 	if err != nil {
@@ -603,6 +619,11 @@ func (a *App) formatEngagementStatus(headline string, task *platform.Task, notes
 			def = "(none)"
 		}
 		fmt.Fprintf(&b, "- Egress proxy profiles: default=%s allowed=[%s] (override via tool `proxy_profile`; operator-managed)\n", def, strings.Join(proxyAllowedSet(*task), ", "))
+	}
+	if task.TargetGateEnabled {
+		b.WriteString("- Target approval gate: ON — newly discovered hosts outside exact include scope / known hosts need operator approval (`pwnterm target list --task <id>`, `pwnterm target approve|deny <task> <host>`, or `/targets`, `/target approve|deny`); approving a target never widens scope\n")
+	} else {
+		b.WriteString("- Target approval gate: OFF (operator-disabled; scope/RoE still enforced)\n")
 	}
 	var policyKnobs []string
 	if task.ScopePolicy.MaxRPS > 0 {

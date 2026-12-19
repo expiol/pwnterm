@@ -125,6 +125,11 @@ func proposeHypothesisSchema() map[string]any {
 			"priority":     map[string]any{"type": "integer", "description": "1..100 (default 50)"},
 			"risk_level":   map[string]any{"type": "string", "enum": []string{"L0", "L1", "L2", "L3"}},
 			"source_loc":   map[string]any{"type": "string", "description": "optional white-box file:line anchor"},
+			"depends_on": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "optional same-task prerequisite hypothesis ids (max 16, no cycles). This branch is only dispatched after every prerequisite has status=verified AND trusted evidence (deterministic_rule/operator); immutable after creation.",
+			},
 		},
 		"required": []string{"title"},
 	}
@@ -688,14 +693,15 @@ type proposeHypothesisTool struct {
 
 func (t *proposeHypothesisTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
-		TaskID      string `json:"task_id"`
-		Title       string `json:"title"`
-		Domain      string `json:"domain"`
-		TargetValue string `json:"target_value"`
-		Rationale   string `json:"rationale"`
-		Priority    int    `json:"priority"`
-		RiskLevel   string `json:"risk_level"`
-		SourceLoc   string `json:"source_loc"`
+		TaskID      string   `json:"task_id"`
+		Title       string   `json:"title"`
+		Domain      string   `json:"domain"`
+		TargetValue string   `json:"target_value"`
+		Rationale   string   `json:"rationale"`
+		Priority    int      `json:"priority"`
+		RiskLevel   string   `json:"risk_level"`
+		SourceLoc   string   `json:"source_loc"`
+		DependsOn   []string `json:"depends_on"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -713,6 +719,7 @@ func (t *proposeHypothesisTool) Call(ctx context.Context, args json.RawMessage, 
 		Priority:    in.Priority,
 		RiskLevel:   in.RiskLevel,
 		SourceLoc:   in.SourceLoc,
+		DependsOn:   in.DependsOn,
 	})
 	if err != nil {
 		return nil, err
@@ -836,7 +843,7 @@ func (t *listHypothesesTool) Call(ctx context.Context, args json.RawMessage, too
 	if err != nil {
 		return nil, err
 	}
-	items, err := t.set.service.Store().ListHypotheses(ctx, taskID, in.Status, in.Limit)
+	items, err := t.set.service.Store().ListHypothesisViews(ctx, taskID, in.Status, in.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -853,8 +860,12 @@ func (t *listHypothesesTool) Call(ctx context.Context, args json.RawMessage, too
 		if h.Conclusion != "" {
 			extra += " -> " + h.Conclusion
 		}
-		fmt.Fprintf(&b, "- [%s] (%s/%s p=%d) %s @ %s (id=%s)%s\n",
-			h.Status, h.Domain, h.RiskLevel, h.Priority, h.Title, h.TargetValue, h.ID, extra)
+		fmt.Fprintf(&b, "- [%s] (%s/%s p=%d) %s @ %s (id=%s) depends_on=[%s] ready=%v evidence=%s%s\n",
+			h.Status, h.Domain, h.RiskLevel, h.Priority, h.Title, h.TargetValue, h.ID,
+			strings.Join(h.DependsOn, ","), h.Ready, h.EvidenceGrade, extra)
+		if len(h.Blockers) > 0 {
+			fmt.Fprintf(&b, "    blockers: %s\n", strings.Join(h.Blockers, "; "))
+		}
 	}
 	return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }

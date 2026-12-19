@@ -188,6 +188,11 @@ func (s *Scheduler) StartTask(parentCtx context.Context, taskID string) error {
 
 	_, _ = s.cfg.Platform.Store().SetTaskStatus(runCtx, taskID, platform.TaskRunning)
 	_ = s.cfg.Platform.Store().SetTaskAutoRun(runCtx, taskID, true)
+	// Restart recovery (P1-A): a previous process may have died while hypotheses
+	// were "running" with no live worker. Requeue them to pending before the
+	// loop starts so the claim gate can dispatch them again; dependency and
+	// target-gate rules still apply.
+	_, _ = s.cfg.Platform.Store().RequeueRunningHypotheses(runCtx, taskID)
 
 	go func() {
 		defer func() {
@@ -289,6 +294,18 @@ func (s *Scheduler) ResolveApproval(ctx context.Context, approvalID, decision, b
 	return app, hyp, nil
 }
 
+// NudgeTask wakes an active scheduler loop (for example after an operator
+// approves a target or a dependency becomes verified through another process).
+// It is a no-op when the task is not currently running.
+func (s *Scheduler) NudgeTask(taskID string) {
+	s.mu.RLock()
+	rt := s.activeTasks[strings.TrimSpace(taskID)]
+	s.mu.RUnlock()
+	if rt != nil {
+		s.nudge(rt)
+	}
+}
+
 func (s *Scheduler) nudge(rt *runningTask) {
 	select {
 	case rt.wakeCh <- struct{}{}:
@@ -352,8 +369,24 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			}
 		}
 
-		// 2. Check pending hypotheses; if none exist, run a Planner pass to seed or conclude
-		pending, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 10)
+		// 2. Cascade terminal prerequisites (P1-A): when a dependency is
+		// falsified/stalled, a pending dependent can never become ready. Mark it
+		// falsified with an explanatory conclusion (transitively) so it neither
+		// blocks the task forever nor gets dispatched.
+		if cascaded, cErr := store.CascadeTerminalDependents(ctx, rt.taskID); cErr == nil && len(cascaded) > 0 {
+			for _, h := range cascaded {
+				s.emit(Event{
+					Kind:         EventBranchCompleted,
+					TaskID:       rt.taskID,
+					HypothesisID: h.ID,
+					Title:        "前置依赖失败，级联证伪: " + h.Title,
+					Detail:       h.Conclusion,
+				})
+			}
+		}
+
+		// 3. Check pending hypotheses; if none exist, run a Planner pass to seed or conclude
+		pending, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500)
 		if len(pending) == 0 {
 			waiting, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisWaitingApproval, 10)
 			if len(waiting) == 0 {
@@ -367,7 +400,7 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 					s.emit(Event{Kind: EventTaskError, TaskID: rt.taskID, Title: "主控规划异常", Detail: planErr.Error()})
 					return
 				}
-				pending, _ = store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 10)
+				pending, _ = store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500)
 			}
 
 			if len(pending) == 0 {
@@ -395,14 +428,18 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			}
 		}
 
-		// 3. Dispatch bounded parallel workers across pending hypotheses
+		// 4. Dispatch bounded parallel workers across READY pending hypotheses.
+		// ClaimNextHypothesis is the only dispatch gate: it skips hypotheses with
+		// unmet prerequisites or a pending/denied target host.
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, maxParallel)
+		claimedAny := false
 		for ctx.Err() == nil {
 			hyp, claimed, cerr := store.ClaimNextHypothesis(ctx, rt.taskID)
 			if cerr != nil || !claimed {
 				break
 			}
+			claimedAny = true
 			if maxBranchTurns > 0 && (hyp.MaxTurns <= 0 || hyp.MaxTurns > maxBranchTurns) {
 				hyp.MaxTurns = maxBranchTurns
 			}
@@ -420,7 +457,62 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			}
 		}
 		wg.Wait()
+
+		if claimedAny {
+			// A worker ran; re-evaluate dependencies and cascades from fresh state.
+			continue
+		}
+
+		// 5. Pending hypotheses exist but none is claimable. Two cases, both must
+		// WAIT (never dispatch, never mark the task done):
+		//   - a dependency is running / waiting_approval, or is "verified" but
+		//     only a model claim without trusted evidence;
+		//   - the target host is pending/denied by the target gate.
+		// Wake on steering, operator approval nudge, or the 15s poll; operator
+		// approval in another process is picked up by the poll.
+		if len(pending) > 0 {
+			details := waitingBlockers(ctx, store, rt.taskID)
+			if len(details) == 0 {
+				details = []string{fmt.Sprintf("%d pending hypothesis(es) are not claimable yet", len(pending))}
+			}
+			s.emit(Event{
+				Kind:   EventTaskPausedWaiting,
+				TaskID: rt.taskID,
+				Title:  fmt.Sprintf("等待前置条件或目标审批：%d 个待处理假设暂不可派发", len(pending)),
+				Detail: strings.Join(details, " | "),
+			})
+			select {
+			case <-ctx.Done():
+				return
+			case <-rt.wakeCh:
+				continue
+			case <-time.After(15 * time.Second):
+				continue
+			}
+		}
 	}
+}
+
+// waitingBlockers summarizes why pending hypotheses cannot be claimed yet
+// (unmet prerequisites, model-only "verified" dependencies, target gate
+// pending/denied). It is only used for operator-visible wait events.
+func waitingBlockers(ctx context.Context, store *platform.Store, taskID string) []string {
+	views, err := store.ListHypothesisViews(ctx, taskID, platform.HypothesisPending, 500)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, view := range views {
+		for _, blocker := range view.Blockers {
+			if seen[blocker] {
+				continue
+			}
+			seen[blocker] = true
+			out = append(out, fmt.Sprintf("%s: %s", view.ID, blocker))
+		}
+	}
+	return out
 }
 
 // schedulerSkillSections returns the SkillSections hook used by the scheduler
@@ -974,7 +1066,7 @@ func formatAttackPathForBoard(path platform.AttackPath) string {
 	for _, hop := range path.Hops {
 		fmt.Fprintf(&b, " -[%s]-> %s", hop.Rel, hop.Dst)
 	}
-	fmt.Fprintf(&b, " (verified=%v min_confidence=%.2f)", path.FullyVerified, path.MinConfidence)
+	fmt.Fprintf(&b, " (evidence_grade=%s verified=%v min_confidence=%.2f)", path.EvidenceGrade, path.FullyVerified, path.MinConfidence)
 	if gap := strings.TrimSpace(path.UnverifiedGap); gap != "" {
 		b.WriteString(" gap=" + gap)
 	}

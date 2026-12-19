@@ -34,6 +34,8 @@ var (
 	wsEvidenceResult string
 	wsEvidenceNote   string
 	wsEvidenceJSON   bool
+
+	wsTargetTask string
 )
 
 var taskCmd = &cobra.Command{Use: "task", Short: "Manage engagement tasks"}
@@ -363,9 +365,121 @@ var statsCmd = &cobra.Command{
 	},
 }
 
+// ---------------------------------------------------------------------------
+// Operator target approval gate (P1-B). Approve/deny are operator-only CLI
+// actions; no agent-callable approval tool exists.
+
+var targetCmd = &cobra.Command{
+	Use:   "target",
+	Short: "Operator approval gate for newly discovered target hosts",
+}
+var targetListCmd = &cobra.Command{
+	Use:   "list --task <task>",
+	Short: "List target approval gate hosts (pending/approved/denied)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(wsTargetTask) == "" {
+			return fmt.Errorf("--task is required (task id or issue key)")
+		}
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		ctx := context.Background()
+		task, err := svc.Store().GetTask(ctx, wsTargetTask)
+		if err != nil {
+			return err
+		}
+		rows, err := svc.Store().ListTargetApprovals(ctx, task.ID)
+		if err != nil {
+			return err
+		}
+		gate := "ON"
+		if !task.TargetGateEnabled {
+			gate = "OFF (operator-disabled; scope/RoE still enforced)"
+		}
+		key := task.IssueKey
+		if key == "" {
+			key = task.ID
+		}
+		fmt.Printf("task %s (%s) target gate: %s\n", key, task.ID, gate)
+		if len(rows) == 0 {
+			fmt.Println("No target hosts recorded yet. Newly discovered hosts are auto-approved when known or explicitly enumerated in the exact include scope; otherwise they start pending.")
+			return nil
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "STATE\tHOST\tSOURCE\tDECIDED BY\tDECIDED AT\tFEEDBACK")
+		for _, row := range rows {
+			decidedAt := "-"
+			if row.DecidedAt != nil {
+				decidedAt = row.DecidedAt.Format("2006-01-02 15:04")
+			}
+			decidedBy := row.DecidedBy
+			if decidedBy == "" {
+				decidedBy = "-"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", row.State, row.Host, row.Source, decidedBy, decidedAt, row.Feedback)
+		}
+		return w.Flush()
+	},
+}
+
+var targetApproveCmd = &cobra.Command{
+	Use:   "approve <task> <host> [feedback...]",
+	Short: "Approve a discovered target host for egress (operator-only; never widens scope)",
+	Args:  cobra.MinimumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runTargetDecision(args, true)
+	},
+}
+
+var targetDenyCmd = &cobra.Command{
+	Use:   "deny <task> <host> [feedback...]",
+	Short: "Deny a target host (sticky; rediscovery never re-approves it)",
+	Args:  cobra.MinimumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runTargetDecision(args, false)
+	},
+}
+
+func runTargetDecision(args []string, approve bool) error {
+	svc, closeDB, err := openWorkspace()
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+	ctx := context.Background()
+	task, err := svc.Store().GetTask(ctx, args[0])
+	if err != nil {
+		return err
+	}
+	host := platform.TargetHost(args[1])
+	if host == "" {
+		return fmt.Errorf("a host (hostname, URL, or IP) is required")
+	}
+	feedback := strings.Join(args[2:], " ")
+	var row platform.TargetApproval
+	if approve {
+		row, err = svc.Store().ApproveTarget(ctx, task.ID, host, "operator:cli", feedback)
+	} else {
+		row, err = svc.Store().DenyTarget(ctx, task.ID, host, "operator:cli", feedback)
+	}
+	if err != nil {
+		return err
+	}
+	action := "approved"
+	if !approve {
+		action = "denied"
+	}
+	fmt.Printf("Target %s: %s (task=%s, decided_by=%s). Scope/RoE enforcement is unchanged; approving a target never widens scope.\n",
+		action, row.Host, task.ID, row.DecidedBy)
+	return nil
+}
+
 func initWorkspaceCmds() {
-	rootCmd.AddCommand(taskCmd, findingCmd, evidenceCmd, assetCmd, reportCmd, statsCmd)
+	rootCmd.AddCommand(taskCmd, findingCmd, evidenceCmd, assetCmd, reportCmd, statsCmd, targetCmd)
 	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd, taskScopeCmd)
+	targetCmd.AddCommand(targetListCmd, targetApproveCmd, targetDenyCmd)
 	findingCmd.AddCommand(findingListCmd)
 	evidenceCmd.AddCommand(evidenceVerifyCmd)
 	assetCmd.AddCommand(assetListCmd)
@@ -390,6 +504,7 @@ func initWorkspaceCmds() {
 	assetListCmd.Flags().StringVar(&wsTask, "task", "", "filter by task id")
 	assetListCmd.Flags().StringVar(&wsQuery, "query", "", "search assets")
 	assetListCmd.Flags().IntVar(&wsLimit, "limit", 500, "max rows")
+	targetListCmd.Flags().StringVar(&wsTargetTask, "task", "", "task id or issue key (required)")
 	reportGenerateCmd.Flags().StringVar(&wsFormat, "format", "markdown", "markdown or html")
 	reportGenerateCmd.Flags().StringVar(&wsOut, "out", "", "write to file instead of stdout")
 	reportBundleCmd.Flags().StringVar(&wsOut, "out", "", "output ZIP path")

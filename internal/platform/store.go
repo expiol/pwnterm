@@ -220,7 +220,7 @@ func (s *Store) WithWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) erro
 const taskSelectColumns = `id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
 		priority, session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json,
-		created_at, updated_at, started_at, completed_at, auto_run, auto_turns`
+		target_gate_enabled, created_at, updated_at, started_at, completed_at, auto_run, auto_turns`
 
 // normalizeProxyProfileList trims, deduplicates and sorts operator-supplied
 // proxy profile ids. Ordering is stable so task updates are idempotent.
@@ -343,8 +343,12 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 		LLMProfileID:         strings.TrimSpace(in.LLMProfileID),
 		DefaultProxyProfile:  strings.TrimSpace(in.DefaultProxyProfile),
 		AllowedProxyProfiles: normalizeProxyProfileList(in.AllowedProxyProfiles),
+		TargetGateEnabled:    true,
 		CreatedAt:            now,
 		UpdatedAt:            now,
+	}
+	if in.TargetGateEnabled != nil {
+		task.TargetGateEnabled = *in.TargetGateEnabled
 	}
 	if taskStatus == TaskRunning {
 		task.StartedAt = &now
@@ -360,13 +364,13 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
 		(id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		 name, goal, description, scope_json, scope_policy_json, budget_json, status, category, priority,
-		 session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json,
+		 session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json, target_gate_enabled,
 		 auto_run, started_at, completed_at, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		task.ID, task.IssueNumber, task.IssueKey, task.BoardStatus, task.ParentID, task.AssigneeRuntime, task.Position,
 		task.Name, task.Goal, task.Description, scope, string(policyJSON), string(budgetJSON), task.Status, task.Category,
-		task.Priority, task.SessionID, task.LLMProfileID, task.DefaultProxyProfile, string(allowedProxyJSON), boolInt(task.AutoRun),
-		msPtr(task.StartedAt), msPtr(task.CompletedAt), ms(now), ms(now)); err != nil {
+		task.Priority, task.SessionID, task.LLMProfileID, task.DefaultProxyProfile, string(allowedProxyJSON), boolInt(task.TargetGateEnabled),
+		boolInt(task.AutoRun), msPtr(task.StartedAt), msPtr(task.CompletedAt), ms(now), ms(now)); err != nil {
 		return Task{}, err
 	}
 	payload, _ := json.Marshal(map[string]any{"scope": task.Scope, "issueKey": task.IssueKey})
@@ -569,6 +573,10 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 		sets = append(sets, "allowed_proxy_profiles_json = ?")
 		args = append(args, string(allowedJSON))
 	}
+	if in.TargetGateEnabled != nil {
+		sets = append(sets, "target_gate_enabled = ?")
+		args = append(args, boolInt(*in.TargetGateEnabled))
+	}
 	if in.AutoRun != nil {
 		sets = append(sets, "auto_run = ?")
 		args = append(args, boolInt(*in.AutoRun))
@@ -715,6 +723,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		`DELETE FROM sessions WHERE task_id = ?`,
 		`DELETE FROM listeners WHERE task_id = ?`,
 		`DELETE FROM relay_audit WHERE task_id = ?`,
+		`DELETE FROM target_approvals WHERE task_id = ?`,
 		`DELETE FROM runs WHERE task_id = ?`,
 	}
 	for _, stmt := range statements {
@@ -1048,36 +1057,47 @@ func (s *Store) UpsertAsset(ctx context.Context, asset Asset) (Asset, error) {
 	if asset.Confidence <= 0 {
 		asset.Confidence = 1.0
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO assets
-		(id, task_id, type, value, root_domain, ip, port, protocol, service, version, banner, tls_json,
-		 url, title, status_code, tech_json, tags_json, confidence, source, source_evidence_id,
-		 runtime_id, via_runtime_id, first_seen_at, last_seen_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(task_id, type, value) DO UPDATE SET
-			root_domain = CASE WHEN excluded.root_domain != '' THEN excluded.root_domain ELSE assets.root_domain END,
-			ip = CASE WHEN excluded.ip != '' THEN excluded.ip ELSE assets.ip END,
-			port = CASE WHEN excluded.port != 0 THEN excluded.port ELSE assets.port END,
-			protocol = CASE WHEN excluded.protocol != '' THEN excluded.protocol ELSE assets.protocol END,
-			service = CASE WHEN excluded.service != '' THEN excluded.service ELSE assets.service END,
-			version = CASE WHEN excluded.version != '' THEN excluded.version ELSE assets.version END,
-			banner = CASE WHEN excluded.banner != '' THEN excluded.banner ELSE assets.banner END,
-			tls_json = CASE WHEN excluded.tls_json != '{}' AND excluded.tls_json != '' THEN excluded.tls_json ELSE assets.tls_json END,
-			url = CASE WHEN excluded.url != '' THEN excluded.url ELSE assets.url END,
-			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE assets.title END,
-			status_code = CASE WHEN excluded.status_code != 0 THEN excluded.status_code ELSE assets.status_code END,
-			tech_json = CASE WHEN excluded.tech_json != '[]' THEN excluded.tech_json ELSE assets.tech_json END,
-			tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE assets.tags_json END,
-			confidence = CASE WHEN excluded.confidence > assets.confidence THEN excluded.confidence ELSE assets.confidence END,
-			source = CASE WHEN excluded.source != '' THEN excluded.source ELSE assets.source END,
-			source_evidence_id = CASE WHEN excluded.source_evidence_id != '' THEN excluded.source_evidence_id ELSE assets.source_evidence_id END,
-			runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE assets.runtime_id END,
-			via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE assets.via_runtime_id END,
-			last_seen_at = excluded.last_seen_at`,
-		asset.ID, asset.TaskID, asset.Type, asset.Value, asset.RootDomain, asset.IP, asset.Port,
-		asset.Protocol, asset.Service, asset.Version, asset.Banner, asset.TLSJSON,
-		asset.URL, asset.Title, asset.StatusCode, tech, tags, asset.Confidence,
-		asset.Source, asset.SourceEvidenceID, asset.RuntimeID, asset.ViaRuntimeID,
-		ms(asset.FirstSeenAt), ms(now))
+	// Single discovery hook for the target approval gate (P1-B). It runs in the
+	// same write transaction as the asset insert, BEFORE the insert, so a host
+	// is only "already known" when another asset for it existed before. The
+	// hook only INSERT OR IGNOREs target_approvals rows; rediscovery/updates
+	// never change an operator's approve/deny decision.
+	err = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if herr := registerTargetForAsset(ctx, tx, asset); herr != nil {
+			return herr
+		}
+		_, xerr := tx.ExecContext(ctx, `INSERT INTO assets
+			(id, task_id, type, value, root_domain, ip, port, protocol, service, version, banner, tls_json,
+			 url, title, status_code, tech_json, tags_json, confidence, source, source_evidence_id,
+			 runtime_id, via_runtime_id, first_seen_at, last_seen_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(task_id, type, value) DO UPDATE SET
+				root_domain = CASE WHEN excluded.root_domain != '' THEN excluded.root_domain ELSE assets.root_domain END,
+				ip = CASE WHEN excluded.ip != '' THEN excluded.ip ELSE assets.ip END,
+				port = CASE WHEN excluded.port != 0 THEN excluded.port ELSE assets.port END,
+				protocol = CASE WHEN excluded.protocol != '' THEN excluded.protocol ELSE assets.protocol END,
+				service = CASE WHEN excluded.service != '' THEN excluded.service ELSE assets.service END,
+				version = CASE WHEN excluded.version != '' THEN excluded.version ELSE assets.version END,
+				banner = CASE WHEN excluded.banner != '' THEN excluded.banner ELSE assets.banner END,
+				tls_json = CASE WHEN excluded.tls_json != '{}' AND excluded.tls_json != '' THEN excluded.tls_json ELSE assets.tls_json END,
+				url = CASE WHEN excluded.url != '' THEN excluded.url ELSE assets.url END,
+				title = CASE WHEN excluded.title != '' THEN excluded.title ELSE assets.title END,
+				status_code = CASE WHEN excluded.status_code != 0 THEN excluded.status_code ELSE assets.status_code END,
+				tech_json = CASE WHEN excluded.tech_json != '[]' THEN excluded.tech_json ELSE assets.tech_json END,
+				tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE assets.tags_json END,
+				confidence = CASE WHEN excluded.confidence > assets.confidence THEN excluded.confidence ELSE assets.confidence END,
+				source = CASE WHEN excluded.source != '' THEN excluded.source ELSE assets.source END,
+				source_evidence_id = CASE WHEN excluded.source_evidence_id != '' THEN excluded.source_evidence_id ELSE assets.source_evidence_id END,
+				runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE assets.runtime_id END,
+				via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE assets.via_runtime_id END,
+				last_seen_at = excluded.last_seen_at`,
+			asset.ID, asset.TaskID, asset.Type, asset.Value, asset.RootDomain, asset.IP, asset.Port,
+			asset.Protocol, asset.Service, asset.Version, asset.Banner, asset.TLSJSON,
+			asset.URL, asset.Title, asset.StatusCode, tech, tags, asset.Confidence,
+			asset.Source, asset.SourceEvidenceID, asset.RuntimeID, asset.ViaRuntimeID,
+			ms(asset.FirstSeenAt), ms(now))
+		return xerr
+	})
 	if err != nil {
 		return Asset{}, err
 	}
@@ -2004,13 +2024,14 @@ func scanTask(sc scanner) (Task, error) {
 	var t Task
 	var scope, policyRaw, budgetRaw, allowedProxyRaw string
 	var created, updated, started, completed int64
-	var autoRun int
+	var autoRun, targetGate int
 	if err := sc.Scan(&t.ID, &t.IssueNumber, &t.IssueKey, &t.BoardStatus, &t.ParentID, &t.AssigneeRuntime, &t.Position,
 		&t.Name, &t.Goal, &t.Description, &scope, &policyRaw, &budgetRaw, &t.Status, &t.Category,
-		&t.Priority, &t.SessionID, &t.LLMProfileID, &t.DefaultProxyProfile, &allowedProxyRaw, &created, &updated, &started, &completed,
+		&t.Priority, &t.SessionID, &t.LLMProfileID, &t.DefaultProxyProfile, &allowedProxyRaw, &targetGate, &created, &updated, &started, &completed,
 		&autoRun, &t.AutoTurns); err != nil {
 		return Task{}, err
 	}
+	t.TargetGateEnabled = targetGate != 0
 	if t.BoardStatus == "" {
 		t.BoardStatus = BoardStatusFromTaskStatus(t.Status, "")
 	}

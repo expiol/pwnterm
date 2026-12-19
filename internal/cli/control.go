@@ -48,6 +48,15 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		return proxyDecision, nil
 	}
 
+	// P1-B target approval gate: disabling the gate via configure_engagement is
+	// operator-only. Runs before any taint/RoE/--yes/bypassPermissions fast
+	// path; the interactive-only [y/N] confirmation is never bypassed.
+	if targetDecision, targetErr := a.targetGatePermissionPrecheck(ctx, toolName, input); targetErr != nil {
+		return nil, targetErr
+	} else if targetDecision != nil {
+		return targetDecision, nil
+	}
+
 	// 2.0 Cross-Boundary Taint Guard (TRUST-03): once untrusted target data has
 	// entered the session, sensitive host credential paths (~/.ssh, ~/.aws,
 	// ~/.pwnterm/config.json, /etc/shadow) and host runtime/boundary mutations

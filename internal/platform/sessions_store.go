@@ -312,11 +312,14 @@ type AttackEdge struct {
 }
 
 // AttackPath represents one discovered multi-hop path with overall verification
-// state. FullyVerified and UnverifiedGap are derived at query time from the
-// task's current evidence/verification ledger, not from stored flags.
+// state. FullyVerified, EvidenceGrade and UnverifiedGap are derived at query
+// time from the task's current evidence/verification ledger, not from stored
+// flags. EvidenceGrade is "evidence_backed" when every hop is verified and
+// "possible" otherwise; FullyVerified is kept for compatibility.
 type AttackPath struct {
 	Hops          []AttackEdge `json:"hops"`
 	FullyVerified bool         `json:"fullyVerified"`
+	EvidenceGrade string       `json:"evidenceGrade"`
 	MinConfidence float64      `json:"minConfidence"`
 	UnverifiedGap string       `json:"unverifiedGap,omitempty"`
 }
@@ -541,5 +544,6 @@ func summarizeAttackPath(hops []AttackEdge, verdicts map[int64]EvidenceTruth) At
 			}
 		}
 	}
+	p.EvidenceGrade = evidenceGrade(p.FullyVerified)
 	return p
 }

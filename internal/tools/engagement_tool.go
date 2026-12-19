@@ -48,6 +48,10 @@ type EngagementConfigRequest struct {
 	// egress authorization; --yes/AutoApprove/bypassPermissions cannot bypass).
 	DefaultProxyProfile  *string   `json:"default_proxy_profile,omitempty"`
 	AllowedProxyProfiles *[]string `json:"allowed_proxy_profiles,omitempty"`
+	// P1-B target approval gate switch. The gate defaults ON; disabling it
+	// requires interactive-only operator confirmation (--yes/bypass cannot).
+	// The agent can request it but cannot silently widen egress authorization.
+	TargetGateEnabled *bool `json:"target_gate_enabled,omitempty"`
 }
 
 // EngagementController binds and updates the active engagement task, egress
@@ -178,12 +182,16 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 				"items":       map[string]any{"type": "string"},
 				"description": "Proxy profile ids allowed for overrides ([] clears; default implicitly allowed; operator confirmation).",
 			},
+			"target_gate_enabled": map[string]any{
+				"type":        "boolean",
+				"description": "Target approval gate for new hosts (default true).",
+			},
 		},
 	}
 	base := NewBaseTool(
 		toolConfigureEngagement,
-		"Create, bind, or update the active security engagement task, network-layer Egress Scope Proxy (allowed targets + excluded paths/endpoints), workflow posture, or assessment report directly from the operator's natural-language instructions. "+
-			"Call this automatically whenever the operator names a target, defines off-limits paths (such as 'don't touch /admin'), switches tasks, or asks for a report — never ask the operator to type `/task` slash commands.",
+		"Create, bind, or update the active security engagement task, Egress Scope Proxy (allowed targets + exclusions), workflow posture, or assessment report from the operator's natural-language instructions. "+
+			"Call this automatically whenever the operator names a target, defines off-limits paths (e.g. 'don't touch /admin'), switches tasks, or asks for a report.",
 	)
 	base.inputSchema = convertSchema(schema)
 	base.isReadOnly = false
@@ -272,6 +280,12 @@ func NormalizeScopeEntries(include, exclude []string) (incClean, excClean, combi
 }
 
 func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req EngagementConfigRequest) (string, error) {
+	// P1-B: without the interactive host controller there is no way to obtain
+	// the required operator confirmation, so target gate mutations (especially
+	// disabling) are rejected outright rather than silently applied.
+	if req.TargetGateEnabled != nil {
+		return "", fmt.Errorf("target_gate_enabled requires interactive operator confirmation; it cannot be changed through the headless configure_engagement fallback (use `pwnterm target ...` or an interactive PwnTerm session)")
+	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	if action == "" {
 		action = "start_or_update"

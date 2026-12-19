@@ -97,6 +97,15 @@ var ErrOutsideTimeWindow = errors.New("egress outside RoE time window")
 // ErrWAFCircuitOpen is returned when a target host is cooling down after a 403/429 storm.
 var ErrWAFCircuitOpen = errors.New("egress WAF circuit breaker open")
 
+// ErrTargetPendingApproval is returned when a target host was discovered (a
+// target_approvals row exists) but the operator has not approved it yet. The
+// target gate runs after scope/RoE/hostguard and before any dial, so no traffic
+// leaves the host.
+var ErrTargetPendingApproval = errors.New("egress target pending operator approval")
+
+// ErrTargetDenied is returned when the operator denied the target host.
+var ErrTargetDenied = errors.New("egress target denied by operator")
+
 // BlockedEvent records a single denied connection or request for telemetry and audit.
 type BlockedEvent struct {
 	TaskID string `json:"taskId,omitempty"`
@@ -496,6 +505,36 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 			isWAF := errors.Is(err, ErrWAFCircuitOpen)
 			g.recordBlockMeta(taskID, targetForScope, err.Error(), "egress.host_guard", "", 0, isWAF)
 			return nil, taskID, err
+		}
+	}
+
+	// P1-B target approval gate: runs AFTER scope/RoE/hostguard and BEFORE any
+	// dial (direct or upstream), so a pending/denied host never opens a
+	// connection and approving a target can never widen the scope gate above.
+	// A host with no target record is not blocked (scope/RoE only): see the
+	// documented known limitation in target_gate.go.
+	if g.cfg.TrafficStore != nil && taskID != "" {
+		gate, gerr := g.cfg.TrafficStore.CheckTargetGate(ctx, taskID, host)
+		if gerr != nil {
+			reason := "target approval gate evaluation failed: " + gerr.Error()
+			g.recordBlockMeta(taskID, targetForScope, reason, "target_gate.error", "", 0, false)
+			return nil, taskID, fmt.Errorf("target approval gate: %w", gerr)
+		}
+		switch gate.State {
+		case platform.TargetStatePending:
+			reason := gate.Reason
+			if reason == "" {
+				reason = "target " + gate.Host + " is pending operator approval"
+			}
+			g.recordBlockMeta(taskID, targetForScope, reason, "target_gate.pending", "", 0, false)
+			return nil, taskID, fmt.Errorf("%w: %s", ErrTargetPendingApproval, reason)
+		case platform.TargetStateDenied:
+			reason := gate.Reason
+			if reason == "" {
+				reason = "target " + gate.Host + " was denied by the operator"
+			}
+			g.recordBlockMeta(taskID, targetForScope, reason, "target_gate.denied", "", 0, false)
+			return nil, taskID, fmt.Errorf("%w: %s", ErrTargetDenied, reason)
 		}
 	}
 
@@ -907,7 +946,7 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	resp, roundErr := tr.RoundTrip(req)
 	if roundErr != nil {
 		status := http.StatusBadGateway
-		if errors.Is(roundErr, ErrScopeDenied) {
+		if errors.Is(roundErr, ErrScopeDenied) || errors.Is(roundErr, ErrTargetPendingApproval) || errors.Is(roundErr, ErrTargetDenied) {
 			status = http.StatusForbidden
 		} else if errors.Is(roundErr, ErrWAFCircuitOpen) {
 			status = http.StatusTooManyRequests
@@ -1099,7 +1138,7 @@ func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
 	upstream, _, err := g.DialScoped(socksCtx, hostPort, hostPort)
 	if err != nil {
 		rep := byte(0x05) // connection refused
-		if errors.Is(err, ErrScopeDenied) {
+		if errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrTargetPendingApproval) || errors.Is(err, ErrTargetDenied) {
 			rep = 0x02 // connection not allowed by ruleset (RFC 1928!)
 		}
 		_, _ = clientConn.Write([]byte{0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0})

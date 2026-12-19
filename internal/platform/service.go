@@ -816,13 +816,14 @@ func writeMarkdownReportV2Sections(b *strings.Builder, extras reportExtras) {
 
 	// 7. Directed attack paths.
 	b.WriteString("## 7. 有向攻击路径与证据缺口 (Gap)\n\n")
-	b.WriteString("> 路径的 fullyVerified / 缺口在每次读取时按任务内证据及其可信验证动态计算；删除证据、反证或跨任务证据会立即降级。\n\n")
+	b.WriteString("> 模型整理，等级以证据为准（paths/steps are model-summarized; the evidence grade follows the evidence ledger, not the narrative）。\n\n")
+	b.WriteString("> 路径的 Evidence Grade / fullyVerified / 缺口在每次读取时按任务内证据及其可信验证动态计算；删除证据、反证或跨任务证据会立即降级。\n\n")
 	if len(extras.AttackPaths) == 0 {
 		b.WriteString("_未记录有向攻击路径。_\n\n")
 	} else {
 		for i, path := range extras.AttackPaths {
-			fmt.Fprintf(b, "### 7.%d 攻击路径（fullyVerified=%v · minConfidence=%.2f）\n\n",
-				i+1, path.FullyVerified, path.MinConfidence)
+			fmt.Fprintf(b, "### 7.%d 攻击路径（Evidence Grade: %s · fullyVerified=%v · minConfidence=%.2f）\n\n",
+				i+1, path.EvidenceGrade, path.FullyVerified, path.MinConfidence)
 			if strings.TrimSpace(path.UnverifiedGap) != "" {
 				fmt.Fprintf(b, "**未验证缺口 (Gap)**：%s\n\n", path.UnverifiedGap)
 			}

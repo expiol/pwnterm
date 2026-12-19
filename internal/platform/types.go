@@ -96,6 +96,7 @@ const (
 	ActivityTool     = "tool"
 	ActivityFinding  = "finding"
 	ActivityAsset    = "asset"
+	ActivityTarget   = "target"
 	ActivityApproval = "approval"
 	ActivityReport   = "report"
 	ActivityError    = "error"
@@ -190,8 +191,12 @@ type Hypothesis struct {
 	ApprovalID    string         `json:"approvalId,omitempty"`
 	Checkpoint    map[string]any `json:"checkpoint,omitempty"`
 	FindingID     string         `json:"findingId,omitempty"`
-	CreatedAt     time.Time      `json:"createdAt"`
-	UpdatedAt     time.Time      `json:"updatedAt"`
+	// DependsOn lists same-task prerequisite hypothesis IDs that must be
+	// evidence-verified before this branch may be dispatched. It is immutable
+	// after creation (UpdateHypothesis never writes depends_on_json).
+	DependsOn []string  `json:"dependsOn,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // Artifact points to cold-stored raw tool output paired with its distilled summary.
@@ -273,15 +278,19 @@ type Task struct {
 	// DefaultProxyProfile optionally binds this task to a named egress proxy
 	// profile. Empty keeps the current global /proxy behaviour. Mutating these
 	// fields requires operator confirmation (configure_engagement).
-	DefaultProxyProfile  string     `json:"defaultProxyProfile,omitempty"`
-	AllowedProxyProfiles []string   `json:"allowedProxyProfiles,omitempty"`
-	CreatedAt            time.Time  `json:"createdAt"`
-	UpdatedAt            time.Time  `json:"updatedAt"`
-	StartedAt            *time.Time `json:"startedAt,omitempty"`
-	CompletedAt          *time.Time `json:"completedAt,omitempty"`
-	AutoRun              bool       `json:"autoRun"`
-	AutoTurns            int        `json:"autoTurns"`
-	Stats                TaskStats  `json:"stats"`
+	DefaultProxyProfile  string   `json:"defaultProxyProfile,omitempty"`
+	AllowedProxyProfiles []string `json:"allowedProxyProfiles,omitempty"`
+	// TargetGateEnabled gates newly discovered hosts behind operator approval
+	// (default true). Only an operator can disable it; the agent path requires
+	// interactive-only confirmation in configure_engagement.
+	TargetGateEnabled bool       `json:"targetGateEnabled"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+	StartedAt         *time.Time `json:"startedAt,omitempty"`
+	CompletedAt       *time.Time `json:"completedAt,omitempty"`
+	AutoRun           bool       `json:"autoRun"`
+	AutoTurns         int        `json:"autoTurns"`
+	Stats             TaskStats  `json:"stats"`
 }
 
 // TaskStats are derived counters shown on task cards and the dashboard.
@@ -658,7 +667,10 @@ type CreateTaskInput struct {
 	LLMProfileID         string       `json:"llmProfileId"`
 	DefaultProxyProfile  string       `json:"defaultProxyProfile,omitempty"`
 	AllowedProxyProfiles []string     `json:"allowedProxyProfiles,omitempty"`
-	AutoRun              bool         `json:"autoRun"`
+	// TargetGateEnabled optionally disables the new-host approval gate at
+	// creation. Nil defaults to true (gate ON).
+	TargetGateEnabled *bool `json:"targetGateEnabled,omitempty"`
+	AutoRun           bool  `json:"autoRun"`
 	// ExplicitID & ExplicitIssueKey are used when syncing issues across Hub <-> CLI Runtime.
 	ExplicitID          string `json:"explicitId,omitempty"`
 	ExplicitIssueNumber int    `json:"explicitIssueNumber,omitempty"`
@@ -683,6 +695,7 @@ type UpdateTaskInput struct {
 	LLMProfileID         *string      `json:"llmProfileId,omitempty"`
 	DefaultProxyProfile  *string      `json:"defaultProxyProfile,omitempty"`
 	AllowedProxyProfiles *[]string    `json:"allowedProxyProfiles,omitempty"`
+	TargetGateEnabled    *bool        `json:"targetGateEnabled,omitempty"`
 	AutoRun              *bool        `json:"autoRun,omitempty"`
 }
 
