@@ -46,6 +46,50 @@ func ResidentToolNames() map[string]bool {
 	return out
 }
 
+// reconResidentTools keeps the recon/audit benchmark loop lean: only the tools
+// it needs before ToolSearch are resident, while workbench tools remain
+// discoverable through ToolSearch. configure_runtime and TodoWrite are large
+// schemas (together ~7.5KB) and were not used by recon runs.
+var reconResidentTools = map[string]bool{
+	"Bash":                 true,
+	"Read":                 true,
+	"Write":                true,
+	"WebFetch":             true,
+	"configure_engagement": true,
+}
+
+// ResidentToolNamesForWorkflow selects the initial resident set for a workflow.
+// Empty/unknown workflows keep the full default core set. ToolSearch is always
+// added by ToolLoader.Visible regardless of this map.
+func ResidentToolNamesForWorkflow(workflow string) map[string]bool {
+	if strings.EqualFold(strings.TrimSpace(workflow), "recon") {
+		out := make(map[string]bool, len(reconResidentTools))
+		for name := range reconResidentTools {
+			out[name] = true
+		}
+		return out
+	}
+	return ResidentToolNames()
+}
+
+// SetResidentTools replaces the always-resident set for an existing loader.
+// Previously ToolSearch-loaded tools remain callable for the session.
+func (l *ToolLoader) SetResidentTools(always map[string]bool) {
+	if l == nil {
+		return
+	}
+	if len(always) == 0 {
+		always = ResidentToolNames()
+	}
+	copied := make(map[string]bool, len(always))
+	for name := range always {
+		copied[name] = true
+	}
+	l.mu.Lock()
+	l.always = copied
+	l.mu.Unlock()
+}
+
 // ToolSearchResult describes a tool matched by ToolSearch.
 type ToolSearchResult struct {
 	Name        string

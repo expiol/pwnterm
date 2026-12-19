@@ -210,6 +210,7 @@ func (a *App) Initialize() error {
 		return err
 	}
 	a.settings = cfg
+	a.refreshResidentTools()
 
 	if err := a.reloadRuntime(); err != nil {
 		return err
@@ -863,6 +864,16 @@ func openPlatform(path string) (*platform.Service, error) {
 		return nil, err
 	}
 	return platform.NewService(store), nil
+}
+
+// refreshResidentTools keeps the progressive loader's always-resident set in
+// sync with the active workflow. Recon uses a compact set; other workflows use
+// the normal core set. Tools already loaded through ToolSearch remain loaded.
+func (a *App) refreshResidentTools() {
+	if a == nil || a.toolLoader == nil || a.settings == nil {
+		return
+	}
+	a.toolLoader.SetResidentTools(tools.ResidentToolNamesForWorkflow(a.settings.Workflow))
 }
 
 func (a *App) hostTools() tools.HostTools {
