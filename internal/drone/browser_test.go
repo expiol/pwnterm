@@ -215,3 +215,47 @@ func TestDroneBrowserScopeGatewayEnforcesSyncedTaskScope(t *testing.T) {
 		t.Fatalf("no-RoE response = %d %q, want 403 no synced RoE", resp.StatusCode, string(body))
 	}
 }
+
+func TestDroneBrowserGatewayHonorsFullRoEKillSwitch(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ROE-OK")
+	}))
+	defer target.Close()
+
+	d, err := New(Config{ID: "rt_browser_roe", Name: "browser-roe", Role: "worker", BrowserChromePath: filepath.Join(t.TempDir(), "no-chrome")})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer d.closeBrowserSessions()
+	defer func() { _ = d.egress.Close() }()
+
+	roe := platform.DefaultConservativeRoE("task-kill", []string{"127.0.0.1"}, nil)
+	roe.Targets.AllowPrivateIPs = true
+	roe.Authorization.KillSwitch = true
+	ver := platform.RoEVersion{ID: "roe_kill", TaskID: "task-kill", Version: 1, Status: "active", Hash: "hash-kill", RoE: roe}
+	d.roeMu.Lock()
+	d.roe["task-kill"] = fleet.RoESyncPayload{
+		TaskID: "task-kill", RoEHash: ver.Hash, ScopePolicy: roe.DeriveScopePolicy(), RoE: &ver,
+	}
+	d.roeMu.Unlock()
+
+	gw, err := d.newBrowserScopeGateway("task-kill")
+	if err != nil {
+		t.Fatalf("newBrowserScopeGateway: %v", err)
+	}
+	pu, _ := url.Parse(gw.HTTPProxyURL())
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
+	resp, err := client.Get(target.URL + "/allowed")
+	if err != nil {
+		t.Fatalf("GET through kill-switch gateway: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	_ = gw.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("kill-switch gateway response = %d %q, want 403", resp.StatusCode, string(body))
+	}
+	if !strings.Contains(strings.ToLower(string(body)), "kill") {
+		t.Fatalf("kill-switch denial body = %q, want kill-switch reason", string(body))
+	}
+}

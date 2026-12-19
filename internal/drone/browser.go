@@ -155,7 +155,7 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 // ScopePolicy on every request so a RoE sync update applies to new traffic; a
 // missing RoE fails closed (enforce=true with an error).
 func (d *Drone) newBrowserScopeGateway(taskID string) (*egress.Gateway, error) {
-	gw, err := egress.New(context.Background(), egress.Config{
+	cfg := egress.Config{
 		ListenAddr: "127.0.0.1:0",
 		Resolver: func(context.Context) (string, platform.ScopePolicy, bool, error) {
 			roeSync, ok := d.roeFor(taskID)
@@ -164,7 +164,17 @@ func (d *Drone) newBrowserScopeGateway(taskID string) (*egress.Gateway, error) {
 			}
 			return taskID, roeSync.ScopePolicy, true, nil
 		},
-	})
+	}
+	// If the coordinator included the full versioned RoE, let the gateway apply
+	// the same pre-dial rules as the coordinator (time windows, expiry, kill
+	// switch, forbidden systems) rather than only the derived ScopePolicy.
+	if roeSync, ok := d.roeFor(taskID); ok && roeSync.RoE != nil {
+		roeVer := roeSync.RoE
+		cfg.RoEResolver = func(context.Context) (string, *platform.RoEVersion, bool, error) {
+			return taskID, roeVer, true, nil
+		}
+	}
+	gw, err := egress.New(context.Background(), cfg)
 	if err != nil {
 		return nil, fmt.Errorf("start browser egress gateway: %w", err)
 	}
