@@ -97,6 +97,17 @@ provider → {contextbudget, stdlib}
 platform→ (sqlite only)
 ```
 
+### Workflow-aware resident tool set
+
+`ToolLoader` keeps a small always-resident set and makes everything else
+discoverable through ToolSearch. The `recon` workflow uses a compact set
+(Bash, Read, Write, WebFetch, configure_engagement; ToolSearch is always
+added), while attack/audit/report retain the full 13-tool core. The App
+refreshes the set after settings load and `/mode` changes; tools already loaded
+through ToolSearch remain loaded. This reduced the local Kestrel first request
+from ~10.9k to ~7.1k prompt tokens (14 → 6 tools, 28.3KB → 14.1KB schema) and
+the two-trial average input from 208k to 146k while keeping 100/100.
+
 ## Context management and compaction
 
 `internal/query/compaction.go` implements token-native context accounting
