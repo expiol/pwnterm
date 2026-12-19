@@ -446,7 +446,9 @@ func TestCLIEndToEndToolsCatalogAIAndCustomRecipe(t *testing.T) {
 		t.Fatalf("tools ai did not install adapter: %v", err)
 	}
 
-	// Custom catalog pack with a safe --run recipe, then unavailable-manager failure.
+	// v3.3 plugin core: the legacy <home>/tools/catalog.d/*.json auto-merge is
+	// disabled. A custom pack dropped there must NOT become model-visible,
+	// installable, or able to run its recipe.
 	customDir := filepath.Join(home, "tools", "catalog.d")
 	if err := os.MkdirAll(customDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -473,18 +475,20 @@ func TestCLIEndToEndToolsCatalogAIAndCustomRecipe(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(customDir, "custom.json"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	res = runCLI(t, home, nil, "tools", "show", "custom-adapter")
+	if res.exitCode == 0 || !strings.Contains(res.stdout+res.stderr, "not found") {
+		t.Fatalf("catalog.d custom pack must be ignored by `tools show`: %+v", res)
+	}
 	res = runCLI(t, home, nil, "tools", "install", "custom-adapter", "--run", "--manager", "go", "--yes")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "ran: printf custom") {
-		t.Fatalf("custom recipe install: %+v", res)
+	if res.exitCode == 0 {
+		t.Fatalf("catalog.d custom pack must not be installable: %+v", res)
 	}
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "custom" {
-		t.Fatalf("custom recipe marker: data=%q err=%v", data, err)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("catalog.d custom recipe executed despite auto-merge being disabled: %v", err)
 	}
-	res = runCLI(t, home, nil, "tools", "uninstall", "custom-adapter")
-	if res.exitCode != 0 {
-		t.Fatalf("uninstall custom: %+v", res)
-	}
-	res = runCLI(t, home, nil, "tools", "install", "custom-adapter", "--run", "--manager", "missing-manager", "--yes")
+	// Built-in catalog installs still work through the operator CLI; an
+	// unavailable package manager still fails clearly.
+	res = runCLI(t, home, nil, "tools", "install", "nuclei", "--run", "--manager", "missing-manager", "--yes")
 	if res.exitCode == 0 || !strings.Contains(res.stderr, "missing-manager") {
 		t.Fatalf("unavailable manager should fail: %+v", res)
 	}

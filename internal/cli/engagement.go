@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/prompt"
 	"github.com/expiol/pwnterm/internal/settings"
 	"github.com/expiol/pwnterm/internal/tools"
@@ -46,6 +47,18 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	// here. Enabling (tightening) needs no confirmation.
 	if req.TargetGateEnabled != nil && !targetGateActionAllowed(action) {
 		return "", fmt.Errorf("target_gate_enabled is only supported with action start_or_update, new or replace_scope (got %q)", action)
+	}
+	// v3.3 plugin task allowlist. Operator-only mutation: the interactive-only
+	// confirmation happens in canUseTool (agent path) before this controller is
+	// reached; --yes/AutoApprove/bypassPermissions cannot bypass it. Here we
+	// validate the requested ids and persist the normalized list.
+	if req.AllowedPlugins != nil {
+		if !pluginTaskPolicyActionAllowed(action) {
+			return "", fmt.Errorf("allowed_plugins is only supported with action start_or_update, new or replace_scope (got %q)", action)
+		}
+		if err := a.validatePluginTaskPolicyRequest(req); err != nil {
+			return "", err
+		}
 	}
 
 	var notes []string
@@ -337,6 +350,11 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 			}
 			notes = append(notes, fmt.Sprintf("proxy_default=%q proxy_allowed=%v", proxyDefault, proxyAllowed))
 		}
+		var allowedPlugins []string
+		if req.AllowedPlugins != nil {
+			allowedPlugins = plugin.NormalizeIDList(*req.AllowedPlugins)
+			notes = append(notes, fmt.Sprintf("allowed_plugins=%v", allowedPlugins))
+		}
 		task, err := store.CreateTask(ctx, platform.CreateTaskInput{
 			Name:                 strings.TrimSpace(req.Name),
 			Goal:                 goal,
@@ -350,6 +368,7 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 			AssigneeRuntime:      strings.TrimSpace(req.AssigneeRuntime),
 			DefaultProxyProfile:  proxyDefault,
 			AllowedProxyProfiles: proxyAllowed,
+			AllowedPlugins:       allowedPlugins,
 			TargetGateEnabled:    req.TargetGateEnabled,
 		})
 		if err != nil {
@@ -506,6 +525,11 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		}
 		notes = append(notes, "target_gate_enabled -> "+state)
 	}
+	if req.AllowedPlugins != nil {
+		nextAllowed := plugin.NormalizeIDList(*req.AllowedPlugins)
+		upd.AllowedPlugins = &nextAllowed
+		notes = append(notes, fmt.Sprintf("allowed_plugins=%v", nextAllowed))
+	}
 
 	updated, err := store.UpdateTask(ctx, existing.ID, upd)
 	if err != nil {
@@ -627,6 +651,9 @@ func (a *App) formatEngagementStatus(headline string, task *platform.Task, notes
 			def = "(none)"
 		}
 		fmt.Fprintf(&b, "- Egress proxy profiles: default=%s allowed=[%s] (override via tool `proxy_profile`; operator-managed)\n", def, strings.Join(proxyAllowedSet(*task), ", "))
+	}
+	if len(task.AllowedPlugins) > 0 {
+		fmt.Fprintf(&b, "- Authorized plugins: %s (installed+enabled+task-allowlisted; plugin playbooks load as `plugin:<id>`, plugin MCP tools as `mcp__<id>__<tool>`; operator-managed)\n", strings.Join(task.AllowedPlugins, ", "))
 	}
 	if task.TargetGateEnabled {
 		b.WriteString("- Target approval gate: ON — newly discovered hosts outside exact include scope / known hosts need operator approval (`pwnterm target list --task <id>`, `pwnterm target approve|deny <task> <host>`, or `/targets`, `/target approve|deny`); approving a target never widens scope\n")

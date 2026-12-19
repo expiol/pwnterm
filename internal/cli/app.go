@@ -103,6 +103,7 @@ type App struct {
 	browserMu      sync.Mutex
 	sessionManager *rtpkg.SessionManager
 	pluginRegistry *plugin.Registry
+	pluginStore    *plugin.Store
 	mcpManager     *mcp.ConnectionManager
 	task           *platform.Task
 	taskMu         sync.RWMutex
@@ -281,7 +282,12 @@ func (a *App) Initialize() error {
 		a.sessionManager.SetPersistence(newStoreRuntimePersistence(a.platform.Store()))
 		_ = a.sessionManager.Reconcile(a.ctx)
 	}
-	a.pluginRegistry = plugin.NewRegistry(layout.Home + "/plugins")
+	// v3.3 plugin core: DomainPacks are compiled-in only. The legacy
+	// ~/.pwnterm/plugins/*.json auto-load (unverified prompt/MCP injection) is
+	// removed; hash-pinned, operator-installed content lives in plugin.Store.
+	a.pluginRegistry = plugin.NewRegistry("")
+	a.pluginStore = plugin.NewStore(layout.Home)
+	tools.SetPluginSkillProvider(a.AuthorizedPluginSkills)
 	tools.SetCommandDistillHook(func(ctx context.Context, command string, raw []byte) string {
 		a.taskMu.RLock()
 		current := a.task
@@ -1295,6 +1301,7 @@ func (a *App) Shutdown() {
 	tools.SetEgressTransportHook(nil, nil)
 	tools.SetScopedDialHook(nil)
 	tools.SetWebFetchScopeHook(nil)
+	tools.SetPluginSkillProvider(nil)
 	if a.cancel != nil {
 		a.cancel()
 	}

@@ -374,7 +374,7 @@ var toolSearchAliases = map[string][]string{
 	"goal_met":              {"goal", "complete", "done", "finish", "objective"},
 	"record_retest":         {"retest", "verify", "finding", "evidence"},
 	"add_task_scope":        {"scope", "task", "target", "engagement", "authorization"},
-	"tool_catalog":          {"catalog", "adapter", "tool", "install", "capability"},
+	"tool_catalog":          {"catalog", "adapter", "tool", "capability"},
 	"EnterPlanMode":         {"plan", "planning", "design", "approval", "mode"},
 	"ExitPlanMode":          {"plan", "planning", "approval", "exit", "ready"},
 	"TaskGet":               {"task", "background", "async", "result", "status", "output", "shell"},

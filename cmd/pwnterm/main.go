@@ -126,6 +126,7 @@ func init() {
 	initDaemonCmds()
 	initV2Cmds()
 	initProofCmds()
+	initPluginCmd()
 	rootCmd.AddCommand(newDroneCommand())
 	rootCmd.AddCommand(newNodeCommand())
 }

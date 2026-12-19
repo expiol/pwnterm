@@ -48,6 +48,21 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		return proxyDecision, nil
 	}
 
+	// v3.3 plugin gate. Runs BEFORE any taint/RoE/default-policy/--yes/bypass
+	// fast path:
+	//   - configure_engagement allowed_plugins requires live interactive-only
+	//     operator confirmation (--yes/AutoApprove/bypassPermissions cannot
+	//     widen a task's plugin allowlist);
+	//   - model-initiated `pwnterm plugin ...` shell commands are denied
+	//     outright (plugin installation/lifecycle/grants are operator-only);
+	//   - plugin-namespaced MCP tools (mcp__<plugin-id>__*) and c2_* tools
+	//     require the plugin to be enabled and authorized for the active task.
+	if pluginDecision, pluginErr := a.pluginPermissionPrecheck(ctx, toolName, input); pluginErr != nil {
+		return nil, pluginErr
+	} else if pluginDecision != nil {
+		return pluginDecision, nil
+	}
+
 	// P1-B target approval gate: disabling the gate via configure_engagement is
 	// operator-only. Runs before any taint/RoE/--yes/bypassPermissions fast
 	// path; the interactive-only [y/N] confirmation is never bypassed.
@@ -150,32 +165,6 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 				return &types.PermissionDecision{
 					Behavior: types.PermissionBehaviorDeny,
 					Message:  "user declined command: " + safety.Message,
-				}, nil
-			}
-			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
-		}
-	}
-
-	// Catalog adapter installation: installing instructions is low risk, but
-	// running a package-manager recipe touches the host and needs approval.
-	if toolName == "tool_catalog" {
-		var payload struct {
-			Action string   `json:"action"`
-			Name   string   `json:"name"`
-			Names  []string `json:"names"`
-			Run    bool     `json:"run"`
-		}
-		_ = json.Unmarshal(input, &payload)
-		if strings.EqualFold(strings.TrimSpace(payload.Action), "install") && payload.Run {
-			names := append([]string(nil), payload.Names...)
-			if strings.TrimSpace(payload.Name) != "" {
-				names = append(names, strings.TrimSpace(payload.Name))
-			}
-			detail := "install package-manager dependencies for: " + strings.Join(names, ", ")
-			if !a.confirmToolExecution(ctx, toolName, detail, "Host package installation") {
-				return &types.PermissionDecision{
-					Behavior: types.PermissionBehaviorDeny,
-					Message:  "operator declined host package installation",
 				}, nil
 			}
 			return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil

@@ -50,6 +50,7 @@ When the operator names a target, objective, exclusion, or budget in plain langu
   "default_proxy_profile": "default-cn",
   "allowed_proxy_profiles": ["default-cn", "burp"],
   "target_gate_enabled": true,
+  "allowed_plugins": ["acme-playbook"],
   "comment": "Engagement initialized; scope and exclusions confirmed with the operator.",
   "milestone": "surface_mapped"
 }
@@ -62,6 +63,7 @@ When the operator names a target, objective, exclusion, or budget in plain langu
 - `workflow` accepts `attack` | `recon` | `audit` | `analysis` | `report`.
 - `default_proxy_profile` / `allowed_proxy_profiles` bind operator-defined named egress proxy profiles to the task (v3.2; ids configured under `proxyProfiles` in `~/.pwnterm/config.json`). The default profile is automatically authorized for its task; single-execution/session/run overrides may select only the default or an allowlisted id. Changing either field always requires explicit interactive operator confirmation — `--yes` / AutoApprove / bypassPermissions cannot widen the allowlist. Set `default_proxy_profile` to `""` and `allowed_proxy_profiles` to `[]` to clear. Only valid with `start_or_update`, `new` or `replace_scope`.
 - `target_gate_enabled` (default `true`) gates NEWLY DISCOVERED target hosts behind operator approval: a host that was already known or is explicitly enumerated as an exact host in the include scope is auto-approved, while a new subdomain matched only by a wildcard (`*.acme.com`) or path rule starts `pending` and is blocked at the egress gateway until approved. Approving a target never widens scope or RoE. Only the operator can decide (`pwnterm target list --task PWN-1`, `pwnterm target approve|deny PWN-1 <host>`, or `/targets`, `/target approve|deny`); there is no agent-callable approval tool. Disabling the gate via `target_gate_enabled=false` requires explicit interactive-only operator confirmation (`--yes`/bypass cannot); only valid with `start_or_update`, `new` or `replace_scope`. Known limit: the gate is host-level; a host with no target record (not discovered/registered) is governed by scope/RoE only.
+- `allowed_plugins` is the operator-only v3.3 plugin task allowlist: installed plugin ids that this task may load (playbooks as `plugin:<id>`, plugin MCP tools as `mcp__<id>__<tool>`, C2 broker tools). Every change requires explicit live interactive operator confirmation — `--yes` / AutoApprove / bypassPermissions cannot widen it and the model can only select ids already listed. `[]` clears it. Plugins must also be globally enabled and permitted by the plugin lockfile's `allowedTasks`; the operator maintains grants with `pwnterm plugin task allow|deny` or `/plugin task allow|deny`, and installs/enables plugins only via the operator CLI (`pwnterm plugin install|enable`). Only valid with `start_or_update`, `new` or `replace_scope`.
 
 Use `replace_scope` to replace the whole include/exclude list instead of merging entries:
 

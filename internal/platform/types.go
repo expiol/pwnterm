@@ -280,6 +280,19 @@ type Task struct {
 	// fields requires operator confirmation (configure_engagement).
 	DefaultProxyProfile  string   `json:"defaultProxyProfile,omitempty"`
 	AllowedProxyProfiles []string `json:"allowedProxyProfiles,omitempty"`
+	// AllowedPlugins is the operator-maintained plugin allowlist for this task
+	// (v3.3 plugin core). A plugin is usable only when it is installed, enabled
+	// and listed here (and permitted by the lockfile's plugin-side allowedTasks
+	// restriction). The model can only select ids from this list; it can never
+	// extend it. Mutations go through operator-only paths (configure_engagement
+	// allowed_plugins requires interactive-only confirmation; /plugin task; the
+	// `pwnterm plugin task` CLI).
+	AllowedPlugins []string `json:"allowedPlugins,omitempty"`
+	// ReportPluginID optionally records the operator-selected report content
+	// pack for this task (v18 placeholder). v3.3 renders report packs through
+	// the explicit `pwnterm plugin render <id> --task <ref>` path; future
+	// configure_engagement report wiring can honour this field.
+	ReportPluginID string `json:"reportPluginId,omitempty"`
 	// TargetGateEnabled gates newly discovered hosts behind operator approval
 	// (default true). Only an operator can disable it; the agent path requires
 	// interactive-only confirmation in configure_engagement.
@@ -667,6 +680,8 @@ type CreateTaskInput struct {
 	LLMProfileID         string       `json:"llmProfileId"`
 	DefaultProxyProfile  string       `json:"defaultProxyProfile,omitempty"`
 	AllowedProxyProfiles []string     `json:"allowedProxyProfiles,omitempty"`
+	AllowedPlugins       []string     `json:"allowedPlugins,omitempty"`
+	ReportPluginID       string       `json:"reportPluginId,omitempty"`
 	// TargetGateEnabled optionally disables the new-host approval gate at
 	// creation. Nil defaults to true (gate ON).
 	TargetGateEnabled *bool `json:"targetGateEnabled,omitempty"`
@@ -695,6 +710,8 @@ type UpdateTaskInput struct {
 	LLMProfileID         *string      `json:"llmProfileId,omitempty"`
 	DefaultProxyProfile  *string      `json:"defaultProxyProfile,omitempty"`
 	AllowedProxyProfiles *[]string    `json:"allowedProxyProfiles,omitempty"`
+	AllowedPlugins       *[]string    `json:"allowedPlugins,omitempty"`
+	ReportPluginID       *string      `json:"reportPluginId,omitempty"`
 	TargetGateEnabled    *bool        `json:"targetGateEnabled,omitempty"`
 	AutoRun              *bool        `json:"autoRun,omitempty"`
 }

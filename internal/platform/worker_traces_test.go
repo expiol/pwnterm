@@ -680,8 +680,8 @@ func TestMigrationV17WorkerTraces(t *testing.T) {
 	if err := reopened.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*), MAX(version) FROM platform_migrations`).Scan(&migCount, &maxVersion); err != nil {
 		t.Fatalf("read migrations: %v", err)
 	}
-	if maxVersion != 17 {
-		t.Fatalf("max migration version = %d, want 17", maxVersion)
+	if maxVersion != 18 {
+		t.Fatalf("max migration version = %d, want 18", maxVersion)
 	}
 	var applied int
 	if err := reopened.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM platform_migrations WHERE version = 17`).Scan(&applied); err != nil || applied != 1 {

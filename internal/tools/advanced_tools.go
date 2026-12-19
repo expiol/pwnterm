@@ -94,6 +94,17 @@ func (t *SkillTool) Description(ctx context.Context, input json.RawMessage, opti
 	if len(loadErrs) > 0 {
 		b.WriteString("\nSome skill files could not be loaded; ignore malformed entries unless the user asks to fix them.")
 	}
+	if pluginSkills := authorizedPluginSkills(); len(pluginSkills) > 0 {
+		b.WriteString("\n Authorized plugin playbooks for the active task (explicit load only via `plugin:<id>`; never auto-injected):")
+		for _, skill := range pluginSkills {
+			b.WriteString("\n- ")
+			b.WriteString(skill.Name)
+			if skill.Description != "" {
+				b.WriteString(": ")
+				b.WriteString(skill.Description)
+			}
+		}
+	}
 	return b.String(), nil
 }
 
@@ -115,6 +126,21 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 		}, nil
 	}
 
+	// Plugin playbooks live in the `plugin:<id>` namespace and are served only
+	// when the plugin is installed, enabled and authorized for the active task.
+	// They never fall back to built-in/global skills, never shadow built-ins and
+	// are never auto-loaded.
+	if IsPluginSkillName(input.SkillName) {
+		targetSkill, found := resolvePluginSkill(input.SkillName)
+		if !found {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("plugin playbook %q is not available: it is not installed/enabled, or the active task is not authorized for it (operator: `pwnterm plugin task allow <plugin-id> <task>`); plugin playbooks are loadable only from the task allowlist", input.SkillName),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+		return serveSkillResult(targetSkill, input.File, toolCtx)
+	}
+
 	cwd := ""
 	if toolCtx != nil {
 		cwd = toolCtx.Options.Cwd
@@ -122,24 +148,7 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	skills, loadErrs := LoadSkillDefinitions(cwd)
 	targetSkill, found := resolveSkillByName(skills, input.SkillName)
 	if found {
-		if input.File != "" {
-			return readSkillFile(targetSkill, input.File, toolCtx)
-		}
-		content := targetSkill.Content
-		if content == "" {
-			data, err := os.ReadFile(targetSkill.Path)
-			if err != nil {
-				return &types.ToolResult{
-					Error:     fmt.Errorf("failed to read skill %q: %w", targetSkill.Name, err),
-					ToolUseID: skillToolUseID(toolCtx),
-				}, nil
-			}
-			content = string(data)
-		}
-		return &types.ToolResult{
-			Output:    formatSkillInstructions(targetSkill, content),
-			ToolUseID: skillToolUseID(toolCtx),
-		}, nil
+		return serveSkillResult(targetSkill, input.File, toolCtx)
 	}
 
 	message := fmt.Sprintf("skill %q not found", input.SkillName)
@@ -148,6 +157,29 @@ func (t *SkillTool) Call(ctx context.Context, args json.RawMessage, toolCtx *typ
 	}
 	return &types.ToolResult{
 		Error:     fmt.Errorf("%s", message),
+		ToolUseID: skillToolUseID(toolCtx),
+	}, nil
+}
+
+// serveSkillResult loads either SKILL.md or one bundled reference file for an
+// already-resolved skill (built-in, global or authorized plugin playbook).
+func serveSkillResult(targetSkill SkillDefinition, file string, toolCtx *types.ToolContext) (*types.ToolResult, error) {
+	if file != "" {
+		return readSkillFile(targetSkill, file, toolCtx)
+	}
+	content := targetSkill.Content
+	if content == "" {
+		data, err := os.ReadFile(targetSkill.Path)
+		if err != nil {
+			return &types.ToolResult{
+				Error:     fmt.Errorf("failed to read skill %q: %w", targetSkill.Name, err),
+				ToolUseID: skillToolUseID(toolCtx),
+			}, nil
+		}
+		content = string(data)
+	}
+	return &types.ToolResult{
+		Output:    formatSkillInstructions(targetSkill, content),
 		ToolUseID: skillToolUseID(toolCtx),
 	}, nil
 }

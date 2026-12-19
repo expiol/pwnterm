@@ -50,10 +50,27 @@ func LoadSkillDefinitions(cwd string) ([]SkillDefinition, []error) {
 		errs = append(errs, rootErrs...)
 	}
 
-	// Later roots override earlier roots by name (installed skills override
-	// embedded built-ins), while preserving deterministic sorted order.
+	// v3.3 plugin core: built-in skills are authoritative and can never be
+	// overridden, replaced or neutralised by a same-named directory under
+	// ~/.pwnterm/skills. Operator-installed skills may only add new names.
+	// Plugin playbooks never flow through this loader at all: they are surfaced
+	// explicitly as `plugin:<id>` by the task-authorized plugin skill provider.
 	byName := make(map[string]SkillDefinition, len(skills))
+	builtinNames := make(map[string]bool)
 	for _, skill := range skills {
+		if skill.Source == "builtin" {
+			builtinNames[skill.Name] = true
+			byName[skill.Name] = skill
+		}
+	}
+	for _, skill := range skills {
+		if skill.Source == "builtin" {
+			continue
+		}
+		if builtinNames[skill.Name] {
+			errs = append(errs, fmt.Errorf("skill %q from %s ignored: built-in skills cannot be overridden on disk", skill.Name, skill.Source))
+			continue
+		}
 		byName[skill.Name] = skill
 	}
 	names := make([]string, 0, len(byName))

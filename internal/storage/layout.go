@@ -42,12 +42,19 @@ type Layout struct {
 	ToolRepositoriesDir string
 	PluginsDir          string
 	PluginCacheDir      string
-	ScratchpadDir       string
-	TasksDir            string
-	RulesDir            string
-	GlobalRulesFile     string
-	ProjectsDir         string
-	WorktreesDir        string
+	// PluginPackagesDir holds immutable extracted plugin packages at
+	// <home>/plugins/packages/<id>/<version>/. PluginLockFile is the operator
+	// lockfile (<home>/plugin-lock.json, 0600) and PluginArchivesDir keeps
+	// original zip archives + detached signatures for audit/verify.
+	PluginPackagesDir string
+	PluginArchivesDir string
+	PluginLockFile    string
+	ScratchpadDir     string
+	TasksDir          string
+	RulesDir          string
+	GlobalRulesFile   string
+	ProjectsDir       string
+	WorktreesDir      string
 }
 
 // ProjectLayout contains project-scoped files while keeping them under the
@@ -107,6 +114,9 @@ func New(home string) Layout {
 		ToolRepositoriesDir: filepath.Join(home, "tool-repos"),
 		PluginsDir:          filepath.Join(home, "plugins"),
 		PluginCacheDir:      filepath.Join(home, "plugin-cache"),
+		PluginPackagesDir:   filepath.Join(home, "plugins", "packages"),
+		PluginArchivesDir:   filepath.Join(home, "plugins", "archives"),
+		PluginLockFile:      filepath.Join(home, "plugin-lock.json"),
 		ScratchpadDir:       filepath.Join(home, "scratchpad"),
 		TasksDir:            filepath.Join(home, "tasks"),
 		RulesDir:            filepath.Join(home, "rules"),

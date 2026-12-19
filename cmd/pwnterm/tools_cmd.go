@@ -33,8 +33,10 @@ metadata, verified install recipes, usage patterns and operating guidance.
 
 Installing a pack writes ~/.pwnterm/skills/<name>/SKILL.md so the agent
 can load it with the Skill tool. With --run it also executes the pack's
-package-manager recipe. During a chat, the agent can search the catalog and
-install adapters after you confirm.`,
+package-manager recipe. Installing is operator-only: during a chat the agent
+can only search/list/show the read-only catalog (tool_catalog); it cannot
+install or uninstall adapters. Unreviewed custom catalog.d JSON packs are
+ignored in v3.3 — use 'pwnterm plugin install' for hash-pinned plugin packages.`,
 }
 
 var toolsListCmd = &cobra.Command{

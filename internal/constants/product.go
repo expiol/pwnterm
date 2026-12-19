@@ -13,5 +13,5 @@ const (
 
 	// Version is the single source of truth for the product version. The CLI
 	// binary reports this value from `pwnterm version`.
-	Version = "3.2.0"
+	Version = "3.3.0"
 )

@@ -65,6 +65,8 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.permissionCommand(args), true, false
 	case "tools", "tool", "catalog":
 		return a.toolsCommand(args), true, false
+	case "plugin", "plugins":
+		return a.pluginCommand(args), true, false
 	case "task", "tasks":
 		return a.taskCommand(args), true, false
 	case "jobs", "bg":
@@ -242,6 +244,8 @@ Slash commands:
   /open        open a recent URL or generated report in browser (Ctrl+O)
   /jobs        list background commands/agents; output <id> · kill <id> (Ctrl+B backgrounds)
   /tools       browse or install embedded red-team tool adapters
+  /plugin      operator-only plugin registry: list/show/verify/install/enable/disable/remove/task allow|deny/render
+               e.g. /plugin install ./pack --sha256 <hex> · /plugin task allow <id> PWN-1 · /plugin render <id> --task PWN-1
   /proxy       hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch
   /targets     list target-approval gate hosts (pending/approved/denied) for the task
   /target      approve|deny a discovered target host (operator-only; never widens scope)

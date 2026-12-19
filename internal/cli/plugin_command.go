@@ -1,0 +1,729 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/tools"
+	"github.com/expiol/pwnterm/internal/types"
+)
+
+// ---------------------------------------------------------------------------
+// App wiring helpers
+
+// PluginStore exposes the operator plugin registry to host subsystems (MCP/C2
+// launchers, remote bridges). It is safe for concurrent use.
+func (a *App) PluginStore() *plugin.Store {
+	if a == nil {
+		return nil
+	}
+	return a.pluginStore
+}
+
+// AuthorizedPluginSkills returns the `plugin:<id>` playbooks authorized for the
+// active task. Used as the tools.PluginSkillProvider so the Skill tool lists
+// and loads only task-authorized plugin playbooks (never auto-injected).
+func (a *App) AuthorizedPluginSkills() []tools.SkillDefinition {
+	if a == nil || a.pluginStore == nil {
+		return nil
+	}
+	task, err := a.currentTaskForPluginGate()
+	if err != nil || task == nil {
+		return nil
+	}
+	playbooks, err := a.pluginStore.PlaybookSkillsForTask(*task)
+	if err != nil {
+		return nil
+	}
+	out := make([]tools.SkillDefinition, 0, len(playbooks))
+	for _, p := range playbooks {
+		out = append(out, tools.SkillDefinition{
+			Name:        p.ID,
+			Description: p.Description,
+			Triggers:    p.Triggers,
+			Priority:    p.Priority,
+			Path:        p.Path,
+			Source:      "plugin:" + p.PluginID,
+			Content:     p.Content,
+		})
+	}
+	return out
+}
+
+// currentTaskForPluginGate loads the active task FRESH from the workspace store
+// so operator grants applied in this session (or another process/CLI) take
+// effect immediately. Returns nil when no task is bound.
+func (a *App) currentTaskForPluginGate() (*platform.Task, error) {
+	if a == nil {
+		return nil, nil
+	}
+	tid := a.activeTaskID()
+	if tid == "" {
+		return nil, nil
+	}
+	if a.platform != nil {
+		t, err := a.platform.Store().GetTask(context.Background(), tid)
+		if err != nil {
+			return nil, fmt.Errorf("load active task %s for plugin authorization: %w", tid, err)
+		}
+		return &t, nil
+	}
+	a.taskMu.RLock()
+	defer a.taskMu.RUnlock()
+	if a.task == nil {
+		return nil, nil
+	}
+	cp := *a.task
+	return &cp, nil
+}
+
+// ---------------------------------------------------------------------------
+// Model-side permission gate for plugin state and plugin-namespaced tools
+
+// operatorOnlyPluginCommand reports whether a shell command invokes the
+// operator-only plugin CLI (`pwnterm plugin ...`), the hidden adapter
+// subcommand, or the operator-only adapter-skill install/uninstall path
+// (`pwnterm tools install|uninstall|ai`) that writes SKILL.md into the
+// operator home. Model-initiated shell commands must never install/enable/grant
+// plugins or adapter skills; the model has no such tool of its own.
+//
+// This is a defense-in-depth text guard: `pwntermHomeReadBlock` already blocks
+// any command referencing the PwnTerm home / PWNTERM_HOME. Shell obfuscation is
+// out of scope for this text check, but the primary boundary is the absence of
+// any model-side install/enable tool plus the operator-only CLI confirmation
+// flow.
+func operatorOnlyPluginCommand(command string) bool {
+	if strings.TrimSpace(command) == "" {
+		return false
+	}
+	segments := strings.FieldsFunc(command, func(r rune) bool {
+		switch r {
+		case ';', '&', '|', '\n', '(', ')':
+			return true
+		}
+		return false
+	})
+	for _, segment := range segments {
+		fields := strings.Fields(segment)
+		i := 0
+		for i < len(fields) {
+			f := strings.Trim(fields[i], `"'`)
+			low := strings.ToLower(f)
+			if strings.Contains(f, "=") && !strings.HasPrefix(f, "-") {
+				i++ // leading VAR=value assignment
+				continue
+			}
+			switch low {
+			case "sudo", "doas", "env", "command", "exec", "nohup", "time", "nice":
+				i++ // command wrapper
+				continue
+			}
+			if strings.HasPrefix(low, "-") {
+				i++ // wrapper flag
+				continue
+			}
+			break
+		}
+		if i >= len(fields) {
+			continue
+		}
+		base := strings.Trim(fields[i], `"'`)
+		if idx := strings.LastIndexAny(base, "/\\"); idx >= 0 {
+			base = base[idx+1:]
+		}
+		base = strings.ToLower(base)
+		if base != "pwnterm" && base != "pwnterm.exe" {
+			continue
+		}
+		var words []string
+		for _, f := range fields[i+1:] {
+			if strings.HasPrefix(f, "-") || strings.HasPrefix(f, ">") || strings.HasPrefix(f, "<") {
+				continue
+			}
+			words = append(words, strings.Trim(strings.ToLower(f), `"'`))
+			if len(words) == 2 {
+				break
+			}
+		}
+		if len(words) == 0 {
+			continue
+		}
+		sub := words[0]
+		if sub == "plugin" || sub == "__plugin-adapter" {
+			return true
+		}
+		if sub == "tools" && len(words) > 1 {
+			switch words[1] {
+			case "install", "uninstall", "ai":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pluginPermissionPrecheck runs from canUseTool BEFORE any allow / --yes /
+// bypassPermissions fast path. It enforces:
+//   - configure_engagement allowed_plugins changes require a live interactive
+//     operator [y/N] confirmation; --yes/AutoApprove/bypassPermissions cannot
+//     widen the task plugin allowlist;
+//   - model Bash/session commands invoking `pwnterm plugin ...` are denied
+//     outright (operator-only);
+//   - `mcp__<plugin-id>__<tool>` calls require the plugin to be installed,
+//     enabled and authorized for the active task;
+//   - `c2_*` calls require at least one enabled c2-adapter plugin authorized
+//     for the active task.
+func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	if a == nil {
+		return nil, nil
+	}
+	deny := func(msg string) *types.PermissionDecision {
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorDeny, Message: msg}
+	}
+
+	if toolName == "configure_engagement" && len(input) > 0 {
+		var req tools.EngagementConfigRequest
+		if json.Unmarshal(input, &req) == nil && req.AllowedPlugins != nil {
+			action := strings.ToLower(strings.TrimSpace(req.Action))
+			if action == "" {
+				action = "start_or_update"
+			}
+			if !pluginTaskPolicyActionAllowed(action) {
+				return deny(fmt.Sprintf("allowed_plugins is only supported with action start_or_update, new or replace_scope (got %q)", req.Action)), nil
+			}
+			if a.pluginStore == nil {
+				return deny("plugin registry unavailable: cannot change allowed_plugins"), nil
+			}
+			if err := a.validatePluginTaskPolicyRequest(req); err != nil {
+				return deny(err.Error()), nil
+			}
+			detail := pluginTaskPolicyDetail(req)
+			if !a.confirmInteractiveOnly(ctx, toolName, detail, "Change the task plugin allowlist: only operator-authorized plugins can be loaded/launched for this task; --yes/AutoApprove/bypassPermissions cannot grant plugins") {
+				a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.task_allowlist", "operator declined: "+detail, toolName, "")
+				return deny("operator declined changing the task plugin allowlist: " + detail + " (the model cannot grant itself plugins; --yes cannot bypass)"), nil
+			}
+			a.appendPolicyDecisionAudit(platform.DecisionAllow, "plugin.task_allowlist", detail, toolName, "")
+			return nil, nil
+		}
+	}
+
+	if command, ok := shellDerivedCommand(toolName, input); ok && operatorOnlyPluginCommand(command) {
+		reason := "plugin install/enable/disable/remove/task-authorization is operator-only; model-initiated `pwnterm plugin ...` shell commands are denied"
+		a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.operator_only_cli", reason, toolName, "")
+		return deny(reason + " — ask the operator to run the command themselves"), nil
+	}
+
+	if strings.HasPrefix(toolName, "mcp__") && a.pluginStore != nil {
+		// Match only against installed plugin ids (mcp__<plugin-id>__<tool>) so
+		// ordinary MCP servers with underscores/different names are untouched.
+		// Plugin ids are kebab-case and never contain underscores.
+		pluginID := ""
+		if entries, lerr := a.pluginStore.List(); lerr == nil {
+			for _, e := range entries {
+				if strings.HasPrefix(toolName, "mcp__"+e.ID+"__") {
+					pluginID = e.ID
+					break
+				}
+			}
+		}
+		if pluginID != "" {
+			task, terr := a.currentTaskForPluginGate()
+			if terr != nil {
+				return deny(terr.Error()), nil
+			}
+			if task == nil {
+				return deny(fmt.Sprintf("plugin tool %s requires a bound task that authorizes plugin %s", toolName, pluginID)), nil
+			}
+			if err := a.pluginStore.PluginAuthorizedForTask(pluginID, *task); err != nil {
+				a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.tool_not_authorized", err.Error(), toolName, "")
+				return deny(err.Error()), nil
+			}
+		}
+	}
+
+	if strings.HasPrefix(toolName, "c2_") && a.pluginStore != nil {
+		task, terr := a.currentTaskForPluginGate()
+		if terr != nil {
+			return deny(terr.Error()), nil
+		}
+		if task == nil {
+			return deny("C2 tools require a bound task that authorizes a c2-adapter plugin"), nil
+		}
+		entries, lerr := a.pluginStore.AuthorizedPluginsForTask(*task)
+		if lerr != nil {
+			return deny(lerr.Error()), nil
+		}
+		hasC2 := false
+		for _, e := range entries {
+			if e.Kind == plugin.KindC2Adapter {
+				hasC2 = true
+				break
+			}
+		}
+		if !hasC2 {
+			return deny("C2 tools require an installed, enabled c2-adapter plugin explicitly allowed for the active task"), nil
+		}
+	}
+	return nil, nil
+}
+
+func pluginTaskPolicyActionAllowed(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "", "start_or_update", "new", "replace_scope":
+		return true
+	default:
+		return false
+	}
+}
+
+func pluginTaskPolicyDetail(req tools.EngagementConfigRequest) string {
+	if req.AllowedPlugins == nil {
+		return "allowed_plugins=[]"
+	}
+	ids := plugin.NormalizeIDList(*req.AllowedPlugins)
+	return "allowed_plugins=[" + strings.Join(ids, ",") + "]"
+}
+
+// validatePluginTaskPolicyRequest rejects unknown plugin ids in allowed_plugins.
+// Every id must be installed in the operator plugin registry; installing stays
+// operator-only.
+func (a *App) validatePluginTaskPolicyRequest(req tools.EngagementConfigRequest) error {
+	if req.AllowedPlugins == nil {
+		return nil
+	}
+	for _, raw := range *req.AllowedPlugins {
+		id := plugin.NormalizePluginID(raw)
+		if id == "" {
+			continue
+		}
+		if err := plugin.ValidateID(id); err != nil {
+			return fmt.Errorf("invalid allowed_plugins entry %q: %w", raw, err)
+		}
+		if _, err := a.pluginStore.Get(id); err != nil {
+			return fmt.Errorf("unknown plugin %q in allowed_plugins: the operator must install it first (`pwnterm plugin install ...`); the model cannot install plugins", id)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// /plugin slash command
+
+func pluginUsage() string {
+	return `usage:
+  /plugin [list]                              list installed plugins + authorization for the active task
+  /plugin show <id>                           full manifest/lock/verification detail
+  /plugin verify <id>                         re-hash manifest/files/archive/signature
+  /plugin install <dir|zip|url> --sha256 <hex> [--signature <file>] [--pubkey <file>]
+  /plugin enable <id> | disable <id> | remove <id>
+  /plugin task [list]                         per-task plugin grants
+  /plugin task allow <plugin-id> <task-ref> [<task-ref>...]
+  /plugin task deny  <plugin-id> <task-ref> [<task-ref>...]
+  /plugin task restrict <plugin-id> <task-ref,...|none>
+  /plugin render <id> --task <task-ref> [--out <file>]
+All mutations are operator-only; the model cannot install, enable or grant plugins, and --yes cannot widen allowed_plugins.`
+}
+
+func (a *App) pluginCommand(args []string) string {
+	if a.pluginStore == nil {
+		return "✗ plugin registry unavailable"
+	}
+	if len(args) == 0 {
+		return a.pluginListText("")
+	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	switch sub {
+	case "list", "ls", "status":
+		return a.pluginListText("")
+	case "show", "inspect":
+		if len(args) < 2 {
+			return "usage: /plugin show <id>"
+		}
+		return a.pluginShowText(args[1])
+	case "verify", "check":
+		if len(args) < 2 {
+			return "usage: /plugin verify <id>"
+		}
+		return a.pluginVerifyText(args[1])
+	case "install", "add":
+		return a.pluginInstallSlash(args[1:])
+	case "enable":
+		if len(args) < 2 {
+			return "usage: /plugin enable <id>"
+		}
+		entry, err := a.pluginStore.SetEnabled(args[1], true)
+		if err != nil {
+			return "✗ " + err.Error()
+		}
+		_ = a.pluginStore.AppendAudit("enable", entry, nil)
+		return fmt.Sprintf("✓ plugin %s v%s enabled (still requires task authorization: /plugin task allow %s <task>)", entry.ID, entry.Version, entry.ID)
+	case "disable":
+		if len(args) < 2 {
+			return "usage: /plugin disable <id>"
+		}
+		entry, err := a.pluginStore.SetEnabled(args[1], false)
+		if err != nil {
+			return "✗ " + err.Error()
+		}
+		_ = a.pluginStore.AppendAudit("disable", entry, nil)
+		return fmt.Sprintf("✓ plugin %s v%s disabled (no task can load/launch it while disabled)", entry.ID, entry.Version)
+	case "remove", "uninstall", "rm":
+		if len(args) < 2 {
+			return "usage: /plugin remove <id>"
+		}
+		entry, gerr := a.pluginStore.Get(args[1])
+		if gerr != nil {
+			return "✗ " + gerr.Error()
+		}
+		if err := a.pluginStore.Remove(args[1]); err != nil {
+			return "✗ " + err.Error()
+		}
+		_ = a.pluginStore.AppendAudit("remove", entry, nil)
+		return fmt.Sprintf("✓ plugin %s v%s removed (packages, archive, signature, lockfile entry). Task allowlists that still name it are ignored.", entry.ID, entry.Version)
+	case "task", "tasks":
+		return a.pluginTaskSlash(args[1:])
+	case "render":
+		return a.pluginRenderSlash(args[1:])
+	case "help", "?":
+		return pluginUsage()
+	default:
+		return pluginUsage()
+	}
+}
+
+func (a *App) pluginListText(taskRef string) string {
+	entries, err := a.pluginStore.List()
+	if err != nil {
+		return "✗ " + err.Error()
+	}
+	var task *platform.Task
+	if a.platform != nil {
+		if strings.TrimSpace(taskRef) != "" {
+			if t, terr := a.platform.Store().GetTask(context.Background(), taskRef); terr == nil {
+				task = &t
+			}
+		} else if t, terr := a.currentTaskForPluginGate(); terr == nil {
+			task = t
+		}
+	}
+	var b strings.Builder
+	if len(entries) == 0 {
+		b.WriteString("No plugins installed. Operator install: `pwnterm plugin install <dir|zip|https-url> --sha256 <hex>` (SHA-256 mandatory; no marketplace, no auto-upgrade).\n")
+	} else {
+		fmt.Fprintf(&b, "%d installed plugin(s):\n", len(entries))
+		for _, e := range entries {
+			state := "disabled"
+			if e.Enabled {
+				state = "enabled"
+			}
+			auth := "not-authorized"
+			if task == nil {
+				auth = "no-task-bound"
+			} else if a.pluginStore.PluginAuthorizedForTask(e.ID, *task) == nil {
+				auth = "AUTHORIZED"
+			}
+			sig := string(e.SignatureStatus)
+			if e.SignatureOfficial {
+				sig += "/official"
+			}
+			allowed := "any"
+			if len(e.AllowedTasks) > 0 {
+				allowed = strings.Join(e.AllowedTasks, ",")
+			}
+			fmt.Fprintf(&b, "- %s v%s [%s] %s sig=%s taskAuth=%s allowedTasks=%s — %s\n", e.ID, e.Version, e.Kind, state, sig, auth, allowed, e.Name)
+		}
+	}
+	if task != nil {
+		fmt.Fprintf(&b, "Active task %s (%s) allowedPlugins: %v\n", task.IssueKey, task.ID, plugin.NormalizeIDList(task.AllowedPlugins))
+	} else {
+		b.WriteString("No task bound: plugin playbooks/tools are not authorized until a task lists them (configure_engagement allowed_plugins or `/plugin task allow <plugin-id> <task>`).\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (a *App) pluginShowText(id string) string {
+	entry, err := a.pluginStore.Get(id)
+	if err != nil {
+		return "✗ " + err.Error()
+	}
+	report, _ := a.pluginStore.Verify(id)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Plugin %s v%s\n", entry.ID, entry.Version)
+	fmt.Fprintf(&b, "  kind: %s | name: %s\n", entry.Kind, entry.Name)
+	fmt.Fprintf(&b, "  enabled: %v | signature: %s", entry.Enabled, entry.SignatureStatus)
+	if entry.SignatureAlgorithm != "" {
+		fmt.Fprintf(&b, " (%s, key=%s, official=%v)", entry.SignatureAlgorithm, entry.SignerKeyID, entry.SignatureOfficial)
+	}
+	b.WriteString("\n")
+	fmt.Fprintf(&b, "  source: %s (%s)\n", entry.Source, entry.SourceType)
+	fmt.Fprintf(&b, "  archiveSha256: %s\n  manifestSha256: %s\n", entry.ArchiveSHA256, entry.ManifestSHA256)
+	fmt.Fprintf(&b, "  pluginAllowedTasks: %v\n", entry.AllowedTasks)
+	fmt.Fprintf(&b, "  verify: %s", verifyLabel(report))
+	if len(report.Warnings) > 0 {
+		fmt.Fprintf(&b, " warnings=%v", report.Warnings)
+	}
+	b.WriteString("\n")
+	if pkgDir, perr := a.pluginStore.PackageDir(entry.ID, entry.Version); perr == nil {
+		fmt.Fprintf(&b, "  package: %s\n", pkgDir)
+		if manifestBytes, rerr := os.ReadFile(filepath.Join(pkgDir, plugin.ManifestFileName)); rerr == nil {
+			if m, merr := plugin.ParseManifest(manifestBytes); merr == nil {
+				fmt.Fprintf(&b, "  description: %s\n", m.Description)
+				fmt.Fprintf(&b, "  compat: %s | risk: %s | capabilities: %v\n", m.Compat.PwnTerm, m.RiskLevel, m.Capabilities)
+				if m.Entrypoint != nil {
+					fmt.Fprintf(&b, "  entrypoint: type=%s path=%s url=%s\n", m.Entrypoint.Type, m.Entrypoint.Path, m.Entrypoint.URL)
+				}
+				if m.Permissions != nil {
+					fmt.Fprintf(&b, "  permissions: spawn=%v network=%v secrets=%v pluginData=%v\n", m.Permissions.Spawn, m.Permissions.Network, m.Permissions.Secrets, m.Permissions.PluginData)
+				}
+				if m.Kind == plugin.KindPlaybook && m.Playbook != nil {
+					fmt.Fprintf(&b, "  playbook skill: %s (exposed only as %s when authorized)\n", m.Playbook.Skill, "plugin:"+m.ID)
+				}
+				if m.Kind == plugin.KindReport && m.Report != nil {
+					fmt.Fprintf(&b, "  report template: %s (format=%s)\n", m.Report.Template, plugin.ReportFormat(&m))
+				}
+				if len(m.Tools) > 0 {
+					b.WriteString("  tools (v3.3 read-only):\n")
+					for _, t := range m.Tools {
+						fmt.Fprintf(&b, "    - %s readOnly=%v risk=%s scopeArgs=%v\n", t.Name, t.ReadOnly, t.Risk, t.ScopeArgs)
+					}
+				}
+				if m.C2 != nil {
+					fmt.Fprintf(&b, "  c2: provider=%s operations=%v\n", m.C2.Provider, m.C2.Operations)
+				}
+				sig := plugin.SignatureInfo{Status: entry.SignatureStatus, Algorithm: entry.SignatureAlgorithm, KeyID: entry.SignerKeyID, Official: entry.SignatureOfficial}
+				if policy, lerr := plugin.ResolveLaunchPolicy(&m, sig); lerr == nil {
+					fmt.Fprintf(&b, "  launch: mode=%s executable=%v sandboxRequired=%v\n", policy.Mode, policy.ExecutesCode(), policy.SandboxRequired)
+				} else {
+					fmt.Fprintf(&b, "  launch: %v\n", lerr)
+				}
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func verifyLabel(r plugin.VerifyReport) string {
+	label := "ok"
+	if !r.OK {
+		label = "FAILED"
+	}
+	if r.OK {
+		return fmt.Sprintf("%s (files=%d, archiveChecked=%v, signatureOk=%v)", label, r.CheckedFiles, r.ArchiveChecked, r.SignatureOK)
+	}
+	return fmt.Sprintf("%s: %s", label, strings.Join(r.Problems, "; "))
+}
+
+func (a *App) pluginVerifyText(id string) string {
+	report, err := a.pluginStore.Verify(id)
+	if err != nil && len(report.Problems) == 0 {
+		return "✗ " + err.Error()
+	}
+	var b strings.Builder
+	if report.OK {
+		fmt.Fprintf(&b, "✓ plugin %s v%s verified: manifest=%s files=%d archiveOk=%v signatureOk=%v\n", report.ID, report.Version, report.ManifestSHA256, report.CheckedFiles, report.ArchiveOK, report.SignatureOK)
+	} else {
+		fmt.Fprintf(&b, "✗ plugin %s v%s FAILED verification:\n", report.ID, report.Version)
+		for _, p := range report.Problems {
+			fmt.Fprintf(&b, "  - %s\n", p)
+		}
+	}
+	for _, w := range report.Warnings {
+		fmt.Fprintf(&b, "  warning: %s\n", w)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// extractPluginFlags splits `--flag value` / `--flag=value` from positionals.
+func extractPluginFlags(args []string, allowed ...string) ([]string, map[string]string, error) {
+	want := map[string]bool{}
+	for _, name := range allowed {
+		want[name] = true
+	}
+	flags := map[string]string{}
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "--") {
+			name := arg
+			inline := ""
+			hasInline := false
+			if idx := strings.Index(arg, "="); idx >= 0 {
+				name, inline, hasInline = arg[:idx], arg[idx+1:], true
+			}
+			if !want[name] {
+				return nil, nil, fmt.Errorf("unknown flag %s", name)
+			}
+			if hasInline {
+				flags[name] = inline
+				continue
+			}
+			if i+1 >= len(args) {
+				return nil, nil, fmt.Errorf("flag %s requires a value", name)
+			}
+			i++
+			flags[name] = args[i]
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	return positional, flags, nil
+}
+
+func (a *App) pluginInstallSlash(args []string) string {
+	pos, flags, ferr := extractPluginFlags(args, "--sha256", "--signature", "--pubkey")
+	if ferr != nil {
+		return "✗ " + ferr.Error()
+	}
+	if len(pos) != 1 {
+		return "usage: /plugin install <dir|zip|url> --sha256 <hex> [--signature <file>] [--pubkey <file>]"
+	}
+	opts := plugin.InstallOptions{Source: pos[0], SHA256: flags["--sha256"]}
+	if sigPath := strings.TrimSpace(flags["--signature"]); sigPath != "" {
+		data, rerr := os.ReadFile(sigPath)
+		if rerr != nil {
+			return "✗ read --signature: " + rerr.Error()
+		}
+		opts.Signature = data
+	}
+	if pubPath := strings.TrimSpace(flags["--pubkey"]); pubPath != "" {
+		data, rerr := os.ReadFile(pubPath)
+		if rerr != nil {
+			return "✗ read --pubkey: " + rerr.Error()
+		}
+		key, kerr := plugin.ParseTrustedKey(data)
+		if kerr != nil {
+			return "✗ parse --pubkey: " + kerr.Error()
+		}
+		opts.TrustedKeys = append(opts.TrustedKeys, key)
+	}
+	res, ierr := a.pluginStore.Install(context.Background(), opts)
+	if ierr != nil {
+		return "✗ " + ierr.Error()
+	}
+	_ = a.pluginStore.AppendAudit("install", res.Entry, map[string]any{"sourceType": res.SourceType})
+	next := "enable and task-authorize it: /plugin enable " + res.Entry.ID + " ; /plugin task allow " + res.Entry.ID + " <task>"
+	if res.Entry.Kind == plugin.KindPlaybook {
+		next = "enable, task-authorize and load as skill `plugin:" + res.Entry.ID + "`: /plugin enable " + res.Entry.ID + " ; /plugin task allow " + res.Entry.ID + " <task>"
+	}
+	if res.Entry.Kind == plugin.KindReport {
+		next = "enable, task-authorize and render: /plugin enable " + res.Entry.ID + " ; /plugin task allow " + res.Entry.ID + " <task> ; /plugin render " + res.Entry.ID + " --task <task>"
+	}
+	return fmt.Sprintf("✓ installed %s v%s (%s, signature=%s) disabled by default. Next: %s", res.Entry.ID, res.Entry.Version, res.Entry.Kind, res.Entry.SignatureStatus, next)
+}
+
+func (a *App) pluginTaskSlash(args []string) string {
+	if a.platform == nil {
+		return "✗ workspace database unavailable; task plugin grants require a workspace"
+	}
+	if len(args) == 0 || strings.EqualFold(args[0], "list") || strings.EqualFold(args[0], "ls") {
+		grants, err := plugin.ListPluginTaskGrants(context.Background(), a.platform.Store(), a.pluginStore)
+		if err != nil {
+			return "✗ " + err.Error()
+		}
+		if len(grants) == 0 {
+			return "No task plugin grants. Use `/plugin task allow <plugin-id> <task-ref>` (operator only)."
+		}
+		var b strings.Builder
+		for _, g := range grants {
+			fmt.Fprintf(&b, "- %s (%s) allowedPlugins=%v pluginAllowedTasks=%v — %s\n", g.IssueKey, g.TaskID, g.AllowedPlugins, g.PluginAllowedTasks, g.TaskName)
+		}
+		return strings.TrimRight(b.String(), "\n")
+	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	rest := args[1:]
+	switch sub {
+	case "allow", "grant":
+		if len(rest) < 2 {
+			return "usage: /plugin task allow <plugin-id> <task-ref> [<task-ref>...]"
+		}
+		id := rest[0]
+		entry, gerr := a.pluginStore.Get(id)
+		if gerr != nil {
+			return "✗ " + gerr.Error()
+		}
+		var b strings.Builder
+		for _, ref := range rest[1:] {
+			if _, err := plugin.GrantPluginForTask(context.Background(), a.platform.Store(), a.pluginStore, id, ref); err != nil {
+				fmt.Fprintf(&b, "✗ %s: %v\n", ref, err)
+				continue
+			}
+			fmt.Fprintf(&b, "✓ plugin %s v%s allowed for task %s (task allowedPlugins + plugin allowedTasks)\n", entry.ID, entry.Version, ref)
+		}
+		if updated, uerr := a.pluginStore.Get(id); uerr == nil {
+			_ = a.pluginStore.AppendAudit("task_allow", updated, map[string]any{"tasks": rest[1:]})
+		}
+		return strings.TrimRight(b.String(), "\n")
+	case "deny", "revoke", "disallow":
+		if len(rest) < 2 {
+			return "usage: /plugin task deny <plugin-id> <task-ref> [<task-ref>...]"
+		}
+		id := rest[0]
+		entry, gerr := a.pluginStore.Get(id)
+		if gerr != nil {
+			return "✗ " + gerr.Error()
+		}
+		var b strings.Builder
+		for _, ref := range rest[1:] {
+			if _, err := plugin.RevokePluginForTask(context.Background(), a.platform.Store(), a.pluginStore, id, ref); err != nil {
+				fmt.Fprintf(&b, "✗ %s: %v\n", ref, err)
+				continue
+			}
+			fmt.Fprintf(&b, "✓ plugin %s v%s revoked for task %s\n", entry.ID, entry.Version, ref)
+		}
+		if updated, uerr := a.pluginStore.Get(id); uerr == nil {
+			_ = a.pluginStore.AppendAudit("task_deny", updated, map[string]any{"tasks": rest[1:]})
+		}
+		return strings.TrimRight(b.String(), "\n")
+	case "restrict", "allowed-tasks":
+		if len(rest) < 1 {
+			return "usage: /plugin task restrict <plugin-id> <task-ref,...|none>"
+		}
+		id := rest[0]
+		var refs []string
+		if len(rest) > 1 && !strings.EqualFold(rest[1], "none") && !strings.EqualFold(rest[1], "clear") {
+			for _, part := range strings.Split(strings.Join(rest[1:], ","), ",") {
+				if ref := strings.TrimSpace(part); ref != "" {
+					refs = append(refs, ref)
+				}
+			}
+		}
+		entry, serr := a.pluginStore.SetAllowedTasks(id, refs)
+		if serr != nil {
+			return "✗ " + serr.Error()
+		}
+		_ = a.pluginStore.AppendAudit("task_restrict", entry, map[string]any{"allowedTasks": entry.AllowedTasks})
+		return fmt.Sprintf("✓ plugin %s plugin-side allowedTasks=%v (empty = no plugin-side restriction)", entry.ID, entry.AllowedTasks)
+	default:
+		return "usage: /plugin task [list] | allow <plugin-id> <task-ref>... | deny <plugin-id> <task-ref>... | restrict <plugin-id> <task-ref,...|none>"
+	}
+}
+
+func (a *App) pluginRenderSlash(args []string) string {
+	pos, flags, ferr := extractPluginFlags(args, "--task", "--out")
+	if ferr != nil {
+		return "✗ " + ferr.Error()
+	}
+	if len(pos) != 1 || strings.TrimSpace(flags["--task"]) == "" {
+		return "usage: /plugin render <id> --task <task-ref> [--out <file>]"
+	}
+	if a.platform == nil {
+		return "✗ workspace database unavailable"
+	}
+	out, err := plugin.RenderInstalledReport(context.Background(), a.pluginStore, a.platform.Store(), pos[0], flags["--task"])
+	if err != nil {
+		return "✗ " + err.Error()
+	}
+	if outPath := strings.TrimSpace(flags["--out"]); outPath != "" {
+		if err := os.WriteFile(outPath, []byte(out), 0o600); err != nil {
+			return "✗ write report: " + err.Error()
+		}
+		return fmt.Sprintf("✓ report rendered from plugin %s for task %s → %s (%d bytes)", pos[0], flags["--task"], outPath, len(out))
+	}
+	return out
+}
