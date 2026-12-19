@@ -70,6 +70,11 @@ func (s *Session) handleTabEvent(tab *Tab, ev any) {
 		s.onDialogOpening(tab, ev)
 	case *page.EventJavascriptDialogClosed:
 		s.onDialogClosed(tab, ev)
+	case *page.EventScreencastFrame:
+		// Queued/acknowledged off the event loop by recording.go: this handler
+		// only does a non-blocking enqueue (or spawns a bounded ack) and never
+		// blocks dialogs, actions or teardown.
+		s.onScreencastFrame(tab, ev)
 	case *runtime.EventConsoleAPICalled:
 		s.onConsoleAPICalled(tab, ev)
 	case *runtime.EventExceptionThrown:

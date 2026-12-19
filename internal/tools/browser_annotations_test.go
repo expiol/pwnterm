@@ -60,19 +60,42 @@ func TestBrowserAnnotationsActionReadOnlyAndNonTarget(t *testing.T) {
 		t.Fatalf("validation-only annotations calls launched a browser session: %+v", got)
 	}
 
-	// Remote sessions have no coordinator-side annotation store yet: the read
-	// returns an explicit unsupported empty list instead of inventing data.
-	remote := callBrowserToolOK(t, tool, map[string]any{"action": "annotations", "node": "worker-a"})
-	if remote["unsupported"] != true || remote["remote"] != true {
-		t.Fatalf("remote annotations result = %v, want unsupported/remote", remote)
+	// A remote node hint without an active remote session fails explicitly
+	// instead of inventing an empty note list or falling back to local.
+	out = callBrowserToolFail(t, tool, map[string]any{"action": "annotations", "node": "worker-a"})
+	if !strings.Contains(out, "no active remote browser session") {
+		t.Fatalf("remote annotations without session error = %q", out)
 	}
-	if anns, ok := remote["annotations"].([]any); !ok || len(anns) != 0 {
-		t.Fatalf("remote annotations = %#v, want empty array", remote["annotations"])
+
+	// Remote sessions use the shared coordinator hub for annotations. Register
+	// one directly (no drone needed) and verify the agent read returns its note.
+	if _, err := mgr.RemoteRegister(browser.RemoteSessionMeta{
+		SessionID: "br_remote_ann_1", TaskID: "task-1", Node: "worker-a", RuntimeID: "rt_worker",
+		URL: "https://target.test/", Title: "Remote Title",
+	}); err != nil {
+		t.Fatalf("RemoteRegister: %v", err)
+	}
+	note, err := mgr.AddAnnotation("br_remote_ann_1", browser.AnnotationInput{Text: "check the login form", X: ptrFloat(0.5), Y: ptrFloat(0.25)})
+	if err != nil {
+		t.Fatalf("AddAnnotation remote: %v", err)
+	}
+	remote := callBrowserToolOK(t, tool, map[string]any{"action": "annotations", "session_id": "br_remote_ann_1"})
+	if remote["unsupported"] != nil || remote["remote"] != true || remote["session_id"] != "br_remote_ann_1" {
+		t.Fatalf("remote annotations result = %v", remote)
+	}
+	anns, _ := remote["annotations"].([]any)
+	if len(anns) != 1 {
+		t.Fatalf("remote annotations = %#v, want one note", remote["annotations"])
+	}
+	if first, _ := anns[0].(map[string]any); first["id"] != note.ID || first["text"] != "check the login form" {
+		t.Fatalf("remote annotation = %#v", anns[0])
 	}
 	if got := mgr.List(); len(got) != 0 {
 		t.Fatalf("remote annotations call launched a local browser session: %+v", got)
 	}
 }
+
+func ptrFloat(v float64) *float64 { return &v }
 
 func TestBrowserAnnotationsActionLocalSessionAndTimelinePrivacy(t *testing.T) {
 	chrome := browser.FindChromeExecutable()

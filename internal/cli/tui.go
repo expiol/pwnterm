@@ -1206,7 +1206,7 @@ func isBusySafeSlash(line string) bool {
 	}
 	cmd := fields[0]
 	switch cmd {
-	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy", "/jobs", "/bg":
+	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy", "/jobs", "/bg", "/update", "/upgrade":
 		return true
 	case "/open", "/remote", "/web", "/proxy":
 		return len(fields) >= 2

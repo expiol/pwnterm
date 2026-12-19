@@ -167,7 +167,7 @@ func TestDroneBrowserScopeGatewayEnforcesSyncedTaskScope(t *testing.T) {
 		return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
 	}
 
-	gw, err := d.newBrowserScopeGateway("task-ok")
+	gw, err := d.newBrowserScopeGateway("task-ok", nil)
 	if err != nil {
 		t.Fatalf("newBrowserScopeGateway: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestDroneBrowserScopeGatewayEnforcesSyncedTaskScope(t *testing.T) {
 		t.Fatalf("out-of-scope request reached the target")
 	}
 
-	missing, err := d.newBrowserScopeGateway("task-missing")
+	missing, err := d.newBrowserScopeGateway("task-missing", nil)
 	if err != nil {
 		t.Fatalf("newBrowserScopeGateway(missing): %v", err)
 	}
@@ -239,7 +239,7 @@ func TestDroneBrowserGatewayHonorsFullRoEKillSwitch(t *testing.T) {
 	}
 	d.roeMu.Unlock()
 
-	gw, err := d.newBrowserScopeGateway("task-kill")
+	gw, err := d.newBrowserScopeGateway("task-kill", nil)
 	if err != nil {
 		t.Fatalf("newBrowserScopeGateway: %v", err)
 	}

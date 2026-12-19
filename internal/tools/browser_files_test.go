@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/browser"
+	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
 )
@@ -239,62 +240,95 @@ func TestBrowserToolFileActionsValidationBeforeChromeLaunch(t *testing.T) {
 	}
 }
 
-func TestBrowserToolLocalOnlyActionsRemoteUnsupported(t *testing.T) {
+func TestBrowserToolRemoteParityAndProfilesLocalOnly(t *testing.T) {
 	mgr := browser.NewManager(browser.Config{ChromePath: filepath.Join(t.TempDir(), "no-such-chrome")})
 	stub := &stubBrowserFleet{}
 	tool := NewBrowserTool(mgr, nil, func() string { return "task-remote" }, "sess-browser-tool")
 	tool.SetFleet(stub, "", "")
 
-	// dialog_auto_dismiss=false is a local-only open option: must fail before
-	// any RPC instead of being silently ignored by a drone.
+	// dialog_auto_dismiss=false is now forwarded to the drone on remote open
+	// instead of being rejected as a local-only option.
 	beforeOpens := len(stub.openReqs)
-	out := browserToolFailAt(t, tool, "", map[string]any{"action": "open", "node": "@worker-a", "dialog_auto_dismiss": false})
-	if !strings.Contains(out, "dialog_auto_dismiss=false") || !strings.Contains(out, "local-only") {
-		t.Fatalf("remote open with dialog_auto_dismiss=false error = %q", out)
-	}
-	if len(stub.openReqs) != beforeOpens {
-		t.Fatalf("unsupported remote open reached the fleet: %+v", stub.openReqs)
-	}
-
-	// A normal remote open still works with the default dialog behaviour.
-	opened := browserToolOKAt(t, tool, "", map[string]any{"action": "open", "node": "@worker-a", "url": "http://target.test/"})
+	opened := browserToolOKAt(t, tool, "", map[string]any{"action": "open", "node": "@worker-a", "url": "http://target.test/", "dialog_auto_dismiss": false})
 	sid, _ := opened["session_id"].(string)
 	if sid == "" || opened["remote"] != true {
 		t.Fatalf("remote open = %v", opened)
 	}
-	actions := len(stub.actionReqs)
+	if len(stub.openReqs) != beforeOpens+1 {
+		t.Fatalf("remote open did not reach the fleet: %+v", stub.openReqs)
+	}
+	if got := stub.openReqs[beforeOpens]; got.DialogAutoDismiss == nil || *got.DialogAutoDismiss {
+		t.Fatalf("remote open dialog_auto_dismiss not forwarded: %+v", got)
+	}
 
-	localOnly := []map[string]any{
-		{"action": "upload", "selector": "#f", "paths": []string{"/etc/hosts"}},
-		{"action": "download", "selector": "#dl"},
-		{"action": "downloads"},
-		{"action": "download_wait"},
-		{"action": "dialog", "accept": true},
+	work := t.TempDir()
+	const uploadSecret = "REMOTE-UPLOAD-SECRET-CONTENT"
+	if err := os.WriteFile(filepath.Join(work, "upload.txt"), []byte(uploadSecret), 0o600); err != nil {
+		t.Fatalf("write upload: %v", err)
+	}
+	actions := len(stub.actionReqs)
+	parity := []map[string]any{
+		{"action": "press", "key": "Enter"},
+		{"action": "dialog", "accept": true, "prompt_text": "hi"},
 		{"action": "dialog"},
 		{"action": "console"},
 		{"action": "console_clear"},
 		{"action": "har"},
 		{"action": "har_clear"},
+		{"action": "downloads"},
+		{"action": "download", "selector": "#dl"},
+		{"action": "download_wait"},
+		{"action": "upload", "selector": "#file", "paths": []string{"upload.txt"}},
 	}
-	for _, args := range localOnly {
+	for _, args := range parity {
 		args["session_id"] = sid
-		out := browserToolFailAt(t, tool, "", args)
-		if !strings.Contains(out, "local-only") || !strings.Contains(out, "not supported on remote") {
-			t.Errorf("remote %v error = %q, want explicit local-only/unsupported", args["action"], out)
+		out := browserToolOKAt(t, tool, work, args)
+		if out["remote"] != true {
+			t.Errorf("remote %v result missing remote marker: %v", args["action"], out)
+		}
+		if raw, _ := json.Marshal(out); strings.Contains(string(raw), uploadSecret) {
+			t.Errorf("remote %v result leaked upload contents", args["action"])
 		}
 	}
-	if len(stub.actionReqs) != actions {
-		t.Fatalf("local-only actions were forwarded to the remote fleet: %+v", stub.actionReqs[actions:])
+	if len(stub.actionReqs) != actions+len(parity) {
+		t.Fatalf("remote parity actions did not reach the fleet: got %d want %d", len(stub.actionReqs)-actions, len(parity))
 	}
-	// Explicit node routing (without a session id) is rejected the same way.
-	out = browserToolFailAt(t, tool, "", map[string]any{"action": "console", "node": "@worker-a"})
+	// Check the wire request mapping for the new parity actions.
+	byAction := map[string]fleet.RemoteBrowserActionRequest{}
+	for _, req := range stub.actionReqs[actions:] {
+		if _, exists := byAction[req.Action]; !exists {
+			byAction[req.Action] = req
+		}
+	}
+	if got := byAction["press"]; got.Key != "Enter" {
+		t.Fatalf("press request = %+v, want Key=Enter", got)
+	}
+	if got := byAction["dialog"]; got.Accept == nil || !*got.Accept || got.PromptText != "hi" {
+		t.Fatalf("dialog request = %+v, want accept=true prompt_text=hi", got)
+	}
+	if got := byAction["upload"]; len(got.Files) != 1 || got.Files[0].Name != "upload.txt" || string(got.Files[0].Data) != uploadSecret || got.Selector != "#file" {
+		t.Fatalf("upload request = %+v, want one bounded file", got)
+	}
+	if got := byAction["download"]; got.Selector != "#dl" {
+		t.Fatalf("download request = %+v, want selector #dl", got)
+	}
+
+	// Profile administration remains local-only: explicit node/via fails closed
+	// and no RPC is sent.
+	before := len(stub.actionReqs)
+	out := browserToolFailAt(t, tool, work, map[string]any{"action": "profiles", "node": "@worker-a"})
 	if !strings.Contains(out, "local-only") {
-		t.Fatalf("remote console by node error = %q", out)
+		t.Fatalf("remote profiles error = %q, want local-only", out)
 	}
-	// A local browser session still gets the normal local validation path, not
-	// the remote unsupported error.
+	out = browserToolFailAt(t, tool, work, map[string]any{"action": "profile_delete", "profile": "default", "node": "@worker-a"})
+	if !strings.Contains(out, "local-only") {
+		t.Fatalf("remote profile_delete error = %q, want local-only", out)
+	}
+	if len(stub.actionReqs) != before {
+		t.Fatalf("local-only profile actions were forwarded to the remote fleet: %+v", stub.actionReqs[before:])
+	}
 	if got := mgr.List(); len(got) != 0 {
-		t.Fatalf("remote local-only calls launched a local session: %+v", got)
+		t.Fatalf("remote parity calls launched a local browser session: %+v", got)
 	}
 }
 

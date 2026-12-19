@@ -77,6 +77,8 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.goalCommand(strings.Join(args, " ")), true, false
 	case "stats":
 		return a.statsText(), true, false
+	case "update", "upgrade":
+		return a.updateCommand(args), true, false
 	case "board", "egress":
 		return a.boardText(), true, false
 	case "proxy":
@@ -240,6 +242,7 @@ Slash commands:
   /status      active model, scope, tools, adapters, context and cache usage
   /stats       session statistics
   /doctor      environment diagnostics
+  /update      check or install the latest release (check|force; restart after updating)
   /roe         inspect active Rules of Engagement, history, explain <host>, or stop
   /runs        list durable 2.0 agent runs and checkpoints
   /resume      recover and continue an interrupted run (e.g. /resume last)

@@ -3226,6 +3226,22 @@ details[open] > summary .fold-chevron {
   flex-wrap: wrap;
   gap: 8px;
 }
+.browser-remote-badge {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.browser-remote-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+.browser-remote-origin {
+  color: var(--accent);
+}
+.browser-row-side {
+  flex-shrink: 0;
+}
 .browser-inline-error {
   display: flex;
   align-items: center;
@@ -3722,6 +3738,110 @@ details[open] > summary .fold-chevron {
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
   box-shadow: var(--shadow-sm);
+}
+
+/* Local session screencast replay (in-memory JPEG frames) */
+.browser-recording-panel {
+  margin-bottom: 10px;
+}
+.browser-recording-bounds {
+  white-space: nowrap;
+}
+.browser-recording-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.browser-recording-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  max-height: 360px;
+  overflow: hidden;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--muted-bg);
+}
+.browser-recording-frame {
+  display: block;
+  max-width: 100%;
+  max-height: 340px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-sm);
+  user-select: none;
+}
+.browser-recording-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 140px;
+  padding: 16px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  text-align: center;
+}
+.browser-recording-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.browser-recording-transport {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.browser-recording-counter,
+.browser-recording-clock {
+  white-space: nowrap;
+}
+.browser-recording-clock {
+  color: var(--muted);
+}
+.browser-recording-slider {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.browser-recording-slider:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.browser-recording-slider:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.browser-recording-event-hint,
+.browser-recording-meta {
+  margin: 0;
+  line-height: 1.45;
+}
+.browser-recording-meta {
+  overflow-wrap: anywhere;
+}
+.browser-recording-unavailable,
+.browser-recording-empty {
+  margin: 4px 0 0;
+  line-height: 1.45;
+}
+.browser-recording-image-error {
+  margin: 0;
+  color: var(--red);
+}
+@media (prefers-reduced-motion: reduce) {
+  .browser-recording-panel .browser-frame-spinner {
+    animation: none;
+  }
 }
 
 @media (max-width: 1100px) {

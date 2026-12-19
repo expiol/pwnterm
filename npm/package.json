@@ -1,6 +1,6 @@
 {
   "name": "pwnterm",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Security-native CLI red-team agent with SQLite attack graph, multi-role auth replay, scanner distillers, fail-closed proxy pinning, and opt-in /remote Kanban & Evidence Vault",
   "license": "MIT",
   "bin": {

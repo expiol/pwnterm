@@ -242,7 +242,7 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		tech := TechniqueRecon
 		noise := "low"
 		switch action {
-		case "click", "type", "evaluate", "upload", "download", "dialog":
+		case "click", "type", "press", "evaluate", "upload", "download", "dialog":
 			// Data transfer into the page (upload), page-initiated file download
 			// and explicit JS dialog handling are conservatively controlled PoCs.
 			tech = TechniqueControlledPoC
