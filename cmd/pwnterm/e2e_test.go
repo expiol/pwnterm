@@ -1816,6 +1816,22 @@ func (p *ptyRun) WaitContains(substr string, timeout time.Duration) {
 	p.t.Fatalf("timeout waiting for %q in PTY output:\n%s", substr, p.buf.String())
 }
 
+// WaitContainsAfter waits for substr to appear after the last occurrence of
+// anchor. It is used to distinguish a fresh idle prompt from an older one when
+// CI/race scheduling makes the TUI render slightly later.
+func (p *ptyRun) WaitContainsAfter(anchor, substr string, timeout time.Duration) {
+	p.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		out := p.buf.String()
+		if i := strings.LastIndex(out, anchor); i >= 0 && strings.Contains(out[i+len(anchor):], substr) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	p.t.Fatalf("timeout waiting for %q after %q in PTY output:\n%s", substr, anchor, p.buf.String())
+}
+
 func (p *ptyRun) WaitExit(timeout time.Duration) int {
 	p.t.Helper()
 	select {
@@ -2030,10 +2046,14 @@ func TestCLIEndToEndTUIQueueInterruptAndCtrlCExit(t *testing.T) {
 	fourth.reply = "FOURTH_PTY_REPLY"
 	close(fourth.gate)
 	pty.WaitContains("FOURTH_PTY_REPLY", 8*time.Second)
+	// Wait until the TUI has actually returned to its idle prompt after the
+	// streamed reply; under -race an immediate Ctrl+C can race the end-of-turn
+	// rendering and be treated as an in-flight interrupt instead of a clean exit.
+	pty.WaitContainsAfter("FOURTH_PTY_REPLY", "Type a message or / for commands", 8*time.Second)
 
 	// Empty idle Ctrl+C must exit cleanly (the original bug).
 	pty.Write("\x03")
-	if code := pty.WaitExit(8 * time.Second); code != 0 {
+	if code := pty.WaitExit(12 * time.Second); code != 0 {
 		t.Fatalf("Ctrl+C exit status = %d; output:\n%s", code, pty.buf.String())
 	}
 	if !strings.Contains(pty.buf.String(), "Bye.") {
