@@ -219,6 +219,10 @@ type RoESyncPayload struct {
 	TaskID      string               `json:"taskId"`
 	RoEHash     string               `json:"roeHash"`
 	ScopePolicy platform.ScopePolicy `json:"scopePolicy"`
+	// RoE optionally carries the full versioned rules (time windows, expiry,
+	// kill switch, forbidden systems) so drone-side browser gateways can enforce
+	// the same pre-dial policy as the coordinator. Older senders omit it.
+	RoE *platform.RoEVersion `json:"roe,omitempty"`
 }
 
 type SyncDeltaPayload struct {

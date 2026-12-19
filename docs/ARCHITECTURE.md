@@ -617,11 +617,13 @@ dedicated loopback egress gateway pinned to the task's synced scope policy
 screenshots return bounded PNGs and become normal coordinator artifacts +
 `screenshot` Evidence. The coordinator pushes the task RoE before remote open;
 sessions are task-owned, capped at 8 per drone and reaped on disconnect.
-Limitations of this slice: remote sessions are headless only (no remote
-takeover/lease), full versioned RoE gates beyond the synced ScopePolicy (time
-windows/expiry/kill-switch) are not yet carried to drones, remote browser
-traffic is not recorded in the coordinator TrafficStore, and remote session
-state is in-memory per tool instance (not persisted across restart/session list).
+`RoESyncPayload` now includes the full versioned RoE; per-session remote
+browser gateways use it to enforce time windows, expiry, kill switch and
+forbidden systems (legacy payloads without the full RoE still fall back to the
+synced ScopePolicy). Limitations of this slice: remote sessions are headless
+only (no remote takeover/lease), remote browser traffic is not recorded in the
+coordinator TrafficStore, and remote session state is in-memory per tool
+instance (not persisted across restart/session list).
 
 Still to come in the same v3.0.0 branch: profiles, uploads/downloads,
 console/HAR, annotations/replay, browser agent/browser-use adapter, and remote

@@ -160,6 +160,7 @@ func (m *FleetManager) pushRoEForTask(ctx context.Context, taskID string) {
 			TaskID:      taskID,
 			RoEHash:     roeVer.Hash,
 			ScopePolicy: roeVer.RoE.DeriveScopePolicy(),
+			RoE:         &roeVer,
 		},
 	})
 }
