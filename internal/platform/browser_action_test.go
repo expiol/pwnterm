@@ -135,3 +135,10 @@ func TestClassifyBrowserFileObservationAndTransferActions(t *testing.T) {
 		t.Fatalf("upload with url hint = %+v, want controlled_poc with api.acme.test:8443", up)
 	}
 }
+
+func TestClassifyBrowserAgentDelegationIsNonTarget(t *testing.T) {
+	cls := ClassifyToolAction("browser_agent", json.RawMessage(`{"task":"open the dashboard","start_url":"https://panel.example.test/"}`))
+	if cls.Technique != TechniqueNonTarget {
+		t.Fatalf("browser_agent technique = %q, want non_target (delegation wrapper; inner browser actions are classified separately)", cls.Technique)
+	}
+}

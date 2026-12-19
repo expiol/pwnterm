@@ -31,7 +31,8 @@ var defaultAutoAllowedTools = map[string]bool{
 	"ExitPlanMode":    true,
 	"ToolSearch":      true,
 	// Delegation; the sub-agent inherits the same permission checks.
-	"Agent": true,
+	"Agent":         true,
+	"browser_agent": true,
 	// Background task inspection; TaskKill is confirmed separately.
 	"TaskGet":  true,
 	"TaskList": true,
