@@ -205,17 +205,21 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 
 	case "browser":
 		// One browser tool covers both observation and page interaction. Opening
-		// or navigating to a URL is treated like a recon request; clicking/typing
-		// or evaluating page JS can cause state changes and is classified as a
-		// controlled PoC. Only snapshot/screenshot/list/close are non-target.
+		// or navigating to a URL (including opening a new tab with a URL) is
+		// treated like a recon request; clicking/typing, evaluating page JS or
+		// setting/deleting cookies can cause state changes and is classified as a
+		// controlled PoC. Snapshot/screenshot/list/close/wait/scroll/storage/dom,
+		// plus local tab bookkeeping (tabs/switch_tab/close_tab) and the
+		// CDP-level cookie listing, are non-target.
 		var req struct {
 			Action string `json:"action"`
 			URL    string `json:"url"`
+			Domain string `json:"domain"`
 		}
 		_ = json.Unmarshal(rawInput, &req)
 		action := strings.ToLower(strings.TrimSpace(req.Action))
 		switch action {
-		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage", "dom":
+		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage", "dom", "tabs", "switch_tab", "close_tab", "cookies":
 			return ActionClassification{
 				Technique:  TechniqueNonTarget,
 				NoiseLevel: "none",
@@ -224,9 +228,21 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		targets, ports := extractURLTarget(req.URL)
 		tech := TechniqueRecon
 		noise := "low"
-		if action == "click" || action == "type" || action == "evaluate" {
+		switch action {
+		case "click", "type", "evaluate":
 			tech = TechniqueControlledPoC
 			noise = "medium"
+		case "cookie_set", "cookie_delete":
+			// Cookie writes change target session state even though no extra
+			// request is made. Classify conservatively as a controlled PoC and
+			// attribute the cookie domain when only domain (no URL) is given.
+			tech = TechniqueControlledPoC
+			noise = "medium"
+			if len(targets) == 0 {
+				if domain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.Domain)), "."); domain != "" {
+					targets = []string{domain}
+				}
+			}
 		}
 		return ActionClassification{
 			Technique:  tech,
