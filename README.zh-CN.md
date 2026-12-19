@@ -1,65 +1,164 @@
-# PwnTerm
+<p align="center">
+<picture>
+<source srcset="https://pwnterm.sh/assets/pwnterm-wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+<source srcset="https://pwnterm.sh/assets/pwnterm-wordmark-light.svg" media="(prefers-color-scheme: light)">
+<img src="https://pwnterm.sh/assets/pwnterm-wordmark-light.svg" alt="PwnTerm" width="520">
+</picture>
+</p>
 
-**终端里的红队 Agent。记住整场测试的资产与凭证，管住代理与边界，每条结论都带真实证据。**
+<p align="center">
+<strong>开箱即用的终端红队与授权安全评估 Agent。</strong><br/>
+<sub>通用编程 Agent 写代码很快，但长对话压缩就会忘掉测过的资产与死路，代理掉线可能漏出真实 IP，报告也常停留在未验证的口头推理。PwnTerm 持久保存整场测试记忆，强制拦截越界目标与代理熔断，原生驱动持久终端与受控浏览器，并用确定性验证器保证每条漏洞都有可复现证据。</sub>
+</p>
 
-[官网 (pwnterm.sh)](https://pwnterm.sh/zh/) · [English](README.md) · [简体中文](README.zh-CN.md)
+<p align="center">
+<a href="./README.md">English</a> •
+<a href="https://pwnterm.sh/zh/">官网</a> •
+<a href="https://pwnterm.sh/zh/docs/">技术文档</a> •
+<a href="https://pwnterm.sh/zh/docs/#quickstart">快速开始</a> •
+<a href="https://pwnterm.sh/zh/docs/#verification">真值验证与证据胶囊</a> •
+<a href="https://pwnterm.sh/zh/docs/#browser-fleet">受控浏览器与多机集群</a> •
+<a href="https://pwnterm.sh/zh/docs/#plugins">插件与系统沙箱</a>
+</p>
 
-[![Website](https://img.shields.io/badge/website-pwnterm.sh-3a49a2?style=flat-square)](https://pwnterm.sh/zh/)
-[![Release](https://img.shields.io/github/v/release/expiol/pwnterm?style=flat-square)](https://github.com/expiol/pwnterm/releases/latest)
-[![npm](https://img.shields.io/npm/v/pwnterm?style=flat-square)](https://www.npmjs.com/package/pwnterm)
-[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
-[![License](https://img.shields.io/badge/license-MIT-3a49a2?style=flat-square)](LICENSE)
+<p align="center">
+<a href="https://github.com/expiol/pwnterm/releases/latest"><img src="https://img.shields.io/github/v/release/expiol/pwnterm?style=flat-square&color=3a49a2" alt="latest release" /></a>
+<a href="https://www.npmjs.com/package/pwnterm"><img src="https://img.shields.io/npm/v/pwnterm?style=flat-square&color=2563eb" alt="npm version" /></a>
+<a href="https://pwnterm.sh/zh/docs/"><img src="https://img.shields.io/badge/docs-pwnterm.sh%2Fzh%2Fdocs-0f766e?style=flat-square" alt="docs" /></a>
+<a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26+" /></a>
+<a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-16a34a?style=flat-square" alt="MIT license" /></a>
+</p>
 
+<p align="center">
+<img src="https://pwnterm.sh/assets/pwnterm-demo-3444cd35ad2a.gif" alt="PwnTerm v3.5.0 交互式工作流演示" width="100%">
+</p>
 
-## 安装
+## 为什么选择 PwnTerm？
+
+| 核心能力 | 带来的改变 |
+| --- | --- |
+| **抗压缩攻防记忆** | 资产、多角色凭证、测试假设与已排除死路全程持久保存；意外中断后 `pwnterm resume` 直接断点续跑。 |
+| **确定性真值验证** | 严格区分“模型候选线索”与“已验证漏洞”——通过内置在线验证器（含随机负对照防误报）与可重放证据胶囊（Proof Capsule）闭环取证。 |
+| **范围门禁与代理熔断** | 发包前硬拦截越界目标并审批通配符新主机；支持按任务绑定命名代理配置（Proxy Profiles），隧道一旦掉线立刻切断并锁死直连。 |
+| **持久终端与受控浏览器** | 保持交互式 PTY/tmux 会话与回调监听在线；原生驱动走范围网关的 Chrome 工作台，支持网页端实时观看、人工接管、坐标批注与动作回放。 |
+| **免密钥 `/remote` 多机协同** | 默认零开放端口；按需开启 `/remote`，在同一网页调度本机、SSH 零端口边缘机与内网跳板机（`node` + `via` 跨机穿透与双端审计）。 |
+| **签名与内核沙箱插件** | 支持离线校验的战术 Playbook、报告模板、只读 MCP 适配器与逐次审批的 C2 桥接；第三方二进制强制运行于 macOS Seatbelt / Linux bubblewrap 系统沙箱。 |
+
+## 快速开始
 
 ```bash
 # macOS / Linux
 curl -fsSL https://pwnterm.sh/install.sh | sh
+
+# 启动
 pwnterm
 ```
 
 ```powershell
 # Windows (PowerShell)
 irm https://pwnterm.sh/install.ps1 | iex
+
+# 启动
 pwnterm
 ```
 
 也可通过 Homebrew（`brew tap expiol/tap && brew install pwnterm`）、npm（`npm install -g pwnterm`）或 Go（`go install github.com/expiol/pwnterm/cmd/pwnterm@latest`）安装。
 
-首次运行选好模型（支持 DeepSeek、Claude、OpenAI、Gemini、本地 Ollama/vLLM 或任意兼容接口），之后无论是挂代理、划范围还是连接远端机器，直接用自然语言跟它对话即可完成配置。
+完整配置说明请查阅 [快速开始文档](https://pwnterm.sh/zh/docs/#quickstart) 与 [出口边界与代理架构](https://pwnterm.sh/zh/docs/#egress)。
 
-## 核心功能
+## 使用方式
 
-- **不会忘的攻防记忆** — 测过的资产、拿到的凭证、验证过的假设与走不通的死路全程保留，不怕长对话压缩，中断后随时接着跑。
-- **多身份越权对比** — 一次请求自动在管理员、普通用户与未登录态之间重放对比，快速定位越权差异。
-- **持久终端与回调** — 原生保持交互式 Shell、SSH/调试会话和回调监听，常见扫描输出自动提炼进资产列表，不刷爆上下文。
-- **受控浏览器工作台** — 用真实 Chrome/Chromium 做无障碍快照、截图、多标签、Cookie、上传下载、JS 对话框与 console/HAR；本地与 Fleet 浏览器流量都走 scope 网关与 kill-switch；在 `/remote` 的 Browser 工作区实时观看、人工接管、批注并逐步回看动作时间线。
-- **可选的真实浏览器桥接** — 通过 MCP 连接 [opencode `browse`](https://github.com/anomalyco/browse)，在你接受其边界时驱动已登录的真实浏览器；（它绕过 PwnTerm egress scope/kill-switch，不是受控工作台的替代品）。
-- **边界拦截与代理熔断** — 禁测目标在发包前直接拦住；挂上代理后一旦掉线立刻切断连接锁死直连，不漏真实 IP。
-- **结论自带真实证据** — 每条结果都附带完整请求响应与一键复现命令，可随时导出证据包复核交付。
-- **按需 `/remote` 多机工作台** — 默认零开放端口；需要时打开 `/remote`，一个网页就能查看看板、资产与证据，或同时调度本机、云服务器与内网跳板机。
+全程用自然语言驱动，无需记忆冗长参数：
 
-## 常用命令
+1. **输入 `pwnterm` 启动** — 首次运行在向导中选择任意模型（DeepSeek、Claude、OpenAI、Gemini、本地 Ollama/vLLM 或任意兼容网关）。
+2. **用自然语言下达目标** — 直接在对话里划定测试范围、挂载代理配置、导入 OpenAPI 接口定义，或添加远端 SSH 跳板机。
+3. **随时打开 `/remote` 可视化管控** — 在单网页查看任务看板、多机分屏实时终端、人工接管受控浏览器，或审阅结构化证据库。
+4. **导出可验证交付物** — 一键生成标准版 / 高管摘要版 / 深度技术版报告、离线可校验 ZIP 证据包，或免凭证复测胶囊（`pwnterm proof`）。
 
-```bash
-pwnterm                          # 启动交互式终端
-pwnterm resume --last            # 恢复上次中断的任务
-pwnterm -p "检查目标认证..."      # 单次命令行执行
-```
+## 工作原理
 
-交互模式下随时输入 `/` 可呼出 `/model`、`/remote`、`/resume`、`/report`、`/jobs`。
+PwnTerm 围绕四阶段闭环运行，把模型推理约束在确定性状态与安全边界内：
 
-## 开发
+1. **定界与路由（Scope & Route）** — 在套接字建连前强制执行授权规则（RoE）、新目标准入门禁（Target Gate）与任务级代理路由。
+2. **探测与蒸馏（Explore & Distill）** — 协同 HTTP 探针、多身份重放矩阵、持久终端与受控浏览器；扫描器输出自动蒸馏入库，并按触发条件按需挂载 11 类漏洞狩猎 Playbook（含 LLM 红队测试）。
+3. **真值核验（Verify with Oracles）** — 模型上报默认仅记为“候选（Candidate）”，必须经内置实时验证器（自动发负对照请求剔除 SPA 软 200 假阳性）或操作员确认后才晋升为正式漏洞。
+4. **交付与复测（Deliver & Replay）** — 自动脱敏导出请求证据、接口×角色覆盖率矩阵，以及可在修复后一键回归验证的 `pwnterm proof replay` 胶囊。
+
+## 插件快速体验（`v3.5`）
 
 ```bash
-make check   # 格式检查与测试
-make lint    # 静态检查
-make web-ui  # 可选网页工作台测试与构建
+# 1. 查看二进制内置的 6 个离线示例插件
+pwnterm plugin examples
+
+# 2. 一键体验：校验 -> 安装 -> 启用 -> 授权给指定任务
+pwnterm plugin demo c2-mock --task PWN-1
+
+# 3. 查看插件权限摘要或逐项诊断就绪状态
+pwnterm plugin inspect c2-mock --task PWN-1
+pwnterm plugin doctor c2-mock --task PWN-1
+
+# 4. 签名打包并启用自定义插件（内置 Ed25519，无需安装 OpenSSL）
+pwnterm plugin keygen --name team
+pwnterm plugin pack ./my-plugin --key team
+pwnterm plugin use ./my-plugin.pwnterm-plugin --task PWN-1
 ```
 
-详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+在交互终端内也可直接使用 `/plugin examples`、`/plugin demo <id>`、`/plugin use <id>`、`/plugin doctor <id>`。签名机制、任务级白名单、MCP/C2 协议与系统内核沙箱细节详见 [插件与系统沙箱文档](https://pwnterm.sh/zh/docs/#plugins)。
 
-## 安全与许可
+## 文档与资源
 
-PwnTerm 仅用于获得授权的安全测试。安全问题请通过 [GitHub 私下漏洞报告](https://github.com/expiol/pwnterm/security/advisories/new) 提交，详见 [SECURITY.md](SECURITY.md)。基于 [MIT 许可证](LICENSE) 开源。
+| 场景需求 | 直达链接 |
+| --- | --- |
+| 查阅完整架构与技术细节 | [PwnTerm 技术文档中心 (`pwnterm.sh/zh/docs`)](https://pwnterm.sh/zh/docs/) |
+| 配置授权范围、目标门禁与多代理路由 | [范围控制与命名代理配置](https://pwnterm.sh/zh/docs/#egress) |
+| 了解候选线索与验证器真值晋升机制 | [真值体系、在线验证器与证据胶囊](https://pwnterm.sh/zh/docs/#verification) |
+| 远程操控浏览器或跨跳板机群协同 | [受控浏览器与免密钥多机集群](https://pwnterm.sh/zh/docs/#browser-fleet) |
+| 开发签名插件、MCP 适配器或沙箱二进制 | [插件平台与 OS 内核沙箱](https://pwnterm.sh/zh/docs/#plugins) |
+| 查看版本演进与安全披露策略 | [更新日志 (CHANGELOG)](./CHANGELOG.md) · [安全策略 (SECURITY)](./SECURITY.md) |
+
+## 常见问题
+
+<details>
+<summary><strong>和 Claude Code、Codex、Pi 等编程 Agent 有什么本质区别？</strong></summary>
+
+编程 Agent 围绕本地源码修改设计，长对话压缩后容易丢失已探测资产、凭证与死路。PwnTerm 跨压缩持久保存攻防状态图谱，在套接字层强制执行目标范围与代理断连熔断，原生驱动持久终端与走范围网关的浏览器，并通过实时验证器杜绝大模型“口头编造漏洞”。
+
+</details>
+
+<details>
+<summary><strong>默认会监听端口、上传遥测或绑定单一模型厂商吗？</strong></summary>
+
+不会。默认零开放端口、零遥测，纯本地单二进制运行；兼容 20+ 主流模型服务商与本地 Ollama/vLLM 网关。`/remote` 网页工作台与分布式 `drone` 边缘节点仅在你需要时按需开启。
+
+</details>
+
+<details>
+<summary><strong>远端跳板机和第三方插件如何保证自身安全？</strong></summary>
+
+远端 `pwnterm drone` 节点不存放任何大模型 API Key 与数据库，通过 SSH 零端口管道（`--stdio`）或指纹绑定的反向加密连接接入，并执行双端范围校验。插件强制校验签名与任务级授权，第三方可执行插件只能在 macOS Seatbelt 或 Linux bubblewrap 默认拒绝沙箱中运行。
+
+</details>
+
+<details>
+<summary><strong>如何在线升级和离线复核交付包？</strong></summary>
+
+在终端内输入 `/update`（或运行 `pwnterm update`）即可完成遵循当前代理策略的 SHA-256 校验升级。导出的证据包与证据胶囊支持完全离线校验与回归重放（`pwnterm verify-bundle` · `pwnterm proof replay`）。
+
+</details>
+
+## 开发与安全声明
+
+```bash
+make check   # 格式、静态检查与全量测试
+make lint    # golangci-lint 检查
+make web-ui  # Web 工作台测试与构建
+```
+
+PwnTerm 仅用于**获得明确授权的安全测试**。如发现本项目安全问题，请通过 [GitHub 私下安全报告](https://github.com/expiol/pwnterm/security/advisories/new) 提交，详见 [SECURITY.md](./SECURITY.md) 与 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+
+<p align="center">
+<a href="https://pwnterm.sh/zh/">官网首页</a> •
+<a href="https://pwnterm.sh/zh/docs/">技术文档</a> •
+<a href="https://github.com/expiol/pwnterm/releases">版本下载</a> •
+<a href="./LICENSE">MIT 许可证</a>
+</p>
