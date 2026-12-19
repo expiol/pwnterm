@@ -209,8 +209,9 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		// treated like a recon request; clicking/typing, evaluating page JS or
 		// setting/deleting cookies can cause state changes and is classified as a
 		// controlled PoC. Snapshot/screenshot/list/close/wait/scroll/storage/dom,
-		// plus local tab bookkeeping (tabs/switch_tab/close_tab) and the
-		// CDP-level cookie listing, are non-target.
+		// plus local tab bookkeeping (tabs/switch_tab/close_tab), the CDP-level
+		// cookie listing and the read-only operator annotations listing, are
+		// non-target.
 		var req struct {
 			Action string `json:"action"`
 			URL    string `json:"url"`
@@ -219,7 +220,7 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		_ = json.Unmarshal(rawInput, &req)
 		action := strings.ToLower(strings.TrimSpace(req.Action))
 		switch action {
-		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage", "dom", "tabs", "switch_tab", "close_tab", "cookies":
+		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage", "dom", "tabs", "switch_tab", "close_tab", "cookies", "annotations":
 			return ActionClassification{
 				Technique:  TechniqueNonTarget,
 				NoiseLevel: "none",

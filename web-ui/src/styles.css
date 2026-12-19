@@ -3337,6 +3337,399 @@ details[open] > summary .fold-chevron {
   line-height: 1.5;
 }
 
+/* Annotations: annotate mode banner, pins over the viewport, notes panel */
+.browser-annotate-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  border: 1px solid color-mix(in oklab, var(--amber) 55%, var(--border));
+  border-radius: var(--r-md);
+  background: color-mix(in oklab, var(--amber) 10%, transparent);
+  font-size: var(--text-caption);
+}
+.browser-annotate-banner .btn {
+  margin-left: auto;
+}
+.browser-frame.annotating {
+  cursor: crosshair;
+  outline: 2px dashed var(--amber);
+  outline-offset: 2px;
+}
+.browser-viewport.annotating {
+  border-color: var(--amber);
+}
+.browser-view .btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.browser-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+}
+.browser-stage .browser-frame {
+  max-width: 100%;
+}
+.browser-pins {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.browser-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid var(--surface);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--canvas);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: var(--shadow-sm);
+}
+.browser-pin:hover {
+  background: var(--amber);
+}
+.browser-pin.selected {
+  background: var(--amber);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.browser-pin:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.browser-replay-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  margin-bottom: 10px;
+}
+.browser-panel {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.browser-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.browser-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+.browser-panel-hint {
+  margin: 0 0 8px;
+  line-height: 1.45;
+}
+.browser-panel-empty {
+  margin: 8px 0 0;
+}
+.browser-panel-error {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in oklab, var(--red) 32%, transparent);
+  border-radius: var(--r-md);
+}
+.browser-panel-error .btn {
+  margin-left: auto;
+}
+.browser-panel-status {
+  margin: 0 0 8px;
+  padding: 5px 8px;
+  border-radius: var(--r-md);
+  background: color-mix(in oklab, var(--green) 10%, transparent);
+  color: var(--green);
+  font-size: var(--text-caption);
+}
+
+.browser-note-anchor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 5px 8px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  font-size: var(--text-caption);
+}
+.browser-note-anchor .btn {
+  margin-left: auto;
+}
+.browser-note-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.browser-note-input {
+  min-height: 56px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+}
+.browser-note-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.browser-note-over {
+  color: var(--red);
+}
+.browser-note-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+}
+.browser-note-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+}
+.browser-note-item.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.browser-note-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.browser-note-main:hover {
+  background: var(--hover);
+}
+.browser-note-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.browser-note-index {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--canvas);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.browser-note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.browser-note-text {
+  font-size: var(--text-label);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.browser-note-meta,
+.browser-note-url {
+  overflow-wrap: anywhere;
+}
+.browser-note-delete {
+  flex-shrink: 0;
+}
+
+/* Action timeline / event replay panel */
+.browser-replay-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.browser-replay-position {
+  min-width: 64px;
+  text-align: center;
+}
+.browser-replay-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.browser-event-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 250px;
+  overflow: auto;
+}
+.browser-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-caption);
+  text-align: left;
+  cursor: pointer;
+}
+.browser-event:hover {
+  background: var(--hover);
+}
+.browser-event.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.browser-event:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.browser-event-time {
+  white-space: nowrap;
+}
+.browser-event-type {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--muted-bg);
+  color: var(--fg-2);
+  font-size: var(--text-micro);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.browser-event-actor {
+  white-space: nowrap;
+}
+.browser-event-summary {
+  flex: 1 1 150px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.browser-event-detail {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--muted-bg);
+  font-size: var(--text-caption);
+  max-height: 240px;
+  overflow: auto;
+}
+.browser-event-detail-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.browser-event-detail-summary {
+  margin: 0 0 6px;
+  font-size: var(--text-label);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.browser-event-props {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 8px;
+  margin: 0;
+}
+.browser-event-props > div {
+  display: contents;
+}
+.browser-event-props dt {
+  color: var(--muted);
+}
+.browser-event-props dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.browser-event-note {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--surface);
+}
+.browser-event-note p {
+  margin: 2px 0 0;
+  font-size: var(--text-label);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.browser-event-shot-hint {
+  margin: 6px 0 0;
+}
+.browser-event-thumb-wrap {
+  margin-top: 6px;
+}
+.browser-event-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 180px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-sm);
+}
+
+@media (max-width: 1100px) {
+  .browser-replay-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* =====================================================================
    Responsive
    ===================================================================== */

@@ -585,13 +585,13 @@ common macOS/Linux/Windows locations; real-Chrome tests skip cleanly when no
 browser is installed.
 
 The deferred `browser` tool (action `open|navigate|snapshot|wait|click|type|scroll|
-evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|list|close`)
+evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|list|close`)
 is registered through `HostTools` for the main session
 and subagents, and the App lazily creates one process-wide `browser.Manager`
 with the active gateway proxy (`PWNTERM_BROWSER_HEADED=1` opts into a headed
 local window; default is headless). RoE preflight classifies `open`/`navigate`
 as recon with extracted URL targets, `click`/`type`/`evaluate` as
-controlled_poc, and `snapshot`/`wait`/`scroll`/`storage`/`dom`/`screenshot`/`list`/`close` as non-target; actual
+controlled_poc, and `snapshot`/`wait`/`scroll`/`storage`/`dom`/`screenshot`/`cookies`/`annotations`/`list`/`close` as non-target; actual
 subresource and redirect enforcement remains at the gateway. A screenshot with
 a bound task saves a `browser_screenshot` artifact and a `screenshot` Evidence
 record (SHA-256, session, URL, host); unbound runs fall back to a 0600 temp PNG.
@@ -608,6 +608,30 @@ clickable viewport (normalized coordinates) and text/key/scroll controls with
 lease/error feedback. Browser sessions also support multiple tabs (tab-1 is the
 initial tab; last-tab close is rejected) and CDP-level cookie export (including
 HttpOnly) plus set/delete.
+
+Operator annotations are bounded, in-memory, per-session notes (max 200 per
+session, text <= 4 KiB, optional normalized `x`/`y` 0..1, URL/title snapshot,
+author `operator`, `created_at`). The auth-guarded daemon routes are
+`GET`/`POST /api/v1/browser/sessions/{id}/annotations` and
+`DELETE /api/v1/browser/sessions/{id}/annotations/{annotationId}`; the
+read-only `browser` action `annotations` lists them (non-target for RoE; it is
+allowed while the operator holds the control lease, unlike page-driving
+actions) and remote sessions return an explicitly unsupported empty list.
+Each session also keeps a bounded action timeline (500 events) of successful
+local `browser` tool actions, operator `/input`, control take/release and
+annotations, exposed by `GET /api/v1/browser/sessions/{id}/events` (no-store).
+Events are safe summaries only: typed text, cookie values, evaluate
+expressions/results and page content are never recorded. Screenshot events
+carry artifact/evidence ids + SHA-256; `GET .../events/{eventId}/screenshot`
+serves the already-persisted `browser_screenshot` artifact (never a new
+capture). The React Browser workspace adds an annotate mode (frame clicks place
+a note anchor instead of sending a click to the page), numbered pins over the
+viewport, a notes list with delete, and an action timeline panel with
+prev/next/latest stepping, selected-event detail and the accumulated
+URL/title/tab state at that step. Notes and events live only in the daemon's
+memory: they are cleared when the session closes and lost on restart, are not
+persisted in the platform store, and are not available for remote drone
+sessions. "Replay" means this action/annotation timeline (not recorded video).
 
 The `browser` tool also accepts additive `node`/`via` fields on `open`; all
 actions then route to a headless browser session on that Fleet drone (optional
@@ -626,8 +650,8 @@ coordinator TrafficStore, and remote session state is in-memory per tool
 instance (not persisted across restart/session list).
 
 Still to come in the same v3.0.0 branch: profiles, uploads/downloads,
-console/HAR, annotations/replay, browser agent/browser-use adapter, and remote
-operator takeover/persistence.
+console/HAR, full video replay, browser agent/browser-use adapter, and remote
+operator takeover/persistence (including remote annotations/timeline).
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept

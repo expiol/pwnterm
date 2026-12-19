@@ -34,6 +34,7 @@ func TestClassifyBrowserTabsAndCookies(t *testing.T) {
 		`{"action":"switch_tab","tab_id":"tab-1"}`,
 		`{"action":"close_tab","tab_id":"tab-2"}`,
 		`{"action":"cookies"}`,
+		`{"action":"annotations"}`,
 	}
 	for _, raw := range nonTarget {
 		got := ClassifyToolAction("browser", json.RawMessage(raw))
@@ -73,5 +74,23 @@ func TestClassifyBrowserTabsAndCookies(t *testing.T) {
 	}
 	if len(del.Targets) != 1 || del.Targets[0] != "api.acme.test" {
 		t.Fatalf("cookie_delete targets = %v, want api.acme.test", del.Targets)
+	}
+}
+
+func TestClassifyBrowserAnnotationsNonTarget(t *testing.T) {
+	// Reading operator annotations is local metadata only: it is non-target even
+	// when a caller passes URL/domain fields along with the action.
+	for _, raw := range []string{
+		`{"action":"annotations"}`,
+		`{"action":"annotations","session_id":"br_1"}`,
+		`{"action":"annotations","url":"https://api.acme.test:8443/admin","domain":"api.acme.test"}`,
+	} {
+		got := ClassifyToolAction("browser", json.RawMessage(raw))
+		if got.Technique != TechniqueNonTarget || got.NoiseLevel != "none" {
+			t.Errorf("%s: technique=%q noise=%q, want non_target/none", raw, got.Technique, got.NoiseLevel)
+		}
+		if len(got.Targets) != 0 || len(got.Ports) != 0 {
+			t.Errorf("%s: targets=%v ports=%v, want none for a read-only annotation listing", raw, got.Targets, got.Ports)
+		}
 	}
 }

@@ -129,6 +129,15 @@ type Session struct {
 	metaTab *Tab
 	url     string
 	title   string
+
+	// annoMu guards the bounded in-memory operator annotations for this
+	// session; eventMu guards its bounded action timeline. Both are separate
+	// from mu so note/list/timeline reads never wait on a slow page action.
+	// Both are cleared when the session closes.
+	annoMu      sync.Mutex
+	annotations []Annotation
+	eventMu     sync.Mutex
+	events      []Event
 }
 
 // Launch starts a browser process and returns a ready session. The caller owns
@@ -269,6 +278,9 @@ func (s *Session) Close() error {
 	}
 	s.once.Do(func() {
 		s.closed.Store(true)
+		// In-memory notes and timeline are scoped to the live session; drop them
+		// as soon as it closes (the manager also forgets the session below).
+		s.clearEphemeralState()
 		// chromedp.Cancel performs a graceful browser close when possible. Use a
 		// bounded child of the session context and always fall back to cancel.
 		closeCtx, cancelClose := context.WithTimeout(s.ctx, 5*time.Second)
