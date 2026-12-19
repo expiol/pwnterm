@@ -39,7 +39,7 @@ var slashCommandDefs = []slashCommandDef{
 	{"finding", "list or inspect findings", false},
 	{"goal", "manage the keyword/evaluator goal stop hook", true},
 	{"tools", "browse or install embedded red-team tool adapters", true},
-	{"plugin", "operator-only plugin UX: examples/demo/use/inspect/doctor, install/verify/enable/task/render", true},
+	{"plugin", "operator-only plugin UX: catalog/add/setup/secret/use/inspect/doctor, install/verify/enable/task/render", true},
 	{"report", "export markdown or html report (or ask in chat)", true},
 	{"copy", "copy the latest code block or URL", false},
 	{"open", "open a recent URL or report in browser (Ctrl+O)", true},
@@ -166,9 +166,11 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 	switch cmd {
 	case "plugin", "plugins":
 		add("list", "installed plugins + authorization for the active task", "/plugin list", true)
-		add("examples", "list the six embedded demos (offline, no repo files)", "/plugin examples", true)
-		add("demo", "one-step install + enable + allow active task from the embedded catalog", "/plugin demo ", false)
-		add("use", "verify + enable + allow the active task (installed plugin)", "/plugin use ", false)
+		add("catalog", "bundled first-party plugins: requirements, state, add/setup commands", "/plugin catalog", true)
+		add("add", "add a bundled first-party plugin: install + enable + allow the task", "/plugin add ", false)
+		add("setup", "configure + install a real C2 adapter (c2-caldera / c2-sliver)", "/plugin setup ", false)
+		add("secret", "operator plugin-env secret store: set/clear/list (values never shown)", "/plugin secret ", false)
+		add("use", "verify + enable + allow the active task (installed id or bundle)", "/plugin use ", false)
 		add("inspect", "concise summary: permissions/tools/signature/task auth", "/plugin inspect ", false)
 		add("doctor", "diagnose why a plugin is not usable + exact next command", "/plugin doctor ", false)
 		add("show", "full manifest/lock/verification detail (id)", "/plugin show ", false)

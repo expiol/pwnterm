@@ -15,7 +15,7 @@ func TestUseInstalledDryRunAndIdempotence(t *testing.T) {
 	ctx := testCtx()
 
 	// Install the demo enabled but without a task grant.
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, ID: "c2-mock"}); err != nil {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, ID: "c2-mock", TestOnly: true}); err != nil {
 		t.Fatalf("EnsureDemo: %v", err)
 	}
 	if _, err := store.SetEnabled("c2-mock", false); err != nil {
@@ -96,9 +96,12 @@ func TestUseInstalledDryRunAndIdempotence(t *testing.T) {
 		t.Fatalf("bad-task use granted the task: %v", taskAfter.AllowedPlugins)
 	}
 
-	// Unknown id points at the embedded demo (or install path).
-	if _, err := UseInstalled(ctx, UseOptions{Store: store, Platform: ps, ID: "c2-sliver"}); err == nil || !strings.Contains(err.Error(), "plugin demo c2-sliver") {
-		t.Fatalf("unknown-id use error = %v, want demo hint", err)
+	// Unknown id points at the bundled catalog add/setup command (or install path).
+	if _, err := UseInstalled(ctx, UseOptions{Store: store, Platform: ps, ID: "c2-sliver"}); err == nil || !strings.Contains(err.Error(), "plugin setup c2-sliver") {
+		t.Fatalf("unknown-id use error = %v, want setup hint", err)
+	}
+	if _, err := UseInstalled(ctx, UseOptions{Store: store, Platform: ps, ID: "mcp-cve-kb"}); err == nil || !strings.Contains(err.Error(), "plugin add mcp-cve-kb") {
+		t.Fatalf("uninstalled bundled use error = %v, want add hint", err)
 	}
 	if _, err := UseInstalled(ctx, UseOptions{Store: store, ID: "nope"}); err == nil || !strings.Contains(err.Error(), "not installed") {
 		t.Fatalf("unknown non-demo id error = %v", err)
@@ -113,7 +116,7 @@ func TestUseInstalledRestrictionBlocksWithoutMutation(t *testing.T) {
 	store := NewStore(home)
 	ps, task := newPlatformTask(t, home, "use restricted")
 	ctx := testCtx()
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err != nil {
 		t.Fatalf("EnsureDemo: %v", err)
 	}
 	if _, err := store.SetAllowedTasks("mcp-cve-kb", []string{"PWN-999999"}); err != nil {
@@ -173,7 +176,7 @@ func TestUseInstalledRestrictionBlocksWithoutMutation(t *testing.T) {
 	if _, err := store.SetEnabled("mcp-cve-kb", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err == nil || !strings.Contains(err.Error(), "allowedTasks") {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err == nil || !strings.Contains(err.Error(), "allowedTasks") {
 		t.Fatalf("EnsureDemo on restricted plugin error = %v", err)
 	}
 	entry, _ = store.Get("mcp-cve-kb")
@@ -189,7 +192,7 @@ func TestUseInstalledVerifyFailureNoMutation(t *testing.T) {
 	store := NewStore(home)
 	ps, task := newPlatformTask(t, home, "use tampered")
 	ctx := testCtx()
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, TestOnly: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.SetEnabled("c2-mock", false); err != nil {
@@ -209,8 +212,8 @@ func TestUseInstalledVerifyFailureNoMutation(t *testing.T) {
 	if entry.Enabled {
 		t.Fatal("tampered use enabled the plugin")
 	}
-	// EnsureDemo also refuses to reinstall/replace.
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey}); err == nil || !strings.Contains(err.Error(), "remove") {
-		t.Fatalf("tampered demo error = %v, want remove hint", err)
+	// EnsureAdd also refuses to reinstall/replace.
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, TestOnly: true}); err == nil || !strings.Contains(err.Error(), "remove") {
+		t.Fatalf("tampered add error = %v, want remove hint", err)
 	}
 }

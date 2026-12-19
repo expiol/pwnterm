@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -357,4 +358,70 @@ func stagePackageSource(abs string) (staged, sourceType string, cleanup func(), 
 		return "", "", nil, fmt.Errorf("open plugin zip %s: %w", abs, xerr)
 	}
 	return staged, "zip", cleanup, nil
+}
+
+// OperatorKey is a resolved local operator signing key (never an official key).
+type OperatorKey struct {
+	Ref         string
+	Path        string
+	KeyID       string
+	Created     bool
+	WouldCreate bool
+	PrivateKey  ed25519.PrivateKey
+	PublicKey   TrustedKey
+}
+
+// PrepareOperatorSigningKey resolves the local operator signing key used by
+// bundled installs (`plugin add` / `plugin setup`). An empty keyRef selects the
+// persistent "default" key under <home>/plugin-keys; with create=true it is
+// auto-created via Keygen when missing (and Created is true). With create=false
+// (dry-run) a missing default key only reports WouldCreate and no file is
+// written. An explicit keyRef must resolve to an existing key — it is never
+// auto-created by name.
+func PrepareOperatorSigningKey(home, keyRef string, create bool) (OperatorKey, error) {
+	if strings.TrimSpace(home) == "" {
+		home = storage.Current().Home
+	}
+	ref := strings.TrimSpace(keyRef)
+	if ref != "" {
+		path, err := ResolveSigningKeyPath(home, ref)
+		if err != nil {
+			return OperatorKey{}, err
+		}
+		priv, err := LoadSigningKeyFile(path)
+		if err != nil {
+			return OperatorKey{}, err
+		}
+		pub := TrustedKeyFromEd25519(priv.Public().(ed25519.PublicKey))
+		return OperatorKey{Ref: ref, Path: path, KeyID: pub.KeyID, PrivateKey: priv, PublicKey: pub}, nil
+	}
+	path := filepath.Join(KeysDir(home), DefaultKeyName+".key")
+	created := false
+	info, lerr := os.Lstat(path)
+	if lerr != nil {
+		if !errors.Is(lerr, os.ErrNotExist) {
+			return OperatorKey{}, fmt.Errorf("inspect default signing key: %w", lerr)
+		}
+		if !create {
+			return OperatorKey{Ref: DefaultKeyName, Path: path, WouldCreate: true}, nil
+		}
+		kp, kerr := Keygen(home, DefaultKeyName, false)
+		if kerr != nil {
+			return OperatorKey{}, kerr
+		}
+		path = kp.PrivateKeyPath
+		created = true
+		if info, lerr = os.Lstat(path); lerr != nil {
+			return OperatorKey{}, lerr
+		}
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return OperatorKey{}, fmt.Errorf("default signing key %s is not a regular file; refusing to sign with it (run `pwnterm plugin keygen --name default --force` to replace it)", path)
+	}
+	priv, lerr := LoadSigningKeyFile(path)
+	if lerr != nil {
+		return OperatorKey{}, lerr
+	}
+	pub := TrustedKeyFromEd25519(priv.Public().(ed25519.PublicKey))
+	return OperatorKey{Ref: DefaultKeyName, Path: path, KeyID: pub.KeyID, Created: created, PrivateKey: priv, PublicKey: pub}, nil
 }

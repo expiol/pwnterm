@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
@@ -23,17 +26,37 @@ var (
 	pluginUseSHA256    string
 	pluginUseSignature string
 	pluginUsePubKey    string
-	pluginDemoTask     string
-	pluginDemoDryRun   bool
-	pluginInspectTask  string
-	pluginDoctorTask   string
-	pluginKeygenName   string
-	pluginKeygenForce  bool
-	pluginSignKey      string
-	pluginSignOut      string
-	pluginPackKey      string
-	pluginPackOut      string
-	pluginPackForce    bool
+
+	pluginCatalogIncludeTest bool
+
+	pluginAddTask     string
+	pluginAddDryRun   bool
+	pluginAddKey      string
+	pluginAddTestOnly bool
+
+	pluginSetupURL              string
+	pluginSetupConfig           string
+	pluginSetupBridgeURL        string
+	pluginSetupTask             string
+	pluginSetupDryRun           bool
+	pluginSetupKey              string
+	pluginSetupNoStore          bool
+	pluginSetupAPIKeyEnv        string
+	pluginSetupAPIKeyStdin      bool
+	pluginSetupBridgeTokenEnv   string
+	pluginSetupBridgeTokenStdin bool
+
+	pluginSecretStdin bool
+
+	pluginInspectTask string
+	pluginDoctorTask  string
+	pluginKeygenName  string
+	pluginKeygenForce bool
+	pluginSignKey     string
+	pluginSignOut     string
+	pluginPackKey     string
+	pluginPackOut     string
+	pluginPackForce   bool
 )
 
 var pluginHelpCmd = &cobra.Command{
@@ -48,46 +71,160 @@ var pluginHelpCmd = &cobra.Command{
 	},
 }
 
-var pluginExamplesCmd = &cobra.Command{
-	Use:     "examples",
-	Aliases: []string{"demos"},
-	Short:   "List the embedded demo plugins (offline, no repo files needed)",
-	Long: `List the six demo packages embedded in this binary. Each entry shows the
-plugin id, kind, description, requirements, installed/enabled state and the
-exact one-step command. Demos install from the embedded catalog with an
-ephemeral local demo signature; no network or repository checkout is needed.`,
+var pluginCatalogCmd = &cobra.Command{
+	Use:   "catalog",
+	Short: "List bundled first-party plugins and how to add/set up each one",
+	Long: `List the bundled first-party plugins (embedded in this binary; no repo files
+or network needed): their real requirements, installed state and the exact
+command to add or set up each one.
+
+  c2-caldera, c2-sliver    real C2 adapters  -> pwnterm plugin setup <id> ...
+  mcp-cve-kb               read-only CVE lookup (small offline fixture) -> pwnterm plugin add mcp-cve-kb --task <ref>
+  playbook-authz-review    example playbook  -> pwnterm plugin add <id> --task <ref>
+  report-executive-brief   example report    -> pwnterm plugin add <id> --task <ref>
+
+Bring your own plugin: pwnterm plugin use <bundle|dir|zip> --task <ref> (build
+with plugin keygen/sign/pack). Core PwnTerm tools work without any plugin.
+The internal c2-mock test adapter is hidden; --include-test lists it.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runPluginExamples()
+		return runPluginCatalog(pluginCatalogIncludeTest)
 	},
 }
 
-var pluginDemoCmd = &cobra.Command{
-	Use:   "demo [demo-id]",
-	Short: "Install + enable (+ task allow) an embedded demo in one step",
-	Long: `One-step embedded demo flow: install (if needed) -> enable -> optional task allow.
+// pluginExamplesAliasCmd is the hidden backwards-compatible alias for the old
+// name of `plugin catalog`. It is intentionally not shown in help/completion.
+var pluginExamplesAliasCmd = &cobra.Command{
+	Use:    "examples",
+	Hidden: true,
+	Args:   cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runPluginCatalog(pluginCatalogIncludeTest)
+	},
+}
 
-  pwnterm plugin demo                     same as ` + "`pwnterm plugin examples`" + `
-  pwnterm plugin demo c2-mock --task PWN-1
-  pwnterm plugin demo mcp-cve-kb --task tsk_... --dry-run
+var pluginAddCmd = &cobra.Command{
+	Use:   "add [bundled-id]",
+	Short: "Add a bundled first-party plugin: install + enable (+ task allow) in one step",
+	Long: `Add a bundled first-party plugin from the catalog (embedded in this binary):
 
-Works offline: the package comes from the embedded catalog in this binary, not
-from examples/ in the repository or the current directory. Installs go through
-Store.Install (mandatory SHA-256, manifest/file/compat validation, signature
-verification, lockfile). The embedded manifest is signed at install time with a
-fresh ephemeral local Ed25519 key; the public key is recorded in the lockfile
-so ` + "`plugin verify`" + ` re-verifies the retained signature. The signer is a
-local demo key (official=false) and binary provenance is the embedded catalog.
+  pwnterm plugin add mcp-cve-kb --task PWN-1
+  pwnterm plugin add playbook-authz-review --task tsk_...
+  pwnterm plugin add report-executive-brief --task tsk_... --dry-run
 
-Idempotent: an already-installed id is never reinstalled/replaced — it is
-verified, re-enabled if needed, and granted when --task is given. A bad --task
-is rejected before anything is installed, enabled or granted.`,
+What it does: install (if not already present) -> enable -> optional task allow.
+The bundled manifest is signed with your persistent local operator key
+(<home>/plugin-keys/default.key, auto-created on first use; override with
+--key <name|path>; official=false) and installed through Store.Install with the
+mandatory hash/file/compat/signature verification and lockfile. Idempotent: an
+existing install is verified/re-enabled and granted, never replaced. A bad
+--task is rejected before any mutation.
+
+c2-caldera / c2-sliver are real integrations that need your endpoint/config:
+use pwnterm plugin setup c2-caldera ... / pwnterm plugin setup c2-sliver ...
+instead. c2-mock is an internal test-only adapter (hidden; --test-only).
+No --yes flag exists.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
-			return runPluginExamples()
+			return runPluginCatalog(pluginCatalogIncludeTest)
 		}
-		return runPluginDemo(args[0])
+		return runPluginAdd(args[0])
+	},
+}
+
+// pluginDemoAliasCmd is a hidden deprecated alias for `plugin add` kept for
+// script compatibility. It is not advertised anywhere and prints no demo
+// wording; the visible command is `plugin add`.
+var pluginDemoAliasCmd = &cobra.Command{
+	Use:    "demo [bundled-id]",
+	Hidden: true,
+	Args:   cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return runPluginCatalog(pluginCatalogIncludeTest)
+		}
+		return runPluginAdd(args[0])
+	},
+}
+
+var pluginSetupCmd = &cobra.Command{
+	Use:   "setup <c2-caldera|c2-sliver> [flags]",
+	Short: "Configure + install a real first-party C2 adapter (Caldera or Sliver)",
+	Long: `Configure and install a real C2 adapter with your own endpoint/config:
+
+  pwnterm plugin setup c2-caldera --url https://caldera.example:8443 --task PWN-1
+  pwnterm plugin setup c2-caldera --url http://127.0.0.1:8888 --api-key-env CALDERA_API_KEY
+  pwnterm plugin setup c2-sliver --config ~/sliver.cfg --bridge-url https://bridge.example:8443 --task PWN-1
+
+setup rewrites the bundled manifest's permissions.network to the URL's
+host:port (https required for non-loopback; loopback http allowed; no embedded
+credentials/fragment/query; metadata/link-local rejected), signs with your local
+operator key (default auto-created), installs through Store.Install, enables and
+(optional) allows the task. Idempotent: the same configured package is reused; a
+different configuration is refused until you run plugin remove.
+
+Secrets: the Caldera API key is read from --api-key-stdin, --api-key-env <VAR>,
+an existing stored value, or a hidden terminal prompt. The optional Sliver
+bridge token: --bridge-token-stdin / --bridge-token-env <VAR> /
+SLIVER_BRIDGE_TOKEN / hidden prompt. Values are stored 0600 in
+<home>/plugin-env/<id>.env and never written to the manifest, lockfile, audit
+log, output or errors. --no-store disables storing and prints export hints.
+
+In a terminal a missing --url (and missing Sliver --config/--bridge-url)
+prompts; non-interactive runs require the flags. --dry-run validates and prints
+the plan without writing anything (no key generation, no env file, no install).`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runPluginSetup(cmd, args[0])
+	},
+}
+
+var pluginSecretCmd = &cobra.Command{
+	Use:   "secret",
+	Short: "Manage operator-stored plugin secrets (plugin-env, 0600; values never echoed)",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return cmd.Help()
+	},
+}
+
+var pluginSecretSetCmd = &cobra.Command{
+	Use:   "set <plugin-id> <VAR> [--stdin]",
+	Short: "Store one manifest-declared env secret (hidden prompt or --stdin)",
+	Long: `Store a secret value for a manifest-declared env: ref in
+<home>/plugin-env/<plugin-id>.env (0600, atomic). The value is read from a
+hidden terminal prompt, or from stdin with --stdin for scripts/tests. It is
+never echoed and never written to the manifest/lockfile/audit log.
+
+Only variables declared in the installed plugin's permissions.secrets as
+env:VAR are accepted. Process env (operator export) takes precedence over the
+stored value at adapter launch.`,
+	Args: cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runPluginSecretSet(args[0], args[1])
+	},
+}
+
+var pluginSecretClearCmd = &cobra.Command{
+	Use:   "clear <plugin-id> [VAR]",
+	Short: "Remove one stored secret, or every stored secret for the plugin",
+	Args:  cobra.RangeArgs(1, 2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var name string
+		if len(args) == 2 {
+			name = args[1]
+		}
+		return runPluginSecretClear(args[0], name)
+	},
+}
+
+var pluginSecretListCmd = &cobra.Command{
+	Use:   "list <plugin-id> [--json]",
+	Short: "List manifest-declared env vars with set/missing state (never values)",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runPluginSecretList(args[0])
 	},
 }
 
@@ -96,15 +233,15 @@ var pluginUseCmd = &cobra.Command{
 	Short: "One-step verify + enable (+ task allow); installs a local dir/zip/bundle first",
 	Long: `One-step plugin activation, operator-only:
 
-  pwnterm plugin use c2-mock --task PWN-1
-      installed id: verify + enable + task allow (no reinstall, idempotent)
+  pwnterm plugin use mcp-cve-kb --task PWN-1
+      installed id (after plugin add/setup): verify + enable + task allow (no reinstall, idempotent)
 
   pwnterm plugin use ./my-plugin --sha256 <hex> --signature <sig> --pubkey <key> --task PWN-1
   pwnterm plugin use ./my-plugin.zip --sha256 <hex> --signature <sig> --pubkey <key>
       local dir/zip: the same mandatory SHA-256 pin and detached signature flags
       as ` + "`plugin install`" + `; then install -> enable -> task allow
 
-  pwnterm plugin use ./c2-mock.pwnterm-plugin --task PWN-1
+  pwnterm plugin use ./mcp-cve-kb.pwnterm-plugin --task PWN-1
       bundle: verifies bundle.json, the detached signature and the package
       digest with the bundle-provided key, then installs -> enables -> task allow.
       The signer is not silently trusted: it is accepted at zero friction only
@@ -266,7 +403,7 @@ var pluginDoctorCmd = &cobra.Command{
 	Short: "Diagnose why a plugin is not usable and print the exact next command",
 	Long: `Check, step by step, whether a plugin is usable (for the given task):
 
-  installed (suggests the embedded demo when one exists), verify ok, enabled,
+  installed (suggests the bundled plugin add/setup command when one exists), verify ok, enabled,
   task restriction, task authorization, executable signature, sandbox backend
   for binary entrypoints, C2 provider requirements (required env vars,
   endpoint allowlist https/loopback policy, Sliver config JSON+PEM validation,
@@ -330,10 +467,32 @@ Exits non-zero when not usable/ready; --json emits the machine-readable report.`
 }
 
 func initPluginUXCmd() {
-	pluginExamplesCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
+	pluginCatalogCmd.Flags().BoolVar(&pluginCatalogIncludeTest, "include-test", false, "include the internal test-only adapter (c2-mock; not a user plugin)")
+	pluginCatalogCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
+	pluginExamplesAliasCmd.Flags().BoolVar(&pluginCatalogIncludeTest, "include-test", false, "include the internal test-only adapter (c2-mock)")
+	pluginExamplesAliasCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
 
-	pluginDemoCmd.Flags().StringVar(&pluginDemoTask, "task", "", "task reference (PWN-N or task id) to allow the demo for")
-	pluginDemoCmd.Flags().BoolVar(&pluginDemoDryRun, "dry-run", false, "print the plan without installing/enabling/granting")
+	for _, c := range []*cobra.Command{pluginAddCmd, pluginDemoAliasCmd} {
+		c.Flags().StringVar(&pluginAddTask, "task", "", "task reference (PWN-N or task id) to allow the plugin for")
+		c.Flags().BoolVar(&pluginAddDryRun, "dry-run", false, "print the plan without installing/enabling/granting")
+		c.Flags().StringVar(&pluginAddKey, "key", "", "operator signing key name under <home>/plugin-keys or a key file path (default: auto-created \"default\")")
+		c.Flags().BoolVar(&pluginAddTestOnly, "test-only", false, "allow adding a hidden test-only internal adapter (c2-mock); not a user plugin")
+	}
+
+	pluginSetupCmd.Flags().StringVar(&pluginSetupURL, "url", "", "Caldera URL (c2-caldera): https for non-loopback, loopback http allowed")
+	pluginSetupCmd.Flags().StringVar(&pluginSetupConfig, "config", "", "Sliver operator .cfg JSON path (c2-sliver)")
+	pluginSetupCmd.Flags().StringVar(&pluginSetupBridgeURL, "bridge-url", "", "Sliver HTTP/JSON bridge URL (c2-sliver)")
+	pluginSetupCmd.Flags().StringVar(&pluginSetupTask, "task", "", "task reference to allow the configured plugin for")
+	pluginSetupCmd.Flags().BoolVar(&pluginSetupDryRun, "dry-run", false, "validate and print the plan without writing anything")
+	pluginSetupCmd.Flags().StringVar(&pluginSetupKey, "key", "", "operator signing key name under <home>/plugin-keys or a key file path (default: auto-created \"default\")")
+	pluginSetupCmd.Flags().BoolVar(&pluginSetupNoStore, "no-store", false, "do not write the operator plugin-env file; print export hints instead")
+	pluginSetupCmd.Flags().StringVar(&pluginSetupAPIKeyEnv, "api-key-env", "", "read the Caldera API key from this existing environment variable (default CALDERA_API_KEY)")
+	pluginSetupCmd.Flags().BoolVar(&pluginSetupAPIKeyStdin, "api-key-stdin", false, "read the Caldera API key from stdin (scripts/tests; not a command-line value)")
+	pluginSetupCmd.Flags().StringVar(&pluginSetupBridgeTokenEnv, "bridge-token-env", "", "read the optional Sliver bridge token from this existing environment variable (default SLIVER_BRIDGE_TOKEN)")
+	pluginSetupCmd.Flags().BoolVar(&pluginSetupBridgeTokenStdin, "bridge-token-stdin", false, "read the optional Sliver bridge token from stdin (scripts/tests)")
+
+	pluginSecretSetCmd.Flags().BoolVar(&pluginSecretStdin, "stdin", false, "read the secret value from stdin instead of a hidden terminal prompt")
+	pluginSecretListCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
 
 	pluginUseCmd.Flags().StringVar(&pluginUseTask, "task", "", "task reference (PWN-N or task id) to allow the plugin for")
 	pluginUseCmd.Flags().BoolVar(&pluginUseDryRun, "dry-run", false, "validate and print the plan without changing state")
@@ -359,9 +518,9 @@ func initPluginUXCmd() {
 }
 
 // ---------------------------------------------------------------------------
-// plugin examples
+// plugin catalog
 
-func runPluginExamples() error {
+func runPluginCatalog(includeTest bool) error {
 	store := plugin.NewStore("")
 	entries, err := store.List()
 	if err != nil {
@@ -371,45 +530,44 @@ func runPluginExamples() error {
 	for _, e := range entries {
 		byID[e.ID] = e
 	}
-	demos, err := plugin.ListDemos()
+	catalog, err := plugin.ListCatalog(includeTest)
 	if err != nil {
 		return err
 	}
+	stateOf := func(id string) string {
+		e, ok := byID[id]
+		if !ok {
+			return "not installed"
+		}
+		if e.Enabled {
+			return "installed, enabled"
+		}
+		return "installed, disabled"
+	}
 	if pluginJSON {
-		type demoJSON struct {
-			plugin.DemoInfo
+		type catalogJSON struct {
+			plugin.CatalogEntry
 			Installed bool   `json:"installed"`
 			Enabled   bool   `json:"enabled"`
 			State     string `json:"state"`
 		}
-		out := make([]demoJSON, 0, len(demos))
-		for _, d := range demos {
-			e, ok := byID[d.ID]
-			state := "not installed"
-			if ok {
-				if e.Enabled {
-					state = "installed, enabled"
-				} else {
-					state = "installed, disabled"
-				}
-			}
-			out = append(out, demoJSON{DemoInfo: d, Installed: ok, Enabled: e.Enabled, State: state})
+		out := make([]catalogJSON, 0, len(catalog))
+		for _, c := range catalog {
+			e, ok := byID[c.ID]
+			out = append(out, catalogJSON{CatalogEntry: c, Installed: ok, Enabled: e.Enabled, State: stateOf(c.ID)})
 		}
 		return printPluginJSON(out)
 	}
-	fmt.Printf("Embedded demo plugins (%d) — shipped in this pwnterm binary; offline, no repo files needed:\n", len(demos))
-	for _, d := range demos {
-		state := "not installed"
-		if e, ok := byID[d.ID]; ok {
-			if e.Enabled {
-				state = "installed, enabled"
-			} else {
-				state = "installed, disabled"
-			}
+	fmt.Printf("Bundled first-party plugins (%d) — shipped in this pwnterm binary; no repo files or network needed.\n", len(catalog))
+	fmt.Println("Core PwnTerm tools work without plugins. Plugins add optional real C2 adapters, read-only MCP tools, playbooks and report templates.")
+	for _, c := range catalog {
+		state := stateOf(c.ID)
+		if c.TestOnly {
+			state += " (test-only internal adapter)"
 		}
-		fmt.Printf("\n  %s  [%s]  %s\n", d.ID, d.Kind, d.Name)
-		fmt.Printf("    description:  %s\n", d.Description)
-		for i, r := range d.Requirements {
+		fmt.Printf("\n  %s  [%s]  %s\n", c.ID, c.Kind, c.Name)
+		fmt.Printf("    description:  %s\n", c.Description)
+		for i, r := range c.Requirements {
 			label := "requirements:"
 			if i > 0 {
 				label = ""
@@ -417,27 +575,34 @@ func runPluginExamples() error {
 			fmt.Printf("    %-13s  %s\n", label, r)
 		}
 		fmt.Printf("    state:        %s\n", state)
-		fmt.Printf("    try:          %s\n", d.SuggestedCommand)
-		if d.NextPrompt != "" {
-			fmt.Printf("    after install: %s\n", d.NextPrompt)
+		fmt.Printf("    command:      %s\n", c.Command)
+		if c.NextPrompt != "" {
+			fmt.Printf("    next:         %s\n", c.NextPrompt)
 		}
 	}
 	fmt.Println()
-	fmt.Println("Next: pwnterm plugin demo <id> --task <task-ref>   (install + enable + task allow in one step)")
-	fmt.Println("      pwnterm plugin use <id> --task <task-ref>    (verify + enable + task allow an installed plugin)")
-	fmt.Println("      pwnterm plugin doctor <id> --task <task-ref> (diagnose missing steps)")
+	fmt.Println("Your own plugin:")
+	fmt.Println("    pwnterm plugin use <bundle.pwnterm-plugin|dir|zip> --task <task-ref>")
+	fmt.Println("    pwnterm plugin keygen / sign / pack    (local operator key, detached signature, single-file bundle)")
+	fmt.Println()
+	if includeTest {
+		fmt.Println("Test-only internal adapters are listed above; c2-mock is not a user plugin.")
+	} else {
+		fmt.Println("Internal test-only adapters are hidden; run `pwnterm plugin catalog --include-test` to list them.")
+	}
+	fmt.Println("Next: `pwnterm plugin setup c2-caldera --url <https-url> --task <task-ref>` or `pwnterm plugin add mcp-cve-kb --task <task-ref>`")
 	return nil
 }
 
 // ---------------------------------------------------------------------------
-// plugin demo
+// plugin add
 
-func runPluginDemo(id string) error {
+func runPluginAdd(id string) error {
 	ctx := context.Background()
 	store := plugin.NewStore("")
 	var ps *platform.Store
 	var closeFn func()
-	if strings.TrimSpace(pluginDemoTask) != "" {
+	if strings.TrimSpace(pluginAddTask) != "" {
 		var err error
 		ps, closeFn, err = openPluginPlatform()
 		if err != nil {
@@ -445,37 +610,37 @@ func runPluginDemo(id string) error {
 		}
 		defer closeFn()
 	}
-	res, err := plugin.EnsureDemo(ctx, plugin.DemoOptions{
+	res, err := plugin.EnsureAdd(ctx, plugin.AddOptions{
 		Store:    store,
 		Platform: ps,
 		ID:       id,
-		TaskRef:  pluginDemoTask,
-		DryRun:   pluginDemoDryRun,
+		TaskRef:  pluginAddTask,
+		DryRun:   pluginAddDryRun,
+		KeyRef:   pluginAddKey,
+		TestOnly: pluginAddTestOnly,
 	})
 	if err != nil {
 		if res.DryRun && len(res.Plan) > 0 {
-			printDemoResult(res)
+			printAddResult(res)
 		}
 		return err
 	}
-	printDemoResult(res)
+	printAddResult(res)
 	if res.AuthBlocked {
-		return fmt.Errorf("plugin %s is enabled but task authorization is blocked: %s", res.Demo.ID, res.AuthBlockedReason)
+		return fmt.Errorf("plugin %s is enabled but task authorization is blocked: %s", res.Catalog.ID, res.AuthBlockedReason)
 	}
 	return nil
 }
 
-func printDemoResult(res plugin.DemoResult) {
+func printAddResult(res plugin.AddResult) {
 	if res.DryRun {
 		fmt.Println("Dry run — no changes made.")
 		for _, p := range res.Plan {
 			fmt.Printf("  - %s\n", p)
 		}
 		printSurfaces("What would be available:", res.Surfaces)
-		if res.NextPrompt != "" {
-			if line := plugin.NextPromptLine(res.NextPrompt); line != "" {
-				fmt.Println(line)
-			}
+		if line := plugin.NextPromptLine(res.NextPrompt); line != "" {
+			fmt.Println(line)
 		}
 		if res.NextCommand != "" {
 			fmt.Printf("Next: %s\n", res.NextCommand)
@@ -484,32 +649,35 @@ func printDemoResult(res plugin.DemoResult) {
 	}
 	fmt.Println()
 	if res.InstalledNow {
-		fmt.Printf("✓ Installed demo %s v%s from the embedded catalog (offline; no repo files)\n", res.Demo.ID, res.Demo.Version)
+		fmt.Printf("✓ Added bundled plugin %s v%s (%s) — signed with your local operator key (official=false)\n", res.Catalog.ID, res.Catalog.Version, res.Entry.Kind)
 	} else if res.Reused {
-		fmt.Printf("✓ Demo %s v%s already installed — skipped reinstall (no replace); verified and reused\n", res.Demo.ID, res.Demo.Version)
+		fmt.Printf("✓ Bundled plugin %s v%s already installed — skipped reinstall (no replace); verified and reused\n", res.Catalog.ID, res.Catalog.Version)
 	}
-	fmt.Printf("  kind:        %s — %s\n", res.Demo.Kind, res.Demo.Name)
-	fmt.Printf("  signature:   %s", res.Entry.SignatureStatus)
+	if res.Catalog.TestOnly {
+		fmt.Println("  note:         test-only internal reference adapter (hidden from the default catalog; not a user plugin)")
+	}
+	if res.KeyPath != "" {
+		created := ""
+		if res.KeyCreated {
+			created = " — created now"
+		}
+		fmt.Printf("  operator key: %s (ed25519 fingerprint %s, official=false%s)\n", res.KeyPath, res.KeyID, created)
+	} else if res.KeyID != "" {
+		fmt.Printf("  operator key: fingerprint %s (existing lockfile signer, official=false)\n", res.KeyID)
+	}
+	fmt.Printf("  signature:    %s", res.Entry.SignatureStatus)
 	if res.Entry.SignatureAlgorithm != "" {
 		fmt.Printf(" (%s, key=%s, official=%v)", res.Entry.SignatureAlgorithm, res.Entry.SignerKeyID, res.Entry.SignatureOfficial)
 	}
 	fmt.Println()
-	if res.InstalledNow || res.SignatureLocal {
-		fmt.Printf("  signer:      ephemeral local demo key generated for this install (not an official PwnTerm key; recorded in the lockfile and re-verified by `pwnterm plugin verify`)\n")
-		fmt.Printf("  provenance:  embedded demo catalog in this pwnterm binary (no repo files, no network)\n")
-	} else {
-		fmt.Printf("  provenance:  embedded demo catalog in this pwnterm binary (existing install kept; no reinstall)\n")
-	}
-	fmt.Printf("  verify:      ok (files=%d archiveOk=%v signatureOk=%v)\n", res.Verify.CheckedFiles, res.Verify.ArchiveOK, res.Verify.SignatureOK)
-	fmt.Printf("  state:       enabled")
+	fmt.Printf("  verify:       ok (files=%d archiveOk=%v signatureOk=%v)\n", res.Verify.CheckedFiles, res.Verify.ArchiveOK, res.Verify.SignatureOK)
+	state := "enabled (already enabled)"
 	if res.EnabledNow {
-		fmt.Printf(" (enabled now)")
-	} else {
-		fmt.Printf(" (already enabled)")
+		state = "enabled now"
 	}
-	fmt.Println()
+	fmt.Printf("  state:        %s\n", state)
 	if res.TaskRef == "" {
-		fmt.Printf("  task:        not granted (no --task given) — no task may load/launch it yet\n")
+		fmt.Printf("  task:         not granted (no --task given) — no task may load/launch it yet\n")
 	} else {
 		tl := res.TaskIssueKey
 		if tl == "" {
@@ -517,25 +685,393 @@ func printDemoResult(res plugin.DemoResult) {
 		}
 		switch {
 		case res.TaskGranted:
-			fmt.Printf("  task:        %s (%s) — AUTHORIZED (allowedPlugins granted now; plugin-side restriction unchanged and permits it)\n", tl, res.TaskID)
+			fmt.Printf("  task:         %s (%s) — AUTHORIZED (allowedPlugins granted now; plugin-side restriction unchanged and permits it)\n", tl, res.TaskID)
 		case res.AlreadyAuthorized:
-			fmt.Printf("  task:        %s (%s) — AUTHORIZED (already allowed; no changes)\n", tl, res.TaskID)
+			fmt.Printf("  task:         %s (%s) — AUTHORIZED (already allowed; no changes)\n", tl, res.TaskID)
 		default:
-			fmt.Printf("  task:        %s (%s) — AUTHORIZED\n", tl, res.TaskID)
+			fmt.Printf("  task:         %s (%s) — AUTHORIZED\n", tl, res.TaskID)
 		}
 	}
 	if res.AuthBlocked {
-		fmt.Printf("  task auth:   BLOCKED — %s\n", res.AuthBlockedReason)
+		fmt.Printf("  task auth:    BLOCKED — %s\n", res.AuthBlockedReason)
 	}
 	printSurfaces("What's now available:", res.Surfaces)
-	if res.NextPrompt != "" {
-		if line := plugin.NextPromptLine(res.NextPrompt); line != "" {
-			fmt.Println(line)
-		}
+	if line := plugin.NextPromptLine(res.NextPrompt); line != "" {
+		fmt.Println(line)
 	}
 	if res.NextCommand != "" {
 		fmt.Printf("Next: %s\n", res.NextCommand)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// plugin setup (real C2 adapters)
+
+func stdinIsTerminal() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+
+// readLinePrompt prints a prompt to stderr and reads one line from stdin.
+func readLinePrompt(label string) (string, error) {
+	fmt.Fprint(os.Stderr, label)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && strings.TrimSpace(line) == "" {
+		if errors.Is(err, io.EOF) {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+// readHiddenPrompt reads a secret from the terminal without echo.
+func readHiddenPrompt(label string) (string, error) {
+	fmt.Fprint(os.Stderr, label)
+	data, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(data), "\r\n"), nil
+}
+
+// readStdinSecret reads a secret value from stdin for scripts/tests. Only
+// trailing newlines are trimmed; the value is never echoed.
+func readStdinSecret() (string, error) {
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("read secret from stdin: %w", err)
+	}
+	return strings.TrimRight(string(data), "\r\n"), nil
+}
+
+func runPluginSetup(cmd *cobra.Command, sub string) error {
+	sub = strings.ToLower(strings.TrimSpace(sub))
+	home := storage.Current().Home
+	var ps *platform.Store
+	var closeFn func()
+	if strings.TrimSpace(pluginSetupTask) != "" {
+		var err error
+		ps, closeFn, err = openPluginPlatform()
+		if err != nil {
+			return err
+		}
+		defer closeFn()
+	}
+	changed := func(name string) bool { return cmd.Flags().Changed(name) }
+
+	switch sub {
+	case plugin.C2CalderaID:
+		for _, f := range []string{"config", "bridge-url", "bridge-token-env", "bridge-token-stdin"} {
+			if changed(f) {
+				return fmt.Errorf("--%s is only valid for `pwnterm plugin setup c2-sliver`", f)
+			}
+		}
+		if changed("api-key-env") && strings.TrimSpace(pluginSetupAPIKeyEnv) == "" {
+			return fmt.Errorf("--api-key-env requires an environment variable name")
+		}
+		if changed("bridge-token-env") && strings.TrimSpace(pluginSetupBridgeTokenEnv) == "" {
+			return fmt.Errorf("--bridge-token-env requires an environment variable name")
+		}
+		urlStr := strings.TrimSpace(pluginSetupURL)
+		if urlStr == "" && stdinIsTerminal() {
+			v, rerr := readLinePrompt("Caldera URL (https://host:port; loopback http allowed): ")
+			if rerr != nil {
+				return rerr
+			}
+			urlStr = v
+		}
+		if urlStr == "" {
+			return fmt.Errorf("--url is required in non-interactive mode (e.g. --url https://caldera.example:8443); in a terminal you are prompted for it")
+		}
+		if _, verr := plugin.ValidateSetupURL(urlStr); verr != nil {
+			return fmt.Errorf("invalid Caldera URL: %w", verr)
+		}
+		apiKey, kerr := resolveCalderaAPIKey(cmd, home)
+		if kerr != nil {
+			return kerr
+		}
+		res, err := plugin.SetupC2Caldera(context.Background(), plugin.SetupC2Options{
+			Store:    plugin.NewStore(""),
+			Platform: ps,
+			URL:      urlStr,
+			TaskRef:  pluginSetupTask,
+			DryRun:   pluginSetupDryRun,
+			KeyRef:   pluginSetupKey,
+			APIKey:   apiKey,
+			NoStore:  pluginSetupNoStore,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(plugin.FormatSetupResult(res))
+		if res.AuthBlocked {
+			return fmt.Errorf("plugin %s is enabled but task authorization is blocked: %s", res.ID, res.AuthBlockedReason)
+		}
+		return nil
+	case plugin.C2SliverID:
+		for _, f := range []string{"url", "api-key-env", "api-key-stdin"} {
+			if changed(f) {
+				return fmt.Errorf("--%s is only valid for `pwnterm plugin setup c2-caldera`", f)
+			}
+		}
+		if changed("api-key-env") && strings.TrimSpace(pluginSetupAPIKeyEnv) == "" {
+			return fmt.Errorf("--api-key-env requires an environment variable name")
+		}
+		cfg := strings.TrimSpace(pluginSetupConfig)
+		bridge := strings.TrimSpace(pluginSetupBridgeURL)
+		if stdinIsTerminal() {
+			if cfg == "" {
+				v, rerr := readLinePrompt("Sliver operator config path (.cfg JSON): ")
+				if rerr != nil {
+					return rerr
+				}
+				cfg = v
+			}
+			if bridge == "" {
+				v, rerr := readLinePrompt("Sliver bridge URL (https://host:port; loopback http allowed): ")
+				if rerr != nil {
+					return rerr
+				}
+				bridge = v
+			}
+		}
+		if cfg == "" {
+			return fmt.Errorf("--config <path to the Sliver operator .cfg JSON> is required (you are prompted for it in a terminal)")
+		}
+		if bridge == "" {
+			return fmt.Errorf("--bridge-url <https URL of the operator HTTP/JSON bridge> is required (you are prompted for it in a terminal)")
+		}
+		if err := plugin.ValidateSliverConfigFile(cfg); err != nil {
+			return err
+		}
+		if _, verr := plugin.ValidateSetupURL(bridge); verr != nil {
+			return fmt.Errorf("invalid Sliver bridge URL: %w", verr)
+		}
+		token, terr := resolveSliverBridgeToken(cmd, home)
+		if terr != nil {
+			return terr
+		}
+		res, err := plugin.SetupC2Sliver(context.Background(), plugin.SetupC2Options{
+			Store:       plugin.NewStore(""),
+			Platform:    ps,
+			ConfigPath:  cfg,
+			BridgeURL:   bridge,
+			TaskRef:     pluginSetupTask,
+			DryRun:      pluginSetupDryRun,
+			KeyRef:      pluginSetupKey,
+			BridgeToken: token,
+			NoStore:     pluginSetupNoStore,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(plugin.FormatSetupResult(res))
+		if res.AuthBlocked {
+			return fmt.Errorf("plugin %s is enabled but task authorization is blocked: %s", res.ID, res.AuthBlockedReason)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown setup target %q — supported: c2-caldera, c2-sliver (see `pwnterm plugin catalog`)", sub)
+	}
+}
+
+// resolveCalderaAPIKey resolves the value to store for CALDERA_API_KEY from
+// the explicit flags/env, the existing stored secret, or a hidden terminal
+// prompt. It never echoes a value. In non-interactive runs with no key source
+// it returns "" and setup proceeds with a warning + export hint (doctor will
+// report NOT READY until a key is set).
+func resolveCalderaAPIKey(cmd *cobra.Command, home string) (string, error) {
+	changed := cmd.Flags().Changed("api-key-env")
+	useStdin := pluginSetupAPIKeyStdin
+	noStore := pluginSetupNoStore
+	if noStore && (changed || useStdin) {
+		return "", fmt.Errorf("choose either --no-store (print export hints) or --api-key-env/--api-key-stdin (store the key), not both")
+	}
+	if useStdin {
+		v, err := readStdinSecret()
+		if err != nil {
+			return "", err
+		}
+		if v == "" {
+			return "", fmt.Errorf("no API key provided on stdin (--api-key-stdin)")
+		}
+		return v, nil
+	}
+	envName := "CALDERA_API_KEY"
+	if changed {
+		envName = strings.TrimSpace(pluginSetupAPIKeyEnv)
+		if envName == "" {
+			return "", fmt.Errorf("--api-key-env requires an environment variable name")
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+		return v, nil
+	}
+	if changed {
+		return "", fmt.Errorf("environment variable %s is not set (or empty); export it, use --api-key-stdin, or omit --api-key-env to be prompted in a terminal", envName)
+	}
+	if pluginSetupDryRun || noStore {
+		return "", nil
+	}
+	if _, src, err := plugin.ResolvePluginSecret(home, plugin.C2CalderaID, "CALDERA_API_KEY", os.LookupEnv); err == nil && src == plugin.SecretSourceStored {
+		return "", nil
+	}
+	if stdinIsTerminal() {
+		return readHiddenPrompt("Caldera API key (input hidden; Enter to skip): ")
+	}
+	// Non-interactive with no key source: proceed without a key; setup warns
+	// and prints exact next steps (doctor reports NOT READY until set).
+	return "", nil
+}
+
+// resolveSliverBridgeToken resolves the optional Sliver bridge bearer token.
+// Missing token is fine (optional); explicit --bridge-token-env with an unset
+// variable is an error; stdin/prompt values are never echoed.
+func resolveSliverBridgeToken(cmd *cobra.Command, home string) (string, error) {
+	changed := cmd.Flags().Changed("bridge-token-env")
+	useStdin := pluginSetupBridgeTokenStdin
+	noStore := pluginSetupNoStore
+	if noStore && (changed || useStdin) {
+		return "", fmt.Errorf("choose either --no-store (print export hints) or --bridge-token-env/--bridge-token-stdin (store the token), not both")
+	}
+	if useStdin {
+		v, err := readStdinSecret()
+		if err != nil {
+			return "", err
+		}
+		return v, nil
+	}
+	envName := "SLIVER_BRIDGE_TOKEN"
+	if changed {
+		envName = strings.TrimSpace(pluginSetupBridgeTokenEnv)
+		if envName == "" {
+			return "", fmt.Errorf("--bridge-token-env requires an environment variable name")
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+		return v, nil
+	}
+	if changed {
+		return "", fmt.Errorf("environment variable %s is not set (or empty); export it, use --bridge-token-stdin, or omit --bridge-token-env (the token is optional)", envName)
+	}
+	if pluginSetupDryRun || noStore {
+		return "", nil
+	}
+	if _, src, err := plugin.ResolvePluginSecret(home, plugin.C2SliverID, "SLIVER_BRIDGE_TOKEN", os.LookupEnv); err == nil && src == plugin.SecretSourceStored {
+		return "", nil
+	}
+	if stdinIsTerminal() {
+		return readHiddenPrompt("Sliver bridge bearer token (optional; input hidden; Enter to skip): ")
+	}
+	return "", nil
+}
+
+// ---------------------------------------------------------------------------
+// plugin secret
+
+func runPluginSecretSet(id, name string) error {
+	store := plugin.NewStore("")
+	id = plugin.NormalizePluginID(id)
+	name = strings.TrimSpace(name)
+	manifest, err := store.InstalledManifest(id)
+	if err != nil {
+		return fmt.Errorf("plugin %s is not installed — add/setup/use it first: %w", id, err)
+	}
+	if err := plugin.ValidatePluginEnvName(name); err != nil {
+		return err
+	}
+	declared := map[string]bool{}
+	for _, n := range manifest.SecretEnvNames() {
+		declared[n] = true
+	}
+	if !declared[name] {
+		return fmt.Errorf("%s is not declared in plugin %s permissions.secrets (declared env: refs: %v)", name, id, manifest.SecretEnvNames())
+	}
+	var value string
+	if pluginSecretStdin {
+		v, rerr := readStdinSecret()
+		if rerr != nil {
+			return rerr
+		}
+		value = v
+		if value == "" {
+			return fmt.Errorf("no secret value on stdin")
+		}
+	} else if stdinIsTerminal() {
+		v, rerr := readHiddenPrompt(fmt.Sprintf("Value for %s (plugin %s; input hidden): ", name, id))
+		if rerr != nil {
+			return rerr
+		}
+		if v == "" {
+			return fmt.Errorf("empty secret value; nothing stored")
+		}
+		value = v
+	} else {
+		return fmt.Errorf("no terminal for a hidden prompt: pipe the value via --stdin (e.g. `printf %%s \"$VALUE\" | pwnterm plugin secret set %s %s --stdin`)", id, name)
+	}
+	path, err := plugin.SetPluginEnvValues(store.Layout().Home, id, map[string]string{name: value})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("✓ stored %s for %s in %s (0600; value hidden; never written to manifest/lockfile/audit)\n", name, id, path)
+	return nil
+}
+
+func runPluginSecretClear(id, name string) error {
+	store := plugin.NewStore("")
+	id = plugin.NormalizePluginID(id)
+	if name != "" {
+		if err := plugin.ValidatePluginEnvName(name); err != nil {
+			return err
+		}
+		if manifest, err := store.InstalledManifest(id); err == nil {
+			declared := false
+			for _, n := range manifest.SecretEnvNames() {
+				if n == name {
+					declared = true
+					break
+				}
+			}
+			if !declared {
+				return fmt.Errorf("%s is not declared in plugin %s permissions.secrets", name, id)
+			}
+		}
+	}
+	if err := plugin.ClearPluginEnvValues(store.Layout().Home, id, name); err != nil {
+		return err
+	}
+	if name == "" {
+		fmt.Printf("✓ cleared stored secrets for %s (plugin-env file removed if present)\n", id)
+	} else {
+		fmt.Printf("✓ cleared stored %s for %s\n", name, id)
+	}
+	return nil
+}
+
+func runPluginSecretList(id string) error {
+	store := plugin.NewStore("")
+	id = plugin.NormalizePluginID(id)
+	manifest, err := store.InstalledManifest(id)
+	if err != nil {
+		return fmt.Errorf("plugin %s is not installed — add/setup/use it first: %w", id, err)
+	}
+	names := manifest.SecretEnvNames()
+	states, err := plugin.PluginSecretStates(store.Layout().Home, id, names, os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	if pluginJSON {
+		return printPluginJSON(states)
+	}
+	envFile, _ := plugin.PluginEnvFile(store.Layout().Home, id)
+	if len(states) == 0 {
+		fmt.Printf("plugin %s declares no env: secrets\n", id)
+		return nil
+	}
+	fmt.Printf("plugin %s declared env secrets (values never shown; env store: %s):\n", id, envFile)
+	for _, st := range states {
+		fmt.Printf("  - %s: %s\n", st.Name, st.State)
+	}
+	return nil
 }
 
 func printSurfaces(title string, surfaces []string) {
@@ -585,10 +1121,14 @@ func runPluginUse(src string) error {
 		}
 		// Bare filename present in the CWD: treat as a path.
 		if st, serr := os.Stat(src); serr != nil || (!st.IsDir() && !st.Mode().IsRegular()) {
-			if _, ok := plugin.GetDemo(src); ok {
-				return fmt.Errorf("plugin %s is not installed — install the embedded demo in one step: pwnterm plugin demo %s%s (or pass a package dir/zip/.pwnterm-plugin path)", src, src, taskSuffix(taskRef))
+			if _, ok := plugin.GetCatalogEntry(src); ok {
+				hint := plugin.CatalogInstallHint(src)
+				if ref := strings.TrimSpace(taskRef); ref != "" {
+					hint = strings.ReplaceAll(hint, "<task-ref>", ref)
+				}
+				return fmt.Errorf("plugin %s is not installed — run `%s` (or pass a package dir/zip/.pwnterm-plugin path)", src, hint)
 			}
-			return fmt.Errorf("plugin %q is not installed and no such file/directory exists; run `pwnterm plugin examples` or `pwnterm plugin list`", src)
+			return fmt.Errorf("plugin %q is not installed and no such file/directory exists; run `pwnterm plugin catalog` or `pwnterm plugin list`", src)
 		}
 	}
 	if _, serr := os.Stat(src); serr != nil {

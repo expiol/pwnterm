@@ -20,6 +20,7 @@ import (
 	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/plugin/c2protocol"
 	"github.com/expiol/pwnterm/internal/sandbox"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // Runner executes exactly one pwnterm-c2/1 operation against a verified
@@ -84,6 +85,10 @@ type ProcessRunner struct {
 	// binary); production leaves it empty so the verified policy.Argv()
 	// (os.Executable() + "__plugin-adapter" + id) is launched.
 	Executable string
+	// Home optionally overrides the PwnTerm home whose plugin-env secret store
+	// is consulted for manifest-declared env refs (tests). Empty resolves
+	// storage.Current().Home.
+	Home string
 }
 
 // reservedAdapterEnvNames / reservedAdapterEnvPrefixes are environment
@@ -139,12 +144,36 @@ func validateAdapterSecretRefs(policy plugin.LaunchPolicy) error {
 	return nil
 }
 
-// AdapterEnv builds the clean environment for one adapter process: a minimal
-// PATH plus a private HOME/TMPDIR, the verified manifest's plugin id /
-// provider / network allowlist, and ONLY the env: variable names the manifest
-// declares in permissions.secrets. os.Environ() is never inherited wholesale
-// and reserved names (see reservedAdapterEnvName) are always skipped.
+// AdapterEnv builds the clean environment for one adapter process from the
+// process environment only (no operator plugin-env store; kept for callers and
+// tests that want a hermetic env). Production uses AdapterEnvWithHome.
+//
+// It contains a minimal PATH plus a private HOME/TMPDIR, the verified
+// manifest's plugin id / provider / network allowlist, and ONLY the env:
+// variable names the manifest declares in permissions.secrets. os.Environ() is
+// never inherited wholesale and reserved names (see reservedAdapterEnvName)
+// are always skipped.
 func AdapterEnv(policy plugin.LaunchPolicy, privateDir string) []string {
+	env, _ := adapterEnvWithHome(policy, privateDir, "", os.LookupEnv)
+	return env
+}
+
+// AdapterEnvWithHome is AdapterEnv plus the operator plugin-env secret store
+// at home: for each manifest-declared env: ref, a non-empty process env value
+// wins, else the stored value is injected. Only the declared names are read.
+// A malformed/insecure store fails the launch closed (error, never a silent
+// skip); the error never contains secret values.
+func AdapterEnvWithHome(policy plugin.LaunchPolicy, privateDir, home string) ([]string, error) {
+	if strings.TrimSpace(home) == "" {
+		home = storage.Current().Home
+	}
+	return adapterEnvWithHome(policy, privateDir, home, os.LookupEnv)
+}
+
+func adapterEnvWithHome(policy plugin.LaunchPolicy, privateDir, home string, lookup func(string) (string, bool)) ([]string, error) {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
 	provider := ""
 	if policy.C2 != nil {
 		provider = policy.C2.Provider
@@ -160,16 +189,28 @@ func AdapterEnv(policy plugin.LaunchPolicy, privateDir string) []string {
 		"PWNTERM_C2_NETWORK=" + strings.Join(policy.Network, ","),
 	}
 	seen := map[string]bool{}
+	var names []string
 	for _, name := range policy.SecretEnvNames {
 		if !validEnvName(name) || reservedAdapterEnvName(name) || seen[name] {
 			continue
 		}
 		seen[name] = true
-		if v, ok := os.LookupEnv(name); ok && v != "" {
+		if v, ok := lookup(name); ok && v != "" {
 			env = append(env, name+"="+v)
+			continue
 		}
+		names = append(names, name)
 	}
-	return env
+	// Process env was handled above; ResolveAdapterSecretEnv returns stored
+	// values for the remaining declared names only (env wins if set there too).
+	if len(names) > 0 && strings.TrimSpace(home) != "" {
+		extra, err := plugin.ResolveAdapterSecretEnv(home, policy.PluginID, names, lookup)
+		if err != nil {
+			return nil, fmt.Errorf("operator plugin-env store for %s: %w", policy.PluginID, err)
+		}
+		env = append(env, extra...)
+	}
+	return env, nil
 }
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -274,7 +315,15 @@ func (r *ProcessRunner) Call(ctx context.Context, policy plugin.LaunchPolicy, me
 	}
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env = AdapterEnv(policy, privateDir)
+	home := r.Home
+	if strings.TrimSpace(home) == "" {
+		home = storage.Current().Home
+	}
+	adapterEnv, envErr := AdapterEnvWithHome(policy, privateDir, home)
+	if envErr != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "env_resolution_failed", Message: envErr.Error()}
+	}
+	cmd.Env = adapterEnv
 	cmd.Dir = privateDir
 	cmd.WaitDelay = 500 * time.Millisecond
 	stdin, err := cmd.StdinPipe()

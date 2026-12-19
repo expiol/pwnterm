@@ -314,14 +314,23 @@ func (a *App) validatePluginTaskPolicyRequest(req tools.EngagementConfigRequest)
 
 func pluginUsage() string {
 	return `Plugin quickstart (3 steps, operator-only):
-  1. /plugin examples                  list the six embedded demos (offline, no repo files)
-  2. /plugin demo c2-mock              install + enable + allow the ACTIVE task in one step
-  3. ask the agent to run the tool/skill the demo printed (e.g. c2_list_sessions)
+  1. /plugin catalog                    see bundled first-party plugins and the real integration for each
+  2. /plugin add mcp-cve-kb             bundled read-only MCP (or: /plugin setup c2-caldera --url https://caldera.example:8443)
+     /plugin setup c2-caldera --url <url>   real Caldera C2; /plugin setup c2-sliver --config <cfg> --bridge-url <url>
+  3. ask the agent to use the tool/skill the plugin printed (e.g. c2_list_sessions, mcp__mcp-cve-kb__lookup-cve)
+
+Core PwnTerm tools work without plugins. Plugins are optional operator-configured integrations.
 
 usage:
   /plugin [list]                              installed plugins + authorization for the active task
-  /plugin examples [demo]                     embedded demo catalog (with state for the active task)
-  /plugin demo <id> [--task <ref>] [--dry-run]  install + enable + allow the task (default: active task)
+  /plugin catalog [--include-test]            bundled first-party plugins: requirements, state, add/setup command
+  /plugin add <bundled-id> [--task <ref>] [--dry-run] [--key <name|path>] [--test-only]
+                                              install bundled plugin + enable + allow the task (default: active task)
+  /plugin setup c2-caldera --url <url> [--task <ref>] [--dry-run] [--key <name|path>] [--no-store] [--api-key-env <VAR>]
+  /plugin setup c2-sliver --config <cfg> --bridge-url <url> [--task <ref>] [--dry-run] [--key <name|path>] [--no-store] [--bridge-token-env <VAR>]
+                                              configure the real C2 adapter (rewrites permissions.network; signs with your local operator key)
+  /plugin secret set <id> <VAR> | clear <id> [VAR] | list <id>
+                                              operator plugin-env secret store (0600; hidden prompt; values never shown)
   /plugin use <id|.pwnterm-plugin> [--task <ref>] [--dry-run] [--pubkey <file>] [--sha256 <hex>]
                                               verify + enable + allow the task (installs a bundle if needed)
   /plugin inspect <id> [--task <ref>]         concise summary: permissions/tools/signature/task auth
@@ -337,9 +346,10 @@ usage:
   /plugin render <id> --task <task-ref> [--out <file>]
 Arguments/flags are validated: unknown flags and extra args are rejected (never silently ignored).
 --task <ref> overrides the active task; --dry-run prints the plan without changing anything.
+Your own plugin: /plugin use <bundle|dir|zip> --task <ref>; build with pwnterm plugin keygen / sign / pack.
 Bundles: signer must match <home>/plugin-keys/*.pub or be pinned with --pubkey (unknown executable signers are rejected; content packs print the fingerprint); optional --sha256 pins the embedded package digest.
 All mutations are operator-only; the model cannot install, enable or grant plugins, and --yes cannot widen allowed_plugins.
-No task bound yet? /task use <task-ref> then /plugin demo <id> (or /plugin use <id> / --task <task-ref>).`
+No task bound yet? /task use <task-ref> then /plugin use <id> (or pass --task <task-ref>).`
 }
 
 func (a *App) pluginCommand(args []string) string {
@@ -353,16 +363,29 @@ func (a *App) pluginCommand(args []string) string {
 	switch sub {
 	case "list", "ls", "status":
 		return a.pluginListText("")
-	case "examples", "example", "demos", "catalog":
-		if len(args) > 1 {
-			return "usage: /plugin examples  (no arguments; run `/plugin demo <id>` for the one-step install)"
+	case "catalog", "examples":
+		// "examples" is the hidden backwards-compatible alias.
+		pos, _, flags, perr := tuiPluginArgs(args[1:], nil, []string{"--include-test"})
+		if perr != nil {
+			return tuiUsageError(pluginCatalogUsage, perr)
 		}
-		return a.pluginExamplesText()
-	case "demo":
+		if len(pos) != 0 {
+			return tuiUsageError(pluginCatalogUsage, fmt.Errorf("unexpected argument(s): %s", strings.Join(pos, " ")))
+		}
+		return a.pluginCatalogText(flags["--include-test"])
+	case "add", "demo":
+		// "demo" is the hidden deprecated alias for "add".
 		if len(args) == 1 {
-			return a.pluginExamplesText()
+			return a.pluginCatalogText(false)
 		}
-		return a.pluginDemoSlash(args[1:])
+		return a.pluginAddSlash(args[1:])
+	case "setup":
+		if len(args) < 2 {
+			return "usage: " + pluginSetupUsage
+		}
+		return a.pluginSetupSlash(args[1:])
+	case "secret":
+		return a.pluginSecretSlash(args[1:])
 	case "use":
 		if len(args) < 2 {
 			return "usage: " + pluginUseUsage
@@ -388,7 +411,7 @@ func (a *App) pluginCommand(args []string) string {
 			return "usage: /plugin verify <id>"
 		}
 		return a.pluginVerifyText(args[1])
-	case "install", "add":
+	case "install":
 		return a.pluginInstallSlash(args[1:])
 	case "enable":
 		if len(args) < 2 {
@@ -432,7 +455,7 @@ func (a *App) pluginCommand(args []string) string {
 		// Kill the live adapter process before its package disappears.
 		a.closePluginMCP(entry.ID)
 		a.dropPluginC2Approvals(entry.ID)
-		return fmt.Sprintf("✓ plugin %s v%s removed (packages, archive, signature, lockfile entry). Task allowlists that still name it are ignored.", entry.ID, entry.Version)
+		return fmt.Sprintf("✓ plugin %s v%s removed (packages, archive, signature, plugin-env secrets, lockfile entry). Task allowlists that still name it are ignored.", entry.ID, entry.Version)
 	case "task", "tasks":
 		return a.pluginTaskSlash(args[1:])
 	case "render":
@@ -461,7 +484,7 @@ func (a *App) pluginListText(taskRef string) string {
 	}
 	var b strings.Builder
 	if len(entries) == 0 {
-		b.WriteString("No plugins installed. Start with an embedded demo: `/plugin examples` (then `/plugin demo <id>` — installs + enables + allows the active task in one step), or install a package: `pwnterm plugin install <dir|zip|https-url> --sha256 <hex>` (SHA-256 mandatory; no marketplace, no auto-upgrade).\n")
+		b.WriteString("No extra plugins installed. Core PwnTerm tools work without plugins. Optional: real C2 (c2-caldera/c2-sliver), read-only MCP (mcp-cve-kb), playbooks/reports. Run `/plugin catalog`.\n")
 	} else {
 		fmt.Fprintf(&b, "%d installed plugin(s):\n", len(entries))
 		for _, e := range entries {
@@ -513,7 +536,7 @@ func (a *App) pluginListText(taskRef string) string {
 	if task != nil {
 		fmt.Fprintf(&b, "Active task %s (%s) allowedPlugins: %v\n", task.IssueKey, task.ID, plugin.NormalizeIDList(task.AllowedPlugins))
 	} else {
-		b.WriteString("No task bound: plugin playbooks/tools are not authorized until a task lists them. Try `/plugin examples` → `/plugin demo <id>`, or bind a task with `/task use <task-ref>` and run `/plugin use <id>`.\n")
+		b.WriteString("No task bound: plugin playbooks/tools are not authorized until a task lists them. Run `/plugin catalog` → `/plugin add <id>` or `/plugin setup c2-caldera ...`, or bind a task with `/task use <task-ref>` and run `/plugin use <id>`.\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

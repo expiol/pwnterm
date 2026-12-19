@@ -112,56 +112,151 @@ func uxWriteZip(t *testing.T, path string, entries map[string][]byte) {
 // demo UX: examples → demo (dry-run, idempotent, offline, task-validated) →
 // verify/lockfile/task-allow → use/inspect/doctor → mcp demo → --yes/sentinel
 // rejection → tamper fails closed.
-func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
+func uxSliverCfgJSON() string {
+	return `{"operator":"op","lhost":"127.0.0.1","lport":31337,"token":"cfg-token-secret","ca_certificate":"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----","private_key":"-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----","certificate":"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"}`
+}
+
+var uxClearPluginEnv = []string{
+	"CALDERA_API_KEY=", "CALDERA_URL=",
+	"SLIVER_CONFIG=", "SLIVER_BRIDGE_URL=", "SLIVER_BRIDGE_TOKEN=",
+}
+
+func uxNoDemo(t *testing.T, res cliResult, label string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(res.stdout+res.stderr), "demo") {
+		t.Fatalf("%s: output mentions demo:\nstdout:\n%s\nstderr:\n%s", label, res.stdout, res.stderr)
+	}
+}
+
+// TestPluginUXCatalogAddSetupCLIEndToEnd drives the real binary through the
+// real-plugin UX with no demo promotion: catalog → add (local operator key,
+// official=false, bundled provenance, idempotent, task validated) → verify/
+// inspect/doctor/use → help/--yes/sentinel → tamper fails closed.
+func TestPluginUXCatalogAddSetupCLIEndToEnd(t *testing.T) {
 	home := t.TempDir()
-	taskRef := newTask(t, home, "Plugin UX demo E2E", "example.test")
+	taskRef := newTask(t, home, "Plugin UX catalog/add E2E", "example.test")
 	issueKey := uxIssueKey(t, home, taskRef)
 	_ = issueKey
 
-	// Empty list points at the embedded demo catalog.
+	// Empty list: core tools work without plugins; point at the real catalog.
 	res := runCLI(t, home, nil, "plugin", "list")
 	uxMustOK(t, res, "plugin list (empty)")
-	uxMustContain(t, res, "plugin list (empty)", "No plugins installed", "plugin examples")
+	uxMustContain(t, res, "plugin list (empty)", "No extra plugins installed", "Core PwnTerm tools work without plugins", "c2-caldera/c2-sliver", "mcp-cve-kb", "pwnterm plugin catalog")
+	uxNoDemo(t, res, "plugin list (empty)")
 
-	// examples: all six demos with kind/requirements/state/suggested command.
+	// catalog: 5 real first-party plugins with requirements/state/commands; c2-mock hidden.
+	res = runCLI(t, home, nil, "plugin", "catalog")
+	uxMustOK(t, res, "plugin catalog")
+	uxMustContain(t, res, "plugin catalog",
+		"Bundled first-party plugins (5)", "c2-caldera", "c2-sliver", "mcp-cve-kb", "playbook-authz-review", "report-executive-brief",
+		"requirements:", "state:        not installed",
+		"pwnterm plugin setup c2-caldera --url <https-url> --task <task-ref>",
+		"pwnterm plugin setup c2-sliver --config <sliver-operator.cfg> --bridge-url <https-url> --task <task-ref>",
+		"pwnterm plugin add mcp-cve-kb --task <task-ref>",
+		"Your own plugin:", "pwnterm plugin use <bundle.pwnterm-plugin|dir|zip> --task <task-ref>", "pwnterm plugin keygen / sign / pack",
+		"Internal test-only adapters are hidden")
+	if strings.Contains(res.stdout, "c2-mock") || strings.Contains(strings.ToLower(res.stdout), "demo") {
+		t.Fatalf("default catalog advertises c2-mock or mentions demo:\n%s", res.stdout)
+	}
+	// Hidden backwards-compatible alias examples.
 	res = runCLI(t, home, nil, "plugin", "examples")
-	uxMustOK(t, res, "plugin examples")
-	uxMustContain(t, res, "plugin examples",
-		"Embedded demo plugins (6)", "c2-caldera", "c2-mock", "c2-sliver", "mcp-cve-kb", "playbook-authz-review", "report-executive-brief",
-		"requirements:", "CALDERA_API_KEY", "SLIVER_CONFIG", "state:        not installed", "pwnterm plugin demo c2-mock --task <task-ref>")
-	res = runCLI(t, home, nil, "plugin", "examples", "--json")
-	uxMustOK(t, res, "plugin examples --json")
-	var demoJSON []map[string]any
-	if err := json.Unmarshal([]byte(res.stdout), &demoJSON); err != nil {
-		t.Fatalf("plugin examples --json is not JSON: %v\n%s", err, res.stdout)
+	uxMustOK(t, res, "plugin examples alias")
+	uxMustContain(t, res, "plugin examples alias", "Bundled first-party plugins (5)")
+	uxNoDemo(t, res, "plugin examples alias")
+
+	// catalog --json: machine-readable action/command/state.
+	res = runCLI(t, home, nil, "plugin", "catalog", "--json")
+	uxMustOK(t, res, "plugin catalog --json")
+	var catJSON []map[string]any
+	if err := json.Unmarshal([]byte(res.stdout), &catJSON); err != nil {
+		t.Fatalf("plugin catalog --json is not JSON: %v\n%s", err, res.stdout)
 	}
-	if len(demoJSON) != 6 {
-		t.Fatalf("plugin examples --json has %d entries, want 6", len(demoJSON))
+	if len(catJSON) != 5 {
+		t.Fatalf("plugin catalog --json has %d entries, want 5", len(catJSON))
+	}
+	actions := map[string]string{}
+	for _, e := range catJSON {
+		id, _ := e["id"].(string)
+		act, _ := e["action"].(string)
+		actions[id] = act
+		if _, bad := e["testOnly"]; bad {
+			t.Fatalf("default catalog --json includes testOnly entry %v", e)
+		}
+	}
+	if actions["c2-caldera"] != "setup" || actions["c2-sliver"] != "setup" || actions["mcp-cve-kb"] != "add" || actions["playbook-authz-review"] != "add" || actions["report-executive-brief"] != "add" {
+		t.Fatalf("catalog actions = %v", actions)
+	}
+	// --include-test adds the hidden test-only adapter (marked test-only).
+	res = runCLI(t, home, nil, "plugin", "catalog", "--include-test", "--json")
+	uxMustOK(t, res, "plugin catalog --include-test --json")
+	catJSON = nil
+	if err := json.Unmarshal([]byte(res.stdout), &catJSON); err != nil {
+		t.Fatalf("plugin catalog --include-test --json invalid: %v", err)
+	}
+	if len(catJSON) != 6 {
+		t.Fatalf("catalog --include-test has %d entries, want 6", len(catJSON))
+	}
+	sawTestOnly := false
+	for _, e := range catJSON {
+		if e["id"] == "c2-mock" {
+			sawTestOnly = e["testOnly"] == true && e["action"] == "test-only"
+			if cmd, _ := e["command"].(string); !strings.Contains(cmd, "--test-only c2-mock") {
+				t.Fatalf("c2-mock command = %q, want --test-only", cmd)
+			}
+		}
+	}
+	if !sawTestOnly {
+		t.Fatalf("c2-mock missing or not marked test-only under --include-test: %v", catJSON)
 	}
 
-	// --dry-run: plan only, no lockfile, no package dir.
-	res = runCLI(t, home, nil, "plugin", "demo", "c2-mock", "--task", taskRef, "--dry-run")
-	uxMustOK(t, res, "plugin demo --dry-run")
-	uxMustContain(t, res, "plugin demo --dry-run", "Dry run", "would install demo c2-mock", "would allow plugin c2-mock for task", "would enable")
+	// add --dry-run: plan only, no lockfile, no operator key, no install.
+	res = runCLI(t, home, nil, "plugin", "add", "--test-only", "c2-mock", "--task", taskRef, "--dry-run")
+	uxMustOK(t, res, "plugin add --dry-run")
+	uxMustContain(t, res, "plugin add --dry-run", "Dry run", "would install bundled plugin c2-mock", "would generate the local operator signing key", "would allow plugin c2-mock for task", "would enable", "What would be available")
+	uxNoDemo(t, res, "plugin add --dry-run")
 	if _, err := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run wrote plugin-lock.json: %v", err)
 	}
-	// Bad --task fails BEFORE any mutation (no install, no lockfile).
-	res = runCLI(t, home, nil, "plugin", "demo", "c2-mock", "--task", "PWN-999999")
+	if _, err := os.Stat(filepath.Join(home, "plugin-keys", "default.key")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run generated the operator key: %v", err)
+	}
+	// Bad --task fails BEFORE any mutation (no install/key/lockfile).
+	res = runCLI(t, home, nil, "plugin", "add", "--test-only", "c2-mock", "--task", "PWN-999999")
 	if res.exitCode == 0 || !strings.Contains(res.stderr, "not found") {
-		t.Fatalf("demo with bad task should fail with not-found: exit=%d stderr=%s", res.exitCode, res.stderr)
+		t.Fatalf("add with bad task should fail with not-found: exit=%d stderr=%s", res.exitCode, res.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(err) {
-		t.Fatalf("bad-task demo wrote plugin-lock.json: %v", err)
+		t.Fatalf("bad-task add wrote plugin-lock.json: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "plugin-keys", "default.key")); !os.IsNotExist(err) {
+		t.Fatalf("bad-task add generated the operator key: %v", err)
 	}
 
-	// One-step demo: install + enable + task allow.
-	res = runCLI(t, home, nil, "plugin", "demo", "c2-mock", "--task", taskRef)
-	uxMustOK(t, res, "plugin demo c2-mock")
-	uxMustContain(t, res, "plugin demo c2-mock",
-		"Installed demo c2-mock v1.0.0 from the embedded catalog", "local demo key", "official=false",
-		"embedded demo catalog", "What's now available", "c2_list_sessions", "AUTHORIZED",
-		"Next prompt: ask the agent to run `c2_list_sessions`")
+	// c2-mock is hidden/test-only: without --test-only it is refused.
+	res = runCLI(t, home, nil, "plugin", "add", "c2-mock")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "test-only internal reference adapter") || !strings.Contains(res.stderr, "--test-only c2-mock") {
+		t.Fatalf("add c2-mock without --test-only: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	uxNoDemo(t, res, "plugin add c2-mock (refused)")
+	if _, err := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("refused test-only add wrote plugin-lock.json: %v", err)
+	}
+	// c2-caldera/c2-sliver are refused by add with a setup hint.
+	for _, id := range []string{"c2-caldera", "c2-sliver"} {
+		res = runCLI(t, home, nil, "plugin", "add", id)
+		if res.exitCode == 0 || !strings.Contains(res.stderr, "needs real configuration") || !strings.Contains(res.stderr, "pwnterm plugin setup "+id) {
+			t.Fatalf("add %s should point at setup: exit=%d stderr=%s", id, res.exitCode, res.stderr)
+		}
+	}
+
+	// Real add: install + enable + task allow, signed with the auto-created
+	// local operator "default" key (official=false, bundled provenance).
+	res = runCLI(t, home, nil, "plugin", "add", "--test-only", "c2-mock", "--task", taskRef)
+	uxMustOK(t, res, "plugin add c2-mock")
+	uxMustContain(t, res, "plugin add c2-mock",
+		"Added bundled plugin c2-mock v1.0.0", "operator key:", "plugin-keys/default.key", "created now", "official=false",
+		"local operator key", "What's now available", "c2_list_sessions", "AUTHORIZED", "Next prompt: ask the agent to run `c2_list_sessions`")
+	uxNoDemo(t, res, "plugin add c2-mock")
 	lock := uxReadLock(t, home)
 	entry, ok := lock.Plugins["c2-mock"]
 	if !ok {
@@ -172,6 +267,21 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	}
 	if entry.SignerKeyID == "" || entry.SignerPublicKey == "" || entry.SignatureAlgorithm != "ed25519" {
 		t.Fatalf("c2-mock lock signer fields = %+v", entry)
+	}
+	if entry.SourceType != "bundled" || entry.Source != "bundled:c2-mock" {
+		t.Fatalf("c2-mock source = %q (%s), want bundled:c2-mock/bundled", entry.Source, entry.SourceType)
+	}
+	// Persistent local operator key files (0600, .pub raw 32-byte Ed25519).
+	privPath := filepath.Join(home, "plugin-keys", "default.key")
+	pubPath := filepath.Join(home, "plugin-keys", "default.pub")
+	if info, serr := os.Stat(privPath); serr != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("default operator key %s: err=%v", privPath, serr)
+	}
+	if info, serr := os.Stat(pubPath); serr != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("default operator pubkey %s: err=%v", pubPath, serr)
+	}
+	if tk, terr := plugin.LoadTrustedKeyFile(pubPath); terr != nil || tk.KeyID != entry.SignerKeyID {
+		t.Fatalf("lock signer %q != default operator key %q (err=%v)", entry.SignerKeyID, tk.KeyID, terr)
 	}
 	freshTask, err := openStore(t, home).GetTask(context.Background(), taskRef)
 	if err != nil {
@@ -184,13 +294,13 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	uxMustOK(t, res, "plugin verify c2-mock")
 	uxMustContain(t, res, "plugin verify c2-mock", "ok: plugin c2-mock", "signatureOk=true")
 
-	// Idempotent: second demo skips reinstall (no replace), same install time.
-	res = runCLI(t, home, nil, "plugin", "demo", "c2-mock", "--task", taskRef)
-	uxMustOK(t, res, "second plugin demo c2-mock")
-	uxMustContain(t, res, "second plugin demo c2-mock", "already installed", "skipped reinstall (no replace)", "verified and reused", "AUTHORIZED")
+	// Idempotent: second add skips reinstall (no replace), same install time/key.
+	res = runCLI(t, home, nil, "plugin", "add", "--test-only", "c2-mock", "--task", taskRef)
+	uxMustOK(t, res, "second plugin add c2-mock")
+	uxMustContain(t, res, "second plugin add c2-mock", "already installed", "skipped reinstall (no replace)", "verified and reused", "AUTHORIZED")
 	lock2 := uxReadLock(t, home)
-	if !lock2.Plugins["c2-mock"].InstalledAt.Equal(entry.InstalledAt) {
-		t.Fatalf("second demo reinstalled c2-mock: %v -> %v", entry.InstalledAt, lock2.Plugins["c2-mock"].InstalledAt)
+	if !lock2.Plugins["c2-mock"].InstalledAt.Equal(entry.InstalledAt) || lock2.Plugins["c2-mock"].SignerKeyID != entry.SignerKeyID {
+		t.Fatalf("second add reinstalled/changed c2-mock: %+v -> %+v", entry, lock2.Plugins["c2-mock"])
 	}
 
 	// plugin use on the installed id: dry-run plan then real idempotent enable+allow.
@@ -201,10 +311,10 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	uxMustOK(t, res, "plugin use c2-mock")
 	uxMustContain(t, res, "plugin use c2-mock", "already enabled", "AUTHORIZED (already allowed", "no package changes", "What's now available")
 
-	// inspect: concise summary (not a raw manifest dump).
+	// inspect: concise summary (not a raw manifest dump), bundled marker.
 	res = runCLI(t, home, nil, "plugin", "inspect", "c2-mock", "--task", taskRef)
 	uxMustOK(t, res, "plugin inspect c2-mock")
-	uxMustContain(t, res, "plugin inspect c2-mock", "c2: provider=mock", "task auth: AUTHORIZED", "permissions:", "signature: verified", "official=false")
+	uxMustContain(t, res, "plugin inspect c2-mock", "c2: provider=mock", "task auth: AUTHORIZED", "permissions:", "signature: verified", "official=false", "(bundled first-party)")
 	if strings.Contains(res.stdout, "manifestSha256") || strings.Contains(res.stdout, "pluginAllowedTasks") {
 		t.Fatalf("plugin inspect looks like a raw show dump:\n%s", res.stdout)
 	}
@@ -218,7 +328,7 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 		t.Fatalf("inspect --json taskAuthState = %v", insJSON["taskAuthState"])
 	}
 
-	// doctor: usable for the task; missing demo diagnosed before install.
+	// doctor: usable for the task; missing bundled plugin diagnosed before install.
 	res = runCLI(t, home, nil, "plugin", "doctor", "c2-mock", "--task", taskRef)
 	uxMustOK(t, res, "plugin doctor c2-mock")
 	uxMustContain(t, res, "plugin doctor c2-mock", "Result: USABLE", "✓ task-authorization", "task PWN-1 may use it", "✓ c2-config")
@@ -231,15 +341,15 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	}
 	res = runCLI(t, home, nil, "plugin", "doctor", "mcp-cve-kb", "--task", taskRef)
 	if res.exitCode == 0 {
-		t.Fatalf("doctor for a missing demo should exit non-zero:\n%s", res.stdout)
+		t.Fatalf("doctor for a missing bundled plugin should exit non-zero:\n%s", res.stdout)
 	}
-	if !strings.Contains(res.stdout, "✗ installed") || !strings.Contains(res.stdout, "pwnterm plugin demo mcp-cve-kb --task "+taskRef) {
+	if !strings.Contains(res.stdout, "✗ installed") || !strings.Contains(res.stdout, "pwnterm plugin add mcp-cve-kb --task "+taskRef) {
 		t.Fatalf("doctor missing-plugin output:\n%s\nstderr:%s", res.stdout, res.stderr)
 	}
 	// doctor --json is machine-readable and exits non-zero when unusable.
 	res = runCLI(t, home, nil, "plugin", "doctor", "mcp-cve-kb", "--task", taskRef, "--json")
 	if res.exitCode == 0 {
-		t.Fatal("doctor --json for missing demo exited 0")
+		t.Fatal("doctor --json for missing plugin exited 0")
 	}
 	var docJSON map[string]any
 	if err := json.Unmarshal([]byte(res.stdout), &docJSON); err != nil {
@@ -249,36 +359,38 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 		t.Fatalf("doctor --json = %v", docJSON)
 	}
 
-	// Second demo: mcp-cve-kb, task allowed.
-	res = runCLI(t, home, nil, "plugin", "demo", "mcp-cve-kb", "--task", taskRef)
-	uxMustOK(t, res, "plugin demo mcp-cve-kb")
-	uxMustContain(t, res, "plugin demo mcp-cve-kb", "Installed demo mcp-cve-kb", "AUTHORIZED", "mcp__mcp-cve-kb__lookup-cve", "mcp__mcp-cve-kb__search-cves")
+	// Add mcp-cve-kb (real bundled MCP), task allowed.
+	res = runCLI(t, home, nil, "plugin", "add", "mcp-cve-kb", "--task", taskRef)
+	uxMustOK(t, res, "plugin add mcp-cve-kb")
+	uxMustContain(t, res, "plugin add mcp-cve-kb", "Added bundled plugin mcp-cve-kb", "AUTHORIZED", "mcp__mcp-cve-kb__lookup-cve", "mcp__mcp-cve-kb__search-cves")
 	res = runCLI(t, home, nil, "plugin", "doctor", "mcp-cve-kb", "--task", taskRef)
 	uxMustOK(t, res, "plugin doctor mcp-cve-kb")
 	uxMustContain(t, res, "plugin doctor mcp-cve-kb", "Result: USABLE", "✓ task-authorization")
-	// examples now reports installed/enabled state for both demos.
-	res = runCLI(t, home, nil, "plugin", "examples")
-	uxMustOK(t, res, "plugin examples (installed)")
-	uxMustContain(t, res, "plugin examples (installed)", "installed, enabled")
+	// catalog reports installed/enabled state.
+	res = runCLI(t, home, nil, "plugin", "catalog")
+	uxMustOK(t, res, "plugin catalog (installed)")
+	uxMustContain(t, res, "plugin catalog (installed)", "installed, enabled")
 
 	// No automatic install: `use <id>` and `doctor` never install a missing
-	// plugin or a demo; a fresh home stays untouched.
+	// plugin; a fresh home stays untouched (and points at add/setup).
 	freshHome := t.TempDir()
 	res = runCLI(t, freshHome, nil, "plugin", "use", "c2-mock")
-	if res.exitCode == 0 || !strings.Contains(res.stderr, "not installed") || !strings.Contains(res.stderr, "plugin demo c2-mock") {
-		t.Fatalf("use on missing plugin should fail with demo hint: exit=%d stderr=%s", res.exitCode, res.stderr)
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not installed") || !strings.Contains(res.stderr, "plugin add --test-only c2-mock") {
+		t.Fatalf("use on missing plugin should fail with add hint: exit=%d stderr=%s", res.exitCode, res.stderr)
 	}
-	res = runCLI(t, freshHome, nil, "plugin", "doctor", "c2-mock")
-	if res.exitCode == 0 || !strings.Contains(res.stdout, "pwnterm plugin demo c2-mock") {
-		t.Fatalf("doctor on missing plugin should exit non-zero with demo hint: exit=%d stdout=%s", res.exitCode, res.stdout)
+	res = runCLI(t, freshHome, nil, "plugin", "doctor", "mcp-cve-kb")
+	if res.exitCode == 0 || !strings.Contains(res.stdout, "pwnterm plugin add mcp-cve-kb") {
+		t.Fatalf("doctor on missing plugin should exit non-zero with add hint: exit=%d stdout=%s", res.exitCode, res.stdout)
 	}
 	if _, err := os.Stat(filepath.Join(freshHome, "plugin-lock.json")); !os.IsNotExist(err) {
 		t.Fatalf("use/doctor on a missing plugin auto-installed it: %v", err)
 	}
 
-	// --yes is still rejected for every new operator-only mutation path.
+	// --yes is still rejected for every operator-only mutation path.
 	for _, args := range [][]string{
-		{"plugin", "demo", "c2-mock", "--yes"},
+		{"plugin", "add", "--test-only", "c2-mock", "--yes"},
+		{"plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:8888", "--yes"},
+		{"plugin", "secret", "set", "c2-mock", "X", "--yes"},
 		{"plugin", "use", "c2-mock", "--yes"},
 		{"plugin", "keygen", "--yes"},
 		{"plugin", "sign", "x", "--yes"},
@@ -296,13 +408,13 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 		t.Fatalf("plugin use with bad task: exit=%d stderr=%s", res.exitCode, res.stderr)
 	}
 
-	// demo without --task on an installed plugin: no task grant, exact next command.
-	res = runCLI(t, home, nil, "plugin", "demo", "c2-mock")
-	uxMustOK(t, res, "plugin demo c2-mock no task")
-	uxMustContain(t, res, "plugin demo c2-mock no task", "not granted (no --task given)", "Next: pwnterm plugin use c2-mock --task <task-ref>")
+	// add without --task on an installed plugin: no task grant, exact next command.
+	res = runCLI(t, home, nil, "plugin", "add", "--test-only", "c2-mock")
+	uxMustOK(t, res, "plugin add c2-mock no task")
+	uxMustContain(t, res, "plugin add c2-mock no task", "not granted (no --task given)", "Next: pwnterm plugin use c2-mock --task <task-ref>")
 
-	// Tamper the installed mcp-cve-kb: verify fails, doctor says remove/reinstall,
-	// and demo fails closed (does NOT silently reinstall/replace).
+	// Tamper the installed mcp-cve-kb: verify fails, doctor says remove/add, and
+	// add fails closed (does NOT silently reinstall/replace).
 	pkgDir := filepath.Join(home, "plugins", "packages", "mcp-cve-kb", "1.0.0")
 	manifestPath := filepath.Join(pkgDir, plugin.ManifestFileName)
 	origManifest, err := os.ReadFile(manifestPath)
@@ -320,35 +432,45 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	if res.exitCode == 0 || !strings.Contains(res.stdout, "✗ verify") || !strings.Contains(res.stdout, "plugin remove mcp-cve-kb") {
 		t.Fatalf("doctor tampered output:\n%s\nstderr:%s", res.stdout, res.stderr)
 	}
-	res = runCLI(t, home, nil, "plugin", "demo", "mcp-cve-kb", "--task", taskRef)
+	res = runCLI(t, home, nil, "plugin", "add", "mcp-cve-kb", "--task", taskRef)
 	if res.exitCode == 0 || !strings.Contains(res.stderr, "remove") {
-		t.Fatalf("demo on tampered install should fail closed: exit=%d stderr=%s", res.exitCode, res.stderr)
+		t.Fatalf("add on tampered install should fail closed: exit=%d stderr=%s", res.exitCode, res.stderr)
 	}
 	afterTamper, _ := os.ReadFile(manifestPath)
 	if !bytes.Equal(afterTamper, append(append([]byte(nil), origManifest...), '\n')) {
-		t.Fatal("demo silently replaced the tampered installed package")
+		t.Fatal("add silently replaced the tampered installed package")
 	}
 
-	// Unknown demo / unknown installed id errors.
-	res = runCLI(t, home, nil, "plugin", "demo", "no-such-demo")
-	if res.exitCode == 0 || !strings.Contains(res.stderr, "unknown demo") || !strings.Contains(res.stderr, "plugin examples") {
-		t.Fatalf("unknown demo error: exit=%d stderr=%s", res.exitCode, res.stderr)
+	// Unknown add id / unknown installed id errors.
+	res = runCLI(t, home, nil, "plugin", "add", "no-such-plugin")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "unknown bundled plugin") || !strings.Contains(res.stderr, "plugin catalog") {
+		t.Fatalf("unknown add error: exit=%d stderr=%s", res.exitCode, res.stderr)
 	}
 	res = runCLI(t, home, nil, "plugin", "use", "no-such-plugin")
-	if res.exitCode == 0 || !strings.Contains(res.stderr, "not installed") || !strings.Contains(res.stderr, "plugin examples") {
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not installed") || !strings.Contains(res.stderr, "plugin catalog") {
 		t.Fatalf("unknown plugin use error: exit=%d stderr=%s", res.exitCode, res.stderr)
 	}
+	// Unknown setup target.
+	res = runCLI(t, home, nil, "plugin", "setup", "no-such")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "unknown setup target") || !strings.Contains(res.stderr, "c2-caldera, c2-sliver") {
+		t.Fatalf("unknown setup target error: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
 
-	// Stale help text is gone and the new commands are documented.
+	// Help: real catalog/add/setup/secret quickstart; no demo or examples wording.
 	res = runCLI(t, home, nil, "plugin", "--help")
 	uxMustOK(t, res, "plugin --help")
-	uxMustContain(t, res, "plugin --help", "plugin examples", "plugin demo", "plugin use", "plugin doctor", "plugin pack")
+	uxMustContain(t, res, "plugin --help", "plugin catalog", "plugin setup c2-caldera", "plugin add mcp-cve-kb", "plugin secret", "plugin use", "plugin doctor", "plugin pack")
+	uxNoDemo(t, res, "plugin --help")
+	if strings.Contains(res.stdout, "plugin examples") || strings.Contains(res.stdout, "plugin demo") {
+		t.Fatalf("plugin --help still advertises examples/demo:\n%s", res.stdout)
+	}
 	if strings.Contains(res.stdout, "never sufficient") || strings.Contains(res.stdout, "not supported in v3.3") {
 		t.Fatalf("plugin --help still has stale text:\n%s", res.stdout)
 	}
 	res = runCLI(t, home, nil, "plugin", "help")
 	uxMustOK(t, res, "plugin help")
-	uxMustContain(t, res, "plugin help", "plugin examples", "plugin demo", "plugin doctor")
+	uxMustContain(t, res, "plugin help", "plugin catalog", "plugin setup c2-caldera", "plugin add mcp-cve-kb", "plugin doctor")
+	uxNoDemo(t, res, "plugin help")
 	res = runCLI(t, home, nil, "plugin", "install", "--help")
 	uxMustOK(t, res, "plugin install --help")
 	if strings.Contains(res.stdout, "never sufficient") {
@@ -356,13 +478,15 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	}
 	uxMustContain(t, res, "plugin install --help", "OS sandbox", ".pwnterm-plugin")
 
-	// Sentinel: every new operator-only subcommand fails closed under
-	// PWNTERM_AGENT_SUBPROCESS=1 and writes nothing.
+	// Sentinel: every operator-only plugin subcommand fails closed under
+	// PWNTERM_AGENT_SUBPROCESS=1 and writes nothing (including new commands).
 	sentinelHome := t.TempDir()
 	sentinel := []string{"PWNTERM_AGENT_SUBPROCESS=1"}
 	for _, args := range [][]string{
-		{"plugin", "examples"},
-		{"plugin", "demo", "c2-mock"},
+		{"plugin", "catalog"},
+		{"plugin", "add", "--test-only", "c2-mock"},
+		{"plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:8888"},
+		{"plugin", "secret", "list", "c2-mock"},
 		{"plugin", "use", "c2-mock"},
 		{"plugin", "doctor", "c2-mock"},
 		{"plugin", "inspect", "c2-mock"},
@@ -377,15 +501,18 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(sentinelHome, "plugin-lock.json")); !os.IsNotExist(err) {
-		t.Fatalf("sentinel-guarded demo wrote plugin-lock.json: %v", err)
+		t.Fatalf("sentinel-guarded add wrote plugin-lock.json: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(sentinelHome, "plugin-keys")); !os.IsNotExist(err) {
-		t.Fatalf("sentinel-guarded keygen wrote plugin-keys: %v", err)
+		t.Fatalf("sentinel-guarded command wrote plugin-keys: %v", err)
 	}
-	// Without the sentinel the same fresh home works (demo no-task path).
-	res = runCLI(t, sentinelHome, nil, "plugin", "demo", "c2-mock")
-	uxMustOK(t, res, "plugin demo c2-mock (fresh home, no task)")
-	uxMustContain(t, res, "plugin demo c2-mock (fresh home, no task)", "not granted (no --task given)", "Next: pwnterm plugin use c2-mock --task <task-ref>")
+	if _, err := os.Stat(filepath.Join(sentinelHome, "plugin-env")); !os.IsNotExist(err) {
+		t.Fatalf("sentinel-guarded command wrote plugin-env: %v", err)
+	}
+	// Without the sentinel the same fresh home works (add no-task path).
+	res = runCLI(t, sentinelHome, nil, "plugin", "add", "--test-only", "c2-mock")
+	uxMustOK(t, res, "plugin add c2-mock (fresh home, no task)")
+	uxMustContain(t, res, "plugin add c2-mock (fresh home, no task)", "not granted (no --task given)", "Next: pwnterm plugin use c2-mock --task <task-ref>")
 	// Fresh home with no tasks: zero tasks authorize the plugin => NOT READY
 	// and a non-zero exit (never an unconditional USABLE).
 	res = runCLI(t, sentinelHome, nil, "plugin", "doctor", "c2-mock")
@@ -395,6 +522,247 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	uxMustContain(t, res, "plugin doctor c2-mock (no task)", "Result: NOT READY", "✗ task-authorization", "pwnterm task create", "no task authorizes plugin c2-mock yet")
 	if strings.Contains(res.stdout, "Result: USABLE") {
 		t.Fatalf("no-task doctor said USABLE without any authorizing task:\n%s", res.stdout)
+	}
+}
+
+// TestPluginUXSetupSecretCLIEndToEnd drives the real C2 setup wizard and the
+// operator secret store through the real binary: URL policy, dry-run no writes,
+// API key via stdin hidden input, manifest network rewrite, plugin-env 0600,
+// doctor secret states, rotation/clear/remove, no secret echo in output/lock/
+// manifest/audit/JSON, idempotent reuse, different-config refusal, c2-sliver.
+func TestPluginUXSetupSecretCLIEndToEnd(t *testing.T) {
+	home := t.TempDir()
+	taskRef := newTask(t, home, "Plugin UX setup/secret E2E", "127.0.0.1")
+	issueKey := uxIssueKey(t, home, taskRef)
+	_ = issueKey
+	const apiKey = "caldera-e2e-api-key-secret-123"
+
+	// --url is required in non-interactive mode (stdin is not a terminal).
+	res := runCLI(t, home, nil, "plugin", "setup", "c2-caldera")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "--url is required in non-interactive mode") {
+		t.Fatalf("setup without --url should fail with guidance: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	// Non-loopback plain http is rejected before any mutation.
+	res = runCLI(t, home, nil, "plugin", "setup", "c2-caldera", "--url", "http://caldera.example.com:8443", "--no-store")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "https is required for non-loopback") {
+		t.Fatalf("non-loopback http setup should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	// Credentials in URL rejected.
+	res = runCLI(t, home, nil, "plugin", "setup", "c2-caldera", "--url", "https://user:pw@caldera.example.com:8443", "--no-store")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "must not embed credentials") {
+		t.Fatalf("credential URL setup should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("invalid setup wrote plugin-lock.json: %v", err)
+	}
+
+	// --dry-run: validates and prints the plan; no lockfile, key, env file.
+	res = runCLI(t, home, nil, "plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:8888", "--task", taskRef, "--dry-run", "--no-store")
+	uxMustOK(t, res, "plugin setup --dry-run")
+	uxMustContain(t, res, "plugin setup --dry-run", "Dry run", "would build bundled plugin c2-caldera", "permissions.network=[127.0.0.1:8888]", "would NOT store any secrets", "c2_list_sessions")
+	if _, err := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("setup dry-run wrote plugin-lock.json: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "plugin-keys", "default.key")); !os.IsNotExist(err) {
+		t.Fatalf("setup dry-run generated the operator key: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "plugin-env")); !os.IsNotExist(err) {
+		t.Fatalf("setup dry-run wrote plugin-env: %v", err)
+	}
+	// Bad --task fails before any mutation.
+	res = runCLI(t, home, nil, "plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:8888", "--task", "PWN-999999", "--no-store")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not found") {
+		t.Fatalf("setup with bad task should fail: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("bad-task setup wrote plugin-lock.json: %v", err)
+	}
+
+	// Real setup with the API key from stdin (never a command-line value).
+	res = runCLIWithInput(t, home, apiKey+"\n", nil, "plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:8888", "--task", taskRef, "--api-key-stdin")
+	uxMustOK(t, res, "plugin setup c2-caldera")
+	uxMustContain(t, res, "plugin setup c2-caldera",
+		"Set up c2-caldera v1.0.0", "permissions.network=[127.0.0.1:8888]", "operator key:", "plugin-keys/default.key", "created now", "official=false",
+		"AUTHORIZED", "env store:", "plugin-env/c2-caldera.env", "stored vars:", "CALDERA_API_KEY", "CALDERA_URL",
+		"export CALDERA_API_KEY=<your Caldera API key>", "pwnterm plugin doctor c2-caldera --task "+taskRef, "c2_list_sessions")
+	uxNoDemo(t, res, "plugin setup c2-caldera")
+	if strings.Contains(res.stdout+res.stderr, apiKey) {
+		t.Fatalf("setup output leaked the API key:\n%s\n%s", res.stdout, res.stderr)
+	}
+	calEntry := uxReadLock(t, home).Plugins["c2-caldera"]
+	if !calEntry.Enabled || calEntry.SignatureStatus != plugin.SignatureVerified || calEntry.SignatureOfficial || calEntry.SourceType != "bundled" {
+		t.Fatalf("c2-caldera lock entry = %+v", calEntry)
+	}
+	calMan, merr := plugin.NewStore(home).InstalledManifest("c2-caldera")
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	if len(calMan.Permissions.Network) != 1 || calMan.Permissions.Network[0] != "127.0.0.1:8888" {
+		t.Fatalf("c2-caldera permissions.network = %v, want [127.0.0.1:8888]", calMan.Permissions.Network)
+	}
+	if got := strings.Join(calMan.SecretEnvNames(), ","); got != "CALDERA_API_KEY,CALDERA_URL" {
+		t.Fatalf("c2-caldera env refs = %q", got)
+	}
+	envFile, _ := plugin.PluginEnvFile(home, "c2-caldera")
+	if st, serr := os.Stat(envFile); serr != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("plugin-env file %s: err=%v", envFile, serr)
+	}
+	if dinfo, derr := os.Stat(filepath.Dir(envFile)); derr != nil || dinfo.Mode().Perm() != 0o700 {
+		t.Fatalf("plugin-env dir mode: err=%v", derr)
+	}
+	if stored, rerr := plugin.ReadPluginEnv(home, "c2-caldera"); rerr != nil || stored["CALDERA_API_KEY"] != apiKey || stored["CALDERA_URL"] != "http://127.0.0.1:8888" {
+		t.Fatalf("stored env mismatch (err=%v)", rerr)
+	}
+	// No secret in manifest, lockfile, audit log or any setup output.
+	pkgDir := filepath.Join(home, "plugins", "packages", "c2-caldera", "1.0.0")
+	for _, p := range []string{filepath.Join(pkgDir, plugin.ManifestFileName), filepath.Join(home, "plugin-lock.json"), filepath.Join(home, "audit.log")} {
+		if data, rerr := os.ReadFile(p); rerr == nil && strings.Contains(string(data), apiKey) {
+			t.Fatalf("%s contains the API key secret", p)
+		}
+	}
+
+	// doctor with task: stored secret state reported, no value echoed; usable.
+	res = runCLI(t, home, uxClearPluginEnv, "plugin", "doctor", "c2-caldera", "--task", taskRef)
+	uxMustOK(t, res, "plugin doctor c2-caldera")
+	uxMustContain(t, res, "plugin doctor c2-caldera", "Result: USABLE", "CALDERA_API_KEY: set (stored, hidden)", "CALDERA_URL: set (stored, hidden)", "✓ task-authorization")
+	if strings.Contains(res.stdout+res.stderr, apiKey) {
+		t.Fatalf("doctor output leaked the API key:\n%s\n%s", res.stdout, res.stderr)
+	}
+	res = runCLI(t, home, uxClearPluginEnv, "plugin", "doctor", "c2-caldera", "--task", taskRef, "--json")
+	uxMustOK(t, res, "plugin doctor c2-caldera --json")
+	if strings.Contains(res.stdout, apiKey) {
+		t.Fatalf("doctor --json leaked the API key:\n%s", res.stdout)
+	}
+	var docJSON map[string]any
+	if err := json.Unmarshal([]byte(res.stdout), &docJSON); err != nil {
+		t.Fatalf("doctor --json invalid: %v\n%s", err, res.stdout)
+	}
+	checks, _ := docJSON["checks"].([]any)
+	foundStored := false
+	for _, c := range checks {
+		cm, _ := c.(map[string]any)
+		if cm["name"] == "c2-config" {
+			detail, _ := cm["detail"].(string)
+			foundStored = strings.Contains(detail, "CALDERA_API_KEY: set (stored, hidden)")
+		}
+	}
+	if !foundStored {
+		t.Fatalf("doctor --json c2-config missing stored state: %s", res.stdout)
+	}
+
+	// plugin secret list: names + states only, never values.
+	res = runCLI(t, home, uxClearPluginEnv, "plugin", "secret", "list", "c2-caldera")
+	uxMustOK(t, res, "plugin secret list")
+	uxMustContain(t, res, "plugin secret list", "CALDERA_API_KEY: set (stored, hidden)", "CALDERA_URL: set (stored, hidden)", "plugin-env/c2-caldera.env")
+	if strings.Contains(res.stdout, apiKey) {
+		t.Fatalf("secret list leaked the API key:\n%s", res.stdout)
+	}
+
+	// plugin secret set --stdin rotates the value (hidden; never echoed).
+	const rotated = "rotated-caldera-secret-456"
+	res = runCLIWithInput(t, home, rotated+"\n", nil, "plugin", "secret", "set", "c2-caldera", "CALDERA_API_KEY", "--stdin")
+	uxMustOK(t, res, "plugin secret set --stdin")
+	uxMustContain(t, res, "plugin secret set --stdin", "stored CALDERA_API_KEY for c2-caldera", "0600", "value hidden")
+	if strings.Contains(res.stdout+res.stderr, rotated) {
+		t.Fatalf("plugin secret set echoed the secret:\n%s\n%s", res.stdout, res.stderr)
+	}
+	if stored, rerr := plugin.ReadPluginEnv(home, "c2-caldera"); rerr != nil || stored["CALDERA_API_KEY"] != rotated {
+		t.Fatalf("rotated secret not stored (err=%v)", rerr)
+	}
+	// Non-manifest-declared vars are rejected.
+	res = runCLIWithInput(t, home, "x\n", nil, "plugin", "secret", "set", "c2-caldera", "NOT_DECLARED", "--stdin")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not declared") {
+		t.Fatalf("secret set undeclared var should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+
+	// secret clear one var; doctor shows not set + NOT USABLE; then clear all
+	// removes the env file.
+	res = runCLI(t, home, nil, "plugin", "secret", "clear", "c2-caldera", "CALDERA_API_KEY")
+	uxMustOK(t, res, "plugin secret clear one")
+	res = runCLI(t, home, uxClearPluginEnv, "plugin", "doctor", "c2-caldera", "--task", taskRef)
+	if res.exitCode == 0 || !strings.Contains(res.stdout, "CALDERA_API_KEY: not set") || !strings.Contains(res.stdout, "Result: NOT USABLE") {
+		t.Fatalf("doctor after secret clear should be NOT USABLE:\n%s\nstderr:%s", res.stdout, res.stderr)
+	}
+	res = runCLI(t, home, nil, "plugin", "secret", "clear", "c2-caldera")
+	uxMustOK(t, res, "plugin secret clear all")
+	if _, serr := os.Stat(envFile); !os.IsNotExist(serr) {
+		t.Fatalf("clear all left the env file: %v", serr)
+	}
+
+	// Re-run setup with matching config and the key from an env var: reuse (no
+	// reinstall), store the env value without echoing it.
+	const envKey = "from-env-var-caldera-key-789"
+	res = runCLI(t, home, append([]string{"MY_CALDERA_KEY=" + envKey}, uxClearPluginEnv...), "plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:8888", "--task", taskRef, "--api-key-env", "MY_CALDERA_KEY")
+	uxMustOK(t, res, "plugin setup reuse --api-key-env")
+	uxMustContain(t, res, "plugin setup reuse --api-key-env", "already installed with this configuration", "re-verified and reused", "AUTHORIZED", "env store:")
+	if strings.Contains(res.stdout+res.stderr, envKey) {
+		t.Fatalf("setup --api-key-env output leaked the key:\n%s\n%s", res.stdout, res.stderr)
+	}
+	if stored, rerr := plugin.ReadPluginEnv(home, "c2-caldera"); rerr != nil || stored["CALDERA_API_KEY"] != envKey {
+		t.Fatalf("--api-key-env value not stored (err=%v)", rerr)
+	}
+	if lock3 := uxReadLock(t, home); !lock3.Plugins["c2-caldera"].InstalledAt.Equal(calEntry.InstalledAt) {
+		t.Fatal("matching setup reinstall/replaced c2-caldera")
+	}
+
+	// Different configuration while installed is refused; manifest unchanged.
+	res = runCLI(t, home, uxClearPluginEnv, "plugin", "setup", "c2-caldera", "--url", "http://127.0.0.1:9999", "--task", taskRef, "--no-store")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "different configuration") || !strings.Contains(res.stderr, "plugin remove c2-caldera") {
+		t.Fatalf("setup with different URL should be refused: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	if man, _ := plugin.NewStore(home).InstalledManifest("c2-caldera"); len(man.Permissions.Network) != 1 || man.Permissions.Network[0] != "127.0.0.1:8888" {
+		t.Fatalf("refused setup changed the installed manifest: %v", man.Permissions.Network)
+	}
+
+	// ---- c2-sliver: real cfg + bridge URL + bridge token from stdin ----
+	cfgPath := filepath.Join(t.TempDir(), "operator.cfg")
+	if err := os.WriteFile(cfgPath, []byte(uxSliverCfgJSON()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const bridgeToken = "sliver-bridge-token-secret-789"
+	res = runCLIWithInput(t, home, bridgeToken+"\n", uxClearPluginEnv, "plugin", "setup", "c2-sliver", "--config", cfgPath, "--bridge-url", "http://127.0.0.1:8080", "--task", taskRef, "--bridge-token-stdin")
+	uxMustOK(t, res, "plugin setup c2-sliver")
+	uxMustContain(t, res, "plugin setup c2-sliver",
+		"Set up c2-sliver v1.0.0", "permissions.network=[127.0.0.1:8080]", "AUTHORIZED", "sliver config:", "SLIVER_CONFIG", "SLIVER_BRIDGE_URL", "SLIVER_BRIDGE_TOKEN",
+		"export SLIVER_CONFIG='"+cfgPath+"'", "export SLIVER_BRIDGE_URL='http://127.0.0.1:8080'", "pwnterm plugin doctor c2-sliver --task "+taskRef, "c2_list_sessions")
+	if strings.Contains(res.stdout+res.stderr, bridgeToken) || strings.Contains(res.stdout+res.stderr, "cfg-token-secret") {
+		t.Fatalf("sliver setup output leaked a secret:\n%s\n%s", res.stdout, res.stderr)
+	}
+	slMan, _ := plugin.NewStore(home).InstalledManifest("c2-sliver")
+	if len(slMan.Permissions.Network) != 1 || slMan.Permissions.Network[0] != "127.0.0.1:8080" {
+		t.Fatalf("c2-sliver permissions.network = %v", slMan.Permissions.Network)
+	}
+	slEnvFile, _ := plugin.PluginEnvFile(home, "c2-sliver")
+	if stored, rerr := plugin.ReadPluginEnv(home, "c2-sliver"); rerr != nil || stored["SLIVER_BRIDGE_TOKEN"] != bridgeToken || stored["SLIVER_CONFIG"] != cfgPath || stored["SLIVER_BRIDGE_URL"] != "http://127.0.0.1:8080" {
+		t.Fatalf("stored sliver env mismatch (err=%v)", rerr)
+	}
+	res = runCLI(t, home, uxClearPluginEnv, "plugin", "doctor", "c2-sliver", "--task", taskRef)
+	uxMustOK(t, res, "plugin doctor c2-sliver")
+	uxMustContain(t, res, "plugin doctor c2-sliver", "Result: USABLE", "SLIVER_CONFIG: set (stored, hidden)", "SLIVER_BRIDGE_URL: set (stored, hidden)", "SLIVER_BRIDGE_TOKEN: set (stored, hidden)", "✓ task-authorization")
+	if strings.Contains(res.stdout+res.stderr, bridgeToken) || strings.Contains(res.stdout+res.stderr, "cfg-token-secret") {
+		t.Fatalf("sliver doctor output leaked a secret:\n%s\n%s", res.stdout, res.stderr)
+	}
+	res = runCLI(t, home, uxClearPluginEnv, "plugin", "doctor", "c2-sliver", "--task", taskRef, "--json")
+	uxMustOK(t, res, "plugin doctor c2-sliver --json")
+	if strings.Contains(res.stdout, bridgeToken) || strings.Contains(res.stdout, "cfg-token-secret") {
+		t.Fatalf("sliver doctor --json leaked a secret:\n%s", res.stdout)
+	}
+	// Corrupt Sliver cfg is rejected without echoing content.
+	badCfg := filepath.Join(t.TempDir(), "bad.cfg")
+	if err := os.WriteFile(badCfg, []byte(`{"secret":"corrupt-sliver-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res = runCLI(t, home, nil, "plugin", "setup", "c2-sliver", "--config", badCfg, "--bridge-url", "http://127.0.0.1:8080", "--task", taskRef, "--no-store")
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not a valid Sliver operator config") || strings.Contains(res.stderr, "corrupt-sliver-secret") {
+		t.Fatalf("corrupt sliver config should be rejected without echo: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+
+	// Removing the plugin removes its stored env file too.
+	res = runCLI(t, home, nil, "plugin", "remove", "c2-sliver")
+	uxMustOK(t, res, "plugin remove c2-sliver")
+	uxMustContain(t, res, "plugin remove c2-sliver", "Removed plugin c2-sliver v1.0.0", "plugin-env secrets")
+	if _, serr := os.Stat(slEnvFile); !os.IsNotExist(serr) {
+		t.Fatalf("remove left the plugin-env file behind: %v", serr)
 	}
 }
 
@@ -410,7 +778,7 @@ func TestPluginUXKeygenSignPackBundleCLIEndToEnd(t *testing.T) {
 	// Work on a copy of an embedded example (never the repo tree).
 	work := t.TempDir()
 	pkgDir := filepath.Join(work, "mcp-cve-kb")
-	if err := plugin.ExtractDemo("mcp-cve-kb", pkgDir); err != nil {
+	if err := plugin.ExtractBundledPlugin("mcp-cve-kb", pkgDir); err != nil {
 		t.Fatalf("ExtractDemo: %v", err)
 	}
 
@@ -653,7 +1021,7 @@ func TestPluginUXKeygenSignPackBundleCLIEndToEnd(t *testing.T) {
 
 	// ---- content pack + unknown external signer: allowed, fingerprint printed ----
 	contentDir := filepath.Join(work, "report-ux")
-	if err := plugin.ExtractDemo("report-executive-brief", contentDir); err != nil {
+	if err := plugin.ExtractBundledPlugin("report-executive-brief", contentDir); err != nil {
 		t.Fatal(err)
 	}
 	contentRes, cerr := plugin.PackBundle(plugin.PackOptions{Source: contentDir, KeyRef: "uxkey", Home: home})
@@ -682,7 +1050,7 @@ func TestPluginUXKeygenSignPackBundleCLIEndToEnd(t *testing.T) {
 	taskRef4 := newTask(t, home4, "Plugin UX loose dir", "example.test")
 	issueKey4 := uxIssueKey(t, home4, taskRef4)
 	looseDir := filepath.Join(work, "loose-mcp")
-	if err := plugin.ExtractDemo("mcp-cve-kb", looseDir); err != nil {
+	if err := plugin.ExtractBundledPlugin("mcp-cve-kb", looseDir); err != nil {
 		t.Fatal(err)
 	}
 	loosePin, err := plugin.ComputeDirSHA256(looseDir)

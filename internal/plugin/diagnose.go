@@ -12,6 +12,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/sandbox"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // Inspection is the concise operator-facing summary printed by
@@ -28,7 +29,7 @@ type Inspection struct {
 	SignatureAlgorithm string        `json:"signatureAlgorithm,omitempty"`
 	SignerKeyID        string        `json:"signerKeyId,omitempty"`
 	SignatureOfficial  bool          `json:"signatureOfficial"`
-	IsDemo             bool          `json:"isDemo,omitempty"`
+	Bundled            bool          `json:"bundled,omitempty"`
 	Spawn              bool          `json:"spawn"`
 	Network            []string      `json:"network,omitempty"`
 	Secrets            []string      `json:"secrets,omitempty"`
@@ -75,8 +76,8 @@ func InspectInstalled(store *Store, ps *platform.Store, id, taskRef string) (Ins
 	id = NormalizePluginID(id)
 	entry, err := store.Get(id)
 	if err != nil {
-		if _, ok := GetDemo(id); ok {
-			return out, fmt.Errorf("%w: %s — install the embedded demo with `pwnterm plugin demo %s%s`, or inspect an installed plugin id", err, id, id, taskHint(taskRef))
+		if _, ok := GetCatalogEntry(id); ok {
+			return out, fmt.Errorf("%w: %s — install it with `%s`, or inspect an installed plugin id", err, id, catalogInstallHintForTask(id, taskRef))
 		}
 		return out, err
 	}
@@ -92,7 +93,7 @@ func InspectInstalled(store *Store, ps *platform.Store, id, taskRef string) (Ins
 	out.TaskRestricted = entry.TaskRestricted
 	out.AllowedTasks = append([]string(nil), entry.AllowedTasks...)
 	out.TaskRef = strings.TrimSpace(taskRef)
-	_, out.IsDemo = GetDemo(id)
+	_, out.Bundled = GetCatalogEntry(id)
 
 	report, verr := store.Verify(entry.ID)
 	out.VerifyOK = verr == nil && report.OK
@@ -158,7 +159,7 @@ func InspectInstalled(store *Store, ps *platform.Store, id, taskRef string) (Ins
 		out.NextCommand = fmt.Sprintf("pwnterm plugin use %s --task <task-ref>", entry.ID)
 	}
 	if !out.VerifyOK {
-		out.NextCommand = fmt.Sprintf("pwnterm plugin remove %s && pwnterm plugin demo %s", entry.ID, entry.ID)
+		out.NextCommand = fmt.Sprintf("pwnterm plugin remove %s && %s", entry.ID, catalogInstallHintForTask(entry.ID, out.TaskRef))
 	}
 	return out, nil
 }
@@ -167,8 +168,8 @@ func InspectInstalled(store *Store, ps *platform.Store, id, taskRef string) (Ins
 func FormatInspection(i Inspection) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Plugin %s v%s — %s [%s]", i.ID, i.Version, i.Name, i.Kind)
-	if i.IsDemo {
-		b.WriteString(" (embedded demo)")
+	if i.Bundled {
+		b.WriteString(" (bundled first-party)")
 	}
 	b.WriteString("\n")
 	if i.Description != "" {
@@ -251,6 +252,9 @@ type DoctorOptions struct {
 	ID       string
 	TaskRef  string
 	Env      func(string) string
+	// Home is the PwnTerm home holding the operator plugin-env secret store.
+	// Empty resolves opts.Store.Layout().Home (or storage.Current()).
+	Home string
 	// SandboxAvailable defaults to sandbox.Available.
 	SandboxAvailable func() error
 	// SandboxDetect defaults to sandbox.Detect.
@@ -263,7 +267,7 @@ type DoctorReport struct {
 	Name      string `json:"name,omitempty"`
 	Version   string `json:"version,omitempty"`
 	Kind      Kind   `json:"kind,omitempty"`
-	IsDemo    bool   `json:"isDemo,omitempty"`
+	Bundled   bool   `json:"bundled,omitempty"`
 	Installed bool   `json:"installed"`
 	Enabled   bool   `json:"enabled"`
 	// Usable is true only when every check passes for the requested context:
@@ -319,18 +323,30 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 		rep.Checks = append(rep.Checks, Check{Name: name, OK: ok || skipped, Skipped: skipped, Detail: detail, Next: next})
 	}
 	addSkip := func(name, detail, next string) { add(name, true, true, detail, next) }
+	home := strings.TrimSpace(opts.Home)
+	if home == "" {
+		if opts.Store != nil {
+			home = opts.Store.Layout().Home
+		} else {
+			home = storage.Current().Home
+		}
+	}
+	envLookup := func(name string) (string, bool) {
+		v := env(name)
+		return v, v != ""
+	}
 
-	if _, demoOK := GetDemo(rep.ID); demoOK {
-		rep.IsDemo = true
+	if _, bundledOK := GetCatalogEntry(rep.ID); bundledOK {
+		rep.Bundled = true
 	}
 
 	entry, gerr := opts.Store.Get(rep.ID)
 	if gerr != nil {
 		rep.Installed = false
 		next := fmt.Sprintf("pwnterm plugin use <dir|zip|.pwnterm-plugin>%s", taskHint(rep.TaskRef))
-		if rep.IsDemo {
-			next = fmt.Sprintf("pwnterm plugin demo %s%s", rep.ID, taskHint(rep.TaskRef))
-			add("installed", false, false, fmt.Sprintf("plugin %s is not installed (embedded demo available — install it in one step)", rep.ID), next)
+		if rep.Bundled {
+			next = catalogInstallHintForTask(rep.ID, rep.TaskRef)
+			add("installed", false, false, fmt.Sprintf("plugin %s is not installed (bundled first-party plugin available — add/setup it with the command below)", rep.ID), next)
 		} else {
 			add("installed", false, false, fmt.Sprintf("plugin %s is not installed", rep.ID), next)
 		}
@@ -358,7 +374,7 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 	rep.Kind = entry.Kind
 
 	// --- installed ---
-	add("installed", true, false, fmt.Sprintf("plugin %s v%s (%s%s)", entry.ID, entry.Version, entry.Kind, demoLabel(rep.ID)), "")
+	add("installed", true, false, fmt.Sprintf("plugin %s v%s (%s%s)", entry.ID, entry.Version, entry.Kind, bundledLabel(rep.ID)), "")
 
 	// --- verify ---
 	report, verr := opts.Store.Verify(entry.ID)
@@ -370,9 +386,9 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 		if len(probs) == 0 && verr != nil {
 			probs = []string{verr.Error()}
 		}
-		next := fmt.Sprintf("pwnterm plugin remove %s && pwnterm plugin demo %s%s", entry.ID, entry.ID, taskHint(rep.TaskRef))
-		if !rep.IsDemo {
-			next = fmt.Sprintf("pwnterm plugin remove %s && reinstall a verified package with `pwnterm plugin use <dir|zip|.pwnterm-plugin>%s`", entry.ID, taskHint(rep.TaskRef))
+		next := fmt.Sprintf("pwnterm plugin remove %s && pwnterm plugin use <dir|zip|.pwnterm-plugin>%s", entry.ID, taskHint(rep.TaskRef))
+		if rep.Bundled {
+			next = fmt.Sprintf("pwnterm plugin remove %s && %s", entry.ID, catalogInstallHintForTask(entry.ID, rep.TaskRef))
 		}
 		add("verify", false, false, "FAILED: "+strings.Join(probs, "; "), next)
 	}
@@ -466,7 +482,10 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 			if entry.SignatureStatus == SignatureVerified {
 				add("signature", true, false, sigDetail, "")
 			} else {
-				next := fmt.Sprintf("pwnterm plugin remove %s && pwnterm plugin demo %s%s", entry.ID, entry.ID, taskHint(rep.TaskRef))
+				next := fmt.Sprintf("pwnterm plugin remove %s && pwnterm plugin use <dir|zip|.pwnterm-plugin>%s", entry.ID, taskHint(rep.TaskRef))
+				if rep.Bundled {
+					next = fmt.Sprintf("pwnterm plugin remove %s && %s", entry.ID, catalogInstallHintForTask(entry.ID, rep.TaskRef))
+				}
 				add("signature", false, false, "executable kind "+string(manifest.Kind)+" requires a verified signature: "+sigDetail, next)
 			}
 		} else {
@@ -499,7 +518,7 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 
 		// --- content pack / c2 / generic env checks ---
 		if manifest.C2 != nil {
-			addC2Checks(&rep, manifest, env, add)
+			addC2Checks(&rep, manifest, env, home, add)
 		}
 		if manifest.Kind == KindPlaybook || manifest.Kind == KindReport {
 			if manifest.Kind == KindPlaybook {
@@ -519,25 +538,37 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 			addSkip("content", "not a content pack ("+string(manifest.Kind)+")", "")
 		}
 		if manifest.C2 == nil && manifest.Permissions != nil && len(manifest.Permissions.Secrets) > 0 {
-			var set, missing []string
+			// Generic adapter: report env refs as set (env) / set (stored,
+			// hidden) / not set. Values are never read into the report.
+			var names []string
 			for _, ref := range manifest.Permissions.Secrets {
-				switch {
-				case strings.HasPrefix(ref, "env:"):
-					name := strings.TrimPrefix(ref, "env:")
-					if strings.TrimSpace(env(name)) != "" {
-						set = append(set, name)
-					} else {
-						missing = append(missing, name)
-					}
-				case strings.HasPrefix(ref, "keychain:"):
-					set = append(set, ref+" (resolved at launch)")
+				if strings.HasPrefix(ref, "env:") {
+					names = append(names, strings.TrimPrefix(ref, "env:"))
 				}
 			}
-			detail := "declared secrets: set=[" + strings.Join(set, ",") + "] not-set=[" + strings.Join(missing, ",") + "]"
-			if len(missing) > 0 {
-				addSkip("environment", detail+" — not-set vars are declared optional for this generic adapter; set them if the adapter requires them", "")
+			states, serr := PluginSecretStates(home, manifest.ID, names, envLookup)
+			if serr != nil {
+				add("environment", false, false, "operator plugin-env store is not readable: "+serr.Error()+" (values not shown; no secret values echoed)", fmt.Sprintf("fix the plugin env file permissions (chmod 600) or clear it: pwnterm plugin secret clear %s", manifest.ID))
 			} else {
-				add("environment", true, false, detail, "")
+				var rows []string
+				missing := 0
+				for _, st := range states {
+					rows = append(rows, st.Name+"="+st.State)
+					if st.State == string(SecretStateMissing) {
+						missing++
+					}
+				}
+				for _, ref := range manifest.Permissions.Secrets {
+					if strings.HasPrefix(ref, "keychain:") {
+						rows = append(rows, ref+" (resolved at launch)")
+					}
+				}
+				detail := "declared env refs: " + strings.Join(rows, "; ")
+				if missing > 0 {
+					addSkip("environment", detail+" — not-set vars are declared optional for this generic adapter; set them with `pwnterm plugin secret set "+manifest.ID+" <VAR>` or export them if the adapter requires them", "")
+				} else {
+					add("environment", true, false, detail, "")
+				}
 			}
 		}
 	}
@@ -609,12 +640,12 @@ func authorizingTaskRefs(ctx context.Context, ps *platform.Store, entry LockEntr
 	return refs, len(tasks), nil
 }
 
-// addC2Checks adds c2-config / c2-endpoint / c2-network checks for the shipped
-// C2 providers. Only the checks that are required for the provider to work
-// count as failures; optional env vars are reported in the detail. Secret
-// values (API keys, tokens, config paths/inline JSON, raw URLs) are never
-// echoed — env values remain in the operator's environment.
-func addC2Checks(rep *DoctorReport, m *Manifest, env func(string) string, add func(name string, ok, skipped bool, detail, next string)) {
+// addC2Checks adds c2-config / c2-endpoint / c2-network (and the optional
+// c2-token) checks for the shipped C2 providers. Env presence and endpoint
+// values come from the process environment first, then the operator plugin-env
+// secret store. Values are never echoed: only variable names and the
+// "set (env)" / "set (stored, hidden)" / "not set" states appear.
+func addC2Checks(rep *DoctorReport, m *Manifest, env func(string) string, home string, add func(name string, ok, skipped bool, detail, next string)) {
 	if m.C2 == nil {
 		return
 	}
@@ -624,6 +655,22 @@ func addC2Checks(rep *DoctorReport, m *Manifest, env func(string) string, add fu
 		network = m.Permissions.Network
 	}
 	ref := firstNonEmpty(rep.TaskRef, "<task-ref>")
+	envLookup := func(name string) (string, bool) {
+		v := env(name)
+		return v, v != ""
+	}
+	// resolve returns the effective value (env first, then stored), its state
+	// and any store-read error (never values in the error).
+	resolve := func(name string) (value string, state SecretState, err error) {
+		val, src, rerr := ResolvePluginSecret(home, m.ID, name, envLookup)
+		if rerr != nil {
+			return "", SecretStateMissing, rerr
+		}
+		return val, secretStateOf(val, src), nil
+	}
+	storeErrNext := func(name string) string {
+		return fmt.Sprintf("fix the operator plugin-env file (chmod 600) or clear it: pwnterm plugin secret clear %s %s", m.ID, name)
+	}
 	// Exactly one c2-network line per provider (no duplicates for mock).
 	networkCheck := func(provider string, required bool, defaultEntry string) {
 		switch {
@@ -632,7 +679,7 @@ func addC2Checks(rep *DoctorReport, m *Manifest, env func(string) string, add fu
 		case provider == "mock":
 			add("c2-network", true, false, "no network required (provider mock)", "")
 		case required:
-			add("c2-network", false, false, fmt.Sprintf("provider %s requires at least one permissions.network allowlist entry", provider), fmt.Sprintf("use a manifest that declares permissions.network (e.g. %s) and retry", defaultEntry))
+			add("c2-network", false, false, fmt.Sprintf("provider %s requires at least one permissions.network allowlist entry", provider), fmt.Sprintf("use a manifest that declares permissions.network (e.g. %s) and retry; for the bundled adapter run `pwnterm plugin setup %s ...`", defaultEntry, m.ID))
 		}
 	}
 	switch c2.Provider {
@@ -641,40 +688,66 @@ func addC2Checks(rep *DoctorReport, m *Manifest, env func(string) string, add fu
 		add("c2-config", true, false, "no external configuration required (provider mock: deterministic in-memory)", "")
 	case "caldera":
 		networkCheck("caldera", true, "127.0.0.1:8888")
-		keySet := strings.TrimSpace(env("CALDERA_API_KEY")) != ""
-		if keySet {
-			add("c2-config", true, false, "CALDERA_API_KEY is set (value not shown)", "")
-		} else {
-			add("c2-config", false, false, "CALDERA_API_KEY is not set", fmt.Sprintf("export CALDERA_API_KEY=<your Caldera API key>; then retry `pwnterm plugin doctor %s --task %s`", m.ID, ref))
+		_, keyState, kerr := resolve("CALDERA_API_KEY")
+		switch {
+		case kerr != nil:
+			add("c2-config", false, false, "operator plugin-env store is not readable: "+kerr.Error()+" (values not shown)", storeErrNext("CALDERA_API_KEY"))
+		case keyState == SecretStateMissing:
+			add("c2-config", false, false, "CALDERA_API_KEY: not set (env or stored)", fmt.Sprintf("export CALDERA_API_KEY=<your Caldera API key> (not stored) or run `pwnterm plugin secret set %s CALDERA_API_KEY`; then retry `pwnterm plugin doctor %s --task %s`", m.ID, m.ID, ref))
+		default:
+			add("c2-config", true, false, "CALDERA_API_KEY: "+string(keyState)+" (value not shown)", "")
 		}
-		urlDetail, urlOK, urlNext := c2EndpointCheck("CALDERA_URL", env("CALDERA_URL"), network, "caldera")
-		add("c2-endpoint", urlOK, false, urlDetail, urlNext)
+		urlVal, urlState, uerr := resolve("CALDERA_URL")
+		switch {
+		case uerr != nil:
+			add("c2-endpoint", false, false, "operator plugin-env store is not readable: "+uerr.Error()+" (values not shown)", storeErrNext("CALDERA_URL"))
+		default:
+			urlDetail, urlOK, urlNext := c2EndpointCheck("CALDERA_URL", urlVal, network, "caldera")
+			urlDetail = "CALDERA_URL: " + string(urlState) + "; " + urlDetail
+			add("c2-endpoint", urlOK, false, urlDetail, urlNext)
+		}
 	case "sliver":
 		networkCheck("sliver", true, "127.0.0.1:8080")
-		cfg := strings.TrimSpace(env("SLIVER_CONFIG"))
+		cfgVal, cfgState, cerr := resolve("SLIVER_CONFIG")
 		switch {
-		case cfg == "":
-			add("c2-config", false, false, "SLIVER_CONFIG is not set (path to the Sliver operator .cfg JSON)", fmt.Sprintf("export SLIVER_CONFIG=/path/to/sliver.cfg; then retry `pwnterm plugin doctor %s --task %s`", m.ID, ref))
+		case cerr != nil:
+			add("c2-config", false, false, "operator plugin-env store is not readable: "+cerr.Error()+" (values not shown)", storeErrNext("SLIVER_CONFIG"))
+		case cfgState == SecretStateMissing:
+			add("c2-config", false, false, "SLIVER_CONFIG: not set (env or stored; path to the Sliver operator .cfg JSON)", fmt.Sprintf("export SLIVER_CONFIG=/path/to/sliver.cfg (not stored) or run `pwnterm plugin secret set %s SLIVER_CONFIG`; then retry `pwnterm plugin doctor %s --task %s`", m.ID, m.ID, ref))
 		default:
-			// Read + validate the file content (not just stat): a chmod-000 or
-			// corrupt config must fail. Never echo the env value or its content
-			// — it may be an inline config containing token/private-key secrets.
-			raw, rerr := os.ReadFile(cfg)
+			raw, rerr := os.ReadFile(cfgVal)
 			var verr error
 			if rerr == nil {
 				verr = validateSliverOperatorConfigLocal(raw)
 			}
 			switch {
 			case rerr != nil:
-				add("c2-config", false, false, "SLIVER_CONFIG is set but is not a readable operator .cfg file (value not shown; inline JSON is not accepted here)", "export SLIVER_CONFIG=/path/to/a/readable/sliver-operator.cfg JSON file; then retry `pwnterm plugin doctor "+m.ID+" --task "+ref+"`")
+				add("c2-config", false, false, "SLIVER_CONFIG: "+string(cfgState)+" but not a readable operator .cfg file (value not shown; inline JSON is not accepted here)", fmt.Sprintf("export SLIVER_CONFIG=/path/to/a/readable/sliver-operator.cfg JSON file or run `pwnterm plugin secret set %s SLIVER_CONFIG`; then retry `pwnterm plugin doctor %s --task %s`", m.ID, m.ID, ref))
 			case verr != nil:
-				add("c2-config", false, false, "SLIVER_CONFIG is not a valid Sliver operator config: "+verr.Error()+" (value and file content not shown)", "point SLIVER_CONFIG at a valid Sliver operator .cfg JSON (lhost, lport, PEM certificates/private key); then retry `pwnterm plugin doctor "+m.ID+" --task "+ref+"`")
+				add("c2-config", false, false, "SLIVER_CONFIG is not a valid Sliver operator config: "+verr.Error()+" (value and file content not shown)", fmt.Sprintf("point SLIVER_CONFIG at a valid Sliver operator .cfg JSON (lhost, lport, PEM certificates/private key); then retry `pwnterm plugin doctor %s --task %s`", m.ID, ref))
 			default:
-				add("c2-config", true, false, "SLIVER_CONFIG is a valid Sliver operator config (JSON + PEM fields validated; value not shown); SLIVER_BRIDGE_TOKEN is "+setOrUnset(strings.TrimSpace(env("SLIVER_BRIDGE_TOKEN"))), "")
+				add("c2-config", true, false, "SLIVER_CONFIG: "+string(cfgState)+"; valid Sliver operator config (JSON + PEM fields validated; value not shown)", "")
 			}
 		}
-		urlDetail, urlOK, urlNext := c2EndpointCheck("SLIVER_BRIDGE_URL", env("SLIVER_BRIDGE_URL"), network, "sliver")
-		add("c2-endpoint", urlOK, false, urlDetail, urlNext)
+		urlVal, urlState, uerr := resolve("SLIVER_BRIDGE_URL")
+		switch {
+		case uerr != nil:
+			add("c2-endpoint", false, false, "operator plugin-env store is not readable: "+uerr.Error()+" (values not shown)", storeErrNext("SLIVER_BRIDGE_URL"))
+		default:
+			urlDetail, urlOK, urlNext := c2EndpointCheck("SLIVER_BRIDGE_URL", urlVal, network, "sliver")
+			urlDetail = "SLIVER_BRIDGE_URL: " + string(urlState) + "; " + urlDetail
+			add("c2-endpoint", urlOK, false, urlDetail, urlNext)
+		}
+		// Optional bearer token: state only, never a failure when missing.
+		_, tokState, terr := resolve("SLIVER_BRIDGE_TOKEN")
+		switch {
+		case terr != nil:
+			add("c2-token", false, false, "SLIVER_BRIDGE_TOKEN: operator plugin-env store is not readable: "+terr.Error(), storeErrNext("SLIVER_BRIDGE_TOKEN"))
+		case tokState == SecretStateMissing:
+			add("c2-token", true, true, "SLIVER_BRIDGE_TOKEN: not set (optional bearer token)", "")
+		default:
+			add("c2-token", true, false, "SLIVER_BRIDGE_TOKEN: "+string(tokState)+" (value not shown)", "")
+		}
 	default:
 		networkCheck(c2.Provider, false, "")
 		add("c2-config", true, true, fmt.Sprintf("provider %q has no built-in readiness checks", c2.Provider), "")
@@ -763,16 +836,9 @@ func validateSliverOperatorConfigLocal(raw []byte) error {
 	return nil
 }
 
-func setOrUnset(v string) string {
-	if strings.TrimSpace(v) == "" {
-		return "not set (optional)"
-	}
-	return "set (value not shown)"
-}
-
-func demoLabel(id string) string {
-	if _, ok := GetDemo(id); ok {
-		return ", embedded demo"
+func bundledLabel(id string) string {
+	if _, ok := GetCatalogEntry(id); ok {
+		return ", bundled first-party"
 	}
 	return ""
 }
@@ -791,8 +857,8 @@ func FormatDoctor(rep DoctorReport) string {
 	if rep.Kind != "" {
 		head += " [" + string(rep.Kind) + "]"
 	}
-	if rep.IsDemo {
-		head += " (embedded demo)"
+	if rep.Bundled {
+		head += " (bundled first-party)"
 	}
 	b.WriteString(head + "\n")
 	for _, c := range rep.Checks {

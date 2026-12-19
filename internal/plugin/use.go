@@ -24,8 +24,8 @@ type UseResult struct {
 	Entry             LockEntry    `json:"entry"`
 	Manifest          Manifest     `json:"-"`
 	Verify            VerifyReport `json:"verify"`
-	Demo              DemoInfo     `json:"demo,omitempty"`
-	DemoAvailable     bool         `json:"demoAvailable,omitempty"`
+	Catalog           CatalogEntry `json:"catalog,omitempty"`
+	CatalogAvailable  bool         `json:"catalogAvailable,omitempty"`
 	EnabledNow        bool         `json:"enabledNow,omitempty"`
 	AlreadyEnabled    bool         `json:"alreadyEnabled,omitempty"`
 	TaskRef           string       `json:"taskRef,omitempty"`
@@ -95,7 +95,7 @@ func applyInstalledUse(ctx context.Context, store *Store, ps *platform.Store, id
 	report, verr := store.Verify(entry.ID)
 	out.Verify = report
 	if verr != nil {
-		return out, fmt.Errorf("%w: run `pwnterm plugin remove %s` then `pwnterm plugin demo %s` to reinstall from the embedded catalog", verr, entry.ID, entry.ID)
+		return out, fmt.Errorf("%w: run `pwnterm plugin remove %s`, then re-run `%s` to reinstall the bundled package", verr, entry.ID, CatalogInstallHint(entry.ID))
 	}
 	pkgDir, perr := store.PackageDir(entry.ID, entry.Version)
 	if perr != nil {
@@ -179,7 +179,7 @@ func applyInstalledUse(ctx context.Context, store *Store, ps *platform.Store, id
 // UseInstalled verifies, enables and optionally task-grants an already-installed
 // plugin. It never reinstalls or replaces a package, and it validates the task
 // reference before any mutation. Missing plugins get an actionable error with
-// the embedded-demo command when one exists.
+// the bundled plugin add/setup command when one exists.
 func UseInstalled(ctx context.Context, opts UseOptions) (UseResult, error) {
 	var res UseResult
 	if opts.Store == nil {
@@ -203,9 +203,9 @@ func UseInstalled(ctx context.Context, opts UseOptions) (UseResult, error) {
 
 	entry, gerr := opts.Store.Get(id)
 	if gerr != nil {
-		res.Demo, res.DemoAvailable = GetDemo(id)
-		if res.DemoAvailable {
-			return res, fmt.Errorf("plugin %s is not installed — install the embedded demo in one step: pwnterm plugin demo %s%s (or install a package with `pwnterm plugin use <dir|zip|.pwnterm-plugin>`)", id, id, taskHint(res.TaskRef))
+		res.Catalog, res.CatalogAvailable = GetCatalogEntry(id)
+		if res.CatalogAvailable {
+			return res, fmt.Errorf("plugin %s is not installed — run `%s` (or install a package with `pwnterm plugin use <dir|zip|.pwnterm-plugin>`)", id, catalogInstallHintForTask(id, res.TaskRef))
 		}
 		return res, fmt.Errorf("plugin %s is not installed — install it first with `pwnterm plugin use <dir|zip|.pwnterm-plugin>%s` or `pwnterm plugin install <dir|zip|url> --sha256 <hex>%s`", id, taskHint(res.TaskRef), taskHint(res.TaskRef))
 	}
@@ -249,6 +249,16 @@ func taskHint(taskRef string) string {
 		return ""
 	}
 	return " --task " + taskRef
+}
+
+// catalogInstallHintForTask returns the bundled install/setup command for id,
+// substituting the explicit task reference when one is known.
+func catalogInstallHintForTask(id, taskRef string) string {
+	h := CatalogInstallHint(id)
+	if ref := strings.TrimSpace(taskRef); ref != "" {
+		h = strings.ReplaceAll(h, "<task-ref>", ref)
+	}
+	return h
 }
 
 // InstalledManifest loads and validates the manifest of an installed plugin.
@@ -354,12 +364,12 @@ func NextPromptLine(prompt string) string {
 }
 
 // NextPromptForManifest returns a short "ask the agent to ..." suggestion for
-// the plugin's primary capability. Embedded demos get a curated prompt.
+// the plugin's primary capability. Bundled plugins get a curated prompt.
 func NextPromptForManifest(m *Manifest, taskRef string) string {
 	if m == nil {
 		return ""
 	}
-	if meta, ok := demoMetaByID[m.ID]; ok && meta.NextPrompt != "" {
+	if meta, ok := catalogMetaByID[m.ID]; ok && meta.NextPrompt != "" {
 		return strings.ReplaceAll(meta.NextPrompt, "<task-ref>", firstNonEmpty(taskRef, "<task-ref>"))
 	}
 	switch m.Kind {

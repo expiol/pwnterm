@@ -1,37 +1,41 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/plugin/c2protocol"
 )
 
-// TestC2MockDemoKeepsPerCallApproval is the real-harness acceptance for the
-// one-step `/plugin demo c2-mock` flow:
+// TestC2MockAddKeepsPerCallApproval is the real-harness acceptance for the
+// one-step `/plugin add --test-only c2-mock` flow:
 //
 //	demo → installed+verified+enabled+task-allowed → c2_list_sessions works
 //	→ c2_task_execute STILL requires live interactive operator approval
 //
 // (the demo/use UX must never weaken the per-call approval invariant).
-func TestC2MockDemoKeepsPerCallApproval(t *testing.T) {
+func TestC2MockAddKeepsPerCallApproval(t *testing.T) {
 	app, task, runner := newC2E2EApp(t)
 	ctx := app.ctx
 
 	// Nothing installed yet: c2_* tools are hidden.
 	if c2HasTool(app, "c2_list_sessions") {
-		t.Fatal("c2_* tools visible before the demo")
+		t.Fatal("c2_* tools visible before the add")
 	}
 
-	out, handled, _ := app.handleSlash("/plugin demo c2-mock")
+	out, handled, _ := app.handleSlash("/plugin add --test-only c2-mock")
 	if !handled {
-		t.Fatal("/plugin demo c2-mock not handled")
+		t.Fatal("/plugin add --test-only c2-mock not handled")
 	}
-	c2MustContain(t, out, "installed from the embedded catalog", "official=false", "AUTHORIZED", "c2_list_sessions", "live interactive operator approval")
+	c2MustContain(t, out, "Added bundled plugin c2-mock", "official=false", "AUTHORIZED", "c2_list_sessions", "live interactive operator approval")
+	if strings.Contains(strings.ToLower(out), "demo") {
+		t.Fatalf("/plugin add output mentions demo:\n%s", out)
+	}
 
 	entry, err := app.PluginStore().Get("c2-mock")
 	if err != nil {
-		t.Fatalf("c2-mock not installed after /plugin demo: %v", err)
+		t.Fatalf("c2-mock not installed after /plugin add: %v", err)
 	}
 	if !entry.Enabled || entry.SignatureStatus != plugin.SignatureVerified || entry.SignatureOfficial || entry.SignerKeyID == "" {
 		t.Fatalf("c2-mock lock entry after demo = %+v", entry)
@@ -47,7 +51,7 @@ func TestC2MockDemoKeepsPerCallApproval(t *testing.T) {
 		t.Fatalf("c2-mock not authorized for active task after demo: %v", err)
 	}
 	if !c2HasTool(app, "c2_list_sessions") || !c2HasTool(app, "c2_task_execute") || !c2HasTool(app, "c2_task_stop") {
-		t.Fatal("c2_* tools not visible after /plugin demo")
+		t.Fatal("c2_* tools not visible after /plugin add")
 	}
 
 	// Read-only list: task auth only, works through the real adapter binary.
