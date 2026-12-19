@@ -184,7 +184,19 @@ func TestInstallFromZipAndDirectURL(t *testing.T) {
 		_, _ = w.Write(zipBytes)
 	}))
 	defer srv.Close()
-	res, err = store.Install(testCtx(), InstallOptions{Source: srv.URL + "/url-playbook.zip", SHA256: zipSHA})
+	// FAIL CLOSED: a URL install without an injected egress-aware client must be
+	// rejected before any dial (so it cannot bypass the pinned proxy/kill-switch).
+	if _, err := store.Install(testCtx(), InstallOptions{Source: srv.URL + "/url-playbook.zip", SHA256: zipSHA}); !errors.Is(err, ErrDownloadClientRequired) {
+		t.Fatalf("URL install without HTTPClient err = %v, want ErrDownloadClientRequired", err)
+	}
+	if hits != 0 {
+		t.Fatalf("URL install without client reached the network (%d hits)", hits)
+	}
+	dlClient, err := NewDownloadClient(DownloadClientOptions{})
+	if err != nil {
+		t.Fatalf("NewDownloadClient: %v", err)
+	}
+	res, err = store.Install(testCtx(), InstallOptions{Source: srv.URL + "/url-playbook.zip", SHA256: zipSHA, HTTPClient: dlClient})
 	if err != nil {
 		t.Fatalf("Install URL: %v", err)
 	}
@@ -200,7 +212,7 @@ func TestInstallFromZipAndDirectURL(t *testing.T) {
 	}
 
 	// Wrong SHA for URL must fail before install.
-	if _, err := store.Install(testCtx(), InstallOptions{Source: srv.URL + "/x.zip", SHA256: strings.Repeat("0", 64)}); !errors.Is(err, ErrHashMismatch) {
+	if _, err := store.Install(testCtx(), InstallOptions{Source: srv.URL + "/x.zip", SHA256: strings.Repeat("0", 64), HTTPClient: dlClient}); !errors.Is(err, ErrHashMismatch) {
 		t.Fatalf("URL wrong sha err = %v, want ErrHashMismatch", err)
 	}
 	// Non-loopback plain http is refused.
@@ -659,7 +671,7 @@ func TestInstallBuiltinAdapterWithoutPayloadFiles(t *testing.T) {
 	}
 }
 
-func TestTaskAuthorizationTwoSidedGate(t *testing.T) {
+func TestTaskAuthorizationTaskSideAndRestriction(t *testing.T) {
 	home := t.TempDir()
 	store := NewStore(home)
 	ps, task1 := newPlatformTask(t, home, "task one")
@@ -667,16 +679,28 @@ func TestTaskAuthorizationTwoSidedGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	task3, err := ps.CreateTask(testCtx(), platform.CreateTaskInput{Goal: "task three"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	installPlaybook(t, store, "auth-playbook")
 	if _, err := store.SetEnabled("auth-playbook", true); err != nil {
 		t.Fatal(err)
+	}
+	reload := func(task platform.Task) platform.Task {
+		fresh, rerr := ps.GetTask(testCtx(), task.ID)
+		if rerr != nil {
+			t.Fatalf("reload task %s: %v", task.ID, rerr)
+		}
+		return fresh
 	}
 
 	// No task-side grant yet.
 	if err := store.PluginAuthorizedForTask("auth-playbook", task1); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("authorization before grant = %v, want ErrNotAuthorized", err)
 	}
-	// Grant task1: task.AllowedPlugins + plugin allowedTasks.
+
+	// Grant task1: task-side ONLY. The lockfile stays unrestricted.
 	grant, err := GrantPluginForTask(testCtx(), ps, store, "auth-playbook", task1.IssueKey)
 	if err != nil {
 		t.Fatalf("GrantPluginForTask: %v", err)
@@ -685,41 +709,191 @@ func TestTaskAuthorizationTwoSidedGate(t *testing.T) {
 		t.Fatalf("grant = %+v", grant)
 	}
 	entry, _ := store.Get("auth-playbook")
-	if len(entry.AllowedTasks) != 1 || entry.AllowedTasks[0] != task1.ID {
-		t.Fatalf("lock allowedTasks = %v, want [%s]", entry.AllowedTasks, task1.ID)
+	if len(entry.AllowedTasks) != 0 || entry.TaskRestricted {
+		t.Fatalf("grant must not touch plugin-side restriction: allowedTasks=%v taskRestricted=%v", entry.AllowedTasks, entry.TaskRestricted)
 	}
-	task1, _ = ps.GetTask(testCtx(), task1.ID)
+	task1 = reload(task1)
 	if err := store.PluginAuthorizedForTask("auth-playbook", task1); err != nil {
 		t.Fatalf("authorized task1: %v", err)
 	}
 	if err := store.PluginAuthorizedForTask("auth-playbook", task2); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("task2 should be unauthorized, got %v", err)
+		t.Fatalf("task2 (no task-side grant) should be unauthorized, got %v", err)
 	}
 
-	// Task-side grant alone cannot bypass the plugin-side allowedTasks
-	// restriction: simulate configure_engagement allowed_plugins on task2.
+	// Task-side grant for task2 (simulating configure_engagement allowed_plugins)
+	// works even when task1 was granted via `plugin task allow`: granting task1
+	// must NOT silently narrow the plugin to task1.
 	if _, err := ps.UpdateTask(testCtx(), task2.ID, platform.UpdateTaskInput{AllowedPlugins: &[]string{"auth-playbook"}}); err != nil {
 		t.Fatal(err)
 	}
-	task2, _ = ps.GetTask(testCtx(), task2.ID)
-	if err := store.PluginAuthorizedForTask("auth-playbook", task2); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("task2 bypassed plugin allowedTasks: %v", err)
+	task2 = reload(task2)
+	if err := store.PluginAuthorizedForTask("auth-playbook", task2); err != nil {
+		t.Fatalf("task2 task-side grant must not be narrowed by task1 grant: %v", err)
 	}
-	// GrantPluginForTask adds the task-side too, then task2 is authorized.
+
+	// Restriction: only task1 may use the plugin (prior task keeps access,
+	// other task-side-granted tasks are denied).
+	if _, err := store.SetAllowedTasks("auth-playbook", []string{task1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ = store.Get("auth-playbook")
+	if !entry.TaskRestricted || len(entry.AllowedTasks) != 1 || entry.AllowedTasks[0] != task1.ID {
+		t.Fatalf("restriction not recorded: %+v", entry)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task1); err != nil {
+		t.Fatalf("restricted prior task1 lost access: %v", err)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task2); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("restricted non-listed task2 = %v, want ErrNotAuthorized", err)
+	}
+	// Normalized refs: lower-case issue key / "#N" / "N" forms match.
+	for _, ref := range []string{strings.ToLower(task2.IssueKey), "#" + strings.TrimPrefix(task2.IssueKey, "PWN-"), strings.TrimPrefix(task2.IssueKey, "PWN-")} {
+		if _, err := store.SetAllowedTasks("auth-playbook", []string{ref}); err != nil {
+			t.Fatalf("SetAllowedTasks(%q): %v", ref, err)
+		}
+		if err := store.PluginAuthorizedForTask("auth-playbook", task2); err != nil {
+			t.Fatalf("normalized ref %q did not authorize task2: %v", ref, err)
+		}
+		if err := store.PluginAuthorizedForTask("auth-playbook", task1); !errors.Is(err, ErrNotAuthorized) {
+			t.Fatalf("normalized ref %q should not authorize task1: %v", ref, err)
+		}
+	}
+
+	// Empty restricted set = NONE (not "all"): task-side allowlists cannot override.
+	if _, err := store.SetAllowedTasks("auth-playbook", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ = store.Get("auth-playbook")
+	if !entry.TaskRestricted || len(entry.AllowedTasks) != 0 {
+		t.Fatalf("empty restriction not recorded as restricted: %+v", entry)
+	}
+	for _, task := range []platform.Task{task1, task2} {
+		if err := store.PluginAuthorizedForTask("auth-playbook", task); !errors.Is(err, ErrNotAuthorized) {
+			t.Fatalf("empty restriction (none) must deny %s, got %v", task.IssueKey, err)
+		}
+		if _, err := store.PrepareLaunchForTask("auth-playbook", task); !errors.Is(err, ErrNotAuthorized) {
+			t.Fatalf("empty restriction PrepareLaunchForTask(%s) = %v, want ErrNotAuthorized", task.IssueKey, err)
+		}
+	}
+
+	// ClearAllowedTasks removes the plugin-side restriction: task-side grants rule again.
+	if _, err := store.ClearAllowedTasks("auth-playbook"); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ = store.Get("auth-playbook")
+	if entry.TaskRestricted || len(entry.AllowedTasks) != 0 {
+		t.Fatalf("clear restriction left state: %+v", entry)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task1); err != nil {
+		t.Fatalf("task1 after clear: %v", err)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task2); err != nil {
+		t.Fatalf("task2 after clear: %v", err)
+	}
+
+	// Deny task1: only task1 loses access; task2 keeps its grant.
+	if _, err := RevokePluginForTask(testCtx(), ps, store, "auth-playbook", task1.IssueKey); err != nil {
+		t.Fatalf("RevokePluginForTask: %v", err)
+	}
+	task1 = reload(task1)
+	if err := store.PluginAuthorizedForTask("auth-playbook", task1); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("task1 after revoke = %v, want ErrNotAuthorized", err)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task2); err != nil {
+		t.Fatalf("task2 must keep access after task1 revoke: %v", err)
+	}
+
+	// Regression for the [] = unrestricted inversion: task3 gets a task-side
+	// grant; operator restricts to task1; grants/revokes for task1/task2 must
+	// never clear or invert that restriction, so task3 stays denied.
+	if _, err := ps.UpdateTask(testCtx(), task3.ID, platform.UpdateTaskInput{AllowedPlugins: &[]string{"auth-playbook"}}); err != nil {
+		t.Fatal(err)
+	}
+	task3 = reload(task3)
+	if _, err := store.SetAllowedTasks("auth-playbook", []string{task1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task3); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("task3 before grants: %v, want ErrNotAuthorized", err)
+	}
 	if _, err := GrantPluginForTask(testCtx(), ps, store, "auth-playbook", task2.IssueKey); err != nil {
 		t.Fatal(err)
 	}
-	task2, _ = ps.GetTask(testCtx(), task2.ID)
-	if err := store.PluginAuthorizedForTask("auth-playbook", task2); err != nil {
-		t.Fatalf("authorized task2: %v", err)
+	if _, err := RevokePluginForTask(testCtx(), ps, store, "auth-playbook", task2.IssueKey); err != nil {
+		t.Fatal(err)
 	}
-	authEntries, err := store.AuthorizedPluginsForTask(task2)
-	if err != nil || len(authEntries) != 1 || authEntries[0].ID != "auth-playbook" {
-		t.Fatalf("AuthorizedPluginsForTask = %+v err=%v", authEntries, err)
+	if _, err := RevokePluginForTask(testCtx(), ps, store, "auth-playbook", task1.IssueKey); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ = store.Get("auth-playbook")
+	if !entry.TaskRestricted || len(entry.AllowedTasks) != 1 || entry.AllowedTasks[0] != task1.ID {
+		t.Fatalf("grant/revoke mutated the plugin-side restriction: %+v", entry)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task3); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("task3 after grant/revoke cycle = %v, want ErrNotAuthorized ([] must never mean all)", err)
+	}
+	if _, err := store.ClearAllowedTasks("auth-playbook"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task3); err != nil {
+		t.Fatalf("task3 after explicit clear: %v", err)
+	}
+
+	// Back-compat: a pre-TaskRestricted lockfile with a non-empty allowedTasks
+	// list is migrated to TaskRestricted=true on load.
+	if _, err := GrantPluginForTask(testCtx(), ps, store, "auth-playbook", task1.IssueKey); err != nil {
+		t.Fatalf("re-grant task1: %v", err)
+	}
+	task1 = reload(task1)
+	if _, err := store.SetAllowedTasks("auth-playbook", []string{task1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := store.LoadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := lock.Plugins["auth-playbook"]
+	legacy.TaskRestricted = false // simulate old lockfile shape
+	lock.Plugins["auth-playbook"] = legacy
+	raw, _ := json.MarshalIndent(lock, "", "  ")
+	if err := os.WriteFile(store.LockPath(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := store.LoadLock()
+	if err != nil {
+		t.Fatalf("LoadLock legacy: %v", err)
+	}
+	if !reloaded.Plugins["auth-playbook"].TaskRestricted {
+		t.Fatal("legacy non-empty allowedTasks must be treated as an active restriction")
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task3); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("legacy restricted lock must still deny task3: %v", err)
+	}
+	if err := store.PluginAuthorizedForTask("auth-playbook", task1); err != nil {
+		t.Fatalf("legacy restricted lock must allow task1: %v", err)
+	}
+	if _, err := store.ClearAllowedTasks("auth-playbook"); err != nil {
+		t.Fatal(err)
+	}
+
+	// ListPluginTaskGrants: only task-side-granted tasks are listed, with the
+	// plugin-side restriction coverage reported separately.
+	grants, err := ListPluginTaskGrants(testCtx(), ps, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundTask3 := false
+	for _, g := range grants {
+		if g.TaskID == task3.ID {
+			foundTask3 = true
+		}
+	}
+	if !foundTask3 {
+		t.Fatalf("ListPluginTaskGrants missing task3: %+v", grants)
 	}
 
 	// PrepareLaunchForTask enforces auth and enabled.
-	policy, err := store.PrepareLaunchForTask("auth-playbook", task2)
+	policy, err := store.PrepareLaunchForTask("auth-playbook", task3)
 	if err != nil {
 		t.Fatalf("PrepareLaunchForTask authorized: %v", err)
 	}
@@ -727,29 +901,11 @@ func TestTaskAuthorizationTwoSidedGate(t *testing.T) {
 		t.Fatalf("playbook launch mode = %q", policy.Mode)
 	}
 
-	// Revoke task1.
-	if _, err := RevokePluginForTask(testCtx(), ps, store, "auth-playbook", task1.IssueKey); err != nil {
-		t.Fatalf("RevokePluginForTask: %v", err)
-	}
-	task1, _ = ps.GetTask(testCtx(), task1.ID)
-	if err := store.PluginAuthorizedForTask("auth-playbook", task1); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("task1 after revoke = %v, want ErrNotAuthorized", err)
-	}
-	if _, err := store.PrepareLaunchForTask("auth-playbook", task1); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("PrepareLaunchForTask after revoke = %v", err)
-	}
-
-	// Grants list contains task2 only.
-	grants, err := ListPluginTaskGrants(testCtx(), ps, store)
-	if err != nil || len(grants) != 1 || grants[0].TaskID != task2.ID {
-		t.Fatalf("ListPluginTaskGrants = %+v err=%v", grants, err)
-	}
-
 	// Disable removes authorization (ErrNotEnabled) even for granted tasks.
 	if _, err := store.SetEnabled("auth-playbook", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PluginAuthorizedForTask("auth-playbook", task2); !errors.Is(err, ErrNotEnabled) {
+	if err := store.PluginAuthorizedForTask("auth-playbook", task3); !errors.Is(err, ErrNotEnabled) {
 		t.Fatalf("disabled plugin auth = %v, want ErrNotEnabled", err)
 	}
 }
@@ -1008,3 +1164,166 @@ var (
 	_ = fmt.Sprintf
 	_ = ed25519.PrivateKey(nil)
 )
+
+func TestValidateDownloadURLRejectsUnsafeHosts(t *testing.T) {
+	bad := []string{
+		"https://169.254.169.254/latest/meta-data/",
+		"https://metadata.google.internal/computeMetadata/v1/",
+		"https://metadata.goog/x.zip",
+		"https://100.100.100.200/latest/meta-data/",
+		"https://0.0.0.0/x.zip",
+		"https://[::]/x.zip",
+		"http://[fe80::1]/x.zip",
+		"http://169.254.169.254/x.zip",
+		"http://example.com/x.zip", // non-loopback plain http
+		"https://user:pass@example.com/x.zip",
+		"ftp://example.com/x.zip",
+		"file:///etc/passwd",
+		"https:///x.zip",
+	}
+	for _, raw := range bad {
+		if err := ValidateDownloadURL(raw); err == nil {
+			t.Errorf("ValidateDownloadURL(%q) = nil, want rejection", raw)
+		}
+	}
+	good := []string{
+		"https://example.com/x.zip",
+		"https://example.com:8443/x.zip",
+		"https://127.0.0.1:8443/x.zip",
+		"https://[::1]:8443/x.zip",
+		"http://127.0.0.1:8080/x.zip",
+		"http://localhost:8080/x.zip",
+		"http://[::1]:8080/x.zip",
+	}
+	for _, raw := range good {
+		if err := ValidateDownloadURL(raw); err != nil {
+			t.Errorf("ValidateDownloadURL(%q) = %v, want nil", raw, err)
+		}
+	}
+}
+
+func TestNewDownloadClientProxyPolicy(t *testing.T) {
+	// Invalid proxy URLs fail closed instead of silently dialing direct.
+	for _, bad := range []string{"ftp://proxy.example:21", "not-a-url", "http://"} {
+		if _, err := NewDownloadClient(DownloadClientOptions{ProxyURL: bad}); err == nil {
+			t.Errorf("NewDownloadClient(proxy=%q) = nil error, want rejection", bad)
+		}
+	}
+	for _, good := range []string{"http://127.0.0.1:8080", "https://proxy.example:443", "socks5://127.0.0.1:1080", "socks5h://127.0.0.1:1080"} {
+		if _, err := NewDownloadClient(DownloadClientOptions{ProxyURL: good}); err != nil {
+			t.Errorf("NewDownloadClient(proxy=%q) = %v", good, err)
+		}
+	}
+	// PWNTERM_EGRESS_PROXY is honoured when no explicit proxy is given.
+	t.Setenv("PWNTERM_EGRESS_PROXY", "ftp://bad-scheme")
+	if _, err := NewDownloadClient(DownloadClientOptions{}); err == nil {
+		t.Error("NewDownloadClient must honour (and reject invalid) PWNTERM_EGRESS_PROXY")
+	}
+	t.Setenv("PWNTERM_EGRESS_PROXY", "")
+}
+
+// TestURLInstallRoutesThroughPinnedProxy proves the injected download client is
+// actually used and that a pinned proxy is honoured (the target address is
+// unreachable directly; only the proxy serves the zip).
+func TestURLInstallRoutesThroughPinnedProxy(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	zipPath, zipSHA := zipPackage(t, playbookManifest("proxy-playbook"), playbookFiles("proxy-playbook"))
+	zipBytes, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proxyHits int
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	}))
+	defer proxy.Close()
+
+	client, err := NewDownloadClient(DownloadClientOptions{ProxyURL: proxy.URL})
+	if err != nil {
+		t.Fatalf("NewDownloadClient: %v", err)
+	}
+	// 127.0.0.1:1 is not listening; a direct dial would fail.
+	res, err := store.Install(testCtx(), InstallOptions{
+		Source: "http://127.0.0.1:1/proxy-playbook.zip", SHA256: zipSHA, HTTPClient: client,
+	})
+	if err != nil {
+		t.Fatalf("Install through pinned proxy: %v", err)
+	}
+	if proxyHits == 0 {
+		t.Fatal("download did not go through the configured proxy")
+	}
+	if res.SourceType != "url" {
+		t.Fatalf("sourceType = %q", res.SourceType)
+	}
+}
+
+// TestPlaybookFilesWhitelistExposed verifies the manifest.files list is carried
+// on PlaybookSkill for the Skill-tool sidecar whitelist, and that
+// PlaybookSkillsForTaskRef resolves the explicit run task from the workspace
+// (used by context-scoped daemon/worker Skill calls) rather than a global task.
+func TestPlaybookFilesWhitelistAndTaskRefResolution(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PWNTERM_HOME", home)
+	store := NewStore(home)
+	ps, task := newPlatformTask(t, home, "task context")
+	installPlaybook(t, store, "ctx-playbook")
+	if _, err := store.SetEnabled("ctx-playbook", true); err != nil {
+		t.Fatal(err)
+	}
+	// Unauthorized: no playbooks via either path.
+	skills, err := PlaybookSkillsForTaskRef(task.IssueKey)
+	if err != nil || len(skills) != 0 {
+		t.Fatalf("playbooks before grant = %+v err=%v", skills, err)
+	}
+	if _, err := GrantPluginForTask(testCtx(), ps, store, "ctx-playbook", task.IssueKey); err != nil {
+		t.Fatal(err)
+	}
+	skills, err = PlaybookSkillsForTaskRef(task.IssueKey)
+	if err != nil || len(skills) != 1 {
+		t.Fatalf("PlaybookSkillsForTaskRef = %+v err=%v", skills, err)
+	}
+	if skills[0].ID != "plugin:ctx-playbook" {
+		t.Fatalf("skill id = %q", skills[0].ID)
+	}
+	// Files whitelist: manifest.files entries only, never pwnterm-plugin.json.
+	var sawSkill, sawRef, sawManifest bool
+	for _, f := range skills[0].Files {
+		switch f {
+		case "SKILL.md":
+			sawSkill = true
+		case "references/notes.md":
+			sawRef = true
+		case ManifestFileName:
+			sawManifest = true
+		}
+	}
+	if !sawSkill || !sawRef || sawManifest {
+		t.Fatalf("PlaybookSkill.Files = %v (want SKILL.md + references/notes.md, no manifest)", skills[0].Files)
+	}
+	// Restriction: an explicit run task not covered by the operator restriction
+	// must not see the playbook even if another task is active.
+	other, err := ps.CreateTask(testCtx(), platform.CreateTaskInput{Goal: "other task", Scope: []string{"example.test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps.UpdateTask(testCtx(), other.ID, platform.UpdateTaskInput{AllowedPlugins: &[]string{"ctx-playbook"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetAllowedTasks("ctx-playbook", []string{task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if skills, _ := PlaybookSkillsForTaskRef(other.IssueKey); len(skills) != 0 {
+		t.Fatalf("restricted task saw playbooks: %+v", skills)
+	}
+	// Unknown task / no DB => fail closed (nil, error or empty).
+	if skills, _ := PlaybookSkillsForTaskRef("PWN-9999"); len(skills) != 0 {
+		t.Fatalf("unknown task returned playbooks: %+v", skills)
+	}
+	t.Setenv("PWNTERM_HOME", t.TempDir())
+	if skills, _ := PlaybookSkillsForTaskRef(task.IssueKey); len(skills) != 0 {
+		t.Fatalf("no-DB workspace returned playbooks: %+v", skills)
+	}
+}

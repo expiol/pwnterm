@@ -35,4 +35,8 @@ var (
 	// ErrHashMismatch means the operator-supplied SHA-256 did not match the
 	// downloaded archive or local directory digest.
 	ErrHashMismatch = errors.New("plugin SHA-256 does not match")
+	// ErrDownloadClientRequired means a URL plugin install was attempted without
+	// an injected egress-aware HTTP client. URL installs fail closed so they can
+	// never bypass the operator's pinned egress proxy / kill-switch.
+	ErrDownloadClientRequired = errors.New("URL plugin install requires an egress-aware HTTP client")
 )

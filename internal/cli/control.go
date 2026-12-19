@@ -57,6 +57,16 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	//     outright (plugin installation/lifecycle/grants are operator-only);
 	//   - plugin-namespaced MCP tools (mcp__<plugin-id>__*) and c2_* tools
 	//     require the plugin to be enabled and authorized for the active task.
+	// The strict text backstop (plugin_cli_guard.go) runs first: it catches
+	// `sh -c 'pwnterm plugin ...'`, `$(which pwnterm) tools ...` and scripting
+	// wrappers that the command-position parser cannot see; the runtime
+	// PWNTERM_AGENT_SUBPROCESS sentinel set on every Bash/session child closes
+	// the remaining obfuscated forms.
+	if strictDecision, strictErr := a.operatorOnlyPluginCLIPrecheck(ctx, toolName, input); strictErr != nil {
+		return nil, strictErr
+	} else if strictDecision != nil {
+		return strictDecision, nil
+	}
 	if pluginDecision, pluginErr := a.pluginPermissionPrecheck(ctx, toolName, input); pluginErr != nil {
 		return nil, pluginErr
 	} else if pluginDecision != nil {

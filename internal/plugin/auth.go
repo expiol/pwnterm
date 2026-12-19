@@ -286,7 +286,12 @@ func (s *Store) buildLaunchPolicyLocked(entry LockEntry) (LaunchPolicy, error) {
 // lock entry:
 //
 //	lock.enabled && id ∈ task.AllowedPlugins &&
-//	(lock.AllowedTasks empty || task matches lock.AllowedTasks)
+//	(!lock.TaskRestricted || task matches lock.AllowedTasks)
+//
+// TaskRestricted=true with an empty AllowedTasks list means NO task may use the
+// plugin (not "all"). Task-side grants (`plugin task allow|deny`,
+// configure_engagement allowed_plugins) never modify the plugin-side
+// restriction.
 //
 // It does not re-verify package hashes (call Verify/PrepareLaunch for that) and
 // does not replace per-call MCP/C2 approval policy.
@@ -304,7 +309,10 @@ func (e LockEntry) AuthorizedForTask(taskID, issueKey string, allowedPlugins []s
 	if !containsFold(allowedPlugins, e.ID) {
 		return fmt.Errorf("%w: task %s allowedPlugins does not include plugin %s; operator must grant it (`pwnterm plugin task allow %s %s` or configure_engagement allowed_plugins) — the model cannot grant itself plugins", ErrNotAuthorized, taskLabel, e.ID, e.ID, taskLabel)
 	}
-	if len(e.AllowedTasks) > 0 && !taskRefAllowed(e.AllowedTasks, taskID, issueKey) {
+	if e.TaskRestricted && !taskRefAllowed(e.AllowedTasks, taskID, issueKey) {
+		if len(e.AllowedTasks) == 0 {
+			return fmt.Errorf("%w: plugin %s is restricted by the operator plugin-side allowedTasks list to NO tasks (`pwnterm plugin task restrict %s --clear` removes the restriction)", ErrNotAuthorized, e.ID, e.ID)
+		}
 		return fmt.Errorf("%w: plugin %s is restricted by the operator plugin-side allowedTasks list and does not permit task %s", ErrNotAuthorized, e.ID, taskLabel)
 	}
 	return nil
@@ -370,23 +378,36 @@ func containsFold(list []string, want string) bool {
 }
 
 func taskRefAllowed(refs []string, taskID, issueKey string) bool {
+	taskID = strings.TrimSpace(taskID)
+	issueKey = strings.TrimSpace(issueKey)
 	normIssue := normalizeIssueKey(issueKey)
-	for _, ref := range refs {
-		ref = strings.TrimSpace(ref)
-		if ref == "" {
-			continue
-		}
-		if taskID != "" && strings.EqualFold(ref, taskID) {
-			return true
-		}
-		if issueKey != "" && strings.EqualFold(ref, issueKey) {
-			return true
-		}
-		if normIssue != "" && strings.EqualFold(normalizeIssueKey(ref), normIssue) {
-			return true
+	for _, raw := range refs {
+		for _, ref := range splitTaskRefs(raw) {
+			if taskID != "" && strings.EqualFold(ref, taskID) {
+				return true
+			}
+			if issueKey != "" && strings.EqualFold(ref, issueKey) {
+				return true
+			}
+			// Normalized issue-key comparison (#1 / pwn-1 / 1 => PWN-1).
+			if normIssue != "" && strings.EqualFold(normalizeIssueKey(ref), normIssue) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// splitTaskRefs splits a comma-separated task reference list ("PWN-1,PWN-2").
+func splitTaskRefs(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func normalizeIssueKey(raw string) string {

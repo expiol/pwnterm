@@ -12,6 +12,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/settings"
 	"github.com/expiol/pwnterm/internal/storage"
 )
 
@@ -55,6 +56,13 @@ require a verified detached signature; binary entrypoints require a compiled-in
 official key and still fail closed until the OS sandbox lands (v3.4).`,
 	Args: cobra.NoArgs,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		// Fail closed when invoked from an agent-spawned Bash/session child
+		// (PWNTERM_AGENT_SUBPROCESS=1): closes `sh -c 'pwnterm plugin ...'`,
+		// `$(which pwnterm) plugin ...` and scripting-language wrappers that
+		// bypass the model-side text guard. The operator runs this directly.
+		if err := plugin.RejectAgentSubprocess("pwnterm plugin"); err != nil {
+			return err
+		}
 		// The global root --yes flag exists for agent approval bypass. Plugin
 		// commands are operator-only and intentionally offer no such bypass:
 		// reject --yes so a scripted/model-invoked invocation cannot look like
@@ -106,6 +114,36 @@ No install hooks are run. No auto-upgrade: remove the existing id first.`,
 			}
 			opts.TrustedKeys = append(opts.TrustedKeys, key)
 		}
+		// Direct zip URL installs go through the operator's egress settings:
+		// --proxy flag > PWNTERM_EGRESS_PROXY > persisted settings.proxy.url >
+		// standard env proxy (HTTP(S)_PROXY). The client FAILS CLOSED if a
+		// pinned proxy is invalid/unreachable; there is no direct fallback.
+		// (--proxy is a root persistent flag, parsed before this RunE.)
+		if strings.HasPrefix(args[0], "https://") || strings.HasPrefix(args[0], "http://") {
+			proxyURL := strings.TrimSpace(proxyFlag)
+			if proxyURL == "" {
+				proxyURL = strings.TrimSpace(os.Getenv("PWNTERM_EGRESS_PROXY"))
+			}
+			if proxyURL == "" {
+				st, serr := settings.Load()
+				if serr != nil {
+					// Fail closed: an unreadable config may carry a pinned
+					// egress proxy; never risk dialing direct.
+					return fmt.Errorf("load settings for egress proxy: %w", serr)
+				}
+				if st != nil {
+					proxyURL = strings.TrimSpace(st.Proxy.URL)
+				}
+			}
+			client, cerr := plugin.NewDownloadClient(plugin.DownloadClientOptions{ProxyURL: proxyURL})
+			if cerr != nil {
+				return cerr
+			}
+			opts.HTTPClient = client
+			if proxyURL != "" {
+				fmt.Println("Downloading plugin archive through the pinned egress proxy (no direct fallback).")
+			}
+		}
 		res, err := store.Install(context.Background(), opts)
 		if err != nil {
 			return err
@@ -147,8 +185,12 @@ var pluginListCmd = &cobra.Command{
 				sig += "/official"
 			}
 			allowed := "any"
-			if len(e.AllowedTasks) > 0 {
-				allowed = strings.Join(e.AllowedTasks, ",")
+			if e.TaskRestricted {
+				if len(e.AllowedTasks) == 0 {
+					allowed = "(none)"
+				} else {
+					allowed = strings.Join(e.AllowedTasks, ",")
+				}
 			}
 			fmt.Printf("%-28s %-10s %-11s %-9v %-9s %s\n", e.ID, e.Version, e.Kind, e.Enabled, sig, allowed)
 		}
@@ -183,7 +225,15 @@ var pluginShowCmd = &cobra.Command{
 		fmt.Println()
 		fmt.Printf("  source:             %s (%s)\n", entry.Source, entry.SourceType)
 		fmt.Printf("  archiveSha256:      %s\n  manifestSha256:     %s\n", entry.ArchiveSHA256, entry.ManifestSHA256)
-		fmt.Printf("  pluginAllowedTasks: %v\n", entry.AllowedTasks)
+		restriction := "none (unrestricted)"
+		if entry.TaskRestricted {
+			if len(entry.AllowedTasks) == 0 {
+				restriction = "restricted to NO tasks"
+			} else {
+				restriction = "restricted to " + strings.Join(entry.AllowedTasks, ",")
+			}
+		}
+		fmt.Printf("  pluginAllowedTasks: %v (taskRestricted=%v; %s)\n", entry.AllowedTasks, entry.TaskRestricted, restriction)
 		fmt.Printf("  installed:          %s\n  updated:            %s\n", entry.InstalledAt.Format("2006-01-02T15:04:05Z07:00"), entry.UpdatedAt.Format("2006-01-02T15:04:05Z07:00"))
 		if pkgDir, perr := store.PackageDir(entry.ID, entry.Version); perr == nil {
 			fmt.Printf("  package dir:        %s\n", pkgDir)
@@ -352,7 +402,7 @@ var pluginTaskListCmd = &cobra.Command{
 
 var pluginTaskAllowCmd = &cobra.Command{
 	Use:   "allow <plugin-id> <task-ref>...",
-	Short: "Grant a plugin to task(s): task.allowedPlugins + plugin.allowedTasks",
+	Short: "Grant a plugin to task(s) (task.allowedPlugins only; plugin-side restrict is separate)",
 	Args:  cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ps, closeFn, err := openPluginPlatform()
@@ -366,7 +416,7 @@ var pluginTaskAllowCmd = &cobra.Command{
 			if _, err := plugin.GrantPluginForTask(context.Background(), ps, store, id, ref); err != nil {
 				return err
 			}
-			fmt.Printf("Allowed plugin %s for task %s (task allowedPlugins + plugin allowedTasks)\n", plugin.NormalizePluginID(id), ref)
+			fmt.Printf("Allowed plugin %s for task %s (task.allowedPlugins only; plugin-side allowedTasks restriction unchanged)\n", plugin.NormalizePluginID(id), ref)
 		}
 		if entry, gerr := store.Get(id); gerr == nil {
 			_ = store.AppendAudit("task_allow", entry, map[string]any{"tasks": args[1:]})
@@ -377,7 +427,7 @@ var pluginTaskAllowCmd = &cobra.Command{
 
 var pluginTaskDenyCmd = &cobra.Command{
 	Use:   "deny <plugin-id> <task-ref>...",
-	Short: "Revoke a plugin from task(s) (both task-side and plugin-side grants)",
+	Short: "Revoke a plugin from task(s) (task.allowedPlugins only; plugin-side restrict is separate)",
 	Args:  cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ps, closeFn, err := openPluginPlatform()
@@ -391,7 +441,7 @@ var pluginTaskDenyCmd = &cobra.Command{
 			if _, err := plugin.RevokePluginForTask(context.Background(), ps, store, id, ref); err != nil {
 				return err
 			}
-			fmt.Printf("Revoked plugin %s for task %s\n", plugin.NormalizePluginID(id), ref)
+			fmt.Printf("Revoked plugin %s for task %s (task.allowedPlugins only; other tasks and plugin-side restriction unchanged)\n", plugin.NormalizePluginID(id), ref)
 		}
 		if entry, gerr := store.Get(id); gerr == nil {
 			_ = store.AppendAudit("task_deny", entry, map[string]any{"tasks": args[1:]})
@@ -401,22 +451,40 @@ var pluginTaskDenyCmd = &cobra.Command{
 }
 
 var pluginTaskRestrictCmd = &cobra.Command{
-	Use:   "restrict <plugin-id> [task-ref...]",
-	Short: "Set the plugin-side allowedTasks restriction (empty/--clear removes it)",
-	Args:  cobra.MinimumNArgs(1),
+	Use:   "restrict <plugin-id> [task-ref...] [--clear]",
+	Short: "Set/clear the plugin-side allowedTasks restriction (empty refs = restrict to NO tasks)",
+	Long: `Set the plugin-side allowedTasks restriction. This is the ONLY command that
+modifies lock.AllowedTasks / TaskRestricted; ` + "`plugin task allow|deny`" + ` manage only
+task.allowedPlugins.
+
+  - restrict <id> PWN-1 PWN-2   : only those tasks may use the plugin
+  - restrict <id>               : restricted to NO tasks (empty = none, not all)
+  - restrict <id> --clear       : remove the plugin-side restriction entirely
+    (task.allowedPlugins is still required for any task to use the plugin)`,
+	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store := plugin.NewStore("")
 		id := args[0]
-		var refs []string
-		if !pluginTaskRestrict {
-			refs = append(refs, args[1:]...)
+		if pluginTaskRestrict {
+			entry, err := store.ClearAllowedTasks(id)
+			if err != nil {
+				return err
+			}
+			_ = store.AppendAudit("task_restrict_clear", entry, nil)
+			fmt.Printf("Cleared plugin %s plugin-side allowedTasks restriction (no plugin-side restriction; task.allowedPlugins is still required)\n", entry.ID)
+			return nil
 		}
+		refs := append([]string(nil), args[1:]...)
 		entry, err := store.SetAllowedTasks(id, refs)
 		if err != nil {
 			return err
 		}
-		_ = store.AppendAudit("task_restrict", entry, map[string]any{"allowedTasks": entry.AllowedTasks})
-		fmt.Printf("Plugin %s allowedTasks=%v (empty means no plugin-side restriction; task.allowedPlugins still required)\n", entry.ID, entry.AllowedTasks)
+		_ = store.AppendAudit("task_restrict", entry, map[string]any{"allowedTasks": entry.AllowedTasks, "taskRestricted": entry.TaskRestricted})
+		if len(entry.AllowedTasks) == 0 {
+			fmt.Printf("Plugin %s is now restricted to NO tasks (empty set = none; task.allowedPlugins cannot override; use `plugin task restrict %s --clear` to remove the restriction)\n", entry.ID, entry.ID)
+		} else {
+			fmt.Printf("Plugin %s restricted to tasks=%v (task.allowedPlugins still required; use `plugin task restrict %s --clear` to remove the restriction)\n", entry.ID, entry.AllowedTasks, entry.ID)
+		}
 		return nil
 	},
 }
@@ -464,7 +532,7 @@ func initPluginCmd() {
 	pluginListCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
 	pluginShowCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
 	pluginVerifyCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
-	pluginTaskRestrictCmd.Flags().BoolVar(&pluginTaskRestrict, "clear", false, "clear the plugin-side allowedTasks restriction")
+	pluginTaskRestrictCmd.Flags().BoolVar(&pluginTaskRestrict, "clear", false, "remove the plugin-side allowedTasks restriction entirely (TaskRestricted=false)")
 	pluginRenderCmd.Flags().StringVar(&pluginTaskRef, "task", "", "task reference (PWN-N or task id) the report pack is authorized for")
 	pluginRenderCmd.Flags().StringVar(&pluginOutFile, "out", "", "write rendered report to file (0600) instead of stdout")
 
@@ -535,4 +603,35 @@ func pluginTaskListRun() error {
 		fmt.Printf("- %s (%s) allowedPlugins=%v pluginAllowedTasks=%v — %s\n", g.IssueKey, g.TaskID, g.AllowedPlugins, g.PluginAllowedTasks, g.TaskName)
 	}
 	return nil
+}
+
+// init wraps the hidden first-party adapter dispatcher with the agent-subprocess
+// sentinel guard. It lives here (plugin_cmd.go sorts after plugin_adapter_cmd.go,
+// whose init has already registered the command) so the adapter workstreams can
+// keep editing plugin_adapter_cmd.go without conflicting. The first-party MCP/C2
+// launcher spawns adapters with the sentinel stripped via
+// plugin.AdapterEnvironment / plugin.StripAgentSubprocessEnv.
+func init() {
+	if pluginAdapterCmd == nil {
+		return
+	}
+	prevPre := pluginAdapterCmd.PreRunE
+	pluginAdapterCmd.PreRunE = func(cmd *cobra.Command, args []string) error {
+		if err := plugin.RejectAgentSubprocess("pwnterm __plugin-adapter"); err != nil {
+			return err
+		}
+		if prevPre != nil {
+			return prevPre(cmd, args)
+		}
+		return nil
+	}
+	prevRun := pluginAdapterCmd.RunE
+	if prevRun != nil {
+		pluginAdapterCmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if err := plugin.RejectAgentSubprocess("pwnterm __plugin-adapter"); err != nil {
+				return err
+			}
+			return prevRun(cmd, args)
+		}
+	}
 }

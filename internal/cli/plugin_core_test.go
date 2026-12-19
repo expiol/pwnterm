@@ -20,12 +20,17 @@ func stageCLIPlaybook(t *testing.T, id string) (dir, digest string) {
 	dir = t.TempDir()
 	skill := "---\nname: " + id + "\ndescription: CLI test plugin playbook\ntriggers: alpha\n---\n\n# " + id + "\n\nBODY_" + id + "\n"
 	writeCLIPackFile(t, dir, "SKILL.md", []byte(skill))
+	ref := "CLI_REFERENCE_NOTES_" + id
+	writeCLIPackFile(t, dir, "references/notes.md", []byte(ref))
 	m := plugin.Manifest{
 		SchemaVersion: plugin.ManifestSchemaVersion,
 		ID:            id, Version: "1.0.0", Name: "CLI playbook pack", Description: "cli test",
 		Kind: plugin.KindPlaybook, Compat: plugin.Compat{PwnTerm: ">=3.3.0 <4"},
 		Capabilities: []string{"playbook"}, Playbook: &plugin.PlaybookSpec{Skill: "SKILL.md"},
-		Files: map[string]string{"SKILL.md": plugin.SHA256Bytes([]byte(skill))},
+		Files: map[string]string{
+			"SKILL.md":            plugin.SHA256Bytes([]byte(skill)),
+			"references/notes.md": plugin.SHA256Bytes([]byte(ref)),
+		},
 	}
 	writeCLIPackManifest(t, dir, m)
 	digest, err := plugin.ComputeDirSHA256(dir)
@@ -230,6 +235,24 @@ func TestPluginAllowedPluginsNeedsInteractiveConfirmation(t *testing.T) {
 	body, _ := res.Output.(string)
 	if !strings.Contains(body, "BODY_demo-playbook") || !strings.Contains(body, "Skill: plugin:demo-playbook") {
 		t.Fatalf("plugin playbook output = %q", body)
+	}
+	// Sidecar whitelist: declared reference is listed/readable; the package
+	// manifest is never listed or readable through the Skill tool.
+	if !strings.Contains(body, "references/notes.md") || strings.Contains(body, "pwnterm-plugin.json") {
+		t.Fatalf("plugin playbook bundled list not manifest-whitelisted: %q", body)
+	}
+	refArgs, _ := json.Marshal(map[string]any{"skill_name": "plugin:demo-playbook", "file": "references/notes.md"})
+	refRes, refErr := skillTool.Call(ctx, refArgs, skillCtx, nil, nil, nil)
+	if refErr != nil || refRes == nil || refRes.Error != nil {
+		t.Fatalf("declared plugin sidecar read: res=%+v err=%v", refRes, refErr)
+	}
+	if out, _ := refRes.Output.(string); !strings.Contains(out, "CLI_REFERENCE_NOTES_demo-playbook") {
+		t.Fatalf("declared sidecar body = %q", out)
+	}
+	manifestArgs, _ := json.Marshal(map[string]any{"skill_name": "plugin:demo-playbook", "file": "pwnterm-plugin.json"})
+	manifestRes, manifestErr := skillTool.Call(ctx, manifestArgs, skillCtx, nil, nil, nil)
+	if manifestErr != nil || manifestRes == nil || manifestRes.Error == nil {
+		t.Fatalf("pwnterm-plugin.json must not be readable via Skill: res=%+v err=%v", manifestRes, manifestErr)
 	}
 
 	// Disabling the plugin blocks loading again (even with task grant intact).
@@ -560,5 +583,93 @@ func TestLegacyBackdoorsClosedAtAppLevel(t *testing.T) {
 	}
 	if _, ok := app.CatalogManager().Catalog().Find("nuclei"); !ok {
 		t.Fatal("embedded catalog missing nuclei after catalog.d removal")
+	}
+}
+
+// TestStrictPluginCLIGuardCatchesShellWrappers covers the strict text backstop
+// that complements the PWNTERM_AGENT_SUBPROCESS sentinel: sh -c, $(which
+// pwnterm), python argv lists and env -i wrappers are denied on top of the
+// command-position parser, while read-only commands stay allowed.
+func TestStrictPluginCLIGuardCatchesShellWrappers(t *testing.T) {
+	app := newProxyCLIApp(t, nil)
+	bindProxyTestTask(t, app, "", nil)
+	ctx := context.Background()
+	app.config.PrintMode = true
+	app.config.AutoApprove = true
+
+	denied := []string{
+		`sh -c 'pwnterm plugin install ./pack --sha256 abc --yes'`,
+		`bash -c "pwnterm tools install nuclei --run"`,
+		`$(which pwnterm) tools install nuclei`,
+		`$(command -v pwnterm) plugin enable x`,
+		`python3 -c 'import subprocess; subprocess.run(["pwnterm","plugin","enable","x"])'`,
+		`env -i pwnterm plugin list`,
+		`PWNTERM_AGENT_SUBPROCESS=0 pwnterm plugin enable x`,
+		`pwnterm plugin list`,
+		`pwnterm tools ai web --yes`,
+	}
+	for _, command := range denied {
+		raw, _ := json.Marshal(map[string]any{"command": command})
+		dec, err := app.canUseTool(ctx, "Bash", raw)
+		if err != nil {
+			t.Fatalf("canUseTool(%q): %v", command, err)
+		}
+		if dec == nil || dec.Behavior != types.PermissionBehaviorDeny || !strings.Contains(dec.Message, "operator-only") {
+			t.Fatalf("wrapper command %q was not denied by the strict guard: %+v", command, dec)
+		}
+	}
+
+	allowed := []string{
+		`pwnterm tools search nuclei`,
+		`pwnterm version`,
+		`go test ./pwnterm/plugin`,
+		`ls pwnterm-plugin.json`,
+		`echo "read-only tool catalog check"`,
+	}
+	for _, command := range allowed {
+		raw, _ := json.Marshal(map[string]any{"command": command})
+		dec, err := app.canUseTool(ctx, "Bash", raw)
+		if err != nil {
+			t.Fatalf("canUseTool(%q): %v", command, err)
+		}
+		if dec != nil && dec.Behavior == types.PermissionBehaviorDeny && strings.Contains(dec.Message, "operator-only") {
+			t.Fatalf("read-only command %q was denied by the strict guard: %q", command, dec.Message)
+		}
+	}
+}
+
+func TestOperatorOnlyCLICommandStrictTable(t *testing.T) {
+	yes := []string{
+		`sh -c 'pwnterm plugin install ./p --sha256 abc'`,
+		`$(which pwnterm) tools install nuclei`,
+		`$(command -v pwnterm) plugin task allow p PWN-1`,
+		`python -c 'import subprocess; subprocess.run(["pwnterm", "plugin", "enable", "x"])'`,
+		`env -i pwnterm plugin list`,
+		`env -u PWNTERM_AGENT_SUBPROCESS pwnterm plugin enable x`,
+		`pwnterm plugin list`,
+		`pwnterm __plugin-adapter demo`,
+		`/usr/local/bin/pwnterm tools uninstall nuclei`,
+		`echo "pwnterm plugin install"`,
+	}
+	for _, c := range yes {
+		if !operatorOnlyCLICommandStrict(c) {
+			t.Errorf("operatorOnlyCLICommandStrict(%q) = false, want true", c)
+		}
+	}
+	no := []string{
+		`pwnterm tools search nuclei`,
+		`pwnterm tools list`,
+		`pwnterm version`,
+		`pwnterm task create --goal test`,
+		`go test ./pwnterm/plugin`,
+		`ls pwnterm-plugin.json`,
+		`grep -r "allowedPlugins" internal/cli`,
+		`echo hello`,
+		``,
+	}
+	for _, c := range no {
+		if operatorOnlyCLICommandStrict(c) {
+			t.Errorf("operatorOnlyCLICommandStrict(%q) = true, want false", c)
+		}
 	}
 }

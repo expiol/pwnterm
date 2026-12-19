@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/expiol/pwnterm/internal/catalog"
+	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/types"
 )
 
@@ -261,6 +262,18 @@ Use --run to also execute package-manager recipes.`,
 
 func initToolsCmd() {
 	rootCmd.AddCommand(toolsCmd)
+	// v3.3 operator boundary: adapter-skill install/uninstall and `tools ai`
+	// write SKILL.md / run package recipes and are operator-only. Fail closed
+	// when invoked from an agent-spawned Bash/session child
+	// (PWNTERM_AGENT_SUBPROCESS=1), which closes `sh -c`, `$(which pwnterm)` and
+	// scripting-language wrappers around the CLI. Read-only list/search/show stay
+	// available.
+	toolsAgentGuard := func(cmd *cobra.Command, args []string) error {
+		return plugin.RejectAgentSubprocess("pwnterm tools " + cmd.Name())
+	}
+	toolsInstallCmd.PreRunE = toolsAgentGuard
+	toolsUninstallCmd.PreRunE = toolsAgentGuard
+	toolsAICmd.PreRunE = toolsAgentGuard
 	toolsBuiltinCmd.Flags().BoolVar(&toolsBuiltin, "json", false, "emit JSON with descriptions and metadata")
 	toolsCmd.AddCommand(toolsListCmd, toolsSearchCmd, toolsShowCmd, toolsInstallCmd, toolsUninstallCmd, toolsAICmd, toolsBuiltinCmd)
 

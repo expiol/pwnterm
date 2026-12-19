@@ -1054,22 +1054,24 @@ func NormalizeIDList(in []string) []string {
 	return out
 }
 
-// NormalizeTaskRefList trims, deduplicates (case-insensitively) and preserves
-// operator order for task refs (PWN-1 / tsk_…).
+// NormalizeTaskRefList trims, splits comma-separated entries, deduplicates
+// (case-insensitively) and sorts task refs (PWN-1 / tsk_…).
 func NormalizeTaskRefList(in []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(in))
 	for _, raw := range in {
-		ref := strings.TrimSpace(raw)
-		if ref == "" {
-			continue
+		for _, part := range strings.Split(raw, ",") {
+			ref := strings.TrimSpace(part)
+			if ref == "" {
+				continue
+			}
+			key := strings.ToLower(ref)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, ref)
 		}
-		key := strings.ToLower(ref)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, ref)
 	}
 	sort.Strings(out)
 	return out

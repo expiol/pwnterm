@@ -220,6 +220,14 @@ func VerifyManifestSignature(manifest, signature []byte, opts SignatureVerifyOpt
 		if len(key.PublicKey) != ed25519.PublicKeySize {
 			continue
 		}
+		// Raw detached Ed25519 signatures are accepted only from raw Ed25519
+		// trust entries. A minisign key ("minisign") must verify a
+		// minisign-format signature (packet + trusted comment + global
+		// signature); accepting a raw signature under a minisign key would
+		// silently skip the trusted-comment/global-signature checks (downgrade).
+		if key.Algorithm != "" && key.Algorithm != "ed25519" {
+			continue
+		}
 		if ed25519.Verify(key.PublicKey, manifest, rawSig) {
 			return SignatureInfo{
 				Status:          SignatureVerified,

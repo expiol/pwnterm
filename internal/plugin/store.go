@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,12 +42,20 @@ type LockEntry struct {
 	Source             string          `json:"source"`
 	SourceType         string          `json:"sourceType,omitempty"` // dir | zip | url
 	// AllowedTasks is the operator-maintained plugin-side task restriction.
-	// Empty means "no plugin-side restriction"; when non-empty a task must
-	// match one of these refs (canonical task ID or PWN-N issue key) in
-	// addition to listing the plugin id in tasks.allowed_plugins_json.
-	AllowedTasks []string  `json:"allowedTasks,omitempty"`
-	InstalledAt  time.Time `json:"installedAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	// It is only meaningful while TaskRestricted is true: the plugin may then
+	// be used only by tasks matching one of these refs (canonical task ID or
+	// PWN-N issue key), in addition to listing the plugin id in
+	// tasks.allowed_plugins_json. An EMPTY list with TaskRestricted=true means
+	// NO task may use the plugin (never "unrestricted").
+	//
+	// TaskRestricted is toggled only by `plugin task restrict` /
+	// ClearAllowedTasks. `plugin task allow|deny` and configure_engagement
+	// allowed_plugins manage tasks.allowed_plugins_json only; they never touch
+	// this plugin-side restriction (which used to silently narrow or invert it).
+	AllowedTasks   []string  `json:"allowedTasks,omitempty"`
+	TaskRestricted bool      `json:"taskRestricted,omitempty"`
+	InstalledAt    time.Time `json:"installedAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 // Lock is the complete ~/.pwnterm/plugin-lock.json document.
@@ -209,6 +218,13 @@ func (s *Store) loadLockLocked() (Lock, error) {
 			return Lock{}, fmt.Errorf("plugin lockfile entry %q has unknown signatureStatus %q", key, entry.SignatureStatus)
 		}
 		entry.AllowedTasks = NormalizeTaskRefList(entry.AllowedTasks)
+		// Back-compat: lockfiles written before TaskRestricted existed treated a
+		// non-empty allowedTasks list as an active restriction. Preserve that.
+		// (An empty legacy list stays unrestricted; explicit "restrict to none"
+		// always writes taskRestricted=true.)
+		if !entry.TaskRestricted && len(entry.AllowedTasks) > 0 {
+			entry.TaskRestricted = true
+		}
 		lock.Plugins[key] = entry
 	}
 	return lock, nil
@@ -284,6 +300,12 @@ type InstallOptions struct {
 	// compiled-in keys are always trusted. Binary entrypoints require an
 	// official key (operator keys are insufficient).
 	TrustedKeys []TrustedKey
+	// HTTPClient is the egress-aware client used for direct zip URL sources.
+	// URL installs FAIL CLOSED when it is nil (ErrDownloadClientRequired): the
+	// CLI builds one with NewDownloadClient from --proxy /
+	// PWNTERM_EGRESS_PROXY / persisted settings, so the download can never
+	// bypass the operator's pinned egress proxy. Ignored for local sources.
+	HTTPClient *http.Client
 	// Now overrides the install timestamp (tests).
 	Now time.Time
 }
@@ -337,7 +359,7 @@ func (s *Store) Install(ctx context.Context, opts InstallOptions) (InstallResult
 			return InstallResult{}, err
 		}
 		dl := filepath.Join(tmpRoot, "download.zip")
-		if _, err := DownloadZip(ctx, src, dl); err != nil {
+		if _, err := DownloadZipWithClient(ctx, src, dl, opts.HTTPClient); err != nil {
 			return InstallResult{}, err
 		}
 		sum, err := SHA256File(dl)
@@ -850,8 +872,10 @@ func (s *Store) SetEnabled(id string, enabled bool) (LockEntry, error) {
 	return entry, nil
 }
 
-// SetAllowedTasks sets the operator plugin-side allowedTasks restriction.
-// Empty clears the restriction.
+// SetAllowedTasks sets an ACTIVE operator plugin-side allowedTasks
+// restriction. An empty tasks slice is a valid restrictive set: NO task may
+// use the plugin ("empty = none", never "empty = unrestricted"). Use
+// ClearAllowedTasks to remove the plugin-side restriction entirely.
 func (s *Store) SetAllowedTasks(id string, tasks []string) (LockEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -865,11 +889,37 @@ func (s *Store) SetAllowedTasks(id string, tasks []string) (LockEntry, error) {
 		return LockEntry{}, fmt.Errorf("%w: %s", ErrNotInstalled, id)
 	}
 	entry.AllowedTasks = NormalizeTaskRefList(tasks)
+	entry.TaskRestricted = true
 	for _, ref := range entry.AllowedTasks {
 		if strings.ContainsAny(ref, " \t\r\n") || len(ref) > 80 {
 			return LockEntry{}, fmt.Errorf("invalid task reference %q", ref)
 		}
 	}
+	entry.UpdatedAt = s.now().UTC()
+	lock.Plugins[key] = entry
+	if err := s.saveLockLocked(lock); err != nil {
+		return LockEntry{}, err
+	}
+	return entry, nil
+}
+
+// ClearAllowedTasks removes the plugin-side allowedTasks restriction entirely
+// (TaskRestricted=false). A plugin then depends only on being enabled and on
+// the per-task tasks.allowed_plugins_json allowlist.
+func (s *Store) ClearAllowedTasks(id string) (LockEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lock, err := s.loadLockLocked()
+	if err != nil {
+		return LockEntry{}, err
+	}
+	key := NormalizePluginID(id)
+	entry, ok := lock.Plugins[key]
+	if !ok {
+		return LockEntry{}, fmt.Errorf("%w: %s", ErrNotInstalled, id)
+	}
+	entry.AllowedTasks = nil
+	entry.TaskRestricted = false
 	entry.UpdatedAt = s.now().UTC()
 	lock.Plugins[key] = entry
 	if err := s.saveLockLocked(lock); err != nil {

@@ -185,3 +185,36 @@ func TestTrustedKeyFromEd25519KeyIDDerivation(t *testing.T) {
 		t.Fatalf("public key size = %d", len(k.PublicKey))
 	}
 }
+
+// TestSignatureAlgorithmDowngradeRejected pins the trust-entry algorithm check:
+// a minisign key never verifies a raw Ed25519 signature (which would skip the
+// minisign packet/trusted-comment/global-signature checks), and a raw Ed25519
+// key never verifies a minisign signature.
+func TestSignatureAlgorithmDowngradeRejected(t *testing.T) {
+	pub, priv, _ := GenerateSigningKey()
+	keyID := [8]byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22}
+	mkey, err := ParseTrustedKey(MinisignPublicKeyText(pub, keyID))
+	if err != nil {
+		t.Fatalf("ParseTrustedKey minisign: %v", err)
+	}
+	rawKey := TrustedKeyFromEd25519(pub)
+	manifest := []byte("downgrade manifest")
+	rawSig := SignManifestEd25519(priv, manifest)
+	msig := SignManifestMinisign(priv, keyID, "trusted comment", manifest, true)
+
+	// Minisign trust entry must reject a raw Ed25519 signature.
+	if info, err := VerifyManifestSignature(manifest, rawSig, SignatureVerifyOptions{ExtraKeys: []TrustedKey{mkey}}); !errors.Is(err, ErrSignatureInvalid) {
+		t.Fatalf("minisign key accepted raw Ed25519 signature: info=%+v err=%v", info, err)
+	}
+	// Raw Ed25519 trust entry must reject a minisign signature.
+	if info, err := VerifyManifestSignature(manifest, msig, SignatureVerifyOptions{ExtraKeys: []TrustedKey{rawKey}}); !errors.Is(err, ErrSignatureInvalid) {
+		t.Fatalf("raw key accepted minisign signature: info=%+v err=%v", info, err)
+	}
+	// Control: matching algorithm/key types still verify.
+	if info, err := VerifyManifestSignature(manifest, rawSig, SignatureVerifyOptions{ExtraKeys: []TrustedKey{rawKey}}); err != nil || info.Algorithm != "ed25519" {
+		t.Fatalf("raw key + raw sig: %+v err=%v", info, err)
+	}
+	if info, err := VerifyManifestSignature(manifest, msig, SignatureVerifyOptions{ExtraKeys: []TrustedKey{mkey}}); err != nil || info.Algorithm != "minisign-blake2b512" {
+		t.Fatalf("minisign key + minisign sig: %+v err=%v", info, err)
+	}
+}

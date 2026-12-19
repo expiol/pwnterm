@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,15 +178,38 @@ func TestPluginCLIContentPackEndToEnd(t *testing.T) {
 	if res.exitCode != 0 || !strings.Contains(res.stdout, taskRef) || !strings.Contains(res.stdout, "e2e-playbook") {
 		t.Fatalf("plugin task list: %+v", res)
 	}
-	// Task row carries the allowlist and the lockfile carries plugin allowedTasks.
+	// `plugin task allow` manages task.allowedPlugins ONLY: the plugin-side
+	// restriction stays absent (granting one task must not narrow the plugin),
+	// and lock.AllowedTasks/TaskRestricted are owned only by `plugin task restrict`.
 	ps := openStore(t, home)
 	freshTask, err := ps.GetTask(t.Context(), taskRef)
 	if err != nil || len(freshTask.AllowedPlugins) != 1 || freshTask.AllowedPlugins[0] != "e2e-playbook" {
 		t.Fatalf("task allowedPlugins = %+v err=%v", freshTask.AllowedPlugins, err)
 	}
 	entry, err = plugin.NewStore(home).Get("e2e-playbook")
-	if err != nil || len(entry.AllowedTasks) != 1 {
-		t.Fatalf("lock allowedTasks = %v err=%v", entry.AllowedTasks, err)
+	if err != nil || len(entry.AllowedTasks) != 0 || entry.TaskRestricted {
+		t.Fatalf("task allow must not set the plugin-side restriction: allowedTasks=%v taskRestricted=%v err=%v", entry.AllowedTasks, entry.TaskRestricted, err)
+	}
+	// Empty restrict = restricted to NO tasks (not "all"); --clear removes the restriction.
+	res = runCLI(t, home, nil, "plugin", "task", "restrict", "e2e-playbook")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "restricted to NO tasks") {
+		t.Fatalf("restrict without refs should restrict to none: %+v", res)
+	}
+	var restrictedLock plugin.Lock
+	rawRestricted, _ := os.ReadFile(lockPath)
+	if err := json.Unmarshal(rawRestricted, &restrictedLock); err != nil {
+		t.Fatal(err)
+	}
+	if e := restrictedLock.Plugins["e2e-playbook"]; !e.TaskRestricted || len(e.AllowedTasks) != 0 {
+		t.Fatalf("empty restriction not persisted as restricted: %+v", e)
+	}
+	res = runCLI(t, home, nil, "plugin", "task", "restrict", "e2e-playbook", "--clear")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Cleared plugin") {
+		t.Fatalf("restrict --clear should remove the restriction: %+v", res)
+	}
+	entry, err = plugin.NewStore(home).Get("e2e-playbook")
+	if err != nil || entry.TaskRestricted || len(entry.AllowedTasks) != 0 {
+		t.Fatalf("after --clear restriction state: %+v err=%v", entry, err)
 	}
 
 	// ---- report content pack ----
@@ -213,6 +238,24 @@ func TestPluginCLIContentPackEndToEnd(t *testing.T) {
 	res = runCLI(t, home, nil, "plugin", "render", "e2e-report", "--task", taskRef)
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "Plugin E2E finding") || !strings.Contains(res.stdout, "findings=1") {
 		t.Fatalf("plugin render: %+v", res)
+	}
+	// Operator plugin-side restriction to a different task blocks rendering even
+	// though the task-side allowlist still lists the plugin; --clear restores it.
+	res = runCLI(t, home, nil, "plugin", "task", "restrict", "e2e-report", "PWN-9999")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "restricted to tasks") {
+		t.Fatalf("restrict report to another task: %+v", res)
+	}
+	res = runCLI(t, home, nil, "plugin", "render", "e2e-report", "--task", taskRef)
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "restricted") {
+		t.Fatalf("render must be denied while restricted to another task: %+v", res)
+	}
+	res = runCLI(t, home, nil, "plugin", "task", "restrict", "e2e-report", "--clear")
+	if res.exitCode != 0 {
+		t.Fatalf("clear report restriction: %+v", res)
+	}
+	res = runCLI(t, home, nil, "plugin", "render", "e2e-report", "--task", taskRef)
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Plugin E2E finding") {
+		t.Fatalf("render after clear: %+v", res)
 	}
 	outPath := filepath.Join(t.TempDir(), "e2e-report.md")
 	res = runCLI(t, home, nil, "plugin", "render", "e2e-report", "--task", taskRef, "--out", outPath)
@@ -315,4 +358,97 @@ func TestPluginCLIInstallFromZipAndURL(t *testing.T) {
 		t.Fatalf("duplicate install should fail: %+v", res)
 	}
 	_ = digest
+
+	zipBytes, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res = runCLI(t, home, nil, "plugin", "remove", "zip-playbook"); res.exitCode != 0 {
+		t.Fatalf("remove before URL install: %+v", res)
+	}
+	// Direct zip URL via the CLI: uses NewDownloadClient (egress-aware).
+	urlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	}))
+	defer urlSrv.Close()
+	res = runCLI(t, home, nil, "plugin", "install", urlSrv.URL+"/zip-playbook.zip", "--sha256", zipSHA)
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Installed plugin zip-playbook") {
+		t.Fatalf("install from URL: %+v", res)
+	}
+	if res = runCLI(t, home, nil, "plugin", "verify", "zip-playbook"); res.exitCode != 0 {
+		t.Fatalf("verify URL install: %+v", res)
+	}
+	if res = runCLI(t, home, nil, "plugin", "remove", "zip-playbook"); res.exitCode != 0 {
+		t.Fatalf("remove before proxy URL install: %+v", res)
+	}
+	// Pinned --proxy: the target address is not listening; only the proxy serves
+	// the archive, proving the CLI routes the download through --proxy.
+	proxyHits := 0
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	}))
+	defer proxySrv.Close()
+	res = runCLI(t, home, nil, "--proxy", proxySrv.URL, "plugin", "install", "http://127.0.0.1:1/zip-playbook.zip", "--sha256", zipSHA)
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Installed plugin zip-playbook") {
+		t.Fatalf("install from URL through --proxy: %+v", res)
+	}
+	if proxyHits == 0 {
+		t.Fatal("CLI URL install with --proxy did not route through the pinned proxy")
+	}
+	// An unspecified/metadata target is rejected before any dial.
+	res = runCLI(t, home, nil, "plugin", "install", "https://169.254.169.254/latest/meta-data/x.zip", "--sha256", zipSHA)
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not allowed") {
+		t.Fatalf("metadata URL should be rejected: %+v", res)
+	}
+}
+
+// TestPluginCLIAgentSubprocessSentinelFailsClosed proves the runtime sentinel
+// injected into every agent-spawned Bash/session child closes shell-evasion
+// routes (sh -c, $(which pwnterm), python subprocesses): operator-only CLI
+// commands refuse to run, read-only tools listing still works, and nothing is
+// written to ~/.pwnterm by the denied commands. __plugin-adapter is also
+// refused under the sentinel (first-party launchers strip it).
+func TestPluginCLIAgentSubprocessSentinelFailsClosed(t *testing.T) {
+	home := t.TempDir()
+	sentinel := []string{"PWNTERM_AGENT_SUBPROCESS=1"}
+	blocked := [][]string{
+		{"plugin", "list"},
+		{"plugin", "enable", "x"},
+		{"plugin", "install", ".", "--sha256", strings.Repeat("a", 64)},
+		{"plugin", "task", "allow", "x", "PWN-1"},
+		{"plugin", "hash", "."},
+		{"tools", "install", "nuclei"},
+		{"tools", "uninstall", "nuclei"},
+		{"tools", "ai", "web"},
+		{"__plugin-adapter", "demo"},
+	}
+	for _, args := range blocked {
+		res := runCLI(t, home, sentinel, args...)
+		out := res.stdout + res.stderr
+		if res.exitCode == 0 || !strings.Contains(out, "operator-only") || !strings.Contains(out, "PWNTERM_AGENT_SUBPROCESS") {
+			t.Fatalf("%v under PWNTERM_AGENT_SUBPROCESS=1 should fail closed: exit=%d out=%s", args, res.exitCode, out)
+		}
+	}
+	// No operator state was written by the denied commands.
+	if _, err := os.Stat(filepath.Join(home, "skills", "nuclei", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("sentinel-guarded tools install wrote SKILL.md: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "plugin-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("sentinel-guarded plugin command wrote plugin-lock.json: %v", err)
+	}
+	// Read-only catalog listing is not operator-only and still works.
+	if res := runCLI(t, home, sentinel, "tools", "list"); res.exitCode != 0 {
+		t.Fatalf("read-only tools list under sentinel should work: %+v", res)
+	}
+	// Without the sentinel the same paths work normally (dispatcher reached).
+	if res := runCLI(t, home, nil, "plugin", "list"); res.exitCode != 0 {
+		t.Fatalf("plugin list without sentinel: %+v", res)
+	}
+	res := runCLI(t, home, nil, "__plugin-adapter", "demo")
+	if res.exitCode == 0 || !strings.Contains(res.stderr+res.stdout, "no builtin adapter driver registered") {
+		t.Fatalf("__plugin-adapter without sentinel should reach the dispatcher: %+v", res)
+	}
 }

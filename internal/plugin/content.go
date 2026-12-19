@@ -36,6 +36,10 @@ type PlaybookSkill struct {
 	Priority    int      `json:"priority,omitempty"`
 	Content     string   `json:"-"`
 	Path        string   `json:"path,omitempty"`
+	// Files is the closed manifest.files whitelist (sorted package-relative
+	// paths). The Skill tool must only list/read these sidecar files for a
+	// plugin playbook; pwnterm-plugin.json is never included or exposed.
+	Files []string `json:"files,omitempty"`
 }
 
 // parsePlaybookFrontmatter mirrors the SKILL.md frontmatter contract used by
@@ -148,7 +152,21 @@ func ParsePlaybookSkill(m *Manifest, skillPath string, data []byte) (PlaybookSki
 		Priority:    priority,
 		Content:     string(data),
 		Path:        skillPath,
+		Files:       manifestFileList(m),
 	}, nil
+}
+
+// manifestFileList returns the sorted manifest.files paths.
+func manifestFileList(m *Manifest) []string {
+	if m == nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(m.Files))
+	for rel := range m.Files {
+		out = append(out, rel)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // PlaybookSkillForPath reads and validates the SKILL.md declared by manifest.

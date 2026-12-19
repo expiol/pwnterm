@@ -329,7 +329,9 @@ func CopyDirToStaging(srcDir, destDir string) error {
 }
 
 // ValidateDownloadURL enforces the direct-zip URL policy: https only, or
-// loopback http for local testing, with no embedded credentials.
+// loopback http for local testing, with no embedded credentials. Cloud metadata
+// endpoints, link-local addresses and unspecified hosts (0.0.0.0 / ::) are
+// always rejected.
 func ValidateDownloadURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -342,6 +344,15 @@ func ValidateDownloadURL(raw string) error {
 		return fmt.Errorf("plugin source URL must include a host")
 	}
 	host := strings.ToLower(u.Hostname())
+	if host == "0.0.0.0" || host == "::" || host == "0:0:0:0:0:0:0:0" {
+		return fmt.Errorf("plugin source URL: unspecified/any-address host %q is not allowed", host)
+	}
+	if isMetadataHost(host) {
+		return fmt.Errorf("plugin source URL: metadata/link-local host %q is not allowed", host)
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()) {
+		return fmt.Errorf("plugin source URL: host %q is not allowed", host)
+	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
 		return nil
@@ -355,24 +366,96 @@ func ValidateDownloadURL(raw string) error {
 	}
 }
 
+// DownloadClientOptions configures the egress-aware HTTP client used for direct
+// zip URL plugin installs.
+type DownloadClientOptions struct {
+	// ProxyURL is the operator-pinned egress proxy: --proxy flag,
+	// PWNTERM_EGRESS_PROXY, or the persisted settings proxy. Empty keeps the
+	// standard environment proxy behavior (HTTP(S)_PROXY / NO_PROXY).
+	ProxyURL string
+	// Timeout overrides the 60s default request timeout.
+	Timeout time.Duration
+}
+
+// NewDownloadClient builds the egress-aware HTTP client for direct zip URL
+// installs. When a proxy is configured every request is routed through that
+// proxy (http / https / socks5 / socks5h) and an unreachable proxy fails closed
+// — there is no direct fallback. Invalid proxy URLs also fail closed. Redirects
+// are re-validated with ValidateDownloadURL on every hop.
+func NewDownloadClient(opts DownloadClientOptions) (*http.Client, error) {
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	proxyRaw := strings.TrimSpace(opts.ProxyURL)
+	if proxyRaw == "" {
+		proxyRaw = strings.TrimSpace(os.Getenv("PWNTERM_EGRESS_PROXY"))
+	}
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	var transport *http.Transport
+	if ok && tr != nil {
+		transport = tr.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.Proxy = http.ProxyFromEnvironment
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	if proxyRaw != "" {
+		pu, err := url.Parse(proxyRaw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid plugin download proxy URL: %w", err)
+		}
+		switch strings.ToLower(pu.Scheme) {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return nil, fmt.Errorf("invalid plugin download proxy URL: unsupported scheme %q (http, https, socks5, socks5h)", pu.Scheme)
+		}
+		if strings.TrimSpace(pu.Host) == "" {
+			return nil, fmt.Errorf("invalid plugin download proxy URL: missing host")
+		}
+		// Explicit pinned proxy: never fall back to a direct connection if it
+		// is down (the transport returns the dial error).
+		transport.Proxy = http.ProxyURL(pu)
+	}
+	return &http.Client{Timeout: timeout, Transport: transport}, nil
+}
+
 // DownloadZip fetches a direct zip URL into destPath (0600), capped at
 // MaxDownloadBytes with a bounded timeout, https-or-loopback-http policy and
 // redirect re-validation.
+//
+// FAIL CLOSED: URL installs require an injected egress-aware client
+// (InstallOptions.HTTPClient / DownloadZipWithClient). A nil client is rejected
+// with ErrDownloadClientRequired instead of silently dialing with a bare
+// http.Client that could bypass the operator's pinned proxy or kill-switch.
 func DownloadZip(ctx context.Context, rawURL, destPath string) (int64, error) {
+	return DownloadZipWithClient(ctx, rawURL, destPath, nil)
+}
+
+// DownloadZipWithClient is DownloadZip with an explicit egress-aware client
+// (normally built by NewDownloadClient). The supplied client's timeout and
+// redirect policy are overridden; its Transport (proxy routing) is preserved.
+func DownloadZipWithClient(ctx context.Context, rawURL, destPath string, client *http.Client) (int64, error) {
 	if err := ValidateDownloadURL(rawURL); err != nil {
 		return 0, err
+	}
+	if client == nil {
+		return 0, fmt.Errorf("%w: pass InstallOptions.HTTPClient (the CLI builds one with NewDownloadClient from --proxy / PWNTERM_EGRESS_PROXY / settings.proxy) or download the zip and install from a local file", ErrDownloadClientRequired)
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	client := &http.Client{
-		Timeout: 60 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("too many redirects fetching plugin archive")
-			}
-			return ValidateDownloadURL(req.URL.String())
-		},
+	c := *client
+	c.Timeout = 60 * time.Second
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("too many redirects fetching plugin archive")
+		}
+		return ValidateDownloadURL(req.URL.String())
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -380,7 +463,7 @@ func DownloadZip(ctx context.Context, rawURL, destPath string) (int64, error) {
 	}
 	req.Header.Set("Accept", "application/zip, application/octet-stream")
 	req.Header.Set("User-Agent", "pwnterm-plugin/1")
-	resp, err := client.Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("download plugin archive: %w", err)
 	}
