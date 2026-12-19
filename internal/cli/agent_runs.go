@@ -107,6 +107,8 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		Tools:                subLoader.Visible(),
 		ToolsFunc:            subLoader.Visible,
 		MaxTurns:             a.maxTurnsForSubAgent(),
+		CostBudgetUSD:        a.costBudgetUSD,
+		CostBudgetCNY:        a.costBudgetCNY,
 		APIClient:            a.apiClient,
 		APIProvider:          a.effective.Provider,
 		APIBaseURL:           a.effective.BaseURL,

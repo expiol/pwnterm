@@ -102,4 +102,34 @@ func TestDeniedRelayPrecheckWritesFleetAudit(t *testing.T) {
 	if audit.Reason == "" || audit.RoEHash == "" {
 		t.Errorf("denied audit missing reason/roeHash: %+v", audit)
 	}
+
+	// The same generic hook must cover Bash relay calls too (not only http_request).
+	bashInput := rawJSON(t, map[string]any{
+		"command": "curl -sS http://blocked.example.test:9090/health",
+		"node":    "@recon-pre", "via": "@gateway-pre",
+	})
+	bashDecision, err := app.canUseTool(context.Background(), "Bash", bashInput)
+	if err != nil {
+		t.Fatalf("canUseTool(Bash): %v", err)
+	}
+	if bashDecision.Behavior != types.PermissionBehaviorDeny {
+		t.Fatalf("blocked Bash behavior = %s, want deny", bashDecision.Behavior)
+	}
+	audits, err = app.platform.Store().ListRelayAudit(context.Background(), task.ID, "rt_pre_gateway", 10)
+	if err != nil {
+		t.Fatalf("ListRelayAudit(Bash): %v", err)
+	}
+	if len(audits) != 2 {
+		t.Fatalf("relay_audit entries after Bash = %d, want 2: %+v", len(audits), audits)
+	}
+	foundBash := false
+	for _, item := range audits {
+		if item.Outcome == "denied" && item.Target == "blocked.example.test:9090" &&
+			item.SrcRuntimeID == "rt_pre_recon" && item.ViaRuntimeID == "rt_pre_gateway" {
+			foundBash = true
+		}
+	}
+	if !foundBash {
+		t.Fatalf("missing denied Bash relay audit: %+v", audits)
+	}
 }

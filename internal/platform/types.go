@@ -150,6 +150,7 @@ type TaskBudget struct {
 	MaxStagnantTurns   int     `json:"maxStagnantTurns,omitempty"`
 	MaxParallelWorkers int     `json:"maxParallelWorkers,omitempty"`
 	MaxCostUSD         float64 `json:"maxCostUsd,omitempty"`
+	MaxCostCNY         float64 `json:"maxCostCny,omitempty"`
 }
 
 // Identity holds one named role's authentication material for multi-identity replay/diff.

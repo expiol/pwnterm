@@ -209,6 +209,42 @@ cache hit rate = cacheRead / (uncachedInput + cacheRead + cacheWrite)
 - `/help` documents the footer convention. The formula also matches the
   `cache_read_input_tokens` / `prompt_tokens` values in `--debug` traces.
 
+## Cost estimation currency and DeepSeek peak periods
+
+Cost values are estimates, not provider invoices. DeepSeek publishes its price
+in **CNY** with separate peak and off-peak rates (Beijing time, UTC+8; weekday
+09:00–12:00 and 14:00–18:00 are peak, other times and weekends are off-peak).
+`internal/constants.EstimateCostAt` replaces the former static USD numbers for
+`deepseek-flash` and `deepseek-v4-pro`:
+
+| Model | Off-peak (CNY / 1M tokens) | Peak (CNY / 1M tokens) |
+|---|---|---|
+| deepseek-flash | cache hit 0.02 · cache miss 1 · output 4 | cache hit 0.04 · cache miss 2 · output 8 |
+| deepseek-v4-pro | cache hit 0.15 · cache miss 4.5 · output 13.5 | cache hit 0.30 · cache miss 9 · output 27 |
+
+Cost is accumulated **per model response** using the responding model and the
+time of that response, so a fallback switch or a session crossing a peak
+boundary uses the correct model/rate. The CLI/JSON result now contains:
+
+- `total_cost_cny` — native DeepSeek estimate (when the session used CNY models);
+- `total_cost_usd` — backwards-compatible USD field (for DeepSeek this is the
+  CNY amount converted at the constant `ApproxCNYPerUSD = 7.1`; it is an
+  approximation, not a provider quote);
+- `cost_currency` (`CNY`, `USD`, `MIXED`), `cost_period` (`peak`, `offpeak`,
+  `mixed`, `flat`), `cost_price_source` and `cost_price_effective_at`.
+
+The TUI footer displays `¥` for CNY-only sessions and `$` for USD sessions.
+Task budgets can be set with `max_cost_cny` (native DeepSeek cap) and/or the
+compatibility `max_cost_usd`; the engine checks the accumulated CNY/USD totals
+before each model call and emits `cost_budget_reached` when either cap is hit.
+Safe-point checkpoints store both usage and the per-response cost accumulator
+(legacy bare-usage checkpoints still resume); this preserves peak/mixed-model
+cost totals across `pwnterm resume`.
+Chinese public holidays are not encoded in the price schedule: a weekday
+holiday is conservatively treated as peak. Unknown models still produce no
+fabricated cost. Static USD tables for non-DeepSeek providers remain
+approximate list prices and should be reviewed separately.
+
 ## Trace and eval observability
 
 Request traces (`--debug` or `PWNTERM_TRACE_FILE`) now include:

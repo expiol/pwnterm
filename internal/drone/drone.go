@@ -54,6 +54,16 @@ type Config struct {
 	Closer io.Closer
 	// PublicIPURL overrides the outbound public-IP probe target.
 	PublicIPURL string
+	// BrowserChromePath optionally pins the Chrome/Chromium executable used by
+	// remote browser sessions. Empty discovers a local browser
+	// (PWNTERM_CHROME_PATH or common platform locations).
+	BrowserChromePath string
+	// BrowserProfilesDir optionally overrides the root directory for named
+	// persistent browser profiles on this drone. Empty uses
+	// PWNTERM_BROWSER_PROFILES_DIR or <pwnterm home>/browser-profiles; profiles
+	// are stored below a per-task subdirectory so different tasks cannot share
+	// cookies through a profile name.
+	BrowserProfilesDir string
 }
 
 // Drone is a running stateless edge worker.
@@ -73,6 +83,9 @@ type Drone struct {
 	streamMu   sync.Mutex
 	outStreams map[string]*relayConn
 	inStreams  map[string]*inStream
+
+	browserMu       sync.Mutex
+	browserSessions map[string]*droneBrowserSession
 
 	profileMu     sync.RWMutex
 	cachedProfile platform.RuntimeNode
@@ -99,12 +112,13 @@ func New(cfg Config) (*Drone, error) {
 		cfg.Cwd, _ = os.Getwd()
 	}
 	d := &Drone{
-		cfg:        cfg,
-		roe:        make(map[string]fleet.RoESyncPayload),
-		sessions:   make(map[string]*session),
-		listeners:  make(map[string]*listener),
-		outStreams: make(map[string]*relayConn),
-		inStreams:  make(map[string]*inStream),
+		cfg:             cfg,
+		roe:             make(map[string]fleet.RoESyncPayload),
+		sessions:        make(map[string]*session),
+		listeners:       make(map[string]*listener),
+		outStreams:      make(map[string]*relayConn),
+		inStreams:       make(map[string]*inStream),
+		browserSessions: make(map[string]*droneBrowserSession),
 	}
 	gw, err := egress.New(context.Background(), egress.Config{
 		ListenAddr: "127.0.0.1:0",

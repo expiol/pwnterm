@@ -84,7 +84,7 @@ func TestStatusAndContextShowCacheHitRate(t *testing.T) {
 	// The turn footer uses the same DSH-style summary and omits unknown cost.
 	u := app.newUI(false)
 	u.out = &strings.Builder{}
-	u.compactTurnFooter(1, 1200, 0, usage)
+	u.compactTurnFooter(1, 1200, 0, 0, "", usage)
 	footer := u.out.(*strings.Builder).String()
 	for _, want := range []string{"1 turns", "1.20s", "↑200 ↓20", "cache 80.0%"} {
 		if !strings.Contains(footer, want) {
@@ -98,9 +98,17 @@ func TestStatusAndContextShowCacheHitRate(t *testing.T) {
 	// Known-priced models keep the cost segment alongside cache metrics.
 	priced := app.newUI(false)
 	priced.out = &strings.Builder{}
-	priced.compactTurnFooter(2, 2500, 0.0123, usage)
+	priced.compactTurnFooter(2, 2500, 0.0123, 0, "USD", usage)
 	pricedFooter := priced.out.(*strings.Builder).String()
 	if !strings.Contains(pricedFooter, "$0.0123") || !strings.Contains(pricedFooter, "cache 80.0%") {
 		t.Fatalf("priced footer = %q", pricedFooter)
+	}
+
+	cnyUI := app.newUI(false)
+	cnyUI.out = &strings.Builder{}
+	cnyUI.compactTurnFooter(1, 1200, 0.01475, 0.1047, "CNY", usage)
+	cnyFooter := cnyUI.out.(*strings.Builder).String()
+	if !strings.Contains(cnyFooter, "¥0.1047") || strings.Contains(cnyFooter, "$") {
+		t.Fatalf("CNY footer = %q, want native CNY cost and no USD symbol", cnyFooter)
 	}
 }

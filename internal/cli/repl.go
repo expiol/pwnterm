@@ -418,7 +418,7 @@ func (a *App) submitTurn(prompt string) {
 			if msg.IsError && msg.Subtype != "interrupted" {
 				u.errorText(fmt.Sprintf("%s: %s", msg.Subtype, resultErrorText(msg)))
 			} else if msg.Subtype != "interrupted" {
-				u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.Usage)
+				u.compactTurnFooter(msg.NumTurns, msg.DurationMs, msg.TotalCostUsd, msg.TotalCostCny, msg.CostCurrency, msg.Usage)
 			}
 		}
 	}

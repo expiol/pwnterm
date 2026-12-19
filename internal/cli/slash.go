@@ -966,6 +966,7 @@ func (a *App) setWorkflow(name, promptText string) string {
 	a.settings.Workflow = name
 	_ = settings.Save(a.settings)
 	a.config.Workflow = name
+	a.refreshResidentTools()
 	if err := a.rebuildEngine(); err != nil {
 		return err.Error()
 	}

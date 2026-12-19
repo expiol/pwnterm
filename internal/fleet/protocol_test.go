@@ -2,7 +2,9 @@ package fleet
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/expiol/pwnterm/internal/platform"
@@ -47,5 +49,120 @@ func TestStdioFrameConnSkipsNonJSONLinesAndCompactsMultilineJSON(t *testing.T) {
 	}
 	if string(frame) != `{"type":"hello","ackOk":true}` {
 		t.Fatalf("unexpected frame: %s", string(frame))
+	}
+}
+
+func TestRemoteBrowserProtocolPayloadsRoundTrip(t *testing.T) {
+	if MaxRemoteBrowserScreenshotBytes*4/3 >= MaxStdioFrameBytes {
+		t.Fatalf("screenshot cap %d would overflow stdio frame limit %d after base64", MaxRemoteBrowserScreenshotBytes, MaxStdioFrameBytes)
+	}
+
+	openReq := RemoteBrowserOpenRequest{
+		TaskID: "task-1", URL: "http://example.test/", ViaRuntimeID: "rt_relay", RoEHash: "h1",
+	}
+	raw, err := json.Marshal(openReq)
+	if err != nil {
+		t.Fatalf("marshal open: %v", err)
+	}
+	for _, want := range []string{`"taskId":"task-1"`, `"viaRuntimeId":"rt_relay"`, `"roeHash":"h1"`, `"url":"http://example.test/"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("open request JSON %s missing %s", raw, want)
+		}
+	}
+	var openBack RemoteBrowserOpenRequest
+	if err := json.Unmarshal(raw, &openBack); err != nil || openBack != openReq {
+		t.Fatalf("open request round trip = %+v err=%v", openBack, err)
+	}
+
+	action := RemoteBrowserActionRequest{
+		TaskID: "task-1", SessionID: "br_1", Action: "type", Selector: "#name", Text: "hello",
+		Expression: "1+1", FullPage: true, TimeoutMS: 1500, DeltaY: 300, TabID: "tab-2",
+		Name: "sid", Value: "v", Domain: "example.test", Path: "/", HTTPOnly: true, Secure: true, SameSite: "Lax",
+	}
+	raw, err = json.Marshal(action)
+	if err != nil {
+		t.Fatalf("marshal action: %v", err)
+	}
+	for _, want := range []string{`"sessionId":"br_1"`, `"fullPage":true`, `"timeoutMs":1500`, `"deltaY":300`, `"tabId":"tab-2"`, `"httpOnly":true`, `"sameSite":"Lax"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("action request JSON %s missing %s", raw, want)
+		}
+	}
+	var actionBack RemoteBrowserActionRequest
+	if err := json.Unmarshal(raw, &actionBack); err != nil || actionBack != action {
+		t.Fatalf("action request round trip = %+v err=%v", actionBack, err)
+	}
+
+	res := RemoteBrowserResult{
+		RuntimeID: "rt_worker", ViaRuntimeID: "rt_relay", SessionID: "br_1",
+		Payload: json.RawMessage(`{"session_id":"br_1","status":"opened"}`),
+	}
+	raw, err = json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	var resBack RemoteBrowserResult
+	if err := json.Unmarshal(raw, &resBack); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(resBack.Payload, &payload); err != nil || payload["status"] != "opened" || resBack.SessionID != "br_1" {
+		t.Fatalf("result round trip = %+v payload=%v err=%v", resBack, payload, err)
+	}
+}
+
+func TestRemoteBrowserOpenProfileAndHeadlessPayload(t *testing.T) {
+	// Default requests keep the existing wire shape: profile/headless omitted.
+	base := RemoteBrowserOpenRequest{TaskID: "task-1", URL: "http://example.test/", ViaRuntimeID: "rt_relay", RoEHash: "h1"}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatalf("marshal base open: %v", err)
+	}
+	if strings.Contains(string(raw), "profile") || strings.Contains(string(raw), "headless") {
+		t.Fatalf("default open request gained profile/headless fields: %s", raw)
+	}
+
+	// Pointer-backed headless preserves the tri-state: omitted (drone default),
+	// explicitly true (headless) and explicitly false (headed).
+	headlessTrue, headlessFalse := true, false
+	for _, tc := range []struct {
+		name     string
+		headless *bool
+		wantJSON string
+		want     bool
+	}{
+		{"omitted", nil, "", true},
+		{"headless-true", &headlessTrue, `"headless":true`, true},
+		{"headed", &headlessFalse, `"headless":false`, false},
+	} {
+		req := RemoteBrowserOpenRequest{TaskID: "task-1", URL: "http://example.test/", Profile: "work", Headless: tc.headless}
+		raw, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", tc.name, err)
+		}
+		if !strings.Contains(string(raw), `"profile":"work"`) {
+			t.Fatalf("%s: open JSON %s missing profile", tc.name, raw)
+		}
+		if tc.wantJSON == "" {
+			if strings.Contains(string(raw), "headless") {
+				t.Fatalf("%s: unexpected headless field in %s", tc.name, raw)
+			}
+		} else if !strings.Contains(string(raw), tc.wantJSON) {
+			t.Fatalf("%s: open JSON %s missing %s", tc.name, raw, tc.wantJSON)
+		}
+		var back RemoteBrowserOpenRequest
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatalf("%s: unmarshal: %v", tc.name, err)
+		}
+		if back.Profile != "work" || back.TaskID != "task-1" {
+			t.Fatalf("%s: round trip = %+v", tc.name, back)
+		}
+		if tc.headless == nil {
+			if back.Headless != nil {
+				t.Fatalf("%s: Headless = %v, want nil", tc.name, *back.Headless)
+			}
+		} else if back.Headless == nil || *back.Headless != tc.want {
+			t.Fatalf("%s: Headless = %v, want %v", tc.name, back.Headless, tc.want)
+		}
 	}
 }

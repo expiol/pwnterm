@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   apiFetch,
+  apiFetchBlob,
   AuthError,
   exchangeHashTokenIfPresent,
   getApiBase,
@@ -182,6 +183,47 @@ describe("apiFetch", () => {
 
     vi.stubGlobal("fetch", async () => new Response("", { status: 500 }));
     await expect(apiFetch("/api/v1/update")).rejects.toThrow("HTTP 500");
+  });
+});
+
+describe("apiFetchBlob", () => {
+  it("fetches a binary frame with the configured API base and credentials", async () => {
+    setApiBase("https://hub.example.test/");
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      });
+    });
+
+    const blob = await apiFetchBlob("/api/v1/browser/sessions/br_1/frame", {
+      signal: new AbortController().signal,
+    });
+
+    expect(blob).toBeInstanceOf(Blob);
+    expect(blob.type).toBe("image/png");
+    expect(blob.size).toBe(4);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://hub.example.test/api/v1/browser/sessions/br_1/frame");
+    expect(calls[0].init?.credentials).toBe("include");
+    expect(calls[0].init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("maps 401 to AuthError and surfaces JSON errors for failed frames", async () => {
+    vi.stubGlobal("fetch", async () => new Response("", { status: 401 }));
+    await expect(apiFetchBlob("/api/v1/browser/sessions/br_1/frame")).rejects.toBeInstanceOf(AuthError);
+
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(JSON.stringify({ error: "browser session not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    await expect(apiFetchBlob("/api/v1/browser/sessions/br_1/frame")).rejects.toThrow("browser session not found");
   });
 });
 

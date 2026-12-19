@@ -53,11 +53,16 @@ type QueryEngineConfig struct {
 	UserSpecifiedModel string
 	ThinkingConfig     *types.ThinkingConfig
 	MaxTurns           int
-	AbortController    *types.AbortController
-	APIClient          *api.Client // API client for Claude API calls
-	APIProvider        string
-	APIBaseURL         string
-	HookRegistry       *hooks.Registry
+	// CostBudgetUSD returns the task's max_cost_usd budget (0/unset = unlimited).
+	// The callback reads the live task budget so engagement updates take effect.
+	CostBudgetUSD func() float64
+	// CostBudgetCNY returns the task's max_cost_cny budget (0/unset = unlimited).
+	CostBudgetCNY   func() float64
+	AbortController *types.AbortController
+	APIClient       *api.Client // API client for Claude API calls
+	APIProvider     string
+	APIBaseURL      string
+	HookRegistry    *hooks.Registry
 	// SessionID lets the host bind workspace task context to this session
 	// before the tools are registered. Empty generates a fresh ID.
 	SessionID string
@@ -156,6 +161,7 @@ type QueryEngine struct {
 	mutableMessages    []types.Message
 	abortController    *types.AbortController
 	totalUsage         Usage
+	cost               CostState
 	apiDurationMs      int64
 	readFileState      types.FileStateCache
 	mu                 sync.RWMutex
@@ -245,9 +251,61 @@ func (u Usage) CacheHitRate() float64 {
 type EngineState struct {
 	Messages        []types.Message
 	Usage           Usage
+	Cost            CostState
 	CompactionCount int
 	LastCompaction  CompactionStats
 	ReadFileState   types.FileStateCache
+}
+
+// CostState is the per-response estimated-cost accumulator. It lives beside
+// totalUsage so mixed-model or peak/off-peak sessions keep the price period
+// that applied when each model response arrived. The engine uses CNY as the
+// native DeepSeek currency and keeps totalUSD (including an approximate CNY
+// conversion) for backwards-compatible total_cost_usd fields.
+type CostState struct {
+	TotalUSD    float64
+	TotalCNY    float64
+	HasCNY      bool
+	HasUSD      bool
+	SawPeak     bool
+	SawOffPeak  bool
+	Tracked     bool
+	SourceURL   string
+	EffectiveAt string
+}
+
+// checkpointBudgetSnapshot is the JSON payload stored in a safe-point
+// checkpoint's BudgetUsageJSON. Older checkpoints stored a bare Usage object;
+// decodeCheckpointBudget accepts both forms so resume remains compatible.
+type checkpointBudgetSnapshot struct {
+	Usage Usage     `json:"usage"`
+	Cost  CostState `json:"cost,omitempty"`
+}
+
+func encodeCheckpointBudget(usage Usage, cost CostState) string {
+	return string(mustMarshalJSON(checkpointBudgetSnapshot{Usage: usage, Cost: cost}))
+}
+
+func decodeCheckpointBudget(raw string) (Usage, CostState, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return Usage{}, CostState{}, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return Usage{}, CostState{}, false
+	}
+	if _, wrapped := fields["usage"]; wrapped {
+		var snap checkpointBudgetSnapshot
+		if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+			return Usage{}, CostState{}, false
+		}
+		return snap.Usage, snap.Cost, true
+	}
+	var legacy Usage
+	if err := json.Unmarshal([]byte(raw), &legacy); err != nil {
+		return Usage{}, CostState{}, false
+	}
+	return legacy, CostState{}, true
 }
 
 // SDKMessage represents a message sent to SDK consumers.
@@ -271,6 +329,11 @@ type ResultMessage struct {
 	StopReason    string  `json:"stop_reason"`
 	SessionID     string  `json:"session_id"`
 	TotalCostUsd  float64 `json:"total_cost_usd"`
+	TotalCostCny  float64 `json:"total_cost_cny,omitempty"`
+	CostCurrency  string  `json:"cost_currency,omitempty"`
+	CostPeriod    string  `json:"cost_period,omitempty"`
+	CostSourceURL string  `json:"cost_price_source,omitempty"`
+	CostEffective string  `json:"cost_price_effective_at,omitempty"`
 	Usage         Usage   `json:"usage"`
 	FastModeState string  `json:"fast_mode_state"`
 	UUID          string  `json:"uuid"`
@@ -341,7 +404,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 		defer func() {
 			if r := recover(); r != nil {
 				errMsg := fmt.Sprintf("internal engine panic recovered: %v", r)
-				output <- ResultMessage{
+				output <- e.finalizeResult(ResultMessage{
 					Type:          "result",
 					Subtype:       "internal_error",
 					IsError:       true,
@@ -353,7 +416,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 					FastModeState: "disabled",
 					Result:        errMsg,
 					UUID:          utils.GenerateUUID(),
-				}
+				})
 			}
 		}()
 
@@ -643,6 +706,10 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			e.emitInterrupted(output, turnCount)
 			return
 		}
+		if stop, msg := e.costBudgetStop(); stop {
+			e.emitErrorResult(output, turnCount, "cost_budget_reached", msg)
+			return
+		}
 
 		// Build system prompt
 		systemPrompt := e.buildSystemPrompt()
@@ -792,6 +859,14 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			response.Usage.PromptTokens,
 			response.Usage.ReasoningTokens,
 		)
+		e.addCost(response.Model, Usage{
+			InputTokens:              response.Usage.InputTokens,
+			OutputTokens:             response.Usage.OutputTokens,
+			CacheCreationInputTokens: response.Usage.CacheCreationInputTokens,
+			CacheReadInputTokens:     response.Usage.CacheReadInputTokens,
+			PromptTokens:             response.Usage.PromptTokens,
+			ReasoningTokens:          response.Usage.ReasoningTokens,
+		}, time.Now())
 		if e.config.OnUsage != nil {
 			e.config.OnUsage(e.getUsage())
 		}
@@ -941,7 +1016,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 	}
 
 	// Max turns reached
-	output <- ResultMessage{
+	output <- e.finalizeResult(ResultMessage{
 		Type:          "result",
 		Subtype:       "max_turns_reached",
 		IsError:       true,
@@ -953,7 +1028,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		Usage:         e.getUsage(),
 		FastModeState: "disabled",
 		UUID:          utils.GenerateUUID(),
-	}
+	})
 }
 
 func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
@@ -963,7 +1038,7 @@ func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
 		SessionID: e.sessionID,
 		UUID:      utils.GenerateUUID(),
 	}
-	output <- ResultMessage{
+	output <- e.finalizeResult(ResultMessage{
 		Type:          "result",
 		Subtype:       "interrupted",
 		IsError:       true,
@@ -976,13 +1051,13 @@ func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
 		FastModeState: "disabled",
 		Result:        "run interrupted before completion",
 		UUID:          utils.GenerateUUID(),
-	}
+	})
 }
 
 // emitErrorResult emits a structured error result so headless/CI consumers get
 // a parseable final event and a non-zero exit instead of a silent empty run.
 func (e *QueryEngine) emitErrorResult(output chan<- any, turnCount int, subtype, message string) {
-	output <- ResultMessage{
+	output <- e.finalizeResult(ResultMessage{
 		Type:          "result",
 		Subtype:       subtype,
 		IsError:       true,
@@ -995,7 +1070,7 @@ func (e *QueryEngine) emitErrorResult(output chan<- any, turnCount int, subtype,
 		FastModeState: "disabled",
 		Result:        message,
 		UUID:          utils.GenerateUUID(),
-	}
+	})
 }
 
 func (e *QueryEngine) shouldContinueForStopHook(ctx context.Context, output chan<- any) bool {
@@ -1434,7 +1509,7 @@ func (e *QueryEngine) emitToolCallEvent(event ToolCallEvent) {
 
 // createResultMessage creates a result message.
 func (e *QueryEngine) createResultMessage(turnCount int, stopReason string) ResultMessage {
-	return ResultMessage{
+	return e.finalizeResult(ResultMessage{
 		Type:          "result",
 		Subtype:       "success",
 		IsError:       false,
@@ -1447,21 +1522,141 @@ func (e *QueryEngine) createResultMessage(turnCount int, stopReason string) Resu
 		FastModeState: "disabled",
 		UUID:          utils.GenerateUUID(),
 		StopReason:    stopReason,
+	})
+}
+
+// costBudgetLimitUSD reads the live task budget callback (0 = unlimited).
+func (e *QueryEngine) costBudgetLimitUSD() float64 {
+	if e.config.CostBudgetUSD == nil {
+		return 0
+	}
+	return e.config.CostBudgetUSD()
+}
+
+// costBudgetLimitCNY reads the live native-currency budget callback.
+func (e *QueryEngine) costBudgetLimitCNY() float64 {
+	if e.config.CostBudgetCNY == nil {
+		return 0
+	}
+	return e.config.CostBudgetCNY()
+}
+
+// costBudgetStop reports whether the next model call must be blocked because
+// the estimated cost has reached max_cost_usd and/or max_cost_cny. Both budgets
+// are optional; the CNY check uses the native DeepSeek estimate (0 when the
+// session only used USD-priced models).
+func (e *QueryEngine) costBudgetStop() (bool, string) {
+	limitUSD := e.costBudgetLimitUSD()
+	limitCNY := e.costBudgetLimitCNY()
+	if limitUSD <= 0 && limitCNY <= 0 {
+		return false, ""
+	}
+	usd, cny, _, _, _, _ := e.costTotals()
+	if limitCNY > 0 && cny >= limitCNY {
+		return true, fmt.Sprintf("estimated cost ¥%.4f reached task budget max_cost_cny=¥%g; stopping before the next model call", cny, limitCNY)
+	}
+	if limitUSD > 0 && usd >= limitUSD {
+		msg := fmt.Sprintf("estimated cost $%.4f reached task budget max_cost_usd=$%g; stopping before the next model call", usd, limitUSD)
+		if cny > 0 {
+			msg = fmt.Sprintf("estimated cost ¥%.4f (≈$%.4f) reached task budget max_cost_usd=$%g; stopping before the next model call", cny, usd, limitUSD)
+		}
+		return true, msg
+	}
+	return false, ""
+}
+
+// costTotals returns the estimated cost and its native currency/period.
+// The per-response accumulator is authoritative after a real model call. The
+// fallback covers unit tests and restored state that only has aggregate usage:
+// it prices the aggregate tokens once at the current time and model.
+func (e *QueryEngine) costTotals() (usd, cny float64, currency, period, source, effective string) {
+	e.mu.RLock()
+	state := e.cost
+	usage := e.totalUsage
+	e.mu.RUnlock()
+	if state.Tracked {
+		usd, cny = state.TotalUSD, state.TotalCNY
+		source, effective = state.SourceURL, state.EffectiveAt
+		switch {
+		case state.HasCNY && state.HasUSD:
+			currency, period = "MIXED", "mixed"
+		case state.HasCNY:
+			currency = "CNY"
+			switch {
+			case state.SawPeak && state.SawOffPeak:
+				period = "mixed"
+			case state.SawPeak:
+				period = "peak"
+			default:
+				period = "offpeak"
+			}
+		case state.HasUSD:
+			currency, period = "USD", "flat"
+		}
+		return
+	}
+	est := constants.EstimateCostAt(
+		e.getModel(), usage.UncachedInputTokens(), usage.OutputTokens,
+		usage.CacheReadInputTokens, usage.CacheCreationInputTokens, time.Now(),
+	)
+	return est.USDApprox, est.Amount, est.Currency, est.Period, est.SourceURL, est.EffectiveAt
+}
+
+// addCost records one model response's estimate using the model that actually
+// answered and the response timestamp. This keeps fallback switching and
+// DeepSeek peak/off-peak boundaries accurate for the whole session.
+func (e *QueryEngine) addCost(model string, usage Usage, at time.Time) {
+	if strings.TrimSpace(model) == "" {
+		model = e.getModel()
+	}
+	est := constants.EstimateCostAt(
+		model, usage.UncachedInputTokens(), usage.OutputTokens,
+		usage.CacheReadInputTokens, usage.CacheCreationInputTokens, at,
+	)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cost.Tracked = true
+	switch est.Currency {
+	case "CNY":
+		e.cost.HasCNY = true
+		e.cost.TotalCNY += est.Amount
+		e.cost.TotalUSD += est.USDApprox
+		if est.Period == "peak" {
+			e.cost.SawPeak = true
+		} else {
+			e.cost.SawOffPeak = true
+		}
+		if est.SourceURL != "" {
+			e.cost.SourceURL = est.SourceURL
+			e.cost.EffectiveAt = est.EffectiveAt
+		}
+	case "USD":
+		e.cost.HasUSD = true
+		e.cost.TotalUSD += est.Amount
 	}
 }
 
-// calculateCost calculates the approximate USD cost of the API calls using
-// model-aware pricing. Unknown models report a cost of 0 rather than a
-// fabricated figure.
+// applyCost fills the backwards-compatible total_cost_usd plus the native
+// currency, applied period and price provenance on a ResultMessage.
+func (e *QueryEngine) applyCost(m *ResultMessage) {
+	usd, cny, currency, period, source, effective := e.costTotals()
+	m.TotalCostUsd = usd
+	m.TotalCostCny = cny
+	m.CostCurrency = currency
+	m.CostPeriod = period
+	m.CostSourceURL = source
+	m.CostEffective = effective
+}
+
+func (e *QueryEngine) finalizeResult(m ResultMessage) ResultMessage {
+	e.applyCost(&m)
+	return m
+}
+
+// calculateCost is retained for callers/tests that only need the USD estimate.
 func (e *QueryEngine) calculateCost() float64 {
-	usage := e.getUsage()
-	return constants.EstimateCostUSD(
-		e.getModel(),
-		usage.UncachedInputTokens(),
-		usage.OutputTokens,
-		usage.CacheReadInputTokens,
-		usage.CacheCreationInputTokens,
-	)
+	usd, _, _, _, _, _ := e.costTotals()
+	return usd
 }
 
 // Interrupt interrupts the current query.
@@ -1634,6 +1829,7 @@ func (e *QueryEngine) ExportState() EngineState {
 	return EngineState{
 		Messages:        messages,
 		Usage:           e.totalUsage,
+		Cost:            e.cost,
 		CompactionCount: e.compactionCount,
 		LastCompaction:  e.lastCompaction,
 		ReadFileState:   e.readFileState,
@@ -1649,6 +1845,7 @@ func (e *QueryEngine) ImportState(state EngineState) {
 		copy(e.mutableMessages, state.Messages)
 	}
 	e.totalUsage = state.Usage
+	e.cost = state.Cost
 	e.compactionCount = state.CompactionCount
 	e.lastCompaction = state.LastCompaction
 	e.contextUsage = nil
@@ -1828,6 +2025,7 @@ func (e *QueryEngine) saveSafePointCheckpoint(ctx context.Context, prefixHash st
 	e.mu.RLock()
 	seq := e.lastEventSeq
 	usage := e.totalUsage
+	cost := e.cost
 	e.mu.RUnlock()
 	if seq <= 0 {
 		return
@@ -1837,7 +2035,7 @@ func (e *QueryEngine) saveSafePointCheckpoint(ctx context.Context, prefixHash st
 		Seq:              seq,
 		SurfaceStartSeq:  1,
 		SummaryJSON:      string(mustMarshalJSON(map[string]any{"last_seq": seq})),
-		BudgetUsageJSON:  string(mustMarshalJSON(usage)),
+		BudgetUsageJSON:  encodeCheckpointBudget(usage, cost),
 		PromptPrefixHash: prefixHash,
 	})
 }
@@ -2004,7 +2202,15 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 	e.mutableMessages = surface
 	e.lastEventSeq = events[len(events)-1].Seq
 	if cp != nil && cp.BudgetUsageJSON != "" {
-		_ = json.Unmarshal([]byte(cp.BudgetUsageJSON), &e.totalUsage)
+		usage, cost, ok := decodeCheckpointBudget(cp.BudgetUsageJSON)
+		if ok {
+			e.totalUsage = usage
+			// Only restore the accumulator when the checkpoint carried one;
+			// legacy checkpoints fall back to aggregate-usage pricing.
+			if cost.Tracked {
+				e.cost = cost
+			}
+		}
 	}
 	e.startTime = time.Now()
 	e.apiDurationMs = 0

@@ -228,6 +228,23 @@ func TestResidentToolNamesExcludePlanAndWorkbenchTools(t *testing.T) {
 	}
 }
 
+func TestResidentToolNamesForReconIsCompact(t *testing.T) {
+	recon := ResidentToolNamesForWorkflow("recon")
+	for _, name := range []string{"Bash", "Read", "Write", "WebFetch", "configure_engagement"} {
+		if !recon[name] {
+			t.Fatalf("recon resident set missing %s", name)
+		}
+	}
+	for _, name := range []string{"configure_runtime", "TodoWrite", "Edit", "Glob", "Grep", "Skill", "Agent", "AskUserQuestion"} {
+		if recon[name] {
+			t.Fatalf("recon resident set should defer %s", name)
+		}
+	}
+	if attack := ResidentToolNamesForWorkflow("attack"); !attack["configure_runtime"] || !attack["TodoWrite"] {
+		t.Fatal("attack workflow should keep the full default core set")
+	}
+}
+
 func TestRegistryListIsSortedForStablePromptPrefix(t *testing.T) {
 	first := namesOf(NewToolRegistry().List())
 	if !sort.StringsAreSorted(first) {

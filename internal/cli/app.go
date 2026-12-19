@@ -18,6 +18,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/agentruns"
 	"github.com/expiol/pwnterm/internal/api"
+	browserpkg "github.com/expiol/pwnterm/internal/browser"
 	"github.com/expiol/pwnterm/internal/catalog"
 	"github.com/expiol/pwnterm/internal/contextbudget"
 	"github.com/expiol/pwnterm/internal/daemon"
@@ -95,6 +96,8 @@ type App struct {
 	catalog        *catalog.Manager
 	platform       *platform.Service
 	egressGateway  *egress.Gateway
+	browserEngine  *browserpkg.Manager
+	browserMu      sync.Mutex
 	sessionManager *rtpkg.SessionManager
 	pluginRegistry *plugin.Registry
 	mcpManager     *mcp.ConnectionManager
@@ -207,6 +210,7 @@ func (a *App) Initialize() error {
 		return err
 	}
 	a.settings = cfg
+	a.refreshResidentTools()
 
 	if err := a.reloadRuntime(); err != nil {
 		return err
@@ -653,6 +657,8 @@ func (a *App) rebuildEngine() error {
 		Tools:                 activeTools,
 		ToolsFunc:             a.visibleSessionTools,
 		MaxTurns:              maxTurns,
+		CostBudgetUSD:         a.costBudgetUSD,
+		CostBudgetCNY:         a.costBudgetCNY,
 		APIClient:             a.apiClient,
 		APIProvider:           a.effective.Provider,
 		APIBaseURL:            a.effective.BaseURL,
@@ -861,6 +867,16 @@ func openPlatform(path string) (*platform.Service, error) {
 	return platform.NewService(store), nil
 }
 
+// refreshResidentTools keeps the progressive loader's always-resident set in
+// sync with the active workflow. Recon uses a compact set; other workflows use
+// the normal core set. Tools already loaded through ToolSearch remain loaded.
+func (a *App) refreshResidentTools() {
+	if a == nil || a.toolLoader == nil || a.settings == nil {
+		return
+	}
+	a.toolLoader.SetResidentTools(tools.ResidentToolNamesForWorkflow(a.settings.Workflow))
+}
+
 func (a *App) hostTools() tools.HostTools {
 	return tools.HostTools{
 		TaskManager:       a.taskManager,
@@ -875,6 +891,7 @@ func (a *App) hostTools() tools.HostTools {
 		Engagement:        a,
 		Runtime:           a,
 		Fleet:             a.fleetBridge(),
+		Browser:           a.browserManager(),
 		ConfirmRoE:        a.confirmRoEProposal,
 		ActiveTaskID:      a.activeTaskID,
 		MCPTools: func() []types.Tool {
@@ -888,6 +905,43 @@ func (a *App) hostTools() tools.HostTools {
 
 func (a *App) newSubAgentRunner() tools.AgentRunner {
 	return a.runSubAgent
+}
+
+// browserManager lazily creates the process-wide controlled browser engine,
+// always routed through the active PwnTerm egress gateway. Headless is the
+// default; PWNTERM_BROWSER_HEADED=1 launches a visible local browser for
+// desktop/takeover work. The browser tool's per-open `headed` option overrides
+// that default for one session without changing this manager. Named persistent
+// profiles are opt-in per open and live under <pwnterm home>/browser-profiles
+// (PWNTERM_HOME or ~/.pwnterm) unless PWNTERM_BROWSER_PROFILES_DIR overrides
+// the root; ephemeral sessions remain the default.
+func (a *App) browserManager() *browserpkg.Manager {
+	a.browserMu.Lock()
+	defer a.browserMu.Unlock()
+	if a.browserEngine != nil {
+		return a.browserEngine
+	}
+	proxyURL := ""
+	if a.egressGateway != nil {
+		proxyURL = a.egressGateway.HTTPProxyURL()
+	}
+	headed := strings.EqualFold(strings.TrimSpace(os.Getenv("PWNTERM_BROWSER_HEADED")), "1") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("PWNTERM_BROWSER_HEADED")), "true")
+	a.browserEngine = browserpkg.NewManager(browserpkg.Config{
+		ProxyURL: proxyURL,
+		Headless: !headed,
+	})
+	return a.browserEngine
+}
+
+// BrowserManager returns the process-wide controlled browser engine used by
+// the agent browser tool and the read-only Web live view. It does not launch a
+// browser until a session is requested.
+func (a *App) BrowserManager() *browserpkg.Manager {
+	if a == nil {
+		return nil
+	}
+	return a.browserManager()
 }
 
 func (a *App) askUserQuestion(ctx context.Context, question string, suggestions []string) (string, error) {
@@ -970,9 +1024,32 @@ func (a *App) Platform() *platform.Service     { return a.platform }
 func (a *App) QueryEngine() *query.QueryEngine { return a.queryEngine }
 func (a *App) SessionID() string               { return a.sessionID }
 func (a *App) Task() *platform.Task            { return a.task }
-func (a *App) Version() string                 { return a.version }
-func (a *App) Config() *Config                 { return a.config }
-func (a *App) Reader() *bufio.Reader           { return a.reader }
+
+// costBudgetUSD reads the live task-level max_cost_usd budget. The query engine
+// calls it before each model request so budget updates via configure_engagement
+// take effect without rebuilding the engine.
+func (a *App) costBudgetUSD() float64 {
+	a.taskMu.RLock()
+	defer a.taskMu.RUnlock()
+	if a.task == nil {
+		return 0
+	}
+	return a.task.Budget.MaxCostUSD
+}
+
+// costBudgetCNY reads the live task-level max_cost_cny budget for native
+// DeepSeek cost accounting.
+func (a *App) costBudgetCNY() float64 {
+	a.taskMu.RLock()
+	defer a.taskMu.RUnlock()
+	if a.task == nil {
+		return 0
+	}
+	return a.task.Budget.MaxCostCNY
+}
+func (a *App) Version() string       { return a.version }
+func (a *App) Config() *Config       { return a.config }
+func (a *App) Reader() *bufio.Reader { return a.reader }
 
 // Run starts the app in print or interactive mode.
 func (a *App) Run(initialPrompt string) error {
@@ -1107,6 +1184,9 @@ func (a *App) Shutdown() {
 	}
 	if a.sessionManager != nil {
 		a.sessionManager.CloseAll()
+	}
+	if a.browserEngine != nil {
+		_ = a.browserEngine.CloseAll()
 	}
 	if a.egressGateway != nil {
 		_ = a.egressGateway.Close()

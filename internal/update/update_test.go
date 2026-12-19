@@ -104,6 +104,40 @@ func TestCheckReportsNoUpdateAndRefreshesStaleCache(t *testing.T) {
 	}
 }
 
+func TestCheckForceRefreshBypassesFreshCache(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": "v9.9.9",
+			"html_url": "https://example.test/releases/v9.9.9",
+		})
+	}))
+	defer server.Close()
+	cache := filepath.Join(t.TempDir(), "update-check.json")
+	if err := writeCache(cache, cacheEntry{LatestVersion: "1.0.0", CheckedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{CurrentVersion: "3.0.3", CacheFile: cache, APIURL: server.URL}
+	cached, err := Check(context.Background(), opts)
+	if err != nil || !cached.FromCache || cached.LatestVersion != "1.0.0" {
+		t.Fatalf("cached check = %+v err=%v", cached, err)
+	}
+	if atomic.LoadInt32(&calls) != 0 {
+		t.Fatalf("cache-only check made %d API requests", calls)
+	}
+
+	fresh, err := Check(context.Background(), Options{
+		CurrentVersion: "3.0.3", CacheFile: cache, APIURL: server.URL, ForceRefresh: true,
+	})
+	if err != nil || fresh.FromCache || fresh.LatestVersion != "9.9.9" || !fresh.Available {
+		t.Fatalf("force-refresh check = %+v err=%v", fresh, err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("force-refresh API calls = %d, want 1", got)
+	}
+}
+
 func TestCheckDisabledAndErrors(t *testing.T) {
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

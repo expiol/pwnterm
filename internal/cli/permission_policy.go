@@ -31,7 +31,8 @@ var defaultAutoAllowedTools = map[string]bool{
 	"ExitPlanMode":    true,
 	"ToolSearch":      true,
 	// Delegation; the sub-agent inherits the same permission checks.
-	"Agent": true,
+	"Agent":         true,
+	"browser_agent": true,
 	// Background task inspection; TaskKill is confirmed separately.
 	"TaskGet":  true,
 	"TaskList": true,
@@ -41,6 +42,9 @@ var defaultAutoAllowedTools = map[string]bool{
 	// enforced at the socket/proxy layer.
 	"http_request":          true,
 	"traffic_replay_matrix": true,
+	// Browser actions are routed through the same scope-enforced egress gateway
+	// (and RoE precheck for navigations), so default mode can run them unattended.
+	"browser": true,
 	// Local engagement state mutations (no host filesystem/process access).
 	"upsert_identity":     true,
 	"list_identities":     true,
@@ -134,6 +138,30 @@ func (a *App) applyDefaultToolPolicy(ctx context.Context, toolName string, input
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorDeny, Message: msg}
 	}
 	allow := &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}
+
+	// Browser file uploads read local files and send their contents to the
+	// target page. Although browser actions are auto-allowed by default
+	// (scope-enforced by the egress gateway), upload is a data-transfer action
+	// and must be explicitly confirmed. The approval detail lists file base
+	// names and the selector only -- never file contents or full paths. The
+	// usual confirmation semantics apply: interactive operators get a one-off
+	// [y/N] prompt, --yes / bypassPermissions auto-approve, and non-interactive
+	// runs without --yes deny. Explicit allow rules still take precedence
+	// because they are evaluated before the default policy.
+	if toolName == constants.ToolBrowser {
+		if detail, ok := browserProfileDeletePolicyDetail(input); ok {
+			if !a.confirmSingleAction(ctx, toolName, detail, "Delete a named browser profile (credentials/localStorage)") {
+				return deny("operator declined browser profile deletion: " + detail)
+			}
+			return allow
+		}
+		if detail, ok := browserUploadPolicyDetail(input); ok {
+			if !a.confirmSingleAction(ctx, toolName, detail, "Upload local file(s) to a web page") {
+				return deny("operator declined browser file upload: " + detail)
+			}
+			return allow
+		}
+	}
 
 	// Tools that must be confirmed even when their static metadata marks them
 	// read-only: WebFetch performs arbitrary outbound requests, and file edits
@@ -377,6 +405,9 @@ func engagementPolicyDetail(req tools.EngagementConfigRequest) string {
 	if req.MaxCostUSD != nil {
 		parts = append(parts, fmt.Sprintf("max_cost_usd=%g", *req.MaxCostUSD))
 	}
+	if req.MaxCostCNY != nil {
+		parts = append(parts, fmt.Sprintf("max_cost_cny=%g", *req.MaxCostCNY))
+	}
 	if strings.TrimSpace(req.ReportFormat) != "" {
 		parts = append(parts, "report_format="+strings.TrimSpace(req.ReportFormat))
 	}
@@ -475,6 +506,82 @@ func maskProxyURL(raw string) string {
 		return masked
 	}
 	return raw
+}
+
+// browserUploadPolicyDetail reports whether a browser tool call is the local
+// file upload action and, if so, returns a confirmation detail built from the
+// supplied file base names only (never file contents or full paths) plus the
+// selector. Only the first MaxUploadFiles (8) names are shown.
+func browserUploadPolicyDetail(input json.RawMessage) (string, bool) {
+	var req struct {
+		Action   string   `json:"action"`
+		Selector string   `json:"selector"`
+		Paths    []string `json:"paths"`
+	}
+	if len(input) == 0 || json.Unmarshal(input, &req) != nil {
+		return "", false
+	}
+	if !strings.EqualFold(strings.TrimSpace(req.Action), "upload") {
+		return "", false
+	}
+	names := make([]string, 0, len(req.Paths))
+	for _, p := range req.Paths {
+		p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+		base := p
+		if i := strings.LastIndex(base, "/"); i >= 0 {
+			base = base[i+1:]
+		}
+		if base == "" || base == "." || base == ".." {
+			base = "(unnamed)"
+		}
+		names = append(names, clipPolicyText(base, 80))
+		if len(names) >= 8 {
+			break
+		}
+	}
+	detail := "action=upload"
+	if sel := clipPolicyText(strings.TrimSpace(req.Selector), 160); sel != "" {
+		detail += "; selector=" + sel
+	}
+	if len(names) == 0 {
+		detail += "; files=(none provided)"
+	} else {
+		detail += fmt.Sprintf("; files=%d [%s]", len(names), strings.Join(names, ", "))
+	}
+	return detail, true
+}
+
+// browserProfileDeletePolicyDetail reports whether a browser tool call is the
+// destructive local profile_delete action and returns a small confirmation
+// detail (profile name only; cookie/localStorage contents are never read).
+func browserProfileDeletePolicyDetail(input json.RawMessage) (string, bool) {
+	var req struct {
+		Action  string `json:"action"`
+		Profile string `json:"profile"`
+	}
+	if len(input) == 0 || json.Unmarshal(input, &req) != nil {
+		return "", false
+	}
+	if !strings.EqualFold(strings.TrimSpace(req.Action), "profile_delete") {
+		return "", false
+	}
+	detail := "action=profile_delete"
+	if p := clipPolicyText(strings.TrimSpace(req.Profile), 64); p != "" {
+		detail += "; profile=" + p
+	}
+	return detail, true
+}
+
+// clipPolicyText truncates policy detail text to max bytes on a UTF-8 boundary.
+func clipPolicyText(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && (s[cut]&0xc0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 func compactPolicyDetail(input json.RawMessage) string {

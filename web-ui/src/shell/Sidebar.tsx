@@ -6,7 +6,7 @@ import { LanguageSelect } from "../components/LanguageSelect";
 import { RolePill } from "../components/NodeBadge";
 import { Dot, IconButton } from "../components/ui";
 
-export type NavKey = "board" | "assets" | "findings" | "evidence" | "cli" | "fleet" | "traffic";
+export type NavKey = "board" | "assets" | "findings" | "evidence" | "cli" | "browser" | "fleet" | "traffic";
 
 export function Sidebar({
   nav,
@@ -51,6 +51,7 @@ export function Sidebar({
       count: board ? onlineRuntimes || (activeSnap ? 1 : 0) : undefined,
       alert: !!activeSnap?.pendingPrompt || (board?.pendingApprovals?.length || 0) > 0,
     },
+    { key: "browser", icon: "globe", label: t("浏览器", "Browser") },
     {
       key: "fleet",
       icon: "server",

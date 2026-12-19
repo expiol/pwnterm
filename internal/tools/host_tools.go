@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	browserpkg "github.com/expiol/pwnterm/internal/browser"
 	"github.com/expiol/pwnterm/internal/catalog"
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/fleet"
@@ -46,6 +47,9 @@ type HostTools struct {
 	Engagement     EngagementController
 	Runtime        RuntimeController
 	Fleet          fleet.FleetExecutor
+	// Browser is the process-wide controlled Chrome/CDP manager. When non-nil,
+	// the single "browser" action tool is registered for the session.
+	Browser *browserpkg.Manager
 	// PinnedNode / PinnedVia optionally pin all node-capable tools in this
 	// session (used by node-pinned sub-agent workers spawned via dispatch_node_task).
 	PinnedNode string
@@ -90,6 +94,10 @@ func RegisterHostTools(r *Registry, host HostTools) {
 		r.Register(NewTaskGetTool(host.TaskManager))
 		r.Register(NewTaskListTool(host.TaskManager))
 		r.Register(NewTaskKillTool(host.TaskManager))
+		browserAgentTool := NewBrowserAgentTool(host.TaskManager, host.SubAgentRunner)
+		browserAgentTool.SetBackgroundContext(host.BackgroundContext)
+		browserAgentTool.SetFleet(host.Fleet, activeTaskFn)
+		r.Register(browserAgentTool)
 	} else if host.Fleet != nil || host.PinnedNode != "" || host.PinnedVia != "" {
 		bashTool := NewBashTool()
 		bashTool.SetBackgroundContext(host.BackgroundContext)
@@ -104,6 +112,11 @@ func RegisterHostTools(r *Registry, host HostTools) {
 	}
 	if engTool := NewConfigureEngagementTool(host.Engagement, fallbackSet); engTool != nil {
 		r.Register(engTool)
+	}
+	if host.Browser != nil {
+		browserTool := NewBrowserTool(host.Browser, host.Platform, activeTaskFn, host.SessionID)
+		browserTool.SetFleet(host.Fleet, host.PinnedNode, host.PinnedVia)
+		r.Register(browserTool)
 	}
 	if rtTool := NewConfigureRuntimeTool(host.Runtime); rtTool != nil {
 		r.Register(rtTool)
@@ -163,7 +176,7 @@ func SubAgentTools(host HostTools) []types.Tool {
 
 var coreAlwaysTools = map[string]bool{
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
-	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true,
+	"Glob": true, "Grep": true, "WebFetch": true, "browser": true, "TodoWrite": true, "TaskGet": true,
 	"TaskList": true, "TaskKill": true,
 	"Skill": true, "Agent": true, "AskUserQuestion": true, "EnterPlanMode": true,
 	"ExitPlanMode": true, toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
@@ -179,9 +192,9 @@ var reportWorkflowTools = map[string]bool{
 
 var auditWorkflowTools = map[string]bool{
 	"Bash": true, "Read": true, "Write": true, "Edit": true, "MultiEdit": true,
-	"Glob": true, "Grep": true, "WebFetch": true, "TodoWrite": true, "TaskGet": true,
+	"Glob": true, "Grep": true, "WebFetch": true, "browser": true, "TodoWrite": true, "TaskGet": true,
 	"TaskList": true, "TaskKill": true, "Skill": true,
-	"Agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
+	"Agent": true, "browser_agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
 	toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"report_finding": true, "list_findings": true, "insert_assets": true, "list_assets": true,
 	"record_fact": true, "propose_hypothesis": true, "update_hypothesis": true,

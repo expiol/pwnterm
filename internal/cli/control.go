@@ -71,7 +71,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 				switch verdict.Outcome {
 				case platform.DecisionDeny:
 					a.appendPolicyDecisionAudit(verdict.Outcome, verdict.RuleID, verdict.Reason, toolName, verdict.Technique)
-					a.recordDeniedRelayPrecheck(ctx, tid, toolName, input, rv, verdict)
+					a.recordDeniedRelayPrecheck(ctx, tid, toolName, input, cls, rv, verdict)
 					msg := fmt.Sprintf("blocked by active RoE v%d (%s): %s", rv.Version, verdict.RuleID, verdict.Reason)
 					switch verdict.RuleID {
 					case "roe.targets.empty_include", "roe.targets.no_include":
