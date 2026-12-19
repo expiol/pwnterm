@@ -342,7 +342,7 @@ func (s *Session) cookiePayload() (json.RawMessage, error) {
 		if errors.Is(fallbackErr, ErrSessionClosed) {
 			return nil, fallbackErr
 		}
-		return nil, fmt.Errorf("list cookies: %v; fallback Network.getAllCookies: %v", err, fallbackErr)
+		return nil, fmt.Errorf("list cookies: %w; fallback Network.getAllCookies: %w", err, fallbackErr)
 	}
 	return fallback, nil
 }

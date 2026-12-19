@@ -3,6 +3,7 @@ package browser
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -117,7 +118,7 @@ func TestSessionNavigateSnapshotScreenshotAndInteraction(t *testing.T) {
 	if err := sess.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := sess.Navigate(srv.URL + "/"); err != ErrSessionClosed {
+	if err := sess.Navigate(srv.URL + "/"); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("navigate after close = %v, want ErrSessionClosed", err)
 	}
 }

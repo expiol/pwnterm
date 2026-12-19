@@ -722,7 +722,7 @@ func (s *Session) finalizeDownloads(newFiles []DownloadFile) (DownloadBatch, err
 		newSet[f.Name] = true
 		if f.Size > MaxDownloadFileBytes {
 			if rmErr := os.Remove(f.Path); rmErr != nil && !os.IsNotExist(rmErr) {
-				return DownloadBatch{}, fmt.Errorf("download %q is %d bytes (limit %d) and could not be removed: %v", f.Name, f.Size, MaxDownloadFileBytes, rmErr)
+				return DownloadBatch{}, fmt.Errorf("download %q is %d bytes (limit %d) and could not be removed: %w", f.Name, f.Size, MaxDownloadFileBytes, rmErr)
 			}
 			delete(newSet, f.Name)
 			oversized = append(oversized, fmt.Sprintf("%s (%d bytes)", f.Name, f.Size))
@@ -746,7 +746,7 @@ func (s *Session) finalizeDownloads(newFiles []DownloadFile) (DownloadBatch, err
 	for i := len(all) - 1; i >= 0 && (count > MaxDownloadFiles || total > MaxDownloadTotalBytes); i-- {
 		f := all[i]
 		if rmErr := os.Remove(f.Path); rmErr != nil && !os.IsNotExist(rmErr) {
-			return DownloadBatch{}, fmt.Errorf("evict old download %q: %v", f.Name, rmErr)
+			return DownloadBatch{}, fmt.Errorf("evict old download %q: %w", f.Name, rmErr)
 		}
 		delete(kept, f.Name)
 		count--

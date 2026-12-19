@@ -240,8 +240,9 @@ func (s *Server) handleBrowserFrame(w http.ResponseWriter, r *http.Request, id s
 	header.Set("Content-Type", "image/png")
 	header.Set("Cache-Control", "no-store")
 	header.Set("Content-Length", strconv.Itoa(len(png)))
+	header.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(png)
+	_, _ = w.Write(png) //nolint:gosec // PNG bytes with image/png + nosniff
 }
 
 // writeBrowserNoStore writes a JSON response that must never be cached by a

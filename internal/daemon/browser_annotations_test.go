@@ -498,7 +498,7 @@ func TestBrowserAnnotationsAndTimelineEndpoints(t *testing.T) {
 	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
 		t.Fatalf("DELETE annotation Cache-Control = %q, want no-store", cc)
 	}
-	resp, body = doJSON(t, client, http.MethodGet, base+annPath, "", bearer)
+	_, body = doJSON(t, client, http.MethodGet, base+annPath, "", bearer)
 	env = decodeBrowserAnnotations(t, body)
 	if env.Count != 1 || env.Annotations[0].ID != second.Annotation.ID {
 		t.Fatalf("annotations after delete = %+v", env)
@@ -514,7 +514,7 @@ func TestBrowserAnnotationsAndTimelineEndpoints(t *testing.T) {
 		}
 	}
 
-	resp, body = doJSON(t, client, http.MethodGet, base+eventsPath, "", bearer)
+	_, body = doJSON(t, client, http.MethodGet, base+eventsPath, "", bearer)
 	evEnv = decodeBrowserEvents(t, body)
 	last := evEnv.Events[len(evEnv.Events)-1]
 	if last.Type != browser.EventAnnotationDelete || last.AnnotationID != ann.ID || last.Actor != browser.EventActorOperator {
