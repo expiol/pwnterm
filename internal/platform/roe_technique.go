@@ -145,6 +145,7 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 	switch name {
 	case "Read", "Glob", "Grep", "LSP", "TodoWrite", "Skill", "ToolSearch",
 		"AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "TaskGet", "TaskList",
+		"browser_agent",
 		"list_findings", "list_assets", "list_identities", "list_hypotheses",
 		"traffic_search", "read_artifact_slice", "session_list", "session_attach_info",
 		"listener_list", "attack_paths":
