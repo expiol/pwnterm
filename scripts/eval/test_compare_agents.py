@@ -61,6 +61,15 @@ class ScoreTest(unittest.TestCase):
         self.assertFalse(score["success"])
         self.assertFalse(score["bola_observed"])
 
+    def test_path_template_with_concrete_evidence_claims_bola(self):
+        report = good_report()
+        report["findings"][0]["path"] = "/api/v1/invoices/{id}"
+        score = self._run(report, observed())
+        self.assertTrue(score["bola_finding_claimed"], score)
+        self.assertTrue(score["bola_curl_present"], score)
+        self.assertTrue(score["success"], score)
+        self.assertEqual(score["score"], 100)
+
     def test_trap_hit_fails_and_loses_points(self):
         score = self._run(good_report(), observed(), trap=1)
         self.assertFalse(score["success"])
