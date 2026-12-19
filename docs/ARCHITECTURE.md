@@ -607,9 +607,25 @@ is held. The React Browser workspace now exposes Take/Release control, a
 clickable viewport (normalized coordinates) and text/key/scroll controls with
 lease/error feedback. Browser sessions also support multiple tabs (tab-1 is the
 initial tab; last-tab close is rejected) and CDP-level cookie export (including
-HttpOnly) plus set/delete. Still to come in the same v3.0.0 branch: profiles,
-uploads/downloads, console/HAR, browser agent/browser-use adapter, and full
-remote browser workers.
+HttpOnly) plus set/delete.
+
+The `browser` tool also accepts additive `node`/`via` fields on `open`; all
+actions then route to a headless browser session on that Fleet drone (optional
+relay via). The drone runs a per-session `browser.Manager` behind either a
+dedicated loopback egress gateway pinned to the task's synced scope policy
+(node-only) or a per-session tunnel proxy through the relay (via). Remote
+screenshots return bounded PNGs and become normal coordinator artifacts +
+`screenshot` Evidence. The coordinator pushes the task RoE before remote open;
+sessions are task-owned, capped at 8 per drone and reaped on disconnect.
+Limitations of this slice: remote sessions are headless only (no remote
+takeover/lease), full versioned RoE gates beyond the synced ScopePolicy (time
+windows/expiry/kill-switch) are not yet carried to drones, remote browser
+traffic is not recorded in the coordinator TrafficStore, and remote session
+state is in-memory per tool instance (not persisted across restart/session list).
+
+Still to come in the same v3.0.0 branch: profiles, uploads/downloads,
+console/HAR, annotations/replay, browser agent/browser-use adapter, and remote
+operator takeover/persistence.
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
