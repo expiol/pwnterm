@@ -41,6 +41,10 @@ type ui struct {
 	color       bool
 	interactive bool
 	verbose     bool
+	// showUpdateHint enables the single inline update row in the session
+	// banner. It is set only for interactive terminal sessions, never for print
+	// mode, JSON, pipes or subcommands.
+	showUpdateHint bool
 }
 
 func (a *App) newUI(interactive bool) *ui {
@@ -351,6 +355,18 @@ func (u *ui) bannerWithDelay(app *App, rowDelay func()) {
 		styled := u.cyan(tokens) + u.gray(" / ") + window + u.gray(" tokens ") +
 			u.style(barColor, fmt.Sprintf("(%d%%)", percent)) + "  " + u.style(barColor, bar)
 		row("context", plain, styled)
+	}
+
+	// Codex-style update nudge: one subtle row computed from the local cache
+	// only, so the banner never blocks on a network check.
+	if u.showUpdateHint {
+		if hint, ok := app.startupUpdateHint(); ok {
+			tone := ansiGreen
+			if hint.Tone == "yellow" {
+				tone = ansiYellow
+			}
+			row("update", hint.Plain, u.style(tone, hint.Plain))
+		}
 	}
 
 	if app.task != nil {

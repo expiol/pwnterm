@@ -1,6 +1,7 @@
 // Package update checks GitHub Releases for a newer PwnTerm version.
 // The check is best-effort: results are cached on disk, network failures are
-// ignored by callers, and operators can disable it with PWNTERM_NO_UPDATE_CHECK.
+// ignored by callers, and operators can disable automatic checks with
+// PWNTERM_NO_UPDATE_CHECK or PWNTERM_UPDATE_CHECK=0.
 package update
 
 import (
@@ -21,7 +22,8 @@ const (
 	DefaultAPIURL = "https://api.github.com/repos/expiol/pwnterm/releases/latest"
 	// DefaultCacheTTL limits network checks to once per day.
 	DefaultCacheTTL = 24 * time.Hour
-	// DefaultTimeout bounds startup latency when no fresh cache exists.
+	// DefaultTimeout bounds a release API request when the caller does not set
+	// Options.Timeout. Startup never blocks on it; it reads the cache only.
 	DefaultTimeout = 1500 * time.Millisecond
 )
 
@@ -35,9 +37,12 @@ type Options struct {
 	Disabled       bool
 	CacheOnly      bool
 	// ForceRefresh bypasses a fresh cache and performs the release API request.
-	// Startup checks set this so every launch actually checks for a newer release.
+	// Explicit /update checks set this so the operator always gets a live answer.
 	ForceRefresh bool
-	Now          func() time.Time
+	// Client performs the release API request. Nil uses http.DefaultClient; the
+	// CLI passes an egress-proxy-aware client when an upstream proxy is pinned.
+	Client *http.Client
+	Now    func() time.Time
 }
 
 // Result reports the latest release and whether a newer version is available.
@@ -48,12 +53,23 @@ type Result struct {
 	Available      bool
 	FromCache      bool
 	CheckedAt      time.Time
+	// DismissedVersion is the release the operator skipped ("skip until next
+	// version"). It is carried from the cache and preserved across refreshes.
+	DismissedVersion string
+}
+
+// Dismissed reports whether the latest release is covered by the operator's
+// skip-until-next-version choice. A newer release automatically un-dismisses.
+func (r Result) Dismissed() bool {
+	return r.DismissedVersion != "" && r.LatestVersion != "" &&
+		CompareVersions(r.LatestVersion, r.DismissedVersion) <= 0
 }
 
 type cacheEntry struct {
-	LatestVersion string    `json:"latest_version"`
-	URL           string    `json:"url,omitempty"`
-	CheckedAt     time.Time `json:"checked_at"`
+	LatestVersion    string    `json:"latest_version"`
+	URL              string    `json:"url,omitempty"`
+	CheckedAt        time.Time `json:"checked_at"`
+	DismissedVersion string    `json:"dismissed_version,omitempty"`
 }
 
 type releaseResponse struct {
@@ -63,7 +79,8 @@ type releaseResponse struct {
 
 // Check returns whether a newer release is available. A fresh cache avoids the
 // network entirely; stale or missing caches are refreshed with a bounded
-// timeout. Callers may ignore errors to keep startup non-blocking in practice.
+// timeout. The CLI calls it explicitly for /update and from a silent background
+// goroutine for TTL refresh; the startup banner only reads PeekCached.
 func Check(ctx context.Context, opts Options) (Result, error) {
 	result := Result{CurrentVersion: NormalizeVersion(opts.CurrentVersion)}
 	if opts.Disabled {
@@ -77,12 +94,18 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	if ttl <= 0 {
 		ttl = DefaultCacheTTL
 	}
-	if entry, ok := readCache(opts.CacheFile); ok {
-		age := now.Sub(entry.CheckedAt)
+	cached, hasCache := readCache(opts.CacheFile)
+	dismissed := ""
+	if hasCache {
+		dismissed = NormalizeVersion(cached.DismissedVersion)
+	}
+	result.DismissedVersion = dismissed
+	if hasCache {
+		age := now.Sub(cached.CheckedAt)
 		if !opts.ForceRefresh && age >= 0 && age < ttl {
-			result.LatestVersion = NormalizeVersion(entry.LatestVersion)
-			result.URL = entry.URL
-			result.CheckedAt = entry.CheckedAt
+			result.LatestVersion = NormalizeVersion(cached.LatestVersion)
+			result.URL = cached.URL
+			result.CheckedAt = cached.CheckedAt
 			result.FromCache = true
 			result.Available = IsNewer(result.LatestVersion, result.CurrentVersion)
 			return result, nil
@@ -109,7 +132,11 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "pwnterm/"+result.CurrentVersion)
 
-	resp, err := http.DefaultClient.Do(req)
+	client := opts.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return result, err
 	}
@@ -134,9 +161,63 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	result.CheckedAt = now
 	result.Available = IsNewer(latest, result.CurrentVersion)
 	if opts.CacheFile != "" {
-		_ = writeCache(opts.CacheFile, cacheEntry{LatestVersion: latest, URL: result.URL, CheckedAt: now})
+		// Preserve the operator's dismissed_version across every refresh: it
+		// stays effective until a strictly newer release appears.
+		_ = writeCache(opts.CacheFile, cacheEntry{
+			LatestVersion:    latest,
+			URL:              result.URL,
+			CheckedAt:        now,
+			DismissedVersion: dismissed,
+		})
 	}
 	return result, nil
+}
+
+// PeekCached reads the local update cache without any network I/O. It is the
+// only update data source the startup banner uses, so rendering a session
+// never blocks on GitHub. Unlike Check it ignores the TTL: a stale cache is
+// still a truthful hint until the silent background refresh replaces it.
+func PeekCached(currentVersion, cacheFile string) (Result, bool) {
+	entry, ok := readCache(cacheFile)
+	if !ok {
+		return Result{}, false
+	}
+	result := Result{
+		CurrentVersion:   NormalizeVersion(currentVersion),
+		LatestVersion:    NormalizeVersion(entry.LatestVersion),
+		URL:              entry.URL,
+		FromCache:        true,
+		CheckedAt:        entry.CheckedAt,
+		DismissedVersion: NormalizeVersion(entry.DismissedVersion),
+	}
+	result.Available = IsNewer(result.LatestVersion, result.CurrentVersion)
+	return result, true
+}
+
+// DismissVersion records that the operator skipped version until a newer
+// release appears. The next startup hint is hidden while LatestVersion is not
+// newer than version; an explicit /update always bypasses the dismissal.
+func DismissVersion(cacheFile, version string) error {
+	version = NormalizeVersion(version)
+	if version == "" {
+		return fmt.Errorf("dismiss update: empty version")
+	}
+	entry, ok := readCache(cacheFile)
+	if !ok {
+		entry = cacheEntry{LatestVersion: version, CheckedAt: time.Now()}
+	}
+	entry.DismissedVersion = version
+	return writeCache(cacheFile, entry)
+}
+
+// IsValidSemver reports whether raw is a comparable release version. Local
+// development builds ("dev") are not, and must not be compared as "up to date".
+func IsValidSemver(raw string) bool {
+	value := NormalizeVersion(raw)
+	if value == "" {
+		return false
+	}
+	return parseVersion(value).valid
 }
 
 func readCache(path string) (cacheEntry, bool) {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/update"
 	"github.com/expiol/pwnterm/internal/utils"
 )
 
@@ -156,6 +158,15 @@ type App struct {
 	sessionTainted    bool
 	injectionDetected bool
 	taintSource       string
+
+	// v3.3 Codex-style update UX state. installedVersion records the release
+	// installed during this process (the running binary is still a.version);
+	// updating serializes in-session self-updates. updateCheckFn/updateApplyFn
+	// are test seams around internal/update.
+	installedVersion string
+	updating         atomic.Bool
+	updateCheckFn    func(ctx context.Context, opts update.Options) (update.Result, error)
+	updateApplyFn    func(ctx context.Context, opts update.ApplyOptions) (update.ApplyResult, error)
 }
 
 // NewApp constructs an uninitialized CLI app.

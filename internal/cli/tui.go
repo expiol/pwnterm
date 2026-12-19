@@ -149,7 +149,10 @@ func (a *App) runInteractiveTUI(initialPrompt string) error {
 	u.out = out
 	u.err = errOut
 	u.color = colorEnabled(os.Stdout)
+	u.showUpdateHint = true
 	u.bannerAnimated(a)
+	// Silent, non-blocking cache refresh (24h TTL) for the next launch.
+	a.startUpdateBackgroundRefresh()
 	s := &tuiSession{
 		app:         a,
 		u:           u,
@@ -747,6 +750,22 @@ func (s *tuiSession) executeLine(line string) bool {
 		}
 	}
 	if strings.HasPrefix(line, "/") {
+		// `/update` / `/upgrade` run a closed interactive flow (check → ask →
+		// apply/cancel) on the TUI loop; arguments stay with handleSlash so
+		// `/update check|force` receive the usage error instead of a menu.
+		if isBareUpdateSlash(line) {
+			if s.busy {
+				s.printAbove(func() {
+					fmt.Fprintln(s.out, s.u.yellow("An update cannot run while a turn is active — try again when it finishes."))
+				})
+				return false
+			}
+			s.runInteractiveUpdate()
+			if s.ed != nil {
+				s.ed.prompt = s.app.composerPrompt(s.ed.width)
+			}
+			return false
+		}
 		output, handled, exit := s.app.handleSlash(line)
 		if exit {
 			return true
@@ -1206,7 +1225,7 @@ func isBusySafeSlash(line string) bool {
 	}
 	cmd := fields[0]
 	switch cmd {
-	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy", "/jobs", "/bg", "/update", "/upgrade":
+	case "/help", "/?", "/h", "/status", "/stats", "/doctor", "/board", "/copy", "/jobs", "/bg":
 		return true
 	case "/open", "/remote", "/web", "/proxy":
 		return len(fields) >= 2

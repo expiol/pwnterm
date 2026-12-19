@@ -185,6 +185,12 @@ func (a *App) runInteractive(initialPrompt string) error {
 		return a.runInteractiveTUI(initialPrompt)
 	}
 	u := a.newUI(true)
+	u.showUpdateHint = updateHintSupported()
+	// Piped --repl and PWNTERM_NO_TUI runs with a non-TTY must stay completely
+	// offline; only a real interactive terminal starts the silent refresh.
+	if u.showUpdateHint {
+		a.startUpdateBackgroundRefresh()
+	}
 	u.bannerAnimated(a)
 	return a.runCookedInteractive(initialPrompt)
 }

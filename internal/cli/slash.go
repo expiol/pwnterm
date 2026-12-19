@@ -249,7 +249,7 @@ Slash commands:
   /status      active model, scope, tools, adapters, context and cache usage
   /stats       session statistics
   /doctor      environment diagnostics
-  /update      check or install the latest release (check|force; restart after updating)
+  /update      check for and install the latest release (asks first; restart after updating)
   /roe         inspect active Rules of Engagement, history, explain <host>, or stop
   /runs        list durable 2.0 agent runs and checkpoints
   /resume      recover and continue an interrupted run (e.g. /resume last)

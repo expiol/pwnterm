@@ -42,8 +42,8 @@ type ApplyOptions struct {
 	ReleaseBaseURL string       // release download base (defaults to GitHub)
 	TargetExecPath string       // binary to replace (defaults to os.Executable)
 	CacheFile      string       // update check cache file
-	Force          bool         // reinstall even when already current
-	Client         *http.Client // defaults to http.DefaultClient
+	Force          bool         // reinstall even when already current (tests/daemon only)
+	Client         *http.Client // defaults to http.DefaultClient; may tunnel through a pinned proxy
 	Progress       func(Progress)
 }
 
@@ -76,6 +76,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		APIURL:         opts.APIURL,
 		Timeout:        15 * time.Second,
 		CacheTTL:       time.Millisecond, // an explicit apply always checks fresh
+		Client:         client,
 	})
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("check latest release: %w", err)

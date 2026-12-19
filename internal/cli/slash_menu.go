@@ -55,7 +55,7 @@ var slashCommandDefs = []slashCommandDef{
 	{"stats", "show session statistics", false},
 	{"clear", "clear the screen", false},
 	{"doctor", "environment diagnostics", false},
-	{"update", "check or install the latest PwnTerm release", true},
+	{"update", "check for and install the latest PwnTerm release", false},
 	{"help", "show quick guide and shortcuts", false},
 	{"exit", "quit", false},
 }
@@ -163,9 +163,6 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 		items = append(items, slashMenuItem{Value: value, Label: value, Detail: detail, Insert: insert, Submit: submit})
 	}
 	switch cmd {
-	case "update", "upgrade":
-		add("check", "check for a newer release without installing", "/update check", true)
-		add("force", "reinstall the latest release even when up to date", "/update force", true)
 	case "provider", "providers":
 		for _, spec := range providerpkg.All() {
 			add(spec.ID, fmt.Sprintf("%s · %s · default %s", spec.Category, spec.Name, spec.DefaultModel), "/provider "+spec.ID, true)
