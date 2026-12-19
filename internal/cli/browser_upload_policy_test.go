@@ -145,3 +145,30 @@ func TestBrowserNonUploadActionsStayAutoAllowed(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserProfileDeleteRequiresConfirmation(t *testing.T) {
+	ctx := context.Background()
+	app := newPermissionTestApp(true)
+	input := rawJSON(t, map[string]any{"action": "profile_delete", "profile": "engagement-a"})
+	// Non-interactive default: delete needs a confirmation and is denied.
+	dec, err := app.canUseTool(ctx, "browser", input)
+	if err != nil || dec.Behavior != types.PermissionBehaviorDeny {
+		t.Fatalf("default print-mode profile_delete = %+v err=%v, want deny", dec, err)
+	}
+	for _, want := range []string{"browser profile deletion", "action=profile_delete", "engagement-a"} {
+		if !strings.Contains(dec.Message, want) {
+			t.Errorf("profile_delete denial missing %q: %q", want, dec.Message)
+		}
+	}
+	// Read-only profiles list stays auto-allowed.
+	dec, err = app.canUseTool(ctx, "browser", rawJSON(t, map[string]any{"action": "profiles"}))
+	if err != nil || dec.Behavior != types.PermissionBehaviorAllow {
+		t.Fatalf("profiles list = %+v err=%v, want allow", dec, err)
+	}
+	// Auto-approve preserves existing semantics.
+	app.config.AutoApprove = true
+	dec, err = app.canUseTool(ctx, "browser", input)
+	if err != nil || dec.Behavior != types.PermissionBehaviorAllow {
+		t.Fatalf("--yes profile_delete = %+v err=%v, want allow", dec, err)
+	}
+}

@@ -699,10 +699,11 @@ engagements unless that continuity is intended. `profiles` (read-only) and
 `profile_delete` (local admin) are local-only: an explicit `node`/`via` or a
 node-pinned worker gets an explicit unsupported error. RoE classifies `profiles`
 as non-target/none and `profile_delete` as local_admin/none; `open` with
-profile/headed is still classified by its URL. Like other browser actions,
-`profile_delete` is auto-allowed by the default `browser` permission policy;
-use an explicit ask/deny rule if local profile deletion should require operator
-confirmation.
+profile/headed is still classified by its URL. `profile_delete` reads local
+credential-bearing profile state and is destructive, so the default `browser`
+permission policy requires a one-off confirmation whose detail lists only the
+profile name (`--yes` / bypassPermissions keep their existing auto-approval
+semantics; explicit allow rules still take precedence).
 
 Remote support: `RemoteBrowserOpenRequest` gained `profile` and a pointer
 `headless` (nil = drone default headless; false = headed), and the drone echoes
