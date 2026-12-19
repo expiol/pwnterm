@@ -215,6 +215,14 @@ func (m *Manager) List() []*Session {
 	return out
 }
 
+// Get returns the live session with the given ID.
+func (m *Manager) Get(id string) (*Session, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[strings.TrimSpace(id)]
+	return s, ok
+}
+
 // CloseAll closes every session tracked by the manager.
 func (m *Manager) CloseAll() error {
 	m.mu.Lock()

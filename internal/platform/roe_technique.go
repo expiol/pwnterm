@@ -203,6 +203,39 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 			NoiseLevel: "low",
 		}
 
+	case "browser":
+		// One browser tool covers both observation and page interaction. Opening
+		// or navigating to a URL is treated like a recon request; clicking/typing
+		// or evaluating page JS can cause state changes and is classified as a
+		// controlled PoC. Only snapshot/screenshot/list/close are non-target.
+		var req struct {
+			Action string `json:"action"`
+			URL    string `json:"url"`
+		}
+		_ = json.Unmarshal(rawInput, &req)
+		action := strings.ToLower(strings.TrimSpace(req.Action))
+		switch action {
+		case "snapshot", "screenshot", "list", "close":
+			return ActionClassification{
+				Technique:  TechniqueNonTarget,
+				NoiseLevel: "none",
+			}
+		}
+		targets, ports := extractURLTarget(req.URL)
+		tech := TechniqueRecon
+		noise := "low"
+		if action == "click" || action == "type" || action == "evaluate" {
+			tech = TechniqueControlledPoC
+			noise = "medium"
+		}
+		return ActionClassification{
+			Technique:  tech,
+			ATTCKID:    ATTCKForTechnique(tech),
+			Targets:    targets,
+			Ports:      ports,
+			NoiseLevel: noise,
+		}
+
 	case "traffic_replay_matrix":
 		var req struct {
 			URL string `json:"url"`

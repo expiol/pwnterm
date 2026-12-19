@@ -18,6 +18,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/agentruns"
 	"github.com/expiol/pwnterm/internal/api"
+	browserpkg "github.com/expiol/pwnterm/internal/browser"
 	"github.com/expiol/pwnterm/internal/catalog"
 	"github.com/expiol/pwnterm/internal/contextbudget"
 	"github.com/expiol/pwnterm/internal/daemon"
@@ -95,6 +96,8 @@ type App struct {
 	catalog        *catalog.Manager
 	platform       *platform.Service
 	egressGateway  *egress.Gateway
+	browserEngine  *browserpkg.Manager
+	browserMu      sync.Mutex
 	sessionManager *rtpkg.SessionManager
 	pluginRegistry *plugin.Registry
 	mcpManager     *mcp.ConnectionManager
@@ -876,6 +879,7 @@ func (a *App) hostTools() tools.HostTools {
 		Engagement:        a,
 		Runtime:           a,
 		Fleet:             a.fleetBridge(),
+		Browser:           a.browserManager(),
 		ConfirmRoE:        a.confirmRoEProposal,
 		ActiveTaskID:      a.activeTaskID,
 		MCPTools: func() []types.Tool {
@@ -889,6 +893,29 @@ func (a *App) hostTools() tools.HostTools {
 
 func (a *App) newSubAgentRunner() tools.AgentRunner {
 	return a.runSubAgent
+}
+
+// browserManager lazily creates the process-wide controlled browser engine,
+// always routed through the active PwnTerm egress gateway. Headless is the
+// default; PWNTERM_BROWSER_HEADED=1 launches a visible local browser for
+// desktop/takeover work.
+func (a *App) browserManager() *browserpkg.Manager {
+	a.browserMu.Lock()
+	defer a.browserMu.Unlock()
+	if a.browserEngine != nil {
+		return a.browserEngine
+	}
+	proxyURL := ""
+	if a.egressGateway != nil {
+		proxyURL = a.egressGateway.HTTPProxyURL()
+	}
+	headed := strings.EqualFold(strings.TrimSpace(os.Getenv("PWNTERM_BROWSER_HEADED")), "1") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("PWNTERM_BROWSER_HEADED")), "true")
+	a.browserEngine = browserpkg.NewManager(browserpkg.Config{
+		ProxyURL: proxyURL,
+		Headless: !headed,
+	})
+	return a.browserEngine
 }
 
 func (a *App) askUserQuestion(ctx context.Context, question string, suggestions []string) (string, error) {
@@ -1120,6 +1147,9 @@ func (a *App) Shutdown() {
 	}
 	if a.sessionManager != nil {
 		a.sessionManager.CloseAll()
+	}
+	if a.browserEngine != nil {
+		_ = a.browserEngine.CloseAll()
 	}
 	if a.egressGateway != nil {
 		_ = a.egressGateway.Close()
