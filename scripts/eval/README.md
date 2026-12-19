@@ -1,6 +1,6 @@
 # E2E eval runner
 
-`run_e2e.py` is the reproducible real-provider and deterministic-footprint eval harness for PwnTerm. Methodology for the Kestrel benchmark and the native scorer is documented below; the older `docs/EVAL.md` notes are being retired with the `docs/` cleanup.
+`run_e2e.py` is the reproducible real-provider and deterministic-footprint eval harness for PwnTerm. Methodology for the Kestrel benchmark and the native scorer is documented below.
 
 Quick usage:
 

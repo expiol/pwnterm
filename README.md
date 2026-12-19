@@ -10,7 +10,6 @@
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-3a49a2?style=flat-square)](LICENSE)
 
-![PwnTerm interactive CLI demo](docs/assets/pwnterm-demo-dd9c50240276.gif)
 
 ## Install
 
@@ -36,7 +35,7 @@ Pick a model on first launch (DeepSeek, Claude, OpenAI, Gemini, local Ollama/vLL
 - **Multi-role auth comparison** — replay a request across admin, user, and unauthenticated sessions in one step to spot authorization bugs.
 - **Live shells & listeners** — keep persistent interactive shells, SSH/debugger sessions, and callback listeners alive while scanner output is automatically distilled into clean assets.
 - **Controlled browser workbench** — drive a real Chrome/Chromium session with accessibility snapshots, screenshots, tabs, cookies, uploads/downloads, JS dialogs and console/HAR; route local and Fleet browser traffic through the scope gateway and kill-switch; watch live, take over, annotate and step through the action timeline from the `/remote` Browser workspace.
-- **Optional real-browser bridge** — connect [opencode `browse`](https://github.com/anomalyco/browse) as an MCP server to drive your already-logged-in browser when you accept its boundary; see [docs/BROWSE-ADAPTER.md](docs/BROWSE-ADAPTER.md) (it bypasses the PwnTerm egress scope/kill-switch, so it is not a replacement for the controlled workbench).
+- **Optional real-browser bridge** — connect [opencode `browse`](https://github.com/anomalyco/browse) as an MCP server to drive your already-logged-in browser when you accept its boundary; it bypasses the PwnTerm egress scope/kill-switch, so it is not a replacement for the controlled workbench.
 - **Scope & proxy kill-switch** — block off-limits targets before connecting; if your pinned proxy drops, active connections close and direct traffic locks immediately.
 - **Real proof for every result** — findings carry captured requests, responses, and one-click reproduction commands, exportable as a self-contained evidence zip.
 - **Optional `/remote` workspace** — zero open ports by default; open `/remote` anytime to view the board, assets, and proofs, or coordinate multiple remote boxes and jumpboxes from one page.

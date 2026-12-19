@@ -61,7 +61,7 @@ make lint
 Notes:
 
 - `npm --prefix web-ui run build` runs `tsc -b` (typecheck) followed by `vite build`, so it covers both typechecking and bundling. `npm ci` requires network access; `web-ui/node_modules/` and `web-ui/dist/` are git-ignored.
-- `make eval` is the deterministic mock-provider suite (no API key needed). Real-provider E2E evaluation consumes API tokens and is described in [docs/EVAL.md](docs/EVAL.md); it reads keys through a temporary `PWNTERM_HOME` and must never print or persist them.
+- `make eval` is the deterministic mock-provider suite (no API key needed). Real-provider E2E evaluation consumes API tokens and is described in [scripts/eval/README.md](scripts/eval/README.md); it reads keys through a temporary `PWNTERM_HOME` and must never print or persist them.
 - CI runs gofmt, `go vet`, build, tests with coverage, race tests, and golangci-lint. Also run the `web-ui` build locally when you touch `web-ui/`.
 
 ## Branch and pull request flow
@@ -72,8 +72,7 @@ Notes:
 4. Update documentation when user-visible behavior, flags, commands, tools, config, or security boundaries change:
    - `README.md` and `README.zh-CN.md` (keep them in sync);
    - `CHANGELOG.md` for notable user-visible changes;
-   - `docs/ARCHITECTURE.md` for architecture/security-model changes;
-   - `docs/EVAL.md` for prompt/tool-surface/token-accounting changes;
+   - `CHANGELOG.md` and builtin tool references for architecture/security-model or prompt/tool-surface changes;
    - reference docs under `internal/tools/builtin/` when tool schemas or actions change.
 5. Open the PR against `main` (or the announced release branch) and fill in the PR template, including the checks you ran and any security impact.
 6. Make sure CI is green and address review comments. Maintainers merge once the change is reviewed and checks pass.

@@ -10,7 +10,6 @@
 [![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-3a49a2?style=flat-square)](LICENSE)
 
-![PwnTerm 终端演示](docs/assets/pwnterm-demo-dd9c50240276.gif)
 
 ## 安装
 
@@ -36,7 +35,7 @@ pwnterm
 - **多身份越权对比** — 一次请求自动在管理员、普通用户与未登录态之间重放对比，快速定位越权差异。
 - **持久终端与回调** — 原生保持交互式 Shell、SSH/调试会话和回调监听，常见扫描输出自动提炼进资产列表，不刷爆上下文。
 - **受控浏览器工作台** — 用真实 Chrome/Chromium 做无障碍快照、截图、多标签、Cookie、上传下载、JS 对话框与 console/HAR；本地与 Fleet 浏览器流量都走 scope 网关与 kill-switch；在 `/remote` 的 Browser 工作区实时观看、人工接管、批注并逐步回看动作时间线。
-- **可选的真实浏览器桥接** — 通过 MCP 连接 [opencode `browse`](https://github.com/anomalyco/browse)，在你接受其边界时驱动已登录的真实浏览器；见 [docs/BROWSE-ADAPTER.md](docs/BROWSE-ADAPTER.md)（它绕过 PwnTerm egress scope/kill-switch，不是受控工作台的替代品）。
+- **可选的真实浏览器桥接** — 通过 MCP 连接 [opencode `browse`](https://github.com/anomalyco/browse)，在你接受其边界时驱动已登录的真实浏览器；（它绕过 PwnTerm egress scope/kill-switch，不是受控工作台的替代品）。
 - **边界拦截与代理熔断** — 禁测目标在发包前直接拦住；挂上代理后一旦掉线立刻切断连接锁死直连，不漏真实 IP。
 - **结论自带真实证据** — 每条结果都附带完整请求响应与一键复现命令，可随时导出证据包复核交付。
 - **按需 `/remote` 多机工作台** — 默认零开放端口；需要时打开 `/remote`，一个网页就能查看看板、资产与证据，或同时调度本机、云服务器与内网跳板机。

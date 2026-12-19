@@ -29,7 +29,7 @@ npm --prefix web-ui run build
 ```
 
 Run TUI/PTY tests in a real terminal when possible; some headless sandboxes do
-not implement a usable PTY. Also update docs/skills when behavior or
+not implement a usable PTY. Also update builtin references when behavior or
 troubleshooting steps change.
 
 ## Tag and publish

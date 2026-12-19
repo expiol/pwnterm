@@ -23,7 +23,7 @@
 - [ ] No API keys, tokens, `~/.pwnterm` state, client data, or real target artifacts are included.
 - [ ] Fail-closed defaults (permission policy, scope/egress gateway, approval ownership, remote auth, Web bundle verification, secret masking, bounded background tasks) are preserved or strengthened; any change is documented and tested.
 - [ ] New tools, commands, config, or provider adapters remain scope- and approval-aware, bound their output, and use loopback/owned fixtures and synthetic data in tests.
-- [ ] Documentation updated where user-visible: `README.md` and `README.zh-CN.md`, `CHANGELOG.md`, `docs/`, and builtin tool references as needed.
+- [ ] Documentation updated where user-visible: `README.md` and `README.zh-CN.md`, `CHANGELOG.md`, and builtin tool references as needed.
 - [ ] This PR does not disclose a security vulnerability publicly (see `SECURITY.md`).
 
 ## Breaking changes and upgrade notes

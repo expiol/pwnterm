@@ -347,7 +347,7 @@ def _write_roe(base_url: str, roe_path: Path):
 
 
 def _read_usage_for_pwnterm(result):
-    # PWNTERM returns the same normalized field names as docs/eval JSON.
+    # PWNTERM returns the same normalized field names as the eval JSON.
     return {
         "input_tokens_total": result.get("prompt_tokens", result.get("input_tokens", 0)) or 0,
         "cache_read_input_tokens": result.get("cache_read_input_tokens", 0) or 0,

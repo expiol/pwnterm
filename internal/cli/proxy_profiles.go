@@ -743,7 +743,7 @@ func (a *App) proxyProfilesText() string {
 	}
 	statuses := a.proxyRouter.Statuses()
 	if len(statuses) == 0 {
-		b.WriteString("No proxy profiles configured. Add operator-defined entries under \"proxyProfiles\" in the 0600 ~/.pwnterm/config.json (see docs/ARCHITECTURE.md → Proxy Profiles) and restart pwnterm.\n")
+		b.WriteString("No proxy profiles configured. Add operator-defined entries under \"proxyProfiles\" in the 0600 ~/.pwnterm/config.json (see `/proxy profiles` and the built-in pwnterm-settings reference) and restart pwnterm.\n")
 	} else {
 		fmt.Fprintf(&b, "Proxy profiles (%d configured; secrets never shown):\n", len(statuses))
 		for _, st := range statuses {
