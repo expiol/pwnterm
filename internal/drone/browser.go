@@ -724,7 +724,7 @@ func (d *Drone) execBrowserAction(ctx context.Context, s *droneBrowserSession, s
 		outcome, err := sess.Dialog(accept, req.PromptText)
 		if err != nil {
 			if errors.Is(err, browser.ErrNoOpenDialog) {
-				return nil, fmt.Errorf("dialog: %v; no dialog is open on the active tab (dialogs are auto-dismissed by default; pass dialog_auto_dismiss=false on open to leave them pending, or call action=dialog before triggering a dialog to arm one-shot handling)", err)
+				return nil, fmt.Errorf("dialog: %w; no dialog is open on the active tab (dialogs are auto-dismissed by default; pass dialog_auto_dismiss=false on open to leave them pending, or call action=dialog before triggering a dialog to arm one-shot handling)", err)
 			}
 			return nil, fmt.Errorf("dialog: %w", err)
 		}

@@ -439,15 +439,15 @@ func TestRemoteBrowserWebWorkspaceE2E(t *testing.T) {
 	}
 	e.waitEval(sid, `document.getElementById('status').textContent`, "clicked")
 	e.waitEval(sid, `document.getElementById('out').textContent`, "none|enter:operator-name")
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if fmt.Sprint(e.eval(sid, `window.scrollY`)) != "0" {
+	var scrollY string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		scrollY = fmt.Sprint(e.eval(sid, `window.scrollY`))
+		if scrollY != "0" {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("operator scroll did not move the page: scrollY=%v", e.eval(sid, `window.scrollY`))
-		}
-		time.Sleep(50 * time.Millisecond)
+	}
+	if scrollY == "" || scrollY == "0" {
+		t.Fatalf("operator scroll did not move the page: scrollY=%v", e.eval(sid, `window.scrollY`))
 	}
 
 	// ---- lease expiry: an agent attempt does not refresh the lease ------------
@@ -590,7 +590,7 @@ func TestRemoteBrowserWebWorkspaceE2E(t *testing.T) {
 	}
 	e.toolCall(map[string]any{"action": "navigate", "session_id": sid, "url": e.pageSrv.URL + "/second"})
 	e.waitTitle(sid, "Remote Second Page")
-	resp, body = doJSON(t, e.client, http.MethodGet, e.base+"/api/v1/browser/sessions", "", e.auth())
+	_, body = doJSON(t, e.client, http.MethodGet, e.base+"/api/v1/browser/sessions", "", e.auth())
 	views = decodeBrowserSessions(t, body)
 	if len(views) != 1 || views[0].Title != "Remote Second Page" {
 		t.Fatalf("list after navigate = %+v", views)

@@ -117,7 +117,7 @@ func TestBrowserRemoteSessionWebListControlAnnotationsEvents(t *testing.T) {
 		taken.Control != "operator" || taken.ExpiresAt == "" {
 		t.Fatalf("remote take control payload = %q err=%v", body, err)
 	}
-	resp, body = doJSON(t, client, http.MethodGet, base+"/api/v1/browser/sessions", "", bearer)
+	_, body = doJSON(t, client, http.MethodGet, base+"/api/v1/browser/sessions", "", bearer)
 	views = decodeBrowserSessions(t, body)
 	if len(views) != 2 || views[0].Control != "operator" || views[0].ControlUntil == "" {
 		t.Fatalf("remote list after take = %+v", views)
@@ -233,12 +233,12 @@ func TestBrowserRemoteSessionWebListControlAnnotationsEvents(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("remote annotation DELETE = %d (%s), want 200", resp.StatusCode, body)
 	}
-	resp, body = doJSON(t, client, http.MethodGet, annPath, "", bearer)
+	_, body = doJSON(t, client, http.MethodGet, annPath, "", bearer)
 	env = decodeBrowserAnnotations(t, body)
 	if env.Count != 0 || len(env.Annotations) != 0 {
 		t.Fatalf("remote annotations after delete = %+v", env)
 	}
-	resp, body = doJSON(t, client, http.MethodGet, eventsPath, "", bearer)
+	_, body = doJSON(t, client, http.MethodGet, eventsPath, "", bearer)
 	if !strings.Contains(body, browser.EventAnnotationDelete) {
 		t.Fatalf("remote events missing annotation_delete: %s", body)
 	}
