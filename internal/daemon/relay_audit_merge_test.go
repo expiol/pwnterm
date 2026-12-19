@@ -14,6 +14,9 @@ import (
 )
 
 func TestRelayAuditFinalizesSameRecordWithBytes(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("timing-sensitive in-process relay audit E2E; covered by the normal Build & Test gate (known -race flake)")
+	}
 	srv, store, _, _ := newFleetServer(t)
 	task := createTaskWithRoE(t, store, []string{"*"})
 
@@ -68,6 +71,9 @@ func TestRelayAuditFinalizesSameRecordWithBytes(t *testing.T) {
 }
 
 func TestDialViaNodeAuditFinalizesSameRecordWithBytes(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("timing-sensitive in-process relay audit E2E; covered by the normal Build & Test gate (known -race flake)")
+	}
 	srv, store, _, _ := newFleetServer(t)
 	task := createTaskWithRoE(t, store, []string{"*"})
 	wireDroneNode(t, srv, "rt_direct_relay", "direct-relay", "relay")
