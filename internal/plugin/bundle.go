@@ -25,14 +25,18 @@ import (
 //	plugin/<rel>             the package tree (pwnterm-plugin.json + declared files)
 //
 // Every other entry is rejected (no undeclared files, traversal, symlinks or
-// directory entries). The bundle-provided key is trust-on-first-use: it is NOT
-// an official PwnTerm key (the signer fingerprint is always printed and the
-// lockfile records official=false). The package digest in bundle.json is
-// cross-checked against the extracted plugin tree; the manifest signature is
-// cross-checked against the manifest bytes; the package is then installed
-// through Store.Install with the same hash/file/compat/signature gates as any
-// other package (the bundle only supplies the --sha256/--signature/--pubkey
-// values the operator would otherwise pass by hand).
+// directory entries). The bundle-provided key is NOT automatically trusted: it
+// is never an official PwnTerm key (the signer fingerprint is always printed and
+// the lockfile records official=false). CheckBundleTrust accepts it at zero
+// friction only when it matches a local <home>/plugin-keys/*.pub (or a
+// compiled-in official key); executable kinds otherwise require an explicit
+// --pubkey pin, while content packs may proceed with the fingerprint reported.
+// The package digest in bundle.json is cross-checked against the extracted
+// plugin tree; the manifest signature is cross-checked against the manifest
+// bytes; the package is then installed through Store.Install with the same
+// hash/file/compat/signature gates as any other package (the bundle only
+// supplies the --sha256/--signature/--pubkey values the operator would otherwise
+// pass by hand).
 const (
 	// BundleFormat is the only accepted bundle format identifier.
 	BundleFormat = "pwnterm-plugin-bundle"
@@ -384,6 +388,13 @@ func OpenBundle(bundlePath string) (*Bundle, error) {
 			return nil, badEntry(name, "duplicate entry")
 		}
 		seen[name] = true
+		// Zip-bomb guard (same rule as ExtractZipToDir): entries that expand
+		// beyond 1 MiB must not exceed MaxZipCompression:1.
+		if f.UncompressedSize64 > 1<<20 && f.CompressedSize64 > 0 {
+			if ratio := f.UncompressedSize64 / f.CompressedSize64; ratio > MaxZipCompression {
+				return nil, badEntry(name, "suspicious compression ratio %d:1 (max %d:1)", ratio, MaxZipCompression)
+			}
+		}
 		key := strings.ToLower(name)
 		if prev, ok := seenFold[key]; ok && prev != name {
 			return nil, badEntry(name, "collides case-insensitively with %q", prev)
@@ -627,15 +638,26 @@ func readZipEntryLimited(f *zip.File, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// InstallBundle verifies a `.pwnterm-plugin` bundle end to end and installs it
-// through Store.Install (same SHA-256/manifest/file/compat/signature checks as
-// a loose package). The bundle supplies the pin, signature and trusted public
-// key; the lockfile records sourceType=bundle and the bundle signer fingerprint
-// (official=false — bundle keys are bundle-provided, trust-on-first-use).
-func (s *Store) InstallBundle(ctx context.Context, bundlePath string) (InstallResult, error) {
-	b, err := OpenBundle(bundlePath)
-	if err != nil {
-		return InstallResult{}, err
+// InstallBundle verifies a `.pwnterm-plugin` bundle end to end, enforces the
+// operator trust policy (see CheckBundleTrust: local-key match, optional
+// --pubkey/--sha256 pins, executable kinds reject unknown signers) and installs
+// it through Store.Install (same SHA-256/manifest/file/compat/signature checks
+// as a loose package). The lockfile records sourceType=bundle and the bundle
+// signer fingerprint (official=false — bundle keys are never official).
+//
+// Without opts the store home's local plugin-keys/*.pub are the trust roots;
+// executable bundles signed by a non-local key fail with a --pubkey hint.
+func (s *Store) InstallBundle(ctx context.Context, bundlePath string, opts ...BundleTrustOptions) (InstallResult, error) {
+	trustOpts := BundleTrustOptions{}
+	if len(opts) > 0 {
+		trustOpts = opts[0]
+	}
+	if strings.TrimSpace(trustOpts.Home) == "" {
+		trustOpts.Home = s.layout.Home
+	}
+	b, _, terr := OpenTrustedBundle(bundlePath, trustOpts)
+	if terr != nil {
+		return InstallResult{}, terr
 	}
 	defer b.Cleanup()
 	return s.Install(ctx, InstallOptions{

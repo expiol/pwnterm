@@ -323,7 +323,7 @@ func AvailableSurfaces(m *Manifest, taskRef string) []string {
 		if m.Report != nil {
 			tpl = m.Report.Template
 		}
-		return []string{fmt.Sprintf("report template %s — render with `pwnterm plugin render %s --task %s`", tpl, m.ID, ref)}
+		return []string{fmt.Sprintf("report template %s — operator runs `pwnterm plugin render %s --task %s`", tpl, m.ID, ref)}
 	case KindStdioMCP, KindHTTPMCP:
 		return []string{"MCP tools (read-only): " + strings.Join(m.AgentToolNames(), ", ")}
 	case KindC2Adapter:
@@ -339,6 +339,20 @@ func AvailableSurfaces(m *Manifest, taskRef string) []string {
 	}
 }
 
+// NextPromptLine formats a next-step suggestion for terminal output.
+// Operator actions (report rendering) are labelled "Next:"; agent prompt
+// suggestions are labelled "Next prompt:".
+func NextPromptLine(prompt string) string {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return ""
+	}
+	if strings.HasPrefix(prompt, "operator action:") {
+		return "Next: " + prompt
+	}
+	return "Next prompt: " + prompt
+}
+
 // NextPromptForManifest returns a short "ask the agent to ..." suggestion for
 // the plugin's primary capability. Embedded demos get a curated prompt.
 func NextPromptForManifest(m *Manifest, taskRef string) string {
@@ -352,7 +366,7 @@ func NextPromptForManifest(m *Manifest, taskRef string) string {
 	case KindPlaybook:
 		return fmt.Sprintf("ask the agent to load the skill `plugin:%s`", m.ID)
 	case KindReport:
-		return fmt.Sprintf("render the report with `pwnterm plugin render %s --task %s`", m.ID, firstNonEmpty(taskRef, "<task-ref>"))
+		return fmt.Sprintf("operator action: run `pwnterm plugin render %s --task %s` (report packs are rendered by the operator CLI, not by the agent)", m.ID, firstNonEmpty(taskRef, "<task-ref>"))
 	case KindStdioMCP, KindHTTPMCP:
 		names := m.AgentToolNames()
 		if len(names) > 0 {

@@ -222,6 +222,13 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	res = runCLI(t, home, nil, "plugin", "doctor", "c2-mock", "--task", taskRef)
 	uxMustOK(t, res, "plugin doctor c2-mock")
 	uxMustContain(t, res, "plugin doctor c2-mock", "Result: USABLE", "✓ task-authorization", "task PWN-1 may use it", "✓ c2-config")
+	// Without --task: READY because a workspace task authorizes it; never USABLE.
+	res = runCLI(t, home, nil, "plugin", "doctor", "c2-mock")
+	uxMustOK(t, res, "plugin doctor c2-mock (no --task, READY)")
+	uxMustContain(t, res, "plugin doctor c2-mock (no --task, READY)", "Result: READY", "task PWN-1 authorizes it")
+	if strings.Contains(res.stdout, "Result: USABLE") {
+		t.Fatalf("no-task doctor said USABLE:\n%s", res.stdout)
+	}
 	res = runCLI(t, home, nil, "plugin", "doctor", "mcp-cve-kb", "--task", taskRef)
 	if res.exitCode == 0 {
 		t.Fatalf("doctor for a missing demo should exit non-zero:\n%s", res.stdout)
@@ -379,9 +386,16 @@ func TestPluginUXDemoCLIEndToEnd(t *testing.T) {
 	res = runCLI(t, sentinelHome, nil, "plugin", "demo", "c2-mock")
 	uxMustOK(t, res, "plugin demo c2-mock (fresh home, no task)")
 	uxMustContain(t, res, "plugin demo c2-mock (fresh home, no task)", "not granted (no --task given)", "Next: pwnterm plugin use c2-mock --task <task-ref>")
+	// Fresh home with no tasks: zero tasks authorize the plugin => NOT READY
+	// and a non-zero exit (never an unconditional USABLE).
 	res = runCLI(t, sentinelHome, nil, "plugin", "doctor", "c2-mock")
-	uxMustOK(t, res, "plugin doctor c2-mock (no task)")
-	uxMustContain(t, res, "plugin doctor c2-mock (no task)", "Result: USABLE", "○ task-authorization: not checked")
+	if res.exitCode == 0 {
+		t.Fatalf("doctor without any authorizing task should exit non-zero:\n%s", res.stdout)
+	}
+	uxMustContain(t, res, "plugin doctor c2-mock (no task)", "Result: NOT READY", "✗ task-authorization", "pwnterm task create", "no task authorizes plugin c2-mock yet")
+	if strings.Contains(res.stdout, "Result: USABLE") {
+		t.Fatalf("no-task doctor said USABLE without any authorizing task:\n%s", res.stdout)
+	}
 }
 
 // TestPluginUXKeygenSignPackBundleCLIEndToEnd covers the operator signing
@@ -459,7 +473,7 @@ func TestPluginUXKeygenSignPackBundleCLIEndToEnd(t *testing.T) {
 	bundlePath := filepath.Join(work, "mcp-cve-kb.pwnterm-plugin")
 	res = runCLI(t, home, nil, "plugin", "pack", pkgDir, "--key", "uxkey", "--out", bundlePath)
 	uxMustOK(t, res, "plugin pack")
-	uxMustContain(t, res, "plugin pack", "Packed plugin mcp-cve-kb v1.0.0", "packageSha256:", "signer: ed25519 key=", "official=false", "trust-on-first-use")
+	uxMustContain(t, res, "plugin pack", "Packed plugin mcp-cve-kb v1.0.0", "packageSha256:", "signer: ed25519 key=", "official=false", "accepted at use/install when it matches a local plugin-keys/*.pub or an explicit --pubkey")
 	bundleInfo, err := os.Stat(bundlePath)
 	if err != nil || bundleInfo.Size() == 0 {
 		t.Fatalf("bundle not written: %v", err)
@@ -472,24 +486,70 @@ func TestPluginUXKeygenSignPackBundleCLIEndToEnd(t *testing.T) {
 	uxMustOK(t, res, "plugin pack --force")
 	res = runCLI(t, home, nil, "plugin", "hash", bundlePath)
 	uxMustOK(t, res, "plugin hash bundle")
-	bundleSHA := strings.TrimSpace(res.stdout)
+	hashOut := strings.TrimSpace(res.stdout)
+	const hashLabel = "packageSha256: "
+	if !strings.HasPrefix(hashOut, hashLabel) {
+		t.Fatalf("plugin hash bundle = %q, want explicit %q label (not a bare/ambiguous digest)", hashOut, hashLabel)
+	}
+	bundleSHA := strings.TrimSpace(strings.TrimPrefix(hashOut, hashLabel))
 	if len(bundleSHA) != 64 {
-		t.Fatalf("plugin hash bundle = %q, want 64-hex package sha256", bundleSHA)
+		t.Fatalf("plugin hash bundle = %q, want 64-hex package sha256 after label", hashOut)
 	}
 
-	// ---- use bundle on a fresh home + task ----
+	// Another operator key (for mismatched --pubkey pin tests).
+	res = runCLI(t, home, nil, "plugin", "keygen", "--name", "other")
+	uxMustOK(t, res, "plugin keygen --name other")
+	otherPubPath := filepath.Join(home, "plugin-keys", "other.pub")
+	res = runCLI(t, home, nil, "plugin", "keygen", "--name", "other", "--force")
+	uxMustOK(t, res, "plugin keygen --name other --force")
+
+	// ---- same-home zero-friction: signer matches a local <home>/plugin-keys/*.pub ----
+	res = runCLI(t, home, nil, "plugin", "use", bundlePath, "--task", taskRef, "--dry-run")
+	uxMustOK(t, res, "plugin use bundle local-key dry-run")
+	uxMustContain(t, res, "plugin use bundle local-key dry-run", "Dry run", "Bundle verified", "signer matches local operator key", "would allow plugin mcp-cve-kb for task", "mcp__mcp-cve-kb__lookup-cve")
+	res = runCLI(t, home, nil, "plugin", "use", bundlePath, "--task", taskRef)
+	uxMustOK(t, res, "plugin use bundle local-key")
+	uxMustContain(t, res, "plugin use bundle local-key", "Installed plugin mcp-cve-kb v1.0.0 (stdio-mcp) from bundle", "signer trust:", "signer matches local operator key", "AUTHORIZED", "What's now available")
+	res = runCLI(t, home, nil, "plugin", "verify", "mcp-cve-kb")
+	uxMustOK(t, res, "verify same-home local-key bundle install")
+	uxMustContain(t, res, "verify same-home local-key bundle install", "signatureOk=true")
+
+	// ---- use bundle on a fresh home + task (external signer needs --pubkey) ----
 	home2 := t.TempDir()
 	taskRef2 := newTask(t, home2, "Plugin UX bundle use", "example.test")
 	issueKey2 := uxIssueKey(t, home2, taskRef2)
-	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2, "--dry-run")
+	// Unknown external signer, executable kind, no --pubkey → rejected with the
+	// fingerprint and a --pubkey hint; nothing installed.
+	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2)
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not a local operator key") || !strings.Contains(res.stderr, "--pubkey") || !strings.Contains(res.stderr, "ed25519") && !strings.Contains(res.stderr, "signer key") {
+		t.Fatalf("unknown-signer executable bundle should be rejected with --pubkey hint: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home2, "plugin-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("rejected unknown-signer bundle use wrote plugin-lock.json: %v", err)
+	}
+	// Wrong --pubkey pin (different key) → rejected with both key ids.
+	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2, "--pubkey", otherPubPath)
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "does not match the bundle signer") {
+		t.Fatalf("mismatched --pubkey pin should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	// Wrong --sha256 pin → rejected.
+	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2, "--pubkey", pubPath, "--sha256", strings.Repeat("0", 64))
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "does not match the bundle package digest") {
+		t.Fatalf("wrong --sha256 bundle pin should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home2, "plugin-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("rejected bundle pins wrote plugin-lock.json: %v", err)
+	}
+
+	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2, "--pubkey", pubPath, "--dry-run")
 	uxMustOK(t, res, "plugin use bundle --dry-run")
-	uxMustContain(t, res, "plugin use bundle --dry-run", "Dry run", "Bundle verified", "signer: ed25519 key=", "would allow plugin mcp-cve-kb for task", "mcp__mcp-cve-kb__lookup-cve")
+	uxMustContain(t, res, "plugin use bundle --dry-run", "Dry run", "Bundle verified", "signer: ed25519 key=", "explicit --pubkey pin", "would allow plugin mcp-cve-kb for task", "mcp__mcp-cve-kb__lookup-cve")
 	if _, err := os.Stat(filepath.Join(home2, "plugin-lock.json")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run bundle use wrote plugin-lock.json: %v", err)
 	}
-	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2)
+	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2, "--pubkey", pubPath)
 	uxMustOK(t, res, "plugin use bundle")
-	uxMustContain(t, res, "plugin use bundle", "Installed plugin mcp-cve-kb v1.0.0 (stdio-mcp) from bundle", "bundle-provided key", "signer fingerprint:", "AUTHORIZED", "What's now available", "mcp__mcp-cve-kb__lookup-cve")
+	uxMustContain(t, res, "plugin use bundle", "Installed plugin mcp-cve-kb v1.0.0 (stdio-mcp) from bundle", "bundle-provided key", "signer fingerprint:", "explicit --pubkey pin", "AUTHORIZED", "What's now available", "mcp__mcp-cve-kb__lookup-cve")
 	lock := uxReadLock(t, home2)
 	bEntry := lock.Plugins["mcp-cve-kb"]
 	if bEntry.SourceType != "bundle" || bEntry.Source != bundlePath {
@@ -504,9 +564,13 @@ func TestPluginUXKeygenSignPackBundleCLIEndToEnd(t *testing.T) {
 	res = runCLI(t, home2, nil, "plugin", "verify", "mcp-cve-kb")
 	uxMustOK(t, res, "verify bundle-installed plugin")
 	uxMustContain(t, res, "verify bundle-installed plugin", "signatureOk=true")
-	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2)
+	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2, "--pubkey", pubPath)
 	uxMustOK(t, res, "plugin use bundle again")
 	uxMustContain(t, res, "plugin use bundle again", "matches the installed package", "no reinstall", "AUTHORIZED")
+	// Matching --sha256 pin (from `plugin hash <bundle>`) is accepted.
+	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--task", taskRef2, "--pubkey", pubPath, "--sha256", bundleSHA)
+	uxMustOK(t, res, "plugin use bundle matching --sha256 pin")
+	uxMustContain(t, res, "plugin use bundle matching --sha256 pin", "matches the installed package", "AUTHORIZED")
 	res = runCLI(t, home2, nil, "plugin", "doctor", "mcp-cve-kb", "--task", taskRef2)
 	uxMustOK(t, res, "doctor bundle-installed plugin")
 	uxMustContain(t, res, "doctor bundle-installed plugin", "Result: USABLE", "✓ task-authorization")
@@ -514,25 +578,32 @@ func TestPluginUXKeygenSignPackBundleCLIEndToEnd(t *testing.T) {
 	uxMustOK(t, res, "inspect bundle-installed plugin")
 	uxMustContain(t, res, "inspect bundle-installed plugin", "task auth: AUTHORIZED", "official=false", "tools:")
 
-	// Bundle flags are refused (self-verifying), not silently ignored.
-	res = runCLI(t, home2, nil, "plugin", "use", bundlePath, "--sha256", strings.Repeat("0", 64))
-	if res.exitCode == 0 || !strings.Contains(res.stderr, "self-verifying") && !strings.Contains(res.stderr, "no --sha256") {
-		t.Fatalf("bundle use with --sha256 should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
-	}
-
 	// ---- plugin install <bundle> on another fresh home ----
 	home3 := t.TempDir()
+	// Unknown external signer via `plugin install` is rejected too.
 	res = runCLI(t, home3, nil, "plugin", "install", bundlePath)
-	uxMustOK(t, res, "plugin install bundle")
-	uxMustContain(t, res, "plugin install bundle", "Installed plugin mcp-cve-kb v1.0.0 (stdio-mcp) from bundle", "bundle-provided key", "never official", "signer fingerprint:", "state:          disabled")
-	res = runCLI(t, home3, nil, "plugin", "install", bundlePath, "--sha256", strings.Repeat("a", 64))
-	if res.exitCode == 0 || !strings.Contains(res.stderr, "self-verifying") {
-		t.Fatalf("install bundle with --sha256 should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "not a local operator key") || !strings.Contains(res.stderr, "--pubkey") {
+		t.Fatalf("install unknown-signer executable bundle should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
 	}
-	res = runCLI(t, home3, nil, "plugin", "install", bundlePath)
+	if _, err := os.Stat(filepath.Join(home3, "plugin-lock.json")); !os.IsNotExist(err) {
+		t.Fatalf("rejected unknown-signer bundle install wrote plugin-lock.json: %v", err)
+	}
+	res = runCLI(t, home3, nil, "plugin", "install", bundlePath, "--pubkey", pubPath)
+	uxMustOK(t, res, "plugin install bundle")
+	uxMustContain(t, res, "plugin install bundle", "Installed plugin mcp-cve-kb v1.0.0 (stdio-mcp) from bundle", "bundle-provided key", "never official", "signer fingerprint:", "explicit --pubkey pin", "state:          disabled")
+	res = runCLI(t, home3, nil, "plugin", "install", bundlePath, "--pubkey", pubPath, "--sha256", strings.Repeat("a", 64))
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "does not match the bundle package digest") {
+		t.Fatalf("install bundle with wrong --sha256 should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	res = runCLI(t, home3, nil, "plugin", "install", bundlePath, "--pubkey", pubPath)
 	if res.exitCode == 0 || !strings.Contains(res.stderr, "already installed") {
 		t.Fatalf("second install bundle should fail: exit=%d stderr=%s", res.exitCode, res.stderr)
 	}
+	// Matching pins on a fresh home → install works.
+	homePinned := t.TempDir()
+	res = runCLI(t, homePinned, nil, "plugin", "install", bundlePath, "--pubkey", pubPath, "--sha256", bundleSHA)
+	uxMustOK(t, res, "plugin install bundle with matching pins")
+	uxMustContain(t, res, "plugin install bundle with matching pins", "Installed plugin mcp-cve-kb", "explicit --pubkey pin")
 	if lock3 := uxReadLock(t, home3); !lock3.Plugins["mcp-cve-kb"].Enabled {
 		res = runCLI(t, home3, nil, "plugin", "use", "mcp-cve-kb")
 		uxMustOK(t, res, "plugin use installed-bundle id")
@@ -579,6 +650,32 @@ func TestPluginUXKeygenSignPackBundleCLIEndToEnd(t *testing.T) {
 			t.Fatalf("tampered bundle (%s) left a lockfile: %v", tc.name, err)
 		}
 	}
+
+	// ---- content pack + unknown external signer: allowed, fingerprint printed ----
+	contentDir := filepath.Join(work, "report-ux")
+	if err := plugin.ExtractDemo("report-executive-brief", contentDir); err != nil {
+		t.Fatal(err)
+	}
+	contentRes, cerr := plugin.PackBundle(plugin.PackOptions{Source: contentDir, KeyRef: "uxkey", Home: home})
+	if cerr != nil {
+		t.Fatalf("PackBundle content: %v", cerr)
+	}
+	contentHome := t.TempDir()
+	contentTask := newTask(t, contentHome, "Plugin UX content bundle", "example.test")
+	res = runCLI(t, contentHome, nil, "plugin", "use", contentRes.BundlePath, "--task", contentTask, "--dry-run")
+	uxMustOK(t, res, "plugin use content bundle unknown signer dry-run")
+	uxMustContain(t, res, "plugin use content bundle unknown signer dry-run", "Bundle verified", "ed25519 key="+contentRes.SignerKeyID, "unknown signer", "content pack", "would allow plugin report-executive-brief for task")
+	// A mismatched --pubkey pin is still rejected for a content pack.
+	res = runCLI(t, contentHome, nil, "plugin", "use", contentRes.BundlePath, "--task", contentTask, "--pubkey", otherPubPath)
+	if res.exitCode == 0 || !strings.Contains(res.stderr, "does not match the bundle signer") {
+		t.Fatalf("content bundle with mismatched --pubkey should be rejected: exit=%d stderr=%s", res.exitCode, res.stderr)
+	}
+	res = runCLI(t, contentHome, nil, "plugin", "use", contentRes.BundlePath, "--task", contentTask)
+	uxMustOK(t, res, "plugin use content bundle unknown signer")
+	uxMustContain(t, res, "plugin use content bundle unknown signer", "Installed plugin report-executive-brief", "signer fingerprint:", "unknown signer", "content pack", "AUTHORIZED")
+	res = runCLI(t, contentHome, nil, "plugin", "verify", "report-executive-brief")
+	uxMustOK(t, res, "verify content bundle install")
+	uxMustContain(t, res, "verify content bundle install", "signatureOk=true")
 
 	// ---- loose dir/zip still require --sha256 and signature flags ----
 	home4 := t.TempDir()

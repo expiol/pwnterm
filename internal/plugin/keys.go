@@ -179,6 +179,20 @@ func ResolveSigningKeyPath(home, ref string) (string, error) {
 	return p, nil
 }
 
+// LoadTrustedKeyFile reads and parses an operator --pubkey file (minisign
+// public key or raw/hex/base64 32-byte Ed25519 public key).
+func LoadTrustedKeyFile(path string) (TrustedKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return TrustedKey{}, fmt.Errorf("read public key %s: %w", path, err)
+	}
+	key, err := ParseTrustedKey(data)
+	if err != nil {
+		return TrustedKey{}, fmt.Errorf("parse public key %s: %w", path, err)
+	}
+	return key, nil
+}
+
 // SignOptions configures SignSource.
 type SignOptions struct {
 	// Source is a plugin package directory or a package .zip (NOT a bundle).
@@ -232,6 +246,15 @@ func SignSource(opts SignOptions) (SignResult, error) {
 
 	manifestBytes, manifest, err := readAndValidateStagedManifest(staged)
 	if err != nil {
+		return res, err
+	}
+	// Sign only a structurally valid package: reject symlinks/undeclared files,
+	// missing or hash-mismatched declared files and invalid content-pack rules
+	// before the manifest bytes are signed.
+	if err := verifyStagedFiles(staged, manifest); err != nil {
+		return res, err
+	}
+	if err := ValidatePackageContent(staged, &manifest); err != nil {
 		return res, err
 	}
 	keyPath, err := ResolveSigningKeyPath(home, opts.KeyRef)

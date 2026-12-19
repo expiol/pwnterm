@@ -94,7 +94,7 @@ no sandbox backend is usable they fail closed and are never run unsandboxed.`,
 
 var pluginInstallCmd = &cobra.Command{
 	Use:   "install <dir|zip|https-url|.pwnterm-plugin>",
-	Short: "Install an immutable plugin package (SHA-256 mandatory; bundles are self-verifying)",
+	Short: "Install an immutable plugin package (SHA-256 mandatory; bundles carry their own digest/signature)",
 	Long: `Install from a local package directory, a local .zip file, a direct .zip URL
 (https, or loopback http), or a single-file .pwnterm-plugin bundle. SHA-256 is
 mandatory for dir/zip/URL:
@@ -102,9 +102,14 @@ mandatory for dir/zip/URL:
   - directory: deterministic directory digest (` + "`pwnterm plugin hash <dir>`" + `).
 
 A .pwnterm-plugin bundle (created by ` + "`pwnterm plugin pack`" + `) carries its own
-package sha256, detached signature and public key: pass the bundle path alone
-(no --sha256/--signature/--pubkey). The bundle-provided key is trust-on-first-use
-and is never official; the signer fingerprint is printed.
+package sha256, detached signature and public key, so no flags are required when
+its signer matches a local <home>/plugin-keys/*.pub key (or for content packs).
+Executable bundles signed by any other key require --pubkey <file>; content
+packs with an unknown signer are allowed with the fingerprint printed. Optional
+pins: --pubkey <file> (must equal the bundle signer) and --sha256 <hex> (must
+equal the embedded package digest from ` + "`pwnterm plugin hash <bundle>`" + `).
+--signature is rejected for bundles (they carry their own); the signer is
+official=false and the fingerprint is always printed.
 
 The plugin is verified (manifest schema, file hashes, signature when required,
 compat range) and installed disabled under <home>/plugins/packages/<id>/<version>/.
@@ -114,28 +119,41 @@ For one-step install+enable+task-allow use ` + "`pwnterm plugin use`" + ` or
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		store := plugin.NewStore("")
-		// Single-file .pwnterm-plugin bundle: self-verifying (carries its own
-		// package sha256, detached signature and public key). The low-level
-		// --sha256/--signature/--pubkey flags are refused for bundles rather
-		// than silently ignored.
+		// Single-file .pwnterm-plugin bundle: carries its own package digest,
+		// detached signature and public key (bundle trust is checked
+		// separately: local plugin-keys/*.pub, optional --pubkey pin; unknown
+		// executable signers are rejected). Flags are validated, never silently
+		// ignored.
 		if plugin.IsBundlePath(args[0]) || strings.HasSuffix(strings.ToLower(args[0]), plugin.BundleExtension) {
-			if strings.TrimSpace(pluginSHA256) != "" || strings.TrimSpace(pluginSignature) != "" || strings.TrimSpace(pluginPubKey) != "" {
-				return fmt.Errorf("a .pwnterm-plugin bundle is self-verifying (it carries its own sha256, signature and public key): do not pass --sha256/--signature/--pubkey; run `pwnterm plugin install <bundle>`")
+			if strings.TrimSpace(pluginSignature) != "" {
+				return fmt.Errorf("a .pwnterm-plugin bundle carries its own detached signature: do not pass --signature (use --pubkey to pin the signer and/or --sha256 to pin the package digest)")
 			}
-			res, err := store.InstallBundle(context.Background(), args[0])
+			trustOpts, terr := pluginBundleTrustOptions(store, pluginPubKey, pluginSHA256)
+			if terr != nil {
+				return terr
+			}
+			// Open + trust first: a wrong --sha256/--pubkey pin or an unknown
+			// executable signer fails before any install state is written.
+			b, trust, oerr := plugin.OpenTrustedBundle(args[0], trustOpts)
+			if oerr != nil {
+				return oerr
+			}
+			b.Cleanup()
+			res, err := store.InstallBundle(context.Background(), args[0], trustOpts)
 			if err != nil {
 				return err
 			}
-			_ = store.AppendAudit("install", res.Entry, map[string]any{"sourceType": "bundle", "signerKeyId": res.Entry.SignerKeyID, "signerSource": "bundle-provided"})
+			_ = store.AppendAudit("install", res.Entry, map[string]any{"sourceType": "bundle", "signerKeyId": res.Entry.SignerKeyID, "signerSource": "bundle-provided", "signerTrust": trust.Reason})
 			fmt.Printf("Installed plugin %s v%s (%s) from bundle %s\n", res.Entry.ID, res.Entry.Version, res.Entry.Kind, args[0])
 			fmt.Printf("  manifestSha256: %s\n  packageSha256:  %s\n", res.Entry.ManifestSHA256, res.Entry.ArchiveSHA256)
 			fmt.Printf("  signature:      %s", res.Entry.SignatureStatus)
 			if res.Entry.SignatureAlgorithm != "" {
-				fmt.Printf(" (%s, key=%s, official=%v; bundle-provided key — trust-on-first-use, never official)", res.Entry.SignatureAlgorithm, res.Entry.SignerKeyID, res.Entry.SignatureOfficial)
+				fmt.Printf(" (%s, key=%s, official=%v; bundle-provided key — never official)", res.Entry.SignatureAlgorithm, res.Entry.SignerKeyID, res.Entry.SignatureOfficial)
 			}
 			fmt.Println()
 			fmt.Printf("  signer fingerprint: %s\n", res.Entry.SignerKeyID)
-			fmt.Printf("  source:         bundle (self-verifying: package sha256 + manifest signature checked)\n")
+			fmt.Printf("  signer trust:   %s\n", trust.Reason)
+			fmt.Printf("  source:         bundle (package sha256 + manifest signature verified; signer trust policy applied)\n")
 			fmt.Printf("  state:          disabled (default)\n  package:        %s\n", res.PackagePath)
 			fmt.Printf("Next: pwnterm plugin use %s --task <task-ref>  (verify + enable + task allow in one step)\n", res.Entry.ID)
 			return nil
@@ -403,12 +421,15 @@ var pluginRemoveCmd = &cobra.Command{
 }
 
 var pluginHashCmd = &cobra.Command{
-	Use:   "hash <dir|zip>",
-	Short: "Print the SHA-256 pin for a plugin directory or zip archive",
+	Use:   "hash <dir|zip|.pwnterm-plugin>",
+	Short: "Print the SHA-256 pin for a plugin directory/zip, or a bundle's package digest",
 	Long: `Print the mandatory --sha256 pin.
   - .zip file: sha256 of the archive bytes;
   - directory: deterministic package digest (pwnterm-plugin-dir-v1) over every
-    regular file, including pwnterm-plugin.json.`,
+    regular file, including pwnterm-plugin.json;
+  - .pwnterm-plugin bundle: prints "packageSha256: <hex>", the embedded package
+    digest. Bundles need no pin; this value is the optional --sha256 pin for
+    ` + "`plugin use/install <bundle>`" + `.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		p := args[0]
@@ -418,16 +439,16 @@ var pluginHashCmd = &cobra.Command{
 		}
 		var digest string
 		if plugin.IsBundlePath(p) {
-			// Bundles are self-verifying and need no --sha256 pin; print the
-			// embedded package digest for reference (this is what bundle.json
-			// records and what `plugin inspect`/the lockfile show).
+			// A bundle needs no --sha256 pin; print its embedded package digest
+			// with an explicit label. This is the optional pin value accepted by
+			// `plugin use/install <bundle> --sha256 <hex>`.
 			b, berr := plugin.OpenBundle(p)
 			if berr != nil {
 				return berr
 			}
 			digest = b.PackageSHA256
 			b.Cleanup()
-			fmt.Println(digest)
+			fmt.Printf("packageSha256: %s\n", digest)
 			return nil
 		}
 		if info.IsDir() {

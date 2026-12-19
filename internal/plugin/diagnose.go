@@ -2,9 +2,12 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/platform"
@@ -256,29 +259,42 @@ type DoctorOptions struct {
 
 // DoctorReport is the machine-readable `plugin doctor [--json]` result.
 type DoctorReport struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name,omitempty"`
-	Version      string  `json:"version,omitempty"`
-	Kind         Kind    `json:"kind,omitempty"`
-	IsDemo       bool    `json:"isDemo,omitempty"`
-	Installed    bool    `json:"installed"`
-	Enabled      bool    `json:"enabled"`
-	Usable       bool    `json:"usable"`
-	TaskRef      string  `json:"taskRef,omitempty"`
-	TaskID       string  `json:"taskId,omitempty"`
-	TaskIssueKey string  `json:"taskIssueKey,omitempty"`
-	Checks       []Check `json:"checks"`
-	NextCommand  string  `json:"nextCommand,omitempty"`
-	Summary      string  `json:"summary"`
+	ID        string `json:"id"`
+	Name      string `json:"name,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Kind      Kind   `json:"kind,omitempty"`
+	IsDemo    bool   `json:"isDemo,omitempty"`
+	Installed bool   `json:"installed"`
+	Enabled   bool   `json:"enabled"`
+	// Usable is true only when every check passes for the requested context:
+	// with --task, the task is authorized; without --task, at least one task
+	// authorizes the plugin (so `plugin doctor <id>` never reports USABLE for
+	// a plugin no task can use).
+	Usable bool `json:"usable"`
+	// Ready is true only when Usable is true. Without --task it additionally
+	// requires at least one authorizing task (AuthorizedTasks non-empty).
+	Ready           bool     `json:"ready"`
+	AuthorizedTasks []string `json:"authorizedTasks,omitempty"`
+	TaskRef         string   `json:"taskRef,omitempty"`
+	TaskID          string   `json:"taskId,omitempty"`
+	TaskIssueKey    string   `json:"taskIssueKey,omitempty"`
+	Checks          []Check  `json:"checks"`
+	NextCommand     string   `json:"nextCommand,omitempty"`
+	Summary         string   `json:"summary"`
 }
 
 // Doctor diagnoses why a plugin is or is not usable for a task and returns the
-// exact next command. Usable is true only when every non-skipped check passes:
-// installed, verified, enabled, task-side allow + plugin-side restriction (when
-// --task is given), verified executable signature, usable OS sandbox for binary
+// exact next command. Usable is true only when every check passes: installed,
+// verified, enabled, task-side allow + plugin-side restriction when --task is
+// given, verified executable signature, usable OS sandbox for binary
 // entrypoints, and (for the shipped C2 providers) the required environment and
-// network configuration. When --task is omitted the task-authorization check is
-// reported as skipped (not checked), never as a pass.
+// network configuration.
+//
+// Without --task the report is READY only when at least one task in the
+// workspace actually authorizes the plugin (enabled + task.allowedPlugins +
+// plugin-side restriction). A plugin that zero tasks authorize is NOT READY
+// (Usable=false) with a `plugin use <id> --task <task-ref>` / task-create next
+// step — never an unconditional USABLE.
 func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 	rep := DoctorReport{ID: NormalizePluginID(opts.ID), TaskRef: strings.TrimSpace(opts.TaskRef)}
 	if err := ValidateID(rep.ID); err != nil {
@@ -398,9 +414,25 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 		add("task-restriction", false, false, fmt.Sprintf("plugin-side allowedTasks %v does NOT permit task %s", entry.AllowedTasks, firstNonEmpty(task.IssueKey, task.ID)), fmt.Sprintf("pwnterm plugin task restrict %s --clear (or `pwnterm plugin task restrict %s %s`)", entry.ID, entry.ID, rep.TaskRef))
 	}
 
-	// --- task authorization (task.allowedPlugins) ---
+	// --- task authorization (task.allowedPlugins / plugin-side restriction) ---
 	if rep.TaskRef == "" {
-		addSkip("task-authorization", "not checked (no --task given; pass --task <task-ref> to check task.allowedPlugins and plugin-side allowedTasks)", fmt.Sprintf("pwnterm plugin doctor %s --task <task-ref>", entry.ID))
+		// Without --task, do not claim USABLE blindly: enumerate the tasks
+		// that actually authorize this plugin. Zero authorizing tasks => NOT
+		// READY with explicit `plugin use ... --task <ref>` guidance.
+		refs, totalTasks, aerr := authorizingTaskRefs(ctx, opts.Platform, entry)
+		switch {
+		case aerr != nil:
+			add("task-authorization", false, false, fmt.Sprintf("no task authorizes plugin %s yet — authorizing tasks could not be enumerated: %v", entry.ID, aerr), "pwnterm task create --goal ... (then pass --task <task-ref> or run `pwnterm plugin use "+entry.ID+" --task <task-ref>`)")
+		case len(refs) == 0:
+			next := fmt.Sprintf("pwnterm plugin use %s --task <task-ref>", entry.ID)
+			if totalTasks == 0 {
+				next = fmt.Sprintf("pwnterm task create --goal ... && pwnterm plugin use %s --task <task-ref>", entry.ID)
+			}
+			add("task-authorization", false, false, fmt.Sprintf("no task authorizes plugin %s yet (0 of %d task(s) list it in allowedPlugins and pass the plugin-side restriction); pass --task <task-ref> to check one specific task", entry.ID, totalTasks), next)
+		default:
+			rep.AuthorizedTasks = refs
+			add("task-authorization", true, false, fmt.Sprintf("%d task(s) authorize plugin %s: %s (no specific --task given; pass --task <task-ref> to check one)", len(refs), entry.ID, strings.Join(refs, ", ")), "")
+		}
 	} else if taskLookupErr != nil {
 		add("task-authorization", false, false, fmt.Sprintf("task %q not found: %v", rep.TaskRef, taskLookupErr), "pwnterm task list (or `pwnterm task create --goal ...`)")
 	} else {
@@ -520,33 +552,68 @@ func Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
 			}
 		}
 	}
+	rep.Ready = rep.Usable
+	if rep.TaskRef == "" && rep.Usable && len(rep.AuthorizedTasks) > 0 {
+		rep.NextCommand = fmt.Sprintf("pwnterm plugin doctor %s --task %s", entry.ID, rep.AuthorizedTasks[0])
+	}
 	if rep.NextCommand == "" && rep.TaskRef == "" {
 		rep.NextCommand = fmt.Sprintf("pwnterm plugin use %s --task <task-ref>", entry.ID)
 	}
 	if rep.NextCommand == "" && rep.Usable && rep.TaskRef != "" && manifest != nil && manifest.Kind == KindReport {
 		rep.NextCommand = fmt.Sprintf("pwnterm plugin render %s --task %s", manifest.ID, rep.TaskRef)
 	}
+	failed := 0
+	onlyTaskAuthFailed := true
+	for _, c := range rep.Checks {
+		if !c.OK {
+			failed++
+			if c.Name != "task-authorization" {
+				onlyTaskAuthFailed = false
+			}
+		}
+	}
 	if rep.Usable {
 		if rep.TaskRef != "" {
 			rep.Summary = fmt.Sprintf("task %s may use it", firstNonEmpty(rep.TaskIssueKey, rep.TaskID))
+		} else if len(rep.AuthorizedTasks) == 1 {
+			rep.Summary = fmt.Sprintf("task %s authorizes it", rep.AuthorizedTasks[0])
 		} else {
-			rep.Summary = "task authorization not checked (pass --task <task-ref>)"
+			rep.Summary = fmt.Sprintf("%d tasks authorize it: %s", len(rep.AuthorizedTasks), strings.Join(rep.AuthorizedTasks, ", "))
 		}
+	} else if rep.TaskRef == "" && rep.Installed && failed > 0 && onlyTaskAuthFailed {
+		rep.Summary = "no task authorizes this plugin yet"
 	} else {
-		failed := 0
-		for _, c := range rep.Checks {
-			if !c.OK {
-				failed++
-			}
-		}
 		rep.Summary = fmt.Sprintf("%d check(s) failed", failed)
 	}
 	return rep, nil
 }
 
+// authorizingTaskRefs lists the tasks that currently authorize entry (enabled
+// + task.allowedPlugins + plugin-side allowedTasks restriction). It also
+// returns the total number of tasks in the workspace so callers can suggest
+// `task create` vs `plugin use --task`.
+func authorizingTaskRefs(ctx context.Context, ps *platform.Store, entry LockEntry) (refs []string, total int, err error) {
+	if ps == nil {
+		return nil, 0, fmt.Errorf("no workspace database")
+	}
+	tasks, lerr := ps.ListTasks(ctx, platform.TaskFilter{Limit: 500})
+	if lerr != nil {
+		return nil, 0, lerr
+	}
+	for _, t := range tasks {
+		if entry.AuthorizedForTask(t.ID, t.IssueKey, t.AllowedPlugins) == nil {
+			refs = append(refs, firstNonEmpty(t.IssueKey, t.ID))
+		}
+	}
+	sort.Strings(refs)
+	return refs, len(tasks), nil
+}
+
 // addC2Checks adds c2-config / c2-endpoint / c2-network checks for the shipped
 // C2 providers. Only the checks that are required for the provider to work
-// count as failures; optional env vars are reported in the detail.
+// count as failures; optional env vars are reported in the detail. Secret
+// values (API keys, tokens, config paths/inline JSON, raw URLs) are never
+// echoed — env values remain in the operator's environment.
 func addC2Checks(rep *DoctorReport, m *Manifest, env func(string) string, add func(name string, ok, skipped bool, detail, next string)) {
 	if m.C2 == nil {
 		return
@@ -557,17 +624,23 @@ func addC2Checks(rep *DoctorReport, m *Manifest, env func(string) string, add fu
 		network = m.Permissions.Network
 	}
 	ref := firstNonEmpty(rep.TaskRef, "<task-ref>")
-	if len(network) > 0 {
-		add("c2-network", true, false, fmt.Sprintf("manifest permissions.network allowlist: %v (declared; not a live connectivity test)", network), "")
+	// Exactly one c2-network line per provider (no duplicates for mock).
+	networkCheck := func(provider string, required bool, defaultEntry string) {
+		switch {
+		case len(network) > 0:
+			add("c2-network", true, false, fmt.Sprintf("manifest permissions.network allowlist: %v (declared; not a live connectivity test)", network), "")
+		case provider == "mock":
+			add("c2-network", true, false, "no network required (provider mock)", "")
+		case required:
+			add("c2-network", false, false, fmt.Sprintf("provider %s requires at least one permissions.network allowlist entry", provider), fmt.Sprintf("use a manifest that declares permissions.network (e.g. %s) and retry", defaultEntry))
+		}
 	}
 	switch c2.Provider {
 	case "mock":
+		networkCheck("mock", false, "")
 		add("c2-config", true, false, "no external configuration required (provider mock: deterministic in-memory)", "")
-		add("c2-network", true, false, "no network required (provider mock)", "")
 	case "caldera":
-		if len(network) == 0 {
-			add("c2-network", false, false, "provider caldera requires at least one permissions.network allowlist entry", "use a manifest that declares permissions.network (e.g. 127.0.0.1:8888) and retry")
-		}
+		networkCheck("caldera", true, "127.0.0.1:8888")
 		keySet := strings.TrimSpace(env("CALDERA_API_KEY")) != ""
 		if keySet {
 			add("c2-config", true, false, "CALDERA_API_KEY is set (value not shown)", "")
@@ -577,32 +650,41 @@ func addC2Checks(rep *DoctorReport, m *Manifest, env func(string) string, add fu
 		urlDetail, urlOK, urlNext := c2EndpointCheck("CALDERA_URL", env("CALDERA_URL"), network, "caldera")
 		add("c2-endpoint", urlOK, false, urlDetail, urlNext)
 	case "sliver":
-		if len(network) == 0 {
-			add("c2-network", false, false, "provider sliver requires at least one permissions.network allowlist entry", "use a manifest that declares permissions.network (e.g. 127.0.0.1:8080) and retry")
-		}
+		networkCheck("sliver", true, "127.0.0.1:8080")
 		cfg := strings.TrimSpace(env("SLIVER_CONFIG"))
-		if cfg == "" {
+		switch {
+		case cfg == "":
 			add("c2-config", false, false, "SLIVER_CONFIG is not set (path to the Sliver operator .cfg JSON)", fmt.Sprintf("export SLIVER_CONFIG=/path/to/sliver.cfg; then retry `pwnterm plugin doctor %s --task %s`", m.ID, ref))
-		} else {
-			info, serr := os.Stat(cfg)
-			if serr != nil {
-				add("c2-config", false, false, fmt.Sprintf("SLIVER_CONFIG=%s is not readable: %v", cfg, serr), "point SLIVER_CONFIG at a readable Sliver operator .cfg JSON file")
-			} else if info.IsDir() {
-				add("c2-config", false, false, fmt.Sprintf("SLIVER_CONFIG=%s is a directory, not the operator .cfg file", cfg), "point SLIVER_CONFIG at the Sliver operator .cfg JSON file")
-			} else {
-				add("c2-config", true, false, fmt.Sprintf("SLIVER_CONFIG is set and readable (%s); SLIVER_BRIDGE_TOKEN is %s", cfg, setOrUnset(strings.TrimSpace(env("SLIVER_BRIDGE_TOKEN")))), "")
+		default:
+			// Read + validate the file content (not just stat): a chmod-000 or
+			// corrupt config must fail. Never echo the env value or its content
+			// — it may be an inline config containing token/private-key secrets.
+			raw, rerr := os.ReadFile(cfg)
+			var verr error
+			if rerr == nil {
+				verr = validateSliverOperatorConfigLocal(raw)
+			}
+			switch {
+			case rerr != nil:
+				add("c2-config", false, false, "SLIVER_CONFIG is set but is not a readable operator .cfg file (value not shown; inline JSON is not accepted here)", "export SLIVER_CONFIG=/path/to/a/readable/sliver-operator.cfg JSON file; then retry `pwnterm plugin doctor "+m.ID+" --task "+ref+"`")
+			case verr != nil:
+				add("c2-config", false, false, "SLIVER_CONFIG is not a valid Sliver operator config: "+verr.Error()+" (value and file content not shown)", "point SLIVER_CONFIG at a valid Sliver operator .cfg JSON (lhost, lport, PEM certificates/private key); then retry `pwnterm plugin doctor "+m.ID+" --task "+ref+"`")
+			default:
+				add("c2-config", true, false, "SLIVER_CONFIG is a valid Sliver operator config (JSON + PEM fields validated; value not shown); SLIVER_BRIDGE_TOKEN is "+setOrUnset(strings.TrimSpace(env("SLIVER_BRIDGE_TOKEN"))), "")
 			}
 		}
 		urlDetail, urlOK, urlNext := c2EndpointCheck("SLIVER_BRIDGE_URL", env("SLIVER_BRIDGE_URL"), network, "sliver")
 		add("c2-endpoint", urlOK, false, urlDetail, urlNext)
 	default:
+		networkCheck(c2.Provider, false, "")
 		add("c2-config", true, true, fmt.Sprintf("provider %q has no built-in readiness checks", c2.Provider), "")
 	}
 }
 
-// c2EndpointCheck validates an optional endpoint override env var: unset means
-// the adapter derives the endpoint from the single network allowlist entry;
-// set means its host:port must be allowlisted.
+// c2EndpointCheck validates an optional endpoint override env var the same way
+// the adapters do at runtime: http(s) only, https required for non-loopback,
+// no embedded credentials/fragment, host:port allowed by permissions.network.
+// It never echoes the raw env value (it may contain credentials or secrets).
 func c2EndpointCheck(envName, raw string, network []string, provider string) (detail string, ok bool, next string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -614,14 +696,71 @@ func c2EndpointCheck(envName, raw string, network []string, provider string) (de
 		}
 		return fmt.Sprintf("%s is not set and permissions.network has %d entries; cannot choose a default endpoint", envName, len(network)), false, fmt.Sprintf("set %s to one of the allowlisted endpoints %v", envName, network)
 	}
-	hostPort, err := HostPortFromURL(raw)
-	if err != nil {
-		return fmt.Sprintf("%s=%s is not a valid http(s) URL: %v", envName, raw, err), false, fmt.Sprintf("set %s to an http(s) URL whose host:port is in permissions.network %v", envName, network)
+	u, perr := url.Parse(raw)
+	if perr != nil || u.Hostname() == "" {
+		return fmt.Sprintf("%s is not a valid http(s) URL (value not shown)", envName), false, fmt.Sprintf("set %s to an https URL (loopback http allowed) whose host:port is in permissions.network %v", envName, network)
+	}
+	if u.User != nil {
+		return fmt.Sprintf("%s must not embed credentials (value not shown); pass the credential via an env: secret declared in permissions.secrets", envName), false, fmt.Sprintf("remove the embedded credentials from %s", envName)
+	}
+	if u.Fragment != "" {
+		return fmt.Sprintf("%s must not contain a URL fragment (value not shown)", envName), false, fmt.Sprintf("remove the URL fragment from %s", envName)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if host == "0.0.0.0" || host == "::" || isMetadataHost(host) {
+		return fmt.Sprintf("%s points at a blocked unspecified/metadata host (value not shown)", envName), false, fmt.Sprintf("set %s to an allowlisted non-metadata endpoint %v", envName, network)
+	}
+	switch scheme {
+	case "https":
+	case "http":
+		if !isLoopbackHost(host) {
+			return fmt.Sprintf("%s uses plain http for a non-loopback endpoint; https is required (plain http is allowed only for loopback; value not shown)", envName), false, fmt.Sprintf("set %s to an https:// URL (or a loopback http:// endpoint) allowlisted in permissions.network %v", envName, network)
+		}
+	default:
+		return fmt.Sprintf("%s must be an http(s) URL (value not shown)", envName), false, fmt.Sprintf("set %s to an https URL (loopback http allowed)", envName)
+	}
+	hostPort, herr := HostPortFromURL(raw)
+	if herr != nil {
+		return fmt.Sprintf("%s is not a valid http(s) URL (value not shown)", envName), false, fmt.Sprintf("set %s to an https URL (loopback http allowed) whose host:port is in permissions.network %v", envName, network)
 	}
 	if !networkAllows(network, hostPort) {
 		return fmt.Sprintf("%s host %s is not in permissions.network %v", envName, hostPort, network), false, fmt.Sprintf("set %s to an allowlisted endpoint %v (or edit permissions.network and reinstall)", envName, network)
 	}
-	return fmt.Sprintf("%s is set to an allowlisted endpoint (%s)", envName, hostPort), true, ""
+	return fmt.Sprintf("%s is set to an allowlisted %s endpoint (%s)", envName, scheme, hostPort), true, ""
+}
+
+// validateSliverOperatorConfigLocal mirrors the c2-sliver adapter's structural
+// operator-config validation (JSON + lhost/lport + PEM certificate/key
+// material). It is kept local to avoid a plugin -> c2ref import cycle in
+// tests; errors never contain field values or file content.
+func validateSliverOperatorConfigLocal(raw []byte) error {
+	const maxConfigBytes = 256 * 1024
+	if len(raw) > maxConfigBytes {
+		return fmt.Errorf("operator config exceeds %d bytes", maxConfigBytes)
+	}
+	var cfg struct {
+		LHost         string `json:"lhost"`
+		LPort         int    `json:"lport"`
+		CACertificate string `json:"ca_certificate"`
+		PrivateKey    string `json:"private_key"`
+		Certificate   string `json:"certificate"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return fmt.Errorf("operator config is not valid JSON")
+	}
+	if strings.TrimSpace(cfg.LHost) == "" {
+		return fmt.Errorf("operator config missing lhost")
+	}
+	if cfg.LPort < 1 || cfg.LPort > 65535 {
+		return fmt.Errorf("operator config lport must be 1-65535")
+	}
+	if !strings.Contains(cfg.CACertificate, "BEGIN CERTIFICATE") ||
+		!strings.Contains(cfg.Certificate, "BEGIN CERTIFICATE") ||
+		!strings.Contains(cfg.PrivateKey, "PRIVATE KEY") {
+		return fmt.Errorf("operator config is missing PEM certificate/key material")
+	}
+	return nil
 }
 
 func setOrUnset(v string) string {
@@ -669,7 +808,15 @@ func FormatDoctor(rep DoctorReport) string {
 			}
 		}
 	}
-	if rep.Usable {
+	if rep.TaskRef == "" {
+		// No specific task requested: report readiness (at least one task must
+		// authorize the plugin) instead of an unconditional USABLE.
+		if rep.Ready {
+			b.WriteString("Result: READY — " + rep.Summary + "\n")
+		} else {
+			b.WriteString("Result: NOT READY — " + rep.Summary + "\n")
+		}
+	} else if rep.Usable {
 		b.WriteString("Result: USABLE — " + rep.Summary + "\n")
 	} else {
 		b.WriteString("Result: NOT USABLE — " + rep.Summary + "\n")

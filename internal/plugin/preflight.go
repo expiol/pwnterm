@@ -62,7 +62,7 @@ func PreflightLocalSource(source, expectedSHA256 string, signature []byte, trust
 		return nil, fmt.Errorf("plugin source %s: %w", abs, serr)
 	}
 	if IsBundlePath(abs) {
-		return nil, fmt.Errorf("%s is a .pwnterm-plugin bundle: bundles are self-verifying and carry their own signature/pubkey/hash; use `pwnterm plugin use %s` without --sha256", abs, abs)
+		return nil, fmt.Errorf("%s is a .pwnterm-plugin bundle: bundles are verified from their own bundle.json/signature/pubkey; use `pwnterm plugin use %s` (optional --sha256 pins the embedded package digest, --pubkey pins the signer)", abs, abs)
 	}
 	var (
 		staged     string

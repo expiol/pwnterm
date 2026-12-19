@@ -321,10 +321,11 @@ func pluginUsage() string {
 usage:
   /plugin [list]                              installed plugins + authorization for the active task
   /plugin examples [demo]                     embedded demo catalog (with state for the active task)
-  /plugin demo <id>                           install + enable + allow the active task (embedded catalog)
-  /plugin use <id>                            verify + enable + allow the active task (installed plugin)
-  /plugin inspect <id>                        concise summary: permissions/tools/signature/task auth
-  /plugin doctor <id>                         diagnose why a plugin is not usable + exact next command
+  /plugin demo <id> [--task <ref>] [--dry-run]  install + enable + allow the task (default: active task)
+  /plugin use <id|.pwnterm-plugin> [--task <ref>] [--dry-run] [--pubkey <file>] [--sha256 <hex>]
+                                              verify + enable + allow the task (installs a bundle if needed)
+  /plugin inspect <id> [--task <ref>]         concise summary: permissions/tools/signature/task auth
+  /plugin doctor <id> [--task <ref>]          diagnose why a plugin is not usable + exact next command
   /plugin show <id>                           full manifest/lock/verification detail
   /plugin verify <id>                         re-hash manifest/files/archive/signature
   /plugin install <dir|zip|url|.pwnterm-plugin> [--sha256 <hex>] [--signature <file>] [--pubkey <file>]
@@ -334,8 +335,11 @@ usage:
   /plugin task deny  <plugin-id> <task-ref> [<task-ref>...]
   /plugin task restrict <plugin-id> <task-ref,...|none|clear>
   /plugin render <id> --task <task-ref> [--out <file>]
+Arguments/flags are validated: unknown flags and extra args are rejected (never silently ignored).
+--task <ref> overrides the active task; --dry-run prints the plan without changing anything.
+Bundles: signer must match <home>/plugin-keys/*.pub or be pinned with --pubkey (unknown executable signers are rejected; content packs print the fingerprint); optional --sha256 pins the embedded package digest.
 All mutations are operator-only; the model cannot install, enable or grant plugins, and --yes cannot widen allowed_plugins.
-No task bound yet? /task use <task-ref> then /plugin demo <id> (or /plugin use <id>).`
+No task bound yet? /task use <task-ref> then /plugin demo <id> (or /plugin use <id> / --task <task-ref>).`
 }
 
 func (a *App) pluginCommand(args []string) string {
@@ -350,27 +354,30 @@ func (a *App) pluginCommand(args []string) string {
 	case "list", "ls", "status":
 		return a.pluginListText("")
 	case "examples", "example", "demos", "catalog":
+		if len(args) > 1 {
+			return "usage: /plugin examples  (no arguments; run `/plugin demo <id>` for the one-step install)"
+		}
 		return a.pluginExamplesText()
 	case "demo":
-		if len(args) < 2 {
+		if len(args) == 1 {
 			return a.pluginExamplesText()
 		}
-		return a.pluginDemoSlash(args[1])
+		return a.pluginDemoSlash(args[1:])
 	case "use":
 		if len(args) < 2 {
-			return "usage: /plugin use <id>  (verify + enable + allow the active task; run /plugin examples for demos)"
+			return "usage: " + pluginUseUsage
 		}
-		return a.pluginUseSlash(args[1])
+		return a.pluginUseSlash(args[1:])
 	case "inspect":
 		if len(args) < 2 {
-			return "usage: /plugin inspect <id>"
+			return "usage: " + pluginInspectUsage
 		}
-		return a.pluginInspectSlash(args[1])
+		return a.pluginInspectSlash(args[1:])
 	case "doctor", "diagnose":
 		if len(args) < 2 {
-			return "usage: /plugin doctor <id>  (checks installed/verify/enabled/task/signature/sandbox/c2 requirements)"
+			return "usage: " + pluginDoctorUsage
 		}
-		return a.pluginDoctorSlash(args[1])
+		return a.pluginDoctorSlash(args[1:])
 	case "show":
 		if len(args) < 2 {
 			return "usage: /plugin show <id>"
@@ -655,16 +662,25 @@ func (a *App) pluginInstallSlash(args []string) string {
 	if len(pos) != 1 {
 		return "usage: /plugin install <dir|zip|url|.pwnterm-plugin> [--sha256 <hex>] [--signature <file>] [--pubkey <file>]"
 	}
-	if plugin.IsBundlePath(pos[0]) {
-		if strings.TrimSpace(flags["--sha256"]) != "" || strings.TrimSpace(flags["--signature"]) != "" || strings.TrimSpace(flags["--pubkey"]) != "" {
-			return "✗ a .pwnterm-plugin bundle is self-verifying (it carries its own sha256, signature and public key): do not pass --sha256/--signature/--pubkey"
+	if plugin.IsBundlePath(pos[0]) || strings.HasSuffix(strings.ToLower(pos[0]), plugin.BundleExtension) {
+		if strings.TrimSpace(flags["--signature"]) != "" {
+			return "✗ a .pwnterm-plugin bundle carries its own detached signature: do not pass --signature (use --pubkey to pin the signer and/or --sha256 to pin the package digest)"
 		}
-		res, berr := a.pluginStore.InstallBundle(context.Background(), pos[0])
+		trustOpts, terr := a.tuiBundleTrustOptions(flags["--pubkey"], flags["--sha256"])
+		if terr != nil {
+			return "✗ " + terr.Error()
+		}
+		b, trust, oerr := plugin.OpenTrustedBundle(pos[0], trustOpts)
+		if oerr != nil {
+			return "✗ " + oerr.Error()
+		}
+		b.Cleanup()
+		res, berr := a.pluginStore.InstallBundle(context.Background(), pos[0], trustOpts)
 		if berr != nil {
 			return "✗ " + berr.Error()
 		}
-		_ = a.pluginStore.AppendAudit("install", res.Entry, map[string]any{"sourceType": "bundle", "signerKeyId": res.Entry.SignerKeyID})
-		return fmt.Sprintf("✓ installed %s v%s (%s, signature=%s, signer=%s official=false) from bundle; disabled by default. Next: /plugin use %s (verify + enable + allow the active task in one step)", res.Entry.ID, res.Entry.Version, res.Entry.Kind, res.Entry.SignatureStatus, res.Entry.SignerKeyID, res.Entry.ID)
+		_ = a.pluginStore.AppendAudit("install", res.Entry, map[string]any{"sourceType": "bundle", "signerKeyId": res.Entry.SignerKeyID, "signerTrust": trust.Reason})
+		return fmt.Sprintf("✓ installed %s v%s (%s, signature=%s, signer=%s official=false) from bundle; disabled by default.\n  signer trust: %s\nNext: /plugin use %s --task <task-ref> (verify + enable + allow the task in one step)", res.Entry.ID, res.Entry.Version, res.Entry.Kind, res.Entry.SignatureStatus, res.Entry.SignerKeyID, trust.Reason, res.Entry.ID)
 	}
 	opts := plugin.InstallOptions{Source: pos[0], SHA256: flags["--sha256"]}
 	if sigPath := strings.TrimSpace(flags["--signature"]); sigPath != "" {

@@ -105,9 +105,15 @@ var pluginUseCmd = &cobra.Command{
       as ` + "`plugin install`" + `; then install -> enable -> task allow
 
   pwnterm plugin use ./c2-mock.pwnterm-plugin --task PWN-1
-      bundle: verifies the bundle-provided signature/public key/hash, prints the
-      signer fingerprint (official=false, trust-on-first-use), then installs ->
-      enables -> task allow
+      bundle: verifies bundle.json, the detached signature and the package
+      digest with the bundle-provided key, then installs -> enables -> task allow.
+      The signer is not silently trusted: it is accepted at zero friction only
+      when it matches a local <home>/plugin-keys/*.pub key (e.g. pack with your
+      own key); executable bundles by any other signer require --pubkey <file>.
+      Content packs with an unknown signer are allowed with the fingerprint
+      printed. Optional pins: --pubkey <file> (must equal the bundle signer) and
+      --sha256 <hex> (must equal the package digest shown by 'plugin hash
+      <bundle>'). --signature is rejected for bundles (they carry their own).
 
 --dry-run validates everything and prints the plan without changing any state.
 The task reference is validated before any mutation. No --yes flag exists.`,
@@ -190,9 +196,12 @@ var pluginPackCmd = &cobra.Command{
   bundle.json, pwnterm-plugin.sig, pwnterm-plugin.pub, plugin/... (package tree)
 
 The signature is verified with the bundle-provided public key at use/install
-time; the bundle is NOT an official trust root (signer fingerprint is printed,
-official=false, trust-on-first-use). The bundle carries its own package SHA-256,
-signature and public key, so ` + "`pwnterm plugin use <bundle>`" + ` needs no flags.
+time; the signer is never an official trust root (official=false, fingerprint
+printed). It is auto-trusted at zero friction only when it matches a local
+<home>/plugin-keys/*.pub key (e.g. you packed with your own key); executable
+bundles signed by an external key require --pubkey <file>, while content packs
+with an unknown signer are allowed and print the fingerprint. The bundle also
+carries its package SHA-256 (optional --sha256 pin, see 'plugin hash <bundle>').
 
   --out <file>   output path; default <source>.pwnterm-plugin ("*.zip" suffix
                  replaced), written next to the package, never inside it
@@ -214,7 +223,7 @@ names and undeclared bundle entries are rejected on open/install.`,
 		}
 		fmt.Printf("✓ Packed plugin %s v%s into %s (%d bytes, %d files)\n", res.ID, res.Version, res.BundlePath, res.SizeBytes, res.Files)
 		fmt.Printf("  packageSha256:  %s\n  manifestSha256: %s\n", res.PackageSHA256, res.ManifestSHA256)
-		fmt.Printf("  signer: ed25519 key=%s (bundle-provided key; official=false — trust-on-first-use)\n", res.SignerKeyID)
+		fmt.Printf("  signer: ed25519 key=%s (bundle-provided key; official=false — accepted at use/install when it matches a local plugin-keys/*.pub or an explicit --pubkey)\n", res.SignerKeyID)
 		fmt.Printf("Next: pwnterm plugin use %s --task <task-ref>   (verify + install + enable + task allow)\n", res.BundlePath)
 		return nil
 	},
@@ -258,14 +267,21 @@ var pluginDoctorCmd = &cobra.Command{
 	Long: `Check, step by step, whether a plugin is usable (for the given task):
 
   installed (suggests the embedded demo when one exists), verify ok, enabled,
-  task restriction, task allow (when --task is given; otherwise reported as
-  not checked), executable signature, sandbox backend for binary entrypoints,
-  C2 provider requirements (required env vars, endpoint allowlist, network) and
-  content-pack kind.
+  task restriction, task authorization, executable signature, sandbox backend
+  for binary entrypoints, C2 provider requirements (required env vars,
+  endpoint allowlist https/loopback policy, Sliver config JSON+PEM validation,
+  network) and content-pack kind.
+
+With --task the reference is validated and the report is USABLE / NOT USABLE
+for that task. Without --task the report is READY / NOT READY: READY requires
+at least one workspace task that actually authorizes the plugin (enabled +
+task.allowedPlugins + plugin-side restriction); zero authorizing tasks is NOT
+READY with 'plugin use <id> --task <task-ref>' guidance. Env values and config
+file contents are never echoed (CALDERA_URL / SLIVER_CONFIG / tokens stay
+secret).
 
 Prints ✓ / ✗ / ○ lines with the exact next command for every failed check.
-With --task the task reference is validated too. Exits non-zero when the
-plugin is NOT usable for the requested context; --json emits the report.`,
+Exits non-zero when not usable/ready; --json emits the machine-readable report.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var ps *platform.Store
@@ -277,6 +293,14 @@ plugin is NOT usable for the requested context; --json emits the report.`,
 				return err
 			}
 			defer closeFn()
+		} else if _, statErr := os.Stat(storage.Current().PlatformFile); statErr == nil {
+			// No --task: readiness is evaluated against the tasks in the
+			// workspace, so open the platform DB when it exists. A missing DB
+			// is fine (zero tasks can authorize => NOT READY).
+			if opened, closeFn, oerr := openPluginPlatform(); oerr == nil {
+				ps = opened
+				defer closeFn()
+			}
 		}
 		rep, err := plugin.Doctor(context.Background(), plugin.DoctorOptions{
 			Store:    plugin.NewStore(""),
@@ -449,7 +473,9 @@ func printDemoResult(res plugin.DemoResult) {
 		}
 		printSurfaces("What would be available:", res.Surfaces)
 		if res.NextPrompt != "" {
-			fmt.Printf("Next prompt: %s\n", res.NextPrompt)
+			if line := plugin.NextPromptLine(res.NextPrompt); line != "" {
+				fmt.Println(line)
+			}
 		}
 		if res.NextCommand != "" {
 			fmt.Printf("Next: %s\n", res.NextCommand)
@@ -503,7 +529,9 @@ func printDemoResult(res plugin.DemoResult) {
 	}
 	printSurfaces("What's now available:", res.Surfaces)
 	if res.NextPrompt != "" {
-		fmt.Printf("Next prompt: %s\n", res.NextPrompt)
+		if line := plugin.NextPromptLine(res.NextPrompt); line != "" {
+			fmt.Println(line)
+		}
 	}
 	if res.NextCommand != "" {
 		fmt.Printf("Next: %s\n", res.NextCommand)
@@ -579,6 +607,21 @@ func taskSuffix(taskRef string) string {
 	return " --task " + taskRef
 }
 
+// pluginBundleTrustOptions builds the operator trust options for a bundle from
+// the --pubkey / --sha256 flags (both optional). --signature is rejected for
+// bundles elsewhere (a bundle carries its own detached signature).
+func pluginBundleTrustOptions(store *plugin.Store, pubKeyPath, sha string) (plugin.BundleTrustOptions, error) {
+	opts := plugin.BundleTrustOptions{Home: store.Layout().Home, ExpectedSHA256: strings.TrimSpace(sha)}
+	if p := strings.TrimSpace(pubKeyPath); p != "" {
+		key, err := plugin.LoadTrustedKeyFile(p)
+		if err != nil {
+			return opts, fmt.Errorf("read --pubkey %s: %w", p, err)
+		}
+		opts.PinPublicKey = &key
+	}
+	return opts, nil
+}
+
 func useInstalledAndPrint(ctx context.Context, store *plugin.Store, ps *platform.Store, id, taskRef string) error {
 	res, err := plugin.UseInstalled(ctx, plugin.UseOptions{Store: store, Platform: ps, ID: id, TaskRef: taskRef, DryRun: pluginUseDryRun})
 	if err != nil {
@@ -602,7 +645,9 @@ func printUseResult(res plugin.UseResult) {
 		}
 		printSurfaces("What would be available:", res.Surfaces)
 		if res.NextPrompt != "" {
-			fmt.Printf("Next prompt: %s\n", res.NextPrompt)
+			if line := plugin.NextPromptLine(res.NextPrompt); line != "" {
+				fmt.Println(line)
+			}
 		}
 		if res.NextCommand != "" {
 			fmt.Printf("Next: %s\n", res.NextCommand)
@@ -641,7 +686,9 @@ func printUseResult(res plugin.UseResult) {
 	}
 	printSurfaces("What's now available:", res.Surfaces)
 	if res.NextPrompt != "" {
-		fmt.Printf("Next prompt: %s\n", res.NextPrompt)
+		if line := plugin.NextPromptLine(res.NextPrompt); line != "" {
+			fmt.Println(line)
+		}
 	}
 	if res.NextCommand != "" {
 		fmt.Printf("Next: %s\n", res.NextCommand)
@@ -649,10 +696,17 @@ func printUseResult(res plugin.UseResult) {
 }
 
 func useBundlePath(ctx context.Context, store *plugin.Store, ps *platform.Store, path, taskRef string) error {
-	if strings.TrimSpace(pluginUseSHA256) != "" || strings.TrimSpace(pluginUseSignature) != "" || strings.TrimSpace(pluginUsePubKey) != "" {
-		return fmt.Errorf("a .pwnterm-plugin bundle is self-verifying (it carries its own sha256, signature and public key): do not pass --sha256/--signature/--pubkey; run `pwnterm plugin use %s`", path)
+	if strings.TrimSpace(pluginUseSignature) != "" {
+		return fmt.Errorf("a .pwnterm-plugin bundle carries its own detached signature: do not pass --signature (pass --pubkey to pin the signer and/or --sha256 to pin the package digest)")
 	}
-	b, err := plugin.OpenBundle(path)
+	trustOpts, terr := pluginBundleTrustOptions(store, pluginUsePubKey, pluginUseSHA256)
+	if terr != nil {
+		return terr
+	}
+	// Open + trust first: a wrong --sha256/--pubkey pin, or an executable-kind
+	// bundle signed by an unknown external key without --pubkey, fails before
+	// anything is installed or planned.
+	b, trust, err := plugin.OpenTrustedBundle(path, trustOpts)
 	if err != nil {
 		return err
 	}
@@ -664,7 +718,7 @@ func useBundlePath(ctx context.Context, store *plugin.Store, ps *platform.Store,
 			return fmt.Errorf("plugin %s is already installed at version %s with different content (installed sha256 %s, bundle package sha256 %s); no in-place upgrade/replace — remove it first: pwnterm plugin remove %s", id, existing.Version, existing.ArchiveSHA256, b.PackageSHA256, id)
 		}
 		fmt.Printf("Bundle verified: plugin %s v%s matches the installed package (packageSha256 %s); no reinstall.\n", id, b.Manifest.Version, b.PackageSHA256)
-		fmt.Printf("  signer: ed25519 key=%s (bundle-provided key; official=false — trust-on-first-use)\n", b.PublicKey.KeyID)
+		fmt.Printf("  signer: ed25519 key=%s (bundle-provided key; official=false — %s)\n", b.PublicKey.KeyID, trust.Reason)
 		return useInstalledAndPrint(ctx, store, ps, id, taskRef)
 	}
 	if !errors.Is(gerr, plugin.ErrNotInstalled) {
@@ -675,7 +729,8 @@ func useBundlePath(ctx context.Context, store *plugin.Store, ps *platform.Store,
 		fmt.Printf("Bundle verified: %s\n", b.Path)
 		fmt.Printf("  plugin: %s v%s [%s] — %s\n", id, b.Manifest.Version, b.Manifest.Kind, b.Manifest.Name)
 		fmt.Printf("  packageSha256: %s\n", b.PackageSHA256)
-		fmt.Printf("  signer: ed25519 key=%s (bundle-provided key; official=false — trust-on-first-use)\n", b.PublicKey.KeyID)
+		fmt.Printf("  signer: ed25519 key=%s (bundle-provided key; official=false)\n", b.PublicKey.KeyID)
+		fmt.Printf("  signer trust: %s\n", trust.Reason)
 		fmt.Printf("  would install the verified package, then enable it\n")
 		if taskRef != "" {
 			fmt.Printf("  would allow plugin %s for task %s (task.allowedPlugins)\n", id, taskRef)
@@ -683,22 +738,23 @@ func useBundlePath(ctx context.Context, store *plugin.Store, ps *platform.Store,
 			fmt.Printf("  no --task: plugin would be enabled but NOT authorized for any task\n")
 		}
 		printSurfaces("What would be available:", plugin.AvailableSurfaces(&b.Manifest, taskRef))
-		if p := plugin.NextPromptForManifest(&b.Manifest, taskRef); p != "" {
-			fmt.Printf("Next prompt: %s\n", p)
+		if line := plugin.NextPromptLine(plugin.NextPromptForManifest(&b.Manifest, taskRef)); line != "" {
+			fmt.Println(line)
 		}
 		if taskRef == "" {
 			fmt.Printf("Next: pwnterm plugin use %s --task <task-ref>\n", b.Path)
 		}
 		return nil
 	}
-	res, err := store.InstallBundle(ctx, path)
+	res, err := store.InstallBundle(ctx, path, trustOpts)
 	if err != nil {
 		return err
 	}
-	_ = store.AppendAudit("install", res.Entry, map[string]any{"sourceType": "bundle", "signerKeyId": res.Entry.SignerKeyID, "signerSource": "bundle-provided"})
+	_ = store.AppendAudit("install", res.Entry, map[string]any{"sourceType": "bundle", "signerKeyId": res.Entry.SignerKeyID, "signerSource": "bundle-provided", "signerTrust": trust.Reason})
 	fmt.Printf("✓ Installed plugin %s v%s (%s) from bundle %s\n", res.Entry.ID, res.Entry.Version, res.Entry.Kind, b.Path)
-	fmt.Printf("  signature: verified (%s, key=%s, official=%v; bundle-provided key — trust-on-first-use)\n", res.Entry.SignatureAlgorithm, res.Entry.SignerKeyID, res.Entry.SignatureOfficial)
+	fmt.Printf("  signature: verified (%s, key=%s, official=%v; bundle-provided key — never official)\n", res.Entry.SignatureAlgorithm, res.Entry.SignerKeyID, res.Entry.SignatureOfficial)
 	fmt.Printf("  signer fingerprint: %s\n", res.Entry.SignerKeyID)
+	fmt.Printf("  signer trust: %s\n", trust.Reason)
 	fmt.Printf("  packageSha256: %s\n", res.Entry.ArchiveSHA256)
 	return useInstalledAndPrint(ctx, store, ps, id, taskRef)
 }
@@ -709,7 +765,7 @@ func useLoosePath(ctx context.Context, store *plugin.Store, ps *platform.Store, 
 	}
 	sha := strings.TrimSpace(pluginUseSHA256)
 	if sha == "" {
-		return fmt.Errorf("--sha256 <hex> is required for a directory/zip install: run `pwnterm plugin hash %s` and pass --sha256 <hex>, or build a self-verifying bundle with `pwnterm plugin pack %s --key <key>` and run `pwnterm plugin use <bundle.pwnterm-plugin>`", path, path)
+		return fmt.Errorf("--sha256 <hex> is required for a directory/zip install: run `pwnterm plugin hash %s` and pass --sha256 <hex>, or build a signed .pwnterm-plugin bundle with `pwnterm plugin pack %s --key <key>` and run `pwnterm plugin use <bundle.pwnterm-plugin>`", path, path)
 	}
 	var sig []byte
 	if s := strings.TrimSpace(pluginUseSignature); s != "" {
@@ -765,7 +821,9 @@ func useLoosePath(ctx context.Context, store *plugin.Store, ps *platform.Store, 
 		}
 		printSurfaces("What would be available:", plugin.AvailableSurfaces(&src.Manifest, taskRef))
 		if p := plugin.NextPromptForManifest(&src.Manifest, taskRef); p != "" {
-			fmt.Printf("Next prompt: %s\n", p)
+			if line := plugin.NextPromptLine(p); line != "" {
+				fmt.Println(line)
+			}
 		}
 		if taskRef == "" {
 			fmt.Printf("Next: pwnterm plugin use %s --sha256 %s%s\n", path, sha, taskSuffix(taskRef))

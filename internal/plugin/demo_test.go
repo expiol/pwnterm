@@ -397,3 +397,120 @@ func TestDemoTamperedInstalledPackageFails(t *testing.T) {
 		})
 	}
 }
+
+// TestEmbeddedDemoSHA256MatchesExtracted keeps EmbeddedDemoSHA256 and the real
+// temp-dir extraction digest in agreement for every embedded demo.
+func TestEmbeddedDemoSHA256MatchesExtracted(t *testing.T) {
+	demos, err := ListDemos()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range demos {
+		want, err := EmbeddedDemoSHA256(d.ID)
+		if err != nil {
+			t.Fatalf("EmbeddedDemoSHA256(%s): %v", d.ID, err)
+		}
+		if len(want) != 64 {
+			t.Fatalf("EmbeddedDemoSHA256(%s) = %q, want 64 hex", d.ID, want)
+		}
+		dir := filepath.Join(t.TempDir(), d.ID)
+		if err := ExtractDemo(d.ID, dir); err != nil {
+			t.Fatalf("ExtractDemo(%s): %v", d.ID, err)
+		}
+		got, err := ComputeDirSHA256(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("EmbeddedDemoSHA256(%s) = %s, extracted dir digest = %s", d.ID, want, got)
+		}
+	}
+	if _, err := EmbeddedDemoSHA256("no-such-demo"); err == nil {
+		t.Fatal("EmbeddedDemoSHA256 accepted an unknown id")
+	}
+}
+
+// TestDemoReuseRefusesDifferentSameIDPackage: `plugin demo` must not claim
+// embedded-catalog provenance for (or replace) a pre-installed same-id package
+// whose verified package tree differs from the embedded demo.
+func TestDemoReuseRefusesDifferentSameIDPackage(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	ps, task := newPlatformTask(t, home, "demo provenance mismatch")
+	ctx := testCtx()
+
+	// Pre-install a DIFFERENT package that reuses the c2-mock id/version.
+	custom := Manifest{
+		SchemaVersion: ManifestSchemaVersion,
+		ID:            "c2-mock", Version: "1.0.0", Name: "Custom c2-mock (not the embedded demo)",
+		Description: "custom same-id package for provenance test",
+		Kind:        KindC2Adapter, Compat: Compat{PwnTerm: ">=3.3.0 <4"},
+		Capabilities: []string{"c2"},
+		Entrypoint:   &Entrypoint{Type: EntrypointBuiltin},
+		Permissions:  &Permissions{Spawn: true},
+		C2:           &C2Spec{Provider: "mock", Operations: []string{"list_sessions"}},
+		Files:        map[string]string{},
+	}
+	dir, digest, manifestBytes := stagePackage(t, custom, nil)
+	pub, priv, err := GenerateSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, err := store.Install(ctx, InstallOptions{
+		Source: dir, SHA256: digest,
+		Signature:   SignManifestEd25519(priv, manifestBytes),
+		TrustedKeys: []TrustedKey{TrustedKeyFromEd25519(pub)},
+	})
+	if err != nil {
+		t.Fatalf("install custom same-id package: %v", err)
+	}
+	if _, err := store.SetEnabled("c2-mock", true); err != nil {
+		t.Fatal(err)
+	}
+	embeddedDigest, err := EmbeddedDemoSHA256("c2-mock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.EqualFold(embeddedDigest, digest) {
+		t.Fatal("test fixture accidentally matches the embedded demo digest")
+	}
+
+	// Both the real and dry-run demo flows refuse and leave the package alone.
+	for _, dry := range []bool{false, true} {
+		res, derr := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, DryRun: dry})
+		if derr == nil {
+			t.Fatalf("EnsureDemo(dry=%v) accepted a different same-id package as the embedded demo", dry)
+		}
+		for _, want := range []string{"NOT the embedded demo package", "embedded demo sha256", "plugin remove c2-mock", "plugin demo c2-mock", "plugin use c2-mock"} {
+			if !strings.Contains(derr.Error(), want) {
+				t.Errorf("EnsureDemo(dry=%v) error missing %q: %v", dry, want, derr)
+			}
+		}
+		if res.InstalledNow || res.Reused || res.Entry.ID != "" {
+			t.Errorf("EnsureDemo(dry=%v) claimed reuse/install of a different package: %+v", dry, res)
+		}
+	}
+	after, _ := store.Get("c2-mock")
+	if after.ManifestSHA256 != orig.Entry.ManifestSHA256 || after.ArchiveSHA256 != orig.Entry.ArchiveSHA256 ||
+		after.SignerKeyID != orig.Entry.SignerKeyID || !after.InstalledAt.Equal(orig.Entry.InstalledAt) {
+		t.Fatalf("demo provenance refusal changed the installed package:\nbefore=%+v\nafter=%+v", orig.Entry, after)
+	}
+	freshTask, _ := ps.GetTask(ctx, task.ID)
+	if len(freshTask.AllowedPlugins) != 0 {
+		t.Fatalf("refused demo still granted the task: %v", freshTask.AllowedPlugins)
+	}
+
+	// The existing package is not broken: `plugin use` (non-demo path) can still
+	// verify/enable/grant it, with surfaces from its own manifest.
+	ures, uerr := UseInstalled(ctx, UseOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey})
+	if uerr != nil {
+		t.Fatalf("UseInstalled on the existing same-id package: %v", uerr)
+	}
+	if len(ures.Surfaces) == 0 || !strings.Contains(strings.Join(ures.Surfaces, " "), "c2_list_sessions") {
+		t.Fatalf("use surfaces = %v", ures.Surfaces)
+	}
+	afterUse, _ := store.Get("c2-mock")
+	if afterUse.ManifestSHA256 != orig.Entry.ManifestSHA256 {
+		t.Fatal("plugin use changed the pre-installed package")
+	}
+}

@@ -2,8 +2,11 @@ package plugin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -83,7 +86,7 @@ var demoMetaByID = map[string]demoMeta{
 		Requirements: []string{
 			"no configuration (read-only report template)",
 		},
-		NextPrompt: "run `pwnterm plugin render report-executive-brief --task <task-ref>` (or ask the agent to render the executive brief)",
+		NextPrompt: "operator action: run `pwnterm plugin render report-executive-brief --task <task-ref>` — report packs are rendered by the operator CLI, not by the agent",
 	},
 }
 
@@ -144,6 +147,84 @@ func extractDemoFiles(id, destDir string) (int, error) {
 func ExtractDemo(id, destDir string) error {
 	_, err := extractDemoFiles(NormalizePluginID(id), destDir)
 	return err
+}
+
+// EmbeddedDemoSHA256 returns the deterministic package-tree digest (the same
+// pwnterm-plugin-dir-v1 value ComputeDirSHA256 returns for an extracted copy)
+// of the embedded demo package <id>. It hashes the embedded FS directly, with
+// no temp directory, so EnsureDemo can compare an already-installed package
+// against the embedded catalog before claiming embedded-demo provenance.
+func EmbeddedDemoSHA256(id string) (string, error) {
+	id = NormalizePluginID(id)
+	if err := ValidateID(id); err != nil {
+		return "", err
+	}
+	root := path.Join(EmbeddedDemoRoot, id)
+	info, err := fs.Stat(demoassets.Plugins, root)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("%w: %s", ErrNotInstalled, id)
+	}
+	type fileDigest struct{ rel, sha string }
+	var files []fileDigest
+	err = fs.WalkDir(demoassets.Plugins, root, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			return rerr
+		}
+		data, derr := fs.ReadFile(demoassets.Plugins, p)
+		if derr != nil {
+			return derr
+		}
+		sum := sha256.Sum256(data)
+		files = append(files, fileDigest{rel: filepath.ToSlash(rel), sha: hex.EncodeToString(sum[:])})
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+	h := sha256.New()
+	_, _ = io.WriteString(h, dirDigestDomain)
+	for _, f := range files {
+		_, _ = io.WriteString(h, f.rel+"\x00"+f.sha+"\n")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// verifyEmbeddedDemoProvenance refuses to treat an already-installed package
+// as the embedded demo when its verified package-tree digest differs from the
+// embedded demo digest. It never mutates state, never reinstalls, and never
+// claims embedded-catalog provenance for a different package.
+func verifyEmbeddedDemoProvenance(store *Store, id string) error {
+	embeddedDigest, eerr := EmbeddedDemoSHA256(id)
+	if eerr != nil {
+		return eerr
+	}
+	entry, gerr := store.Get(id)
+	if gerr != nil {
+		return gerr
+	}
+	if _, verr := store.Verify(id); verr != nil {
+		return fmt.Errorf("%w: run `pwnterm plugin remove %s` then `pwnterm plugin demo %s` to reinstall from the embedded catalog", verr, id, id)
+	}
+	pkgDir, perr := store.PackageDir(entry.ID, entry.Version)
+	if perr != nil {
+		return perr
+	}
+	installedDigest, derr := ComputeDirSHA256(pkgDir)
+	if derr != nil {
+		return derr
+	}
+	if !strings.EqualFold(installedDigest, embeddedDigest) {
+		return fmt.Errorf("plugin %s is already installed at v%s (package tree sha256 %s) but that is NOT the embedded demo package (embedded demo sha256 %s): refusing to reuse it or claim embedded-catalog provenance. Remove it first with `pwnterm plugin remove %s`, then re-run `pwnterm plugin demo %s`; or keep using the existing package with `pwnterm plugin use %s ...`", id, entry.Version, installedDigest, embeddedDigest, id, id, id)
+	}
+	return nil
 }
 
 // ListDemos returns the embedded demo catalog sorted by id.
@@ -311,6 +392,15 @@ func EnsureDemo(ctx context.Context, opts DemoOptions) (DemoResult, error) {
 	installed := gerr == nil
 	if gerr != nil && !isNotInstalledErr(gerr) {
 		return res, gerr
+	}
+	if installed {
+		// Same-id package already installed: it is only the embedded demo when
+		// its verified package tree matches the embedded demo digest. A
+		// different same-id package is refused (never treated as embedded, and
+		// never replaced).
+		if perr := verifyEmbeddedDemoProvenance(opts.Store, id); perr != nil {
+			return res, perr
+		}
 	}
 
 	if opts.DryRun {
