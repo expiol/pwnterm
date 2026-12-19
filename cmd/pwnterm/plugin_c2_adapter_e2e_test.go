@@ -15,7 +15,7 @@ import (
 // plugin_adapter_c2_register.go) and the wire contract end to end.
 func TestBuiltinC2MockAdapterSubcommandE2E(t *testing.T) {
 	home := t.TempDir()
-	hash := c2protocol.CanonicalCommandHash("shell", "id", nil)
+	hash := c2protocol.CanonicalCommandHash("shell", "", "id", nil, 30)
 	input := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":"h","method":"c2.handshake","params":{"protocol":"pwnterm-c2/1","pwntermVersion":"3.3.0","pwntermTaskId":"task-1"}}`,
 		`{"jsonrpc":"2.0","id":"1","method":"c2.list_sessions","params":{"pwntermTaskId":"task-1"}}`,
@@ -85,7 +85,7 @@ func TestBuiltinC2MockAdapterSubcommandE2E(t *testing.T) {
 
 func TestBuiltinC2MockAdapterCrashHasNoExecuteResponse(t *testing.T) {
 	home := t.TempDir()
-	hash := c2protocol.CanonicalCommandHash("shell", "mock:crash", nil)
+	hash := c2protocol.CanonicalCommandHash("shell", "", "mock:crash", nil, 0)
 	input := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":"h","method":"c2.handshake","params":{"protocol":"pwnterm-c2/1","pwntermTaskId":"task-1"}}`,
 		`{"jsonrpc":"2.0","id":"2","method":"c2.task_execute","params":{"pwntermTaskId":"task-1","actionId":"act-crash","sessionId":"mock-sess-1","commandKind":"shell","command":"mock:crash","commandHash":"` + hash + `"}}`,

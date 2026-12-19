@@ -3,8 +3,11 @@ package c2broker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -74,10 +77,64 @@ type ProcessRunner struct {
 	Executable string
 }
 
+// reservedAdapterEnvNames / reservedAdapterEnvPrefixes are environment
+// variables the launcher owns or that can redirect code loading, TLS trust or
+// egress routing. A manifest's permissions.secrets must never be able to set
+// them: they are skipped when building the clean env AND rejected explicitly
+// by validateAdapterSecretRefs at the C2 policy gate.
+var reservedAdapterEnvNames = map[string]bool{
+	// launcher-owned / process identity
+	"PATH": true, "HOME": true, "TMPDIR": true, "TMP": true, "TEMP": true,
+	"LANG": true, "LC_ALL": true, "LC_CTYPE": true, "LC_MESSAGES": true,
+	"SHELL": true, "USER": true, "LOGNAME": true, "IFS": true, "ENV": true,
+	"BASH_ENV": true, "ZDOTDIR": true, "PWD": true, "OLDPWD": true, "SHLVL": true, "TERM": true,
+	// egress routing: the C2 adapter transport never honours proxy env vars,
+	// and a locked/pinned host egress policy is enforced by the broker guard.
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true, "FTP_PROXY": true,
+	// TLS / CA trust overrides could silently disable certificate validation.
+	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true, "SSLKEYLOGFILE": true,
+	"REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "NODE_EXTRA_CA_CERTS": true,
+	"GIT_SSL_CAINFO": true, "GIT_SSL_NO_VERIFY": true,
+	// Go runtime / toolchain redirection.
+	"GODEBUG": true, "GOFLAGS": true, "GOENV": true, "GOROOT": true, "GOPATH": true,
+	"GOCACHE": true, "GOMODCACHE": true, "GOTOOLCHAIN": true, "GOPRIVATE": true, "GONOSUMDB": true,
+}
+
+var reservedAdapterEnvPrefixes = []string{"LD_", "DYLD_", "PWNTERM_", "BASH_FUNC_", "PYTHON", "NODE_", "PERL", "RUBY"}
+
+// reservedAdapterEnvName reports whether name is reserved by the launcher/host
+// and must never be overridden by a manifest secret ref. Comparison is
+// case-insensitive (Windows environment names are).
+func reservedAdapterEnvName(name string) bool {
+	up := strings.ToUpper(strings.TrimSpace(name))
+	if up == "" || reservedAdapterEnvNames[up] {
+		return true
+	}
+	for _, prefix := range reservedAdapterEnvPrefixes {
+		if strings.HasPrefix(up, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateAdapterSecretRefs rejects a manifest whose permissions.secrets try
+// to override a reserved environment variable. Called from the C2 policy gate
+// so the failure is explicit at resolve time (not a silent drop).
+func validateAdapterSecretRefs(policy plugin.LaunchPolicy) error {
+	for _, name := range policy.SecretEnvNames {
+		if reservedAdapterEnvName(name) {
+			return fmt.Errorf("plugin %s declares reserved environment variable %q in permissions.secrets; reserved names (PATH/HOME/TMPDIR, PWNTERM_*, LD_*/DYLD_*, proxy/TLS/CA overrides, ...) cannot be passed to a C2 adapter", policy.PluginID, name)
+		}
+	}
+	return nil
+}
+
 // AdapterEnv builds the clean environment for one adapter process: a minimal
 // PATH plus a private HOME/TMPDIR, the verified manifest's plugin id /
 // provider / network allowlist, and ONLY the env: variable names the manifest
-// declares in permissions.secrets. os.Environ() is never inherited wholesale.
+// declares in permissions.secrets. os.Environ() is never inherited wholesale
+// and reserved names (see reservedAdapterEnvName) are always skipped.
 func AdapterEnv(policy plugin.LaunchPolicy, privateDir string) []string {
 	provider := ""
 	if policy.C2 != nil {
@@ -93,10 +150,12 @@ func AdapterEnv(policy plugin.LaunchPolicy, privateDir string) []string {
 		"PWNTERM_C2_PROVIDER=" + provider,
 		"PWNTERM_C2_NETWORK=" + strings.Join(policy.Network, ","),
 	}
+	seen := map[string]bool{}
 	for _, name := range policy.SecretEnvNames {
-		if !validEnvName(name) {
+		if !validEnvName(name) || reservedAdapterEnvName(name) || seen[name] {
 			continue
 		}
+		seen[name] = true
 		if v, ok := os.LookupEnv(name); ok && v != "" {
 			env = append(env, name+"="+v)
 		}
@@ -112,9 +171,10 @@ func validEnvName(name string) bool { return envNameRE.MatchString(name) }
 // never blocks the child (extra bytes are discarded) and its content is
 // sanitized before being embedded in an error message.
 type cappedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-	max int
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	max   int
+	total int
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
@@ -123,6 +183,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	if b.max <= 0 {
 		b.max = 512
 	}
+	b.total += len(p)
 	if b.buf.Len() < b.max {
 		remain := b.max - b.buf.Len()
 		if len(p) > remain {
@@ -138,6 +199,14 @@ func (b *cappedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// Total returns the total number of stderr bytes the child wrote (even though
+// only a bounded prefix is retained). Raw stderr is never embedded in errors.
+func (b *cappedBuffer) Total() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.total
 }
 
 // Call runs one handshake + one operation against the builtin adapter process.
@@ -239,17 +308,22 @@ func (r *ProcessRunner) Call(ctx context.Context, policy plugin.LaunchPolicy, me
 		if resp.JSONRPC != "2.0" {
 			return c2protocol.Response{}, errInvalidFrame
 		}
-		if len(resp.ID) > 0 && string(resp.ID) != `"`+wantID+`"` {
+		// The response id MUST be present, non-null and exactly equal to the
+		// request id we sent. A missing id is not accepted.
+		if len(resp.ID) == 0 || string(resp.ID) != `"`+wantID+`"` {
 			return c2protocol.Response{}, errInvalidFrame
 		}
 		return resp, nil
 	}
+	// Raw adapter stderr is NEVER embedded in errors / c2_actions.error / the
+	// audit trail: it can contain stack traces or echoed secrets. Only the
+	// byte count and a short digest of the captured prefix are reported.
 	stderrHint := func() string {
-		hint := c2protocol.SanitizeSingleLine(stderr.String(), 240)
-		if hint == "" {
+		if stderr.Total() == 0 {
 			return ""
 		}
-		return " (adapter stderr: " + hint + ")"
+		sum := sha256.Sum256([]byte(stderr.String()))
+		return fmt.Sprintf(" (adapter stderr suppressed: %d bytes, sha256:%s; raw stderr is never included)", stderr.Total(), hex.EncodeToString(sum[:8]))
 	}
 	classifyRead := func(stage string, rerr error, unknown bool) *CallError {
 		code := "adapter_protocol_error"
@@ -363,7 +437,10 @@ func rpcCallError(stage string, rpcErr *c2protocol.RPCError) *CallError {
 		if rpcErr.Data != nil && strings.TrimSpace(rpcErr.Data.ErrorCode) != "" {
 			code = rpcErr.Data.ErrorCode
 		}
-		msg = c2protocol.SanitizeSingleLine(rpcErr.Message, 300)
+		// Adapter/provider error text may echo credentials: redact it at the
+		// source so no CallError (tool error, c2_actions.error, audit) carries
+		// raw secret-shaped values.
+		msg = redactAdapterText(rpcErr.Message)
 	}
 	return &CallError{Stage: stage, Code: code, Message: msg, Unknown: false, Retryable: false}
 }

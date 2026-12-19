@@ -338,7 +338,7 @@ func TestC2BrokerEndToEnd(t *testing.T) {
 		"action_id": "e2e-act-1", "session_id": "mock-sess-1", "command_kind": "shell",
 		"command": "echo " + marker, "timeout_sec": 30,
 	}
-	wantHash := c2protocol.CanonicalCommandHash("shell", "echo "+marker, nil)
+	wantHash := c2protocol.CanonicalCommandHash("shell", "", "echo "+marker, nil, 30)
 
 	// ---- non-interactive / --yes cannot approve execute ----
 	app.config.PrintMode = true
@@ -373,7 +373,7 @@ func TestC2BrokerEndToEnd(t *testing.T) {
 	if len(ps) != 1 {
 		t.Fatalf("AutoApprove execute prompts = %d, want 1 live confirmation", len(ps))
 	}
-	c2PromptContains(t, ps[0], "plugin: c2-mock v1.0.0", "provider: mock", "mock-sess-1", "mock-host-1.invalid", "command hash (sha256)", "command preview")
+	c2PromptContains(t, ps[0], "plugin: c2-mock v1.0.0", "provider: mock", "mock-sess-1", "mock-host-1.invalid", "command hash (sha256)", "command (", "JSON string", "args (0")
 	if n := runner.count(c2protocol.MethodTaskExecute); n != 0 {
 		t.Fatalf("declined execute reached the adapter %d times", n)
 	}
@@ -389,7 +389,7 @@ func TestC2BrokerEndToEnd(t *testing.T) {
 	if len(ps) != 1 {
 		t.Fatalf("approved execute prompts = %d, want 1", len(ps))
 	}
-	c2PromptContains(t, ps[0], "C2 task_execute", "plugin: c2-mock v1.0.0", "provider: mock", "manifest sha256", "mock-sess-1", "mock-host-1.invalid", wantHash, "command preview", "echo "+marker)
+	c2PromptContains(t, ps[0], "C2 task_execute", "plugin: c2-mock v1.0.0", "provider: mock", "manifest sha256", "mock-sess-1", "mock-host-1.invalid", wantHash, "command (", "JSON string", "echo "+marker, "operation id: (none)", "timeout sec: 30", "args (0")
 	c2MustContain(t, out, "c2_action_id=c2a_", "action_id=e2e-act-1", "status=accepted", "provider_task_id=mock:e2e-act-1:"+wantHash, "command_hash="+wantHash, "approval_id=apv_", "c2_task_output")
 	if n := runner.count(c2protocol.MethodTaskExecute); n != 1 {
 		t.Fatalf("approved execute adapter calls = %d, want 1", n)

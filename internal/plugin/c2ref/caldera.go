@@ -57,7 +57,7 @@ func newCalderaAdapter(pluginID string) (*calderaAdapter, error) {
 	if apiKey == "" {
 		return nil, fmt.Errorf("c2-caldera: CALDERA_API_KEY is not set; declare env:CALDERA_API_KEY in permissions.secrets")
 	}
-	target, err := newAPITarget("c2-caldera", "CALDERA_URL", "http", map[string]string{"KEY": apiKey})
+	target, err := newAPITarget("c2-caldera", "CALDERA_URL", map[string]string{"KEY": apiKey})
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +273,7 @@ func (a *calderaAdapter) taskExecute(ctx context.Context, params json.RawMessage
 		return c2protocol.Envelope{}, invalidParams("task_execute params are not valid JSON")
 	}
 	if p.CommandHash == "" {
-		p.CommandHash = c2protocol.CanonicalCommandHash(p.CommandKind, p.Command, p.Args)
+		p.CommandHash = c2protocol.CanonicalCommandHash(p.CommandKind, p.OperationID, p.Command, p.Args, p.TimeoutSec)
 	}
 	if err := c2protocol.ValidateExecute(&p); err != nil {
 		return c2protocol.Envelope{}, invalidParams(err.Error())
@@ -415,8 +415,11 @@ func (a *calderaAdapter) executeAbility(ctx context.Context, p c2protocol.TaskEx
 		}
 	}
 	if abilityID == "" {
+		// Do not echo the requested ability/command text back: adapter error
+		// messages may be persisted as c2_actions.error, and command text must
+		// never be stored there (the command hash is the durable identity).
 		return c2protocol.Envelope{}, c2protocol.NewRPCError(c2protocol.CodeAdapterError, "ability_not_found",
-			"Caldera ability not found: "+c2protocol.SanitizeSingleLine(want, 120))
+			"Caldera ability not found (requested ability id/name is not in the ability library)")
 	}
 
 	advID := ""
@@ -424,23 +427,26 @@ func (a *calderaAdapter) executeAbility(ctx context.Context, p c2protocol.TaskEx
 	if rpcErr != nil {
 		return c2protocol.Envelope{}, rpcErr
 	}
+	// Only reuse an existing adversary when its atomic ordering is EXACTLY the
+	// single ability requested. Reusing any adversary that merely *contains*
+	// the ability would execute its whole chain (other abilities the operator
+	// never approved). Everything else gets a fresh single-ability ad-hoc
+	// adversary.
 	for _, raw := range advRaw {
 		var adv calderaAdversary
 		if json.Unmarshal(raw, &adv) != nil {
 			continue
 		}
-		for _, id := range adv.AtomicOrdering {
-			if id == abilityID {
-				advID = adv.AdversaryID
-				break
-			}
-		}
-		if advID != "" {
+		if len(adv.AtomicOrdering) == 1 && adv.AtomicOrdering[0] == abilityID && strings.TrimSpace(adv.AdversaryID) != "" {
+			advID = adv.AdversaryID
 			break
 		}
 	}
 	if advID == "" {
-		advID = "pwnterm-" + safeActionToken(p.ActionID)
+		// Ad-hoc adversary: single ability only. The id carries the action id
+		// plus a short digest of the ability so two different abilities can
+		// never collide on the same adversary id.
+		advID = "pwnterm-" + safeActionToken(p.ActionID) + "-" + safeActionToken(p.CommandHash)[:8]
 		body := map[string]any{
 			"adversary_id":    advID,
 			"name":            "pwnterm " + safeActionToken(p.ActionID),
@@ -448,9 +454,25 @@ func (a *calderaAdapter) executeAbility(ctx context.Context, p c2protocol.TaskEx
 			"atomic_ordering": []string{abilityID},
 		}
 		if _, rpcErr := a.target.do(ctx, http.MethodPost, calderaAPIBase+"/adversaries", nil, body); rpcErr != nil {
-			// A concurrent/previous run may already have created it.
 			if rpcErr.Data == nil || rpcErr.Data.ErrorCode != "conflict" {
 				return c2protocol.Envelope{}, rpcErr
+			}
+			// Conflict: only reuse it if it is exactly our single-ability
+			// adversary; otherwise fail closed rather than run an unknown chain.
+			ok := false
+			if againRaw, gerr := a.target.getList(ctx, calderaAPIBase+"/adversaries", 0); gerr == nil {
+				for _, raw := range againRaw {
+					var adv calderaAdversary
+					if json.Unmarshal(raw, &adv) == nil && adv.AdversaryID == advID &&
+						len(adv.AtomicOrdering) == 1 && adv.AtomicOrdering[0] == abilityID {
+						ok = true
+						break
+					}
+				}
+			}
+			if !ok {
+				return c2protocol.Envelope{}, c2protocol.NewRPCError(c2protocol.CodeAdapterError, "adversary_conflict",
+					"c2-caldera: ad-hoc adversary id already exists with an unknown/multi-ability chain; refusing to reuse it")
 			}
 		}
 	}

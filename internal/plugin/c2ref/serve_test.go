@@ -133,6 +133,23 @@ func TestServeHandshakeGatingAndEnvelope(t *testing.T) {
 	}
 }
 
+func TestServeRequiresRequestID(t *testing.T) {
+	// A notification-style request without an id is rejected (pwnterm-c2/1 has
+	// no notifications) and must not reach the adapter.
+	resps, code, _ := runAdapter(t, newMockAdapter("c2-mock"),
+		`{"jsonrpc":"2.0","method":"c2.handshake","params":{"protocol":"pwnterm-c2/1"}}`,
+		`{"jsonrpc":"2.0","id":"1","method":"c2.handshake","params":{"protocol":"pwnterm-c2/1"}}`)
+	if code != ExitOK || len(resps) != 2 {
+		t.Fatalf("responses = %d code=%d", len(resps), code)
+	}
+	if resps[0].Error == nil || resps[0].Error.Code != c2protocol.CodeInvalidRequest || resps[0].Error.Data.ErrorCode != "id_required" {
+		t.Fatalf("missing-id response = %+v", resps[0])
+	}
+	if resps[1].Error != nil {
+		t.Fatalf("valid handshake after id_required failed: %+v", resps[1].Error)
+	}
+}
+
 func TestServeUnknownOperationAndBadJSON(t *testing.T) {
 	// An adapter advertising only one operation refuses the others.
 	limited := &limitedAdapter{mockAdapter: newMockAdapter("c2-limited"), ops: []string{c2protocol.OpListSessions}}
@@ -168,7 +185,7 @@ func TestServeSimulatedCrashWritesNoResponse(t *testing.T) {
 		PwntermTaskID: "task-1", ActionID: "act-1", SessionID: mockSessionOne,
 		CommandKind: "shell", Command: "mock:crash",
 	}
-	params.CommandHash = c2protocol.CanonicalCommandHash(params.CommandKind, params.Command, params.Args)
+	params.CommandHash = c2protocol.CanonicalCommandHash(params.CommandKind, params.OperationID, params.Command, params.Args, params.TimeoutSec)
 	resps, code, _ := runAdapter(t, newMockAdapter("c2-mock"), hs("h"),
 		callReq("1", c2protocol.MethodTaskExecute, params, "task-1", "act-1"))
 	if code != ExitSimulatedCrash {

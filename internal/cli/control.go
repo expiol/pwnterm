@@ -11,6 +11,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin/c2broker"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
@@ -306,8 +307,13 @@ func (a *App) confirmInteractiveOnly(ctx context.Context, toolName, detail, reas
 		return false
 	}
 	preview := strings.TrimSpace(detail)
-	if len(preview) > 600 {
-		preview = preview[:600] + "..."
+	// The C2 execute approval card is built by the broker to at most
+	// c2broker.ApprovalDetailMaxBytes so its full operation id, args and
+	// command hash are never silently cut. Keep this preview capacity above
+	// that bound (and cap arbitrary oversized tool details).
+	const approvalPreviewLimit = c2broker.ApprovalDetailMaxBytes + 256
+	if len(preview) > approvalPreviewLimit {
+		preview = preview[:approvalPreviewLimit] + "..."
 	}
 	var tid, ikey string
 	a.taskMu.RLock()
@@ -398,8 +404,13 @@ func (a *App) confirmExecution(ctx context.Context, toolName, detail, reason str
 		return true
 	}
 	preview := strings.TrimSpace(detail)
-	if len(preview) > 600 {
-		preview = preview[:600] + "..."
+	// The C2 execute approval card is built by the broker to at most
+	// c2broker.ApprovalDetailMaxBytes so its full operation id, args and
+	// command hash are never silently cut. Keep this preview capacity above
+	// that bound (and cap arbitrary oversized tool details).
+	const approvalPreviewLimit = c2broker.ApprovalDetailMaxBytes + 256
+	if len(preview) > approvalPreviewLimit {
+		preview = preview[:approvalPreviewLimit] + "..."
 	}
 	toolKey := "tool:" + toolName
 	exactKey := toolName + "\x00" + reason + "\x00" + preview
@@ -488,7 +499,10 @@ func approvalCard(toolName, reason, detail string) string {
 	if len(lines) == 0 {
 		lines = []string{""}
 	}
-	const maxDetailLines = 10
+	// C2 execute cards carry up to ~11 logical lines (full command/args/hash);
+	// keep enough capacity that they are never silently truncated (the loop
+	// still prints an explicit "… (truncated)" marker if this is exceeded).
+	const maxDetailLines = 24
 	for i, line := range lines {
 		if i >= maxDetailLines {
 			b.WriteString(row(strings.Repeat(" ", len(detailPrefix))+"… (truncated)") + "\n")

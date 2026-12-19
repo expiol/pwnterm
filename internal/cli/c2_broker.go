@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
@@ -31,12 +32,13 @@ func (a *App) c2BrokerOrNew() *c2broker.Broker {
 		return nil
 	}
 	b := c2broker.New(c2broker.Options{
-		Plugins:   a.pluginStore,
-		Store:     a.platform.Store(),
-		Service:   a.platform,
-		SessionID: a.sessionID,
-		Version:   a.version,
-		RunID:     a.c2AuditRunID,
+		Plugins:     a.pluginStore,
+		Store:       a.platform.Store(),
+		Service:     a.platform,
+		SessionID:   a.sessionID,
+		Version:     a.version,
+		RunID:       a.c2AuditRunID,
+		EgressGuard: a.c2EgressGuard,
 	})
 	a.c2Broker = b
 	// The fixed c2_* tools are only exposed to the model while the active task
@@ -44,6 +46,41 @@ func (a *App) c2BrokerOrNew() *c2broker.Broker {
 	// re-validated against the specific plugin+operation at call time.
 	tools.SetC2ToolVisibility(a.c2ToolsAuthorized)
 	return b
+}
+
+// c2EgressGuard is the broker's pluggable host egress guard. It runs before
+// EVERY C2 adapter call. C2 adapters make their own HTTP requests from a child
+// process and cannot be routed through the host egress gateway, so an operator
+// egress policy that pins or locks outbound traffic must block C2 calls
+// instead of being silently bypassed:
+//
+//   - global /proxy kill-switch LOCKED            -> deny
+//   - global /proxy upstream pinned (enabled)     -> deny
+//   - task pins default_proxy_profile             -> deny
+//
+// It returns a clear operator-facing error; the broker wraps it as
+// egress_guard_blocked and fails closed before any adapter frame is written.
+func (a *App) c2EgressGuard(_ context.Context, task platform.Task, provider string) error {
+	if a == nil {
+		return fmt.Errorf("C2 egress guard unavailable: no active app")
+	}
+	label := strings.TrimSpace(task.IssueKey)
+	if label == "" {
+		label = task.ID
+	}
+	if def := strings.TrimSpace(task.DefaultProxyProfile); def != "" {
+		return fmt.Errorf("C2 egress blocked: task %s pins default proxy profile %q, but the C2 %s adapter makes network calls directly from its own process and would bypass the task's pinned proxy profile; C2 tools are denied while a task proxy profile is pinned (clear default_proxy_profile, or use a C2 adapter/steps that need no network egress)", label, def, provider)
+	}
+	if a.egressGateway != nil {
+		st := a.egressGateway.UpstreamStatus()
+		if st.Locked {
+			return fmt.Errorf("C2 egress blocked: the global /proxy kill-switch is LOCKED (%s); the C2 %s adapter would bypass the locked egress gateway and is denied until the operator restores the global proxy (/proxy reconnect or /proxy clear)", st.LockReason, provider)
+		}
+		if st.Enabled || a.egressGateway.HasPinnedUpstreamOrLock() {
+			return fmt.Errorf("C2 egress blocked: a global /proxy upstream is pinned (%s); the C2 %s adapter would bypass the pinned egress gateway and is denied until the operator clears the global proxy (/proxy clear) or uses a non-network path", st.URL, provider)
+		}
+	}
+	return nil
 }
 
 // c2AuditRunID resolves the run used for the c2_action RunEvent audit trail,

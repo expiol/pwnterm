@@ -373,7 +373,7 @@ func TestCalderaShellExecuteOutputStop(t *testing.T) {
 		PwntermTaskID: "task-1", ActionID: "act-1", SessionID: "paw-1",
 		CommandKind: "shell", Command: "id", TimeoutSec: 45,
 	}
-	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.Command, exec.Args)
+	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.OperationID, exec.Command, exec.Args, exec.TimeoutSec)
 	env, rpcErr := calderaCall(t, a, c2protocol.MethodTaskExecute, exec)
 	if rpcErr != nil {
 		t.Fatalf("execute shell: %v", rpcErr)
@@ -435,7 +435,7 @@ func TestCalderaShellExecuteOutputStop(t *testing.T) {
 	exec2 := exec
 	exec2.ActionID = "act-2"
 	exec2.Command = "false"
-	exec2.CommandHash = c2protocol.CanonicalCommandHash(exec2.CommandKind, exec2.Command, exec2.Args)
+	exec2.CommandHash = c2protocol.CanonicalCommandHash(exec2.CommandKind, exec2.OperationID, exec2.Command, exec2.Args, exec2.TimeoutSec)
 	env, rpcErr = calderaCall(t, a, c2protocol.MethodTaskExecute, exec2)
 	if rpcErr != nil {
 		t.Fatalf("execute 2: %v", rpcErr)
@@ -456,7 +456,7 @@ func TestCalderaShellExecuteOutputStop(t *testing.T) {
 	exec3 := exec
 	exec3.ActionID = "act-3"
 	exec3.Command = "sleep 30"
-	exec3.CommandHash = c2protocol.CanonicalCommandHash(exec3.CommandKind, exec3.Command, exec3.Args)
+	exec3.CommandHash = c2protocol.CanonicalCommandHash(exec3.CommandKind, exec3.OperationID, exec3.Command, exec3.Args, exec3.TimeoutSec)
 	env, rpcErr = calderaCall(t, a, c2protocol.MethodTaskExecute, exec3)
 	if rpcErr != nil {
 		t.Fatalf("execute 3: %v", rpcErr)
@@ -499,7 +499,7 @@ func TestCalderaAbilityExecuteAndPoll(t *testing.T) {
 		PwntermTaskID: "task-1", ActionID: "act-ability", SessionID: "paw-1",
 		CommandKind: "ability", Command: "T1059",
 	}
-	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.Command, exec.Args)
+	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.OperationID, exec.Command, exec.Args, exec.TimeoutSec)
 	env, rpcErr := calderaCall(t, a, c2protocol.MethodTaskExecute, exec)
 	if rpcErr != nil {
 		t.Fatalf("execute ability: %v", rpcErr)
@@ -564,7 +564,7 @@ func TestCalderaAbilityExecuteAndPoll(t *testing.T) {
 	bad := exec
 	bad.ActionID = "act-bad"
 	bad.Command = "NOPE-999"
-	bad.CommandHash = c2protocol.CanonicalCommandHash(bad.CommandKind, bad.Command, bad.Args)
+	bad.CommandHash = c2protocol.CanonicalCommandHash(bad.CommandKind, bad.OperationID, bad.Command, bad.Args, bad.TimeoutSec)
 	if _, rpcErr := calderaCall(t, a, c2protocol.MethodTaskExecute, bad); rpcErr == nil || rpcErr.Data.ErrorCode != "ability_not_found" {
 		t.Fatalf("unknown ability error = %v", rpcErr)
 	}
@@ -575,7 +575,7 @@ func TestCalderaAbilityExecuteAndPoll(t *testing.T) {
 	fake.mu.Lock()
 	fake.agents = append(fake.agents, map[string]any{"paw": "paw-nogroup", "host": "x", "platform": "linux", "group": "", "executors": map[string]any{"sh": map[string]any{}}})
 	fake.mu.Unlock()
-	bad2.CommandHash = c2protocol.CanonicalCommandHash(bad2.CommandKind, bad2.Command, bad2.Args)
+	bad2.CommandHash = c2protocol.CanonicalCommandHash(bad2.CommandKind, bad2.OperationID, bad2.Command, bad2.Args, bad2.TimeoutSec)
 	if _, rpcErr := calderaCall(t, a, c2protocol.MethodTaskExecute, bad2); rpcErr == nil || rpcErr.Data.ErrorCode != "ability_mode_requires_group" {
 		t.Fatalf("group-less ability error = %v", rpcErr)
 	}
@@ -611,7 +611,7 @@ func TestCalderaErrorCodesAndTimeouts(t *testing.T) {
 
 	// Unknown agent → session_not_found.
 	exec := c2protocol.TaskExecuteParams{PwntermTaskID: "t", ActionID: "a", SessionID: "paw-missing", CommandKind: "shell", Command: "id"}
-	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.Command, exec.Args)
+	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.OperationID, exec.Command, exec.Args, exec.TimeoutSec)
 	_, rpcErr = calderaCall(t, a, c2protocol.MethodTaskExecute, exec)
 	if rpcErr == nil || rpcErr.Data.ErrorCode != "session_not_found" {
 		t.Fatalf("missing agent error = %+v", rpcErr)
@@ -631,7 +631,7 @@ func TestCalderaErrorCodesAndTimeouts(t *testing.T) {
 	// Unsupported command kind is rejected without touching Caldera.
 	before := len(fake.requests)
 	badKind := c2protocol.TaskExecuteParams{PwntermTaskID: "t", ActionID: "a", SessionID: "paw-1", CommandKind: "javascript", Command: "x"}
-	badKind.CommandHash = c2protocol.CanonicalCommandHash(badKind.CommandKind, badKind.Command, badKind.Args)
+	badKind.CommandHash = c2protocol.CanonicalCommandHash(badKind.CommandKind, badKind.OperationID, badKind.Command, badKind.Args, badKind.TimeoutSec)
 	if _, rpcErr := calderaCall(t, a, c2protocol.MethodTaskExecute, badKind); rpcErr == nil || rpcErr.Data.ErrorCode != "unsupported_command_kind" {
 		t.Fatalf("bad kind error = %+v", rpcErr)
 	}

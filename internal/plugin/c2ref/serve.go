@@ -20,6 +20,16 @@
 // PWNTERM_C2_PLUGIN_ID, PWNTERM_C2_PROVIDER and PWNTERM_C2_NETWORK (the
 // verified manifest's permissions.network allowlist). They never inherit
 // os.Environ().
+//
+// Network egress hardening (see egress.go): adapter HTTP clients refuse ALL
+// redirects (a 3xx could move the request to another host/scheme), require
+// https for non-loopback endpoints (http only for explicit loopback), pin
+// every dial to the manifest permissions.network allowlist (resolving DNS
+// once and rejecting metadata/link-local/private-rebinding/loopback-rebinding
+// addresses), never inherit proxy environment variables, and ignore proxy
+// configuration — host-level /proxy lock, pinned upstream or a task-pinned
+// proxy profile are enforced by the broker egress guard before the adapter is
+// spawned.
 package c2ref
 
 import (
@@ -143,6 +153,15 @@ func Serve(ctx context.Context, a Adapter, in io.Reader, out io.Writer, stderr i
 		if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
 			if !write(c2protocol.Response{JSONRPC: "2.0", ID: id,
 				Error: c2protocol.NewRPCError(c2protocol.CodeInvalidRequest, "invalid_request", "jsonrpc must be 2.0 and method is required")}) {
+				return ExitProtocolError
+			}
+			continue
+		}
+		if len(req.ID) == 0 || strings.TrimSpace(string(req.ID)) == "null" {
+			// pwnterm-c2/1 has no notifications: every request must carry a
+			// non-null JSON-RPC id so the response can be matched exactly.
+			if !write(c2protocol.Response{JSONRPC: "2.0", ID: json.RawMessage("null"),
+				Error: c2protocol.NewRPCError(c2protocol.CodeInvalidRequest, "id_required", "every pwnterm-c2/1 request must carry a non-null JSON-RPC id")}) {
 				return ExitProtocolError
 			}
 			continue

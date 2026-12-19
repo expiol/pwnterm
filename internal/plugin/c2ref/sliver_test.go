@@ -237,7 +237,7 @@ func TestSliverBridgeEndToEnd(t *testing.T) {
 		PwntermTaskID: "task-1", ActionID: "act-1", SessionID: "slv-sess-1",
 		CommandKind: "shell", Command: "whoami", Args: []string{"-a"},
 	}
-	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.Command, exec.Args)
+	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.OperationID, exec.Command, exec.Args, exec.TimeoutSec)
 	env, rpcErr = sliverCall(t, a, c2protocol.MethodTaskExecute, exec)
 	if rpcErr != nil {
 		t.Fatalf("execute: %v", rpcErr)
@@ -318,7 +318,7 @@ func TestSliverErrorsAndConfigHandling(t *testing.T) {
 
 	// Unknown session → session_not_found.
 	exec := c2protocol.TaskExecuteParams{PwntermTaskID: "t", ActionID: "a", SessionID: "nope", CommandKind: "shell", Command: "id"}
-	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.Command, exec.Args)
+	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.OperationID, exec.Command, exec.Args, exec.TimeoutSec)
 	if _, rpcErr := sliverCall(t, a, c2protocol.MethodTaskExecute, exec); rpcErr == nil || rpcErr.Data.ErrorCode != "session_not_found" {
 		t.Fatalf("unknown session error = %+v", rpcErr)
 	}

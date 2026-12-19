@@ -65,7 +65,7 @@ func TestMockExecuteOutputStop(t *testing.T) {
 		PwntermTaskID: "task-1", ActionID: "act-1", SessionID: mockSessionOne,
 		CommandKind: "shell", Command: "id",
 	}
-	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.Command, exec.Args)
+	exec.CommandHash = c2protocol.CanonicalCommandHash(exec.CommandKind, exec.OperationID, exec.Command, exec.Args, exec.TimeoutSec)
 	raw, _ := json.Marshal(exec)
 	env, rpcErr := a.Handle(ctx, c2protocol.MethodTaskExecute, raw)
 	if rpcErr != nil {
@@ -129,7 +129,7 @@ func TestMockBehaviours(t *testing.T) {
 	ctx := context.Background()
 	mk := func(cmd string) c2protocol.TaskExecuteParams {
 		p := c2protocol.TaskExecuteParams{PwntermTaskID: "t", ActionID: "a", SessionID: mockSessionOne, CommandKind: "shell", Command: cmd}
-		p.CommandHash = c2protocol.CanonicalCommandHash(p.CommandKind, p.Command, p.Args)
+		p.CommandHash = c2protocol.CanonicalCommandHash(p.CommandKind, p.OperationID, p.Command, p.Args, p.TimeoutSec)
 		return p
 	}
 

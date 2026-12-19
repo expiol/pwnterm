@@ -47,18 +47,31 @@ type apiTarget struct {
 func parseNetworkAllowlist(raw string) map[string]bool {
 	out := map[string]bool{}
 	for _, entry := range strings.Split(raw, ",") {
-		entry = strings.ToLower(strings.TrimSpace(entry))
-		if entry != "" {
-			out[entry] = true
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
 		}
+		canonical, _, _, err := canonicalHostPort(entry)
+		if err != nil {
+			continue
+		}
+		out[canonical] = true
 	}
 	return out
 }
 
-// newAPITarget resolves the provider endpoint from env (`urlEnv`; defaults to
-// scheme://<single permissions.network entry>) and refuses anything outside
-// the manifest-declared network allowlist.
-func newAPITarget(provider, urlEnv, scheme string, headers map[string]string) (*apiTarget, error) {
+// newAPITarget resolves the provider endpoint from env (`urlEnv`) or, when
+// unset, from the single permissions.network entry (https for non-loopback,
+// http for loopback), and refuses anything outside the manifest-declared
+// network allowlist. The HTTP client is pinned:
+//
+//   - https for non-loopback endpoints (http only for explicit loopback);
+//   - redirects are refused (CheckRedirect always errors);
+//   - TLSDialContext is dialAllowListed (allowlist + resolved-IP filtering +
+//     pinned IP dial: DNS-rebinding / metadata / link-local / private defence);
+//   - proxy env vars are not inherited (Transport.Proxy = nil);
+//   - no redirect, cookie jar, or retry is configured.
+func newAPITarget(provider, urlEnv string, headers map[string]string) (*apiTarget, error) {
 	network := parseNetworkAllowlist(os.Getenv("PWNTERM_C2_NETWORK"))
 	if len(network) == 0 {
 		return nil, fmt.Errorf("%s: PWNTERM_C2_NETWORK is empty; the manifest must declare permissions.network and the broker must inject the verified allowlist", provider)
@@ -69,6 +82,10 @@ func newAPITarget(provider, urlEnv, scheme string, headers map[string]string) (*
 			return nil, fmt.Errorf("%s: %s is not set and permissions.network has %d entries; cannot choose a default endpoint", provider, urlEnv, len(network))
 		}
 		for hp := range network {
+			scheme := "https"
+			if _, host, _, err := canonicalHostPort(hp); err == nil && isLoopbackHostName(host) {
+				scheme = "http"
+			}
 			raw = scheme + "://" + hp
 		}
 	}
@@ -76,23 +93,18 @@ func newAPITarget(provider, urlEnv, scheme string, headers map[string]string) (*
 	if err != nil {
 		return nil, fmt.Errorf("%s: %s is not a valid URL: %w", provider, urlEnv, err)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("%s: %s must be an http(s) URL", provider, urlEnv)
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("%s: %s must not embed credentials; use an env: secret declared in permissions.secrets", provider, urlEnv)
-	}
-	if u.Host == "" {
-		return nil, fmt.Errorf("%s: %s has no host", provider, urlEnv)
+	if err := validateC2EndpointURL(provider, urlEnv, u); err != nil {
+		return nil, err
 	}
 	hostPort := strings.ToLower(u.Host)
 	if _, _, splitErr := net.SplitHostPort(hostPort); splitErr != nil {
 		port := "80"
-		if u.Scheme == "https" {
+		if strings.EqualFold(u.Scheme, "https") {
 			port = "443"
 		}
-		hostPort = net.JoinHostPort(u.Hostname(), port)
+		hostPort = net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 	}
+	hostPort = strings.ToLower(hostPort)
 	if !network[hostPort] {
 		return nil, fmt.Errorf("%s: endpoint host %q is not in permissions.network", provider, hostPort)
 	}
@@ -103,11 +115,41 @@ func newAPITarget(provider, urlEnv, scheme string, headers map[string]string) (*
 			h.Set(k, v)
 		}
 	}
+
+	allow := network
+	transport := &http.Transport{
+		// Never inherit HTTP_PROXY/HTTPS_PROXY/ALL_PROXY: the adapter must talk
+		// only to the allowlisted endpoint; host proxy policy is enforced by
+		// the broker egress guard (fail closed), not silently bypassed.
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialAllowListed(ctx, network, addr, allow)
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          2,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   upstreamPerRequestTimeout,
+		// C2/provider endpoints never redirect: a 3xx could move the request to
+		// another host/scheme (or into metadata/loopback space).
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			from := ""
+			if len(via) > 0 {
+				from = via[len(via)-1].URL.Host
+			}
+			return fmt.Errorf("%w: %s -> %s", errRedirectRefused, from, req.URL.Host)
+		},
+	}
 	return &apiTarget{
 		provider: provider,
 		base:     u,
 		network:  network,
-		client:   &http.Client{Timeout: upstreamPerRequestTimeout},
+		client:   client,
 		headers:  h,
 	}, nil
 }
@@ -151,6 +193,14 @@ func (t *apiTarget) do(ctx context.Context, method, path string, query url.Value
 	}
 	resp, err := t.client.Do(req)
 	if err != nil {
+		switch {
+		case errors.Is(err, errRedirectRefused):
+			return nil, c2protocol.NewRPCError(c2protocol.CodeUpstreamError, "redirect_refused",
+				t.provider+": upstream redirect refused (C2 adapters never follow redirects)")
+		case errors.Is(err, errDialNotAllowed):
+			return nil, c2protocol.NewRPCError(c2protocol.CodeUpstreamError, "upstream_address_blocked",
+				t.provider+": "+c2protocol.SanitizeSingleLine(err.Error(), 300))
+		}
 		return nil, upstreamTransportError(t.provider, ctx, err)
 	}
 	defer resp.Body.Close()
@@ -161,6 +211,13 @@ func (t *apiTarget) do(ctx context.Context, method, path string, query url.Value
 	if len(raw) > maxUpstreamBodyBytes {
 		return nil, c2protocol.NewRPCError(c2protocol.CodeUpstreamError, "upstream_response_too_large",
 			t.provider+": upstream response exceeds the bounded read limit")
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// Defensive: CheckRedirect already refuses redirects, but a 3xx that is
+		// returned without a Location (or with redirect handling disabled) must
+		// never be treated as success.
+		return nil, c2protocol.NewRPCError(c2protocol.CodeUpstreamError, "redirect_refused",
+			t.provider+": upstream redirect refused (C2 adapters never follow redirects)")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, upstreamHTTPError(t.provider, resp.StatusCode, raw)

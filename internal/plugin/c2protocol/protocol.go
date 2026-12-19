@@ -462,18 +462,44 @@ func NormalizeCommand(commandKind, command string, args []string) (kind, cmd str
 	return kind, cmd, normArgs
 }
 
-type canonicalCommand struct {
+// executeIdentity is the canonical, hashed identity of one task_execute. It
+// covers EVERY field that changes what the adapter is asked to execute:
+// command kind, provider operation id (an operation/ability selector for
+// adapters that use it), the command text, argv and the effective execution
+// timeout. The session/target, plugin id+version+manifest hash and action id
+// are bound separately by the approval ticket, the c2_actions row and the
+// replay checks.
+//
+// The approval card MUST render this same identity: operation id, command and
+// every arg (bounded with an explicit truncation marker when oversized). A
+// hash that omitted an executed field would let an operator approve one thing
+// while a different thing executes.
+type executeIdentity struct {
 	CommandKind string   `json:"commandKind"`
+	OperationID string   `json:"operationId"`
 	Command     string   `json:"command"`
 	Args        []string `json:"args"`
+	TimeoutSec  int      `json:"timeoutSec"`
 }
 
-// CanonicalCommandHash is the SHA-256 over the canonical JSON form of the
-// command identity. Both the broker and the approval card use this value; the
-// raw command text is never stored in c2_actions.
-func CanonicalCommandHash(commandKind, command string, args []string) string {
+// CanonicalCommandHash is the SHA-256 over the canonical JSON form of the full
+// executed command identity (kind + operationId + command + args + effective
+// timeoutSec). Both the broker/approval card and the adapter-side validation
+// use this value; the raw command text is never stored in c2_actions.
+//
+// Normalization: kind lower-cased/trimmed, operationId trimmed, command text
+// trimmed with CRLF→LF (internal whitespace preserved), args trimmed, args []
+// (never null). The timeout passed here must be the effective timeout that is
+// actually sent to the adapter (see ClampTimeout).
+func CanonicalCommandHash(commandKind, operationID, command string, args []string, timeoutSec int) string {
 	kind, cmd, normArgs := NormalizeCommand(commandKind, command, args)
-	payload, _ := json.Marshal(canonicalCommand{CommandKind: kind, Command: cmd, Args: normArgs})
+	payload, _ := json.Marshal(executeIdentity{
+		CommandKind: kind,
+		OperationID: strings.TrimSpace(operationID),
+		Command:     cmd,
+		Args:        normArgs,
+		TimeoutSec:  timeoutSec,
+	})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
@@ -552,8 +578,11 @@ func ValidateExecute(p *TaskExecuteParams) error {
 		return fmt.Errorf("timeoutSec must be between 0 and %d", MaxTimeoutSec)
 	}
 	// The adapter must receive the same canonical identity the broker stored.
-	if p.CommandHash != "" && p.CommandHash != CanonicalCommandHash(p.CommandKind, p.Command, p.Args) {
-		return fmt.Errorf("commandHash does not match the canonical command identity")
+	// The hash covers commandKind + operationId + command + args + timeoutSec,
+	// so an approval for one operation/argv/timeout can never be replayed with
+	// a modified executed field.
+	if p.CommandHash != "" && p.CommandHash != CanonicalCommandHash(p.CommandKind, p.OperationID, p.Command, p.Args, p.TimeoutSec) {
+		return fmt.Errorf("commandHash does not match the canonical execute identity (commandKind+operationId+command+args+timeoutSec)")
 	}
 	return nil
 }

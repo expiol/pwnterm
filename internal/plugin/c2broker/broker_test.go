@@ -31,7 +31,7 @@ func allOps() []string { return append([]string(nil), c2protocol.Operations()...
 
 // newTestHarness installs a signed builtin c2-adapter plugin, enables it, binds
 // a task that authorizes it, and builds a Broker with a scripted runner.
-func newTestHarness(t *testing.T, pluginID, provider string, ops []string, runner Runner) *testHarness {
+func newTestHarness(t *testing.T, pluginID, provider string, ops []string, runner Runner, extraSecrets ...string) *testHarness {
 	t.Helper()
 	ctx := context.Background()
 	home := t.TempDir()
@@ -53,7 +53,7 @@ func newTestHarness(t *testing.T, pluginID, provider string, ops []string, runne
 		ID:            pluginID, Version: "1.0.0", Name: "C2 reference adapter test",
 		Kind: plugin.KindC2Adapter, Compat: plugin.Compat{PwnTerm: ">=3.3.0 <4"},
 		Capabilities: []string{"c2"}, Entrypoint: &plugin.Entrypoint{Type: plugin.EntrypointBuiltin},
-		Permissions: &plugin.Permissions{Spawn: true, Secrets: []string{"env:PWNTERM_C2_BROKER_TEST_ADAPTER"}},
+		Permissions: &plugin.Permissions{Spawn: true, Secrets: append([]string{"env:C2_BROKER_TEST_ADAPTER"}, extraSecrets...)},
 		C2:          &plugin.C2Spec{Provider: provider, Operations: ops},
 		Files:       map[string]string{},
 	}
@@ -213,7 +213,7 @@ func TestExecuteRequiresApprovalAndReplayNeverReexecutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	wantHash := c2protocol.CanonicalCommandHash("shell", "id", nil)
+	wantHash := c2protocol.CanonicalCommandHash("shell", "", "id", nil, 30)
 	if res.CommandHash != wantHash || res.SessionID != "mock-sess-1" || res.Target != "mock-host-1.invalid" || res.Policy.PluginID != "c2-mock" {
 		t.Fatalf("resolution = %+v", res)
 	}
@@ -395,7 +395,7 @@ func TestOutputStoresArtifactAndTrustAgentEvidenceWithoutPromotion(t *testing.T)
 	if out.Action.Status != platform.C2ActionCompleted || out.ArtifactID == "" || out.EvidenceID == "" || !out.StatusChanged {
 		t.Fatalf("output = %+v", out)
 	}
-	if out.Action.CommandHash != c2protocol.CanonicalCommandHash("shell", "cat /etc/shadow", nil) {
+	if out.Action.CommandHash != c2protocol.CanonicalCommandHash("shell", "", "cat /etc/shadow", nil, 30) {
 		t.Fatalf("command hash changed: %s", out.Action.CommandHash)
 	}
 
@@ -569,7 +569,7 @@ func TestTaskAuthorizationAndOperationSubsetFailClosed(t *testing.T) {
 	// Only list_sessions declared: execute must be denied by c2.operations.
 	h := newTestHarness(t, "c2-mock", "mock", []string{c2protocol.OpListSessions}, nil)
 	runner := h.b.Runner.(*scriptedRunner)
-	if _, err := h.b.Resolve(ctx, ToolTaskExecute, execArgs(nil)); err == nil || !strings.Contains(err.Error(), "operation in c2.operations") {
+	if _, err := h.b.Resolve(ctx, ToolTaskExecute, execArgs(nil)); err == nil || !strings.Contains(err.Error(), "does not declare c2 operation") {
 		t.Fatalf("undeclared operation err = %v", err)
 	}
 	if _, err := h.b.Resolve(ctx, ToolTaskExecute, execArgs(map[string]any{"plugin_id": "c2-mock"})); err == nil || !strings.Contains(err.Error(), "does not declare c2 operation") {
@@ -682,12 +682,12 @@ func processRunnerPolicy() plugin.LaunchPolicy {
 		PluginID: "c2-mock", Version: "1.0.0", Kind: plugin.KindC2Adapter, Mode: plugin.LaunchModeBuiltin,
 		C2:             &plugin.C2Spec{Provider: "mock", Operations: allOps()},
 		BuiltinArgv:    []string{os.Args[0], "__plugin-adapter", "c2-mock"},
-		SecretEnvNames: []string{"PWNTERM_C2_BROKER_TEST_ADAPTER"},
+		SecretEnvNames: []string{"C2_BROKER_TEST_ADAPTER"},
 	}
 }
 
 func TestProcessRunnerRealSubprocess(t *testing.T) {
-	t.Setenv("PWNTERM_C2_BROKER_TEST_ADAPTER", "1")
+	t.Setenv("C2_BROKER_TEST_ADAPTER", "1")
 	// A hostile inherited variable that is NOT declared in the manifest must
 	// never reach the adapter's environment.
 	t.Setenv("PWNTERM_UNRELATED_SECRET", "must-not-leak")
@@ -709,13 +709,13 @@ func TestProcessRunnerRealSubprocess(t *testing.T) {
 	// AdapterEnv must only contain allowed variables + declared secret names.
 	pol := processRunnerPolicy()
 	pol.PluginID = "c2-x"
-	pol.SecretEnvNames = []string{"PWNTERM_C2_BROKER_TEST_ADAPTER"}
+	pol.SecretEnvNames = []string{"C2_BROKER_TEST_ADAPTER"}
 	got := AdapterEnv(pol, "/tmp/private-dir")
 	joined := strings.Join(got, "\n")
 	if strings.Contains(joined, "PWNTERM_UNRELATED_SECRET") || strings.Contains(joined, "must-not-leak") {
 		t.Fatalf("undeclared env leaked into adapter env:\n%s", joined)
 	}
-	for _, want := range []string{"PATH=/usr/bin:/bin", "HOME=/tmp/private-dir", "TMPDIR=/tmp/private-dir", "PWNTERM_C2_PLUGIN_ID=c2-x", "PWNTERM_C2_PROVIDER=mock", "PWNTERM_C2_NETWORK=", "PWNTERM_C2_BROKER_TEST_ADAPTER=1"} {
+	for _, want := range []string{"PATH=/usr/bin:/bin", "HOME=/tmp/private-dir", "TMPDIR=/tmp/private-dir", "PWNTERM_C2_PLUGIN_ID=c2-x", "PWNTERM_C2_PROVIDER=mock", "PWNTERM_C2_NETWORK=", "C2_BROKER_TEST_ADAPTER=1"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("adapter env missing %q:\n%s", want, joined)
 		}
@@ -728,7 +728,7 @@ func TestProcessRunnerRealSubprocess(t *testing.T) {
 	params := c2protocol.TaskExecuteParams{
 		PwntermTaskID: "task-1", ActionID: "act-crash", SessionID: "mock-sess-1", CommandKind: "shell", Command: "mock:crash",
 	}
-	params.CommandHash = c2protocol.CanonicalCommandHash(params.CommandKind, params.Command, params.Args)
+	params.CommandHash = c2protocol.CanonicalCommandHash(params.CommandKind, params.OperationID, params.Command, params.Args, params.TimeoutSec)
 	_, err = r.Call(ctx, processRunnerPolicy(), c2protocol.MethodTaskExecute, params)
 	var ce *CallError
 	if !errors.As(err, &ce) {
@@ -742,7 +742,7 @@ func TestProcessRunnerRealSubprocess(t *testing.T) {
 	slow := c2protocol.TaskExecuteParams{
 		PwntermTaskID: "task-1", ActionID: "act-slow", SessionID: "mock-sess-1", CommandKind: "shell", Command: "mock:slow:5000",
 	}
-	slow.CommandHash = c2protocol.CanonicalCommandHash(slow.CommandKind, slow.Command, slow.Args)
+	slow.CommandHash = c2protocol.CanonicalCommandHash(slow.CommandKind, slow.OperationID, slow.Command, slow.Args, slow.TimeoutSec)
 	tctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
 	_, err = r.Call(tctx, processRunnerPolicy(), c2protocol.MethodTaskExecute, slow)
@@ -758,7 +758,7 @@ func TestProcessRunnerRealSubprocess(t *testing.T) {
 	rej := c2protocol.TaskExecuteParams{
 		PwntermTaskID: "task-1", ActionID: "act-rej", SessionID: "mock-sess-1", CommandKind: "shell", Command: "mock:reject",
 	}
-	rej.CommandHash = c2protocol.CanonicalCommandHash(rej.CommandKind, rej.Command, rej.Args)
+	rej.CommandHash = c2protocol.CanonicalCommandHash(rej.CommandKind, rej.OperationID, rej.Command, rej.Args, rej.TimeoutSec)
 	_, err = r.Call(ctx, processRunnerPolicy(), c2protocol.MethodTaskExecute, rej)
 	ce = nil
 	if !errors.As(err, &ce) || ce.Unknown || ce.Code != "mock_rejected" {
@@ -776,7 +776,7 @@ func TestProcessRunnerRealSubprocess(t *testing.T) {
 }
 
 func TestBrokerWithProcessRunnerCountsOneExecuteOnCrash(t *testing.T) {
-	t.Setenv("PWNTERM_C2_BROKER_TEST_ADAPTER", "1")
+	t.Setenv("C2_BROKER_TEST_ADAPTER", "1")
 	ctx := context.Background()
 	real := &ProcessRunner{Version: "3.3.0"}
 	counting := &countingRunner{inner: real}

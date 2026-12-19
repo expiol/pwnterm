@@ -85,23 +85,36 @@ func TestFrameRoundTripAndLimits(t *testing.T) {
 }
 
 func TestCanonicalCommandHash(t *testing.T) {
-	a := CanonicalCommandHash(" shell ", "  whoami \r\n", []string{" -a "})
-	b := CanonicalCommandHash("shell", "whoami", []string{"-a"})
+	a := CanonicalCommandHash(" shell ", " op-1 ", "  whoami \r\n", []string{" -a "}, 30)
+	b := CanonicalCommandHash("shell", "op-1", "whoami", []string{"-a"}, 30)
 	if a != b {
 		t.Fatalf("canonical hash not stable across whitespace: %s vs %s", a, b)
 	}
 	if len(a) != 64 {
 		t.Fatalf("hash length = %d", len(a))
 	}
-	if c := CanonicalCommandHash("powershell", "whoami", nil); c == a {
+	if c := CanonicalCommandHash("powershell", "op-1", "whoami", []string{"-a"}, 30); c == a {
 		t.Fatal("different command kinds must hash differently")
 	}
-	if c := CanonicalCommandHash("shell", "whoami -a", nil); c == a {
+	if c := CanonicalCommandHash("shell", "op-2", "whoami", []string{"-a"}, 30); c == a {
+		t.Fatal("different operation ids must hash differently (operation_id is an executed field)")
+	}
+	if c := CanonicalCommandHash("shell", "op-1", "whoami", []string{"-b"}, 30); c == a {
+		t.Fatal("different args must hash differently")
+	}
+	if c := CanonicalCommandHash("shell", "op-1", "whoami", []string{"-a"}, 60); c == a {
+		t.Fatal("different timeouts must hash differently (timeoutSec is an executed field)")
+	}
+	if c := CanonicalCommandHash("shell", "op-1", "whoami -a", nil, 30); c == a {
 		t.Fatal("different argv-ish commands must hash differently")
 	}
 	// Internal whitespace is semantic and must not be collapsed.
-	if CanonicalCommandHash("shell", "echo  a", nil) == CanonicalCommandHash("shell", "echo a", nil) {
+	if CanonicalCommandHash("shell", "", "echo  a", nil, 0) == CanonicalCommandHash("shell", "", "echo a", nil, 0) {
 		t.Fatal("internal whitespace collapsed by canonical hash")
+	}
+	// A nil args slice and an empty args slice hash identically (canonical []).
+	if CanonicalCommandHash("shell", "", "id", nil, 0) != CanonicalCommandHash("shell", "", "id", []string{}, 0) {
+		t.Fatal("nil vs empty args hashed differently")
 	}
 }
 
@@ -110,9 +123,18 @@ func TestValidateExecute(t *testing.T) {
 		PwntermTaskID: "task_1", ActionID: "act_1", SessionID: "sess-1",
 		CommandKind: "shell", Command: "id",
 	}
-	base.CommandHash = CanonicalCommandHash(base.CommandKind, base.Command, base.Args)
+	base.CommandHash = CanonicalCommandHash(base.CommandKind, base.OperationID, base.Command, base.Args, base.TimeoutSec)
 	if err := ValidateExecute(&base); err != nil {
 		t.Fatalf("valid execute rejected: %v", err)
+	}
+	// A hash that covers operation id / args / timeout validates.
+	rich := TaskExecuteParams{
+		PwntermTaskID: "task_1", ActionID: "act_1", SessionID: "sess-1",
+		CommandKind: "ability", OperationID: "op-9", Command: "T1059", Args: []string{"-a", "b"}, TimeoutSec: 45,
+	}
+	rich.CommandHash = CanonicalCommandHash(rich.CommandKind, rich.OperationID, rich.Command, rich.Args, rich.TimeoutSec)
+	if err := ValidateExecute(&rich); err != nil {
+		t.Fatalf("valid rich execute rejected: %v", err)
 	}
 	cases := []struct {
 		name string
@@ -128,6 +150,9 @@ func TestValidateExecute(t *testing.T) {
 		{"too many args", func(p *TaskExecuteParams) { p.Args = make([]string, MaxCommandArgs+1) }, "too many args"},
 		{"timeout", func(p *TaskExecuteParams) { p.TimeoutSec = MaxTimeoutSec + 1 }, "timeoutSec"},
 		{"hash drift", func(p *TaskExecuteParams) { p.CommandHash = strings.Repeat("0", 64) }, "commandHash"},
+		{"args not covered by hash", func(p *TaskExecuteParams) { p.Args = []string{"--extra"} }, "commandHash"},
+		{"operation id not covered by hash", func(p *TaskExecuteParams) { p.OperationID = "op-other" }, "commandHash"},
+		{"timeout not covered by hash", func(p *TaskExecuteParams) { p.TimeoutSec = 31 }, "commandHash"},
 	}
 	for _, tc := range cases {
 		p := base

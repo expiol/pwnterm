@@ -133,7 +133,7 @@ func newSliverAdapter(pluginID string) (*sliverAdapter, error) {
 	if op := c2protocol.SanitizeSingleLine(cfg.Operator, 64); op != "" {
 		headers["X-Sliver-Operator"] = op
 	}
-	target, err := newAPITarget("c2-sliver", "SLIVER_BRIDGE_URL", "http", headers)
+	target, err := newAPITarget("c2-sliver", "SLIVER_BRIDGE_URL", headers)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +343,7 @@ func (a *sliverAdapter) taskExecute(ctx context.Context, params json.RawMessage)
 		return c2protocol.Envelope{}, invalidParams("task_execute params are not valid JSON")
 	}
 	if p.CommandHash == "" {
-		p.CommandHash = c2protocol.CanonicalCommandHash(p.CommandKind, p.Command, p.Args)
+		p.CommandHash = c2protocol.CanonicalCommandHash(p.CommandKind, p.OperationID, p.Command, p.Args, p.TimeoutSec)
 	}
 	if err := c2protocol.ValidateExecute(&p); err != nil {
 		return c2protocol.Envelope{}, invalidParams(err.Error())

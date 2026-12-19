@@ -37,9 +37,11 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
@@ -146,11 +148,16 @@ type Approval struct {
 	Target         string
 	CommandKind    string
 	CommandHash    string
-	ActionID       string
-	C2ActionID     string
-	Replay         bool
-	IssuedAt       time.Time
-	ExpiresAt      time.Time
+	// OperationID / TimeoutSec are bound explicitly in addition to being
+	// covered by CommandHash, so a ticket can never be replayed with a
+	// modified provider operation id or execution timeout.
+	OperationID string
+	TimeoutSec  int
+	ActionID    string
+	C2ActionID  string
+	Replay      bool
+	IssuedAt    time.Time
+	ExpiresAt   time.Time
 }
 
 // Resolution is the side-effect-free plan of one C2 tool call: which
@@ -247,17 +254,24 @@ type (
 		// Defaults to c2protocol.DefaultRPCTimeout (30s).
 		RPCTimeout time.Duration
 		Now        func() time.Time
+		// EgressGuard is the host kill-switch / pinned-egress guard, invoked
+		// before EVERY adapter call (which may perform direct HTTP from a
+		// child process that cannot be routed through the host egress
+		// gateway). Returning an error blocks the call before any request
+		// frame is written. nil means "no host egress policy to enforce".
+		EgressGuard func(ctx context.Context, task platform.Task, provider string) error
 	}
 	// Broker owns the C2 broker state for one App session.
 	Broker struct {
-		plugins   *plugin.Store
-		store     *platform.Store
-		service   *platform.Service
-		sessionID string
-		version   string
-		runID     func(ctx context.Context) string
-		Runner    Runner
-		now       func() time.Time
+		plugins     *plugin.Store
+		store       *platform.Store
+		service     *platform.Service
+		sessionID   string
+		version     string
+		runID       func(ctx context.Context) string
+		Runner      Runner
+		now         func() time.Time
+		egressGuard func(ctx context.Context, task platform.Task, provider string) error
 
 		mu        sync.Mutex
 		timeout   time.Duration
@@ -271,7 +285,7 @@ func New(o Options) *Broker {
 	b := &Broker{
 		plugins: o.Plugins, store: o.Store, service: o.Service,
 		sessionID: strings.TrimSpace(o.SessionID), version: strings.TrimSpace(o.Version),
-		runID: o.RunID, Runner: o.Runner, now: o.Now,
+		runID: o.RunID, Runner: o.Runner, now: o.Now, egressGuard: o.EgressGuard,
 		timeout: c2protocol.DefaultRPCTimeout, approvals: map[string]Approval{},
 	}
 	if b.Runner == nil {
@@ -303,6 +317,23 @@ func (b *Broker) SetRunner(r Runner) {
 	}
 }
 
+// SetEgressGuard installs (or clears, with nil) the host egress guard invoked
+// before every adapter call. See Options.EgressGuard.
+func (b *Broker) SetEgressGuard(fn func(ctx context.Context, task platform.Task, provider string) error) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.egressGuard = fn
+	b.mu.Unlock()
+}
+
+func (b *Broker) currentEgressGuard() func(ctx context.Context, task platform.Task, provider string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.egressGuard
+}
+
 func (b *Broker) rpcTimeout() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -331,7 +362,8 @@ func (b *Broker) GrantApproval(res Resolution) Approval {
 		PluginID: res.Policy.PluginID, PluginVersion: res.Policy.Version,
 		ManifestSHA256: res.Policy.ManifestSHA256, Provider: providerOf(res.Policy),
 		Operation: res.Operation, SessionID: res.SessionID, Target: res.Target,
-		CommandKind: res.CommandKind, CommandHash: res.CommandHash, ActionID: res.ActionID,
+		CommandKind: res.CommandKind, CommandHash: res.CommandHash, OperationID: res.OperationID,
+		TimeoutSec: res.TimeoutSec, ActionID: res.ActionID,
 		Replay: res.Replay, IssuedAt: now, ExpiresAt: now.Add(c2protocol.ApprovalTTL),
 	}
 	if res.Action != nil {
@@ -385,6 +417,9 @@ func (a Approval) matches(res Resolution) error {
 	case ToolTaskExecute:
 		if a.ActionID != res.ActionID || a.SessionID != res.SessionID || a.Target != res.Target {
 			return fmt.Errorf("ticket action/session/target no longer matches")
+		}
+		if a.OperationID != res.OperationID || a.TimeoutSec != res.TimeoutSec {
+			return fmt.Errorf("ticket operation id/timeout no longer matches")
 		}
 		if a.Replay != res.Replay {
 			return fmt.Errorf("ticket replay state no longer matches")
@@ -501,11 +536,15 @@ func (b *Broker) resolveExecute(ctx context.Context, task platform.Task, raw jso
 	}
 	sessionID := strings.TrimSpace(req.SessionID)
 	operationID := strings.TrimSpace(req.OperationID)
+	effectiveTimeout := c2protocol.ClampTimeout(req.TimeoutSec)
 	params := c2protocol.TaskExecuteParams{
 		PwntermTaskID: task.ID, ActionID: actionID, SessionID: sessionID, OperationID: operationID,
-		CommandKind: req.CommandKind, Command: req.Command, Args: req.Args, TimeoutSec: req.TimeoutSec,
+		CommandKind: req.CommandKind, Command: req.Command, Args: req.Args, TimeoutSec: effectiveTimeout,
 	}
-	params.CommandHash = c2protocol.CanonicalCommandHash(req.CommandKind, req.Command, req.Args)
+	// The hash covers EVERY executed field: commandKind, operationId, command,
+	// args and the effective timeoutSec. The approval card renders the same
+	// fields (with an explicit truncation marker when oversized).
+	params.CommandHash = c2protocol.CanonicalCommandHash(req.CommandKind, operationID, req.Command, req.Args, effectiveTimeout)
 	if err := c2protocol.ValidateExecute(&params); err != nil {
 		return Resolution{}, err
 	}
@@ -558,7 +597,7 @@ func (b *Broker) resolveExecute(ctx context.Context, task platform.Task, raw jso
 	res.SessionID = canonicalID
 	res.Target = target
 	res.ApprovalID = platform.NewID("apv")
-	res.Detail = executeApprovalDetail(res, cmd)
+	res.Detail = executeApprovalDetail(res)
 	res.AuditDetail = hashOnlyDetail(res)
 	res.ApprovalReason = "C2 task_execute dispatches a command to a remote C2 session through the authorized adapter; every execute needs live interactive operator approval. --yes/AutoApprove/bypassPermissions cannot bypass it and non-interactive runs are denied."
 	return res, nil
@@ -676,9 +715,15 @@ func (b *Broker) resolvePolicy(task platform.Task, requested, op string) (plugin
 			}
 			continue
 		}
-		if checkC2Policy(pol, op) == nil {
-			candidates = append(candidates, pol)
+		if cerr := checkC2Policy(pol, op); cerr != nil {
+			// Keep the specific reason (undeclared operation, reserved secret
+			// ref, unsupported mode, ...) so a fail-closed denial is explained.
+			if firstErr == nil {
+				firstErr = cerr
+			}
+			continue
 		}
+		candidates = append(candidates, pol)
 	}
 	switch len(candidates) {
 	case 0:
@@ -718,6 +763,11 @@ func checkC2Policy(pol plugin.LaunchPolicy, op string) error {
 	default:
 		return fmt.Errorf("plugin %s declares unsupported c2 provider %q", pol.PluginID, pol.C2.Provider)
 	}
+	// A manifest's permissions.secrets must never be able to override
+	// launcher-owned or code-loading/TLS/egress environment variables.
+	if err := validateAdapterSecretRefs(pol); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -738,13 +788,24 @@ func taskLabel(task platform.Task) string {
 // ---------------------------------------------------------------------------
 // Low-level adapter call (never retried)
 
-func (b *Broker) callAdapter(ctx context.Context, pol plugin.LaunchPolicy, method string, params any) (c2protocol.Envelope, error) {
+func (b *Broker) callAdapter(ctx context.Context, task platform.Task, pol plugin.LaunchPolicy, method string, params any) (c2protocol.Envelope, error) {
 	op, ok := c2protocol.OperationForMethod(method)
 	if !ok {
 		return c2protocol.Envelope{}, fmt.Errorf("C2 method %q is not a fixed pwnterm-c2/1 operation", method)
 	}
 	if err := checkC2Policy(pol, op); err != nil {
 		return c2protocol.Envelope{}, err
+	}
+	// Host egress guard (kill-switch / pinned upstream / task proxy profile):
+	// the adapter makes its own HTTP calls from a child process and cannot be
+	// routed through the host egress gateway, so ANY locked or pinned egress
+	// policy blocks the call before a request frame is written. The message is
+	// explicit about the policy that blocked it.
+	if guard := b.currentEgressGuard(); guard != nil {
+		if gerr := guard(ctx, task, providerOf(pol)); gerr != nil {
+			return c2protocol.Envelope{}, &CallError{Stage: "egress", Code: "egress_guard_blocked",
+				Message: redactAdapterText(gerr.Error()), Unknown: false}
+		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, b.rpcTimeout())
 	defer cancel()
@@ -757,19 +818,27 @@ func (b *Broker) callAdapter(ctx context.Context, pol plugin.LaunchPolicy, metho
 	return env, nil
 }
 
+// redactAdapterText is the single choke point for adapter/guard error text
+// that may be stored in c2_actions.error or written to the audit trail: strip
+// terminal controls, collapse to one bounded line and redact credential-like
+// shapes (platform.RedactText).
+func redactAdapterText(msg string) string {
+	return platform.RedactText(c2protocol.SanitizeSingleLine(msg, 400))
+}
+
 func classifyCallError(err error) (code string, unknown bool, message string) {
 	var ce *CallError
 	if errors.As(err, &ce) {
-		return ce.ErrorCode(), ce.Unknown, c2protocol.SanitizeSingleLine(ce.Message, 400)
+		return ce.ErrorCode(), ce.Unknown, redactAdapterText(ce.Message)
 	}
-	return "adapter_error", false, c2protocol.SanitizeSingleLine(err.Error(), 400)
+	return "adapter_error", false, redactAdapterText(err.Error())
 }
 
 // ---------------------------------------------------------------------------
 // read-only operations
 
 func (b *Broker) listSessionsWithPolicy(ctx context.Context, task platform.Task, pol plugin.LaunchPolicy, limit int) ([]c2protocol.Session, error) {
-	env, err := b.callAdapter(ctx, pol, c2protocol.MethodListSessions, c2protocol.ListParams{PwntermTaskID: task.ID, Limit: limit})
+	env, err := b.callAdapter(ctx, task, pol, c2protocol.MethodListSessions, c2protocol.ListParams{PwntermTaskID: task.ID, Limit: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -810,7 +879,7 @@ func (b *Broker) ListListeners(ctx context.Context, raw json.RawMessage) (ListLi
 	if err != nil {
 		return ListListenersResult{}, err
 	}
-	env, err := b.callAdapter(ctx, res.Policy, c2protocol.MethodListListeners, c2protocol.ListParams{PwntermTaskID: res.Task.ID, Limit: res.Limit})
+	env, err := b.callAdapter(ctx, res.Task, res.Policy, c2protocol.MethodListListeners, c2protocol.ListParams{PwntermTaskID: res.Task.ID, Limit: res.Limit})
 	if err != nil {
 		return ListListenersResult{}, fmt.Errorf("c2_list_listeners failed: %w", err)
 	}
@@ -838,7 +907,7 @@ func (b *Broker) ListOperations(ctx context.Context, raw json.RawMessage) (ListO
 	if err != nil {
 		return ListOperationsResult{}, err
 	}
-	env, err := b.callAdapter(ctx, res.Policy, c2protocol.MethodListOperations, c2protocol.ListParams{PwntermTaskID: res.Task.ID, Limit: res.Limit})
+	env, err := b.callAdapter(ctx, res.Task, res.Policy, c2protocol.MethodListOperations, c2protocol.ListParams{PwntermTaskID: res.Task.ID, Limit: res.Limit})
 	if err != nil {
 		return ListOperationsResult{}, fmt.Errorf("c2_list_operations failed: %w", err)
 	}
@@ -930,7 +999,7 @@ func (b *Broker) Execute(ctx context.Context, raw json.RawMessage) (ExecuteResul
 		OperationID: res.OperationID, CommandKind: res.CommandKind, Command: res.Command,
 		Args: res.Args, TimeoutSec: res.TimeoutSec, CommandHash: res.CommandHash,
 	}
-	env, callErr := b.callAdapter(ctx, res.Policy, c2protocol.MethodTaskExecute, params)
+	env, callErr := b.callAdapter(ctx, res.Task, res.Policy, c2protocol.MethodTaskExecute, params)
 	if callErr != nil {
 		code, unknown, msg := classifyCallError(callErr)
 		now := b.now()
@@ -1055,7 +1124,7 @@ func (b *Broker) applyExecuteEnvelope(ctx context.Context, res Resolution, row p
 			errCode = strings.TrimSpace(env.ErrorCode)
 		}
 		if strings.TrimSpace(env.Error) != "" {
-			msg = c2protocol.SanitizeSingleLine(env.Error, 400)
+			msg = redactAdapterText(env.Error)
 		}
 		updated, uerr := b.store.UpdateC2Action(ctx, row.ID, platform.C2ActionUpdate{
 			Status: strPtr(platform.C2ActionFailed), ProviderTaskID: strPtr(data.ProviderTaskID),
@@ -1131,7 +1200,7 @@ func (b *Broker) Output(ctx context.Context, raw json.RawMessage) (OutputResult,
 		PwntermTaskID: res.Task.ID, ActionID: action.ActionID, ProviderTaskID: action.ProviderTaskID,
 		SessionID: action.SessionID, CommandHash: action.CommandHash,
 	}
-	env, callErr := b.callAdapter(ctx, res.Policy, c2protocol.MethodTaskOutput, params)
+	env, callErr := b.callAdapter(ctx, res.Task, res.Policy, c2protocol.MethodTaskOutput, params)
 	if callErr != nil {
 		code, _, msg := classifyCallError(callErr)
 		b.audit(ctx, auditRecord{
@@ -1186,7 +1255,7 @@ func (b *Broker) Output(ctx context.Context, raw json.RawMessage) (OutputResult,
 			ec = strings.TrimSpace(env.ErrorCode)
 		}
 		if strings.TrimSpace(env.Error) != "" {
-			msg = c2protocol.SanitizeSingleLine(env.Error, 400)
+			msg = redactAdapterText(env.Error)
 		}
 		upd.ErrorCode = &ec
 		upd.Error = &msg
@@ -1249,7 +1318,7 @@ func (b *Broker) Stop(ctx context.Context, raw json.RawMessage) (StopResult, err
 		PwntermTaskID: res.Task.ID, ActionID: action.ActionID, ProviderTaskID: action.ProviderTaskID,
 		SessionID: action.SessionID, Reason: c2protocol.SanitizeSingleLine(res.Reason, 200), TimeoutSec: res.TimeoutSec,
 	}
-	env, callErr := b.callAdapter(ctx, res.Policy, c2protocol.MethodTaskStop, params)
+	env, callErr := b.callAdapter(ctx, res.Task, res.Policy, c2protocol.MethodTaskStop, params)
 	if callErr != nil {
 		code, unknown, msg := classifyCallError(callErr)
 		if unknown {
@@ -1542,22 +1611,112 @@ func kindLabel(kind string) string {
 	return kind
 }
 
-func executeApprovalDetail(res Resolution, commandPreview string) string {
-	// Short labelled lines: the CLI approval card hard-wraps at ~80 columns and
-	// this keeps plugin/provider values readable (not split mid-word).
-	lines := []string{
-		"C2 task_execute — operator approval required",
-		"plugin: " + res.Policy.PluginID + " v" + res.Policy.Version,
-		"provider: " + providerOf(res.Policy),
-		"manifest sha256: " + res.Policy.ManifestSHA256,
-		"action id: " + res.ActionID,
-		"session: " + res.SessionID,
-		"host: " + res.Target,
-		"command kind: " + displayKind(res.CommandKind),
-		"command hash (sha256): " + res.CommandHash,
-		"command preview: " + c2protocol.SanitizeSingleLine(commandPreview, 160),
+// ApprovalDetailMaxBytes is the hard upper bound of the execute approval card
+// built by the broker. The CLI approval preview capacity is set above this
+// value so the rendered card never silently cuts the detail. When the full
+// executed identity does not fit, command/args are rendered as explicit
+// "TRUNCATED PREVIEW"s with their exact byte lengths; the full values are
+// always bound by the command hash shown in full on the same card.
+const ApprovalDetailMaxBytes = 3600
+
+func argsTotalBytes(args []string) int {
+	total := 0
+	for _, a := range args {
+		total += len(a)
 	}
-	return strings.Join(lines, "\n")
+	return total
+}
+
+// previewJSON trims a JSON-encoded value to at most budget bytes (on a valid
+// UTF-8 boundary) and marks the cut with an ellipsis. Only used for the
+// explicitly truncated fallback; full values are shown verbatim when they fit.
+func previewJSON(s string, budget int) string {
+	if budget < 16 {
+		budget = 16
+	}
+	if len(s) <= budget {
+		return s
+	}
+	cut := s[:budget-3]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + "…"
+}
+
+// executeApprovalDetail renders the operator approval card for c2_task_execute.
+// It must show the SAME fields the broker hashes and the adapter executes:
+// command kind, full provider operation id, command text, ALL argv entries and
+// the effective timeout. command/args are rendered as lossless JSON (newlines
+// and control characters escaped) so the operator sees the exact bytes rather
+// than a possibly-misleading raw preview. Oversized identities are never
+// silently cut: they become explicit "TRUNCATED PREVIEW" lines with exact byte
+// lengths, and the full values remain bound by the command hash.
+func executeApprovalDetail(res Resolution) string {
+	opID := res.OperationID
+	if opID == "" {
+		opID = "(none)"
+	}
+	args := res.Args
+	if args == nil {
+		args = []string{}
+	}
+	cmdJSON, _ := json.Marshal(res.Command)
+	argsJSON, _ := json.Marshal(args)
+	header := []string{
+		"C2 task_execute — operator approval required",
+		"plugin: " + res.Policy.PluginID + " v" + res.Policy.Version + " | provider: " + providerOf(res.Policy),
+		"manifest sha256: " + res.Policy.ManifestSHA256,
+		"action id: " + res.ActionID + " | session: " + res.SessionID + " | host: " + res.Target,
+		"command kind: " + displayKind(res.CommandKind) + " | timeout sec: " + strconv.Itoa(res.TimeoutSec),
+		"operation id: " + opID,
+	}
+	hashLine := "command hash (sha256): " + res.CommandHash
+	noteLine := "hash covers commandKind+operationId+command+args+timeoutSec; verify it independently before approving. command/args are shown as lossless JSON."
+	fullLines := append([]string{}, header...)
+	fullLines = append(fullLines,
+		fmt.Sprintf("command (%d bytes, JSON string): %s", len(res.Command), cmdJSON),
+		fmt.Sprintf("args (%d, %d bytes, JSON array): %s", len(args), argsTotalBytes(args), argsJSON),
+		hashLine, noteLine)
+	full := strings.Join(fullLines, "\n")
+	if len(full) <= ApprovalDetailMaxBytes {
+		return full
+	}
+
+	// Oversized: explicit truncated previews. The full exact values remain
+	// bound by the command hash; lengths and truncation are stated explicitly.
+	cmdLabel := fmt.Sprintf("command (%d bytes, JSON string; TRUNCATED PREVIEW — exact bytes bound by command hash): ", len(res.Command))
+	argLabel := fmt.Sprintf("args (%d, %d bytes, JSON array; TRUNCATED PREVIEW — exact args bound by command hash): ", len(args), argsTotalBytes(args))
+	baseLen := len(strings.Join(header, "\n")) + 1 + len(cmdLabel) + 1 + len(argLabel) + 1 + len(hashLine) + 1 + len(noteLine)
+	budget := ApprovalDetailMaxBytes - baseLen - 16
+	if budget < 64 {
+		budget = 64
+	}
+	cmdBudget := budget / 2
+	if len(args) == 0 {
+		cmdBudget = budget
+	}
+	argBudget := budget - cmdBudget
+	lines := append([]string{}, header...)
+	lines = append(lines, cmdLabel+previewJSON(string(cmdJSON), cmdBudget))
+	if len(args) > 0 {
+		lines = append(lines, argLabel+previewJSON(string(argsJSON), argBudget))
+	} else {
+		lines = append(lines, "args (0): []")
+	}
+	lines = append(lines, hashLine, noteLine)
+	out := strings.Join(lines, "\n")
+	if len(out) > ApprovalDetailMaxBytes {
+		// Extremely defensive: drop preview text entirely, keep explicit
+		// markers + lengths + hash.
+		lines = append([]string{}, header...)
+		lines = append(lines,
+			fmt.Sprintf("command (%d bytes; TRUNCATED PREVIEW omitted for length — exact bytes bound by command hash)", len(res.Command)),
+			fmt.Sprintf("args (%d, %d bytes; TRUNCATED PREVIEW omitted for length — exact args bound by command hash)", len(args), argsTotalBytes(args)),
+			hashLine, noteLine)
+		out = strings.Join(lines, "\n")
+	}
+	return out
 }
 
 func stopApprovalDetail(res Resolution) string {

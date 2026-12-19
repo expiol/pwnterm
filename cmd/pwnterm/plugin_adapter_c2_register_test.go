@@ -32,7 +32,7 @@ func TestC2BuiltinAdaptersRegistered(t *testing.T) {
 
 func TestC2MockBuiltinDriverHandshakeExecuteOutput(t *testing.T) {
 	driver := builtinAdapterDrivers["c2-mock"]
-	hash := c2protocol.CanonicalCommandHash("shell", "id", nil)
+	hash := c2protocol.CanonicalCommandHash("shell", "", "id", nil, 0)
 	frames := []any{
 		c2protocol.Request{JSONRPC: "2.0", ID: json.RawMessage(`"h"`), Method: c2protocol.MethodHandshake,
 			Params: mustJSONRaw(t, c2protocol.HandshakeParams{Protocol: c2protocol.ProtocolName, PwnTermVersion: "3.3.0", PwntermTaskID: "task-1"})},
@@ -91,7 +91,7 @@ func TestC2MockBuiltinDriverHandshakeExecuteOutput(t *testing.T) {
 
 func TestC2MockBuiltinDriverCrashExitsWithoutResponse(t *testing.T) {
 	driver := builtinAdapterDrivers["c2-mock"]
-	hash := c2protocol.CanonicalCommandHash("shell", "mock:crash", nil)
+	hash := c2protocol.CanonicalCommandHash("shell", "", "mock:crash", nil, 0)
 	var in, out, errb bytes.Buffer
 	_ = c2protocol.WriteFrame(&in, c2protocol.Request{JSONRPC: "2.0", ID: json.RawMessage(`"h"`), Method: c2protocol.MethodHandshake,
 		Params: mustJSONRaw(t, c2protocol.HandshakeParams{Protocol: c2protocol.ProtocolName})})

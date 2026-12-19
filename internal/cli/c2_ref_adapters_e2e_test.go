@@ -160,7 +160,7 @@ func TestC2CalderaThroughRealBuiltinAdapter(t *testing.T) {
 	if len(ps) != 1 {
 		t.Fatalf("caldera execute prompts = %d, want 1", len(ps))
 	}
-	c2PromptContains(t, ps[0], "plugin: c2-caldera v1.0.0", "provider: caldera", "cal-paw-1", "caldera-host.test", c2protocol.CanonicalCommandHash("shell", "id", nil))
+	c2PromptContains(t, ps[0], "plugin: c2-caldera v1.0.0", "provider: caldera", "cal-paw-1", "caldera-host.test", c2protocol.CanonicalCommandHash("shell", "", "id", nil, 60))
 	c2MustContain(t, out, "status=accepted", "provider_task_id=cal-op-1/cal-link-1")
 
 	fake.completeLink("cal-link-1")
