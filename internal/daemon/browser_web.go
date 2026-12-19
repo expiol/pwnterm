@@ -125,6 +125,8 @@ func validBrowserSessionID(id string) bool {
 //	DELETE /api/v1/browser/sessions/{id}/annotations/{annotationId}
 //	GET    /api/v1/browser/sessions/{id}/events
 //	GET    /api/v1/browser/sessions/{id}/events/{eventId}/screenshot
+//	GET    /api/v1/browser/sessions/{id}/recording
+//	GET    /api/v1/browser/sessions/{id}/recording/{index}
 //
 // Everything else is a JSON 404/405; no redirects, file paths or image bytes on
 // invalid paths. Routes are registered behind Server.withAuth, so every method
@@ -177,6 +179,13 @@ func (s *Server) handleBrowserSessionSubroutes(w http.ResponseWriter, r *http.Re
 				}
 				browserMethodNotAllowed(w, http.MethodGet)
 				return
+			case "recording":
+				if r.Method == http.MethodGet {
+					s.handleBrowserRecordingManifest(w, r, id)
+					return
+				}
+				browserRecordingMethodNotAllowed(w, http.MethodGet)
+				return
 			}
 		}
 		if len(parts) == 3 && parts[1] == "annotations" {
@@ -199,12 +208,25 @@ func (s *Server) handleBrowserSessionSubroutes(w http.ResponseWriter, r *http.Re
 			browserMethodNotAllowed(w, http.MethodGet)
 			return
 		}
+		if len(parts) == 3 && parts[1] == "recording" {
+			index, ok := parseBrowserRecordingIndex(parts[2])
+			if !ok {
+				writeBrowserNoStore(w, http.StatusNotFound, map[string]string{"error": "browser recording frame not found"})
+				return
+			}
+			if r.Method != http.MethodGet {
+				browserRecordingMethodNotAllowed(w, http.MethodGet)
+				return
+			}
+			s.handleBrowserRecordingFrame(w, r, id, index)
+			return
+		}
 	}
 
 	// Unknown route shapes are plain JSON 404s regardless of method; only known
 	// routes return a 405 with an Allow header above.
 	writeJSON(w, http.StatusNotFound, map[string]string{
-		"error": "expected /api/v1/browser/sessions/{id}/frame|control|input|annotations|events",
+		"error": "expected /api/v1/browser/sessions/{id}/frame|control|input|annotations|events|recording",
 	})
 }
 

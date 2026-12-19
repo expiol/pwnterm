@@ -173,6 +173,9 @@ func (s *Session) SwitchTab(id string) error {
 	}
 	s.setActiveLocked(tab)
 	s.activateTargetLocked(tab)
+	// Only the active tab is screencast-recorded: stop the old target's stream
+	// and start one for the newly active tab (same session frame ring).
+	s.switchRecordingTo(tab)
 	return nil
 }
 
@@ -220,6 +223,9 @@ func (s *Session) NewTab(rawURL string) (TabInfo, error) {
 	s.tabOrder = append(s.tabOrder, id)
 	s.setActiveLocked(tab)
 	s.activateTargetLocked(tab)
+	// Record the new tab from its first paint (including the initial
+	// about:blank frame and the navigation below).
+	s.switchRecordingTo(tab)
 	if u != "" && !strings.EqualFold(u, "about:blank") {
 		if err := s.runTabLocked(tab, navigationActionTimeout, chromedp.Navigate(u)); err != nil {
 			s.removeTabLocked(tab)
@@ -227,6 +233,9 @@ func (s *Session) NewTab(rawURL string) (TabInfo, error) {
 				s.setActiveLocked(prev)
 				s.activateTargetLocked(prev)
 			}
+			// Stop the failed tab's screencast before closing its target and
+			// resume recording the restored tab.
+			s.switchRecordingTo(prev)
 			s.closeTabTargetLocked(tab)
 			return TabInfo{}, fmt.Errorf("navigate new tab: %w", err)
 		}
@@ -271,6 +280,9 @@ func (s *Session) CloseTab(id string) error {
 	if wasActive && next != nil {
 		s.setActiveLocked(next)
 		s.activateTargetLocked(next)
+		// Move the screencast off the tab that is about to close (and stop its
+		// stream while the target is still alive), then record the new active tab.
+		s.switchRecordingTo(next)
 	}
 	s.closeTabTargetLocked(tab)
 	return nil
