@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/expiol/pwnterm/internal/browser"
@@ -33,6 +36,11 @@ const (
 	maxRemoteBrowserTextBytes = 256 << 10
 	maxRemoteBrowserExprBytes = 256 << 10
 	maxRemoteBrowserDOMBytes  = 64 << 10
+	// maxDroneBrowserUploadTotalBytes bounds the bytes staged on the drone for
+	// remote uploads across one session (four maximum-size 8 MiB transfers).
+	// Staged files must stay readable for Chrome after UploadFiles returns, so
+	// they are kept in a private per-session dir and removed on teardown.
+	maxDroneBrowserUploadTotalBytes int64 = 32 << 20
 )
 
 // droneBrowserSession is the drone-side state for one remote browser session.
@@ -44,6 +52,14 @@ type droneBrowserSession struct {
 	manager *browser.Manager
 	egress  *egress.Gateway
 	tunnel  *tunnelProxy
+
+	// uploadDir is the private session-scoped staging dir for upload bytes
+	// transferred from the coordinator. Files persist until the session is torn
+	// down because Chrome may read them lazily after the upload action returns.
+	uploadMu    sync.Mutex
+	uploadDir   string
+	uploadBytes int64
+	uploadSeq   uint64
 }
 
 // browserOpen starts a headless browser session on the drone. The coordinator
@@ -134,6 +150,11 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 		return fleet.RemoteBrowserResult{}, fmt.Errorf("launch remote browser: %w", err)
 	}
 	s.id = sess.ID
+	if req.DialogAutoDismiss != nil {
+		// Explicit dialog policy override: false leaves JavaScript dialogs
+		// pending for action=dialog (the default stays auto-dismiss).
+		sess.SetDialogAutoDismiss(*req.DialogAutoDismiss)
+	}
 	if req.URL != "" {
 		if err := sess.Navigate(req.URL); err != nil {
 			cleanup()
@@ -154,11 +175,12 @@ func (d *Drone) browserOpen(ctx context.Context, payload json.RawMessage) (fleet
 	d.browserMu.Unlock()
 
 	openPayload := map[string]any{
-		"session_id": s.id,
-		"status":     "opened",
-		"url":        req.URL,
-		"tab_id":     sess.ActiveTabID(),
-		"headed":     !headless,
+		"session_id":          s.id,
+		"status":              "opened",
+		"url":                 req.URL,
+		"tab_id":              sess.ActiveTabID(),
+		"headed":              !headless,
+		"dialog_auto_dismiss": sess.DialogAutoDismiss(),
 	}
 	if req.Profile != "" {
 		openPayload["profile"] = req.Profile
@@ -312,6 +334,9 @@ func teardownDroneBrowserSession(s *droneBrowserSession) error {
 	if s == nil {
 		return nil
 	}
+	if s.uploadDir != "" {
+		_ = os.RemoveAll(s.uploadDir)
+	}
 	var first error
 	if s.manager != nil {
 		if err := s.manager.CloseAll(); err != nil && first == nil {
@@ -386,8 +411,13 @@ func validateRemoteBrowserURL(raw string) error {
 func validRemoteBrowserAction(action string) bool {
 	switch action {
 	case "navigate", "snapshot", "wait", "scroll", "storage", "dom", "click", "type",
-		"evaluate", "screenshot", "tabs", "new_tab", "switch_tab", "close_tab",
-		"cookies", "cookie_set", "cookie_delete", "close":
+		"press", "evaluate", "screenshot", "tabs", "new_tab", "switch_tab", "close_tab",
+		"cookies", "cookie_set", "cookie_delete", "close",
+		"dialog", "console", "console_clear", "har", "har_clear",
+		"upload", "download", "downloads", "download_wait",
+		// Internal operator-input actions used by the daemon Web takeover layer;
+		// not exposed in the agent browser tool's action list.
+		"click_at", "type_text", "dialog_auto":
 		return true
 	}
 	return false
@@ -411,10 +441,20 @@ func (d *Drone) execBrowserAction(ctx context.Context, s *droneBrowserSession, s
 		if err != nil {
 			return nil, fmt.Errorf("snapshot: %w", err)
 		}
-		return map[string]any{
+		payload := map[string]any{
 			"session_id": s.id, "tab_id": sess.ActiveTabID(), "url": snap.URL, "title": snap.Title,
 			"text": snap.Text, "ax_text": snap.AXText, "ax_nodes": snap.AXNodes,
-		}, nil
+		}
+		if len(snap.Elements) > 0 {
+			payload["elements"] = snap.Elements
+		}
+		if dialogs := sess.Dialogs(); len(dialogs) > 0 {
+			payload["dialogs"] = dialogs
+		}
+		if pd := sess.PendingDialog(); pd != nil {
+			payload["pending_dialog"] = pd
+		}
+		return payload, nil
 
 	case "wait":
 		if strings.TrimSpace(req.Selector) == "" {
@@ -491,16 +531,39 @@ func (d *Drone) execBrowserAction(ctx context.Context, s *droneBrowserSession, s
 		return map[string]any{"session_id": s.id, "status": "clicked", "selector": req.Selector}, nil
 
 	case "type":
-		if strings.TrimSpace(req.Selector) == "" {
-			return nil, fmt.Errorf("action=type requires selector")
-		}
 		if len(req.Text) > maxRemoteBrowserTextBytes {
 			return nil, fmt.Errorf("type text is %d bytes, exceeds remote limit %d", len(req.Text), maxRemoteBrowserTextBytes)
 		}
-		if err := sess.TypeSelector(req.Selector, req.Text); err != nil {
+		// Mirror the local tool: an explicit selector targets a visible match; a
+		// hidden-only/omitted selector falls back to the first visible editable
+		// field and reports fallback=true.
+		fallback, err := sess.TypeSelectorWithFallback(req.Selector, req.Text)
+		if err != nil {
 			return nil, fmt.Errorf("type %q: %w", req.Selector, err)
 		}
-		return map[string]any{"session_id": s.id, "status": "typed", "selector": req.Selector, "chars": len([]rune(req.Text))}, nil
+		used := strings.TrimSpace(req.Selector)
+		if fallback || used == "" {
+			used = "(first visible editable)"
+		}
+		payload := map[string]any{
+			"session_id": s.id, "status": "typed", "selector": strings.TrimSpace(req.Selector),
+			"used_selector": used, "chars": len([]rune(req.Text)),
+		}
+		if fallback {
+			payload["fallback"] = true
+			payload["note"] = "the supplied selector matched no visible editable element (or was omitted); typed into the first visible editable field. Use snapshot elements[].selector for precision."
+		}
+		return payload, nil
+
+	case "press":
+		key := strings.TrimSpace(req.Key)
+		if key == "" {
+			return nil, fmt.Errorf("action=press requires key (Enter, Tab, Escape, Backspace, Delete, Arrow*)")
+		}
+		if err := sess.PressKey(key); err != nil {
+			return nil, fmt.Errorf("press %q: %w", key, err)
+		}
+		return map[string]any{"session_id": s.id, "status": "pressed", "key": key}, nil
 
 	case "evaluate":
 		if strings.TrimSpace(req.Expression) == "" {
@@ -545,6 +608,137 @@ func (d *Drone) execBrowserAction(ctx context.Context, s *droneBrowserSession, s
 
 	case "tabs":
 		return map[string]any{"session_id": s.id, "tabs": sess.Tabs(), "active_tab_id": sess.ActiveTabID()}, nil
+
+	case "dialog":
+		accept := false
+		if req.Accept != nil {
+			accept = *req.Accept
+		}
+		if len(req.PromptText) > browser.MaxDialogPromptLen {
+			return nil, fmt.Errorf("dialog: prompt_text must be at most %d bytes", browser.MaxDialogPromptLen)
+		}
+		if req.PromptText != "" && !accept {
+			return nil, fmt.Errorf("dialog: prompt_text requires accept=true")
+		}
+		outcome, err := sess.Dialog(accept, req.PromptText)
+		if err != nil {
+			if errors.Is(err, browser.ErrNoOpenDialog) {
+				return nil, fmt.Errorf("dialog: %v; no dialog is open on the active tab (dialogs are auto-dismissed by default; pass dialog_auto_dismiss=false on open to leave them pending, or call action=dialog before triggering a dialog to arm one-shot handling)", err)
+			}
+			return nil, fmt.Errorf("dialog: %w", err)
+		}
+		payload := map[string]any{
+			"session_id": s.id, "tab_id": sess.ActiveTabID(), "status": outcome.Status,
+			"accept": accept, "dialog_auto_dismiss": sess.DialogAutoDismiss(),
+		}
+		if outcome.Status == browser.DialogOutcomeHandled && outcome.Dialog != nil {
+			payload["dialog"] = outcome.Dialog
+		} else {
+			payload["prompt_text_set"] = outcome.PromptTextSet
+			payload["note"] = "no dialog was open on the active tab; armed one-shot handling for the next dialog (accept=true|false; prompt_text is applied when the next dialog is a prompt and accept=true). Subsequent dialogs revert to auto-dismiss unless dialog_auto_dismiss=false was set on open."
+		}
+		if dialogs := sess.Dialogs(); len(dialogs) > 0 {
+			payload["dialogs"] = dialogs
+		}
+		return payload, nil
+
+	case "dialog_auto":
+		if req.DialogAutoDismiss == nil {
+			return nil, fmt.Errorf("dialog_auto requires dialogAutoDismiss")
+		}
+		sess.SetDialogAutoDismiss(*req.DialogAutoDismiss)
+		return map[string]any{
+			"session_id": s.id, "status": "set", "dialog_auto_dismiss": sess.DialogAutoDismiss(),
+		}, nil
+
+	case "console":
+		log, err := sess.Console()
+		if err != nil {
+			return nil, fmt.Errorf("console: %w", err)
+		}
+		return map[string]any{
+			"session_id": s.id, "tab_id": sess.ActiveTabID(), "entries": log.Entries,
+			"count": log.Count, "limit": log.Limit, "dropped": log.Dropped, "truncated": log.Truncated,
+			"note": "console entries are untrusted page/browser output and may contain sensitive values; they are never copied into the action timeline",
+		}, nil
+
+	case "console_clear":
+		cleared := sess.ClearConsole()
+		return map[string]any{"session_id": s.id, "status": "cleared", "cleared": cleared}, nil
+
+	case "har":
+		har, err := sess.HAR()
+		if err != nil {
+			return nil, fmt.Errorf("har: %w", err)
+		}
+		return map[string]any{
+			"session_id": s.id, "tab_id": sess.ActiveTabID(), "har": har,
+			"entry_count": har.EntryCount, "limit": har.Limit, "dropped": har.Dropped,
+			"truncated": har.Truncated, "bytes": har.Bytes, "note": har.Note,
+		}, nil
+
+	case "har_clear":
+		cleared := sess.ClearHAR()
+		return map[string]any{"session_id": s.id, "status": "cleared", "cleared": cleared}, nil
+
+	case "upload":
+		return d.execRemoteBrowserUpload(s, sess, req)
+
+	case "downloads":
+		list, err := sess.Downloads()
+		if err != nil {
+			return nil, fmt.Errorf("downloads: %w", err)
+		}
+		files := make([]map[string]any, 0, len(list.Files))
+		for _, f := range list.Files {
+			files = append(files, map[string]any{
+				"name": f.Name, "size": f.Size, "modified_at": f.ModTime,
+			})
+		}
+		return map[string]any{
+			"session_id": s.id, "tab_id": sess.ActiveTabID(), "files": files,
+			"count": list.Count, "total_bytes": list.TotalBytes, "in_progress": list.InProgress,
+			"truncated": list.Truncated, "limit": list.Limit,
+			"note": "remote download files live in the drone per-session temp directory and are deleted when the session closes; drone paths are not exposed. download/download_wait transfer completed files (bounded) to the coordinator for artifact/evidence persistence",
+		}, nil
+
+	case "download":
+		if strings.TrimSpace(req.Selector) == "" {
+			return nil, fmt.Errorf("action=download requires selector")
+		}
+		batch, err := sess.DownloadClick(req.Selector, remoteDownloadTimeout(req.TimeoutMS))
+		if err != nil {
+			return nil, fmt.Errorf("download via %q: %w", req.Selector, err)
+		}
+		return remoteDownloadPayload(s, sess, batch, "downloaded")
+
+	case "download_wait":
+		batch, err := sess.WaitDownloads(remoteDownloadTimeout(req.TimeoutMS))
+		if err != nil {
+			return nil, fmt.Errorf("download_wait: %w", err)
+		}
+		return remoteDownloadPayload(s, sess, batch, "waited")
+
+	case "click_at":
+		if math.IsNaN(req.X) || math.IsNaN(req.Y) || math.IsInf(req.X, 0) || math.IsInf(req.Y, 0) || req.X < 0 || req.Y < 0 {
+			return nil, fmt.Errorf("invalid click coordinates")
+		}
+		if err := sess.ClickAt(req.X, req.Y); err != nil {
+			return nil, fmt.Errorf("click_at: %w", err)
+		}
+		return map[string]any{"session_id": s.id, "status": "clicked"}, nil
+
+	case "type_text":
+		if len(req.Text) == 0 {
+			return nil, fmt.Errorf("type_text requires text")
+		}
+		if len(req.Text) > maxRemoteBrowserTextBytes {
+			return nil, fmt.Errorf("type text is %d bytes, exceeds remote limit %d", len(req.Text), maxRemoteBrowserTextBytes)
+		}
+		if err := sess.TypeText(req.Text); err != nil {
+			return nil, fmt.Errorf("type_text: %w", err)
+		}
+		return map[string]any{"session_id": s.id, "status": "typed", "chars": len([]rune(req.Text))}, nil
 
 	case "new_tab":
 		tab, err := sess.NewTab(req.URL)
@@ -629,6 +823,133 @@ func (d *Drone) execBrowserAction(ctx context.Context, s *droneBrowserSession, s
 	default:
 		return nil, fmt.Errorf("unknown remote browser action %q", req.Action)
 	}
+}
+
+// execRemoteBrowserUpload stages coordinator-supplied file bytes in a private
+// temp dir on the drone, attaches them to the file input, and removes the
+// staged files. Contents never appear in the response or timeline.
+func (d *Drone) execRemoteBrowserUpload(s *droneBrowserSession, sess *browser.Session, req *fleet.RemoteBrowserActionRequest) (map[string]any, error) {
+	selector := strings.TrimSpace(req.Selector)
+	if selector == "" {
+		return nil, fmt.Errorf("action=upload requires selector")
+	}
+	if len(req.Files) == 0 {
+		return nil, fmt.Errorf("upload requires at least one file")
+	}
+	if len(req.Files) > fleet.MaxRemoteBrowserTransferFiles {
+		return nil, fmt.Errorf("upload accepts at most %d files", fleet.MaxRemoteBrowserTransferFiles)
+	}
+	var total int64
+	for _, f := range req.Files {
+		name := strings.TrimSpace(f.Name)
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) {
+			return nil, fmt.Errorf("upload file name is invalid")
+		}
+		total += int64(len(f.Data))
+		if total > fleet.MaxRemoteBrowserTransferBytes {
+			return nil, fmt.Errorf("upload total size exceeds the %d-byte remote transfer limit", fleet.MaxRemoteBrowserTransferBytes)
+		}
+	}
+	// Keep staged files readable for Chrome after this action returns: stage them
+	// in a private per-session directory that is removed when the browser
+	// session is torn down (local uploads likewise reference durable files).
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
+	if s.uploadDir == "" {
+		dir, err := os.MkdirTemp("", "pwnterm-remote-uploads-")
+		if err != nil {
+			return nil, fmt.Errorf("prepare remote upload staging dir: %w", err)
+		}
+		s.uploadDir = dir
+	}
+	if s.uploadBytes+total > maxDroneBrowserUploadTotalBytes {
+		return nil, fmt.Errorf("remote upload staging exceeds the %d-byte per-session limit; close the session to clear staged files", maxDroneBrowserUploadTotalBytes)
+	}
+	s.uploadSeq++
+	dir := filepath.Join(s.uploadDir, fmt.Sprintf("u%d", s.uploadSeq))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("prepare remote upload staging dir: %w", err)
+	}
+	paths := make([]string, 0, len(req.Files))
+	type uploadedFile struct {
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	}
+	files := make([]uploadedFile, 0, len(req.Files))
+	for i, f := range req.Files {
+		sub := filepath.Join(dir, fmt.Sprintf("f%d", i))
+		if err := os.Mkdir(sub, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, fmt.Errorf("prepare remote upload staging dir: %w", err)
+		}
+		path := filepath.Join(sub, strings.TrimSpace(f.Name))
+		if err := os.WriteFile(path, f.Data, 0o600); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, fmt.Errorf("stage remote upload file: %w", err)
+		}
+		paths = append(paths, path)
+		files = append(files, uploadedFile{Name: strings.TrimSpace(f.Name), Size: int64(len(f.Data))})
+	}
+	s.uploadBytes += total
+	res, err := sess.UploadFiles(selector, paths)
+	if err != nil {
+		return nil, fmt.Errorf("upload: %w", err)
+	}
+	return map[string]any{
+		"session_id": s.id, "tab_id": sess.ActiveTabID(), "status": "uploaded",
+		"selector": res.Selector, "files": files, "file_count": res.FileCount, "total_bytes": res.TotalBytes,
+	}, nil
+}
+
+func remoteDownloadTimeout(ms int) time.Duration {
+	if ms <= 0 {
+		return browser.DefaultDownloadTimeout
+	}
+	d := time.Duration(ms) * time.Millisecond
+	if d > browser.MaxDownloadTimeout {
+		d = browser.MaxDownloadTimeout
+	}
+	return d
+}
+
+// remoteDownloadPayload reads the completed download files (bounded by
+// fleet.MaxRemoteBrowserTransferBytes total) and returns their bytes to the
+// coordinator. Drone file paths are not included; the coordinator persists
+// artifacts/evidence and the drone temp copies are removed when the session
+// closes. An over-cap transfer fails explicitly instead of being truncated.
+func remoteDownloadPayload(s *droneBrowserSession, sess *browser.Session, batch browser.DownloadBatch, status string) (map[string]any, error) {
+	if len(batch.Files) > fleet.MaxRemoteBrowserTransferFiles {
+		return nil, fmt.Errorf("remote download has %d files, exceeds the %d-file remote transfer limit", len(batch.Files), fleet.MaxRemoteBrowserTransferFiles)
+	}
+	files := make([]map[string]any, 0, len(batch.Files))
+	var total int64
+	for _, f := range batch.Files {
+		if f.Size > fleet.MaxRemoteBrowserTransferBytes || total+f.Size > fleet.MaxRemoteBrowserTransferBytes {
+			return nil, fmt.Errorf("remote download transfer exceeds the %d-byte limit (file %q is %d bytes); files remain in the drone session temp dir until the session closes", fleet.MaxRemoteBrowserTransferBytes, f.Name, f.Size)
+		}
+		data, err := os.ReadFile(f.Path)
+		if err != nil {
+			return nil, fmt.Errorf("read remote downloaded file %q: %w", f.Name, err)
+		}
+		if total+int64(len(data)) > fleet.MaxRemoteBrowserTransferBytes {
+			return nil, fmt.Errorf("remote download transfer exceeds the %d-byte limit; files remain in the drone session temp dir until the session closes", fleet.MaxRemoteBrowserTransferBytes)
+		}
+		total += int64(len(data))
+		sum := sha256.Sum256(data)
+		files = append(files, map[string]any{
+			"name": f.Name, "size": len(data), "modified_at": f.ModTime,
+			"sha256": hex.EncodeToString(sum[:]), "data": data,
+		})
+	}
+	payload := map[string]any{
+		"session_id": s.id, "tab_id": sess.ActiveTabID(), "status": status,
+		"files": files, "count": len(files), "total_bytes": total, "in_progress": batch.InProgress,
+		"note": "downloaded files were transferred to the coordinator (bounded) for artifact/evidence persistence; drone temp copies are removed when the session closes; contents never enter the timeline",
+	}
+	if len(batch.Evicted) > 0 {
+		payload["evicted"] = batch.Evicted
+	}
+	return payload, nil
 }
 
 func truncateRemoteBrowserText(s string, max int) string {

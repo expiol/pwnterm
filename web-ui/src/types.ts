@@ -259,6 +259,18 @@ export interface BrowserSession {
   title: string;
   control?: string;
   control_until?: string;
+  /** True for a browser session running on a Fleet node rather than locally. */
+  remote?: boolean;
+  /** Fleet node ref/id reported for a remote session. */
+  node?: string;
+  /** Optional relay node used for remote browser traffic. */
+  via?: string;
+  /** Owning task id reported for a remote session (opaque id only). */
+  task_id?: string;
+  /** Drone runtime id when reported (opaque id only). */
+  runtime_id?: string;
+  profile?: string;
+  headed?: boolean;
 }
 
 /** One operator annotation attached to a live browser session (in-memory). */

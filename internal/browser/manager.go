@@ -98,6 +98,12 @@ type Manager struct {
 
 	controlMu sync.Mutex
 	controls  map[string]ControlInfo
+
+	// remote holds coordinator-side metadata, annotations and timeline events
+	// for browser sessions running on Fleet drones (see remote_hub.go). It is
+	// shared by every BrowserTool instance and the daemon Web workspace because
+	// they all share this Manager. Guarded/lazily created by hub().
+	remote *RemoteHub
 }
 
 // NewManager returns a Manager. No browser is launched until Launch.
@@ -111,7 +117,12 @@ func NewManager(cfg Config) *Manager {
 	if cfg.WindowHeight <= 0 {
 		cfg.WindowHeight = 900
 	}
-	return &Manager{cfg: cfg, sessions: make(map[string]*Session), openingProfiles: make(map[string]bool)}
+	return &Manager{
+		cfg:             cfg,
+		sessions:        make(map[string]*Session),
+		openingProfiles: make(map[string]bool),
+		remote:          newRemoteHub(),
+	}
 }
 
 // Config returns a copy of the manager configuration.

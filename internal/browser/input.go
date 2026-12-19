@@ -67,21 +67,39 @@ var specialKeys = map[string]specialKey{
 	"ArrowRight": {"ArrowRight", "ArrowRight", 39, ""},
 }
 
+// specialKeyAliases maps common case-insensitive model spellings to the
+// canonical special key names.
+var specialKeyAliases = map[string]string{
+	"enter": "Enter", "return": "Enter", "tab": "Tab", "esc": "Escape", "escape": "Escape",
+	"backspace": "Backspace", "delete": "Delete", "up": "ArrowUp", "down": "ArrowDown",
+	"left": "ArrowLeft", "right": "ArrowRight",
+}
+
+// CanonicalSpecialKey returns the canonical key name for a supported special key
+// (accepting the same case-insensitive aliases as PressKey) and whether the key
+// is supported. It lets operator input validate a key before dispatching it to
+// a remote drone.
+func CanonicalSpecialKey(key string) (string, bool) {
+	key = strings.TrimSpace(key)
+	if _, ok := specialKeys[key]; ok {
+		return key, true
+	}
+	if canonical, found := specialKeyAliases[strings.ToLower(key)]; found {
+		if _, ok := specialKeys[canonical]; ok {
+			return canonical, true
+		}
+	}
+	return "", false
+}
+
 // PressKey dispatches a special key (Enter, Tab, Escape, Backspace, Delete or an
 // arrow key) to the focused page element. Use TypeText for normal characters.
 func (s *Session) PressKey(key string) error {
-	key = strings.TrimSpace(key)
-	def, ok := specialKeys[key]
+	canonical, ok := CanonicalSpecialKey(key)
 	if !ok {
-		// Accept common case-insensitive aliases from models ("enter", "esc").
-		alias := map[string]string{"enter": "Enter", "return": "Enter", "tab": "Tab", "esc": "Escape", "escape": "Escape", "backspace": "Backspace", "delete": "Delete", "up": "ArrowUp", "down": "ArrowDown", "left": "ArrowLeft", "right": "ArrowRight"}
-		if canonical, found := alias[strings.ToLower(key)]; found {
-			def, ok = specialKeys[canonical]
-		}
+		return fmt.Errorf("unsupported special key %q", strings.TrimSpace(key))
 	}
-	if !ok {
-		return fmt.Errorf("unsupported special key %q", key)
-	}
+	def := specialKeys[canonical]
 	down := map[string]any{
 		"type": "keyDown", "key": def.key, "code": def.code,
 		"windowsVirtualKeyCode": def.vk, "nativeVirtualKeyCode": def.vk,

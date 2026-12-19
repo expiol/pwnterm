@@ -272,31 +272,43 @@ func (m *Manager) sessionOrErr(sessionID string) (*Session, error) {
 }
 
 // AddAnnotation is the manager-level entry point for adding an operator note to
-// a live session. Unknown or closed session ids return ErrSessionNotFound.
+// a live session (local or remote). Unknown or closed session ids return
+// ErrSessionNotFound.
 func (m *Manager) AddAnnotation(sessionID string, in AnnotationInput) (Annotation, error) {
 	sess, err := m.sessionOrErr(sessionID)
-	if err != nil {
-		return Annotation{}, err
+	if err == nil {
+		return sess.AddAnnotation(in)
 	}
-	return sess.AddAnnotation(in)
+	if remote, ok := m.Remote(sessionID); ok {
+		return remote.AddAnnotation(in)
+	}
+	return Annotation{}, err
 }
 
 // Annotations is the manager-level entry point for listing a live session's
-// notes. It returns ErrSessionNotFound for unknown session ids.
+// notes. It works for local and remote sessions and returns ErrSessionNotFound
+// for unknown session ids.
 func (m *Manager) Annotations(sessionID string) ([]Annotation, error) {
 	sess, err := m.sessionOrErr(sessionID)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		return sess.Annotations(), nil
 	}
-	return sess.Annotations(), nil
+	if remote, ok := m.Remote(sessionID); ok {
+		return remote.Annotations(), nil
+	}
+	return nil, err
 }
 
 // DeleteAnnotation is the manager-level entry point for deleting one note from
-// a live session. Annotation ids are always resolved within sessionID.
+// a live session (local or remote). Annotation ids are always resolved within
+// sessionID.
 func (m *Manager) DeleteAnnotation(sessionID, annotationID string) error {
 	sess, err := m.sessionOrErr(sessionID)
-	if err != nil {
-		return err
+	if err == nil {
+		return sess.DeleteAnnotation(annotationID)
 	}
-	return sess.DeleteAnnotation(annotationID)
+	if remote, ok := m.Remote(sessionID); ok {
+		return remote.DeleteAnnotation(annotationID)
+	}
+	return err
 }

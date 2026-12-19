@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -56,6 +57,9 @@ func TestRemoteBrowserProtocolPayloadsRoundTrip(t *testing.T) {
 	if MaxRemoteBrowserScreenshotBytes*4/3 >= MaxStdioFrameBytes {
 		t.Fatalf("screenshot cap %d would overflow stdio frame limit %d after base64", MaxRemoteBrowserScreenshotBytes, MaxStdioFrameBytes)
 	}
+	if MaxRemoteBrowserTransferBytes*4/3+64<<10 >= MaxStdioFrameBytes {
+		t.Fatalf("remote transfer cap %d would overflow stdio frame limit %d after base64", MaxRemoteBrowserTransferBytes, MaxStdioFrameBytes)
+	}
 
 	openReq := RemoteBrowserOpenRequest{
 		TaskID: "task-1", URL: "http://example.test/", ViaRuntimeID: "rt_relay", RoEHash: "h1",
@@ -74,23 +78,44 @@ func TestRemoteBrowserProtocolPayloadsRoundTrip(t *testing.T) {
 		t.Fatalf("open request round trip = %+v err=%v", openBack, err)
 	}
 
+	accept := true
+	dialogAuto := false
 	action := RemoteBrowserActionRequest{
 		TaskID: "task-1", SessionID: "br_1", Action: "type", Selector: "#name", Text: "hello",
 		Expression: "1+1", FullPage: true, TimeoutMS: 1500, DeltaY: 300, TabID: "tab-2",
 		Name: "sid", Value: "v", Domain: "example.test", Path: "/", HTTPOnly: true, Secure: true, SameSite: "Lax",
+		Key: "Enter", Accept: &accept, PromptText: "prompt", DialogAutoDismiss: &dialogAuto,
+		Files: []RemoteBrowserUploadFile{{Name: "a.txt", Data: []byte("upload-bytes")}}, X: 12.5, Y: 34.5,
 	}
 	raw, err = json.Marshal(action)
 	if err != nil {
 		t.Fatalf("marshal action: %v", err)
 	}
-	for _, want := range []string{`"sessionId":"br_1"`, `"fullPage":true`, `"timeoutMs":1500`, `"deltaY":300`, `"tabId":"tab-2"`, `"httpOnly":true`, `"sameSite":"Lax"`} {
+	for _, want := range []string{
+		`"sessionId":"br_1"`, `"fullPage":true`, `"timeoutMs":1500`, `"deltaY":300`, `"tabId":"tab-2"`,
+		`"httpOnly":true`, `"sameSite":"Lax"`, `"key":"Enter"`, `"accept":true`, `"promptText":"prompt"`,
+		`"dialogAutoDismiss":false`, `"name":"a.txt"`, `"x":12.5`, `"y":34.5`,
+	} {
 		if !strings.Contains(string(raw), want) {
 			t.Fatalf("action request JSON %s missing %s", raw, want)
 		}
 	}
+	// RemoteBrowserActionRequest now carries a slice (upload files), so compare
+	// the round-tripped value structurally rather than with ==.
 	var actionBack RemoteBrowserActionRequest
-	if err := json.Unmarshal(raw, &actionBack); err != nil || actionBack != action {
+	if err := json.Unmarshal(raw, &actionBack); err != nil || !reflect.DeepEqual(actionBack, action) {
 		t.Fatalf("action request round trip = %+v err=%v", actionBack, err)
+	}
+	// Default (non-upload) actions keep the old wire shape: no files/x/y/key/etc.
+	plain := RemoteBrowserActionRequest{TaskID: "task-1", SessionID: "br_1", Action: "snapshot"}
+	plainRaw, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatalf("marshal plain action: %v", err)
+	}
+	for _, unwanted := range []string{"files", "key", "accept", "promptText", "dialogAutoDismiss", "x", "y"} {
+		if strings.Contains(string(plainRaw), `"`+unwanted+`"`) {
+			t.Fatalf("plain action JSON gained %q: %s", unwanted, plainRaw)
+		}
 	}
 
 	res := RemoteBrowserResult{

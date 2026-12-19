@@ -28,7 +28,7 @@ func (m *Manager) TakeControl(sessionID, owner string, ttl time.Duration) (Contr
 	if sessionID == "" {
 		return ControlInfo{}, fmt.Errorf("browser session id is required")
 	}
-	if _, ok := m.Get(sessionID); !ok {
+	if !m.HasSession(sessionID) {
 		return ControlInfo{}, fmt.Errorf("browser session %q not found", sessionID)
 	}
 	if ttl <= 0 {

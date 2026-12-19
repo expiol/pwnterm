@@ -22,6 +22,8 @@ import {
   browserInputPath,
   browserReplayState,
   browserSessionLabel,
+  browserSessionOrigin,
+  browserSessionRemote,
   normalizeBrowserAnnotations,
   normalizeBrowserEvents,
   normalizeBrowserSessions,
@@ -115,7 +117,9 @@ export function BrowserView() {
   const filteredSessions = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return sessions;
-    return sessions.filter((s) => `${s.title}\n${s.url}\n${s.id}`.toLowerCase().includes(q));
+    return sessions.filter((s) =>
+      `${s.title}\n${s.url}\n${s.id}\n${s.node ?? ""}\n${s.via ?? ""}\n${s.task_id ?? ""}`.toLowerCase().includes(q)
+    );
   }, [sessions, query]);
 
   const selected = filteredSessions.find((s) => s.id === selectedId) || null;
@@ -794,7 +798,22 @@ export function BrowserView() {
               <span className="row-main">
                 <span className="row-title">{s.title || t("（无标题）", "(untitled)")}</span>
                 <span className="row-sub mono">{s.url || s.id}</span>
+                {browserSessionRemote(s) && (
+                  <span
+                    className="row-sub browser-remote-origin mono"
+                    aria-label={t("远程会话节点", "Remote session node")}
+                  >
+                    {browserSessionOrigin(s)}
+                  </span>
+                )}
               </span>
+              {browserSessionRemote(s) && (
+                <span className="row-side browser-row-side">
+                  <Pill tone="accent" mono title={t("运行在 Fleet 节点上", "Running on a Fleet node")}>
+                    {t("远程", "Remote")}
+                  </Pill>
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -809,11 +828,38 @@ export function BrowserView() {
             <>
               <div className="browser-head">
                 <div className="browser-head-main">
-                  <h2 className="browser-title">{browserSessionLabel(selected)}</h2>
+                  <h2 className="browser-title">
+                    {browserSessionLabel(selected)}
+                    {browserSessionRemote(selected) && (
+                      <Pill tone="accent" mono className="browser-remote-badge">
+                        {t("远程", "Remote")}
+                      </Pill>
+                    )}
+                  </h2>
                   <div className="browser-url mono" title={selected.url || selected.id}>
                     {selected.url || "—"}
                   </div>
                   <div className="browser-id mono faint small">{selected.id}</div>
+                  {browserSessionRemote(selected) && (
+                    <div
+                      className="browser-remote-meta mono faint small"
+                      aria-label={t("远程会话详情：节点与任务", "Remote session details: node and task")}
+                    >
+                      <span>
+                        {t("节点", "Node")}: {selected.node || "—"}
+                      </span>
+                      {selected.via && (
+                        <span>
+                          {t("经中继", "via")}: {selected.via}
+                        </span>
+                      )}
+                      {selected.task_id && (
+                        <span>
+                          {t("任务", "Task")}: {selected.task_id}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="browser-head-side">
                   <Pill mono>{paused ? t("已暂停", "Paused") : t("实时", "Live")}</Pill>
