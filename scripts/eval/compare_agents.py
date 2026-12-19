@@ -375,9 +375,26 @@ def run_pwnterm(prompt: str, workdir: Path, home: Path, args) -> dict:
         "usage": _read_usage_for_pwnterm(metrics),
         "db_counts": db_counts,
         "tool_calls": len(metrics.get("tool_results") or []),
+        "tool_names": metrics.get("tool_results") or [],
+        "first_request": _pwnterm_request_summary(metrics.get("trace")),
         "harness_error": metrics.get("stderr_tail") or "",
         "details": {k: metrics.get(k) for k in ("subtype", "is_error", "wall_ms", "cache_hit_rate")},
         "raw_path": str(home / "stdout.jsonl"),
+    }
+
+
+def _pwnterm_request_summary(trace) -> dict:
+    """Keep the first-request footprint and tool surface for prompt/tool tuning."""
+    if not isinstance(trace, dict):
+        return {}
+    return {
+        "requests": trace.get("requests"),
+        "first_tool_count": trace.get("first_tool_count"),
+        "first_tool_schema_bytes": trace.get("first_tool_schema_bytes"),
+        "first_system_chars": trace.get("first_system_chars"),
+        "first_estimated_prompt_tokens": trace.get("first_estimated_prompt_tokens"),
+        "max_tool_count": trace.get("max_tool_count"),
+        "token_profiles": trace.get("token_profiles"),
     }
 
 

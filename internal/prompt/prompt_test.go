@@ -97,6 +97,7 @@ func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 			"run_in_background=true", "never append shell & or nohup",
 			"wait_ms", "Ctrl+B", "Esc to interrupt",
 			"Before finishing a goal or report, check TaskList",
+			"Durable proof: audit reports must also record",
 			"timeout=0",
 		} {
 			if !strings.Contains(out, want) {
