@@ -27,7 +27,33 @@ func TestTaskCoverage(t *testing.T) {
 	if _, err := store.AddTraffic(ctx, Traffic{TaskID: task.ID, Method: "GET", URL: "https://a.example.com/login", Host: "a.example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CreateFinding(ctx, Finding{TaskID: task.ID, Title: "auth bypass", Severity: "high", Target: "api.example.com"}); err != nil {
+	verifiedFinding, err := store.CreateFinding(ctx, Finding{TaskID: task.ID, Title: "auth bypass", Severity: "high", Target: "api.example.com", Status: FindingConfirmed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifiedEvidence, err := store.AddEvidence(ctx, Evidence{
+		TaskID: task.ID, FindingID: verifiedFinding.ID, Kind: EvidenceHTTP,
+		Title: "auth bypass proof", Content: "HTTP/1.1 200 OK", SourceTool: "http_request", Trust: TrustTarget,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
+		TaskID: task.ID, EvidenceID: verifiedEvidence.ID, VerifiedBy: "operator",
+		Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Candidate-only URLs must NOT count as tested: both an untrusted evidence
+	// item and a pure model-text claim on untested assets are excluded.
+	candidateFinding, err := store.CreateFinding(ctx, Finding{TaskID: task.ID, Title: "possible SSRF", Severity: "medium", Target: "orphan.example.org", Status: FindingCandidate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddEvidence(ctx, Evidence{
+		TaskID: task.ID, FindingID: candidateFinding.ID, Kind: EvidenceNote,
+		Title: "model claim", Content: "SSRF might exist", SourceTool: "agent", Trust: TrustAgent,
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -36,7 +62,8 @@ func TestTaskCoverage(t *testing.T) {
 		t.Fatalf("coverage: %v", err)
 	}
 	// example.com is covered through the child host; a.example.com by traffic;
-	// api.example.com by the finding; the IP and orphan stay untested.
+	// api.example.com by a verified finding; the IP and orphan stay untested
+	// (the orphan's candidate-only finding does not count).
 	if coverage.Total != 5 || coverage.Tested != 3 || coverage.Untested != 2 {
 		t.Fatalf("coverage wrong: %+v", coverage)
 	}

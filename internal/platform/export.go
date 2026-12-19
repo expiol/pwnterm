@@ -51,8 +51,15 @@ type evidenceBundleManifest struct {
 	TrafficCount    int                          `json:"trafficCount"`
 	EvidenceCount   int                          `json:"evidenceCount"`
 	ArtifactCount   int                          `json:"artifactCount"`
-	Warnings        []string                     `json:"warnings,omitempty"`
-	CaptureNote     string                       `json:"captureNote,omitempty"`
+	// Finding counts follow the same evidence-derived semantics as
+	// Report.FindingCount: findingCount counts formal verified findings only,
+	// candidateFindingCount counts appendix-only unverified candidates and
+	// totalFindingCount = findingCount + candidateFindingCount.
+	FindingCount          int      `json:"findingCount"`
+	CandidateFindingCount int      `json:"candidateFindingCount"`
+	TotalFindingCount     int      `json:"totalFindingCount"`
+	Warnings              []string `json:"warnings,omitempty"`
+	CaptureNote           string   `json:"captureNote,omitempty"`
 }
 
 // bundleRoEDocument is the roe.json snapshot: the active RoE version plus the
@@ -513,18 +520,21 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		RecommendedStatus: goalGate.RecommendedStatus,
 	}
 	manifest := evidenceBundleManifest{
-		SchemaVersion:   EvidenceBundleSchemaVersion,
-		GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
-		TaskID:          task.ID,
-		TaskName:        task.Name,
-		RoEVersion:      activeRoE.Version,
-		RoEHash:         roeHash,
-		CriteriaSummary: criteriaSummary,
-		TrafficCount:    len(traffic),
-		EvidenceCount:   len(evidence),
-		ArtifactCount:   len(artifacts),
-		Warnings:        warnings,
-		CaptureNote:     "HTTP traffic bodies are stored as captured and credential-bearing headers/query parameters are redacted (egress proxy capture is bounded; X-Pwnterm-Capture-Truncated marks truncated bodies). Forwarded traffic is streamed in full. Artifact and evidence blobs are content-addressed by SHA-256.",
+		SchemaVersion:         EvidenceBundleSchemaVersion,
+		GeneratedAt:           time.Now().UTC().Format(time.RFC3339),
+		TaskID:                task.ID,
+		TaskName:              task.Name,
+		RoEVersion:            activeRoE.Version,
+		RoEHash:               roeHash,
+		CriteriaSummary:       criteriaSummary,
+		TrafficCount:          len(traffic),
+		EvidenceCount:         len(evidence),
+		ArtifactCount:         len(artifacts),
+		FindingCount:          sections.VerifiedCount(),
+		CandidateFindingCount: sections.CandidateCount(),
+		TotalFindingCount:     sections.Total(),
+		Warnings:              warnings,
+		CaptureNote:           "HTTP traffic bodies are stored as captured and credential-bearing headers/query parameters are redacted (egress proxy capture is bounded; X-Pwnterm-Capture-Truncated marks truncated bodies). Forwarded traffic is streamed in full. Artifact and evidence blobs are content-addressed by SHA-256.",
 	}
 	for _, file := range files {
 		manifest.Files = append(manifest.Files, evidenceBundleManifestFile{

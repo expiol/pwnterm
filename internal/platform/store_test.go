@@ -64,6 +64,25 @@ func TestTaskLifecycleAndStats(t *testing.T) {
 	if finding.Severity != SeverityHigh || finding.Status != FindingOpen {
 		t.Fatalf("finding defaults wrong: %+v", finding)
 	}
+	// Finding stats are evidence-derived: verify the finding's evidence with an
+	// operator row so it counts, and add an unverified candidate that must not.
+	evidence, err := store.AddEvidence(ctx, Evidence{
+		TaskID: task.ID, FindingID: finding.ID, Kind: EvidenceHTTP, Title: "XSS proof",
+		Content: "HTTP/1.1 200 OK <script>", SourceTool: "http_request", Trust: TrustTarget,
+	})
+	if err != nil {
+		t.Fatalf("add evidence: %v", err)
+	}
+	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
+		TaskID: task.ID, EvidenceID: evidence.ID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("operator verify evidence: %v", err)
+	}
+	if _, err := store.CreateFinding(ctx, Finding{
+		TaskID: task.ID, Title: "Model-only candidate", Severity: "critical", Status: FindingCandidate,
+	}); err != nil {
+		t.Fatalf("create candidate finding: %v", err)
+	}
 
 	started, err := store.SetTaskStatus(ctx, task.ID, TaskRunning)
 	if err != nil {
@@ -94,7 +113,9 @@ func TestTaskLifecycleAndStats(t *testing.T) {
 	if stats.Tasks != 1 || stats.Assets != 1 || stats.Findings != 1 || stats.High != 1 || stats.Completed != 1 {
 		t.Fatalf("dashboard counters wrong: %+v", stats)
 	}
-	if len(stats.RecentTasks) != 1 || len(stats.RecentFind) != 1 {
+	// RecentFind is the raw recent-findings feed (both verified and candidate
+	// rows); counters above are verified-only.
+	if len(stats.RecentTasks) != 1 || len(stats.RecentFind) != 2 {
 		t.Fatalf("dashboard recents wrong: %+v", stats)
 	}
 }

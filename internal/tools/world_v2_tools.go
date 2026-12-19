@@ -55,7 +55,7 @@ func NewWorldV2ToolsWithProvenance(store *platform.Store, activeTaskID func() st
 		},
 		&recordEvidenceTool{
 			BaseTool: newPlatformBase(toolRecordEvidence,
-				"Record a formal evidence item from a key text slice, an HTTP traffic_id, or a cold artifact_id. Returns evidence_id and SHA-256.", recordEvidenceSchema()),
+				"Record an evidence item from a key text slice, an HTTP traffic_id, or a cold artifact_id. Returns evidence_id and SHA-256. Pure text content is model-authored and recorded with agent/untrusted trust; it can never promote a finding by itself. Only real traffic_id/artifact_id captures are trustworthy target evidence, and still need a deterministic_rule oracle or operator verification before a finding is verified.", recordEvidenceSchema()),
 			store: store, activeTaskID: activeTaskID, pinnedNode: pinnedNode, pinnedVia: pinnedVia,
 		},
 		&syncReconTool{
@@ -147,10 +147,10 @@ func criterionInputSchema() map[string]any {
 			"check_mode":              map[string]any{"type": "string", "enum": []string{"evidence", "regex", "command", "verifier"}},
 			"required":                map[string]any{"type": "boolean"},
 			"required_evidence_kinds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"status":                  map[string]any{"type": "string", "enum": []string{"unmet", "partial", "verified", "falsified"}},
+			"status":                  map[string]any{"type": "string", "enum": []string{"unmet", "partial", "verified", "falsified"}, "description": "status=verified requires at least one evidence_ids item already verified by a deterministic_rule oracle or operator; model-authored text evidence cannot self-verify and the call is rejected with ErrCriterionUnverified"},
 			"confidence":              map[string]any{"type": "number"},
 			"blocker":                 map[string]any{"type": "string"},
-			"evidence_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"evidence_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "evidence ids (evd_/trf_/art_); for status=verified at least one must carry trusted deterministic_rule/operator verification"},
 			"artifact_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		},
 	}
@@ -813,6 +813,13 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 			}
 		}
 	}
+	// Trust classification: only a real captured traffic snapshot is
+	// TrustTarget. Pure model-authored text (content/text/command) is
+	// TrustAgent and can never be authoritative verification evidence.
+	trust := platform.TrustAgent
+	if strings.TrimSpace(in.TrafficID) != "" {
+		trust = platform.TrustTarget
+	}
 	ev, err := t.store.AddEvidence(ctx, platform.Evidence{
 		TaskID:       taskID,
 		Kind:         kind,
@@ -828,7 +835,7 @@ func (t *recordEvidenceTool) Call(ctx context.Context, args json.RawMessage, too
 		RuntimeID:    rtNode,
 		ViaRuntimeID: rtVia,
 		FindingID:    strings.TrimSpace(in.FindingID),
-		Trust:        platform.TrustTarget,
+		Trust:        trust,
 	})
 	if err != nil {
 		return nil, err
@@ -1560,11 +1567,13 @@ func (t *syncReconTool) parseNuclei(ctx context.Context, taskID string, artifact
 			description = fmt.Sprintf("Scanner template %s matched at %s (unverified candidate).", templateID, matchedAt)
 		}
 		finding := platform.Finding{
-			TaskID:       taskID,
-			AssetID:      assetID,
-			Title:        title,
-			Severity:     severity,
-			Status:       platform.FindingOpen,
+			TaskID:   taskID,
+			AssetID:  assetID,
+			Title:    title,
+			Severity: severity,
+			// Scanner template matches are unverified candidates until a trusted
+			// oracle or operator verifies supporting evidence.
+			Status:       platform.FindingCandidate,
 			Category:     strings.Join(tags, ","),
 			Target:       host,
 			URL:          assetURL,

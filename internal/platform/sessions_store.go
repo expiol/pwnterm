@@ -353,6 +353,14 @@ func (s *Store) RecordAttackEdge(ctx context.Context, edge AttackEdge) (AttackEd
 			edge.Confidence, boolInt(edge.Verified), ms(now))
 		return err
 	})
+	if err == nil && edge.ID == 0 {
+		// The insert uses ON CONFLICT, so LastInsertId is not reliable; resolve
+		// the natural-key row id so callers (and edge-level evidence links that
+		// reference target_id) get the persisted edge id.
+		_ = s.ReadDB().QueryRowContext(ctx, `SELECT id FROM graph_edges
+			WHERE task_id = ? AND src = ? AND dst = ? AND rel = ?`,
+			edge.TaskID, edge.Src, edge.Dst, edge.Rel).Scan(&edge.ID)
+	}
 	return edge, err
 }
 
@@ -407,6 +415,24 @@ func (s *Store) QueryAttackPaths(ctx context.Context, taskID, startNode, targetN
 	hopVerdicts := make(map[int64]EvidenceTruth, len(edges))
 	for i := range edges {
 		verdict := ledger.evidenceTruth(edges[i].EvidenceID)
+		// Edge-level contradiction links only carry authority when the
+		// contradicting evidence item is itself trusted-verified (for example an
+		// operator-confirmed negative control). Untrusted contradiction links are
+		// advisory and never downgrade a verified hop.
+		if verdict.Verified {
+			for _, contradictionID := range ledger.edgeContradictions[fmt.Sprintf("%d", edges[i].ID)] {
+				ct := ledger.evidenceTruth(contradictionID)
+				if !ct.Verified {
+					continue
+				}
+				verdict = EvidenceTruth{
+					EvidenceID: contradictionID, Exists: ct.Exists, Contradicted: true,
+					VerifiedBy: ct.VerifiedBy, LastResult: ct.LastResult,
+					Reason: fmt.Sprintf("edge contradicted by trusted-verified evidence %s", contradictionID),
+				}
+				break
+			}
+		}
 		edges[i].Verified = verdict.Verified
 		hopVerdicts[edges[i].ID] = verdict
 	}

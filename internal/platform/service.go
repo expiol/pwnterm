@@ -58,9 +58,9 @@ func (s *Service) PostTaskComment(ctx context.Context, c TaskComment) (TaskComme
 // NotifyFinding emits a finding event and posts a Multica-style milestone comment
 // on the issue card. Findings without server-verified supporting evidence are
 // announced as unverified candidates (milestone "finding_candidate") and never
-// as confirmed findings. A finding already in the FindingConfirmed workflow
-// state keeps the legacy "finding_confirmed" milestone for compatibility;
-// report classification is still derived from the evidence ledger.
+// as confirmed findings. Classification is always derived from the evidence
+// ledger: a legacy FindingConfirmed/open workflow status without a trusted
+// deterministic_rule/operator verification is still announced as a candidate.
 func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
 	taskName := finding.TaskID
 	issueKey := ""
@@ -73,12 +73,7 @@ func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
 		prefix = "[" + issueKey + "] "
 	}
 	truth, terr := s.store.EvaluateFindingVerification(ctx, finding)
-	// A legacy FindingConfirmed workflow state keeps the finding_confirmed
-	// wording only if it still has at least one real, non-contradicted
-	// supporting evidence row; confirmed status without support is downgraded
-	// to candidate wording like any other unverified finding.
-	verified := terr == nil && (truth.Verified ||
-		(finding.Status == FindingConfirmed && len(truth.SupportingEvidenceIDs) > 0 && len(truth.ContradictedEvidenceIDs) == 0))
+	verified := terr == nil && truth.Verified
 	title := fmt.Sprintf("%s候选发现（未验证） [%s] %s", prefix, finding.Severity, finding.Title)
 	text := strings.TrimSpace("未验证候选 (candidate) · " + finding.Target)
 	if verified {
@@ -97,7 +92,7 @@ func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
 		body += "- **Proof**: " + truncateRunes(finding.Reproduction, 280)
 	}
 	milestone := "finding_confirmed"
-	metadata := map[string]any{"findingId": finding.ID, "severity": finding.Severity}
+	metadata := map[string]any{"findingId": finding.ID, "severity": finding.Severity, "verification": VerificationCandidate}
 	if !verified {
 		milestone = "finding_candidate"
 		body += "- **验证状态**: 未验证候选 (candidate) — 未经确定性 oracle 或人工复核，仅列入报告附录，不是已确认漏洞。\n"
@@ -105,7 +100,7 @@ func (s *Service) NotifyFinding(ctx context.Context, finding Finding) {
 			body += "- **验证缺口**: " + truncateRunes(truth.Reason, 280) + "\n"
 		}
 		metadata["verification"] = VerificationCandidate
-	} else if truth.Verified {
+	} else {
 		metadata["verification"] = VerificationVerified
 		if len(truth.VerifiedBy) > 0 {
 			metadata["verifiedBy"] = strings.Join(truth.VerifiedBy, ",")
@@ -200,10 +195,11 @@ func (s *Service) RecordActivity(ctx context.Context, activity Activity) (int64,
 // Findings are split by evidence-derived verification authority (see
 // verification_truth.go): only verified findings appear in the formal findings
 // section; unverified candidates appear only in the appendix and are never
-// presented as confirmed. The persisted Report.FindingCount counts every
-// finding listed in the report: verified findings + unverified candidates
-// (merged duplicates and false positives excluded). The verified/candidate
-// counts are also included in the report body and in the task comment metadata.
+// presented as confirmed. The persisted Report.FindingCount counts only the
+// formal verified findings (merged duplicates and false positives excluded, and
+// candidates excluded). Candidate totals are exposed separately in the report
+// body, in task comment metadata (candidateFindingCount/totalFindingCount) and
+// in the evidence bundle manifest.
 func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Report, error) {
 	task, err := s.store.GetTask(ctx, taskID)
 	if err != nil {
@@ -239,7 +235,7 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 		Title:        title,
 		Format:       format,
 		Content:      body,
-		FindingCount: totalFindings,
+		FindingCount: verifiedCount,
 	})
 	if err == nil {
 		s.emitNotify(NotifyEvent{
@@ -261,7 +257,8 @@ func (s *Service) GenerateReport(ctx context.Context, taskID, format string) (Re
 				strings.ToUpper(format), title, verifiedCount, candidateCount, len(assets)),
 			Metadata: map[string]any{
 				"reportId": report.ID, "format": format,
-				"findingCount": totalFindings, "verifiedFindingCount": verifiedCount, "candidateFindingCount": candidateCount,
+				"findingCount": verifiedCount, "verifiedFindingCount": verifiedCount,
+				"candidateFindingCount": candidateCount, "totalFindingCount": totalFindings,
 			},
 		})
 	}

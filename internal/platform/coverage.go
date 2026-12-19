@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/url"
 	"strings"
@@ -53,16 +54,32 @@ func (s *Store) TaskCoverage(ctx context.Context, taskID string) (TaskCoverage, 
 	if err := rows.Close(); err != nil {
 		return coverage, err
 	}
-	findingRows, err := s.db.QueryContext(ctx, `SELECT target, url FROM findings
-		WHERE task_id = ? AND status != ?`, taskID, FindingDuplicate)
+	// Findings only mark an asset as tested when their verification truth is
+	// "verified" (trusted deterministic_rule/operator evidence). Unverified
+	// candidates (including model text and scanner hits) must not inflate
+	// coverage; traffic-backed coverage is already collected above.
+	ledger, err := s.loadVerificationLedger(ctx, taskID)
+	if err != nil {
+		return coverage, err
+	}
+	findingRows, err := s.db.QueryContext(ctx, `SELECT id, task_id, status, evidence_ids_json, target, url FROM findings
+		WHERE task_id = ? AND status NOT IN (?, ?)`, taskID, FindingDuplicate, FindingFalsePos)
 	if err != nil {
 		return coverage, err
 	}
 	for findingRows.Next() {
-		var target, rawURL string
-		if err := findingRows.Scan(&target, &rawURL); err != nil {
+		var id, fTaskID, status, evidenceIDsRaw, target, rawURL string
+		if err := findingRows.Scan(&id, &fTaskID, &status, &evidenceIDsRaw, &target, &rawURL); err != nil {
 			_ = findingRows.Close()
 			return coverage, err
+		}
+		var evidenceIDs []string
+		_ = json.Unmarshal([]byte(evidenceIDsRaw), &evidenceIDs)
+		truth := ledger.findingTruth(Finding{
+			ID: id, TaskID: fTaskID, Status: status, EvidenceIDs: evidenceIDs, Target: target, URL: rawURL,
+		})
+		if !truth.Verified {
+			continue
 		}
 		collect(target)
 		collect(rawURL)

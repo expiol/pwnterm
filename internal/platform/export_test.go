@@ -285,6 +285,11 @@ func TestEvidenceBundleV2ExportAndOfflineVerify(t *testing.T) {
 	if ev.BlobRef == "" {
 		t.Fatal("large evidence should be externalized to a CAS blob")
 	}
+	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
+		TaskID: task.ID, EvidenceID: ev.ID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("RecordEvidenceVerification operator: %v", err)
+	}
 	if _, err := store.UpsertObjective(ctx, Objective{TaskID: task.ID, Statement: "Demonstrate cross-tenant read"}); err != nil {
 		t.Fatalf("UpsertObjective: %v", err)
 	}
@@ -345,7 +350,7 @@ func TestEvidenceBundleV2ExportAndOfflineVerify(t *testing.T) {
 		"report.md", "report.html", "findings.csv", "findings.json", "assets.csv", "assets.json",
 		"traffic.json", "evidence.json", "activity.json", "task.json", "artifacts/index.json",
 		"manifest.json", "sha256sums.txt", "roe.json", "objective_criteria.json",
-		"evidence_links.json", "verifications.json", "attack_paths.json", "attempts.json",
+		"evidence_links.json", "verifications.json", "finding_verification.json", "attack_paths.json", "attempts.json",
 		"sessions.json", "cleanup_manifest.json", "detections.json", "blobs/" + ev.BlobRef,
 	} {
 		if _, ok := files[want]; !ok {

@@ -169,6 +169,33 @@ func TestWorldV2RoEProposalApprovalAndCriteriaGate(t *testing.T) {
 	if len(sha) != 64 || evID == "" {
 		t.Fatalf("record_evidence output = %q", evOut)
 	}
+	// Pure model-authored text must be recorded as TrustAgent (never TrustTarget)
+	// and must not be able to self-verify a criterion.
+	evList, err := store.ListEvidence(ctx, task.ID, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var textEv *platform.Evidence
+	for i := range evList {
+		if evList[i].ID == evID {
+			textEv = &evList[i]
+		}
+	}
+	if textEv == nil || textEv.Trust != platform.TrustAgent {
+		t.Fatalf("model-authored text evidence trust = %+v, want TrustAgent (%q)", textEv, platform.TrustAgent)
+	}
+	if _, err := invokeV2Tool(t, tools[toolManageCriteria], map[string]any{
+		"action": "upsert_criterion", "criterion_id": "crt_a", "status": "verified",
+		"confidence": 0.95, "evidence_ids": []string{evID},
+	}); err == nil {
+		t.Fatal("criterion accepted untrusted model-authored evidence as verification")
+	}
+	// Operator verification (CLI `pwnterm evidence verify`) promotes the evidence.
+	if _, err := store.RecordEvidenceVerification(ctx, platform.EvidenceVerification{
+		TaskID: task.ID, EvidenceID: evID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("operator verify evidence: %v", err)
+	}
 	verifyOut := mustInvokeV2Tool(t, tools[toolManageCriteria], map[string]any{
 		"action": "upsert_criterion", "criterion_id": "crt_a", "status": "verified",
 		"confidence": 0.95, "evidence_ids": []string{evID},
@@ -329,7 +356,8 @@ func TestWorldV2SyncReconParsersIdempotent(t *testing.T) {
 		t.Fatalf("nmap re-ingest duplicated assets: %d", len(nmapAssetsAgain))
 	}
 
-	// nuclei -jsonl fixture: candidate finding must stay open (not verified) and be idempotent.
+	// nuclei -jsonl fixture: candidate finding must be recorded as candidate
+	// (never open/confirmed/verified) and be idempotent.
 	nucleiFixture := strings.Join([]string{
 		`{"template-id":"exposed-admin-panel","template-path":"http/exposures/panels/admin.yaml","info":{"name":"Exposed Admin Panel","severity":"high","description":"An admin panel is publicly reachable.","remediation":"Restrict access.","tags":["panel","admin"],"classification":{"cve-id":["CVE-2024-9999"],"cvss-score":7.5}},"host":"https://api.acme.test","matched-at":"https://api.acme.test/admin","ip":"10.0.0.11","port":443,"matcher-name":"status-200","extracted-results":["Admin Console"],"request":"GET /admin HTTP/1.1","response":"HTTP/1.1 200 OK","type":"http"}`,
 		`{"template-id":"truncated-template","info":{"name":"Broken"},`,
@@ -349,7 +377,7 @@ func TestWorldV2SyncReconParsersIdempotent(t *testing.T) {
 		t.Fatalf("nuclei findings = %+v (err %v)", findings, err)
 	}
 	f := findings[0]
-	if f.Status != platform.FindingOpen || f.Severity != platform.SeverityHigh || f.Tool != "exposed-admin-panel" ||
+	if f.Status != platform.FindingCandidate || f.Severity != platform.SeverityHigh || f.Tool != "exposed-admin-panel" ||
 		f.CVE != "CVE-2024-9999" || f.CVSS != 7.5 || f.URL != "https://api.acme.test/admin" {
 		t.Fatalf("nuclei candidate finding wrong: %+v", f)
 	}

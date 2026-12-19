@@ -248,6 +248,19 @@ func TestGoalMetToolBlockedByUnverifiedCriteriaUntilEvidenceLinked(t *testing.T)
 		"status":       "verified",
 		"evidence_ids": []string{evidenceID},
 	})
+	// Model-authored text evidence must not self-verify the criterion: only a
+	// trusted deterministic_rule/operator verification can do that.
+	if _, err := world[toolManageCriteria].Call(ctx, verifyPayload, &types.ToolContext{ToolUseId: "tu-self-verify"}, nil, nil, nil); err == nil {
+		t.Fatal("criterion was marked verified using untrusted model-authored text evidence")
+	} else if !strings.Contains(err.Error(), "deterministic_rule or operator") {
+		t.Fatalf("unexpected self-verify rejection: %v", err)
+	}
+	// The operator verifies the evidence out-of-band (CLI `pwnterm evidence verify`).
+	if _, err := service.Store().RecordEvidenceVerification(ctx, platform.EvidenceVerification{
+		TaskID: task.ID, EvidenceID: evidenceID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("operator verify evidence: %v", err)
+	}
 	if _, err := world[toolManageCriteria].Call(ctx, verifyPayload, &types.ToolContext{ToolUseId: "tu-verify"}, nil, nil, nil); err != nil {
 		t.Fatalf("verify criterion with evidence: %v", err)
 	}

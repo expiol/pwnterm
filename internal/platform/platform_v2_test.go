@@ -278,6 +278,13 @@ func TestCriteriaHardGateCheckpointsLeasesAndAttackPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddEvidence: %v", err)
 	}
+	// Trusted authority is required before a criterion can count as verified:
+	// evidence existence alone (model-authored text) is not enough.
+	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
+		TaskID: task.ID, EvidenceID: ev.ID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("RecordEvidenceVerification operator: %v", err)
+	}
 	c1.Status = CriterionVerified
 	c1.EvidenceIDs = []string{ev.ID}
 	if _, err := store.UpsertCriterion(ctx, c1, "model"); err != nil {
@@ -288,12 +295,14 @@ func TestCriteriaHardGateCheckpointsLeasesAndAttackPaths(t *testing.T) {
 		t.Fatalf("gate after evidence = %+v (err %v), want Allowed=true/verified", gate2, err)
 	}
 
-	// Contradicted verification automatically demotes verified criterion back to partial!
+	// A trusted verification contradiction automatically demotes the verified
+	// criterion back to partial. (Untrusted verifier_agent rows are advisory and
+	// covered by the verification_truth tests.)
 	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
 		TaskID:      task.ID,
 		EvidenceID:  ev.ID,
 		CriterionID: c1.ID,
-		VerifiedBy:  "verifier_agent",
+		VerifiedBy:  "deterministic_rule",
 		Result:      "contradicted",
 		Details:     "ord_99 actually belongs to public demo catalog",
 	}); err != nil {

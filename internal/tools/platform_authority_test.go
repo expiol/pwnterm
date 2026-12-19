@@ -147,8 +147,13 @@ func TestReportFindingToolDoesNotMintEvidenceFromInlineText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateReport: %v", err)
 	}
-	if report.FindingCount != 1 {
-		t.Fatalf("FindingCount = %d, want 1 (candidate listed in appendix)", report.FindingCount)
+	// FindingCount is verified-only: a candidate appears in the appendix and
+	// must not be reported as a formal finding.
+	if report.FindingCount != 0 {
+		t.Fatalf("FindingCount = %d, want 0 (candidates are appendix-only)", report.FindingCount)
+	}
+	if counts, cerr := service.Store().FindingCounts(ctx, task.ID); cerr != nil || counts.Verified != 0 || counts.Candidates != 1 {
+		t.Fatalf("FindingCounts = %+v (err %v), want verified=0 candidates=1", counts, cerr)
 	}
 	appendixAt := strings.Index(report.Content, "附录：未验证候选")
 	if appendixAt < 0 {
@@ -327,8 +332,11 @@ func TestReportFindingToolEvidenceAuthority(t *testing.T) {
 	}
 	// firstFinding and the oracle finding both link the deterministic-verified
 	// evidence -> 2 verified; LLM-claim and other claim -> 2 candidates.
-	if report.FindingCount != 4 {
-		t.Fatalf("FindingCount = %d, want 4 (2 verified + 2 candidates)", report.FindingCount)
+	if report.FindingCount != 2 {
+		t.Fatalf("FindingCount = %d, want 2 (verified only; 2 candidates are appendix-only)", report.FindingCount)
+	}
+	if counts, cerr := service.Store().FindingCounts(ctx, task.ID); cerr != nil || counts.Verified != 2 || counts.Candidates != 2 || counts.Total != 4 {
+		t.Fatalf("FindingCounts = %+v (err %v), want verified=2 candidates=2 total=4", counts, cerr)
 	}
 }
 

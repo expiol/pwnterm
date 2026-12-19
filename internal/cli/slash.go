@@ -1334,7 +1334,11 @@ func (a *App) reportCommand(args []string) string {
 		TaskID: a.task.ID, Kind: platform.ActivityReport, Title: "报告已生成", Detail: path,
 	})
 	a.recordLink(path, fmt.Sprintf("%s report (%s)", a.task.ID, format))
-	return fmt.Sprintf("report written to %s (%d findings)", path, report.FindingCount)
+	candidates := 0
+	if counts, cerr := a.platform.Store().FindingCounts(context.Background(), a.task.ID); cerr == nil {
+		candidates = counts.Candidates
+	}
+	return fmt.Sprintf("report written to %s (%d verified findings, %d unverified candidates in appendix)", path, report.FindingCount, candidates)
 }
 
 func (a *App) toggleMouseMode() string {

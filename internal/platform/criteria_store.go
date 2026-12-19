@@ -81,16 +81,19 @@ type EvidenceLink struct {
 
 // EvidenceVerification records an independent verifier or operator check (`evidence_verifications`).
 type EvidenceVerification struct {
-	ID            string    `json:"id"`
-	TaskID        string    `json:"taskId"`
-	EvidenceID    string    `json:"evidenceId,omitempty"`
-	CriterionID   string    `json:"criterionId,omitempty"`
-	VerifierRunID string    `json:"verifierRunId,omitempty"`
-	VerifiedBy    string    `json:"verifiedBy"` // verifier_agent | deterministic_rule | operator
-	Method        string    `json:"method"`
-	Result        string    `json:"result"` // verified | partial | contradicted | insufficient
-	Details       string    `json:"details,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
+	ID            string `json:"id"`
+	TaskID        string `json:"taskId"`
+	EvidenceID    string `json:"evidenceId,omitempty"`
+	CriterionID   string `json:"criterionId,omitempty"`
+	VerifierRunID string `json:"verifierRunId,omitempty"`
+	// VerifiedBy: operator | deterministic_rule are trusted authorities.
+	// verifier_agent (or unknown/empty) rows are advisory records only: they
+	// never change authoritative status or verification truth.
+	VerifiedBy string    `json:"verifiedBy"` // verifier_agent | deterministic_rule | operator
+	Method     string    `json:"method"`
+	Result     string    `json:"result"` // verified | partial | contradicted | insufficient
+	Details    string    `json:"details,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // GoalGateVerdict summarizes whether goal_met is permitted and what remains unmet.
@@ -258,6 +261,36 @@ func (s *Store) UpsertCriterion(ctx context.Context, c Criterion, linkedBy strin
 	}
 	now := time.Now().UTC()
 
+	// HARD INVARIANT (write-side): status=verified requires at least one
+	// supporting evidence item that the read-time authority ledger considers
+	// verified by a trusted authority (deterministic_rule/operator). Existence of
+	// model-authored text evidence alone is never enough. Existing criterion
+	// links are included so previously linked trusted evidence keeps working.
+	if c.Status == CriterionVerified {
+		ledger, lerr := s.loadVerificationLedger(ctx, c.TaskID)
+		if lerr != nil {
+			return Criterion{}, lerr
+		}
+		candidateIDs := append([]string(nil), c.EvidenceIDs...)
+		if links, lerr := s.ListEvidenceLinksForTarget(ctx, "criterion", c.ID); lerr == nil {
+			for _, link := range links {
+				if link.Relation == EvidenceRelSupports || link.Relation == EvidenceRelReproduces {
+					candidateIDs = append(candidateIDs, link.EvidenceID)
+				}
+			}
+		}
+		trustedEvidence := false
+		for _, rawID := range candidateIDs {
+			if st := ledger.evidenceTruth(rawID); st.Verified {
+				trustedEvidence = true
+				break
+			}
+		}
+		if !trustedEvidence {
+			return Criterion{}, fmt.Errorf("%w: criterion %s cannot be marked verified without at least one supporting evidence item verified by deterministic_rule or operator", ErrCriterionUnverified, c.ID)
+		}
+	}
+
 	err = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		// Attach any provided evidence_ids first so the verification check below sees them.
 		for _, evID := range c.EvidenceIDs {
@@ -282,8 +315,14 @@ func (s *Store) UpsertCriterion(ctx context.Context, c Criterion, linkedBy strin
 			}
 		}
 
-		// HARD INVARIANT: status=verified is impossible without >=1 supporting/reproducing
-		// evidence link AND 0 unresolved contradicted verifications!
+		// HARD INVARIANT (defence in depth inside the transaction): status=verified
+		// is impossible without >=1 supporting/reproducing evidence link. The
+		// trusted-authority and contradiction rules were enforced above against
+		// the read-time evidence ledger: untrusted verifier_agent rows never
+		// block, and per-evidence semantics mean one verified supporting item is
+		// sufficient. Criterion-level verification rows are records; a trusted
+		// contradiction demotes the status via RecordEvidenceVerification and the
+		// operator reconciliation path rather than vetoing forever here.
 		if c.Status == CriterionVerified {
 			var supportCount int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM evidence_links l
@@ -295,14 +334,6 @@ func (s *Store) UpsertCriterion(ctx context.Context, c Criterion, linkedBy strin
 			}
 			if supportCount == 0 {
 				return fmt.Errorf("%w: criterion %s cannot be marked verified with 0 supporting evidence links", ErrCriterionUnverified, c.ID)
-			}
-			var contradictedCount int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM evidence_verifications
-				WHERE criterion_id = ? AND result = 'contradicted'`, c.ID).Scan(&contradictedCount); err != nil {
-				return err
-			}
-			if contradictedCount > 0 {
-				return fmt.Errorf("%w: criterion %s has contradicted verification records", ErrCriterionUnverified, c.ID)
 			}
 		}
 
@@ -448,8 +479,15 @@ func (s *Store) ListEvidenceLinksForTarget(ctx context.Context, targetKind, targ
 
 func (s *Store) RecordEvidenceVerification(ctx context.Context, v EvidenceVerification) (EvidenceVerification, error) {
 	v.TaskID = strings.TrimSpace(v.TaskID)
-	if v.TaskID == "" || strings.TrimSpace(v.Result) == "" {
+	v.EvidenceID = strings.TrimSpace(v.EvidenceID)
+	v.CriterionID = strings.TrimSpace(v.CriterionID)
+	v.VerifiedBy = strings.TrimSpace(v.VerifiedBy)
+	v.Result = strings.ToLower(strings.TrimSpace(v.Result))
+	if v.TaskID == "" || v.Result == "" {
 		return EvidenceVerification{}, fmt.Errorf("verification task_id and result are required")
+	}
+	if v.EvidenceID == "" && v.CriterionID == "" {
+		return EvidenceVerification{}, fmt.Errorf("verification requires evidence_id or criterion_id")
 	}
 	if v.ID == "" {
 		v.ID = NewID("ver")
@@ -462,27 +500,65 @@ func (s *Store) RecordEvidenceVerification(ctx context.Context, v EvidenceVerifi
 	}
 	now := time.Now().UTC()
 	v.CreatedAt = now
+	// Only trusted authorities (deterministic_rule/operator) may change
+	// authoritative state (evidence.verification_status, criteria.status).
+	// verifier_agent and unknown authorities are recorded as advisory rows only.
+	trusted := TrustedVerificationAuthority(v.VerifiedBy)
 	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		// Never write through across tasks: both the evidence/criterion row and
+		// the verification row must belong to v.TaskID.
+		if v.EvidenceID != "" {
+			var evidenceTask string
+			qerr := tx.QueryRowContext(ctx, `SELECT task_id FROM evidence WHERE id = ?`, v.EvidenceID).Scan(&evidenceTask)
+			if errors.Is(qerr, sql.ErrNoRows) {
+				return fmt.Errorf("evidence %s not found", v.EvidenceID)
+			}
+			if qerr != nil {
+				return qerr
+			}
+			if strings.TrimSpace(evidenceTask) != v.TaskID {
+				return fmt.Errorf("evidence %s does not belong to task %s", v.EvidenceID, v.TaskID)
+			}
+		}
+		if v.CriterionID != "" {
+			var criterionTask string
+			qerr := tx.QueryRowContext(ctx, `SELECT task_id FROM criteria WHERE id = ?`, v.CriterionID).Scan(&criterionTask)
+			if errors.Is(qerr, sql.ErrNoRows) {
+				return fmt.Errorf("criterion %s not found", v.CriterionID)
+			}
+			if qerr != nil {
+				return qerr
+			}
+			if strings.TrimSpace(criterionTask) != v.TaskID {
+				return fmt.Errorf("criterion %s does not belong to task %s", v.CriterionID, v.TaskID)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO evidence_verifications
 			(id, task_id, evidence_id, criterion_id, verifier_run_id, verified_by, method, result, details, created_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?)`,
 			v.ID, v.TaskID, v.EvidenceID, v.CriterionID, v.VerifierRunID, v.VerifiedBy, v.Method, v.Result, v.Details, ms(now)); err != nil {
 			return err
 		}
-		if v.EvidenceID != "" {
+		if v.EvidenceID != "" && trusted {
 			status := "unverified"
 			if v.Result == "verified" {
 				status = "verified"
 			} else if v.Result == "contradicted" {
 				status = "contradicted"
 			}
-			_, _ = tx.ExecContext(ctx, `UPDATE evidence SET verification_status = ?, verifier_run_id = ? WHERE id = ?`,
-				status, v.VerifierRunID, v.EvidenceID)
+			if _, err := tx.ExecContext(ctx, `UPDATE evidence SET verification_status = ?, verifier_run_id = ?
+				WHERE id = ? AND task_id = ?`, status, v.VerifierRunID, v.EvidenceID, v.TaskID); err != nil {
+				return err
+			}
 		}
-		// If a verification contradicts a previously verified criterion, automatically demote it to partial!
-		if v.CriterionID != "" && v.Result == "contradicted" {
-			_, _ = tx.ExecContext(ctx, `UPDATE criteria SET status = ?, blocker = ?, updated_at = ? WHERE id = ? AND status = ?`,
-				CriterionPartial, "verification contradicted: "+v.Details, ms(now), v.CriterionID, CriterionVerified)
+		// A trusted contradiction demotes a previously verified criterion to
+		// partial. Untrusted verifier_agent rows remain records only.
+		if v.CriterionID != "" && v.Result == "contradicted" && trusted {
+			if _, err := tx.ExecContext(ctx, `UPDATE criteria SET status = ?, blocker = ?, updated_at = ?
+				WHERE id = ? AND task_id = ? AND status = ?`,
+				CriterionPartial, "verification contradicted: "+v.Details, ms(now), v.CriterionID, v.TaskID, CriterionVerified); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -491,20 +567,37 @@ func (s *Store) RecordEvidenceVerification(ctx context.Context, v EvidenceVerifi
 
 // EvaluateGoalGate checks whether all required criteria for taskID are verified
 // with valid evidence links, returning a structured verdict for goal_met.
+//
+// Authority is read-time: a criterion marked verified counts only when at least
+// one of its linked evidence items is verified by a trusted authority
+// (deterministic_rule/operator) in the task ledger. With no criteria, at least
+// one trusted-verified evidence item is required; model-authored text evidence
+// alone never allows a verified goal verdict.
 func (s *Store) EvaluateGoalGate(ctx context.Context, taskID string) (GoalGateVerdict, error) {
 	criteria, err := s.ListCriteria(ctx, taskID)
 	if err != nil {
 		return GoalGateVerdict{}, err
 	}
+	ledger, err := s.loadVerificationLedger(ctx, taskID)
+	if err != nil {
+		return GoalGateVerdict{}, err
+	}
 	if len(criteria) == 0 {
-		// In 2.0, completing without criteria requires at least one recorded evidence
-		// or confirmed finding, otherwise it reports partial rather than unverified success.
-		evs, _ := s.ListEvidence(ctx, taskID, "", 1)
-		if len(evs) == 0 {
+		// Completing without criteria requires at least one evidence item whose
+		// authority state is trusted-verified (or, equivalently, a verified
+		// finding). Recording arbitrary model text as evidence is not enough.
+		trustedEvidence := false
+		for id := range ledger.evidence {
+			if ledger.evidenceTruth(id).Verified {
+				trustedEvidence = true
+				break
+			}
+		}
+		if !trustedEvidence {
 			return GoalGateVerdict{
 				Allowed:           false,
 				RecommendedStatus: ResultSubtypePartial,
-				Blockers:          []string{"no acceptance criteria or supporting evidence recorded"},
+				Blockers:          []string{"no acceptance criteria or trusted-verified supporting evidence recorded (needs deterministic_rule or operator verification)"},
 			}, nil
 		}
 		return GoalGateVerdict{
@@ -521,10 +614,27 @@ func (s *Store) EvaluateGoalGate(ctx context.Context, taskID string) (GoalGateVe
 			continue
 		}
 		verdict.TotalRequired++
-		if c.Status == CriterionVerified && len(c.EvidenceIDs) > 0 {
-			verdict.VerifiedRequired++
-			partialAny = true
-			continue
+		if c.Status == CriterionVerified {
+			trustedEvidence := false
+			for _, evID := range c.EvidenceIDs {
+				if ledger.evidenceTruth(evID).Verified {
+					trustedEvidence = true
+					break
+				}
+			}
+			if trustedEvidence {
+				verdict.VerifiedRequired++
+				partialAny = true
+				continue
+			}
+			// Status column says verified but the evidence ledger does not back
+			// it (legacy data, direct DB writes, deleted/contradicted evidence).
+			// Report it as remaining rather than counting it as verified.
+			note := "status=verified requires at least one linked evidence item verified by deterministic_rule or operator"
+			if strings.TrimSpace(c.Blocker) != "" {
+				note = c.Blocker + "; " + note
+			}
+			c.Blocker = note
 		}
 		if c.Status == CriterionPartial {
 			partialAny = true

@@ -369,11 +369,13 @@ func distillNuclei(ctx context.Context, store *platform.Store, task platform.Tas
 		// info/low signals create a low-priority Hypothesis to avoid unverified noise.
 		if sev == platform.SeverityCritical || sev == platform.SeverityHigh || sev == platform.SeverityMedium {
 			_, err := store.CreateFinding(ctx, platform.Finding{
-				TaskID:      task.ID,
-				Title:       title,
-				Severity:    sev,
-				Confidence:  0.75,
-				Status:      platform.FindingOpen,
+				TaskID:     task.ID,
+				Title:      title,
+				Severity:   sev,
+				Confidence: 0.75,
+				// Scanner output is an unverified candidate until trusted evidence
+				// verification; it must never be counted as a confirmed finding.
+				Status:      platform.FindingCandidate,
 				Category:    row.TemplateID,
 				Target:      row.Host,
 				URL:         row.MatchedAt,

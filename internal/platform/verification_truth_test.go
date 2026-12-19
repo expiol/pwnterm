@@ -98,24 +98,50 @@ func TestFindingVerificationAuthorityModel(t *testing.T) {
 		t.Fatalf("verified provenance not reported: %+v", truth)
 	}
 
-	// 5. A contradicting verification downgrades immediately (even an LLM one).
+	// 5. An untrusted verifier_agent contradiction is advisory only: it is
+	// recorded and surfaced but must not downgrade a trusted-verified finding,
+	// and must not lock out later trusted verification.
 	verifyEvidence(t, store, task.ID, ev.ID, "verifier_agent", "contradicted")
 	truth, _ = store.EvaluateFindingVerification(ctx, candidate)
+	if !truth.Verified || truth.Level != VerificationVerified {
+		t.Fatalf("untrusted verifier_agent contradiction must not downgrade a trusted-verified finding: %+v", truth)
+	}
+	if len(truth.ContradictedEvidenceIDs) != 0 {
+		t.Fatalf("untrusted contradiction must not become authoritative: %+v", truth)
+	}
+	if len(truth.AdvisoryContradictedEvidenceIDs) != 1 || truth.AdvisoryContradictedEvidenceIDs[0] != ev.ID {
+		t.Fatalf("untrusted contradiction should be reported as advisory: %+v", truth)
+	}
+	advisory, _ := store.EvaluateFindingVerification(ctx, candidate)
+	if !strings.Contains(advisory.Reason, "advisory") {
+		t.Fatalf("advisory contradiction note missing: %q", advisory.Reason)
+	}
+
+	// 6. A trusted contradiction is meaningful and downgrades the finding.
+	verifyEvidence(t, store, task.ID, ev.ID, "deterministic_rule", "contradicted")
+	truth, _ = store.EvaluateFindingVerification(ctx, candidate)
 	if truth.Verified || truth.Level != VerificationCandidate {
-		t.Fatalf("contradicted evidence must downgrade the finding: %+v", truth)
+		t.Fatalf("trusted contradiction must downgrade the finding: %+v", truth)
 	}
 	if len(truth.ContradictedEvidenceIDs) != 1 || truth.ContradictedEvidenceIDs[0] != ev.ID {
-		t.Fatalf("contradiction not reported: %+v", truth)
+		t.Fatalf("trusted contradiction not reported: %+v", truth)
 	}
 	if !strings.Contains(truth.Reason, "contradicted") {
 		t.Fatalf("candidate reason should mention contradiction: %q", truth.Reason)
 	}
-
-	// 6. A later trusted "verified" record does not clear an existing contradiction.
-	verifyEvidence(t, store, task.ID, ev.ID, "deterministic_rule", "verified")
+	// An untrusted "verified" row cannot clear the trusted contradiction.
+	verifyEvidence(t, store, task.ID, ev.ID, "verifier_agent", "verified")
 	truth, _ = store.EvaluateFindingVerification(ctx, candidate)
 	if truth.Verified {
-		t.Fatalf("contradiction must keep blocking after a later verified row: %+v", truth)
+		t.Fatalf("untrusted verifier cannot clear a trusted contradiction: %+v", truth)
+	}
+	// 6b. A later trusted "verified" row supersedes the earlier trusted
+	// contradiction (operator correcting a mistaken oracle), while the old
+	// contradiction stays visible in the row history.
+	verifyEvidence(t, store, task.ID, ev.ID, "operator", "verified")
+	truth, _ = store.EvaluateFindingVerification(ctx, candidate)
+	if !truth.Verified || truth.Level != VerificationVerified {
+		t.Fatalf("later trusted verification must supersede an earlier trusted contradiction: %+v", truth)
 	}
 
 	// 7. A workflow status of "confirmed" or "open" alone is not verification.
@@ -253,9 +279,17 @@ func TestSplitFindingsByVerificationAndReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateReport markdown: %v", err)
 	}
-	// FindingCount counts every finding listed in the report: verified + candidates.
-	if report.FindingCount != 3 {
-		t.Fatalf("FindingCount = %d, want 3 (1 verified + 2 candidates)", report.FindingCount)
+	// FindingCount counts only formal verified findings; candidates are tracked
+	// separately and must never be presented as "N findings".
+	if report.FindingCount != 1 {
+		t.Fatalf("FindingCount = %d, want 1 (verified only; candidates excluded)", report.FindingCount)
+	}
+	counts, err := store.FindingCounts(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Verified != 1 || counts.Candidates != 2 || counts.Total != 3 {
+		t.Fatalf("FindingCounts = %+v, want verified=1 candidates=2 total=3", counts)
 	}
 	md := report.Content
 	appendixAt := strings.Index(md, "附录：未验证候选")
@@ -321,6 +355,12 @@ func TestSplitFindingsByVerificationAndReport(t *testing.T) {
 			}
 			if got, ok := c.Metadata["candidateFindingCount"].(float64); !ok || got != 2 {
 				t.Fatalf("report comment candidateFindingCount = %v, want 2", c.Metadata["candidateFindingCount"])
+			}
+			if got, ok := c.Metadata["findingCount"].(float64); !ok || got != 1 {
+				t.Fatalf("report comment findingCount = %v, want 1 (verified only)", c.Metadata["findingCount"])
+			}
+			if got, ok := c.Metadata["totalFindingCount"].(float64); !ok || got != 3 {
+				t.Fatalf("report comment totalFindingCount = %v, want 3", c.Metadata["totalFindingCount"])
 			}
 		}
 	}
@@ -441,13 +481,24 @@ func TestAttackPathsDowngradeOnContradictionAndForeignEvidence(t *testing.T) {
 	if err != nil || len(paths) != 1 || !paths[0].FullyVerified {
 		t.Fatalf("precondition: verified hop should be fully verified: %+v (err %v)", paths, err)
 	}
+	// An untrusted verifier_agent contradiction is advisory only: the hop stays
+	// verified and a later trusted verification is not locked out.
 	verifyEvidence(t, store, task.ID, ev.ID, "verifier_agent", "contradicted")
 	paths, err = store.QueryAttackPaths(ctx, task.ID, "asset:a", "svc:b", 5, 10)
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("QueryAttackPaths after contradiction = %+v (err %v)", paths, err)
 	}
+	if !paths[0].FullyVerified || !paths[0].Hops[0].Verified {
+		t.Fatalf("untrusted verifier_agent contradiction must not downgrade a trusted-verified hop: %+v", paths[0])
+	}
+	// A trusted deterministic contradiction downgrades the hop immediately.
+	verifyEvidence(t, store, task.ID, ev.ID, "deterministic_rule", "contradicted")
+	paths, err = store.QueryAttackPaths(ctx, task.ID, "asset:a", "svc:b", 5, 10)
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("QueryAttackPaths after trusted contradiction = %+v (err %v)", paths, err)
+	}
 	if paths[0].FullyVerified || paths[0].Hops[0].Verified {
-		t.Fatalf("contradicted evidence must downgrade the path: %+v", paths[0])
+		t.Fatalf("trusted-contradicted evidence must downgrade the path: %+v", paths[0])
 	}
 	if !strings.Contains(paths[0].UnverifiedGap, "contradicted") {
 		t.Fatalf("gap should mention contradiction: %q", paths[0].UnverifiedGap)

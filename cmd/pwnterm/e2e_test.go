@@ -659,10 +659,25 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 	if len(task.Scope) < 2 {
 		t.Fatalf("approved scope addition missing: %v", task.Scope)
 	}
+	// The agent-reported finding is an unverified candidate. Operator review is
+	// the only path that can promote it: attach real evidence, then run the
+	// operator-only CLI command.
+	operatorEvidence, err := store.AddEvidence(ctx, platform.Evidence{
+		TaskID: taskID, FindingID: findings[0].ID, Kind: platform.EvidenceHTTP,
+		Title: "Operator reviewed proof", Content: "HTTP/1.1 200 OK\nhello-target",
+		SourceTool: "http_request", Trust: platform.TrustTarget,
+	})
+	if err != nil {
+		t.Fatalf("add operator evidence: %v", err)
+	}
+	res = runCLI(t, home, nil, "evidence", "verify", "--task", taskID, "--evidence", operatorEvidence.ID, "--result", "verified", "--note", "e2e operator review")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "operator") || !strings.Contains(res.stdout, "-> confirmed") {
+		t.Fatalf("operator evidence verify: %+v", res)
+	}
 
 	// Workspace CLI commands over the generated data.
 	res = runCLI(t, home, nil, "task", "show", taskID)
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "status: done") || !strings.Contains(res.stdout, "findings: 1") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "status: done") || !strings.Contains(res.stdout, "verified findings: 1") {
 		t.Fatalf("task show: %+v", res)
 	}
 	res = runCLI(t, home, nil, "task", "scope", "add", taskID, "extra.example")
@@ -678,7 +693,7 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 		t.Fatalf("asset list: %+v", res)
 	}
 	res = runCLI(t, home, nil, "stats")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "findings: 1") || !strings.Contains(res.stdout, "traffic: 1") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "verified findings: 1") || !strings.Contains(res.stdout, "traffic: 1") {
 		t.Fatalf("stats: %+v", res)
 	}
 

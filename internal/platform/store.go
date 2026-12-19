@@ -917,10 +917,12 @@ func (s *Store) fillTaskStatsBatch(ctx context.Context, tasks []Task) error {
 	}
 	byID := make(map[string]*Task, len(tasks))
 	ids := make([]any, 0, len(tasks))
+	taskIDs := make([]string, 0, len(tasks))
 	placeholders := make([]string, 0, len(tasks))
 	for i := range tasks {
 		byID[tasks[i].ID] = &tasks[i]
 		ids = append(ids, tasks[i].ID)
+		taskIDs = append(taskIDs, tasks[i].ID)
 		placeholders = append(placeholders, "?")
 	}
 	in := "(" + strings.Join(placeholders, ",") + ")"
@@ -945,39 +947,34 @@ func (s *Store) fillTaskStatsBatch(ctx context.Context, tasks []Task) error {
 		return err
 	}
 
-	findingRows, err := s.db.QueryContext(ctx,
-		`SELECT task_id, severity, COUNT(*) FROM findings WHERE task_id IN `+in+
-			` AND status NOT IN ('false_positive','duplicate') GROUP BY task_id, severity`, ids...)
+	// Finding counters are evidence-derived: only findings verified by a trusted
+	// deterministic_rule/operator authority count towards Findings/Critical/...
+	// Candidate findings are excluded so unverified model claims do not alarm on
+	// the board.
+	severityByTask, err := s.verifiedFindingSeverityCounts(ctx, taskIDs)
 	if err != nil {
 		return err
 	}
-	for findingRows.Next() {
-		var id, severity string
-		var n int
-		if err := findingRows.Scan(&id, &severity, &n); err != nil {
-			_ = findingRows.Close()
-			return err
-		}
-		t := byID[id]
+	for taskID, counts := range severityByTask {
+		t := byID[taskID]
 		if t == nil {
 			continue
 		}
-		t.Stats.Findings += n
-		switch severity {
-		case SeverityCritical:
-			t.Stats.Critical += n
-		case SeverityHigh:
-			t.Stats.High += n
-		case SeverityMedium:
-			t.Stats.Medium += n
-		case SeverityLow:
-			t.Stats.Low += n
-		default:
-			t.Stats.Info += n
+		for severity, n := range counts {
+			t.Stats.Findings += n
+			switch severity {
+			case SeverityCritical:
+				t.Stats.Critical += n
+			case SeverityHigh:
+				t.Stats.High += n
+			case SeverityMedium:
+				t.Stats.Medium += n
+			case SeverityLow:
+				t.Stats.Low += n
+			default:
+				t.Stats.Info += n
+			}
 		}
-	}
-	if err := findingRows.Close(); err != nil {
-		return err
 	}
 
 	commentRows, err := s.db.QueryContext(ctx,
@@ -1338,8 +1335,11 @@ func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, e
 	} else {
 		evidence.Category = EvidenceCategorySurfaceProof
 	}
+	// Fail safe: evidence is only TrustTarget when the caller explicitly proves
+	// it came from captured target traffic or a raw artifact. Model-authored or
+	// otherwise unclassified content defaults to untrusted.
 	if evidence.Trust == "" {
-		evidence.Trust = TrustTarget
+		evidence.Trust = TrustUntrusted
 	}
 	if evidence.RedactionState == "" {
 		evidence.RedactionState = "redacted"
@@ -1938,12 +1938,6 @@ func (s *Store) Dashboard(ctx context.Context) (DashboardStats, error) {
 		dest  *int
 	}{
 		{`SELECT COUNT(*) FROM assets`, &stats.Assets},
-		{`SELECT COUNT(*) FROM findings WHERE status NOT IN ('false_positive','duplicate')`, &stats.Findings},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'critical' AND status NOT IN ('false_positive','duplicate')`, &stats.Critical},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'high' AND status NOT IN ('false_positive','duplicate')`, &stats.High},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'medium' AND status NOT IN ('false_positive','duplicate')`, &stats.Medium},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'low' AND status NOT IN ('false_positive','duplicate')`, &stats.Low},
-		{`SELECT COUNT(*) FROM findings WHERE severity = 'info' AND status NOT IN ('false_positive','duplicate')`, &stats.Info},
 		{`SELECT COUNT(*) FROM evidence`, &stats.Evidence},
 		{`SELECT COUNT(*) FROM traffic`, &stats.Traffic},
 		{`SELECT COUNT(*) FROM approvals WHERE status = 'pending'`, &stats.Pending},
@@ -1951,6 +1945,27 @@ func (s *Store) Dashboard(ctx context.Context) (DashboardStats, error) {
 	for _, c := range counts {
 		if err := s.db.QueryRowContext(ctx, c.query).Scan(c.dest); err != nil {
 			return stats, err
+		}
+	}
+	// Findings counters use the read-time verification ledger: candidates,
+	// false positives and duplicates never count as verified findings.
+	severityTotals, err := s.allVerifiedFindingSeverityCounts(ctx)
+	if err != nil {
+		return stats, err
+	}
+	for severity, n := range severityTotals {
+		stats.Findings += n
+		switch severity {
+		case SeverityCritical:
+			stats.Critical += n
+		case SeverityHigh:
+			stats.High += n
+		case SeverityMedium:
+			stats.Medium += n
+		case SeverityLow:
+			stats.Low += n
+		default:
+			stats.Info += n
 		}
 	}
 
