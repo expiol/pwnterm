@@ -143,15 +143,15 @@ type Permissions struct {
 	// Network lists allowed host:port endpoints (http-mcp requires the URL host
 	// to be listed here).
 	Network []string `json:"network,omitempty"`
-	// Secrets lists env:VAR / keychain:NAME references. v3.3 only supports
-	// env: references; values are never stored in the manifest or lockfile.
+	// Secrets lists env:VAR / keychain:NAME references (values are never
+	// stored in the manifest or lockfile).
 	Secrets []string `json:"secrets,omitempty"`
 	// PluginData requests a private per-plugin data directory.
 	PluginData bool `json:"pluginData,omitempty"`
 }
 
-// ToolSpec is one MCP tool a plugin declares. v3.3 is read-only: any
-// readOnly:false or non-"read" risk is rejected at install time.
+// ToolSpec is one MCP tool a plugin declares. Plugin tools are read-only:
+// any readOnly:false or non-"read" risk is rejected at install time.
 type ToolSpec struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
@@ -513,12 +513,12 @@ func (m *Manifest) validateTools() error {
 			t.Risk = "read"
 		}
 		if !t.ReadOnly || t.Risk != "read" {
-			return fmt.Errorf("tools[%q]: v3.3 only supports read-only MCP tools (readOnly=true, risk=read); got readOnly=%v risk=%q", t.Name, t.ReadOnly, t.Risk)
+			return fmt.Errorf("tools[%q]: only read-only MCP tools are supported (readOnly=true, risk=read); got readOnly=%v risk=%q", t.Name, t.ReadOnly, t.Risk)
 		}
 		switch t.Approval {
 		case "", "task":
 		default:
-			return fmt.Errorf("tools[%q]: approval %q is not supported for read-only v3.3 tools (expected task)", t.Name, t.Approval)
+			return fmt.Errorf("tools[%q]: approval %q is not supported for read-only plugin tools (expected task)", t.Name, t.Approval)
 		}
 		for _, arg := range t.ScopeArgs {
 			if strings.TrimSpace(arg) == "" || hasControlChars(arg) {
@@ -659,7 +659,7 @@ func ValidateSecretRef(ref string) error {
 	}
 }
 
-// ValidateHTTPMCPURL enforces the v3.3 remote MCP transport policy: HTTPS, or
+// ValidateHTTPMCPURL enforces the remote MCP transport policy: HTTPS, or
 // plain HTTP only for loopback hosts. It returns the canonical host:port.
 func ValidateHTTPMCPURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)

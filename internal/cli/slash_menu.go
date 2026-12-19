@@ -39,7 +39,7 @@ var slashCommandDefs = []slashCommandDef{
 	{"finding", "list or inspect findings", false},
 	{"goal", "manage the keyword/evaluator goal stop hook", true},
 	{"tools", "browse or install embedded red-team tool adapters", true},
-	{"plugin", "operator-only plugin registry: list/show/verify/install/enable/disable/remove/task/render", true},
+	{"plugin", "operator-only plugin UX: examples/demo/use/inspect/doctor, install/verify/enable/task/render", true},
 	{"report", "export markdown or html report (or ask in chat)", true},
 	{"copy", "copy the latest code block or URL", false},
 	{"open", "open a recent URL or report in browser (Ctrl+O)", true},
@@ -165,16 +165,21 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 	}
 	switch cmd {
 	case "plugin", "plugins":
-		add("list", "list installed plugin packages", "/plugin list", true)
-		add("show", "show one installed plugin (id)", "/plugin show ", false)
+		add("list", "installed plugins + authorization for the active task", "/plugin list", true)
+		add("examples", "list the six embedded demos (offline, no repo files)", "/plugin examples", true)
+		add("demo", "one-step install + enable + allow active task from the embedded catalog", "/plugin demo ", false)
+		add("use", "verify + enable + allow the active task (installed plugin)", "/plugin use ", false)
+		add("inspect", "concise summary: permissions/tools/signature/task auth", "/plugin inspect ", false)
+		add("doctor", "diagnose why a plugin is not usable + exact next command", "/plugin doctor ", false)
+		add("show", "full manifest/lock/verification detail (id)", "/plugin show ", false)
 		add("verify", "verify a plugin package/archive", "/plugin verify ", false)
-		add("install", "install a signed plugin package", "/plugin install ", false)
+		add("install", "install a signed plugin package or .pwnterm-plugin bundle", "/plugin install ", false)
 		add("enable", "enable an installed plugin", "/plugin enable ", false)
 		add("disable", "disable an installed plugin", "/plugin disable ", false)
 		add("remove", "remove an installed plugin", "/plugin remove ", false)
 		add("task", "grant/revoke a plugin for the bound task", "/plugin task ", false)
-		add("render", "render an authorized plugin playbook", "/plugin render ", false)
-		add("help", "show the plugin command guide", "/plugin help", true)
+		add("render", "render an authorized plugin report", "/plugin render ", false)
+		add("help", "show the plugin quickstart and command guide", "/plugin help", true)
 	case "provider", "providers":
 		for _, spec := range providerpkg.All() {
 			add(spec.ID, fmt.Sprintf("%s · %s · default %s", spec.Category, spec.Name, spec.DefaultModel), "/provider "+spec.ID, true)

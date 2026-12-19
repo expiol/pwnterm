@@ -47,7 +47,7 @@ type Registry struct {
 
 // NewRegistry returns a registry of compiled-in Domain Packs only.
 //
-// v3.3 plugin core: the legacy customDir auto-merge (~/.pwnterm/plugins/*.json)
+// Plugin core: the legacy customDir auto-merge (~/.pwnterm/plugins/*.json)
 // was removed. Those JSON packs were unversioned, unverified and could inject
 // arbitrary system-prompt text and MCP command/env configuration without an
 // operator install step. customDir is accepted for source compatibility and is

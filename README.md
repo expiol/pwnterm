@@ -11,6 +11,29 @@
 [![License](https://img.shields.io/badge/license-MIT-3a49a2?style=flat-square)](LICENSE)
 
 
+
+## Plugin quick start (v3.5+)
+
+```bash
+# 1. list bundled demos (shipped inside the pwnterm binary; offline)
+pwnterm plugin examples
+
+# 2. one-command demo: verify -> install -> enable -> grant to task
+pwnterm plugin demo c2-mock --task PWN-1
+
+# 3. inspect / diagnose / remove
+pwnterm plugin inspect c2-mock --task PWN-1
+pwnterm plugin doctor c2-mock --task PWN-1
+pwnterm plugin remove c2-mock
+
+# 4. package your own plugin (operator key; no OpenSSL needed)
+pwnterm plugin keygen --name demo
+pwnterm plugin pack ./my-plugin --key demo
+pwnterm plugin use ./my-plugin.pwnterm-plugin --task PWN-1 --pubkey ~/.pwnterm/plugin-keys/demo.pub
+```
+
+In the TUI use `/plugin examples`, `/plugin demo <id>`, `/plugin use <id>`, `/plugin doctor <id>`. Demo and bundle signatures are local/TOFU (`official=false`); third-party binaries still require a usable OS sandbox (macOS Seatbelt / Linux bubblewrap), and C2 execute/stop always requires launcher approval. No marketplace and no auto-upgrade.
+
 ## Install
 
 ```bash

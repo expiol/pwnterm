@@ -43,6 +43,18 @@ var pluginCmd = &cobra.Command{
 	Short: "Operator-only plugin registry (content packs, signed read-only adapters)",
 	Long: `Operator-only plugin registry.
 
+Quick start (operator-only, 3 steps):
+  1. pwnterm plugin examples                         list the six embedded demos (offline)
+  2. pwnterm plugin demo c2-mock --task <task-ref>   install + enable + task allow in one step
+  3. ask the agent to call the tool/skill the demo printed (e.g. c2_list_sessions)
+
+Other one-step paths:
+  pwnterm plugin use <id> --task <task-ref>          verify + enable + task allow (installed id)
+  pwnterm plugin use <dir|zip|.pwnterm-plugin> ...   install -> enable -> task allow (--dry-run plans)
+  pwnterm plugin inspect <id> [--task <ref>]         concise summary: permissions/tools/signature/auth
+  pwnterm plugin doctor <id> [--task <ref>]          exact diagnosis + next command (--json)
+  pwnterm plugin keygen | sign | pack                operator signing key -> detached sig -> .pwnterm-plugin bundle
+
 Install immutable, hash-pinned plugin packages (playbook/report content packs and
 signed read-only MCP/C2 adapters), verify them, toggle enablement, and grant them
 to engagement tasks. Installation, enablement and task grants are operator-only:
@@ -81,22 +93,74 @@ no sandbox backend is usable they fail closed and are never run unsandboxed.`,
 }
 
 var pluginInstallCmd = &cobra.Command{
-	Use:   "install <dir|zip|https-url>",
-	Short: "Install an immutable plugin package (SHA-256 mandatory)",
-	Long: `Install from a local package directory, a local .zip file, or a direct .zip
-URL (https, or loopback http). SHA-256 is mandatory:
+	Use:   "install <dir|zip|https-url|.pwnterm-plugin>",
+	Short: "Install an immutable plugin package (SHA-256 mandatory; bundles carry their own digest/signature)",
+	Long: `Install from a local package directory, a local .zip file, a direct .zip URL
+(https, or loopback http), or a single-file .pwnterm-plugin bundle. SHA-256 is
+mandatory for dir/zip/URL:
   - zip/URL: sha256 of the archive bytes (` + "`pwnterm plugin hash <zip>`" + `);
   - directory: deterministic directory digest (` + "`pwnterm plugin hash <dir>`" + `).
 
+A .pwnterm-plugin bundle (created by ` + "`pwnterm plugin pack`" + `) carries its own
+package sha256, detached signature and public key, so no flags are required when
+its signer matches a local <home>/plugin-keys/*.pub key (or for content packs).
+Executable bundles signed by any other key require --pubkey <file>; content
+packs with an unknown signer are allowed with the fingerprint printed. Optional
+pins: --pubkey <file> (must equal the bundle signer) and --sha256 <hex> (must
+equal the embedded package digest from ` + "`pwnterm plugin hash <bundle>`" + `).
+--signature is rejected for bundles (they carry their own); the signer is
+official=false and the fingerprint is always printed.
+
 The plugin is verified (manifest schema, file hashes, signature when required,
 compat range) and installed disabled under <home>/plugins/packages/<id>/<version>/.
-No install hooks are run. No auto-upgrade: remove the existing id first.`,
+No install hooks are run. No auto-upgrade: remove the existing id first.
+For one-step install+enable+task-allow use ` + "`pwnterm plugin use`" + ` or
+` + "`pwnterm plugin demo`" + `.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		store := plugin.NewStore("")
+		// Single-file .pwnterm-plugin bundle: carries its own package digest,
+		// detached signature and public key (bundle trust is checked
+		// separately: local plugin-keys/*.pub, optional --pubkey pin; unknown
+		// executable signers are rejected). Flags are validated, never silently
+		// ignored.
+		if plugin.IsBundlePath(args[0]) || strings.HasSuffix(strings.ToLower(args[0]), plugin.BundleExtension) {
+			if strings.TrimSpace(pluginSignature) != "" {
+				return fmt.Errorf("a .pwnterm-plugin bundle carries its own detached signature: do not pass --signature (use --pubkey to pin the signer and/or --sha256 to pin the package digest)")
+			}
+			trustOpts, terr := pluginBundleTrustOptions(store, pluginPubKey, pluginSHA256)
+			if terr != nil {
+				return terr
+			}
+			// Open + trust first: a wrong --sha256/--pubkey pin or an unknown
+			// executable signer fails before any install state is written.
+			b, trust, oerr := plugin.OpenTrustedBundle(args[0], trustOpts)
+			if oerr != nil {
+				return oerr
+			}
+			b.Cleanup()
+			res, err := store.InstallBundle(context.Background(), args[0], trustOpts)
+			if err != nil {
+				return err
+			}
+			_ = store.AppendAudit("install", res.Entry, map[string]any{"sourceType": "bundle", "signerKeyId": res.Entry.SignerKeyID, "signerSource": "bundle-provided", "signerTrust": trust.Reason})
+			fmt.Printf("Installed plugin %s v%s (%s) from bundle %s\n", res.Entry.ID, res.Entry.Version, res.Entry.Kind, args[0])
+			fmt.Printf("  manifestSha256: %s\n  packageSha256:  %s\n", res.Entry.ManifestSHA256, res.Entry.ArchiveSHA256)
+			fmt.Printf("  signature:      %s", res.Entry.SignatureStatus)
+			if res.Entry.SignatureAlgorithm != "" {
+				fmt.Printf(" (%s, key=%s, official=%v; bundle-provided key — never official)", res.Entry.SignatureAlgorithm, res.Entry.SignerKeyID, res.Entry.SignatureOfficial)
+			}
+			fmt.Println()
+			fmt.Printf("  signer fingerprint: %s\n", res.Entry.SignerKeyID)
+			fmt.Printf("  signer trust:   %s\n", trust.Reason)
+			fmt.Printf("  source:         bundle (package sha256 + manifest signature verified; signer trust policy applied)\n")
+			fmt.Printf("  state:          disabled (default)\n  package:        %s\n", res.PackagePath)
+			fmt.Printf("Next: pwnterm plugin use %s --task <task-ref>  (verify + enable + task allow in one step)\n", res.Entry.ID)
+			return nil
+		}
 		if strings.TrimSpace(pluginSHA256) == "" {
 			return fmt.Errorf("--sha256 <hex> is required (SHA-256 pin is mandatory; use `pwnterm plugin hash <path>`)")
 		}
-		store := plugin.NewStore("")
 		opts := plugin.InstallOptions{Source: args[0], SHA256: pluginSHA256}
 		if strings.TrimSpace(pluginSignature) != "" {
 			data, err := os.ReadFile(pluginSignature)
@@ -158,7 +222,7 @@ No install hooks are run. No auto-upgrade: remove the existing id first.`,
 		}
 		fmt.Println()
 		fmt.Printf("  state:          disabled (default)\n  package:        %s\n", res.PackagePath)
-		fmt.Printf("Next: pwnterm plugin enable %s && pwnterm plugin task allow %s <task-ref>\n", res.Entry.ID, res.Entry.ID)
+		fmt.Printf("Next: pwnterm plugin use %s --task <task-ref>  (or: pwnterm plugin enable %s && pwnterm plugin task allow %s <task-ref>)\n", res.Entry.ID, res.Entry.ID, res.Entry.ID)
 		return nil
 	},
 }
@@ -177,7 +241,7 @@ var pluginListCmd = &cobra.Command{
 			return printPluginJSON(entries)
 		}
 		if len(entries) == 0 {
-			fmt.Println("No plugins installed. Install with: pwnterm plugin install <dir|zip|url> --sha256 <hex>")
+			fmt.Println("No plugins installed. Try an embedded demo: pwnterm plugin examples (then pwnterm plugin demo <id> --task <task-ref>), or install a package with: pwnterm plugin install <dir|zip|url> --sha256 <hex>")
 			return nil
 		}
 		fmt.Printf("%-28s %-10s %-11s %-9s %-9s %s\n", "ID", "VERSION", "KIND", "ENABLED", "SIGNATURE", "ALLOWED_TASKS")
@@ -357,12 +421,15 @@ var pluginRemoveCmd = &cobra.Command{
 }
 
 var pluginHashCmd = &cobra.Command{
-	Use:   "hash <dir|zip>",
-	Short: "Print the SHA-256 pin for a plugin directory or zip archive",
+	Use:   "hash <dir|zip|.pwnterm-plugin>",
+	Short: "Print the SHA-256 pin for a plugin directory/zip, or a bundle's package digest",
 	Long: `Print the mandatory --sha256 pin.
   - .zip file: sha256 of the archive bytes;
   - directory: deterministic package digest (pwnterm-plugin-dir-v1) over every
-    regular file, including pwnterm-plugin.json.`,
+    regular file, including pwnterm-plugin.json;
+  - .pwnterm-plugin bundle: prints "packageSha256: <hex>", the embedded package
+    digest. Bundles need no pin; this value is the optional --sha256 pin for
+    ` + "`plugin use/install <bundle>`" + `.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		p := args[0]
@@ -371,6 +438,19 @@ var pluginHashCmd = &cobra.Command{
 			return err
 		}
 		var digest string
+		if plugin.IsBundlePath(p) {
+			// A bundle needs no --sha256 pin; print its embedded package digest
+			// with an explicit label. This is the optional pin value accepted by
+			// `plugin use/install <bundle> --sha256 <hex>`.
+			b, berr := plugin.OpenBundle(p)
+			if berr != nil {
+				return berr
+			}
+			digest = b.PackageSHA256
+			b.Cleanup()
+			fmt.Printf("packageSha256: %s\n", digest)
+			return nil
+		}
 		if info.IsDir() {
 			digest, err = plugin.ComputeDirSHA256(p)
 		} else {
@@ -530,7 +610,7 @@ templates/scripts and never changes the built-in report templates.`,
 func initPluginCmd() {
 	pluginInstallCmd.Flags().StringVar(&pluginSHA256, "sha256", "", "mandatory SHA-256 pin (zip bytes hash or directory digest from `pwnterm plugin hash`)")
 	pluginInstallCmd.Flags().StringVar(&pluginSignature, "signature", "", "detached manifest signature (minisign file or raw/base64 Ed25519); required for executable kinds")
-	pluginInstallCmd.Flags().StringVar(&pluginPubKey, "pubkey", "", "operator-trusted public key (minisign pubkey or 32-byte Ed25519); never sufficient for binary entrypoints")
+	pluginInstallCmd.Flags().StringVar(&pluginPubKey, "pubkey", "", "operator-trusted public key (minisign pubkey or 32-byte Ed25519); satisfies the signature rule for every executable kind, including binary entrypoints (which launch only inside the OS sandbox)")
 	pluginListCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
 	pluginShowCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
 	pluginVerifyCmd.Flags().BoolVar(&pluginJSON, "json", false, "emit JSON")
@@ -540,6 +620,8 @@ func initPluginCmd() {
 
 	pluginTaskCmd.AddCommand(pluginTaskListCmd, pluginTaskAllowCmd, pluginTaskDenyCmd, pluginTaskRestrictCmd)
 	pluginCmd.AddCommand(pluginInstallCmd, pluginListCmd, pluginShowCmd, pluginVerifyCmd, pluginEnableCmd, pluginDisableCmd, pluginRemoveCmd, pluginHashCmd, pluginTaskCmd, pluginRenderCmd)
+	initPluginUXCmd()
+	pluginCmd.AddCommand(pluginHelpCmd, pluginExamplesCmd, pluginDemoCmd, pluginUseCmd, pluginKeygenCmd, pluginSignCmd, pluginPackCmd, pluginInspectCmd, pluginDoctorCmd)
 	rootCmd.AddCommand(pluginCmd)
 }
 

@@ -247,7 +247,7 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 				a.appendPolicyDecisionAuditForTask(ctx, task.ID, platform.DecisionDeny, "plugin.tool_not_authorized", err.Error(), toolName, "")
 				return deny(err.Error()), nil
 			}
-			// v3.3 read-only MCP tool gate: reject tools not declared read-only
+			// Read-only MCP tool gate: reject tools not declared read-only
 			// by the manifest, enforce manifest scopeArgs against the task's
 			// ScopePolicy, and apply the task's target approval gate for
 			// target-bearing tools BEFORE any allow/bypass fast path. The call
@@ -259,7 +259,7 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 		}
 	}
 
-	// v3.3 C2 broker gate (internal/cli/c2_broker.go): validate the SPECIFIC
+	// C2 broker gate (internal/cli/c2_broker.go): validate the SPECIFIC
 	// target plugin and its declared c2.operations entry, then for
 	// c2_task_execute / c2_task_stop require live interactive-only per-call
 	// operator approval (--yes/AutoApprove/bypassPermissions cannot bypass;
@@ -313,18 +313,33 @@ func (a *App) validatePluginTaskPolicyRequest(req tools.EngagementConfigRequest)
 // /plugin slash command
 
 func pluginUsage() string {
-	return `usage:
-  /plugin [list]                              list installed plugins + authorization for the active task
+	return `Plugin quickstart (3 steps, operator-only):
+  1. /plugin examples                  list the six embedded demos (offline, no repo files)
+  2. /plugin demo c2-mock              install + enable + allow the ACTIVE task in one step
+  3. ask the agent to run the tool/skill the demo printed (e.g. c2_list_sessions)
+
+usage:
+  /plugin [list]                              installed plugins + authorization for the active task
+  /plugin examples [demo]                     embedded demo catalog (with state for the active task)
+  /plugin demo <id> [--task <ref>] [--dry-run]  install + enable + allow the task (default: active task)
+  /plugin use <id|.pwnterm-plugin> [--task <ref>] [--dry-run] [--pubkey <file>] [--sha256 <hex>]
+                                              verify + enable + allow the task (installs a bundle if needed)
+  /plugin inspect <id> [--task <ref>]         concise summary: permissions/tools/signature/task auth
+  /plugin doctor <id> [--task <ref>]          diagnose why a plugin is not usable + exact next command
   /plugin show <id>                           full manifest/lock/verification detail
   /plugin verify <id>                         re-hash manifest/files/archive/signature
-  /plugin install <dir|zip|url> --sha256 <hex> [--signature <file>] [--pubkey <file>]
+  /plugin install <dir|zip|url|.pwnterm-plugin> [--sha256 <hex>] [--signature <file>] [--pubkey <file>]
   /plugin enable <id> | disable <id> | remove <id>
   /plugin task [list]                         per-task plugin grants
   /plugin task allow <plugin-id> <task-ref> [<task-ref>...]
   /plugin task deny  <plugin-id> <task-ref> [<task-ref>...]
   /plugin task restrict <plugin-id> <task-ref,...|none|clear>
   /plugin render <id> --task <task-ref> [--out <file>]
-All mutations are operator-only; the model cannot install, enable or grant plugins, and --yes cannot widen allowed_plugins.`
+Arguments/flags are validated: unknown flags and extra args are rejected (never silently ignored).
+--task <ref> overrides the active task; --dry-run prints the plan without changing anything.
+Bundles: signer must match <home>/plugin-keys/*.pub or be pinned with --pubkey (unknown executable signers are rejected; content packs print the fingerprint); optional --sha256 pins the embedded package digest.
+All mutations are operator-only; the model cannot install, enable or grant plugins, and --yes cannot widen allowed_plugins.
+No task bound yet? /task use <task-ref> then /plugin demo <id> (or /plugin use <id> / --task <task-ref>).`
 }
 
 func (a *App) pluginCommand(args []string) string {
@@ -338,7 +353,32 @@ func (a *App) pluginCommand(args []string) string {
 	switch sub {
 	case "list", "ls", "status":
 		return a.pluginListText("")
-	case "show", "inspect":
+	case "examples", "example", "demos", "catalog":
+		if len(args) > 1 {
+			return "usage: /plugin examples  (no arguments; run `/plugin demo <id>` for the one-step install)"
+		}
+		return a.pluginExamplesText()
+	case "demo":
+		if len(args) == 1 {
+			return a.pluginExamplesText()
+		}
+		return a.pluginDemoSlash(args[1:])
+	case "use":
+		if len(args) < 2 {
+			return "usage: " + pluginUseUsage
+		}
+		return a.pluginUseSlash(args[1:])
+	case "inspect":
+		if len(args) < 2 {
+			return "usage: " + pluginInspectUsage
+		}
+		return a.pluginInspectSlash(args[1:])
+	case "doctor", "diagnose":
+		if len(args) < 2 {
+			return "usage: " + pluginDoctorUsage
+		}
+		return a.pluginDoctorSlash(args[1:])
+	case "show":
 		if len(args) < 2 {
 			return "usage: /plugin show <id>"
 		}
@@ -421,7 +461,7 @@ func (a *App) pluginListText(taskRef string) string {
 	}
 	var b strings.Builder
 	if len(entries) == 0 {
-		b.WriteString("No plugins installed. Operator install: `pwnterm plugin install <dir|zip|https-url> --sha256 <hex>` (SHA-256 mandatory; no marketplace, no auto-upgrade).\n")
+		b.WriteString("No plugins installed. Start with an embedded demo: `/plugin examples` (then `/plugin demo <id>` — installs + enables + allows the active task in one step), or install a package: `pwnterm plugin install <dir|zip|https-url> --sha256 <hex>` (SHA-256 mandatory; no marketplace, no auto-upgrade).\n")
 	} else {
 		fmt.Fprintf(&b, "%d installed plugin(s):\n", len(entries))
 		for _, e := range entries {
@@ -447,12 +487,33 @@ func (a *App) pluginListText(taskRef string) string {
 				}
 			}
 			fmt.Fprintf(&b, "- %s v%s [%s] %s sig=%s taskAuth=%s allowedTasks=%s — %s\n", e.ID, e.Version, e.Kind, state, sig, auth, allowed, e.Name)
+			// Clear next-step hint for anything not yet usable for the active task.
+			hint := ""
+			switch {
+			case task == nil:
+				hint = fmt.Sprintf("bind a task (`/task use <task-ref>`), then `/plugin use %s`", e.ID)
+			case auth == "AUTHORIZED":
+				if m, merr := a.pluginStore.InstalledManifest(e.ID); merr == nil {
+					hint = plugin.NextPromptForManifest(m, tuiTaskRef(task))
+				}
+			case !e.Enabled:
+				hint = fmt.Sprintf("/plugin use %s  (verify + enable + allow active task %s in one step)", e.ID, tuiTaskRef(task))
+			default:
+				if aerr := a.pluginStore.PluginAuthorizedForTask(e.ID, *task); aerr != nil && e.TaskRestricted && strings.Contains(aerr.Error(), "restricted") {
+					hint = fmt.Sprintf("plugin-side allowedTasks=%v blocks the active task: `/plugin task restrict %s --clear` (or `/plugin task restrict %s %s`)", e.AllowedTasks, e.ID, e.ID, tuiTaskRef(task))
+				} else {
+					hint = fmt.Sprintf("/plugin use %s  (allow active task %s in one step)", e.ID, tuiTaskRef(task))
+				}
+			}
+			if hint != "" {
+				fmt.Fprintf(&b, "    → next: %s\n", hint)
+			}
 		}
 	}
 	if task != nil {
 		fmt.Fprintf(&b, "Active task %s (%s) allowedPlugins: %v\n", task.IssueKey, task.ID, plugin.NormalizeIDList(task.AllowedPlugins))
 	} else {
-		b.WriteString("No task bound: plugin playbooks/tools are not authorized until a task lists them (configure_engagement allowed_plugins or `/plugin task allow <plugin-id> <task>`).\n")
+		b.WriteString("No task bound: plugin playbooks/tools are not authorized until a task lists them. Try `/plugin examples` → `/plugin demo <id>`, or bind a task with `/task use <task-ref>` and run `/plugin use <id>`.\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -498,7 +559,7 @@ func (a *App) pluginShowText(id string) string {
 					fmt.Fprintf(&b, "  report template: %s (format=%s)\n", m.Report.Template, plugin.ReportFormat(&m))
 				}
 				if len(m.Tools) > 0 {
-					b.WriteString("  tools (v3.3 read-only):\n")
+					b.WriteString("  tools (read-only):\n")
 					for _, t := range m.Tools {
 						fmt.Fprintf(&b, "    - %s readOnly=%v risk=%s scopeArgs=%v\n", t.Name, t.ReadOnly, t.Risk, t.ScopeArgs)
 					}
@@ -599,7 +660,27 @@ func (a *App) pluginInstallSlash(args []string) string {
 		return "✗ " + ferr.Error()
 	}
 	if len(pos) != 1 {
-		return "usage: /plugin install <dir|zip|url> --sha256 <hex> [--signature <file>] [--pubkey <file>]"
+		return "usage: /plugin install <dir|zip|url|.pwnterm-plugin> [--sha256 <hex>] [--signature <file>] [--pubkey <file>]"
+	}
+	if plugin.IsBundlePath(pos[0]) || strings.HasSuffix(strings.ToLower(pos[0]), plugin.BundleExtension) {
+		if strings.TrimSpace(flags["--signature"]) != "" {
+			return "✗ a .pwnterm-plugin bundle carries its own detached signature: do not pass --signature (use --pubkey to pin the signer and/or --sha256 to pin the package digest)"
+		}
+		trustOpts, terr := a.tuiBundleTrustOptions(flags["--pubkey"], flags["--sha256"])
+		if terr != nil {
+			return "✗ " + terr.Error()
+		}
+		b, trust, oerr := plugin.OpenTrustedBundle(pos[0], trustOpts)
+		if oerr != nil {
+			return "✗ " + oerr.Error()
+		}
+		b.Cleanup()
+		res, berr := a.pluginStore.InstallBundle(context.Background(), pos[0], trustOpts)
+		if berr != nil {
+			return "✗ " + berr.Error()
+		}
+		_ = a.pluginStore.AppendAudit("install", res.Entry, map[string]any{"sourceType": "bundle", "signerKeyId": res.Entry.SignerKeyID, "signerTrust": trust.Reason})
+		return fmt.Sprintf("✓ installed %s v%s (%s, signature=%s, signer=%s official=false) from bundle; disabled by default.\n  signer trust: %s\nNext: /plugin use %s --task <task-ref> (verify + enable + allow the task in one step)", res.Entry.ID, res.Entry.Version, res.Entry.Kind, res.Entry.SignatureStatus, res.Entry.SignerKeyID, trust.Reason, res.Entry.ID)
 	}
 	opts := plugin.InstallOptions{Source: pos[0], SHA256: flags["--sha256"]}
 	if sigPath := strings.TrimSpace(flags["--signature"]); sigPath != "" {
@@ -625,12 +706,12 @@ func (a *App) pluginInstallSlash(args []string) string {
 		return "✗ " + ierr.Error()
 	}
 	_ = a.pluginStore.AppendAudit("install", res.Entry, map[string]any{"sourceType": res.SourceType})
-	next := "enable and task-authorize it: /plugin enable " + res.Entry.ID + " ; /plugin task allow " + res.Entry.ID + " <task>"
+	next := "one step: /plugin use " + res.Entry.ID + " (verify + enable + allow the active task)"
 	if res.Entry.Kind == plugin.KindPlaybook {
-		next = "enable, task-authorize and load as skill `plugin:" + res.Entry.ID + "`: /plugin enable " + res.Entry.ID + " ; /plugin task allow " + res.Entry.ID + " <task>"
+		next += " then ask the agent to load skill `plugin:" + res.Entry.ID + "`"
 	}
 	if res.Entry.Kind == plugin.KindReport {
-		next = "enable, task-authorize and render: /plugin enable " + res.Entry.ID + " ; /plugin task allow " + res.Entry.ID + " <task> ; /plugin render " + res.Entry.ID + " --task <task>"
+		next += " then /plugin render " + res.Entry.ID + " --task <task>"
 	}
 	return fmt.Sprintf("✓ installed %s v%s (%s, signature=%s) disabled by default. Next: %s", res.Entry.ID, res.Entry.Version, res.Entry.Kind, res.Entry.SignatureStatus, next)
 }

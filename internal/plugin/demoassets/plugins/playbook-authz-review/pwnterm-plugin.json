@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "playbook-authz-review",
+  "version": "1.0.0",
+  "name": "Authorization Review Playbook",
+  "description": "Operator-reviewed playbook for IDOR/BOLA and privilege-boundary review. Read-only content pack.",
+  "license": "MIT",
+  "source": "pwnterm examples",
+  "homepage": "https://pwnterm.sh",
+  "kind": "playbook",
+  "riskLevel": "low",
+  "compat": {
+    "pwnterm": ">=3.3.0 <4"
+  },
+  "capabilities": [
+    "playbook"
+  ],
+  "playbook": {
+    "skill": "SKILL.md"
+  },
+  "files": {
+    "SKILL.md": "8446debfd22f04e5a4c9fcf4800e51a49c11ad71e688fdfdf392e00975e01896",
+    "references/checklist.md": "39390e5560816e7673a97e463f8a5f8c862ee50deaf1a4ac92f7c6232e23939e"
+  }
+}
