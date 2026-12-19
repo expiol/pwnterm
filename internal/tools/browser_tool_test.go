@@ -118,6 +118,23 @@ func TestBrowserToolOpenSnapshotScreenshotAndEvidence(t *testing.T) {
 		t.Fatalf("screenshot artifact = %+v err=%v", art, err)
 	}
 
+	if _, err := mgr.TakeControl(sessionID, "operator", time.Minute); err != nil {
+		t.Fatalf("TakeControl: %v", err)
+	}
+	takeoverRaw, _ := json.Marshal(map[string]any{"action": "snapshot", "session_id": sessionID})
+	takeoverRes, takeoverErr := tool.Call(ctx, takeoverRaw, &types.ToolContext{ToolUseId: "tu_browser_takeover"}, nil, nil, nil)
+	if takeoverErr == nil && (takeoverRes == nil || takeoverRes.Error == nil) {
+		t.Fatalf("agent snapshot during operator takeover unexpectedly succeeded: %+v", takeoverRes)
+	}
+	if takeoverRes != nil {
+		if out, _ := takeoverRes.Output.(string); !strings.Contains(out, "operator takeover") {
+			t.Fatalf("takeover block output = %v", takeoverRes.Output)
+		}
+	}
+	if !mgr.ReleaseControl(sessionID) {
+		t.Fatal("ReleaseControl reported no active lease")
+	}
+
 	closed := call(map[string]any{"action": "close", "session_id": sessionID})
 	if closed["status"] != "closed" {
 		t.Fatalf("close = %v", closed)
