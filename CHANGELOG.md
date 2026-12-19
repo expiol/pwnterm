@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [Unreleased]
+
+### Added
+
+- **v3.5 plugin UX P0 — lower-friction operator onboarding without weakening boundaries**:
+  - **Embedded demo catalog**: `pwnterm plugin examples` / `plugin demo` lists six bundled first-party examples (`c2-mock`, `c2-caldera`, `c2-sliver`, `mcp-cve-kb`, `playbook-authz-review`, `report-executive-brief`) with requirements and current state. `pwnterm plugin demo <id> --task <ref>` installs offline from the binary's embedded catalog, enables, and grants the task in one step (idempotent; verifies embedded-catalog provenance; uses a fresh ephemeral local demo signature recorded in the lockfile, `official=false`; still goes through `Store.Install`/signature/lockfile verification). Prints what is now available and the next prompt.
+  - **`pwnterm plugin use <id|dir|zip|.pwnterm-plugin> --task <ref> [--dry-run]`**: one-step verify → install (if a path/bundle) → enable → task allow; installed ids are just enabled/granted; validates the task before mutating; idempotent; `--dry-run` validates and prints the plan without writing. `plugin install` also accepts `.pwnterm-plugin` bundles.
+  - **Built-in signing/packaging**: `plugin keygen [--name]` (Ed25519 PKCS#8, 0600 under `<home>/plugin-keys/`), `plugin sign <dir|zip> --key` (detached raw Ed25519 signature outside the package), `plugin pack <dir|zip> --key` → single-file `.pwnterm-plugin` (signed manifest + public key + package); bundle install/use accepts optional `--pubkey`/`--sha256` pins, auto-trusts local keys from the operator keyring, and requires an explicit pin for executable bundles signed by an unknown external key.
+  - **Inspect/doctor**: `plugin inspect <id>` (concise summary: signature/fingerprint, permissions, tools, C2 ops, sandbox, task auth, next command); `plugin doctor <id> [--task]` gives ✓/✗/○ per step with exact next commands (installed/enabled/verified/restricted/task-authorized, signature, sandbox backend, C2 env/network requirements) and returns non-zero when not usable.
+  - **TUI `/plugin`**: `/plugin examples`, `/plugin demo <id>`, `/plugin use <id>`, `/plugin inspect <id>`, `/plugin doctor <id>`, `/plugin help` quickstart; improved `/plugin list` with next-step hints; slash completion; `/plugin` args (`--dry-run`, `--task`) parsed strictly and unknown args rejected.
+  - Docs/copy: `plugin help` subcommand; stale v3.3/v3.4 help text fixed (`--pubkey` for sandboxed binary, third-party binary support, read-only MCP wording).
+
+### Security
+
+- Bundle hardening: strict `.pwnterm-plugin` entry allowlist/format/size/compression-ratio checks (zip-bomb/traversal/symlink/duplicate/encrypted rejected), embedded pubkey/signature/package digest consistency, optional external pins, local-keyring matching; demo provenance digest check (same id installed from a different package is not reported as embedded demo); `doctor` never echoes env values/secrets in URL/config errors; TUI `/plugin` never silently ignores trailing flags; demo/bundle signatures remain `official=false` and recorded.
+
 ## [3.4.0] - 2026-12-19
 
 ### Added
