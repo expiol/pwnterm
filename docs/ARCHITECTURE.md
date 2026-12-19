@@ -583,9 +583,13 @@ controlled_poc, and `snapshot`/`wait`/`scroll`/`storage`/`dom`/`screenshot`/`lis
 subresource and redirect enforcement remains at the gateway. A screenshot with
 a bound task saves a `browser_screenshot` artifact and a `screenshot` Evidence
 record (SHA-256, session, URL, host); unbound runs fall back to a 0600 temp PNG.
-Still to come in the same v3.0.0 branch: Web UI live view/takeover,
-profiles/multi-tab/uploads/downloads, browser agent/browser-use adapter, and
-full remote browser workers.
+The Web UI now has a read-only **Browser** workspace backed by auth-guarded
+`GET /api/v1/browser/sessions` (cached id/url/title metadata) and
+`GET /api/v1/browser/sessions/{id}/frame` (no-store viewport PNG, fetched as an
+authenticated blob). It refreshes about once per second, pauses when hidden, and
+supports manual refresh; no keyboard/mouse input is exposed yet. Still to come in
+the same v3.0.0 branch: operator takeover, profiles/multi-tab/uploads/downloads,
+browser agent/browser-use adapter, and full remote browser workers.
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
