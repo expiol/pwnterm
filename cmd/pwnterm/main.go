@@ -79,7 +79,7 @@ type / for the command palette, or pass -p for non-interactive one-shot runs.`,
 		if cmd != nil && (cmd.Name() == "update" || cmd.Name() == "upgrade" || cmd.Name() == "drone") {
 			return
 		}
-		notifyUpdate(cmd)
+		notifyUpdate()
 	},
 	RunE: runRoot,
 }
@@ -218,38 +218,27 @@ var versionCmd = &cobra.Command{
 	},
 }
 
-// notifyUpdate prints a non-blocking update notice to stderr when a newer
-// GitHub release is known or discoverable. Interactive TUI launches read only
-// the local cache synchronously (instant <15ms cold start) and refresh the
-// cache in a background goroutine.
-func notifyUpdate(cmd *cobra.Command) {
+// notifyUpdate checks the latest GitHub release on every CLI launch (except the
+// update/drone commands, opted-out environments and pinned-proxy sessions) and
+// prints a short notice when a newer version exists. The check uses a bounded
+// timeout so an unreachable GitHub API only delays startup briefly; the release
+// cache is still written for other callers/tools.
+func notifyUpdate() {
 	if truthyEnv("PWNTERM_NO_UPDATE_CHECK") || envDisabled("PWNTERM_UPDATE_CHECK") {
 		return
 	}
-	// Never issue direct background update checks when an outbound proxy is pinned.
+	// Never issue direct update checks when an outbound proxy is pinned.
 	if strings.TrimSpace(proxyFlag) != "" || strings.TrimSpace(os.Getenv("PWNTERM_EGRESS_PROXY")) != "" {
 		return
 	}
 	layout := storage.Current()
-	apiURL := os.Getenv("PWNTERM_UPDATE_CHECK_URL")
-	syncNetwork := apiURL != "" || (cmd != nil && cmd.Name() == "version")
 	result, err := update.Check(context.Background(), update.Options{
 		CurrentVersion: version,
 		CacheFile:      layout.UpdateCheckFile,
-		APIURL:         apiURL,
+		APIURL:         os.Getenv("PWNTERM_UPDATE_CHECK_URL"),
 		Timeout:        update.DefaultTimeout,
-		CacheOnly:      !syncNetwork,
+		ForceRefresh:   true,
 	})
-	if !syncNetwork && !result.FromCache {
-		go func() {
-			_, _ = update.Check(context.Background(), update.Options{
-				CurrentVersion: version,
-				CacheFile:      layout.UpdateCheckFile,
-				Timeout:        update.DefaultTimeout,
-			})
-		}()
-		return
-	}
 	if err != nil || !result.Available {
 		return
 	}
