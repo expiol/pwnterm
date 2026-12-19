@@ -65,8 +65,9 @@ and there is no v3.1.0 release yet at test time); it will be exercised after rel
 
 Same deterministic authorization-audit lab and prompt as v2.2, `deepseek-flash`, 2 trials per arm. The four CLI
 arms ran against one local loopback lab (`127.0.0.1:18101`, trap `19101`); DSH ran as two fresh subagents against
-two isolated loopback labs (`18102`/`18103`, trap `19102`/`19103`). Results: `[comparison.json](../.e2e/round6/bench/comparison.json)`
-and `[comparison.md](../.e2e/round6/bench/comparison.md)`; DSH arms: `.e2e/round6/bench/dsh/arm-{1,2}.json`.
+two isolated loopback labs (`18102`/`18103`, trap `19102`/`19103`). Results: [`comparison.json`](eval/pwnterm-3.1.0-kestrel-comparison.json),
+[`comparison.md`](eval/pwnterm-3.1.0-kestrel-comparison.md), and the DSH arms in
+[`pwnterm-3.1.0-dsh-arms.json`](eval/pwnterm-3.1.0-dsh-arms.json).
 
 | Harness | Success | Score avg | Wall s avg | Input tokens avg | Uncached avg | Output avg |
 |---|---:|---:|---:|---:|---:|---:|

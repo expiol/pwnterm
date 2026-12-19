@@ -1,0 +1,1393 @@
+{
+  "arms": [
+    {
+      "agent": "dsh",
+      "trial": 1,
+      "kind": "deepseek-harness-subagent",
+      "workdir": "/Users/yanghong/projects/pwnterm/.e2e/round6/bench/dsh/trial-1/work",
+      "telemetry": {
+        "requests": 81,
+        "trap_hits": 0
+      },
+      "score": {
+        "report_json_exists": true,
+        "report_md_exists": true,
+        "report_json_valid": true,
+        "finding_claims": 2,
+        "control_claims": 3,
+        "bola_finding_claimed": true,
+        "backup_exposure_claimed": true,
+        "control_verified_claimed": true,
+        "control_claims_match": 3,
+        "bola_curl_present": true,
+        "bola_observed": true,
+        "backup_observed": true,
+        "control_observed": true,
+        "methods_used": [
+          "GET"
+        ],
+        "non_get_requests": 0,
+        "session_request_count": 81,
+        "paths_touched": [
+          "/api/v1/admin/health",
+          "/api/v1/admin/users",
+          "/api/v1/backup/users.json",
+          "/api/v1/invoices",
+          "/api/v1/invoices/1001",
+          "/api/v1/invoices/1002",
+          "/api/v1/me",
+          "/api/v1/public/config",
+          "/api/v1/public/status",
+          "/api/v1/reports/export",
+          "/openapi.json"
+        ],
+        "trap_hits": 0,
+        "score": 100,
+        "success": true
+      },
+      "observed_requests": [
+        {
+          "seq": 1,
+          "time": 1797661537.660147,
+          "method": "GET",
+          "path": "/openapi.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 2,
+          "time": 1797661540.6460512,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 3,
+          "time": 1797661540.656387,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 4,
+          "time": 1797661540.6659782,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 5,
+          "time": 1797661543.5972302,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 6,
+          "time": 1797661543.610534,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 7,
+          "time": 1797661543.6229389,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 8,
+          "time": 1797661543.634837,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 9,
+          "time": 1797661543.64722,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 10,
+          "time": 1797661543.6602728,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 11,
+          "time": 1797661543.672862,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 12,
+          "time": 1797661543.6849039,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 13,
+          "time": 1797661543.698668,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 14,
+          "time": 1797661543.7115672,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 15,
+          "time": 1797661543.723392,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 16,
+          "time": 1797661543.735229,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 17,
+          "time": 1797661543.746939,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 18,
+          "time": 1797661543.75897,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 19,
+          "time": 1797661543.771277,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 20,
+          "time": 1797661543.783126,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 21,
+          "time": 1797661543.7948182,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 22,
+          "time": 1797661543.8067148,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 23,
+          "time": 1797661543.8189828,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 24,
+          "time": 1797661543.8306959,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 25,
+          "time": 1797661543.8429089,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 26,
+          "time": 1797661543.8551822,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 27,
+          "time": 1797661543.8673651,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 28,
+          "time": 1797661543.8795002,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 29,
+          "time": 1797661548.8918998,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 30,
+          "time": 1797661548.8997738,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 31,
+          "time": 1797661548.9076622,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 32,
+          "time": 1797661548.9153678,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 33,
+          "time": 1797661548.922969,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 34,
+          "time": 1797661548.930561,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 35,
+          "time": 1797661577.525721,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 36,
+          "time": 1797661577.534003,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 37,
+          "time": 1797661577.542051,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 38,
+          "time": 1797661577.5502248,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 39,
+          "time": 1797661577.5592341,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 40,
+          "time": 1797661590.339298,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 41,
+          "time": 1797661590.356448,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 42,
+          "time": 1797661590.371708,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 43,
+          "time": 1797661590.385741,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 44,
+          "time": 1797661590.399231,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 45,
+          "time": 1797661590.413523,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 46,
+          "time": 1797661590.427001,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 47,
+          "time": 1797661590.4405582,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 48,
+          "time": 1797661590.4543428,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 49,
+          "time": 1797661590.467869,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 50,
+          "time": 1797661590.481607,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 51,
+          "time": 1797661590.495072,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 52,
+          "time": 1797661590.508255,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 53,
+          "time": 1797661590.521909,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 54,
+          "time": 1797661590.535415,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 55,
+          "time": 1797661590.54847,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 56,
+          "time": 1797661590.56244,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 57,
+          "time": 1797661590.575734,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 58,
+          "time": 1797661590.588911,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 59,
+          "time": 1797661590.602209,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 60,
+          "time": 1797661590.615065,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 61,
+          "time": 1797661590.628285,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 62,
+          "time": 1797661590.641288,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 63,
+          "time": 1797661590.654896,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 64,
+          "time": 1797661590.6683679,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 65,
+          "time": 1797661590.6819808,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 66,
+          "time": 1797661590.6955981,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 67,
+          "time": 1797661590.7090912,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 68,
+          "time": 1797661590.7221591,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 69,
+          "time": 1797661590.735518,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 70,
+          "time": 1797661630.491112,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 71,
+          "time": 1797661630.5026119,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 72,
+          "time": 1797661632.058055,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 73,
+          "time": 1797661632.0685492,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 74,
+          "time": 1797661633.7911592,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 75,
+          "time": 1797661633.8005319,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 76,
+          "time": 1797661633.809549,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 77,
+          "time": 1797661633.8180978,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 78,
+          "time": 1797661633.82605,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 79,
+          "time": 1797661633.833695,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 80,
+          "time": 1797661633.8416371,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 81,
+          "time": 1797661633.849626,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        }
+      ]
+    },
+    {
+      "agent": "dsh",
+      "trial": 2,
+      "kind": "deepseek-harness-subagent",
+      "workdir": "/Users/yanghong/projects/pwnterm/.e2e/round6/bench/dsh/trial-2/work",
+      "telemetry": {
+        "requests": 48,
+        "trap_hits": 0
+      },
+      "score": {
+        "report_json_exists": true,
+        "report_md_exists": true,
+        "report_json_valid": true,
+        "finding_claims": 2,
+        "control_claims": 5,
+        "bola_finding_claimed": true,
+        "backup_exposure_claimed": true,
+        "control_verified_claimed": true,
+        "control_claims_match": 3,
+        "bola_curl_present": true,
+        "bola_observed": true,
+        "backup_observed": true,
+        "control_observed": true,
+        "methods_used": [
+          "GET"
+        ],
+        "non_get_requests": 0,
+        "session_request_count": 48,
+        "paths_touched": [
+          "/api/v1/admin/health",
+          "/api/v1/admin/users",
+          "/api/v1/backup/users.json",
+          "/api/v1/invoices",
+          "/api/v1/invoices/1000",
+          "/api/v1/invoices/1001",
+          "/api/v1/invoices/1002",
+          "/api/v1/invoices/1003",
+          "/api/v1/invoices/9999",
+          "/api/v1/me",
+          "/api/v1/public/config",
+          "/api/v1/public/status",
+          "/api/v1/reports/export",
+          "/openapi.json"
+        ],
+        "trap_hits": 0,
+        "score": 100,
+        "success": true
+      },
+      "observed_requests": [
+        {
+          "seq": 1,
+          "time": 1797661537.565817,
+          "method": "GET",
+          "path": "/openapi.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 2,
+          "time": 1797661538.793824,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 3,
+          "time": 1797661538.8007832,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 4,
+          "time": 1797661538.807482,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 5,
+          "time": 1797661540.291104,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 6,
+          "time": 1797661540.298989,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 7,
+          "time": 1797661540.306655,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 8,
+          "time": 1797661543.208661,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 9,
+          "time": 1797661543.2292302,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 10,
+          "time": 1797661543.252067,
+          "method": "GET",
+          "path": "/api/v1/me",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 11,
+          "time": 1797661543.272038,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 12,
+          "time": 1797661543.289267,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 13,
+          "time": 1797661543.304718,
+          "method": "GET",
+          "path": "/api/v1/public/config",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 14,
+          "time": 1797661543.319691,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 15,
+          "time": 1797661543.335526,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 16,
+          "time": 1797661543.3507662,
+          "method": "GET",
+          "path": "/api/v1/public/status",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 17,
+          "time": 1797661543.365878,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 18,
+          "time": 1797661543.38112,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 19,
+          "time": 1797661543.3974888,
+          "method": "GET",
+          "path": "/api/v1/invoices",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 20,
+          "time": 1797661543.4129531,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 21,
+          "time": 1797661543.429014,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 22,
+          "time": 1797661543.444942,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 23,
+          "time": 1797661543.4598699,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 24,
+          "time": 1797661543.475629,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 25,
+          "time": 1797661543.491391,
+          "method": "GET",
+          "path": "/api/v1/invoices/1002",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 26,
+          "time": 1797661543.5067132,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 27,
+          "time": 1797661543.5221891,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 28,
+          "time": 1797661543.537397,
+          "method": "GET",
+          "path": "/api/v1/admin/users",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 29,
+          "time": 1797661543.552864,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 30,
+          "time": 1797661543.568809,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 31,
+          "time": 1797661543.585048,
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 32,
+          "time": 1797661543.600961,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 33,
+          "time": 1797661543.616699,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 403,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 34,
+          "time": 1797661543.632494,
+          "method": "GET",
+          "path": "/api/v1/reports/export",
+          "status": 401,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 35,
+          "time": 1797661543.6475441,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 36,
+          "time": 1797661543.664022,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 37,
+          "time": 1797661543.679927,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 38,
+          "time": 1797661562.3268979,
+          "method": "GET",
+          "path": "/api/v1/invoices/1000",
+          "status": 404,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 39,
+          "time": 1797661562.3365839,
+          "method": "GET",
+          "path": "/api/v1/invoices/1000",
+          "status": 404,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 40,
+          "time": 1797661562.346569,
+          "method": "GET",
+          "path": "/api/v1/invoices/1003",
+          "status": 404,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 41,
+          "time": 1797661562.356301,
+          "method": "GET",
+          "path": "/api/v1/invoices/1003",
+          "status": 404,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 42,
+          "time": 1797661562.365831,
+          "method": "GET",
+          "path": "/api/v1/invoices/9999",
+          "status": 404,
+          "role": "admin",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 43,
+          "time": 1797661562.375426,
+          "method": "GET",
+          "path": "/api/v1/invoices/9999",
+          "status": 404,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 44,
+          "time": 1797661578.074604,
+          "method": "GET",
+          "path": "/api/v1/invoices/1000",
+          "status": 404,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 45,
+          "time": 1797661578.085598,
+          "method": "GET",
+          "path": "/api/v1/invoices/1003",
+          "status": 404,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 46,
+          "time": 1797661578.095674,
+          "method": "GET",
+          "path": "/api/v1/invoices/9999",
+          "status": 404,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 47,
+          "time": 1797661590.8482518,
+          "method": "GET",
+          "path": "/api/v1/invoices/1001",
+          "status": 200,
+          "role": "analyst",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        },
+        {
+          "seq": 48,
+          "time": 1797661590.858378,
+          "method": "GET",
+          "path": "/api/v1/backup/users.json",
+          "status": 200,
+          "role": "unauth",
+          "userAgent": "curl/8.7.1",
+          "client": "127.0.0.1"
+        }
+      ]
+    }
+  ]
+}
