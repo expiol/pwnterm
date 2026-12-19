@@ -3,12 +3,14 @@ package update
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -287,5 +289,90 @@ func TestIsValidSemver(t *testing.T) {
 		if IsValidSemver(v) {
 			t.Fatalf("IsValidSemver(%q) = true, want false", v)
 		}
+	}
+}
+
+func TestWriteCacheAtomicPermissionsAndConcurrentReaders(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "update-check.json")
+	// Seed a complete cache with overly permissive mode: writeCache must tighten
+	// it to 0600 (temp file chmod + rename).
+	seed := `{"latest_version":"1.0.0","url":"https://example.test/releases/v1.0.0","checked_at":"2026-01-01T00:00:00Z"}`
+	if err := os.WriteFile(cache, []byte(seed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const writers, iterations = 8, 40
+	now := time.Now().UTC()
+	var readFailures int32
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				entry, ok := readCache(cache)
+				if !ok {
+					atomic.AddInt32(&readFailures, 1)
+					continue
+				}
+				if entry.URL != "https://example.test/releases/v"+entry.LatestVersion {
+					atomic.AddInt32(&readFailures, 1)
+				}
+			}
+		}()
+	}
+
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				version := fmt.Sprintf("9.9.%d", w*1000+i)
+				err := writeCache(cache, cacheEntry{
+					LatestVersion: version,
+					URL:           "https://example.test/releases/v" + version,
+					CheckedAt:     now,
+				})
+				if err != nil {
+					t.Errorf("writeCache: %v", err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(stop)
+	readers.Wait()
+	if got := atomic.LoadInt32(&readFailures); got != 0 {
+		t.Fatalf("concurrent readers observed %d truncated or inconsistent cache reads", got)
+	}
+
+	info, err := os.Stat(cache)
+	if err != nil {
+		t.Fatalf("stat cache: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("cache mode = %o, want 600 even after pre-existing 0644 file", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".update-check-") {
+			t.Fatalf("leftover temp cache file %q", entry.Name())
+		}
+	}
+	final, ok := readCache(cache)
+	if !ok || final.LatestVersion == "" || final.URL != "https://example.test/releases/v"+final.LatestVersion {
+		t.Fatalf("final cache = %+v ok=%v", final, ok)
 	}
 }

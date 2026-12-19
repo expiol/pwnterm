@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/platform"
 )
 
 // newUpdateReleaseServer serves a fake GitHub release: /latest, checksums.txt
@@ -192,11 +193,11 @@ func TestCLIUpdateStartupIsSilentWithoutTTY(t *testing.T) {
 	}
 }
 
-// TestCLIUpdateREPLConfirmSkipDismisses covers the no-arg REPL closed loop:
-// `/update` checks fresh, asks directly, declining persists dismissed_version
-// and a later `/update` bypasses the dismissal. Legacy check|force args are
-// rejected locally without any network call.
-func TestCLIUpdateREPLConfirmSkipDismisses(t *testing.T) {
+// TestCLIUpdateREPLConfirmDeclineIsOneTime covers the no-arg REPL closed loop:
+// `/update` checks fresh and asks directly; n / empty Enter is a one-time skip
+// that must NOT persist dismissed_version. A later `/update` still asks, and
+// legacy check|force args remain local usage errors.
+func TestCLIUpdateREPLConfirmDeclineIsOneTime(t *testing.T) {
 	srv, calls := newUpdateReleaseServer(t, "9.9.9", []byte("not-used"))
 	home := t.TempDir()
 	env := updateReleaseEnv(srv)
@@ -206,30 +207,37 @@ func TestCLIUpdateREPLConfirmSkipDismisses(t *testing.T) {
 		t.Fatalf("/update decline failed: %+v", res)
 	}
 	wantPrompt := fmt.Sprintf("Update available! v%s → v9.9.9. Update now? [y/N]: ", constants.Version)
-	for _, want := range []string{wantPrompt, "Update skipped until the next version (v9.9.9)"} {
+	for _, want := range []string{wantPrompt, "Update skipped. Run /update anytime to upgrade to v9.9.9."} {
 		if !strings.Contains(res.stdout, want) {
 			t.Fatalf("/update decline output missing %q:\n%s\nstderr:\n%s", want, res.stdout, res.stderr)
 		}
 	}
-	if strings.Contains(res.stdout, "check|force") {
-		t.Fatalf("/update still advertises check|force:\n%s", res.stdout)
+	if strings.Contains(res.stdout, "until the next version") || strings.Contains(res.stdout, "check|force") {
+		t.Fatalf("/update decline output has stray dismissal/check|force text:\n%s", res.stdout)
 	}
 	cached := readCachedUpdate(t, home)
-	if cached["dismissed_version"] != "9.9.9" || cached["latest_version"] != "9.9.9" {
-		t.Fatalf("cache after decline = %v, want dismissed_version/latest_version 9.9.9", cached)
+	if _, has := cached["dismissed_version"]; has {
+		t.Fatalf("n decline persisted dismissed_version: %v", cached)
+	}
+	if cached["latest_version"] != "9.9.9" {
+		t.Fatalf("cache after decline = %v, want latest_version 9.9.9", cached)
 	}
 	callsAfterDecline := atomic.LoadInt32(calls)
 	if callsAfterDecline == 0 {
 		t.Fatal("/update did not perform a fresh check")
 	}
 
-	// Dismissal must not block an explicit /update; it asks again and refreshes.
-	res = runCLIWithInput(t, home, "/update\nn\n/exit\n", env, "--repl")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Update available!") {
-		t.Fatalf("second /update should bypass dismissal and ask: %+v", res)
+	// Nothing was dismissed, so /update asks again; empty Enter is another
+	// one-time skip and still persists no dismissal.
+	res = runCLIWithInput(t, home, "/update\n\n/exit\n", env, "--repl")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Update available!") || !strings.Contains(res.stdout, "Update skipped. Run /update anytime to upgrade to v9.9.9.") {
+		t.Fatalf("second /update after decline should ask again: %+v", res)
 	}
 	if got := atomic.LoadInt32(calls); got <= callsAfterDecline {
-		t.Fatalf("/update after dismissal made no fresh API call (calls=%d)", got)
+		t.Fatalf("/update after decline made no fresh API call (calls=%d)", got)
+	}
+	if c := readCachedUpdate(t, home); c["dismissed_version"] != nil {
+		t.Fatalf("empty Enter persisted dismissed_version: %v", c)
 	}
 
 	// `/update check` and `/update force` are now usage errors, offline.
@@ -323,5 +331,44 @@ func TestCLIUpdateCommandSurface(t *testing.T) {
 	installed, err := os.ReadFile(target)
 	if err != nil || string(installed) != string(newBinary) {
 		t.Fatalf("pwnterm update did not replace binary: err=%v data=%q", err, installed)
+	}
+}
+
+// TestCLIUpdateCommandHonorsTaskProxyProfile proves the standalone
+// `pwnterm update --task <id>` fails closed (no direct dial) when the selected
+// task binds a v3.2 egress proxy profile; in-session `/update` is the route
+// that can tunnel through the profile.
+func TestCLIUpdateCommandHonorsTaskProxyProfile(t *testing.T) {
+	srv, calls := newUpdateReleaseServer(t, "9.9.9", []byte("unused"))
+	home := t.TempDir()
+	taskID := newTask(t, home, "update task proxy guard", "127.0.0.1")
+	store := openStore(t, home)
+	profile := "corp-egress"
+	if _, err := store.UpdateTask(context.Background(), taskID, platform.UpdateTaskInput{DefaultProxyProfile: &profile}); err != nil {
+		t.Fatalf("set task default proxy profile: %v", err)
+	}
+
+	env := updateReleaseEnv(srv)
+	res := runCLI(t, home, env, "update", "--task", taskID)
+	if res.exitCode == 0 {
+		t.Fatalf("pwnterm update --task with a task proxy profile should fail closed: %+v", res)
+	}
+	combined := res.stdout + res.stderr
+	for _, want := range []string{"proxy profile", "corp-egress", "run /update inside the session"} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("task-profile refusal missing %q: %+v", want, res)
+		}
+	}
+	if got := atomic.LoadInt32(calls); got != 0 {
+		t.Fatalf("task-profile refusal made %d update API calls, want 0", got)
+	}
+
+	// An unknown --task also fails closed rather than silently updating direct.
+	res = runCLI(t, home, env, "update", "--task", "task-does-not-exist")
+	if res.exitCode == 0 || !strings.Contains(res.stdout+res.stderr, "cannot load task") {
+		t.Fatalf("pwnterm update --task <missing> = %+v, want fail-closed error", res)
+	}
+	if got := atomic.LoadInt32(calls); got != 0 {
+		t.Fatalf("unknown-task refusal made %d update API calls, want 0", got)
 	}
 }

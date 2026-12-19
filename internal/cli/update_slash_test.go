@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +20,10 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/egress"
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/settings"
+	"github.com/expiol/pwnterm/internal/tasks"
+	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/update"
 )
 
@@ -221,7 +227,7 @@ func TestSlashUpdateConfirmYesAppliesVerifiedRelease(t *testing.T) {
 	}
 }
 
-func TestSlashUpdateDeclineDismissesUntilNextVersion(t *testing.T) {
+func TestSlashUpdateDeclineIsOneTimeAndDoesNotDismiss(t *testing.T) {
 	f, srv := newFakeUpdateRelease(t, "9.9.9", []byte("new"))
 	configureReleaseEnv(t, srv)
 	app := newUpdateTestApp(t, "1.0.0")
@@ -230,60 +236,68 @@ func TestSlashUpdateDeclineDismissesUntilNextVersion(t *testing.T) {
 		atomic.AddInt32(&applyCalls, 1)
 		return update.ApplyResult{}, nil
 	}
-	app.promptHook = func(string, bool) (string, error) { return "n", nil }
 
-	out, handled, exit := app.handleSlash("/update")
-	if !handled || exit || !strings.Contains(out, "Update skipped until the next version (v9.9.9)") {
-		t.Fatalf("/update decline = %q handled=%v exit=%v", out, handled, exit)
+	// n, empty Enter and EOF all mean "not now": none may persist a dismissal.
+	cases := []struct {
+		name   string
+		answer string
+		err    error
+	}{
+		{name: "n", answer: "n"},
+		{name: "empty", answer: ""},
+		{name: "EOF", answer: "", err: io.EOF},
+	}
+	for _, tc := range cases {
+		// Reset the availability state so each case is asked again from scratch.
+		f.setLatest("9.9.9")
+		app.promptHook = func(string, bool) (string, error) { return tc.answer, tc.err }
+		out, handled, exit := app.handleSlash("/update")
+		if !handled || exit || !strings.Contains(out, "Update skipped. Run /update anytime to upgrade to v9.9.9.") {
+			t.Fatalf("%s decline = %q handled=%v exit=%v", tc.name, out, handled, exit)
+		}
+		if strings.Contains(out, "until the next version") {
+			t.Fatalf("%s decline must not claim a dismissal: %q", tc.name, out)
+		}
+		raw, err := os.ReadFile(updateCachePath())
+		if err != nil {
+			t.Fatalf("%s: read cache: %v", tc.name, err)
+		}
+		var cached map[string]any
+		if err := json.Unmarshal(raw, &cached); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := cached["dismissed_version"]; has {
+			t.Fatalf("%s decline persisted dismissed_version: %s", tc.name, raw)
+		}
+		peek, ok := update.PeekCached("1.0.0", updateCachePath())
+		if !ok || peek.Dismissed() || !peek.Available {
+			t.Fatalf("%s: PeekCached = %+v ok=%v, want available and not dismissed", tc.name, peek, ok)
+		}
+		// The startup hint keeps showing until the operator explicitly skips
+		// until the next version.
+		if hint, ok := app.startupUpdateHint(); !ok || !strings.Contains(hint.Plain, "v1.0.0 → v9.9.9 available") {
+			t.Fatalf("%s: startup hint = %+v ok=%v, want still shown", tc.name, hint, ok)
+		}
 	}
 	if got := atomic.LoadInt32(&applyCalls); got != 0 {
-		t.Fatalf("apply calls = %d, want 0 after decline", got)
+		t.Fatalf("apply calls after declines = %d, want 0", got)
 	}
-
-	// The dismissal is persisted in the cache (Codex-style dismissed_version)
-	// and hides the startup hint for this release.
-	raw, err := os.ReadFile(updateCachePath())
-	if err != nil {
-		t.Fatalf("read cache: %v", err)
+	// Each decline still forced a fresh check and asked again (3 declines + 0 apply).
+	if got := f.apiCalls(); got < int32(len(cases)) {
+		t.Fatalf("declines made %d API calls, want >= %d", got, len(cases))
 	}
-	var cached map[string]any
-	if err := json.Unmarshal(raw, &cached); err != nil {
-		t.Fatal(err)
-	}
-	if cached["dismissed_version"] != "9.9.9" {
-		t.Fatalf("cache dismissed_version = %v, want 9.9.9 (raw=%s)", cached["dismissed_version"], raw)
-	}
-	peek, ok := update.PeekCached("1.0.0", updateCachePath())
-	if !ok || !peek.Dismissed() {
-		t.Fatalf("PeekCached = %+v ok=%v, want dismissed", peek, ok)
+	// An explicit dismissal (TUI "Skip until next version" action) is the only
+	// thing that hides the hint; /update still bypasses it.
+	if err := update.DismissVersion(updateCachePath(), "9.9.9"); err != nil {
+		t.Fatalf("DismissVersion: %v", err)
 	}
 	if hint, ok := app.startupUpdateHint(); ok {
-		t.Fatalf("startup hint should be hidden while dismissed, got %+v", hint)
+		t.Fatalf("startup hint should be hidden after explicit dismissal, got %+v", hint)
 	}
-
-	// /update always bypasses the dismissal and asks again.
-	callsBefore := f.apiCalls()
-	out, handled, exit = app.handleSlash("/update")
-	if !handled || exit || !strings.Contains(out, "Update skipped until the next version") {
-		t.Fatalf("second /update = %q handled=%v exit=%v", out, handled, exit)
-	}
-	if f.apiCalls() <= callsBefore {
-		t.Fatal("/update did not force a fresh check past the dismissal")
-	}
-
-	// A newer release lifts the dismissal so the startup hint comes back.
-	f.setLatest("9.9.10")
-	out, handled, exit = app.handleSlash("/update")
-	if !handled || exit || !strings.Contains(out, "Update skipped until the next version (v9.9.10)") {
-		t.Fatalf("newer /update = %q handled=%v exit=%v", out, handled, exit)
-	}
-	if hint, ok := app.startupUpdateHint(); ok {
-		t.Fatalf("startup hint should stay hidden after declining v9.9.10, got %+v", hint)
-	}
-	writeUpdateCacheFile(t, "9.9.10", "9.9.9", time.Now())
-	hint, ok := app.startupUpdateHint()
-	if !ok || !strings.Contains(hint.Plain, "v1.0.0 → v9.9.10 available · /update to upgrade") {
-		t.Fatalf("startup hint after newer release = %+v ok=%v", hint, ok)
+	label := ""
+	app.promptHook = func(l string, _ bool) (string, error) { label = l; return "n", nil }
+	if _, _, _ = app.handleSlash("/update"); !strings.Contains(label, "Update available! v1.0.0 → v9.9.9") {
+		t.Fatalf("/update after dismissal prompt = %q, want fresh question", label)
 	}
 }
 
@@ -643,7 +657,57 @@ func TestTUIUpdateNowPickerAsksAndApplies(t *testing.T) {
 	}
 }
 
-func TestTUIUpdateSkipDismissesVersion(t *testing.T) {
+func TestTUIUpdateSkipOneTimeDoesNotDismiss(t *testing.T) {
+	_, srv := newFakeUpdateRelease(t, "9.9.9", []byte("new"))
+	configureReleaseEnv(t, srv)
+	app, s, buf, keys := newUpdateTUISession(t)
+	var applyCalls int32
+	app.updateApplyFn = func(context.Context, update.ApplyOptions) (update.ApplyResult, error) {
+		atomic.AddInt32(&applyCalls, 1)
+		return update.ApplyResult{}, nil
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.runInteractiveUpdate()
+		close(done)
+	}()
+	waitBufferContains(t, buf, "Skip until next version")
+	text := buf.String()
+	for _, want := range []string{"Update now", "Skip", "Skip until next version"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("picker missing %q:\n%s", want, text)
+		}
+	}
+	// Move to the second option (one-time Skip) and select it.
+	keys <- keyMsg{ev: keyEvent{kind: keyDown}}
+	keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
+	waitBufferContains(t, buf, "Update skipped. Run /update anytime to upgrade to v9.9.9.")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("runInteractiveUpdate did not return:\n%s", buf.String())
+	}
+	if got := atomic.LoadInt32(&applyCalls); got != 0 {
+		t.Fatalf("apply calls after skip = %d, want 0", got)
+	}
+	peek, ok := update.PeekCached("1.0.0", updateCachePath())
+	if !ok || peek.Dismissed() || peek.DismissedVersion != "" {
+		t.Fatalf("one-time Skip must not persist a dismissal: %+v ok=%v", peek, ok)
+	}
+	raw, err := os.ReadFile(updateCachePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "dismissed_version") {
+		t.Fatalf("one-time Skip wrote dismissed_version: %s", raw)
+	}
+	if hint, ok := app.startupUpdateHint(); !ok || !strings.Contains(hint.Plain, "v1.0.0 → v9.9.9 available") {
+		t.Fatalf("one-time Skip should leave the startup hint visible, got %+v ok=%v", hint, ok)
+	}
+}
+
+func TestTUIUpdateSkipUntilNextVersionDismisses(t *testing.T) {
 	f, srv := newFakeUpdateRelease(t, "9.9.9", []byte("new"))
 	configureReleaseEnv(t, srv)
 	app, s, buf, keys := newUpdateTUISession(t)
@@ -659,7 +723,8 @@ func TestTUIUpdateSkipDismissesVersion(t *testing.T) {
 		close(done)
 	}()
 	waitBufferContains(t, buf, "Skip until next version")
-	// Move to the second option and select it.
+	// Move past "Update now" and "Skip" to the third option, then select it.
+	keys <- keyMsg{ev: keyEvent{kind: keyDown}}
 	keys <- keyMsg{ev: keyEvent{kind: keyDown}}
 	keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
 	waitBufferContains(t, buf, "Update skipped until the next version (v9.9.9)")
@@ -673,10 +738,10 @@ func TestTUIUpdateSkipDismissesVersion(t *testing.T) {
 	}
 	peek, ok := update.PeekCached("1.0.0", updateCachePath())
 	if !ok || !peek.Dismissed() || peek.DismissedVersion != "9.9.9" {
-		t.Fatalf("cache after skip = %+v ok=%v, want dismissed 9.9.9", peek, ok)
+		t.Fatalf("cache after Skip until next version = %+v ok=%v, want dismissed 9.9.9", peek, ok)
 	}
 	if hint, ok := app.startupUpdateHint(); ok {
-		t.Fatalf("startup hint should be hidden after skip, got %+v", hint)
+		t.Fatalf("startup hint should be hidden after Skip until next version, got %+v", hint)
 	}
 	if got := f.apiCalls(); got == 0 {
 		t.Fatal("TUI check did not hit the release API")
@@ -771,5 +836,333 @@ func TestTUIExecuteLineLegacyUpdateArgsShowUsage(t *testing.T) {
 	waitBufferContains(t, buf, "usage: /update")
 	if strings.Contains(buf.String(), "Update available!") {
 		t.Fatalf("/update check must not open the update flow:\n%s", buf.String())
+	}
+}
+
+// TestUpdateUsesTaskProxyProfileForCheckAndApply pins the v3.2 task-level
+// egress binding: with a task DefaultProxyProfile set, background refresh and
+// `/update` (check + checksums + download + install) tunnel through the named
+// profile's egress gateway instead of dialing direct or using the global proxy.
+func TestUpdateUsesTaskProxyProfileForCheckAndApply(t *testing.T) {
+	newBinary := []byte("#!/bin/sh\necho profile-updated\n")
+	_, srv := newFakeUpdateRelease(t, "9.9.9", newBinary)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyB := startCLIMockProxy(t, u.Host)
+	proxyA := startCLIMockProxy(t, u.Host)
+	app := newProxyCLIApp(t, map[string]settings.ProxyProfile{
+		"egress-b": {URL: "http://" + proxyB.addr()},
+	})
+	app.version = "1.0.0"
+	configureReleaseEnv(t, srv)
+	bindProxyTestTask(t, app, "egress-b", nil)
+	// A global pinned proxy also exists: the task default profile must win.
+	setCLIGlobalProxyA(t, app, proxyA)
+
+	// Background/refresh check goes through the task profile route.
+	writeUpdateCacheFile(t, "1.0.0", "", time.Now().Add(-72*time.Hour))
+	app.refreshUpdateCache(context.Background())
+	if proxyB.count() == 0 {
+		t.Fatal("background update refresh did not tunnel through the task proxy profile")
+	}
+	peek, ok := update.PeekCached("1.0.0", updateCachePath())
+	if !ok || !peek.Available || peek.LatestVersion != "9.9.9" {
+		t.Fatalf("cache after profile refresh = %+v ok=%v", peek, ok)
+	}
+
+	// `/update` confirm -> apply: every request must use the profile route.
+	target := filepath.Join(t.TempDir(), "pwnterm")
+	if err := os.WriteFile(target, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var applyCalls int32
+	app.updateApplyFn = func(ctx context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
+		atomic.AddInt32(&applyCalls, 1)
+		opts.TargetExecPath = target
+		return update.Apply(ctx, opts)
+	}
+	app.promptHook = func(string, bool) (string, error) { return "y", nil }
+	before := proxyB.count()
+	out, handled, exit := app.handleSlash("/update")
+	if !handled || exit || !strings.Contains(out, "✓ Updated PwnTerm to v9.9.9. Please restart PwnTerm.") {
+		t.Fatalf("/update via task profile = %q handled=%v exit=%v", out, handled, exit)
+	}
+	if got := atomic.LoadInt32(&applyCalls); got != 1 {
+		t.Fatalf("apply calls = %d, want 1", got)
+	}
+	if proxyB.count() <= before {
+		t.Fatal("/update did not tunnel its check/download through the task proxy profile")
+	}
+	installed, err := os.ReadFile(target)
+	if err != nil || string(installed) != string(newBinary) {
+		t.Fatalf("installed binary = %q err=%v, want fake release", installed, err)
+	}
+	if got := proxyA.count(); got != 0 {
+		t.Fatalf("update traffic used the global proxy %d times despite the task default profile", got)
+	}
+}
+
+// TestUpdateTaskProxyProfileFailsClosed covers the two fail-closed cases: a
+// task references a profile missing from settings.ProxyProfiles, and a profile
+// whose upstream is unreachable. Neither may direct-dial the release API; the
+// manual /update error must be clear and background refresh must stay silent.
+func TestUpdateTaskProxyProfileFailsClosed(t *testing.T) {
+	// (a) Task default points at a profile that no longer exists.
+	f, srv := newFakeUpdateRelease(t, "9.9.9", nil)
+	configureReleaseEnv(t, srv)
+	app := newProxyCLIApp(t, map[string]settings.ProxyProfile{"egress-b": {URL: "http://127.0.0.1:1"}})
+	app.version = "1.0.0"
+	task := bindProxyTestTask(t, app, "egress-b", nil)
+	ghost := "ghost"
+	if _, err := app.platform.Store().UpdateTask(context.Background(), task.ID, platform.UpdateTaskInput{DefaultProxyProfile: &ghost}); err != nil {
+		t.Fatalf("retarget task default profile: %v", err)
+	}
+	app.promptHook = func(string, bool) (string, error) {
+		t.Fatal("blocked /update must not ask to update")
+		return "", nil
+	}
+	out, handled, exit := app.handleSlash("/update")
+	if !handled || exit || !strings.HasPrefix(out, "✗ Update check failed:") || !strings.Contains(out, "ghost") {
+		t.Fatalf("missing-profile /update = %q handled=%v exit=%v", out, handled, exit)
+	}
+	if got := f.apiCalls(); got != 0 {
+		t.Fatalf("missing-profile /update made %d API calls, want 0 (no direct dial)", got)
+	}
+	writeUpdateCacheFile(t, "1.0.0", "", time.Now().Add(-72*time.Hour))
+	app.startUpdateBackgroundRefresh()
+	app.refreshUpdateCache(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	if got := f.apiCalls(); got != 0 {
+		t.Fatalf("missing-profile background refresh made %d API calls, want 0", got)
+	}
+	if reason := app.updateBlockedReason(); !strings.Contains(reason, "ghost") {
+		t.Fatalf("updateBlockedReason = %q, want missing-profile explanation", reason)
+	}
+
+	// (b) Profile exists but its upstream is unreachable: the profile gateway
+	// probe fails closed and the release API is never reached directly.
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := dead.Addr().String()
+	_ = dead.Close()
+	f2, srv2 := newFakeUpdateRelease(t, "9.9.9", nil)
+	configureReleaseEnv(t, srv2)
+	app2 := newProxyCLIApp(t, map[string]settings.ProxyProfile{"dead": {URL: "http://" + deadAddr}})
+	app2.version = "1.0.0"
+	bindProxyTestTask(t, app2, "dead", nil)
+	app2.promptHook = func(string, bool) (string, error) {
+		t.Fatal("blocked /update must not ask to update")
+		return "", nil
+	}
+	out, handled, exit = app2.handleSlash("/update")
+	if !handled || exit || !strings.HasPrefix(out, "✗ Update check failed:") {
+		t.Fatalf("unreachable-profile /update = %q handled=%v exit=%v", out, handled, exit)
+	}
+	if !strings.Contains(out, "dead") || !strings.Contains(out, "unreachable") {
+		t.Fatalf("unreachable-profile /update error not clear: %q", out)
+	}
+	if got := f2.apiCalls(); got != 0 {
+		t.Fatalf("unreachable-profile /update made %d API calls, want 0 (no direct dial)", got)
+	}
+	writeUpdateCacheFile(t, "1.0.0", "", time.Now().Add(-72*time.Hour))
+	app2.refreshUpdateCache(context.Background())
+	if got := f2.apiCalls(); got != 0 {
+		t.Fatalf("unreachable-profile background refresh made %d API calls, want 0", got)
+	}
+}
+
+// newUpdateSideEventSession returns a TUI session with live side-event channels
+// so the update loops can be tested for starvation.
+func newUpdateSideEventSession(t *testing.T) (*App, *tuiSession, *syncBuffer, chan keyMsg) {
+	t.Helper()
+	app, s, buf, keys := newUpdateTUISession(t)
+	s.proxyAlerts = make(chan proxyDisconnectAlert, 4)
+	s.remoteInputs = make(chan remoteInputMsg, 16)
+	s.agentEvents = make(chan types.AgentRun, 32)
+	s.taskNotices = make(chan tasks.TaskNotification, 32)
+	return app, s, buf, keys
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", what)
+}
+
+// TestTUIUpdateDrainsSideEventsWhileApplying proves the apply loop keeps
+// draining agent events, remote inputs and task notices (the producers never
+// block on full buffers) and replays them after the update finishes.
+func TestTUIUpdateDrainsSideEventsWhileApplying(t *testing.T) {
+	_, srv := newFakeUpdateRelease(t, "9.9.9", []byte("new"))
+	configureReleaseEnv(t, srv)
+	app, s, buf, keys := newUpdateSideEventSession(t)
+	releaseApply := make(chan struct{})
+	app.updateApplyFn = func(ctx context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
+		if opts.Progress != nil {
+			opts.Progress(update.Progress{Stage: "downloading", Version: "9.9.9", Percent: 40})
+		}
+		select {
+		case <-releaseApply:
+			return update.ApplyResult{Version: "9.9.9"}, nil
+		case <-ctx.Done():
+			return update.ApplyResult{}, ctx.Err()
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.runInteractiveUpdate()
+		close(done)
+	}()
+	waitBufferContains(t, buf, "Update now")
+	keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
+	waitBufferContains(t, buf, "Downloading v9.9.9… 40%")
+
+	// Enqueue every side event while Apply is blocked.
+	s.agentEvents <- types.AgentRun{ID: "run_1", Background: true, Status: types.AgentRunCompleted, Title: "bg scan"}
+	s.remoteInputs <- remoteInputMsg{prompt: "/status"}
+	noticesSent := 0
+	if s.taskNotices != nil {
+		s.taskNotices <- tasks.TaskNotification{TaskID: "bg_1", Description: "done", Status: string(types.TaskStatusCompleted), OutputPath: "/tmp/out"}
+		noticesSent = 1
+	}
+	// The channels must drain while apply is still in flight.
+	waitUntil(t, "side-event channels to drain during apply", func() bool {
+		return len(s.agentEvents) == 0 && len(s.remoteInputs) == 0 && len(s.taskNotices) == 0
+	})
+	select {
+	case <-done:
+		t.Fatal("update returned before Apply completed")
+	default:
+	}
+	close(releaseApply)
+
+	waitBufferContains(t, buf, "Updated PwnTerm to v9.9.9. Please restart PwnTerm.")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("update did not return after apply:\n%s", buf.String())
+	}
+	waitBufferContains(t, buf, "version: 1.0.0")
+	waitBufferContains(t, buf, "agent finished")
+	if noticesSent == 1 {
+		waitBufferContains(t, buf, "bg_1")
+	}
+	if len(s.agentEvents) != 0 || len(s.remoteInputs) != 0 {
+		t.Fatalf("side events left queued: agentEvents=%d remoteInputs=%d", len(s.agentEvents), len(s.remoteInputs))
+	}
+}
+
+// TestTUIUpdateProxyAlertCancelsApply proves a kill-switch alert is handled
+// immediately during apply (not starved behind the download) and cancels it.
+func TestTUIUpdateProxyAlertCancelsApply(t *testing.T) {
+	_, srv := newFakeUpdateRelease(t, "9.9.9", []byte("new"))
+	configureReleaseEnv(t, srv)
+	app, s, buf, keys := newUpdateSideEventSession(t)
+	app.updateApplyFn = func(ctx context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
+		if opts.Progress != nil {
+			opts.Progress(update.Progress{Stage: "downloading", Version: "9.9.9", Percent: 40})
+		}
+		<-ctx.Done()
+		return update.ApplyResult{}, ctx.Err()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.runInteractiveUpdate()
+		close(done)
+	}()
+	waitBufferContains(t, buf, "Update now")
+	keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
+	waitBufferContains(t, buf, "Downloading v9.9.9… 40%")
+	s.proxyAlerts <- proxyDisconnectAlert{
+		status:       egress.UpstreamStatus{URL: "socks5://127.0.0.1:1080", LockReason: "proxy disconnected"},
+		clearedFiles: 2,
+	}
+	waitBufferContains(t, buf, "EGRESS KILL-SWITCH ENGAGED")
+	waitBufferContains(t, buf, "Update canceled — nothing was changed.")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("update did not return after proxy alert:\n%s", buf.String())
+	}
+	if app.installedVersion != "" {
+		t.Fatalf("installedVersion = %q after kill-switch cancel, want empty", app.installedVersion)
+	}
+}
+
+// TestTUIUpdateRemoteInterruptCancelsApply proves a remote interrupt cancels an
+// in-flight apply and reports cancellation truthfully.
+func TestTUIUpdateRemoteInterruptCancelsApply(t *testing.T) {
+	_, srv := newFakeUpdateRelease(t, "9.9.9", []byte("new"))
+	configureReleaseEnv(t, srv)
+	app, s, buf, keys := newUpdateSideEventSession(t)
+	app.updateApplyFn = func(ctx context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
+		if opts.Progress != nil {
+			opts.Progress(update.Progress{Stage: "downloading", Version: "9.9.9", Percent: 40})
+		}
+		<-ctx.Done()
+		return update.ApplyResult{}, ctx.Err()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.runInteractiveUpdate()
+		close(done)
+	}()
+	waitBufferContains(t, buf, "Update now")
+	keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
+	waitBufferContains(t, buf, "Downloading v9.9.9… 40%")
+	s.remoteInputs <- remoteInputMsg{interrupt: true}
+	waitBufferContains(t, buf, "Update canceled — nothing was changed.")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("update did not return after remote interrupt:\n%s", buf.String())
+	}
+	if app.installedVersion != "" {
+		t.Fatalf("installedVersion = %q after remote interrupt, want empty", app.installedVersion)
+	}
+}
+
+// TestTUIUpdateApplyTimesOut covers the 2-minute total apply deadline (shrunk
+// for the test) and the distinct timeout message.
+func TestTUIUpdateApplyTimesOut(t *testing.T) {
+	_, srv := newFakeUpdateRelease(t, "9.9.9", []byte("new"))
+	configureReleaseEnv(t, srv)
+	app, s, buf, keys := newUpdateTUISession(t)
+	oldTimeout := updateApplyTimeout
+	updateApplyTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { updateApplyTimeout = oldTimeout })
+	app.updateApplyFn = func(ctx context.Context, opts update.ApplyOptions) (update.ApplyResult, error) {
+		<-ctx.Done()
+		return update.ApplyResult{}, ctx.Err()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.runInteractiveUpdate()
+		close(done)
+	}()
+	waitBufferContains(t, buf, "Update now")
+	keys <- keyMsg{ev: keyEvent{kind: keyEnter}}
+	waitBufferContains(t, buf, "Update failed: timed out after 80ms — run /update to try again.")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("update did not return after timeout:\n%s", buf.String())
+	}
+	if app.installedVersion != "" {
+		t.Fatalf("installedVersion = %q after timeout, want empty", app.installedVersion)
 	}
 }

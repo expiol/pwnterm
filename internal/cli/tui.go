@@ -87,6 +87,7 @@ type tuiSession struct {
 	remoteInputs      chan remoteInputMsg
 	remoteApprovals   chan string
 	agentEvents       chan types.AgentRun
+	taskNotices       chan tasks.TaskNotification
 	liveStreamID      string
 	liveThinkID       string
 	liveStreamed      bool
@@ -267,6 +268,7 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 	taskNotices := make(chan tasks.TaskNotification, 32)
+	s.taskNotices = taskNotices
 	taskDone := make(chan struct{})
 	defer close(taskDone)
 	if s.app.taskManager != nil {
@@ -429,57 +431,12 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			s.render()
 			continue
 		case rmsg := <-s.remoteInputs:
-			if rmsg.interrupt {
-				if s.cancel != nil {
-					s.cancel()
-					s.canceling = true
-				}
-				s.render()
-				continue
+			if s.handleRemoteInput(rmsg) {
+				return nil
 			}
-			if rmsg.taskRef != "" {
-				_ = s.app.bindTask(rmsg.taskRef)
-				s.ed.prompt = s.app.composerPrompt(s.ed.width)
-			}
-			line := strings.TrimSpace(rmsg.prompt)
-			if line != "" {
-				if s.busy && !isBusySafeSlash(line) {
-					s.queue = append(s.queue, line)
-					s.app.ensureLiveBuffer().SetBusy(true, len(s.queue))
-					s.ed.setFlash("↳ Queued remote instruction from Web/Hub", 3*time.Second)
-					s.render()
-					continue
-				}
-				if s.executeLine(line) {
-					s.shutdown()
-					return nil
-				}
-				s.drainQueue()
-				if s.exiting {
-					return nil
-				}
-			}
-			s.render()
 			continue
 		case alert := <-s.proxyAlerts:
-			queuedDropped := len(s.queue)
-			s.queue = nil
-			if s.cancel != nil {
-				s.cancel()
-				s.canceling = true
-			}
-			s.flushActiveStream()
-			s.printAbove(func() {
-				fmt.Fprintln(s.out)
-				fmt.Fprintln(s.out, s.u.bold(s.u.red("╭─ 🔒 EGRESS KILL-SWITCH ENGAGED (PROXY DISCONNECTED) ─────────╮")))
-				fmt.Fprintf(s.out, "%s Proxy  : %s\n", s.u.red("│"), alert.status.URL)
-				fmt.Fprintf(s.out, "%s Reason : %s\n", s.u.red("│"), alert.status.LockReason)
-				fmt.Fprintf(s.out, "%s Action : Active run & subprocesses terminated · persistent sessions closed\n", s.u.red("│"))
-				fmt.Fprintf(s.out, "%s Cleared: %d queued prompt(s) · %d scratchpad item(s) · egress LOCKED (0 direct leak)\n", s.u.red("│"), queuedDropped, alert.clearedFiles)
-				fmt.Fprintf(s.out, "%s Resume : Run `/proxy reconnect` once proxy is back, or `/proxy clear` to disable\n", s.u.red("│"))
-				fmt.Fprintln(s.out, s.u.bold(s.u.red("╰──────────────────────────────────────────────────────────────╯")))
-			})
-			s.ed.setFlash("🔒 PROXY LOCKED — outbound traffic blocked", 6*time.Second)
+			s.handleProxyAlert(alert)
 			s.render()
 			continue
 		case event, ok := <-events:
@@ -1181,6 +1138,69 @@ func (s *tuiSession) handleMouseEvent(ev keyEvent) {
 			s.render()
 		}
 	}
+}
+
+// handleProxyAlert applies one egress kill-switch alert: it drops queued
+// prompts, interrupts the active turn, prints the alert box and locks the
+// footer. It is shared by the main loop and by blocking interactive flows such
+// as /update so the alert is never starved behind a long download.
+func (s *tuiSession) handleProxyAlert(alert proxyDisconnectAlert) {
+	queuedDropped := len(s.queue)
+	s.queue = nil
+	if s.cancel != nil {
+		s.cancel()
+		s.canceling = true
+	}
+	s.flushActiveStream()
+	s.printAbove(func() {
+		fmt.Fprintln(s.out)
+		fmt.Fprintln(s.out, s.u.bold(s.u.red("╭─ 🔒 EGRESS KILL-SWITCH ENGAGED (PROXY DISCONNECTED) ─────────╮")))
+		fmt.Fprintf(s.out, "%s Proxy  : %s\n", s.u.red("│"), alert.status.URL)
+		fmt.Fprintf(s.out, "%s Reason : %s\n", s.u.red("│"), alert.status.LockReason)
+		fmt.Fprintf(s.out, "%s Action : Active run & subprocesses terminated · persistent sessions closed\n", s.u.red("│"))
+		fmt.Fprintf(s.out, "%s Cleared: %d queued prompt(s) · %d scratchpad item(s) · egress LOCKED (0 direct leak)\n", s.u.red("│"), queuedDropped, alert.clearedFiles)
+		fmt.Fprintf(s.out, "%s Resume : Run `/proxy reconnect` once proxy is back, or `/proxy clear` to disable\n", s.u.red("│"))
+		fmt.Fprintln(s.out, s.u.bold(s.u.red("╰──────────────────────────────────────────────────────────────╯")))
+	})
+	s.ed.setFlash("🔒 PROXY LOCKED — outbound traffic blocked", 6*time.Second)
+}
+
+// handleRemoteInput applies one operator instruction relayed from the browser
+// dashboard or hub. It returns true when the session should exit. Also used to
+// replay remote inputs deferred while a blocking /update flow ran.
+func (s *tuiSession) handleRemoteInput(rmsg remoteInputMsg) bool {
+	if rmsg.interrupt {
+		if s.cancel != nil {
+			s.cancel()
+			s.canceling = true
+		}
+		s.render()
+		return false
+	}
+	if rmsg.taskRef != "" {
+		_ = s.app.bindTask(rmsg.taskRef)
+		s.ed.prompt = s.app.composerPrompt(s.ed.width)
+	}
+	line := strings.TrimSpace(rmsg.prompt)
+	if line != "" {
+		if s.busy && !isBusySafeSlash(line) {
+			s.queue = append(s.queue, line)
+			s.app.ensureLiveBuffer().SetBusy(true, len(s.queue))
+			s.ed.setFlash("↳ Queued remote instruction from Web/Hub", 3*time.Second)
+			s.render()
+			return false
+		}
+		if s.executeLine(line) {
+			s.shutdown()
+			return true
+		}
+		s.drainQueue()
+		if s.exiting {
+			return true
+		}
+	}
+	s.render()
+	return false
 }
 
 // showTaskNotice surfaces a completed/failed/killed background task above the

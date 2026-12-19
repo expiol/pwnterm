@@ -10,14 +10,25 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/tasks"
+	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/update"
 )
+
+// updateApplyTimeout bounds one complete in-session Apply (check + checksums +
+// download + SHA-256 verify + atomic install). It is a variable so tests can
+// exercise the timeout without waiting two minutes.
+var updateApplyTimeout = 2 * time.Minute
 
 // updateCommand implements the in-session `/update` (alias `/upgrade`) slash
 // command for cooked/--repl sessions and unit callers. It has no sub-options:
 //
 //   - `/update` checks for a newer release (fresh, ignoring dismissal), asks
 //     once whether to install it, then downloads, SHA-256-verifies and installs.
+//
+// Declining the [y/N] question is a one-time skip: it never persists
+// dismissed_version. Only the TUI picker's explicit "Skip until next version"
+// action (or DismissVersion from another caller) records a dismissal.
 //
 // The interactive TUI intercepts the bare command before handleSlash and uses
 // the same check/apply helpers with a picker, a live progress line and
@@ -34,10 +45,9 @@ func (a *App) updateCommand(args []string) string {
 	if reason := a.updateBlockedReason(); reason != "" {
 		return "✗ Update check failed: " + reason
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	res, err := a.updateCheck(ctx)
+	checkCtx, checkCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	res, err := a.updateCheck(checkCtx)
+	checkCancel()
 	if err != nil {
 		return "✗ Update check failed: " + err.Error()
 	}
@@ -55,15 +65,15 @@ func (a *App) updateCommand(args []string) string {
 
 	answer, _ := a.promptInput(fmt.Sprintf("Update available! v%s → v%s. Update now? [y/N]: ", current, latest))
 	if !updateAnswerYes(answer) {
-		if derr := a.dismissUpdate(latest); derr != nil {
-			return fmt.Sprintf("Update skipped until the next version (v%s). (could not save preference: %v)", latest, derr)
-		}
-		return fmt.Sprintf("Update skipped until the next version (v%s). Run /update anytime to upgrade.", latest)
+		// n / empty Enter / EOF is a one-time skip. Never dismiss implicitly.
+		return updateSkipNotice(latest, false)
 	}
 
+	applyCtx, applyCancel := context.WithTimeout(context.Background(), updateApplyTimeout)
+	defer applyCancel()
 	var stages []string
 	lastStage := ""
-	applied, applyErr := a.updateApply(ctx, func(p update.Progress) {
+	applied, applyErr := a.updateApply(applyCtx, func(p update.Progress) {
 		line := updateProgressText(p, latest)
 		if line == "" || line == lastStage {
 			return
@@ -75,7 +85,7 @@ func (a *App) updateCommand(args []string) string {
 		if errors.Is(applyErr, update.ErrAlreadyLatest) {
 			return fmt.Sprintf("✓ PwnTerm v%s is up to date.", latest)
 		}
-		stages = append(stages, "✗ Update failed: "+updateErrorDetail(applyErr))
+		stages = append(stages, updateApplyFailureText(applyErr))
 		return strings.Join(stages, "\n")
 	}
 	a.installedVersion = applied.Version
@@ -91,6 +101,15 @@ func updateAnswerYes(answer string) bool {
 	default:
 		return false
 	}
+}
+
+// updateSkipNotice is the user-facing result of declining an update. Only the
+// explicit "Skip until next version" action persists a dismissal.
+func updateSkipNotice(latest string, dismissed bool) string {
+	if dismissed {
+		return fmt.Sprintf("Update skipped until the next version (v%s). Run /update anytime to upgrade.", latest)
+	}
+	return fmt.Sprintf("Update skipped. Run /update anytime to upgrade to v%s.", latest)
 }
 
 // updateProgressText maps one Apply progress stage to a short status line.
@@ -132,11 +151,47 @@ func updateErrorDetail(err error) string {
 	return err.Error()
 }
 
+// updateTimeoutText renders a timeout duration for user-facing messages.
+func updateTimeoutText(d time.Duration) string {
+	if d >= time.Minute {
+		if d%time.Minute == 0 {
+			return fmt.Sprintf("%d minutes", int(d/time.Minute))
+		}
+		return fmt.Sprintf("%.1f minutes", d.Minutes())
+	}
+	return d.String()
+}
+
+// updateApplyFailureText is the failure line for an Apply error, with a clear
+// message for the 2-minute timeout.
+func updateApplyFailureText(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Sprintf("✗ Update failed: timed out after %s — run /update to try again.", updateTimeoutText(updateApplyTimeout))
+	}
+	return "✗ Update failed: " + updateErrorDetail(err)
+}
+
+// updateApplyCanceled reports whether an Apply error is a real cancellation
+// (Esc/Ctrl+C/remote interrupt) rather than an unrelated failure that happened
+// to race with a cancel request. Only a genuine context cancellation may be
+// reported as "nothing was changed".
+func updateApplyCanceled(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || strings.Contains(strings.ToLower(err.Error()), "context canceled")
+}
+
 // updateCheck performs the forced (fresh, dismissal-ignoring) release check
-// used by `/update`. It goes through any pinned upstream proxy.
+// used by `/update`. It goes through the task's proxy profile or pinned
+// upstream proxy when configured; a blocked/unusable egress route fails closed.
 func (a *App) updateCheck(ctx context.Context) (update.Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	client, blocked := a.resolveUpdateEgress(ctx)
+	if blocked != "" {
+		return update.Result{}, errors.New(blocked)
 	}
 	opts := update.Options{
 		CurrentVersion: a.updateVersion(),
@@ -144,7 +199,7 @@ func (a *App) updateCheck(ctx context.Context) (update.Result, error) {
 		APIURL:         strings.TrimSpace(os.Getenv("PWNTERM_UPDATE_CHECK_URL")),
 		Timeout:        15 * time.Second,
 		ForceRefresh:   true,
-		Client:         a.updateHTTPClient(),
+		Client:         client,
 	}
 	if a.updateCheckFn != nil {
 		return a.updateCheckFn(ctx, opts)
@@ -152,17 +207,22 @@ func (a *App) updateCheck(ctx context.Context) (update.Result, error) {
 	return update.Check(ctx, opts)
 }
 
-// updateApply runs the verified self-updater for the in-session flow.
+// updateApply runs the verified self-updater for the in-session flow through
+// the same egress route as updateCheck.
 func (a *App) updateApply(ctx context.Context, progress func(update.Progress)) (update.ApplyResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	client, blocked := a.resolveUpdateEgress(ctx)
+	if blocked != "" {
+		return update.ApplyResult{}, errors.New(blocked)
 	}
 	opts := update.ApplyOptions{
 		CurrentVersion: a.updateVersion(),
 		CacheFile:      storage.Current().UpdateCheckFile,
 		APIURL:         strings.TrimSpace(os.Getenv("PWNTERM_UPDATE_CHECK_URL")),
 		ReleaseBaseURL: updateReleaseBaseURL(),
-		Client:         a.updateHTTPClient(),
+		Client:         client,
 		Progress:       progress,
 	}
 	if a.updateApplyFn != nil {
@@ -178,8 +238,9 @@ func (a *App) dismissUpdate(version string) error {
 }
 
 const (
-	updateChoiceNow  = "update-now"
-	updateChoiceSkip = "update-skip"
+	updateChoiceNow         = "update-now"
+	updateChoiceSkip        = "update-skip"
+	updateChoiceSkipVersion = "update-skip-version"
 )
 
 // isBareUpdateSlash reports whether line is exactly `/update` or `/upgrade`
@@ -191,7 +252,8 @@ func isBareUpdateSlash(line string) bool {
 }
 
 // updateConfirmSpec is the single direct question asked after a newer release
-// is found: update now, or skip until the next version. There is no nested
+// is found: Update now (default), a one-time Skip, or Skip until next version
+// (the only action that persists dismissed_version). There is no nested
 // check|force menu.
 func updateConfirmSpec(current, latest, releaseURL string) pickerSpec {
 	subtitle := fmt.Sprintf("v%s → v%s", current, latest)
@@ -201,13 +263,41 @@ func updateConfirmSpec(current, latest, releaseURL string) pickerSpec {
 	return pickerSpec{
 		Title:    "Update available!",
 		Subtitle: subtitle,
-		Context:  []string{"Install the SHA-256-verified release now, or skip it until a newer version is found."},
+		Context:  []string{"Install the SHA-256-verified release now, or skip it."},
 		Items: []pickerItem{
-			{Value: updateChoiceNow, Label: "Update now", Detail: "download, verify and install · restart afterwards", Execute: updateChoiceNow},
-			{Value: updateChoiceSkip, Label: "Skip until next version", Detail: "hide the startup hint until a newer release", Execute: updateChoiceSkip},
+			{Value: updateChoiceNow, Label: "Update now", Detail: "download, verify and install · restart afterwards", Execute: updateChoiceNow, Active: true},
+			{Value: updateChoiceSkip, Label: "Skip", Detail: "skip this time; /update can ask again later", Execute: updateChoiceSkip},
+			{Value: updateChoiceSkipVersion, Label: "Skip until next version", Detail: "hide the startup hint until a newer release", Execute: updateChoiceSkipVersion},
 		},
 		EmptyText: "No matches — press Esc to cancel.",
 	}
+}
+
+// updateDeferredEvents holds TUI events that arrived while /update was blocking
+// the main loop and must be replayed afterwards so their producers are never
+// starved behind a check or download.
+type updateDeferredEvents struct {
+	runs    []types.AgentRun
+	remotes []remoteInputMsg
+	notices []tasks.TaskNotification
+}
+
+func (d *updateDeferredEvents) flush(s *tuiSession) {
+	if d == nil || s == nil {
+		return
+	}
+	for _, notice := range d.notices {
+		s.showTaskNotice(notice)
+	}
+	for _, run := range d.runs {
+		s.handleAgentRunEvent(run)
+	}
+	for _, rmsg := range d.remotes {
+		if s.handleRemoteInput(rmsg) {
+			return
+		}
+	}
+	s.render()
 }
 
 // updateSessionStatus shows a persistent status in the composer footer while
@@ -220,8 +310,10 @@ func (s *tuiSession) updateSessionStatus(text string) {
 
 // runInteractiveUpdate drives the TUI `/update` closed loop on the main TUI
 // goroutine so keystrokes keep a single consumer: forced check (Esc/Ctrl+C
-// cancels), one direct question, then an async Apply with a live progress line
-// and Esc/Ctrl+C cancellation.
+// cancels), one direct question, then an async Apply with a live progress line,
+// a 2-minute total timeout and Esc/Ctrl+C/remote-interrupt cancellation. Proxy
+// kill-switch alerts, background agent events, remote inputs and task notices
+// keep being drained while it runs and are replayed when it finishes.
 func (s *tuiSession) runInteractiveUpdate() {
 	a := s.app
 	if a == nil {
@@ -231,6 +323,8 @@ func (s *tuiSession) runInteractiveUpdate() {
 		s.printAbove(func() { fmt.Fprintln(s.out, s.u.yellow("An update is already in progress.")) })
 		return
 	}
+	deferred := &updateDeferredEvents{}
+	defer deferred.flush(s)
 	defer a.updating.Store(false)
 
 	if reason := a.updateBlockedReason(); reason != "" {
@@ -256,6 +350,7 @@ func (s *tuiSession) runInteractiveUpdate() {
 
 	var outcome checkOutcome
 	canceled := false
+	appDone := a.ctx.Done()
 waitCheck:
 	for {
 		select {
@@ -272,8 +367,29 @@ waitCheck:
 				canceled = true
 				break waitCheck
 			}
+		case alert := <-s.proxyAlerts:
+			cancel()
+			s.updateSessionStatus("")
+			s.handleProxyAlert(alert)
+			s.printAbove(func() { fmt.Fprintln(s.out, s.u.gray("Update check canceled — egress kill-switch engaged.")) })
+			return
+		case run := <-s.agentEvents:
+			deferred.runs = append(deferred.runs, run)
+		case rmsg := <-s.remoteInputs:
+			if rmsg.interrupt {
+				cancel()
+				canceled = true
+				break waitCheck
+			}
+			deferred.remotes = append(deferred.remotes, rmsg)
+		case notice := <-s.taskNotices:
+			deferred.notices = append(deferred.notices, notice)
 		case <-s.resizeCh:
 			s.handleTerminalResize()
+		case <-appDone:
+			cancel()
+			canceled = true
+			break waitCheck
 		}
 	}
 	s.updateSessionStatus("")
@@ -307,27 +423,33 @@ waitCheck:
 		s.printAbove(func() { fmt.Fprintln(s.out, s.u.gray("Update canceled.")) })
 		return
 	}
-	if selected != updateChoiceNow {
+	switch selected {
+	case updateChoiceNow:
+		// Proceed to apply below.
+	case updateChoiceSkipVersion:
 		if derr := a.dismissUpdate(latest); derr != nil {
 			s.printAbove(func() {
 				fmt.Fprintln(s.out, s.u.yellow(fmt.Sprintf("Skip preference could not be saved: %v", derr)))
 			})
 		}
-		s.printAbove(func() {
-			fmt.Fprintln(s.out, s.u.gray(fmt.Sprintf("Update skipped until the next version (v%s). Run /update anytime to upgrade.", latest)))
-		})
+		s.printAbove(func() { fmt.Fprintln(s.out, s.u.gray(updateSkipNotice(latest, true))) })
+		return
+	default:
+		// One-time Skip (or an unknown value): never persist a dismissal.
+		s.printAbove(func() { fmt.Fprintln(s.out, s.u.gray(updateSkipNotice(latest, false))) })
 		return
 	}
-	s.applyUpdateInteractive(ctx, latest)
+	s.applyUpdateInteractive(ctx, latest, deferred)
 }
 
 // applyUpdateInteractive runs update.Apply off the TUI goroutine while the
-// main loop renders progress, handles resize and honors Esc/Ctrl+C. On cancel
-// it waits for the apply goroutine to settle so a completed rename is reported
-// truthfully instead of being swallowed.
-func (s *tuiSession) applyUpdateInteractive(ctx context.Context, latest string) {
+// main loop renders progress, handles resize, drains side events and honors
+// Esc/Ctrl+C, remote interrupt and proxy kill-switch alerts. It waits for the
+// apply goroutine to settle before printing the outcome so cancellation is
+// reported truthfully: a rename that already completed still reports success.
+func (s *tuiSession) applyUpdateInteractive(ctx context.Context, latest string, deferred *updateDeferredEvents) {
 	a := s.app
-	applyCtx, cancel := context.WithCancel(ctx)
+	applyCtx, cancel := context.WithTimeout(ctx, updateApplyTimeout)
 	defer cancel()
 
 	progressCh := make(chan update.Progress, 32)
@@ -349,7 +471,17 @@ func (s *tuiSession) applyUpdateInteractive(ctx context.Context, latest string) 
 	s.updateSessionStatus(fmt.Sprintf("Updating to v%s…", latest))
 	s.render()
 	canceled := false
+	requestCancel := func() {
+		if canceled {
+			return
+		}
+		canceled = true
+		cancel()
+		s.updateSessionStatus("Canceling update…")
+		s.render()
+	}
 	keyCh := s.keys
+	appDone := a.ctx.Done()
 	for {
 		select {
 		case p := <-progressCh:
@@ -360,7 +492,7 @@ func (s *tuiSession) applyUpdateInteractive(ctx context.Context, latest string) 
 		case outcome := <-doneCh:
 			s.updateSessionStatus("")
 			if outcome.err != nil {
-				if canceled || errors.Is(outcome.err, context.Canceled) {
+				if updateApplyCanceled(outcome.err) {
 					s.printAbove(func() { fmt.Fprintln(s.out, s.u.gray("Update canceled — nothing was changed.")) })
 					return
 				}
@@ -368,7 +500,7 @@ func (s *tuiSession) applyUpdateInteractive(ctx context.Context, latest string) 
 					s.printAbove(func() { fmt.Fprintln(s.out, s.u.green(fmt.Sprintf("✓ PwnTerm v%s is up to date.", latest))) })
 					return
 				}
-				s.printAbove(func() { fmt.Fprintln(s.out, s.u.red("✗ Update failed: "+updateErrorDetail(outcome.err))) })
+				s.printAbove(func() { fmt.Fprintln(s.out, s.u.red(updateApplyFailureText(outcome.err))) })
 				return
 			}
 			a.installedVersion = outcome.res.Version
@@ -379,19 +511,36 @@ func (s *tuiSession) applyUpdateInteractive(ctx context.Context, latest string) 
 		case km, ok := <-keyCh:
 			if !ok || km.err != nil {
 				keyCh = nil
-				cancel()
+				requestCancel()
 				continue
 			}
 			if km.ev.kind == keyEsc || km.ev.kind == keyCtrlC {
-				if !canceled {
-					canceled = true
-					cancel()
-					s.updateSessionStatus("Canceling update…")
-					s.render()
-				}
+				requestCancel()
 			}
+		case alert := <-s.proxyAlerts:
+			// The kill-switch cancels the download; print the alert immediately
+			// and keep waiting for Apply to settle before reporting the outcome.
+			s.updateSessionStatus("")
+			s.handleProxyAlert(alert)
+			if !canceled {
+				canceled = true
+				cancel()
+			}
+		case run := <-s.agentEvents:
+			deferred.runs = append(deferred.runs, run)
+		case rmsg := <-s.remoteInputs:
+			if rmsg.interrupt {
+				requestCancel()
+				continue
+			}
+			deferred.remotes = append(deferred.remotes, rmsg)
+		case notice := <-s.taskNotices:
+			deferred.notices = append(deferred.notices, notice)
 		case <-s.resizeCh:
 			s.handleTerminalResize()
+		case <-appDone:
+			appDone = nil
+			requestCancel()
 		}
 	}
 }

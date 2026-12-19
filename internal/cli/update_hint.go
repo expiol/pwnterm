@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/update"
 )
 
@@ -95,43 +97,44 @@ func (a *App) startupUpdateHint() (updateHint, bool) {
 	}, true
 }
 
-// updateBlockedReason explains why an update check must not dial out. It is
-// empty when the request may proceed (through the proxy-aware client when a
-// pinned upstream is active). Locked egress is fail-closed: never dial direct.
-func (a *App) updateBlockedReason() string {
-	current := a.updateVersion()
-	if !update.IsValidSemver(current) {
-		return fmt.Sprintf("in-session updates need a release build (current version %q is not a semantic version)", current)
+// updateTaskProxyRoute resolves the bound task's default egress proxy profile
+// (v3.2 proxy profiles) into an authorized route. A zero route means the task
+// has no default profile. Any error is fail-closed: callers must not fall back
+// to the global route or direct egress for a task that selected a profile.
+func (a *App) updateTaskProxyRoute(ctx context.Context) (tools.ProxyRoute, error) {
+	if a == nil {
+		return tools.ProxyRoute{}, nil
 	}
-	enabled := false
-	if a != nil && a.egressGateway != nil {
-		st := a.egressGateway.UpstreamStatus()
-		if st.Locked {
-			reason := strings.TrimSpace(st.LockReason)
-			if reason == "" {
-				reason = "pinned proxy unreachable"
-			}
-			return fmt.Sprintf("outbound egress is LOCKED by the proxy kill-switch (%s); run /proxy reconnect or /proxy clear before updating", reason)
-		}
-		enabled = st.Enabled
+	taskID := a.activeTaskID()
+	if taskID == "" {
+		return tools.ProxyRoute{}, nil
 	}
-	if !enabled && strings.TrimSpace(os.Getenv("PWNTERM_EGRESS_PROXY")) != "" {
-		return "outbound egress is pinned via PWNTERM_EGRESS_PROXY; refusing to bypass it with a direct update request"
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return ""
+	task, err := a.loadProxyTask(ctx, taskID)
+	if err != nil {
+		return tools.ProxyRoute{}, fmt.Errorf("load active task for its proxy profile: %w", err)
+	}
+	def := strings.TrimSpace(task.DefaultProxyProfile)
+	if def == "" {
+		return tools.ProxyRoute{}, nil
+	}
+	// Resolve with a clean context: only the task's default profile applies to
+	// update traffic (no per-execution / inherited profile override exists).
+	route, err := a.ResolveProxyRoute(context.Background(), tools.ProxyRouteRequest{ToolName: "pwnterm_update", TaskID: task.ID})
+	if err != nil {
+		return tools.ProxyRoute{}, fmt.Errorf("task %s proxy profile %q is not usable: %w", taskRef(task), def, err)
+	}
+	if strings.TrimSpace(route.ProfileID) == "" {
+		return tools.ProxyRoute{}, fmt.Errorf("task %s selects proxy profile %q but no profile route was resolved", taskRef(task), def)
+	}
+	return route, nil
 }
 
-// updateHTTPClient returns a client that tunnels release traffic through the
-// operator's pinned upstream proxy (the same DialUpstreamOnly path used for
-// LLM traffic). Nil means default direct dialing is allowed.
-func (a *App) updateHTTPClient() *http.Client {
-	if a == nil || a.egressGateway == nil {
-		return nil
-	}
-	st := a.egressGateway.UpstreamStatus()
-	if !st.Enabled || st.Locked {
-		return nil
-	}
+// updateGlobalClient tunnels release traffic through the pinned global /proxy
+// upstream — the same DialUpstreamOnly path used for LLM traffic.
+func (a *App) updateGlobalClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{
 		Proxy:                 nil,
 		DialContext:           a.egressGateway.DialUpstreamOnly,
@@ -140,6 +143,80 @@ func (a *App) updateHTTPClient() *http.Client {
 		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       30 * time.Second,
 	}}
+}
+
+// updateProfileClient tunnels release traffic through a task's named proxy
+// profile upstream exit (never direct). Profile authorization/locking is
+// enforced by ResolveProxyRoute and again by DialProfileUpstreamOnly.
+func (a *App) updateProfileClient(profileID string) *http.Client {
+	profileID = strings.TrimSpace(profileID)
+	router := a.proxyRouter
+	return &http.Client{Transport: &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return router.DialProfileUpstreamOnly(ctx, profileID, network, addr)
+		},
+		ForceAttemptHTTP2:     true,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+	}}
+}
+
+// resolveUpdateEgress selects the HTTP client for release traffic and returns a
+// human-readable blocked reason when fail-closed egress policy forbids a check.
+// Precedence mirrors tool routing: the bound task's default proxy profile wins,
+// then the global pinned /proxy upstream, then direct — and direct is only
+// returned when nothing is pinned. A task profile that cannot be resolved is
+// always an error (never a direct fallback).
+func (a *App) resolveUpdateEgress(ctx context.Context) (*http.Client, string) {
+	if a == nil {
+		return nil, ""
+	}
+	current := a.updateVersion()
+	if !update.IsValidSemver(current) {
+		return nil, fmt.Sprintf("in-session updates need a release build (current version %q is not a semantic version)", current)
+	}
+	globalEnabled := false
+	if a.egressGateway != nil {
+		st := a.egressGateway.UpstreamStatus()
+		if st.Locked {
+			reason := strings.TrimSpace(st.LockReason)
+			if reason == "" {
+				reason = "pinned proxy unreachable"
+			}
+			return nil, fmt.Sprintf("outbound egress is LOCKED by the proxy kill-switch (%s); run /proxy reconnect or /proxy clear before updating", reason)
+		}
+		globalEnabled = st.Enabled
+	}
+	// PWNTERM_EGRESS_PROXY marks a process pinned to an egress gateway without
+	// an in-process gateway (for example a CLI launched inside an isolated
+	// environment). No direct dial is permitted in that state.
+	if !globalEnabled && strings.TrimSpace(os.Getenv("PWNTERM_EGRESS_PROXY")) != "" {
+		return nil, "outbound egress is pinned via PWNTERM_EGRESS_PROXY; refusing to bypass it with a direct update request"
+	}
+	route, err := a.updateTaskProxyRoute(ctx)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if route.ProfileID != "" {
+		if a.proxyRouter == nil {
+			return nil, fmt.Sprintf("task proxy profile %q is configured but proxy profiles are unavailable", route.ProfileID)
+		}
+		return a.updateProfileClient(route.ProfileID), ""
+	}
+	if globalEnabled {
+		return a.updateGlobalClient(), ""
+	}
+	return nil, ""
+}
+
+// updateBlockedReason explains why an update check must not dial out. It is
+// empty when the request may proceed (through the task profile or pinned
+// upstream proxy, or directly when no egress route is pinned).
+func (a *App) updateBlockedReason() string {
+	_, blocked := a.resolveUpdateEgress(context.Background())
+	return blocked
 }
 
 // updateReleaseBaseURL is the release download base. It defaults to the
@@ -155,11 +232,15 @@ func updateReleaseBaseURL() string {
 // fresh cache without any network I/O). Errors are deliberately swallowed:
 // the startup hint is best-effort and must never print or block.
 func (a *App) refreshUpdateCache(ctx context.Context) {
-	if a == nil || a.updateBlockedReason() != "" {
+	if a == nil {
 		return
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	client, blocked := a.resolveUpdateEgress(ctx)
+	if blocked != "" {
+		return
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -169,7 +250,7 @@ func (a *App) refreshUpdateCache(ctx context.Context) {
 		APIURL:         strings.TrimSpace(os.Getenv("PWNTERM_UPDATE_CHECK_URL")),
 		Timeout:        10 * time.Second,
 		CacheTTL:       update.DefaultCacheTTL,
-		Client:         a.updateHTTPClient(),
+		Client:         client,
 	})
 }
 

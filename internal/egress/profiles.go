@@ -379,6 +379,35 @@ func (r *ProfileRouter) DialScoped(ctx context.Context, profileID, targetForScop
 	return conn, nil
 }
 
+// DialProfileUpstreamOnly dials targetHostPort through the upstream exit of a
+// named proxy profile WITHOUT applying target ScopePolicy/RoE checks. It is the
+// profile analogue of Gateway.DialUpstreamOnly and is reserved for control-plane
+// traffic (for example update release checks/downloads) that must leave through
+// a task's egress profile but is not target traffic. It remains fail-closed:
+// the global /proxy kill-switch lock, a missing/unusable profile and a profile
+// lock all return errors; there is never a fallback to direct egress. profileID
+// "" delegates to the base gateway's upstream-only dialer.
+func (r *ProfileRouter) DialProfileUpstreamOnly(ctx context.Context, profileID, network, targetHostPort string) (net.Conn, error) {
+	profileID = strings.TrimSpace(profileID)
+	if profileID == "" {
+		if r == nil || r.base == nil {
+			return nil, fmt.Errorf("egress gateway is not initialized")
+		}
+		return r.base.DialUpstreamOnly(ctx, network, targetHostPort)
+	}
+	if r == nil {
+		return nil, fmt.Errorf("%w: proxy profiles are not initialized", ErrProfileOverrideDenied)
+	}
+	if err := r.globalLock(); err != nil {
+		return nil, fmt.Errorf("%w: global /proxy kill-switch is LOCKED: %w", ErrProfileOverrideDenied, err)
+	}
+	gw, err := r.profileGateway(profileID)
+	if err != nil {
+		return nil, err
+	}
+	return gw.DialUpstreamOnly(ctx, network, targetHostPort)
+}
+
 // ApplyProfileEnv returns env with all proxy variables pointed at the profile
 // gateway, bound to taskID through a server-issued proxy token. Listener
 // requests authenticated with that token are enforced with taskID's

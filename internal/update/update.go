@@ -238,15 +238,51 @@ func readCache(path string) (cacheEntry, bool) {
 	return entry, true
 }
 
+// writeCache replaces the cache atomically: the JSON payload is written to a
+// sibling temp file (0600), synced, then renamed over the destination. Readers
+// (startup banner, concurrent background refresh, daemon poller) therefore see
+// either the complete previous cache or the complete new one, never a truncated
+// file, and the mode is always tightened to 0600 regardless of the old file.
 func writeCache(path string, entry cacheEntry) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(entry, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	tmp, err := os.CreateTemp(dir, ".update-check-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // NormalizeVersion strips a leading "v" and build/dirty metadata for display
