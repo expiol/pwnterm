@@ -149,6 +149,12 @@ func (a *App) applyDefaultToolPolicy(ctx context.Context, toolName string, input
 	// runs without --yes deny. Explicit allow rules still take precedence
 	// because they are evaluated before the default policy.
 	if toolName == constants.ToolBrowser {
+		if detail, ok := browserProfileDeletePolicyDetail(input); ok {
+			if !a.confirmSingleAction(ctx, toolName, detail, "Delete a named browser profile (credentials/localStorage)") {
+				return deny("operator declined browser profile deletion: " + detail)
+			}
+			return allow
+		}
 		if detail, ok := browserUploadPolicyDetail(input); ok {
 			if !a.confirmSingleAction(ctx, toolName, detail, "Upload local file(s) to a web page") {
 				return deny("operator declined browser file upload: " + detail)
@@ -541,6 +547,27 @@ func browserUploadPolicyDetail(input json.RawMessage) (string, bool) {
 		detail += "; files=(none provided)"
 	} else {
 		detail += fmt.Sprintf("; files=%d [%s]", len(names), strings.Join(names, ", "))
+	}
+	return detail, true
+}
+
+// browserProfileDeletePolicyDetail reports whether a browser tool call is the
+// destructive local profile_delete action and returns a small confirmation
+// detail (profile name only; cookie/localStorage contents are never read).
+func browserProfileDeletePolicyDetail(input json.RawMessage) (string, bool) {
+	var req struct {
+		Action  string `json:"action"`
+		Profile string `json:"profile"`
+	}
+	if len(input) == 0 || json.Unmarshal(input, &req) != nil {
+		return "", false
+	}
+	if !strings.EqualFold(strings.TrimSpace(req.Action), "profile_delete") {
+		return "", false
+	}
+	detail := "action=profile_delete"
+	if p := clipPolicyText(strings.TrimSpace(req.Profile), 64); p != "" {
+		detail += "; profile=" + p
 	}
 	return detail, true
 }
