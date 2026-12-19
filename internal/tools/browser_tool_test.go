@@ -81,6 +81,10 @@ func TestBrowserToolOpenSnapshotScreenshotAndEvidence(t *testing.T) {
 	if waited["status"] != "visible" {
 		t.Fatalf("wait result = %v", waited)
 	}
+	dom := call(map[string]any{"action": "dom", "session_id": sessionID})
+	if html, _ := dom["html"].(string); !strings.Contains(html, "<h1>Tool Hello</h1>") {
+		t.Fatalf("dom result = %v", dom)
+	}
 	storage := call(map[string]any{"action": "storage", "session_id": sessionID})
 	stdump, _ := json.Marshal(storage)
 	for _, want := range []string{"browser_test_key", "hello", "session_key", "client_cookie"} {
