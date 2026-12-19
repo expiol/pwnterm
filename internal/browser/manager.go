@@ -1,0 +1,541 @@
+// Package browser owns PwnTerm's controlled browser sessions.
+//
+// The engine is native Go CDP via chromedp. A session starts a dedicated
+// Chrome/Chromium process with an isolated ephemeral profile (or an explicitly
+// supplied profile directory). All network traffic must be routed through the
+// PwnTerm Egress Scope Gateway by passing its HTTP proxy URL in Config.ProxyURL;
+// the manager forwards the browser's proxy settings so the gateway, not the
+// page's own allowed_domains list, remains the enforcement point.
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/chromedp"
+)
+
+const (
+	// DefaultTimeout bounds a single browser-engine startup. It does not cap the
+	// lifetime of a running session.
+	DefaultTimeout  = 45 * time.Second
+	maxSnapshotText = 64 * 1024
+	maxAXText       = 48 * 1024
+	maxAXNodes      = 500
+)
+
+// ErrSessionClosed is returned when an action targets a closed session.
+var ErrSessionClosed = errors.New("browser session closed")
+
+// Config configures browser sessions launched by a Manager.
+type Config struct {
+	// ChromePath is an explicit Chrome/Chromium executable. Empty discovers a
+	// local browser (PWNTERM_CHROME_PATH or common platform locations).
+	ChromePath string
+	// Headless runs Chrome without a visible window. False is the future
+	// headed/operator-takeover mode; it requires a desktop session.
+	Headless bool
+	// ProxyURL is the PwnTerm Egress Scope Gateway HTTP proxy, e.g.
+	// http://127.0.0.1:43210. Empty means a deliberately direct session; tool
+	// callers should always pass the active gateway.
+	ProxyURL string
+	// UserDataDir optionally pins a profile directory. Empty uses a fresh
+	// temporary profile which chromedp removes on shutdown.
+	UserDataDir string
+	// Timeout bounds startup; zero uses DefaultTimeout.
+	Timeout time.Duration
+	// WindowWidth and WindowHeight set the initial window viewport. Zero uses
+	// 1280x900.
+	WindowWidth  int
+	WindowHeight int
+}
+
+// Manager launches and tracks browser sessions for one PwnTerm process.
+type Manager struct {
+	cfg Config
+
+	mu       sync.Mutex
+	sessions map[string]*Session
+}
+
+// NewManager returns a Manager. No browser is launched until Launch.
+func NewManager(cfg Config) *Manager {
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = DefaultTimeout
+	}
+	if cfg.WindowWidth <= 0 {
+		cfg.WindowWidth = 1280
+	}
+	if cfg.WindowHeight <= 0 {
+		cfg.WindowHeight = 900
+	}
+	return &Manager{cfg: cfg, sessions: make(map[string]*Session)}
+}
+
+// Config returns a copy of the manager configuration.
+func (m *Manager) Config() Config { return m.cfg }
+
+var sessionCounter atomic.Uint64
+
+func newSessionID() string {
+	return fmt.Sprintf("br_%d_%d", time.Now().UnixMilli(), sessionCounter.Add(1))
+}
+
+// Session is one controlled browser (one Chrome process and its target page).
+// Actions are serialized; one session is intended for one agent/task at a time.
+type Session struct {
+	ID string
+
+	cfg Config
+
+	ctx         context.Context
+	cancel      context.CancelFunc
+	allocCancel context.CancelFunc
+	owner       *Manager
+
+	mu       sync.Mutex
+	closed   atomic.Bool
+	once     sync.Once
+	closeErr error
+}
+
+// Launch starts a browser process and returns a ready session. The caller owns
+// Close (or Manager.CloseAll).
+func (m *Manager) Launch(ctx context.Context) (*Session, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	cfg := m.cfg
+	chrome := strings.TrimSpace(cfg.ChromePath)
+	if chrome == "" {
+		chrome = FindChromeExecutable()
+	}
+	if chrome == "" {
+		return nil, fmt.Errorf("no Chrome/Chromium executable found; set PWNTERM_CHROME_PATH or Config.ChromePath")
+	}
+	if _, err := os.Stat(chrome); err != nil {
+		return nil, fmt.Errorf("chrome executable %q: %w", chrome, err)
+	}
+
+	opts := []chromedp.ExecAllocatorOption{
+		chromedp.ExecPath(chrome),
+		chromedp.NoFirstRun,
+		chromedp.NoDefaultBrowserCheck,
+		chromedp.DisableGPU,
+		chromedp.Flag("disable-background-networking", true),
+		chromedp.Flag("disable-component-update", true),
+		chromedp.Flag("disable-default-apps", true),
+		chromedp.Flag("disable-sync", true),
+		chromedp.Flag("metrics-recording-only", true),
+		chromedp.Flag("no-service-autorun", true),
+		chromedp.Flag("password-store", "basic"),
+		chromedp.Flag("use-mock-keychain", true),
+		chromedp.Flag("window-size", fmt.Sprintf("%d,%d", cfg.WindowWidth, cfg.WindowHeight)),
+	}
+	if cfg.Headless {
+		opts = append(opts, chromedp.Headless)
+	}
+	if strings.TrimSpace(cfg.ProxyURL) != "" {
+		// <-loopback> removes Chrome's implicit loopback proxy bypass so a
+		// local target is still evaluated by the PwnTerm gateway.
+		opts = append(opts,
+			chromedp.Flag("proxy-server", strings.TrimSpace(cfg.ProxyURL)),
+			chromedp.Flag("proxy-bypass-list", "<-loopback>"),
+		)
+	}
+	if strings.TrimSpace(cfg.UserDataDir) != "" {
+		dir, err := filepath.Abs(cfg.UserDataDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve user data dir: %w", err)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create user data dir: %w", err)
+		}
+		opts = append(opts, chromedp.UserDataDir(dir))
+	}
+
+	// The allocator and session contexts intentionally do not inherit a caller
+	// request context: a browser session outlives a single tool call.
+	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
+	sessionCtx, sessionCancel := chromedp.NewContext(allocCtx)
+	s := &Session{
+		ID:          newSessionID(),
+		cfg:         cfg,
+		ctx:         sessionCtx,
+		cancel:      sessionCancel,
+		allocCancel: allocCancel,
+		owner:       m,
+	}
+
+	// chromedp documents that a deadline on the first Run stops the entire
+	// browser. Use a startup watchdog instead, and stop it once Run returns.
+	timer := time.AfterFunc(cfg.Timeout, func() { sessionCancel() })
+	err := chromedp.Run(sessionCtx)
+	if !timer.Stop() && err == nil && sessionCtx.Err() != nil {
+		err = fmt.Errorf("chrome startup timed out after %s", cfg.Timeout)
+	}
+	if err != nil {
+		sessionCancel()
+		allocCancel()
+		return nil, fmt.Errorf("start chrome: %w", err)
+	}
+
+	m.mu.Lock()
+	if m.sessions == nil {
+		m.sessions = make(map[string]*Session)
+	}
+	m.sessions[s.ID] = s
+	m.mu.Unlock()
+	return s, nil
+}
+
+// List returns a snapshot of live sessions.
+func (m *Manager) List() []*Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		out = append(out, s)
+	}
+	return out
+}
+
+// CloseAll closes every session tracked by the manager.
+func (m *Manager) CloseAll() error {
+	m.mu.Lock()
+	sessions := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+	var first error
+	for _, s := range sessions {
+		if err := s.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// Close shuts down the browser process. It is idempotent.
+func (s *Session) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.once.Do(func() {
+		s.closed.Store(true)
+		// chromedp.Cancel performs a graceful browser close when possible. Use a
+		// bounded child of the session context and always fall back to cancel.
+		closeCtx, cancelClose := context.WithTimeout(s.ctx, 5*time.Second)
+		_ = chromedp.Cancel(closeCtx)
+		cancelClose()
+		s.cancel()
+		s.allocCancel()
+		if s.owner != nil {
+			s.owner.mu.Lock()
+			delete(s.owner.sessions, s.ID)
+			s.owner.mu.Unlock()
+		}
+	})
+	return s.closeErr
+}
+
+func (s *Session) do(actions ...chromedp.Action) error {
+	if s.closed.Load() {
+		return ErrSessionClosed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return ErrSessionClosed
+	}
+	if err := chromedp.Run(s.ctx, actions...); err != nil {
+		if s.closed.Load() || errors.Is(s.ctx.Err(), context.Canceled) {
+			return ErrSessionClosed
+		}
+		return err
+	}
+	return nil
+}
+
+func validNavigateURL(raw string) error {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return fmt.Errorf("empty URL")
+	}
+	lower := strings.ToLower(u)
+	if lower == "about:blank" {
+		return nil
+	}
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return fmt.Errorf("unsupported URL scheme (only http, https, about:blank): %q", raw)
+	}
+	return nil
+}
+
+// Navigate opens an http/https URL (or about:blank) and waits for the load
+// event. Scope and network policy are enforced by the PwnTerm egress gateway
+// configured as ProxyURL.
+func (s *Session) Navigate(rawURL string) error {
+	if err := validNavigateURL(rawURL); err != nil {
+		return err
+	}
+	return s.do(chromedp.Navigate(strings.TrimSpace(rawURL)))
+}
+
+// Snapshot is a bounded observation of the current page.
+type Snapshot struct {
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Text    string `json:"text"`
+	AXText  string `json:"ax_text,omitempty"`
+	AXNodes int    `json:"ax_nodes,omitempty"`
+}
+
+// Snapshot returns the current URL/title, visible body text and a bounded
+// accessibility tree representation. Large pages are truncated; callers
+// should use targeted reads/evals for deep interaction.
+func (s *Session) Snapshot() (Snapshot, error) {
+	var loc, title, text string
+	var nodes []rawAXNode
+	err := s.do(
+		chromedp.Location(&loc),
+		chromedp.Title(&title),
+		chromedp.Evaluate(`(document.body && document.body.innerText) || ''`, &text),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			// Decode the AX payload ourselves instead of via the generated
+			// accessibility.Node type. Chrome adds new ignoredReasons enum values
+			// (e.g. "uninteresting") faster than cdproto's strict enum tables, which
+			// should not make a whole snapshot fail.
+			var raw json.RawMessage
+			if err := cdp.Execute(ctx, "Accessibility.getFullAXTree", nil, &raw); err != nil {
+				return err
+			}
+			var tree struct {
+				Nodes []rawAXNode `json:"nodes"`
+			}
+			if err := json.Unmarshal(raw, &tree); err != nil {
+				return err
+			}
+			nodes = tree.Nodes
+			return nil
+		}),
+	)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	ax, axCount := formatAXTree(nodes)
+	return Snapshot{
+		URL:     strings.TrimSpace(loc),
+		Title:   strings.TrimSpace(title),
+		Text:    truncate(strings.TrimSpace(text), maxSnapshotText),
+		AXText:  ax,
+		AXNodes: axCount,
+	}, nil
+}
+
+// Screenshot captures the current viewport as PNG bytes. fullPage captures the
+// whole scrollable document.
+func (s *Session) Screenshot(fullPage bool) ([]byte, error) {
+	var buf []byte
+	var err error
+	if fullPage {
+		err = s.do(chromedp.FullScreenshot(&buf, 90))
+	} else {
+		err = s.do(chromedp.CaptureScreenshot(&buf))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(buf) == 0 {
+		return nil, fmt.Errorf("chrome returned an empty screenshot")
+	}
+	return buf, nil
+}
+
+// ClickSelector scrolls to and clicks the first element matching selector.
+func (s *Session) ClickSelector(selector string) error {
+	if strings.TrimSpace(selector) == "" {
+		return fmt.Errorf("empty selector")
+	}
+	return s.do(chromedp.Click(selector, chromedp.ByQuery))
+}
+
+// TypeSelector focuses the first element matching selector and types text.
+func (s *Session) TypeSelector(selector, text string) error {
+	if strings.TrimSpace(selector) == "" {
+		return fmt.Errorf("empty selector")
+	}
+	return s.do(chromedp.SendKeys(selector, text, chromedp.ByQuery))
+}
+
+// Evaluate evaluates a JavaScript expression in the page and decodes its JSON
+// result into out. The caller must treat page values as untrusted.
+func (s *Session) Evaluate(expression string, out any) error {
+	return s.do(chromedp.Evaluate(expression, out))
+}
+
+// FindChromeExecutable discovers a local Chrome/Chromium/Edge executable.
+func FindChromeExecutable() string {
+	if explicit := strings.TrimSpace(os.Getenv("PWNTERM_CHROME_PATH")); explicit != "" {
+		return explicit
+	}
+	var candidates []string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		}
+	case "windows":
+		candidates = []string{
+			"chrome.exe",
+			`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+			`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+			`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+			`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+		}
+	default:
+		candidates = []string{
+			"google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+			"/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+			"/snap/bin/chromium", "chrome",
+		}
+	}
+	for _, candidate := range candidates {
+		if filepath.IsAbs(candidate) || strings.ContainsRune(candidate, filepath.Separator) {
+			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+				return candidate
+			}
+			continue
+		}
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
+func truncate(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	// Avoid splitting a UTF-8 rune at the cutoff.
+	cut := max
+	for cut > 0 && (s[cut]&0xc0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + "\n… (truncated)"
+}
+
+// rawAXNode is a tolerant subset of CDP Accessibility.AXNode. Value payloads
+// stay as raw JSON so unknown/new enum/property representations cannot break
+// snapshot decoding.
+type rawAXNode struct {
+	NodeID   string           `json:"nodeId"`
+	Ignored  bool             `json:"ignored"`
+	Role     *rawAXTypedValue `json:"role,omitempty"`
+	Name     *rawAXTypedValue `json:"name,omitempty"`
+	Value    *rawAXTypedValue `json:"value,omitempty"`
+	ParentID string           `json:"parentId,omitempty"`
+	ChildIDs []string         `json:"childIds,omitempty"`
+}
+
+type rawAXTypedValue struct {
+	Type  string          `json:"type"`
+	Value json.RawMessage `json:"value,omitempty"`
+}
+
+func axValue(v *rawAXTypedValue) string {
+	if v == nil || len(v.Value) == 0 {
+		return ""
+	}
+	var out string
+	if err := json.Unmarshal(v.Value, &out); err == nil {
+		return strings.TrimSpace(out)
+	}
+	return strings.TrimSpace(strings.Trim(string(v.Value), `"`))
+}
+
+func formatAXTree(nodes []rawAXNode) (string, int) {
+	if len(nodes) == 0 {
+		return "", 0
+	}
+	byID := make(map[string]*rawAXNode, len(nodes))
+	for i := range nodes {
+		byID[nodes[i].NodeID] = &nodes[i]
+	}
+	var roots []string
+	for i := range nodes {
+		n := &nodes[i]
+		if n.ParentID == "" || byID[n.ParentID] == nil {
+			roots = append(roots, n.NodeID)
+		}
+	}
+	if len(roots) == 0 {
+		roots = append(roots, nodes[0].NodeID)
+	}
+	var b strings.Builder
+	seen := make(map[string]bool, len(nodes))
+	count := 0
+	var walk func(id string, depth int)
+	walk = func(id string, depth int) {
+		if count >= maxAXNodes || b.Len() >= maxAXText {
+			return
+		}
+		n := byID[id]
+		if n == nil || seen[id] {
+			return
+		}
+		seen[id] = true
+		role := axValue(n.Role)
+		name := axValue(n.Name)
+		value := axValue(n.Value)
+		if !n.Ignored && (role != "" || name != "") {
+			line := strings.Repeat("  ", depth) + "- " + role
+			if name != "" {
+				line += " " + strconvQuote(name)
+			}
+			if value != "" && value != name {
+				line += " value=" + strconvQuote(value)
+			}
+			if b.Len()+len(line)+1 <= maxAXText {
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
+			count++
+		}
+		for _, child := range n.ChildIDs {
+			walk(child, depth+1)
+		}
+	}
+	for _, root := range roots {
+		walk(root, 0)
+	}
+	return strings.TrimRight(b.String(), "\n"), count
+}
+
+func strconvQuote(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `"` + s + `"`
+	}
+	return string(b)
+}
