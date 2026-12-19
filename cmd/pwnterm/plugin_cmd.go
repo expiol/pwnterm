@@ -29,7 +29,7 @@ import (
 //     install requires a live interactive operator [y/N] approval (--yes /
 //     AutoApprove / bypassPermissions cannot bypass; non-interactive, subagent
 //     and plan-mode runs are denied); the agent tool never accepts secret
-//     values and cannot install arbitrary bundles/test-only c2-mock; model
+//     values and cannot install arbitrary bundles or internal development adapters; model
 //     Bash calls to `pwnterm plugin ...` are still denied;
 //   - no marketplace lookup and no automatic upgrade (an installed id must be
 //     removed before another version can be installed).
@@ -64,7 +64,7 @@ Agent-assisted path (still operator-approved):
                                      plugin; the live operator sees a full approval card and must
                                      type y. --yes/AutoApprove/bypassPermissions cannot bypass it;
                                      non-interactive/print/daemon/subagent/plan runs are denied and
-                                     arbitrary bundles/dirs/URLs/test-only c2-mock are rejected.
+                                     arbitrary bundles, local dirs/URLs or internal development adapters are rejected.
   secrets are entered only by the operator: /plugin secret set <id> <VAR> (hidden prompt), never
   by the model and never in chat; a missing required secret does not block install.
 
