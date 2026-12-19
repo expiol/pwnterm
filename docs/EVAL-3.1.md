@@ -92,6 +92,9 @@ The DSH token/wall figures from v2.2 are not comparable to this manual run.
   local A/B tuning (compact recon resident set) is in [`EVAL-3.0.md`](EVAL-3.0.md).
 - The DSH manual arm was scored by the same `score_report()` against its isolated lab metrics and produced 100/100.
 
+A separate **real AWS multi-host run** (two EC2 browser drones + hub + lab, real Chrome, hub Web checks, TrafficStore
+and evidence, all resources cleaned up) is recorded in [`EVAL-3.1-AWS.md`](EVAL-3.1-AWS.md).
+
 ## Remaining gaps after 3.1.0
 
 - Remote hub/lease/annotations/timeline remain in coordinator-process memory; no restart-persistent registry or

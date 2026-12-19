@@ -1,0 +1,52 @@
+{
+  "sessions": [],
+  "frames": [
+    {
+      "session": "br_1797663996653_1",
+      "status": 200,
+      "bytes": 13830,
+      "content_type": "image/png",
+      "path": "/home/ubuntu/e2e/artifacts/remote-frame-br_1797663996653_1.png"
+    },
+    {
+      "session": "br_1797663997814_1",
+      "status": 200,
+      "bytes": 12555,
+      "content_type": "image/png",
+      "path": "/home/ubuntu/e2e/artifacts/remote-frame-br_1797663997814_1.png"
+    }
+  ],
+  "annotations": [
+    {
+      "session": "br_1797663996653_1",
+      "create_status": 201
+    },
+    {
+      "session": "br_1797663996653_1",
+      "get_status": 200,
+      "count": 1
+    }
+  ],
+  "events": [
+    {
+      "session": "br_1797663996653_1",
+      "status": 200,
+      "count": 5
+    },
+    {
+      "session": "br_1797663997814_1",
+      "status": 200,
+      "count": 3
+    }
+  ],
+  "control": [
+    {
+      "action": "take",
+      "status": 200
+    },
+    {
+      "action": "release",
+      "status": 200
+    }
+  ]
+}

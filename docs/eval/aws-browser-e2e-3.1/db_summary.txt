@@ -1,0 +1,8 @@
+tasks: 1
+traffic: 4
+evidence: 2
+artifacts: 2
+runs: 1
+traffic_by_host: [{'host': '44.211.184.248:8080', 'n': 4, 'max_status': 200, 'source': 'remote_browser', 'runtime_id': 'rt_98.84.49.4'}]
+traffic_recent: [{'id': 'trf_c2baa2528c44', 'task_id': 'tsk_a4bbfb7bad7d', 'method': 'GET', 'url': 'http://44.211.184.248:8080/favicon.ico', 'host': '44.211.184.248:8080', 'status_code': 200, 'source': 'remote_browser', 'runtime_id': 'rt_13.220.142.105', 'via_runtime_id': ''}, {'id': 'trf_6bb157d9721b', 'task_id': 'tsk_a4bbfb7bad7d', 'method': 'GET', 'url': 'http://44.211.184.248:8080/b', 'host': '44.211.184.248:8080', 'status_code': 200, 'source': 'remote_browser', 'runtime_id': 'rt_13.220.142.105', 'via_runtime_id': ''}, {'id': 'trf_6fabcef3d686', 'task_id': 'tsk_a4bbfb7bad7d', 'method': 'GET', 'url': 'http://44.211.184.248:8080/favicon.ico', 'host': '44.211.184.248:8080', 'status_code': 200, 'source': 'remote_browser', 'runtime_id': 'rt_98.84.49.4', 'via_runtime_id': ''}, {'id': 'trf_646ea2223702', 'task_id': 'tsk_a4bbfb7bad7d', 'method': 'GET', 'url': 'http://44.211.184.248:8080/', 'host': '44.211.184.248:8080', 'status_code': 200, 'source': 'remote_browser', 'runtime_id': 'rt_98.84.49.4', 'via_runtime_id': ''}]
+evidence: [{'id': 'evd_efb59f9e619f', 'task_id': 'tsk_a4bbfb7bad7d', 'kind': 'screenshot', 'sha256': '1777926e140fd47a35528c069a6fa24b203a8bb8db38998726a726a489dba683', 'artifact_id': 'art_0b4b793854cc'}, {'id': 'evd_b2d3c78d5859', 'task_id': 'tsk_a4bbfb7bad7d', 'kind': 'screenshot', 'sha256': '0fd0ae9bcb52285c0ba98f5b5f4bce24c9491260be5038ec3de730b5019bd600', 'artifact_id': 'art_3c3e8e0e9795'}]

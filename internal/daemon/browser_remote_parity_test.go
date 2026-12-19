@@ -362,17 +362,18 @@ func TestRemoteBrowserActionParityE2E(t *testing.T) {
 	var con map[string]any
 	for {
 		con = call(map[string]any{"action": "console", "session_id": sid})
-		if con["count"] != nil && fmt.Sprint(con["count"]) != "0" {
+		conRaw, _ := json.Marshal(con)
+		// Wait for the two entries emitted by #log. A browser "Failed to load
+		// resource ... favicon.ico" log entry can arrive first and is not a
+		// failure of this assertion; require both expected markers instead of
+		// breaking on the first count>0 (race under coverage).
+		if strings.Contains(string(conRaw), "parity-console") && strings.Contains(string(conRaw), "parity-warn") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("remote console never captured entries: %v", con)
+			t.Fatalf("remote console entries missing parity-console/parity-warn: %s", conRaw)
 		}
 		time.Sleep(50 * time.Millisecond)
-	}
-	conRaw, _ := json.Marshal(con)
-	if !strings.Contains(string(conRaw), "parity-console") || !strings.Contains(string(conRaw), "parity-warn") {
-		t.Fatalf("remote console entries = %s", conRaw)
 	}
 	conClear := call(map[string]any{"action": "console_clear", "session_id": sid})
 	if conClear["status"] != "cleared" || fmt.Sprint(conClear["cleared"]) == "0" {

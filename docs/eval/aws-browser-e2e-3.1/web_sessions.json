@@ -1,0 +1,27 @@
+{
+  "status": 200,
+  "body": {
+    "sessions": [
+      {
+        "id": "br_1797663996653_1",
+        "url": "http://44.211.184.248:8080/",
+        "title": "PWNTERM AWS E2E",
+        "remote": true,
+        "node": "aws-browser-a",
+        "task_id": "tsk_a4bbfb7bad7d",
+        "runtime_id": "rt_98.84.49.4",
+        "headed": false
+      },
+      {
+        "id": "br_1797663997814_1",
+        "url": "http://44.211.184.248:8080/b",
+        "title": "PWNTERM AWS E2E B",
+        "remote": true,
+        "node": "aws-browser-b",
+        "task_id": "tsk_a4bbfb7bad7d",
+        "runtime_id": "rt_13.220.142.105",
+        "headed": false
+      }
+    ]
+  }
+}

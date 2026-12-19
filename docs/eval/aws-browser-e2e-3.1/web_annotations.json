@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "annotations": [
+      {
+        "id": "ann_1797664021175_1",
+        "text": "AWS remote operator note",
+        "x": 0.4,
+        "y": 0.6,
+        "url": "http://44.211.184.248:8080/",
+        "title": "PWNTERM AWS E2E",
+        "author": "operator",
+        "created_at": "2026-12-19T07:07:01.175799366Z"
+      }
+    ],
+    "count": 1,
+    "limit": 200,
+    "session_id": "br_1797663996653_1"
+  }
+}
