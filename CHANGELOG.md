@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
-## [Unreleased]
+## [3.0.0] - 2026-12-18
 
 ### Added
 
@@ -36,6 +36,14 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 
 - **Eval scorer accepts route templates with concrete evidence** — `compare_agents.py` no longer rejects a valid BOLA finding just because its `path` is `/api/v1/invoices/{id}` while the item's title/claim/evidence/curl carries concrete invoice `1001`; it still requires the correct three-role status map. Offline regression test added; a local A/B against v2.2.0 now scores the durable-proof arm 100/100.
 - **Preflight relay audit covers relay-capable tools** — the denied `relay_audit` hook now resolves target from the tool action classification and covers any tool carrying `node`/`via` (tested for `http_request` and `Bash`), not only `http_request`.
+
+### Known follow-ups after 3.0.0
+
+- The Web Browser live view/takeover/annotations/timeline currently lists and controls **local** sessions only; remote Fleet browser sessions are agent-driven (headless by default, headed per open when the drone has a desktop) and return explicit unsupported errors for Web-only/local-only actions.
+- Remote browser traffic is not persisted into the coordinator TrafficStore; remote sessions are in-memory per tool instance and have no remote operator lease.
+- `browser_agent` is a browser-specialized Agent wrapper over the existing runner; the optional `browser-use` Python engine adapter is not shipped.
+- "Replay" is the 500-event action/annotation timeline with persisted screenshot-artifact thumbnails, not video/frame-by-frame recording.
+- The matched-harness multi-arm Kestrel benchmark has not been rerun on v3.0.0; local 2-trial tuning evidence is recorded in `docs/EVAL-3.0.md`.
 
 ## [2.2.0] - 2026-12
 
