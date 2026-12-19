@@ -74,6 +74,12 @@ func (d *Drone) execAction(ctx context.Context, cmd *command) (any, error) {
 		return d.listenerList(ctx, cmd.Payload)
 	case "listener_close":
 		return d.listenerClose(ctx, cmd.Payload)
+	case "browser_open":
+		return d.browserOpen(ctx, cmd.Payload)
+	case "browser_action":
+		return d.browserAction(ctx, cmd.Payload)
+	case "browser_close":
+		return d.browserClose(ctx, cmd.Payload)
 	default:
 		return nil, fmt.Errorf("unsupported drone command %q", cmd.Action)
 	}
@@ -614,6 +620,7 @@ func (d *Drone) sessionClose(ctx context.Context, payload json.RawMessage) (flee
 
 // closeAll terminates all local sessions and listeners on shutdown.
 func (d *Drone) closeAll() {
+	d.closeBrowserSessions()
 	d.sessMu.Lock()
 	for id, s := range d.sessions {
 		_ = s.stdin.Close()
