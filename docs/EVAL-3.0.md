@@ -60,6 +60,13 @@ regression test covers it; wrong-status reports are still rejected.
 
 - Remote sessions are headless only; no remote operator takeover/lease; remote traffic is not persisted to the
   coordinator TrafficStore; remote session registry is in-memory per tool instance.
-- Local browser: upload/download/dialog/console/HAR, named persistent profiles, browser_agent/browser-use adapter
-  and full remote persistence are tracked as remaining work. Annotation/timeline state is in-memory.
+- Local browser now includes upload/download (with artifact/evidence), JS dialog policy, console/HAR (redacted),
+  named persistent profiles, per-session headed override, annotations and a 500-event timeline. Annotation/timeline
+  state is in-memory and "replay" is the action timeline, not video.
+- Remote browser supports node/via, tabs/cookies/screenshots, task-scoped profiles and a per-open headed override;
+  it does not yet expose remote operator takeover in the Web UI, remote annotations/timeline/files/dialog/console/HAR,
+  coordinator TrafficStore capture, or restart-persistent remote session registry. The Web Browser workspace lists
+  local sessions only.
+- No browser-use Python engine adapter is shipped; `browser_agent` is a browser-first Agent wrapper over the
+  existing runner. The optional `browser-use` engine remains a follow-up.
 - The matched-harness multi-arm benchmark (Pi/Claude Code/Codex/DSH) has not been rerun after the v3.0.0 changes.
