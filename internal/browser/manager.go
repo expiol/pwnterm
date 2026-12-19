@@ -799,7 +799,7 @@ func (s *Session) TypeSelectorWithFallback(selector, text string) (fallback bool
 				return false, origErr
 			}
 		}
-		return false, fmt.Errorf("%w: %v", errNoVisibleEditable, ferr)
+		return false, fmt.Errorf("%w: %w", errNoVisibleEditable, ferr)
 	}
 	return true, s.TypeText(text)
 }
