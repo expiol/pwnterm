@@ -55,7 +55,9 @@ type QueryEngineConfig struct {
 	MaxTurns           int
 	// CostBudgetUSD returns the task's max_cost_usd budget (0/unset = unlimited).
 	// The callback reads the live task budget so engagement updates take effect.
-	CostBudgetUSD   func() float64
+	CostBudgetUSD func() float64
+	// CostBudgetCNY returns the task's max_cost_cny budget (0/unset = unlimited).
+	CostBudgetCNY   func() float64
 	AbortController *types.AbortController
 	APIClient       *api.Client // API client for Claude API calls
 	APIProvider     string
@@ -1497,22 +1499,36 @@ func (e *QueryEngine) costBudgetLimitUSD() float64 {
 	return e.config.CostBudgetUSD()
 }
 
+// costBudgetLimitCNY reads the live native-currency budget callback.
+func (e *QueryEngine) costBudgetLimitCNY() float64 {
+	if e.config.CostBudgetCNY == nil {
+		return 0
+	}
+	return e.config.CostBudgetCNY()
+}
+
 // costBudgetStop reports whether the next model call must be blocked because
-// the estimated USD cost has reached the task's max_cost_usd budget.
+// the estimated cost has reached max_cost_usd and/or max_cost_cny. Both budgets
+// are optional; the CNY check uses the native DeepSeek estimate (0 when the
+// session only used USD-priced models).
 func (e *QueryEngine) costBudgetStop() (bool, string) {
-	limit := e.costBudgetLimitUSD()
-	if limit <= 0 {
+	limitUSD := e.costBudgetLimitUSD()
+	limitCNY := e.costBudgetLimitCNY()
+	if limitUSD <= 0 && limitCNY <= 0 {
 		return false, ""
 	}
 	usd, cny, _, _, _, _ := e.costTotals()
-	if usd < limit {
-		return false, ""
+	if limitCNY > 0 && cny >= limitCNY {
+		return true, fmt.Sprintf("estimated cost ¥%.4f reached task budget max_cost_cny=¥%g; stopping before the next model call", cny, limitCNY)
 	}
-	msg := fmt.Sprintf("estimated cost $%.4f reached task budget max_cost_usd=$%g; stopping before the next model call", usd, limit)
-	if cny > 0 {
-		msg = fmt.Sprintf("estimated cost ¥%.4f (≈$%.4f) reached task budget max_cost_usd=$%g; stopping before the next model call", cny, usd, limit)
+	if limitUSD > 0 && usd >= limitUSD {
+		msg := fmt.Sprintf("estimated cost $%.4f reached task budget max_cost_usd=$%g; stopping before the next model call", usd, limitUSD)
+		if cny > 0 {
+			msg = fmt.Sprintf("estimated cost ¥%.4f (≈$%.4f) reached task budget max_cost_usd=$%g; stopping before the next model call", cny, usd, limitUSD)
+		}
+		return true, msg
 	}
-	return true, msg
+	return false, ""
 }
 
 // costTotals returns the estimated cost and its native currency/period.

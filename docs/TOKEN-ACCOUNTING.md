@@ -234,6 +234,9 @@ boundary uses the correct model/rate. The CLI/JSON result now contains:
   `mixed`, `flat`), `cost_price_source` and `cost_price_effective_at`.
 
 The TUI footer displays `¥` for CNY-only sessions and `$` for USD sessions.
+Task budgets can be set with `max_cost_cny` (native DeepSeek cap) and/or the
+compatibility `max_cost_usd`; the engine checks the accumulated CNY/USD totals
+before each model call and emits `cost_budget_reached` when either cap is hit.
 Chinese public holidays are not encoded in the price schedule: a weekday
 holiday is conservatively treated as peak. Unknown models still produce no
 fabricated cost. Static USD tables for non-DeepSeek providers remain

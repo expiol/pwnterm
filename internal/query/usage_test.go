@@ -162,6 +162,26 @@ func TestCostAccumulatorMixedProviderCurrency(t *testing.T) {
 	}
 }
 
+func TestCostBudgetCNYStopsBeforeNextModelCall(t *testing.T) {
+	limitCNY := 5.0
+	engine := NewQueryEngine(QueryEngineConfig{
+		SessionID:     "cost-budget-cny",
+		CostBudgetCNY: func() float64 { return limitCNY },
+	})
+	cst := time.FixedZone("CST", 8*60*60)
+	at := time.Date(2026, 12, 19, 10, 0, 0, 0, cst) // off-peak Saturday
+	// 1M uncached input (¥1) + 1M output (¥4) = ¥5 -> at the CNY cap.
+	engine.addCost("deepseek-flash", Usage{InputTokens: 1_000_000, PromptTokens: 1_000_000, OutputTokens: 1_000_000}, at)
+	stop, message := engine.costBudgetStop()
+	if !stop || !strings.Contains(message, "max_cost_cny") || !strings.Contains(message, "¥5.00") {
+		t.Fatalf("CNY budget stop = %v %q", stop, message)
+	}
+	limitCNY = 10
+	if stop, _ := engine.costBudgetStop(); stop {
+		t.Fatal("CNY budget stop = true after raising the cap")
+	}
+}
+
 func TestCostBudgetStopsBeforeNextModelCall(t *testing.T) {
 	limit := 0.0
 	engine := NewQueryEngine(QueryEngineConfig{

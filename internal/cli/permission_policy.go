@@ -380,6 +380,9 @@ func engagementPolicyDetail(req tools.EngagementConfigRequest) string {
 	if req.MaxCostUSD != nil {
 		parts = append(parts, fmt.Sprintf("max_cost_usd=%g", *req.MaxCostUSD))
 	}
+	if req.MaxCostCNY != nil {
+		parts = append(parts, fmt.Sprintf("max_cost_cny=%g", *req.MaxCostCNY))
+	}
 	if strings.TrimSpace(req.ReportFormat) != "" {
 		parts = append(parts, "report_format="+strings.TrimSpace(req.ReportFormat))
 	}
