@@ -148,13 +148,16 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		"browser_agent",
 		"list_findings", "list_assets", "list_identities", "list_hypotheses",
 		"traffic_search", "read_artifact_slice", "session_list", "session_attach_info",
-		"listener_list", "attack_paths":
+		"listener_list", "attack_paths",
+		// v3.5.1: plugin_search only reads the bundled/installed plugin catalog
+		// and local plugin state — no target traffic, no host mutation.
+		"plugin_search":
 		return ActionClassification{
 			Technique:  TechniqueNonTarget,
 			NoiseLevel: "none",
 		}
 
-	case "configure_engagement", "configure_runtime", "propose_roe", "manage_criteria", "TaskKill":
+	case "configure_engagement", "configure_runtime", "propose_roe", "manage_criteria", "TaskKill", "plugin_install":
 		return ActionClassification{
 			Technique:  TechniqueLocalAdmin,
 			NoiseLevel: "none",

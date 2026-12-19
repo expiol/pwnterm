@@ -131,6 +131,14 @@ type App struct {
 	sessionAllowed    map[string]bool
 	bypassRatifiedAt  time.Time
 
+	// v3.5.1 agent plugin_install: one-shot approval tickets issued ONLY after
+	// the live operator approves a validated request in pluginInstallPrecheck.
+	// The ticket is bound to the exact request fingerprint and consumed by
+	// App.InstallPlugin; nothing installs without a fresh live prompt.
+	pluginInstallMu        sync.Mutex
+	pluginInstallApprovals map[string]time.Time
+	pluginInstallExecMu    sync.Mutex
+
 	webMu            sync.Mutex
 	webServer        *daemon.Server
 	webCancel        context.CancelFunc
@@ -1035,6 +1043,7 @@ func (a *App) hostTools() tools.HostTools {
 		ConfirmRoE:        a.confirmRoEProposal,
 		ActiveTaskID:      a.activeTaskID,
 		C2:                a.c2BrokerOrNew(),
+		PluginAgent:       a,
 		MCPTools: func() []types.Tool {
 			if a.mcpManager == nil {
 				return nil
@@ -1334,6 +1343,9 @@ func (a *App) providerCredentialStatus(providerID string) (savedProfile string, 
 // Shutdown releases resources.
 func (a *App) Shutdown() {
 	a.releaseRunLease()
+	// Drop any pending plugin-install approval tickets: nothing can install
+	// after shutdown without a fresh live operator prompt.
+	a.dropPluginInstallApprovals()
 	a.disconnectRemoteHub()
 	a.stopWebCompanion()
 	if a.mcpManager != nil {

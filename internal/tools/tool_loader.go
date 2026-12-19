@@ -44,6 +44,13 @@ var defaultResidentTools = map[string]bool{
 	"AskUserQuestion":      true,
 	"configure_engagement": true,
 	"configure_runtime":    true,
+	// v3.5.1 agent plugin discovery: plugin_search is always visible so the
+	// model knows to search the plugin catalog when a capability is missing.
+	// plugin_install is NOT resident (it stays a ToolSearch-loadable deferred
+	// tool): it still requires the live interactive operator approval precheck
+	// on every call, and plugin_search tells the model to load it with
+	// ToolSearch when a matching plugin is worth proposing.
+	"plugin_search": true,
 }
 
 // ResidentToolNames returns a copy of the always-resident tool set used by the
@@ -67,6 +74,10 @@ var reconResidentTools = map[string]bool{
 	"Write":                true,
 	"WebFetch":             true,
 	"configure_engagement": true,
+	// v3.5.1 agent plugin discovery stays resident in recon too: capability
+	// gaps (C2/CVE/playbook/report) are discovered here. plugin_install is
+	// ToolSearch-loadable (deferred) to keep the recon schema footprint small.
+	"plugin_search": true,
 }
 
 // ResidentToolNamesForWorkflow selects the initial resident set for a workflow.

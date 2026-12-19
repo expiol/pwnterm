@@ -448,9 +448,12 @@ func TestReconWorkflowDiscoversAndLoadsPlaybook(t *testing.T) {
 	// Compact recon footprint: Skill stays deferred and the first prompt
 	// carries no playbook body. These are the existing compact-gate thresholds
 	// (<=15 tools, <30KB schema, <10200 system chars) plus the recon-specific
-	// ceiling measured for the compact resident set.
+	// ceiling measured for the compact resident set. v3.5.1 adds the resident
+	// plugin_search tool (capability discovery); its schema raises the
+	// measured recon ceiling from 16000 to under 18500 bytes while staying well
+	// below the 30KB gate. plugin_install is ToolSearch-loadable (deferred).
 	if len(toolNames[0]) > 7 {
-		t.Fatalf("recon initial tool count = %d (%v), want compact (<=7)", len(toolNames[0]), toolNames[0])
+		t.Fatalf("recon initial tool count = %d (%v), want compact (<=7, incl. resident plugin_search)", len(toolNames[0]), toolNames[0])
 	}
 	if containsToolName(toolNames[0], "Skill") {
 		t.Fatalf("Skill should stay deferred in recon: %v", toolNames[0])
@@ -461,8 +464,8 @@ func TestReconWorkflowDiscoversAndLoadsPlaybook(t *testing.T) {
 	if schemaBytes[0] >= 30000 {
 		t.Fatalf("recon initial tool schema bytes = %d, want <30000", schemaBytes[0])
 	}
-	if schemaBytes[0] > 16000 {
-		t.Fatalf("recon initial tool schema bytes = %d, want <=16000 (compact recon ceiling)", schemaBytes[0])
+	if schemaBytes[0] > 18500 {
+		t.Fatalf("recon initial tool schema bytes = %d, want <=18500 (compact recon ceiling incl. resident plugin_search)", schemaBytes[0])
 	}
 	if len(systems[0]) >= 10200 {
 		t.Fatalf("recon initial system chars = %d, want <10200", len(systems[0]))

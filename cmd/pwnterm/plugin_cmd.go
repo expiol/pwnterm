@@ -24,8 +24,13 @@ import (
 //     require a verified detached manifest signature (official key or --pubkey);
 //   - executable plugins are installed disabled and must be enabled + task
 //     allowlisted separately;
-//   - the model has no plugin install/enable/grant tool (tool_catalog is
-//     read-only), and model Bash calls to `pwnterm plugin ...` are denied;
+//   - the model may read-only search the catalog (plugin_search) and PROPOSE
+//     installing a bundled first-party plugin (plugin_install), but every
+//     install requires a live interactive operator [y/N] approval (--yes /
+//     AutoApprove / bypassPermissions cannot bypass; non-interactive, subagent
+//     and plan-mode runs are denied); the agent tool never accepts secret
+//     values and cannot install arbitrary bundles/test-only c2-mock; model
+//     Bash calls to `pwnterm plugin ...` are still denied;
 //   - no marketplace lookup and no automatic upgrade (an installed id must be
 //     removed before another version can be installed).
 var (
@@ -52,6 +57,17 @@ Quick start (operator-only, 3 steps):
 
 Core PwnTerm tools work without plugins; plugins are optional operator-configured integrations.
 
+Agent-assisted path (still operator-approved):
+  plugin_search (read-only)          the agent can look up a bundled plugin for a capability
+                                     (C2/CVE/playbook/report) and report its requirements/state
+  plugin_install                     the agent may PROPOSE installing one bundled first-party
+                                     plugin; the live operator sees a full approval card and must
+                                     type y. --yes/AutoApprove/bypassPermissions cannot bypass it;
+                                     non-interactive/print/daemon/subagent/plan runs are denied and
+                                     arbitrary bundles/dirs/URLs/test-only c2-mock are rejected.
+  secrets are entered only by the operator: /plugin secret set <id> <VAR> (hidden prompt), never
+  by the model and never in chat; a missing required secret does not block install.
+
 Other paths:
   pwnterm plugin secret set|clear|list <id> ...      operator plugin-env secret store (0600; values never echoed)
   pwnterm plugin use <id> --task <task-ref>          verify + enable + task allow (installed id)
@@ -63,8 +79,12 @@ Other paths:
 Install immutable, hash-pinned plugin packages (playbook/report content packs and
 signed read-only MCP/C2 adapters), verify them, toggle enablement, and grant them
 to engagement tasks. Installation, enablement and task grants are operator-only:
-the model cannot install, enable or allowlist plugins, and --yes cannot widen a
-task's allowedPlugins. There is no marketplace and no auto-upgrade.
+the model can only read-only search the catalog and propose a bundled
+plugin_install, which requires a live interactive operator approval (--yes /
+AutoApprove / bypassPermissions cannot bypass it) and never accepts secrets;
+it cannot enable/remove plugins, widen allowedPlugins or install arbitrary
+bundles on its own, and --yes cannot widen a task's allowedPlugins. There is no
+marketplace and no auto-upgrade.
 
 Four-layer gate: installed -> globally enabled -> task allowedPlugins AND plugin
 allowedTasks -> per-call policy. Content packs (playbook/report) may be unsigned

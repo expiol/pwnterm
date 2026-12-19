@@ -60,6 +60,9 @@ type catalogMeta struct {
 	NextPrompt   string
 	Command      string
 	TUICommand   string
+	// Keywords are extra agent-search terms (including Chinese aliases) for
+	// plugin_search. They are not shown in the operator catalog.
+	Keywords []string
 }
 
 // catalogMetaByID carries the human requirements/commands/next-step hints that
@@ -76,6 +79,7 @@ var catalogMetaByID = map[string]catalogMeta{
 		NextPrompt: "ask the agent to run `c2_list_sessions` (c2_task_execute / c2_task_stop still require live per-call operator approval)",
 		Command:    "pwnterm plugin setup c2-caldera --url <https-url> --task <task-ref>",
 		TUICommand: "/plugin setup c2-caldera --url <https-url> --task <task-ref>",
+		Keywords:   []string{"c2", "caldera", "command and control", "adversary emulation", "red team", "c2 server", "命令与控制"},
 	},
 	"c2-sliver": {
 		Action: CatalogActionSetup,
@@ -87,6 +91,7 @@ var catalogMetaByID = map[string]catalogMeta{
 		NextPrompt: "ask the agent to run `c2_list_sessions` (c2_task_execute / c2_task_stop still require live per-call operator approval)",
 		Command:    "pwnterm plugin setup c2-sliver --config <sliver-operator.cfg> --bridge-url <https-url> --task <task-ref>",
 		TUICommand: "/plugin setup c2-sliver --config <sliver-operator.cfg> --bridge-url <https-url> --task <task-ref>",
+		Keywords:   []string{"c2", "sliver", "implant", "beacon", "command and control", "bridge", "命令与控制"},
 	},
 	"mcp-cve-kb": {
 		Action: CatalogActionAdd,
@@ -97,6 +102,7 @@ var catalogMetaByID = map[string]catalogMeta{
 		NextPrompt: "ask the agent to call `mcp__mcp-cve-kb__lookup-cve` with {\"cve\":\"CVE-2021-44228\"} (or `mcp__mcp-cve-kb__search-cves` with {\"query\":\"log4j\"})",
 		Command:    "pwnterm plugin add mcp-cve-kb --task <task-ref>",
 		TUICommand: "/plugin add mcp-cve-kb --task <task-ref>",
+		Keywords:   []string{"cve", "mcp", "vulnerability", "nvd", "cve lookup", "漏洞"},
 	},
 	"playbook-authz-review": {
 		Action: CatalogActionAdd,
@@ -106,6 +112,7 @@ var catalogMetaByID = map[string]catalogMeta{
 		NextPrompt: "ask the agent to load the skill `plugin:playbook-authz-review`",
 		Command:    "pwnterm plugin add playbook-authz-review --task <task-ref>",
 		TUICommand: "/plugin add playbook-authz-review --task <task-ref>",
+		Keywords:   []string{"playbook", "authz", "authorization", "授权", "idor", "bola", "access control", "privilege boundary"},
 	},
 	"report-executive-brief": {
 		Action: CatalogActionAdd,
@@ -115,6 +122,7 @@ var catalogMetaByID = map[string]catalogMeta{
 		NextPrompt: "operator action: run `pwnterm plugin render report-executive-brief --task <task-ref>` — report packs are rendered by the operator CLI, not by the agent",
 		Command:    "pwnterm plugin add report-executive-brief --task <task-ref>",
 		TUICommand: "/plugin add report-executive-brief --task <task-ref>",
+		Keywords:   []string{"report", "executive", "brief", "template", "报告"},
 	},
 	"c2-mock": {
 		Action: CatalogActionTestOnly,

@@ -114,6 +114,10 @@ var AsyncAgentAllowedTools = map[string]bool{
 	"http_request":         true,
 	// Unified tool catalog for AI-assisted adapter selection.
 	"tool_catalog": true,
+	// v3.5.1: subagents may search the plugin catalog (read-only) and report a
+	// capability gap; plugin_install is intentionally NOT in this allowlist —
+	// every install is a main-session, live-operator-approved decision.
+	"plugin_search": true,
 	// v4 Security Workbench & Persistent Session tools.
 	"upsert_identity":       true,
 	"list_identities":       true,
