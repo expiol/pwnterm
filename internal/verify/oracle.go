@@ -22,10 +22,6 @@ import (
 // transport errors are reported in ProbeResult.Error and become a failed
 // assertion (verdict insufficient).
 func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt, error) {
-	norm, err := in.Normalize()
-	if err != nil {
-		return Receipt{}, err
-	}
 	if prober == nil {
 		return Receipt{}, fmt.Errorf("oracle prober is unavailable")
 	}
@@ -34,6 +30,10 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 		if opt != nil {
 			opt(cfg)
 		}
+	}
+	norm, err := normalizeInput(in, cfg.allowWriteMethods)
+	if err != nil {
+		return Receipt{}, err
 	}
 	nonce := strings.TrimSpace(cfg.nonce)
 	if nonce == "" {
@@ -114,7 +114,7 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 	if negativeControl != nil {
 		receipt.NegativeControl = negativeControl
 	}
-	receipt.Digest = receiptDigest(receipt)
+	receipt.Digest = ReceiptDigest(receipt)
 	return receipt, nil
 }
 
@@ -247,7 +247,11 @@ func makeRequestRecord(spec ProbeSpec, res ProbeResult) RequestRecord {
 	return rec
 }
 
-func receiptDigest(r Receipt) string {
+// ReceiptDigest computes the deterministic SHA-256 digest of an oracle receipt
+// with the Digest field omitted (canonical JSON: struct field order, sorted map
+// keys, exact numbers). It is the single source of the receipt digest used by
+// run_oracle, trusted verification validation and proof capsules.
+func ReceiptDigest(r Receipt) string {
 	r.Digest = ""
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -256,6 +260,10 @@ func receiptDigest(r Receipt) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
+
+// receiptDigest is kept for internal callers/tests; ReceiptDigest is the
+// exported contract.
+func receiptDigest(r Receipt) string { return ReceiptDigest(r) }
 
 func probeDetail(o *probeOutcome) string {
 	if o == nil {

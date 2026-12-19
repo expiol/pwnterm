@@ -205,8 +205,9 @@ type Prober interface {
 type Option func(*runConfig)
 
 type runConfig struct {
-	nonce       string
-	validateURL func(rawURL string) error
+	nonce             string
+	validateURL       func(rawURL string) error
+	allowWriteMethods bool
 }
 
 // WithNonce pins the negative-control nonce (16 lowercase hex chars). It is
@@ -223,10 +224,25 @@ func WithURLValidator(validate func(rawURL string) error) Option {
 	return func(c *runConfig) { c.validateURL = validate }
 }
 
+// WithAllowWriteMethods lets a replay execute a capsule whose recorded requests
+// use POST/PUT/PATCH/DELETE. It exists for proof replay only: the operator must
+// have passed --confirm-writes (which also forces runs=1). run_oracle never
+// sets it, so no built-in oracle receipt can establish a write.
+func WithAllowWriteMethods() Option {
+	return func(c *runConfig) { c.allowWriteMethods = true }
+}
+
 var (
 	nonceRE        = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	sensitiveKeyRE = regexp.MustCompile(`(?i)(password|passwd|hash|secret|token|email|ssn|bank|card|phone|address)`)
 	allowedMethods = map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodOptions: true}
+	// writeMethods are accepted only by proof replay, and only with an
+	// explicit operator confirmation (--confirm-writes, runs forced to 1).
+	// The run_oracle tool never enables them: every built-in oracle v1 is
+	// read-only, so no trusted oracle receipt can ever establish a write.
+	writeMethods = map[string]bool{
+		http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true,
+	}
 )
 
 const (
@@ -297,8 +313,21 @@ func validateDotPath(path, field string) error {
 // Normalize validates the oracle input and returns a normalized copy with
 // defaults applied (method GET, timeout 20s, owner_value/attacker_subject
 // defaulting to their role names, anonymous aliased to unauth). It performs no
-// network I/O.
+// network I/O. Only read methods are accepted; use NormalizeForReplay when
+// replaying a capsule that explicitly contains write methods.
 func (in Input) Normalize() (Input, error) {
+	return normalizeInput(in, false)
+}
+
+// NormalizeForReplay validates an oracle input that will be replayed from a
+// proof capsule. In addition to GET/HEAD/OPTIONS it accepts the write methods
+// POST/PUT/PATCH/DELETE; callers MUST have obtained explicit operator
+// confirmation (--confirm-writes) and MUST force a single run before calling.
+func (in Input) NormalizeForReplay() (Input, error) {
+	return normalizeInput(in, true)
+}
+
+func normalizeInput(in Input, allowWrites bool) (Input, error) {
 	out := in
 	out.TaskID = strings.TrimSpace(out.TaskID)
 	out.FindingID = strings.TrimSpace(out.FindingID)
@@ -323,7 +352,7 @@ func (in Input) Normalize() (Input, error) {
 	if out.Method == "" {
 		out.Method = http.MethodGet
 	}
-	if !allowedMethods[out.Method] {
+	if !allowedMethods[out.Method] && !(allowWrites && writeMethods[out.Method]) {
 		return out, fmt.Errorf("method %q is not allowed for oracle v1 (only GET, HEAD, OPTIONS)", in.Method)
 	}
 	if out.TimeoutSeconds < 0 || out.TimeoutSeconds > maxTimeoutSeconds {

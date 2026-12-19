@@ -76,8 +76,15 @@ type / for the command palette, or pass -p for non-interactive one-shot runs.`,
 	Version: version,
 	Args:    cobra.ArbitraryArgs,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
-		if cmd != nil && (cmd.Name() == "update" || cmd.Name() == "upgrade" || cmd.Name() == "drone") {
-			return
+		if cmd != nil {
+			if cmd.Name() == "update" || cmd.Name() == "upgrade" || cmd.Name() == "drone" {
+				return
+			}
+			// Proof capsule commands are offline, deterministic verification
+			// tools: never stall or emit notices for an update check.
+			if cmd.Name() == "proof" || (cmd.Parent() != nil && cmd.Parent().Name() == "proof") {
+				return
+			}
 		}
 		notifyUpdate()
 	},
@@ -130,6 +137,7 @@ func init() {
 	initMCPCmd()
 	initDaemonCmds()
 	initV2Cmds()
+	initProofCmds()
 	rootCmd.AddCommand(newDroneCommand())
 	rootCmd.AddCommand(newNodeCommand())
 }
