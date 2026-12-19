@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "c2-sliver",
+  "version": "1.0.0",
+  "name": "Sliver Config + HTTP/JSON Bridge Reference Adapter",
+  "description": "First-party builtin pwnterm-c2/1 adapter for Sliver. Parses a real Sliver operator .cfg (JSON) from SLIVER_CONFIG (lhost/lport/PEM certificate+key validated in memory; the token, private key and certificates are never logged, framed or persisted) and talks to a documented operator-run HTTP/JSON bridge at SLIVER_BRIDGE_URL (or http://<the single permissions.network entry>, optional bearer SLIVER_BRIDGE_TOKEN). Sliver's native mTLS gRPC operator protocol / sliverpb is NOT bundled in v3.3. Bridge contract: GET /v1/sessions, /v1/listeners, /v1/operations; POST /v1/sessions/{id}/execute; GET /v1/tasks/{id}; POST /v1/tasks/{id}/stop. Executable kind: sign before install.",
+  "license": "Apache-2.0",
+  "source": "pwnterm first-party builtin",
+  "homepage": "https://pwnterm.sh",
+  "kind": "c2-adapter",
+  "riskLevel": "high",
+  "compat": {
+    "pwnterm": ">=3.3.0 <4"
+  },
+  "capabilities": [
+    "c2"
+  ],
+  "entrypoint": {
+    "type": "builtin"
+  },
+  "permissions": {
+    "spawn": true,
+    "network": [
+      "127.0.0.1:8080"
+    ],
+    "secrets": [
+      "env:SLIVER_CONFIG",
+      "env:SLIVER_BRIDGE_URL",
+      "env:SLIVER_BRIDGE_TOKEN"
+    ]
+  },
+  "c2": {
+    "provider": "sliver",
+    "operations": [
+      "list_sessions",
+      "list_listeners",
+      "list_operations",
+      "task_execute",
+      "task_output",
+      "task_stop"
+    ]
+  },
+  "files": {}
+}

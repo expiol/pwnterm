@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,13 +19,14 @@ func TestV18MigrationPluginTaskFieldsAndC2Actions(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Latest migration is v18 and the new columns exist.
+	// Latest migration is v19 (v18 plugin fields + c2_actions, v19 the C2
+	// broker (task_id, action_id) idempotency index) and the new columns exist.
 	var maxVersion int
 	if err := store.ReadDB().QueryRowContext(ctx, `SELECT MAX(version) FROM platform_migrations`).Scan(&maxVersion); err != nil {
 		t.Fatalf("read max migration: %v", err)
 	}
-	if maxVersion != 18 {
-		t.Fatalf("max migration version = %d, want 18", maxVersion)
+	if maxVersion != 19 {
+		t.Fatalf("max migration version = %d, want 19", maxVersion)
 	}
 	for _, col := range []string{"allowed_plugins_json", "report_plugin_id"} {
 		var count int
@@ -145,6 +147,45 @@ func TestV18MigrationPluginTaskFieldsAndC2Actions(t *testing.T) {
 	}
 	if _, err := store.GetC2Action(ctx, "c2a_missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetC2Action missing err = %v, want ErrNotFound", err)
+	}
+
+	// v19: (task_id, action_id) is unique for non-empty action ids, so a
+	// replay of the same broker-injected idempotency key can never insert a
+	// second c2_actions row (the broker also refuses to re-execute it).
+	dup := C2Action{TaskID: task.ID, PluginID: "c2-mock", Operation: "task_execute", ActionID: "act_duplicate"}
+	if _, err := store.CreateC2Action(ctx, dup); err != nil {
+		t.Fatalf("CreateC2Action unique first: %v", err)
+	}
+	if _, err := store.CreateC2Action(ctx, dup); err == nil {
+		t.Fatal("duplicate (task_id, action_id) accepted; v19 partial unique index missing")
+	}
+	// Empty action ids (legacy / list-style rows) are exempt from the index.
+	for i := 0; i < 2; i++ {
+		if _, err := store.CreateC2Action(ctx, C2Action{TaskID: task.ID, PluginID: "c2-mock", Operation: "list_sessions"}); err != nil {
+			t.Fatalf("empty action_id row %d rejected: %v", i, err)
+		}
+	}
+	// The same action_id under a different task is a distinct action.
+	otherTask, err := store.CreateTask(ctx, CreateTaskInput{Goal: "other c2 task", Scope: []string{"example.test"}})
+	if err != nil {
+		t.Fatalf("CreateTask other: %v", err)
+	}
+	if _, err := store.CreateC2Action(ctx, C2Action{TaskID: otherTask.ID, PluginID: "c2-mock", Operation: "task_execute", ActionID: "act_duplicate"}); err != nil {
+		t.Fatalf("same action_id under another task rejected: %v", err)
+	}
+	// A duplicate action_id is rejected atomically even when an update races:
+	// re-pointing another row's action_id onto the same (task_id, action_id)
+	// must also fail on the unique index.
+	if _, err := store.UpdateC2Action(ctx, second.ID, C2ActionUpdate{ActionID: strPtr("act_duplicate")}); err == nil {
+		t.Fatal("UpdateC2Action allowed a duplicate (task_id, action_id)")
+	}
+	// The partial unique index is present and only covers non-empty action ids.
+	var indexSQL string
+	if err := store.ReadDB().QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_c2_actions_task_action_unique'`).Scan(&indexSQL); err != nil {
+		t.Fatalf("v19 partial unique index missing: %v", err)
+	}
+	if !strings.Contains(strings.ToUpper(indexSQL), "UNIQUE") || !strings.Contains(indexSQL, "action_id <> ''") {
+		t.Fatalf("v19 index SQL = %q", indexSQL)
 	}
 }
 

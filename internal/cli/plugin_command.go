@@ -255,28 +255,13 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 		}
 	}
 
-	if strings.HasPrefix(toolName, "c2_") && a.pluginStore != nil {
-		task, terr := a.currentTaskForPluginGate()
-		if terr != nil {
-			return deny(terr.Error()), nil
-		}
-		if task == nil {
-			return deny("C2 tools require a bound task that authorizes a c2-adapter plugin"), nil
-		}
-		entries, lerr := a.pluginStore.AuthorizedPluginsForTask(*task)
-		if lerr != nil {
-			return deny(lerr.Error()), nil
-		}
-		hasC2 := false
-		for _, e := range entries {
-			if e.Kind == plugin.KindC2Adapter {
-				hasC2 = true
-				break
-			}
-		}
-		if !hasC2 {
-			return deny("C2 tools require an installed, enabled c2-adapter plugin explicitly allowed for the active task"), nil
-		}
+	// v3.3 C2 broker gate (internal/cli/c2_broker.go): validate the SPECIFIC
+	// target plugin and its declared c2.operations entry, then for
+	// c2_task_execute / c2_task_stop require live interactive-only per-call
+	// operator approval (--yes/AutoApprove/bypassPermissions cannot bypass;
+	// non-interactive runs are denied) and issue a one-shot approval ticket.
+	if strings.HasPrefix(toolName, "c2_") {
+		return a.c2ToolPrecheck(ctx, toolName, input)
 	}
 	return nil, nil
 }

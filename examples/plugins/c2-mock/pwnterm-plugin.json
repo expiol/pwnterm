@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "c2-mock",
+  "version": "1.0.0",
+  "name": "C2 Mock Reference Adapter",
+  "description": "First-party builtin pwnterm-c2/1 reference adapter for E2E drills and tests. Deterministic, stateless, in-memory; opens no network and ships no C2 code. Commands prefixed mock:crash / mock:slow[:ms] / mock:reject exercise the unknown_crash, timeout and explicit-rejection paths. Executable kind: must be signed with an operator-trusted key before install; the builtin entrypoint runs only pwnterm's own __plugin-adapter subcommand.",
+  "license": "Apache-2.0",
+  "source": "pwnterm first-party builtin",
+  "homepage": "https://pwnterm.sh",
+  "kind": "c2-adapter",
+  "riskLevel": "medium",
+  "compat": {
+    "pwnterm": ">=3.3.0 <4"
+  },
+  "capabilities": [
+    "c2"
+  ],
+  "entrypoint": {
+    "type": "builtin"
+  },
+  "permissions": {
+    "spawn": true
+  },
+  "c2": {
+    "provider": "mock",
+    "operations": [
+      "list_sessions",
+      "list_listeners",
+      "list_operations",
+      "task_execute",
+      "task_output",
+      "task_stop"
+    ]
+  },
+  "files": {}
+}

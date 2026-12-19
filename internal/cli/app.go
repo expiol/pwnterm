@@ -28,6 +28,7 @@ import (
 	"github.com/expiol/pwnterm/internal/orchestrator"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/plugin/c2broker"
 	"github.com/expiol/pwnterm/internal/prompt"
 	providerpkg "github.com/expiol/pwnterm/internal/provider"
 	"github.com/expiol/pwnterm/internal/query"
@@ -112,6 +113,9 @@ type App struct {
 	agentRuns      *agentruns.Registry
 	goalManager    *state.GoalManager
 	hookRegistry   *hooks.Registry
+	// v3.3 C2 broker: fixed c2_* tools, adapter launch and c2_actions state
+	// machine. Created lazily in c2BrokerOrNew (see internal/cli/c2_broker.go).
+	c2Broker *c2broker.Broker
 
 	permissionManager *utils.PermissionManager
 	planMode          bool
@@ -1001,6 +1005,7 @@ func (a *App) hostTools() tools.HostTools {
 		Browser:           a.browserManager(),
 		ConfirmRoE:        a.confirmRoEProposal,
 		ActiveTaskID:      a.activeTaskID,
+		C2:                a.c2BrokerOrNew(),
 		MCPTools: func() []types.Tool {
 			if a.mcpManager == nil {
 				return nil

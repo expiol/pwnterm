@@ -3,12 +3,14 @@ package tools
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 
 	browserpkg "github.com/expiol/pwnterm/internal/browser"
 	"github.com/expiol/pwnterm/internal/catalog"
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin/c2broker"
 	"github.com/expiol/pwnterm/internal/runtime"
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/types"
@@ -64,6 +66,10 @@ type HostTools struct {
 	// Main-session registration may continue to add these directly to its
 	// registry; sub-agents in particular rely on this provider.
 	MCPTools func() []types.Tool
+	// C2 is the fixed pwnterm-c2/1 broker. When non-nil the six c2_* tools are
+	// registered; the task/plugin gate (including per-call interactive approval
+	// for execute/stop) lives in the broker and the CLI permission precheck.
+	C2 *c2broker.Broker
 }
 
 // RegisterHostTools registers the host-injected tools on top of the canonical
@@ -139,6 +145,33 @@ func RegisterHostTools(r *Registry, host HostTools) {
 			r.Register(worldTool)
 		}
 	}
+	if host.C2 != nil {
+		for _, c2Tool := range NewC2Tools(host.C2) {
+			r.Register(c2Tool)
+		}
+	}
+}
+
+// c2ToolVisibility reports whether the fixed c2_* broker tools should be
+// exposed to the model. The CLI installs a predicate over fresh task/plugin
+// state (authorized c2-adapter present). nil/false means hidden: fail closed.
+var c2ToolVisibility atomic.Value // func() bool
+
+// SetC2ToolVisibility installs the C2 tool visibility predicate. Passing nil
+// hides every c2_* tool.
+func SetC2ToolVisibility(fn func() bool) {
+	if fn == nil {
+		c2ToolVisibility.Store(func() bool { return false })
+		return
+	}
+	c2ToolVisibility.Store(fn)
+}
+
+func c2ToolsVisible() bool {
+	if fn, ok := c2ToolVisibility.Load().(func() bool); ok && fn != nil {
+		return fn()
+	}
+	return false
 }
 
 // resolveActiveTaskID builds the task resolver shared by the 2.0 session and
@@ -231,8 +264,20 @@ func FilterToolsForSession(all []types.Tool, workflow string, hasTask bool) []ty
 	case wf == "analysis":
 		allow = analysisWorkflowTools
 	default:
-		// "attack" and "recon" with an active task mount the full workbench.
-		return all
+		// "attack" and "recon" with an active task mount the full workbench,
+		// except the fixed c2_* broker tools unless the active task authorizes
+		// at least one enabled c2-adapter plugin (fresh-state predicate).
+		if c2ToolsVisible() {
+			return all
+		}
+		out := make([]types.Tool, 0, len(all))
+		for _, t := range all {
+			if strings.HasPrefix(t.Name(), "c2_") {
+				continue
+			}
+			out = append(out, t)
+		}
+		return out
 	}
 	out := make([]types.Tool, 0, len(allow)+4)
 	for _, t := range all {

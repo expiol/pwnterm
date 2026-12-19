@@ -1,0 +1,195 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/plugin/c2broker"
+	"github.com/expiol/pwnterm/internal/tools"
+	"github.com/expiol/pwnterm/internal/types"
+)
+
+// c2BrokerOrNew lazily builds the fixed pwnterm-c2/1 broker for this App and
+// installs the C2 tool visibility predicate. It is called from hostTools() so
+// the broker exists before RegisterHostTools registers the six c2_* tools.
+//
+// This is the ONLY place the C2 broker is constructed: it binds the broker to
+// the operator plugin registry (four-layer task auth), the engagement
+// workspace (c2_actions + Activity/RunEvent/artifacts/evidence) and the
+// current session/run.
+func (a *App) c2BrokerOrNew() *c2broker.Broker {
+	if a == nil {
+		return nil
+	}
+	if a.c2Broker != nil {
+		return a.c2Broker
+	}
+	if a.pluginStore == nil || a.platform == nil {
+		return nil
+	}
+	b := c2broker.New(c2broker.Options{
+		Plugins:   a.pluginStore,
+		Store:     a.platform.Store(),
+		Service:   a.platform,
+		SessionID: a.sessionID,
+		Version:   a.version,
+		RunID:     a.c2AuditRunID,
+	})
+	a.c2Broker = b
+	// The fixed c2_* tools are only exposed to the model while the active task
+	// authorizes at least one enabled c2-adapter plugin; calls are still
+	// re-validated against the specific plugin+operation at call time.
+	tools.SetC2ToolVisibility(a.c2ToolsAuthorized)
+	return b
+}
+
+// c2AuditRunID resolves the run used for the c2_action RunEvent audit trail,
+// creating the session's active run when the model has not started one yet.
+func (a *App) c2AuditRunID(ctx context.Context) string {
+	if a == nil {
+		return ""
+	}
+	if id := a.currentRunID(); id != "" {
+		return id
+	}
+	if a.platform == nil || a.activeTaskID() == "" {
+		return ""
+	}
+	id, err := a.ensureActiveRun(ctx)
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
+// c2ToolsAuthorized reports whether the active task currently authorizes at
+// least one enabled c2-adapter plugin. Used only for tool VISIBILITY; each
+// call is re-validated against the specific plugin + declared operation.
+func (a *App) c2ToolsAuthorized() bool {
+	if a == nil || a.pluginStore == nil {
+		return false
+	}
+	task, err := a.currentTaskForPluginGate()
+	if err != nil || task == nil {
+		return false
+	}
+	entries, err := a.pluginStore.AuthorizedPluginsForTask(*task)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Kind == plugin.KindC2Adapter {
+			return true
+		}
+	}
+	return false
+}
+
+// c2ToolPrecheck is the v3.3 C2 broker gate inside canUseTool. It runs before
+// any allow / --yes / bypassPermissions fast path:
+//
+//   - c2_* requires a bound task that authorizes an installed, enabled
+//     c2-adapter plugin (fresh state);
+//   - the SPECIFIC target plugin_id (explicit, or the single authorized
+//     c2-adapter that declares the operation) and its manifest c2.operations
+//     entry must cover the requested operation;
+//   - c2_task_execute / c2_task_stop additionally require live interactive
+//     operator confirmation via confirmInteractiveOnly, showing plugin
+//     id/version, session host, command kind and the canonical command SHA-256
+//     (--yes / AutoApprove / bypassPermissions cannot bypass it; non-interactive
+//     runs are denied). A one-shot approval ticket is issued only after the
+//     operator approves and consumed by the broker tool call; a replay of an
+//     existing action_id needs no new approval and never re-executes.
+//
+// Read-only list tools and c2_task_output need task authorization only.
+func (a *App) c2ToolPrecheck(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	deny := func(msg string) *types.PermissionDecision {
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorDeny, Message: msg}
+	}
+	if a == nil {
+		return deny("C2 broker is unavailable"), nil
+	}
+	broker := a.c2Broker
+	if broker == nil {
+		broker = a.c2BrokerOrNew()
+	}
+	if broker == nil || a.pluginStore == nil {
+		return deny("C2 broker is unavailable: the plugin registry or engagement workspace is not initialized"), nil
+	}
+
+	// Layer 1-2: a bound task that authorizes at least one c2-adapter plugin.
+	task, terr := a.currentTaskForPluginGate()
+	if terr != nil {
+		return deny(terr.Error()), nil
+	}
+	if task == nil {
+		return deny("C2 tools require a bound task that authorizes a c2-adapter plugin"), nil
+	}
+	entries, lerr := a.pluginStore.AuthorizedPluginsForTask(*task)
+	if lerr != nil {
+		return deny(lerr.Error()), nil
+	}
+	hasC2 := false
+	for _, e := range entries {
+		if e.Kind == plugin.KindC2Adapter {
+			hasC2 = true
+			break
+		}
+	}
+	if !hasC2 {
+		return deny("C2 tools require an installed, enabled c2-adapter plugin explicitly allowed for the active task"), nil
+	}
+
+	// Layer 3-4: resolve the SPECIFIC plugin (explicit plugin_id or the single
+	// authorized c2-adapter declaring the operation), its declared operation,
+	// argument validity, session host and canonical command hash. Side-effect
+	// free except for a read-only c2.list_sessions call before execute approval.
+	res, rerr := broker.Resolve(ctx, toolName, input)
+	if rerr != nil {
+		a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.c2_tool", rerr.Error(), toolName, "")
+		return deny(rerr.Error()), nil
+	}
+
+	if !c2broker.IsMutatingTool(toolName) {
+		// Read-only (list_* / task_output): task-auth + declared operation are
+		// sufficient. Returning Allow short-circuits the generic unknown-tool
+		// prompt; RoE/egress/target gate do not constrain remote C2 reads.
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
+
+	if res.Replay {
+		// Idempotent replay of an existing action_id: no new dispatch happens
+		// (the tool returns the existing c2_action), so no new approval prompt.
+		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
+
+	// Per-call, interactive-only approval. confirmInteractiveOnly is never
+	// bypassed by --yes / AutoApprove / bypassPermissions and denies in
+	// non-interactive (print/JSON) mode. It receives the full detail and
+	// returns only when the operator types y/yes live.
+	if !a.confirmInteractiveOnly(ctx, toolName, res.Detail, res.ApprovalReason) {
+		code := "operator_denied"
+		msg := fmt.Sprintf("operator declined C2 %s approval", res.Operation)
+		if a.config != nil && a.config.PrintMode {
+			code = "approval_required"
+			msg = fmt.Sprintf("%s requires live interactive operator approval; non-interactive runs (including --yes) cannot approve C2 execute/stop", toolName)
+		}
+		// Persist the audit trail (and for execute a failed c2_actions row that
+		// consumes the action_id, so a replay cannot execute); nothing is sent
+		// to the adapter.
+		broker.RecordDenied(ctx, res, code)
+		a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.c2_per_call_approval", res.AuditDetail, toolName, "")
+		return deny(msg + " — " + res.AuditDetail), nil
+	}
+
+	// Issue the one-shot approval ticket for this exact tool call input. The
+	// broker tool re-resolves fresh state and verifies the ticket fields
+	// (plugin version/manifest hash, operation, session, target, command hash,
+	// action id) before any request frame is written.
+	broker.GrantApproval(res)
+	a.appendPolicyDecisionAudit(platform.DecisionAllow, "plugin.c2_per_call_approval", res.AuditDetail, toolName, "")
+	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+}

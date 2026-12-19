@@ -844,6 +844,16 @@ var migrations = []migration{
 		`CREATE INDEX IF NOT EXISTS idx_c2_actions_task_action ON c2_actions(task_id, action_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_c2_actions_status ON c2_actions(status, updated_at DESC)`,
 	}},
+	{version: 19, stmts: []string{
+		// v3.3 C2 broker idempotency (task-27): one c2_actions row per
+		// (task_id, action_id). action_id is the broker-injected idempotency key
+		// for a single approved execute/stop; a partial unique index ignores
+		// legacy/empty action ids (''). This is the database-level guarantee
+		// behind "replaying the same action_id never executes twice": the
+		// broker checks + creates under a mutex and falls back to the existing
+		// row if a concurrent process wins the insert.
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_c2_actions_task_action_unique ON c2_actions(task_id, action_id) WHERE action_id <> ''`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

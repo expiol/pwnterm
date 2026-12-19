@@ -1,0 +1,378 @@
+package c2broker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/plugin/c2protocol"
+)
+
+// Runner executes exactly one pwnterm-c2/1 operation against a verified
+// adapter launch policy. Implementations MUST NOT retry: the broker records an
+// ambiguous post-send failure as unknown_crash and never re-sends execute or
+// stop.
+type Runner interface {
+	Call(ctx context.Context, policy plugin.LaunchPolicy, method string, params any) (c2protocol.Envelope, error)
+}
+
+// CallError classifies one adapter-call failure. Unknown=true means the
+// request frame may have reached the adapter (or the provider) but no
+// definitive response was received; the broker records unknown_crash in that
+// case and NEVER retries. Unknown=false failures are known-safe rejections
+// (spawn/handshake/adapter JSON-RPC error) and map to c2_actions.status=failed.
+type CallError struct {
+	Stage     string // launch|spawn|handshake|send|response|adapter
+	Code      string // stable machine-readable errorCode
+	Message   string
+	Unknown   bool
+	Retryable bool
+}
+
+func (e *CallError) Error() string {
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = "adapter call failed"
+	}
+	if e.Stage != "" {
+		return "c2 adapter " + e.Stage + " error (" + e.ErrorCode() + "): " + msg
+	}
+	return "c2 adapter error (" + e.ErrorCode() + "): " + msg
+}
+
+// ErrorCode returns the stable error token (never empty).
+func (e *CallError) ErrorCode() string {
+	if strings.TrimSpace(e.Code) != "" {
+		return strings.TrimSpace(e.Code)
+	}
+	return "adapter_error"
+}
+
+// ProcessRunner is the production Runner: it spawns the verified first-party
+// builtin adapter (`os.Executable() __plugin-adapter <plugin-id>`, see
+// plugin.LaunchPolicy.Argv) with a clean environment and a real stdio pipe.
+//
+// It deliberately does NOT use internal/services/mcp (that manager inherits
+// os.Environ and retries on disconnect). One Call = one process = one
+// handshake + one operation. There is no retry loop anywhere.
+type ProcessRunner struct {
+	// Version is the running PwnTerm version advertised in c2.handshake.
+	Version string
+	// Executable optionally overrides os.Executable() for the builtin adapter
+	// argv. It exists for the internal/cli E2E (which builds the real pwnterm
+	// binary); production leaves it empty so the verified policy.Argv()
+	// (os.Executable() + "__plugin-adapter" + id) is launched.
+	Executable string
+}
+
+// AdapterEnv builds the clean environment for one adapter process: a minimal
+// PATH plus a private HOME/TMPDIR, the verified manifest's plugin id /
+// provider / network allowlist, and ONLY the env: variable names the manifest
+// declares in permissions.secrets. os.Environ() is never inherited wholesale.
+func AdapterEnv(policy plugin.LaunchPolicy, privateDir string) []string {
+	provider := ""
+	if policy.C2 != nil {
+		provider = policy.C2.Provider
+	}
+	env := []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + privateDir,
+		"TMPDIR=" + privateDir,
+		"LANG=C",
+		"LC_ALL=C",
+		"PWNTERM_C2_PLUGIN_ID=" + policy.PluginID,
+		"PWNTERM_C2_PROVIDER=" + provider,
+		"PWNTERM_C2_NETWORK=" + strings.Join(policy.Network, ","),
+	}
+	for _, name := range policy.SecretEnvNames {
+		if !validEnvName(name) {
+			continue
+		}
+		if v, ok := os.LookupEnv(name); ok && v != "" {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
+}
+
+var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func validEnvName(name string) bool { return envNameRE.MatchString(name) }
+
+// cappedBuffer keeps at most max bytes of adapter stderr for error hints. It
+// never blocks the child (extra bytes are discarded) and its content is
+// sanitized before being embedded in an error message.
+type cappedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		b.max = 512
+	}
+	if b.buf.Len() < b.max {
+		remain := b.max - b.buf.Len()
+		if len(p) > remain {
+			b.buf.Write(p[:remain])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Call runs one handshake + one operation against the builtin adapter process.
+func (r *ProcessRunner) Call(ctx context.Context, policy plugin.LaunchPolicy, method string, params any) (c2protocol.Envelope, error) {
+	if policy.Kind != plugin.KindC2Adapter {
+		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "not_c2_adapter", Message: "launch policy is not a c2-adapter"}
+	}
+	if policy.Mode != plugin.LaunchModeBuiltin {
+		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "c2_requires_builtin",
+			Message: "v3.3 only launches first-party builtin C2 adapters; third-party binaries require the OS sandbox"}
+	}
+	var argv []string
+	if strings.TrimSpace(r.Executable) != "" {
+		argv = append([]string{strings.TrimSpace(r.Executable)}, plugin.BuiltinAdapterArgs(policy.PluginID)...)
+	} else {
+		var aerr error
+		argv, aerr = policy.Argv()
+		if aerr != nil {
+			return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "launch_denied", Message: aerr.Error()}
+		}
+	}
+	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "launch_denied", Message: "empty adapter argv"}
+	}
+
+	privateDir, err := os.MkdirTemp("", "pwnterm-c2-*")
+	if err != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "spawn", Code: "private_dir_failed", Message: "could not create a private adapter directory"}
+	}
+	if cerr := os.Chmod(privateDir, 0o700); cerr != nil {
+		_ = os.RemoveAll(privateDir)
+		return c2protocol.Envelope{}, &CallError{Stage: "spawn", Code: "private_dir_failed", Message: "could not secure the private adapter directory"}
+	}
+	defer os.RemoveAll(privateDir)
+
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = AdapterEnv(policy, privateDir)
+	cmd.Dir = privateDir
+	cmd.WaitDelay = 500 * time.Millisecond
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "spawn", Code: "pipe_failed", Message: "could not create adapter stdin pipe"}
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "spawn", Code: "pipe_failed", Message: "could not create adapter stdout pipe"}
+	}
+	stderr := &cappedBuffer{max: 1024}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "spawn", Code: "spawn_failed", Message: "could not start the builtin C2 adapter process"}
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	exited := false
+	stop := func() {
+		if exited {
+			return
+		}
+		exited = true
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
+	defer stop()
+
+	// Extract the broker task id for the handshake (params are JSON).
+	var ref struct {
+		PwntermTaskID string `json:"pwntermTaskId"`
+	}
+	if raw, merr := json.Marshal(params); merr == nil {
+		_ = json.Unmarshal(raw, &ref)
+	}
+
+	fr := c2protocol.NewFrameReader(stdout)
+	writeReq := func(id, m string, p any) error {
+		raw, merr := json.Marshal(p)
+		if merr != nil {
+			return merr
+		}
+		return c2protocol.WriteFrame(stdin, c2protocol.Request{
+			JSONRPC: "2.0", ID: json.RawMessage(`"` + id + `"`), Method: m, Params: raw,
+		})
+	}
+	readResp := func(wantID string) (c2protocol.Response, error) {
+		frame, rerr := fr.ReadFrame()
+		if rerr != nil {
+			return c2protocol.Response{}, rerr
+		}
+		var resp c2protocol.Response
+		if jerr := json.Unmarshal(frame, &resp); jerr != nil {
+			return c2protocol.Response{}, errInvalidFrame
+		}
+		if resp.JSONRPC != "2.0" {
+			return c2protocol.Response{}, errInvalidFrame
+		}
+		if len(resp.ID) > 0 && string(resp.ID) != `"`+wantID+`"` {
+			return c2protocol.Response{}, errInvalidFrame
+		}
+		return resp, nil
+	}
+	stderrHint := func() string {
+		hint := c2protocol.SanitizeSingleLine(stderr.String(), 240)
+		if hint == "" {
+			return ""
+		}
+		return " (adapter stderr: " + hint + ")"
+	}
+	classifyRead := func(stage string, rerr error, unknown bool) *CallError {
+		code := "adapter_protocol_error"
+		msg := "adapter stdio frame could not be read"
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			code, msg = "adapter_timeout", "adapter did not answer within the RPC timeout"
+		case errors.Is(ctx.Err(), context.Canceled):
+			code, msg = "adapter_cancelled", "adapter call was cancelled"
+		case errors.Is(rerr, io.EOF):
+			code, msg = "adapter_eof", "adapter closed stdout without answering"
+		case errors.Is(rerr, c2protocol.ErrFrameTooLarge):
+			code, msg = "adapter_frame_too_large", "adapter wrote a frame larger than 1 MiB"
+		case errors.Is(rerr, errInvalidFrame):
+			code, msg = "adapter_invalid_response", "adapter wrote a malformed JSON-RPC frame"
+		}
+		return &CallError{Stage: stage, Code: code, Message: msg + stderrHint(), Unknown: unknown, Retryable: false}
+	}
+
+	// ---- handshake (must succeed before any operation frame is written) ----
+	hs := c2protocol.HandshakeParams{Protocol: c2protocol.ProtocolName, PwnTermVersion: r.Version, PwntermTaskID: ref.PwntermTaskID}
+	if err := writeReq("hs", c2protocol.MethodHandshake, hs); err != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "handshake", Code: "handshake_write_failed", Message: "could not write the handshake frame"}
+	}
+	resp, err := readResp("hs")
+	if err != nil {
+		return c2protocol.Envelope{}, classifyRead("handshake", err, false)
+	}
+	if resp.Error != nil {
+		return c2protocol.Envelope{}, rpcCallError("handshake", resp.Error)
+	}
+	var hsEnv c2protocol.Envelope
+	if len(resp.Result) == 0 || json.Unmarshal(resp.Result, &hsEnv) != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "handshake", Code: "adapter_invalid_response", Message: "handshake result was not an envelope"}
+	}
+	var hsData c2protocol.HandshakeData
+	if len(hsEnv.Data) == 0 || json.Unmarshal(hsEnv.Data, &hsData) != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "handshake", Code: "adapter_invalid_response", Message: "handshake result data was malformed"}
+	}
+	expectedProvider := ""
+	var allowedOps []string
+	if policy.C2 != nil {
+		expectedProvider = policy.C2.Provider
+		allowedOps = policy.C2.Operations
+	}
+	if hsData.Protocol != c2protocol.ProtocolName {
+		return c2protocol.Envelope{}, &CallError{Stage: "handshake", Code: "protocol_mismatch", Message: "adapter did not speak pwnterm-c2/1"}
+	}
+	if hsData.Provider != expectedProvider {
+		return c2protocol.Envelope{}, &CallError{Stage: "handshake", Code: "provider_mismatch", Message: "adapter provider does not match the verified manifest c2.provider"}
+	}
+	op, _ := c2protocol.OperationForMethod(method)
+	if op == "" {
+		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "method_not_allowed", Message: "not a fixed pwnterm-c2/1 operation method"}
+	}
+	if !containsString(allowedOps, op) {
+		return c2protocol.Envelope{}, &CallError{Stage: "launch", Code: "operation_not_allowed", Message: "manifest c2.operations does not allow " + op}
+	}
+	if !containsString(hsData.Operations, op) {
+		return c2protocol.Envelope{}, &CallError{Stage: "handshake", Code: "operation_not_advertised", Message: "adapter handshake does not advertise operation " + op}
+	}
+
+	// ---- the one and only operation frame ----
+	sendAttempted := false
+	if err := func() error {
+		sendAttempted = true
+		return writeReq("op", method, params)
+	}(); err != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "send", Code: "adapter_write_failed",
+			Message: "the operation frame could not be written to the adapter; its delivery is unknown", Unknown: true}
+	}
+	resp, err = readResp("op")
+	if err != nil {
+		return c2protocol.Envelope{}, classifyRead("response", err, sendAttempted)
+	}
+	if resp.Error != nil {
+		return c2protocol.Envelope{}, rpcCallError("adapter", resp.Error)
+	}
+	if len(resp.Result) == 0 {
+		return c2protocol.Envelope{}, &CallError{Stage: "response", Code: "adapter_invalid_response",
+			Message: "adapter returned an empty result after the operation frame was sent", Unknown: true}
+	}
+	var env c2protocol.Envelope
+	if uerr := json.Unmarshal(resp.Result, &env); uerr != nil {
+		return c2protocol.Envelope{}, &CallError{Stage: "response", Code: "adapter_invalid_response",
+			Message: "adapter returned a malformed result envelope", Unknown: true}
+	}
+	env.Retryable = false
+	if strings.TrimSpace(env.Status) == "" {
+		return c2protocol.Envelope{}, &CallError{Stage: "response", Code: "adapter_invalid_response",
+			Message: "adapter result envelope has no status", Unknown: true}
+	}
+
+	// The response is authoritative: close stdin and give the child a short
+	// grace period to exit before reaping it.
+	_ = stdin.Close()
+	select {
+	case <-done:
+		exited = true
+	case <-time.After(300 * time.Millisecond):
+	}
+	return env, nil
+}
+
+var errInvalidFrame = errors.New("invalid pwnterm-c2/1 frame")
+
+func rpcCallError(stage string, rpcErr *c2protocol.RPCError) *CallError {
+	code := "adapter_error"
+	msg := "adapter returned an error"
+	if rpcErr != nil {
+		if rpcErr.Data != nil && strings.TrimSpace(rpcErr.Data.ErrorCode) != "" {
+			code = rpcErr.Data.ErrorCode
+		}
+		msg = c2protocol.SanitizeSingleLine(rpcErr.Message, 300)
+	}
+	return &CallError{Stage: stage, Code: code, Message: msg, Unknown: false, Retryable: false}
+}
+
+func containsString(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
