@@ -1,6 +1,6 @@
 ---
 name: bughunt-backup-exposure
-description: Backup/sensitive-file exposure, negative controls.
+description: Backup/sensitive-file exposure.
 triggers: backup exposure, exposed backup, backup leak, leaked backup, backup file, backup files, backup archive, backup download, unauth backup, unauthenticated backup, backup.zip, backup.sql, www.zip, database dump, db dump, sql dump, .env.bak, config.php.bak, directory listing, sensitive exposure, unauthenticated sensitive exposure, unauthenticated exposure, unauth exposure, sensitive data exposure, 备份泄露, 备份暴露, 备份文件, 备份下载, 备份目录, 敏感备份, 未授权备份, 未授权访问备份, 网站备份, 源码备份, 配置备份, 目录浏览, 目录索引, 敏感数据暴露, 敏感信息暴露
 priority: 13
 license: MIT

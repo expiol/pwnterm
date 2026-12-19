@@ -1,6 +1,6 @@
 ---
 name: bughunt-graphql
-description: GraphQL introspection, authz, batching.
+description: GraphQL introspection & authz.
 triggers: graphql, graph ql, graphql introspection, introspection query, graphql batching, graphql alias, graphql 注入, graphql 越权, graphql 查询, graphql api, gql
 priority: 6
 license: MIT

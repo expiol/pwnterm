@@ -1,6 +1,6 @@
 ---
 name: bughunt-upload-path
-description: Upload, path traversal and LFI read-only playbook.
+description: Upload, path traversal, LFI.
 triggers: file upload, unrestricted upload, unrestricted file upload, arbitrary file upload, upload bypass, webshell upload, upload vulnerability, 文件上传, 上传漏洞, 任意文件上传, path traversal, directory traversal, 路径遍历, 路径穿越, local file inclusion, lfi, arbitrary file read, 任意文件读取, 文件包含, zip slip
 priority: 8
 license: MIT

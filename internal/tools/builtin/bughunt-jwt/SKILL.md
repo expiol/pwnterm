@@ -1,6 +1,6 @@
 ---
 name: bughunt-jwt
-description: JWT alg=none, key-confusion, claim trust.
+description: JWT alg=none & claim trust.
 triggers: jwt, json web token, json web tokens, alg none, alg=none, jwt confusion, jwt algorithm confusion, jwk injection, jku injection, kid injection, jwt 绕过, jwt 弱密钥, jwt 伪造, token 伪造, token forgery
 priority: 7
 license: MIT

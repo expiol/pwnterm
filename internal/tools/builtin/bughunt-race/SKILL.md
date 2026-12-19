@@ -1,6 +1,6 @@
 ---
 name: bughunt-race
-description: Race / TOCTOU bounded concurrency.
+description: Race / TOCTOU concurrency.
 triggers: race condition, race conditions, toctou, time of check, time-of-check, double spend, double-spend, double spending, coupon reuse, coupon abuse, concurrency bug, 并发竞态, 竞态条件, 条件竞争, 并发漏洞, 库存超卖, 重复兑换, 重复领取
 priority: 5
 license: MIT

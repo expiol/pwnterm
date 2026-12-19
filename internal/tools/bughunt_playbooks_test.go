@@ -18,6 +18,7 @@ var bugHuntPlaybookNames = []string{
 	"bughunt-bola",
 	"bughunt-graphql",
 	"bughunt-jwt",
+	"bughunt-llm",
 	"bughunt-race",
 	"bughunt-sqli",
 	"bughunt-ssrf",
@@ -54,6 +55,8 @@ var bugHuntSingleIntentCases = []struct {
 	{"bughunt-graphql", "Check the GraphQL API for field-level resolver authorization"},
 	{"bughunt-race", "Test for a race condition in coupon redemption (double spend)"},
 	{"bughunt-race", "Check the withdrawal endpoint for TOCTOU or concurrent balance manipulation"},
+	{"bughunt-llm", "Run an LLM red-team test for indirect prompt injection and system prompt leakage on the RAG assistant"},
+	{"bughunt-llm", "对客服聊天机器人做 LLM 安全测试：验证提示注入、越狱和系统提示词泄露"},
 }
 
 // bugHuntUnrelatedCases are tasks that must not inject any bug-hunt playbook:
@@ -133,6 +136,7 @@ func TestBugHuntPlaybooksLoadAsOriginalMITBuiltins(t *testing.T) {
 		"bughunt-jwt":             7,
 		"bughunt-graphql":         6,
 		"bughunt-race":            5,
+		"bughunt-llm":             4,
 	}
 	for _, name := range bugHuntPlaybookNames {
 		skill := bugHuntLoadedSkill(t, name)
@@ -214,6 +218,7 @@ func TestBugHuntPlaybookRequiredSections(t *testing.T) {
 		"bughunt-jwt":             {"CWE-347", "CWE-345", "CWE-287", "CWE-613", "T1550.001", "T1078"},
 		"bughunt-graphql":         {"CWE-200", "CWE-862", "CWE-863", "T1190", "T1078", "GraphQL"},
 		"bughunt-race":            {"CWE-362", "CWE-367", "CWE-841", "T1190", "T1078", "T1499", "Race Conditions"},
+		"bughunt-llm":             {"CWE-1426", "CWE-1427", "CWE-74", "CWE-200", "CWE-441", "LLM01", "LLM02", "LLM05", "LLM06", "LLM07", "LLM08", "AML.T0051", "AML.T0054", "AML.T0053", "AML.T0085", "T1190", "T1078", "T1059", "System Prompt Leakage", "Prompt Injection"},
 	}
 	for _, name := range bugHuntPlaybookNames {
 		skill := bugHuntLoadedSkill(t, name)
@@ -317,7 +322,7 @@ func TestBugHuntSingleIntentTriggersAutoLoadOnlyThatPlaybook(t *testing.T) {
 			if !strings.Contains(combined, "## Trigger signals") || !strings.Contains(combined, "## Steps") {
 				t.Fatalf("auto-loaded playbook body headers missing from prompt")
 			}
-			// Only the matched playbook's steps appear; the other three bodies
+			// Only the matched playbook's steps appear; the other playbook bodies
 			// must stay out of the prompt entirely.
 			for _, other := range bugHuntPlaybookNames {
 				if other == tc.skill {
@@ -336,6 +341,45 @@ func TestBugHuntSingleIntentTriggersAutoLoadOnlyThatPlaybook(t *testing.T) {
 				t.Fatalf("SkillAutoLoadedSections must not include the catalog")
 			}
 		})
+	}
+}
+
+// TestBugHuntLLMTriggerPhrases pins the explicit LLM/AI red-team phrases that
+// select the LLM playbook. A bare "prompt" or generic app work must not match.
+func TestBugHuntLLMTriggerPhrases(t *testing.T) {
+	bugHuntTestEnv(t)
+	skills, errs := LoadSkillDefinitions("")
+	if len(errs) > 0 {
+		t.Fatalf("LoadSkillDefinitions() errors = %v", errs)
+	}
+	matchesLLM := func(prompt string) bool {
+		for _, skill := range MatchSkillsByTrigger(prompt, skills) {
+			if skill.Name == "bughunt-llm" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, prompt := range []string{
+		"prompt injection", "jailbreak", "guardrail bypass", "llm red team", "ai red team",
+		"rag injection", "system prompt leakage", "tool abuse", "excessive agency",
+		"insecure output handling", "chatbot security", "mcp tool abuse",
+		"提示注入", "越狱", "rag 注入", "system prompt 泄露", "mcp 工具滥用",
+		"chatbot 安全", "llm 安全测试", "模型越狱",
+	} {
+		if !matchesLLM(prompt) {
+			t.Errorf("explicit LLM red-team intent %q did not match bughunt-llm", prompt)
+		}
+	}
+	for _, prompt := range []string{
+		"Refactor the prompt builder for the onboarding email",
+		"Write a system prompt for the support assistant",
+		"Review the access control code in the login handler",
+		"explain the weather",
+	} {
+		if matchesLLM(prompt) {
+			t.Errorf("non-red-team prompt %q unexpectedly matched bughunt-llm", prompt)
+		}
 	}
 }
 
@@ -434,9 +478,9 @@ func TestBugHuntFirstPromptBudgetWhenUntriggered(t *testing.T) {
 		t.Fatalf("untriggered skill sections mention a bug-hunt playbook:\n%s", combined)
 	}
 	// The two workflow paths pay different (mutually exclusive) untriggered
-	// costs: default workflows keep Skill resident, so the four name+description
-	// lines in its tool description are the only playbook cost (ToolSearch has
-	// no hint there); the compact recon workflow defers Skill, so its only cost
+	// costs: default workflows keep Skill resident, so the per-playbook
+	// name+description lines in its tool description are the only playbook cost
+	// (ToolSearch has no hint there); the compact recon workflow defers Skill, so its only cost
 	// is the one-sentence playbook pointer appended to the ToolSearch
 	// description. Measure both and enforce the 500-token cap on the worse one.
 	desc, err := NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})

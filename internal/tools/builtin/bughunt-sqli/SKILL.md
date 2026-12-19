@@ -1,6 +1,6 @@
 ---
 name: bughunt-sqli
-description: SQLi boolean/time/error read-only.
+description: SQLi boolean/time/error.
 triggers: sqli, sql injection, sql 注入, sql注入, blind sql, blind sql injection, time-based sql, time based sql, boolean-based sql, error-based sql, union select, sql 注入测试, sql注入漏洞, sqli bypass
 priority: 10
 license: MIT

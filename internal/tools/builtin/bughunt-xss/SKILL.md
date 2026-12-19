@@ -1,6 +1,6 @@
 ---
 name: bughunt-xss
-description: Reflected/stored/DOM XSS marker-proof playbook.
+description: Reflected/stored/DOM XSS.
 triggers: xss, cross-site scripting, cross site scripting, 跨站脚本, 跨站脚本攻击, reflected xss, stored xss, dom xss, 反射型 xss, 存储型 xss, html injection, html 注入, script injection, content injection
 priority: 9
 license: MIT
