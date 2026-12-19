@@ -270,6 +270,7 @@ func (l *ToolLoader) markLoaded(results []ToolSearchResult) {
 // verbatim in a tool's trimmed description. It only affects ToolSearch ranking.
 var toolSearchAliases = map[string][]string{
 	"http_request":          {"http", "https", "request", "curl", "fetch", "api", "endpoint", "web"},
+	"browser":               {"browser", "chrome", "chromium", "headless", "navigate", "page", "screenshot", "click", "dom", "accessibility", "ui", "web app"},
 	"traffic_search":        {"traffic", "proxy", "history", "captured", "requests", "http"},
 	"traffic_replay_matrix": {"bola", "idor", "replay", "authz", "authorization", "access", "cross-tenant", "multi-role", "matrix"},
 	"upsert_identity":       {"identity", "identities", "token", "session", "cookie", "bearer", "role", "credential", "auth"},

@@ -565,15 +565,27 @@ ordinary hosts and loopback targets are evaluated by the PwnTerm Egress Scope
 Gateway instead of Chrome's implicit localhost bypass. Production callers
 should always supply the active gateway proxy URL.
 
-The first engine slice exposes `Navigate`, `Snapshot` (URL/title, visible body
-text and a bounded accessibility-tree rendering), `Screenshot`/full-page
-screenshot, `ClickSelector`, `TypeSelector`, `Evaluate` and idempotent `Close`.
-Accessibility payloads are decoded tolerantly so new Chrome
-`ignoredReasons` values do not break snapshots. Chrome discovery checks
-`PWNTERM_CHROME_PATH` and common macOS/Linux/Windows locations; real-Chrome
-tests skip cleanly when no browser is installed. Tool-surface integration, Web
-UI live view/takeover, profiles, download/upload and evidence binding are the
-next slices of the same v3.0.0 branch.
+The engine exposes `Navigate`, `Snapshot` (URL/title, visible body text and a
+bounded accessibility-tree rendering), `Screenshot`/full-page screenshot,
+`ClickSelector`, `TypeSelector`, `Evaluate` and idempotent `Close`.
+Accessibility payloads are decoded tolerantly so new Chrome `ignoredReasons`
+values do not break snapshots. Chrome discovery checks `PWNTERM_CHROME_PATH` and
+common macOS/Linux/Windows locations; real-Chrome tests skip cleanly when no
+browser is installed.
+
+The deferred `browser` tool (action `open|navigate|snapshot|click|type|evaluate|
+screenshot|list|close`) is registered through `HostTools` for the main session
+and subagents, and the App lazily creates one process-wide `browser.Manager`
+with the active gateway proxy (`PWNTERM_BROWSER_HEADED=1` opts into a headed
+local window; default is headless). RoE preflight classifies `open`/`navigate`
+as recon with extracted URL targets, `click`/`type`/`evaluate` as
+controlled_poc, and `snapshot`/`screenshot`/`list`/`close` as non-target; actual
+subresource and redirect enforcement remains at the gateway. A screenshot with
+a bound task saves a `browser_screenshot` artifact and a `screenshot` Evidence
+record (SHA-256, session, URL, host); unbound runs fall back to a 0600 temp PNG.
+Still to come in the same v3.0.0 branch: Web UI live view/takeover,
+profiles/multi-tab/uploads/downloads, browser agent/browser-use adapter, and
+full remote browser workers.
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept

@@ -17,6 +17,8 @@ const (
 
 	// Web tools
 	ToolWebFetch = "WebFetch"
+	// Browser tools (native CDP session routed through the egress gateway).
+	ToolBrowser = "browser"
 
 	// Agent tools
 	ToolAgent   = "Agent"
@@ -87,6 +89,7 @@ var AsyncAgentAllowedTools = map[string]bool{
 	ToolTodoWrite:     true,
 	ToolGrep:          true,
 	ToolWebFetch:      true,
+	ToolBrowser:       true,
 	ToolGlob:          true,
 	ToolBash:          true,
 	ToolFileEdit:      true,

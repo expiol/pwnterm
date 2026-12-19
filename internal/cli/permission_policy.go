@@ -41,6 +41,9 @@ var defaultAutoAllowedTools = map[string]bool{
 	// enforced at the socket/proxy layer.
 	"http_request":          true,
 	"traffic_replay_matrix": true,
+	// Browser actions are routed through the same scope-enforced egress gateway
+	// (and RoE precheck for navigations), so default mode can run them unattended.
+	"browser": true,
 	// Local engagement state mutations (no host filesystem/process access).
 	"upsert_identity":     true,
 	"list_identities":     true,

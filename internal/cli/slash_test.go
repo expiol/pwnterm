@@ -162,15 +162,15 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	t.Setenv("PWNTERM_NO_BROWSER", "1")
 	app := newSlashTestApp(t)
 
-	// 1. Unbound session mounts compact core toolset (20 tools including task controls and configure_* instead of all 42)
-	if got := len(app.activeSessionTools()); got != 20 {
-		t.Fatalf("unbound active tools = %d, want 20", got)
+	// 1. Unbound session mounts compact core toolset (21 tools including task controls, browser and configure_*).
+	if got := len(app.activeSessionTools()); got != 21 {
+		t.Fatalf("unbound active tools = %d, want 21", got)
 	}
-	if total := len(app.AgentTools()); total != 55 {
-		t.Fatalf("full registered tool count = %d, want 55", total)
+	if total := len(app.AgentTools()); total != 56 {
+		t.Fatalf("full registered tool count = %d, want 56", total)
 	}
 
-	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 42 workbench tools!
+	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 56 workbench tools!
 	cfgOut, err := app.ConfigureEngagement(app.ctx, tools.EngagementConfigRequest{
 		Goal:         "对 api.acme.test 做认证与越权测试",
 		IncludeScope: []string{"api.acme.test"},
@@ -182,12 +182,12 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if !strings.Contains(cfgOut, "api.acme.test") || !strings.Contains(cfgOut, "!api.acme.test/admin") || !strings.Contains(cfgOut, "!*/logout*") {
 		t.Fatalf("unexpected ConfigureEngagement summary:\n%s", cfgOut)
 	}
-	if got := len(app.activeSessionTools()); got != 55 {
-		t.Fatalf("bound attack active tools = %d, want 55", got)
+	if got := len(app.activeSessionTools()); got != 56 {
+		t.Fatalf("bound attack active tools = %d, want 56", got)
 	}
 	_, _, _ = app.handleSlash("/mode audit")
-	if got := len(app.activeSessionTools()); got != 35 {
-		t.Fatalf("bound audit active tools = %d, want 35", got)
+	if got := len(app.activeSessionTools()); got != 36 {
+		t.Fatalf("bound audit active tools = %d, want 36", got)
 	}
 	_, _, _ = app.handleSlash("/mode report")
 	if got := len(app.activeSessionTools()); got != 20 {
