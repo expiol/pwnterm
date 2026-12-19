@@ -570,7 +570,8 @@ remembered per release in browser `localStorage`.
 `internal/browser` is the native Go CDP browser engine (chromedp, direct
 dependency). A `Manager` launches one Chrome/Chromium process per `Session`
 with a dedicated ephemeral user-data profile unless `Config.UserDataDir` pins
-an explicit profile. `Config.ProxyURL` is passed to Chrome as
+an explicit profile or a launch opts into a named persistent profile through
+`BrowserOpenOptions` (see below). `Config.ProxyURL` is passed to Chrome as
 `--proxy-server` together with `--proxy-bypass-list=<-loopback>`, so both
 ordinary hosts and loopback targets are evaluated by the PwnTerm Egress Scope
 Gateway instead of Chrome's implicit localhost bypass. Production callers
@@ -585,11 +586,12 @@ common macOS/Linux/Windows locations; real-Chrome tests skip cleanly when no
 browser is installed.
 
 The deferred `browser` tool (action `open|navigate|snapshot|wait|click|type|scroll|
-evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|upload|downloads|download|download_wait|dialog|console|console_clear|har|har_clear|list|close`)
+evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|upload|downloads|download|download_wait|dialog|console|console_clear|har|har_clear|profiles|profile_delete|list|close`)
 is registered through `HostTools` for the main session
 and subagents, and the App lazily creates one process-wide `browser.Manager`
 with the active gateway proxy (`PWNTERM_BROWSER_HEADED=1` opts into a headed
-local window; default is headless). RoE preflight classifies `open`/`navigate`
+local window; default is headless, and `open`'s per-session `headed` option can
+override that default for one session). RoE preflight classifies `open`/`navigate`
 as recon with extracted URL targets, `click`/`type`/`evaluate` as
 controlled_poc, and `snapshot`/`wait`/`scroll`/`storage`/`dom`/`screenshot`/`cookies`/`annotations`/`list`/`close` as non-target; actual
 subresource and redirect enforcement remains at the gateway. A screenshot with
@@ -634,8 +636,8 @@ persisted in the platform store, and are not available for remote drone
 sessions. "Replay" means this action/annotation timeline (not recorded video).
 
 The `browser` tool also accepts additive `node`/`via` fields on `open`; all
-actions then route to a headless browser session on that Fleet drone (optional
-relay via). The drone runs a per-session `browser.Manager` behind either a
+actions then route to a browser session on that Fleet drone (headless by
+default; optional relay via). The drone runs a per-session `browser.Manager` behind either a
 dedicated loopback egress gateway pinned to the task's synced scope policy
 (node-only) or a per-session tunnel proxy through the relay (via). Remote
 screenshots return bounded PNGs and become normal coordinator artifacts +
@@ -645,9 +647,80 @@ sessions are task-owned, capped at 8 per drone and reaped on disconnect.
 browser gateways use it to enforce time windows, expiry, kill switch and
 forbidden systems (legacy payloads without the full RoE still fall back to the
 synced ScopePolicy). Limitations of this slice: remote sessions are headless
-only (no remote takeover/lease), remote browser traffic is not recorded in the
-coordinator TrafficStore, and remote session state is in-memory per tool
-instance (not persisted across restart/session list).
+by default (an `open` with `headed=true` asks the drone for a visible window and
+needs a desktop session on that host; there is still no remote takeover/lease),
+remote browser traffic is not recorded in the coordinator TrafficStore, and
+remote session state is in-memory per tool instance (not persisted across
+restart/session list).
+
+### Named persistent browser profiles and per-session headed mode
+
+The ephemeral default is unchanged: without a `profile`, a session gets a fresh
+temporary Chrome user-data directory that chromedp removes on `Close`. `open`
+accepts two additive per-session options, both applied only to that open:
+`profile` (named persistent profile) and `headed` (bool, overriding the global
+headless default for this session only; `true` opens a visible Chrome window and
+requires a desktop session on the host running Chrome, `false` forces headless,
+omitting uses `PWNTERM_BROWSER_HEADED` locally or the drone's headless default).
+They never mutate the process-wide `Manager` configuration, and the open result
+reports the effective `headed` state plus `profile` when a named profile was
+used. `open` with an existing `session_id` may repeat matching values but
+refuses to change a live session's profile or headed mode; `navigate`'s
+implicit auto-open uses the defaults. Headed launch plumbing is unit-tested and
+the headless override is exercised with real Chrome; no test requires a visible
+display.
+
+Profile names are 1-64 lowercase ASCII letters, digits, dash or underscore (no
+dots, spaces or path separators); invalid names are rejected before Chrome is
+discovered and before any directory is created. Named profile directories live
+under a configurable root: `Config.ProfilesDir` (internal/tests) wins over
+`PWNTERM_BROWSER_PROFILES_DIR`, which wins over
+`<pwnterm home>/browser-profiles` (`PWNTERM_HOME` or `~/.pwnterm` via
+`storage.Current()`). The root is created lazily with mode 0700 and an existing
+root is tightened to 0700; a symlinked root is refused. Each profile directory
+is created/tightened to 0700, a symlinked or non-directory profile path is
+refused, and all name-based filesystem access goes through `os.Root`; the
+resolved profile path must equal `<resolved root>/<name>`. A second live (or
+in-flight) session for the same profile name is rejected with a clear
+"already in use" error instead of racing Chrome's user-data lock.
+
+A named profile is deliberately a durable credential store: cookies,
+localStorage and other Chrome profile state written by one session survive
+`Close` and are visible to later sessions that open the same profile name (even
+after a process restart or a new `Manager`). Close the session to flush state;
+profiles are never auto-deleted. Cleanup is explicit via the
+`profile_delete` action, which removes only `<root>/<name>` (never the root,
+never a symlinked directory) and refuses while any live or opening session uses
+that profile. `profiles` lists names, whether the directory exists and whether
+it is active; neither action reads or returns cookie/localStorage contents.
+Local profiles are shared host-wide by name (any later session or task naming
+the same profile can read it); operators should not reuse a profile name across
+engagements unless that continuity is intended. `profiles` (read-only) and
+`profile_delete` (local admin) are local-only: an explicit `node`/`via` or a
+node-pinned worker gets an explicit unsupported error. RoE classifies `profiles`
+as non-target/none and `profile_delete` as local_admin/none; `open` with
+profile/headed is still classified by its URL. Like other browser actions,
+`profile_delete` is auto-allowed by the default `browser` permission policy;
+use an explicit ask/deny rule if local profile deletion should require operator
+confirmation.
+
+Remote support: `RemoteBrowserOpenRequest` gained `profile` and a pointer
+`headless` (nil = drone default headless; false = headed), and the drone echoes
+`profile`/`headed` in the open payload so the coordinator only records
+drone-acknowledged state. The drone validates the profile name and stores it
+under a per-task directory,
+`<profiles root>/tasks/<sha256(taskID)[:32]>/<name>` (same root precedence as
+local; `drone.Config.BrowserProfilesDir` overrides for tests/operators).
+Task-scoping means two tasks on the same drone cannot read each other's cookies
+via a profile name, while sessions of the same task still share the profile
+across close/reopen; a second live same-task session for that profile is
+rejected. Remote profile listing/deletion is not implemented (local-only
+actions above); profiles created on a drone stay on that drone and are removed
+only by an operator on that host. Real-Chrome tests cover local
+persistence/ephemeral isolation and a drone `browser_open` → `evaluate` →
+`browser_close` → `browser_open` cookie/localStorage round trip; unit tests
+cover validation, path/symlink guards, active-profile deletion, headless
+override mapping and remote protocol payloads.
 
 A `browser_agent` tool wraps the existing sub-agent runner with a browser-first
 prompt (natural-language task + optional `start_url`), so multi-step browser work
@@ -716,7 +789,7 @@ page data and is never copied into the timeline (counts only). All observation
 state is in-memory per session and cleared on Close. These actions are
 local-only: remote drone sessions return an explicit unsupported error.
 
-Still to come in the same v3.0.0 branch: profiles, full video replay,
+Still to come in the same v3.0.0 branch: full video replay,
 browser-use adapter, and remote operator takeover/persistence (including remote
 annotations/timeline and remote file/dialog/console/HAR support).
 

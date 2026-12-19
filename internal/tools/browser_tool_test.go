@@ -609,9 +609,18 @@ func (s *stubBrowserFleet) BrowserOpenOnNode(_ context.Context, nodeRef, viaRef 
 	}
 	s.nextOpen++
 	sid := fmt.Sprintf("br_remote_%d", s.nextOpen)
-	payload, _ := json.Marshal(map[string]any{
+	openPayload := map[string]any{
 		"session_id": sid, "status": "opened", "url": req.URL, "tab_id": "tab-1",
-	})
+	}
+	// Echo the effective profile/headed state like the real drone does, so
+	// tests can assert the coordinator records the acknowledged values.
+	if req.Profile != "" {
+		openPayload["profile"] = req.Profile
+	}
+	if req.Headless != nil {
+		openPayload["headed"] = !*req.Headless
+	}
+	payload, _ := json.Marshal(openPayload)
 	return fleet.RemoteBrowserResult{
 		RuntimeID: "rt_worker", ViaRuntimeID: req.ViaRuntimeID, SessionID: sid, Payload: payload,
 	}, nil

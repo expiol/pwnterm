@@ -910,7 +910,11 @@ func (a *App) newSubAgentRunner() tools.AgentRunner {
 // browserManager lazily creates the process-wide controlled browser engine,
 // always routed through the active PwnTerm egress gateway. Headless is the
 // default; PWNTERM_BROWSER_HEADED=1 launches a visible local browser for
-// desktop/takeover work.
+// desktop/takeover work. The browser tool's per-open `headed` option overrides
+// that default for one session without changing this manager. Named persistent
+// profiles are opt-in per open and live under <pwnterm home>/browser-profiles
+// (PWNTERM_HOME or ~/.pwnterm) unless PWNTERM_BROWSER_PROFILES_DIR overrides
+// the root; ephemeral sessions remain the default.
 func (a *App) browserManager() *browserpkg.Manager {
 	a.browserMu.Lock()
 	defer a.browserMu.Unlock()

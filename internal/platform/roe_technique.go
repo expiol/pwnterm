@@ -214,7 +214,9 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		// the local file/download/console/HAR observation actions (downloads,
 		// download_wait, console, console_clear, har, har_clear), plus local tab
 		// bookkeeping (tabs/switch_tab/close_tab), the CDP-level cookie listing and
-		// the read-only operator annotations listing, are non-target.
+		// the read-only operator annotations listing and the local named-profile
+		// listing (profiles), are non-target. profile_delete only deletes a local
+		// browser profile directory (no target traffic) and is local_admin/none.
 		var req struct {
 			Action string `json:"action"`
 			URL    string `json:"url"`
@@ -222,9 +224,15 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 		}
 		_ = json.Unmarshal(rawInput, &req)
 		action := strings.ToLower(strings.TrimSpace(req.Action))
+		if action == "profile_delete" {
+			return ActionClassification{
+				Technique:  TechniqueLocalAdmin,
+				NoiseLevel: "none",
+			}
+		}
 		switch action {
 		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage", "dom", "tabs", "switch_tab", "close_tab", "cookies", "annotations",
-			"downloads", "download_wait", "console", "console_clear", "har", "har_clear":
+			"downloads", "download_wait", "console", "console_clear", "har", "har_clear", "profiles":
 			return ActionClassification{
 				Technique:  TechniqueNonTarget,
 				NoiseLevel: "none",

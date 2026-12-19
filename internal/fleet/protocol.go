@@ -377,6 +377,15 @@ type RemoteBrowserOpenRequest struct {
 	URL          string `json:"url,omitempty"`
 	ViaRuntimeID string `json:"viaRuntimeId,omitempty"`
 	RoEHash      string `json:"roeHash,omitempty"`
+	// Profile optionally names a persistent browser profile on the drone. The
+	// drone validates the name (1-64 lowercase letters/digits/dash/underscore)
+	// and scopes the profile directory to the owning task, so different tasks
+	// cannot share cookies through a profile name.
+	Profile string `json:"profile,omitempty"`
+	// Headless optionally overrides the drone's headless default for this
+	// session. Nil keeps the default (headless); false launches a visible
+	// Chrome window on the drone host and requires a desktop session there.
+	Headless *bool `json:"headless,omitempty"`
 }
 
 // RemoteBrowserActionRequest performs one browser tool action against a

@@ -54,6 +54,11 @@ type Config struct {
 	// UserDataDir optionally pins a profile directory. Empty uses a fresh
 	// temporary profile which chromedp removes on shutdown.
 	UserDataDir string
+	// ProfilesDir optionally overrides the root directory for named persistent
+	// profiles. Empty uses PWNTERM_BROWSER_PROFILES_DIR or
+	// <pwnterm home>/browser-profiles. Named profiles are opt-in per launch
+	// (BrowserOpenOptions.Profile); the ephemeral default is unchanged.
+	ProfilesDir string
 	// Timeout bounds startup; zero uses DefaultTimeout.
 	Timeout time.Duration
 	// WindowWidth and WindowHeight set the initial window viewport. Zero uses
@@ -62,12 +67,29 @@ type Config struct {
 	WindowHeight int
 }
 
+// BrowserOpenOptions overrides manager-level launch defaults for one session.
+// A zero value launches an ephemeral headless session using Config defaults.
+type BrowserOpenOptions struct {
+	// Headless overrides Config.Headless for this launch when non-nil. Nil
+	// keeps the manager default (which PWNTERM_BROWSER_HEADED may have set).
+	// False launches a visible Chrome window and requires a desktop session.
+	Headless *bool
+	// Profile names a persistent profile under the profiles root. The directory
+	// survives Close and is reused by later sessions with the same name.
+	// Empty keeps the ephemeral default. Mutually exclusive with UserDataDir.
+	Profile string
+	// UserDataDir overrides Config.UserDataDir for this launch. Mutually
+	// exclusive with Profile.
+	UserDataDir string
+}
+
 // Manager launches and tracks browser sessions for one PwnTerm process.
 type Manager struct {
 	cfg Config
 
-	mu       sync.Mutex
-	sessions map[string]*Session
+	mu              sync.Mutex
+	sessions        map[string]*Session
+	openingProfiles map[string]bool
 
 	controlMu sync.Mutex
 	controls  map[string]ControlInfo
@@ -84,7 +106,7 @@ func NewManager(cfg Config) *Manager {
 	if cfg.WindowHeight <= 0 {
 		cfg.WindowHeight = 900
 	}
-	return &Manager{cfg: cfg, sessions: make(map[string]*Session)}
+	return &Manager{cfg: cfg, sessions: make(map[string]*Session), openingProfiles: make(map[string]bool)}
 }
 
 // Config returns a copy of the manager configuration.
@@ -103,7 +125,9 @@ func newSessionID() string {
 type Session struct {
 	ID string
 
-	cfg Config
+	cfg      Config
+	profile  string
+	headless bool
 
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -175,9 +199,17 @@ type Session struct {
 	dialogPolicy       *dialogPolicy
 }
 
-// Launch starts a browser process and returns a ready session. The caller owns
-// Close (or Manager.CloseAll).
+// Launch starts an ephemeral browser process using the manager defaults and
+// returns a ready session. The caller owns Close (or Manager.CloseAll).
 func (m *Manager) Launch(ctx context.Context) (*Session, error) {
+	return m.LaunchWithOptions(ctx, BrowserOpenOptions{})
+}
+
+// LaunchWithOptions starts a browser process using per-launch overrides on top
+// of the manager defaults. It never mutates the manager configuration, so a
+// later Launch/LaunchWithOptions call still sees the original defaults. Empty
+// options are exactly equivalent to Launch (ephemeral headless session).
+func (m *Manager) LaunchWithOptions(ctx context.Context, openOpts BrowserOpenOptions) (*Session, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -185,7 +217,16 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 		return nil, err
 	}
 
-	cfg := m.cfg
+	cfg, profile, err := m.applyOpenOptions(openOpts)
+	if err != nil {
+		return nil, err
+	}
+	if profile != "" {
+		if err := m.reserveProfile(profile); err != nil {
+			return nil, err
+		}
+		defer m.releaseProfile(profile)
+	}
 	chrome := strings.TrimSpace(cfg.ChromePath)
 	if chrome == "" {
 		chrome = FindChromeExecutable()
@@ -196,6 +237,29 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 	if _, err := os.Stat(chrome); err != nil {
 		return nil, fmt.Errorf("chrome executable %q: %w", chrome, err)
 	}
+
+	// A named profile directory is resolved only after a usable Chrome
+	// executable exists, so an invalid name or a missing browser never creates
+	// directories as a side effect. A freshly created directory is removed
+	// again if this launch fails; an existing profile is left untouched.
+	var profileCleanup func()
+	defer func() {
+		if profileCleanup != nil {
+			profileCleanup()
+		}
+	}()
+	userDataDir := strings.TrimSpace(cfg.UserDataDir)
+	if profile != "" {
+		dir, created, err := ensureProfileDir(m.profilesRoot(), profile)
+		if err != nil {
+			return nil, err
+		}
+		userDataDir = dir
+		if created {
+			profileCleanup = func() { _ = os.RemoveAll(dir) }
+		}
+	}
+	cfg.UserDataDir = userDataDir
 
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(chrome),
@@ -223,8 +287,8 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 			chromedp.Flag("proxy-bypass-list", "<-loopback>"),
 		)
 	}
-	if strings.TrimSpace(cfg.UserDataDir) != "" {
-		dir, err := filepath.Abs(cfg.UserDataDir)
+	if strings.TrimSpace(userDataDir) != "" {
+		dir, err := filepath.Abs(userDataDir)
 		if err != nil {
 			return nil, fmt.Errorf("resolve user data dir: %w", err)
 		}
@@ -242,6 +306,8 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 	s := &Session{
 		ID:                 id,
 		cfg:                cfg,
+		profile:            profile,
+		headless:           cfg.Headless,
 		ctx:                sessionCtx,
 		cancel:             sessionCancel,
 		allocCancel:        allocCancel,
@@ -256,7 +322,7 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 	// before the first Run so chromedp installs it on the browser session.
 	chromedp.ListenBrowser(sessionCtx, func(ev any) { s.handleBrowserEvent(ev) })
 	timer := time.AfterFunc(cfg.Timeout, func() { sessionCancel() })
-	err := chromedp.Run(sessionCtx)
+	err = chromedp.Run(sessionCtx)
 	if !timer.Stop() && err == nil && sessionCtx.Err() != nil {
 		err = fmt.Errorf("chrome startup timed out after %s", cfg.Timeout)
 	}
@@ -288,7 +354,59 @@ func (m *Manager) Launch(ctx context.Context) (*Session, error) {
 	}
 	m.sessions[s.ID] = s
 	m.mu.Unlock()
+	// The session now owns the profile; keep the directory on Close.
+	profileCleanup = nil
 	return s, nil
+}
+
+// applyOpenOptions validates per-launch overrides and folds them into a copy of
+// the manager Config without touching the filesystem. Profile directories are
+// resolved by LaunchWithOptions once a usable Chrome executable is known.
+func (m *Manager) applyOpenOptions(opts BrowserOpenOptions) (Config, string, error) {
+	cfg := m.cfg
+	profile := strings.TrimSpace(opts.Profile)
+	userDataDir := strings.TrimSpace(opts.UserDataDir)
+	if profile != "" {
+		if err := ValidateProfileName(profile); err != nil {
+			return Config{}, "", err
+		}
+		if userDataDir != "" {
+			return Config{}, "", fmt.Errorf("browser open: profile and user_data_dir are mutually exclusive")
+		}
+	}
+	if opts.Headless != nil {
+		cfg.Headless = *opts.Headless
+	}
+	if profile != "" {
+		// The named profile directory overrides any manager-level UserDataDir.
+		cfg.UserDataDir = ""
+	} else if userDataDir != "" {
+		cfg.UserDataDir = userDataDir
+	}
+	return cfg, profile, nil
+}
+
+// ProfilesRoot returns the root directory currently used for named persistent
+// profiles (without creating or inspecting it).
+func (m *Manager) ProfilesRoot() string { return m.profilesRoot() }
+
+func (m *Manager) profilesRoot() string { return ProfilesRoot(m.cfg.ProfilesDir) }
+
+// Profile returns the named persistent profile used by the session, or "" when
+// it runs ephemerally (or on an explicit Config.UserDataDir).
+func (s *Session) Profile() string {
+	if s == nil {
+		return ""
+	}
+	return s.profile
+}
+
+// Headless reports whether the session was launched without a visible window.
+func (s *Session) Headless() bool {
+	if s == nil {
+		return true
+	}
+	return s.headless
 }
 
 // List returns a snapshot of live sessions.

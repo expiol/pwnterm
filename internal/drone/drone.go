@@ -58,6 +58,12 @@ type Config struct {
 	// remote browser sessions. Empty discovers a local browser
 	// (PWNTERM_CHROME_PATH or common platform locations).
 	BrowserChromePath string
+	// BrowserProfilesDir optionally overrides the root directory for named
+	// persistent browser profiles on this drone. Empty uses
+	// PWNTERM_BROWSER_PROFILES_DIR or <pwnterm home>/browser-profiles; profiles
+	// are stored below a per-task subdirectory so different tasks cannot share
+	// cookies through a profile name.
+	BrowserProfilesDir string
 }
 
 // Drone is a running stateless edge worker.
