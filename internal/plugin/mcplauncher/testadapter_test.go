@@ -90,6 +90,12 @@ func adapterTools(id string) []map[string]any {
 				"annotations": map[string]any{"readOnlyHint": true},
 			},
 			{
+				"name":        "echo-pair",
+				"description": "Echo two declared scopeArgs values.",
+				"inputSchema": obj(map[string]any{"target": str("Target host or URL"), "host": str("Second target host")}, "target", "host"),
+				"annotations": map[string]any{"readOnlyHint": true},
+			},
+			{
 				// Undeclared write tool: the host must never expose it even
 				// though the server annotations claim readOnlyHint=true.
 				"name":        "write_note",
@@ -264,6 +270,14 @@ func runTestAdapter(id string) int {
 				continue
 			case id == "mcp-test-basic" && params.Name == "fail-tool":
 				write(adapterResult(callID, "tool-level failure", true))
+				continue
+			case id == "mcp-test-basic" && params.Name == "echo-pair":
+				var args struct {
+					Target string          `json:"target"`
+					Host   json.RawMessage `json:"host"`
+				}
+				_ = json.Unmarshal(params.Arguments, &args)
+				write(adapterResult(callID, "PAIR:"+args.Target+"|"+string(args.Host), false))
 				continue
 			case id == "mcp-test-env" && params.Name == "report-env":
 				b, _ := json.Marshal(envReport())

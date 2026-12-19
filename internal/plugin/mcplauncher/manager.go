@@ -324,6 +324,15 @@ func (m *Manager) ensureSession(ctx context.Context, task platform.Task, id stri
 	if m.isClosed() {
 		return nil, ErrClosed
 	}
+	// dropCached closes a cached session without counting a crash. Used when a
+	// gate (auth/launch policy/egress policy) now refuses the plugin.
+	dropCached := func() {
+		if slot.sess != nil {
+			sess := slot.sess
+			slot.sess = nil
+			sess.close()
+		}
+	}
 	if slot.sess != nil && slot.sess.isDead() {
 		m.recordFailureLocked(slot, slot.sess)
 	}
@@ -333,20 +342,22 @@ func (m *Manager) ensureSession(ctx context.Context, task platform.Task, id stri
 	// tear down any cached session for this plugin.
 	policy, err := m.store.PrepareLaunchForTask(id, task)
 	if err != nil {
-		if slot.sess != nil {
-			sess := slot.sess
-			slot.sess = nil
-			sess.close()
-		}
+		dropCached()
 		return nil, err
 	}
 	if err := validateLaunchPolicy(policy); err != nil {
-		if slot.sess != nil {
-			sess := slot.sess
-			slot.sess = nil
-			sess.close()
-		}
+		dropCached()
 		return nil, err
+	}
+	// HTTP MCP is a direct dial. The host egress guard is consulted on EVERY
+	// discovery and EVERY call (before any cached session is reused) so a
+	// locked kill-switch, pinned global proxy or task/run proxy profile blocks
+	// the endpoint before it is contacted. A missing guard fails closed.
+	if policy.Kind == plugin.KindHTTPMCP {
+		if gerr := m.checkHTTPEgress(ctx, task, policy.HTTPURL); gerr != nil {
+			dropCached()
+			return nil, gerr
+		}
 	}
 	// A reinstall / new package version is an operator lifecycle change: give
 	// the plugin a fresh crash circuit.
@@ -547,11 +558,51 @@ func (m *Manager) DiscoverForTask(ctx context.Context, task platform.Task) ([]Di
 	return out, errors.Join(errs...)
 }
 
+// checkTargetGate enforces the operator new-host approval gate for every
+// manifest scopeArgs target. The scope and RoE gates run before it, so an
+// approved target can never widen the authorized scope. A task with the target
+// gate disabled (or no scopeArgs) is not gated; a task with the gate enabled
+// and no injected checker fails closed.
+func (m *Manager) checkTargetGate(ctx context.Context, task platform.Task, spec plugin.ToolSpec, args map[string]any) error {
+	if len(spec.ScopeArgs) == 0 || !task.TargetGateEnabled {
+		return nil
+	}
+	targets, err := validateScopeArgs(spec, args)
+	if err != nil {
+		// The strict scopeArgs validation has normally already rejected this.
+		return err
+	}
+	if m.opt.TargetGate == nil {
+		return fmt.Errorf("%w: task %s has target_gate_enabled but no target-gate checker is configured; refusing target-bearing MCP tool %q", ErrTargetGateDenied, task.IssueKey, spec.Name)
+	}
+	for _, target := range targets {
+		if gerr := m.opt.TargetGate(ctx, task, target); gerr != nil {
+			return fmt.Errorf("%w: %w", ErrTargetGateDenied, gerr)
+		}
+	}
+	return nil
+}
+
+// checkHTTPEgress enforces the host-injected egress policy guard for HTTP MCP
+// direct dials. It is fail-closed: a nil guard refuses the dial as well.
+func (m *Manager) checkHTTPEgress(ctx context.Context, task platform.Task, endpoint string) error {
+	if m.opt.EgressGuard == nil {
+		return fmt.Errorf("%w: no egress guard is configured; refusing direct HTTP MCP dial to %s", ErrEgressBlocked, endpoint)
+	}
+	if gerr := m.opt.EgressGuard(ctx, task, endpoint); gerr != nil {
+		return fmt.Errorf("%w: %w", ErrEgressBlocked, gerr)
+	}
+	return nil
+}
+
 // PrecheckForTask is the canUseTool-side validation for one plugin MCP tool
 // call: it re-verifies the plugin gate and manifest tool declaration and
 // enforces scopeArgs against the task's ScopePolicy without launching anything
 // or retrying. The real call re-checks everything again.
-func (m *Manager) PrecheckForTask(task platform.Task, namespacedName string, args json.RawMessage) error {
+func (m *Manager) PrecheckForTask(ctx context.Context, task platform.Task, namespacedName string, args json.RawMessage) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	id, err := m.resolveInstalledPlugin(namespacedName)
 	if err != nil {
 		m.closeSessionsForToolName(namespacedName)
@@ -572,7 +623,10 @@ func (m *Manager) PrecheckForTask(task platform.Task, namespacedName string, arg
 	if err != nil {
 		return err
 	}
-	return checkScopeArgs(task, spec, obj)
+	if err := checkScopeArgs(task, spec, obj); err != nil {
+		return err
+	}
+	return m.checkTargetGate(ctx, task, spec, obj)
 }
 
 // CallForTask invokes one manifest-declared read-only tool for a task. It
@@ -591,23 +645,43 @@ func (m *Manager) CallForTask(ctx context.Context, task platform.Task, namespace
 		m.closeSessionsForToolName(namespacedName)
 		return nil, err
 	}
-	sess, err := m.ensureSession(ctx, task, id)
+	// Validate the manifest declaration, argument shape, scopeArgs and target
+	// gate BEFORE ensureSession/connect: a rejected call must not launch a
+	// stdio adapter, nor contact an HTTP MCP endpoint (handshake), nor consume a
+	// concurrency slot. ensureSession below re-verifies the full plugin gate.
+	policy, err := m.store.PrepareLaunchForTask(id, task)
 	if err != nil {
+		m.closeSessionsForToolName(namespacedName)
 		return nil, err
 	}
-	tool, ok := sess.byName[namespacedName]
-	if !ok {
-		if _, derr := declaredSpecFor(sess.policy, namespacedName); derr == nil {
-			return nil, fmt.Errorf("%w: %s", ErrToolUnavailable, namespacedName)
-		}
-		return nil, fmt.Errorf("%w: %s", ErrToolNotDeclared, namespacedName)
+	if err := validateLaunchPolicy(policy); err != nil {
+		m.closeSessionsForToolName(namespacedName)
+		return nil, err
+	}
+	spec, err := declaredSpecFor(policy, namespacedName)
+	if err != nil {
+		return nil, err
 	}
 	obj, err := parseArgumentObject(args)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkScopeArgs(task, tool.Spec, obj); err != nil {
+	if err := checkScopeArgs(task, spec, obj); err != nil {
 		return nil, err
+	}
+	// Target-bearing tools must also pass the operator new-host approval gate.
+	// This runs after the scope check, so an approved target never widens the
+	// authorized scope; pending/denied hosts are refused before the server
+	// request (and before any connect/handshake).
+	if err := m.checkTargetGate(ctx, task, spec, obj); err != nil {
+		return nil, err
+	}
+	sess, err := m.ensureSession(ctx, task, id)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := sess.byName[namespacedName]; !ok {
+		return nil, fmt.Errorf("%w: %s", ErrToolUnavailable, namespacedName)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, m.opt.RPCTimeout)
@@ -623,7 +697,7 @@ func (m *Manager) CallForTask(ctx context.Context, task platform.Task, namespace
 	}
 
 	var raw json.RawMessage
-	err = sess.tr.Call(callCtx, "tools/call", map[string]any{"name": tool.ToolName, "arguments": obj}, &raw)
+	err = sess.tr.Call(callCtx, "tools/call", map[string]any{"name": spec.Name, "arguments": obj}, &raw)
 	if err != nil {
 		var rpcErr *RPCError
 		if errors.As(err, &rpcErr) {

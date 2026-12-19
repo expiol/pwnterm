@@ -1,17 +1,21 @@
 package mcplauncher
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
 )
 
@@ -217,7 +221,7 @@ func TestHTTPMCPDiscoverCallFilteringAndSession(t *testing.T) {
 	m := httpManifest("http-test", srv.srv.URL+"/mcp", []string{srv.hostPort()}, httpTestTools())
 	env.installSigned(t, m, nil)
 
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 	tools, err := mgr.DiscoverForTask(t.Context(), env.task)
 	if err != nil {
@@ -281,7 +285,7 @@ func TestHTTPMCPNoAutoRetryOnServerError(t *testing.T) {
 	srv := newHTTPTestServer(t)
 	m := httpManifest("http-test", srv.srv.URL+"/mcp", []string{srv.hostPort()}, httpTestTools())
 	env.installSigned(t, m, nil)
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 	if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
 		t.Fatalf("discover: %v", err)
@@ -316,7 +320,7 @@ func TestHTTPMCPTimeoutNoRetry(t *testing.T) {
 	srv := newHTTPTestServer(t)
 	m := httpManifest("http-test", srv.srv.URL+"/mcp", []string{srv.hostPort()}, httpTestTools())
 	env.installSigned(t, m, nil)
-	mgr := NewManagerWithOptions(env.store, Options{RPCTimeout: 150 * time.Millisecond})
+	mgr := env.newManagerWithOptions(t, Options{RPCTimeout: 150 * time.Millisecond})
 	t.Cleanup(mgr.Close)
 	if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
 		t.Fatalf("discover: %v", err)
@@ -352,7 +356,7 @@ func TestHTTPMCPBodyCapsAndTruncation(t *testing.T) {
 		srv := newHTTPTestServer(t)
 		m := httpManifest("http-test", srv.srv.URL+"/mcp", []string{srv.hostPort()}, httpTestTools())
 		env.installSigned(t, m, nil)
-		mgr := NewManager(env.store)
+		mgr := env.newManager(t)
 		t.Cleanup(mgr.Close)
 		if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
 			t.Fatalf("discover: %v", err)
@@ -371,7 +375,7 @@ func TestHTTPMCPBodyCapsAndTruncation(t *testing.T) {
 		srv := newHTTPTestServer(t)
 		m := httpManifest("http-test", srv.srv.URL+"/mcp", []string{srv.hostPort()}, httpTestTools())
 		env.installSigned(t, m, nil)
-		mgr := NewManager(env.store)
+		mgr := env.newManager(t)
 		t.Cleanup(mgr.Close)
 		if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
 			t.Fatalf("discover: %v", err)
@@ -393,7 +397,7 @@ func TestHTTPMCPSSEResponse(t *testing.T) {
 	srv.setCallMode("sse")
 	m := httpManifest("http-test", srv.srv.URL+"/mcp", []string{srv.hostPort()}, httpTestTools())
 	env.installSigned(t, m, nil)
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 	tools, err := mgr.DiscoverForTask(t.Context(), env.task)
 	if err != nil || len(tools) != 2 {
@@ -413,7 +417,7 @@ func TestHTTPMCPRedirectRefusedAndAllowlistEnforced(t *testing.T) {
 		redirector.redirectTo = target.srv.URL + "/mcp"
 		m := httpManifest("http-test", redirector.srv.URL+"/mcp", []string{redirector.hostPort()}, httpTestTools())
 		env.installSigned(t, m, nil)
-		mgr := NewManager(env.store)
+		mgr := env.newManager(t)
 		t.Cleanup(mgr.Close)
 		_, err := mgr.DiscoverForTask(t.Context(), env.task)
 		if !errors.Is(err, ErrHTTPRedirect) {
@@ -483,6 +487,119 @@ func TestHTTPMCPRedirectRefusedAndAllowlistEnforced(t *testing.T) {
 		err = tr.Call(t.Context(), "initialize", map[string]any{}, nil)
 		if !errors.Is(err, ErrHTTPRedirect) {
 			t.Fatalf("same-host redirect err = %v, want ErrHTTPRedirect", err)
+		}
+	})
+}
+
+func newHTTPMCPTestEnv(t *testing.T) (*mcpTestEnv, *httpTestServer) {
+	t.Helper()
+	env := newMCPTestEnv(t)
+	srv := newHTTPTestServer(t)
+	m := httpManifest("http-test", srv.srv.URL+"/mcp", []string{srv.hostPort()}, httpTestTools())
+	env.installSigned(t, m, nil)
+	return env, srv
+}
+
+func TestHTTPMCPEgressGuardFailClosed(t *testing.T) {
+	t.Run("nil egress guard fails closed before any HTTP request", func(t *testing.T) {
+		env, srv := newHTTPMCPTestEnv(t)
+		// Bare manager: no EgressGuard injected. HTTP MCP must not dial directly.
+		mgr := NewManager(env.store)
+		t.Cleanup(mgr.Close)
+		_, err := mgr.DiscoverForTask(t.Context(), env.task)
+		if !errors.Is(err, ErrEgressBlocked) {
+			t.Fatalf("discover err = %v, want ErrEgressBlocked", err)
+		}
+		if init, list, call := srv.counts(); init+list+call != 0 {
+			t.Fatalf("HTTP server contacted without an egress guard: init=%d list=%d call=%d", init, list, call)
+		}
+		if _, err := mgr.CallForTask(t.Context(), env.task, "mcp__http-test__http-echo", mustJSON(t, map[string]any{"text": "x"})); !errors.Is(err, ErrEgressBlocked) {
+			t.Fatalf("call err = %v, want ErrEgressBlocked", err)
+		}
+		if init, list, call := srv.counts(); init+list+call != 0 {
+			t.Fatalf("HTTP server contacted by call without an egress guard: init=%d list=%d call=%d", init, list, call)
+		}
+	})
+
+	t.Run("denying guard blocks discovery and call before any HTTP request", func(t *testing.T) {
+		env, srv := newHTTPMCPTestEnv(t)
+		var guardCalls atomic.Int64
+		var mu sync.Mutex
+		var endpoints []string
+		mgr := env.newManagerWithOptions(t, Options{EgressGuard: func(ctx context.Context, task platform.Task, endpoint string) error {
+			guardCalls.Add(1)
+			mu.Lock()
+			endpoints = append(endpoints, endpoint)
+			mu.Unlock()
+			return fmt.Errorf("global egress proxy is pinned (test guard)")
+		}})
+		_, err := mgr.DiscoverForTask(t.Context(), env.task)
+		if !errors.Is(err, ErrEgressBlocked) {
+			t.Fatalf("discover err = %v, want ErrEgressBlocked", err)
+		}
+		if !strings.Contains(err.Error(), "test guard") {
+			t.Fatalf("discover err lost the guard reason: %v", err)
+		}
+		if init, list, call := srv.counts(); init+list+call != 0 {
+			t.Fatalf("HTTP server contacted despite denying guard: init=%d list=%d call=%d", init, list, call)
+		}
+		if _, err := mgr.CallForTask(t.Context(), env.task, "mcp__http-test__http-echo", mustJSON(t, map[string]any{"text": "x"})); !errors.Is(err, ErrEgressBlocked) {
+			t.Fatalf("call err = %v, want ErrEgressBlocked", err)
+		}
+		if init, list, call := srv.counts(); init+list+call != 0 {
+			t.Fatalf("HTTP server contacted by call despite denying guard: init=%d list=%d call=%d", init, list, call)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(endpoints) == 0 || !strings.HasSuffix(endpoints[0], "/mcp") {
+			t.Fatalf("egress guard endpoints = %v, want the HTTP MCP endpoint URL", endpoints)
+		}
+		if guardCalls.Load() < 2 {
+			t.Fatalf("egress guard calls = %d, want at least discovery + call", guardCalls.Load())
+		}
+	})
+
+	t.Run("guard is re-evaluated on every call (mid-session kill-switch/pin)", func(t *testing.T) {
+		env, srv := newHTTPMCPTestEnv(t)
+		var blocked atomic.Bool
+		var guardCalls atomic.Int64
+		var lastTaskID atomic.Value
+		mgr := env.newManagerWithOptions(t, Options{EgressGuard: func(ctx context.Context, task platform.Task, endpoint string) error {
+			guardCalls.Add(1)
+			lastTaskID.Store(task.ID)
+			if blocked.Load() {
+				return fmt.Errorf("global proxy became pinned mid-session (test)")
+			}
+			return nil
+		}})
+		tools, err := mgr.DiscoverForTask(t.Context(), env.task)
+		if err != nil || len(tools) != 2 {
+			t.Fatalf("discover: tools=%v err=%v", toolNames(tools), err)
+		}
+		if init, list, call := srv.counts(); init != 1 || list != 1 || call != 0 {
+			t.Fatalf("counts after discover: init=%d list=%d call=%d", init, list, call)
+		}
+		blocked.Store(true)
+		_, err = mgr.CallForTask(t.Context(), env.task, "mcp__http-test__http-echo", mustJSON(t, map[string]any{"text": "x"}))
+		if !errors.Is(err, ErrEgressBlocked) || !strings.Contains(err.Error(), "pinned mid-session") {
+			t.Fatalf("mid-session blocked call err = %v, want ErrEgressBlocked with guard reason", err)
+		}
+		if _, _, call := srv.counts(); call != 0 {
+			t.Fatalf("call reached HTTP server despite mid-session block (call=%d)", call)
+		}
+		blocked.Store(false)
+		res, err := mgr.CallForTask(t.Context(), env.task, "mcp__http-test__http-echo", mustJSON(t, map[string]any{"text": "hi"}))
+		if err != nil || res.Text != "HTTP:hi" {
+			t.Fatalf("call after guard cleared res=%+v err=%v", res, err)
+		}
+		if _, _, call := srv.counts(); call != 1 {
+			t.Fatalf("call count after unblocked call = %d, want 1", call)
+		}
+		if guardCalls.Load() < 3 {
+			t.Fatalf("egress guard calls = %d, want re-evaluated per discovery/call", guardCalls.Load())
+		}
+		if got, _ := lastTaskID.Load().(string); got != env.task.ID {
+			t.Fatalf("egress guard task = %q, want %q", got, env.task.ID)
 		}
 	})
 }

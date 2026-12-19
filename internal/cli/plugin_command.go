@@ -233,7 +233,9 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 			}
 		}
 		if pluginID != "" {
-			task, terr := a.currentTaskForPluginGate()
+			// Resolve the authorizing task from the execution context first
+			// (sub-agent runs carry ProxyRunScope.TaskID), else the active task.
+			task, terr := a.currentTaskForPluginGateContext(ctx)
 			if terr != nil {
 				return deny(terr.Error()), nil
 			}
@@ -245,10 +247,11 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 				return deny(err.Error()), nil
 			}
 			// v3.3 read-only MCP tool gate: reject tools not declared read-only
-			// by the manifest and enforce manifest scopeArgs against the task's
-			// ScopePolicy before any allow/bypass fast path. The call path
-			// re-checks the same rules before one non-retried invocation.
-			if perr := a.precheckPluginMCPCall(*task, toolName, input); perr != nil {
+			// by the manifest, enforce manifest scopeArgs against the task's
+			// ScopePolicy, and apply the task's target approval gate for
+			// target-bearing tools BEFORE any allow/bypass fast path. The call
+			// path re-checks the same rules before one non-retried invocation.
+			if perr := a.precheckPluginMCPCall(ctx, *task, toolName, input); perr != nil {
 				a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.mcp_tool_precheck", perr.Error(), toolName, "")
 				return deny(perr.Error()), nil
 			}

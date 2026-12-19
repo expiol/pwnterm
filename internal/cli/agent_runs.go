@@ -102,6 +102,16 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		workflow,
 		currentTask != nil,
 	)
+	// v3.3 read-only plugin MCP tools for the DELEGATED run task only (the run
+	// task is resolved above: explicit EngagementTaskID first, else the active
+	// task; no task → none). Calls from the sub-agent carry
+	// ProxyRunScope.TaskID, and canUseTool/CallPluginMCPTool use that same run
+	// task, so a task grant for one task never leaks into another run. The
+	// tool list is a snapshot taken at run start (mid-run plugin lifecycle
+	// changes require a new run; main-session tool exposure refreshes per turn).
+	if pluginTools := a.PluginMCPToolsForTask(runCtx, currentTask); len(pluginTools) > 0 {
+		subTools = append(subTools, pluginTools...)
+	}
 	subLoader := tools.NewToolLoader(nil, func() []types.Tool { return subTools })
 	toolNames := make([]string, 0, len(subTools))
 	for _, tool := range subTools {

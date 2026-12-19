@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/expiol/pwnterm/internal/plugin"
@@ -18,9 +19,11 @@ import (
 // startPluginMCPHTTPTestServer is a minimal JSON-RPC-over-HTTP MCP server for
 // the App-level HTTP plugin test. It exposes two declared tools plus an
 // undeclared write tool (annotated readOnlyHint=true) that must be filtered.
-func startPluginMCPHTTPTestServer(t *testing.T) (srv *httptest.Server, hostPort string) {
+func startPluginMCPHTTPTestServer(t *testing.T) (srv *httptest.Server, hostPort string, hits *atomic.Int64) {
 	t.Helper()
+	hits = &atomic.Int64{}
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		if r.Method != http.MethodPost {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
 			return
@@ -79,7 +82,7 @@ func startPluginMCPHTTPTestServer(t *testing.T) (srv *httptest.Server, hostPort 
 	if err != nil {
 		t.Fatalf("parse httptest URL: %v", err)
 	}
-	return srv, u.Host
+	return srv, u.Host, hits
 }
 
 func installPluginMCPHTTPTestForApp(t *testing.T, app *App, taskRef string, srvURL, hostPort string) {
@@ -142,7 +145,7 @@ func TestPluginMCPHTTPCanUseToolScopeAndReadOnlyPolicy(t *testing.T) {
 	app := newProxyCLIApp(t, nil)
 	ctx := context.Background()
 	task := bindProxyTestTask(t, app, "", nil)
-	srv, hostPort := startPluginMCPHTTPTestServer(t)
+	srv, hostPort, _ := startPluginMCPHTTPTestServer(t)
 	installPluginMCPHTTPTestForApp(t, app, task.IssueKey, srv.URL, hostPort)
 
 	active := app.activeSessionTools()

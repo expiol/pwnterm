@@ -295,3 +295,118 @@ func TestCheckScopeArgs(t *testing.T) {
 		t.Fatalf("excluded target err = %v, want ErrScopeDenied", err)
 	}
 }
+
+func TestScopeArgsStrictRejectsBypassForms(t *testing.T) {
+	task := platform.Task{ID: "tsk_scope_strict", IssueKey: "PWN-1", ScopePolicy: platform.ScopePolicy{Include: []string{"example.test"}}}
+	single := roScopedTool("single", "target")
+	pair := roScopedTool("pair", "target", "host")
+
+	bad := []struct {
+		name    string
+		spec    plugin.ToolSpec
+		args    map[string]any
+		wantErr error
+		wantMsg string
+	}{
+		{"single missing", single, map[string]any{}, ErrScopeDenied, "required"},
+		{"single object", single, map[string]any{"target": map[string]any{"host": "example.test"}}, ErrInvalidArguments, "object"},
+		{"single number", single, map[string]any{"target": json.Number("123")}, ErrInvalidArguments, "number"},
+		{"single bool", single, map[string]any{"target": true}, ErrInvalidArguments, "boolean"},
+		{"single null", single, map[string]any{"target": nil}, ErrInvalidArguments, "null"},
+		{"single empty string", single, map[string]any{"target": "   "}, ErrScopeDenied, "empty"},
+		{"single empty array", single, map[string]any{"target": []any{}}, ErrInvalidArguments, "empty array"},
+		{"single array with empty", single, map[string]any{"target": []any{"example.test", ""}}, ErrScopeDenied, "must not be empty"},
+		{"single array with object", single, map[string]any{"target": []any{"example.test", map[string]any{"x": 1}}}, ErrInvalidArguments, "must be a non-empty string"},
+		{"single nested array", single, map[string]any{"target": []any{[]any{"example.test"}}}, ErrInvalidArguments, "must be a non-empty string"},
+		{"pair missing second scopeArg", pair, map[string]any{"target": "example.test"}, ErrScopeDenied, "host"},
+		{"pair second object", pair, map[string]any{"target": "example.test", "host": map[string]any{"value": "example.test"}}, ErrInvalidArguments, "host"},
+		{"pair second number", pair, map[string]any{"target": "example.test", "host": json.Number("7")}, ErrInvalidArguments, "host"},
+		{"pair second bool", pair, map[string]any{"target": "example.test", "host": false}, ErrInvalidArguments, "host"},
+		{"pair second empty", pair, map[string]any{"target": "example.test", "host": ""}, ErrScopeDenied, "host"},
+		{"pair second null", pair, map[string]any{"target": "example.test", "host": nil}, ErrInvalidArguments, "host"},
+		{"pair second nested array", pair, map[string]any{"target": "example.test", "host": []any{[]any{"example.test"}}}, ErrInvalidArguments, "host"},
+		{"pair second mixed array", pair, map[string]any{"target": "example.test", "host": []any{"example.test", json.Number("1")}}, ErrInvalidArguments, "host"},
+		{"pair second empty array", pair, map[string]any{"target": "example.test", "host": []any{}}, ErrInvalidArguments, "host"},
+		{"pair second array with empty", pair, map[string]any{"target": "example.test", "host": []any{"example.test", ""}}, ErrScopeDenied, "host"},
+		{"pair second out of scope", pair, map[string]any{"target": "example.test", "host": []any{"example.test", "evil.test"}}, ErrScopeDenied, "outside authorized include scope"},
+		{"pair first object second valid", pair, map[string]any{"target": map[string]any{"x": 1}, "host": "example.test"}, ErrInvalidArguments, "target"},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkScopeArgs(task, tc.spec, tc.args)
+			if err == nil {
+				t.Fatalf("scopeArgs bypass accepted: spec=%v args=%v", tc.spec.ScopeArgs, tc.args)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want errors.Is(%v)", err, tc.wantErr)
+			}
+			if tc.wantMsg != "" && !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("err = %v, want message containing %q", err, tc.wantMsg)
+			}
+		})
+	}
+
+	good := []struct {
+		name string
+		spec plugin.ToolSpec
+		args map[string]any
+	}{
+		{"single string", single, map[string]any{"target": "example.test"}},
+		{"pair strings", pair, map[string]any{"target": "example.test", "host": "sub.example.test"}},
+		{"pair arrays of non-empty strings", pair, map[string]any{"target": []any{"example.test"}, "host": []any{"example.test", "sub.example.test"}}},
+		{"extra non-scope argument object is not a scopeArg", pair, map[string]any{"target": "example.test", "host": "example.test", "note": map[string]any{"free": "form"}}},
+	}
+	for _, tc := range good {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			if err := checkScopeArgs(task, tc.spec, tc.args); err != nil {
+				t.Fatalf("valid scopeArgs rejected: %v", err)
+			}
+		})
+	}
+
+	// ScopeTargetValues shares the same strict validation (the host RoE
+	// classification must not see a partial target set either).
+	if _, err := ScopeTargetValues(pair, map[string]any{"target": "example.test", "host": map[string]any{"x": 1}}); err == nil {
+		t.Fatal("ScopeTargetValues accepted a partially malformed scopeArgs object")
+	}
+	if vals, err := ScopeTargetValues(pair, map[string]any{"target": "example.test", "host": []any{"example.test", "sub.example.test"}}); err != nil || len(vals) != 3 {
+		t.Fatalf("ScopeTargetValues valid = %v err=%v, want 3 targets", vals, err)
+	}
+}
+
+func TestBuildLaunchEnvRejectsLoaderAndProtocolReservedNames(t *testing.T) {
+	lookup := func(name string) (string, bool) { return "value-" + name, true }
+	for _, name := range []string{
+		"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "PWD", "OLDPWD", "SHELL", "IFS",
+		"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+		"PWNTERM_HOME", "PWNTERM_PROFILE", "PWNTERM_TOKEN", "MCP_PROTOCOL_VERSION", "MCP_SESSION_ID",
+	} {
+		_, err := buildLaunchEnv(plugin.LaunchPolicy{Permissions: plugin.Permissions{Secrets: []string{"env:" + name}}}, "/h", "/t", lookup)
+		if !errors.Is(err, ErrLaunchDenied) {
+			t.Errorf("secret env:%s err = %v, want ErrLaunchDenied", name, err)
+		}
+	}
+	// Case variants of reserved loader/PWNTERM prefixes must not slip through.
+	for _, name := range []string{"ld_preload", "Ld_Preload", "pwnterm_home", "dyld_insert_libraries", "mcp_protocol"} {
+		_, err := buildLaunchEnv(plugin.LaunchPolicy{Permissions: plugin.Permissions{Secrets: []string{"env:" + name}}}, "/h", "/t", lookup)
+		if !errors.Is(err, ErrLaunchDenied) {
+			t.Errorf("lower-case reserved env:%s err = %v, want ErrLaunchDenied", name, err)
+		}
+	}
+	// Ordinary declared secret names remain allowed (and only those names are injected).
+	env, err := buildLaunchEnv(plugin.LaunchPolicy{
+		Permissions: plugin.Permissions{Secrets: []string{"env:TEST_PLUGIN_SECRET", "env:HTTP_PROXY"}},
+	}, "/h", "/t", lookup)
+	if err != nil {
+		t.Fatalf("ordinary secret names rejected: %v", err)
+	}
+	found := false
+	for _, kv := range env {
+		if kv == "TEST_PLUGIN_SECRET=value-TEST_PLUGIN_SECRET" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("declared TEST_PLUGIN_SECRET not injected: %v", launchEnvNames(env))
+	}
+}

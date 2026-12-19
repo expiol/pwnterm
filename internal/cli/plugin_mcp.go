@@ -35,10 +35,15 @@ func (rt *pluginMCPRuntime) Close() {
 
 func newPluginMCPRuntime(a *App) *pluginMCPRuntime {
 	var store *plugin.Store
+	opt := mcplauncher.Options{}
 	if a != nil {
 		store = a.pluginStore
+		// Host-injected gates: target approval gate for manifest scopeArgs
+		// targets and the egress policy guard for HTTP MCP direct dials.
+		opt.TargetGate = a.pluginMCPTargetGate
+		opt.EgressGuard = a.pluginMCPEgressGuard
 	}
-	return &pluginMCPRuntime{app: a, manager: mcplauncher.NewManager(store)}
+	return &pluginMCPRuntime{app: a, manager: mcplauncher.NewManagerWithOptions(store, opt)}
 }
 
 // ensurePluginMCP lazily creates the runtime for callers that built an App
@@ -80,6 +85,41 @@ func (a *App) PluginMCPTools() []types.Tool {
 	if a == nil {
 		return nil
 	}
+	task, err := a.currentTaskForPluginGate()
+	if err != nil || task == nil {
+		return nil
+	}
+	return a.pluginMCPToolsForTask(a.ctx, task)
+}
+
+// PluginMCPToolsForTask is the explicit-task variant used by sub-agent runs.
+// The delegated run task (req.EngagementTaskID first, else the active task,
+// carried on ProxyRunScope.TaskID) is passed directly; a nil task (no run task)
+// fails closed and returns no plugin MCP tools.
+func (a *App) PluginMCPToolsForTask(ctx context.Context, task *platform.Task) []types.Tool {
+	if a == nil || task == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Reload the task fresh so a grant/revoke applied after the caller captured
+	// its task copy is honored on the next evaluation; a task that cannot be
+	// loaded fails closed.
+	if a.platform != nil && a.platform.Store() != nil && strings.TrimSpace(task.ID) != "" {
+		fresh, err := a.platform.Store().GetTask(ctx, task.ID)
+		if err != nil {
+			return nil
+		}
+		task = &fresh
+	}
+	return a.pluginMCPToolsForTask(ctx, task)
+}
+
+func (a *App) pluginMCPToolsForTask(ctx context.Context, task *platform.Task) []types.Tool {
+	if a == nil || task == nil {
+		return nil
+	}
 	rt := a.ensurePluginMCP()
 	if rt == nil || rt.manager == nil {
 		return nil
@@ -87,13 +127,14 @@ func (a *App) PluginMCPTools() []types.Tool {
 	if a.ctx != nil && a.ctx.Err() != nil {
 		return nil
 	}
-	task, err := a.currentTaskForPluginGate()
-	if err != nil || task == nil {
-		return nil
+	if ctx == nil || ctx.Err() != nil {
+		ctx = a.ctx
 	}
-	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	discovered, derr := rt.manager.DiscoverForTask(ctx, *task)
 	rt.noteDiscoveryErrors(derr)
@@ -112,10 +153,38 @@ func (a *App) PluginMCPTools() []types.Tool {
 	return tools.NewPluginMCPTools(discovered, a, reserved)
 }
 
-// CallPluginMCPTool implements tools.PluginMCPCaller. It resolves the active
-// task FRESH (so a task switch / revoke between visibility and call is
-// enforced) and delegates to the launcher, which re-verifies the full plugin
-// gate and manifest declaration before one non-retried tools/call request.
+// currentTaskForPluginGateContext resolves the task that authorizes a plugin
+// tool call from the EXECUTION context first: a sub-agent run carries its
+// delegated task in ProxyRunScope.TaskID, so its plugin calls must be gated by
+// that task (not the UI-active task). Main-session calls have no run scope and
+// fall back to the UI-active task. The task is always loaded fresh from the
+// workspace store; a run task that cannot be loaded fails closed.
+func (a *App) currentTaskForPluginGateContext(ctx context.Context) (*platform.Task, error) {
+	if a == nil {
+		return nil, nil
+	}
+	if ctx != nil {
+		if scope := tools.ProxyRunScopeFrom(ctx); strings.TrimSpace(scope.TaskID) != "" {
+			tid := strings.TrimSpace(scope.TaskID)
+			if a.platform == nil || a.platform.Store() == nil {
+				return nil, fmt.Errorf("run task %s is not available: workspace store is unavailable; refusing plugin authorization", tid)
+			}
+			t, err := a.platform.Store().GetTask(ctx, tid)
+			if err != nil {
+				return nil, fmt.Errorf("load run task %s for plugin authorization: %w", tid, err)
+			}
+			return &t, nil
+		}
+	}
+	return a.currentTaskForPluginGate()
+}
+
+// CallPluginMCPTool implements tools.PluginMCPCaller. It resolves the task
+// FRESH from the execution context (sub-agent run task via ProxyRunScope, else
+// the active task), so a task switch / revoke between visibility and call is
+// enforced, and delegates to the launcher, which re-verifies the full plugin
+// gate, manifest declaration, scopeArgs, target gate and egress guard before
+// one non-retried tools/call request.
 func (a *App) CallPluginMCPTool(ctx context.Context, namespacedTool string, args json.RawMessage) (string, bool, error) {
 	if a == nil {
 		return "", false, fmt.Errorf("plugin MCP launcher is not configured")
@@ -124,7 +193,7 @@ func (a *App) CallPluginMCPTool(ctx context.Context, namespacedTool string, args
 	if rt == nil || rt.manager == nil {
 		return "", false, fmt.Errorf("plugin MCP launcher is not configured")
 	}
-	task, err := a.currentTaskForPluginGate()
+	task, err := a.currentTaskForPluginGateContext(ctx)
 	if err != nil {
 		return "", false, err
 	}
@@ -140,14 +209,86 @@ func (a *App) CallPluginMCPTool(ctx context.Context, namespacedTool string, args
 
 // precheckPluginMCPCall is invoked from pluginPermissionPrecheck after the
 // installed+enabled+task-authorized gate passed for an mcp__<plugin-id>__<tool>
-// call. It rejects undeclared/non-read-only tools and enforces manifest
-// scopeArgs against the task's ScopePolicy BEFORE any allow/bypass fast path.
-func (a *App) precheckPluginMCPCall(task platform.Task, toolName string, input json.RawMessage) error {
+// call. It rejects undeclared/non-read-only tools, enforces manifest scopeArgs
+// against the task's ScopePolicy, and applies the task's operator target
+// approval gate for target-bearing tools BEFORE any allow/bypass fast path.
+func (a *App) precheckPluginMCPCall(ctx context.Context, task platform.Task, toolName string, input json.RawMessage) error {
 	rt := a.ensurePluginMCP()
 	if rt == nil || rt.manager == nil {
 		return nil
 	}
-	return rt.manager.PrecheckForTask(task, toolName, input)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return rt.manager.PrecheckForTask(ctx, task, toolName, input)
+}
+
+// pluginMCPTargetGate is the host-injected new-host approval gate for manifest
+// scopeArgs targets. It wraps platform.Store.CheckTargetGate: pending/denied
+// hosts are refused, approved hosts proceed (the manager already checked the
+// authorized scope first, so approval never widens scope). A missing workspace
+// store fails closed.
+func (a *App) pluginMCPTargetGate(ctx context.Context, task platform.Task, target string) error {
+	if a == nil || a.platform == nil || a.platform.Store() == nil {
+		return fmt.Errorf("target approval gate unavailable: workspace store is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dec, err := a.platform.Store().CheckTargetGate(ctx, task.ID, target)
+	if err != nil {
+		return fmt.Errorf("target approval gate evaluation failed: %w", err)
+	}
+	if dec.Allowed {
+		return nil
+	}
+	reason := strings.TrimSpace(dec.Reason)
+	if reason == "" {
+		reason = fmt.Sprintf("target %s is %s", dec.Host, dec.State)
+	}
+	return fmt.Errorf("target approval gate blocked %s (state=%s): %s", dec.Host, dec.State, reason)
+}
+
+// pluginMCPEgressGuard is the host-injected egress policy guard for HTTP MCP.
+// HTTP MCP is a direct dial that does not tunnel through the egress gateway or
+// task/run proxy profiles in v3.3, so it fails closed when:
+//   - the global egress proxy kill-switch is locked;
+//   - a global upstream proxy is pinned (direct dial would leak outside it);
+//   - the task has a default proxy profile, or the run inherited a profile.
+//
+// The returned error text is stable and contains no credentials (UpstreamStatus
+// already redacts the proxy URL).
+func (a *App) pluginMCPEgressGuard(ctx context.Context, task platform.Task, endpoint string) error {
+	if a == nil {
+		return fmt.Errorf("egress guard unavailable: app is nil; refusing direct HTTP MCP dial to %s", endpoint)
+	}
+	if a.egressGateway == nil {
+		// Without an initialized egress gateway there is no kill-switch/proxy
+		// state to consult; fail closed rather than allowing a direct dial.
+		return fmt.Errorf("egress gateway is not initialized; refusing direct HTTP MCP dial to %s", endpoint)
+	}
+	st := a.egressGateway.UpstreamStatus()
+	if st.Locked {
+		reason := strings.TrimSpace(st.LockReason)
+		if reason == "" {
+			reason = "kill-switch engaged"
+		}
+		return fmt.Errorf("global egress proxy kill-switch is locked (%s); refusing direct HTTP MCP dial to %s", reason, endpoint)
+	}
+	if st.Enabled {
+		proxyURL := strings.TrimSpace(st.URL)
+		if proxyURL == "" {
+			proxyURL = "pinned upstream proxy"
+		}
+		return fmt.Errorf("global egress proxy is pinned (%s); plugin MCP HTTP transport does not tunnel through the upstream proxy in v3.3; refusing direct dial to %s", proxyURL, endpoint)
+	}
+	if def := strings.TrimSpace(task.DefaultProxyProfile); def != "" {
+		return fmt.Errorf("task %s has default proxy profile %q; plugin MCP HTTP transport does not tunnel through task proxy profiles in v3.3; refusing direct dial to %s", task.IssueKey, def, endpoint)
+	}
+	if scope := tools.ProxyRunScopeFrom(ctx); strings.TrimSpace(scope.InheritedProfile) != "" {
+		return fmt.Errorf("run-level proxy profile %q is inherited; plugin MCP HTTP transport does not tunnel through run proxy profiles in v3.3; refusing direct dial to %s", scope.InheritedProfile, endpoint)
+	}
+	return nil
 }
 
 // pluginMCPToolIsReadOnly reports whether toolName is a manifest-declared
@@ -196,11 +337,11 @@ func (a *App) pluginMCPRoEClassification(toolName string, input json.RawMessage)
 	}
 	var args map[string]any
 	_ = json.Unmarshal(input, &args)
-	targets := make([]string, 0, len(spec.ScopeArgs))
-	for _, target := range mcplauncher.ScopeTargetValues(spec, args) {
-		if t := strings.TrimSpace(target); t != "" {
-			targets = append(targets, t)
-		}
+	targets, terr := mcplauncher.ScopeTargetValues(spec, args)
+	if terr != nil {
+		// ScopeArgs are malformed (the precheck already denies); fall back to
+		// the generic conservative MCP classification for the RoE pass.
+		return platform.ActionClassification{}, false
 	}
 	return platform.ActionClassification{
 		Technique:  platform.TechniqueRecon,

@@ -52,7 +52,7 @@ func TestStdioBuiltinDiscoverCallFilteringAndUntrustedOutput(t *testing.T) {
 	}, "env:TEST_CALL_COUNTER")
 	env.installSigned(t, m, nil)
 
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 
 	tools, err := mgr.DiscoverForTask(t.Context(), env.task)
@@ -111,7 +111,7 @@ func TestStdioBuiltinDiscoverCallFilteringAndUntrustedOutput(t *testing.T) {
 		t.Fatalf("undeclared call reached adapter: counter = %v", lines)
 	}
 	// Precheck rejects undeclared tools too (canUseTool path).
-	if err := mgr.PrecheckForTask(env.task, "mcp__mcp-test-basic__write_note", mustJSON(t, map[string]any{"note": "x"})); !errors.Is(err, ErrToolNotDeclared) {
+	if err := mgr.PrecheckForTask(t.Context(), env.task, "mcp__mcp-test-basic__write_note", mustJSON(t, map[string]any{"note": "x"})); !errors.Is(err, ErrToolNotDeclared) {
 		t.Fatalf("precheck write_note err = %v, want ErrToolNotDeclared", err)
 	}
 
@@ -122,13 +122,13 @@ func TestStdioBuiltinDiscoverCallFilteringAndUntrustedOutput(t *testing.T) {
 	if _, err := mgr.CallForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-target", mustJSON(t, map[string]any{})); !errors.Is(err, ErrScopeDenied) {
 		t.Fatalf("missing-scope-arg err = %v, want ErrScopeDenied", err)
 	}
-	if err := mgr.PrecheckForTask(env.task, "mcp__mcp-test-basic__echo-target", mustJSON(t, map[string]any{"target": "evil.test"})); !errors.Is(err, ErrScopeDenied) {
+	if err := mgr.PrecheckForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-target", mustJSON(t, map[string]any{"target": "evil.test"})); !errors.Is(err, ErrScopeDenied) {
 		t.Fatalf("precheck out-of-scope err = %v, want ErrScopeDenied", err)
 	}
 	if lines := counterLines(t, counter); len(lines) != 2 {
 		t.Fatalf("scope-denied call reached adapter: counter = %v", lines)
 	}
-	if err := mgr.PrecheckForTask(env.task, "mcp__mcp-test-basic__echo-target", mustJSON(t, map[string]any{"target": "example.test"})); err != nil {
+	if err := mgr.PrecheckForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-target", mustJSON(t, map[string]any{"target": "example.test"})); err != nil {
 		t.Fatalf("precheck in-scope err = %v", err)
 	}
 	res, err = mgr.CallForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-target", mustJSON(t, map[string]any{"target": "example.test"}))
@@ -163,7 +163,7 @@ func TestStdioBuiltinCleanEnvAndDeclaredSecrets(t *testing.T) {
 	m := stdioManifest("mcp-test-env", []plugin.ToolSpec{roTool("report-env")}, "env:TEST_PLUGIN_SECRET")
 	env.installSigned(t, m, nil)
 
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 	tools, err := mgr.DiscoverForTask(t.Context(), env.task)
 	if err != nil || len(tools) != 1 {
@@ -224,7 +224,7 @@ func TestStdioBuiltinNoAutoRetryOnServerError(t *testing.T) {
 	t.Setenv("TEST_CALL_COUNTER", counter)
 	m := stdioManifest("mcp-test-rpcerror", []plugin.ToolSpec{roTool("touch")}, "env:TEST_CALL_COUNTER")
 	env.installSigned(t, m, nil)
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 
 	if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
@@ -270,7 +270,7 @@ func TestStdioBuiltinTimeoutKillsAdapterNoRetryAndTripsCircuit(t *testing.T) {
 	t.Setenv("TEST_CALL_COUNTER", counter)
 	m := stdioManifest("mcp-test-slow", []plugin.ToolSpec{roTool("touch")}, "env:TEST_CALL_COUNTER")
 	env.installSigned(t, m, nil)
-	mgr := NewManagerWithOptions(env.store, Options{RPCTimeout: 150 * time.Millisecond})
+	mgr := env.newManagerWithOptions(t, Options{RPCTimeout: 150 * time.Millisecond})
 	t.Cleanup(mgr.Close)
 
 	if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
@@ -315,7 +315,7 @@ func TestStdioBuiltinCallerCancelKillsAdapterWithoutCrashCount(t *testing.T) {
 	t.Setenv("TEST_CALL_COUNTER", counter)
 	m := stdioManifest("mcp-test-slow", []plugin.ToolSpec{roTool("touch")}, "env:TEST_CALL_COUNTER")
 	env.installSigned(t, m, nil)
-	mgr := NewManager(env.store) // default 30s RPC timeout; cancellation is the caller's
+	mgr := env.newManager(t) // default 30s RPC timeout; cancellation is the caller's
 	t.Cleanup(mgr.Close)
 	if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
 		t.Fatalf("discover: %v", err)
@@ -351,7 +351,7 @@ func TestStdioBuiltinCrashCircuitAndLifecycleReset(t *testing.T) {
 	t.Setenv("TEST_CALL_COUNTER", counter)
 	m := stdioManifest("mcp-test-callcrash", []plugin.ToolSpec{roTool("touch")}, "env:TEST_CALL_COUNTER")
 	env.installSigned(t, m, nil)
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 
 	if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
@@ -412,7 +412,7 @@ func TestStdioBuiltinImmediateCrashCircuit(t *testing.T) {
 	t.Setenv("TEST_CRASH_COUNTER", counter)
 	m := stdioManifest("mcp-test-crash", []plugin.ToolSpec{roTool("touch")}, "env:TEST_CRASH_COUNTER")
 	env.installSigned(t, m, nil)
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 
 	for i := 1; i <= 3; i++ {
@@ -447,7 +447,7 @@ func TestStdioBuiltinTruncationAndFrameCap(t *testing.T) {
 		env := newMCPTestEnv(t)
 		m := stdioManifest("mcp-test-bigresult", []plugin.ToolSpec{roTool("touch")})
 		env.installSigned(t, m, nil)
-		mgr := NewManager(env.store)
+		mgr := env.newManager(t)
 		t.Cleanup(mgr.Close)
 		if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
 			t.Fatalf("discover: %v", err)
@@ -478,7 +478,7 @@ func TestStdioBuiltinTruncationAndFrameCap(t *testing.T) {
 		t.Setenv("TEST_CALL_COUNTER", counter)
 		m := stdioManifest("mcp-test-bigframe", []plugin.ToolSpec{roTool("touch")}, "env:TEST_CALL_COUNTER")
 		env.installSigned(t, m, nil)
-		mgr := NewManager(env.store)
+		mgr := env.newManager(t)
 		t.Cleanup(mgr.Close)
 		if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
 			t.Fatalf("discover: %v", err)
@@ -503,7 +503,7 @@ func TestStdioBuiltinDisableRevokeUninstallAndUnauthorizedTask(t *testing.T) {
 	env := newMCPTestEnv(t)
 	m := stdioManifest("mcp-test-basic", []plugin.ToolSpec{roTool("echo")})
 	env.installSigned(t, m, nil)
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 
 	// Unauthorized second task: no visibility, calls denied by the real core gate.
@@ -517,7 +517,7 @@ func TestStdioBuiltinDisableRevokeUninstallAndUnauthorizedTask(t *testing.T) {
 	if _, cerr := mgr.CallForTask(t.Context(), otherTask, "mcp__mcp-test-basic__echo", mustJSON(t, map[string]any{"text": "x"})); !errors.Is(cerr, plugin.ErrNotAuthorized) {
 		t.Fatalf("unauthorized task call err = %v, want ErrNotAuthorized", cerr)
 	}
-	if err := mgr.PrecheckForTask(otherTask, "mcp__mcp-test-basic__echo", mustJSON(t, map[string]any{"text": "x"})); !errors.Is(err, plugin.ErrNotAuthorized) {
+	if err := mgr.PrecheckForTask(t.Context(), otherTask, "mcp__mcp-test-basic__echo", mustJSON(t, map[string]any{"text": "x"})); !errors.Is(err, plugin.ErrNotAuthorized) {
 		t.Fatalf("unauthorized task precheck err = %v, want ErrNotAuthorized", err)
 	}
 
@@ -596,7 +596,7 @@ func TestStdioBuiltinMaxConcurrency(t *testing.T) {
 	t.Setenv("TEST_CALL_COUNTER", counter)
 	m := stdioManifest("mcp-test-concurrency", []plugin.ToolSpec{roTool("work")}, "env:TEST_CALL_COUNTER")
 	env.installSigned(t, m, nil)
-	mgr := NewManagerWithOptions(env.store, Options{MaxConcurrentCalls: 1})
+	mgr := env.newManagerWithOptions(t, Options{MaxConcurrentCalls: 1})
 	t.Cleanup(mgr.Close)
 	if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
 		t.Fatalf("discover: %v", err)
@@ -662,7 +662,7 @@ func TestStdioBuiltinReferenceAdapterExample(t *testing.T) {
 	}
 	env.task, _ = env.ps.GetTask(t.Context(), env.task.ID)
 
-	mgr := NewManager(env.store)
+	mgr := env.newManager(t)
 	t.Cleanup(mgr.Close)
 	tools, err := mgr.DiscoverForTask(t.Context(), env.task)
 	if err != nil {
@@ -715,4 +715,205 @@ func TestStdioBuiltinReferenceAdapterExample(t *testing.T) {
 // task in TestStdioBuiltinDisableRevokeUninstallAndUnauthorizedTask.
 func platformTaskInput(goal string) platform.CreateTaskInput {
 	return platform.CreateTaskInput{Goal: goal, Scope: []string{"example.test"}}
+}
+
+func TestStdioBuiltinScopeArgsStrictInjectionRejectedBeforeServerCall(t *testing.T) {
+	env := newMCPTestEnv(t)
+	counter := filepath.Join(t.TempDir(), "calls.log")
+	t.Setenv("TEST_CALL_COUNTER", counter)
+	m := stdioManifest("mcp-test-basic", []plugin.ToolSpec{
+		roTool("echo"), roScopedTool("echo-target", "target"), roScopedTool("echo-pair", "target", "host"),
+	}, "env:TEST_CALL_COUNTER")
+	env.installSigned(t, m, nil)
+	mgr := env.newManager(t)
+	tools, err := mgr.DiscoverForTask(t.Context(), env.task)
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	if _, ok := findTool(tools, "mcp__mcp-test-basic__echo-pair"); !ok {
+		t.Fatalf("echo-pair not discovered: %v", toolNames(tools))
+	}
+
+	bad := []struct {
+		name string
+		tool string
+		args string
+	}{
+		{"pair missing second scopeArg", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test"}`},
+		{"pair second is object", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":{"host":"example.test"}}`},
+		{"pair second is number", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":7}`},
+		{"pair second is bool", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":true}`},
+		{"pair second is null", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":null}`},
+		{"pair second is empty string", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":"   "}`},
+		{"pair second is empty array", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":[]}`},
+		{"pair second array has empty string", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":["example.test",""]}`},
+		{"pair second array has object", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":["example.test",{"x":1}]}`},
+		{"pair second array has number", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":["example.test",9]}`},
+		{"pair second nested array", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":[["example.test"]]}`},
+		{"pair second array out of scope", "mcp__mcp-test-basic__echo-pair", `{"target":"example.test","host":["example.test","evil.test"]}`},
+		{"pair first object second valid", "mcp__mcp-test-basic__echo-pair", `{"target":{"x":"example.test"},"host":"example.test"}`},
+		{"single target object", "mcp__mcp-test-basic__echo-target", `{"target":{"x":"example.test"}}`},
+		{"single target number", "mcp__mcp-test-basic__echo-target", `{"target":12}`},
+		{"single target empty", "mcp__mcp-test-basic__echo-target", `{"target":""}`},
+		{"single target array with empty", "mcp__mcp-test-basic__echo-target", `{"target":["example.test",""]}`},
+		{"single target out of scope array", "mcp__mcp-test-basic__echo-target", `{"target":["example.test","evil.test"]}`},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			args := json.RawMessage(tc.args)
+			if err := mgr.PrecheckForTask(t.Context(), env.task, tc.tool, args); err == nil {
+				t.Fatalf("precheck accepted scopeArgs bypass args=%s", tc.args)
+			}
+			if _, err := mgr.CallForTask(t.Context(), env.task, tc.tool, args); err == nil {
+				t.Fatalf("call accepted scopeArgs bypass args=%s", tc.args)
+			}
+			if lines := counterLines(t, counter); len(lines) != 0 {
+				t.Fatalf("rejected scopeArgs call reached the adapter: %v", lines)
+			}
+			if got := mgr.ActiveSessions(); len(got) != 1 {
+				t.Fatalf("rejected args should not kill the healthy session: %v", got)
+			}
+		})
+	}
+
+	// Valid arrays of non-empty in-scope strings are allowed and preserve all
+	// values for the scope/RoE/target-gate checks.
+	res, err := mgr.CallForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-pair",
+		json.RawMessage(`{"target":"example.test","host":["example.test","sub.example.test"]}`))
+	if err != nil {
+		t.Fatalf("valid array scopeArgs call: %v", err)
+	}
+	if !strings.HasPrefix(res.Text, "PAIR:example.test|") || !strings.Contains(res.Text, "sub.example.test") {
+		t.Fatalf("echo-pair output = %q", res.Text)
+	}
+	// Extra non-scope arguments are ordinary tool args and are passed through;
+	// only declared scopeArgs are validated.
+	if _, err := mgr.CallForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-pair",
+		json.RawMessage(`{"target":"example.test","host":"example.test","note":{"free":"form"}}`)); err != nil {
+		t.Fatalf("extra non-scope argument rejected: %v", err)
+	}
+	if lines := counterLines(t, counter); len(lines) != 2 {
+		t.Fatalf("counter after 2 valid echo-pair calls = %v, want 2", lines)
+	}
+}
+
+func TestTargetGatePendingDeniedApprovedNeverWidensScope(t *testing.T) {
+	env := newMCPTestEnv(t)
+	counter := filepath.Join(t.TempDir(), "calls.log")
+	t.Setenv("TEST_CALL_COUNTER", counter)
+	m := stdioManifest("mcp-test-basic", []plugin.ToolSpec{roTool("echo"), roScopedTool("echo-target", "target")}, "env:TEST_CALL_COUNTER")
+	env.installSigned(t, m, nil)
+	ctx := t.Context()
+
+	// A wildcard-ish subdomain inside the scope starts pending when discovered;
+	// explicit operator decisions create denied/approved rows. Approving an
+	// out-of-scope host must never widen the scope gate.
+	if _, err := env.ps.UpsertAsset(ctx, platform.Asset{TaskID: env.task.ID, Type: platform.AssetDomain, Value: "pending.example.test"}); err != nil {
+		t.Fatalf("UpsertAsset pending: %v", err)
+	}
+	if dec, err := env.ps.CheckTargetGate(ctx, env.task.ID, "pending.example.test"); err != nil || dec.State != platform.TargetStatePending || dec.Allowed {
+		t.Fatalf("pending target gate = %+v err=%v", dec, err)
+	}
+	if _, err := env.ps.DenyTarget(ctx, env.task.ID, "denied.example.test", "tester", "operator denied"); err != nil {
+		t.Fatalf("DenyTarget: %v", err)
+	}
+	if _, err := env.ps.ApproveTarget(ctx, env.task.ID, "approved.example.test", "tester", ""); err != nil {
+		t.Fatalf("ApproveTarget: %v", err)
+	}
+	if _, err := env.ps.ApproveTarget(ctx, env.task.ID, "evil.test", "tester", "approved but out of scope"); err != nil {
+		t.Fatalf("ApproveTarget out-of-scope: %v", err)
+	}
+
+	mgr := env.newManager(t)
+	if _, err := mgr.DiscoverForTask(ctx, env.task); err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	tool := "mcp__mcp-test-basic__echo-target"
+
+	// Pending and denied hosts are refused before any server request.
+	for _, target := range []string{"pending.example.test", "denied.example.test"} {
+		args := mustJSON(t, map[string]any{"target": target})
+		if err := mgr.PrecheckForTask(ctx, env.task, tool, args); !errors.Is(err, ErrTargetGateDenied) {
+			t.Fatalf("precheck %s err = %v, want ErrTargetGateDenied", target, err)
+		}
+		if _, err := mgr.CallForTask(ctx, env.task, tool, args); !errors.Is(err, ErrTargetGateDenied) {
+			t.Fatalf("call %s err = %v, want ErrTargetGateDenied", target, err)
+		}
+		if lines := counterLines(t, counter); len(lines) != 0 {
+			t.Fatalf("target-gate-blocked call %s reached the adapter: %v", target, lines)
+		}
+	}
+
+	// Approved + in scope: allowed.
+	approvedArgs := mustJSON(t, map[string]any{"target": "approved.example.test"})
+	if err := mgr.PrecheckForTask(ctx, env.task, tool, approvedArgs); err != nil {
+		t.Fatalf("precheck approved target: %v", err)
+	}
+	res, err := mgr.CallForTask(ctx, env.task, tool, approvedArgs)
+	if err != nil || !strings.Contains(res.Text, "TARGET:approved.example.test") {
+		t.Fatalf("call approved target res=%+v err=%v", res, err)
+	}
+	if lines := counterLines(t, counter); len(lines) != 1 {
+		t.Fatalf("counter after approved call = %v, want 1", lines)
+	}
+
+	// Approved but out of scope: still denied by the scope gate (approval never
+	// widens scope), before any target-gate or server interaction.
+	evilArgs := mustJSON(t, map[string]any{"target": "evil.test"})
+	if err := mgr.PrecheckForTask(ctx, env.task, tool, evilArgs); !errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrTargetGateDenied) {
+		t.Fatalf("precheck approved out-of-scope err = %v, want ErrScopeDenied (not target gate)", err)
+	}
+	if _, err := mgr.CallForTask(ctx, env.task, tool, evilArgs); !errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrTargetGateDenied) {
+		t.Fatalf("call approved out-of-scope err = %v, want ErrScopeDenied (not target gate)", err)
+	}
+	if lines := counterLines(t, counter); len(lines) != 1 {
+		t.Fatalf("out-of-scope call reached the adapter: %v", lines)
+	}
+
+	// Unregistered in-scope host follows the platform target-gate semantics
+	// (scope/RoE only): allowed. This documents the known limitation.
+	res, err = mgr.CallForTask(ctx, env.task, tool, mustJSON(t, map[string]any{"target": "fresh.example.test"}))
+	if err != nil || !strings.Contains(res.Text, "TARGET:fresh.example.test") {
+		t.Fatalf("unregistered in-scope call res=%+v err=%v", res, err)
+	}
+
+	// Target gate disabled for the task: the pending host is no longer gated
+	// (scope still applies).
+	off := false
+	updated, err := env.ps.UpdateTask(ctx, env.task.ID, platform.UpdateTaskInput{TargetGateEnabled: &off})
+	if err != nil {
+		t.Fatalf("disable target gate: %v", err)
+	}
+	env.task = updated
+	res, err = mgr.CallForTask(ctx, env.task, tool, mustJSON(t, map[string]any{"target": "pending.example.test"}))
+	if err != nil || !strings.Contains(res.Text, "TARGET:pending.example.test") {
+		t.Fatalf("call with target gate disabled res=%+v err=%v", res, err)
+	}
+	if lines := counterLines(t, counter); len(lines) != 3 {
+		t.Fatalf("counter after approved/fresh/pending = %v, want 3", lines)
+	}
+}
+
+func TestTargetGateFailsClosedWithoutChecker(t *testing.T) {
+	env := newMCPTestEnv(t)
+	m := stdioManifest("mcp-test-basic", []plugin.ToolSpec{roTool("echo"), roScopedTool("echo-target", "target")})
+	env.installSigned(t, m, nil)
+	// Bare manager: no TargetGate callback injected while task.TargetGateEnabled
+	// is true (platform default) → target-bearing calls must fail closed.
+	mgr := NewManager(env.store)
+	t.Cleanup(mgr.Close)
+	if _, err := mgr.DiscoverForTask(t.Context(), env.task); err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	args := mustJSON(t, map[string]any{"target": "example.test"})
+	if err := mgr.PrecheckForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-target", args); !errors.Is(err, ErrTargetGateDenied) {
+		t.Fatalf("precheck without target-gate checker err = %v, want ErrTargetGateDenied", err)
+	}
+	if _, err := mgr.CallForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-target", args); !errors.Is(err, ErrTargetGateDenied) {
+		t.Fatalf("call without target-gate checker err = %v, want ErrTargetGateDenied", err)
+	}
+	// Non-target tools are unaffected.
+	if _, err := mgr.CallForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo", mustJSON(t, map[string]any{"text": "ok"})); err != nil {
+		t.Fatalf("non-target tool without target-gate checker: %v", err)
+	}
 }

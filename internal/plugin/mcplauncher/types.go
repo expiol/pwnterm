@@ -23,6 +23,7 @@
 package mcplauncher
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -34,6 +35,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/sanitize"
 )
@@ -85,10 +87,12 @@ var (
 	// ErrToolUnavailable means the tool is declared but the server did not
 	// list it during discovery.
 	ErrToolUnavailable = errors.New("plugin MCP tool is not offered by the server")
-	// ErrScopeDenied means a scopeArgs value is missing or outside the task's
-	// authorized scope policy.
+	// ErrScopeDenied means a declared scopeArgs value is missing, empty or
+	// outside the task's authorized scope policy.
 	ErrScopeDenied = errors.New("plugin MCP tool argument is outside the authorized task scope")
-	// ErrInvalidArguments means tool arguments were not a JSON object.
+	// ErrInvalidArguments means tool arguments were not a JSON object, or a
+	// declared scopeArg had a disallowed shape (JSON null/object/number/bool,
+	// empty array, or an array element that is not a non-empty string).
 	ErrInvalidArguments = errors.New("plugin MCP tool arguments must be a JSON object")
 	// ErrLaunchDenied means the resolved launch policy is not an allowed
 	// read-only MCP launch mode.
@@ -117,6 +121,17 @@ var (
 	ErrHTTPNotAllowed = errors.New("plugin MCP HTTP endpoint is not allowed")
 	// ErrClosed means the manager was closed.
 	ErrClosed = errors.New("plugin MCP manager is closed")
+	// ErrTargetGateDenied means a manifest scopeArgs target is pending or
+	// denied by the task's operator target-approval gate (or the gate could not
+	// be evaluated / no checker was configured while the gate is enabled).
+	// It runs AFTER the scope/RoE checks, so approving a target never widens
+	// the authorized scope.
+	ErrTargetGateDenied = errors.New("plugin MCP target is blocked by the task target approval gate")
+	// ErrEgressBlocked means an HTTP MCP direct dial is refused because the
+	// active egress policy (locked kill-switch, pinned global proxy, task/run
+	// proxy profile, or a missing guard) requires a tunnel this transport does
+	// not provide. It is fail-closed: the endpoint is never contacted.
+	ErrEgressBlocked = errors.New("plugin MCP HTTP egress blocked by active proxy/kill-switch policy")
 )
 
 // Options tunes the launcher. Zero values use the compiled defaults. The
@@ -129,6 +144,23 @@ type Options struct {
 	MaxConcurrentCalls int
 	CrashThreshold     int
 	LookupEnv          func(string) (string, bool)
+
+	// TargetGate is the host-injected operator new-host approval gate for
+	// manifest scopeArgs targets. The CLI App wires a wrapper over
+	// platform.Store.CheckTargetGate. It returns nil only when the target may
+	// proceed; pending/denied/error must return an error. If the active task
+	// has TargetGateEnabled and this is nil, target-bearing calls fail closed
+	// with ErrTargetGateDenied. It is called AFTER the ScopePolicy/RoE checks.
+	TargetGate func(ctx context.Context, task platform.Task, target string) error
+
+	// EgressGuard is the host-injected egress policy guard for HTTP MCP. It is
+	// called before every HTTP MCP connect/handshake AND before every tools/call
+	// with the run context and endpoint URL; returning an error refuses the
+	// direct dial with ErrEgressBlocked. The CLI App wires a guard that blocks
+	// when the global proxy kill-switch is locked, a global upstream proxy is
+	// pinned, or the task/run has a proxy profile (v3.3 does not tunnel HTTP
+	// MCP through the egress gateway). If nil, HTTP MCP fails closed too.
+	EgressGuard func(ctx context.Context, task platform.Task, endpoint string) error
 }
 
 func (o Options) withDefaults() Options {

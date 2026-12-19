@@ -15,11 +15,41 @@ import (
 // project-local or operator-home binary.
 const cleanPathEnv = "/usr/bin:/bin"
 
-// launcherReservedEnv lists the variables the launcher owns. A manifest
-// permissions.secrets `env:NAME` ref that collides with one of these is
-// rejected at launch instead of silently overriding the clean environment.
+// launcherReservedEnv lists environment variables a manifest
+// permissions.secrets `env:NAME` ref may never inject. Besides the launcher's
+// clean-env tuple (PATH/HOME/TMPDIR/TMP/TEMP/PWD/OLDPWD) this blocks dynamic
+// loader/shell hooks (LD_*, DYLD_*, IFS, BASH_ENV, GODEBUG...) and PWNTERM_*/
+// MCP_* names (host PwnTerm state and adapter-protocol-style variables). A
+// collision is rejected at launch, never silently overridden.
 var launcherReservedEnv = map[string]bool{
-	"PATH": true, "HOME": true, "TMPDIR": true, "PWD": true, "OLDPWD": true,
+	"PATH": true, "HOME": true, "TMPDIR": true, "TMP": true, "TEMP": true,
+	"PWD": true, "OLDPWD": true, "SHELL": true, "IFS": true,
+	"BASH_ENV": true, "ENV": true, "GODEBUG": true, "GOTRACEBACK": true,
+	"LD_PRELOAD": true, "DYLD_INSERT_LIBRARIES": true,
+}
+
+// launcherReservedEnvPrefixes blocks whole families of host/loader variables:
+// dynamic linker injection (LD_*/DYLD_*), host PwnTerm configuration/state
+// (PWNTERM_*), and adapter-protocol-style MCP_* names. Case-insensitive so
+// lower-cased variants cannot slip past.
+var launcherReservedEnvPrefixes = []string{"LD_", "DYLD_", "PWNTERM_", "MCP_"}
+
+// isReservedAdapterEnv reports whether a manifest secret env:NAME would
+// override a launcher-owned, loader-sensitive or adapter-protocol variable.
+func isReservedAdapterEnv(name string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "" {
+		return true
+	}
+	if launcherReservedEnv[upper] {
+		return true
+	}
+	for _, prefix := range launcherReservedEnvPrefixes {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // buildLaunchEnv computes the exact environment for a builtin stdio adapter.
@@ -59,8 +89,8 @@ func buildLaunchEnv(policy plugin.LaunchPolicy, homeDir, tmpDir string, lookup f
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if launcherReservedEnv[name] {
-			return nil, fmt.Errorf("%w: manifest secret ref env:%s collides with a launcher-owned variable", ErrLaunchDenied, name)
+		if isReservedAdapterEnv(name) {
+			return nil, fmt.Errorf("%w: manifest secret ref env:%s collides with a launcher-owned, loader-sensitive or adapter-protocol variable", ErrLaunchDenied, name)
 		}
 		if seen[name] {
 			continue

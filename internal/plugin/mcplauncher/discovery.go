@@ -206,56 +206,99 @@ func checkScopeArgs(task platform.Task, spec plugin.ToolSpec, args map[string]an
 	if len(spec.ScopeArgs) == 0 {
 		return nil
 	}
-	values := ScopeTargetValues(spec, args)
-	checked := 0
+	values, err := validateScopeArgs(spec, args)
+	if err != nil {
+		return err
+	}
 	for _, target := range values {
-		target = strings.TrimSpace(target)
-		if target == "" {
-			continue
-		}
 		ok, reason := platform.EvaluateScope(task.ScopePolicy, target)
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrScopeDenied, reason)
 		}
-		checked++
-	}
-	if checked == 0 {
-		return fmt.Errorf("%w: tool %q declares scopeArgs %v and requires at least one non-empty target value", ErrScopeDenied, spec.Name, spec.ScopeArgs)
 	}
 	return nil
 }
 
-// ScopeTargetValues returns the flattened string values supplied for a tool's
-// manifest-declared scopeArgs keys. It is shared by the scope gate and the host
-// RoE classification so both see the same target set.
-func ScopeTargetValues(spec plugin.ToolSpec, args map[string]any) []string {
-	if len(spec.ScopeArgs) == 0 || len(args) == 0 {
-		return nil
+// validateScopeArgs enforces the strict manifest scopeArgs contract. EVERY
+// declared scopeArg key must be present in the arguments and must be either:
+//
+//   - a non-empty string (trimmed), or
+//   - a non-empty array whose elements are ALL non-empty strings (arrays are
+//     flattened to multiple targets and each is scope/RoE/target-gate checked).
+//
+// Missing keys, JSON null, objects, numbers, booleans, empty strings, empty
+// arrays, nested arrays and arrays with any non-string/empty element are all
+// rejected. Nothing is silently skipped: a partially valid call (for example
+// target="example.test" plus host={"x":1}) fails closed before any server
+// request. Extra (undeclared) argument keys are not scopeArgs and are passed
+// through to the server as normal tool arguments.
+func validateScopeArgs(spec plugin.ToolSpec, args map[string]any) ([]string, error) {
+	if len(spec.ScopeArgs) == 0 {
+		return nil, nil
 	}
 	values := make([]string, 0, len(spec.ScopeArgs))
 	for _, key := range spec.ScopeArgs {
-		v, ok := args[key]
-		if !ok || v == nil {
-			continue
+		raw, ok := args[key]
+		if !ok {
+			return nil, fmt.Errorf("%w: scopeArgs %q is required (every declared scope argument must be a non-empty string or an array of non-empty strings)", ErrScopeDenied, key)
 		}
-		values = append(values, stringValues(v)...)
+		vals, err := scopeArgStrings(key, raw)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, vals...)
 	}
-	return values
+	return values, nil
 }
 
-func stringValues(v any) []string {
-	switch x := v.(type) {
+// scopeArgStrings validates one declared scopeArg value and returns its target
+// strings. Arrays are accepted only when every element is a non-empty string.
+func scopeArgStrings(key string, raw any) ([]string, error) {
+	switch v := raw.(type) {
 	case string:
-		return []string{x}
-	case []any:
-		out := make([]string, 0, len(x))
-		for _, item := range x {
-			out = append(out, stringValues(item)...)
+		target := strings.TrimSpace(v)
+		if target == "" {
+			return nil, fmt.Errorf("%w: scopeArgs %q must be a non-empty string", ErrScopeDenied, key)
 		}
-		return out
+		return []string{target}, nil
+	case []any:
+		if len(v) == 0 {
+			return nil, fmt.Errorf("%w: scopeArgs %q must not be an empty array (expected non-empty strings)", ErrInvalidArguments, key)
+		}
+		out := make([]string, 0, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: scopeArgs %q[%d] must be a non-empty string (got %T)", ErrInvalidArguments, key, i, item)
+			}
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return nil, fmt.Errorf("%w: scopeArgs %q[%d] must not be empty", ErrScopeDenied, key, i)
+			}
+			out = append(out, s)
+		}
+		return out, nil
 	case []string:
-		return append([]string(nil), x...)
+		if len(v) == 0 {
+			return nil, fmt.Errorf("%w: scopeArgs %q must not be an empty array (expected non-empty strings)", ErrInvalidArguments, key)
+		}
+		out := make([]string, 0, len(v))
+		for i, item := range v {
+			s := strings.TrimSpace(item)
+			if s == "" {
+				return nil, fmt.Errorf("%w: scopeArgs %q[%d] must not be empty", ErrScopeDenied, key, i)
+			}
+			out = append(out, s)
+		}
+		return out, nil
 	default:
-		return nil
+		return nil, fmt.Errorf("%w: scopeArgs %q must be a non-empty string or an array of non-empty strings (got %T); objects, numbers, booleans and null are rejected", ErrInvalidArguments, key, raw)
 	}
+}
+
+// ScopeTargetValues validates and returns every value supplied for a tool's
+// manifest-declared scopeArgs keys. It is shared by the scope gate, the target
+// gate and the host RoE classification so all see the same target set.
+func ScopeTargetValues(spec plugin.ToolSpec, args map[string]any) ([]string, error) {
+	return validateScopeArgs(spec, args)
 }

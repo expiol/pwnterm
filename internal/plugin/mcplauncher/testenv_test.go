@@ -1,8 +1,10 @@
 package mcplauncher
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -162,4 +164,45 @@ func findTool(tools []DiscoveredTool, name string) (DiscoveredTool, bool) {
 		}
 	}
 	return DiscoveredTool{}, false
+}
+
+// options injects the host gates the CLI App normally wires: a real target
+// approval gate against the test workspace store, and (unless the test
+// overrides it) a permissive egress guard. HTTP egress tests override the
+// guard explicitly; a nil guard is tested via a bare NewManager.
+func (e *mcpTestEnv) options(opt Options) Options {
+	if opt.TargetGate == nil {
+		opt.TargetGate = func(ctx context.Context, task platform.Task, target string) error {
+			dec, err := e.ps.CheckTargetGate(ctx, task.ID, target)
+			if err != nil {
+				return err
+			}
+			if !dec.Allowed {
+				reason := dec.Reason
+				if reason == "" {
+					reason = "target " + dec.Host + " is " + dec.State
+				}
+				return fmt.Errorf("%s: %s", dec.State, reason)
+			}
+			return nil
+		}
+	}
+	if opt.EgressGuard == nil {
+		opt.EgressGuard = func(context.Context, platform.Task, string) error { return nil }
+	}
+	return opt
+}
+
+func (e *mcpTestEnv) newManager(t *testing.T) *Manager {
+	t.Helper()
+	mgr := NewManagerWithOptions(e.store, e.options(Options{}))
+	t.Cleanup(mgr.Close)
+	return mgr
+}
+
+func (e *mcpTestEnv) newManagerWithOptions(t *testing.T, opt Options) *Manager {
+	t.Helper()
+	mgr := NewManagerWithOptions(e.store, e.options(opt))
+	t.Cleanup(mgr.Close)
+	return mgr
 }
