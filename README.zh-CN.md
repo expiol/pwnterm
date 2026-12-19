@@ -85,26 +85,35 @@ PwnTerm 围绕四阶段闭环运行，把模型推理约束在确定性状态与
 3. **真值核验（Verify with Oracles）** — 模型上报默认仅记为“候选（Candidate）”，必须经内置实时验证器（自动发负对照请求剔除 SPA 软 200 假阳性）或操作员确认后才晋升为正式漏洞。
 4. **交付与复测（Deliver & Replay）** — 自动脱敏导出请求证据、接口×角色覆盖率矩阵，以及可在修复后一键回归验证的 `pwnterm proof replay` 胶囊。
 
-## 插件快速体验（`v3.5`）
+## 插件快速开始（`v3.5.1+`）
+
+PwnTerm 核心功能不需要插件；插件是可选的真实集成：C2（Caldera/Sliver）、只读 MCP、Playbook 与报告模板。
 
 ```bash
-# 1. 查看二进制内置的 6 个离线示例插件
-pwnterm plugin examples
+# 1. 查看有哪些真实集成、各自需要什么
+pwnterm plugin catalog
 
-# 2. 一键体验：校验 -> 安装 -> 启用 -> 授权给指定任务
-pwnterm plugin demo c2-mock --task PWN-1
+# 2. 真实 C2：配置 + 签名/安装/启用/授权 一步完成
+pwnterm plugin setup c2-caldera --url https://caldera.example:8443 --task PWN-1
+# 或：pwnterm plugin setup c2-sliver --config ~/sliver.cfg --bridge-url https://bridge.example --task PWN-1
 
-# 3. 查看插件权限摘要或逐项诊断就绪状态
-pwnterm plugin inspect c2-mock --task PWN-1
-pwnterm plugin doctor c2-mock --task PWN-1
+# 3. 随二进制的第一方插件（离线）：只读 CVE MCP / Playbook / 报告模板
+pwnterm plugin add mcp-cve-kb --task PWN-1
 
-# 4. 签名打包并启用自定义插件（内置 Ed25519，无需安装 OpenSSL）
+# 4. 自己的插件：签名、打成单文件、再校验+安装+启用+授权
 pwnterm plugin keygen --name team
 pwnterm plugin pack ./my-plugin --key team
 pwnterm plugin use ./my-plugin.pwnterm-plugin --task PWN-1
+
+# 5. 检查就绪状态并给出下一句命令
+pwnterm plugin doctor c2-caldera --task PWN-1
 ```
 
-在交互终端内也可直接使用 `/plugin examples`、`/plugin demo <id>`、`/plugin use <id>`、`/plugin doctor <id>`。签名机制、任务级白名单、MCP/C2 协议与系统内核沙箱细节详见 [插件平台总览](https://pwnterm.sh/zh/docs/plugins-overview/)、[开发与打包插件](https://pwnterm.sh/zh/docs/plugins-authoring/) 与 [OS 内核级沙箱](https://pwnterm.sh/zh/docs/os-sandbox/)。
+`plugin setup` 会询问 Caldera URL 和 API Key；Key 只保存在 `~/.pwnterm/plugin-env/<id>.env`（0600），只注入 Manifest 声明的 env refs——不会写进 manifest、lockfile、audit 或日志（`--no-store` 则不落盘；`/plugin secret set|clear|list` 管理）。
+
+TUI 内：`/plugin` 查看状态与真实接入入口，`/plugin catalog`、`/plugin setup c2-caldera ...`、`/plugin add mcp-cve-kb ...`、`/plugin secret set <id> <VAR>`、`/plugin doctor <id>`。当你的需求核心工具覆盖不了时，agent 可以搜索插件目录（`plugin_search`）并**发起**安装（`plugin_install`）；每次安装都会弹出审批卡（id/版本/签名/权限/网络/task），你确认后才会执行。API Key/Token 只由操作员输入，模型不接触。没有 marketplace、没有自动升级；可执行插件强制签名，第三方二进制只在 OS 沙箱（macOS Seatbelt / Linux bubblewrap）运行，C2 execute/stop 仍需逐次审批。
+
+签名机制、任务级白名单、MCP/C2 协议细节详见 [插件平台总览](https://pwnterm.sh/zh/docs/plugins-overview/)、[开发与打包插件](https://pwnterm.sh/zh/docs/plugins-authoring/) 与 [OS 内核级沙箱](https://pwnterm.sh/zh/docs/os-sandbox/)。
 
 ## 文档与资源
 
