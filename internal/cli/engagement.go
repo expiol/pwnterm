@@ -698,6 +698,10 @@ func buildBudgetPatch(base platform.TaskBudget, req tools.EngagementConfigReques
 		b.MaxCostUSD = *req.MaxCostUSD
 		changed = true
 	}
+	if req.MaxCostCNY != nil && *req.MaxCostCNY >= 0 {
+		b.MaxCostCNY = *req.MaxCostCNY
+		changed = true
+	}
 	if !changed {
 		return nil
 	}

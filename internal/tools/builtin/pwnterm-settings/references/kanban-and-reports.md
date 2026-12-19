@@ -43,6 +43,7 @@ When the operator names a target, objective, exclusion, or budget in plain langu
   "max_stagnant_turns": 8,
   "max_parallel_workers": 3,
   "max_cost_usd": 10,
+  "max_cost_cny": 70,
   "autonomous_goal": "Confirm cross-tenant BOLA and stop when covered",
   "workflow": "attack",
   "board_status": "in_progress",
@@ -54,7 +55,7 @@ When the operator names a target, objective, exclusion, or budget in plain langu
 - If no task is bound (or `action="new"`), this creates and binds a new `PWN-N` issue. Otherwise it updates the active bound issue (only the fields provided are changed).
 - `include_scope` / `exclude_scope` accept hosts, wildcard domains, URLs, IPs and CIDRs. Exclusions are merged into the task scope as `!`-prefixed boundaries and enforced at the network layer by the Egress Scope Proxy; an existing scoped task prompts the operator before a brand-new host is added to `include_scope`.
 - `allowed_ports` (whitelist) and `clear_allowed_ports` (remove the whitelist), `max_rps` (per-host rate limit), `waf_error_ratio` (403/429/503 ratio that triggers WAF cooldown) and `allow_private_ips` (allow target domains resolving to RFC1918/loopback; enabling it on an existing scoped task prompts for confirmation) are enforced by the Egress Scope Proxy.
-- `max_total_turns`, `max_branch_turns`, `max_stagnant_turns`, `max_parallel_workers` and `max_cost_usd` set optional task budgets; `autonomous_goal` sets the persistent stop-hook objective (or `"clear"` to stop unattended continuation).
+- `max_total_turns`, `max_branch_turns`, `max_stagnant_turns`, `max_parallel_workers` and `max_cost_usd` / `max_cost_cny` set optional task budgets; `max_cost_cny` is the native DeepSeek currency cap and `max_cost_usd` remains the compatibility USD cap. `autonomous_goal` sets the persistent stop-hook objective (or `"clear"` to stop unattended continuation).
 - `workflow` accepts `attack` | `recon` | `audit` | `analysis` | `report`.
 
 Use `replace_scope` to replace the whole include/exclude list instead of merging entries:

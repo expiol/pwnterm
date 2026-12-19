@@ -658,6 +658,7 @@ func (a *App) rebuildEngine() error {
 		ToolsFunc:             a.visibleSessionTools,
 		MaxTurns:              maxTurns,
 		CostBudgetUSD:         a.costBudgetUSD,
+		CostBudgetCNY:         a.costBudgetCNY,
 		APIClient:             a.apiClient,
 		APIProvider:           a.effective.Provider,
 		APIBaseURL:            a.effective.BaseURL,
@@ -1030,6 +1031,17 @@ func (a *App) costBudgetUSD() float64 {
 		return 0
 	}
 	return a.task.Budget.MaxCostUSD
+}
+
+// costBudgetCNY reads the live task-level max_cost_cny budget for native
+// DeepSeek cost accounting.
+func (a *App) costBudgetCNY() float64 {
+	a.taskMu.RLock()
+	defer a.taskMu.RUnlock()
+	if a.task == nil {
+		return 0
+	}
+	return a.task.Budget.MaxCostCNY
 }
 func (a *App) Version() string       { return a.version }
 func (a *App) Config() *Config       { return a.config }

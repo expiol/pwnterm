@@ -10,6 +10,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 
 ### Added
 
+- **Native CNY task budget** — `TaskBudget.maxCostCny`, `configure_engagement(max_cost_cny=...)`, permission detail and query-engine enforcement are added alongside the USD compatibility cap. The engine checks both before the next model call; CN stores the native DeepSeek estimate. Covered by `TestCostBudgetCNYStopsBeforeNextModelCall` and the documented JSON example.
 - **Compact resident tool set for recon workflow** — recon sessions now keep only Bash, Read, Write, WebFetch and configure_engagement resident (ToolSearch remains always available; workbench tools load on demand). Local Kestrel 2-trial result stays 100/100 with 6 initial tools / 14.1KB schema / 7,077 first-prompt tokens; avg input 146,439 vs 208,252 before (-29.7%), 9–10 turns, wall 61.6–72.9s. `/mode` and settings load refresh the resident set; other workflows keep the full core set.
 - **Browser subresource/redirect scope E2E** — real-Chrome test proves a page on an in-scope host can fetch in-scope subresources while page-initiated fetches and 302 redirects to an out-of-scope host are blocked by the gateway and never render target payload.
 - **Browser takeover controls in Web UI** — the Browser workspace gains explicit Take control / Release control, clickable live viewport with normalized coordinates, text input, special keys (Enter/Tab/Esc/Backspace/arrows) and scroll buttons, with lease/error feedback. Agent browser actions remain blocked while the operator lease is active.
