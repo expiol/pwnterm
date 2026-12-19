@@ -20,11 +20,18 @@ export function normalizeBrowserSessions(raw: unknown): BrowserSession[] {
     const id = typeof rec.id === "string" ? rec.id.trim() : "";
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    out.push({
+    const session: BrowserSession = {
       id,
       url: typeof rec.url === "string" ? rec.url.trim() : "",
       title: typeof rec.title === "string" ? rec.title.trim() : "",
-    });
+    };
+    if (typeof rec.control === "string" && rec.control.trim()) {
+      session.control = rec.control.trim();
+    }
+    if (typeof rec.control_until === "string" && rec.control_until.trim()) {
+      session.control_until = rec.control_until.trim();
+    }
+    out.push(session);
   }
   return out;
 }
@@ -45,4 +52,23 @@ export function browserFramePath(id: string): string {
 /** Human-friendly session label: title, then URL, then the opaque session id. */
 export function browserSessionLabel(session: BrowserSession): string {
   return session.title || session.url || session.id;
+}
+
+/** Builds the auth-guarded operator-control path from the session id only. */
+export function browserControlPath(id: string): string {
+  const clean = id.trim();
+  if (!clean) return "";
+  return `/api/v1/browser/sessions/${encodeURIComponent(clean)}/control`;
+}
+
+/** Builds the auth-guarded operator-input path from the session id only. */
+export function browserInputPath(id: string): string {
+  const clean = id.trim();
+  if (!clean) return "";
+  return `/api/v1/browser/sessions/${encodeURIComponent(clean)}/input`;
+}
+
+/** True when an operator takeover lease is currently reported for the session. */
+export function browserControlActive(session: BrowserSession | null | undefined): boolean {
+  return !!session && session.control === "operator";
 }

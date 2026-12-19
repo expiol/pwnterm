@@ -591,9 +591,11 @@ supports manual refresh. The daemon also exposes `POST .../{id}/control`
 (take/release an expiring operator lease) and `POST .../{id}/input`
 (normalized click, text, special keys, scroll); operator input is rejected
 without an active lease and the agent `browser` tool is blocked while the lease
-is held. The React input UI for these endpoints is the next slice. Still to come
-in the same v3.0.0 branch: full operator input UI, profiles/multi-tab/uploads/
-downloads, browser agent/browser-use adapter, and full remote browser workers.
+is held. The React Browser workspace now exposes Take/Release control, a
+clickable viewport (normalized coordinates) and text/key/scroll controls with
+lease/error feedback. Still to come in the same v3.0.0 branch: multi-tab/profiles/
+uploads/downloads, browser agent/browser-use adapter, and full remote browser
+workers.
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept

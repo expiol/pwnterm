@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FormEvent, MouseEvent as ReactMouseEvent } from "react";
 import { apiFetch, apiFetchBlob, AuthError } from "../api";
 import {
   BROWSER_FRAME_INTERVAL_MS,
   BROWSER_SESSIONS_INTERVAL_MS,
+  browserControlActive,
+  browserControlPath,
   browserFramePath,
+  browserInputPath,
   browserSessionLabel,
   normalizeBrowserSessions,
   reconcileBrowserSelection,
@@ -14,6 +18,17 @@ import type { BrowserSession } from "../types";
 import { Icon } from "../components/Icon";
 import { EmptyState, ErrorState, Pill, Skeleton } from "../components/ui";
 
+const TAKEOVER_KEYS = [
+  { key: "Enter", label: "Enter" },
+  { key: "Tab", label: "Tab" },
+  { key: "Escape", label: "Esc" },
+  { key: "Backspace", label: "⌫" },
+  { key: "ArrowUp", label: "↑" },
+  { key: "ArrowDown", label: "↓" },
+  { key: "ArrowLeft", label: "←" },
+  { key: "ArrowRight", label: "→" },
+] as const;
+
 function clockLabel(ms: number, lang: string): string {
   try {
     return new Date(ms).toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-US", { hour12: false });
@@ -23,10 +38,12 @@ function clockLabel(ms: number, lang: string): string {
 }
 
 /**
- * Read-only live view of the controlled browser sessions running in this
- * PwnTerm process. Frames are fetched through the authenticated API helper as
- * blobs (never a bare <img src>) and refreshed about once per second while the
- * tab is visible. This slice intentionally offers no keyboard/mouse takeover.
+ * Live view of the controlled browser sessions running in this PwnTerm
+ * process. Frames are fetched through the authenticated API helper as blobs
+ * (never a bare <img src>) and refreshed about once per second while the tab is
+ * visible. An operator can take an expiring control lease, then click the
+ * frame and send text/special keys; the agent browser tool is blocked while the
+ * lease is active.
  */
 export function BrowserView() {
   const { t, lang, handleError, query } = useWorkspace();
@@ -44,12 +61,19 @@ export function BrowserView() {
   const [frameSrc, setFrameSrc] = useState("");
   const [frameError, setFrameError] = useState("");
   const [lastFrameAt, setLastFrameAt] = useState(0);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [inputBusy, setInputBusy] = useState(false);
+  const [inputError, setInputError] = useState("");
+  const [textInput, setTextInput] = useState("");
 
   const filteredSessions = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return sessions;
     return sessions.filter((s) => `${s.title}\n${s.url}\n${s.id}`.toLowerCase().includes(q));
   }, [sessions, query]);
+
+  const selected = filteredSessions.find((s) => s.id === selectedId) || null;
+  const controlled = browserControlActive(selected);
 
   const mountedRef = useRef(true);
   const selectedIdRef = useRef(selectedId);
@@ -118,6 +142,8 @@ export function BrowserView() {
   useEffect(() => {
     setFrameSrc("");
     setFrameError("");
+    setInputError("");
+    setTextInput("");
     setLastFrameAt(0);
     manualAbortRef.current?.abort();
     manualAbortRef.current = null;
@@ -204,13 +230,79 @@ export function BrowserView() {
     void fetchFrame(selectedId, controller.signal);
   }, [selectedId, fetchFrame]);
 
+  const handleControl = useCallback(
+    async (action: "take" | "release") => {
+      if (!selectedId) return;
+      setControlBusy(true);
+      setInputError("");
+      try {
+        await apiFetch<unknown>(browserControlPath(selectedId), {
+          method: "POST",
+          body: JSON.stringify({ action, ...(action === "take" ? { ttl_seconds: 120 } : {}) }),
+        });
+        setListNonce((n) => n + 1);
+      } catch (e) {
+        if (e instanceof AuthError) {
+          handleError(e);
+          return;
+        }
+        setInputError((e as Error)?.message || t("接管请求失败", "Control request failed"));
+        setListNonce((n) => n + 1);
+      } finally {
+        setControlBusy(false);
+      }
+    },
+    [selectedId, handleError, t]
+  );
+
+  const sendInput = useCallback(
+    async (payload: Record<string, unknown>) => {
+      if (!selectedId || !controlled) return;
+      setInputBusy(true);
+      setInputError("");
+      try {
+        await apiFetch<unknown>(browserInputPath(selectedId), {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        // Capture one fresh viewport shortly after the action is applied.
+        window.setTimeout(() => refreshFrame(), 120);
+      } catch (e) {
+        if (e instanceof AuthError) {
+          handleError(e);
+          return;
+        }
+        setInputError((e as Error)?.message || t("输入发送失败", "Input failed"));
+        setListNonce((n) => n + 1);
+      } finally {
+        setInputBusy(false);
+      }
+    },
+    [selectedId, controlled, refreshFrame, handleError, t]
+  );
+
+  const submitText = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const text = textInput;
+    if (!controlled || inputBusy || text.length === 0) return;
+    setTextInput("");
+    void sendInput({ type: "text", text });
+  };
+
+  const onFrameClick = (e: ReactMouseEvent<HTMLImageElement>) => {
+    if (!controlled || inputBusy) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    void sendInput({ type: "click", x, y });
+  };
+
   const retryList = () => {
     setListError("");
     setListLoaded(false);
     setListNonce((n) => n + 1);
   };
-
-  const selected = filteredSessions.find((s) => s.id === selectedId) || null;
 
   if (!listLoaded && !listError) {
     return (
@@ -235,8 +327,8 @@ export function BrowserView() {
         icon="globe"
         title={t("暂无受控浏览器会话", "No controlled browser sessions")}
         hint={t(
-          "当 Agent 通过 browser 工具打开网页时，这里会显示只读实时画面。此切片仅支持查看，不支持键盘或鼠标输入。",
-          "When an agent opens a page with the browser tool, a read-only live view appears here. This slice is view-only: no keyboard or mouse input."
+          "当 Agent 通过 browser 工具打开网页时，这里会显示实时画面。打开会话后可接管控制并输入文本、按键或点击页面。",
+          "When an agent opens a page with the browser tool, a live view appears here. After opening a session you can take control and send text, keys or clicks."
         )}
         action={
           <button className="btn" onClick={retryList}>
@@ -263,11 +355,29 @@ export function BrowserView() {
   return (
     <div className="view browser-view">
       <div className="toolbar">
-        <Pill tone="accent">{t("只读实时视图", "Read-only live view")}</Pill>
+        <Pill tone={controlled ? "warn" : "accent"}>
+          {controlled ? t("人工接管中", "Operator control") : t("实时视图", "Live view")}
+        </Pill>
         <span className="faint small browser-readonly-hint">
-          {t("仅显示画面，暂不支持键盘或鼠标输入", "Viewport only — no keyboard or mouse input yet")}
+          {controlled
+            ? t("点击画面、输入文本或按键；Agent 的 browser 操作已暂停", "Click the frame, send text or keys; agent browser actions are paused")
+            : t("可接管后点击/输入，Agent 操作会被阻止", "Take control to click or type; agent browser actions then pause")}
         </span>
         <span className="toolbar-spacer" />
+        {selectedId && (
+          <button
+            className="btn"
+            onClick={() => void handleControl(controlled ? "release" : "take")}
+            disabled={controlBusy || inputBusy}
+          >
+            <Icon name={controlled ? "lock" : "user"} size={13} />
+            {controlBusy
+              ? t("处理中…", "Working…")
+              : controlled
+                ? t("释放接管", "Release control")
+                : t("接管控制", "Take control")}
+          </button>
+        )}
         {paused ? <Pill tone="warn">{t("已暂停", "Paused")}</Pill> : <Pill tone="ok">{t("实时刷新 1s", "Live · 1s")}</Pill>}
         <span className="toolbar-count">
           {filteredSessions.length}
@@ -290,6 +400,13 @@ export function BrowserView() {
           <button className="btn" onClick={retryList}>
             {t("重试", "Retry")}
           </button>
+        </div>
+      )}
+      {inputError && (
+        <div className="browser-inline-error" role="alert">
+          <Icon name="alert" size={14} />
+          <span>{t("操作失败：", "Action failed: ")}</span>
+          <span className="mono">{inputError}</span>
         </div>
       )}
 
@@ -358,15 +475,25 @@ export function BrowserView() {
               <div
                 className="browser-viewport"
                 role="region"
-                aria-label={t("受控浏览器只读实时画面", "Read-only live viewport of the controlled browser")}
+                aria-label={
+                  controlled
+                    ? t("受控浏览器实时画面（人工接管中）", "Live viewport of the controlled browser (operator control)")
+                    : t("受控浏览器实时画面", "Live viewport of the controlled browser")
+                }
                 aria-busy={!frameSrc && !frameError}
               >
                 {frameSrc ? (
                   <img
-                    className="browser-frame"
+                    className={cx("browser-frame", controlled && "takeover")}
                     src={frameSrc}
-                    alt={t("浏览器实时画面（只读）", "Live browser viewport (read-only)")}
+                    alt={
+                      controlled
+                        ? t("浏览器实时画面（点击接管）", "Live browser viewport (click to take control)")
+                        : t("浏览器实时画面", "Live browser viewport")
+                    }
                     draggable={false}
+                    onClick={controlled ? onFrameClick : undefined}
+                    title={controlled ? t("点击发送鼠标点击", "Click to send a mouse click") : undefined}
                   />
                 ) : frameError ? (
                   <div className="browser-frame-wait">
@@ -381,11 +508,67 @@ export function BrowserView() {
                 )}
               </div>
 
+              {controlled && (
+                <div className="browser-takeover">
+                  <form className="browser-takeover-form" onSubmit={submitText}>
+                    <input
+                      className="input mono"
+                      value={textInput}
+                      onChange={(e) => setTextInput(e.target.value)}
+                      placeholder={t("输入要发送到聚焦元素的文本…", "Text to type into the focused element…")}
+                      aria-label={t("发送到浏览器的文本", "Text to send to the browser")}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={inputBusy}
+                    />
+                    <button className="btn" type="submit" disabled={inputBusy || textInput.length === 0}>
+                      <Icon name="send" size={13} />
+                      {t("发送文本", "Send text")}
+                    </button>
+                  </form>
+                  <div className="browser-takeover-keys">
+                    {TAKEOVER_KEYS.map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className="btn"
+                        disabled={inputBusy}
+                        onClick={() => void sendInput({ type: "key", key: item.key })}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                    <span className="browser-takeover-sep" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={inputBusy}
+                      onClick={() => void sendInput({ type: "scroll", delta_y: -600 })}
+                    >
+                      {t("上滚", "Scroll ↑")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={inputBusy}
+                      onClick={() => void sendInput({ type: "scroll", delta_y: 600 })}
+                    >
+                      {t("下滚", "Scroll ↓")}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <p className="faint small browser-footnote">
-                {t(
-                  "只读实时视图：约每秒截取当前视口。此页面不接受键盘、鼠标或 URL 输入；如需操作页面，请通过 Agent 的 browser 工具。",
-                  "Read-only live view: the current viewport is captured about once per second. This page accepts no keyboard, mouse, or URL input; use the agent browser tool to interact with the page."
-                )}
+                {controlled
+                  ? t(
+                      "人工接管中：点击画面、输入文本或按键会直接作用于目标浏览器。接管期间 Agent 的 browser 工具会被拒绝；释放接管或 2 分钟 lease 到期后恢复。",
+                      "Operator control: clicks, text and keys go directly to the target browser. Agent browser tools are refused while you hold the lease; releasing it or letting the 2-minute lease expire restores agent access."
+                    )
+                  : t(
+                      "实时视图：约每秒截取当前视口。接管需显式点击上方按钮；lease 到期或释放后恢复 Agent 操作。",
+                      "Live view: the viewport is captured about once per second. Take control explicitly with the button above; agent access resumes on release or lease expiry."
+                    )}
               </p>
             </>
           ) : (
