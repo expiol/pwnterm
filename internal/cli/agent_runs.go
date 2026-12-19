@@ -118,6 +118,10 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		subOpts.Scope = append([]string(nil), currentTask.Scope...)
 	}
 	systemPrompt := prompt.BuildSubAgent(subOpts)
+	taskGoal := ""
+	if currentTask != nil {
+		taskGoal = currentTask.Goal
+	}
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                  a.config.Cwd,
@@ -139,11 +143,16 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		ContextReserveTokens: a.effective.ContextReserveTokens,
 		KeepRecentTokens:     a.effective.KeepRecentTokens,
 		CustomSystemPrompt:   systemPrompt,
-		UserSpecifiedModel:   a.effective.Model,
-		ModelTargets:         a.buildModelTargets(),
-		RetryPolicy:          a.retryPolicy(),
-		Streaming:            true,
-		OnTrace:              a.recordTrace,
+		// The sub-agent uses its own prompt template, so match trigger-only
+		// playbooks against the delegated prompt plus the parent task goal and
+		// append only a trigger-matched SKILL.md to the custom prompt. The
+		// engine keeps that playbook sticky across the run's model turns.
+		SkillSections:      subAgentSkillSections(agentPrompt, req.Description, taskGoal),
+		UserSpecifiedModel: a.effective.Model,
+		ModelTargets:       a.buildModelTargets(),
+		RetryPolicy:        a.retryPolicy(),
+		Streaming:          true,
+		OnTrace:            a.recordTrace,
 		OnStreamEvent: func(ev map[string]string) {
 			a.handleAgentStreamEvent(runID, ev)
 		},
@@ -173,6 +182,19 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	}
 	a.finishAgentRun(runID, result, err, ctx)
 	return result, err
+}
+
+// subAgentSkillSections returns the SkillSections callback for one delegated
+// run. It matches trigger-only playbooks against the delegated prompt, the run
+// description and the parent task goal (so a task-level intent such as BOLA is
+// not lost to the sub-agent's custom prompt), and returns only the auto-loaded
+// SKILL.md section — the sub-agent already gets the Skill catalog through the
+// resident Skill tool description. Nothing is injected when no trigger matches.
+func subAgentSkillSections(agentPrompt, description, taskGoal string) func(string) []string {
+	intent := strings.Join([]string{agentPrompt, description, taskGoal}, "\n")
+	return func(userText string) []string {
+		return tools.SkillAutoLoadedSectionsForIntent(intent, userText)
+	}
 }
 
 // agentRunRuntimeID attributes a delegated run to its canonical target

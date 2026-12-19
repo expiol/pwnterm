@@ -17,6 +17,17 @@ import (
 // deferred tools and MCP tools).
 const ToolSearchName = "ToolSearch"
 
+// playbookToolSearchHint keeps the trigger-only skill playbooks discoverable
+// when the Skill tool is deferred (the recon workflow keeps Skill out of
+// reconResidentTools: five tools plus ToolSearch). ToolSearchTool.Description
+// appends this compact hint only when Skill is not resident, so the default
+// workflow (where Skill is resident and its description already lists the
+// playbooks) pays zero extra prompt bytes. The hint is the trigger-miss path in
+// recon: load Skill through ToolSearch, then call it with one of the playbook
+// names from its listing. Its byte cost is part of the untriggered prompt
+// budget asserted in bughunt_playbooks_test.go.
+const playbookToolSearchHint = ` For PwnTerm skill playbooks (BOLA/IDOR, auth-boundary, backup-exposure, SSRF), search "skill" to load the Skill tool, then call it with the skill name.`
+
 const descToolSearch = `Load specialized tools that are not currently resident. Core tools are always available; use this before calling a tool such as http_request, traffic_replay_matrix, upsert_identity, report_finding, read_artifact_slice, session_send, manage_criteria, attack_paths, EnterPlanMode, TaskGet, TaskList, TaskKill, tool_catalog or any MCP tool. Query can be a tool name or a natural-language capability (for example "BOLA replay", "http request", "persistent session", "evidence vault", "plan mode", "background task" or "MCP"). Matching schemas become callable on the next turn and stay loaded for this session.`
 
 var defaultResidentTools = map[string]bool{
@@ -88,6 +99,18 @@ func (l *ToolLoader) SetResidentTools(always map[string]bool) {
 	l.mu.Lock()
 	l.always = copied
 	l.mu.Unlock()
+}
+
+// isResident reports whether a tool name is in the loader's always-resident
+// set. The ToolSearch description uses it so playbook discovery guidance is
+// only added when Skill is deferred (recon).
+func (l *ToolLoader) isResident(name string) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.always[name]
 }
 
 // ToolSearchResult describes a tool matched by ToolSearch.
@@ -357,6 +380,7 @@ var toolSearchAliases = map[string][]string{
 	"TaskList":              {"task", "background", "async", "jobs", "list", "running"},
 	"TaskKill":              {"task", "background", "async", "jobs", "kill", "stop", "cancel"},
 	"MultiEdit":             {"edit", "multi", "batch", "replace"},
+	"Skill":                 {"skill", "skills", "playbook", "playbooks", "bughunt", "bug hunt", "bola", "idor", "ssrf", "auth boundary", "backup exposure"},
 }
 
 func searchTerms(query string) []string {
@@ -466,6 +490,19 @@ func NewToolSearchTool(loader *ToolLoader) *ToolSearchTool {
 		},
 		loader: loader,
 	}
+}
+
+// Description returns the compact ToolSearch guidance. When Skill is not
+// resident (recon), a one-sentence playbook pointer is appended so a trigger
+// miss can still discover the trigger-only bug-hunt playbooks through ToolSearch
+// -> Skill -> playbook name; when Skill is resident (default workflows) the
+// base description is returned unchanged to keep the default prompt footprint
+// under the existing compact gate.
+func (t *ToolSearchTool) Description(ctx context.Context, input json.RawMessage, options types.ToolOptions) (string, error) {
+	if t.loader != nil && !t.loader.isResident("Skill") {
+		return descToolSearch + playbookToolSearchHint, nil
+	}
+	return descToolSearch, nil
 }
 
 func (t *ToolSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {

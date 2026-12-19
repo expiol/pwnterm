@@ -21,6 +21,7 @@ import (
 	"github.com/expiol/pwnterm/internal/services"
 	"github.com/expiol/pwnterm/internal/state"
 	"github.com/expiol/pwnterm/internal/storage"
+	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
 )
@@ -171,6 +172,12 @@ type QueryEngine struct {
 	lastCompaction     CompactionStats
 	lastNoProgressMsgs int
 	lastPrompt         string
+	// stickySkillSection keeps the trigger-matched playbook selected earlier in
+	// the active task/session so a follow-up such as "继续" does not drop it
+	// from the system prompt. stickySkillKey is sessionID + taskID; a new task
+	// or session resets it. Only one playbook is ever kept.
+	stickySkillSection string
+	stickySkillKey     string
 	// Context-meter anchor for pi-style token accounting: the newest real
 	// provider usage, the assistant message it belongs to, and the estimated
 	// system+tools prefix of that request.
@@ -255,6 +262,13 @@ type EngineState struct {
 	CompactionCount int
 	LastCompaction  CompactionStats
 	ReadFileState   types.FileStateCache
+	// StickySkillSection is the trigger-matched auto-loaded SKILL.md body kept
+	// for the active session/task, and StickySkillKey identifies that
+	// session/task (session ID + task ID). Hosts carry both across engine
+	// rebuilds so the playbook does not drop on a provider/model/workflow
+	// change; a different task or session clears it.
+	StickySkillSection string
+	StickySkillKey     string
 }
 
 // CostState is the per-response estimated-cost accumulator. It lives beside
@@ -1161,6 +1175,52 @@ func (e *QueryEngine) findCommand(prompt string) *types.Command {
 	return nil
 }
 
+// skillSectionsForTurn resolves the progressive skill sections for one model
+// turn. A trigger-matched auto-loaded playbook is sticky for the active
+// session/task: a follow-up such as "继续" that matches no trigger still gets
+// the playbook selected earlier instead of dropping ~2.4k tokens and churning
+// the prompt cache. A new trigger replaces the sticky playbook (never
+// accumulates several), and a new session or task (different key) clears it.
+func (e *QueryEngine) skillSectionsForTurn(lastPrompt, taskID string) []string {
+	key := e.sessionID + "\x00" + strings.TrimSpace(taskID)
+	sections := e.config.SkillSections(lastPrompt)
+	catalog := make([]string, 0, len(sections))
+	active := ""
+	for _, section := range sections {
+		if strings.TrimSpace(section) == "" {
+			continue
+		}
+		if tools.IsAutoLoadedSkillSection(section) {
+			// SkillPromptSections already auto-loads at most one playbook; if
+			// a custom callback returns several, keep only the first so
+			// playbooks never accumulate.
+			if active == "" {
+				active = section
+			}
+			continue
+		}
+		catalog = append(catalog, section)
+	}
+	if active != "" {
+		e.mu.Lock()
+		e.stickySkillSection = active
+		e.stickySkillKey = key
+		e.mu.Unlock()
+		return append(catalog, active)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stickySkillKey == key && e.stickySkillSection != "" {
+		return append(catalog, e.stickySkillSection)
+	}
+	if e.stickySkillKey != key {
+		// A new task/session must not inherit the previous task's playbook.
+		e.stickySkillSection = ""
+		e.stickySkillKey = ""
+	}
+	return catalog
+}
+
 // buildSystemPrompt builds the system prompt through the prompt package.
 func (e *QueryEngine) buildSystemPrompt() string {
 	cwd := e.config.Cwd
@@ -1199,12 +1259,21 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	}
 	taskCtx := e.activeTaskContext()
 	sections := e.runtimeSections()
-	if e.config.SkillSections != nil && e.config.CustomSystemPrompt == "" {
+	lastPrompt := ""
+	var skillSections []string
+	if e.config.SkillSections != nil {
 		e.mu.RLock()
-		lastPrompt := e.lastPrompt
+		lastPrompt = e.lastPrompt
 		e.mu.RUnlock()
-		sections = append(sections, e.config.SkillSections(lastPrompt)...)
+		skillSections = e.skillSectionsForTurn(lastPrompt, taskCtx.TaskID)
 	}
+	if e.config.CustomSystemPrompt != "" {
+		// Custom prompts (delegated sub-agents) bypass prompt.Build but still
+		// receive a trigger-matched playbook; the body is kept sticky across
+		// their turns and not duplicated when already present in the prompt.
+		return tools.AppendSkillSections(e.config.CustomSystemPrompt, skillSections, lastPrompt)
+	}
+	sections = append(sections, skillSections...)
 	if e.config.DynamicSections != nil {
 		sections = append(sections, e.config.DynamicSections()...)
 	}
@@ -1238,9 +1307,6 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		InstalledTools:  taskCtx.InstalledTools,
 		CatalogSummary:  e.config.CatalogSummary,
 		RuntimeSections: sections,
-	}
-	if e.config.CustomSystemPrompt != "" {
-		return e.config.CustomSystemPrompt
 	}
 	result := prompt.Build(opts)
 	if e.config.AppendSystemPrompt != "" {
@@ -1827,12 +1893,14 @@ func (e *QueryEngine) ExportState() EngineState {
 	messages := make([]types.Message, len(e.mutableMessages))
 	copy(messages, e.mutableMessages)
 	return EngineState{
-		Messages:        messages,
-		Usage:           e.totalUsage,
-		Cost:            e.cost,
-		CompactionCount: e.compactionCount,
-		LastCompaction:  e.lastCompaction,
-		ReadFileState:   e.readFileState,
+		Messages:           messages,
+		Usage:              e.totalUsage,
+		Cost:               e.cost,
+		CompactionCount:    e.compactionCount,
+		LastCompaction:     e.lastCompaction,
+		ReadFileState:      e.readFileState,
+		StickySkillSection: e.stickySkillSection,
+		StickySkillKey:     e.stickySkillKey,
 	}
 }
 
@@ -1854,6 +1922,8 @@ func (e *QueryEngine) ImportState(state EngineState) {
 	if state.ReadFileState != nil {
 		e.readFileState = state.ReadFileState
 	}
+	e.stickySkillSection = state.StickySkillSection
+	e.stickySkillKey = state.StickySkillKey
 }
 
 // GetMessages returns a copy of the current messages so callers never hold a

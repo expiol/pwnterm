@@ -29,6 +29,42 @@ func SkillAutoLoadedSections(userText string) []string {
 	return autoLoadedSkillSections(userText, skills)
 }
 
+// SkillPromptSectionsForIntent builds the progressive skill context for a
+// persistent intent (for example a scheduler task goal) combined with the
+// latest prompt. Hosts whose prompt template is fixed use it so a trigger-only
+// playbook still auto-loads from the task intent when the template itself has
+// no trigger phrase.
+func SkillPromptSectionsForIntent(intent, userText string) []string {
+	return SkillPromptSections(joinSkillIntent(intent, userText))
+}
+
+// SkillAutoLoadedSectionsForIntent is the auto-load-only counterpart of
+// SkillPromptSectionsForIntent for hosts that build a custom system prompt and
+// therefore must not receive the resident skill catalog inline.
+func SkillAutoLoadedSectionsForIntent(intent, userText string) []string {
+	return SkillAutoLoadedSections(joinSkillIntent(intent, userText))
+}
+
+// joinSkillIntent merges a persistent intent with the latest prompt without
+// repeating text that is already part of the other side. It is intentionally
+// substring-based like the rest of the trigger router.
+func joinSkillIntent(intent, userText string) string {
+	intent = strings.TrimSpace(intent)
+	userText = strings.TrimSpace(userText)
+	switch {
+	case intent == "":
+		return userText
+	case userText == "":
+		return intent
+	case strings.Contains(intent, userText):
+		return intent
+	case strings.Contains(userText, intent):
+		return userText
+	default:
+		return intent + "\n" + userText
+	}
+}
+
 // MatchSkillsByTrigger returns skills whose trigger keywords (or explicit
 // skill name) occur in userText, ordered by priority descending and name.
 func MatchSkillsByTrigger(userText string, skills []SkillDefinition) []SkillDefinition {
@@ -95,6 +131,19 @@ func isSkillNameByte(b byte) bool {
 // discoverable and loadable by name through the Skill tool's description.
 const bugHuntPlaybookPrefix = "bughunt-"
 
+// AutoLoadedSkillSectionPrefix identifies the trigger-matched SKILL.md section
+// returned by SkillPromptSections and SkillAutoLoadedSections. Hosts that keep
+// an active playbook sticky across turns (the query engine) and hosts that
+// append it to a prebuilt prompt (delegated sub-agents) rely on this prefix;
+// the resident skill catalog never starts with it.
+const AutoLoadedSkillSectionPrefix = "# Auto-loaded skill: "
+
+// IsAutoLoadedSkillSection reports whether a skill prompt section is a
+// trigger-matched auto-loaded SKILL.md body rather than static catalog text.
+func IsAutoLoadedSkillSection(section string) bool {
+	return strings.HasPrefix(section, AutoLoadedSkillSectionPrefix)
+}
+
 // isBugHuntPlaybook reports whether a skill is one of the trigger-only
 // bug-hunt playbooks. Custom operator skills keep their normal catalog entry
 // unless they intentionally adopt the bughunt-* prefix.
@@ -134,7 +183,7 @@ func autoLoadedSkillSections(userText string, skills []SkillDefinition) []string
 		return nil
 	}
 	var b strings.Builder
-	b.WriteString("# Auto-loaded skill: ")
+	b.WriteString(AutoLoadedSkillSectionPrefix)
 	b.WriteString(top.Name)
 	b.WriteString("\nThe current operator message matched this skill's trigger keywords. Its top-level SKILL.md is already loaded below; do not reload the main SKILL.md. Use the Skill tool with `file` only for a listed reference, or load a different skill when the task calls for it.\n\n")
 	b.WriteString(formatSkillInstructions(top, content))
@@ -147,6 +196,102 @@ func autoLoadedSkillSections(userText string, skills []SkillDefinition) []string
 		b.WriteString(strings.Join(others, ", "))
 	}
 	return []string{b.String()}
+}
+
+// AppendSkillSections appends already-resolved skill prompt sections to a
+// prebuilt system prompt (for example a delegated sub-agent's custom prompt).
+// Auto-loaded playbook sections whose section text or SKILL.md body is already
+// present in the prompt or in any alsoCheck text (such as the delegated task
+// prompt) are skipped, so a playbook body is never duplicated. Non-auto
+// sections (the resident catalog) are appended verbatim.
+func AppendSkillSections(systemPrompt string, sections []string, alsoCheck ...string) string {
+	if len(sections) == 0 {
+		return systemPrompt
+	}
+	haystacks := make([]string, 0, 1+len(alsoCheck))
+	if systemPrompt != "" {
+		haystacks = append(haystacks, systemPrompt)
+	}
+	for _, extra := range alsoCheck {
+		if strings.TrimSpace(extra) != "" {
+			haystacks = append(haystacks, extra)
+		}
+	}
+	added := make([]string, 0, len(sections))
+	for _, section := range sections {
+		section = strings.TrimSpace(section)
+		if section == "" {
+			continue
+		}
+		if IsAutoLoadedSkillSection(section) && autoLoadedSkillAlreadyPresent(haystacks, section) {
+			continue
+		}
+		added = append(added, section)
+	}
+	if len(added) == 0 {
+		return systemPrompt
+	}
+	joined := strings.Join(added, "\n\n")
+	if strings.TrimSpace(systemPrompt) == "" {
+		return joined
+	}
+	return strings.TrimRight(systemPrompt, "\n") + "\n\n" + joined
+}
+
+// autoLoadedSkillAlreadyPresent checks whether the playbook body described by
+// an auto-loaded section is already in one of the haystacks. It matches the
+// full section, the full SKILL.md (including frontmatter) and the SKILL.md body
+// without frontmatter so a parent that pasted the playbook into a delegated
+// prompt does not get a second copy in the child's system prompt.
+func autoLoadedSkillAlreadyPresent(haystacks []string, section string) bool {
+	firstLine := section
+	if idx := strings.IndexByte(section, '\n'); idx >= 0 {
+		firstLine = section[:idx]
+	}
+	name := strings.TrimSpace(strings.TrimPrefix(firstLine, AutoLoadedSkillSectionPrefix))
+	needles := []string{section}
+	if name != "" {
+		if skills, _ := LoadSkillDefinitions(""); len(skills) > 0 {
+			for _, skill := range skills {
+				if skill.Name != name {
+					continue
+				}
+				if body, err := skillBody(skill); err == nil {
+					if trimmed := strings.TrimSpace(body); trimmed != "" {
+						needles = append(needles, trimmed)
+					}
+					if stripped := skillBodyWithoutFrontmatter(body); len(stripped) >= 200 {
+						needles = append(needles, stripped)
+					}
+				}
+				break
+			}
+		}
+	}
+	for _, hay := range haystacks {
+		for _, needle := range needles {
+			if needle != "" && strings.Contains(hay, needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// skillBodyWithoutFrontmatter returns the markdown body after a leading YAML
+// frontmatter block, or the trimmed content when it has no frontmatter.
+func skillBodyWithoutFrontmatter(content string) string {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	if !strings.HasPrefix(strings.TrimSpace(normalized), "---") {
+		return strings.TrimSpace(normalized)
+	}
+	lines := strings.Split(normalized, "\n")
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			return strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+		}
+	}
+	return ""
 }
 
 func skillBody(skill SkillDefinition) (string, error) {

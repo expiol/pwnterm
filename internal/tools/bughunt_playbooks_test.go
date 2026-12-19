@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -402,21 +403,48 @@ func TestBugHuntFirstPromptBudgetWhenUntriggered(t *testing.T) {
 	if strings.Contains(combined, "bughunt-") {
 		t.Fatalf("untriggered skill sections mention a bug-hunt playbook:\n%s", combined)
 	}
-	// The only untriggered first-prompt cost is the four name+description
-	// lines in the always-resident Skill tool description (default workflow;
-	// the recon resident set omits Skill entirely). Measure them directly.
+	// The two workflow paths pay different (mutually exclusive) untriggered
+	// costs: default workflows keep Skill resident, so the four name+description
+	// lines in its tool description are the only playbook cost (ToolSearch has
+	// no hint there); the compact recon workflow defers Skill, so its only cost
+	// is the one-sentence playbook pointer appended to the ToolSearch
+	// description. Measure both and enforce the 500-token cap on the worse one.
 	desc, err := NewSkillTool().Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Skill tool description: %v", err)
 	}
-	deltaBytes := 0
+	defaultLoader := NewToolLoader(nil, func() []types.Tool { return nil })
+	defaultSearchDesc, err := defaultLoader.SearchTool().Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("default ToolSearch description: %v", err)
+	}
+	if strings.Contains(defaultSearchDesc, playbookToolSearchHint) {
+		t.Fatal("default workflow (Skill resident) ToolSearch description carries the recon playbook hint; it would double-count and can break the default compact gate")
+	}
+	reconLoader := NewToolLoader(ResidentToolNamesForWorkflow("recon"), func() []types.Tool { return nil })
+	reconSearchDesc, err := reconLoader.SearchTool().Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("recon ToolSearch description: %v", err)
+	}
+	if !strings.Contains(reconSearchDesc, playbookToolSearchHint) {
+		t.Fatal("recon ToolSearch description is missing the playbook discovery hint")
+	}
+	if !strings.Contains(reconSearchDesc, "Skill") || !strings.Contains(reconSearchDesc, "playbook") {
+		t.Fatalf("recon ToolSearch description does not point at Skill playbooks:\n%s", reconSearchDesc)
+	}
+	skillLineBytes := 0
 	for _, name := range bugHuntPlaybookNames {
 		skill := bugHuntLoadedSkill(t, name)
 		line := "\n- " + name + ": " + skill.Description
 		if !strings.Contains(desc, line) {
 			t.Fatalf("Skill tool description is missing discoverable entry %q", line)
 		}
-		deltaBytes += len(line)
+		skillLineBytes += len(line)
+	}
+	hintBytes := len(playbookToolSearchHint)
+	deltaBytes := skillLineBytes
+	if hintBytes > deltaBytes {
+		deltaBytes = hintBytes
 	}
 	deltaTokens := (deltaBytes + constants.BytesPerToken - 1) / constants.BytesPerToken
 	maxTokens := 500
@@ -430,7 +458,9 @@ func TestBugHuntFirstPromptBudgetWhenUntriggered(t *testing.T) {
 	for _, name := range bugHuntPlaybookNames {
 		playbookBytes += len(bugHuntLoadedSkill(t, name).Content)
 	}
-	t.Logf("untriggered delta: skill-system sections 0 bytes; Skill tool description +%d bytes = ~%d tokens (bytes/%d); full 4 playbooks would be %d bytes = ~%d tokens; budget limit %d tokens",
+	t.Logf("untriggered delta: skill-system sections 0 bytes; default workflow Skill tool description lines +%d bytes (~%d tokens); recon ToolSearch playbook hint +%d bytes (~%d tokens); worse case %d bytes = ~%d tokens (bytes/%d); full 4 playbooks would be %d bytes = ~%d tokens; budget limit %d tokens",
+		skillLineBytes, (skillLineBytes+constants.BytesPerToken-1)/constants.BytesPerToken,
+		hintBytes, (hintBytes+constants.BytesPerToken-1)/constants.BytesPerToken,
 		deltaBytes, deltaTokens, constants.BytesPerToken,
 		playbookBytes, (playbookBytes+constants.BytesPerToken-1)/constants.BytesPerToken, maxTokens)
 }
@@ -471,5 +501,82 @@ func TestBugHuntPlaybooksDoNotUseHeavyTables(t *testing.T) {
 		if len(rows) > 4 {
 			t.Errorf("%s: %d markdown table rows; keep playbooks compact with lists, not tables", name, len(rows))
 		}
+	}
+}
+
+// TestBugHuntPlaybooksDiscoverableInReconTriggerMiss exercises the recon
+// trigger-miss path end to end against the real tool registry: with the recon
+// resident set (where Skill is deliberately deferred to keep the footprint
+// compact), the always-resident ToolSearch description points at Skill, a
+// playbook-oriented ToolSearch query loads Skill for the next turn, the Skill
+// tool description lists the four playbooks, and Skill loads the body by name.
+func TestBugHuntPlaybooksDiscoverableInReconTriggerMiss(t *testing.T) {
+	bugHuntTestEnv(t)
+	recon := ResidentToolNamesForWorkflow("recon")
+	if recon["Skill"] {
+		t.Fatalf("recon resident set unexpectedly includes Skill; keep it deferred and use the ToolSearch hint")
+	}
+
+	// The recon session's real tool universe: the default registry plus the
+	// configure_engagement tool the loader expects resident (a stub is enough
+	// for discovery; footprint is measured separately in internal/cli).
+	all := NewToolRegistry().List()
+	all = append(all, stubLoaderTool("configure_engagement", "bind an engagement task"))
+	loader := NewToolLoader(ResidentToolNamesForWorkflow("recon"), func() []types.Tool { return all })
+	if visible := namesOf(loader.Visible()); hasName(visible, "Skill") {
+		t.Fatalf("Skill should not be resident in recon before ToolSearch: %v", visible)
+	}
+	if visible := namesOf(loader.Visible()); !hasName(visible, ToolSearchName) {
+		t.Fatalf("recon visible tools missing %s: %v", ToolSearchName, visible)
+	}
+	searchDesc, err := loader.SearchTool().Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("recon ToolSearch description: %v", err)
+	}
+	if !strings.Contains(searchDesc, playbookToolSearchHint) {
+		t.Fatalf("always-resident recon ToolSearch description is missing the playbook hint:\n%s", searchDesc)
+	}
+
+	results, _ := loader.SearchAndLoad("bug-hunt playbook", 8)
+	foundSkill := false
+	for _, result := range results {
+		if result.Name == "Skill" {
+			foundSkill = true
+		}
+	}
+	if !foundSkill {
+		t.Fatalf("ToolSearch(%q) did not surface the Skill tool: %+v", "bug-hunt playbook", results)
+	}
+	if visible := namesOf(loader.Visible()); !hasName(visible, "Skill") {
+		t.Fatalf("Skill not callable after ToolSearch load: %v", visible)
+	}
+
+	skillTool, ok := NewToolRegistry().Get("Skill")
+	if !ok {
+		t.Fatal("default registry has no Skill tool")
+	}
+	desc, err := skillTool.Description(context.Background(), nil, types.ToolOptions{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Skill tool description: %v", err)
+	}
+	for _, name := range bugHuntPlaybookNames {
+		if !strings.Contains(desc, "\n- "+name+": ") {
+			t.Fatalf("Skill tool description does not list %s, so a trigger miss has no explicit fallback", name)
+		}
+	}
+
+	args, err := json.Marshal(map[string]any{"skill_name": "bughunt-bola"})
+	if err != nil {
+		t.Fatalf("marshal Skill args: %v", err)
+	}
+	res, err := skillTool.Call(context.Background(), args, &types.ToolContext{
+		Options: types.ToolOptions{Cwd: t.TempDir()},
+	}, nil, nil, nil)
+	if err != nil || res == nil || res.Error != nil {
+		t.Fatalf("Skill(bughunt-bola) failed: err=%v result=%+v", err, res)
+	}
+	output, _ := res.Output.(string)
+	if !strings.Contains(output, "Skill: bughunt-bola") || !strings.Contains(output, "# BOLA / IDOR") {
+		t.Fatalf("Skill(bughunt-bola) did not return the BOLA playbook: %q", output)
 	}
 }
