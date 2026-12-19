@@ -1,6 +1,6 @@
 ---
 name: bughunt-ssrf
-description: SSRF playbook for URL-fetch inputs: internal reachability, OOB canary, metadata limits, negative controls and evidence gate.
+description: SSRF URL-fetch and internal-reachability playbook.
 triggers: ssrf, server-side request forgery, server side request forgery, 服务端请求伪造, 服务器端请求伪造, url fetch, url preview, url 抓取, 抓取 url, 远程图片, 云元数据, 169.254.169.254, metadata endpoint, 内网探测, 内网请求, 任意 url 请求, 任意url请求, fetch url
 priority: 11
 license: MIT

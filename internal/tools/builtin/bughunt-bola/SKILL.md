@@ -1,6 +1,6 @@
 ---
 name: bughunt-bola
-description: BOLA/IDOR playbook for object-level authorization diff across two users or tenants, with negative controls and evidence gate.
+description: BOLA/IDOR multi-role diff.
 triggers: idor, bola, broken object level authorization, object level authorization, object-level authorization, insecure direct object reference, broken access control, access-control audit, access control audit, access-control review, access control review, access-control testing, access control testing, resource ownership, ownership field, 水平越权, 对象越权, 对象级授权, id 越权, id越权, 跨租户, 跨用户, 跨账号, cross-tenant, cross-user access, 别人的订单, 其他用户的订单, 权限审计, 访问控制审计
 priority: 14
 license: MIT

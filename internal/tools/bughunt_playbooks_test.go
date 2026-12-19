@@ -16,7 +16,13 @@ var bugHuntPlaybookNames = []string{
 	"bughunt-auth-boundary",
 	"bughunt-backup-exposure",
 	"bughunt-bola",
+	"bughunt-graphql",
+	"bughunt-jwt",
+	"bughunt-race",
+	"bughunt-sqli",
 	"bughunt-ssrf",
+	"bughunt-upload-path",
+	"bughunt-xss",
 }
 
 // bugHuntSingleIntentCases are operator prompts with exactly one matching
@@ -36,6 +42,18 @@ var bugHuntSingleIntentCases = []struct {
 	{"bughunt-ssrf", "试试 SSRF，让服务端请求 http://169.254.169.254/latest/meta-data/"},
 	{"bughunt-ssrf", "Check if the image_url parameter is vulnerable to server-side request forgery"},
 	{"bughunt-ssrf", "这个 URL 抓取功能能不能打内网？测一下服务端请求伪造"},
+	{"bughunt-sqli", "Check /api/search?q= for SQL injection"},
+	{"bughunt-sqli", "Test /api/search?q= for blind SQL injection"},
+	{"bughunt-xss", "Test the search page for reflected XSS"},
+	{"bughunt-xss", "Check whether stored cross-site scripting in the profile bio executes for another user"},
+	{"bughunt-upload-path", "Test whether the avatar upload allows an unrestricted file upload"},
+	{"bughunt-upload-path", "Check /download?file= for path traversal and local file inclusion"},
+	{"bughunt-jwt", "Test whether the JWT accepts alg=none or a forged token"},
+	{"bughunt-jwt", "Check the session JWT for alg=none and weak signing key handling"},
+	{"bughunt-graphql", "Check GraphQL introspection and batching on /graphql"},
+	{"bughunt-graphql", "Check the GraphQL API for field-level resolver authorization"},
+	{"bughunt-race", "Test for a race condition in coupon redemption (double spend)"},
+	{"bughunt-race", "Check the withdrawal endpoint for TOCTOU or concurrent balance manipulation"},
 }
 
 // bugHuntUnrelatedCases are tasks that must not inject any bug-hunt playbook:
@@ -109,6 +127,12 @@ func TestBugHuntPlaybooksLoadAsOriginalMITBuiltins(t *testing.T) {
 		"bughunt-backup-exposure": 13,
 		"bughunt-auth-boundary":   12,
 		"bughunt-ssrf":            11,
+		"bughunt-sqli":            10,
+		"bughunt-xss":             9,
+		"bughunt-upload-path":     8,
+		"bughunt-jwt":             7,
+		"bughunt-graphql":         6,
+		"bughunt-race":            5,
 	}
 	for _, name := range bugHuntPlaybookNames {
 		skill := bugHuntLoadedSkill(t, name)
@@ -184,6 +208,12 @@ func TestBugHuntPlaybookRequiredSections(t *testing.T) {
 		"bughunt-auth-boundary":   {"CWE-862", "CWE-863", "CWE-306", "BFLA", "T1548", "T1078"},
 		"bughunt-backup-exposure": {"CWE-530", "CWE-538", "CWE-552", "T1552.001", "Directory Listing Enabled"},
 		"bughunt-ssrf":            {"CWE-918", "API7", "T1552.005", "T1046", "SSRF"},
+		"bughunt-sqli":            {"CWE-89", "SQLi", "T1190", "T1078", "CWE-564"},
+		"bughunt-xss":             {"CWE-79", "T1059.007", "T1190", "T1078"},
+		"bughunt-upload-path":     {"CWE-434", "CWE-22", "CWE-23", "CWE-98", "T1105", "T1190", "T1078", "Unrestricted File Upload", "Path Traversal"},
+		"bughunt-jwt":             {"CWE-347", "CWE-345", "CWE-287", "CWE-613", "T1550.001", "T1078"},
+		"bughunt-graphql":         {"CWE-200", "CWE-862", "CWE-863", "T1190", "T1078", "GraphQL"},
+		"bughunt-race":            {"CWE-362", "CWE-367", "CWE-841", "T1190", "T1078", "T1499", "Race Conditions"},
 	}
 	for _, name := range bugHuntPlaybookNames {
 		skill := bugHuntLoadedSkill(t, name)
@@ -458,11 +488,11 @@ func TestBugHuntFirstPromptBudgetWhenUntriggered(t *testing.T) {
 	for _, name := range bugHuntPlaybookNames {
 		playbookBytes += len(bugHuntLoadedSkill(t, name).Content)
 	}
-	t.Logf("untriggered delta: skill-system sections 0 bytes; default workflow Skill tool description lines +%d bytes (~%d tokens); recon ToolSearch playbook hint +%d bytes (~%d tokens); worse case %d bytes = ~%d tokens (bytes/%d); full 4 playbooks would be %d bytes = ~%d tokens; budget limit %d tokens",
+	t.Logf("untriggered delta: skill-system sections 0 bytes; default workflow Skill tool description lines +%d bytes (~%d tokens); recon ToolSearch playbook hint +%d bytes (~%d tokens); worse case %d bytes = ~%d tokens (bytes/%d); full %d playbooks would be %d bytes = ~%d tokens; budget limit %d tokens",
 		skillLineBytes, (skillLineBytes+constants.BytesPerToken-1)/constants.BytesPerToken,
 		hintBytes, (hintBytes+constants.BytesPerToken-1)/constants.BytesPerToken,
 		deltaBytes, deltaTokens, constants.BytesPerToken,
-		playbookBytes, (playbookBytes+constants.BytesPerToken-1)/constants.BytesPerToken, maxTokens)
+		len(bugHuntPlaybookNames), playbookBytes, (playbookBytes+constants.BytesPerToken-1)/constants.BytesPerToken, maxTokens)
 }
 
 func TestBugHuntPlaybooksStayOutOfResidentCatalogButRemainDiscoverable(t *testing.T) {
@@ -509,7 +539,7 @@ func TestBugHuntPlaybooksDoNotUseHeavyTables(t *testing.T) {
 // resident set (where Skill is deliberately deferred to keep the footprint
 // compact), the always-resident ToolSearch description points at Skill, a
 // playbook-oriented ToolSearch query loads Skill for the next turn, the Skill
-// tool description lists the four playbooks, and Skill loads the body by name.
+// tool description lists all playbooks, and Skill loads the body by name.
 func TestBugHuntPlaybooksDiscoverableInReconTriggerMiss(t *testing.T) {
 	bugHuntTestEnv(t)
 	recon := ResidentToolNamesForWorkflow("recon")

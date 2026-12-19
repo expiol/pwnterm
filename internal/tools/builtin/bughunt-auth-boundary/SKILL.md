@@ -1,6 +1,6 @@
 ---
 name: bughunt-auth-boundary
-description: Auth-boundary playbook for role, admin-only and function-level authorization checks across admin, low-privilege and anonymous identities.
+description: Role/admin authorization, auth-bypass.
 triggers: auth boundary, authentication boundary, authorization boundary, 认证边界, 权限边界, auth bypass, authentication bypass, authorization bypass, 认证绕过, 鉴权绕过, 权限绕过, 授权绕过, bfla, broken function level authorization, function level authorization, vertical privilege escalation, privilege escalation, 垂直越权, 提权, 管理员接口, 后台接口, 管理接口, 后台越权, 管理后台越权, 越权访问管理, 普通用户访问, 未授权访问, 匿名访问, 角色校验, 权限校验, 角色权限检查, 管理员权限检查, admin-only, admin only, admin endpoint, admin authorization, admin access control, role check, role-based access control bypass, rbac bypass, unauthenticated access, 越权, broken access control, access-control boundary, access control boundary, access-control audit, access control audit, authorization audit, permission claims, 权限审计, 访问控制审计
 priority: 12
 license: MIT

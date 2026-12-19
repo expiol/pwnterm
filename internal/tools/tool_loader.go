@@ -26,7 +26,7 @@ const ToolSearchName = "ToolSearch"
 // recon: load Skill through ToolSearch, then call it with one of the playbook
 // names from its listing. Its byte cost is part of the untriggered prompt
 // budget asserted in bughunt_playbooks_test.go.
-const playbookToolSearchHint = ` For PwnTerm skill playbooks (BOLA/IDOR, auth-boundary, backup-exposure, SSRF), search "skill" to load the Skill tool, then call it with the skill name.`
+const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup), search "skill" to load the Skill tool, then call it with the skill name.`
 
 const descToolSearch = `Load specialized tools that are not currently resident. Core tools are always available; use this before calling a tool such as http_request, traffic_replay_matrix, upsert_identity, report_finding, read_artifact_slice, session_send, manage_criteria, attack_paths, EnterPlanMode, TaskGet, TaskList, TaskKill, tool_catalog or any MCP tool. Query can be a tool name or a natural-language capability (for example "BOLA replay", "http request", "persistent session", "evidence vault", "plan mode", "background task" or "MCP"). Matching schemas become callable on the next turn and stay loaded for this session.`
 
