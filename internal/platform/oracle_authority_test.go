@@ -209,14 +209,12 @@ func TestIdentityRoleMigrationFollowsV14OnPreV32Database(t *testing.T) {
 	}
 }
 
-func oracleReceiptDetails(oracleID, verdict string) string {
-	return `{"oracleId":"` + oracleID + `","version":1,"verdict":"` + verdict + `"}`
-}
-
 // TestDeterministicRuleMethodWhitelistRejectsCustomAndUnknown is the P0 Oracle
 // authority test: only the three built-in oracle methods can carry trusted
-// deterministic_rule authority, their Details must be a consistent oracle
-// receipt, and custom-http / unknown methods are rejected without writing a row.
+// deterministic_rule authority, their Details must be a full digest-bound
+// oracle receipt with a matching taskId and all-passing assertions for a
+// verified result, and custom-http / unknown methods or tampered/empty-shell
+// receipts are rejected without writing a row.
 func TestDeterministicRuleMethodWhitelistRejectsCustomAndUnknown(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
@@ -226,6 +224,38 @@ func TestDeterministicRuleMethodWhitelistRejectsCustomAndUnknown(t *testing.T) {
 	}
 	ev := addAuthorityEvidence(t, store, task.ID, "candidate proof")
 
+	validUnauth := validOracleReceiptJSON(task.ID, true)
+	failedUnauth := validOracleReceiptJSON(task.ID, false)
+	validBola := bolaReceiptFixture(task.ID, true, nil)
+	authEnforced := authBoundaryReceiptFixture(task.ID, true, nil)
+	authBypass := authBoundaryReceiptFixture(task.ID, false, nil)
+	// Tampered receipt: change a recorded status but keep the original digest.
+	tampered := strings.Replace(validUnauth, `"statusCode":200`, `"statusCode":201`, 1)
+	if tampered == validUnauth {
+		t.Fatal("fixture tamper did not change the receipt")
+	}
+	// Correctly signed receipts that are semantically invalid in one dimension.
+	badVersion := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) { r.Version = 2 })
+	wrongTask := oracleReceiptFixture("tsk_other_task", true, nil)
+	noAssertions := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) { r.Assertions = nil })
+	failingAssertion := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) { r.Assertions[0].Pass = false })
+	allPassInsufficient := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) { r.Verdict = OracleVerdictInsufficient })
+	noProbes := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) { r.Requests = nil })
+	noNegativeControl := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) { r.NegativeControl = nil })
+	noNCAssertion := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) {
+		r.Assertions = []oracleReceiptAssertion{{ID: "unauth_2xx", Pass: true}}
+	})
+	badNonce := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) { r.NegativeControl.Nonce = "NOTHEX" })
+	writeMethod := oracleReceiptFixture(task.ID, true, func(r *oracleReceipt) {
+		r.Method = "POST"
+		for i := range r.Requests {
+			r.Requests[i].Method = "POST"
+		}
+	})
+	badVerdictAuth := authBoundaryReceiptFixture(task.ID, false, func(r *oracleReceipt) { r.Verdict = OracleVerdictVulnerable })
+	unsigned := unsignedOracleReceiptJSON(task.ID, true, nil, "")
+	forgedShell := `{"oracleId":"unauth-exposure","version":1,"verdict":"vulnerable"}`
+
 	bad := []struct {
 		name    string
 		method  string
@@ -233,19 +263,34 @@ func TestDeterministicRuleMethodWhitelistRejectsCustomAndUnknown(t *testing.T) {
 		details string
 		substr  string
 	}{
-		{"custom-http method", "oracle:custom-http:v1", "verified", oracleReceiptDetails("custom-http", "vulnerable"), "not a built-in oracle"},
-		{"bare custom-http", "custom-http", "verified", oracleReceiptDetails("custom-http", "vulnerable"), "not a built-in oracle"},
-		{"unknown oracle method", "oracle:bola-diff:v2", "verified", oracleReceiptDetails("bola-diff", "vulnerable"), "not a built-in oracle"},
-		{"empty method defaults to cross_artifact_check", "", "verified", oracleReceiptDetails("bola-diff", "vulnerable"), "not a built-in oracle"},
+		{"custom-http method", "oracle:custom-http:v1", "verified", validBola, "not a built-in oracle"},
+		{"bare custom-http", "custom-http", "verified", validBola, "not a built-in oracle"},
+		{"unknown oracle method", "oracle:bola-diff:v2", "verified", validBola, "not a built-in oracle"},
+		{"empty method defaults to cross_artifact_check", "", "verified", validBola, "not a built-in oracle"},
 		{"missing receipt", "oracle:bola-diff:v1", "verified", "", "requires the JSON oracle receipt"},
 		{"invalid receipt json", "oracle:bola-diff:v1", "verified", "not-json", "must be the JSON oracle receipt"},
-		{"receipt oracle mismatch", "oracle:bola-diff:v1", "verified", oracleReceiptDetails("unauth-exposure", "vulnerable"), "receipt oracleId"},
-		{"receipt wrong version", "oracle:bola-diff:v1", "verified", `{"oracleId":"bola-diff","version":2,"verdict":"vulnerable"}`, "receipt version"},
-		{"invalid verdict for oracle", "oracle:auth-boundary:v1", "verified", oracleReceiptDetails("auth-boundary", "vulnerable"), "not valid for oracle"},
-		{"verified with insufficient verdict", "oracle:bola-diff:v1", "verified", oracleReceiptDetails("bola-diff", "insufficient"), "requires a positive oracle verdict"},
-		{"insufficient with vulnerable verdict", "oracle:bola-diff:v1", "insufficient", oracleReceiptDetails("bola-diff", "vulnerable"), "conflicts with positive oracle verdict"},
-		{"contradicted with vulnerable verdict", "oracle:bola-diff:v1", "contradicted", oracleReceiptDetails("bola-diff", "vulnerable"), "conflicts with positive oracle verdict"},
-		{"bypass observed cannot verify", "oracle:auth-boundary:v1", "verified", oracleReceiptDetails("auth-boundary", "bypass_observed"), "requires a positive oracle verdict"},
+		{"receipt oracle mismatch", "oracle:bola-diff:v1", "verified", validUnauth, "receipt oracleId"},
+		{"receipt wrong version", OracleMethod(OracleUnauthExposure), "verified", badVersion, "receipt version"},
+		{"invalid verdict for oracle", OracleMethod(OracleAuthBoundary), "verified", badVerdictAuth, "not valid for oracle"},
+		{"verified with insufficient verdict", OracleMethod(OracleUnauthExposure), "verified", failedUnauth, "requires a positive oracle verdict"},
+		{"insufficient with vulnerable verdict", OracleMethod(OracleUnauthExposure), "insufficient", validUnauth, "conflicts with positive oracle verdict"},
+		{"contradicted with vulnerable verdict", OracleMethod(OracleUnauthExposure), "contradicted", validUnauth, "conflicts with positive oracle verdict"},
+		{"bypass observed cannot verify", OracleMethod(OracleAuthBoundary), "verified", authBypass, "requires a positive oracle verdict"},
+		{"tampered receipt digest", OracleMethod(OracleUnauthExposure), "verified", tampered, "digest is missing or invalid"},
+		{"missing receipt digest", OracleMethod(OracleUnauthExposure), "verified", unsigned, "digest is missing or invalid"},
+		{"wrong taskId", OracleMethod(OracleUnauthExposure), "verified", wrongTask, "does not match verification task"},
+		{"empty-shell receipt", OracleMethod(OracleUnauthExposure), "verified", forgedShell, "does not match verification task"},
+		{"receipt with no assertions", OracleMethod(OracleUnauthExposure), "verified", noAssertions, "has no assertions"},
+		{"verified receipt with a failing assertion", OracleMethod(OracleUnauthExposure), "verified", failingAssertion, "requires every assertion to pass"},
+		{"insufficient verdict with all assertions passing", OracleMethod(OracleUnauthExposure), "insufficient", allPassInsufficient, "inconsistent with all"},
+		{"receipt with no recorded probes", OracleMethod(OracleUnauthExposure), "verified", noProbes, "recorded probes"},
+		{"receipt with no negative control", OracleMethod(OracleUnauthExposure), "verified", noNegativeControl, "negativeControl"},
+		{"receipt missing negative_control assertion", OracleMethod(OracleUnauthExposure), "verified", noNCAssertion, "missing the negative_control assertion"},
+		{"auth-boundary receipt missing admin_negative_control assertion", OracleMethod(OracleAuthBoundary), "verified", authBoundaryReceiptFixture(task.ID, true, func(r *oracleReceipt) {
+			r.Assertions = []oracleReceiptAssertion{{ID: "admin_2xx", Pass: true}}
+		}), "missing the admin_negative_control assertion"},
+		{"receipt with invalid nonce", OracleMethod(OracleUnauthExposure), "verified", badNonce, "nonce"},
+		{"receipt with write method", OracleMethod(OracleUnauthExposure), "verified", writeMethod, "not a read method"},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
@@ -280,7 +325,7 @@ func TestDeterministicRuleMethodWhitelistRejectsCustomAndUnknown(t *testing.T) {
 	if _, serr := svc.RecordTrustedEvidenceVerification(ctx, EvidenceVerification{
 		TaskID: task.ID, EvidenceID: ev.ID, VerifiedBy: VerifierDeterministicRule,
 		Method: "oracle:custom-http:v1", Result: "verified",
-		Details: oracleReceiptDetails("custom-http", "vulnerable"),
+		Details: validBola,
 	}); serr == nil || !strings.Contains(serr.Error(), "not a built-in oracle") {
 		t.Fatalf("service accepted custom-http oracle: %v", serr)
 	}
@@ -289,7 +334,7 @@ func TestDeterministicRuleMethodWhitelistRejectsCustomAndUnknown(t *testing.T) {
 	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
 		TaskID: task.ID, EvidenceID: ev.ID, VerifiedBy: VerifierDeterministicRule,
 		Method: OracleMethod(OracleBolaDiff), Result: "verified",
-		Details: oracleReceiptDetails(OracleBolaDiff, OracleVerdictVulnerable),
+		Details: validBola,
 	}); err != nil {
 		t.Fatalf("valid oracle row rejected: %v", err)
 	}
@@ -301,7 +346,7 @@ func TestDeterministicRuleMethodWhitelistRejectsCustomAndUnknown(t *testing.T) {
 	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
 		TaskID: task.ID, EvidenceID: ev.ID, VerifiedBy: VerifierDeterministicRule,
 		Method: OracleMethod(OracleAuthBoundary), Result: "verified",
-		Details: oracleReceiptDetails(OracleAuthBoundary, OracleVerdictBoundaryEnforced),
+		Details: authEnforced,
 	}); err != nil {
 		t.Fatalf("valid auth-boundary control row rejected: %v", err)
 	}
@@ -310,7 +355,7 @@ func TestDeterministicRuleMethodWhitelistRejectsCustomAndUnknown(t *testing.T) {
 	if _, err := store.RecordEvidenceVerification(ctx, EvidenceVerification{
 		TaskID: task.ID, EvidenceID: ev.ID, VerifiedBy: VerifierDeterministicRule,
 		Method: OracleMethod(OracleUnauthExposure), Result: "contradicted",
-		Details: oracleReceiptDetails(OracleUnauthExposure, OracleVerdictInsufficient),
+		Details: failedUnauth,
 	}); err != nil {
 		t.Fatalf("trusted oracle contradiction rejected: %v", err)
 	}

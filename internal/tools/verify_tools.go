@@ -3,7 +3,9 @@ package tools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,7 +34,9 @@ const oracleToolDescription = "Run a built-in deterministic authorization oracle
 	"unauth-exposure (sensitive literal JSON keys in a 2xx unauth response + optional baseline role + random nonexistent-path negative control; rejects soft-200 SPA false positives), " +
 	"auth-boundary (admin-only boundary control: admin 2xx, restricted 401/403/404, restricted control_url 2xx, admin negative control non-2xx; never verifies a finding). " +
 	"On a positive vulnerability verdict the oracle records traffic with identity_role/source oracle:<id>, writes evidence, records trusted deterministic_rule verification method oracle:<id>:v1, and promotes the candidate finding to confirmed; failure is insufficient (never contradicted). " +
-	"Configure roles with upsert_identity first. Only GET/HEAD/OPTIONS are allowed; custom-http/model-defined assertions are rejected and can never verify a finding."
+	"Configure roles with upsert_identity first. Only GET/HEAD/OPTIONS are allowed; custom-http/model-defined assertions are rejected and can never verify a finding. " +
+	"The oracle url must match the finding's recorded URL (same scheme, host and normalized path; only query parameters may vary). " +
+	"bola-diff rejects admin/superadmin/root-named attacker roles and roles that resolve to identical credential headers; volatile_fields only strips allowlisted scalar timestamp/request-id metadata and never owner_field or business payload fields."
 
 type runOracleTool struct {
 	*BaseTool
@@ -51,9 +56,9 @@ func runOracleSchema() map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"task_id":         map[string]any{"type": "string", "description": "task id (defaults to the bound task / session task)"},
-			"finding_id":      map[string]any{"type": "string", "description": "candidate finding to verify; required for bola-diff and unauth-exposure, optional (never linked) for auth-boundary"},
+			"finding_id":      map[string]any{"type": "string", "description": "candidate finding to verify; required for bola-diff and unauth-exposure, optional (never linked) for auth-boundary. The oracle url must match the finding's recorded URL: same scheme, host and normalized path (only query parameters may vary; a finding without a URL is rejected)"},
 			"oracle":          map[string]any{"type": "string", "enum": []string{verify.OracleBolaDiff, verify.OracleUnauthExposure, verify.OracleAuthBoundary}, "description": "built-in deterministic oracle (v1)"},
-			"url":             map[string]any{"type": "string", "description": "in-scope absolute http(s) target URL; for bola-diff the final path segment is the object id"},
+			"url":             map[string]any{"type": "string", "description": "in-scope absolute http(s) target URL that must match finding.URL (same scheme/host/normalized path; query may vary); for bola-diff the final path segment is the object id"},
 			"method":          map[string]any{"type": "string", "enum": []string{"GET", "HEAD", "OPTIONS"}, "description": "HTTP method (default GET; v1 oracles are read-only)"},
 			"timeout_seconds": map[string]any{"type": "integer", "description": "per-request timeout seconds (default 20, max 60)"},
 			"roles": map[string]any{
@@ -61,7 +66,7 @@ func runOracleSchema() map[string]any {
 				"description": "symbolic role names resolved from the task's registered identities (upsert_identity); never pass raw tokens here",
 				"properties": map[string]any{
 					"owner":      roleProp("bola-diff: role that legitimately owns the object (non-unauth)"),
-					"attacker":   roleProp("bola-diff: different non-unauth role that should not be able to read the object"),
+					"attacker":   roleProp("bola-diff: different, non-privileged, non-unauth role that should not be able to read the object; admin/superadmin/root-named attackers are rejected (a privileged role reading another user's object is expected authorization, not BOLA) and owner/attacker must resolve to different credential headers/cookies"),
 					"admin":      roleProp("auth-boundary: admin role allowed to access the endpoint (non-unauth)"),
 					"restricted": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "auth-boundary: roles expected to be denied (401/403/404); may include 'unauth'; non-unauth roles require control_url"},
 				},
@@ -69,7 +74,7 @@ func runOracleSchema() map[string]any {
 			"owner_field":      map[string]any{"type": "string", "description": "bola-diff: required JSON dot path to the owner field (e.g. owner, user.role, users.0.role); its value on the owner response must equal owner_value"},
 			"owner_value":      map[string]any{"type": "string", "description": "bola-diff: expected owner field value on the owner response (defaults to roles.owner)"},
 			"attacker_subject": map[string]any{"type": "string", "description": "bola-diff: attacker identity that owner_field must not equal (defaults to roles.attacker)"},
-			"volatile_fields":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "bola-diff: JSON dot paths stripped before canonical body hashing (timestamps, request ids, view counters)"},
+			"volatile_fields":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "bola-diff: JSON dot paths of volatile SCALAR metadata to strip before canonical body hashing. Only allowlisted timestamp/request-id/trace-id/nonce/duration leaf fields are stripped; business payload fields (data, bankLast4, ...), objects/arrays and owner_field are never stripped and force insufficient"},
 			"sensitive_markers": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 				"description": "unauth-exposure: 1..8 literal sensitive JSON keys that must be present in the unauth response (at least one must match password|hash|secret|token|email|ssn|bank|card|phone|address; service/status are rejected)"},
 			"baseline_role": map[string]any{"type": "string", "description": "unauth-exposure: optional role whose response body hash must equal the unauth body hash"},
@@ -127,6 +132,13 @@ func (t *runOracleTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		return nil, fmt.Errorf("invalid run_oracle input: unexpected trailing content")
 	}
 
+	// run_oracle only probes from the local egress gateway: a run pinned to a
+	// Fleet node/relay would otherwise be silently executed locally. Refuse.
+	if strings.TrimSpace(t.set.pinnedNode) != "" || strings.TrimSpace(t.set.pinnedVia) != "" || ProxyRunScopeFrom(ctx).RemotePinned {
+		return nil, fmt.Errorf("run_oracle is local-only: this run is pinned to a Fleet node/relay (node=%q via=%q); node/via oracle execution is not supported in v1 — run the oracle from a local (unpinned) session",
+			t.set.pinnedNode, t.set.pinnedVia)
+	}
+
 	taskID, err := t.set.resolveTask(in.TaskID)
 	if err != nil {
 		return nil, err
@@ -159,6 +171,13 @@ func (t *runOracleTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		if strings.TrimSpace(f.TaskID) != task.ID {
 			return nil, fmt.Errorf("finding %s does not belong to task %s", f.ID, task.ID)
 		}
+		// Bind the oracle probe target to the finding's recorded endpoint. The
+		// finding must carry a URL; the oracle URL must have the same scheme,
+		// host (incl. port) and normalized path (query/fragment may vary). This
+		// stops verifying an unrelated finding against a different URL.
+		if berr := verify.MatchFindingURL(f.URL, in.URL); berr != nil {
+			return nil, fmt.Errorf("finding/target binding rejected: %w", berr)
+		}
 		finding = &f
 	}
 
@@ -190,6 +209,20 @@ func (t *runOracleTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 			headers["Cookie"] = ident.CookiesRaw
 		}
 		headersByRole[role] = headers
+	}
+
+	// BOLA needs two different authenticated principals. Two role names that
+	// resolve to the same credential/session headers are the same principal and
+	// would trivially produce an identical response — reject before any probe.
+	if in.Oracle == verify.OracleBolaDiff {
+		ownerFP := credentialFingerprint(headersByRole[in.Roles.Owner])
+		attackerFP := credentialFingerprint(headersByRole[in.Roles.Attacker])
+		if ownerFP == "" || attackerFP == "" {
+			return nil, fmt.Errorf("bola-diff requires authenticated owner and attacker identities: role %q or %q carries no credential-like headers (Authorization, Cookie, API-key, session, ...); register real credential headers with upsert_identity", in.Roles.Owner, in.Roles.Attacker)
+		}
+		if ownerFP == attackerFP {
+			return nil, fmt.Errorf("bola-diff rejected: roles.owner (%q) and roles.attacker (%q) resolve to the same credential/session headers; two role names sharing one token are the same principal, not a BOLA diff", in.Roles.Owner, in.Roles.Attacker)
+		}
 	}
 
 	// Optional named proxy route: honor the task-default / run-inherited profile
@@ -384,7 +417,7 @@ func oracleRolesNeeded(in verify.Input) []string {
 	seen := map[string]bool{}
 	add := func(role string) {
 		role = strings.TrimSpace(role)
-		if role == "" || strings.EqualFold(role, verify.RoleUnauth) || strings.EqualFold(role, "anonymous") {
+		if role == "" || isUnauthRoleLabel(role) {
 			return
 		}
 		if !seen[role] {
@@ -443,6 +476,35 @@ func oracleNextSteps(in verify.Input, receipt verify.Receipt, evidenceID, verifi
 	return steps
 }
 
+// credentialFingerprint returns a stable hash of the credential/session-shaped
+// headers that will actually be attached for a role (Authorization, Cookie,
+// API-key/token/session/auth/secret/CSRF family; lowercased names, trimmed
+// values, sorted). It returns "" when the identity carries no credential-like
+// header at all. Only the hash is compared/logged, never header values.
+func credentialFingerprint(headers map[string]string) string {
+	pairs := make([]string, 0, len(headers))
+	for name, value := range headers {
+		// Use authentication/session material only: CSRF tokens are
+		// per-request anti-forgery values, not principal identity, so a
+		// differing CSRF header must not make the same token look like two
+		// different principals.
+		if !isUnauthCredentialHeader(name) || strings.Contains(strings.ToLower(name), "csrf") {
+			continue
+		}
+		v := strings.TrimSpace(value)
+		if v == "" {
+			continue
+		}
+		pairs = append(pairs, strings.ToLower(strings.TrimSpace(name))+"\x00"+v)
+	}
+	if len(pairs) == 0 {
+		return ""
+	}
+	sort.Strings(pairs)
+	sum := sha256.Sum256([]byte(strings.Join(pairs, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
 // hasScopedEgressHook reports whether a scope-aware egress dialer is installed.
 // run_oracle refuses to send probes when neither the scoped gateway hook nor a
 // pinned egress transport is active (fail closed; it never silently falls back
@@ -488,7 +550,7 @@ type oracleHTTPProber struct {
 
 func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (verify.ProbeResult, error) {
 	hdrs := map[string]string{}
-	if !strings.EqualFold(spec.Role, verify.RoleUnauth) && !strings.EqualFold(spec.Role, "anonymous") {
+	if !isUnauthRoleLabel(spec.Role) {
 		for k, v := range p.headersByRole[spec.Role] {
 			hdrs[k] = v
 		}

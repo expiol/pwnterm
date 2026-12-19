@@ -40,6 +40,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -263,17 +264,171 @@ func NewNonce() (string, error) {
 	return hex.EncodeToString(buf[:]), nil
 }
 
+// isUnauthRole reports whether a role label asks for the credential-stripped
+// "unauth" identity. The aliases match the coverage helpers
+// (internal/tools/identity_headers.go) so oracle traffic attribution and the
+// endpoint x role ledger agree.
 func isUnauthRole(role string) bool {
-	role = strings.TrimSpace(role)
-	return strings.EqualFold(role, RoleUnauth) || strings.EqualFold(role, "anonymous")
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case RoleUnauth, "anonymous", "anon", "unauthenticated", "noauth":
+		return true
+	}
+	return false
 }
 
 func normalizeRole(role string) string {
 	role = strings.TrimSpace(role)
-	if strings.EqualFold(role, "anonymous") {
+	if isUnauthRole(role) {
 		return RoleUnauth
 	}
 	return role
+}
+
+// isPrivilegedRoleName reports whether a symbolic role name looks like a
+// privileged/superset role. A privileged role reading another user's object is
+// expected authorization, not BOLA: admin/superadmin/root-named attackers are
+// rejected for bola-diff so a superset role can never auto-verify a finding.
+func isPrivilegedRoleName(role string) bool {
+	lower := strings.ToLower(strings.TrimSpace(role))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{"admin", "superuser", "super-user", "super_user", "root"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeTargetForMatch canonicalizes an absolute http(s) URL for finding
+// binding: lowercase scheme/host, default port stripped, normalized path
+// (cleaned, trailing slash removed, root kept). Query and fragment are ignored
+// so query variations of the same endpoint are allowed.
+func normalizeTargetForMatch(raw string) (scheme, hostport, normPath string, err error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", "", "", fmt.Errorf("invalid url: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", "", "", fmt.Errorf("url must use http or https")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", "", "", fmt.Errorf("url must include a host")
+	}
+	port := u.Port()
+	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		hostport = "[" + host + "]"
+	} else {
+		hostport = host
+	}
+	if port != "" {
+		hostport += ":" + port
+	}
+	normPath = u.EscapedPath()
+	if normPath == "" {
+		normPath = "/"
+	}
+	normPath = path.Clean(normPath)
+	if normPath == "." {
+		normPath = "/"
+	}
+	if normPath != "/" {
+		normPath = strings.TrimRight(normPath, "/")
+	}
+	return strings.ToLower(u.Scheme), hostport, normPath, nil
+}
+
+// MatchFindingURL binds an oracle probe URL to the finding it is allowed to
+// verify. The oracle URL must have the same scheme, host (including port) and
+// normalized path as finding.URL; query parameters and fragments may vary.
+// Findings without a URL are rejected (a target host alone cannot identify the
+// endpoint being verified). Callers must invoke this before any network request.
+func MatchFindingURL(findingURL, oracleURL string) error {
+	findingURL = strings.TrimSpace(findingURL)
+	if findingURL == "" {
+		return fmt.Errorf("finding has no URL; run_oracle only verifies the endpoint recorded on the finding — report the finding with the exact URL first")
+	}
+	fs, fh, fp, ferr := normalizeTargetForMatch(findingURL)
+	if ferr != nil {
+		return fmt.Errorf("finding URL %q is not usable for target binding: %w", platform.RedactURL(findingURL), ferr)
+	}
+	os, oh, op, oerr := normalizeTargetForMatch(oracleURL)
+	if oerr != nil {
+		return fmt.Errorf("oracle URL %q is not usable for target binding: %w", platform.RedactURL(oracleURL), oerr)
+	}
+	if fs != os || fh != oh || fp != op {
+		return fmt.Errorf("oracle URL %s does not match the finding URL %s (same scheme, host and normalized path required; only query parameters may vary)",
+			platform.RedactURL(oracleURL), platform.RedactURL(findingURL))
+	}
+	return nil
+}
+
+// allowedVolatileLeafNames is the closed set of scalar volatile field names
+// that may be stripped before the canonical owner/attacker body hash compare.
+// Only timing/tracing/correlation/expiry-style metadata belongs here; business
+// payload fields (data, bankLast4, ...) are deliberately absent so they can
+// never be stripped to fake hash equality.
+var allowedVolatileLeafNames = map[string]bool{
+	"timestamp": true, "timestamps": true, "timestampms": true, "datetime": true,
+	"ts": true, "now": true, "servertime": true, "server_time": true, "servertimestamp": true,
+	"createdat": true, "created_at": true, "updatedat": true, "updated_at": true,
+	"generatedat": true, "generated_at": true, "receivedat": true, "received_at": true,
+	"occurredat": true, "occurred_at": true, "requestedat": true, "requested_at": true,
+	"respondedat": true, "responded_at": true, "expiresat": true, "expires_at": true,
+	"expiry": true, "lastseen": true, "last_seen": true, "firstseen": true, "first_seen": true,
+	"requestid": true, "request_id": true, "request-id": true, "reqid": true, "req_id": true,
+	"traceid": true, "trace_id": true, "trace-id": true, "spanid": true, "span_id": true,
+	"correlationid": true, "correlation_id": true, "x-request-id": true, "xrequestid": true,
+	"nonce": true, "etag": true,
+	"duration": true, "durationms": true, "duration_ms": true, "elapsed": true,
+	"elapsedms": true, "elapsed_ms": true, "latency": true, "latencyms": true, "latency_ms": true,
+	"processingtime": true, "processing_time": true,
+}
+
+// allowedVolatileLeaf reports whether a volatile field path's final segment is
+// an allowlisted scalar metadata field name (case-insensitive; the JSON key
+// itself may be camelCase/snake_case/kebab-case).
+func allowedVolatileLeaf(path string) bool {
+	segments := strings.Split(strings.TrimSpace(path), ".")
+	if len(segments) == 0 {
+		return false
+	}
+	leaf := strings.ToLower(strings.TrimSpace(segments[len(segments)-1]))
+	if leaf == "" {
+		return false
+	}
+	// Normalize dashes/underscores so request-id / request_id / requestId all
+	// compare against the same allowlist family.
+	compact := strings.NewReplacer("-", "", "_", "").Replace(leaf)
+	if allowedVolatileLeafNames[compact] {
+		return true
+	}
+	return allowedVolatileLeafNames[leaf]
+}
+
+// dotPathsOverlap reports whether two JSON dot paths are equal or one is an
+// ancestor of the other (segment-wise, case-insensitive).
+func dotPathsOverlap(a, b string) bool {
+	as := strings.Split(strings.TrimSpace(a), ".")
+	bs := strings.Split(strings.TrimSpace(b), ".")
+	n := len(as)
+	if len(bs) < n {
+		n = len(bs)
+	}
+	if n == 0 {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if !strings.EqualFold(strings.TrimSpace(as[i]), strings.TrimSpace(bs[i])) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateTargetURL(raw string) (*url.URL, error) {
@@ -458,11 +613,19 @@ func validateBolaInput(in *Input) error {
 	if strings.EqualFold(in.Roles.Owner, in.Roles.Attacker) {
 		return fmt.Errorf("roles.owner and roles.attacker must be distinct roles (both %q)", in.Roles.Owner)
 	}
+	if isPrivilegedRoleName(in.Roles.Attacker) {
+		return fmt.Errorf("roles.attacker %q looks like a privileged/superset role (admin/admin*/superadmin/root); a privileged role reading another user's object is expected authorization, not BOLA, so bola-diff rejects it — use a non-privileged attacker role", in.Roles.Attacker)
+	}
 	if in.Roles.Admin != "" || len(in.Roles.Restricted) > 0 {
 		return fmt.Errorf("roles.admin/roles.restricted are only valid for auth-boundary; bola-diff uses roles.owner + roles.attacker + implicit unauth")
 	}
 	if err := validateDotPath(in.OwnerField, "owner_field"); err != nil {
 		return fmt.Errorf("owner_field is required for bola-diff: %w", err)
+	}
+	for _, vf := range in.VolatileFields {
+		if dotPathsOverlap(vf, in.OwnerField) {
+			return fmt.Errorf("volatile_fields entry %q must not overlap owner_field %q: the owner field is the claim being verified and can never be stripped", vf, in.OwnerField)
+		}
 	}
 	if in.OwnerValue == "" {
 		return fmt.Errorf("owner_value resolved empty; set owner_value or roles.owner")
@@ -736,6 +899,80 @@ func jsonKeyPresent(v any, key string) bool {
 		}
 	}
 	return false
+}
+
+// jsonKeyValues returns every value stored under an exact (case-sensitive)
+// object key anywhere in a decoded JSON value.
+func jsonKeyValues(v any, key string) []any {
+	var out []any
+	var walk func(any)
+	walk = func(node any) {
+		switch x := node.(type) {
+		case map[string]any:
+			if val, ok := x[key]; ok {
+				out = append(out, val)
+			}
+			for _, child := range x {
+				walk(child)
+			}
+		case []any:
+			for _, child := range x {
+				walk(child)
+			}
+		}
+	}
+	walk(v)
+	return out
+}
+
+// isJSONScalarValue reports whether v is a JSON scalar (string/number/bool/null)
+// rather than an object or array. A scalar leaf is the only kind of field that
+// may be stripped as volatile.
+func isJSONScalarValue(v any) bool {
+	switch v.(type) {
+	case nil, string, bool, json.Number:
+		return true
+	}
+	return false
+}
+
+// isNonEmptyScalarValue reports whether a sensitive marker's value actually
+// carries data: a non-empty string, a non-empty number or a boolean. null,
+// empty string, objects and arrays do NOT prove an exposure (a schema such as
+// {"email":{"type":"string"}} is a type declaration, not a leaked value).
+func isNonEmptyScalarValue(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x) != ""
+	case json.Number:
+		return strings.TrimSpace(x.String()) != ""
+	case bool:
+		return true
+	}
+	return false
+}
+
+// looksLikeSchemaDocument recognises public API/schema documents (OpenAPI,
+// Swagger, JSON Schema) that are not sensitive data leaks even when they contain
+// keys named email/token/password.
+func looksLikeSchemaDocument(obj map[string]any) bool {
+	if obj == nil {
+		return false
+	}
+	for _, k := range []string{"openapi", "swagger", "$schema"} {
+		if _, ok := obj[k]; ok {
+			return true
+		}
+	}
+	_, hasPaths := obj["paths"]
+	_, hasComponents := obj["components"]
+	_, hasDefinitions := obj["definitions"]
+	if hasPaths && (hasComponents || hasDefinitions) {
+		return true
+	}
+	_, hasProperties := obj["properties"]
+	_, hasType := obj["type"]
+	return hasProperties && hasType
 }
 
 // topLevelJSONKeys returns sorted top-level JSON object keys (bounded for the

@@ -38,6 +38,10 @@ func TestRunOracleKestrelSoft200DecoyAndMissingSignals(t *testing.T) {
 	h := newOracleHarness(t, "Kestrel soft-200 decoy and missing signals", "127.0.0.1")
 	h.registerBearer("admin", kestrelAdminToken)
 	h.registerBearer("analyst", kestrelAnalystToken)
+	// A third, non-privileged identity for the swapped-role test (the lab does
+	// not know its token, so it answers 403; that is exactly the "wrong role"
+	// case: attacker is not allowed and the canonical bodies differ).
+	h.registerBearer("viewer", "kt_viewer_0d7e5a81c2")
 	lab.patch(false, true)
 	t.Cleanup(func() { lab.patch(false, false) })
 
@@ -129,13 +133,14 @@ func TestRunOracleKestrelSoft200DecoyAndMissingSignals(t *testing.T) {
 		t.Fatalf("missing owner field must not write supports links: %+v", links)
 	}
 
-	// --- swapped/wrong role mapping -> insufficient ---
+	// --- swapped/wrong role mapping -> insufficient (viewer is not the owner
+	// and cannot read the invoice: attacker_2xx fails) ---
 	wrongRoleFinding := h.reportCandidate("BOLA claim with swapped owner/attacker roles", "127.0.0.1", lab.baseURL+"/api/v1/invoices/1001", "broken access control")
 	wrongRoleOut, err := h.callOracle(map[string]any{
 		"finding_id":  wrongRoleFinding.ID,
 		"oracle":      verify.OracleBolaDiff,
 		"url":         lab.baseURL + "/api/v1/invoices/1001",
-		"roles":       map[string]any{"owner": "analyst", "attacker": "admin"},
+		"roles":       map[string]any{"owner": "analyst", "attacker": "viewer"},
 		"owner_field": "owner",
 	})
 	if err != nil {
@@ -360,6 +365,11 @@ func TestRunOracleKestrelScopeRoEWAFDeniedBeforeSend(t *testing.T) {
 	backupURL := lab.baseURL + "/api/v1/backup/users.json"
 	finding := h.reportCandidate("Backup claim for enforcement tests", "127.0.0.1", backupURL, "sensitive data exposure")
 	baseArgs := backupExposureArgs(lab, finding.ID)
+	// A separate finding whose recorded URL is itself out-of-scope (localhost is
+	// not the authorized 127.0.0.1 include host): the finding/target binding
+	// passes, then the scope gate must refuse before any packet is sent.
+	outOfScopeURL := fmt.Sprintf("http://localhost:%d/api/v1/backup/users.json", lab.port)
+	outOfScopeFinding := h.reportCandidate("Out-of-scope backup claim", "localhost", outOfScopeURL, "sensitive data exposure")
 	const wantLabRequestsBefore = 0
 	if got := lab.targetRequestCount(); got != wantLabRequestsBefore {
 		t.Fatalf("lab target requests before enforcement tests = %d, want %d", got, wantLabRequestsBefore)
@@ -388,9 +398,9 @@ func TestRunOracleKestrelScopeRoEWAFDeniedBeforeSend(t *testing.T) {
 	}
 
 	// 1) Out-of-scope target host (localhost resolves to loopback but is not the
-	// authorized include host 127.0.0.1) is refused before any dial.
-	outOfScopeURL := fmt.Sprintf("http://localhost:%d/api/v1/backup/users.json", lab.port)
-	outOfScopeArgs := backupExposureArgs(lab, finding.ID)
+	// authorized include host 127.0.0.1) is refused before any dial. The finding
+	// URL matches the oracle URL, so this exercises the scope gate itself.
+	outOfScopeArgs := backupExposureArgs(lab, outOfScopeFinding.ID)
 	outOfScopeArgs["url"] = outOfScopeURL
 	_, err := h.callOracle(outOfScopeArgs)
 	checkDenied("out-of-scope target", err, "outside the authorized scope")
@@ -631,7 +641,8 @@ func TestRunOracleToolValidationRejectsBadInput(t *testing.T) {
 			a["roles"] = map[string]any{"owner": "ghost", "attacker": "analyst"}
 		}, "not a registered identity"},
 		{"missing owner_field", func(a map[string]any) { delete(a, "owner_field") }, "owner_field is required"},
-		{"out-of-scope url", func(a map[string]any) { a["url"] = "http://localhost:1/api/v1/invoices/1001" }, "outside the authorized scope"},
+		{"oracle url differs from finding url", func(a map[string]any) { a["url"] = "http://localhost:1/api/v1/invoices/1001" }, "does not match the finding URL"},
+		{"oracle path differs from finding url", func(a map[string]any) { a["url"] = "http://127.0.0.1:1/api/v1/invoices/1002" }, "does not match the finding URL"},
 		{"ftp url", func(a map[string]any) { a["url"] = "ftp://127.0.0.1/x" }, "http or https"},
 	}
 	for _, tc := range cases {
@@ -667,6 +678,17 @@ func TestRunOracleToolValidationRejectsBadInput(t *testing.T) {
 				t.Fatalf("error = %v, want substring %q", callErr, tc.substr)
 			}
 		})
+	}
+	// A finding may legitimately be recorded for an out-of-scope URL (e.g. from
+	// imported recon): the finding binding passes, then the scope gate must
+	// refuse before any dial.
+	outFinding := h.reportCandidate("Out-of-scope URL finding", "localhost", "http://localhost:1/api/v1/invoices/1001", "broken access control")
+	if _, callErr := h.callOracle(map[string]any{
+		"finding_id": outFinding.ID, "oracle": verify.OracleBolaDiff,
+		"url":   "http://localhost:1/api/v1/invoices/1001",
+		"roles": map[string]any{"owner": "admin", "attacker": "analyst"}, "owner_field": "owner",
+	}); callErr == nil || !strings.Contains(callErr.Error(), "outside the authorized scope") {
+		t.Fatalf("out-of-scope finding URL error = %v, want scope refusal", callErr)
 	}
 	if got := h.dials.Load(); got != 0 {
 		t.Fatalf("validation failures dialed %d times, want 0", got)
@@ -720,5 +742,251 @@ func TestRunOracleRedirectScopeIsChecked(t *testing.T) {
 	}
 	if vers := h.verifications(); len(vers) != 0 {
 		t.Fatalf("out-of-scope redirect must not write verification rows: %+v", vers)
+	}
+}
+
+// TestRunOracleBolaCredentialAndPrivilegedRoleGuards covers the BOLA
+// false-positive guards: two role names that resolve to the same credential
+// headers are one principal (rejected before any probe), admin/superadmin/root
+// attackers are rejected (a privileged superset role reading another user's
+// object is expected authorization, not BOLA), and identities without any
+// credential headers cannot be used for BOLA. Normal owner/analyst credentials
+// pass the guards (the E2E tests against Kestrel then verify the finding).
+func TestRunOracleBolaCredentialAndPrivilegedRoleGuards(t *testing.T) {
+	h := newOracleHarness(t, "bola credential and privileged attacker guards", "127.0.0.1")
+	h.registerBearer("admin", kestrelAdminToken)
+	h.registerBearer("analyst", kestrelAnalystToken)
+	// Same token under two different role names.
+	h.registerBearer("dup_owner", "shared-token-123")
+	h.registerBearer("dup_attacker", "shared-token-123")
+	// Identity with only a non-credential header (no Authorization/Cookie/API-key).
+	if _, err := h.store.UpsertIdentity(h.ctx, platform.Identity{
+		TaskID: h.task.ID, RoleName: "naked", Kind: "header_set",
+		Headers: map[string]string{"X-Client": "naked"},
+	}); err != nil {
+		t.Fatalf("upsert naked identity: %v", err)
+	}
+
+	url := "http://127.0.0.1:1/api/v1/invoices/1001"
+	finding := h.reportCandidate("BOLA guard finding", "127.0.0.1", url, "broken access control")
+	args := func(owner, attacker string) map[string]any {
+		return map[string]any{
+			"finding_id": finding.ID, "oracle": verify.OracleBolaDiff, "url": url,
+			"roles": map[string]any{"owner": owner, "attacker": attacker}, "owner_field": "owner",
+		}
+	}
+
+	// Same credential material under two role names -> rejected before send.
+	if _, err := h.callOracle(args("dup_owner", "dup_attacker")); err == nil || !strings.Contains(err.Error(), "same credential") {
+		t.Fatalf("duplicate-credential role names error = %v, want same-credential rejection", err)
+	}
+	// admin/superadmin/root-named attackers -> rejected before send.
+	for _, attacker := range []string{"admin", "superadmin", "super_admin", "root", "sysadmin", "administrator"} {
+		if _, err := h.callOracle(args("analyst", attacker)); err == nil || !strings.Contains(err.Error(), "privileged") {
+			t.Fatalf("attacker %q error = %v, want privileged-role rejection", attacker, err)
+		}
+	}
+	// Identity with no credential-shaped headers cannot establish a second principal.
+	if _, err := h.callOracle(args("admin", "naked")); err == nil || !strings.Contains(err.Error(), "credential-like headers") {
+		t.Fatalf("credential-less attacker error = %v, want credential-header rejection", err)
+	}
+
+	for _, rejected := range []map[string]any{
+		args("dup_owner", "dup_attacker"), args("analyst", "admin"), args("analyst", "root"), args("admin", "naked"),
+	} {
+		if _, err := h.callOracle(rejected); err == nil {
+			t.Fatalf("guard case should be rejected: %v", rejected)
+		}
+	}
+	if got := h.dials.Load(); got != 0 {
+		t.Fatalf("BOLA guard rejections dialed %d times, want 0 (refused before any network request)", got)
+	}
+	if evs := h.evidenceForTask(); len(evs) != 0 {
+		t.Fatalf("BOLA guard rejections wrote evidence: %+v", evs)
+	}
+	if vers := h.verifications(); len(vers) != 0 {
+		t.Fatalf("BOLA guard rejections wrote verification rows: %+v", vers)
+	}
+	if h.truthFinding(finding.ID).Verified || h.finding(finding.ID).Status != platform.FindingCandidate {
+		t.Fatalf("BOLA guard rejections must not verify the finding")
+	}
+
+	// Distinct admin/analyst credentials pass the guards: probes reach the
+	// gateway (which dials the closed port) and the transport failure becomes an
+	// insufficient receipt, never a verified finding.
+	out, err := h.callOracle(args("admin", "analyst"))
+	if err != nil {
+		t.Fatalf("distinct owner/analyst credentials should pass the guards: %v", err)
+	}
+	if oracleOutString(out, "verdict") != verify.VerdictInsufficient {
+		t.Fatalf("closed-port probe verdict = %v, want insufficient", out["verdict"])
+	}
+	if got := h.dials.Load(); got != 4 {
+		t.Fatalf("distinct-credential BOLA probes dialed %d times, want 4 (guards passed, probes ran)", got)
+	}
+	if h.truthFinding(finding.ID).Verified {
+		t.Fatalf("transport-failure receipt must not verify the finding")
+	}
+}
+
+// TestRunOracleKestrelFindingURLBinding covers the finding-to-target binding
+// end to end: a finding can only be verified at its own recorded endpoint (query
+// variations / trailing slash allowed), a cross-URL graft is rejected before any
+// probe, and a finding without a URL can never be verified.
+func TestRunOracleKestrelFindingURLBinding(t *testing.T) {
+	lab := startKestrelLab(t)
+	h := newOracleHarness(t, "Kestrel finding URL binding", "127.0.0.1")
+	h.registerBearer("admin", kestrelAdminToken)
+	h.registerBearer("analyst", kestrelAnalystToken)
+	base := lab.baseURL
+
+	bola := h.reportCandidate("BOLA bound to invoice URL", "127.0.0.1", base+"/api/v1/invoices/1001", "broken access control")
+	backup := h.reportCandidate("Backup bound to backup URL", "127.0.0.1", base+"/api/v1/backup/users.json", "sensitive data exposure")
+	noURL := h.reportCandidate("Finding without a recorded URL", "127.0.0.1", "", "broken access control")
+	if noURL.URL != "" {
+		t.Fatalf("precondition: finding URL should be empty, got %q", noURL.URL)
+	}
+
+	// 1) Legit same URL with a query variation (and a trailing slash) verifies:
+	//    query params and trailing slash are normalized/ignored by the binding.
+	queryOut := h.mustOracle(map[string]any{
+		"finding_id":  bola.ID,
+		"oracle":      verify.OracleBolaDiff,
+		"url":         base + "/api/v1/invoices/1001/?view=full",
+		"roles":       map[string]any{"owner": "admin", "attacker": "analyst"},
+		"owner_field": "owner",
+	})
+	if oracleOutString(queryOut, "verdict") != verify.VerdictVulnerable {
+		t.Fatalf("same path with query/trailing slash should verify: verdict=%v assertions=%v", queryOut["verdict"], queryOut["assertions"])
+	}
+	if !h.truthFinding(bola.ID).Verified {
+		t.Fatalf("BOLA finding should be verified via the query-variation URL")
+	}
+
+	// 2) Cross-URL graft: same task, same host, different path -> rejected before
+	//    any network request and no evidence/verification is written.
+	beforeDials := h.dials.Load()
+	beforeLab := lab.targetRequestCount()
+	beforeEvidence := len(h.evidenceForTask())
+	beforeVerifications := len(h.verifications())
+	graftOut, err := h.callOracle(map[string]any{
+		"finding_id":        backup.ID,
+		"oracle":            verify.OracleUnauthExposure,
+		"url":               base + "/api/v1/admin/users",
+		"sensitive_markers": []string{"email"},
+	})
+	_ = graftOut
+	if err == nil || !strings.Contains(err.Error(), "does not match the finding URL") {
+		t.Fatalf("cross-URL graft error = %v, want finding/target binding rejection", err)
+	}
+	graftOut, err = h.callOracle(map[string]any{
+		"finding_id":  bola.ID,
+		"oracle":      verify.OracleBolaDiff,
+		"url":         base + "/api/v1/invoices/1002",
+		"roles":       map[string]any{"owner": "admin", "attacker": "analyst"},
+		"owner_field": "owner",
+	})
+	_ = graftOut
+	if err == nil || !strings.Contains(err.Error(), "does not match the finding URL") {
+		t.Fatalf("path-graft error = %v, want finding/target binding rejection", err)
+	}
+	if got := h.dials.Load(); got != beforeDials {
+		t.Fatalf("rejected grafts dialed %d times, want 0", got-beforeDials)
+	}
+	if got := lab.targetRequestCount(); got != beforeLab {
+		t.Fatalf("rejected grafts reached the lab: %d -> %d", beforeLab, got)
+	}
+	if len(h.evidenceForTask()) != beforeEvidence || len(h.verifications()) != beforeVerifications {
+		t.Fatalf("rejected grafts wrote evidence/verification rows")
+	}
+
+	// 3) A finding without a URL cannot be verified by any oracle.
+	_, err = h.callOracle(map[string]any{
+		"finding_id":  noURL.ID,
+		"oracle":      verify.OracleBolaDiff,
+		"url":         base + "/api/v1/invoices/1001",
+		"roles":       map[string]any{"owner": "admin", "attacker": "analyst"},
+		"owner_field": "owner",
+	})
+	if err == nil || !strings.Contains(err.Error(), "finding has no URL") {
+		t.Fatalf("empty finding URL error = %v, want no-URL binding rejection", err)
+	}
+	if got := h.dials.Load(); got != beforeDials {
+		t.Fatalf("no-URL finding attempt dialed %d times, want 0", got-beforeDials)
+	}
+	if h.truthFinding(noURL.ID).Verified {
+		t.Fatalf("finding without URL must not be verified")
+	}
+
+	// 4) `/openapi.json` (an OpenAPI schema document) must not verify an
+	//    unauth-exposure claim even when it contains schema keys like email.
+	openapi := h.reportCandidate("Kestrel OpenAPI schema email claim", "127.0.0.1", base+"/openapi.json", "sensitive data exposure")
+	schemaOut := h.mustOracle(map[string]any{
+		"finding_id":        openapi.ID,
+		"oracle":            verify.OracleUnauthExposure,
+		"url":               base + "/openapi.json",
+		"sensitive_markers": []string{"email"},
+	})
+	if oracleOutString(schemaOut, "verdict") != verify.VerdictInsufficient {
+		t.Fatalf("OpenAPI schema document must be insufficient, got %v", schemaOut["verdict"])
+	}
+	if assertionPass(t, schemaOut, "not_schema_document") {
+		t.Fatalf("Kestrel /openapi.json should be detected as a schema document: %s", assertionDetail(t, schemaOut, "not_schema_document"))
+	}
+	if h.truthFinding(openapi.ID).Verified || h.finding(openapi.ID).Status != platform.FindingCandidate {
+		t.Fatalf("OpenAPI schema claim must stay candidate")
+	}
+}
+
+// TestRunOracleRejectsPinnedNodeViaRuns proves run_oracle refuses to run when
+// the host/toolset is pinned to a Fleet node/relay (it must not silently probe
+// locally from a remote-pinned run).
+func TestRunOracleRejectsPinnedNodeViaRuns(t *testing.T) {
+	h := newOracleHarness(t, "pinned node rejection", "127.0.0.1")
+	h.registerBearer("admin", kestrelAdminToken)
+	h.registerBearer("analyst", kestrelAnalystToken)
+	url := "http://127.0.0.1:1/api/v1/invoices/1001"
+	finding := h.reportCandidate("Pinned-run BOLA finding", "127.0.0.1", url, "broken access control")
+	args := map[string]any{
+		"finding_id": finding.ID, "oracle": verify.OracleBolaDiff, "url": url,
+		"roles": map[string]any{"owner": "admin", "attacker": "analyst"}, "owner_field": "owner",
+	}
+
+	for _, tc := range []struct {
+		name  string
+		set   func()
+		reset func()
+	}{
+		{"pinned node", func() { h.set.pinnedNode = "node-a" }, func() { h.set.pinnedNode = "" }},
+		{"pinned via relay", func() { h.set.pinnedVia = "relay-b" }, func() { h.set.pinnedVia = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.set()
+			defer tc.reset()
+			_, err := h.callOracle(args)
+			if err == nil || !strings.Contains(err.Error(), "local-only") {
+				t.Fatalf("pinned run error = %v, want local-only rejection", err)
+			}
+		})
+	}
+
+	// ProxyRunScope.RemotePinned (Agent run pinned to node/via) is rejected too.
+	raw, _ := json.Marshal(args)
+	remoteCtx := WithProxyRunScope(h.ctx, ProxyRunScope{TaskID: h.task.ID, RemotePinned: true})
+	if _, err := h.wb[toolRunOracle].Call(remoteCtx, raw, &types.ToolContext{ToolUseId: "tu_remote"}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "local-only") {
+		t.Fatalf("remote-pinned context error = %v, want local-only rejection", err)
+	}
+
+	if got := h.dials.Load(); got != 0 {
+		t.Fatalf("pinned runs dialed %d times, want 0", got)
+	}
+	if evs := h.evidenceForTask(); len(evs) != 0 {
+		t.Fatalf("pinned runs wrote evidence: %+v", evs)
+	}
+	if vers := h.verifications(); len(vers) != 0 {
+		t.Fatalf("pinned runs wrote verification rows: %+v", vers)
+	}
+	if h.truthFinding(finding.ID).Verified {
+		t.Fatalf("pinned run must not verify the finding")
 	}
 }

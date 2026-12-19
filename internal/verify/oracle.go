@@ -354,6 +354,10 @@ func evaluateBolaDiff(in Input, out map[string]*probeOutcome) (string, []Asserti
 		ownerVal, ownerFieldPresent = lookupDotPath(ownerObj, in.OwnerField)
 	}
 	ownerFieldStr, ownerFieldScalar := scalarString(ownerVal)
+	// Only explicitly allowlisted scalar metadata leaf fields may be stripped
+	// before the canonical compare. Anything else (business payload fields,
+	// objects/arrays, owner_field) is never stripped and fails its assertion.
+	safeVolatile, volatileAssertions := planVolatileFields(in, ownerObject, ownerObj, attackerObject, attackerObj)
 
 	addAssertion(&as, "object_id_derived", objID != "",
 		fmt.Sprintf("object id %q from final URL path segment", objID))
@@ -367,7 +371,7 @@ func evaluateBolaDiff(in Input, out map[string]*probeOutcome) (string, []Asserti
 	addAssertion(&as, "owner_object_id_in_body",
 		owner.res.Error == "" && bodyContainsValue(owner.res.Body, ownerObj, objID),
 		fmt.Sprintf("owner body contains object id %q", objID))
-	ownerDigest, _ := bodyDigest(owner.res.Body, in.VolatileFields)
+	ownerDigest, _ := bodyDigest(owner.res.Body, safeVolatile)
 
 	addAssertion(&as, "attacker_request_ok", attacker.res.Error == "", probeDetail(attacker))
 	addAssertion(&as, "attacker_2xx", attacker.res.Error == "" && is2xx(attacker.res.StatusCode), probeDetail(attacker))
@@ -385,7 +389,7 @@ func evaluateBolaDiff(in Input, out map[string]*probeOutcome) (string, []Asserti
 	addAssertion(&as, "attacker_object_id_in_body",
 		attacker.res.Error == "" && bodyContainsValue(attacker.res.Body, attackerObj, objID),
 		fmt.Sprintf("attacker body contains object id %q", objID))
-	attackerDigest, _ := bodyDigest(attacker.res.Body, in.VolatileFields)
+	attackerDigest, _ := bodyDigest(attacker.res.Body, safeVolatile)
 	canonicalMatch := ownerObject && attackerObject && ownerDigest != "" && attackerDigest == ownerDigest
 	{
 		detail := fmt.Sprintf("canonical body hash %s differs from owner %s", attackerDigest, ownerDigest)
@@ -396,11 +400,14 @@ func evaluateBolaDiff(in Input, out map[string]*probeOutcome) (string, []Asserti
 		}
 		addAssertion(&as, "attacker_canonical_body_matches_owner", canonicalMatch, detail)
 	}
+	as = append(as, volatileAssertions...)
+	// 404 is accepted as "denied" for the credential-stripped probe, consistent
+	// with auth-boundary (the resource is not disclosed to unauth at all).
 	addAssertion(&as, "unauth_denied",
-		unauth.res.Error == "" && (unauth.res.StatusCode == 401 || unauth.res.StatusCode == 403),
-		fmt.Sprintf("unauth must be 401/403; got %s", probeDetail(unauth)))
+		unauth.res.Error == "" && (unauth.res.StatusCode == 401 || unauth.res.StatusCode == 403 || unauth.res.StatusCode == 404),
+		fmt.Sprintf("unauth must be 401/403/404; got %s", probeDetail(unauth)))
 
-	ncPass, ncDetail := evalBolaNegativeControl(in, nc, ownerDigest, objID)
+	ncPass, ncDetail := evalBolaNegativeControl(in, nc, ownerDigest, objID, safeVolatile)
 	addAssertion(&as, "negative_control", ncPass, ncDetail)
 
 	verdict := VerdictInsufficient
@@ -410,14 +417,59 @@ func evaluateBolaDiff(in Input, out map[string]*probeOutcome) (string, []Asserti
 	return verdict, as
 }
 
-func evalBolaNegativeControl(in Input, nc *probeOutcome, ownerDigest, objID string) (bool, string) {
+// planVolatileFields validates the caller-supplied volatile_fields and returns
+// the safe subset that may actually be stripped. A field is safe only when its
+// leaf name is allowlisted volatile metadata (timestamp/request-id/trace-id/
+// duration family) AND every present value on owner/attacker is a scalar leaf.
+// The returned assertions are part of the receipt so an attempted strip of a
+// business payload field (e.g. data/bankLast4) or an object/array is visible
+// and forces the verdict to insufficient.
+func planVolatileFields(in Input, ownerObject bool, ownerObj map[string]any, attackerObject bool, attackerObj map[string]any) ([]string, []Assertion) {
+	var as []Assertion
+	safe := make([]string, 0, len(in.VolatileFields))
+	for _, field := range in.VolatileFields {
+		pass := true
+		var reasons []string
+		if !allowedVolatileLeaf(field) {
+			pass = false
+			reasons = append(reasons, "leaf is not allowlisted volatile metadata (only timestamps, request/trace ids, nonces and duration/latency fields may be stripped)")
+		}
+		for _, side := range []struct {
+			name string
+			obj  map[string]any
+			ok   bool
+		}{
+			{"owner", ownerObj, ownerObject},
+			{"attacker", attackerObj, attackerObject},
+		} {
+			if !side.ok {
+				continue
+			}
+			if v, present := lookupDotPath(side.obj, field); present && !isJSONScalarValue(v) {
+				pass = false
+				reasons = append(reasons, side.name+" value is an object/array (only scalar leaves may be stripped)")
+			}
+		}
+		detail := "volatile scalar metadata field may be stripped before canonical hashing"
+		if !pass {
+			detail = "volatile field NOT stripped: " + strings.Join(reasons, "; ")
+		}
+		addAssertion(&as, "volatile_field_safe:"+field, pass, detail)
+		if pass {
+			safe = append(safe, field)
+		}
+	}
+	return safe, as
+}
+
+func evalBolaNegativeControl(in Input, nc *probeOutcome, ownerDigest, objID string, safeVolatile []string) (bool, string) {
 	if nc.res.Error != "" {
 		return false, "negative control request error: " + truncateForDetail(nc.res.Error, 160)
 	}
 	if !is2xx(nc.res.StatusCode) {
 		return true, fmt.Sprintf("negative control %s (non-2xx)", statusDetail(nc.res.StatusCode))
 	}
-	ncDigest, _ := bodyDigest(nc.res.Body, in.VolatileFields)
+	ncDigest, _ := bodyDigest(nc.res.Body, safeVolatile)
 	bodyDiffers := ncDigest != "" && ncDigest != ownerDigest
 	idAbsent := objID == "" || !bodyContainsValue(nc.res.Body, nil, objID)
 	fieldNotOwner := true
@@ -439,6 +491,26 @@ func evalBolaNegativeControl(in Input, nc *probeOutcome, ownerDigest, objID stri
 
 // --- unauth-exposure -------------------------------------------------------
 
+// markerValueAssertion checks that a literal sensitive JSON key carries actual
+// data in the unauth response: a non-empty scalar value (non-empty string,
+// number or bool). null, empty strings, objects and arrays do not prove an
+// exposure (e.g. an OpenAPI schema {"email":{"type":"string"}}).
+func markerValueAssertion(obj map[string]any, isObject bool, marker string) (bool, string) {
+	if !isObject {
+		return false, fmt.Sprintf("literal JSON key %q: response body is not a JSON object", marker)
+	}
+	values := jsonKeyValues(obj, marker)
+	if len(values) == 0 {
+		return false, fmt.Sprintf("literal JSON key %q not present in unauth response", marker)
+	}
+	for _, v := range values {
+		if isNonEmptyScalarValue(v) {
+			return true, fmt.Sprintf("literal JSON key %q present with a non-empty scalar value", marker)
+		}
+	}
+	return false, fmt.Sprintf("literal JSON key %q present but its value is null/empty/object/array (not leaked data)", marker)
+}
+
 func evaluateUnauthExposure(in Input, out map[string]*probeOutcome) (string, []Assertion) {
 	unauth, nc := out["unauth"], out["unauth_nc"]
 	var as []Assertion
@@ -451,10 +523,12 @@ func evaluateUnauthExposure(in Input, out map[string]*probeOutcome) (string, []A
 		fmt.Sprintf("unauth response body has %d bytes", len(unauth.res.Body)))
 	addAssertion(&as, "unauth_json_object", unauthObject,
 		"unauth response body is a JSON object (required to prove sensitive JSON keys)")
+	schemaShaped := unauthObject && looksLikeSchemaDocument(unauthObj)
+	addAssertion(&as, "not_schema_document", !schemaShaped,
+		"public API/schema documents (openapi/swagger/$schema + paths/properties) are not sensitive data exposures")
 	for _, marker := range in.SensitiveMarkers {
-		present := unauthObject && jsonKeyPresent(unauthObj, marker)
-		addAssertion(&as, "marker_present:"+marker, present,
-			fmt.Sprintf("literal JSON key %q present in unauth response", marker))
+		present, detail := markerValueAssertion(unauthObj, unauthObject, marker)
+		addAssertion(&as, "marker_present:"+marker, present, detail)
 	}
 
 	if in.BaselineRole != "" {
