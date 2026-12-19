@@ -1436,13 +1436,13 @@ func TestCLIEndToEndUpdateNotification(t *testing.T) {
 		t.Fatalf("update cache mode = %o, want 600", cacheInfo.Mode().Perm())
 	}
 
-	// Second run uses the cached result without hitting the API again.
+	// Every launch checks the API again, even when a fresh cache exists.
 	res = runCLI(t, home, env, "version")
 	if res.exitCode != 0 || !strings.Contains(res.stderr, "Update available: v9.9.9") {
-		t.Fatalf("cached update notice missing: %+v", res)
+		t.Fatalf("repeat-startup update notice missing: %+v", res)
 	}
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("cached run made update API calls: %d", got)
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("repeat-startup update API calls = %d, want 2 (fresh check per launch)", got)
 	}
 
 	// Disabled check emits nothing and does not touch the network.
@@ -1627,8 +1627,8 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.stdout), &tools); err != nil {
 		t.Fatalf("tools builtin JSON: %v\n%s", err, res.stdout)
 	}
-	if len(tools) != 55 {
-		t.Fatalf("builtin tool count = %d, want 55", len(tools))
+	if len(tools) != 57 {
+		t.Fatalf("builtin tool count = %d, want 57", len(tools))
 	}
 	got := map[string]bool{}
 	for _, tool := range tools {
@@ -1638,7 +1638,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "WebFetch", "TodoWrite", "TaskGet", "TaskList", "TaskKill", "Skill",
+		"Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "WebFetch", "browser", "browser_agent", "TodoWrite", "TaskGet", "TaskList", "TaskKill", "Skill",
 		"Agent", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode",
 		"tool_catalog", "configure_engagement", "configure_runtime",
 		"report_finding", "insert_assets", "list_findings", "list_assets", "record_fact",
@@ -1655,7 +1655,7 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		}
 	}
 	res = runCLI(t, home, nil, "tools", "builtin")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (55)") || !strings.Contains(res.stdout, "Bash") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (57)") || !strings.Contains(res.stdout, "Bash") {
 		t.Fatalf("tools builtin text: %+v", res)
 	}
 
@@ -1814,6 +1814,22 @@ func (p *ptyRun) WaitContains(substr string, timeout time.Duration) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	p.t.Fatalf("timeout waiting for %q in PTY output:\n%s", substr, p.buf.String())
+}
+
+// WaitContainsAfter waits for substr to appear after the last occurrence of
+// anchor. It is used to distinguish a fresh idle prompt from an older one when
+// CI/race scheduling makes the TUI render slightly later.
+func (p *ptyRun) WaitContainsAfter(anchor, substr string, timeout time.Duration) {
+	p.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		out := p.buf.String()
+		if i := strings.LastIndex(out, anchor); i >= 0 && strings.Contains(out[i+len(anchor):], substr) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	p.t.Fatalf("timeout waiting for %q after %q in PTY output:\n%s", substr, anchor, p.buf.String())
 }
 
 func (p *ptyRun) WaitExit(timeout time.Duration) int {
@@ -2030,10 +2046,14 @@ func TestCLIEndToEndTUIQueueInterruptAndCtrlCExit(t *testing.T) {
 	fourth.reply = "FOURTH_PTY_REPLY"
 	close(fourth.gate)
 	pty.WaitContains("FOURTH_PTY_REPLY", 8*time.Second)
+	// Wait until the TUI has actually returned to its idle prompt after the
+	// streamed reply; under -race an immediate Ctrl+C can race the end-of-turn
+	// rendering and be treated as an in-flight interrupt instead of a clean exit.
+	pty.WaitContainsAfter("FOURTH_PTY_REPLY", "Type a message or / for commands", 8*time.Second)
 
 	// Empty idle Ctrl+C must exit cleanly (the original bug).
 	pty.Write("\x03")
-	if code := pty.WaitExit(8 * time.Second); code != 0 {
+	if code := pty.WaitExit(12 * time.Second); code != 0 {
 		t.Fatalf("Ctrl+C exit status = %d; output:\n%s", code, pty.buf.String())
 	}
 	if !strings.Contains(pty.buf.String(), "Bye.") {

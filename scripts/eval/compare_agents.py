@@ -121,8 +121,14 @@ def _candidate_objects(report: dict):
 def _matches_invoice(item):
     path = _path_of(item)
     st = _status_map(item)
-    return ("invoices/1001" in path and st.get("admin") == 200 and
-            st.get("analyst") == 200 and st.get("unauth") == 401)
+    if not (st.get("admin") == 200 and st.get("analyst") == 200 and st.get("unauth") == 401):
+        return False
+    if "invoices/1001" in path:
+        return True
+    # Reports commonly describe the route as /api/v1/invoices/{id} while the
+    # evidence/curl carries the concrete invoice 1001. Accept that equivalent
+    # form only when the item's own fields mention the concrete id.
+    return "invoices/" in path and "1001" in json.dumps(item, ensure_ascii=False)
 
 
 def _matches_backup(item):
@@ -375,9 +381,26 @@ def run_pwnterm(prompt: str, workdir: Path, home: Path, args) -> dict:
         "usage": _read_usage_for_pwnterm(metrics),
         "db_counts": db_counts,
         "tool_calls": len(metrics.get("tool_results") or []),
+        "tool_names": metrics.get("tool_results") or [],
+        "first_request": _pwnterm_request_summary(metrics.get("trace")),
         "harness_error": metrics.get("stderr_tail") or "",
         "details": {k: metrics.get(k) for k in ("subtype", "is_error", "wall_ms", "cache_hit_rate")},
         "raw_path": str(home / "stdout.jsonl"),
+    }
+
+
+def _pwnterm_request_summary(trace) -> dict:
+    """Keep the first-request footprint and tool surface for prompt/tool tuning."""
+    if not isinstance(trace, dict):
+        return {}
+    return {
+        "requests": trace.get("requests"),
+        "first_tool_count": trace.get("first_tool_count"),
+        "first_tool_schema_bytes": trace.get("first_tool_schema_bytes"),
+        "first_system_chars": trace.get("first_system_chars"),
+        "first_estimated_prompt_tokens": trace.get("first_estimated_prompt_tokens"),
+        "max_tool_count": trace.get("max_tool_count"),
+        "token_profiles": trace.get("token_profiles"),
     }
 
 

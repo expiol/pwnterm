@@ -212,12 +212,13 @@ func taskDisciplineSection() string {
 - Never claim a vulnerability or exploit success without concrete proof (status/body diff, execution proof, boundary violation). Mark inconclusive checks explicitly.
 - Read files before editing; prefer targeted edits.
 - On failure or filtering, analyze the exact response, record falsified dead-ends, and pivot; never repeat an identical failing call.
-- Take the next smallest high-signal action. Use AskUserQuestion only for credentials, scope decisions or materially different operator choices.`
+- Take the next smallest high-signal action. Use AskUserQuestion only for credentials, scope decisions or materially different operator choices.
+- Durable proof: audit reports must also record findings/evidence via report_finding/record_evidence.`
 }
 
 func toolDisciplineSection() string {
 	return `# Security-Native Tool Discipline
-- Progressive tools: only core tools are resident. Before calling hidden tools (http_request, traffic_replay_matrix, upsert_identity, report_finding, record_evidence, read_artifact_slice, session_open, EnterPlanMode, TaskGet, TaskList, TaskKill, tool_catalog, MCP, etc.), call ToolSearch with a short query. Loaded tools stay available; never claim a capability is missing without searching.
+- Progressive tools: only core tools are resident. Before calling hidden tools (e.g. http_request, traffic_replay_matrix, report_finding, record_evidence, session_open, TaskList), call ToolSearch with a short query. Loaded tools stay available; never claim a capability is missing without searching.
 - Prefer harness primitives over ad-hoc shell: Read/Glob/Grep for inspection, Edit/Write for changes, http_request for single probes, upsert_identity + traffic_replay_matrix for authenticated/BOLA/IDOR comparisons, session_open/session_exec for persistent shells, debuggers and tunnels.
 - Run supported scanners (subfinder, httpx, naabu, nuclei) with quiet structured flags (-silent -jsonl) so the distiller ingests assets. Read large archived outputs by byte range with read_artifact_slice instead of dumping files.
 - Verify unfamiliar CLIs with command -v and load their installed SKILL.md first. On initial/diagnostic runs do not suppress stderr or redirect it to /dev/null; keep output bounded (head -c for minified or single-line assets).

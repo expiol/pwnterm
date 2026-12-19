@@ -33,6 +33,7 @@ type EngagementConfigRequest struct {
 	MaxStagnantTurns   *int     `json:"max_stagnant_turns,omitempty"`
 	MaxParallelWorkers *int     `json:"max_parallel_workers,omitempty"`
 	MaxCostUSD         *float64 `json:"max_cost_usd,omitempty"`
+	MaxCostCNY         *float64 `json:"max_cost_cny,omitempty"`
 	AutonomousGoal     string   `json:"autonomous_goal,omitempty"`
 	Workflow           string   `json:"workflow"`
 	TaskID             string   `json:"task_id"`
@@ -122,7 +123,8 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			"max_branch_turns":     map[string]any{"type": "integer", "description": "Optional task budget: maximum turns per hypothesis branch."},
 			"max_stagnant_turns":   map[string]any{"type": "integer", "description": "Optional task budget: maximum stagnant turns before pivoting."},
 			"max_parallel_workers": map[string]any{"type": "integer", "description": "Optional task budget: max parallel sub-workers."},
-			"max_cost_usd":         map[string]any{"type": "number", "description": "Optional task budget: maximum spend cap in USD."},
+			"max_cost_usd":         map[string]any{"type": "number", "description": "Optional task budget: maximum estimated spend cap in USD (compatibility field; DeepSeek native budget is max_cost_cny)."},
+			"max_cost_cny":         map[string]any{"type": "number", "description": "Optional task budget: maximum estimated spend cap in CNY for DeepSeek-costed sessions; checked before the next model call."},
 			"autonomous_goal": map[string]any{
 				"type":        "string",
 				"description": "Optional persistent stop-hook objective (or 'clear' to stop unattended continuation).",

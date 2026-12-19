@@ -145,6 +145,7 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 	switch name {
 	case "Read", "Glob", "Grep", "LSP", "TodoWrite", "Skill", "ToolSearch",
 		"AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "TaskGet", "TaskList",
+		"browser_agent",
 		"list_findings", "list_assets", "list_identities", "list_hypotheses",
 		"traffic_search", "read_artifact_slice", "session_list", "session_attach_info",
 		"listener_list", "attack_paths":
@@ -201,6 +202,69 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 			Targets:    targets,
 			Ports:      ports,
 			NoiseLevel: "low",
+		}
+
+	case "browser":
+		// One browser tool covers both observation and page interaction. Opening
+		// or navigating to a URL (including opening a new tab with a URL) is
+		// treated like a recon request; clicking/typing, evaluating page JS,
+		// uploading local files, triggering downloads, handling JS dialogs or
+		// setting/deleting cookies can cause state changes and is classified as a
+		// controlled PoC. Snapshot/screenshot/list/close/wait/scroll/storage/dom,
+		// the local file/download/console/HAR observation actions (downloads,
+		// download_wait, console, console_clear, har, har_clear), plus local tab
+		// bookkeeping (tabs/switch_tab/close_tab), the CDP-level cookie listing and
+		// the read-only operator annotations listing and the local named-profile
+		// listing (profiles), are non-target. profile_delete only deletes a local
+		// browser profile directory (no target traffic) and is local_admin/none.
+		var req struct {
+			Action string `json:"action"`
+			URL    string `json:"url"`
+			Domain string `json:"domain"`
+		}
+		_ = json.Unmarshal(rawInput, &req)
+		action := strings.ToLower(strings.TrimSpace(req.Action))
+		if action == "profile_delete" {
+			return ActionClassification{
+				Technique:  TechniqueLocalAdmin,
+				NoiseLevel: "none",
+			}
+		}
+		switch action {
+		case "snapshot", "screenshot", "list", "close", "wait", "scroll", "storage", "dom", "tabs", "switch_tab", "close_tab", "cookies", "annotations",
+			"downloads", "download_wait", "console", "console_clear", "har", "har_clear", "profiles":
+			return ActionClassification{
+				Technique:  TechniqueNonTarget,
+				NoiseLevel: "none",
+			}
+		}
+		targets, ports := extractURLTarget(req.URL)
+		tech := TechniqueRecon
+		noise := "low"
+		switch action {
+		case "click", "type", "evaluate", "upload", "download", "dialog":
+			// Data transfer into the page (upload), page-initiated file download
+			// and explicit JS dialog handling are conservatively controlled PoCs.
+			tech = TechniqueControlledPoC
+			noise = "medium"
+		case "cookie_set", "cookie_delete":
+			// Cookie writes change target session state even though no extra
+			// request is made. Classify conservatively as a controlled PoC and
+			// attribute the cookie domain when only domain (no URL) is given.
+			tech = TechniqueControlledPoC
+			noise = "medium"
+			if len(targets) == 0 {
+				if domain := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(req.Domain)), "."); domain != "" {
+					targets = []string{domain}
+				}
+			}
+		}
+		return ActionClassification{
+			Technique:  tech,
+			ATTCKID:    ATTCKForTechnique(tech),
+			Targets:    targets,
+			Ports:      ports,
+			NoiseLevel: noise,
 		}
 
 	case "traffic_replay_matrix":

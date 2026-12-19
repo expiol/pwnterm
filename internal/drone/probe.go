@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/browser"
 	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
 )
@@ -46,6 +47,14 @@ func ProbeProfile(cfg Config) platform.RuntimeNode {
 	if cfg.Stdio {
 		transport = fleet.TransportSSHStdio
 	}
+	capabilities := []string{"drone_v1", "exec_v1", "http_v1", "session_v1", "listener_v1", "relay_v1"}
+	chrome := strings.TrimSpace(cfg.BrowserChromePath)
+	if chrome == "" {
+		chrome = browser.FindChromeExecutable()
+	}
+	if chrome != "" {
+		capabilities = append(capabilities, "browser_v1")
+	}
 	return platform.RuntimeNode{
 		ID:            id,
 		Name:          name,
@@ -53,7 +62,7 @@ func ProbeProfile(cfg Config) platform.RuntimeNode {
 		OSArch:        osArch,
 		Cwd:           cfg.Cwd,
 		Status:        "online",
-		Capabilities:  []string{"drone_v1", "exec_v1", "http_v1", "session_v1", "listener_v1", "relay_v1"},
+		Capabilities:  capabilities,
 		Role:          role,
 		Tags:          append([]string(nil), cfg.Tags...),
 		EgressIP:      detectPublicIP(cfg.PublicIPURL),

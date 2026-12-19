@@ -55,6 +55,11 @@ const MaxStdioFrameBytes = 16 << 20
 // single target request cannot exhaust the drone or coordinator transport.
 const MaxRemoteListenerPayloadBytes = 32 << 10
 
+// MaxRemoteBrowserScreenshotBytes bounds the raw PNG bytes returned by one
+// remote browser screenshot. Base64 expansion plus the RPC envelope must stay
+// comfortably below MaxStdioFrameBytes.
+const MaxRemoteBrowserScreenshotBytes = 8 << 20
+
 // NormalizeRole canonicalizes user/config role aliases into the 6 standard roles.
 func NormalizeRole(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -214,6 +219,10 @@ type RoESyncPayload struct {
 	TaskID      string               `json:"taskId"`
 	RoEHash     string               `json:"roeHash"`
 	ScopePolicy platform.ScopePolicy `json:"scopePolicy"`
+	// RoE optionally carries the full versioned rules (time windows, expiry,
+	// kill switch, forbidden systems) so drone-side browser gateways can enforce
+	// the same pre-dial policy as the coordinator. Older senders omit it.
+	RoE *platform.RoEVersion `json:"roe,omitempty"`
 }
 
 type SyncDeltaPayload struct {
@@ -361,6 +370,63 @@ type RemoteListenerResult struct {
 	Listeners []RemoteListenerRecord `json:"listeners,omitempty"`
 }
 
+// RemoteBrowserOpenRequest starts a controlled browser session on a drone. The
+// coordinator resolves the effective via runtime and RoE hash before sending it.
+type RemoteBrowserOpenRequest struct {
+	TaskID       string `json:"taskId,omitempty"`
+	URL          string `json:"url,omitempty"`
+	ViaRuntimeID string `json:"viaRuntimeId,omitempty"`
+	RoEHash      string `json:"roeHash,omitempty"`
+	// Profile optionally names a persistent browser profile on the drone. The
+	// drone validates the name (1-64 lowercase letters/digits/dash/underscore)
+	// and scopes the profile directory to the owning task, so different tasks
+	// cannot share cookies through a profile name.
+	Profile string `json:"profile,omitempty"`
+	// Headless optionally overrides the drone's headless default for this
+	// session. Nil keeps the default (headless); false launches a visible
+	// Chrome window on the drone host and requires a desktop session there.
+	Headless *bool `json:"headless,omitempty"`
+}
+
+// RemoteBrowserActionRequest performs one browser tool action against a
+// session previously opened by browser_open. The action names mirror the
+// local browser tool (navigate, snapshot, screenshot, click, type, ...).
+type RemoteBrowserActionRequest struct {
+	TaskID     string `json:"taskId,omitempty"`
+	SessionID  string `json:"sessionId"`
+	Action     string `json:"action"`
+	URL        string `json:"url,omitempty"`
+	Selector   string `json:"selector,omitempty"`
+	Text       string `json:"text,omitempty"`
+	Expression string `json:"expression,omitempty"`
+	FullPage   bool   `json:"fullPage,omitempty"`
+	TimeoutMS  int    `json:"timeoutMs,omitempty"`
+	DeltaY     int    `json:"deltaY,omitempty"`
+	TabID      string `json:"tabId,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Value      string `json:"value,omitempty"`
+	Domain     string `json:"domain,omitempty"`
+	Path       string `json:"path,omitempty"`
+	HTTPOnly   bool   `json:"httpOnly,omitempty"`
+	Secure     bool   `json:"secure,omitempty"`
+	SameSite   string `json:"sameSite,omitempty"`
+}
+
+type RemoteBrowserCloseRequest struct {
+	TaskID    string `json:"taskId,omitempty"`
+	SessionID string `json:"sessionId"`
+}
+
+// RemoteBrowserResult is the envelope for browser RPC replies. Payload is the
+// action-specific JSON object (the same shape the local browser tool returns)
+// so the coordinator can relay it without a second schema layer.
+type RemoteBrowserResult struct {
+	RuntimeID    string          `json:"runtimeId"`
+	ViaRuntimeID string          `json:"viaRuntimeId,omitempty"`
+	SessionID    string          `json:"sessionId,omitempty"`
+	Payload      json.RawMessage `json:"payload,omitempty"`
+}
+
 // SSHNodeAddRequest describes an SSH host to enroll as a managed Drone worker.
 type SSHNodeAddRequest struct {
 	ID            string   `json:"id,omitempty"`
@@ -409,6 +475,16 @@ type FleetExecutor interface {
 
 	// Parallel node-pinned sub-agent fan-out
 	DispatchNodeTask(ctx context.Context, nodeRef, viaRef, taskID, instruction string, background bool) (string, error)
+}
+
+// BrowserExecutor is an optional capability implemented by FleetExecutor
+// backends that can run controlled browser sessions on Fleet nodes. It is a
+// separate interface so existing FleetExecutor mocks and alternate backends do
+// not have to grow browser methods; callers type-assert for it.
+type BrowserExecutor interface {
+	BrowserOpenOnNode(ctx context.Context, nodeRef, viaRef string, req RemoteBrowserOpenRequest) (RemoteBrowserResult, error)
+	BrowserActionOnNode(ctx context.Context, nodeRef string, req RemoteBrowserActionRequest) (RemoteBrowserResult, error)
+	BrowserCloseOnNode(ctx context.Context, nodeRef string, req RemoteBrowserCloseRequest) (RemoteBrowserResult, error)
 }
 
 // =============================================================================

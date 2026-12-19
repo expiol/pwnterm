@@ -702,13 +702,27 @@ func failureSuffix(errText string) string {
 	return ": " + truncateRunes(oneLine(errText), 160)
 }
 
-func (u *ui) compactTurnFooter(turns int, durationMs int64, cost float64, usage query.Usage) {
+func (u *ui) compactTurnFooter(turns int, durationMs int64, costUSD, costCNY float64, costCurrency string, usage query.Usage) {
 	parts := []string{fmt.Sprintf("%d turns", turns), fmt.Sprintf("%.2fs", float64(durationMs)/1000)}
 	if metrics := usageMetricsPlain(usage); metrics != "" {
 		parts = append(parts, metrics)
 	}
-	if cost > 0 {
-		parts = append(parts, fmt.Sprintf("$%.4f", cost))
+	switch costCurrency {
+	case "CNY":
+		if costCNY > 0 {
+			parts = append(parts, fmt.Sprintf("¥%.4f", costCNY))
+		}
+	case "MIXED":
+		if costCNY > 0 {
+			parts = append(parts, fmt.Sprintf("¥%.4f", costCNY))
+		}
+		if costUSD > 0 {
+			parts = append(parts, fmt.Sprintf("$%.4f", costUSD))
+		}
+	default:
+		if costUSD > 0 {
+			parts = append(parts, fmt.Sprintf("$%.4f", costUSD))
+		}
 	}
 	text := strings.Join(parts, " · ")
 	fmt.Fprintf(u.out, "\n%s %s\n", u.gray("─"), u.gray(text))

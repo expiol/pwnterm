@@ -10,6 +10,7 @@ import { Sidebar, type NavKey } from "./shell/Sidebar";
 import { Topbar } from "./shell/Topbar";
 import { AssetsView } from "./views/AssetsView";
 import { BoardView } from "./views/BoardView";
+import { BrowserView } from "./views/BrowserView";
 import { CliView } from "./views/CliView";
 import { EvidenceView } from "./views/EvidenceView";
 import { FindingsView } from "./views/FindingsView";
@@ -80,6 +81,7 @@ function Shell() {
     findings: t("漏洞", "Findings"),
     evidence: t("证据库", "Evidence vault"),
     cli: t("实时 CLI", "Live CLI"),
+    browser: t("受控浏览器", "Controlled browser"),
     fleet: t("机群节点", "Fleet"),
     traffic: t("HTTP 流量", "HTTP traffic"),
   };
@@ -89,6 +91,7 @@ function Shell() {
     findings: t("搜索漏洞、@节点…", "Search findings…"),
     evidence: t("搜索证据…", "Search evidence…"),
     cli: t("搜索…", "Search…"),
+    browser: t("搜索标题、URL、会话 ID…", "Search title, URL, session ID…"),
     fleet: t("搜索机器、IP、网段…", "Search machines…"),
     traffic: t("搜索 URL、主机、@节点…", "Search traffic…"),
   };
@@ -129,6 +132,7 @@ function Shell() {
           {nav === "findings" && <FindingsView />}
           {nav === "evidence" && <EvidenceView />}
           {nav === "cli" && <CliView onConnect={() => setShowRuntimes(true)} />}
+          {nav === "browser" && <BrowserView />}
           {nav === "fleet" && (
             <FleetView
               onConnect={() => setShowRuntimes(true)}

@@ -252,6 +252,49 @@ export interface Traffic {
   createdAt: string;
 }
 
+/** Metadata for one live controlled-browser session (read-only live view). */
+export interface BrowserSession {
+  id: string;
+  url: string;
+  title: string;
+  control?: string;
+  control_until?: string;
+}
+
+/** One operator annotation attached to a live browser session (in-memory). */
+export interface BrowserAnnotation {
+  id: string;
+  text: string;
+  x?: number;
+  y?: number;
+  url?: string;
+  title?: string;
+  author?: string;
+  created_at?: string;
+}
+
+/**
+ * One entry of a live browser session's bounded action timeline. Events are
+ * safe summaries of actions (no typed text, cookie values or page content) and
+ * are in-memory only.
+ */
+export interface BrowserEvent {
+  id: string;
+  time: string;
+  type: string;
+  actor?: string;
+  summary: string;
+  url?: string;
+  title?: string;
+  tab_id?: string;
+  x?: number;
+  y?: number;
+  annotation_id?: string;
+  artifact_id?: string;
+  evidence_id?: string;
+  sha256?: string;
+}
+
 export type NodeRole = "brain" | "recon" | "verify" | "relay" | "oob" | "worker" | string;
 
 export interface RuntimeNode {

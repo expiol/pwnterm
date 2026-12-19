@@ -28,6 +28,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/expiol/pwnterm/internal/browser"
 	"github.com/expiol/pwnterm/internal/egress"
 	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/notify"
@@ -69,6 +70,7 @@ type Config struct {
 	Egress          *egress.Gateway
 	Sessions        *runtime.SessionManager
 	NotifyBridge    *notify.Bridge
+	Browser         *browser.Manager
 	LiveController  LiveCLIController
 	OnBeforeRestart func()
 }
@@ -84,6 +86,7 @@ type Server struct {
 	upgrader        websocket.Upgrader
 	runtimeHub      *RuntimeHub
 	fleetMgr        *FleetManager
+	browser         *browser.Manager
 
 	wsMu      sync.Mutex
 	clients   map[*websocket.Conn]struct{}
@@ -188,6 +191,7 @@ func New(cfg Config) (*Server, error) {
 		certFingerprint: fingerprint,
 		listener:        ln,
 		clients:         make(map[*websocket.Conn]struct{}),
+		browser:         cfg.Browser,
 		bundleDir:       initBundle,
 		activeVersion:   strings.TrimSpace(cfg.Version),
 		instanceID:      "inst_" + hex.EncodeToString(instBuf[:]),
@@ -231,6 +235,8 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("/api/v1/cli/interrupt", s.withAuth(s.handleCLIInterrupt))
 	mux.HandleFunc("/api/v1/cli/approve", s.withAuth(s.handleCLIApprove))
 	mux.HandleFunc("/api/v1/webhook/command", s.withAuth(s.handleInboundWebhookCommand))
+	mux.HandleFunc("/api/v1/browser/sessions", s.withAuth(s.handleBrowserSessions))
+	mux.HandleFunc("/api/v1/browser/sessions/", s.withAuth(s.handleBrowserSessionSubroutes))
 	s.initFleet(mux)
 
 	s.httpSrv = &http.Server{

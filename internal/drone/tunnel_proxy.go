@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,11 @@ type relayConn struct {
 	readCh  chan []byte
 	closeCh chan struct{}
 	once    sync.Once
+	closeRc sync.Once
+
+	closeMu     sync.Mutex
+	closeCode   string
+	closeReason string
 
 	readMu sync.Mutex
 	buf    []byte
@@ -89,13 +95,31 @@ func (c *relayConn) Write(p []byte) (int, error) {
 
 func (c *relayConn) Close() error {
 	c.once.Do(func() {
-		close(c.closeCh)
+		c.closeRead()
 		c.d.streamMu.Lock()
 		delete(c.d.outStreams, c.stream)
 		c.d.streamMu.Unlock()
 		_ = c.d.sendStreamClose(c.stream, "ok", "")
 	})
 	return nil
+}
+
+// closeRead closes closeCh exactly once. A peer EOF (stream_data EOF) and a
+// local Close can race; both must be safe.
+func (c *relayConn) closeRead() {
+	c.closeRc.Do(func() { close(c.closeCh) })
+}
+
+func (c *relayConn) setCloseInfo(code, reason string) {
+	c.closeMu.Lock()
+	c.closeCode, c.closeReason = code, reason
+	c.closeMu.Unlock()
+}
+
+func (c *relayConn) closeInfo() (string, string) {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	return c.closeCode, c.closeReason
 }
 
 func (c *relayConn) LocalAddr() net.Addr                { return addr("relay") }
@@ -256,7 +280,7 @@ func (d *Drone) handleStreamData(ctx context.Context, sd *fleet.StreamDataPayloa
 		default:
 		}
 		if sd.EOF {
-			close(rc.closeCh)
+			rc.closeRead()
 		}
 		return nil
 	}
@@ -295,11 +319,8 @@ func (d *Drone) handleStreamClose(sc *fleet.StreamClosePayload) error {
 	ins, isIn := d.inStreams[sc.StreamID]
 	d.streamMu.Unlock()
 	if isOut {
-		select {
-		case <-rc.closeCh:
-		default:
-			close(rc.closeCh)
-		}
+		rc.setCloseInfo(sc.Code, sc.Error)
+		rc.closeRead()
 		d.streamMu.Lock()
 		delete(d.outStreams, sc.StreamID)
 		d.streamMu.Unlock()
@@ -381,17 +402,25 @@ func (p *tunnelProxy) handle(conn net.Conn) {
 		p.handleSOCKS5(conn, br)
 		return
 	}
-	p.handleHTTPConnect(conn, br)
+	p.handleHTTP(conn, br)
 }
 
-func (p *tunnelProxy) handleHTTPConnect(conn net.Conn, br *bufio.Reader) {
+// handleHTTP serves HTTP proxy requests from Chrome: CONNECT tunnels for HTTPS
+// and absolute-form forward requests for plain HTTP. Both are carried to the
+// via runtime over a tcp_relay stream; the relay node's egress gateway remains
+// the scope enforcement point.
+func (p *tunnelProxy) handleHTTP(conn net.Conn, br *bufio.Reader) {
 	line, err := br.ReadString('\n')
 	if err != nil {
 		return
 	}
 	parts := strings.Fields(strings.TrimSpace(line))
-	if len(parts) != 3 || !strings.EqualFold(parts[0], "CONNECT") {
-		_, _ = conn.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\n\r\n"))
+	if len(parts) < 2 {
+		_, _ = conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
+	}
+	if !strings.EqualFold(parts[0], http.MethodConnect) {
+		p.handleHTTPForward(conn, br, line)
 		return
 	}
 	// Drain remaining headers.
@@ -405,6 +434,80 @@ func (p *tunnelProxy) handleHTTPConnect(conn net.Conn, br *bufio.Reader) {
 		return
 	}
 	p.bridge(conn, parts[1])
+}
+
+// handleHTTPForward tunnels a plain HTTP proxy request (absolute URI) to its
+// origin by rewriting it to origin-form and writing it over the relay stream.
+// Chrome reuses the proxy connection for the same origin, so any following
+// bytes are blind-piped through the same relay.
+func (p *tunnelProxy) handleHTTPForward(conn net.Conn, br *bufio.Reader, firstLine string) {
+	// Reconstruct the request line for http.ReadRequest. The new bufio.Reader
+	// may read ahead into the next request; pipeFrom consumes it after req.Write
+	// so no client bytes are lost.
+	clientReader := bufio.NewReader(io.MultiReader(strings.NewReader(firstLine), br))
+	req, err := http.ReadRequest(clientReader)
+	if err != nil {
+		_, _ = conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
+	}
+	hostPort := strings.TrimSpace(req.URL.Host)
+	if hostPort == "" {
+		hostPort = strings.TrimSpace(req.Host)
+	}
+	if hostPort == "" {
+		_, _ = conn.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n"))
+		return
+	}
+	if _, _, err := net.SplitHostPort(hostPort); err != nil {
+		port := "80"
+		if strings.EqualFold(req.URL.Scheme, "https") {
+			port = "443"
+		}
+		hostPort = net.JoinHostPort(hostPort, port)
+	}
+	relay, err := p.openRelay(hostPort)
+	if err != nil {
+		_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+		return
+	}
+	defer relay.Close()
+	req.RequestURI = ""
+	req.Header.Del("Proxy-Connection")
+	req.Header.Del("Proxy-Authorization")
+	req.URL.Scheme = ""
+	req.URL.Host = ""
+	if err := req.Write(relay); err != nil {
+		return
+	}
+	// Send the request and stream the response back. If the relay closes the
+	// stream before any response bytes arrive (for example because the relay
+	// node's egress gateway denied the target), synthesize a clear HTTP error
+	// instead of leaving Chrome with an opaque empty response.
+	go func() {
+		_, _ = io.Copy(relay, clientReader)
+		// Chrome closed its proxy connection (or the session is shutting down):
+		// close the relay so the response-side copy unblocks and teardown does
+		// not hang waiting for keep-alive connections.
+		_ = relay.Close()
+	}()
+	n, _ := io.Copy(conn, relay)
+	if n == 0 {
+		code, reason := "", ""
+		if rc, ok := relay.(*relayConn); ok {
+			code, reason = rc.closeInfo()
+		}
+		status := http.StatusBadGateway
+		lower := strings.ToLower(reason)
+		if code == "roe_denied" || strings.Contains(lower, "scope denied") || strings.Contains(lower, "denied") {
+			status = http.StatusForbidden
+		}
+		body := strings.TrimSpace(reason)
+		if body == "" {
+			body = "relay returned no response"
+		}
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			status, http.StatusText(status), len(body), body)
+	}
 }
 
 func (p *tunnelProxy) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
@@ -477,9 +580,7 @@ func (p *tunnelProxy) bridge(conn net.Conn, target string) {
 }
 
 func (p *tunnelProxy) bridgePrepend(conn net.Conn, target string, leftover []byte) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	relay, err := p.d.openRelayStream(ctx, p.viaRuntimeID, target, p.taskID, p.roeHash)
+	relay, err := p.openRelay(target)
 	if err != nil {
 		return
 	}
@@ -487,8 +588,22 @@ func (p *tunnelProxy) bridgePrepend(conn net.Conn, target string, leftover []byt
 	if len(leftover) > 0 {
 		_, _ = relay.Write(leftover)
 	}
+	p.pipe(conn, relay)
+}
+
+func (p *tunnelProxy) openRelay(target string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return p.d.openRelayStream(ctx, p.viaRuntimeID, target, p.taskID, p.roeHash)
+}
+
+func (p *tunnelProxy) pipe(conn, relay net.Conn) {
+	p.pipeFrom(conn, conn, relay)
+}
+
+func (p *tunnelProxy) pipeFrom(conn net.Conn, clientReader io.Reader, relay net.Conn) {
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(relay, conn); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(relay, clientReader); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(conn, relay); done <- struct{}{} }()
 	<-done
 	_ = conn.Close()

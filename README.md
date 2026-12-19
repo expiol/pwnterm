@@ -35,6 +35,7 @@ Pick a model on first launch (DeepSeek, Claude, OpenAI, Gemini, local Ollama/vLL
 - **Persistent attack memory** — discovered assets, credentials, tested hypotheses, and dead ends survive long runs and context compaction; interrupted runs resume cleanly.
 - **Multi-role auth comparison** — replay a request across admin, user, and unauthenticated sessions in one step to spot authorization bugs.
 - **Live shells & listeners** — keep persistent interactive shells, SSH/debugger sessions, and callback listeners alive while scanner output is automatically distilled into clean assets.
+- **Controlled browser workbench** — drive a real Chrome/Chromium session with accessibility snapshots, screenshots, tabs, cookies, uploads/downloads, JS dialogs and console/HAR; route local and Fleet browser traffic through the scope gateway and kill-switch; watch live, take over, annotate and step through the action timeline from the `/remote` Browser workspace.
 - **Scope & proxy kill-switch** — block off-limits targets before connecting; if your pinned proxy drops, active connections close and direct traffic locks immediately.
 - **Real proof for every result** — findings carry captured requests, responses, and one-click reproduction commands, exportable as a self-contained evidence zip.
 - **Optional `/remote` workspace** — zero open ports by default; open `/remote` anytime to view the board, assets, and proofs, or coordinate multiple remote boxes and jumpboxes from one page.

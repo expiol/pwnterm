@@ -554,6 +554,7 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 			Egress:           a.egressGateway,
 			Sessions:         a.sessionManager,
 			NotifyBridge:     bridge,
+			Browser:          a.BrowserManager(),
 			LiveController:   a,
 		})
 	}
