@@ -509,6 +509,30 @@ func (s *Session) Dialog(accept bool, promptText string) (DialogOutcome, error) 
 	return DialogOutcome{Status: DialogOutcomeArmed, Accept: accept, PromptTextSet: promptText != ""}, nil
 }
 
+// blockingDialogForAction reports a pending JavaScript dialog that should abort
+// an in-flight CDP action immediately. It is only used while auto-dismiss is
+// disabled and no one-shot policy is armed (armed policies/auto-dismiss handlers
+// resolve the dialog on their own). The 200ms grace lets those handlers claim the
+// dialog before the action watchdog cancels it.
+func (s *Session) blockingDialogForAction(tabID string) *DialogInfo {
+	if s == nil {
+		return nil
+	}
+	s.obsMu.Lock()
+	defer s.obsMu.Unlock()
+	d := s.pendingDialogs[tabID]
+	if d == nil || d.State != DialogStatePending {
+		return nil
+	}
+	if s.autoDismissDialogs || s.dialogPolicy != nil {
+		return nil
+	}
+	if time.Since(d.OpenedAt) < 200*time.Millisecond {
+		return nil
+	}
+	return cloneDialog(d)
+}
+
 // waitPendingDialogSettled is the page-action guard for JavaScript dialogs.
 // A dialog that is being handled (by the auto-dismiss goroutine or a one-shot
 // policy) is waited for briefly so actions issued right after the triggering
