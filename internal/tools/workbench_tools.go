@@ -107,6 +107,7 @@ func trafficReplayMatrixSchema() map[string]any {
 			"roles":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "identity role_names to test (use 'unauth' for stripped credentials)"},
 			"timeout_seconds":  map[string]any{"type": "integer"},
 			"follow_redirects": map[string]any{"type": "boolean"},
+			"proxy_profile":    map[string]any{"type": "string", "description": "Optional operator-defined egress proxy profile id for the whole replay matrix (task allowlist applies)."},
 		},
 		"required": []string{"roles"},
 	}
@@ -322,6 +323,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		Roles           []string          `json:"roles"`
 		TimeoutSeconds  int               `json:"timeout_seconds"`
 		FollowRedirects bool              `json:"follow_redirects"`
+		ProxyProfile    string            `json:"proxy_profile,omitempty"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -333,6 +335,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 	if err != nil {
 		return nil, err
 	}
+	ctx = WithProxyTaskScope(ctx, taskID)
 	task, err := t.set.service.Store().GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -384,6 +387,10 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 	if ok, reason := platform.EvaluateScope(task.ScopePolicy, rawURL); !ok {
 		return nil, fmt.Errorf("target %q is outside the authorized scope (%s)", parsed.Host, reason)
 	}
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolTrafficReplayMatrix, in.ProxyProfile, taskID)
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
 
 	timeout := time.Duration(in.TimeoutSeconds) * time.Second
 	if timeout <= 0 || timeout > 60*time.Second {
@@ -395,6 +402,9 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				if haveProxyRoute {
+					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, rawURL, addr)
+				}
 				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
 					return conn, pErr
 				}
@@ -487,6 +497,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 			ResponseBody:    string(rawResp),
 			DurationMS:      elapsed,
 			Source:          "replay:" + role,
+			ProxyProfile:    proxyRoute.ProfileID,
 		})
 
 		outcomes = append(outcomes, replayOutcome{

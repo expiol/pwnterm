@@ -330,6 +330,10 @@ func GetBashToolSchema() map[string]any {
 				"type":        "string",
 				"description": "Relay node ID or @name for outbound traffic.",
 			},
+			"proxy_profile": map[string]any{
+				"type":        "string",
+				"description": "Optional operator-defined egress proxy profile id for this command's proxy env (task allowlist applies; not with node/via).",
+			},
 		},
 		"required": []string{"command"},
 	}
@@ -474,12 +478,20 @@ func GetWebFetchToolSchema() map[string]any {
 				"type":        "string",
 				"description": "The URL to fetch (must be a fully-formed valid URL)",
 			},
+			"urls": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Optional batch of URLs to fetch (alternative to url).",
+			},
 			"prompt": map[string]any{
 				"type":        "string",
 				"description": "The prompt describing what information to extract from the page",
 			},
+			"proxy_profile": map[string]any{
+				"type":        "string",
+				"description": "Optional operator-defined egress proxy profile id for these fetches (task allowlist applies).",
+			},
 		},
-		"required": []string{"url"},
 	}
 }
 

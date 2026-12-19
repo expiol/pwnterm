@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -218,7 +219,25 @@ func (s *Store) WithWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) erro
 
 const taskSelectColumns = `id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
-		priority, session_id, llm_profile_id, created_at, updated_at, started_at, completed_at, auto_run, auto_turns`
+		priority, session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json,
+		created_at, updated_at, started_at, completed_at, auto_run, auto_turns`
+
+// normalizeProxyProfileList trims, deduplicates and sorts operator-supplied
+// proxy profile ids. Ordering is stable so task updates are idempotent.
+func normalizeProxyProfileList(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, item := range in {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // CreateTask inserts a task (assigned sequential PWN-N issue key) and its origin goal node.
 func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error) {
@@ -303,27 +322,29 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 	position := maxPos + 1024
 
 	task := Task{
-		AutoRun:         in.AutoRun,
-		ID:              taskID,
-		IssueNumber:     issueNum,
-		IssueKey:        issueKey,
-		BoardStatus:     boardStatus,
-		ParentID:        parentID,
-		AssigneeRuntime: strings.TrimSpace(in.AssigneeRuntime),
-		Position:        position,
-		Name:            name,
-		Goal:            goal,
-		Description:     strings.TrimSpace(in.Description),
-		Scope:           normScope,
-		ScopePolicy:     policy,
-		Budget:          budget,
-		Status:          taskStatus,
-		Category:        strings.TrimSpace(in.Category),
-		Priority:        in.Priority,
-		SessionID:       "",
-		LLMProfileID:    strings.TrimSpace(in.LLMProfileID),
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		AutoRun:              in.AutoRun,
+		ID:                   taskID,
+		IssueNumber:          issueNum,
+		IssueKey:             issueKey,
+		BoardStatus:          boardStatus,
+		ParentID:             parentID,
+		AssigneeRuntime:      strings.TrimSpace(in.AssigneeRuntime),
+		Position:             position,
+		Name:                 name,
+		Goal:                 goal,
+		Description:          strings.TrimSpace(in.Description),
+		Scope:                normScope,
+		ScopePolicy:          policy,
+		Budget:               budget,
+		Status:               taskStatus,
+		Category:             strings.TrimSpace(in.Category),
+		Priority:             in.Priority,
+		SessionID:            "",
+		LLMProfileID:         strings.TrimSpace(in.LLMProfileID),
+		DefaultProxyProfile:  strings.TrimSpace(in.DefaultProxyProfile),
+		AllowedProxyProfiles: normalizeProxyProfileList(in.AllowedProxyProfiles),
+		CreatedAt:            now,
+		UpdatedAt:            now,
 	}
 	if taskStatus == TaskRunning {
 		task.StartedAt = &now
@@ -332,14 +353,19 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 		task.CompletedAt = &now
 	}
 
+	allowedProxyJSON, err := json.Marshal(task.AllowedProxyProfiles)
+	if err != nil {
+		return Task{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
 		(id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		 name, goal, description, scope_json, scope_policy_json, budget_json, status, category, priority,
-		 session_id, llm_profile_id, auto_run, started_at, completed_at, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json,
+		 auto_run, started_at, completed_at, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		task.ID, task.IssueNumber, task.IssueKey, task.BoardStatus, task.ParentID, task.AssigneeRuntime, task.Position,
 		task.Name, task.Goal, task.Description, scope, string(policyJSON), string(budgetJSON), task.Status, task.Category,
-		task.Priority, task.SessionID, task.LLMProfileID, boolInt(task.AutoRun),
+		task.Priority, task.SessionID, task.LLMProfileID, task.DefaultProxyProfile, string(allowedProxyJSON), boolInt(task.AutoRun),
 		msPtr(task.StartedAt), msPtr(task.CompletedAt), ms(now), ms(now)); err != nil {
 		return Task{}, err
 	}
@@ -529,6 +555,19 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 	if in.LLMProfileID != nil {
 		sets = append(sets, "llm_profile_id = ?")
 		args = append(args, strings.TrimSpace(*in.LLMProfileID))
+	}
+	if in.DefaultProxyProfile != nil {
+		sets = append(sets, "default_proxy_profile = ?")
+		args = append(args, strings.TrimSpace(*in.DefaultProxyProfile))
+	}
+	if in.AllowedProxyProfiles != nil {
+		rawList := normalizeProxyProfileList(*in.AllowedProxyProfiles)
+		allowedJSON, aerr := json.Marshal(rawList)
+		if aerr != nil {
+			return Task{}, aerr
+		}
+		sets = append(sets, "allowed_proxy_profiles_json = ?")
+		args = append(args, string(allowedJSON))
 	}
 	if in.AutoRun != nil {
 		sets = append(sets, "auto_run = ?")
@@ -1530,11 +1569,11 @@ func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO traffic
 		(id, task_id, method, url, host, path, status_code, request_headers, request_body,
-		 response_headers, response_body, duration_ms, source, runtime_id, via_runtime_id, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 response_headers, response_body, duration_ms, source, proxy_profile, runtime_id, via_runtime_id, created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		traffic.ID, traffic.TaskID, traffic.Method, traffic.URL, host, traffic.Path, traffic.StatusCode,
 		traffic.RequestHeaders, traffic.RequestBody, traffic.ResponseHeaders, traffic.ResponseBody,
-		traffic.DurationMS, traffic.Source, traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); err != nil {
+		traffic.DurationMS, traffic.Source, traffic.ProxyProfile, traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); err != nil {
 		return Traffic{}, err
 	}
 	traffic.Host = host
@@ -1550,7 +1589,7 @@ func (s *Store) ListTrafficAll(ctx context.Context, taskID string, limit int) ([
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		runtime_id, via_runtime_id, created_at
+		proxy_profile, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE task_id = ? ORDER BY created_at ASC LIMIT ?`, strings.TrimSpace(taskID), limit)
 	if err != nil {
 		return nil, err
@@ -1591,7 +1630,7 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 	args = append(args, limit, clampOffset(filter.Offset))
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		runtime_id, via_runtime_id, created_at
+		proxy_profile, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1612,7 +1651,7 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 func (s *Store) GetTraffic(ctx context.Context, id string) (Traffic, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
 		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		runtime_id, via_runtime_id, created_at
+		proxy_profile, runtime_id, via_runtime_id, created_at
 		FROM traffic WHERE id = ?`, id)
 	t, err := scanTraffic(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1946,12 +1985,12 @@ type scanner interface {
 
 func scanTask(sc scanner) (Task, error) {
 	var t Task
-	var scope, policyRaw, budgetRaw string
+	var scope, policyRaw, budgetRaw, allowedProxyRaw string
 	var created, updated, started, completed int64
 	var autoRun int
 	if err := sc.Scan(&t.ID, &t.IssueNumber, &t.IssueKey, &t.BoardStatus, &t.ParentID, &t.AssigneeRuntime, &t.Position,
 		&t.Name, &t.Goal, &t.Description, &scope, &policyRaw, &budgetRaw, &t.Status, &t.Category,
-		&t.Priority, &t.SessionID, &t.LLMProfileID, &created, &updated, &started, &completed,
+		&t.Priority, &t.SessionID, &t.LLMProfileID, &t.DefaultProxyProfile, &allowedProxyRaw, &created, &updated, &started, &completed,
 		&autoRun, &t.AutoTurns); err != nil {
 		return Task{}, err
 	}
@@ -1971,6 +2010,9 @@ func scanTask(sc scanner) (Task, error) {
 	}
 	if budgetRaw != "" && budgetRaw != "{}" {
 		_ = json.Unmarshal([]byte(budgetRaw), &t.Budget)
+	}
+	if allowedProxyRaw != "" && allowedProxyRaw != "[]" {
+		_ = json.Unmarshal([]byte(allowedProxyRaw), &t.AllowedProxyProfiles)
 	}
 	t.CreatedAt, t.UpdatedAt = fromMS(created), fromMS(updated)
 	t.StartedAt = fromMSPtr(started)
@@ -2061,7 +2103,7 @@ func scanTraffic(sc scanner) (Traffic, error) {
 	var created int64
 	if err := sc.Scan(&t.ID, &t.TaskID, &t.Method, &t.URL, &t.Host, &t.Path, &t.StatusCode,
 		&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody, &t.DurationMS,
-		&t.Source, &t.RuntimeID, &t.ViaRuntimeID, &created); err != nil {
+		&t.Source, &t.ProxyProfile, &t.RuntimeID, &t.ViaRuntimeID, &created); err != nil {
 		return Traffic{}, err
 	}
 	t.CreatedAt = fromMS(created)

@@ -690,6 +690,12 @@ func (a *App) proxyCommand(args []string) string {
 
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
 	switch sub {
+	case "profiles", "profile":
+		return a.proxyProfilesCommand(args[1:])
+
+	case "task", "tasks":
+		return a.proxyTaskCommand(args[1:])
+
 	case "off", "clear", "disable", "none", "direct":
 		a.clearPinnedProxy(true)
 		return "✓ Outbound proxy cleared and kill-switch unlocked (direct scoped egress restored)."

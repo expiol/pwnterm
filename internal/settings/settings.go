@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,6 +56,28 @@ type ProxySettings struct {
 	IncludeLLM bool   `json:"includeLlm,omitempty"`
 }
 
+// ProxyProfile is one operator-defined named outbound egress route for the
+// v3.2 proxy-profile feature. Profiles are never created by the model: they
+// live in the 0600 config.json and the agent may only select a profile by id.
+//
+// URL may reference environment variables as ${NAME}; references are resolved
+// in memory at load time and the referenced variable names are stripped from
+// every Bash/session/MCP child-process environment so the model cannot read
+// the credentials through `env`.
+//
+// RemoteDNS opts a profile out of the default local DNS + ValidateDialIP guard
+// (for upstreams that must resolve hostnames on the exit node). socks5h://
+// always implies remote DNS. IncludeLLM is not supported in this slice and is
+// rejected explicitly when true. AllowedTasks optionally restricts the profile
+// to the listed task IDs / issue keys in addition to the task allowlist.
+type ProxyProfile struct {
+	URL          string   `json:"url"`
+	RemoteDNS    bool     `json:"remoteDns,omitempty"`
+	IncludeLLM   bool     `json:"includeLlm,omitempty"`
+	AllowedTasks []string `json:"allowedTasks,omitempty"`
+	Description  string   `json:"description,omitempty"`
+}
+
 // Config is the persisted CLI configuration.
 type Config struct {
 	Version         int                `json:"version"`
@@ -74,6 +97,9 @@ type Config struct {
 	KeepRecentTokens     int           `json:"keepRecentTokens,omitempty"`
 	Retry                RetrySettings `json:"retry,omitempty"`
 	Proxy                ProxySettings `json:"proxy,omitempty"`
+	// ProxyProfiles are operator-defined named egress profiles (v3.2). Empty
+	// (or absent) keeps the v3.1 single-upstream behaviour unchanged.
+	ProxyProfiles map[string]ProxyProfile `json:"proxyProfiles,omitempty"`
 }
 
 // Default returns the built-in defaults.
@@ -167,6 +193,80 @@ func Load() (*Config, error) {
 		cfg.Retry.ProviderMaxRetries = 0
 	}
 	return cfg, nil
+}
+
+var proxyProfileEnvRefRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// ValidateProxyProfileID enforces the stable, shell-safe profile identifier
+// format used in tool parameters, audit records and /proxy commands.
+func ValidateProxyProfileID(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("proxy profile id is required")
+	}
+	if len(name) > 64 {
+		return fmt.Errorf("proxy profile id %q is too long (max 64 characters)", name)
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return fmt.Errorf("proxy profile id %q must contain only lowercase letters, digits, '-' or '_'", name)
+	}
+	return nil
+}
+
+// ProxyProfileEnvRefs returns the sorted unique ${ENV} variable names
+// referenced by a raw profile URL. Loading never echoes the URL.
+func ProxyProfileEnvRefs(rawURL string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, match := range proxyProfileEnvRefRE.FindAllStringSubmatch(rawURL, -1) {
+		name := match[1]
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ResolveProxyProfileEnv expands ${ENV} references in a raw profile URL using
+// getenv. Missing or empty variables are an explicit error (never expanded to
+// an empty string that could silently alter the proxy endpoint).
+func ResolveProxyProfileEnv(rawURL string, getenv func(string) string) (string, []string, error) {
+	refs := ProxyProfileEnvRefs(rawURL)
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	var missing []string
+	for _, name := range refs {
+		if strings.TrimSpace(getenv(name)) == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return "", refs, fmt.Errorf("proxy profile references unset environment variable(s): %s", strings.Join(missing, ", "))
+	}
+	resolved := proxyProfileEnvRefRE.ReplaceAllStringFunc(rawURL, func(match string) string {
+		name := match[2 : len(match)-1]
+		return getenv(name)
+	})
+	return resolved, refs, nil
+}
+
+// ProxyProfileNames returns sorted configured profile ids.
+func (c *Config) ProxyProfileNames() []string {
+	if c == nil {
+		return nil
+	}
+	names := make([]string, 0, len(c.ProxyProfiles))
+	for name := range c.ProxyProfiles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Save writes config.json with private permissions.

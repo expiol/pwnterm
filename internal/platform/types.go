@@ -269,13 +269,18 @@ type Task struct {
 	Priority        int         `json:"priority"`
 	SessionID       string      `json:"sessionId"`
 	LLMProfileID    string      `json:"llmProfileId,omitempty"`
-	CreatedAt       time.Time   `json:"createdAt"`
-	UpdatedAt       time.Time   `json:"updatedAt"`
-	StartedAt       *time.Time  `json:"startedAt,omitempty"`
-	CompletedAt     *time.Time  `json:"completedAt,omitempty"`
-	AutoRun         bool        `json:"autoRun"`
-	AutoTurns       int         `json:"autoTurns"`
-	Stats           TaskStats   `json:"stats"`
+	// DefaultProxyProfile optionally binds this task to a named egress proxy
+	// profile. Empty keeps the current global /proxy behaviour. Mutating these
+	// fields requires operator confirmation (configure_engagement).
+	DefaultProxyProfile  string     `json:"defaultProxyProfile,omitempty"`
+	AllowedProxyProfiles []string   `json:"allowedProxyProfiles,omitempty"`
+	CreatedAt            time.Time  `json:"createdAt"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
+	StartedAt            *time.Time `json:"startedAt,omitempty"`
+	CompletedAt          *time.Time `json:"completedAt,omitempty"`
+	AutoRun              bool       `json:"autoRun"`
+	AutoTurns            int        `json:"autoTurns"`
+	Stats                TaskStats  `json:"stats"`
 }
 
 // TaskStats are derived counters shown on task cards and the dashboard.
@@ -536,22 +541,26 @@ type Approval struct {
 
 // Traffic is one recorded HTTP exchange.
 type Traffic struct {
-	ID              string    `json:"id"`
-	TaskID          string    `json:"taskId"`
-	Method          string    `json:"method"`
-	URL             string    `json:"url"`
-	Host            string    `json:"host"`
-	Path            string    `json:"path,omitempty"`
-	StatusCode      int       `json:"statusCode"`
-	RequestHeaders  string    `json:"requestHeaders,omitempty"`
-	RequestBody     string    `json:"requestBody,omitempty"`
-	ResponseHeaders string    `json:"responseHeaders,omitempty"`
-	ResponseBody    string    `json:"responseBody,omitempty"`
-	DurationMS      int64     `json:"durationMs,omitempty"`
-	Source          string    `json:"source,omitempty"`
-	RuntimeID       string    `json:"runtimeId,omitempty"`
-	ViaRuntimeID    string    `json:"viaRuntimeId,omitempty"`
-	CreatedAt       time.Time `json:"createdAt"`
+	ID              string `json:"id"`
+	TaskID          string `json:"taskId"`
+	Method          string `json:"method"`
+	URL             string `json:"url"`
+	Host            string `json:"host"`
+	Path            string `json:"path,omitempty"`
+	StatusCode      int    `json:"statusCode"`
+	RequestHeaders  string `json:"requestHeaders,omitempty"`
+	RequestBody     string `json:"requestBody,omitempty"`
+	ResponseHeaders string `json:"responseHeaders,omitempty"`
+	ResponseBody    string `json:"responseBody,omitempty"`
+	DurationMS      int64  `json:"durationMs,omitempty"`
+	Source          string `json:"source,omitempty"`
+	// ProxyProfile attributes the exchange to a named egress proxy profile id
+	// ("" = default/global route). Only the operator-defined id is recorded;
+	// profile URLs and credentials are never persisted here.
+	ProxyProfile string    `json:"proxyProfile,omitempty"`
+	RuntimeID    string    `json:"runtimeId,omitempty"`
+	ViaRuntimeID string    `json:"viaRuntimeId,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 // Report is a rendered engagement deliverable.
@@ -623,19 +632,21 @@ type LLMProfile struct {
 
 // CreateTaskInput is the payload for creating an engagement / Kanban issue.
 type CreateTaskInput struct {
-	Name            string       `json:"name"`
-	Goal            string       `json:"goal"`
-	Description     string       `json:"description"`
-	Scope           []string     `json:"scope"`
-	ScopePolicy     *ScopePolicy `json:"scopePolicy,omitempty"`
-	Budget          *TaskBudget  `json:"budget,omitempty"`
-	Category        string       `json:"category"`
-	Priority        int          `json:"priority"`
-	BoardStatus     string       `json:"boardStatus,omitempty"`
-	ParentID        string       `json:"parentId,omitempty"`
-	AssigneeRuntime string       `json:"assigneeRuntime,omitempty"`
-	LLMProfileID    string       `json:"llmProfileId"`
-	AutoRun         bool         `json:"autoRun"`
+	Name                 string       `json:"name"`
+	Goal                 string       `json:"goal"`
+	Description          string       `json:"description"`
+	Scope                []string     `json:"scope"`
+	ScopePolicy          *ScopePolicy `json:"scopePolicy,omitempty"`
+	Budget               *TaskBudget  `json:"budget,omitempty"`
+	Category             string       `json:"category"`
+	Priority             int          `json:"priority"`
+	BoardStatus          string       `json:"boardStatus,omitempty"`
+	ParentID             string       `json:"parentId,omitempty"`
+	AssigneeRuntime      string       `json:"assigneeRuntime,omitempty"`
+	LLMProfileID         string       `json:"llmProfileId"`
+	DefaultProxyProfile  string       `json:"defaultProxyProfile,omitempty"`
+	AllowedProxyProfiles []string     `json:"allowedProxyProfiles,omitempty"`
+	AutoRun              bool         `json:"autoRun"`
 	// ExplicitID & ExplicitIssueKey are used when syncing issues across Hub <-> CLI Runtime.
 	ExplicitID          string `json:"explicitId,omitempty"`
 	ExplicitIssueNumber int    `json:"explicitIssueNumber,omitempty"`
@@ -644,21 +655,23 @@ type CreateTaskInput struct {
 
 // UpdateTaskInput patches task metadata; nil fields are left untouched.
 type UpdateTaskInput struct {
-	Name            *string      `json:"name,omitempty"`
-	Goal            *string      `json:"goal,omitempty"`
-	Description     *string      `json:"description,omitempty"`
-	Scope           *[]string    `json:"scope,omitempty"`
-	ScopePolicy     *ScopePolicy `json:"scopePolicy,omitempty"`
-	Budget          *TaskBudget  `json:"budget,omitempty"`
-	Category        *string      `json:"category,omitempty"`
-	Priority        *int         `json:"priority,omitempty"`
-	Status          *string      `json:"status,omitempty"`
-	BoardStatus     *string      `json:"boardStatus,omitempty"`
-	ParentID        *string      `json:"parentId,omitempty"`
-	AssigneeRuntime *string      `json:"assigneeRuntime,omitempty"`
-	Position        *float64     `json:"position,omitempty"`
-	LLMProfileID    *string      `json:"llmProfileId,omitempty"`
-	AutoRun         *bool        `json:"autoRun,omitempty"`
+	Name                 *string      `json:"name,omitempty"`
+	Goal                 *string      `json:"goal,omitempty"`
+	Description          *string      `json:"description,omitempty"`
+	Scope                *[]string    `json:"scope,omitempty"`
+	ScopePolicy          *ScopePolicy `json:"scopePolicy,omitempty"`
+	Budget               *TaskBudget  `json:"budget,omitempty"`
+	Category             *string      `json:"category,omitempty"`
+	Priority             *int         `json:"priority,omitempty"`
+	Status               *string      `json:"status,omitempty"`
+	BoardStatus          *string      `json:"boardStatus,omitempty"`
+	ParentID             *string      `json:"parentId,omitempty"`
+	AssigneeRuntime      *string      `json:"assigneeRuntime,omitempty"`
+	Position             *float64     `json:"position,omitempty"`
+	LLMProfileID         *string      `json:"llmProfileId,omitempty"`
+	DefaultProxyProfile  *string      `json:"defaultProxyProfile,omitempty"`
+	AllowedProxyProfiles *[]string    `json:"allowedProxyProfiles,omitempty"`
+	AutoRun              *bool        `json:"autoRun,omitempty"`
 }
 
 // TaskFilter narrows ListTasks.

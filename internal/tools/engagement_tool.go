@@ -43,6 +43,11 @@ type EngagementConfigRequest struct {
 	Comment            string   `json:"comment,omitempty"`
 	Milestone          string   `json:"milestone,omitempty"`
 	ReportFormat       string   `json:"report_format"`
+	// v3.2 task-level egress proxy binding. Changing these requires interactive
+	// operator confirmation (the model can request it but cannot widen its own
+	// egress authorization; --yes/AutoApprove/bypassPermissions cannot bypass).
+	DefaultProxyProfile  *string   `json:"default_proxy_profile,omitempty"`
+	AllowedProxyProfiles *[]string `json:"allowed_proxy_profiles,omitempty"`
 }
 
 // EngagementController binds and updates the active engagement task, egress
@@ -163,6 +168,15 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 				"type":        "string",
 				"enum":        []string{"markdown", "html", "bundle"},
 				"description": "Report output format when action='report' ('markdown', 'html', or 'bundle' for full ZIP evidence package).",
+			},
+			"default_proxy_profile": map[string]any{
+				"type":        "string",
+				"description": "Task default egress proxy profile id (\"\" clears). Requires interactive operator confirmation; profile must exist in config.",
+			},
+			"allowed_proxy_profiles": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Proxy profile ids single-call/session/run overrides may select ([] clears; default is implicitly allowed). Requires interactive operator confirmation.",
 			},
 		},
 	}

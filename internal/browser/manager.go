@@ -92,6 +92,18 @@ type BrowserOpenOptions struct {
 	// UserDataDir overrides Config.UserDataDir for this launch. Mutually
 	// exclusive with Profile.
 	UserDataDir string
+	// ProxyURL overrides Config.ProxyURL for this launch only (for example the
+	// loopback HTTP proxy URL of a named egress proxy profile's per-session
+	// gateway). Empty keeps the manager default (the base PwnTerm gateway).
+	ProxyURL string
+	// ProxyProfile records the immutable egress proxy profile id bound to the
+	// session for attribution/listing. Empty means the default/global route.
+	ProxyProfile string
+	// OnClose, when non-nil, is invoked exactly once when the session closes
+	// (used to close a per-session proxy-profile gateway). It is NOT invoked
+	// if LaunchWithOptions fails before the session is created; callers own
+	// cleanup in that case.
+	OnClose func()
 }
 
 // Manager launches and tracks browser sessions for one PwnTerm process.
@@ -152,6 +164,10 @@ type Session struct {
 	cfg      Config
 	profile  string
 	headless bool
+	// proxyProfile is the named egress proxy profile bound at launch and the
+	// proxyOnClose hook releases a per-session profile gateway on Close.
+	proxyProfile string
+	proxyOnClose func()
 
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -338,6 +354,8 @@ func (m *Manager) LaunchWithOptions(ctx context.Context, openOpts BrowserOpenOpt
 		cfg:                cfg,
 		profile:            profile,
 		headless:           cfg.Headless,
+		proxyProfile:       strings.TrimSpace(openOpts.ProxyProfile),
+		proxyOnClose:       openOpts.OnClose,
 		ctx:                sessionCtx,
 		cancel:             sessionCancel,
 		allocCancel:        allocCancel,
@@ -416,6 +434,9 @@ func (m *Manager) applyOpenOptions(opts BrowserOpenOptions) (Config, string, err
 	if opts.Headless != nil {
 		cfg.Headless = *opts.Headless
 	}
+	if proxyURL := strings.TrimSpace(opts.ProxyURL); proxyURL != "" {
+		cfg.ProxyURL = proxyURL
+	}
 	if profile != "" {
 		// The named profile directory overrides any manager-level UserDataDir.
 		cfg.UserDataDir = ""
@@ -438,6 +459,16 @@ func (s *Session) Profile() string {
 		return ""
 	}
 	return s.profile
+}
+
+// ProxyProfile returns the named egress proxy profile id bound to the session
+// at launch, or "" when the session uses the default/global egress route.
+// The binding is immutable for the lifetime of the session.
+func (s *Session) ProxyProfile() string {
+	if s == nil {
+		return ""
+	}
+	return s.proxyProfile
 }
 
 // Headless reports whether the session was launched without a visible window.
@@ -517,6 +548,10 @@ func (s *Session) Close() error {
 			delete(s.owner.sessions, s.ID)
 			s.owner.mu.Unlock()
 			s.owner.forgetControl(s.ID)
+		}
+		if s.proxyOnClose != nil {
+			s.proxyOnClose()
+			s.proxyOnClose = nil
 		}
 	})
 	return s.closeErr

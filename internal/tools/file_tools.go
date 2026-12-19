@@ -5,11 +5,72 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/types"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// SensitivePwntermPath reports whether path targets the PwnTerm home directory
+// (PWNTERM_HOME / ~/.pwnterm) or any ".pwnterm" path component. The whole
+// directory holds operator proxy-profile definitions (${ENV} references),
+// provider credentials and local state, so agent Read access is blocked
+// regardless of session taint. The CLI canUseTool gate enforces the same rule
+// for Glob/Grep; this is the defense-in-depth check in the Read tool itself.
+func SensitivePwntermPath(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	if strings.HasPrefix(path, "~/") || path == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if path == "~" {
+				path = home
+			} else {
+				path = filepath.Join(home, path[2:])
+			}
+		}
+	}
+	candidates := []string{path}
+	if !filepath.IsAbs(path) {
+		if abs, err := filepath.Abs(path); err == nil {
+			candidates = append(candidates, abs)
+		}
+	}
+	layoutHome := filepath.Clean(storage.Current().Home)
+	layoutHomes := []string{layoutHome}
+	if resolved, err := filepath.EvalSymlinks(layoutHome); err == nil && resolved != layoutHome {
+		// macOS /var → /private/var: compare against the resolved home too.
+		layoutHomes = append(layoutHomes, resolved)
+	}
+	check := func(candidate string) bool {
+		cleaned := filepath.Clean(candidate)
+		for _, homeDir := range layoutHomes {
+			if homeDir == "" || homeDir == "." {
+				continue
+			}
+			if rel, err := filepath.Rel(homeDir, cleaned); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				return true
+			}
+		}
+		for _, part := range strings.Split(filepath.ToSlash(cleaned), "/") {
+			if part == ".pwnterm" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, candidate := range candidates {
+		if check(candidate) {
+			return true
+		}
+		if resolved, err := filepath.EvalSymlinks(candidate); err == nil && check(resolved) {
+			return true
+		}
+	}
+	return false
+}
 
 // This file holds the built-in filesystem tools: Read, Write, Edit and
 // MultiEdit. They share the BaseTool scaffolding defined in tools.go.
@@ -75,6 +136,12 @@ func (t *FileReadTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 		}
 	}
 	targetFile := resolveToolPath(toolCtx, input.TargetFile)
+	if SensitivePwntermPath(targetFile) {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("access to the PwnTerm home directory (~/.pwnterm) is blocked: operator proxy-profile definitions and credentials live there"),
+			ToolUseID: toolUseID,
+		}, nil
+	}
 
 	// Check file size
 	info, err := os.Stat(targetFile)

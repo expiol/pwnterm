@@ -736,6 +736,14 @@ var migrations = []migration{
 		// Purge empty 0-result cold scanner artifact noise from legacy workspaces
 		`DELETE FROM artifacts WHERE byte_size < 4096 AND distilled_summary LIKE '%Auto-ingested 0 %'`,
 	}},
+	{version: 14, stmts: []string{
+		// v3.2 Proxy Profiles: task-scoped default/allowlist binding and
+		// per-exchange egress attribution. Additive and safe for old databases
+		// (empty default = current global /proxy behaviour).
+		`ALTER TABLE tasks ADD COLUMN default_proxy_profile TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tasks ADD COLUMN allowed_proxy_profiles_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE traffic ADD COLUMN proxy_profile TEXT NOT NULL DEFAULT ''`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

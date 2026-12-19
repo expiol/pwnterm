@@ -52,10 +52,23 @@ type webFetchTargetKey struct{}
 // Call fetches content from URLs.
 func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		URLs []string `json:"urls"`
+		URL          string   `json:"url"`
+		URLs         []string `json:"urls"`
+		ProxyProfile string   `json:"proxy_profile,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
+	}
+	urls := append([]string(nil), input.URLs...)
+	if u := strings.TrimSpace(input.URL); u != "" {
+		urls = append(urls, u)
+	}
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("failed to parse input: url or urls is required")
+	}
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, constants.ToolWebFetch, input.ProxyProfile, ProxyRunScopeFrom(ctx).TaskID)
+	if proxyErr != nil {
+		return nil, proxyErr
 	}
 
 	var results []string
@@ -63,8 +76,24 @@ func (t *WebFetchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *
 	if client == nil {
 		client = newWebFetchClient(30 * time.Second)
 	}
+	if haveProxyRoute {
+		// Route every hop through the unified ProfileRouter egress path and
+		// disable the environment-proxy fallback so a host HTTP(S)_PROXY can
+		// never hijack WebFetch away from the scope-enforcing gateway.
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			resolver := currentProxyRouteResolver()
+			tr.Proxy = nil
+			tr.DialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				targetForScope, _ := dialCtx.Value(webFetchTargetKey{}).(string)
+				if targetForScope == "" {
+					targetForScope = "https://" + addr
+				}
+				return resolver.DialProxyRoute(dialCtx, proxyRoute, targetForScope, addr)
+			}
+		}
+	}
 
-	for _, rawURL := range input.URLs {
+	for _, rawURL := range urls {
 		parsedURL, err := url.Parse(rawURL)
 		if err != nil {
 			results = append(results, fmt.Sprintf("Error: invalid URL %s: %v", rawURL, err))

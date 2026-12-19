@@ -93,6 +93,7 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		Description     string       `json:"description,omitempty"`
 		Node            string       `json:"node,omitempty"`
 		Via             string       `json:"via,omitempty"`
+		ProxyProfile    string       `json:"proxy_profile,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse input: %w", err)
@@ -144,6 +145,19 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	taskID := ""
 	if t.activeTaskID != nil {
 		taskID = strings.TrimSpace(t.activeTaskID())
+	}
+	if taskID != "" {
+		ctx = WithProxyTaskScope(ctx, taskID)
+	}
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, constants.ToolBash, input.ProxyProfile, taskID)
+	if proxyErr != nil {
+		return &types.ToolResult{Error: proxyErr, ToolUseID: toolUseID}, nil
+	}
+	if !proxyRoute.IsDefault() && (targetNode != "" || targetVia != "") {
+		return &types.ToolResult{
+			Error:     fmt.Errorf("proxy_profile %q cannot be combined with node/via (node=%q via=%q); remote Fleet/drone proxy profiles are not supported in this slice", proxyRoute.ProfileID, targetNode, targetVia),
+			ToolUseID: toolUseID,
+		}, nil
 	}
 
 	// Remote node execution path via FleetExecutor.
@@ -256,6 +270,13 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 	}
 	cmd.Dir = dir
 	cmd.Env = commandEnvironment(os.Environ())
+	if haveProxyRoute && !proxyRoute.IsDefault() {
+		env, perr := currentProxyRouteResolver().ProxyRouteEnv(ctx, proxyRoute, cmd.Env)
+		if perr != nil {
+			return &types.ToolResult{Error: perr, ToolUseID: toolUseID}, nil
+		}
+		cmd.Env = env
+	}
 	if dir != "" {
 		cmd.Env = append(cmd.Env, "PWNTERM_WORKSPACE="+dir)
 	}

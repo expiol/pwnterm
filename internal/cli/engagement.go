@@ -29,6 +29,17 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	if action == "" {
 		action = "start_or_update"
 	}
+	// v3.2 Proxy Profiles: task default/allowlist are operator-confirmed
+	// authorization changes. The interactive-only confirmation happens in
+	// canUseTool (agent path); operator-typed commands are inherently explicit.
+	if req.DefaultProxyProfile != nil || req.AllowedProxyProfiles != nil {
+		if !proxyTaskPolicyActionAllowed(action) {
+			return "", fmt.Errorf("default_proxy_profile/allowed_proxy_profiles are only supported with action start_or_update, new or replace_scope (got %q)", action)
+		}
+		if err := a.validateProxyTaskPolicyRequest(req); err != nil {
+			return "", err
+		}
+	}
 
 	var notes []string
 	if wf := strings.ToLower(strings.TrimSpace(req.Workflow)); wf != "" {
@@ -301,17 +312,29 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		}
 		initPolicy := buildPolicyPatch(platform.ScopePolicy{}, req)
 		initBudget := buildBudgetPatch(platform.TaskBudget{}, req)
+		proxyDefault := ""
+		var proxyAllowed []string
+		if req.DefaultProxyProfile != nil || req.AllowedProxyProfiles != nil {
+			var perr error
+			proxyDefault, proxyAllowed, perr = a.applyProxyTaskPolicy("", nil, req)
+			if perr != nil {
+				return "", perr
+			}
+			notes = append(notes, fmt.Sprintf("proxy_default=%q proxy_allowed=%v", proxyDefault, proxyAllowed))
+		}
 		task, err := store.CreateTask(ctx, platform.CreateTaskInput{
-			Name:            strings.TrimSpace(req.Name),
-			Goal:            goal,
-			Scope:           combinedNew,
-			ScopePolicy:     initPolicy,
-			Budget:          initBudget,
-			Category:        strings.TrimSpace(req.Category),
-			Priority:        prio,
-			BoardStatus:     firstBoardStatus(req.BoardStatus, platform.BoardInProgress),
-			ParentID:        strings.TrimSpace(req.ParentTask),
-			AssigneeRuntime: strings.TrimSpace(req.AssigneeRuntime),
+			Name:                 strings.TrimSpace(req.Name),
+			Goal:                 goal,
+			Scope:                combinedNew,
+			ScopePolicy:          initPolicy,
+			Budget:               initBudget,
+			Category:             strings.TrimSpace(req.Category),
+			Priority:             prio,
+			BoardStatus:          firstBoardStatus(req.BoardStatus, platform.BoardInProgress),
+			ParentID:             strings.TrimSpace(req.ParentTask),
+			AssigneeRuntime:      strings.TrimSpace(req.AssigneeRuntime),
+			DefaultProxyProfile:  proxyDefault,
+			AllowedProxyProfiles: proxyAllowed,
 		})
 		if err != nil {
 			return "", err
@@ -450,6 +473,15 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 	if ar := strings.TrimSpace(req.AssigneeRuntime); ar != "" {
 		upd.AssigneeRuntime = &ar
 	}
+	if req.DefaultProxyProfile != nil || req.AllowedProxyProfiles != nil {
+		nextDefault, nextAllowed, perr := a.applyProxyTaskPolicy(existing.DefaultProxyProfile, existing.AllowedProxyProfiles, req)
+		if perr != nil {
+			return "", perr
+		}
+		upd.DefaultProxyProfile = &nextDefault
+		upd.AllowedProxyProfiles = &nextAllowed
+		notes = append(notes, fmt.Sprintf("proxy_default=%q proxy_allowed=%v", nextDefault, nextAllowed))
+	}
 
 	updated, err := store.UpdateTask(ctx, existing.ID, upd)
 	if err != nil {
@@ -564,6 +596,13 @@ func (a *App) formatEngagementStatus(headline string, task *platform.Task, notes
 		} else if hasExternalScopeTarget(inc) {
 			b.WriteString("- Outbound Proxy: direct host IP (unpinned — include one brief 1-line OPSEC tip in your reply that the operator can share a SOCKS5/HTTP proxy e.g. jumpbox/Clash/Burp/Caido for you to hard-pin fail-closed egress via configure_runtime; proceed immediately without waiting)\n")
 		}
+	}
+	if task.DefaultProxyProfile != "" || len(task.AllowedProxyProfiles) > 0 {
+		def := task.DefaultProxyProfile
+		if def == "" {
+			def = "(none)"
+		}
+		fmt.Fprintf(&b, "- Egress proxy profiles: default=%s allowed=[%s] (override via tool `proxy_profile`; operator-managed)\n", def, strings.Join(proxyAllowedSet(*task), ", "))
 	}
 	var policyKnobs []string
 	if task.ScopePolicy.MaxRPS > 0 {

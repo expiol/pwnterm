@@ -40,6 +40,7 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		ID:           runID,
 		RuntimeID:    agentRunRuntimeID(req),
 		TaskID:       req.TaskID,
+		ProxyProfile: strings.TrimSpace(req.ProxyProfile),
 		Title:        strings.TrimSpace(req.Description),
 		Status:       types.AgentRunRunning,
 		Background:   req.Background,
@@ -66,6 +67,19 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		host.TaskID = currentTask.ID
 		currentID := currentTask.ID
 		host.ActiveTaskID = func() string { return currentID }
+	}
+	// Run-level proxy context: child network tools inherit the Agent/
+	// browser_agent proxy profile (and the pinned task) through ctx. A child
+	// call may override with another profile only when the task allowlist
+	// permits it; the host resolver enforces that and cannot be widened by the
+	// child. Model API calls are not routed by run-level profiles.
+	runCtx := ctx
+	runScope := tools.ProxyRunScope{InheritedProfile: strings.TrimSpace(req.ProxyProfile)}
+	if currentTask != nil {
+		runScope.TaskID = currentTask.ID
+	}
+	if runScope.InheritedProfile != "" || runScope.TaskID != "" {
+		runCtx = tools.WithProxyRunScope(ctx, runScope)
 	}
 
 	workflow := ""
@@ -150,7 +164,7 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		},
 	})
 
-	result, err := engine.RunToCompletion(ctx, agentPrompt)
+	result, err := engine.RunToCompletion(runCtx, agentPrompt)
 	if err == nil {
 		result, err = tools.ValidateAgentOutput(result)
 	}

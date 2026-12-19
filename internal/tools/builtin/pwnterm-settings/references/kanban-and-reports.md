@@ -47,6 +47,8 @@ When the operator names a target, objective, exclusion, or budget in plain langu
   "autonomous_goal": "Confirm cross-tenant BOLA and stop when covered",
   "workflow": "attack",
   "board_status": "in_progress",
+  "default_proxy_profile": "default-cn",
+  "allowed_proxy_profiles": ["default-cn", "burp"],
   "comment": "Engagement initialized; scope and exclusions confirmed with the operator.",
   "milestone": "surface_mapped"
 }
@@ -57,6 +59,7 @@ When the operator names a target, objective, exclusion, or budget in plain langu
 - `allowed_ports` (whitelist) and `clear_allowed_ports` (remove the whitelist), `max_rps` (per-host rate limit), `waf_error_ratio` (403/429/503 ratio that triggers WAF cooldown) and `allow_private_ips` (allow target domains resolving to RFC1918/loopback; enabling it on an existing scoped task prompts for confirmation) are enforced by the Egress Scope Proxy.
 - `max_total_turns`, `max_branch_turns`, `max_stagnant_turns`, `max_parallel_workers` and `max_cost_usd` / `max_cost_cny` set optional task budgets; `max_cost_cny` is the native DeepSeek currency cap and `max_cost_usd` remains the compatibility USD cap. `autonomous_goal` sets the persistent stop-hook objective (or `"clear"` to stop unattended continuation).
 - `workflow` accepts `attack` | `recon` | `audit` | `analysis` | `report`.
+- `default_proxy_profile` / `allowed_proxy_profiles` bind operator-defined named egress proxy profiles to the task (v3.2; ids configured under `proxyProfiles` in `~/.pwnterm/config.json`). The default profile is automatically authorized for its task; single-execution/session/run overrides may select only the default or an allowlisted id. Changing either field always requires explicit interactive operator confirmation — `--yes` / AutoApprove / bypassPermissions cannot widen the allowlist. Set `default_proxy_profile` to `""` and `allowed_proxy_profiles` to `[]` to clear. Only valid with `start_or_update`, `new` or `replace_scope`.
 
 Use `replace_scope` to replace the whole include/exclude list instead of merging entries:
 

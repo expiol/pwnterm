@@ -56,6 +56,12 @@ type OpenOptions struct {
 	TargetScope string // local | remote_target
 	Rows        int
 	Cols        int
+	// EnvFn optionally post-processes the child environment after the manager's
+	// global envFn. It is used by session_open(proxy_profile=...) to point a
+	// persistent session at its egress proxy profile's authenticated gateway.
+	// An error aborts the open (fail closed; the session never falls back to
+	// the default route).
+	EnvFn func([]string) ([]string, error)
 }
 
 // ReadResult is returned by Send and Read. Cursor is the highest chunk seq
@@ -359,6 +365,13 @@ func (m *SessionManager) OpenSession(parentCtx context.Context, opts OpenOptions
 	m.mu.RUnlock()
 	if envFn != nil {
 		env = envFn(env)
+	}
+	if opts.EnvFn != nil {
+		next, eerr := opts.EnvFn(env)
+		if eerr != nil {
+			return SessionInfo{}, eerr
+		}
+		env = next
 	}
 	if actualKind == BackendPTY || actualKind == BackendTmux {
 		if !envHasKey(env, "TERM") {

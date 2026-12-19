@@ -96,6 +96,7 @@ type App struct {
 	catalog        *catalog.Manager
 	platform       *platform.Service
 	egressGateway  *egress.Gateway
+	proxyRouter    *egress.ProfileRouter
 	browserEngine  *browserpkg.Manager
 	browserMu      sync.Mutex
 	sessionManager *rtpkg.SessionManager
@@ -296,12 +297,38 @@ func (a *App) initEgressGateway() error {
 	if a.platform != nil {
 		trafficStore = a.platform.Store()
 	}
+	// currentTaskForEgress prefers an explicit task scope carried on the tool
+	// call context (HTTP tools, Agent runs with task_id) before falling back to
+	// the active UI task. This fixes explicit-task sub-agent calls using the
+	// wrong task's RoE/ScopePolicy during direct gateway dials.
+	currentTaskForEgress := func(ctx context.Context) *platform.Task {
+		if scope := tools.ProxyRunScopeFrom(ctx); strings.TrimSpace(scope.TaskID) != "" {
+			taskID := strings.TrimSpace(scope.TaskID)
+			if trafficStore != nil {
+				if fresh, gerr := trafficStore.GetTask(ctx, taskID); gerr == nil {
+					return &fresh
+				}
+			}
+			a.taskMu.RLock()
+			defer a.taskMu.RUnlock()
+			if a.task != nil && (a.task.ID == taskID || strings.EqualFold(a.task.IssueKey, taskID)) {
+				cp := *a.task
+				return &cp
+			}
+			return nil
+		}
+		a.taskMu.RLock()
+		defer a.taskMu.RUnlock()
+		if a.task == nil {
+			return nil
+		}
+		cp := *a.task
+		return &cp
+	}
 	gw, err := egress.New(a.ctx, egress.Config{
 		TrafficStore: trafficStore,
 		Resolver: func(ctx context.Context) (string, platform.ScopePolicy, bool, error) {
-			a.taskMu.RLock()
-			current := a.task
-			a.taskMu.RUnlock()
+			current := currentTaskForEgress(ctx)
 			if current == nil {
 				return "", platform.ScopePolicy{}, false, nil
 			}
@@ -313,9 +340,7 @@ func (a *App) initEgressGateway() error {
 			return current.ID, current.ScopePolicy, true, nil
 		},
 		RoEResolver: func(ctx context.Context) (string, *platform.RoEVersion, bool, error) {
-			a.taskMu.RLock()
-			current := a.task
-			a.taskMu.RUnlock()
+			current := currentTaskForEgress(ctx)
 			if current == nil || trafficStore == nil {
 				return "", nil, false, nil
 			}
@@ -335,12 +360,18 @@ func (a *App) initEgressGateway() error {
 		},
 		OnBlock: func(ev egress.BlockedEvent) {
 			if a.platform != nil && ev.TaskID != "" {
+				payload := map[string]any{"target": ev.Target, "reason": ev.Reason, "ruleId": ev.RuleID}
+				detail := ev.Target + " — " + ev.Reason
+				if ev.ProxyProfile != "" {
+					payload["proxyProfile"] = ev.ProxyProfile
+					detail = "[" + ev.ProxyProfile + "] " + detail
+				}
 				_, _ = a.platform.RecordActivity(context.Background(), platform.Activity{
 					TaskID:  ev.TaskID,
 					Kind:    platform.ActivityError,
 					Title:   "出口网关拦截越界或风控请求",
-					Detail:  ev.Target + " — " + ev.Reason,
-					Payload: map[string]any{"target": ev.Target, "reason": ev.Reason},
+					Detail:  detail,
+					Payload: payload,
 				})
 			}
 		},
@@ -350,7 +381,38 @@ func (a *App) initEgressGateway() error {
 		return fmt.Errorf("start egress scope gateway: %w", err)
 	}
 	a.egressGateway = gw
-	tools.SetCommandEnvHook(gw.ApplyEnv)
+	// v3.2 Proxy Profiles: operator-defined named egress routes. The router
+	// shares the base gateway's policy resolvers, TrafficStore, audit hooks,
+	// global lock and hostGuard/WAF state.
+	if a.proxyRouter != nil {
+		a.proxyRouter.Close()
+		a.proxyRouter = nil
+	}
+	var profileDefs []egress.ProfileDefinition
+	if a.settings != nil {
+		for _, id := range a.settings.ProxyProfileNames() {
+			p := a.settings.ProxyProfiles[id]
+			profileDefs = append(profileDefs, egress.ProfileDefinition{
+				ID:           id,
+				URL:          p.URL,
+				RemoteDNS:    p.RemoteDNS,
+				IncludeLLM:   p.IncludeLLM,
+				AllowedTasks: append([]string(nil), p.AllowedTasks...),
+				Description:  p.Description,
+			})
+		}
+	}
+	if a.proxyRouter, err = egress.NewProfileRouter(a.ctx, gw, profileDefs); err != nil {
+		_ = gw.Close()
+		return fmt.Errorf("initialize proxy profiles: %w", err)
+	}
+	// Strip ${ENV} credential variables referenced by proxy profiles from every
+	// child-process environment baseline (Bash, persistent sessions, MCP) before
+	// applying the local gateway env; the model therefore cannot `env` them.
+	commandEnv := func(env []string) []string {
+		return gw.ApplyEnv(a.stripProxySecretEnv(env))
+	}
+	tools.SetCommandEnvHook(commandEnv)
 	tools.SetEgressTransportHook(gw.HasPinnedUpstreamOrLock, func(ctx context.Context, targetForScope, addr string) (net.Conn, error) {
 		conn, _, derr := gw.DialScoped(ctx, targetForScope, addr)
 		return conn, derr
@@ -360,8 +422,9 @@ func (a *App) initEgressGateway() error {
 		return conn, derr
 	})
 	tools.SetWebFetchScopeHook(a.webFetchScopeCheck)
+	tools.SetProxyRouteResolver(a)
 	if a.mcpManager != nil {
-		a.mcpManager.SetEnvHook(gw.ApplyEnv)
+		a.mcpManager.SetEnvHook(commandEnv)
 	}
 
 	initProxyURL := strings.TrimSpace(a.config.ProxyURL)
@@ -757,6 +820,9 @@ func (a *App) staticPromptSections() []string {
 		} else if up.Enabled {
 			sections = append(sections, fmt.Sprintf("# Outbound Egress Proxy Status: PINNED\nAll tool and target network traffic routes strictly through `%s` (fail-closed kill-switch armed, remote DNS enabled, include_llm=%v).", up.URL, up.IncludeLLM))
 		}
+	}
+	if a.proxyRouter != nil && a.settings != nil && len(a.settings.ProxyProfiles) > 0 {
+		sections = append(sections, fmt.Sprintf("# Egress Proxy Profiles\nOperator-defined named egress profiles: %s. Network tools accept an optional `proxy_profile` id (single-execution/session/run override). Only ids authorized by the bound task's allowed_proxy_profiles (or its default) are accepted; unknown, unlisted, no-task, node/via-combined or globally-locked overrides fail closed. Never pass raw proxy URLs. Profile details and task binding are visible via `/proxy profiles`; the operator controls them, not the model.", strings.Join(a.settings.ProxyProfileNames(), ", ")))
 	}
 	return sections
 }
@@ -1191,6 +1257,11 @@ func (a *App) Shutdown() {
 	if a.egressGateway != nil {
 		_ = a.egressGateway.Close()
 	}
+	if a.proxyRouter != nil {
+		a.proxyRouter.Close()
+		a.proxyRouter = nil
+	}
+	tools.SetProxyRouteResolver(nil)
 	tools.SetCommandEnvHook(nil)
 	tools.SetCommandDistillHook(nil)
 	tools.SetEgressTransportHook(nil, nil)

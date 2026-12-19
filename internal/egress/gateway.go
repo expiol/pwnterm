@@ -20,6 +20,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,13 +99,16 @@ var ErrWAFCircuitOpen = errors.New("egress WAF circuit breaker open")
 
 // BlockedEvent records a single denied connection or request for telemetry and audit.
 type BlockedEvent struct {
-	TaskID     string    `json:"taskId,omitempty"`
-	Target     string    `json:"target"`
-	Reason     string    `json:"reason"`
-	RuleID     string    `json:"ruleId,omitempty"`
-	RoEHash    string    `json:"roeHash,omitempty"`
-	RoEVersion int       `json:"roeVersion,omitempty"`
-	Timestamp  time.Time `json:"timestamp"`
+	TaskID string `json:"taskId,omitempty"`
+	Target string `json:"target"`
+	Reason string `json:"reason"`
+	RuleID string `json:"ruleId,omitempty"`
+	// ProxyProfile attributes the block to a named egress profile id ("" for
+	// the default/global route). Only the id is recorded, never the URL.
+	ProxyProfile string    `json:"proxyProfile,omitempty"`
+	RoEHash      string    `json:"roeHash,omitempty"`
+	RoEVersion   int       `json:"roeVersion,omitempty"`
+	Timestamp    time.Time `json:"timestamp"`
 }
 
 // Stats summarizes gateway enforcement metrics.
@@ -151,6 +155,55 @@ type Config struct {
 	// OnProxyDisconnect is invoked once whenever a pinned upstream proxy disconnects
 	// and engages the fail-closed egress kill-switch.
 	OnProxyDisconnect func(UpstreamStatus)
+	// ProfileID attributes traffic/blocked events to a named operator-defined
+	// proxy profile ("", the zero value, is the default/global route). Profile
+	// gateway instances leave OnProxyDisconnect nil so a profile failure never
+	// triggers the global kill-switch cleanup (scratchpad wipe / task pause).
+	ProfileID string
+	// ProfileLocalDNSGuard, when true (set for profile gateways whose upstream
+	// is not explicitly remote-DNS), resolves the target hostname locally and
+	// validates every resolved IP against the active ScopePolicy and RoE before
+	// any connection to the upstream proxy is attempted. This closes the
+	// local-Burp SSRF gap where an authorized hostname resolving to
+	// 127.0.0.1/169.254.169.254 was previously not checked.
+	ProfileLocalDNSGuard bool
+	// GlobalLock, when set, is consulted before every profile dial and returns
+	// a non-nil error while the global /proxy kill-switch is locked. All
+	// profile routes fail closed in that state.
+	GlobalLock func() error
+	// SharedGuards lets multiple gateway instances share per-host rate-limit
+	// and WAF cooldown state so switching profiles cannot bypass cooldowns.
+	// When nil the gateway creates its own registry.
+	SharedGuards *GuardRegistry
+	// AuthToken, when non-empty, requires Proxy-Authorization (Basic, password
+	// = token) for HTTP proxy requests and SOCKS5 username/password auth for
+	// SOCKS5 clients. Profile gateways use a random per-gateway token; the
+	// default/global gateway leaves it empty (unchanged behaviour).
+	AuthToken string
+}
+
+// GuardRegistry holds per-host rate-limit slots and WAF circuit state. It is
+// shared by the default gateway and every profile gateway so changing the
+// egress profile cannot evade a cooldown or rate limit.
+type GuardRegistry struct {
+	mu    sync.Mutex
+	hosts map[string]*hostGuard
+}
+
+func newGuardRegistry() *GuardRegistry {
+	return &GuardRegistry{hosts: make(map[string]*hostGuard)}
+}
+
+func (r *GuardRegistry) guardFor(host string) *hostGuard {
+	key := strings.ToLower(strings.TrimSpace(host))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hg, ok := r.hosts[key]
+	if !ok {
+		hg = &hostGuard{}
+		r.hosts[key] = hg
+	}
+	return hg
 }
 
 type hostGuard struct {
@@ -173,8 +226,8 @@ type Gateway struct {
 	wafCount     atomic.Int64
 
 	mu            sync.Mutex
-	hosts         map[string]*hostGuard
 	recentBlocked []BlockedEvent
+	guards        *GuardRegistry
 
 	upMu             sync.RWMutex
 	upstream         *parsedUpstream
@@ -215,7 +268,10 @@ func New(parentCtx context.Context, cfg Config) (*Gateway, error) {
 		listener: ln,
 		ctx:      ctx,
 		cancel:   cancel,
-		hosts:    make(map[string]*hostGuard),
+		guards:   cfg.SharedGuards,
+	}
+	if g.guards == nil {
+		g.guards = newGuardRegistry()
 	}
 	g.wg.Add(1)
 	go g.acceptLoop()
@@ -254,6 +310,11 @@ func (g *Gateway) ApplyEnv(env []string) []string {
 	}
 	httpURL := g.HTTPProxyURL()
 	socksURL := g.SOCKS5ProxyURL()
+	if g.cfg.AuthToken != "" {
+		cred := url.UserPassword("pwnterm", g.cfg.AuthToken).String()
+		httpURL = "http://" + cred + "@" + g.Addr()
+		socksURL = "socks5h://" + cred + "@" + g.Addr()
+	}
 	overrides := map[string]string{
 		"HTTP_PROXY":           httpURL,
 		"http_proxy":           httpURL,
@@ -350,6 +411,16 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 		g.recordBlockMeta(taskID, targetForScope, ksErr.Error(), "egress.proxy_kill_switch", "", 0, false)
 		return nil, taskID, ksErr
 	}
+	// A profile route inherits the global /proxy fail-closed kill-switch: while
+	// the operator's pinned global upstream is locked, every profile override
+	// is denied (fail closed, never routed around the global safety stop).
+	if g.cfg.GlobalLock != nil {
+		if gerr := g.cfg.GlobalLock(); gerr != nil {
+			reason := "proxy profile override denied: global proxy kill-switch is locked: " + gerr.Error()
+			g.recordBlockMeta(taskID, targetForScope, reason, "egress.proxy_profile_global_lock", "", 0, false)
+			return nil, taskID, fmt.Errorf("%w: %w", ErrProfileOverrideDenied, gerr)
+		}
+	}
 
 	host, port, splitErr := net.SplitHostPort(hostPort)
 	if splitErr != nil {
@@ -399,7 +470,11 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 	g.upMu.RUnlock()
 
 	if up != nil {
-		if ip := net.ParseIP(host); ip != nil && enforce {
+		if g.cfg.ProfileLocalDNSGuard {
+			if gerr := g.guardProfileUpstreamTarget(ctx, taskID, targetForScope, host, portNum, policy, roeVer, enforce, now); gerr != nil {
+				return nil, taskID, gerr
+			}
+		} else if ip := net.ParseIP(host); ip != nil && enforce {
 			if ok, reason := platform.ValidateDialIP(policy, host, ip); !ok {
 				g.recordBlockMeta(taskID, targetForScope, reason, "roe.ip_guard", "", 0, false)
 				return nil, taskID, fmt.Errorf("%w: %s", ErrScopeDenied, reason)
@@ -555,15 +630,10 @@ func (g *Gateway) lookupIPs(ctx context.Context, host string) ([]net.IP, error) 
 }
 
 func (g *Gateway) guardForHost(host string) *hostGuard {
-	key := strings.ToLower(strings.TrimSpace(host))
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	hg, ok := g.hosts[key]
-	if !ok {
-		hg = &hostGuard{}
-		g.hosts[key] = hg
+	if g == nil || g.guards == nil {
+		return &hostGuard{}
 	}
-	return hg
+	return g.guards.guardFor(host)
 }
 
 func (g *Gateway) checkHostGuard(ctx context.Context, host string, policy platform.ScopePolicy) error {
@@ -666,13 +736,14 @@ func (g *Gateway) recordBlockMeta(taskID, target, reason, ruleID, roeHash string
 		g.wafCount.Add(1)
 	}
 	ev := BlockedEvent{
-		TaskID:     taskID,
-		Target:     target,
-		Reason:     reason,
-		RuleID:     ruleID,
-		RoEHash:    roeHash,
-		RoEVersion: roeVersion,
-		Timestamp:  g.now(),
+		TaskID:       taskID,
+		Target:       target,
+		Reason:       reason,
+		RuleID:       ruleID,
+		ProxyProfile: g.cfg.ProfileID,
+		RoEHash:      roeHash,
+		RoEVersion:   roeVersion,
+		Timestamp:    g.now(),
 	}
 	g.mu.Lock()
 	g.recentBlocked = append(g.recentBlocked, ev)
@@ -723,6 +794,10 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 		return
 	}
 	defer req.Body.Close()
+	if !g.proxyAuthOK(req.Header.Get("Proxy-Authorization")) {
+		_, _ = io.WriteString(clientConn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"pwnterm-proxy-profile\"\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
 
 	if req.Method == http.MethodConnect {
 		hostPort := req.Host
@@ -823,6 +898,7 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 			ResponseBody:    respCapture.String(),
 			DurationMS:      elapsed,
 			Source:          "egress_proxy",
+			ProxyProfile:    g.cfg.ProfileID,
 		}
 		if g.cfg.TrafficStore != nil {
 			// Local behavior: persist directly against the platform store.
@@ -868,9 +944,54 @@ func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
 	if _, err := io.ReadFull(br, methods); err != nil {
 		return
 	}
-	// Reply: NO AUTH REQUIRED (0x00)
-	if _, err := clientConn.Write([]byte{0x05, 0x00}); err != nil {
-		return
+	if g.cfg.AuthToken != "" {
+		// Profile gateways require SOCKS5 username/password auth. The password
+		// is the per-gateway random token; the username is ignored.
+		offered := false
+		for _, m := range methods {
+			if m == 0x02 {
+				offered = true
+				break
+			}
+		}
+		if !offered {
+			_, _ = clientConn.Write([]byte{0x05, 0xff})
+			return
+		}
+		if _, err := clientConn.Write([]byte{0x05, 0x02}); err != nil {
+			return
+		}
+		ver, err := br.ReadByte()
+		if err != nil || ver != 0x01 {
+			return
+		}
+		ulen, err := br.ReadByte()
+		if err != nil {
+			return
+		}
+		if _, err := io.ReadFull(br, make([]byte, int(ulen))); err != nil {
+			return
+		}
+		plen, err := br.ReadByte()
+		if err != nil {
+			return
+		}
+		passwd := make([]byte, int(plen))
+		if _, err := io.ReadFull(br, passwd); err != nil {
+			return
+		}
+		if !g.socksProxyAuth(string(passwd)) {
+			_, _ = clientConn.Write([]byte{0x01, 0x01})
+			return
+		}
+		if _, err := clientConn.Write([]byte{0x01, 0x00}); err != nil {
+			return
+		}
+	} else {
+		// Reply: NO AUTH REQUIRED (0x00)
+		if _, err := clientConn.Write([]byte{0x05, 0x00}); err != nil {
+			return
+		}
 	}
 
 	// Request: VER(1) CMD(1) RSV(1) ATYP(1) DST.ADDR DST.PORT(2)
