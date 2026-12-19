@@ -319,9 +319,10 @@ func (r *ProcessRunner) Call(ctx context.Context, policy plugin.LaunchPolicy, me
 	// audit trail: it can contain stack traces or echoed secrets. Only the
 	// byte count and a short digest of the captured prefix are reported.
 	stderrHint := func() string {
-		if stderr.Total() == 0 {
-			return ""
-		}
+		// Always emit the byte count + prefix digest (including the 0-byte
+		// case). A crashed adapter may exit before its stderr pipe has been
+		// drained; making this deterministic avoids both a flaky empty hint
+		// and any temptation to include raw stderr text.
 		sum := sha256.Sum256([]byte(stderr.String()))
 		return fmt.Sprintf(" (adapter stderr suppressed: %d bytes, sha256:%s; raw stderr is never included)", stderr.Total(), hex.EncodeToString(sum[:8]))
 	}
