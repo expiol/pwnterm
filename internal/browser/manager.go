@@ -610,9 +610,43 @@ func (s *Session) runTabLocked(tab *Tab, timeout time.Duration, actions ...chrom
 	}
 	ctx, cancel := context.WithTimeout(tab.ctx, timeout)
 	defer cancel()
-	if err := chromedp.Run(ctx, actions...); err != nil {
+	// A page-level JS dialog blocks CDP commands: chromedp calls such as
+	// Accessibility.getFullAXTree or Input.dispatchMouseEvent do not complete
+	// until the dialog is handled. When auto-dismiss is disabled and no
+	// one-shot policy is armed, watch for an open pending dialog and cancel
+	// the action so it returns a fast ErrDialogPending instead of waiting for
+	// the generic timeout. The short grace avoids cancelling a dialog that is
+	// being handled by an armed policy/auto-dismiss goroutine.
+	stopWatcher := make(chan struct{})
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWatcher:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if d := s.blockingDialogForAction(tab.ID); d != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	err := chromedp.Run(ctx, actions...)
+	close(stopWatcher)
+	<-watcherDone
+	if err != nil {
 		if s.closed.Load() || errors.Is(s.ctx.Err(), context.Canceled) {
 			return ErrSessionClosed
+		}
+		if d := s.blockingDialogForAction(tab.ID); d != nil {
+			return fmt.Errorf("%w: a JavaScript %s dialog is open (%q); call action=dialog with accept=true or accept=false to handle it",
+				ErrDialogPending, d.Type, clipString(d.Message, 160))
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return fmt.Errorf("browser action timed out after %s: %w", timeout, err)
