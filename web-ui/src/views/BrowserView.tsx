@@ -22,6 +22,8 @@ import {
   browserInputPath,
   browserReplayState,
   browserSessionLabel,
+  browserSessionOrigin,
+  browserSessionRemote,
   normalizeBrowserAnnotations,
   normalizeBrowserEvents,
   normalizeBrowserSessions,
@@ -31,6 +33,7 @@ import { cx } from "../lib/format";
 import { useWorkspace } from "../lib/workspace";
 import type { BrowserAnnotation, BrowserEvent, BrowserSession } from "../types";
 import { Icon } from "../components/Icon";
+import { BrowserRecordingPlayer } from "../components/BrowserRecordingPlayer";
 import { EmptyState, ErrorState, Pill, Skeleton } from "../components/ui";
 
 const TAKEOVER_KEYS = [
@@ -71,9 +74,11 @@ function previewText(text: string, max = 80): string {
  * normalized viewport coordinates (in that mode frame clicks are NOT sent to
  * the page), or add an unanchored note from the form. Notes are shown as
  * numbered pins over the viewport and as a list with delete buttons. The same
- * workspace shows the bounded action/annotation timeline ("replay" is an event
- * timeline, not video) with prev/next stepping and the session state at the
- * selected step.
+ * workspace shows the bounded action/annotation timeline with prev/next
+ * stepping and the session state at the selected step. Local sessions also
+ * record CDP screencast frames into a bounded in-memory ring; the replay area
+ * renders a lightweight player for them (remote sessions are not recorded and
+ * show an explicit no-recording hint).
  */
 export function BrowserView() {
   const { t, lang, handleError, query } = useWorkspace();
@@ -115,7 +120,9 @@ export function BrowserView() {
   const filteredSessions = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return sessions;
-    return sessions.filter((s) => `${s.title}\n${s.url}\n${s.id}`.toLowerCase().includes(q));
+    return sessions.filter((s) =>
+      `${s.title}\n${s.url}\n${s.id}\n${s.node ?? ""}\n${s.via ?? ""}\n${s.task_id ?? ""}`.toLowerCase().includes(q)
+    );
   }, [sessions, query]);
 
   const selected = filteredSessions.find((s) => s.id === selectedId) || null;
@@ -794,7 +801,22 @@ export function BrowserView() {
               <span className="row-main">
                 <span className="row-title">{s.title || t("（无标题）", "(untitled)")}</span>
                 <span className="row-sub mono">{s.url || s.id}</span>
+                {browserSessionRemote(s) && (
+                  <span
+                    className="row-sub browser-remote-origin mono"
+                    aria-label={t("远程会话节点", "Remote session node")}
+                  >
+                    {browserSessionOrigin(s)}
+                  </span>
+                )}
               </span>
+              {browserSessionRemote(s) && (
+                <span className="row-side browser-row-side">
+                  <Pill tone="accent" mono title={t("运行在 Fleet 节点上", "Running on a Fleet node")}>
+                    {t("远程", "Remote")}
+                  </Pill>
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -809,11 +831,38 @@ export function BrowserView() {
             <>
               <div className="browser-head">
                 <div className="browser-head-main">
-                  <h2 className="browser-title">{browserSessionLabel(selected)}</h2>
+                  <h2 className="browser-title">
+                    {browserSessionLabel(selected)}
+                    {browserSessionRemote(selected) && (
+                      <Pill tone="accent" mono className="browser-remote-badge">
+                        {t("远程", "Remote")}
+                      </Pill>
+                    )}
+                  </h2>
                   <div className="browser-url mono" title={selected.url || selected.id}>
                     {selected.url || "—"}
                   </div>
                   <div className="browser-id mono faint small">{selected.id}</div>
+                  {browserSessionRemote(selected) && (
+                    <div
+                      className="browser-remote-meta mono faint small"
+                      aria-label={t("远程会话详情：节点与任务", "Remote session details: node and task")}
+                    >
+                      <span>
+                        {t("节点", "Node")}: {selected.node || "—"}
+                      </span>
+                      {selected.via && (
+                        <span>
+                          {t("经中继", "via")}: {selected.via}
+                        </span>
+                      )}
+                      {selected.task_id && (
+                        <span>
+                          {t("任务", "Task")}: {selected.task_id}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="browser-head-side">
                   <Pill mono>{paused ? t("已暂停", "Paused") : t("实时", "Live")}</Pill>
@@ -989,6 +1038,15 @@ export function BrowserView() {
                   </div>
                 </div>
               )}
+
+              <BrowserRecordingPlayer
+                key={selectedId}
+                sessionId={selectedId}
+                remote={browserSessionRemote(selected)}
+                visible={visible}
+                event={activeEvent}
+                syncEventId={selectedEventId}
+              />
 
               <div className="browser-replay-grid">
                 <section className="browser-panel browser-notes" aria-labelledby="browser-notes-title">
@@ -1169,8 +1227,8 @@ export function BrowserView() {
                   </div>
                   <p className="faint small browser-panel-hint">
                     {t(
-                      "回放 = 动作与批注时间线，不是视频。选择事件查看当时状态。",
-                      "Replay is an action/annotation timeline, not video. Select an event to inspect the state at that step."
+                      "回放 = 动作与批注时间线。本地会话上方还有内存录屏帧回放；远程会话不录屏。选择事件会把录屏对齐到最接近的帧。",
+                      "Replay = the action/annotation timeline. Local sessions also have the in-memory screencast player above; remote sessions are not recorded. Selecting an event aligns the recording to the nearest frame."
                     )}
                   </p>
                   {timelineError && (
@@ -1358,8 +1416,8 @@ export function BrowserView() {
                               <p className="faint small browser-panel-hint browser-event-shot-hint">
                                 {activeEvent.artifact_id
                                   ? t(
-                                      "截图来自已保存的 artifact，不会重新截图；没有视频回放。",
-                                      "The screenshot comes from the saved artifact and no new capture is made; there is no video replay."
+                                      "截图来自已保存的 artifact，不会重新截图；本地会话的录屏回放在上方。",
+                                      "The screenshot comes from the saved artifact and no new capture is made; the local screencast replay is above."
                                     )
                                   : t(
                                       "本次截图未绑定任务 artifact（仅本地临时文件），此处只显示事件摘要。",
@@ -1386,8 +1444,8 @@ export function BrowserView() {
                       "Live view: the viewport is captured about once per second. Take control explicitly with the button above; agent access resumes on release or lease expiry."
                     )}{" "}
                 {t(
-                  "批注与操作时间线仅保存在内存中，会话关闭即清空；回放是事件时间线，不保存视频。",
-                  "Annotations and the action timeline are in-memory and cleared when the session closes; replay is an event timeline, not recorded video."
+                  "批注、操作时间线与本地录屏帧仅保存在内存中，会话关闭即清空；录屏为内存帧回放（无音频、不可下载），远程会话不录屏。",
+                  "Annotations, the action timeline and local recording frames are in-memory and cleared when the session closes; the screencast is in-memory frame replay (no audio, not downloadable) and remote sessions are not recorded."
                 )}
               </p>
             </>

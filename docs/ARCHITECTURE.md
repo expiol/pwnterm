@@ -586,7 +586,7 @@ common macOS/Linux/Windows locations; real-Chrome tests skip cleanly when no
 browser is installed.
 
 The deferred `browser` tool (action `open|navigate|snapshot|wait|click|type|scroll|
-evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|upload|downloads|download|download_wait|dialog|console|console_clear|har|har_clear|profiles|profile_delete|list|close`)
+evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|upload|downloads|download|download_wait|dialog|console|console_clear|har|har_clear|profiles|profile_delete|press|list|close`)
 is registered through `HostTools` for the main session
 and subagents, and the App lazily creates one process-wide `browser.Manager`
 with the active gateway proxy (`PWNTERM_BROWSER_HEADED=1` opts into a headed
@@ -618,22 +618,23 @@ author `operator`, `created_at`). The auth-guarded daemon routes are
 `DELETE /api/v1/browser/sessions/{id}/annotations/{annotationId}`; the
 read-only `browser` action `annotations` lists them (non-target for RoE; it is
 allowed while the operator holds the control lease, unlike page-driving
-actions) and remote sessions return an explicitly unsupported empty list.
-Each session also keeps a bounded action timeline (500 events) of successful
-local `browser` tool actions, operator `/input`, control take/release and
+actions). Remote Fleet sessions share the same coordinator-side note and
+timeline stores through the remote hub described below. Each session also
+keeps a bounded action timeline (500 events) of successful `browser` tool
+actions (local and remote), operator `/input`, control take/release and
 annotations, exposed by `GET /api/v1/browser/sessions/{id}/events` (no-store).
 Events are safe summaries only: typed text, cookie values, evaluate
 expressions/results and page content are never recorded. Screenshot events
 carry artifact/evidence ids + SHA-256; `GET .../events/{eventId}/screenshot`
 serves the already-persisted `browser_screenshot` artifact (never a new
-capture). The React Browser workspace adds an annotate mode (frame clicks place
-a note anchor instead of sending a click to the page), numbered pins over the
-viewport, a notes list with delete, and an action timeline panel with
-prev/next/latest stepping, selected-event detail and the accumulated
-URL/title/tab state at that step. Notes and events live only in the daemon's
-memory: they are cleared when the session closes and lost on restart, are not
-persisted in the platform store, and are not available for remote drone
-sessions. "Replay" means this action/annotation timeline (not recorded video).
+capture), including artifacts created by remote screenshots. The React Browser
+workspace adds an annotate mode (frame clicks place a note anchor instead of
+sending a click to the page), numbered pins over the viewport, a notes list
+with delete, and an action timeline panel with prev/next/latest stepping,
+selected-event detail and the accumulated URL/title/tab state at that step.
+Notes and events live only in the coordinator's memory: they are cleared when
+the session closes and lost on restart, are not persisted in the platform
+store. "Replay" means this action/annotation timeline (not recorded video).
 
 The `browser` tool also accepts additive `node`/`via` fields on `open`; all
 actions then route to a browser session on that Fleet drone (headless by
@@ -646,12 +647,81 @@ sessions are task-owned, capped at 8 per drone and reaped on disconnect.
 `RoESyncPayload` now includes the full versioned RoE; per-session remote
 browser gateways use it to enforce time windows, expiry, kill switch and
 forbidden systems (legacy payloads without the full RoE still fall back to the
-synced ScopePolicy). Limitations of this slice: remote sessions are headless
-by default (an `open` with `headed=true` asks the drone for a visible window and
-needs a desktop session on that host; there is still no remote takeover/lease),
-remote browser traffic is not recorded in the coordinator TrafficStore, and
-remote session state is in-memory per tool instance (not persisted across
-restart/session list).
+synced ScopePolicy).
+
+### Remote browser hub, Web workspace and action parity (v3.1.0)
+
+Remote Fleet browser sessions are first-class in the coordinator process.
+`internal/browser/remote_hub.go` attaches a shared `RemoteHub` to the
+process-wide `browser.Manager` (the same Manager instance shared by every
+`BrowserTool` and the daemon Web server), holding per-session metadata (opaque
+session id, task id, node, via, runtime id, URL/title, tab id, profile, headed),
+a bounded annotation store (same 200-note/4 KiB/normalized-x-y semantics as
+local) and the same 500-event safe-summary timeline. `BrowserTool` mirrors
+`open`/action/`close` into the hub; `Manager` annotation/event/control methods
+dispatch to either a local `Session` or a `RemoteSession`, so the operator lease
+map remains the single source of truth for both. The daemon
+`GET /api/v1/browser/sessions` now returns local sessions unchanged plus remote
+sessions with additive `remote:true`, `node`, `via`, `task_id`, `runtime_id`,
+`profile`, `headed` fields. For remote sessions the existing auth-guarded,
+no-store routes work: `/frame` fetches a bounded viewport PNG through the Fleet
+screenshot RPC without creating an artifact; `/control` takes/releases the same
+expiring operator lease; `/input` maps normalized click/text/special-key/scroll
+onto bounded remote actions (`evaluate` viewport + internal `click_at`,
+`type_text`, `press`, `scroll`); `/annotations` GET/POST/DELETE and `/events`
+use the shared hub; `GET .../events/{eventId}/screenshot` serves persisted
+`browser_screenshot` artifacts referenced by remote screenshot events. Operator
+takeover blocks agent remote page actions and `close` exactly as locally
+(reading `annotations` remains allowed), lease expiry returns control to the
+agent, and agent actions never refresh the lease. Remote timeline privacy is
+the same as local: typed text, cookie values, evaluate expressions/results and
+page content are never recorded; summaries are bounded safe strings and
+remote screenshot events carry only artifact/evidence ids + SHA-256.
+
+Remote action parity on the drone: `press`, `dialog` (accept/prompt_text, with
+`dialog_auto_dismiss=false` forwarded on remote `open` and updatable on an
+existing session), `console`/`console_clear`, `har`/`har_clear`,
+`upload`/`download`/`downloads`/`download_wait`, and snapshot `elements` + type
+fallback/omitted-selector semantics now work against remote sessions. Internal
+operator-input-only actions (`click_at`, `type_text`, `dialog_auto`) are in the
+drone whitelist but not in the agent tool action list. Remote upload validates
+explicit paths with the same `ResolveUploadPaths` rules and default permission
+confirmation as local, reads the bytes, and sends them in a bounded RPC
+(at most 8 files / 8 MiB total per action; `fleet.MaxRemoteBrowserTransferBytes`);
+the drone stages them in a private per-session temp dir (kept until session
+teardown because Chrome may read them lazily; at most 32 MiB staged per session)
+and the result carries only names/sizes. Remote downloads transfer completed
+files back in a bounded RPC (same 8 MiB / 8 files per action cap) and the
+coordinator persists them as `browser_download` artifacts + `file` Evidence
+exactly like local downloads; over-cap transfers fail explicitly instead of
+being truncated and the drone temp copies remain until session close. Drone
+paths are never returned for remote downloads/listings. The Web UI shows a
+Remote badge plus node/via/task details in the session list and detail header,
+keeps local sessions unchanged and defensively normalizes old daemons missing
+the additive fields.
+
+Remote browser traffic capture: `egress.Config.TrafficSink` lets a drone
+browser gateway (node-only sessions) buffer allowed plain-HTTP proxy exchanges
+in a bounded drop-oldest `TrafficBuffer` (128 records). `RemoteBrowserResult`
+carries drained batches on open/action/close (per-reply cap 64 records / 2 MiB,
+with `TrafficDropped`); the coordinator BrowserTool persists them through
+`platform.Store.AddTraffic` with the owning task, `Source=remote_browser`, and
+trusted runtime/via ids. Only counts appear in tool results/timeline; traffic
+content never enters annotations or timeline summaries. Constraints: via/relay
+sessions use raw tunnel streams (not captured), HTTPS CONNECT is not captured
+(same as local egress capture), Web-takeover frame RPCs bypass BrowserTool so
+their traffic is not persisted, and failed RPC replies retain their buffer for
+the next successful action/close. Batches are drained atomically; duplicate
+records are avoided structurally.
+
+Limitations of this slice: the remote hub, its notes/events and the operator
+lease are coordinator-process memory only; a coordinator restart (or transport
+disconnect, which tears down the drone session) loses them, and there is no
+restart-persistent remote registry/reconnect. Remote upload/download is capped
+at 8 MiB / 8 files per action, profile listing/deletion remains local-only, and
+remote viewport recording is not available. The `browser` tool still needs an
+active task with synced RoE for remote sessions; profiles are task-scoped on
+the drone.
 
 ### Named persistent browser profiles and per-session headed mode
 
@@ -728,13 +798,14 @@ prompt (natural-language task + optional `start_url`), so multi-step browser wor
 can be delegated with the same RoE/model/evidence workspace; it is a thin
 browser-specialized Agent wrapper, not the optional browser-use engine adapter.
 
-Local-only file transfer and observation actions. The `browser` tool also exposes
-`upload`, `download`, `downloads`, `download_wait`, `dialog`, `console`,
-`console_clear`, `har` and `har_clear`; all nine are implemented against the
-local Session/CDP state, and targeting a remote Fleet session (or passing
-`node`/`via`) returns an explicit unsupported error (the drone's remote action
-set is unchanged). `upload` attaches at most 8 explicit local files (64 MiB
-total) to the first `<input type=file>` matching `selector` via
+File transfer and observation actions (local and remote). The `browser` tool
+also exposes `upload`, `download`, `downloads`, `download_wait`, `dialog`,
+`console`, `console_clear`, `har` and `har_clear`. All nine are implemented
+against the local Session/CDP state and, since v3.1.0, mirrored on the drone's
+remote action executor (see the remote hub section above; remote transfer is
+bounded to 8 files / 8 MiB per action). `upload` attaches at most 8 explicit
+local files (64 MiB total locally) to the first `<input type=file>` matching
+`selector` via
 `DOM.setFileInputFiles`; paths are absolute or workspace-relative (resolved
 against the tool cwd; relative symlinks that escape the cwd are rejected), must
 be regular files, and are validated from metadata before Chrome is touched.
@@ -766,9 +837,12 @@ cannot stall later actions. `dialog` takes `accept` and optional `prompt_text`:
 with an open dialog on the active tab it resolves that dialog; with none open it
 arms one-shot handling for the next dialog (accept/prompt_text for prompts, or
 dismiss); later dialogs revert to auto-dismiss. `open` accepts
-`dialog_auto_dismiss=false` (local only): dialogs then stay pending, other page
-actions fail fast with a dialog-pending error instead of blocking, and `dialog`
-resolves the pending dialog. A selector click that synchronously opens a
+`dialog_auto_dismiss=false` (local and remote): dialogs then stay pending, other
+page actions fail fast with a dialog-pending error instead of blocking, and
+`dialog` resolves the pending dialog. On a remote session the policy is
+forwarded on `open` and can also be changed on an existing session with
+`open`'s `dialog_auto_dismiss` option; snapshot includes recent `dialogs` and
+any `pending_dialog` on both paths. A selector click that synchronously opens a
 still-pending dialog blocks inside CDP input dispatch until the dialog is
 handled, so explicit pending handling uses an asynchronous trigger (e.g.
 `evaluate` with `setTimeout`) or the armed-policy flow. Snapshot includes recent
@@ -787,12 +861,36 @@ Proxy-Authorization and token/secret/password/api-key style names) are exported
 as `(redacted)`. Full URLs (including query strings) and non-sensitive headers
 are retained; POST bodies are not captured. Console/HAR content is untrusted
 page data and is never copied into the timeline (counts only). All observation
-state is in-memory per session and cleared on Close. These actions are
-local-only: remote drone sessions return an explicit unsupported error.
+state is in-memory per session and cleared on Close. Console/HAR are also
+implemented for remote sessions (captured by the drone session, relayed as the
+same bounded payloads; remote uploads/downloads are bounded transfers as
+described above). The local-only actions are now only `profiles` and
+`profile_delete`.
 
-Still to come in the same v3.0.0 branch: full video replay,
-browser-use adapter, and remote operator takeover/persistence (including remote
-annotations/timeline and remote file/dialog/console/HAR support).
+Local viewport recording and replay: every local session automatically runs
+`Page.startScreencast` on the active tab (JPEG q60, up to 1280x900) into a
+bounded per-session ring (300 frames / 5 minutes / 20 MiB / 2 MiB per frame;
+oldest evicted with `dropped`, stable monotonic frame indexes). Frames are
+cleared on Close; `PWNTERM_BROWSER_RECORDING=0` (or `browser.Config.Recording`)
+disables capture. `GET /api/v1/browser/sessions/{id}/recording` returns a
+no-store manifest (frames with relative `time_ms` and absolute `at`, bounds,
+dropped); `.../recording/{index}` serves the JPEG (`image/jpeg`, no-store,
+nosniff) behind the normal auth/CSRF/edge guards. The Web Browser workspace has
+a replay player: play/pause, scrub, step, event-to-nearest-frame jump and an
+explicit "not available" state for remote sessions. This is a bounded
+screencast, not an audio video file: active tab only, no cross-restart
+recording, no downloadable movie; frames are in memory and lost on Close.
+
+Optional external bridges: [BROWSE-ADAPTER.md](BROWSE-ADAPTER.md) documents how
+to connect opencode `browse` as an MCP server for a real logged-in browser, and
+[BROWSER-USE-ADAPTER.md](BROWSER-USE-ADAPTER.md) documents the `browser-use --mcp`
+bridge. Both are user-installed, outside the PwnTerm egress scope/kill-switch,
+and are not part of the controlled browser tool's lease/annotations/timeline.
+The in-process browser engine remains PwnTerm's controlled path.
+
+Still to come: restart-persistent remote session registry/reconnect, remote
+viewport recording, and a native in-process browser-use engine adapter (the MCP
+bridge is documented instead).
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept

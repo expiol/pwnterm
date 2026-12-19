@@ -222,11 +222,15 @@ func (s *Session) Events() []Event {
 }
 
 // Events is the manager-level entry point for reading a live session's
-// timeline. Unknown or closed session ids return ErrSessionNotFound.
+// timeline (local or remote). Unknown or closed session ids return
+// ErrSessionNotFound.
 func (m *Manager) Events(sessionID string) ([]Event, error) {
 	sess, err := m.sessionOrErr(sessionID)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		return sess.Events(), nil
 	}
-	return sess.Events(), nil
+	if remote, ok := m.Remote(sessionID); ok {
+		return remote.Events(), nil
+	}
+	return nil, err
 }

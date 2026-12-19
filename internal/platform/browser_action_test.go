@@ -21,6 +21,10 @@ func TestClassifyBrowserAction(t *testing.T) {
 	if click.Technique != TechniqueControlledPoC {
 		t.Fatalf("click technique = %q, want controlled_poc", click.Technique)
 	}
+	press := ClassifyToolAction("browser", json.RawMessage(`{"action":"press","key":"Enter"}`))
+	if press.Technique != TechniqueControlledPoC {
+		t.Fatalf("press technique = %q, want controlled_poc", press.Technique)
+	}
 	snap := ClassifyToolAction("browser", json.RawMessage(`{"action":"snapshot"}`))
 	if snap.Technique != TechniqueNonTarget {
 		t.Fatalf("snapshot technique = %q, want non_target", snap.Technique)
