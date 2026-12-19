@@ -631,6 +631,7 @@ func TestPluginInstallCalderaApprovesThenSecretGuidanceAndRealList(t *testing.T)
 // treated as a required missing secret, no secret value stored by the agent.
 func TestPluginInstallSliverSetupWithoutSecret(t *testing.T) {
 	cfg := agentSliverConfig(t)
+	wantCfg := mustEvalSymlinks(t, cfg)
 	t.Setenv("SLIVER_CONFIG", "")
 	t.Setenv("SLIVER_BRIDGE_URL", "")
 	t.Setenv("SLIVER_BRIDGE_TOKEN", "")
@@ -651,7 +652,7 @@ func TestPluginInstallSliverSetupWithoutSecret(t *testing.T) {
 	if len(ps) != 1 {
 		t.Fatalf("sliver install prompts = %d, want 1", len(ps))
 	}
-	c2PromptContains(t, ps[0], "plugin: c2-sliver v1.0.0 (c2-adapter)", "config: "+cfg,
+	c2PromptContains(t, ps[0], "plugin: c2-sliver v1.0.0 (c2-adapter)", "config: "+wantCfg+" (validated Sliver operator .cfg JSON; contents are not shown or copied)",
 		"bridge_url: https://bridge.example:9443", "network=[127.0.0.1:8080] -> rewritten to bridge.example:9443",
 		"SLIVER_BRIDGE_TOKEN=not set", "SLIVER_CONFIG=not set", "SLIVER_BRIDGE_URL=not set")
 	if strings.Contains(ps[0], "cfg-token-secret") || strings.Contains(ps[0], "PRIVATE KEY") {
@@ -676,7 +677,7 @@ func TestPluginInstallSliverSetupWithoutSecret(t *testing.T) {
 	}
 	home := app.pluginStore.Layout().Home
 	stored, _ := plugin.ReadPluginEnv(home, "c2-sliver")
-	if stored["SLIVER_CONFIG"] != cfg || stored["SLIVER_BRIDGE_URL"] != "https://bridge.example:9443" {
+	if stored["SLIVER_CONFIG"] != wantCfg || stored["SLIVER_BRIDGE_URL"] != "https://bridge.example:9443" {
 		t.Fatalf("sliver stored config env = %v", stored)
 	}
 	if _, ok := stored["SLIVER_BRIDGE_TOKEN"]; ok {
@@ -709,7 +710,7 @@ func TestPluginInstallRejectsInvalidBeforePromptOrMutation(t *testing.T) {
 		want []string
 	}{
 		{"unknown id", map[string]any{"id": "no-such-plugin"}, []string{"only installs bundled first-party catalog plugins", "nothing was installed"}},
-		{"test-only c2-mock", map[string]any{"id": "c2-mock"}, []string{"test-only internal reference adapter", "cannot be installed by the agent"}},
+		{"test-only c2-mock", map[string]any{"id": "c2-mock"}, []string{"only installs bundled first-party catalog plugins", "nothing was installed"}},
 		{"arbitrary bundle path", map[string]any{"id": "/tmp/evil.pwnterm-plugin"}, []string{"invalid plugin_install id", "nothing was installed"}},
 		{"arbitrary bundle field", map[string]any{"id": "mcp-cve-kb", "bundle": "/tmp/evil.zip"}, []string{"unknown field", "NEVER pass secrets"}},
 		{"secret api_key field", map[string]any{"id": "c2-caldera", "url": "https://caldera.example:8443", "api_key": "sk-secret-value"}, []string{"unknown field", "NEVER pass secrets"}},
@@ -732,6 +733,13 @@ func TestPluginInstallRejectsInvalidBeforePromptOrMutation(t *testing.T) {
 		}
 		if strings.Contains(msg, "sk-secret-value") || strings.Contains(msg, "user:pw") {
 			t.Errorf("%s: denial leaked a credential: %q", tc.name, msg)
+		}
+		if tc.name == "test-only c2-mock" {
+			for _, forbidden := range []string{"c2-mock", "test-only", "--test-only"} {
+				if strings.Contains(strings.ToLower(msg), forbidden) {
+					t.Errorf("c2-mock plugin_install denial leaks %q: %q", forbidden, msg)
+				}
+			}
 		}
 	}
 	if ps := prompts.taken(); len(ps) != 0 {

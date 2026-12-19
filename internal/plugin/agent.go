@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -271,9 +272,9 @@ func agentSearchScore(haystack, id, name string, terms []string) int {
 	return score
 }
 
-// SearchAgentCatalog searches the bundled first-party catalog (test-only
-// adapters such as c2-mock are never included) plus currently installed
-// plugins. It is strictly read-only and never returns secret values.
+// SearchAgentCatalog searches the bundled first-party catalog (internal
+// test-only adapters are never included) plus currently installed plugins. It
+// is strictly read-only and never returns secret values.
 func SearchAgentCatalog(opts AgentSearchOptions) (AgentSearchResult, error) {
 	res := AgentSearchResult{
 		Query:            strings.TrimSpace(opts.Query),
@@ -337,7 +338,7 @@ func SearchAgentCatalog(opts AgentSearchOptions) (AgentSearchResult, error) {
 		byID[e.ID] = e
 	}
 
-	catalog, cerr := ListCatalog(false) // excludes test-only adapters (c2-mock)
+	catalog, cerr := ListCatalog(false) // excludes internal test-only adapters
 	if cerr != nil {
 		return res, cerr
 	}
@@ -476,7 +477,7 @@ func FormatAgentSearchResult(res AgentSearchResult) string {
 	}
 	if res.Total == 0 {
 		fmt.Fprintf(&b, "plugin_search: no bundled first-party catalog plugins matched %s (max_results=%d, include_installed=%v).\n", q, res.MaxResults, res.IncludeInstalled)
-		b.WriteString("Try a broader capability keyword (e.g. \"c2\", \"caldera\", \"sliver\", \"cve\", \"mcp\", \"playbook\", \"report\") or omit query to list all bundled first-party plugins. Only bundled first-party catalog plugins plus installed plugins are searchable; test-only internal adapters and arbitrary bundles are never returned.\n")
+		b.WriteString("Try a broader capability keyword (e.g. \"c2\", \"caldera\", \"sliver\", \"cve\", \"mcp\", \"playbook\", \"report\") or omit query to list all bundled first-party plugins. Only bundled first-party catalog plugins plus installed plugins are searchable; arbitrary bundles are never returned.\n")
 		if res.TaskAuthNote != "" {
 			fmt.Fprintf(&b, "Task context: %s\n", res.TaskAuthNote)
 		}
@@ -567,11 +568,31 @@ func (p AgentInstallPlan) CanonicalParams() string {
 	return strings.Join([]string{p.Catalog.ID, p.Catalog.Version, endpoint, p.ConfigPath}, "\x00")
 }
 
+// agentInstallNotBundledError is the ONE generic error for an id that is not a
+// user-installable bundled first-party plugin (unknown ids and hidden
+// internal/test-only adapters alike). It deliberately does not echo the
+// requested id or describe hidden adapters/flags: the agent-facing surface must
+// not hint at internal-only ids.
+func agentInstallNotBundledError() error {
+	return fmt.Errorf("plugin_install only installs bundled first-party catalog plugins from plugin_search; that id is not available to the agent. Arbitrary bundles, local directories, URLs and remote packages cannot be installed by the agent — the operator uses /plugin use <dir|zip|.pwnterm-plugin> --task <task-ref>")
+}
+
 // ResolveAgentInstallPlan validates a plugin_install request WITHOUT any side
-// effect. It only accepts bundled first-party catalog plugins (never test-only
-// adapters, never arbitrary bundles/directories/URLs) and validates the
-// per-plugin parameters with the same core rules the setup wizard uses.
+// effect. It only accepts bundled first-party catalog plugins (never internal
+// test-only adapters, never arbitrary bundles/directories/URLs) and validates
+// the per-plugin parameters with the same core rules the setup wizard uses.
+// Relative c2-sliver config paths resolve against the process cwd; callers
+// with a session cwd should use ResolveAgentInstallPlanIn.
 func ResolveAgentInstallPlan(req AgentInstallRequest) (AgentInstallPlan, error) {
+	return ResolveAgentInstallPlanIn("", req)
+}
+
+// ResolveAgentInstallPlanIn is ResolveAgentInstallPlan with an explicit session
+// cwd for relative c2-sliver config paths. The config path is made absolute
+// ("~" expanded, cwd applied, symlinks resolved when the file exists) before
+// validation, and the SAME resolved path is stored in the returned plan so the
+// approval card, approval-ticket fingerprint and SetupC2Sliver all agree.
+func ResolveAgentInstallPlanIn(cwd string, req AgentInstallRequest) (AgentInstallPlan, error) {
 	var plan AgentInstallPlan
 	id := NormalizePluginID(req.ID)
 	if strings.TrimSpace(req.ID) == "" {
@@ -582,10 +603,11 @@ func ResolveAgentInstallPlan(req AgentInstallRequest) (AgentInstallPlan, error) 
 	}
 	entry, ok := GetCatalogEntry(id)
 	if !ok {
-		return plan, fmt.Errorf("plugin_install only installs bundled first-party catalog plugins; %q is not one (run plugin_search to list the real catalog). Arbitrary bundles, local directories, URLs and remote packages cannot be installed by the agent — the operator uses /plugin use <dir|zip|.pwnterm-plugin> --task <task-ref>", req.ID)
+		return plan, agentInstallNotBundledError()
 	}
 	if entry.TestOnly || entry.Action == CatalogActionTestOnly {
-		return plan, fmt.Errorf("%s is a test-only internal reference adapter and cannot be installed by the agent; it is hidden from the catalog (operator-only `pwnterm plugin add --test-only %s` for development/testing)", id, id)
+		// Same generic error as an unknown id: never reveal hidden adapters.
+		return plan, agentInstallNotBundledError()
 	}
 	manifest, _, merr := readEmbeddedBundledManifest(id)
 	if merr != nil {
@@ -624,7 +646,15 @@ func ResolveAgentInstallPlan(req AgentInstallRequest) (AgentInstallPlan, error) 
 		if bridgeURL == "" {
 			return plan, fmt.Errorf("c2-sliver requires bridge_url (the operator-run HTTP/JSON bridge URL; https is required for non-loopback hosts)")
 		}
-		if verr := ValidateSliverConfigFile(configPath); verr != nil {
+		// Resolve the path FIRST (session cwd, "~", absolute, symlink
+		// canonicalization) so validation, the approval card, the ticket
+		// fingerprint and SetupC2Sliver's stored SLIVER_CONFIG all use the
+		// exact same absolute path.
+		absCfg, rerr := ResolveSliverConfigPathIn(cwd, configPath, true)
+		if rerr != nil {
+			return plan, rerr
+		}
+		if verr := ValidateSliverConfigFile(absCfg); verr != nil {
 			return plan, verr
 		}
 		ep, verr := ValidateSetupURL(bridgeURL)
@@ -632,13 +662,81 @@ func ResolveAgentInstallPlan(req AgentInstallRequest) (AgentInstallPlan, error) 
 			return plan, fmt.Errorf("invalid Sliver bridge URL: %w", verr)
 		}
 		plan.Endpoint = &ep
-		plan.ConfigPath = configPath
+		plan.ConfigPath = absCfg
 	default:
 		if urlStr != "" || configPath != "" || bridgeURL != "" {
 			return plan, fmt.Errorf("%s takes no url/config/bridge_url parameters (it needs no configuration)", id)
 		}
 	}
 	return plan, nil
+}
+
+// PreflightAgentInstall runs a side-effect-free DRY RUN of the exact install
+// the operator is about to approve, so conflicts that would fail AFTER the
+// operator types y (an already-installed same-id package with different
+// content, a plugin-side allowedTasks restriction blocking this task, a
+// verification/provenance failure, ...) are surfaced as a denial BEFORE the
+// approval card is shown. It never mutates the plugin store, lockfile, signing
+// keys, env store or task. Only the core DryRun paths are used.
+func PreflightAgentInstall(ctx context.Context, plan AgentInstallPlan, store *Store, ps *platform.Store, taskRef string) error {
+	if store == nil {
+		return fmt.Errorf("plugin store is required")
+	}
+	id := plan.Catalog.ID
+	fail := func(err error) error {
+		return fmt.Errorf("plugin_install preflight: %w", err)
+	}
+	switch plan.Catalog.Action {
+	case CatalogActionAdd:
+		res, err := EnsureAdd(ctx, AddOptions{
+			Store:    store,
+			Platform: ps,
+			ID:       id,
+			TaskRef:  taskRef,
+			DryRun:   true,
+		})
+		if err != nil {
+			return fail(err)
+		}
+		if res.AuthBlocked {
+			return fail(fmt.Errorf("%s", firstNonEmpty(res.AuthBlockedReason, "plugin is not authorized for the task")))
+		}
+		return nil
+	case CatalogActionSetup:
+		opts := SetupC2Options{
+			Store:    store,
+			Platform: ps,
+			TaskRef:  taskRef,
+			DryRun:   true,
+			// NoStore only affects the dry-run plan/warnings; nothing is written.
+			NoStore: true,
+		}
+		var res SetupResult
+		var err error
+		if id == C2CalderaID {
+			if plan.Endpoint == nil {
+				return fmt.Errorf("plugin_install preflight: missing validated Caldera URL")
+			}
+			opts.URL = plan.Endpoint.URL
+			res, err = SetupC2Caldera(ctx, opts)
+		} else {
+			if plan.Endpoint == nil {
+				return fmt.Errorf("plugin_install preflight: missing validated Sliver bridge URL")
+			}
+			opts.ConfigPath = plan.ConfigPath
+			opts.BridgeURL = plan.Endpoint.URL
+			res, err = SetupC2Sliver(ctx, opts)
+		}
+		if err != nil {
+			return fail(err)
+		}
+		if res.AuthBlocked {
+			return fail(fmt.Errorf("%s", firstNonEmpty(res.AuthBlockedReason, "plugin is not authorized for the task")))
+		}
+		return nil
+	default:
+		return fmt.Errorf("plugin_install preflight: unsupported bundled catalog action %q for %s", plan.Catalog.Action, id)
+	}
 }
 
 // AgentRequiredSecretNames lists the manifest-declared env variables that must
@@ -679,6 +777,11 @@ type AgentInstallApproval struct {
 	CurrentState string
 	SecretStates []PluginSecretStatus
 	SecretsError string
+	// TaintWarning is the cross-boundary taint / prompt-injection warning shown
+	// when the session has ingested untrusted target data before this install
+	// (mirrors the generic canUseTool taint guard, which the plugin_install
+	// precheck short-circuits). It is a warning detail, never a secret.
+	TaintWarning string
 }
 
 // FormatAgentInstallApproval renders the approval card detail: plugin
@@ -734,6 +837,9 @@ func FormatAgentInstallApproval(appr AgentInstallApproval) string {
 	}
 	if appr.CurrentState != "" {
 		fmt.Fprintf(&b, "current state: %s\n", appr.CurrentState)
+	}
+	if w := strings.TrimSpace(appr.TaintWarning); w != "" {
+		fmt.Fprintf(&b, "taint warning: %s\n", w)
 	}
 	if len(c.Requirements) > 0 {
 		fmt.Fprintf(&b, "requirements: %s\n", strings.Join(c.Requirements, "; "))

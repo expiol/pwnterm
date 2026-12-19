@@ -678,9 +678,11 @@ func (s *Scheduler) recordWorkerToolTrace(taskID, workerKind, workerRef, workerL
 
 // withTaskProxyScope attaches taskID as the proxy-profile/egress run scope so
 // listener and direct-dial enforcement use this task's ScopePolicy/RoE rather
-// than the UI-active task.
+// than the UI-active task. Delegated is always set: planner/worker runs are
+// never the live interactive main session, so operator-approval-only tools such
+// as plugin_install are denied even when a task is bound (or absent).
 func withTaskProxyScope(ctx context.Context, taskID string) context.Context {
-	return tools.WithProxyRunScope(ctx, tools.ProxyRunScope{TaskID: strings.TrimSpace(taskID)})
+	return tools.WithProxyRunScope(ctx, tools.ProxyRunScope{TaskID: strings.TrimSpace(taskID), Delegated: true})
 }
 
 // authorizeWorkerTool runs the host proxy-profile + sensitive-path precheck

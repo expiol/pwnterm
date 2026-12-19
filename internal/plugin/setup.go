@@ -126,6 +126,21 @@ func ValidateSetupURL(raw string) (SetupEndpoint, error) {
 // path is resolved against the caller's cwd at setup time and that absolute
 // path is what gets validated and stored.
 func ResolveSliverConfigPath(path string) (string, error) {
+	return resolveSliverConfigPath("", path, false)
+}
+
+// ResolveSliverConfigPathIn is ResolveSliverConfigPath resolved against an
+// explicit base directory (the session cwd, e.g. App.config.Cwd) when path is
+// relative. When resolveSymlinks is requested (the agent plugin_install path),
+// an existing target is canonicalized with filepath.EvalSymlinks so the
+// approval card, approval ticket fingerprint and the SLIVER_CONFIG written by
+// SetupC2Sliver all use the same absolute path. If the file does not exist the
+// cleaned absolute path is returned and validation reports a generic error.
+func ResolveSliverConfigPathIn(cwd, path string, resolveSymlinks bool) (string, error) {
+	return resolveSliverConfigPath(cwd, path, resolveSymlinks)
+}
+
+func resolveSliverConfigPath(cwd, path string, resolveSymlinks bool) (string, error) {
 	p := strings.TrimSpace(path)
 	if p == "" {
 		return "", fmt.Errorf("sliver operator config path is empty")
@@ -141,11 +156,25 @@ func ResolveSliverConfigPath(path string) (string, error) {
 			p = filepath.Join(home, p[2:])
 		}
 	}
-	abs, aerr := filepath.Abs(p)
-	if aerr != nil {
-		return "", fmt.Errorf("resolve Sliver operator config path: %w", aerr)
+	if !filepath.IsAbs(p) {
+		base := strings.TrimSpace(cwd)
+		if base == "" {
+			abs, aerr := filepath.Abs(p)
+			if aerr != nil {
+				return "", fmt.Errorf("resolve Sliver operator config path: %w", aerr)
+			}
+			p = abs
+		} else {
+			p = filepath.Join(base, p)
+		}
 	}
-	return abs, nil
+	p = filepath.Clean(p)
+	if resolveSymlinks {
+		if resolved, eerr := filepath.EvalSymlinks(p); eerr == nil {
+			p = resolved
+		}
+	}
+	return p, nil
 }
 
 // ValidateSliverConfigFile reads and structurally validates a Sliver operator

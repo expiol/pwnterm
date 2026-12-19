@@ -112,6 +112,11 @@ type ProxyRunScope struct {
 	// proxy_profile / Agent run inheritance still conflict with node/via and are
 	// rejected by the tools.
 	RemotePinned bool
+	// Delegated marks a sub-agent / autonomous-worker run context. It is set by
+	// the host even when the run has no task bound (TaskID empty), so
+	// operator-approval-only tools such as plugin_install can deny delegated
+	// runs by context rather than relying only on TaskID or tool visibility.
+	Delegated bool
 }
 
 type proxyRunScopeKey struct{}

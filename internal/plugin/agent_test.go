@@ -375,6 +375,10 @@ func TestResolveAgentInstallPlanValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	wantSliverCfg, werr := ResolveSliverConfigPathIn("", sliverCfg, true)
+	if werr != nil {
+		t.Fatalf("resolve sliver cfg: %v", werr)
+	}
 	good := []AgentInstallRequest{
 		{ID: "mcp-cve-kb"},
 		{ID: "playbook-authz-review"},
@@ -395,8 +399,8 @@ func TestResolveAgentInstallPlanValidation(t *testing.T) {
 		if plan.Catalog.ID == "c2-caldera" && (plan.Endpoint == nil || plan.Endpoint.HostPort == "") {
 			t.Errorf("caldera plan missing endpoint: %+v", plan)
 		}
-		if plan.Catalog.ID == "c2-sliver" && (plan.Endpoint == nil || plan.ConfigPath != sliverCfg) {
-			t.Errorf("sliver plan missing endpoint/config: %+v", plan)
+		if plan.Catalog.ID == "c2-sliver" && (plan.Endpoint == nil || plan.ConfigPath != wantSliverCfg) {
+			t.Errorf("sliver plan missing endpoint/canonical config: got %q want %q", plan.ConfigPath, wantSliverCfg)
 		}
 	}
 
@@ -407,7 +411,7 @@ func TestResolveAgentInstallPlanValidation(t *testing.T) {
 	}{
 		{"empty id", AgentInstallRequest{}, "requires id"},
 		{"unknown id", AgentInstallRequest{ID: "does-not-exist"}, "only installs bundled first-party catalog plugins"},
-		{"test-only c2-mock", AgentInstallRequest{ID: "c2-mock"}, "test-only internal reference adapter"},
+		{"test-only c2-mock", AgentInstallRequest{ID: "c2-mock"}, "only installs bundled first-party catalog plugins"},
 		{"non-bundled installed id", AgentInstallRequest{ID: "custom-playbook"}, "only installs bundled first-party catalog plugins"},
 		{"arbitrary path id", AgentInstallRequest{ID: "../../tmp/evil"}, "invalid plugin_install id"},
 		{"caldera missing url", AgentInstallRequest{ID: "c2-caldera"}, "requires url"},
@@ -432,13 +436,26 @@ func TestResolveAgentInstallPlanValidation(t *testing.T) {
 			t.Errorf("%s: error = %v, want substring %q", tc.name, err, tc.want)
 		}
 	}
+	// The hidden-adapters error must be the same generic unknown-id error and
+	// never reveal c2-mock / test-only / --test-only.
+	_, mockErr := ResolveAgentInstallPlan(AgentInstallRequest{ID: "c2-mock"})
+	_, unknownErr := ResolveAgentInstallPlan(AgentInstallRequest{ID: "does-not-exist"})
+	if mockErr == nil || unknownErr == nil || mockErr.Error() != unknownErr.Error() {
+		t.Fatalf("c2-mock error must equal the generic unknown-id error:\nmock:    %v\nunknown: %v", mockErr, unknownErr)
+	}
+	for _, forbidden := range []string{"c2-mock", "test-only", "--test-only", "reference adapter", "internal"} {
+		if strings.Contains(strings.ToLower(mockErr.Error()), forbidden) {
+			t.Errorf("c2-mock plugin_install error leaks %q: %v", forbidden, mockErr)
+		}
+	}
+
 	// Validation errors never echo URL credentials or the Sliver config path/content.
 	_, err := ResolveAgentInstallPlan(AgentInstallRequest{ID: "c2-caldera", URL: "https://user:pw@caldera.example:8443"})
 	if err == nil || strings.Contains(err.Error(), "user:pw") {
 		t.Errorf("credential echoed in error: %v", err)
 	}
 	_, err = ResolveAgentInstallPlan(AgentInstallRequest{ID: "c2-sliver", Config: sliverCfg, BridgeURL: "http://bridge.example:8443"})
-	if err == nil || strings.Contains(err.Error(), sliverCfg) {
+	if err == nil || strings.Contains(err.Error(), sliverCfg) || strings.Contains(err.Error(), wantSliverCfg) {
 		t.Errorf("sliver config path echoed in bridge URL error: %v", err)
 	}
 }
@@ -545,7 +562,7 @@ func TestAgentInstallApprovalDetailNoSecrets(t *testing.T) {
 	sliverStates, _ := PluginSecretStates(home, "c2-sliver", sliverPlan.Manifest.SecretEnvNames(), func(string) (string, bool) { return "", false })
 	sliverDetail := FormatAgentInstallApproval(AgentInstallApproval{Plan: sliverPlan, Task: &task, SecretStates: sliverStates})
 	for _, want := range []string{
-		"config: " + cfg + " (validated Sliver operator .cfg JSON; contents are not shown or copied)",
+		"config: " + sliverPlan.ConfigPath + " (validated Sliver operator .cfg JSON; contents are not shown or copied)",
 		"bridge_url: https://bridge.example:9443",
 		"network=[127.0.0.1:8080] -> rewritten to bridge.example:9443",
 		"SLIVER_BRIDGE_TOKEN=not set",

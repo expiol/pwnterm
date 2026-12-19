@@ -56,7 +56,11 @@ func TestSchedulerAuthorizeWorkerToolRunsProxyPrecheck(t *testing.T) {
 // and the permission precheck inherit.
 func TestStartTaskRunContextCarriesProxyTaskScope(t *testing.T) {
 	ctx := withTaskProxyScope(context.Background(), " tsk_scope_test ")
-	if got := tools.ProxyRunScopeFrom(ctx).TaskID; got != "tsk_scope_test" {
-		t.Fatalf("run scope task id = %q, want tsk_scope_test", got)
+	scope := tools.ProxyRunScopeFrom(ctx)
+	if scope.TaskID != "tsk_scope_test" {
+		t.Fatalf("run scope task id = %q, want tsk_scope_test", scope.TaskID)
+	}
+	if !scope.Delegated {
+		t.Fatal("worker/planner run scope must be marked Delegated (operator-approval-only tools fail closed)")
 	}
 }

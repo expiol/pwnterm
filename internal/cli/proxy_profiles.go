@@ -409,6 +409,12 @@ func (a *App) pwntermHomeReadBlock(toolName string, input json.RawMessage) error
 		commandFields = []string{"command"}
 	case "session_send", "session_exec":
 		commandFields = []string{"input", "command"}
+	case "plugin_install":
+		// v3.5.1: the agent may propose a bundled plugin install, but the
+		// c2-sliver config path must never point into the operator PwnTerm
+		// home (~/.pwnterm / PWNTERM_HOME) or a symlink to it. Resolved with
+		// the session cwd + symlink following by pwntermSensitivePath.
+		pathFields = []string{"config"}
 	default:
 		return nil
 	}
