@@ -365,7 +365,7 @@ var toolSearchAliases = map[string][]string{
 	"propose_roe":           {"roe", "rules", "engagement", "scope", "window", "authorization", "policy", "propose"},
 	"manage_criteria":       {"criteria", "criterion", "objective", "goal", "gate", "verify", "checklist", "milestone"},
 	"record_evidence":       {"evidence", "proof", "artifact", "traffic", "sha256", "bundle", "verify"},
-	"sync_recon":            {"recon", "httpx", "nuclei", "naabu", "subfinder", "nmap", "ingest", "import", "scanner", "assets"},
+	"sync_recon":            {"recon", "httpx", "nuclei", "naabu", "subfinder", "nmap", "ingest", "import", "scanner", "assets", "openapi", "swagger", "endpoint"},
 	"record_graph_edge":     {"graph", "edge", "attack", "path", "pivot", "lateral", "credential", "node"},
 	"attack_paths":          {"attack", "path", "paths", "chain", "graph", "pivot", "route", "hops"},
 	"memory_note":           {"memory", "note", "notes", "remember", "decision", "constraint", "dead_end", "long_horizon"},

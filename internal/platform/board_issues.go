@@ -999,10 +999,10 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 	for _, tr := range b.Traffic {
 		tr.TaskID = existing.ID
 		_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO traffic
-			(id, task_id, method, url, host, path, status_code, request_headers, request_body, response_headers, response_body, duration_ms, source, identity_role, runtime_id, via_runtime_id, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			(id, task_id, method, url, host, path, status_code, request_headers, request_body, response_headers, response_body, duration_ms, source, proxy_profile, identity_role, runtime_id, via_runtime_id, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			tr.ID, tr.TaskID, tr.Method, tr.URL, tr.Host, tr.Path, tr.StatusCode,
-			tr.RequestHeaders, tr.RequestBody, tr.ResponseHeaders, tr.ResponseBody, tr.DurationMS, tr.Source, tr.IdentityRole, tr.RuntimeID, tr.ViaRuntimeID, ms(tr.CreatedAt))
+			tr.RequestHeaders, tr.RequestBody, tr.ResponseHeaders, tr.ResponseBody, tr.DurationMS, tr.Source, tr.ProxyProfile, tr.IdentityRole, tr.RuntimeID, tr.ViaRuntimeID, ms(tr.CreatedAt))
 	}
 	return s.GetTask(ctx, existing.ID)
 }

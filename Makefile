@@ -60,7 +60,7 @@ eval-real: cli ## Run the real-provider E2E eval (consumes API tokens; uses ~/.p
 
 .PHONY: eval-lab
 eval-lab: ## Run offline tests for the multi-agent lab/scoring harness (no API key).
-	python3 -m unittest scripts.eval.test_kestrel_lab scripts.eval.test_compare_agents
+	python3 -m unittest scripts.eval.test_kestrel_lab scripts.eval.test_compare_agents scripts.eval.test_native_score
 
 .PHONY: race
 race: ## Run the test suite with the race detector.

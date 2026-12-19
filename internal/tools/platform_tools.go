@@ -95,7 +95,7 @@ func NewPlatformToolsForFleet(service *platform.Service, sessionID, boundTaskID 
 			"Record a verified fact or observation in the task's exploration graph (for example an exposed service or a confirmed credential policy).", recordFactSchema()), set: set},
 		newHTTPRequestTool(set),
 		&untestedAssetsTool{BaseTool: newReadOnlyPlatformBase(toolUntestedAssets,
-			"List task assets with no recorded traffic or findings yet. Use it to pick the next highest-value target instead of re-testing covered assets.", untestedAssetsSchema()), set: set},
+			"List task assets with no recorded traffic or findings yet. Use it to pick the next highest-value target instead of re-testing covered assets. When OpenAPI endpoint assets exist it also reports endpoint×role coverage (documented method+path template × registered roles+unauth): tested/untested/blocked/excluded cells so you can see which role still needs a request.", untestedAssetsSchema()), set: set},
 		newAddTaskScopeTool(set),
 		&recordRetestTool{BaseTool: newPlatformBase(toolRecordRetest,
 			"Record a retest result for a finding (still_vulnerable|fixed|inconclusive). Updates the finding status and keeps the verification history.", recordRetestSchema()), set: set},
@@ -726,28 +726,67 @@ func (t *untestedAssetsTool) Call(ctx context.Context, args json.RawMessage, too
 	fmt.Fprintf(&b, "Coverage: %d/%d assets touched (%.0f%%), %d untested.\n",
 		coverage.Tested, coverage.Total, coverage.Ratio*100, coverage.Untested)
 	if coverage.Untested == 0 {
-		b.WriteString("Every recorded asset already has traffic or a finding.")
-		return &types.ToolResult{Output: b.String(), ToolUseID: toolCtx.ToolUseId}, nil
+		b.WriteString("Every recorded asset already has traffic or a finding.\n")
+	} else {
+		b.WriteString("Untested assets:\n")
+		shown := 0
+		for _, asset := range coverage.UntestedAssets {
+			if shown >= limit {
+				break
+			}
+			value := asset.URL
+			if value == "" {
+				value = asset.Value
+			}
+			source := asset.Source
+			if source == "" {
+				source = "-"
+			}
+			fmt.Fprintf(&b, "- [%s] %s (%s, source=%s)\n", asset.Type, value, asset.Title, source)
+			shown++
+		}
+		if coverage.Untested > shown {
+			fmt.Fprintf(&b, "... %d more\n", coverage.Untested-shown)
+		}
 	}
-	b.WriteString("Untested assets:\n")
-	shown := 0
-	for _, asset := range coverage.UntestedAssets {
-		if shown >= limit {
-			break
+
+	// Endpoint × role coverage is driven by imported OpenAPI endpoint assets;
+	// when none exist the host-level asset section above is the whole report.
+	endpointCoverage, eerr := t.set.service.Store().EndpointRoleCoverage(ctx, taskID)
+	if eerr == nil && endpointCoverage.Total > 0 {
+		fmt.Fprintf(&b, "\nEndpoint×role coverage: %d/%d authorized cells tested (%.0f%%), %d untested, %d blocked, %d excluded; roles=%s.\n",
+			endpointCoverage.Tested, endpointCoverage.Authorized, endpointCoverage.Ratio*100,
+			endpointCoverage.Untested, endpointCoverage.Blocked, endpointCoverage.Excluded,
+			strings.Join(endpointCoverage.Roles, ","))
+		if endpointCoverage.Untested+endpointCoverage.Blocked+endpointCoverage.Excluded > 0 {
+			b.WriteString("Endpoint×role cells not tested:\n")
+			shown := 0
+			addCell := func(cell platform.EndpointRoleCell, suffix string) bool {
+				if shown >= limit {
+					return false
+				}
+				fmt.Fprintf(&b, "- %s [role=%s]%s\n", cell.Endpoint, cell.Role, suffix)
+				shown++
+				return true
+			}
+			for _, cell := range endpointCoverage.UntestedCells {
+				addCell(cell, "")
+			}
+			for _, cell := range endpointCoverage.BlockedCells {
+				if cell.Reason != "" {
+					addCell(cell, " — blocked: "+cell.Reason)
+				} else {
+					addCell(cell, " — blocked")
+				}
+			}
+			for _, cell := range endpointCoverage.ExcludedCells {
+				addCell(cell, " — excluded")
+			}
+			total := endpointCoverage.Untested + endpointCoverage.Blocked + endpointCoverage.Excluded
+			if total > shown {
+				fmt.Fprintf(&b, "... %d more\n", total-shown)
+			}
 		}
-		value := asset.URL
-		if value == "" {
-			value = asset.Value
-		}
-		source := asset.Source
-		if source == "" {
-			source = "-"
-		}
-		fmt.Fprintf(&b, "- [%s] %s (%s, source=%s)\n", asset.Type, value, asset.Title, source)
-		shown++
-	}
-	if coverage.Untested > shown {
-		fmt.Fprintf(&b, "... %d more\n", coverage.Untested-shown)
 	}
 	return &types.ToolResult{Output: b.String(), ToolUseID: toolCtx.ToolUseId}, nil
 }

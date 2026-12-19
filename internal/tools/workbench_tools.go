@@ -446,13 +446,10 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		for k, v := range baseHeaders {
 			hdrs[k] = v
 		}
-		if strings.EqualFold(role, "unauth") || strings.EqualFold(role, "anonymous") {
-			for k := range hdrs {
-				kl := strings.ToLower(k)
-				if kl == "authorization" || kl == "cookie" || strings.Contains(kl, "token") || strings.Contains(kl, "api-key") {
-					delete(hdrs, k)
-				}
-			}
+		if isUnauthRoleLabel(role) {
+			// The credential-stripped role must not forward any auth/session
+			// header, including custom ones such as X-Session-Id or X-Auth-User.
+			hdrs = stripUnauthHeaders(hdrs)
 		} else {
 			ident, ierr := t.set.service.Store().GetIdentityByRole(ctx, taskID, role)
 			if ierr != nil {
@@ -652,13 +649,13 @@ func matrixTrafficIDs(outcomes []replayOutcome) []string {
 }
 
 // replayIdentityRole normalizes the role label recorded on a replayed traffic
-// row. "anonymous" is an accepted alias for the credential-stripped "unauth"
-// role; everything else is stored as supplied so it can be matched against the
-// registered identity role name.
+// row. Any casing of "unauth" and the "anonymous" aliases are normalized to the
+// canonical lowercase "unauth"; everything else is stored as supplied so it
+// can be matched against the registered identity role name.
 func replayIdentityRole(role string) string {
 	role = strings.TrimSpace(role)
-	if strings.EqualFold(role, "anonymous") {
-		return "unauth"
+	if isUnauthRoleLabel(role) {
+		return platform.EndpointRoleUnauth
 	}
 	return role
 }

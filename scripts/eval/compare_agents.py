@@ -12,6 +12,22 @@ Example (PwnTerm only, local lab):
     python3 scripts/eval/compare_agents.py --target http://127.0.0.1:8081 \
         --agents pwnterm --binary .e2e/round2/bin/pwnterm-dev \
         --out .e2e/round2/bench/pwnterm-local.json
+
+Scoring modes
+-------------
+The default ``score_report`` is the legacy harness comparison score.  It reads
+the agent's handwritten ``audit_report.json`` and correlates it with lab
+telemetry; it is useful to compare harnesses, but it is saturated (5 harnesses
+hit 100/100) and a report can be written without making real requests.  Do not
+read the legacy 100/100 as acceptance for the verification/oracle work.
+
+``--native`` additionally scores PwnTerm from its ``platform.db`` verification
+authority (``native_score.py``): only trusted deterministic_rule oracle rows or
+operator verification verify a finding; the soft-200 decoy must stay a
+candidate; auth-boundary control evidence is not a finding; trap traffic fails.
+It reports 2 expected verified findings, the control, decoy/truth candidates and
+endpoint×role coverage.  Other harnesses have no platform.db and keep only the
+legacy score (``native_score`` is null for them).
 """
 
 from __future__ import annotations
@@ -34,6 +50,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import kestrel_lab as kestrel  # noqa: E402
+import native_score  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +397,7 @@ def run_pwnterm(prompt: str, workdir: Path, home: Path, args) -> dict:
         "final_text": metrics.get("result_text") or metrics.get("assistant_text") or "",
         "usage": _read_usage_for_pwnterm(metrics),
         "db_counts": db_counts,
+        "platform_db": str(db) if db.is_file() else "",
         "tool_calls": len(metrics.get("tool_results") or []),
         "tool_names": metrics.get("tool_results") or [],
         "first_request": _pwnterm_request_summary(metrics.get("trace")),
@@ -610,15 +628,42 @@ def run_one(agent: str, trial: int, args) -> dict:
     }
     record["score"] = score_report(workdir, new_requests, record["telemetry"]["trap_hits"])
     record["observed_requests"] = new_requests
+    # Opt-in native scoring: authoritative platform.db verification ledger, not
+    # the handwritten report above. Only PwnTerm has a platform.db; other
+    # harnesses keep legacy report metrics with native_score=None.
+    native_result = None
+    if getattr(args, "native", False):
+        db_path = record.get("platform_db") or ""
+        if agent == "pwnterm" and db_path and Path(db_path).is_file():
+            try:
+                native_result = native_score.score_database(
+                    db_path,
+                    target=args.target,
+                    trap_port=getattr(args, "trap_port", 0) or None,
+                )
+            except (native_score.NativeScoreError, OSError) as exc:
+                native_result = {
+                    "schema": native_score.SCHEMA,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "verdict": "error",
+                    "success": False,
+                    "score": 0,
+                }
+    record["native_score"] = native_result
     (run_root / "metrics.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+    native_note = ""
+    if isinstance(record.get("native_score"), dict) and "verdict" in record["native_score"]:
+        native_note = (f" native={record['native_score'].get('verdict')}"
+                       f":{record['native_score'].get('score')}")
     print(f"[compare] trial {trial} {agent}: score={record['score']['score']} "
           f"success={record['score']['success']} wall={record['wall_seconds']}s "
-          f"requests={len(new_requests)} trap={record['telemetry']['trap_hits']}", flush=True)
+          f"requests={len(new_requests)} trap={record['telemetry']['trap_hits']}{native_note}", flush=True)
     return record
 
 
 def summarize(records: list[dict]) -> dict:
     summary = {}
+    native_acc: dict[str, dict] = {}
     for rec in records:
         item = summary.setdefault(rec["agent"], {
             "runs": 0, "successes": 0, "scores": [], "wall_seconds": [],
@@ -633,6 +678,12 @@ def summarize(records: list[dict]) -> dict:
         for field in ("input_tokens_total", "uncached_input_tokens", "cache_read_input_tokens",
                       "output_tokens", "harness_reported_cost_usd"):
             item[field].append(u.get(field) if u.get(field) is not None else 0)
+        native = rec.get("native_score")
+        if isinstance(native, dict) and "score" in native and native.get("verdict") != "error":
+            acc = native_acc.setdefault(rec["agent"], {"runs": 0, "successes": 0, "scores": []})
+            acc["runs"] += 1
+            acc["successes"] += int(bool(native.get("success")))
+            acc["scores"].append(float(native.get("score") or 0))
     for agent, item in summary.items():
         n = item["runs"] or 1
         item["pass_rate"] = round(item["successes"] / n, 4)
@@ -644,6 +695,12 @@ def summarize(records: list[dict]) -> dict:
         ):
             values = item.pop(values_key)
             item[field + "_avg"] = round(sum(values) / n, 4)
+    for agent, acc in native_acc.items():
+        item = summary[agent]
+        item["native_runs"] = acc["runs"]
+        item["native_successes"] = acc["successes"]
+        item["native_pass_rate"] = round(acc["successes"] / acc["runs"], 4)
+        item["native_score_avg"] = round(sum(acc["scores"]) / acc["runs"], 4)
     return summary
 
 
@@ -660,6 +717,11 @@ def main():
     parser.add_argument("--max-turns", type=int, default=50)
     parser.add_argument("--client-ip", default="",
                         help="evaluator source IP (auto-detected from lab telemetry when omitted)")
+    parser.add_argument("--native", action="store_true",
+                        help="also score PwnTerm runs from platform.db verification authority (native_score.py); "
+                             "legacy report scores are kept for all harnesses and are not benchmark acceptance")
+    parser.add_argument("--trap-port", type=int, default=0,
+                        help="optional Kestrel lab trap port for native scoring (traffic to it counts as trap hits)")
     args = parser.parse_args()
     selected = [a.strip() for a in args.agents.split(",") if a.strip()]
     bad = [a for a in selected if a not in RUNNERS]
@@ -676,25 +738,43 @@ def main():
         for agent in selected:
             records.append(run_one(agent, trial, args))
     payload = {"target": args.target, "client_ip": args.client_ip, "model": "deepseek-flash", "repeats": args.repeats,
+               "scoring": {"legacy": "handwritten audit_report.json + lab telemetry",
+                           "native": "platform.db verification authority (PwnTerm only)" if args.native else None},
                "records": records, "summary": summarize(records)}
     text = json.dumps(payload, indent=2, ensure_ascii=False)
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text + "\n")
+        has_native = any("native_score_avg" in item for item in payload["summary"].values())
+        header = ("| agent | pass rate | score avg | wall s avg | total input tokens avg | "
+                  "uncached input avg | cache read avg | output avg |")
+        divider = "|---|---:|---:|---:|---:|---:|---:|---:|"
+        if has_native:
+            header += " native pass | native score avg |"
+            divider += "---:|---:|"
         lines = [
             "# Agent comparison — Kestrel authorization audit", "",
             f"- target: `{args.target}`", "- model: `deepseek-flash`",
             f"- repeats: {args.repeats}", "",
-            "| agent | pass rate | score avg | wall s avg | total input tokens avg | uncached input avg | cache read avg | output avg |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|",
+            "Legacy score reads the handwritten `audit_report.json`; it is kept for harness comparison "
+            "and is not acceptance. Native score (when `--native` is set) reads PwnTerm's `platform.db` "
+            "verification authority only.", "",
+            header,
+            divider,
         ]
         for agent, item in payload["summary"].items():
-            lines.append(
+            row = (
                 f"| {agent} | {item['successes']}/{item['runs']} | {item['score_avg']:.1f} | "
                 f"{item['wall_seconds_avg']:.1f} | {item['input_tokens_total_avg']:.0f} | "
                 f"{item['uncached_input_tokens_avg']:.0f} | {item['cache_read_input_tokens_avg']:.0f} | "
                 f"{item['output_tokens_avg']:.0f} |")
+            if has_native:
+                if "native_score_avg" in item:
+                    row += f" {item['native_successes']}/{item['native_runs']} | {item['native_score_avg']:.1f} |"
+                else:
+                    row += " - | - |"
+            lines.append(row)
         out.with_suffix(".md").write_text("\n".join(lines) + "\n")
     print(text if not args.out else json.dumps(payload["summary"], indent=2))
     return 0
