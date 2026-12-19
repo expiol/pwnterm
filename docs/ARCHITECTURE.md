@@ -586,7 +586,7 @@ common macOS/Linux/Windows locations; real-Chrome tests skip cleanly when no
 browser is installed.
 
 The deferred `browser` tool (action `open|navigate|snapshot|wait|click|type|scroll|
-evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|upload|downloads|download|download_wait|dialog|console|console_clear|har|har_clear|profiles|profile_delete|list|close`)
+evaluate|storage|dom|screenshot|tabs|new_tab|switch_tab|close_tab|cookies|cookie_set|cookie_delete|annotations|upload|downloads|download|download_wait|dialog|console|console_clear|har|har_clear|profiles|profile_delete|press|list|close`)
 is registered through `HostTools` for the main session
 and subagents, and the App lazily creates one process-wide `browser.Manager`
 with the active gateway proxy (`PWNTERM_BROWSER_HEADED=1` opts into a headed

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [Unreleased]
+
+### Added
+
+- **In-session `/update` slash command** — `/update` checks and installs the latest SHA-256-verified release via the same updater as `pwnterm update`; `/update check` reports availability, `/update force` reinstalls. It appears in `/help` and the slash palette and tells the operator to restart after a successful install.
+- **Browser interaction hardening** — snapshots now include bounded `elements` (visible interactive controls with usable selectors); `browser` exposes `press` (Enter/Tab/Escape/Backspace/Delete/Arrow*) and `type` accepts an omitted selector (first visible editable field). Hidden-only selectors return a fast, actionable error instead of hanging; stale-selector typing falls back to the first visible editable with `fallback:true`; every CDP action has a bounded timeout (navigate 45s, other actions 20s). Fixes real Baidu home search (`#kw` is now a hidden legacy input; the visible textarea is `#chat-textarea`).
+
 ## [3.0.0] - 2026-12-18
 
 ### Added

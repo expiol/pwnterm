@@ -221,7 +221,7 @@ func (s *Session) NewTab(rawURL string) (TabInfo, error) {
 	s.setActiveLocked(tab)
 	s.activateTargetLocked(tab)
 	if u != "" && !strings.EqualFold(u, "about:blank") {
-		if err := s.runTabLocked(tab, chromedp.Navigate(u)); err != nil {
+		if err := s.runTabLocked(tab, navigationActionTimeout, chromedp.Navigate(u)); err != nil {
 			s.removeTabLocked(tab)
 			if prev != nil {
 				s.setActiveLocked(prev)

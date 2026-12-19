@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/chromedp"
@@ -69,7 +70,15 @@ var specialKeys = map[string]specialKey{
 // PressKey dispatches a special key (Enter, Tab, Escape, Backspace, Delete or an
 // arrow key) to the focused page element. Use TypeText for normal characters.
 func (s *Session) PressKey(key string) error {
+	key = strings.TrimSpace(key)
 	def, ok := specialKeys[key]
+	if !ok {
+		// Accept common case-insensitive aliases from models ("enter", "esc").
+		alias := map[string]string{"enter": "Enter", "return": "Enter", "tab": "Tab", "esc": "Escape", "escape": "Escape", "backspace": "Backspace", "delete": "Delete", "up": "ArrowUp", "down": "ArrowDown", "left": "ArrowLeft", "right": "ArrowRight"}
+		if canonical, found := alias[strings.ToLower(key)]; found {
+			def, ok = specialKeys[canonical]
+		}
+	}
 	if !ok {
 		return fmt.Errorf("unsupported special key %q", key)
 	}
