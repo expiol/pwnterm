@@ -700,14 +700,27 @@ Remote badge plus node/via/task details in the session list and detail header,
 keeps local sessions unchanged and defensively normalizes old daemons missing
 the additive fields.
 
+Remote browser traffic capture: `egress.Config.TrafficSink` lets a drone
+browser gateway (node-only sessions) buffer allowed plain-HTTP proxy exchanges
+in a bounded drop-oldest `TrafficBuffer` (128 records). `RemoteBrowserResult`
+carries drained batches on open/action/close (per-reply cap 64 records / 2 MiB,
+with `TrafficDropped`); the coordinator BrowserTool persists them through
+`platform.Store.AddTraffic` with the owning task, `Source=remote_browser`, and
+trusted runtime/via ids. Only counts appear in tool results/timeline; traffic
+content never enters annotations or timeline summaries. Constraints: via/relay
+sessions use raw tunnel streams (not captured), HTTPS CONNECT is not captured
+(same as local egress capture), Web-takeover frame RPCs bypass BrowserTool so
+their traffic is not persisted, and failed RPC replies retain their buffer for
+the next successful action/close. Batches are drained atomically; duplicate
+records are avoided structurally.
+
 Limitations of this slice: the remote hub, its notes/events and the operator
 lease are coordinator-process memory only; a coordinator restart (or transport
 disconnect, which tears down the drone session) loses them, and there is no
-restart-persistent remote registry/reconnect. Remote sockets are not recorded in
-the coordinator TrafficStore, remote upload/download is capped at 8 MiB / 8
-files per action, profile listing/deletion remains local-only, and "replay"
-remains the action timeline (no viewport video). The `browser` tool still needs
-an active task with synced RoE for remote sessions; profiles are task-scoped on
+restart-persistent remote registry/reconnect. Remote upload/download is capped
+at 8 MiB / 8 files per action, profile listing/deletion remains local-only, and
+remote viewport recording is not available. The `browser` tool still needs an
+active task with synced RoE for remote sessions; profiles are task-scoped on
 the drone.
 
 ### Named persistent browser profiles and per-session headed mode
@@ -854,9 +867,30 @@ same bounded payloads; remote uploads/downloads are bounded transfers as
 described above). The local-only actions are now only `profiles` and
 `profile_delete`.
 
-Still to come: coordinator TrafficStore capture of remote browser traffic,
-restart-persistent remote session registry/reconnect, viewport video recording,
-and the optional browser-use engine adapter.
+Local viewport recording and replay: every local session automatically runs
+`Page.startScreencast` on the active tab (JPEG q60, up to 1280x900) into a
+bounded per-session ring (300 frames / 5 minutes / 20 MiB / 2 MiB per frame;
+oldest evicted with `dropped`, stable monotonic frame indexes). Frames are
+cleared on Close; `PWNTERM_BROWSER_RECORDING=0` (or `browser.Config.Recording`)
+disables capture. `GET /api/v1/browser/sessions/{id}/recording` returns a
+no-store manifest (frames with relative `time_ms` and absolute `at`, bounds,
+dropped); `.../recording/{index}` serves the JPEG (`image/jpeg`, no-store,
+nosniff) behind the normal auth/CSRF/edge guards. The Web Browser workspace has
+a replay player: play/pause, scrub, step, event-to-nearest-frame jump and an
+explicit "not available" state for remote sessions. This is a bounded
+screencast, not an audio video file: active tab only, no cross-restart
+recording, no downloadable movie; frames are in memory and lost on Close.
+
+Optional external bridges: [BROWSE-ADAPTER.md](BROWSE-ADAPTER.md) documents how
+to connect opencode `browse` as an MCP server for a real logged-in browser, and
+[BROWSER-USE-ADAPTER.md](BROWSER-USE-ADAPTER.md) documents the `browser-use --mcp`
+bridge. Both are user-installed, outside the PwnTerm egress scope/kill-switch,
+and are not part of the controlled browser tool's lease/annotations/timeline.
+The in-process browser engine remains PwnTerm's controlled path.
+
+Still to come: restart-persistent remote session registry/reconnect, remote
+viewport recording, and a native in-process browser-use engine adapter (the MCP
+bridge is documented instead).
 
 DeepSeek live note: earlier validation against DeepSeek's official API
 (`deepseek-flash`) completed HTTP recon and reflected-XSS proof-of-concept
