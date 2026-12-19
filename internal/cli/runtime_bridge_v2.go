@@ -1098,6 +1098,48 @@ func touchesSensitiveHostResource(toolName string, input json.RawMessage) (bool,
 	return false, ""
 }
 
+// runIDForTask returns a durable Run ID that belongs to taskID so audit/evidence
+// rows are attributed to the task the call executed for. It NEVER returns a run
+// owned by another task: it prefers the active run when it belongs to taskID,
+// then taskID's latest run, then (when allowCreate and taskID is the UI-active
+// task) ensures the active run exists. Empty means "no run to attribute to".
+func (a *App) runIDForTask(ctx context.Context, taskID string, allowCreate bool) string {
+	if a == nil || a.platform == nil || a.platform.Store() == nil {
+		return ""
+	}
+	store := a.platform.Store()
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if id := a.currentRunID(); id != "" {
+		if run, gerr := store.GetRun(ctx, id); gerr == nil && run.TaskID == taskID {
+			return id
+		}
+	}
+	if run, lerr := store.LatestRun(ctx, taskID); lerr == nil && run.ID != "" && run.TaskID == taskID {
+		return run.ID
+	}
+	if !allowCreate || taskID != a.activeTaskID() {
+		return ""
+	}
+	id, cerr := a.ensureActiveRun(ctx)
+	if cerr != nil || id == "" {
+		return ""
+	}
+	if run, gerr := store.GetRun(ctx, id); gerr == nil && run.TaskID == taskID {
+		return run.ID
+	}
+	return ""
+}
+
+// appendPolicyDecisionAudit writes a meta-only policy decision event for the
+// UI-active run (legacy callers without an execution context). Run-scoped
+// callers (plugin precheck / RoE / C2) use appendPolicyDecisionAuditForTask so
+// a delegated task's decision is never written into the active task's run.
 func (a *App) appendPolicyDecisionAudit(outcome, ruleID, reason, toolName, technique string) {
 	if a == nil || a.platform == nil {
 		return
@@ -1108,13 +1150,48 @@ func (a *App) appendPolicyDecisionAudit(outcome, ruleID, reason, toolName, techn
 	if runID == "" {
 		return
 	}
-	data := mustJSONString(map[string]any{
+	a.appendPolicyDecisionAuditToRun(runID, "", outcome, ruleID, reason, toolName, technique)
+}
+
+// appendPolicyDecisionAuditForTask writes a meta-only policy decision event for
+// the task the call is executing for (run scope first, else active task). It
+// uses a run owned by taskID only; when no such run exists the event is skipped
+// instead of misattributing it to another task's run.
+func (a *App) appendPolicyDecisionAuditForTask(ctx context.Context, taskID, outcome, ruleID, reason, toolName, technique string) {
+	if a == nil || a.platform == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	runID := a.runIDForTask(ctx, taskID, false)
+	if runID == "" {
+		return
+	}
+	a.appendPolicyDecisionAuditToRun(runID, taskID, outcome, ruleID, reason, toolName, technique)
+}
+
+// appendExecutionPolicyDecisionAudit attributes a policy decision to the task
+// resolved from the execution context (delegated run task via ProxyRunScope
+// first, else the UI-active task), using a run owned by that task.
+func (a *App) appendExecutionPolicyDecisionAudit(ctx context.Context, outcome, ruleID, reason, toolName, technique string) {
+	taskID := ""
+	if task, err := a.currentTaskForPluginGateContext(ctx); err == nil && task != nil {
+		taskID = task.ID
+	}
+	a.appendPolicyDecisionAuditForTask(ctx, taskID, outcome, ruleID, reason, toolName, technique)
+}
+
+func (a *App) appendPolicyDecisionAuditToRun(runID, taskID, outcome, ruleID, reason, toolName, technique string) {
+	payload := map[string]any{
 		"outcome":   outcome,
 		"rule_id":   ruleID,
 		"reason":    reason,
 		"tool":      toolName,
 		"technique": technique,
-	})
+	}
+	if taskID != "" {
+		payload["taskId"] = taskID
+	}
+	data := mustJSONString(payload)
 	_, _ = a.platform.Store().AppendRunEvent(context.Background(), platform.RunEvent{
 		RunID:           runID,
 		Type:            platform.RunEventPolicyDecision,

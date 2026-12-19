@@ -9,7 +9,6 @@ import (
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
 	"github.com/expiol/pwnterm/internal/plugin/c2broker"
-	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 )
 
@@ -39,12 +38,13 @@ func (a *App) c2BrokerOrNew() *c2broker.Broker {
 		Version:     a.version,
 		RunID:       a.c2AuditRunID,
 		EgressGuard: a.c2EgressGuard,
+		// Unified execution-task resolver shared with MCP/RoE: ProxyRunScope
+		// TaskID first (fail closed), else the active task. The broker never
+		// falls back to the tasks.session_id DB lookup, so a sub-agent run for
+		// task B can never attribute/authorize through the UI-active task A.
+		TaskResolver: a.currentTaskForPluginGateContext,
 	})
 	a.c2Broker = b
-	// The fixed c2_* tools are only exposed to the model while the active task
-	// authorizes at least one enabled c2-adapter plugin; calls are still
-	// re-validated against the specific plugin+operation at call time.
-	tools.SetC2ToolVisibility(a.c2ToolsAuthorized)
 	return b
 }
 
@@ -83,37 +83,51 @@ func (a *App) c2EgressGuard(_ context.Context, task platform.Task, provider stri
 	return nil
 }
 
-// c2AuditRunID resolves the run used for the c2_action RunEvent audit trail,
-// creating the session's active run when the model has not started one yet.
-func (a *App) c2AuditRunID(ctx context.Context) string {
-	if a == nil {
-		return ""
+// dropPluginC2Approvals clears pending one-shot C2 approval tickets for a
+// disabled/removed plugin. The C2 adapter is spawned per call (no long-lived
+// session to terminate); a call already in flight is bounded by its own RPC
+// timeout and any later call re-resolves fresh authorization and fails closed.
+func (a *App) dropPluginC2Approvals(id string) {
+	if a != nil && a.c2Broker != nil {
+		a.c2Broker.DropApprovalsForPlugin(id)
 	}
-	if id := a.currentRunID(); id != "" {
-		return id
-	}
-	if a.platform == nil || a.activeTaskID() == "" {
-		return ""
-	}
-	id, err := a.ensureActiveRun(ctx)
-	if err != nil {
-		return ""
-	}
-	return id
 }
 
-// c2ToolsAuthorized reports whether the active task currently authorizes at
-// least one enabled c2-adapter plugin. Used only for tool VISIBILITY; each
-// call is re-validated against the specific plugin + declared operation.
-func (a *App) c2ToolsAuthorized() bool {
-	if a == nil || a.pluginStore == nil {
-		return false
+// c2AuditRunID resolves the run used for the c2_action RunEvent audit trail,
+// creating the session's active run when the model has not started one yet.
+// It is task-aware: the run must belong to the task the C2 call is executing
+// for. A sub-agent run for task B under UI-active task A never writes its C2
+// audit events/evidence into A's run (it uses B's latest run when one exists,
+// otherwise it skips the RunEvent rather than misattributing it).
+func (a *App) c2AuditRunID(ctx context.Context) string {
+	if a == nil || a.platform == nil {
+		return ""
 	}
-	task, err := a.currentTaskForPluginGate()
+	task, err := a.currentTaskForPluginGateContext(ctx)
 	if err != nil || task == nil {
+		return ""
+	}
+	return a.runIDForTask(ctx, task.ID, true)
+}
+
+// c2ToolsAuthorizedForTask reports whether the given task (loaded fresh here)
+// currently authorizes at least one enabled c2-adapter plugin. Used only for
+// tool VISIBILITY in the execution scope the host resolved (active task or a
+// delegated run task); each call is re-validated against the specific plugin +
+// declared operation. A nil task fails closed.
+func (a *App) c2ToolsAuthorizedForTask(task *platform.Task) bool {
+	if a == nil || a.pluginStore == nil || task == nil {
 		return false
 	}
-	entries, err := a.pluginStore.AuthorizedPluginsForTask(*task)
+	fresh := *task
+	if a.platform != nil && a.platform.Store() != nil && strings.TrimSpace(task.ID) != "" {
+		loaded, err := a.platform.Store().GetTask(context.Background(), task.ID)
+		if err != nil {
+			return false
+		}
+		fresh = loaded
+	}
+	entries, err := a.pluginStore.AuthorizedPluginsForTask(fresh)
 	if err != nil {
 		return false
 	}
@@ -123,6 +137,19 @@ func (a *App) c2ToolsAuthorized() bool {
 		}
 	}
 	return false
+}
+
+// c2ToolsAuthorized reports whether the active task currently authorizes at
+// least one enabled c2-adapter plugin (main-session tool visibility).
+func (a *App) c2ToolsAuthorized() bool {
+	if a == nil || a.pluginStore == nil {
+		return false
+	}
+	task, err := a.currentTaskForPluginGate()
+	if err != nil {
+		return false
+	}
+	return a.c2ToolsAuthorizedForTask(task)
 }
 
 // c2ToolPrecheck is the v3.3 C2 broker gate inside canUseTool. It runs before
@@ -157,13 +184,15 @@ func (a *App) c2ToolPrecheck(ctx context.Context, toolName string, input json.Ra
 		return deny("C2 broker is unavailable: the plugin registry or engagement workspace is not initialized"), nil
 	}
 
-	// Layer 1-2: a bound task that authorizes at least one c2-adapter plugin.
-	task, terr := a.currentTaskForPluginGate()
+	// Layer 1-2: the execution task (sub-agent run task via ProxyRunScope
+	// first, else the active task; fail closed) must authorize at least one
+	// c2-adapter plugin.
+	task, terr := a.currentTaskForPluginGateContext(ctx)
 	if terr != nil {
 		return deny(terr.Error()), nil
 	}
 	if task == nil {
-		return deny("C2 tools require a bound task that authorizes a c2-adapter plugin"), nil
+		return deny("C2 tools require a bound task that authorizes a c2-adapter plugin; no task is bound to this run"), nil
 	}
 	entries, lerr := a.pluginStore.AuthorizedPluginsForTask(*task)
 	if lerr != nil {
@@ -177,7 +206,7 @@ func (a *App) c2ToolPrecheck(ctx context.Context, toolName string, input json.Ra
 		}
 	}
 	if !hasC2 {
-		return deny("C2 tools require an installed, enabled c2-adapter plugin explicitly allowed for the active task"), nil
+		return deny("C2 tools require an installed, enabled c2-adapter plugin explicitly allowed for the executing task"), nil
 	}
 
 	// Layer 3-4: resolve the SPECIFIC plugin (explicit plugin_id or the single
@@ -186,7 +215,7 @@ func (a *App) c2ToolPrecheck(ctx context.Context, toolName string, input json.Ra
 	// free except for a read-only c2.list_sessions call before execute approval.
 	res, rerr := broker.Resolve(ctx, toolName, input)
 	if rerr != nil {
-		a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.c2_tool", rerr.Error(), toolName, "")
+		a.appendPolicyDecisionAuditForTask(ctx, task.ID, platform.DecisionDeny, "plugin.c2_tool", rerr.Error(), toolName, "")
 		return deny(rerr.Error()), nil
 	}
 
@@ -201,6 +230,15 @@ func (a *App) c2ToolPrecheck(ctx context.Context, toolName string, input json.Ra
 		// Idempotent replay of an existing action_id: no new dispatch happens
 		// (the tool returns the existing c2_action), so no new approval prompt.
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+	}
+
+	// Target-bearing mutating C2 tool: enforce the EXECUTING task's active RoE
+	// (time windows, technique allow/deny, expiry, kill-switch) before asking
+	// the operator. The generic canUseTool RoE block never runs for C2 execute/
+	// stop because this precheck returns its own Allow after the per-call
+	// approval; without this check C2 mutating tools would escape RoE entirely.
+	if roeDecision := a.evaluateRoEAction(ctx, task.ID, toolName, input, platform.ClassifyToolAction(toolName, input)); roeDecision != nil {
+		return roeDecision, nil
 	}
 
 	// Per-call, interactive-only approval. confirmInteractiveOnly is never
@@ -218,7 +256,7 @@ func (a *App) c2ToolPrecheck(ctx context.Context, toolName string, input json.Ra
 		// consumes the action_id, so a replay cannot execute); nothing is sent
 		// to the adapter.
 		broker.RecordDenied(ctx, res, code)
-		a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.c2_per_call_approval", res.AuditDetail, toolName, "")
+		a.appendPolicyDecisionAuditForTask(ctx, task.ID, platform.DecisionDeny, "plugin.c2_per_call_approval", res.AuditDetail, toolName, "")
 		return deny(msg + " — " + res.AuditDetail), nil
 	}
 
@@ -227,6 +265,6 @@ func (a *App) c2ToolPrecheck(ctx context.Context, toolName string, input json.Ra
 	// (plugin version/manifest hash, operation, session, target, command hash,
 	// action id) before any request frame is written.
 	broker.GrantApproval(res)
-	a.appendPolicyDecisionAudit(platform.DecisionAllow, "plugin.c2_per_call_approval", res.AuditDetail, toolName, "")
+	a.appendPolicyDecisionAuditForTask(ctx, task.ID, platform.DecisionAllow, "plugin.c2_per_call_approval", res.AuditDetail, toolName, "")
 	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 }

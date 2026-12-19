@@ -205,17 +205,17 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 			}
 			detail := pluginTaskPolicyDetail(req)
 			if !a.confirmInteractiveOnly(ctx, toolName, detail, "Change the task plugin allowlist: only operator-authorized plugins can be loaded/launched for this task; --yes/AutoApprove/bypassPermissions cannot grant plugins") {
-				a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.task_allowlist", "operator declined: "+detail, toolName, "")
+				a.appendExecutionPolicyDecisionAudit(ctx, platform.DecisionDeny, "plugin.task_allowlist", "operator declined: "+detail, toolName, "")
 				return deny("operator declined changing the task plugin allowlist: " + detail + " (the model cannot grant itself plugins; --yes cannot bypass)"), nil
 			}
-			a.appendPolicyDecisionAudit(platform.DecisionAllow, "plugin.task_allowlist", detail, toolName, "")
+			a.appendExecutionPolicyDecisionAudit(ctx, platform.DecisionAllow, "plugin.task_allowlist", detail, toolName, "")
 			return nil, nil
 		}
 	}
 
 	if command, ok := shellDerivedCommand(toolName, input); ok && operatorOnlyPluginCommand(command) {
 		reason := "plugin install/enable/disable/remove/task-authorization is operator-only; model-initiated `pwnterm plugin ...` shell commands are denied"
-		a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.operator_only_cli", reason, toolName, "")
+		a.appendExecutionPolicyDecisionAudit(ctx, platform.DecisionDeny, "plugin.operator_only_cli", reason, toolName, "")
 		return deny(reason + " — ask the operator to run the command themselves"), nil
 	}
 
@@ -243,7 +243,7 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 				return deny(fmt.Sprintf("plugin tool %s requires a bound task that authorizes plugin %s", toolName, pluginID)), nil
 			}
 			if err := a.pluginStore.PluginAuthorizedForTask(pluginID, *task); err != nil {
-				a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.tool_not_authorized", err.Error(), toolName, "")
+				a.appendPolicyDecisionAuditForTask(ctx, task.ID, platform.DecisionDeny, "plugin.tool_not_authorized", err.Error(), toolName, "")
 				return deny(err.Error()), nil
 			}
 			// v3.3 read-only MCP tool gate: reject tools not declared read-only
@@ -252,7 +252,7 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 			// target-bearing tools BEFORE any allow/bypass fast path. The call
 			// path re-checks the same rules before one non-retried invocation.
 			if perr := a.precheckPluginMCPCall(ctx, *task, toolName, input); perr != nil {
-				a.appendPolicyDecisionAudit(platform.DecisionDeny, "plugin.mcp_tool_precheck", perr.Error(), toolName, "")
+				a.appendPolicyDecisionAuditForTask(ctx, task.ID, platform.DecisionDeny, "plugin.mcp_tool_precheck", perr.Error(), toolName, "")
 				return deny(perr.Error()), nil
 			}
 		}
@@ -373,6 +373,8 @@ func (a *App) pluginCommand(args []string) string {
 		_ = a.pluginStore.AppendAudit("disable", entry, nil)
 		// Kill any live read-only MCP adapter process immediately.
 		a.closePluginMCP(entry.ID)
+		// Drop any pending one-shot C2 approval ticket for the disabled plugin.
+		a.dropPluginC2Approvals(entry.ID)
 		return fmt.Sprintf("✓ plugin %s v%s disabled (no task can load/launch it while disabled)", entry.ID, entry.Version)
 	case "remove", "uninstall", "rm":
 		if len(args) < 2 {
@@ -388,6 +390,7 @@ func (a *App) pluginCommand(args []string) string {
 		_ = a.pluginStore.AppendAudit("remove", entry, nil)
 		// Kill the live adapter process before its package disappears.
 		a.closePluginMCP(entry.ID)
+		a.dropPluginC2Approvals(entry.ID)
 		return fmt.Sprintf("✓ plugin %s v%s removed (packages, archive, signature, lockfile entry). Task allowlists that still name it are ignored.", entry.ID, entry.Version)
 	case "task", "tasks":
 		return a.pluginTaskSlash(args[1:])
@@ -686,6 +689,8 @@ func (a *App) pluginTaskSlash(args []string) string {
 		if updated, uerr := a.pluginStore.Get(id); uerr == nil {
 			_ = a.pluginStore.AppendAudit("task_deny", updated, map[string]any{"tasks": rest[1:]})
 		}
+		// A revoked plugin's pending C2 approval tickets are stale.
+		a.dropPluginC2Approvals(id)
 		a.reconcilePluginMCP()
 		return strings.TrimRight(b.String(), "\n")
 	case "restrict", "allowed-tasks":
@@ -715,6 +720,7 @@ func (a *App) pluginTaskSlash(args []string) string {
 			return "✗ " + serr.Error()
 		}
 		_ = a.pluginStore.AppendAudit("task_restrict", entry, map[string]any{"allowedTasks": entry.AllowedTasks, "taskRestricted": entry.TaskRestricted})
+		a.dropPluginC2Approvals(id)
 		a.reconcilePluginMCP()
 		if clearRestriction {
 			return fmt.Sprintf("✓ plugin %s plugin-side restriction cleared (allowedTasks=%v; task-side allowlist still applies)", entry.ID, entry.AllowedTasks)

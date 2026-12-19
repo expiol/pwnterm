@@ -706,11 +706,29 @@ func (s *Store) IncrementTaskAutoTurns(ctx context.Context, id string) (int, err
 	return turns, err
 }
 
-// SetTaskSession binds a chat session to a task (idempotent).
+// SetTaskSession binds a chat session to a task (idempotent). A chat session
+// binds at most one task at a time: any other task previously bound to the
+// same session is unbound in the same transaction, so TaskForSession never
+// resolves a stale task after a task switch. Passing an empty sessionID
+// unbinds the task from its session.
 func (s *Store) SetTaskSession(ctx context.Context, id, sessionID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET session_id = ?, updated_at = ? WHERE id = ?`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE tasks SET session_id = ?, updated_at = ? WHERE id = ?`,
 		sessionID, ms(time.Now()), id)
-	return err
+	if err != nil {
+		return err
+	}
+	if affected, _ := res.RowsAffected(); affected > 0 && sessionID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET session_id = '', updated_at = ? WHERE session_id = ? AND id <> ?`,
+			ms(time.Now()), sessionID, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // DeleteTask removes a task (by ID or PWN-N key) and every dependent record in

@@ -241,9 +241,11 @@ type (
 type (
 	// Options configures a Broker. Store/Plugins are required for any call.
 	Options struct {
-		Plugins   *plugin.Store
-		Store     *platform.Store
-		Service   *platform.Service
+		Plugins *plugin.Store
+		Store   *platform.Store
+		Service *platform.Service
+		// SessionID is recorded on c2_actions evidence/Activity rows only; it
+		// is NOT used to resolve the authorizing task (see TaskResolver).
 		SessionID string
 		Version   string
 		// RunID returns the active run id for the audit RunEvent (may be "").
@@ -260,6 +262,16 @@ type (
 		// gateway). Returning an error blocks the call before any request
 		// frame is written. nil means "no host egress policy to enforce".
 		EgressGuard func(ctx context.Context, task platform.Task, provider string) error
+		// TaskResolver resolves the task a C2 call is executing for from the
+		// EXECUTION context (a sub-agent run carries its delegated task on
+		// ProxyRunScope.TaskID; main-session calls resolve the UI-active
+		// task). It must load the task fresh and fail closed when an explicit
+		// run task cannot be loaded — the broker NEVER falls back to the
+		// session_id database lookup, so a background run for task B can never
+		// borrow the UI-active task A's C2 authorization/attribution. The App
+		// installs its unified resolver here at construction. nil means "no
+		// task resolver configured" and every C2 call fails closed (tests).
+		TaskResolver func(ctx context.Context) (*platform.Task, error)
 	}
 	// Broker owns the C2 broker state for one App session.
 	Broker struct {
@@ -272,10 +284,12 @@ type (
 		Runner      Runner
 		now         func() time.Time
 		egressGuard func(ctx context.Context, task platform.Task, provider string) error
+		taskFor     func(ctx context.Context) (*platform.Task, error)
 
 		mu        sync.Mutex
 		timeout   time.Duration
 		approvals map[string]Approval
+		closed    bool
 		execMu    sync.Mutex
 	}
 )
@@ -286,6 +300,7 @@ func New(o Options) *Broker {
 		plugins: o.Plugins, store: o.Store, service: o.Service,
 		sessionID: strings.TrimSpace(o.SessionID), version: strings.TrimSpace(o.Version),
 		runID: o.RunID, Runner: o.Runner, now: o.Now, egressGuard: o.EgressGuard,
+		taskFor: o.TaskResolver,
 		timeout: c2protocol.DefaultRPCTimeout, approvals: map[string]Approval{},
 	}
 	if b.Runner == nil {
@@ -298,6 +313,75 @@ func New(o Options) *Broker {
 		b.timeout = c2protocol.DefaultRPCTimeout
 	}
 	return b
+}
+
+// SetTaskResolver replaces the execution-task resolver (tests / host wiring).
+// Passing nil makes every C2 call fail closed.
+func (b *Broker) SetTaskResolver(fn func(ctx context.Context) (*platform.Task, error)) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.taskFor = fn
+	b.mu.Unlock()
+}
+
+// Close invalidates the broker: pending one-shot approval tickets are dropped
+// and every later Resolve/Execute/Output/Stop fails closed. The broker owns no
+// long-lived adapter process (each adapter call is a bounded child process), so
+// there is no session to terminate here; the App cancels its context on
+// Shutdown. Calling Close twice is safe.
+func (b *Broker) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.closed = true
+	b.approvals = map[string]Approval{}
+	b.mu.Unlock()
+}
+
+// DropApprovalsForTask removes pending one-shot approval tickets granted for
+// taskID (task switch/unbind), so a stale ticket can never be consumed by a
+// later call under a different task.
+func (b *Broker) DropApprovalsForTask(taskID string) {
+	if b == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	b.mu.Lock()
+	for k, a := range b.approvals {
+		if taskID == "" || a.TaskID == taskID {
+			delete(b.approvals, k)
+		}
+	}
+	b.mu.Unlock()
+}
+
+// DropApprovalsForPlugin removes pending one-shot approval tickets for
+// pluginID (operator disable/remove), so a disabled plugin's pending approval
+// cannot linger.
+func (b *Broker) DropApprovalsForPlugin(pluginID string) {
+	if b == nil {
+		return
+	}
+	pluginID = strings.ToLower(strings.TrimSpace(pluginID))
+	if pluginID == "" {
+		return
+	}
+	b.mu.Lock()
+	for k, a := range b.approvals {
+		if strings.EqualFold(a.PluginID, pluginID) {
+			delete(b.approvals, k)
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *Broker) isClosed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closed
 }
 
 // SetRPCTimeout overrides the per-adapter-call budget (tests / operator tuning).
@@ -455,6 +539,9 @@ func (b *Broker) resolve(ctx context.Context, tool string, raw json.RawMessage, 
 	if b == nil || b.plugins == nil || b.store == nil {
 		return Resolution{}, fmt.Errorf("C2 broker is unavailable: plugin registry or engagement workspace is not initialized")
 	}
+	if b.isClosed() {
+		return Resolution{}, fmt.Errorf("C2 broker is closed; C2 tools are unavailable until a new session starts")
+	}
 	if _, ok := OperationForTool(tool); !ok {
 		return Resolution{}, fmt.Errorf("unknown C2 tool %q: only the fixed c2_* broker tools exist", tool)
 	}
@@ -491,14 +578,27 @@ func (b *Broker) boundTask(ctx context.Context) (platform.Task, error) {
 	if b.store == nil {
 		return platform.Task{}, fmt.Errorf("C2 tools require the engagement workspace database")
 	}
-	if b.sessionID == "" {
-		return platform.Task{}, fmt.Errorf("C2 tools require a bound task; no session is active")
+	b.mu.Lock()
+	resolver := b.taskFor
+	b.mu.Unlock()
+	if resolver == nil {
+		return platform.Task{}, fmt.Errorf("C2 tools require a bound task; no task resolver is configured")
 	}
-	task, err := b.store.TaskForSession(ctx, b.sessionID)
+	task, err := resolver(ctx)
 	if err != nil {
-		return platform.Task{}, fmt.Errorf("C2 tools require a bound task that authorizes a c2-adapter plugin (no task is bound to this session): %w", err)
+		return platform.Task{}, fmt.Errorf("C2 tools require a bound task that authorizes a c2-adapter plugin: %w", err)
 	}
-	return task, nil
+	if task == nil || strings.TrimSpace(task.ID) == "" {
+		return platform.Task{}, fmt.Errorf("C2 tools require a bound task that authorizes a c2-adapter plugin (no task is bound to this run)")
+	}
+	// Reload the resolved task fresh so grants/revokes applied after the
+	// caller captured its copy are honored, and a run task that cannot be
+	// loaded fails closed (never degrade to the UI-active task).
+	fresh, gerr := b.store.GetTask(ctx, task.ID)
+	if gerr != nil {
+		return platform.Task{}, fmt.Errorf("C2 tools require a bound task that authorizes a c2-adapter plugin (load task %s): %w", task.ID, gerr)
+	}
+	return fresh, nil
 }
 
 func (b *Broker) resolveList(task platform.Task, tool string, raw json.RawMessage) (Resolution, error) {

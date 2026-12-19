@@ -938,9 +938,28 @@ func parsePermissionMode(mode string) types.PermissionMode {
 func (a *App) bindTask(taskID string) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
+		a.taskMu.RLock()
+		prev := a.task
+		a.taskMu.RUnlock()
+		// Unbinding must also clear the durable session_id mapping, otherwise
+		// TaskForSession (and any legacy session-based attribution) would keep
+		// resolving the old task after the operator unbound it. Fail closed: if
+		// the DB update fails, keep the in-memory binding intact.
+		if prev != nil && a.platform != nil {
+			if err := a.platform.Store().SetTaskSession(context.Background(), prev.ID, ""); err != nil {
+				return fmt.Errorf("clear session binding for task %s: %w", prev.ID, err)
+			}
+		}
 		a.taskMu.Lock()
 		a.task = nil
 		a.taskMu.Unlock()
+		if a.config != nil {
+			a.config.TaskID = ""
+		}
+		// No bound task: every pending one-shot C2 approval ticket is stale.
+		if a.c2Broker != nil {
+			a.c2Broker.DropApprovalsForTask("")
+		}
 		// No bound task: no plugin is authorized, so kill live adapter processes.
 		a.reconcilePluginMCP()
 		return nil
@@ -951,6 +970,16 @@ func (a *App) bindTask(taskID string) error {
 	task, err := a.platform.Store().GetTask(context.Background(), taskID)
 	if err != nil {
 		return fmt.Errorf("load task %s: %w", taskID, err)
+	}
+	a.taskMu.RLock()
+	prev := a.task
+	a.taskMu.RUnlock()
+	if prev != nil && prev.ID != task.ID {
+		// Task switch: drop the previous task's pending C2 approval tickets. Its
+		// session_id is cleared by SetTaskSession below (one task per session).
+		if a.c2Broker != nil {
+			a.c2Broker.DropApprovalsForTask(prev.ID)
+		}
 	}
 	if err := a.platform.Store().SetTaskSession(context.Background(), task.ID, a.sessionID); err != nil {
 		return err
@@ -1121,7 +1150,14 @@ func (a *App) activeSessionTools() []types.Tool {
 	if a.settings != nil && a.settings.Workflow != "" {
 		wf = a.settings.Workflow
 	}
-	all := tools.FilterToolsForSession(a.toolRegistry.List(), wf, hasTask)
+	// C2 visibility is resolved per call from FRESH task/plugin state for the
+	// ACTIVE task (never a process-global singleton), so binding/switching/
+	// unbinding a task or revoking a plugin immediately changes the surface.
+	c2Visible := false
+	if hasTask {
+		c2Visible = a.c2ToolsAuthorized()
+	}
+	all := tools.FilterToolsForSessionWithC2(a.toolRegistry.List(), wf, hasTask, c2Visible)
 	// v3.3 read-only plugin MCP tools are appended dynamically for the ACTIVE
 	// task only: discovered from the launcher each turn (manifest-declared
 	// read-only tools only), filtered by the task's plugin allowlist, and
@@ -1305,6 +1341,12 @@ func (a *App) Shutdown() {
 	}
 	if a.pluginMCP != nil {
 		a.pluginMCP.Close()
+	}
+	// Invalidate the C2 broker: pending one-shot approval tickets are dropped
+	// and any C2 call after shutdown fails closed. (C2 adapters are per-call
+	// child processes, so there is no persistent adapter session to kill.)
+	if a.c2Broker != nil {
+		a.c2Broker.Close()
 	}
 	if a.sessionManager != nil {
 		a.sessionManager.CloseAll()

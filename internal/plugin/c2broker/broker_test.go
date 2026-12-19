@@ -100,6 +100,16 @@ func newTestHarness(t *testing.T, pluginID, provider string, ops []string, runne
 	b := New(Options{
 		Plugins: plugins, Store: store, Service: svc, SessionID: "sess-test", Version: "3.3.0",
 		RunID: func(context.Context) string { return run.ID }, Runner: runner,
+		// The task resolver mirrors the App: the execution task is resolved by
+		// the host (run scope first, else the bound task), never by looking up
+		// session_id in the tasks table.
+		TaskResolver: func(ctx context.Context) (*platform.Task, error) {
+			tk, gerr := store.GetTask(ctx, task.ID)
+			if gerr != nil {
+				return nil, gerr
+			}
+			return &tk, nil
+		},
 	})
 	return &testHarness{t: t, b: b, store: store, svc: svc, plugins: plugins, task: task, runID: run.ID, home: home}
 }

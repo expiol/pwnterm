@@ -113,7 +113,23 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	// killSwitch, expiresAt, timeWindows, forbiddenSystems, technique allow/deny,
 	// and raw-socket scope_unverifiable actions. RoE Deny is NEVER bypassed by --yes
 	// or bypassPermissions.
-	if tid := a.activeTaskID(); tid != "" && a.platform != nil {
+	//
+	// The RoE is evaluated against the task the call is EXECUTING for: a
+	// sub-agent run carries its delegated task on ProxyRunScope.TaskID, so
+	// its target/time-window checks use task B's RoE, never the UI-active
+	// task A's. An explicit run task that cannot be loaded fails closed (it
+	// never silently degrades to the active task). Main-session calls fall
+	// back to the active task.
+	roeTask, roeTaskErr := a.currentTaskForPluginGateContext(ctx)
+	if roeTaskErr != nil && strings.TrimSpace(tools.ProxyRunScopeFrom(ctx).TaskID) != "" {
+		a.appendExecutionPolicyDecisionAudit(ctx, platform.DecisionDeny, "roe.run_task", roeTaskErr.Error(), toolName, "")
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  "cannot evaluate RoE for the delegated run task: " + roeTaskErr.Error(),
+		}, nil
+	}
+	if roeTask != nil && a.platform != nil {
+		tid := roeTask.ID
 		cls := platform.ClassifyToolAction(toolName, input)
 		// Read-only plugin MCP tools are manifest-declared and task-gated; do
 		// not treat them as scope-unverifiable external MCP actions. Tools with
@@ -122,49 +138,8 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 		if pluginCls, ok := a.pluginMCPRoEClassification(toolName, input); ok {
 			cls = pluginCls
 		}
-		if cls.Technique != "" && cls.Technique != platform.TechniqueNonTarget {
-			if rv, rerr := a.platform.Store().GetActiveRoE(ctx, tid); rerr == nil {
-				verdict := rv.RoE.EvaluateAction(cls, time.Now())
-				switch verdict.Outcome {
-				case platform.DecisionDeny:
-					a.appendPolicyDecisionAudit(verdict.Outcome, verdict.RuleID, verdict.Reason, toolName, verdict.Technique)
-					a.recordDeniedRelayPrecheck(ctx, tid, toolName, input, cls, rv, verdict)
-					msg := fmt.Sprintf("blocked by active RoE v%d (%s): %s", rv.Version, verdict.RuleID, verdict.Reason)
-					switch verdict.RuleID {
-					case "roe.targets.empty_include", "roe.targets.no_include":
-						msg += " (task has no authorized scope)"
-					case "roe.targets.not_included", "roe.targets.exclude", "roe.targets.forbidden_system", "roe.targets.private_ip_denied", "roe.targets.out_of_scope", "roe.targets.excluded", "roe.targets.private_ip":
-						msg += " (target is outside the authorized scope)"
-					}
-					if verdict.WaitingWindow && verdict.ResumeAfter != nil {
-						msg += fmt.Sprintf(" (next authorized window opens at %s)", verdict.ResumeAfter.Format(time.RFC3339))
-					}
-					return &types.PermissionDecision{
-						Behavior: types.PermissionBehaviorDeny,
-						Message:  msg,
-					}, nil
-				case platform.DecisionAsk:
-					if verdict.RuleID == "roe.scope_unverifiable" {
-						if !a.confirmToolExecution(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
-							a.appendPolicyDecisionAudit(platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
-							return &types.PermissionDecision{
-								Behavior: types.PermissionBehaviorDeny,
-								Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
-							}, nil
-						}
-						a.appendPolicyDecisionAudit(platform.DecisionAllow, verdict.RuleID, "approved unverified-scope RoE action", toolName, verdict.Technique)
-					} else if verdict.RuleID == "roe.approvals.high_risk_technique" && !strings.EqualFold(rv.RoE.Approvals.HighRiskTechnique, "pre_approved") {
-						if !a.isBypassActive() && !a.confirmInteractiveOnly(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
-							a.appendPolicyDecisionAudit(platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
-							return &types.PermissionDecision{
-								Behavior: types.PermissionBehaviorDeny,
-								Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
-							}, nil
-						}
-						a.appendPolicyDecisionAudit(platform.DecisionAllow, verdict.RuleID, "operator approved high-risk RoE action", toolName, verdict.Technique)
-					}
-				}
-			}
+		if roeDecision := a.evaluateRoEAction(ctx, tid, toolName, input, cls); roeDecision != nil {
+			return roeDecision, nil
 		}
 	}
 
@@ -261,6 +236,70 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 	// fetches, mutating MCP tools, runtime/proxy changes and unknown tools are
 	// explicitly confirmed.
 	return a.applyDefaultToolPolicy(ctx, toolName, input, readOnly), nil
+}
+
+// evaluateRoEAction enforces the active RoE of taskID for one classified
+// action. It returns a PermissionDecision when the action must be denied (or an
+// operator confirmation was declined), and nil when the action may proceed.
+//
+// It is shared by the generic canUseTool RoE block and the C2 permission
+// precheck: C2 mutating tools (c2_task_execute/c2_task_stop) carry their own
+// per-call interactive approval ticket and return Allow from the precheck, so
+// they would otherwise bypass the generic RoE block entirely. Evaluating the
+// RoE here makes the run task's time-window / technique / expiry / kill-switch
+// rules apply to target-bearing C2 tools as well.
+func (a *App) evaluateRoEAction(ctx context.Context, taskID, toolName string, input json.RawMessage, cls platform.ActionClassification) *types.PermissionDecision {
+	if a == nil || a.platform == nil || strings.TrimSpace(taskID) == "" {
+		return nil
+	}
+	if cls.Technique == "" || cls.Technique == platform.TechniqueNonTarget {
+		return nil
+	}
+	rv, rerr := a.platform.Store().GetActiveRoE(ctx, taskID)
+	if rerr != nil {
+		return nil
+	}
+	verdict := rv.RoE.EvaluateAction(cls, time.Now())
+	switch verdict.Outcome {
+	case platform.DecisionDeny:
+		a.appendPolicyDecisionAuditForTask(ctx, taskID, verdict.Outcome, verdict.RuleID, verdict.Reason, toolName, verdict.Technique)
+		a.recordDeniedRelayPrecheck(ctx, taskID, toolName, input, cls, rv, verdict)
+		msg := fmt.Sprintf("blocked by active RoE v%d (%s): %s", rv.Version, verdict.RuleID, verdict.Reason)
+		switch verdict.RuleID {
+		case "roe.targets.empty_include", "roe.targets.no_include":
+			msg += " (task has no authorized scope)"
+		case "roe.targets.not_included", "roe.targets.exclude", "roe.targets.forbidden_system", "roe.targets.private_ip_denied", "roe.targets.out_of_scope", "roe.targets.excluded", "roe.targets.private_ip":
+			msg += " (target is outside the authorized scope)"
+		}
+		if verdict.WaitingWindow && verdict.ResumeAfter != nil {
+			msg += fmt.Sprintf(" (next authorized window opens at %s)", verdict.ResumeAfter.Format(time.RFC3339))
+		}
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  msg,
+		}
+	case platform.DecisionAsk:
+		if verdict.RuleID == "roe.scope_unverifiable" {
+			if !a.confirmToolExecution(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
+				a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
+				return &types.PermissionDecision{
+					Behavior: types.PermissionBehaviorDeny,
+					Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
+				}
+			}
+			a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionAllow, verdict.RuleID, "approved unverified-scope RoE action", toolName, verdict.Technique)
+		} else if verdict.RuleID == "roe.approvals.high_risk_technique" && !strings.EqualFold(rv.RoE.Approvals.HighRiskTechnique, "pre_approved") {
+			if !a.isBypassActive() && !a.confirmInteractiveOnly(ctx, toolName, compactPolicyDetail(input), verdict.Reason) {
+				a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionDeny, verdict.RuleID, "operator declined: "+verdict.Reason, toolName, verdict.Technique)
+				return &types.PermissionDecision{
+					Behavior: types.PermissionBehaviorDeny,
+					Message:  "operator confirmation required by RoE (" + verdict.RuleID + "): " + verdict.Reason,
+				}
+			}
+			a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionAllow, verdict.RuleID, "operator approved high-risk RoE action", toolName, verdict.Technique)
+		}
+	}
+	return nil
 }
 
 // askOperatorPrompt dispatches an operator prompt to the active TUI session.
