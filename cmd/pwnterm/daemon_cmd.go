@@ -370,6 +370,7 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 		Egress:       app.EgressGateway(),
 		Sessions:     app.SessionManager(),
 		NotifyBridge: bridge,
+		Browser:      app.BrowserManager(),
 	})
 	if err != nil {
 		return err
@@ -521,6 +522,7 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 		Egress:       app.EgressGateway(),
 		Sessions:     app.SessionManager(),
 		NotifyBridge: bridge,
+		Browser:      app.BrowserManager(),
 	})
 	if err != nil {
 		return err

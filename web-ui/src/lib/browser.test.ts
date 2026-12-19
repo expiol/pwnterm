@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import {
+  BROWSER_FRAME_INTERVAL_MS,
+  BROWSER_SESSIONS_INTERVAL_MS,
+  browserFramePath,
+  browserSessionLabel,
+  normalizeBrowserSessions,
+  reconcileBrowserSelection,
+} from "./browser";
+
+describe("browser live view helpers", () => {
+  it("refreshes frames about once per second while keeping the session list slower", () => {
+    expect(BROWSER_FRAME_INTERVAL_MS).toBe(1000);
+    expect(BROWSER_SESSIONS_INTERVAL_MS).toBeGreaterThanOrEqual(BROWSER_FRAME_INTERVAL_MS);
+  });
+
+  it("normalizes session payloads defensively and drops malformed/duplicate entries", () => {
+    expect(normalizeBrowserSessions(null)).toEqual([]);
+    expect(normalizeBrowserSessions({ sessions: "nope" })).toEqual([]);
+    expect(normalizeBrowserSessions({})).toEqual([]);
+    expect(
+      normalizeBrowserSessions({
+        sessions: [
+          { id: " br_1 ", url: " https://example.test/ ", title: " Example " },
+          { id: "br_1", url: "https://duplicate.test/", title: "Duplicate" },
+          { id: "br_2" },
+          { id: "", url: "https://no-id.test/" },
+          null,
+          "br_3",
+          { id: 42, url: "https://bad-id.test/" },
+        ],
+      }),
+    ).toEqual([
+      { id: "br_1", url: "https://example.test/", title: "Example" },
+      { id: "br_2", url: "", title: "" },
+    ]);
+  });
+
+  it("keeps a still-live selection and falls back to the first remaining session", () => {
+    const sessions = [
+      { id: "br_1", url: "https://one.test/", title: "One" },
+      { id: "br_2", url: "https://two.test/", title: "Two" },
+    ];
+    expect(reconcileBrowserSelection(sessions, "br_2")).toBe("br_2");
+    // Closed session: selection moves to the first live one instead of dangling.
+    expect(reconcileBrowserSelection(sessions, "br_gone")).toBe("br_1");
+    expect(reconcileBrowserSelection(sessions, "")).toBe("br_1");
+    expect(reconcileBrowserSelection([], "br_2")).toBe("");
+  });
+
+  it("builds an encoded frame path from the session id only", () => {
+    expect(browserFramePath("br_1700000000000_1")).toBe("/api/v1/browser/sessions/br_1700000000000_1/frame");
+    expect(browserFramePath(" br_a/b ")).toBe("/api/v1/browser/sessions/br_a%2Fb/frame");
+    expect(browserFramePath("")).toBe("");
+    expect(browserFramePath("   ")).toBe("");
+  });
+
+  it("labels sessions by title, then URL, then id", () => {
+    expect(browserSessionLabel({ id: "br_1", url: "https://example.test/", title: "Example" })).toBe("Example");
+    expect(browserSessionLabel({ id: "br_1", url: "https://example.test/", title: "" })).toBe("https://example.test/");
+    expect(browserSessionLabel({ id: "br_1", url: "", title: "" })).toBe("br_1");
+  });
+});

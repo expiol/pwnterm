@@ -252,6 +252,13 @@ export interface Traffic {
   createdAt: string;
 }
 
+/** Metadata for one live controlled-browser session (read-only live view). */
+export interface BrowserSession {
+  id: string;
+  url: string;
+  title: string;
+}
+
 export type NodeRole = "brain" | "recon" | "verify" | "relay" | "oob" | "worker" | string;
 
 export interface RuntimeNode {

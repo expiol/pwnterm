@@ -63,12 +63,20 @@ func TestSessionNavigateSnapshotScreenshotAndInteraction(t *testing.T) {
 	if err := sess.Navigate(srv.URL + "/"); err != nil {
 		t.Fatalf("Navigate: %v", err)
 	}
+	// Navigate records the requested URL immediately; the title is unknown
+	// until a Snapshot observes the new document.
+	if gotURL, gotTitle := sess.Meta(); gotURL != srv.URL+"/" || gotTitle != "" {
+		t.Fatalf("Meta after Navigate = (%q, %q), want (%q, %q)", gotURL, gotTitle, srv.URL+"/", "")
+	}
 	snap, err := sess.Snapshot()
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
 	if snap.Title != "Browser Engine OK" || !strings.Contains(snap.Text, "Hello PwnTerm") {
 		t.Fatalf("snapshot = %+v", snap)
+	}
+	if gotURL, gotTitle := sess.Meta(); gotURL != snap.URL || gotTitle != "Browser Engine OK" {
+		t.Fatalf("Meta after Snapshot = (%q, %q), want (%q, %q)", gotURL, gotTitle, snap.URL, "Browser Engine OK")
 	}
 	if snap.AXNodes == 0 || !strings.Contains(snap.AXText, "Hello PwnTerm") {
 		t.Fatalf("accessibility snapshot missing page content: nodes=%d ax=%q", snap.AXNodes, snap.AXText)
@@ -112,6 +120,18 @@ func TestSessionNavigateSnapshotScreenshotAndInteraction(t *testing.T) {
 	if err := sess.Navigate(srv.URL + "/"); err != ErrSessionClosed {
 		t.Fatalf("navigate after close = %v, want ErrSessionClosed", err)
 	}
+}
+
+func TestSessionMetaDefaultsAndNilSafe(t *testing.T) {
+	s := &Session{ID: "br_test"}
+	if url, title := s.Meta(); url != "" || title != "" {
+		t.Fatalf("fresh session Meta = (%q, %q), want empty", url, title)
+	}
+	var nilSession *Session
+	if url, title := nilSession.Meta(); url != "" || title != "" {
+		t.Fatalf("nil session Meta = (%q, %q), want empty", url, title)
+	}
+	nilSession.setMeta("https://example.test/", "ignored")
 }
 
 func TestSessionProxyScopeEnforcement(t *testing.T) {
