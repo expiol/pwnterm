@@ -546,6 +546,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		}},
 		SourceTool: "traffic_replay_matrix",
 		Host:       parsed.Host,
+		Trust:      platform.TrustTarget,
 	})
 	if aerr == nil {
 		fmt.Fprintf(&b, "\n[evidence recorded: %s · category=%s]", ev.ID, ev.Category)
