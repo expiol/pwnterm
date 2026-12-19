@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "c2-caldera",
+  "version": "1.0.0",
+  "name": "Caldera REST v2 Reference Adapter",
+  "description": "First-party builtin pwnterm-c2/1 adapter for a MITRE Caldera server's REST API v2 (/api/v2/agents, /api/v2/abilities, /api/v2/adversaries, /api/v2/operations, /api/v2/contactlist). Authenticates with the KEY header from CALDERA_API_KEY; endpoint is CALDERA_URL or http://<the single permissions.network entry>. command_kind=shell (default) adds a paw-pinned potential link; command_kind=ability runs a Caldera ability id through an ad-hoc adversary (group-scoped). Only the listed network host:port is reachable. Executable kind: sign before install.",
+  "license": "Apache-2.0",
+  "source": "pwnterm first-party builtin",
+  "homepage": "https://pwnterm.sh",
+  "kind": "c2-adapter",
+  "riskLevel": "high",
+  "compat": {
+    "pwnterm": ">=3.3.0 <4"
+  },
+  "capabilities": [
+    "c2"
+  ],
+  "entrypoint": {
+    "type": "builtin"
+  },
+  "permissions": {
+    "spawn": true,
+    "network": [
+      "127.0.0.1:8888"
+    ],
+    "secrets": [
+      "env:CALDERA_API_KEY",
+      "env:CALDERA_URL"
+    ]
+  },
+  "c2": {
+    "provider": "caldera",
+    "operations": [
+      "list_sessions",
+      "list_listeners",
+      "list_operations",
+      "task_execute",
+      "task_output",
+      "task_stop"
+    ]
+  },
+  "files": {}
+}

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "report-executive-brief",
+  "version": "1.0.0",
+  "name": "Executive Brief Report",
+  "description": "Operator-reviewed executive brief report template using safe placeholders (no scripts).",
+  "license": "MIT",
+  "source": "pwnterm examples",
+  "homepage": "https://pwnterm.sh",
+  "kind": "report",
+  "riskLevel": "low",
+  "compat": {
+    "pwnterm": ">=3.3.0 <4"
+  },
+  "capabilities": [
+    "report"
+  ],
+  "report": {
+    "template": "templates/report.md",
+    "format": "markdown"
+  },
+  "files": {
+    "templates/report.md": "47241887a8ff2937530d49a5ce484cd05cdaa1a70615ef925ac2c0f8884501f5"
+  }
+}

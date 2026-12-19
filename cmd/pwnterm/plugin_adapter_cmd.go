@@ -63,7 +63,7 @@ var pluginAdapterCmd = &cobra.Command{
 		}
 		driver, ok := builtinAdapterDrivers[id]
 		if !ok {
-			return fmt.Errorf("no builtin adapter driver registered for plugin %q: builtin adapters are first-party and compiled into this pwnterm binary; third-party binaries are not supported in v3.3", id)
+			return fmt.Errorf("no builtin adapter driver registered for plugin %q: builtin adapters are first-party and compiled into this pwnterm binary; third-party executables use entrypoint.type=binary and are launched only inside the OS sandbox", id)
 		}
 		if code := driver(cmd.Context(), id, os.Stdin, os.Stdout, os.Stderr); code != 0 {
 			return fmt.Errorf("builtin adapter %s exited with status %d", id, code)

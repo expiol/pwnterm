@@ -40,7 +40,7 @@ type LockEntry struct {
 	SignatureOfficial  bool            `json:"signatureOfficial,omitempty"`
 	Enabled            bool            `json:"enabled"`
 	Source             string          `json:"source"`
-	SourceType         string          `json:"sourceType,omitempty"` // dir | zip | url
+	SourceType         string          `json:"sourceType,omitempty"` // dir | zip | url | bundle
 	// AllowedTasks is the operator-maintained plugin-side task restriction.
 	// It is only meaningful while TaskRestricted is true: the plugin may then
 	// be used only by tasks matching one of these refs (canonical task ID or
@@ -309,6 +309,12 @@ type InstallOptions struct {
 	HTTPClient *http.Client
 	// Now overrides the install timestamp (tests).
 	Now time.Time
+	// SourceLabel/SourceTypeLabel optionally override the recorded lockfile
+	// Source/SourceType for callers that install from a staged directory on
+	// behalf of a higher-level source (e.g. a verified .pwnterm-plugin bundle
+	// records the original bundle path and sourceType "bundle").
+	SourceLabel     string
+	SourceTypeLabel string
 }
 
 // InstallResult reports a completed installation.
@@ -426,17 +432,8 @@ func (s *Store) Install(ctx context.Context, opts InstallOptions) (InstallResult
 		archiveSrc = abs
 	}
 
-	manifestBytes, manifest, err := readAndValidateStagedManifest(staged)
+	manifestBytes, manifest, info, err := validateStagedPackage(staged, opts.Signature, opts.TrustedKeys)
 	if err != nil {
-		return InstallResult{}, err
-	}
-	if err := manifest.CheckCompat(CurrentPwnTermVersion()); err != nil {
-		return InstallResult{}, err
-	}
-	if err := verifyStagedFiles(staged, manifest); err != nil {
-		return InstallResult{}, err
-	}
-	if err := ValidatePackageContent(staged, &manifest); err != nil {
 		return InstallResult{}, err
 	}
 	// A binary entrypoint ships an executable file; permission bits are not
@@ -446,26 +443,24 @@ func (s *Store) Install(ctx context.Context, opts InstallOptions) (InstallResult
 			_ = os.Chmod(p, 0o700)
 		}
 	}
-
-	info, verr := VerifyManifestSignature(manifestBytes, opts.Signature, SignatureVerifyOptions{ExtraKeys: opts.TrustedKeys})
-	if verr != nil {
-		return InstallResult{}, verr
-	}
-	if SignatureRequired(manifest.Kind) && info.Status != SignatureVerified {
-		return InstallResult{}, fmt.Errorf("%w: kind %s requires a detached manifest signature (--signature) verified by an official or --pubkey trusted key", ErrSignatureRequired, manifest.Kind)
-	}
 	// v3.4: binary entrypoints are accepted with any verified signature
 	// (compiled-in official key OR operator --pubkey trusted key). The
 	// official flag is a trust label only; the OS sandbox is what keeps the
 	// binary from running unsandboxed (Store.PrepareLaunch fails closed when
 	// no backend is usable).
+	if strings.TrimSpace(opts.SourceLabel) != "" {
+		displaySource = opts.SourceLabel
+	}
+	if strings.TrimSpace(opts.SourceTypeLabel) != "" {
+		sourceType = opts.SourceTypeLabel
+	}
 
 	lock, lerr := s.loadLockLocked()
 	if lerr != nil {
 		return InstallResult{}, lerr
 	}
 	if existing, ok := lock.Plugins[manifest.ID]; ok {
-		return InstallResult{}, fmt.Errorf("plugin %s is already installed at version %s; remove it first (`pwnterm plugin remove %s`) — v3.3 has no in-place upgrade", manifest.ID, existing.Version, manifest.ID)
+		return InstallResult{}, fmt.Errorf("plugin %s is already installed at version %s; remove it first (`pwnterm plugin remove %s`) — there is no in-place upgrade / auto-upgrade", manifest.ID, existing.Version, manifest.ID)
 	}
 	targetDir, err := s.PackageDir(manifest.ID, manifest.Version)
 	if err != nil {
@@ -570,6 +565,35 @@ func readAndValidateStagedManifest(staged string) ([]byte, Manifest, error) {
 		return nil, Manifest{}, err
 	}
 	return data, manifest, nil
+}
+
+// validateStagedPackage runs the full read-only install validation for a
+// staged package directory: manifest schema, compat range, exact file set and
+// declared file hashes, content-pack rules and manifest signature (including
+// the mandatory-signature rule for executable kinds). Install and the
+// `plugin use --dry-run` preflight share it so both enforce the same gates.
+func validateStagedPackage(staged string, signature []byte, trusted []TrustedKey) ([]byte, Manifest, SignatureInfo, error) {
+	manifestBytes, manifest, err := readAndValidateStagedManifest(staged)
+	if err != nil {
+		return nil, Manifest{}, SignatureInfo{}, err
+	}
+	if err := manifest.CheckCompat(CurrentPwnTermVersion()); err != nil {
+		return nil, Manifest{}, SignatureInfo{}, err
+	}
+	if err := verifyStagedFiles(staged, manifest); err != nil {
+		return nil, Manifest{}, SignatureInfo{}, err
+	}
+	if err := ValidatePackageContent(staged, &manifest); err != nil {
+		return nil, Manifest{}, SignatureInfo{}, err
+	}
+	info, verr := VerifyManifestSignature(manifestBytes, signature, SignatureVerifyOptions{ExtraKeys: trusted})
+	if verr != nil {
+		return nil, Manifest{}, SignatureInfo{}, verr
+	}
+	if SignatureRequired(manifest.Kind) && info.Status != SignatureVerified {
+		return nil, Manifest{}, SignatureInfo{}, fmt.Errorf("%w: kind %s requires a detached manifest signature (--signature) verified by an official or --pubkey trusted key", ErrSignatureRequired, manifest.Kind)
+	}
+	return manifestBytes, manifest, info, nil
 }
 
 // verifyStagedFiles enforces an exact file-set match: every manifest.files
@@ -783,7 +807,7 @@ func (s *Store) verifyLocked(entry LockEntry) VerifyReport {
 			} else {
 				problem("retained archive sha256 does not match lockfile archiveSha256")
 			}
-		} else if entry.SourceType != "dir" {
+		} else if entry.SourceType != "dir" && entry.SourceType != "bundle" {
 			report.Warnings = append(report.Warnings, "retained archive is missing; archiveSha256 could not be rechecked")
 		}
 	}
