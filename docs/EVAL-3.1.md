@@ -24,7 +24,7 @@ Re-run at the final integration state (unit + real Chrome where applicable):
 |---|---|
 | `go test ./... -count=1` | all packages pass (34 ok packages; real-Chrome tests ran, not skipped) |
 | `TestCLIEndToEndBrowserTool` | CLI → ToolSearch → real Chrome open/wait/snapshot/screenshot → screenshot Evidence row |
-| `TestFleetRemoteBrowserToolNodeAndViaE2E` | real Chrome + in-process drons over node and via; snapshot/click/type/evaluate/cookies/tabs/screenshot evidence; scope denial |
+| `TestFleetRemoteBrowserToolNodeAndViaE2E` | real Chrome + in-process drones over node and via; snapshot/click/type/evaluate/cookies/tabs/screenshot evidence; scope denial |
 | `TestRemoteBrowserWebWorkspaceE2E` | real Chrome + real drone + daemon endpoints: remote list/frame/control/input/annotations/timeline/screenshot event |
 | `TestRemoteBrowserActionParityE2E` | real Chrome + real drone: snapshot elements, type fallback, press, dialog, console/HAR (redaction), upload, download artifact/evidence, download_wait |
 | `TestRemoteBrowserTrafficToCoordinatorStoreE2E` | real Chrome + drone + real store: traffic rows, no duplicates, scope denial unstored, close-time flush |
