@@ -322,7 +322,7 @@ func TestPluginCLIExecutableWithoutSignatureRejected(t *testing.T) {
 	if res.exitCode == 0 || !strings.Contains(res.stderr, "signature is required") {
 		t.Fatalf("unsigned stdio-mcp install should fail: %+v", res)
 	}
-	if res = runCLI(t, home, nil, "plugin", "list"); !strings.Contains(res.stdout, "No plugins installed") {
+	if res = runCLI(t, home, nil, "plugin", "list"); !strings.Contains(res.stdout, "No extra plugins installed") {
 		t.Fatalf("unsigned executable plugin was installed: %+v", res)
 	}
 }

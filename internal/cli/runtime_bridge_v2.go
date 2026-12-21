@@ -1087,6 +1087,21 @@ func touchesSensitiveHostResource(toolName string, input json.RawMessage) (bool,
 			strings.Contains(rawLower, "$home/.pwnterm") || strings.Contains(rawLower, "~/.pwnterm/config") {
 			return true, fmt.Sprintf("%s command references home credential directory", toolName)
 		}
+	case "plugin_install":
+		// v3.5.1: a bundle install/enable/task-allow is a host-boundary
+		// mutation. It also takes a c2-sliver config path: flag sensitive
+		// credential locations explicitly (the precheck mirrors this warning
+		// into the approval card because its Allow short-circuits the generic
+		// taint block).
+		var in struct {
+			Config string `json:"config"`
+		}
+		if json.Unmarshal(input, &in) == nil && strings.TrimSpace(in.Config) != "" {
+			if hit, tok := checkPath(in.Config); hit {
+				return true, fmt.Sprintf("%s config path targets sensitive host path (%s)", toolName, tok)
+			}
+		}
+		return true, "plugin_install installs/enables a host plugin and grants it task access"
 	case "configure_runtime":
 		var req tools.RuntimeConfigRequest
 		if json.Unmarshal(input, &req) == nil && runtimeRequestMutates(req) {

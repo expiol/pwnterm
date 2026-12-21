@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.5.1] - 2026-12-19
+
+### Added
+
+- **v3.5.1 real plugin UX (replaces demo-first onboarding)**:
+  - `pwnterm plugin catalog`: 5 real bundled first-party entries with requirements, state and exact add/setup commands; `c2-mock` is hidden test-only (never listed in default catalog/help/completions; only reachable via hidden `--test-only` dev flags).
+  - `pwnterm plugin add <id> [--task] [--dry-run]`: bundled first-party install+enable+task allow (mcp-cve-kb, playbook, report) with persistent local operator signing key (auto-created `default` key; still Store.Install/Verify, `official=false`).
+  - `pwnterm plugin setup c2-caldera --url ... [--task]` / `setup c2-sliver --config ... --bridge-url ... [--task]`: real C2 configuration flow. Validates URL/config (https non-loopback, loopback http, no creds/query/fragment; Sliver cfg JSON+PEM), rewrites `permissions.network` to host:port, signs with local operator key, installs, enables and authorizes the task; `--dry-run` no writes; relative/`~/` Sliver config paths are canonicalized; secrets are not put in manifest/lockfile/audit/logs.
+  - **Operator plugin env store**: `plugin setup` prompts for the API key and stores `~/.pwnterm/plugin-env/<id>.env` (0600 dir 0700, atomic/symlink-safe, manifest-declared `env:` refs only; process env wins; files removed on `plugin remove`); `/plugin secret set|clear|list` and `pwnterm plugin secret ...`; `--no-store` / `--api-key-env` / `--stdin` modes; `doctor` shows `set (stored, hidden)` / `set (env)` / `not set` and never the value. HTTP-MCP plugins cannot declare `env:` secrets (no header mapping yet) and are rejected instead of falsely reporting ready.
+  - **Agent plugin discovery + operator-approved install**: `plugin_search` (read-only, always resident, main+subagents) searches bundled catalog + installed plugins, reports requirements/state/task auth/secret set|missing names/can_install (never values, excludes c2-mock). `plugin_install` (ToolSearch-deferred, main only) lets the agent PROPOSE installing a bundled first-party plugin; every call shows a live approval card (id/version/kind/source+sha256/permissions/network/secret names/task/url/config/bridge_url) and installs only after the operator types `y`; `--yes`/AutoApprove/bypassPermissions cannot bypass, non-interactive/print/daemon/subagent/plan denied; one-shot 2-min ticket bound to the request. C2 secrets are never model-supplied: result gives `/plugin secret set ...` instructions. Supports add-ables and c2-caldera (url)/c2-sliver (config+bridge_url); arbitrary bundles/dirs/URLs and test-only adapters rejected. Audit `agent_install` + RunEvent policy decisions; help/quickstart updated (`model can search/recommend/propose; live operator approval required`).
+  - TUI: `/plugin` dashboard no demo; `/plugin catalog|add|setup|secret|use|inspect|doctor|help`; catalog/add/setup output with real next steps; `c2-mock`/test-only flags hidden; strict arg parsing retained.
+
+### Security
+
+- v3.5.1 agent-install hardening: `plugin_install` runs task RoE checks (kill-switch, expiry, explicit local_admin deny) + taint/injection warning before the approval card; headless/non-interactive is denied before any config-path stat (no host-file probing); c2-sliver config paths are canonicalized (session cwd/`~`/symlinks), shown in the card and bound in the one-shot ticket; preflight rejects same-id conflicts/task restrictions without prompting; delegated subagent contexts are explicitly denied via `ProxyRunScope.Delegated`; `plugin_install` config under `~/.pwnterm` is blocked; hidden test adapters never named in agent errors.
+- v3.5.1 hardening: `plugin-env` parent dir Lstat/permission checks, `--no-store` warns about existing stored file; setup export hints only for missing/no-store values; hidden test-only adapters removed from user-facing help/catalog/tool descriptions; agent install always live-approved, ticket-bound, no secret parameters; `plugin_search` read-only in plan mode; agent install denied in subagents/read-only.
+
 ## [3.5.0] - 2026-12-19
 
 ### Added

@@ -320,8 +320,10 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 				}
 				return false
 			}
-			if len(surfaces[0]) > 15 {
-				t.Fatalf("initial resident tool count = %d (%v), want <=15", len(surfaces[0]), surfaces[0])
+			// v3.5.1 adds the resident plugin_search tool (15 = 14 core incl.
+			// plugin_search + ToolSearch). plugin_install stays ToolSearch-deferred.
+			if len(surfaces[0]) > 16 {
+				t.Fatalf("initial resident tool count = %d (%v), want <=16", len(surfaces[0]), surfaces[0])
 			}
 			if !containsTool(surfaces[0], "ToolSearch") {
 				t.Fatalf("initial tool surface missing ToolSearch: %v", surfaces[0])
@@ -379,7 +381,9 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 			if tracedRequests == 0 || tracedResponses == 0 || firstRequest == nil {
 				t.Fatalf("trace missing request/response events: requests=%d responses=%d", tracedRequests, tracedResponses)
 			}
-			if firstRequest.ToolCount > 15 || firstRequest.ToolSchemaBytes >= 30000 || firstRequest.SystemChars >= 10200 {
+			// v3.5.1: the resident plugin_search schema adds ~1.9KB, so the
+			// schema gate moves from 30000 to 34000 bytes (measured ~31.9KB).
+			if firstRequest.ToolCount > 16 || firstRequest.ToolSchemaBytes >= 34000 || firstRequest.SystemChars >= 10200 {
 				t.Fatalf("initial prompt/tool footprint not compact: tools=%d schema_bytes=%d system_chars=%d",
 					firstRequest.ToolCount, firstRequest.ToolSchemaBytes, firstRequest.SystemChars)
 			}

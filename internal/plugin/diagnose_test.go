@@ -48,7 +48,7 @@ func TestInspectInstalled(t *testing.T) {
 	home := t.TempDir()
 	store := NewStore(home)
 	ps, task := newPlatformTask(t, home, "inspect mcp")
-	if _, err := EnsureDemo(testCtx(), DemoOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(testCtx(), AddOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err != nil {
 		t.Fatalf("EnsureDemo: %v", err)
 	}
 	refreshed, err := ps.GetTask(testCtx(), task.ID)
@@ -60,7 +60,7 @@ func TestInspectInstalled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectInstalled: %v", err)
 	}
-	if ins.ID != "mcp-cve-kb" || ins.Kind != KindStdioMCP || ins.Version != "1.0.0" || !ins.IsDemo {
+	if ins.ID != "mcp-cve-kb" || ins.Kind != KindStdioMCP || ins.Version != "1.0.0" || !ins.Bundled {
 		t.Fatalf("inspect identity = %+v", ins)
 	}
 	if !ins.Enabled || !ins.VerifyOK || ins.SignatureStatus != string(SignatureVerified) || ins.SignatureOfficial || ins.SignerKeyID == "" {
@@ -109,7 +109,7 @@ func TestInspectInstalled(t *testing.T) {
 	}
 
 	// Not installed: error points at the embedded demo.
-	if _, err := InspectInstalled(store, ps, "c2-sliver", task.IssueKey); err == nil || !strings.Contains(err.Error(), "plugin demo c2-sliver") {
+	if _, err := InspectInstalled(store, ps, "c2-sliver", task.IssueKey); err == nil || !strings.Contains(err.Error(), "plugin setup c2-sliver") {
 		t.Fatalf("inspect not-installed error = %v, want demo hint", err)
 	}
 	// Bad task ref: error before reporting auth.
@@ -120,7 +120,7 @@ func TestInspectInstalled(t *testing.T) {
 
 func TestDoctorNotInstalledDemoHint(t *testing.T) {
 	store := NewStore(t.TempDir())
-	rep, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "c2-mock"})
+	rep, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "mcp-cve-kb"})
 	if err != nil {
 		t.Fatalf("Doctor: %v", err)
 	}
@@ -128,17 +128,17 @@ func TestDoctorNotInstalledDemoHint(t *testing.T) {
 		t.Fatalf("not-installed report says installed=%v usable=%v", rep.Installed, rep.Usable)
 	}
 	installed := requireCheck(t, rep, "installed", false)
-	if !strings.Contains(installed.Detail, "not installed") || !strings.Contains(installed.Next, "pwnterm plugin demo c2-mock") {
-		t.Fatalf("installed check = %+v, want demo next command", installed)
+	if !strings.Contains(installed.Detail, "not installed") || !strings.Contains(installed.Next, "pwnterm plugin add mcp-cve-kb") {
+		t.Fatalf("installed check = %+v, want add next command", installed)
 	}
-	if rep.NextCommand != "pwnterm plugin demo c2-mock" {
+	if rep.NextCommand != "pwnterm plugin add mcp-cve-kb --task <task-ref>" {
 		t.Fatalf("NextCommand = %q", rep.NextCommand)
 	}
 	text := FormatDoctor(rep)
 	if rep.Ready {
 		t.Fatal("not-installed report says ready")
 	}
-	for _, want := range []string{"✗ installed:", "pwnterm plugin demo c2-mock", "Result: NOT READY"} {
+	for _, want := range []string{"✗ installed:", "pwnterm plugin add mcp-cve-kb", "Result: NOT READY"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("doctor text missing %q:\n%s", want, text)
 		}
@@ -146,13 +146,43 @@ func TestDoctorNotInstalledDemoHint(t *testing.T) {
 	if !strings.Contains(text, "○ task-authorization: not checked") {
 		t.Errorf("doctor text should mark unrun task check as not checked:\n%s", text)
 	}
-	// With --task the demo suggestion carries the task ref.
-	repTask, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "c2-mock", TaskRef: "PWN-7"})
+	// With --task the add suggestion carries the task ref.
+	repTask, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "mcp-cve-kb", TaskRef: "PWN-7"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repTask.NextCommand != "pwnterm plugin demo c2-mock --task PWN-7" {
+	if repTask.NextCommand != "pwnterm plugin add mcp-cve-kb --task PWN-7" {
 		t.Fatalf("NextCommand with task = %q", repTask.NextCommand)
+	}
+	// c2-caldera is a setup-required bundled plugin: the hint is `plugin setup`.
+	repSetup, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "c2-caldera", TaskRef: "PWN-7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(repSetup.NextCommand, "pwnterm plugin setup c2-caldera --url") || !strings.Contains(repSetup.NextCommand, "--task PWN-7") {
+		t.Fatalf("c2-caldera NextCommand = %q, want plugin setup hint", repSetup.NextCommand)
+	}
+	// c2-mock is hidden/test-only: doctor must not advertise the hidden add
+	// command or --test-only flag; the not-installed id gets generic guidance.
+	repMock, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "c2-mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(repMock.NextCommand, "--test-only") || strings.Contains(repMock.NextCommand, "plugin add") || strings.Contains(repMock.NextCommand, "plugin setup") {
+		t.Fatalf("c2-mock NextCommand advertises hidden test-only add/setup: %q", repMock.NextCommand)
+	}
+	if repMock.NextCommand != "pwnterm plugin use <dir|zip|.pwnterm-plugin>" {
+		t.Fatalf("c2-mock NextCommand = %q, want generic local-package hint", repMock.NextCommand)
+	}
+	if repMock.Bundled {
+		t.Fatalf("c2-mock uninstalled doctor marks it as a bundled catalog entry: %+v", repMock)
+	}
+	if mockInstalled := requireCheck(t, repMock, "installed", false); strings.Contains(mockInstalled.Detail, "bundled first-party") {
+		t.Fatalf("c2-mock not-installed detail advertises bundled plugin: %+v", mockInstalled)
+	}
+	mockText := FormatDoctor(repMock)
+	if strings.Contains(mockText, "--test-only") || strings.Contains(mockText, "plugin add --test-only") {
+		t.Fatalf("c2-mock doctor text advertises hidden test-only add:\n%s", mockText)
 	}
 	// A non-demo id points at plugin use instead.
 	repOther, err := Doctor(testCtx(), DoctorOptions{Store: store, ID: "my-custom"})
@@ -190,12 +220,12 @@ func TestDoctorFlowForContentDemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Usable || rep.NextCommand != "pwnterm plugin demo mcp-cve-kb --task "+task.IssueKey {
+	if rep.Usable || rep.NextCommand != "pwnterm plugin add mcp-cve-kb --task "+task.IssueKey {
 		t.Fatalf("not-installed doctor = usable:%v next:%q", rep.Usable, rep.NextCommand)
 	}
 
 	// Install+enable+grant through the demo flow → usable for the task.
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err != nil {
 		t.Fatalf("EnsureDemo: %v", err)
 	}
 	rep, err = Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey})
@@ -354,7 +384,7 @@ func TestDoctorFlowForContentDemo(t *testing.T) {
 		t.Fatal("doctor says usable for a tampered package")
 	}
 	v := requireCheck(t, rep, "verify", false)
-	if !strings.Contains(v.Next, "plugin remove mcp-cve-kb") || !strings.Contains(v.Next, "plugin demo mcp-cve-kb") {
+	if !strings.Contains(v.Next, "plugin remove mcp-cve-kb") || !strings.Contains(v.Next, "plugin add mcp-cve-kb") {
 		t.Fatalf("verify failure next = %q", v.Next)
 	}
 }
@@ -363,7 +393,7 @@ func TestDoctorTaskValidation(t *testing.T) {
 	home := t.TempDir()
 	store := NewStore(home)
 	ps, task := newPlatformTask(t, home, "doctor bad task")
-	if _, err := EnsureDemo(testCtx(), DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(testCtx(), AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, TestOnly: true}); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := Doctor(testCtx(), DoctorOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: "PWN-404404"})
@@ -396,12 +426,11 @@ func TestDoctorC2Requirements(t *testing.T) {
 	store := NewStore(home)
 	ps, task := newPlatformTask(t, home, "doctor c2")
 	ctx := testCtx()
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-caldera", TaskRef: task.IssueKey}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-sliver", TaskRef: task.IssueKey}); err != nil {
-		t.Fatal(err)
-	}
+	// Install signed adapters with the same env contract/network as the bundled
+	// c2-caldera/c2-sliver manifests (no plugin-env store) so doctor's env
+	// presence checks are driven only by the injected Env lookup.
+	installSignedC2ForDoctor(t, store, ps, "c2-caldera", "caldera", []string{"127.0.0.1:8888"}, []string{"env:CALDERA_API_KEY", "env:CALDERA_URL"}, task)
+	installSignedC2ForDoctor(t, store, ps, "c2-sliver", "sliver", []string{"127.0.0.1:8080"}, []string{"env:SLIVER_CONFIG", "env:SLIVER_BRIDGE_URL", "env:SLIVER_BRIDGE_TOKEN"}, task)
 	emptyEnv := func(string) string { return "" }
 	envMap := func(m map[string]string) func(string) string {
 		return func(k string) string { return m[k] }
@@ -416,7 +445,7 @@ func TestDoctorC2Requirements(t *testing.T) {
 		t.Fatalf("caldera without CALDERA_API_KEY reported usable:\n%s", FormatDoctor(rep))
 	}
 	cfg := requireCheck(t, rep, "c2-config", false)
-	if !strings.Contains(cfg.Detail, "CALDERA_API_KEY") || !strings.Contains(cfg.Next, "CALDERA_API_KEY") {
+	if !strings.Contains(cfg.Detail, "CALDERA_API_KEY") || !strings.Contains(cfg.Detail, "not set") || !strings.Contains(cfg.Next, "CALDERA_API_KEY") {
 		t.Fatalf("caldera c2-config = %+v", cfg)
 	}
 	if !strings.Contains(rep.NextCommand, "CALDERA_API_KEY") {
@@ -473,7 +502,7 @@ func TestDoctorC2Requirements(t *testing.T) {
 		t.Fatal("sliver without SLIVER_CONFIG reported usable")
 	}
 	cfg = requireCheck(t, rep, "c2-config", false)
-	if !strings.Contains(cfg.Detail, "SLIVER_CONFIG") || !strings.Contains(cfg.Next, "SLIVER_CONFIG") {
+	if !strings.Contains(cfg.Detail, "SLIVER_CONFIG") || !strings.Contains(cfg.Detail, "not set") || !strings.Contains(cfg.Next, "SLIVER_CONFIG") {
 		t.Fatalf("sliver c2-config = %+v", cfg)
 	}
 	// SLIVER_CONFIG pointing at a missing file fails clearly.
@@ -540,7 +569,7 @@ func TestDoctorC2Requirements(t *testing.T) {
 	}
 
 	// c2-mock needs no configuration at all.
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, TestOnly: true}); err != nil {
 		t.Fatal(err)
 	}
 	rep, _ = Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, Env: emptyEnv})
@@ -625,7 +654,7 @@ func TestDoctorPlaybookAndReportContentKinds(t *testing.T) {
 	ps, task := newPlatformTask(t, home, "doctor content")
 	ctx := testCtx()
 
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "playbook-authz-review", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "playbook-authz-review", TaskRef: task.IssueKey}); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "playbook-authz-review", TaskRef: task.IssueKey})
@@ -646,7 +675,7 @@ func TestDoctorPlaybookAndReportContentKinds(t *testing.T) {
 		t.Fatalf("playbook sandbox check = %+v, want skipped", sb)
 	}
 
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "report-executive-brief", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "report-executive-brief", TaskRef: task.IssueKey}); err != nil {
 		t.Fatal(err)
 	}
 	rep, err = Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "report-executive-brief", TaskRef: task.IssueKey})
@@ -794,7 +823,7 @@ func TestDoctorC2NonLoopbackHTTPSAndRedaction(t *testing.T) {
 	}
 
 	// mock has exactly one c2-network line and no config requirement.
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey}); err != nil {
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, TestOnly: true}); err != nil {
 		t.Fatal(err)
 	}
 	mockRep, merr := Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, Env: func(string) string { return "" }})
@@ -812,5 +841,105 @@ func TestDoctorC2NonLoopbackHTTPSAndRedaction(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("mock report has %d c2-network checks, want exactly 1: %v", n, checkNames(mockRep))
+	}
+}
+
+// TestDoctorLegacyHTTPMCPWithSecretsIsNotGreen: http-mcp has no env/header
+// injection. New manifests declaring permissions.secrets are rejected at
+// validation; an already-installed legacy manifest with env refs (constructed
+// by tampering here) must not make doctor report a false green for
+// set/stored values that are never delivered.
+func TestDoctorLegacyHTTPMCPWithSecretsIsNotGreen(t *testing.T) {
+	home := t.TempDir()
+	store := NewStore(home)
+	ps, task := newPlatformTask(t, home, "legacy http-mcp secrets")
+	ctx := testCtx()
+	emptyEnv := func(string) string { return "" }
+
+	m := execManifest("legacy-http-mcp", KindHTTPMCP, Entrypoint{Type: EntrypointHTTP, URL: "https://mcp.example.test/mcp"})
+	m.Permissions = &Permissions{Network: []string{"mcp.example.test:443"}}
+	dir, digest, manifestBytes := stagePackage(t, m, execFiles())
+	pub, priv, kerr := GenerateSigningKey()
+	if kerr != nil {
+		t.Fatal(kerr)
+	}
+	if _, ierr := store.Install(ctx, InstallOptions{
+		Source: dir, SHA256: digest,
+		Signature:   SignManifestEd25519(priv, manifestBytes),
+		TrustedKeys: []TrustedKey{TrustedKeyFromEd25519(pub)},
+	}); ierr != nil {
+		t.Fatalf("install valid http-mcp: %v", ierr)
+	}
+	if _, serr := store.SetEnabled("legacy-http-mcp", true); serr != nil {
+		t.Fatal(serr)
+	}
+	if _, gerr := GrantPluginForTask(ctx, ps, store, "legacy-http-mcp", task.IssueKey); gerr != nil {
+		t.Fatal(gerr)
+	}
+	// Sanity: a valid http-mcp without secrets is usable (no environment check).
+	rep, derr := Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "legacy-http-mcp", TaskRef: task.IssueKey, Env: emptyEnv})
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	if !rep.Usable {
+		t.Fatalf("valid http-mcp without secrets not usable:\n%s", FormatDoctor(rep))
+	}
+
+	// Legacy/tampered manifest: add an env: secret ref without updating the
+	// lockfile (current validation would reject this at install time).
+	pkgDir, _ := store.PackageDir("legacy-http-mcp", "1.0.0")
+	mp := filepath.Join(pkgDir, ManifestFileName)
+	raw, rerr := os.ReadFile(mp)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	var mm Manifest
+	if uerr := json.Unmarshal(raw, &mm); uerr != nil {
+		t.Fatal(uerr)
+	}
+	mm.Permissions.Secrets = []string{"env:API_TOKEN"}
+	newRaw, jerr := json.MarshalIndent(&mm, "", "  ")
+	if jerr != nil {
+		t.Fatal(jerr)
+	}
+	if werr := os.WriteFile(mp, newRaw, 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	// A secret value exists in the operator store and in the process env, and
+	// the plugin is authorized; none of that may make the plugin look green.
+	if _, serr := SetPluginEnvValues(home, "legacy-http-mcp", map[string]string{"API_TOKEN": "legacy-http-secret-value"}); serr != nil {
+		t.Fatal(serr)
+	}
+	envWithToken := func(name string) string {
+		if name == "API_TOKEN" {
+			return "env-http-secret-value"
+		}
+		return ""
+	}
+	rep, derr = Doctor(ctx, DoctorOptions{Store: store, Platform: ps, ID: "legacy-http-mcp", TaskRef: task.IssueKey, Env: envWithToken})
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	if rep.Usable || rep.Ready {
+		t.Fatalf("legacy http-mcp with permissions.secrets reported usable/ready:\n%s", FormatDoctor(rep))
+	}
+	envCheck := requireCheck(t, rep, "environment", false)
+	for _, want := range []string{"http-mcp", "permissions.secrets", "NOT used"} {
+		if !strings.Contains(envCheck.Detail, want) {
+			t.Errorf("environment check missing %q: %+v", want, envCheck)
+		}
+	}
+	if !strings.Contains(envCheck.Next, "plugin remove legacy-http-mcp") {
+		t.Errorf("environment next = %q, want plugin remove guidance", envCheck.Next)
+	}
+	txt := FormatDoctor(rep)
+	for _, bad := range []string{"Result: USABLE", "set (stored, hidden)", "set (env)", "legacy-http-secret-value", "env-http-secret-value"} {
+		if strings.Contains(txt, bad) {
+			t.Errorf("legacy http-mcp doctor must not contain %q:\n%s", bad, txt)
+		}
+	}
+	// The validation error is clear and value-free for secret set/list too.
+	if _, merr := store.InstalledManifest("legacy-http-mcp"); merr == nil || !strings.Contains(merr.Error(), "http-mcp") || !strings.Contains(merr.Error(), "permissions.secrets") {
+		t.Fatalf("InstalledManifest(legacy http-mcp with secrets) = %v, want clear validation error", merr)
 	}
 }

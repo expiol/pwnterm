@@ -78,6 +78,12 @@ type HostTools struct {
 	// it fresh from the delegated run task's plugin authorization; it is never
 	// a process-wide flag.
 	C2Visible bool
+	// PluginAgent supplies the agent-facing plugin catalog search and the
+	// approval-gated bundled installer (implemented by the CLI App). Both tools
+	// register even when nil (they then report "unavailable"); the CLI
+	// permission precheck enforces task authorization + live operator approval
+	// for plugin_install, and SubAgentTools hides plugin_install entirely.
+	PluginAgent PluginAgent
 }
 
 // RegisterHostTools registers the host-injected tools on top of the canonical
@@ -158,6 +164,12 @@ func RegisterHostTools(r *Registry, host HostTools) {
 			r.Register(c2Tool)
 		}
 	}
+	// v3.5.1 agent plugin discovery: plugin_search (read-only, resident, main
+	// + subagent) and plugin_install (main only; every call is gated by the
+	// live-operator approval precheck in internal/cli/plugin_agent.go).
+	for _, pluginTool := range NewPluginAgentTools(host.PluginAgent) {
+		r.Register(pluginTool)
+	}
 }
 
 // resolveActiveTaskID builds the task resolver shared by the 2.0 session and
@@ -211,6 +223,10 @@ var coreAlwaysTools = map[string]bool{
 	"TaskList": true, "TaskKill": true,
 	"Skill": true, "Agent": true, "AskUserQuestion": true, "EnterPlanMode": true,
 	"ExitPlanMode": true, toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
+	// v3.5.1 agent plugin discovery: plugin_search is read-only; plugin_install
+	// only PROPOSES a bundled install and is gated by the live-operator approval
+	// precheck (the model can never install/enable/grant on its own).
+	"plugin_search": true, "plugin_install": true,
 }
 
 var reportWorkflowTools = map[string]bool{
@@ -219,6 +235,7 @@ var reportWorkflowTools = map[string]bool{
 	"list_findings": true, "list_assets": true, "list_identities": true,
 	"list_hypotheses": true, "traffic_search": true, "read_artifact_slice": true, "search_worker_traces": true,
 	"attack_paths": true, "manage_criteria": true, "memory_note": true,
+	"plugin_search": true, "plugin_install": true,
 }
 
 var auditWorkflowTools = map[string]bool{
@@ -232,6 +249,7 @@ var auditWorkflowTools = map[string]bool{
 	"list_hypotheses": true, "read_artifact_slice": true, "search_worker_traces": true, "goal_met": true,
 	"manage_criteria": true, "record_evidence": true, "record_graph_edge": true,
 	"attack_paths": true, "memory_note": true,
+	"plugin_search": true, "plugin_install": true,
 }
 
 var analysisWorkflowTools = map[string]bool{
@@ -244,6 +262,7 @@ var analysisWorkflowTools = map[string]bool{
 	"read_artifact_slice": true, "record_fact": true, "goal_met": true,
 	"manage_criteria": true, "record_evidence": true, "record_graph_edge": true,
 	"attack_paths": true, "memory_note": true,
+	"plugin_search": true, "plugin_install": true,
 }
 
 // FilterToolsForSession dynamically mounts only the tools relevant to the

@@ -266,7 +266,10 @@ func isPlanModeAllowedTool(toolName string, mcpReadOnly bool) bool {
 	case constants.ToolFileRead, constants.ToolGlob, constants.ToolGrep, constants.ToolLSP,
 		constants.ToolSkill,
 		constants.ToolAskUser, constants.ToolEnterPlanMode, constants.ToolExitPlanMode,
-		constants.ToolCronList, constants.ToolTodoWrite:
+		constants.ToolCronList, constants.ToolTodoWrite,
+		// v3.5.1: read-only plugin catalog lookup is safe in plan mode;
+		// plugin_install is NOT listed and remains denied in plan mode.
+		"plugin_search":
 		return true
 	default:
 		// MCP tools are allowed in plan mode only when the server annotated

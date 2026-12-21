@@ -15,10 +15,11 @@
 <a href="./README.zh-CN.md">简体中文</a> •
 <a href="https://pwnterm.sh/">Website</a> •
 <a href="https://pwnterm.sh/docs/">Docs</a> •
-<a href="https://pwnterm.sh/docs/#quickstart">Quick Start</a> •
-<a href="https://pwnterm.sh/docs/#verification">Oracles &amp; Proof</a> •
-<a href="https://pwnterm.sh/docs/#browser-fleet">Browser &amp; Fleet</a> •
-<a href="https://pwnterm.sh/docs/#plugins">Plugins &amp; Sandbox</a>
+<a href="https://pwnterm.sh/docs/install-and-first-task/">Quick Start</a> •
+<a href="https://pwnterm.sh/docs/verification-and-proof/">Oracles &amp; Proof</a> •
+<a href="https://pwnterm.sh/docs/browser-workbench/">Browser</a> •
+<a href="https://pwnterm.sh/docs/remote-and-fleet/">Fleet</a> •
+<a href="https://pwnterm.sh/docs/plugins-overview/">Plugins &amp; Sandbox</a>
 </p>
 
 <p align="center">
@@ -64,7 +65,7 @@ pwnterm
 
 Also available via Homebrew (`brew tap expiol/tap && brew install pwnterm`), npm (`npm install -g pwnterm`), or Go (`go install github.com/expiol/pwnterm/cmd/pwnterm@latest`).
 
-See the [Quick Start](https://pwnterm.sh/docs/#quickstart) and [Scope & Proxy Profiles](https://pwnterm.sh/docs/#egress) guides for setup details.
+See the [Install & First Engagement](https://pwnterm.sh/docs/install-and-first-task/) and [RoE, Target Gate & Proxy Profiles](https://pwnterm.sh/docs/egress-and-proxies/) guides for setup details.
 
 ## How to Use
 
@@ -84,36 +85,48 @@ PwnTerm runs a 4-phase assessment loop backed by deterministic state and safety 
 3. **Verify with Oracles** — Records model assertions as candidates first; promotes findings to verified truth only through live deterministic oracles (with negative controls against soft-200 pages) or explicit operator confirmation.
 4. **Deliver & Replay** — Packages redacted traffic, reproduction commands, endpoint-by-role coverage, and token-free Proof Capsules that anyone can replay after a fix (`pwnterm proof replay`).
 
-## Plugins Quick Start (`v3.5`)
+## Plugins Quick Start (`v3.5.1+`)
+
+Core PwnTerm works without plugins. Plugins are optional operator-configured integrations: real C2 (Caldera/Sliver), read-only MCP, playbooks and report templates.
 
 ```bash
-# 1. Browse offline demos bundled inside the pwnterm binary
-pwnterm plugin examples
+# 1. See what real integrations exist and what each requires
+pwnterm plugin catalog
 
-# 2. One-command demo: verify -> install -> enable -> grant to task
-pwnterm plugin demo c2-mock --task PWN-1
+# 2. Real C2: configure + sign/install/enable/grant in one step
+pwnterm plugin setup c2-caldera --url https://caldera.example:8443 --task PWN-1
+# or: pwnterm plugin setup c2-sliver --config ~/sliver.cfg --bridge-url https://bridge.example --task PWN-1
 
-# 3. Inspect or diagnose readiness
-pwnterm plugin inspect c2-mock --task PWN-1
-pwnterm plugin doctor c2-mock --task PWN-1
+# 3. Bundled first-party plugins (offline): read-only CVE MCP / playbook / report
+pwnterm plugin add mcp-cve-kb --task PWN-1
 
-# 4. Sign, pack, and use your own plugin bundle (Ed25519; no OpenSSL required)
+# 4. Your own plugin: sign, pack a single file, then verify + install + enable + grant
 pwnterm plugin keygen --name team
 pwnterm plugin pack ./my-plugin --key team
 pwnterm plugin use ./my-plugin.pwnterm-plugin --task PWN-1
+
+# 5. Diagnose readiness and show the exact next command
+pwnterm plugin doctor c2-caldera --task PWN-1
 ```
 
-Inside the TUI, use `/plugin examples`, `/plugin demo <id>`, `/plugin use <id>`, or `/plugin doctor <id>`. Deep technical architecture for signing, per-task allowlists, MCP/C2 adapters, and OS kernel sandboxing lives in the [Plugin & Sandbox Documentation](https://pwnterm.sh/docs/#plugins).
+`plugin setup` asks for the Caldera URL and API key; the key is stored only in `~/.pwnterm/plugin-env/<id>.env` (0600) and injected only into manifest-declared env refs — never in the manifest, lockfile, audit or logs (`--no-store` keeps it in your shell; `/plugin secret set|clear|list` manages the store).
+
+Inside the TUI: `/plugin` shows status and real integration entry points, `/plugin catalog`, `/plugin setup c2-caldera ...`, `/plugin add mcp-cve-kb ...`, `/plugin secret set <id> <VAR>`, `/plugin doctor <id>`. When you ask for a capability the core tools do not cover, the agent can search the catalog (`plugin_search`) and **propose** an install (`plugin_install`); every install shows you a live approval card (id/version/signature/permissions/network/task) and proceeds only on your confirmation. API keys/tokens are entered only by the operator, never by the model. No marketplace and no auto-upgrade; executable plugins are signed, third-party binaries run only in the OS sandbox (macOS Seatbelt / Linux bubblewrap), and C2 execute/stop still requires per-call approval.
+
+Deep technical architecture: [Plugin Platform Overview](https://pwnterm.sh/docs/plugins-overview/), [Authoring & Packing Plugins](https://pwnterm.sh/docs/plugins-authoring/), [OS Kernel Sandbox](https://pwnterm.sh/docs/os-sandbox/).
 
 ## Resources
 
 | Need | Link |
 | --- | --- |
-| Read the full technical documentation | [Documentation Portal (`pwnterm.sh/docs`)](https://pwnterm.sh/docs/) |
-| Configure scope, Target Gate, and proxy profiles | [Egress & Proxy Architecture](https://pwnterm.sh/docs/#egress) |
-| Understand candidate vs. oracle-verified findings | [Server Truth, Oracles & Proof Capsules](https://pwnterm.sh/docs/#verification) |
-| Drive Chrome or multi-machine jumpbox fleets | [Controlled Browser & Zero-Key Fleet](https://pwnterm.sh/docs/#browser-fleet) |
-| Build and sandbox plugins, MCP, or C2 bridges | [Plugin Platform & OS Sandbox](https://pwnterm.sh/docs/#plugins) |
+| Read the 18-chapter technical manual | [Documentation Portal (`pwnterm.sh/docs`)](https://pwnterm.sh/docs/) |
+| Understand the SQLite World Graph & compaction | [System Architecture & World Graph](https://pwnterm.sh/docs/architecture/) |
+| Configure RoE, Target Gate, and named proxy profiles | [RoE, Target Gate & Proxy Profiles](https://pwnterm.sh/docs/egress-and-proxies/) |
+| Understand candidate vs. oracle-verified findings | [Server Truth, Oracles & Proof Capsules](https://pwnterm.sh/docs/verification-and-proof/) |
+| Explore 11 bug-hunt playbooks & OpenAPI coverage | [Playbooks & Endpoint×Role Coverage](https://pwnterm.sh/docs/playbooks-and-coverage/) |
+| Drive controlled Chrome or zero-key jumpbox fleets | [Browser Workbench](https://pwnterm.sh/docs/browser-workbench/) · [/remote & Distributed Fleet](https://pwnterm.sh/docs/remote-and-fleet/) |
+| Build and sandbox plugins, MCP, or C2 bridges | [Plugin Authoring](https://pwnterm.sh/docs/plugins-authoring/) · [Seatbelt & bubblewrap Sandbox](https://pwnterm.sh/docs/os-sandbox/) |
+| Look up every file path, config key, CLI flag & 65 tools | [Appendix A: Paths & Config](https://pwnterm.sh/docs/reference-paths-and-config/) · [Appendix B: CLI & 65 Tools](https://pwnterm.sh/docs/reference-commands-and-tools/) |
 | Track releases and security advisories | [Changelog](./CHANGELOG.md) · [Security Policy](./SECURITY.md) |
 
 ## FAQ

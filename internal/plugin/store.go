@@ -40,7 +40,7 @@ type LockEntry struct {
 	SignatureOfficial  bool            `json:"signatureOfficial,omitempty"`
 	Enabled            bool            `json:"enabled"`
 	Source             string          `json:"source"`
-	SourceType         string          `json:"sourceType,omitempty"` // dir | zip | url | bundle
+	SourceType         string          `json:"sourceType,omitempty"` // dir | zip | url | bundle | bundled
 	// AllowedTasks is the operator-maintained plugin-side task restriction.
 	// It is only meaningful while TaskRestricted is true: the plugin may then
 	// be used only by tasks matching one of these refs (canonical task ID or
@@ -807,7 +807,7 @@ func (s *Store) verifyLocked(entry LockEntry) VerifyReport {
 			} else {
 				problem("retained archive sha256 does not match lockfile archiveSha256")
 			}
-		} else if entry.SourceType != "dir" && entry.SourceType != "bundle" {
+		} else if entry.SourceType != "dir" && entry.SourceType != "bundle" && entry.SourceType != "bundled" {
 			report.Warnings = append(report.Warnings, "retained archive is missing; archiveSha256 could not be rechecked")
 		}
 	}
@@ -982,6 +982,11 @@ func (s *Store) Remove(id string) error {
 	}
 	if p, serr := s.signaturePath(key, entry.Version); serr == nil {
 		_ = os.Remove(p)
+	}
+	// Remove the per-plugin operator secret env file too: uninstalling a
+	// plugin must not leave its stored secrets behind.
+	if err := RemovePluginEnv(s.layout.Home, key); err != nil {
+		return fmt.Errorf("remove plugin env file: %w", err)
 	}
 	delete(lock.Plugins, key)
 	return s.saveLockLocked(lock)

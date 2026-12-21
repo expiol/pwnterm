@@ -92,13 +92,16 @@ func (a *App) currentTaskForPluginGate() (*platform.Task, error) {
 // subcommand, or the operator-only adapter-skill install/uninstall path
 // (`pwnterm tools install|uninstall|ai`) that writes SKILL.md into the
 // operator home. Model-initiated shell commands must never install/enable/grant
-// plugins or adapter skills; the model has no such tool of its own.
+// plugins or adapter skills. The model's only plugin install path is the
+// dedicated plugin_install tool, which merely PROPOSES a bundled first-party
+// install and requires live interactive operator approval every time (the
+// shell guard stays fail-closed: no `pwnterm plugin ...` shell shortcut).
 //
 // This is a defense-in-depth text guard: `pwntermHomeReadBlock` already blocks
 // any command referencing the PwnTerm home / PWNTERM_HOME. Shell obfuscation is
-// out of scope for this text check, but the primary boundary is the absence of
-// any model-side install/enable tool plus the operator-only CLI confirmation
-// flow.
+// out of scope for this text check, but the primary boundary is the
+// live-interactive-operator approval precheck on plugin_install plus the
+// operator-only CLI confirmation flow.
 func operatorOnlyPluginCommand(command string) bool {
 	if strings.TrimSpace(command) == "" {
 		return false
@@ -171,11 +174,17 @@ func operatorOnlyPluginCommand(command string) bool {
 
 // pluginPermissionPrecheck runs from canUseTool BEFORE any allow / --yes /
 // bypassPermissions fast path. It enforces:
+//   - plugin_install requires a live interactive operator [y/N] approval for
+//     a validated BUNDLED first-party request (see pluginInstallPrecheck);
+//     --yes/AutoApprove/bypassPermissions cannot bypass it, non-interactive /
+//     print / daemon / subagent / plan runs are denied, and the agent tool
+//     never accepts secret values;
 //   - configure_engagement allowed_plugins changes require a live interactive
 //     operator [y/N] confirmation; --yes/AutoApprove/bypassPermissions cannot
 //     widen the task plugin allowlist;
 //   - model Bash/session commands invoking `pwnterm plugin ...` are denied
-//     outright (operator-only);
+//     outright (operator-only CLI; the only agent path is the interactive
+//     operator-approved plugin_install tool);
 //   - `mcp__<plugin-id>__<tool>` calls require the plugin to be installed,
 //     enabled and authorized for the active task;
 //   - `c2_*` calls require at least one enabled c2-adapter plugin authorized
@@ -186,6 +195,15 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 	}
 	deny := func(msg string) *types.PermissionDecision {
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorDeny, Message: msg}
+	}
+
+	// v3.5.1 agent plugin_install: EVERY call requires a live interactive
+	// operator approval for the exact bundled request; --yes/AutoApprove/
+	// bypassPermissions never bypass and non-interactive/subagent/plan mode is
+	// denied. Runs before any allow/--yes/bypass fast path (see
+	// internal/cli/plugin_agent.go).
+	if toolName == "plugin_install" {
+		return a.pluginInstallPrecheck(ctx, input)
 	}
 
 	if toolName == "configure_engagement" && len(input) > 0 {
@@ -289,7 +307,8 @@ func pluginTaskPolicyDetail(req tools.EngagementConfigRequest) string {
 
 // validatePluginTaskPolicyRequest rejects unknown plugin ids in allowed_plugins.
 // Every id must be installed in the operator plugin registry; installing stays
-// operator-only.
+// operator-only (the agent can only propose a bundled plugin_install that the
+// live operator must approve).
 func (a *App) validatePluginTaskPolicyRequest(req tools.EngagementConfigRequest) error {
 	if req.AllowedPlugins == nil {
 		return nil
@@ -303,7 +322,7 @@ func (a *App) validatePluginTaskPolicyRequest(req tools.EngagementConfigRequest)
 			return fmt.Errorf("invalid allowed_plugins entry %q: %w", raw, err)
 		}
 		if _, err := a.pluginStore.Get(id); err != nil {
-			return fmt.Errorf("unknown plugin %q in allowed_plugins: the operator must install it first (`pwnterm plugin install ...`); the model cannot install plugins", id)
+			return fmt.Errorf("unknown plugin %q in allowed_plugins: the operator must install it first (`pwnterm plugin install ...` or an approved plugin_install); the model cannot install plugins on its own", id)
 		}
 	}
 	return nil
@@ -314,14 +333,24 @@ func (a *App) validatePluginTaskPolicyRequest(req tools.EngagementConfigRequest)
 
 func pluginUsage() string {
 	return `Plugin quickstart (3 steps, operator-only):
-  1. /plugin examples                  list the six embedded demos (offline, no repo files)
-  2. /plugin demo c2-mock              install + enable + allow the ACTIVE task in one step
-  3. ask the agent to run the tool/skill the demo printed (e.g. c2_list_sessions)
+  1. /plugin catalog                    see bundled first-party plugins and the real integration for each
+     (or just ask the agent for the capability — it can plugin_search the catalog read-only)
+  2. /plugin add mcp-cve-kb             bundled read-only MCP (or: /plugin setup c2-caldera --url https://caldera.example:8443)
+     /plugin setup c2-caldera --url <url>   real Caldera C2; /plugin setup c2-sliver --config <cfg> --bridge-url <url>
+  3. ask the agent to use the tool/skill the plugin printed (e.g. c2_list_sessions, mcp__mcp-cve-kb__lookup-cve)
+
+Core PwnTerm tools work without plugins. Plugins are optional operator-configured integrations.
 
 usage:
   /plugin [list]                              installed plugins + authorization for the active task
-  /plugin examples [demo]                     embedded demo catalog (with state for the active task)
-  /plugin demo <id> [--task <ref>] [--dry-run]  install + enable + allow the task (default: active task)
+  /plugin catalog                            bundled first-party plugins: requirements, state, add/setup command
+  /plugin add <bundled-id> [--task <ref>] [--dry-run] [--key <name|path>]
+                                              install bundled plugin + enable + allow the task (default: active task)
+  /plugin setup c2-caldera --url <url> [--task <ref>] [--dry-run] [--key <name|path>] [--no-store] [--api-key-env <VAR>]
+  /plugin setup c2-sliver --config <cfg> --bridge-url <url> [--task <ref>] [--dry-run] [--key <name|path>] [--no-store] [--bridge-token-env <VAR>]
+                                              configure the real C2 adapter (rewrites permissions.network; signs with your local operator key)
+  /plugin secret set <id> <VAR> | clear <id> [VAR] | list <id>
+                                              operator plugin-env secret store (0600; hidden prompt; values never shown)
   /plugin use <id|.pwnterm-plugin> [--task <ref>] [--dry-run] [--pubkey <file>] [--sha256 <hex>]
                                               verify + enable + allow the task (installs a bundle if needed)
   /plugin inspect <id> [--task <ref>]         concise summary: permissions/tools/signature/task auth
@@ -337,9 +366,10 @@ usage:
   /plugin render <id> --task <task-ref> [--out <file>]
 Arguments/flags are validated: unknown flags and extra args are rejected (never silently ignored).
 --task <ref> overrides the active task; --dry-run prints the plan without changing anything.
+Your own plugin: /plugin use <bundle|dir|zip> --task <ref>; build with pwnterm plugin keygen / sign / pack.
 Bundles: signer must match <home>/plugin-keys/*.pub or be pinned with --pubkey (unknown executable signers are rejected; content packs print the fingerprint); optional --sha256 pins the embedded package digest.
-All mutations are operator-only; the model cannot install, enable or grant plugins, and --yes cannot widen allowed_plugins.
-No task bound yet? /task use <task-ref> then /plugin demo <id> (or /plugin use <id> / --task <task-ref>).`
+All mutations are operator-only. The model can search the catalog (plugin_search, read-only) and PROPOSE installing a bundled first-party plugin (plugin_install), but every install prompts the live operator and needs a typed y — --yes/AutoApprove/bypassPermissions cannot bypass it, non-interactive/subagent/plan runs are denied, and the model never provides or reads secrets (the operator runs /plugin secret set <id> <VAR>). The model cannot enable, disable, remove, widen allowed_plugins or install arbitrary bundles on its own.
+No task bound yet? /task use <task-ref> then /plugin use <id> (or pass --task <task-ref>).`
 }
 
 func (a *App) pluginCommand(args []string) string {
@@ -353,16 +383,29 @@ func (a *App) pluginCommand(args []string) string {
 	switch sub {
 	case "list", "ls", "status":
 		return a.pluginListText("")
-	case "examples", "example", "demos", "catalog":
-		if len(args) > 1 {
-			return "usage: /plugin examples  (no arguments; run `/plugin demo <id>` for the one-step install)"
+	case "catalog", "examples":
+		// "examples" is the hidden backwards-compatible alias.
+		pos, _, flags, perr := tuiPluginArgs(args[1:], nil, []string{"--include-test"})
+		if perr != nil {
+			return tuiUsageError(pluginCatalogUsage, perr)
 		}
-		return a.pluginExamplesText()
-	case "demo":
+		if len(pos) != 0 {
+			return tuiUsageError(pluginCatalogUsage, fmt.Errorf("unexpected argument(s): %s", strings.Join(pos, " ")))
+		}
+		return a.pluginCatalogText(flags["--include-test"])
+	case "add", "demo":
+		// "demo" is the hidden deprecated alias for "add".
 		if len(args) == 1 {
-			return a.pluginExamplesText()
+			return a.pluginCatalogText(false)
 		}
-		return a.pluginDemoSlash(args[1:])
+		return a.pluginAddSlash(args[1:])
+	case "setup":
+		if len(args) < 2 {
+			return "usage: " + pluginSetupUsage
+		}
+		return a.pluginSetupSlash(args[1:])
+	case "secret":
+		return a.pluginSecretSlash(args[1:])
 	case "use":
 		if len(args) < 2 {
 			return "usage: " + pluginUseUsage
@@ -388,7 +431,7 @@ func (a *App) pluginCommand(args []string) string {
 			return "usage: /plugin verify <id>"
 		}
 		return a.pluginVerifyText(args[1])
-	case "install", "add":
+	case "install":
 		return a.pluginInstallSlash(args[1:])
 	case "enable":
 		if len(args) < 2 {
@@ -432,7 +475,7 @@ func (a *App) pluginCommand(args []string) string {
 		// Kill the live adapter process before its package disappears.
 		a.closePluginMCP(entry.ID)
 		a.dropPluginC2Approvals(entry.ID)
-		return fmt.Sprintf("✓ plugin %s v%s removed (packages, archive, signature, lockfile entry). Task allowlists that still name it are ignored.", entry.ID, entry.Version)
+		return fmt.Sprintf("✓ plugin %s v%s removed (packages, archive, signature, plugin-env secrets, lockfile entry). Task allowlists that still name it are ignored.", entry.ID, entry.Version)
 	case "task", "tasks":
 		return a.pluginTaskSlash(args[1:])
 	case "render":
@@ -461,7 +504,7 @@ func (a *App) pluginListText(taskRef string) string {
 	}
 	var b strings.Builder
 	if len(entries) == 0 {
-		b.WriteString("No plugins installed. Start with an embedded demo: `/plugin examples` (then `/plugin demo <id>` — installs + enables + allows the active task in one step), or install a package: `pwnterm plugin install <dir|zip|https-url> --sha256 <hex>` (SHA-256 mandatory; no marketplace, no auto-upgrade).\n")
+		b.WriteString("No extra plugins installed. Core PwnTerm tools work without plugins. Optional: real C2 (c2-caldera/c2-sliver), read-only MCP (mcp-cve-kb), playbooks/reports. Run `/plugin catalog`.\n")
 	} else {
 		fmt.Fprintf(&b, "%d installed plugin(s):\n", len(entries))
 		for _, e := range entries {
@@ -513,7 +556,7 @@ func (a *App) pluginListText(taskRef string) string {
 	if task != nil {
 		fmt.Fprintf(&b, "Active task %s (%s) allowedPlugins: %v\n", task.IssueKey, task.ID, plugin.NormalizeIDList(task.AllowedPlugins))
 	} else {
-		b.WriteString("No task bound: plugin playbooks/tools are not authorized until a task lists them. Try `/plugin examples` → `/plugin demo <id>`, or bind a task with `/task use <task-ref>` and run `/plugin use <id>`.\n")
+		b.WriteString("No task bound: plugin playbooks/tools are not authorized until a task lists them. Run `/plugin catalog` → `/plugin add <id>` or `/plugin setup c2-caldera ...`, or bind a task with `/task use <task-ref>` and run `/plugin use <id>`.\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

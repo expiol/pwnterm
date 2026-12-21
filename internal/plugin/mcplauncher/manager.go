@@ -936,7 +936,11 @@ func (m *Manager) connectStdio(ctx context.Context, policy plugin.LaunchPolicy) 
 			return nil, fmt.Errorf("%w: prepare private adapter directory: %w", ErrAdapterStart, mkerr)
 		}
 	}
-	env, err := buildLaunchEnv(policy, homeDir, tmpDir, m.opt.LookupEnv)
+	pwnHome := ""
+	if m.store != nil {
+		pwnHome = m.store.Layout().Home
+	}
+	env, err := buildLaunchEnvWithHome(policy, homeDir, tmpDir, pwnHome, m.opt.LookupEnv)
 	if err != nil {
 		cleanup()
 		return nil, err

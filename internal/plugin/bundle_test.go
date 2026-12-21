@@ -19,8 +19,8 @@ import (
 func copyEmbeddedDemo(t *testing.T, id string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), id)
-	if err := ExtractDemo(id, dir); err != nil {
-		t.Fatalf("ExtractDemo(%s): %v", id, err)
+	if err := ExtractBundledPlugin(id, dir); err != nil {
+		t.Fatalf("ExtractBundledPlugin(%s): %v", id, err)
 	}
 	return dir
 }

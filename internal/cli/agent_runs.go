@@ -20,6 +20,22 @@ import (
 	"github.com/expiol/pwnterm/internal/utils"
 )
 
+// agentRunProxyScope builds the ProxyRunScope for one sub-agent run. It is
+// always marked Delegated, carries the resolved run task (explicit
+// EngagementTaskID first, else the active task) when there is one, and keeps
+// the run-level inherited proxy profile / remote pin.
+func agentRunProxyScope(req tools.AgentRunRequest, currentTask *platform.Task) tools.ProxyRunScope {
+	scope := tools.ProxyRunScope{
+		InheritedProfile: strings.TrimSpace(req.ProxyProfile),
+		RemotePinned:     strings.TrimSpace(req.Node) != "" || strings.TrimSpace(req.Via) != "",
+		Delegated:        true,
+	}
+	if currentTask != nil {
+		scope.TaskID = currentTask.ID
+	}
+	return scope
+}
+
 // runSubAgent executes the single general-purpose sub-agent for one observable
 // AgentRun. It uses a dedicated prompt and run-scoped session; workspace tools
 // stay bound to the parent PWN-N issue through HostTools.TaskID.
@@ -105,17 +121,11 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	// call may override with another profile only when the task allowlist
 	// permits it; the host resolver enforces that and cannot be widened by the
 	// child. Model API calls are not routed by run-level profiles.
-	runCtx := ctx
-	runScope := tools.ProxyRunScope{
-		InheritedProfile: strings.TrimSpace(req.ProxyProfile),
-		RemotePinned:     strings.TrimSpace(req.Node) != "" || strings.TrimSpace(req.Via) != "",
-	}
-	if currentTask != nil {
-		runScope.TaskID = currentTask.ID
-	}
-	if runScope.InheritedProfile != "" || runScope.TaskID != "" || runScope.RemotePinned {
-		runCtx = tools.WithProxyRunScope(ctx, runScope)
-	}
+	//
+	// The scope is attached for EVERY sub-agent run with Delegated=true, even
+	// when no task/profile is set, so operator-approval-only tools (e.g.
+	// plugin_install) can fail closed on delegated runs by context alone.
+	runCtx := tools.WithProxyRunScope(ctx, agentRunProxyScope(req, currentTask))
 
 	workflow := ""
 	if a.settings != nil {

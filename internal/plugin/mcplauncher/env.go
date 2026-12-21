@@ -52,25 +52,34 @@ func isReservedAdapterEnv(name string) bool {
 	return false
 }
 
-// buildLaunchEnv computes the exact environment for a builtin stdio adapter.
+// buildLaunchEnv computes the exact environment for a builtin stdio adapter
+// from the process environment only (no operator plugin-env store; hermetic
+// helper used by tests and callers that want env-only resolution). Production
+// uses buildLaunchEnvWithHome.
 //
 // It never consults os.Environ() for arbitrary keys: only the fixed minimal
 // PATH/HOME/TMPDIR tuple plus manifest-declared `env:` secret refs are
-// injected. keychain: refs are rejected (v3.3 only supports env:). Missing
-// env values are skipped rather than failing launch (the manifest cannot mark
-// a secret required); only the declared names are ever read from the host
-// environment.
+// injected. keychain: refs are rejected. Missing env values are skipped rather
+// than failing launch; only the declared names are ever read.
 //
 // The returned values must never be logged. launchEnvNames is exposed for
 // tests/diagnostics so operators can audit variable names without values.
 func buildLaunchEnv(policy plugin.LaunchPolicy, homeDir, tmpDir string, lookup func(string) (string, bool)) ([]string, error) {
+	return buildLaunchEnvWithHome(policy, homeDir, tmpDir, "", lookup)
+}
+
+// buildLaunchEnvWithHome is buildLaunchEnv plus the operator plugin-env secret
+// store at pwnHome: for each manifest-declared env: ref, a non-empty process
+// env value wins, else the stored value is injected. Only declared names are
+// ever read. A malformed/insecure store fails the launch closed.
+func buildLaunchEnvWithHome(policy plugin.LaunchPolicy, homeDir, tmpDir, pwnHome string, lookup func(string) (string, bool)) ([]string, error) {
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
 	if policy.Permissions.Secrets != nil {
 		for _, ref := range policy.Permissions.Secrets {
 			if !strings.HasPrefix(ref, "env:") {
-				return nil, fmt.Errorf("%w: unsupported secret ref %q (v3.3 only supports env: references)", ErrLaunchDenied, ref)
+				return nil, fmt.Errorf("%w: unsupported secret ref %q (only env: references are supported)", ErrLaunchDenied, ref)
 			}
 		}
 	}
@@ -88,6 +97,7 @@ func buildLaunchEnv(policy plugin.LaunchPolicy, homeDir, tmpDir string, lookup f
 		names = append(names, strings.TrimPrefix(ref, "env:"))
 	}
 	sort.Strings(names)
+	var fromStore []string
 	for _, name := range names {
 		if isReservedAdapterEnv(name) {
 			return nil, fmt.Errorf("%w: manifest secret ref env:%s collides with a launcher-owned, loader-sensitive or adapter-protocol variable", ErrLaunchDenied, name)
@@ -96,14 +106,21 @@ func buildLaunchEnv(policy plugin.LaunchPolicy, homeDir, tmpDir string, lookup f
 			continue
 		}
 		value, ok := lookup(name)
-		if !ok {
-			// Declared but not present in the operator environment: leave it
-			// unset rather than fabricating a value. No other host variable is
-			// copied into the child.
+		if ok && value != "" {
+			seen[name] = true
+			env = append(env, name+"="+value)
 			continue
 		}
-		seen[name] = true
-		env = append(env, name+"="+value)
+		// Declared but not present in the process env: may come from the
+		// operator plugin-env store (resolved below).
+		fromStore = append(fromStore, name)
+	}
+	if len(fromStore) > 0 && strings.TrimSpace(pwnHome) != "" {
+		extra, err := plugin.ResolveAdapterSecretEnv(pwnHome, policy.PluginID, fromStore, lookup)
+		if err != nil {
+			return nil, fmt.Errorf("%w: operator plugin-env store for %s: %w", ErrLaunchDenied, policy.PluginID, err)
+		}
+		env = append(env, extra...)
 	}
 	sort.Strings(env)
 	return env, nil

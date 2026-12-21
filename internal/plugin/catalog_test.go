@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/expiol/pwnterm/internal/plugin/demoassets"
+	"github.com/expiol/pwnterm/internal/plugin/bundledassets"
 )
 
-// TestEmbeddedDemoAssetsMatchExamples keeps the embedded demo catalog
+// TestEmbeddedPluginAssetsMatchExamples keeps the embedded demo catalog
 // byte-for-byte in sync with examples/plugins/**. Run `cp -R` when an example
 // changes; this test fails on any drift in either direction.
-func TestEmbeddedDemoAssetsMatchExamples(t *testing.T) {
+func TestEmbeddedPluginAssetsMatchExamples(t *testing.T) {
 	examplesRoot := filepath.Join("..", "..", "examples", "plugins")
 	entries, err := os.ReadDir(examplesRoot)
 	if err != nil {
@@ -32,8 +32,8 @@ func TestEmbeddedDemoAssetsMatchExamples(t *testing.T) {
 			continue
 		}
 		exampleIDs[id] = true
-		if _, ok := demoMetaByID[id]; !ok {
-			t.Errorf("example %s has no demoMetaByID entry (requirements/next-prompt hint)", id)
+		if _, ok := catalogMetaByID[id]; !ok {
+			t.Errorf("example %s has no catalogMetaByID entry (requirements/next-prompt hint)", id)
 		}
 		onDisk := map[string][]byte{}
 		werr := filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {
@@ -58,8 +58,8 @@ func TestEmbeddedDemoAssetsMatchExamples(t *testing.T) {
 			t.Fatalf("walk example %s: %v", id, werr)
 		}
 		embedded := map[string][]byte{}
-		root := EmbeddedDemoRoot + "/" + id
-		werr = fs.WalkDir(demoassets.Plugins, root, func(p string, d fs.DirEntry, walkErr error) error {
+		root := EmbeddedPluginRoot + "/" + id
+		werr = fs.WalkDir(bundledassets.Plugins, root, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
@@ -70,7 +70,7 @@ func TestEmbeddedDemoAssetsMatchExamples(t *testing.T) {
 			if rerr != nil {
 				return rerr
 			}
-			data, rerr := fs.ReadFile(demoassets.Plugins, p)
+			data, rerr := fs.ReadFile(bundledassets.Plugins, p)
 			if rerr != nil {
 				return rerr
 			}
@@ -83,7 +83,7 @@ func TestEmbeddedDemoAssetsMatchExamples(t *testing.T) {
 		for rel, want := range onDisk {
 			got, ok := embedded[rel]
 			if !ok {
-				t.Errorf("embedded demo %s is missing %s (copy examples/plugins/%s into internal/plugin/demoassets/plugins/)", id, rel, id)
+				t.Errorf("embedded demo %s is missing %s (copy examples/plugins/%s into internal/plugin/bundledassets/plugins/)", id, rel, id)
 				continue
 			}
 			if !bytes.Equal(got, want) {
@@ -97,7 +97,7 @@ func TestEmbeddedDemoAssetsMatchExamples(t *testing.T) {
 		}
 	}
 	// Embedded dirs that are not in examples (or vice versa) are drift too.
-	embDirs, err := fs.ReadDir(demoassets.Plugins, EmbeddedDemoRoot)
+	embDirs, err := fs.ReadDir(bundledassets.Plugins, EmbeddedPluginRoot)
 	if err != nil {
 		t.Fatalf("read embedded demo root: %v", err)
 	}
@@ -117,17 +117,29 @@ func TestEmbeddedDemoAssetsMatchExamples(t *testing.T) {
 }
 
 func TestEmbeddedDemoCatalog(t *testing.T) {
-	demos, err := ListDemos()
+	all, err := ListCatalog(true)
 	if err != nil {
-		t.Fatalf("ListDemos: %v", err)
+		t.Fatalf("ListCatalog(true): %v", err)
 	}
-	if len(demos) != 6 {
-		t.Fatalf("ListDemos returned %d demos, want 6", len(demos))
+	if len(all) != 6 {
+		t.Fatalf("ListCatalog(true) returned %d entries, want 6", len(all))
 	}
-	byID := map[string]DemoInfo{}
-	for i, d := range demos {
-		if i > 0 && demos[i-1].ID >= d.ID {
-			t.Fatalf("demos not sorted by id: %q then %q", demos[i-1].ID, d.ID)
+	defaults, err := ListCatalog(false)
+	if err != nil {
+		t.Fatalf("ListCatalog(false): %v", err)
+	}
+	if len(defaults) != 5 {
+		t.Fatalf("ListCatalog(false) returned %d entries, want 5 (c2-mock hidden)", len(defaults))
+	}
+	for _, d := range defaults {
+		if d.TestOnly || d.ID == "c2-mock" {
+			t.Fatalf("default catalog advertises test-only %s: %+v", d.ID, d)
+		}
+	}
+	byID := map[string]CatalogEntry{}
+	for i, d := range all {
+		if i > 0 && all[i-1].ID >= d.ID {
+			t.Fatalf("catalog not sorted by id: %q then %q", all[i-1].ID, d.ID)
 		}
 		byID[d.ID] = d
 		if len(d.Requirements) == 0 {
@@ -136,30 +148,57 @@ func TestEmbeddedDemoCatalog(t *testing.T) {
 		if d.NextPrompt == "" {
 			t.Errorf("%s: no next prompt suggestion", d.ID)
 		}
-		if !strings.Contains(d.SuggestedCommand, "plugin demo "+d.ID) || !strings.Contains(d.SuggestedCommand, "--task") {
-			t.Errorf("%s: suggested command = %q", d.ID, d.SuggestedCommand)
+		if d.Action == "" || d.Command == "" || d.TUICommand == "" {
+			t.Errorf("%s: missing action/command: %+v", d.ID, d)
+		}
+		if !strings.Contains(d.Command, "--task") || !strings.Contains(d.TUICommand, "--task") {
+			t.Errorf("%s: commands lack --task placeholder: %q / %q", d.ID, d.Command, d.TUICommand)
+		}
+		if strings.Contains(strings.ToLower(d.Command), "demo") || strings.Contains(strings.ToLower(d.TUICommand), "demo") {
+			t.Errorf("%s: command mentions demo: %q / %q", d.ID, d.Command, d.TUICommand)
 		}
 		if d.Description == "" || d.Name == "" {
 			t.Errorf("%s: missing name/description", d.ID)
 		}
 	}
-	if got := byID["c2-caldera"]; !strings.Contains(strings.Join(got.Requirements, " "), "CALDERA_API_KEY") || !strings.Contains(strings.Join(got.Requirements, " "), "127.0.0.1:8888") {
-		t.Errorf("c2-caldera requirements = %v, want CALDERA_API_KEY and network hint", got.Requirements)
+	if got := byID["c2-caldera"]; got.Action != CatalogActionSetup || !strings.Contains(got.Command, "plugin setup c2-caldera --url") || !strings.Contains(strings.Join(got.Requirements, " "), "Caldera") {
+		t.Errorf("c2-caldera catalog entry = %+v", got)
 	}
-	if got := byID["c2-sliver"]; !strings.Contains(strings.Join(got.Requirements, " "), "SLIVER_CONFIG") || !strings.Contains(strings.Join(got.Requirements, " "), "SLIVER_BRIDGE_URL") {
-		t.Errorf("c2-sliver requirements = %v, want SLIVER_CONFIG/SLIVER_BRIDGE_URL hints", got.Requirements)
+	if got := byID["c2-sliver"]; got.Action != CatalogActionSetup || !strings.Contains(got.Command, "plugin setup c2-sliver --config") || !strings.Contains(got.Command, "--bridge-url") {
+		t.Errorf("c2-sliver catalog entry = %+v", got)
 	}
-	if got := byID["c2-mock"]; !strings.Contains(strings.Join(got.Requirements, " "), "no configuration") {
-		t.Errorf("c2-mock requirements = %v, want no-configuration", got.Requirements)
+	if got := byID["c2-mock"]; !got.TestOnly || got.Action != CatalogActionTestOnly || !strings.Contains(got.Command, "--test-only") || !strings.Contains(strings.Join(got.Requirements, " "), "test-only") {
+		t.Errorf("c2-mock catalog entry = %+v, want hidden test-only", got)
 	}
-	if got := byID["mcp-cve-kb"]; !strings.Contains(got.NextPrompt, "mcp__mcp-cve-kb__lookup-cve") {
-		t.Errorf("mcp-cve-kb next prompt = %q", got.NextPrompt)
+	if got := byID["mcp-cve-kb"]; got.Action != CatalogActionAdd || !strings.Contains(got.Command, "plugin add mcp-cve-kb") || !strings.Contains(got.NextPrompt, "mcp__mcp-cve-kb__lookup-cve") {
+		t.Errorf("mcp-cve-kb catalog entry = %+v", got)
 	}
-	if _, ok := GetDemo("c2-mock"); !ok {
-		t.Fatal("GetDemo(c2-mock) = false")
+	for _, id := range []string{"playbook-authz-review", "report-executive-brief"} {
+		if got := byID[id]; got.Action != CatalogActionAdd || !strings.Contains(got.Command, "plugin add "+id) {
+			t.Errorf("%s catalog entry = %+v", id, got)
+		}
 	}
-	if _, ok := GetDemo("does-not-exist"); ok {
-		t.Fatal("GetDemo(does-not-exist) = true")
+	if _, ok := GetCatalogEntry("c2-mock"); !ok {
+		t.Fatal("GetCatalogEntry(c2-mock) = false")
+	}
+	if _, ok := GetCatalogEntry("does-not-exist"); ok {
+		t.Fatal("GetCatalogEntry(does-not-exist) = true")
+	}
+	if got := CatalogInstallHint("c2-caldera"); !strings.Contains(got, "plugin setup c2-caldera") {
+		t.Errorf("CatalogInstallHint(c2-caldera) = %q", got)
+	}
+	if got := CatalogInstallHint("mcp-cve-kb"); !strings.Contains(got, "plugin add mcp-cve-kb") {
+		t.Errorf("CatalogInstallHint(mcp-cve-kb) = %q", got)
+	}
+	if got := CatalogInstallHint("not-bundled"); !strings.Contains(got, "plugin use") {
+		t.Errorf("CatalogInstallHint(not-bundled) = %q", got)
+	}
+	if got := CatalogInstallHint("c2-mock"); strings.Contains(got, "test-only") || strings.Contains(got, "c2-mock") {
+		t.Errorf("CatalogInstallHint(c2-mock) must not advertise the hidden test-only add: %q", got)
+	}
+	// Without --test-only, c2-mock looks like any unknown bundled id (no hint).
+	if _, err := EnsureAdd(testCtx(), AddOptions{Store: NewStore(t.TempDir()), ID: "c2-mock"}); err == nil || !strings.Contains(err.Error(), "unknown bundled plugin") || strings.Contains(err.Error(), "--test-only") {
+		t.Errorf("EnsureAdd(c2-mock without TestOnly) error = %v, want unknown bundled plugin without hidden-flag hint", err)
 	}
 }
 
@@ -173,7 +212,7 @@ func TestDemoInstallVerifyIdempotentAndTaskValidation(t *testing.T) {
 	ps, task := newPlatformTask(t, home, "demo one-step")
 	ctx := testCtx()
 
-	res, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey})
+	res, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, TestOnly: true})
 	if err != nil {
 		t.Fatalf("EnsureDemo c2-mock: %v", err)
 	}
@@ -186,8 +225,23 @@ func TestDemoInstallVerifyIdempotentAndTaskValidation(t *testing.T) {
 	if res.Entry.SignerKeyID == "" || res.Entry.SignerPublicKey == "" {
 		t.Fatalf("demo lock entry missing signer key: %+v", res.Entry)
 	}
-	if res.Entry.Enabled != true || res.Entry.SourceType != "dir" {
-		t.Fatalf("demo entry enabled=%v sourceType=%q", res.Entry.Enabled, res.Entry.SourceType)
+	if res.Entry.Enabled != true || res.Entry.SourceType != "bundled" || res.Entry.Source != "bundled:c2-mock" {
+		t.Fatalf("entry enabled=%v sourceType=%q source=%q", res.Entry.Enabled, res.Entry.SourceType, res.Entry.Source)
+	}
+	// Bundled add signs with the persistent local operator "default" key
+	// (auto-created on first use), never an ephemeral/official key.
+	if !res.KeyCreated || res.KeyPath == "" || res.KeyID == "" {
+		t.Fatalf("add key info = path:%q id:%q created:%v", res.KeyPath, res.KeyID, res.KeyCreated)
+	}
+	if res.Entry.SignerKeyID != res.KeyID {
+		t.Fatalf("lock signer %q != operator key %q", res.Entry.SignerKeyID, res.KeyID)
+	}
+	kp, kerr := ResolveSigningKeyPath(home, "default")
+	if kerr != nil || kp != res.KeyPath {
+		t.Fatalf("default key path = %q (err=%v), want %q", kp, kerr, res.KeyPath)
+	}
+	if pubRaw, rerr := os.ReadFile(PublicKeyPathForKey(res.KeyPath)); rerr != nil || len(pubRaw) != 32 {
+		t.Fatalf("operator .pub = %d bytes err=%v, want 32", len(pubRaw), rerr)
 	}
 	if !res.Verify.OK || !res.Verify.SignatureOK {
 		t.Fatalf("demo post-install verify = %+v", res.Verify)
@@ -208,7 +262,7 @@ func TestDemoInstallVerifyIdempotentAndTaskValidation(t *testing.T) {
 	first := res.Entry
 
 	// Idempotent: no reinstall/replace; verify + re-enable/verify; no duplicate grant.
-	res2, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey})
+	res2, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, TestOnly: true})
 	if err != nil {
 		t.Fatalf("second EnsureDemo: %v", err)
 	}
@@ -223,7 +277,7 @@ func TestDemoInstallVerifyIdempotentAndTaskValidation(t *testing.T) {
 	if _, err := store.SetEnabled("c2-mock", false); err != nil {
 		t.Fatal(err)
 	}
-	res3, err := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey})
+	res3, err := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, TestOnly: true})
 	if err != nil {
 		t.Fatalf("EnsureDemo after disable: %v", err)
 	}
@@ -237,7 +291,7 @@ func TestDemoInstallVerifyIdempotentAndTaskValidation(t *testing.T) {
 	// No --task: install+enable only, with the exact next command printed.
 	homeNoTask := t.TempDir()
 	storeNoTask := NewStore(homeNoTask)
-	noTask, err := EnsureDemo(ctx, DemoOptions{Store: storeNoTask, ID: "mcp-cve-kb"})
+	noTask, err := EnsureAdd(ctx, AddOptions{Store: storeNoTask, ID: "mcp-cve-kb"})
 	if err != nil {
 		t.Fatalf("EnsureDemo without task: %v", err)
 	}
@@ -258,7 +312,7 @@ func TestDemoInstallVerifyIdempotentAndTaskValidation(t *testing.T) {
 	homeBadTask := t.TempDir()
 	storeBad := NewStore(homeBadTask)
 	psBad, _ := newPlatformTask(t, homeBadTask, "bad task")
-	_, err = EnsureDemo(ctx, DemoOptions{Store: storeBad, Platform: psBad, ID: "mcp-cve-kb", TaskRef: "PWN-999999"})
+	_, err = EnsureAdd(ctx, AddOptions{Store: storeBad, Platform: psBad, ID: "mcp-cve-kb", TaskRef: "PWN-999999"})
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("EnsureDemo with unknown task error = %v, want task-not-found", err)
 	}
@@ -270,8 +324,8 @@ func TestDemoInstallVerifyIdempotentAndTaskValidation(t *testing.T) {
 	}
 
 	// Unknown demo id has a clear hint.
-	if _, err := EnsureDemo(ctx, DemoOptions{Store: store, ID: "nope"}); err == nil || !strings.Contains(err.Error(), "plugin examples") {
-		t.Fatalf("unknown demo error = %v, want examples hint", err)
+	if _, err := EnsureAdd(ctx, AddOptions{Store: store, ID: "nope"}); err == nil || !strings.Contains(err.Error(), "plugin catalog") {
+		t.Fatalf("unknown bundled plugin error = %v, want catalog hint", err)
 	}
 }
 
@@ -279,16 +333,19 @@ func TestDemoInstallVerifyIdempotentAndTaskValidation(t *testing.T) {
 // real one-step flow and verifies signature, lockfile, task authorization and
 // the "what's available" next steps.
 func TestAllEmbeddedDemosInstallForTask(t *testing.T) {
-	demos, err := ListDemos()
+	demos, err := ListCatalog(true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, demo := range demos {
+		if demo.Action == CatalogActionSetup {
+			continue // c2-caldera/c2-sliver are configured via SetupC2* (setup_test.go)
+		}
 		t.Run(demo.ID, func(t *testing.T) {
 			home := t.TempDir()
 			store := NewStore(home)
-			ps, task := newPlatformTask(t, home, "demo "+demo.ID)
-			res, err := EnsureDemo(testCtx(), DemoOptions{Store: store, Platform: ps, ID: demo.ID, TaskRef: task.IssueKey})
+			ps, task := newPlatformTask(t, home, "add "+demo.ID)
+			res, err := EnsureAdd(testCtx(), AddOptions{Store: store, Platform: ps, ID: demo.ID, TaskRef: task.IssueKey, TestOnly: demo.TestOnly})
 			if err != nil {
 				t.Fatalf("EnsureDemo %s: %v", demo.ID, err)
 			}
@@ -379,7 +436,7 @@ func TestDemoTamperedInstalledPackageFails(t *testing.T) {
 			home := t.TempDir()
 			store := NewStore(home)
 			ps, task := newPlatformTask(t, home, "tamper "+tc.name)
-			if _, err := EnsureDemo(testCtx(), DemoOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err != nil {
+			if _, err := EnsureAdd(testCtx(), AddOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey}); err != nil {
 				t.Fatalf("EnsureDemo: %v", err)
 			}
 			tc.tamper(t, home, store)
@@ -387,7 +444,7 @@ func TestDemoTamperedInstalledPackageFails(t *testing.T) {
 				t.Fatal("Verify succeeded on a tampered demo package")
 			}
 			// The demo flow must fail closed (no silent reinstall/replace).
-			_, derr := EnsureDemo(testCtx(), DemoOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey})
+			_, derr := EnsureAdd(testCtx(), AddOptions{Store: store, Platform: ps, ID: "mcp-cve-kb", TaskRef: task.IssueKey})
 			if derr == nil {
 				t.Fatal("EnsureDemo succeeded on a tampered installed package")
 			}
@@ -401,31 +458,31 @@ func TestDemoTamperedInstalledPackageFails(t *testing.T) {
 // TestEmbeddedDemoSHA256MatchesExtracted keeps EmbeddedDemoSHA256 and the real
 // temp-dir extraction digest in agreement for every embedded demo.
 func TestEmbeddedDemoSHA256MatchesExtracted(t *testing.T) {
-	demos, err := ListDemos()
+	demos, err := ListCatalog(true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range demos {
-		want, err := EmbeddedDemoSHA256(d.ID)
+		want, err := EmbeddedPluginSHA256(d.ID)
 		if err != nil {
-			t.Fatalf("EmbeddedDemoSHA256(%s): %v", d.ID, err)
+			t.Fatalf("EmbeddedPluginSHA256(%s): %v", d.ID, err)
 		}
 		if len(want) != 64 {
-			t.Fatalf("EmbeddedDemoSHA256(%s) = %q, want 64 hex", d.ID, want)
+			t.Fatalf("EmbeddedPluginSHA256(%s) = %q, want 64 hex", d.ID, want)
 		}
 		dir := filepath.Join(t.TempDir(), d.ID)
-		if err := ExtractDemo(d.ID, dir); err != nil {
-			t.Fatalf("ExtractDemo(%s): %v", d.ID, err)
+		if err := ExtractBundledPlugin(d.ID, dir); err != nil {
+			t.Fatalf("ExtractBundledPlugin(%s): %v", d.ID, err)
 		}
 		got, err := ComputeDirSHA256(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got != want {
-			t.Fatalf("EmbeddedDemoSHA256(%s) = %s, extracted dir digest = %s", d.ID, want, got)
+			t.Fatalf("EmbeddedPluginSHA256(%s) = %s, extracted dir digest = %s", d.ID, want, got)
 		}
 	}
-	if _, err := EmbeddedDemoSHA256("no-such-demo"); err == nil {
+	if _, err := EmbeddedPluginSHA256("no-such-demo"); err == nil {
 		t.Fatal("EmbeddedDemoSHA256 accepted an unknown id")
 	}
 }
@@ -467,7 +524,7 @@ func TestDemoReuseRefusesDifferentSameIDPackage(t *testing.T) {
 	if _, err := store.SetEnabled("c2-mock", true); err != nil {
 		t.Fatal(err)
 	}
-	embeddedDigest, err := EmbeddedDemoSHA256("c2-mock")
+	embeddedDigest, err := EmbeddedPluginSHA256("c2-mock")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,17 +534,20 @@ func TestDemoReuseRefusesDifferentSameIDPackage(t *testing.T) {
 
 	// Both the real and dry-run demo flows refuse and leave the package alone.
 	for _, dry := range []bool{false, true} {
-		res, derr := EnsureDemo(ctx, DemoOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, DryRun: dry})
+		res, derr := EnsureAdd(ctx, AddOptions{Store: store, Platform: ps, ID: "c2-mock", TaskRef: task.IssueKey, DryRun: dry, TestOnly: true})
 		if derr == nil {
-			t.Fatalf("EnsureDemo(dry=%v) accepted a different same-id package as the embedded demo", dry)
+			t.Fatalf("EnsureAdd(dry=%v) accepted a different same-id package as the embedded demo", dry)
 		}
-		for _, want := range []string{"NOT the embedded demo package", "embedded demo sha256", "plugin remove c2-mock", "plugin demo c2-mock", "plugin use c2-mock"} {
+		for _, want := range []string{"NOT the bundled first-party package", "bundled sha256", "plugin remove c2-mock", "plugin use <dir|zip|.pwnterm-plugin>", "plugin use c2-mock"} {
 			if !strings.Contains(derr.Error(), want) {
-				t.Errorf("EnsureDemo(dry=%v) error missing %q: %v", dry, want, derr)
+				t.Errorf("EnsureAdd(dry=%v) error missing %q: %v", dry, want, derr)
 			}
 		}
+		if strings.Contains(derr.Error(), "--test-only") || strings.Contains(derr.Error(), "plugin add c2-mock") {
+			t.Errorf("provenance error must not advertise the hidden test-only add path: %v", derr)
+		}
 		if res.InstalledNow || res.Reused || res.Entry.ID != "" {
-			t.Errorf("EnsureDemo(dry=%v) claimed reuse/install of a different package: %+v", dry, res)
+			t.Errorf("EnsureAdd(dry=%v) claimed reuse/install of a different package: %+v", dry, res)
 		}
 	}
 	after, _ := store.Get("c2-mock")

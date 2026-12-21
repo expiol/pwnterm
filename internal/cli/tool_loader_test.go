@@ -30,8 +30,8 @@ func TestVisibleSessionToolsUsesProgressiveLoading(t *testing.T) {
 	}
 
 	unboundVisible := visibleNames()
-	if len(unboundVisible) != 14 {
-		t.Fatalf("unbound resident tools = %d (%v), want 14 (13 core + ToolSearch)", len(unboundVisible), unboundVisible)
+	if len(unboundVisible) != 15 {
+		t.Fatalf("unbound resident tools = %d (%v), want 15 (14 core incl. plugin_search + ToolSearch; plugin_install is deferred)", len(unboundVisible), unboundVisible)
 	}
 	if !has(unboundVisible, tools.ToolSearchName) || !has(unboundVisible, "Bash") || !has(unboundVisible, "Read") {
 		t.Fatalf("unbound resident set missing core tools: %v", unboundVisible)
@@ -48,12 +48,12 @@ func TestVisibleSessionToolsUsesProgressiveLoading(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("ConfigureEngagement: %v", err)
 	}
-	if got := len(app.activeSessionTools()); got != 59 {
-		t.Fatalf("available bound tools = %d, want 59 (includes run_oracle and search_worker_traces)", got)
+	if got := len(app.activeSessionTools()); got != 61 {
+		t.Fatalf("available bound tools = %d, want 61 (includes run_oracle, search_worker_traces and plugin_search/plugin_install)", got)
 	}
 	boundVisible := visibleNames()
-	if len(boundVisible) != 14 {
-		t.Fatalf("bound resident tools = %d (%v), want 14; specialized tools should be deferred", len(boundVisible), boundVisible)
+	if len(boundVisible) != 15 {
+		t.Fatalf("bound resident tools = %d (%v), want 15; specialized tools should be deferred", len(boundVisible), boundVisible)
 	}
 	if has(boundVisible, "http_request") || has(boundVisible, "traffic_replay_matrix") || has(boundVisible, "session_open") {
 		t.Fatalf("specialized tools leaked into resident set: %v", boundVisible)

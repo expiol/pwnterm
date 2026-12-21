@@ -15,10 +15,11 @@
 <a href="./README.md">English</a> •
 <a href="https://pwnterm.sh/zh/">官网</a> •
 <a href="https://pwnterm.sh/zh/docs/">技术文档</a> •
-<a href="https://pwnterm.sh/zh/docs/#quickstart">快速开始</a> •
-<a href="https://pwnterm.sh/zh/docs/#verification">真值验证与证据胶囊</a> •
-<a href="https://pwnterm.sh/zh/docs/#browser-fleet">受控浏览器与多机集群</a> •
-<a href="https://pwnterm.sh/zh/docs/#plugins">插件与系统沙箱</a>
+<a href="https://pwnterm.sh/zh/docs/install-and-first-task/">快速开始</a> •
+<a href="https://pwnterm.sh/zh/docs/verification-and-proof/">真值与证据胶囊</a> •
+<a href="https://pwnterm.sh/zh/docs/browser-workbench/">受控浏览器</a> •
+<a href="https://pwnterm.sh/zh/docs/remote-and-fleet/">多机集群</a> •
+<a href="https://pwnterm.sh/zh/docs/plugins-overview/">插件与系统沙箱</a>
 </p>
 
 <p align="center">
@@ -64,7 +65,7 @@ pwnterm
 
 也可通过 Homebrew（`brew tap expiol/tap && brew install pwnterm`）、npm（`npm install -g pwnterm`）或 Go（`go install github.com/expiol/pwnterm/cmd/pwnterm@latest`）安装。
 
-完整配置说明请查阅 [快速开始文档](https://pwnterm.sh/zh/docs/#quickstart) 与 [出口边界与代理架构](https://pwnterm.sh/zh/docs/#egress)。
+完整配置说明请查阅 [安装与第一场评估任务](https://pwnterm.sh/zh/docs/install-and-first-task/) 与 [授权规则 RoE、目标门禁与命名代理](https://pwnterm.sh/zh/docs/egress-and-proxies/)。
 
 ## 使用方式
 
@@ -84,36 +85,48 @@ PwnTerm 围绕四阶段闭环运行，把模型推理约束在确定性状态与
 3. **真值核验（Verify with Oracles）** — 模型上报默认仅记为“候选（Candidate）”，必须经内置实时验证器（自动发负对照请求剔除 SPA 软 200 假阳性）或操作员确认后才晋升为正式漏洞。
 4. **交付与复测（Deliver & Replay）** — 自动脱敏导出请求证据、接口×角色覆盖率矩阵，以及可在修复后一键回归验证的 `pwnterm proof replay` 胶囊。
 
-## 插件快速体验（`v3.5`）
+## 插件快速开始（`v3.5.1+`）
+
+PwnTerm 核心功能不需要插件；插件是可选的真实集成：C2（Caldera/Sliver）、只读 MCP、Playbook 与报告模板。
 
 ```bash
-# 1. 查看二进制内置的 6 个离线示例插件
-pwnterm plugin examples
+# 1. 查看有哪些真实集成、各自需要什么
+pwnterm plugin catalog
 
-# 2. 一键体验：校验 -> 安装 -> 启用 -> 授权给指定任务
-pwnterm plugin demo c2-mock --task PWN-1
+# 2. 真实 C2：配置 + 签名/安装/启用/授权 一步完成
+pwnterm plugin setup c2-caldera --url https://caldera.example:8443 --task PWN-1
+# 或：pwnterm plugin setup c2-sliver --config ~/sliver.cfg --bridge-url https://bridge.example --task PWN-1
 
-# 3. 查看插件权限摘要或逐项诊断就绪状态
-pwnterm plugin inspect c2-mock --task PWN-1
-pwnterm plugin doctor c2-mock --task PWN-1
+# 3. 随二进制的第一方插件（离线）：只读 CVE MCP / Playbook / 报告模板
+pwnterm plugin add mcp-cve-kb --task PWN-1
 
-# 4. 签名打包并启用自定义插件（内置 Ed25519，无需安装 OpenSSL）
+# 4. 自己的插件：签名、打成单文件、再校验+安装+启用+授权
 pwnterm plugin keygen --name team
 pwnterm plugin pack ./my-plugin --key team
 pwnterm plugin use ./my-plugin.pwnterm-plugin --task PWN-1
+
+# 5. 检查就绪状态并给出下一句命令
+pwnterm plugin doctor c2-caldera --task PWN-1
 ```
 
-在交互终端内也可直接使用 `/plugin examples`、`/plugin demo <id>`、`/plugin use <id>`、`/plugin doctor <id>`。签名机制、任务级白名单、MCP/C2 协议与系统内核沙箱细节详见 [插件与系统沙箱文档](https://pwnterm.sh/zh/docs/#plugins)。
+`plugin setup` 会询问 Caldera URL 和 API Key；Key 只保存在 `~/.pwnterm/plugin-env/<id>.env`（0600），只注入 Manifest 声明的 env refs——不会写进 manifest、lockfile、audit 或日志（`--no-store` 则不落盘；`/plugin secret set|clear|list` 管理）。
+
+TUI 内：`/plugin` 查看状态与真实接入入口，`/plugin catalog`、`/plugin setup c2-caldera ...`、`/plugin add mcp-cve-kb ...`、`/plugin secret set <id> <VAR>`、`/plugin doctor <id>`。当你的需求核心工具覆盖不了时，agent 可以搜索插件目录（`plugin_search`）并**发起**安装（`plugin_install`）；每次安装都会弹出审批卡（id/版本/签名/权限/网络/task），你确认后才会执行。API Key/Token 只由操作员输入，模型不接触。没有 marketplace、没有自动升级；可执行插件强制签名，第三方二进制只在 OS 沙箱（macOS Seatbelt / Linux bubblewrap）运行，C2 execute/stop 仍需逐次审批。
+
+签名机制、任务级白名单、MCP/C2 协议细节详见 [插件平台总览](https://pwnterm.sh/zh/docs/plugins-overview/)、[开发与打包插件](https://pwnterm.sh/zh/docs/plugins-authoring/) 与 [OS 内核级沙箱](https://pwnterm.sh/zh/docs/os-sandbox/)。
 
 ## 文档与资源
 
 | 场景需求 | 直达链接 |
 | --- | --- |
-| 查阅完整架构与技术细节 | [PwnTerm 技术文档中心 (`pwnterm.sh/zh/docs`)](https://pwnterm.sh/zh/docs/) |
-| 配置授权范围、目标门禁与多代理路由 | [范围控制与命名代理配置](https://pwnterm.sh/zh/docs/#egress) |
-| 了解候选线索与验证器真值晋升机制 | [真值体系、在线验证器与证据胶囊](https://pwnterm.sh/zh/docs/#verification) |
-| 远程操控浏览器或跨跳板机群协同 | [受控浏览器与免密钥多机集群](https://pwnterm.sh/zh/docs/#browser-fleet) |
-| 开发签名插件、MCP 适配器或沙箱二进制 | [插件平台与 OS 内核沙箱](https://pwnterm.sh/zh/docs/#plugins) |
+| 查阅全部 18 篇架构与操作员手册 | [PwnTerm 技术文档中心 (`pwnterm.sh/zh/docs`)](https://pwnterm.sh/zh/docs/) |
+| 了解 SQLite 攻防世界图、扫描蒸馏与抗损压缩 | [系统总体架构与攻防世界图](https://pwnterm.sh/zh/docs/architecture/) |
+| 配置 RoE、目标门禁与任务级命名代理路由 | [RoE、目标门禁与命名代理配置](https://pwnterm.sh/zh/docs/egress-and-proxies/) |
+| 了解候选线索与在线验证器真值晋升机制 | [服务端真值、在线验证器与证据胶囊](https://pwnterm.sh/zh/docs/verification-and-proof/) |
+| 查看 11 套漏洞挖掘 Playbook 与接口覆盖率账本 | [11 套战术 Playbook 与覆盖率矩阵](https://pwnterm.sh/zh/docs/playbooks-and-coverage/) |
+| 远程操控受控浏览器或跨跳板机免密钥协同 | [受控浏览器工作台](https://pwnterm.sh/zh/docs/browser-workbench/) · [/remote 与分布式集群](https://pwnterm.sh/zh/docs/remote-and-fleet/) |
+| 开发签名插件、只读 MCP、C2 桥接或沙箱二进制 | [自定义插件开发规范](https://pwnterm.sh/zh/docs/plugins-authoring/) · [Seatbelt 与 bubblewrap 沙箱](https://pwnterm.sh/zh/docs/os-sandbox/) |
+| 查阅目录字典、配置项、24 个子命令与 65 个内置工具 | [附录 A：路径与配置规范](https://pwnterm.sh/zh/docs/reference-paths-and-config/) · [附录 B：命令与 65 个工具速查](https://pwnterm.sh/zh/docs/reference-commands-and-tools/) |
 | 查看版本演进与安全披露策略 | [更新日志 (CHANGELOG)](./CHANGELOG.md) · [安全策略 (SECURITY)](./SECURITY.md) |
 
 ## 常见问题

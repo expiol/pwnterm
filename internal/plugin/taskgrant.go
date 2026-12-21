@@ -11,7 +11,7 @@ import (
 
 // LookupTaskForPluginGrant resolves an operator-supplied task reference
 // (canonical task id or PWN-N issue key) to a task. It is the pre-mutation
-// validation used by `plugin use`, `plugin demo`, `plugin inspect`,
+// validation used by `plugin use`, `plugin add`, `plugin setup`, `plugin inspect`,
 // `plugin doctor` and the /plugin slash commands so a typo in --task never
 // installs/enables/grants anything.
 func LookupTaskForPluginGrant(ctx context.Context, ps *platform.Store, ref string) (platform.Task, error) {

@@ -12,11 +12,26 @@ import (
 )
 
 const (
-	pluginDemoUsage    = "/plugin demo <id> [--task <task-ref>] [--dry-run]"
+	pluginCatalogUsage = "/plugin catalog"
+	pluginAddUsage     = "/plugin add <bundled-id> [--task <task-ref>] [--dry-run] [--key <name|path>]"
+	pluginSetupUsage   = "/plugin setup <c2-caldera --url <url> | c2-sliver --config <path> --bridge-url <url>> [--task <task-ref>] [--dry-run] [--key <name|path>] [--no-store] [--api-key-env <VAR>] [--bridge-token-env <VAR>]"
+	pluginSecretUsage  = "/plugin secret set <id> <VAR> | clear <id> [VAR] | list <id>"
 	pluginUseUsage     = "/plugin use <id|.pwnterm-plugin> [--task <task-ref>] [--dry-run] [--pubkey <file>] [--sha256 <hex>]"
 	pluginInspectUsage = "/plugin inspect <id> [--task <task-ref>]"
 	pluginDoctorUsage  = "/plugin doctor <id> [--task <task-ref>]"
 )
+
+// nextFlagValue returns the argument after args[i] (a value flag), if any.
+// It uses range instead of indexing so the bounds are checked structurally.
+func nextFlagValue(args []string, i int) (string, bool) {
+	if i < 0 || i >= len(args) {
+		return "", false
+	}
+	for _, v := range args[i+1:] {
+		return v, true
+	}
+	return "", false
+}
 
 // tuiPluginArgs parses the arguments after a /plugin subcommand. Value flags
 // accept `--flag value` and `--flag=value`; bool flags accept `--flag` or
@@ -69,11 +84,12 @@ func tuiPluginArgs(args []string, valueFlags, boolFlags []string) (pos []string,
 					values[name] = inline
 					continue
 				}
-				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				next, ok := nextFlagValue(args, i)
+				if !ok || strings.HasPrefix(next, "--") {
 					return nil, nil, nil, fmt.Errorf("flag %s requires a value", name)
 				}
 				i++
-				values[name] = args[i]
+				values[name] = next
 			default:
 				return nil, nil, nil, fmt.Errorf("unknown flag %s", arg)
 			}
@@ -124,10 +140,10 @@ func (a *App) tuiBundleTrustOptions(pubKeyPath, sha string) (plugin.BundleTrustO
 	return opts, nil
 }
 
-// pluginExamplesText lists the embedded demo catalog with installed/enabled
-// state and authorization for the active task (when one is bound).
-func (a *App) pluginExamplesText() string {
-	demos, err := plugin.ListDemos()
+// pluginCatalogText lists the bundled first-party plugin catalog with
+// installed/enabled state and authorization for the active task (when bound).
+func (a *App) pluginCatalogText(includeTest bool) string {
+	catalog, err := plugin.ListCatalog(includeTest)
 	if err != nil {
 		return "✗ " + err.Error()
 	}
@@ -144,60 +160,74 @@ func (a *App) pluginExamplesText() string {
 		task = nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Embedded demos (%d) — shipped in this pwnterm binary; offline, no repo files needed:\n", len(demos))
-	for _, d := range demos {
+	fmt.Fprintf(&b, "Bundled first-party plugins (%d) — shipped in this pwnterm binary; no repo files or network needed.\n", len(catalog))
+	b.WriteString("Core PwnTerm tools work without plugins. Plugins add optional real C2 adapters, read-only MCP tools, playbooks and report templates.\n")
+	for _, c := range catalog {
 		state := "not installed"
-		if e, ok := byID[d.ID]; ok {
+		if e, ok := byID[c.ID]; ok {
 			if e.Enabled {
 				state = "installed, enabled"
 			} else {
 				state = "installed, disabled"
 			}
 			if task != nil {
-				if a.pluginStore.PluginAuthorizedForTask(d.ID, *task) == nil {
+				if a.pluginStore.PluginAuthorizedForTask(c.ID, *task) == nil {
 					state += ", AUTHORIZED for active task"
 				} else {
 					state += ", not authorized for active task"
 				}
 			}
 		}
-		fmt.Fprintf(&b, "\n- %s [%s] %s\n", d.ID, d.Kind, d.Name)
-		fmt.Fprintf(&b, "  description: %s\n", d.Description)
-		fmt.Fprintf(&b, "  requirements: %s\n", strings.Join(d.Requirements, "; "))
+		if c.TestOnly {
+			state += " (test-only internal adapter)"
+		}
+		fmt.Fprintf(&b, "\n- %s [%s] %s\n", c.ID, c.Kind, c.Name)
+		fmt.Fprintf(&b, "  description: %s\n", c.Description)
+		fmt.Fprintf(&b, "  requirements: %s\n", strings.Join(c.Requirements, "; "))
 		fmt.Fprintf(&b, "  state: %s\n", state)
-		if task != nil {
-			fmt.Fprintf(&b, "  try: /plugin demo %s   (one step: install + enable + allow active task %s)\n", d.ID, tuiTaskRef(task))
-		} else {
-			fmt.Fprintf(&b, "  try: /plugin demo %s   (no active task: installs+enables; bind one with /task use <task-ref> then /plugin use %s)\n", d.ID, d.ID)
+		cmd := c.TUICommand
+		if cmd == "" {
+			cmd = c.Command
+		}
+		fmt.Fprintf(&b, "  command: %s\n", cmd)
+		if c.NextPrompt != "" {
+			fmt.Fprintf(&b, "  next: %s\n", c.NextPrompt)
 		}
 	}
-	b.WriteString("\nNext: /plugin demo <id>  — install + enable + allow the active task in one step (offline, embedded catalog)\n")
+	b.WriteString("\nYour own plugin:\n")
+	b.WriteString("  /plugin use <bundle.pwnterm-plugin|dir|zip> --task <task-ref>\n")
+	b.WriteString("  pwnterm plugin keygen / sign / pack   (local operator key, detached signature, single-file bundle)\n")
+	if includeTest {
+		b.WriteString("\nTest-only internal adapters are listed above; they are not user plugins.\n")
+	}
+	b.WriteString("\nNext: /plugin setup c2-caldera --url <https-url> --task <task-ref>  or  /plugin add mcp-cve-kb --task <task-ref>\n")
 	if task == nil {
-		b.WriteString("No active task bound: /plugin demo installs+enables and prints the /task use + /plugin use next steps.\n")
+		b.WriteString("No active task bound: /plugin add and /plugin setup install+enable only; bind one with /task use <task-ref> then /plugin use <id> (or pass --task <task-ref>).\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// pluginDemoSlash implements `/plugin demo <id> [--task <ref>] [--dry-run]`:
-// one-step install (embedded catalog) + enable + allow the task. The task is
-// the explicit --task when given, else the active task. With no task it
-// installs+enables and tells the operator to bind a task and run /plugin use.
-func (a *App) pluginDemoSlash(args []string) string {
-	pos, values, flags, perr := tuiPluginArgs(args, []string{"--task"}, []string{"--dry-run"})
+// pluginAddSlash implements `/plugin add <bundled-id> [--task <ref>] [--dry-run]
+// [--key <name|path>] [--test-only]`: install the bundled first-party package
+// (if needed) signed with the local operator key, enable and allow the task.
+// c2-caldera/c2-sliver are refused with a `/plugin setup ...` hint; c2-mock is
+// test-only (hidden from the catalog) and requires --test-only.
+func (a *App) pluginAddSlash(args []string) string {
+	pos, values, flags, perr := tuiPluginArgs(args, []string{"--task", "--key"}, []string{"--dry-run", "--test-only"})
 	if perr != nil {
-		return tuiUsageError(pluginDemoUsage, perr)
+		return tuiUsageError(pluginAddUsage, perr)
 	}
 	if len(pos) != 1 {
 		if len(pos) == 0 {
-			return tuiUsageError(pluginDemoUsage, fmt.Errorf("missing demo id"))
+			return tuiUsageError(pluginAddUsage, fmt.Errorf("missing bundled plugin id"))
 		}
-		return tuiUsageError(pluginDemoUsage, fmt.Errorf("unexpected argument(s): %s", strings.Join(pos[1:], " ")))
+		return tuiUsageError(pluginAddUsage, fmt.Errorf("unexpected argument(s): %s", strings.Join(pos[1:], " ")))
 	}
 	id := pos[0]
 	dry := flags["--dry-run"]
 	explicitTask := strings.TrimSpace(values["--task"])
 	if v, ok := values["--task"]; ok && strings.TrimSpace(v) == "" {
-		return tuiUsageError(pluginDemoUsage, fmt.Errorf("flag --task requires a task reference"))
+		return tuiUsageError(pluginAddUsage, fmt.Errorf("flag --task requires a task reference"))
 	}
 	taskRef := explicitTask
 	if taskRef == "" {
@@ -210,29 +240,67 @@ func (a *App) pluginDemoSlash(args []string) string {
 		}
 	}
 
-	res, err := plugin.EnsureDemo(context.Background(), plugin.DemoOptions{
+	res, err := plugin.EnsureAdd(context.Background(), plugin.AddOptions{
 		Store:    a.pluginStore,
 		Platform: a.pluginPlatformStore(),
 		ID:       id,
 		TaskRef:  taskRef,
 		DryRun:   dry,
+		KeyRef:   strings.TrimSpace(values["--key"]),
+		TestOnly: flags["--test-only"],
 	})
 	if err != nil {
 		return "✗ " + err.Error()
 	}
 	if dry {
-		return tuiDemoDryRunText(res)
+		return tuiAddDryRunText(res)
 	}
-	a.resetPluginMCPCircuit(res.Demo.ID)
+	a.resetPluginMCPCircuit(res.Catalog.ID)
 	a.reconcilePluginMCP()
+	return tuiAddResultText(res)
+}
 
+func tuiAddDryRunText(res plugin.AddResult) string {
+	var b strings.Builder
+	b.WriteString("Dry run — no changes made.\n")
+	for _, p := range res.Plan {
+		fmt.Fprintf(&b, "  - %s\n", p)
+	}
+	if len(res.Surfaces) > 0 {
+		b.WriteString("What would be available:\n")
+		for _, s := range res.Surfaces {
+			fmt.Fprintf(&b, "  - %s\n", s)
+		}
+	}
+	if res.NextPrompt != "" {
+		fmt.Fprintf(&b, "Next: %s\n", res.NextPrompt)
+	}
+	if res.NextCommand != "" {
+		fmt.Fprintf(&b, "Next: %s\n", res.NextCommand)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func tuiAddResultText(res plugin.AddResult) string {
 	var b strings.Builder
 	if res.InstalledNow {
-		fmt.Fprintf(&b, "✓ demo %s v%s installed from the embedded catalog (offline; ephemeral local demo key, official=false)\n", res.Demo.ID, res.Demo.Version)
+		fmt.Fprintf(&b, "✓ Added bundled plugin %s v%s (%s) — signed with your local operator key (official=false)\n", res.Catalog.ID, res.Catalog.Version, res.Entry.Kind)
 	} else {
-		fmt.Fprintf(&b, "✓ demo %s v%s already installed — no reinstall (verified and reused)\n", res.Demo.ID, res.Demo.Version)
+		fmt.Fprintf(&b, "✓ Bundled plugin %s v%s already installed — no reinstall (verified and reused)\n", res.Catalog.ID, res.Catalog.Version)
 	}
-	fmt.Fprintf(&b, "  signature: verified (ed25519, key=%s, official=false; local demo key recorded in the lockfile)\n", res.Entry.SignerKeyID)
+	if res.Catalog.TestOnly {
+		b.WriteString("  note: test-only internal reference adapter (hidden from the default catalog; not a user plugin)\n")
+	}
+	if res.KeyPath != "" {
+		created := ""
+		if res.KeyCreated {
+			created = " — created now"
+		}
+		fmt.Fprintf(&b, "  operator key: %s (ed25519 fingerprint %s, official=false%s)\n", res.KeyPath, res.KeyID, created)
+	} else if res.KeyID != "" {
+		fmt.Fprintf(&b, "  operator key: fingerprint %s (existing lockfile signer, official=false)\n", res.KeyID)
+	}
+	fmt.Fprintf(&b, "  signature: verified (ed25519, key=%s, official=false, local operator key)\n", res.Entry.SignerKeyID)
 	fmt.Fprintf(&b, "  verify: ok (files=%d archiveOk=%v signatureOk=%v)\n", res.Verify.CheckedFiles, res.Verify.ArchiveOK, res.Verify.SignatureOK)
 	if res.EnabledNow {
 		b.WriteString("  state: enabled now\n")
@@ -265,31 +333,278 @@ func (a *App) pluginDemoSlash(args []string) string {
 		fmt.Fprintf(&b, "Next: %s\n", res.NextPrompt)
 	}
 	if res.TaskRef == "" {
-		fmt.Fprintf(&b, "Next: bind a task with `/task use <task-ref>` (or `/task create ...`), then `/plugin use %s` — or re-run `/plugin demo %s --task <task-ref>`.\n", res.Demo.ID, res.Demo.ID)
+		fmt.Fprintf(&b, "Next: bind a task with `/task use <task-ref>` (or `/task create ...`), then `/plugin use %s` — or re-run `/plugin add %s --task <task-ref>`.\n", res.Catalog.ID, res.Catalog.ID)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// tuiDemoDryRunText renders a dry-run demo plan (no mutations were performed).
-func tuiDemoDryRunText(res plugin.DemoResult) string {
-	var b strings.Builder
-	b.WriteString("Dry run — no changes made.\n")
-	for _, p := range res.Plan {
-		fmt.Fprintf(&b, "  - %s\n", p)
+// pluginSetupSlash implements `/plugin setup c2-caldera|c2-sliver ...` with the
+// same configuration core as the CLI. Missing secrets are requested via the
+// TUI hidden prompt (promptHook/promptSecret) when interactive; --api-key-env /
+// --bridge-token-env read existing process env variables instead.
+func (a *App) pluginSetupSlash(args []string) string {
+	if len(args) == 0 {
+		return "usage: " + pluginSetupUsage
 	}
-	if len(res.Surfaces) > 0 {
-		b.WriteString("What would be available:\n")
-		for _, s := range res.Surfaces {
-			fmt.Fprintf(&b, "  - %s\n", s)
+	target := strings.ToLower(strings.TrimSpace(args[0]))
+	usage := pluginSetupUsage
+	if target == plugin.C2SliverID {
+		usage = "/plugin setup c2-sliver --config <sliver-operator.cfg> --bridge-url <https-url> [--task <task-ref>] [--dry-run] [--key <name|path>] [--no-store] [--bridge-token-env <VAR>]"
+	} else if target == plugin.C2CalderaID {
+		usage = "/plugin setup c2-caldera --url <https-url> [--task <task-ref>] [--dry-run] [--key <name|path>] [--no-store] [--api-key-env <VAR>]"
+	}
+	pos, values, flags, perr := tuiPluginArgs(args[1:],
+		[]string{"--url", "--config", "--bridge-url", "--task", "--key", "--api-key-env", "--bridge-token-env"},
+		[]string{"--dry-run", "--no-store"})
+	if perr != nil {
+		return tuiUsageError(usage, perr)
+	}
+	if len(pos) != 0 {
+		return tuiUsageError(usage, fmt.Errorf("unexpected argument(s): %s", strings.Join(pos, " ")))
+	}
+	dry := flags["--dry-run"]
+	noStore := flags["--no-store"]
+	keyRef := strings.TrimSpace(values["--key"])
+	explicitTask := strings.TrimSpace(values["--task"])
+	if v, ok := values["--task"]; ok && strings.TrimSpace(v) == "" {
+		return tuiUsageError(usage, fmt.Errorf("flag --task requires a task reference"))
+	}
+	taskRef := explicitTask
+	if taskRef == "" {
+		task, terr := a.currentTaskForPluginGate()
+		if terr != nil {
+			return "✗ " + terr.Error()
+		}
+		if task != nil {
+			taskRef = tuiTaskRef(task)
 		}
 	}
-	if res.NextPrompt != "" {
-		fmt.Fprintf(&b, "Next: %s\n", res.NextPrompt)
+	switch target {
+	case plugin.C2CalderaID:
+		if strings.TrimSpace(values["--config"]) != "" || strings.TrimSpace(values["--bridge-url"]) != "" || values["--bridge-token-env"] != "" {
+			return "✗ --config/--bridge-url/--bridge-token-env are for `c2-sliver` only\nusage: " + usage
+		}
+		urlStr := strings.TrimSpace(values["--url"])
+		if urlStr == "" {
+			return "✗ /plugin setup c2-caldera requires --url <Caldera URL>\nusage: " + usage
+		}
+		if _, verr := plugin.ValidateSetupURL(urlStr); verr != nil {
+			return "✗ invalid Caldera URL: " + verr.Error()
+		}
+		apiKey, keyErr := a.tuiResolveSetupSecret(values, "--api-key-env", "CALDERA_API_KEY", plugin.C2CalderaID, dry, noStore, "Caldera API key (input hidden; Enter to skip): ")
+		if keyErr != "" {
+			return "✗ " + keyErr
+		}
+		res, err := plugin.SetupC2Caldera(context.Background(), plugin.SetupC2Options{
+			Store: a.pluginStore, Platform: a.pluginPlatformStore(),
+			URL: urlStr, TaskRef: taskRef, DryRun: dry, KeyRef: keyRef,
+			APIKey: apiKey, NoStore: noStore,
+		})
+		if err != nil {
+			return "✗ " + err.Error()
+		}
+		return a.tuiSetupResultText(res)
+	case plugin.C2SliverID:
+		if strings.TrimSpace(values["--url"]) != "" || values["--api-key-env"] != "" {
+			return "✗ --url/--api-key-env are for `c2-caldera` only\nusage: " + usage
+		}
+		cfg := strings.TrimSpace(values["--config"])
+		bridge := strings.TrimSpace(values["--bridge-url"])
+		if cfg == "" {
+			return "✗ /plugin setup c2-sliver requires --config <path to the Sliver operator .cfg JSON>\nusage: " + usage
+		}
+		if bridge == "" {
+			return "✗ /plugin setup c2-sliver requires --bridge-url <https URL of the operator HTTP/JSON bridge>\nusage: " + usage
+		}
+		absCfg, aerr := plugin.ResolveSliverConfigPath(cfg)
+		if aerr != nil {
+			return "✗ " + aerr.Error()
+		}
+		cfg = absCfg
+		if err := plugin.ValidateSliverConfigFile(cfg); err != nil {
+			return "✗ " + err.Error()
+		}
+		if _, verr := plugin.ValidateSetupURL(bridge); verr != nil {
+			return "✗ invalid Sliver bridge URL: " + verr.Error()
+		}
+		token, tokErr := a.tuiResolveSetupSecret(values, "--bridge-token-env", "SLIVER_BRIDGE_TOKEN", plugin.C2SliverID, dry, noStore, "Sliver bridge bearer token (optional; input hidden; Enter to skip): ")
+		if tokErr != "" {
+			return "✗ " + tokErr
+		}
+		res, err := plugin.SetupC2Sliver(context.Background(), plugin.SetupC2Options{
+			Store: a.pluginStore, Platform: a.pluginPlatformStore(),
+			ConfigPath: cfg, BridgeURL: bridge, TaskRef: taskRef, DryRun: dry, KeyRef: keyRef,
+			BridgeToken: token, NoStore: noStore,
+		})
+		if err != nil {
+			return "✗ " + err.Error()
+		}
+		return a.tuiSetupResultText(res)
+	default:
+		return fmt.Sprintf("✗ unknown setup target %q — supported: c2-caldera, c2-sliver\nusage: %s", target, pluginSetupUsage)
 	}
-	if res.NextCommand != "" {
-		fmt.Fprintf(&b, "Next: %s\n", res.NextCommand)
+}
+
+// tuiResolveSetupSecret resolves the value to store for a setup secret var
+// from --<flag> (an env var name), the process env, an existing stored value,
+// or a hidden TUI prompt. It returns "" when no value is available (setup then
+// warns and prints export hints). Errors never contain values.
+func (a *App) tuiResolveSetupSecret(values map[string]string, flagName, envName, pluginID string, dry, noStore bool, promptLabel string) (string, string) {
+	rawName, envFlagSet := values[flagName]
+	home := a.pluginStore.Layout().Home
+	if envFlagSet {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			return "", flagName + " requires an environment variable name"
+		}
+		if noStore {
+			return "", "choose either --no-store (print export hints) or " + flagName + " (store the secret), not both"
+		}
+		v := strings.TrimSpace(os.Getenv(name))
+		if v == "" {
+			return "", fmt.Sprintf("environment variable %s is not set (or empty); export it or omit %s to be prompted", name, flagName)
+		}
+		return v, ""
 	}
-	return strings.TrimRight(b.String(), "\n")
+	if noStore {
+		return "", ""
+	}
+	if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+		return v, ""
+	}
+	if _, src, err := plugin.ResolvePluginSecret(home, pluginID, envName, os.LookupEnv); err == nil && src == plugin.SecretSourceStored {
+		return "", ""
+	}
+	if dry || !a.interactivePromptAvailable() {
+		return "", ""
+	}
+	return strings.TrimSpace(a.promptSecret(promptLabel)), ""
+}
+
+// tuiSetupResultText formats a setup result and refreshes adapter visibility.
+func (a *App) tuiSetupResultText(res plugin.SetupResult) string {
+	out := plugin.FormatSetupResult(res)
+	if res.DryRun {
+		return out
+	}
+	a.resetPluginMCPCircuit(res.ID)
+	a.reconcilePluginMCP()
+	if res.TaskRef == "" {
+		extra := ""
+		if res.Exports != nil {
+			extra = ""
+		}
+		_ = extra
+		out += fmt.Sprintf("\nNext: bind a task with `/task use <task-ref>` (or `/task create ...`), then `/plugin use %s --task <task-ref>`, or re-run `/plugin setup %s ... --task <task-ref>`.", res.ID, res.ID)
+	}
+	return out
+}
+
+// pluginSecretSlash implements `/plugin secret set <id> <VAR>`,
+// `/plugin secret clear <id> [VAR]` and `/plugin secret list <id>`. Values are
+// read through the TUI hidden prompt and are never echoed; list shows only
+// set/missing states.
+func (a *App) pluginSecretSlash(args []string) string {
+	if len(args) == 0 {
+		return "usage: " + pluginSecretUsage
+	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	rest := args[1:]
+	home := a.pluginStore.Layout().Home
+	switch sub {
+	case "set":
+		if len(rest) != 2 {
+			return "usage: " + pluginSecretUsage
+		}
+		id := plugin.NormalizePluginID(rest[0])
+		name := strings.TrimSpace(rest[1])
+		manifest, err := a.pluginStore.InstalledManifest(id)
+		if err != nil {
+			if strings.Contains(err.Error(), "permissions.secrets") {
+				return "✗ " + err.Error()
+			}
+			return fmt.Sprintf("✗ plugin %s is not installed — `/plugin catalog` lists bundled plugins (`/plugin add`, `/plugin setup`)", id)
+		}
+		if serr := plugin.ValidateSecretSupport(manifest); serr != nil {
+			return "✗ " + serr.Error()
+		}
+		if err := plugin.ValidatePluginEnvName(name); err != nil {
+			return "✗ " + err.Error()
+		}
+		declared := false
+		for _, n := range manifest.SecretEnvNames() {
+			if n == name {
+				declared = true
+				break
+			}
+		}
+		if !declared {
+			return fmt.Sprintf("✗ %s is not declared in plugin %s permissions.secrets (declared env: refs: %v)", name, id, manifest.SecretEnvNames())
+		}
+		if !a.interactivePromptAvailable() {
+			return fmt.Sprintf("✗ no interactive prompt available for the hidden value; use the CLI: `printf %%s \"$VALUE\" | pwnterm plugin secret set %s %s --stdin`", id, name)
+		}
+		value := a.promptSecret(fmt.Sprintf("Value for %s (plugin %s; input hidden): ", name, id))
+		if strings.TrimSpace(value) == "" {
+			return "✗ empty secret value; nothing stored"
+		}
+		path, serr := plugin.SetPluginEnvValues(home, id, map[string]string{name: value})
+		if serr != nil {
+			return "✗ " + serr.Error()
+		}
+		return fmt.Sprintf("✓ stored %s for %s in %s (0600; value hidden; never written to manifest/lockfile/audit)", name, id, path)
+	case "clear":
+		if len(rest) < 1 || len(rest) > 2 {
+			return "usage: " + pluginSecretUsage
+		}
+		id := plugin.NormalizePluginID(rest[0])
+		name := ""
+		if len(rest) == 2 {
+			name = strings.TrimSpace(rest[1])
+			if err := plugin.ValidatePluginEnvName(name); err != nil {
+				return "✗ " + err.Error()
+			}
+		}
+		if err := plugin.ClearPluginEnvValues(home, id, name); err != nil {
+			return "✗ " + err.Error()
+		}
+		if name == "" {
+			return fmt.Sprintf("✓ cleared stored secrets for %s (plugin-env file removed if present)", id)
+		}
+		return fmt.Sprintf("✓ cleared stored %s for %s", name, id)
+	case "list":
+		if len(rest) != 1 {
+			return "usage: " + pluginSecretUsage
+		}
+		id := plugin.NormalizePluginID(rest[0])
+		manifest, err := a.pluginStore.InstalledManifest(id)
+		if err != nil {
+			if strings.Contains(err.Error(), "permissions.secrets") {
+				return "✗ " + err.Error()
+			}
+			return fmt.Sprintf("✗ plugin %s is not installed — `/plugin catalog` lists bundled plugins (`/plugin add`, `/plugin setup`)", id)
+		}
+		if serr := plugin.ValidateSecretSupport(manifest); serr != nil {
+			return "✗ " + serr.Error()
+		}
+		names := manifest.SecretEnvNames()
+		states, serr := plugin.PluginSecretStates(home, id, names, os.LookupEnv)
+		if serr != nil {
+			return "✗ " + serr.Error()
+		}
+		if len(states) == 0 {
+			return fmt.Sprintf("plugin %s declares no env: secrets", id)
+		}
+		var b strings.Builder
+		envFile, _ := plugin.PluginEnvFile(home, id)
+		fmt.Fprintf(&b, "plugin %s declared env secrets (values never shown; env store: %s):\n", id, envFile)
+		for _, st := range states {
+			fmt.Fprintf(&b, "  - %s: %s\n", st.Name, st.State)
+		}
+		return strings.TrimRight(b.String(), "\n")
+	default:
+		return "usage: " + pluginSecretUsage
+	}
 }
 
 // pluginUseSlash implements `/plugin use <id|.pwnterm-plugin> [--task <ref>]
@@ -299,7 +614,7 @@ func tuiDemoDryRunText(res plugin.DemoResult) string {
 //     it if needed, enable, allow the task
 //
 // The task is the explicit --task when given, else the active task; neither is
-// a clear error (nothing is changed). Unknown ids point at /plugin examples.
+// a clear error (nothing is changed). Unknown ids point at /plugin catalog.
 func (a *App) pluginUseSlash(args []string) string {
 	pos, values, flags, perr := tuiPluginArgs(args, []string{"--task", "--pubkey", "--sha256"}, []string{"--dry-run"})
 	if perr != nil {
@@ -356,7 +671,7 @@ func (a *App) pluginUseSlash(args []string) string {
 	if err != nil {
 		msg := "✗ " + err.Error()
 		if strings.Contains(err.Error(), "not installed") {
-			msg += "\nTry `/plugin examples` to see the six embedded demos (e.g. `/plugin demo c2-mock`), or install a package with `pwnterm plugin use <dir|zip|.pwnterm-plugin>`."
+			msg += "\nTry `/plugin catalog` to see bundled first-party plugins (`/plugin add <id>`, `/plugin setup c2-caldera ...`), or install a package with `pwnterm plugin use <dir|zip|.pwnterm-plugin>`."
 		}
 		return msg
 	}
@@ -584,7 +899,7 @@ func (a *App) pluginDoctorSlash(args []string) string {
 	if taskRef == "" {
 		out += "\nNote: no task bound — readiness is checked against the tasks in the workspace. Bind one with `/task use <task-ref>`, pass `--task <task-ref>`, or run `/plugin use " + id + " --task <task-ref>`."
 	} else if !rep.Usable {
-		out += "\nIn this session: `/plugin use " + id + " --task " + taskRef + "` re-verifies + enables + allows the task; `/plugin examples` lists demos."
+		out += "\nIn this session: `/plugin use " + id + " --task " + taskRef + "` re-verifies + enables + allows the task; `/plugin catalog` lists bundled plugins (`/plugin add`, `/plugin setup`)."
 	}
 	return out
 }

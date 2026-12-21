@@ -575,6 +575,9 @@ func (m *Manifest) validateHTTPMCP() error {
 	if err := m.validateExecutableCommon(); err != nil {
 		return err
 	}
+	if err := ValidateSecretSupport(m); err != nil {
+		return err
+	}
 	if m.C2 != nil {
 		return fmt.Errorf("kind http-mcp must not declare c2")
 	}
@@ -657,6 +660,22 @@ func ValidateSecretRef(ref string) error {
 	default:
 		return fmt.Errorf("invalid secret ref %q: expected env:VAR or keychain:NAME (inline values are forbidden)", ref)
 	}
+}
+
+// ValidateSecretSupport rejects permissions.secrets for plugin kinds that
+// cannot consume them. Remote HTTP MCP has no env/header injection yet: a
+// declared env: ref would be accepted and stored (or listed by doctor) but
+// never delivered to the server, which is a false promise. Reject it in
+// manifest validation until HTTP header mapping exists. Stdio MCP and C2
+// adapters inject declared env: refs at adapter launch.
+func ValidateSecretSupport(m *Manifest) error {
+	if m == nil || m.Permissions == nil || len(m.Permissions.Secrets) == 0 {
+		return nil
+	}
+	if m.Kind == KindHTTPMCP {
+		return fmt.Errorf("kind http-mcp does not support permissions.secrets: HTTP MCP has no env/header injection yet, so declared secret refs %v would never reach the server; remove them and configure authentication on the remote server (or use stdio-mcp)", m.Permissions.Secrets)
+	}
+	return nil
 }
 
 // ValidateHTTPMCPURL enforces the remote MCP transport policy: HTTPS, or
