@@ -91,6 +91,7 @@ DEFAULT_HARVEST_CANDIDATES = 100
 DEFAULT_MAX_DESCRIPTION_CHARS = 12000
 DEFAULT_PWNTERM_LOG_MAX_BYTES = 64 * 1024 * 1024
 DEFAULT_MODEL_PREFLIGHT_TIMEOUT = 45.0
+MAX_PASSES = 20  # explicit cap; TSEC_PASSES=0 means keep retrying up to this cap or the 2h budget
 DEFAULT_KILL_GRACE = 5.0
 DIFFICULTY_RANK = {"easy": 0, "medium": 1, "hard": 2}
 _TRUTHY = ("1", "true", "yes", "on", "y")
@@ -283,7 +284,8 @@ def load_config(args: argparse.Namespace) -> RunnerConfig:
     cfg.max_concurrency = max(1, min(DEFAULT_MAX_CONCURRENCY, raw_conc))
     cfg.max_challenges = max(0, _env_int("TSEC_MAX_CHALLENGES", DEFAULT_MAX_CHALLENGES))
     cfg.max_flags = max(0, _env_int("TSEC_MAX_FLAGS", DEFAULT_MAX_FLAGS))
-    cfg.passes = max(1, min(2, _env_int("TSEC_PASSES", 1)))
+    raw_passes = _env_int("TSEC_PASSES", 1)
+    cfg.passes = 0 if raw_passes <= 0 else max(1, min(MAX_PASSES, raw_passes))
     cfg.poll_interval = max(
         0.01, min(60.0, _env_first_float(["TSEC_POLL_INTERVAL_SECONDS"], DEFAULT_POLL_INTERVAL))
     )
@@ -838,7 +840,7 @@ def _truncate(text: Any, limit: int) -> str:
 
 
 def render_prompt(template: str, *, ch: dict, targets: list, workdir: str,
-                  remaining_seconds: float, pass_number: int, passes_total: int) -> str:
+                  remaining_seconds: float, pass_number: int, passes_total: Any) -> str:
     flag_count = int(ch.get("flag_count") or 0)
     correct = int(ch.get("correct_flag_count") or 0)
     description = _truncate(ch.get("description"), 12000)
@@ -1760,8 +1762,14 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
         timed_out_any = False
         interrupted_any = False
 
-        for pass_number in range(1, cfg.passes + 1):
-            if completed or ctx.stopped():
+        pass_number = 0
+        passes_total_label = cfg.passes if cfg.passes > 0 else "unlimited (until 2h budget/complete)"
+        while not completed and not ctx.stopped():
+            pass_number += 1
+            if cfg.passes > 0 and pass_number > cfg.passes:
+                break
+            if cfg.passes == 0 and pass_number > MAX_PASSES:
+                ctx.log("pass_cap_reached", unique_code=code, passes=pass_number - 1, max_passes=MAX_PASSES)
                 break
             now = time.monotonic()
             pass_deadline = min(attempt_deadline, ctx.work_deadline)
@@ -1775,7 +1783,7 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
                 workdir=str(cdir),
                 remaining_seconds=remaining,
                 pass_number=pass_number,
-                passes_total=cfg.passes,
+                passes_total=passes_total_label,
             )
             pass_info = run_pwnterm_pass(ctx, attempt, prompt, pass_number, pass_deadline)
             attempt.passes.append(pass_info)

@@ -330,6 +330,26 @@ class RunnerE2ETests(TSecBenchTestCase):
         self.assertEqual(app.calls["hint"], {})
         self.assertEqual(app.active_count(), 0)
 
+    def test_auto_passes_zero_continues_until_complete(self):
+        app = self.start_mock(
+            [
+                make_fixture(
+                    "auto-multi",
+                    difficulty="medium",
+                    flags=["flag{auto_one}", "flag{auto_two}"],
+                )
+            ]
+        )
+        proc = self._run(app, overrides={"FAKE_PWNTERM_MODE": "two_pass", "TSEC_PASSES": "0"})
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout[-1500:])
+        row = self._summary()["challenges"][0]
+        self.assertEqual(row["outcome"], "completed")
+        self.assertEqual(len(row["passes"]), 2)
+        self.assertEqual(app.calls["start"].get("auto-multi"), 1)
+        self.assertEqual(app.calls["close"].get("auto-multi"), 1)
+        runs = [r for r in self._invocations() if r["kind"] == "run"]
+        self.assertEqual(sorted(r["pass"] for r in runs), ["1", "2"])
+
     # -- concurrency / selection ------------------------------------------
 
     def test_concurrency_clamped_to_three_and_never_exceeded(self):
