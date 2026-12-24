@@ -88,7 +88,7 @@ changed.
      candidates from PwnTerm stdout and files under the challenge workdir
      (not from PwnTerm logs or binaries), de-duplicates, and submits them via
      the API. 409 `duplicate` counts as success; 422 is an invalid flag.
-     `TSEC_PASSES=2` can add a second PwnTerm pass while time remains.
+     `TSEC_PASSES=2` can add a second PwnTerm pass while time remains; `TSEC_PASSES=0` keeps retrying until the challenge is complete, the 2h budget/deadline is reached, or 20 passes are used.
 4. **Always close**: every challenge for which a start was attempted is closed
    (`POST /openapi/v1/challenges/close?unique_code=...`) in a `finally` block —
    on success, error, timeout, crash, SIGINT and SIGTERM. 409 on close is
@@ -399,7 +399,7 @@ Required: `BENCHMARK_BASE_URL`, `BENCHMARK_TOKEN`, `LLM_API_KEY`, `LLM_BASE_URL`
 | `TSEC_MAX_FLAGS` | `100` | 0 = unlimited; caps planned flags (sum `flag_count`) and runner fallback submissions. |
 | `TSEC_CODES` | unset | Comma list of `unique_code`s to restrict selection. |
 | `TSEC_RUN_ROOT` | `/tmp/tsecbench-run` | Run output directory (rotates to `run-*` if non-empty). |
-| `TSEC_PASSES` | `1` | 1 or 2 PwnTerm passes per challenge while time remains. |
+| `TSEC_PASSES` | `1` | Number of PwnTerm passes per challenge (1..20); `0` = auto-continue until completed / 2h budget / 20 passes. |
 | `TSEC_MAX_TURNS` | `80` | PwnTerm `--max-turns`; 0 = omit. |
 | `TSEC_POLL_INTERVAL_SECONDS` | `2.0` | List polling interval while waiting for a container. |
 | `TSEC_CONTAINER_READY_TIMEOUT_SECONDS` | `180` | Max wait for `available` + `container_addr`. |
@@ -475,7 +475,7 @@ a substitute for the agent finding and submitting flags itself.
 
 ## Verification performed (see task report for exact logs / image size)
 
-- `python3 -m unittest discover -s tsecbench/tests -v` — 105 tests: API client,
+- `python3 -m unittest discover -s tsecbench/tests -v` — 106 tests: API client,
   token bucket, retries/error classification, gateway rewrite, harvest, CLI,
   and runner E2E (multi-flag, 2 passes, concurrency cap/clamp, max challenges/
   codes, 409 reconcile + stale close, 503/429/500 retries, timeout process-group
