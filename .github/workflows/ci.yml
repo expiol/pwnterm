@@ -188,3 +188,20 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  tsecbench:
+    name: TSecBench adapter (Python tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Byte-compile adapter
+        run: python3 -m py_compile tsecbench/*.py tsecbench/tsecbench
+
+      - name: Adapter unit + mock E2E tests
+        run: python3 -m unittest discover -s tsecbench/tests -v
