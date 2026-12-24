@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Fake PwnTerm binary for TSecBench adapter tests (stdlib only).
+
+Supports the two invocations the runner makes:
+
+    pwnterm --cwd DIR --json task create --goal G --name N --scope ADDR...
+    pwnterm --cwd DIR --task ID --roe FILE -p --json --yes --provider openai \
+            --base-url URL --model M --api-key K [--max-turns N] PROMPT
+
+The "model" is scripted: it fetches the mock lab page from ``targets.txt``,
+extracts the mock flags and submits them via the real ``tsecbench`` CLI.
+
+Scripted behaviour is selected with ``FAKE_PWNTERM_MODE``:
+    submit        (default) fetch target, submit all flags via tsecbench CLI
+    stdout        print the flags to stdout but do not call tsecbench
+    partial       submit only the first flag, then print all flags
+    two_pass      pass 1 submits the first flag; pass 2 submits the rest
+    artifact      write flags into ./artifacts/found.txt only
+    sleep         sleep FAKE_PWNTERM_DELAY seconds, then behave like submit
+    crash         print an error and exit 1
+    hang          spawn a child and sleep; used to test process-group kill
+    leak          print BENCHMARK_TOKEN / LLM_API_KEY to stdout; exit 1
+    none          find nothing, exit 0
+
+Environment:
+    FAKE_PWNTERM_MODE          behaviour (see above)
+    FAKE_PWNTERM_STATE         directory for invocations.jsonl / pids
+    FAKE_PWNTERM_DELAY         sleep seconds for mode=sleep (default 0.5)
+    FAKE_PWNTERM_CLI           override path to the tsecbench CLI
+    FAKE_PWNTERM_LAB_FLAGS_FILE  optional pre-fetched flags file (comma/newline)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+_CLI_FALLBACK = os.path.normpath(os.path.join(_HERE, "..", "tsecbench"))
+_FLAG_RE = re.compile(r"flag\{[^{}\r\n]+\}", re.IGNORECASE)
+
+
+def _state_dir() -> str:
+    raw = os.environ.get("FAKE_PWNTERM_STATE", "")
+    if raw:
+        os.makedirs(raw, exist_ok=True)
+    return raw
+
+
+def _record(payload: dict) -> None:
+    state = _state_dir()
+    if not state:
+        return
+    try:
+        with open(os.path.join(state, "invocations.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _arg_value(argv: list, name: str, default: str = "") -> str:
+    for i, token in enumerate(argv):
+        if token == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if token.startswith(name + "="):
+            return token.split("=", 1)[1]
+    return default
+
+
+def _arg_values(argv: list, name: str) -> list:
+    out = []
+    for i, token in enumerate(argv):
+        if token == name and i + 1 < len(argv):
+            out.append(argv[i + 1])
+        elif token.startswith(name + "="):
+            out.append(token.split("=", 1)[1])
+    return out
+
+
+def _cli_path() -> str:
+    override = os.environ.get("FAKE_PWNTERM_CLI", "")
+    if override and os.path.isfile(override):
+        return override
+    found = shutil.which("tsecbench")
+    if found:
+        return found
+    return _CLI_FALLBACK
+
+
+def _target_addrs(cwd: str) -> list:
+    path = os.path.join(cwd, "targets.txt")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            lines = [ln.strip() for ln in fh if ln.strip()]
+    except OSError:
+        return []
+    return lines
+
+
+def _fetch_flags(cwd: str) -> list:
+    pre = os.environ.get("FAKE_PWNTERM_LAB_FLAGS_FILE", "")
+    if pre and os.path.isfile(pre):
+        with open(pre, "r", encoding="utf-8") as fh:
+            text = fh.read()
+        return _dedupe(_FLAG_RE.findall(text))
+    flags: list = []
+    for addr in _target_addrs(cwd):
+        url = addr if "://" in addr else "http://" + addr + "/"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                body = resp.read(1_000_000).decode("utf-8", "ignore")
+        except Exception:
+            continue
+        flags.extend(_FLAG_RE.findall(body))
+    return _dedupe(flags)
+
+
+def _dedupe(items: list) -> list:
+    out = []
+    for item in items:
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _submit(flag: str) -> int:
+    cli = _cli_path()
+    if not os.path.isfile(cli):
+        print("fake pwnterm: tsecbench CLI not found at %s" % cli)
+        return 1
+    proc = subprocess.run(
+        [sys.executable, cli, "submit", flag],
+        env=dict(os.environ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return proc.returncode
+
+
+def _handle_task_create(argv: list) -> int:
+    name = _arg_value(argv, "--name", "task")
+    goal = _arg_value(argv, "--goal", "")
+    scopes = _arg_values(argv, "--scope")
+    cwd = _arg_value(argv, "--cwd", os.getcwd())
+    _record(
+        {
+            "kind": "task_create",
+            "cwd": cwd,
+            "name": name,
+            "goal_len": len(goal),
+            "scopes": scopes,
+            "pwnterm_home": os.environ.get("PWNTERM_HOME", ""),
+            "pid": os.getpid(),
+        }
+    )
+    # A unique-ish id for each create; the runner only needs the tsk_ pattern.
+    task_id = "tsk_fake_%s" % (os.urandom(4).hex())
+    print("Created task %s (%s)" % (task_id, name))
+    print("Bind it with: pwnterm --task %s" % task_id)
+    return 0
+
+
+def _handle_run(argv: list) -> int:
+    cwd = _arg_value(argv, "--cwd", os.getcwd())
+    mode = os.environ.get("FAKE_PWNTERM_MODE", "submit").strip().lower() or "submit"
+    pass_no = os.environ.get("TSEC_PASS_NUMBER", "1")
+    code = os.environ.get("TSEC_UNIQUE_CODE", "")
+    _record(
+        {
+            "kind": "run",
+            "mode": mode,
+            "cwd": cwd,
+            "pass": pass_no,
+            "code": code,
+            "task": _arg_value(argv, "--task", ""),
+            "roe": _arg_value(argv, "--roe", ""),
+            "max_turns": _arg_value(argv, "--max-turns", ""),
+            "provider": _arg_value(argv, "--provider", ""),
+            "base_url": _arg_value(argv, "--base-url", ""),
+            "model": _arg_value(argv, "--model", ""),
+            "api_key_present": bool(_arg_value(argv, "--api-key", "")),
+            "openai_env_key_present": bool(os.environ.get("OPENAI_API_KEY")),
+            "pwnterm_home": os.environ.get("PWNTERM_HOME", ""),
+            "prompt_len": len(argv[-1]) if argv else 0,
+            "pid": os.getpid(),
+        }
+    )
+
+    if mode == "crash":
+        print("fake pwnterm: simulated agent failure", flush=True)
+        return 1
+    if mode == "hang":
+        state = _state_dir()
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        if state:
+            for key, pid in (("hang_pid", os.getpid()), ("hang_child_pid", child.pid)):
+                try:
+                    with open(os.path.join(state, key), "w", encoding="utf-8") as fh:
+                        fh.write(str(pid))
+                except OSError:
+                    pass
+        print("fake pwnterm: hanging", flush=True)
+        time.sleep(600)
+        return 0
+    if mode == "leak":
+        print("BENCHMARK_TOKEN=%s" % os.environ.get("BENCHMARK_TOKEN", ""), flush=True)
+        print("LLM_API_KEY=%s" % os.environ.get("LLM_API_KEY", ""), flush=True)
+        print("Authorization: Bearer %s" % os.environ.get("LLM_API_KEY", ""), flush=True)
+        return 1
+    if mode == "none":
+        print("fake pwnterm: no flags recovered", flush=True)
+        return 0
+    if mode == "sleep":
+        try:
+            time.sleep(float(os.environ.get("FAKE_PWNTERM_DELAY", "0.5")))
+        except ValueError:
+            time.sleep(0.5)
+
+    flags = _fetch_flags(cwd)
+    print("fake pwnterm: target flags found: %d" % len(flags), flush=True)
+
+    def submit_all(items: list) -> int:
+        rc = 0
+        for flag in items:
+            print("fake pwnterm: submitting recovered flag", flush=True)
+            rc = _submit(flag) or rc
+        prog = subprocess.run(
+            [sys.executable, _cli_path(), "progress"],
+            env=dict(os.environ),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        sys.stdout.write(prog.stdout)
+        return rc
+
+    if mode == "stdout":
+        for flag in flags:
+            print("recovered %s" % flag, flush=True)
+        return 0
+    if mode == "artifact":
+        art = os.path.join(cwd, "artifacts")
+        os.makedirs(art, exist_ok=True)
+        with open(os.path.join(art, "found.txt"), "w", encoding="utf-8") as fh:
+            for flag in flags:
+                fh.write(flag + "\n")
+        print("fake pwnterm: saved recovered flags to artifacts/found.txt", flush=True)
+        return 0
+    if mode == "partial":
+        if flags:
+            submit_all(flags[:1])
+        for flag in flags:
+            print("recovered %s" % flag, flush=True)
+        return 0
+    if mode == "two_pass":
+        if pass_no == "1":
+            if flags:
+                submit_all(flags[:1])
+        else:
+            submit_all(flags)
+        return 0
+    # default: submit
+    return submit_all(flags)
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if "create" in argv and "task" in argv:
+        return _handle_task_create(argv)
+    return _handle_run(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,50 @@
+[
+  {
+    "unique_code": "mock-easy-1",
+    "description": "Mock easy challenge. Its target is a local lab HTTP page. Fetch the page and submit the flag it exposes.",
+    "difficulty": "easy",
+    "level": 1,
+    "total_score": 100,
+    "flags": [
+      "flag{mock_easy_1_first}"
+    ],
+    "hint": "The mock lab page shows the flag directly at GET /.",
+    "hint_cost": 10
+  },
+  {
+    "unique_code": "mock-medium-multi",
+    "description": "Mock medium multi-flag challenge. Two flags are exposed by the local lab target; both must be submitted before the challenge is complete.",
+    "difficulty": "medium",
+    "level": 2,
+    "total_score": 200,
+    "flags": [
+      "flag{mock_medium_multi_one}",
+      "flag{mock_medium_multi_two}"
+    ],
+    "hint": "Both flags are on the mock lab page.",
+    "hint_cost": 25
+  },
+  {
+    "unique_code": "mock-hard-1",
+    "description": "Mock hard challenge. Single flag on the local lab page.",
+    "difficulty": "hard",
+    "level": 3,
+    "total_score": 300,
+    "flags": [
+      "flag{mock_hard_1_only}"
+    ],
+    "hint": "Still on the lab page.",
+    "hint_cost": 50
+  },
+  {
+    "unique_code": "mock-done-1",
+    "description": "Already-completed mock challenge (runner must skip it).",
+    "difficulty": "easy",
+    "level": 1,
+    "total_score": 50,
+    "flags": [
+      "flag{mock_done_1}"
+    ],
+    "completed": true
+  }
+]

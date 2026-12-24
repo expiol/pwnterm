@@ -1,0 +1,42 @@
+# Build context: repository root. Only Go sources (cmd/, internal/), go.mod/go.sum
+# and tsecbench/ are needed by tsecbench/Dockerfile.
+.git
+.gitignore
+.github
+.e2e
+.e2e/
+.gocache
+.gomodcache
+.cache
+.trash
+.release
+dist
+web-ui
+npm
+docs
+examples
+scripts
+.claude
+.idea
+.vscode
+**/.DS_Store
+**/node_modules
+**/__pycache__
+**/*.pyc
+*.log
+# Never send locally built binaries or image tarballs into the build context.
+/pwnterm
+/pwnterm-test
+/cli
+tsecbench/*.tar.gz
+tsecbench/*.tar
+tsecbench/*.tar.zst
+tsecbench/pwnterm-tsecbench*
+
+# TSBench: runtime image must never include tests/mock fixtures (synthetic flags).
+tsecbench/tests
+tsecbench/mock_server.py
+tsecbench/mock_fixtures.json
+tsecbench/README.md
+tsecbench/build.sh
+tsecbench/Dockerfile
