@@ -701,6 +701,31 @@ class RunnerE2ETests(TSecBenchTestCase):
                 self.assertEqual(app.calls["start"], {})
                 self.assertEqual([r for r in self._invocations(tmp) if r["kind"] == "run"], [])
 
+    def test_model_preflight_aborts_before_any_start(self):
+        from fake_openai import FakeOpenAI
+
+        app = self.start_mock([make_fixture("pre-1")])
+        llm = FakeOpenAI("tsecbench progress", auth_token=API_KEY).start()
+        self.addCleanup(llm.stop)
+        proc = self._run(
+            app,
+            overrides={
+                "TSEC_MODEL_PREFLIGHT": "1",
+                "GATEWAY_MODE": "off",
+                "LLM_BASE_URL": llm.base_url,
+                "LLM_API_KEY": "wrong-key",
+            },
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        events = self._events(proc)
+        self.assertEqual(events[-1]["event"], "model_preflight_failed")
+        self.assertEqual(events[-1]["status"], 401)
+        self.assertNotIn("wrong-key", proc.stdout + proc.stderr)
+        self.assertNotIn(API_KEY, proc.stdout + proc.stderr)
+        self.assertEqual(app.calls["start"], {})
+        self.assertEqual(self._invocations(), [])
+        self.assertNotIn("run_summary", [e["event"] for e in events])
+
     def test_dry_run_plan_without_llm_or_binary(self):
         app = self.start_mock(basic_fixtures())
         tmp = self.fresh_tmp()

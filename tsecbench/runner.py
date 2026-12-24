@@ -90,6 +90,7 @@ DEFAULT_FALLBACK_SUBMITS = 10
 DEFAULT_HARVEST_CANDIDATES = 100
 DEFAULT_MAX_DESCRIPTION_CHARS = 12000
 DEFAULT_PWNTERM_LOG_MAX_BYTES = 64 * 1024 * 1024
+DEFAULT_MODEL_PREFLIGHT_TIMEOUT = 45.0
 DEFAULT_KILL_GRACE = 5.0
 DIFFICULTY_RANK = {"easy": 0, "medium": 1, "hard": 2}
 _TRUTHY = ("1", "true", "yes", "on", "y")
@@ -252,6 +253,8 @@ class RunnerConfig:
     max_description_chars: int = DEFAULT_MAX_DESCRIPTION_CHARS
     pwnterm_log_max_bytes: int = DEFAULT_PWNTERM_LOG_MAX_BYTES
     llm_key_via_env: bool = False
+    model_preflight: bool = False
+    model_preflight_timeout: float = 45.0
     dry_run: bool = False
     prompt_path: str = os.path.join(_HERE, "prompt.md")
 
@@ -315,6 +318,10 @@ def load_config(args: argparse.Namespace) -> RunnerConfig:
         _env_int("TSEC_PWNTERM_LOG_MAX_BYTES", DEFAULT_PWNTERM_LOG_MAX_BYTES),
     )
     cfg.llm_key_via_env = _truthy(_env("TSEC_LLM_KEY_VIA_ENV"))
+    cfg.model_preflight = _truthy(_env("TSEC_MODEL_PREFLIGHT"))
+    cfg.model_preflight_timeout = max(
+        5.0, _env_first_float(["TSEC_MODEL_PREFLIGHT_TIMEOUT_SECONDS"], DEFAULT_MODEL_PREFLIGHT_TIMEOUT)
+    )
     cfg.dry_run = bool(getattr(args, "dry_run", False))
 
     codes_raw = getattr(args, "codes", None)
@@ -336,6 +343,80 @@ def _resolve_pwnterm_bin(raw: str) -> Optional[str]:
         path = os.path.abspath(os.path.expanduser(raw))
         return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
     return shutil.which(raw)
+
+
+def _probe_model(cfg: RunnerConfig) -> dict:
+    """Make one tiny OpenAI chat-completions request to validate the gateway.
+
+    This catches wrong LLM_MODEL / API key / base URL before any challenge
+    container is started.  It is optional (the hosted image enables it via
+    TSEC_MODEL_PREFLIGHT=1); errors are returned as a small, redactable dict
+    and never contain the API key.
+    """
+
+    import urllib.error
+    import urllib.request
+
+    url = (cfg.llm_base_url_effective or "").rstrip("/") + "/chat/completions"
+    body = {
+        "model": cfg.llm_model,
+        "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+        "max_tokens": 8,
+    }
+    started = time.monotonic()
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + cfg.llm_api_key,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    status: Any = None
+    excerpt = ""
+    try:
+        with urllib.request.urlopen(req, timeout=cfg.model_preflight_timeout) as resp:
+            status = getattr(resp, "status", 200)
+            raw = resp.read(64 * 1024)
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        try:
+            raw = exc.read(4096)
+        except Exception:
+            raw = b""
+    except Exception as exc:
+        return {
+            "ok": False,
+            "url": url,
+            "model": cfg.llm_model,
+            "status": None,
+            "error": "model preflight request failed: %s: %s" % (type(exc).__name__, exc),
+            "duration_seconds": round(time.monotonic() - started, 2),
+        }
+
+    text = raw.decode("utf-8", "ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    excerpt = text[:800]
+    ok = isinstance(status, int) and 200 <= status < 300
+    if ok and excerpt.strip():
+        # Some gateways return 200 with an {"error": ...} envelope.
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                ok = False
+        except Exception:
+            pass
+    result = {
+        "ok": ok,
+        "url": url,
+        "model": cfg.llm_model,
+        "status": status,
+        "duration_seconds": round(time.monotonic() - started, 2),
+    }
+    if not ok:
+        result["error"] = "model preflight returned HTTP %s" % status
+        result["output_excerpt"] = excerpt
+    return result
 
 
 def preflight(cfg: RunnerConfig) -> list:
@@ -1391,6 +1472,10 @@ def run_pwnterm_pass(
     except OSError:
         pass
     attempt.raw_outputs.append(raw_text)
+    # Diagnostic tail: never expose raw flags/token/key in platform stdout.
+    tail_text = redacted
+    for cand in harvest.extract_candidates(redacted, limit=200):
+        tail_text = tail_text.replace(cand, "<flag sha256:%s>" % hashlib.sha256(cand.encode("utf-8")).hexdigest()[:12])
     pass_info = {
         "pass": pass_number,
         "returncode": rc,
@@ -1399,6 +1484,9 @@ def run_pwnterm_pass(
         "duration_seconds": round(duration, 2),
         "raw_bytes": len(raw_bytes),
         "spawn_error": spawn_error,
+        # Redacted tail so the platform's captured stdout shows the real
+        # PwnTerm/model error even if the container's files cannot be fetched.
+        "output_tail": tail_text[-600:] if tail_text else "",
     }
     ctx.log("pwnterm_exit", unique_code=code, **pass_info)
     return pass_info
@@ -2160,6 +2248,19 @@ def run(cfg: RunnerConfig) -> int:
         logger.event("fatal", error="cannot read prompt template: %s" % exc)
         logger.close()
         return 2
+
+    if cfg.model_preflight:
+        probe = _probe_model(cfg)
+        probe["url"] = redact_text(probe.get("url", ""), secrets)
+        if probe.get("output_excerpt"):
+            probe["output_excerpt"] = redact_text(probe["output_excerpt"], secrets)
+        if probe.get("error"):
+            probe["error"] = redact_text(probe["error"], secrets)
+        if not probe.get("ok"):
+            ctx.log("model_preflight_failed", **probe)
+            logger.close()
+            return 2
+        ctx.log("model_preflight_ok", **probe)
 
     prev_handlers = {}
 

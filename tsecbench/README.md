@@ -149,6 +149,23 @@ base URL.
 
 ---
 
+
+### Model preflight (hosted image default: on)
+
+The hosted image sets `TSEC_MODEL_PREFLIGHT=1`. Before it starts any challenge
+container, the runner makes one tiny `/chat/completions` request to
+`LLM_BASE_URL` (already gateway-rewritten) with `LLM_MODEL` and `LLM_API_KEY`.
+If that fails, it logs `model_preflight_failed` (HTTP status + redacted response
+excerpt) and exits `2` **without starting/closing any challenges**. This catches
+wrong model id / key / gateway URL immediately instead of burning the whole run.
+Disable with `TSEC_MODEL_PREFLIGHT=0` if a gateway rejects the small probe
+(optional `TSEC_MODEL_PREFLIGHT_TIMEOUT_SECONDS`, default 45s).
+
+On each pass the runner also logs a redacted `output_tail` (last 600 chars) in
+`pwnterm_exit`; flag literals are replaced with `<flag sha256:...>` and the
+benchmark token/LLM key are scrubbed. So platform-captured stdout shows the
+actual PwnTerm/model error without leaking credentials.
+
 ## Local end-to-end without Docker
 
 Requirements: Python 3.9+ and nothing else (stdlib). `tests/fake_pwnterm.py`
@@ -458,13 +475,13 @@ a substitute for the agent finding and submitting flags itself.
 
 ## Verification performed (see task report for exact logs / image size)
 
-- `python3 -m unittest discover -s tsecbench/tests -v` — full suite: API client,
+- `python3 -m unittest discover -s tsecbench/tests -v` — 105 tests: API client,
   token bucket, retries/error classification, gateway rewrite, harvest, CLI,
   and runner E2E (multi-flag, 2 passes, concurrency cap/clamp, max challenges/
   codes, 409 reconcile + stale close, 503/429/500 retries, timeout process-group
   kill, SIGTERM/SIGINT cleanup, crash, task-ended fatal, bad token, secret
-  redaction, preflight, dry-run, gateway off, deadline/reserve, run-root
-  rotation).
+  redaction, preflight, model preflight fail-fast, dry-run, gateway off, deadline/reserve,
+  run-root rotation).
 - `python3 -m py_compile` on every Python file under `tsecbench/`.
 - Optional real-PwnTerm smoke with a locally built binary + fake OpenAI server:
   passed (task create, scoped RoE, headless submission via CLI, completion,
