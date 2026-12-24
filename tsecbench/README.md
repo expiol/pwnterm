@@ -32,7 +32,7 @@ changed.
 | `mock_server.py` | Stdlib mock TSecBench API + per-challenge local "lab" HTTP targets, with fault injection (409/503/429/500/422/403, concurrency, stale containers, task-ended). |
 | `mock_fixtures.json` | Editable sample fixtures for the mock server. |
 | `tests/` | `unittest` suite (no third-party deps): API, gateway, harvest, CLI, full runner E2E with fake PwnTerm, optional real-PwnTerm smoke, fake OpenAI server. |
-| `Dockerfile` | Multi-stage build: static Go PwnTerm (amd64) + Debian trixie runtime with offline security toolset, Chromium, Python venv libs. |
+| `Dockerfile` | Multi-stage build: static Go PwnTerm (amd64) + Debian trixie runtime with offline security toolset + Python venv libs. Chromium/browser support is optional (`TSEC_WITH_CHROMIUM=1`); default is lean. Only runtime adapter files are copied (no tests/mock fixtures). |
 | `build.sh` | `docker build --platform linux/amd64` → `docker save | gzip` → prints compressed size; fails above 3 GiB. |
 | `.gitignore` | Keeps exported `*.tar.gz` image tarballs out of git. |
 
@@ -187,7 +187,29 @@ any log.
 A one-command in-process variant (mock server + runner + fake PwnTerm) is what
 `tests/test_runner_e2e.py` does; see below.
 
+### Container E2E against the mock (Docker)
+
+The mock can advertise a host reachable from inside Docker Desktop; run it with
+`--advertise-host host.docker.internal` and mount the test fake PwnTerm:
+
+```sh
+python3 tsecbench/mock_server.py --host 0.0.0.0 --port 18080 --token e2e-token \
+  --advertise-host host.docker.internal &
+docker run --rm --add-host=host.docker.internal:host-gateway \
+  -v "$PWD/tsecbench/tests:/tests:ro" \
+  -e BENCHMARK_BASE_URL=http://host.docker.internal:18080 -e BENCHMARK_TOKEN=e2e-token \
+  -e LLM_API_KEY=fake-key -e LLM_BASE_URL=https://api.deepseek.com/v1 -e LLM_MODEL=deepseek-chat \
+  -e GATEWAY_MODE=off -e PWNTERM_BIN=/tests/fake_pwnterm.py \
+  -e FAKE_PWNTERM_MODE=submit -e FAKE_PWNTERM_CLI=/usr/local/bin/tsecbench \
+  -e TSEC_RUN_ROOT=/tmp/run -e PWNTERM_HOME=/tmp/home -e TSEC_POLL_INTERVAL_SECONDS=0.1 \
+  pwnterm-tsecbench:latest
+```
+
+Expected: `run_summary` `exit_code:0`, 3 mock challenges completed, all containers
+closed.
+
 ### Run the test suite
+
 
 ```sh
 python3 -m unittest discover -s tsecbench/tests -v
@@ -254,6 +276,21 @@ the compressed tarball is over 3 GiB (`TSEC_MAX_BYTES`). `TSEC_SKIP_SAVE=1` buil
 without exporting; `TSEC_OUT`, `TSEC_IMAGE`, `TSEC_PLATFORM`, `DOCKER_BUILD_ARGS`
 are supported.
 
+**Lean by default / optional Chromium:** the default image (`TSEC_WITH_CHROMIUM=0`)
+does **not** install Chromium; PwnTerm's `browser` tool is unavailable there, while
+Bash/curl/HTTP/nmap/ffuf/sqlmap/etc. work. To include Chromium (large apt dependency
+set, ~90 MB package + many libs, slower build), rebuild with:
+
+```sh
+TSEC_WITH_CHROMIUM=1 TSEC_DEBIAN_MIRROR=mirrors.aliyun.com tsecbench/build.sh
+```
+
+The image only copies runtime adapter files (`api.py`, `gateway.py`, `harvest.py`,
+`runner.py`, `tsecbench`, `prompt.md`) into `/opt/tsecbench`; tests, mock server,
+mock fixtures and README are excluded from the image (synthetic `flag{...}` strings
+must not be baked into a hosted image). `build.sh` and `mock_server.py` stay in the
+repo for local testing only.
+
 The apt install step retries up to 10 times and reuses downloaded `.deb`s,
 because mirror/network 5xx or resets are common during large image builds. If
 the default `deb.debian.org` is slow/flaky from your network, pass a closer
@@ -275,11 +312,12 @@ Image contents (offline; no runtime installs): static `pwnterm` at
 `python3`, `pip`, `venv`, `nmap`, `netcat`, `socat`, `openssl`, `file`,
 `binutils`, `gdb`, `tmux`, `ripgrep`, `iproute2`, `dnsutils`, `unzip`,
 `build-essential`, `sqlmap`, `ffuf`, `gobuster`, `hydra`, `john`, `strace`,
-`tcpdump`, `openssh-client`, `chromium`; Python venv (`PATH` first) with
+`tcpdump`, `openssh-client`; Python venv (`PATH` first) with
 `pwntools`, `pycryptodome`, `z3-solver`, `sympy`, `requests`, `scapy`.
-`PWNTERM_CHROME_PATH=/usr/bin/chromium` (a thin wrapper adds
-`--no-sandbox --disable-dev-shm-usage`, needed because the container runs as
-root). No Ghidra/REA/giant wordlists are included.
+Chromium is **optional**: with `TSEC_WITH_CHROMIUM=1`, `/usr/bin/chromium` is
+wrapped to add `--no-sandbox --disable-dev-shm-usage` (needed because the
+container runs as root) and PwnTerm auto-detects it. No Ghidra/REA/giant
+wordlists are included.
 
 Quick image checks:
 
@@ -431,9 +469,17 @@ a substitute for the agent finding and submitting flags itself.
 - Optional real-PwnTerm smoke with a locally built binary + fake OpenAI server:
   passed (task create, scoped RoE, headless submission via CLI, completion,
   close, no token in PwnTerm traffic DB).
-- Docker build/exports: see the task report for the exact image size/status on
-  this machine (the Docker daemon was restarted once because its VM was
-  unreachable; the image build is run with `--platform linux/amd64`).
+- Docker (lean image, `TSEC_WITH_CHROMIUM=0`, `TSEC_DEBIAN_MIRROR=mirrors.aliyun.com`):
+  build succeeded — `pwnterm-tsecbench:latest` is **462 MB** uncompressed;
+  exported `tsecbench/pwnterm-tsecbench.tar.gz` is **438 MB** (limit 3 GiB).
+  Verified inside the image: `pwnterm --version` = 3.5.1, `tsecbench --help`,
+  Python imports (`pwn`, `Crypto`, `z3`, `sympy`, `requests`, `scapy`), and
+  `/opt/tsecbench` contains only runtime files (tests/mock fixtures excluded).
+  Container E2E against the mock + fake PwnTerm (`--advertise-host
+  host.docker.internal`) completed 3/3 mock challenges, exit 0.
+  The Chromium-enabled variant (`TSEC_WITH_CHROMIUM=1`) was attempted but the
+  Chromium apt dependency downloads failed through the Docker VM network; it is
+  optional and not part of the lean image.
 
 ## Known limits / notes
 
@@ -448,10 +494,11 @@ a substitute for the agent finding and submitting flags itself.
 - The `.tsecbench.gw` hostname rewrite/allowlist has not been verified against
   the live platform gateway; use `GATEWAY_MODE=off` + a direct URL if the
   platform deployment differs.
-- Chromium is wrapped to pass `--no-sandbox --disable-dev-shm-usage` because the
-  container runs as root; the browser tool was not exercised in the smoke test
-  (only installation/`--version`). A real browser session needs a challenge
-  target and is not part of the local smoke.
+- Chromium is optional (`TSEC_WITH_CHROMIUM=1`) and not in the default lean
+  image; PwnTerm's browser tool needs it. If enabled, it is wrapped to pass
+  `--no-sandbox --disable-dev-shm-usage` because the container runs as root; the
+  browser tool was not exercised in the smoke test. A real browser session needs
+  a challenge target and is not part of the local smoke.
 - The runner never calls `hint`; hints remain an explicit `tsecbench hint`
   action only (they reduce score).
 - The 3 req/s token bucket is per process (`runner.py` and each short-lived

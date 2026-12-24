@@ -30,6 +30,7 @@ RUN go build -trimpath -ldflags='-s -w' -o /out/pwnterm ./cmd/pwnterm \
 FROM debian:trixie-slim AS runtime
 
 ARG DEBIAN_MIRROR=deb.debian.org
+ARG TSEC_WITH_CHROMIUM=0
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -56,17 +57,11 @@ RUN set -eux; \
         sleep 2; \
     done; \
     test "$ok" = "1"; \
+    PKGS="ca-certificates curl wget jq git unzip zip xz-utils tar less procps openssl file binutils build-essential pkg-config patchelf xxd iproute2 iputils-ping dnsutils netcat-openbsd socat nmap tcpdump openssh-client gdb tmux ripgrep strace sqlmap ffuf gobuster hydra john python3 python3-pip python3-venv python3-dev"; \
+    if [ "${TSEC_WITH_CHROMIUM}" = "1" ]; then PKGS="$PKGS chromium"; fi; \
     ok=0; \
     for attempt in 1 2 3 4 5 6 7 8 9 10; do \
-        if apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=300 -o Acquire::https::Timeout=300 install -y --no-install-recommends \
-                ca-certificates curl wget jq git unzip zip xz-utils tar less procps \
-                openssl file binutils build-essential pkg-config patchelf xxd \
-                iproute2 iputils-ping dnsutils netcat-openbsd socat nmap tcpdump \
-                openssh-client \
-                gdb tmux ripgrep strace \
-                sqlmap ffuf gobuster hydra john \
-                chromium \
-                python3 python3-pip python3-venv python3-dev; then ok=1; break; fi; \
+        if apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=300 -o Acquire::https::Timeout=300 install -y --no-install-recommends $PKGS; then ok=1; break; fi; \
         echo "apt-get install attempt ${attempt} failed; retrying with cached packages"; \
         rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock; \
         dpkg --configure -a || true; \
@@ -90,21 +85,26 @@ ENV PATH="/opt/venv/bin:${PATH}"
 # isolated challenge container. (The wrapper only adds the sandbox/shm flags;
 # it is not a general-purpose hardening boundary.)
 RUN set -eux; \
-    real="$(readlink -f /usr/bin/chromium)"; \
-    test -x "$real"; \
-    mv "$real" "${real}.real"; \
-    printf '#!/bin/sh\nexec "%s.real" --no-sandbox --disable-dev-shm-usage "$@"\n' "$real" > "$real"; \
-    chmod 0755 "$real"; \
-    ln -sf "$real" /usr/bin/chromium; \
-    /usr/bin/chromium --version
+    if [ "${TSEC_WITH_CHROMIUM}" = "1" ]; then \
+        real="$(readlink -f /usr/bin/chromium)"; \
+        test -x "$real"; \
+        mv "$real" "${real}.real"; \
+        printf '#!/bin/sh\nexec "%s.real" --no-sandbox --disable-dev-shm-usage "$@"\n' "$real" > "$real"; \
+        chmod 0755 "$real"; \
+        ln -sf "$real" /usr/bin/chromium; \
+        /usr/bin/chromium --version; \
+    else \
+        echo "Chromium not installed (TSEC_WITH_CHROMIUM=0); PwnTerm browser tool unavailable"; \
+    fi
 
 # PwnTerm static binary (from the Go builder stage).
 COPY --from=builder /out/pwnterm /usr/local/bin/pwnterm
 RUN chmod 0755 /usr/local/bin/pwnterm
 
-# Adapter: runner, API client, tsecbench CLI, prompt, mock server and tests.
-COPY tsecbench/ /opt/tsecbench/
-RUN chmod 0755 /opt/tsecbench/runner.py /opt/tsecbench/tsecbench /opt/tsecbench/mock_server.py \
+# Adapter: ONLY runtime files (never tests/mock fixtures — synthetic flag
+# strings must not be baked into the hosted image).
+COPY tsecbench/api.py tsecbench/gateway.py tsecbench/harvest.py tsecbench/runner.py tsecbench/tsecbench tsecbench/prompt.md /opt/tsecbench/
+RUN chmod 0755 /opt/tsecbench/runner.py /opt/tsecbench/tsecbench \
     && ln -sf /opt/tsecbench/tsecbench /usr/local/bin/tsecbench \
     && chmod -R a+rX /opt/tsecbench
 
@@ -115,7 +115,6 @@ ENV PYTHONUNBUFFERED=1 \
     TOTAL_TIME_LIMIT=28800 \
     TSEC_RESERVE_SECONDS=600 \
     PWNTERM_HOME=/tmp/pwnterm-home \
-    PWNTERM_CHROME_PATH=/usr/bin/chromium \
     PWNTERM_NO_UPDATE_CHECK=1 \
     PWNTERM_UPDATE_CHECK=0 \
     TSEC_RUN_ROOT=/tmp/tsecbench-run

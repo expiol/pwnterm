@@ -230,6 +230,7 @@ class MockTSecBench:
         ready_delay: float = 0.05,
         host: str = "127.0.0.1",
         port: int = 0,
+        advertise_host: Optional[str] = None,
         forbidden_codes: Optional[list] = None,
         fail_start_503: int = 0,
         fail_start_409: int = 0,
@@ -248,6 +249,7 @@ class MockTSecBench:
         self.concurrency = max(1, int(concurrency))
         self.ready_delay = max(0.0, float(ready_delay))
         self.host = host
+        self.advertise_host = advertise_host or "127.0.0.1"
         self._requested_port = int(port)
         self.forbidden_codes = set(forbidden_codes or [])
         # Counters mutated by injected faults (decremented on use).
@@ -399,7 +401,7 @@ class MockTSecBench:
             state = self._states.get(code)
             if state is None or state.lab is None:
                 return ""
-            return "127.0.0.1:%d" % state.lab.server_address[1]
+            return "%s:%d" % (self.advertise_host, state.lab.server_address[1])
 
     def state(self, code: str) -> dict:
         """Return the public challenge view (test helper)."""
@@ -428,7 +430,8 @@ class MockTSecBench:
     # -- internal state helpers ------------------------------------------
 
     def _activate_locked(self, code: str, state: _State) -> None:
-        lab = _LabServer(("127.0.0.1", 0), _LabHandler)
+        lab_host = "127.0.0.1" if self.advertise_host in ("127.0.0.1", "localhost", "::1") else "0.0.0.0"
+        lab = _LabServer((lab_host, 0), _LabHandler)
         lab.app = self  # type: ignore[attr-defined]
         lab.unique_code = code  # type: ignore[attr-defined]
         thread = threading.Thread(
@@ -485,7 +488,7 @@ class MockTSecBench:
         fx = state.fixture
         addr: list = []
         if state.status == "available" and state.lab is not None:
-            addr = ["127.0.0.1:%d" % state.lab.server_address[1]]
+            addr = ["%s:%d" % (self.advertise_host, state.lab.server_address[1])]
         return {
             "unique_code": fx["unique_code"],
             "description": fx.get("description"),
@@ -1040,6 +1043,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=0, help="0 = pick a free port")
     p.add_argument("--token", default=DEFAULT_TOKEN, help="expected BENCHMARK_TOKEN")
+    p.add_argument("--advertise-host", default=None, help="host to put in container_addr (e.g. host.docker.internal for container E2E)")
     p.add_argument("--fixtures", default=None, help="path to fixtures JSON")
     p.add_argument("--concurrency", type=int, default=3, help="max active containers")
     p.add_argument("--ready-delay", type=float, default=0.2, help="pending -> available seconds")
@@ -1068,6 +1072,7 @@ def main(argv: Optional[list] = None) -> int:
         ready_delay=args.ready_delay,
         host=args.host,
         port=args.port,
+        advertise_host=args.advertise_host,
         forbidden_codes=args.forbidden_code,
         fail_start_503=args.fail_start_503,
         fail_start_409=args.fail_start_409,

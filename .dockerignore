@@ -32,3 +32,11 @@ tsecbench/*.tar.gz
 tsecbench/*.tar
 tsecbench/*.tar.zst
 tsecbench/pwnterm-tsecbench*
+
+# TSBench: runtime image must never include tests/mock fixtures (synthetic flags).
+tsecbench/tests
+tsecbench/mock_server.py
+tsecbench/mock_fixtures.json
+tsecbench/README.md
+tsecbench/build.sh
+tsecbench/Dockerfile
