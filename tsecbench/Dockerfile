@@ -112,6 +112,7 @@ RUN chmod 0755 /opt/tsecbench/runner.py /opt/tsecbench/tsecbench \
 # and the operator supplies LLM_API_KEY/LLM_BASE_URL/LLM_MODEL.
 ENV PYTHONUNBUFFERED=1 \
     GATEWAY_MODE=on \
+    TSEC_MODEL_PREFLIGHT=1 \
     TOTAL_TIME_LIMIT=28800 \
     TSEC_RESERVE_SECONDS=600 \
     PWNTERM_HOME=/tmp/pwnterm-home \
