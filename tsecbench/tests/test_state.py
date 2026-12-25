@@ -100,12 +100,31 @@ class ChallengeStateTests(unittest.TestCase):
         self.assertEqual(wrong.pass_count, 0)
 
     def test_saved_state_has_no_secret_fields(self):
+        """The state file is a working note, not a credential store.
+
+        Asserts the real intent: none of the values that authenticate the run
+        may reach disk. A bare substring check on "token" would also reject
+        harmless counters such as ``tokens_input``, so the values are what we
+        look for.
+        """
+
         state = ChallengeState(code="c1")
         state.note_known_bad("flag{x}")
         state.save(self.path)
         blob = self.path.read_text(encoding="utf-8")
-        self.assertNotIn("token", blob.lower())
-        self.assertNotIn("api_key", blob.lower())
+        lowered = blob.lower()
+        for forbidden in (
+            "api_key",
+            "apikey",
+            "authorization",
+            "bearer ",
+            "sk-",
+            "benchmark_token",
+            "llm_api_key",
+        ):
+            self.assertNotIn(forbidden, lowered)
+        # Token *counts* are expected and are not secrets.
+        self.assertIn("tokens_input", lowered)
 
     # -- rendering --------------------------------------------------------
 

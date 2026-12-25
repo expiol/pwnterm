@@ -549,6 +549,86 @@ class RunnerE2ETests(TSecBenchTestCase):
         self.assertEqual(skip["reason"], "insufficient_time")
         self.assertEqual(app.calls["start"].get("rev-3"), 1)
 
+    def test_challenge_token_budget_stops_a_runaway_challenge(self):
+        """A challenge that blows its token budget is stopped early."""
+
+        app = self.start_mock([make_fixture("tok-1", difficulty="easy", flags=["flag{never}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "5000",
+                "TSEC_PASSES": "0",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "1000",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_MAX_TIME_FRACTION": "0",
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn("token_budget_stop", names, names)
+        stop = next(e for e in events if e["event"] == "token_budget_stop")
+        self.assertEqual(stop["scope"], "challenge")
+        self.assertEqual(stop["budget"], 1000)
+        self.assertGreaterEqual(stop["tokens"], 1000)
+        # The pass itself still reported its usage.
+        exit_ev = next(e for e in events if e["event"] == "pwnterm_exit")
+        self.assertEqual(exit_ev["tokens_input"], 5000)
+        self.assertEqual(exit_ev["tokens_output"], 500)
+        self.assertEqual(exit_ev["tokens_total"], 5500)
+        # And the challenge stopped after a single pass rather than looping.
+        runs = [r for r in self._invocations(tmp) if r["kind"] == "run"]
+        self.assertLessEqual(len(runs), 2, "budget should stop after ~1 pass")
+
+    def test_run_token_budget_stops_the_whole_run(self):
+        app = self.start_mock(
+            [
+                make_fixture("tok-2", difficulty="easy", flags=["flag{a}"]),
+                make_fixture("tok-3", difficulty="easy", flags=["flag{b}"]),
+            ]
+        )
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "4000",
+                "TSEC_PASSES": "1",
+                "TSEC_RUN_TOKEN_BUDGET": "1000",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_CHALLENGES": "1",
+            },
+        )
+        events = self._events(proc)
+        stops = [e for e in events if e["event"] == "token_budget_stop"]
+        self.assertTrue(stops, [e["event"] for e in events])
+        self.assertEqual(stops[0]["scope"], "run")
+        self.assertEqual(stops[0]["budget"], 1000)
+
+    def test_token_budget_is_opt_in(self):
+        app = self.start_mock([make_fixture("tok-4", difficulty="easy", flags=["flag{c}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "900000",
+                "TSEC_PASSES": "1",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "0",
+                "TSEC_RUN_TOKEN_BUDGET": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("token_budget_stop", names, names)
+
     def test_auto_passes_zero_continues_until_complete(self):
         app = self.start_mock(
             [

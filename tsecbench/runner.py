@@ -530,6 +530,13 @@ class RunnerConfig:
     # A challenge is only revisited while at least this much run time remains,
     # so a retry can never eat the reserve.
     revisit_min_seconds: float = 600.0
+    # Token budget governance. PwnTerm reports per-request usage on its JSON
+    # stream; a single measured challenge consumed ~42.6M tokens over 504
+    # calls, which is enough to exhaust a provider quota part-way through a
+    # run. These caps stop a runaway challenge before it starves the rest.
+    # 0 disables the respective cap.
+    challenge_token_budget: int = 0   # per challenge attempt
+    run_token_budget: int = 0         # whole run
     # Multi-flag "deep chain" slots: how many multi-flag challenges may be in
     # flight at once. Deep chains are expensive; limiting them keeps the other
     # slots working on breadth. 0 disables the limit.
@@ -624,6 +631,8 @@ def load_config(args: argparse.Namespace) -> RunnerConfig:
     cfg.revisit_min_seconds = max(
         0.0, _env_first_float(["TSEC_REVISIT_MIN_SECONDS"], 600.0)
     )
+    cfg.challenge_token_budget = max(0, _env_int("TSEC_CHALLENGE_TOKEN_BUDGET", 0))
+    cfg.run_token_budget = max(0, _env_int("TSEC_RUN_TOKEN_BUDGET", 0))
     cfg.deepchain_slots = max(0, min(3, _env_int("TSEC_DEEPCHAIN_SLOTS", 0)))
     cfg.dry_run = bool(getattr(args, "dry_run", False))
 
@@ -1049,6 +1058,8 @@ class RunContext:
         self.task_counter_lock = threading.Lock()
         self.secrets = tuple(s for s in (cfg.token, cfg.llm_api_key) if s)
         self.prompt_template = ""
+        self._tokens_total = 0
+        self._tokens_lock = threading.Lock()
         self.instruction_mtime = 0.0
 
     # -- logging helpers ---------------------------------------------------
@@ -1067,6 +1078,18 @@ class RunContext:
             self.log("fatal", error=message)
         except Exception:
             pass
+
+    def add_tokens(self, delta: int) -> None:
+        """Fold a token delta into the run-wide counter (thread-safe)."""
+
+        if not delta:
+            return
+        with self._tokens_lock:
+            self._tokens_total += int(delta)
+
+    def tokens_total(self) -> int:
+        with self._tokens_lock:
+            return self._tokens_total
 
     def stopped(self) -> bool:
         return self.stop_event.is_set()
@@ -1316,6 +1339,9 @@ class ChallengeAttempt:
         # Cross-pass knowledge (see ChallengeState).  Kept on the attempt so the
         # prompt renderer and the fallback submitter share one source of truth.
         self.state = ChallengeState(code=self.code)
+        # Tokens already folded into the run-wide counter, so a revisit or a
+        # later pass only adds the delta.
+        self.tokens_counted = 0
 
     def progress_view(self, ch: Optional[dict] = None) -> dict:
         base = dict(self.challenge if ch is None else ch)
@@ -1348,6 +1374,10 @@ class ChallengeState:
         self.dry_streak = 0
         self.restarts = 0
         self.hints: list = []
+        # Accumulated provider token usage for this challenge, persisted so a
+        # revisit knows what the previous attempt already spent.
+        self.tokens_input = 0
+        self.tokens_output = 0
 
     # -- serialization ----------------------------------------------------
 
@@ -1368,6 +1398,8 @@ class ChallengeState:
         state.pass_count = max(0, int(raw.get("pass_count") or 0))
         state.dry_streak = max(0, int(raw.get("dry_streak") or 0))
         state.restarts = max(0, int(raw.get("restarts") or 0))
+        state.tokens_input = max(0, int(raw.get("tokens_input") or 0))
+        state.tokens_output = max(0, int(raw.get("tokens_output") or 0))
         return state
 
     def to_dict(self) -> dict:
@@ -1382,6 +1414,8 @@ class ChallengeState:
             "pass_count": self.pass_count,
             "dry_streak": self.dry_streak,
             "restarts": self.restarts,
+            "tokens_input": self.tokens_input,
+            "tokens_output": self.tokens_output,
             "updated_at": utc_now_iso(),
         }
 
@@ -1925,6 +1959,32 @@ def _read_capped(path: Path, limit: int) -> bytes:
         return b""
 
 
+_USAGE_RE = re.compile(
+    r'"type"\s*:\s*"usage".{0,400}?"input_tokens"\s*:\s*(\d+).{0,200}?"output_tokens"\s*:\s*(\d+)',
+    re.DOTALL,
+)
+
+
+def extract_token_usage(text: str) -> tuple:
+    """Sum (input_tokens, output_tokens) from PwnTerm's JSON usage events.
+
+    The stream emits ``{"type":"usage","usage":{"input_tokens":N,
+    "output_tokens":N}}`` per request. Scanning with a regex rather than
+    ``json.loads`` per line keeps this working when the log is interleaved with
+    progress output or truncated by the capture cap.
+    """
+
+    total_in = 0
+    total_out = 0
+    for match in _USAGE_RE.finditer(text or ""):
+        try:
+            total_in += int(match.group(1))
+            total_out += int(match.group(2))
+        except (TypeError, ValueError):  # pragma: no cover - defensive
+            continue
+    return total_in, total_out
+
+
 def run_pwnterm_pass(
     ctx: RunContext,
     attempt: ChallengeAttempt,
@@ -2032,6 +2092,7 @@ def run_pwnterm_pass(
     tail_text = redacted
     for cand in harvest.extract_candidates(redacted, limit=200):
         tail_text = tail_text.replace(cand, "<flag sha256:%s>" % hashlib.sha256(cand.encode("utf-8")).hexdigest()[:12])
+    tokens_in, tokens_out = extract_token_usage(raw_text)
     pass_info = {
         "pass": pass_number,
         "returncode": rc,
@@ -2040,6 +2101,9 @@ def run_pwnterm_pass(
         "duration_seconds": round(duration, 2),
         "raw_bytes": len(raw_bytes),
         "spawn_error": spawn_error,
+        "tokens_input": tokens_in,
+        "tokens_output": tokens_out,
+        "tokens_total": tokens_in + tokens_out,
         # Redacted tail so the platform's captured stdout shows the real
         # PwnTerm/model error even if the container's files cannot be fetched.
         "output_tail": tail_text[-600:] if tail_text else "",
@@ -2449,6 +2513,40 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
             else:
                 attempt.state.dry_streak += 1
             attempt.state.save(cdir / "state.json")
+
+            # Token budget: a runaway challenge can exhaust a provider quota and
+            # starve every later challenge (one measured run spent ~42.6M tokens
+            # on a single challenge). Stop this challenge once it exceeds its own
+            # budget, and stop the whole run once the global cap is reached.
+            attempt.state.tokens_input += int(pass_info.get("tokens_input") or 0)
+            attempt.state.tokens_output += int(pass_info.get("tokens_output") or 0)
+            spent = attempt.state.tokens_input + attempt.state.tokens_output
+            ctx.add_tokens(spent - attempt.tokens_counted)
+            attempt.tokens_counted = spent
+            if cfg.challenge_token_budget and spent >= cfg.challenge_token_budget:
+                ctx.log(
+                    "token_budget_stop",
+                    unique_code=code,
+                    scope="challenge",
+                    tokens=spent,
+                    budget=cfg.challenge_token_budget,
+                    pass_number=pass_number,
+                    correct_flag_count=correct,
+                )
+                result["token_budget_stop"] = True
+                break
+            if cfg.run_token_budget and ctx.tokens_total() >= cfg.run_token_budget:
+                ctx.log(
+                    "token_budget_stop",
+                    unique_code=code,
+                    scope="run",
+                    tokens=ctx.tokens_total(),
+                    budget=cfg.run_token_budget,
+                    pass_number=pass_number,
+                )
+                result["token_budget_stop"] = True
+                ctx.stop_event.set()
+                break
 
             # Time-based stall check: a challenge that has produced nothing at
             # all is the single most expensive failure mode in a timed run

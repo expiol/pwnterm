@@ -199,6 +199,27 @@ def _handle_run(argv: list) -> int:
         }
     )
 
+    # Emit a PwnTerm-style usage event so the runner's token accounting can be
+    # exercised without a real model. FAKE_PWNTERM_TOKENS is the per-pass
+    # input/output total.
+    try:
+        token_budget = int(os.environ.get("FAKE_PWNTERM_TOKENS", "0") or 0)
+    except ValueError:
+        token_budget = 0
+    if token_budget > 0:
+        print(
+            json.dumps(
+                {
+                    "type": "usage",
+                    "usage": {
+                        "input_tokens": token_budget,
+                        "output_tokens": max(1, token_budget // 10),
+                    },
+                }
+            ),
+            flush=True,
+        )
+
     if mode == "crash":
         print("fake pwnterm: simulated agent failure", flush=True)
         return 1
