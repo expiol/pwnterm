@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.6.0] - 2026-12-25
+
+### Added
+
+- **Adversarial finding review (`pwnterm review`)** — the second opinion PwnTerm was missing:
+  - `pwnterm review [findings.json]`: deterministic skepticism rules over a finding's own material. No network, no model call — the verdict is reproducible.
+  - Rules that **refute** a claim: `unobserved_privilege` (asserts an internal outcome the agent cannot have observed, e.g. "we obtained domain admin"), `self_described_evidence` (evidence is the target's own account of itself), `asserted_verdict` (conclusion stated without the observation that forces it).
+  - Rules that ask for more evidence: `missing_exchange`, `missing_reproduction`, `speculative_impact`, `reflection_only`, `error_not_impact`, `evidence_not_exchange`.
+  - The reviewer can only refute or ask for more — it **never upgrades** a finding — and it **abstains** when a deterministic oracle receipt or workspace-verified state already decided the claim.
+  - `pwnterm review --task <id>` reviews every finding of an engagement from the local workspace, reading evidence and the evidence-derived verification state (`SplitFindingsByVerification`); refuted findings are listed as "must not be delivered as verified".
+  - `--json` for tooling and `--exit-code` (10 refuted / 20 needs-evidence) for CI gating.
+
+- **Scope-drift detection in the egress gateway** — point-wise denial could not see the shape of an engagement:
+  - Every denial (scope, RoE, kill-switch, WAF — `recordBlockMeta` is the single funnel) is scored over a sliding window across distinct hosts **and** subnets.
+  - `Config.OnDrift` fires at most once per cooldown with the hosts involved; `Gateway.DriftVerdict` / `ResetDrift` let callers query and clear state after an RoE re-review.
+  - Deliberately conservative defaults (8 events, 5 hosts, 2 subnets, 15m cooldown) so one or two typos never trigger it. **It never widens scope**: the only action is to ask the operator to re-review the RoE.
+
+- **TSecBench competition hardening (adapter)** — see the TSecBench section below.
+
+### TSecBench adapter
+
+- **Cross-pass state**: `ChallengeState` (`state.json`) persists confirmed-wrong flags, dead ends, facts and hints, and every later pass starts from them. Wrong flags are learned from both the fallback submitter and the `tsecbench` CLI's `INCORRECT` output, so a rejected value is never re-submitted.
+- **Difficulty budgets**: effective per-challenge budget is the smallest of the difficulty band (`TSEC_DIFFICULTY_BUDGETS`, defaults easy 30m / medium 60m / hard 120m), `TSEC_CHALLENGE_TIMEOUT_SECONDS`, and `TSEC_MAX_TIME_FRACTION` (0.35) of remaining run time — one challenge can no longer consume the engagement.
+- **`TSEC_DRY_PASSES`**: stop a challenge early after N consecutive passes with no new accepted flag.
+- **`TSEC_RESTART_ON_STALL` / `TSEC_MAX_RESTARTS`**: close and re-open the container with a fresh context, carrying state forward.
+- **`TSEC_ALLOW_FREE_HINT`**: request a platform hint only when `hint_cost_radio == 0` (never spends score).
+- **Model preflight** (`TSEC_MODEL_PREFLIGHT`) and redacted `pwnterm_exit.output_tail` for hosted diagnostics.
+- `prompt.md` gained prior-knowledge sections, a `FACT:` / `DEADEND:` end-of-pass protocol, a submission self-check and an explicit give-up instruction.
+
 ## [3.5.1] - 2026-12-19
 
 ### Added

@@ -89,6 +89,9 @@ type ReviewIssue struct {
 }
 
 // ReviewResult is the reviewer's judgement of one finding.
+//
+// Issues and Reasons are always non-nil so that JSON consumers see [] rather
+// than null; an upholding verdict carries an empty list, not a missing one.
 type ReviewResult struct {
 	Verdict ReviewVerdict
 	Issues  []ReviewIssue
@@ -133,7 +136,7 @@ func ReviewFinding(in ReviewInput) ReviewResult {
 	// abstains rather than second-guessing a machine-checked result.
 	for _, receipt := range in.OracleReceipts {
 		if strings.TrimSpace(receipt) != "" {
-			return ReviewResult{Verdict: ReviewUpheld, Skipped: true}
+			return ReviewResult{Verdict: ReviewUpheld, Skipped: true, Issues: []ReviewIssue{}, Reasons: []string{}}
 		}
 	}
 
@@ -242,7 +245,7 @@ func ReviewFinding(in ReviewInput) ReviewResult {
 	}
 
 	if len(issues) == 0 {
-		return ReviewResult{Verdict: ReviewUpheld}
+		return ReviewResult{Verdict: ReviewUpheld, Issues: []ReviewIssue{}, Reasons: []string{}}
 	}
 
 	sort.SliceStable(issues, func(i, j int) bool { return issues[i].Rule < issues[j].Rule })

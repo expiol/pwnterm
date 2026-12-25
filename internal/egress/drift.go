@@ -243,8 +243,15 @@ func canonicalHost(target string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(value), "."))
 }
 
-// subnetOf groups a host for breadth analysis: IPv4 collapses to /24, IPv6 to
-// its /48, and names collapse to their registrable-ish suffix (last two labels).
+// subnetOf groups a host for breadth analysis.
+//
+// IP literals collapse to a network (IPv4 /24, IPv6 /48) because probing
+// neighbouring addresses in one range is the classic scope-drift signal. A
+// hostname is its own group: collapsing names to their registrable domain would
+// hide exactly the pattern we care about, since a tester working through
+// a.example.com, b.example.com and c.example.com is spanning three targets, not
+// one. The "same site, many hosts" case is still visible through the distinct
+// host count.
 func subnetOf(host string) string {
 	if host == "" {
 		return ""
@@ -255,11 +262,7 @@ func subnetOf(host string) string {
 		}
 		return ip.Mask(net.CIDRMask(48, 128)).String() + "/48"
 	}
-	labels := strings.Split(host, ".")
-	if len(labels) <= 2 {
-		return host
-	}
-	return strings.Join(labels[len(labels)-2:], ".")
+	return host
 }
 
 func maxInt(a, b int) int {

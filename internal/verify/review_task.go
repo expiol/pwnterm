@@ -66,7 +66,8 @@ type ReviewTaskSummary struct {
 	Results []ReviewTaskResult    `json:"results"`
 	Counts  map[ReviewVerdict]int `json:"counts"`
 	// Untrusted lists the findings that must not be reported as verified.
-	Untrusted []string `json:"untrusted,omitempty"`
+	// Always non-nil so JSON consumers see [] rather than null.
+	Untrusted []string `json:"untrusted"`
 }
 
 // Blocking reports whether any finding was refuted.
@@ -75,9 +76,10 @@ func (s ReviewTaskSummary) Blocking() bool { return s.Counts[ReviewRefuted] > 0 
 // ReviewTask reviews a batch of stored findings.
 func ReviewTask(taskID string, inputs []ReviewInput, findingIDs []string, titles []string, severities []string, statuses []string) ReviewTaskSummary {
 	summary := ReviewTaskSummary{
-		TaskID:  taskID,
-		Counts:  map[ReviewVerdict]int{},
-		Results: make([]ReviewTaskResult, 0, len(inputs)),
+		TaskID:    taskID,
+		Counts:    map[ReviewVerdict]int{},
+		Results:   make([]ReviewTaskResult, 0, len(inputs)),
+		Untrusted: []string{},
 	}
 	for i, in := range inputs {
 		result := ReviewFinding(in)

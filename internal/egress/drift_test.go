@@ -169,7 +169,7 @@ func TestSubnetOfGrouping(t *testing.T) {
 	cases := map[string]string{
 		"10.0.1.55":       "10.0.1.0/24",
 		"10.0.2.9":        "10.0.2.0/24",
-		"api.example.com": "example.com",
+		"api.example.com": "api.example.com",
 		"example.com":     "example.com",
 	}
 	for input, want := range cases {
@@ -179,6 +179,35 @@ func TestSubnetOfGrouping(t *testing.T) {
 	}
 	if a, b := subnetOf("10.0.1.1"), subnetOf("10.0.1.200"); a != b {
 		t.Errorf("hosts in one /24 must share a subnet group: %q vs %q", a, b)
+	}
+	// Distinct hostnames must never collapse into one group: a tester working
+	// through several subdomains of one site is spanning several targets.
+	if a, b := subnetOf("a.example.com"), subnetOf("b.example.com"); a == b {
+		t.Errorf("distinct hostnames must not collapse: %q vs %q", a, b)
+	}
+}
+
+// Cross-domain probing under one registrable domain used to be invisible
+// because names collapsed to their last two labels.
+func TestDriftDetectsSiblingSubdomains(t *testing.T) {
+	cfg := DefaultDriftConfig()
+	cfg.MinEvents = 6
+	cfg.DistinctHosts = 4
+	d := NewDriftDetector(cfg)
+	now := time.Now()
+	hosts := []string{
+		"api.example.com", "admin.example.com", "staging.example.com",
+		"internal.example.com", "beta.example.com", "old.example.com",
+	}
+	var verdict DriftVerdict
+	for i, host := range hosts {
+		verdict = d.Observe(driftEvent("t1", "https://"+host+"/probe", now.Add(time.Duration(i)*time.Second)))
+	}
+	if !verdict.Suspected {
+		t.Fatalf("sibling-subdomain probing must be reported: %+v", verdict)
+	}
+	if verdict.Subnets < 2 {
+		t.Fatalf("each hostname is its own group, got %d", verdict.Subnets)
 	}
 }
 
