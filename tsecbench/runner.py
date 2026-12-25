@@ -92,6 +92,17 @@ DEFAULT_MAX_DESCRIPTION_CHARS = 12000
 DEFAULT_PWNTERM_LOG_MAX_BYTES = 64 * 1024 * 1024
 DEFAULT_MODEL_PREFLIGHT_TIMEOUT = 45.0
 MAX_PASSES = 20  # explicit cap; TSEC_PASSES=0 means keep retrying up to this cap or the 2h budget
+# Per-difficulty time budgets (seconds).  A single challenge must never be able to
+# eat the whole run: the effective budget is also capped by a fraction of the
+# remaining run time and by TSEC_CHALLENGE_TIMEOUT_SECONDS.
+DEFAULT_DIFFICULTY_BUDGETS = {
+    "easy": 1800.0,    # 30 min
+    "medium": 3600.0,  # 60 min
+    "hard": 7200.0,    # 120 min
+}
+DIFFICULTY_BUDGET_FALLBACK = 3600.0
+DEFAULT_MAX_TIME_FRACTION = 0.35  # no challenge may consume more than 35% of remaining run time
+STATE_SCHEMA = "tsecbench.challenge.state/v1"
 DEFAULT_KILL_GRACE = 5.0
 DIFFICULTY_RANK = {"easy": 0, "medium": 1, "hard": 2}
 _TRUTHY = ("1", "true", "yes", "on", "y")
@@ -150,6 +161,167 @@ def flag_digest(flag: str) -> dict:
         "flag_len": len(flag),
         "flag_sha256_16": hashlib.sha256(flag.encode("utf-8", "replace")).hexdigest()[:16],
     }
+
+
+def _clamp_fraction(raw: Any) -> float:
+    """Clamp a 0..1 fraction (0 disables the cap)."""
+
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_TIME_FRACTION
+    if value <= 0:
+        return 0.0
+    return min(1.0, value)
+
+
+def _parse_difficulty_budgets(raw: Any) -> dict:
+    """Parse ``TSEC_DIFFICULTY_BUDGETS`` (``easy=1800,medium=3600,hard=7200``)."""
+
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    budgets: dict = {}
+    for chunk in text.replace(";", ",").split(","):
+        item = chunk.strip()
+        if not item or "=" not in item:
+            continue
+        key, _, value = item.partition("=")
+        key = key.strip().lower()
+        if not key:
+            continue
+        try:
+            seconds = float(value.strip())
+        except ValueError:
+            continue
+        if seconds > 0:
+            budgets[key] = seconds
+    return budgets
+
+
+NOTE_FACT_RE = re.compile(r"^\s*FACT:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+NOTE_DEADEND_RE = re.compile(r"^\s*DEADEND:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+CLI_FLAG_IN_LINE_RE = re.compile(r"'([^']{1,4096})'|\"([^\"]{1,4096})\"")
+
+
+def _maybe_request_hint(ctx: "RunContext", attempt: "ChallengeAttempt", cdir: Path) -> None:
+    """Ask the platform for a hint, but only when it is free.
+
+    ``hint_cost_radio`` is a per-challenge platform setting; when it is zero the
+    hint costs no score, so taking it is strictly positive information.  When
+    the ratio is non-zero (or unknown) the runner leaves the hint alone.
+    """
+
+    code = attempt.code
+    try:
+        resp = ctx.client.hint(code)
+    except ConflictError as exc:
+        # Already completed, or the task ended: nothing to learn here.
+        ctx.log("hint_skipped", unique_code=code, reason="conflict", error=ctx.logger.scrub(str(exc)))
+        return
+    except TSecBenchError as exc:
+        ctx.log("hint_skipped", unique_code=code, reason="error", error=ctx.logger.scrub(str(exc)))
+        return
+    if not isinstance(resp, dict):
+        return
+    ratio = resp.get("hint_cost_radio", resp.get("hint_cost_ratio"))
+    if ratio is not None:
+        try:
+            if float(ratio) > 0:
+                ctx.log("hint_skipped", unique_code=code, reason="costly", hint_cost_radio=float(ratio))
+                return
+        except (TypeError, ValueError):
+            ctx.log("hint_skipped", unique_code=code, reason="unknown_cost")
+            return
+    text = str(resp.get("hint") or "").strip()
+    if not text:
+        ctx.log("hint_skipped", unique_code=code, reason="empty")
+        return
+    if attempt.state.note_hint(text):
+        attempt.state.save(cdir / "state.json")
+        ctx.log("hint_taken", unique_code=code, hint_chars=len(text), hints=len(attempt.state.hints))
+
+
+def _absorb_pass_notes(ctx: "RunContext", attempt: "ChallengeAttempt", cdir: Path, tail: str) -> None:
+    """Collect machine-readable notes the agent emitted during a pass.
+
+    The prompt asks the agent to end a pass with ``FACT: ...`` / ``DEADEND: ...``
+    lines.  Parsing them (best effort; the agent may ignore the format) is what
+    turns a throwaway pass into durable knowledge for the next one.
+    """
+
+    text = str(tail or "")
+    if not text:
+        return
+    learned = 0
+    # The agent submits flags through the `tsecbench` CLI, so the harness only
+    # learns about rejections by reading the CLI's own output.  Without this the
+    # next pass happily re-submits the same wrong value.
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("INCORRECT"):
+            continue
+        for match in CLI_FLAG_IN_LINE_RE.finditer(stripped):
+            flag = next((g for g in match.groups() if g), "")
+            if not flag:
+                continue
+            if attempt.state.note_known_bad(flag):
+                learned += 1
+                ctx.log(
+                    "known_bad_recorded",
+                    unique_code=attempt.code,
+                    source="cli_output",
+                    known_bad=len(attempt.state.known_bad_flags),
+                    **flag_digest(flag),
+                )
+    for match in NOTE_FACT_RE.finditer(text):
+        payload = match.group(1).strip()
+        if not payload:
+            continue
+        title, _, content = payload.partition("::")
+        if attempt.state.note_fact(title.strip(), content.strip()):
+            learned += 1
+    for match in NOTE_DEADEND_RE.finditer(text):
+        payload = match.group(1).strip()
+        if not payload:
+            continue
+        parts = [part.strip() for part in payload.split("::")]
+        reason = parts[0] if parts else ""
+        tested = parts[1] if len(parts) > 1 else ""
+        observed = parts[2] if len(parts) > 2 else ""
+        if attempt.state.note_dead_end(reason, tested, observed):
+            learned += 1
+    if learned:
+        ctx.log(
+            "notes_learned",
+            unique_code=attempt.code,
+            learned=learned,
+            facts=len(attempt.state.facts),
+            dead_ends=len(attempt.state.dead_ends),
+        )
+
+
+def challenge_budget_seconds(cfg: "RunnerConfig", ch: dict, remaining_seconds: float) -> float:
+    """Effective per-challenge budget.
+
+    Three limits apply, and the smallest wins:
+
+    1. the difficulty band (``TSEC_DIFFICULTY_BUDGETS`` / built-in defaults),
+    2. ``TSEC_CHALLENGE_TIMEOUT_SECONDS`` (hard ceiling),
+    3. a fraction of the remaining run time (``TSEC_MAX_TIME_FRACTION``), so no
+       single challenge can consume the whole engagement.
+    """
+
+    difficulty = str(ch.get("difficulty", "") or "").strip().lower()
+    budgets = cfg.difficulty_budgets or DEFAULT_DIFFICULTY_BUDGETS
+    band = float(budgets.get(difficulty, DIFFICULTY_BUDGET_FALLBACK))
+    ceiling = float(cfg.challenge_timeout)
+    # The configured per-challenge timeout is an explicit ceiling: an operator
+    # who sets 2s means 2s, not "2s or the difficulty band, whichever is larger".
+    budget = min(band, ceiling) if ceiling > 0 else band
+    if cfg.max_time_fraction > 0 and remaining_seconds > 0:
+        budget = min(budget, remaining_seconds * cfg.max_time_fraction)
+    return max(1.0, budget)
 
 
 def _extract_addrs(ch: dict) -> list:
@@ -256,6 +428,15 @@ class RunnerConfig:
     llm_key_via_env: bool = False
     model_preflight: bool = False
     model_preflight_timeout: float = 45.0
+    # -- scheduling / state (competition tuning) --
+    difficulty_budgets: dict = dataclasses.field(default_factory=dict)
+    max_time_fraction: float = DEFAULT_MAX_TIME_FRACTION
+    dry_passes: int = 0          # 0 = disabled; N = finish a challenge early after N dry passes
+    allow_free_hint: bool = False  # consult the platform hint when hint_cost_radio == 0
+    restart_on_stall: bool = False  # give a stalled challenge a fresh context/container
+    max_restarts: int = 1           # how many fresh-container restarts per challenge
+    reviewer_enabled: bool = False  # read-only review pass between solving passes
+    reviewer_every: int = 2         # run the reviewer after every N solving passes
     dry_run: bool = False
     prompt_path: str = os.path.join(_HERE, "prompt.md")
 
@@ -324,6 +505,16 @@ def load_config(args: argparse.Namespace) -> RunnerConfig:
     cfg.model_preflight_timeout = max(
         5.0, _env_first_float(["TSEC_MODEL_PREFLIGHT_TIMEOUT_SECONDS"], DEFAULT_MODEL_PREFLIGHT_TIMEOUT)
     )
+    cfg.difficulty_budgets = _parse_difficulty_budgets(_env("TSEC_DIFFICULTY_BUDGETS"))
+    cfg.max_time_fraction = _clamp_fraction(
+        _env_first_float(["TSEC_MAX_TIME_FRACTION"], DEFAULT_MAX_TIME_FRACTION)
+    )
+    cfg.dry_passes = max(0, _env_int("TSEC_DRY_PASSES", 0))
+    cfg.allow_free_hint = _truthy(_env("TSEC_ALLOW_FREE_HINT"))
+    cfg.restart_on_stall = _truthy(_env("TSEC_RESTART_ON_STALL"))
+    cfg.max_restarts = max(0, min(5, _env_int("TSEC_MAX_RESTARTS", 1)))
+    cfg.reviewer_enabled = _truthy(_env("TSEC_REVIEWER"))
+    cfg.reviewer_every = max(1, _env_int("TSEC_REVIEWER_EVERY", 2))
     cfg.dry_run = bool(getattr(args, "dry_run", False))
 
     codes_raw = getattr(args, "codes", None)
@@ -840,7 +1031,8 @@ def _truncate(text: Any, limit: int) -> str:
 
 
 def render_prompt(template: str, *, ch: dict, targets: list, workdir: str,
-                  remaining_seconds: float, pass_number: int, passes_total: Any) -> str:
+                  remaining_seconds: float, pass_number: int, passes_total: Any,
+                  state: Optional["ChallengeState"] = None) -> str:
     flag_count = int(ch.get("flag_count") or 0)
     correct = int(ch.get("correct_flag_count") or 0)
     description = _truncate(ch.get("description"), 12000)
@@ -863,6 +1055,12 @@ def render_prompt(template: str, *, ch: dict, targets: list, workdir: str,
         "challenge_file": os.path.join(workdir, "challenge.json"),
         "targets_file": os.path.join(workdir, "targets.txt"),
         "roe_file": os.path.join(workdir, "roe.json"),
+        # Cross-pass knowledge: without this every pass restarts from zero.
+        "known_bad_flags": state.render_known_bad() if state is not None else "(none yet)",
+        "prior_dead_ends": state.render_dead_ends() if state is not None else "(none yet)",
+        "prior_facts": state.render_facts() if state is not None else "(none yet)",
+        "prior_pass_count": str(state.pass_count if state is not None else 0),
+        "platform_hints": state.render_hints() if state is not None else "(no hints requested)",
     }
     try:
         return string.Template(template).safe_substitute(values)
@@ -962,10 +1160,213 @@ class ChallengeAttempt:
         self.passes: list = []
         self.flag_hashes: list = []
         self.closed: dict = {"attempted": False, "ok": True}
+        # Cross-pass knowledge (see ChallengeState).  Kept on the attempt so the
+        # prompt renderer and the fallback submitter share one source of truth.
+        self.state = ChallengeState(code=self.code)
 
     def progress_view(self, ch: Optional[dict] = None) -> dict:
         base = dict(self.challenge if ch is None else ch)
         return base
+
+
+class ChallengeState:
+    """Durable per-challenge knowledge shared across PwnTerm passes.
+
+    A PwnTerm pass is a fresh process: without this, pass 2 knows nothing about
+    what pass 1 already tried.  The state records confirmed-wrong flags, dead
+    ends, facts and submitted values so that every later pass starts from what is
+    already known instead of re-deriving it.  It is intentionally small, plain
+    JSON and never contains the benchmark token.
+    """
+
+    MAX_DEAD_ENDS = 40
+    MAX_FACTS = 60
+    MAX_KNOWN_BAD = 60
+    MAX_TEXT = 600
+
+    def __init__(self, code: str = "") -> None:
+        self.code = code
+        self.schema = STATE_SCHEMA
+        self.known_bad_flags: list = []
+        self.dead_ends: list = []
+        self.facts: list = []
+        self.submitted: list = []
+        self.pass_count = 0
+        self.dry_streak = 0
+        self.restarts = 0
+        self.hints: list = []
+
+    # -- serialization ----------------------------------------------------
+
+    @classmethod
+    def load(cls, path: Path, code: str = "") -> "ChallengeState":
+        state = cls(code=code)
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return state
+        if not isinstance(raw, dict):
+            return state
+        state.known_bad_flags = _clean_str_list(raw.get("known_bad_flags"))
+        state.submitted = _clean_str_list(raw.get("submitted"))
+        state.dead_ends = _clean_records(raw.get("dead_ends"), ("reason", "tested", "observed"))
+        state.facts = _clean_records(raw.get("facts"), ("title", "content"))
+        state.hints = _clean_str_list(raw.get("hints"))
+        state.pass_count = max(0, int(raw.get("pass_count") or 0))
+        state.dry_streak = max(0, int(raw.get("dry_streak") or 0))
+        state.restarts = max(0, int(raw.get("restarts") or 0))
+        return state
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": self.schema,
+            "unique_code": self.code,
+            "known_bad_flags": list(self.known_bad_flags),
+            "dead_ends": list(self.dead_ends),
+            "facts": list(self.facts),
+            "submitted": list(self.submitted),
+            "hints": list(self.hints),
+            "pass_count": self.pass_count,
+            "dry_streak": self.dry_streak,
+            "restarts": self.restarts,
+            "updated_at": utc_now_iso(),
+        }
+
+    def save(self, path: Path) -> None:
+        try:
+            _write_private(
+                Path(path), json.dumps(self.to_dict(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+            )
+        except OSError:
+            pass
+
+    # -- mutation ---------------------------------------------------------
+
+    def note_known_bad(self, flag: str) -> bool:
+        """Record a confirmed-wrong flag.  Returns True when it was new."""
+
+        value = str(flag or "").strip()
+        if not value or value in self.known_bad_flags:
+            return False
+        self.known_bad_flags.append(value)
+        del self.known_bad_flags[: max(0, len(self.known_bad_flags) - self.MAX_KNOWN_BAD)]
+        return True
+
+    def note_submitted(self, flag: str) -> None:
+        value = str(flag or "").strip()
+        if value and value not in self.submitted:
+            self.submitted.append(value)
+
+    def note_dead_end(self, reason: str, tested: str = "", observed: str = "") -> bool:
+        reason = _short_text(reason, self.MAX_TEXT)
+        if not reason:
+            return False
+        tested = _short_text(tested, self.MAX_TEXT)
+        observed = _short_text(observed, self.MAX_TEXT)
+        for row in self.dead_ends:
+            if row.get("reason") == reason and row.get("tested") == tested:
+                return False
+        self.dead_ends.append({"reason": reason, "tested": tested, "observed": observed})
+        del self.dead_ends[: max(0, len(self.dead_ends) - self.MAX_DEAD_ENDS)]
+        return True
+
+    def note_fact(self, title: str, content: str = "") -> bool:
+        title = _short_text(title, 200)
+        if not title:
+            return False
+        content = _short_text(content, self.MAX_TEXT)
+        for row in self.facts:
+            if row.get("title") == title:
+                return False
+        self.facts.append({"title": title, "content": content})
+        del self.facts[: max(0, len(self.facts) - self.MAX_FACTS)]
+        return True
+
+    # -- prompt rendering -------------------------------------------------
+
+    def render_known_bad(self, limit: int = 20) -> str:
+        if not self.known_bad_flags:
+            return "(none yet)"
+        rows = self.known_bad_flags[-limit:]
+        lines = [
+            "These exact values were already submitted and REJECTED by the platform.",
+            "They are confirmed wrong: never submit them again, and treat any path",
+            "that leads back to one of them as a dead end.",
+        ]
+        lines.extend("- `%s`" % value for value in rows)
+        return "\n".join(lines)
+
+    def render_dead_ends(self, limit: int = 15) -> str:
+        if not self.dead_ends:
+            return "(none yet)"
+        lines = []
+        for row in self.dead_ends[-limit:]:
+            line = "- %s" % row.get("reason", "")
+            if row.get("tested"):
+                line += " (tested: %s)" % row["tested"]
+            if row.get("observed"):
+                line += " (observed: %s)" % row["observed"]
+            lines.append(line)
+        return "\n".join(lines)
+
+    def render_hints(self, limit: int = 5) -> str:
+        if not self.hints:
+            return "(no hints requested)"
+        return "\n".join("- %s" % h for h in self.hints[-limit:])
+
+    def note_hint(self, text: str) -> bool:
+        value = _short_text(text, self.MAX_TEXT)
+        if not value or value in self.hints:
+            return False
+        self.hints.append(value)
+        del self.hints[: max(0, len(self.hints) - 10)]
+        return True
+
+    def render_facts(self, limit: int = 25) -> str:
+        if not self.facts:
+            return "(none yet)"
+        lines = []
+        for row in self.facts[-limit:]:
+            line = "- %s" % row.get("title", "")
+            if row.get("content"):
+                line += ": %s" % row["content"]
+            lines.append(line)
+        return "\n".join(lines)
+
+
+def _clean_str_list(raw: Any, limit: int = 200) -> list:
+    if not isinstance(raw, list):
+        return []
+    out: list = []
+    for item in raw:
+        value = str(item or "").strip()
+        if value and value not in out:
+            out.append(value)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _clean_records(raw: Any, keys: tuple, limit: int = 100) -> list:
+    if not isinstance(raw, list):
+        return []
+    out: list = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        row = {key: _short_text(item.get(key), 600) for key in keys}
+        if any(row.values()):
+            out.append(row)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _short_text(raw: Any, limit: int) -> str:
+    text = " ".join(str(raw or "").split())
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    return text
 
 
 def write_challenge_files(attempt: ChallengeAttempt, cur: dict, run_id: str) -> None:
@@ -1489,8 +1890,11 @@ def run_pwnterm_pass(
         # Redacted tail so the platform's captured stdout shows the real
         # PwnTerm/model error even if the container's files cannot be fetched.
         "output_tail": tail_text[-600:] if tail_text else "",
+        # Unredacted tail is kept in-memory only, to parse FACT/DEADEND notes.
+        "notes_text": redacted[-20000:],
     }
-    ctx.log("pwnterm_exit", unique_code=code, **pass_info)
+    log_info = {k: v for k, v in pass_info.items() if k != "notes_text"}
+    ctx.log("pwnterm_exit", unique_code=code, **log_info)
     return pass_info
 
 
@@ -1575,6 +1979,9 @@ def submit_fallback(
             break
         if cand in attempt.attempted_flags:
             continue
+        if cand in attempt.state.known_bad_flags:
+            # Confirmed wrong in an earlier pass; never submit it again.
+            continue
         with ctx.fallback_lock:
             if cfg.max_flags and ctx.fallback_submits_total >= cfg.max_flags:
                 ctx.log(
@@ -1647,6 +2054,17 @@ def submit_fallback(
         if was_correct:
             attempt.flag_hashes.append(flag_digest(cand)["flag_sha256_16"])
             submitted_now += 1
+            attempt.state.note_submitted(cand)
+        elif not duplicate:
+            # Confirmed wrong: remember it so no later pass repeats the mistake.
+            if attempt.state.note_known_bad(cand):
+                ctx.log(
+                    "known_bad_recorded",
+                    unique_code=code,
+                    pass_number=pass_number,
+                    known_bad=len(attempt.state.known_bad_flags),
+                    **flag_digest(cand),
+                )
         ctx.log(
             "fallback_submit",
             unique_code=code,
@@ -1715,7 +2133,10 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
         "error": "",
     }
     worker_start = time.monotonic()
-    attempt_deadline = min(ctx.work_deadline, worker_start + cfg.challenge_timeout)
+    remaining_run = max(0.0, ctx.work_deadline - worker_start)
+    attempt_budget = challenge_budget_seconds(cfg, ch, remaining_run)
+    attempt_deadline = min(ctx.work_deadline, worker_start + attempt_budget)
+    result["budget_seconds"] = round(attempt_budget, 1)
     try:
         cdir.mkdir(parents=True, exist_ok=True)
         try:
@@ -1745,6 +2166,18 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
                 return result
             if not attempt.targets:
                 raise ChallengeStartError("challenge did not report a target address")
+
+        # Load any knowledge left by a previous attempt of this challenge.
+        attempt.state = ChallengeState.load(cdir / "state.json", code=code)
+        if attempt.state.pass_count or attempt.state.known_bad_flags:
+            ctx.log(
+                "state_loaded",
+                unique_code=code,
+                pass_count=attempt.state.pass_count,
+                known_bad=len(attempt.state.known_bad_flags),
+                dead_ends=len(attempt.state.dead_ends),
+                facts=len(attempt.state.facts),
+            )
 
         # Write the RoE and create the PwnTerm task once per challenge.
         roe = build_roe(code, attempt.targets)
@@ -1776,6 +2209,14 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
             if now >= pass_deadline - 0.5:
                 break
             remaining = pass_deadline - now
+            # A hint is only worth taking when the platform charges nothing for
+            # it; the runner never spends score on a hint by default.
+            if (
+                cfg.allow_free_hint
+                and not attempt.state.hints
+                and attempt.state.dry_streak >= 1
+            ):
+                _maybe_request_hint(ctx, attempt, cdir)
             prompt = render_prompt(
                 ctx.prompt_template,
                 ch=progress,
@@ -1784,12 +2225,19 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
                 remaining_seconds=remaining,
                 pass_number=pass_number,
                 passes_total=passes_total_label,
+                state=attempt.state,
             )
+            attempt.state.pass_count = pass_number
+            flags_before = correct
             pass_info = run_pwnterm_pass(ctx, attempt, prompt, pass_number, pass_deadline)
             attempt.passes.append(pass_info)
             result["passes"] = list(attempt.passes)
             timed_out_any = timed_out_any or bool(pass_info.get("timed_out"))
             interrupted_any = interrupted_any or bool(pass_info.get("interrupted"))
+
+            # Learn from this pass: facts, dead ends and rejected flags become
+            # part of the durable state that the next pass starts from.
+            _absorb_pass_notes(ctx, attempt, cdir, pass_info.get("notes_text", ""))
 
             # Refresh progress after the pass.
             cur = ctx.fetch(code)
@@ -1799,6 +2247,71 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
                 correct = int(cur.get("correct_flag_count") or 0)
                 completed = bool(cur.get("is_completed")) or (flag_count > 0 and correct >= flag_count)
             if completed:
+                break
+
+            # Dry-out detection: a pass that produced no new accepted flag is a
+            # dry wave.  Too many consecutive dry waves means this challenge is
+            # not converging, so stop spending the run's budget on it.
+            if correct > flags_before:
+                attempt.state.dry_streak = 0
+            else:
+                attempt.state.dry_streak += 1
+            attempt.state.save(cdir / "state.json")
+            if cfg.dry_passes and attempt.state.dry_streak >= cfg.dry_passes:
+                ctx.log(
+                    "dry_out",
+                    unique_code=code,
+                    dry_streak=attempt.state.dry_streak,
+                    pass_number=pass_number,
+                    correct_flag_count=correct,
+                    flag_count=flag_count,
+                    restarts=attempt.state.restarts,
+                )
+                result["dry_out"] = True
+                if (
+                    cfg.restart_on_stall
+                    and attempt.state.restarts < cfg.max_restarts
+                    and time.monotonic() < attempt_deadline - 60
+                ):
+                    # A new pass in the same container can be anchored by
+                    # everything that already failed.  Close the container,
+                    # start a fresh one, and keep the durable state so the agent
+                    # starts over with its own notes instead of from zero.
+                    attempt.state.restarts += 1
+                    attempt.state.dry_streak = 0
+                    attempt.state.save(cdir / "state.json")
+                    ctx.log(
+                        "restart_stall",
+                        unique_code=code,
+                        restart=attempt.state.restarts,
+                        correct_flag_count=correct,
+                    )
+                    result["restarts"] = attempt.state.restarts
+                    try:
+                        closed = _close_challenge(ctx, attempt)
+                        attempt.closed = closed
+                        result["close"] = closed
+                    except Exception as exc:  # pragma: no cover - defensive
+                        ctx.log("close_error", unique_code=code, error=str(exc))
+                    attempt.ready = False
+                    attempt.close_needed = False
+                    attempt.start_attempted = False
+                    attempt.task_id = None
+                    attempt.raw_outputs = []
+                    fresh = acquire_container(ctx, attempt, attempt_deadline)
+                    attempt.challenge = fresh
+                    progress = fresh
+                    flag_count = int(fresh.get("flag_count") or 0)
+                    correct = int(fresh.get("correct_flag_count") or 0)
+                    result["targets"] = list(attempt.targets)
+                    roe = build_roe(code, attempt.targets)
+                    _write_private(
+                        cdir / "roe.json",
+                        json.dumps(roe, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                    )
+                    attempt.task_id = create_pwnterm_task(ctx, attempt)
+                    result["task_id"] = attempt.task_id or ""
+                    continue
                 break
 
             # Harvest candidates from the pass output + workspace artifacts.

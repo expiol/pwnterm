@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""Tests for cross-pass challenge state and difficulty-budget scheduling.
+
+These cover the competition-hardening work: a PwnTerm pass is a fresh process,
+so anything learned in pass N must be persisted to be usable in pass N+1.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)  # tsecbench/, where runner.py lives
+for _path in (_ROOT, _HERE):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import runner  # noqa: E402
+from runner import (  # noqa: E402
+    ChallengeState,
+    RunnerConfig,
+    challenge_budget_seconds,
+    render_prompt,
+)
+
+
+class ChallengeStateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="tsec-state-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, True))
+        self.path = self.tmp / "state.json"
+
+    # -- basic mutation ---------------------------------------------------
+
+    def test_known_bad_flags_are_deduped_and_capped(self):
+        state = ChallengeState(code="c1")
+        self.assertTrue(state.note_known_bad("flag{a}"))
+        self.assertFalse(state.note_known_bad("flag{a}"))
+        self.assertFalse(state.note_known_bad(""))
+        for i in range(state.MAX_KNOWN_BAD + 10):
+            state.note_known_bad("flag{bulk_%d}" % i)
+        self.assertLessEqual(len(state.known_bad_flags), state.MAX_KNOWN_BAD)
+        # oldest entries are dropped, newest retained
+        self.assertIn("flag{bulk_%d}" % (state.MAX_KNOWN_BAD + 9), state.known_bad_flags)
+
+    def test_dead_end_dedupes_on_reason_and_scope(self):
+        state = ChallengeState()
+        self.assertTrue(state.note_dead_end("sqli in login", "username field", "401"))
+        self.assertFalse(state.note_dead_end("sqli in login", "username field", "different"))
+        self.assertTrue(state.note_dead_end("sqli in login", "search field", "401"))
+        self.assertEqual(len(state.dead_ends), 2)
+
+    def test_fact_dedupes_on_title(self):
+        state = ChallengeState()
+        self.assertTrue(state.note_fact("Flask debug console", "/console returns werkzeug"))
+        self.assertFalse(state.note_fact("Flask debug console", "other"))
+        self.assertEqual(len(state.facts), 1)
+
+    def test_blank_inputs_are_ignored(self):
+        state = ChallengeState()
+        self.assertFalse(state.note_dead_end(""))
+        self.assertFalse(state.note_fact(""))
+        state.note_submitted("")
+        self.assertEqual(state.submitted, [])
+
+    # -- persistence ------------------------------------------------------
+
+    def test_round_trip_through_disk(self):
+        state = ChallengeState(code="c9")
+        state.note_known_bad("flag{bad}")
+        state.note_dead_end("xss in search", "q param", "escaped")
+        state.note_fact("nginx 1.25", "server header")
+        state.note_submitted("flag{good}")
+        state.pass_count = 3
+        state.dry_streak = 1
+        state.save(self.path)
+
+        loaded = ChallengeState.load(self.path, code="c9")
+        self.assertEqual(loaded.known_bad_flags, ["flag{bad}"])
+        self.assertEqual(loaded.submitted, ["flag{good}"])
+        self.assertEqual(loaded.pass_count, 3)
+        self.assertEqual(loaded.dry_streak, 1)
+        self.assertEqual(len(loaded.dead_ends), 1)
+        self.assertEqual(loaded.dead_ends[0]["reason"], "xss in search")
+        self.assertEqual(len(loaded.facts), 1)
+
+    def test_load_missing_or_corrupt_file_is_empty(self):
+        empty = ChallengeState.load(self.tmp / "nope.json", code="c")
+        self.assertEqual(empty.known_bad_flags, [])
+        self.path.write_text("{not json", encoding="utf-8")
+        corrupt = ChallengeState.load(self.path, code="c")
+        self.assertEqual(corrupt.known_bad_flags, [])
+        self.path.write_text('["wrong type"]', encoding="utf-8")
+        wrong = ChallengeState.load(self.path, code="c")
+        self.assertEqual(wrong.pass_count, 0)
+
+    def test_saved_state_has_no_secret_fields(self):
+        state = ChallengeState(code="c1")
+        state.note_known_bad("flag{x}")
+        state.save(self.path)
+        blob = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("token", blob.lower())
+        self.assertNotIn("api_key", blob.lower())
+
+    # -- rendering --------------------------------------------------------
+
+    def test_render_helpers_are_empty_safe(self):
+        state = ChallengeState()
+        self.assertEqual(state.render_known_bad(), "(none yet)")
+        self.assertEqual(state.render_dead_ends(), "(none yet)")
+        self.assertEqual(state.render_facts(), "(none yet)")
+
+    def test_render_known_bad_warns_against_resubmission(self):
+        state = ChallengeState()
+        state.note_known_bad("flag{wrong}")
+        text = state.render_known_bad()
+        self.assertIn("flag{wrong}", text)
+        self.assertIn("REJECTED", text)
+        self.assertIn("never submit", text.lower())
+
+    def test_render_dead_ends_includes_scope_and_observation(self):
+        state = ChallengeState()
+        state.note_dead_end("path traversal", "../../etc/passwd", "403 from nginx")
+        text = state.render_dead_ends()
+        self.assertIn("path traversal", text)
+        self.assertIn("../../etc/passwd", text)
+        self.assertIn("403 from nginx", text)
+
+
+class DifficultyBudgetTests(unittest.TestCase):
+    def _cfg(self, **overrides) -> RunnerConfig:
+        cfg = RunnerConfig()
+        cfg.challenge_timeout = 7200.0
+        cfg.max_time_fraction = 0.35
+        for key, value in overrides.items():
+            setattr(cfg, key, value)
+        return cfg
+
+    def test_default_bands(self):
+        cfg = self._cfg()
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "easy"}, 100000.0), 1800.0)
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "medium"}, 100000.0), 3600.0)
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "hard"}, 100000.0), 7200.0)
+
+    def test_unknown_difficulty_uses_fallback(self):
+        cfg = self._cfg()
+        self.assertEqual(
+            challenge_budget_seconds(cfg, {"difficulty": "insane"}, 100000.0),
+            runner.DIFFICULTY_BUDGET_FALLBACK,
+        )
+        self.assertEqual(
+            challenge_budget_seconds(cfg, {}, 100000.0), runner.DIFFICULTY_BUDGET_FALLBACK
+        )
+
+    def test_configured_ceiling_wins_over_band(self):
+        """An operator setting a small timeout must actually get that timeout."""
+        cfg = self._cfg(challenge_timeout=2.0)
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "hard"}, 100000.0), 2.0)
+
+    def test_remaining_time_fraction_caps_budget(self):
+        cfg = self._cfg()
+        # 1000s remaining * 0.35 = 350s, well below the hard band
+        self.assertAlmostEqual(
+            challenge_budget_seconds(cfg, {"difficulty": "hard"}, 1000.0), 350.0, places=4
+        )
+
+    def test_fraction_can_be_disabled(self):
+        cfg = self._cfg(max_time_fraction=0.0)
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "hard"}, 100.0), 7200.0)
+
+    def test_custom_bands_from_env_string(self):
+        cfg = self._cfg(difficulty_budgets={"easy": 120.0, "hard": 3600.0})
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "easy"}, 100000.0), 120.0)
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "hard"}, 100000.0), 3600.0)
+
+    def test_parse_difficulty_budgets(self):
+        parsed = runner._parse_difficulty_budgets("easy=1800, medium=3600;hard=7200")
+        self.assertEqual(parsed, {"easy": 1800.0, "medium": 3600.0, "hard": 7200.0})
+        self.assertEqual(runner._parse_difficulty_budgets(""), {})
+        self.assertEqual(runner._parse_difficulty_budgets("garbage"), {})
+        self.assertEqual(runner._parse_difficulty_budgets("easy=0"), {})  # non-positive ignored
+
+    def test_budget_is_never_zero_or_negative(self):
+        cfg = self._cfg(challenge_timeout=0.0, max_time_fraction=0.0)
+        self.assertGreater(challenge_budget_seconds(cfg, {"difficulty": "easy"}, 10.0), 0)
+
+
+class PromptStateInjectionTests(unittest.TestCase):
+    TEMPLATE = (
+        "bad=[$known_bad_flags]\n"
+        "dead=[$prior_dead_ends]\n"
+        "facts=[$prior_facts]\n"
+        "prev=$prior_pass_count pass=$pass_number\n"
+    )
+
+    def _render(self, state=None):
+        return render_prompt(
+            self.TEMPLATE,
+            ch={"unique_code": "c1", "flag_count": 1, "correct_flag_count": 0},
+            targets=["10.0.0.1:80"],
+            workdir="/tmp/w",
+            remaining_seconds=600.0,
+            pass_number=2,
+            passes_total="unlimited",
+            state=state,
+        )
+
+    def test_without_state_uses_placeholders(self):
+        text = self._render(None)
+        self.assertIn("bad=[(none yet)]", text)
+        self.assertIn("prev=0", text)
+
+    def test_state_is_injected(self):
+        state = ChallengeState(code="c1")
+        state.note_known_bad("flag{wrong}")
+        state.note_dead_end("sqli", "login", "401")
+        state.note_fact("Flask app", "server header")
+        state.pass_count = 1
+        text = self._render(state)
+        self.assertIn("flag{wrong}", text)
+        self.assertIn("sqli", text)
+        self.assertIn("Flask app", text)
+        self.assertIn("prev=1", text)
+
+    def test_shipped_template_declares_state_variables(self):
+        template = (Path(runner._HERE) / "prompt.md").read_text(encoding="utf-8")
+        for var in ("$known_bad_flags", "$prior_dead_ends", "$prior_facts", "$prior_pass_count"):
+            self.assertIn(var, template, "%s missing from prompt.md" % var)
+        # The note protocol must be documented or the state never fills up.
+        self.assertIn("FACT:", template)
+        self.assertIn("DEADEND:", template)
+
+
+class NoteParserTests(unittest.TestCase):
+    class _Ctx:
+        def __init__(self):
+            self.events = []
+
+        def log(self, event, **fields):
+            self.events.append((event, fields))
+
+    def _absorb(self, text):
+        ctx = self._Ctx()
+        attempt = runner.ChallengeAttempt({"unique_code": "c1"}, Path(tempfile.mkdtemp()))
+        runner._absorb_pass_notes(ctx, attempt, attempt.dir, text)
+        return ctx, attempt
+
+    def test_parses_fact_and_deadend_lines(self):
+        ctx, attempt = self._absorb(
+            "blah\n"
+            "FACT: Flask debug console at /console :: curl -s /console returned werkzeug page\n"
+            "DEADEND: SQLi in login :: ' OR 1=1-- :: normal 401, no SQL error\n"
+        )
+        self.assertEqual(len(attempt.state.facts), 1)
+        self.assertEqual(attempt.state.facts[0]["title"], "Flask debug console at /console")
+        self.assertEqual(len(attempt.state.dead_ends), 1)
+        self.assertEqual(attempt.state.dead_ends[0]["reason"], "SQLi in login")
+        self.assertEqual(attempt.state.dead_ends[0]["tested"], "' OR 1=1--")
+        self.assertEqual(attempt.state.dead_ends[0]["observed"], "normal 401, no SQL error")
+        self.assertTrue(any(e[0] == "notes_learned" for e in ctx.events))
+
+    def test_ignores_unrelated_text(self):
+        ctx, attempt = self._absorb("just some output\nno notes here\n")
+        self.assertEqual(attempt.state.facts, [])
+        self.assertEqual(attempt.state.dead_ends, [])
+        self.assertEqual(ctx.events, [])
+
+    def test_empty_input_is_safe(self):
+        ctx, attempt = self._absorb("")
+        self.assertEqual(attempt.state.facts, [])
+        self.assertEqual(ctx.events, [])
+
+    def test_tolerates_missing_optional_parts(self):
+        ctx, attempt = self._absorb("DEADEND: reverse shell blocked\n")
+        self.assertEqual(len(attempt.state.dead_ends), 1)
+        self.assertEqual(attempt.state.dead_ends[0]["tested"], "")
+
+
+class DryOutConfigTests(unittest.TestCase):
+    def test_env_parsing_of_new_switches(self):
+        env = {
+            "TSEC_DRY_PASSES": "3",
+            "TSEC_MAX_TIME_FRACTION": "0.5",
+            "TSEC_ALLOW_FREE_HINT": "1",
+            "TSEC_RESTART_ON_STALL": "true",
+            "TSEC_REVIEWER": "yes",
+            "TSEC_REVIEWER_EVERY": "4",
+            "TSEC_DIFFICULTY_BUDGETS": "easy=900,hard=5400",
+        }
+        saved = {k: os.environ.get(k) for k in env}
+        try:
+            os.environ.update(env)
+            cfg = runner.load_config(type("A", (), {"codes": None, "run_root": None, "dry_run": True})())
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(cfg.dry_passes, 3)
+        self.assertAlmostEqual(cfg.max_time_fraction, 0.5)
+        self.assertTrue(cfg.allow_free_hint)
+        self.assertTrue(cfg.restart_on_stall)
+        self.assertTrue(cfg.reviewer_enabled)
+        self.assertEqual(cfg.reviewer_every, 4)
+        self.assertEqual(cfg.difficulty_budgets, {"easy": 900.0, "hard": 5400.0})
+
+    def test_defaults_keep_previous_behaviour(self):
+        keys = [
+            "TSEC_DRY_PASSES",
+            "TSEC_MAX_TIME_FRACTION",
+            "TSEC_ALLOW_FREE_HINT",
+            "TSEC_RESTART_ON_STALL",
+            "TSEC_REVIEWER",
+            "TSEC_REVIEWER_EVERY",
+            "TSEC_DIFFICULTY_BUDGETS",
+        ]
+        saved = {k: os.environ.pop(k, None) for k in keys}
+        try:
+            cfg = runner.load_config(type("A", (), {"codes": None, "run_root": None, "dry_run": True})())
+        finally:
+            for key, value in saved.items():
+                if value is not None:
+                    os.environ[key] = value
+        self.assertEqual(cfg.dry_passes, 0)          # dry-out opt-in
+        self.assertEqual(cfg.difficulty_budgets, {})  # built-in bands
+
+    def test_fraction_is_clamped(self):
+        for raw, expected in (("5", 1.0), ("-1", 0.0), ("nonsense", runner.DEFAULT_MAX_TIME_FRACTION)):
+            self.assertAlmostEqual(runner._clamp_fraction(raw), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

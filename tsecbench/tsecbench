@@ -401,9 +401,11 @@ def cmd_submit(args: argparse.Namespace) -> int:
             if not done:
                 _out("Challenge is not complete yet; keep investigating and submit remaining flags.")
         else:
+            # Echo the rejected value in single quotes so the runner can record
+            # it as known-bad and avoid re-submitting it in a later pass.
             _out(
-                "INCORRECT: flag rejected for %s (%d/%d flags; is_completed=%s)"
-                % (code, got, total, "true" if done else "false")
+                "INCORRECT: flag rejected for %s (%d/%d flags; is_completed=%s) value='%s'"
+                % (code, got, total, "true" if done else "false", flag)
             )
     return EXIT_OK if correct else EXIT_INCORRECT
 
