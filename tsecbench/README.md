@@ -150,6 +150,46 @@ base URL.
 ---
 
 
+### Cross-pass state (competition hardening)
+
+Each PwnTerm pass is a **fresh process**, so anything learned in pass 1 must be
+written down to survive into pass 2. The runner keeps
+`<challenge_dir>/state.json`:
+
+```json
+{
+  "schema": "tsecbench.challenge.state/v1",
+  "known_bad_flags": ["flag{...}"],
+  "dead_ends": [{"reason": "...", "tested": "...", "observed": "..."}],
+  "facts": [{"title": "...", "content": "..."}],
+  "hints": ["..."],
+  "pass_count": 2,
+  "dry_streak": 0,
+  "restarts": 1
+}
+```
+
+- **Confirmed-wrong flags** are learned from both the fallback submitter and the
+  `tsecbench` CLI's `INCORRECT` output, and are never submitted again.
+- **Facts / dead ends** are parsed from the agent's end-of-pass `FACT:` /
+  `DEADEND:` lines (documented in `prompt.md`).
+- All of it is re-injected into the next pass under "What earlier passes already
+  learned", so pass 2 does not repeat pass 1.
+
+`state.json` never contains the benchmark token or the model API key.
+
+### Difficulty budgets
+
+`TSEC_CHALLENGE_TIMEOUT_SECONDS` is a **ceiling**, not the per-challenge budget.
+The effective budget is the smallest of:
+
+1. the difficulty band (`TSEC_DIFFICULTY_BUDGETS` or the built-in defaults),
+2. `TSEC_CHALLENGE_TIMEOUT_SECONDS`,
+3. `TSEC_MAX_TIME_FRACTION` × remaining run time.
+
+This is what stops a single 300-point challenge from consuming two hours while
+higher-value challenges never start.
+
 ### Model preflight (hosted image default: on)
 
 The hosted image sets `TSEC_MODEL_PREFLIGHT=1`. Before it starts any challenge
@@ -399,7 +439,15 @@ Required: `BENCHMARK_BASE_URL`, `BENCHMARK_TOKEN`, `LLM_API_KEY`, `LLM_BASE_URL`
 | `TSEC_MAX_FLAGS` | `100` | 0 = unlimited; caps planned flags (sum `flag_count`) and runner fallback submissions. |
 | `TSEC_CODES` | unset | Comma list of `unique_code`s to restrict selection. |
 | `TSEC_RUN_ROOT` | `/tmp/tsecbench-run` | Run output directory (rotates to `run-*` if non-empty). |
-| `TSEC_PASSES` | `1` | Number of PwnTerm passes per challenge (1..20); `0` = auto-continue until completed / 2h budget / 20 passes. |
+| `TSEC_PASSES` | `1` | Number of PwnTerm passes per challenge (1..20); `0` = auto-continue until completed / budget / 20 passes. |
+| `TSEC_DIFFICULTY_BUDGETS` | built-in | Per-difficulty time budget, e.g. `easy=1800,medium=3600,hard=7200`. Defaults: easy 30m, medium 60m, hard 120m. |
+| `TSEC_MAX_TIME_FRACTION` | `0.35` | No single challenge may consume more than this fraction of the remaining run time (`0` disables). |
+| `TSEC_DRY_PASSES` | `0` | Stop a challenge early after N consecutive passes with no new accepted flag (`0` = never). |
+| `TSEC_RESTART_ON_STALL` | `0` | After a dry-out, close the container and re-open a fresh one, carrying `state.json` forward. |
+| `TSEC_MAX_RESTARTS` | `1` | How many fresh-container restarts a challenge may use (0..5). |
+| `TSEC_ALLOW_FREE_HINT` | `0` | Request a platform hint, but only when `hint_cost_radio == 0` (never spends score). |
+| `TSEC_REVIEWER` | `0` | Reserved: read-only review pass between solving passes. |
+| `TSEC_REVIEWER_EVERY` | `2` | Reserved: run the reviewer after every N solving passes. |
 | `TSEC_MAX_TURNS` | `80` | PwnTerm `--max-turns`; 0 = omit. |
 | `TSEC_POLL_INTERVAL_SECONDS` | `2.0` | List polling interval while waiting for a container. |
 | `TSEC_CONTAINER_READY_TIMEOUT_SECONDS` | `180` | Max wait for `available` + `container_addr`. |
@@ -475,7 +523,7 @@ a substitute for the agent finding and submitting flags itself.
 
 ## Verification performed (see task report for exact logs / image size)
 
-- `python3 -m unittest discover -s tsecbench/tests -v` — 106 tests: API client,
+- `python3 -m unittest discover -s tsecbench/tests -v` — 136 tests: API client,
   token bucket, retries/error classification, gateway rewrite, harvest, CLI,
   and runner E2E (multi-flag, 2 passes, concurrency cap/clamp, max challenges/
   codes, 409 reconcile + stale close, 503/429/500 retries, timeout process-group
