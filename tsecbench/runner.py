@@ -522,6 +522,14 @@ class RunnerConfig:
     # Scheduling strategy: "worth" (points-per-flag first, default) or
     # "difficulty" (classic easy-first).
     order: str = ""
+    # Second-chance rounds: how many times the runner re-queues challenges that
+    # finished without completing. 0 disables. A revisit keeps the durable
+    # state (known-bad flags, dead ends) so the agent resumes rather than
+    # restarting, which is what makes a retry worth the slot.
+    revisit_rounds: int = 0
+    # A challenge is only revisited while at least this much run time remains,
+    # so a retry can never eat the reserve.
+    revisit_min_seconds: float = 600.0
     # Multi-flag "deep chain" slots: how many multi-flag challenges may be in
     # flight at once. Deep chains are expensive; limiting them keeps the other
     # slots working on breadth. 0 disables the limit.
@@ -612,6 +620,10 @@ def load_config(args: argparse.Namespace) -> RunnerConfig:
     cfg.reviewer_enabled = _truthy(_env("TSEC_REVIEWER"))
     cfg.reviewer_every = max(1, _env_int("TSEC_REVIEWER_EVERY", 2))
     cfg.order = _env("TSEC_ORDER") or "worth"
+    cfg.revisit_rounds = max(0, min(3, _env_int("TSEC_REVISIT_ROUNDS", 0)))
+    cfg.revisit_min_seconds = max(
+        0.0, _env_first_float(["TSEC_REVISIT_MIN_SECONDS"], 600.0)
+    )
     cfg.deepchain_slots = max(0, min(3, _env_int("TSEC_DEEPCHAIN_SLOTS", 0)))
     cfg.dry_run = bool(getattr(args, "dry_run", False))
 
@@ -3158,6 +3170,74 @@ def run(cfg: RunnerConfig) -> int:
                         outcome=row.get("outcome"),
                         reason=row.get("reason", ""),
                     )
+            # Second chance: challenges that finished without completing get
+            # re-queued while there is still meaningful time left. The durable
+            # state means the agent resumes from its own notes instead of
+            # starting over, which is what makes the extra slot worthwhile.
+            for round_no in range(1, cfg.revisit_rounds + 1):
+                if ctx.stopped() or ctx.fatal():
+                    break
+                remaining = ctx.work_deadline - time.monotonic()
+                if remaining < cfg.revisit_min_seconds:
+                    logger.event(
+                        "revisit_skipped",
+                        round=round_no,
+                        reason="insufficient_time",
+                        remaining_seconds=round(remaining, 1),
+                    )
+                    break
+                todo = []
+                for ch in selected:
+                    code = str(ch.get("unique_code"))
+                    row = results.get(code) or {}
+                    if row.get("is_completed"):
+                        continue
+                    if row.get("outcome") in ("interrupted", "not_run"):
+                        continue
+                    todo.append(ch)
+                if not todo:
+                    break
+                logger.event(
+                    "revisit_round",
+                    round=round_no,
+                    challenges=[str(c.get("unique_code")) for c in todo],
+                    remaining_seconds=round(remaining, 1),
+                )
+                futures = {}
+                for ch in todo:
+                    fut = executor.submit(process_challenge, ctx, ch)
+                    futures[fut] = ch
+                pending = set(futures)
+                while pending:
+                    done, pending = concurrent.futures.wait(
+                        pending,
+                        timeout=0.5,
+                        return_when=concurrent.futures.FIRST_COMPLETED,
+                    )
+                    for fut in done:
+                        ch = futures[fut]
+                        code = str(ch.get("unique_code"))
+                        try:
+                            row = fut.result()
+                        except Exception as exc:  # pragma: no cover
+                            row = {"unique_code": code, "outcome": "error", "reason": str(exc)}
+                        # Keep the better of the two attempts: a revisit must
+                        # never downgrade a completed challenge.
+                        prev = results.get(code) or {}
+                        if int(row.get("correct_flag_count") or 0) >= int(
+                            prev.get("correct_flag_count") or 0
+                        ):
+                            row["revisited"] = True
+                            row["revisit_round"] = round_no
+                            results[code] = row
+                        logger.event(
+                            "challenge_result",
+                            unique_code=code,
+                            outcome=(results.get(code) or {}).get("outcome"),
+                            reason=(results.get(code) or {}).get("reason", ""),
+                            revisit_round=round_no,
+                        )
+
             # On the first signal, make sure no process group is left behind.
             if ctx.signal_num and ctx.registry.has_running():
                 ctx.registry.kill_all()

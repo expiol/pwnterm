@@ -477,6 +477,78 @@ class RunnerE2ETests(TSecBenchTestCase):
         names = [e["event"] for e in self._events(proc)]
         self.assertNotIn("no_progress_stop", names, names)
 
+    def test_revisit_round_gives_an_incomplete_challenge_a_second_chance(self):
+        """An incomplete challenge is re-queued while time remains."""
+
+        app = self.start_mock([make_fixture("rev-1", difficulty="easy", flags=["flag{rev}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                # Pass 1 finds nothing; the revisit pass submits for real.
+                "FAKE_PWNTERM_MODE": "state_aware",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "1",
+                "TSEC_REVISIT_MIN_SECONDS": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_TIME_FRACTION": "0",
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn("revisit_round", names, names)
+        rnd = next(e for e in events if e["event"] == "revisit_round")
+        self.assertEqual(rnd["round"], 1)
+        self.assertIn("rev-1", rnd["challenges"])
+        row = self._summary(tmp)["challenges"][0]
+        self.assertTrue(row.get("revisited"), row)
+        self.assertEqual(row.get("revisit_round"), 1)
+        # The container was started once per attempt and always closed.
+        self.assertEqual(app.calls["close"].get("rev-1"), app.calls["start"].get("rev-1"))
+        self.assertEqual(app.active_count(), 0)
+
+    def test_revisit_is_opt_in(self):
+        app = self.start_mock([make_fixture("rev-2", difficulty="easy", flags=["flag{y}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("revisit_round", names, names)
+        self.assertEqual(app.calls["start"].get("rev-2"), 1)
+
+    def test_revisit_skipped_when_time_is_short(self):
+        app = self.start_mock([make_fixture("rev-3", difficulty="easy", flags=["flag{z}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "2",
+                # Ask for more time than the run can possibly have.
+                "TSEC_REVISIT_MIN_SECONDS": "100000",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn("revisit_skipped", names, names)
+        skip = next(e for e in events if e["event"] == "revisit_skipped")
+        self.assertEqual(skip["reason"], "insufficient_time")
+        self.assertEqual(app.calls["start"].get("rev-3"), 1)
+
     def test_auto_passes_zero_continues_until_complete(self):
         app = self.start_mock(
             [
