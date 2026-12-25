@@ -1959,29 +1959,94 @@ def _read_capped(path: Path, limit: int) -> bytes:
         return b""
 
 
-_USAGE_RE = re.compile(
-    r'"type"\s*:\s*"usage".{0,400}?"input_tokens"\s*:\s*(\d+).{0,200}?"output_tokens"\s*:\s*(\d+)',
-    re.DOTALL,
-)
+def _usage_prompt_tokens(usage: dict) -> int:
+    """Total prompt tokens for one PwnTerm Usage object.
+
+    PwnTerm exposes ``prompt_tokens`` as the inclusive total (cache reads and
+    cache writes included). Older/other providers only fill ``input_tokens``
+    and the cache counters, so fall back to summing those.
+    """
+
+    try:
+        prompt = int(usage.get("prompt_tokens") or 0)
+    except (TypeError, ValueError):
+        prompt = 0
+    if prompt > 0:
+        return prompt
+    total = 0
+    for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+        try:
+            total += int(usage.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _usage_output_tokens(usage: dict) -> int:
+    try:
+        return int(usage.get("output_tokens") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def extract_token_usage(text: str) -> tuple:
     """Sum (input_tokens, output_tokens) from PwnTerm's JSON usage events.
 
-    The stream emits ``{"type":"usage","usage":{"input_tokens":N,
-    "output_tokens":N}}`` per request. Scanning with a regex rather than
-    ``json.loads`` per line keeps this working when the log is interleaved with
-    progress output or truncated by the capture cap.
+    PwnTerm's ``--json`` stream reports usage in three shapes:
+
+    * ``assistant`` events carry per-request ``message.usage``;
+    * ``system`` events with ``message.subtype == "usage"`` carry the running
+      session total (``prompt_tokens``/``output_tokens``, as strings);
+    * the final ``result`` event carries the session total in ``usage``.
+
+    The session totals already include every request, so prefer the latest
+    total (result, else last system usage) and never add it to the per-request
+    figures.  If the capture was cut before any total was written, sum the
+    per-request assistant usage instead.  The plain ``{"type":"usage", ...}``
+    shape emitted by the test double is still accepted.
     """
 
     total_in = 0
     total_out = 0
-    for match in _USAGE_RE.finditer(text or ""):
-        try:
-            total_in += int(match.group(1))
-            total_out += int(match.group(2))
-        except (TypeError, ValueError):  # pragma: no cover - defensive
+    per_request_in = 0
+    per_request_out = 0
+    cumulative = None
+    for line in (text or "").splitlines():
+        if '"usage"' not in line:
             continue
+        try:
+            event = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        etype = event.get("type")
+        if etype == "assistant":
+            message = event.get("message")
+            usage = message.get("usage") if isinstance(message, dict) else None
+            if isinstance(usage, dict):
+                per_request_in += _usage_prompt_tokens(usage)
+                per_request_out += _usage_output_tokens(usage)
+            continue
+        if etype == "result":
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                cumulative = (_usage_prompt_tokens(usage), _usage_output_tokens(usage))
+            continue
+        if etype == "system":
+            message = event.get("message")
+            if isinstance(message, dict) and str(message.get("subtype", "")) == "usage":
+                cumulative = (_usage_prompt_tokens(message), _usage_output_tokens(message))
+            continue
+        if etype == "usage":
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                total_in += _usage_prompt_tokens(usage)
+                total_out += _usage_output_tokens(usage)
+    if cumulative is not None:
+        return cumulative
+    if per_request_in or per_request_out:
+        return per_request_in, per_request_out
     return total_in, total_out
 
 
