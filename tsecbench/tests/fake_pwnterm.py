@@ -20,6 +20,7 @@ Scripted behaviour is selected with ``FAKE_PWNTERM_MODE``:
                   carried the wrong flag forward; used to test state feedback.
     artifact      write flags into ./artifacts/found.txt only
     sleep         sleep FAKE_PWNTERM_DELAY seconds, then behave like submit
+    sterile       sleep FAKE_PWNTERM_DELAY seconds and recover nothing (stuck agent)
     crash         print an error and exit 1
     hang          spawn a child and sleep; used to test process-group kill
     leak          print BENCHMARK_TOKEN / LLM_API_KEY to stdout; exit 1
@@ -227,6 +228,16 @@ def _handle_run(argv: list) -> int:
             time.sleep(float(os.environ.get("FAKE_PWNTERM_DELAY", "0.5")))
         except ValueError:
             time.sleep(0.5)
+    if mode == "sterile":
+        # Burns wall-clock time without producing anything: the "stuck agent"
+        # case the no-progress guard exists for. Unlike ``sleep`` this never
+        # falls through to the submit path.
+        try:
+            time.sleep(float(os.environ.get("FAKE_PWNTERM_DELAY", "0.5")))
+        except ValueError:
+            time.sleep(0.5)
+        print("fake pwnterm: explored the target, recovered no flags", flush=True)
+        return 0
 
     flags = _fetch_flags(cwd)
     print("fake pwnterm: target flags found: %d" % len(flags), flush=True)

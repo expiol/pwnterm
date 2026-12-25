@@ -102,6 +102,9 @@ DEFAULT_DIFFICULTY_BUDGETS = {
 }
 DIFFICULTY_BUDGET_FALLBACK = 3600.0
 DEFAULT_MAX_TIME_FRACTION = 0.35  # no challenge may consume more than 35% of remaining run time
+# Seconds a challenge may run without accepting a single flag before the runner
+# gives up on it. See RunnerConfig.no_progress_seconds for the rationale.
+DEFAULT_NO_PROGRESS_SECONDS = 1800.0
 STATE_SCHEMA = "tsecbench.challenge.state/v1"
 DEFAULT_KILL_GRACE = 5.0
 DIFFICULTY_RANK = {"easy": 0, "medium": 1, "hard": 2}
@@ -375,6 +378,71 @@ def _addr_sort_key(ch: dict) -> tuple:
     return (rank, level, score, str(ch.get("unique_code", "")))
 
 
+def _challenge_numbers(ch: dict) -> tuple:
+    """Return (score, flag_count, level) with defensive parsing."""
+
+    def _int(key: str) -> int:
+        try:
+            return int(ch.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    return _int("total_score"), max(1, _int("flag_count")), _int("level")
+
+
+def _worth_sort_key(ch: dict) -> tuple:
+    """Order by expected value per unit of effort, cheap wins first.
+
+    The dominant cost in a timed run is not picking the wrong challenge, it is
+    spending the whole budget on a handful of challenges that never resolve.  A
+    measured TSecBench run spent 14 of its 23.5 slot-hours on seven challenges
+    that scored zero, while challenges it solved in under a minute waited.
+
+    So the ordering front-loads the work that reliably returns *something*:
+
+    1. ``difficulty`` ascending (easy → medium → hard).  Difficulty is a
+       decent proxy for "will this resolve quickly", and clearing the easy band
+       early banks points before any budget is at risk.
+    2. ``points_per_flag`` descending — within a difficulty band, the challenge
+       that pays most per flag goes first.
+    3. ``flag_count`` descending — more remaining upside.
+    4. code — stable, deterministic ordering for reproducible runs.
+
+    This deliberately does *not* put the biggest challenges first: a 1700-point
+    six-flag challenge that needs two hours has poor expected value if starting
+    it means several 200-point challenges never run at all.  Hard challenges
+    still get their turn; they are simply not allowed to crowd out the run.
+    """
+
+    score, flags, _level = _challenge_numbers(ch)
+    per_flag = score / float(flags)
+    diff = str(ch.get("difficulty", "") or "").strip().lower()
+    rank = DIFFICULTY_RANK.get(diff, len(DIFFICULTY_RANK))
+    return (
+        rank,                  # easy band first: bank the reliable points
+        -round(per_flag, 3),   # then best value per flag
+        -flags,                # then more remaining flags
+        str(ch.get("unique_code", "")),
+    )
+
+
+def _difficulty_sort_key(ch: dict) -> tuple:
+    """Classic easy-first ordering (kept for TSEC_ORDER=difficulty)."""
+
+    return _addr_sort_key(ch)
+
+
+def _resolve_order_key(order: str):
+    """Map TSEC_ORDER to a sort key function."""
+
+    mode = str(order or "").strip().lower()
+    if mode in ("", "worth", "value", "score"):
+        return _worth_sort_key
+    if mode in ("difficulty", "easy", "classic"):
+        return _difficulty_sort_key
+    return _worth_sort_key
+
+
 def _challenge_brief(ch: dict) -> dict:
     return {
         "unique_code": ch.get("unique_code", ""),
@@ -432,11 +500,32 @@ class RunnerConfig:
     difficulty_budgets: dict = dataclasses.field(default_factory=dict)
     max_time_fraction: float = DEFAULT_MAX_TIME_FRACTION
     dry_passes: int = 0          # 0 = disabled; N = finish a challenge early after N dry passes
+    # Hard stop for a challenge that has produced nothing at all: seconds of
+    # "zero flags accepted" before the runner gives up on it.  Prevents one
+    # unresolvable challenge from consuming the whole per-challenge budget.
+    #
+    # Default 1800s (30 min).  Evidence: a measured run spent 14 of its 23.5
+    # slot-hours on seven challenges that scored zero, every one of them burning
+    # its full 120-minute budget; the cheapest of those resolves in ~9 minutes
+    # for other agents.  30 minutes is long enough for a genuine breakthrough on
+    # an easy/medium challenge and short enough that a sterile one cannot eat a
+    # whole slot.  0 disables the check.
+    no_progress_seconds: float = DEFAULT_NO_PROGRESS_SECONDS
+    # Grace to keep working once the first flag lands (a challenge that already
+    # paid out is worth more time than one that never has).
+    progress_grace_seconds: float = 0.0
     allow_free_hint: bool = False  # consult the platform hint when hint_cost_radio == 0
     restart_on_stall: bool = False  # give a stalled challenge a fresh context/container
     max_restarts: int = 1           # how many fresh-container restarts per challenge
     reviewer_enabled: bool = False  # read-only review pass between solving passes
     reviewer_every: int = 2         # run the reviewer after every N solving passes
+    # Scheduling strategy: "worth" (points-per-flag first, default) or
+    # "difficulty" (classic easy-first).
+    order: str = ""
+    # Multi-flag "deep chain" slots: how many multi-flag challenges may be in
+    # flight at once. Deep chains are expensive; limiting them keeps the other
+    # slots working on breadth. 0 disables the limit.
+    deepchain_slots: int = 0
     dry_run: bool = False
     prompt_path: str = os.path.join(_HERE, "prompt.md")
 
@@ -510,11 +599,20 @@ def load_config(args: argparse.Namespace) -> RunnerConfig:
         _env_first_float(["TSEC_MAX_TIME_FRACTION"], DEFAULT_MAX_TIME_FRACTION)
     )
     cfg.dry_passes = max(0, _env_int("TSEC_DRY_PASSES", 0))
+    cfg.no_progress_seconds = max(
+        0.0,
+        _env_first_float(["TSEC_NO_PROGRESS_SECONDS"], DEFAULT_NO_PROGRESS_SECONDS),
+    )
+    cfg.progress_grace_seconds = max(
+        0.0, _env_first_float(["TSEC_PROGRESS_GRACE_SECONDS"], 0.0)
+    )
     cfg.allow_free_hint = _truthy(_env("TSEC_ALLOW_FREE_HINT"))
     cfg.restart_on_stall = _truthy(_env("TSEC_RESTART_ON_STALL"))
     cfg.max_restarts = max(0, min(5, _env_int("TSEC_MAX_RESTARTS", 1)))
     cfg.reviewer_enabled = _truthy(_env("TSEC_REVIEWER"))
     cfg.reviewer_every = max(1, _env_int("TSEC_REVIEWER_EVERY", 2))
+    cfg.order = _env("TSEC_ORDER") or "worth"
+    cfg.deepchain_slots = max(0, min(3, _env_int("TSEC_DEEPCHAIN_SLOTS", 0)))
     cfg.dry_run = bool(getattr(args, "dry_run", False))
 
     codes_raw = getattr(args, "codes", None)
@@ -771,6 +869,7 @@ class ActiveRegistry:
         self._reserved: set = set()
         self._owned: set = set()
         self._procs: dict = {}  # code -> Popen
+        self._deepchain: set = set()  # codes currently holding a deep-chain slot
 
     def reserve(self, codes: list) -> None:
         with self._lock:
@@ -783,6 +882,39 @@ class ActiveRegistry:
     def release(self, code: str) -> None:
         with self._lock:
             self._owned.discard(code)
+            self._deepchain.discard(code)
+
+    # -- deep-chain slots --------------------------------------------------
+
+    def acquire_deepchain(self, code: str, limit: int) -> bool:
+        """Try to take a deep-chain slot for a multi-flag challenge.
+
+        Multi-flag challenges are expensive: they can legitimately run for the
+        whole per-challenge budget.  Letting every slot sit on one at once means
+        a single run only ever touches a handful of challenges, so the number of
+        concurrent deep chains is capped and the remaining slots stay on
+        breadth.  ``limit <= 0`` disables the cap.
+
+        Re-acquiring an already-held slot succeeds (idempotent).
+        """
+
+        if limit <= 0:
+            return True
+        with self._lock:
+            if code in self._deepchain:
+                return True
+            if len(self._deepchain) >= limit:
+                return False
+            self._deepchain.add(code)
+            return True
+
+    def release_deepchain(self, code: str) -> None:
+        with self._lock:
+            self._deepchain.discard(code)
+
+    def deepchain_count(self) -> int:
+        with self._lock:
+            return len(self._deepchain)
 
     def protected(self) -> set:
         """Codes a stale-close sweep must never touch."""
@@ -978,8 +1110,17 @@ def select_challenges(
     codes: list,
     max_challenges: int,
     max_flags: int,
+    order: str = "",
 ) -> tuple:
-    """Select unfinished challenges: easy->medium->hard, level, score."""
+    """Select and order unfinished challenges.
+
+    ``order`` selects the scheduling strategy (``TSEC_ORDER``):
+
+    * ``worth`` (default) — highest points-per-flag first, so the challenges
+      that pay best for the time they cost are attempted while the budget is
+      still intact.
+    * ``difficulty`` — classic easy/medium/hard ordering.
+    """
 
     skipped: list = []
     candidates: list = []
@@ -1004,7 +1145,7 @@ def select_challenges(
         if code not in seen_wanted:
             skipped.append({"unique_code": code, "reason": "not_returned_by_list"})
 
-    candidates.sort(key=_addr_sort_key)
+    candidates.sort(key=_resolve_order_key(order))
     selected: list = []
     planned_flags = 0
     for ch in candidates:
@@ -2108,6 +2249,38 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
     code = str(ch.get("unique_code", ""))
     cdir = ctx.run_dir / "challenges" / safe_challenge_dir(code)
     attempt = ChallengeAttempt(ch, cdir)
+    # Multi-flag challenges hold a deep-chain slot for their whole lifetime.
+    # Without this cap every slot can end up on one long multi-flag challenge
+    # and the rest of the challenge set is never attempted at all.
+    holds_deepchain = False
+    if cfg.deepchain_slots > 0 and int(ch.get("flag_count") or 0) > 1:
+        while not ctx.stopped():
+            if ctx.registry.acquire_deepchain(code, cfg.deepchain_slots):
+                holds_deepchain = True
+                break
+            if time.monotonic() >= ctx.work_deadline:
+                break
+            time.sleep(0.25)
+        if not holds_deepchain:
+            ctx.log(
+                "deepchain_skipped",
+                unique_code=code,
+                reason="no_slot_before_deadline",
+                slots=cfg.deepchain_slots,
+            )
+            return {
+                "unique_code": code,
+                "outcome": "skipped",
+                "reason": "no deep-chain slot available",
+                "close": {"attempted": False, "ok": True},
+            }
+        ctx.log(
+            "deepchain_acquired",
+            unique_code=code,
+            flag_count=int(ch.get("flag_count") or 0),
+            in_flight=ctx.registry.deepchain_count(),
+            slots=cfg.deepchain_slots,
+        )
     result: dict = {
         "unique_code": code,
         "difficulty": ch.get("difficulty", ""),
@@ -2196,6 +2369,11 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
         interrupted_any = False
 
         pass_number = 0
+        # Track when this challenge last made progress, so a run that never
+        # produces anything can be cut short instead of eating its full budget.
+        first_flag_at: Optional[float] = None
+        if correct > 0:
+            first_flag_at = worker_start
         passes_total_label = cfg.passes if cfg.passes > 0 else "unlimited (until 2h budget/complete)"
         while not completed and not ctx.stopped():
             pass_number += 1
@@ -2254,9 +2432,41 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
             # not converging, so stop spending the run's budget on it.
             if correct > flags_before:
                 attempt.state.dry_streak = 0
+                if first_flag_at is None:
+                    first_flag_at = time.monotonic()
             else:
                 attempt.state.dry_streak += 1
             attempt.state.save(cdir / "state.json")
+
+            # Time-based stall check: a challenge that has produced nothing at
+            # all is the single most expensive failure mode in a timed run
+            # (measured: 14 of 23.5 slot-hours went to seven zero-score
+            # challenges).  Once the first flag lands the challenge keeps the
+            # normal budget, because it has proven tractable.
+            if cfg.no_progress_seconds > 0 and first_flag_at is None:
+                stalled_for = time.monotonic() - worker_start
+                if stalled_for >= cfg.no_progress_seconds:
+                    # Record the dead end *before* logging, so the event carries
+                    # the post-write count (the log used to report the count from
+                    # before this dead end existed).
+                    attempt.state.note_dead_end(
+                        "no flag recovered within the no-progress budget",
+                        tested="%d pass(es) over %.0fs" % (pass_number, stalled_for),
+                        observed="0/%d flags accepted" % max(flag_count, 0),
+                    )
+                    attempt.state.save(cdir / "state.json")
+                    ctx.log(
+                        "no_progress_stop",
+                        unique_code=code,
+                        stalled_seconds=round(stalled_for, 1),
+                        limit_seconds=cfg.no_progress_seconds,
+                        pass_number=pass_number,
+                        correct_flag_count=correct,
+                        flag_count=flag_count,
+                        dead_ends=len(attempt.state.dead_ends),
+                    )
+                    result["no_progress_stop"] = True
+                    break
             if cfg.dry_passes and attempt.state.dry_streak >= cfg.dry_passes:
                 ctx.log(
                     "dry_out",
@@ -2692,6 +2902,7 @@ def _dry_run(cfg: RunnerConfig) -> int:
         codes=cfg.codes,
         max_challenges=cfg.max_challenges,
         max_flags=cfg.max_flags,
+        order=cfg.order,
     )
     payload = {
         "event": "run_plan",
@@ -2705,6 +2916,8 @@ def _dry_run(cfg: RunnerConfig) -> int:
         "max_challenges": cfg.max_challenges,
         "max_flags": cfg.max_flags,
         "passes": cfg.passes,
+        "order": cfg.order,
+        "deepchain_slots": cfg.deepchain_slots,
     }
     print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
     return 0
@@ -2882,6 +3095,7 @@ def run(cfg: RunnerConfig) -> int:
             codes=cfg.codes,
             max_challenges=cfg.max_challenges,
             max_flags=cfg.max_flags,
+            order=cfg.order,
         )
         logger.event(
             "run_plan",

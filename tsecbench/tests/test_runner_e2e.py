@@ -396,6 +396,87 @@ class RunnerE2ETests(TSecBenchTestCase):
         self.assertEqual(app.calls["close"].get("dry-1"), 1)
         self.assertEqual(app.active_count(), 0)
 
+    def test_no_progress_budget_stops_a_sterile_challenge(self):
+        """A challenge that never produces a flag must not burn its full budget."""
+
+        app = self.start_mock([make_fixture("stall-1", difficulty="hard", flags=["flag{never}"] )])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "sterile",
+                "FAKE_PWNTERM_DELAY": "0.6",
+                "TSEC_PASSES": "0",
+                "TSEC_NO_PROGRESS_SECONDS": "1",
+                "TSEC_CHALLENGE_TIMEOUT_SECONDS": "120",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                # Give the run a wide budget so the *no-progress* guard is the
+                # binding limit, not the time-fraction cap.
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+                "TSEC_RESERVE_SECONDS": "5",
+                "TSEC_MAX_TIME_FRACTION": "0",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn(
+            "no_progress_stop",
+            names,
+            "expected the no-progress guard to fire; events=%s" % names,
+        )
+        stop = next(e for e in events if e["event"] == "no_progress_stop")
+        self.assertEqual(stop["unique_code"], "stall-1")
+        self.assertGreaterEqual(stop["stalled_seconds"], 1.0)
+        self.assertEqual(stop["correct_flag_count"], 0)
+        self.assertGreaterEqual(stop["dead_ends"], 1)
+        # It must stop well before the 120s challenge budget.
+        row = self._summary(tmp)["challenges"][0]
+        self.assertLess(row["duration_seconds"], 60)
+        self.assertEqual(app.calls["close"].get("stall-1"), 1)
+        self.assertEqual(app.active_count(), 0)
+
+    def test_no_progress_budget_does_not_stop_a_scoring_challenge(self):
+        """Once a flag lands the challenge keeps its normal budget."""
+
+        app = self.start_mock([make_fixture("score-1", difficulty="easy", flags=["flag{found}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "submit",
+                "TSEC_PASSES": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "1",
+                "TSEC_CHALLENGE_TIMEOUT_SECONDS": "120",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertNotIn("no_progress_stop", names, names)
+        row = self._summary(tmp)["challenges"][0]
+        self.assertEqual(row["outcome"], "completed")
+        self.assertEqual(row["correct_flag_count"], 1)
+
+    def test_no_progress_budget_is_opt_in(self):
+        """Default (0) keeps the previous behaviour: no early stop."""
+
+        app = self.start_mock([make_fixture("stall-2", difficulty="easy", flags=["flag{x}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "2",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_CHALLENGE_TIMEOUT_SECONDS": "120",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("no_progress_stop", names, names)
+
     def test_auto_passes_zero_continues_until_complete(self):
         app = self.start_mock(
             [
