@@ -656,6 +656,53 @@ class RunnerE2ETests(TSecBenchTestCase):
         self.assertEqual(app.calls.get("submit", {}).get("rev-ok", 0), 0)
         self.assertEqual(app.active_count(), 0)
 
+    def test_reviewer_still_fires_with_the_default_single_pass(self):
+        """TSEC_PASSES defaults to 1 and TSEC_REVIEWER_EVERY to 2.
+
+        Under those defaults ``pass_number % 2`` never aligns, so enabling the
+        reviewer silently did nothing. The cadence is clamped to the pass budget
+        so at least one audit happens whenever the reviewer is on.
+        """
+
+        app = self.start_mock([make_fixture("rev-1p", difficulty="easy", flags=["flag{x}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                # Deliberately rely on the defaults for TSEC_PASSES/REVIEWER_EVERY.
+                "TSEC_REVIEWER": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        events = self._events(proc)
+        self.assertIn(
+            "reviewer_pass",
+            [e["event"] for e in events],
+            "reviewer must be reachable with default settings",
+        )
+
+    def test_reviewer_cadence_is_clamped_to_the_pass_budget(self):
+        app = self.start_mock([make_fixture("rev-cad", difficulty="easy", flags=["flag{y}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "6",
+                "TSEC_REVIEWER": "1",
+                "TSEC_REVIEWER_EVERY": "2",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        reviews = [e for e in self._events(proc) if e["event"] == "reviewer_pass"]
+        # 6 solving passes / every 2 => 3 audits.
+        self.assertEqual(len(reviews), 3, [e["event"] for e in self._events(proc)])
+
     def test_reviewer_is_opt_in(self):
         app = self.start_mock([make_fixture("rev-off", difficulty="easy", flags=["flag{x}"])])
         tmp = self.fresh_tmp()

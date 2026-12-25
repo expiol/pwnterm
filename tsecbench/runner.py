@@ -2012,6 +2012,21 @@ Values already rejected by the platform (never resubmit):
 """
 
 
+def reviewer_interval(cfg) -> int:
+    """Effective reviewer cadence, clamped so an audit can actually happen.
+
+    ``TSEC_REVIEWER_EVERY`` defaults to 2 while ``TSEC_PASSES`` defaults to 1, so
+    ``pass_number % 2`` never aligns and enabling ``TSEC_REVIEWER=1`` silently did
+    nothing. Clamping the cadence to the pass budget guarantees at least one
+    audit per challenge whenever the reviewer is switched on.
+    """
+
+    interval = max(1, int(cfg.reviewer_every or 1))
+    if cfg.passes > 0:
+        interval = min(interval, cfg.passes)
+    return max(1, interval)
+
+
 def run_reviewer_pass(ctx: RunContext, attempt: ChallengeAttempt, deadline: float) -> dict:
     """One read-only audit pass.
 
@@ -2621,7 +2636,7 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
             if (
                 cfg.reviewer_enabled
                 and not completed
-                and pass_number % cfg.reviewer_every == 0
+                and pass_number % reviewer_interval(cfg) == 0
                 and time.monotonic() < pass_deadline - 5.0
             ):
                 run_reviewer_pass(ctx, attempt, pass_deadline)
