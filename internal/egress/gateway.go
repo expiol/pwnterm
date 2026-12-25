@@ -159,6 +159,12 @@ type Config struct {
 	LookupIP func(ctx context.Context, host string) ([]net.IP, error)
 	// OnBlock is notified asynchronously whenever a request is blocked or WAF circuit trips.
 	OnBlock func(BlockedEvent)
+	// OnDrift is notified asynchronously when denials form a systemic pattern
+	// (many distinct hosts/subnets), which usually means the RoE scope no
+	// longer matches the engagement. It fires at most once per cooldown.
+	OnDrift func(DriftVerdict)
+	// DriftConfig tunes the detector; the zero value uses conservative defaults.
+	DriftConfig DriftConfig
 	// OnPolicyDecision emits every allow/deny pre-dial RoE evaluation for run_events audit.
 	OnPolicyDecision func(taskID string, decision platform.PolicyDecision)
 	// OnProxyDisconnect is invoked once whenever a pinned upstream proxy disconnects
@@ -243,6 +249,11 @@ type Gateway struct {
 	mu            sync.Mutex
 	recentBlocked []BlockedEvent
 	guards        *GuardRegistry
+	// drift scores the *pattern* of denials (many hosts/subnets) so an
+	// engagement probing well beyond its stated scope is surfaced for RoE
+	// re-review instead of being silently rejected forever. It never widens
+	// scope; see drift.go.
+	drift *DriftDetector
 
 	upMu             sync.RWMutex
 	upstream         *parsedUpstream
@@ -288,6 +299,7 @@ func New(parentCtx context.Context, cfg Config) (*Gateway, error) {
 		ctx:      ctx,
 		cancel:   cancel,
 		guards:   cfg.SharedGuards,
+		drift:    NewDriftDetector(cfg.DriftConfig),
 	}
 	if g.guards == nil {
 		g.guards = newGuardRegistry()
@@ -295,6 +307,24 @@ func New(parentCtx context.Context, cfg Config) (*Gateway, error) {
 	g.wg.Add(1)
 	go g.acceptLoop()
 	return g, nil
+}
+
+// DriftVerdict returns the current scope-drift assessment for a task without
+// recording a new event. It is observational: it never changes scope.
+func (g *Gateway) DriftVerdict(taskID string) DriftVerdict {
+	if g == nil || g.drift == nil {
+		return DriftVerdict{TaskID: taskID}
+	}
+	return g.drift.Verdict(taskID)
+}
+
+// ResetDrift clears accumulated drift state for a task, e.g. after the operator
+// re-ratifies the Rules of Engagement.
+func (g *Gateway) ResetDrift(taskID string) {
+	if g == nil || g.drift == nil {
+		return
+	}
+	g.drift.Reset(taskID)
 }
 
 // Addr returns the bound "127.0.0.1:<port>" address.
@@ -824,6 +854,11 @@ func (g *Gateway) recordBlockMeta(taskID, target, reason, ruleID, roeHash string
 		g.recentBlocked = g.recentBlocked[len(g.recentBlocked)-50:]
 	}
 	g.mu.Unlock()
+	if g.drift != nil {
+		if verdict := g.drift.Observe(ev); verdict.Suspected && g.cfg.OnDrift != nil {
+			go g.cfg.OnDrift(verdict)
+		}
+	}
 	if g.cfg.OnBlock != nil {
 		go g.cfg.OnBlock(ev)
 	}

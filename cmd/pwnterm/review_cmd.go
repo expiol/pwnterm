@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,12 +10,14 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/verify"
 )
 
 var (
 	reviewJSON     bool
 	reviewExitCode bool
+	reviewTaskID   string
 )
 
 const reviewLongHelp = `Adversarially review findings that no deterministic oracle can decide.
@@ -66,6 +69,7 @@ var reviewCmd = &cobra.Command{
 func init() {
 	reviewCmd.Flags().BoolVar(&reviewJSON, "json", false, "emit the full review result as JSON")
 	reviewCmd.Flags().BoolVar(&reviewExitCode, "exit-code", false, "exit non-zero when a finding is refuted or needs evidence")
+	reviewCmd.Flags().StringVar(&reviewTaskID, "task", "", "review every finding of an engagement task from the local workspace instead of reading JSON")
 	rootCmd.AddCommand(reviewCmd)
 }
 
@@ -75,6 +79,12 @@ type reviewPayload struct {
 }
 
 func runReview(cmd *cobra.Command, args []string) error {
+	if strings.TrimSpace(reviewTaskID) != "" {
+		if len(args) > 0 {
+			return fmt.Errorf("--task reads findings from the workspace; do not also pass a findings file")
+		}
+		return runReviewTask(cmd, reviewTaskID)
+	}
 	var raw []byte
 	var err error
 	if len(args) == 1 && args[0] != "-" {
@@ -171,4 +181,121 @@ func printReviewSummary(w io.Writer, inputs []verify.ReviewInput, results []veri
 	if counts[verify.ReviewRefuted] > 0 {
 		fmt.Fprintln(w, "Refuted findings must not be reported as verified.")
 	}
+}
+
+// runReviewTask reviews every finding stored for one engagement task.
+//
+// This is the integration that makes the reviewer part of the workflow rather
+// than a standalone helper: it reads the findings, their evidence and their
+// oracle receipts from the local workspace, applies the same deterministic
+// skepticism rules, and reports which findings must not be delivered as
+// verified.
+func runReviewTask(cmd *cobra.Command, taskID string) error {
+	svc, closeFn, err := openWorkspace()
+	if err != nil {
+		return err
+	}
+	defer closeFn()
+
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	store := svc.Store()
+	task, err := store.GetTask(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("load task %s: %w", taskID, err)
+	}
+	findings, err := store.ListFindings(ctx, platform.FindingFilter{TaskID: task.ID, Limit: 1000})
+	if err != nil {
+		return fmt.Errorf("list findings: %w", err)
+	}
+	if len(findings) == 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "task %s (%s) has no findings to review\n", task.ID, task.Name)
+		return nil
+	}
+	// The workspace already derives, from evidence, whether a finding is
+	// verified and by what. A finding the platform considers verified has been
+	// decided by something stronger than the reviewer's heuristics, so the
+	// reviewer abstains on it and only audits the rest.
+	split, splitErr := store.SplitFindingsByVerification(ctx, task.ID, findings)
+	if splitErr != nil {
+		return fmt.Errorf("derive verification state: %w", splitErr)
+	}
+
+	inputs := make([]verify.ReviewInput, 0, len(findings))
+	ids := make([]string, 0, len(findings))
+	titles := make([]string, 0, len(findings))
+	severities := make([]string, 0, len(findings))
+	statuses := make([]string, 0, len(findings))
+	for _, finding := range findings {
+		evidence, evErr := store.ListEvidence(ctx, task.ID, finding.ID, 200)
+		if evErr != nil {
+			evidence = nil
+		}
+		var receipts []string
+		if truth, ok := split.Truths[finding.ID]; ok && truth.Verified {
+			reason := truth.Reason
+			if reason == "" {
+				reason = "verified by the workspace verification ledger"
+			}
+			receipts = []string{reason}
+		}
+		inputs = append(inputs, verify.ReviewFindingRecord(finding, evidence, receipts))
+		ids = append(ids, finding.ID)
+		titles = append(titles, finding.Title)
+		severities = append(severities, finding.Severity)
+		statuses = append(statuses, finding.Status)
+	}
+
+	summary := verify.ReviewTask(task.ID, inputs, ids, titles, severities, statuses)
+
+	if reviewJSON {
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(summary); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintf(cmd.OutOrStdout(), "task %s (%s) - %d finding(s)\n\n", task.ID, task.Name, len(summary.Results))
+		for _, row := range summary.Results {
+			marker := map[verify.ReviewVerdict]string{
+				verify.ReviewUpheld:        "OK      ",
+				verify.ReviewNeedsEvidence: "EVIDENCE",
+				verify.ReviewRefuted:       "REFUTED ",
+			}[row.Result.Verdict]
+			label := row.Title
+			if label == "" {
+				label = row.FindingID
+			}
+			suffix := ""
+			if row.Result.Skipped {
+				suffix = "  (deterministic oracle already decided this)"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s  %s [%s]%s\n", marker, label, row.Severity, suffix)
+			for _, issue := range row.Result.Issues {
+				fmt.Fprintf(cmd.OutOrStdout(), "            - [%s] %s\n", issue.Rule, issue.Detail)
+				fmt.Fprintf(cmd.OutOrStdout(), "              fix: %s\n", issue.Question)
+			}
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "\n%d upheld, %d need evidence, %d refuted\n",
+			summary.Counts[verify.ReviewUpheld],
+			summary.Counts[verify.ReviewNeedsEvidence],
+			summary.Counts[verify.ReviewRefuted])
+		if summary.Blocking() {
+			fmt.Fprintf(cmd.OutOrStdout(), "\nRefuted findings must not be delivered as verified: %s\n",
+				strings.Join(summary.Untrusted, ", "))
+		}
+	}
+
+	if !reviewExitCode {
+		return nil
+	}
+	switch {
+	case summary.Counts[verify.ReviewRefuted] > 0:
+		os.Exit(10)
+	case summary.Counts[verify.ReviewNeedsEvidence] > 0:
+		os.Exit(20)
+	}
+	return nil
 }
