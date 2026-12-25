@@ -330,6 +330,72 @@ class RunnerE2ETests(TSecBenchTestCase):
         self.assertEqual(app.calls["hint"], {})
         self.assertEqual(app.active_count(), 0)
 
+    def test_state_is_carried_into_the_next_pass(self):
+        """A wrong flag and pass notes from pass 1 must reach pass 2."""
+
+        app = self.start_mock([make_fixture("state-1", difficulty="medium", flags=["flag{state_ok}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "state_aware",
+                "TSEC_PASSES": "2",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        runs = [r for r in self._invocations(tmp) if r["kind"] == "run"]
+        self.assertEqual(len(runs), 2, "expected two passes")
+
+        # pass 2 must have seen the wrong flag and both note lines in its prompt
+        pass2 = (Path(tmp) / "run")
+        prompts = []
+        for path in pass2.rglob("pwnterm.pass2.log"):
+            prompts.append(path.read_text(encoding="utf-8", errors="ignore"))
+        joined = "\n".join(prompts)
+        self.assertIn("STATE_CARRIED=1", joined, joined[-800:])
+        self.assertIn("FACT_SEEN=1", joined, joined[-800:])
+        self.assertIn("DEADEND_SEEN=1", joined, joined[-800:])
+
+        # the durable state file exists and records the wrong flag
+        state_files = list(pass2.rglob("state.json"))
+        self.assertTrue(state_files, "state.json was never written")
+        state = json.loads(state_files[0].read_text(encoding="utf-8"))
+        self.assertTrue(
+            any("definitely_wrong" in f for f in state["known_bad_flags"]),
+            state["known_bad_flags"],
+        )
+        self.assertGreaterEqual(len(state["dead_ends"]), 1)
+        self.assertGreaterEqual(len(state["facts"]), 1)
+
+        # pass 2 completed the challenge with only the real flag
+        self.assertEqual(self._summary(tmp)["challenges"][0]["outcome"], "completed")
+        self.assertEqual(app.calls["hint"], {})
+        self.assertEqual(app.active_count(), 0)
+
+    def test_dry_passes_stops_an_unconverging_challenge(self):
+        """N consecutive passes with no new flag must end the challenge early."""
+
+        app = self.start_mock([make_fixture("dry-1", difficulty="hard", flags=["flag{never_found}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "0",
+                "TSEC_DRY_PASSES": "2",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_CHALLENGE_TIMEOUT_SECONDS": "120",
+            },
+        )
+        events = self._events(proc)
+        self.assertTrue(any(e["event"] == "dry_out" for e in events), [e["event"] for e in events])
+        runs = [r for r in self._invocations(tmp) if r["kind"] == "run"]
+        self.assertLessEqual(len(runs), 3, "dry-out should stop after ~2 dry passes")
+        self.assertEqual(app.calls["close"].get("dry-1"), 1)
+        self.assertEqual(app.active_count(), 0)
+
     def test_auto_passes_zero_continues_until_complete(self):
         app = self.start_mock(
             [

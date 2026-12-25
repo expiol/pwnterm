@@ -15,6 +15,9 @@ Scripted behaviour is selected with ``FAKE_PWNTERM_MODE``:
     stdout        print the flags to stdout but do not call tsecbench
     partial       submit only the first flag, then print all flags
     two_pass      pass 1 submits the first flag; pass 2 submits the rest
+    state_aware   pass 1 submits a WRONG flag (plus FACT/DEADEND notes) and the
+                  real flag is only submitted if the prompt proves the harness
+                  carried the wrong flag forward; used to test state feedback.
     artifact      write flags into ./artifacts/found.txt only
     sleep         sleep FAKE_PWNTERM_DELAY seconds, then behave like submit
     crash         print an error and exit 1
@@ -268,8 +271,36 @@ def _handle_run(argv: list) -> int:
         else:
             submit_all(flags)
         return 0
+    if mode == "state_aware":
+        prompt = _prompt_text()
+        wrong = "flag{definitely_wrong_%s}" % code
+        if pass_no == "1":
+            # Deliberately submit a wrong value and record notes for pass 2.
+            submit_all([wrong])
+            print("FACT: target is a local lab HTTP page :: curl -s / returned the flag page", flush=True)
+            print("DEADEND: guessing the flag :: tried a made-up value :: platform rejected it", flush=True)
+            # Also print the real flags so the fallback harvester sees them and
+            # would resubmit the wrong value if state were not carried forward.
+            for flag in flags:
+                print("recovered %s" % flag, flush=True)
+            return 0
+        # pass 2: the harness must have told us the wrong value is known-bad.
+        carried = wrong in prompt
+        print("STATE_CARRIED=%s" % ("1" if carried else "0"), flush=True)
+        print("FACT_SEEN=%s" % ("1" if "local lab HTTP page" in prompt else "0"), flush=True)
+        print("DEADEND_SEEN=%s" % ("1" if "guessing the flag" in prompt else "0"), flush=True)
+        if carried:
+            submit_all(flags)
+        return 0
     # default: submit
     return submit_all(flags)
+
+
+def _prompt_text() -> str:
+    """Return the prompt argument the runner passed on argv."""
+
+    argv = sys.argv[1:]
+    return argv[-1] if argv else ""
 
 
 def main() -> int:
