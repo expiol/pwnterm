@@ -535,7 +535,7 @@ class RunnerConfig:
     # calls, which is enough to exhaust a provider quota part-way through a
     # run. These caps stop a runaway challenge before it starves the rest.
     # 0 disables the respective cap.
-    challenge_token_budget: int = 0   # per challenge attempt
+    challenge_token_budget: int = 0   # per challenge (ledger persists across revisits)
     run_token_budget: int = 0         # whole run
     # Multi-flag "deep chain" slots: how many multi-flag challenges may be in
     # flight at once. Deep chains are expensive; limiting them keeps the other
@@ -2564,6 +2564,9 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
 
         # Load any knowledge left by a previous attempt of this challenge.
         attempt.state = ChallengeState.load(cdir / "state.json", code=code)
+        # A revisit continues the same token ledger; only the new delta may be
+        # folded into the run-wide counter, or earlier usage is counted twice.
+        attempt.tokens_counted = attempt.state.tokens_input + attempt.state.tokens_output
         if attempt.state.pass_count or attempt.state.known_bad_flags:
             ctx.log(
                 "state_loaded",
@@ -2646,6 +2649,18 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
                 flag_count = int(cur.get("flag_count") or 0)
                 correct = int(cur.get("correct_flag_count") or 0)
                 completed = bool(cur.get("is_completed")) or (flag_count > 0 and correct >= flag_count)
+
+            # Token usage is counted for every pass, including the one that
+            # completes the challenge, so both budgets see the real spend.
+            attempt.state.tokens_input += int(pass_info.get("tokens_input") or 0)
+            attempt.state.tokens_output += int(pass_info.get("tokens_output") or 0)
+            spent = attempt.state.tokens_input + attempt.state.tokens_output
+            ctx.add_tokens(spent - attempt.tokens_counted)
+            attempt.tokens_counted = spent
+            # Save after folding token usage in, so a revisit (or a resumed run)
+            # starts from the same ledger instead of resetting it to zero.
+            attempt.state.save(cdir / "state.json")
+
             if completed:
                 break
 
@@ -2658,17 +2673,11 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
                     first_flag_at = time.monotonic()
             else:
                 attempt.state.dry_streak += 1
-            attempt.state.save(cdir / "state.json")
 
             # Token budget: a runaway challenge can exhaust a provider quota and
             # starve every later challenge (one measured run spent ~42.6M tokens
             # on a single challenge). Stop this challenge once it exceeds its own
             # budget, and stop the whole run once the global cap is reached.
-            attempt.state.tokens_input += int(pass_info.get("tokens_input") or 0)
-            attempt.state.tokens_output += int(pass_info.get("tokens_output") or 0)
-            spent = attempt.state.tokens_input + attempt.state.tokens_output
-            ctx.add_tokens(spent - attempt.tokens_counted)
-            attempt.tokens_counted = spent
             if cfg.challenge_token_budget and spent >= cfg.challenge_token_budget:
                 ctx.log(
                     "token_budget_stop",

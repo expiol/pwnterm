@@ -584,6 +584,45 @@ class RunnerE2ETests(TSecBenchTestCase):
         runs = [r for r in self._invocations(tmp) if r["kind"] == "run"]
         self.assertLessEqual(len(runs), 2, "budget should stop after ~1 pass")
 
+    def test_challenge_token_ledger_survives_a_revisit(self):
+        """A revisit continues the token ledger: no reset, no double counting."""
+
+        app = self.start_mock([make_fixture("tok-5", difficulty="easy", flags=["flag{never}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "400",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "1",
+                "TSEC_REVISIT_MIN_SECONDS": "1",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "600",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_TIME_FRACTION": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+                "TSEC_DRY_PASSES": "0",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        # 400 in + 40 out per pass: 440 after pass 1, 880 after the revisit.
+        self.assertIn("revisit_round", names, names)
+        stops = [e for e in events if e["event"] == "token_budget_stop"]
+        self.assertEqual(len(stops), 1, names)
+        self.assertEqual(stops[0]["tokens"], 880)
+        self.assertEqual(stops[0]["budget"], 600)
+        self.assertLess(names.index("revisit_round"), names.index("token_budget_stop"))
+        exits = [e for e in events if e["event"] == "pwnterm_exit"]
+        self.assertEqual(len(exits), 2)
+        state_files = list(Path(tmp).rglob("state.json"))
+        self.assertEqual(len(state_files), 1)
+        state = json.loads(state_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(state["tokens_input"], 800)
+        self.assertEqual(state["tokens_output"], 80)
+
     def test_run_token_budget_stops_the_whole_run(self):
         app = self.start_mock(
             [
