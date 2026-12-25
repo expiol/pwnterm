@@ -446,8 +446,16 @@ Required: `BENCHMARK_BASE_URL`, `BENCHMARK_TOKEN`, `LLM_API_KEY`, `LLM_BASE_URL`
 | `TSEC_RESTART_ON_STALL` | `0` | After a dry-out, close the container and re-open a fresh one, carrying `state.json` forward. |
 | `TSEC_MAX_RESTARTS` | `1` | How many fresh-container restarts a challenge may use (0..5). |
 | `TSEC_ALLOW_FREE_HINT` | `0` | Request a platform hint, but only when `hint_cost_radio == 0` (never spends score). |
-| `TSEC_REVIEWER` | `0` | Reserved: read-only review pass between solving passes. |
-| `TSEC_REVIEWER_EVERY` | `2` | Reserved: run the reviewer after every N solving passes. |
+| `TSEC_ORDER` | `worth` | Challenge ordering: `worth` (easy→medium→hard, then points-per-flag) or `difficulty` (classic easy-first). |
+| `TSEC_DEEPCHAIN_SLOTS` | `0` | How many multi-flag challenges may run at once (`0` = unlimited). Deep chains are expensive; capping them keeps the other slots on breadth. |
+| `TSEC_NO_PROGRESS_SECONDS` | `1800` | Stop a challenge that has accepted **zero** flags after this long (`0` = never). Once a flag lands the challenge keeps its normal budget. |
+| `TSEC_PROGRESS_GRACE_SECONDS` | `0` | Extra allowance after the first flag lands. |
+| `TSEC_REVISIT_ROUNDS` | `0` | Second-chance sweeps for challenges that finished without completing (0..3). Keeps `state.json`, so the agent resumes rather than restarts. |
+| `TSEC_REVISIT_MIN_SECONDS` | `600` | A revisit only starts while at least this much run time remains. |
+| `TSEC_CHALLENGE_TOKEN_BUDGET` | `0` | Stop a challenge once its reported token usage reaches this (`0` = never). |
+| `TSEC_RUN_TOKEN_BUDGET` | `0` | Stop the whole run once total reported token usage reaches this (`0` = never). |
+| `TSEC_REVIEWER` | `0` | Read-only audit pass between solving passes. It cannot submit and its output is never harvested for flags. |
+| `TSEC_REVIEWER_EVERY` | `2` | Run the reviewer after every N solving passes. |
 | `TSEC_MAX_TURNS` | `80` | PwnTerm `--max-turns`; 0 = omit. |
 | `TSEC_POLL_INTERVAL_SECONDS` | `2.0` | List polling interval while waiting for a container. |
 | `TSEC_CONTAINER_READY_TIMEOUT_SECONDS` | `180` | Max wait for `available` + `container_addr`. |

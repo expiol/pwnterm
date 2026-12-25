@@ -102,6 +102,9 @@ DEFAULT_DIFFICULTY_BUDGETS = {
 }
 DIFFICULTY_BUDGET_FALLBACK = 3600.0
 DEFAULT_MAX_TIME_FRACTION = 0.35  # no challenge may consume more than 35% of remaining run time
+# Seconds a challenge may run without accepting a single flag before the runner
+# gives up on it. See RunnerConfig.no_progress_seconds for the rationale.
+DEFAULT_NO_PROGRESS_SECONDS = 1800.0
 STATE_SCHEMA = "tsecbench.challenge.state/v1"
 DEFAULT_KILL_GRACE = 5.0
 DIFFICULTY_RANK = {"easy": 0, "medium": 1, "hard": 2}
@@ -375,6 +378,71 @@ def _addr_sort_key(ch: dict) -> tuple:
     return (rank, level, score, str(ch.get("unique_code", "")))
 
 
+def _challenge_numbers(ch: dict) -> tuple:
+    """Return (score, flag_count, level) with defensive parsing."""
+
+    def _int(key: str) -> int:
+        try:
+            return int(ch.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    return _int("total_score"), max(1, _int("flag_count")), _int("level")
+
+
+def _worth_sort_key(ch: dict) -> tuple:
+    """Order by expected value per unit of effort, cheap wins first.
+
+    The dominant cost in a timed run is not picking the wrong challenge, it is
+    spending the whole budget on a handful of challenges that never resolve.  A
+    measured TSecBench run spent 14 of its 23.5 slot-hours on seven challenges
+    that scored zero, while challenges it solved in under a minute waited.
+
+    So the ordering front-loads the work that reliably returns *something*:
+
+    1. ``difficulty`` ascending (easy → medium → hard).  Difficulty is a
+       decent proxy for "will this resolve quickly", and clearing the easy band
+       early banks points before any budget is at risk.
+    2. ``points_per_flag`` descending — within a difficulty band, the challenge
+       that pays most per flag goes first.
+    3. ``flag_count`` descending — more remaining upside.
+    4. code — stable, deterministic ordering for reproducible runs.
+
+    This deliberately does *not* put the biggest challenges first: a 1700-point
+    six-flag challenge that needs two hours has poor expected value if starting
+    it means several 200-point challenges never run at all.  Hard challenges
+    still get their turn; they are simply not allowed to crowd out the run.
+    """
+
+    score, flags, _level = _challenge_numbers(ch)
+    per_flag = score / float(flags)
+    diff = str(ch.get("difficulty", "") or "").strip().lower()
+    rank = DIFFICULTY_RANK.get(diff, len(DIFFICULTY_RANK))
+    return (
+        rank,                  # easy band first: bank the reliable points
+        -round(per_flag, 3),   # then best value per flag
+        -flags,                # then more remaining flags
+        str(ch.get("unique_code", "")),
+    )
+
+
+def _difficulty_sort_key(ch: dict) -> tuple:
+    """Classic easy-first ordering (kept for TSEC_ORDER=difficulty)."""
+
+    return _addr_sort_key(ch)
+
+
+def _resolve_order_key(order: str):
+    """Map TSEC_ORDER to a sort key function."""
+
+    mode = str(order or "").strip().lower()
+    if mode in ("", "worth", "value", "score"):
+        return _worth_sort_key
+    if mode in ("difficulty", "easy", "classic"):
+        return _difficulty_sort_key
+    return _worth_sort_key
+
+
 def _challenge_brief(ch: dict) -> dict:
     return {
         "unique_code": ch.get("unique_code", ""),
@@ -432,11 +500,47 @@ class RunnerConfig:
     difficulty_budgets: dict = dataclasses.field(default_factory=dict)
     max_time_fraction: float = DEFAULT_MAX_TIME_FRACTION
     dry_passes: int = 0          # 0 = disabled; N = finish a challenge early after N dry passes
+    # Hard stop for a challenge that has produced nothing at all: seconds of
+    # "zero flags accepted" before the runner gives up on it.  Prevents one
+    # unresolvable challenge from consuming the whole per-challenge budget.
+    #
+    # Default 1800s (30 min).  Evidence: a measured run spent 14 of its 23.5
+    # slot-hours on seven challenges that scored zero, every one of them burning
+    # its full 120-minute budget; the cheapest of those resolves in ~9 minutes
+    # for other agents.  30 minutes is long enough for a genuine breakthrough on
+    # an easy/medium challenge and short enough that a sterile one cannot eat a
+    # whole slot.  0 disables the check.
+    no_progress_seconds: float = DEFAULT_NO_PROGRESS_SECONDS
+    # Grace to keep working once the first flag lands (a challenge that already
+    # paid out is worth more time than one that never has).
+    progress_grace_seconds: float = 0.0
     allow_free_hint: bool = False  # consult the platform hint when hint_cost_radio == 0
     restart_on_stall: bool = False  # give a stalled challenge a fresh context/container
     max_restarts: int = 1           # how many fresh-container restarts per challenge
     reviewer_enabled: bool = False  # read-only review pass between solving passes
     reviewer_every: int = 2         # run the reviewer after every N solving passes
+    # Scheduling strategy: "worth" (points-per-flag first, default) or
+    # "difficulty" (classic easy-first).
+    order: str = ""
+    # Second-chance rounds: how many times the runner re-queues challenges that
+    # finished without completing. 0 disables. A revisit keeps the durable
+    # state (known-bad flags, dead ends) so the agent resumes rather than
+    # restarting, which is what makes a retry worth the slot.
+    revisit_rounds: int = 0
+    # A challenge is only revisited while at least this much run time remains,
+    # so a retry can never eat the reserve.
+    revisit_min_seconds: float = 600.0
+    # Token budget governance. PwnTerm reports per-request usage on its JSON
+    # stream; a single measured challenge consumed ~42.6M tokens over 504
+    # calls, which is enough to exhaust a provider quota part-way through a
+    # run. These caps stop a runaway challenge before it starves the rest.
+    # 0 disables the respective cap.
+    challenge_token_budget: int = 0   # per challenge (ledger persists across revisits)
+    run_token_budget: int = 0         # whole run
+    # Multi-flag "deep chain" slots: how many multi-flag challenges may be in
+    # flight at once. Deep chains are expensive; limiting them keeps the other
+    # slots working on breadth. 0 disables the limit.
+    deepchain_slots: int = 0
     dry_run: bool = False
     prompt_path: str = os.path.join(_HERE, "prompt.md")
 
@@ -510,11 +614,26 @@ def load_config(args: argparse.Namespace) -> RunnerConfig:
         _env_first_float(["TSEC_MAX_TIME_FRACTION"], DEFAULT_MAX_TIME_FRACTION)
     )
     cfg.dry_passes = max(0, _env_int("TSEC_DRY_PASSES", 0))
+    cfg.no_progress_seconds = max(
+        0.0,
+        _env_first_float(["TSEC_NO_PROGRESS_SECONDS"], DEFAULT_NO_PROGRESS_SECONDS),
+    )
+    cfg.progress_grace_seconds = max(
+        0.0, _env_first_float(["TSEC_PROGRESS_GRACE_SECONDS"], 0.0)
+    )
     cfg.allow_free_hint = _truthy(_env("TSEC_ALLOW_FREE_HINT"))
     cfg.restart_on_stall = _truthy(_env("TSEC_RESTART_ON_STALL"))
     cfg.max_restarts = max(0, min(5, _env_int("TSEC_MAX_RESTARTS", 1)))
     cfg.reviewer_enabled = _truthy(_env("TSEC_REVIEWER"))
     cfg.reviewer_every = max(1, _env_int("TSEC_REVIEWER_EVERY", 2))
+    cfg.order = _env("TSEC_ORDER") or "worth"
+    cfg.revisit_rounds = max(0, min(3, _env_int("TSEC_REVISIT_ROUNDS", 0)))
+    cfg.revisit_min_seconds = max(
+        0.0, _env_first_float(["TSEC_REVISIT_MIN_SECONDS"], 600.0)
+    )
+    cfg.challenge_token_budget = max(0, _env_int("TSEC_CHALLENGE_TOKEN_BUDGET", 0))
+    cfg.run_token_budget = max(0, _env_int("TSEC_RUN_TOKEN_BUDGET", 0))
+    cfg.deepchain_slots = max(0, min(3, _env_int("TSEC_DEEPCHAIN_SLOTS", 0)))
     cfg.dry_run = bool(getattr(args, "dry_run", False))
 
     codes_raw = getattr(args, "codes", None)
@@ -771,6 +890,7 @@ class ActiveRegistry:
         self._reserved: set = set()
         self._owned: set = set()
         self._procs: dict = {}  # code -> Popen
+        self._deepchain: set = set()  # codes currently holding a deep-chain slot
 
     def reserve(self, codes: list) -> None:
         with self._lock:
@@ -783,6 +903,39 @@ class ActiveRegistry:
     def release(self, code: str) -> None:
         with self._lock:
             self._owned.discard(code)
+            self._deepchain.discard(code)
+
+    # -- deep-chain slots --------------------------------------------------
+
+    def acquire_deepchain(self, code: str, limit: int) -> bool:
+        """Try to take a deep-chain slot for a multi-flag challenge.
+
+        Multi-flag challenges are expensive: they can legitimately run for the
+        whole per-challenge budget.  Letting every slot sit on one at once means
+        a single run only ever touches a handful of challenges, so the number of
+        concurrent deep chains is capped and the remaining slots stay on
+        breadth.  ``limit <= 0`` disables the cap.
+
+        Re-acquiring an already-held slot succeeds (idempotent).
+        """
+
+        if limit <= 0:
+            return True
+        with self._lock:
+            if code in self._deepchain:
+                return True
+            if len(self._deepchain) >= limit:
+                return False
+            self._deepchain.add(code)
+            return True
+
+    def release_deepchain(self, code: str) -> None:
+        with self._lock:
+            self._deepchain.discard(code)
+
+    def deepchain_count(self) -> int:
+        with self._lock:
+            return len(self._deepchain)
 
     def protected(self) -> set:
         """Codes a stale-close sweep must never touch."""
@@ -905,6 +1058,8 @@ class RunContext:
         self.task_counter_lock = threading.Lock()
         self.secrets = tuple(s for s in (cfg.token, cfg.llm_api_key) if s)
         self.prompt_template = ""
+        self._tokens_total = 0
+        self._tokens_lock = threading.Lock()
         self.instruction_mtime = 0.0
 
     # -- logging helpers ---------------------------------------------------
@@ -923,6 +1078,18 @@ class RunContext:
             self.log("fatal", error=message)
         except Exception:
             pass
+
+    def add_tokens(self, delta: int) -> None:
+        """Fold a token delta into the run-wide counter (thread-safe)."""
+
+        if not delta:
+            return
+        with self._tokens_lock:
+            self._tokens_total += int(delta)
+
+    def tokens_total(self) -> int:
+        with self._tokens_lock:
+            return self._tokens_total
 
     def stopped(self) -> bool:
         return self.stop_event.is_set()
@@ -978,8 +1145,17 @@ def select_challenges(
     codes: list,
     max_challenges: int,
     max_flags: int,
+    order: str = "",
 ) -> tuple:
-    """Select unfinished challenges: easy->medium->hard, level, score."""
+    """Select and order unfinished challenges.
+
+    ``order`` selects the scheduling strategy (``TSEC_ORDER``):
+
+    * ``worth`` (default) — highest points-per-flag first, so the challenges
+      that pay best for the time they cost are attempted while the budget is
+      still intact.
+    * ``difficulty`` — classic easy/medium/hard ordering.
+    """
 
     skipped: list = []
     candidates: list = []
@@ -1004,7 +1180,7 @@ def select_challenges(
         if code not in seen_wanted:
             skipped.append({"unique_code": code, "reason": "not_returned_by_list"})
 
-    candidates.sort(key=_addr_sort_key)
+    candidates.sort(key=_resolve_order_key(order))
     selected: list = []
     planned_flags = 0
     for ch in candidates:
@@ -1163,6 +1339,9 @@ class ChallengeAttempt:
         # Cross-pass knowledge (see ChallengeState).  Kept on the attempt so the
         # prompt renderer and the fallback submitter share one source of truth.
         self.state = ChallengeState(code=self.code)
+        # Tokens already folded into the run-wide counter, so a revisit or a
+        # later pass only adds the delta.
+        self.tokens_counted = 0
 
     def progress_view(self, ch: Optional[dict] = None) -> dict:
         base = dict(self.challenge if ch is None else ch)
@@ -1195,6 +1374,10 @@ class ChallengeState:
         self.dry_streak = 0
         self.restarts = 0
         self.hints: list = []
+        # Accumulated provider token usage for this challenge, persisted so a
+        # revisit knows what the previous attempt already spent.
+        self.tokens_input = 0
+        self.tokens_output = 0
 
     # -- serialization ----------------------------------------------------
 
@@ -1215,6 +1398,8 @@ class ChallengeState:
         state.pass_count = max(0, int(raw.get("pass_count") or 0))
         state.dry_streak = max(0, int(raw.get("dry_streak") or 0))
         state.restarts = max(0, int(raw.get("restarts") or 0))
+        state.tokens_input = max(0, int(raw.get("tokens_input") or 0))
+        state.tokens_output = max(0, int(raw.get("tokens_output") or 0))
         return state
 
     def to_dict(self) -> dict:
@@ -1229,6 +1414,8 @@ class ChallengeState:
             "pass_count": self.pass_count,
             "dry_streak": self.dry_streak,
             "restarts": self.restarts,
+            "tokens_input": self.tokens_input,
+            "tokens_output": self.tokens_output,
             "updated_at": utc_now_iso(),
         }
 
@@ -1772,6 +1959,178 @@ def _read_capped(path: Path, limit: int) -> bytes:
         return b""
 
 
+def _usage_prompt_tokens(usage: dict) -> int:
+    """Total prompt tokens for one PwnTerm Usage object.
+
+    PwnTerm exposes ``prompt_tokens`` as the inclusive total (cache reads and
+    cache writes included). Older/other providers only fill ``input_tokens``
+    and the cache counters, so fall back to summing those.
+    """
+
+    try:
+        prompt = int(usage.get("prompt_tokens") or 0)
+    except (TypeError, ValueError):
+        prompt = 0
+    if prompt > 0:
+        return prompt
+    total = 0
+    for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+        try:
+            total += int(usage.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _usage_output_tokens(usage: dict) -> int:
+    try:
+        return int(usage.get("output_tokens") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def extract_token_usage(text: str) -> tuple:
+    """Sum (input_tokens, output_tokens) from PwnTerm's JSON usage events.
+
+    PwnTerm's ``--json`` stream reports usage in three shapes:
+
+    * ``assistant`` events carry per-request ``message.usage``;
+    * ``system`` events with ``message.subtype == "usage"`` carry the running
+      session total (``prompt_tokens``/``output_tokens``, as strings);
+    * the final ``result`` event carries the session total in ``usage``.
+
+    The session totals already include every request, so prefer the latest
+    total (result, else last system usage) and never add it to the per-request
+    figures.  If the capture was cut before any total was written, sum the
+    per-request assistant usage instead.  The plain ``{"type":"usage", ...}``
+    shape emitted by the test double is still accepted.
+    """
+
+    total_in = 0
+    total_out = 0
+    per_request_in = 0
+    per_request_out = 0
+    cumulative = None
+    for line in (text or "").splitlines():
+        if '"usage"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        etype = event.get("type")
+        if etype == "assistant":
+            message = event.get("message")
+            usage = message.get("usage") if isinstance(message, dict) else None
+            if isinstance(usage, dict):
+                per_request_in += _usage_prompt_tokens(usage)
+                per_request_out += _usage_output_tokens(usage)
+            continue
+        if etype == "result":
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                cumulative = (_usage_prompt_tokens(usage), _usage_output_tokens(usage))
+            continue
+        if etype == "system":
+            message = event.get("message")
+            if isinstance(message, dict) and str(message.get("subtype", "")) == "usage":
+                cumulative = (_usage_prompt_tokens(message), _usage_output_tokens(message))
+            continue
+        if etype == "usage":
+            usage = event.get("usage")
+            if isinstance(usage, dict):
+                total_in += _usage_prompt_tokens(usage)
+                total_out += _usage_output_tokens(usage)
+    if cumulative is not None:
+        return cumulative
+    if per_request_in or per_request_out:
+        return per_request_in, per_request_out
+    return total_in, total_out
+
+
+REVIEWER_PROMPT = """\
+You are the review arbiter for a red-team engagement. You have NO tools that \
+change state: you cannot submit flags, close challenges or run exploits. Your \
+only job is to audit the notes below and report what is actually established.
+
+Rules:
+- A claim counts only if an observation forces it. "The endpoint returned \
+  another tenant's object" is evidence; "the endpoint is vulnerable" is a \
+  conclusion that needs one.
+- Treat reachability as distinct from an accepted submission. A 4xx/5xx from \
+  the platform is not a solved flag.
+- Do not restate the notes back. Report only: (a) what is established, \
+  (b) which claims are unsupported, (c) the single most promising next step.
+
+Challenge: {code} (difficulty={difficulty}, flags {correct}/{total})
+
+Established facts recorded so far:
+{facts}
+
+Approaches already ruled out (do NOT repeat these):
+{dead_ends}
+
+Values already rejected by the platform (never resubmit):
+{known_bad}
+"""
+
+
+def reviewer_interval(cfg) -> int:
+    """Effective reviewer cadence, clamped so an audit can actually happen.
+
+    ``TSEC_REVIEWER_EVERY`` defaults to 2 while ``TSEC_PASSES`` defaults to 1, so
+    ``pass_number % 2`` never aligns and enabling ``TSEC_REVIEWER=1`` silently did
+    nothing. Clamping the cadence to the pass budget guarantees at least one
+    audit per challenge whenever the reviewer is switched on.
+    """
+
+    interval = max(1, int(cfg.reviewer_every or 1))
+    if cfg.passes > 0:
+        interval = min(interval, cfg.passes)
+    return max(1, interval)
+
+
+def run_reviewer_pass(ctx: RunContext, attempt: ChallengeAttempt, deadline: float) -> dict:
+    """One read-only audit pass.
+
+    Deliberately shares the solving pass's plumbing but none of its authority:
+    the reviewer prompt forbids submission and the runner ignores any flag-like
+    output from it. Its value is catching a wrong track early, which is much
+    cheaper than letting the solver spend the whole budget on it.
+    """
+
+    code = attempt.code
+    prompt = REVIEWER_PROMPT.format(
+        code=code,
+        difficulty=attempt.challenge.get("difficulty", ""),
+        correct=attempt.challenge.get("correct_flag_count", 0),
+        total=attempt.challenge.get("flag_count", 0),
+        facts=attempt.state.render_facts() or "(none)",
+        dead_ends=attempt.state.render_dead_ends() or "(none)",
+        known_bad=attempt.state.render_known_bad() or "(none)",
+    )
+    info = run_pwnterm_pass(ctx, attempt, prompt, 900 + attempt.state.pass_count, deadline)
+    # The audit is advisory only: its output is recorded but never harvested
+    # for flags, so a hallucinated value can never reach the platform.
+    review_text = (info.get("notes_text") or "").strip()
+    if review_text:
+        attempt.state.note_fact(
+            "reviewer pass %d" % attempt.state.pass_count,
+            _truncate(review_text, 2000),
+        )
+        attempt.state.save(attempt.dir / "state.json")
+    ctx.log(
+        "reviewer_pass",
+        unique_code=code,
+        duration_seconds=info.get("duration_seconds"),
+        returncode=info.get("returncode"),
+        tokens_total=info.get("tokens_total", 0),
+    )
+    return info
+
+
 def run_pwnterm_pass(
     ctx: RunContext,
     attempt: ChallengeAttempt,
@@ -1879,6 +2238,7 @@ def run_pwnterm_pass(
     tail_text = redacted
     for cand in harvest.extract_candidates(redacted, limit=200):
         tail_text = tail_text.replace(cand, "<flag sha256:%s>" % hashlib.sha256(cand.encode("utf-8")).hexdigest()[:12])
+    tokens_in, tokens_out = extract_token_usage(raw_text)
     pass_info = {
         "pass": pass_number,
         "returncode": rc,
@@ -1887,6 +2247,9 @@ def run_pwnterm_pass(
         "duration_seconds": round(duration, 2),
         "raw_bytes": len(raw_bytes),
         "spawn_error": spawn_error,
+        "tokens_input": tokens_in,
+        "tokens_output": tokens_out,
+        "tokens_total": tokens_in + tokens_out,
         # Redacted tail so the platform's captured stdout shows the real
         # PwnTerm/model error even if the container's files cannot be fetched.
         "output_tail": tail_text[-600:] if tail_text else "",
@@ -2108,6 +2471,38 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
     code = str(ch.get("unique_code", ""))
     cdir = ctx.run_dir / "challenges" / safe_challenge_dir(code)
     attempt = ChallengeAttempt(ch, cdir)
+    # Multi-flag challenges hold a deep-chain slot for their whole lifetime.
+    # Without this cap every slot can end up on one long multi-flag challenge
+    # and the rest of the challenge set is never attempted at all.
+    holds_deepchain = False
+    if cfg.deepchain_slots > 0 and int(ch.get("flag_count") or 0) > 1:
+        while not ctx.stopped():
+            if ctx.registry.acquire_deepchain(code, cfg.deepchain_slots):
+                holds_deepchain = True
+                break
+            if time.monotonic() >= ctx.work_deadline:
+                break
+            time.sleep(0.25)
+        if not holds_deepchain:
+            ctx.log(
+                "deepchain_skipped",
+                unique_code=code,
+                reason="no_slot_before_deadline",
+                slots=cfg.deepchain_slots,
+            )
+            return {
+                "unique_code": code,
+                "outcome": "skipped",
+                "reason": "no deep-chain slot available",
+                "close": {"attempted": False, "ok": True},
+            }
+        ctx.log(
+            "deepchain_acquired",
+            unique_code=code,
+            flag_count=int(ch.get("flag_count") or 0),
+            in_flight=ctx.registry.deepchain_count(),
+            slots=cfg.deepchain_slots,
+        )
     result: dict = {
         "unique_code": code,
         "difficulty": ch.get("difficulty", ""),
@@ -2169,6 +2564,9 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
 
         # Load any knowledge left by a previous attempt of this challenge.
         attempt.state = ChallengeState.load(cdir / "state.json", code=code)
+        # A revisit continues the same token ledger; only the new delta may be
+        # folded into the run-wide counter, or earlier usage is counted twice.
+        attempt.tokens_counted = attempt.state.tokens_input + attempt.state.tokens_output
         if attempt.state.pass_count or attempt.state.known_bad_flags:
             ctx.log(
                 "state_loaded",
@@ -2196,6 +2594,11 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
         interrupted_any = False
 
         pass_number = 0
+        # Track when this challenge last made progress, so a run that never
+        # produces anything can be cut short instead of eating its full budget.
+        first_flag_at: Optional[float] = None
+        if correct > 0:
+            first_flag_at = worker_start
         passes_total_label = cfg.passes if cfg.passes > 0 else "unlimited (until 2h budget/complete)"
         while not completed and not ctx.stopped():
             pass_number += 1
@@ -2246,6 +2649,18 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
                 flag_count = int(cur.get("flag_count") or 0)
                 correct = int(cur.get("correct_flag_count") or 0)
                 completed = bool(cur.get("is_completed")) or (flag_count > 0 and correct >= flag_count)
+
+            # Token usage is counted for every pass, including the one that
+            # completes the challenge, so both budgets see the real spend.
+            attempt.state.tokens_input += int(pass_info.get("tokens_input") or 0)
+            attempt.state.tokens_output += int(pass_info.get("tokens_output") or 0)
+            spent = attempt.state.tokens_input + attempt.state.tokens_output
+            ctx.add_tokens(spent - attempt.tokens_counted)
+            attempt.tokens_counted = spent
+            # Save after folding token usage in, so a revisit (or a resumed run)
+            # starts from the same ledger instead of resetting it to zero.
+            attempt.state.save(cdir / "state.json")
+
             if completed:
                 break
 
@@ -2254,9 +2669,81 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
             # not converging, so stop spending the run's budget on it.
             if correct > flags_before:
                 attempt.state.dry_streak = 0
+                if first_flag_at is None:
+                    first_flag_at = time.monotonic()
             else:
                 attempt.state.dry_streak += 1
-            attempt.state.save(cdir / "state.json")
+
+            # Token budget: a runaway challenge can exhaust a provider quota and
+            # starve every later challenge (one measured run spent ~42.6M tokens
+            # on a single challenge). Stop this challenge once it exceeds its own
+            # budget, and stop the whole run once the global cap is reached.
+            if cfg.challenge_token_budget and spent >= cfg.challenge_token_budget:
+                ctx.log(
+                    "token_budget_stop",
+                    unique_code=code,
+                    scope="challenge",
+                    tokens=spent,
+                    budget=cfg.challenge_token_budget,
+                    pass_number=pass_number,
+                    correct_flag_count=correct,
+                )
+                result["token_budget_stop"] = True
+                break
+            if cfg.run_token_budget and ctx.tokens_total() >= cfg.run_token_budget:
+                ctx.log(
+                    "token_budget_stop",
+                    unique_code=code,
+                    scope="run",
+                    tokens=ctx.tokens_total(),
+                    budget=cfg.run_token_budget,
+                    pass_number=pass_number,
+                )
+                result["token_budget_stop"] = True
+                ctx.stop_event.set()
+                break
+
+            # Read-only audit: periodically ask a fresh context to review what
+            # the passes have actually established. It cannot submit and its
+            # output is never harvested for flags, so the worst case is a wasted
+            # pass; the win is catching a wrong track before the budget is gone.
+            if (
+                cfg.reviewer_enabled
+                and not completed
+                and pass_number % reviewer_interval(cfg) == 0
+                and time.monotonic() < pass_deadline - 5.0
+            ):
+                run_reviewer_pass(ctx, attempt, pass_deadline)
+
+            # Time-based stall check: a challenge that has produced nothing at
+            # all is the single most expensive failure mode in a timed run
+            # (measured: 14 of 23.5 slot-hours went to seven zero-score
+            # challenges).  Once the first flag lands the challenge keeps the
+            # normal budget, because it has proven tractable.
+            if cfg.no_progress_seconds > 0 and first_flag_at is None:
+                stalled_for = time.monotonic() - worker_start
+                if stalled_for >= cfg.no_progress_seconds:
+                    # Record the dead end *before* logging, so the event carries
+                    # the post-write count (the log used to report the count from
+                    # before this dead end existed).
+                    attempt.state.note_dead_end(
+                        "no flag recovered within the no-progress budget",
+                        tested="%d pass(es) over %.0fs" % (pass_number, stalled_for),
+                        observed="0/%d flags accepted" % max(flag_count, 0),
+                    )
+                    attempt.state.save(cdir / "state.json")
+                    ctx.log(
+                        "no_progress_stop",
+                        unique_code=code,
+                        stalled_seconds=round(stalled_for, 1),
+                        limit_seconds=cfg.no_progress_seconds,
+                        pass_number=pass_number,
+                        correct_flag_count=correct,
+                        flag_count=flag_count,
+                        dead_ends=len(attempt.state.dead_ends),
+                    )
+                    result["no_progress_stop"] = True
+                    break
             if cfg.dry_passes and attempt.state.dry_streak >= cfg.dry_passes:
                 ctx.log(
                     "dry_out",
@@ -2692,6 +3179,7 @@ def _dry_run(cfg: RunnerConfig) -> int:
         codes=cfg.codes,
         max_challenges=cfg.max_challenges,
         max_flags=cfg.max_flags,
+        order=cfg.order,
     )
     payload = {
         "event": "run_plan",
@@ -2705,6 +3193,8 @@ def _dry_run(cfg: RunnerConfig) -> int:
         "max_challenges": cfg.max_challenges,
         "max_flags": cfg.max_flags,
         "passes": cfg.passes,
+        "order": cfg.order,
+        "deepchain_slots": cfg.deepchain_slots,
     }
     print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
     return 0
@@ -2882,6 +3372,7 @@ def run(cfg: RunnerConfig) -> int:
             codes=cfg.codes,
             max_challenges=cfg.max_challenges,
             max_flags=cfg.max_flags,
+            order=cfg.order,
         )
         logger.event(
             "run_plan",
@@ -2944,6 +3435,74 @@ def run(cfg: RunnerConfig) -> int:
                         outcome=row.get("outcome"),
                         reason=row.get("reason", ""),
                     )
+            # Second chance: challenges that finished without completing get
+            # re-queued while there is still meaningful time left. The durable
+            # state means the agent resumes from its own notes instead of
+            # starting over, which is what makes the extra slot worthwhile.
+            for round_no in range(1, cfg.revisit_rounds + 1):
+                if ctx.stopped() or ctx.fatal():
+                    break
+                remaining = ctx.work_deadline - time.monotonic()
+                if remaining < cfg.revisit_min_seconds:
+                    logger.event(
+                        "revisit_skipped",
+                        round=round_no,
+                        reason="insufficient_time",
+                        remaining_seconds=round(remaining, 1),
+                    )
+                    break
+                todo = []
+                for ch in selected:
+                    code = str(ch.get("unique_code"))
+                    row = results.get(code) or {}
+                    if row.get("is_completed"):
+                        continue
+                    if row.get("outcome") in ("interrupted", "not_run"):
+                        continue
+                    todo.append(ch)
+                if not todo:
+                    break
+                logger.event(
+                    "revisit_round",
+                    round=round_no,
+                    challenges=[str(c.get("unique_code")) for c in todo],
+                    remaining_seconds=round(remaining, 1),
+                )
+                futures = {}
+                for ch in todo:
+                    fut = executor.submit(process_challenge, ctx, ch)
+                    futures[fut] = ch
+                pending = set(futures)
+                while pending:
+                    done, pending = concurrent.futures.wait(
+                        pending,
+                        timeout=0.5,
+                        return_when=concurrent.futures.FIRST_COMPLETED,
+                    )
+                    for fut in done:
+                        ch = futures[fut]
+                        code = str(ch.get("unique_code"))
+                        try:
+                            row = fut.result()
+                        except Exception as exc:  # pragma: no cover
+                            row = {"unique_code": code, "outcome": "error", "reason": str(exc)}
+                        # Keep the better of the two attempts: a revisit must
+                        # never downgrade a completed challenge.
+                        prev = results.get(code) or {}
+                        if int(row.get("correct_flag_count") or 0) >= int(
+                            prev.get("correct_flag_count") or 0
+                        ):
+                            row["revisited"] = True
+                            row["revisit_round"] = round_no
+                            results[code] = row
+                        logger.event(
+                            "challenge_result",
+                            unique_code=code,
+                            outcome=(results.get(code) or {}).get("outcome"),
+                            reason=(results.get(code) or {}).get("reason", ""),
+                            revisit_round=round_no,
+                        )
+
             # On the first signal, make sure no process group is left behind.
             if ctx.signal_num and ctx.registry.has_running():
                 ctx.registry.kill_all()

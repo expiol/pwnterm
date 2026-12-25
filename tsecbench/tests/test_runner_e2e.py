@@ -396,6 +396,391 @@ class RunnerE2ETests(TSecBenchTestCase):
         self.assertEqual(app.calls["close"].get("dry-1"), 1)
         self.assertEqual(app.active_count(), 0)
 
+    def test_no_progress_budget_stops_a_sterile_challenge(self):
+        """A challenge that never produces a flag must not burn its full budget."""
+
+        app = self.start_mock([make_fixture("stall-1", difficulty="hard", flags=["flag{never}"] )])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "sterile",
+                "FAKE_PWNTERM_DELAY": "0.6",
+                "TSEC_PASSES": "0",
+                "TSEC_NO_PROGRESS_SECONDS": "1",
+                "TSEC_CHALLENGE_TIMEOUT_SECONDS": "120",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                # Give the run a wide budget so the *no-progress* guard is the
+                # binding limit, not the time-fraction cap.
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+                "TSEC_RESERVE_SECONDS": "5",
+                "TSEC_MAX_TIME_FRACTION": "0",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn(
+            "no_progress_stop",
+            names,
+            "expected the no-progress guard to fire; events=%s" % names,
+        )
+        stop = next(e for e in events if e["event"] == "no_progress_stop")
+        self.assertEqual(stop["unique_code"], "stall-1")
+        self.assertGreaterEqual(stop["stalled_seconds"], 1.0)
+        self.assertEqual(stop["correct_flag_count"], 0)
+        self.assertGreaterEqual(stop["dead_ends"], 1)
+        # It must stop well before the 120s challenge budget.
+        row = self._summary(tmp)["challenges"][0]
+        self.assertLess(row["duration_seconds"], 60)
+        self.assertEqual(app.calls["close"].get("stall-1"), 1)
+        self.assertEqual(app.active_count(), 0)
+
+    def test_no_progress_budget_does_not_stop_a_scoring_challenge(self):
+        """Once a flag lands the challenge keeps its normal budget."""
+
+        app = self.start_mock([make_fixture("score-1", difficulty="easy", flags=["flag{found}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "submit",
+                "TSEC_PASSES": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "1",
+                "TSEC_CHALLENGE_TIMEOUT_SECONDS": "120",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertNotIn("no_progress_stop", names, names)
+        row = self._summary(tmp)["challenges"][0]
+        self.assertEqual(row["outcome"], "completed")
+        self.assertEqual(row["correct_flag_count"], 1)
+
+    def test_no_progress_budget_is_opt_in(self):
+        """Default (0) keeps the previous behaviour: no early stop."""
+
+        app = self.start_mock([make_fixture("stall-2", difficulty="easy", flags=["flag{x}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "2",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_CHALLENGE_TIMEOUT_SECONDS": "120",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("no_progress_stop", names, names)
+
+    def test_revisit_round_gives_an_incomplete_challenge_a_second_chance(self):
+        """An incomplete challenge is re-queued while time remains."""
+
+        app = self.start_mock([make_fixture("rev-1", difficulty="easy", flags=["flag{rev}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                # Pass 1 finds nothing; the revisit pass submits for real.
+                "FAKE_PWNTERM_MODE": "state_aware",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "1",
+                "TSEC_REVISIT_MIN_SECONDS": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_TIME_FRACTION": "0",
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn("revisit_round", names, names)
+        rnd = next(e for e in events if e["event"] == "revisit_round")
+        self.assertEqual(rnd["round"], 1)
+        self.assertIn("rev-1", rnd["challenges"])
+        row = self._summary(tmp)["challenges"][0]
+        self.assertTrue(row.get("revisited"), row)
+        self.assertEqual(row.get("revisit_round"), 1)
+        # The container was started once per attempt and always closed.
+        self.assertEqual(app.calls["close"].get("rev-1"), app.calls["start"].get("rev-1"))
+        self.assertEqual(app.active_count(), 0)
+
+    def test_revisit_is_opt_in(self):
+        app = self.start_mock([make_fixture("rev-2", difficulty="easy", flags=["flag{y}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("revisit_round", names, names)
+        self.assertEqual(app.calls["start"].get("rev-2"), 1)
+
+    def test_revisit_skipped_when_time_is_short(self):
+        app = self.start_mock([make_fixture("rev-3", difficulty="easy", flags=["flag{z}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "2",
+                # Ask for more time than the run can possibly have.
+                "TSEC_REVISIT_MIN_SECONDS": "100000",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn("revisit_skipped", names, names)
+        skip = next(e for e in events if e["event"] == "revisit_skipped")
+        self.assertEqual(skip["reason"], "insufficient_time")
+        self.assertEqual(app.calls["start"].get("rev-3"), 1)
+
+    def test_challenge_token_budget_stops_a_runaway_challenge(self):
+        """A challenge that blows its token budget is stopped early."""
+
+        app = self.start_mock([make_fixture("tok-1", difficulty="easy", flags=["flag{never}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "5000",
+                "TSEC_PASSES": "0",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "1000",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_MAX_TIME_FRACTION": "0",
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn("token_budget_stop", names, names)
+        stop = next(e for e in events if e["event"] == "token_budget_stop")
+        self.assertEqual(stop["scope"], "challenge")
+        self.assertEqual(stop["budget"], 1000)
+        self.assertGreaterEqual(stop["tokens"], 1000)
+        # The pass itself still reported its usage.
+        exit_ev = next(e for e in events if e["event"] == "pwnterm_exit")
+        self.assertEqual(exit_ev["tokens_input"], 5000)
+        self.assertEqual(exit_ev["tokens_output"], 500)
+        self.assertEqual(exit_ev["tokens_total"], 5500)
+        # And the challenge stopped after a single pass rather than looping.
+        runs = [r for r in self._invocations(tmp) if r["kind"] == "run"]
+        self.assertLessEqual(len(runs), 2, "budget should stop after ~1 pass")
+
+    def test_challenge_token_ledger_survives_a_revisit(self):
+        """A revisit continues the token ledger: no reset, no double counting."""
+
+        app = self.start_mock([make_fixture("tok-5", difficulty="easy", flags=["flag{never}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "400",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "1",
+                "TSEC_REVISIT_MIN_SECONDS": "1",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "600",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_TIME_FRACTION": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+                "TSEC_DRY_PASSES": "0",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        # 400 in + 40 out per pass: 440 after pass 1, 880 after the revisit.
+        self.assertIn("revisit_round", names, names)
+        stops = [e for e in events if e["event"] == "token_budget_stop"]
+        self.assertEqual(len(stops), 1, names)
+        self.assertEqual(stops[0]["tokens"], 880)
+        self.assertEqual(stops[0]["budget"], 600)
+        self.assertLess(names.index("revisit_round"), names.index("token_budget_stop"))
+        exits = [e for e in events if e["event"] == "pwnterm_exit"]
+        self.assertEqual(len(exits), 2)
+        state_files = list(Path(tmp).rglob("state.json"))
+        self.assertEqual(len(state_files), 1)
+        state = json.loads(state_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(state["tokens_input"], 800)
+        self.assertEqual(state["tokens_output"], 80)
+
+    def test_run_token_budget_stops_the_whole_run(self):
+        app = self.start_mock(
+            [
+                make_fixture("tok-2", difficulty="easy", flags=["flag{a}"]),
+                make_fixture("tok-3", difficulty="easy", flags=["flag{b}"]),
+            ]
+        )
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "4000",
+                "TSEC_PASSES": "1",
+                "TSEC_RUN_TOKEN_BUDGET": "1000",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+                "TSEC_CHALLENGES": "1",
+            },
+        )
+        events = self._events(proc)
+        stops = [e for e in events if e["event"] == "token_budget_stop"]
+        self.assertTrue(stops, [e["event"] for e in events])
+        self.assertEqual(stops[0]["scope"], "run")
+        self.assertEqual(stops[0]["budget"], 1000)
+
+    def test_token_budget_is_opt_in(self):
+        app = self.start_mock([make_fixture("tok-4", difficulty="easy", flags=["flag{c}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "900000",
+                "TSEC_PASSES": "1",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "0",
+                "TSEC_RUN_TOKEN_BUDGET": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("token_budget_stop", names, names)
+
+    def test_reviewer_pass_runs_and_is_read_only(self):
+        """The reviewer audits the notes but must never submit a flag itself."""
+
+        app = self.start_mock([make_fixture("rev-ok", difficulty="hard", flags=["flag{real}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                # The solver never finds anything; the reviewer runs between passes.
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "4",
+                "TSEC_REVIEWER": "1",
+                "TSEC_REVIEWER_EVERY": "2",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        events = self._events(proc)
+        reviews = [e for e in events if e["event"] == "reviewer_pass"]
+        self.assertTrue(reviews, [e["event"] for e in events])
+        self.assertEqual(reviews[0]["unique_code"], "rev-ok")
+        # Read-only: the reviewer produced no submission of any kind.
+        self.assertEqual(app.calls.get("submit", {}).get("rev-ok", 0), 0)
+        self.assertEqual(app.active_count(), 0)
+
+    def test_reviewer_still_fires_with_the_default_single_pass(self):
+        """TSEC_PASSES defaults to 1 and TSEC_REVIEWER_EVERY to 2.
+
+        Under those defaults ``pass_number % 2`` never aligns, so enabling the
+        reviewer silently did nothing. The cadence is clamped to the pass budget
+        so at least one audit happens whenever the reviewer is on.
+        """
+
+        app = self.start_mock([make_fixture("rev-1p", difficulty="easy", flags=["flag{x}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                # Deliberately rely on the defaults for TSEC_PASSES/REVIEWER_EVERY.
+                "TSEC_REVIEWER": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        events = self._events(proc)
+        self.assertIn(
+            "reviewer_pass",
+            [e["event"] for e in events],
+            "reviewer must be reachable with default settings",
+        )
+
+    def test_reviewer_cadence_is_clamped_to_the_pass_budget(self):
+        app = self.start_mock([make_fixture("rev-cad", difficulty="easy", flags=["flag{y}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "6",
+                "TSEC_REVIEWER": "1",
+                "TSEC_REVIEWER_EVERY": "2",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        reviews = [e for e in self._events(proc) if e["event"] == "reviewer_pass"]
+        # 6 solving passes / every 2 => 3 audits.
+        self.assertEqual(len(reviews), 3, [e["event"] for e in self._events(proc)])
+
+    def test_reviewer_is_opt_in(self):
+        app = self.start_mock([make_fixture("rev-off", difficulty="easy", flags=["flag{x}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "3",
+                "TSEC_REVIEWER": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("reviewer_pass", names, names)
+
+    def test_reviewer_output_is_never_harvested_as_a_flag(self):
+        """A hallucinated flag in the audit text must not reach the platform."""
+
+        app = self.start_mock([make_fixture("rev-hall", difficulty="easy", flags=["flag{real}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                # The fake prints a plausible-looking flag as its audit output.
+                "FAKE_PWNTERM_MODE": "leak",
+                "TSEC_PASSES": "2",
+                "TSEC_REVIEWER": "1",
+                "TSEC_REVIEWER_EVERY": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        # Whatever the reviewer emitted, nothing was accepted for this challenge.
+        row = self._summary(tmp)["challenges"][0]
+        self.assertEqual(row["correct_flag_count"], 0)
+        self.assertEqual(app.active_count(), 0)
+
     def test_auto_passes_zero_continues_until_complete(self):
         app = self.start_mock(
             [
