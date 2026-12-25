@@ -1985,6 +1985,72 @@ def extract_token_usage(text: str) -> tuple:
     return total_in, total_out
 
 
+REVIEWER_PROMPT = """\
+You are the review arbiter for a red-team engagement. You have NO tools that \
+change state: you cannot submit flags, close challenges or run exploits. Your \
+only job is to audit the notes below and report what is actually established.
+
+Rules:
+- A claim counts only if an observation forces it. "The endpoint returned \
+  another tenant's object" is evidence; "the endpoint is vulnerable" is a \
+  conclusion that needs one.
+- Treat reachability as distinct from an accepted submission. A 4xx/5xx from \
+  the platform is not a solved flag.
+- Do not restate the notes back. Report only: (a) what is established, \
+  (b) which claims are unsupported, (c) the single most promising next step.
+
+Challenge: {code} (difficulty={difficulty}, flags {correct}/{total})
+
+Established facts recorded so far:
+{facts}
+
+Approaches already ruled out (do NOT repeat these):
+{dead_ends}
+
+Values already rejected by the platform (never resubmit):
+{known_bad}
+"""
+
+
+def run_reviewer_pass(ctx: RunContext, attempt: ChallengeAttempt, deadline: float) -> dict:
+    """One read-only audit pass.
+
+    Deliberately shares the solving pass's plumbing but none of its authority:
+    the reviewer prompt forbids submission and the runner ignores any flag-like
+    output from it. Its value is catching a wrong track early, which is much
+    cheaper than letting the solver spend the whole budget on it.
+    """
+
+    code = attempt.code
+    prompt = REVIEWER_PROMPT.format(
+        code=code,
+        difficulty=attempt.challenge.get("difficulty", ""),
+        correct=attempt.challenge.get("correct_flag_count", 0),
+        total=attempt.challenge.get("flag_count", 0),
+        facts=attempt.state.render_facts() or "(none)",
+        dead_ends=attempt.state.render_dead_ends() or "(none)",
+        known_bad=attempt.state.render_known_bad() or "(none)",
+    )
+    info = run_pwnterm_pass(ctx, attempt, prompt, 900 + attempt.state.pass_count, deadline)
+    # The audit is advisory only: its output is recorded but never harvested
+    # for flags, so a hallucinated value can never reach the platform.
+    review_text = (info.get("notes_text") or "").strip()
+    if review_text:
+        attempt.state.note_fact(
+            "reviewer pass %d" % attempt.state.pass_count,
+            _truncate(review_text, 2000),
+        )
+        attempt.state.save(attempt.dir / "state.json")
+    ctx.log(
+        "reviewer_pass",
+        unique_code=code,
+        duration_seconds=info.get("duration_seconds"),
+        returncode=info.get("returncode"),
+        tokens_total=info.get("tokens_total", 0),
+    )
+    return info
+
+
 def run_pwnterm_pass(
     ctx: RunContext,
     attempt: ChallengeAttempt,
@@ -2547,6 +2613,18 @@ def process_challenge(ctx: RunContext, ch: dict) -> dict:
                 result["token_budget_stop"] = True
                 ctx.stop_event.set()
                 break
+
+            # Read-only audit: periodically ask a fresh context to review what
+            # the passes have actually established. It cannot submit and its
+            # output is never harvested for flags, so the worst case is a wasted
+            # pass; the win is catching a wrong track before the budget is gone.
+            if (
+                cfg.reviewer_enabled
+                and not completed
+                and pass_number % cfg.reviewer_every == 0
+                and time.monotonic() < pass_deadline - 5.0
+            ):
+                run_reviewer_pass(ctx, attempt, pass_deadline)
 
             # Time-based stall check: a challenge that has produced nothing at
             # all is the single most expensive failure mode in a timed run

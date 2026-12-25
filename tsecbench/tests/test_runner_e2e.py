@@ -629,6 +629,72 @@ class RunnerE2ETests(TSecBenchTestCase):
         names = [e["event"] for e in self._events(proc)]
         self.assertNotIn("token_budget_stop", names, names)
 
+    def test_reviewer_pass_runs_and_is_read_only(self):
+        """The reviewer audits the notes but must never submit a flag itself."""
+
+        app = self.start_mock([make_fixture("rev-ok", difficulty="hard", flags=["flag{real}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                # The solver never finds anything; the reviewer runs between passes.
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "4",
+                "TSEC_REVIEWER": "1",
+                "TSEC_REVIEWER_EVERY": "2",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        events = self._events(proc)
+        reviews = [e for e in events if e["event"] == "reviewer_pass"]
+        self.assertTrue(reviews, [e["event"] for e in events])
+        self.assertEqual(reviews[0]["unique_code"], "rev-ok")
+        # Read-only: the reviewer produced no submission of any kind.
+        self.assertEqual(app.calls.get("submit", {}).get("rev-ok", 0), 0)
+        self.assertEqual(app.active_count(), 0)
+
+    def test_reviewer_is_opt_in(self):
+        app = self.start_mock([make_fixture("rev-off", difficulty="easy", flags=["flag{x}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "3",
+                "TSEC_REVIEWER": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("reviewer_pass", names, names)
+
+    def test_reviewer_output_is_never_harvested_as_a_flag(self):
+        """A hallucinated flag in the audit text must not reach the platform."""
+
+        app = self.start_mock([make_fixture("rev-hall", difficulty="easy", flags=["flag{real}"])])
+        tmp = self.fresh_tmp()
+        proc = self._run(
+            app,
+            tmp=tmp,
+            overrides={
+                # The fake prints a plausible-looking flag as its audit output.
+                "FAKE_PWNTERM_MODE": "leak",
+                "TSEC_PASSES": "2",
+                "TSEC_REVIEWER": "1",
+                "TSEC_REVIEWER_EVERY": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_FALLBACK_SUBMITS": "0",
+            },
+        )
+        # Whatever the reviewer emitted, nothing was accepted for this challenge.
+        row = self._summary(tmp)["challenges"][0]
+        self.assertEqual(row["correct_flag_count"], 0)
+        self.assertEqual(app.active_count(), 0)
+
     def test_auto_passes_zero_continues_until_complete(self):
         app = self.start_mock(
             [
