@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Fake PwnTerm binary for TSecBench adapter tests (stdlib only).
 
-Supports the two invocations the runner makes:
+Supports the invocations the runner makes:
 
     pwnterm --cwd DIR --json task create --goal G --name N --scope ADDR...
     pwnterm --cwd DIR --task ID --roe FILE -p --json --yes --provider openai \
-            --base-url URL --model M --api-key K [--max-turns N] PROMPT
+            --base-url URL --model M [--api-key K] [--max-turns N] \
+            [--resume SESSION] [--readonly] PROMPT
 
 The "model" is scripted: it fetches the mock lab page from ``targets.txt``,
 extracts the mock flags and submits them via the real ``tsecbench`` CLI.
@@ -18,6 +19,12 @@ Scripted behaviour is selected with ``FAKE_PWNTERM_MODE``:
     state_aware   pass 1 submits a WRONG flag (plus FACT/DEADEND notes) and the
                   real flag is only submitted if the prompt proves the harness
                   carried the wrong flag forward; used to test state feedback.
+    timeout_then_conclude
+                  normal pass caches target flags and sleeps until timed out;
+                  when invoked with ``--resume``, submits the cached flags and
+                  emits FACT/DEADEND summary notes.
+    hint_unlock   submits the target flags only once a platform hint appears in
+                  the rendered prompt; otherwise exits 0 with no flags.
     artifact      write flags into ./artifacts/found.txt only
     sleep         sleep FAKE_PWNTERM_DELAY seconds, then behave like submit
     sterile       sleep FAKE_PWNTERM_DELAY seconds and recover nothing (stuck agent)
@@ -32,6 +39,8 @@ Environment:
     FAKE_PWNTERM_DELAY         sleep seconds for mode=sleep (default 0.5)
     FAKE_PWNTERM_CLI           override path to the tsecbench CLI
     FAKE_PWNTERM_LAB_FLAGS_FILE  optional pre-fetched flags file (comma/newline)
+    FAKE_PWNTERM_REVIEWER_OUTPUT  optional scripted stdout for --readonly passes
+    FAKE_PWNTERM_REVIEWER_TRY_SUBMIT  if truthy on --readonly, try CLI submit + print fake flag
 """
 
 from __future__ import annotations
@@ -178,6 +187,9 @@ def _handle_run(argv: list) -> int:
     mode = os.environ.get("FAKE_PWNTERM_MODE", "submit").strip().lower() or "submit"
     pass_no = os.environ.get("TSEC_PASS_NUMBER", "1")
     code = os.environ.get("TSEC_UNIQUE_CODE", "")
+    resume = _arg_value(argv, "--resume", "")
+    readonly = "--readonly" in argv
+    pwnterm_home = os.environ.get("PWNTERM_HOME", "")
     _record(
         {
             "kind": "run",
@@ -188,12 +200,15 @@ def _handle_run(argv: list) -> int:
             "task": _arg_value(argv, "--task", ""),
             "roe": _arg_value(argv, "--roe", ""),
             "max_turns": _arg_value(argv, "--max-turns", ""),
+            "resume": resume,
+            "readonly": readonly,
+            "benchmark_token_present": bool(os.environ.get("BENCHMARK_TOKEN")),
             "provider": _arg_value(argv, "--provider", ""),
             "base_url": _arg_value(argv, "--base-url", ""),
             "model": _arg_value(argv, "--model", ""),
             "api_key_present": bool(_arg_value(argv, "--api-key", "")),
             "openai_env_key_present": bool(os.environ.get("OPENAI_API_KEY")),
-            "pwnterm_home": os.environ.get("PWNTERM_HOME", ""),
+            "pwnterm_home": pwnterm_home,
             "prompt_len": len(argv[-1]) if argv else 0,
             "pid": os.getpid(),
         }
@@ -201,9 +216,15 @@ def _handle_run(argv: list) -> int:
 
     # Emit a PwnTerm-style usage event so the runner's token accounting can be
     # exercised without a real model. FAKE_PWNTERM_TOKENS is the per-pass
-    # input/output total.
+    # input/output total; FAKE_PWNTERM_REVIEWER_TOKENS optionally overrides it
+    # on --readonly challenger passes.
+    token_env = (
+        os.environ.get("FAKE_PWNTERM_REVIEWER_TOKENS", "")
+        if readonly and os.environ.get("FAKE_PWNTERM_REVIEWER_TOKENS", "")
+        else os.environ.get("FAKE_PWNTERM_TOKENS", "0")
+    )
     try:
-        token_budget = int(os.environ.get("FAKE_PWNTERM_TOKENS", "0") or 0)
+        token_budget = int(token_env or 0)
     except ValueError:
         token_budget = 0
     if token_budget > 0:
@@ -219,6 +240,69 @@ def _handle_run(argv: list) -> int:
             ),
             flush=True,
         )
+
+    if readonly:
+        try_submit = os.environ.get("FAKE_PWNTERM_REVIEWER_TRY_SUBMIT", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        if try_submit:
+            flags = _fetch_flags(cwd)
+            if flags:
+                _submit(flags[0])
+                print("reviewer saw candidate %s" % flags[0], flush=True)
+        reviewer_out = os.environ.get("FAKE_PWNTERM_REVIEWER_OUTPUT", "")
+        if reviewer_out:
+            print(reviewer_out, flush=True)
+            return 0
+        if try_submit:
+            return 0
+
+    if mode == "timeout_then_conclude":
+        session_cache = os.path.join(pwnterm_home or cwd, "session_cached_flags.json")
+        if resume:
+            cached: list = []
+            try:
+                with open(session_cache, "r", encoding="utf-8") as fh:
+                    cached = json.loads(fh.read())
+            except (OSError, ValueError):
+                cached = _fetch_flags(cwd)
+            submit_mode = os.environ.get("FAKE_PWNTERM_CONCLUDE_ACTION", "submit").strip().lower()
+            rc = 0
+            if submit_mode != "notes_only":
+                for flag in cached:
+                    rc = _submit(flag) or rc
+            print(
+                "FACT: recovered answer during resumed conclude pass :: tsecbench submit on session cache",
+                flush=True,
+            )
+            print(
+                "DEADEND: long brute-force scan :: timed out during solving pass :: concluded early",
+                flush=True,
+            )
+            return rc
+        flags = _fetch_flags(cwd)
+        if pwnterm_home:
+            os.makedirs(pwnterm_home, exist_ok=True)
+        try:
+            with open(session_cache, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(flags))
+        except OSError:
+            pass
+        print("fake pwnterm: discovered candidate in session, still exploring...", flush=True)
+        time.sleep(600)
+        return 0
+
+    if mode == "hint_unlock":
+        prompt = _prompt_text()
+        if "(no hints requested)" in prompt:
+            print("FACT: stuck without hint :: initial probe returned 403", flush=True)
+            return 0
+        flags = _fetch_flags(cwd)
+        for flag in flags:
+            _submit(flag)
+        return 0
 
     if mode == "crash":
         print("fake pwnterm: simulated agent failure", flush=True)

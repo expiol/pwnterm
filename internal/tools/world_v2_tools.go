@@ -62,7 +62,7 @@ func NewWorldV2ToolsWithProvenance(store *platform.Store, activeTaskID func() st
 		},
 		&syncReconTool{
 			BaseTool: newPlatformBase(toolSyncRecon,
-				"Ingest structured recon output (httpx_json, nuclei_jsonl, naabu_json, subfinder_json, nmap_xml, openapi_json) into the world model idempotently while storing the raw output as a CAS artifact. openapi_json seeds documented endpoint assets (method + path template) for endpoint×role coverage without recording any traffic.", syncReconSchema()),
+				"Ingest structured recon output (httpx_json, nuclei_jsonl, naabu_json, subfinder_json, nmap_xml, openapi_json, graphql_introspection, grpc_proto) into the world model idempotently while storing the raw output as a CAS artifact. openapi_json, graphql_introspection, and grpc_proto seed documented endpoint assets for endpoint×role coverage without recording any traffic.", syncReconSchema()),
 			store: store, activeTaskID: activeTaskID,
 		},
 		&recordGraphEdgeTool{
@@ -218,10 +218,14 @@ func syncReconSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"format":      map[string]any{"type": "string", "enum": []string{"auto", "httpx_json", "nuclei_jsonl", "naabu_json", "subfinder_json", "nmap_xml", "openapi_json"}},
-			"content":     map[string]any{"type": "string", "description": "raw scanner output text (or OpenAPI JSON text when format=openapi_json)"},
+			"format":      map[string]any{"type": "string", "enum": []string{"auto", "httpx_json", "nuclei_jsonl", "naabu_json", "subfinder_json", "nmap_xml", "openapi_json", "graphql_introspection", "grpc_proto"}},
+			"content":     map[string]any{"type": "string", "description": "raw scanner output text (or OpenAPI JSON / GraphQL introspection JSON / .proto schema text)"},
 			"artifact_id": map[string]any{"type": "string", "description": "existing CAS artifact containing scanner output"},
 			"file_path":   map[string]any{"type": "string", "description": "local file containing scanner output"},
+			"endpoint_url": map[string]any{
+				"type":        "string",
+				"description": "Optional base endpoint URL (e.g. https://api.example.com/graphql or https://rpc.example.com) for graphql_introspection or grpc_proto.",
+			},
 			"openapi_json": map[string]any{
 				"type": "string",
 				"description": "OpenAPI 3.x / Swagger 2.0 JSON document to import as endpoint assets. Accepts inline JSON text, a local file path, or an http(s) URL inside the task's authorized scope. " +
@@ -969,6 +973,7 @@ func (t *syncReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		Content     string `json:"content"`
 		ArtifactID  string `json:"artifact_id"`
 		FilePath    string `json:"file_path"`
+		EndpointURL string `json:"endpoint_url"`
 		OpenAPIJSON string `json:"openapi_json"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -1047,7 +1052,7 @@ func (t *syncReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		}
 	}
 	switch format {
-	case "httpx_json", "nuclei_jsonl", "naabu_json", "subfinder_json", "nmap_xml":
+	case "httpx_json", "nuclei_jsonl", "naabu_json", "subfinder_json", "nmap_xml", "graphql_introspection", "grpc_proto":
 	case "openapi_json":
 		if err := validateOpenAPIDocument(raw); err != nil {
 			return nil, err
@@ -1082,6 +1087,10 @@ func (t *syncReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		t.parseNmap(ctx, taskID, raw, stats)
 	case "openapi_json":
 		t.parseOpenAPI(ctx, taskID, raw, stats)
+	case "graphql_introspection":
+		t.parseGraphQLIntrospection(ctx, taskID, raw, in.EndpointURL, stats)
+	case "grpc_proto":
+		t.parseGRPCProto(ctx, taskID, raw, in.EndpointURL, stats)
 	}
 
 	var b strings.Builder
@@ -1121,6 +1130,20 @@ func detectReconFormat(raw []byte) string {
 				return "openapi_json"
 			}
 		}
+		if _, hasSchema := doc["__schema"]; hasSchema {
+			return "graphql_introspection"
+		}
+		if dataRaw, hasData := doc["data"]; hasData {
+			var dataObj map[string]json.RawMessage
+			if json.Unmarshal(dataRaw, &dataObj) == nil {
+				if _, hasSchema := dataObj["__schema"]; hasSchema {
+					return "graphql_introspection"
+				}
+			}
+		}
+	}
+	if looksLikeGRPCProto(string(trimmed)) {
+		return "grpc_proto"
 	}
 	records, _ := parseJSONRecords(raw)
 	if len(records) > 0 {
@@ -1548,6 +1571,231 @@ func (t *syncReconTool) parseOpenAPI(ctx context.Context, taskID string, raw []b
 	}
 	if stats.Parsed == 0 {
 		stats.addDiag("openapi: no HTTP operations found")
+	}
+}
+
+func looksLikeGRPCProto(s string) bool {
+	hasService := false
+	hasRPC := false
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(strings.Split(rawLine, "//")[0])
+		if strings.HasPrefix(line, "service ") {
+			hasService = true
+		} else if strings.HasPrefix(line, "rpc ") && strings.Contains(line, "returns") {
+			hasRPC = true
+		}
+		if hasService && hasRPC {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *syncReconTool) parseGraphQLIntrospection(ctx context.Context, taskID string, raw []byte, endpointURL string, stats *reconStats) {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte("\xef\xbb\xbf")))
+	var root struct {
+		Data struct {
+			Schema json.RawMessage `json:"__schema"`
+		} `json:"data"`
+		Schema json.RawMessage `json:"__schema"`
+	}
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		stats.Errors++
+		stats.addDiag("graphql_introspection: invalid JSON: " + err.Error())
+		return
+	}
+	schemaBytes := root.Schema
+	if len(bytes.TrimSpace(schemaBytes)) == 0 {
+		schemaBytes = root.Data.Schema
+	}
+	if len(bytes.TrimSpace(schemaBytes)) == 0 {
+		schemaBytes = trimmed
+	}
+	var schema struct {
+		QueryType        *struct{ Name string } `json:"queryType"`
+		MutationType     *struct{ Name string } `json:"mutationType"`
+		SubscriptionType *struct{ Name string } `json:"subscriptionType"`
+		Types            []struct {
+			Name   string `json:"name"`
+			Fields []struct {
+				Name         string `json:"name"`
+				Description  string `json:"description"`
+				IsDeprecated bool   `json:"isDeprecated"`
+				Args         []struct {
+					Name string `json:"name"`
+				} `json:"args"`
+			} `json:"fields"`
+		} `json:"types"`
+	}
+	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+		stats.Errors++
+		stats.addDiag("graphql_introspection: decode __schema: " + err.Error())
+		return
+	}
+	qName := "Query"
+	if schema.QueryType != nil && strings.TrimSpace(schema.QueryType.Name) != "" {
+		qName = strings.TrimSpace(schema.QueryType.Name)
+	}
+	mName := "Mutation"
+	if schema.MutationType != nil && strings.TrimSpace(schema.MutationType.Name) != "" {
+		mName = strings.TrimSpace(schema.MutationType.Name)
+	}
+	sName := "Subscription"
+	if schema.SubscriptionType != nil && strings.TrimSpace(schema.SubscriptionType.Name) != "" {
+		sName = strings.TrimSpace(schema.SubscriptionType.Name)
+	}
+
+	baseOrigin, gqlPath := "", "/graphql"
+	if strings.TrimSpace(endpointURL) != "" {
+		if u, err := url.Parse(strings.TrimSpace(endpointURL)); err == nil && u.Host != "" {
+			baseOrigin = u.Scheme + "://" + u.Host
+			if strings.TrimSpace(u.Path) != "" {
+				gqlPath = u.Path
+			}
+		} else if strings.HasPrefix(strings.TrimSpace(endpointURL), "/") {
+			gqlPath = strings.TrimSpace(endpointURL)
+		}
+	}
+	fullURL, rootDomain, protocol := openAPIURLMetadata(baseOrigin, gqlPath)
+
+	for _, ty := range schema.Types {
+		var kind string
+		switch ty.Name {
+		case qName:
+			kind = "query"
+		case mName:
+			kind = "mutation"
+		case sName:
+			kind = "subscription"
+		default:
+			continue
+		}
+		for _, f := range ty.Fields {
+			opName := strings.TrimSpace(f.Name)
+			if opName == "" || strings.HasPrefix(opName, "__") {
+				continue
+			}
+			stats.Parsed++
+			argNames := make([]string, 0, len(f.Args))
+			for _, a := range f.Args {
+				if an := strings.TrimSpace(a.Name); an != "" {
+					argNames = append(argNames, an)
+				}
+			}
+			sort.Strings(argNames)
+			tags := []string{"graphql", "method:POST", "graphql:" + kind}
+			if len(argNames) > 0 {
+				tags = append(tags, "args:"+strings.Join(argNames, ","))
+			}
+			if f.IsDeprecated {
+				tags = append(tags, "deprecated")
+			}
+			title := strings.TrimSpace(f.Description)
+			if title == "" {
+				title = fmt.Sprintf("GraphQL %s %s(%s)", kind, opName, strings.Join(argNames, ", "))
+			}
+			opURL := fullURL
+			if opURL != "" {
+				opURL = opURL + "#" + kind + "." + opName
+			}
+			upsertReconAsset(ctx, t.store, stats, platform.Asset{
+				TaskID:     taskID,
+				Type:       platform.AssetEndpoint,
+				Value:      fmt.Sprintf("POST %s#%s.%s", gqlPath, kind, opName),
+				RootDomain: rootDomain,
+				Protocol:   protocol,
+				URL:        opURL,
+				Title:      title,
+				Service:    "graphql",
+				Tags:       tags,
+				Source:     "sync_recon:graphql_introspection",
+			})
+		}
+	}
+	if stats.Parsed == 0 {
+		stats.addDiag("graphql_introspection: no Query/Mutation/Subscription fields found")
+	}
+}
+
+func (t *syncReconTool) parseGRPCProto(ctx context.Context, taskID string, raw []byte, endpointURL string, stats *reconStats) {
+	text := string(raw)
+	pkgName := ""
+	curService := ""
+	baseOrigin := ""
+	if strings.TrimSpace(endpointURL) != "" {
+		if u, err := url.Parse(strings.TrimSpace(endpointURL)); err == nil && u.Host != "" {
+			baseOrigin = u.Scheme + "://" + u.Host
+		}
+	}
+
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(strings.Split(rawLine, "//")[0])
+		if line == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "package "); ok {
+			pkgName = strings.TrimSpace(strings.TrimSuffix(rest, ";"))
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "service "); ok {
+			fields := strings.FieldsFunc(rest, func(r rune) bool { return r == '{' || r == ' ' || r == '\t' })
+			if len(fields) > 0 {
+				curService = strings.TrimSpace(fields[0])
+			}
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "rpc "); ok {
+			methodPart, tail, hasOpen := strings.Cut(rest, "(")
+			if !hasOpen {
+				continue
+			}
+			methodName := strings.TrimSpace(methodPart)
+			reqType, afterReq, _ := strings.Cut(tail, ")")
+			reqType = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reqType), "stream "))
+			respType := ""
+			if _, retTail, hasRet := strings.Cut(afterReq, "returns"); hasRet {
+				if _, p1, ok1 := strings.Cut(retTail, "("); ok1 {
+					r1, _, _ := strings.Cut(p1, ")")
+					respType = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(r1), "stream "))
+				}
+			}
+			if methodName == "" {
+				continue
+			}
+			svc := curService
+			if svc == "" {
+				svc = "DefaultService"
+			}
+			qualifiedSvc := svc
+			if pkgName != "" && !strings.Contains(svc, ".") {
+				qualifiedSvc = pkgName + "." + svc
+			}
+			rpcPath := "/" + qualifiedSvc + "/" + methodName
+			stats.Parsed++
+			fullURL, rootDomain, protocol := openAPIURLMetadata(baseOrigin, rpcPath)
+			tags := []string{"grpc", "method:POST"}
+			if reqType != "" {
+				tags = append(tags, "rpc_req:"+reqType)
+			}
+			if respType != "" {
+				tags = append(tags, "rpc_resp:"+respType)
+			}
+			upsertReconAsset(ctx, t.store, stats, platform.Asset{
+				TaskID:     taskID,
+				Type:       platform.AssetEndpoint,
+				Value:      "POST " + rpcPath,
+				RootDomain: rootDomain,
+				Protocol:   protocol,
+				URL:        fullURL,
+				Title:      fmt.Sprintf("gRPC %s(%s) returns (%s)", rpcPath, reqType, respType),
+				Service:    qualifiedSvc,
+				Tags:       tags,
+				Source:     "sync_recon:grpc_proto",
+			})
+		}
+	}
+	if stats.Parsed == 0 {
+		stats.addDiag("grpc_proto: no service rpc declarations found")
 	}
 }
 

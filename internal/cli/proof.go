@@ -32,6 +32,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/egress"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/verify"
 )
 
@@ -150,7 +151,14 @@ func BuildProofCapsule(ctx context.Context, store *platform.Store, findingID str
 		if receipt.OracleID == verify.OracleAuthBoundary {
 			return nil, proofInvalid("proof export refused: evidence %s is an auth-boundary control (control evidence is never a finding proof)", v.EvidenceID)
 		}
-		if receipt.OracleID != verify.OracleBolaDiff && receipt.OracleID != verify.OracleUnauthExposure {
+		exportableOracle := false
+		for _, allowedID := range verify.CapsuleOracleIDs() {
+			if receipt.OracleID == allowedID {
+				exportableOracle = true
+				break
+			}
+		}
+		if !exportableOracle {
 			return nil, proofInvalid("proof export refused: oracle %q is not an exportable built-in finding-proof oracle (allowed: %s)",
 				receipt.OracleID, strings.Join(verify.CapsuleOracleIDs(), ", "))
 		}
@@ -174,7 +182,10 @@ func BuildProofCapsule(ctx context.Context, store *platform.Store, findingID str
 		if berr != nil {
 			return nil, proofInvalid("proof export refused: %v", berr)
 		}
-		if !verify.CapsuleAllSafeMethods(cap) {
+		if receipt.OracleID != verify.OracleBflaWrite &&
+			receipt.OracleID != verify.OracleBooleanDiff &&
+			receipt.OracleID != verify.OracleTimingDiff &&
+			!verify.CapsuleAllSafeMethods(cap) {
 			return nil, proofInvalid("proof export refused: capsule contains a non-read method; oracle v1 proofs are read-only")
 		}
 		if verr := verify.ValidateCapsule(cap); verr != nil {
@@ -182,8 +193,8 @@ func BuildProofCapsule(ctx context.Context, store *platform.Store, findingID str
 		}
 		return cap, nil
 	}
-	return nil, proofInvalid("proof export refused: finding %s is verified but has no trusted built-in oracle finding proof (bola-diff or unauth-exposure); operator, auth-boundary control and custom-verifier evidence cannot be exported as a proof capsule",
-		finding.ID)
+	return nil, proofInvalid("proof export refused: finding %s is verified but has no trusted exportable built-in oracle finding proof (%s); operator, auth-boundary control, passive oast-callback and custom-verifier evidence cannot be exported as an active proof capsule",
+		finding.ID, strings.Join(verify.CapsuleOracleIDs(), ", "))
 }
 
 func decodeOracleReceipt(details string) (verify.Receipt, error) {
@@ -527,6 +538,21 @@ func ReplayProofCapsule(ctx context.Context, store *platform.Store, c *verify.Ca
 		actualURLs[r.ID] = actual
 	}
 
+	var mutateReq verify.RequestMutatorFunc
+	if mutID := strings.TrimSpace(c.Oracle.Params.MutatorID); mutID != "" {
+		if _, merr := store.GetRequestMutator(ctx, task.ID, mutID); merr != nil {
+			return proofRefuse(c, verify.OutcomeInvalid, ExitInvalid,
+				fmt.Sprintf("capsule requires request_mutator %q in task %s: %v", mutID, task.ID, merr))
+		}
+		mutateReq = func(mctx context.Context, spec verify.ProbeSpec, hdrs map[string]string) (string, map[string]string, string, error) {
+			newURL, newHdrs, newBody, merr := tools.ApplyTaskRequestMutatorForReplay(mctx, store, task, mutID, spec.Method, spec.URL, hdrs, spec.Body)
+			if merr != nil {
+				return "", nil, "", fmt.Errorf("%w: apply request_mutator %q: %w", verify.ErrReplayInvalid, mutID, merr)
+			}
+			return newURL, newHdrs, newBody, nil
+		}
+	}
+
 	// 7. Standalone egress gateway: fixed task, enforce=true, DialScoped is the
 	// only dialer. No global CLI hooks or App state are consulted.
 	gw, gerr := newProofEgressGateway(ctx, store, task.ID)
@@ -582,7 +608,7 @@ func ReplayProofCapsule(ctx context.Context, store *platform.Store, c *verify.Ca
 			Path:            parsed.Path,
 			StatusCode:      ex.StatusCode,
 			RequestHeaders:  proofHeaderMapText(ex.RequestHeaders),
-			RequestBody:     "",
+			RequestBody:     platform.RedactText(ex.RequestBody),
 			ResponseHeaders: proofResponseHeaderText(ex.ResponseHeaders),
 			ResponseBody:    string(ex.ResponseBody),
 			DurationMS:      ex.DurationMS,
@@ -612,9 +638,10 @@ func ReplayProofCapsule(ctx context.Context, store *platform.Store, c *verify.Ca
 			}
 			return nil
 		},
-		Dial:       dial,
-		Secrets:    resolved,
-		OnExchange: onExchange,
+		Dial:          dial,
+		Secrets:       resolved,
+		OnExchange:    onExchange,
+		MutateRequest: mutateReq,
 	})
 	if perr != nil {
 		return proofInternalFailure(report, "create proof replay prober: %v", perr)

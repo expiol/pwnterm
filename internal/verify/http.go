@@ -37,10 +37,18 @@ const (
 	proofReplayUserAgent = "PwnTerm-ProofReplay/1"
 )
 
+// RequestMutatorFunc transforms or signs a live probe after role credentials,
+// safe capsule headers and Content-Type are assembled. Returning an empty
+// newURL keeps the probe URL; returning nil newHeaders keeps headers; newBody
+// becomes the wire request body (pass spec.Body when unchanged). A non-nil
+// error aborts the probe fail-closed.
+type RequestMutatorFunc = func(ctx context.Context, spec ProbeSpec, headers map[string]string) (newURL string, newHeaders map[string]string, newBody string, err error)
+
 // HTTPExchange is the sanitized record of one successful probe response,
 // handed to an optional OnExchange callback (used by --record to persist a
 // redacted traffic row). URL is the redacted plan URL; RequestHeaders are
-// redacted; ResponseBody is the raw response body.
+// redacted; RequestBody is scrubbed of resolved secrets; ResponseBody is the
+// raw response body.
 type HTTPExchange struct {
 	RequestID       string
 	Role            string
@@ -48,6 +56,7 @@ type HTTPExchange struct {
 	URL             string
 	StatusCode      int
 	RequestHeaders  map[string]string
+	RequestBody     string
 	ResponseHeaders http.Header
 	ResponseBody    []byte
 	DurationMS      int64
@@ -72,6 +81,9 @@ type HTTPProberOptions struct {
 	// values. It is never logged or persisted.
 	Secrets   *ResolvedIdentities
 	UserAgent string
+	// MutateRequest optionally transforms/signs each live probe AFTER role headers
+	// and Content-Type are attached (used when replaying capsules with Params.MutatorID).
+	MutateRequest RequestMutatorFunc
 	// OnExchange, when set, is called once per response that was received and
 	// read; its return value becomes ProbeResult.TrafficID (for receipts).
 	OnExchange func(HTTPExchange) string
@@ -80,6 +92,9 @@ type HTTPProberOptions struct {
 // HTTPProber is the proof replay Prober implementation.
 type HTTPProber struct {
 	opts HTTPProberOptions
+	// MutateRequest optionally transforms/signs each live probe AFTER role headers
+	// and Content-Type are attached (used when replaying capsules with Params.MutatorID).
+	MutateRequest RequestMutatorFunc
 }
 
 // NewHTTPProber validates the mandatory fail-closed options.
@@ -96,7 +111,17 @@ func NewHTTPProber(opts HTTPProberOptions) (*HTTPProber, error) {
 	if strings.TrimSpace(opts.UserAgent) == "" {
 		opts.UserAgent = proofReplayUserAgent
 	}
-	return &HTTPProber{opts: opts}, nil
+	return &HTTPProber{opts: opts, MutateRequest: opts.MutateRequest}, nil
+}
+
+func (p *HTTPProber) mutator() RequestMutatorFunc {
+	if p == nil {
+		return nil
+	}
+	if p.MutateRequest != nil {
+		return p.MutateRequest
+	}
+	return p.opts.MutateRequest
 }
 
 func (p *HTTPProber) scrub(s string) string {
@@ -112,21 +137,58 @@ func (p *HTTPProber) Probe(ctx context.Context, spec ProbeSpec) (ProbeResult, er
 	if verr := p.opts.ValidateURL(actualURL); verr != nil {
 		return ProbeResult{}, fmt.Errorf("%w: %w", ErrReplayDenied, verr)
 	}
-	req, err := http.NewRequestWithContext(ctx, spec.Method, actualURL, nil)
+
+	baseHeader := make(http.Header)
+	if spec.ContentType != "" {
+		baseHeader.Set("Content-Type", spec.ContentType)
+	}
+	for k, v := range p.opts.SafeHeadersByReq[spec.ID] {
+		baseHeader.Set(k, v)
+	}
+	if !isUnauthRole(spec.Role) {
+		for k, v := range p.opts.HeadersByRole[spec.Role] {
+			baseHeader.Set(k, v)
+		}
+		if cookies := strings.TrimSpace(p.opts.CookiesByRole[spec.Role]); cookies != "" {
+			baseHeader.Set("Cookie", cookies)
+		}
+	}
+	hdrs := make(map[string]string, len(baseHeader))
+	for k := range baseHeader {
+		hdrs[k] = baseHeader.Get(k)
+	}
+
+	effectiveBody := spec.Body
+	if mut := p.mutator(); mut != nil {
+		mutSpec := spec
+		mutSpec.URL = actualURL
+		newURL, newHeaders, newBody, merr := mut(ctx, mutSpec, hdrs)
+		if merr != nil {
+			return ProbeResult{}, merr
+		}
+		if strings.TrimSpace(newURL) != "" {
+			actualURL = strings.TrimSpace(newURL)
+			if verr := p.opts.ValidateURL(actualURL); verr != nil {
+				return ProbeResult{}, fmt.Errorf("%w: %w", ErrReplayDenied, verr)
+			}
+		}
+		if newHeaders != nil {
+			hdrs = newHeaders
+		}
+		effectiveBody = newBody
+	}
+
+	var bodyReader io.Reader
+	if effectiveBody != "" {
+		bodyReader = strings.NewReader(effectiveBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, spec.Method, actualURL, bodyReader)
 	if err != nil {
 		// Never echo the actual URL (it may carry injected query secrets).
 		return ProbeResult{}, fmt.Errorf("%w: build replay request for %s: %v", ErrReplayInvalid, platform.RedactURL(spec.URL), p.scrub(err.Error()))
 	}
-	for k, v := range p.opts.SafeHeadersByReq[spec.ID] {
+	for k, v := range hdrs {
 		req.Header.Set(k, v)
-	}
-	if !isUnauthRole(spec.Role) {
-		for k, v := range p.opts.HeadersByRole[spec.Role] {
-			req.Header.Set(k, v)
-		}
-		if cookies := strings.TrimSpace(p.opts.CookiesByRole[spec.Role]); cookies != "" {
-			req.Header.Set("Cookie", cookies)
-		}
 	}
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", p.opts.UserAgent)
@@ -178,10 +240,13 @@ func (p *HTTPProber) Probe(ctx context.Context, spec ProbeSpec) (ProbeResult, er
 	defer resp.Body.Close()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxProofResponseBytes+1))
 	elapsed := time.Since(start).Milliseconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
 	transport.CloseIdleConnections()
 	if rerr != nil {
 		msg := p.scrub(rerr.Error())
-		return ProbeResult{StatusCode: resp.StatusCode, Error: "read response body: " + msg}, nil
+		return ProbeResult{StatusCode: resp.StatusCode, DurationMS: elapsed, Error: "read response body: " + msg}, nil
 	}
 	res := ProbeResult{StatusCode: resp.StatusCode, Body: raw, DurationMS: elapsed}
 	if len(raw) > maxProofResponseBytes {
@@ -202,6 +267,7 @@ func (p *HTTPProber) Probe(ctx context.Context, spec ProbeSpec) (ProbeResult, er
 			URL:             platform.RedactURL(spec.URL),
 			StatusCode:      resp.StatusCode,
 			RequestHeaders:  hdr,
+			RequestBody:     p.scrub(effectiveBody),
 			ResponseHeaders: resp.Header,
 			ResponseBody:    append([]byte(nil), raw...),
 			DurationMS:      elapsed,

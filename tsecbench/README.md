@@ -38,15 +38,39 @@ changed.
 
 ---
 
-## How the runner works
+## How the runner works (Benchmark Scheduler v2)
 
-1. **List** `GET /openapi/v1/challenges` and skip completed challenges
-   (`is_completed`). Selection order: `easy → medium → hard`, then `level`,
-   then `total_score` (ascending), then `unique_code`. `TSEC_CODES` restricts to
-   an explicit list; `TSEC_MAX_CHALLENGES` / `TSEC_MAX_FLAGS` cap the plan.
-2. **Concurrency** is a thread pool of at most `TSEC_MAX_CONCURRENCY`
-   (default 3, hard-clamped to 1..3) so the platform gate of max 3 active
-   containers is respected.
+1. **Dynamic 4-Band Priority Dispatcher & Periodic Sync**:
+   - Lists `GET /openapi/v1/challenges`, skips completed challenges, applies
+     `TSEC_CODES`, `TSEC_MAX_CHALLENGES`, and `TSEC_MAX_FLAGS`, and feeds
+     items into a dynamic ready-queue dispatch loop (`0.15s` tick) instead of
+     static upfront FIFO submission.
+   - Periodically refreshes `list_challenges()` every
+     `TSEC_SYNC_INTERVAL_SECONDS` (default `60`, `0` disables) to discover newly
+     unlocked challenges and detect updated scores, descriptions, or hints.
+   - Orders ready items by the 4-band priority key
+     `(visit_band, difficulty_rank, -near_solve_bonus, -worth_score, -remaining_flags, unique_code)`:
+     - **Band 0**: unvisited (`visit_count == 0`).
+     - **Band 1**: revisit-ready (`now - last_visit_mono >= TSEC_VISIT_FLOOR_SECONDS`,
+       partial flag progress `correct_flag_count > 0`, or newly updated
+       description/hints).
+     - **Band 2**: idle-slot fill revisit (`TSEC_FILL_IDLE_REVISITS`, default `1`
+       when `TSEC_REVISIT_ROUNDS > 0`), bounded by `TSEC_REVISIT_ROUNDS` and
+       `TSEC_REVISIT_MIN_SECONDS`.
+     - **Band 3**: deferred (`dry_waves >= TSEC_DRY_DEFER_WAVES` [default `3`]
+       or `no_progress_stop`). Challenges that hit `TSEC_CHALLENGE_TOKEN_BUDGET`
+       are marked `token_exhausted` and never re-queued.
+   - `worth_score = points_per_flag + hint_bonus (+25 for explicit 0-cost or existing hints) + waiting_minutes - 20 * wrong_count - 50 * start_failures`.
+2. **Concurrency & Elastic Deep-Chain Slots**:
+   - Runs at most `TSEC_MAX_CONCURRENCY` (default `3`, hard-clamped `1..3`)
+     simultaneous containers.
+   - When `TSEC_DEEPCHAIN_SLOTS > 0`, multi-flag challenges (`flag_count > 1`)
+     are capped at `TSEC_DEEPCHAIN_SLOTS` **only** while at least one unsolved
+     single-flag challenge is runnable in Band 0/1; once no runnable Band 0/1
+     single-flag challenge remains, the cap automatically relaxes to
+     `TSEC_MAX_CONCURRENCY`. Workers never busy-sleep waiting for a deep-chain
+     slot — the dispatcher skips ineligible multi-flag items and dispatches the
+     next eligible single-flag item immediately.
 3. For each challenge:
    - `POST /openapi/v1/challenges/start?unique_code=...`.
      - A 409 is reconciled: re-list, accept the challenge if it is already
@@ -94,13 +118,30 @@ changed.
    on success, error, timeout, crash, SIGINT and SIGTERM. 409 on close is
    treated as already-satisfied; 5xx/429 are retried. No early close on
    multi-flag challenges: they stay open until complete, timeout or deadline.
-5. **Deadlines**: total wall-clock limit `TOTAL_TIME_LIMIT` /
-   `TSEC_TOTAL_TIME_LIMIT_SECONDS` (default 28800s = 8h) minus
-   `TSEC_RESERVE_SECONDS` (default 600s) is the work deadline; each challenge
-   also has `TSEC_CHALLENGE_TIMEOUT_SECONDS` (default 900s) shared across
-   container start, passes and fallback. PwnTerm runs in its own process group
-   (`start_new_session=True`); timeout/signal sends SIGTERM to the group and
-   SIGKILL after `TSEC_KILL_GRACE_SECONDS`.
+5. **Active Solve Clock, Wave Timeboxes & Conclude Resume**:
+   - Total wall-clock limit `TOTAL_TIME_LIMIT` /
+     `TSEC_TOTAL_TIME_LIMIT_SECONDS` (default 28800s = 8h) minus
+     `TSEC_RESERVE_SECONDS` (default 600s) is the work deadline.
+   - Per-challenge solve budgets start **after** `acquire_container` succeeds so
+     container startup / 409 reconciliation never eats solve time or
+     `TSEC_NO_PROGRESS_SECONDS`.
+   - `TSEC_CHALLENGE_TIMEOUT_SECONDS` defaults to `7200` (2h) so the built-in
+     difficulty bands (`easy=1800, medium=3600, hard=7200`) and
+     `TSEC_NO_PROGRESS_SECONDS` (`1800`) take effect out of the box, while an
+     explicit smaller timeout still caps the budget. Optional
+     `TSEC_WAVE_TIMEBOXES` (e.g. `600,1200,2400`) caps each visit's budget by
+     visit index, and `TSEC_PROGRESS_GRACE_SECONDS` extends the visit deadline
+     once when the first flag lands.
+   - When a visit budget is `>= 180s` and `TSEC_CONCLUDE_SECONDS > 0` (default
+     `90`), up to `min(conclude_seconds, budget * 0.2)` is reserved so a timed-out
+     incomplete solving pass runs a short `--resume last --max-turns 4` conclude
+     pass to submit already-recovered flags and emit `FACT:` / `DEADEND:` notes.
+   - After every solving (+ optional conclude) pass, the runner **first**
+     absorbs notes, runs current-epoch fallback harvesting/submission, refreshes
+     progress, folds token usage, and saves `state.json`, and **only then**
+     evaluates `dry_streak`, `completed`, `token_budget_stop`, physical
+     `--readonly` challenger (`run_reviewer_pass`), `no_progress_stop`, and
+     `dry_passes` / `restart_on_stall`.
 6. **Logs/output**: one JSON object per line on stdout and in
    `runner.jsonl`; per-challenge `challenge.json`, `targets.txt`, `roe.json`,
    `pwnterm.task-create.log`, `pwnterm.passN.log`, `result.json`;
@@ -432,30 +473,42 @@ Required: `BENCHMARK_BASE_URL`, `BENCHMARK_TOKEN`, `LLM_API_KEY`, `LLM_BASE_URL`
 | `PWNTERM_BIN` | `pwnterm` | PwnTerm executable (resolved via PATH or path, preflight-checked). |
 | `PWNTERM_HOME` | `/tmp/pwnterm-home` | Base for per-challenge PwnTerm homes (`_runs/<run_id>/<code>`). |
 | `TSEC_TOTAL_TIME_LIMIT_SECONDS` / `TOTAL_TIME_LIMIT` | `28800` | Total wall-clock limit; TSEC_ var takes precedence. |
-| `TSEC_CHALLENGE_TIMEOUT_SECONDS` | `900` | Per-challenge budget (start + passes + fallback). |
+| `TSEC_CHALLENGE_TIMEOUT_SECONDS` | `7200` | Per-challenge active solve ceiling (caps difficulty band and wave timebox). |
+| `TSEC_WAVE_TIMEBOXES` | unset | Optional comma-separated visit timeboxes in seconds (e.g. `600,1200,2400`). |
+| `TSEC_CONCLUDE_SECONDS` | `90` | Seconds reserved (when visit budget `>= 180s`, capped at 20%) for `--resume last --max-turns 4` conclude pass after timeout (`0` disables). |
+| `TSEC_SYNC_INTERVAL_SECONDS` | `60` | Periodic `list_challenges()` refresh interval in seconds (`0` disables). |
+| `TSEC_VISIT_FLOOR_SECONDS` | `180` | Cooldown before a revisit enters Band 1 without partial progress or metadata update. |
+| `TSEC_FILL_IDLE_REVISITS` | `1` (when `revisit_rounds > 0`) | Allow Band 2 idle-slot fill revisits before `TSEC_VISIT_FLOOR_SECONDS`. |
+| `TSEC_DRY_DEFER_WAVES` | `3` | Consecutive dry waves before deferring a challenge to Band 3. |
 | `TSEC_RESERVE_SECONDS` | `600` | Work stops this long before the total limit (clamped to total-1 if larger). |
 | `TSEC_MAX_CONCURRENCY` | `3` | 1..3 (hard-clamped); max simultaneous containers. |
 | `TSEC_MAX_CHALLENGES` | `50` | 0 = unlimited. |
 | `TSEC_MAX_FLAGS` | `100` | 0 = unlimited; caps planned flags (sum `flag_count`) and runner fallback submissions. |
 | `TSEC_CODES` | unset | Comma list of `unique_code`s to restrict selection. |
 | `TSEC_RUN_ROOT` | `/tmp/tsecbench-run` | Run output directory (rotates to `run-*` if non-empty). |
-| `TSEC_PASSES` | `1` | Number of PwnTerm passes per challenge (1..20); `0` = auto-continue until completed / budget / 20 passes. |
+| `TSEC_PASSES` | `1` | Number of PwnTerm passes per visit (1..20); `0` = auto-continue until completed / budget / 20 passes. |
 | `TSEC_DIFFICULTY_BUDGETS` | built-in | Per-difficulty time budget, e.g. `easy=1800,medium=3600,hard=7200`. Defaults: easy 30m, medium 60m, hard 120m. |
 | `TSEC_MAX_TIME_FRACTION` | `0.35` | No single challenge may consume more than this fraction of the remaining run time (`0` disables). |
-| `TSEC_DRY_PASSES` | `0` | Stop a challenge early after N consecutive passes with no new accepted flag (`0` = never). |
-| `TSEC_RESTART_ON_STALL` | `0` | After a dry-out, close the container and re-open a fresh one, carrying `state.json` forward. |
+| `TSEC_DRY_PASSES` | `0` | Stop a challenge visit early after N consecutive passes with no new accepted flag (`0` = never). |
+| `TSEC_RESTART_ON_STALL` | `0` | After a dry-out, close the container and re-open a fresh one (incrementing `target_epoch`), carrying `state.json` forward. |
 | `TSEC_MAX_RESTARTS` | `1` | How many fresh-container restarts a challenge may use (0..5). |
-| `TSEC_ALLOW_FREE_HINT` | `0` | Request a platform hint, but only when `hint_cost_radio == 0` (never spends score). |
-| `TSEC_ORDER` | `worth` | Challenge ordering: `worth` (easy→medium→hard, then points-per-flag) or `difficulty` (classic easy-first). |
-| `TSEC_DEEPCHAIN_SLOTS` | `0` | How many multi-flag challenges may run at once (`0` = unlimited). Deep chains are expensive; capping them keeps the other slots on breadth. |
-| `TSEC_NO_PROGRESS_SECONDS` | `1800` | Stop a challenge that has accepted **zero** flags after this long (`0` = never). Once a flag lands the challenge keeps its normal budget. |
-| `TSEC_PROGRESS_GRACE_SECONDS` | `0` | Extra allowance after the first flag lands. |
-| `TSEC_REVISIT_ROUNDS` | `0` | Second-chance sweeps for challenges that finished without completing (0..3). Keeps `state.json`, so the agent resumes rather than restarts. |
+| `TSEC_ALLOW_FREE_HINT` | `0` | Request a 0-cost platform hint once after a dry pass (also enabled when `TSEC_ALLOW_PAID_HINT=1`). |
+| `TSEC_ALLOW_PAID_HINT` | `1` | Dynamic ROI hint policy (fail-closed on missing price; atomic per-challenge `hint.json` + `fcntl` reservation). |
+| `TSEC_ALLOW_UNKNOWN_COST_HINT` | `0` | Override fail-closed check when `GET /challenges` omits hint price fields. |
+| `TSEC_PAID_HINT_DRY_PASSES` | `2` | Dry passes before a paid ROI hint (`1` automatically when remaining run time `<= 3600s`). |
+| `TSEC_PAID_HINT_MAX_COST_RATIO` | `0.35` | Max `estimated_cost / remaining_score` for a paid hint. |
+| `TSEC_PAID_HINT_MIN_NET_SCORE` | `50` | Min `remaining_score - estimated_cost` for a paid hint. |
+| `TSEC_ORDER` | `worth` | Challenge ordering: `worth` (4-band + worth score) or `difficulty` (classic easy-first within band). |
+| `TSEC_DEEPCHAIN_SLOTS` | `0` | Elastic cap on concurrent multi-flag challenges while Band 0/1 single-flag work is runnable (`0` = unlimited). |
+| `TSEC_NO_PROGRESS_SECONDS` | `1800` | Stop a challenge that has accepted **zero** flags after this much active solve time (`0` = never). |
+| `TSEC_PROGRESS_GRACE_SECONDS` | `0` | Extra allowance applied once when the first flag lands. |
+| `TSEC_REVISIT_ROUNDS` | `0` | Second-chance revisit rounds for incomplete challenges (0..10). Keeps `state.json` and monotonic `pwnterm.passN.log`. |
 | `TSEC_REVISIT_MIN_SECONDS` | `600` | A revisit only starts while at least this much run time remains. |
-| `TSEC_CHALLENGE_TOKEN_BUDGET` | `0` | Stop a challenge once its reported token usage reaches this (`0` = never). |
+| `TSEC_CHALLENGE_TOKEN_BUDGET` | `0` | Stop and mark `token_exhausted` (never re-queued) once challenge token usage reaches this (`0` = never). |
 | `TSEC_RUN_TOKEN_BUDGET` | `0` | Stop the whole run once total reported token usage reaches this (`0` = never). |
-| `TSEC_REVIEWER` | `0` | Read-only audit pass between solving passes. It cannot submit and its output is never harvested for flags. |
-| `TSEC_REVIEWER_EVERY` | `2` | Run the reviewer after every N solving passes. |
+| `TSEC_REVIEWER` | `0` | Physical read-only blindspot challenger (`--readonly`, `BENCHMARK_TOKEN` stripped, folds tokens, parses `INVALIDATE_FACT:` into `retired_facts`). |
+| `TSEC_REVIEWER_EVERY` | `2` | Run the challenger after every N solving passes. |
+| `TSEC_CAPABILITIES_FILE` | `/opt/tsecbench/IMAGE_CAPABILITIES.json` | Optional capabilities manifest injected into `$environment_capabilities` in `prompt.md`. |
 | `TSEC_MAX_TURNS` | `80` | PwnTerm `--max-turns`; 0 = omit. |
 | `TSEC_POLL_INTERVAL_SECONDS` | `2.0` | List polling interval while waiting for a container. |
 | `TSEC_CONTAINER_READY_TIMEOUT_SECONDS` | `180` | Max wait for `available` + `container_addr`. |

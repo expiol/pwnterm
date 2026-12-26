@@ -77,6 +77,8 @@ type Config struct {
 	ResumeRunID          string
 	RoEFile              string
 	PromptProfile        string
+	ReadOnly             bool
+	DisallowedTools      []string
 }
 
 // App is the long-lived CLI session.
@@ -1044,6 +1046,8 @@ func (a *App) hostTools() tools.HostTools {
 		ActiveTaskID:      a.activeTaskID,
 		C2:                a.c2BrokerOrNew(),
 		PluginAgent:       a,
+		ReadOnly:          a.isReadOnlySession(),
+		DisallowedTools:   a.disallowedTools(),
 		MCPTools: func() []types.Tool {
 			if a.mcpManager == nil {
 				return nil
@@ -1175,16 +1179,36 @@ func (a *App) activeSessionTools() []types.Tool {
 	if pluginTools := a.PluginMCPTools(); len(pluginTools) > 0 {
 		all = append(all, pluginTools...)
 	}
+	if a.isReadOnlySession() || len(a.disallowedTools()) > 0 {
+		all = tools.FilterReadOnlyAndDisallowed(all, a.isReadOnlySession(), a.disallowedTools())
+	}
 	return all
+}
+
+func (a *App) isReadOnlySession() bool {
+	return a != nil && a.config != nil && a.config.ReadOnly
+}
+
+func (a *App) disallowedTools() []string {
+	if a == nil || a.config == nil || len(a.config.DisallowedTools) == 0 {
+		return nil
+	}
+	return tools.NormalizeDisallowedTools(a.config.DisallowedTools)
 }
 
 // visibleSessionTools returns the tools actually sent to the model: the small
 // resident core, ToolSearch, and any deferred tools loaded during this session.
 func (a *App) visibleSessionTools() []types.Tool {
+	var out []types.Tool
 	if a.toolLoader == nil {
-		return a.activeSessionTools()
+		out = a.activeSessionTools()
+	} else {
+		out = a.toolLoader.Visible()
 	}
-	return a.toolLoader.Visible()
+	if a.isReadOnlySession() || len(a.disallowedTools()) > 0 {
+		out = tools.FilterReadOnlyAndDisallowed(out, a.isReadOnlySession(), a.disallowedTools())
+	}
+	return out
 }
 func (a *App) Platform() *platform.Service     { return a.platform }
 func (a *App) QueryEngine() *query.QueryEngine { return a.queryEngine }

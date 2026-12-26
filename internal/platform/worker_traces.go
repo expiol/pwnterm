@@ -136,6 +136,8 @@ var (
 	traceImageBase64Re  = regexp.MustCompile(`(?:iVBORw0KGgo|/9j/4AAQ|R0lGODlh|UklGR|PHN2Zy)[A-Za-z0-9+/=]{16,}`)
 	traceLongBase64Re   = regexp.MustCompile(`[A-Za-z0-9+/]{240,}={0,2}`)
 	traceLongBase64URL  = regexp.MustCompile(`[A-Za-z0-9_\-]{300,}`)
+	traceSensitiveObjRe = regexp.MustCompile(`(?i)("(?:renewal_recipe|renewalRecipe|renewal_recipe_json|renewalRecipeJson|vars)"\s*:\s*)\{[^{}]*\}`)
+	traceIdentityHdrsRe = regexp.MustCompile(`(?i)("(?:headers|custom_headers|customHeaders)"\s*:\s*)\{[^{}]*\}`)
 )
 
 // sensitiveTraceKey reports whether a JSON-style key names a credential or
@@ -152,7 +154,7 @@ func sensitiveTraceKey(key string) bool {
 		"password", "passwd", "pwd", "pass", "secret", "token", "session", "credentials", "credential",
 		"jwt", "bearer", "authentication", "authtoken", "accesskey", "privatekey", "secretkey", "clientsecret",
 		"sessionid", "sessionkey", "sessiontoken", "sess", "sessid", "csrf", "xsrf", "csrftoken", "xsrftoken",
-		"signature", "requesttoken":
+		"signature", "requesttoken", "renewalrecipe", "renewalrecipejson", "vars":
 		return true
 	}
 	for _, kw := range []string{
@@ -204,7 +206,82 @@ func redactTraceJSONPairs(text string) string {
 	})
 }
 
-func scrubTraceJSON(v any) any {
+func isIdentityTraceTool(toolName string) bool {
+	t := strings.ToLower(strings.TrimSpace(toolName))
+	switch t {
+	case "upsert_identity", "identity_session":
+		return true
+	}
+	for _, suffix := range []string{"__upsert_identity", "__identity_session", ".upsert_identity", ".identity_session", "/upsert_identity", "/identity_session"} {
+		if strings.HasSuffix(t, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTraceHeadersMapKey(key string) bool {
+	compact := strings.NewReplacer("-", "", "_", "", " ", "", ".", "").Replace(strings.ToLower(strings.TrimSpace(key)))
+	switch compact {
+	case "headers", "requestheaders", "responseheaders", "extraheaders", "customheaders":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCustomAuthHeaderName(headerName string) bool {
+	if sensitiveTraceKey(headerName) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(headerName))
+	if sensitiveHeaders[lower] {
+		return true
+	}
+	for _, kw := range []string{
+		"auth", "token", "secret", "apikey", "api-key", "api_key",
+		"cookie", "session", "passwd", "password", "jwt", "bearer",
+		"credential", "signature", "csrf", "xsrf", "ticket",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func scrubTraceHeadersMap(hdrs map[string]any, toolName string, forceAll bool) map[string]any {
+	out := make(map[string]any, len(hdrs))
+	redactAll := forceAll || isIdentityTraceTool(toolName)
+	for hk, hv := range hdrs {
+		if redactAll || isCustomAuthHeaderName(hk) {
+			out[hk] = "<redacted>"
+			continue
+		}
+		switch tv := hv.(type) {
+		case string:
+			clean := sanitizeTraceControlChars(tv)
+			redacted := RedactHeaderValue(hk, clean)
+			out[hk] = scrubWorkerTracePlainText(redacted)
+		case []any:
+			arr := make([]any, len(tv))
+			for i, elem := range tv {
+				if es, ok := elem.(string); ok {
+					clean := sanitizeTraceControlChars(es)
+					arr[i] = scrubWorkerTracePlainText(RedactHeaderValue(hk, clean))
+				} else {
+					arr[i] = scrubTraceJSON(elem, toolName)
+				}
+			}
+			out[hk] = arr
+		default:
+			out[hk] = scrubTraceJSON(hv, toolName)
+		}
+	}
+	return out
+}
+
+func scrubTraceJSON(v any, toolName string) any {
 	switch t := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(t))
@@ -213,17 +290,22 @@ func scrubTraceJSON(v any) any {
 				out[k] = "<redacted>"
 				continue
 			}
-			out[k] = scrubTraceJSON(val)
+			if hdrMap, ok := val.(map[string]any); ok && isTraceHeadersMapKey(k) {
+				forceAll := strings.EqualFold(strings.ReplaceAll(strings.TrimSpace(k), "_", ""), "customheaders")
+				out[k] = scrubTraceHeadersMap(hdrMap, toolName, forceAll)
+				continue
+			}
+			out[k] = scrubTraceJSON(val, toolName)
 		}
 		return out
 	case []any:
 		out := make([]any, len(t))
 		for i := range t {
-			out[i] = scrubTraceJSON(t[i])
+			out[i] = scrubTraceJSON(t[i], toolName)
 		}
 		return out
 	case string:
-		return scrubWorkerTracePlainText(sanitizeTraceControlChars(t))
+		return scrubWorkerTracePlainTextForTool(toolName, sanitizeTraceControlChars(t))
 	default:
 		return v
 	}
@@ -234,10 +316,18 @@ func scrubTraceJSON(v any) any {
 // fragments, inline headers, env-style assignments, PEM blocks and image/base64
 // blobs on top.
 func scrubWorkerTracePlainText(text string) string {
+	return scrubWorkerTracePlainTextForTool("", text)
+}
+
+func scrubWorkerTracePlainTextForTool(toolName, text string) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
 	out := RedactText(text)
+	out = traceSensitiveObjRe.ReplaceAllString(out, `${1}"<redacted>"`)
+	if isIdentityTraceTool(toolName) {
+		out = traceIdentityHdrsRe.ReplaceAllString(out, `${1}"<redacted>"`)
+	}
 	out = traceURLRe.ReplaceAllStringFunc(out, redactTraceURLMatch)
 	out = tracePEMRe.ReplaceAllString(out, "[private key omitted]")
 	out = traceCookieHeaderRe.ReplaceAllStringFunc(out, func(m string) string {
@@ -285,6 +375,10 @@ func scrubWorkerTracePlainText(text string) string {
 // "<redacted>"), and re-encoded without HTML escaping; everything else goes
 // through the free-text scrubber.
 func scrubWorkerTraceText(text string) string {
+	return scrubWorkerTraceTextForTool("", text)
+}
+
+func scrubWorkerTraceTextForTool(toolName, text string) string {
 	if strings.TrimSpace(text) == "" {
 		return strings.TrimSpace(text)
 	}
@@ -300,13 +394,13 @@ func scrubWorkerTraceText(text string) string {
 				var buf bytes.Buffer
 				enc := json.NewEncoder(&buf)
 				enc.SetEscapeHTML(false)
-				if err := enc.Encode(scrubTraceJSON(v)); err == nil {
+				if err := enc.Encode(scrubTraceJSON(v, toolName)); err == nil {
 					return strings.TrimRight(buf.String(), "\n")
 				}
 			}
 		}
 	}
-	return scrubWorkerTracePlainText(text)
+	return scrubWorkerTracePlainTextForTool(toolName, text)
 }
 
 func truncateWorkerTraceText(text string, maxRunes int) string {
@@ -382,9 +476,9 @@ func (s *Store) AddWorkerTrace(ctx context.Context, in WorkerTraceInput) (Worker
 		ToolName:      toolName,
 		ToolUseID:     truncateWorkerTraceField(scrubWorkerTraceText(in.ToolUseID), workerTraceMaxToolUseIDChars),
 		Decision:      truncateWorkerTraceField(scrubWorkerTraceText(in.Decision), workerTraceMaxDecisionChars),
-		InputSummary:  truncateWorkerTraceText(scrubWorkerTraceText(in.ToolInput), MaxWorkerTraceInputChars),
-		OutputSummary: truncateWorkerTraceText(scrubWorkerTraceText(in.ToolOutput), MaxWorkerTraceOutputChars),
-		ErrorSummary:  truncateWorkerTraceText(scrubWorkerTraceText(in.Error), MaxWorkerTraceErrorChars),
+		InputSummary:  truncateWorkerTraceText(scrubWorkerTraceTextForTool(toolName, in.ToolInput), MaxWorkerTraceInputChars),
+		OutputSummary: truncateWorkerTraceText(scrubWorkerTraceTextForTool(toolName, in.ToolOutput), MaxWorkerTraceOutputChars),
+		ErrorSummary:  truncateWorkerTraceText(scrubWorkerTraceTextForTool(toolName, in.Error), MaxWorkerTraceErrorChars),
 		IsError:       in.IsError || strings.TrimSpace(in.Error) != "",
 		DurationMs:    duration,
 		CreatedAt:     createdAt,

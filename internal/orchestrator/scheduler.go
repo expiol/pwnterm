@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,7 @@ import (
 const (
 	EventTaskStarted       = "task_started"
 	EventPlannerPass       = "planner_pass"
+	EventChallengerPass    = "challenger_pass"
 	EventSteeringApplied   = "steering_applied"
 	EventBranchStarted     = "branch_started"
 	EventBranchCompleted   = "branch_completed"
@@ -46,6 +48,14 @@ const (
 	EventTaskCompleted     = "task_completed"
 	EventTaskPausedWaiting = "task_waiting_approvals"
 	EventTaskError         = "task_error"
+
+	// ObservationOnlyConclusionPrefix marks auto-generated conclusions on
+	// branches that hit the stagnation breaker or turn limit without calling
+	// update_hypothesis so downstream Planner/Challenger passes never treat an
+	// unfinished narrative as a verified fact.
+	ObservationOnlyConclusionPrefix = "[observation-only: unverified before turn limit] "
+
+	challengerFruitlessThreshold = 6
 )
 
 var errBranchFrozen = errors.New("branch frozen awaiting operator approval")
@@ -86,6 +96,103 @@ type runningTask struct {
 	wakeCh     chan struct{}
 	totalTurns atomic.Int32
 	done       chan struct{}
+
+	challengerMu                sync.Mutex
+	fruitlessBranches           int
+	completedBranches           int
+	lastChallengerAtBranchCount int
+	lastKnownFindings           int
+	findingsBaselineInit        bool
+}
+
+func (rt *runningTask) initFindingsBaseline(findings int) {
+	if rt == nil {
+		return
+	}
+	rt.challengerMu.Lock()
+	defer rt.challengerMu.Unlock()
+	if !rt.findingsBaselineInit {
+		rt.lastKnownFindings = findings
+		rt.findingsBaselineInit = true
+	}
+}
+
+func (rt *runningTask) observeTaskFindings(findings int) {
+	if rt == nil {
+		return
+	}
+	rt.challengerMu.Lock()
+	defer rt.challengerMu.Unlock()
+	if !rt.findingsBaselineInit {
+		rt.lastKnownFindings = findings
+		rt.findingsBaselineInit = true
+		return
+	}
+	if findings > rt.lastKnownFindings {
+		rt.lastKnownFindings = findings
+		rt.fruitlessBranches = 0
+	}
+}
+
+func (rt *runningTask) recordBranchOutcome(status string, currentFindings int) {
+	if rt == nil {
+		return
+	}
+	rt.challengerMu.Lock()
+	defer rt.challengerMu.Unlock()
+	if !rt.findingsBaselineInit {
+		rt.lastKnownFindings = currentFindings
+		rt.findingsBaselineInit = true
+	}
+	rt.completedBranches++
+	if currentFindings > rt.lastKnownFindings {
+		rt.lastKnownFindings = currentFindings
+		rt.fruitlessBranches = 0
+		return
+	}
+	switch status {
+	case platform.HypothesisVerified:
+		rt.fruitlessBranches = 0
+	case platform.HypothesisFalsified, platform.HypothesisStalled:
+		rt.fruitlessBranches++
+	}
+}
+
+func (rt *runningTask) shouldRunChallenger() bool {
+	if rt == nil {
+		return false
+	}
+	rt.challengerMu.Lock()
+	defer rt.challengerMu.Unlock()
+	if rt.fruitlessBranches < challengerFruitlessThreshold {
+		return false
+	}
+	total := rt.completedBranches
+	if rt.fruitlessBranches > total {
+		total = rt.fruitlessBranches
+	}
+	return (total - rt.lastChallengerAtBranchCount) >= challengerFruitlessThreshold
+}
+
+func (rt *runningTask) markChallengerRan() {
+	if rt == nil {
+		return
+	}
+	rt.challengerMu.Lock()
+	defer rt.challengerMu.Unlock()
+	if rt.fruitlessBranches > rt.completedBranches {
+		rt.completedBranches = rt.fruitlessBranches
+	}
+	rt.lastChallengerAtBranchCount = rt.completedBranches
+}
+
+func (rt *runningTask) currentFruitlessBranches() int {
+	if rt == nil {
+		return 0
+	}
+	rt.challengerMu.Lock()
+	defer rt.challengerMu.Unlock()
+	return rt.fruitlessBranches
 }
 
 // Scheduler manages concurrent autonomous task executions.
@@ -319,6 +426,7 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 	if err != nil {
 		return
 	}
+	rt.initFindingsBaseline(task.Stats.Findings)
 
 	maxTotalTurns := task.Budget.MaxTotalTurns
 	maxParallel := task.Budget.MaxParallelWorkers
@@ -345,6 +453,7 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "任务结束", Detail: freshTask.Status})
 			return
 		}
+		rt.observeTaskFindings(freshTask.Stats.Findings)
 		if maxTotalTurns > 0 && int(rt.totalTurns.Load()) >= maxTotalTurns {
 			_, _ = store.SetTaskStatus(ctx, rt.taskID, platform.TaskPaused)
 			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "达到用户设定的轮数上限，已暂停", Detail: fmt.Sprintf("turns=%d", rt.totalTurns.Load())})
@@ -382,6 +491,15 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 					Title:        "前置依赖失败，级联证伪: " + h.Title,
 					Detail:       h.Conclusion,
 				})
+			}
+		}
+
+		// 2b. Automatic read-only blindspot Challenger pass after >=6 fruitless
+		// branches (and >=6 branches since last Challenger pass) before the next wave.
+		if rt.shouldRunChallenger() {
+			rt.markChallengerRan()
+			if err := s.runChallengerPass(ctx, rt, freshTask); err != nil && ctx.Err() == nil {
+				s.emit(Event{Kind: EventTaskError, TaskID: rt.taskID, Title: "盲点挑战者复盘异常", Detail: err.Error()})
 			}
 		}
 
@@ -583,7 +701,8 @@ func workerSkillTiers(task platform.Task, hyp platform.Hypothesis, operatorNote 
 
 func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task platform.Task, directives []string) error {
 	sessionID := fmt.Sprintf("planner_%s_%d", task.ID, time.Now().UnixNano())
-	plannerTools := s.buildPlannerTools(sessionID, task.ID)
+	passState := newPlannerPassInspectionState()
+	plannerTools := s.buildPlannerToolsWithState(sessionID, task.ID, passState)
 	s.emit(Event{
 		Kind:   EventPlannerPass,
 		TaskID: task.ID,
@@ -631,6 +750,67 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 	}
 	_, err := engine.RunToCompletion(ctx, userMsg)
 	return err
+}
+
+func (s *Scheduler) runChallengerPass(ctx context.Context, rt *runningTask, task platform.Task) error {
+	sessionID := fmt.Sprintf("challenger_%s_%d", task.ID, time.Now().UnixNano())
+	challengerTools := s.buildChallengerTools(sessionID, task.ID)
+	fruitless := rt.currentFruitlessBranches()
+	if fruitless < challengerFruitlessThreshold {
+		fruitless = challengerFruitlessThreshold
+	}
+	s.emit(Event{
+		Kind:   EventChallengerPass,
+		TaskID: task.ID,
+		Title:  fmt.Sprintf("盲点挑战者 Challenger 正在审计 %d 个无果分支的因果盲区", fruitless),
+	})
+	challengerTiers := plannerSkillTiers(task, nil)
+
+	engine := query.NewQueryEngine(query.QueryEngineConfig{
+		Cwd:          s.cfg.Cwd,
+		Tools:        challengerTools,
+		MaxTurns:     0,
+		SessionID:    sessionID,
+		WorkflowMode: "analysis",
+		CanUseTool:   s.challengerCanUse,
+		TaskContext: query.PromptTaskContext{
+			TaskID: task.ID,
+			Goal:   task.Goal,
+			Scope:  task.Scope,
+		},
+		ModelTargets:  s.targets(),
+		RetryPolicy:   s.retryPolicy(),
+		SkillSections: schedulerSkillSections(challengerTiers),
+		DynamicSections: func() []string {
+			return []string{prompt.ChallengerRoleSection(fruitless)}
+		},
+		ContextSections: func() []string {
+			return []string{s.renderLiveSituation(ctx, task.ID)}
+		},
+		OnToolCall: func(ev query.ToolCallEvent) {
+			if rt != nil {
+				rt.totalTurns.Add(1)
+			}
+			s.recordWorkerToolTrace(task.ID, platform.WorkerKindPlanner, sessionID, "challenger", "", ev)
+		},
+	})
+
+	userMsg := "Audit search_worker_traces and the Live Situation Board's Falsified / Stalled Dead-Ends for: (1) unverified assumptions about backend tech or filters without source/header proof, (2) contradictions between raw worker tool traces and recorded conclusions, and (3) over-generalized negative tests (testing one parameter/route and ruling out the whole surface). If a concrete blindspot exists, queue 1-2 orthogonal counter-hypotheses with propose_hypothesis (and record key constraints with memory_note if helpful); otherwise do not queue duplicate hypotheses."
+	_, err := engine.RunToCompletion(ctx, userMsg)
+	return err
+}
+
+func (s *Scheduler) challengerCanUse(callCtx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	if decision, err := s.authorizeWorkerTool(callCtx, toolName, input); err != nil || decision != nil {
+		return decision, err
+	}
+	if !challengerAllowedTools[toolName] {
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  fmt.Sprintf("tool %q is not permitted in read-only Challenger pass", toolName),
+		}, nil
+	}
+	return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 }
 
 // plannerCanUse runs the host proxy/sensitive-path precheck for planner tool
@@ -864,7 +1044,9 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		if latest.Conclusion == "" {
 			latest.Conclusion = fmt.Sprintf("stagnation breaker stopped branch after %d turns without new World Graph evidence", stagnantCount)
 		}
+		latest.Conclusion = prefixObservationOnlyConclusion(latest.Conclusion)
 		_, _ = store.UpdateHypothesis(context.Background(), latest)
+		s.recordBranchCompletion(rt, task.ID, latest.Status)
 		s.emit(Event{
 			Kind:         EventBranchStalled,
 			TaskID:       task.ID,
@@ -884,8 +1066,12 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 			if latest.Conclusion == "" {
 				latest.Conclusion = truncateConclusion(summary, runErr)
 			}
+			latest.Conclusion = prefixObservationOnlyConclusion(latest.Conclusion)
 		}
 		_, _ = store.UpdateHypothesis(context.Background(), latest)
+	}
+	if latest.Status == platform.HypothesisVerified || latest.Status == platform.HypothesisFalsified || latest.Status == platform.HypothesisStalled {
+		s.recordBranchCompletion(rt, task.ID, latest.Status)
 	}
 	s.emit(Event{
 		Kind:         EventBranchCompleted,
@@ -930,7 +1116,126 @@ func (s *Scheduler) classifyToolRisk(hyp platform.Hypothesis, toolName string, i
 	return platform.RiskL1LowActive, ""
 }
 
-func (s *Scheduler) buildPlannerTools(sessionID, taskID string) []types.Tool {
+func prefixObservationOnlyConclusion(conclusion string) string {
+	trimmed := strings.TrimSpace(conclusion)
+	marker := strings.TrimSpace(ObservationOnlyConclusionPrefix)
+	if strings.HasPrefix(trimmed, marker) {
+		return trimmed
+	}
+	if trimmed == "" {
+		return ObservationOnlyConclusionPrefix + "completed turn budget without positive verification"
+	}
+	return ObservationOnlyConclusionPrefix + trimmed
+}
+
+func (s *Scheduler) recordBranchCompletion(rt *runningTask, taskID, status string) {
+	if rt == nil {
+		return
+	}
+	currentFindings := 0
+	if s != nil && s.cfg.Platform != nil && s.cfg.Platform.Store() != nil && strings.TrimSpace(taskID) != "" {
+		if fresh, err := s.cfg.Platform.Store().GetTask(context.Background(), taskID); err == nil {
+			currentFindings = fresh.Stats.Findings
+		}
+	}
+	rt.recordBranchOutcome(status, currentFindings)
+}
+
+var listHypothesesIDRe = regexp.MustCompile(`\(id=([^)\s]+)\)`)
+
+// plannerPassInspectionState tracks hypotheses inspected during a single
+// Planner session so running branches cannot be cancelled/falsified/stalled
+// blindly without inspecting their worker traces first.
+type plannerPassInspectionState struct {
+	mu                     sync.Mutex
+	inspectedBranches      map[string]bool
+	traceInspectedBranches map[string]bool
+	allTracesInspected     bool
+}
+
+func newPlannerPassInspectionState() *plannerPassInspectionState {
+	return &plannerPassInspectionState{
+		inspectedBranches:      make(map[string]bool),
+		traceInspectedBranches: make(map[string]bool),
+	}
+}
+
+func (st *plannerPassInspectionState) markListed(ids ...string) {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			st.inspectedBranches[id] = true
+		}
+	}
+}
+
+func (st *plannerPassInspectionState) markTraceInspected(ids ...string) {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			st.inspectedBranches[id] = true
+			st.traceInspectedBranches[id] = true
+		}
+	}
+}
+
+func (st *plannerPassInspectionState) markAllTracesInspected() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.allTracesInspected = true
+}
+
+func (st *plannerPassInspectionState) hasInspectedWorkerTraces(hypothesisID string) bool {
+	if st == nil {
+		return false
+	}
+	hypothesisID = strings.TrimSpace(hypothesisID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.allTracesInspected || st.traceInspectedBranches[hypothesisID]
+}
+
+type plannerToolWrapper struct {
+	types.Tool
+	onCall func(ctx context.Context, inner types.Tool, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(any)) (*types.ToolResult, error)
+}
+
+func (w *plannerToolWrapper) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(any)) (*types.ToolResult, error) {
+	if w.onCall == nil {
+		return w.Tool.Call(ctx, args, toolCtx, canUseTool, parentMessage, onProgress)
+	}
+	return w.onCall(ctx, w.Tool, args, toolCtx, canUseTool, parentMessage, onProgress)
+}
+
+var challengerAllowedTools = map[string]bool{
+	"Read":                 true,
+	"Glob":                 true,
+	"Grep":                 true,
+	"list_assets":          true,
+	"list_untested_assets": true,
+	"list_findings":        true,
+	"list_identities":      true,
+	"list_hypotheses":      true,
+	"search_worker_traces": true,
+	"traffic_search":       true,
+	"read_artifact_slice":  true,
+	"attack_paths":         true,
+	"propose_hypothesis":   true,
+	"memory_note":          true,
+}
+
+func (s *Scheduler) buildChallengerTools(sessionID, taskID string) []types.Tool {
 	reg := tools.NewToolRegistry()
 	tools.RegisterHostTools(reg, tools.HostTools{
 		Platform:       s.cfg.Platform,
@@ -938,8 +1243,32 @@ func (s *Scheduler) buildPlannerTools(sessionID, taskID string) []types.Tool {
 		TaskID:         taskID,
 		SessionManager: s.cfg.SessionManager,
 	})
+	var out []types.Tool
+	for _, t := range reg.List() {
+		if challengerAllowedTools[t.Name()] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (s *Scheduler) buildPlannerTools(sessionID, taskID string) []types.Tool {
+	return s.buildPlannerToolsWithState(sessionID, taskID, newPlannerPassInspectionState())
+}
+
+func (s *Scheduler) buildPlannerToolsWithState(sessionID, taskID string, state *plannerPassInspectionState) []types.Tool {
+	reg := tools.NewToolRegistry()
+	tools.RegisterHostTools(reg, tools.HostTools{
+		Platform:       s.cfg.Platform,
+		SessionID:      sessionID,
+		TaskID:         taskID,
+		SessionManager: s.cfg.SessionManager,
+	})
+	// Note: unbounded Read is intentionally excluded from Planner tools so the
+	// Planner inspects bounded slices (read_artifact_slice) and worker traces
+	// (search_worker_traces) rather than loading multi-megabyte files into its
+	// strategic context.
 	allowed := map[string]bool{
-		"Read":                 true,
 		"Glob":                 true,
 		"Grep":                 true,
 		"list_assets":          true,
@@ -960,11 +1289,105 @@ func (s *Scheduler) buildPlannerTools(sessionID, taskID string) []types.Tool {
 	}
 	var out []types.Tool
 	for _, t := range reg.List() {
-		if allowed[t.Name()] {
-			out = append(out, t)
+		if !allowed[t.Name()] {
+			continue
 		}
+		out = append(out, s.wrapPlannerTool(t, state))
 	}
 	return out
+}
+
+func (s *Scheduler) wrapPlannerTool(tool types.Tool, state *plannerPassInspectionState) types.Tool {
+	if tool == nil || state == nil {
+		return tool
+	}
+	switch tool.Name() {
+	case "search_worker_traces":
+		return &plannerToolWrapper{
+			Tool: tool,
+			onCall: func(ctx context.Context, inner types.Tool, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(any)) (*types.ToolResult, error) {
+				var in struct {
+					WorkerKind   string `json:"worker_kind"`
+					ToolName     string `json:"tool_name"`
+					Query        string `json:"query"`
+					WorkerRef    string `json:"worker_ref"`
+					HypothesisID string `json:"hypothesis_id"`
+				}
+				_ = json.Unmarshal(args, &in)
+				res, err := inner.Call(ctx, args, toolCtx, canUseTool, parentMessage, onProgress)
+				if err != nil || (res != nil && res.Error != nil) {
+					return res, err
+				}
+				state.markTraceInspected(in.HypothesisID, in.WorkerRef)
+				if res != nil {
+					var parsed struct {
+						Traces []struct {
+							HypothesisID string `json:"hypothesis_id"`
+							WorkerRef    string `json:"worker_ref"`
+						} `json:"traces"`
+					}
+					if raw, ok := res.Output.(string); ok && json.Unmarshal([]byte(raw), &parsed) == nil {
+						for _, tr := range parsed.Traces {
+							state.markTraceInspected(tr.HypothesisID, tr.WorkerRef)
+						}
+					}
+				}
+				kind := strings.ToLower(strings.TrimSpace(in.WorkerKind))
+				if strings.TrimSpace(in.HypothesisID) == "" &&
+					strings.TrimSpace(in.WorkerRef) == "" &&
+					strings.TrimSpace(in.Query) == "" &&
+					strings.TrimSpace(in.ToolName) == "" &&
+					(kind == "" || kind == platform.WorkerKindSchedulerWorker) {
+					state.markAllTracesInspected()
+				}
+				return res, nil
+			},
+		}
+	case "list_hypotheses":
+		return &plannerToolWrapper{
+			Tool: tool,
+			onCall: func(ctx context.Context, inner types.Tool, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(any)) (*types.ToolResult, error) {
+				res, err := inner.Call(ctx, args, toolCtx, canUseTool, parentMessage, onProgress)
+				if err == nil && res != nil && res.Error == nil {
+					if raw, ok := res.Output.(string); ok {
+						for _, m := range listHypothesesIDRe.FindAllStringSubmatch(raw, -1) {
+							if len(m) > 1 {
+								state.markListed(m[1])
+							}
+						}
+					}
+				}
+				return res, err
+			},
+		}
+	case "update_hypothesis":
+		return &plannerToolWrapper{
+			Tool: tool,
+			onCall: func(ctx context.Context, inner types.Tool, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(any)) (*types.ToolResult, error) {
+				var in struct {
+					HypothesisID string `json:"hypothesis_id"`
+					Status       string `json:"status"`
+				}
+				if json.Unmarshal(args, &in) == nil && s != nil && s.cfg.Platform != nil && s.cfg.Platform.Store() != nil {
+					hypID := strings.TrimSpace(in.HypothesisID)
+					nextStatus := strings.ToLower(strings.TrimSpace(in.Status))
+					if hypID != "" && (nextStatus == platform.HypothesisFalsified || nextStatus == platform.HypothesisStalled) {
+						if current, gerr := s.cfg.Platform.Store().GetHypothesis(ctx, hypID); gerr == nil && current.Status == platform.HypothesisRunning {
+							if !state.hasInspectedWorkerTraces(current.ID) {
+								return nil, fmt.Errorf(
+									"cannot mark currently running hypothesis %s as %s without inspecting its worker traces first; call search_worker_traces with hypothesis_id=%q in this planner pass before cancelling or demoting a running branch",
+									current.ID, nextStatus, current.ID,
+								)
+							}
+						}
+					}
+				}
+				return inner.Call(ctx, args, toolCtx, canUseTool, parentMessage, onProgress)
+			},
+		}
+	default:
+		return tool
+	}
 }
 
 func (s *Scheduler) buildWorkerTools(sessionID, taskID string) []types.Tool {

@@ -209,9 +209,9 @@ func systemSection() string {
 func taskDisciplineSection() string {
 	return `# Investigation & Hypothesis Discipline
 - Work evidence-first: Observe -> propose_hypothesis -> minimal decisive probe -> update_hypothesis/report_finding.
-- Never claim a vulnerability or exploit success without concrete proof (status/body diff, execution proof, boundary violation). Mark inconclusive checks explicitly.
-- Read files before editing; prefer targeted edits.
-- On failure or filtering, analyze the exact response, record falsified dead-ends, and pivot; never repeat an identical failing call.
+- Never claim a vulnerability or exploit without concrete proof (status/body diff, execution proof, boundary violation). Mark inconclusive checks explicitly.
+- Epistemic verification: HTTP 4xx/5xx app or reverse-proxy responses prove target reachability (distinct from DNS/TCP/TLS transport unreachability); use script-backed computation (never mental arithmetic) for encoding, hashing, modular arithmetic or offsets; prefer single-variable ablation over assuming combined request mutations behave monotonically.
+- Read files before editing; prefer targeted edits. On failure or filtering, analyze the exact response, record falsified dead-ends, and pivot without repeating identical calls.
 - Take the next smallest high-signal action. Use AskUserQuestion only for credentials, scope decisions or materially different operator choices.
 - Durable proof: audit reports must also record findings/evidence via report_finding/record_evidence.`
 }
@@ -227,11 +227,11 @@ func toolDisciplineSection() string {
 
 func backgroundWorkSection() string {
 	return `# Long-running work & background tasks
-- Background only when it pays: dev servers, watchers, fuzzers, full-range scans, long builds/tests (likely >~30s), or work you can parallelize. Keep quick checks, setup whose output decides your next step, and interactive/TTY programs (use session_open/session_exec) in the foreground.
-- Model-initiated background work: call Bash or Agent with run_in_background=true and a short description; never append shell & or nohup. The managed task returns a Task ID immediately, survives the turn, logs output, and notifies the operator. Background Bash has no stdin/TTY. Set timeout when known (background default 30m, max 2h); timeout=0 means no task time limit for dev servers; stop tasks with TaskKill.
-- Never busy-poll or sleep-wait for a background task. Continue useful work; when you need its result before deciding or finishing, call TaskGet once with wait_ms (e.g. 30000-120000, max 600000). TaskList discovers IDs; TaskGet without wait_ms is a snapshot; TaskKill stops a task (load task tools with ToolSearch if hidden).
-- If a foreground command runs longer than expected, tell the operator they can press Ctrl+B to move it to the background or Esc to interrupt; never ask them to append & or kill it manually. The operator sees /jobs and start/completion notices; you see task IDs and TaskGet output.
-- Before finishing a goal or report, check TaskList: collect results you depend on with TaskGet wait_ms, and kill or explicitly report still-running work. Never claim background work finished or failed without checking it. Long-lived servers may remain running if intentional; say so clearly.`
+- Background only when it pays: dev servers, watchers, fuzzers, full scans, long builds/tests (>~30s), or parallelizable work. Keep quick decisive checks and interactive/TTY programs (session_open/session_exec) in foreground.
+- Model-initiated background work: call Bash or Agent with run_in_background=true and a short description; never append shell & or nohup. The managed task returns a Task ID, survives the turn, logs output, and notifies the operator (no stdin/TTY). Set timeout when known (default 30m, max 2h); timeout=0 means no limit for servers; stop with TaskKill.
+- Never busy-poll or sleep-wait. Continue useful work; when you need a result, call TaskGet once with wait_ms (30000-120000, max 600000). TaskList discovers IDs; TaskGet without wait_ms is a snapshot; TaskKill stops a task (load via ToolSearch if hidden).
+- If a foreground command runs long, tell the operator they can press Ctrl+B to background it or Esc to interrupt; never ask them to append & or kill it manually.
+- Before finishing a goal or report, check TaskList: collect depended-on results via TaskGet wait_ms, and kill or report still-running work. Never claim background work finished or failed without checking.`
 }
 
 func styleSection(style Style) string {

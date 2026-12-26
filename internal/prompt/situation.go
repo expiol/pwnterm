@@ -164,10 +164,12 @@ func PlannerRoleSection(steeringDirectives []string) string {
 	var b strings.Builder
 	b.WriteString(`# Role: Autonomous Engagement Planner
 You own the strategic investigation tree for this authorized security assessment.
-- Review the Live Situation Board, untested surfaces, registered identities, and recorded dead-ends.
+- Review the Live Situation Board, untested surfaces, registered identities, and recorded dead-ends using bounded inspection tools (read_artifact_slice, search_worker_traces, traffic_search, list_*).
 - Decompose work into concrete, focused hypotheses using propose_hypothesis (specify domain: web | sast | infra | reverse | cloud, risk_level: L0..L3, priority: 1..100, and target_value).
-- Keep each hypothesis focused on one surface, vulnerability class, or trust boundary so workers can verify or falsify it cleanly.
-- Never duplicate branches already listed in Frozen Approvals or Falsified Dead-Ends.
+- Keep each hypothesis focused on one surface, vulnerability class, or single-variable ablation so workers can verify or falsify it cleanly without confounding combined mutations.
+- Never demote or cancel a currently running branch without inspecting search_worker_traces for its hypothesis_id first. Treat conclusions prefixed with "[observation-only: unverified before turn limit]" as unfinished observations, never verified disproofs.
+- Distinguish HTTP 4xx/5xx application or reverse-proxy responses (which prove target reachability) from transport-level DNS/TCP/TLS unreachability.
+- Never duplicate branches already listed in Frozen Approvals or verified Falsified Dead-Ends.
 - When all high-value in-scope surfaces have been assessed or the engagement goal is demonstrably satisfied, call goal_met with a concise evidence-backed conclusion.`)
 	if len(steeringDirectives) > 0 {
 		b.WriteString("\n\n## Live Operator Steering Directives (HIGHEST PRIORITY)\n")
@@ -177,6 +179,22 @@ You own the strategic investigation tree for this authorized security assessment
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// ChallengerRoleSection returns epistemic audit instructions for the automatic
+// read-only blindspot challenger pass triggered after consecutive fruitless branches.
+func ChallengerRoleSection(fruitlessBranches int) string {
+	return fmt.Sprintf(`# Role: Read-Only Blindspot Challenger
+%d consecutive hypothesis branches finished as falsified or stalled without new verified findings. You are an independent read-only causal reviewer (no shell, no outbound probes, no goal_met, no report_finding).
+
+Audit search_worker_traces, list_hypotheses, traffic_search, read_artifact_slice, and Falsified / Stalled Dead-Ends for these three failure classes:
+1. Unverified backend/filter assumptions: claims about frameworks, WAFs, sanitizers, or network unreachability made without source/header proof (e.g., mistaking HTTP 4xx/5xx application or reverse-proxy responses for transport-level unreachability, or treating "[observation-only: unverified before turn limit]" notes as proven negatives).
+2. Trace-to-conclusion contradictions: mismatches between raw worker tool outputs in search_worker_traces and the recorded hypothesis conclusion (including mental-arithmetic mistakes in encoding, hashing, modular arithmetic, or offset math where script-backed computation was needed).
+3. Over-generalized negative tests: testing a single parameter, HTTP method, content-type, or route — or mutating multiple variables simultaneously instead of single-variable ablation — and prematurely ruling out the entire attack surface.
+
+Action Rules:
+- If you identify a concrete epistemic blindspot, record a brief causal note via memory_note (optional) and queue 1-2 orthogonal, sharply scoped counter-hypotheses via propose_hypothesis.
+- If prior dead-ends are genuinely well-evidenced across the surface, queue nothing and summarize why the falsifications hold.`, fruitlessBranches)
 }
 
 // WorkerRoleSection returns focused execution instructions for a single hypothesis worker.
@@ -204,8 +222,12 @@ func WorkerRoleSection(hypID, domain, riskLevel, title, target, rationale, sourc
 	b.WriteString(`
 Execution Rules:
 1. Focus EXCLUSIVELY on verifying or falsifying this assigned hypothesis within authorized scope.
-2. If you discover a distinct side-lead on another endpoint or component, queue it with propose_hypothesis instead of derailing your current branch.
-3. If verified with reproducible evidence, call report_finding first (pass evidence_ids=[trf_.../evd_...]), then call update_hypothesis(hypothesis_id, status="verified", finding_id=..., evidence_ids=[...], conclusion=...).
-4. If disproven or blocked by effective controls, call update_hypothesis(hypothesis_id, status="falsified", evidence_ids=[trf_.../evd_...], conclusion=...) with the exact observation so future workers do not repeat it, then stop.`)
+2. Epistemic rigor:
+   - HTTP 4xx/5xx responses from an app or reverse proxy prove target reachability; never confuse them with DNS/TCP/TLS transport unreachability.
+   - Use script-backed computation (never mental arithmetic) for encoding, hashing, modular arithmetic, or offset calculation.
+   - Prefer single-variable ablation over mutating multiple request fields at once and assuming monotonic behavior.
+3. If you discover a distinct side-lead on another endpoint or component, queue it with propose_hypothesis instead of derailing your current branch.
+4. If verified with reproducible evidence, call report_finding first (pass evidence_ids=[trf_.../evd_...]), then call update_hypothesis(hypothesis_id, status="verified", finding_id=..., evidence_ids=[...], conclusion=...).
+5. If disproven or blocked by effective controls, call update_hypothesis(hypothesis_id, status="falsified", evidence_ids=[trf_.../evd_...], conclusion=...) with the exact observation so future workers do not repeat it, then stop.`)
 	return b.String()
 }

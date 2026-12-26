@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -14,15 +15,29 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 )
+
+func init() {
+	sqlite3.AutoExtension(fts5.Register)
+}
 
 // ErrNotFound is returned when a record does not exist.
 var ErrNotFound = errors.New("record not found")
 
-const maxReaderPoolConns = 4
+const (
+	maxReaderPoolConns = 4
+	// TrafficInlineMaxBytes is the 256 KiB inline threshold above which text
+	// traffic request/response bodies spill to content-addressed blobs.
+	TrafficInlineMaxBytes = 256 * 1024
+	trafficBinarySample   = 4096
+)
 
 // Store is the SQLite-backed platform repository.
 // In PwnTerm 2.0, writes serialize through a single writer connection (`db`)
@@ -32,6 +47,9 @@ type Store struct {
 	db       *sql.DB
 	readerDB *sql.DB
 	path     string
+
+	oastMu sync.Mutex
+	oast   *OASTReceiverManager
 }
 
 // Open creates (or opens) the platform database at path and applies migrations.
@@ -145,10 +163,18 @@ func securePlatformFiles(path string) {
 	}
 }
 
-// Close flushes WAL sidecars and releases reader and writer pools cleanly.
+// Close flushes WAL sidecars, stops active OAST listeners, and releases reader
+// and writer pools cleanly.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
+	}
+	s.oastMu.Lock()
+	mgr := s.oast
+	s.oast = nil
+	s.oastMu.Unlock()
+	if mgr != nil {
+		_ = mgr.Close()
 	}
 	var firstErr error
 	if s.readerDB != nil {
@@ -747,6 +773,13 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	}
 	targetID = t.ID
 
+	s.oastMu.Lock()
+	oastMgr := s.oast
+	s.oastMu.Unlock()
+	if oastMgr != nil {
+		oastMgr.CloseTaskListeners(targetID)
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -758,7 +791,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		}
 	}()
 
-	blobPaths, err := taskArtifactBlobsTx(ctx, tx, targetID)
+	blobPaths, err := s.taskCandidateBlobPathsTx(ctx, tx, targetID)
 	if err != nil {
 		return err
 	}
@@ -767,7 +800,15 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		`DELETE FROM findings WHERE task_id = ?`,
 		`DELETE FROM evidence WHERE task_id = ?`,
 		`DELETE FROM approvals WHERE task_id = ?`,
+		`DELETE FROM traffic_fts WHERE task_id = ?`,
 		`DELETE FROM traffic WHERE task_id = ?`,
+		`DELETE FROM oast_events WHERE task_id = ?`,
+		`DELETE FROM oast_interactions WHERE task_id = ?`,
+		`DELETE FROM oast_secrets WHERE task_id = ?`,
+		`DELETE FROM request_mutators WHERE task_id = ?`,
+		`DELETE FROM race_probe_runs WHERE task_id = ?`,
+		`DELETE FROM resource_objects WHERE task_id = ?`,
+		`DELETE FROM vuln_advisories WHERE task_id = ?`,
 		`DELETE FROM reports WHERE task_id = ?`,
 		`DELETE FROM activities WHERE task_id = ?`,
 		`DELETE FROM graph_edges WHERE task_id = ?`,
@@ -836,8 +877,10 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 				(SELECT COUNT(*) FROM artifacts WHERE blob_path = ? OR sha256 = ?) +
 				(SELECT COUNT(*) FROM evidence WHERE blob_ref = ?) +
 				(SELECT COUNT(*) FROM payloads WHERE blob_ref = ?) +
-				(SELECT COUNT(*) FROM session_chunks WHERE raw_blob_ref = ?)`,
-				blob, baseHash, baseHash, baseHash, baseHash).Scan(&refs); err != nil {
+				(SELECT COUNT(*) FROM session_chunks WHERE raw_blob_ref = ?) +
+				(SELECT COUNT(*) FROM traffic WHERE request_blob_ref = ? OR response_blob_ref = ?) +
+				(SELECT COUNT(*) FROM oast_events WHERE raw_wire_blob_ref = ?)`,
+				blob, baseHash, baseHash, baseHash, baseHash, baseHash, baseHash, baseHash).Scan(&refs); err != nil {
 				continue
 			}
 			if refs == 0 {
@@ -848,21 +891,71 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	return nil
 }
 
-func taskArtifactBlobsTx(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT blob_path FROM artifacts WHERE task_id = ? AND blob_path != ''`, taskID)
+func (s *Store) taskCandidateBlobPathsTx(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
+	seen := make(map[string]bool)
+	var out []string
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if !seen[clean] {
+			seen[clean] = true
+			out = append(out, p)
+		}
+	}
+
+	artRows, err := tx.QueryContext(ctx, `SELECT DISTINCT blob_path FROM artifacts WHERE task_id = ? AND blob_path != ''`, taskID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
+	for artRows.Next() {
 		var path string
-		if err := rows.Scan(&path); err != nil {
+		if err := artRows.Scan(&path); err != nil {
+			_ = artRows.Close()
 			return nil, err
 		}
-		out = append(out, path)
+		addPath(path)
 	}
-	return out, rows.Err()
+	if err := artRows.Close(); err != nil {
+		return nil, err
+	}
+	if err := artRows.Err(); err != nil {
+		return nil, err
+	}
+
+	casRefQueries := []string{
+		`SELECT DISTINCT request_blob_ref FROM traffic WHERE task_id = ? AND request_blob_ref != ''`,
+		`SELECT DISTINCT response_blob_ref FROM traffic WHERE task_id = ? AND response_blob_ref != ''`,
+		`SELECT DISTINCT raw_wire_blob_ref FROM oast_events WHERE task_id = ? AND raw_wire_blob_ref != ''`,
+		`SELECT DISTINCT blob_ref FROM evidence WHERE task_id = ? AND blob_ref != ''`,
+		`SELECT DISTINCT blob_ref FROM payloads WHERE task_id = ? AND blob_ref != ''`,
+		`SELECT DISTINCT raw_blob_ref FROM session_chunks WHERE session_id IN (SELECT id FROM sessions WHERE task_id = ?) AND raw_blob_ref != ''`,
+	}
+	for _, q := range casRefQueries {
+		rows, qerr := tx.QueryContext(ctx, q, taskID)
+		if qerr != nil {
+			return nil, qerr
+		}
+		for rows.Next() {
+			var ref string
+			if err := rows.Scan(&ref); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if p, perr := s.blobFilePath(ref); perr == nil {
+				addPath(p)
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // IntegrityCheck runs SQLite's integrity check and fails unless it reports ok.
@@ -1516,6 +1609,39 @@ func (s *Store) ListEvidence(ctx context.Context, taskID, findingID string, limi
 	return items, nil
 }
 
+// GetEvidence loads a single evidence item by ID and enriches its links/metadata.
+func (s *Store) GetEvidence(ctx context.Context, id string) (Evidence, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Evidence{}, ErrNotFound
+	}
+	var e Evidence
+	var metaRaw string
+	var captured, created int64
+	err := s.ReadDB().QueryRowContext(ctx, `SELECT id, task_id, finding_id, run_id, session_id,
+		artifact_id, blob_ref, kind, category, title, claim, repro_cmd, content, meta_json,
+		path, sha256, size, source_tool, host, trust, redaction_state, verification_status,
+		verifier_run_id, runtime_id, via_runtime_id, captured_at, created_at
+		FROM evidence WHERE id = ?`, id).
+		Scan(&e.ID, &e.TaskID, &e.FindingID, &e.RunID, &e.SessionID,
+			&e.ArtifactID, &e.BlobRef, &e.Kind, &e.Category, &e.Title, &e.Claim, &e.ReproCmd,
+			&e.Content, &metaRaw, &e.Path, &e.SHA256, &e.Size, &e.SourceTool, &e.Host,
+			&e.Trust, &e.RedactionState, &e.VerificationStatus, &e.VerifierRunID,
+			&e.RuntimeID, &e.ViaRuntimeID, &captured, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Evidence{}, ErrNotFound
+	}
+	if err != nil {
+		return Evidence{}, err
+	}
+	e.Meta = unmarshalEvidenceMeta(metaRaw)
+	e.CapturedAt = fromMS(captured)
+	e.CreatedAt = fromMS(created)
+	list := []Evidence{e}
+	s.enrichEvidenceList(ctx, list)
+	return list[0], nil
+}
+
 // ---------------------------------------------------------------------------
 // Approvals
 
@@ -1630,7 +1756,76 @@ func (s *Store) PendingApprovalCount(ctx context.Context, taskID string) (int, e
 // ---------------------------------------------------------------------------
 // Traffic
 
-// AddTraffic records an HTTP exchange.
+const trafficSelectColumns = `id, task_id, method, url, host, path, status_code,
+		request_headers, request_body, response_headers, response_body,
+		request_blob_ref, response_blob_ref, is_binary, duration_ms, source,
+		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at`
+
+// isBinaryPayload inspects up to the first 4096 bytes of raw and returns true
+// when it contains NUL (\x00), invalid UTF-8 (ignoring a multi-byte rune split
+// strictly at the 4096-byte sample boundary), or >30% non-whitespace ASCII
+// control characters.
+func isBinaryPayload(raw string) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	sample := []byte(raw)
+	truncated := false
+	if len(sample) > trafficBinarySample {
+		sample = sample[:trafficBinarySample]
+		truncated = true
+	}
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return true
+	}
+	ctrlCount := 0
+	for i := 0; i < len(sample); {
+		b := sample[i]
+		if b < 0x80 {
+			if (b < 32 && b != '\t' && b != '\n' && b != '\r' && b != '\v' && b != '\f') || b == 0x7f {
+				ctrlCount++
+			}
+			i++
+			continue
+		}
+		if truncated && len(sample)-i < utf8.UTFMax && !utf8.FullRune(sample[i:]) {
+			break
+		}
+		r, width := utf8.DecodeRune(sample[i:])
+		if r == utf8.RuneError && width == 1 {
+			return true
+		}
+		i += width
+	}
+	return float64(ctrlCount)/float64(len(sample)) > 0.30
+}
+
+// truncateUTF8Bytes returns at most maxBytes of s while backing up across any
+// incomplete multi-byte UTF-8 trailing sequence.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) == 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && end > maxBytes-utf8.UTFMax && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	if end == 0 {
+		return s[:maxBytes]
+	}
+	return s[:end]
+}
+
+func formatBinaryPreview(raw string, blobRef string) string {
+	return fmt.Sprintf("[binary payload: %d bytes, blob=%s]", len(raw), blobRef)
+}
+
+// AddTraffic records an HTTP exchange, detecting binary request/response bodies,
+// offloading oversized (>256 KiB, or >16 KiB binary) payloads to CAS blobs
+// outside the write transaction, and indexing text metadata/bodies in traffic_fts.
 func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error) {
 	if traffic.ID == "" {
 		traffic.ID = NewID("trf")
@@ -1646,31 +1841,105 @@ func (s *Store) AddTraffic(ctx context.Context, traffic Traffic) (Traffic, error
 	if host == "" {
 		host = hostFromURL(traffic.URL)
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO traffic
-		(id, task_id, method, url, host, path, status_code, request_headers, request_body,
-		 response_headers, response_body, duration_ms, source, proxy_profile, identity_role,
-		 runtime_id, via_runtime_id, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		traffic.ID, traffic.TaskID, traffic.Method, traffic.URL, host, traffic.Path, traffic.StatusCode,
-		traffic.RequestHeaders, traffic.RequestBody, traffic.ResponseHeaders, traffic.ResponseBody,
-		traffic.DurationMS, traffic.Source, traffic.ProxyProfile, traffic.IdentityRole,
-		traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); err != nil {
+	traffic.Host = host
+
+	origReqBody := traffic.RequestBody
+	origRespBody := traffic.ResponseBody
+	reqBinary := isBinaryPayload(origReqBody)
+	respBinary := isBinaryPayload(origRespBody)
+	traffic.IsBinary = traffic.IsBinary || reqBinary || respBinary
+
+	inlineReqBody := origReqBody
+	reqBlobRef := strings.TrimSpace(traffic.RequestBlobRef)
+	if len(origReqBody) > TrafficInlineMaxBytes || (traffic.IsBinary && len(origReqBody) > InlineBlobMaxBytes) {
+		ref, _, err := s.PutBlob(ctx, []byte(origReqBody))
+		if err != nil {
+			return Traffic{}, fmt.Errorf("spill traffic request body to blob: %w", err)
+		}
+		reqBlobRef = ref
+		if reqBinary {
+			inlineReqBody = formatBinaryPreview(origReqBody, ref)
+		} else {
+			inlineReqBody = truncateUTF8Bytes(origReqBody, InlineBlobMaxBytes)
+		}
+	}
+
+	inlineRespBody := origRespBody
+	respBlobRef := strings.TrimSpace(traffic.ResponseBlobRef)
+	if len(origRespBody) > TrafficInlineMaxBytes || (traffic.IsBinary && len(origRespBody) > InlineBlobMaxBytes) {
+		ref, _, err := s.PutBlob(ctx, []byte(origRespBody))
+		if err != nil {
+			return Traffic{}, fmt.Errorf("spill traffic response body to blob: %w", err)
+		}
+		respBlobRef = ref
+		if respBinary {
+			inlineRespBody = formatBinaryPreview(origRespBody, ref)
+		} else {
+			inlineRespBody = truncateUTF8Bytes(origRespBody, InlineBlobMaxBytes)
+		}
+	}
+
+	ftsReqBody := ""
+	if !reqBinary {
+		ftsReqBody = truncateUTF8Bytes(origReqBody, TrafficInlineMaxBytes)
+	}
+	ftsRespBody := ""
+	if !respBinary {
+		ftsRespBody = truncateUTF8Bytes(origRespBody, TrafficInlineMaxBytes)
+	}
+
+	traffic.RequestBody = inlineReqBody
+	traffic.ResponseBody = inlineRespBody
+	traffic.RequestBlobRef = reqBlobRef
+	traffic.ResponseBlobRef = respBlobRef
+
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if _, ierr := tx.ExecContext(ctx, `INSERT INTO traffic
+			(id, task_id, method, url, host, path, status_code, request_headers, request_body,
+			 response_headers, response_body, request_blob_ref, response_blob_ref, is_binary,
+			 duration_ms, source, proxy_profile, identity_role, runtime_id, via_runtime_id, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			traffic.ID, traffic.TaskID, traffic.Method, traffic.URL, host, traffic.Path, traffic.StatusCode,
+			traffic.RequestHeaders, traffic.RequestBody, traffic.ResponseHeaders, traffic.ResponseBody,
+			traffic.RequestBlobRef, traffic.ResponseBlobRef, boolInt(traffic.IsBinary),
+			traffic.DurationMS, traffic.Source, traffic.ProxyProfile, traffic.IdentityRole,
+			traffic.RuntimeID, traffic.ViaRuntimeID, ms(traffic.CreatedAt)); ierr != nil {
+			return ierr
+		}
+		_, ferr := tx.ExecContext(ctx, `INSERT INTO traffic_fts
+			(traffic_id, task_id, url, request_headers, request_body, response_headers, response_body)
+			VALUES(?,?,?,?,?,?,?)`,
+			traffic.ID, traffic.TaskID, traffic.URL, traffic.RequestHeaders, ftsReqBody,
+			traffic.ResponseHeaders, ftsRespBody)
+		return ferr
+	})
+	if err != nil {
 		return Traffic{}, err
 	}
-	traffic.Host = host
+	if !traffic.IsBinary && strings.TrimSpace(traffic.TaskID) != "" {
+		trimmedResp := strings.TrimSpace(origRespBody)
+		if strings.HasPrefix(trimmedResp, "{") || strings.HasPrefix(trimmedResp, "[") {
+			if objs := ExtractResourceIDsFromJSON(traffic.URL, trimmedResp); len(objs) > 0 {
+				_, _ = s.UpsertResourceObjects(ctx, traffic.TaskID, traffic.IdentityRole, "", traffic.URL, traffic.ID, objs)
+			}
+		}
+	}
 	return traffic, nil
 }
 
-// ListTraffic filters recorded exchanges, newest first.
+// RecordTraffic is an alias for AddTraffic that records an HTTP exchange and
+// extracts observed JSON resource identifiers into the object dataflow graph.
+func (s *Store) RecordTraffic(ctx context.Context, item Traffic) (Traffic, error) {
+	return s.AddTraffic(ctx, item)
+}
+
 // ListTrafficAll returns traffic for evidence export without the UI-facing 500
 // row clamp. Callers pass an explicit upper bound (ExportBundle uses 100000).
 func (s *Store) ListTrafficAll(ctx context.Context, taskID string, limit int) ([]Traffic, error) {
 	if limit <= 0 || limit > 100000 {
 		limit = 100000
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
-		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT `+trafficSelectColumns+`
 		FROM traffic WHERE task_id = ? ORDER BY created_at ASC LIMIT ?`, strings.TrimSpace(taskID), limit)
 	if err != nil {
 		return nil, err
@@ -1685,6 +1954,13 @@ func (s *Store) ListTrafficAll(ctx context.Context, taskID string, limit int) ([
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// fts5LiteralPhrase escapes double quotes and strips NUL bytes so an arbitrary
+// user search string is evaluated as a literal substring phrase by FTS5 trigram.
+func fts5LiteralPhrase(q string) string {
+	clean := strings.ReplaceAll(q, "\x00", "")
+	return `"` + strings.ReplaceAll(clean, `"`, `""`) + `"`
 }
 
 func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffic, error) {
@@ -1704,14 +1980,20 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 		args = append(args, host)
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		like := "%" + q + "%"
-		clauses = append(clauses, "(url LIKE ? OR host LIKE ? OR runtime_id LIKE ?)")
-		args = append(args, like, like, like)
+		cleanQ := strings.ReplaceAll(q, "\x00", "")
+		if utf8.RuneCountInString(cleanQ) >= 3 {
+			phrase := fts5LiteralPhrase(cleanQ)
+			like := "%" + cleanQ + "%"
+			clauses = append(clauses, "(id IN (SELECT traffic_id FROM traffic_fts WHERE traffic_fts MATCH ?) OR host LIKE ? OR runtime_id LIKE ?)")
+			args = append(args, phrase, like, like)
+		} else if cleanQ != "" {
+			like := "%" + cleanQ + "%"
+			clauses = append(clauses, "(url LIKE ? OR host LIKE ? OR runtime_id LIKE ? OR request_headers LIKE ? OR response_headers LIKE ? OR (is_binary = 0 AND (request_body LIKE ? OR response_body LIKE ?)))")
+			args = append(args, like, like, like, like, like, like, like)
+		}
 	}
 	args = append(args, limit, clampOffset(filter.Offset))
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
-		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
+	rows, err := s.db.QueryContext(ctx, `SELECT `+trafficSelectColumns+`
 		FROM traffic WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1728,30 +2010,53 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 	return items, rows.Err()
 }
 
-// GetTraffic loads one exchange.
+// GetTraffic loads one exchange, transparently restoring full non-binary text
+// bodies when spilled to CAS blobs while preserving RequestBlobRef/ResponseBlobRef.
 func (s *Store) GetTraffic(ctx context.Context, id string) (Traffic, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, method, url, host, path, status_code,
-		request_headers, request_body, response_headers, response_body, duration_ms, source,
-		proxy_profile, identity_role, runtime_id, via_runtime_id, created_at
+	row := s.db.QueryRowContext(ctx, `SELECT `+trafficSelectColumns+`
 		FROM traffic WHERE id = ?`, id)
 	t, err := scanTraffic(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Traffic{}, ErrNotFound
 	}
-	return t, err
+	if err != nil {
+		return Traffic{}, err
+	}
+	if t.RequestBlobRef != "" {
+		if raw, berr := s.GetBlob(ctx, t.RequestBlobRef); berr == nil && !isBinaryPayload(string(raw)) {
+			t.RequestBody = string(raw)
+		}
+	}
+	if t.ResponseBlobRef != "" {
+		if raw, berr := s.GetBlob(ctx, t.ResponseBlobRef); berr == nil && !isBinaryPayload(string(raw)) {
+			t.ResponseBody = string(raw)
+		}
+	}
+	return t, nil
 }
 
-// DeleteTraffic removes one exchange or, with an empty id, all of a task's.
+// DeleteTraffic removes one exchange or, with an empty id, all of a task's
+// from both traffic and traffic_fts.
 func (s *Store) DeleteTraffic(ctx context.Context, id, taskID string) error {
 	if id != "" {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM traffic WHERE id = ?`, id)
-		return err
+		return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM traffic_fts WHERE traffic_id = ?`, id); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `DELETE FROM traffic WHERE id = ?`, id)
+			return err
+		})
 	}
 	if taskID == "" {
 		return fmt.Errorf("traffic id or task id is required")
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM traffic WHERE task_id = ?`, taskID)
-	return err
+	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM traffic_fts WHERE task_id = ?`, taskID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM traffic WHERE task_id = ?`, taskID)
+		return err
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -1988,6 +2293,253 @@ func (s *Store) GetGraph(ctx context.Context, taskID string) (Graph, error) {
 	return graph, edgeRows.Err()
 }
 
+// SupersedeFact marks an existing graph fact node as "superseded", inserts a
+// replacement fact node linked via derived_from, and retires any pending
+// hypotheses in the task that cite oldFactNodeID in rationale or checkpoint_json.
+func (s *Store) SupersedeFact(ctx context.Context, taskID, oldFactNodeID, newTitle, newDetail, reason string) (GraphNode, error) {
+	taskID = strings.TrimSpace(taskID)
+	oldFactNodeID = strings.TrimSpace(oldFactNodeID)
+	newTitle = strings.TrimSpace(newTitle)
+	newDetail = strings.TrimSpace(newDetail)
+	reason = strings.TrimSpace(reason)
+	if taskID == "" || oldFactNodeID == "" {
+		return GraphNode{}, fmt.Errorf("task_id and old_fact_node_id are required")
+	}
+	if newTitle == "" {
+		return GraphNode{}, fmt.Errorf("new_title is required")
+	}
+	now := time.Now().UTC()
+	newNode := GraphNode{
+		ID:        NewID("nod"),
+		TaskID:    taskID,
+		Kind:      NodeFact,
+		Title:     newTitle,
+		Status:    "active",
+		Payload:   map[string]any{"detail": newDetail, "supersedes": oldFactNodeID, "reason": reason},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		var existingTask, existingKind, oldPayloadRaw string
+		qerr := tx.QueryRowContext(ctx, `SELECT task_id, kind, payload_json FROM graph_nodes WHERE id = ?`, oldFactNodeID).
+			Scan(&existingTask, &existingKind, &oldPayloadRaw)
+		if errors.Is(qerr, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if qerr != nil {
+			return qerr
+		}
+		if strings.TrimSpace(existingTask) != taskID {
+			return fmt.Errorf("graph node %s does not belong to task %s", oldFactNodeID, taskID)
+		}
+		oldPayload := map[string]any{}
+		if oldPayloadRaw != "" && oldPayloadRaw != "{}" {
+			_ = json.Unmarshal([]byte(oldPayloadRaw), &oldPayload)
+		}
+		oldPayload["status"] = "superseded"
+		oldPayload["supersededBy"] = newNode.ID
+		oldPayload["supersededReason"] = reason
+		oldPayload["supersededAt"] = ms(now)
+		oldPayloadBytes, merr := json.Marshal(oldPayload)
+		if merr != nil {
+			return merr
+		}
+		if _, uerr := tx.ExecContext(ctx, `UPDATE graph_nodes SET status = 'superseded', payload_json = ?, updated_at = ? WHERE id = ? AND task_id = ?`,
+			string(oldPayloadBytes), ms(now), oldFactNodeID, taskID); uerr != nil {
+			return uerr
+		}
+		newPayloadBytes, merr := json.Marshal(newNode.Payload)
+		if merr != nil {
+			return merr
+		}
+		if _, ierr := tx.ExecContext(ctx, `INSERT INTO graph_nodes
+			(id, task_id, kind, title, status, payload_json, runtime_id, via_runtime_id, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			newNode.ID, newNode.TaskID, newNode.Kind, newNode.Title, newNode.Status,
+			string(newPayloadBytes), "", "", ms(now), ms(now)); ierr != nil {
+			return ierr
+		}
+		if _, eerr := tx.ExecContext(ctx, `INSERT OR IGNORE INTO graph_edges
+			(task_id, src, dst, rel, created_at) VALUES(?,?,?,?,?)`,
+			taskID, newNode.ID, oldFactNodeID, EdgeDerivedFrom, ms(now)); eerr != nil {
+			return eerr
+		}
+		// Retire pending hypotheses in the same task citing oldFactNodeID in rationale or checkpoint_json.
+		like := "%" + oldFactNodeID + "%"
+		retireNote := fmt.Sprintf("retired: cited fact %s superseded by %s", oldFactNodeID, newNode.ID)
+		if reason != "" {
+			retireNote += " (" + reason + ")"
+		}
+		_, herr := tx.ExecContext(ctx, `UPDATE hypotheses
+			SET status = ?, conclusion = CASE WHEN conclusion = '' THEN ? ELSE conclusion || '; ' || ? END, updated_at = ?
+			WHERE task_id = ? AND status = ? AND (rationale LIKE ? OR checkpoint_json LIKE ?)`,
+			HypothesisFalsified, retireNote, retireNote, ms(now), taskID, HypothesisPending, like, like)
+		return herr
+	})
+	if err != nil {
+		return GraphNode{}, err
+	}
+	return newNode, nil
+}
+
+// ---------------------------------------------------------------------------
+// Request Mutators & Race Probe Idempotency Ledger
+
+// UpsertRequestMutator inserts or updates a task-scoped request mutator recipe.
+func (s *Store) UpsertRequestMutator(ctx context.Context, rec RequestMutatorRecord) (RequestMutatorRecord, error) {
+	rec.TaskID = strings.TrimSpace(rec.TaskID)
+	rec.Name = strings.TrimSpace(rec.Name)
+	rec.Kind = strings.TrimSpace(rec.Kind)
+	if rec.TaskID == "" || rec.Name == "" || rec.Kind == "" {
+		return RequestMutatorRecord{}, fmt.Errorf("task_id, name, and kind are required")
+	}
+	if rec.ID == "" {
+		rec.ID = NewID("mut")
+	}
+	if strings.TrimSpace(rec.ConfigJSON) == "" {
+		rec.ConfigJSON = "{}"
+	}
+	now := time.Now().UTC()
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	rec.UpdatedAt = now
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		_, xerr := tx.ExecContext(ctx, `INSERT INTO request_mutators
+			(id, task_id, name, kind, config_json, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?)
+			ON CONFLICT(task_id, name) DO UPDATE SET
+				kind = excluded.kind,
+				config_json = excluded.config_json,
+				updated_at = excluded.updated_at`,
+			rec.ID, rec.TaskID, rec.Name, rec.Kind, rec.ConfigJSON, ms(rec.CreatedAt), ms(rec.UpdatedAt))
+		return xerr
+	})
+	if err != nil {
+		return RequestMutatorRecord{}, err
+	}
+	return s.GetRequestMutator(ctx, rec.TaskID, rec.Name)
+}
+
+// GetRequestMutator resolves a task-scoped request mutator by id or name.
+func (s *Store) GetRequestMutator(ctx context.Context, taskID, idOrName string) (RequestMutatorRecord, error) {
+	taskID = strings.TrimSpace(taskID)
+	idOrName = strings.TrimSpace(idOrName)
+	if taskID == "" || idOrName == "" {
+		return RequestMutatorRecord{}, ErrNotFound
+	}
+	var rec RequestMutatorRecord
+	var created, updated int64
+	err := s.ReadDB().QueryRowContext(ctx, `SELECT id, task_id, name, kind, config_json, created_at, updated_at
+		FROM request_mutators WHERE task_id = ? AND (id = ? OR name = ?) LIMIT 1`,
+		taskID, idOrName, idOrName).
+		Scan(&rec.ID, &rec.TaskID, &rec.Name, &rec.Kind, &rec.ConfigJSON, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RequestMutatorRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return RequestMutatorRecord{}, err
+	}
+	rec.CreatedAt = fromMS(created)
+	rec.UpdatedAt = fromMS(updated)
+	return rec, nil
+}
+
+// ListRequestMutators lists all request mutators registered for a task.
+func (s *Store) ListRequestMutators(ctx context.Context, taskID string) ([]RequestMutatorRecord, error) {
+	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, name, kind, config_json, created_at, updated_at
+		FROM request_mutators WHERE task_id = ? ORDER BY updated_at DESC`, strings.TrimSpace(taskID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RequestMutatorRecord
+	for rows.Next() {
+		var rec RequestMutatorRecord
+		var created, updated int64
+		if err := rows.Scan(&rec.ID, &rec.TaskID, &rec.Name, &rec.Kind, &rec.ConfigJSON, &created, &updated); err != nil {
+			return nil, err
+		}
+		rec.CreatedAt = fromMS(created)
+		rec.UpdatedAt = fromMS(updated)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// DeleteRequestMutator deletes a task-scoped request mutator by id or name.
+func (s *Store) DeleteRequestMutator(ctx context.Context, taskID, idOrName string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM request_mutators WHERE task_id = ? AND (id = ? OR name = ?)`,
+		strings.TrimSpace(taskID), strings.TrimSpace(idOrName), strings.TrimSpace(idOrName))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetRaceProbeRun fetches a previously recorded race probe run by (task_id, idempotency_key).
+func (s *Store) GetRaceProbeRun(ctx context.Context, taskID, idempotencyKey string) (RaceProbeRunRecord, error) {
+	var rec RaceProbeRunRecord
+	var created int64
+	err := s.ReadDB().QueryRowContext(ctx, `SELECT task_id, idempotency_key, request_fingerprint, result_json, created_at
+		FROM race_probe_runs WHERE task_id = ? AND idempotency_key = ?`,
+		strings.TrimSpace(taskID), strings.TrimSpace(idempotencyKey)).
+		Scan(&rec.TaskID, &rec.IdempotencyKey, &rec.RequestFingerprint, &rec.ResultJSON, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RaceProbeRunRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return RaceProbeRunRecord{}, err
+	}
+	rec.CreatedAt = fromMS(created)
+	return rec, nil
+}
+
+// SaveRaceProbeRun stores an idempotency-keyed race probe result. If a concurrent
+// writer already stored a different request fingerprint for the same key, an error
+// is returned; if the same fingerprint was stored, the existing record is returned.
+func (s *Store) SaveRaceProbeRun(ctx context.Context, rec RaceProbeRunRecord) (RaceProbeRunRecord, bool, error) {
+	rec.TaskID = strings.TrimSpace(rec.TaskID)
+	rec.IdempotencyKey = strings.TrimSpace(rec.IdempotencyKey)
+	if rec.TaskID == "" || rec.IdempotencyKey == "" {
+		return RaceProbeRunRecord{}, false, fmt.Errorf("task_id and idempotency_key are required")
+	}
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = time.Now().UTC()
+	}
+	reused := false
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		var existingFP, existingJSON string
+		var existingCreated int64
+		qerr := tx.QueryRowContext(ctx, `SELECT request_fingerprint, result_json, created_at FROM race_probe_runs WHERE task_id = ? AND idempotency_key = ?`,
+			rec.TaskID, rec.IdempotencyKey).Scan(&existingFP, &existingJSON, &existingCreated)
+		if qerr == nil {
+			if existingFP != rec.RequestFingerprint {
+				return fmt.Errorf("409 conflict: idempotency_key %q was already used with a different request payload in task %s", rec.IdempotencyKey, rec.TaskID)
+			}
+			rec.ResultJSON = existingJSON
+			rec.CreatedAt = fromMS(existingCreated)
+			reused = true
+			return nil
+		}
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			return qerr
+		}
+		_, ierr := tx.ExecContext(ctx, `INSERT INTO race_probe_runs
+			(task_id, idempotency_key, request_fingerprint, result_json, created_at)
+			VALUES(?,?,?,?,?)`,
+			rec.TaskID, rec.IdempotencyKey, rec.RequestFingerprint, rec.ResultJSON, ms(rec.CreatedAt))
+		return ierr
+	})
+	if err != nil {
+		return RaceProbeRunRecord{}, false, err
+	}
+	return rec, reused, nil
+}
+
 // ---------------------------------------------------------------------------
 // Dashboard
 
@@ -2201,12 +2753,15 @@ func scanApproval(sc scanner) (Approval, error) {
 
 func scanTraffic(sc scanner) (Traffic, error) {
 	var t Traffic
+	var isBinary int
 	var created int64
 	if err := sc.Scan(&t.ID, &t.TaskID, &t.Method, &t.URL, &t.Host, &t.Path, &t.StatusCode,
-		&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody, &t.DurationMS,
+		&t.RequestHeaders, &t.RequestBody, &t.ResponseHeaders, &t.ResponseBody,
+		&t.RequestBlobRef, &t.ResponseBlobRef, &isBinary, &t.DurationMS,
 		&t.Source, &t.ProxyProfile, &t.IdentityRole, &t.RuntimeID, &t.ViaRuntimeID, &created); err != nil {
 		return Traffic{}, err
 	}
+	t.IsBinary = isBinary != 0
 	t.CreatedAt = fromMS(created)
 	return t, nil
 }
