@@ -943,22 +943,27 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 	} else {
 		scopeCp := t.Scope
 		polCp := t.ScopePolicy
-		bsCp := t.BoardStatus
-		stCp := t.Status
 		nameCp := t.Name
 		goalCp := t.Goal
 		descCp := t.Description
 		rtCp := t.AssigneeRuntime
-		existing, _ = s.UpdateTask(ctx, existing.ID, UpdateTaskInput{
+		upd := UpdateTaskInput{
 			Name:            &nameCp,
 			Goal:            &goalCp,
 			Description:     &descCp,
 			Scope:           &scopeCp,
 			ScopePolicy:     &polCp,
-			BoardStatus:     &bsCp,
-			Status:          &stCp,
 			AssigneeRuntime: &rtCp,
-		})
+		}
+		if bsCp := NormalizeBoardStatus(t.BoardStatus); bsCp != "" {
+			upd.BoardStatus = &bsCp
+		}
+		if stCp := strings.TrimSpace(t.Status); ValidTaskStatus(stCp) {
+			upd.Status = &stCp
+		}
+		if updated, uerr := s.UpdateTask(ctx, existing.ID, upd); uerr == nil {
+			existing = updated
+		}
 	}
 
 	for _, c := range b.Comments {
@@ -998,11 +1003,54 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 	}
 	for _, tr := range b.Traffic {
 		tr.TaskID = existing.ID
-		_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO traffic
-			(id, task_id, method, url, host, path, status_code, request_headers, request_body, response_headers, response_body, duration_ms, source, proxy_profile, identity_role, runtime_id, via_runtime_id, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if strings.TrimSpace(tr.ID) == "" {
+			tr.ID = NewID("trf")
+		}
+		if tr.Method == "" {
+			tr.Method = "GET"
+		}
+		if tr.CreatedAt.IsZero() {
+			tr.CreatedAt = time.Now()
+		}
+		tr = RedactTraffic(tr)
+		if tr.Host == "" {
+			tr.Host = hostFromURL(tr.URL)
+		}
+		reqBinary := isBinaryPayload(tr.RequestBody)
+		respBinary := isBinaryPayload(tr.ResponseBody)
+		tr.IsBinary = tr.IsBinary || reqBinary || respBinary
+
+		res, ierr := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO traffic
+			(id, task_id, method, url, host, path, status_code, request_headers, request_body, response_headers, response_body, is_binary, duration_ms, source, proxy_profile, identity_role, runtime_id, via_runtime_id, created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			tr.ID, tr.TaskID, tr.Method, tr.URL, tr.Host, tr.Path, tr.StatusCode,
-			tr.RequestHeaders, tr.RequestBody, tr.ResponseHeaders, tr.ResponseBody, tr.DurationMS, tr.Source, tr.ProxyProfile, tr.IdentityRole, tr.RuntimeID, tr.ViaRuntimeID, ms(tr.CreatedAt))
+			tr.RequestHeaders, tr.RequestBody, tr.ResponseHeaders, tr.ResponseBody, boolInt(tr.IsBinary), tr.DurationMS, tr.Source, tr.ProxyProfile, tr.IdentityRole, tr.RuntimeID, tr.ViaRuntimeID, ms(tr.CreatedAt))
+		inserted := false
+		if ierr == nil && res != nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				inserted = true
+			}
+		}
+		if !tr.IsBinary && (inserted || s.recordBelongsToTask(ctx, "traffic", tr.ID, tr.TaskID)) {
+			var ftsCount int
+			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_fts WHERE traffic_id = ?`, tr.ID).Scan(&ftsCount)
+			if ftsCount == 0 {
+				ftsReqBody := truncateUTF8Bytes(tr.RequestBody, TrafficInlineMaxBytes)
+				ftsRespBody := truncateUTF8Bytes(tr.ResponseBody, TrafficInlineMaxBytes)
+				_, _ = s.db.ExecContext(ctx, `INSERT INTO traffic_fts
+					(traffic_id, task_id, url, request_headers, request_body, response_headers, response_body)
+					VALUES(?,?,?,?,?,?,?)`,
+					tr.ID, tr.TaskID, tr.URL, tr.RequestHeaders, ftsReqBody, tr.ResponseHeaders, ftsRespBody)
+			}
+		}
+		if inserted && !tr.IsBinary && strings.TrimSpace(tr.TaskID) != "" {
+			trimmedResp := strings.TrimSpace(tr.ResponseBody)
+			if strings.HasPrefix(trimmedResp, "{") || strings.HasPrefix(trimmedResp, "[") {
+				if objs := ExtractResourceIDsFromJSON(tr.URL, trimmedResp); len(objs) > 0 {
+					_, _ = s.UpsertResourceObjects(ctx, tr.TaskID, tr.IdentityRole, "", tr.URL, tr.ID, objs)
+				}
+			}
+		}
 	}
 	return s.GetTask(ctx, existing.ID)
 }

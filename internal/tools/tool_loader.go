@@ -377,6 +377,7 @@ var toolSearchAliases = map[string][]string{
 	"propose_roe":           {"roe", "rules", "engagement", "scope", "window", "authorization", "policy", "propose"},
 	"manage_criteria":       {"criteria", "criterion", "objective", "goal", "gate", "verify", "checklist", "milestone"},
 	"record_evidence":       {"evidence", "proof", "artifact", "traffic", "sha256", "bundle", "verify"},
+	"run_oracle":            {"oracle", "oracles", "verify", "bola", "idor", "unauth", "bfla", "boolean-diff", "timing-diff", "oast-callback", "deterministic"},
 	"sync_recon":            {"recon", "httpx", "nuclei", "naabu", "subfinder", "nmap", "ingest", "import", "scanner", "assets", "openapi", "swagger", "endpoint", "graphql", "grpc", "proto", "introspection"},
 	"ws_probe":              {"websocket", "ws", "wss", "sse", "event-stream", "cswsh", "realtime", "socket", "stream"},
 	"code_route_recon":      {"sast", "whitebox", "source", "route", "routes", "controller", "middleware", "spring", "fastapi", "flask", "express", "nextjs", "gin", "laravel"},

@@ -342,12 +342,12 @@ func CapsuleAllSafeMethods(c *Capsule) bool {
 // CapsuleOracleIDs are the built-in finding-proof oracle ids a proof capsule
 // may use. auth-boundary is a control oracle and is never a finding proof.
 func CapsuleOracleIDs() []string {
-	return []string{OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff}
+	return []string{OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff}
 }
 
 func capsuleOracleAllowed(id string) bool {
 	switch id {
-	case OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff:
+	case OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
 		return true
 	}
 	return false
@@ -357,7 +357,7 @@ func capsuleOracleAllowsBody(oracleID, method string) bool {
 	switch oracleID {
 	case OracleBflaWrite:
 		return writeMethods[method]
-	case OracleBooleanDiff:
+	case OracleBooleanDiff, OracleTimingDiff:
 		return method == http.MethodPost
 	}
 	return false
@@ -555,6 +555,11 @@ func validateCapsuleFields(c *Capsule) error {
 		return fmt.Errorf("oracle %q is not exportable as a proof capsule (allowed finding-proof built-ins: %s); auth-boundary is control-only, custom/model checks are never trusted",
 			c.Oracle.ID, strings.Join(CapsuleOracleIDs(), ", "))
 	}
+	if c.Oracle.Params.ControlURL != "" {
+		if err := validateCapsuleURL(c.Oracle.Params.ControlURL); err != nil {
+			return fmt.Errorf("capsule oracle.params.controlUrl: %w", err)
+		}
+	}
 	if c.Oracle.Params.FalseURL != "" {
 		if err := validateCapsuleURL(c.Oracle.Params.FalseURL); err != nil {
 			return fmt.Errorf("capsule oracle.params.false_url: %w", err)
@@ -565,6 +570,32 @@ func validateCapsuleFields(c *Capsule) error {
 	}
 	if err := validateCapsuleBodyNoSecrets(c.Oracle.Params.FalseBody); err != nil {
 		return fmt.Errorf("capsule oracle.params.false_body: %w", err)
+	}
+	if c.Oracle.ID == OracleTimingDiff {
+		if c.Oracle.Method != http.MethodGet && c.Oracle.Method != http.MethodPost {
+			return fmt.Errorf("oracle method %q is not allowed for timing-diff (want GET or POST)", c.Oracle.Method)
+		}
+		if c.Oracle.Params.ExpectedDelayMS < minExpectedDelayMS || c.Oracle.Params.ExpectedDelayMS > maxExpectedDelayMS {
+			return fmt.Errorf("capsule oracle.params.expected_delay_ms must be between %d and %d (got %d)",
+				minExpectedDelayMS, maxExpectedDelayMS, c.Oracle.Params.ExpectedDelayMS)
+		}
+		if c.Oracle.Params.SamplePairs < minTimingSamplePairs || c.Oracle.Params.SamplePairs > maxTimingSamplePairs {
+			return fmt.Errorf("capsule oracle.params.sample_pairs must be between %d and %d (got %d)",
+				minTimingSamplePairs, maxTimingSamplePairs, c.Oracle.Params.SamplePairs)
+		}
+		if c.Oracle.Params.ControlURL == "" && c.Oracle.Params.FalseURL == "" && c.Oracle.Params.FalseBody == "" {
+			return fmt.Errorf("capsule oracle.params requires controlUrl, false_url or false_body for timing-diff")
+		}
+		if c.Oracle.Params.ControlURL != "" {
+			if err := validateSameEndpointURL(c.Target, c.Oracle.Params.ControlURL, "controlUrl"); err != nil {
+				return fmt.Errorf("capsule oracle.params: %w", err)
+			}
+		}
+		if c.Oracle.Params.FalseURL != "" {
+			if err := validateSameEndpointURL(c.Target, c.Oracle.Params.FalseURL, "false_url"); err != nil {
+				return fmt.Errorf("capsule oracle.params: %w", err)
+			}
+		}
 	}
 	if c.Oracle.Version != Version {
 		return fmt.Errorf("oracle version %d is not supported (want %d)", c.Oracle.Version, Version)
@@ -1008,9 +1039,16 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 
 	method := strings.ToUpper(strings.TrimSpace(receipt.Method))
 	if method == "" {
-		if oracleID == OracleBflaWrite {
+		switch oracleID {
+		case OracleBflaWrite:
 			method = http.MethodPost
-		} else {
+		case OracleBooleanDiff, OracleTimingDiff:
+			if receipt.Params.Body != "" || receipt.Params.FalseBody != "" {
+				method = http.MethodPost
+			} else {
+				method = http.MethodGet
+			}
+		default:
 			method = http.MethodGet
 		}
 	}
@@ -1019,9 +1057,9 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 		if !writeMethods[method] {
 			return nil, fmt.Errorf("oracle method %q is not allowed for bfla-write capsule export (want POST, PUT, PATCH or DELETE)", receipt.Method)
 		}
-	case OracleBooleanDiff:
+	case OracleBooleanDiff, OracleTimingDiff:
 		if method != http.MethodGet && method != http.MethodPost {
-			return nil, fmt.Errorf("oracle method %q is not allowed for boolean-diff capsule export (want GET or POST)", receipt.Method)
+			return nil, fmt.Errorf("oracle method %q is not allowed for %s capsule export (want GET or POST)", receipt.Method, oracleID)
 		}
 	default:
 		if !allowedMethods[method] {
@@ -1031,6 +1069,11 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 	target := strings.TrimSpace(receipt.URL)
 	if err := validateCapsuleURL(target); err != nil {
 		return nil, fmt.Errorf("receipt target: %w", err)
+	}
+	if receipt.Params.ControlURL != "" {
+		if err := validateCapsuleURL(receipt.Params.ControlURL); err != nil {
+			return nil, fmt.Errorf("receipt params.controlUrl: %w", err)
+		}
 	}
 	if receipt.Params.FalseURL != "" {
 		if err := validateCapsuleURL(receipt.Params.FalseURL); err != nil {
@@ -1042,6 +1085,26 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 	}
 	if err := validateCapsuleBodyNoSecrets(receipt.Params.FalseBody); err != nil {
 		return nil, fmt.Errorf("receipt params.false_body: %w", err)
+	}
+	if oracleID == OracleTimingDiff {
+		if receipt.Params.ExpectedDelayMS < minExpectedDelayMS || receipt.Params.ExpectedDelayMS > maxExpectedDelayMS {
+			return nil, fmt.Errorf("receipt params.expected_delay_ms must be between %d and %d (got %d)",
+				minExpectedDelayMS, maxExpectedDelayMS, receipt.Params.ExpectedDelayMS)
+		}
+		if receipt.Params.SamplePairs < minTimingSamplePairs || receipt.Params.SamplePairs > maxTimingSamplePairs {
+			return nil, fmt.Errorf("receipt params.sample_pairs must be between %d and %d (got %d)",
+				minTimingSamplePairs, maxTimingSamplePairs, receipt.Params.SamplePairs)
+		}
+		if receipt.Params.ControlURL != "" {
+			if err := validateSameEndpointURL(target, receipt.Params.ControlURL, "control_url"); err != nil {
+				return nil, fmt.Errorf("receipt params: %w", err)
+			}
+		}
+		if receipt.Params.FalseURL != "" {
+			if err := validateSameEndpointURL(target, receipt.Params.FalseURL, "false_url"); err != nil {
+				return nil, fmt.Errorf("receipt params: %w", err)
+			}
+		}
 	}
 
 	in := Input{

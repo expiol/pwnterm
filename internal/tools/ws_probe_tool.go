@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -92,7 +93,8 @@ func wsProbeSchema() map[string]any {
 			"read_wait_ms":    map[string]any{"type": "integer", "description": "Per-frame read wait window in milliseconds (default 1500, max 15000)."},
 			"timeout_seconds": map[string]any{"type": "integer", "description": "Connection & handshake timeout in seconds (default 15, max 60)."},
 			"mutator_id":      map[string]any{"type": "string", "description": "Optional request_mutator name or ID to sign the upgrade/SSE HTTP request."},
-			"proxy_url":       map[string]any{"type": "string", "description": "Optional explicit HTTP CONNECT or SOCKS5 proxy URL override."},
+			"proxy_profile":   map[string]any{"type": "string", "description": "Optional operator-configured egress proxy profile id."},
+			"proxy_url":       map[string]any{"type": "string", "description": "Optional loopback-only HTTP CONNECT or SOCKS5 proxy URL override."},
 			"insecure_tls":    map[string]any{"type": "boolean", "description": "Allow self-signed TLS certificates on lab targets (default true)."},
 		},
 		"required": []string{"url"},
@@ -156,6 +158,7 @@ func (t *wsProbeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		ReadWaitMS     int               `json:"read_wait_ms"`
 		TimeoutSeconds int               `json:"timeout_seconds"`
 		MutatorID      string            `json:"mutator_id"`
+		ProxyProfile   string            `json:"proxy_profile"`
 		ProxyURL       string            `json:"proxy_url"`
 		InsecureTLS    *bool             `json:"insecure_tls"`
 	}
@@ -185,12 +188,8 @@ func (t *wsProbeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 	if err != nil {
 		return nil, err
 	}
-	canonicalScopeURL := parts.Scheme + "://" + parts.Authority + parts.PathOnly
-	if ok, reason := platform.EvaluateScope(task.ScopePolicy, canonicalScopeURL); !ok {
-		return nil, fmt.Errorf("target %q is outside the authorized scope (%s)", platform.RedactURL(canonicalScopeURL), reason)
-	}
-	if gerr := enforceTargetGate(ctx, store, task.ID, canonicalScopeURL); gerr != nil {
-		return nil, gerr
+	if err := validateRawScopeAndGate(ctx, store, task, parts); err != nil {
+		return nil, err
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(in.Mode))
@@ -229,7 +228,7 @@ func (t *wsProbeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 
 	switch mode {
 	case "ws_exchange":
-		res, err := t.executeSingleWS(ctx, store, task, parts, in.URL, in.Role, "", in.Headers, in.SendMessages, maxFrames, readWait, timeout, in.MutatorID, in.ProxyURL, insecure)
+		res, err := t.executeSingleWS(ctx, store, task, parts, in.URL, in.Role, "", in.Headers, in.SendMessages, maxFrames, readWait, timeout, in.MutatorID, in.ProxyProfile, in.ProxyURL, insecure)
 		if err != nil {
 			return nil, err
 		}
@@ -264,8 +263,11 @@ func (t *wsProbeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 				continue
 			}
 			for _, origin := range origins {
-				res, aerr := t.executeSingleWS(ctx, store, task, parts, in.URL, role, strings.TrimSpace(origin), in.Headers, in.SendMessages, maxFrames, readWait, timeout, in.MutatorID, in.ProxyURL, insecure)
+				res, aerr := t.executeSingleWS(ctx, store, task, parts, in.URL, role, strings.TrimSpace(origin), in.Headers, in.SendMessages, maxFrames, readWait, timeout, in.MutatorID, in.ProxyProfile, in.ProxyURL, insecure)
 				if aerr != nil {
+					if errors.Is(aerr, errSecOpsPolicyBlocked) {
+						return nil, aerr
+					}
 					results = append(results, wsAttemptResult{
 						Role:   role,
 						Origin: origin,
@@ -293,7 +295,7 @@ func (t *wsProbeTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		})
 
 	case "sse_listen":
-		res, err := t.executeSSEListen(ctx, store, task, parts, in.URL, in.Role, in.Headers, maxFrames, readWait, timeout, in.MutatorID, in.ProxyURL, insecure)
+		res, err := t.executeSSEListen(ctx, store, task, parts, in.URL, in.Role, in.Headers, maxFrames, readWait, timeout, in.MutatorID, in.ProxyProfile, in.ProxyURL, insecure)
 		if err != nil {
 			return nil, err
 		}
@@ -318,6 +320,7 @@ func (t *wsProbeTool) executeSingleWS(
 	readWait time.Duration,
 	timeout time.Duration,
 	mutatorID string,
+	proxyProfile string,
 	proxyURL string,
 	insecure bool,
 ) (wsAttemptResult, error) {
@@ -336,18 +339,32 @@ func (t *wsProbeTool) executeSingleWS(
 	wsKey := base64.StdEncoding.EncodeToString(keyRaw[:])
 	expectedAccept := computeWSAccept(wsKey)
 
+	origURL := parts.Scheme + "://" + parts.Authority + parts.RequestTarget
+	origParsed, perr := url.Parse(origURL)
+	if perr != nil || origParsed.Host == "" {
+		return wsAttemptResult{}, fmt.Errorf("invalid target url")
+	}
 	reqTarget := parts.RequestTarget
 	if strings.TrimSpace(mutatorID) != "" {
 		mutOut, merr := applyTaskRequestMutator(ctx, store, task.ID, mutatorID, mutatorRequestInput{
 			Method:  http.MethodGet,
-			URL:     parts.Scheme + "://" + parts.Authority + reqTarget,
+			URL:     origURL,
 			Path:    reqTarget,
 			Headers: hdrs,
 		})
 		if merr != nil {
-			return wsAttemptResult{}, merr
+			return wsAttemptResult{}, fmt.Errorf("%w: %w", errSecOpsPolicyBlocked, merr)
 		}
-		reqTarget = mutOut.Path
+		outPath := mutOut.Path
+		if outPath == "" {
+			outPath = reqTarget
+		}
+		_, _, updatedParts, verr := validateMutatedTargetURL(ctx, store, task, origParsed, reqTarget, outPath, false)
+		if verr != nil {
+			return wsAttemptResult{}, fmt.Errorf("request_mutator %q target validation failed: %w", mutatorID, verr)
+		}
+		parts = updatedParts
+		reqTarget = updatedParts.RequestTarget
 		hdrs = mutOut.Headers
 	}
 
@@ -362,7 +379,7 @@ func (t *wsProbeTool) executeSingleWS(
 	}
 
 	start := time.Now()
-	conn, profileID, err := dialRawHTTP11Conn(ctx, toolWSProbe, task, parts, proxyURL, timeout, insecure)
+	conn, profileID, err := dialRawHTTP11Conn(ctx, toolWSProbe, task, parts, proxyProfile, proxyURL, timeout, insecure)
 	if err != nil {
 		return wsAttemptResult{}, err
 	}
@@ -495,6 +512,7 @@ func (t *wsProbeTool) executeSSEListen(
 	readWait time.Duration,
 	timeout time.Duration,
 	mutatorID string,
+	proxyProfile string,
 	proxyURL string,
 	insecure bool,
 ) (map[string]any, error) {
@@ -508,18 +526,32 @@ func (t *wsProbeTool) executeSSEListen(
 	hdrs["Accept"] = "text/event-stream"
 	hdrs["Cache-Control"] = "no-cache"
 
+	origURL := parts.Scheme + "://" + parts.Authority + parts.RequestTarget
+	origParsed, perr := url.Parse(origURL)
+	if perr != nil || origParsed.Host == "" {
+		return nil, fmt.Errorf("invalid target url")
+	}
 	reqTarget := parts.RequestTarget
 	if strings.TrimSpace(mutatorID) != "" {
 		mutOut, merr := applyTaskRequestMutator(ctx, store, task.ID, mutatorID, mutatorRequestInput{
 			Method:  http.MethodGet,
-			URL:     parts.Scheme + "://" + parts.Authority + reqTarget,
+			URL:     origURL,
 			Path:    reqTarget,
 			Headers: hdrs,
 		})
 		if merr != nil {
-			return nil, merr
+			return nil, fmt.Errorf("%w: %w", errSecOpsPolicyBlocked, merr)
 		}
-		reqTarget = mutOut.Path
+		outPath := mutOut.Path
+		if outPath == "" {
+			outPath = reqTarget
+		}
+		_, _, updatedParts, verr := validateMutatedTargetURL(ctx, store, task, origParsed, reqTarget, outPath, false)
+		if verr != nil {
+			return nil, fmt.Errorf("request_mutator %q target validation failed: %w", mutatorID, verr)
+		}
+		parts = updatedParts
+		reqTarget = updatedParts.RequestTarget
 		hdrs = mutOut.Headers
 	}
 
@@ -529,7 +561,7 @@ func (t *wsProbeTool) executeSSEListen(
 	}
 
 	start := time.Now()
-	conn, profileID, err := dialRawHTTP11Conn(ctx, toolWSProbe, task, parts, proxyURL, timeout, insecure)
+	conn, profileID, err := dialRawHTTP11Conn(ctx, toolWSProbe, task, parts, proxyProfile, proxyURL, timeout, insecure)
 	if err != nil {
 		return nil, err
 	}

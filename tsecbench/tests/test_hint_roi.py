@@ -257,6 +257,86 @@ class HintLedgerReservationAndE2ETests(TSecBenchTestCase):
         )
         self.assertEqual(len(hint_calls), 1)
 
+    def test_per_path_hint_lock_does_not_block_other_challenges(self):
+        cdir_a = Path(tempfile.mkdtemp(prefix="tsec-hint-a-"))
+        cdir_b = Path(tempfile.mkdtemp(prefix="tsec-hint-b-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(cdir_a, True))
+        self.addCleanup(lambda: __import__("shutil").rmtree(cdir_b, True))
+
+        ch_a = {
+            "unique_code": "slow-a",
+            "total_score": 300,
+            "flag_count": 1,
+            "correct_flag_count": 0,
+            "hint_cost": 50,
+        }
+        ch_b = {
+            "unique_code": "fast-b",
+            "total_score": 300,
+            "flag_count": 1,
+            "correct_flag_count": 0,
+            "hint_cost": 50,
+        }
+        a_entered = threading.Event()
+        release_a = threading.Event()
+
+        class _SplitSpeedClient:
+            def get_challenge(self, code):
+                return dict(ch_a if code == "slow-a" else ch_b)
+
+            def hint(self, code):
+                if code == "slow-a":
+                    a_entered.set()
+                    release_a.wait(timeout=5.0)
+                return {"hint": "hint for %s" % code, "hint_cost": 50}
+
+        class _SilentLogger:
+            def scrub(self, text):
+                return str(text)
+
+            def event(self, event, **fields):
+                pass
+
+        cfg = runner.RunnerConfig()
+        ctx = runner.RunContext(
+            cfg=cfg,
+            client=_SplitSpeedClient(),  # type: ignore[arg-type]
+            logger=_SilentLogger(),  # type: ignore[arg-type]
+            run_dir=cdir_a.parent,
+            run_id="test-per-path-lock",
+            work_deadline=time.monotonic() + 3600.0,
+            started_mono=time.monotonic(),
+        )
+
+        attempt_a = runner.ChallengeAttempt(ch_a, cdir_a)
+        attempt_a.state.dry_streak = 2
+        attempt_b = runner.ChallengeAttempt(ch_b, cdir_b)
+        attempt_b.state.dry_streak = 2
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            fut_a = pool.submit(
+                runner.reserve_and_request_hint,
+                ctx,
+                attempt_a,
+                cdir_a,
+                remaining_challenge_seconds=600.0,
+                remaining_run_seconds=7200.0,
+            )
+            self.assertTrue(a_entered.wait(timeout=2.0), "slow-a never entered client.hint")
+            # While slow-a is blocked inside client.hint, fast-b must finish without waiting!
+            fut_b = pool.submit(
+                runner.reserve_and_request_hint,
+                ctx,
+                attempt_b,
+                cdir_b,
+                remaining_challenge_seconds=600.0,
+                remaining_run_seconds=7200.0,
+            )
+            self.assertTrue(fut_b.result(timeout=1.0))
+            self.assertFalse(fut_a.done())
+            release_a.set()
+            self.assertTrue(fut_a.result(timeout=2.0))
+
     def _start_pricing_proxy(self, upstream_base_url: str, price_by_code: dict):
         import http.server
         import urllib.error

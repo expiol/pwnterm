@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -796,8 +797,17 @@ func executeSandboxedMutator(ctx context.Context, kind string, cfg mutatorConfig
 	if strings.TrimSpace(outPath) == "" {
 		outPath = req.Path
 	}
-	if strings.ContainsAny(outPath, "\r\n\x00 ") {
+	if hasControlOrWhitespace(outPath) {
 		return mutatorRequestOutput{}, fmt.Errorf("%s transform emitted unsafe path containing control/whitespace bytes", kind)
+	}
+	if strings.Contains(outPath, "#") {
+		return mutatorRequestOutput{}, fmt.Errorf("%s transform emitted invalid path containing URL fragment '#'", kind)
+	}
+	isOptionsAsterisk := outPath == "*" && strings.EqualFold(strings.TrimSpace(req.Method), http.MethodOptions)
+	if !isOptionsAsterisk {
+		if !strings.HasPrefix(outPath, "/") || strings.HasPrefix(outPath, "//") {
+			return mutatorRequestOutput{}, fmt.Errorf("%s transform emitted invalid request-target path %q (must start with a single '/')", kind, truncateForLog(outPath, 80))
+		}
 	}
 
 	return mutatorRequestOutput{
@@ -805,6 +815,166 @@ func executeSandboxedMutator(ctx context.Context, kind string, cfg mutatorConfig
 		Headers: cleanHdrs,
 		Body:    parsed.Body,
 	}, nil
+}
+
+// errSecOpsPolicyBlocked marks security policy rejections (mutator scope/authority
+// violations, non-loopback proxy_url overrides, or DNS-rebinding IP guard blocks)
+// that must abort multi-role matrix probes immediately rather than being recorded
+// as ordinary per-attempt network errors.
+var errSecOpsPolicyBlocked = errors.New("secops security policy blocked")
+
+type dialTargetURLKey struct{}
+
+func withDialTargetURL(ctx context.Context, targetURL string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, dialTargetURLKey{}, targetURL)
+}
+
+func dialTargetURLFrom(ctx context.Context, fallback string) string {
+	if ctx != nil {
+		if v, ok := ctx.Value(dialTargetURLKey{}).(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return fallback
+}
+
+func hasControlOrWhitespace(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b <= 0x20 || b == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// validateMutatedTargetURL enforces that a mutator-emitted request-target path
+// cannot smuggle userinfo/authority, change scheme or host, escape into an
+// excluded scope path (including via dot-segments like /public/../admin), or
+// bypass active RoE and target approval gates. When preserveEndpointPath is
+// true (oracle probes and proof capsule replay), only query parameters may
+// vary; the normalized and escaped endpoint path must remain identical.
+func validateMutatedTargetURL(
+	ctx context.Context,
+	store *platform.Store,
+	task platform.Task,
+	origParsed *url.URL,
+	origRawPath, newRawPath string,
+	preserveEndpointPath bool,
+) (string, *url.URL, rawURLParts, error) {
+	if origParsed == nil || origParsed.Scheme == "" || origParsed.Host == "" {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: original target URL is invalid", errSecOpsPolicyBlocked)
+	}
+	if newRawPath == "" || hasControlOrWhitespace(newRawPath) {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator emitted empty or control/whitespace path", errSecOpsPolicyBlocked)
+	}
+	if strings.Contains(newRawPath, "#") {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator path must not contain URL fragment '#'", errSecOpsPolicyBlocked)
+	}
+	if strings.HasPrefix(newRawPath, "//") || !strings.HasPrefix(newRawPath, "/") {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator path %q must start with a single '/'", errSecOpsPolicyBlocked, truncateForLog(newRawPath, 80))
+	}
+
+	candidateURL := origParsed.Scheme + "://" + origParsed.Host + newRawPath
+	reparsed, err := url.Parse(candidateURL)
+	if err != nil {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator produced invalid URL: %w", errSecOpsPolicyBlocked, err)
+	}
+	if reparsed == nil {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator produced nil URL", errSecOpsPolicyBlocked)
+	}
+	parts, err := extractRawHTTPURLParts(candidateURL, "")
+	if err != nil {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator produced invalid raw URL parts: %w", errSecOpsPolicyBlocked, err)
+	}
+	if reparsed.User != nil ||
+		!strings.EqualFold(reparsed.Scheme, origParsed.Scheme) ||
+		!strings.EqualFold(reparsed.Host, origParsed.Host) ||
+		!strings.EqualFold(parts.Scheme, origParsed.Scheme) ||
+		!strings.EqualFold(parts.Authority, origParsed.Host) {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator attempted to alter target authority or scheme", errSecOpsPolicyBlocked)
+	}
+
+	if preserveEndpointPath {
+		origClean := path.Clean("/" + strings.TrimPrefix(origParsed.Path, "/"))
+		newClean := path.Clean("/" + strings.TrimPrefix(reparsed.Path, "/"))
+		origEsc := origParsed.EscapedPath()
+		if origEsc == "" {
+			origEsc = "/"
+		}
+		newEsc := reparsed.EscapedPath()
+		if newEsc == "" {
+			newEsc = "/"
+		}
+		if newClean != origClean || newEsc != origEsc {
+			return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator cannot alter endpoint path during oracle/proof verification (got %q, want %q)", errSecOpsPolicyBlocked, newEsc, origEsc)
+		}
+		if origRawPath != "" {
+			origCandidate := origParsed.Scheme + "://" + origParsed.Host + origRawPath
+			if origParts, oerr := extractRawHTTPURLParts(origCandidate, ""); oerr == nil && parts.PathOnly != origParts.PathOnly {
+				return "", nil, rawURLParts{}, fmt.Errorf("%w: mutator cannot alter raw endpoint path during oracle/proof verification (got %q, want %q)", errSecOpsPolicyBlocked, parts.PathOnly, origParts.PathOnly)
+			}
+		}
+	}
+
+	if err := validateRawScopeAndGate(ctx, store, task, parts); err != nil {
+		return "", nil, rawURLParts{}, fmt.Errorf("%w: %w", errSecOpsPolicyBlocked, err)
+	}
+	return candidateURL, reparsed, parts, nil
+}
+
+// ApplyTaskRequestMutatorForReplay signs/transforms an oracle replay probe while
+// strictly preserving scheme, host, and normalized endpoint path (query/headers/body only).
+func ApplyTaskRequestMutatorForReplay(
+	ctx context.Context,
+	store *platform.Store,
+	task platform.Task,
+	mutatorID, method, rawURL string,
+	headers map[string]string,
+	body string,
+) (newURL string, newHeaders map[string]string, newBody string, err error) {
+	trimmedURL := strings.TrimSpace(rawURL)
+	origParsed, perr := url.Parse(trimmedURL)
+	if perr != nil || origParsed.Host == "" || (origParsed.Scheme != "http" && origParsed.Scheme != "https") {
+		return "", nil, "", fmt.Errorf("replay target url must be an absolute http(s) URL")
+	}
+	hdrs := make(map[string]string, len(headers)+4)
+	for k, v := range headers {
+		hdrs[k] = v
+	}
+	if strings.TrimSpace(mutatorID) == "" {
+		return trimmedURL, hdrs, body, nil
+	}
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m == "" {
+		m = http.MethodGet
+	}
+	reqPath := origParsed.RequestURI()
+	if reqPath == "" {
+		reqPath = "/"
+	}
+	mutOut, merr := applyTaskRequestMutator(ctx, store, task.ID, strings.TrimSpace(mutatorID), mutatorRequestInput{
+		Method:  m,
+		URL:     trimmedURL,
+		Path:    reqPath,
+		Headers: hdrs,
+		Body:    body,
+	})
+	if merr != nil {
+		return "", nil, "", merr
+	}
+	outPath := mutOut.Path
+	if outPath == "" {
+		outPath = reqPath
+	}
+	validatedURL, _, _, verr := validateMutatedTargetURL(ctx, store, task, origParsed, reqPath, outPath, true)
+	if verr != nil {
+		return "", nil, "", verr
+	}
+	return validatedURL, mutOut.Headers, mutOut.Body, nil
 }
 
 // resolveSandboxInterpreter locates a direct, non-shim interpreter binary for

@@ -19,6 +19,7 @@ const (
 	maxResourceJSONDepth  = 6
 	maxExtractedObjectIDs = 32
 	maxObservedIDLen      = 128
+	maxJSONNodesVisited   = 2048
 )
 
 // ResourceObject represents an observed object/entity identifier captured from
@@ -165,12 +166,14 @@ func ExtractResourceIDsFromJSON(sourceURL string, rawBody string) []ResourceObje
 
 	out := make([]ResourceObject, 0, 8)
 	seen := make(map[string]bool)
+	visitedNodes := 0
 
 	var walk func(node any, depth int, domainParent string, immediateParent string)
 	walk = func(node any, depth int, domainParent string, immediateParent string) {
-		if depth > maxResourceJSONDepth || len(out) >= maxExtractedObjectIDs {
+		if depth > maxResourceJSONDepth || len(out) >= maxExtractedObjectIDs || visitedNodes >= maxJSONNodesVisited {
 			return
 		}
+		visitedNodes++
 		switch val := node.(type) {
 		case map[string]any:
 			keys := make([]string, 0, len(val))
@@ -215,7 +218,7 @@ func ExtractResourceIDsFromJSON(sourceURL string, rawBody string) []ResourceObje
 				return
 			}
 			for _, k := range keys {
-				if len(out) >= maxExtractedObjectIDs {
+				if len(out) >= maxExtractedObjectIDs || visitedNodes >= maxJSONNodesVisited {
 					return
 				}
 				v := val[k]
@@ -235,7 +238,7 @@ func ExtractResourceIDsFromJSON(sourceURL string, rawBody string) []ResourceObje
 				return
 			}
 			for _, elem := range val {
-				if len(out) >= maxExtractedObjectIDs {
+				if len(out) >= maxExtractedObjectIDs || visitedNodes >= maxJSONNodesVisited {
 					return
 				}
 				walk(elem, depth+1, domainParent, immediateParent)

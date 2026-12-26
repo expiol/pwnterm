@@ -2,12 +2,17 @@ package verify
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -852,6 +857,10 @@ func TestV2CapsuleExportAndReplayRoundTrip(t *testing.T) {
 		if err != nil || rep.Outcome != OutcomeFixed {
 			t.Fatalf("Replay(GET boolean-diff FIXED): err=%v rep=%+v", err, rep)
 		}
+		rep, err = Replay(ctx, postCap, ReplayOptions{Runs: 2, ConfirmWrites: true, Prober: newBodyAwareLiveProber(), ValidateURL: allow})
+		if err != nil || rep.Outcome != OutcomeFixed || rep.Runs != 1 {
+			t.Fatalf("Replay(POST boolean-diff FIXED): err=%v rep=%+v", err, rep)
+		}
 
 		// 3. Secret-bearing bodies must be rejected by ValidateCapsule / ExportCapsule.
 		for _, secretBody := range []string{
@@ -870,6 +879,410 @@ func TestV2CapsuleExportAndReplayRoundTrip(t *testing.T) {
 			if err := ValidateCapsule(&bad); err == nil {
 				t.Fatalf("ValidateCapsule accepted secret-bearing body %q", secretBody)
 			}
+		}
+	})
+
+	t.Run("timing-diff GET and POST capsule export, validation, PASS, FIXED and INCONCLUSIVE replay", func(t *testing.T) {
+		foundTiming := false
+		for _, id := range CapsuleOracleIDs() {
+			if id == OracleTimingDiff {
+				foundTiming = true
+				break
+			}
+		}
+		if !foundTiming {
+			t.Fatalf("CapsuleOracleIDs() = %v, missing %q", CapsuleOracleIDs(), OracleTimingDiff)
+		}
+
+		// timingMode: 0=vulnerable (delay_* ~2040ms), 1=patched fast 200 (~15ms),
+		// 2=patched fast 400 validation reject (~12ms), 3=overloaded slow baseline (~2300ms).
+		var timingMode atomic.Int32
+		mkTimingProber := func() *scriptedProber {
+			return &scriptedProber{
+				fn: func(spec ProbeSpec) (ProbeResult, error) {
+					if spec.ID == "timing_nc" {
+						return ProbeResult{StatusCode: http.StatusNotFound, Body: []byte(`{"error":"not found"}`), DurationMS: 11}, nil
+					}
+					mode := timingMode.Load()
+					switch {
+					case strings.HasPrefix(spec.ID, "base_"):
+						if mode == 3 {
+							return ProbeResult{StatusCode: http.StatusOK, Body: []byte(`{"ok":true}`), DurationMS: 2300}, nil
+						}
+						return ProbeResult{StatusCode: http.StatusOK, Body: []byte(`{"ok":true}`), DurationMS: 16}, nil
+					case strings.HasPrefix(spec.ID, "delay_"):
+						switch mode {
+						case 0:
+							return ProbeResult{StatusCode: http.StatusOK, Body: []byte(`{"ok":true}`), DurationMS: 2045}, nil
+						case 1:
+							return ProbeResult{StatusCode: http.StatusOK, Body: []byte(`{"ok":true}`), DurationMS: 18}, nil
+						case 2:
+							return ProbeResult{StatusCode: http.StatusBadRequest, Body: []byte(`{"error":"invalid filter"}`), DurationMS: 12}, nil
+						default:
+							return ProbeResult{StatusCode: http.StatusOK, Body: []byte(`{"ok":true}`), DurationMS: 2350}, nil
+						}
+					default:
+						return ProbeResult{}, fmt.Errorf("unexpected timing spec %q", spec.ID)
+					}
+				},
+			}
+		}
+
+		// 1. GET timing-diff with ControlURL, redacted sensitive query key, role & params.
+		const scopeOrigin = "http://127.0.0.1:18080"
+		getIn := Input{
+			TaskID:          "tsk_cap_time_get",
+			FindingID:       "fnd_cap_time_get",
+			Oracle:          OracleTimingDiff,
+			URL:             scopeOrigin + "/api/v1/users/lookup?api_key=live-key-value&q=delay",
+			ControlURL:      scopeOrigin + "/api/v1/users/lookup?api_key=live-key-value&q=fast",
+			ExpectedDelayMS: 2000,
+			SamplePairs:     4,
+			Roles:           Roles{Attacker: "member"},
+		}
+		getReceipt, err := Run(ctx, getIn, mkTimingProber(), WithNonce(fixedNonce))
+		if err != nil || getReceipt.Verdict != VerdictVulnerable {
+			t.Fatalf("Run(GET timing-diff): verdict=%q err=%v assertions=%+v", getReceipt.Verdict, err, getReceipt.Assertions)
+		}
+		verRow := verificationFor(t, getIn.TaskID, "evd_time_get", TrustedMethod(OracleTimingDiff), "verified", getReceipt)
+		if err := platform.ValidateOracleVerification(verRow); err != nil {
+			t.Fatalf("ValidateOracleVerification(timing-diff): %v", err)
+		}
+
+		getCap, err := BuildCapsule(buildCapsuleSourceFromReceipt(t, scopeOrigin, OracleTimingDiff, getReceipt))
+		if err != nil {
+			t.Fatalf("BuildCapsule(GET timing-diff): %v", err)
+		}
+		rawGetCap, err := MarshalCapsuleIndent(getCap)
+		if err != nil {
+			t.Fatalf("MarshalCapsuleIndent(GET timing-diff): %v", err)
+		}
+		if strings.Contains(string(rawGetCap), "live-key-value") {
+			t.Fatalf("GET timing-diff capsule leaked live sensitive query key")
+		}
+		parsedGetCap, err := ParseCapsule(rawGetCap)
+		if err != nil {
+			t.Fatalf("ParseCapsule(GET timing-diff): %v", err)
+		}
+		if !CapsuleAllSafeMethods(parsedGetCap) || CapsuleHasWriteMethods(parsedGetCap) {
+			t.Fatalf("GET timing-diff capsule must be read-only safe methods")
+		}
+		reconGet, err := ReplayInputFromCapsule(parsedGetCap)
+		if err != nil {
+			t.Fatalf("ReplayInputFromCapsule(GET timing-diff): %v", err)
+		}
+		if reconGet.ControlURL != scopeOrigin+"/api/v1/users/lookup?api_key=REDACTED&q=fast" ||
+			reconGet.ExpectedDelayMS != 2000 || reconGet.SamplePairs != 4 || reconGet.Roles.Attacker != "member" {
+			t.Fatalf("ReplayInputFromCapsule(GET timing-diff) mismatch: %+v", reconGet)
+		}
+
+		// Tamper checks for timing-diff capsule fields.
+		for _, tc := range []struct {
+			name string
+			mut  func(*Capsule)
+		}{
+			{"expected_delay_ms too small", func(x *Capsule) { x.Oracle.Params.ExpectedDelayMS = 500 }},
+			{"expected_delay_ms too large", func(x *Capsule) { x.Oracle.Params.ExpectedDelayMS = 20000 }},
+			{"sample_pairs too small", func(x *Capsule) { x.Oracle.Params.SamplePairs = 2 }},
+			{"sample_pairs too large", func(x *Capsule) { x.Oracle.Params.SamplePairs = 8 }},
+			{"unredacted controlUrl", func(x *Capsule) {
+				x.Oracle.Params.ControlURL = scopeOrigin + "/api/v1/users/lookup?api_key=live-secret&q=fast"
+			}},
+			{"cross-path controlUrl", func(x *Capsule) {
+				x.Oracle.Params.ControlURL = scopeOrigin + "/api/v1/other?q=fast"
+			}},
+		} {
+			bad := *parsedGetCap
+			tc.mut(&bad)
+			if err := SealCapsule(&bad); err != nil {
+				t.Fatalf("SealCapsule(%s): %v", tc.name, err)
+			}
+			if err := ValidateCapsule(&bad); err == nil {
+				t.Fatalf("ValidateCapsule accepted tampered timing-diff capsule (%s)", tc.name)
+			}
+		}
+
+		// Vulnerable -> PASS (2 runs automatically, NegativeControl.Pass=true).
+		timingMode.Store(0)
+		rep, err := Replay(ctx, parsedGetCap, ReplayOptions{Runs: 2, Prober: mkTimingProber(), ValidateURL: allow})
+		if err != nil || rep.Outcome != OutcomePass || rep.Runs != 2 || rep.NegativeControl == nil || !rep.NegativeControl.Pass {
+			t.Fatalf("Replay(GET timing-diff PASS): err=%v rep=%+v nc=%+v", err, rep, rep.NegativeControl)
+		}
+
+		// Patched (fast 200, no delay) -> FIXED (NOT INCONCLUSIVE!).
+		timingMode.Store(1)
+		rep, err = Replay(ctx, parsedGetCap, ReplayOptions{Runs: 2, Prober: mkTimingProber(), ValidateURL: allow})
+		if err != nil || rep.Outcome != OutcomeFixed || rep.ExitCode != 10 || rep.NegativeControl == nil || !rep.NegativeControl.Pass {
+			t.Fatalf("Replay(GET timing-diff FIXED 200): err=%v rep=%+v nc=%+v", err, rep, rep.NegativeControl)
+		}
+
+		// Patched (fast 400 validation error on delay probes) -> FIXED!
+		timingMode.Store(2)
+		rep, err = Replay(ctx, parsedGetCap, ReplayOptions{Runs: 2, Prober: mkTimingProber(), ValidateURL: allow})
+		if err != nil || rep.Outcome != OutcomeFixed || rep.ExitCode != 10 || rep.NegativeControl == nil || !rep.NegativeControl.Pass {
+			t.Fatalf("Replay(GET timing-diff FIXED 400): err=%v rep=%+v nc=%+v", err, rep, rep.NegativeControl)
+		}
+
+		// Overloaded target (baseline also >= ExpectedDelayMS) -> INCONCLUSIVE (never false FIXED!).
+		timingMode.Store(3)
+		rep, err = Replay(ctx, parsedGetCap, ReplayOptions{Runs: 2, Prober: mkTimingProber(), ValidateURL: allow})
+		if err != nil || rep.Outcome != OutcomeInconclusive || rep.ExitCode != 20 || rep.NegativeControl == nil || rep.NegativeControl.Pass {
+			t.Fatalf("Replay(GET timing-diff overloaded INCONCLUSIVE): err=%v rep=%+v nc=%+v", err, rep, rep.NegativeControl)
+		}
+
+		// 2. POST timing-diff with Body + FalseBody + MutatorID + SamplePairs=5.
+		timingMode.Store(0)
+		postIn := Input{
+			TaskID:          "tsk_cap_time_post",
+			FindingID:       "fnd_cap_time_post",
+			Oracle:          OracleTimingDiff,
+			URL:             scopeOrigin + "/api/v1/search",
+			Method:          http.MethodPost,
+			Body:            `{"filter":"sleep"}`,
+			FalseBody:       `{"filter":"fast"}`,
+			ContentType:     "application/json",
+			MutatorID:       "corp_hmac",
+			BaselineRole:    "analyst",
+			ExpectedDelayMS: 1500,
+			SamplePairs:     5,
+		}
+		postReceipt, err := Run(ctx, postIn, mkTimingProber(), WithNonce(fixedNonce))
+		if err != nil || postReceipt.Verdict != VerdictVulnerable {
+			t.Fatalf("Run(POST timing-diff): verdict=%q err=%v assertions=%+v", postReceipt.Verdict, err, postReceipt.Assertions)
+		}
+		postCap, err := BuildCapsule(buildCapsuleSourceFromReceipt(t, scopeOrigin, OracleTimingDiff, postReceipt))
+		if err != nil {
+			t.Fatalf("BuildCapsule(POST timing-diff): %v", err)
+		}
+		if err := ValidateCapsule(postCap); err != nil {
+			t.Fatalf("ValidateCapsule(POST timing-diff): %v", err)
+		}
+		if !CapsuleHasWriteMethods(postCap) {
+			t.Fatalf("POST timing-diff capsule should report write methods")
+		}
+		if postCap.Requests[0].Body != `{"filter":"fast"}` || postCap.Requests[1].Body != `{"filter":"sleep"}` {
+			t.Fatalf("POST timing-diff capsule bodies wrong: base_1=%q delay_1=%q", postCap.Requests[0].Body, postCap.Requests[1].Body)
+		}
+		reconPost, err := ReplayInputFromCapsule(postCap)
+		if err != nil {
+			t.Fatalf("ReplayInputFromCapsule(POST timing-diff): %v", err)
+		}
+		if reconPost.Body != `{"filter":"sleep"}` || reconPost.FalseBody != `{"filter":"fast"}` ||
+			reconPost.ContentType != "application/json" || reconPost.MutatorID != "corp_hmac" ||
+			reconPost.BaselineRole != "analyst" || reconPost.ExpectedDelayMS != 1500 || reconPost.SamplePairs != 5 {
+			t.Fatalf("ReplayInputFromCapsule(POST timing-diff) mismatch: %+v", reconPost)
+		}
+
+		// Write gate refuses POST timing-diff without ConfirmWrites.
+		probeChecker := mkTimingProber()
+		rep, err = Replay(ctx, postCap, ReplayOptions{Runs: 2, ConfirmWrites: false, Prober: probeChecker, ValidateURL: allow})
+		if !errors.Is(err, ErrReplayInvalid) || rep.Outcome != OutcomeInvalid || len(probeChecker.specs()) != 0 {
+			t.Fatalf("POST timing-diff without ConfirmWrites must fail before send: err=%v rep=%+v", err, rep)
+		}
+
+		// With ConfirmWrites, vulnerable -> PASS (Runs forced to 1).
+		rep, err = Replay(ctx, postCap, ReplayOptions{Runs: 2, ConfirmWrites: true, Prober: mkTimingProber(), ValidateURL: allow})
+		if err != nil || rep.Outcome != OutcomePass || rep.Runs != 1 || !rep.RunsForced {
+			t.Fatalf("Replay(POST timing-diff PASS): err=%v rep=%+v", err, rep)
+		}
+
+		// Patched -> FIXED!
+		timingMode.Store(1)
+		rep, err = Replay(ctx, postCap, ReplayOptions{Runs: 1, ConfirmWrites: true, Prober: mkTimingProber(), ValidateURL: allow})
+		if err != nil || rep.Outcome != OutcomeFixed || rep.ExitCode != 10 {
+			t.Fatalf("Replay(POST timing-diff FIXED): err=%v rep=%+v", err, rep)
+		}
+	})
+
+	t.Run("HTTPProber MutateRequest corp_hmac signing, OnExchange RequestBody, and fail-closed MutatorID guard", func(t *testing.T) {
+		const hmacKey = "corp-shared-signing-key-test"
+		computeSig := func(method, reqURI, authHdr, body string) string {
+			mac := hmac.New(sha256.New, []byte(hmacKey))
+			_, _ = io.WriteString(mac, method+"\n"+reqURI+"\n"+authHdr+"\n"+body)
+			return hex.EncodeToString(mac.Sum(nil))
+		}
+
+		var patched atomic.Bool
+		var serverHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			serverHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			raw, _ := io.ReadAll(r.Body)
+			wantSig := computeSig(r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), string(raw))
+			if r.Header.Get("X-Corp-Sig") != wantSig {
+				// An unsigned request returns 401; without fail-closed mutator enforcement
+				// this would masquerade as FIXED or INCONCLUSIVE!
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":"invalid or missing signature"}`)
+				return
+			}
+			if strings.Contains(r.URL.Path, "/nc-") {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"route not found"}`)
+				return
+			}
+			role := bearerRole(r)
+			if role == "admin" || (role == "member" && !patched.Load()) {
+				_, _ = io.WriteString(w, `{"promoted":true,"role":"editor"}`)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":"admin required"}`)
+		}))
+		defer srv.Close()
+
+		dial := func(dialCtx context.Context, _, addr string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(dialCtx, "tcp", addr)
+		}
+		allowSameOrigin := func(rawURL string) error {
+			if strings.HasPrefix(rawURL, srv.URL+"/") {
+				return nil
+			}
+			return fmt.Errorf("out of scope: %s", rawURL)
+		}
+		roleHeaders := map[string]map[string]string{
+			"admin":  {"Authorization": "Bearer admin"},
+			"member": {"Authorization": "Bearer member"},
+		}
+		signMutator := func(_ context.Context, spec ProbeSpec, headers map[string]string) (string, map[string]string, string, error) {
+			u, uerr := url.Parse(spec.URL)
+			if uerr != nil {
+				return "", nil, "", uerr
+			}
+			outHdrs := make(map[string]string, len(headers)+1)
+			for k, v := range headers {
+				outHdrs[k] = v
+			}
+			outHdrs["X-Corp-Sig"] = computeSig(spec.Method, u.RequestURI(), outHdrs["Authorization"], spec.Body)
+			return spec.URL, outHdrs, spec.Body, nil
+		}
+
+		var recordedExchanges []HTTPExchange
+		newSignedProber := func(mut RequestMutatorFunc) *HTTPProber {
+			hp, err := NewHTTPProber(HTTPProberOptions{
+				Timeout:       3 * time.Second,
+				HeadersByRole: roleHeaders,
+				ValidateURL:   allowSameOrigin,
+				Dial:          dial,
+				MutateRequest: mut,
+				OnExchange: func(ex HTTPExchange) string {
+					recordedExchanges = append(recordedExchanges, ex)
+					return "trf_" + ex.RequestID
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewHTTPProber: %v", err)
+			}
+			return hp
+		}
+
+		in := Input{
+			TaskID:    "tsk_mut_hmac",
+			FindingID: "fnd_mut_hmac",
+			Oracle:    OracleBflaWrite,
+			URL:       srv.URL + "/api/v1/users/7/promote",
+			Method:    http.MethodPost,
+			Body:      `{"role":"editor"}`,
+			MutatorID: "corp_hmac",
+			Roles:     Roles{Admin: "admin", Attacker: "member"},
+		}
+		receipt, err := Run(ctx, in, newSignedProber(signMutator), WithNonce(fixedNonce))
+		if err != nil || receipt.Verdict != VerdictVulnerable {
+			t.Fatalf("Run(corp_hmac bfla-write): verdict=%q err=%v assertions=%+v", receipt.Verdict, err, receipt.Assertions)
+		}
+		if len(recordedExchanges) != 3 {
+			t.Fatalf("recorded exchanges = %d, want 3", len(recordedExchanges))
+		}
+		for _, ex := range recordedExchanges {
+			if ex.RequestBody != `{"role":"editor"}` {
+				t.Fatalf("HTTPExchange(%s).RequestBody = %q, want %q", ex.RequestID, ex.RequestBody, `{"role":"editor"}`)
+			}
+			if ex.RequestHeaders["Authorization"] != "Bearer <redacted>" {
+				t.Fatalf("HTTPExchange(%s) Authorization not redacted: %q", ex.RequestID, ex.RequestHeaders["Authorization"])
+			}
+		}
+
+		capDoc, err := BuildCapsule(buildCapsuleSourceFromReceipt(t, srv.URL, OracleBflaWrite, receipt))
+		if err != nil {
+			t.Fatalf("BuildCapsule(corp_hmac): %v", err)
+		}
+		if capDoc.Oracle.Params.MutatorID != "corp_hmac" {
+			t.Fatalf("capsule MutatorID = %q, want corp_hmac", capDoc.Oracle.Params.MutatorID)
+		}
+
+		// 1. Fail-closed when HTTPProber.MutateRequest == nil: MUST refuse with
+		// ErrReplayInvalid BEFORE sending a single unsigned probe!
+		serverHits.Store(0)
+		unsignedProber := newSignedProber(nil)
+		rep, err := Replay(ctx, capDoc, ReplayOptions{
+			Runs:          1,
+			ConfirmWrites: true,
+			Prober:        unsignedProber,
+			ValidateURL:   allowSameOrigin,
+		})
+		if !errors.Is(err, ErrReplayInvalid) || rep.Outcome != OutcomeInvalid || rep.ExitCode != 40 {
+			t.Fatalf("unsigned HTTPProber replay should fail closed with ErrReplayInvalid: err=%v rep=%+v", err, rep)
+		}
+		if !strings.Contains(rep.Reason, `capsule requires request_mutator "corp_hmac" which is not configured for replay`) {
+			t.Fatalf("unexpected refusal reason: %q", rep.Reason)
+		}
+		if serverHits.Load() != 0 {
+			t.Fatalf("unsigned replay sent %d probes, want 0", serverHits.Load())
+		}
+
+		// 2. Fail-closed when MutateRequest itself errors (never sends unsigned fallback or emits FIXED).
+		serverHits.Store(0)
+		errMutProber := newSignedProber(func(context.Context, ProbeSpec, map[string]string) (string, map[string]string, string, error) {
+			return "", nil, "", fmt.Errorf("%w: mutator signing secret missing", ErrReplayInvalid)
+		})
+		rep, err = Replay(ctx, capDoc, ReplayOptions{
+			Runs:          1,
+			ConfirmWrites: true,
+			Prober:        errMutProber,
+			ValidateURL:   allowSameOrigin,
+		})
+		if !errors.Is(err, ErrReplayInvalid) || rep.Outcome != OutcomeInvalid || serverHits.Load() != 0 {
+			t.Fatalf("failing MutateRequest must abort fail-closed: err=%v rep=%+v hits=%d", err, rep, serverHits.Load())
+		}
+
+		// 3. Fail-closed when MutateRequest rewrites URL outside scope.
+		serverHits.Store(0)
+		oobMutProber := newSignedProber(func(_ context.Context, spec ProbeSpec, headers map[string]string) (string, map[string]string, string, error) {
+			return "http://evil.invalid/steal", headers, spec.Body, nil
+		})
+		rep, err = Replay(ctx, capDoc, ReplayOptions{
+			Runs:          1,
+			ConfirmWrites: true,
+			Prober:        oobMutProber,
+			ValidateURL:   allowSameOrigin,
+		})
+		if !errors.Is(err, ErrReplayDenied) || rep.Outcome != OutcomeScope || serverHits.Load() != 0 {
+			t.Fatalf("out-of-scope MutateRequest URL must fail closed with SCOPE: err=%v rep=%+v hits=%d", err, rep, serverHits.Load())
+		}
+
+		// 4. Signed HTTPProber succeeds: PASS when vulnerable, FIXED when patched!
+		recordedExchanges = nil
+		rep, err = Replay(ctx, capDoc, ReplayOptions{
+			Runs:          1,
+			ConfirmWrites: true,
+			Prober:        newSignedProber(signMutator),
+			ValidateURL:   allowSameOrigin,
+		})
+		if err != nil || rep.Outcome != OutcomePass {
+			t.Fatalf("signed Replay(PASS): err=%v rep=%+v", err, rep)
+		}
+
+		patched.Store(true)
+		fieldMutProber := newSignedProber(nil)
+		fieldMutProber.MutateRequest = signMutator
+		rep, err = Replay(ctx, capDoc, ReplayOptions{
+			Runs:          1,
+			ConfirmWrites: true,
+			Prober:        fieldMutProber,
+			ValidateURL:   allowSameOrigin,
+		})
+		if err != nil || rep.Outcome != OutcomeFixed || rep.ExitCode != 10 {
+			t.Fatalf("signed Replay(FIXED): err=%v rep=%+v", err, rep)
 		}
 	})
 }

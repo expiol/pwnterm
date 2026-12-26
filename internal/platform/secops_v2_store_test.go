@@ -476,3 +476,24 @@ urllib3==2.0.7
 		}
 	}
 }
+
+func TestExtractResourceIDsFromJSONVisitedNodesCap(t *testing.T) {
+	// Build a ~62 KiB JSON array of 20,000 empty objects (well under the 256 KiB byte cap)
+	// with one ID at element 0 and another ID after maxJSONNodesVisited (index 5000).
+	var b strings.Builder
+	b.Grow(70 * 1024)
+	b.WriteString(`[{"id":"ord_front_1"}`)
+	for i := 1; i < 20000; i++ {
+		if i == 5000 {
+			b.WriteString(`,{"id":"ord_tail_unreachable"}`)
+		} else {
+			b.WriteString(`,{}`)
+		}
+	}
+	b.WriteString(`]`)
+
+	got := ExtractResourceIDsFromJSON("https://shop.example.test/api/v1/orders", b.String())
+	if len(got) != 1 || got[0].ObservedID != "ord_front_1" {
+		t.Fatalf("expected visitedNodes cap (%d) to short-circuit after ord_front_1; got=%+v", maxJSONNodesVisited, got)
+	}
+}

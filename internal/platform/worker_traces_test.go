@@ -751,3 +751,137 @@ func TestDeleteTaskRemovesWorkerTraces(t *testing.T) {
 		t.Fatalf("worker traces after DeleteTask = %d, want 0", count)
 	}
 }
+
+func TestWorkerTraceRedactsIdentityCustomHeadersRenewalRecipeAndMutatorVars(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "identity and mutator trace redaction"})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// 1. upsert_identity with arbitrary custom non-standard auth headers.
+	upsertIn := `{
+		"role_name": "tenant_a_admin",
+		"kind": "custom",
+		"headers": {
+			"X-Tenant-Principal": "CUSTOM-IDENTITY-HDR-SECRET-991",
+			"X-Internal-Mesh-Assertion": "MESH-ASSERTION-SECRET-882",
+			"Authorization": "Bearer LIVE-BEARER-773"
+		},
+		"cookies_raw": "sid=RAW-COOKIE-664",
+		"note": "admin identity for tenant A"
+	}`
+	if _, err := store.AddWorkerTrace(ctx, WorkerTraceInput{
+		TaskID:     task.ID,
+		WorkerKind: WorkerKindSchedulerWorker,
+		ToolName:   "upsert_identity",
+		ToolInput:  upsertIn,
+		ToolOutput: `{"status":"saved","role_name":"tenant_a_admin","headers":{"X-Tenant-Principal":"CUSTOM-IDENTITY-HDR-SECRET-991"}}`,
+		Error:      `failed persisting "headers":{"X-Tenant-Principal":"CUSTOM-IDENTITY-HDR-SECRET-991"}`,
+	}); err != nil {
+		t.Fatalf("AddWorkerTrace upsert_identity: %v", err)
+	}
+
+	// 2. identity_session with renewal_recipe (nested body + custom headers) and renewal_recipe_json.
+	sessionIn := `{
+		"action": "configure_lifecycle",
+		"role_name": "tenant_a_admin",
+		"canary_url": "https://api.target.test/v1/me",
+		"headers": {
+			"X-Custom-SSO": "SSO-CUSTOM-HDR-551"
+		},
+		"renewal_recipe": {
+			"method": "POST",
+			"url": "https://api.target.test/auth/refresh",
+			"headers": {"X-Refresh-Client": "REFRESH-HDR-SECRET-442"},
+			"body": "{\"grant\":\"REFRESH-BODY-SECRET-331\"}"
+		},
+		"renewal_recipe_json": "{\"body\":\"RENEWAL-JSON-SECRET-220\"}"
+	}`
+	if _, err := store.AddWorkerTrace(ctx, WorkerTraceInput{
+		TaskID:     task.ID,
+		WorkerKind: WorkerKindSubagent,
+		ToolName:   "identity_session",
+		ToolInput:  sessionIn,
+		ToolOutput: `configured lifecycle; "renewal_recipe":{"body":"INLINE-RENEWAL-SECRET-119"}`,
+	}); err != nil {
+		t.Fatalf("AddWorkerTrace identity_session: %v", err)
+	}
+
+	// 3. request_mutator with vars and test_run headers.
+	mutatorIn := `{
+		"action": "upsert",
+		"name": "hmac_v2",
+		"kind": "sandbox_python",
+		"secret": "MUTATOR-HMAC-SECRET-701",
+		"vars": {
+			"pepper": "MUTATOR-VARS-PEPPER-602",
+			"merchant_code": "MUTATOR-VARS-MERCHANT-603"
+		},
+		"sample_request": {
+			"method": "POST",
+			"path": "/v1/orders",
+			"headers": {
+				"Content-Type": "application/json",
+				"Location": "https://api.target.test/cb?token=HDR-LOC-TOKEN-504",
+				"Cookie": "sid=HDR-COOKIE-505",
+				"X-Custom-Signature": "HDR-SIG-506"
+			}
+		}
+	}`
+	if _, err := store.AddWorkerTrace(ctx, WorkerTraceInput{
+		TaskID:     task.ID,
+		WorkerKind: WorkerKindSchedulerWorker,
+		ToolName:   "request_mutator",
+		ToolInput:  mutatorIn,
+		ToolOutput: `{"mutator":"hmac_v2","vars":{"pepper":"MUTATOR-VARS-PEPPER-602"},"headers":{"X-Signature":"SIGNED-DIGEST-507","Content-Type":"application/json"}}`,
+	}); err != nil {
+		t.Fatalf("AddWorkerTrace request_mutator: %v", err)
+	}
+
+	traces, err := store.SearchWorkerTraces(ctx, WorkerTraceFilter{TaskID: task.ID, Limit: 20})
+	if err != nil || len(traces) != 3 {
+		t.Fatalf("SearchWorkerTraces = %d (err=%v), want 3", len(traces), err)
+	}
+	rawJSON, err := json.Marshal(traces)
+	if err != nil {
+		t.Fatalf("marshal traces: %v", err)
+	}
+	blob := string(rawJSON)
+
+	forbidden := []string{
+		"CUSTOM-IDENTITY-HDR-SECRET-991",
+		"MESH-ASSERTION-SECRET-882",
+		"LIVE-BEARER-773",
+		"RAW-COOKIE-664",
+		"SSO-CUSTOM-HDR-551",
+		"REFRESH-HDR-SECRET-442",
+		"REFRESH-BODY-SECRET-331",
+		"RENEWAL-JSON-SECRET-220",
+		"INLINE-RENEWAL-SECRET-119",
+		"MUTATOR-HMAC-SECRET-701",
+		"MUTATOR-VARS-PEPPER-602",
+		"MUTATOR-VARS-MERCHANT-603",
+		"HDR-LOC-TOKEN-504",
+		"HDR-COOKIE-505",
+		"HDR-SIG-506",
+		"SIGNED-DIGEST-507",
+	}
+	for _, secret := range forbidden {
+		if strings.Contains(blob, secret) {
+			t.Fatalf("worker trace search leaked secret %q:\n%s", secret, blob)
+		}
+	}
+
+	for _, keep := range []string{
+		"tenant_a_admin",
+		"https://api.target.test/v1/me",
+		"hmac_v2",
+		"application/json",
+	} {
+		if !strings.Contains(blob, keep) {
+			t.Fatalf("worker trace lost expected non-secret metadata %q:\n%s", keep, blob)
+		}
+	}
+}

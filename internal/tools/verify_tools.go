@@ -584,6 +584,7 @@ func oracleFatalEgressError(err error) bool {
 		egress.ErrProfileOverrideDenied,
 		errOracleScopeBlocked,
 		errOracleGatewayUnavailable,
+		errSecOpsPolicyBlocked,
 	} {
 		if errors.Is(err, sentinel) {
 			return true
@@ -639,12 +640,16 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 		}
 		hdrs = mutOut.Headers
 		probeBody = mutOut.Body
-		if mutOut.Path != "" && mutOut.Path != reqPath {
-			probeURL = parsed.Scheme + "://" + parsed.Host + mutOut.Path
-			if rp, rerr := url.Parse(probeURL); rerr == nil && rp.Host != "" {
-				parsed = rp
-			}
+		outPath := mutOut.Path
+		if outPath == "" {
+			outPath = reqPath
 		}
+		validatedURL, rp, _, verr := validateMutatedTargetURL(ctx, p.store, *p.task, parsed, reqPath, outPath, true)
+		if verr != nil {
+			return verify.ProbeResult{}, fmt.Errorf("request_mutator %q target validation failed: %w", p.mutatorID, verr)
+		}
+		probeURL = validatedURL
+		parsed = rp
 	}
 	var bodyReader io.Reader
 	if probeBody != "" {
@@ -667,15 +672,15 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, // lab targets are commonly self-signed; scope still enforced at dial
 		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
 			if p.useProxyRoute {
-				return currentProxyRouteResolver().DialProxyRoute(dialCtx, p.proxyRoute, spec.URL, addr)
+				return currentProxyRouteResolver().DialProxyRoute(dialCtx, p.proxyRoute, probeURL, addr)
 			}
-			if conn, used, derr := dialScopedIfActive(dialCtx, spec.URL, addr); used {
+			if conn, used, derr := dialScopedIfActive(dialCtx, probeURL, addr); used {
 				return conn, derr
 			}
-			if conn, used, derr := dialPinnedEgressIfActive(dialCtx, spec.URL, addr); used {
+			if conn, used, derr := dialPinnedEgressIfActive(dialCtx, probeURL, addr); used {
 				return conn, derr
 			}
-			return nil, fmt.Errorf("%w: refusing direct oracle probe to %s", errOracleGatewayUnavailable, platform.RedactURL(spec.URL))
+			return nil, fmt.Errorf("%w: refusing direct oracle probe to %s", errOracleGatewayUnavailable, platform.RedactURL(probeURL))
 		},
 	}
 	client := &http.Client{
@@ -699,7 +704,7 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 	resp, derr := client.Do(req)
 	if derr != nil {
 		if oracleFatalEgressError(derr) {
-			return verify.ProbeResult{}, fmt.Errorf("egress enforcement blocked oracle probe %s %s: %w", spec.Method, platform.RedactURL(spec.URL), derr)
+			return verify.ProbeResult{}, fmt.Errorf("egress enforcement blocked oracle probe %s %s: %w", spec.Method, platform.RedactURL(probeURL), derr)
 		}
 		return verify.ProbeResult{Error: derr.Error()}, nil
 	}

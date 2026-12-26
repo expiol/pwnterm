@@ -283,12 +283,13 @@ func resolveRoleHeadersForSecOps(ctx context.Context, store *platform.Store, tas
 }
 
 // dialRawHTTP11Conn opens an HTTP/1.1 TCP or TLS socket honoring task proxy routes,
-// active egress gateway hooks, SOCKS5 / HTTP CONNECT proxy URLs, and IP scope guards.
-func dialRawHTTP11Conn(ctx context.Context, toolName string, task platform.Task, parts rawURLParts, proxyURLOverride string, timeout time.Duration, insecure bool) (net.Conn, string, error) {
+// active egress gateway hooks, loopback-restricted SOCKS5 / HTTP CONNECT proxy URLs,
+// and IP scope guards.
+func dialRawHTTP11Conn(ctx context.Context, toolName string, task platform.Task, parts rawURLParts, proxyProfile, proxyURLOverride string, timeout time.Duration, insecure bool) (net.Conn, string, error) {
 	targetURL := parts.Scheme + "://" + parts.Authority + parts.PathOnly
 	destAddr := net.JoinHostPort(parts.Host, parts.Port)
 
-	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolName, "", task.ID, false)
+	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolName, proxyProfile, task.ID, false)
 	if proxyErr != nil {
 		return nil, "", proxyErr
 	}
@@ -296,10 +297,32 @@ func dialRawHTTP11Conn(ctx context.Context, toolName string, task platform.Task,
 	var rawConn net.Conn
 	var err error
 	profileID := proxyRoute.ProfileID
+	trimmedProxyURL := strings.TrimSpace(proxyURLOverride)
+	envProxy := configuredEnvProxyURL()
 
 	switch {
-	case strings.TrimSpace(proxyURLOverride) != "":
-		rawConn, err = dialThroughExplicitProxy(ctx, proxyURLOverride, destAddr, timeout)
+	case trimmedProxyURL != "":
+		if trimmedProxyURL != envProxy {
+			hookMu.RLock()
+			hasPinned := egressPinnedHook
+			hookMu.RUnlock()
+			if hasPinned != nil && hasPinned() {
+				return nil, profileID, fmt.Errorf("%w: explicit proxy_url override is not allowed when an operator egress proxy or kill-switch is active", errSecOpsPolicyBlocked)
+			}
+			if haveProxyRoute && !proxyRoute.IsDefault() {
+				return nil, profileID, fmt.Errorf("%w: explicit proxy_url override cannot be combined with proxy_profile %q", errSecOpsPolicyBlocked, proxyRoute.ProfileID)
+			}
+			parsedProxy, resolvedProxyAddr, verr := validateLoopbackProxyURL(ctx, trimmedProxyURL)
+			if verr != nil {
+				return nil, profileID, verr
+			}
+			if ipErr := preValidateTargetHostIPs(ctx, task.ScopePolicy, parts.Host); ipErr != nil {
+				return nil, profileID, ipErr
+			}
+			rawConn, err = dialThroughValidatedProxy(ctx, parsedProxy, resolvedProxyAddr, destAddr, timeout)
+		} else {
+			rawConn, err = dialThroughExplicitProxy(ctx, trimmedProxyURL, destAddr, timeout)
+		}
 	case haveProxyRoute && !proxyRoute.IsDefault():
 		rawConn, err = currentProxyRouteResolver().DialProxyRoute(ctx, proxyRoute, targetURL, destAddr)
 	default:
@@ -307,7 +330,7 @@ func dialRawHTTP11Conn(ctx context.Context, toolName string, task platform.Task,
 			rawConn, err = conn, derr
 		} else if conn, used, derr := dialPinnedEgressIfActive(ctx, targetURL, destAddr); used {
 			rawConn, err = conn, derr
-		} else if envProxy := configuredEnvProxyURL(); envProxy != "" {
+		} else if envProxy != "" {
 			rawConn, err = dialThroughExplicitProxy(ctx, envProxy, destAddr, timeout)
 		} else {
 			rawConn, err = dialDirectWithIPScopeGuard(ctx, task.ScopePolicy, parts.Host, parts.Port, timeout)
@@ -378,6 +401,81 @@ func dialDirectWithIPScopeGuard(ctx context.Context, policy platform.ScopePolicy
 	return nil, fmt.Errorf("scope IP guard blocked %s: %s", host, lastReason)
 }
 
+func validateLoopbackProxyURL(ctx context.Context, rawProxyURL string) (*url.URL, string, error) {
+	u, err := url.Parse(strings.TrimSpace(rawProxyURL))
+	if err != nil || u == nil || u.Host == "" {
+		return nil, "", fmt.Errorf("%w: invalid proxy_url", errSecOpsPolicyBlocked)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, "", fmt.Errorf("%w: unsupported proxy_url scheme %q", errSecOpsPolicyBlocked, u.Scheme)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return nil, "", fmt.Errorf("%w: proxy_url host is required", errSecOpsPolicyBlocked)
+	}
+	port := strings.TrimSpace(u.Port())
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		default:
+			port = "8080"
+		}
+	} else {
+		pNum, perr := strconv.Atoi(port)
+		if perr != nil || pNum < 1 || pNum > 65535 {
+			return nil, "", fmt.Errorf("%w: invalid proxy_url port %q", errSecOpsPolicyBlocked, port)
+		}
+	}
+
+	if ip := net.ParseIP(host); ip != nil {
+		if !ip.IsLoopback() {
+			return nil, "", fmt.Errorf("%w: proxy_url host %q is rejected; explicit proxy_url must be loopback (127.0.0.0/8, ::1, or localhost) — use operator-configured proxy_profile for remote proxies", errSecOpsPolicyBlocked, host)
+		}
+		return u, net.JoinHostPort(ip.String(), port), nil
+	}
+	if !strings.EqualFold(host, "localhost") {
+		return nil, "", fmt.Errorf("%w: proxy_url host %q is rejected; explicit proxy_url must be loopback (127.0.0.0/8, ::1, or localhost) — use operator-configured proxy_profile for remote proxies", errSecOpsPolicyBlocked, host)
+	}
+	addrs, lerr := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if lerr != nil || len(addrs) == 0 {
+		return nil, "", fmt.Errorf("%w: failed to resolve loopback proxy_url host %q", errSecOpsPolicyBlocked, host)
+	}
+	for _, cand := range addrs {
+		if cand.IP == nil || !cand.IP.IsLoopback() {
+			return nil, "", fmt.Errorf("%w: proxy_url host %q resolved to non-loopback address %v", errSecOpsPolicyBlocked, host, cand.IP)
+		}
+	}
+	return u, net.JoinHostPort(addrs[0].IP.String(), port), nil
+}
+
+func preValidateTargetHostIPs(ctx context.Context, policy platform.ScopePolicy, host string) error {
+	if ip := net.ParseIP(host); ip != nil {
+		if ok, reason := platform.ValidateDialIP(policy, host, ip); !ok {
+			return fmt.Errorf("%w: scope IP guard blocked %s: %s", errSecOpsPolicyBlocked, ip, reason)
+		}
+		return nil
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return fmt.Errorf("resolve target host %s for scope IP guard: %w", host, err)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("no IP addresses resolved for target host %s", host)
+	}
+	for _, cand := range addrs {
+		if ok, reason := platform.ValidateDialIP(policy, host, cand.IP); !ok {
+			return fmt.Errorf("%w: scope IP guard blocked resolved IP %s for %s: %s", errSecOpsPolicyBlocked, cand.IP, host, reason)
+		}
+	}
+	return nil
+}
+
 // dialThroughExplicitProxy tunnels a TCP connection through an HTTP CONNECT or
 // SOCKS5/SOCKS5h proxy URL.
 func dialThroughExplicitProxy(ctx context.Context, rawProxyURL, destAddr string, timeout time.Duration) (net.Conn, error) {
@@ -386,7 +484,6 @@ func dialThroughExplicitProxy(ctx context.Context, rawProxyURL, destAddr string,
 		return nil, fmt.Errorf("invalid proxy URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
-	dialer := &net.Dialer{Timeout: timeout}
 	proxyAddr := u.Host
 	if _, _, serr := net.SplitHostPort(proxyAddr); serr != nil {
 		switch scheme {
@@ -398,6 +495,12 @@ func dialThroughExplicitProxy(ctx context.Context, rawProxyURL, destAddr string,
 			proxyAddr = net.JoinHostPort(proxyAddr, "8080")
 		}
 	}
+	return dialThroughValidatedProxy(ctx, u, proxyAddr, destAddr, timeout)
+}
+
+func dialThroughValidatedProxy(ctx context.Context, u *url.URL, proxyAddr, destAddr string, timeout time.Duration) (net.Conn, error) {
+	scheme := strings.ToLower(u.Scheme)
+	dialer := &net.Dialer{Timeout: timeout}
 
 	conn, err := dialer.DialContext(ctx, "tcp", proxyAddr)
 	if err != nil {
@@ -1014,7 +1117,8 @@ func newRawHTTPRequestTool(set *platformToolset) *rawHTTPRequestTool {
 			"body":                  map[string]any{"type": "string", "description": "optional request body"},
 			"role":                  map[string]any{"type": "string", "description": "optional registered identity role name or 'unauth'"},
 			"mutator_id":            map[string]any{"type": "string", "description": "optional task request_mutator id or name to sign/transform the request before sending"},
-			"proxy_url":             map[string]any{"type": "string", "description": "optional SOCKS5 (socks5://) or HTTP CONNECT (http://) proxy URL for lab routing"},
+			"proxy_profile":         map[string]any{"type": "string", "description": "optional operator-configured egress proxy profile id"},
+			"proxy_url":             map[string]any{"type": "string", "description": "optional loopback-only SOCKS5 (socks5://127.0.0.1:port) or HTTP CONNECT (http://127.0.0.1:port) proxy URL for local lab routing"},
 			"timeout_seconds":       map[string]any{"type": "integer", "description": "socket timeout in seconds (default 20, max 60)"},
 			"insecure":              map[string]any{"type": "boolean", "description": "skip TLS certificate verification for lab targets (default true)"},
 			"update_content_length": map[string]any{"type": "boolean", "description": "auto-compute Content-Length when body is non-empty (default true)"},
@@ -1045,6 +1149,7 @@ func (t *rawHTTPRequestTool) Call(ctx context.Context, args json.RawMessage, too
 		Body                string            `json:"body"`
 		Role                string            `json:"role"`
 		MutatorID           string            `json:"mutator_id"`
+		ProxyProfile        string            `json:"proxy_profile"`
 		ProxyURL            string            `json:"proxy_url"`
 		TimeoutSeconds      int               `json:"timeout_seconds"`
 		Insecure            *bool             `json:"insecure"`
@@ -1105,6 +1210,9 @@ func (t *rawHTTPRequestTool) Call(ctx context.Context, args json.RawMessage, too
 		headers = mutated.Headers
 		body = mutated.Body
 		if strings.TrimSpace(mutated.Path) != "" && mutated.Path != reqTarget {
+			if strings.HasPrefix(mutated.Path, "//") || strings.Contains(mutated.Path, "#") || (mutated.Path == "*" && !strings.EqualFold(method, http.MethodOptions)) {
+				return nil, fmt.Errorf("mutator produced invalid request-target path %q", truncateForLog(mutated.Path, 80))
+			}
 			updatedParts, perr := extractRawHTTPURLParts(parts.Scheme+"://"+parts.Authority+parts.RequestTarget, mutated.Path)
 			if perr != nil {
 				return nil, fmt.Errorf("mutator produced invalid path: %w", perr)
@@ -1140,7 +1248,7 @@ func (t *rawHTTPRequestTool) Call(ctx context.Context, args json.RawMessage, too
 	}
 
 	start := time.Now()
-	conn, profileID, err := dialRawHTTP11Conn(ctx, toolRawHTTPRequest, task, parts, in.ProxyURL, timeout, insecure)
+	conn, profileID, err := dialRawHTTP11Conn(ctx, toolRawHTTPRequest, task, parts, in.ProxyProfile, in.ProxyURL, timeout, insecure)
 	if err != nil {
 		return nil, fmt.Errorf("dial target %s: %w", parts.Authority, err)
 	}

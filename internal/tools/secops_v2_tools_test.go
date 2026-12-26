@@ -11,15 +11,18 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/expiol/pwnterm/internal/browser"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/sandbox"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/verify"
 )
@@ -530,5 +533,499 @@ def export_all():
 	})
 	if err != nil || len(foundTraffic) != 1 {
 		t.Fatalf("expected browser CDP HTTPS exchange in FTS5 traffic search, got %d (err=%v)", len(foundTraffic), err)
+	}
+}
+
+func registerPathOverrideMutator(t *testing.T, mutTool *requestMutatorTool, name, forcedPath string) bool {
+	t.Helper()
+	if sandbox.Available() != nil {
+		return false
+	}
+	if _, _, err := resolveSandboxInterpreter(mutatorKindSandboxPython); err == nil {
+		script := fmt.Sprintf("def mutate(req):\n    req['path'] = %q\n    return req\n", forcedPath)
+		if _, uerr := mutTool.Call(context.Background(), mustJSON(t, map[string]any{
+			"action": "upsert",
+			"name":   name,
+			"kind":   "sandbox_python",
+			"script": script,
+		}), &types.ToolContext{ToolUseId: "mut_" + name}, nil, nil, nil); uerr != nil {
+			t.Fatalf("upsert sandbox_python mutator %s: %v", name, uerr)
+		}
+		return true
+	}
+	if _, _, err := resolveSandboxInterpreter(mutatorKindSandboxJS); err == nil {
+		script := fmt.Sprintf("function mutate(req) { req.path = %q; return req; }\n", forcedPath)
+		if _, uerr := mutTool.Call(context.Background(), mustJSON(t, map[string]any{
+			"action": "upsert",
+			"name":   name,
+			"kind":   "sandbox_js",
+			"script": script,
+		}), &types.ToolContext{ToolUseId: "mut_" + name}, nil, nil, nil); uerr != nil {
+			t.Fatalf("upsert sandbox_js mutator %s: %v", name, uerr)
+		}
+		return true
+	}
+	return false
+}
+
+func TestMutatorPathAuthoritySmugglingExcludedPathAndDialerTargetForScope(t *testing.T) {
+	var excludedHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "excluded") || strings.Contains(r.URL.Path, "pwn") {
+			excludedHits.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"path":%q,"query":%q,"owner":"owner_a","email":"alice@example.test"}`, r.URL.Path, r.URL.RawQuery)
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	store, err := platform.Open(filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	svc := platform.NewService(store)
+	task, err := store.CreateTask(context.Background(), platform.CreateTaskInput{
+		Name: "Mutator Scope Hardening",
+		Goal: "Block post-EvaluateScope mutator path smuggling",
+		ScopePolicy: &platform.ScopePolicy{
+			Include:         []string{host},
+			Exclude:         []string{srv.URL + "/excluded*"},
+			AllowPrivateIPs: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	sess := "sess_mutator_hardening"
+	_ = store.SetTaskSession(context.Background(), task.ID, sess)
+	set := &platformToolset{service: svc, sessionID: sess, boundTaskID: task.ID}
+
+	for _, role := range []string{"owner_a", "attacker_b"} {
+		if _, uerr := store.UpsertIdentity(context.Background(), platform.Identity{
+			TaskID:   task.ID,
+			RoleName: role,
+			Kind:     "bearer",
+			Headers:  map[string]string{"Authorization": "Bearer tok-" + role},
+			Valid:    true,
+		}); uerr != nil {
+			t.Fatalf("UpsertIdentity %s: %v", role, uerr)
+		}
+	}
+
+	var dialedTargetsMu sync.Mutex
+	var dialedTargets []string
+	SetScopedDialHook(func(ctx context.Context, targetURL, addr string) (net.Conn, error) {
+		dialedTargetsMu.Lock()
+		dialedTargets = append(dialedTargets, targetURL)
+		dialedTargetsMu.Unlock()
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", addr)
+	})
+	t.Cleanup(func() { SetScopedDialHook(nil) })
+
+	// 1. Direct unit validation of validateMutatedTargetURL on all smuggling vectors.
+	origParsed, _ := url.Parse(srv.URL + "/api/items/1")
+	for _, badPath := range []string{
+		"@evil.com/pwn",
+		"//evil.com/pwn",
+		":9999/pwn",
+		".evil.com/pwn",
+		"http://evil.com/pwn",
+		"/excluded/secret",
+		"/api/../excluded/secret",
+		"/api/%2e%2e/excluded/secret",
+		"/api/items/1\r\nX-Injected: 1",
+	} {
+		if _, _, _, verr := validateMutatedTargetURL(context.Background(), store, task, origParsed, "/api/items/1", badPath, false); verr == nil {
+			t.Fatalf("validateMutatedTargetURL accepted unsafe path %q", badPath)
+		}
+	}
+	// preserveEndpointPath=true allows query-only signing but rejects any path change.
+	if _, _, _, verr := validateMutatedTargetURL(context.Background(), store, task, origParsed, "/api/items/1", "/api/items/1?sig=ok", true); verr != nil {
+		t.Fatalf("validateMutatedTargetURL preserveEndpointPath=true rejected query-only addition: %v", verr)
+	}
+	if _, _, _, verr := validateMutatedTargetURL(context.Background(), store, task, origParsed, "/api/items/1", "/api/items/2", true); verr == nil {
+		t.Fatalf("validateMutatedTargetURL preserveEndpointPath=true must reject endpoint path rewrite")
+	}
+
+	// 2. End-to-end tool enforcement across http_request, traffic_replay_matrix, ws_probe, and run_oracle.
+	mutTool := newRequestMutatorTool(set)
+	if !registerPathOverrideMutator(t, mutTool, "mut_at_evil", "@evil.com/pwn") {
+		t.Skip("OS sandbox or python3/node interpreter unavailable for live sandboxed mutator subtest")
+	}
+	registerPathOverrideMutator(t, mutTool, "mut_double_slash", "//evil.com/pwn")
+	registerPathOverrideMutator(t, mutTool, "mut_excluded", "/excluded/secret")
+	registerPathOverrideMutator(t, mutTool, "mut_dotdot_excluded", "/api/../excluded/secret")
+	registerPathOverrideMutator(t, mutTool, "mut_other_allowed_path", "/api/other")
+	registerPathOverrideMutator(t, mutTool, "mut_query_sign", "/api/items/1?sig=abc")
+
+	httpTool := newHTTPRequestTool(set)
+	wbTools := NewWorkbenchTools(set, nil)
+	var replayTool types.Tool
+	for _, tl := range wbTools {
+		if tl.Name() == toolTrafficReplayMatrix {
+			replayTool = tl
+			break
+		}
+	}
+	wsTool := newWSProbeTool(set)
+	oracleTool := newRunOracleTool(set)
+
+	reportTool := &reportFindingTool{BaseTool: newPlatformBase(toolReportFinding, "report", reportFindingSchema()), set: set}
+	if _, err := reportTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"title":    "Candidate exposure on /api/items/1",
+		"severity": "high",
+		"target":   host,
+		"url":      srv.URL + "/api/items/1",
+	}), &types.ToolContext{ToolUseId: "rf_mut"}, nil, nil, nil); err != nil {
+		t.Fatalf("report_finding: %v", err)
+	}
+	findings, _ := store.ListFindings(context.Background(), platform.FindingFilter{TaskID: task.ID})
+	findingID := findings[0].ID
+
+	for _, mutName := range []string{"mut_at_evil", "mut_double_slash", "mut_excluded", "mut_dotdot_excluded"} {
+		if _, err := httpTool.Call(context.Background(), mustJSON(t, map[string]any{
+			"url":        srv.URL + "/api/items/1",
+			"mutator_id": mutName,
+		}), &types.ToolContext{ToolUseId: "h_" + mutName}, nil, nil, nil); err == nil {
+			t.Fatalf("http_request must reject %s", mutName)
+		}
+
+		if _, err := replayTool.Call(context.Background(), mustJSON(t, map[string]any{
+			"url":        srv.URL + "/api/items/1",
+			"roles":      []string{"owner_a"},
+			"mutator_id": mutName,
+		}), &types.ToolContext{ToolUseId: "rm_" + mutName}, nil, nil, nil); err == nil {
+			t.Fatalf("traffic_replay_matrix must reject %s", mutName)
+		}
+
+		for _, wsMode := range []string{"ws_exchange", "ws_auth_matrix", "sse_listen"} {
+			target := "ws://" + host + "/api/items/1"
+			if wsMode == "sse_listen" {
+				target = srv.URL + "/api/items/1"
+			}
+			if _, err := wsTool.Call(context.Background(), mustJSON(t, map[string]any{
+				"mode":       wsMode,
+				"url":        target,
+				"roles":      []string{"owner_a"},
+				"mutator_id": mutName,
+			}), &types.ToolContext{ToolUseId: "ws_" + wsMode + "_" + mutName}, nil, nil, nil); err == nil {
+				t.Fatalf("ws_probe (%s) must reject %s", wsMode, mutName)
+			}
+		}
+
+		if _, err := oracleTool.Call(context.Background(), mustJSON(t, map[string]any{
+			"oracle":            verify.OracleUnauthExposure,
+			"finding_id":        findingID,
+			"url":               srv.URL + "/api/items/1",
+			"sensitive_markers": []string{"email"},
+			"mutator_id":        mutName,
+		}), &types.ToolContext{ToolUseId: "or_" + mutName}, nil, nil, nil); err == nil {
+			t.Fatalf("run_oracle must reject %s", mutName)
+		}
+	}
+
+	// run_oracle and ApplyTaskRequestMutatorForReplay must ALSO reject an in-scope endpoint path change (/api/items/1 -> /api/other)!
+	if _, err := oracleTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"oracle":            verify.OracleUnauthExposure,
+		"finding_id":        findingID,
+		"url":               srv.URL + "/api/items/1",
+		"sensitive_markers": []string{"email"},
+		"mutator_id":        "mut_other_allowed_path",
+	}), &types.ToolContext{ToolUseId: "or_path_change"}, nil, nil, nil); err == nil {
+		t.Fatalf("run_oracle must reject mutator altering endpoint path")
+	}
+	if _, _, _, err := ApplyTaskRequestMutatorForReplay(context.Background(), store, task, "mut_other_allowed_path", "GET", srv.URL+"/api/items/1", nil, ""); err == nil {
+		t.Fatalf("ApplyTaskRequestMutatorForReplay must reject mutator altering endpoint path")
+	}
+	replayedURL, _, _, err := ApplyTaskRequestMutatorForReplay(context.Background(), store, task, "mut_query_sign", "GET", srv.URL+"/api/items/1", nil, "")
+	if err != nil || !strings.HasSuffix(replayedURL, "/api/items/1?sig=abc") {
+		t.Fatalf("ApplyTaskRequestMutatorForReplay query signing = (%q, %v), want ?sig=abc", replayedURL, err)
+	}
+
+	if excludedHits.Load() != 0 {
+		t.Fatalf("target server received %d requests to excluded/smuggled paths, want 0", excludedHits.Load())
+	}
+
+	// Verify DialContext receives the actual mutated roleURL / probeURL (not stale pre-mutator URL).
+	dialedTargetsMu.Lock()
+	dialedTargets = nil
+	dialedTargetsMu.Unlock()
+
+	if _, err := replayTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"url":        srv.URL + "/api/items/1",
+		"roles":      []string{"owner_a"},
+		"mutator_id": "mut_other_allowed_path",
+	}), &types.ToolContext{ToolUseId: "rm_allowed_path"}, nil, nil, nil); err != nil {
+		t.Fatalf("traffic_replay_matrix valid in-scope path mutation failed: %v", err)
+	}
+	dialedTargetsMu.Lock()
+	gotDialed := append([]string(nil), dialedTargets...)
+	dialedTargetsMu.Unlock()
+	if len(gotDialed) == 0 || !strings.HasSuffix(gotDialed[len(gotDialed)-1], "/api/other") {
+		t.Fatalf("traffic_replay_matrix DialContext passed stale targetForScope %v, want suffix /api/other", gotDialed)
+	}
+}
+
+func TestProxyURLNonLoopbackSSRFAndPinnedEgressRejection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	_, _, _, set := openSecOpsV2TestWorkspace(t, []string{host})
+	rawTool := newRawHTTPRequestTool(set)
+	raceTool := newHTTPRaceProbeTool(set)
+	wsTool := newWSProbeTool(set)
+
+	for _, badProxy := range []string{
+		"http://169.254.169.254:80",
+		"http://evil.attacker.test:8080",
+		"socks5://10.0.0.1:1080",
+		"http://192.168.1.1:3128",
+	} {
+		if _, err := rawTool.Call(context.Background(), mustJSON(t, map[string]any{
+			"url":       srv.URL + "/probe",
+			"proxy_url": badProxy,
+		}), &types.ToolContext{ToolUseId: "raw_p"}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Fatalf("raw_http_request must reject non-loopback proxy_url %q before dialing, got err=%v", badProxy, err)
+		}
+
+		if _, err := raceTool.Call(context.Background(), mustJSON(t, map[string]any{
+			"url":             srv.URL + "/probe",
+			"idempotency_key": "proxy-check-" + badProxy,
+			"concurrency":     2,
+			"proxy_url":       badProxy,
+		}), &types.ToolContext{ToolUseId: "race_p"}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Fatalf("http_race_probe must reject non-loopback proxy_url %q before dialing, got err=%v", badProxy, err)
+		}
+
+		if _, err := wsTool.Call(context.Background(), mustJSON(t, map[string]any{
+			"mode":      "ws_exchange",
+			"url":       "ws://" + host + "/ws",
+			"proxy_url": badProxy,
+		}), &types.ToolContext{ToolUseId: "ws_p"}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Fatalf("ws_probe must reject non-loopback proxy_url %q before dialing, got err=%v", badProxy, err)
+		}
+	}
+
+	// Pinned operator egress kill-switch must block even a loopback proxy_url override.
+	SetEgressTransportHook(
+		func() bool { return true },
+		func(ctx context.Context, targetForScope, addr string) (net.Conn, error) {
+			return nil, fmt.Errorf("pinned egress active")
+		},
+	)
+	t.Cleanup(func() { SetEgressTransportHook(nil, nil) })
+
+	if _, err := rawTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"url":       srv.URL + "/probe",
+		"proxy_url": "http://127.0.0.1:18080",
+	}), &types.ToolContext{ToolUseId: "raw_pinned"}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "kill-switch") {
+		t.Fatalf("expected pinned egress hook to block loopback proxy_url override, got err=%v", err)
+	}
+	SetEgressTransportHook(nil, nil)
+
+	// Loopback proxy_url must ALSO pre-validate destination IP against ScopePolicy (AllowPrivateIPs=false blocks private IP pivot!).
+	store2, err := platform.Open(filepath.Join(t.TempDir(), "platform2.db"))
+	if err != nil {
+		t.Fatalf("open store2: %v", err)
+	}
+	t.Cleanup(func() { _ = store2.Close() })
+	svc2 := platform.NewService(store2)
+	taskNoPriv, err := store2.CreateTask(context.Background(), platform.CreateTaskInput{
+		Name: "No Private IP Pivot",
+		Goal: "Block local proxy private IP pivot",
+		ScopePolicy: &platform.ScopePolicy{
+			Include:         []string{"*"},
+			AllowPrivateIPs: false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create taskNoPriv: %v", err)
+	}
+	set2 := &platformToolset{service: svc2, sessionID: "s_nopriv", boundTaskID: taskNoPriv.ID}
+	rawToolNoPriv := newRawHTTPRequestTool(set2)
+	if _, err := rawToolNoPriv.Call(context.Background(), mustJSON(t, map[string]any{
+		"url":       "http://10.255.255.1/secret",
+		"proxy_url": "http://127.0.0.1:18080",
+	}), &types.ToolContext{ToolUseId: "raw_nopriv"}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "scope IP guard") {
+		t.Fatalf("expected pre-tunnel scope IP guard to block private IP target through loopback proxy, got err=%v", err)
+	}
+}
+
+func TestBrowserTrafficBridgeFailClosedAndSyncFromBrowserCookieIsolation(t *testing.T) {
+	// 1. Empty-scope task MUST drop browser_traffic_bridge exchanges (fail closed).
+	_, emptyStore, emptyTask, emptySet := openSecOpsV2TestWorkspace(t, nil)
+	mgr := browser.NewManager(browser.Config{Headless: true})
+	_ = NewBrowserTool(mgr, platform.NewService(emptyStore), func() string { return emptyTask.ID }, "s_empty")
+	if sink := mgr.Config().ExchangeSink; sink != nil {
+		sink(browser.CapturedExchange{
+			SessionID:    "bs_empty",
+			Method:       "GET",
+			URL:          "https://leak.unrelated.test/api/secrets",
+			StatusCode:   200,
+			ResponseBody: `{"secret_id":"sec_must_not_persist"}`,
+			StartedAt:    time.Now(),
+		})
+	}
+	leakedRows, err := emptyStore.ListTrafficAll(context.Background(), emptyTask.ID, 50)
+	if err != nil || len(leakedRows) != 0 {
+		t.Fatalf("empty-scope browser_traffic_bridge persisted %d rows (err=%v), want 0 (fail-closed)", len(leakedRows), err)
+	}
+
+	// Empty-scope configure_lifecycle MUST fail closed on canary_url and renewal_recipe.url.
+	emptyIDTool := newIdentitySessionTool(emptySet, nil)
+	if _, err := emptyIDTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"action":     "configure_lifecycle",
+		"role_name":  "alice",
+		"canary_url": "https://app.target.test/api/me",
+	}), &types.ToolContext{ToolUseId: "cfg_empty_canary"}, nil, nil, nil); err == nil {
+		t.Fatalf("empty-scope configure_lifecycle must reject canary_url")
+	}
+	if _, err := emptyIDTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"action":    "configure_lifecycle",
+		"role_name": "alice",
+		"renewal_recipe": map[string]any{
+			"url": "https://app.target.test/api/refresh",
+		},
+	}), &types.ToolContext{ToolUseId: "cfg_empty_renew"}, nil, nil, nil); err == nil {
+		t.Fatalf("empty-scope configure_lifecycle must reject renewal_recipe.url")
+	}
+
+	// Empty-scope sync_from_browser MUST fail closed before extracting credentials.
+	emptyIDTool.extractBrowserAuth = func(ctx context.Context, sessionID string) (string, browser.AuthMaterial, error) {
+		return "br_1", browser.AuthMaterial{
+			PageURL: "https://app.target.test/dashboard",
+			Cookies: []browser.CookieSnapshot{{Name: "sid", Value: "val", Domain: "app.target.test"}},
+		}, nil
+	}
+	if _, err := emptyIDTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"action":    "sync_from_browser",
+		"role_name": "alice",
+	}), &types.ToolContext{ToolUseId: "sync_empty"}, nil, nil, nil); err == nil {
+		t.Fatalf("empty-scope sync_from_browser must fail closed")
+	}
+
+	// 2. Scoped task: sync_from_browser drops third-party / out-of-scope / empty-domain cookies
+	// and enforces page_url scope + target gate.
+	_, scopedStore, scopedTask, scopedSet := openSecOpsV2TestWorkspace(t, []string{"app.target.test"})
+	scopedIDTool := newIdentitySessionTool(scopedSet, nil)
+
+	// Out-of-scope PageURL must fail closed without storing identity.
+	scopedIDTool.extractBrowserAuth = func(ctx context.Context, sessionID string) (string, browser.AuthMaterial, error) {
+		return "br_oos", browser.AuthMaterial{
+			PageURL:       "https://mail.personal.test/inbox",
+			Cookies:       []browser.CookieSnapshot{{Name: "personal_sid", Value: "secret", Domain: "mail.personal.test"}},
+			StorageTokens: map[string]string{"access_token": "eyJhbGciOiJIUzI1NiJ9.a.b"},
+		}, nil
+	}
+	if _, err := scopedIDTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"action":    "sync_from_browser",
+		"role_name": "alice",
+	}), &types.ToolContext{ToolUseId: "sync_oos"}, nil, nil, nil); err == nil {
+		t.Fatalf("out-of-scope PageURL must be rejected by sync_from_browser")
+	}
+
+	// In-scope PageURL with mixed cookies from a persistent profile: ONLY app.target.test cookies may be kept!
+	// Note: scope is strictly ["app.target.test"], so even parent ".target.test" is outside ScopePolicy and must be dropped!
+	scopedIDTool.extractBrowserAuth = func(ctx context.Context, sessionID string) (string, browser.AuthMaterial, error) {
+		return "br_mixed", browser.AuthMaterial{
+			PageURL: "https://app.target.test/settings",
+			Cookies: []browser.CookieSnapshot{
+				{Name: "app_session", Value: "good_first_party", Domain: "app.target.test"},
+				{Name: "app_sub_cookie", Value: "good_dot_exact", Domain: ".app.target.test"},
+				{Name: "parent_sso", Value: "out_of_scope_parent", Domain: ".target.test"},
+				{Name: "sibling_sid", Value: "other_sub", Domain: "other.target.test"},
+				{Name: "lookalike_sid", Value: "evil_suffix", Domain: "evil-target.test"},
+				{Name: "tracker_ga", Value: "third_party", Domain: ".analytics.evil.com"},
+				{Name: "nodomain", Value: "missing_domain", Domain: ""},
+			},
+		}, nil
+	}
+	syncRes, err := scopedIDTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"action":    "sync_from_browser",
+		"role_name": "alice",
+	}), &types.ToolContext{ToolUseId: "sync_mixed"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("sync_from_browser failed: %v", err)
+	}
+	ident, err := scopedStore.GetIdentityByRole(context.Background(), scopedTask.ID, "alice")
+	if err != nil {
+		t.Fatalf("GetIdentityByRole alice: %v", err)
+	}
+	if !strings.Contains(ident.CookiesRaw, "app_session=good_first_party") || !strings.Contains(ident.CookiesRaw, "app_sub_cookie=good_dot_exact") {
+		t.Fatalf("expected valid first-party cookies in CookiesRaw, got %q (tool out=%s)", ident.CookiesRaw, syncRes.Output)
+	}
+	for _, forbidden := range []string{"parent_sso", "sibling_sid", "lookalike_sid", "tracker_ga", "nodomain"} {
+		if strings.Contains(ident.CookiesRaw, forbidden) {
+			t.Fatalf("out-of-scope/third-party cookie %q leaked into CookiesRaw: %q", forbidden, ident.CookiesRaw)
+		}
+	}
+
+	// Wildcard scope "*.target.test" permits RFC-6265 parent ".target.test" cookie while still blocking sibling & third-party cookies.
+	_, wildStore, wildTask, wildSet := openSecOpsV2TestWorkspace(t, []string{"*.target.test"})
+	wildIDTool := newIdentitySessionTool(wildSet, nil)
+	wildIDTool.extractBrowserAuth = scopedIDTool.extractBrowserAuth
+	if _, err := wildIDTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"action":    "sync_from_browser",
+		"role_name": "bob",
+	}), &types.ToolContext{ToolUseId: "sync_wild"}, nil, nil, nil); err != nil {
+		t.Fatalf("wildcard sync_from_browser failed: %v", err)
+	}
+	bobIdent, err := wildStore.GetIdentityByRole(context.Background(), wildTask.ID, "bob")
+	if err != nil {
+		t.Fatalf("GetIdentityByRole bob: %v", err)
+	}
+	if !strings.Contains(bobIdent.CookiesRaw, "parent_sso=out_of_scope_parent") {
+		t.Fatalf("expected in-scope parent .target.test cookie under *.target.test scope, got %q", bobIdent.CookiesRaw)
+	}
+	for _, forbidden := range []string{"sibling_sid", "lookalike_sid", "tracker_ga", "nodomain"} {
+		if strings.Contains(bobIdent.CookiesRaw, forbidden) {
+			t.Fatalf("cross-domain cookie %q leaked under wildcard scope: %q", forbidden, bobIdent.CookiesRaw)
+		}
+	}
+}
+
+func TestBoundedReconFileReadAndRunOracleToolSearchAliases(t *testing.T) {
+	_, _, _, set := openSecOpsV2TestWorkspace(t, []string{"api.example.test"})
+	oversizePath := filepath.Join(t.TempDir(), "oversize.json")
+	f, err := os.Create(oversizePath)
+	if err != nil {
+		t.Fatalf("create oversize file: %v", err)
+	}
+	if err := f.Truncate(maxJSReconBytes + 4096); err != nil {
+		_ = f.Close()
+		t.Fatalf("truncate oversize file: %v", err)
+	}
+	_ = f.Close()
+
+	jsTool := newJSReconTool(set)
+	if _, err := jsTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"code":       "fetch('/api/v1/ping')",
+		"source_map": oversizePath,
+	}), &types.ToolContext{ToolUseId: "js_oversize_sm"}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected >8MiB source_map file to be rejected, got err=%v", err)
+	}
+
+	oaTool := newOpenAPIDiffTool(set)
+	if _, err := oaTool.Call(context.Background(), mustJSON(t, map[string]any{
+		"spec_path": oversizePath,
+	}), &types.ToolContext{ToolUseId: "oa_oversize"}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected >8MiB spec_path file to be rejected, got err=%v", err)
+	}
+
+	// Verify ToolSearch aliases discover run_oracle.
+	all := []types.Tool{
+		stubLoaderTool("Bash", "run commands"),
+		newRunOracleTool(set),
+	}
+	loader := NewToolLoader(nil, func() []types.Tool { return all })
+	results, _ := loader.SearchAndLoad("bfla boolean-diff oracle", 5)
+	if len(results) == 0 || results[0].Name != toolRunOracle {
+		t.Fatalf("ToolSearch did not rank run_oracle first for oracle alias query: %+v", results)
 	}
 }

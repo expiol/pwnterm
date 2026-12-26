@@ -28,6 +28,22 @@ const (
 	maxOpenAPISpecBytes = 8 * 1024 * 1024
 )
 
+func readBoundedLocalFile(filePath string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file %q exceeds %d bytes limit", filePath, maxBytes)
+	}
+	return data, nil
+}
+
 // =============================================================================
 // Tool 4: js_recon (Zero-dependency Lexical State-Machine Tokenizer + SourceMap v3 VLQ)
 // =============================================================================
@@ -1187,12 +1203,9 @@ func (t *jsReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 	case strings.TrimSpace(in.Code) != "":
 		jsSource = in.Code
 	case strings.TrimSpace(in.FilePath) != "":
-		raw, rerr := os.ReadFile(strings.TrimSpace(in.FilePath))
+		raw, rerr := readBoundedLocalFile(strings.TrimSpace(in.FilePath), maxJSReconBytes)
 		if rerr != nil {
 			return nil, fmt.Errorf("read JS file: %w", rerr)
-		}
-		if len(raw) > maxJSReconBytes {
-			return nil, fmt.Errorf("JS file exceeds %d bytes limit", maxJSReconBytes)
 		}
 		jsSource = string(raw)
 	case strings.TrimSpace(in.URL) != "":
@@ -1226,9 +1239,12 @@ func (t *jsReconTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 	if rawMapInput != "" {
 		var rawMapBytes []byte
 		if strings.HasPrefix(rawMapInput, "{") {
+			if len(rawMapInput) > maxJSReconBytes {
+				return nil, fmt.Errorf("inline source_map exceeds %d bytes limit", maxJSReconBytes)
+			}
 			rawMapBytes = []byte(rawMapInput)
 		} else {
-			data, rerr := os.ReadFile(rawMapInput)
+			data, rerr := readBoundedLocalFile(rawMapInput, maxJSReconBytes)
 			if rerr != nil {
 				return nil, fmt.Errorf("read source_map %q: %w", rawMapInput, rerr)
 			}
@@ -1501,9 +1517,12 @@ func (t *openAPIDiffTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	var specBytes []byte
 	switch {
 	case strings.TrimSpace(in.Spec) != "":
+		if len(in.Spec) > maxOpenAPISpecBytes {
+			return nil, fmt.Errorf("inline spec exceeds %d bytes limit", maxOpenAPISpecBytes)
+		}
 		specBytes = []byte(in.Spec)
 	case strings.TrimSpace(in.SpecPath) != "":
-		data, rerr := os.ReadFile(strings.TrimSpace(in.SpecPath))
+		data, rerr := readBoundedLocalFile(strings.TrimSpace(in.SpecPath), maxOpenAPISpecBytes)
 		if rerr != nil {
 			return nil, fmt.Errorf("read spec_path: %w", rerr)
 		}

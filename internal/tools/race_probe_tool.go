@@ -46,7 +46,8 @@ func newHTTPRaceProbeTool(set *platformToolset) *httpRaceProbeTool {
 			"concurrency":     map[string]any{"type": "integer", "description": "number of barrier-synchronized concurrent connections (2..20, default 5)"},
 			"role":            map[string]any{"type": "string", "description": "optional registered identity role or 'unauth'"},
 			"mutator_id":      map[string]any{"type": "string", "description": "optional task request_mutator id or name applied per connection prior to barrier release"},
-			"proxy_url":       map[string]any{"type": "string", "description": "optional SOCKS5 or HTTP CONNECT proxy URL"},
+			"proxy_profile":   map[string]any{"type": "string", "description": "optional operator-configured egress proxy profile id"},
+			"proxy_url":       map[string]any{"type": "string", "description": "optional loopback-only SOCKS5 or HTTP CONNECT proxy URL"},
 			"timeout_seconds": map[string]any{"type": "integer", "description": "per-connection timeout in seconds (default 20, max 60)"},
 			"insecure":        map[string]any{"type": "boolean", "description": "skip TLS certificate verification for lab targets (default true)"},
 		},
@@ -89,6 +90,7 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 		Concurrency    int               `json:"concurrency"`
 		Role           string            `json:"role"`
 		MutatorID      string            `json:"mutator_id"`
+		ProxyProfile   string            `json:"proxy_profile"`
 		ProxyURL       string            `json:"proxy_url"`
 		TimeoutSeconds int               `json:"timeout_seconds"`
 		Insecure       *bool             `json:"insecure"`
@@ -212,6 +214,9 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 			hdrCopy = mutated.Headers
 			body = mutated.Body
 			if strings.TrimSpace(mutated.Path) != "" && mutated.Path != reqTarget {
+				if strings.HasPrefix(mutated.Path, "//") || strings.Contains(mutated.Path, "#") || (mutated.Path == "*" && !strings.EqualFold(method, http.MethodOptions)) {
+					return nil, fmt.Errorf("mutator produced invalid request-target path %q", truncateForLog(mutated.Path, 80))
+				}
 				up, perr := extractRawHTTPURLParts(parts.Scheme+"://"+parts.Authority+parts.RequestTarget, mutated.Path)
 				if perr != nil {
 					return nil, fmt.Errorf("mutator produced invalid path: %w", perr)
@@ -249,7 +254,7 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 		go func(idx int) {
 			defer execWG.Done()
 			slot := &slots[idx]
-			conn, profileID, derr := dialRawHTTP11Conn(ctx, toolHTTPRaceProbe, task, slot.slotParts, in.ProxyURL, timeout, insecure)
+			conn, profileID, derr := dialRawHTTP11Conn(ctx, toolHTTPRaceProbe, task, slot.slotParts, in.ProxyProfile, in.ProxyURL, timeout, insecure)
 			if derr != nil {
 				slot.prepErr = derr
 				readyWG.Done()
@@ -331,6 +336,12 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 	readyWG.Wait()
 	close(releaseCh)
 	execWG.Wait()
+
+	for i := range slots {
+		if slots[i].prepErr != nil && errors.Is(slots[i].prepErr, errSecOpsPolicyBlocked) {
+			return nil, slots[i].prepErr
+		}
+	}
 
 	statusHist := map[string]int{}
 	bodyHist := map[string]int{}

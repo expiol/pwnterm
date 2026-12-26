@@ -196,18 +196,47 @@ func assertionByID(as []Assertion, id string) (Assertion, bool) {
 	return Assertion{}, false
 }
 
-func negativeControlAssertion(oracleID string, as []Assertion) (Assertion, bool) {
-	switch oracleID {
+func negativeControlAssertion(r Receipt) (Assertion, bool) {
+	switch r.OracleID {
 	case OracleBflaWrite:
-		if a, ok := assertionByID(as, "negative_control_rejected"); ok {
+		if a, ok := assertionByID(r.Assertions, "negative_control_rejected"); ok {
 			return a, true
 		}
 	case OracleBooleanDiff:
-		if a, ok := assertionByID(as, "negative_control_disjoint"); ok {
+		if a, ok := assertionByID(r.Assertions, "negative_control_disjoint"); ok {
 			return a, true
 		}
+	case OracleTimingDiff:
+		noErr, okNoErr := assertionByID(r.Assertions, "no_transport_errors")
+		baseFast, okBaseFast := assertionByID(r.Assertions, "baseline_fast")
+		if !okNoErr || !okBaseFast {
+			return Assertion{}, false
+		}
+		ncReq, hasNCReq := requestByID(r.Requests, "timing_nc")
+		ncFast := true
+		if hasNCReq && r.Params.ExpectedDelayMS > 0 && ncReq.DurationMS >= int64(r.Params.ExpectedDelayMS) {
+			ncFast = false
+		}
+		ncOK := hasNCReq && ncReq.Error == "" && ncFast
+		pass := noErr.Pass && baseFast.Pass && ncOK
+		var detail string
+		switch {
+		case !noErr.Pass:
+			detail = noErr.Detail
+		case !baseFast.Pass:
+			detail = baseFast.Detail
+		case !hasNCReq:
+			detail = "timing_nc request missing from receipt"
+		case ncReq.Error != "":
+			detail = "timing_nc error: " + ncReq.Error
+		case !ncFast:
+			detail = fmt.Sprintf("timing_nc duration=%dms >= expected_delay_ms=%dms", ncReq.DurationMS, r.Params.ExpectedDelayMS)
+		default:
+			detail = fmt.Sprintf("no_transport_errors and baseline_fast passed (%s; timing_nc=%dms)", baseFast.Detail, ncReq.DurationMS)
+		}
+		return Assertion{ID: "timing_negative_control", Pass: pass, Detail: detail}, true
 	}
-	return assertionByID(as, "negative_control")
+	return assertionByID(r.Assertions, "negative_control")
 }
 
 func requestByID(rs []RequestRecord, id string) (RequestRecord, bool) {
@@ -269,7 +298,7 @@ func classifyReplayRuns(receipts []Receipt) (outcome, reason string, determinist
 		}
 	}
 	for _, r := range receipts {
-		nc, ok := negativeControlAssertion(r.OracleID, r.Assertions)
+		nc, ok := negativeControlAssertion(r)
 		if !ok {
 			return OutcomeInconclusive, "negative-control assertion is missing from the replay receipt", true
 		}
@@ -320,6 +349,16 @@ func Replay(ctx context.Context, c *Capsule, opts ReplayOptions) (*ReplayReport,
 		}
 	}
 	report.Runs = runs
+
+	if mutID := strings.TrimSpace(c.Oracle.Params.MutatorID); mutID != "" {
+		if hp, ok := opts.Prober.(*HTTPProber); ok && hp.mutator() == nil {
+			reason := fmt.Sprintf("capsule requires request_mutator %q which is not configured for replay", mutID)
+			report.Outcome = OutcomeInvalid
+			report.ExitCode = OutcomeExitCode(OutcomeInvalid)
+			report.Reason = reason
+			return report, fmt.Errorf("%w: %s", ErrReplayInvalid, reason)
+		}
+	}
 
 	plan, err := capsuleProbePlan(c)
 	if err != nil {
@@ -428,7 +467,7 @@ func Replay(ctx context.Context, c *Capsule, opts ReplayOptions) (*ReplayReport,
 	nc := c.Oracle.NegativeControl
 	if nc != nil {
 		if req, ok := requestByID(first.Requests, nc.RequestID); ok {
-			a, hasA := negativeControlAssertion(first.OracleID, first.Assertions)
+			a, hasA := negativeControlAssertion(first)
 			report.NegativeControl = &ReplayNegativeControl{
 				RequestID: nc.RequestID, Nonce: nc.Nonce, URL: nc.URL, Role: nc.Role,
 				Status: req.StatusCode, BodySHA256: req.BodySHA256, Pass: hasA && a.Pass,

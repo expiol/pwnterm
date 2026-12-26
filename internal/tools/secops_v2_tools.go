@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -46,8 +47,9 @@ type identityRenewalRecipe struct {
 
 type identitySessionTool struct {
 	*BaseTool
-	set     *platformToolset
-	browser *browser.Manager
+	set                *platformToolset
+	browser            *browser.Manager
+	extractBrowserAuth func(ctx context.Context, sessionID string) (string, browser.AuthMaterial, error)
 }
 
 func newIdentitySessionTool(set *platformToolset, browserMgr *browser.Manager) *identitySessionTool {
@@ -167,16 +169,51 @@ func (t *identitySessionTool) Call(ctx context.Context, args json.RawMessage, to
 
 	switch strings.ToLower(strings.TrimSpace(in.Action)) {
 	case "sync_from_browser":
-		if t.browser == nil {
-			return nil, fmt.Errorf("browser manager is unavailable in this session")
+		if len(task.ScopePolicy.Include) == 0 {
+			return nil, fmt.Errorf("task %s has no authorized scope; add scope before syncing browser credentials", task.ID)
 		}
-		sess, serr := resolveLocalBrowserSession(t.browser, in.BrowserSessionID)
-		if serr != nil {
-			return nil, serr
+		var sessID string
+		var mat browser.AuthMaterial
+		if t.extractBrowserAuth != nil {
+			var merr error
+			sessID, mat, merr = t.extractBrowserAuth(ctx, in.BrowserSessionID)
+			if merr != nil {
+				return nil, fmt.Errorf("extract browser auth material: %w", merr)
+			}
+		} else {
+			if t.browser == nil {
+				return nil, fmt.Errorf("browser manager is unavailable in this session")
+			}
+			sess, serr := resolveLocalBrowserSession(t.browser, in.BrowserSessionID)
+			if serr != nil {
+				return nil, serr
+			}
+			var merr error
+			mat, merr = sess.ExtractAuthMaterial(ctx)
+			if merr != nil {
+				return nil, fmt.Errorf("extract browser auth material: %w", merr)
+			}
+			sessID = sess.ID
 		}
-		mat, merr := sess.ExtractAuthMaterial(ctx)
-		if merr != nil {
-			return nil, fmt.Errorf("extract browser auth material: %w", merr)
+
+		pageURL := strings.TrimSpace(mat.PageURL)
+		if pageURL == "" {
+			return nil, fmt.Errorf("browser session %s has empty page_url; navigate to an in-scope target before syncing credentials", sessID)
+		}
+		pageParsed, perr := url.Parse(pageURL)
+		if perr != nil || pageParsed.Host == "" || (pageParsed.Scheme != "http" && pageParsed.Scheme != "https") {
+			return nil, fmt.Errorf("browser session %s page_url %q is not an http(s) URL", sessID, platform.RedactURL(pageURL))
+		}
+		if ok, reason := platform.EvaluateScope(task.ScopePolicy, pageURL); !ok {
+			return nil, fmt.Errorf("browser session %s page_url %q is outside authorized scope (%s)", sessID, platform.RedactURL(pageURL), reason)
+		}
+		if gerr := enforceTargetGate(ctx, store, taskID, pageURL); gerr != nil {
+			return nil, gerr
+		}
+		if strings.TrimSpace(in.CanaryURL) != "" {
+			if ok, reason := platform.EvaluateScope(task.ScopePolicy, in.CanaryURL); !ok {
+				return nil, fmt.Errorf("canary_url is outside authorized scope (%s)", reason)
+			}
 		}
 
 		// Preserve existing headers/lifecycle metadata if identity already exists.
@@ -189,11 +226,16 @@ func (t *identitySessionTool) Call(ctx context.Context, args json.RawMessage, to
 		var cookiePairs []string
 		var cookieNames []string
 		for _, c := range mat.Cookies {
-			if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Value) == "" {
+			name := strings.TrimSpace(c.Name)
+			val := strings.TrimSpace(c.Value)
+			if name == "" || val == "" || strings.ContainsAny(name, ";\r\n\x00=") || strings.ContainsAny(val, ";\r\n\x00") {
 				continue
 			}
-			cookiePairs = append(cookiePairs, c.Name+"="+c.Value)
-			cookieNames = append(cookieNames, c.Name)
+			if !cookieAllowedForPageAndScope(task.ScopePolicy, pageParsed, c.Domain) {
+				continue
+			}
+			cookiePairs = append(cookiePairs, name+"="+val)
+			cookieNames = append(cookieNames, name)
 		}
 		sort.Strings(cookieNames)
 		cookiesRaw := existing.CookiesRaw
@@ -235,7 +277,7 @@ func (t *identitySessionTool) Call(ctx context.Context, args json.RawMessage, to
 			ExpectedMarker: firstNonEmptyString(in.ExpectedMarker, existing.ExpectedMarker),
 			Valid:          len(cookiePairs) > 0 || promotedVal != "",
 			Source:         "browser:sync",
-			Note:           fmt.Sprintf("synced from browser session %s (%s)", sess.ID, platform.RedactURL(mat.PageURL)),
+			Note:           fmt.Sprintf("synced from browser session %s (%s)", sessID, platform.RedactURL(pageURL)),
 		})
 		if uerr != nil {
 			return nil, uerr
@@ -265,10 +307,11 @@ func (t *identitySessionTool) Call(ctx context.Context, args json.RawMessage, to
 			existing = platform.Identity{TaskID: taskID, RoleName: roleName, Kind: "header_set", Valid: true}
 		}
 		if strings.TrimSpace(in.CanaryURL) != "" {
-			if len(task.ScopePolicy.Include) > 0 {
-				if ok, reason := platform.EvaluateScope(task.ScopePolicy, in.CanaryURL); !ok {
-					return nil, fmt.Errorf("canary_url is outside authorized scope (%s)", reason)
-				}
+			if len(task.ScopePolicy.Include) == 0 {
+				return nil, fmt.Errorf("task %s has no authorized scope; add scope before configuring canary_url", task.ID)
+			}
+			if ok, reason := platform.EvaluateScope(task.ScopePolicy, in.CanaryURL); !ok {
+				return nil, fmt.Errorf("canary_url is outside authorized scope (%s)", reason)
 			}
 			existing.CanaryURL = strings.TrimSpace(in.CanaryURL)
 		}
@@ -287,10 +330,11 @@ func (t *identitySessionTool) Call(ctx context.Context, args json.RawMessage, to
 			if strings.TrimSpace(in.RenewalRecipe.URL) == "" {
 				return nil, fmt.Errorf("renewal_recipe.url is required")
 			}
-			if len(task.ScopePolicy.Include) > 0 {
-				if ok, reason := platform.EvaluateScope(task.ScopePolicy, in.RenewalRecipe.URL); !ok {
-					return nil, fmt.Errorf("renewal_recipe.url is outside authorized scope (%s)", reason)
-				}
+			if len(task.ScopePolicy.Include) == 0 {
+				return nil, fmt.Errorf("task %s has no authorized scope; add scope before configuring renewal_recipe.url", task.ID)
+			}
+			if ok, reason := platform.EvaluateScope(task.ScopePolicy, in.RenewalRecipe.URL); !ok {
+				return nil, fmt.Errorf("renewal_recipe.url is outside authorized scope (%s)", reason)
 			}
 			rawRecipe, merr := json.Marshal(in.RenewalRecipe)
 			if merr != nil {
@@ -399,6 +443,50 @@ func resolveLocalBrowserSession(mgr *browser.Manager, sessionID string) (*browse
 		return nil, fmt.Errorf("no active local browser sessions found; open one with browser action=open first")
 	}
 	return list[len(list)-1], nil
+}
+
+// cookieAllowedForPageAndScope enforces RFC 6265 §5.1.3 domain-matching between
+// a browser cookie's Domain attribute and pageParsed.Hostname() AND requires the
+// cookie's domain to be non-empty and authorized by task.ScopePolicy.
+func cookieAllowedForPageAndScope(policy platform.ScopePolicy, pageParsed *url.URL, rawCookieDomain string) bool {
+	if pageParsed == nil || len(policy.Include) == 0 {
+		return false
+	}
+	pageHost := strings.ToLower(strings.TrimSpace(pageParsed.Hostname()))
+	if pageHost == "" {
+		return false
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(rawCookieDomain))
+	if trimmed == "" {
+		return false
+	}
+	cookieDom := strings.TrimPrefix(trimmed, ".")
+	if cookieDom == "" || strings.HasPrefix(cookieDom, ".") || strings.HasSuffix(cookieDom, ".") {
+		return false
+	}
+	if pageHost == cookieDom {
+		ok, _ := platform.EvaluateScope(policy, pageParsed.String())
+		return ok
+	}
+	if net.ParseIP(pageHost) != nil || !strings.Contains(cookieDom, ".") {
+		return false
+	}
+	if !strings.HasSuffix(pageHost, "."+cookieDom) {
+		return false
+	}
+	checkHost := cookieDom
+	if port := pageParsed.Port(); port != "" {
+		checkHost = net.JoinHostPort(cookieDom, port)
+	}
+	checkPath := pageParsed.EscapedPath()
+	if checkPath == "" {
+		checkPath = "/"
+	}
+	if ok, _ := platform.EvaluateScope(policy, pageParsed.Scheme+"://"+checkHost+checkPath); ok {
+		return true
+	}
+	ok, _ := platform.EvaluateScope(policy, cookieDom)
+	return ok
 }
 
 func pickBestStorageToken(tokens map[string]string, explicitKey string) (string, string) {

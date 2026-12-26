@@ -796,3 +796,246 @@ Promise.all([
 		t.Fatalf("ExtractAuthMaterial(closed) = %v, want ErrSessionClosed", err)
 	}
 }
+
+func TestRedirectRequestIDReuseNoDropOrCookieContamination(t *testing.T) {
+	sess := &Session{
+		ID:         "br_redir_race",
+		profile:    "redir-profile",
+		captureSem: make(chan struct{}, maxConcurrentExchangeFetches),
+	}
+	var (
+		mu       sync.Mutex
+		captured []CapturedExchange
+	)
+	sess.SetExchangeSink(func(ex CapturedExchange) {
+		mu.Lock()
+		captured = append(captured, ex)
+		mu.Unlock()
+	})
+
+	tab := &Tab{ID: "tab-redir"}
+	const sharedReqID = network.RequestID("req-shared-302")
+
+	// Hop 1: GET /login (no Cookie header -> finishExchangeCapture sleeps 25ms).
+	sess.handleTabEvent(tab, &network.EventRequestWillBeSent{
+		RequestID: sharedReqID,
+		Type:      network.ResourceTypeDocument,
+		Request: &network.Request{
+			Method:  http.MethodGet,
+			URL:     "https://app.example.test/login",
+			Headers: network.Headers{"Accept": "text/html"},
+		},
+	})
+
+	// Hop 2: Chromium reuses sharedReqID on 302 redirect to /dashboard.
+	sess.handleTabEvent(tab, &network.EventRequestWillBeSent{
+		RequestID: sharedReqID,
+		Type:      network.ResourceTypeDocument,
+		RedirectResponse: &network.Response{
+			URL:      "https://app.example.test/login",
+			Status:   http.StatusFound,
+			MimeType: "text/html",
+			Headers: network.Headers{
+				"Location":   "/dashboard",
+				"Set-Cookie": "sess=post_login_cookie; HttpOnly; Path=/",
+			},
+		},
+		Request: &network.Request{
+			Method:  http.MethodGet,
+			URL:     "https://app.example.test/dashboard",
+			Headers: network.Headers{"Accept": "text/html"},
+		},
+	})
+
+	// While Hop 1's finishExchangeCapture is inside its 25ms ExtraInfo grace sleep,
+	// Hop 2's ExtraInfo arrives on the same RequestID.
+	sess.handleTabEvent(tab, &network.EventRequestWillBeSentExtraInfo{
+		RequestID: sharedReqID,
+		Headers: network.Headers{
+			"cookie": "sess=post_login_cookie",
+		},
+	})
+	sess.handleTabEvent(tab, &network.EventResponseReceivedExtraInfo{
+		RequestID:  sharedReqID,
+		StatusCode: http.StatusOK,
+		Headers: network.Headers{
+			"x-hop2-only": "dashboard-extra",
+		},
+	})
+
+	// Wait >25ms so Hop 1's finishExchangeCapture wakes up and runs its defer
+	// BEFORE Hop 2 finishes loading (the exact window that previously stole Hop 2's
+	// Cookie and deleted Hop 2 from pendingCaptures).
+	deadlineHop1 := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(captured)
+		mu.Unlock()
+		if n >= 1 || time.Now().After(deadlineHop1) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(15 * time.Millisecond)
+
+	// Now Hop 2 receives its 200 response and finishes loading on sharedReqID.
+	sess.handleTabEvent(tab, &network.EventResponseReceived{
+		RequestID: sharedReqID,
+		Type:      network.ResourceTypeDocument,
+		Response: &network.Response{
+			URL:      "https://app.example.test/dashboard",
+			Status:   http.StatusOK,
+			MimeType: "text/html",
+			Headers:  network.Headers{"Content-Type": "text/html; charset=utf-8"},
+		},
+	})
+	sess.handleTabEvent(tab, &network.EventLoadingFinished{
+		RequestID:         sharedReqID,
+		EncodedDataLength: 128,
+	})
+
+	deadlineAll := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		n := len(captured)
+		mu.Unlock()
+		if n >= 2 || time.Now().After(deadlineAll) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	mu.Lock()
+	got := append([]CapturedExchange(nil), captured...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("captured exchanges = %d, want 2 (got=%+v)", len(got), got)
+	}
+
+	var hop1, hop2 *CapturedExchange
+	for i := range got {
+		switch got[i].URL {
+		case "https://app.example.test/login":
+			hop1 = &got[i]
+		case "https://app.example.test/dashboard":
+			hop2 = &got[i]
+		}
+	}
+	if hop1 == nil || hop1.StatusCode != http.StatusFound {
+		t.Fatalf("missing or wrong 302 /login exchange: %+v", hop1)
+	}
+	if hop2 == nil || hop2.StatusCode != http.StatusOK {
+		t.Fatalf("missing or wrong 200 /dashboard exchange: %+v", hop2)
+	}
+	if gotCookie := hop1.RequestHeaders["Cookie"]; gotCookie != "" {
+		t.Fatalf("302 /login hop contaminated with Hop 2 Cookie %q; headers=%+v", gotCookie, hop1.RequestHeaders)
+	}
+	if _, leaked := hop1.ResponseHeaders["X-Hop2-Only"]; leaked {
+		t.Fatalf("302 /login hop contaminated with Hop 2 extra response headers: %+v", hop1.ResponseHeaders)
+	}
+	if !strings.Contains(hop1.ResponseHeaders["Set-Cookie"], "sess=post_login_cookie") {
+		t.Fatalf("302 /login hop missing Set-Cookie: %+v", hop1.ResponseHeaders)
+	}
+	if hop2.RequestHeaders["Cookie"] != "sess=post_login_cookie" {
+		t.Fatalf("200 /dashboard hop missing Cookie header: %+v", hop2.RequestHeaders)
+	}
+	if hop2.ResponseHeaders["X-Hop2-Only"] != "dashboard-extra" {
+		t.Fatalf("200 /dashboard hop missing extra response header: %+v", hop2.ResponseHeaders)
+	}
+
+	sess.obsMu.Lock()
+	rem := len(sess.pendingCaptures)
+	sess.obsMu.Unlock()
+	if rem != 0 {
+		t.Fatalf("pendingCaptures leaked %d entries", rem)
+	}
+}
+
+func TestHeadlessRedirectRequestIDReuseAndCookieIsolation(t *testing.T) {
+	chrome := FindChromeExecutable()
+	if chrome == "" {
+		t.Skip("Chrome/Chromium not available; skipping headless redirect capture test")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "redir_sid",
+			Value:    "headless_redirect_cookie_77",
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+		http.Redirect(w, r, "/dashboard", http.StatusFound)
+	})
+	mux.HandleFunc("/dashboard", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><body><h1>Dashboard Ready</h1></body></html>`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	var (
+		mu        sync.Mutex
+		exchanges []CapturedExchange
+	)
+	cfg := browserTestConfig(t, chrome)
+	cfg.ExchangeSink = func(ex CapturedExchange) {
+		mu.Lock()
+		exchanges = append(exchanges, ex)
+		mu.Unlock()
+	}
+	mgr := NewManager(cfg)
+	defer func() { _ = mgr.CloseAll() }()
+
+	sess, err := mgr.Launch(context.Background())
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if err := sess.Navigate(srv.URL + "/login"); err != nil {
+		t.Fatalf("Navigate(/login): %v", err)
+	}
+
+	findExchange := func(pathSuffix string, status int) (CapturedExchange, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, ex := range exchanges {
+			if strings.HasSuffix(ex.URL, pathSuffix) && ex.StatusCode == status {
+				return ex, true
+			}
+		}
+		return CapturedExchange{}, false
+	}
+
+	var loginEx, dashEx CapturedExchange
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var ok1, ok2 bool
+		loginEx, ok1 = findExchange("/login", http.StatusFound)
+		dashEx, ok2 = findExchange("/dashboard", http.StatusOK)
+		if ok1 && ok2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			mu.Lock()
+			got := append([]CapturedExchange(nil), exchanges...)
+			mu.Unlock()
+			t.Fatalf("timed out waiting for both 302 /login and 200 /dashboard exchanges; got=%+v", got)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if strings.Contains(loginEx.RequestHeaders["Cookie"], "headless_redirect_cookie_77") {
+		t.Fatalf("302 /login request headers contaminated with post-redirect cookie: %+v", loginEx.RequestHeaders)
+	}
+	if !strings.Contains(loginEx.ResponseHeaders["Set-Cookie"], "redir_sid=headless_redirect_cookie_77") {
+		t.Fatalf("302 /login response headers missing Set-Cookie: %+v", loginEx.ResponseHeaders)
+	}
+	if !strings.Contains(dashEx.RequestHeaders["Cookie"], "redir_sid=headless_redirect_cookie_77") {
+		t.Fatalf("200 /dashboard request headers missing wire Cookie: %+v", dashEx.RequestHeaders)
+	}
+	if !strings.Contains(dashEx.ResponseBody, "Dashboard Ready") {
+		t.Fatalf("200 /dashboard response body = %q, want Dashboard Ready", dashEx.ResponseBody)
+	}
+}

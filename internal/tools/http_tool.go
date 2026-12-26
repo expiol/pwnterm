@@ -146,12 +146,16 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		}
 		input.Headers = mutOut.Headers
 		input.Body = mutOut.Body
-		if mutOut.Path != "" && mutOut.Path != reqPath {
-			rawURL = parsed.Scheme + "://" + parsed.Host + mutOut.Path
-			if reparsed, perr := url.Parse(rawURL); perr == nil && reparsed.Host != "" {
-				parsed = reparsed
-			}
+		outPath := mutOut.Path
+		if outPath == "" {
+			outPath = reqPath
 		}
+		validatedURL, reparsed, _, verr := validateMutatedTargetURL(ctx, t.set.service.Store(), task, parsed, reqPath, outPath, false)
+		if verr != nil {
+			return nil, fmt.Errorf("request_mutator %q target validation failed: %w", input.MutatorID, verr)
+		}
+		rawURL = validatedURL
+		parsed = reparsed
 	}
 	timeout := time.Duration(input.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -286,7 +290,8 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	if input.Insecure != nil {
 		insecure = *input.Insecure
 	}
-	request, err := http.NewRequestWithContext(ctx, method, rawURL, strings.NewReader(input.Body))
+	reqCtx := withDialTargetURL(ctx, rawURL)
+	request, err := http.NewRequestWithContext(reqCtx, method, rawURL, strings.NewReader(input.Body))
 	if err != nil {
 		return nil, err
 	}
@@ -305,13 +310,17 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 			ForceAttemptHTTP2: true,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: insecure},
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				targetForScope := dialTargetURLFrom(dialCtx, rawURL)
 				if resolvedLocalVia != "" && t.set.fleet != nil {
-					return t.set.fleet.DialViaNode(dialCtx, resolvedLocalVia, taskID, rawURL, addr)
+					return t.set.fleet.DialViaNode(dialCtx, resolvedLocalVia, taskID, targetForScope, addr)
 				}
 				if haveProxyRoute {
-					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, rawURL, addr)
+					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, targetForScope, addr)
 				}
-				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
+				if conn, used, sErr := dialScopedIfActive(dialCtx, targetForScope, addr); used {
+					return conn, sErr
+				}
+				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, targetForScope, addr); used {
 					return conn, pErr
 				}
 				host, port, splitErr := net.SplitHostPort(addr)
@@ -354,6 +363,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 				return fmt.Errorf("redirect target %q is outside the authorized scope (%s)",
 					nextReq.URL.Host, reason)
 			}
+			*nextReq = *nextReq.WithContext(withDialTargetURL(nextReq.Context(), nextReq.URL.String()))
 			return nil
 		}
 	}

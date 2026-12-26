@@ -58,6 +58,9 @@ type ProxyRouteResolver interface {
 var proxyProfileTools = map[string]bool{
 	"http_request":          true,
 	"traffic_replay_matrix": true,
+	"raw_http_request":      true,
+	"http_race_probe":       true,
+	"ws_probe":              true,
 	"WebFetch":              true,
 	"Bash":                  true,
 	"session_open":          true,

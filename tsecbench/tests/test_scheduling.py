@@ -329,6 +329,76 @@ class FourBandPrioritySchedulerTests(unittest.TestCase):
         self.assertEqual(picked3.code, "m2")
         self.assertEqual(reg.deepchain_count(), 2)
 
+    def test_submit_runtime_error_releases_deepchain_slot_and_rolls_back_entry(self):
+        from pathlib import Path
+        import time
+
+        cfg = self._cfg(deepchain_slots=1, max_concurrency=2)
+
+        class _SilentLogger:
+            def __init__(self):
+                self.events = []
+
+            def scrub(self, text):
+                return str(text)
+
+            def event(self, event, **fields):
+                self.events.append((event, fields))
+
+        class _ClosedExecutor:
+            def submit(self, fn, *args, **kwargs):
+                raise RuntimeError("cannot schedule new futures after shutdown")
+
+        logger = _SilentLogger()
+        ctx = runner.RunContext(
+            cfg=cfg,
+            client=None,  # type: ignore[arg-type]
+            logger=logger,  # type: ignore[arg-type]
+            run_dir=Path("/tmp/tsec-submit-fail-test"),
+            run_id="test-submit-fail",
+            work_deadline=time.monotonic() + 600.0,
+            started_mono=time.monotonic(),
+        )
+        now = 100.0
+        multi = runner.SchedulerEntry(
+            "multi-dc",
+            _ch("multi-dc", "easy", 600, 3),
+            queued_since_mono=now,
+            visit_count=1,
+            metadata_updated=True,
+        )
+        single = runner.SchedulerEntry(
+            "single-1",
+            _ch("single-1", "medium", 200, 1),
+            queued_since_mono=now,
+            visit_count=1,
+            last_visit_mono=now - 300.0,
+        )
+
+        chosen, cap = runner.pick_next_dispatchable(cfg, ctx.registry, [multi, single], now)
+        self.assertEqual(chosen.code, "multi-dc")
+        self.assertEqual(ctx.registry.deepchain_count(), 1)
+
+        in_flight = {}
+        ok = runner._submit_scheduled_challenge(
+            _ClosedExecutor(),  # type: ignore[arg-type]
+            ctx,
+            cfg,
+            logger,  # type: ignore[arg-type]
+            in_flight,
+            chosen,
+            cap,
+            now,
+            500.0,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(in_flight, {})
+        self.assertFalse(chosen.in_flight)
+        self.assertEqual(chosen.visit_count, 1)
+        self.assertTrue(chosen.metadata_updated)
+        self.assertEqual(ctx.registry.deepchain_count(), 0)
+        self.assertTrue(any(ev == "scheduler_submit_failed" for ev, _ in logger.events))
+
 
 if __name__ == "__main__":
     unittest.main()

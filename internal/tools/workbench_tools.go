@@ -412,10 +412,14 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				targetForScope := dialTargetURLFrom(dialCtx, rawURL)
 				if haveProxyRoute {
-					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, rawURL, addr)
+					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, targetForScope, addr)
 				}
-				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
+				if conn, used, sErr := dialScopedIfActive(dialCtx, targetForScope, addr); used {
+					return conn, sErr
+				}
+				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, targetForScope, addr); used {
 					return conn, pErr
 				}
 				host, port, splitErr := net.SplitHostPort(addr)
@@ -443,6 +447,17 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 	}
 	if !in.FollowRedirects {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	} else {
+		client.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) > 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			if ok, reason := platform.EvaluateScope(task.ScopePolicy, nextReq.URL.String()); !ok {
+				return fmt.Errorf("redirect target %q is outside the authorized scope (%s)", nextReq.URL.Host, reason)
+			}
+			*nextReq = *nextReq.WithContext(withDialTargetURL(nextReq.Context(), nextReq.URL.String()))
+			return nil
+		}
 	}
 
 	var outcomes []replayOutcome
@@ -489,20 +504,23 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 				Body:    roleBody,
 			})
 			if merr != nil {
-				outcomes = append(outcomes, replayOutcome{Role: role, Err: merr.Error()})
-				continue
+				return nil, fmt.Errorf("request_mutator %q failed for role %q: %w", in.MutatorID, role, merr)
 			}
 			hdrs = mutOut.Headers
 			roleBody = mutOut.Body
-			if mutOut.Path != "" && mutOut.Path != reqPath {
-				roleURL = parsed.Scheme + "://" + parsed.Host + mutOut.Path
-				if rp, perr := url.Parse(roleURL); perr == nil && rp.Host != "" {
-					roleParsed = rp
-				}
+			outPath := mutOut.Path
+			if outPath == "" {
+				outPath = reqPath
 			}
+			validatedURL, rp, _, verr := validateMutatedTargetURL(ctx, t.set.service.Store(), task, parsed, reqPath, outPath, false)
+			if verr != nil {
+				return nil, fmt.Errorf("request_mutator %q target validation failed for role %q: %w", in.MutatorID, role, verr)
+			}
+			roleURL = validatedURL
+			roleParsed = rp
 		}
 
-		req, rerr := http.NewRequestWithContext(ctx, method, roleURL, strings.NewReader(roleBody))
+		req, rerr := http.NewRequestWithContext(withDialTargetURL(ctx, roleURL), method, roleURL, strings.NewReader(roleBody))
 		if rerr != nil {
 			outcomes = append(outcomes, replayOutcome{Role: role, Err: rerr.Error()})
 			continue

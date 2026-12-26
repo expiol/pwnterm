@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	oastDefaultTTLSeconds = 300
-	oastMaxTTLSeconds     = 3600
-	oastMaxRawWireBytes   = 512 * 1024
-	oastBodyPreviewBytes  = 512
-	oastSigHexLen         = 16
+	oastDefaultTTLSeconds   = 300
+	oastMaxTTLSeconds       = 3600
+	oastMaxRawWireBytes     = 512 * 1024
+	oastBodyPreviewBytes    = 512
+	oastSigHexLen           = 16
+	maxOASTListenersPerTask = 4
 )
 
 // OASTReceiverManager manages task-scoped raw-wire HTTP callback listeners and
@@ -95,6 +96,42 @@ func (m *OASTReceiverManager) Close() error {
 	return firstErr
 }
 
+// CloseTaskListeners shuts down and removes all active OAST TCP listeners for taskID.
+func (m *OASTReceiverManager) CloseTaskListeners(taskID string) {
+	if m == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return
+	}
+	m.mu.Lock()
+	var active []*oastTaskListener
+	for k, tl := range m.listeners {
+		if tl != nil && tl.taskID == taskID {
+			active = append(active, tl)
+			delete(m.listeners, k)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, tl := range active {
+		close(tl.closedCh)
+		_ = tl.ln.Close()
+		tl.wg.Wait()
+	}
+}
+
+func (m *OASTReceiverManager) countTaskListenersLocked(taskID string) int {
+	n := 0
+	for _, tl := range m.listeners {
+		if tl != nil && tl.taskID == taskID {
+			n++
+		}
+	}
+	return n
+}
+
 // ensureListener starts or reuses the task-scoped TCP HTTP listener.
 func (m *OASTReceiverManager) ensureListener(taskID, bindAddr string) (string, error) {
 	taskID = strings.TrimSpace(taskID)
@@ -121,6 +158,10 @@ func (m *OASTReceiverManager) ensureListener(taskID, bindAddr string) (string, e
 		addr := existing.addr
 		m.mu.Unlock()
 		return addr, nil
+	}
+	if m.countTaskListenersLocked(taskID) >= maxOASTListenersPerTask {
+		m.mu.Unlock()
+		return "", fmt.Errorf("task %s exceeded maximum distinct active OAST listeners (%d)", taskID, maxOASTListenersPerTask)
 	}
 	m.mu.Unlock()
 
@@ -156,6 +197,11 @@ func (m *OASTReceiverManager) ensureListener(taskID, bindAddr string) (string, e
 		m.mu.Unlock()
 		_ = ln.Close()
 		return addr, nil
+	}
+	if m.countTaskListenersLocked(taskID) >= maxOASTListenersPerTask {
+		m.mu.Unlock()
+		_ = ln.Close()
+		return "", fmt.Errorf("task %s exceeded maximum distinct active OAST listeners (%d)", taskID, maxOASTListenersPerTask)
 	}
 	m.listeners[key] = tl
 	tl.wg.Add(1)

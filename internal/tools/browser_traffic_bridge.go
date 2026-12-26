@@ -35,10 +35,11 @@ func installBrowserTrafficBridge(manager *browser.Manager, platformSvc *platform
 		if err != nil {
 			return
 		}
-		if len(task.ScopePolicy.Include) > 0 {
-			if ok, _ := platform.EvaluateScope(task.ScopePolicy, ex.URL); !ok {
-				return
-			}
+		if ok, _ := platform.EvaluateScope(task.ScopePolicy, ex.URL); !ok {
+			return
+		}
+		if err := enforceTargetGate(ctx, store, taskID, ex.URL); err != nil {
+			return
 		}
 
 		parsed, err := url.Parse(ex.URL)

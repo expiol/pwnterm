@@ -92,6 +92,7 @@ type AuthMaterial struct {
 type pendingExchange struct {
 	requestID network.RequestID
 	tab       *Tab
+	prevHop   *pendingExchange
 
 	hasRequest        bool
 	started           time.Time
@@ -493,6 +494,7 @@ func (s *Session) captureRequestWillBeSentLocked(tab *Tab, ev *network.EventRequ
 		return nil
 	}
 	var emitRedirect func()
+	var awaitingExtraRespHop *pendingExchange
 	if ev.RedirectResponse != nil {
 		if prev := s.pendingCaptures[ev.RequestID]; prev != nil && prev.hasRequest {
 			prev.statusCode = int(ev.RedirectResponse.Status)
@@ -501,6 +503,9 @@ func (s *Session) captureRequestWillBeSentLocked(tab *Tab, ev *network.EventRequ
 			}
 			prev.responseHeaders = mergeCaptureHeaders(prev.responseHeaders, ev.RedirectResponse.Headers)
 			prev.responseHeaders = mergeStringHeaders(prev.responseHeaders, prev.extraRespHeaders)
+			if len(prev.extraRespHeaders) == 0 {
+				awaitingExtraRespHop = prev
+			}
 			var endMono time.Time
 			if ev.Timestamp != nil {
 				endMono = ev.Timestamp.Time()
@@ -512,6 +517,7 @@ func (s *Session) captureRequestWillBeSentLocked(tab *Tab, ev *network.EventRequ
 
 	if !isCapturableHTTPURL(ev.Request.URL) {
 		p := s.pendingCaptureForLocked(ev.RequestID)
+		p.prevHop = awaitingExtraRespHop
 		p.hasRequest = false
 		p.rejectedURLScheme = true
 		p.extraReqHeaders = nil
@@ -520,6 +526,7 @@ func (s *Session) captureRequestWillBeSentLocked(tab *Tab, ev *network.EventRequ
 	}
 
 	p := s.pendingCaptureForLocked(ev.RequestID)
+	p.prevHop = awaitingExtraRespHop
 	p.rejectedURLScheme = false
 	p.hasRequest = true
 	if tab != nil {
@@ -567,8 +574,11 @@ func (s *Session) buildRedirectEmitLocked(p *pendingExchange, endMono time.Time)
 	}
 	ex := s.snapshotPendingExchangeLocked(p, endMono)
 	sem := s.captureSemLocked()
+	targetTab := p.tab
+	reqID := p.requestID
+	hop := p
 	return func() {
-		go s.finishExchangeCapture(p.tab, p.requestID, ex, false, false, sem, sink)
+		go s.finishExchangeCapture(targetTab, reqID, hop, ex, false, false, sem, sink)
 	}
 }
 
@@ -601,6 +611,17 @@ func (s *Session) onResponseReceivedExtraInfo(_ *Tab, ev *network.EventResponseR
 		return
 	}
 	p := s.pendingCaptureForLocked(ev.RequestID)
+	if prev := p.prevHop; prev != nil &&
+		ev.StatusCode >= 300 && ev.StatusCode < 400 &&
+		prev.statusCode == int(ev.StatusCode) &&
+		p.statusCode != int(ev.StatusCode) {
+		if len(ev.Headers) > 0 {
+			prev.extraRespHeaders = mergeCaptureHeaders(prev.extraRespHeaders, ev.Headers)
+			prev.responseHeaders = mergeCaptureHeaders(prev.responseHeaders, ev.Headers)
+		}
+		p.prevHop = nil
+		return
+	}
 	if p.rejectedURLScheme {
 		return
 	}
@@ -722,8 +743,9 @@ func (s *Session) captureLoadingFinishedLocked(tab *Tab, ev *network.EventLoadin
 	sem := s.captureSemLocked()
 	targetTab := p.tab
 	reqID := ev.RequestID
+	hop := p
 	return func() {
-		go s.finishExchangeCapture(targetTab, reqID, ex, fetchReqBody, fetchRespBody, sem, sink)
+		go s.finishExchangeCapture(targetTab, reqID, hop, ex, fetchReqBody, fetchRespBody, sem, sink)
 	}
 }
 
@@ -751,20 +773,30 @@ func (s *Session) captureTargetExecutor(tab *Tab) (context.Context, cdp.Executor
 func (s *Session) finishExchangeCapture(
 	tab *Tab,
 	reqID network.RequestID,
+	p *pendingExchange,
 	ex CapturedExchange,
 	fetchReqBody bool,
 	fetchRespBody bool,
 	sem chan struct{},
 	sink ExchangeSink,
 ) {
-	if sink == nil || s == nil || s.closed.Load() {
+	if s == nil {
 		return
 	}
 	defer func() {
 		s.obsMu.Lock()
-		s.dropPendingCaptureLocked(reqID)
+		if p != nil {
+			if s.pendingCaptures[reqID] == p {
+				s.dropPendingCaptureLocked(reqID)
+			} else if cur := s.pendingCaptures[reqID]; cur != nil && cur.prevHop == p {
+				cur.prevHop = nil
+			}
+		}
 		s.obsMu.Unlock()
 	}()
+	if sink == nil || s.closed.Load() {
+		return
+	}
 	select {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
@@ -797,20 +829,21 @@ func (s *Session) finishExchangeCapture(
 
 	// Chromium dispatches Network.*ExtraInfo (carrying wire Cookie/Set-Cookie)
 	// from the network service process on a separate Mojo pipe that can arrive
-	// slightly after Network.loadingFinished on sub-millisecond loopback responses.
-	if ex.RequestHeaders["Cookie"] == "" {
+	// slightly after Network.loadingFinished (or RedirectResponse) on
+	// sub-millisecond loopback responses.
+	if ex.RequestHeaders["Cookie"] == "" || (ex.StatusCode >= 300 && ex.StatusCode < 400 && ex.ResponseHeaders["Set-Cookie"] == "") {
 		time.Sleep(25 * time.Millisecond)
 	}
-	s.obsMu.Lock()
-	if p := s.pendingCaptures[reqID]; p != nil {
+	if p != nil {
+		s.obsMu.Lock()
 		if len(p.extraReqHeaders) > 0 {
 			ex.RequestHeaders = mergeStringHeaders(ex.RequestHeaders, p.extraReqHeaders)
 		}
 		if len(p.extraRespHeaders) > 0 {
 			ex.ResponseHeaders = mergeStringHeaders(ex.ResponseHeaders, p.extraRespHeaders)
 		}
+		s.obsMu.Unlock()
 	}
-	s.obsMu.Unlock()
 
 	if s.closed.Load() {
 		return

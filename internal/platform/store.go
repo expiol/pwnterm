@@ -773,6 +773,13 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	}
 	targetID = t.ID
 
+	s.oastMu.Lock()
+	oastMgr := s.oast
+	s.oastMu.Unlock()
+	if oastMgr != nil {
+		oastMgr.CloseTaskListeners(targetID)
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -784,7 +791,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		}
 	}()
 
-	blobPaths, err := taskArtifactBlobsTx(ctx, tx, targetID)
+	blobPaths, err := s.taskCandidateBlobPathsTx(ctx, tx, targetID)
 	if err != nil {
 		return err
 	}
@@ -884,21 +891,71 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	return nil
 }
 
-func taskArtifactBlobsTx(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT blob_path FROM artifacts WHERE task_id = ? AND blob_path != ''`, taskID)
+func (s *Store) taskCandidateBlobPathsTx(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
+	seen := make(map[string]bool)
+	var out []string
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if !seen[clean] {
+			seen[clean] = true
+			out = append(out, p)
+		}
+	}
+
+	artRows, err := tx.QueryContext(ctx, `SELECT DISTINCT blob_path FROM artifacts WHERE task_id = ? AND blob_path != ''`, taskID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
+	for artRows.Next() {
 		var path string
-		if err := rows.Scan(&path); err != nil {
+		if err := artRows.Scan(&path); err != nil {
+			_ = artRows.Close()
 			return nil, err
 		}
-		out = append(out, path)
+		addPath(path)
 	}
-	return out, rows.Err()
+	if err := artRows.Close(); err != nil {
+		return nil, err
+	}
+	if err := artRows.Err(); err != nil {
+		return nil, err
+	}
+
+	casRefQueries := []string{
+		`SELECT DISTINCT request_blob_ref FROM traffic WHERE task_id = ? AND request_blob_ref != ''`,
+		`SELECT DISTINCT response_blob_ref FROM traffic WHERE task_id = ? AND response_blob_ref != ''`,
+		`SELECT DISTINCT raw_wire_blob_ref FROM oast_events WHERE task_id = ? AND raw_wire_blob_ref != ''`,
+		`SELECT DISTINCT blob_ref FROM evidence WHERE task_id = ? AND blob_ref != ''`,
+		`SELECT DISTINCT blob_ref FROM payloads WHERE task_id = ? AND blob_ref != ''`,
+		`SELECT DISTINCT raw_blob_ref FROM session_chunks WHERE session_id IN (SELECT id FROM sessions WHERE task_id = ?) AND raw_blob_ref != ''`,
+	}
+	for _, q := range casRefQueries {
+		rows, qerr := tx.QueryContext(ctx, q, taskID)
+		if qerr != nil {
+			return nil, qerr
+		}
+		for rows.Next() {
+			var ref string
+			if err := rows.Scan(&ref); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if p, perr := s.blobFilePath(ref); perr == nil {
+				addPath(p)
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // IntegrityCheck runs SQLite's integrity check and fails unless it reports ok.

@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -439,5 +442,185 @@ func TestOASTReceiverHMACRedactionExpiryAndOracleReceiptValidation(t *testing.T)
 	updatedFinding, err := store.GetFinding(ctx, finding.ID)
 	if err != nil || updatedFinding.Status != FindingConfirmed {
 		t.Fatalf("finding status after oast-callback verification = %q (err=%v), want confirmed", updatedFinding.Status, err)
+	}
+}
+
+func reserveFreeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve loopback port: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func TestOASTPerTaskListenerCapAndDeleteTaskClosesListenersAndGCsCASBlobs(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "OAST cap & CAS GC", Scope: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	otherTask, err := store.CreateTask(ctx, CreateTaskInput{Goal: "survivor task", Scope: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatalf("CreateTask other: %v", err)
+	}
+
+	// 1. Cap distinct active OAST listeners per task at 4.
+	var boundAddrs []string
+	var firstInter OASTInteraction
+	for i := 0; i < 4; i++ {
+		bindAddr := "127.0.0.1:0"
+		if i > 0 {
+			bindAddr = reserveFreeLoopbackAddr(t)
+		}
+		inter, aerr := store.AllocateOASTInteraction(ctx, AllocateOASTInput{
+			TaskID:     task.ID,
+			Label:      fmt.Sprintf("slot-%d", i),
+			TTLSeconds: 60,
+			BindAddr:   bindAddr,
+		})
+		if aerr != nil {
+			t.Fatalf("AllocateOASTInteraction slot %d (%s): %v", i, bindAddr, aerr)
+		}
+		if i == 0 {
+			firstInter = inter
+		}
+		boundAddrs = append(boundAddrs, inter.ListenAddr)
+	}
+	// Reusing an already-bound listener on the same task still succeeds.
+	if _, err := store.AllocateOASTInteraction(ctx, AllocateOASTInput{
+		TaskID:     task.ID,
+		Label:      "reuse-default",
+		TTLSeconds: 60,
+	}); err != nil {
+		t.Fatalf("reusing default task OAST listener should succeed: %v", err)
+	}
+	// Binding a 5th distinct bind_addr on the same task MUST fail.
+	fifthAddr := reserveFreeLoopbackAddr(t)
+	if _, err := store.AllocateOASTInteraction(ctx, AllocateOASTInput{
+		TaskID:     task.ID,
+		Label:      "slot-5-overflow",
+		TTLSeconds: 60,
+		BindAddr:   fifthAddr,
+	}); err == nil {
+		t.Fatalf("expected 5th distinct OAST bind_addr on same task to be rejected")
+	}
+	// Another task is unaffected by task's 4-listener cap.
+	otherInter, err := store.AllocateOASTInteraction(ctx, AllocateOASTInput{
+		TaskID:     otherTask.ID,
+		Label:      "other-task-slot",
+		TTLSeconds: 60,
+	})
+	if err != nil {
+		t.Fatalf("otherTask AllocateOASTInteraction: %v", err)
+	}
+
+	// 2. Create CAS blobs via:
+	//    - traffic.request_blob_ref (unique to task)
+	//    - traffic.response_blob_ref (unique to task)
+	//    - traffic.response_blob_ref shared with otherTask (must survive task deletion!)
+	//    - oast_events.raw_wire_blob_ref (unique to task)
+	uniqueReqPayload := strings.Repeat("REQ_BLOB_GC_", 24000)   // > 256 KiB
+	uniqueRespPayload := strings.Repeat("RESP_BLOB_GC_", 24000) // > 256 KiB
+	sharedRespPayload := strings.Repeat("SHARED_BLOB_KEEP_", 18000)
+
+	trUnique, err := store.AddTraffic(ctx, Traffic{
+		TaskID:       task.ID,
+		Method:       "POST",
+		URL:          "http://127.0.0.1:8080/upload",
+		StatusCode:   200,
+		RequestBody:  uniqueReqPayload,
+		ResponseBody: uniqueRespPayload,
+	})
+	if err != nil {
+		t.Fatalf("AddTraffic unique: %v", err)
+	}
+	if trUnique.RequestBlobRef == "" || trUnique.ResponseBlobRef == "" {
+		t.Fatalf("expected request & response CAS blobs, got req=%q resp=%q", trUnique.RequestBlobRef, trUnique.ResponseBlobRef)
+	}
+	trShared1, err := store.AddTraffic(ctx, Traffic{
+		TaskID:       task.ID,
+		Method:       "GET",
+		URL:          "http://127.0.0.1:8080/shared",
+		StatusCode:   200,
+		ResponseBody: sharedRespPayload,
+	})
+	if err != nil {
+		t.Fatalf("AddTraffic shared 1: %v", err)
+	}
+	trShared2, err := store.AddTraffic(ctx, Traffic{
+		TaskID:       otherTask.ID,
+		Method:       "GET",
+		URL:          "http://127.0.0.1:8080/shared",
+		StatusCode:   200,
+		ResponseBody: sharedRespPayload,
+	})
+	if err != nil || trShared1.ResponseBlobRef == "" || trShared1.ResponseBlobRef != trShared2.ResponseBlobRef {
+		t.Fatalf("expected shared CAS blob ref across tasks: %q vs %q (err=%v)", trShared1.ResponseBlobRef, trShared2.ResponseBlobRef, err)
+	}
+
+	// Trigger a real OAST callback on firstInter to materialize oast_events.raw_wire_blob_ref.
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Post(firstInter.CallbackURL, "text/plain", strings.NewReader("oast-wire-gc-payload"))
+	if err != nil {
+		t.Fatalf("POST OAST callback: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	_, oastEvents, err := store.PollOASTEvents(ctx, task.ID, firstInter.ID, time.Second)
+	if err != nil || len(oastEvents) != 1 || oastEvents[0].RawWireBlobRef == "" {
+		t.Fatalf("expected OAST event with RawWireBlobRef, got %+v (err=%v)", oastEvents, err)
+	}
+	oastBlobRef := oastEvents[0].RawWireBlobRef
+
+	reqBlobPath, _ := store.blobFilePath(trUnique.RequestBlobRef)
+	respBlobPath, _ := store.blobFilePath(trUnique.ResponseBlobRef)
+	oastBlobPath, _ := store.blobFilePath(oastBlobRef)
+	sharedBlobPath, _ := store.blobFilePath(trShared1.ResponseBlobRef)
+	for _, p := range []string{reqBlobPath, respBlobPath, oastBlobPath, sharedBlobPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected CAS blob file %s to exist before DeleteTask: %v", p, err)
+		}
+	}
+
+	// 3. DeleteTask must stop all 4 task OAST listeners and remove orphaned CAS blobs,
+	//    while leaving otherTask's OAST listener and sharedBlobPath intact.
+	if err := store.DeleteTask(ctx, task.ID); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+
+	for _, addr := range boundAddrs {
+		conn, dialErr := net.DialTimeout("tcp", addr, 150*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			t.Fatalf("deleted task OAST listener %s is still accepting TCP connections", addr)
+		}
+	}
+	// otherTask's OAST listener must remain alive.
+	otherResp, err := client.Get(otherInter.CallbackURL)
+	if err != nil {
+		t.Fatalf("otherTask OAST listener should remain active after deleting task: %v", err)
+	}
+	_, _ = io.ReadAll(otherResp.Body)
+	_ = otherResp.Body.Close()
+	if otherResp.StatusCode != http.StatusOK {
+		t.Fatalf("otherTask OAST status = %d, want 200", otherResp.StatusCode)
+	}
+
+	for _, orphanPath := range []string{reqBlobPath, respBlobPath, oastBlobPath} {
+		if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+			t.Fatalf("orphaned CAS blob %s was not garbage-collected on DeleteTask (err=%v)", orphanPath, err)
+		}
+	}
+	if _, err := os.Stat(sharedBlobPath); err != nil {
+		t.Fatalf("shared CAS blob %s should remain while otherTask references it: %v", sharedBlobPath, err)
 	}
 }

@@ -140,6 +140,7 @@ DEFAULT_KILL_GRACE = 5.0
 DIFFICULTY_RANK = {"easy": 0, "medium": 1, "hard": 2}
 _TRUTHY = ("1", "true", "yes", "on", "y")
 _HINT_LOCK_GUARD = threading.Lock()
+_HINT_PATH_LOCKS: dict[str, threading.Lock] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -510,13 +511,24 @@ def evaluate_hint_policy(
     }
 
 
+def _get_hint_path_lock(lock_path: Path) -> threading.Lock:
+    key = os.path.abspath(str(lock_path))
+    with _HINT_LOCK_GUARD:
+        lock = _HINT_PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _HINT_PATH_LOCKS[key] = lock
+        return lock
+
+
 @contextlib.contextmanager
 def _hint_ledger_lock(cdir: Path):
     """Process- and thread-safe exclusive lock on ``<cdir>/.hint.lock``."""
 
     cdir.mkdir(parents=True, exist_ok=True)
     lock_path = cdir / ".hint.lock"
-    with _HINT_LOCK_GUARD:
+    path_lock = _get_hint_path_lock(lock_path)
+    with path_lock:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
         try:
             if fcntl is not None:
@@ -2121,6 +2133,71 @@ def scheduler_priority_key(cfg: RunnerConfig, entry: SchedulerEntry, now_mono: f
         -remaining_flags,
         str(entry.code),
     )
+
+
+def _submit_scheduled_challenge(
+    executor: concurrent.futures.Executor,
+    ctx: RunContext,
+    cfg: RunnerConfig,
+    logger: JsonLogger,
+    in_flight: dict,
+    chosen: SchedulerEntry,
+    effective_cap: int,
+    now: float,
+    remaining_run: float,
+    worker_fn: Any = None,
+) -> bool:
+    """Submit ``chosen`` to ``executor``; rollback in-flight/deepchain state on ``RuntimeError``."""
+
+    fn = process_challenge if worker_fn is None else worker_fn
+    visit_idx = chosen.visit_count
+    chosen_band = classify_visit_band(cfg, chosen, now)
+    prev_metadata_updated = chosen.metadata_updated
+    chosen.visit_count = visit_idx + 1
+    chosen.in_flight = True
+    chosen.metadata_updated = False
+    prev_correct = int(chosen.challenge.get("correct_flag_count") or 0)
+    _score, chosen_flags, _lvl = _challenge_numbers(chosen.challenge)
+    dc_in_flight = ctx.registry.deepchain_count()
+    try:
+        fut = executor.submit(
+            fn,
+            ctx,
+            dict(chosen.challenge),
+            visit_index=visit_idx,
+        )
+    except RuntimeError as exc:
+        chosen.visit_count = visit_idx
+        chosen.in_flight = False
+        chosen.metadata_updated = prev_metadata_updated
+        ctx.registry.release_deepchain(chosen.code)
+        ctx.log(
+            "scheduler_submit_failed",
+            unique_code=chosen.code,
+            visit_index=visit_idx,
+            error=str(exc),
+        )
+        return False
+    if chosen_flags > 1 and cfg.deepchain_slots > 0:
+        ctx.log(
+            "deepchain_acquired",
+            unique_code=chosen.code,
+            flag_count=chosen_flags,
+            in_flight=dc_in_flight,
+            slots=cfg.deepchain_slots,
+            effective_slots=effective_cap,
+            relaxed=bool(effective_cap > cfg.deepchain_slots),
+        )
+    if visit_idx >= 1:
+        logger.event(
+            "revisit_round",
+            round=visit_idx,
+            challenges=[chosen.code],
+            visit_band=chosen_band,
+            remaining_seconds=round(max(0.0, remaining_run), 1),
+        )
+    in_flight[fut] = (chosen, visit_idx, prev_correct)
+    return True
 
 
 def effective_deepchain_cap(
@@ -4949,38 +5026,18 @@ def run(cfg: RunnerConfig) -> int:
                         if chosen is None:
                             break
 
-                        visit_idx = chosen.visit_count
-                        chosen_band = classify_visit_band(cfg, chosen, now)
-                        chosen.visit_count += 1
-                        chosen.in_flight = True
-                        chosen.metadata_updated = False
-                        prev_correct = int(chosen.challenge.get("correct_flag_count") or 0)
-                        _score, chosen_flags, _lvl = _challenge_numbers(chosen.challenge)
-                        if chosen_flags > 1 and cfg.deepchain_slots > 0:
-                            ctx.log(
-                                "deepchain_acquired",
-                                unique_code=chosen.code,
-                                flag_count=chosen_flags,
-                                in_flight=ctx.registry.deepchain_count(),
-                                slots=cfg.deepchain_slots,
-                                effective_slots=effective_cap,
-                                relaxed=bool(effective_cap > cfg.deepchain_slots),
-                            )
-                        if visit_idx >= 1:
-                            logger.event(
-                                "revisit_round",
-                                round=visit_idx,
-                                challenges=[chosen.code],
-                                visit_band=chosen_band,
-                                remaining_seconds=round(max(0.0, remaining_run), 1),
-                            )
-                        fut = executor.submit(
-                            process_challenge,
+                        if not _submit_scheduled_challenge(
+                            executor,
                             ctx,
-                            dict(chosen.challenge),
-                            visit_index=visit_idx,
-                        )
-                        in_flight[fut] = (chosen, visit_idx, prev_correct)
+                            cfg,
+                            logger,
+                            in_flight,
+                            chosen,
+                            effective_cap,
+                            now,
+                            remaining_run,
+                        ):
+                            break
 
                 if in_flight:
                     done, _ = concurrent.futures.wait(
