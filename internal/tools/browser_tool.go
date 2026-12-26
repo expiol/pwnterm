@@ -71,6 +71,7 @@ type remoteBrowserSession struct {
 // and activeTaskID are optional: when both are available screenshots become
 // task artifacts + Evidence records; otherwise they fall back to a 0600 temp PNG.
 func NewBrowserTool(manager *browser.Manager, platformSvc *platform.Service, activeTask func() string, sessionID string) *BrowserTool {
+	installBrowserTrafficBridge(manager, platformSvc, activeTask)
 	return &BrowserTool{
 		BaseTool: &BaseTool{
 			name:        constants.ToolBrowser,

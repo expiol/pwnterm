@@ -147,12 +147,24 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	if pluginTools := a.PluginMCPToolsForTask(runCtx, currentTask); len(pluginTools) > 0 {
 		subTools = append(subTools, pluginTools...)
 	}
+	if a.isReadOnlySession() || len(a.disallowedTools()) > 0 {
+		subTools = tools.FilterReadOnlyAndDisallowed(subTools, a.isReadOnlySession(), a.disallowedTools())
+	}
 	subLoader := tools.NewToolLoader(nil, func() []types.Tool { return subTools })
-	toolNames := make([]string, 0, len(subTools))
+	subVisible := func() []types.Tool {
+		vis := subLoader.Visible()
+		if a.isReadOnlySession() || len(a.disallowedTools()) > 0 {
+			vis = tools.FilterReadOnlyAndDisallowed(vis, a.isReadOnlySession(), a.disallowedTools())
+		}
+		return vis
+	}
+	toolNames := make([]string, 0, len(subTools)+1)
 	for _, tool := range subTools {
 		toolNames = append(toolNames, tool.Name())
 	}
-	toolNames = append(toolNames, tools.ToolSearchName)
+	if !tools.IsDisallowedToolName(tools.ToolSearchName, nil, a.disallowedTools()) {
+		toolNames = append(toolNames, tools.ToolSearchName)
+	}
 	sort.Strings(toolNames)
 
 	subOpts := prompt.SubAgentOptions{
@@ -178,8 +190,8 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                  a.config.Cwd,
-		Tools:                subLoader.Visible(),
-		ToolsFunc:            subLoader.Visible,
+		Tools:                subVisible(),
+		ToolsFunc:            subVisible,
 		MaxTurns:             a.maxTurnsForSubAgent(),
 		CostBudgetUSD:        a.costBudgetUSD,
 		CostBudgetCNY:        a.costBudgetCNY,

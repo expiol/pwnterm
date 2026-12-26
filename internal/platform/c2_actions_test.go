@@ -25,8 +25,8 @@ func TestV18MigrationPluginTaskFieldsAndC2Actions(t *testing.T) {
 	if err := store.ReadDB().QueryRowContext(ctx, `SELECT MAX(version) FROM platform_migrations`).Scan(&maxVersion); err != nil {
 		t.Fatalf("read max migration: %v", err)
 	}
-	if maxVersion != 19 {
-		t.Fatalf("max migration version = %d, want 19", maxVersion)
+	if maxVersion != 21 {
+		t.Fatalf("max migration version = %d, want 21", maxVersion)
 	}
 	for _, col := range []string{"allowed_plugins_json", "report_plugin_id"} {
 		var count int

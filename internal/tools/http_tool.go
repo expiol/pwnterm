@@ -68,6 +68,10 @@ func newHTTPRequestTool(set *platformToolset) *httpRequestTool {
 					"'unauth' (or anonymous) strips credential/session headers and records identity_role = 'unauth'. " +
 					"When omitted, a request with no credential-like header is recorded as 'unauth'; a request carrying raw auth headers is recorded with identity_role = '' (unattributed, never guessed).",
 			},
+			"mutator_id": map[string]any{
+				"type":        "string",
+				"description": "Optional task-scoped request_mutator name or ID to sign/transform the request after role headers/cookies are attached.",
+			},
 		},
 		"required": []string{"url"},
 	}
@@ -89,6 +93,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		Via             string            `json:"via,omitempty"`
 		ProxyProfile    string            `json:"proxy_profile,omitempty"`
 		Role            string            `json:"role,omitempty"`
+		MutatorID       string            `json:"mutator_id,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -123,6 +128,30 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	method := strings.ToUpper(strings.TrimSpace(input.Method))
 	if method == "" {
 		method = http.MethodGet
+	}
+	if strings.TrimSpace(input.MutatorID) != "" {
+		reqPath := parsed.RequestURI()
+		if reqPath == "" {
+			reqPath = "/"
+		}
+		mutOut, merr := applyTaskRequestMutator(ctx, t.set.service.Store(), taskID, input.MutatorID, mutatorRequestInput{
+			Method:  method,
+			URL:     rawURL,
+			Path:    reqPath,
+			Headers: input.Headers,
+			Body:    input.Body,
+		})
+		if merr != nil {
+			return nil, merr
+		}
+		input.Headers = mutOut.Headers
+		input.Body = mutOut.Body
+		if mutOut.Path != "" && mutOut.Path != reqPath {
+			rawURL = parsed.Scheme + "://" + parsed.Host + mutOut.Path
+			if reparsed, perr := url.Parse(rawURL); perr == nil && reparsed.Host != "" {
+				parsed = reparsed
+			}
+		}
 	}
 	timeout := time.Duration(input.TimeoutSeconds) * time.Second
 	if timeout <= 0 {

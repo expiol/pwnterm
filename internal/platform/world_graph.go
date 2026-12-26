@@ -18,7 +18,13 @@ import (
 // Identities (Multi-role Credential & Header Pool)
 // =============================================================================
 
+const identitySelectColumns = `id, task_id, role_name, tenant, kind, headers_json, cookies_raw,
+	canary_url, expected_status, expected_marker, renewal_recipe_json, session_version, last_verified_at,
+	note, valid, source, created_at, updated_at`
+
 // UpsertIdentity creates or updates a named authentication role for a task.
+// Omitted/empty optional fields preserve previously stored values on conflict so
+// legacy callers updating credentials do not erase lifecycle/canary metadata.
 func (s *Store) UpsertIdentity(ctx context.Context, ident Identity) (Identity, error) {
 	ident.TaskID = strings.TrimSpace(ident.TaskID)
 	ident.RoleName = strings.TrimSpace(ident.RoleName)
@@ -28,8 +34,23 @@ func (s *Store) UpsertIdentity(ctx context.Context, ident Identity) (Identity, e
 	if ident.ID == "" {
 		ident.ID = NewID("idn")
 	}
+	rawKind := strings.TrimSpace(ident.Kind)
 	if ident.Kind == "" {
 		ident.Kind = "header_set"
+	} else {
+		ident.Kind = rawKind
+	}
+	ident.Tenant = strings.TrimSpace(ident.Tenant)
+	ident.CanaryURL = strings.TrimSpace(ident.CanaryURL)
+	ident.ExpectedMarker = strings.TrimSpace(ident.ExpectedMarker)
+	rawRenewal := strings.TrimSpace(ident.RenewalRecipeJSON)
+	if rawRenewal == "" {
+		rawRenewal = "{}"
+	}
+	explicitSessionVer := ident.SessionVersion
+	insertSessionVer := explicitSessionVer
+	if insertSessionVer <= 0 {
+		insertSessionVer = 1
 	}
 	now := time.Now()
 	if ident.CreatedAt.IsZero() {
@@ -45,27 +66,160 @@ func (s *Store) UpsertIdentity(ctx context.Context, ident Identity) (Identity, e
 		headersJSON = string(raw)
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO identities
-		(id, task_id, role_name, kind, headers_json, cookies_raw, note, valid, source, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		(id, task_id, role_name, tenant, kind, headers_json, cookies_raw,
+		 canary_url, expected_status, expected_marker, renewal_recipe_json, session_version, last_verified_at,
+		 note, valid, source, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(task_id, role_name) DO UPDATE SET
-			kind = excluded.kind,
-			headers_json = excluded.headers_json,
-			cookies_raw = excluded.cookies_raw,
+			tenant = CASE WHEN excluded.tenant != '' THEN excluded.tenant ELSE identities.tenant END,
+			kind = CASE WHEN ? != '' THEN excluded.kind ELSE identities.kind END,
+			headers_json = CASE WHEN excluded.headers_json != '{}' THEN excluded.headers_json ELSE identities.headers_json END,
+			cookies_raw = CASE WHEN excluded.cookies_raw != '' THEN excluded.cookies_raw ELSE identities.cookies_raw END,
+			canary_url = CASE WHEN excluded.canary_url != '' THEN excluded.canary_url ELSE identities.canary_url END,
+			expected_status = CASE WHEN excluded.expected_status > 0 THEN excluded.expected_status ELSE identities.expected_status END,
+			expected_marker = CASE WHEN excluded.expected_marker != '' THEN excluded.expected_marker ELSE identities.expected_marker END,
+			renewal_recipe_json = CASE WHEN excluded.renewal_recipe_json != '' AND excluded.renewal_recipe_json != '{}' THEN excluded.renewal_recipe_json ELSE identities.renewal_recipe_json END,
+			session_version = CASE WHEN ? > 0 THEN ? WHEN identities.session_version > 0 THEN identities.session_version ELSE 1 END,
+			last_verified_at = CASE WHEN excluded.last_verified_at > 0 THEN excluded.last_verified_at ELSE identities.last_verified_at END,
 			note = CASE WHEN excluded.note != '' THEN excluded.note ELSE identities.note END,
 			valid = excluded.valid,
 			source = CASE WHEN excluded.source != '' THEN excluded.source ELSE identities.source END,
 			updated_at = excluded.updated_at`,
-		ident.ID, ident.TaskID, ident.RoleName, ident.Kind, headersJSON, ident.CookiesRaw,
-		ident.Note, boolInt(ident.Valid), ident.Source, ms(ident.CreatedAt), ms(now))
+		ident.ID, ident.TaskID, ident.RoleName, ident.Tenant, ident.Kind, headersJSON, ident.CookiesRaw,
+		ident.CanaryURL, ident.ExpectedStatus, ident.ExpectedMarker, rawRenewal, insertSessionVer, ms(ident.LastVerifiedAt),
+		ident.Note, boolInt(ident.Valid), ident.Source, ms(ident.CreatedAt), ms(now),
+		rawKind, explicitSessionVer, explicitSessionVer)
 	if err != nil {
 		return Identity{}, err
 	}
 	return s.GetIdentityByRole(ctx, ident.TaskID, ident.RoleName)
 }
 
+// RecordIdentityCheck updates an identity's liveness status, stamps last_verified_at,
+// and optionally increments session_version after a session renewal.
+func (s *Store) RecordIdentityCheck(ctx context.Context, taskID, roleName string, valid bool, bumpSession bool) (Identity, error) {
+	taskID = strings.TrimSpace(taskID)
+	roleName = strings.TrimSpace(roleName)
+	if taskID == "" || roleName == "" {
+		return Identity{}, fmt.Errorf("identity task_id and role_name are required")
+	}
+	nowMS := ms(time.Now().UTC())
+	sessionExpr := `CASE WHEN session_version <= 0 THEN 1 ELSE session_version END`
+	if bumpSession {
+		sessionExpr = `CASE WHEN session_version <= 0 THEN 2 ELSE session_version + 1 END`
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE identities SET valid = ?, last_verified_at = ?, updated_at = ?, session_version = `+sessionExpr+` WHERE task_id = ? AND role_name = ?`,
+		boolInt(valid), nowMS, nowMS, taskID, roleName)
+	if err != nil {
+		return Identity{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Identity{}, ErrNotFound
+	}
+	return s.GetIdentityByRole(ctx, taskID, roleName)
+}
+
+// VerifyFactProvenance resolves a task-owned evidence reference (trf_*, art_*, evd_*),
+// computes the SHA-256 of its backing payload, and optionally verifies that
+// observedLiteral appears verbatim in the backing record.
+func (s *Store) VerifyFactProvenance(ctx context.Context, taskID, evidenceRef, observedLiteral string) (trustTier string, canonicalRef string, contentSHA256 string, err error) {
+	taskID = strings.TrimSpace(taskID)
+	evidenceRef = strings.TrimSpace(evidenceRef)
+	if evidenceRef == "" {
+		return "unverified_claim", "", "", nil
+	}
+	if taskID == "" {
+		return "", "", "", fmt.Errorf("task_id is required to verify provenance of %s", evidenceRef)
+	}
+
+	var backingText string
+	switch {
+	case strings.HasPrefix(evidenceRef, "trf_"):
+		tr, terr := s.GetTraffic(ctx, evidenceRef)
+		if terr != nil {
+			return "", "", "", fmt.Errorf("resolve traffic %s: %w", evidenceRef, terr)
+		}
+		if strings.TrimSpace(tr.TaskID) != taskID {
+			return "", "", "", fmt.Errorf("traffic %s does not belong to task %s", evidenceRef, taskID)
+		}
+		backingText = CanonicalHTTPProofContent(tr)
+
+	case strings.HasPrefix(evidenceRef, "art_"):
+		art, aerr := s.GetArtifact(ctx, evidenceRef)
+		if aerr != nil {
+			return "", "", "", fmt.Errorf("resolve artifact %s: %w", evidenceRef, aerr)
+		}
+		if strings.TrimSpace(art.TaskID) != taskID {
+			return "", "", "", fmt.Errorf("artifact %s does not belong to task %s", evidenceRef, taskID)
+		}
+		backingText, err = s.readArtifactBackingText(ctx, art)
+		if err != nil {
+			return "", "", "", fmt.Errorf("read artifact %s payload: %w", evidenceRef, err)
+		}
+
+	case strings.HasPrefix(evidenceRef, "evd_"):
+		ev, eerr := s.GetEvidence(ctx, evidenceRef)
+		if eerr != nil {
+			return "", "", "", fmt.Errorf("resolve evidence %s: %w", evidenceRef, eerr)
+		}
+		if strings.TrimSpace(ev.TaskID) != taskID {
+			return "", "", "", fmt.Errorf("evidence %s does not belong to task %s", evidenceRef, taskID)
+		}
+		backingText, err = s.readEvidenceBackingText(ctx, ev)
+		if err != nil {
+			return "", "", "", fmt.Errorf("read evidence %s payload: %w", evidenceRef, err)
+		}
+
+	default:
+		return "", "", "", fmt.Errorf("unsupported evidence_ref %q: expected trf_*, art_*, or evd_*", evidenceRef)
+	}
+
+	if observedLiteral != "" && !strings.Contains(backingText, observedLiteral) {
+		return "", "", "", fmt.Errorf("observed literal %q not found in referenced record %s", observedLiteral, evidenceRef)
+	}
+	sum := sha256.Sum256([]byte(backingText))
+	return "verified_fact", evidenceRef, hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Store) readArtifactBackingText(ctx context.Context, art Artifact) (string, error) {
+	if strings.TrimSpace(art.BlobPath) != "" {
+		if raw, err := os.ReadFile(art.BlobPath); err == nil {
+			return string(raw), nil
+		} else if strings.TrimSpace(art.SHA256) == "" {
+			return "", err
+		}
+	}
+	if strings.TrimSpace(art.SHA256) != "" && art.ByteSize > 0 {
+		if raw, err := s.GetBlob(ctx, art.SHA256); err == nil {
+			return string(raw), nil
+		} else if strings.TrimSpace(art.BlobPath) != "" {
+			return "", err
+		}
+	}
+	return art.DistilledSummary, nil
+}
+
+func (s *Store) readEvidenceBackingText(ctx context.Context, ev Evidence) (string, error) {
+	if strings.TrimSpace(ev.BlobRef) != "" {
+		raw, err := s.GetBlob(ctx, ev.BlobRef)
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	}
+	if ev.Content != "" {
+		return ev.Content, nil
+	}
+	if metaText := marshalEvidenceMeta(ev.Meta); metaText != "" && metaText != "{}" {
+		return metaText, nil
+	}
+	return strings.TrimSpace(ev.Title + "\n" + ev.Claim), nil
+}
+
 // GetIdentityByRole fetches one identity by (task_id, role_name).
 func (s *Store) GetIdentityByRole(ctx context.Context, taskID, roleName string) (Identity, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, role_name, kind, headers_json, cookies_raw, note, valid, source, created_at, updated_at
+	row := s.db.QueryRowContext(ctx, `SELECT `+identitySelectColumns+`
 		FROM identities WHERE task_id = ? AND role_name = ?`, strings.TrimSpace(taskID), strings.TrimSpace(roleName))
 	ident, err := scanIdentity(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -76,7 +230,7 @@ func (s *Store) GetIdentityByRole(ctx context.Context, taskID, roleName string) 
 
 // ListIdentities returns all authentication identities recorded for a task.
 func (s *Store) ListIdentities(ctx context.Context, taskID string) ([]Identity, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, role_name, kind, headers_json, cookies_raw, note, valid, source, created_at, updated_at
+	rows, err := s.db.QueryContext(ctx, `SELECT `+identitySelectColumns+`
 		FROM identities WHERE task_id = ? ORDER BY updated_at DESC`, strings.TrimSpace(taskID))
 	if err != nil {
 		return nil, err
@@ -110,15 +264,20 @@ func scanIdentity(sc scanner) (Identity, error) {
 	var id Identity
 	var headersRaw string
 	var valid int
-	var created, updated int64
-	if err := sc.Scan(&id.ID, &id.TaskID, &id.RoleName, &id.Kind, &headersRaw, &id.CookiesRaw,
+	var lastVerified, created, updated int64
+	if err := sc.Scan(&id.ID, &id.TaskID, &id.RoleName, &id.Tenant, &id.Kind, &headersRaw, &id.CookiesRaw,
+		&id.CanaryURL, &id.ExpectedStatus, &id.ExpectedMarker, &id.RenewalRecipeJSON, &id.SessionVersion, &lastVerified,
 		&id.Note, &valid, &id.Source, &created, &updated); err != nil {
 		return Identity{}, err
 	}
 	id.Valid = valid != 0
+	if id.SessionVersion <= 0 {
+		id.SessionVersion = 1
+	}
 	if headersRaw != "" && headersRaw != "{}" {
 		_ = json.Unmarshal([]byte(headersRaw), &id.Headers)
 	}
+	id.LastVerifiedAt = fromMS(lastVerified)
 	id.CreatedAt, id.UpdatedAt = fromMS(created), fromMS(updated)
 	return id, nil
 }

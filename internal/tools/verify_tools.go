@@ -29,14 +29,18 @@ import (
 // only these built-ins can produce a trusted deterministic_rule verification.
 const toolRunOracle = "run_oracle"
 
-const oracleToolDescription = "Run a built-in deterministic authorization oracle with real, in-scope HTTP probes through the task egress scope/RoE gateway and print a JSON receipt. " +
+const oracleToolDescription = "Run a built-in deterministic authorization, differential, or out-of-band callback oracle and print a JSON receipt. " +
 	"Oracles (v1): bola-diff (owner vs attacker read the same object; random attacker negative control; verifies a BOLA/IDOR finding), " +
 	"unauth-exposure (sensitive literal JSON keys in a 2xx unauth response + optional baseline role + random nonexistent-path negative control; rejects soft-200 SPA false positives), " +
-	"auth-boundary (admin-only boundary control: admin 2xx, restricted 401/403/404, restricted control_url 2xx, admin negative control non-2xx; never verifies a finding). " +
-	"On a positive vulnerability verdict the oracle records traffic with identity_role/source oracle:<id>, writes evidence, records trusted deterministic_rule verification method oracle:<id>:v1, and promotes the candidate finding to confirmed; failure is insufficient (never contradicted). " +
-	"Configure roles with upsert_identity first. Only GET/HEAD/OPTIONS are allowed; custom-http/model-defined assertions are rejected and can never verify a finding. " +
+	"auth-boundary (admin-only boundary control: admin 2xx, restricted 401/403/404, restricted control_url 2xx, admin negative control non-2xx; never verifies a finding), " +
+	"oast-callback (verifies an async out-of-band vulnerability finding when an HMAC-SHA256 verified callback event with an intact raw-wire CAS blob exists for interaction_id), " +
+	"bfla-write (admin vs non-privileged attacker on POST/PUT/PATCH/DELETE or GraphQL mutation + random negative control), " +
+	"boolean-diff (3..5 interleaved true/false paired probes + negative control requiring 100% disjoint cluster separation), " +
+	"timing-diff (4..6 interleaved baseline/delayed paired probes requiring strict Mann-Whitney U=0 separation and median delta threshold). " +
+	"On a positive vulnerability verdict the oracle records evidence, records trusted deterministic_rule verification method oracle:<id>:v1, and promotes the candidate finding to confirmed; failure is insufficient (never contradicted). " +
+	"Configure roles with upsert_identity first; optional mutator_id signs each probe after role credentials are attached. custom-http/model-defined assertions are rejected and can never verify a finding. " +
 	"The oracle url must match the finding's recorded URL (same scheme, host and normalized path; only query parameters may vary). " +
-	"bola-diff rejects admin/superadmin/root-named attacker roles and roles that resolve to identical credential headers; volatile_fields only strips allowlisted scalar timestamp/request-id metadata and never owner_field or business payload fields."
+	"bola-diff and bfla-write reject admin/superadmin/root-named attacker roles and roles that resolve to identical credential headers."
 
 type runOracleTool struct {
 	*BaseTool
@@ -57,9 +61,12 @@ func runOracleSchema() map[string]any {
 		"properties": map[string]any{
 			"task_id":         map[string]any{"type": "string", "description": "task id (defaults to the bound task / session task)"},
 			"finding_id":      map[string]any{"type": "string", "description": "candidate finding to verify; required for bola-diff and unauth-exposure, optional (never linked) for auth-boundary. The oracle url must match the finding's recorded URL: same scheme, host and normalized path (only query parameters may vary; a finding without a URL is rejected)"},
-			"oracle":          map[string]any{"type": "string", "enum": []string{verify.OracleBolaDiff, verify.OracleUnauthExposure, verify.OracleAuthBoundary}, "description": "built-in deterministic oracle (v1)"},
+			"oracle":          map[string]any{"type": "string", "enum": []string{verify.OracleBolaDiff, verify.OracleUnauthExposure, verify.OracleAuthBoundary, verify.OracleOASTCallback, verify.OracleBflaWrite, verify.OracleBooleanDiff, verify.OracleTimingDiff}, "description": "built-in deterministic oracle (v1)"},
 			"url":             map[string]any{"type": "string", "description": "in-scope absolute http(s) target URL that must match finding.URL (same scheme/host/normalized path; query may vary); for bola-diff the final path segment is the object id"},
-			"method":          map[string]any{"type": "string", "enum": []string{"GET", "HEAD", "OPTIONS"}, "description": "HTTP method (default GET; v1 oracles are read-only)"},
+			"method":          map[string]any{"type": "string", "enum": []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}, "description": "HTTP method (GET/HEAD/OPTIONS for read oracles; POST/PUT/PATCH/DELETE allowed for bfla-write; GET/POST for boolean-diff and timing-diff)"},
+			"body":            map[string]any{"type": "string", "description": "Optional request body for bfla-write, boolean-diff, or timing-diff"},
+			"content_type":    map[string]any{"type": "string", "description": "Optional Content-Type header for body probes (defaults to application/json for JSON bodies)"},
+			"mutator_id":      map[string]any{"type": "string", "description": "Optional task-scoped request_mutator name or ID applied to each probe after role credentials are attached"},
 			"timeout_seconds": map[string]any{"type": "integer", "description": "per-request timeout seconds (default 20, max 60)"},
 			"roles": map[string]any{
 				"type":        "object",
@@ -77,8 +84,13 @@ func runOracleSchema() map[string]any {
 			"volatile_fields":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "bola-diff: JSON dot paths of volatile SCALAR metadata to strip before canonical body hashing. Only allowlisted timestamp/request-id/trace-id/nonce/duration leaf fields are stripped; business payload fields (data, bankLast4, ...), objects/arrays and owner_field are never stripped and force insufficient"},
 			"sensitive_markers": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 				"description": "unauth-exposure: 1..8 literal sensitive JSON keys that must be present in the unauth response (at least one must match password|hash|secret|token|email|ssn|bank|card|phone|address; service/status are rejected)"},
-			"baseline_role": map[string]any{"type": "string", "description": "unauth-exposure: optional role whose response body hash must equal the unauth body hash"},
-			"control_url":   map[string]any{"type": "string", "description": "auth-boundary: absolute http(s) URL a non-unauth restricted role can access with 2xx (e.g. /api/v1/me), proving it is authenticated"},
+			"baseline_role":     map[string]any{"type": "string", "description": "unauth-exposure / boolean-diff / timing-diff: optional role identity for probes"},
+			"control_url":       map[string]any{"type": "string", "description": "auth-boundary: authenticated 2xx URL for restricted roles; timing-diff: baseline fast URL on the same endpoint"},
+			"false_url":         map[string]any{"type": "string", "description": "boolean-diff / timing-diff: false/baseline probe URL on the same scheme/host/path"},
+			"false_body":        map[string]any{"type": "string", "description": "boolean-diff / timing-diff: false/baseline POST body when testing body differentials on the same URL"},
+			"expected_delay_ms": map[string]any{"type": "integer", "description": "timing-diff: expected induced delay in milliseconds (1000..15000, default 2000)"},
+			"sample_pairs":      map[string]any{"type": "integer", "description": "boolean-diff (3..5) / timing-diff (4..6): number of interleaved probe pairs"},
+			"interaction_id":    map[string]any{"type": "string", "description": "oast-callback: required OAST interaction id allocated by oast_allocate for this task"},
 		},
 		"required":             []string{"oracle", "url"},
 		"additionalProperties": false,
@@ -192,6 +204,11 @@ func (t *runOracleTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 			return nil, fmt.Errorf("control_url %q is outside the authorized scope (%s)", platform.RedactURL(in.ControlURL), reason)
 		}
 	}
+	if in.FalseURL != "" {
+		if ok, reason := platform.EvaluateScope(task.ScopePolicy, in.FalseURL); !ok {
+			return nil, fmt.Errorf("false_url %q is outside the authorized scope (%s)", platform.RedactURL(in.FalseURL), reason)
+		}
+	}
 
 	// Resolve every required non-unauth role before sending any probe.
 	rolesNeeded := oracleRolesNeeded(in)
@@ -224,41 +241,71 @@ func (t *runOracleTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 			return nil, fmt.Errorf("bola-diff rejected: roles.owner (%q) and roles.attacker (%q) resolve to the same credential/session headers; two role names sharing one token are the same principal, not a BOLA diff", in.Roles.Owner, in.Roles.Attacker)
 		}
 	}
-
-	// Optional named proxy route: honor the task-default / run-inherited profile
-	// resolved by the host. run_oracle does not accept an explicit proxy_profile
-	// argument (it is not in the schema); the default egress gateway route always
-	// applies otherwise.
-	proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolRunOracle, "", task.ID, false)
-	if proxyErr != nil {
-		return nil, proxyErr
-	}
-	useProxyRoute := haveProxyRoute && !proxyRoute.IsDefault()
-	if !useProxyRoute && !hasScopedEgressHook() {
-		return nil, fmt.Errorf("%w: refusing to send live oracle probes without the scope/RoE egress gateway", errOracleGatewayUnavailable)
-	}
-
-	timeout := time.Duration(in.TimeoutSeconds) * time.Second
-	if timeout <= 0 || timeout > 60*time.Second {
-		timeout = 20 * time.Second
-	}
-	prober := &oracleHTTPProber{
-		task:          &task,
-		store:         store,
-		oracleID:      in.Oracle,
-		timeout:       timeout,
-		headersByRole: headersByRole,
-		proxyRoute:    proxyRoute,
-		useProxyRoute: useProxyRoute,
-	}
-	receipt, err := verify.Run(ctx, in, prober, verify.WithURLValidator(func(rawURL string) error {
-		if ok, reason := platform.EvaluateScope(task.ScopePolicy, rawURL); !ok {
-			return fmt.Errorf("%w: target %q is outside the authorized scope (%s)", errOracleScopeBlocked, platform.RedactURL(rawURL), reason)
+	if in.Oracle == verify.OracleBflaWrite {
+		adminFP := credentialFingerprint(headersByRole[in.Roles.Admin])
+		attackerFP := credentialFingerprint(headersByRole[in.Roles.Attacker])
+		if adminFP == "" || attackerFP == "" {
+			return nil, fmt.Errorf("bfla-write requires authenticated admin and attacker identities: role %q or %q carries no credential-like headers", in.Roles.Admin, in.Roles.Attacker)
 		}
-		return nil
-	}))
-	if err != nil {
-		return nil, err
+		if adminFP == attackerFP {
+			return nil, fmt.Errorf("bfla-write rejected: roles.admin (%q) and roles.attacker (%q) resolve to identical credential headers", in.Roles.Admin, in.Roles.Attacker)
+		}
+	}
+	if strings.TrimSpace(in.MutatorID) != "" {
+		if _, merr := store.GetRequestMutator(ctx, task.ID, in.MutatorID); merr != nil {
+			return nil, fmt.Errorf("request_mutator %q not found for task %s: %w", in.MutatorID, task.ID, merr)
+		}
+	}
+
+	var receipt verify.Receipt
+	if in.Oracle == verify.OracleOASTCallback {
+		cbEv := loadOASTCallbackEvidence(ctx, store, task.ID, in.InteractionID)
+		receipt, err = verify.Run(ctx, in, nil, verify.WithOASTEvidence(cbEv), verify.WithURLValidator(func(rawURL string) error {
+			if ok, reason := platform.EvaluateScope(task.ScopePolicy, rawURL); !ok {
+				return fmt.Errorf("%w: target %q is outside the authorized scope (%s)", errOracleScopeBlocked, platform.RedactURL(rawURL), reason)
+			}
+			return nil
+		}))
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// Optional named proxy route: honor the task-default / run-inherited profile
+		// resolved by the host. run_oracle does not accept an explicit proxy_profile
+		// argument (it is not in the schema); the default egress gateway route always
+		// applies otherwise.
+		proxyRoute, haveProxyRoute, proxyErr := resolveProxyRouteForTool(ctx, toolRunOracle, "", task.ID, false)
+		if proxyErr != nil {
+			return nil, proxyErr
+		}
+		useProxyRoute := haveProxyRoute && !proxyRoute.IsDefault()
+		if !useProxyRoute && !hasScopedEgressHook() {
+			return nil, fmt.Errorf("%w: refusing to send live oracle probes without the scope/RoE egress gateway", errOracleGatewayUnavailable)
+		}
+
+		timeout := time.Duration(in.TimeoutSeconds) * time.Second
+		if timeout <= 0 || timeout > 60*time.Second {
+			timeout = 20 * time.Second
+		}
+		prober := &oracleHTTPProber{
+			task:          &task,
+			store:         store,
+			oracleID:      in.Oracle,
+			mutatorID:     strings.TrimSpace(in.MutatorID),
+			timeout:       timeout,
+			headersByRole: headersByRole,
+			proxyRoute:    proxyRoute,
+			useProxyRoute: useProxyRoute,
+		}
+		receipt, err = verify.Run(ctx, in, prober, verify.WithURLValidator(func(rawURL string) error {
+			if ok, reason := platform.EvaluateScope(task.ScopePolicy, rawURL); !ok {
+				return fmt.Errorf("%w: target %q is outside the authorized scope (%s)", errOracleScopeBlocked, platform.RedactURL(rawURL), reason)
+			}
+			return nil
+		}))
+		if err != nil {
+			return nil, err
+		}
 	}
 	receiptJSON, err := json.Marshal(receipt)
 	if err != nil {
@@ -283,7 +330,11 @@ func (t *runOracleTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		evidenceFindingID = in.FindingID
 	}
 
-	evidenceID := platform.OracleEvidenceID(task.ID, evidenceKeyFindingID, in.Oracle, in.Method, in.URL)
+	methodDiscriminator := in.Method
+	if in.Oracle == verify.OracleOASTCallback && in.InteractionID != "" {
+		methodDiscriminator = in.Method + ":" + in.InteractionID
+	}
+	evidenceID := platform.OracleEvidenceID(task.ID, evidenceKeyFindingID, in.Oracle, methodDiscriminator, in.URL)
 	rows := make([]platform.EvidenceMatrixRow, 0, len(receipt.Requests))
 	trafficIDs := make([]string, 0, len(receipt.Requests))
 	for _, r := range receipt.Requests {
@@ -429,8 +480,14 @@ func oracleRolesNeeded(in verify.Input) []string {
 	case verify.OracleBolaDiff:
 		add(in.Roles.Owner)
 		add(in.Roles.Attacker)
+	case verify.OracleBflaWrite:
+		add(in.Roles.Admin)
+		add(in.Roles.Attacker)
 	case verify.OracleUnauthExposure:
 		add(in.BaselineRole)
+	case verify.OracleBooleanDiff, verify.OracleTimingDiff:
+		add(in.BaselineRole)
+		add(in.Roles.Attacker)
 	case verify.OracleAuthBoundary:
 		add(in.Roles.Admin)
 		for _, role := range in.Roles.Restricted {
@@ -542,6 +599,7 @@ type oracleHTTPProber struct {
 	task          *platform.Task
 	store         *platform.Store
 	oracleID      string
+	mutatorID     string
 	timeout       time.Duration
 	headersByRole map[string]map[string]string
 	proxyRoute    ProxyRoute
@@ -555,7 +613,44 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 			hdrs[k] = v
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, spec.Method, spec.URL, nil)
+	if spec.ContentType != "" && hdrs["Content-Type"] == "" {
+		hdrs["Content-Type"] = spec.ContentType
+	}
+	probeURL := spec.URL
+	probeBody := spec.Body
+	parsed, perr := url.Parse(probeURL)
+	if perr != nil || parsed.Host == "" {
+		return verify.ProbeResult{}, fmt.Errorf("invalid oracle probe url")
+	}
+	if p.mutatorID != "" {
+		reqPath := parsed.RequestURI()
+		if reqPath == "" {
+			reqPath = "/"
+		}
+		mutOut, merr := applyTaskRequestMutator(ctx, p.store, p.task.ID, p.mutatorID, mutatorRequestInput{
+			Method:  spec.Method,
+			URL:     probeURL,
+			Path:    reqPath,
+			Headers: hdrs,
+			Body:    probeBody,
+		})
+		if merr != nil {
+			return verify.ProbeResult{}, fmt.Errorf("apply request_mutator %q: %w", p.mutatorID, merr)
+		}
+		hdrs = mutOut.Headers
+		probeBody = mutOut.Body
+		if mutOut.Path != "" && mutOut.Path != reqPath {
+			probeURL = parsed.Scheme + "://" + parsed.Host + mutOut.Path
+			if rp, rerr := url.Parse(probeURL); rerr == nil && rp.Host != "" {
+				parsed = rp
+			}
+		}
+	}
+	var bodyReader io.Reader
+	if probeBody != "" {
+		bodyReader = strings.NewReader(probeBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, spec.Method, probeURL, bodyReader)
 	if err != nil {
 		return verify.ProbeResult{}, fmt.Errorf("build oracle request: %w", err)
 	}
@@ -564,11 +659,6 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 	}
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", "PwnTerm-Oracle/1")
-	}
-
-	parsed, perr := url.Parse(spec.URL)
-	if perr != nil || parsed.Host == "" {
-		return verify.ProbeResult{}, fmt.Errorf("invalid oracle probe url")
 	}
 	task := p.task
 	transport := &http.Transport{
@@ -628,12 +718,12 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 	trf, terr := p.store.AddTraffic(ctx, platform.Traffic{
 		TaskID:          task.ID,
 		Method:          spec.Method,
-		URL:             spec.URL,
+		URL:             probeURL,
 		Host:            parsed.Host,
 		Path:            parsed.Path,
 		StatusCode:      resp.StatusCode,
 		RequestHeaders:  wireRequestHeaders(parsed.Host, req.Header, nil),
-		RequestBody:     "",
+		RequestBody:     probeBody,
 		ResponseHeaders: headerToText(resp.Header),
 		ResponseBody:    string(raw),
 		DurationMS:      elapsed,
@@ -654,4 +744,64 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 		res.Error = "response body exceeded the 512KiB oracle probe limit and was truncated; rerun on a narrower endpoint"
 	}
 	return res, nil
+}
+
+func loadOASTCallbackEvidence(ctx context.Context, store *platform.Store, taskID, interactionID string) verify.OASTCallbackEvidence {
+	interaction, err := store.GetOASTInteraction(ctx, interactionID)
+	if err != nil {
+		return verify.OASTCallbackEvidence{InteractionID: interactionID}
+	}
+	ev := verify.OASTCallbackEvidence{
+		InteractionExists: true,
+		InteractionID:     interaction.ID,
+		InteractionTaskID: interaction.TaskID,
+		BoundFindingID:    interaction.FindingID,
+		CallbackURL:       interaction.CallbackURL,
+	}
+	if strings.TrimSpace(interaction.TaskID) != strings.TrimSpace(taskID) {
+		return ev
+	}
+	hmacOK, herr := store.VerifyOASTInteractionHMAC(ctx, interaction)
+	ev.InteractionHMACOK = herr == nil && hmacOK
+
+	events, lerr := store.ListOASTEvents(ctx, taskID, interaction.ID)
+	if lerr != nil || len(events) == 0 {
+		return ev
+	}
+	ev.EventCount = len(events)
+	// Prefer a non-late HMAC-valid event; fall back to the first HMAC-valid event, else first event.
+	chosen := events[0]
+	for _, item := range events {
+		if item.HMACValid && !item.Late {
+			chosen = item
+			break
+		}
+	}
+	if !chosen.HMACValid {
+		for _, item := range events {
+			if item.HMACValid {
+				chosen = item
+				break
+			}
+		}
+	}
+	ev.EventID = chosen.ID
+	ev.EventMethod = chosen.Method
+	ev.EventPath = chosen.Path
+	ev.HMACValid = chosen.HMACValid
+	ev.Late = chosen.Late
+	ev.RawWireBlobRef = chosen.RawWireBlobRef
+	ev.RawSHA256 = chosen.RawSHA256
+	ev.RawByteSize = int(chosen.ByteSize)
+	if chosen.RawWireBlobRef != "" && chosen.RawSHA256 != "" {
+		if raw, berr := store.GetBlob(ctx, chosen.RawWireBlobRef); berr == nil && len(raw) > 0 {
+			sum := sha256.Sum256(raw)
+			actualHex := hex.EncodeToString(sum[:])
+			if strings.EqualFold(actualHex, strings.TrimSpace(chosen.RawSHA256)) {
+				ev.BlobVerified = true
+				ev.RawByteSize = len(raw)
+			}
+		}
+	}
+	return ev
 }

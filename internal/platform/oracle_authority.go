@@ -36,6 +36,10 @@ const (
 	OracleBolaDiff       = "bola-diff"
 	OracleUnauthExposure = "unauth-exposure"
 	OracleAuthBoundary   = "auth-boundary"
+	OracleOASTCallback   = "oast-callback"
+	OracleBflaWrite      = "bfla-write"
+	OracleBooleanDiff    = "boolean-diff"
+	OracleTimingDiff     = "timing-diff"
 
 	OracleReceiptVersion = 1
 )
@@ -57,9 +61,17 @@ const (
 	OracleTrafficSourcePrefix  = "oracle:"
 )
 
-// BuiltinOracleIDs returns the sorted built-in oracle ids.
+// BuiltinOracleIDs returns the built-in oracle ids.
 func BuiltinOracleIDs() []string {
-	return []string{OracleBolaDiff, OracleUnauthExposure, OracleAuthBoundary}
+	return []string{
+		OracleBolaDiff,
+		OracleUnauthExposure,
+		OracleAuthBoundary,
+		OracleOASTCallback,
+		OracleBflaWrite,
+		OracleBooleanDiff,
+		OracleTimingDiff,
+	}
 }
 
 // OracleMethod returns the canonical trusted method string for a built-in
@@ -75,6 +87,10 @@ func OracleMethodWhitelist() []string {
 		OracleMethod(OracleBolaDiff),
 		OracleMethod(OracleUnauthExposure),
 		OracleMethod(OracleAuthBoundary),
+		OracleMethod(OracleOASTCallback),
+		OracleMethod(OracleBflaWrite),
+		OracleMethod(OracleBooleanDiff),
+		OracleMethod(OracleTimingDiff),
 	}
 }
 
@@ -87,6 +103,14 @@ func oracleIDFromTrustedMethod(method string) (string, bool) {
 		return OracleUnauthExposure, true
 	case OracleMethod(OracleAuthBoundary):
 		return OracleAuthBoundary, true
+	case OracleMethod(OracleOASTCallback):
+		return OracleOASTCallback, true
+	case OracleMethod(OracleBflaWrite):
+		return OracleBflaWrite, true
+	case OracleMethod(OracleBooleanDiff):
+		return OracleBooleanDiff, true
+	case OracleMethod(OracleTimingDiff):
+		return OracleTimingDiff, true
 	}
 	return "", false
 }
@@ -95,7 +119,7 @@ func oracleIDFromTrustedMethod(method string) (string, bool) {
 // oracle and whether that verdict is a positive (claim established) verdict.
 func oracleVerdictAllowed(oracleID, verdict string) (allowed, positive bool) {
 	switch oracleID {
-	case OracleBolaDiff, OracleUnauthExposure:
+	case OracleBolaDiff, OracleUnauthExposure, OracleOASTCallback, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
 		switch verdict {
 		case OracleVerdictVulnerable:
 			return true, true
@@ -149,6 +173,7 @@ type oracleReceiptRequest struct {
 	URL             string   `json:"url"`
 	StatusCode      int      `json:"statusCode"`
 	BodyBytes       int      `json:"bodyBytes"`
+	DurationMS      int64    `json:"durationMs,omitempty"`
 	BodySHA256      string   `json:"bodySha256,omitempty"`
 	CanonicalSHA256 string   `json:"canonicalSha256,omitempty"`
 	JSONKeys        []string `json:"jsonKeys,omitempty"`
@@ -172,6 +197,9 @@ type oracleReceiptRoles struct {
 
 type oracleReceiptParams struct {
 	Roles            oracleReceiptRoles `json:"roles"`
+	Body             string             `json:"body,omitempty"`
+	ContentType      string             `json:"content_type,omitempty"`
+	MutatorID        string             `json:"mutator_id,omitempty"`
 	OwnerField       string             `json:"ownerField,omitempty"`
 	OwnerValue       string             `json:"ownerValue,omitempty"`
 	AttackerSubject  string             `json:"attackerSubject,omitempty"`
@@ -179,6 +207,11 @@ type oracleReceiptParams struct {
 	SensitiveMarkers []string           `json:"sensitiveMarkers,omitempty"`
 	BaselineRole     string             `json:"baselineRole,omitempty"`
 	ControlURL       string             `json:"controlUrl,omitempty"`
+	FalseURL         string             `json:"false_url,omitempty"`
+	FalseBody        string             `json:"false_body,omitempty"`
+	ExpectedDelayMS  int                `json:"expected_delay_ms,omitempty"`
+	SamplePairs      int                `json:"sample_pairs,omitempty"`
+	InteractionID    string             `json:"interactionId,omitempty"`
 }
 
 // parseOracleReceipt decodes the strict oracle receipt JSON (unknown fields and
@@ -225,12 +258,16 @@ func isOracleNonce(nonce string) bool {
 // built-in v1 oracle plans use.
 func expectedOracleNegativeControlID(oracleID string) string {
 	switch oracleID {
-	case OracleBolaDiff:
+	case OracleBolaDiff, OracleBflaWrite:
 		return "attacker_nc"
 	case OracleUnauthExposure:
 		return "unauth_nc"
 	case OracleAuthBoundary:
 		return "admin_nc"
+	case OracleBooleanDiff:
+		return "diff_nc"
+	case OracleTimingDiff:
+		return "timing_nc"
 	}
 	return ""
 }
@@ -241,8 +278,12 @@ func oracleFirstRequestID(oracleID string) string {
 		return "owner"
 	case OracleUnauthExposure:
 		return "unauth"
-	case OracleAuthBoundary:
+	case OracleAuthBoundary, OracleBflaWrite:
 		return "admin"
+	case OracleBooleanDiff:
+		return "true_1"
+	case OracleTimingDiff:
+		return "base_1"
 	}
 	return ""
 }
@@ -329,11 +370,19 @@ func validateOracleReceiptShape(oracleID string, r *oracleReceipt, positive bool
 	if len(r.Assertions) == 0 {
 		return fmt.Errorf("has no assertions")
 	}
+	if oracleID == OracleOASTCallback {
+		return validateOASTOracleReceiptShape(r, positive)
+	}
 	wantNCAssertion := "negative_control"
-	if oracleID == OracleAuthBoundary {
-		// The auth-boundary plan names its admin negative-control check
-		// admin_negative_control (the restricted-role checks are separate).
+	switch oracleID {
+	case OracleAuthBoundary:
 		wantNCAssertion = "admin_negative_control"
+	case OracleBflaWrite:
+		wantNCAssertion = "negative_control_rejected"
+	case OracleBooleanDiff:
+		wantNCAssertion = "negative_control_disjoint"
+	case OracleTimingDiff:
+		wantNCAssertion = "strict_rank_separation"
 	}
 	allPass := true
 	hasNegativeControlAssertion := false
@@ -358,21 +407,43 @@ func validateOracleReceiptShape(oracleID string, r *oracleReceipt, positive bool
 		return fmt.Errorf("verdict %q is inconsistent with all %d assertions passing", r.Verdict, len(r.Assertions))
 	}
 	method := strings.ToUpper(strings.TrimSpace(r.Method))
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	switch oracleID {
+	case OracleBflaWrite:
+		switch method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		default:
+			return fmt.Errorf("method %q is not a supported bfla-write mutation method (POST, PUT, PATCH, DELETE)", r.Method)
+		}
+	case OracleBooleanDiff, OracleTimingDiff:
+		switch method {
+		case http.MethodGet, http.MethodPost, http.MethodHead, http.MethodOptions:
+		default:
+			return fmt.Errorf("method %q is not supported for %s", r.Method, oracleID)
+		}
 	default:
-		return fmt.Errorf("method %q is not a read method (only GET, HEAD, OPTIONS may be trusted oracle probes)", r.Method)
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			return fmt.Errorf("method %q is not a read method (only GET, HEAD, OPTIONS may be trusted oracle probes)", r.Method)
+		}
 	}
 	if !strings.HasPrefix(r.URL, "http://") && !strings.HasPrefix(r.URL, "https://") {
 		return fmt.Errorf("url must be an absolute http(s) URL")
 	}
 	switch oracleID {
-	case OracleBolaDiff, OracleUnauthExposure:
+	case OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
 		if strings.TrimSpace(r.FindingID) == "" {
 			return fmt.Errorf("is missing the findingId required for %s receipts", oracleID)
 		}
 	}
-	minRequests := map[string]int{OracleBolaDiff: 4, OracleUnauthExposure: 2, OracleAuthBoundary: 3}[oracleID]
+	minRequests := map[string]int{
+		OracleBolaDiff:       4,
+		OracleUnauthExposure: 2,
+		OracleAuthBoundary:   3,
+		OracleBflaWrite:      3,
+		OracleBooleanDiff:    7,
+		OracleTimingDiff:     9,
+	}[oracleID]
 	if len(r.Requests) < minRequests {
 		return fmt.Errorf("has %d recorded probes, want at least %d", len(r.Requests), minRequests)
 	}
@@ -416,6 +487,66 @@ func validateOracleReceiptShape(oracleID string, r *oracleReceipt, positive bool
 	}
 	if r.Requests[0].ID != oracleFirstRequestID(oracleID) {
 		return fmt.Errorf("first recorded probe is %q (want %q)", r.Requests[0].ID, oracleFirstRequestID(oracleID))
+	}
+	return nil
+}
+
+func validateOASTOracleReceiptShape(r *oracleReceipt, positive bool) error {
+	if strings.TrimSpace(r.FindingID) == "" {
+		return fmt.Errorf("is missing the findingId required for %s receipts", OracleOASTCallback)
+	}
+	if strings.TrimSpace(r.Params.InteractionID) == "" {
+		return fmt.Errorf("is missing params.interactionId required for %s receipts", OracleOASTCallback)
+	}
+	if !strings.HasPrefix(r.URL, "http://") && !strings.HasPrefix(r.URL, "https://") {
+		return fmt.Errorf("url must be an absolute http(s) URL")
+	}
+	method := strings.ToUpper(strings.TrimSpace(r.Method))
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	default:
+		return fmt.Errorf("method %q is not a read method", r.Method)
+	}
+	allPass := true
+	hasHMACAssertion := false
+	hasBlobAssertion := false
+	for i, a := range r.Assertions {
+		if strings.TrimSpace(a.ID) == "" {
+			return fmt.Errorf("assertion %d has an empty id", i)
+		}
+		if a.ID == "hmac_signature_valid" {
+			hasHMACAssertion = true
+		}
+		if a.ID == "raw_wire_blob_verified" {
+			hasBlobAssertion = true
+		}
+		if !a.Pass {
+			allPass = false
+		}
+	}
+	if !hasHMACAssertion || !hasBlobAssertion {
+		return fmt.Errorf("is missing required hmac_signature_valid or raw_wire_blob_verified assertion")
+	}
+	if positive && !allPass {
+		return fmt.Errorf("verdict %q requires every assertion to pass", r.Verdict)
+	}
+	if !positive && allPass {
+		return fmt.Errorf("verdict %q is inconsistent with all %d assertions passing", r.Verdict, len(r.Assertions))
+	}
+	if len(r.Requests) < 1 {
+		return fmt.Errorf("must record at least 1 callback request record")
+	}
+	first := r.Requests[0]
+	if first.ID != "oast_callback" || first.Purpose != "callback" {
+		return fmt.Errorf("first recorded callback entry must have id=oast_callback purpose=callback (got id=%q purpose=%q)", first.ID, first.Purpose)
+	}
+	if positive {
+		if strings.TrimSpace(first.Error) != "" {
+			return fmt.Errorf("callback record carries error %q in a positive receipt", truncateOracleDetail(first.Error, 80))
+		}
+		if !sha256HexPattern.MatchString(strings.ToLower(strings.TrimSpace(first.BodySHA256))) || first.BodyBytes <= 0 {
+			return fmt.Errorf("positive callback receipt requires a verified 64-hex raw wire sha256 and non-zero bodyBytes")
+		}
 	}
 	return nil
 }

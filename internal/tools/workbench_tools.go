@@ -109,6 +109,8 @@ func trafficReplayMatrixSchema() map[string]any {
 			"timeout_seconds":  map[string]any{"type": "integer"},
 			"follow_redirects": map[string]any{"type": "boolean"},
 			"proxy_profile":    map[string]any{"type": "string", "description": "Optional operator-defined egress proxy profile id for the whole replay matrix (task allowlist applies)."},
+			"mutator_id":       map[string]any{"type": "string", "description": "Optional task-scoped request_mutator name or ID applied per role after injecting that role's credentials."},
+			"object_hint":      map[string]any{"type": "string", "description": "Optional resource object hint (e.g. 'order', 'invoice') to display known cross-role IDs from the passive ID flow graph."},
 		},
 		"required": []string{"roles"},
 	}
@@ -330,6 +332,8 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		TimeoutSeconds  int               `json:"timeout_seconds"`
 		FollowRedirects bool              `json:"follow_redirects"`
 		ProxyProfile    string            `json:"proxy_profile,omitempty"`
+		MutatorID       string            `json:"mutator_id,omitempty"`
+		ObjectHint      string            `json:"object_hint,omitempty"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -469,7 +473,36 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 			}
 		}
 
-		req, rerr := http.NewRequestWithContext(ctx, method, rawURL, strings.NewReader(reqBody))
+		roleURL := rawURL
+		roleBody := reqBody
+		roleParsed := parsed
+		if strings.TrimSpace(in.MutatorID) != "" {
+			reqPath := parsed.RequestURI()
+			if reqPath == "" {
+				reqPath = "/"
+			}
+			mutOut, merr := applyTaskRequestMutator(ctx, t.set.service.Store(), taskID, in.MutatorID, mutatorRequestInput{
+				Method:  method,
+				URL:     roleURL,
+				Path:    reqPath,
+				Headers: hdrs,
+				Body:    roleBody,
+			})
+			if merr != nil {
+				outcomes = append(outcomes, replayOutcome{Role: role, Err: merr.Error()})
+				continue
+			}
+			hdrs = mutOut.Headers
+			roleBody = mutOut.Body
+			if mutOut.Path != "" && mutOut.Path != reqPath {
+				roleURL = parsed.Scheme + "://" + parsed.Host + mutOut.Path
+				if rp, perr := url.Parse(roleURL); perr == nil && rp.Host != "" {
+					roleParsed = rp
+				}
+			}
+		}
+
+		req, rerr := http.NewRequestWithContext(ctx, method, roleURL, strings.NewReader(roleBody))
 		if rerr != nil {
 			outcomes = append(outcomes, replayOutcome{Role: role, Err: rerr.Error()})
 			continue
@@ -490,12 +523,12 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		trf, _ := t.set.service.Store().AddTraffic(ctx, platform.Traffic{
 			TaskID:          taskID,
 			Method:          method,
-			URL:             rawURL,
-			Host:            parsed.Host,
-			Path:            parsed.Path,
+			URL:             roleURL,
+			Host:            roleParsed.Host,
+			Path:            roleParsed.Path,
 			StatusCode:      resp.StatusCode,
-			RequestHeaders:  wireRequestHeaders(parsed.Host, nil, hdrs),
-			RequestBody:     reqBody,
+			RequestHeaders:  wireRequestHeaders(roleParsed.Host, nil, hdrs),
+			RequestBody:     roleBody,
 			ResponseHeaders: headerToText(resp.Header),
 			ResponseBody:    string(rawResp),
 			DurationMS:      elapsed,
@@ -529,6 +562,14 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		}
 		fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s |\n",
 			o.Role, o.StatusCode, o.BodyBytes, keys, o.TrafficID, o.Preview)
+	}
+	if strings.TrimSpace(in.ObjectHint) != "" && len(in.Roles) > 0 {
+		if cands, cerr := t.set.service.Store().CrossRoleCandidateIDs(ctx, taskID, in.Roles[len(in.Roles)-1], in.ObjectHint, 6); cerr == nil && len(cands) > 0 {
+			b.WriteString("\nObserved Cross-Role Resource IDs (from ID Flow Graph):\n")
+			for _, c := range cands {
+				fmt.Fprintf(&b, "- owner=%s type=%s field=%s id=%s\n", c.RoleName, c.ObjectType, c.FieldName, c.ObservedID)
+			}
+		}
 	}
 
 	category := classifyMatrix(outcomes)

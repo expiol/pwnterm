@@ -196,6 +196,20 @@ func assertionByID(as []Assertion, id string) (Assertion, bool) {
 	return Assertion{}, false
 }
 
+func negativeControlAssertion(oracleID string, as []Assertion) (Assertion, bool) {
+	switch oracleID {
+	case OracleBflaWrite:
+		if a, ok := assertionByID(as, "negative_control_rejected"); ok {
+			return a, true
+		}
+	case OracleBooleanDiff:
+		if a, ok := assertionByID(as, "negative_control_disjoint"); ok {
+			return a, true
+		}
+	}
+	return assertionByID(as, "negative_control")
+}
+
 func requestByID(rs []RequestRecord, id string) (RequestRecord, bool) {
 	for _, r := range rs {
 		if r.ID == id {
@@ -255,7 +269,7 @@ func classifyReplayRuns(receipts []Receipt) (outcome, reason string, determinist
 		}
 	}
 	for _, r := range receipts {
-		nc, ok := assertionByID(r.Assertions, "negative_control")
+		nc, ok := negativeControlAssertion(r.OracleID, r.Assertions)
 		if !ok {
 			return OutcomeInconclusive, "negative-control assertion is missing from the replay receipt", true
 		}
@@ -414,7 +428,7 @@ func Replay(ctx context.Context, c *Capsule, opts ReplayOptions) (*ReplayReport,
 	nc := c.Oracle.NegativeControl
 	if nc != nil {
 		if req, ok := requestByID(first.Requests, nc.RequestID); ok {
-			a, hasA := assertionByID(first.Assertions, "negative_control")
+			a, hasA := negativeControlAssertion(first.OracleID, first.Assertions)
 			report.NegativeControl = &ReplayNegativeControl{
 				RequestID: nc.RequestID, Nonce: nc.Nonce, URL: nc.URL, Role: nc.Role,
 				Status: req.StatusCode, BodySHA256: req.BodySHA256, Pass: hasA && a.Pass,
@@ -446,10 +460,14 @@ func capsuledWriteMethods(c *Capsule) string {
 // AddRetest traffic reference. It returns "" for an unknown oracle.
 func ReplayPrimaryPositiveRequestID(oracleID string) string {
 	switch oracleID {
-	case OracleBolaDiff:
+	case OracleBolaDiff, OracleBflaWrite:
 		return "attacker"
 	case OracleUnauthExposure:
 		return "unauth"
+	case OracleBooleanDiff:
+		return "true_1"
+	case OracleTimingDiff:
+		return "delay_1"
 	}
 	return ""
 }

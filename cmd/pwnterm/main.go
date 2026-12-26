@@ -11,6 +11,7 @@ import (
 	"github.com/expiol/pwnterm/internal/cli"
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/provider"
+	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/update"
 )
 
@@ -42,6 +43,8 @@ var (
 	resumeFlag         string
 	roeFlag            string
 	promptProfileFlag  string
+	readOnlyFlag       bool
+	disallowToolsFlag  []string
 )
 
 func main() {
@@ -96,6 +99,8 @@ func init() {
 	pf.BoolVar(&proxyLLMFlag, "proxy-llm", false, "also route Model API (LLM) requests through --proxy")
 	pf.StringVar(&resumeFlag, "resume", "", "resume an interrupted durable run by ID or 'last'")
 	pf.StringVar(&roeFlag, "roe", "", "path to operator-ratified Rules of Engagement (JSON or YAML)")
+	pf.BoolVar(&readOnlyFlag, "readonly", false, "restrict session strictly to read-only inspection tools; blocks shell, file writes, and active network mutations even with --yes")
+	pf.StringSliceVar(&disallowToolsFlag, "disallow-tools", nil, "comma-separated tool names to remove and block")
 	pf.BoolVarP(&verboseFlag, "verbose", "v", false, "show tool activity and verbose diagnostics")
 	pf.BoolVarP(&debugFlag, "debug", "d", false, "enable debug diagnostics")
 
@@ -178,6 +183,8 @@ func buildConfig() *cli.Config {
 		ResumeRunID:          resumeFlag,
 		RoEFile:              roeFlag,
 		PromptProfile:        promptProfileFlag,
+		ReadOnly:             readOnlyFlag,
+		DisallowedTools:      tools.NormalizeDisallowedTools(disallowToolsFlag),
 	}
 }
 

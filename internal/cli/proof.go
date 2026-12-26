@@ -150,7 +150,14 @@ func BuildProofCapsule(ctx context.Context, store *platform.Store, findingID str
 		if receipt.OracleID == verify.OracleAuthBoundary {
 			return nil, proofInvalid("proof export refused: evidence %s is an auth-boundary control (control evidence is never a finding proof)", v.EvidenceID)
 		}
-		if receipt.OracleID != verify.OracleBolaDiff && receipt.OracleID != verify.OracleUnauthExposure {
+		exportableOracle := false
+		for _, allowedID := range verify.CapsuleOracleIDs() {
+			if receipt.OracleID == allowedID {
+				exportableOracle = true
+				break
+			}
+		}
+		if !exportableOracle {
 			return nil, proofInvalid("proof export refused: oracle %q is not an exportable built-in finding-proof oracle (allowed: %s)",
 				receipt.OracleID, strings.Join(verify.CapsuleOracleIDs(), ", "))
 		}
@@ -174,7 +181,7 @@ func BuildProofCapsule(ctx context.Context, store *platform.Store, findingID str
 		if berr != nil {
 			return nil, proofInvalid("proof export refused: %v", berr)
 		}
-		if !verify.CapsuleAllSafeMethods(cap) {
+		if receipt.OracleID != verify.OracleBflaWrite && receipt.OracleID != verify.OracleBooleanDiff && !verify.CapsuleAllSafeMethods(cap) {
 			return nil, proofInvalid("proof export refused: capsule contains a non-read method; oracle v1 proofs are read-only")
 		}
 		if verr := verify.ValidateCapsule(cap); verr != nil {

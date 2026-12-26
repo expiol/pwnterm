@@ -112,10 +112,17 @@ func (p *HTTPProber) Probe(ctx context.Context, spec ProbeSpec) (ProbeResult, er
 	if verr := p.opts.ValidateURL(actualURL); verr != nil {
 		return ProbeResult{}, fmt.Errorf("%w: %w", ErrReplayDenied, verr)
 	}
-	req, err := http.NewRequestWithContext(ctx, spec.Method, actualURL, nil)
+	var bodyReader io.Reader
+	if spec.Body != "" {
+		bodyReader = strings.NewReader(spec.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, spec.Method, actualURL, bodyReader)
 	if err != nil {
 		// Never echo the actual URL (it may carry injected query secrets).
 		return ProbeResult{}, fmt.Errorf("%w: build replay request for %s: %v", ErrReplayInvalid, platform.RedactURL(spec.URL), p.scrub(err.Error()))
+	}
+	if spec.ContentType != "" {
+		req.Header.Set("Content-Type", spec.ContentType)
 	}
 	for k, v := range p.opts.SafeHeadersByReq[spec.ID] {
 		req.Header.Set(k, v)
@@ -178,10 +185,13 @@ func (p *HTTPProber) Probe(ctx context.Context, spec ProbeSpec) (ProbeResult, er
 	defer resp.Body.Close()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxProofResponseBytes+1))
 	elapsed := time.Since(start).Milliseconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
 	transport.CloseIdleConnections()
 	if rerr != nil {
 		msg := p.scrub(rerr.Error())
-		return ProbeResult{StatusCode: resp.StatusCode, Error: "read response body: " + msg}, nil
+		return ProbeResult{StatusCode: resp.StatusCode, DurationMS: elapsed, Error: "read response body: " + msg}, nil
 	}
 	res := ProbeResult{StatusCode: resp.StatusCode, Body: raw, DurationMS: elapsed}
 	if len(raw) > maxProofResponseBytes {
