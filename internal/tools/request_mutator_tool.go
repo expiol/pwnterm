@@ -40,7 +40,7 @@ const (
 	mutatorKindSandboxJS      = "sandbox_js"
 	mutatorKindSandboxPython  = "sandbox_python"
 
-	mutatorSandboxTimeout     = 2 * time.Second
+	mutatorSandboxTimeout     = 8 * time.Second
 	mutatorSandboxMaxOutBytes = 64 * 1024
 	mutatorMaxScriptBytes     = 64 * 1024
 )
