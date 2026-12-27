@@ -2563,11 +2563,11 @@ func (t *recordGraphEdgeTool) Call(ctx context.Context, args json.RawMessage, to
 		}
 	}
 	if attID := strings.TrimSpace(in.AttemptID); attID != "" {
-		var count int
-		if qerr := t.store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM attempts WHERE id = ? AND task_id = ?`, attID, taskID).Scan(&count); qerr != nil {
+		exists, qerr := t.store.AttemptExists(ctx, taskID, attID)
+		if qerr != nil {
 			return nil, qerr
 		}
-		if count == 0 {
+		if !exists {
 			return nil, fmt.Errorf("attempt %s does not exist in current task", attID)
 		}
 	}

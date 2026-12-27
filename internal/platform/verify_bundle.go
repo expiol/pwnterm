@@ -587,7 +587,128 @@ func validateBundleFindingVerification(
 					verifiedCount, candidateCount, verifiedCount+candidateCount))
 		}
 	}
+
+	validateBundleHybridGraphAndEvidence(report, manifest, files, evidenceList, findingByID, ledger, verifiedCount, candidateCount)
 	return verifiedCount, candidateCount
+}
+
+// validateBundleHybridGraphAndEvidence verifies v22+ Graph-Native Evidence
+// packets (evidence/<id>.json) and the 4-zone TopologySnapshot (topology.json)
+// against the recomputed authority ledger so forged verified claims in either
+// document fail offline bundle verification.
+func validateBundleHybridGraphAndEvidence(
+	report *BundleVerifyReport,
+	manifest evidenceBundleManifest,
+	files map[string][]byte,
+	evidenceList []Evidence,
+	findingByID map[string]Finding,
+	ledger *verificationLedger,
+	verifiedCount, candidateCount int,
+) {
+	hasHybridDocs := false
+	bundledEvDocs := map[string][]byte{}
+	for name, raw := range files {
+		if name == "topology.json" {
+			hasHybridDocs = true
+			continue
+		}
+		if strings.HasPrefix(name, "evidence/") && strings.HasSuffix(name, ".json") {
+			hasHybridDocs = true
+			bundledEvDocs[name] = raw
+		}
+	}
+	if !hasHybridDocs {
+		return
+	}
+
+	expectedEvPaths := map[string]bool{}
+	for _, ev := range evidenceList {
+		evID := strings.TrimSpace(ev.ID)
+		if evID == "" {
+			continue
+		}
+		if err := ValidateEvidenceID(evID); err != nil {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("evidence.json contains unsafe evidence id %q: %v", evID, err))
+			continue
+		}
+		entryPath := "evidence/" + evID + ".json"
+		expectedEvPaths[entryPath] = true
+		rawDoc, ok := bundledEvDocs[entryPath]
+		if !ok {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("hybrid bundle is missing %s for evidence %s", entryPath, evID))
+			continue
+		}
+		var doc GraphEvidenceDocument
+		if err := json.Unmarshal(rawDoc, &doc); err != nil {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("decode %s: %v", entryPath, err))
+			continue
+		}
+		if doc.SchemaVersion != GraphEvidenceSchemaVersion {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s has unexpected schemaVersion %q", entryPath, doc.SchemaVersion))
+		}
+		if strings.TrimSpace(doc.ID) != evID {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s id=%q mismatches evidence %s", entryPath, doc.ID, evID))
+		}
+		if manifest.TaskID != "" && strings.TrimSpace(doc.TaskID) != strings.TrimSpace(manifest.TaskID) {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s taskId=%q mismatches manifest taskId %q", entryPath, doc.TaskID, manifest.TaskID))
+		}
+		if strings.TrimSpace(doc.Payload.SHA256) != strings.TrimSpace(ev.SHA256) {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s payload.sha256=%q mismatches evidence.json sha256=%q", entryPath, doc.Payload.SHA256, ev.SHA256))
+		}
+		if !strings.EqualFold(strings.TrimSpace(doc.Payload.BlobRef), strings.TrimSpace(ev.BlobRef)) {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s payload.blobRef=%q mismatches evidence.json blobRef=%q", entryPath, doc.Payload.BlobRef, ev.BlobRef))
+		}
+		truth := ledger.evidenceTruth(evID)
+		if doc.Verification.Truth.Verified != truth.Verified || doc.Verification.Truth.Contradicted != truth.Contradicted {
+			report.Errors = appendUnique(report.Errors,
+				fmt.Sprintf("%s verification.truth (verified=%v contradicted=%v) disagrees with recomputed authority (verified=%v contradicted=%v)",
+					entryPath, doc.Verification.Truth.Verified, doc.Verification.Truth.Contradicted, truth.Verified, truth.Contradicted))
+		}
+	}
+	for entryPath := range bundledEvDocs {
+		if !expectedEvPaths[entryPath] {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("bundle contains unreferenced evidence packet %s not present in evidence.json", entryPath))
+		}
+	}
+
+	if rawTopo, ok := files["topology.json"]; ok {
+		var snap TopologySnapshot
+		if err := json.Unmarshal(rawTopo, &snap); err != nil {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("decode topology.json: %v", err))
+			return
+		}
+		if snap.SchemaVersion != TopologySchemaVersion {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("topology.json has unexpected schemaVersion %q", snap.SchemaVersion))
+		}
+		if manifest.TaskID != "" && strings.TrimSpace(snap.TaskID) != strings.TrimSpace(manifest.TaskID) {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("topology.json taskId=%q mismatches manifest taskId %q", snap.TaskID, manifest.TaskID))
+		}
+		if snap.Summary.VerifiedFindings != verifiedCount || snap.Summary.CandidateFindings != candidateCount {
+			report.Errors = appendUnique(report.Errors,
+				fmt.Sprintf("topology.json summary finding counts (verified=%d candidates=%d) disagree with recomputed authority (verified=%d candidates=%d)",
+					snap.Summary.VerifiedFindings, snap.Summary.CandidateFindings, verifiedCount, candidateCount))
+		}
+		for _, n := range snap.Nodes {
+			if n.Kind != "finding" {
+				continue
+			}
+			fID := strings.TrimPrefix(strings.TrimSpace(n.ID), "fnd:")
+			if len(n.FindingIDs) > 0 && strings.TrimSpace(n.FindingIDs[0]) != "" {
+				fID = strings.TrimSpace(n.FindingIDs[0])
+			}
+			f, exists := findingByID[fID]
+			if !exists {
+				report.Errors = appendUnique(report.Errors, fmt.Sprintf("topology.json finding node %s references unknown finding %q", n.ID, fID))
+				continue
+			}
+			computed := ledger.findingTruth(f)
+			if n.Verified != computed.Verified || !strings.EqualFold(strings.TrimSpace(n.VerificationLevel), strings.TrimSpace(computed.Level)) {
+				report.Errors = appendUnique(report.Errors,
+					fmt.Sprintf("topology.json finding node %s (verified=%v level=%q) disagrees with recomputed authority (verified=%v level=%q)",
+						n.ID, n.Verified, n.VerificationLevel, computed.Verified, computed.Level))
+			}
+		}
+	}
 }
 
 func failBundleVerify(report BundleVerifyReport) (BundleVerifyReport, error) {

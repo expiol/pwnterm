@@ -92,14 +92,23 @@ func TestMigrationsRepairLegacyOutOfOrderState(t *testing.T) {
 	}
 	defer store.Close()
 	db := store.DB()
-	for _, table := range []string{"llm_profiles", "capture_rules", "finding_retests"} {
-		if !tableExists(t, db, table) {
-			t.Fatalf("migration repair did not create %s", table)
+	for _, version := range []int{4, 5, 6, 22} {
+		var recorded int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM platform_migrations WHERE version = ?`, version).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		if recorded != 1 {
+			t.Fatalf("migration v%d recorded count = %d, want 1", version, recorded)
 		}
 	}
 	for _, col := range []string{"merged_into", "retest_count", "last_retested_at"} {
 		if !columnExists(t, db, "findings", col) {
 			t.Fatalf("migration repair did not add findings.%s", col)
+		}
+	}
+	for _, table := range []string{"llm_profiles", "capture_rules", "finding_retests"} {
+		if tableExists(t, db, table) {
+			t.Fatalf("retired table %s should have been dropped by v22", table)
 		}
 	}
 	var versions int
@@ -251,6 +260,14 @@ func TestDeleteTaskCascadesDependentsBlobsAndRuntimeBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	taskEngDir, err := store.EngagementDir(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherEngDir, err := store.EngagementDir(ctx, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := ms(time.Now())
 	db := store.DB()
 	mustExec := func(query string, args ...any) {
@@ -262,15 +279,27 @@ func TestDeleteTaskCascadesDependentsBlobsAndRuntimeBinding(t *testing.T) {
 	mustExec(`INSERT INTO evidence (id, task_id, kind, title, created_at) VALUES ('ev1', ?, 'note', 'evidence', ?)`, task.ID, now)
 	mustExec(`INSERT INTO approvals (id, task_id, status, created_at) VALUES ('ap1', ?, 'pending', ?)`, task.ID, now)
 	mustExec(`INSERT INTO traffic (id, task_id, method, url, status_code, created_at) VALUES ('tr1', ?, 'GET', 'http://x/', 200, ?)`, task.ID, now)
-	mustExec(`INSERT INTO reports (id, task_id, title, created_at) VALUES ('rp1', ?, 'report', ?)`, task.ID, now)
-	mustExec(`INSERT INTO activities (task_id, kind, title, created_at) VALUES (?, 'note', 'activity', ?)`, task.ID, now)
 	mustExec(`INSERT INTO graph_nodes (id, task_id, kind, created_at, updated_at) VALUES ('gn1', ?, 'host', ?, ?)`, task.ID, now, now)
 	mustExec(`INSERT INTO graph_edges (task_id, src, dst, rel, created_at) VALUES (?, 'a', 'b', 'r', ?)`, task.ID, now)
 	mustExec(`INSERT INTO identities (id, task_id, role_name, created_at, updated_at) VALUES ('id1', ?, 'admin', ?, ?)`, task.ID, now, now)
 	mustExec(`INSERT INTO hypotheses (id, task_id, title, created_at, updated_at) VALUES ('hy1', ?, 'hyp', ?, ?)`, task.ID, now, now)
-	mustExec(`INSERT INTO steering_inbox (task_id, instruction, created_at) VALUES (?, 'steer', ?)`, task.ID, now)
-	mustExec(`INSERT INTO task_comments (id, task_id, body, created_at, updated_at) VALUES ('cm1', ?, 'comment', ?, ?)`, task.ID, now, now)
 	mustExec(`INSERT INTO runtimes (id, name, active_task_id, created_at) VALUES ('rt1', 'runtime', ?, ?)`, task.ID, now)
+
+	if _, err := store.AddReport(ctx, Report{ID: "rp1", TaskID: task.ID, Title: "report", Content: "# report"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendActivity(ctx, Activity{TaskID: task.ID, Kind: "note", Title: "activity"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PushSteering(ctx, task.ID, "cli", "operator", "steer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddTaskComment(ctx, TaskComment{ID: "cm1", TaskID: task.ID, Body: "comment"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveMemoryNote(ctx, MemoryNote{TaskID: task.ID, Kind: "fact", Text: "durable memory"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.UpsertAsset(ctx, Asset{TaskID: task.ID, Type: AssetDomain, Value: "delete.example.test"}); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +307,13 @@ func TestDeleteTaskCascadesDependentsBlobsAndRuntimeBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(`INSERT INTO finding_retests (id, finding_id, status, created_at) VALUES ('fr1', ?, 'passed', ?)`, finding.ID, now)
+	if _, _, err := store.AddRetest(ctx, finding.ID, "still_vulnerable", "reproduced", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(taskEngDir); err != nil {
+		t.Fatalf("expected engagement directory %s to exist before delete: %v", taskEngDir, err)
+	}
+
 	sharedRaw := []byte("shared artifact blob content")
 	art1, err := store.SaveArtifact(ctx, Artifact{TaskID: task.ID, ToolName: "Bash"}, sharedRaw)
 	if err != nil {
@@ -292,22 +327,51 @@ func TestDeleteTaskCascadesDependentsBlobsAndRuntimeBinding(t *testing.T) {
 		t.Fatalf("expected content-addressed blobs to be shared: %q vs %q", art1.BlobPath, art2.BlobPath)
 	}
 
+	sharedPayload := []byte("shared payload cas blob")
+	pay1, err := store.SavePayload(ctx, task.ID, "exploit", sharedPayload, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pay2, err := store.SavePayload(ctx, other.ID, "exploit", sharedPayload, "p2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payBlobPath, err := store.blobFilePath(pay1.BlobRef)
+	if err != nil || pay1.BlobRef != pay2.BlobRef {
+		t.Fatalf("expected shared payload blob ref: %v (%s vs %s)", err, pay1.BlobRef, pay2.BlobRef)
+	}
+
 	if err := store.DeleteTask(ctx, task.ID); err != nil {
 		t.Fatalf("DeleteTask: %v", err)
 	}
-	for _, table := range []string{"assets", "findings", "evidence", "approvals", "traffic", "reports", "activities", "graph_nodes", "graph_edges", "identities", "hypotheses", "artifacts", "steering_inbox", "task_comments"} {
+	for _, table := range []string{"assets", "findings", "evidence", "approvals", "traffic", "graph_nodes", "graph_edges", "identities", "hypotheses", "artifacts"} {
 		if n := countRows(t, db, table, "task_id = ?", task.ID); n != 0 {
 			t.Errorf("%s still has %d rows for deleted task", table, n)
 		}
 	}
-	if n := countRows(t, db, "finding_retests", "finding_id = ?", finding.ID); n != 0 {
-		t.Errorf("finding_retests still has %d rows for deleted task finding", n)
-	}
 	if n := countRows(t, db, "tasks", "id = ?", task.ID); n != 0 {
 		t.Error("task row still exists")
 	}
+	if _, err := os.Stat(taskEngDir); !os.IsNotExist(err) {
+		t.Fatalf("deleted task engagement directory %s still exists (err=%v)", taskEngDir, err)
+	}
+	if _, err := os.Stat(otherEngDir); err != nil {
+		t.Fatalf("survivor engagement directory %s missing: %v", otherEngDir, err)
+	}
+	if rpts, err := store.ListReports(ctx, task.ID, 10); err != nil || len(rpts) != 0 {
+		t.Fatalf("deleted task reports still listed: %+v (err=%v)", rpts, err)
+	}
+	if acts, err := store.ListActivity(ctx, task.ID, 0, 10); err != nil || len(acts) != 0 {
+		t.Fatalf("deleted task activities still listed: %+v (err=%v)", acts, err)
+	}
+	if retests, err := store.ListRetests(ctx, finding.ID, 10); err != nil || len(retests) != 0 {
+		t.Fatalf("deleted task retests still listed: %+v (err=%v)", retests, err)
+	}
 	if _, err := os.Stat(art1.BlobPath); err != nil {
 		t.Fatalf("blob should remain while another task references it: %v", err)
+	}
+	if _, err := os.Stat(payBlobPath); err != nil {
+		t.Fatalf("payload blob should remain while another engagement manifest references it: %v", err)
 	}
 	if parent := countRows(t, db, "tasks", "id = ? AND parent_id = ''", child.ID); parent != 1 {
 		t.Error("child task parent_id was not cleared")
@@ -315,12 +379,15 @@ func TestDeleteTaskCascadesDependentsBlobsAndRuntimeBinding(t *testing.T) {
 	if n := countRows(t, db, "runtimes", "id = 'rt1' AND active_task_id = ''"); n != 1 {
 		t.Error("runtime active_task_id was not cleared")
 	}
-	// Deleting the last referencing task must remove the shared blob.
+	// Deleting the last referencing task must remove the shared artifact & payload blobs.
 	if err := store.DeleteTask(ctx, other.ID); err != nil {
 		t.Fatalf("delete survivor: %v", err)
 	}
 	if _, err := os.Stat(art2.BlobPath); !os.IsNotExist(err) {
 		t.Fatalf("orphaned blob still exists after last task delete: %v", err)
+	}
+	if _, err := os.Stat(payBlobPath); !os.IsNotExist(err) {
+		t.Fatalf("orphaned payload blob still exists after last task delete: %v", err)
 	}
 	if err := store.DeleteTask(ctx, "PWN-does-not-exist"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown delete error = %v, want ErrNotFound", err)
@@ -388,5 +455,110 @@ func TestPruneTerminalTasksRetention(t *testing.T) {
 		if _, err := store.GetTask(ctx, id); err != nil {
 			t.Errorf("prune removed non-eligible task %s: %v", id, err)
 		}
+	}
+}
+
+func TestMigrationV22DrainsLegacyV21DatabaseAndDrops21Tables(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "platform.db")
+
+	var preV22 []migration
+	for _, m := range migrations {
+		if m.version < 22 {
+			preV22 = append(preV22, m)
+		}
+	}
+	raw := rawPlatformDB(t, path)
+	if err := applyMigrations(ctx, raw, preV22); err != nil {
+		t.Fatalf("apply v1..v21: %v", err)
+	}
+	for _, tbl := range retiredTablesV22 {
+		if !tableExists(t, raw, tbl) {
+			t.Fatalf("expected legacy v21 table %s to exist before v22", tbl)
+		}
+	}
+
+	now := ms(time.Now().UTC())
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := raw.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("seed legacy v21 (%q): %v", q, err)
+		}
+	}
+	mustExec(`INSERT INTO tasks (id, name, goal, created_at, updated_at) VALUES ('tsk_legacy1', 'Legacy Task', 'Audit legacy surface', ?, ?)`, now, now)
+	mustExec(`INSERT INTO task_comments (id, task_id, author_type, author_name, kind, body, created_at, updated_at)
+		VALUES ('cmt_leg1', 'tsk_legacy1', 'operator', 'alice', 'comment', 'Initial scope confirmed', ?, ?)`, now, now)
+	mustExec(`INSERT INTO task_comments (id, task_id, author_type, author_name, kind, body, created_at, updated_at)
+		VALUES ('cmt_leg2', 'tsk_legacy1', 'agent', 'pwnterm', 'milestone', 'Enumeration complete', ?, ?)`, now+1000, now+1000)
+	mustExec(`INSERT INTO objectives (id, task_id, statement, authorization_ref, created_at, updated_at)
+		VALUES ('obj_leg1', 'tsk_legacy1', 'Verify admin tenant isolation', 'AUTH-2026-01', ?, ?)`, now, now)
+	mustExec(`INSERT INTO llm_profiles (id, name, provider, base_url, api_key, model, is_default, created_at, updated_at)
+		VALUES ('llm_leg1', 'Legacy Claude', 'anthropic', 'https://api.anthropic.test', 'sk-test', 'claude-sonnet-4-6', 1, ?, ?)`, now, now)
+	mustExec(`INSERT INTO runs (id, task_id, kind, status, created_at, updated_at)
+		VALUES ('run_leg1', 'tsk_legacy1', 'main', 'completed', ?, ?)`, now, now)
+	mustExec(`INSERT INTO run_events (run_id, seq, type, time, trust, surface_op, prev_event_hash, data)
+		VALUES ('run_leg1', 1, 'run_started', ?, 'system', 'append', 'genesis', '{"legacy":true}')`, now)
+	mustExec(`INSERT INTO sessions (id, task_id, backend, target_scope, name, command, status, last_seq, last_seen, created_at)
+		VALUES ('ses_leg1', 'tsk_legacy1', 'pipe', 'local', 'shell', '/bin/sh', 'exited', 1, ?, ?)`, now, now)
+	mustExec(`INSERT INTO session_chunks (session_id, seq, start_offset, end_offset, sha256, stripped_text, events_json, created_at)
+		VALUES ('ses_leg1', 1, 0, 11, 'deadbeef', 'uid=0(root)', '[]', ?)`, now)
+	mustExec(`INSERT INTO worker_traces (id, task_id, worker_kind, worker_ref, worker_label, tool_name, input_summary, output_summary, is_error, duration_ms, created_at)
+		VALUES ('wtr_leg1', 'tsk_legacy1', 'subagent', 'sub-1', 'recon', 'http_probe', 'GET /admin', '200 OK', 0, 42, ?)`, now)
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw v21 db: %v", err)
+	}
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(path) running v22 migration: %v", err)
+	}
+	defer store.Close()
+
+	for _, tbl := range retiredTablesV22 {
+		if tableExists(t, store.DB(), tbl) {
+			t.Errorf("retired table %s still exists in sqlite_master after v22", tbl)
+		}
+	}
+
+	migratedTask, err := store.GetTask(ctx, "tsk_legacy1")
+	if err != nil {
+		t.Fatalf("GetTask migrated: %v", err)
+	}
+	if migratedTask.IssueKey != "PWN-1" {
+		t.Fatalf("migrated task IssueKey = %q, want PWN-1", migratedTask.IssueKey)
+	}
+	if migratedTask.Stats.Comments != 2 {
+		t.Fatalf("migrated task Stats.Comments = %d, want 2", migratedTask.Stats.Comments)
+	}
+
+	comments, err := store.ListTaskComments(ctx, "tsk_legacy1", 10)
+	if err != nil || len(comments) != 2 || comments[0].Body != "Initial scope confirmed" || comments[1].Body != "Enumeration complete" {
+		t.Fatalf("ListTaskComments migrated = %+v (err=%v)", comments, err)
+	}
+
+	obj, err := store.GetObjective(ctx, "tsk_legacy1")
+	if err != nil || obj.Statement != "Verify admin tenant isolation" || obj.AuthorizationRef != "AUTH-2026-01" {
+		t.Fatalf("GetObjective migrated = %+v (err=%v)", obj, err)
+	}
+
+	profiles, err := store.ListLLMProfiles(ctx)
+	if err != nil || len(profiles) != 1 || profiles[0].Name != "Legacy Claude" || !profiles[0].IsDefault {
+		t.Fatalf("ListLLMProfiles migrated = %+v (err=%v)", profiles, err)
+	}
+
+	events, err := store.ListRunEvents(ctx, "run_leg1", 1, 10)
+	if err != nil || len(events) != 1 || events[0].Seq != 1 || events[0].Type != "run_started" {
+		t.Fatalf("ListRunEvents migrated = %+v (err=%v)", events, err)
+	}
+
+	chunks, err := store.ReadStoredSessionChunks(ctx, "ses_leg1", 0, 10)
+	if err != nil || len(chunks) != 1 || chunks[0].StrippedText != "uid=0(root)" {
+		t.Fatalf("ReadStoredSessionChunks migrated = %+v (err=%v)", chunks, err)
+	}
+
+	traces, err := store.ListWorkerTraces(ctx, "tsk_legacy1", 10)
+	if err != nil || len(traces) != 1 || traces[0].ToolName != "http_probe" || traces[0].OutputSummary != "200 OK" {
+		t.Fatalf("ListWorkerTraces migrated = %+v (err=%v)", traces, err)
 	}
 }

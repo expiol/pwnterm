@@ -103,6 +103,8 @@ func (p *storeRuntimePersistence) ListSessionRecords(ctx context.Context, taskID
 	return out, nil
 }
 
+func (*storeRuntimePersistence) InlineSessionChunks() bool { return true }
+
 func (p *storeRuntimePersistence) AppendSessionChunkRecord(ctx context.Context, chunk rtpkg.ChunkRecord) (int64, error) {
 	return p.store.AppendStoredSessionChunk(ctx, platform.StoredSessionChunk{
 		SessionID:    chunk.SessionID,
@@ -110,6 +112,7 @@ func (p *storeRuntimePersistence) AppendSessionChunkRecord(ctx context.Context, 
 		StartOffset:  chunk.StartOffset,
 		EndOffset:    chunk.EndOffset,
 		RawBlobRef:   chunk.RawBlobRef,
+		RawText:      chunk.RawText,
 		SHA256:       chunk.SHA256,
 		StrippedText: chunk.StrippedText,
 		EventsJSON:   chunk.EventsJSON,
@@ -130,6 +133,7 @@ func (p *storeRuntimePersistence) ReadSessionChunkRecords(ctx context.Context, s
 			StartOffset:  c.StartOffset,
 			EndOffset:    c.EndOffset,
 			RawBlobRef:   c.RawBlobRef,
+			RawText:      c.RawText,
 			SHA256:       c.SHA256,
 			StrippedText: c.StrippedText,
 			EventsJSON:   c.EventsJSON,

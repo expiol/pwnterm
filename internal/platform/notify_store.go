@@ -2,48 +2,62 @@ package platform
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
-// Notification channel storage and delivery log.
+// Notification channel storage and delivery log (backed by config/notify_channels.json
+// and logs/notify_deliveries.jsonl, mode 0600).
+
+const maxNotifyDeliveriesLogLines = 5000
+
+func (s *Store) notifyChannelsPath() string {
+	dir := s.WorkspaceConfigDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "notify_channels.json")
+}
+
+func (s *Store) notifyDeliveriesPath() string {
+	dir := s.WorkspaceLogsDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "notify_deliveries.jsonl")
+}
 
 // ListNotifyChannels returns channels, newest first.
-func (s *Store) ListNotifyChannels(ctx context.Context) ([]NotifyChannel, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, kind, url, secret, events_json, enabled, created_at, updated_at
-		FROM notify_channels ORDER BY created_at DESC`)
-	if err != nil {
+func (s *Store) ListNotifyChannels(_ context.Context) ([]NotifyChannel, error) {
+	path := s.notifyChannelsPath()
+	if path == "" {
+		return nil, fmt.Errorf("store workspace config directory is unavailable")
+	}
+	var channels []NotifyChannel
+	ok, err := s.readJSONFile(path, &channels)
+	if err != nil || !ok {
 		return nil, err
 	}
-	defer rows.Close()
-	var channels []NotifyChannel
-	for rows.Next() {
-		var channel NotifyChannel
-		var events string
-		var enabled int
-		var created, updated int64
-		if err := rows.Scan(&channel.ID, &channel.Name, &channel.Kind, &channel.URL, &channel.Secret,
-			&events, &enabled, &created, &updated); err != nil {
-			return nil, err
+	for i := range channels {
+		if channels[i].Events == nil {
+			channels[i].Events = []string{}
 		}
-		channel.Enabled = enabled != 0
-		channel.CreatedAt, channel.UpdatedAt = fromMS(created), fromMS(updated)
-		_ = json.Unmarshal([]byte(events), &channel.Events)
-		if channel.Events == nil {
-			channel.Events = []string{}
-		}
-		channels = append(channels, channel)
 	}
-	return channels, rows.Err()
+	for i, j := 0, len(channels)-1; i < j; i, j = i+1, j-1 {
+		channels[i], channels[j] = channels[j], channels[i]
+	}
+	sort.SliceStable(channels, func(i, j int) bool {
+		return channels[i].CreatedAt.After(channels[j].CreatedAt)
+	})
+	return channels, nil
 }
 
 // SaveNotifyChannel creates or updates a channel.
-func (s *Store) SaveNotifyChannel(ctx context.Context, channel NotifyChannel) (NotifyChannel, error) {
+func (s *Store) SaveNotifyChannel(_ context.Context, channel NotifyChannel) (NotifyChannel, error) {
 	channel.Name = strings.TrimSpace(channel.Name)
 	channel.Kind = strings.ToLower(strings.TrimSpace(channel.Kind))
 	channel.URL = strings.TrimSpace(channel.URL)
@@ -66,96 +80,105 @@ func (s *Store) SaveNotifyChannel(ctx context.Context, channel NotifyChannel) (N
 	if len(channel.Events) == 0 {
 		channel.Events = []string{"all"}
 	}
-	events, err := json.Marshal(channel.Events)
-	if err != nil {
-		return NotifyChannel{}, err
+	path := s.notifyChannelsPath()
+	if path == "" {
+		return NotifyChannel{}, fmt.Errorf("store workspace config directory is unavailable")
 	}
 	now := time.Now()
 	channel.UpdatedAt = now
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return NotifyChannel{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if channel.ID == "" {
-		channel.ID = NewID("ntf")
-		channel.CreatedAt = now
-		if _, err := tx.ExecContext(ctx, `INSERT INTO notify_channels
-			(id, name, kind, url, secret, events_json, enabled, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?)`,
-			channel.ID, channel.Name, channel.Kind, channel.URL, channel.Secret, string(events),
-			boolInt(channel.Enabled), ms(now), ms(now)); err != nil {
-			return NotifyChannel{}, err
+
+	var channels []NotifyChannel
+	err := s.updateJSONFile(path, &channels, func(_ bool) (any, error) {
+		if channel.ID == "" {
+			channel.ID = NewID("ntf")
+			channel.CreatedAt = now
+			channels = append(channels, channel)
+			return channels, nil
 		}
-	} else {
-		var created int64
-		if err := tx.QueryRowContext(ctx, `SELECT created_at FROM notify_channels WHERE id = ?`, channel.ID).Scan(&created); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return NotifyChannel{}, ErrNotFound
+		found := false
+		for i := range channels {
+			if channels[i].ID == channel.ID {
+				channel.CreatedAt = channels[i].CreatedAt
+				channels[i] = channel
+				found = true
+				break
 			}
-			return NotifyChannel{}, err
 		}
-		channel.CreatedAt = fromMS(created)
-		if _, err := tx.ExecContext(ctx, `UPDATE notify_channels SET name = ?, kind = ?, url = ?, secret = ?,
-			events_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-			channel.Name, channel.Kind, channel.URL, channel.Secret, string(events),
-			boolInt(channel.Enabled), ms(now), channel.ID); err != nil {
-			return NotifyChannel{}, err
+		if !found {
+			return nil, ErrNotFound
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		return channels, nil
+	})
+	if err != nil {
 		return NotifyChannel{}, err
 	}
 	return channel, nil
 }
 
 // DeleteNotifyChannel removes a channel.
-func (s *Store) DeleteNotifyChannel(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM notify_channels WHERE id = ?`, id)
-	if err != nil {
-		return err
+func (s *Store) DeleteNotifyChannel(_ context.Context, id string) error {
+	path := s.notifyChannelsPath()
+	if path == "" {
+		return fmt.Errorf("store workspace config directory is unavailable")
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	var channels []NotifyChannel
+	return s.updateJSONFile(path, &channels, func(exists bool) (any, error) {
+		if !exists {
+			return nil, ErrNotFound
+		}
+		out := make([]NotifyChannel, 0, len(channels))
+		found := false
+		for _, c := range channels {
+			if c.ID == id {
+				found = true
+				continue
+			}
+			out = append(out, c)
+		}
+		if !found {
+			return nil, ErrNotFound
+		}
+		return out, nil
+	})
 }
 
 // AddNotifyDelivery records one delivery attempt.
-func (s *Store) AddNotifyDelivery(ctx context.Context, delivery NotifyDelivery) (NotifyDelivery, error) {
+func (s *Store) AddNotifyDelivery(_ context.Context, delivery NotifyDelivery) (NotifyDelivery, error) {
+	path := s.notifyDeliveriesPath()
+	if path == "" {
+		return NotifyDelivery{}, fmt.Errorf("store workspace logs directory is unavailable")
+	}
 	if delivery.ID == "" {
 		delivery.ID = NewID("dlv")
 	}
 	if delivery.CreatedAt.IsZero() {
 		delivery.CreatedAt = time.Now()
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO notify_deliveries
-		(id, channel_id, event, status, error, created_at) VALUES(?,?,?,?,?,?)`,
-		delivery.ID, delivery.ChannelID, delivery.Event, delivery.Status, delivery.Error,
-		ms(delivery.CreatedAt)); err != nil {
+	if err := appendAndBoundJSONLine(s, path, delivery, maxNotifyDeliveriesLogLines); err != nil {
 		return NotifyDelivery{}, err
 	}
 	return delivery, nil
 }
 
-// ListNotifyDeliveries returns recent delivery rows.
-func (s *Store) ListNotifyDeliveries(ctx context.Context, limit int) ([]NotifyDelivery, error) {
+// ListNotifyDeliveries returns recent delivery rows, newest first.
+func (s *Store) ListNotifyDeliveries(_ context.Context, limit int) ([]NotifyDelivery, error) {
 	limit = clampLimit(limit, 200)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, channel_id, event, status, error, created_at
-		FROM notify_deliveries ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
+	path := s.notifyDeliveriesPath()
+	if path == "" {
+		return nil, fmt.Errorf("store workspace logs directory is unavailable")
+	}
+	deliveries, err := readJSONLines[NotifyDelivery](s, path)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var deliveries []NotifyDelivery
-	for rows.Next() {
-		var delivery NotifyDelivery
-		var created int64
-		if err := rows.Scan(&delivery.ID, &delivery.ChannelID, &delivery.Event, &delivery.Status, &delivery.Error, &created); err != nil {
-			return nil, err
-		}
-		delivery.CreatedAt = fromMS(created)
-		deliveries = append(deliveries, delivery)
+	for i, j := 0, len(deliveries)-1; i < j; i, j = i+1, j-1 {
+		deliveries[i], deliveries[j] = deliveries[j], deliveries[i]
 	}
-	return deliveries, rows.Err()
+	sort.SliceStable(deliveries, func(i, j int) bool {
+		return deliveries[i].CreatedAt.After(deliveries[j].CreatedAt)
+	})
+	if len(deliveries) > limit {
+		deliveries = deliveries[:limit]
+	}
+	return deliveries, nil
 }

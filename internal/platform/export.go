@@ -473,6 +473,38 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 		seenFile[name] = true
 		files = append(files, evidenceBundleFile{name, data})
 	}
+	addJSON := func(name string, value any) {
+		addFile(name, mustJSONIndent(value))
+	}
+
+	// Include materialized 4-zone Attack & Network Topology Snapshot.
+	if topoSnap, terr := s.store.BuildTopologySnapshot(ctx, task.ID); terr != nil {
+		warnings = append(warnings, fmt.Sprintf("build topology snapshot: %v", terr))
+	} else {
+		topoSnap.TaskName = exportTask.Name
+		addJSON("topology.json", topoSnap)
+	}
+
+	// Include per-evidence Graph-Native Evidence packets (pwnterm.evidence/1).
+	for _, ev := range evidence {
+		evID := strings.TrimSpace(ev.ID)
+		if evID == "" {
+			continue
+		}
+		if verr := ValidateEvidenceID(evID); verr != nil {
+			warnings = append(warnings, fmt.Sprintf("skip unsafe evidence id %q: %v", evID, verr))
+			continue
+		}
+		evDoc, derr := s.store.BuildEvidenceDocument(ctx, task.ID, evID)
+		if derr != nil {
+			warnings = append(warnings, fmt.Sprintf("build evidence document %s: %v", evID, derr))
+			continue
+		}
+		if ref := strings.ToLower(strings.TrimSpace(ev.BlobRef)); ref != "" {
+			evDoc.Payload.BlobRelPath = "blobs/" + ref
+		}
+		addJSON("evidence/"+evID+".json", evDoc)
+	}
 
 	// Include cold-stored raw tool output artifacts (content-addressed blobs).
 	artifacts, aerr := s.store.ListArtifacts(ctx, task.ID, 500)

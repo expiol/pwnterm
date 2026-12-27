@@ -466,6 +466,8 @@ type EvidenceHTTPMeta struct {
 	URL             string `json:"url,omitempty"`
 	StatusCode      int    `json:"statusCode,omitempty"`
 	DurationMS      int64  `json:"durationMs,omitempty"`
+	ProxyProfile    string `json:"proxyProfile,omitempty"`
+	IdentityRole    string `json:"identityRole,omitempty"`
 	RequestHeaders  string `json:"requestHeaders,omitempty"`
 	RequestBody     string `json:"requestBody,omitempty"`
 	ResponseHeaders string `json:"responseHeaders,omitempty"`

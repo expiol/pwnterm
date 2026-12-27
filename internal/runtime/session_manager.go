@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -143,6 +144,7 @@ type SessionManager struct {
 	listeners   map[string]*managedListener
 	envFn       func([]string) []string
 	persistence Persistence
+	chunkBridge *inlineChunkPersistenceAdapter
 	limits      SessionLimits
 
 	reaperStop chan struct{}
@@ -187,6 +189,12 @@ func (m *SessionManager) SetPersistence(p Persistence) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.persistence = p
+	m.chunkBridge = nil
+	if p != nil {
+		if inline, ok := p.(InlineChunkPersistence); ok && inline.InlineSessionChunks() {
+			m.chunkBridge = newInlineChunkPersistenceAdapter(p)
+		}
+	}
 }
 
 // Persistence returns the configured persistence port (may be nil).
@@ -199,7 +207,55 @@ func (m *SessionManager) Persistence() Persistence {
 func (m *SessionManager) persistenceRef() Persistence {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.chunkBridge != nil {
+		return m.chunkBridge
+	}
 	return m.persistence
+}
+
+// inlineChunkPersistenceAdapter bypasses 250ms CAS .blob write amplification by
+// carrying raw PTY/pipe chunk text directly into ChunkRecord.RawText for
+// <ses_id>.cast + <ses_id>.chunks.jsonl persistence.
+type inlineChunkPersistenceAdapter struct {
+	Persistence
+	mu      sync.Mutex
+	pending map[string][]string
+}
+
+func newInlineChunkPersistenceAdapter(base Persistence) *inlineChunkPersistenceAdapter {
+	return &inlineChunkPersistenceAdapter{
+		Persistence: base,
+		pending:     make(map[string][]string),
+	}
+}
+
+func (a *inlineChunkPersistenceAdapter) PutBlob(_ context.Context, raw []byte) (string, string, error) {
+	sum := sha256.Sum256(raw)
+	shaHex := hex.EncodeToString(sum[:])
+	a.mu.Lock()
+	if len(a.pending) > 512 {
+		a.pending = make(map[string][]string)
+	}
+	a.pending[shaHex] = append(a.pending[shaHex], string(raw))
+	a.mu.Unlock()
+	return "", shaHex, nil
+}
+
+func (a *inlineChunkPersistenceAdapter) AppendSessionChunkRecord(ctx context.Context, chunk ChunkRecord) (int64, error) {
+	if chunk.RawText == "" && chunk.SHA256 != "" {
+		a.mu.Lock()
+		if list := a.pending[chunk.SHA256]; len(list) > 0 {
+			chunk.RawText = list[0]
+			if len(list) == 1 {
+				delete(a.pending, chunk.SHA256)
+			} else {
+				a.pending[chunk.SHA256] = list[1:]
+			}
+		}
+		a.mu.Unlock()
+	}
+	chunk.RawBlobRef = ""
+	return a.Persistence.AppendSessionChunkRecord(ctx, chunk)
 }
 
 // SetLimits replaces session quotas and timeout controls. A zero or negative

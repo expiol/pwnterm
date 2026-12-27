@@ -3,11 +3,14 @@ package platform
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
-// Finding retest and duplicate-merge workflow.
+// Finding retest and duplicate-merge workflow. Retest records live in
+// <engDir>/retests.jsonl while finding status/counters remain in SQLite findings.
 
 // AddRetest records one verification attempt and moves the finding's status
 // accordingly (fixed / open / retest).
@@ -25,22 +28,20 @@ func (s *Store) AddRetest(ctx context.Context, findingID, status, note, trafficI
 	now := time.Now()
 	record := FindingRetestRecord{
 		ID:        NewID("rts"),
-		FindingID: findingID,
+		FindingID: finding.ID,
 		Status:    status,
 		Note:      strings.TrimSpace(note),
 		TrafficID: strings.TrimSpace(trafficID),
 		CreatedAt: now,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	engDir, err := s.EnsureEngagementDir(ctx, finding.TaskID)
 	if err != nil {
 		return FindingRetestRecord{}, Finding{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO finding_retests
-		(id, finding_id, status, note, traffic_id, created_at) VALUES(?,?,?,?,?,?)`,
-		record.ID, record.FindingID, record.Status, record.Note, record.TrafficID, ms(now)); err != nil {
+	if err := s.appendJSONLine(filepath.Join(engDir, "retests.jsonl"), record); err != nil {
 		return FindingRetestRecord{}, Finding{}, err
 	}
+
 	nextStatus := FindingRetest
 	switch status {
 	case "fixed":
@@ -48,42 +49,63 @@ func (s *Store) AddRetest(ctx context.Context, findingID, status, note, trafficI
 	case "still_vulnerable":
 		nextStatus = FindingOpen
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE findings SET status = ?, retest_count = retest_count + 1,
+	if _, err := s.db.ExecContext(ctx, `UPDATE findings SET status = ?, retest_count = retest_count + 1,
 		last_retested_at = ?, updated_at = ? WHERE id = ?`,
-		nextStatus, ms(now), ms(now), findingID); err != nil {
+		nextStatus, ms(now), ms(now), finding.ID); err != nil {
 		return FindingRetestRecord{}, Finding{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return FindingRetestRecord{}, Finding{}, err
-	}
-	updated, err := s.GetFinding(ctx, findingID)
+	updated, err := s.GetFinding(ctx, finding.ID)
 	if err != nil {
 		return FindingRetestRecord{}, Finding{}, err
 	}
-	record.FindingID = finding.ID
 	return record, updated, nil
 }
 
 // ListRetests returns retest history, newest first.
 func (s *Store) ListRetests(ctx context.Context, findingID string, limit int) ([]FindingRetestRecord, error) {
 	limit = clampLimit(limit, 100)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, finding_id, status, note, traffic_id, created_at
-		FROM finding_retests WHERE finding_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, findingID, limit)
-	if err != nil {
-		return nil, err
+	findingID = strings.TrimSpace(findingID)
+	if findingID == "" {
+		return nil, nil
 	}
-	defer rows.Close()
+
+	var candidatePaths []string
+	if finding, err := s.GetFinding(ctx, findingID); err == nil {
+		if engDir, derr := s.EngagementDir(ctx, finding.TaskID); derr == nil {
+			candidatePaths = []string{filepath.Join(engDir, "retests.jsonl")}
+		}
+	} else {
+		dirs, derr := s.ListEngagementDirs()
+		if derr != nil {
+			return nil, derr
+		}
+		for _, dir := range dirs {
+			candidatePaths = append(candidatePaths, filepath.Join(dir, "retests.jsonl"))
+		}
+	}
+
 	var records []FindingRetestRecord
-	for rows.Next() {
-		var record FindingRetestRecord
-		var created int64
-		if err := rows.Scan(&record.ID, &record.FindingID, &record.Status, &record.Note, &record.TrafficID, &created); err != nil {
+	for _, path := range candidatePaths {
+		items, err := readJSONLines[FindingRetestRecord](s, path)
+		if err != nil {
 			return nil, err
 		}
-		record.CreatedAt = fromMS(created)
-		records = append(records, record)
+		for _, r := range items {
+			if r.FindingID == findingID {
+				records = append(records, r)
+			}
+		}
 	}
-	return records, rows.Err()
+	for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {
+		records[i], records[j] = records[j], records[i]
+	}
+	sort.SliceStable(records, func(i, j int) bool {
+		return records[i].CreatedAt.After(records[j].CreatedAt)
+	})
+	if len(records) > limit {
+		records = records[:limit]
+	}
+	return records, nil
 }
 
 // MergeFindings marks duplicates as duplicate, links them to primary and moves
@@ -121,6 +143,27 @@ func (s *Store) MergeFindings(ctx context.Context, primaryID string, duplicateID
 	}
 	if err := tx.Commit(); err != nil {
 		return Finding{}, merged, err
+	}
+	if merged > 0 {
+		if evRows, rerr := s.ReadDB().QueryContext(ctx, `SELECT id FROM evidence WHERE task_id = ? AND finding_id = ?`, primary.TaskID, primaryID); rerr == nil {
+			var reparented []string
+			for evRows.Next() {
+				var evID string
+				if evRows.Scan(&evID) == nil && strings.TrimSpace(evID) != "" {
+					reparented = append(reparented, evID)
+				}
+			}
+			_ = evRows.Close()
+			for _, evID := range reparented {
+				_ = s.SyncEvidenceDocument(ctx, primary.TaskID, evID)
+			}
+		}
+		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+			TaskID:  primary.TaskID,
+			Kind:    "findings_merged",
+			NodeID:  primaryID,
+			Summary: fmt.Sprintf("merged %d duplicate(s) into %s", merged, primaryID),
+		})
 	}
 	updated, err := s.GetFinding(ctx, primaryID)
 	if err != nil {
