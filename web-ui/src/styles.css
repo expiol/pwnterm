@@ -1898,10 +1898,51 @@ h3.finding-title {
   font-size: var(--text-micro);
 }
 .ev-inline-img {
+  display: block;
   max-height: 280px;
+  max-width: 100%;
   width: auto;
+  height: auto;
+  margin: 0 auto;
+  object-fit: contain;
   border-radius: 6px;
-  border: 1px solid var(--border);
+}
+
+.ev-media-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ev-media-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ev-media-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.ev-media-open:hover {
+  text-decoration: underline;
+}
+
+.ev-media-frame {
+  display: block;
+  padding: 6px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in oklab, var(--canvas) 75%, var(--surface));
+  overflow: hidden;
+  transition: border-color var(--dur) var(--ease);
+}
+.ev-media-frame:hover {
+  border-color: var(--accent);
 }
 
 /* Traffic */
@@ -5996,6 +6037,9 @@ details[open] > summary .fold-chevron {
 .gev-packet.is-candidate {
   --gc: var(--amber);
 }
+.gev-packet.is-surface {
+  --gc: var(--blue);
+}
 .gev-packet::before {
   content: "";
   position: absolute;
@@ -6162,6 +6206,11 @@ details[open] > summary .fold-chevron {
   --tc: var(--red);
   border-style: solid;
   background: color-mix(in oklab, var(--tc) 8%, var(--surface));
+}
+.gev-truth-box.is-surface {
+  --tc: var(--blue);
+  border-style: solid;
+  background: color-mix(in oklab, var(--tc) 6%, var(--surface));
 }
 
 .gev-truth-head {

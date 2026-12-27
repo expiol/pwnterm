@@ -105,6 +105,21 @@ function edgeKindLabel(kind: string, t: Translate): string {
   }
 }
 
+function targetGateLabel(state: string, t: Translate): string {
+  switch (state.trim().toLowerCase()) {
+    case "approved":
+      return t("门禁: 已放行", "gate:approved");
+    case "denied":
+      return t("门禁: 已拦截", "gate:denied");
+    case "pending":
+      return t("门禁: 待确认", "gate:pending");
+    case "unregistered":
+      return t("门禁: 未登记", "gate:unregistered");
+    default:
+      return t(`门禁: ${state}`, `gate:${state}`);
+  }
+}
+
 /** Zone accent used for the inspector's zone chip, matching the column header colour. */
 const ZONE_ACCENT_CLASS: Record<string, string> = {
   control_plane: "zone-accent-control",
@@ -1176,7 +1191,7 @@ function NodeInspector({
           {node.protocol && <Pill mono>{node.protocol.toUpperCase()}</Pill>}
           {node.targetGateState && (
             <Pill tone={node.targetGateState === "approved" ? "ok" : node.targetGateState === "denied" ? "bad" : "warn"}>
-              gate:{node.targetGateState}
+              {targetGateLabel(node.targetGateState, t)}
             </Pill>
           )}
           {node.runtimeId && <NodeBadge runtimeId={node.runtimeId} viaRuntimeId={node.viaRuntimeId} compact />}

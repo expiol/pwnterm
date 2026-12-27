@@ -1,9 +1,12 @@
+import { useEffect, useState } from "react";
+import { apiFetchBlob } from "../api";
 import type { EvidenceAnchor, EvidenceCategory } from "../types";
 import { formatHTTPRequestWire, formatHTTPResponseWire, type VaultItem } from "../lib/evidence";
-import { cx, shortSha, statusTone, timeAgo } from "../lib/format";
+import { cx, formatBytes, shortSha, statusTone, timeAgo } from "../lib/format";
 import { useWorkspace } from "../lib/workspace";
+import { Icon } from "./Icon";
 import { NodeBadge } from "./NodeBadge";
-import { Code, CopyButton, Pill, SectionLabel, SevBadge, type Tone } from "./ui";
+import { Code, CopyButton, Pill, SectionLabel, SevBadge, Skeleton, type Tone } from "./ui";
 
 export function ProofCategoryBadge({ category }: { category: EvidenceCategory }) {
   const { t } = useWorkspace();
@@ -147,7 +150,99 @@ export function ProofCard({
   );
 }
 
-export function ProofBody({ item, maxHeight = 300 }: { item: VaultItem; maxHeight?: number }) {
+function EvidenceBlobImage({
+  evidenceId,
+  title,
+  size,
+  maxHeight = 320,
+}: {
+  evidenceId: string;
+  title: string;
+  size?: number;
+  maxHeight?: number;
+}) {
+  const { t } = useWorkspace();
+  const [objectUrl, setObjectUrl] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let revoked = false;
+    let activeUrl = "";
+    setLoading(true);
+    setFailed(false);
+    setObjectUrl("");
+
+    apiFetchBlob(`/api/v1/evidence/${encodeURIComponent(evidenceId)}/media`, {
+      signal: ctrl.signal,
+    })
+      .then((blob) => {
+        if (revoked) return;
+        activeUrl = URL.createObjectURL(blob);
+        setObjectUrl(activeUrl);
+      })
+      .catch(() => {
+        if (revoked || ctrl.signal.aborted) return;
+        setFailed(true);
+      })
+      .finally(() => {
+        if (!revoked) setLoading(false);
+      });
+
+    return () => {
+      revoked = true;
+      ctrl.abort();
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+    };
+  }, [evidenceId]);
+
+  if (loading) {
+    return <Skeleton rows={3} />;
+  }
+  if (failed || !objectUrl) {
+    return null;
+  }
+
+  return (
+    <section className="ev-media-sec">
+      <div className="ev-media-head">
+        <SectionLabel>{t("抓拍画面预览", "Captured Screenshot")}</SectionLabel>
+        <span className="spacer" />
+        {size != null && size > 0 && <span className="mono faint small">{formatBytes(size)}</span>}
+        <a
+          href={objectUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="ev-media-open mono"
+          title={t("在新标签页查看原图", "Open full-size image")}
+        >
+          <Icon name="external" size={11} />
+          {t("原图", "Full")}
+        </a>
+      </div>
+      <a href={objectUrl} target="_blank" rel="noreferrer" className="ev-media-frame">
+        <img
+          className="ev-inline-img"
+          src={objectUrl}
+          alt={title}
+          style={{ maxHeight }}
+          loading="lazy"
+        />
+      </a>
+    </section>
+  );
+}
+
+export function ProofBody({
+  item,
+  maxHeight = 300,
+  hideShaFooter = false,
+}: {
+  item: VaultItem;
+  maxHeight?: number;
+  hideShaFooter?: boolean;
+}) {
   const { t } = useWorkspace();
 
   return (
@@ -254,14 +349,16 @@ export function ProofBody({ item, maxHeight = 300 }: { item: VaultItem; maxHeigh
           </Code>
         </section>
       ) : item.image ? (
-        <img className="ev-inline-img" src={item.image} alt={item.title} loading="lazy" />
+        <img className="ev-inline-img" src={item.image} alt={item.title} style={{ maxHeight }} loading="lazy" />
+      ) : item.isImage && item.origin === "evidence" && (item.sha256 || item.blobRef || item.artifactId) ? (
+        <EvidenceBlobImage evidenceId={item.id} title={item.title} size={item.size} maxHeight={maxHeight} />
       ) : item.content ? (
         <Code label={item.kind} maxHeight={maxHeight}>
           {item.content}
         </Code>
       ) : null}
 
-      {item.sha256 && (
+      {!hideShaFooter && item.sha256 && (
         <div className="proof-sha-footer mono faint small">
           <span>SHA-256: {shortSha(item.sha256, 24)}…</span>
           <CopyButton text={item.sha256} label={t("复制 SHA-256", "Copy SHA-256")} />

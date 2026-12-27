@@ -1445,7 +1445,12 @@ func (s *Server) handleEvidenceSubroutes(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/evidence/"), "/")
-	if rest == "" || strings.ContainsAny(rest, `/\`) || rest == "." || rest == ".." || filepath.Base(rest) != rest {
+	parts := strings.Split(rest, "/")
+	if len(parts) == 2 && parts[1] == "media" {
+		s.handleEvidenceMedia(w, r, parts[0])
+		return
+	}
+	if len(parts) != 1 || rest == "" || strings.ContainsAny(rest, `/\`) || rest == "." || rest == ".." || filepath.Base(rest) != rest {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "invalid evidence id"})
 		return
 	}
@@ -1459,6 +1464,63 @@ func (s *Server) handleEvidenceSubroutes(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *Server) handleEvidenceMedia(w http.ResponseWriter, r *http.Request, rawID string) {
+	evID := strings.TrimSpace(rawID)
+	if err := platform.ValidateEvidenceID(evID); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "invalid evidence id"})
+		return
+	}
+	store := s.cfg.Platform.Store()
+	ev, err := store.GetEvidence(r.Context(), evID)
+	if err != nil {
+		if errors.Is(err, platform.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	blobRef := strings.TrimSpace(ev.BlobRef)
+	if blobRef == "" {
+		blobRef = strings.TrimSpace(ev.SHA256)
+	}
+	if blobRef == "" && strings.TrimSpace(ev.ArtifactID) != "" {
+		if art, aerr := store.GetArtifact(r.Context(), ev.ArtifactID); aerr == nil {
+			blobRef = strings.TrimSpace(art.SHA256)
+		}
+	}
+	if blobRef == "" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "evidence has no binary blob"})
+		return
+	}
+	data, err := store.GetBlob(r.Context(), blobRef)
+	if err != nil {
+		if errors.Is(err, platform.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "evidence blob not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	const maxEvidenceMediaBytes = 20 << 20
+	if len(data) > maxEvidenceMediaBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "evidence media exceeds 20 MiB limit"})
+		return
+	}
+	ct := http.DetectContentType(data)
+	switch ct {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+	default:
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "evidence payload is not a supported raster image"})
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; sandbox")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	http.ServeContent(w, r, evID, ev.CreatedAt, bytes.NewReader(data))
 }
 
 func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) {

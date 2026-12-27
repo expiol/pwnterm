@@ -23,6 +23,8 @@ export interface VaultItem {
   findingId?: string;
   createdAt: string;
   sha256?: string;
+  blobRef?: string;
+  artifactId?: string;
   size?: number;
   content?: string;
   path?: string;
@@ -212,6 +214,8 @@ export function evidenceToItem(ev: Evidence): VaultItem {
     findingId: ev.findingId,
     createdAt: ev.createdAt,
     sha256: ev.sha256,
+    blobRef: ev.blobRef,
+    artifactId: ev.artifactId,
     size: ev.size,
     content: image && ev.content === image ? undefined : ev.content,
     path: ev.path,
@@ -224,6 +228,11 @@ export function evidenceToItem(ev: Evidence): VaultItem {
     image,
     isImage: !!image || kindLooksImage,
   };
+}
+
+export function isTerminalCastSessionId(sessionId?: string): boolean {
+  const s = (sessionId || "").trim();
+  return /^ses[_-][a-z0-9]/i.test(s);
 }
 
 export function artifactToItem(a: Artifact): VaultItem {
