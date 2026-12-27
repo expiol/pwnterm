@@ -389,6 +389,11 @@ func (s *ToolExecutionService) prepareToolUse(ctx context.Context, block ToolUse
 		}
 		return preparedToolUse{block: block, tool: tool, failure: failure}
 	}
+	if decision != nil && decision.UpdatedInput != nil {
+		if updatedBytes, merr := json.Marshal(decision.UpdatedInput); merr == nil {
+			block.Input = updatedBytes
+		}
+	}
 	return preparedToolUse{block: block, tool: tool}
 }
 

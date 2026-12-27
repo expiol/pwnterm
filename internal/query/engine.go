@@ -54,6 +54,13 @@ type QueryEngineConfig struct {
 	UserSpecifiedModel string
 	ThinkingConfig     *types.ThinkingConfig
 	MaxTurns           int
+	// ConcludeOnMaxTurns, when true, runs one final toolless (tools = nil)
+	// synthesis model call once turnCount reaches MaxTurns instead of immediately
+	// returning an empty max_turns_reached error. False by default so CLI
+	// --max-turns behavior remains backward-compatible.
+	ConcludeOnMaxTurns bool
+	// PerRunBudgetUSD caps estimated USD spend for a single engine run (0/unset = unlimited).
+	PerRunBudgetUSD float64
 	// CostBudgetUSD returns the task's max_cost_usd budget (0/unset = unlimited).
 	// The callback reads the live task budget so engagement updates take effect.
 	CostBudgetUSD func() float64
@@ -199,8 +206,11 @@ type QueryEngine struct {
 	retryPolicy  RetryPolicy
 	retrySleep   func(context.Context, time.Duration) error
 
-	lastEventSeq int64
-	drift        DriftTracker
+	lastEventSeq       int64
+	drift              DriftTracker
+	runStartCostUSD    float64
+	completedRuns      int
+	costWarningEmitted bool
 }
 
 // Usage tracks API usage.
@@ -404,7 +414,12 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 
 // SubmitMessage submits a message to the query engine and yields responses.
 func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan any, error) {
+	usdNow, _, _, _, _, _ := e.costTotals()
 	e.mu.Lock()
+	if e.completedRuns > 0 {
+		e.runStartCostUSD = usdNow
+	}
+	e.costWarningEmitted = false
 	e.startTime = time.Now()
 	e.apiDurationMs = 0
 	e.lastPrompt = prompt
@@ -416,6 +431,11 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 	output := make(chan any, 100)
 
 	go func() {
+		defer func() {
+			e.mu.Lock()
+			e.completedRuns++
+			e.mu.Unlock()
+		}()
 		defer cancel()
 		defer close(output)
 		defer func() {
@@ -759,7 +779,20 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// never to the system prompt: the system+tools+history prefix stays
 		// byte-identical across turns so DeepSeek/OpenAI/Anthropic prefix caches
 		// keep hitting while assets/hypotheses/traffic change between turns.
-		contextText := e.runtimeContextText()
+		var tailNotices []string
+		if baseCtx := e.runtimeContextText(); baseCtx != "" {
+			tailNotices = append(tailNotices, baseCtx)
+		}
+		if costNotice, costEvent := e.consumeCostBudgetWarning(); costNotice != "" {
+			tailNotices = append(tailNotices, costNotice)
+			if costEvent != nil {
+				e.emitSystem(output, costEvent)
+			}
+		}
+		if stepNotice := stepBudgetNotice(turnCount, maxTurns); stepNotice != "" {
+			tailNotices = append(tailNotices, stepNotice)
+		}
+		contextText := strings.Join(tailNotices, "\n\n")
 		req := api.MessageRequest{
 			Model:     model,
 			MaxTokens: 8192,
@@ -1032,6 +1065,14 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		turnCount++
 	}
 
+	// Max turns reached: optionally salvage accumulated tool observations with
+	// one final toolless synthesis call before falling back to max_turns_reached.
+	if maxTurns > 0 && e.config.ConcludeOnMaxTurns {
+		if e.concludeOnMaxTurns(ctx, turnCount, output) {
+			return
+		}
+	}
+
 	// Max turns reached
 	output <- e.finalizeResult(ResultMessage{
 		Type:          "result",
@@ -1046,6 +1087,165 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		FastModeState: "disabled",
 		UUID:          utils.GenerateUUID(),
 	})
+}
+
+func stepBudgetNotice(turnCount, maxTurns int) string {
+	if maxTurns < 5 {
+		return ""
+	}
+	if turnCount < int(0.8*float64(maxTurns)) {
+		return ""
+	}
+	remaining := maxTurns - turnCount
+	if remaining < 1 {
+		remaining = 1
+	}
+	return fmt.Sprintf("[STEP BUDGET: %d turn(s) remaining — consolidate conclusions and IDs]", remaining)
+}
+
+func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, output chan<- any) bool {
+	if e.abortController.IsAborted() || ctx.Err() != nil {
+		e.emitInterrupted(output, turnCount)
+		return true
+	}
+	if stop, msg := e.costBudgetStop(); stop {
+		e.emitErrorResult(output, turnCount, "cost_budget_reached", msg)
+		return true
+	}
+	if e.caller == nil && len(e.targets) == 0 {
+		return false
+	}
+
+	systemPrompt := e.buildSystemPrompt()
+	if stats := e.maybeCompact(systemPrompt, nil); stats.Compacted {
+		output <- SDKMessage{
+			Type: "system",
+			Message: map[string]string{
+				"subtype":         "compacted",
+				"before_messages": fmt.Sprintf("%d", stats.BeforeMessages),
+				"after_messages":  fmt.Sprintf("%d", stats.AfterMessages),
+				"before_tokens":   fmt.Sprintf("%d", stats.BeforeTokens),
+				"after_tokens":    fmt.Sprintf("%d", stats.AfterTokens),
+				"reason":          "threshold",
+			},
+			SessionID: e.sessionID,
+			UUID:      utils.GenerateUUID(),
+			Timestamp: time.Now().UnixMilli(),
+		}
+	}
+
+	const concludeDirective = "[MAX TURNS REACHED: tool budget exhausted — no tools are available for this final synthesis turn. Consolidate verified facts, negative results, artifact/evidence/hypothesis IDs, and concrete conclusions observed so far.]"
+	var tailParts []string
+	if baseCtx := e.runtimeContextText(); baseCtx != "" {
+		tailParts = append(tailParts, baseCtx)
+	}
+	tailParts = append(tailParts, concludeDirective)
+	contextText := strings.Join(tailParts, "\n\n")
+
+	model := e.getModel()
+	req := api.MessageRequest{
+		Model:     model,
+		MaxTokens: 8192,
+		Messages:  appendTailContext(e.convertMessagesForAPI(), contextText),
+		System:    systemPrompt,
+		Tools:     nil,
+	}
+	if e.config.ThinkingConfig != nil && e.config.ThinkingConfig.Enabled {
+		req.Thinking = &api.ThinkingConfig{
+			Type:        e.config.ThinkingConfig.Type,
+			BudgetToken: e.config.ThinkingConfig.BudgetToken,
+		}
+	}
+
+	requestMessages := e.snapshotMessages()
+	estimateMessages := append(append([]types.Message(nil), requestMessages...), types.Message{
+		Role:    "user",
+		Content: mustMarshalJSON([]api.ContentBlock{{Type: "text", Text: contextText}}),
+	})
+	requestEstimate := e.tokenEstimator().EstimateRequest(systemPrompt, nil, estimateMessages)
+	requestBudget := e.budget()
+
+	traceStart := time.Now()
+	e.emitTrace(traceRequest(req, systemPrompt, e.config.Streaming, traceTokenInfo{
+		Estimate:            requestEstimate,
+		ContextWindowTokens: requestBudget.Window,
+		ContextLimitTokens:  requestBudget.Limit,
+	}))
+	turnResult, err := e.runModelTurnWithResilience(ctx, req, output)
+	e.emitTrace(traceResponse(req, turnResult.Response, time.Since(traceStart), err))
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
+			e.emitInterrupted(output, turnCount)
+			return true
+		}
+		return false
+	}
+	response := turnResult.Response
+	if response == nil {
+		return false
+	}
+
+	e.addUsage(
+		response.Usage.InputTokens,
+		response.Usage.OutputTokens,
+		response.Usage.CacheCreationInputTokens,
+		response.Usage.CacheReadInputTokens,
+		response.Usage.PromptTokens,
+		response.Usage.ReasoningTokens,
+	)
+	e.addCost(response.Model, Usage{
+		InputTokens:              response.Usage.InputTokens,
+		OutputTokens:             response.Usage.OutputTokens,
+		CacheCreationInputTokens: response.Usage.CacheCreationInputTokens,
+		CacheReadInputTokens:     response.Usage.CacheReadInputTokens,
+		PromptTokens:             response.Usage.PromptTokens,
+		ReasoningTokens:          response.Usage.ReasoningTokens,
+	}, time.Now())
+	if e.config.OnUsage != nil {
+		e.config.OnUsage(e.getUsage())
+	}
+
+	assistantMsg := types.Message{
+		Role:    "assistant",
+		Content: mustMarshalJSON(response.Content),
+	}
+	e.appendMessages(assistantMsg)
+	e.recordAssistantMessageEvent(ctx, assistantMsg, response.StopReason)
+	e.saveSafePointCheckpoint(ctx, prompt.ComputePromptHash(systemPrompt))
+
+	output <- SDKMessage{
+		Type:      "assistant",
+		Message:   response,
+		SessionID: e.sessionID,
+		UUID:      utils.GenerateUUID(),
+		Timestamp: time.Now().UnixMilli(),
+	}
+	sessionUsage := e.getUsage()
+	output <- SDKMessage{
+		Type: "system",
+		Message: map[string]string{
+			"subtype":               "usage",
+			"prompt_tokens":         strconv.Itoa(sessionUsage.PromptTokenCount()),
+			"uncached_input_tokens": strconv.Itoa(sessionUsage.UncachedInputTokens()),
+			"cache_read_tokens":     strconv.Itoa(sessionUsage.CacheReadInputTokens),
+			"cache_creation_tokens": strconv.Itoa(sessionUsage.CacheCreationInputTokens),
+			"output_tokens":         strconv.Itoa(sessionUsage.OutputTokens),
+			"cache_hit_rate":        fmt.Sprintf("%.1f", sessionUsage.CacheHitRate()),
+		},
+		SessionID: e.sessionID,
+		UUID:      utils.GenerateUUID(),
+		Timestamp: time.Now().UnixMilli(),
+	}
+
+	synthText := assistantText(response)
+	if synthText == "" {
+		return false
+	}
+	resMsg := e.createResultMessage(turnCount, response.StopReason)
+	resMsg.Subtype = "max_turns_concluded"
+	resMsg.Result = synthText
+	output <- resMsg
+	return true
 }
 
 func (e *QueryEngine) emitInterrupted(output chan<- any, turnCount int) {
@@ -1615,17 +1815,35 @@ func (e *QueryEngine) costBudgetLimitCNY() float64 {
 	return e.config.CostBudgetCNY()
 }
 
+const costBudgetSoftWarningRatio = 0.7
+
+func (e *QueryEngine) currentRunCostUSD(totalUSD float64) float64 {
+	e.mu.RLock()
+	base := e.runStartCostUSD
+	e.mu.RUnlock()
+	runUSD := totalUSD - base
+	if runUSD < 0 {
+		return 0
+	}
+	return runUSD
+}
+
 // costBudgetStop reports whether the next model call must be blocked because
-// the estimated cost has reached max_cost_usd and/or max_cost_cny. Both budgets
-// are optional; the CNY check uses the native DeepSeek estimate (0 when the
-// session only used USD-priced models).
+// the estimated cost has reached per_run_budget_usd, max_cost_usd and/or
+// max_cost_cny. All budgets are optional; the CNY check uses the native
+// DeepSeek estimate (0 when the session only used USD-priced models).
 func (e *QueryEngine) costBudgetStop() (bool, string) {
+	perRunUSD := e.config.PerRunBudgetUSD
 	limitUSD := e.costBudgetLimitUSD()
 	limitCNY := e.costBudgetLimitCNY()
-	if limitUSD <= 0 && limitCNY <= 0 {
+	if perRunUSD <= 0 && limitUSD <= 0 && limitCNY <= 0 {
 		return false, ""
 	}
 	usd, cny, _, _, _, _ := e.costTotals()
+	runUSD := e.currentRunCostUSD(usd)
+	if perRunUSD > 0 && runUSD >= perRunUSD {
+		return true, fmt.Sprintf("estimated run cost $%.4f reached per-run budget per_run_budget_usd=$%g; stopping before the next model call", runUSD, perRunUSD)
+	}
 	if limitCNY > 0 && cny >= limitCNY {
 		return true, fmt.Sprintf("estimated cost ¥%.4f reached task budget max_cost_cny=¥%g; stopping before the next model call", cny, limitCNY)
 	}
@@ -1637,6 +1855,72 @@ func (e *QueryEngine) costBudgetStop() (bool, string) {
 		return true, msg
 	}
 	return false, ""
+}
+
+// consumeCostBudgetWarning emits a one-time tail context warning when run cost
+// or engagement cost crosses 70% of a configured USD/CNY cap.
+func (e *QueryEngine) consumeCostBudgetWarning() (string, map[string]string) {
+	perRunUSD := e.config.PerRunBudgetUSD
+	limitUSD := e.costBudgetLimitUSD()
+	limitCNY := e.costBudgetLimitCNY()
+	if perRunUSD <= 0 && limitUSD <= 0 && limitCNY <= 0 {
+		return "", nil
+	}
+	e.mu.RLock()
+	already := e.costWarningEmitted
+	e.mu.RUnlock()
+	if already {
+		return "", nil
+	}
+
+	usd, cny, _, _, _, _ := e.costTotals()
+	runUSD := e.currentRunCostUSD(usd)
+
+	bestRatio := 0.0
+	scope := ""
+	detail := ""
+	if perRunUSD > 0 {
+		if r := runUSD / perRunUSD; r >= costBudgetSoftWarningRatio && r > bestRatio {
+			bestRatio = r
+			scope = "run"
+			detail = fmt.Sprintf("$%.4f / $%g run cap", runUSD, perRunUSD)
+		}
+	}
+	if limitCNY > 0 {
+		if r := cny / limitCNY; r >= costBudgetSoftWarningRatio && r > bestRatio {
+			bestRatio = r
+			scope = "engagement_cny"
+			detail = fmt.Sprintf("¥%.4f / ¥%g engagement cap", cny, limitCNY)
+		}
+	}
+	if limitUSD > 0 {
+		if r := usd / limitUSD; r >= costBudgetSoftWarningRatio && r > bestRatio {
+			bestRatio = r
+			scope = "engagement_usd"
+			detail = fmt.Sprintf("$%.4f / $%g engagement cap", usd, limitUSD)
+		}
+	}
+	if bestRatio < costBudgetSoftWarningRatio {
+		return "", nil
+	}
+
+	e.mu.Lock()
+	if e.costWarningEmitted {
+		e.mu.Unlock()
+		return "", nil
+	}
+	e.costWarningEmitted = true
+	e.mu.Unlock()
+
+	pct := int(bestRatio * 100)
+	notice := fmt.Sprintf("[COST BUDGET: %d%% of budget consumed (%s) — prioritize high-value verification and consolidate conclusions]", pct, detail)
+	event := map[string]string{
+		"subtype": "cost_budget_warning",
+		"scope":   scope,
+		"percent": strconv.Itoa(pct),
+		"detail":  detail,
+	}
+	return notice, event
 }
 
 // costTotals returns the estimated cost and its native currency/period.
@@ -1922,6 +2206,11 @@ func (e *QueryEngine) ImportState(state EngineState) {
 	}
 	e.totalUsage = state.Usage
 	e.cost = state.Cost
+	e.runStartCostUSD = state.Cost.TotalUSD
+	e.costWarningEmitted = false
+	if len(state.Messages) > 0 || state.Cost.Tracked {
+		e.completedRuns = 1
+	}
 	e.compactionCount = state.CompactionCount
 	e.lastCompaction = state.LastCompaction
 	e.contextUsage = nil
@@ -2292,6 +2581,7 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 	}
 	e.startTime = time.Now()
 	e.apiDurationMs = 0
+	e.costWarningEmitted = false
 	runCtx, cancel := context.WithCancel(ctx)
 	e.abortController.Reset(cancel)
 	e.mu.Unlock()
@@ -2310,6 +2600,11 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 
 	output := make(chan any, 100)
 	go func() {
+		defer func() {
+			e.mu.Lock()
+			e.completedRuns++
+			e.mu.Unlock()
+		}()
 		defer cancel()
 		defer close(output)
 		cpSeq := int64(0)

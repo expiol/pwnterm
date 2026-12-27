@@ -596,3 +596,122 @@ func (s *Store) RequeueRunningHypotheses(ctx context.Context, taskID string) (in
 	}
 	return res.RowsAffected()
 }
+
+// snapshotVerifiedHypotheses records which hypotheses in taskID currently hold
+// server-verified authority before an evidence verification write.
+func (s *Store) snapshotVerifiedHypotheses(ctx context.Context, taskID string) map[string]bool {
+	out := map[string]bool{}
+	hyps, err := s.ListHypotheses(ctx, taskID, "all", 500)
+	if err != nil || len(hyps) == 0 {
+		return out
+	}
+	auth, err := s.loadHypothesisAuthority(ctx, taskID, hyps)
+	if err != nil || auth == nil {
+		return out
+	}
+	for _, h := range hyps {
+		if auth.truths[h.ID].Verified {
+			out[h.ID] = true
+		}
+	}
+	return out
+}
+
+// cascadeContradictedHypothesisDependents appends a re-review note onto every
+// downstream hypothesis (via DependsOn or ParentID, transitively) whose parent
+// or prerequisite hypothesis lost verified authority when a trusted
+// contradicted verification was recorded.
+func (s *Store) cascadeContradictedHypothesisDependents(ctx context.Context, v EvidenceVerification, preVerified map[string]bool) error {
+	if len(preVerified) == 0 {
+		return nil
+	}
+	hyps, err := s.ListHypotheses(ctx, v.TaskID, "all", 500)
+	if err != nil || len(hyps) == 0 {
+		return err
+	}
+	postAuth, err := s.loadHypothesisAuthority(ctx, v.TaskID, hyps)
+	if err != nil || postAuth == nil {
+		return err
+	}
+
+	lostVerified := map[string]bool{}
+	for id := range preVerified {
+		if !postAuth.truths[id].Verified {
+			lostVerified[id] = true
+		}
+	}
+	if len(lostVerified) == 0 {
+		return nil
+	}
+
+	// Build downstream adjacency (parent/prerequisite -> direct dependents).
+	children := map[string][]string{}
+	byID := make(map[string]Hypothesis, len(hyps))
+	for _, h := range hyps {
+		byID[h.ID] = h
+		if pid := strings.TrimSpace(h.ParentID); pid != "" {
+			children[pid] = appendUniqueString(children[pid], h.ID)
+		}
+		for _, depID := range h.DependsOn {
+			depID = strings.TrimSpace(depID)
+			if depID != "" {
+				children[depID] = appendUniqueString(children[depID], h.ID)
+			}
+		}
+	}
+
+	// Collect affected downstream hypotheses and the lost ancestor IDs that
+	// triggered re-review for each one.
+	affectedAncestors := map[string][]string{}
+	roots := make([]string, 0, len(lostVerified))
+	for rootID := range lostVerified {
+		roots = append(roots, rootID)
+	}
+	sort.Strings(roots)
+
+	for _, rootID := range roots {
+		visited := map[string]bool{rootID: true}
+		queue := append([]string(nil), children[rootID]...)
+		for len(queue) > 0 {
+			curr := queue[0]
+			queue = queue[1:]
+			if visited[curr] {
+				continue
+			}
+			visited[curr] = true
+			affectedAncestors[curr] = appendUniqueString(affectedAncestors[curr], rootID)
+			queue = append(queue, children[curr]...)
+		}
+	}
+
+	affectedIDs := make([]string, 0, len(affectedAncestors))
+	for id := range affectedAncestors {
+		affectedIDs = append(affectedIDs, id)
+	}
+	sort.Strings(affectedIDs)
+
+	for _, id := range affectedIDs {
+		h, ok := byID[id]
+		if !ok {
+			continue
+		}
+		ancestors := affectedAncestors[id]
+		sort.Strings(ancestors)
+		note := fmt.Sprintf("[Re-review required] parent hypothesis %s lost verified status after contradicted evidence %s (%s)",
+			strings.Join(ancestors, ", "), v.EvidenceID, v.VerifiedBy)
+		if !strings.Contains(h.Conclusion, note) {
+			if strings.TrimSpace(h.Conclusion) == "" {
+				h.Conclusion = note
+			} else {
+				h.Conclusion = strings.TrimSpace(h.Conclusion) + "; " + note
+			}
+		}
+		if h.Checkpoint == nil {
+			h.Checkpoint = map[string]any{}
+		}
+		h.Checkpoint["needs_rereview"] = true
+		h.Checkpoint["rereview_note"] = note
+		_, _ = s.UpdateHypothesis(ctx, h)
+	}
+	return nil
+}

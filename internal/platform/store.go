@@ -1569,6 +1569,7 @@ func (s *Store) CreateFinding(ctx context.Context, finding Finding) (Finding, er
 		ms(now), ms(now)); err != nil {
 		return Finding{}, err
 	}
+	_ = s.saveFindingNotes(ctx, finding.TaskID, finding.ID, finding.Counterevidence, finding.Assumptions)
 	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
 		TaskID:       finding.TaskID,
 		Kind:         "finding_created",
@@ -1628,6 +1629,7 @@ func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, er
 		ms(finding.UpdatedAt), finding.ID); err != nil {
 		return Finding{}, err
 	}
+	_ = s.saveFindingNotes(ctx, current.TaskID, finding.ID, finding.Counterevidence, finding.Assumptions)
 	updated, err := s.GetFinding(ctx, finding.ID)
 	if err == nil {
 		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
@@ -1651,6 +1653,11 @@ func (s *Store) GetFinding(ctx context.Context, id string) (Finding, error) {
 	finding, err := scanFinding(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Finding{}, ErrNotFound
+	}
+	if err == nil {
+		list := []Finding{finding}
+		s.enrichFindingNotes(ctx, list)
+		finding = list[0]
 	}
 	return finding, err
 }
@@ -1701,17 +1708,102 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]Findi
 		}
 		findings = append(findings, finding)
 	}
-	return findings, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.enrichFindingNotes(ctx, findings)
+	return findings, nil
+}
+
+type findingSupplementalNote struct {
+	Counterevidence string `json:"counterevidence,omitempty"`
+	Assumptions     string `json:"assumptions,omitempty"`
+}
+
+func (s *Store) saveFindingNotes(ctx context.Context, taskID, findingID, counterevidence, assumptions string) error {
+	taskID = strings.TrimSpace(taskID)
+	findingID = strings.TrimSpace(findingID)
+	if taskID == "" || findingID == "" {
+		return nil
+	}
+	counterevidence = strings.TrimSpace(counterevidence)
+	assumptions = strings.TrimSpace(assumptions)
+	var engDir string
+	var err error
+	if counterevidence == "" && assumptions == "" {
+		engDir, err = s.EngagementDir(ctx, taskID)
+		if err != nil || engDir == "" {
+			return nil
+		}
+		path := filepath.Join(engDir, "finding_notes.json")
+		if _, stErr := os.Stat(path); stErr != nil {
+			return nil
+		}
+		var current map[string]findingSupplementalNote
+		return s.updateJSONFile(path, &current, func(exists bool) (any, error) {
+			if current == nil {
+				current = map[string]findingSupplementalNote{}
+			}
+			delete(current, findingID)
+			return current, nil
+		})
+	}
+	engDir, err = s.EnsureEngagementDir(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(engDir, "finding_notes.json")
+	var current map[string]findingSupplementalNote
+	return s.updateJSONFile(path, &current, func(exists bool) (any, error) {
+		if current == nil {
+			current = map[string]findingSupplementalNote{}
+		}
+		current[findingID] = findingSupplementalNote{
+			Counterevidence: counterevidence,
+			Assumptions:     assumptions,
+		}
+		return current, nil
+	})
+}
+
+func (s *Store) enrichFindingNotes(ctx context.Context, findings []Finding) {
+	if len(findings) == 0 {
+		return
+	}
+	byTask := map[string]map[string]findingSupplementalNote{}
+	for i := range findings {
+		tid := strings.TrimSpace(findings[i].TaskID)
+		if tid == "" {
+			continue
+		}
+		notes, loaded := byTask[tid]
+		if !loaded {
+			notes = map[string]findingSupplementalNote{}
+			if engDir, err := s.EngagementDir(ctx, tid); err == nil && engDir != "" {
+				_, _ = s.readJSONFile(filepath.Join(engDir, "finding_notes.json"), &notes)
+			}
+			byTask[tid] = notes
+		}
+		if note, ok := notes[findings[i].ID]; ok {
+			findings[i].Counterevidence = note.Counterevidence
+			findings[i].Assumptions = note.Assumptions
+		}
+	}
 }
 
 // DeleteFinding removes one finding.
 func (s *Store) DeleteFinding(ctx context.Context, id string) error {
+	var taskID string
+	_ = s.db.QueryRowContext(ctx, `SELECT task_id FROM findings WHERE id = ?`, id).Scan(&taskID)
 	res, err := s.db.ExecContext(ctx, `DELETE FROM findings WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	if taskID != "" {
+		_ = s.saveFindingNotes(ctx, taskID, id, "", "")
 	}
 	return nil
 }
@@ -1965,6 +2057,32 @@ func (s *Store) ListApprovals(ctx context.Context, taskID, status string, limit 
 		items = append(items, a)
 	}
 	return items, rows.Err()
+}
+
+// GetApproval loads one approval record by ID.
+func (s *Store) GetApproval(ctx context.Context, id string) (Approval, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, task_id, session_id, turn_id, tool_use_id, tool_name,
+		tool_input, risk_level, risk_reason, status, decision, feedback, decided_by, decided_at, created_at
+		FROM approvals WHERE id = ?`, strings.TrimSpace(id))
+	app, err := scanApproval(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Approval{}, ErrNotFound
+	}
+	return app, err
+}
+
+// UpdatePendingApprovalInput replaces tool_input on a still-pending approval
+// when an operator uses Edit & Allow before resolving it.
+func (s *Store) UpdatePendingApprovalInput(ctx context.Context, id, modifiedInput string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE approvals SET tool_input = ? WHERE id = ? AND status = ?`,
+		modifiedInput, strings.TrimSpace(id), ApprovalPending)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // DecideApproval records approve/deny (plus optional operator feedback) for a

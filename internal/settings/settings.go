@@ -105,7 +105,21 @@ type Config struct {
 	// ProxyProfiles are operator-defined named egress profiles (v3.2). Empty
 	// (or absent) keeps the v3.1 single-upstream behaviour unchanged.
 	ProxyProfiles map[string]ProxyProfile `json:"proxyProfiles,omitempty"`
+	// RoleProfiles maps execution roles ("planner", "challenger", "worker",
+	// "subagent") to named profile keys in Profiles for role-tiered model routing.
+	RoleProfiles map[string]string `json:"roleProfiles,omitempty"`
+	// PerAgentMaxCostUSD caps estimated USD spend for a single agent/worker run
+	// (0 = unlimited).
+	PerAgentMaxCostUSD float64 `json:"perAgentMaxCostUsd,omitempty"`
 }
+
+// Canonical role names for Config.RoleProfiles.
+const (
+	RolePlanner    = "planner"
+	RoleChallenger = "challenger"
+	RoleWorker     = "worker"
+	RoleSubagent   = "subagent"
+)
 
 // Default returns the built-in defaults.
 func Default() *Config {
@@ -196,6 +210,24 @@ func Load() (*Config, error) {
 	}
 	if cfg.Retry.ProviderMaxRetries < 0 {
 		cfg.Retry.ProviderMaxRetries = 0
+	}
+	if cfg.PerAgentMaxCostUSD < 0 {
+		cfg.PerAgentMaxCostUSD = 0
+	}
+	if len(cfg.RoleProfiles) > 0 {
+		cleaned := make(map[string]string, len(cfg.RoleProfiles))
+		for role, prof := range cfg.RoleProfiles {
+			r := strings.ToLower(strings.TrimSpace(role))
+			p := strings.TrimSpace(prof)
+			if r != "" && p != "" {
+				cleaned[r] = p
+			}
+		}
+		if len(cleaned) == 0 {
+			cfg.RoleProfiles = nil
+		} else {
+			cfg.RoleProfiles = cleaned
+		}
 	}
 	return cfg, nil
 }
@@ -314,6 +346,47 @@ func (c *Config) Active() (string, Profile, bool) {
 	}
 	p, ok := c.Profiles[name]
 	return name, p, ok
+}
+
+// ProfileForRole returns the configured profile name for role ("planner",
+// "challenger", "worker", "subagent") when present in Profiles, or "" to fall
+// back to the default active profile.
+func (c *Config) ProfileForRole(role string) string {
+	if c == nil || len(c.RoleProfiles) == 0 {
+		return ""
+	}
+	key := strings.ToLower(strings.TrimSpace(role))
+	if key == "" {
+		return ""
+	}
+	profName := strings.TrimSpace(c.RoleProfiles[key])
+	if profName == "" {
+		for k, v := range c.RoleProfiles {
+			if strings.EqualFold(strings.TrimSpace(k), key) {
+				profName = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	if profName == "" {
+		return ""
+	}
+	if _, ok := c.Profiles[profName]; !ok {
+		return ""
+	}
+	return profName
+}
+
+// ResolveForRole resolves effective connection settings for a specific role,
+// falling back to Resolve(ov) when no role profile is configured or when
+// ov.Profile explicitly overrides it.
+func (c *Config) ResolveForRole(role string, ov Overrides) Effective {
+	if strings.TrimSpace(ov.Profile) == "" {
+		if prof := c.ProfileForRole(role); prof != "" {
+			ov.Profile = prof
+		}
+	}
+	return c.Resolve(ov)
 }
 
 // SetProfile stores a profile and optionally makes it active.

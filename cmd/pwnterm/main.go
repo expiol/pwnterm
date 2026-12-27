@@ -132,6 +132,7 @@ func init() {
 	initV2Cmds()
 	initProofCmds()
 	initPluginCmd()
+	initGateCmd()
 	rootCmd.AddCommand(newDroneCommand())
 	rootCmd.AddCommand(newNodeCommand())
 }

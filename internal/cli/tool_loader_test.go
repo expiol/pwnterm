@@ -48,14 +48,15 @@ func TestVisibleSessionToolsUsesProgressiveLoading(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("ConfigureEngagement: %v", err)
 	}
-	if got := len(app.activeSessionTools()); got != 74 {
-		t.Fatalf("available bound tools = %d, want 74 (includes run_oracle, search_worker_traces, oast/secops v1+v2 primitives, plugin_search/plugin_install and tool_install)", got)
+	if got := len(app.activeSessionTools()); got != 77 {
+		t.Fatalf("available bound tools = %d, want 77 (includes run_oracle, search_worker_traces, oast/secops v1+v2+offline-triage primitives, plugin_search/plugin_install and tool_install)", got)
 	}
 	boundVisible := visibleNames()
 	if len(boundVisible) != 15 {
 		t.Fatalf("bound resident tools = %d (%v), want 15; specialized tools should be deferred", len(boundVisible), boundVisible)
 	}
-	if has(boundVisible, "http_request") || has(boundVisible, "traffic_replay_matrix") || has(boundVisible, "session_open") {
+	if has(boundVisible, "http_request") || has(boundVisible, "traffic_replay_matrix") || has(boundVisible, "session_open") ||
+		has(boundVisible, "ad_triage") || has(boundVisible, "cloud_audit") || has(boundVisible, "bin_triage") {
 		t.Fatalf("specialized tools leaked into resident set: %v", boundVisible)
 	}
 

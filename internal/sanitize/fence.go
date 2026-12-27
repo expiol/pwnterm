@@ -8,70 +8,209 @@ const (
 	untrustedDataCloseRaw = "</untrusted_target_data"
 )
 
-// EscapeUntrustedDataContent neutralizes occurrences of the closing fence in
-// untrusted content so a target response cannot break out of the
-// <untrusted_target_data> envelope. The transformation is reversible with
-// UnescapeUntrustedDataContent; content without a closing tag is unchanged.
-func EscapeUntrustedDataContent(content string) string {
-	lower := strings.ToLower(content)
-	if !strings.Contains(lower, "&lt;/untrusted_target_data") &&
-		!strings.Contains(lower, untrustedDataCloseRaw) {
-		return content
-	}
+// chatControlTokens lists open-weights chat-template delimiter tokens (ChatML,
+// Llama 3 header/turn markers, DeepSeek fullwidth role/tool markers, etc.).
+// Each entry starts with '<' and uses lowercase ASCII letters so case-folded
+// matching catches mixed-case variants while preserving original text on
+// unescape.
+var chatControlTokens = []string{
+	"<|start_header_id|>",
+	"<|end_header_id|>",
+	"<|begin_of_text|>",
+	"<|end_of_text|>",
+	"<|endoftext|>",
+	"<|im_start|>",
+	"<|im_end|>",
+	"<|eot_id|>",
+	"<|assistant|>",
+	"<|system|>",
+	"<|user|>",
+	"<|/tool_call|>",
+	"<|tool_call|>",
+	"<｜begin▁of▁sentence｜>",
+	"<｜end▁of▁sentence｜>",
+	"<｜tool▁outputs▁begin｜>",
+	"<｜tool▁outputs▁end｜>",
+	"<｜tool▁calls▁begin｜>",
+	"<｜tool▁calls▁end｜>",
+	"<｜tool▁call▁begin｜>",
+	"<｜tool▁call▁end｜>",
+	"<｜assistant｜>",
+	"<｜system｜>",
+	"<｜user｜>",
+}
 
-	var b strings.Builder
-	b.Grow(len(content) + 16)
-	for i := 0; i < len(content); {
-		// Pre-escaped entity variant: escape the '&' so unescaping is
-		// unambiguous while malicious double-encoded closing tags cannot be
-		// interpreted as a real tag.
-		if matchAt(lower, i, "&lt;/untrusted_target_data") {
-			b.WriteString("&amp;lt;/untrusted_target_data")
-			i += len("&lt;/untrusted_target_data")
-			continue
-		}
-		if matchAt(lower, i, untrustedDataCloseRaw) {
-			// Replace '<' with &lt; while preserving original case/content.
-			b.WriteString("&lt;")
-			b.WriteString(content[i+1 : i+len(untrustedDataCloseRaw)])
-			i += len(untrustedDataCloseRaw)
-			continue
-		}
-		b.WriteByte(content[i])
-		i++
-	}
-	return b.String()
+var untrustedFenceTokens = append([]string{untrustedDataCloseRaw}, chatControlTokens...)
+
+// NeutralizeChatControlTokens escapes open-weights chat delimiter tokens
+// (<|im_start|>, <|im_end|>, <|eot_id|>, <|start_header_id|>, <|end_header_id|>,
+// <｜Assistant｜>, <｜User｜>, etc.) so untrusted payloads cannot forge role or
+// turn boundaries in raw/open-weights tokenizers.
+func NeutralizeChatControlTokens(content string) string {
+	return escapeTokenSet(content, chatControlTokens)
+}
+
+// EscapeUntrustedDataContent neutralizes occurrences of the closing fence and
+// open-weights chat delimiter tokens in untrusted content so a target response
+// cannot break out of the <untrusted_target_data> envelope or forge chat role
+// boundaries. The transformation is reversible with UnescapeUntrustedDataContent;
+// benign content without protected tokens is returned unchanged.
+func EscapeUntrustedDataContent(content string) string {
+	return escapeTokenSet(content, untrustedFenceTokens)
 }
 
 // UnescapeUntrustedDataContent reverses EscapeUntrustedDataContent.
 func UnescapeUntrustedDataContent(content string) string {
-	lower := strings.ToLower(content)
-	if !strings.Contains(lower, "&lt;/untrusted_target_data") &&
-		!strings.Contains(lower, "&amp;lt;/untrusted_target_data") {
+	return unescapeTokenSet(content, untrustedFenceTokens)
+}
+
+func escapeTokenSet(content string, tokens []string) string {
+	if strings.IndexByte(content, '<') < 0 && strings.IndexByte(content, '&') < 0 {
 		return content
 	}
 	var b strings.Builder
-	b.Grow(len(content))
+	modified := false
+	lastCopied := 0
 	for i := 0; i < len(content); {
-		if matchAt(lower, i, "&amp;lt;/untrusted_target_data") {
-			b.WriteString("&lt;/untrusted_target_data")
-			i += len("&amp;lt;/untrusted_target_data")
+		ch := content[i]
+		if ch != '<' && ch != '&' {
+			i++
 			continue
 		}
-		if matchAt(lower, i, "&lt;/untrusted_target_data") {
-			b.WriteByte('<')
-			b.WriteString(content[i+len("&lt;") : i+len("&lt;/untrusted_target_data")])
-			i += len("&lt;/untrusted_target_data")
-			continue
+		matched := false
+		for _, tok := range tokens {
+			body := tok[1:] // everything after '<'
+			// Pre-escaped entity variant (`&lt;...`, `&amp;lt;...`, `&(amp;)+lt;...`):
+			// prepend one `amp;` layer so unescaping is a lossless bijection across
+			// arbitrary pre-encoding depths.
+			if ch == '&' {
+				if prefixLen, ok := matchAmpLtBodyAt(content, i, body, 0); ok {
+					if !modified {
+						b.Grow(len(content) + 16)
+						modified = true
+					}
+					b.WriteString(content[lastCopied:i])
+					b.WriteString("&amp;")
+					b.WriteString(content[i+1 : i+prefixLen])
+					i += prefixLen
+					lastCopied = i
+					matched = true
+					break
+				}
+			}
+			if ch == '<' && matchFoldAt(content, i, tok) {
+				if !modified {
+					b.Grow(len(content) + 16)
+					modified = true
+				}
+				b.WriteString(content[lastCopied:i])
+				b.WriteString("&lt;")
+				b.WriteString(content[i+1 : i+len(tok)])
+				i += len(tok)
+				lastCopied = i
+				matched = true
+				break
+			}
 		}
-		b.WriteByte(content[i])
-		i++
+		if !matched {
+			i++
+		}
 	}
+	if !modified {
+		return content
+	}
+	b.WriteString(content[lastCopied:])
 	return b.String()
 }
 
-func matchAt(lower string, i int, needle string) bool {
-	return i+len(needle) <= len(lower) && lower[i:i+len(needle)] == needle
+func unescapeTokenSet(content string, tokens []string) string {
+	if strings.IndexByte(content, '&') < 0 {
+		return content
+	}
+	var b strings.Builder
+	modified := false
+	lastCopied := 0
+	for i := 0; i < len(content); {
+		if content[i] != '&' {
+			i++
+			continue
+		}
+		matched := false
+		for _, tok := range tokens {
+			body := tok[1:]
+			if prefixLen, ok := matchAmpLtBodyAt(content, i, body, 1); ok {
+				if !modified {
+					b.Grow(len(content))
+					modified = true
+				}
+				b.WriteString(content[lastCopied:i])
+				b.WriteByte('&')
+				b.WriteString(content[i+len("&amp;") : i+prefixLen])
+				i += prefixLen
+				lastCopied = i
+				matched = true
+				break
+			}
+			if matchFoldAt(content, i, "&lt;"+body) {
+				if !modified {
+					b.Grow(len(content))
+					modified = true
+				}
+				b.WriteString(content[lastCopied:i])
+				b.WriteByte('<')
+				b.WriteString(content[i+len("&lt;") : i+len("&lt;")+len(body)])
+				i += len("&lt;") + len(body)
+				lastCopied = i
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			i++
+		}
+	}
+	if !modified {
+		return content
+	}
+	b.WriteString(content[lastCopied:])
+	return b.String()
+}
+
+func matchFoldAt(s string, i int, lowerNeedle string) bool {
+	if i+len(lowerNeedle) > len(s) {
+		return false
+	}
+	for j := 0; j < len(lowerNeedle); j++ {
+		c := s[i+j]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerNeedle[j] {
+			return false
+		}
+	}
+	return true
+}
+
+// matchAmpLtBodyAt matches `&` followed by >= minAmpCount case-insensitive
+// `amp;` repetitions followed immediately by `lt;` + body at index i.
+func matchAmpLtBodyAt(s string, i int, lowerBody string, minAmpCount int) (int, bool) {
+	if i >= len(s) || s[i] != '&' {
+		return 0, false
+	}
+	pos := i + 1
+	amps := 0
+	for matchFoldAt(s, pos, "amp;") {
+		amps++
+		pos += len("amp;")
+	}
+	if amps < minAmpCount {
+		return 0, false
+	}
+	if !matchFoldAt(s, pos, "lt;"+lowerBody) {
+		return 0, false
+	}
+	return (pos - i) + len("lt;") + len(lowerBody), true
 }
 
 func escapeFenceAttr(v string) string {
@@ -104,8 +243,9 @@ func escapeFenceAttr(v string) string {
 
 // WrapUntrustedData wraps untrusted target data with the canonical
 // <untrusted_target_data source="..." sha256="..."> fence. Any attempted
-// closing tag inside content is escaped so it cannot terminate the fence
-// early. The wrapper format is deterministic for identical inputs.
+// closing tag or chat control delimiter inside content is escaped so it cannot
+// terminate the fence early or forge role boundaries. The wrapper format is
+// deterministic for identical inputs.
 func WrapUntrustedData(source, sha256Hex, content string) string {
 	var b strings.Builder
 	b.Grow(len(content) + len(source) + len(sha256Hex) + 96)

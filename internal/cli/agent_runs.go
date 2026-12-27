@@ -15,6 +15,7 @@ import (
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/prompt"
 	"github.com/expiol/pwnterm/internal/query"
+	"github.com/expiol/pwnterm/internal/settings"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
@@ -188,11 +189,19 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		taskGoal = currentTask.Goal
 	}
 
+	subTargets := a.buildModelTargetsForRole(settings.RoleSubagent)
+	subModel := a.effective.Model
+	if len(subTargets) > 0 && strings.TrimSpace(subTargets[0].Model) != "" {
+		subModel = subTargets[0].Model
+	}
+
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                  a.config.Cwd,
 		Tools:                subVisible(),
 		ToolsFunc:            subVisible,
 		MaxTurns:             a.maxTurnsForSubAgent(),
+		ConcludeOnMaxTurns:   true,
+		PerRunBudgetUSD:      a.PerAgentMaxCostUSD(),
 		CostBudgetUSD:        a.costBudgetUSD,
 		CostBudgetCNY:        a.costBudgetCNY,
 		APIClient:            a.apiClient,
@@ -213,8 +222,8 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		// append only a trigger-matched SKILL.md to the custom prompt. The
 		// engine keeps that playbook sticky across the run's model turns.
 		SkillSections:      subAgentSkillSections(agentPrompt, req.Description, taskGoal),
-		UserSpecifiedModel: a.effective.Model,
-		ModelTargets:       a.buildModelTargets(),
+		UserSpecifiedModel: subModel,
+		ModelTargets:       subTargets,
 		RetryPolicy:        a.retryPolicy(),
 		Streaming:          true,
 		OnTrace:            a.recordTrace,

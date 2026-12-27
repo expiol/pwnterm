@@ -62,6 +62,9 @@ func NewSecOpsToolsWithBrowser(set *platformToolset, browserMgr *browser.Manager
 		newIdentitySessionTool(set, browserMgr),
 		newIDFlowGraphTool(set),
 		newVulnIntelTool(set),
+		newADTriageTool(),
+		newCloudAuditTool(),
+		newBinTriageTool(),
 	}
 }
 
@@ -286,6 +289,10 @@ func resolveRoleHeadersForSecOps(ctx context.Context, store *platform.Store, tas
 // active egress gateway hooks, loopback-restricted SOCKS5 / HTTP CONNECT proxy URLs,
 // and IP scope guards.
 func dialRawHTTP11Conn(ctx context.Context, toolName string, task platform.Task, parts rawURLParts, proxyProfile, proxyURLOverride string, timeout time.Duration, insecure bool) (net.Conn, string, error) {
+	return dialRawConnWithNextProtos(ctx, toolName, task, parts, proxyProfile, proxyURLOverride, timeout, insecure, []string{"http/1.1"})
+}
+
+func dialRawConnWithNextProtos(ctx context.Context, toolName string, task platform.Task, parts rawURLParts, proxyProfile, proxyURLOverride string, timeout time.Duration, insecure bool, nextProtos []string) (net.Conn, string, error) {
 	targetURL := parts.Scheme + "://" + parts.Authority + parts.PathOnly
 	destAddr := net.JoinHostPort(parts.Host, parts.Port)
 
@@ -341,10 +348,13 @@ func dialRawHTTP11Conn(ctx context.Context, toolName string, task platform.Task,
 	}
 
 	if parts.Scheme == "https" {
+		if len(nextProtos) == 0 {
+			nextProtos = []string{"http/1.1"}
+		}
 		tlsCfg := &tls.Config{
 			ServerName:         parts.Host,
 			InsecureSkipVerify: insecure,
-			NextProtos:         []string{"http/1.1"},
+			NextProtos:         nextProtos,
 		}
 		tlsConn := tls.Client(rawConn, tlsCfg)
 		handshakeCtx, cancel := context.WithTimeout(ctx, timeout)

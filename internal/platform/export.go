@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
@@ -20,7 +21,65 @@ import (
 // task/evidence JSON + captured HTTP traffic + artifact blobs + SHA-256 manifest).
 
 // EvidenceBundleSchemaVersion identifies the bundle layout for consumers.
-const EvidenceBundleSchemaVersion = "pwnterm.evidence-bundle/2"
+const (
+	EvidenceBundleSchemaVersion = "pwnterm.evidence-bundle/2"
+	ChainOfCustodyFileName      = "chain-of-custody.jsonl"
+	ChainOfCustodyGenesisHash   = "0000000000000000000000000000000000000000000000000000000000000000"
+	AuditHMACKeyEnv             = "PWNTERM_AUDIT_HMAC_KEY"
+)
+
+// ChainOfCustodyEntry is one hash-chained audit record inside
+// chain-of-custody.jsonl covering a bundled payload file.
+type ChainOfCustodyEntry struct {
+	Seq        int    `json:"seq"`
+	TaskID     string `json:"taskId"`
+	Path       string `json:"path"`
+	SizeBytes  int    `json:"sizeBytes"`
+	SHA256     string `json:"sha256"`
+	PrevHash   string `json:"prevHash"`
+	ChainHash  string `json:"chainHash"`
+	HMACSHA256 string `json:"hmacSha256,omitempty"`
+}
+
+func chainOfCustodyCanonical(seq int, taskID, path string, sizeBytes int, fileSHA, prevHash string) string {
+	return fmt.Sprintf("%d|%s|%s|%d|%s|%s", seq, taskID, path, sizeBytes, strings.ToLower(strings.TrimSpace(fileSHA)), strings.ToLower(strings.TrimSpace(prevHash)))
+}
+
+func hmacSHA256Hex(key, payload []byte) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func buildChainOfCustodyJSONL(taskID string, payloadFiles []evidenceBundleFile, hmacKey string) []byte {
+	var buf bytes.Buffer
+	prevHash := ChainOfCustodyGenesisHash
+	for idx, f := range payloadFiles {
+		seq := idx + 1
+		fileSHA := sha256Hex(f.data)
+		canonical := chainOfCustodyCanonical(seq, taskID, f.name, len(f.data), fileSHA, prevHash)
+		chainHash := sha256Hex([]byte(canonical))
+		entry := ChainOfCustodyEntry{
+			Seq:       seq,
+			TaskID:    taskID,
+			Path:      f.name,
+			SizeBytes: len(f.data),
+			SHA256:    fileSHA,
+			PrevHash:  prevHash,
+			ChainHash: chainHash,
+		}
+		if hmacKey != "" {
+			entry.HMACSHA256 = hmacSHA256Hex([]byte(hmacKey), []byte(canonical+"|"+chainHash))
+		}
+		raw, err := json.Marshal(entry)
+		if err == nil {
+			buf.Write(raw)
+			buf.WriteByte('\n')
+		}
+		prevHash = chainHash
+	}
+	return buf.Bytes()
+}
 
 type evidenceBundleFile struct {
 	name string
@@ -566,6 +625,11 @@ func (s *Service) ExportBundle(ctx context.Context, taskID string) (string, []by
 	}
 
 	// Deterministic ordering of payload files in the archive.
+	sort.SliceStable(files, func(i, j int) bool { return files[i].name < files[j].name })
+
+	// Append hash-chained audit ledger (plus HMAC-SHA256 when PWNTERM_AUDIT_HMAC_KEY is set).
+	chainData := buildChainOfCustodyJSONL(task.ID, files, os.Getenv(AuditHMACKeyEnv))
+	files = append(files, evidenceBundleFile{ChainOfCustodyFileName, chainData})
 	sort.SliceStable(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	criteriaSummary := bundleCriteriaSummary{

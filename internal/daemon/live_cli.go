@@ -1,12 +1,22 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/expiol/pwnterm/internal/types"
 )
+
+// ErrApprovalPromptNotPending indicates no matching active approval prompt is
+// waiting on the target CLI runtime.
+var ErrApprovalPromptNotPending = errors.New("approval prompt is not pending")
 
 // LiveTurnEntry records one visible item in the interactive CLI session stream
 // (user message, thinking block, assistant markdown, tool call, or system alert)
@@ -36,6 +46,7 @@ type LiveTurnEntry struct {
 type PendingApprovalPrompt struct {
 	ID               string    `json:"id"`
 	ToolName         string    `json:"toolName"`
+	ToolInput        string    `json:"toolInput,omitempty"`
 	Detail           string    `json:"detail"`
 	Reason           string    `json:"reason"`
 	AllowSessionTool bool      `json:"allowSessionTool"`
@@ -91,6 +102,54 @@ type LiveCLIController interface {
 	Interrupt() bool
 	ResolveApprovalPrompt(promptID, choice string) bool
 	SubscribeLive(fn func(LiveCLIEvent)) (unsubscribe func())
+}
+
+// ApprovalInputModifier is an optional extension implemented by
+// LiveCLIController runtimes that support operator Edit & Allow
+// (modifiedInput) from /remote and Cloud Hub.
+type ApprovalInputModifier interface {
+	ResolveApprovalPromptWithInput(promptID, choice, modifiedInput string) error
+}
+
+// ToolInputPrechecker is an optional extension allowing the daemon to
+// pre-validate operator-edited tool inputs on frozen approvals before resuming
+// the branch.
+type ToolInputPrechecker interface {
+	ValidateModifiedToolInput(ctx context.Context, toolName string, raw json.RawMessage) error
+}
+
+// ParseStrictJSONObject validates that raw is a single JSON object ({...})
+// with no trailing garbage, returning the parsed map and canonical compact JSON.
+func ParseStrictJSONObject(raw string) (map[string]any, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, "", fmt.Errorf("modifiedInput must be a non-empty JSON object")
+	}
+	if trimmed[0] != '{' {
+		return nil, "", fmt.Errorf("modifiedInput must be a JSON object ({...})")
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return nil, "", fmt.Errorf("invalid modifiedInput JSON: %w", err)
+	}
+	if obj == nil {
+		return nil, "", fmt.Errorf("modifiedInput must be a JSON object")
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, "", fmt.Errorf("modifiedInput contains trailing data after JSON object")
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(trimmed)); err != nil {
+		encoded, merr := json.Marshal(obj)
+		if merr != nil {
+			return nil, "", merr
+		}
+		return obj, string(encoded), nil
+	}
+	return obj, compact.String(), nil
 }
 
 // LiveTranscriptBuffer maintains a thread-safe bounded transcript and event bus

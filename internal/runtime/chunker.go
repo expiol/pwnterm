@@ -180,6 +180,10 @@ func (c *sessionChunker) emitLocked(raw []byte, stripped string) {
 	s.mu.Lock()
 	s.chunks = append(s.chunks, rec)
 	s.trimChunksLocked()
+	if stripped != "" {
+		s.consecutiveEmptyReads = 0
+		s.appendTrailingOutputLocked(stripped)
+	}
 	s.lastSeq = rec.Seq
 	s.info.LastSeq = rec.Seq
 	s.info.LastUsed = time.Now()

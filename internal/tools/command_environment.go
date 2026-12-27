@@ -173,6 +173,11 @@ func commandEnvironment(base []string) []string {
 			currentPath = value
 			continue
 		}
+		if ok && strings.EqualFold(key, "PWNTERM_AUDIT_HMAC_KEY") {
+			// Strip operator bundle-signing HMAC secret so agent subprocesses cannot
+			// forge chain-of-custody.jsonl signatures.
+			continue
+		}
 		env = append(env, entry)
 	}
 

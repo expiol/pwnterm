@@ -171,6 +171,8 @@ func writeHTMLFinding(b *strings.Builder, number string, finding Finding, truth 
 	}
 	writeHTMLField(b, "描述", finding.Description)
 	writeHTMLField(b, "影响", finding.Impact)
+	writeHTMLField(b, "前提假设 (Assumptions)", finding.Assumptions)
+	writeHTMLField(b, "反证与边界 (Counterevidence)", finding.Counterevidence)
 	writeHTMLField(b, "复现步骤", finding.Reproduction)
 	writeHTMLField(b, "修复建议", finding.Remediation)
 	writeHTTPSnippet(b, "请求", finding.Request)

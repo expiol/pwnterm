@@ -529,6 +529,13 @@ func (s *Store) ResolveHypothesisApproval(ctx context.Context, approvalID, decis
 		}
 		hyp.Checkpoint["operator_approved"] = true
 		hyp.Checkpoint["approved_tool_use_id"] = app.ToolUseID
+		hyp.Checkpoint["approved_tool_name"] = app.ToolName
+		hyp.Checkpoint["approved_tool_input"] = app.ToolInput
+		if prevPending, ok := hyp.Checkpoint["pending_input"].(string); ok &&
+			strings.TrimSpace(prevPending) != "" &&
+			strings.TrimSpace(prevPending) != strings.TrimSpace(app.ToolInput) {
+			hyp.Checkpoint["modified_input"] = app.ToolInput
+		}
 		hyp.Checkpoint["operator_feedback"] = feedback
 	} else {
 		hyp.Status = HypothesisFalsified

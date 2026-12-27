@@ -88,14 +88,14 @@ jobs:
         run: go test $GO_PACKAGES -count=1 -coverprofile=coverage.out
 
       - name: Eval lab unit tests
-        run: python3 -m unittest scripts.eval.test_kestrel_lab scripts.eval.test_compare_agents
+        run: python3 -m unittest discover -s scripts/eval -p 'test_*.py' -v
 
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -1
 
   sandbox-macos:
     name: OS Sandbox E2E (macOS Seatbelt)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 

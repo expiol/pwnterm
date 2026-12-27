@@ -268,7 +268,7 @@ func (a *App) applyDefaultToolPolicy(ctx context.Context, toolName string, input
 			return deny("operator declined engagement configuration: " + detail)
 		}
 		inc, _, _ := tools.NormalizeScopeEntries(req.IncludeScope, req.ExcludeScope)
-		if len(inc) > 0 {
+		if len(inc) > 0 && !a.hasModifiedApprovalState(ctx) {
 			a.rememberApprovedScopes(inc)
 		}
 		return allow

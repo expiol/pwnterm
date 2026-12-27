@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -343,35 +344,70 @@ func (a *App) Interrupt() bool {
 
 // ResolveApprovalPrompt implements daemon.LiveCLIController.
 func (a *App) ResolveApprovalPrompt(promptID, choice string) bool {
+	return a.ResolveApprovalPromptWithInput(promptID, choice, "") == nil
+}
+
+// ResolveApprovalPromptWithInput implements daemon.ApprovalInputModifier for
+// operator Edit & Allow from /remote and Cloud Hub. When modifiedInput is
+// non-empty, it strictly validates JSON object syntax and security prechecks
+// (ProxyPermissionPrecheck, ~/.pwnterm & host credential path blocks, RoE, and
+// shell safety) before waking the waiting approval prompt.
+func (a *App) ResolveApprovalPromptWithInput(promptID, choice, modifiedInput string) error {
 	choice = strings.ToLower(strings.TrimSpace(choice))
 	switch choice {
 	case "y", "yes", "approve", "approved":
 		choice = "y"
 	case "a", "always":
 		choice = "a"
+	case "n", "no", "deny", "denied":
+		choice = "n"
 	default:
 		choice = "n"
 	}
 	promptID = strings.TrimSpace(promptID)
 	if promptID == "" {
-		return false
+		return daemon.ErrApprovalPromptNotPending
 	}
 	buf := a.ensureLiveBuffer()
 	_, pending, _, _ := buf.State()
 	if pending == nil || pending.ID != promptID {
-		return false
+		return daemon.ErrApprovalPromptNotPending
 	}
+
+	var normalizedModified string
+	if strings.TrimSpace(modifiedInput) != "" {
+		if choice == "n" {
+			return fmt.Errorf("modifiedInput cannot be combined with deny")
+		}
+		// Never grant session-wide blanket allow on modified single-call input.
+		choice = "y"
+		_, norm, jerr := daemon.ParseStrictJSONObject(modifiedInput)
+		if jerr != nil {
+			return jerr
+		}
+		if verr := a.ValidateModifiedToolInput(a.ctx, pending.ToolName, json.RawMessage(norm)); verr != nil {
+			return verr
+		}
+		normalizedModified = norm
+	}
+
 	a.webMu.Lock()
 	apvCh := a.remoteApprovalCh
 	a.webMu.Unlock()
 	if apvCh == nil {
-		return false
+		return daemon.ErrApprovalPromptNotPending
+	}
+	if normalizedModified != "" {
+		a.setModifiedApproval(promptID, normalizedModified)
 	}
 	select {
 	case apvCh <- choice:
-		return true
+		return nil
 	default:
-		return false
+		if normalizedModified != "" {
+			_, _ = a.takeModifiedApproval(promptID)
+		}
+		return daemon.ErrApprovalPromptNotPending
 	}
 }
 

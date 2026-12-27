@@ -594,13 +594,21 @@ function useWorkspaceState() {
   );
 
   const approveRuntime = useCallback(
-    (runtimeId: string, promptId: string, choice: "y" | "a" | "n") =>
-      act(() => post("/api/v1/cli/approve", { runtimeId: runtimeId || selectedRuntimeId, promptId, choice })),
+    (runtimeId: string, promptId: string, choice: "y" | "a" | "n", modifiedInput?: string) =>
+      act(() =>
+        post("/api/v1/cli/approve", {
+          runtimeId: runtimeId || selectedRuntimeId,
+          promptId,
+          choice,
+          ...(modifiedInput !== undefined ? { modifiedInput } : {}),
+        })
+      ),
     [act, selectedRuntimeId]
   );
 
   const approveCLI = useCallback(
-    (promptId: string, choice: "y" | "a" | "n") => approveRuntime(selectedRuntimeId, promptId, choice),
+    (promptId: string, choice: "y" | "a" | "n", modifiedInput?: string) =>
+      approveRuntime(selectedRuntimeId, promptId, choice, modifiedInput),
     [approveRuntime, selectedRuntimeId]
   );
 
@@ -652,9 +660,13 @@ function useWorkspaceState() {
   );
 
   const decideApproval = useCallback(
-    (apv: Approval, decision: "approved" | "denied") =>
+    (apv: Approval, decision: "approved" | "denied", modifiedInput?: string) =>
       act(async () => {
-        await post(`/api/v1/approvals/${encodeURIComponent(apv.id)}/decide`, { decision, by: "web-operator" });
+        await post(`/api/v1/approvals/${encodeURIComponent(apv.id)}/decide`, {
+          decision,
+          by: "web-operator",
+          ...(modifiedInput !== undefined ? { modifiedInput } : {}),
+        });
         await refreshAll();
       }),
     [act, refreshAll]

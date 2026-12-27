@@ -89,7 +89,7 @@ func TestReportTemplatePresets(t *testing.T) {
 	}
 
 	// Template helper validation.
-	if got := AllowedReportTemplates(); strings.Join(got, ",") != "standard,executive,technical" {
+	if got := AllowedReportTemplates(); strings.Join(got, ",") != "standard,executive,technical,hackerone,bugcrowd" {
 		t.Fatalf("AllowedReportTemplates() = %v", got)
 	}
 	for input, want := range map[string]string{"": ReportTemplateStandard, " STANDARD ": ReportTemplateStandard, "Executive": ReportTemplateExecutive, "technical": ReportTemplateTechnical} {
