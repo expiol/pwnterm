@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.8.0] - 2026-12-27
+
+### Added
+
+- **Hybrid engagement storage (`Schema v22` — Codex-style SQLite index + JSONL / asciinema files)**:
+  - Per-engagement workspace directories (`~/.pwnterm/engagements/<PWN-N>/` at `0700` dir / `0600` file permissions) plus `~/.pwnterm/{config,logs,runs,sessions}/` pair relational SQLite indexing with human-inspectable, crash-tolerant files.
+  - Retired 21 high-churn streaming, chunk, log, and config SQLite tables (`53 → 32` core relational/FTS5/authority tables) with lossless automatic `v21 → v22` migration draining (materializing legacy `session_chunks` + CAS blobs into `.cast` streams, durable runs into `runs/<run_id>.jsonl`, and evidence/topology manifests).
+  - Standard **asciinema v2** (`sessions/<ses_id>.cast`) terminal session recording + `InlineSessionChunks` eliminates 250 ms `.blob` write amplification while preserving interactive Web/CLI replay and hash-chained JSONL durable run rollouts.
+  - `pwnterm backup` snapshots `platform.db` alongside a consistent redacted copy of the companion engagement/config/runs/sessions directories.
+- **Graph-native evidence (`pwnterm.evidence/1`) & 4-zone attack topology (`pwnterm.topology/1`)**:
+  - Structured evidence documents (`evidence/<evd_id>.json`) record hop provenance (`fromRuntime`, `viaRuntime`, `proxyProfile`, `identityRoles`, `targetHost`, `targetPort`, `sessionId`) while recomputing verification truth and oracle receipts strictly at read time from `verifications` (`verification_ledger`), preventing file tampering from spoofing verified status.
+  - Live 4-zone topology projection (`control_plane`, `relays_and_proxies`, `external_surface`, `internal_subnets`) with root-domain and RFC1918 CIDR grouping, OpenAPI endpoint anti-hairball rollups (`>8` routes), multi-hop causal attack path synthesis, and exited `.cast` session projection.
+  - Authenticated Daemon REST endpoints (`GET /api/v1/topology`, `GET /api/v1/tasks/{ref}/topology`, `GET /api/v1/evidence/{id}`, `GET /api/v1/sessions/{id}/cast`) and offline `VerifyBundle` authority cross-checking for exported evidence ZIPs.
+- **Interactive 4-Zone Attack Topology & Evidence Graph Web UI**:
+  - Dedicated **Attack topology** view (`TopologyView`) featuring pointer-anchored pan/zoom (`Ctrl/Cmd + wheel`, keyboard `0`/`+`/`-`/`Esc`, auto-glide into view), situation strip metrics, clickable multi-hop attack-path spotlighting, compound domain/subnet frames, and directional Bezier links with provenance pills.
+  - Right-hand node & hop inspector embedding collapsible **Graph-Native Evidence** packets (provenance chain, SHA-256 copy, read-time verification truth & oracle receipt timeline, HTTP/CLI proof body) and a zero-dependency **Asciinema v2** ANSI terminal player (scrubbing, `1×`/`2×`/`4×` speed, full-output toggle, `.cast` download, dark terminal palette across Light & Dark themes).
+
+### Security & Fixes
+
+- Enforced strict `ValidateEvidenceID` validation against Zip-Slip path traversal and cross-task runtime evidence sync poisoning, `VerifyBundle` cross-verification of `topology.json` and `evidence/<id>.json` against recomputed verification ledgers, and post-`DeleteTask` engagement directory tombstoning.
+- Bounded ANSI terminal cursor column jumps (`MAX_ANSI_COLS = 512`) against malformed `.cast` allocation DoS and guarded rapid session/evidence switching with `AbortController` + request sequence fencing.
+- Fixed a fast-redirect CDP `EventResponseReceivedExtraInfo` race in controlled Chrome HTTPS traffic capture so `302` `Set-Cookie` headers are reliably preserved when a reused `RequestID` completes in under 1 ms.
+
 ## [3.7.0] - 2026-12-26
 
 ### Added
