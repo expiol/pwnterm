@@ -205,6 +205,9 @@ func (a *App) pluginPermissionPrecheck(ctx context.Context, toolName string, inp
 	if toolName == "plugin_install" {
 		return a.pluginInstallPrecheck(ctx, input)
 	}
+	if toolName == tools.ToolInstallName {
+		return a.toolInstallPrecheck(ctx, input)
+	}
 
 	if toolName == "configure_engagement" && len(input) > 0 {
 		var req tools.EngagementConfigRequest

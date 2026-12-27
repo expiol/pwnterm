@@ -162,13 +162,13 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	t.Setenv("PWNTERM_NO_BROWSER", "1")
 	app := newSlashTestApp(t)
 
-	// 1. Unbound session mounts compact core toolset (23 tools including task controls, browser,
-	// configure_* and the v3.5.1 agent plugin tools plugin_search/plugin_install).
-	if got := len(app.activeSessionTools()); got != 23 {
-		t.Fatalf("unbound active tools = %d, want 23", got)
+	// 1. Unbound session mounts compact core toolset (24 tools including task controls, browser,
+	// configure_*, plugin_search/plugin_install, and deferred tool_install).
+	if got := len(app.activeSessionTools()); got != 24 {
+		t.Fatalf("unbound active tools = %d, want 24", got)
 	}
-	if total := len(app.AgentTools()); total != 79 {
-		t.Fatalf("full registered tool count = %d, want 79 (includes run_oracle, search_worker_traces, oast/secops v1+v2 primitives, the 6 v3.3 c2_* broker tools and the 2 v3.5.1 agent plugin tools)", total)
+	if total := len(app.AgentTools()); total != 80 {
+		t.Fatalf("full registered tool count = %d, want 80 (includes run_oracle, search_worker_traces, oast/secops v1+v2 primitives, the 6 v3.3 c2_* broker tools, the 2 v3.5.1 agent plugin tools and tool_install)", total)
 	}
 
 	// 2. Natural-language configure_engagement binds task + scope/exclusions and mounts all 61 workbench tools!
@@ -183,12 +183,12 @@ func TestDynamicToolSurfacePruningAndClipboardShortcuts(t *testing.T) {
 	if !strings.Contains(cfgOut, "api.acme.test") || !strings.Contains(cfgOut, "!api.acme.test/admin") || !strings.Contains(cfgOut, "!*/logout*") {
 		t.Fatalf("unexpected ConfigureEngagement summary:\n%s", cfgOut)
 	}
-	if got := len(app.activeSessionTools()); got != 73 {
-		t.Fatalf("bound attack active tools = %d, want 73", got)
+	if got := len(app.activeSessionTools()); got != 74 {
+		t.Fatalf("bound attack active tools = %d, want 74", got)
 	}
 	_, _, _ = app.handleSlash("/mode audit")
-	if got := len(app.activeSessionTools()); got != 45 {
-		t.Fatalf("bound audit active tools = %d, want 45", got)
+	if got := len(app.activeSessionTools()); got != 46 {
+		t.Fatalf("bound audit active tools = %d, want 46", got)
 	}
 	_, _, _ = app.handleSlash("/mode report")
 	if got := len(app.activeSessionTools()); got != 23 {

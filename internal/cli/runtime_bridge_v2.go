@@ -1102,6 +1102,8 @@ func touchesSensitiveHostResource(toolName string, input json.RawMessage) (bool,
 			}
 		}
 		return true, "plugin_install installs/enables a host plugin and grants it task access"
+	case "tool_install":
+		return true, "tool_install installs an embedded catalog adapter skill and/or host security tool package"
 	case "configure_runtime":
 		var req tools.RuntimeConfigRequest
 		if json.Unmarshal(input, &req) == nil && runtimeRequestMutates(req) {

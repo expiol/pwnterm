@@ -141,6 +141,16 @@ type App struct {
 	pluginInstallApprovals map[string]time.Time
 	pluginInstallExecMu    sync.Mutex
 
+	// Agent tool_install: one-shot approval tickets for embedded catalog tools
+	// plus cached host-PATH catalog summary (invalidated on tool install/uninstall
+	// to keep per-turn prompt prefixes stable for KV caching).
+	toolInstallMu        sync.Mutex
+	toolInstallApprovals map[string]time.Time
+	toolInstallExecMu    sync.Mutex
+	catalogSummaryMu     sync.Mutex
+	catalogSummaryCache  string
+	catalogSummaryValid  bool
+
 	webMu            sync.Mutex
 	webServer        *daemon.Server
 	webCancel        context.CancelFunc
@@ -784,6 +794,7 @@ func (a *App) rebuildEngine() error {
 		TaskContext:           taskCtx,
 		TaskContextFunc:       buildTaskCtx,
 		CatalogSummary:        catalogSummary,
+		CatalogSummaryFunc:    a.catalogSummary,
 		ContextWindowTokens:   a.effective.ContextWindow,
 		ContextWindowSource:   a.effective.ContextWindowSource,
 		ContextReserveTokens:  a.effective.ContextReserveTokens,
@@ -844,10 +855,27 @@ func (a *App) resetEngine() error {
 }
 
 func (a *App) catalogSummary() string {
-	if a.catalog == nil {
+	if a == nil || a.catalog == nil {
 		return ""
 	}
-	return a.catalog.Catalog().CatalogSummary()
+	a.catalogSummaryMu.Lock()
+	defer a.catalogSummaryMu.Unlock()
+	if a.catalogSummaryValid {
+		return a.catalogSummaryCache
+	}
+	a.catalogSummaryCache = a.catalog.Catalog().CatalogSummaryWithHostStatus()
+	a.catalogSummaryValid = true
+	return a.catalogSummaryCache
+}
+
+func (a *App) invalidateCatalogSummaryCache() {
+	if a == nil {
+		return
+	}
+	a.catalogSummaryMu.Lock()
+	a.catalogSummaryValid = false
+	a.catalogSummaryCache = ""
+	a.catalogSummaryMu.Unlock()
 }
 
 func (a *App) installedTools() []string {
@@ -966,10 +994,12 @@ func (a *App) bindTask(taskID string) error {
 		if a.config != nil {
 			a.config.TaskID = ""
 		}
-		// No bound task: every pending one-shot C2 approval ticket is stale.
+		// No bound task: every pending one-shot C2/plugin/tool approval ticket is stale.
 		if a.c2Broker != nil {
 			a.c2Broker.DropApprovalsForTask("")
 		}
+		a.dropPluginInstallApprovals()
+		a.dropToolInstallApprovals()
 		// No bound task: no plugin is authorized, so kill live adapter processes.
 		a.reconcilePluginMCP()
 		return nil
@@ -985,11 +1015,13 @@ func (a *App) bindTask(taskID string) error {
 	prev := a.task
 	a.taskMu.RUnlock()
 	if prev != nil && prev.ID != task.ID {
-		// Task switch: drop the previous task's pending C2 approval tickets. Its
+		// Task switch: drop the previous task's pending C2/plugin/tool approval tickets. Its
 		// session_id is cleared by SetTaskSession below (one task per session).
 		if a.c2Broker != nil {
 			a.c2Broker.DropApprovalsForTask(prev.ID)
 		}
+		a.dropPluginInstallApprovals()
+		a.dropToolInstallApprovals()
 	}
 	if err := a.platform.Store().SetTaskSession(context.Background(), task.ID, a.sessionID); err != nil {
 		return err
@@ -1046,6 +1078,7 @@ func (a *App) hostTools() tools.HostTools {
 		ActiveTaskID:      a.activeTaskID,
 		C2:                a.c2BrokerOrNew(),
 		PluginAgent:       a,
+		CatalogInstaller:  a,
 		ReadOnly:          a.isReadOnlySession(),
 		DisallowedTools:   a.disallowedTools(),
 		MCPTools: func() []types.Tool {
@@ -1370,6 +1403,7 @@ func (a *App) Shutdown() {
 	// Drop any pending plugin-install approval tickets: nothing can install
 	// after shutdown without a fresh live operator prompt.
 	a.dropPluginInstallApprovals()
+	a.dropToolInstallApprovals()
 	a.disconnectRemoteHub()
 	a.stopWebCompanion()
 	if a.mcpManager != nil {

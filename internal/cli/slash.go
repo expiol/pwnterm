@@ -1129,6 +1129,7 @@ func (a *App) toolsCommand(args []string) string {
 			if err := a.catalog.Uninstall(name); err != nil {
 				fmt.Fprintf(&b, "- %s: %v\n", name, err)
 			} else {
+				a.invalidateCatalogSummaryCache()
 				fmt.Fprintf(&b, "- %s: uninstalled\n", name)
 			}
 		}
@@ -1142,6 +1143,7 @@ func (a *App) installPacks(names []string, run, yes bool) string {
 	var b strings.Builder
 	for _, name := range names {
 		result, err := a.catalog.Install(name, catalogInstallOptions(run, a, yes))
+		a.invalidateCatalogSummaryCache()
 		if err != nil {
 			fmt.Fprintf(&b, "- %s: FAILED %v\n", name, err)
 			continue
