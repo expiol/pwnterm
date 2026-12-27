@@ -173,6 +173,8 @@ export interface Evidence {
   sourceTool?: string;
   path?: string;
   sha256?: string;
+  blobRef?: string;
+  artifactId?: string;
   size?: number;
   runtimeId?: string;
   viaRuntimeId?: string;

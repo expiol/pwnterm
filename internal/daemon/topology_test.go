@@ -255,6 +255,79 @@ func TestDaemonTopologyEvidenceAndSessionCastEndpoints(t *testing.T) {
 		t.Fatalf("expected 404 for traversal session id, got %d", traversalResp.StatusCode)
 	}
 
+	// 4b. GET /api/v1/evidence/{id}/media serves raster images (PNG) safely and rejects SVG/HTML (415) or unauth (401).
+	pngBytes := []byte{
+		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n',
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+		0x00, 0x00, 0x00, 0x0a, 'I', 'D', 'A', 'T',
+		0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+		0x0d, 0x0a, 0x2d, 0xb4,
+		0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,
+	}
+	pngRef, pngSHA, err := store.PutBlob(ctx, pngBytes)
+	if err != nil {
+		t.Fatalf("PutBlob png: %v", err)
+	}
+	shotEv, err := store.AddEvidence(ctx, platform.Evidence{
+		TaskID:     task.ID,
+		Kind:       platform.EvidenceScreenshot,
+		Category:   "surface_proof",
+		Title:      "Browser screenshot: Portal Home",
+		Claim:      "viewport https://portal.acme.test/ screenshot",
+		Host:       "portal.acme.test",
+		SourceTool: "browser",
+		SHA256:     pngSHA,
+		BlobRef:    pngRef,
+		Size:       int64(len(pngBytes)),
+	})
+	if err != nil {
+		t.Fatalf("RecordEvidence screenshot: %v", err)
+	}
+	unauthMedia, err := http.Get("http://" + srv.Addr() + "/api/v1/evidence/" + shotEv.ID + "/media")
+	if err != nil {
+		t.Fatalf("unauth GET media: %v", err)
+	}
+	_ = unauthMedia.Body.Close()
+	if unauthMedia.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth media status = %d, want 401", unauthMedia.StatusCode)
+	}
+	mediaResp, mediaBody := doAuthGet("/api/v1/evidence/" + shotEv.ID + "/media")
+	if mediaResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/evidence/%s/media status=%d body=%s", shotEv.ID, mediaResp.StatusCode, string(mediaBody))
+	}
+	if ct := mediaResp.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("media Content-Type = %q, want image/png", ct)
+	}
+	if mediaResp.Header.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(mediaResp.Header.Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("missing security headers on media response: %+v", mediaResp.Header)
+	}
+	if string(mediaBody) != string(pngBytes) {
+		t.Fatalf("media PNG bytes mismatch: len=%d want=%d", len(mediaBody), len(pngBytes))
+	}
+
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	svgRef, svgSHA, err := store.PutBlob(ctx, svgBytes)
+	if err != nil {
+		t.Fatalf("PutBlob svg: %v", err)
+	}
+	svgEv, err := store.AddEvidence(ctx, platform.Evidence{
+		TaskID:  task.ID,
+		Kind:    platform.EvidenceScreenshot,
+		Title:   "Malicious SVG disguised as screenshot",
+		SHA256:  svgSHA,
+		BlobRef: svgRef,
+		Size:    int64(len(svgBytes)),
+	})
+	if err != nil {
+		t.Fatalf("RecordEvidence svg: %v", err)
+	}
+	svgResp, _ := doAuthGet("/api/v1/evidence/" + svgEv.ID + "/media")
+	if svgResp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("SVG media status = %d, want 415 UnsupportedMediaType", svgResp.StatusCode)
+	}
+
 	// 5. Daemon bundle export endpoint includes topology.json & evidence/<id>.json and passes VerifyBundle.
 	bundleResp, bundleBytes := doAuthGet("/api/v1/tasks/" + task.IssueKey + "/report?format=bundle")
 	if bundleResp.StatusCode != http.StatusOK {

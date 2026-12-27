@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { apiFetch } from "../api";
 import type { Evidence, GraphEvidenceDocument } from "../types";
-import { evidenceToItem } from "../lib/evidence";
-import { fullTime, shortSha, timeAgo } from "../lib/format";
+import { evidenceToItem, isTerminalCastSessionId } from "../lib/evidence";
+import { formatBytes, fullTime, shortSha, timeAgo } from "../lib/format";
 import { normalizeGraphEvidence } from "../lib/normalize";
 import { useWorkspace } from "../lib/workspace";
 import { AsciinemaPlayer } from "./AsciinemaPlayer";
@@ -85,6 +85,8 @@ export function GraphEvidencePanel({
       sourceTool: d.sourceTool,
       path: d.path,
       sha256: d.payload?.sha256,
+      blobRef: d.payload?.blobRef,
+      artifactId: d.payload?.artifactId,
       size: d.payload?.sizeBytes,
       runtimeId: d.graph?.fromRuntime,
       viaRuntimeId: d.graph?.viaRuntime,
@@ -95,10 +97,43 @@ export function GraphEvidencePanel({
 
   const truth = activeDoc?.verification?.truth;
   const receipts = activeDoc?.verification?.receipts || [];
-  const truthState = truth?.contradicted ? "is-bad" : truth?.verified ? "is-verified" : "is-candidate";
+  const hasFindingLink =
+    !!activeDoc?.findingId || (activeDoc?.links || []).some((l) => l.targetKind === "finding");
+  const isSurfaceObservation =
+    !truth?.verified &&
+    !truth?.contradicted &&
+    vaultItem?.category === "surface_proof" &&
+    !hasFindingLink &&
+    receipts.length === 0;
+  const truthState = truth?.contradicted
+    ? "is-bad"
+    : truth?.verified
+      ? "is-verified"
+      : isSurfaceObservation
+        ? "is-surface"
+        : "is-candidate";
   const target = activeDoc?.graph.targetHost
     ? `${activeDoc.graph.targetHost}${activeDoc.graph.targetPort ? `:${activeDoc.graph.targetPort}` : ""}`
     : "";
+  const hasTerminalCast = isTerminalCastSessionId(activeDoc?.graph.sessionId);
+
+  const truthReasonText = useMemo(() => {
+    const raw = (truth?.reason || "").trim();
+    if (isSurfaceObservation) {
+      return t(
+        "由工具直接抓取并写入内容寻址仓（SHA-256 完整性校验），作为资产存活/页面渲染实证，不计入漏洞结论。",
+        "Captured directly into the content-addressed store (SHA-256 verified) as asset/surface proof rather than a vulnerability claim."
+      );
+    }
+    if (!raw) return "";
+    if (/has no trusted verification/i.test(raw)) {
+      return t(
+        "尚未获得确定性真值验证器（Oracle）收据或操作员 pwnterm evidence verify 人工签发。",
+        "No deterministic Oracle receipt or operator verification recorded yet."
+      );
+    }
+    return raw;
+  }, [truth?.reason, isSurfaceObservation, t]);
 
   return (
     <div className={`gev-packet ${expanded ? "is-open" : ""} ${truth ? truthState : ""}`}>
@@ -124,6 +159,8 @@ export function GraphEvidencePanel({
             <Pill tone="bad">{t("已证伪", "Contradicted")}</Pill>
           ) : truth.verified ? (
             <Pill tone="ok">{t("权威实证", "Verified")}</Pill>
+          ) : isSurfaceObservation ? (
+            <Pill tone="info">{t("观测快照", "Observed")}</Pill>
           ) : (
             <Pill tone="warn">{t("待验证", "Candidate")}</Pill>
           )
@@ -179,6 +216,9 @@ export function GraphEvidencePanel({
                     <span className="gev-sha-k">sha256</span>
                     <span className="gev-sha-v">{shortSha(activeDoc.payload.sha256)}</span>
                     <CopyButton text={activeDoc.payload.sha256} label={t("复制 SHA-256", "Copy SHA-256")} />
+                    {activeDoc.payload.sizeBytes > 0 && (
+                      <span className="faint">· {formatBytes(activeDoc.payload.sizeBytes)}</span>
+                    )}
                   </div>
                 )}
               </div>
@@ -187,7 +227,18 @@ export function GraphEvidencePanel({
               <div className={`gev-truth-box ${truthState}`}>
                 <div className="gev-truth-head">
                   <span className="gev-truth-icon" aria-hidden="true">
-                    <Icon name={truth?.verified ? "check" : truth?.contradicted ? "x" : "shield"} size={12} />
+                    <Icon
+                      name={
+                        truth?.verified
+                          ? "check"
+                          : truth?.contradicted
+                            ? "x"
+                            : isSurfaceObservation
+                              ? "globe"
+                              : "shield"
+                      }
+                      size={12}
+                    />
                   </span>
                   <div className="gev-truth-text">
                     <strong>
@@ -195,12 +246,14 @@ export function GraphEvidencePanel({
                         ? t("读时权威判定：证据已被排除 / 证伪", "Read-time authority: contradicted")
                         : truth?.verified
                           ? t("读时权威判定：已实证", "Read-time authority: verified")
-                          : t("读时权威判定：未获确定性 Oracle 或人工签发", "Read-time authority: unverified candidate")}
+                          : isSurfaceObservation
+                            ? t("观测材料：资产与暴露面原始快照", "Surface observation: raw asset capture")
+                            : t("读时权威判定：待验证候选证据", "Read-time authority: unverified candidate")}
                     </strong>
                     {truth?.verified && truth.verifiedBy && <span className="gev-truth-by mono">{truth.verifiedBy}</span>}
                   </div>
                 </div>
-                {truth?.reason && <p className="gev-truth-reason">{truth.reason}</p>}
+                {truthReasonText && <p className="gev-truth-reason">{truthReasonText}</p>}
 
                 {receipts.length > 0 && (
                   <ol className="gev-receipts">
@@ -231,11 +284,11 @@ export function GraphEvidencePanel({
                 )}
               </div>
 
-              {/* Captured HTTP exchange / Auth matrix / Command output */}
-              <ProofBody item={vaultItem} maxHeight={240} />
+              {/* Captured HTTP exchange / Auth matrix / Command output / Screenshot preview */}
+              <ProofBody item={vaultItem} maxHeight={260} hideShaFooter />
 
-              {/* Embedded PTY cast if this evidence was captured inside an interactive session */}
-              {activeDoc.graph.sessionId && (
+              {/* Embedded PTY cast only when linked to an interactive terminal session (ses_*), not a chat session_* */}
+              {hasTerminalCast && activeDoc.graph.sessionId && (
                 <section className="gev-cast">
                   <SectionLabel>{t("关联会话终端回放", "Linked session recording")}</SectionLabel>
                   <AsciinemaPlayer key={activeDoc.graph.sessionId} sessionId={activeDoc.graph.sessionId} autoLoad={false} />

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Artifact, Evidence } from "../types";
-import { artifactToItem, evidenceToItem, formatHTTPRequestWire, parseLegacyHTTP, resolveProofCategory } from "./evidence";
+import {
+  artifactToItem,
+  evidenceToItem,
+  formatHTTPRequestWire,
+  isTerminalCastSessionId,
+  parseLegacyHTTP,
+  resolveProofCategory,
+} from "./evidence";
 
 const evidence = (over: Partial<Evidence> = {}): Evidence => ({
   id: "ev-1",
@@ -132,5 +139,24 @@ describe("artifactToItem", () => {
     const item = artifactToItem(artifact({ kind: "" }));
     expect(item.kind).toBe("artifact");
     expect(item.isImage).toBe(false);
+  });
+
+  it("preserves CAS blobRef/artifactId on screenshot evidence and distinguishes PTY ses_* from chat session_*", () => {
+    const shot = evidenceToItem(
+      evidence({
+        kind: "screenshot",
+        sha256: "faacf0c3238a",
+        blobRef: "faacf0c3238a",
+        artifactId: "art_941695596a7e",
+      })
+    );
+    expect(shot.isImage).toBe(true);
+    expect(shot.blobRef).toBe("faacf0c3238a");
+    expect(shot.artifactId).toBe("art_941695596a7e");
+
+    expect(isTerminalCastSessionId("ses_pivot_redis")).toBe(true);
+    expect(isTerminalCastSessionId("ses-1234abcd")).toBe(true);
+    expect(isTerminalCastSessionId("session_8722128e3cf8e22e")).toBe(false);
+    expect(isTerminalCastSessionId("")).toBe(false);
   });
 });
