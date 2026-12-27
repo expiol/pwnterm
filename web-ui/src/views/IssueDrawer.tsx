@@ -30,7 +30,7 @@ import { LiveEntry } from "./LiveEntry";
 
 type DrawerTab = "activity" | "assets" | "findings" | "evidence" | "graph" | "agents" | "cli";
 
-export function IssueDrawer() {
+export function IssueDrawer({ onOpenTopology }: { onOpenTopology?: (issueKey: string) => void } = {}) {
   const {
     t,
     lang,
@@ -66,6 +66,18 @@ export function IssueDrawer() {
           <span className="spacer" />
           {d && (
             <>
+              {onOpenTopology && (
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    closeIssue();
+                    onOpenTopology(key);
+                  }}
+                >
+                  <Icon name="topology" size={13} />
+                  <span>{t("攻击拓扑", "Topology")}</span>
+                </button>
+              )}
               <button className="btn btn-sm" onClick={() => void runIssueOnCLI(key)}>
                 <Icon name="play" size={12} />
                 <span>{t("在 CLI 运行", "Run on CLI")}</span>

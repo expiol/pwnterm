@@ -19,6 +19,7 @@ import { IssueDrawer } from "./views/IssueDrawer";
 import { LoginView } from "./views/LoginView";
 import { NewIssueModal } from "./views/NewIssueModal";
 import { RuntimeModal } from "./views/RuntimeModal";
+import { TopologyView } from "./views/TopologyView";
 import { TrafficView } from "./views/TrafficView";
 
 export function App() {
@@ -46,6 +47,7 @@ function Shell() {
   const { t, activeIssueKey, closeIssue, updateProgress } = ws;
   const theme = useTheme();
   const [nav, setNav] = useState<NavKey>("board");
+  const [topologyTaskKey, setTopologyTaskKey] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [newIssueCol, setNewIssueCol] = useState<BoardColumn | null>(null);
   const [showRuntimes, setShowRuntimes] = useState(false);
@@ -77,6 +79,7 @@ function Shell() {
 
   const titles: Record<NavKey, string> = {
     board: t("任务看板", "Issues"),
+    topology: t("攻击拓扑与证据链", "Attack Topology & Evidence Graph"),
     assets: t("攻击面", "Attack surface"),
     findings: t("漏洞", "Findings"),
     evidence: t("证据库", "Evidence vault"),
@@ -87,6 +90,7 @@ function Shell() {
   };
   const placeholders: Record<NavKey, string> = {
     board: t("筛选 PWN-N、标题、范围…", "Filter issues…"),
+    topology: t("搜索主机、内网 CIDR、跳板机、角色、漏洞…", "Filter hosts, CIDRs, relays, roles, findings…"),
     assets: t("搜索域名、URL、IP、@节点…", "Search assets…"),
     findings: t("搜索漏洞、@节点…", "Search findings…"),
     evidence: t("搜索证据…", "Search evidence…"),
@@ -128,6 +132,13 @@ function Shell() {
         <main id="main" className="page-body" tabIndex={-1}>
           <ErrorBoundary resetKey={nav} fallback={(e, reset) => <Crash error={e} onRetry={reset} />}>
           {nav === "board" && <BoardView onNewIssue={(col) => setNewIssueCol(col || "todo")} />}
+          {nav === "topology" && (
+            <TopologyView
+              focusTaskKey={topologyTaskKey}
+              onClearFocusTask={() => setTopologyTaskKey("")}
+              onOpenConnect={() => setShowRuntimes(true)}
+            />
+          )}
           {nav === "assets" && <AssetsView />}
           {nav === "findings" && <FindingsView />}
           {nav === "evidence" && <EvidenceView />}
@@ -156,7 +167,12 @@ function Shell() {
             </Drawer>
           )}
         >
-          <IssueDrawer />
+          <IssueDrawer
+            onOpenTopology={(k) => {
+              setTopologyTaskKey(k);
+              go("topology");
+            }}
+          />
         </ErrorBoundary>
       )}
       {newIssueCol && <NewIssueModal initialCol={newIssueCol} onClose={() => setNewIssueCol(null)} />}

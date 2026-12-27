@@ -572,3 +572,264 @@ export interface UpdateApplyResponse {
   previousInstanceId?: string;
   error?: string;
 }
+
+/* =====================================================================
+   4-Zone Attack & Network Topology (pwnterm.topology/1)
+   & Graph-Native Evidence Packets (pwnterm.evidence/1)
+   ===================================================================== */
+
+export type TopologyZoneId =
+  | "control_plane"
+  | "relays_and_proxies"
+  | "external_surface"
+  | "internal_subnets"
+  | string;
+
+export interface TopologyZone {
+  id: TopologyZoneId;
+  label: string;
+  order: number;
+  nodeCount: number;
+}
+
+export interface TopologyGroup {
+  id: string;
+  zone: TopologyZoneId;
+  kind: "domain" | "cidr" | string;
+  label: string;
+  domain?: string;
+  cidr?: string;
+  memberIds?: string[];
+}
+
+export interface TopologyNodeMetrics {
+  endpointCount?: number;
+  serviceCount?: number;
+  trafficCount?: number;
+  evidenceCount?: number;
+  verifiedFindingCount?: number;
+  candidateFindingCount?: number;
+  activeSessionCount?: number;
+  callbackEventCount?: number;
+}
+
+export type TopologyNodeKind =
+  | "coordinator"
+  | "runtime"
+  | "relay"
+  | "proxy_profile"
+  | "listener"
+  | "oast"
+  | "host"
+  | "service"
+  | "endpoint_group"
+  | "session"
+  | "identity"
+  | "finding"
+  | string;
+
+export interface TopologyNode {
+  id: string;
+  zone: TopologyZoneId;
+  zoneOrder: number;
+  groupId?: string;
+  kind: TopologyNodeKind;
+  label: string;
+  sublabel?: string;
+  status?: string;
+  host?: string;
+  ip?: string;
+  port?: number;
+  protocol?: string;
+  url?: string;
+  cidrs?: string[];
+  tech?: string[];
+  targetGateState?: string;
+  risk: "critical" | "high" | "medium" | "low" | "info" | "candidate" | "none" | string;
+  verified?: boolean;
+  verificationLevel?: string;
+  severity?: "critical" | "high" | "medium" | "low" | "info" | string;
+  runtimeId?: string;
+  viaRuntimeId?: string;
+  proxyProfile?: string;
+  identityRoles?: string[];
+  assetIds?: string[];
+  findingIds?: string[];
+  evidenceIds?: string[];
+  sessionIds?: string[];
+  sessionCastRelPath?: string;
+  endpointSamples?: string[];
+  metrics?: TopologyNodeMetrics;
+  attrs?: Record<string, unknown>;
+}
+
+export type TopologyEdgeKind =
+  | "control_link"
+  | "relay_route"
+  | "advertises_cidr"
+  | "probed"
+  | "session_tunnel"
+  | "proves_finding"
+  | "attack_edge"
+  | "exposes_endpoints"
+  | string;
+
+export interface TopologyEdge {
+  id: string;
+  src: string;
+  dst: string;
+  kind: TopologyEdgeKind;
+  rel?: string;
+  label?: string;
+  transport?: string;
+  proxyProfile?: string;
+  identityRoles?: string[];
+  trafficCount?: number;
+  verified: boolean;
+  confidence?: number;
+  evidenceIds?: string[];
+  sessionIds?: string[];
+  sessionCastRelPath?: string;
+  attrs?: Record<string, unknown>;
+}
+
+export interface AttackEdge {
+  id: number;
+  taskId: string;
+  src: string;
+  dst: string;
+  rel: string;
+  evidenceId?: string;
+  attemptId?: string;
+  confidence: number;
+  verified: boolean;
+  createdAt: string;
+}
+
+export interface AttackPath {
+  hops: AttackEdge[];
+  fullyVerified: boolean;
+  evidenceGrade: "evidence_backed" | "possible" | string;
+  minConfidence: number;
+  unverifiedGap?: string;
+}
+
+export interface TopologySummary {
+  totalNodes: number;
+  totalEdges: number;
+  totalGroups: number;
+  externalHosts: number;
+  internalHosts: number;
+  rolledUpEndpoints: number;
+  activeRelays: number;
+  proxyProfiles: number;
+  activeSessions: number;
+  verifiedFindings: number;
+  candidateFindings: number;
+}
+
+export interface TopologySnapshot {
+  schemaVersion: string;
+  generatedAt: string;
+  taskId?: string;
+  issueKey?: string;
+  taskName?: string;
+  fleetOnly?: boolean;
+  lastEventSeq?: number;
+  zones: TopologyZone[];
+  groups?: TopologyGroup[];
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+  attackPaths?: AttackPath[];
+  summary: TopologySummary;
+}
+
+export interface EvidenceTruth {
+  evidenceId: string;
+  exists: boolean;
+  verified: boolean;
+  contradicted?: boolean;
+  verifiedBy?: string;
+  lastResult?: string;
+  reason?: string;
+}
+
+export interface EvidenceGraphAnchor {
+  fromRuntime: string;
+  viaRuntime?: string;
+  proxyProfile?: string;
+  targetHost?: string;
+  targetUrl?: string;
+  targetPort?: number;
+  targetAssetId?: string;
+  identityRole?: string;
+  identityRoles?: string[];
+  relation: string;
+  runId?: string;
+  sessionId?: string;
+}
+
+export interface EvidencePayloadRef {
+  sha256?: string;
+  sizeBytes: number;
+  inline: boolean;
+  content?: string;
+  blobRef?: string;
+  blobRelPath?: string;
+  artifactId?: string;
+}
+
+export interface EvidenceLinkEntry {
+  targetKind: string;
+  targetId: string;
+  relation: string;
+  confidence?: number;
+  createdBy?: string;
+  title?: string;
+  status?: string;
+  severity?: string;
+  createdAt?: string;
+}
+
+export interface EvidenceVerificationReceipt {
+  id: string;
+  criterionId?: string;
+  verifierRunId?: string;
+  verifiedBy: string;
+  trusted: boolean;
+  method: string;
+  result: string;
+  oracleReceipt?: Record<string, unknown>;
+  note?: string;
+  createdAt: string;
+}
+
+export interface EvidenceVerificationBlock {
+  truth: EvidenceTruth;
+  receipts?: EvidenceVerificationReceipt[];
+}
+
+export interface GraphEvidenceDocument {
+  schemaVersion: string;
+  id: string;
+  taskId: string;
+  issueKey?: string;
+  findingId?: string;
+  kind: string;
+  category?: EvidenceCategory | string;
+  title: string;
+  claim?: string;
+  reproCmd?: string;
+  sourceTool?: string;
+  host?: string;
+  path?: string;
+  trust?: string;
+  redactionState?: string;
+  graph: EvidenceGraphAnchor;
+  meta?: EvidenceMeta;
+  payload: EvidencePayloadRef;
+  links?: EvidenceLinkEntry[];
+  verification: EvidenceVerificationBlock;
+  capturedAt?: string;
+  createdAt: string;
+}

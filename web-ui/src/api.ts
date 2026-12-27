@@ -206,6 +206,22 @@ export async function apiFetchBlob(path: string, init: RequestInit = {}): Promis
   return res.blob();
 }
 
+/**
+ * Fetches an authenticated UTF-8 text stream (such as asciinema v2 `.cast`
+ * terminal recordings at `/api/v1/sessions/{id}/cast`).
+ */
+export async function apiFetchText(path: string, init: RequestInit = {}): Promise<string> {
+  const res = await fetch(getApiBase() + path, {
+    ...init,
+    credentials: "include",
+    headers: new Headers(init.headers || {}),
+  });
+  if (res.status === 401 || !res.ok) {
+    throw await errorFromResponse(res);
+  }
+  return res.text();
+}
+
 export async function exchangeHashTokenIfPresent(): Promise<boolean> {
   if (!window.location.hash || window.location.hash.length <= 1) {
     return false;
