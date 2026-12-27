@@ -4,6 +4,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -218,11 +219,14 @@ func New(cfg Config) (*Server, error) {
 
 	mux.HandleFunc("/api/v1/overview", s.withAuth(s.handleOverview))
 	mux.HandleFunc("/api/v1/board", s.withAuth(s.handleBoard))
+	mux.HandleFunc("/api/v1/topology", s.withAuth(s.handleTopology))
 	mux.HandleFunc("/api/v1/tasks", s.withAuth(s.handleTasks))
 	mux.HandleFunc("/api/v1/tasks/", s.withAuth(s.handleTaskSubroutes))
 	mux.HandleFunc("/api/v1/assets", s.withAuth(s.handleAssets))
 	mux.HandleFunc("/api/v1/findings", s.withAuth(s.handleFindings))
 	mux.HandleFunc("/api/v1/evidence", s.withAuth(s.handleEvidence))
+	mux.HandleFunc("/api/v1/evidence/", s.withAuth(s.handleEvidenceSubroutes))
+	mux.HandleFunc("/api/v1/sessions/", s.withAuth(s.handleSessionSubroutes))
 	mux.HandleFunc("/api/v1/artifacts/", s.withAuth(s.handleArtifactSubroutes))
 	mux.HandleFunc("/api/v1/approvals", s.withAuth(s.handleApprovals))
 	mux.HandleFunc("/api/v1/approvals/", s.withAuth(s.handleApprovalDecide))
@@ -1095,6 +1099,14 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			s.Broadcast(map[string]any{"kind": "task_updated", "task": updated, "timestamp": time.Now()})
 			writeJSON(w, http.StatusOK, updated)
 		case http.MethodDelete:
+			if s.cfg.Scheduler != nil {
+				s.cfg.Scheduler.StopTask(taskID)
+			}
+			if s.cfg.Sessions != nil {
+				for _, ses := range s.cfg.Sessions.List(taskID) {
+					_ = s.cfg.Sessions.Close(taskID, ses.ID)
+				}
+			}
 			if derr := store.DeleteTask(r.Context(), taskID); derr != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": derr.Error()})
 				return
@@ -1314,6 +1326,18 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 		ident.CookiesRaw = ""
 		writeJSON(w, http.StatusCreated, ident)
 
+	case "topology":
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+			return
+		}
+		snap, terr := store.BuildTopologySnapshot(r.Context(), taskID)
+		if terr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": terr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown task endpoint"})
 	}
@@ -1395,6 +1419,107 @@ func (s *Server) handleEvidence(w http.ResponseWriter, r *http.Request) {
 	}
 	arts, _ := store.ListArtifacts(r.Context(), taskRef, 200)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "artifacts": arts})
+}
+
+func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	taskRef := firstStr(r.URL.Query().Get("task_id"), r.URL.Query().Get("task"))
+	snap, err := s.cfg.Platform.Store().BuildTopologySnapshot(r.Context(), taskRef)
+	if err != nil {
+		if errors.Is(err, platform.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleEvidenceSubroutes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/evidence/"), "/")
+	if rest == "" || strings.ContainsAny(rest, `/\`) || rest == "." || rest == ".." || filepath.Base(rest) != rest {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "invalid evidence id"})
+		return
+	}
+	doc, err := s.cfg.Platform.Store().ReadEvidenceDocument(r.Context(), rest)
+	if err != nil {
+		if errors.Is(err, platform.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/"), "/")
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 || parts[1] != "cast" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "expected /api/v1/sessions/{id}/cast"})
+		return
+	}
+	sesID := strings.TrimSpace(parts[0])
+	if sesID == "" || sesID == "." || sesID == ".." || strings.Contains(sesID, "..") || strings.ContainsAny(sesID, `/\`) || filepath.Base(sesID) != sesID {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "invalid session id"})
+		return
+	}
+
+	store := s.cfg.Platform.Store()
+	castPath, cerr := store.SessionCastFilePath(r.Context(), sesID)
+	var candidates []string
+	if cerr == nil && castPath != "" {
+		candidates = append(candidates, castPath)
+	}
+	if globalDir := store.GlobalSessionsDir(); globalDir != "" {
+		candidates = append(candidates, filepath.Join(globalDir, sesID+".cast"))
+	}
+	if engDirs, derr := store.ListEngagementDirs(); derr == nil {
+		for _, d := range engDirs {
+			candidates = append(candidates, filepath.Join(d, "sessions", sesID+".cast"))
+		}
+	}
+
+	wsRoot := store.WorkspaceRoot()
+	for _, cand := range candidates {
+		clean := filepath.Clean(cand)
+		if !strings.HasSuffix(filepath.Base(clean), ".cast") {
+			continue
+		}
+		if wsRoot != "" {
+			if rel, rerr := filepath.Rel(wsRoot, clean); rerr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+				continue
+			}
+		}
+		data, err := os.ReadFile(clean)
+		if err != nil {
+			continue
+		}
+		info, serr := os.Stat(clean)
+		modTime := time.Now()
+		if serr == nil && !info.IsDir() {
+			modTime = info.ModTime()
+		}
+		w.Header().Set("Content-Type", "application/x-asciicast; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeContent(w, r, filepath.Base(clean), modTime, bytes.NewReader(data))
+		return
+	}
+
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "asciicast recording not found"})
 }
 
 func (s *Server) handleArtifactSubroutes(w http.ResponseWriter, r *http.Request) {

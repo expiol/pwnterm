@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -47,6 +48,13 @@ type Store struct {
 	db       *sql.DB
 	readerDB *sql.DB
 	path     string
+
+	fsInitOnce sync.Once
+	fs         *fsState
+
+	activityMu      sync.Mutex
+	activitySeqInit bool
+	activitySeq     atomic.Int64
 
 	oastMu sync.Mutex
 	oast   *OASTReceiverManager
@@ -246,7 +254,7 @@ func (s *Store) WithWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) erro
 const taskSelectColumns = `id, issue_number, issue_key, board_status, parent_id, assignee_runtime, position,
 		name, goal, description, scope_json, scope_policy_json, budget_json, status, category,
 		priority, session_id, llm_profile_id, default_proxy_profile, allowed_proxy_profiles_json,
-		allowed_plugins_json, report_plugin_id, target_gate_enabled, created_at, updated_at, started_at,
+		allowed_plugins_json, report_plugin_id, target_gate_enabled, comment_count, created_at, updated_at, started_at,
 		completed_at, auto_run, auto_turns`
 
 // normalizeAllowedPluginList trims, lowercases, deduplicates and sorts the
@@ -434,6 +442,10 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error
 		return Task{}, err
 	}
 	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	_, _ = s.cacheEngagementSlug(task.ID, task.IssueKey)
+	if err := s.initEngagementManifest(ctx, task.ID, task.IssueKey); err != nil {
 		return Task{}, err
 	}
 	return task, nil
@@ -772,6 +784,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		return err
 	}
 	targetID = t.ID
+	issueKey := t.IssueKey
 
 	s.oastMu.Lock()
 	oastMgr := s.oast
@@ -779,6 +792,8 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	if oastMgr != nil {
 		oastMgr.CloseTaskListeners(targetID)
 	}
+
+	fsBlobPaths := s.taskEngagementBlobPaths(ctx, targetID)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -795,8 +810,8 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	blobPaths = appendUniquePaths(blobPaths, fsBlobPaths...)
 	statements := []string{
-		`DELETE FROM finding_retests WHERE finding_id IN (SELECT id FROM findings WHERE task_id = ?)`,
 		`DELETE FROM findings WHERE task_id = ?`,
 		`DELETE FROM evidence WHERE task_id = ?`,
 		`DELETE FROM approvals WHERE task_id = ?`,
@@ -809,21 +824,14 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 		`DELETE FROM race_probe_runs WHERE task_id = ?`,
 		`DELETE FROM resource_objects WHERE task_id = ?`,
 		`DELETE FROM vuln_advisories WHERE task_id = ?`,
-		`DELETE FROM reports WHERE task_id = ?`,
-		`DELETE FROM activities WHERE task_id = ?`,
 		`DELETE FROM graph_edges WHERE task_id = ?`,
 		`DELETE FROM graph_nodes WHERE task_id = ?`,
 		`DELETE FROM identities WHERE task_id = ?`,
 		`DELETE FROM hypotheses WHERE task_id = ?`,
 		`DELETE FROM artifacts WHERE task_id = ?`,
-		`DELETE FROM steering_inbox WHERE task_id = ?`,
-		`DELETE FROM task_comments WHERE task_id = ?`,
 		`DELETE FROM assets WHERE task_id = ?`,
 		`DELETE FROM sessions WHERE task_id = ?`,
-		`DELETE FROM listeners WHERE task_id = ?`,
-		`DELETE FROM relay_audit WHERE task_id = ?`,
 		`DELETE FROM target_approvals WHERE task_id = ?`,
-		`DELETE FROM worker_traces WHERE task_id = ?`,
 		`DELETE FROM runs WHERE task_id = ?`,
 	}
 	for _, stmt := range statements {
@@ -850,8 +858,11 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	}
 	committed = true
 
+	s.RemoveEngagementDir(targetID, issueKey)
+	s.scrubDeletedTaskGlobalLogs(targetID)
+
 	// Content-addressed blobs may be shared by multiple tasks; delete only when
-	// no remaining row in artifacts, evidence, payloads, or session_chunks references the file.
+	// no remaining row in SQLite or remaining engagement manifest/session files references the file.
 	if len(blobPaths) > 0 {
 		artifactsDir := filepath.Join(filepath.Dir(s.path), "artifacts")
 		blobsRoot := s.BlobDir()
@@ -876,19 +887,178 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 			if err := s.db.QueryRowContext(ctx, `SELECT
 				(SELECT COUNT(*) FROM artifacts WHERE blob_path = ? OR sha256 = ?) +
 				(SELECT COUNT(*) FROM evidence WHERE blob_ref = ?) +
-				(SELECT COUNT(*) FROM payloads WHERE blob_ref = ?) +
-				(SELECT COUNT(*) FROM session_chunks WHERE raw_blob_ref = ?) +
 				(SELECT COUNT(*) FROM traffic WHERE request_blob_ref = ? OR response_blob_ref = ?) +
 				(SELECT COUNT(*) FROM oast_events WHERE raw_wire_blob_ref = ?)`,
-				blob, baseHash, baseHash, baseHash, baseHash, baseHash, baseHash, baseHash).Scan(&refs); err != nil {
+				blob, baseHash, baseHash, baseHash, baseHash, baseHash).Scan(&refs); err != nil {
 				continue
 			}
-			if refs == 0 {
+			if refs == 0 && !s.blobReferencedOnFilesystem(baseHash) {
 				_ = os.Remove(clean)
 			}
 		}
 	}
 	return nil
+}
+
+func appendUniquePaths(dst []string, extra ...string) []string {
+	seen := make(map[string]bool, len(dst)+len(extra))
+	for _, p := range dst {
+		seen[filepath.Clean(p)] = true
+	}
+	for _, p := range extra {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if !seen[clean] {
+			seen[clean] = true
+			dst = append(dst, p)
+		}
+	}
+	return dst
+}
+
+func (s *Store) taskEngagementBlobPaths(ctx context.Context, taskID string) []string {
+	var out []string
+	addRef := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return
+		}
+		if p, err := s.blobFilePath(ref); err == nil {
+			out = append(out, p)
+		}
+	}
+	if m, ok, err := s.readEngagementManifest(ctx, taskID); err == nil && ok {
+		for _, p := range m.Payloads {
+			addRef(p.BlobRef)
+		}
+	}
+	if dir, err := s.EngagementDir(ctx, taskID); err == nil {
+		sessDir := filepath.Join(dir, "sessions")
+		if entries, rerr := os.ReadDir(sessDir); rerr == nil {
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(e.Name(), ".chunks.jsonl") {
+					continue
+				}
+				chunks, cerr := readJSONLines[StoredSessionChunk](s, filepath.Join(sessDir, e.Name()))
+				if cerr == nil {
+					for _, c := range chunks {
+						addRef(c.RawBlobRef)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (s *Store) blobReferencedOnFilesystem(baseHash string) bool {
+	baseHash = strings.TrimSpace(baseHash)
+	if baseHash == "" {
+		return false
+	}
+	dirs, err := s.ListEngagementDirs()
+	if err != nil {
+		// Fail safe: keep blob if engagement dirs cannot be enumerated.
+		return true
+	}
+	for _, dir := range dirs {
+		var m EngagementManifest
+		if ok, rerr := s.readJSONFile(filepath.Join(dir, "engagement.json"), &m); rerr != nil {
+			return true
+		} else if ok {
+			for _, p := range m.Payloads {
+				if strings.EqualFold(strings.TrimSpace(p.BlobRef), baseHash) || strings.EqualFold(strings.TrimSpace(p.SHA256), baseHash) {
+					return true
+				}
+			}
+		}
+		sessDir := filepath.Join(dir, "sessions")
+		if entries, rerr := os.ReadDir(sessDir); rerr == nil {
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(e.Name(), ".chunks.jsonl") {
+					continue
+				}
+				chunks, cerr := readJSONLines[StoredSessionChunk](s, filepath.Join(sessDir, e.Name()))
+				if cerr != nil {
+					return true
+				}
+				for _, c := range chunks {
+					if strings.EqualFold(strings.TrimSpace(c.RawBlobRef), baseHash) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	if globalSessDir := s.GlobalSessionsDir(); globalSessDir != "" {
+		if entries, rerr := os.ReadDir(globalSessDir); rerr == nil {
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(e.Name(), ".chunks.jsonl") {
+					continue
+				}
+				chunks, cerr := readJSONLines[StoredSessionChunk](s, filepath.Join(globalSessDir, e.Name()))
+				if cerr != nil {
+					return true
+				}
+				for _, c := range chunks {
+					if strings.EqualFold(strings.TrimSpace(c.RawBlobRef), baseHash) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *Store) scrubDeletedTaskGlobalLogs(taskID string) {
+	logsDir := s.WorkspaceLogsDir()
+	if logsDir == "" || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	actPath := filepath.Join(logsDir, "global_activities.jsonl")
+	if _, err := os.Stat(actPath); err == nil {
+		mu := s.lockForPath(actPath)
+		mu.Lock()
+		if items, rerr := readJSONLinesUnlocked[Activity](actPath); rerr == nil {
+			kept := make([]Activity, 0, len(items))
+			changed := false
+			for _, a := range items {
+				if a.TaskID == taskID {
+					changed = true
+					continue
+				}
+				kept = append(kept, a)
+			}
+			if changed {
+				_ = rewriteJSONLinesUnlocked(actPath, kept)
+			}
+		}
+		mu.Unlock()
+	}
+	relayPath := filepath.Join(logsDir, "relay_audit.jsonl")
+	if _, err := os.Stat(relayPath); err == nil {
+		mu := s.lockForPath(relayPath)
+		mu.Lock()
+		if items, rerr := readJSONLinesUnlocked[RelayAuditRecord](relayPath); rerr == nil {
+			kept := make([]RelayAuditRecord, 0, len(items))
+			changed := false
+			for _, r := range items {
+				if r.TaskID == taskID {
+					changed = true
+					continue
+				}
+				kept = append(kept, r)
+			}
+			if changed {
+				_ = rewriteJSONLinesUnlocked(relayPath, kept)
+			}
+		}
+		mu.Unlock()
+	}
 }
 
 func (s *Store) taskCandidateBlobPathsTx(ctx context.Context, tx *sql.Tx, taskID string) ([]string, error) {
@@ -930,8 +1100,6 @@ func (s *Store) taskCandidateBlobPathsTx(ctx context.Context, tx *sql.Tx, taskID
 		`SELECT DISTINCT response_blob_ref FROM traffic WHERE task_id = ? AND response_blob_ref != ''`,
 		`SELECT DISTINCT raw_wire_blob_ref FROM oast_events WHERE task_id = ? AND raw_wire_blob_ref != ''`,
 		`SELECT DISTINCT blob_ref FROM evidence WHERE task_id = ? AND blob_ref != ''`,
-		`SELECT DISTINCT blob_ref FROM payloads WHERE task_id = ? AND blob_ref != ''`,
-		`SELECT DISTINCT raw_blob_ref FROM session_chunks WHERE session_id IN (SELECT id FROM sessions WHERE task_id = ?) AND raw_blob_ref != ''`,
 	}
 	for _, q := range casRefQueries {
 		rows, qerr := tx.QueryContext(ctx, q, taskID)
@@ -1010,7 +1178,60 @@ func (s *Store) Backup(ctx context.Context, destPath string) error {
 	if err := os.Chmod(destPath, 0o600); err != nil {
 		return err
 	}
+	// Copy hybrid v22 companion workspace directories (<destPath>.workspace/) so
+	// streams, asciinema casts, evidence docs, configs, and CAS blobs are backed
+	// up alongside platform.db with strict 0700/0600 permissions.
+	if wsRoot := s.WorkspaceRoot(); wsRoot != "" {
+		companionDest := destPath + ".workspace"
+		for _, sub := range []string{"engagements", "config", "logs", "runs", "sessions", "blobs"} {
+			srcDir := filepath.Join(wsRoot, sub)
+			if fi, serr := os.Stat(srcDir); serr == nil && fi.IsDir() {
+				if cerr := copyPrivateTree(srcDir, filepath.Join(companionDest, sub)); cerr != nil {
+					return fmt.Errorf("backup companion directory %s: %w", sub, cerr)
+				}
+			}
+		}
+	}
 	return nil
+}
+
+func copyPrivateTree(srcDir, dstDir string) error {
+	if err := ensurePrivateDir(dstDir); err != nil {
+		return err
+	}
+	return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcDir, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		target := filepath.Join(dstDir, rel)
+		if d.IsDir() {
+			return ensurePrivateDir(target)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, rerr := os.ReadFile(path)
+		if errors.Is(rerr, os.ErrNotExist) {
+			return nil
+		}
+		if rerr != nil {
+			return rerr
+		}
+		if err := ensurePrivateDir(filepath.Dir(target)); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, data, 0o600); err != nil {
+			return err
+		}
+		return os.Chmod(target, 0o600)
+	})
 }
 
 // PruneTerminalTasks deletes done/failed/stopped tasks whose completion (or
@@ -1138,21 +1359,6 @@ func (s *Store) fillTaskStatsBatch(ctx context.Context, tasks []Task) error {
 		}
 	}
 
-	commentRows, err := s.db.QueryContext(ctx,
-		`SELECT task_id, COUNT(*) FROM task_comments WHERE task_id IN `+in+` GROUP BY task_id`, ids...)
-	if err == nil {
-		for commentRows.Next() {
-			var id string
-			var n int
-			if err := commentRows.Scan(&id, &n); err == nil {
-				if t := byID[id]; t != nil {
-					t.Stats.Comments = n
-				}
-			}
-		}
-		_ = commentRows.Close()
-	}
-
 	subRows, err := s.db.QueryContext(ctx,
 		`SELECT parent_id, board_status, COUNT(*) FROM tasks WHERE parent_id IN `+in+` GROUP BY parent_id, board_status`, ids...)
 	if err == nil {
@@ -1257,7 +1463,20 @@ func (s *Store) UpsertAsset(ctx context.Context, asset Asset) (Asset, error) {
 		service, version, banner, tls_json, url, title, status_code, tech_json, tags_json, confidence,
 		source, source_evidence_id, runtime_id, via_runtime_id, first_seen_at, last_seen_at
 		FROM assets WHERE task_id = ? AND type = ? AND value = ?`, asset.TaskID, asset.Type, asset.Value)
-	return scanAsset(row)
+	got, err := scanAsset(row)
+	if err != nil {
+		return Asset{}, err
+	}
+	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+		TaskID:       got.TaskID,
+		Kind:         "asset_upserted",
+		NodeID:       got.ID,
+		RuntimeID:    got.RuntimeID,
+		ViaRuntimeID: got.ViaRuntimeID,
+		EvidenceID:   got.SourceEvidenceID,
+		Summary:      got.Type + ":" + got.Value,
+	})
+	return got, nil
 }
 
 // ListAssets returns assets of a task, most recently seen first.
@@ -1350,6 +1569,14 @@ func (s *Store) CreateFinding(ctx context.Context, finding Finding) (Finding, er
 		ms(now), ms(now)); err != nil {
 		return Finding{}, err
 	}
+	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+		TaskID:       finding.TaskID,
+		Kind:         "finding_created",
+		NodeID:       finding.ID,
+		RuntimeID:    finding.RuntimeID,
+		ViaRuntimeID: finding.ViaRuntimeID,
+		Summary:      finding.Title,
+	})
 	return finding, nil
 }
 
@@ -1401,7 +1628,18 @@ func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, er
 		ms(finding.UpdatedAt), finding.ID); err != nil {
 		return Finding{}, err
 	}
-	return s.GetFinding(ctx, finding.ID)
+	updated, err := s.GetFinding(ctx, finding.ID)
+	if err == nil {
+		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+			TaskID:       updated.TaskID,
+			Kind:         "finding_updated",
+			NodeID:       updated.ID,
+			RuntimeID:    updated.RuntimeID,
+			ViaRuntimeID: updated.ViaRuntimeID,
+			Summary:      updated.Title,
+		})
+	}
+	return updated, err
 }
 
 // GetFinding loads a single finding.
@@ -1494,8 +1732,12 @@ func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, e
 	if evidence.TaskID == "" {
 		return Evidence{}, fmt.Errorf("evidence task is required")
 	}
+	evidence.ID = strings.TrimSpace(evidence.ID)
 	if evidence.ID == "" {
 		evidence.ID = NewID("evd")
+	}
+	if err := ValidateEvidenceID(evidence.ID); err != nil {
+		return Evidence{}, err
 	}
 	if evidence.Kind == "" {
 		evidence.Kind = EvidenceNote
@@ -1559,6 +1801,16 @@ func (s *Store) AddEvidence(ctx context.Context, evidence Evidence) (Evidence, e
 		ms(evidence.CapturedAt), ms(evidence.CreatedAt)); err != nil {
 		return Evidence{}, err
 	}
+	_ = s.SyncEvidenceDocument(ctx, evidence.TaskID, evidence.ID)
+	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+		TaskID:       evidence.TaskID,
+		Kind:         "evidence_added",
+		EvidenceID:   evidence.ID,
+		SessionID:    evidence.SessionID,
+		RuntimeID:    evidence.RuntimeID,
+		ViaRuntimeID: evidence.ViaRuntimeID,
+		Summary:      evidence.Title,
+	})
 	return evidence, nil
 }
 
@@ -2060,12 +2312,113 @@ func (s *Store) DeleteTraffic(ctx context.Context, id, taskID string) error {
 }
 
 // ---------------------------------------------------------------------------
-// Reports
+// Reports (<engDir>/reports/index.json + <engDir>/reports/<rpt_id>.{md,html,csv})
+
+func reportFormatExt(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "html":
+		return "html"
+	case "csv":
+		return "csv"
+	default:
+		return "md"
+	}
+}
+
+func (s *Store) reportsDirForTask(ctx context.Context, taskID string, create bool) (string, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		root := s.WorkspaceRoot()
+		if root == "" {
+			return "", fmt.Errorf("store workspace root is unavailable")
+		}
+		dir := filepath.Join(root, "reports")
+		if create {
+			if err := ensurePrivateDir(dir); err != nil {
+				return "", err
+			}
+		}
+		return dir, nil
+	}
+	resolvedID, _ := s.resolveEngagementTask(ctx, taskID)
+	if create {
+		engDir, err := s.EnsureEngagementDir(ctx, resolvedID, "reports")
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(engDir, "reports"), nil
+	}
+	engDir, err := s.EngagementDir(ctx, resolvedID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(engDir, "reports"), nil
+}
+
+func (s *Store) allReportDirs() ([]string, error) {
+	dirs, err := s.ListEngagementDirs()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(dirs)+1)
+	for _, d := range dirs {
+		out = append(out, filepath.Join(d, "reports"))
+	}
+	if root := s.WorkspaceRoot(); root != "" {
+		out = append(out, filepath.Join(root, "reports"))
+	}
+	return out, nil
+}
+
+func writePrivateTextFile(path, content string) error {
+	if err := ensurePrivateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-rpt-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.WriteString(content); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Chmod(path, 0o600)
+	return nil
+}
 
 // AddReport stores a rendered report.
 func (s *Store) AddReport(ctx context.Context, report Report) (Report, error) {
+	report.TaskID = strings.TrimSpace(report.TaskID)
+	if report.TaskID != "" {
+		resolvedID, _ := s.resolveEngagementTask(ctx, report.TaskID)
+		report.TaskID = resolvedID
+	}
 	if report.ID == "" {
 		report.ID = NewID("rpt")
+	}
+	if !safeEngagementSlugRE.MatchString(report.ID) {
+		return Report{}, fmt.Errorf("invalid report id %q", report.ID)
 	}
 	if report.Title == "" {
 		report.Title = "渗透测试报告"
@@ -2076,10 +2429,29 @@ func (s *Store) AddReport(ctx context.Context, report Report) (Report, error) {
 	if report.CreatedAt.IsZero() {
 		report.CreatedAt = time.Now()
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO reports
-		(id, task_id, title, format, content, finding_count, created_at) VALUES(?,?,?,?,?,?,?)`,
-		report.ID, report.TaskID, report.Title, report.Format, report.Content, report.FindingCount,
-		ms(report.CreatedAt)); err != nil {
+	reportsDir, err := s.reportsDirForTask(ctx, report.TaskID, true)
+	if err != nil {
+		return Report{}, err
+	}
+	ext := reportFormatExt(report.Format)
+	payloadPath := filepath.Join(reportsDir, report.ID+"."+ext)
+	if err := writePrivateTextFile(payloadPath, report.Content); err != nil {
+		return Report{}, err
+	}
+	meta := report
+	meta.Content = ""
+	indexPath := filepath.Join(reportsDir, "index.json")
+	var entries []Report
+	if err := s.updateJSONFile(indexPath, &entries, func(_ bool) (any, error) {
+		for i := range entries {
+			if entries[i].ID == meta.ID {
+				entries[i] = meta
+				return entries, nil
+			}
+		}
+		entries = append(entries, meta)
+		return entries, nil
+	}); err != nil {
 		return Report{}, err
 	}
 	return report, nil
@@ -2088,105 +2460,295 @@ func (s *Store) AddReport(ctx context.Context, report Report) (Report, error) {
 // ListReports returns report metadata (content omitted), newest first.
 func (s *Store) ListReports(ctx context.Context, taskID string, limit int) ([]Report, error) {
 	limit = clampLimit(limit, 100)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, title, format, '' AS content, finding_count, created_at
-		FROM reports WHERE (? = '' OR task_id = ?) ORDER BY created_at DESC LIMIT ?`, taskID, taskID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Report
-	for rows.Next() {
-		var r Report
-		var created int64
-		if err := rows.Scan(&r.ID, &r.TaskID, &r.Title, &r.Format, &r.Content, &r.FindingCount, &created); err != nil {
+	var reportDirs []string
+	if tid := strings.TrimSpace(taskID); tid != "" {
+		dir, err := s.reportsDirForTask(ctx, tid, false)
+		if err != nil {
 			return nil, err
 		}
-		r.CreatedAt = fromMS(created)
-		items = append(items, r)
+		reportDirs = []string{dir}
+	} else {
+		var err error
+		reportDirs, err = s.allReportDirs()
+		if err != nil {
+			return nil, err
+		}
 	}
-	return items, rows.Err()
+
+	var items []Report
+	for _, dir := range reportDirs {
+		var entries []Report
+		ok, err := s.readJSONFile(filepath.Join(dir, "index.json"), &entries)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		for _, r := range entries {
+			r.Content = ""
+			items = append(items, r)
+		}
+	}
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
 }
 
 // GetReport loads a full report.
-func (s *Store) GetReport(ctx context.Context, id string) (Report, error) {
-	var r Report
-	var created int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, task_id, title, format, content, finding_count, created_at
-		FROM reports WHERE id = ?`, id).
-		Scan(&r.ID, &r.TaskID, &r.Title, &r.Format, &r.Content, &r.FindingCount, &created)
-	if errors.Is(err, sql.ErrNoRows) {
+func (s *Store) GetReport(_ context.Context, id string) (Report, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || !safeEngagementSlugRE.MatchString(id) {
 		return Report{}, ErrNotFound
 	}
+	reportDirs, err := s.allReportDirs()
 	if err != nil {
 		return Report{}, err
 	}
-	r.CreatedAt = fromMS(created)
-	return r, nil
+	for _, dir := range reportDirs {
+		var entries []Report
+		ok, rerr := s.readJSONFile(filepath.Join(dir, "index.json"), &entries)
+		if rerr != nil {
+			return Report{}, rerr
+		}
+		if !ok {
+			continue
+		}
+		for _, r := range entries {
+			if r.ID != id {
+				continue
+			}
+			for _, ext := range []string{reportFormatExt(r.Format), "md", "html", "csv"} {
+				if raw, ferr := os.ReadFile(filepath.Join(dir, r.ID+"."+ext)); ferr == nil {
+					r.Content = string(raw)
+					return r, nil
+				}
+			}
+			return r, nil
+		}
+	}
+	return Report{}, ErrNotFound
 }
 
 // DeleteReport removes one report.
-func (s *Store) DeleteReport(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM reports WHERE id = ?`, id)
-	return err
+func (s *Store) DeleteReport(_ context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || !safeEngagementSlugRE.MatchString(id) {
+		return nil
+	}
+	reportDirs, err := s.allReportDirs()
+	if err != nil {
+		return err
+	}
+	for _, dir := range reportDirs {
+		indexPath := filepath.Join(dir, "index.json")
+		if _, serr := os.Stat(indexPath); errors.Is(serr, os.ErrNotExist) {
+			continue
+		}
+		var entries []Report
+		var foundFormat string
+		var matched bool
+		if err := s.updateJSONFile(indexPath, &entries, func(exists bool) (any, error) {
+			if !exists {
+				return entries, nil
+			}
+			out := make([]Report, 0, len(entries))
+			for _, r := range entries {
+				if r.ID == id {
+					matched = true
+					foundFormat = r.Format
+					continue
+				}
+				out = append(out, r)
+			}
+			return out, nil
+		}); err != nil {
+			return err
+		}
+		if matched {
+			for _, ext := range []string{reportFormatExt(foundFormat), "md", "html", "csv"} {
+				_ = os.Remove(filepath.Join(dir, id+"."+ext))
+			}
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
-// Activity
+// Activity (<WorkspaceLogsDir()>/global_activities.jsonl + <engDir>/activities.jsonl)
 
-// AppendActivity appends one timeline event and returns its sequence number.
-func (s *Store) AppendActivity(ctx context.Context, activity Activity) (int64, error) {
-	if activity.CreatedAt.IsZero() {
-		activity.CreatedAt = time.Now()
-	}
-	payload := "{}"
-	if activity.Payload != nil {
-		encoded, err := json.Marshal(activity.Payload)
-		if err != nil {
-			return 0, err
+const maxGlobalActivitiesLogLines = 10000
+
+func (s *Store) activitySeqFloorFromFiles() int64 {
+	var maxSeq int64
+	if logsDir := s.WorkspaceLogsDir(); logsDir != "" {
+		if items, err := readJSONLines[Activity](s, filepath.Join(logsDir, "global_activities.jsonl")); err == nil {
+			for _, a := range items {
+				if a.Seq > maxSeq {
+					maxSeq = a.Seq
+				}
+			}
 		}
-		payload = string(encoded)
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO activities
-		(task_id, session_id, kind, title, detail, payload_json, created_at) VALUES(?,?,?,?,?,?,?)`,
-		activity.TaskID, activity.SessionID, activity.Kind, activity.Title, activity.Detail, payload,
-		ms(activity.CreatedAt))
+	if dirs, err := s.ListEngagementDirs(); err == nil {
+		for _, dir := range dirs {
+			if items, rerr := readJSONLines[Activity](s, filepath.Join(dir, "activities.jsonl")); rerr == nil {
+				for _, a := range items {
+					if a.Seq > maxSeq {
+						maxSeq = a.Seq
+					}
+				}
+			}
+		}
+	}
+	return maxSeq
+}
+
+func (s *Store) nextActivitySeqLocked(ctx context.Context) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var floor int64
+	if !s.activitySeqInit {
+		floor = s.activitySeqFloorFromFiles()
+		s.activitySeqInit = true
+	}
+	var next int64
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		var cur int64
+		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(val, 0) FROM workspace_counters WHERE name = 'activity_seq'`).Scan(&cur)
+		if floor > cur {
+			cur = floor
+		}
+		if mem := s.activitySeq.Load(); mem > cur {
+			cur = mem
+		}
+		next = cur + 1
+		_, uerr := tx.ExecContext(ctx,
+			`INSERT INTO workspace_counters(name, val) VALUES('activity_seq', ?)
+			 ON CONFLICT(name) DO UPDATE SET val = CASE WHEN excluded.val > workspace_counters.val THEN excluded.val ELSE workspace_counters.val END`,
+			next)
+		return uerr
+	})
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	s.activitySeq.Store(next)
+	return next, nil
+}
+
+// AppendActivity appends one timeline event and returns its sequence number.
+func (s *Store) AppendActivity(ctx context.Context, activity Activity) (int64, error) {
+	activity.TaskID = strings.TrimSpace(activity.TaskID)
+	if activity.TaskID != "" {
+		resolvedID, _ := s.resolveEngagementTask(ctx, activity.TaskID)
+		activity.TaskID = resolvedID
+	}
+	if activity.CreatedAt.IsZero() {
+		activity.CreatedAt = time.Now()
+	}
+
+	s.activityMu.Lock()
+	seq, seqErr := s.nextActivitySeqLocked(ctx)
+	if seqErr != nil {
+		s.activityMu.Unlock()
+		return 0, seqErr
+	}
+	activity.Seq = seq
+
+	logsDir := s.WorkspaceLogsDir()
+	if logsDir == "" {
+		s.activityMu.Unlock()
+		return 0, fmt.Errorf("store workspace logs directory is unavailable")
+	}
+	globalPath := filepath.Join(logsDir, "global_activities.jsonl")
+	gErr := appendAndBoundJSONLine(s, globalPath, activity, maxGlobalActivitiesLogLines)
+	var tErr error
+	if gErr == nil && activity.TaskID != "" {
+		var engDir string
+		engDir, tErr = s.EnsureEngagementDir(ctx, activity.TaskID)
+		if tErr == nil {
+			tErr = s.appendJSONLine(filepath.Join(engDir, "activities.jsonl"), activity)
+		}
+	}
+	s.activityMu.Unlock()
+
+	if gErr != nil {
+		return 0, gErr
+	}
+	if tErr != nil {
+		return 0, tErr
+	}
+	return seq, nil
 }
 
 // ListActivity returns up to limit events with seq > afterSeq, oldest first.
 func (s *Store) ListActivity(ctx context.Context, taskID string, afterSeq int64, limit int) ([]Activity, error) {
 	limit = clampLimit(limit, 200)
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, task_id, session_id, kind, title, detail, payload_json, created_at
-		FROM activities WHERE (? = '' OR task_id = ?) AND seq > ? ORDER BY seq DESC LIMIT ?`,
-		taskID, taskID, afterSeq, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Activity
-	for rows.Next() {
-		var a Activity
-		var payload string
-		var created int64
-		if err := rows.Scan(&a.Seq, &a.TaskID, &a.SessionID, &a.Kind, &a.Title, &a.Detail, &payload, &created); err != nil {
+	tid := strings.TrimSpace(taskID)
+	var raw []Activity
+	if tid != "" {
+		resolvedID, _ := s.resolveEngagementTask(ctx, tid)
+		tid = resolvedID
+		engDir, err := s.EngagementDir(ctx, tid)
+		if err != nil {
 			return nil, err
 		}
-		a.CreatedAt = fromMS(created)
-		if payload != "" && payload != "{}" {
-			_ = json.Unmarshal([]byte(payload), &a.Payload)
+		var rerr error
+		raw, rerr = readJSONLines[Activity](s, filepath.Join(engDir, "activities.jsonl"))
+		if rerr != nil {
+			return nil, rerr
 		}
-		items = append(items, a)
+	} else {
+		logsDir := s.WorkspaceLogsDir()
+		if logsDir != "" {
+			var rerr error
+			raw, rerr = readJSONLines[Activity](s, filepath.Join(logsDir, "global_activities.jsonl"))
+			if rerr != nil {
+				return nil, rerr
+			}
+		}
+		if len(raw) == 0 {
+			if dirs, derr := s.ListEngagementDirs(); derr == nil {
+				seenSeq := map[int64]bool{}
+				for _, dir := range dirs {
+					if items, rerr := readJSONLines[Activity](s, filepath.Join(dir, "activities.jsonl")); rerr == nil {
+						for _, a := range items {
+							if !seenSeq[a.Seq] {
+								seenSeq[a.Seq] = true
+								raw = append(raw, a)
+							}
+						}
+					}
+				}
+			}
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+
+	filtered := make([]Activity, 0, len(raw))
+	for _, a := range raw {
+		if a.Seq <= afterSeq {
+			continue
+		}
+		if tid != "" && a.TaskID != "" && a.TaskID != tid {
+			continue
+		}
+		filtered = append(filtered, a)
 	}
-	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
-		items[i], items[j] = items[j], items[i]
+	sort.SliceStable(filtered, func(i, j int) bool {
+		return filtered[i].Seq < filtered[j].Seq
+	})
+	if len(filtered) > limit {
+		filtered = filtered[len(filtered)-limit:]
 	}
-	return items, nil
+	return filtered, nil
 }
 
 // TaskForSession resolves the task bound to a chat session.
@@ -2235,6 +2797,14 @@ func (s *Store) UpsertGraphNode(ctx context.Context, node GraphNode) (GraphNode,
 		node.ID, node.TaskID, node.Kind, node.Title, node.Status, payload, node.RuntimeID, node.ViaRuntimeID, ms(node.CreatedAt), ms(now)); err != nil {
 		return GraphNode{}, err
 	}
+	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+		TaskID:       node.TaskID,
+		Kind:         "graph_node_upserted",
+		NodeID:       node.ID,
+		RuntimeID:    node.RuntimeID,
+		ViaRuntimeID: node.ViaRuntimeID,
+		Summary:      node.Kind + ":" + node.Title,
+	})
 	return node, nil
 }
 
@@ -2246,6 +2816,16 @@ func (s *Store) AddGraphEdge(ctx context.Context, edge GraphEdge) error {
 	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO graph_edges
 		(task_id, src, dst, rel, created_at) VALUES(?,?,?,?,?)`,
 		edge.TaskID, edge.Src, edge.Dst, edge.Rel, ms(edge.CreatedAt))
+	if err == nil && strings.TrimSpace(edge.TaskID) != "" {
+		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+			TaskID:  edge.TaskID,
+			Kind:    "graph_edge_added",
+			Src:     edge.Src,
+			Dst:     edge.Dst,
+			Rel:     edge.Rel,
+			Summary: fmt.Sprintf("%s -[%s]-> %s", edge.Src, edge.Rel, edge.Dst),
+		})
+	}
 	return err
 }
 
@@ -2614,8 +3194,17 @@ func (s *Store) Dashboard(ctx context.Context) (DashboardStats, error) {
 	stats.RecentFind = findings
 
 	var last int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(created_at), 0) FROM activities`).Scan(&last); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(updated_at), 0) FROM tasks`).Scan(&last); err != nil {
 		return stats, err
+	}
+	if logsDir := s.WorkspaceLogsDir(); logsDir != "" {
+		if items, rerr := readJSONLines[Activity](s, filepath.Join(logsDir, "global_activities.jsonl")); rerr == nil {
+			for _, a := range items {
+				if ts := ms(a.CreatedAt); ts > last {
+					last = ts
+				}
+			}
+		}
 	}
 	if last > 0 {
 		t := fromMS(last)
@@ -2639,7 +3228,7 @@ func scanTask(sc scanner) (Task, error) {
 	if err := sc.Scan(&t.ID, &t.IssueNumber, &t.IssueKey, &t.BoardStatus, &t.ParentID, &t.AssigneeRuntime, &t.Position,
 		&t.Name, &t.Goal, &t.Description, &scope, &policyRaw, &budgetRaw, &t.Status, &t.Category,
 		&t.Priority, &t.SessionID, &t.LLMProfileID, &t.DefaultProxyProfile, &allowedProxyRaw,
-		&allowedPluginsRaw, &t.ReportPluginID, &targetGate, &created, &updated, &started, &completed,
+		&allowedPluginsRaw, &t.ReportPluginID, &targetGate, &t.Stats.Comments, &created, &updated, &started, &completed,
 		&autoRun, &t.AutoTurns); err != nil {
 		return Task{}, err
 	}

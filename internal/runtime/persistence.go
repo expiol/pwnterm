@@ -47,17 +47,28 @@ type SessionRecord struct {
 	CreatedAt   time.Time
 }
 
-// ChunkRecord represents one coalesced stream chunk (`session_chunks` table).
+// ChunkRecord represents one coalesced stream chunk (`<ses_id>.cast` + `<ses_id>.chunks.jsonl`).
 type ChunkRecord struct {
-	SessionID    string
-	Seq          int64
-	StartOffset  int64
-	EndOffset    int64
-	RawBlobRef   string
-	SHA256       string
-	StrippedText string
-	EventsJSON   string
-	CreatedAt    time.Time
+	SessionID    string    `json:"sessionId"`
+	Seq          int64     `json:"seq"`
+	StartOffset  int64     `json:"startOffset"`
+	EndOffset    int64     `json:"endOffset"`
+	RawBlobRef   string    `json:"rawBlobRef,omitempty"`
+	RawText      string    `json:"rawText,omitempty"`
+	SHA256       string    `json:"sha256"`
+	StrippedText string    `json:"strippedText"`
+	EventsJSON   string    `json:"eventsJson,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// SessionChunkRecord aliases ChunkRecord for callers referring to runtime.SessionChunkRecord.
+type SessionChunkRecord = ChunkRecord
+
+// InlineChunkPersistence may be implemented by a Persistence adapter to receive
+// raw chunk bytes inline on ChunkRecord.RawText (streaming directly to
+// <ses_id>.cast + <ses_id>.chunks.jsonl) without writing per-chunk CAS .blob files.
+type InlineChunkPersistence interface {
+	InlineSessionChunks() bool
 }
 
 // ListenerRecord tracks an async callback / tunnel listener (`listeners` table).

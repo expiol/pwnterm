@@ -652,83 +652,6 @@ func (s *Store) ReadArtifactSlice(ctx context.Context, id string, offset int64, 
 }
 
 // =============================================================================
-// Steering Inbox (Mid-flight Operator Directives from TUI / Web / Telegram)
-// =============================================================================
-
-// PushSteering appends a new mid-flight operator instruction for a task.
-func (s *Store) PushSteering(ctx context.Context, taskID, source, author, instruction string) (SteeringMessage, error) {
-	taskID = strings.TrimSpace(taskID)
-	instruction = strings.TrimSpace(instruction)
-	if taskID == "" || instruction == "" {
-		return SteeringMessage{}, fmt.Errorf("steering task_id and instruction are required")
-	}
-	if source == "" {
-		source = "cli"
-	}
-	now := time.Now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO steering_inbox
-		(task_id, source, author, instruction, consumed_at, created_at) VALUES(?,?,?,?,0,?)`,
-		taskID, source, strings.TrimSpace(author), instruction, ms(now))
-	if err != nil {
-		return SteeringMessage{}, err
-	}
-	seq, _ := res.LastInsertId()
-	return SteeringMessage{
-		Seq:         seq,
-		TaskID:      taskID,
-		Source:      source,
-		Author:      author,
-		Instruction: instruction,
-		CreatedAt:   now,
-	}, nil
-}
-
-// ConsumePendingSteering atomically fetches and marks unconsumed steering instructions.
-func (s *Store) ConsumePendingSteering(ctx context.Context, taskID string) ([]SteeringMessage, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	rows, err := tx.QueryContext(ctx, `SELECT seq, task_id, source, author, instruction, created_at
-		FROM steering_inbox WHERE task_id = ? AND consumed_at = 0 ORDER BY seq ASC`, strings.TrimSpace(taskID))
-	if err != nil {
-		return nil, err
-	}
-	var out []SteeringMessage
-	for rows.Next() {
-		var m SteeringMessage
-		var created int64
-		if err := rows.Scan(&m.Seq, &m.TaskID, &m.Source, &m.Author, &m.Instruction, &created); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		m.CreatedAt = fromMS(created)
-		out = append(out, m)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if len(out) == 0 {
-		return nil, nil
-	}
-	now := time.Now()
-	if _, err := tx.ExecContext(ctx, `UPDATE steering_inbox SET consumed_at = ? WHERE task_id = ? AND consumed_at = 0`,
-		ms(now), strings.TrimSpace(taskID)); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	for i := range out {
-		t := now
-		out[i].ConsumedAt = &t
-	}
-	return out, nil
-}
-
-// =============================================================================
 // Live Situation Board Snapshot
 // =============================================================================
 
@@ -813,7 +736,8 @@ func (s *Store) BuildSituationBoard(ctx context.Context, taskID string) (Situati
 	if paths, perr := s.QueryAttackPaths(ctx, taskID, "", "", 5, 5); perr == nil {
 		board.AttackPaths = paths
 	}
-	_ = s.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM steering_inbox WHERE task_id = ? AND consumed_at = 0`, taskID).
-		Scan(&board.PendingSteering)
+	if pending, perr := s.PendingSteeringCount(ctx, task.ID); perr == nil {
+		board.PendingSteering = pending
+	}
 	return board, nil
 }

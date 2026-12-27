@@ -2,60 +2,76 @@ package platform
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
-// LLM profile storage. Profiles are local, single-user model endpoints selected
-// per task; the default profile backs sessions without a task binding.
+// LLM profile storage (backed by config/llm_profiles.json, mode 0600). Profiles
+// are local, single-user model endpoints selected per task; the default profile
+// backs sessions without a task binding.
+
+func (s *Store) llmProfilesPath() string {
+	dir := s.WorkspaceConfigDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "llm_profiles.json")
+}
 
 // ListLLMProfiles returns profiles, default first then most recently updated.
-func (s *Store) ListLLMProfiles(ctx context.Context) ([]LLMProfile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, provider, base_url, api_key, model, is_default, created_at, updated_at
-		FROM llm_profiles ORDER BY is_default DESC, updated_at DESC`)
-	if err != nil {
+func (s *Store) ListLLMProfiles(_ context.Context) ([]LLMProfile, error) {
+	path := s.llmProfilesPath()
+	if path == "" {
+		return nil, fmt.Errorf("store workspace config directory is unavailable")
+	}
+	var profiles []LLMProfile
+	ok, err := s.readJSONFile(path, &profiles)
+	if err != nil || !ok {
 		return nil, err
 	}
-	defer rows.Close()
-	var profiles []LLMProfile
-	for rows.Next() {
-		profile, err := scanLLMProfile(rows)
-		if err != nil {
-			return nil, err
+	sort.SliceStable(profiles, func(i, j int) bool {
+		if profiles[i].IsDefault != profiles[j].IsDefault {
+			return profiles[i].IsDefault
 		}
-		profiles = append(profiles, profile)
-	}
-	return profiles, rows.Err()
+		return profiles[i].UpdatedAt.After(profiles[j].UpdatedAt)
+	})
+	return profiles, nil
 }
 
 // GetLLMProfile loads one profile.
 func (s *Store) GetLLMProfile(ctx context.Context, id string) (LLMProfile, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, name, provider, base_url, api_key, model, is_default, created_at, updated_at
-		FROM llm_profiles WHERE id = ?`, id)
-	profile, err := scanLLMProfile(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return LLMProfile{}, ErrNotFound
+	profiles, err := s.ListLLMProfiles(ctx)
+	if err != nil {
+		return LLMProfile{}, err
 	}
-	return profile, err
+	for _, p := range profiles {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return LLMProfile{}, ErrNotFound
 }
 
 // GetDefaultLLMProfile returns the profile flagged as default.
 func (s *Store) GetDefaultLLMProfile(ctx context.Context) (LLMProfile, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, name, provider, base_url, api_key, model, is_default, created_at, updated_at
-		FROM llm_profiles WHERE is_default = 1 ORDER BY updated_at DESC LIMIT 1`)
-	profile, err := scanLLMProfile(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return LLMProfile{}, ErrNotFound
+	profiles, err := s.ListLLMProfiles(ctx)
+	if err != nil {
+		return LLMProfile{}, err
 	}
-	return profile, err
+	for _, p := range profiles {
+		if p.IsDefault {
+			return p, nil
+		}
+	}
+	return LLMProfile{}, ErrNotFound
 }
 
 // SaveLLMProfile creates or updates a profile. Marking it default clears the
-// flag on every other row in the same transaction.
-func (s *Store) SaveLLMProfile(ctx context.Context, profile LLMProfile) (LLMProfile, error) {
+// flag on every other entry atomically under the file mutex.
+func (s *Store) SaveLLMProfile(_ context.Context, profile LLMProfile) (LLMProfile, error) {
 	profile.Name = strings.TrimSpace(profile.Name)
 	profile.Provider = strings.ToLower(strings.TrimSpace(profile.Provider))
 	profile.BaseURL = strings.TrimSpace(profile.BaseURL)
@@ -67,46 +83,42 @@ func (s *Store) SaveLLMProfile(ctx context.Context, profile LLMProfile) (LLMProf
 	if profile.Provider == "" {
 		profile.Provider = "anthropic"
 	}
+	path := s.llmProfilesPath()
+	if path == "" {
+		return LLMProfile{}, fmt.Errorf("store workspace config directory is unavailable")
+	}
 	now := time.Now()
 	profile.UpdatedAt = now
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return LLMProfile{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
 
-	if profile.ID == "" {
-		profile.ID = NewID("llm")
-		profile.CreatedAt = now
-		if _, err := tx.ExecContext(ctx, `INSERT INTO llm_profiles
-			(id, name, provider, base_url, api_key, model, is_default, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?)`,
-			profile.ID, profile.Name, profile.Provider, profile.BaseURL, profile.APIKey,
-			profile.Model, boolInt(profile.IsDefault), ms(now), ms(now)); err != nil {
-			return LLMProfile{}, err
-		}
-	} else {
-		var created int64
-		if err := tx.QueryRowContext(ctx, `SELECT created_at FROM llm_profiles WHERE id = ?`, profile.ID).Scan(&created); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return LLMProfile{}, ErrNotFound
+	var profiles []LLMProfile
+	err := s.updateJSONFile(path, &profiles, func(_ bool) (any, error) {
+		if profile.ID == "" {
+			profile.ID = NewID("llm")
+			profile.CreatedAt = now
+			if profile.IsDefault {
+				for i := range profiles {
+					profiles[i].IsDefault = false
+				}
 			}
-			return LLMProfile{}, err
+			profiles = append(profiles, profile)
+			return profiles, nil
 		}
-		profile.CreatedAt = fromMS(created)
-		if _, err := tx.ExecContext(ctx, `UPDATE llm_profiles SET name = ?, provider = ?, base_url = ?,
-			api_key = ?, model = ?, is_default = ?, updated_at = ? WHERE id = ?`,
-			profile.Name, profile.Provider, profile.BaseURL, profile.APIKey, profile.Model,
-			boolInt(profile.IsDefault), ms(now), profile.ID); err != nil {
-			return LLMProfile{}, err
+		found := false
+		for i := range profiles {
+			if profiles[i].ID == profile.ID {
+				profile.CreatedAt = profiles[i].CreatedAt
+				profiles[i] = profile
+				found = true
+			} else if profile.IsDefault {
+				profiles[i].IsDefault = false
+			}
 		}
-	}
-	if profile.IsDefault {
-		if _, err := tx.ExecContext(ctx, `UPDATE llm_profiles SET is_default = 0 WHERE id != ?`, profile.ID); err != nil {
-			return LLMProfile{}, err
+		if !found {
+			return nil, ErrNotFound
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		return profiles, nil
+	})
+	if err != nil {
 		return LLMProfile{}, err
 	}
 	return profile, nil
@@ -114,47 +126,62 @@ func (s *Store) SaveLLMProfile(ctx context.Context, profile LLMProfile) (LLMProf
 
 // DeleteLLMProfile removes a profile. Tasks referencing it fall back to the
 // default profile (or the app settings).
-func (s *Store) DeleteLLMProfile(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM llm_profiles WHERE id = ?`, id)
-	if err != nil {
-		return err
+func (s *Store) DeleteLLMProfile(_ context.Context, id string) error {
+	path := s.llmProfilesPath()
+	if path == "" {
+		return fmt.Errorf("store workspace config directory is unavailable")
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	var profiles []LLMProfile
+	return s.updateJSONFile(path, &profiles, func(exists bool) (any, error) {
+		if !exists {
+			return nil, ErrNotFound
+		}
+		out := make([]LLMProfile, 0, len(profiles))
+		found := false
+		for _, p := range profiles {
+			if p.ID == id {
+				found = true
+				continue
+			}
+			out = append(out, p)
+		}
+		if !found {
+			return nil, ErrNotFound
+		}
+		return out, nil
+	})
 }
 
 // SetDefaultLLMProfile marks one profile as the default and clears the rest.
-func (s *Store) SetDefaultLLMProfile(ctx context.Context, id string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+func (s *Store) SetDefaultLLMProfile(_ context.Context, id string) error {
+	path := s.llmProfilesPath()
+	if path == "" {
+		return fmt.Errorf("store workspace config directory is unavailable")
 	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `UPDATE llm_profiles SET is_default = 0`); err != nil {
-		return err
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE llm_profiles SET is_default = 1, updated_at = ? WHERE id = ?`,
-		ms(time.Now()), id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return tx.Commit()
-}
-
-func scanLLMProfile(sc scanner) (LLMProfile, error) {
-	var profile LLMProfile
-	var isDefault int
-	var created, updated int64
-	if err := sc.Scan(&profile.ID, &profile.Name, &profile.Provider, &profile.BaseURL,
-		&profile.APIKey, &profile.Model, &isDefault, &created, &updated); err != nil {
-		return LLMProfile{}, err
-	}
-	profile.IsDefault = isDefault != 0
-	profile.CreatedAt, profile.UpdatedAt = fromMS(created), fromMS(updated)
-	return profile, nil
+	var profiles []LLMProfile
+	return s.updateJSONFile(path, &profiles, func(exists bool) (any, error) {
+		if !exists {
+			return nil, ErrNotFound
+		}
+		targetIdx := -1
+		for i := range profiles {
+			if profiles[i].ID == id {
+				targetIdx = i
+				break
+			}
+		}
+		if targetIdx < 0 {
+			return nil, ErrNotFound
+		}
+		now := time.Now()
+		for i := range profiles {
+			if i == targetIdx {
+				profiles[i].IsDefault = true
+				profiles[i].UpdatedAt = now
+			} else {
+				profiles[i].IsDefault = false
+			}
+		}
+		return profiles, nil
+	})
 }

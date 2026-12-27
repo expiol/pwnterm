@@ -5,9 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -439,12 +442,80 @@ func normalizeWorkerTraceKind(kind string) string {
 	return strings.ToLower(strings.TrimSpace(kind))
 }
 
-// AddWorkerTrace scrubs and bounds one tool-call summary, then persists it and
-// prunes the oldest rows for the task beyond MaxWorkerTracesPerTask. It is
-// safe for concurrent callers (the store serializes writes on one connection).
+type indexedWorkerTrace struct {
+	idx   int
+	trace WorkerTrace
+}
+
+func retainNewestWorkerTraces(all []WorkerTrace, rowCap int) []WorkerTrace {
+	if rowCap <= 0 || len(all) <= rowCap {
+		return all
+	}
+	wrapped := make([]indexedWorkerTrace, len(all))
+	for i, tr := range all {
+		wrapped[i] = indexedWorkerTrace{idx: i, trace: tr}
+	}
+	sort.Slice(wrapped, func(i, j int) bool {
+		if !wrapped[i].trace.CreatedAt.Equal(wrapped[j].trace.CreatedAt) {
+			return wrapped[i].trace.CreatedAt.After(wrapped[j].trace.CreatedAt)
+		}
+		return wrapped[i].idx > wrapped[j].idx
+	})
+	wrapped = wrapped[:rowCap]
+	sort.Slice(wrapped, func(i, j int) bool {
+		return wrapped[i].idx < wrapped[j].idx
+	})
+	kept := make([]WorkerTrace, len(wrapped))
+	for i, w := range wrapped {
+		kept[i] = w.trace
+	}
+	return kept
+}
+
+func (s *Store) resolveWorkerTraceTask(ctx context.Context, taskRef string) (canonicalID string, exists bool, err error) {
+	ref := strings.TrimSpace(taskRef)
+	if ref == "" {
+		return "", false, fmt.Errorf("task_id is required")
+	}
+	if s == nil || s.ReadDB() == nil {
+		return "", false, fmt.Errorf("platform store is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var id, issueKey string
+	qerr := s.ReadDB().QueryRowContext(ctx, `SELECT id, issue_key FROM tasks WHERE id = ? OR UPPER(issue_key) = UPPER(?) LIMIT 1`, ref, ref).
+		Scan(&id, &issueKey)
+	if errors.Is(qerr, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if qerr != nil {
+		return "", false, qerr
+	}
+	_, _ = s.cacheEngagementSlug(id, issueKey)
+	return id, true, nil
+}
+
+func (s *Store) workerTracesFilePath(ctx context.Context, taskID string, ensure bool) (string, error) {
+	var engDir string
+	var err error
+	if ensure {
+		engDir, err = s.EnsureEngagementDir(ctx, taskID, "sessions")
+	} else {
+		engDir, err = s.EngagementDir(ctx, taskID)
+	}
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(engDir, "sessions", "worker_traces.jsonl"), nil
+}
+
+// AddWorkerTrace scrubs and bounds one tool-call summary, then persists it to
+// engagements/<slug>/sessions/worker_traces.jsonl and immediately compacts any
+// overflow beyond MaxWorkerTracesPerTask.
 func (s *Store) AddWorkerTrace(ctx context.Context, in WorkerTraceInput) (WorkerTrace, error) {
-	taskID := strings.TrimSpace(in.TaskID)
-	if taskID == "" {
+	taskRef := strings.TrimSpace(in.TaskID)
+	if taskRef == "" {
 		return WorkerTrace{}, fmt.Errorf("task_id is required for a worker trace")
 	}
 	kind := normalizeWorkerTraceKind(in.WorkerKind)
@@ -457,6 +528,14 @@ func (s *Store) AddWorkerTrace(ctx context.Context, in WorkerTraceInput) (Worker
 	if toolName == "" {
 		return WorkerTrace{}, fmt.Errorf("tool_name is required for a worker trace")
 	}
+	taskID, exists, err := s.resolveWorkerTraceTask(ctx, taskRef)
+	if err != nil {
+		return WorkerTrace{}, err
+	}
+	if !exists {
+		return WorkerTrace{}, fmt.Errorf("task %q not found", taskRef)
+	}
+
 	createdAt := in.CreatedAt.UTC()
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
@@ -487,69 +566,63 @@ func (s *Store) AddWorkerTrace(ctx context.Context, in WorkerTraceInput) (Worker
 	if rowCap <= 0 {
 		rowCap = MaxWorkerTracesPerTask
 	}
-	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_traces
-			(id, task_id, worker_kind, worker_ref, worker_label, hypothesis_id, agent_run_id,
-			 tool_name, tool_use_id, decision, input_summary, output_summary, error_summary,
-			 is_error, duration_ms, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			trace.ID, trace.TaskID, trace.WorkerKind, trace.WorkerRef, trace.WorkerLabel,
-			trace.HypothesisID, trace.AgentRunID, trace.ToolName, trace.ToolUseID, trace.Decision,
-			trace.InputSummary, trace.OutputSummary, trace.ErrorSummary, boolToInt(trace.IsError),
-			trace.DurationMs, ms(trace.CreatedAt)); err != nil {
-			return err
-		}
-		// Retention: keep only the newest rowCap rows for this task. Rows of
-		// other tasks are untouched and the ordering matches search (newest
-		// first, insertion order as tie-breaker).
-		_, err := tx.ExecContext(ctx, `DELETE FROM worker_traces WHERE task_id = ? AND rowid NOT IN (
-			SELECT rowid FROM worker_traces WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
-		)`, taskID, taskID, rowCap)
-		return err
-	})
+
+	tracesPath, err := s.workerTracesFilePath(ctx, taskID, true)
 	if err != nil {
+		return WorkerTrace{}, err
+	}
+	mu := s.lockForPath(tracesPath)
+	mu.Lock()
+	defer mu.Unlock()
+
+	existing, err := readJSONLinesUnlocked[WorkerTrace](tracesPath)
+	if err != nil {
+		return WorkerTrace{}, err
+	}
+	if len(existing)+1 <= rowCap {
+		if err := appendJSONLineUnlocked(tracesPath, trace); err != nil {
+			return WorkerTrace{}, err
+		}
+		return trace, nil
+	}
+	all := append(existing, trace)
+	kept := retainNewestWorkerTraces(all, rowCap)
+	if err := rewriteJSONLinesUnlocked(tracesPath, kept); err != nil {
 		return WorkerTrace{}, err
 	}
 	return trace, nil
 }
 
-func boolToInt(b bool) int {
-	if b {
-		return 1
+func workerTraceMatchesQuery(tr WorkerTrace, qLower string) bool {
+	if qLower == "" {
+		return true
 	}
-	return 0
-}
-
-func escapeWorkerTraceLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
-}
-
-func scanWorkerTrace(sc interface{ Scan(...any) error }) (WorkerTrace, error) {
-	var t WorkerTrace
-	var created int64
-	var isError int
-	if err := sc.Scan(&t.ID, &t.TaskID, &t.WorkerKind, &t.WorkerRef, &t.WorkerLabel,
-		&t.HypothesisID, &t.AgentRunID, &t.ToolName, &t.ToolUseID, &t.Decision,
-		&t.InputSummary, &t.OutputSummary, &t.ErrorSummary, &isError, &t.DurationMs, &created); err != nil {
-		return WorkerTrace{}, err
+	for _, field := range []string{
+		tr.ToolName,
+		tr.InputSummary,
+		tr.OutputSummary,
+		tr.ErrorSummary,
+		tr.WorkerLabel,
+		tr.WorkerRef,
+		tr.HypothesisID,
+		tr.AgentRunID,
+	} {
+		if strings.Contains(strings.ToLower(field), qLower) {
+			return true
+		}
 	}
-	t.IsError = isError != 0
-	t.CreatedAt = fromMS(created)
-	return t, nil
+	return false
 }
 
-const workerTraceSelectColumns = `id, task_id, worker_kind, worker_ref, worker_label, hypothesis_id, agent_run_id,
-	tool_name, tool_use_id, decision, input_summary, output_summary, error_summary, is_error, duration_ms, created_at`
-
-// SearchWorkerTraces returns task-scoped worker traces, newest first. TaskID is
+// SearchWorkerTraces returns task-scoped worker traces from
+// engagements/<slug>/sessions/worker_traces.jsonl, newest first. TaskID is
 // mandatory: there is no cross-task code path. limit defaults to 10 and is
-// capped at 50. Query is a case-insensitive substring match over the tool name,
-// redacted input/output/error summaries, worker label and worker references
-// (escaped so "%" and "_" are literal).
+// capped at 50. Query is a literal case-insensitive substring match over the
+// tool name, redacted input/output/error summaries, worker label and worker
+// references.
 func (s *Store) SearchWorkerTraces(ctx context.Context, filter WorkerTraceFilter) ([]WorkerTrace, error) {
-	taskID := strings.TrimSpace(filter.TaskID)
-	if taskID == "" {
+	taskRef := strings.TrimSpace(filter.TaskID)
+	if taskRef == "" {
 		return nil, fmt.Errorf("task_id is required for worker trace search")
 	}
 	limit := filter.Limit
@@ -559,56 +632,77 @@ func (s *Store) SearchWorkerTraces(ctx context.Context, filter WorkerTraceFilter
 	if limit > workerTraceSearchMaxLimit {
 		limit = workerTraceSearchMaxLimit
 	}
-	query := `SELECT ` + workerTraceSelectColumns + ` FROM worker_traces WHERE task_id = ?`
-	args := []any{taskID}
-	if kind := normalizeWorkerTraceKind(filter.WorkerKind); kind != "" {
-		query += ` AND worker_kind = ?`
-		args = append(args, kind)
-	}
-	if tool := strings.TrimSpace(filter.ToolName); tool != "" {
-		query += ` AND tool_name = ?`
-		args = append(args, tool)
-	}
-	if ref := strings.TrimSpace(filter.WorkerRef); ref != "" {
-		query += ` AND worker_ref = ?`
-		args = append(args, ref)
-	}
-	if hyp := strings.TrimSpace(filter.HypothesisID); hyp != "" {
-		query += ` AND hypothesis_id = ?`
-		args = append(args, hyp)
-	}
-	if run := strings.TrimSpace(filter.AgentRunID); run != "" {
-		query += ` AND agent_run_id = ?`
-		args = append(args, run)
-	}
-	if !filter.Since.IsZero() {
-		query += ` AND created_at >= ?`
-		args = append(args, ms(filter.Since.UTC()))
-	}
-	if q := strings.TrimSpace(filter.Query); q != "" {
-		like := "%" + escapeWorkerTraceLike(strings.ToLower(q)) + "%"
-		query += ` AND (LOWER(tool_name) LIKE ? ESCAPE '\' OR LOWER(input_summary) LIKE ? ESCAPE '\' OR LOWER(output_summary) LIKE ? ESCAPE '\' OR LOWER(error_summary) LIKE ? ESCAPE '\' OR LOWER(worker_label) LIKE ? ESCAPE '\' OR LOWER(worker_ref) LIKE ? ESCAPE '\' OR LOWER(hypothesis_id) LIKE ? ESCAPE '\' OR LOWER(agent_run_id) LIKE ? ESCAPE '\')`
-		for i := 0; i < 8; i++ {
-			args = append(args, like)
-		}
-	}
-	query += ` ORDER BY created_at DESC, rowid DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.ReadDB().QueryContext(ctx, query, args...)
+	taskID, exists, err := s.resolveWorkerTraceTask(ctx, taskRef)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]WorkerTrace, 0, limit)
-	for rows.Next() {
-		trace, err := scanWorkerTrace(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, trace)
+	if !exists {
+		return []WorkerTrace{}, nil
 	}
-	if err := rows.Err(); err != nil {
+	tracesPath, err := s.workerTracesFilePath(ctx, taskID, false)
+	if err != nil {
 		return nil, err
+	}
+	all, err := readJSONLines[WorkerTrace](s, tracesPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(all) == 0 {
+		return []WorkerTrace{}, nil
+	}
+
+	kindFilter := normalizeWorkerTraceKind(filter.WorkerKind)
+	toolFilter := strings.TrimSpace(filter.ToolName)
+	refFilter := strings.TrimSpace(filter.WorkerRef)
+	hypFilter := strings.TrimSpace(filter.HypothesisID)
+	runFilter := strings.TrimSpace(filter.AgentRunID)
+	sinceUTC := filter.Since.UTC()
+	hasSince := !filter.Since.IsZero()
+	qLower := strings.ToLower(strings.TrimSpace(filter.Query))
+
+	matched := make([]indexedWorkerTrace, 0, len(all))
+	for i, tr := range all {
+		if tr.TaskID != "" && tr.TaskID != taskID {
+			continue
+		}
+		if kindFilter != "" && tr.WorkerKind != kindFilter {
+			continue
+		}
+		if toolFilter != "" && tr.ToolName != toolFilter {
+			continue
+		}
+		if refFilter != "" && tr.WorkerRef != refFilter {
+			continue
+		}
+		if hypFilter != "" && tr.HypothesisID != hypFilter {
+			continue
+		}
+		if runFilter != "" && tr.AgentRunID != runFilter {
+			continue
+		}
+		if hasSince && tr.CreatedAt.Before(sinceUTC) {
+			continue
+		}
+		if !workerTraceMatchesQuery(tr, qLower) {
+			continue
+		}
+		if tr.TaskID == "" {
+			tr.TaskID = taskID
+		}
+		matched = append(matched, indexedWorkerTrace{idx: i, trace: tr})
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if !matched[i].trace.CreatedAt.Equal(matched[j].trace.CreatedAt) {
+			return matched[i].trace.CreatedAt.After(matched[j].trace.CreatedAt)
+		}
+		return matched[i].idx > matched[j].idx
+	})
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	out := make([]WorkerTrace, len(matched))
+	for i, m := range matched {
+		out[i] = m.trace
 	}
 	return out, nil
 }

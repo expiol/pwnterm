@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -184,50 +186,8 @@ type MemoryNote struct {
 }
 
 // =============================================================================
-// Objectives & Criteria (with Hard Evidence-Verification Invariant)
+// Criteria (with Hard Evidence-Verification Invariant)
 // =============================================================================
-
-func (s *Store) UpsertObjective(ctx context.Context, obj Objective) (Objective, error) {
-	obj.TaskID = strings.TrimSpace(obj.TaskID)
-	obj.Statement = strings.TrimSpace(obj.Statement)
-	if obj.TaskID == "" || obj.Statement == "" {
-		return Objective{}, fmt.Errorf("objective task_id and statement are required")
-	}
-	if obj.ID == "" {
-		obj.ID = NewID("obj")
-	}
-	now := time.Now().UTC()
-	obj.CreatedAt, obj.UpdatedAt = now, now
-	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO objectives
-			(id, task_id, statement, authorization_ref, roe_version_id, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?)
-			ON CONFLICT(task_id) DO UPDATE SET
-				statement = excluded.statement,
-				authorization_ref = CASE WHEN excluded.authorization_ref != '' THEN excluded.authorization_ref ELSE objectives.authorization_ref END,
-				roe_version_id = CASE WHEN excluded.roe_version_id != '' THEN excluded.roe_version_id ELSE objectives.roe_version_id END,
-				updated_at = excluded.updated_at`,
-			obj.ID, obj.TaskID, obj.Statement, obj.AuthorizationRef, obj.RoEVersionID, ms(now), ms(now))
-		return err
-	})
-	if err != nil {
-		return Objective{}, err
-	}
-	return s.GetObjective(ctx, obj.TaskID)
-}
-
-func (s *Store) GetObjective(ctx context.Context, taskID string) (Objective, error) {
-	var o Objective
-	var created, updated int64
-	err := s.ReadDB().QueryRowContext(ctx, `SELECT id, task_id, statement, authorization_ref, roe_version_id, created_at, updated_at
-		FROM objectives WHERE task_id = ?`, strings.TrimSpace(taskID)).
-		Scan(&o.ID, &o.TaskID, &o.Statement, &o.AuthorizationRef, &o.RoEVersionID, &created, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Objective{}, ErrNotFound
-	}
-	o.CreatedAt, o.UpdatedAt = fromMS(created), fromMS(updated)
-	return o, err
-}
 
 func (s *Store) UpsertCriterion(ctx context.Context, c Criterion, linkedBy string) (Criterion, error) {
 	c.TaskID = strings.TrimSpace(c.TaskID)
@@ -444,7 +404,7 @@ func (s *Store) LinkEvidence(ctx context.Context, link EvidenceLink) error {
 		link.CreatedBy = "host_auto"
 	}
 	now := time.Now().UTC()
-	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO evidence_links
 			(evidence_id, target_kind, target_id, relation, confidence, created_by, created_at)
 			VALUES(?,?,?,?,?,?,?)
@@ -454,6 +414,10 @@ func (s *Store) LinkEvidence(ctx context.Context, link EvidenceLink) error {
 			link.EvidenceID, link.TargetKind, link.TargetID, link.Relation, link.Confidence, link.CreatedBy, ms(now))
 		return err
 	})
+	if err == nil {
+		_ = s.SyncEvidenceDocument(ctx, "", link.EvidenceID)
+	}
+	return err
 }
 
 func (s *Store) ListEvidenceLinksForTarget(ctx context.Context, targetKind, targetID string) ([]EvidenceLink, error) {
@@ -572,6 +536,15 @@ func (s *Store) RecordEvidenceVerification(ctx context.Context, v EvidenceVerifi
 		}
 		return nil
 	})
+	if err == nil && v.EvidenceID != "" {
+		_ = s.SyncEvidenceDocument(ctx, v.TaskID, v.EvidenceID)
+		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+			TaskID:     v.TaskID,
+			Kind:       "evidence_verified",
+			EvidenceID: v.EvidenceID,
+			Summary:    v.VerifiedBy + ":" + v.Result,
+		})
+	}
 	return v, err
 }
 
@@ -676,43 +649,86 @@ func (s *Store) EvaluateGoalGate(ctx context.Context, taskID string) (GoalGateVe
 }
 
 // =============================================================================
-// Attempts, Deduplicated Payloads, Cleanup Manifest, Detection Signals & Memory
+// Attempts & Detection Signals (Per-Engagement JSONL Streams)
 // =============================================================================
 
-func (s *Store) SavePayload(ctx context.Context, taskID, kind string, raw []byte, notes string) (PayloadRecord, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
-		return PayloadRecord{}, fmt.Errorf("payload task_id is required")
+func foldAttemptRecords(lines []AttemptRecord) []AttemptRecord {
+	if len(lines) == 0 {
+		return nil
 	}
-	if kind == "" {
-		kind = "generic"
+	out := make([]AttemptRecord, 0, len(lines))
+	idxByID := make(map[string]int, len(lines))
+	for _, a := range lines {
+		if a.ID == "" {
+			out = append(out, a)
+			continue
+		}
+		if idx, ok := idxByID[a.ID]; ok {
+			prev := &out[idx]
+			if a.RunID != "" {
+				prev.RunID = a.RunID
+			}
+			if a.HypothesisID != "" {
+				prev.HypothesisID = a.HypothesisID
+			}
+			if a.TargetAssetID != "" {
+				prev.TargetAssetID = a.TargetAssetID
+			}
+			if a.TargetAddr != "" {
+				prev.TargetAddr = a.TargetAddr
+			}
+			if a.Technique != "" {
+				prev.Technique = a.Technique
+			}
+			if a.Tool != "" {
+				prev.Tool = a.Tool
+			}
+			if a.InputHash != "" {
+				prev.InputHash = a.InputHash
+			}
+			if a.PayloadID != "" {
+				prev.PayloadID = a.PayloadID
+			}
+			if a.SessionID != "" {
+				prev.SessionID = a.SessionID
+			}
+			if a.ArtifactID != "" {
+				prev.ArtifactID = a.ArtifactID
+			}
+			if a.Result != "" {
+				prev.Result = a.Result
+			}
+			if a.NoiseLevel != "" {
+				prev.NoiseLevel = a.NoiseLevel
+			}
+			if prev.StartedAt.IsZero() && !a.StartedAt.IsZero() {
+				prev.StartedAt = a.StartedAt
+			}
+			if !a.EndedAt.IsZero() {
+				prev.EndedAt = a.EndedAt
+			}
+			continue
+		}
+		idxByID[a.ID] = len(out)
+		out = append(out, a)
 	}
-	blobRef, shaHex, err := s.PutBlob(ctx, raw)
+	return out
+}
+
+func (s *Store) readFoldedAttempts(ctx context.Context, taskID string) ([]AttemptRecord, error) {
+	resolvedID, _ := s.resolveEngagementTask(ctx, taskID)
+	if resolvedID == "" {
+		return nil, nil
+	}
+	dir, err := s.EngagementDir(ctx, resolvedID)
 	if err != nil {
-		return PayloadRecord{}, err
+		return nil, err
 	}
-	preview := truncateRunes(string(raw), 200)
-	now := time.Now().UTC()
-	id := NewID("pay")
-	err = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO payloads
-			(id, task_id, kind, sha256, blob_ref, preview, notes, created_at)
-			VALUES(?,?,?,?,?,?,?,?)
-			ON CONFLICT(task_id, sha256) DO UPDATE SET
-				notes = CASE WHEN excluded.notes != '' THEN excluded.notes ELSE payloads.notes END`,
-			id, taskID, kind, shaHex, blobRef, preview, notes, ms(now))
-		return err
-	})
+	lines, err := readJSONLines[AttemptRecord](s, filepath.Join(dir, "attempts.jsonl"))
 	if err != nil {
-		return PayloadRecord{}, err
+		return nil, err
 	}
-	var out PayloadRecord
-	var created int64
-	err = s.ReadDB().QueryRowContext(ctx, `SELECT id, task_id, kind, sha256, blob_ref, preview, notes, created_at
-		FROM payloads WHERE task_id = ? AND sha256 = ?`, taskID, shaHex).
-		Scan(&out.ID, &out.TaskID, &out.Kind, &out.SHA256, &out.BlobRef, &out.Preview, &out.Notes, &created)
-	out.CreatedAt = fromMS(created)
-	return out, err
+	return foldAttemptRecords(lines), nil
 }
 
 func (s *Store) RecordAttempt(ctx context.Context, att AttemptRecord) (AttemptRecord, error) {
@@ -720,6 +736,8 @@ func (s *Store) RecordAttempt(ctx context.Context, att AttemptRecord) (AttemptRe
 	if att.TaskID == "" || strings.TrimSpace(att.Tool) == "" {
 		return AttemptRecord{}, fmt.Errorf("attempt task_id and tool are required")
 	}
+	resolvedID, _ := s.resolveEngagementTask(ctx, att.TaskID)
+	att.TaskID = resolvedID
 	if att.ID == "" {
 		att.ID = NewID("att")
 	}
@@ -737,117 +755,97 @@ func (s *Store) RecordAttempt(ctx context.Context, att AttemptRecord) (AttemptRe
 	if att.StartedAt.IsZero() {
 		att.StartedAt = now
 	}
-	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO attempts
-			(id, task_id, run_id, hypothesis_id, target_asset_id, target_addr, technique, tool,
-			 input_hash, payload_id, session_id, artifact_id, result, noise_level, started_at, ended_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(id) DO UPDATE SET
-				artifact_id = CASE WHEN excluded.artifact_id != '' THEN excluded.artifact_id ELSE attempts.artifact_id END,
-				result = excluded.result,
-				ended_at = excluded.ended_at`,
-			att.ID, att.TaskID, att.RunID, att.HypothesisID, att.TargetAssetID, att.TargetAddr,
-			att.Technique, att.Tool, att.InputHash, att.PayloadID, att.SessionID, att.ArtifactID,
-			att.Result, att.NoiseLevel, ms(att.StartedAt), ms(att.EndedAt))
-		return err
-	})
-	return att, err
+	dir, err := s.EnsureEngagementDir(ctx, att.TaskID)
+	if err != nil {
+		return AttemptRecord{}, err
+	}
+	path := filepath.Join(dir, "attempts.jsonl")
+	mu := s.lockForPath(path)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if lines, rerr := readJSONLinesUnlocked[AttemptRecord](path); rerr == nil {
+		for _, prev := range foldAttemptRecords(lines) {
+			if prev.ID == att.ID {
+				merged := foldAttemptRecords([]AttemptRecord{prev, att})
+				if len(merged) == 1 {
+					att = merged[0]
+				}
+				break
+			}
+		}
+	}
+	if err := appendJSONLineUnlocked(path, att); err != nil {
+		return AttemptRecord{}, err
+	}
+	return att, nil
+}
+
+// AttemptExists reports whether attemptID exists in taskID's attempt ledger.
+func (s *Store) AttemptExists(ctx context.Context, taskID, attemptID string) (bool, error) {
+	attemptID = strings.TrimSpace(attemptID)
+	if strings.TrimSpace(taskID) == "" || attemptID == "" {
+		return false, nil
+	}
+	items, err := s.readFoldedAttempts(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range items {
+		if a.ID == attemptID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // PriorFailedAttempts checks whether an identical (task, target_addr, technique, input_hash)
 // has already failed, been blocked, or triggered detection.
 func (s *Store) PriorFailedAttempts(ctx context.Context, taskID, targetAddr, technique, inputHash string) (int, string, error) {
+	items, err := s.readFoldedAttempts(ctx, taskID)
+	if err != nil {
+		return 0, "", err
+	}
+	targetAddr = strings.TrimSpace(targetAddr)
+	technique = strings.TrimSpace(technique)
+	inputHash = strings.TrimSpace(inputHash)
+
 	var count int
 	var lastResult string
-	err := s.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(result), '')
-		FROM attempts
-		WHERE task_id = ? AND target_addr = ? AND technique = ? AND input_hash = ?
-		  AND result IN ('failed', 'blocked', 'detected')`,
-		strings.TrimSpace(taskID), strings.TrimSpace(targetAddr), strings.TrimSpace(technique), strings.TrimSpace(inputHash)).
-		Scan(&count, &lastResult)
-	return count, lastResult, err
+	for _, a := range items {
+		if a.TargetAddr != targetAddr || a.Technique != technique || a.InputHash != inputHash {
+			continue
+		}
+		switch a.Result {
+		case "failed", "blocked", "detected":
+			count++
+			if a.Result > lastResult {
+				lastResult = a.Result
+			}
+		}
+	}
+	return count, lastResult, nil
 }
 
 func (s *Store) ListAttempts(ctx context.Context, taskID string, limit int) ([]AttemptRecord, error) {
 	limit = clampLimit(limit, 200)
-	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, run_id, hypothesis_id, target_asset_id,
-		target_addr, technique, tool, input_hash, payload_id, session_id, artifact_id,
-		result, noise_level, started_at, ended_at
-		FROM attempts WHERE task_id = ? ORDER BY started_at DESC LIMIT ?`,
-		strings.TrimSpace(taskID), limit)
+	if strings.TrimSpace(taskID) == "" {
+		return nil, nil
+	}
+	out, err := s.readFoldedAttempts(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []AttemptRecord
-	for rows.Next() {
-		var a AttemptRecord
-		var started, ended int64
-		if err := rows.Scan(&a.ID, &a.TaskID, &a.RunID, &a.HypothesisID, &a.TargetAssetID,
-			&a.TargetAddr, &a.Technique, &a.Tool, &a.InputHash, &a.PayloadID, &a.SessionID,
-			&a.ArtifactID, &a.Result, &a.NoiseLevel, &started, &ended); err != nil {
-			return nil, err
-		}
-		a.StartedAt, a.EndedAt = fromMS(started), fromMS(ended)
-		out = append(out, a)
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
-	return out, rows.Err()
-}
-
-func (s *Store) AddCleanupItem(ctx context.Context, item CleanupItem) (CleanupItem, error) {
-	item.TaskID = strings.TrimSpace(item.TaskID)
-	item.Target = strings.TrimSpace(item.Target)
-	if item.TaskID == "" || item.Target == "" {
-		return CleanupItem{}, fmt.Errorf("cleanup task_id and target are required")
-	}
-	if item.ID == "" {
-		item.ID = NewID("cln")
-	}
-	if item.Kind == "" {
-		item.Kind = "file"
-	}
-	if item.Status == "" {
-		item.Status = "open"
-	}
-	now := time.Now().UTC()
-	item.CreatedAt, item.UpdatedAt = now, now
-	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO cleanup_items
-			(id, task_id, attempt_id, session_id, listener_id, kind, target, detail, cleanup_cmd, status, evidence_id, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			item.ID, item.TaskID, item.AttemptID, item.SessionID, item.ListenerID, item.Kind,
-			item.Target, item.Detail, item.CleanupCmd, item.Status, item.EvidenceID, ms(now), ms(now))
-		return err
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].StartedAt.After(out[j].StartedAt)
 	})
-	return item, err
-}
-
-func (s *Store) ListCleanupItems(ctx context.Context, taskID, status string) ([]CleanupItem, error) {
-	query := `SELECT id, task_id, attempt_id, session_id, listener_id, kind, target, detail, cleanup_cmd, status, evidence_id, created_at, updated_at
-		FROM cleanup_items WHERE task_id = ?`
-	args := []any{strings.TrimSpace(taskID)}
-	if st := strings.TrimSpace(status); st != "" && st != "all" {
-		query += ` AND status = ?`
-		args = append(args, st)
+	if len(out) > limit {
+		out = out[:limit]
 	}
-	query += ` ORDER BY created_at ASC`
-	rows, err := s.ReadDB().QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []CleanupItem
-	for rows.Next() {
-		var c CleanupItem
-		var created, updated int64
-		if err := rows.Scan(&c.ID, &c.TaskID, &c.AttemptID, &c.SessionID, &c.ListenerID, &c.Kind,
-			&c.Target, &c.Detail, &c.CleanupCmd, &c.Status, &c.EvidenceID, &created, &updated); err != nil {
-			return nil, err
-		}
-		c.CreatedAt, c.UpdatedAt = fromMS(created), fromMS(updated)
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) RecordDetectionSignal(ctx context.Context, sig DetectionSignal) (DetectionSignal, error) {
@@ -855,6 +853,8 @@ func (s *Store) RecordDetectionSignal(ctx context.Context, sig DetectionSignal) 
 	if sig.TaskID == "" || strings.TrimSpace(sig.Signal) == "" {
 		return DetectionSignal{}, fmt.Errorf("detection task_id and signal are required")
 	}
+	resolvedID, _ := s.resolveEngagementTask(ctx, sig.TaskID)
+	sig.TaskID = resolvedID
 	if sig.ID == "" {
 		sig.ID = NewID("det")
 	}
@@ -870,105 +870,40 @@ func (s *Store) RecordDetectionSignal(ctx context.Context, sig DetectionSignal) 
 	if sig.ObservedAt.IsZero() {
 		sig.ObservedAt = time.Now().UTC()
 	}
-	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO detection_signals
-			(id, task_id, attempt_id, source, signal, target, confidence, noise_level, evidence_id, observed_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			sig.ID, sig.TaskID, sig.AttemptID, sig.Source, sig.Signal, sig.Target,
-			sig.Confidence, sig.NoiseLevel, sig.EvidenceID, ms(sig.ObservedAt))
-		return err
-	})
-	return sig, err
+	dir, err := s.EnsureEngagementDir(ctx, sig.TaskID)
+	if err != nil {
+		return DetectionSignal{}, err
+	}
+	if err := s.appendJSONLine(filepath.Join(dir, "detections.jsonl"), sig); err != nil {
+		return DetectionSignal{}, err
+	}
+	return sig, nil
 }
 
 func (s *Store) ListDetectionSignals(ctx context.Context, taskID string, limit int) ([]DetectionSignal, error) {
 	limit = clampLimit(limit, 200)
-	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, attempt_id, source, signal, target, confidence, noise_level, evidence_id, observed_at
-		FROM detection_signals WHERE task_id = ? ORDER BY observed_at DESC LIMIT ?`,
-		strings.TrimSpace(taskID), limit)
+	resolvedID, _ := s.resolveEngagementTask(ctx, taskID)
+	if resolvedID == "" {
+		return nil, nil
+	}
+	dir, err := s.EngagementDir(ctx, resolvedID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []DetectionSignal
-	for rows.Next() {
-		var d DetectionSignal
-		var obs int64
-		if err := rows.Scan(&d.ID, &d.TaskID, &d.AttemptID, &d.Source, &d.Signal, &d.Target,
-			&d.Confidence, &d.NoiseLevel, &d.EvidenceID, &obs); err != nil {
-			return nil, err
-		}
-		d.ObservedAt = fromMS(obs)
-		out = append(out, d)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) SaveMemoryNote(ctx context.Context, note MemoryNote) (MemoryNote, error) {
-	note.TaskID = strings.TrimSpace(note.TaskID)
-	note.Text = strings.TrimSpace(note.Text)
-	if note.TaskID == "" || note.Text == "" {
-		return MemoryNote{}, fmt.Errorf("memory note task_id and text are required")
-	}
-	if note.ID == "" {
-		note.ID = NewID("mem")
-	}
-	if note.Kind == "" {
-		note.Kind = "fact"
-	}
-	if note.Importance <= 0 {
-		note.Importance = 1
-	}
-	refsJSON, err := marshalStrings(note.Refs)
+	out, err := readJSONLines[DetectionSignal](s, filepath.Join(dir, "detections.jsonl"))
 	if err != nil {
-		return MemoryNote{}, err
+		return nil, err
 	}
-	now := time.Now().UTC()
-	note.CreatedAt = now
-	err = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO memory_notes
-			(id, task_id, run_id, kind, text, refs_json, importance, source_event_seq, created_at, expires_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			note.ID, note.TaskID, note.RunID, note.Kind, note.Text, refsJSON,
-			note.Importance, note.SourceEventSeq, ms(now), ms(note.ExpiresAt))
-		return err
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].ObservedAt.After(out[j].ObservedAt)
 	})
-	return note, err
-}
-
-func (s *Store) ListActiveMemoryNotes(ctx context.Context, taskID, kind string, now time.Time, limit int) ([]MemoryNote, error) {
-	limit = clampLimit(limit, 50)
-	if now.IsZero() {
-		now = time.Now().UTC()
+	if len(out) > limit {
+		out = out[:limit]
 	}
-	query := `SELECT id, task_id, run_id, kind, text, refs_json, importance, source_event_seq, created_at, expires_at
-		FROM memory_notes WHERE task_id = ? AND (expires_at = 0 OR expires_at > ?)`
-	args := []any{strings.TrimSpace(taskID), ms(now)}
-	if k := strings.TrimSpace(kind); k != "" && k != "all" {
-		query += ` AND kind = ?`
-		args = append(args, k)
-	}
-	query += ` ORDER BY importance DESC, created_at DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.ReadDB().QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []MemoryNote
-	for rows.Next() {
-		var m MemoryNote
-		var refsRaw string
-		var created, exp int64
-		if err := rows.Scan(&m.ID, &m.TaskID, &m.RunID, &m.Kind, &m.Text, &refsRaw,
-			&m.Importance, &m.SourceEventSeq, &created, &exp); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal([]byte(refsRaw), &m.Refs)
-		m.CreatedAt, m.ExpiresAt = fromMS(created), fromMS(exp)
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func maxFloat(a, b float64) float64 {

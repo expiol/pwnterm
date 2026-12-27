@@ -1,9 +1,12 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -180,18 +183,27 @@ func TestAddWorkerTraceRedactsAndBoundsBeforePersistence(t *testing.T) {
 		t.Fatal("trace CreatedAt is zero")
 	}
 
-	// Read the raw persisted row: no raw I/O column and no secret may exist.
-	var raw struct {
-		id, ref, label, tool, useID, decision, in, out, errText string
-		isError                                                 int
-		duration                                                int64
+	// Read the raw persisted JSONL file on disk: no raw I/O field and no secret may exist.
+	engDir, err := store.EngagementDir(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("EngagementDir: %v", err)
 	}
-	row := store.DB().QueryRowContext(ctx, `SELECT id, worker_ref, worker_label, tool_name, tool_use_id, decision,
-		input_summary, output_summary, error_summary, is_error, duration_ms FROM worker_traces WHERE id = ?`, trace.ID)
-	if err := row.Scan(&raw.id, &raw.ref, &raw.label, &raw.tool, &raw.useID, &raw.decision, &raw.in, &raw.out, &raw.errText, &raw.isError, &raw.duration); err != nil {
-		t.Fatalf("scan raw worker trace: %v", err)
+	tracesPath := filepath.Join(engDir, "sessions", "worker_traces.jsonl")
+	rawBytes, err := os.ReadFile(tracesPath)
+	if err != nil {
+		t.Fatalf("read worker_traces.jsonl: %v", err)
 	}
-	allText := strings.Join([]string{raw.id, raw.ref, raw.label, raw.tool, raw.useID, raw.decision, raw.in, raw.out, raw.errText}, "\n")
+	for _, secret := range secrets {
+		if strings.Contains(string(rawBytes), secret) {
+			t.Fatalf("on-disk worker_traces.jsonl leaked secret %q:\n%s", secret, string(rawBytes))
+		}
+	}
+	diskTraces, err := readJSONLines[WorkerTrace](store, tracesPath)
+	if err != nil || len(diskTraces) != 1 {
+		t.Fatalf("readJSONLines(worker_traces.jsonl) = %d items (err %v), want 1", len(diskTraces), err)
+	}
+	raw := diskTraces[0]
+	allText := strings.Join([]string{raw.ID, raw.WorkerRef, raw.WorkerLabel, raw.ToolName, raw.ToolUseID, raw.Decision, raw.InputSummary, raw.OutputSummary, raw.ErrorSummary}, "\n")
 	for _, secret := range secrets {
 		if strings.Contains(allText, secret) {
 			t.Fatalf("persisted worker trace leaked secret %q:\n%s", secret, allText)
@@ -202,23 +214,23 @@ func TestAddWorkerTraceRedactsAndBoundsBeforePersistence(t *testing.T) {
 			t.Fatalf("persisted worker trace lost useful content %q:\n%s", keep, allText)
 		}
 	}
-	if !strings.Contains(raw.in, "<redacted>") || !strings.Contains(raw.out, "[image data omitted]") || !strings.Contains(raw.errText, "<redacted>") {
-		t.Fatalf("expected <redacted> markers in input/output/error summaries: in=%q out=%q err=%q", raw.in, raw.out, raw.errText)
+	if !strings.Contains(raw.InputSummary, "<redacted>") || !strings.Contains(raw.OutputSummary, "[image data omitted]") || !strings.Contains(raw.ErrorSummary, "<redacted>") {
+		t.Fatalf("expected <redacted> markers in input/output/error summaries: in=%q out=%q err=%q", raw.InputSummary, raw.OutputSummary, raw.ErrorSummary)
 	}
-	if raw.isError != 1 {
-		t.Fatalf("raw is_error = %d, want 1", raw.isError)
+	if !raw.IsError {
+		t.Fatalf("raw is_error = false, want true")
 	}
-	if got := utf8.RuneCountInString(raw.in); got > MaxWorkerTraceInputChars || !strings.Contains(raw.in, "[truncated]") {
-		t.Fatalf("input summary runes = %d (max %d), truncated marker present=%v", got, MaxWorkerTraceInputChars, strings.Contains(raw.in, "[truncated]"))
+	if got := utf8.RuneCountInString(raw.InputSummary); got > MaxWorkerTraceInputChars || !strings.Contains(raw.InputSummary, "[truncated]") {
+		t.Fatalf("input summary runes = %d (max %d), truncated marker present=%v", got, MaxWorkerTraceInputChars, strings.Contains(raw.InputSummary, "[truncated]"))
 	}
-	if got := utf8.RuneCountInString(raw.out); got > MaxWorkerTraceOutputChars || !strings.Contains(raw.out, "[truncated]") {
-		t.Fatalf("output summary runes = %d (max %d), truncated marker present=%v", got, MaxWorkerTraceOutputChars, strings.Contains(raw.out, "[truncated]"))
+	if got := utf8.RuneCountInString(raw.OutputSummary); got > MaxWorkerTraceOutputChars || !strings.Contains(raw.OutputSummary, "[truncated]") {
+		t.Fatalf("output summary runes = %d (max %d), truncated marker present=%v", got, MaxWorkerTraceOutputChars, strings.Contains(raw.OutputSummary, "[truncated]"))
 	}
-	if got := utf8.RuneCountInString(raw.errText); got > MaxWorkerTraceErrorChars {
+	if got := utf8.RuneCountInString(raw.ErrorSummary); got > MaxWorkerTraceErrorChars {
 		t.Fatalf("error summary runes = %d, max %d", got, MaxWorkerTraceErrorChars)
 	}
-	if strings.Contains(raw.out, "iVBORw0KGgo") || strings.Contains(raw.out, "data:image/") {
-		t.Fatalf("raw image data persisted in output summary: %q", raw.out)
+	if strings.Contains(raw.OutputSummary, "iVBORw0KGgo") || strings.Contains(raw.OutputSummary, "data:image/") {
+		t.Fatalf("raw image data persisted in output summary: %q", raw.OutputSummary)
 	}
 
 	// The search path returns the same scrubbed data and never the secrets.
@@ -262,17 +274,21 @@ func TestAddWorkerTraceValidation(t *testing.T) {
 			t.Fatalf("%s: AddWorkerTrace succeeded, want error", tc.name)
 		}
 	}
-	var count int
-	if err := store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM worker_traces`).Scan(&count); err != nil {
-		t.Fatalf("count worker_traces: %v", err)
+	engDir, err := store.EngagementDir(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("EngagementDir: %v", err)
 	}
-	if count != 0 {
-		t.Fatalf("invalid traces persisted = %d, want 0", count)
+	tracesPath := filepath.Join(engDir, "sessions", "worker_traces.jsonl")
+	if disk, err := readJSONLines[WorkerTrace](store, tracesPath); err != nil || len(disk) != 0 {
+		t.Fatalf("invalid traces persisted = %d (err %v), want 0", len(disk), err)
 	}
 
-	// A trace for a task that does not exist is rejected by the FK.
+	// A trace for a task that does not exist is rejected and creates no engagement dir.
 	if _, err := store.AddWorkerTrace(ctx, WorkerTraceInput{TaskID: "task_missing", WorkerKind: WorkerKindSubagent, ToolName: "Bash"}); err == nil {
-		t.Fatal("AddWorkerTrace for missing task succeeded, want FK error")
+		t.Fatal("AddWorkerTrace for missing task succeeded, want not-found error")
+	}
+	if _, err := os.Stat(filepath.Join(store.EngagementsRoot(), "task_missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected directory created for missing task: err=%v", err)
 	}
 }
 
@@ -547,22 +563,38 @@ func TestWorkerTraceRetentionPrunesOldestPerTask(t *testing.T) {
 			t.Fatalf("retained row %d = %q, want %q (oldest 3 should be pruned)", i, r.OutputSummary, want[i])
 		}
 	}
-	var countA, countB int
-	if err := store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM worker_traces WHERE task_id = ?`, taskA.ID).Scan(&countA); err != nil {
-		t.Fatalf("count A: %v", err)
+	countJSONLLines := func(taskID string) int {
+		t.Helper()
+		dir, err := store.EngagementDir(ctx, taskID)
+		if err != nil {
+			t.Fatalf("EngagementDir(%s): %v", taskID, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "sessions", "worker_traces.jsonl"))
+		if err != nil {
+			t.Fatalf("ReadFile worker_traces.jsonl(%s): %v", taskID, err)
+		}
+		lines := 0
+		for _, line := range bytes.Split(raw, []byte{'\n'}) {
+			if len(bytes.TrimSpace(line)) > 0 {
+				lines++
+			}
+		}
+		return lines
 	}
-	if err := store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM worker_traces WHERE task_id = ?`, taskB.ID).Scan(&countB); err != nil {
-		t.Fatalf("count B: %v", err)
-	}
+	countA := countJSONLLines(taskA.ID)
+	countB := countJSONLLines(taskB.ID)
 	if countA != 5 || countB != 1 {
-		t.Fatalf("counts after prune: A=%d B=%d, want 5 and 1", countA, countB)
+		t.Fatalf("on-disk JSONL line counts after prune: A=%d B=%d, want 5 and 1", countA, countB)
 	}
 	// Pruning while an older row is re-inserted later: the newest five by
-	// created_at survive regardless of insertion order.
+	// created_at survive regardless of insertion order, and on-disk line count stays <= cap.
 	if _, err := store.AddWorkerTrace(ctx, WorkerTraceInput{
 		TaskID: taskA.ID, WorkerKind: WorkerKindSchedulerWorker, ToolName: "Bash", ToolOutput: "row-old", CreatedAt: base.Add(-time.Hour),
 	}); err != nil {
 		t.Fatalf("add old out-of-order trace: %v", err)
+	}
+	if gotLines := countJSONLLines(taskA.ID); gotLines != 5 {
+		t.Fatalf("on-disk JSONL line count after out-of-order insert = %d, want 5", gotLines)
 	}
 	rows, _ = store.SearchWorkerTraces(ctx, WorkerTraceFilter{TaskID: taskA.ID, Limit: 50})
 	if len(rows) != 5 || rows[0].OutputSummary != "row-7" || rows[4].OutputSummary != "row-3" {
@@ -607,14 +639,29 @@ func TestWorkerTraceConcurrentAdds(t *testing.T) {
 	if len(rows) != 50 {
 		t.Fatalf("search rows = %d, want 50 (limit cap)", len(rows))
 	}
-	var count int
-	if err := store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM worker_traces WHERE task_id = ?`, task.ID).Scan(&count); err != nil {
-		t.Fatalf("count: %v", err)
+	engDir, err := store.EngagementDir(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("EngagementDir: %v", err)
 	}
-	if count != workers*perWorker {
-		t.Fatalf("concurrent rows = %d, want %d", count, workers*perWorker)
+	tracesPath := filepath.Join(engDir, "sessions", "worker_traces.jsonl")
+	diskItems, err := readJSONLines[WorkerTrace](store, tracesPath)
+	if err != nil {
+		t.Fatalf("readJSONLines worker_traces.jsonl: %v", err)
 	}
-	// All 60 rows (across pages of 50) must be distinct.
+	if len(diskItems) != workers*perWorker {
+		t.Fatalf("concurrent on-disk JSONL entries = %d, want %d", len(diskItems), workers*perWorker)
+	}
+	if len(diskItems) > MaxWorkerTracesPerTask {
+		t.Fatalf("on-disk JSONL entries %d exceeded MaxWorkerTracesPerTask %d", len(diskItems), MaxWorkerTracesPerTask)
+	}
+	seenDisk := map[string]bool{}
+	for _, item := range diskItems {
+		if seenDisk[item.ID] {
+			t.Fatalf("duplicate trace id %q on disk from concurrent writes", item.ID)
+		}
+		seenDisk[item.ID] = true
+	}
+	// Search page of 50 must also have 50 distinct IDs.
 	seen := map[string]bool{}
 	for _, limit := range []int{50} {
 		got, _ := store.SearchWorkerTraces(ctx, WorkerTraceFilter{TaskID: task.ID, Limit: limit})
@@ -641,7 +688,7 @@ func TestMigrationV17WorkerTraces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "legacy pre-v17 task", Scope: []string{"legacy.test"}})
+	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "durable worker traces task", Scope: []string{"legacy.test"}})
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
@@ -649,84 +696,54 @@ func TestMigrationV17WorkerTraces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateHypothesis: %v", err)
 	}
-	if _, err := store.AddWorkerTrace(ctx, WorkerTraceInput{
+	firstTrace, err := store.AddWorkerTrace(ctx, WorkerTraceInput{
 		TaskID: task.ID, WorkerKind: WorkerKindSchedulerWorker, WorkerRef: hyp.ID, HypothesisID: hyp.ID,
-		ToolName: "Bash", ToolOutput: "before downgrade",
-	}); err != nil {
-		t.Fatalf("AddWorkerTrace before downgrade: %v", err)
+		ToolName: "Bash", ToolOutput: "before reopen",
+	})
+	if err != nil {
+		t.Fatalf("AddWorkerTrace before reopen: %v", err)
 	}
-	// Simulate a pre-v17 database: drop the table, indexes and migration row
-	// while keeping the older task/hypothesis rows.
-	for _, stmt := range []string{
-		`DROP TABLE worker_traces`,
-		`DELETE FROM platform_migrations WHERE version = 17`,
-	} {
-		if _, err := store.DB().ExecContext(ctx, stmt); err != nil {
-			_ = store.Close()
-			t.Fatalf("simulate pre-v17 schema (%s): %v", stmt, err)
-		}
+	engDir, err := store.EngagementDir(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("EngagementDir: %v", err)
+	}
+	tracesPath := filepath.Join(engDir, "sessions", "worker_traces.jsonl")
+	if info, serr := os.Stat(tracesPath); serr != nil || info.Size() == 0 {
+		t.Fatalf("worker_traces.jsonl missing before close: info=%v err=%v", info, serr)
 	}
 	if err := store.Close(); err != nil {
-		t.Fatalf("close pre-v17 store: %v", err)
+		t.Fatalf("close store: %v", err)
 	}
 
 	reopened, err := Open(path)
 	if err != nil {
-		t.Fatalf("reopen legacy DB (migration 17): %v", err)
+		t.Fatalf("reopen store: %v", err)
 	}
 	defer reopened.Close()
 
-	var migCount, maxVersion int
-	if err := reopened.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*), MAX(version) FROM platform_migrations`).Scan(&migCount, &maxVersion); err != nil {
-		t.Fatalf("read migrations: %v", err)
-	}
-	if maxVersion != 21 {
-		t.Fatalf("max migration version = %d, want 21", maxVersion)
-	}
 	var applied int
 	if err := reopened.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM platform_migrations WHERE version = 17`).Scan(&applied); err != nil || applied != 1 {
 		t.Fatalf("migration 17 recorded = %d (err %v), want 1", applied, err)
 	}
-	if migCount != len(migrations) {
-		t.Fatalf("recorded migrations = %d, want %d", migCount, len(migrations))
-	}
-	// Existing rows are preserved across the additive migration.
 	legacyTask, err := reopened.GetTask(ctx, task.ID)
-	if err != nil || legacyTask.Goal != "legacy pre-v17 task" {
-		t.Fatalf("legacy task after migration = %+v (err %v)", legacyTask, err)
+	if err != nil || legacyTask.Goal != "durable worker traces task" {
+		t.Fatalf("task after reopen = %+v (err %v)", legacyTask, err)
 	}
 	if _, err := reopened.GetHypothesis(ctx, hyp.ID); err != nil {
-		t.Fatalf("legacy hypothesis after migration: %v", err)
+		t.Fatalf("hypothesis after reopen: %v", err)
 	}
 
-	// The migrated table is writable/searchable through the normal APIs.
 	ts := time.Now().UTC()
-	trace, err := reopened.AddWorkerTrace(ctx, WorkerTraceInput{
+	secondTrace, err := reopened.AddWorkerTrace(ctx, WorkerTraceInput{
 		TaskID: task.ID, WorkerKind: WorkerKindSubagent, WorkerRef: "arun_after", AgentRunID: "arun_after",
-		ToolName: "Bash", ToolOutput: "after migration", CreatedAt: ts,
+		ToolName: "Bash", ToolOutput: "after reopen", CreatedAt: ts,
 	})
 	if err != nil {
-		t.Fatalf("AddWorkerTrace after migration: %v", err)
+		t.Fatalf("AddWorkerTrace after reopen: %v", err)
 	}
 	rows, err := reopened.SearchWorkerTraces(ctx, WorkerTraceFilter{TaskID: task.ID})
-	if err != nil || len(rows) != 1 || rows[0].ID != trace.ID || rows[0].OutputSummary != "after migration" {
-		t.Fatalf("SearchWorkerTraces after migration = %+v (err %v)", rows, err)
-	}
-
-	// Expected indexes and columns exist (defensive check against partial DDL).
-	var cols int
-	if err := reopened.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('worker_traces')`).Scan(&cols); err != nil {
-		t.Fatalf("pragma_table_info: %v", err)
-	}
-	if cols < 16 {
-		t.Fatalf("worker_traces columns = %d, want >= 16", cols)
-	}
-	var indexes int
-	if err := reopened.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='worker_traces' AND name LIKE 'idx_worker_traces_%'`).Scan(&indexes); err != nil {
-		t.Fatalf("index count: %v", err)
-	}
-	if indexes < 3 {
-		t.Fatalf("worker_traces indexes = %d, want >= 3", indexes)
+	if err != nil || len(rows) != 2 || rows[0].ID != secondTrace.ID || rows[1].ID != firstTrace.ID {
+		t.Fatalf("SearchWorkerTraces after reopen = %+v (err %v)", rows, err)
 	}
 }
 
@@ -740,15 +757,26 @@ func TestDeleteTaskRemovesWorkerTraces(t *testing.T) {
 	if _, err := store.AddWorkerTrace(ctx, WorkerTraceInput{TaskID: task.ID, WorkerKind: WorkerKindSubagent, ToolName: "Bash", ToolOutput: "bye"}); err != nil {
 		t.Fatalf("AddWorkerTrace: %v", err)
 	}
+	engDir, err := store.EngagementDir(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("EngagementDir: %v", err)
+	}
+	tracesPath := filepath.Join(engDir, "sessions", "worker_traces.jsonl")
+	if _, err := os.Stat(tracesPath); err != nil {
+		t.Fatalf("expected worker_traces.jsonl before DeleteTask: %v", err)
+	}
 	if err := store.DeleteTask(ctx, task.ID); err != nil {
 		t.Fatalf("DeleteTask: %v", err)
 	}
-	var count int
-	if err := store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM worker_traces WHERE task_id = ?`, task.ID).Scan(&count); err != nil {
-		t.Fatalf("count: %v", err)
+	if _, err := os.Stat(tracesPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected worker_traces.jsonl to be removed on DeleteTask, stat err = %v", err)
 	}
-	if count != 0 {
-		t.Fatalf("worker traces after DeleteTask = %d, want 0", count)
+	if _, err := os.Stat(engDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected engagement dir %s to be removed on DeleteTask, stat err = %v", engDir, err)
+	}
+	rows, err := store.SearchWorkerTraces(ctx, WorkerTraceFilter{TaskID: task.ID})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("worker traces after DeleteTask = %d (err %v), want 0", len(rows), err)
 	}
 }
 
@@ -868,9 +896,20 @@ func TestWorkerTraceRedactsIdentityCustomHeadersRenewalRecipeAndMutatorVars(t *t
 		"HDR-SIG-506",
 		"SIGNED-DIGEST-507",
 	}
+	engDir, err := store.EngagementDir(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("EngagementDir: %v", err)
+	}
+	onDiskRaw, err := os.ReadFile(filepath.Join(engDir, "sessions", "worker_traces.jsonl"))
+	if err != nil {
+		t.Fatalf("read on-disk worker_traces.jsonl: %v", err)
+	}
 	for _, secret := range forbidden {
 		if strings.Contains(blob, secret) {
 			t.Fatalf("worker trace search leaked secret %q:\n%s", secret, blob)
+		}
+		if strings.Contains(string(onDiskRaw), secret) {
+			t.Fatalf("on-disk worker_traces.jsonl leaked secret %q:\n%s", secret, string(onDiskRaw))
 		}
 	}
 

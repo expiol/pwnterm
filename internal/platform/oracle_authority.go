@@ -607,6 +607,9 @@ func (s *Store) UpsertOracleEvidence(ctx context.Context, evidence Evidence) (Ev
 	if evidence.ID == "" {
 		return Evidence{}, fmt.Errorf("oracle evidence id is required")
 	}
+	if err := ValidateEvidenceID(evidence.ID); err != nil {
+		return Evidence{}, err
+	}
 	if evidence.Kind == "" {
 		evidence.Kind = EvidenceAuthMatrix
 	}
@@ -699,6 +702,16 @@ func (s *Store) UpsertOracleEvidence(ctx context.Context, evidence Evidence) (Ev
 	if err != nil {
 		return Evidence{}, err
 	}
+	_ = s.SyncEvidenceDocument(ctx, evidence.TaskID, evidence.ID)
+	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+		TaskID:       evidence.TaskID,
+		Kind:         "oracle_evidence_upserted",
+		EvidenceID:   evidence.ID,
+		SessionID:    evidence.SessionID,
+		RuntimeID:    evidence.RuntimeID,
+		ViaRuntimeID: evidence.ViaRuntimeID,
+		Summary:      evidence.Title,
+	})
 	return evidence, nil
 }
 

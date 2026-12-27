@@ -1,6 +1,8 @@
 package platform
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +121,7 @@ type Run struct {
 	EndedAt       *time.Time `json:"endedAt,omitempty"`
 }
 
-// RunEvent is one immutable event in the append-only session log (`run_events`).
+// RunEvent is one immutable event in the append-only session log (`run_<id>.events.jsonl`).
 type RunEvent struct {
 	RunID           string    `json:"runId"`
 	Seq             int64     `json:"seq"`
@@ -134,6 +138,7 @@ type RunEvent struct {
 	SurfaceOp       string    `json:"surfaceOp"`
 	DecisionContext string    `json:"decisionContext,omitempty"`
 	PrevEventHash   string    `json:"prevEventHash,omitempty"`
+	EventHash       string    `json:"eventHash,omitempty"`
 	Data            string    `json:"data"`
 }
 
@@ -314,8 +319,149 @@ func scanRun(sc scanner) (Run, error) {
 }
 
 // =============================================================================
-// Append-Only Run Events (Chain-Hashed & Strictly Monotonic Seq)
+// Append-Only Run Events (JSONL Chain-Hashed & Strictly Monotonic Seq)
 // =============================================================================
+
+func sanitizeStorageID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return "", fmt.Errorf("identifier is required")
+	}
+	if id == "." || id == ".." || strings.Contains(id, "..") || strings.ContainsAny(id, `/\`) {
+		return "", fmt.Errorf("unsafe storage identifier %q", raw)
+	}
+	var b strings.Builder
+	for i, r := range id {
+		if i >= 96 {
+			break
+		}
+		switch {
+		case (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+		case r == '_' || r == '-' || r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), ".")
+	if out == "" {
+		return "", fmt.Errorf("unsafe storage identifier %q", raw)
+	}
+	return out, nil
+}
+
+func computeRunEventHash(runID string, seq int64, prevEventHash, data string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%s|%s", runID, seq, prevEventHash, data)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) lookupRunTaskID(ctx context.Context, runID string) string {
+	if s == nil || s.ReadDB() == nil {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var taskID string
+	_ = s.ReadDB().QueryRowContext(ctx, `SELECT task_id FROM runs WHERE id = ?`, strings.TrimSpace(runID)).Scan(&taskID)
+	return strings.TrimSpace(taskID)
+}
+
+// runEventsFilePath resolves (and ensures parent directories for) the JSONL
+// rollout file storing RunEvent records for (taskID, runID).
+func (s *Store) runEventsFilePath(ctx context.Context, taskID, runID string) (string, error) {
+	return s.runRolloutWritePath(ctx, taskID, runID, ".events.jsonl")
+}
+
+// runCheckpointsFilePath resolves (and ensures parent directories for) the
+// JSONL checkpoint file storing RunCheckpoint records for (taskID, runID).
+func (s *Store) runCheckpointsFilePath(ctx context.Context, taskID, runID string) (string, error) {
+	return s.runRolloutWritePath(ctx, taskID, runID, ".checkpoints.jsonl")
+}
+
+func (s *Store) runRolloutWritePath(ctx context.Context, taskID, runID, suffix string) (string, error) {
+	safeID, err := sanitizeStorageID(runID)
+	if err != nil {
+		return "", fmt.Errorf("invalid run_id: %w", err)
+	}
+	fileName := "run_" + safeID + suffix
+	if t := strings.TrimSpace(taskID); t != "" {
+		engDir, err := s.EnsureEngagementDir(ctx, t, "sessions")
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(engDir, "sessions", fileName), nil
+	}
+	runsDir := s.GlobalRunsDir()
+	if runsDir == "" {
+		return "", fmt.Errorf("store workspace root is unavailable")
+	}
+	if err := ensurePrivateDir(runsDir); err != nil {
+		return "", err
+	}
+	return filepath.Join(runsDir, fileName), nil
+}
+
+// resolveExistingRunFilePath locates an existing run JSONL file without
+// creating directories. When a run was initially unbound and later bound to a
+// task mid-flight, it falls back to GlobalRunsDir() if the engagement file has
+// not been created yet.
+func (s *Store) resolveExistingRunFilePath(ctx context.Context, runID, suffix string) (string, error) {
+	safeID, err := sanitizeStorageID(runID)
+	if err != nil {
+		return "", fmt.Errorf("invalid run_id: %w", err)
+	}
+	fileName := "run_" + safeID + suffix
+	taskID := s.lookupRunTaskID(ctx, runID)
+	if taskID != "" {
+		if engDir, err := s.EngagementDir(ctx, taskID); err == nil {
+			p := filepath.Join(engDir, "sessions", fileName)
+			if _, serr := os.Stat(p); serr == nil {
+				return p, nil
+			}
+		}
+	}
+	if runsDir := s.GlobalRunsDir(); runsDir != "" {
+		gp := filepath.Join(runsDir, fileName)
+		if _, serr := os.Stat(gp); serr == nil {
+			return gp, nil
+		}
+	}
+	if dirs, derr := s.ListEngagementDirs(); derr == nil {
+		for _, d := range dirs {
+			p := filepath.Join(d, "sessions", fileName)
+			if _, serr := os.Stat(p); serr == nil {
+				return p, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// adoptUnboundRunFileUnlocked migrates a pre-existing GlobalRunsDir() JSONL
+// rollout into targetPath when a run starts unbound and binds a task mid-flight,
+// preserving monotonic seq numbers and hash-chain continuity. Caller must hold
+// s.lockForPath(targetPath).
+func (s *Store) adoptUnboundRunFileUnlocked(targetPath string) error {
+	if _, err := os.Stat(targetPath); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	runsDir := s.GlobalRunsDir()
+	if runsDir == "" {
+		return nil
+	}
+	globalPath := filepath.Join(runsDir, filepath.Base(targetPath))
+	if filepath.Clean(globalPath) == filepath.Clean(targetPath) {
+		return nil
+	}
+	gmu := s.lockForPath(globalPath)
+	gmu.Lock()
+	defer gmu.Unlock()
+	return atomicAdoptFileUnlocked(globalPath, targetPath, true)
+}
 
 func (s *Store) AppendRunEvent(ctx context.Context, ev RunEvent) (RunEvent, error) {
 	ev.RunID = strings.TrimSpace(ev.RunID)
@@ -336,102 +482,115 @@ func (s *Store) AppendRunEvent(ctx context.Context, ev RunEvent) (RunEvent, erro
 	}
 	if ev.Time.IsZero() {
 		ev.Time = time.Now().UTC()
+	} else {
+		ev.Time = ev.Time.UTC()
 	}
-	refsJSON, err := marshalStrings(ev.ResultRefs)
+
+	taskID := s.lookupRunTaskID(ctx, ev.RunID)
+	eventsPath, err := s.runEventsFilePath(ctx, taskID, ev.RunID)
 	if err != nil {
 		return RunEvent{}, err
 	}
 
-	err = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		var lastSeq int64
-		var prevData, prevChain string
-		row := tx.QueryRowContext(ctx, `SELECT seq, prev_event_hash, data FROM run_events WHERE run_id = ? ORDER BY seq DESC LIMIT 1`, ev.RunID)
-		switch scanErr := row.Scan(&lastSeq, &prevChain, &prevData); {
-		case errors.Is(scanErr, sql.ErrNoRows):
-			lastSeq = 0
-			ev.PrevEventHash = "genesis"
-		case scanErr != nil:
-			return scanErr
-		default:
-			sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%s|%s", ev.RunID, lastSeq, prevChain, prevData)))
-			ev.PrevEventHash = hex.EncodeToString(sum[:])
+	err = func() error {
+		mu := s.lockForPath(eventsPath)
+		mu.Lock()
+		defer mu.Unlock()
+
+		if taskID != "" {
+			if err := s.adoptUnboundRunFileUnlocked(eventsPath); err != nil {
+				return err
+			}
 		}
-		ev.Seq = lastSeq + 1
-		if _, err := tx.ExecContext(ctx, `INSERT INTO run_events
-			(run_id, seq, type, time, trust, tool, technique, idempotency_key, input_hash,
-			 stop_reason, result_refs, world_rev, surface_op, decision_context, prev_event_hash, data)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			ev.RunID, ev.Seq, ev.Type, ms(ev.Time), ev.Trust, ev.Tool, ev.Technique, ev.IdempotencyKey,
-			ev.InputHash, ev.StopReason, refsJSON, ev.WorldRev, ev.SurfaceOp, ev.DecisionContext,
-			ev.PrevEventHash, ev.Data); err != nil {
+		existing, err := readJSONLinesUnlocked[RunEvent](eventsPath)
+		if err != nil {
 			return err
 		}
-		_, _ = tx.ExecContext(ctx, `UPDATE runs SET updated_at = ? WHERE id = ?`, ms(ev.Time), ev.RunID)
-		return nil
-	})
-	return ev, err
+		if len(existing) == 0 {
+			ev.Seq = 1
+			ev.PrevEventHash = "genesis"
+		} else {
+			last := existing[len(existing)-1]
+			prevHash := strings.TrimSpace(last.EventHash)
+			if prevHash == "" {
+				prevHash = computeRunEventHash(last.RunID, last.Seq, last.PrevEventHash, last.Data)
+			}
+			ev.Seq = last.Seq + 1
+			ev.PrevEventHash = prevHash
+		}
+		ev.EventHash = computeRunEventHash(ev.RunID, ev.Seq, ev.PrevEventHash, ev.Data)
+		return appendJSONLineUnlocked(eventsPath, ev)
+	}()
+	if err != nil {
+		return RunEvent{}, err
+	}
+
+	if s.db != nil {
+		_ = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+			_, _ = tx.ExecContext(ctx, `UPDATE runs SET updated_at = ? WHERE id = ?`, ms(ev.Time), ev.RunID)
+			return nil
+		})
+	}
+	return ev, nil
 }
 
 func (s *Store) ListRunEvents(ctx context.Context, runID string, fromSeq int64, limit int) ([]RunEvent, error) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil, nil
+	}
 	if fromSeq < 1 {
 		fromSeq = 1
 	}
-	query := `SELECT run_id, seq, type, time, trust, tool, technique, idempotency_key, input_hash,
-		stop_reason, result_refs, world_rev, surface_op, decision_context, prev_event_hash, data
-		FROM run_events WHERE run_id = ? AND seq >= ? ORDER BY seq ASC`
-	args := []any{strings.TrimSpace(runID), fromSeq}
-	if limit > 0 {
-		query += ` LIMIT ?`
-		args = append(args, limit)
+	eventsPath, err := s.resolveExistingRunFilePath(ctx, runID, ".events.jsonl")
+	if err != nil || eventsPath == "" {
+		return nil, err
 	}
-	rows, err := s.ReadDB().QueryContext(ctx, query, args...)
+	all, err := readJSONLines[RunEvent](s, eventsPath)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []RunEvent
-	for rows.Next() {
-		var ev RunEvent
-		var tMS int64
-		var refsRaw string
-		if err := rows.Scan(&ev.RunID, &ev.Seq, &ev.Type, &tMS, &ev.Trust, &ev.Tool, &ev.Technique,
-			&ev.IdempotencyKey, &ev.InputHash, &ev.StopReason, &refsRaw, &ev.WorldRev, &ev.SurfaceOp,
-			&ev.DecisionContext, &ev.PrevEventHash, &ev.Data); err != nil {
-			return nil, err
+	out := make([]RunEvent, 0, len(all))
+	for _, ev := range all {
+		if ev.Seq >= fromSeq {
+			out = append(out, ev)
 		}
-		_ = json.Unmarshal([]byte(refsRaw), &ev.ResultRefs)
-		ev.Time = fromMS(tMS)
-		out = append(out, ev)
 	}
-	return out, rows.Err()
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 // FindCompletedIdempotentToolResult checks whether a read_only/idempotent tool
 // call with idempotencyKey already recorded a tool_result in this run.
 func (s *Store) FindCompletedIdempotentToolResult(ctx context.Context, runID, idempotencyKey string) (RunEvent, bool, error) {
+	runID = strings.TrimSpace(runID)
 	idempotencyKey = strings.TrimSpace(idempotencyKey)
-	if idempotencyKey == "" {
+	if runID == "" || idempotencyKey == "" {
 		return RunEvent{}, false, nil
 	}
-	var ev RunEvent
-	var tMS int64
-	var refsRaw string
-	err := s.ReadDB().QueryRowContext(ctx, `SELECT run_id, seq, type, time, trust, tool, technique, idempotency_key, input_hash,
-		stop_reason, result_refs, world_rev, surface_op, decision_context, prev_event_hash, data
-		FROM run_events WHERE run_id = ? AND type = ? AND idempotency_key = ? ORDER BY seq DESC LIMIT 1`,
-		strings.TrimSpace(runID), RunEventToolResult, idempotencyKey).
-		Scan(&ev.RunID, &ev.Seq, &ev.Type, &tMS, &ev.Trust, &ev.Tool, &ev.Technique,
-			&ev.IdempotencyKey, &ev.InputHash, &ev.StopReason, &refsRaw, &ev.WorldRev, &ev.SurfaceOp,
-			&ev.DecisionContext, &ev.PrevEventHash, &ev.Data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return RunEvent{}, false, nil
+	eventsPath, err := s.resolveExistingRunFilePath(ctx, runID, ".events.jsonl")
+	if err != nil || eventsPath == "" {
+		return RunEvent{}, false, err
 	}
+	all, err := readJSONLines[RunEvent](s, eventsPath)
 	if err != nil {
 		return RunEvent{}, false, err
 	}
-	_ = json.Unmarshal([]byte(refsRaw), &ev.ResultRefs)
-	ev.Time = fromMS(tMS)
-	return ev, true, nil
+	var best RunEvent
+	found := false
+	for i := len(all) - 1; i >= 0; i-- {
+		ev := all[i]
+		if ev.Type == RunEventToolResult && ev.IdempotencyKey == idempotencyKey {
+			if !found || ev.Seq > best.Seq {
+				best = ev
+				found = true
+			}
+		}
+	}
+	return best, found, nil
 }
 
 // =============================================================================
@@ -472,68 +631,172 @@ func (s *Store) SaveRunCheckpoint(ctx context.Context, cp RunCheckpoint, keepMax
 	now := time.Now().UTC()
 	cp.CreatedAt = now
 
-	err = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO run_checkpoints
-			(id, run_id, seq, surface_start_seq, summary_json, world_rev, pending_actions_json,
-			 budget_usage_json, prompt_prefix_hash, size_bytes, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			cp.ID, cp.RunID, cp.Seq, cp.SurfaceStartSeq, cp.SummaryJSON, cp.WorldRev,
-			string(pendingRaw), cp.BudgetUsageJSON, cp.PromptPrefixHash, cp.SizeBytes, ms(now)); err != nil {
+	taskID := s.lookupRunTaskID(ctx, cp.RunID)
+	cpPath, err := s.runCheckpointsFilePath(ctx, taskID, cp.RunID)
+	if err != nil {
+		return RunCheckpoint{}, err
+	}
+
+	err = func() error {
+		mu := s.lockForPath(cpPath)
+		mu.Lock()
+		defer mu.Unlock()
+
+		if taskID != "" {
+			if err := s.adoptUnboundRunFileUnlocked(cpPath); err != nil {
+				return err
+			}
+		}
+		if keepMax <= 0 {
+			return appendJSONLineUnlocked(cpPath, cp)
+		}
+		existing, _, err := readCheckpointsTolerantUnlocked(cpPath)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE runs SET checkpoint_id = ?, world_rev = CASE WHEN ? > world_rev THEN ? ELSE world_rev END, updated_at = ? WHERE id = ?`,
-			cp.ID, cp.WorldRev, cp.WorldRev, ms(now), cp.RunID); err != nil {
+		all := append(existing, decodedCheckpointLine{lineIdx: len(existing), cp: cp})
+		if len(all) <= keepMax {
+			return appendJSONLineUnlocked(cpPath, cp)
+		}
+		sort.SliceStable(all, func(i, j int) bool {
+			if all[i].cp.Seq != all[j].cp.Seq {
+				return all[i].cp.Seq > all[j].cp.Seq
+			}
+			if !all[i].cp.CreatedAt.Equal(all[j].cp.CreatedAt) {
+				return all[i].cp.CreatedAt.After(all[j].cp.CreatedAt)
+			}
+			return all[i].lineIdx > all[j].lineIdx
+		})
+		all = all[:keepMax]
+		sort.SliceStable(all, func(i, j int) bool {
+			if all[i].cp.Seq != all[j].cp.Seq {
+				return all[i].cp.Seq < all[j].cp.Seq
+			}
+			return all[i].lineIdx < all[j].lineIdx
+		})
+		kept := make([]RunCheckpoint, len(all))
+		for i := range all {
+			kept[i] = all[i].cp
+		}
+		return rewriteJSONLinesUnlocked(cpPath, kept)
+	}()
+	if err != nil {
+		return RunCheckpoint{}, err
+	}
+
+	if s.db != nil {
+		if err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE runs SET checkpoint_id = ?, world_rev = CASE WHEN ? > world_rev THEN ? ELSE world_rev END, updated_at = ? WHERE id = ?`,
+				cp.ID, cp.WorldRev, cp.WorldRev, ms(now), cp.RunID)
 			return err
+		}); err != nil {
+			return RunCheckpoint{}, err
 		}
-		if keepMax > 0 {
-			_, _ = tx.ExecContext(ctx, `DELETE FROM run_checkpoints WHERE run_id = ? AND id NOT IN (
-				SELECT id FROM run_checkpoints WHERE run_id = ? ORDER BY seq DESC, created_at DESC LIMIT ?
-			)`, cp.RunID, cp.RunID, keepMax)
+	}
+	return cp, nil
+}
+
+type decodedCheckpointLine struct {
+	lineIdx int
+	cp      RunCheckpoint
+}
+
+type corruptCheckpointLine struct {
+	lineIdx int
+	warning string
+}
+
+func readCheckpointsTolerantUnlocked(path string) ([]decodedCheckpointLine, []corruptCheckpointLine, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) || len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), maxJSONLineScannerBytes)
+
+	var decoded []decodedCheckpointLine
+	var corrupt []corruptCheckpointLine
+	lineIdx := 0
+	for scanner.Scan() {
+		raw := bytes.TrimSpace(scanner.Bytes())
+		if len(raw) == 0 {
+			continue
 		}
-		return nil
-	})
-	return cp, err
+		var item RunCheckpoint
+		if uerr := json.Unmarshal(raw, &item); uerr != nil {
+			corrupt = append(corrupt, corruptCheckpointLine{
+				lineIdx: lineIdx,
+				warning: fmt.Sprintf("skipping corrupt checkpoint JSON at line %d: %v", lineIdx+1, uerr),
+			})
+		} else {
+			decoded = append(decoded, decodedCheckpointLine{lineIdx: lineIdx, cp: item})
+		}
+		lineIdx++
+	}
+	if serr := scanner.Err(); serr != nil {
+		return nil, nil, serr
+	}
+	return decoded, corrupt, nil
 }
 
 // LatestValidCheckpoint scans checkpoints for runID newest-first, automatically
-// falling back to the previous valid checkpoint if the newest row is corrupt or
-// oversized, and reports whether a fallback occurred.
+// falling back to the previous valid checkpoint if the newest entry is corrupt
+// or oversized, and reports whether a fallback occurred.
 func (s *Store) LatestValidCheckpoint(ctx context.Context, runID string) (cp RunCheckpoint, fellBack bool, warnings []string, err error) {
-	rows, qerr := s.ReadDB().QueryContext(ctx, `SELECT id, run_id, seq, surface_start_seq, summary_json, world_rev,
-		pending_actions_json, budget_usage_json, prompt_prefix_hash, size_bytes, created_at
-		FROM run_checkpoints WHERE run_id = ? ORDER BY seq DESC, created_at DESC`, strings.TrimSpace(runID))
-	if qerr != nil {
-		return RunCheckpoint{}, false, nil, qerr
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return RunCheckpoint{}, false, nil, ErrNotFound
 	}
-	defer rows.Close()
+	cpPath, rerr := s.resolveExistingRunFilePath(ctx, runID, ".checkpoints.jsonl")
+	if rerr != nil {
+		return RunCheckpoint{}, false, nil, rerr
+	}
+	if cpPath == "" {
+		return RunCheckpoint{}, false, nil, ErrNotFound
+	}
 
-	checked := 0
-	for rows.Next() {
-		checked++
-		var item RunCheckpoint
-		var pendingRaw string
-		var created int64
-		if scanErr := rows.Scan(&item.ID, &item.RunID, &item.Seq, &item.SurfaceStartSeq, &item.SummaryJSON,
-			&item.WorldRev, &pendingRaw, &item.BudgetUsageJSON, &item.PromptPrefixHash,
-			&item.SizeBytes, &created); scanErr != nil {
-			warnings = append(warnings, fmt.Sprintf("checkpoint scan failed: %v", scanErr))
-			continue
+	mu := s.lockForPath(cpPath)
+	mu.Lock()
+	decoded, corrupt, lerr := readCheckpointsTolerantUnlocked(cpPath)
+	mu.Unlock()
+	if lerr != nil {
+		return RunCheckpoint{}, false, nil, lerr
+	}
+
+	sort.SliceStable(decoded, func(i, j int) bool {
+		if decoded[i].cp.Seq != decoded[j].cp.Seq {
+			return decoded[i].cp.Seq > decoded[j].cp.Seq
 		}
+		if !decoded[i].cp.CreatedAt.Equal(decoded[j].cp.CreatedAt) {
+			return decoded[i].cp.CreatedAt.After(decoded[j].cp.CreatedAt)
+		}
+		return decoded[i].lineIdx > decoded[j].lineIdx
+	})
+
+	skipped := 0
+	for _, entry := range decoded {
+		item := entry.cp
 		if len(item.SummaryJSON) > MaxCheckpointSummaryBytes || !json.Valid([]byte(item.SummaryJSON)) {
 			warnings = append(warnings, fmt.Sprintf("skipping corrupt/oversized checkpoint %s at seq %d", item.ID, item.Seq))
+			skipped++
 			continue
 		}
-		if pendingRaw != "" && pendingRaw != "[]" {
-			if uerr := json.Unmarshal([]byte(pendingRaw), &item.PendingActions); uerr != nil {
-				warnings = append(warnings, fmt.Sprintf("skipping checkpoint %s with corrupt pending_actions_json", item.ID))
-				continue
+		var newerCorrupt []string
+		for _, c := range corrupt {
+			if c.lineIdx > entry.lineIdx {
+				newerCorrupt = append(newerCorrupt, c.warning)
 			}
 		}
-		item.CreatedAt = fromMS(created)
-		return item, checked > 1, warnings, nil
+		if len(newerCorrupt) > 0 {
+			warnings = append(newerCorrupt, warnings...)
+		}
+		return item, skipped > 0 || len(newerCorrupt) > 0, warnings, nil
 	}
-	if err := rows.Err(); err != nil {
-		return RunCheckpoint{}, false, warnings, err
+	for _, c := range corrupt {
+		warnings = append(warnings, c.warning)
 	}
 	return RunCheckpoint{}, false, warnings, ErrNotFound
 }

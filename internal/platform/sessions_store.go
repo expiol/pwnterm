@@ -1,9 +1,15 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -33,13 +39,14 @@ type StoredSession struct {
 	CreatedAt    time.Time `json:"createdAt"`
 }
 
-// StoredSessionChunk stores one coalesced PTY/pipe output chunk (`session_chunks`).
+// StoredSessionChunk stores one coalesced PTY/pipe output chunk (`<ses_id>.cast` + `<ses_id>.chunks.jsonl`).
 type StoredSessionChunk struct {
 	SessionID    string    `json:"sessionId"`
 	Seq          int64     `json:"seq"`
 	StartOffset  int64     `json:"startOffset"`
 	EndOffset    int64     `json:"endOffset"`
 	RawBlobRef   string    `json:"rawBlobRef,omitempty"`
+	RawText      string    `json:"rawText,omitempty"`
 	SHA256       string    `json:"sha256"`
 	StrippedText string    `json:"strippedText"`
 	EventsJSON   string    `json:"eventsJson,omitempty"`
@@ -89,12 +96,13 @@ func (s *Store) UpsertStoredSession(ctx context.Context, rec StoredSession) erro
 	if rec.LastSeen.IsZero() {
 		rec.LastSeen = now
 	}
-	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO sessions
 			(id, task_id, owner_run_id, backend, target_scope, name, purpose, command, tmux_session,
 			 pid, pgid, rows, cols, status, exit_code, last_seq, runtime_id, via_runtime_id, last_seen, expires_at, created_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET
+				task_id = CASE WHEN sessions.task_id = '' AND excluded.task_id != '' THEN excluded.task_id ELSE sessions.task_id END,
 				owner_run_id = CASE WHEN excluded.owner_run_id != '' THEN excluded.owner_run_id ELSE sessions.owner_run_id END,
 				tmux_session = CASE WHEN excluded.tmux_session != '' THEN excluded.tmux_session ELSE sessions.tmux_session END,
 				pid = CASE WHEN excluded.pid > 0 THEN excluded.pid ELSE sessions.pid END,
@@ -114,6 +122,35 @@ func (s *Store) UpsertStoredSession(ctx context.Context, rec StoredSession) erro
 			ms(rec.LastSeen), ms(rec.ExpiresAt), ms(rec.CreatedAt))
 		return err
 	})
+	if err == nil && strings.TrimSpace(rec.TaskID) != "" {
+		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+			TaskID:       rec.TaskID,
+			Kind:         "session_upserted",
+			SessionID:    rec.ID,
+			RuntimeID:    rec.RuntimeID,
+			ViaRuntimeID: rec.ViaRuntimeID,
+			Summary:      rec.Name,
+		})
+	}
+	return err
+}
+
+func (s *Store) GetStoredSession(ctx context.Context, sessionID string) (StoredSession, error) {
+	if s == nil || s.ReadDB() == nil {
+		return StoredSession{}, ErrNotFound
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	row := s.ReadDB().QueryRowContext(ctx, `SELECT id, task_id, owner_run_id, backend, target_scope, name, purpose, command,
+		tmux_session, pid, pgid, rows, cols, status, exit_code, last_seq, runtime_id, via_runtime_id,
+		last_seen, expires_at, created_at
+		FROM sessions WHERE id = ?`, strings.TrimSpace(sessionID))
+	rec, err := scanStoredSession(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return StoredSession{}, ErrNotFound
+	}
+	return rec, err
 }
 
 func (s *Store) ListStoredSessions(ctx context.Context, taskID string) ([]StoredSession, error) {
@@ -134,22 +171,249 @@ func (s *Store) ListStoredSessions(ctx context.Context, taskID string) ([]Stored
 	defer rows.Close()
 	var out []StoredSession
 	for rows.Next() {
-		var rec StoredSession
-		var lastSeen, exp, created int64
-		if err := rows.Scan(&rec.ID, &rec.TaskID, &rec.OwnerRunID, &rec.Backend, &rec.TargetScope,
-			&rec.Name, &rec.Purpose, &rec.Command, &rec.TmuxSession, &rec.PID, &rec.PGID,
-			&rec.Rows, &rec.Cols, &rec.Status, &rec.ExitCode, &rec.LastSeq, &rec.RuntimeID, &rec.ViaRuntimeID,
-			&lastSeen, &exp, &created); err != nil {
+		rec, err := scanStoredSession(rows)
+		if err != nil {
 			return nil, err
 		}
-		rec.LastSeen, rec.ExpiresAt, rec.CreatedAt = fromMS(lastSeen), fromMS(exp), fromMS(created)
 		out = append(out, rec)
 	}
 	return out, rows.Err()
 }
 
+func scanStoredSession(sc scanner) (StoredSession, error) {
+	var rec StoredSession
+	var lastSeen, exp, created int64
+	if err := sc.Scan(&rec.ID, &rec.TaskID, &rec.OwnerRunID, &rec.Backend, &rec.TargetScope,
+		&rec.Name, &rec.Purpose, &rec.Command, &rec.TmuxSession, &rec.PID, &rec.PGID,
+		&rec.Rows, &rec.Cols, &rec.Status, &rec.ExitCode, &rec.LastSeq, &rec.RuntimeID, &rec.ViaRuntimeID,
+		&lastSeen, &exp, &created); err != nil {
+		return StoredSession{}, err
+	}
+	rec.LastSeen, rec.ExpiresAt, rec.CreatedAt = fromMS(lastSeen), fromMS(exp), fromMS(created)
+	return rec, nil
+}
+
+// asciinemaV2Header is line 1 of a standard asciinema v2 .cast recording.
+type asciinemaV2Header struct {
+	Version   int    `json:"version"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Timestamp int64  `json:"timestamp"`
+	Title     string `json:"title,omitempty"`
+	Command   string `json:"command,omitempty"`
+}
+
+func (s *Store) sessionWriteDir(ctx context.Context, taskID string) (string, error) {
+	if t := strings.TrimSpace(taskID); t != "" {
+		engDir, err := s.EnsureEngagementDir(ctx, t, "sessions")
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(engDir, "sessions"), nil
+	}
+	dir := s.GlobalSessionsDir()
+	if dir == "" {
+		return "", fmt.Errorf("store workspace root is unavailable")
+	}
+	if err := ensurePrivateDir(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func (s *Store) sessionCastFilePathForTask(ctx context.Context, taskID, sessionID string) (string, error) {
+	safeID, err := sanitizeStorageID(sessionID)
+	if err != nil {
+		return "", fmt.Errorf("invalid session_id: %w", err)
+	}
+	dir, err := s.sessionWriteDir(ctx, taskID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, safeID+".cast"), nil
+}
+
+func (s *Store) sessionChunksFilePath(ctx context.Context, taskID, sessionID string) (string, error) {
+	safeID, err := sanitizeStorageID(sessionID)
+	if err != nil {
+		return "", fmt.Errorf("invalid session_id: %w", err)
+	}
+	dir, err := s.sessionWriteDir(ctx, taskID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, safeID+".chunks.jsonl"), nil
+}
+
+// SessionCastFilePath resolves the standard asciinema v2 <ses_id>.cast path for
+// sessionID so the Daemon Web API or CLI can stream/serve terminal recordings directly.
+func (s *Store) SessionCastFilePath(ctx context.Context, sessionID string) (string, error) {
+	safeID, err := sanitizeStorageID(sessionID)
+	if err != nil {
+		return "", fmt.Errorf("invalid session_id: %w", err)
+	}
+	fileName := safeID + ".cast"
+	sess, serr := s.GetStoredSession(ctx, sessionID)
+	if serr == nil {
+		if t := strings.TrimSpace(sess.TaskID); t != "" {
+			engDir, derr := s.EngagementDir(ctx, t)
+			if derr != nil {
+				return "", derr
+			}
+			primary := filepath.Join(engDir, "sessions", fileName)
+			if _, stErr := os.Stat(primary); stErr == nil {
+				return primary, nil
+			}
+			if gDir := s.GlobalSessionsDir(); gDir != "" {
+				gp := filepath.Join(gDir, fileName)
+				if _, stErr := os.Stat(gp); stErr == nil {
+					return gp, nil
+				}
+			}
+			return primary, nil
+		}
+		gDir := s.GlobalSessionsDir()
+		if gDir == "" {
+			return "", fmt.Errorf("store workspace root is unavailable")
+		}
+		return filepath.Join(gDir, fileName), nil
+	}
+	if !errors.Is(serr, ErrNotFound) {
+		return "", serr
+	}
+	if existing, ferr := s.resolveExistingSessionFilePath(ctx, sessionID, ".cast"); ferr == nil && existing != "" {
+		return existing, nil
+	}
+	return "", ErrNotFound
+}
+
+func (s *Store) resolveExistingSessionFilePath(ctx context.Context, sessionID, suffix string) (string, error) {
+	safeID, err := sanitizeStorageID(sessionID)
+	if err != nil {
+		return "", fmt.Errorf("invalid session_id: %w", err)
+	}
+	fileName := safeID + suffix
+	if sess, serr := s.GetStoredSession(ctx, sessionID); serr == nil {
+		if t := strings.TrimSpace(sess.TaskID); t != "" {
+			if engDir, derr := s.EngagementDir(ctx, t); derr == nil {
+				p := filepath.Join(engDir, "sessions", fileName)
+				if _, stErr := os.Stat(p); stErr == nil {
+					return p, nil
+				}
+			}
+		}
+	}
+	if gDir := s.GlobalSessionsDir(); gDir != "" {
+		gp := filepath.Join(gDir, fileName)
+		if _, stErr := os.Stat(gp); stErr == nil {
+			return gp, nil
+		}
+	}
+	if dirs, derr := s.ListEngagementDirs(); derr == nil {
+		for _, d := range dirs {
+			p := filepath.Join(d, "sessions", fileName)
+			if _, stErr := os.Stat(p); stErr == nil {
+				return p, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func (s *Store) adoptUnboundSessionFileUnlocked(targetPath string) error {
+	if _, err := os.Stat(targetPath); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	gDir := s.GlobalSessionsDir()
+	if gDir == "" {
+		return nil
+	}
+	globalPath := filepath.Join(gDir, filepath.Base(targetPath))
+	if filepath.Clean(globalPath) == filepath.Clean(targetPath) {
+		return nil
+	}
+	gmu := s.lockForPath(globalPath)
+	gmu.Lock()
+	defer gmu.Unlock()
+	return atomicAdoptFileUnlocked(globalPath, targetPath, true)
+}
+
+func appendAsciinemaCastUnlocked(castPath string, sess StoredSession, chunk StoredSessionChunk) error {
+	if err := ensurePrivateDir(filepath.Dir(castPath)); err != nil {
+		return err
+	}
+	info, statErr := os.Stat(castPath)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	needHeader := errors.Is(statErr, os.ErrNotExist) || (info != nil && info.Size() == 0)
+
+	sessionStart := sess.CreatedAt
+	if sessionStart.IsZero() {
+		sessionStart = chunk.CreatedAt
+	}
+
+	var buf bytes.Buffer
+	if needHeader {
+		width := sess.Cols
+		if width <= 0 {
+			width = 120
+		}
+		height := sess.Rows
+		if height <= 0 {
+			height = 36
+		}
+		hdr := asciinemaV2Header{
+			Version:   2,
+			Width:     width,
+			Height:    height,
+			Timestamp: sessionStart.Unix(),
+			Title:     sess.Name,
+			Command:   sess.Command,
+		}
+		hdrLine, err := json.Marshal(hdr)
+		if err != nil {
+			return err
+		}
+		buf.Write(hdrLine)
+		buf.WriteByte('\n')
+	}
+
+	elapsed := chunk.CreatedAt.Sub(sessionStart).Seconds()
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	outText := chunk.RawText
+	if outText == "" {
+		outText = chunk.StrippedText
+	}
+	var strBuf bytes.Buffer
+	enc := json.NewEncoder(&strBuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(outText); err != nil {
+		return err
+	}
+	encodedText := strings.TrimRight(strBuf.String(), "\n")
+	fmt.Fprintf(&buf, "[%.6f, \"o\", %s]\n", elapsed, encodedText)
+
+	f, err := os.OpenFile(castPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(buf.Bytes())
+	cerr := f.Close()
+	_ = os.Chmod(castPath, 0o600)
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
 // AppendStoredSessionChunk assigns a strictly monotonic per-session seq (using
-// MAX(seq)+1 + sessions.last_seq floor so pruned chunks never reuse seq values).
+// max(lastChunkSeq, session.LastSeq)+1), appends the asciinema v2 frame to
+// <ses_id>.cast and metadata to <ses_id>.chunks.jsonl, and updates sessions.last_seq.
 func (s *Store) AppendStoredSessionChunk(ctx context.Context, chunk StoredSessionChunk) (int64, error) {
 	chunk.SessionID = strings.TrimSpace(chunk.SessionID)
 	if chunk.SessionID == "" {
@@ -161,57 +425,170 @@ func (s *Store) AppendStoredSessionChunk(ctx context.Context, chunk StoredSessio
 	now := time.Now().UTC()
 	if chunk.CreatedAt.IsZero() {
 		chunk.CreatedAt = now
+	} else {
+		chunk.CreatedAt = chunk.CreatedAt.UTC()
 	}
+
+	sess, serr := s.GetStoredSession(ctx, chunk.SessionID)
+	if serr != nil && !errors.Is(serr, ErrNotFound) {
+		return 0, serr
+	}
+	taskID := strings.TrimSpace(sess.TaskID)
+
+	chunksPath, err := s.sessionChunksFilePath(ctx, taskID, chunk.SessionID)
+	if err != nil {
+		return 0, err
+	}
+	castPath, err := s.sessionCastFilePathForTask(ctx, taskID, chunk.SessionID)
+	if err != nil {
+		return 0, err
+	}
+
 	var assignedSeq int64
-	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		var maxChunkSeq, sessionLastSeq int64
-		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM session_chunks WHERE session_id = ?`, chunk.SessionID).Scan(&maxChunkSeq)
-		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(last_seq, 0) FROM sessions WHERE id = ?`, chunk.SessionID).Scan(&sessionLastSeq)
+	if err := func() error {
+		mu := s.lockForPath(chunksPath)
+		mu.Lock()
+		defer mu.Unlock()
+
+		if taskID != "" {
+			if err := s.adoptUnboundSessionFileUnlocked(chunksPath); err != nil {
+				return err
+			}
+		}
+		existing, err := readJSONLinesUnlocked[StoredSessionChunk](chunksPath)
+		if err != nil {
+			return err
+		}
+		var maxChunkSeq int64
+		for _, c := range existing {
+			if c.Seq > maxChunkSeq {
+				maxChunkSeq = c.Seq
+			}
+		}
 		base := maxChunkSeq
-		if sessionLastSeq > base {
-			base = sessionLastSeq
+		if sess.LastSeq > base {
+			base = sess.LastSeq
 		}
 		if chunk.Seq > base {
 			assignedSeq = chunk.Seq
 		} else {
 			assignedSeq = base + 1
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO session_chunks
-			(session_id, seq, start_offset, end_offset, raw_blob_ref, sha256, stripped_text, events_json, created_at)
-			VALUES(?,?,?,?,?,?,?,?,?)`,
-			chunk.SessionID, assignedSeq, chunk.StartOffset, chunk.EndOffset,
-			chunk.RawBlobRef, chunk.SHA256, chunk.StrippedText, chunk.EventsJSON, ms(chunk.CreatedAt)); err != nil {
-			return err
+		sidecar := chunk
+		sidecar.Seq = assignedSeq
+		sidecar.RawText = "" // omit rawText in .chunks.jsonl to avoid duplicating .cast
+		return appendJSONLineUnlocked(chunksPath, sidecar)
+	}(); err != nil {
+		return 0, err
+	}
+
+	if err := func() error {
+		mu := s.lockForPath(castPath)
+		mu.Lock()
+		defer mu.Unlock()
+
+		if taskID != "" {
+			if err := s.adoptUnboundSessionFileUnlocked(castPath); err != nil {
+				return err
+			}
 		}
-		_, _ = tx.ExecContext(ctx, `UPDATE sessions SET last_seq = ?, last_seen = ? WHERE id = ?`,
-			assignedSeq, ms(now), chunk.SessionID)
-		return nil
-	})
-	return assignedSeq, err
+		return appendAsciinemaCastUnlocked(castPath, sess, chunk)
+	}(); err != nil {
+		return 0, err
+	}
+
+	if s.db != nil {
+		_ = s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE sessions SET
+				last_seq = CASE WHEN ? > last_seq THEN ? ELSE last_seq END,
+				last_seen = ?
+				WHERE id = ?`,
+				assignedSeq, assignedSeq, ms(now), chunk.SessionID)
+			return err
+		})
+	}
+	return assignedSeq, nil
 }
 
 func (s *Store) ReadStoredSessionChunks(ctx context.Context, sessionID string, afterSeq int64, limit int) ([]StoredSessionChunk, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, nil
+	}
 	limit = clampLimit(limit, 200)
-	rows, err := s.ReadDB().QueryContext(ctx, `SELECT session_id, seq, start_offset, end_offset,
-		raw_blob_ref, sha256, stripped_text, events_json, created_at
-		FROM session_chunks WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
-		strings.TrimSpace(sessionID), afterSeq, limit)
+	chunksPath, err := s.resolveExistingSessionFilePath(ctx, sessionID, ".chunks.jsonl")
+	if err != nil || chunksPath == "" {
+		return nil, err
+	}
+	all, err := readJSONLines[StoredSessionChunk](s, chunksPath)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []StoredSessionChunk
-	for rows.Next() {
-		var c StoredSessionChunk
-		var created int64
-		if err := rows.Scan(&c.SessionID, &c.Seq, &c.StartOffset, &c.EndOffset,
-			&c.RawBlobRef, &c.SHA256, &c.StrippedText, &c.EventsJSON, &created); err != nil {
-			return nil, err
+	out := make([]StoredSessionChunk, 0, len(all))
+	for _, c := range all {
+		if c.Seq > afterSeq {
+			out = append(out, c)
 		}
-		c.CreatedAt = fromMS(created)
-		out = append(out, c)
 	}
-	return out, rows.Err()
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *Store) listenersFilePath(ctx context.Context, taskID string, ensure bool) (string, error) {
+	if t := strings.TrimSpace(taskID); t != "" {
+		var engDir string
+		var err error
+		if ensure {
+			engDir, err = s.EnsureEngagementDir(ctx, t)
+		} else {
+			engDir, err = s.EngagementDir(ctx, t)
+		}
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(engDir, "listeners.json"), nil
+	}
+	gDir := s.GlobalSessionsDir()
+	if gDir == "" {
+		return "", fmt.Errorf("store workspace root is unavailable")
+	}
+	if ensure {
+		if err := ensurePrivateDir(gDir); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(gDir, "listeners.json"), nil
+}
+
+func (s *Store) findExistingListenerFile(id string) string {
+	if dirs, err := s.ListEngagementDirs(); err == nil {
+		for _, d := range dirs {
+			p := filepath.Join(d, "listeners.json")
+			var items []StoredListener
+			if ok, rerr := s.readJSONFile(p, &items); rerr == nil && ok {
+				for _, it := range items {
+					if it.ID == id {
+						return p
+					}
+				}
+			}
+		}
+	}
+	if gDir := s.GlobalSessionsDir(); gDir != "" {
+		gp := filepath.Join(gDir, "listeners.json")
+		var items []StoredListener
+		if ok, rerr := s.readJSONFile(gp, &items); rerr == nil && ok {
+			for _, it := range items {
+				if it.ID == id {
+					return gp
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Store) UpsertStoredListener(ctx context.Context, rec StoredListener) error {
@@ -219,6 +596,7 @@ func (s *Store) UpsertStoredListener(ctx context.Context, rec StoredListener) er
 	if rec.ID == "" {
 		return fmt.Errorf("listener id is required")
 	}
+	rec.TaskID = strings.TrimSpace(rec.TaskID)
 	if rec.EventsJSON == "" {
 		rec.EventsJSON = "[]"
 	}
@@ -226,54 +604,211 @@ func (s *Store) UpsertStoredListener(ctx context.Context, rec StoredListener) er
 		rec.Status = "open"
 	}
 	now := time.Now().UTC()
-	if rec.CreatedAt.IsZero() {
-		rec.CreatedAt = now
+
+	var path string
+	var err error
+	if rec.TaskID == "" {
+		if existingPath := s.findExistingListenerFile(rec.ID); existingPath != "" {
+			path = existingPath
+		}
+	} else if gDir := s.GlobalSessionsDir(); gDir != "" {
+		// If this listener was originally opened unbound in sessions/listeners.json,
+		// adopt and remove the unbound copy so binding it to a task leaves no duplicate.
+		globalListeners := filepath.Join(gDir, "listeners.json")
+		if _, serr := os.Stat(globalListeners); serr == nil {
+			var globalItems []StoredListener
+			_ = s.updateJSONFile(globalListeners, &globalItems, func(exists bool) (any, error) {
+				if !exists || len(globalItems) == 0 {
+					return globalItems, nil
+				}
+				kept := make([]StoredListener, 0, len(globalItems))
+				for _, prev := range globalItems {
+					if prev.ID != rec.ID {
+						kept = append(kept, prev)
+						continue
+					}
+					if rec.RunID == "" {
+						rec.RunID = prev.RunID
+					}
+					if rec.SessionID == "" {
+						rec.SessionID = prev.SessionID
+					}
+					if rec.Protocol == "" {
+						rec.Protocol = prev.Protocol
+					}
+					if rec.BindAddr == "" {
+						rec.BindAddr = prev.BindAddr
+					}
+					if rec.Port <= 0 {
+						rec.Port = prev.Port
+					}
+					if rec.PID <= 0 {
+						rec.PID = prev.PID
+					}
+					if rec.RuntimeID == "" {
+						rec.RuntimeID = prev.RuntimeID
+					}
+					if rec.ViaRuntimeID == "" {
+						rec.ViaRuntimeID = prev.ViaRuntimeID
+					}
+					if rec.CreatedAt.IsZero() {
+						rec.CreatedAt = prev.CreatedAt
+					}
+				}
+				return kept, nil
+			})
+		}
 	}
-	return s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO listeners
-			(id, task_id, run_id, session_id, protocol, bind_addr, port, pid, status, events_json, runtime_id, via_runtime_id, created_at, closed_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(id) DO UPDATE SET
-				session_id = CASE WHEN excluded.session_id != '' THEN excluded.session_id ELSE listeners.session_id END,
-				pid = CASE WHEN excluded.pid > 0 THEN excluded.pid ELSE listeners.pid END,
-				status = excluded.status,
-				events_json = excluded.events_json,
-				runtime_id = CASE WHEN excluded.runtime_id != '' THEN excluded.runtime_id ELSE listeners.runtime_id END,
-				via_runtime_id = CASE WHEN excluded.via_runtime_id != '' THEN excluded.via_runtime_id ELSE listeners.via_runtime_id END,
-				closed_at = CASE WHEN excluded.closed_at > 0 THEN excluded.closed_at ELSE listeners.closed_at END`,
-			rec.ID, strings.TrimSpace(rec.TaskID), rec.RunID, rec.SessionID, rec.Protocol,
-			rec.BindAddr, rec.Port, rec.PID, rec.Status, rec.EventsJSON, rec.RuntimeID, rec.ViaRuntimeID,
-			ms(rec.CreatedAt), ms(rec.ClosedAt))
-		return err
+	if path == "" {
+		path, err = s.listenersFilePath(ctx, rec.TaskID, true)
+		if err != nil {
+			return err
+		}
+	}
+
+	var items []StoredListener
+	err = s.updateJSONFile(path, &items, func(_ bool) (any, error) {
+		found := false
+		for i := range items {
+			if items[i].ID != rec.ID {
+				continue
+			}
+			cur := items[i]
+			if rec.TaskID != "" {
+				cur.TaskID = rec.TaskID
+			}
+			if rec.RunID != "" {
+				cur.RunID = rec.RunID
+			}
+			if rec.SessionID != "" {
+				cur.SessionID = rec.SessionID
+			}
+			if rec.Protocol != "" {
+				cur.Protocol = rec.Protocol
+			}
+			if rec.BindAddr != "" {
+				cur.BindAddr = rec.BindAddr
+			}
+			if rec.Port > 0 {
+				cur.Port = rec.Port
+			}
+			if rec.PID > 0 {
+				cur.PID = rec.PID
+			}
+			cur.Status = rec.Status
+			cur.EventsJSON = rec.EventsJSON
+			if rec.RuntimeID != "" {
+				cur.RuntimeID = rec.RuntimeID
+			}
+			if rec.ViaRuntimeID != "" {
+				cur.ViaRuntimeID = rec.ViaRuntimeID
+			}
+			if cur.CreatedAt.IsZero() {
+				if !rec.CreatedAt.IsZero() {
+					cur.CreatedAt = rec.CreatedAt.UTC()
+				} else {
+					cur.CreatedAt = now
+				}
+			}
+			if !rec.ClosedAt.IsZero() {
+				cur.ClosedAt = rec.ClosedAt.UTC()
+			}
+			items[i] = cur
+			found = true
+			break
+		}
+		if !found {
+			if rec.CreatedAt.IsZero() {
+				rec.CreatedAt = now
+			} else {
+				rec.CreatedAt = rec.CreatedAt.UTC()
+			}
+			if !rec.ClosedAt.IsZero() {
+				rec.ClosedAt = rec.ClosedAt.UTC()
+			}
+			items = append(items, rec)
+		}
+		sort.SliceStable(items, func(i, j int) bool {
+			if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+				return items[i].CreatedAt.Before(items[j].CreatedAt)
+			}
+			return items[i].ID < items[j].ID
+		})
+		return items, nil
 	})
+	if err == nil && strings.TrimSpace(rec.TaskID) != "" {
+		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+			TaskID:       rec.TaskID,
+			Kind:         "listener_upserted",
+			NodeID:       rec.ID,
+			SessionID:    rec.SessionID,
+			RuntimeID:    rec.RuntimeID,
+			ViaRuntimeID: rec.ViaRuntimeID,
+			Summary:      fmt.Sprintf("%s:%d", rec.Protocol, rec.Port),
+		})
+	}
+	return err
 }
 
 func (s *Store) ListStoredListeners(ctx context.Context, taskID string) ([]StoredListener, error) {
-	query := `SELECT id, task_id, run_id, session_id, protocol, bind_addr, port, pid, status, events_json, runtime_id, via_runtime_id, created_at, closed_at
-		FROM listeners`
-	var args []any
-	if t := strings.TrimSpace(taskID); t != "" {
-		query += ` WHERE task_id = ?`
-		args = append(args, t)
+	taskID = strings.TrimSpace(taskID)
+	if taskID != "" {
+		path, err := s.listenersFilePath(ctx, taskID, false)
+		if err != nil {
+			return nil, err
+		}
+		var items []StoredListener
+		ok, err := s.readJSONFile(path, &items)
+		if err != nil || !ok || len(items) == 0 {
+			return nil, err
+		}
+		sort.SliceStable(items, func(i, j int) bool {
+			if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+				return items[i].CreatedAt.Before(items[j].CreatedAt)
+			}
+			return items[i].ID < items[j].ID
+		})
+		return items, nil
 	}
-	query += ` ORDER BY created_at ASC`
-	rows, err := s.ReadDB().QueryContext(ctx, query, args...)
+
+	var paths []string
+	dirs, err := s.ListEngagementDirs()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []StoredListener
-	for rows.Next() {
-		var l StoredListener
-		var created, closed int64
-		if err := rows.Scan(&l.ID, &l.TaskID, &l.RunID, &l.SessionID, &l.Protocol,
-			&l.BindAddr, &l.Port, &l.PID, &l.Status, &l.EventsJSON, &l.RuntimeID, &l.ViaRuntimeID, &created, &closed); err != nil {
-			return nil, err
-		}
-		l.CreatedAt, l.ClosedAt = fromMS(created), fromMS(closed)
-		out = append(out, l)
+	for _, d := range dirs {
+		paths = append(paths, filepath.Join(d, "listeners.json"))
 	}
-	return out, rows.Err()
+	if gDir := s.GlobalSessionsDir(); gDir != "" {
+		paths = append(paths, filepath.Join(gDir, "listeners.json"))
+	}
+
+	seen := make(map[string]bool)
+	var out []StoredListener
+	for _, p := range paths {
+		var items []StoredListener
+		ok, rerr := s.readJSONFile(p, &items)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !ok {
+			continue
+		}
+		for _, it := range items {
+			if it.ID == "" || seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			out = append(out, it)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }
 
 // =============================================================================
@@ -363,6 +898,17 @@ func (s *Store) RecordAttackEdge(ctx context.Context, edge AttackEdge) (AttackEd
 		_ = s.ReadDB().QueryRowContext(ctx, `SELECT id FROM graph_edges
 			WHERE task_id = ? AND src = ? AND dst = ? AND rel = ?`,
 			edge.TaskID, edge.Src, edge.Dst, edge.Rel).Scan(&edge.ID)
+	}
+	if err == nil {
+		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+			TaskID:     edge.TaskID,
+			Kind:       "attack_edge_recorded",
+			Src:        edge.Src,
+			Dst:        edge.Dst,
+			Rel:        edge.Rel,
+			EvidenceID: edge.EvidenceID,
+			Summary:    fmt.Sprintf("%s -[%s]-> %s", edge.Src, edge.Rel, edge.Dst),
+		})
 	}
 	return edge, err
 }

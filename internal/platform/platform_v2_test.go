@@ -332,10 +332,14 @@ func TestCriteriaHardGateCheckpointsLeasesAndAttackPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveRunCheckpoint good: %v", err)
 	}
-	// Inject a corrupted row at seq 9 directly to test automatic fallback.
-	if _, err := store.DB().ExecContext(ctx, `INSERT INTO run_checkpoints
-		(id, run_id, seq, surface_start_seq, summary_json, created_at)
-		VALUES('chk_corrupt', ?, 9, 1, '{not-valid-json', 9999999999999)`, run.ID); err != nil {
+	// Inject a corrupted checkpoint line at seq 9 directly into the run's JSONL
+	// checkpoints stream to test automatic fallback to goodCP.
+	cpPath, err := store.runCheckpointsFilePath(ctx, task.ID, run.ID)
+	if err != nil {
+		t.Fatalf("runCheckpointsFilePath: %v", err)
+	}
+	corruptLine := `{"id":"chk_corrupt","runId":"` + run.ID + `","seq":9,"surfaceStartSeq":1,"summaryJson":"{not-valid-json"}` + "\n"
+	if err := store.appendRawBytes(cpPath, []byte(corruptLine)); err != nil {
 		t.Fatalf("inject corrupt checkpoint: %v", err)
 	}
 	recovered, fellBack, warnings, err := store.LatestValidCheckpoint(ctx, run.ID)

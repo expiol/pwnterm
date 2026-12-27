@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -209,7 +211,47 @@ func ValidateRuntimeID(id string) error {
 	return nil
 }
 
-// AddTaskComment appends a comment or milestone report onto a task's timeline.
+func foldTaskComments(lines []TaskComment, issueKey string) []TaskComment {
+	if len(lines) == 0 {
+		return nil
+	}
+	out := make([]TaskComment, 0, len(lines))
+	idxByID := make(map[string]int, len(lines))
+	for _, c := range lines {
+		if issueKey != "" && c.IssueKey == "" {
+			c.IssueKey = issueKey
+		}
+		if c.ID == "" {
+			out = append(out, c)
+			continue
+		}
+		if idx, ok := idxByID[c.ID]; ok {
+			prev := &out[idx]
+			if c.Body != "" {
+				prev.Body = c.Body
+			}
+			if c.Kind != "" {
+				prev.Kind = c.Kind
+			}
+			prev.Milestone = c.Milestone
+			if c.Metadata != nil {
+				prev.Metadata = c.Metadata
+			}
+			if !c.UpdatedAt.IsZero() {
+				prev.UpdatedAt = c.UpdatedAt
+			}
+			if issueKey != "" {
+				prev.IssueKey = issueKey
+			}
+			continue
+		}
+		idxByID[c.ID] = len(out)
+		out = append(out, c)
+	}
+	return out
+}
+
+// AddTaskComment appends a comment or milestone report onto a task's timeline (<engDir>/comments.jsonl).
 func (s *Store) AddTaskComment(ctx context.Context, c TaskComment) (TaskComment, error) {
 	task, err := s.GetTask(ctx, c.TaskID)
 	if err != nil {
@@ -238,26 +280,39 @@ func (s *Store) AddTaskComment(ctx context.Context, c TaskComment) (TaskComment,
 		c.CreatedAt = now
 	}
 	c.UpdatedAt = now
-	metaJSON := "{}"
-	if len(c.Metadata) > 0 {
-		if raw, err := json.Marshal(c.Metadata); err == nil {
-			metaJSON = string(raw)
-		}
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO task_comments
-		(id, task_id, author_type, author_name, kind, milestone, body, metadata_json, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET
-			body = excluded.body,
-			kind = excluded.kind,
-			milestone = excluded.milestone,
-			metadata_json = excluded.metadata_json,
-			updated_at = excluded.updated_at`,
-		c.ID, c.TaskID, c.AuthorType, c.AuthorName, c.Kind, c.Milestone, c.Body, metaJSON, ms(c.CreatedAt), ms(c.UpdatedAt))
+
+	engDir, err := s.EnsureEngagementDir(ctx, task.ID)
 	if err != nil {
 		return TaskComment{}, err
 	}
-	_, _ = s.db.ExecContext(ctx, `UPDATE tasks SET updated_at = ? WHERE id = ?`, ms(now), c.TaskID)
+	commentsPath := filepath.Join(engDir, "comments.jsonl")
+	mu := s.lockForPath(commentsPath)
+	mu.Lock()
+	existingLines, rerr := readJSONLinesUnlocked[TaskComment](commentsPath)
+	if rerr != nil {
+		mu.Unlock()
+		return TaskComment{}, rerr
+	}
+	folded := foldTaskComments(existingLines, task.IssueKey)
+	found := false
+	for _, prev := range folded {
+		if prev.ID == c.ID {
+			c.CreatedAt = prev.CreatedAt
+			found = true
+			break
+		}
+	}
+	totalComments := len(folded)
+	if !found {
+		totalComments++
+	}
+	werr := appendJSONLineUnlocked(commentsPath, c)
+	mu.Unlock()
+	if werr != nil {
+		return TaskComment{}, werr
+	}
+
+	_, _ = s.db.ExecContext(ctx, `UPDATE tasks SET comment_count = ?, updated_at = ? WHERE id = ?`, totalComments, ms(now), c.TaskID)
 	return c, nil
 }
 
@@ -268,29 +323,22 @@ func (s *Store) ListTaskComments(ctx context.Context, taskRef string, limit int)
 		return nil, err
 	}
 	limit = clampLimit(limit, 500)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, author_type, author_name, kind, milestone, body, metadata_json, created_at, updated_at
-		FROM task_comments WHERE task_id = ? ORDER BY created_at ASC LIMIT ?`, task.ID, limit)
+	engDir, err := s.EngagementDir(ctx, task.ID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []TaskComment
-	for rows.Next() {
-		var c TaskComment
-		var metaRaw string
-		var created, updated int64
-		if err := rows.Scan(&c.ID, &c.TaskID, &c.AuthorType, &c.AuthorName, &c.Kind, &c.Milestone, &c.Body, &metaRaw, &created, &updated); err != nil {
-			return nil, err
-		}
-		c.IssueKey = task.IssueKey
-		if metaRaw != "" && metaRaw != "{}" {
-			_ = json.Unmarshal([]byte(metaRaw), &c.Metadata)
-		}
-		c.CreatedAt = fromMS(created)
-		c.UpdatedAt = fromMS(updated)
-		out = append(out, c)
+	lines, err := readJSONLines[TaskComment](s, filepath.Join(engDir, "comments.jsonl"))
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	out := foldTaskComments(lines, task.IssueKey)
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 // ListSubTasks returns direct child issues of parentTaskID ordered by Kanban position / issue number.
@@ -455,68 +503,165 @@ func (s *Store) DeleteRuntime(ctx context.Context, id string) error {
 	return nil
 }
 
-// RecordRelayAudit appends or updates a cross-node relay audit entry.
+func foldRelayAuditRecords(lines []RelayAuditRecord) []RelayAuditRecord {
+	if len(lines) == 0 {
+		return nil
+	}
+	out := make([]RelayAuditRecord, 0, len(lines))
+	idxByID := make(map[string]int, len(lines))
+	for _, r := range lines {
+		if r.ID == "" {
+			out = append(out, r)
+			continue
+		}
+		if idx, ok := idxByID[r.ID]; ok {
+			prev := &out[idx]
+			if r.TaskID != "" {
+				prev.TaskID = r.TaskID
+			}
+			if r.SrcRuntimeID != "" {
+				prev.SrcRuntimeID = r.SrcRuntimeID
+			}
+			if r.ViaRuntimeID != "" {
+				prev.ViaRuntimeID = r.ViaRuntimeID
+			}
+			if r.Target != "" {
+				prev.Target = r.Target
+			}
+			if r.RoEHash != "" {
+				prev.RoEHash = r.RoEHash
+			}
+			if r.Outcome != "" {
+				prev.Outcome = r.Outcome
+			}
+			if r.Reason != "" {
+				prev.Reason = r.Reason
+			}
+			prev.BytesTX = r.BytesTX
+			prev.BytesRX = r.BytesRX
+			prev.DurationMS = r.DurationMS
+			if prev.CreatedAt.IsZero() && !r.CreatedAt.IsZero() {
+				prev.CreatedAt = r.CreatedAt
+			}
+			continue
+		}
+		idxByID[r.ID] = len(out)
+		out = append(out, r)
+	}
+	return out
+}
+
+// RecordRelayAudit appends or updates a cross-node relay audit entry in
+// <WorkspaceLogsDir()>/relay_audit.jsonl and (when task-bound) <engDir>/relay_audit.jsonl.
 func (s *Store) RecordRelayAudit(ctx context.Context, rec RelayAuditRecord) (RelayAuditRecord, error) {
-	if strings.TrimSpace(rec.ID) == "" {
+	rec.ID = strings.TrimSpace(rec.ID)
+	if rec.ID == "" {
 		rec.ID = NewID("rly")
 	}
-	if strings.TrimSpace(rec.Outcome) == "" {
+	rec.TaskID = strings.TrimSpace(rec.TaskID)
+	if rec.TaskID != "" {
+		resolvedID, _ := s.resolveEngagementTask(ctx, rec.TaskID)
+		rec.TaskID = resolvedID
+	}
+	rec.SrcRuntimeID = strings.TrimSpace(rec.SrcRuntimeID)
+	rec.ViaRuntimeID = strings.TrimSpace(rec.ViaRuntimeID)
+	rec.Target = strings.TrimSpace(rec.Target)
+	rec.RoEHash = strings.TrimSpace(rec.RoEHash)
+	rec.Outcome = strings.TrimSpace(rec.Outcome)
+	if rec.Outcome == "" {
 		rec.Outcome = "allowed"
 	}
+	rec.Reason = strings.TrimSpace(rec.Reason)
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO relay_audit
-		(id, task_id, src_runtime_id, via_runtime_id, target, roe_hash, outcome, reason, bytes_tx, bytes_rx, duration_ms, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET
-			outcome = excluded.outcome,
-			reason = CASE WHEN excluded.reason != '' THEN excluded.reason ELSE relay_audit.reason END,
-			bytes_tx = excluded.bytes_tx,
-			bytes_rx = excluded.bytes_rx,
-			duration_ms = excluded.duration_ms`,
-		rec.ID, strings.TrimSpace(rec.TaskID), strings.TrimSpace(rec.SrcRuntimeID), strings.TrimSpace(rec.ViaRuntimeID),
-		strings.TrimSpace(rec.Target), strings.TrimSpace(rec.RoEHash), strings.TrimSpace(rec.Outcome),
-		strings.TrimSpace(rec.Reason), rec.BytesTX, rec.BytesRX, rec.DurationMS, ms(rec.CreatedAt))
-	return rec, err
+
+	globalPath := filepath.Join(s.WorkspaceLogsDir(), "relay_audit.jsonl")
+	mu := s.lockForPath(globalPath)
+	mu.Lock()
+	if existingLines, rerr := readJSONLinesUnlocked[RelayAuditRecord](globalPath); rerr == nil {
+		for _, prev := range foldRelayAuditRecords(existingLines) {
+			if prev.ID == rec.ID {
+				merged := foldRelayAuditRecords([]RelayAuditRecord{prev, rec})
+				if len(merged) == 1 {
+					rec = merged[0]
+				}
+				break
+			}
+		}
+	}
+	err := appendJSONLineUnlocked(globalPath, rec)
+	mu.Unlock()
+	if err != nil {
+		return RelayAuditRecord{}, err
+	}
+
+	if rec.TaskID != "" {
+		engDir, derr := s.EnsureEngagementDir(ctx, rec.TaskID)
+		if derr != nil {
+			return RelayAuditRecord{}, derr
+		}
+		if err := s.appendJSONLine(filepath.Join(engDir, "relay_audit.jsonl"), rec); err != nil {
+			return RelayAuditRecord{}, err
+		}
+		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+			TaskID:       rec.TaskID,
+			Kind:         "relay_audit_recorded",
+			RuntimeID:    rec.SrcRuntimeID,
+			ViaRuntimeID: rec.ViaRuntimeID,
+			Summary:      rec.Outcome + " -> " + rec.Target,
+		})
+	}
+	return rec, nil
 }
 
 // ListRelayAudit lists cross-node relay audit records filtered by taskID and/or viaRuntimeID.
 func (s *Store) ListRelayAudit(ctx context.Context, taskID, viaRuntimeID string, limit int) ([]RelayAuditRecord, error) {
 	limit = clampLimit(limit, 200)
-	clauses := []string{"1=1"}
-	var args []any
-	if tid := strings.TrimSpace(taskID); tid != "" {
+	tid := strings.TrimSpace(taskID)
+	var path string
+	if tid != "" {
 		if tk, err := s.GetTask(ctx, tid); err == nil {
 			tid = tk.ID
+		} else {
+			resolvedID, _ := s.resolveEngagementTask(ctx, tid)
+			tid = resolvedID
 		}
-		clauses = append(clauses, "task_id = ?")
-		args = append(args, tid)
+		engDir, err := s.EngagementDir(ctx, tid)
+		if err != nil {
+			return nil, err
+		}
+		path = filepath.Join(engDir, "relay_audit.jsonl")
+	} else {
+		path = filepath.Join(s.WorkspaceLogsDir(), "relay_audit.jsonl")
 	}
-	if via := strings.TrimSpace(viaRuntimeID); via != "" {
-		clauses = append(clauses, "(via_runtime_id = ? OR src_runtime_id = ?)")
-		args = append(args, via, via)
-	}
-	args = append(args, limit)
-	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, src_runtime_id, via_runtime_id, target, roe_hash,
-		outcome, reason, bytes_tx, bytes_rx, duration_ms, created_at
-		FROM relay_audit WHERE `+strings.Join(clauses, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
+
+	lines, err := readJSONLines[RelayAuditRecord](s, path)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []RelayAuditRecord
-	for rows.Next() {
-		var r RelayAuditRecord
-		var created int64
-		if err := rows.Scan(&r.ID, &r.TaskID, &r.SrcRuntimeID, &r.ViaRuntimeID, &r.Target, &r.RoEHash,
-			&r.Outcome, &r.Reason, &r.BytesTX, &r.BytesRX, &r.DurationMS, &created); err != nil {
-			return nil, err
+	folded := foldRelayAuditRecords(lines)
+	via := strings.TrimSpace(viaRuntimeID)
+	out := make([]RelayAuditRecord, 0, len(folded))
+	for _, r := range folded {
+		if tid != "" && r.TaskID != "" && r.TaskID != tid {
+			continue
 		}
-		r.CreatedAt = fromMS(created)
+		if via != "" && r.ViaRuntimeID != via && r.SrcRuntimeID != via {
+			continue
+		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func scanRuntimeNode(sc scanner) (RuntimeNode, error) {
@@ -984,6 +1129,13 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 	}
 	for _, ev := range b.Evidence {
 		ev.TaskID = existing.ID
+		ev.ID = strings.TrimSpace(ev.ID)
+		if ev.ID == "" {
+			ev.ID = NewID("evd")
+		}
+		if err := ValidateEvidenceID(ev.ID); err != nil {
+			return Task{}, err
+		}
 		cat := NormalizeEvidenceCategory(ev.Category)
 		if cat == "" {
 			cat = EvidenceCategorySurfaceProof
@@ -992,6 +1144,7 @@ func (s *Store) ImportTaskSyncBundle(ctx context.Context, b TaskSyncBundle) (Tas
 			(id, task_id, finding_id, session_id, kind, category, title, claim, repro_cmd, content, meta_json, path, sha256, size, runtime_id, via_runtime_id, created_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			ev.ID, ev.TaskID, ev.FindingID, ev.SessionID, ev.Kind, cat, ev.Title, ev.Claim, ev.ReproCmd, ev.Content, marshalEvidenceMeta(ev.Meta), ev.Path, ev.SHA256, ev.Size, ev.RuntimeID, ev.ViaRuntimeID, ms(ev.CreatedAt))
+		_ = s.SyncEvidenceDocument(ctx, existing.ID, ev.ID)
 	}
 	for _, h := range b.Hypotheses {
 		h.TaskID = existing.ID
@@ -1134,6 +1287,18 @@ func (s *Store) ImportTaskSyncBundleForRuntime(ctx context.Context, runtimeID st
 			return Task{}, fmt.Errorf("finding %s is not part of task %s", f.ID, taskID)
 		}
 	}
+	for _, ev := range b.Evidence {
+		id := strings.TrimSpace(ev.ID)
+		if id == "" {
+			continue
+		}
+		if err := ValidateEvidenceID(id); err != nil {
+			return Task{}, err
+		}
+		if !s.recordBelongsToTask(ctx, "evidence", id, taskID) {
+			return Task{}, fmt.Errorf("evidence %s is not part of task %s", id, taskID)
+		}
+	}
 	for _, h := range b.Hypotheses {
 		if strings.TrimSpace(h.ID) == "" {
 			continue
@@ -1146,11 +1311,38 @@ func (s *Store) ImportTaskSyncBundleForRuntime(ctx context.Context, runtimeID st
 		if strings.TrimSpace(c.ID) == "" {
 			continue
 		}
-		if !s.recordBelongsToTask(ctx, "task_comments", c.ID, taskID) {
+		if strings.TrimSpace(c.TaskID) != "" && strings.TrimSpace(c.TaskID) != taskID {
+			return Task{}, fmt.Errorf("comment %s is not part of task %s", c.ID, taskID)
+		}
+		if !s.commentBelongsToTask(ctx, c.ID, taskID) {
 			return Task{}, fmt.Errorf("comment %s is not part of task %s", c.ID, taskID)
 		}
 	}
 	return s.ImportTaskSyncBundle(ctx, b)
+}
+
+func (s *Store) commentBelongsToTask(_ context.Context, commentID, taskID string) bool {
+	commentID = strings.TrimSpace(commentID)
+	taskID = strings.TrimSpace(taskID)
+	if commentID == "" {
+		return true
+	}
+	dirs, err := s.ListEngagementDirs()
+	if err != nil {
+		return false
+	}
+	for _, dir := range dirs {
+		lines, rerr := readJSONLines[TaskComment](s, filepath.Join(dir, "comments.jsonl"))
+		if rerr != nil {
+			return false
+		}
+		for _, item := range lines {
+			if item.ID == commentID && strings.TrimSpace(item.TaskID) != "" && strings.TrimSpace(item.TaskID) != taskID {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // recordBelongsToTask returns true when a record ID does not exist yet or

@@ -323,7 +323,7 @@ func (s *Store) decideTarget(ctx context.Context, taskID, host, state, decidedBy
 	}
 	now := time.Now()
 	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO target_approvals
+		_, err := tx.ExecContext(ctx, `INSERT INTO target_approvals
 			(task_id, host, state, source, created_at, decided_at, decided_by, feedback)
 			VALUES(?,?,?,?,?,?,?,?)
 			ON CONFLICT(task_id, host) DO UPDATE SET
@@ -332,23 +332,32 @@ func (s *Store) decideTarget(ctx context.Context, taskID, host, state, decidedBy
 				decided_by = excluded.decided_by,
 				feedback = excluded.feedback,
 				source = CASE WHEN target_approvals.source = '' THEN excluded.source ELSE target_approvals.source END`,
-			taskID, host, state, TargetSourceOperator, ms(now), ms(now), decidedBy, feedback); err != nil {
-			return err
-		}
-		title := fmt.Sprintf("目标审批 (%s): %s", state, host)
-		detail := fmt.Sprintf("host=%s state=%s decided_by=%s", host, state, decidedBy)
-		if feedback != "" {
-			detail += " feedback=" + feedback
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO activities (task_id, session_id, kind, title, detail, payload_json, created_at)
-			VALUES(?,?,?,?,?,?,?)`,
-			taskID, "", ActivityTarget, title, detail,
-			fmt.Sprintf(`{"host":%q,"state":%q,"decidedBy":%q}`, host, state, decidedBy), ms(now))
+			taskID, host, state, TargetSourceOperator, ms(now), ms(now), decidedBy, feedback)
 		return err
 	})
 	if err != nil {
 		return TargetApproval{}, err
 	}
+	title := fmt.Sprintf("目标审批 (%s): %s", state, host)
+	detail := fmt.Sprintf("host=%s state=%s decided_by=%s", host, state, decidedBy)
+	if feedback != "" {
+		detail += " feedback=" + feedback
+	}
+	_, _ = s.AppendActivity(ctx, Activity{
+		TaskID:    taskID,
+		Kind:      ActivityTarget,
+		Title:     title,
+		Detail:    detail,
+		Payload:   map[string]any{"host": host, "state": state, "decidedBy": decidedBy},
+		CreatedAt: now,
+	})
+	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
+		TaskID:  taskID,
+		Kind:    "target_gate_decided",
+		NodeID:  host,
+		Summary: title,
+		Attrs:   map[string]any{"host": host, "state": state, "decidedBy": decidedBy},
+	})
 	return s.GetTargetApproval(ctx, taskID, host)
 }
 

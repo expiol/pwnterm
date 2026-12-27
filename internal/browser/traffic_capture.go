@@ -787,9 +787,20 @@ func (s *Session) finishExchangeCapture(
 		s.obsMu.Lock()
 		if p != nil {
 			if s.pendingCaptures[reqID] == p {
-				s.dropPendingCaptureLocked(reqID)
+				if p.prevHop != nil {
+					// Follow-up hop completed before the prior redirect hop finished waiting
+					// for its late Network.responseReceivedExtraInfo: keep prevHop anchored
+					// under reqID until the redirect hop's own defer clears it.
+					p.hasRequest = false
+					p.rejectedURLScheme = true
+				} else {
+					s.dropPendingCaptureLocked(reqID)
+				}
 			} else if cur := s.pendingCaptures[reqID]; cur != nil && cur.prevHop == p {
 				cur.prevHop = nil
+				if cur.finishing && !cur.hasRequest {
+					s.dropPendingCaptureLocked(reqID)
+				}
 			}
 		}
 		s.obsMu.Unlock()
@@ -829,12 +840,27 @@ func (s *Session) finishExchangeCapture(
 
 	// Chromium dispatches Network.*ExtraInfo (carrying wire Cookie/Set-Cookie)
 	// from the network service process on a separate Mojo pipe that can arrive
-	// slightly after Network.loadingFinished (or RedirectResponse) on
-	// sub-millisecond loopback responses.
-	if ex.RequestHeaders["Cookie"] == "" || (ex.StatusCode >= 300 && ex.StatusCode < 400 && ex.ResponseHeaders["Set-Cookie"] == "") {
-		time.Sleep(25 * time.Millisecond)
-	}
+	// after Network.loadingFinished (or RedirectResponse) on loopback responses,
+	// especially under heavy CI CPU load. Poll briefly and exit as soon as ExtraInfo arrives.
 	if p != nil {
+		needReqExtra := ex.RequestHeaders["Cookie"] == ""
+		needRespExtra := ex.StatusCode >= 300 && ex.StatusCode < 400 && ex.ResponseHeaders["Set-Cookie"] == ""
+		if needReqExtra || needRespExtra {
+			waitDeadline := time.Now().Add(250 * time.Millisecond)
+			for time.Now().Before(waitDeadline) {
+				if s.closed.Load() {
+					return
+				}
+				s.obsMu.Lock()
+				gotReq := !needReqExtra || len(p.extraReqHeaders) > 0
+				gotResp := !needRespExtra || len(p.extraRespHeaders) > 0
+				s.obsMu.Unlock()
+				if gotReq && gotResp {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
 		s.obsMu.Lock()
 		if len(p.extraReqHeaders) > 0 {
 			ex.RequestHeaders = mergeStringHeaders(ex.RequestHeaders, p.extraReqHeaders)

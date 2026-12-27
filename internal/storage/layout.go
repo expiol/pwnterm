@@ -50,6 +50,11 @@ type Layout struct {
 	PluginArchivesDir string
 	PluginLockFile    string
 	ScratchpadDir     string
+	EngagementsDir    string
+	ConfigDir         string
+	LogsDir           string
+	RunsDir           string
+	SessionsDir       string
 	TasksDir          string
 	RulesDir          string
 	GlobalRulesFile   string
@@ -118,6 +123,11 @@ func New(home string) Layout {
 		PluginArchivesDir:   filepath.Join(home, "plugins", "archives"),
 		PluginLockFile:      filepath.Join(home, "plugin-lock.json"),
 		ScratchpadDir:       filepath.Join(home, "scratchpad"),
+		EngagementsDir:      filepath.Join(home, "engagements"),
+		ConfigDir:           filepath.Join(home, "config"),
+		LogsDir:             filepath.Join(home, "logs"),
+		RunsDir:             filepath.Join(home, "runs"),
+		SessionsDir:         filepath.Join(home, "sessions"),
 		TasksDir:            filepath.Join(home, "tasks"),
 		RulesDir:            filepath.Join(home, "rules"),
 		GlobalRulesFile:     filepath.Join(home, "rules", "global.md"),
@@ -135,6 +145,9 @@ func (l Layout) Ensure() error {
 		return err
 	}
 	if err := os.MkdirAll(l.ToolsDir, 0700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(l.EngagementsDir, 0700); err != nil {
 		return err
 	}
 	return os.MkdirAll(l.ScratchpadDir, 0700)

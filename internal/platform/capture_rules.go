@@ -2,39 +2,47 @@ package platform
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
-// CaptureRule storage and host matching for the recording proxy.
+// CaptureRule storage and host matching for the recording proxy
+// (backed by config/capture_rules.json, mode 0600).
 
-// ListCaptureRules returns rules, newest first.
-func (s *Store) ListCaptureRules(ctx context.Context) ([]CaptureRule, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, pattern, action, note, created_at
-		FROM capture_rules ORDER BY created_at DESC`)
-	if err != nil {
-		return nil, err
+func (s *Store) captureRulesPath() string {
+	dir := s.WorkspaceConfigDir()
+	if dir == "" {
+		return ""
 	}
-	defer rows.Close()
-	var rules []CaptureRule
-	for rows.Next() {
-		var rule CaptureRule
-		var created int64
-		if err := rows.Scan(&rule.ID, &rule.Pattern, &rule.Action, &rule.Note, &created); err != nil {
-			return nil, err
-		}
-		rule.CreatedAt = fromMS(created)
-		rules = append(rules, rule)
-	}
-	return rules, rows.Err()
+	return filepath.Join(dir, "capture_rules.json")
 }
 
-// SaveCaptureRule creates a rule; action must be allow or block.
-func (s *Store) SaveCaptureRule(ctx context.Context, rule CaptureRule) (CaptureRule, error) {
+// ListCaptureRules returns rules, newest first.
+func (s *Store) ListCaptureRules(_ context.Context) ([]CaptureRule, error) {
+	path := s.captureRulesPath()
+	if path == "" {
+		return nil, fmt.Errorf("store workspace config directory is unavailable")
+	}
+	var rules []CaptureRule
+	ok, err := s.readJSONFile(path, &rules)
+	if err != nil || !ok {
+		return nil, err
+	}
+	for i, j := 0, len(rules)-1; i < j; i, j = i+1, j-1 {
+		rules[i], rules[j] = rules[j], rules[i]
+	}
+	sort.SliceStable(rules, func(i, j int) bool {
+		return rules[i].CreatedAt.After(rules[j].CreatedAt)
+	})
+	return rules, nil
+}
+
+// SaveCaptureRule creates or updates a rule; action must be allow or block.
+func (s *Store) SaveCaptureRule(_ context.Context, rule CaptureRule) (CaptureRule, error) {
 	rule.Pattern = strings.TrimSpace(strings.ToLower(rule.Pattern))
 	rule.Action = strings.ToLower(strings.TrimSpace(rule.Action))
 	rule.Note = strings.TrimSpace(rule.Note)
@@ -50,10 +58,22 @@ func (s *Store) SaveCaptureRule(ctx context.Context, rule CaptureRule) (CaptureR
 	if rule.CreatedAt.IsZero() {
 		rule.CreatedAt = time.Now()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO capture_rules (id, pattern, action, note, created_at)
-		VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET pattern = excluded.pattern,
-		action = excluded.action, note = excluded.note`,
-		rule.ID, rule.Pattern, rule.Action, rule.Note, ms(rule.CreatedAt))
+	path := s.captureRulesPath()
+	if path == "" {
+		return CaptureRule{}, fmt.Errorf("store workspace config directory is unavailable")
+	}
+	var rules []CaptureRule
+	err := s.updateJSONFile(path, &rules, func(_ bool) (any, error) {
+		for i := range rules {
+			if rules[i].ID == rule.ID {
+				rule.CreatedAt = rules[i].CreatedAt
+				rules[i] = rule
+				return rules, nil
+			}
+		}
+		rules = append(rules, rule)
+		return rules, nil
+	})
 	if err != nil {
 		return CaptureRule{}, err
 	}
@@ -61,31 +81,44 @@ func (s *Store) SaveCaptureRule(ctx context.Context, rule CaptureRule) (CaptureR
 }
 
 // DeleteCaptureRule removes a rule.
-func (s *Store) DeleteCaptureRule(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM capture_rules WHERE id = ?`, id)
-	if err != nil {
-		return err
+func (s *Store) DeleteCaptureRule(_ context.Context, id string) error {
+	path := s.captureRulesPath()
+	if path == "" {
+		return fmt.Errorf("store workspace config directory is unavailable")
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	var rules []CaptureRule
+	return s.updateJSONFile(path, &rules, func(exists bool) (any, error) {
+		if !exists {
+			return nil, ErrNotFound
+		}
+		out := make([]CaptureRule, 0, len(rules))
+		found := false
+		for _, r := range rules {
+			if r.ID == id {
+				found = true
+				continue
+			}
+			out = append(out, r)
+		}
+		if !found {
+			return nil, ErrNotFound
+		}
+		return out, nil
+	})
 }
 
 // GetCaptureRule loads one rule.
 func (s *Store) GetCaptureRule(ctx context.Context, id string) (CaptureRule, error) {
-	var rule CaptureRule
-	var created int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, pattern, action, note, created_at FROM capture_rules WHERE id = ?`, id).
-		Scan(&rule.ID, &rule.Pattern, &rule.Action, &rule.Note, &created)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CaptureRule{}, ErrNotFound
-	}
+	rules, err := s.ListCaptureRules(ctx)
 	if err != nil {
 		return CaptureRule{}, err
 	}
-	rule.CreatedAt = fromMS(created)
-	return rule, nil
+	for _, r := range rules {
+		if r.ID == id {
+			return r, nil
+		}
+	}
+	return CaptureRule{}, ErrNotFound
 }
 
 // MatchCaptureHost reports whether host passes the rule set: block wins, then

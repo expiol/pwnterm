@@ -11,8 +11,9 @@ import (
 // Migrations are append-only and idempotent: each open replays entries newer
 // than the recorded version.
 type migration struct {
-	version int
-	stmts   []string
+	version   int
+	preTxHook func(ctx context.Context, tx *sql.Tx) error
+	stmts     []string
 }
 
 var migrations = []migration{
@@ -972,6 +973,11 @@ var migrations = []migration{
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_vuln_advisories_pkg ON vuln_advisories(task_id, ecosystem, package_name)`,
 	}},
+	{
+		version:   22,
+		preTxHook: migrateV22DrainTx,
+		stmts:     migrationV22Stmts,
+	},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
@@ -1072,6 +1078,11 @@ func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
 			_ = tx.Rollback()
 		}
 	}()
+	if m.preTxHook != nil {
+		if err := m.preTxHook(ctx, tx); err != nil {
+			return err
+		}
+	}
 	for _, stmt := range m.stmts {
 		if match := addColumnStmtRE.FindStringSubmatch(stmt); match != nil {
 			exists, err := columnExistsTx(ctx, tx, match[1], match[2])

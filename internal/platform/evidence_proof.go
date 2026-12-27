@@ -137,6 +137,8 @@ func BuildTrafficEvidence(tr Traffic, category, title, claim, highlight string) 
 			URL:             redacted.URL,
 			StatusCode:      redacted.StatusCode,
 			DurationMS:      redacted.DurationMS,
+			ProxyProfile:    strings.TrimSpace(redacted.ProxyProfile),
+			IdentityRole:    strings.TrimSpace(redacted.IdentityRole),
 			RequestHeaders:  reqHdr,
 			RequestBody:     redacted.RequestBody,
 			ResponseHeaders: redacted.ResponseHeaders,
