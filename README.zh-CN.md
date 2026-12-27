@@ -51,7 +51,7 @@ pwnterm
 
 | 能力 | 解决什么问题 |
 | --- | --- |
-| **抗压缩攻防记忆** | 主机、接口模板、多角色凭证、测试假设与 FTS5 全文报文持久保存在本地 `platform.db`；压缩不丢状态，中断后 `pwnterm resume` 直接续跑。 |
+| **混合式抗压缩攻防记忆** | 主机、接口模板、多角色凭证、测试假设与 FTS5 全文报文由 SQLite（`platform.db`）高速索引，配合 `~/.pwnterm/engagements/<PWN-N>/` 下的 JSONL 运行轨迹、asciinema `.cast` 终端录像与图原生证据包；压缩不丢状态，中断后 `pwnterm resume` 直接续跑。 |
 | **默认极简、按需生长** | 初始仅常驻 15 个核心工具；80 个内置原语（`http_race_probe` 并发竞态、`raw_http_request`、`request_mutator` 签名变异、`ws_probe`、`oast_allocate`、`id_flow_graph`、`code_route_recon` 等）通过 `ToolSearch` 按需挂载；缺少外部扫描器或插件时可通过 `tool_install` / `plugin_install` 弹真人 `[y/N]` 审批卡一键安装。 |
 | **7 大真值验证器与证据胶囊** | 模型结论默认仅记为候选，须经纯 Go 在线验证器（`bola-diff`、`bfla-write`、`unauth-exposure`、`auth-boundary`、`oast-callback`、`boolean-diff`、`timing-diff`）与 `pwnterm review` 对抗复核，并可导出免凭证 `pwnterm proof` 回归胶囊。 |
 | **范围门禁与代理熔断** | 在套接字层强制执行 RoE、通配符新主机 Target Gate、范围漂移告警与命名代理路由；隧道掉线立即断网锁死，绝不回退直连漏真 IP。 |

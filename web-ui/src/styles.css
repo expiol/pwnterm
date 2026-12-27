@@ -6597,6 +6597,12 @@ details[open] > summary .fold-chevron {
   }
 }
 
+@media (max-width: 1520px) {
+  .topo-workspace.has-inspector .topo-legend {
+    display: none;
+  }
+}
+
 @media (max-width: 1180px) {
   .topo-legend {
     display: none;

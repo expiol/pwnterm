@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,8 +27,16 @@ import (
 // its transport on the daemon Server's RuntimeHub.
 func wireDroneNode(t *testing.T, srv *Server, id, name, role string) *drone.Drone {
 	t.Helper()
-	c2dR, c2dW := io.Pipe() // server -> drone
-	d2cR, d2cW := io.Pipe() // drone -> server
+	c2dR, c2dW, err := os.Pipe() // server -> drone
+	if err != nil {
+		t.Fatalf("os.Pipe c2d: %v", err)
+	}
+	d2cR, d2cW, err := os.Pipe() // drone -> server
+	if err != nil {
+		_ = c2dR.Close()
+		_ = c2dW.Close()
+		t.Fatalf("os.Pipe d2c: %v", err)
+	}
 
 	d, err := drone.New(drone.Config{ID: id, Name: name, Role: role, Stdio: true, Reader: c2dR, Writer: d2cW, Closer: c2dR})
 	if err != nil {
@@ -44,6 +53,10 @@ func wireDroneNode(t *testing.T, srv *Server, id, name, role string) *drone.Dron
 		scancel()
 		dcancel()
 		_ = serverConn.Close()
+		_ = c2dR.Close()
+		_ = c2dW.Close()
+		_ = d2cR.Close()
+		_ = d2cW.Close()
 	})
 	return d
 }
