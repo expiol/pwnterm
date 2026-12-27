@@ -96,7 +96,7 @@ func (m *FleetManager) onFleetFrame(cr *connectedRuntime, frame RuntimeFrame) {
 		rtID := cr.id
 		cr.mu.RUnlock()
 		if rtID != "" {
-			m.pushActiveRoE(context.Background())
+			m.pushActiveRoETo(context.Background(), cr)
 		}
 	case "stream_open":
 		m.onStreamOpen(cr, frame.StreamOpen)
@@ -126,9 +126,9 @@ func (m *FleetManager) sendTo(runtimeID string, f RuntimeFrame) error {
 	return m.server.runtimeHub.SendFrame(runtimeID, f)
 }
 
-func (m *FleetManager) pushActiveRoE(ctx context.Context) {
+func (m *FleetManager) pushActiveRoETo(ctx context.Context, cr *connectedRuntime) {
 	store := m.store()
-	if store == nil {
+	if store == nil || cr == nil {
 		return
 	}
 	tasks, err := store.ListTasks(ctx, platform.TaskFilter{Limit: 50})
@@ -136,7 +136,22 @@ func (m *FleetManager) pushActiveRoE(ctx context.Context) {
 		return
 	}
 	for _, tk := range tasks {
-		m.pushRoEForTask(ctx, tk.ID)
+		if strings.TrimSpace(tk.ID) == "" {
+			continue
+		}
+		roeVer, rerr := store.GetActiveRoE(ctx, tk.ID)
+		if rerr != nil || roeVer.Hash == "" {
+			continue
+		}
+		_ = cr.send(RuntimeFrame{
+			Type: "sync_roe",
+			RoESync: &fleet.RoESyncPayload{
+				TaskID:      tk.ID,
+				RoEHash:     roeVer.Hash,
+				ScopePolicy: roeVer.RoE.DeriveScopePolicy(),
+				RoE:         &roeVer,
+			},
+		})
 	}
 }
 

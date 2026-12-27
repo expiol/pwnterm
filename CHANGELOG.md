@@ -27,7 +27,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 
 - Enforced strict `ValidateEvidenceID` validation against Zip-Slip path traversal and cross-task runtime evidence sync poisoning, `VerifyBundle` cross-verification of `topology.json` and `evidence/<id>.json` against recomputed verification ledgers, and post-`DeleteTask` engagement directory tombstoning.
 - Bounded ANSI terminal cursor column jumps (`MAX_ANSI_COLS = 512`) against malformed `.cast` allocation DoS and guarded rapid session/evidence switching with `AbortController` + request sequence fencing.
-- Fixed a fast-redirect CDP `EventResponseReceivedExtraInfo` race in controlled Chrome HTTPS traffic capture so `302` `Set-Cookie` headers are reliably preserved when a reused `RequestID` completes in under 1 ms.
+- Fixed a fast-redirect CDP `EventResponseReceivedExtraInfo` race in controlled Chrome HTTPS traffic capture so `302` `Set-Cookie` headers are reliably preserved when a reused `RequestID` completes in under 1 ms, honored `Config.Timeout` via `chromedp.WSURLReadTimeout` + `--disable-dev-shm-usage` on headless browser launches, and gated Fleet runtime online visibility until initial `hello` RoE synchronization completes.
 
 ## [3.7.0] - 2026-12-26
 

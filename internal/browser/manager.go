@@ -324,9 +324,11 @@ func (m *Manager) LaunchWithOptions(ctx context.Context, openOpts BrowserOpenOpt
 
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(chrome),
+		chromedp.WSURLReadTimeout(cfg.Timeout),
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
 		chromedp.DisableGPU,
+		chromedp.Flag("disable-dev-shm-usage", true),
 		chromedp.Flag("disable-background-networking", true),
 		chromedp.Flag("disable-component-update", true),
 		chromedp.Flag("disable-default-apps", true),
