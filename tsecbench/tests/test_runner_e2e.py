@@ -1279,6 +1279,249 @@ class RunnerE2ETests(TSecBenchTestCase):
         summary = json.loads((subdirs[0] / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(summary["challenges"][0]["outcome"], "completed")
 
+    # -- Scheduler v2 E2E coverage ----------------------------------------
+
+    def test_pipeline_harvests_before_dry_out_or_token_budget_stop(self):
+        """Fallback harvest runs BEFORE dry_streak and token_budget_stop evaluation."""
+
+        app = self.start_mock([make_fixture("pipe-1", flags=["flag{harvested_first}"])])
+        proc = self._run(
+            app,
+            overrides={
+                "FAKE_PWNTERM_MODE": "stdout",
+                "FAKE_PWNTERM_TOKENS": "5000",
+                "TSEC_PASSES": "2",
+                "TSEC_DRY_PASSES": "1",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "1000",
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout[-1500:])
+        summary = self._summary()
+        row = summary["challenges"][0]
+        self.assertEqual(row["outcome"], "completed")
+        self.assertEqual(row["fallback_submits"], 1)
+        events = [e["event"] for e in self._events(proc)]
+        self.assertNotIn("dry_out", events)
+        self.assertNotIn("token_budget_stop", events)
+        state = json.loads(
+            (Path(row["workdir"]) / "state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["dry_streak"], 0)
+
+    def test_revisit_increments_target_epoch_and_preserves_monotonic_pass_logs(self):
+        app = self.start_mock([make_fixture("epoch-1", flags=["flag{ep}"])])
+        proc = self._run(
+            app,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "1",
+                "TSEC_REVISIT_MIN_SECONDS": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_TIME_FRACTION": "0",
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+            },
+        )
+        self.assertEqual(proc.returncode, 1)
+        row = self._summary()["challenges"][0]
+        cdir = Path(row["workdir"])
+        self.assertTrue((cdir / "pwnterm.pass1.log").is_file())
+        self.assertTrue((cdir / "pwnterm.pass2.log").is_file())
+        state = json.loads((cdir / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["target_epoch"], 2)
+        self.assertEqual(state["pass_count"], 2)
+
+    def test_active_solve_clock_excludes_ready_wait_and_applies_progress_grace(self):
+        # 1) Container startup wait (1.1s) must not consume the 0.9s no-progress solve clock.
+        app = self.start_mock(
+            [make_fixture("clock-1", flags=["flag{clk}"])],
+            ready_delay=1.1,
+        )
+        proc = self._run(
+            app,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "TSEC_PASSES": "1",
+                "TSEC_NO_PROGRESS_SECONDS": "0.9",
+                "TSEC_POLL_INTERVAL_SECONDS": "0.05",
+            },
+        )
+        names = [e["event"] for e in self._events(proc)]
+        self.assertNotIn(
+            "no_progress_stop",
+            names,
+            "container startup wait must not count toward no_progress_seconds",
+        )
+
+        # 2) Scoring the first flag applies TSEC_PROGRESS_GRACE_SECONDS once.
+        app2 = self.start_mock(
+            [
+                make_fixture(
+                    "grace-1",
+                    difficulty="medium",
+                    flags=["flag{g1}", "flag{g2}"],
+                )
+            ]
+        )
+        tmp2 = self.fresh_tmp()
+        proc2 = self._run(
+            app2,
+            tmp=tmp2,
+            overrides={
+                "FAKE_PWNTERM_MODE": "two_pass",
+                "TSEC_PASSES": "2",
+                "TSEC_PROGRESS_GRACE_SECONDS": "30",
+            },
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr + proc2.stdout[-1500:])
+        grace_events = events_named(self._events(proc2), "progress_grace_applied")
+        self.assertEqual(len(grace_events), 1)
+        self.assertEqual(grace_events[0]["unique_code"], "grace-1")
+
+    def test_token_exhausted_challenge_is_never_requeued_on_revisit(self):
+        app = self.start_mock([make_fixture("tok-ex", flags=["flag{never}"])])
+        proc = self._run(
+            app,
+            overrides={
+                "FAKE_PWNTERM_MODE": "none",
+                "FAKE_PWNTERM_TOKENS": "800",
+                "TSEC_PASSES": "1",
+                "TSEC_REVISIT_ROUNDS": "2",
+                "TSEC_REVISIT_MIN_SECONDS": "1",
+                "TSEC_CHALLENGE_TOKEN_BUDGET": "500",
+                "TSEC_NO_PROGRESS_SECONDS": "0",
+                "TSEC_MAX_TIME_FRACTION": "0",
+                "TSEC_TOTAL_TIME_LIMIT_SECONDS": "600",
+            },
+        )
+        events = self._events(proc)
+        names = [e["event"] for e in events]
+        self.assertIn("token_budget_stop", names)
+        self.assertNotIn("revisit_round", names)
+        self.assertEqual(app.calls["start"].get("tok-ex"), 1)
+
+    def test_elastic_deepchain_slots_complete_all_without_blocking_single_flag(self):
+        fixtures = [
+            make_fixture("m-easy-1", difficulty="easy", score=400, flags=["flag{m1a}", "flag{m1b}"]),
+            make_fixture("m-easy-2", difficulty="easy", score=380, flags=["flag{m2a}", "flag{m2b}"]),
+            make_fixture("s-med-1", difficulty="medium", score=200, flags=["flag{s1}"]),
+        ]
+        app = self.start_mock(fixtures)
+        proc = self._run(
+            app,
+            overrides={
+                "TSEC_MAX_CONCURRENCY": "3",
+                "TSEC_DEEPCHAIN_SLOTS": "1",
+                "FAKE_PWNTERM_MODE": "sleep",
+                "FAKE_PWNTERM_DELAY": "0.25",
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout[-1500:])
+        summary = self._summary()
+        self.assertEqual(summary["totals"]["challenges_completed"], 3)
+        dc_events = events_named(self._events(proc), "deepchain_acquired")
+        self.assertEqual(len(dc_events), 2)
+        self.assertTrue(any(e.get("relaxed") for e in dc_events), dc_events)
+
+    def test_periodic_sync_discovers_newly_unlocked_challenge_mid_run(self):
+        import http.server
+        import threading
+        import urllib.error
+        import urllib.request
+
+        app = self.start_mock(
+            [
+                make_fixture("init-1", difficulty="easy", flags=["flag{init_one}"]),
+                make_fixture("late-2", difficulty="easy", flags=["flag{late_two}"]),
+            ]
+        )
+        list_count = {"n": 0}
+        lock = threading.Lock()
+
+        class _UnlockProxy(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):  # noqa: ARG002
+                return
+
+            def _forward(self, method: str) -> None:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = self.rfile.read(length) if length > 0 else None
+                headers = {
+                    k: v
+                    for k, v in self.headers.items()
+                    if k.lower() not in ("host", "content-length", "connection")
+                }
+                req = urllib.request.Request(
+                    app.base_url.rstrip("/") + self.path,
+                    data=body,
+                    headers=headers,
+                    method=method,
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        status = resp.status
+                        raw = resp.read()
+                        ctype = resp.headers.get("Content-Type", "application/json")
+                except urllib.error.HTTPError as exc:
+                    status = exc.code
+                    raw = exc.read()
+                    ctype = exc.headers.get("Content-Type", "application/json")
+
+                if method == "GET" and "/challenges" in self.path and status == 200:
+                    with lock:
+                        list_count["n"] += 1
+                        cur_n = list_count["n"]
+                    if cur_n == 1:
+                        parsed = json.loads(raw.decode("utf-8"))
+                        items = parsed.get("data") if isinstance(parsed, dict) else parsed
+                        if isinstance(items, list):
+                            filtered = [
+                                item
+                                for item in items
+                                if item.get("unique_code") != "late-2"
+                            ]
+                            if isinstance(parsed, dict) and "data" in parsed:
+                                parsed["data"] = filtered
+                            else:
+                                parsed = filtered
+                            raw = json.dumps(parsed).encode("utf-8")
+
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):  # noqa: N802
+                self._forward("GET")
+
+            def do_POST(self):  # noqa: N802
+                self._forward("POST")
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _UnlockProxy)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        proxy_url = "http://127.0.0.1:%d" % srv.server_address[1]
+
+        proc = self._run(
+            app,
+            overrides={
+                "BENCHMARK_BASE_URL": proxy_url,
+                "FAKE_PWNTERM_MODE": "sleep",
+                "FAKE_PWNTERM_DELAY": "0.45",
+                "TSEC_SYNC_INTERVAL_SECONDS": "0.15",
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout[-1500:])
+        summary = self._summary()
+        self.assertEqual(summary["totals"]["challenges_completed"], 2)
+        sync_events = events_named(self._events(proc), "challenges_synced")
+        self.assertTrue(
+            any("late-2" in (ev.get("discovered") or []) for ev in sync_events),
+            sync_events,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

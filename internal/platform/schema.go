@@ -854,6 +854,124 @@ var migrations = []migration{
 		// row if a concurrent process wins the insert.
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_c2_actions_task_action_unique ON c2_actions(task_id, action_id) WHERE action_id <> ''`,
 	}},
+	{version: 20, stmts: []string{
+		// v3.6 FTS5 Trigram Traffic Search + Binary CAS Offloading + Async OAST Callback Oracle + SecOps Primitives
+		`ALTER TABLE traffic ADD COLUMN request_blob_ref TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE traffic ADD COLUMN response_blob_ref TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE traffic ADD COLUMN is_binary INTEGER NOT NULL DEFAULT 0`,
+		`CREATE VIRTUAL TABLE IF NOT EXISTS traffic_fts USING fts5(traffic_id UNINDEXED, task_id UNINDEXED, url, request_headers, request_body, response_headers, response_body, tokenize='trigram')`,
+		`INSERT INTO traffic_fts(traffic_id, task_id, url, request_headers, request_body, response_headers, response_body)
+		 SELECT id, task_id, url, request_headers,
+		        CASE WHEN is_binary != 0 THEN '' ELSE substr(request_body, 1, 262144) END,
+		        response_headers,
+		        CASE WHEN is_binary != 0 THEN '' ELSE substr(response_body, 1, 262144) END
+		 FROM traffic WHERE (SELECT COUNT(*) FROM traffic_fts) = 0`,
+
+		`CREATE TABLE IF NOT EXISTS oast_secrets (
+			task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+			hmac_key_hex TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS oast_interactions (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			finding_id TEXT NOT NULL DEFAULT '',
+			token TEXT NOT NULL UNIQUE,
+			sig_hex TEXT NOT NULL,
+			callback_path TEXT NOT NULL,
+			callback_url TEXT NOT NULL,
+			listen_addr TEXT NOT NULL DEFAULT '',
+			label TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'active',
+			expires_at INTEGER NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_oast_interactions_task ON oast_interactions(task_id, created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_oast_interactions_token ON oast_interactions(token)`,
+
+		`CREATE TABLE IF NOT EXISTS oast_events (
+			id TEXT PRIMARY KEY,
+			interaction_id TEXT NOT NULL REFERENCES oast_interactions(id) ON DELETE CASCADE,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			remote_addr TEXT NOT NULL DEFAULT '',
+			method TEXT NOT NULL DEFAULT '',
+			path TEXT NOT NULL DEFAULT '',
+			headers_summary TEXT NOT NULL DEFAULT '',
+			body_preview TEXT NOT NULL DEFAULT '',
+			raw_wire_blob_ref TEXT NOT NULL DEFAULT '',
+			raw_sha256 TEXT NOT NULL DEFAULT '',
+			byte_size INTEGER NOT NULL DEFAULT 0,
+			hmac_valid INTEGER NOT NULL DEFAULT 0,
+			late INTEGER NOT NULL DEFAULT 0,
+			received_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_oast_events_interaction ON oast_events(interaction_id, received_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_oast_events_task ON oast_events(task_id, received_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS request_mutators (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			config_json TEXT NOT NULL DEFAULT '{}',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			UNIQUE(task_id, name)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_request_mutators_task ON request_mutators(task_id, updated_at DESC)`,
+
+		`CREATE TABLE IF NOT EXISTS race_probe_runs (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			idempotency_key TEXT NOT NULL,
+			request_fingerprint TEXT NOT NULL,
+			result_json TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY(task_id, idempotency_key)
+		)`,
+	}},
+	{version: 21, stmts: []string{
+		// v3.7 SecOps v2: Identity Lifecycle & Canary Renewal + Cross-Endpoint Object/ID Dataflow Graph + Deterministic SemVer Vuln Advisories
+		`ALTER TABLE identities ADD COLUMN tenant TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE identities ADD COLUMN canary_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE identities ADD COLUMN expected_status INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE identities ADD COLUMN expected_marker TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE identities ADD COLUMN renewal_recipe_json TEXT NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE identities ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE identities ADD COLUMN last_verified_at INTEGER NOT NULL DEFAULT 0`,
+
+		`CREATE TABLE IF NOT EXISTS resource_objects (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			role_name TEXT NOT NULL DEFAULT '',
+			tenant TEXT NOT NULL DEFAULT '',
+			object_type TEXT NOT NULL DEFAULT '',
+			field_name TEXT NOT NULL,
+			observed_id TEXT NOT NULL,
+			source_url TEXT NOT NULL DEFAULT '',
+			source_traffic_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			UNIQUE(task_id, role_name, field_name, observed_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_resource_objects_task_type ON resource_objects(task_id, object_type, role_name)`,
+		`CREATE INDEX IF NOT EXISTS idx_resource_objects_task_field ON resource_objects(task_id, field_name)`,
+
+		`CREATE TABLE IF NOT EXISTS vuln_advisories (
+			id TEXT PRIMARY KEY,
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			advisory_id TEXT NOT NULL,
+			ecosystem TEXT NOT NULL,
+			package_name TEXT NOT NULL,
+			affected_ranges_json TEXT NOT NULL,
+			severity TEXT NOT NULL DEFAULT 'medium',
+			title TEXT NOT NULL DEFAULT '',
+			cve_id TEXT NOT NULL DEFAULT '',
+			fixed_version TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			UNIQUE(task_id, advisory_id, ecosystem, package_name)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_vuln_advisories_pkg ON vuln_advisories(task_id, ecosystem, package_name)`,
+	}},
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

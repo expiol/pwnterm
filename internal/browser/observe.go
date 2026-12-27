@@ -83,8 +83,12 @@ func (s *Session) handleTabEvent(tab *Tab, ev any) {
 		s.onLogEntry(tab, ev)
 	case *network.EventRequestWillBeSent:
 		s.onRequestWillBeSent(tab, ev)
+	case *network.EventRequestWillBeSentExtraInfo:
+		s.onRequestWillBeSentExtraInfo(tab, ev)
 	case *network.EventResponseReceived:
 		s.onResponseReceived(tab, ev)
+	case *network.EventResponseReceivedExtraInfo:
+		s.onResponseReceivedExtraInfo(tab, ev)
 	case *network.EventLoadingFinished:
 		s.onLoadingFinished(tab, ev)
 	case *network.EventLoadingFailed:
@@ -106,5 +110,7 @@ func (s *Session) clearObservationState() {
 	s.dialogs = nil
 	s.pendingDialogs = nil
 	s.dialogPolicy = nil
+	s.pendingCaptures = nil
+	s.pendingOrder = nil
 	s.obsMu.Unlock()
 }

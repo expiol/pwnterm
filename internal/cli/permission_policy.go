@@ -88,6 +88,55 @@ var defaultAutoAllowedTools = map[string]bool{
 	"memory_note":       true,
 }
 
+// readOnlyAndDisallowedPrecheck enforces --readonly and --disallow-tools as a
+// hard physical boundary before PermissionManager, --yes/AutoApprove,
+// bypassPermissions, or any explicit allow rule can permit a tool call.
+func (a *App) readOnlyAndDisallowedPrecheck(toolName string, input json.RawMessage) *types.PermissionDecision {
+	if a == nil || a.config == nil {
+		return nil
+	}
+	var aliases []string
+	if a.toolRegistry != nil {
+		if tl, ok := a.toolRegistry.Get(toolName); ok && tl != nil {
+			aliases = tl.Aliases()
+			if strings.TrimSpace(toolName) == "" {
+				toolName = tl.Name()
+			}
+		}
+	}
+	if disallowed := a.disallowedTools(); len(disallowed) > 0 {
+		if tools.IsDisallowedToolName(toolName, aliases, disallowed) {
+			return &types.PermissionDecision{
+				Behavior: types.PermissionBehaviorDeny,
+				Message:  fmt.Sprintf("tool %q is disabled by --disallow-tools", toolName),
+			}
+		}
+	}
+	if a.config.ReadOnly {
+		if tools.IsReadOnlyExcludedToolName(toolName) {
+			return &types.PermissionDecision{
+				Behavior: types.PermissionBehaviorDeny,
+				Message:  fmt.Sprintf("tool %q is blocked in --readonly mode", toolName),
+			}
+		}
+		for _, alias := range aliases {
+			if tools.IsReadOnlyExcludedToolName(alias) {
+				return &types.PermissionDecision{
+					Behavior: types.PermissionBehaviorDeny,
+					Message:  fmt.Sprintf("tool %q is blocked in --readonly mode", toolName),
+				}
+			}
+		}
+		if !tools.IsReadOnlySafeBuiltin(toolName) && !a.toolIsReadOnly(toolName, input) {
+			return &types.PermissionDecision{
+				Behavior: types.PermissionBehaviorDeny,
+				Message:  fmt.Sprintf("tool %q is blocked in --readonly mode (not read-only)", toolName),
+			}
+		}
+	}
+	return nil
+}
+
 // toolIsReadOnly resolves the live tool metadata, including MCP readOnlyHint and
 // per-input read-only decisions (for example configure_engagement list).
 func (a *App) toolIsReadOnly(toolName string, input json.RawMessage) bool {

@@ -84,6 +84,11 @@ type HostTools struct {
 	// permission precheck enforces task authorization + live operator approval
 	// for plugin_install, and SubAgentTools hides plugin_install entirely.
 	PluginAgent PluginAgent
+	// ReadOnly physically restricts the session/sub-agent surface to read-only
+	// inspection primitives (--readonly).
+	ReadOnly bool
+	// DisallowedTools physically removes and blocks named tools (--disallow-tools).
+	DisallowedTools []string
 }
 
 // RegisterHostTools registers the host-injected tools on top of the canonical
@@ -147,6 +152,12 @@ func RegisterHostTools(r *Registry, host HostTools) {
 		}
 		for _, wbTool := range NewWorkbenchTools(fallbackSet, nil) {
 			r.Register(wbTool)
+		}
+		for _, oastTool := range NewOASTTools(fallbackSet) {
+			r.Register(oastTool)
+		}
+		for _, secOpsTool := range NewSecOpsToolsWithBrowser(fallbackSet, host.Browser) {
+			r.Register(secOpsTool)
 		}
 	}
 	if host.SessionManager != nil || host.Fleet != nil {
@@ -214,6 +225,232 @@ func SubAgentTools(host HostTools) []types.Tool {
 			}
 		}
 	}
+	if host.ReadOnly || len(host.DisallowedTools) > 0 {
+		out = FilterReadOnlyAndDisallowed(out, host.ReadOnly, host.DisallowedTools)
+	}
+	return out
+}
+
+// readOnlySafeBuiltins enumerates the explicit safe read-only built-in tools
+// retained under --readonly regardless of dynamic metadata.
+var readOnlySafeBuiltins = map[string]bool{
+	"read":                 true,
+	"glob":                 true,
+	"grep":                 true,
+	"toolsearch":           true,
+	"list_findings":        true,
+	"list_assets":          true,
+	"list_untested_assets": true,
+	"list_identities":      true,
+	"list_hypotheses":      true,
+	"traffic_search":       true,
+	"read_artifact_slice":  true,
+	"search_worker_traces": true,
+	"attack_paths":         true,
+	"id_flow_graph":        true,
+}
+
+// readOnlyExcludedBuiltins enumerates tools that are strictly forbidden under
+// --readonly even when static or per-input metadata reports IsReadOnly == true
+// (for example WebFetch, tool_catalog, configure_runtime status, browser
+// snapshot, configure_engagement list, or read-only C2 listing tools).
+var readOnlyExcludedBuiltins = map[string]bool{
+	"bash":                  true,
+	"write":                 true,
+	"edit":                  true,
+	"multiedit":             true,
+	"webfetch":              true,
+	"browser":               true,
+	"browser_agent":         true,
+	"agent":                 true,
+	"http_request":          true,
+	"raw_http_request":      true,
+	"http_race_probe":       true,
+	"request_mutator":       true,
+	"js_recon":              true,
+	"openapi_diff":          true,
+	"ws_probe":              true,
+	"code_route_recon":      true,
+	"identity_session":      true,
+	"vuln_intel":            true,
+	"oast_allocate":         true,
+	"oast_poll":             true,
+	"traffic_replay_matrix": true,
+	"run_oracle":            true,
+	"session_open":          true,
+	"session_send":          true,
+	"session_exec":          true,
+	"session_close":         true,
+	"session_resize":        true,
+	"listener_open":         true,
+	"listener_close":        true,
+	"report_finding":        true,
+	"insert_assets":         true,
+	"record_fact":           true,
+	"record_retest":         true,
+	"record_graph_edge":     true,
+	"propose_hypothesis":    true,
+	"update_hypothesis":     true,
+	"record_evidence":       true,
+	"sync_recon":            true,
+	"plugin_install":        true,
+	"tool_catalog":          true,
+	"configure_engagement":  true,
+	"configure_runtime":     true,
+	"upsert_identity":       true,
+	"add_task_scope":        true,
+	"goal_met":              true,
+	"propose_roe":           true,
+	"manage_criteria":       true,
+	"memory_note":           true,
+	"taskkill":              true,
+	"todowrite":             true,
+	"enterplanmode":         true,
+	"exitplanmode":          true,
+}
+
+// NormalizeDisallowedTools splits comma-separated tool entries, trims
+// whitespace, and preserves order while deduplicating case-insensitively.
+func NormalizeDisallowedTools(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(raw))
+	var out []string
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			key := strings.ToLower(trimmed)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// IsReadOnlySafeBuiltin reports whether name is an explicitly whitelisted
+// read-only inspection built-in.
+func IsReadOnlySafeBuiltin(name string) bool {
+	return readOnlySafeBuiltins[strings.ToLower(strings.TrimSpace(name))]
+}
+
+// IsReadOnlyExcludedToolName reports whether name is strictly excluded from
+// --readonly sessions (including all c2_* broker tools).
+func IsReadOnlyExcludedToolName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	if strings.HasPrefix(lower, "c2_") {
+		return true
+	}
+	return readOnlyExcludedBuiltins[lower]
+}
+
+// IsDisallowedToolName reports whether name or any of its aliases matches an
+// entry in disallowed (case-insensitive, comma-separated entries supported).
+func IsDisallowedToolName(name string, aliases []string, disallowed []string) bool {
+	if len(disallowed) == 0 {
+		return false
+	}
+	blocked := make(map[string]bool, len(disallowed))
+	for _, item := range disallowed {
+		for _, part := range strings.Split(item, ",") {
+			if key := strings.ToLower(strings.TrimSpace(part)); key != "" {
+				blocked[key] = true
+			}
+		}
+	}
+	if len(blocked) == 0 {
+		return false
+	}
+	if blocked[strings.ToLower(strings.TrimSpace(name))] {
+		return true
+	}
+	for _, alias := range aliases {
+		if blocked[strings.ToLower(strings.TrimSpace(alias))] {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterReadOnlyAndDisallowed physically strips disallowed tools (matched
+// case-insensitively) and, when readOnly is true, retains only explicitly safe
+// read-only built-ins or tools whose static IsReadOnly metadata is true while
+// strictly excluding shell, file-write, delegation, C2, runtime/engagement
+// config, world-mutation, and active network tools.
+func FilterReadOnlyAndDisallowed(list []types.Tool, readOnly bool, disallowed []string) []types.Tool {
+	if len(list) == 0 {
+		return nil
+	}
+	if !readOnly && len(disallowed) == 0 {
+		out := make([]types.Tool, 0, len(list))
+		for _, t := range list {
+			if t != nil {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	blocked := make(map[string]bool, len(disallowed))
+	for _, item := range disallowed {
+		for _, part := range strings.Split(item, ",") {
+			if key := strings.ToLower(strings.TrimSpace(part)); key != "" {
+				blocked[key] = true
+			}
+		}
+	}
+	isBlocked := func(t types.Tool) bool {
+		if len(blocked) == 0 {
+			return false
+		}
+		if blocked[strings.ToLower(strings.TrimSpace(t.Name()))] {
+			return true
+		}
+		for _, alias := range t.Aliases() {
+			if blocked[strings.ToLower(strings.TrimSpace(alias))] {
+				return true
+			}
+		}
+		return false
+	}
+	isExcludedReadOnly := func(t types.Tool) bool {
+		if IsReadOnlyExcludedToolName(t.Name()) {
+			return true
+		}
+		for _, alias := range t.Aliases() {
+			if IsReadOnlyExcludedToolName(alias) {
+				return true
+			}
+		}
+		return false
+	}
+
+	out := make([]types.Tool, 0, len(list))
+	for _, t := range list {
+		if t == nil {
+			continue
+		}
+		if isBlocked(t) {
+			continue
+		}
+		if readOnly {
+			if isExcludedReadOnly(t) {
+				continue
+			}
+			if !IsReadOnlySafeBuiltin(t.Name()) && !t.IsReadOnly(nil) {
+				continue
+			}
+		}
+		out = append(out, t)
+	}
 	return out
 }
 
@@ -249,6 +486,8 @@ var auditWorkflowTools = map[string]bool{
 	"list_hypotheses": true, "read_artifact_slice": true, "search_worker_traces": true, "goal_met": true,
 	"manage_criteria": true, "record_evidence": true, "record_graph_edge": true,
 	"attack_paths": true, "memory_note": true,
+	"js_recon": true, "openapi_diff": true,
+	"code_route_recon": true, "vuln_intel": true, "id_flow_graph": true,
 	"plugin_search": true, "plugin_install": true,
 }
 
@@ -262,6 +501,8 @@ var analysisWorkflowTools = map[string]bool{
 	"read_artifact_slice": true, "record_fact": true, "goal_met": true,
 	"manage_criteria": true, "record_evidence": true, "record_graph_edge": true,
 	"attack_paths": true, "memory_note": true,
+	"js_recon": true, "openapi_diff": true,
+	"code_route_recon": true, "vuln_intel": true, "id_flow_graph": true,
 	"plugin_search": true, "plugin_install": true,
 }
 

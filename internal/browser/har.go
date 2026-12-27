@@ -258,15 +258,25 @@ func (s *Session) harEntryForLocked(requestID network.RequestID, tabID string) *
 }
 
 func (s *Session) onRequestWillBeSent(tab *Tab, ev *network.EventRequestWillBeSent) {
-	if ev.Request == nil {
+	if ev == nil || ev.Request == nil {
 		return
 	}
+	var emitRedirect func()
+	defer func() {
+		if emitRedirect != nil {
+			emitRedirect()
+		}
+	}()
 	s.obsMu.Lock()
 	defer s.obsMu.Unlock()
 	if s.closed.Load() {
 		return
 	}
-	e := s.harEntryForLocked(ev.RequestID, tab.ID)
+	tabID := ""
+	if tab != nil {
+		tabID = tab.ID
+	}
+	e := s.harEntryForLocked(ev.RequestID, tabID)
 	e.method = ev.Request.Method
 	e.url = ev.Request.URL
 	e.query = parseHARQuery(ev.Request.URL)
@@ -293,10 +303,11 @@ func (s *Session) onRequestWillBeSent(tab *Tab, ev *network.EventRequestWillBeSe
 	if ev.RedirectResponse != nil {
 		e.redirects++
 	}
+	emitRedirect = s.captureRequestWillBeSentLocked(tab, ev)
 }
 
 func (s *Session) onResponseReceived(tab *Tab, ev *network.EventResponseReceived) {
-	if ev.Response == nil {
+	if ev == nil || ev.Response == nil {
 		return
 	}
 	s.obsMu.Lock()
@@ -304,7 +315,11 @@ func (s *Session) onResponseReceived(tab *Tab, ev *network.EventResponseReceived
 	if s.closed.Load() {
 		return
 	}
-	e := s.harEntryForLocked(ev.RequestID, tab.ID)
+	tabID := ""
+	if tab != nil {
+		tabID = tab.ID
+	}
+	e := s.harEntryForLocked(ev.RequestID, tabID)
 	e.hasResponse = true
 	e.status = ev.Response.Status
 	e.statusText = ev.Response.StatusText
@@ -338,14 +353,25 @@ func (s *Session) onResponseReceived(tab *Tab, ev *network.EventResponseReceived
 	if ev.Type != "" {
 		e.resourceType = string(ev.Type)
 	}
+	s.captureResponseReceivedLocked(tab, ev)
 }
 
 func (s *Session) onLoadingFinished(tab *Tab, ev *network.EventLoadingFinished) {
+	if ev == nil {
+		return
+	}
+	var emit func()
+	defer func() {
+		if emit != nil {
+			emit()
+		}
+	}()
 	s.obsMu.Lock()
 	defer s.obsMu.Unlock()
 	if s.closed.Load() {
 		return
 	}
+	emit = s.captureLoadingFinishedLocked(tab, ev)
 	e := s.harByReq[ev.RequestID]
 	if e == nil {
 		return
@@ -361,12 +387,16 @@ func (s *Session) onLoadingFinished(tab *Tab, ev *network.EventLoadingFinished) 
 	}
 }
 
-func (s *Session) onLoadingFailed(tab *Tab, ev *network.EventLoadingFailed) {
+func (s *Session) onLoadingFailed(_ *Tab, ev *network.EventLoadingFailed) {
+	if ev == nil {
+		return
+	}
 	s.obsMu.Lock()
 	defer s.obsMu.Unlock()
 	if s.closed.Load() {
 		return
 	}
+	s.dropPendingCaptureLocked(ev.RequestID)
 	e := s.harByReq[ev.RequestID]
 	if e == nil {
 		return

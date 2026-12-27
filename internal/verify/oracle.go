@@ -22,9 +22,6 @@ import (
 // transport errors are reported in ProbeResult.Error and become a failed
 // assertion (verdict insufficient).
 func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt, error) {
-	if prober == nil {
-		return Receipt{}, fmt.Errorf("oracle prober is unavailable")
-	}
 	cfg := &runConfig{}
 	for _, opt := range opts {
 		if opt != nil {
@@ -34,6 +31,21 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 	norm, err := normalizeInput(in, cfg.allowWriteMethods)
 	if err != nil {
 		return Receipt{}, err
+	}
+	if norm.Oracle == OracleOASTCallback {
+		if cfg.validateURL != nil {
+			if verr := cfg.validateURL(norm.URL); verr != nil {
+				return Receipt{}, fmt.Errorf("oracle target (%s %s) refused before check: %w",
+					norm.Method, platform.RedactURL(norm.URL), verr)
+			}
+		}
+		if cfg.oastEvidence == nil {
+			return Receipt{}, fmt.Errorf("oast-callback evidence is unavailable")
+		}
+		return buildOASTCallbackReceipt(norm, *cfg.oastEvidence), nil
+	}
+	if prober == nil {
+		return Receipt{}, fmt.Errorf("oracle prober is unavailable")
 	}
 	nonce := strings.TrimSpace(cfg.nonce)
 	if nonce == "" {
@@ -85,6 +97,12 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 		verdict, assertions = evaluateUnauthExposure(norm, outcomes)
 	case OracleAuthBoundary:
 		verdict, assertions = evaluateAuthBoundary(norm, outcomes)
+	case OracleBflaWrite:
+		verdict, assertions = evaluateBflaWrite(norm, outcomes)
+	case OracleBooleanDiff:
+		verdict, assertions = evaluateBooleanDiff(norm, outcomes)
+	case OracleTimingDiff:
+		verdict, assertions = evaluateTimingDiff(norm, outcomes)
 	default:
 		return Receipt{}, fmt.Errorf("unsupported oracle %q", norm.Oracle)
 	}
@@ -102,6 +120,9 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 		NegativeControl: negativeControl,
 		Params: Params{
 			Roles:            norm.Roles,
+			Body:             norm.Body,
+			ContentType:      norm.ContentType,
+			MutatorID:        norm.MutatorID,
 			OwnerField:       norm.OwnerField,
 			OwnerValue:       norm.OwnerValue,
 			AttackerSubject:  norm.AttackerSubject,
@@ -109,6 +130,11 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 			SensitiveMarkers: norm.SensitiveMarkers,
 			BaselineRole:     norm.BaselineRole,
 			ControlURL:       platform.RedactURL(norm.ControlURL),
+			FalseURL:         platform.RedactURL(norm.FalseURL),
+			FalseBody:        norm.FalseBody,
+			ExpectedDelayMS:  norm.ExpectedDelayMS,
+			SamplePairs:      norm.SamplePairs,
+			InteractionID:    norm.InteractionID,
 		},
 	}
 	if negativeControl != nil {
@@ -123,7 +149,8 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 // auth-boundary). Callers map a positive verdict to Result=verified.
 func IsPositiveVerdict(oracleID, verdict string) bool {
 	switch oracleID {
-	case OracleBolaDiff, OracleUnauthExposure:
+	case OracleBolaDiff, OracleUnauthExposure, OracleOASTCallback,
+		OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
 		return verdict == VerdictVulnerable
 	case OracleAuthBoundary:
 		return verdict == VerdictBoundaryEnforced
@@ -135,12 +162,16 @@ func IsPositiveVerdict(oracleID, verdict string) bool {
 // control probe for an oracle.
 func NegativeControlRequestID(oracleID string) string {
 	switch oracleID {
-	case OracleBolaDiff:
+	case OracleBolaDiff, OracleBflaWrite:
 		return "attacker_nc"
 	case OracleUnauthExposure:
 		return "unauth_nc"
 	case OracleAuthBoundary:
 		return "admin_nc"
+	case OracleBooleanDiff:
+		return "diff_nc"
+	case OracleTimingDiff:
+		return "timing_nc"
 	}
 	return ""
 }
@@ -219,6 +250,18 @@ func buildPlan(in Input, nonce string) ([]ProbeSpec, *NegativeControl, error) {
 			ID: "admin_nc", Purpose: PurposeNegativeControl, Role: in.Roles.Admin, Method: in.Method, URL: ncURL,
 		})
 		return specs, nc, nil
+
+	case OracleBflaWrite:
+		specs, nc := buildBflaWritePlan(in, ncURL, nonce)
+		return specs, nc, nil
+
+	case OracleBooleanDiff:
+		specs, nc := buildBooleanDiffPlan(in, ncURL, nonce)
+		return specs, nc, nil
+
+	case OracleTimingDiff:
+		specs, nc := buildTimingDiffPlan(in, ncURL, nonce)
+		return specs, nc, nil
 	}
 	return nil, nil, fmt.Errorf("unsupported oracle %q", in.Oracle)
 }
@@ -234,6 +277,9 @@ func makeRequestRecord(spec ProbeSpec, res ProbeResult) RequestRecord {
 		BodyBytes:  len(res.Body),
 		TrafficID:  res.TrafficID,
 		Error:      res.Error,
+	}
+	if res.DurationMS >= 0 {
+		rec.DurationMS = res.DurationMS
 	}
 	if res.Error != "" {
 		rec.BodyBytes = 0
@@ -645,4 +691,100 @@ func evaluateAuthBoundary(in Input, out map[string]*probeOutcome) (string, []Ass
 		verdict = VerdictBoundaryEnforced
 	}
 	return verdict, as
+}
+
+// --- oast-callback ---------------------------------------------------------
+
+// EvaluateOASTCallback validates an OracleOASTCallback input and produces its
+// deterministic SHA-256 receipt from the verified out-of-band callback store state.
+func EvaluateOASTCallback(in Input, ev OASTCallbackEvidence) (Receipt, error) {
+	norm, err := in.Normalize()
+	if err != nil {
+		return Receipt{}, err
+	}
+	if norm.Oracle != OracleOASTCallback {
+		return Receipt{}, fmt.Errorf("EvaluateOASTCallback requires oracle=%q (got %q)", OracleOASTCallback, norm.Oracle)
+	}
+	return buildOASTCallbackReceipt(norm, ev), nil
+}
+
+func buildOASTCallbackReceipt(norm Input, ev OASTCallbackEvidence) Receipt {
+	var as []Assertion
+	sameTask := ev.InteractionExists && strings.TrimSpace(ev.InteractionTaskID) == norm.TaskID
+	addAssertion(&as, "interaction_registered", sameTask,
+		fmt.Sprintf("interaction %s exists=%t sameTask=%t", norm.InteractionID, ev.InteractionExists, sameTask))
+
+	findingBound := sameTask && (strings.TrimSpace(ev.BoundFindingID) == "" || strings.TrimSpace(ev.BoundFindingID) == norm.FindingID)
+	boundDetail := fmt.Sprintf("interaction boundFindingId=%q candidate=%q", ev.BoundFindingID, norm.FindingID)
+	addAssertion(&as, "finding_binding_matches", findingBound, boundDetail)
+
+	received := sameTask && ev.EventCount > 0 && strings.TrimSpace(ev.EventID) != ""
+	addAssertion(&as, "callback_received", received,
+		fmt.Sprintf("events=%d eventId=%q late=%t", ev.EventCount, ev.EventID, ev.Late))
+
+	hmacOK := received && ev.HMACValid && ev.InteractionHMACOK
+	addAssertion(&as, "hmac_signature_valid", hmacOK,
+		fmt.Sprintf("eventHmacValid=%t interactionHmacValid=%t", ev.HMACValid, ev.InteractionHMACOK))
+
+	shaClean := strings.ToLower(strings.TrimSpace(ev.RawSHA256))
+	blobOK := hmacOK && ev.BlobVerified && isLowerHex(shaClean, 64) && ev.RawByteSize > 0
+	addAssertion(&as, "raw_wire_blob_verified", blobOK,
+		fmt.Sprintf("blobVerified=%t rawSha256=%s bytes=%d", ev.BlobVerified, shaClean, ev.RawByteSize))
+
+	cbMethod := strings.ToUpper(strings.TrimSpace(ev.EventMethod))
+	if cbMethod == "" {
+		cbMethod = norm.Method
+	}
+	cbURL := strings.TrimSpace(ev.CallbackURL)
+	if cbURL == "" {
+		cbURL = norm.URL
+	}
+	rec := RequestRecord{
+		ID:        "oast_callback",
+		Purpose:   PurposeCallback,
+		Role:      RoleUnauth,
+		Method:    cbMethod,
+		URL:       platform.RedactURL(cbURL),
+		BodyBytes: ev.RawByteSize,
+	}
+	if received && blobOK {
+		rec.StatusCode = 200
+		rec.BodySHA256 = shaClean
+	} else {
+		rec.BodyBytes = 0
+		switch {
+		case !sameTask:
+			rec.Error = "interaction not found in current task"
+		case !findingBound:
+			rec.Error = "interaction bound to another finding"
+		case !received:
+			rec.Error = "no HMAC-verified callback event received"
+		case !hmacOK:
+			rec.Error = "callback HMAC verification failed"
+		default:
+			rec.Error = "raw wire CAS blob missing or corrupt"
+		}
+	}
+
+	verdict := VerdictInsufficient
+	if allAssertionsPass(as) {
+		verdict = VerdictVulnerable
+	}
+	receipt := Receipt{
+		OracleID:   norm.Oracle,
+		Version:    Version,
+		TaskID:     norm.TaskID,
+		FindingID:  norm.FindingID,
+		Method:     norm.Method,
+		URL:        platform.RedactURL(norm.URL),
+		Verdict:    verdict,
+		Assertions: as,
+		Requests:   []RequestRecord{rec},
+		Params: Params{
+			Roles:         norm.Roles,
+			InteractionID: norm.InteractionID,
+		},
+	}
+	receipt.Digest = ReceiptDigest(receipt)
+	return receipt
 }

@@ -76,6 +76,10 @@ type Config struct {
 	// Remote Fleet sessions are never recorded: the coordinator only holds the
 	// live view/action proxy for them.
 	Recording *RecordingConfig
+	// ExchangeSink optionally receives full HTTP/HTTPS exchanges observed via
+	// CDP inside Chrome (plaintext headers/bodies before TLS encryption and
+	// after TLS decryption) without altering Session.HAR redaction.
+	ExchangeSink ExchangeSink
 }
 
 // BrowserOpenOptions overrides manager-level launch defaults for one session.
@@ -146,7 +150,14 @@ func NewManager(cfg Config) *Manager {
 }
 
 // Config returns a copy of the manager configuration.
-func (m *Manager) Config() Config { return m.cfg }
+func (m *Manager) Config() Config {
+	if m == nil {
+		return Config{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cfg
+}
 
 var sessionCounter atomic.Uint64
 
@@ -237,6 +248,10 @@ type Session struct {
 	dialogs            []*DialogInfo
 	pendingDialogs     map[string]*DialogInfo
 	dialogPolicy       *dialogPolicy
+	exchangeSink       ExchangeSink
+	pendingCaptures    map[network.RequestID]*pendingExchange
+	pendingOrder       []network.RequestID
+	captureSem         chan struct{}
 
 	// rec is the bounded in-memory screencast recorder for this local session
 	// (see recording.go). It is created at Launch even when recording is
@@ -362,6 +377,8 @@ func (m *Manager) LaunchWithOptions(ctx context.Context, openOpts BrowserOpenOpt
 		owner:              m,
 		downloadDir:        downloadDirFor(id),
 		autoDismissDialogs: true,
+		exchangeSink:       cfg.ExchangeSink,
+		captureSem:         make(chan struct{}, maxConcurrentExchangeFetches),
 		rec:                newRecorder(normalizeRecordingConfig(cfg.Recording)),
 	}
 
@@ -409,6 +426,7 @@ func (m *Manager) LaunchWithOptions(ctx context.Context, openOpts BrowserOpenOpt
 	if m.sessions == nil {
 		m.sessions = make(map[string]*Session)
 	}
+	s.SetExchangeSink(m.cfg.ExchangeSink)
 	m.sessions[s.ID] = s
 	m.mu.Unlock()
 	// The session now owns the profile; keep the directory on Close.
@@ -420,7 +438,7 @@ func (m *Manager) LaunchWithOptions(ctx context.Context, openOpts BrowserOpenOpt
 // the manager Config without touching the filesystem. Profile directories are
 // resolved by LaunchWithOptions once a usable Chrome executable is known.
 func (m *Manager) applyOpenOptions(opts BrowserOpenOptions) (Config, string, error) {
-	cfg := m.cfg
+	cfg := m.Config()
 	profile := strings.TrimSpace(opts.Profile)
 	userDataDir := strings.TrimSpace(opts.UserDataDir)
 	if profile != "" {
@@ -450,7 +468,7 @@ func (m *Manager) applyOpenOptions(opts BrowserOpenOptions) (Config, string, err
 // profiles (without creating or inspecting it).
 func (m *Manager) ProfilesRoot() string { return m.profilesRoot() }
 
-func (m *Manager) profilesRoot() string { return ProfilesRoot(m.cfg.ProfilesDir) }
+func (m *Manager) profilesRoot() string { return ProfilesRoot(m.Config().ProfilesDir) }
 
 // Profile returns the named persistent profile used by the session, or "" when
 // it runs ephemerally (or on an explicit Config.UserDataDir).

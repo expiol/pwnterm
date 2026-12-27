@@ -188,5 +188,217 @@ class TokenUsageExtractionTests(unittest.TestCase):
         self.assertEqual(runner.extract_token_usage(json.dumps(event)), (1050, 20))
 
 
+class FourBandPrioritySchedulerTests(unittest.TestCase):
+    def _cfg(self, **overrides) -> runner.RunnerConfig:
+        cfg = runner.RunnerConfig()
+        cfg.revisit_rounds = 3
+        cfg.fill_idle_revisits = True
+        cfg.visit_floor_seconds = 180.0
+        cfg.dry_defer_waves = 3
+        cfg.deepchain_slots = 1
+        cfg.max_concurrency = 3
+        for k, v in overrides.items():
+            setattr(cfg, k, v)
+        return cfg
+
+    def test_four_bands_strict_precedence(self):
+        cfg = self._cfg()
+        now = 1000.0
+        b0 = runner.SchedulerEntry("b0", _ch("b0", "hard", 100, 1), queued_since_mono=now, visit_count=0)
+        b1_ready = runner.SchedulerEntry(
+            "b1-ready",
+            _ch("b1-ready", "hard", 100, 1),
+            queued_since_mono=now - 200.0,
+            visit_count=1,
+            last_visit_mono=now - 200.0,
+        )
+        b2_idle = runner.SchedulerEntry(
+            "b2-idle",
+            _ch("b2-idle", "easy", 900, 1),
+            queued_since_mono=now - 10.0,
+            visit_count=1,
+            last_visit_mono=now - 10.0,
+        )
+        b3_dry = runner.SchedulerEntry(
+            "b3-dry",
+            _ch("b3-dry", "easy", 900, 1),
+            queued_since_mono=now - 500.0,
+            visit_count=3,
+            last_visit_mono=now - 500.0,
+            dry_waves=3,
+        )
+        b3_stall = runner.SchedulerEntry(
+            "b3-stall",
+            _ch("b3-stall", "easy", 1000, 1),
+            queued_since_mono=now - 500.0,
+            visit_count=1,
+            last_visit_mono=now - 500.0,
+            no_progress_stopped=True,
+        )
+        self.assertEqual(runner.classify_visit_band(cfg, b0, now), 0)
+        self.assertEqual(runner.classify_visit_band(cfg, b1_ready, now), 1)
+        self.assertEqual(runner.classify_visit_band(cfg, b2_idle, now), 2)
+        self.assertEqual(runner.classify_visit_band(cfg, b3_dry, now), 3)
+        self.assertEqual(runner.classify_visit_band(cfg, b3_stall, now), 3)
+
+        ordered = sorted(
+            [b3_stall, b2_idle, b3_dry, b1_ready, b0],
+            key=lambda e: runner.scheduler_priority_key(cfg, e, now),
+        )
+        self.assertEqual(
+            [e.code for e in ordered],
+            ["b0", "b1-ready", "b2-idle", "b3-stall", "b3-dry"],
+        )
+
+    def test_partial_progress_and_metadata_updates_promote_to_band_one(self):
+        cfg = self._cfg(visit_floor_seconds=600.0)
+        now = 1000.0
+        partial_ch = _ch("partial", "medium", 400, 2)
+        partial_ch["correct_flag_count"] = 1
+        partial = runner.SchedulerEntry(
+            "partial", partial_ch, queued_since_mono=now - 5.0, visit_count=1, last_visit_mono=now - 5.0
+        )
+        updated = runner.SchedulerEntry(
+            "updated",
+            _ch("updated", "medium", 400, 1),
+            queued_since_mono=now - 5.0,
+            visit_count=2,
+            last_visit_mono=now - 5.0,
+            dry_waves=4,
+            no_progress_stopped=True,
+            metadata_updated=True,
+        )
+        self.assertEqual(runner.classify_visit_band(cfg, partial, now), 1)
+        self.assertEqual(runner.classify_visit_band(cfg, updated, now), 1)
+
+    def test_near_solve_bonus_orders_partial_solves_ahead_within_band_and_difficulty(self):
+        cfg = self._cfg()
+        now = 500.0
+        ch_2of3 = _ch("two-thirds", "medium", 300, 3)
+        ch_2of3["correct_flag_count"] = 2
+        ch_1of3 = _ch("one-third", "medium", 600, 3)
+        ch_1of3["correct_flag_count"] = 1
+        e_2of3 = runner.SchedulerEntry("two-thirds", ch_2of3, now, visit_count=1, last_visit_mono=now - 300)
+        e_1of3 = runner.SchedulerEntry("one-third", ch_1of3, now, visit_count=1, last_visit_mono=now - 300)
+        ordered = sorted([e_1of3, e_2of3], key=lambda e: runner.scheduler_priority_key(cfg, e, now))
+        self.assertEqual([e.code for e in ordered], ["two-thirds", "one-third"])
+
+    def test_worth_score_accounts_for_hints_waiting_wrongs_and_start_failures(self):
+        base = _ch("c", "easy", 200, 2)  # 100 / flag
+        self.assertAlmostEqual(runner.compute_worth_score(base), 100.0)
+
+        free_hint_ch = dict(base, hint_cost_radio=0)
+        self.assertAlmostEqual(runner.compute_worth_score(free_hint_ch), 125.0)
+
+        paid_hint_ch = dict(base, hint_cost_radio=0.25)
+        self.assertAlmostEqual(runner.compute_worth_score(paid_hint_ch), 100.0)
+        self.assertAlmostEqual(runner.compute_worth_score(paid_hint_ch, has_hints=True), 125.0)
+
+        adjusted = runner.compute_worth_score(
+            free_hint_ch,
+            waiting_minutes=15.0,
+            wrong_count=2,
+            start_failures=1,
+        )
+        # 100 + 25 + 15 - 40 - 50 = 50
+        self.assertAlmostEqual(adjusted, 50.0)
+
+    def test_elastic_deepchain_slots_skip_multi_when_band01_single_waiting_and_relax_otherwise(self):
+        cfg = self._cfg(deepchain_slots=1, max_concurrency=3)
+        reg = runner.ActiveRegistry()
+        now = 100.0
+        m1 = runner.SchedulerEntry("m1", _ch("m1", "easy", 600, 2), now)
+        m2 = runner.SchedulerEntry("m2", _ch("m2", "easy", 500, 2), now)
+        s1 = runner.SchedulerEntry("s1", _ch("s1", "medium", 200, 1), now)
+
+        # Pick 1: s1 is waiting in Band 0 -> cap is 1 -> m1 takes the 1 deepchain slot.
+        picked1, cap1 = runner.pick_next_dispatchable(cfg, reg, [m1, m2, s1], now)
+        self.assertEqual(cap1, 1)
+        self.assertEqual(picked1.code, "m1")
+        m1.in_flight = True
+
+        # Pick 2: s1 is STILL waiting in Band 0 -> cap stays 1 -> m2 is skipped, s1 is picked!
+        picked2, cap2 = runner.pick_next_dispatchable(cfg, reg, [m2, s1], now)
+        self.assertEqual(cap2, 1)
+        self.assertEqual(picked2.code, "s1")
+        s1.in_flight = True
+
+        # Pick 3: no Band 0/1 single-flag challenge remains waiting -> cap relaxes to max_concurrency (3)!
+        picked3, cap3 = runner.pick_next_dispatchable(cfg, reg, [m2], now)
+        self.assertEqual(cap3, 3)
+        self.assertEqual(picked3.code, "m2")
+        self.assertEqual(reg.deepchain_count(), 2)
+
+    def test_submit_runtime_error_releases_deepchain_slot_and_rolls_back_entry(self):
+        from pathlib import Path
+        import time
+
+        cfg = self._cfg(deepchain_slots=1, max_concurrency=2)
+
+        class _SilentLogger:
+            def __init__(self):
+                self.events = []
+
+            def scrub(self, text):
+                return str(text)
+
+            def event(self, event, **fields):
+                self.events.append((event, fields))
+
+        class _ClosedExecutor:
+            def submit(self, fn, *args, **kwargs):
+                raise RuntimeError("cannot schedule new futures after shutdown")
+
+        logger = _SilentLogger()
+        ctx = runner.RunContext(
+            cfg=cfg,
+            client=None,  # type: ignore[arg-type]
+            logger=logger,  # type: ignore[arg-type]
+            run_dir=Path("/tmp/tsec-submit-fail-test"),
+            run_id="test-submit-fail",
+            work_deadline=time.monotonic() + 600.0,
+            started_mono=time.monotonic(),
+        )
+        now = 100.0
+        multi = runner.SchedulerEntry(
+            "multi-dc",
+            _ch("multi-dc", "easy", 600, 3),
+            queued_since_mono=now,
+            visit_count=1,
+            metadata_updated=True,
+        )
+        single = runner.SchedulerEntry(
+            "single-1",
+            _ch("single-1", "medium", 200, 1),
+            queued_since_mono=now,
+            visit_count=1,
+            last_visit_mono=now - 300.0,
+        )
+
+        chosen, cap = runner.pick_next_dispatchable(cfg, ctx.registry, [multi, single], now)
+        self.assertEqual(chosen.code, "multi-dc")
+        self.assertEqual(ctx.registry.deepchain_count(), 1)
+
+        in_flight = {}
+        ok = runner._submit_scheduled_challenge(
+            _ClosedExecutor(),  # type: ignore[arg-type]
+            ctx,
+            cfg,
+            logger,  # type: ignore[arg-type]
+            in_flight,
+            chosen,
+            cap,
+            now,
+            500.0,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(in_flight, {})
+        self.assertFalse(chosen.in_flight)
+        self.assertEqual(chosen.visit_count, 1)
+        self.assertTrue(chosen.metadata_updated)
+        self.assertEqual(ctx.registry.deepchain_count(), 0)
+        self.assertTrue(any(ev == "scheduler_submit_failed" for ev, _ in logger.events))
+
+
 if __name__ == "__main__":
     unittest.main()

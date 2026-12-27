@@ -68,6 +68,10 @@ func newHTTPRequestTool(set *platformToolset) *httpRequestTool {
 					"'unauth' (or anonymous) strips credential/session headers and records identity_role = 'unauth'. " +
 					"When omitted, a request with no credential-like header is recorded as 'unauth'; a request carrying raw auth headers is recorded with identity_role = '' (unattributed, never guessed).",
 			},
+			"mutator_id": map[string]any{
+				"type":        "string",
+				"description": "Optional task-scoped request_mutator name or ID to sign/transform the request after role headers/cookies are attached.",
+			},
 		},
 		"required": []string{"url"},
 	}
@@ -89,6 +93,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		Via             string            `json:"via,omitempty"`
 		ProxyProfile    string            `json:"proxy_profile,omitempty"`
 		Role            string            `json:"role,omitempty"`
+		MutatorID       string            `json:"mutator_id,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -123,6 +128,34 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	method := strings.ToUpper(strings.TrimSpace(input.Method))
 	if method == "" {
 		method = http.MethodGet
+	}
+	if strings.TrimSpace(input.MutatorID) != "" {
+		reqPath := parsed.RequestURI()
+		if reqPath == "" {
+			reqPath = "/"
+		}
+		mutOut, merr := applyTaskRequestMutator(ctx, t.set.service.Store(), taskID, input.MutatorID, mutatorRequestInput{
+			Method:  method,
+			URL:     rawURL,
+			Path:    reqPath,
+			Headers: input.Headers,
+			Body:    input.Body,
+		})
+		if merr != nil {
+			return nil, merr
+		}
+		input.Headers = mutOut.Headers
+		input.Body = mutOut.Body
+		outPath := mutOut.Path
+		if outPath == "" {
+			outPath = reqPath
+		}
+		validatedURL, reparsed, _, verr := validateMutatedTargetURL(ctx, t.set.service.Store(), task, parsed, reqPath, outPath, false)
+		if verr != nil {
+			return nil, fmt.Errorf("request_mutator %q target validation failed: %w", input.MutatorID, verr)
+		}
+		rawURL = validatedURL
+		parsed = reparsed
 	}
 	timeout := time.Duration(input.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -257,7 +290,8 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	if input.Insecure != nil {
 		insecure = *input.Insecure
 	}
-	request, err := http.NewRequestWithContext(ctx, method, rawURL, strings.NewReader(input.Body))
+	reqCtx := withDialTargetURL(ctx, rawURL)
+	request, err := http.NewRequestWithContext(reqCtx, method, rawURL, strings.NewReader(input.Body))
 	if err != nil {
 		return nil, err
 	}
@@ -276,13 +310,17 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 			ForceAttemptHTTP2: true,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: insecure},
 			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+				targetForScope := dialTargetURLFrom(dialCtx, rawURL)
 				if resolvedLocalVia != "" && t.set.fleet != nil {
-					return t.set.fleet.DialViaNode(dialCtx, resolvedLocalVia, taskID, rawURL, addr)
+					return t.set.fleet.DialViaNode(dialCtx, resolvedLocalVia, taskID, targetForScope, addr)
 				}
 				if haveProxyRoute {
-					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, rawURL, addr)
+					return currentProxyRouteResolver().DialProxyRoute(dialCtx, proxyRoute, targetForScope, addr)
 				}
-				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, rawURL, addr); used {
+				if conn, used, sErr := dialScopedIfActive(dialCtx, targetForScope, addr); used {
+					return conn, sErr
+				}
+				if conn, used, pErr := dialPinnedEgressIfActive(dialCtx, targetForScope, addr); used {
 					return conn, pErr
 				}
 				host, port, splitErr := net.SplitHostPort(addr)
@@ -325,6 +363,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 				return fmt.Errorf("redirect target %q is outside the authorized scope (%s)",
 					nextReq.URL.Host, reason)
 			}
+			*nextReq = *nextReq.WithContext(withDialTargetURL(nextReq.Context(), nextReq.URL.String()))
 			return nil
 		}
 	}

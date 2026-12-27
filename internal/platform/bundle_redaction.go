@@ -103,6 +103,10 @@ func RedactIdentityForExport(ident Identity) Identity {
 	if strings.TrimSpace(ident.CookiesRaw) != "" {
 		out.CookiesRaw = bundleRedactedMarker
 	}
+	if trimmedRecipe := strings.TrimSpace(ident.RenewalRecipeJSON); trimmedRecipe != "" && trimmedRecipe != "{}" {
+		out.RenewalRecipeJSON = bundleRedactedMarker
+	}
+	out.CanaryURL = redactBundleText(ident.CanaryURL)
 	out.Note = redactBundleText(ident.Note)
 	out.Source = redactBundleText(ident.Source)
 	return out

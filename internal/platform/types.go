@@ -157,17 +157,24 @@ type TaskBudget struct {
 
 // Identity holds one named role's authentication material for multi-identity replay/diff.
 type Identity struct {
-	ID         string            `json:"id"`
-	TaskID     string            `json:"taskId"`
-	RoleName   string            `json:"roleName"`
-	Kind       string            `json:"kind"` // header_set | cookie | bearer | basic | ssh_key
-	Headers    map[string]string `json:"headers,omitempty"`
-	CookiesRaw string            `json:"cookiesRaw,omitempty"`
-	Note       string            `json:"note,omitempty"`
-	Valid      bool              `json:"valid"`
-	Source     string            `json:"source,omitempty"`
-	CreatedAt  time.Time         `json:"createdAt"`
-	UpdatedAt  time.Time         `json:"updatedAt"`
+	ID                string            `json:"id"`
+	TaskID            string            `json:"taskId"`
+	RoleName          string            `json:"roleName"`
+	Tenant            string            `json:"tenant,omitempty"`
+	Kind              string            `json:"kind"` // header_set | cookie | bearer | basic | ssh_key
+	Headers           map[string]string `json:"headers,omitempty"`
+	CookiesRaw        string            `json:"cookiesRaw,omitempty"`
+	CanaryURL         string            `json:"canaryUrl,omitempty"`
+	ExpectedStatus    int               `json:"expectedStatus,omitempty"`
+	ExpectedMarker    string            `json:"expectedMarker,omitempty"`
+	RenewalRecipeJSON string            `json:"renewalRecipeJson,omitempty"`
+	SessionVersion    int               `json:"sessionVersion,omitempty"`
+	LastVerifiedAt    time.Time         `json:"lastVerifiedAt,omitempty"`
+	Note              string            `json:"note,omitempty"`
+	Valid             bool              `json:"valid"`
+	Source            string            `json:"source,omitempty"`
+	CreatedAt         time.Time         `json:"createdAt"`
+	UpdatedAt         time.Time         `json:"updatedAt"`
 }
 
 // Hypothesis is an executable investigation node in the task's attack/exploration tree.
@@ -581,6 +588,9 @@ type Traffic struct {
 	RequestBody     string `json:"requestBody,omitempty"`
 	ResponseHeaders string `json:"responseHeaders,omitempty"`
 	ResponseBody    string `json:"responseBody,omitempty"`
+	RequestBlobRef  string `json:"requestBlobRef,omitempty"`
+	ResponseBlobRef string `json:"responseBlobRef,omitempty"`
+	IsBinary        bool   `json:"isBinary,omitempty"`
 	DurationMS      int64  `json:"durationMs,omitempty"`
 	Source          string `json:"source,omitempty"`
 	// ProxyProfile attributes the exchange to a named egress proxy profile id
@@ -595,6 +605,69 @@ type Traffic struct {
 	RuntimeID    string    `json:"runtimeId,omitempty"`
 	ViaRuntimeID string    `json:"viaRuntimeId,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// OASTInteraction is one task-scoped HMAC-signed out-of-band callback endpoint.
+type OASTInteraction struct {
+	ID           string    `json:"id"`
+	TaskID       string    `json:"taskId"`
+	FindingID    string    `json:"findingId,omitempty"`
+	Token        string    `json:"token"`
+	SigHex       string    `json:"sigHex"`
+	CallbackPath string    `json:"callbackPath"`
+	CallbackURL  string    `json:"callbackUrl"`
+	ListenAddr   string    `json:"listenAddr"`
+	Label        string    `json:"label,omitempty"`
+	Status       string    `json:"status"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// OASTEvent records one inbound raw-wire HTTP callback received for an OASTInteraction.
+type OASTEvent struct {
+	ID             string    `json:"id"`
+	InteractionID  string    `json:"interactionId"`
+	TaskID         string    `json:"taskId"`
+	RemoteAddr     string    `json:"remoteAddr"`
+	Method         string    `json:"method"`
+	Path           string    `json:"path"`
+	HeadersSummary string    `json:"headersSummary,omitempty"`
+	BodyPreview    string    `json:"bodyPreview,omitempty"`
+	RawWireBlobRef string    `json:"rawWireBlobRef"`
+	RawSHA256      string    `json:"rawSha256"`
+	ByteSize       int64     `json:"byteSize"`
+	HMACValid      bool      `json:"hmacValid"`
+	Late           bool      `json:"late"`
+	ReceivedAt     time.Time `json:"receivedAt"`
+}
+
+// AllocateOASTInput configures a new HMAC-signed callback interaction.
+type AllocateOASTInput struct {
+	TaskID     string `json:"taskId"`
+	FindingID  string `json:"findingId,omitempty"`
+	Label      string `json:"label,omitempty"`
+	TTLSeconds int    `json:"ttlSeconds,omitempty"`
+	BindAddr   string `json:"bindAddr,omitempty"`
+}
+
+// RequestMutatorRecord persists a task-scoped request signer/transformer recipe.
+type RequestMutatorRecord struct {
+	ID         string    `json:"id"`
+	TaskID     string    `json:"taskId"`
+	Name       string    `json:"name"`
+	Kind       string    `json:"kind"`
+	ConfigJSON string    `json:"configJson"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// RaceProbeRunRecord persists an idempotency-keyed http_race_probe outcome per task.
+type RaceProbeRunRecord struct {
+	TaskID             string    `json:"taskId"`
+	IdempotencyKey     string    `json:"idempotencyKey"`
+	RequestFingerprint string    `json:"requestFingerprint"`
+	ResultJSON         string    `json:"resultJson"`
+	CreatedAt          time.Time `json:"createdAt"`
 }
 
 // Report is a rendered engagement deliverable.

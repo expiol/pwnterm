@@ -55,6 +55,10 @@ const (
 	OracleBolaDiff       = platform.OracleBolaDiff
 	OracleUnauthExposure = platform.OracleUnauthExposure
 	OracleAuthBoundary   = platform.OracleAuthBoundary
+	OracleOASTCallback   = platform.OracleOASTCallback
+	OracleBflaWrite      = "bfla-write"
+	OracleBooleanDiff    = "boolean-diff"
+	OracleTimingDiff     = "timing-diff"
 
 	Version = platform.OracleReceiptVersion
 
@@ -70,6 +74,7 @@ const (
 	PurposeBaseline        = "baseline"
 	PurposeControl         = "control"
 	PurposeNegativeControl = "negative_control"
+	PurposeCallback        = "callback"
 )
 
 // TrustedMethod returns the deterministic_rule method name for an oracle id.
@@ -98,6 +103,9 @@ type Input struct {
 	Oracle           string   `json:"oracle"`
 	URL              string   `json:"url"`
 	Method           string   `json:"method,omitempty"`
+	Body             string   `json:"body,omitempty"`
+	ContentType      string   `json:"content_type,omitempty"`
+	MutatorID        string   `json:"mutator_id,omitempty"`
 	TimeoutSeconds   int      `json:"timeout_seconds,omitempty"`
 	Roles            Roles    `json:"roles,omitempty"`
 	OwnerField       string   `json:"owner_field,omitempty"`
@@ -107,6 +115,11 @@ type Input struct {
 	SensitiveMarkers []string `json:"sensitive_markers,omitempty"`
 	BaselineRole     string   `json:"baseline_role,omitempty"`
 	ControlURL       string   `json:"control_url,omitempty"`
+	FalseURL         string   `json:"false_url,omitempty"`
+	FalseBody        string   `json:"false_body,omitempty"`
+	ExpectedDelayMS  int      `json:"expected_delay_ms,omitempty"`
+	SamplePairs      int      `json:"sample_pairs,omitempty"`
+	InteractionID    string   `json:"interaction_id,omitempty"`
 }
 
 // Assertion is one deterministic oracle check. Detail is safe to persist: it
@@ -128,6 +141,7 @@ type RequestRecord struct {
 	URL             string   `json:"url"`
 	StatusCode      int      `json:"statusCode"`
 	BodyBytes       int      `json:"bodyBytes"`
+	DurationMS      int64    `json:"durationMs,omitempty"`
 	BodySHA256      string   `json:"bodySha256,omitempty"`
 	CanonicalSHA256 string   `json:"canonicalSha256,omitempty"`
 	JSONKeys        []string `json:"jsonKeys,omitempty"`
@@ -147,6 +161,9 @@ type NegativeControl struct {
 // Params records the normalized oracle parameters needed to reproduce a run.
 type Params struct {
 	Roles            Roles    `json:"roles"`
+	Body             string   `json:"body,omitempty"`
+	ContentType      string   `json:"content_type,omitempty"`
+	MutatorID        string   `json:"mutator_id,omitempty"`
 	OwnerField       string   `json:"ownerField,omitempty"`
 	OwnerValue       string   `json:"ownerValue,omitempty"`
 	AttackerSubject  string   `json:"attackerSubject,omitempty"`
@@ -154,6 +171,32 @@ type Params struct {
 	SensitiveMarkers []string `json:"sensitiveMarkers,omitempty"`
 	BaselineRole     string   `json:"baselineRole,omitempty"`
 	ControlURL       string   `json:"controlUrl,omitempty"`
+	FalseURL         string   `json:"false_url,omitempty"`
+	FalseBody        string   `json:"false_body,omitempty"`
+	ExpectedDelayMS  int      `json:"expected_delay_ms,omitempty"`
+	SamplePairs      int      `json:"sample_pairs,omitempty"`
+	InteractionID    string   `json:"interactionId,omitempty"`
+}
+
+// OASTCallbackEvidence supplies verified out-of-band callback state from the
+// platform store to EvaluateOASTCallback / Run(WithOASTEvidence(...)).
+type OASTCallbackEvidence struct {
+	InteractionExists bool
+	InteractionID     string
+	InteractionTaskID string
+	BoundFindingID    string
+	CallbackURL       string
+	EventCount        int
+	EventID           string
+	EventMethod       string
+	EventPath         string
+	HMACValid         bool
+	InteractionHMACOK bool
+	Late              bool
+	RawWireBlobRef    string
+	RawSHA256         string
+	RawByteSize       int
+	BlobVerified      bool
 }
 
 // Receipt is the deterministic JSON oracle receipt: oracleId/version/verdict,
@@ -177,11 +220,13 @@ type Receipt struct {
 
 // ProbeSpec describes a single live probe to execute.
 type ProbeSpec struct {
-	ID      string
-	Purpose string
-	Role    string
-	Method  string
-	URL     string
+	ID          string
+	Purpose     string
+	Role        string
+	Method      string
+	URL         string
+	Body        string `json:"body,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
 }
 
 // ProbeResult is what a Prober returns for one probe. Returning a non-nil error
@@ -191,7 +236,7 @@ type ProbeSpec struct {
 type ProbeResult struct {
 	StatusCode int
 	Body       []byte
-	DurationMS int64
+	DurationMS int64 `json:"durationMs,omitempty"`
 	TrafficID  string
 	Error      string
 }
@@ -209,6 +254,16 @@ type runConfig struct {
 	nonce             string
 	validateURL       func(rawURL string) error
 	allowWriteMethods bool
+	oastEvidence      *OASTCallbackEvidence
+}
+
+// WithOASTEvidence attaches out-of-band callback store verification details for
+// an OracleOASTCallback run.
+func WithOASTEvidence(ev OASTCallbackEvidence) Option {
+	return func(c *runConfig) {
+		cp := ev
+		c.oastEvidence = &cp
+	}
 }
 
 // WithNonce pins the negative-control nonce (16 lowercase hex chars). It is
@@ -482,6 +537,28 @@ func (in Input) NormalizeForReplay() (Input, error) {
 	return normalizeInput(in, true)
 }
 
+func builtinOracleIDs() []string {
+	return []string{
+		OracleBolaDiff,
+		OracleUnauthExposure,
+		OracleAuthBoundary,
+		OracleOASTCallback,
+		OracleBflaWrite,
+		OracleBooleanDiff,
+		OracleTimingDiff,
+	}
+}
+
+func defaultJSONContentType(bodies ...string) string {
+	for _, b := range bodies {
+		trimmed := strings.TrimSpace(b)
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			return "application/json"
+		}
+	}
+	return ""
+}
+
 func normalizeInput(in Input, allowWrites bool) (Input, error) {
 	out := in
 	out.TaskID = strings.TrimSpace(out.TaskID)
@@ -489,27 +566,87 @@ func normalizeInput(in Input, allowWrites bool) (Input, error) {
 	out.Oracle = strings.ToLower(strings.TrimSpace(out.Oracle))
 	out.URL = strings.TrimSpace(out.URL)
 	out.Method = strings.ToUpper(strings.TrimSpace(out.Method))
+	out.ContentType = strings.TrimSpace(out.ContentType)
+	out.MutatorID = strings.TrimSpace(out.MutatorID)
 	out.OwnerField = strings.TrimSpace(out.OwnerField)
 	out.OwnerValue = strings.TrimSpace(out.OwnerValue)
 	out.AttackerSubject = strings.TrimSpace(out.AttackerSubject)
 	out.BaselineRole = normalizeRole(out.BaselineRole)
 	out.ControlURL = strings.TrimSpace(out.ControlURL)
+	out.FalseURL = strings.TrimSpace(out.FalseURL)
+	out.InteractionID = strings.TrimSpace(out.InteractionID)
 
 	if out.TaskID == "" {
 		return out, fmt.Errorf("task_id is required for an oracle receipt")
 	}
 	switch out.Oracle {
-	case OracleBolaDiff, OracleUnauthExposure, OracleAuthBoundary:
+	case OracleBolaDiff, OracleUnauthExposure, OracleAuthBoundary, OracleOASTCallback,
+		OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
 	default:
 		return out, fmt.Errorf("unsupported oracle %q (built-in v1 oracles: %s); custom-http and model-defined checks are not trusted oracles",
-			in.Oracle, strings.Join(platform.BuiltinOracleIDs(), ", "))
+			in.Oracle, strings.Join(builtinOracleIDs(), ", "))
 	}
-	if out.Method == "" {
-		out.Method = http.MethodGet
+	if strings.ContainsAny(out.ContentType, "\r\n") {
+		return out, fmt.Errorf("content_type must not contain line breaks")
 	}
-	if !allowedMethods[out.Method] && !(allowWrites && writeMethods[out.Method]) {
-		return out, fmt.Errorf("method %q is not allowed for oracle v1 (only GET, HEAD, OPTIONS)", in.Method)
+	if strings.ContainsAny(out.MutatorID, "\r\n") {
+		return out, fmt.Errorf("mutator_id must not contain line breaks")
 	}
+
+	switch out.Oracle {
+	case OracleBflaWrite:
+		if out.Method == "" {
+			out.Method = http.MethodPost
+		}
+		if !writeMethods[out.Method] {
+			return out, fmt.Errorf("method %q is not allowed for bfla-write (only POST, PUT, PATCH, DELETE)", in.Method)
+		}
+		if out.ContentType == "" {
+			out.ContentType = defaultJSONContentType(out.Body)
+		}
+	case OracleBooleanDiff:
+		if out.Method == "" {
+			if out.Body != "" || out.FalseBody != "" {
+				out.Method = http.MethodPost
+			} else {
+				out.Method = http.MethodGet
+			}
+		}
+		if out.Method != http.MethodGet && out.Method != http.MethodPost {
+			return out, fmt.Errorf("method %q is not allowed for boolean-diff (only GET, POST)", in.Method)
+		}
+		if out.Method == http.MethodPost && out.ContentType == "" {
+			out.ContentType = defaultJSONContentType(out.Body, out.FalseBody)
+		}
+	case OracleTimingDiff:
+		if out.Method == "" {
+			if out.Body != "" || out.FalseBody != "" {
+				out.Method = http.MethodPost
+			} else {
+				out.Method = http.MethodGet
+			}
+		}
+		if out.Method != http.MethodGet && out.Method != http.MethodPost {
+			return out, fmt.Errorf("method %q is not allowed for timing-diff (only GET, POST)", in.Method)
+		}
+		if out.Method == http.MethodPost && out.ContentType == "" {
+			out.ContentType = defaultJSONContentType(out.Body, out.FalseBody)
+		}
+	default:
+		if out.Method == "" {
+			out.Method = http.MethodGet
+		}
+		if !allowedMethods[out.Method] && !(allowWrites && writeMethods[out.Method]) {
+			return out, fmt.Errorf("method %q is not allowed for oracle v1 (only GET, HEAD, OPTIONS)", in.Method)
+		}
+		if out.Body != "" || out.ContentType != "" {
+			return out, fmt.Errorf("body and content_type are not allowed for read-only oracle %s", out.Oracle)
+		}
+		if out.FalseURL != "" || out.FalseBody != "" || out.ExpectedDelayMS != 0 || out.SamplePairs != 0 {
+			return out, fmt.Errorf("false_url/false_body/expected_delay_ms/sample_pairs are not valid for oracle %s", out.Oracle)
+		}
+	}
+
 	if out.TimeoutSeconds < 0 || out.TimeoutSeconds > maxTimeoutSeconds {
 		return out, fmt.Errorf("timeout_seconds must be between 1 and %d (got %d)", maxTimeoutSeconds, out.TimeoutSeconds)
 	}
@@ -530,11 +667,13 @@ func normalizeInput(in Input, allowWrites bool) (Input, error) {
 		}
 		out.Roles.Restricted = restricted
 	}
-	if out.OwnerValue == "" {
-		out.OwnerValue = out.Roles.Owner
-	}
-	if out.AttackerSubject == "" {
-		out.AttackerSubject = out.Roles.Attacker
+	if out.Oracle == OracleBolaDiff {
+		if out.OwnerValue == "" {
+			out.OwnerValue = out.Roles.Owner
+		}
+		if out.AttackerSubject == "" {
+			out.AttackerSubject = out.Roles.Attacker
+		}
 	}
 
 	// Normalize list params: trim + dedupe while preserving order.
@@ -583,6 +722,10 @@ func normalizeInput(in Input, allowWrites bool) (Input, error) {
 		out.SensitiveMarkers = markers
 	}
 
+	if out.Oracle != OracleOASTCallback && out.InteractionID != "" {
+		return out, fmt.Errorf("interaction_id is only valid for oast-callback")
+	}
+
 	switch out.Oracle {
 	case OracleBolaDiff:
 		if err := validateBolaInput(&out); err != nil {
@@ -596,8 +739,46 @@ func normalizeInput(in Input, allowWrites bool) (Input, error) {
 		if err := validateAuthBoundaryInput(&out); err != nil {
 			return out, err
 		}
+	case OracleOASTCallback:
+		if err := validateOASTCallbackInput(&out); err != nil {
+			return out, err
+		}
+	case OracleBflaWrite:
+		if err := validateBflaWriteInput(&out); err != nil {
+			return out, err
+		}
+	case OracleBooleanDiff:
+		if err := validateBooleanDiffInput(&out); err != nil {
+			return out, err
+		}
+	case OracleTimingDiff:
+		if err := validateTimingDiffInput(&out); err != nil {
+			return out, err
+		}
 	}
 	return out, nil
+}
+
+func validateOASTCallbackInput(in *Input) error {
+	if in.FindingID == "" {
+		return fmt.Errorf("finding_id is required for oast-callback: report the candidate finding first, then run the oracle against it")
+	}
+	if in.InteractionID == "" {
+		return fmt.Errorf("interaction_id is required for oast-callback: allocate an HMAC-signed callback with oast_allocate first")
+	}
+	if in.Roles.Owner != "" || in.Roles.Attacker != "" || in.Roles.Admin != "" || len(in.Roles.Restricted) > 0 {
+		return fmt.Errorf("roles are not used by oast-callback")
+	}
+	if in.OwnerField != "" || in.OwnerValue != "" || in.AttackerSubject != "" || len(in.VolatileFields) > 0 {
+		return fmt.Errorf("owner_field/owner_value/attacker_subject/volatile_fields are only valid for bola-diff")
+	}
+	if len(in.SensitiveMarkers) > 0 || in.BaselineRole != "" {
+		return fmt.Errorf("sensitive_markers/baseline_role are only valid for unauth-exposure")
+	}
+	if in.ControlURL != "" {
+		return fmt.Errorf("control_url is only valid for auth-boundary")
+	}
+	return nil
 }
 
 func validateBolaInput(in *Input) error {

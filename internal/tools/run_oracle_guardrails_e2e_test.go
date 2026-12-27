@@ -501,7 +501,7 @@ func TestRunOracleRegistrationSchemaDiscoveryAndNoSelfVerify(t *testing.T) {
 	schema := tool.InputSchema()
 	oracleProp := schema.Properties["oracle"]
 	rawEnum, _ := json.Marshal(oracleProp["enum"])
-	for _, want := range []string{`"bola-diff"`, `"unauth-exposure"`, `"auth-boundary"`} {
+	for _, want := range []string{`"bola-diff"`, `"unauth-exposure"`, `"auth-boundary"`, `"oast-callback"`, `"bfla-write"`, `"boolean-diff"`, `"timing-diff"`} {
 		if !strings.Contains(string(rawEnum), want) {
 			t.Fatalf("oracle enum %s missing %s", rawEnum, want)
 		}
@@ -510,8 +510,8 @@ func TestRunOracleRegistrationSchemaDiscoveryAndNoSelfVerify(t *testing.T) {
 		t.Fatalf("oracle enum must not offer custom-http: %s", rawEnum)
 	}
 	methodEnum, _ := json.Marshal(schema.Properties["method"]["enum"])
-	if string(methodEnum) != `["GET","HEAD","OPTIONS"]` {
-		t.Fatalf("method enum = %s, want [GET HEAD OPTIONS]", methodEnum)
+	if string(methodEnum) != `["GET","HEAD","OPTIONS","POST","PUT","PATCH","DELETE"]` {
+		t.Fatalf("method enum = %s, want [GET HEAD OPTIONS POST PUT PATCH DELETE]", methodEnum)
 	}
 	for _, forbidden := range []string{"assertions", "custom", "custom_http", "verdict"} {
 		if _, ok := schema.Properties[forbidden]; ok {

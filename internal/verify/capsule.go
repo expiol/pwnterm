@@ -57,6 +57,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -338,15 +339,118 @@ func CapsuleAllSafeMethods(c *Capsule) bool {
 	return true
 }
 
-// CapsuleOracleIDs are the only built-in oracle ids a proof capsule may use:
-// the two vulnerability oracles that can verify a finding. auth-boundary is a
-// control oracle and is never a finding proof.
+// CapsuleOracleIDs are the built-in finding-proof oracle ids a proof capsule
+// may use. auth-boundary is a control oracle and is never a finding proof.
 func CapsuleOracleIDs() []string {
-	return []string{OracleBolaDiff, OracleUnauthExposure}
+	return []string{OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff}
 }
 
 func capsuleOracleAllowed(id string) bool {
-	return id == OracleBolaDiff || id == OracleUnauthExposure
+	switch id {
+	case OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
+		return true
+	}
+	return false
+}
+
+func capsuleOracleAllowsBody(oracleID, method string) bool {
+	switch oracleID {
+	case OracleBflaWrite:
+		return writeMethods[method]
+	case OracleBooleanDiff, OracleTimingDiff:
+		return method == http.MethodPost
+	}
+	return false
+}
+
+var (
+	rawBearerSecretRE = regexp.MustCompile(`(?i)\b(Bearer\s+[A-Za-z0-9._~+/=-]{8,}|Basic\s+[A-Za-z0-9+/=]{8,})`)
+	rawJWTSecretRE    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
+	rawAPIKeyPrefixRE = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|AKIA[0-9A-Z]{16})\b`)
+)
+
+func secretBodyKey(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "proxy-authorization", "cookie",
+		"password", "passwd", "pwd", "secret", "client_secret",
+		"access_token", "refresh_token", "id_token",
+		"api_key", "apikey", "x-api-key",
+		"auth_token", "session_token", "private_key", "jwt":
+		return true
+	}
+	return false
+}
+
+func isRedactedPlaceholder(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	return trimmed == "" || strings.EqualFold(trimmed, "REDACTED") || strings.EqualFold(trimmed, "<redacted>")
+}
+
+func validateJSONNoSecrets(v any) error {
+	switch node := v.(type) {
+	case map[string]any:
+		for k, child := range node {
+			if secretBodyKey(k) {
+				if s, ok := child.(string); ok && !isRedactedPlaceholder(s) {
+					return fmt.Errorf("body field %q contains an unredacted credential/secret value; credentials must never be stored in a capsule", k)
+				}
+			}
+			if err := validateJSONNoSecrets(child); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if err := validateJSONNoSecrets(child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validateCapsuleBodyNoSecrets refuses probe bodies that embed raw Bearer/Basic
+// credentials, JWTs, well-known API keys or unredacted credential fields so a
+// proof capsule can never persist secret material on disk.
+func validateCapsuleBodyNoSecrets(body string) error {
+	if body == "" {
+		return nil
+	}
+	if rawBearerSecretRE.MatchString(body) {
+		return fmt.Errorf("body contains a raw Bearer/Basic authorization credential; supply credentials from the identities file or mutator at replay")
+	}
+	if rawJWTSecretRE.MatchString(body) {
+		return fmt.Errorf("body contains a raw JWT token; credentials must never be stored in a capsule")
+	}
+	if rawAPIKeyPrefixRE.MatchString(body) {
+		return fmt.Errorf("body contains a raw API key/secret token; credentials must never be stored in a capsule")
+	}
+	if parsed, ok := decodeJSONBody([]byte(body)); ok {
+		if err := validateJSONNoSecrets(parsed); err != nil {
+			return err
+		}
+		return nil
+	}
+	if strings.Contains(body, "=") {
+		for _, part := range strings.Split(body, "&") {
+			k, v, ok := strings.Cut(part, "=")
+			if !ok {
+				continue
+			}
+			dk, err := url.QueryUnescape(k)
+			if err != nil {
+				dk = k
+			}
+			dv, err := url.QueryUnescape(v)
+			if err != nil {
+				dv = v
+			}
+			if secretBodyKey(dk) && !isRedactedPlaceholder(dv) {
+				return fmt.Errorf("form body parameter %q contains an unredacted credential/secret value", dk)
+			}
+		}
+	}
+	return nil
 }
 
 // ValidateCapsule performs the full offline validation of a proof capsule:
@@ -439,7 +543,7 @@ func validateCapsuleFields(c *Capsule) error {
 	}
 	seenReq := map[string]bool{}
 	for i, r := range c.Requests {
-		if err := validateCapsuleRequest(r); err != nil {
+		if err := validateCapsuleRequest(c.Oracle.ID, r); err != nil {
 			return fmt.Errorf("capsule requests[%d] (%s): %w", i, r.ID, err)
 		}
 		if seenReq[r.ID] {
@@ -450,6 +554,48 @@ func validateCapsuleFields(c *Capsule) error {
 	if !capsuleOracleAllowed(c.Oracle.ID) {
 		return fmt.Errorf("oracle %q is not exportable as a proof capsule (allowed finding-proof built-ins: %s); auth-boundary is control-only, custom/model checks are never trusted",
 			c.Oracle.ID, strings.Join(CapsuleOracleIDs(), ", "))
+	}
+	if c.Oracle.Params.ControlURL != "" {
+		if err := validateCapsuleURL(c.Oracle.Params.ControlURL); err != nil {
+			return fmt.Errorf("capsule oracle.params.controlUrl: %w", err)
+		}
+	}
+	if c.Oracle.Params.FalseURL != "" {
+		if err := validateCapsuleURL(c.Oracle.Params.FalseURL); err != nil {
+			return fmt.Errorf("capsule oracle.params.false_url: %w", err)
+		}
+	}
+	if err := validateCapsuleBodyNoSecrets(c.Oracle.Params.Body); err != nil {
+		return fmt.Errorf("capsule oracle.params.body: %w", err)
+	}
+	if err := validateCapsuleBodyNoSecrets(c.Oracle.Params.FalseBody); err != nil {
+		return fmt.Errorf("capsule oracle.params.false_body: %w", err)
+	}
+	if c.Oracle.ID == OracleTimingDiff {
+		if c.Oracle.Method != http.MethodGet && c.Oracle.Method != http.MethodPost {
+			return fmt.Errorf("oracle method %q is not allowed for timing-diff (want GET or POST)", c.Oracle.Method)
+		}
+		if c.Oracle.Params.ExpectedDelayMS < minExpectedDelayMS || c.Oracle.Params.ExpectedDelayMS > maxExpectedDelayMS {
+			return fmt.Errorf("capsule oracle.params.expected_delay_ms must be between %d and %d (got %d)",
+				minExpectedDelayMS, maxExpectedDelayMS, c.Oracle.Params.ExpectedDelayMS)
+		}
+		if c.Oracle.Params.SamplePairs < minTimingSamplePairs || c.Oracle.Params.SamplePairs > maxTimingSamplePairs {
+			return fmt.Errorf("capsule oracle.params.sample_pairs must be between %d and %d (got %d)",
+				minTimingSamplePairs, maxTimingSamplePairs, c.Oracle.Params.SamplePairs)
+		}
+		if c.Oracle.Params.ControlURL == "" && c.Oracle.Params.FalseURL == "" && c.Oracle.Params.FalseBody == "" {
+			return fmt.Errorf("capsule oracle.params requires controlUrl, false_url or false_body for timing-diff")
+		}
+		if c.Oracle.Params.ControlURL != "" {
+			if err := validateSameEndpointURL(c.Target, c.Oracle.Params.ControlURL, "controlUrl"); err != nil {
+				return fmt.Errorf("capsule oracle.params: %w", err)
+			}
+		}
+		if c.Oracle.Params.FalseURL != "" {
+			if err := validateSameEndpointURL(c.Target, c.Oracle.Params.FalseURL, "false_url"); err != nil {
+				return fmt.Errorf("capsule oracle.params: %w", err)
+			}
+		}
 	}
 	if c.Oracle.Version != Version {
 		return fmt.Errorf("oracle version %d is not supported (want %d)", c.Oracle.Version, Version)
@@ -545,7 +691,7 @@ func findCapsuleRequest(reqs []CapsuleRequest, id string) (CapsuleRequest, bool)
 	return CapsuleRequest{}, false
 }
 
-func validateCapsuleRequest(r CapsuleRequest) error {
+func validateCapsuleRequest(oracleID string, r CapsuleRequest) error {
 	if strings.TrimSpace(r.ID) == "" {
 		return fmt.Errorf("id is required")
 	}
@@ -578,7 +724,12 @@ func validateCapsuleRequest(r CapsuleRequest) error {
 		}
 	}
 	if r.Body != "" {
-		return fmt.Errorf("body must be empty: v1 capsules only describe body-less built-in oracle probes")
+		if !capsuleOracleAllowsBody(oracleID, r.Method) {
+			return fmt.Errorf("body must be empty: oracle %q (%s) capsules only describe body-less probes", oracleID, r.Method)
+		}
+		if err := validateCapsuleBodyNoSecrets(r.Body); err != nil {
+			return err
+		}
 	}
 	keys, err := redactedQueryKeysForURL(r.URL)
 	if err != nil {
@@ -795,6 +946,12 @@ func CapsuleNeedsQuerySecrets(c *Capsule) bool {
 
 // --- build -----------------------------------------------------------------
 
+// ExportCapsule is an alias for BuildCapsule that exports a verified finding
+// proof into a sealed proof capsule.
+func ExportCapsule(src CapsuleSource) (*Capsule, error) {
+	return BuildCapsule(src)
+}
+
 // BuildCapsule constructs and seals a proof capsule from trusted export
 // material. It refuses anything that is not a verified, finding-attached,
 // built-in vulnerability-oracle proof with a consistent receipt, evidence
@@ -882,14 +1039,72 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 
 	method := strings.ToUpper(strings.TrimSpace(receipt.Method))
 	if method == "" {
-		method = http.MethodGet
+		switch oracleID {
+		case OracleBflaWrite:
+			method = http.MethodPost
+		case OracleBooleanDiff, OracleTimingDiff:
+			if receipt.Params.Body != "" || receipt.Params.FalseBody != "" {
+				method = http.MethodPost
+			} else {
+				method = http.MethodGet
+			}
+		default:
+			method = http.MethodGet
+		}
 	}
-	if !allowedMethods[method] {
-		return nil, fmt.Errorf("oracle method %q is not a read method; v1 proof capsules never export write requests", receipt.Method)
+	switch oracleID {
+	case OracleBflaWrite:
+		if !writeMethods[method] {
+			return nil, fmt.Errorf("oracle method %q is not allowed for bfla-write capsule export (want POST, PUT, PATCH or DELETE)", receipt.Method)
+		}
+	case OracleBooleanDiff, OracleTimingDiff:
+		if method != http.MethodGet && method != http.MethodPost {
+			return nil, fmt.Errorf("oracle method %q is not allowed for %s capsule export (want GET or POST)", receipt.Method, oracleID)
+		}
+	default:
+		if !allowedMethods[method] {
+			return nil, fmt.Errorf("oracle method %q is not a read method; v1 proof capsules never export write requests", receipt.Method)
+		}
 	}
 	target := strings.TrimSpace(receipt.URL)
 	if err := validateCapsuleURL(target); err != nil {
 		return nil, fmt.Errorf("receipt target: %w", err)
+	}
+	if receipt.Params.ControlURL != "" {
+		if err := validateCapsuleURL(receipt.Params.ControlURL); err != nil {
+			return nil, fmt.Errorf("receipt params.controlUrl: %w", err)
+		}
+	}
+	if receipt.Params.FalseURL != "" {
+		if err := validateCapsuleURL(receipt.Params.FalseURL); err != nil {
+			return nil, fmt.Errorf("receipt params.false_url: %w", err)
+		}
+	}
+	if err := validateCapsuleBodyNoSecrets(receipt.Params.Body); err != nil {
+		return nil, fmt.Errorf("receipt params.body: %w", err)
+	}
+	if err := validateCapsuleBodyNoSecrets(receipt.Params.FalseBody); err != nil {
+		return nil, fmt.Errorf("receipt params.false_body: %w", err)
+	}
+	if oracleID == OracleTimingDiff {
+		if receipt.Params.ExpectedDelayMS < minExpectedDelayMS || receipt.Params.ExpectedDelayMS > maxExpectedDelayMS {
+			return nil, fmt.Errorf("receipt params.expected_delay_ms must be between %d and %d (got %d)",
+				minExpectedDelayMS, maxExpectedDelayMS, receipt.Params.ExpectedDelayMS)
+		}
+		if receipt.Params.SamplePairs < minTimingSamplePairs || receipt.Params.SamplePairs > maxTimingSamplePairs {
+			return nil, fmt.Errorf("receipt params.sample_pairs must be between %d and %d (got %d)",
+				minTimingSamplePairs, maxTimingSamplePairs, receipt.Params.SamplePairs)
+		}
+		if receipt.Params.ControlURL != "" {
+			if err := validateSameEndpointURL(target, receipt.Params.ControlURL, "control_url"); err != nil {
+				return nil, fmt.Errorf("receipt params: %w", err)
+			}
+		}
+		if receipt.Params.FalseURL != "" {
+			if err := validateSameEndpointURL(target, receipt.Params.FalseURL, "false_url"); err != nil {
+				return nil, fmt.Errorf("receipt params: %w", err)
+			}
+		}
 	}
 
 	in := Input{
@@ -898,6 +1113,9 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 		Oracle:           oracleID,
 		URL:              target,
 		Method:           method,
+		Body:             receipt.Params.Body,
+		ContentType:      receipt.Params.ContentType,
+		MutatorID:        receipt.Params.MutatorID,
 		Roles:            receipt.Params.Roles,
 		OwnerField:       receipt.Params.OwnerField,
 		OwnerValue:       receipt.Params.OwnerValue,
@@ -906,6 +1124,10 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 		SensitiveMarkers: receipt.Params.SensitiveMarkers,
 		BaselineRole:     receipt.Params.BaselineRole,
 		ControlURL:       receipt.Params.ControlURL,
+		FalseURL:         receipt.Params.FalseURL,
+		FalseBody:        receipt.Params.FalseBody,
+		ExpectedDelayMS:  receipt.Params.ExpectedDelayMS,
+		SamplePairs:      receipt.Params.SamplePairs,
 	}
 	norm, err := in.Normalize()
 	if err != nil {
@@ -949,14 +1171,18 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 		if rec.StatusCode < 100 || rec.StatusCode > 599 {
 			return nil, fmt.Errorf("oracle receipt request %q has an invalid status baseline %d", rec.ID, rec.StatusCode)
 		}
+		headers := map[string]string{}
+		if spec.ContentType != "" {
+			headers["Content-Type"] = spec.ContentType
+		}
 		req := CapsuleRequest{
 			ID:                rec.ID,
 			Purpose:           rec.Purpose,
 			Role:              rec.Role,
 			Method:            rec.Method,
 			URL:               recURL,
-			Headers:           map[string]string{},
-			Body:              "",
+			Headers:           headers,
+			Body:              spec.Body,
 			RedactedQueryKeys: keys,
 			Baseline: CapsuleBaseline{
 				Status:          rec.StatusCode,
@@ -1045,6 +1271,9 @@ func BuildCapsule(src CapsuleSource) (*Capsule, error) {
 func normToParams(n Input) Params {
 	return Params{
 		Roles:            n.Roles,
+		Body:             n.Body,
+		ContentType:      n.ContentType,
+		MutatorID:        n.MutatorID,
 		OwnerField:       n.OwnerField,
 		OwnerValue:       n.OwnerValue,
 		AttackerSubject:  n.AttackerSubject,
@@ -1052,6 +1281,10 @@ func normToParams(n Input) Params {
 		SensitiveMarkers: n.SensitiveMarkers,
 		BaselineRole:     n.BaselineRole,
 		ControlURL:       n.ControlURL,
+		FalseURL:         n.FalseURL,
+		FalseBody:        n.FalseBody,
+		ExpectedDelayMS:  n.ExpectedDelayMS,
+		SamplePairs:      n.SamplePairs,
 	}
 }
 
@@ -1077,6 +1310,9 @@ func ReplayInputFromCapsule(c *Capsule) (Input, error) {
 		Oracle:           c.Oracle.ID,
 		URL:              c.Target,
 		Method:           c.Oracle.Method,
+		Body:             p.Body,
+		ContentType:      p.ContentType,
+		MutatorID:        p.MutatorID,
 		Roles:            p.Roles,
 		OwnerField:       p.OwnerField,
 		OwnerValue:       p.OwnerValue,
@@ -1085,6 +1321,10 @@ func ReplayInputFromCapsule(c *Capsule) (Input, error) {
 		SensitiveMarkers: p.SensitiveMarkers,
 		BaselineRole:     p.BaselineRole,
 		ControlURL:       p.ControlURL,
+		FalseURL:         p.FalseURL,
+		FalseBody:        p.FalseBody,
+		ExpectedDelayMS:  p.ExpectedDelayMS,
+		SamplePairs:      p.SamplePairs,
 	}
 	norm, err := in.NormalizeForReplay()
 	if err != nil {
@@ -1140,7 +1380,7 @@ func validateCapsulePlan(c *Capsule) error {
 	for i := range plan {
 		want := plan[i]
 		got := c.Requests[i]
-		if got.ID != want.ID || got.Purpose != want.Purpose || got.Role != want.Role || got.Method != want.Method || got.URL != want.URL {
+		if got.ID != want.ID || got.Purpose != want.Purpose || got.Role != want.Role || got.Method != want.Method || got.URL != want.URL || got.Body != want.Body {
 			return fmt.Errorf("capsule request %d (%s) does not match the oracle plan (%s %s %s %s)", i, got.ID, want.Method, want.Role, want.Purpose, platform.RedactURL(want.URL))
 		}
 	}

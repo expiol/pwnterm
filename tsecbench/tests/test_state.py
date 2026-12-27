@@ -353,6 +353,137 @@ class DryOutConfigTests(unittest.TestCase):
         for raw, expected in (("5", 1.0), ("-1", 0.0), ("nonsense", runner.DEFAULT_MAX_TIME_FRACTION)):
             self.assertAlmostEqual(runner._clamp_fraction(raw), expected)
 
+    def test_default_challenge_timeout_unblocks_difficulty_bands(self):
+        self.assertEqual(runner.DEFAULT_CHALLENGE_TIMEOUT, 7200.0)
+        cfg = RunnerConfig()
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "easy"}, 100000.0), 1800.0)
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "medium"}, 100000.0), 3600.0)
+        self.assertEqual(challenge_budget_seconds(cfg, {"difficulty": "hard"}, 100000.0), 7200.0)
+
+    def test_wave_timeboxes_cap_budget_by_visit_index(self):
+        self.assertEqual(runner._parse_wave_timeboxes("600, 1200; 2400"), [600.0, 1200.0, 2400.0])
+        self.assertEqual(runner._parse_wave_timeboxes(""), [])
+        cfg = RunnerConfig()
+        cfg.wave_timeboxes = [600.0, 1200.0, 2400.0]
+        self.assertEqual(
+            challenge_budget_seconds(cfg, {"difficulty": "hard"}, 100000.0, visit_index=0),
+            600.0,
+        )
+        self.assertEqual(
+            challenge_budget_seconds(cfg, {"difficulty": "hard"}, 100000.0, visit_index=1),
+            1200.0,
+        )
+        self.assertEqual(
+            challenge_budget_seconds(cfg, {"difficulty": "hard"}, 100000.0, visit_index=5),
+            2400.0,
+        )
+        # Explicit smaller difficulty/timeout ceiling still wins over wave timebox.
+        self.assertEqual(
+            challenge_budget_seconds(cfg, {"difficulty": "easy"}, 100000.0, visit_index=2),
+            1800.0,
+        )
+
+
+class EpochRetiredFactsAndCapabilitiesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="tsec-v2-state-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, True))
+
+    def test_target_epoch_and_retired_facts_round_trip(self):
+        state = ChallengeState(code="ep-1")
+        state.target_epoch = 2
+        state.pass_count = 4
+        state.note_fact("Backend is Django", "guessed from 404 html")
+        state.note_fact("Port 8080 open", "curl -I returned 200")
+        moved = state.invalidate_fact("Django", "Server header is Werkzeug/Flask")
+        self.assertEqual(moved, 1)
+        self.assertEqual([f["title"] for f in state.facts], ["Port 8080 open"])
+        self.assertEqual(len(state.retired_facts), 1)
+        self.assertEqual(state.retired_facts[0]["title"], "Backend is Django")
+        self.assertIn("Werkzeug/Flask", state.retired_facts[0]["reason"])
+
+        path = self.tmp / "state.json"
+        state.save(path)
+        loaded = ChallengeState.load(path, code="ep-1")
+        self.assertEqual(loaded.target_epoch, 2)
+        self.assertEqual(loaded.pass_count, 4)
+        self.assertEqual([f["title"] for f in loaded.facts], ["Port 8080 open"])
+        self.assertEqual(len(loaded.retired_facts), 1)
+        self.assertIn("INVALIDATED", loaded.render_retired_facts())
+
+    def test_capabilities_manifest_and_epistemic_prompt_injection(self):
+        cap_file = self.tmp / "IMAGE_CAPABILITIES.json"
+        cap_file.write_text(
+            json.dumps(
+                {
+                    "tools": ["curl", "ffuf", "sqlmap", "gdb"],
+                    "python_packages": ["pwntools", "pycryptodome", "z3-solver"],
+                    "micro_wordlist_dir": "/opt/tsecbench/wordlists",
+                    "browser_available": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        template = (Path(runner._HERE) / "prompt.md").read_text(encoding="utf-8")
+        state = ChallengeState(code="cap-1")
+        state.target_epoch = 3
+        state.note_fact("JWT alg none works", "assumed without testing")
+        state.invalidate_fact("JWT alg none", "server rejected unsigned token with 401")
+        rendered = render_prompt(
+            template,
+            ch={"unique_code": "cap-1", "flag_count": 1, "correct_flag_count": 0},
+            targets=["10.20.30.40:8080"],
+            workdir=str(self.tmp),
+            remaining_seconds=900.0,
+            pass_number=2,
+            passes_total=3,
+            state=state,
+            capabilities_file=str(cap_file),
+        )
+        self.assertIn("ffuf", rendered)
+        self.assertIn("pwntools", rendered)
+        self.assertIn("/opt/tsecbench/wordlists", rendered)
+        self.assertIn("NOT installed", rendered)
+        self.assertIn("target epoch: 3", rendered)
+        self.assertIn("JWT alg none works", rendered)
+        self.assertIn("INVALIDATED", rendered)
+        self.assertIn("4xx/5xx", rendered)
+
+    def test_capabilities_summary_handles_probe_status_dicts(self):
+        cap_file = self.tmp / "probe_caps.json"
+        cap_file.write_text(
+            json.dumps(
+                {
+                    "tools": {
+                        "ffuf": {"available": True, "path": "/usr/bin/ffuf", "version": "2.1"},
+                        "radare2": {"available": True, "path": "/usr/bin/r2"},
+                        "ghidra": {"available": False, "path": ""},
+                    },
+                    "python_libs": {
+                        "pwntools": {"available": True, "version": "4.12"},
+                        "angr": {"available": False},
+                    },
+                    "wordlists": {
+                        "dir": "/opt/tsecbench/wordlists",
+                        "files": {
+                            "web-paths.txt": {"available": True, "lines": 250},
+                        },
+                    },
+                    "browser": {"available": True, "path": "/usr/bin/chromium"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        summary = runner.load_capabilities_summary(str(cap_file))
+        self.assertIn("ffuf", summary)
+        self.assertIn("radare2", summary)
+        self.assertNotIn("ghidra", summary)
+        self.assertIn("pwntools", summary)
+        self.assertNotIn("angr", summary)
+        self.assertIn("/opt/tsecbench/wordlists", summary)
+        self.assertIn("web-paths.txt", summary)
+        self.assertIn("/usr/bin/chromium", summary)
+
 
 if __name__ == "__main__":
     unittest.main()

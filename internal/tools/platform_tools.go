@@ -230,8 +230,10 @@ func recordFactSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"title":  map[string]any{"type": "string"},
-			"detail": map[string]any{"type": "string"},
+			"title":            map[string]any{"type": "string"},
+			"detail":           map[string]any{"type": "string"},
+			"evidence_ref":     map[string]any{"type": "string", "description": "Optional task-owned trf_*, art_*, or evd_* reference anchoring this fact as verified_fact (without a real reference it is stored as unverified_claim)."},
+			"observed_literal": map[string]any{"type": "string", "description": "Optional exact substring that must appear inside evidence_ref's captured payload; rejects fabricated claims when absent."},
 		},
 		"required": []string{"title"},
 	}
@@ -567,9 +569,14 @@ type recordFactTool struct {
 
 func (t *recordFactTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		TaskID string `json:"task_id"`
-		Title  string `json:"title"`
-		Detail string `json:"detail"`
+		TaskID          string `json:"task_id"`
+		Title           string `json:"title"`
+		Detail          string `json:"detail"`
+		EvidenceRef     string `json:"evidence_ref"`
+		TrafficID       string `json:"traffic_id"`
+		ArtifactID      string `json:"artifact_id"`
+		EvidenceID      string `json:"evidence_id"`
+		ObservedLiteral string `json:"observed_literal"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -581,9 +588,25 @@ func (t *recordFactTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 	if err != nil {
 		return nil, err
 	}
+	ref := firstNonEmptyString(input.EvidenceRef, input.TrafficID, input.ArtifactID, input.EvidenceID)
+	trustTier, canonicalRef, sumHex, perr := t.set.service.Store().VerifyFactProvenance(ctx, taskID, ref, input.ObservedLiteral)
+	if perr != nil {
+		return nil, fmt.Errorf("fact provenance verification failed: %w", perr)
+	}
+	payload := map[string]any{
+		"detail":     input.Detail,
+		"trust_tier": trustTier,
+	}
+	if canonicalRef != "" {
+		payload["evidence_ref"] = canonicalRef
+		payload["content_sha256"] = sumHex
+	}
 	node, err := t.set.service.Store().UpsertGraphNode(ctx, platform.GraphNode{
-		TaskID: taskID, Kind: platform.NodeFact, Title: input.Title,
-		Payload: map[string]any{"detail": input.Detail},
+		TaskID:  taskID,
+		Kind:    platform.NodeFact,
+		Title:   input.Title,
+		Status:  trustTier,
+		Payload: payload,
 	})
 	if err != nil {
 		return nil, err
@@ -596,7 +619,10 @@ func (t *recordFactTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 			}
 		}
 	}
-	return &types.ToolResult{Output: fmt.Sprintf("Fact recorded: %s (id=%s)", input.Title, node.ID), ToolUseID: toolCtx.ToolUseId}, nil
+	return &types.ToolResult{
+		Output:    fmt.Sprintf("Fact recorded: %s (id=%s, trust=%s)", input.Title, node.ID, trustTier),
+		ToolUseID: toolCtx.ToolUseId,
+	}, nil
 }
 
 type goalMetTool struct {

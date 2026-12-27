@@ -18,6 +18,9 @@ import (
 )
 
 func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	if roDecision := a.readOnlyAndDisallowedPrecheck(toolName, input); roDecision != nil {
+		return roDecision, nil
+	}
 	if a.permissionManager == nil {
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 	}
