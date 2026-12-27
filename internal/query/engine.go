@@ -78,7 +78,9 @@ type QueryEngineConfig struct {
 	TaskContext     PromptTaskContext
 	TaskContextFunc func() PromptTaskContext
 	// CatalogSummary is a compact listing of embedded tool adapter categories.
-	CatalogSummary string
+	// When CatalogSummaryFunc is non-nil, it is evaluated dynamically per turn.
+	CatalogSummary     string
+	CatalogSummaryFunc func() string
 	// DynamicSections, when non-nil, is invoked on every turn to append
 	// relatively stable runtime guidance (language, egress proxy status) to the
 	// system prompt.
@@ -1292,6 +1294,10 @@ func (e *QueryEngine) buildSystemPrompt() string {
 			sections = append(sections, "# Model Profile ("+string(prof.ID)+")\n- "+prof.Directives)
 		}
 	}
+	catalogSummary := e.config.CatalogSummary
+	if e.config.CatalogSummaryFunc != nil {
+		catalogSummary = e.config.CatalogSummaryFunc()
+	}
 	opts := prompt.Options{
 		Cwd:             cwd,
 		IsGit:           gitErr == nil,
@@ -1306,7 +1312,7 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		TaskGoal:        taskCtx.Goal,
 		TaskScope:       taskCtx.Scope,
 		InstalledTools:  taskCtx.InstalledTools,
-		CatalogSummary:  e.config.CatalogSummary,
+		CatalogSummary:  catalogSummary,
 		RuntimeSections: sections,
 	}
 	result := prompt.Build(opts)

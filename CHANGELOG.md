@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.7.0] - 2026-12-26
+
+### Added
+
+- **Progressive capability discovery & live-operator-approved `tool_install` (80 built-in tools)**:
+  - Host binary probing (`Catalog (* = on PATH)`) across `PATH` and managed user tool directories (`$GOBIN`, `$GOPATH/bin`, `~/go/bin`, `~/.local/bin`, `~/.cargo/bin`, Homebrew) lets the agent see upfront which of the 40 embedded red-team CLI adapters are ready to run without wasted `command -v` turns, while caching the summary across turns to preserve prompt KV-cache prefixes.
+  - `tool_install` (deferred behind `ToolSearch`, main interactive session only): lets the agent propose installing a missing catalog adapter `SKILL.md` and/or its whitelisted `brew`/`apt`/`go`/`pipx`/`cargo` package after a live interactive `[y/N]` approval card (`--yes`, `bypassPermissions`, non-interactive/print/JSON runs, subagents, `plan` mode, `--readonly`, and locked egress proxy kill-switches all fail closed; one-shot task-bound SHA-256 ticket, detached `Setsid` process-group tree cancellation, `sudo -n` non-interactive safety).
+  - Expanded `ToolSearch` index & aliases covering all native SecOps primitives and install flows while reducing the resident base system prompt footprint.
+- **SecOps v1 & v2 native offensive primitives (+12 built-in tools)**:
+  - **Protocol, race, mutator & OAST**: `raw_http_request` (HTTP/1.1 wire-level framing via scope/RoE gateway), `http_race_probe` (barrier-synchronized HTTP/2 single-packet & HTTP/1.1 last-byte TOCTOU race engine), `request_mutator` (reusable declarative transforms + OS-sandboxed `sandbox_js` / `sandbox_python` signing), `ws_probe` (gateway-enforced WebSocket & SSE probing with multi-identity CSWSH auth matrices), and `oast_allocate` / `oast_poll` (correlated out-of-band blind interaction tracking).
+  - **Recon, whitebox SAST-to-DAST, session lifecycle & ID dataflow**: `js_recon` (JS bundle/sourcemap endpoint & secret extractor), `openapi_diff` (shadow/undocumented route diffing against live traffic and GraphQL/gRPC `sync_recon`), `code_route_recon` (Express/Next.js/FastAPI/Flask/Spring/Gin/Laravel static route & missing-guard extractor), `identity_session` (RFC-6265 browser cookie sync, canary health probes & macro renewal), `id_flow_graph` (passive JSON object ID graph & cross-role BOLA candidate ranking), and `vuln_intel` (deterministic offline SemVer advisory matching).
+- **Zero-MITM Chrome CDP HTTPS traffic capture**: controlled `browser` sessions automatically ingest scoped HTTP/HTTPS exchanges and `ExtraInfo` wire headers directly into `platform.db` (`traffic` + FTS5 `trigram` `traffic_fts` + CAS binary spill, Schema `v20`–`v21`) without requiring custom CA certificates.
+- **4 new deterministic verification oracles & Proof Capsule mutator replay**: added `oast-callback`, `bfla-write`, `boolean-diff`, and `timing-diff` (7 built-in live oracles total) plus signed `mutator_id` replay in `pwnterm proof` capsules and `VerifyFactProvenance` on hypothesis/scheduler gates.
+- **Physical `--readonly` & `--disallow-tools` CLI boundaries + TSecBench v2**: hard tool-surface and precheck enforcement even under `--yes` / `bypassPermissions`; FGS blindspot challenger; and 4-band dynamic competition scheduler with active solve clocks, conclude salvage, dynamic ROI hints, and full offline container packaging.
+
+### Security
+
+- Hardened mutated request target pinning (`validateMutatedTargetURL` + per-request `DialContext` scope checks), loopback-only `proxy_url` / named `proxy_profile` enforcement on `oast_poll` and `ws_probe`, fail-closed empty-scope browser CDP ingestion, RFC-6265 host/domain/path cookie isolation on `identity_session(sync_from_browser)`, signed `request_mutator` capsule digest verification, `worker_traces` secret scrubbing, and thread-safe `catalog.Manager` state locking.
+
 ## [3.6.0] - 2026-12-25
 
 ### Added

@@ -84,6 +84,9 @@ type HostTools struct {
 	// permission precheck enforces task authorization + live operator approval
 	// for plugin_install, and SubAgentTools hides plugin_install entirely.
 	PluginAgent PluginAgent
+	// CatalogInstaller supplies the live-operator-approved embedded catalog tool
+	// installer (tool_install; main session only, deferred behind ToolSearch).
+	CatalogInstaller CatalogToolInstaller
 	// ReadOnly physically restricts the session/sub-agent surface to read-only
 	// inspection primitives (--readonly).
 	ReadOnly bool
@@ -135,6 +138,7 @@ func RegisterHostTools(r *Registry, host HostTools) {
 	for _, catalogTool := range NewCatalogTools(host.Catalog) {
 		r.Register(catalogTool)
 	}
+	r.Register(NewToolInstallTool(host.CatalogInstaller))
 	if engTool := NewConfigureEngagementTool(host.Engagement, fallbackSet); engTool != nil {
 		r.Register(engTool)
 	}
@@ -294,6 +298,7 @@ var readOnlyExcludedBuiltins = map[string]bool{
 	"record_evidence":       true,
 	"sync_recon":            true,
 	"plugin_install":        true,
+	"tool_install":          true,
 	"tool_catalog":          true,
 	"configure_engagement":  true,
 	"configure_runtime":     true,
@@ -459,7 +464,7 @@ var coreAlwaysTools = map[string]bool{
 	"Glob": true, "Grep": true, "WebFetch": true, "browser": true, "TodoWrite": true, "TaskGet": true,
 	"TaskList": true, "TaskKill": true,
 	"Skill": true, "Agent": true, "AskUserQuestion": true, "EnterPlanMode": true,
-	"ExitPlanMode": true, toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
+	"ExitPlanMode": true, toolCatalogName: true, ToolInstallName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	// v3.5.1 agent plugin discovery: plugin_search is read-only; plugin_install
 	// only PROPOSES a bundled install and is gated by the live-operator approval
 	// precheck (the model can never install/enable/grant on its own).
@@ -480,7 +485,7 @@ var auditWorkflowTools = map[string]bool{
 	"Glob": true, "Grep": true, "WebFetch": true, "browser": true, "TodoWrite": true, "TaskGet": true,
 	"TaskList": true, "TaskKill": true, "Skill": true,
 	"Agent": true, "browser_agent": true, "AskUserQuestion": true, "EnterPlanMode": true, "ExitPlanMode": true,
-	toolCatalogName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
+	toolCatalogName: true, ToolInstallName: true, toolConfigureEngagement: true, toolConfigureRuntime: true,
 	"report_finding": true, "list_findings": true, "insert_assets": true, "list_assets": true,
 	"record_fact": true, "propose_hypothesis": true, "update_hypothesis": true,
 	"list_hypotheses": true, "read_artifact_slice": true, "search_worker_traces": true, "goal_met": true,

@@ -28,7 +28,7 @@ const ToolSearchName = "ToolSearch"
 // budget asserted in bughunt_playbooks_test.go.
 const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup, LLM/prompt injection), search "skill" to load the Skill tool, then call it with the skill name.`
 
-const descToolSearch = `Load specialized tools that are not currently resident. Core tools are always available; use this before calling a tool such as http_request, traffic_replay_matrix, upsert_identity, report_finding, read_artifact_slice, session_send, manage_criteria, attack_paths, EnterPlanMode, TaskGet, TaskList, TaskKill, tool_catalog or any MCP tool. Query can be a tool name or a natural-language capability (for example "BOLA replay", "http request", "persistent session", "evidence vault", "plan mode", "background task" or "MCP"). Matching schemas become callable on the next turn and stay loaded for this session.`
+const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, sync_recon), findings/evidence/sessions (report_finding, record_evidence, read_artifact_slice, session_open, session_send, manage_criteria, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
 
 var defaultResidentTools = map[string]bool{
 	"Bash":                 true,
@@ -348,6 +348,13 @@ func (l *ToolLoader) markLoaded(results []ToolSearchResult) {
 // verbatim in a tool's trimmed description. It only affects ToolSearch ranking.
 var toolSearchAliases = map[string][]string{
 	"http_request":          {"http", "https", "request", "curl", "fetch", "api", "endpoint", "web"},
+	"raw_http_request":      {"raw http", "smuggling", "crlf", "chunked", "te.cl", "cl.te", "host header", "malformed", "wire", "http/1.1"},
+	"http_race_probe":       {"race", "race condition", "toctou", "double spend", "concurrent", "parallel", "barrier", "single-packet", "coupon"},
+	"request_mutator":       {"mutator", "mutate", "hmac", "signature", "sign", "tamper", "encode", "encrypt", "payload", "sandbox"},
+	"js_recon":              {"javascript", "js", "bundle", "webpack", "sourcemap", "frontend", "spa", "secret", "api route"},
+	"openapi_diff":          {"openapi", "swagger", "spec", "shadow api", "undocumented", "endpoint diff", "schema"},
+	"oast_allocate":         {"oast", "oob", "out-of-band", "blind", "ssrf", "xxe", "rce", "callback", "interactsh", "canary", "dns"},
+	"oast_poll":             {"oast", "oob", "out-of-band", "blind", "callback", "poll", "interaction"},
 	"browser":               {"browser", "chrome", "chromium", "headless", "navigate", "page", "screenshot", "click", "dom", "accessibility", "ui", "web app"},
 	"browser_agent":         {"browser agent", "browser_agent", "web automation", "browse", "multi-step web", "ui flow", "browser task"},
 	"traffic_search":        {"traffic", "proxy", "history", "captured", "requests", "http"},
@@ -391,7 +398,9 @@ var toolSearchAliases = map[string][]string{
 	"goal_met":              {"goal", "complete", "done", "finish", "objective"},
 	"record_retest":         {"retest", "verify", "finding", "evidence"},
 	"add_task_scope":        {"scope", "task", "target", "engagement", "authorization"},
-	"tool_catalog":          {"catalog", "adapter", "tool", "capability"},
+	"tool_catalog":          {"catalog", "adapter", "tool", "capability", "nuclei", "ffuf", "nmap", "sqlmap", "httpx", "subfinder"},
+	"tool_install":          {"install", "install tool", "brew", "apt", "pipx", "missing binary", "adapter install", "nuclei", "ffuf", "nmap", "sqlmap", "httpx", "subfinder", "katana", "dalfox"},
+	"plugin_install":        {"plugin", "install plugin", "caldera", "sliver", "c2", "cve", "mcp", "playbook", "report"},
 	"EnterPlanMode":         {"plan", "planning", "design", "approval", "mode"},
 	"ExitPlanMode":          {"plan", "planning", "approval", "exit", "ready"},
 	"TaskGet":               {"task", "background", "async", "result", "status", "output", "shell"},

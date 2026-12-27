@@ -36,7 +36,7 @@ func NewCatalogTools(manager *catalog.Manager) []types.Tool {
 		toolCatalogName,
 		"Browse, search and inspect the embedded red-team tool adapter catalog (40 tools across recon, web, vuln, creds, ad, cloud, exploit, utility). "+
 			"Read-only: action='list' (optional category/installed_only), 'search' (with query), or 'show' (with name). "+
-			"Installing adapter skills or host packages is operator-only and is NOT available to the model; ask the operator to run `pwnterm tools install <name>`.",
+			"tool_catalog itself never mutates the host; to propose installing a missing catalog tool + SKILL.md in an interactive session, load tool_install via ToolSearch (requires live operator [y/N] approval).",
 	)
 	base.inputSchema = convertSchema(map[string]any{
 		"type": "object",
@@ -107,7 +107,11 @@ func (t *unifiedCatalogTool) callList(in toolCatalogInput, toolCtx *types.ToolCo
 		if installed {
 			state = "installed"
 		}
-		fmt.Fprintf(&b, "- %s [%s|risk=%s|scope=%v|%s]: %s\n", pack.Name, pack.Category, pack.Risk, pack.RequiresScope, state, pack.Summary)
+		binState := "bin=missing"
+		if binName, _, ok := pack.DetectBinary(); ok {
+			binState = "bin=PATH(" + binName + ")"
+		}
+		fmt.Fprintf(&b, "- %s [%s|risk=%s|scope=%v|%s|%s]: %s\n", pack.Name, pack.Category, pack.Risk, pack.RequiresScope, state, binState, pack.Summary)
 	}
 	if count == 0 {
 		return &types.ToolResult{Output: "No catalog packs matched.", ToolUseID: toolUseIDFromContext(toolCtx)}, nil
@@ -138,9 +142,13 @@ func (t *unifiedCatalogTool) callSearch(in toolCatalogInput, toolCtx *types.Tool
 		if t.manager.Installed(pack.Name) {
 			state = "installed"
 		}
-		fmt.Fprintf(&b, "- %s [%s|risk=%s|scope=%v|%s]: %s\n", pack.Name, pack.Category, pack.Risk, pack.RequiresScope, state, pack.Summary)
+		binState := "bin=missing"
+		if binName, _, ok := pack.DetectBinary(); ok {
+			binState = "bin=PATH(" + binName + ")"
+		}
+		fmt.Fprintf(&b, "- %s [%s|risk=%s|scope=%v|%s|%s]: %s\n", pack.Name, pack.Category, pack.Risk, pack.RequiresScope, state, binState, pack.Summary)
 	}
-	b.WriteString("Call tool_catalog with action='show' for full details. Installing an adapter skill is operator-only: ask the operator to run `pwnterm tools install <name>`.")
+	b.WriteString("Call tool_catalog with action='show' for full details. tool_catalog is read-only; in an interactive session, load tool_install via ToolSearch to propose a live-operator-approved install (or ask the operator to run `pwnterm tools install <name>`).")
 	return &types.ToolResult{Output: b.String(), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }
 

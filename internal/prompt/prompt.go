@@ -218,11 +218,11 @@ func taskDisciplineSection() string {
 
 func toolDisciplineSection() string {
 	return `# Security-Native Tool Discipline
-- Progressive tools: only core tools are resident. Before calling hidden tools (e.g. http_request, traffic_replay_matrix, report_finding, record_evidence, session_open, TaskList), call ToolSearch with a short query. Loaded tools stay available; never claim a capability is missing without searching.
-- Prefer harness primitives over ad-hoc shell: Read/Glob/Grep for inspection, Edit/Write for changes, http_request for single probes, upsert_identity + traffic_replay_matrix for authenticated/BOLA/IDOR comparisons, session_open/session_exec for persistent shells, debuggers and tunnels.
-- Run supported scanners (subfinder, httpx, naabu, nuclei) with quiet structured flags (-silent -jsonl) so the distiller ingests assets. Read large archived outputs by byte range with read_artifact_slice instead of dumping files.
-- Verify unfamiliar CLIs with command -v and load their installed SKILL.md first. On initial/diagnostic runs do not suppress stderr or redirect it to /dev/null; keep output bounded (head -c for minified or single-line assets).
-- Parallelize independent read-only calls; sequence dependent or state-changing calls.`
+- Progressive tools: only core tools are resident. Before writing ad-hoc scripts or claiming a gap, call ToolSearch (covers HTTP/raw/mutator/race/WS/OAST probes, identity/BOLA/ID-graph/oracles, JS/OpenAPI/route/vuln-intel recon, findings/evidence/sessions, tool_install).
+- Prefer harness primitives over ad-hoc shell: Read/Glob/Grep, Edit/Write, http_request/raw_http_request/http_race_probe/request_mutator/ws_probe, upsert_identity/identity_session/traffic_replay_matrix/id_flow_graph, oast_allocate/oast_poll, session_open/session_send.
+- Run scanners (subfinder, httpx, naabu, nuclei) with structured flags (-silent -jsonl) for asset distillation; slice large artifacts with read_artifact_slice.
+- Check * markers in # Tool adapters for CLIs on PATH; load installed SKILL.md first, or load tool_install via ToolSearch when a missing catalog binary is needed. On initial runs do not suppress stderr; keep output bounded (head -c).
+- Parallelize independent read-only calls; sequence state-changing calls.`
 }
 
 func backgroundWorkSection() string {
@@ -324,13 +324,13 @@ func toolsInstalledSection(opts Options) string {
 	var b strings.Builder
 	b.WriteString("# Tool adapters\n")
 	if len(opts.InstalledTools) == 0 {
-		b.WriteString("No optional adapter skills installed. tool_catalog is read-only (search/list/show; load via ToolSearch) for embedded adapters; installing adapters is operator-only.")
+		b.WriteString("No adapter skills installed. Use tool_catalog (read-only) or tool_install (operator-approved; load via ToolSearch).")
 	} else {
-		fmt.Fprintf(&b, "Installed adapters (load manual via Skill): %s\n", strings.Join(opts.InstalledTools, ", "))
-		b.WriteString("Load an adapter's SKILL.md before unfamiliar flags; verify the binary on PATH. tool_catalog is read-only; installing adapters is operator-only.")
+		fmt.Fprintf(&b, "Installed adapters (via Skill): %s\n", strings.Join(opts.InstalledTools, ", "))
+		b.WriteString("Use tool_catalog (read-only) or tool_install (operator-approved; load via ToolSearch) for missing CLIs.")
 	}
 	if opts.CatalogSummary != "" {
-		b.WriteString("\nAvailable catalog categories:\n")
+		b.WriteString("\nCatalog (* = on PATH):\n")
 		b.WriteString(opts.CatalogSummary)
 	}
 	return b.String()

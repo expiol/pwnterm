@@ -34,9 +34,10 @@ metadata, verified install recipes, usage patterns and operating guidance.
 
 Installing a pack writes ~/.pwnterm/skills/<name>/SKILL.md so the agent
 can load it with the Skill tool. With --run it also executes the pack's
-package-manager recipe. Installing is operator-only: during a chat the agent
-can only search/list/show the read-only catalog (tool_catalog); it cannot
-install or uninstall adapters. Unreviewed custom catalog.d JSON packs are
+package-manager recipe. During a chat, tool_catalog remains read-only
+(search/list/show); in an interactive session the main agent may propose an
+install via tool_install, which requires a live interactive operator [y/N]
+approval (--yes cannot bypass). Unreviewed custom catalog.d JSON packs are
 ignored in v3.3 — use 'pwnterm plugin install' for hash-pinned plugin packages.`,
 }
 

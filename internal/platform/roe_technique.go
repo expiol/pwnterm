@@ -157,7 +157,7 @@ func ClassifyToolAction(toolName string, rawInput json.RawMessage) ActionClassif
 			NoiseLevel: "none",
 		}
 
-	case "configure_engagement", "configure_runtime", "propose_roe", "manage_criteria", "TaskKill", "plugin_install":
+	case "configure_engagement", "configure_runtime", "propose_roe", "manage_criteria", "TaskKill", "plugin_install", "tool_install":
 		return ActionClassification{
 			Technique:  TechniqueLocalAdmin,
 			NoiseLevel: "none",

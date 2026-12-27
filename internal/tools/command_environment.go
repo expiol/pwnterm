@@ -189,6 +189,7 @@ func commandEnvironment(base []string) []string {
 	if home != "" {
 		supplementalPaths = appendExecutablePath(supplementalPaths, filepath.Join(home, "go", "bin"))
 		supplementalPaths = appendExecutablePath(supplementalPaths, filepath.Join(home, ".local", "bin"))
+		supplementalPaths = appendExecutablePath(supplementalPaths, filepath.Join(home, ".cargo", "bin"))
 	}
 	if runtime.GOOS == "darwin" {
 		supplementalPaths = appendExecutablePath(supplementalPaths,
