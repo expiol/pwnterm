@@ -26,9 +26,9 @@ const ToolSearchName = "ToolSearch"
 // recon: load Skill through ToolSearch, then call it with one of the playbook
 // names from its listing. Its byte cost is part of the untriggered prompt
 // budget asserted in bughunt_playbooks_test.go.
-const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup, LLM/prompt injection), search "skill" to load the Skill tool, then call it with the skill name.`
+const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup, LLM/prompt injection, AD Kerberos/ADCS, Linux privesc, Cloud/K8s IAM), search "skill" to load the Skill tool, then call it with the skill name.`
 
-const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, sync_recon), findings/evidence/sessions (report_finding, record_evidence, read_artifact_slice, session_open, session_send, manage_criteria, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
+const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, ad_triage, cloud_audit, bin_triage, sync_recon), findings/evidence/sessions (report_finding, record_evidence, read_artifact_slice, session_open, session_send, manage_criteria, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
 
 var defaultResidentTools = map[string]bool{
 	"Bash":                 true,
@@ -349,7 +349,7 @@ func (l *ToolLoader) markLoaded(results []ToolSearchResult) {
 var toolSearchAliases = map[string][]string{
 	"http_request":          {"http", "https", "request", "curl", "fetch", "api", "endpoint", "web"},
 	"raw_http_request":      {"raw http", "smuggling", "crlf", "chunked", "te.cl", "cl.te", "host header", "malformed", "wire", "http/1.1"},
-	"http_race_probe":       {"race", "race condition", "toctou", "double spend", "concurrent", "parallel", "barrier", "single-packet", "coupon"},
+	"http_race_probe":       {"race", "race condition", "toctou", "double spend", "concurrent", "parallel", "barrier", "single-packet", "http2", "h2", "coupon"},
 	"request_mutator":       {"mutator", "mutate", "hmac", "signature", "sign", "tamper", "encode", "encrypt", "payload", "sandbox"},
 	"js_recon":              {"javascript", "js", "bundle", "webpack", "sourcemap", "frontend", "spa", "secret", "api route"},
 	"openapi_diff":          {"openapi", "swagger", "spec", "shadow api", "undocumented", "endpoint diff", "schema"},
@@ -391,6 +391,9 @@ var toolSearchAliases = map[string][]string{
 	"identity_session":      {"login", "renew", "refresh", "jwt", "cookie", "browser", "canary", "session", "expired", "auth"},
 	"id_flow_graph":         {"id", "uuid", "object", "bola", "idor", "dataflow", "cross-role", "tenant", "resource"},
 	"vuln_intel":            {"cve", "semver", "advisory", "dependency", "lockfile", "package.json", "go.mod", "sca", "vulnerable"},
+	"ad_triage":             {"ad", "active directory", "bloodhound", "certipy", "adcs", "esc1", "esc4", "esc6", "esc8", "kerberos", "kerberoast", "asrep", "delegation", "rbcd", "ldap"},
+	"cloud_audit":           {"cloud", "aws", "iam", "passrole", "assumerole", "kubernetes", "k8s", "manifest", "rbac", "privileged", "terraform", "tfstate", "container"},
+	"bin_triage":            {"binary", "elf", "pe", "macho", "checksec", "nx", "pie", "relro", "canary", "aslr", "entropy", "imports", "reverse", "pwn"},
 	"record_graph_edge":     {"graph", "edge", "attack", "path", "pivot", "lateral", "credential", "node"},
 	"attack_paths":          {"attack", "path", "paths", "chain", "graph", "pivot", "route", "hops"},
 	"memory_note":           {"memory", "note", "notes", "remember", "decision", "constraint", "dead_end", "long_horizon"},

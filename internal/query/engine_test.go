@@ -487,3 +487,85 @@ func TestQueryEngineStopsMaxTokensRecoveryAfterLimit(t *testing.T) {
 		t.Fatalf("model calls = %d, want 3", caller.calls)
 	}
 }
+
+type stepBudgetRecordingCaller struct {
+	mu        sync.Mutex
+	requests  []api.MessageRequest
+	responses []*api.MessageResponse
+}
+
+func (c *stepBudgetRecordingCaller) CreateMessage(_ context.Context, req api.MessageRequest) (*api.MessageResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	idx := len(c.requests)
+	c.requests = append(c.requests, req)
+	if idx < len(c.responses) {
+		return c.responses[idx], nil
+	}
+	return textResponse("done"), nil
+}
+
+func (c *stepBudgetRecordingCaller) StreamChunks(context.Context, api.MessageRequest, func(api.StreamChunk) error) error {
+	return nil
+}
+
+func TestQueryEngineStepBudgetWarningAndConcludeOnMaxTurns(t *testing.T) {
+	// MaxTurns=5, ConcludeOnMaxTurns=true:
+	// Turns 0..3 have no step-budget warning; turn 4 (>= int(0.8*5)=4) receives
+	// `[STEP BUDGET: 1 turn(s) remaining ...]`, and after turn 4's tool call hits
+	// MaxTurns=5, one final toolless (Tools == nil) synthesis call runs!
+	caller := &stepBudgetRecordingCaller{
+		responses: []*api.MessageResponse{
+			toolUseResponse("c0", "Echo", `{"n":0}`),
+			toolUseResponse("c1", "Echo", `{"n":1}`),
+			toolUseResponse("c2", "Echo", `{"n":2}`),
+			toolUseResponse("c3", "Echo", `{"n":3}`),
+			toolUseResponse("c4", "Echo", `{"n":4}`),
+			textResponse("Synthesized conclusion: verified /api/v2/export (art_123)"),
+		},
+	}
+	engine := NewQueryEngine(QueryEngineConfig{
+		MaxTurns:           5,
+		ConcludeOnMaxTurns: true,
+		Tools:              []types.Tool{queryFakeTool{name: "Echo", output: "ok", maxChars: constants.DefaultMaxResultSizeChars}},
+	})
+	engine.caller = caller
+
+	gotText, err := engine.RunToCompletion(context.Background(), "investigate target")
+	if err != nil {
+		t.Fatalf("RunToCompletion with ConcludeOnMaxTurns: %v", err)
+	}
+	if !strings.Contains(gotText, "Synthesized conclusion: verified /api/v2/export (art_123)") {
+		t.Fatalf("RunToCompletion salvaged text = %q", gotText)
+	}
+
+	caller.mu.Lock()
+	reqs := append([]api.MessageRequest(nil), caller.requests...)
+	caller.mu.Unlock()
+	if len(reqs) != 6 {
+		t.Fatalf("total model calls = %d, want 6 (5 tool turns + 1 toolless conclude)", len(reqs))
+	}
+	for i := 0; i < 4; i++ {
+		raw, _ := json.Marshal(reqs[i].Messages)
+		if strings.Contains(string(raw), "[STEP BUDGET:") {
+			t.Fatalf("turn %d unexpectedly contained step-budget warning: %s", i, raw)
+		}
+		if len(reqs[i].Tools) == 0 {
+			t.Fatalf("turn %d unexpectedly had empty tools", i)
+		}
+	}
+	turn4Raw, _ := json.Marshal(reqs[4].Messages)
+	if !strings.Contains(string(turn4Raw), "[STEP BUDGET: 1 turn(s) remaining — consolidate conclusions and IDs]") {
+		t.Fatalf("turn 4 missing 80%% step-budget tail notice: %s", turn4Raw)
+	}
+	// Verify step-budget notice was NOT persisted into engine history.
+	for _, msg := range engine.GetMessages() {
+		if strings.Contains(string(msg.Content), "[STEP BUDGET:") {
+			t.Fatalf("step-budget notice leaked into persisted history: %s", msg.Content)
+		}
+	}
+	// Final synthesis call (index 5) must have Tools == nil!
+	if reqs[5].Tools != nil {
+		t.Fatalf("conclude synthesis call Tools = %+v, want nil", reqs[5].Tools)
+	}
+}

@@ -1580,8 +1580,8 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.stdout), &tools); err != nil {
 		t.Fatalf("tools builtin JSON: %v\n%s", err, res.stdout)
 	}
-	if len(tools) != 80 {
-		t.Fatalf("builtin tool count = %d, want 80 (includes run_oracle, search_worker_traces, oast/secops v1+v2 primitives, the 6 v3.3 c2_* broker tools, the 2 v3.5.1 agent plugin tools and tool_install)", len(tools))
+	if len(tools) != 83 {
+		t.Fatalf("builtin tool count = %d, want 83 (includes run_oracle, search_worker_traces, oast/secops v1+v2+offline-triage primitives, the 6 v3.3 c2_* broker tools, the 2 v3.5.1 agent plugin tools and tool_install)", len(tools))
 	}
 	got := map[string]bool{}
 	for _, tool := range tools {
@@ -1614,13 +1614,14 @@ func TestCLIEndToEndBuiltinToolInventoryAndTerminalRendering(t *testing.T) {
 		// v3.7 OAST + protocol/concurrency/signing/static-recon primitives.
 		"oast_allocate", "oast_poll",
 		"raw_http_request", "http_race_probe", "request_mutator", "js_recon", "openapi_diff",
+		"ad_triage", "cloud_audit", "bin_triage",
 	} {
 		if !got[want] {
 			t.Fatalf("builtin tool inventory missing %q", want)
 		}
 	}
 	res = runCLI(t, home, nil, "tools", "builtin")
-	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (80)") || !strings.Contains(res.stdout, "Bash") {
+	if res.exitCode != 0 || !strings.Contains(res.stdout, "Agent tools (83)") || !strings.Contains(res.stdout, "Bash") {
 		t.Fatalf("tools builtin text: %+v", res)
 	}
 

@@ -205,7 +205,11 @@ func (s *Store) FindSimilarFindings(ctx context.Context, findingID string, limit
 		}
 		findings = append(findings, candidate)
 	}
-	return findings, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.enrichFindingNotes(ctx, findings)
+	return findings, nil
 }
 
 // FilterDuplicates drops merged duplicates from a finding slice.

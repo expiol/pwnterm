@@ -90,6 +90,8 @@ export interface Finding {
   impact?: string;
   reproduction?: string;
   remediation?: string;
+  counterevidence?: string;
+  assumptions?: string;
   request?: string;
   response?: string;
   cve?: string;
@@ -460,6 +462,7 @@ export interface AgentRun {
 export interface PendingApprovalPrompt {
   id: string;
   toolName: string;
+  toolInput?: string;
   detail: string;
   reason: string;
   allowSessionTool: boolean;

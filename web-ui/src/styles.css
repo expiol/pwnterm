@@ -2619,6 +2619,32 @@ details[open] > summary .fold-chevron {
   color: inherit;
   opacity: 0.6;
 }
+.approval-editor {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.approval-editor-label {
+  font-size: var(--text-micro);
+  color: var(--fg-2);
+}
+.approval-editor-textarea {
+  width: 100%;
+  min-height: 88px;
+  padding: 8px 10px;
+  font-size: var(--text-caption);
+  line-height: 1.45;
+  resize: vertical;
+}
+.approval-editor-error {
+  font-size: var(--text-micro);
+  color: var(--red);
+}
+.approval-editor-actions {
+  display: flex;
+  gap: 6px;
+}
 
 /* =====================================================================
    Issue drawer content

@@ -290,15 +290,17 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 	defer stop()
 
 	sched := orchestrator.New(orchestrator.Config{
-		Cwd:            app.Config().Cwd,
-		Platform:       app.Platform(),
-		PluginRegistry: app.PluginRegistry(),
-		SessionManager: app.SessionManager(),
-		Egress:         app.EgressGateway(),
-		ModelTargets:   app.ModelTargets,
-		RetryPolicy:    app.EffectiveRetry,
-		ExtraTools:     app.MCPTools,
-		ProxyPrecheck:  app.ProxyPermissionPrecheck,
+		Cwd:                 app.Config().Cwd,
+		Platform:            app.Platform(),
+		PluginRegistry:      app.PluginRegistry(),
+		SessionManager:      app.SessionManager(),
+		Egress:              app.EgressGateway(),
+		ModelTargets:        app.ModelTargets,
+		ModelTargetsForRole: app.ModelTargetsForRole,
+		PerAgentMaxCostUSD:  app.PerAgentMaxCostUSD,
+		RetryPolicy:         app.EffectiveRetry,
+		ExtraTools:          app.MCPTools,
+		ProxyPrecheck:       app.ProxyPermissionPrecheck,
 	})
 
 	authToken := strings.TrimSpace(daemonTokenFlag)
@@ -366,12 +368,13 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 				_ = app.Platform().Store().Close()
 			}
 		},
-		Platform:     app.Platform(),
-		Scheduler:    sched,
-		Egress:       app.EgressGateway(),
-		Sessions:     app.SessionManager(),
-		NotifyBridge: bridge,
-		Browser:      app.BrowserManager(),
+		Platform:        app.Platform(),
+		Scheduler:       sched,
+		Egress:          app.EgressGateway(),
+		Sessions:        app.SessionManager(),
+		NotifyBridge:    bridge,
+		InputPrechecker: app,
+		Browser:         app.BrowserManager(),
 	})
 	if err != nil {
 		return err
@@ -477,15 +480,17 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 	}
 
 	sched := orchestrator.New(orchestrator.Config{
-		Cwd:            app.Config().Cwd,
-		Platform:       app.Platform(),
-		PluginRegistry: app.PluginRegistry(),
-		SessionManager: app.SessionManager(),
-		Egress:         app.EgressGateway(),
-		ModelTargets:   app.ModelTargets,
-		RetryPolicy:    app.EffectiveRetry,
-		ExtraTools:     app.MCPTools,
-		ProxyPrecheck:  app.ProxyPermissionPrecheck,
+		Cwd:                 app.Config().Cwd,
+		Platform:            app.Platform(),
+		PluginRegistry:      app.PluginRegistry(),
+		SessionManager:      app.SessionManager(),
+		Egress:              app.EgressGateway(),
+		ModelTargets:        app.ModelTargets,
+		ModelTargetsForRole: app.ModelTargetsForRole,
+		PerAgentMaxCostUSD:  app.PerAgentMaxCostUSD,
+		RetryPolicy:         app.EffectiveRetry,
+		ExtraTools:          app.MCPTools,
+		ProxyPrecheck:       app.ProxyPermissionPrecheck,
 	})
 	bridge := notify.NewBridge(notify.Config{
 		Platform:       app.Platform(),
@@ -519,12 +524,13 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 				_ = app.Platform().Store().Close()
 			}
 		},
-		Platform:     app.Platform(),
-		Scheduler:    sched,
-		Egress:       app.EgressGateway(),
-		Sessions:     app.SessionManager(),
-		NotifyBridge: bridge,
-		Browser:      app.BrowserManager(),
+		Platform:        app.Platform(),
+		Scheduler:       sched,
+		Egress:          app.EgressGateway(),
+		Sessions:        app.SessionManager(),
+		NotifyBridge:    bridge,
+		InputPrechecker: app,
+		Browser:         app.BrowserManager(),
 	})
 	if err != nil {
 		return err

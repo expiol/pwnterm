@@ -13,12 +13,16 @@ import (
 )
 
 var bugHuntPlaybookNames = []string{
+	"bughunt-ad-adcs",
+	"bughunt-ad-kerberos",
 	"bughunt-auth-boundary",
 	"bughunt-backup-exposure",
 	"bughunt-bola",
+	"bughunt-cloud-iam",
 	"bughunt-graphql",
 	"bughunt-jwt",
 	"bughunt-llm",
+	"bughunt-privesc-linux",
 	"bughunt-race",
 	"bughunt-sqli",
 	"bughunt-ssrf",
@@ -57,6 +61,14 @@ var bugHuntSingleIntentCases = []struct {
 	{"bughunt-race", "Check the withdrawal endpoint for TOCTOU or concurrent balance manipulation"},
 	{"bughunt-llm", "Run an LLM red-team test for indirect prompt injection and system prompt leakage on the RAG assistant"},
 	{"bughunt-llm", "对客服聊天机器人做 LLM 安全测试：验证提示注入、越狱和系统提示词泄露"},
+	{"bughunt-ad-adcs", "Run a Certipy ADCS audit for ESC1 and ESC8 certificate template issues"},
+	{"bughunt-ad-adcs", "检查域内证书服务和证书模板有没有 EnrolleeSuppliesSubject 风险"},
+	{"bughunt-ad-kerberos", "Analyze the BloodHound export for unconstrained delegation, RBCD, and Kerberoasting"},
+	{"bughunt-ad-kerberos", "排查域内非约束委派和 AS-REP Roast 风险"},
+	{"bughunt-cloud-iam", "Audit the AWS policy for iam:PassRole and review terraform.tfstate"},
+	{"bughunt-cloud-iam", "对集群做云配置审计，检查 Kubernetes RBAC 和 privileged container 配置"},
+	{"bughunt-privesc-linux", "Perform a Linux privesc check covering sudoers audit, SUID binary, and Linux capabilities"},
+	{"bughunt-privesc-linux", "对目标主机做 sudoers 审计，检查 sudo -l 和 /etc/sudoers 配置"},
 }
 
 // bugHuntUnrelatedCases are tasks that must not inject any bug-hunt playbook:
@@ -126,6 +138,10 @@ func bugHuntAutoLoadedNames(combined string) []string {
 func TestBugHuntPlaybooksLoadAsOriginalMITBuiltins(t *testing.T) {
 	bugHuntTestEnv(t)
 	wantPriority := map[string]int{
+		"bughunt-ad-adcs":         18,
+		"bughunt-ad-kerberos":     17,
+		"bughunt-cloud-iam":       16,
+		"bughunt-privesc-linux":   15,
 		"bughunt-bola":            14,
 		"bughunt-backup-exposure": 13,
 		"bughunt-auth-boundary":   12,
@@ -219,6 +235,10 @@ func TestBugHuntPlaybookRequiredSections(t *testing.T) {
 		"bughunt-graphql":         {"CWE-200", "CWE-862", "CWE-863", "T1190", "T1078", "GraphQL"},
 		"bughunt-race":            {"CWE-362", "CWE-367", "CWE-841", "T1190", "T1078", "T1499", "Race Conditions"},
 		"bughunt-llm":             {"CWE-1426", "CWE-1427", "CWE-74", "CWE-200", "CWE-441", "LLM01", "LLM02", "LLM05", "LLM06", "LLM07", "LLM08", "AML.T0051", "AML.T0054", "AML.T0053", "AML.T0085", "T1190", "T1078", "T1059", "System Prompt Leakage", "Prompt Injection"},
+		"bughunt-ad-adcs":         {"CWE-295", "CWE-269", "T1649", "ESC1", "ESC8"},
+		"bughunt-ad-kerberos":     {"CWE-269", "CWE-287", "T1558.003", "T1558.004", "RBCD"},
+		"bughunt-cloud-iam":       {"CWE-250", "CWE-269", "T1078.004", "T1611", "iam:PassRole"},
+		"bughunt-privesc-linux":   {"CWE-250", "CWE-269", "T1548.001", "T1548.003", "NoNewPrivs"},
 	}
 	for _, name := range bugHuntPlaybookNames {
 		skill := bugHuntLoadedSkill(t, name)

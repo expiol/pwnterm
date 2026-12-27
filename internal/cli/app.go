@@ -131,6 +131,7 @@ type App struct {
 	asyncPromptHook   func(ctx context.Context, message, label string, secret bool) (string, error)
 	approvalMu        sync.Mutex
 	sessionAllowed    map[string]bool
+	modifiedApprovals map[string]string
 	bypassRatifiedAt  time.Time
 
 	// v3.5.1 agent plugin_install: one-shot approval tickets issued ONLY after
@@ -696,6 +697,21 @@ func (a *App) retryPolicy() query.RetryPolicy {
 // buildModelTargets returns the active profile followed by configured fallback
 // profiles, each with its own API client and prompt style.
 func (a *App) buildModelTargets() []query.ModelTarget {
+	return a.buildModelTargetsWithPrimary(a.effective)
+}
+
+func (a *App) buildModelTargetsForRole(role string) []query.ModelTarget {
+	if a == nil || a.settings == nil {
+		return nil
+	}
+	if prof := a.settings.ProfileForRole(role); prof != "" {
+		primary := a.settings.Resolve(settings.Overrides{Profile: prof})
+		return a.buildModelTargetsWithPrimary(primary)
+	}
+	return a.buildModelTargets()
+}
+
+func (a *App) buildModelTargetsWithPrimary(primary settings.Effective) []query.ModelTarget {
 	var targets []query.ModelTarget
 	seen := map[string]bool{}
 	add := func(eff settings.Effective) {
@@ -722,16 +738,19 @@ func (a *App) buildModelTargets() []query.ModelTarget {
 			Caller:      a.newAPIClient(eff),
 		})
 	}
-	add(a.effective)
-	for _, name := range a.effective.Fallbacks {
+	add(primary)
+	for _, name := range primary.Fallbacks {
 		name = strings.TrimSpace(name)
-		if name == "" || name == a.effective.ProfileName {
+		if name == "" || name == primary.ProfileName {
 			continue
 		}
 		if _, ok := a.settings.Profiles[name]; !ok {
 			continue
 		}
 		add(a.settings.Resolve(settings.Overrides{Profile: name}))
+	}
+	if primary.ProfileName != a.effective.ProfileName {
+		add(a.effective)
 	}
 	return targets
 }
@@ -1340,9 +1359,18 @@ func (a *App) EgressGateway() *egress.Gateway        { return a.egressGateway }
 func (a *App) SessionManager() *rtpkg.SessionManager { return a.sessionManager }
 func (a *App) PluginRegistry() *plugin.Registry      { return a.pluginRegistry }
 func (a *App) ModelTargets() []query.ModelTarget     { return a.buildModelTargets() }
-func (a *App) EffectiveRetry() query.RetryPolicy     { return a.retryPolicy() }
-func (a *App) MCPTools() []types.Tool                { return tools.NewMCPTools(a.mcpManager) }
-func (a *App) ConnectMCP()                           { a.connectMCPTools() }
+func (a *App) ModelTargetsForRole(role string) []query.ModelTarget {
+	return a.buildModelTargetsForRole(role)
+}
+func (a *App) PerAgentMaxCostUSD() float64 {
+	if a == nil || a.settings == nil {
+		return 0
+	}
+	return a.settings.PerAgentMaxCostUSD
+}
+func (a *App) EffectiveRetry() query.RetryPolicy { return a.retryPolicy() }
+func (a *App) MCPTools() []types.Tool            { return tools.NewMCPTools(a.mcpManager) }
+func (a *App) ConnectMCP()                       { a.connectMCPTools() }
 
 // NeedsSetup reports whether no model credentials or local endpoint have been
 // configured yet (first-run state).

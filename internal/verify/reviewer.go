@@ -75,6 +75,19 @@ type ReviewInput struct {
 	// A finding carrying a positive oracle receipt is out of scope for
 	// Reviewer's skepticism: the oracle already decided it.
 	OracleReceipts []string
+	// CVSSVector is an optional 8-metric CVSS v3.1 Base vector. When present,
+	// Reviewer validates its syntax and checks whether Severity matches the
+	// computed qualitative band.
+	CVSSVector string
+	// Counterevidence records negative controls or alternative explanations the
+	// agent tested and ruled out.
+	Counterevidence []string
+	// Assumptions records environmental or authorization assumptions the claim
+	// depends on.
+	Assumptions []string
+	// RequireEpistemics opts strict review pipelines into requiring at least one
+	// non-empty Counterevidence entry on findings without an oracle receipt.
+	RequireEpistemics bool
 }
 
 // ReviewIssue is one specific reason the finding is not yet trustworthy.
@@ -242,6 +255,42 @@ func ReviewFinding(in ReviewInput) ReviewResult {
 			"evidence is attached but none of it is the HTTP response the claim depends on",
 			"attach the response itself, not a note about it",
 		)
+	}
+
+	// 10. Optional CVSS v3.1 vector validation and severity-band consistency.
+	if vec := strings.TrimSpace(in.CVSSVector); vec != "" {
+		score, band, _, verr := ParseCVSS31(vec)
+		if verr != nil {
+			add(
+				"invalid_cvss_vector",
+				fmt.Sprintf("cvss_vector %q is not a valid 8-metric CVSS v3.1 Base vector: %v", vec, verr),
+				"provide all 8 CVSS v3.1 base metrics (AV/AC/PR/UI/S/C/I/A) with valid values",
+			)
+		} else if sev := strings.ToLower(strings.TrimSpace(in.Severity)); sev != "" && sev != band {
+			add(
+				"cvss_severity_mismatch",
+				fmt.Sprintf("claimed severity %q disagrees with CVSS v3.1 vector score %.1f (%s)", sev, score, band),
+				"align the finding severity with the CVSS v3.1 base score or adjust the vector metrics to reflect observed impact",
+			)
+		}
+	}
+
+	// 11. Epistemic negative-control check when opted in by strict pipelines.
+	if in.RequireEpistemics {
+		hasCounter := false
+		for _, item := range in.Counterevidence {
+			if strings.TrimSpace(item) != "" {
+				hasCounter = true
+				break
+			}
+		}
+		if !hasCounter {
+			add(
+				"missing_counterevidence",
+				"no counterevidence or negative-control check was recorded to rule out benign explanations",
+				"record at least one negative control or ruled-out alternative explanation in counterevidence",
+			)
+		}
 	}
 
 	if len(issues) == 0 {

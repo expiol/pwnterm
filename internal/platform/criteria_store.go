@@ -478,6 +478,10 @@ func (s *Store) RecordEvidenceVerification(ctx context.Context, v EvidenceVerifi
 	// authoritative state (evidence.verification_status, criteria.status).
 	// verifier_agent and unknown authorities are recorded as advisory rows only.
 	trusted := TrustedVerificationRow(v)
+	var preVerifiedHyps map[string]bool
+	if trusted && v.Result == "contradicted" && v.EvidenceID != "" {
+		preVerifiedHyps = s.snapshotVerifiedHypotheses(ctx, v.TaskID)
+	}
 	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		// Never write through across tasks: both the evidence/criterion row and
 		// the verification row must belong to v.TaskID.
@@ -537,6 +541,9 @@ func (s *Store) RecordEvidenceVerification(ctx context.Context, v EvidenceVerifi
 		return nil
 	})
 	if err == nil && v.EvidenceID != "" {
+		if trusted && v.Result == "contradicted" {
+			_ = s.cascadeContradictedHypothesisDependents(ctx, v, preVerifiedHyps)
+		}
 		_ = s.SyncEvidenceDocument(ctx, v.TaskID, v.EvidenceID)
 		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
 			TaskID:     v.TaskID,

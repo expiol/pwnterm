@@ -55,6 +55,11 @@ const (
 	// unfinished narrative as a verified fact.
 	ObservationOnlyConclusionPrefix = "[observation-only: unverified before turn limit] "
 
+	// Role identifiers passed to Config.ModelTargetsForRole.
+	RolePlanner    = "planner"
+	RoleChallenger = "challenger"
+	RoleWorker     = "worker"
+
 	challengerFruitlessThreshold = 6
 )
 
@@ -80,8 +85,14 @@ type Config struct {
 	SessionManager *runtime.SessionManager
 	Egress         *egress.Gateway
 	ModelTargets   func() []query.ModelTarget
-	RetryPolicy    func() query.RetryPolicy
-	ExtraTools     func() []types.Tool // e.g. MCP tools
+	// ModelTargetsForRole optionally resolves role-specific model target chains
+	// ("planner", "challenger", "worker"), falling back to ModelTargets().
+	ModelTargetsForRole func(role string) []query.ModelTarget
+	// PerAgentMaxCostUSD optionally supplies a per-run USD spend ceiling for
+	// planner, challenger, and worker runs (soft warning at 70%, hard stop at 100%).
+	PerAgentMaxCostUSD func() float64
+	RetryPolicy        func() query.RetryPolicy
+	ExtraTools         func() []types.Tool // e.g. MCP tools
 	// ProxyPrecheck is the host's proxy-profile + sensitive-path permission
 	// gate (the same precheck the interactive canUseTool runs before any
 	// auto-allow/bypass fast path). Autonomous workers must run it too so task
@@ -711,11 +722,12 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 	plannerTiers := plannerSkillTiers(task, directives)
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
-		Cwd:          s.cfg.Cwd,
-		Tools:        plannerTools,
-		MaxTurns:     0,
-		SessionID:    sessionID,
-		WorkflowMode: "analysis",
+		Cwd:             s.cfg.Cwd,
+		Tools:           plannerTools,
+		MaxTurns:        0,
+		PerRunBudgetUSD: s.perAgentBudgetUSD(),
+		SessionID:       sessionID,
+		WorkflowMode:    "analysis",
 		// The planner never had a permission callback (allow-all). Wire the
 		// host precheck here too so its Read/Glob/Grep cannot read the PwnTerm
 		// home or bypass proxy-profile policy; all other planner tools keep the
@@ -726,7 +738,7 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets: s.targets(),
+		ModelTargets: s.targetsForRole(RolePlanner),
 		RetryPolicy:  s.retryPolicy(),
 		// The planner prompt is a fixed template; match current operator steering
 		// first and fall back to the task goal, so a specific subtask playbook is
@@ -767,18 +779,19 @@ func (s *Scheduler) runChallengerPass(ctx context.Context, rt *runningTask, task
 	challengerTiers := plannerSkillTiers(task, nil)
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
-		Cwd:          s.cfg.Cwd,
-		Tools:        challengerTools,
-		MaxTurns:     0,
-		SessionID:    sessionID,
-		WorkflowMode: "analysis",
-		CanUseTool:   s.challengerCanUse,
+		Cwd:             s.cfg.Cwd,
+		Tools:           challengerTools,
+		MaxTurns:        0,
+		PerRunBudgetUSD: s.perAgentBudgetUSD(),
+		SessionID:       sessionID,
+		WorkflowMode:    "analysis",
+		CanUseTool:      s.challengerCanUse,
 		TaskContext: query.PromptTaskContext{
 			TaskID: task.ID,
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets:  s.targets(),
+		ModelTargets:  s.targetsForRole(RoleChallenger),
 		RetryPolicy:   s.retryPolicy(),
 		SkillSections: schedulerSkillSections(challengerTiers),
 		DynamicSections: func() []string {
@@ -893,6 +906,9 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 
 	operatorApproved := false
 	operatorNote := ""
+	approvedToolName := ""
+	approvedToolInput := ""
+	modifiedToolInput := ""
 	if hyp.Checkpoint != nil {
 		if v, ok := hyp.Checkpoint["operator_approved"].(bool); ok && v {
 			operatorApproved = true
@@ -900,7 +916,17 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		if note, ok := hyp.Checkpoint["operator_feedback"].(string); ok {
 			operatorNote = note
 		}
+		if tn, ok := hyp.Checkpoint["approved_tool_name"].(string); ok {
+			approvedToolName = strings.TrimSpace(tn)
+		}
+		if ti, ok := hyp.Checkpoint["approved_tool_input"].(string); ok {
+			approvedToolInput = strings.TrimSpace(ti)
+		}
+		if mi, ok := hyp.Checkpoint["modified_input"].(string); ok {
+			modifiedToolInput = strings.TrimSpace(mi)
+		}
 	}
+	var consumedApprovedL3 atomic.Bool
 
 	var abortReason error
 	var abortMu sync.Mutex
@@ -925,7 +951,28 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 			return decision, err
 		}
 		risk, reason := s.classifyToolRisk(hyp, toolName, input)
-		if risk == platform.RiskL3HighImpact && !operatorApproved {
+		if risk == platform.RiskL3HighImpact {
+			if operatorApproved && (approvedToolName == "" || toolName == approvedToolName) {
+				if modifiedToolInput != "" {
+					if !consumedApprovedL3.Load() {
+						var modMap map[string]any
+						if uerr := json.Unmarshal([]byte(modifiedToolInput), &modMap); uerr == nil && modMap != nil {
+							if modDec, merr := s.authorizeWorkerTool(callCtx, toolName, json.RawMessage(modifiedToolInput)); merr != nil || modDec != nil {
+								return modDec, merr
+							}
+							return &types.PermissionDecision{
+								Behavior:     types.PermissionBehaviorAllow,
+								UpdatedInput: modMap,
+								UserModified: true,
+							}, nil
+						}
+					} else if canonicalJSONMatches(string(input), modifiedToolInput) {
+						return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+					}
+				} else if approvedToolInput == "" || canonicalJSONMatches(string(input), approvedToolInput) {
+					return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
+				}
+			}
 			cp := map[string]any{
 				"pending_tool":  toolName,
 				"pending_input": string(input),
@@ -973,17 +1020,19 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 	}
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
-		Cwd:        s.cfg.Cwd,
-		Tools:      workerTools,
-		MaxTurns:   hyp.MaxTurns,
-		SessionID:  sessionID,
-		CanUseTool: canUse,
+		Cwd:                s.cfg.Cwd,
+		Tools:              workerTools,
+		MaxTurns:           hyp.MaxTurns,
+		ConcludeOnMaxTurns: true,
+		PerRunBudgetUSD:    s.perAgentBudgetUSD(),
+		SessionID:          sessionID,
+		CanUseTool:         canUse,
 		TaskContext: query.PromptTaskContext{
 			TaskID: task.ID,
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets: s.targets(),
+		ModelTargets: s.targetsForRole(RoleWorker),
 		RetryPolicy:  s.retryPolicy(),
 		// Workers execute a hypothesis title template; match the hypothesis
 		// title, operator note and rationale first and fall back to the task
@@ -1004,6 +1053,9 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 			return sections
 		},
 		OnToolCall: func(ev query.ToolCallEvent) {
+			if operatorApproved && !ev.IsError && (approvedToolName == "" || ev.ToolName == approvedToolName) {
+				consumedApprovedL3.Store(true)
+			}
 			s.recordWorkerToolTrace(task.ID, platform.WorkerKindSchedulerWorker, hyp.ID, hyp.Title, hyp.ID, ev)
 			rt.totalTurns.Add(1)
 			if maxStagnant <= 0 {
@@ -1588,11 +1640,40 @@ func (s *Scheduler) targets() []query.ModelTarget {
 	return nil
 }
 
+func (s *Scheduler) targetsForRole(role string) []query.ModelTarget {
+	if s.cfg.ModelTargetsForRole != nil {
+		if targets := s.cfg.ModelTargetsForRole(role); len(targets) > 0 {
+			return targets
+		}
+	}
+	return s.targets()
+}
+
 func (s *Scheduler) retryPolicy() query.RetryPolicy {
 	if s.cfg.RetryPolicy != nil {
 		return s.cfg.RetryPolicy()
 	}
 	return query.RetryPolicy{Enabled: false}
+}
+
+func (s *Scheduler) perAgentBudgetUSD() float64 {
+	if s.cfg.PerAgentMaxCostUSD != nil {
+		return s.cfg.PerAgentMaxCostUSD()
+	}
+	return 0
+}
+
+func canonicalJSONMatches(a, b string) bool {
+	if strings.TrimSpace(a) == strings.TrimSpace(b) {
+		return true
+	}
+	var va, vb any
+	if json.Unmarshal([]byte(a), &va) != nil || json.Unmarshal([]byte(b), &vb) != nil {
+		return false
+	}
+	ca, err1 := json.Marshal(va)
+	cb, err2 := json.Marshal(vb)
+	return err1 == nil && err2 == nil && string(ca) == string(cb)
 }
 
 func truncateConclusion(summary string, err error) string {

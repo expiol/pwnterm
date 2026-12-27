@@ -54,14 +54,15 @@ type RuntimeFrame struct {
 
 // RuntimeCommand is sent from the Coordinator/Hub down to a specific connected CLI or Drone runtime.
 type RuntimeCommand struct {
-	Action    string          `json:"action"` // prompt | interrupt | approve | run_task | exec | http_request | session_* | listener_* | probe_profile
-	TaskRef   string          `json:"taskRef,omitempty"`
-	Prompt    string          `json:"prompt,omitempty"`
-	PromptID  string          `json:"promptId,omitempty"`
-	Choice    string          `json:"choice,omitempty"` // y | a | n
-	Task      *platform.Task  `json:"task,omitempty"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
-	TimeoutMS int64           `json:"timeoutMs,omitempty"`
+	Action        string          `json:"action"` // prompt | interrupt | approve | run_task | exec | http_request | session_* | listener_* | probe_profile
+	TaskRef       string          `json:"taskRef,omitempty"`
+	Prompt        string          `json:"prompt,omitempty"`
+	PromptID      string          `json:"promptId,omitempty"`
+	Choice        string          `json:"choice,omitempty"` // y | a | n
+	ModifiedInput string          `json:"modifiedInput,omitempty"`
+	Task          *platform.Task  `json:"task,omitempty"`
+	Payload       json.RawMessage `json:"payload,omitempty"`
+	TimeoutMS     int64           `json:"timeoutMs,omitempty"`
 }
 
 // RuntimeTransport abstracts frame I/O so WebSocket connections and zero-port
@@ -1080,6 +1081,13 @@ func (rc *RuntimeClient) executeCommand(cmd RuntimeCommand) error {
 		rc.cfg.Controller.Interrupt()
 		return nil
 	case "approve":
+		if strings.TrimSpace(cmd.ModifiedInput) != "" {
+			mod, ok := rc.cfg.Controller.(ApprovalInputModifier)
+			if !ok {
+				return errors.New("connected runtime does not support modified approval input")
+			}
+			return mod.ResolveApprovalPromptWithInput(cmd.PromptID, cmd.Choice, cmd.ModifiedInput)
+		}
 		if !rc.cfg.Controller.ResolveApprovalPrompt(cmd.PromptID, cmd.Choice) {
 			return errors.New("no matching pending approval prompt")
 		}

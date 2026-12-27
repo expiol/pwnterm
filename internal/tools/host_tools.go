@@ -252,6 +252,9 @@ var readOnlySafeBuiltins = map[string]bool{
 	"search_worker_traces": true,
 	"attack_paths":         true,
 	"id_flow_graph":        true,
+	"ad_triage":            true,
+	"cloud_audit":          true,
+	"bin_triage":           true,
 }
 
 // readOnlyExcludedBuiltins enumerates tools that are strictly forbidden under
@@ -493,6 +496,7 @@ var auditWorkflowTools = map[string]bool{
 	"attack_paths": true, "memory_note": true,
 	"js_recon": true, "openapi_diff": true,
 	"code_route_recon": true, "vuln_intel": true, "id_flow_graph": true,
+	"ad_triage": true, "cloud_audit": true, "bin_triage": true,
 	"plugin_search": true, "plugin_install": true,
 }
 
@@ -508,6 +512,7 @@ var analysisWorkflowTools = map[string]bool{
 	"attack_paths": true, "memory_note": true,
 	"js_recon": true, "openapi_diff": true,
 	"code_route_recon": true, "vuln_intel": true, "id_flow_graph": true,
+	"ad_triage": true, "cloud_audit": true, "bin_triage": true,
 	"plugin_search": true, "plugin_install": true,
 }
 

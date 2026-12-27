@@ -359,34 +359,36 @@ type Asset struct {
 
 // Finding is a confirmed or candidate vulnerability with reproduction detail.
 type Finding struct {
-	ID             string     `json:"id"`
-	TaskID         string     `json:"taskId"`
-	AssetID        string     `json:"assetId,omitempty"`
-	Title          string     `json:"title"`
-	Severity       string     `json:"severity"`
-	Confidence     float64    `json:"confidence"`
-	Status         string     `json:"status"`
-	Category       string     `json:"category,omitempty"`
-	Target         string     `json:"target,omitempty"`
-	URL            string     `json:"url,omitempty"`
-	Description    string     `json:"description,omitempty"`
-	Impact         string     `json:"impact,omitempty"`
-	Reproduction   string     `json:"reproduction,omitempty"`
-	Remediation    string     `json:"remediation,omitempty"`
-	Request        string     `json:"request,omitempty"`
-	Response       string     `json:"response,omitempty"`
-	CVE            string     `json:"cve,omitempty"`
-	CVSS           float64    `json:"cvss,omitempty"`
-	Source         string     `json:"source,omitempty"`
-	Tool           string     `json:"tool,omitempty"`
-	EvidenceIDs    []string   `json:"evidenceIds,omitempty"`
-	MergedInto     string     `json:"mergedInto,omitempty"`
-	RetestCount    int        `json:"retestCount"`
-	LastRetestedAt *time.Time `json:"lastRetestedAt,omitempty"`
-	RuntimeID      string     `json:"runtimeId,omitempty"`
-	ViaRuntimeID   string     `json:"viaRuntimeId,omitempty"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	UpdatedAt      time.Time  `json:"updatedAt"`
+	ID              string     `json:"id"`
+	TaskID          string     `json:"taskId"`
+	AssetID         string     `json:"assetId,omitempty"`
+	Title           string     `json:"title"`
+	Severity        string     `json:"severity"`
+	Confidence      float64    `json:"confidence"`
+	Status          string     `json:"status"`
+	Category        string     `json:"category,omitempty"`
+	Target          string     `json:"target,omitempty"`
+	URL             string     `json:"url,omitempty"`
+	Description     string     `json:"description,omitempty"`
+	Impact          string     `json:"impact,omitempty"`
+	Reproduction    string     `json:"reproduction,omitempty"`
+	Remediation     string     `json:"remediation,omitempty"`
+	Counterevidence string     `json:"counterevidence,omitempty"`
+	Assumptions     string     `json:"assumptions,omitempty"`
+	Request         string     `json:"request,omitempty"`
+	Response        string     `json:"response,omitempty"`
+	CVE             string     `json:"cve,omitempty"`
+	CVSS            float64    `json:"cvss,omitempty"`
+	Source          string     `json:"source,omitempty"`
+	Tool            string     `json:"tool,omitempty"`
+	EvidenceIDs     []string   `json:"evidenceIds,omitempty"`
+	MergedInto      string     `json:"mergedInto,omitempty"`
+	RetestCount     int        `json:"retestCount"`
+	LastRetestedAt  *time.Time `json:"lastRetestedAt,omitempty"`
+	RuntimeID       string     `json:"runtimeId,omitempty"`
+	ViaRuntimeID    string     `json:"viaRuntimeId,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
 }
 
 // Capture rule actions for the recording proxy.

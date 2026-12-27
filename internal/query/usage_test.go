@@ -2,12 +2,14 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/expiol/pwnterm/internal/api"
+	"github.com/expiol/pwnterm/internal/types"
 )
 
 func TestUsageCacheAccountingIgnoresProviderConvention(t *testing.T) {
@@ -220,5 +222,88 @@ func TestCostBudgetStopsBeforeNextModelCall(t *testing.T) {
 	limit = 10 // raising the live budget lets the next call proceed
 	if stop, _ := engine.costBudgetStop(); stop {
 		t.Fatal("costBudgetStop = true after budget was raised")
+	}
+}
+
+func TestPerRunBudgetWarningAt70PercentOnceAndEnforcedAt100Percent(t *testing.T) {
+	// claude-sonnet-4 pricing: $3 / 1M uncached input, $15 / 1M output.
+	// Turn 0 response: 100k input ($0.30) + 5k output ($0.075) = $0.375 (75% of $0.50 cap).
+	// -> Turn 1 receives the one-time 70% tail budget warning!
+	// Turn 1 response: 20k input ($0.06) -> total $0.435 (87% of $0.50 cap).
+	// -> Turn 2 does NOT receive a second warning!
+	// Turn 2 response: 30k input ($0.09) -> total $0.525 (105% of $0.50 cap).
+	// -> Before Turn 3, engine stops with cost_budget_reached!
+	mkToolResp := func(id string, inTok, outTok int) *api.MessageResponse {
+		return &api.MessageResponse{
+			Model:      "claude-sonnet-4",
+			StopReason: "tool_use",
+			Content:    []api.ContentBlock{{Type: "tool_use", ID: id, Name: "Echo", Input: []byte(`{}`)}},
+			Usage:      api.Usage{InputTokens: inTok, PromptTokens: inTok, OutputTokens: outTok},
+		}
+	}
+	rc := &recordingCaller{
+		responses: []*api.MessageResponse{
+			mkToolResp("c0", 100_000, 5_000),
+			mkToolResp("c1", 20_000, 0),
+			mkToolResp("c2", 30_000, 0),
+			textResponse("should never reach turn 3"),
+		},
+	}
+	engine := NewQueryEngine(QueryEngineConfig{
+		SessionID:       "per-run-budget",
+		PerRunBudgetUSD: 0.50,
+		Tools:           []types.Tool{queryFakeTool{name: "Echo", output: "ok", maxChars: 4096}},
+		ModelTargets: []ModelTarget{{
+			ProfileName: "claude",
+			Provider:    "anthropic",
+			ProviderID:  "anthropic",
+			Model:       "claude-sonnet-4",
+			Caller:      rc,
+		}},
+	})
+
+	output, err := engine.SubmitMessage(context.Background(), "run budgeted loop")
+	if err != nil {
+		t.Fatalf("SubmitMessage: %v", err)
+	}
+	warnEvents := 0
+	var finalResult ResultMessage
+	for ev := range output {
+		switch m := ev.(type) {
+		case SDKMessage:
+			if m.Type == "system" {
+				if payload, ok := m.Message.(map[string]string); ok && payload["subtype"] == "cost_budget_warning" {
+					warnEvents++
+				}
+			}
+		case ResultMessage:
+			finalResult = m
+		}
+	}
+
+	if warnEvents != 1 {
+		t.Fatalf("cost_budget_warning events = %d, want 1", warnEvents)
+	}
+	if !finalResult.IsError || finalResult.Subtype != "cost_budget_reached" || !strings.Contains(finalResult.Result, "per_run_budget_usd") {
+		t.Fatalf("final result = %+v, want cost_budget_reached for per_run_budget_usd", finalResult)
+	}
+
+	rc.mu.Lock()
+	reqs := append([]api.MessageRequest(nil), rc.requests...)
+	rc.mu.Unlock()
+	if len(reqs) != 3 {
+		t.Fatalf("model calls = %d, want 3 (stopped before 4th call at >=100%%)", len(reqs))
+	}
+	r0, _ := json.Marshal(reqs[0].Messages)
+	r1, _ := json.Marshal(reqs[1].Messages)
+	r2, _ := json.Marshal(reqs[2].Messages)
+	if strings.Contains(string(r0), "[COST BUDGET:") {
+		t.Fatalf("turn 0 unexpectedly had cost warning: %s", r0)
+	}
+	if !strings.Contains(string(r1), "[COST BUDGET:") {
+		t.Fatalf("turn 1 missing 70%% tail cost warning: %s", r1)
+	}
+	if strings.Contains(string(r2), "[COST BUDGET:") {
+		t.Fatalf("turn 2 emitted duplicate 70%% tail cost warning: %s", r2)
 	}
 }

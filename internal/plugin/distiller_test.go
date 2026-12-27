@@ -2,7 +2,9 @@ package plugin
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,5 +121,92 @@ func TestDistillNucleiCreatesCandidatesOnly(t *testing.T) {
 	}
 	if !strings.Contains(report.Content, "Exposed Admin Panel") || !strings.Contains(report.Content, "附录：未验证候选") {
 		t.Fatalf("nuclei candidate missing from report appendix")
+	}
+}
+
+func TestDistillHTTPXAndNaabuDetectAIServiceTagsAndFoldFallback(t *testing.T) {
+	ctx := context.Background()
+	store, err := platform.Open(filepath.Join(t.TempDir(), "platform.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	task, err := store.CreateTask(ctx, platform.CreateTaskInput{
+		Goal:  "Discover AI infrastructure",
+		Scope: []string{"*.ai.test"},
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+
+	httpxRaw := strings.Join([]string{
+		`{"url":"http://llm.ai.test:11434/api/tags","host":"10.0.0.1","port":11434,"status_code":200,"title":"Ollama","tech":["Go"]}`,
+		`{"url":"https://gw.ai.test/v1/chat/completions","host":"10.0.0.2","port":443,"status_code":401,"title":"Gateway"}`,
+		`{"url":"https://tools.ai.test/mcp","host":"10.0.0.3","port":443,"status_code":200,"title":"MCP Server"}`,
+		`{"url":"http://ui.ai.test:7860","host":"10.0.0.4","port":7860,"status_code":200,"title":"Demo"}`,
+		`{"url":"http://flow.ai.test:8188","host":"10.0.0.5","port":8188,"status_code":200,"title":"Workflow"}`,
+	}, "\n")
+	if _, err := DistillAndIngest(ctx, store, DistillRequest{
+		TaskID: task.ID, ToolName: "Bash", CommandHint: "httpx -jsonl", RawOutput: []byte(httpxRaw),
+	}); err != nil {
+		t.Fatalf("distill httpx AI: %v", err)
+	}
+
+	naabuRaw := strings.Join([]string{
+		`{"host":"vec.ai.test","ip":"10.0.1.1","port":6333}`,
+		`{"host":"vec.ai.test","ip":"10.0.1.1","port":19530}`,
+		`{"host":"cluster.ai.test","ip":"10.0.1.2","port":8265}`,
+		`{"host":"ml.ai.test","ip":"10.0.1.3","port":5000}`,
+	}, "\n")
+	if _, err := DistillAndIngest(ctx, store, DistillRequest{
+		TaskID: task.ID, ToolName: "Bash", CommandHint: "naabu -json", RawOutput: []byte(naabuRaw),
+	}); err != nil {
+		t.Fatalf("distill naabu AI: %v", err)
+	}
+
+	assets, err := store.ListAssets(ctx, task.ID, "", 50)
+	if err != nil {
+		t.Fatalf("list assets: %v", err)
+	}
+	wantByValue := map[string]string{
+		"http://llm.ai.test:11434/api/tags":      "ai:ollama",
+		"https://gw.ai.test/v1/chat/completions": "ai:openai-compatible",
+		"https://tools.ai.test/mcp":              "ai:mcp",
+		"http://ui.ai.test:7860":                 "ai:gradio",
+		"http://flow.ai.test:8188":               "ai:comfyui",
+		"vec.ai.test:6333":                       "ai:qdrant",
+		"vec.ai.test:19530":                      "ai:milvus",
+		"cluster.ai.test:8265":                   "ai:ray",
+		"ml.ai.test:5000":                        "ai:mlflow",
+	}
+	found := map[string]bool{}
+	for _, a := range assets {
+		if wantTag, ok := wantByValue[a.Value]; ok {
+			found[a.Value] = true
+			if !slices.Contains(a.Tech, wantTag) {
+				t.Fatalf("asset %s Tech = %v, want %q", a.Value, a.Tech, wantTag)
+			}
+		}
+	}
+	if len(found) != len(wantByValue) {
+		t.Fatalf("matched %d/%d expected AI assets (found=%v)", len(found), len(wantByValue), found)
+	}
+
+	// Verify raw fallback folds repetitive lines (>10 consecutive similar lines).
+	var noisy []string
+	for i := 1; i <= 20; i++ {
+		noisy = append(noisy, fmt.Sprintf("[scan %02d] probing /health/%d -> 404 Not Found", i, i))
+	}
+	fallbackRes, err := DistillAndIngest(ctx, store, DistillRequest{
+		TaskID:    task.ID,
+		ToolName:  "Bash",
+		RawOutput: []byte(strings.Join(noisy, "\n")),
+	})
+	if err != nil {
+		t.Fatalf("distill raw fallback: %v", err)
+	}
+	if !strings.Contains(fallbackRes.DistilledText, "[... 10 similar lines omitted ...]") {
+		t.Fatalf("expected repetitive lines folded in raw fallback, got:\n%s", fallbackRes.DistilledText)
 	}
 }

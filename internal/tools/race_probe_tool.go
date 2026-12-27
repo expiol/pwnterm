@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,7 +44,8 @@ func newHTTPRaceProbeTool(set *platformToolset) *httpRaceProbeTool {
 			"raw_path":        map[string]any{"type": "string", "description": "optional explicit wire request-target override"},
 			"headers":         map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 			"body":            map[string]any{"type": "string", "description": "optional request body"},
-			"concurrency":     map[string]any{"type": "integer", "description": "number of barrier-synchronized concurrent connections (2..20, default 5)"},
+			"concurrency":     map[string]any{"type": "integer", "description": "number of synchronized concurrent requests (2..20, default 5)"},
+			"protocol":        map[string]any{"type": "string", "enum": []string{"h1_barrier", "h2_single_packet", "auto"}, "description": "wire concurrency engine: 'h1_barrier' (default pre-established HTTP/1.1 connections), 'h2_single_packet' (single-TLS HTTP/2 multi-stream staged final-frame release), or 'auto' (prefers h2_single_packet on ALPN h2, falls back to h1_barrier)"},
 			"role":            map[string]any{"type": "string", "description": "optional registered identity role or 'unauth'"},
 			"mutator_id":      map[string]any{"type": "string", "description": "optional task request_mutator id or name applied per connection prior to barrier release"},
 			"proxy_profile":   map[string]any{"type": "string", "description": "optional operator-configured egress proxy profile id"},
@@ -56,8 +58,8 @@ func newHTTPRaceProbeTool(set *platformToolset) *httpRaceProbeTool {
 	}
 	return &httpRaceProbeTool{
 		BaseTool: newPlatformBase(toolHTTPRaceProbe,
-			"Execute a bounded (2..20), idempotency-keyed, barrier-synchronized concurrent HTTP/1.1 race probe across independent pre-established connections "+
-				"to evaluate API concurrency/idempotency controls. Records all N exchanges in workspace traffic and reports status_histogram, body_sha256_histogram, spread_ms, and responses_diverged.",
+			"Execute a bounded (2..20), idempotency-keyed concurrent race probe using either pre-established HTTP/1.1 barrier release ('h1_barrier') or single-connection HTTP/2 multi-stream single-packet final-frame release ('h2_single_packet' / 'auto') "+
+				"to evaluate API concurrency/idempotency controls. Records all N exchanges in workspace traffic and reports protocol_used, status_histogram, body_sha256_histogram, spread_ms, and responses_diverged.",
 			schema),
 		set: set,
 	}
@@ -88,6 +90,7 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 		Headers        map[string]string `json:"headers"`
 		Body           string            `json:"body"`
 		Concurrency    int               `json:"concurrency"`
+		Protocol       string            `json:"protocol"`
 		Role           string            `json:"role"`
 		MutatorID      string            `json:"mutator_id"`
 		ProxyProfile   string            `json:"proxy_profile"`
@@ -121,6 +124,15 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 	if method == "" {
 		method = http.MethodPost
 	}
+	protocolMode := strings.ToLower(strings.TrimSpace(in.Protocol))
+	if protocolMode == "" {
+		protocolMode = "h1_barrier"
+	}
+	switch protocolMode {
+	case "h1_barrier", "h2_single_packet", "auto":
+	default:
+		return nil, fmt.Errorf("invalid protocol %q (expected h1_barrier, h2_single_packet, or auto)", in.Protocol)
+	}
 
 	taskID, err := t.set.resolveTask(in.TaskID)
 	if err != nil {
@@ -133,7 +145,7 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 		return nil, err
 	}
 
-	fingerprint := computeRaceProbeFingerprint(method, in.URL, in.RawPath, in.Headers, in.Body, concurrency, in.Role, in.MutatorID)
+	fingerprint := computeRaceProbeFingerprintWithProtocol(method, in.URL, in.RawPath, in.Headers, in.Body, concurrency, in.Role, in.MutatorID, protocolMode)
 
 	// Fast pre-flight idempotency check before any network dial.
 	existing, gerr := store.GetRaceProbeRun(ctx, task.ID, idempKey)
@@ -242,73 +254,69 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 		}
 	}
 
-	// Pre-establish all N TCP/TLS connections concurrently so barrier release measures wire send spread, not handshake jitter.
-	var readyWG sync.WaitGroup
-	var execWG sync.WaitGroup
-	releaseCh := make(chan struct{})
-	outcomes := make([]raceWorkerOutcome, concurrency)
+	if protocolMode == "h2_single_packet" && parts.Scheme != "https" {
+		return nil, fmt.Errorf("protocol h2_single_packet requires an https:// target supporting ALPN h2 (got scheme %q)", parts.Scheme)
+	}
 
-	for i := 0; i < concurrency; i++ {
-		readyWG.Add(1)
-		execWG.Add(1)
-		go func(idx int) {
-			defer execWG.Done()
+	var outcomes []raceWorkerOutcome
+	protocolUsed := "h1_barrier"
+
+	// Attempt HTTP/2 single-connection multi-stream single-packet execution when requested or auto-selected on HTTPS.
+	var h2Conn net.Conn
+	var h2ProfileID string
+	if parts.Scheme == "https" && (protocolMode == "h2_single_packet" || protocolMode == "auto") {
+		nextProtos := []string{"h2"}
+		if protocolMode == "auto" {
+			nextProtos = []string{"h2", "http/1.1"}
+		}
+		conn, profID, derr := dialRawConnWithNextProtos(ctx, toolHTTPRaceProbe, task, parts, in.ProxyProfile, in.ProxyURL, timeout, insecure, nextProtos)
+		if derr != nil {
+			if protocolMode == "h2_single_packet" || errors.Is(derr, errSecOpsPolicyBlocked) {
+				return nil, derr
+			}
+		} else {
+			negotiated := ""
+			if tc, ok := conn.(*tls.Conn); ok {
+				negotiated = tc.ConnectionState().NegotiatedProtocol
+			}
+			if negotiated == "h2" {
+				h2Conn = conn
+				h2ProfileID = profID
+				protocolUsed = "h2_single_packet"
+			} else {
+				_ = conn.Close()
+				if protocolMode == "h2_single_packet" {
+					return nil, fmt.Errorf("target %s did not negotiate ALPN h2 (negotiated=%q)", parts.Authority, negotiated)
+				}
+			}
+		}
+	}
+
+	if h2Conn != nil {
+		defer h2Conn.Close()
+		h2Streams := make([]h2PreparedStream, concurrency)
+		for i := 0; i < concurrency; i++ {
+			h2Streams[i] = h2PreparedStream{
+				Method:        method,
+				Scheme:        slots[i].slotParts.Scheme,
+				Authority:     slots[i].slotParts.Authority,
+				RequestTarget: slots[i].reqTarget,
+				Headers:       slots[i].wireHdrs,
+				Body:          []byte(slots[i].reqBody),
+			}
+		}
+		h2Outcomes, h2Resps, h2Err := executeH2SinglePacketRace(h2Conn, h2Streams, timeout)
+		if h2Err != nil {
+			return nil, h2Err
+		}
+		outcomes = h2Outcomes
+		for idx, r := range h2Resps {
+			if r == nil || r.Err != nil {
+				continue
+			}
 			slot := &slots[idx]
-			conn, profileID, derr := dialRawHTTP11Conn(ctx, toolHTTPRaceProbe, task, slot.slotParts, in.ProxyProfile, in.ProxyURL, timeout, insecure)
-			if derr != nil {
-				slot.prepErr = derr
-				readyWG.Done()
-				<-releaseCh
-				outcomes[idx] = raceWorkerOutcome{Worker: idx + 1, Error: derr.Error()}
-				return
-			}
-			slot.conn = conn
-			slot.profileID = profileID
-			defer conn.Close()
-
-			readyWG.Done()
-			<-releaseCh
-
-			_ = conn.SetDeadline(time.Now().Add(timeout))
-			sendStart := time.Now()
-			_, werr := conn.Write(slot.wireReq)
-			if werr != nil {
-				outcomes[idx] = raceWorkerOutcome{
-					Worker:  idx + 1,
-					Error:   "write request: " + werr.Error(),
-					sentAt:  sendStart,
-					didSend: true,
-				}
-				return
-			}
-
-			resp, rerr := readStrictHTTP11Response(conn, method)
-			elapsed := time.Since(sendStart).Milliseconds()
-			if rerr != nil {
-				outcomes[idx] = raceWorkerOutcome{
-					Worker:     idx + 1,
-					DurationMS: elapsed,
-					Error:      rerr.Error(),
-					sentAt:     sendStart,
-					didSend:    true,
-				}
-				return
-			}
-
-			sum := sha256.Sum256(resp.Body)
-			bodySHA := hex.EncodeToString(sum[:])
-
-			outcomes[idx] = raceWorkerOutcome{
-				Worker:     idx + 1,
-				StatusCode: resp.StatusCode,
-				BodyBytes:  len(resp.Body),
-				BodySHA256: bodySHA,
-				DurationMS: elapsed,
-				sentAt:     sendStart,
-				didSend:    true,
-			}
-			respBodyStr := string(resp.Body)
-			if resp.Truncated {
+			respBodyStr := string(r.Body)
+			if r.Truncated {
 				respBodyStr += "\n...[truncated]"
 			}
 			trf, terr := store.AddTraffic(ctx, platform.Traffic{
@@ -317,29 +325,120 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 				URL:             slot.slotParts.Scheme + "://" + slot.slotParts.Authority + slot.reqTarget,
 				Host:            slot.slotParts.Authority,
 				Path:            slot.slotParts.PathOnly,
-				StatusCode:      resp.StatusCode,
+				StatusCode:      r.StatusCode,
 				RequestHeaders:  mapToHeaderText(platform.RedactHeadersMap(slot.wireHdrs)),
 				RequestBody:     slot.reqBody,
-				ResponseHeaders: headerToText(resp.Headers),
+				ResponseHeaders: headerToText(r.Headers),
 				ResponseBody:    respBodyStr,
-				DurationMS:      elapsed,
+				DurationMS:      r.DurationMS,
 				Source:          toolHTTPRaceProbe,
-				ProxyProfile:    profileID,
+				ProxyProfile:    h2ProfileID,
 				IdentityRole:    identityRole,
 			})
 			if terr == nil {
 				outcomes[idx].TrafficID = trf.ID
 			}
-		}(i)
-	}
+		}
+	} else {
+		// Pre-establish all N TCP/TLS connections concurrently so barrier release measures wire send spread, not handshake jitter.
+		var readyWG sync.WaitGroup
+		var execWG sync.WaitGroup
+		releaseCh := make(chan struct{})
+		outcomes = make([]raceWorkerOutcome, concurrency)
 
-	readyWG.Wait()
-	close(releaseCh)
-	execWG.Wait()
+		for i := 0; i < concurrency; i++ {
+			readyWG.Add(1)
+			execWG.Add(1)
+			go func(idx int) {
+				defer execWG.Done()
+				slot := &slots[idx]
+				conn, profileID, derr := dialRawHTTP11Conn(ctx, toolHTTPRaceProbe, task, slot.slotParts, in.ProxyProfile, in.ProxyURL, timeout, insecure)
+				if derr != nil {
+					slot.prepErr = derr
+					readyWG.Done()
+					<-releaseCh
+					outcomes[idx] = raceWorkerOutcome{Worker: idx + 1, Error: derr.Error()}
+					return
+				}
+				slot.conn = conn
+				slot.profileID = profileID
+				defer conn.Close()
 
-	for i := range slots {
-		if slots[i].prepErr != nil && errors.Is(slots[i].prepErr, errSecOpsPolicyBlocked) {
-			return nil, slots[i].prepErr
+				readyWG.Done()
+				<-releaseCh
+
+				_ = conn.SetDeadline(time.Now().Add(timeout))
+				sendStart := time.Now()
+				_, werr := conn.Write(slot.wireReq)
+				if werr != nil {
+					outcomes[idx] = raceWorkerOutcome{
+						Worker:  idx + 1,
+						Error:   "write request: " + werr.Error(),
+						sentAt:  sendStart,
+						didSend: true,
+					}
+					return
+				}
+
+				resp, rerr := readStrictHTTP11Response(conn, method)
+				elapsed := time.Since(sendStart).Milliseconds()
+				if rerr != nil {
+					outcomes[idx] = raceWorkerOutcome{
+						Worker:     idx + 1,
+						DurationMS: elapsed,
+						Error:      rerr.Error(),
+						sentAt:     sendStart,
+						didSend:    true,
+					}
+					return
+				}
+
+				sum := sha256.Sum256(resp.Body)
+				bodySHA := hex.EncodeToString(sum[:])
+
+				outcomes[idx] = raceWorkerOutcome{
+					Worker:     idx + 1,
+					StatusCode: resp.StatusCode,
+					BodyBytes:  len(resp.Body),
+					BodySHA256: bodySHA,
+					DurationMS: elapsed,
+					sentAt:     sendStart,
+					didSend:    true,
+				}
+				respBodyStr := string(resp.Body)
+				if resp.Truncated {
+					respBodyStr += "\n...[truncated]"
+				}
+				trf, terr := store.AddTraffic(ctx, platform.Traffic{
+					TaskID:          task.ID,
+					Method:          method,
+					URL:             slot.slotParts.Scheme + "://" + slot.slotParts.Authority + slot.reqTarget,
+					Host:            slot.slotParts.Authority,
+					Path:            slot.slotParts.PathOnly,
+					StatusCode:      resp.StatusCode,
+					RequestHeaders:  mapToHeaderText(platform.RedactHeadersMap(slot.wireHdrs)),
+					RequestBody:     slot.reqBody,
+					ResponseHeaders: headerToText(resp.Headers),
+					ResponseBody:    respBodyStr,
+					DurationMS:      elapsed,
+					Source:          toolHTTPRaceProbe,
+					ProxyProfile:    profileID,
+					IdentityRole:    identityRole,
+				})
+				if terr == nil {
+					outcomes[idx].TrafficID = trf.ID
+				}
+			}(i)
+		}
+
+		readyWG.Wait()
+		close(releaseCh)
+		execWG.Wait()
+
+		for i := range slots {
+			if slots[i].prepErr != nil && errors.Is(slots[i].prepErr, errSecOpsPolicyBlocked) {
+				return nil, slots[i].prepErr
+			}
 		}
 	}
 
@@ -380,6 +479,7 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 		"task_id":               task.ID,
 		"idempotency_key":       idempKey,
 		"replayed_from_cache":   false,
+		"protocol_used":         protocolUsed,
 		"method":                method,
 		"url":                   platform.RedactURL(parts.Scheme + "://" + parts.Authority + parts.RequestTarget),
 		"concurrency":           concurrency,
@@ -430,7 +530,7 @@ func (t *httpRaceProbeTool) Call(ctx context.Context, args json.RawMessage, tool
 	return &types.ToolResult{Output: string(encodedResult), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 }
 
-func computeRaceProbeFingerprint(method, rawURL, rawPath string, headers map[string]string, body string, concurrency int, role, mutatorID string) string {
+func computeRaceProbeFingerprintWithProtocol(method, rawURL, rawPath string, headers map[string]string, body string, concurrency int, role, mutatorID, protocol string) string {
 	keys := make([]string, 0, len(headers))
 	for k := range headers {
 		keys = append(keys, k)
@@ -439,6 +539,10 @@ func computeRaceProbeFingerprint(method, rawURL, rawPath string, headers map[str
 	hdrPairs := make([]string, 0, len(keys))
 	for _, k := range keys {
 		hdrPairs = append(hdrPairs, strings.ToLower(strings.TrimSpace(k))+":"+headers[k])
+	}
+	fpProto := strings.ToLower(strings.TrimSpace(protocol))
+	if fpProto == "h1_barrier" {
+		fpProto = ""
 	}
 	canonical := struct {
 		Method      string   `json:"method"`
@@ -449,6 +553,7 @@ func computeRaceProbeFingerprint(method, rawURL, rawPath string, headers map[str
 		Concurrency int      `json:"concurrency"`
 		Role        string   `json:"role"`
 		MutatorID   string   `json:"mutator_id"`
+		Protocol    string   `json:"protocol,omitempty"`
 	}{
 		Method:      strings.ToUpper(strings.TrimSpace(method)),
 		URL:         strings.TrimSpace(rawURL),
@@ -458,6 +563,7 @@ func computeRaceProbeFingerprint(method, rawURL, rawPath string, headers map[str
 		Concurrency: concurrency,
 		Role:        strings.TrimSpace(role),
 		MutatorID:   strings.TrimSpace(mutatorID),
+		Protocol:    fpProto,
 	}
 	raw, _ := json.Marshal(canonical)
 	sum := sha256.Sum256(raw)

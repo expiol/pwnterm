@@ -36,6 +36,7 @@ import (
 	"github.com/expiol/pwnterm/internal/orchestrator"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/runtime"
+	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/update"
 )
 
@@ -73,6 +74,7 @@ type Config struct {
 	NotifyBridge    *notify.Bridge
 	Browser         *browser.Manager
 	LiveController  LiveCLIController
+	InputPrechecker ToolInputPrechecker
 	OnBeforeRestart func()
 }
 
@@ -1231,6 +1233,19 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(data)
 			return
 		}
+		if format == "sarif" {
+			data, serr := s.cfg.Platform.ExportSARIF(r.Context(), taskID)
+			if serr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": serr.Error()})
+				return
+			}
+			name := firstStr(task.IssueKey, task.ID) + ".sarif.json"
+			w.Header().Set("Content-Type", "application/sarif+json; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+			return
+		}
 		if format == "" {
 			format = "markdown"
 		}
@@ -1629,9 +1644,10 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Decision string `json:"decision"`
-		Feedback string `json:"feedback"`
-		By       string `json:"by"`
+		Decision      string `json:"decision"`
+		Feedback      string `json:"feedback"`
+		By            string `json:"by"`
+		ModifiedInput string `json:"modifiedInput"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1639,6 +1655,47 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.By == "" {
 		body.By = "web-operator"
+	}
+	var normalizedModified string
+	if strings.TrimSpace(body.ModifiedInput) != "" {
+		if body.Decision != platform.ApprovalApproved {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "modifiedInput is only valid when decision is approved"})
+			return
+		}
+		_, norm, jerr := ParseStrictJSONObject(body.ModifiedInput)
+		if jerr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": jerr.Error()})
+			return
+		}
+		normalizedModified = norm
+		pendingApv, gerr := s.cfg.Platform.Store().GetApproval(r.Context(), parts[0])
+		if gerr != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": gerr.Error()})
+			return
+		}
+		pre := s.cfg.InputPrechecker
+		if pre == nil {
+			pre, _ = s.cfg.LiveController.(ToolInputPrechecker)
+		}
+		if pre == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "modifiedInput security prechecker is unavailable on this server"})
+			return
+		}
+		preCtx := tools.WithProxyRunScope(r.Context(), tools.ProxyRunScope{
+			TaskID:    pendingApv.TaskID,
+			Delegated: true,
+		})
+		if verr := pre.ValidateModifiedToolInput(preCtx, pendingApv.ToolName, json.RawMessage(normalizedModified)); verr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": verr.Error()})
+			return
+		}
+		if uerr := s.cfg.Platform.Store().UpdatePendingApprovalInput(r.Context(), parts[0], normalizedModified); uerr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": uerr.Error()})
+			return
+		}
+		if strings.TrimSpace(body.Feedback) == "" {
+			body.Feedback = "operator modified tool parameters via Edit & Allow"
+		}
 	}
 	app, hyp, err := s.cfg.Scheduler.ResolveApproval(r.Context(), parts[0], body.Decision, body.By, body.Feedback)
 	if err != nil {
@@ -1877,9 +1934,10 @@ func (s *Server) handleCLIApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RuntimeID string `json:"runtimeId"`
-		PromptID  string `json:"promptId"`
-		Choice    string `json:"choice"` // y | a | n
+		RuntimeID     string `json:"runtimeId"`
+		PromptID      string `json:"promptId"`
+		Choice        string `json:"choice"` // y | a | n
+		ModifiedInput string `json:"modifiedInput,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1903,6 +1961,21 @@ func (s *Server) handleCLIApprove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choice must be y, a or n"})
 		return
 	}
+	var normalizedModified string
+	if strings.TrimSpace(body.ModifiedInput) != "" {
+		if choice == "n" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "modifiedInput cannot be combined with deny"})
+			return
+		}
+		// Never grant session-wide blanket allow when executing modified parameters.
+		choice = "y"
+		_, norm, jerr := ParseStrictJSONObject(body.ModifiedInput)
+		if jerr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": jerr.Error()})
+			return
+		}
+		normalizedModified = norm
+	}
 	if s.isLocalLiveRuntime(rtID) || ((rtID == "" || rtID == "local" || rtID == "local-cli") && s.cfg.LiveController == nil) {
 		if s.cfg.LiveController == nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no local CLI runtime"})
@@ -1915,11 +1988,28 @@ func (s *Server) handleCLIApprove(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "approval prompt is not pending for the local runtime"})
 			return
 		}
+		if normalizedModified != "" {
+			mod, ok := s.cfg.LiveController.(ApprovalInputModifier)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "local runtime does not support modified approval input"})
+				return
+			}
+			if err := mod.ResolveApprovalPromptWithInput(promptID, choice, normalizedModified); err != nil {
+				if errors.Is(err, ErrApprovalPromptNotPending) {
+					writeJSON(w, http.StatusConflict, map[string]string{"error": "approval prompt could not be resolved"})
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "promptId": promptID, "choice": choice, "modified": true})
+			return
+		}
 		if !s.cfg.LiveController.ResolveApprovalPrompt(promptID, choice) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "approval prompt could not be resolved"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "promptId": promptID, "choice": choice})
+		writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "promptId": promptID, "choice": choice, "modified": normalizedModified != ""})
 		return
 	}
 	if s.runtimeHub == nil {
@@ -1938,14 +2028,15 @@ func (s *Server) handleCLIApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.runtimeHub.DispatchCommand(r.Context(), rtID, RuntimeCommand{
-		Action:   "approve",
-		PromptID: promptID,
-		Choice:   choice,
+		Action:        "approve",
+		PromptID:      promptID,
+		Choice:        choice,
+		ModifiedInput: normalizedModified,
 	}); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "promptId": promptID, "choice": choice})
+	writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "promptId": promptID, "choice": choice, "modified": normalizedModified != ""})
 }
 
 func (s *Server) handleInboundWebhookCommand(w http.ResponseWriter, r *http.Request) {

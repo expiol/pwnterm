@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin/c2broker"
@@ -17,7 +20,307 @@ import (
 	"github.com/expiol/pwnterm/internal/utils"
 )
 
+type toolApprovalStateKey struct{}
+
+type toolApprovalState struct {
+	rawInput    json.RawMessage
+	modifiedRaw json.RawMessage
+}
+
+func (a *App) setModifiedApproval(promptID, normalizedJSON string) {
+	promptID = strings.TrimSpace(promptID)
+	if promptID == "" {
+		return
+	}
+	a.approvalMu.Lock()
+	if a.modifiedApprovals == nil {
+		a.modifiedApprovals = make(map[string]string)
+	}
+	a.modifiedApprovals[promptID] = normalizedJSON
+	a.approvalMu.Unlock()
+}
+
+func (a *App) takeModifiedApproval(promptID string) (string, bool) {
+	promptID = strings.TrimSpace(promptID)
+	if promptID == "" {
+		return "", false
+	}
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	if a.modifiedApprovals == nil {
+		return "", false
+	}
+	val, ok := a.modifiedApprovals[promptID]
+	if ok {
+		delete(a.modifiedApprovals, promptID)
+	}
+	return val, ok
+}
+
+func (a *App) currentRemoteApprovalCh() chan string {
+	a.webMu.Lock()
+	defer a.webMu.Unlock()
+	return a.remoteApprovalCh
+}
+
+func (a *App) hasModifiedApprovalState(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	st, _ := ctx.Value(toolApprovalStateKey{}).(*toolApprovalState)
+	return st != nil && len(st.modifiedRaw) > 0
+}
+
+func (a *App) awaitApprovalLine(ctx context.Context, body, label string, leadingNewline bool) (string, error) {
+	if a.asyncPromptHook != nil || a.promptHook != nil {
+		return a.askOperatorPrompt(ctx, body, label, false)
+	}
+	if apvCh := a.currentRemoteApprovalCh(); apvCh != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		select {
+		case choice := <-apvCh:
+			return choice, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return a.promptOnTerminal(body, label, leadingNewline)
+}
+
+// touchesSensitiveCredentialPath checks whether tool input references host
+// credential locations (~/.ssh, ~/.aws, ~/.pwnterm, /etc/shadow, /etc/sudoers,
+// ~/.kube, ~/.gnupg, ~/.docker/config.json, ~/.netrc, ~/.npmrc).
+func touchesSensitiveCredentialPath(toolName string, input json.RawMessage) (bool, string) {
+	home, _ := os.UserHomeDir()
+	extraTokens := append([]string{
+		"/.ssh/", "/.ssh", ".ssh/",
+		"/.aws/", "/.aws", ".aws/",
+		"/.kube/", "/.kube", ".kube/",
+		"/.gnupg/", "/.gnupg", ".gnupg/",
+	}, sensitiveHostTokens...)
+
+	checkCandidate := func(candidate string) (bool, string) {
+		c := strings.TrimSpace(candidate)
+		if c == "" {
+			return false, ""
+		}
+		if (c == "~" || strings.HasPrefix(c, "~/")) && home != "" {
+			if c == "~" {
+				c = home
+			} else {
+				c = filepath.Join(home, c[2:])
+			}
+		}
+		lower := strings.ToLower(filepath.ToSlash(c))
+		for _, tok := range extraTokens {
+			if strings.Contains(lower, tok) {
+				return true, tok
+			}
+		}
+		return false, ""
+	}
+
+	var fields map[string]any
+	if json.Unmarshal(input, &fields) == nil {
+		for _, key := range []string{"target_file", "file_path", "path", "target_directory", "pattern", "config", "cwd"} {
+			if v, ok := fields[key].(string); ok {
+				if hit, tok := checkCandidate(v); hit {
+					return true, fmt.Sprintf("%s.%s targets sensitive host path (%s)", toolName, key, tok)
+				}
+			}
+		}
+		if rawPaths, ok := fields["paths"].([]any); ok {
+			for _, item := range rawPaths {
+				if s, ok := item.(string); ok {
+					if hit, tok := checkCandidate(s); hit {
+						return true, fmt.Sprintf("%s.paths targets sensitive host path (%s)", toolName, tok)
+					}
+				}
+			}
+		}
+	}
+
+	switch toolName {
+	case constants.ToolBash, "session_open", "session_send", "session_exec":
+		rawLower := strings.ToLower(string(input))
+		for _, tok := range extraTokens {
+			if strings.Contains(rawLower, tok) {
+				return true, fmt.Sprintf("%s command references sensitive host credential path (%s)", toolName, tok)
+			}
+		}
+		for _, homeRef := range []string{"$home/.ssh", "~/.ssh", "$home/.aws", "~/.aws", "$home/.pwnterm", "~/.pwnterm", "$home/.kube", "~/.kube", "$home/.gnupg", "~/.gnupg"} {
+			if strings.Contains(rawLower, homeRef) {
+				return true, fmt.Sprintf("%s command references home credential directory (%s)", toolName, homeRef)
+			}
+		}
+	}
+	return false, ""
+}
+
+// ValidateModifiedToolInput enforces valid JSON object syntax, --readonly /
+// --disallow-tools, ProxyPermissionPrecheck (~/.pwnterm block, proxy_profile
+// validation & task route allowlist), sensitive host credential path checks,
+// plugin gates, active RoE hard denials, and shell-safety hard blocks before
+// operator-edited tool parameters (Edit & Allow) can execute.
+func (a *App) ValidateModifiedToolInput(ctx context.Context, toolName string, raw json.RawMessage) error {
+	if a == nil {
+		return errors.New("CLI application is unavailable")
+	}
+	if ctx == nil {
+		ctx = a.ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, normJSON, jerr := daemon.ParseStrictJSONObject(string(raw))
+	if jerr != nil {
+		return jerr
+	}
+	cleanRaw := json.RawMessage(normJSON)
+
+	if roDec := a.readOnlyAndDisallowedPrecheck(toolName, cleanRaw); roDec != nil && roDec.Behavior == types.PermissionBehaviorDeny {
+		return errors.New(roDec.Message)
+	}
+	if a.permissionManager != nil {
+		readOnly := a.toolIsReadOnly(toolName, cleanRaw)
+		if res, perr := a.permissionManager.CheckPermission(ctx, toolName, cleanRaw, &types.ToolContext{ToolIsReadOnly: readOnly}); perr != nil {
+			return perr
+		} else if res != nil && res.Behavior == types.PermissionBehaviorDeny {
+			return errors.New(res.Message)
+		}
+	}
+	if err := a.pwntermHomeReadBlock(toolName, cleanRaw); err != nil {
+		return err
+	}
+	if hit, why := touchesSensitiveCredentialPath(toolName, cleanRaw); hit {
+		return errors.New(why)
+	}
+	if toolName == "configure_runtime" && !a.isBypassActive() {
+		var rtReq tools.RuntimeConfigRequest
+		if err := json.Unmarshal(cleanRaw, &rtReq); err != nil {
+			return fmt.Errorf("invalid configure_runtime modifiedInput: %w", err)
+		}
+		if parsePermissionMode(rtReq.PermissionMode) == types.PermissionModeBypassPermissions {
+			return errors.New("modifiedInput cannot enable bypassPermissions via Edit & Allow")
+		}
+	}
+
+	if toolName == "configure_engagement" {
+		if err := tools.ValidateProxyProfileArg(toolName, cleanRaw); err != nil {
+			return err
+		}
+		var req tools.EngagementConfigRequest
+		if err := json.Unmarshal(cleanRaw, &req); err != nil {
+			return fmt.Errorf("invalid configure_engagement modifiedInput: %w", err)
+		}
+		if req.DefaultProxyProfile != nil || req.AllowedProxyProfiles != nil {
+			return errors.New("modifiedInput cannot mutate task proxy profile policy via Edit & Allow")
+		}
+		if req.AllowedPlugins != nil {
+			return errors.New("modifiedInput cannot widen task allowed_plugins via Edit & Allow")
+		}
+		if req.TargetGateEnabled != nil && !*req.TargetGateEnabled {
+			return errors.New("modifiedInput cannot disable target_gate_enabled via Edit & Allow")
+		}
+	} else {
+		if proxyDec, proxyErr := a.ProxyPermissionPrecheck(ctx, toolName, cleanRaw); proxyErr != nil {
+			return proxyErr
+		} else if proxyDec != nil && proxyDec.Behavior == types.PermissionBehaviorDeny {
+			return errors.New(proxyDec.Message)
+		}
+	}
+
+	if strictDec, strictErr := a.operatorOnlyPluginCLIPrecheck(ctx, toolName, cleanRaw); strictErr != nil {
+		return strictErr
+	} else if strictDec != nil && strictDec.Behavior == types.PermissionBehaviorDeny {
+		return errors.New(strictDec.Message)
+	}
+	if toolName != "configure_engagement" && toolName != "plugin_install" {
+		if plugDec, plugErr := a.pluginPermissionPrecheck(ctx, toolName, cleanRaw); plugErr != nil {
+			return plugErr
+		} else if plugDec != nil && plugDec.Behavior == types.PermissionBehaviorDeny {
+			return errors.New(plugDec.Message)
+		}
+	}
+
+	roeTask, roeTaskErr := a.currentTaskForPluginGateContext(ctx)
+	if roeTaskErr != nil && strings.TrimSpace(tools.ProxyRunScopeFrom(ctx).TaskID) != "" {
+		return fmt.Errorf("cannot evaluate RoE for the delegated run task: %w", roeTaskErr)
+	}
+	if roeTask != nil && a.platform != nil {
+		cls := platform.ClassifyToolAction(toolName, cleanRaw)
+		if pluginCls, ok := a.pluginMCPRoEClassification(toolName, cleanRaw); ok {
+			cls = pluginCls
+		}
+		if cls.Technique != "" && cls.Technique != platform.TechniqueNonTarget {
+			if rv, rerr := a.platform.Store().GetActiveRoE(ctx, roeTask.ID); rerr == nil {
+				verdict := rv.RoE.EvaluateAction(cls, time.Now())
+				if verdict.Outcome == platform.DecisionDeny {
+					return fmt.Errorf("blocked by active RoE v%d (%s): %s", rv.Version, verdict.RuleID, verdict.Reason)
+				}
+			}
+		}
+	}
+
+	if command, isShell := shellDerivedCommand(toolName, cleanRaw); isShell && strings.TrimSpace(command) != "" {
+		if safety := utils.BashCommandIsSafe(command); safety.Behavior == "deny" {
+			return fmt.Errorf("command blocked by shell safety policy: %s", safety.Message)
+		}
+	}
+	return nil
+}
+
 func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	state := &toolApprovalState{rawInput: input}
+	ctx = context.WithValue(ctx, toolApprovalStateKey{}, state)
+
+	decision, err := a.canUseToolInner(ctx, toolName, input)
+	if err != nil || decision == nil || decision.Behavior != types.PermissionBehaviorAllow || len(state.modifiedRaw) == 0 {
+		return decision, err
+	}
+
+	parsedMap, normJSON, jerr := daemon.ParseStrictJSONObject(string(state.modifiedRaw))
+	if jerr != nil {
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  "modified approval input rejected: " + jerr.Error(),
+		}, nil
+	}
+	if verr := a.ValidateModifiedToolInput(ctx, toolName, json.RawMessage(normJSON)); verr != nil {
+		a.appendPolicyDecisionAudit(platform.DecisionDeny, "approval.modified_input", verr.Error(), toolName, "")
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  "modified approval input blocked by security precheck: " + verr.Error(),
+		}, nil
+	}
+	if toolName == "configure_engagement" {
+		var req tools.EngagementConfigRequest
+		if json.Unmarshal([]byte(normJSON), &req) == nil {
+			inc, _, _ := tools.NormalizeScopeEntries(req.IncludeScope, req.ExcludeScope)
+			if len(inc) > 0 {
+				a.rememberApprovedScopes(inc)
+			}
+		}
+	} else if toolName == "add_task_scope" {
+		var req struct {
+			Target string `json:"target"`
+		}
+		if json.Unmarshal([]byte(normJSON), &req) == nil && strings.TrimSpace(req.Target) != "" {
+			a.rememberApprovedScopes([]string{strings.TrimSpace(req.Target)})
+		}
+	}
+	out := *decision
+	out.UpdatedInput = parsedMap
+	out.UserModified = true
+	return &out, nil
+}
+
+func (a *App) canUseToolInner(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error) {
 	if roDecision := a.readOnlyAndDisallowedPrecheck(toolName, input); roDecision != nil {
 		return roDecision, nil
 	}
@@ -189,7 +492,9 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 				Message:  "operator declined scope expansion for " + target,
 			}, nil
 		}
-		a.rememberApprovedScopes([]string{target})
+		if !a.hasModifiedApprovalState(ctx) {
+			a.rememberApprovedScopes([]string{target})
+		}
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 	}
 
@@ -222,7 +527,7 @@ func (a *App) canUseTool(ctx context.Context, toolName string, input json.RawMes
 				}
 			}
 		}
-		if toolName == "configure_engagement" {
+		if toolName == "configure_engagement" && !a.hasModifiedApprovalState(ctx) {
 			var req tools.EngagementConfigRequest
 			if json.Unmarshal(input, &req) == nil {
 				inc, _, _ := tools.NormalizeScopeEntries(req.IncludeScope, req.ExcludeScope)
@@ -357,34 +662,42 @@ func (a *App) confirmInteractiveOnly(ctx context.Context, toolName, detail, reas
 	if len(preview) > approvalPreviewLimit {
 		preview = preview[:approvalPreviewLimit] + "..."
 	}
-	var tid, ikey string
+	var tid, ikey, rawInputStr string
+	if st, ok := ctx.Value(toolApprovalStateKey{}).(*toolApprovalState); ok && st != nil {
+		rawInputStr = strings.TrimSpace(string(st.rawInput))
+	}
 	a.taskMu.RLock()
 	if a.task != nil {
 		tid, ikey = a.task.ID, a.task.IssueKey
 	}
 	a.taskMu.RUnlock()
+	promptID := platform.NewID("apv")
 	liveBuf := a.ensureLiveBuffer()
 	liveBuf.SetPendingApproval(&daemon.PendingApprovalPrompt{
-		ID:               platform.NewID("apv"),
+		ID:               promptID,
 		ToolName:         toolName,
+		ToolInput:        rawInputStr,
 		Detail:           preview,
 		Reason:           reason,
 		AllowSessionTool: false,
 		TaskID:           tid,
 		IssueKey:         ikey,
 	})
-	defer liveBuf.SetPendingApproval(nil)
+	defer func() {
+		_, _ = a.takeModifiedApproval(promptID)
+		liveBuf.SetPendingApproval(nil)
+	}()
 
 	body := approvalCard(toolName, reason, preview)
 	label := "Explicit operator ratification required — Proceed? [y/N]: "
-	var line string
-	if a.asyncPromptHook != nil || a.promptHook != nil {
-		line, _ = a.askOperatorPrompt(ctx, body, label, false)
-	} else {
-		line, _ = a.promptOnTerminal(body, label, true)
-	}
+	line, _ := a.awaitApprovalLine(ctx, body, label, true)
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
+		if modRaw, ok := a.takeModifiedApproval(promptID); ok {
+			if st, ok := ctx.Value(toolApprovalStateKey{}).(*toolApprovalState); ok && st != nil {
+				st.modifiedRaw = json.RawMessage(modRaw)
+			}
+		}
 		return true
 	default:
 		return false
@@ -463,39 +776,54 @@ func (a *App) confirmExecution(ctx context.Context, toolName, detail, reason str
 	}
 	a.approvalMu.Unlock()
 
-	var tid, ikey string
+	var tid, ikey, rawInputStr string
+	if st, ok := ctx.Value(toolApprovalStateKey{}).(*toolApprovalState); ok && st != nil {
+		rawInputStr = strings.TrimSpace(string(st.rawInput))
+	}
 	a.taskMu.RLock()
 	if a.task != nil {
 		tid, ikey = a.task.ID, a.task.IssueKey
 	}
 	a.taskMu.RUnlock()
+	promptID := platform.NewID("apv")
 	liveBuf := a.ensureLiveBuffer()
 	liveBuf.SetPendingApproval(&daemon.PendingApprovalPrompt{
-		ID:               platform.NewID("apv"),
+		ID:               promptID,
 		ToolName:         toolName,
+		ToolInput:        rawInputStr,
 		Detail:           preview,
 		Reason:           reason,
 		AllowSessionTool: allowSessionTool,
 		TaskID:           tid,
 		IssueKey:         ikey,
 	})
-	defer liveBuf.SetPendingApproval(nil)
+	defer func() {
+		_, _ = a.takeModifiedApproval(promptID)
+		liveBuf.SetPendingApproval(nil)
+	}()
 
 	body := approvalCard(toolName, reason, preview)
 	label := "Proceed? [y/N]: "
 	if allowSessionTool {
 		label = fmt.Sprintf("Proceed? [y/N] or [a]lways for this session (allow %s): ", toolName)
 	}
-	var line string
-	if a.asyncPromptHook != nil || a.promptHook != nil {
-		line, _ = a.askOperatorPrompt(ctx, body, label, false)
-	} else {
-		line, _ = a.promptOnTerminal(body, label, true)
-	}
+	line, _ := a.awaitApprovalLine(ctx, body, label, true)
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
+		if modRaw, ok := a.takeModifiedApproval(promptID); ok {
+			if st, ok := ctx.Value(toolApprovalStateKey{}).(*toolApprovalState); ok && st != nil {
+				st.modifiedRaw = json.RawMessage(modRaw)
+			}
+		}
 		return true
 	case "a", "always":
+		if modRaw, ok := a.takeModifiedApproval(promptID); ok {
+			if st, ok := ctx.Value(toolApprovalStateKey{}).(*toolApprovalState); ok && st != nil {
+				st.modifiedRaw = json.RawMessage(modRaw)
+			}
+			// Never record a blanket session-wide allow when parameters were edited.
+			return true
+		}
 		if !allowSessionTool {
 			return true
 		}

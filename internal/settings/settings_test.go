@@ -294,3 +294,51 @@ func TestValidateProxyProfileID(t *testing.T) {
 		}
 	}
 }
+
+func TestRoleProfilesAndPerAgentMaxCostRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PWNTERM_HOME", home)
+	for _, name := range []string{"API_PROVIDER", "LLM_PROVIDER", "AI_PROVIDER", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "PWNTERM_MODEL", "OPENAI_MODEL"} {
+		t.Setenv(name, "")
+	}
+
+	cfg := Default()
+	_ = cfg.SetProfile("sonnet", Profile{Provider: "anthropic", Model: "claude-sonnet-4"}, true)
+	_ = cfg.SetProfile("opus", Profile{Provider: "anthropic", Model: "claude-opus-4"}, false)
+	_ = cfg.SetProfile("haiku", Profile{Provider: "anthropic", Model: "claude-3-5-haiku"}, false)
+	cfg.RoleProfiles = map[string]string{
+		"Planner":    "opus",
+		"challenger": "opus",
+		"worker":     "sonnet",
+		"subagent":   "haiku",
+	}
+	cfg.PerAgentMaxCostUSD = 1.25
+
+	if err := Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.PerAgentMaxCostUSD != 1.25 {
+		t.Fatalf("PerAgentMaxCostUSD = %v, want 1.25", loaded.PerAgentMaxCostUSD)
+	}
+	if got := loaded.ProfileForRole(RolePlanner); got != "opus" {
+		t.Fatalf("ProfileForRole(planner) = %q, want opus", got)
+	}
+	if got := loaded.ResolveForRole(RolePlanner, Overrides{}).Model; got != "claude-opus-4" {
+		t.Fatalf("ResolveForRole(planner).Model = %q, want claude-opus-4", got)
+	}
+	if got := loaded.ResolveForRole(RoleSubagent, Overrides{}).Model; got != "claude-3-5-haiku" {
+		t.Fatalf("ResolveForRole(subagent).Model = %q, want claude-3-5-haiku", got)
+	}
+	// Missing/unknown role falls back to ActiveProfile ("sonnet").
+	if got := loaded.ResolveForRole("unknown", Overrides{}).Model; got != "claude-sonnet-4" {
+		t.Fatalf("ResolveForRole(unknown).Model = %q, want claude-sonnet-4", got)
+	}
+	// Explicit override wins over role profile.
+	if got := loaded.ResolveForRole(RolePlanner, Overrides{Profile: "haiku"}).Model; got != "claude-3-5-haiku" {
+		t.Fatalf("ResolveForRole override Model = %q, want claude-3-5-haiku", got)
+	}
+}

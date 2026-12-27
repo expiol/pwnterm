@@ -15,11 +15,13 @@ const (
 	ReportTemplateStandard  = "standard"
 	ReportTemplateExecutive = "executive"
 	ReportTemplateTechnical = "technical"
+	ReportTemplateHackerOne = "hackerone"
+	ReportTemplateBugcrowd  = "bugcrowd"
 )
 
 // ReportOptions controls optional report rendering behavior.
 type ReportOptions struct {
-	// Template is one of standard, executive, technical. Empty means standard.
+	// Template is one of standard, executive, technical, hackerone, bugcrowd. Empty means standard.
 	Template string
 }
 
@@ -27,6 +29,8 @@ var reportTemplateOrder = []string{
 	ReportTemplateStandard,
 	ReportTemplateExecutive,
 	ReportTemplateTechnical,
+	ReportTemplateHackerOne,
+	ReportTemplateBugcrowd,
 }
 
 // AllowedReportTemplates returns the supported preset names in display order.
@@ -56,6 +60,10 @@ func reportTitleForTemplate(task Task, template string) string {
 		return task.Name + " — 管理层摘要报告 (Executive Summary)"
 	case ReportTemplateTechnical:
 		return task.Name + " — 技术详细报告 (Technical Report)"
+	case ReportTemplateHackerOne:
+		return task.Name + " — HackerOne Vulnerability Disclosure"
+	case ReportTemplateBugcrowd:
+		return task.Name + " — Bugcrowd Vulnerability Disclosure"
 	default:
 		return task.Name + " — 渗透测试报告"
 	}

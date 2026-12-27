@@ -1365,6 +1365,25 @@ func (a *App) reportCommand(args []string) string {
 	if format == "zip" || format == "bundle" || format == "evidence" {
 		return a.exportEvidenceBundle()
 	}
+	if format == "sarif" {
+		data, serr := a.platform.ExportSARIF(context.Background(), a.task.ID)
+		if serr != nil {
+			return serr.Error()
+		}
+		path := filepath.Join(a.config.Cwd, fmt.Sprintf("%s-report.sarif.json", a.task.ID))
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return err.Error()
+		}
+		_, _ = a.platform.RecordActivity(context.Background(), platform.Activity{
+			TaskID: a.task.ID, Kind: platform.ActivityReport, Title: "SARIF 2.1.0 报告已导出", Detail: path,
+		})
+		a.recordLink(path, fmt.Sprintf("%s report (sarif 2.1.0)", a.task.ID))
+		verified, candidates := 0, 0
+		if counts, cerr := a.platform.Store().FindingCounts(context.Background(), a.task.ID); cerr == nil {
+			verified, candidates = counts.Verified, counts.Candidates
+		}
+		return fmt.Sprintf("SARIF 2.1.0 report written to %s (%d verified findings, %d unverified candidates summarized in properties)", path, verified, candidates)
+	}
 	report, err := a.platform.GenerateReportWithOptions(context.Background(), a.task.ID, format, platform.ReportOptions{Template: template})
 	if err != nil {
 		return err.Error()

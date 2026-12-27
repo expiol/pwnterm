@@ -261,7 +261,7 @@ var assetListCmd = &cobra.Command{
 var reportCmd = &cobra.Command{Use: "report", Short: "Generate and export engagement reports"}
 var reportGenerateCmd = &cobra.Command{
 	Use:   "generate <task-id>",
-	Short: "Generate a Markdown or HTML report",
+	Short: "Generate a Markdown, HTML, or SARIF 2.1.0 report",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		svc, closeDB, err := openWorkspace()
@@ -269,6 +269,32 @@ var reportGenerateCmd = &cobra.Command{
 			return err
 		}
 		defer closeDB()
+		if strings.EqualFold(strings.TrimSpace(wsFormat), "sarif") {
+			data, serr := svc.ExportSARIF(context.Background(), args[0])
+			if serr != nil {
+				return serr
+			}
+			if wsOut != "" {
+				if err := os.MkdirAll(filepath.Dir(wsOut), 0o755); err != nil {
+					return err
+				}
+				if err := os.WriteFile(wsOut, data, 0o600); err != nil {
+					return err
+				}
+				verified, candidates := 0, 0
+				resolvedID := args[0]
+				if tk, terr := svc.Store().GetTask(context.Background(), args[0]); terr == nil {
+					resolvedID = tk.ID
+				}
+				if counts, cerr := svc.Store().FindingCounts(context.Background(), resolvedID); cerr == nil {
+					verified, candidates = counts.Verified, counts.Candidates
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Wrote %s (%d verified findings, %d unverified candidates in run.properties; format=sarif)\n", wsOut, verified, candidates)
+				return nil
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), string(data))
+			return nil
+		}
 		report, err := svc.GenerateReportWithOptions(context.Background(), args[0], wsFormat, platform.ReportOptions{Template: wsTemplate})
 		if err != nil {
 			return err
@@ -281,17 +307,17 @@ var reportGenerateCmd = &cobra.Command{
 				return err
 			}
 			candidates := 0
-			if counts, cerr := svc.Store().FindingCounts(context.Background(), args[0]); cerr == nil {
+			if counts, cerr := svc.Store().FindingCounts(context.Background(), report.TaskID); cerr == nil {
 				candidates = counts.Candidates
 			}
 			templateName := strings.ToLower(strings.TrimSpace(wsTemplate))
 			if templateName == "" {
 				templateName = platform.ReportTemplateStandard
 			}
-			fmt.Printf("Wrote %s (%d verified findings, %d unverified candidates in appendix; template=%s)\n", wsOut, report.FindingCount, candidates, templateName)
+			fmt.Fprintf(cmd.OutOrStdout(), "Wrote %s (%d verified findings, %d unverified candidates in appendix; template=%s)\n", wsOut, report.FindingCount, candidates, templateName)
 			return nil
 		}
-		fmt.Print(report.Content)
+		fmt.Fprint(cmd.OutOrStdout(), report.Content)
 		return nil
 	},
 }
@@ -510,7 +536,7 @@ func initWorkspaceCmds() {
 	assetListCmd.Flags().StringVar(&wsQuery, "query", "", "search assets")
 	assetListCmd.Flags().IntVar(&wsLimit, "limit", 500, "max rows")
 	targetListCmd.Flags().StringVar(&wsTargetTask, "task", "", "task id or issue key (required)")
-	reportGenerateCmd.Flags().StringVar(&wsFormat, "format", "markdown", "markdown or html")
+	reportGenerateCmd.Flags().StringVar(&wsFormat, "format", "markdown", "markdown, html, or sarif")
 	reportGenerateCmd.Flags().StringVar(&wsTemplate, "template", platform.ReportTemplateStandard,
 		"report template: "+strings.Join(platform.AllowedReportTemplates(), ", "))
 	reportGenerateCmd.Flags().StringVar(&wsOut, "out", "", "write to file instead of stdout")

@@ -415,6 +415,8 @@ func (a *App) pwntermHomeReadBlock(toolName string, input json.RawMessage) error
 		// home (~/.pwnterm / PWNTERM_HOME) or a symlink to it. Resolved with
 		// the session cwd + symlink following by pwntermSensitivePath.
 		pathFields = []string{"config"}
+	case "ad_triage", "cloud_audit", "bin_triage":
+		pathFields = []string{"path"}
 	default:
 		return nil
 	}

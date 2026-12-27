@@ -228,6 +228,7 @@ func (s *Service) GenerateReportWithOptions(ctx context.Context, taskID, format 
 	if err != nil {
 		return Report{}, err
 	}
+	taskID = task.ID
 	findings, err := s.store.ListFindings(ctx, FindingFilter{TaskID: taskID, Limit: 500})
 	if err != nil {
 		return Report{}, err
@@ -261,6 +262,20 @@ func (s *Service) GenerateReportWithOptions(ctx context.Context, taskID, format 
 			body = renderTechnicalHTML(task, sections, assets, extras, data)
 		} else {
 			body = renderTechnicalMarkdown(task, sections, assets, extras, data)
+		}
+	case ReportTemplateHackerOne:
+		data := s.loadReportTemplateData(ctx, taskID)
+		if format == "html" {
+			body = renderHackerOneHTML(task, sections, data)
+		} else {
+			body = renderHackerOneMarkdown(task, sections, data)
+		}
+	case ReportTemplateBugcrowd:
+		data := s.loadReportTemplateData(ctx, taskID)
+		if format == "html" {
+			body = renderBugcrowdHTML(task, sections, data)
+		} else {
+			body = renderBugcrowdMarkdown(task, sections, data)
 		}
 	default:
 		body = renderMarkdownV2(task, sections, assets, extras)
@@ -730,6 +745,8 @@ func writeMarkdownFinding(b *strings.Builder, number string, f Finding, truth Fi
 	}
 	writeSection(b, "描述", f.Description)
 	writeSection(b, "影响", f.Impact)
+	writeSection(b, "前提假设 (Assumptions)", f.Assumptions)
+	writeSection(b, "反证与边界 (Counterevidence)", f.Counterevidence)
 	writeSection(b, "复现步骤", f.Reproduction)
 	writeSection(b, "修复建议", f.Remediation)
 	if f.Request != "" {

@@ -10,6 +10,7 @@ import (
 	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
+	"github.com/expiol/pwnterm/internal/verify"
 )
 
 // Platform tools let the agent write its results into the engagement workspace
@@ -135,20 +136,23 @@ func reportFindingSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"title":        map[string]any{"type": "string", "description": "short finding title"},
-			"severity":     map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low", "info"}},
-			"target":       map[string]any{"type": "string", "description": "host or asset the finding applies to"},
-			"url":          map[string]any{"type": "string"},
-			"category":     map[string]any{"type": "string", "description": "e.g. XSS, SQLi, access control, misconfiguration"},
-			"confidence":   map[string]any{"type": "number", "description": "0..1"},
-			"description":  map[string]any{"type": "string"},
-			"impact":       map[string]any{"type": "string"},
-			"reproduction": map[string]any{"type": "string", "description": "untrusted finding narrative; not evidence and never promoted to trusted evidence"},
-			"remediation":  map[string]any{"type": "string"},
-			"request":      map[string]any{"type": "string", "description": "untrusted finding narrative (not evidence): raw HTTP request or command"},
-			"response":     map[string]any{"type": "string", "description": "untrusted finding narrative (not evidence): relevant response snippet"},
-			"cve":          map[string]any{"type": "string"},
-			"cvss":         map[string]any{"type": "number"},
+			"title":           map[string]any{"type": "string", "description": "short finding title"},
+			"severity":        map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low", "info"}},
+			"target":          map[string]any{"type": "string", "description": "host or asset the finding applies to"},
+			"url":             map[string]any{"type": "string"},
+			"category":        map[string]any{"type": "string", "description": "e.g. XSS, SQLi, access control, misconfiguration"},
+			"confidence":      map[string]any{"type": "number", "description": "0..1"},
+			"description":     map[string]any{"type": "string"},
+			"impact":          map[string]any{"type": "string"},
+			"reproduction":    map[string]any{"type": "string", "description": "untrusted finding narrative; not evidence and never promoted to trusted evidence"},
+			"remediation":     map[string]any{"type": "string"},
+			"request":         map[string]any{"type": "string", "description": "untrusted finding narrative (not evidence): raw HTTP request or command"},
+			"response":        map[string]any{"type": "string", "description": "untrusted finding narrative (not evidence): relevant response snippet"},
+			"cve":             map[string]any{"type": "string"},
+			"cvss":            map[string]any{"type": "number"},
+			"cvss_vector":     map[string]any{"type": "string", "description": "optional 8-metric CVSS v3.1 Base vector (e.g. CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N); deterministically computes cvss score and aligns severity"},
+			"counterevidence": map[string]any{"type": "string", "description": "optional negative controls or benign explanations tested and ruled out"},
+			"assumptions":     map[string]any{"type": "string", "description": "optional environmental or authorization assumptions this claim depends on"},
 			"evidence_ids": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
@@ -248,28 +252,52 @@ type reportFindingTool struct {
 
 func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		TaskID       string   `json:"task_id"`
-		Title        string   `json:"title"`
-		Severity     string   `json:"severity"`
-		Target       string   `json:"target"`
-		URL          string   `json:"url"`
-		Category     string   `json:"category"`
-		Confidence   float64  `json:"confidence"`
-		Description  string   `json:"description"`
-		Impact       string   `json:"impact"`
-		Reproduction string   `json:"reproduction"`
-		Remediation  string   `json:"remediation"`
-		Request      string   `json:"request"`
-		Response     string   `json:"response"`
-		CVE          string   `json:"cve"`
-		CVSS         float64  `json:"cvss"`
-		EvidenceIDs  []string `json:"evidence_ids"`
-		ArtifactIDs  []string `json:"artifact_ids"`
-		Node         string   `json:"node,omitempty"`
-		Via          string   `json:"via,omitempty"`
+		TaskID          string          `json:"task_id"`
+		Title           string          `json:"title"`
+		Severity        string          `json:"severity"`
+		Target          string          `json:"target"`
+		URL             string          `json:"url"`
+		Category        string          `json:"category"`
+		Confidence      float64         `json:"confidence"`
+		Description     string          `json:"description"`
+		Impact          string          `json:"impact"`
+		Reproduction    string          `json:"reproduction"`
+		Remediation     string          `json:"remediation"`
+		Request         string          `json:"request"`
+		Response        string          `json:"response"`
+		CVE             string          `json:"cve"`
+		CVSS            float64         `json:"cvss"`
+		CVSSVector      string          `json:"cvss_vector"`
+		Counterevidence json.RawMessage `json:"counterevidence"`
+		Assumptions     json.RawMessage `json:"assumptions"`
+		EvidenceIDs     []string        `json:"evidence_ids"`
+		ArtifactIDs     []string        `json:"artifact_ids"`
+		Node            string          `json:"node,omitempty"`
+		Via             string          `json:"via,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	if vec := strings.TrimSpace(input.CVSSVector); vec != "" {
+		computedScore, computedSev, normVec, verr := verify.ParseCVSS31(vec)
+		if verr != nil {
+			return nil, fmt.Errorf("invalid cvss_vector: %w", verr)
+		}
+		input.CVSS = computedScore
+		input.Severity = computedSev
+		if strings.TrimSpace(input.Description) == "" {
+			input.Description = "CVSS Vector: " + normVec
+		} else if !strings.Contains(input.Description, normVec) {
+			input.Description = strings.TrimSpace(input.Description) + "\n\nCVSS Vector: " + normVec
+		}
+	}
+	counterText, cerr := decodeFlexibleNotesField(input.Counterevidence)
+	if cerr != nil {
+		return nil, fmt.Errorf("invalid counterevidence: %w", cerr)
+	}
+	assumptionsText, aerr2 := decodeFlexibleNotesField(input.Assumptions)
+	if aerr2 != nil {
+		return nil, fmt.Errorf("invalid assumptions: %w", aerr2)
 	}
 	taskID, err := t.set.resolveTask(input.TaskID)
 	if err != nil {
@@ -336,6 +364,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		Description: input.Description, Impact: input.Impact, Reproduction: input.Reproduction,
 		Remediation: input.Remediation, Request: input.Request, Response: input.Response,
 		CVE: input.CVE, CVSS: input.CVSS, Source: "agent", Tool: target,
+		Counterevidence: counterText, Assumptions: assumptionsText,
 		RuntimeID: rtNode, ViaRuntimeID: rtVia,
 		// P0-0: a new finding starts as an unverified candidate. Inline
 		// model-authored text never mints server-trusted evidence; the status is
@@ -428,6 +457,34 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		}
 	}
 	return &types.ToolResult{Output: output, ToolUseID: toolCtx.ToolUseId}, nil
+}
+
+func decodeFlexibleNotesField(raw json.RawMessage) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s), nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err == nil {
+		var clean []string
+		for _, item := range list {
+			if v := strings.TrimSpace(item); v != "" {
+				clean = append(clean, v)
+			}
+		}
+		if len(clean) == 0 {
+			return "", nil
+		}
+		if len(clean) == 1 {
+			return clean[0], nil
+		}
+		return "- " + strings.Join(clean, "\n- "), nil
+	}
+	return "", fmt.Errorf("expected string or array of strings")
 }
 
 type insertAssetsTool struct {

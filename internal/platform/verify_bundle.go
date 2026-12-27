@@ -2,6 +2,8 @@ package platform
 
 import (
 	"archive/zip"
+	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +22,8 @@ type BundleVerifyReport struct {
 	VerifiedCriteria  int      `json:"verifiedCriteria"`
 	VerifiedFindings  int      `json:"verifiedFindings"`
 	CandidateFindings int      `json:"candidateFindings"`
+	ChainVerified     bool     `json:"chainVerified"`
+	HMACVerified      bool     `json:"hmacVerified"`
 	Errors            []string `json:"errors,omitempty"`
 	Warnings          []string `json:"warnings,omitempty"`
 }
@@ -235,6 +239,9 @@ func VerifyBundle(zipPath string) (BundleVerifyReport, error) {
 			report.Errors = appendUnique(report.Errors, fmt.Sprintf("sha256sums file %s missing from manifest.json", path))
 		}
 	}
+
+	// --- Hash-chained chain-of-custody (+ optional HMAC-SHA256) check -----
+	verifyBundleChainOfCustody(&report, manifest, payloadFiles)
 
 	// --- RoE snapshot hash check ------------------------------------------
 	if roeData, ok := files["roe.json"]; !ok {
@@ -718,6 +725,120 @@ func failBundleVerify(report BundleVerifyReport) (BundleVerifyReport, error) {
 	}
 	return report, fmt.Errorf("evidence bundle verification failed (%d error(s)): %s",
 		len(report.Errors), strings.Join(report.Errors, "; "))
+}
+
+func verifyBundleChainOfCustody(report *BundleVerifyReport, manifest evidenceBundleManifest, payloadFiles map[string][]byte) {
+	rawChain, ok := payloadFiles[ChainOfCustodyFileName]
+	if !ok {
+		report.Errors = appendUnique(report.Errors, "missing "+ChainOfCustodyFileName)
+		return
+	}
+	hmacKey := os.Getenv(AuditHMACKeyEnv)
+	lines := strings.Split(strings.TrimSpace(string(rawChain)), "\n")
+	if len(lines) == 1 && strings.TrimSpace(lines[0]) == "" {
+		lines = nil
+	}
+
+	expectedPrev := ChainOfCustodyGenesisHash
+	seenPaths := map[string]bool{}
+	chainOK := true
+	hmacOK := hmacKey != ""
+	entryIdx := 0
+
+	for lineNo, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		entryIdx++
+		var entry ChainOfCustodyEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("decode %s line %d: %v", ChainOfCustodyFileName, lineNo+1, err))
+			chainOK = false
+			hmacOK = false
+			continue
+		}
+		if entry.Seq != entryIdx {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s line %d seq=%d (want %d)", ChainOfCustodyFileName, lineNo+1, entry.Seq, entryIdx))
+			chainOK = false
+		}
+		if manifest.TaskID != "" && strings.TrimSpace(entry.TaskID) != strings.TrimSpace(manifest.TaskID) {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s line %d taskId=%q mismatches manifest taskId %q", ChainOfCustodyFileName, lineNo+1, entry.TaskID, manifest.TaskID))
+			chainOK = false
+		}
+		if !strings.EqualFold(strings.TrimSpace(entry.PrevHash), expectedPrev) {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s broken prevHash link at seq %d (%s): got %s want %s", ChainOfCustodyFileName, entry.Seq, entry.Path, entry.PrevHash, expectedPrev))
+			chainOK = false
+		}
+		if entry.Path == ChainOfCustodyFileName || entry.Path == "manifest.json" || entry.Path == "sha256sums.txt" {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s must not reference control file %q", ChainOfCustodyFileName, entry.Path))
+			chainOK = false
+		}
+		if seenPaths[entry.Path] {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s contains duplicate path %q", ChainOfCustodyFileName, entry.Path))
+			chainOK = false
+		}
+		seenPaths[entry.Path] = true
+
+		fileBytes, exists := payloadFiles[entry.Path]
+		if !exists {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s references missing file %s", ChainOfCustodyFileName, entry.Path))
+			chainOK = false
+		} else {
+			if entry.SizeBytes != len(fileBytes) {
+				report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s size mismatch for %s: chain=%d actual=%d", ChainOfCustodyFileName, entry.Path, entry.SizeBytes, len(fileBytes)))
+				chainOK = false
+			}
+			actualSHA := sha256Hex(fileBytes)
+			if !strings.EqualFold(strings.TrimSpace(entry.SHA256), actualSHA) {
+				report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s sha256 mismatch for %s: chain=%s actual=%s", ChainOfCustodyFileName, entry.Path, entry.SHA256, actualSHA))
+				chainOK = false
+			}
+		}
+
+		canonical := chainOfCustodyCanonical(entry.Seq, entry.TaskID, entry.Path, entry.SizeBytes, entry.SHA256, entry.PrevHash)
+		expectedChainHash := sha256Hex([]byte(canonical))
+		if !strings.EqualFold(strings.TrimSpace(entry.ChainHash), expectedChainHash) {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s chainHash mismatch at seq %d (%s): got %s want %s", ChainOfCustodyFileName, entry.Seq, entry.Path, entry.ChainHash, expectedChainHash))
+			chainOK = false
+		}
+
+		if hmacKey != "" {
+			if strings.TrimSpace(entry.HMACSHA256) == "" {
+				report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s entry %d (%s) missing hmacSha256 while %s is configured", ChainOfCustodyFileName, entry.Seq, entry.Path, AuditHMACKeyEnv))
+				chainOK = false
+				hmacOK = false
+			} else {
+				gotMAC, decErr := hex.DecodeString(strings.TrimSpace(entry.HMACSHA256))
+				wantMACHex := hmacSHA256Hex([]byte(hmacKey), []byte(canonical+"|"+expectedChainHash))
+				wantMAC, _ := hex.DecodeString(wantMACHex)
+				if decErr != nil || !hmac.Equal(gotMAC, wantMAC) {
+					report.Errors = appendUnique(report.Errors, fmt.Sprintf("%s hmacSha256 mismatch at seq %d (%s)", ChainOfCustodyFileName, entry.Seq, entry.Path))
+					chainOK = false
+					hmacOK = false
+				}
+			}
+		}
+
+		if strings.TrimSpace(entry.ChainHash) != "" {
+			expectedPrev = strings.ToLower(strings.TrimSpace(entry.ChainHash))
+		} else {
+			expectedPrev = expectedChainHash
+		}
+	}
+
+	for path := range payloadFiles {
+		if path == ChainOfCustodyFileName {
+			continue
+		}
+		if !seenPaths[path] {
+			report.Errors = appendUnique(report.Errors, fmt.Sprintf("file %s is missing from %s", path, ChainOfCustodyFileName))
+			chainOK = false
+		}
+	}
+
+	report.ChainVerified = chainOK
+	report.HMACVerified = hmacOK && chainOK
 }
 
 func appendUnique(list []string, item string) []string {

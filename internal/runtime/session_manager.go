@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // SessionInfo is a serializable summary of a managed interactive session.
@@ -124,6 +125,9 @@ type managedSession struct {
 
 	legacyCursor int64
 	lastCursor   int64
+
+	consecutiveEmptyReads int
+	trailingOutput        string
 
 	notifyCh chan struct{}
 	done     chan struct{}
@@ -787,6 +791,7 @@ func (m *SessionManager) Send(ctx context.Context, taskID, sessionID, input stri
 		}
 		sess.mu.Lock()
 		sess.info.LastUsed = time.Now()
+		sess.consecutiveEmptyReads = 0
 		sess.mu.Unlock()
 	}
 	if waitDuration < 0 {
@@ -843,6 +848,26 @@ func (m *SessionManager) Read(ctx context.Context, taskID, sessionID string, aft
 	res, err := m.readResultFromSession(ctx, sess, afterSeq, limit, nil)
 	if err != nil {
 		return res, err
+	}
+	if len(res.Text) > 0 {
+		sess.mu.Lock()
+		sess.consecutiveEmptyReads = 0
+		sess.mu.Unlock()
+	} else if res.Running {
+		sess.mu.Lock()
+		sess.consecutiveEmptyReads++
+		emptyCount := sess.consecutiveEmptyReads
+		trailing := lastNonEmptyLine(sess.trailingOutput)
+		sess.mu.Unlock()
+		if emptyCount >= staleSessionEmptyReadThreshold {
+			eventTag, hint := buildStaleSessionDiagnostic(emptyCount, trailing)
+			res.Events = append(res.Events, eventTag)
+			res.Text = hint
+		}
+	} else {
+		sess.mu.Lock()
+		sess.consecutiveEmptyReads = 0
+		sess.mu.Unlock()
 	}
 	if waitErr != nil {
 		return res, waitErr
@@ -1025,6 +1050,10 @@ func (m *SessionManager) Exec(ctx context.Context, taskID, sessionID, input stri
 		}
 		if _, err := sess.handle.Write([]byte(payload)); err != nil {
 			writeErr = fmt.Errorf("write to session %s: %w", sessionID, err)
+		} else {
+			sess.mu.Lock()
+			sess.consecutiveEmptyReads = 0
+			sess.mu.Unlock()
 		}
 	}
 
@@ -1397,4 +1426,109 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+const (
+	staleSessionEmptyReadThreshold = 3
+	maxTrailingOutputBytes         = 1024
+)
+
+func (s *managedSession) appendTrailingOutputLocked(text string) {
+	if text == "" {
+		return
+	}
+	combined := s.trailingOutput + text
+	if len(combined) > maxTrailingOutputBytes {
+		combined = combined[len(combined)-maxTrailingOutputBytes:]
+		for len(combined) > 0 && !utf8.ValidString(combined) {
+			combined = combined[1:]
+		}
+	}
+	s.trailingOutput = combined
+}
+
+func lastNonEmptyLine(s string) string {
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(s, "\r", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+type interactivePromptPattern struct {
+	label  string
+	tokens []string
+}
+
+var interactivePromptPatterns = []interactivePromptPattern{
+	{label: "Password:", tokens: []string{"password:", "password"}},
+	{label: "passphrase", tokens: []string{"passphrase"}},
+	{label: "mysql>", tokens: []string{"mysql>", "mariadb>"}},
+	{label: "postgres=#", tokens: []string{"postgres=#", "postgres-#", "postgres=>", "=#"}},
+	{label: "(gdb)", tokens: []string{"(gdb)", "gdb>"}},
+	{label: "(pdb)", tokens: []string{"(pdb)", "ipdb>"}},
+	{label: "[y/N]", tokens: []string{"[y/n]", "(y/n)", "[yes/no]", "(yes/no"}},
+}
+
+func detectInteractivePrompt(trailingLine string) (string, bool) {
+	trimmed := strings.TrimSpace(trailingLine)
+	if trimmed == "" {
+		return "", false
+	}
+	lower := strings.ToLower(trimmed)
+	bestIdx := -1
+	bestLabel := ""
+	for _, pat := range interactivePromptPatterns {
+		for _, tok := range pat.tokens {
+			if tok == "password" && !strings.HasSuffix(lower, "password") {
+				continue
+			}
+			if tok == "=#" && !strings.HasSuffix(lower, "=#") {
+				continue
+			}
+			if tok == "gdb>" && !strings.HasSuffix(lower, "gdb>") {
+				continue
+			}
+			if tok == "ipdb>" && !strings.HasSuffix(lower, "ipdb>") {
+				continue
+			}
+			if idx := strings.LastIndex(lower, tok); idx >= 0 {
+				endIdx := idx + len(tok)
+				if endIdx > bestIdx {
+					bestIdx = endIdx
+					bestLabel = pat.label
+				}
+			}
+		}
+	}
+	if bestIdx < 0 {
+		return "", false
+	}
+	return bestLabel, true
+}
+
+func buildStaleSessionDiagnostic(emptyCount int, trailingLine string) (string, string) {
+	if label, ok := detectInteractivePrompt(trailingLine); ok {
+		preview := trailingLine
+		if runes := []rune(preview); len(runes) > 80 {
+			preview = string(runes[:80]) + "…"
+		}
+		eventTag := fmt.Sprintf("stale_session:interactive_prompt:%s:reads=%d", label, emptyCount)
+		hint := fmt.Sprintf(
+			"[STALE SESSION: no new output across %d consecutive reads — trailing line %q looks like an interactive prompt (%s) waiting for input; call session_send to supply input or session_close to abort]",
+			emptyCount, preview, label,
+		)
+		return eventTag, hint
+	}
+	eventTag := fmt.Sprintf("stale_session:silent_process:reads=%d", emptyCount)
+	hint := fmt.Sprintf(
+		"[STALE SESSION: no new output across %d consecutive reads — silent long-running process with no interactive prompt detected on trailing line; increase wait duration, send status/interrupt input with session_send, or close if hung]",
+		emptyCount,
+	)
+	return eventTag, hint
 }

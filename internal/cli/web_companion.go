@@ -509,15 +509,17 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 
 	webCtx, webCancel := context.WithCancel(a.ctx)
 	sched := orchestrator.New(orchestrator.Config{
-		Cwd:            a.config.Cwd,
-		Platform:       a.platform,
-		PluginRegistry: a.pluginRegistry,
-		SessionManager: a.sessionManager,
-		Egress:         a.egressGateway,
-		ModelTargets:   a.ModelTargets,
-		RetryPolicy:    a.EffectiveRetry,
-		ExtraTools:     a.MCPTools,
-		ProxyPrecheck:  a.ProxyPermissionPrecheck,
+		Cwd:                 a.config.Cwd,
+		Platform:            a.platform,
+		PluginRegistry:      a.pluginRegistry,
+		SessionManager:      a.sessionManager,
+		Egress:              a.egressGateway,
+		ModelTargets:        a.ModelTargets,
+		ModelTargetsForRole: a.ModelTargetsForRole,
+		PerAgentMaxCostUSD:  a.PerAgentMaxCostUSD,
+		RetryPolicy:         a.EffectiveRetry,
+		ExtraTools:          a.MCPTools,
+		ProxyPrecheck:       a.ProxyPermissionPrecheck,
 	})
 	bridge := notify.NewBridge(notify.Config{
 		Platform:       a.platform,
@@ -557,6 +559,7 @@ func (a *App) ensureWebCompanionStarted(listenAddr string, tlsAuto bool, allowCI
 			NotifyBridge:     bridge,
 			Browser:          a.BrowserManager(),
 			LiveController:   a,
+			InputPrechecker:  a,
 		})
 	}
 

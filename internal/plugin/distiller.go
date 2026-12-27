@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/sanitize"
 )
 
 const (
@@ -44,12 +46,12 @@ type DistillResult struct {
 // returns a token-efficient summary for the model context.
 func DistillAndIngest(ctx context.Context, store *platform.Store, req DistillRequest) (DistillResult, error) {
 	if store == nil || strings.TrimSpace(req.TaskID) == "" || len(req.RawOutput) == 0 {
-		return DistillResult{DistilledText: string(req.RawOutput)}, nil
+		return DistillResult{DistilledText: sanitize.FoldRepetitiveLines(string(req.RawOutput))}, nil
 	}
 
 	task, err := store.GetTask(ctx, req.TaskID)
 	if err != nil {
-		return DistillResult{DistilledText: string(req.RawOutput)}, nil
+		return DistillResult{DistilledText: sanitize.FoldRepetitiveLines(string(req.RawOutput))}, nil
 	}
 
 	kind := detectDistillerKind(req.ToolName, req.CommandHint, req.RawOutput)
@@ -66,7 +68,7 @@ func DistillAndIngest(ctx context.Context, store *platform.Store, req DistillReq
 		res = distillSubfinder(ctx, store, task, req)
 	default:
 		if len(req.RawOutput) < ColdArtifactThresholdBytes {
-			return DistillResult{DistilledText: string(req.RawOutput)}, nil
+			return DistillResult{DistilledText: sanitize.FoldRepetitiveLines(string(req.RawOutput))}, nil
 		}
 		res = distillGenericLargeOutput(req.RawOutput)
 	}
@@ -179,6 +181,7 @@ func distillHTTPX(ctx context.Context, store *platform.Store, task platform.Task
 		if ip == "" {
 			ip = row.Host
 		}
+		tech := appendAIServiceTags(row.Tech, port, row.URL, row.Title)
 		_, err := store.UpsertAsset(ctx, platform.Asset{
 			TaskID:     task.ID,
 			Type:       platform.AssetURL,
@@ -188,15 +191,15 @@ func distillHTTPX(ctx context.Context, store *platform.Store, task platform.Task
 			Port:       port,
 			Title:      row.Title,
 			StatusCode: code,
-			Tech:       row.Tech,
+			Tech:       tech,
 			Source:     "distiller:httpx",
 		})
 		if err == nil {
 			res.AssetsIngested++
 			if len(highlights) < 15 {
 				techStr := ""
-				if len(row.Tech) > 0 {
-					techStr = " [" + strings.Join(row.Tech, ",") + "]"
+				if len(tech) > 0 {
+					techStr = " [" + strings.Join(tech, ",") + "]"
 				}
 				highlights = append(highlights, fmt.Sprintf("- [%d] %s %q%s", code, row.URL, row.Title, techStr))
 			}
@@ -275,6 +278,7 @@ func distillSubfinder(ctx context.Context, store *platform.Store, task platform.
 func distillNaabu(ctx context.Context, store *platform.Store, task platform.Task, req DistillRequest) DistillResult {
 	var res DistillResult
 	byHost := map[string][]int{}
+	aiTagsByHost := map[string][]string{}
 
 	scanner := bufio.NewScanner(bytes.NewReader(req.RawOutput))
 	for scanner.Scan() {
@@ -303,16 +307,21 @@ func distillNaabu(ctx context.Context, store *platform.Store, task platform.Task
 				continue
 			}
 		}
+		tech := appendAIServiceTags(nil, row.Port, "", "")
 		if _, err := store.UpsertAsset(ctx, platform.Asset{
 			TaskID: task.ID,
 			Type:   platform.AssetService,
 			Value:  val,
 			IP:     row.IP,
 			Port:   row.Port,
+			Tech:   tech,
 			Source: "distiller:naabu",
 		}); err == nil {
 			res.AssetsIngested++
 			byHost[targetHost] = append(byHost[targetHost], row.Port)
+			if len(tech) > 0 {
+				aiTagsByHost[targetHost] = mergeUniqueStrings(aiTagsByHost[targetHost], tech)
+			}
 		}
 	}
 	res.Progressed = res.AssetsIngested > 0
@@ -323,7 +332,11 @@ func distillNaabu(ctx context.Context, store *platform.Store, task platform.Task
 		if shown >= 15 {
 			break
 		}
-		fmt.Fprintf(&b, "- %s: ports %v\n", host, ports)
+		if tags := aiTagsByHost[host]; len(tags) > 0 {
+			fmt.Fprintf(&b, "- %s: ports %v [%s]\n", host, ports, strings.Join(tags, ","))
+		} else {
+			fmt.Fprintf(&b, "- %s: ports %v\n", host, ports)
+		}
 		shown++
 	}
 	res.DistilledText = strings.TrimRight(b.String(), "\n")
@@ -413,9 +426,10 @@ func distillNuclei(ctx context.Context, store *platform.Store, task platform.Tas
 }
 
 func distillGenericLargeOutput(raw []byte) DistillResult {
-	lines := strings.Split(string(raw), "\n")
+	folded := sanitize.FoldRepetitiveLines(string(raw))
+	lines := strings.Split(folded, "\n")
 	if len(lines) <= maxInlinePreviewLines*2 {
-		return DistillResult{DistilledText: truncateText(string(raw), ColdArtifactThresholdBytes)}
+		return DistillResult{DistilledText: truncateText(folded, ColdArtifactThresholdBytes)}
 	}
 	head := strings.Join(lines[:maxInlinePreviewLines], "\n")
 	tail := strings.Join(lines[len(lines)-maxInlinePreviewLines:], "\n")
@@ -424,6 +438,101 @@ func distillGenericLargeOutput(raw []byte) DistillResult {
 		DistilledText: fmt.Sprintf("%s\n\n... [%d intermediate lines archived to cold artifact store] ...\n\n%s",
 			head, omitted, tail),
 	}
+}
+
+func appendAIServiceTags(existing []string, port int, rawURL, title string) []string {
+	var detected []string
+	urlPath := ""
+	if rawURL != "" {
+		if u, err := url.Parse(rawURL); err == nil && u != nil {
+			urlPath = strings.ToLower(u.Path)
+			if port <= 0 && u.Port() != "" {
+				port, _ = strconv.Atoi(u.Port())
+			}
+		} else {
+			urlPath = strings.ToLower(rawURL)
+		}
+	}
+
+	switch port {
+	case 11434:
+		detected = append(detected, "ai:ollama")
+	case 6333, 6334:
+		detected = append(detected, "ai:qdrant")
+	case 19530:
+		detected = append(detected, "ai:milvus")
+	case 8265:
+		detected = append(detected, "ai:ray")
+	case 5000:
+		detected = append(detected, "ai:mlflow")
+	case 7860:
+		detected = append(detected, "ai:gradio")
+	case 8188:
+		detected = append(detected, "ai:comfyui")
+	}
+
+	if urlPath != "" {
+		switch {
+		case strings.Contains(urlPath, "/v1/chat/completions") ||
+			strings.Contains(urlPath, "/chat/completions") ||
+			strings.Contains(urlPath, "/v1/completions") ||
+			strings.Contains(urlPath, "/v1/embeddings"):
+			detected = append(detected, "ai:openai-compatible")
+		}
+		if strings.Contains(urlPath, "/api/tags") || strings.Contains(urlPath, "/api/generate") {
+			detected = append(detected, "ai:ollama")
+		}
+		if urlPath == "/mcp" || strings.HasPrefix(urlPath, "/mcp/") || strings.HasSuffix(urlPath, "/mcp") {
+			detected = append(detected, "ai:mcp")
+		}
+	}
+
+	metaLower := strings.ToLower(title + " " + strings.Join(existing, " "))
+	for _, kw := range []struct {
+		needle string
+		tag    string
+	}{
+		{"ollama", "ai:ollama"},
+		{"qdrant", "ai:qdrant"},
+		{"milvus", "ai:milvus"},
+		{"ray dashboard", "ai:ray"},
+		{"mlflow", "ai:mlflow"},
+		{"gradio", "ai:gradio"},
+		{"comfyui", "ai:comfyui"},
+		{"vllm", "ai:vllm"},
+		{"litellm", "ai:litellm"},
+	} {
+		if strings.Contains(metaLower, kw.needle) {
+			detected = append(detected, kw.tag)
+		}
+	}
+
+	if len(detected) == 0 {
+		return existing
+	}
+	return mergeUniqueStrings(existing, detected)
+}
+
+func mergeUniqueStrings(base, extra []string) []string {
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, s := range base {
+		key := strings.ToLower(strings.TrimSpace(s))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, s)
+	}
+	for _, s := range extra {
+		key := strings.ToLower(strings.TrimSpace(s))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 func firstNonEmptyLine(raw []byte) string {
