@@ -164,9 +164,11 @@ function compareNodes(a: TopologyNode, b: TopologyNode): number {
   return (a.label || a.id).localeCompare(b.label || b.id);
 }
 
+// Card anatomy (see .topo-node in styles.css): 10px padding, an 18px kind row,
+// a 19px label line, an optional 16px sub line and an optional 20px chip row.
 function nodeHeightFor(n: TopologyNode): number {
-  let h = 76;
-  if (n.sublabel || n.ip || n.url) h += 16;
+  let h = 72;
+  if (n.sublabel || n.ip || n.url) h += 17;
   const hasFooterChips =
     (n.identityRoles?.length || 0) > 0 ||
     (n.tech?.length || 0) > 0 ||
@@ -176,7 +178,7 @@ function nodeHeightFor(n: TopologyNode): number {
     (n.metrics?.verifiedFindingCount || 0) > 0 ||
     (n.metrics?.candidateFindingCount || 0) > 0 ||
     (n.sessionIds?.length || 0) > 0;
-  if (hasFooterChips) h += 22;
+  if (hasFooterChips) h += 25;
   return h;
 }
 
@@ -369,14 +371,14 @@ function edgeToneOf(e: TopologyEdge, dstNode?: TopologyNode): EdgeStrokeTone {
 export function computeTopologyLayout(snap: TopologySnapshot): TopologyLayout {
   const OUTER_PAD_X = 28;
   const OUTER_PAD_Y = 24;
-  const ZONE_HEADER_H = 66;
-  const ZONE_WIDTH = 316;
-  const ZONE_GAP = 104;
+  const ZONE_HEADER_H = 64;
+  const ZONE_WIDTH = 308;
+  const ZONE_GAP = 100;
   const GROUP_PAD_X = 14;
-  const GROUP_HEADER_H = 34;
+  const GROUP_HEADER_H = 36;
   const GROUP_PAD_BOTTOM = 14;
   const GROUP_GAP_Y = 18;
-  const NODE_GAP_Y = 14;
+  const NODE_GAP_Y = 12;
 
   const nodesByZone: TopologyNode[][] = [[], [], [], []];
   for (const n of snap.nodes) {

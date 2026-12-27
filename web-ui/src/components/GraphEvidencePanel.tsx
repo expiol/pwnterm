@@ -95,18 +95,30 @@ export function GraphEvidencePanel({
 
   const truth = activeDoc?.verification?.truth;
   const receipts = activeDoc?.verification?.receipts || [];
+  const truthState = truth?.contradicted ? "is-bad" : truth?.verified ? "is-verified" : "is-candidate";
+  const target = activeDoc?.graph.targetHost
+    ? `${activeDoc.graph.targetHost}${activeDoc.graph.targetPort ? `:${activeDoc.graph.targetPort}` : ""}`
+    : "";
 
   return (
-    <div className="gev-packet">
+    <div className={`gev-packet ${expanded ? "is-open" : ""} ${truth ? truthState : ""}`}>
       <button
         type="button"
         className="gev-head"
         onClick={() => setExpanded((x) => !x)}
         aria-expanded={expanded}
       >
-        <Icon name={expanded ? "chevronDown" : "chevronRight"} size={14} />
-        <span className="gev-title">{activeDoc?.title || evidenceId}</span>
-        <span className="spacer" />
+        <span className="gev-chevron" aria-hidden="true">
+          <Icon name="chevronRight" size={13} />
+        </span>
+        <span className="gev-head-text">
+          <span className="gev-title">{activeDoc?.title || evidenceId}</span>
+          {activeDoc && (
+            <span className="gev-head-sub mono">
+              {[activeDoc.sourceTool, target, timeAgo(activeDoc.createdAt, lang)].filter(Boolean).join(" · ")}
+            </span>
+          )}
+        </span>
         {truth ? (
           truth.contradicted ? (
             <Pill tone="bad">{t("已证伪", "Contradicted")}</Pill>
@@ -125,80 +137,97 @@ export function GraphEvidencePanel({
           {loading && !activeDoc ? (
             <Skeleton rows={3} />
           ) : error ? (
-            <div className="muted small">{error}</div>
+            <div className="gev-error small">
+              <Icon name="alert" size={13} />
+              <span>{error}</span>
+            </div>
           ) : activeDoc && vaultItem ? (
             <>
-              {/* Multi-hop provenance anchor */}
-              <div className="gev-anchor-bar">
-                <ProofCategoryBadge category={vaultItem.category} />
-                <NodeBadge runtimeId={activeDoc.graph.fromRuntime} viaRuntimeId={activeDoc.graph.viaRuntime} compact />
-                {activeDoc.graph.proxyProfile && (
-                  <Pill tone="info" mono>
-                    proxy:{activeDoc.graph.proxyProfile}
-                  </Pill>
-                )}
-                {activeDoc.graph.targetHost && (
-                  <Pill mono>
-                    {activeDoc.graph.targetHost}
-                    {activeDoc.graph.targetPort ? `:${activeDoc.graph.targetPort}` : ""}
-                  </Pill>
-                )}
-                {(activeDoc.graph.identityRoles || []).map((role) => (
-                  <Pill key={role} tone="accent" mono>
-                    role:{role}
-                  </Pill>
-                ))}
+              {/* Provenance: which runtime, through which relay/proxy, reached which target */}
+              <div className="gev-provenance">
+                <div className="gev-prov-row">
+                  <ProofCategoryBadge category={vaultItem.category} />
+                  {(activeDoc.graph.identityRoles || []).map((role) => (
+                    <Pill key={role} tone="accent" mono>
+                      role:{role}
+                    </Pill>
+                  ))}
+                </div>
+                <div className="gev-chain" aria-label={t("取证链路", "Capture path")}>
+                  <NodeBadge runtimeId={activeDoc.graph.fromRuntime} viaRuntimeId={activeDoc.graph.viaRuntime} compact />
+                  {activeDoc.graph.proxyProfile && (
+                    <>
+                      <span className="gev-chain-arrow" aria-hidden="true">→</span>
+                      <span className="gev-chain-step is-proxy mono">
+                        <Icon name="plug" size={11} />
+                        {activeDoc.graph.proxyProfile}
+                      </span>
+                    </>
+                  )}
+                  {target && (
+                    <>
+                      <span className="gev-chain-arrow" aria-hidden="true">→</span>
+                      <span className="gev-chain-step is-target mono">
+                        <Icon name="globe" size={11} />
+                        {target}
+                      </span>
+                    </>
+                  )}
+                </div>
                 {activeDoc.payload?.sha256 && (
-                  <span className="gev-sha mono faint" title={activeDoc.payload.sha256}>
-                    sha256:{shortSha(activeDoc.payload.sha256)}
+                  <div className="gev-sha mono" title={activeDoc.payload.sha256}>
+                    <span className="gev-sha-k">sha256</span>
+                    <span className="gev-sha-v">{shortSha(activeDoc.payload.sha256)}</span>
                     <CopyButton text={activeDoc.payload.sha256} label={t("复制 SHA-256", "Copy SHA-256")} />
-                  </span>
+                  </div>
                 )}
               </div>
 
               {/* Read-time verification truth & oracle receipts */}
-              <div className={`gev-truth-box ${truth?.verified ? "is-verified" : truth?.contradicted ? "is-bad" : "is-candidate"}`}>
+              <div className={`gev-truth-box ${truthState}`}>
                 <div className="gev-truth-head">
-                  <Icon name={truth?.verified ? "check" : "shield"} size={14} />
-                  <strong>
-                    {truth?.contradicted
-                      ? t("读时权威判定：证据已被排除 / 证伪", "Read-time Authority: Contradicted")
-                      : truth?.verified
-                        ? t(
-                            `读时权威判定：已实证 (${truth.verifiedBy || "trusted"})`,
-                            `Read-time Authority: Verified (${truth.verifiedBy || "trusted"})`
-                          )
-                        : t("读时权威判定：未获确定性 Oracle 或人工签发", "Read-time Authority: Unverified candidate")}
-                  </strong>
+                  <span className="gev-truth-icon" aria-hidden="true">
+                    <Icon name={truth?.verified ? "check" : truth?.contradicted ? "x" : "shield"} size={12} />
+                  </span>
+                  <div className="gev-truth-text">
+                    <strong>
+                      {truth?.contradicted
+                        ? t("读时权威判定：证据已被排除 / 证伪", "Read-time authority: contradicted")
+                        : truth?.verified
+                          ? t("读时权威判定：已实证", "Read-time authority: verified")
+                          : t("读时权威判定：未获确定性 Oracle 或人工签发", "Read-time authority: unverified candidate")}
+                    </strong>
+                    {truth?.verified && truth.verifiedBy && <span className="gev-truth-by mono">{truth.verifiedBy}</span>}
+                  </div>
                 </div>
-                {truth?.reason && <div className="gev-truth-reason small muted">{truth.reason}</div>}
+                {truth?.reason && <p className="gev-truth-reason">{truth.reason}</p>}
 
                 {receipts.length > 0 && (
-                  <div className="gev-receipts">
+                  <ol className="gev-receipts">
                     {receipts.map((rc) => (
-                      <div key={rc.id} className="gev-receipt">
+                      <li key={rc.id} className="gev-receipt">
                         <div className="gev-receipt-row">
                           <Pill tone={rc.trusted ? "ok" : "neutral"} mono>
                             {rc.verifiedBy}
                           </Pill>
-                          <span className="mono small">{rc.method}</span>
+                          <span className="gev-receipt-method mono">{rc.method}</span>
+                          <span className="spacer" />
                           <Pill tone={rc.result === "verified" ? "ok" : rc.result === "contradicted" ? "bad" : "warn"} mono>
                             {rc.result}
                           </Pill>
-                          <span className="spacer" />
-                          <span className="faint small" title={fullTime(rc.createdAt)}>
+                          <span className="gev-receipt-time" title={fullTime(rc.createdAt)}>
                             {timeAgo(rc.createdAt, lang)}
                           </span>
                         </div>
-                        {rc.note && <div className="small muted">{rc.note}</div>}
+                        {rc.note && <div className="gev-receipt-note">{rc.note}</div>}
                         {rc.oracleReceipt && (
                           <Code label="oracle receipt" maxHeight={130}>
                             {JSON.stringify(rc.oracleReceipt, null, 2)}
                           </Code>
                         )}
-                      </div>
+                      </li>
                     ))}
-                  </div>
+                  </ol>
                 )}
               </div>
 
@@ -207,8 +236,8 @@ export function GraphEvidencePanel({
 
               {/* Embedded PTY cast if this evidence was captured inside an interactive session */}
               {activeDoc.graph.sessionId && (
-                <section>
-                  <SectionLabel>{t("关联会话终端回放", "Linked Session Recording")}</SectionLabel>
+                <section className="gev-cast">
+                  <SectionLabel>{t("关联会话终端回放", "Linked session recording")}</SectionLabel>
                   <AsciinemaPlayer key={activeDoc.graph.sessionId} sessionId={activeDoc.graph.sessionId} autoLoad={false} />
                 </section>
               )}

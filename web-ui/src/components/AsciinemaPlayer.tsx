@@ -4,7 +4,6 @@ import { formatCastClock, parseAsciicast, renderAnsiFrames } from "../lib/asciin
 import { cx } from "../lib/format";
 import { useWorkspace } from "../lib/workspace";
 import { Icon } from "./Icon";
-import { Pill } from "./ui";
 
 export function AsciinemaPlayer({
   sessionId,
@@ -138,36 +137,60 @@ export function AsciinemaPlayer({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const progress = parsed.duration > 0 ? Math.min(1, effectiveTime / parsed.duration) : 0;
+  const headTitle = title || parsed.header.title || parsed.header.command || sessionId;
+
   if (!rawCast && !loading && !error) {
     return (
-      <div className="cast-placeholder">
-        <button type="button" className="btn btn-sm" onClick={() => void loadCast(sessionId)}>
-          <Icon name="terminal" size={13} />
-          <span>{t(`加载终端录像 (${sessionId})`, `Load terminal cast (${sessionId})`)}</span>
+      <div className="cast-card is-idle" data-session-id={sessionId}>
+        <div className="cast-head">
+          <span className="cast-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span className="cast-title mono">{title || sessionId}</span>
+        </div>
+        <button type="button" className="cast-load" onClick={() => void loadCast(sessionId)}>
+          <span className="cast-load-icon" aria-hidden="true">
+            <Icon name="play" size={14} />
+          </span>
+          <span className="cast-load-text">
+            <strong>{t("加载终端录像", "Load terminal recording")}</strong>
+            <span className="mono">{sessionId}.cast</span>
+          </span>
         </button>
       </div>
     );
   }
 
+  const lastIndex = lines.length - 1;
+
   return (
-    <div className="cast-card" data-session-id={sessionId}>
+    <div className={cx("cast-card", playing && "is-playing")} data-session-id={sessionId}>
       <div className="cast-head">
         <span className="cast-dots" aria-hidden="true">
           <i />
           <i />
           <i />
         </span>
-        <span className="cast-title mono">
-          {title || parsed.header.title || parsed.header.command || sessionId}
+        <span className="cast-title mono" title={headTitle}>
+          {headTitle}
         </span>
         <span className="spacer" />
-        <Pill mono>
+        {playing && (
+          <span className="cast-rec mono" aria-hidden="true">
+            <i />
+            {t("回放中", "PLAYING")}
+          </span>
+        )}
+        <span className="cast-size mono">
           {parsed.header.width}×{parsed.header.height}
-        </Pill>
+        </span>
         {rawCast && (
           <button
             type="button"
-            className="icon-btn sm"
+            className="cast-icon-btn"
             title={t("下载 .cast 录像", "Download .cast recording")}
             aria-label={t("下载 .cast 录像", "Download .cast recording")}
             onClick={downloadCast}
@@ -178,11 +201,17 @@ export function AsciinemaPlayer({
       </div>
 
       {loading ? (
-        <div className="cast-status muted small">{t("正在读取 asciinema 录像…", "Loading asciinema recording…")}</div>
+        <div className="cast-status">
+          <span className="cast-spinner" aria-hidden="true" />
+          <span>{t("正在读取 asciinema 录像…", "Loading asciinema recording…")}</span>
+        </div>
       ) : error ? (
-        <div className="cast-status muted small">
-          <span>{t("暂无已录制的终端帧", "No recorded terminal frames yet")} ({error})</span>
-          <button type="button" className="btn btn-sm" onClick={() => void loadCast(sessionId)}>
+        <div className="cast-status is-error">
+          <span>
+            {t("暂无已录制的终端帧", "No recorded terminal frames yet")}
+            <span className="cast-status-detail mono"> · {error}</span>
+          </span>
+          <button type="button" className="cast-chip" onClick={() => void loadCast(sessionId)}>
             {t("重试", "Retry")}
           </button>
         </div>
@@ -190,42 +219,41 @@ export function AsciinemaPlayer({
         <>
           <div ref={screenRef} className="cast-screen mono" role="log" aria-label={t("终端回放画面", "Terminal replay")}>
             {lines.length === 0 || (lines.length === 1 && lines[0].spans.length === 0) ? (
-              <span className="faint">{t("(空终端帧)", "(empty terminal stream)")}</span>
+              <span className="cast-empty">{t("(空终端帧)", "(empty terminal stream)")}</span>
             ) : (
-              lines.map((ln) => (
+              lines.map((ln, li) => (
                 <div key={ln.index} className="cast-line">
-                  {ln.spans.length === 0 ? (
-                    "\u00a0"
-                  ) : (
-                    ln.spans.map((sp, i) => (
-                      <span
-                        key={i}
-                        style={{
-                          color: sp.fg,
-                          backgroundColor: sp.bg,
-                          fontWeight: sp.bold ? 600 : undefined,
-                          opacity: sp.dim ? 0.72 : undefined,
-                        }}
-                      >
-                        {sp.text}
-                      </span>
-                    ))
-                  )}
+                  {ln.spans.length === 0
+                    ? "\u00a0"
+                    : ln.spans.map((sp, i) => (
+                        <span
+                          key={i}
+                          style={{
+                            color: sp.fg,
+                            backgroundColor: sp.bg,
+                            fontWeight: sp.bold ? 600 : undefined,
+                            opacity: sp.dim ? 0.72 : undefined,
+                          }}
+                        >
+                          {sp.text}
+                        </span>
+                      ))}
+                  {!fullMode && li === lastIndex && <span className="cast-cursor" aria-hidden="true" />}
                 </div>
               ))
             )}
           </div>
 
-          <div className="cast-controls">
+          <div className="cast-controls" style={{ "--cast-p": `${(progress * 100).toFixed(2)}%` } as React.CSSProperties}>
             <button
               type="button"
-              className="btn btn-sm"
+              className="cast-play"
               onClick={togglePlay}
               disabled={!canReplay}
               aria-label={playing ? t("暂停", "Pause") : t("回放", "Play")}
+              title={playing ? t("暂停", "Pause") : t("从头回放", "Replay")}
             >
               <Icon name={playing ? "pause" : "play"} size={12} />
-              <span>{playing ? t("暂停", "Pause") : t("回放", "Replay")}</span>
             </button>
             <input
               type="range"
@@ -245,7 +273,8 @@ export function AsciinemaPlayer({
               }}
             />
             <span className="cast-clock mono">
-              {formatCastClock(effectiveTime)} / {formatCastClock(parsed.duration)}
+              {formatCastClock(effectiveTime)}
+              <span className="cast-clock-total"> / {formatCastClock(parsed.duration)}</span>
             </span>
             <button
               type="button"
@@ -253,11 +282,13 @@ export function AsciinemaPlayer({
               onClick={() => setSpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1))}
               title={t("倍速", "Playback speed")}
             >
-              {speed}x
+              {speed}×
             </button>
             <button
               type="button"
               className={cx("cast-chip", fullMode && "active")}
+              aria-pressed={fullMode}
+              title={t("直接显示完整输出", "Show the full output at once")}
               onClick={() => {
                 setPlaying(false);
                 setFullMode((f) => !f);

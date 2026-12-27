@@ -4460,6 +4460,9 @@ details[open] > summary .fold-chevron {
 /* =====================================================================
    4-Zone Cybersecurity Attack Topology & Evidence Graph
    + Asciinema v2 (.cast) Terminal Replay
+   Each zone has one hue (--zc): control = accent, relays = blue,
+   external = amber, internal = red. Link colours carry proof state:
+   green verified, red verified high-risk, blue live tunnel, amber candidate.
    ===================================================================== */
 
 .topo-view {
@@ -4470,76 +4473,147 @@ details[open] > summary .fold-chevron {
   overflow: hidden;
 }
 
+/* ---------- Toolbar ---------- */
 .topo-toolbar {
-  flex-wrap: wrap;
   gap: 10px;
+  row-gap: 8px;
 }
 
-.topo-task-select {
-  min-width: 210px;
-  max-width: 310px;
-  font-weight: 500;
-}
-
-.topo-kpis {
+.topo-toolbar-main,
+.topo-toolbar-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  font-size: var(--text-caption);
-  color: var(--muted);
-  padding-left: 4px;
+  gap: 8px;
+  min-width: 0;
 }
 
-.topo-kpi {
+.topo-task-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 9px 0 10px;
+  min-width: 0;
+  max-width: 340px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--muted);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.topo-task-picker:hover {
+  border-color: var(--border-strong);
+}
+.topo-task-picker:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.topo-task-select {
+  appearance: none;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--text-label);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+/* ---------- Situation strip: counts + attack paths ---------- */
+.topo-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 42px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface) 70%, var(--shell));
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.topo-strip::-webkit-scrollbar {
+  display: none;
+}
+.topo-strip.is-overflowing {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+}
+
+.topo-stats {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.topo-stat {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 0 14px;
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+.topo-stat:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.topo-stat dt {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--muted-bg);
-  border: 1px solid var(--border);
+  order: 2;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--muted);
 }
-
-.topo-kpi strong {
+.topo-stat dd {
+  order: 1;
+  font: 600 14px/1.15 var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--fg);
-  font-family: var(--font-mono);
-  font-weight: 600;
+}
+.topo-stat.is-ok dd {
+  color: var(--green);
+}
+.topo-stat.is-warn dd {
+  color: var(--amber);
 }
 
-.topo-kpi.is-verified {
-  background: color-mix(in oklab, var(--green) 11%, var(--surface));
-  border-color: color-mix(in oklab, var(--green) 32%, var(--border));
-  color: var(--fg-2);
-}
-
-.topo-kpi.is-candidate {
-  background: color-mix(in oklab, var(--amber) 10%, var(--surface));
-  border-color: color-mix(in oklab, var(--amber) 32%, var(--border));
-}
-
-.topo-kpi-dot {
+.topo-dot {
+  display: inline-block;
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  flex-shrink: 0;
 }
-.topo-kpi-dot.ok {
+.topo-dot.ok {
   background: var(--green);
-  box-shadow: 0 0 6px var(--green);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--green) 20%, transparent);
 }
-.topo-kpi-dot.warn {
+.topo-dot.warn {
   background: var(--amber);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--amber) 20%, transparent);
 }
 
-.topo-paths-strip {
+.topo-paths {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 16px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in oklab, var(--surface) 75%, var(--shell));
-  overflow-x: auto;
-  flex-shrink: 0;
+  gap: 10px;
+  min-width: 0;
+  padding-left: 14px;
+  border-left: 1px solid var(--border-strong);
 }
 
 .topo-paths-label {
@@ -4552,48 +4626,85 @@ details[open] > summary .fold-chevron {
   white-space: nowrap;
 }
 
+.topo-paths-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .topo-path-chip {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px 0 8px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   font-size: 11.5px;
   white-space: nowrap;
-  transition: transform var(--dur) var(--ease), border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+  box-shadow: var(--shadow-sm);
+  transition:
+    transform var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
-
 .topo-path-chip:hover {
-  background: var(--hover);
   transform: translateY(-1px);
+  border-color: var(--fg-2);
 }
-
+.topo-path-chip:active {
+  transform: translateY(0) scale(0.98);
+}
 .topo-path-chip.is-verified {
   border-color: color-mix(in oklab, var(--green) 45%, var(--border));
 }
 .topo-path-chip.is-candidate {
   border-style: dashed;
-  border-color: color-mix(in oklab, var(--amber) 48%, var(--border));
+  border-color: color-mix(in oklab, var(--amber) 50%, var(--border));
 }
 .topo-path-chip.active {
-  background: color-mix(in oklab, var(--accent) 16%, var(--surface));
+  background: color-mix(in oklab, var(--accent) 12%, var(--surface));
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent);
+  border-style: solid;
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .topo-path-grade {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 600;
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  font-size: 11px;
   color: var(--green);
 }
 .topo-path-chip.is-candidate .topo-path-grade {
   color: var(--amber);
 }
 
+.topo-path-hops {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg);
+}
+.topo-path-stop {
+  display: inline-flex;
+  align-items: center;
+}
+.topo-path-arrow {
+  margin: 0 5px;
+  color: var(--faint);
+}
+.topo-path-conf {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  background: var(--muted-bg);
+}
+
+/* ---------- Workspace & canvas ---------- */
 .topo-workspace {
   position: relative;
   display: grid;
@@ -4612,19 +4723,15 @@ details[open] > summary .fold-chevron {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overflow: clip;
   cursor: grab;
   user-select: none;
   touch-action: none;
   background-color: var(--canvas);
-  background-image: radial-gradient(
-    circle at 1px 1px,
-    color-mix(in oklab, var(--fg) 11%, transparent) 1px,
-    transparent 0
-  );
+  background-image: radial-gradient(circle at 1px 1px, color-mix(in oklab, var(--fg) 10%, transparent) 1px, transparent 0);
   background-size: 22px 22px;
 }
-
-.topo-viewport:active {
+.topo-viewport.is-dragging {
   cursor: grabbing;
 }
 
@@ -4635,49 +4742,50 @@ details[open] > summary .fold-chevron {
   transform-origin: 0 0;
   will-change: transform;
 }
+.topo-stage.is-easing {
+  transition: transform 280ms var(--ease);
+}
 
-/* 4 Zone Columns */
+/* ---------- Zone columns ---------- */
 .topo-zone {
+  --zc: var(--muted);
   position: absolute;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklab, var(--column) 72%, transparent);
+  border-radius: 14px;
+  border: 1px solid color-mix(in oklab, var(--zc) 16%, var(--border));
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--zc) 7%, var(--column)) 0,
+    color-mix(in oklab, var(--column) 70%, transparent) 220px
+  );
   pointer-events: none;
 }
-
+.topo-zone::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: -1px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--zc);
+  opacity: 0.75;
+}
 .topo-zone-control_plane {
-  background: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--accent) 7%, var(--column)) 0%,
-    color-mix(in oklab, var(--column) 65%, transparent) 180px
-  );
+  --zc: var(--accent);
 }
 .topo-zone-relays_and_proxies {
-  background: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--blue) 8%, var(--column)) 0%,
-    color-mix(in oklab, var(--column) 65%, transparent) 180px
-  );
+  --zc: var(--blue);
 }
 .topo-zone-external_surface {
-  background: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--amber) 7%, var(--column)) 0%,
-    color-mix(in oklab, var(--column) 65%, transparent) 180px
-  );
+  --zc: var(--amber);
 }
 .topo-zone-internal_subnets {
-  border-color: color-mix(in oklab, var(--red) 28%, var(--border));
-  background: linear-gradient(
-    180deg,
-    color-mix(in oklab, var(--red) 8%, var(--column)) 0%,
-    color-mix(in oklab, var(--column) 68%, transparent) 200px
-  );
+  --zc: var(--red);
 }
 
 .topo-zone-head {
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 13px 14px 11px;
+  border-bottom: 1px solid color-mix(in oklab, var(--zc) 12%, var(--border));
 }
 
 .topo-zone-title-row {
@@ -4689,71 +4797,105 @@ details[open] > summary .fold-chevron {
 .topo-zone-step {
   display: inline-grid;
   place-items: center;
-  padding: 2px 6px;
-  border-radius: 4px;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
   font-size: 10.5px;
   font-weight: 600;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  color: var(--muted);
+  color: var(--zc);
+  background: color-mix(in oklab, var(--zc) 13%, var(--surface));
+  border: 1px solid color-mix(in oklab, var(--zc) 28%, transparent);
 }
 
 .topo-zone-title {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topo-zone-count {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 
 .topo-zone-sub {
-  margin-top: 3px;
+  margin-top: 4px;
+  padding-left: 32px;
   font-size: 11.5px;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Compound Domain & CIDR Subnet Boundary Boxes */
-.topo-group {
-  position: absolute;
+.topo-zone-empty {
+  margin: 22px 18px;
+  padding: 18px 12px;
+  border: 1px dashed var(--border-strong);
   border-radius: 10px;
-  border: 1.5px dashed color-mix(in oklab, var(--fg) 18%, var(--border));
-  background: color-mix(in oklab, var(--surface) 48%, transparent);
+  text-align: center;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+/* ---------- Domain & CIDR boundary frames ---------- */
+.topo-group {
+  --gc: var(--fg);
+  position: absolute;
+  border-radius: 11px;
+  border: 1.5px dashed color-mix(in oklab, var(--gc) 34%, var(--border));
+  background: color-mix(in oklab, var(--gc) 3%, color-mix(in oklab, var(--surface) 40%, transparent));
   pointer-events: none;
 }
-
 .topo-group-cidr {
-  border-color: color-mix(in oklab, var(--red) 38%, var(--border));
-  background: color-mix(in oklab, var(--red) 4%, transparent);
+  --gc: var(--red);
 }
-
 .topo-group-domain {
-  border-color: color-mix(in oklab, var(--blue) 36%, var(--border));
-  background: color-mix(in oklab, var(--blue) 3.5%, transparent);
+  --gc: var(--blue);
 }
 
 .topo-group-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 11px;
   font-size: 11px;
-  color: var(--fg-2);
-  border-bottom: 1px dashed var(--border);
+  color: color-mix(in oklab, var(--gc) 55%, var(--fg-2));
 }
 
 .topo-group-title {
   font-weight: 600;
+  color: var(--fg-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .topo-group-kind {
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: color-mix(in oklab, var(--gc) 70%, var(--muted));
+  background: color-mix(in oklab, var(--gc) 9%, transparent);
 }
 
-/* SVG Directional Edges */
+/* ---------- SVG edges ---------- */
 .topo-svg {
   position: absolute;
   left: 0;
@@ -4763,13 +4905,29 @@ details[open] > summary .fold-chevron {
 }
 
 .topo-edge-group {
+  --ec: var(--muted);
   pointer-events: stroke;
   cursor: pointer;
-  transition: opacity 160ms var(--ease);
+  transition: opacity 180ms var(--ease);
+}
+.edge-tone-verified {
+  --ec: var(--green);
+}
+.edge-tone-high {
+  --ec: var(--red);
+}
+.edge-tone-tunnel {
+  --ec: var(--blue);
+}
+.edge-tone-relay {
+  --ec: var(--accent);
+}
+.edge-tone-candidate {
+  --ec: var(--amber);
 }
 
 .topo-edge-group.is-dimmed {
-  opacity: 0.16;
+  opacity: 0.12;
 }
 
 .topo-edge-hit {
@@ -4781,52 +4939,28 @@ details[open] > summary .fold-chevron {
 
 .topo-edge-line {
   fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.85px;
+  stroke: var(--ec);
+  stroke-width: 1.75px;
   stroke-linecap: round;
-  transition: stroke-width 150ms var(--ease), opacity 150ms var(--ease);
+  transition: stroke-width 160ms var(--ease);
+}
+.edge-tone-neutral .topo-edge-line {
+  stroke: color-mix(in oklab, var(--muted) 75%, transparent);
+  stroke-width: 1.5px;
+}
+.edge-tone-verified .topo-edge-line,
+.edge-tone-high .topo-edge-line,
+.edge-tone-tunnel .topo-edge-line {
+  stroke-width: 2.2px;
 }
 
 .topo-edge-glow {
   fill: none;
-  stroke: var(--accent);
-  stroke-width: 6px;
-  opacity: 0.22;
+  stroke: var(--ec);
+  stroke-width: 9px;
   stroke-linecap: round;
-}
-
-.edge-tone-verified .topo-edge-line {
-  stroke: var(--green);
-  stroke-width: 2.25px;
-}
-.edge-tone-verified .topo-edge-glow {
-  stroke: var(--green);
-}
-
-.edge-tone-high .topo-edge-line {
-  stroke: var(--red);
-  stroke-width: 2.4px;
-}
-.edge-tone-high .topo-edge-glow {
-  stroke: var(--red);
-}
-
-.edge-tone-tunnel .topo-edge-line {
-  stroke: var(--blue);
-  stroke-width: 2.3px;
-}
-.edge-tone-tunnel .topo-edge-glow {
-  stroke: var(--blue);
-}
-
-.edge-tone-relay .topo-edge-line {
-  stroke: var(--accent);
-  stroke-width: 2px;
-}
-
-.edge-tone-candidate .topo-edge-line {
-  stroke: var(--amber);
-  stroke-width: 1.75px;
+  opacity: 0;
+  transition: opacity 180ms var(--ease);
 }
 
 .topo-edge-group.is-dashed .topo-edge-line {
@@ -4834,151 +4968,220 @@ details[open] > summary .fold-chevron {
 }
 
 .topo-edge-group.is-animated .topo-edge-line {
-  stroke-dasharray: 7 5;
-  animation: topo-signal-flow 1.15s linear infinite;
+  stroke-dasharray: 8 5;
+  animation: topo-signal-flow 1.1s linear infinite;
 }
 
 .topo-edge-group:hover .topo-edge-line,
-.topo-edge-group.is-selected .topo-edge-line,
 .topo-edge-group.is-highlighted .topo-edge-line {
-  stroke-width: 2.85px;
+  stroke-width: 2.8px;
+}
+.topo-edge-group:hover .topo-edge-glow {
+  opacity: 0.12;
+}
+.topo-edge-group.is-highlighted .topo-edge-glow {
+  opacity: 0.18;
+}
+.topo-edge-group.is-selected .topo-edge-line {
+  stroke-width: 3.2px;
+}
+.topo-edge-group.is-selected .topo-edge-glow {
+  opacity: 0.28;
 }
 
 @keyframes topo-signal-flow {
   from {
-    stroke-dashoffset: 24;
+    stroke-dashoffset: 26;
   }
   to {
     stroke-dashoffset: 0;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .topo-edge-group.is-animated .topo-edge-line {
-    animation: none;
-  }
-}
-
-/* Mid-Edge Provenance Pill */
+/* ---------- Mid-edge provenance pill ---------- */
+/* Truncated to roughly the gutter between columns; hover or selection shows it all. */
 .topo-edge-pill {
+  --ec: var(--border-strong);
   position: absolute;
+  display: inline-flex;
+  align-items: center;
+  max-width: 88px;
+  height: 20px;
+  padding: 0 7px;
   transform: translate(-50%, -50%);
-  padding: 2px 7px;
   border-radius: 999px;
   font-size: 10.5px;
-  line-height: 1.35;
+  line-height: 1;
   white-space: nowrap;
   background: var(--surface-raised);
   color: var(--fg-2);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-sm);
+  border: 1px solid color-mix(in oklab, var(--ec) 50%, var(--border));
+  box-shadow: 0 1px 2px var(--shadow-ink), 0 0 0 3px var(--canvas);
   cursor: pointer;
   z-index: 5;
-  transition: transform 140ms var(--ease), opacity 140ms var(--ease), border-color 140ms var(--ease);
+  transition:
+    transform 150ms var(--ease),
+    opacity 180ms var(--ease),
+    border-color 150ms var(--ease),
+    max-width 200ms var(--ease);
 }
-
-.topo-edge-pill:hover,
-.topo-edge-pill.selected {
-  transform: translate(-50%, -50%) scale(1.05);
-  border-color: var(--accent);
-  z-index: 6;
+.topo-edge-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-
 .topo-edge-pill.tone-verified {
-  border-color: color-mix(in oklab, var(--green) 48%, var(--border));
+  --ec: var(--green);
   color: var(--green);
 }
 .topo-edge-pill.tone-high {
-  border-color: color-mix(in oklab, var(--red) 48%, var(--border));
+  --ec: var(--red);
   color: var(--red);
 }
 .topo-edge-pill.tone-tunnel {
-  border-color: color-mix(in oklab, var(--blue) 48%, var(--border));
+  --ec: var(--blue);
   color: var(--blue);
 }
+.topo-edge-pill.tone-relay {
+  --ec: var(--accent);
+  color: var(--accent);
+}
 .topo-edge-pill.tone-candidate {
+  --ec: var(--amber);
   border-style: dashed;
-  border-color: color-mix(in oklab, var(--amber) 48%, var(--border));
+}
+.topo-edge-pill:hover,
+.topo-edge-pill:focus-visible,
+.topo-edge-pill.selected {
+  max-width: 320px;
+  transform: translate(-50%, -50%) scale(1.04);
+  border-color: var(--ec);
+  z-index: 9;
+}
+.topo-edge-pill.selected {
+  background: color-mix(in oklab, var(--ec) 12%, var(--surface-raised));
+}
+.topo-edge-pill.highlighted {
+  border-color: var(--ec);
 }
 .topo-edge-pill.dimmed {
-  opacity: 0.16;
+  opacity: 0.14;
 }
 
-/* Tactical Node Cards */
+/* ---------- Node cards ---------- */
+/* Heights come from nodeHeightFor() in lib/topology.ts; keep the rows in step. */
 .topo-node {
+  --nc: var(--border-strong);
   position: absolute;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  padding: 9px 11px 8px 13px;
-  border-radius: 9px;
+  justify-content: center;
+  padding: 10px 12px 10px 14px;
+  border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-sm);
   cursor: pointer;
   z-index: 4;
   overflow: visible;
-  transition: transform 140ms var(--ease), box-shadow 140ms var(--ease), border-color 140ms var(--ease), opacity 150ms var(--ease);
+  text-align: left;
+  animation: topo-node-in 260ms var(--ease) backwards;
+  transition:
+    transform 160ms var(--ease),
+    box-shadow 160ms var(--ease),
+    border-color 160ms var(--ease),
+    opacity 200ms var(--ease),
+    filter 200ms var(--ease);
+}
+
+@keyframes topo-node-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
 }
 
 .topo-node::before {
   content: "";
   position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 3.5px;
+  left: -1px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--border-strong);
+  background: var(--nc);
 }
 
-.topo-node.kind-coordinator::before,
-.topo-node.kind-runtime::before {
-  background: var(--accent);
+.topo-node.kind-coordinator,
+.topo-node.kind-runtime {
+  --nc: var(--accent);
+  --ni: var(--accent);
 }
-.topo-node.kind-relay::before,
-.topo-node.kind-proxy_profile::before,
-.topo-node.kind-session::before {
-  background: var(--blue);
-}
-.topo-node.is-verified::before {
-  background: var(--green);
-}
-.topo-node.risk-critical::before,
-.topo-node.risk-high::before {
-  background: var(--red);
-}
-.topo-node.is-candidate {
-  border-style: dashed;
-  border-color: color-mix(in oklab, var(--amber) 50%, var(--border-strong));
+.topo-node.kind-relay,
+.topo-node.kind-proxy_profile,
+.topo-node.kind-session,
+.topo-node.kind-listener,
+.topo-node.kind-oast {
+  --nc: var(--blue);
+  --ni: var(--blue);
 }
 .topo-node.is-verified {
-  border-color: color-mix(in oklab, var(--green) 46%, var(--border-strong));
+  --nc: var(--green);
+  --ni: var(--green);
+  border-color: color-mix(in oklab, var(--green) 40%, var(--border-strong));
 }
-.topo-node.risk-critical.is-verified {
-  border-color: color-mix(in oklab, var(--red) 56%, var(--border-strong));
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--red) 20%, transparent), var(--shadow-sm);
+.topo-node.risk-critical,
+.topo-node.risk-high {
+  --nc: var(--red);
+  --ni: var(--red);
+}
+.topo-node.risk-critical.is-verified,
+.topo-node.risk-high.is-verified {
+  border-color: color-mix(in oklab, var(--red) 48%, var(--border-strong));
+  background: linear-gradient(180deg, color-mix(in oklab, var(--red) 4%, var(--surface)), var(--surface) 60%);
+}
+.topo-node.is-candidate {
+  --nc: var(--amber);
+  --ni: var(--amber);
+  border-style: dashed;
+  border-color: color-mix(in oklab, var(--amber) 55%, var(--border-strong));
 }
 
 .topo-node:hover {
-  transform: translateY(-1.5px);
-  border-color: var(--accent);
+  transform: translateY(-2px);
+  border-color: color-mix(in oklab, var(--accent) 60%, var(--border-strong));
   box-shadow: var(--shadow-lg);
   z-index: 7;
+}
+.topo-node:active {
+  transform: translateY(-1px) scale(0.995);
+}
+.topo-node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  z-index: 8;
 }
 
 .topo-node.is-selected {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2.5px color-mix(in oklab, var(--accent) 30%, transparent), var(--shadow-lg);
+  border-style: solid;
+  box-shadow:
+    0 0 0 3px color-mix(in oklab, var(--accent) 26%, transparent),
+    var(--shadow-lg);
   z-index: 8;
 }
 
 .topo-node.is-highlighted:not(.is-selected) {
-  border-color: color-mix(in oklab, var(--accent) 65%, var(--border));
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent) 20%, transparent), var(--shadow-sm);
 }
 
 .topo-node.is-dimmed {
-  opacity: 0.22;
+  opacity: 0.3;
+  filter: saturate(0.4);
+}
+.topo-node.is-dimmed:hover {
+  opacity: 0.75;
+  filter: none;
 }
 
 .topo-port {
@@ -4990,6 +5193,7 @@ details[open] > summary .fold-chevron {
   background: var(--surface-raised);
   border: 1.5px solid var(--border-strong);
   transform: translateY(-50%);
+  transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
 }
 .topo-port.in {
   left: -4px;
@@ -4997,55 +5201,96 @@ details[open] > summary .fold-chevron {
 .topo-port.out {
   right: -4px;
 }
+.topo-node.is-highlighted .topo-port,
+.topo-node.is-selected .topo-port,
+.topo-node:hover .topo-port {
+  border-color: var(--nc);
+  background: color-mix(in oklab, var(--nc) 30%, var(--surface));
+}
 
 .topo-node-top {
   display: flex;
   align-items: center;
   gap: 6px;
+  height: 20px;
+  margin-bottom: 4px;
   min-width: 0;
 }
 
 .topo-node-icon {
   display: inline-grid;
   place-items: center;
-  color: var(--fg-2);
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  color: var(--ni, var(--fg-2));
+  background: color-mix(in oklab, var(--ni, var(--fg-2)) 12%, var(--surface));
 }
 
 .topo-node-kind {
   font-size: 10.5px;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.05em;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .topo-live-pulse {
-  width: 6.5px;
-  height: 6.5px;
+  position: relative;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
+  flex-shrink: 0;
   background: var(--green);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--green) 22%, transparent);
+}
+.topo-live-pulse::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--green);
+  opacity: 0;
+  animation: topo-live 1.8s var(--ease) infinite;
+}
+@keyframes topo-live {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.6);
+    opacity: 0;
+  }
 }
 
 .topo-verdict {
-  padding: 1px 5px;
-  border-radius: 4px;
-  font: 700 9.5px/1.35 var(--font-mono);
-  letter-spacing: 0.03em;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font: 600 10px/1 var(--font-sans);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 .topo-verdict.verified {
-  background: color-mix(in oklab, var(--green) 16%, transparent);
+  background: color-mix(in oklab, var(--green) 14%, transparent);
   color: var(--green);
-  border: 1px solid color-mix(in oklab, var(--green) 36%, transparent);
+  border: 1px solid color-mix(in oklab, var(--green) 30%, transparent);
 }
 .topo-verdict.candidate {
-  background: color-mix(in oklab, var(--amber) 14%, transparent);
+  background: color-mix(in oklab, var(--amber) 12%, transparent);
   color: var(--amber);
-  border: 1px dashed color-mix(in oklab, var(--amber) 40%, transparent);
+  border: 1px dashed color-mix(in oklab, var(--amber) 42%, transparent);
 }
 
 .topo-node-label {
-  font-size: 12.5px;
+  height: 19px;
+  font-size: 13px;
+  line-height: 19px;
   font-weight: 600;
   color: var(--fg);
   overflow: hidden;
@@ -5054,7 +5299,10 @@ details[open] > summary .fold-chevron {
 }
 
 .topo-node-sub {
+  height: 16px;
+  margin-top: 1px;
   font-size: 11px;
+  line-height: 16px;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5066,115 +5314,220 @@ details[open] > summary .fold-chevron {
   align-items: center;
   gap: 4px;
   overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent);
+  mask-image: linear-gradient(90deg, #000 85%, transparent);
+}
+.topo-node-chips:not(:empty) {
+  height: 19px;
+  margin-top: 6px;
 }
 
 .topo-micro-chip {
-  padding: 1px 5px;
-  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
   font-size: 10px;
   background: var(--muted-bg);
   color: var(--fg-2);
   border: 1px solid var(--border);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .topo-micro-chip.ok {
   color: var(--green);
-  border-color: color-mix(in oklab, var(--green) 32%, var(--border));
+  background: color-mix(in oklab, var(--green) 8%, var(--surface));
+  border-color: color-mix(in oklab, var(--green) 28%, var(--border));
 }
 .topo-micro-chip.accent {
   color: var(--accent);
-  border-color: color-mix(in oklab, var(--accent) 32%, var(--border));
+  background: color-mix(in oklab, var(--accent) 7%, var(--surface));
+  border-color: color-mix(in oklab, var(--accent) 26%, var(--border));
 }
 .topo-micro-chip.info {
   color: var(--blue);
-  border-color: color-mix(in oklab, var(--blue) 32%, var(--border));
+  background: color-mix(in oklab, var(--blue) 8%, var(--surface));
+  border-color: color-mix(in oklab, var(--blue) 28%, var(--border));
+}
+.topo-micro-chip.faint {
+  color: var(--muted);
+  background: transparent;
 }
 
-/* Bottom-left Canvas Zoom & Legend HUD */
+/* ---------- Focus banner ---------- */
+.topo-focus {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  height: 34px;
+  padding: 0 6px 0 12px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--accent) 40%, var(--border-strong));
+  background: color-mix(in oklab, var(--surface-raised) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-lg);
+  color: var(--accent);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+  animation: topo-focus-in 220ms var(--ease) backwards;
+}
+@keyframes topo-focus-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+}
+.topo-focus-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--fg);
+}
+.topo-focus-count {
+  color: var(--muted);
+}
+.topo-focus-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 4px 0 10px;
+  border-radius: 999px;
+  color: var(--fg-2);
+  font-weight: 500;
+  background: var(--muted-bg);
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.topo-focus-clear:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.topo-focus-clear kbd {
+  padding: 1px 5px;
+  border-radius: 999px;
+  font: 500 10px/1.4 var(--font-mono);
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+/* ---------- Zoom HUD (bottom-left) & legend (bottom-right) ---------- */
 .topo-hud {
   position: absolute;
   left: 14px;
   bottom: 14px;
   z-index: 12;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .topo-zoom-bar,
 .topo-legend {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
-  border-radius: var(--r-md);
-  background: color-mix(in oklab, var(--surface-raised) 90%, transparent);
-  backdrop-filter: blur(8px);
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--surface-raised) 88%, transparent);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-lg);
+}
+
+.topo-zoom-bar {
+  gap: 2px;
+  padding: 3px;
 }
 
 .topo-zoom-pct {
-  padding: 2px 6px;
-  font-size: 11.5px;
+  min-width: 50px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
   color: var(--fg-2);
-  border-radius: 4px;
+  border-radius: var(--r-md);
+  transition: background-color var(--dur) var(--ease);
 }
 .topo-zoom-pct:hover {
   background: var(--hover);
+  color: var(--fg);
+}
+
+.topo-hud-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--border-strong);
 }
 
 .topo-legend {
-  gap: 10px;
-  padding: 6px 10px;
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 11;
+  gap: 12px;
+  height: 38px;
+  padding: 0 12px;
   font-size: 11.5px;
   color: var(--muted);
+  pointer-events: none;
 }
 
 .topo-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .topo-legend-item .line {
   display: inline-block;
   width: 16px;
-  height: 2.5px;
+  height: 0;
+  border-top: 2.5px solid currentColor;
   border-radius: 2px;
 }
 .topo-legend-item .line.verified {
-  background: var(--green);
+  color: var(--green);
+}
+.topo-legend-item .line.high {
+  color: var(--red);
 }
 .topo-legend-item .line.tunnel {
-  background: var(--blue);
+  color: var(--blue);
+}
+.topo-legend-item .line.relay {
+  color: var(--accent);
 }
 .topo-legend-item .line.candidate {
-  border-top: 2px dashed var(--amber);
-  height: 0;
+  color: var(--amber);
+  border-top-style: dashed;
+  border-top-width: 2px;
 }
 
-.topo-clear-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 500;
-}
-
-/* Right-Side Tactical Inspector Panel */
+/* ---------- Right inspector ---------- */
 .topo-inspector {
   height: 100%;
   min-height: 0;
   border-left: 1px solid var(--border-strong);
   background: var(--surface);
   overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 15;
+  animation: topo-insp-in 220ms var(--ease) backwards;
+}
+@keyframes topo-insp-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
 }
 
 .topo-insp-inner {
@@ -5184,27 +5537,135 @@ details[open] > summary .fold-chevron {
 }
 
 .topo-insp-head {
-  padding: 14px 16px 12px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   position: sticky;
   top: 0;
-  background: var(--surface);
   z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 14px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface) 94%, transparent);
+  backdrop-filter: blur(10px);
 }
 
 .topo-insp-crumbs {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 30px;
+}
+
+.topo-zone-chip {
+  --zc: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px 0 4px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-2);
+  background: color-mix(in oklab, var(--zc) 9%, var(--surface));
+  border: 1px solid color-mix(in oklab, var(--zc) 24%, var(--border));
+}
+.topo-zone-chip-step {
+  display: inline-grid;
+  place-items: center;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--zc);
+  background: color-mix(in oklab, var(--zc) 15%, var(--surface));
+}
+.zone-accent-control {
+  --zc: var(--accent);
+}
+.zone-accent-relay {
+  --zc: var(--blue);
+}
+.zone-accent-external {
+  --zc: var(--amber);
+}
+.zone-accent-internal {
+  --zc: var(--red);
+}
+
+.topo-insp-hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.topo-insp-icon {
+  --nc: var(--fg-2);
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  color: var(--nc);
+  background: color-mix(in oklab, var(--nc) 12%, var(--surface));
+  border: 1px solid color-mix(in oklab, var(--nc) 24%, var(--border));
+}
+.topo-insp-icon.kind-coordinator,
+.topo-insp-icon.kind-runtime {
+  --nc: var(--accent);
+}
+.topo-insp-icon.kind-relay,
+.topo-insp-icon.kind-proxy_profile,
+.topo-insp-icon.kind-session,
+.topo-insp-icon.kind-listener,
+.topo-insp-icon.kind-oast {
+  --nc: var(--blue);
+}
+.topo-insp-icon.is-verified {
+  --nc: var(--green);
+}
+.topo-insp-icon.risk-critical,
+.topo-insp-icon.risk-high {
+  --nc: var(--red);
+}
+
+.topo-insp-hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.topo-insp-kind {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.topo-insp-kind .pill {
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .topo-insp-title {
-  font-size: 15px;
+  font-size: 16px;
+  line-height: 1.35;
   font-weight: 600;
-  word-break: break-all;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.topo-insp-sub {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 .topo-insp-meta {
@@ -5212,24 +5673,52 @@ details[open] > summary .fold-chevron {
   flex-wrap: wrap;
   gap: 5px;
 }
+.topo-insp-meta:empty {
+  display: none;
+}
 
 .topo-insp-actions {
   display: flex;
   gap: 6px;
-  padding-top: 2px;
 }
 
 .topo-insp-body {
-  padding: 14px 16px 24px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
+  padding: 16px 16px 28px;
 }
 
 .topo-insp-sec {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
+}
+
+.topo-insp-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.topo-insp-sec-head > svg {
+  color: var(--muted);
+}
+
+.topo-insp-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--muted-bg);
+  border: 1px solid var(--border);
 }
 
 .topo-stack {
@@ -5239,27 +5728,68 @@ details[open] > summary .fold-chevron {
 }
 
 .topo-sample-list {
-  max-height: 160px;
+  max-height: 184px;
   overflow-y: auto;
-  padding: 8px 10px;
   border-radius: var(--r-md);
   background: var(--code-bg);
   border: 1px solid var(--border);
   font-size: 11.5px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .topo-sample-row {
-  color: var(--fg-2);
-  word-break: break-all;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+}
+.topo-sample-row:first-child {
+  border-top: 0;
 }
 
-.topo-hop-list {
+.topo-method {
+  flex-shrink: 0;
+  min-width: 48px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.topo-method.m-get {
+  color: var(--blue);
+}
+.topo-method.m-post {
+  color: var(--green);
+}
+.topo-method.m-put,
+.topo-method.m-patch {
+  color: var(--amber);
+}
+.topo-method.m-delete {
+  color: var(--red);
+}
+
+.topo-sample-path {
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+/* Hops */
+.topo-hops {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 12px;
+}
+
+.topo-hop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.topo-hop-group-label {
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .topo-hop-row {
@@ -5267,257 +5797,862 @@ details[open] > summary .fold-chevron {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 3px 4px 3px 3px;
   border-radius: var(--r-md);
-  background: var(--muted-bg);
   border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+.topo-hop-row:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
 }
 
 .topo-hop-peer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--fg-2);
+}
+.topo-hop-peer:hover {
+  color: var(--accent);
+}
+.topo-hop-dir {
+  color: var(--faint);
+}
+.topo-hop-name {
   font-size: 12px;
   color: var(--fg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.topo-hop-peer:hover {
+.topo-hop-peer:hover .topo-hop-name {
   color: var(--accent);
 }
 
-.topo-route-banner {
-  display: flex;
+.topo-hop-edge {
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: var(--r-md);
+  gap: 4px;
+  flex-shrink: 0;
+  max-width: 48%;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--muted);
   background: var(--muted-bg);
   border: 1px solid var(--border);
-  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.topo-hop-row.is-verified .topo-hop-edge {
+  color: var(--green);
+  background: color-mix(in oklab, var(--green) 8%, var(--surface));
+  border-color: color-mix(in oklab, var(--green) 28%, var(--border));
+}
+.topo-hop-row.is-candidate .topo-hop-edge {
+  border-style: dashed;
+}
+.topo-hop-edge:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Edge route card */
+.topo-route {
+  --rc: var(--amber);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--muted-bg);
+  overflow: hidden;
+}
+.topo-route.is-verified {
+  --rc: var(--green);
 }
 
 .topo-route-node {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 8px;
+  row-gap: 1px;
+  align-items: center;
+  padding: 10px 12px;
+  text-align: left;
+  transition: background-color var(--dur) var(--ease);
+}
+.topo-route-node:hover {
+  background: var(--hover);
+}
+.topo-route-role {
+  grid-row: span 2;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.topo-route-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
   font-weight: 600;
   color: var(--fg);
 }
-.topo-route-node:hover {
+.topo-route-name .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topo-route-node:hover .topo-route-name {
   color: var(--accent);
 }
-.topo-route-arrow {
+.topo-route-kind {
+  font-size: 11px;
   color: var(--muted);
 }
 
-/* Graph-Native Evidence Packet Card */
-.gev-packet {
+.topo-route-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 26px;
+  padding-left: 74px;
+}
+.topo-route-line {
+  position: absolute;
+  left: 61px;
+  top: -6px;
+  bottom: -6px;
+  border-left: 2px solid var(--rc);
+}
+.topo-route:not(.is-verified) .topo-route-line {
+  border-left-style: dashed;
+}
+.topo-route-line::after {
+  content: "";
+  position: absolute;
+  left: -5px;
+  bottom: -1px;
+  border: 4px solid transparent;
+  border-top: 6px solid var(--rc);
+  border-bottom: 0;
+}
+.topo-route-rel {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--rc);
+  background: color-mix(in oklab, var(--rc) 10%, var(--surface));
+  border: 1px solid color-mix(in oklab, var(--rc) 28%, var(--border));
+}
+
+.topo-insp-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
   border-radius: var(--r-md);
+  border: 1px dashed var(--border-strong);
+  color: var(--muted);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+}
+.topo-insp-note > svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* =====================================================================
+   Graph-native evidence packet
+   ===================================================================== */
+.gev-packet {
+  --gc: var(--border-strong);
+  position: relative;
+  border-radius: var(--r-lg);
   border: 1px solid var(--border-strong);
   background: var(--surface-raised);
   overflow: hidden;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.gev-packet.is-verified {
+  --gc: var(--green);
+}
+.gev-packet.is-bad {
+  --gc: var(--red);
+}
+.gev-packet.is-candidate {
+  --gc: var(--amber);
+}
+.gev-packet::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--gc);
+  opacity: 0.8;
+}
+.gev-packet.is-open {
+  box-shadow: var(--shadow-sm);
 }
 
 .gev-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
-  padding: 9px 11px;
-  background: var(--muted-bg);
-  font-size: 12.5px;
-  font-weight: 600;
+  min-height: 46px;
+  padding: 8px 12px 8px 12px;
+  text-align: left;
+  transition: background-color var(--dur) var(--ease);
 }
 .gev-head:hover {
   background: var(--hover);
 }
 
+.gev-chevron {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 180ms var(--ease), background-color var(--dur) var(--ease);
+}
+.gev-packet.is-open .gev-chevron {
+  transform: rotate(90deg);
+}
+
+.gev-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
 .gev-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gev-head-sub {
+  font-size: 10.5px;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .gev-body {
-  padding: 11px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  padding: 12px 12px 14px 14px;
   border-top: 1px solid var(--border);
+  animation: gev-open 200ms var(--ease) backwards;
+}
+@keyframes gev-open {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
 }
 
-.gev-anchor-bar {
+.gev-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--red);
+}
+
+.gev-provenance {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gev-prov-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
 }
 
+.gev-chain {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: var(--r-md);
+  background: var(--muted-bg);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.gev-chain-arrow {
+  color: var(--faint);
+}
+.gev-chain-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-2);
+}
+.gev-chain-step.is-proxy {
+  color: var(--blue);
+}
+.gev-chain-step.is-target {
+  color: var(--fg);
+  font-weight: 600;
+}
+
 .gev-sha {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
   font-size: 11px;
+  color: var(--muted);
+}
+.gev-sha-k {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.gev-sha-v {
+  color: var(--fg-2);
 }
 
 .gev-truth-box {
-  padding: 9px 10px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--border);
-  background: var(--muted-bg);
+  --tc: var(--amber);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--r-md);
+  border: 1px dashed color-mix(in oklab, var(--tc) 45%, var(--border));
+  background: color-mix(in oklab, var(--tc) 5%, var(--surface));
 }
 .gev-truth-box.is-verified {
-  background: color-mix(in oklab, var(--green) 10%, var(--surface));
-  border-color: color-mix(in oklab, var(--green) 36%, var(--border));
+  --tc: var(--green);
+  border-style: solid;
+  background: color-mix(in oklab, var(--tc) 8%, var(--surface));
 }
 .gev-truth-box.is-bad {
-  background: color-mix(in oklab, var(--red) 10%, var(--surface));
-  border-color: color-mix(in oklab, var(--red) 36%, var(--border));
-}
-.gev-truth-box.is-candidate {
-  border-style: dashed;
-  border-color: color-mix(in oklab, var(--amber) 42%, var(--border));
+  --tc: var(--red);
+  border-style: solid;
+  background: color-mix(in oklab, var(--tc) 8%, var(--surface));
 }
 
 .gev-truth-head {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
+}
+.gev-truth-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  color: var(--on-solid);
+  background: var(--tc);
+}
+.gev-truth-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
   font-size: 12px;
+  line-height: 20px;
+}
+.gev-truth-text strong {
+  font-weight: 600;
+  color: var(--fg);
+}
+.gev-truth-by {
+  font-size: 11px;
+  color: var(--tc);
+}
+
+.gev-truth-reason {
+  padding-left: 28px;
+  font-size: var(--text-caption);
+  line-height: 1.5;
+  color: var(--fg-2);
 }
 
 .gev-receipts {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
+  gap: 10px;
+  margin-left: 28px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in oklab, var(--tc) 20%, var(--border));
 }
 
 .gev-receipt {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 .gev-receipt-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
+}
+.gev-receipt-method {
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+.gev-receipt-time {
+  font-size: 11px;
+  color: var(--faint);
+}
+.gev-receipt-note {
+  font-size: var(--text-caption);
+  color: var(--muted);
 }
 
-/* Asciinema v2 (.cast) Interactive Terminal Player */
+.gev-cast {
+  display: flex;
+  flex-direction: column;
+}
+
+/* =====================================================================
+   Asciinema v2 (.cast) terminal player
+   The terminal keeps its own dark palette in both themes, like a real one.
+   ===================================================================== */
 .cast-card {
-  border-radius: var(--r-md);
-  border: 1px solid oklch(1 0 0 / 0.14);
-  background: oklch(0.145 0.008 270);
-  color: oklch(0.93 0.008 260);
+  --t-bg: oklch(0.155 0.01 275);
+  --t-bar: oklch(0.19 0.012 275);
+  --t-line: oklch(1 0 0 / 0.08);
+  --t-fg: oklch(0.92 0.01 265);
+  --t-dim: oklch(0.68 0.015 265);
+  --t-ok: oklch(0.78 0.15 152);
+  border-radius: var(--r-lg);
+  border: 1px solid light-dark(oklch(0.25 0.01 275), oklch(1 0 0 / 0.12));
+  background: var(--t-bg);
+  color: var(--t-fg);
   overflow: hidden;
+  box-shadow: 0 1px 2px var(--shadow-ink), 0 8px 24px -12px var(--shadow-ink-lg);
 }
 
 .cast-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  background: oklch(0.185 0.008 270);
-  border-bottom: 1px solid oklch(1 0 0 / 0.09);
+  height: 34px;
+  padding: 0 8px 0 11px;
+  background: var(--t-bar);
+  border-bottom: 1px solid var(--t-line);
   font-size: 11.5px;
 }
 
 .cast-dots {
   display: inline-flex;
-  gap: 5px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .cast-dots i {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  background: oklch(0.5 0.02 270);
+  background: oklch(0.45 0.01 270);
 }
 .cast-dots i:nth-child(1) {
-  background: #f87171;
+  background: oklch(0.68 0.19 25);
 }
 .cast-dots i:nth-child(2) {
-  background: #fbbf24;
+  background: oklch(0.82 0.15 85);
 }
 .cast-dots i:nth-child(3) {
-  background: #34d399;
+  background: oklch(0.75 0.16 150);
 }
 
 .cast-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: oklch(0.86 0.01 260);
+  color: var(--t-fg);
 }
 
-.cast-screen {
-  max-height: 230px;
-  min-height: 92px;
-  overflow: auto;
-  padding: 10px 12px;
-  font-size: 11.5px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-all;
+.cast-rec {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--t-ok);
+}
+.cast-rec i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--t-ok);
+  animation: cast-blink 1s steps(2, start) infinite;
 }
 
-.cast-line {
-  min-height: 1.45em;
+.cast-size {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: var(--t-dim);
+  border: 1px solid var(--t-line);
+}
+
+.cast-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--t-dim);
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.cast-icon-btn:hover {
+  background: oklch(1 0 0 / 0.08);
+  color: var(--t-fg);
+}
+
+.cast-load {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 18px 14px;
+  text-align: left;
+  color: var(--t-fg);
+  background: repeating-linear-gradient(0deg, transparent 0 18px, oklch(1 0 0 / 0.025) 18px 19px);
+  transition: background-color var(--dur) var(--ease);
+}
+.cast-load:hover {
+  background-color: oklch(1 0 0 / 0.03);
+}
+.cast-load-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  color: var(--t-bg);
+  background: var(--t-ok);
+  box-shadow: 0 0 0 4px oklch(0.78 0.15 152 / 0.18);
+  transition: transform 160ms var(--ease);
+}
+.cast-load:hover .cast-load-icon {
+  transform: scale(1.06);
+}
+.cast-load-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.cast-load-text strong {
+  font-weight: 600;
+}
+.cast-load-text .mono {
+  font-size: 11px;
+  color: var(--t-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cast-status {
-  padding: 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  padding: 14px 12px;
+  font-size: var(--text-caption);
+  color: var(--t-dim);
+}
+.cast-status:not(.is-error) {
+  justify-content: flex-start;
+}
+.cast-status-detail {
+  color: oklch(0.55 0.015 265);
+}
+.cast-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid oklch(1 0 0 / 0.15);
+  border-top-color: var(--t-ok);
+  animation: cast-spin 0.8s linear infinite;
+}
+
+.cast-screen {
+  min-height: 96px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 10px 12px 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: oklch(1 0 0 / 0.18) transparent;
+  user-select: text;
+}
+
+.cast-line {
+  min-height: 1.5em;
+}
+
+.cast-empty {
+  color: var(--t-dim);
+}
+
+.cast-cursor {
+  display: inline-block;
+  width: 0.6em;
+  height: 1.15em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--t-fg);
+  opacity: 0.85;
+  animation: cast-blink 1s steps(2, start) infinite;
 }
 
 .cast-controls {
+  --cast-p: 0%;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  background: oklch(0.18 0.008 270);
-  border-top: 1px solid oklch(1 0 0 / 0.09);
+  gap: 8px;
+  height: 40px;
+  padding: 0 10px 0 8px;
+  background: var(--t-bar);
+  border-top: 1px solid var(--t-line);
+}
+
+.cast-play {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  color: var(--t-bg);
+  background: var(--t-fg);
+  transition: transform 140ms var(--ease), background-color var(--dur) var(--ease);
+}
+.cast-play:hover:not(:disabled) {
+  transform: scale(1.07);
+  background: #fff;
+}
+.cast-play:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.cast-play:disabled {
+  opacity: 0.35;
+}
+.cast-card.is-playing .cast-play {
+  background: var(--t-ok);
 }
 
 .cast-scrubber {
   flex: 1;
   min-width: 60px;
-  accent-color: var(--green);
+  height: 18px;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
   cursor: pointer;
+}
+.cast-scrubber:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.cast-scrubber::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--t-ok) var(--cast-p), oklch(1 0 0 / 0.14) var(--cast-p));
+}
+.cast-scrubber::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: oklch(1 0 0 / 0.14);
+}
+.cast-scrubber::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--t-ok);
+}
+.cast-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 3px oklch(0.78 0.15 152 / 0.25);
+  transition: transform 120ms var(--ease);
+}
+.cast-scrubber::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 3px oklch(0.78 0.15 152 / 0.25);
+}
+.cast-scrubber:hover::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+.cast-scrubber:focus-visible {
+  outline: none;
+}
+.cast-scrubber:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--accent);
 }
 
 .cast-clock {
   font-size: 11px;
-  color: oklch(0.75 0.01 260);
+  font-variant-numeric: tabular-nums;
+  color: var(--t-fg);
   white-space: nowrap;
+}
+.cast-clock-total {
+  color: var(--t-dim);
 }
 
 .cast-chip {
-  padding: 2px 6px;
-  border-radius: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
   font-size: 11px;
-  color: oklch(0.82 0.01 260);
-  border: 1px solid oklch(1 0 0 / 0.16);
+  color: var(--t-dim);
+  border: 1px solid oklch(1 0 0 / 0.14);
+  white-space: nowrap;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
-.cast-chip:hover,
+.cast-chip:hover {
+  color: var(--t-fg);
+  border-color: oklch(1 0 0 / 0.26);
+}
 .cast-chip.active {
-  background: oklch(0.27 0.02 270);
-  color: #fff;
+  color: var(--t-ok);
+  background: oklch(0.78 0.15 152 / 0.12);
+  border-color: oklch(0.78 0.15 152 / 0.4);
+}
+
+@keyframes cast-blink {
+  to {
+    visibility: hidden;
+  }
+}
+@keyframes cast-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- Motion & narrow screens ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .topo-edge-group.is-animated .topo-edge-line,
+  .topo-live-pulse::after,
+  .cast-cursor,
+  .cast-rec i {
+    animation: none;
+  }
+  .topo-node,
+  .topo-inspector,
+  .topo-focus,
+  .gev-body {
+    animation: none;
+  }
+  .topo-stage.is-easing {
+    transition: none;
+  }
+}
+
+@media (max-width: 1180px) {
+  .topo-legend {
+    display: none;
+  }
 }
 
 @media (max-width: 960px) {
   .topo-workspace.has-inspector {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(320px, 1fr) minmax(260px, 46%);
+    grid-template-rows: minmax(300px, 1fr) minmax(280px, 48%);
   }
   .topo-inspector {
     border-left: 0;
     border-top: 1px solid var(--border-strong);
+    box-shadow: 0 -12px 28px -18px var(--shadow-ink-lg);
+    animation-name: topo-sheet-in;
+  }
+  @keyframes topo-sheet-in {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+  }
+}
+
+@media (max-width: 640px) {
+  .topo-toolbar-main {
+    width: 100%;
+  }
+  .topo-task-picker {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .topo-toolbar .segmented {
+    flex: 1 1 auto;
+  }
+  .topo-toolbar .toolbar-spacer {
+    display: none;
+  }
+  .topo-strip {
+    gap: 12px;
+    padding: 6px 12px;
+  }
+  .topo-stat {
+    padding: 0 10px;
+  }
+  .topo-paths {
+    padding-left: 12px;
+  }
+  .topo-focus-count {
+    display: none;
+  }
+  .topo-insp-head {
+    padding: 10px 14px 12px;
+  }
+  .topo-insp-body {
+    padding: 14px 14px 24px;
   }
 }
