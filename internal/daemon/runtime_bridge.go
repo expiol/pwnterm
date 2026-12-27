@@ -201,6 +201,9 @@ func (h *RuntimeHub) Snapshots() []CLISnapshot {
 	defer h.mu.RUnlock()
 	out := make([]CLISnapshot, 0, len(h.conns))
 	for _, cr := range h.conns {
+		if cr.handshaking.Load() {
+			continue
+		}
 		cr.mu.RLock()
 		snap := cr.snapshot
 		cr.mu.RUnlock()
@@ -270,6 +273,9 @@ func (h *RuntimeHub) ConnectedNodes() []platform.RuntimeNode {
 	defer h.mu.RUnlock()
 	out := make([]platform.RuntimeNode, 0, len(h.conns))
 	for _, cr := range h.conns {
+		if cr.handshaking.Load() {
+			continue
+		}
 		cr.mu.RLock()
 		n := cr.node
 		cr.mu.RUnlock()
@@ -572,11 +578,6 @@ func (s *Server) ServeRuntimeTransport(ctx context.Context, tokID, boundRuntimeI
 				if oldConn != nil {
 					_ = oldConn.transport.Close()
 				}
-				if store != nil {
-					if saved, uerr := store.UpsertRuntime(context.Background(), node); uerr == nil {
-						node = saved
-					}
-				}
 				cr.mu.Lock()
 				cr.node = node
 				if frame.Snapshot != nil {
@@ -585,14 +586,6 @@ func (s *Server) ServeRuntimeTransport(ctx context.Context, tokID, boundRuntimeI
 					cr.snapshot = snap
 				}
 				cr.mu.Unlock()
-
-				s.Broadcast(map[string]any{
-					"kind":      "runtime_status",
-					"runtimeId": node.ID,
-					"runtime":   node,
-					"snapshot":  frame.Snapshot,
-					"timestamp": time.Now(),
-				})
 				if frame.Type == "hello" {
 					s.runtimeHub.mu.RLock()
 					hook := s.runtimeHub.onFleetFrame
@@ -602,6 +595,22 @@ func (s *Server) ServeRuntimeTransport(ctx context.Context, tokID, boundRuntimeI
 					}
 				}
 				cr.handshaking.Store(false)
+				if store != nil {
+					if saved, uerr := store.UpsertRuntime(context.Background(), node); uerr == nil {
+						node = saved
+						cr.mu.Lock()
+						cr.node = node
+						cr.mu.Unlock()
+					}
+				}
+
+				s.Broadcast(map[string]any{
+					"kind":      "runtime_status",
+					"runtimeId": node.ID,
+					"runtime":   node,
+					"snapshot":  frame.Snapshot,
+					"timestamp": time.Now(),
+				})
 			}
 			cr.mu.RLock()
 			runtimeID := cr.id

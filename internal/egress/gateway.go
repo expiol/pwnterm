@@ -247,6 +247,8 @@ type Gateway struct {
 	wafCount     atomic.Int64
 
 	mu            sync.Mutex
+	closing       bool
+	callbackWg    sync.WaitGroup
 	recentBlocked []BlockedEvent
 	guards        *GuardRegistry
 	// drift scores the *pattern* of denials (many hosts/subnets) so an
@@ -453,7 +455,28 @@ func (g *Gateway) Close() error {
 		err = g.listener.Close()
 	}
 	g.wg.Wait()
+	g.mu.Lock()
+	g.closing = true
+	g.mu.Unlock()
+	g.callbackWg.Wait()
 	return err
+}
+
+func (g *Gateway) spawnCallback(fn func()) {
+	if g == nil || fn == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.closing {
+		g.mu.Unlock()
+		return
+	}
+	g.callbackWg.Add(1)
+	g.mu.Unlock()
+	go func() {
+		defer g.callbackWg.Done()
+		fn()
+	}()
 }
 
 func (g *Gateway) now() time.Time {
@@ -856,11 +879,13 @@ func (g *Gateway) recordBlockMeta(taskID, target, reason, ruleID, roeHash string
 	g.mu.Unlock()
 	if g.drift != nil {
 		if verdict := g.drift.Observe(ev); verdict.Suspected && g.cfg.OnDrift != nil {
-			go g.cfg.OnDrift(verdict)
+			onDrift := g.cfg.OnDrift
+			g.spawnCallback(func() { onDrift(verdict) })
 		}
 	}
 	if g.cfg.OnBlock != nil {
-		go g.cfg.OnBlock(ev)
+		onBlock := g.cfg.OnBlock
+		g.spawnCallback(func() { onBlock(ev) })
 	}
 }
 

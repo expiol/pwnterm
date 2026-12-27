@@ -398,7 +398,8 @@ func (g *Gateway) tripKillSwitch(reason string) {
 	g.stopWatchdog()
 
 	if g.cfg.OnProxyDisconnect != nil {
-		go g.cfg.OnProxyDisconnect(status)
+		onDisc := g.cfg.OnProxyDisconnect
+		g.spawnCallback(func() { onDisc(status) })
 	}
 }
 
