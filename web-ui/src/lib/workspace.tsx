@@ -375,6 +375,7 @@ function useWorkspaceState() {
             // If an async initial bundle fetch finished while showing fallback or older assets, reload once when idle.
             return;
           }
+          setListNonce((n) => n + 1);
           void refreshAll();
         } catch {
           // ignore malformed frames

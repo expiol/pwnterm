@@ -6,7 +6,16 @@ import { LanguageSelect } from "../components/LanguageSelect";
 import { RolePill } from "../components/NodeBadge";
 import { Dot, IconButton } from "../components/ui";
 
-export type NavKey = "board" | "assets" | "findings" | "evidence" | "cli" | "browser" | "fleet" | "traffic";
+export type NavKey =
+  | "board"
+  | "topology"
+  | "assets"
+  | "findings"
+  | "evidence"
+  | "cli"
+  | "browser"
+  | "fleet"
+  | "traffic";
 
 export function Sidebar({
   nav,
@@ -35,6 +44,12 @@ export function Sidebar({
 
   const items: Array<{ key: NavKey; icon: IconName; label: string; count?: number; alert?: boolean }> = [
     { key: "board", icon: "board", label: t("任务看板", "Issues"), count: dash?.tasks },
+    {
+      key: "topology",
+      icon: "topology",
+      label: t("攻击拓扑", "Attack topology"),
+      alert: (dash?.critical || 0) + (dash?.high || 0) > 0,
+    },
     { key: "assets", icon: "target", label: t("攻击面", "Attack surface"), count: dash?.assets },
     {
       key: "findings",

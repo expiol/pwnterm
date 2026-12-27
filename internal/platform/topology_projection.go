@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -1429,18 +1430,56 @@ func (s *Store) BuildTopologySnapshot(ctx context.Context, taskRef string) (Topo
 		}
 	}
 
-	// --- Active StoredSessions (`ses:<id>`) & `session_tunnel` Edges ------
+	// --- Active & Recorded StoredSessions (`ses:<id>`) & `session_tunnel` Edges ---
 	activeSessionsCount := 0
-	for _, ses := range sessions {
-		if !isSessionActive(ses.Status) {
-			continue
+	var primaryEngSessionsDir string
+	if !fleetOnly && strings.TrimSpace(taskID) != "" {
+		if engDir, derr := s.EngagementDir(ctx, taskID); derr == nil && engDir != "" {
+			primaryEngSessionsDir = filepath.Join(engDir, "sessions")
 		}
-		activeSessionsCount++
-		sesNodeID := "ses:" + ses.ID
+	}
+	globalSessionsDir := s.GlobalSessionsDir()
+	engSessionsDirCache := map[string]string{}
+	if primaryEngSessionsDir != "" {
+		engSessionsDirCache[strings.TrimSpace(taskID)] = primaryEngSessionsDir
+	}
+
+	for _, ses := range sessions {
+		isActive := isSessionActive(ses.Status)
 		safeSesID, serr := sanitizeStorageID(ses.ID)
 		if serr != nil {
 			safeSesID = ses.ID
 		}
+		hasRecording := ses.LastSeq > 0
+		if !isActive && !hasRecording && serr == nil {
+			sesTask := strings.TrimSpace(ses.TaskID)
+			if sesTask != "" {
+				sDir, cached := engSessionsDirCache[sesTask]
+				if !cached {
+					if engDir, derr := s.EngagementDir(ctx, sesTask); derr == nil && engDir != "" {
+						sDir = filepath.Join(engDir, "sessions")
+					}
+					engSessionsDirCache[sesTask] = sDir
+				}
+				if sDir != "" {
+					if fi, stErr := os.Stat(filepath.Join(sDir, safeSesID+".cast")); stErr == nil && !fi.IsDir() && fi.Size() > 0 {
+						hasRecording = true
+					}
+				}
+			}
+			if !hasRecording && globalSessionsDir != "" {
+				if fi, stErr := os.Stat(filepath.Join(globalSessionsDir, safeSesID+".cast")); stErr == nil && !fi.IsDir() && fi.Size() > 0 {
+					hasRecording = true
+				}
+			}
+		}
+		if !isActive && !hasRecording {
+			continue
+		}
+		if isActive {
+			activeSessionsCount++
+		}
+		sesNodeID := "ses:" + ses.ID
 		castRel := "sessions/" + safeSesID + ".cast"
 
 		// Match session target host/IP from TargetScope, Command, Name, or Purpose.
@@ -1484,13 +1523,21 @@ func (s *Store) BuildTopologySnapshot(ctx context.Context, taskRef string) (Topo
 			SessionIDs:         []string{ses.ID},
 			SessionCastRelPath: castRel,
 			Risk:               "none",
+			Metrics: func() TopologyNodeMetrics {
+				if isActive {
+					return TopologyNodeMetrics{ActiveSessionCount: 1}
+				}
+				return TopologyNodeMetrics{}
+			}(),
 			Attrs: map[string]any{
 				"backend":            ses.Backend,
 				"sessionCastRelPath": castRel,
 			},
 		})
 		if execNode, ok := nodesByID["rt:"+execRtID]; ok {
-			execNode.Metrics.ActiveSessionCount++
+			if isActive {
+				execNode.Metrics.ActiveSessionCount++
+			}
 			execNode.SessionIDs = appendUniqueTrimmed(execNode.SessionIDs, ses.ID)
 		}
 
@@ -1522,7 +1569,9 @@ func (s *Store) BuildTopologySnapshot(ctx context.Context, taskRef string) (Topo
 		})
 		if matchedTargetNode != "" {
 			if tNode, ok := nodesByID[matchedTargetNode]; ok {
-				tNode.Metrics.ActiveSessionCount++
+				if isActive {
+					tNode.Metrics.ActiveSessionCount++
+				}
 				tNode.SessionIDs = appendUniqueTrimmed(tNode.SessionIDs, ses.ID)
 			}
 			upsertEdge(TopologyEdge{
