@@ -1,10 +1,41 @@
 import { compactNumber, cx } from "../lib/format";
 import type { ThemeMode } from "../lib/theme";
 import { useWorkspace } from "../lib/workspace";
+import type { UpdateStatus } from "../types";
 import { Icon, type IconName } from "../components/Icon";
-import { LanguageSelect } from "../components/LanguageSelect";
 import { RolePill } from "../components/NodeBadge";
 import { Dot, IconButton } from "../components/ui";
+
+export function describeSidebarUpdateButton(
+  t: (zh: string, en: string) => string,
+  updateStatus: UpdateStatus | null,
+  checkingUpdate: boolean,
+  updating: boolean,
+): { icon: IconName; spin: boolean; hasUpdate: boolean; label: string; title: string } {
+  const hasUpdate = !!updateStatus?.updateAvailable && !!updateStatus?.latestVersion;
+  const spin = checkingUpdate || updating;
+  const icon: IconName = hasUpdate && !spin ? "download" : "refresh";
+  let label = t("检查更新", "Updates");
+  if (checkingUpdate) {
+    label = t("检查中…", "Checking…");
+  } else if (updating) {
+    label = t("更新中…", "Updating…");
+  } else if (hasUpdate) {
+    label = t("有新版本", "Update");
+  }
+  const title = hasUpdate
+    ? t(
+        `发现新版本 v${updateStatus?.latestVersion}（当前 v${updateStatus?.currentVersion || "—"} · 点击重新检查）`,
+        `New version v${updateStatus?.latestVersion} available (current v${updateStatus?.currentVersion || "—"} · click to re-check)`,
+      )
+    : updateStatus?.currentVersion
+      ? t(
+          `当前 v${updateStatus.currentVersion} · 点击检查更新`,
+          `Current v${updateStatus.currentVersion} · Check for updates`,
+        )
+      : t("检查更新", "Check for updates");
+  return { icon, spin, hasUpdate, label, title };
+}
 
 export type NavKey =
   | "board"
@@ -36,7 +67,19 @@ export function Sidebar({
   theme: ThemeMode;
   onCycleTheme: () => void;
 }) {
-  const { t, board, wsLive, activeSnap, selectedRuntimeId, setSelectedRuntimeId, logout } = useWorkspace();
+  const {
+    t,
+    board,
+    wsLive,
+    activeSnap,
+    selectedRuntimeId,
+    setSelectedRuntimeId,
+    logout,
+    updateStatus,
+    checkingUpdate,
+    updating,
+    checkForUpdates,
+  } = useWorkspace();
   const dash = board?.dashboard;
   const egress = board?.egress;
   const runtimes = board?.runtimes || [];
@@ -79,6 +122,7 @@ export function Sidebar({
   const themeIcon: IconName = theme === "light" ? "sun" : theme === "dark" ? "moon" : "monitor";
   const themeLabel =
     theme === "light" ? t("浅色", "Light") : theme === "dark" ? t("深色", "Dark") : t("跟随系统", "System");
+  const updateBtn = describeSidebarUpdateButton(t, updateStatus, checkingUpdate, updating);
 
   return (
     <>
@@ -178,7 +222,16 @@ export function Sidebar({
               <Icon name={themeIcon} size={14} />
               <span>{themeLabel}</span>
             </button>
-            <LanguageSelect direction="up" className="sb-lang" />
+            <button
+              type="button"
+              className={cx("sb-tool", updateBtn.hasUpdate && "has-update")}
+              disabled={checkingUpdate || updating}
+              onClick={() => void checkForUpdates()}
+              title={updateBtn.title}
+            >
+              <Icon name={updateBtn.icon} size={14} className={updateBtn.spin ? "spin" : undefined} />
+              <span>{updateBtn.label}</span>
+            </button>
             <button className="sb-tool" onClick={() => void logout()} title={t("锁定工作区", "Lock workspace")}>
               <Icon name="lock" size={14} />
               <span>{t("锁定", "Lock")}</span>

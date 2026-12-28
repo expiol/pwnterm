@@ -18,6 +18,7 @@ const updateCheckMemoryTTL = 5 * time.Minute
 var (
 	updatePollInitialDelay = 3 * time.Second
 	updatePollInterval     = 20 * time.Minute
+	updateForceCooldown    = 3 * time.Second
 
 	// daemonUpdateApplyFn / daemonEnsureWebBundleFn / daemonRestartFn are
 	// injectable for tests so a handler test never performs a real download or
@@ -69,9 +70,32 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
+	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("refresh") == "1"
+	ttl := updateCheckMemoryTTL
+	timeout := 1500 * time.Millisecond
+	if force {
+		ttl = updateForceCooldown
+		timeout = 4 * time.Second
+	}
+
+	// Fast path before acquiring updateCheckMu when cache is fresh.
 	s.updateMu.Lock()
-	if !s.updateChecked.IsZero() && now.Sub(s.updateChecked) < updateCheckMemoryTTL {
+	if !s.updateChecked.IsZero() && time.Since(s.updateChecked) < ttl {
+		result := s.updateResult
+		errText := s.updateErr
+		s.updateMu.Unlock()
+		writeJSON(w, http.StatusOK, s.withUpdateMeta(makeUpdateResponse(current, result, errText, true)))
+		return
+	}
+	s.updateMu.Unlock()
+
+	// Serialize live release API probes so concurrent ?force=1 bursts collapse
+	// into a single outbound request and share the cooldown window.
+	s.updateCheckMu.Lock()
+	defer s.updateCheckMu.Unlock()
+
+	s.updateMu.Lock()
+	if !s.updateChecked.IsZero() && time.Since(s.updateChecked) < ttl {
 		result := s.updateResult
 		errText := s.updateErr
 		s.updateMu.Unlock()
@@ -85,7 +109,8 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		CurrentVersion: current,
 		CacheFile:      cacheFile,
 		APIURL:         strings.TrimSpace(os.Getenv("PWNTERM_UPDATE_CHECK_URL")),
-		Timeout:        1500 * time.Millisecond,
+		Timeout:        timeout,
+		ForceRefresh:   force,
 	})
 	errText := ""
 	if err != nil {
@@ -97,11 +122,15 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 	s.updateMu.Lock()
 	s.updateResult = result
-	s.updateChecked = now
+	s.updateChecked = time.Now()
 	s.updateErr = errText
 	s.updateMu.Unlock()
 
-	writeJSON(w, http.StatusOK, s.withUpdateMeta(makeUpdateResponse(current, result, errText, false)))
+	resp := s.withUpdateMeta(makeUpdateResponse(current, result, errText, false))
+	if force {
+		s.Broadcast(map[string]any{"kind": "update_status", "update": resp})
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) withUpdateMeta(resp updateCheckResponse) updateCheckResponse {
@@ -176,9 +205,11 @@ func (s *Server) startUpdatePoller(ctx context.Context) {
 }
 
 func (s *Server) pollUpdateOnce(ctx context.Context) {
-	now := time.Now()
+	s.updateCheckMu.Lock()
+	defer s.updateCheckMu.Unlock()
+
 	s.updateMu.Lock()
-	if !s.updateChecked.IsZero() && now.Sub(s.updateChecked) < updateCheckMemoryTTL {
+	if !s.updateChecked.IsZero() && time.Since(s.updateChecked) < updateCheckMemoryTTL {
 		s.updateMu.Unlock()
 		return
 	}
@@ -201,7 +232,7 @@ func (s *Server) pollUpdateOnce(ctx context.Context) {
 
 	s.updateMu.Lock()
 	s.updateResult = result
-	s.updateChecked = now
+	s.updateChecked = time.Now()
 	s.updateErr = errText
 	s.updateMu.Unlock()
 

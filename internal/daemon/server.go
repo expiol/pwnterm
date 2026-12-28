@@ -104,6 +104,7 @@ type Server struct {
 	bootstrapMu sync.Mutex
 	bootstraps  map[string]time.Time
 
+	updateCheckMu  sync.Mutex
 	updateMu       sync.Mutex
 	updateResult   update.Result
 	updateChecked  time.Time
