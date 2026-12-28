@@ -77,7 +77,7 @@ func NewWorldV2ToolsWithProvenance(store *platform.Store, activeTaskID func() st
 		},
 		&memoryNoteTool{
 			BaseTool: newPlatformBase(toolMemoryNote,
-				"Save or list durable cross-day memory notes (fact/decision/dead_end/constraint). Memory notes are hints, never verification evidence.", memoryNoteSchema()),
+				"Save or list durable cross-day memory notes (fact/decision/dead_end/constraint) and track post-engagement target cleanup footprints (record_cleanup/list_cleanup/update_cleanup -> /cleanup & cleanup_manifest.json). Memory notes are hints, never verification evidence.", memoryNoteSchema()),
 			store: store, activeTaskID: activeTaskID,
 		},
 	}
@@ -268,13 +268,20 @@ func memoryNoteSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"action":     map[string]any{"type": "string", "enum": []string{"save", "list"}},
-			"kind":       map[string]any{"type": "string", "enum": []string{"fact", "decision", "dead_end", "constraint"}},
-			"text":       map[string]any{"type": "string"},
-			"refs":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			"importance": map[string]any{"type": "integer", "description": "1..10 (default 1)"},
-			"ttl_hours":  map[string]any{"type": "number", "description": "optional expiry in hours"},
-			"limit":      map[string]any{"type": "integer", "description": "list limit (default 20)"},
+			"action":       map[string]any{"type": "string", "enum": []string{"save", "list", "record_cleanup", "list_cleanup", "update_cleanup"}},
+			"kind":         map[string]any{"type": "string", "enum": []string{"fact", "decision", "dead_end", "constraint"}},
+			"text":         map[string]any{"type": "string"},
+			"refs":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"importance":   map[string]any{"type": "integer", "description": "1..10 (default 1)"},
+			"ttl_hours":    map[string]any{"type": "number", "description": "optional expiry in hours"},
+			"limit":        map[string]any{"type": "integer", "description": "list limit (default 20)"},
+			"cleanup_id":   map[string]any{"type": "string", "description": "cleanup item ID (cln_...) for update_cleanup"},
+			"cleanup_kind": map[string]any{"type": "string", "enum": []string{"account", "file", "process", "session", "listener", "config_change", "record"}, "description": "footprint kind for record_cleanup/update_cleanup"},
+			"target":       map[string]any{"type": "string", "description": "target artifact requiring cleanup (e.g. registered email/UID, uploaded file URL/path, created test object ID)"},
+			"detail":       map[string]any{"type": "string", "description": "concise cleanup context (role alias, endpoint, purpose; redact raw secrets)"},
+			"cleanup_cmd":  map[string]any{"type": "string", "description": "optional cleanup instruction or API/CLI command for operator/client teardown"},
+			"status":       map[string]any{"type": "string", "enum": []string{"open", "approved", "cleaned", "failed", "skipped", "all"}, "description": "cleanup status for update_cleanup or filter for list_cleanup"},
+			"evidence_id":  map[string]any{"type": "string", "description": "optional trf_.../evd_... reference"},
 		},
 		"required": []string{"action"},
 	}
@@ -2677,7 +2684,8 @@ func (t *memoryNoteTool) isListAction(input json.RawMessage) bool {
 		Action string `json:"action"`
 	}
 	_ = json.Unmarshal(input, &in)
-	return strings.EqualFold(strings.TrimSpace(in.Action), "list")
+	act := strings.ToLower(strings.TrimSpace(in.Action))
+	return act == "list" || act == "list_cleanup"
 }
 
 func (t *memoryNoteTool) IsReadOnly(input json.RawMessage) bool {
@@ -2688,15 +2696,65 @@ func (t *memoryNoteTool) IsConcurrencySafe(input json.RawMessage) bool {
 	return t.isListAction(input)
 }
 
+func normalizeCleanupKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "account", "file", "process", "session", "listener", "config_change", "record":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "file"
+	}
+}
+
+func normalizeCleanupStatus(raw, fallback string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return fallback, nil
+	}
+	switch s {
+	case "open", "approved", "cleaned", "failed", "skipped":
+		return s, nil
+	default:
+		return "", fmt.Errorf("invalid cleanup status %q (want open|approved|cleaned|failed|skipped)", raw)
+	}
+}
+
+func validateCleanupEvidenceRef(ctx context.Context, store *platform.Store, taskID, rawRef string) (string, error) {
+	ref := strings.TrimSpace(rawRef)
+	if ref == "" {
+		return "", nil
+	}
+	var evCount, trfCount int
+	if err := store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM evidence WHERE id = ? AND task_id = ?`, ref, taskID).Scan(&evCount); err != nil {
+		return "", err
+	}
+	if evCount > 0 {
+		return ref, nil
+	}
+	if err := store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic WHERE id = ? AND task_id = ?`, ref, taskID).Scan(&trfCount); err != nil {
+		return "", err
+	}
+	if trfCount > 0 {
+		return ref, nil
+	}
+	return "", fmt.Errorf("evidence_id %q does not match any evidence or traffic capture in task %s", ref, taskID)
+}
+
 func (t *memoryNoteTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
-		Action     string   `json:"action"`
-		Kind       string   `json:"kind"`
-		Text       string   `json:"text"`
-		Refs       []string `json:"refs"`
-		Importance int      `json:"importance"`
-		TTLHours   float64  `json:"ttl_hours"`
-		Limit      int      `json:"limit"`
+		Action      string   `json:"action"`
+		Kind        string   `json:"kind"`
+		Text        string   `json:"text"`
+		Refs        []string `json:"refs"`
+		Importance  int      `json:"importance"`
+		TTLHours    float64  `json:"ttl_hours"`
+		Limit       int      `json:"limit"`
+		CleanupID   string   `json:"cleanup_id"`
+		CleanupKind string   `json:"cleanup_kind"`
+		Target      string   `json:"target"`
+		Detail      string   `json:"detail"`
+		CleanupCmd  string   `json:"cleanup_cmd"`
+		Status      string   `json:"status"`
+		EvidenceID  string   `json:"evidence_id"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -2774,7 +2832,134 @@ func (t *memoryNoteTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 		}
 		return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
 
+	case "record_cleanup":
+		if strings.TrimSpace(in.CleanupID) != "" {
+			return nil, fmt.Errorf("cleanup_id cannot be supplied to record_cleanup; use update_cleanup to modify an existing cln_... item")
+		}
+		target := strings.TrimSpace(in.Target)
+		if target == "" {
+			target = strings.TrimSpace(in.Text)
+		}
+		if target == "" {
+			return nil, fmt.Errorf("target is required for memory_note record_cleanup")
+		}
+		kindRaw := strings.TrimSpace(in.CleanupKind)
+		if kindRaw == "" {
+			kindRaw = strings.TrimSpace(in.Kind)
+		}
+		status, err := normalizeCleanupStatus(in.Status, "open")
+		if err != nil {
+			return nil, err
+		}
+		evID, err := validateCleanupEvidenceRef(ctx, t.store, taskID, in.EvidenceID)
+		if err != nil {
+			return nil, err
+		}
+		detail := strings.TrimSpace(in.Detail)
+		if detail == "" && strings.TrimSpace(in.Target) != "" {
+			detail = strings.TrimSpace(in.Text)
+		}
+		saved, err := t.store.AddCleanupItem(ctx, platform.CleanupItem{
+			TaskID:     taskID,
+			Kind:       normalizeCleanupKind(kindRaw),
+			Target:     target,
+			Detail:     detail,
+			CleanupCmd: strings.TrimSpace(in.CleanupCmd),
+			Status:     status,
+			EvidenceID: evID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := fmt.Sprintf("Cleanup footprint recorded: cleanup_id=%s kind=%s status=%s target=%q", saved.ID, saved.Kind, saved.Status, saved.Target)
+		return &types.ToolResult{Output: out, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+
+	case "update_cleanup":
+		cid := strings.TrimSpace(in.CleanupID)
+		if cid == "" {
+			return nil, fmt.Errorf("cleanup_id is required for memory_note update_cleanup")
+		}
+		items, err := t.store.ListCleanupItems(ctx, taskID, "all")
+		if err != nil {
+			return nil, err
+		}
+		var found *platform.CleanupItem
+		for i := range items {
+			if items[i].ID == cid {
+				cp := items[i]
+				found = &cp
+				break
+			}
+		}
+		if found == nil {
+			return nil, fmt.Errorf("cleanup item %q not found for task %s", cid, taskID)
+		}
+		if strings.TrimSpace(in.CleanupKind) != "" {
+			found.Kind = normalizeCleanupKind(in.CleanupKind)
+		}
+		if strings.TrimSpace(in.Target) != "" {
+			found.Target = strings.TrimSpace(in.Target)
+		}
+		if strings.TrimSpace(in.Detail) != "" {
+			found.Detail = strings.TrimSpace(in.Detail)
+		}
+		if strings.TrimSpace(in.CleanupCmd) != "" {
+			found.CleanupCmd = strings.TrimSpace(in.CleanupCmd)
+		}
+		if strings.TrimSpace(in.EvidenceID) != "" {
+			evID, err := validateCleanupEvidenceRef(ctx, t.store, taskID, in.EvidenceID)
+			if err != nil {
+				return nil, err
+			}
+			found.EvidenceID = evID
+		}
+		if strings.TrimSpace(in.Status) != "" {
+			status, err := normalizeCleanupStatus(in.Status, found.Status)
+			if err != nil {
+				return nil, err
+			}
+			found.Status = status
+		}
+		saved, err := t.store.AddCleanupItem(ctx, *found)
+		if err != nil {
+			return nil, err
+		}
+		out := fmt.Sprintf("Cleanup footprint updated: cleanup_id=%s kind=%s status=%s target=%q", saved.ID, saved.Kind, saved.Status, saved.Target)
+		return &types.ToolResult{Output: out, ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+
+	case "list_cleanup":
+		statusFilter := strings.ToLower(strings.TrimSpace(in.Status))
+		if statusFilter == "" {
+			statusFilter = "all"
+		} else if statusFilter != "all" {
+			var err error
+			statusFilter, err = normalizeCleanupStatus(statusFilter, "all")
+			if err != nil {
+				return nil, fmt.Errorf("invalid cleanup status filter %q (want open|approved|cleaned|failed|skipped|all)", in.Status)
+			}
+		}
+		items, err := t.store.ListCleanupItems(ctx, taskID, statusFilter)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return &types.ToolResult{Output: "No target cleanup footprints recorded for this task.", ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%d target cleanup footprint(s):\n", len(items))
+		for _, item := range items {
+			fmt.Fprintf(&b, "- [%s] id=%s kind=%s target=%q", item.Status, item.ID, item.Kind, item.Target)
+			if item.Detail != "" {
+				fmt.Fprintf(&b, " detail=%q", item.Detail)
+			}
+			if item.CleanupCmd != "" {
+				fmt.Fprintf(&b, " cleanup_cmd=%q", item.CleanupCmd)
+			}
+			b.WriteString("\n")
+		}
+		return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+
 	default:
-		return nil, fmt.Errorf("unsupported action %q (want save|list)", in.Action)
+		return nil, fmt.Errorf("unsupported action %q (want save|list|record_cleanup|list_cleanup|update_cleanup)", in.Action)
 	}
 }

@@ -228,6 +228,7 @@ Execution Rules:
    - Prefer single-variable ablation over mutating multiple request fields at once and assuming monotonic behavior.
 3. If you discover a distinct side-lead on another endpoint or component, queue it with propose_hypothesis instead of derailing your current branch.
 4. If verified with reproducible evidence, call report_finding first (pass evidence_ids=[trf_.../evd_...]), then call update_hypothesis(hypothesis_id, status="verified", finding_id=..., evidence_ids=[...], conclusion=...).
-5. If disproven or blocked by effective controls, call update_hypothesis(hypothesis_id, status="falsified", evidence_ids=[trf_.../evd_...], conclusion=...) with the exact observation so future workers do not repeat it, then stop.`)
+5. If disproven or blocked by effective controls, call update_hypothesis(hypothesis_id, status="falsified", evidence_ids=[trf_.../evd_...], conclusion=...) with the exact observation so future workers do not repeat it, then stop.
+6. Tradecraft red-lines: probe WAF/CDN/rate-limits via low-noise GET/HEAD first and stage ports progressively (never open with 1-65535 blasts; back off on 429/403/RST); register natural ordinary personas (never ` + "`pentest*`" + `/` + "`hacker`" + `/` + "`test123`" + `) bound via upsert_identity, mutating only self-created objects and avoiding lockouts or SMS/email/payment/billing floods; stop at minimal non-destructive proof (version()/COUNT(*) or LIMIT 1-3 redacted rows — no DB dumps/bulk PII unless explicitly ordered or reading a single CTF flag) and log persistent test artifacts via memory_note(action="record_cleanup").`)
 	return b.String()
 }

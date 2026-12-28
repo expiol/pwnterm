@@ -396,7 +396,7 @@ var toolSearchAliases = map[string][]string{
 	"bin_triage":            {"binary", "elf", "pe", "macho", "checksec", "nx", "pie", "relro", "canary", "aslr", "entropy", "imports", "reverse", "pwn"},
 	"record_graph_edge":     {"graph", "edge", "attack", "path", "pivot", "lateral", "credential", "node"},
 	"attack_paths":          {"attack", "path", "paths", "chain", "graph", "pivot", "route", "hops"},
-	"memory_note":           {"memory", "note", "notes", "remember", "decision", "constraint", "dead_end", "long_horizon"},
+	"memory_note":           {"memory", "note", "notes", "remember", "decision", "constraint", "dead_end", "long_horizon", "cleanup", "footprint", "teardown"},
 	"record_fact":           {"fact", "evidence", "note", "finding", "record"},
 	"goal_met":              {"goal", "complete", "done", "finish", "objective"},
 	"record_retest":         {"retest", "verify", "finding", "evidence"},

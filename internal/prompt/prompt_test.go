@@ -104,5 +104,37 @@ func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 				t.Fatalf("%s prompt missing %q", style, want)
 			}
 		}
+		if strings.Contains(out, "Tradecraft red-lines") {
+			t.Fatalf("%s unbound prompt should not inject engagement tradecraft red-lines", style)
+		}
+	}
+}
+
+func TestBuildBoundEngagementIncludesTradecraftRedLines(t *testing.T) {
+	out := Build(Options{
+		Style:     StyleGuarded,
+		Cwd:       "/tmp",
+		TaskID:    "tsk_1",
+		TaskGoal:  "Assess app.example.com",
+		TaskScope: []string{"app.example.com"},
+	})
+	for _, want := range []string{
+		"Tradecraft red-lines",
+		"pwnterm-tradecraft",
+		"1-65535",
+		"pentest*",
+		"upsert_identity",
+		"LIMIT 1-3",
+		"record_cleanup",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("bound engagement prompt missing %q:\n%s", want, out)
+		}
+	}
+	worker := WorkerRoleSection("hyp_1", "web", "L1", "Verify login boundary", "https://app.example.com/login", "", "", "", 6)
+	for _, want := range []string{"Tradecraft red-lines", "1-65535", "pentest*", "LIMIT 1-3", "record_cleanup"} {
+		if !strings.Contains(worker, want) {
+			t.Fatalf("worker role prompt missing %q:\n%s", want, worker)
+		}
 	}
 }
