@@ -18,6 +18,7 @@ const updateCheckMemoryTTL = 5 * time.Minute
 var (
 	updatePollInitialDelay = 3 * time.Second
 	updatePollInterval     = 20 * time.Minute
+	updateForceCooldown    = 3 * time.Second
 
 	// daemonUpdateApplyFn / daemonEnsureWebBundleFn / daemonRestartFn are
 	// injectable for tests so a handler test never performs a real download or
@@ -69,9 +70,17 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("refresh") == "1"
+	ttl := updateCheckMemoryTTL
+	timeout := 1500 * time.Millisecond
+	if force {
+		ttl = updateForceCooldown
+		timeout = 4 * time.Second
+	}
+
 	now := time.Now()
 	s.updateMu.Lock()
-	if !s.updateChecked.IsZero() && now.Sub(s.updateChecked) < updateCheckMemoryTTL {
+	if !s.updateChecked.IsZero() && now.Sub(s.updateChecked) < ttl {
 		result := s.updateResult
 		errText := s.updateErr
 		s.updateMu.Unlock()
@@ -85,7 +94,8 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		CurrentVersion: current,
 		CacheFile:      cacheFile,
 		APIURL:         strings.TrimSpace(os.Getenv("PWNTERM_UPDATE_CHECK_URL")),
-		Timeout:        1500 * time.Millisecond,
+		Timeout:        timeout,
+		ForceRefresh:   force,
 	})
 	errText := ""
 	if err != nil {
@@ -101,7 +111,11 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	s.updateErr = errText
 	s.updateMu.Unlock()
 
-	writeJSON(w, http.StatusOK, s.withUpdateMeta(makeUpdateResponse(current, result, errText, false)))
+	resp := s.withUpdateMeta(makeUpdateResponse(current, result, errText, false))
+	if force {
+		s.Broadcast(map[string]any{"kind": "update_status", "update": resp})
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) withUpdateMeta(resp updateCheckResponse) updateCheckResponse {

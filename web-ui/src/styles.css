@@ -372,6 +372,8 @@ h3 {
 }
 .sb-tool {
   flex: 1;
+  min-width: 0;
+  padding: 0 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -382,9 +384,21 @@ h3 {
   font-size: var(--text-caption);
   white-space: nowrap;
 }
-.sb-tool:hover {
+.sb-tool:hover:not(:disabled) {
   background: var(--hover);
   color: var(--fg);
+}
+.sb-tool.has-update {
+  color: var(--primary);
+  font-weight: 500;
+}
+.sb-tool.has-update:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--primary);
+}
+.sb-tool:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 
 .scrim {
@@ -3114,23 +3128,6 @@ details[open] > summary .fold-chevron {
 .lang-chevron.open {
   transform: rotate(180deg);
 }
-.sb-lang {
-  flex: 1;
-}
-.sb-lang .lang-trigger {
-  width: 100%;
-  height: 28px;
-  padding: 0 6px;
-  justify-content: center;
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-}
-.sb-lang .lang-trigger:hover,
-.sb-lang .lang-trigger.open {
-  background: var(--hover);
-  color: var(--fg);
-}
 .lang-menu {
   position: absolute;
   min-width: 138px;
@@ -3152,10 +3149,6 @@ details[open] > summary .fold-chevron {
   bottom: calc(100% + 6px);
   left: 50%;
   transform: translateX(-50%);
-}
-.sb-lang.dir-up .lang-menu {
-  left: 0;
-  transform: none;
 }
 .lang-option {
   display: flex;

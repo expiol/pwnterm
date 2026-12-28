@@ -89,6 +89,61 @@ func TestUpdateEndpointReportsCachedRelease(t *testing.T) {
 	}
 }
 
+func TestUpdateEndpointForceRefreshBypassesMemoryAndDiskCache(t *testing.T) {
+	clearUpdateEnv(t)
+	prevCooldown := updateForceCooldown
+	updateForceCooldown = 0
+	t.Cleanup(func() { updateForceCooldown = prevCooldown })
+
+	var calls int32
+	var tag atomic.Value
+	tag.Store("v3.9.0")
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		cur, _ := tag.Load().(string)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": cur,
+			"html_url": "https://example.test/releases/" + cur,
+		})
+	}))
+	defer api.Close()
+	t.Setenv("PWNTERM_UPDATE_CHECK_URL", api.URL)
+
+	srv, _, _ := newRuntimeWSTestServer(t)
+	first := getUpdateStatus(t, srv.URL(), srv.AuthToken())
+	if first.LatestVersion != "3.9.0" || first.FromCache {
+		t.Fatalf("first update status = %+v", first)
+	}
+
+	// Publish a newer tag upstream; normal GET serves memory cache, while ?force=1 refreshes live.
+	tag.Store("v9.9.9")
+	cached := getUpdateStatus(t, srv.URL(), srv.AuthToken())
+	if cached.LatestVersion != "3.9.0" || !cached.FromCache {
+		t.Fatalf("cached update status = %+v, want cached 3.9.0", cached)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL()+"/api/v1/update?force=1", nil)
+	if err != nil {
+		t.Fatalf("build force request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+srv.AuthToken())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/update?force=1: %v", err)
+	}
+	defer resp.Body.Close()
+	var forced updateCheckResponse
+	if err := json.NewDecoder(resp.Body).Decode(&forced); err != nil {
+		t.Fatalf("decode forced update response: %v", err)
+	}
+	if forced.LatestVersion != "9.9.9" || !forced.UpdateAvailable || forced.FromCache {
+		t.Fatalf("forced update status = %+v, want live 9.9.9", forced)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("release API calls = %d, want 2", got)
+	}
+}
+
 func TestUpdateEndpointCanBeDisabled(t *testing.T) {
 	clearUpdateEnv(t)
 	var calls int32

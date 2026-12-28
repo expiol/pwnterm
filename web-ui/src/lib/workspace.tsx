@@ -154,6 +154,7 @@ function useWorkspaceState() {
   const [search, setSearch] = useState("");
   const query = useDebounced(search.trim(), 250);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [dismissedUpdate, setDismissedUpdate] = useState<string>(() => {
@@ -194,6 +195,48 @@ function useWorkspaceState() {
       // Update detection is optional and must never block the workspace.
     }
   }, []);
+
+  const checkForUpdates = useCallback(async () => {
+    if (checkingUpdate || updating) return;
+    setCheckingUpdate(true);
+    try {
+      const status = await apiFetch<UpdateStatus>("/api/v1/update?force=1");
+      setUpdateStatus(status);
+      if (status.disabled) {
+        toast.info(t("已通过环境变量禁用更新检查", "Update checks are disabled by environment settings"));
+        return;
+      }
+      if (status.error) {
+        toast.error(status.error);
+        return;
+      }
+      if (status.updateAvailable && status.latestVersion) {
+        try {
+          localStorage.removeItem("pwnterm_update_dismissed");
+        } catch {
+          // ignore storage failures
+        }
+        setDismissedUpdate("");
+        toast.success(
+          t(
+            `发现新版本 v${status.latestVersion}（当前 v${status.currentVersion || "—"}），可点击顶部「一键更新」立即升级`,
+            `New version v${status.latestVersion} available (current v${status.currentVersion || "—"})`
+          )
+        );
+        return;
+      }
+      toast.success(
+        t(
+          `当前已是最新版本 (v${status.currentVersion || "—"})`,
+          `Already up to date (v${status.currentVersion || "—"})`
+        )
+      );
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, updating, toast, t, handleError]);
 
   const applySystemUpdate = useCallback(async () => {
     if (updating) return;
@@ -701,8 +744,10 @@ function useWorkspaceState() {
     listNonce,
     wsLive,
     updateStatus,
+    checkingUpdate,
     updating,
     updateProgress,
+    checkForUpdates,
     applySystemUpdate,
     dismissedUpdate,
     dismissUpdate,
