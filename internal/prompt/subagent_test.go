@@ -25,6 +25,10 @@ func TestBuildSubAgentUsesDedicatedPrompt(t *testing.T) {
 		"api.example.com",
 		"mcp__srv__scan",
 		"background",
+		"Tradecraft red-lines",
+		"1-65535",
+		"pentest*",
+		"LIMIT 1-3",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("sub-agent prompt missing %q:\n%s", want, prompt)
