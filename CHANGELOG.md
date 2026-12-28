@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.9.1] - 2026-12-28
+
+### Changed & Fixed
+
+- **`/remote` Web UI & Daemon live update check**:
+  - Replaced the duplicate bottom-left sidebar language switcher with a live **检查更新 / Updates** action button (keeping the single language switcher in the top-right header across desktop and mobile viewports), un-dismissing the topbar one-click update chip whenever a newer release is found.
+  - Added serialized `?force=1` live update probing on `GET /api/v1/update` (`updateCheckMu` burst coalescing + post-completion cooldown + WebSocket `update_status` broadcast) while preserving fail-closed egress proxy and kill-switch isolation.
+
 ## [3.9.0] - 2026-12-28
 
 ### Added
