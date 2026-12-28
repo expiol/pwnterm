@@ -217,9 +217,13 @@ function useWorkspaceState() {
           // ignore storage failures
         }
         setDismissedUpdate("");
+        const zhHint =
+          status.updateEnabled !== false
+            ? "，可点击顶部「一键更新」立即升级"
+            : "，可点击顶部版本标签查看发布页";
         toast.success(
           t(
-            `发现新版本 v${status.latestVersion}（当前 v${status.currentVersion || "—"}），可点击顶部「一键更新」立即升级`,
+            `发现新版本 v${status.latestVersion}（当前 v${status.currentVersion || "—"}）${zhHint}`,
             `New version v${status.latestVersion} available (current v${status.currentVersion || "—"})`
           )
         );

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -141,6 +142,69 @@ func TestUpdateEndpointForceRefreshBypassesMemoryAndDiskCache(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&calls); got != 2 {
 		t.Fatalf("release API calls = %d, want 2", got)
+	}
+}
+
+func TestUpdateEndpointForceRefreshSerializesBurstsAndHonorsCooldown(t *testing.T) {
+	clearUpdateEnv(t)
+	prevCooldown := updateForceCooldown
+	updateForceCooldown = 400 * time.Millisecond
+	t.Cleanup(func() { updateForceCooldown = prevCooldown })
+
+	var calls int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		// Simulate a slow upstream longer than half the cooldown to confirm
+		// cooldown starts after completion and concurrent callers coalesce.
+		time.Sleep(80 * time.Millisecond)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": "v9.9.9",
+			"html_url": "https://example.test/releases/v9.9.9",
+		})
+	}))
+	defer api.Close()
+	t.Setenv("PWNTERM_UPDATE_CHECK_URL", api.URL)
+
+	srv, _, _ := newRuntimeWSTestServer(t)
+
+	// Fire 8 concurrent ?force=1 requests on a cold cache: must coalesce into 1 upstream call.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, err := http.NewRequest(http.MethodGet, srv.URL()+"/api/v1/update?force=1", nil)
+			if err != nil {
+				t.Errorf("NewRequest: %v", err)
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+srv.AuthToken())
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Errorf("GET ?force=1: %v", err)
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}()
+	}
+	wg.Wait()
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("concurrent ?force=1 upstream calls = %d, want 1", got)
+	}
+
+	// Sequential ?force=1 inside the 400ms post-completion cooldown must hit cache.
+	req, _ := http.NewRequest(http.MethodGet, srv.URL()+"/api/v1/update?force=1", nil)
+	req.Header.Set("Authorization", "Bearer "+srv.AuthToken())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("cooldown GET ?force=1: %v", err)
+	}
+	var throttled updateCheckResponse
+	_ = json.NewDecoder(resp.Body).Decode(&throttled)
+	_ = resp.Body.Close()
+	if !throttled.FromCache || atomic.LoadInt32(&calls) != 1 {
+		t.Fatalf("expected cooldown hit from cache (calls=%d, resp=%+v)", atomic.LoadInt32(&calls), throttled)
 	}
 }
 

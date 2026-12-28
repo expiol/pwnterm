@@ -78,9 +78,24 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		timeout = 4 * time.Second
 	}
 
-	now := time.Now()
+	// Fast path before acquiring updateCheckMu when cache is fresh.
 	s.updateMu.Lock()
-	if !s.updateChecked.IsZero() && now.Sub(s.updateChecked) < ttl {
+	if !s.updateChecked.IsZero() && time.Since(s.updateChecked) < ttl {
+		result := s.updateResult
+		errText := s.updateErr
+		s.updateMu.Unlock()
+		writeJSON(w, http.StatusOK, s.withUpdateMeta(makeUpdateResponse(current, result, errText, true)))
+		return
+	}
+	s.updateMu.Unlock()
+
+	// Serialize live release API probes so concurrent ?force=1 bursts collapse
+	// into a single outbound request and share the cooldown window.
+	s.updateCheckMu.Lock()
+	defer s.updateCheckMu.Unlock()
+
+	s.updateMu.Lock()
+	if !s.updateChecked.IsZero() && time.Since(s.updateChecked) < ttl {
 		result := s.updateResult
 		errText := s.updateErr
 		s.updateMu.Unlock()
@@ -107,7 +122,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 	s.updateMu.Lock()
 	s.updateResult = result
-	s.updateChecked = now
+	s.updateChecked = time.Now()
 	s.updateErr = errText
 	s.updateMu.Unlock()
 
@@ -190,9 +205,11 @@ func (s *Server) startUpdatePoller(ctx context.Context) {
 }
 
 func (s *Server) pollUpdateOnce(ctx context.Context) {
-	now := time.Now()
+	s.updateCheckMu.Lock()
+	defer s.updateCheckMu.Unlock()
+
 	s.updateMu.Lock()
-	if !s.updateChecked.IsZero() && now.Sub(s.updateChecked) < updateCheckMemoryTTL {
+	if !s.updateChecked.IsZero() && time.Since(s.updateChecked) < updateCheckMemoryTTL {
 		s.updateMu.Unlock()
 		return
 	}
@@ -215,7 +232,7 @@ func (s *Server) pollUpdateOnce(ctx context.Context) {
 
 	s.updateMu.Lock()
 	s.updateResult = result
-	s.updateChecked = now
+	s.updateChecked = time.Now()
 	s.updateErr = errText
 	s.updateMu.Unlock()
 

@@ -371,8 +371,9 @@ h3 {
   gap: 2px;
 }
 .sb-tool {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   padding: 0 4px;
   display: inline-flex;
   align-items: center;
@@ -4063,9 +4064,11 @@ details[open] > summary .fold-chevron {
   }
   .alert-chip-extra,
   .search .kbd,
-  .topbar-lang,
   .hide-sm {
     display: none;
+  }
+  .topbar-lang .lang-trigger {
+    padding: 0 7px;
   }
   .search {
     flex: 1 1 0;
