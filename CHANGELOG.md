@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.9.0] - 2026-12-28
+
+### Added
+
+- **Two-layer default Operational Tradecraft & OPSEC (`pwnterm-tradecraft`) and Target Cleanup Ledger**:
+  - **Layer 1 task-bound red-lines** (`internal/prompt/prompt.go`, `subagent.go`, `situation.go`): zero-idle-cost engagement guardrails active across the main session, delegated sub-agents, and parallel DAG workers — enforcing passive WAF/CDN/rate-limit sensing first, progressive port discovery (never opening with `1-65535` sweeps), realistic locale-matched test personas (banning `pentest*`/`hacker`/`test123`) bound via `upsert_identity`, self-owned object isolation, lockout/SMS/email/payment/billing circuit breakers, and minimal non-destructive proof (`version()`/`COUNT(*)` or `LIMIT 1-3` redacted rows — no DB dumps by default).
+  - **Layer 2 built-in `pwnterm-tradecraft` skill** (`internal/tools/builtin/pwnterm-tradecraft/`): resident catalog entry + auto-triggering operational guide with three progressive references (`recon-and-waf.md`, `identity-and-safety.md`, `minimal-proof-and-cleanup.md`).
+  - **Target cleanup ledger wiring** (`memory_note` `record_cleanup`, `update_cleanup`, read-only `list_cleanup`): task-scoped `evidence_id` validation, canonical `cln_...` IDs, `/cleanup` visibility, and redacted `cleanup_manifest.json` bundle exports.
+- **Offline AD / Cloud / Binary triage tools (`80 → 83` built-ins) & 4 new MIT `bughunt-*` playbooks (`11 → 15`)**:
+  - Pure-Go (`CGO_ENABLED=0`), symlink-guarded offline auditors deferred behind `ToolSearch`: `ad_triage` (BloodHound/Certipy ADCS `ESC1..ESC8`, delegation, RBCD, Kerberoast/AS-REP), `cloud_audit` (AWS IAM `PassRole`/`AssumeRole`, K8s privileged/RBAC manifests, Terraform state), and `bin_triage` (ELF/PE/Mach-O NX/PIE/RELRO/Canary/ASLR, sections, RPATH, dangerous imports).
+  - Four new trigger-loaded playbooks: `bughunt-ad-adcs`, `bughunt-ad-kerberos`, `bughunt-cloud-iam`, and `bughunt-privesc-linux`.
+- **Single-connection HTTP/2 single-packet race engine (`h2_single_packet`)**:
+  - `http_race_probe` now supports true single-TCP/TLS HTTP/2 multi-stream final-frame release (`protocol: "h2_single_packet" | "auto"`) with bounded HPACK header decoding.
+- **Runtime step/cost salvage, role model profiles, output distillation & AI surface tags**:
+  - `QueryEngine` 80% `MaxTurns` warning + `ConcludeOnMaxTurns` toolless final synthesis salvage, `PerRunBudgetUSD` 70%/100% guards, `RoleProfiles` (`planner`, `challenger`, `worker`, `subagent`) & `PerAgentMaxCostUSD`, `SessionManager` 3× empty-poll `[STALE SESSION]` & interactive prompt detection, `FoldRepetitiveLines` log compression, lossless arbitrary-depth chat-control-token neutralization (`<|im_start|>`, `<|eot_id|>`, ...), and 11 `ai:*` service fingerprint tags (`ollama`, `qdrant`, `milvus`, `ray`, `mlflow`, `gradio`, `comfyui`, `openai-compatible`, `mcp`, `vllm`, `litellm`).
+- **CVSS v3.1, SARIF 2.1.0, `pwnterm gate`, Web HITL `Edit & Allow` & Capability Ladder**:
+  - Deterministic FIRST CVSS v3.1 Base Score calculator + `cvss_vector`, `counterevidence`, and `assumptions` on `report_finding`; `SARIF 2.1.0` and HackerOne/Bugcrowd report templates; `pwnterm gate` CI/CD subcommand (26th CLI subcommand); `/remote` Web UI `Edit & Allow` (`改参放行`) HITL parameter rewrite with task-scoped prechecks + authenticated CAS screenshot media preview; HMAC-signed `chain-of-custody.jsonl` + `[Re-review required]` cascade on `contradicted` evidence; and 6-stage 16-bit Capability Ladder + `blind`/`hinted` XBOW & CVE-Bench adapters.
+
 ## [3.8.0] - 2026-12-27
 
 ### Added

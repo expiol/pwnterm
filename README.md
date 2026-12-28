@@ -17,7 +17,7 @@
 <a href="https://pwnterm.sh/docs/">Docs</a> •
 <a href="https://pwnterm.sh/docs/install-and-first-task/">Quick Start</a> •
 <a href="https://pwnterm.sh/docs/verification-and-proof/">Oracles &amp; Proof</a> •
-<a href="https://pwnterm.sh/docs/reference-commands-and-tools/">CLI &amp; 80 Tools</a>
+<a href="https://pwnterm.sh/docs/reference-commands-and-tools/">CLI &amp; 83 Tools</a>
 </p>
 
 <p align="center">
@@ -52,7 +52,7 @@ Also available via Homebrew (`brew tap expiol/tap && brew install pwnterm`), npm
 | Capability | What it does |
 | --- | --- |
 | **Persistent hybrid attack memory** | Indexes hosts, routes, multi-role identities, hypotheses, and FTS5 HTTP traffic in SQLite (`platform.db`) alongside `~/.pwnterm/engagements/<PWN-N>/` JSONL rollouts, asciinema `.cast` recordings, and graph-native evidence; survives compaction via `pwnterm resume`. |
-| **Lean default, on-demand arsenal** | Mounts only 15 core tools initially; loads 80 built-in primitives (`http_race_probe`, `raw_http_request`, `request_mutator`, `ws_probe`, `oast_allocate`, `id_flow_graph`, `code_route_recon`, ...) via `ToolSearch`, and proposes missing CLI tools (`tool_install`) or plugins (`plugin_install`) with live `[y/N]` approval. |
+| **Lean default, on-demand arsenal** | Mounts only 15 core tools initially; loads 83 built-in primitives (`http_race_probe`, `raw_http_request`, `request_mutator`, `ad_triage`, `cloud_audit`, `bin_triage`, `id_flow_graph`, `code_route_recon`, ...) via `ToolSearch`, enforces two-layer default OPSEC tradecraft (`pwnterm-tradecraft`), and proposes missing CLI tools (`tool_install`) or plugins (`plugin_install`) with live `[y/N]` approval. |
 | **7 deterministic oracles & proof** | Keeps model claims as `candidate` until verified by live Go oracles (`bola-diff`, `bfla-write`, `unauth-exposure`, `auth-boundary`, `oast-callback`, `boolean-diff`, `timing-diff`), adversarial `pwnterm review`, and token-free `pwnterm proof` capsules. |
 | **Scope & proxy kill-switch** | Enforces versioned RoE, wildcard Target Gate, scope-drift alerts, and named proxy profiles at the socket layer — severing traffic immediately if a tunnel drops. |
 | **Live shells & zero-MITM Chrome** | Drives persistent PTY/tmux sessions and a scope-routed Chrome workbench with automatic CDP HTTPS exchange capture, cookie sync, and Web takeover. |

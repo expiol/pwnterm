@@ -17,7 +17,7 @@
 <a href="https://pwnterm.sh/zh/docs/">技术文档</a> •
 <a href="https://pwnterm.sh/zh/docs/install-and-first-task/">快速开始</a> •
 <a href="https://pwnterm.sh/zh/docs/verification-and-proof/">真值与证据胶囊</a> •
-<a href="https://pwnterm.sh/zh/docs/reference-commands-and-tools/">CLI 与 80 个工具</a>
+<a href="https://pwnterm.sh/zh/docs/reference-commands-and-tools/">CLI 与 83 个工具</a>
 </p>
 
 <p align="center">
@@ -52,7 +52,7 @@ pwnterm
 | 能力 | 解决什么问题 |
 | --- | --- |
 | **混合式抗压缩攻防记忆** | 主机、接口模板、多角色凭证、测试假设与 FTS5 全文报文由 SQLite（`platform.db`）高速索引，配合 `~/.pwnterm/engagements/<PWN-N>/` 下的 JSONL 运行轨迹、asciinema `.cast` 终端录像与图原生证据包；压缩不丢状态，中断后 `pwnterm resume` 直接续跑。 |
-| **默认极简、按需生长** | 初始仅常驻 15 个核心工具；80 个内置原语（`http_race_probe` 并发竞态、`raw_http_request`、`request_mutator` 签名变异、`ws_probe`、`oast_allocate`、`id_flow_graph`、`code_route_recon` 等）通过 `ToolSearch` 按需挂载；缺少外部扫描器或插件时可通过 `tool_install` / `plugin_install` 弹真人 `[y/N]` 审批卡一键安装。 |
+| **默认极简、按需生长** | 初始仅常驻 15 个核心工具；83 个内置原语（`http_race_probe` 单连接 H2 单包竞态、`raw_http_request`、`request_mutator`、`ad_triage`、`cloud_audit`、`bin_triage`、`id_flow_graph`、`code_route_recon` 等）通过 `ToolSearch` 按需挂载，内置双层默认 OPSEC 实战红线（`pwnterm-tradecraft`），缺外部工具或插件时弹真人 `[y/N]` 审批卡安装。 |
 | **7 大真值验证器与证据胶囊** | 模型结论默认仅记为候选，须经纯 Go 在线验证器（`bola-diff`、`bfla-write`、`unauth-exposure`、`auth-boundary`、`oast-callback`、`boolean-diff`、`timing-diff`）与 `pwnterm review` 对抗复核，并可导出免凭证 `pwnterm proof` 回归胶囊。 |
 | **范围门禁与代理熔断** | 在套接字层强制执行 RoE、通配符新主机 Target Gate、范围漂移告警与命名代理路由；隧道掉线立即断网锁死，绝不回退直连漏真 IP。 |
 | **持久终端与免 MITM 浏览器** | 常驻交互式 PTY/tmux 会话；受控 Chrome 原生通过 CDP 直接采集 HTTPS 明文请求响应入库，支持一键同步登录态与 Web 实时接管。 |

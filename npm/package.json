@@ -1,7 +1,7 @@
 {
   "name": "pwnterm",
-  "version": "3.8.0",
-  "description": "Security-native CLI red-team agent with hybrid SQLite + JSONL/asciinema engagement memory, 4-zone attack topology & evidence graph UI, 7 verification oracles, and fail-closed proxy pinning",
+  "version": "3.9.0",
+  "description": "Security-native CLI red-team agent with hybrid SQLite + JSONL/asciinema engagement memory, 83 on-demand tools, default OPSEC tradecraft, 4-zone attack topology UI, and 7 verification oracles",
   "license": "MIT",
   "bin": {
     "pwnterm": "bin/pwnterm.js"
