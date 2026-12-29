@@ -60,6 +60,10 @@ working directory (`/root/pwnterm-runs/daemon/.pwnterm`), generated a new TLS ce
 and opened an empty workspace database. The unit now sets both variables; the original
 certificate fingerprint and task database are visible again.
 
+As a code-level guard, `storage.Current()` now falls back to `os/user.Current().HomeDir`
+when both `PWNTERM_HOME` and `HOME` are unset, instead of silently using a relative
+`.pwnterm` directory. Test: `internal/storage/layout_test.go`.
+
 ## 4. Evaluation and trace tooling
 
 | Change | Why | Files / tests |

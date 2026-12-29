@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 )
@@ -83,6 +84,14 @@ func Current() Layout {
 	if home == "" {
 		if resolved, err := os.UserHomeDir(); err == nil {
 			home = resolved
+		}
+	}
+	if home == "" {
+		// os.UserHomeDir only reads $HOME on Unix. Services and minimal
+		// containers may omit it; resolve the account home from the OS instead
+		// of silently creating a relative .pwnterm directory in the cwd.
+		if current, err := user.Current(); err == nil {
+			home = strings.TrimSpace(current.HomeDir)
 		}
 	}
 	if home == "" {

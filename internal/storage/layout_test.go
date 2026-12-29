@@ -2,6 +2,7 @@ package storage
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,6 +37,21 @@ func TestCurrentHonorsCanonicalHomeOverride(t *testing.T) {
 
 	if got := Current().Home; got != custom {
 		t.Fatalf("Home = %q, want %q", got, custom)
+	}
+}
+
+func TestCurrentFallsBackToAccountHomeWhenHOMEUnset(t *testing.T) {
+	t.Setenv(HomeEnv, "")
+	t.Setenv("HOME", "")
+
+	layout := Current()
+	if !filepath.IsAbs(layout.Home) {
+		t.Fatalf("Home = %q, want an absolute path when HOME is unset", layout.Home)
+	}
+	if current, err := user.Current(); err == nil && current.HomeDir != "" {
+		if want := filepath.Join(current.HomeDir, ".pwnterm"); layout.Home != want {
+			t.Fatalf("Home = %q, want %q", layout.Home, want)
+		}
 	}
 }
 
