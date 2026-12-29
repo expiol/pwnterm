@@ -180,3 +180,13 @@ did not confirm an exploit. The model spent several turns manually deobfuscating
 challenge before switching to Chromium; the WAF playbook now recommends trying a real
 browser early for cookie-setting JS challenges and replaying the resulting cookie through
 the egress proxy.
+
+The same task was continued without a max-turns cap after the server reboot. It completed 26
+turns in 466 s (27 calls, 1,550,281 input tokens, 1,190,912 cache-read tokens, 28,178 output
+tokens, exit 0) with no finding. The trailing-dot anomaly was confirmed as a dead-end: a
+protected `/sys/user/info.` returned a generic `500` with no data or state change, while the
+normal `/sys/user/info` returned `401`; logout was a public idempotent no-op and the login
+captcha was enforced. After the reboot the old WAF cookie was rejected; a real browser
+re-solved the challenge, but the harness HTTP client was re-challenged on cookie replay, so
+the API probes ran as same-origin `fetch` inside the browser session. The WAF playbook now
+records this TLS/JS-fingerprint case and the browser-fetch fallback.
