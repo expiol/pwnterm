@@ -89,9 +89,10 @@ func trafficSearchSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"host":  map[string]any{"type": "string", "description": "hostname or host:port; a bare hostname also matches records with an explicit port"},
-			"query": map[string]any{"type": "string", "description": "URL or path substring"},
-			"limit": map[string]any{"type": "integer", "description": "default 20, max 50"},
+			"host":   map[string]any{"type": "string", "description": "hostname or host:port; a bare hostname also matches records with an explicit port"},
+			"status": map[string]any{"type": "integer", "description": "optional HTTP status code filter (for example 200 or 403)"},
+			"query":  map[string]any{"type": "string", "description": "URL or path substring"},
+			"limit":  map[string]any{"type": "integer", "description": "default 20, max 50"},
 		},
 	}
 }
@@ -273,6 +274,7 @@ func (t *trafficSearchTool) Call(ctx context.Context, args json.RawMessage, tool
 	var in struct {
 		TaskID string `json:"task_id"`
 		Host   string `json:"host"`
+		Status int    `json:"status"`
 		Query  string `json:"query"`
 		Limit  int    `json:"limit"`
 	}
@@ -287,6 +289,7 @@ func (t *trafficSearchTool) Call(ctx context.Context, args json.RawMessage, tool
 	rows, err := t.set.service.Store().ListTraffic(ctx, platform.TrafficFilter{
 		TaskID: taskID,
 		Host:   in.Host,
+		Status: in.Status,
 		Query:  in.Query,
 		Limit:  in.Limit,
 	})

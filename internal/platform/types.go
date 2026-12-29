@@ -820,6 +820,7 @@ type TrafficFilter struct {
 	TaskID    string `json:"taskId,omitempty"`
 	RuntimeID string `json:"runtimeId,omitempty"`
 	Host      string `json:"host,omitempty"`
+	Status    int    `json:"status,omitempty"`
 	Query     string `json:"query,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
 	Offset    int    `json:"offset,omitempty"`

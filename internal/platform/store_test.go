@@ -207,7 +207,7 @@ func TestTrafficReportsAndFindingUpdate(t *testing.T) {
 	if _, err := store.AddTraffic(ctx, Traffic{TaskID: task.ID, URL: "https://api.example.com/x"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.AddTraffic(ctx, Traffic{TaskID: task.ID, URL: "http://lab-target:8080/%66lag"}); err != nil {
+	if _, err := store.AddTraffic(ctx, Traffic{TaskID: task.ID, URL: "http://lab-target:8080/%66lag", StatusCode: 200}); err != nil {
 		t.Fatal(err)
 	}
 	items, err := store.ListTraffic(ctx, TrafficFilter{TaskID: task.ID, Host: "example.com"})
@@ -223,6 +223,17 @@ func TestTrafficReportsAndFindingUpdate(t *testing.T) {
 	items, err = store.ListTraffic(ctx, TrafficFilter{TaskID: task.ID, Host: "lab-target:8080"})
 	if err != nil || len(items) != 1 {
 		t.Fatalf("traffic filter with port: %+v %v", items, err)
+	}
+	if _, err := store.AddTraffic(ctx, Traffic{TaskID: task.ID, URL: "http://lab-target:8080/missing", StatusCode: 404}); err != nil {
+		t.Fatal(err)
+	}
+	items, err = store.ListTraffic(ctx, TrafficFilter{TaskID: task.ID, Status: 200})
+	if err != nil || len(items) != 2 {
+		t.Fatalf("status=200 filter: %+v %v", items, err)
+	}
+	items, err = store.ListTraffic(ctx, TrafficFilter{TaskID: task.ID, Host: "lab-target", Status: 404})
+	if err != nil || len(items) != 1 || items[0].StatusCode != 404 {
+		t.Fatalf("host+status filter: %+v %v", items, err)
 	}
 
 	finding, _ := store.CreateFinding(ctx, Finding{TaskID: task.ID, Title: "SQLi", Severity: "critical"})

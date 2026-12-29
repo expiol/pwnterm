@@ -2354,6 +2354,10 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 		clauses = append(clauses, "(host = ? OR (substr(host, 1, ?) = ? AND substr(host, ?, 1) = ':'))")
 		args = append(args, host, hostLen, host, hostLen+1)
 	}
+	if filter.Status > 0 {
+		clauses = append(clauses, "status_code = ?")
+		args = append(args, filter.Status)
+	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		cleanQ := strings.ReplaceAll(q, "\x00", "")
 		if utf8.RuneCountInString(cleanQ) >= 3 {

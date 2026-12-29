@@ -121,6 +121,11 @@ is the clean end-to-end comparison.
    `trf_... /%66lag -> 200` and `trf_... /flag -> 403`; the model immediately bound both as
    real evidence. The trace also showed the expected one-turn cache dips when `ToolSearch`
    expanded the schema (tool count 20 -> 25 -> 27), which the updated analyzer now flags.
+4. **Traffic status filter.** `traffic_search` accepts an optional `status` filter (for
+   example `200` or `403`), backed by `TrafficFilter.Status` in `ListTraffic`. This lets the
+   model narrow evidence searches in a noisy scan. Files: `internal/platform/types.go`,
+   `internal/platform/store.go`, `internal/tools/workbench_tools.go`; tests:
+   `internal/platform/store_test.go`.
 
 Both changes came directly from observed model/tool interactions, not from speculative
 hardening. Neither adds a stop/back-off rule or changes scope enforcement.
