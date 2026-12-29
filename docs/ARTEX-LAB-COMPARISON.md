@@ -156,3 +156,10 @@ loaded more tools (schema grew from 34,767 to 40,345 bytes, tool count 15 -> 20)
 recovered to 95.6% on the next turn. `pwnterm-eval/scripts/analyze_trace.py` now reports
 request prefix hashes and a `tool_schema_changed` flag on low-cache turns, so future runs can
 distinguish tool-loading cache misses from prompt regressions.
+
+A second trace-enabled run on `auto.seres.cn` (16 calls, 471,058 input tokens, 344,576
+cache-read tokens, 12,066 output tokens, 280 s, exit 0) confirmed the same tooling behavior:
+the only tool-schema change was at turn 2, and the single low-cache turn (60.0% at turn 10)
+had stable prefix and tool hashes, pointing to provider cache-boundary behavior rather than a
+prompt-prefix regression. No in-scope high-impact finding was produced; the real API host is
+out of scope and was not contacted.
