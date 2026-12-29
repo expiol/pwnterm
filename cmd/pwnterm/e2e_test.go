@@ -696,6 +696,14 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 	if res.exitCode != 0 || !strings.Contains(res.stdout, `"title": "E2E exposed admin panel"`) {
 		t.Fatalf("finding list --json: %+v", res)
 	}
+	res = runCLI(t, home, nil, "task", "list", "--json")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, `"id": "`+taskID+`"`) {
+		t.Fatalf("task list --json: %+v", res)
+	}
+	res = runCLI(t, home, nil, "asset", "list", "--json", "--task", taskID)
+	if res.exitCode != 0 || !strings.Contains(res.stdout, `"value": "example.com"`) {
+		t.Fatalf("asset list --json: %+v", res)
+	}
 	res = runCLI(t, home, nil, "asset", "list", "--task", taskID)
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "example.com") || !strings.Contains(res.stdout, target.URL) {
 		t.Fatalf("asset list: %+v", res)

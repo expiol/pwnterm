@@ -53,6 +53,17 @@ var taskListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if jsonFlag {
+			if tasks == nil {
+				tasks = []platform.Task{}
+			}
+			raw, err := json.MarshalIndent(tasks, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
 		if len(tasks) == 0 {
 			fmt.Println("No tasks.")
 			return nil
@@ -259,6 +270,17 @@ var assetListCmd = &cobra.Command{
 		assets, err := svc.Store().ListAssets(context.Background(), wsTask, wsQuery, wsLimit)
 		if err != nil {
 			return err
+		}
+		if jsonFlag {
+			if assets == nil {
+				assets = []platform.Asset{}
+			}
+			raw, err := json.MarshalIndent(assets, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
 		}
 		if len(assets) == 0 {
 			fmt.Println("No assets.")
