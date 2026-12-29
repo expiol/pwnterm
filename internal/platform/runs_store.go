@@ -47,6 +47,32 @@ const (
 	RunStatusInterrupted     = "interrupted"
 )
 
+// RunStatuses returns the known run lifecycle statuses in display order.
+func RunStatuses() []string {
+	return []string{
+		RunStatusRunning,
+		RunStatusWaitingApproval,
+		RunStatusWaitingWindow,
+		RunStatusCompleted,
+		RunStatusPartial,
+		RunStatusBlocked,
+		RunStatusNeedsOperator,
+		RunStatusRefused,
+		RunStatusFailed,
+		RunStatusInterrupted,
+	}
+}
+
+// IsValidRunStatus reports whether status is a known run lifecycle status.
+func IsValidRunStatus(status string) bool {
+	for _, known := range RunStatuses() {
+		if status == known {
+			return true
+		}
+	}
+	return false
+}
+
 // Canonical 2.0 result subtypes (shared across ResultMessage, Run, TUI, --json, /remote).
 const (
 	ResultSubtypeVerified      = "verified"

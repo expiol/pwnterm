@@ -42,3 +42,16 @@ func TestListRunsFilteredByStatus(t *testing.T) {
 		t.Fatalf("unfiltered runs = %d, want 2", len(all))
 	}
 }
+
+func TestIsValidRunStatus(t *testing.T) {
+	for _, status := range RunStatuses() {
+		if !IsValidRunStatus(status) {
+			t.Fatalf("known status %q rejected", status)
+		}
+	}
+	for _, status := range []string{"", "interrupt", "done"} {
+		if IsValidRunStatus(status) {
+			t.Fatalf("unknown status %q accepted", status)
+		}
+	}
+}

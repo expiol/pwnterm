@@ -27,6 +27,10 @@ var runsCmd = &cobra.Command{
 	Use:   "runs",
 	Short: "List durable agent runs and recovery checkpoints",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		v2RunsStatus = strings.TrimSpace(v2RunsStatus)
+		if v2RunsStatus != "" && !platform.IsValidRunStatus(v2RunsStatus) {
+			return fmt.Errorf("invalid run status %q (valid: %s)", v2RunsStatus, strings.Join(platform.RunStatuses(), ", "))
+		}
 		svc, closeDB, err := openWorkspace()
 		if err != nil {
 			return err

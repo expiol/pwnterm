@@ -37,6 +37,9 @@ pwnterm runs --json --limit 20
 pwnterm runs --status interrupted --limit 20
 ```
 
+Unknown statuses are rejected with the list of valid values rather than silently
+returning an empty table.
+
 Statuses include `running`, `interrupted`, `completed` and `failed`. After a hard reboot,
 rows that still say `running` may be stale; rows marked `interrupted` have a recovery
 checkpoint. Use the run ID and task ID from the table.
