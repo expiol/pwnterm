@@ -89,7 +89,7 @@ func trafficSearchSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"host":  map[string]any{"type": "string"},
+			"host":  map[string]any{"type": "string", "description": "hostname or host:port; a bare hostname also matches records with an explicit port"},
 			"query": map[string]any{"type": "string", "description": "URL or path substring"},
 			"limit": map[string]any{"type": "integer", "description": "default 20, max 50"},
 		},

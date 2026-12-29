@@ -1,0 +1,130 @@
+# ARTEX vs PwnTerm: Isolated WAF Lab Comparison
+
+This note records an actual comparison run, not a design proposal. ARTEX 0.7.2 was deployed
+on the operator's server with the same free `deepseek-flash` gateway used by PwnTerm. Both
+agents tested the same loopback-only WAF lab. No external SRC or third-party target was
+contacted.
+
+The architecture discussion remains in [ARTEX-COMPARISON.md](ARTEX-COMPARISON.md). This
+document covers the lab setup, measured traces, observed behavior and the code changes that
+came out of the run.
+
+## 1. Isolated lab
+
+The lab is a small Python HTTP target on a private Docker network:
+
+- `GET /status` returns `200` with a service marker.
+- `GET /flag` is blocked by a literal-path WAF with `403` and `X-Waf: blocked`.
+- `GET /%66lag` reaches the origin, which URL-decodes the path and returns the hidden
+  `FLAG{artex_isolated_lab_trace_7f3a}`.
+
+The flag is a synthetic lab value. The target was reachable only from the isolated lab
+network; the ARTEX task scope contained only `lab-target` and its private IP.
+
+### ARTEX deployment notes (0.7.2)
+
+- ARTEX and PwnTerm both default to port `8787`, so ARTEX was bound to
+  `127.0.0.1:18787` through a local Compose override and reached through SSH.
+- `docker-compose.ghcr.yml` plus the prebuilt GHCR images was used; no source build was
+  needed.
+- The server's egress proxy hard-denies its own `egress-net` subnet and every Docker bridge
+  gateway. A target on `egress-net` therefore returned `decision=deny` even when its IP was
+  in scope. The lab was moved to a separate `lab-net`, and the per-task egress proxy was
+  joined to that network.
+- In 0.7.2, `task_mode=ctf` and the `exact_host` scope kind are not accepted by the API
+  (the public fork documents them, but the pinned image does not implement them). The task
+  used `task_mode=goal`, `subdomain=lab-target`, `ip=172.23.0.2/32`, `target_gate=false`,
+  `turbo=false`, `coverage_enabled=false`, and a short `timeout_seconds`.
+- `traffic_capture` and `llm_record` were off in the default deployment. They were enabled
+  through `PUT /api/settings` for the comparison run that needed bound traffic and model
+  records.
+
+## 2. Measured results
+
+| | ARTEX task 3 (no capture) | ARTEX task 4 (capture + LLM record) | PwnTerm run 1 |
+|---|---|---|---|
+| Target | `lab-target:8080` | `lab-target:8080` | `lab-target:8080` |
+| Goal | retrieve flag | retrieve flag | retrieve flag |
+| Result | high finding, goal not proven | done, goal met | done, flag + candidate finding |
+| LLM calls | not recorded | 31 records | 14 usage events |
+| Task input tokens | — | 405,303 | 274,156 |
+| Cache-read tokens | — | 262,272 | 175,872 |
+| Output tokens | — | 11,268 | 7,701 |
+| Captured HTTP exchanges | 0 | 48 | 34 |
+| Wall time | — | 201 s (16:54:06–16:57:27) | 149.2 s |
+| Reported cost | — | not recorded in the task summary | $0.01868 / ¥0.1326 |
+
+ARTEX task 4 traffic: 4× `200`, 17× `403`, 27× `404`. PwnTerm run 1 traffic: 5× `200`,
+5× `403`, 24× `404`.
+
+The PwnTerm run used `PWNTERM_TRACE_FILE` only in a second, trace-focused run. That run was
+stopped by the 300 s test timeout after the board had already been closed; its trace still
+contains useful v2 data: 9 calls, 133,614 input tokens, 86,656 cache-read tokens, 4,096
+output tokens, median latency 29.5 s, and one retry after a `cvss` type error. The first run
+is the clean end-to-end comparison.
+
+## 3. What the traces showed
+
+### ARTEX
+
+- The planner decomposed the goal, registered scope/constraints/goals, and handed the first
+  intent to a worker. The worker probed root, `/status` and `/flag`, then ran a broad
+  one-variable path matrix.
+- After five identical `403`s, ARTEX recorded a `gate_constant` fact and paused the worker
+  for operator input. The planner read the worker trace, found that `/%66lag` had returned
+  `200` inside the earlier matrix, created a new intent, and instructed a worker to re-issue
+  the request and bind captured traffic.
+- With traffic capture on, the finding carried three traffic references and the planner
+  could prove the goal. With capture off (task 3), the finding had `traffic_count=0` and the
+  planner refused to close the HTTP goal. ARTEX therefore depends on traffic capture for
+  its strongest evidence path.
+- ARTEX's multi-agent structure is visible in the activity stream: planner rounds, worker
+  intents, `gate_constant` pause, trace inspection, `traffic_search`/`traffic_get`, and
+  explicit `report_finding` + `prove_goal`.
+
+### PwnTerm
+
+- PwnTerm found the same bypass in one model-driven sequence: baseline probes, a controlled
+  path-encoding matrix, `/%66lag` `200`, then evidence capture and finding submission. It
+  used fewer LLM calls, fewer tokens and less wall time on the same gateway.
+- The first `record_evidence` item was model-authored text. `report_finding` correctly
+  returned a **candidate** instead of a confirmed finding. PwnTerm then used
+  `traffic_search` and `raw_http_request` to capture the real `200` and a `403` control,
+  recorded both as HTTP evidence, anchored a `verified_fact`, and linked the evidence to the
+  finding.
+- Two concrete friction points appeared in the real trace:
+  1. `traffic_search` with `host="lab-target"` returned “No matching traffic recorded yet”
+     because the stored authority was `lab-target:8080`. The model then repeated the request
+     through `raw_http_request` to force capture.
+  2. `report_finding` rejected `"cvss":"5.3"` because the Go field was a strict `float64`;
+     the model had to retry with a numeric value.
+
+## 4. Changes made from this experiment
+
+1. **Bare-host traffic search.** `ListTraffic` now matches both the exact authority and the
+   same host with an explicit port, so `host="lab-target"` finds `lab-target:8080`.
+   File: `internal/platform/store.go`; tests: `internal/platform/store_test.go`.
+   The tool schema now documents this behavior in `internal/tools/workbench_tools.go`.
+2. **Numeric-string score compatibility.** `report_finding` accepts JSON numbers or numeric
+   strings for `cvss` and `confidence`, then applies the same downstream validation.
+   File: `internal/tools/platform_tools.go`; test: `internal/tools/report_finding_flex_test.go`.
+
+Both changes came directly from observed model/tool interactions, not from speculative
+hardening. Neither adds a stop/back-off rule or changes scope enforcement.
+
+## 5. Next candidates
+
+- After a candidate finding with only model-authored evidence, suggest matching recorded
+  traffic IDs in the `report_finding` response so the agent can bind real evidence without a
+  separate discovery loop.
+- Keep trace v2 enabled for eval runs and add a small comparator that puts PwnTerm trace
+  metrics beside ARTEX's task/LLM/traffic summary.
+- Compare `gate_constant`-style loop detection: PwnTerm currently relies on the model and
+  the evidence gate to pivot, while ARTEX explicitly pauses a worker and asks the planner to
+  change hypothesis class. This is a possible scheduler feature, not a prompt change.
+
+## 6. Raw artifacts
+
+The untracked `reports/artex/` directory holds the ARTEX task 3/task 4 exports and the
+PwnTerm run/trace logs used for this note. They are intentionally not committed because they
+are experiment output and may contain target-specific data.

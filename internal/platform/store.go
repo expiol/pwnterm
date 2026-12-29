@@ -2346,8 +2346,13 @@ func (s *Store) ListTraffic(ctx context.Context, filter TrafficFilter) ([]Traffi
 		args = append(args, rtID, rtID)
 	}
 	if host := strings.TrimSpace(filter.Host); host != "" {
-		clauses = append(clauses, "host = ?")
-		args = append(args, host)
+		// Traffic rows store the authority as seen in the URL, which includes
+		// an explicit non-default port (lab-target:8080). Agents commonly pass
+		// the bare hostname when searching, so match both the exact authority
+		// and the same host with any port suffix.
+		hostLen := utf8.RuneCountInString(host)
+		clauses = append(clauses, "(host = ? OR (substr(host, 1, ?) = ? AND substr(host, ?, 1) = ':'))")
+		args = append(args, host, hostLen, host, hostLen+1)
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
 		cleanQ := strings.ReplaceAll(q, "\x00", "")

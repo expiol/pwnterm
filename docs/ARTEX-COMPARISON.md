@@ -2,8 +2,9 @@
 
 **Status:** research note. **Scope:** public ARTEX documentation, MITRE ATT&CK entry, and the local
 PwnTerm checkout. This document is design input only. It contains no exploit or operational attack
-instructions. No ARTEX software was installed, configured, deployed, or run, and no external
-security testing was performed.
+instructions. This architecture note was written before the isolated lab experiment; ARTEX was
+subsequently deployed only against a local lab for the measured comparison in
+[ARTEX-LAB-COMPARISON.md](ARTEX-LAB-COMPARISON.md). No external security testing was performed.
 
 **Sources**
 

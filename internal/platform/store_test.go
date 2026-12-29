@@ -207,9 +207,22 @@ func TestTrafficReportsAndFindingUpdate(t *testing.T) {
 	if _, err := store.AddTraffic(ctx, Traffic{TaskID: task.ID, URL: "https://api.example.com/x"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.AddTraffic(ctx, Traffic{TaskID: task.ID, URL: "http://lab-target:8080/%66lag"}); err != nil {
+		t.Fatal(err)
+	}
 	items, err := store.ListTraffic(ctx, TrafficFilter{TaskID: task.ID, Host: "example.com"})
 	if err != nil || len(items) != 1 {
 		t.Fatalf("traffic filter: %d %v", len(items), err)
+	}
+	// Agents commonly search by the bare hostname while the stored authority
+	// includes an explicit port. The host filter must match both forms.
+	items, err = store.ListTraffic(ctx, TrafficFilter{TaskID: task.ID, Host: "lab-target"})
+	if err != nil || len(items) != 1 || items[0].Host != "lab-target:8080" {
+		t.Fatalf("traffic filter without port: %+v %v", items, err)
+	}
+	items, err = store.ListTraffic(ctx, TrafficFilter{TaskID: task.ID, Host: "lab-target:8080"})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("traffic filter with port: %+v %v", items, err)
 	}
 
 	finding, _ := store.CreateFinding(ctx, Finding{TaskID: task.ID, Title: "SQLi", Severity: "critical"})

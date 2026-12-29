@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/fleet"
@@ -250,6 +251,37 @@ type reportFindingTool struct {
 	set *platformToolset
 }
 
+// flexFloat64 accepts either a JSON number or a numeric JSON string. Models
+// sometimes emit scores such as "cvss":"5.3" even when the schema says number;
+// rejecting that wastes a turn without improving validation, because the value
+// is still parsed and range-checked by the same downstream code.
+type flexFloat64 float64
+
+func (f *flexFloat64) UnmarshalJSON(raw []byte) error {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		*f = 0
+		return nil
+	}
+	if strings.HasPrefix(text, `"`) {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return err
+		}
+		text = strings.TrimSpace(s)
+		if text == "" {
+			*f = 0
+			return nil
+		}
+	}
+	v, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return fmt.Errorf("expected number, got %s", string(raw))
+	}
+	*f = flexFloat64(v)
+	return nil
+}
+
 func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
 		TaskID          string          `json:"task_id"`
@@ -258,7 +290,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		Target          string          `json:"target"`
 		URL             string          `json:"url"`
 		Category        string          `json:"category"`
-		Confidence      float64         `json:"confidence"`
+		Confidence      flexFloat64     `json:"confidence"`
 		Description     string          `json:"description"`
 		Impact          string          `json:"impact"`
 		Reproduction    string          `json:"reproduction"`
@@ -266,7 +298,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		Request         string          `json:"request"`
 		Response        string          `json:"response"`
 		CVE             string          `json:"cve"`
-		CVSS            float64         `json:"cvss"`
+		CVSS            flexFloat64     `json:"cvss"`
 		CVSSVector      string          `json:"cvss_vector"`
 		Counterevidence json.RawMessage `json:"counterevidence"`
 		Assumptions     json.RawMessage `json:"assumptions"`
@@ -283,7 +315,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		if verr != nil {
 			return nil, fmt.Errorf("invalid cvss_vector: %w", verr)
 		}
-		input.CVSS = computedScore
+		input.CVSS = flexFloat64(computedScore)
 		input.Severity = computedSev
 		if strings.TrimSpace(input.Description) == "" {
 			input.Description = "CVSS Vector: " + normVec
@@ -360,10 +392,10 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	}
 	finding, err := graph.CreateFinding(ctx, platform.Finding{
 		TaskID: taskID, Title: input.Title, Severity: input.Severity, Target: target,
-		URL: input.URL, Category: input.Category, Confidence: input.Confidence,
+		URL: input.URL, Category: input.Category, Confidence: float64(input.Confidence),
 		Description: input.Description, Impact: input.Impact, Reproduction: input.Reproduction,
 		Remediation: input.Remediation, Request: input.Request, Response: input.Response,
-		CVE: input.CVE, CVSS: input.CVSS, Source: "agent", Tool: target,
+		CVE: input.CVE, CVSS: float64(input.CVSS), Source: "agent", Tool: target,
 		Counterevidence: counterText, Assumptions: assumptionsText,
 		RuntimeID: rtNode, ViaRuntimeID: rtVia,
 		// P0-0: a new finding starts as an unverified candidate. Inline
