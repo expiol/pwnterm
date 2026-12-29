@@ -190,3 +190,14 @@ captcha was enforced. After the reboot the old WAF cookie was rejected; a real b
 re-solved the challenge, but the harness HTTP client was re-challenged on cookie replay, so
 the API probes ran as same-origin `fetch` inside the browser session. The WAF playbook now
 records this TLS/JS-fingerprint case and the browser-fetch fallback.
+
+A trace-enabled run against the public-scope path `idp-h5.seres.cn/ierp/` (29 calls,
+1,047,457 input tokens, 789,504 cache-read tokens, 54,998 output tokens, 28 turns, 900 s
+timeout) found no high-impact issue. The host is a Feilian AGW/OIDC gateway: dynamic paths
+return `401` with an OIDC redirect to the out-of-scope `seres-sai.feilian.cn`; the
+`/corplink/agw/callback` SPA and `/corplink/refresh/cookies` (`204`) are the only reachable
+whitelist paths. `Accept: text/html` produced a 200 HTML error page instead of the 401 JSON,
+but it was not an auth bypass. Forged client-IP headers, fake cookies and single/double
+encoded path traversal were all rejected with 405/401, and the `state` JSON reflection escaped
+quotes correctly. The WAF playbook now also warns that `Accept`-header content negotiation
+can turn a 401 into a 200 HTML shell without granting access.
