@@ -64,14 +64,65 @@ func TestReportFindingSuggestsMatchingTrafficWithoutAutoBinding(t *testing.T) {
 		t.Fatalf("candidate response missing matching traffic hint: %s", out)
 	}
 
+	// A model-authored evidence item is not real target evidence; it must not
+	// suppress the traffic hint.
+	modelEvidence, err := store.AddEvidence(ctx, platform.Evidence{
+		TaskID: task.ID, Title: "model claim", Content: "GET /%66lag returned the flag",
+		Trust: platform.TrustAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ = json.Marshal(map[string]any{
+		"title":        "WAF path decoding bypass (model evidence)",
+		"severity":     "high",
+		"target":       "lab-target",
+		"evidence_ids": []string{modelEvidence.ID},
+	})
+	res, err = rf.Call(ctx, args, &types.ToolContext{ToolUseId: "tu_hint_model"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("report_finding with model evidence: %v", err)
+	}
+	out = fmt.Sprint(res.Output)
+	if !strings.Contains(out, "Recorded traffic that may support this finding") || !strings.Contains(out, tr.ID) {
+		t.Fatalf("model-authored evidence suppressed traffic hint: %s", out)
+	}
+
+	// Binding the real traffic exchange satisfies the hint and must not be
+	// suggested again.
+	args, _ = json.Marshal(map[string]any{
+		"title":        "WAF path decoding bypass (real traffic)",
+		"severity":     "high",
+		"target":       "lab-target",
+		"evidence_ids": []string{tr.ID},
+	})
+	res, err = rf.Call(ctx, args, &types.ToolContext{ToolUseId: "tu_hint_real"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("report_finding with real traffic: %v", err)
+	}
+	out = fmt.Sprint(res.Output)
+	if strings.Contains(out, "Recorded traffic that may support this finding") {
+		t.Fatalf("real traffic evidence should suppress the hint: %s", out)
+	}
+
 	findings, err := svc.Store().ListFindings(ctx, platform.FindingFilter{TaskID: task.ID, Limit: 10})
-	if err != nil || len(findings) != 1 {
+	if err != nil || len(findings) != 3 {
 		t.Fatalf("ListFindings: len=%d err=%v", len(findings), err)
 	}
-	if findings[0].Status != platform.FindingCandidate {
-		t.Fatalf("hint must not auto-verify the finding: status=%s", findings[0].Status)
+	for _, finding := range findings {
+		if finding.Status != platform.FindingCandidate {
+			t.Fatalf("hint must not auto-verify the finding: status=%s", finding.Status)
+		}
 	}
-	links, err := svc.Store().ListEvidenceLinksForTarget(ctx, "finding", findings[0].ID)
+	byTitle := map[string]platform.Finding{}
+	for _, finding := range findings {
+		byTitle[finding.Title] = finding
+	}
+	plain, ok := byTitle["WAF path decoding bypass"]
+	if !ok {
+		t.Fatalf("missing plain finding in %+v", findings)
+	}
+	links, err := svc.Store().ListEvidenceLinksForTarget(ctx, "finding", plain.ID)
 	if err != nil {
 		t.Fatalf("ListEvidenceLinks: %v", err)
 	}

@@ -108,10 +108,11 @@ is the clean end-to-end comparison.
 2. **Numeric-string score compatibility.** `report_finding` accepts JSON numbers or numeric
    strings for `cvss` and `confidence`, then applies the same downstream validation.
    File: `internal/tools/platform_tools.go`; test: `internal/tools/report_finding_flex_test.go`.
-3. **Candidate finding traffic hint.** When a candidate finding has no linked real evidence,
-   `report_finding` now lists up to five recorded traffic exchanges matching its target, with
-   their `trf_...` IDs. It only suggests them; the model still has to bind an exchange
-   explicitly through `record_evidence`, so the trust gate is unchanged.
+3. **Candidate finding traffic hint.** When a candidate finding has no linked `TrustTarget`
+   evidence (model-authored `evd_...` text does not count), `report_finding` now lists up to
+   five recorded traffic exchanges matching its target, with their `trf_...` IDs. It only
+   suggests them; the model still has to bind an exchange explicitly through
+   `record_evidence`, so the trust gate is unchanged.
    File: `internal/tools/platform_tools.go`; test: `internal/tools/report_finding_traffic_hint_test.go`.
 
 Both changes came directly from observed model/tool interactions, not from speculative

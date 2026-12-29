@@ -337,9 +337,11 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	}
 	graph := t.set.service.Store()
 	knownEvidence := map[string]bool{}
+	evidenceTrust := map[string]string{}
 	if existingEv, lerr := graph.ListEvidence(ctx, taskID, "", 1000); lerr == nil {
 		for _, item := range existingEv {
 			knownEvidence[item.ID] = true
+			evidenceTrust[item.ID] = item.Trust
 		}
 	}
 	var resolvedEvidenceIDs []string
@@ -482,7 +484,20 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	if len(skippedRefs) > 0 {
 		output += fmt.Sprintf(" [ignored non-evidence refs: %s]", strings.Join(skippedRefs, ", "))
 	}
-	if !truth.Verified && len(resolvedEvidenceIDs) == 0 && target != "" {
+	hasRealEvidence := false
+	for _, id := range truth.SupportingEvidenceIDs {
+		trust, ok := evidenceTrust[id]
+		if !ok {
+			if ev, gerr := graph.GetEvidence(ctx, id); gerr == nil {
+				trust = ev.Trust
+			}
+		}
+		if trust == platform.TrustTarget {
+			hasRealEvidence = true
+			break
+		}
+	}
+	if !truth.Verified && !hasRealEvidence && target != "" {
 		// Surface existing same-task traffic without linking it automatically.
 		// The model can bind a real exchange explicitly with record_evidence,
 		// which is the same trust path used after a separate traffic_search.
