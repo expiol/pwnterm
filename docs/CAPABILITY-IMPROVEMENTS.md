@@ -1,0 +1,78 @@
+# PwnTerm Capability Improvements (Trace-Driven)
+
+This is a working log of the capability changes made from real trace experiments on
+2026-12-29. The experiments used the free `deepseek-flash` gateway, an isolated local
+WAF lab, and authorized SERES SRC assets. Raw experiment artifacts remain untracked in
+`reports/`; the experiment narrative is in [ARTEX-LAB-COMPARISON.md](ARTEX-LAB-COMPARISON.md).
+
+The goal was not to add defensive prompt text. Each change came from an observed
+model/tool interaction: a wrong field name, a missed search, a browser promise that was
+not awaited, a WAF challenge pattern that wasted turns, or a cache drop that needed
+explanation.
+
+## 1. Evidence and traffic workflow
+
+| Change | Why | Files / tests |
+| --- | --- | --- |
+| `traffic_search` host filter accepts a bare hostname and matches an explicit port | The model searched `host=lab-target` while the stored authority was `lab-target:8080`; the empty result caused duplicate requests | `internal/platform/store.go`, `internal/platform/store_test.go` |
+| Optional `status` filter in `traffic_search` | Real scans mix 200/403/404 rows; the model often needs only one status | `internal/platform/types.go`, `internal/platform/store.go`, `internal/tools/workbench_tools.go` |
+| Candidate `report_finding` lists matching recorded traffic | The model first linked model-authored evidence, then had to discover the real traffic manually | `internal/tools/platform_tools.go`, `internal/tools/report_finding_traffic_hint_test.go` |
+| Hint ignores model-authored evidence and only suppresses on `TrustTarget` evidence | A model-written `evd_...` was incorrectly treated as "real" evidence and hid the hint | same files |
+| Hint ranks exact URL/path and 2xx/3xx before unrelated 4xx rows | A successful proof can be buried under scan noise | same files |
+| Hint names `record_evidence traffic_id=...` (not `evidence_ref`) | The first hint named the wrong tool field | same files |
+| `report_finding` accepts numeric strings for `cvss` / `confidence` | A real run passed `"cvss":"5.3"` and lost a turn to a JSON type error | `internal/tools/platform_tools.go`, `internal/tools/report_finding_flex_test.go` |
+
+## 2. Browser and WAF capability
+
+| Change | Why | Files / tests |
+| --- | --- | --- |
+| `browser evaluate` awaits promises by default | An async `fetch(...).then(...)` returned an empty object; the model had to store `window.__probe` and poll | `internal/browser/manager.go`, `internal/browser/evaluate_promise_test.go` |
+| Browser schema says promises are awaited | The model needed to know async fetch results are returned directly | `internal/tools/browser_tool.go` |
+| WAF playbook records Aliyun/managed challenge fingerprints | Real `ir.seres.cn` and `glms.seres.cn` runs spent turns rediscovering challenge pages, static-extension behavior, `HEAD`, XFF 405, and path variants | `internal/tools/builtin/pwnterm-tradecraft/references/waf-bypass.md` |
+| WAF playbook recommends a real browser early for cookie-setting JS challenges | Manual deobfuscation of an inline challenge consumed several turns before Chromium solved it | same file |
+| WAF playbook covers TLS/JS-fingerprint challenge and browser same-origin fetch | After a reboot, a solved cookie was re-challenged through the non-browser HTTP client; browser `fetch` was the reliable path | same file |
+| WAF playbook warns that `Accept: text/html` can turn a 401 into a 200 HTML error page | A real `idp-h5/ierp/` probe produced 200 HTML that was not an auth bypass | same file |
+| Auth-boundary playbook treats 500 auth failures as a lead, requiring handler/data differential | `glms.seres.cn` routes returned 500 instead of 401; without a data/handler difference this is not a bypass | `internal/tools/builtin/bughunt-auth-boundary/SKILL.md` |
+| FineBI/FineReport product notes | `selfbi.seres.cn:333` runs repeatedly re-tested the same WAF-blocked file/traversal paths and login/upload routes | `internal/tools/builtin/pwnterm-tradecraft/references/waf-bypass.md` |
+
+## 3. Runtime and agent behavior
+
+| Change | Why | Files / tests |
+| --- | --- | --- |
+| Removed `--max-turns` from all server run/queue scripts; sub-agent default changed from 50 to 0 (unlimited) | The operator explicitly wanted free-gateway tokens used without an artificial turn cap; a real glms run stopped at 16 turns mid-investigation | `internal/constants/tools.go`, `internal/cli/agent_runs.go`, `internal/cli/subagent_limits_test.go` |
+| Scheduler default parallel worker pool raised to 4 | Multi-agent assessments benefit from a wider default pool; task budget still overrides | `internal/orchestrator/scheduler.go` |
+
+Explicit limits remain available (`PWNTERM_SUBAGENT_MAX_TURNS`, `MaxTurns`, task budgets) for
+operators who want them.
+
+## 4. Evaluation and trace tooling
+
+| Change | Why | Files / tests |
+| --- | --- | --- |
+| WAF bypass loopback E2E | Deterministic proof that encoded raw path reaches a blocked endpoint | `pwnterm-eval/tests/test_waf_bypass_e2e.py` |
+| Trace analyzer correlates low-cache turns with request prefix and `tools_sha256` | Real SRC traces showed cache drops exactly when `ToolSearch` changed the tool schema | `pwnterm-eval/scripts/analyze_trace.py`, `tests/test_analyze_trace.py` |
+| Low-cache diagnostics include cache-read tokens, message count/chars, prompt hash and a summary count | Needed to separate tool-loading misses from provider cache-boundary behavior | same files |
+| Live free-gateway E2E | The eval harness can now run `basic/file/progressive/bola` through an OpenAI-compatible gateway, not only the DeepSeek official key | `pwnterm-eval/tests/test_live_gateway.py` |
+
+## 5. Verification snapshot
+
+- `go test ./...` in the main repository: passing.
+- `pwnterm-eval` non-live: **28 passed, 3 deselected** (the deselected tests are opt-in live).
+- Free-gateway live run with `basic,file,progressive,bola`: **passed** (about two minutes;
+  trace schema v2 and 1M context on all four scenarios).
+- A v22 lab E2E validated the candidate-finding traffic hint: 8 turns, 100.9 s, exit 0.
+- A browser test validated async `fetch` in `browser evaluate` returning its resolved value.
+
+## 6. Current limitations and next candidates
+
+- `browser evaluate` now awaits promises, but a page promise that never resolves is still
+  bounded by the browser action timeout.
+- ToolSearch still changes the top-level tool schema, so a newly loaded tool can cause one
+  low-cache turn. Preloading all tools would increase every prompt; the trace analyzer now
+  makes the tradeoff visible.
+- A real browser can pass a TLS/JS-fingerprint WAF while the harness HTTP client is
+  re-challenged. A first-class browser-fetch action could make this smoother, but would add
+  schema size; `browser evaluate` currently covers the flow.
+- Public-scope Web assets have been broadly covered; future work should favor deeper
+  authenticated/business-logic testing on a small number of high-value assets over more
+  fingerprint sweeps.

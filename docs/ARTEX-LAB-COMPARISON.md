@@ -9,6 +9,9 @@ The architecture discussion remains in [ARTEX-COMPARISON.md](ARTEX-COMPARISON.md
 document covers the lab setup, measured traces, observed behavior and the code changes that
 came out of the run.
 
+A consolidated list of trace-driven changes is in
+[CAPABILITY-IMPROVEMENTS.md](CAPABILITY-IMPROVEMENTS.md).
+
 ## 1. Isolated lab
 
 The lab is a small Python HTTP target on a private Docker network:
