@@ -74,7 +74,7 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 
 ## Current server state
 
-- `pwnterm` binary: v46, `sha256 a6eec772ce8c373971bc4183db2eeabb11faaf6d17736faeeb3733369ce1cf2e`.
+- `pwnterm` binary: v47, `sha256 a99f07ac436980811c6d680bb3baf02e0ed8944f0677446ea784ae622fc789f3`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
