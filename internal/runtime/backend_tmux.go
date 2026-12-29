@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 const (
@@ -46,7 +48,7 @@ func tmuxAvailable() (bool, string) {
 func tmuxSocketDir() (string, error) {
 	dir := strings.TrimSpace(os.Getenv("PWNTERM_TMUX_SOCKET_DIR"))
 	if dir == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home := storage.UserHomeDir(); home != "" {
 			dir = filepath.Join(home, ".pwnterm", "tmux")
 		} else {
 			dir = filepath.Join(os.TempDir(), "pwnterm-tmux")

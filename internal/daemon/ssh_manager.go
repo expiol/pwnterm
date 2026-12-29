@@ -14,6 +14,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/fleet"
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // sshBin is the ssh client binary. Tests override it with a fake wrapper.
@@ -235,7 +236,7 @@ func (m *SSHNodeManager) localBinaryFor(osName, arch string) ([]byte, error) {
 			return os.ReadFile(exe)
 		}
 	}
-	home, _ := os.UserHomeDir()
+	home := storage.UserHomeDir()
 	candidate := filepath.Join(home, ".pwnterm", "bin", "pwnterm-"+osName+"-"+arch)
 	if data, err := os.ReadFile(candidate); err == nil {
 		return data, nil

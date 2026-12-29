@@ -24,7 +24,7 @@ func SensitivePwntermPath(path string) bool {
 		return false
 	}
 	if strings.HasPrefix(path, "~/") || path == "~" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home := storage.UserHomeDir(); home != "" {
 			if path == "~" {
 				path = home
 			} else {

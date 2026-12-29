@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // MaxOutputSize is the maximum output size in bytes.
@@ -83,7 +85,7 @@ func WriteFileSync(filepath string, content string, perm ...fs.FileMode) error {
 // GetDisplayPath returns a user-friendly path.
 func GetDisplayPath(filePath string) string {
 	cwd, _ := os.Getwd()
-	homeDir, _ := os.UserHomeDir()
+	homeDir := storage.UserHomeDir()
 
 	// Use relative path if in current working directory
 	if cwd != "" {
@@ -220,7 +222,7 @@ func PathsEqual(path1, path2 string) bool {
 // ExpandPath expands ~ and environment variables in a path.
 func ExpandPath(path string) string {
 	if strings.HasPrefix(path, "~/") {
-		homeDir, _ := os.UserHomeDir()
+		homeDir := storage.UserHomeDir()
 		if homeDir != "" {
 			path = filepath.Join(homeDir, path[2:])
 		}

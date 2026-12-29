@@ -19,6 +19,7 @@ import (
 	"github.com/expiol/pwnterm/internal/query"
 	rtpkg "github.com/expiol/pwnterm/internal/runtime"
 	"github.com/expiol/pwnterm/internal/sanitize"
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/tools"
 )
 
@@ -1226,7 +1227,7 @@ var sensitiveHostTokens = []string{
 
 func touchesSensitiveHostResource(toolName string, input json.RawMessage) (bool, string) {
 	rawLower := strings.ToLower(string(input))
-	home, _ := os.UserHomeDir()
+	home := storage.UserHomeDir()
 	checkPath := func(candidate string) (bool, string) {
 		c := strings.TrimSpace(candidate)
 		if c == "" {

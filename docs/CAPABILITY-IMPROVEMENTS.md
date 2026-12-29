@@ -80,6 +80,9 @@ the allowed-directory check behaves consistently in minimal services. Test:
 The resolution is centralized in `storage.UserHomeDir()` and reused by storage,
 `audit_path_guard`, `PermissionManager.ValidatePath`, `utils.GetHomeDir` and the tool
 catalog's PATH discovery, plus the Bash command environment's PATH supplementation.
+The same fallback now covers `utils.ExpandPath`/`GetDisplayPath`, the Read tool's
+`~` expansion, tmux socket discovery, the SSH binary cache, CLI sensitive-resource
+detection and the runtime bridge.
 
 The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-RECOVERY.md).
 

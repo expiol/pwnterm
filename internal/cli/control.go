@@ -15,6 +15,7 @@ import (
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin/c2broker"
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 	"github.com/expiol/pwnterm/internal/utils"
@@ -93,7 +94,7 @@ func (a *App) awaitApprovalLine(ctx context.Context, body, label string, leading
 // credential locations (~/.ssh, ~/.aws, ~/.pwnterm, /etc/shadow, /etc/sudoers,
 // ~/.kube, ~/.gnupg, ~/.docker/config.json, ~/.netrc, ~/.npmrc).
 func touchesSensitiveCredentialPath(toolName string, input json.RawMessage) (bool, string) {
-	home, _ := os.UserHomeDir()
+	home := storage.UserHomeDir()
 	extraTokens := append([]string{
 		"/.ssh/", "/.ssh", ".ssh/",
 		"/.aws/", "/.aws", ".aws/",
