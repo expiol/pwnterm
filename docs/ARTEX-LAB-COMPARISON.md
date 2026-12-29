@@ -163,3 +163,12 @@ the only tool-schema change was at turn 2, and the single low-cache turn (60.0% 
 had stable prefix and tool hashes, pointing to provider cache-boundary behavior rather than a
 prompt-prefix regression. No in-scope high-impact finding was produced; the real API host is
 out of scope and was not contacted.
+
+A trace-enabled run on the previously untested public-scope host `dcs.seres.cn` (15 calls,
+451,027 input tokens, 320,128 cache-read tokens, 12,207 output tokens, 264 s, exit 0) had no
+low-cache turns and one tool-schema change at turn 2. It produced one medium candidate:
+spoofed `X-Forwarded-For` / `X-Real-IP` values bypassed the `untrusted_network` gate and
+returned the SPA, but every tested `/api` route still returned `401 未经授权`. That is not a
+high-impact data/auth bypass and should not be submitted as one; the trace is useful because
+the model distinguished "trust gate bypass" from "authenticated data access" and kept the
+finding at medium.
