@@ -24,6 +24,7 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
+	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -894,9 +895,13 @@ func (s *Session) TypeSelectorWithFallback(selector, text string) (fallback bool
 }
 
 // Evaluate evaluates a JavaScript expression in the page and decodes its JSON
-// result into out. The caller must treat page values as untrusted.
+// result into out. Promises are awaited so an async fetch in the expression
+// returns its resolved value instead of an empty object. The caller must treat
+// page values as untrusted.
 func (s *Session) Evaluate(expression string, out any) error {
-	return s.do(chromedp.Evaluate(expression, out))
+	return s.do(chromedp.Evaluate(expression, out, func(p *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
+		return p.WithAwaitPromise(true)
+	}))
 }
 
 // FindChromeExecutable discovers a local Chrome/Chromium/Edge executable.

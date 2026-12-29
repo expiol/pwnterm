@@ -191,6 +191,12 @@ re-solved the challenge, but the harness HTTP client was re-challenged on cookie
 the API probes ran as same-origin `fetch` inside the browser session. The WAF playbook now
 records this TLS/JS-fingerprint case and the browser-fetch fallback.
 
+That browser-fetch flow exposed a small UX gap: `browser evaluate` returned an empty object
+for an async `fetch(...).then(...)` expression because the CDP call did not await promises,
+forcing the model to store `window.__probe` and poll it in later turns. `Session.Evaluate`
+now sets `AwaitPromise(true)`, so async page expressions return their resolved value directly.
+Test: `internal/browser/evaluate_promise_test.go`.
+
 A trace-enabled run against the public-scope path `idp-h5.seres.cn/ierp/` (29 calls,
 1,047,457 input tokens, 789,504 cache-read tokens, 54,998 output tokens, 28 turns, 900 s
 timeout) found no high-impact issue. The host is a Feilian AGW/OIDC gateway: dynamic paths
