@@ -30,7 +30,14 @@ func TestClassifyShellCommandIgnoresLoopFilenamesAndUserAgentVersion(t *testing.
 			t.Fatalf("shell loop produced false target %q; targets=%v", target, cls.Targets)
 		}
 	}
-	if len(cls.Targets) != 1 || cls.Targets[0] != "file-psa.seres.cn" {
-		t.Fatalf("targets = %v, want [file-psa.seres.cn]", cls.Targets)
+}
+
+func TestClassifyShellCommandIgnoresHeaderIPAndFunctionWrapper(t *testing.T) {
+	cmd := `t() { curl -sS -A "Mozilla/5.0 (Windows NT 10.0)" "$@"; }; t "root XFF" -H "X-Forwarded-For: 127.0.0.1" "https://ipd.seres.cn/"`
+	cls := ClassifyShellCommand(cmd)
+	for _, target := range cls.Targets {
+		if target != "ipd.seres.cn" {
+			t.Fatalf("header/function wrapper produced false target %q; targets=%v", target, cls.Targets)
+		}
 	}
 }

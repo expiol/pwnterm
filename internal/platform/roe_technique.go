@@ -417,7 +417,9 @@ func ClassifyShellCommand(cmd string) ActionClassification {
 		bin := strings.ToLower(filepath.Base(tokens[0]))
 		var segTargets []string
 		var segPorts []int
-		if !localNonNetworkBinaries[bin] {
+		_, isRawNetwork := rawSocketBinaries[bin]
+		_, isProxyNetwork := proxyAwareOffensiveBinaries[bin]
+		if isRawNetwork || isProxyNetwork {
 			segTargets, segPorts = extractTargetsFromCommandTokens(tokens[1:])
 			for _, t := range segTargets {
 				targets = appendUniqueString(targets, t)
@@ -525,6 +527,10 @@ func stripLeadingEnvAndWrappers(tokens []string) []string {
 			}
 			continue
 		}
+		if base == "do" || base == "then" || base == "else" || base == "elif" {
+			i++
+			continue
+		}
 		break
 	}
 	return tokens[i:]
@@ -585,8 +591,17 @@ func extractTargetsFromCommandTokens(tokens []string) ([]string, []int) {
 			continue
 		}
 		if strings.HasPrefix(tok, "-") {
-			if commandFlagTakesValue(tok) && i+1 < len(tokens) {
+			if commandFlagTakesValue(tok) {
+				// Skip the flag's value tokens (headers/user-agent/body) until the
+				// next flag or URL argument. Quoted values are split by Fields().
 				i++
+				for i < len(tokens) {
+					next := strings.Trim(tokens[i], `"'`)
+					if strings.HasPrefix(next, "-") || strings.Contains(next, "://") {
+						break
+					}
+					i++
+				}
 			}
 			continue
 		}
