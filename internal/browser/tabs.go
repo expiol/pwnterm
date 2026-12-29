@@ -185,6 +185,11 @@ func (s *Session) SwitchTab(id string) error {
 // returns. If that navigation fails, the new tab is closed again and the
 // previous active tab is restored.
 func (s *Session) NewTab(rawURL string) (TabInfo, error) {
+	return s.NewTabWithTimeout(rawURL, 0)
+}
+
+// NewTabWithTimeout is NewTab with an optional bounded initial-navigation timeout.
+func (s *Session) NewTabWithTimeout(rawURL string, timeout time.Duration) (TabInfo, error) {
 	if s == nil {
 		return TabInfo{}, ErrSessionClosed
 	}
@@ -227,7 +232,7 @@ func (s *Session) NewTab(rawURL string) (TabInfo, error) {
 	// about:blank frame and the navigation below).
 	s.switchRecordingTo(tab)
 	if u != "" && !strings.EqualFold(u, "about:blank") {
-		if err := s.runTabLocked(tab, navigationActionTimeout, chromedp.Navigate(u)); err != nil {
+		if err := s.runTabLocked(tab, boundedNavigationTimeout(timeout), chromedp.Navigate(u)); err != nil {
 			s.removeTabLocked(tab)
 			if prev != nil {
 				s.setActiveLocked(prev)

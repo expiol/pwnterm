@@ -36,6 +36,7 @@ const (
 	// renderer or a hung page load cannot stall a tool call indefinitely.
 	defaultActionTimeout    = 20 * time.Second
 	navigationActionTimeout = 45 * time.Second
+	maxNavigationTimeout    = 3 * time.Minute
 	snapshotActionTimeout   = 20 * time.Second
 	maxSnapshotText         = 64 * 1024
 	maxAXText               = 48 * 1024
@@ -737,12 +738,18 @@ func validNavigateURL(raw string) error {
 // waits for the load event. Scope and network policy are enforced by the
 // PwnTerm egress gateway configured as ProxyURL.
 func (s *Session) Navigate(rawURL string) error {
+	return s.NavigateWithTimeout(rawURL, 0)
+}
+
+// NavigateWithTimeout is Navigate with an optional bounded navigation timeout.
+// A non-positive timeout keeps the default navigationActionTimeout.
+func (s *Session) NavigateWithTimeout(rawURL string, timeout time.Duration) error {
 	if err := validNavigateURL(rawURL); err != nil {
 		return err
 	}
 	target := strings.TrimSpace(rawURL)
 	return s.withActiveTab(func(tab *Tab) error {
-		if err := s.runTabLocked(tab, navigationActionTimeout, chromedp.Navigate(target)); err != nil {
+		if err := s.runTabLocked(tab, boundedNavigationTimeout(timeout), chromedp.Navigate(target)); err != nil {
 			return err
 		}
 		// The new document has a different title; the previous title is stale
@@ -750,6 +757,16 @@ func (s *Session) Navigate(rawURL string) error {
 		s.setTabMeta(tab, target, "")
 		return nil
 	})
+}
+
+func boundedNavigationTimeout(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return navigationActionTimeout
+	}
+	if timeout > maxNavigationTimeout {
+		return maxNavigationTimeout
+	}
+	return timeout
 }
 
 // Snapshot is a bounded observation of the current page.

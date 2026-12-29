@@ -224,3 +224,10 @@ payloads were blocked by the edge WAF with 405/502; 200 empty bodies were not tr
 reads. `/decision/view/ReportServer` exists but its payloads were WAF-blocked, and the
 `/login/usernames` and `/v10/attach/upload` routes are POST-only/auth-gated. The WAF playbook
 now records these FineBI/FineReport product notes.
+
+A browser-focused trace run on `evm.dfsk.com.cn/cjma/main` (18 calls, 638,031 input tokens,
+460,160 cache-read tokens, 19,469 output tokens, 17 turns, 505 s, exit 0) confirmed a silent
+L7 blackhole: TCP and TLS 1.2 complete, but the origin returns zero HTTP bytes for 60-76 s;
+h2c and TLS 1.3-only paths are closed. This is not a WAF/JS challenge. The model passed
+`timeout_ms: 60000` to `browser navigate` but still hit the fixed 45 s cap, so the browser
+tool now honors `timeout_ms` for open/navigate/new_tab (default 45 s, maximum 180 s).
