@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/utils"
 )
 
@@ -213,9 +214,9 @@ func (a *AWSAuthManager) getAWSCredsFromCLIConfig() (*AWSCredentials, error) {
 	}
 
 	// Read credentials file
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
+	home := storage.UserHomeDir()
+	if home == "" {
+		return nil, fmt.Errorf("operator home directory is unavailable")
 	}
 
 	credsPath := home + "/.aws/credentials"

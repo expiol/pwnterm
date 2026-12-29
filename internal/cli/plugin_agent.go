@@ -15,6 +15,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/plugin"
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/tools"
 	"github.com/expiol/pwnterm/internal/types"
 )
@@ -230,7 +231,7 @@ func pluginInstallConfigSensitivePath(cfg, cwd string) (bool, string) {
 	}
 	expanded := cfg
 	if expanded == "~" || strings.HasPrefix(expanded, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home := storage.UserHomeDir(); home != "" {
 			if expanded == "~" {
 				expanded = home
 			} else {

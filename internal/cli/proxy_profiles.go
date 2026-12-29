@@ -502,7 +502,7 @@ func pwntermSensitivePath(raw, cwd string) bool {
 	raw = strings.TrimPrefix(raw, "file://")
 	expanded := raw
 	if strings.HasPrefix(expanded, "~/") || expanded == "~" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home := storage.UserHomeDir(); home != "" {
 			if expanded == "~" {
 				expanded = home
 			} else {
@@ -511,7 +511,7 @@ func pwntermSensitivePath(raw, cwd string) bool {
 		}
 	}
 	if strings.HasPrefix(expanded, "$HOME/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home := storage.UserHomeDir(); home != "" {
 			expanded = filepath.Join(home, expanded[len("$HOME/"):])
 		}
 	}

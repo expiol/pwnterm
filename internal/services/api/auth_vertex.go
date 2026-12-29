@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/utils"
 )
 
@@ -370,9 +371,9 @@ func (g *GoogleAuthManager) getCredsFromGcloud(ctx context.Context) (*GoogleCred
 // getADC gets Application Default Credentials.
 func (g *GoogleAuthManager) getADC(ctx context.Context) (*GoogleCredentials, error) {
 	// Check for ADC file in standard location
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
+	home := storage.UserHomeDir()
+	if home == "" {
+		return nil, fmt.Errorf("operator home directory is unavailable")
 	}
 
 	adcPath := filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")

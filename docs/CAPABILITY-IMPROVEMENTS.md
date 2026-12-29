@@ -82,7 +82,9 @@ The resolution is centralized in `storage.UserHomeDir()` and reused by storage,
 catalog's PATH discovery, plus the Bash command environment's PATH supplementation.
 The same fallback now covers `utils.ExpandPath`/`GetDisplayPath`, the Read tool's
 `~` expansion, tmux socket discovery, the SSH binary cache, CLI sensitive-resource
-detection and the runtime bridge.
+detection, the runtime bridge, plugin/Sliver `~` expansion, proxy-profile paths,
+remote-hub SSH keys and the AWS/Vertex credential paths. No non-test code calls
+`os.UserHomeDir()` directly anymore.
 
 The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-RECOVERY.md).
 

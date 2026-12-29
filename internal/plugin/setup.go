@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/expiol/pwnterm/internal/platform"
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // Real C2 setup wizard core (design v3.5.1).
@@ -146,8 +147,8 @@ func resolveSliverConfigPath(cwd, path string, resolveSymlinks bool) (string, er
 		return "", fmt.Errorf("sliver operator config path is empty")
 	}
 	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		home, herr := os.UserHomeDir()
-		if herr != nil || strings.TrimSpace(home) == "" {
+		home := storage.UserHomeDir()
+		if strings.TrimSpace(home) == "" {
 			return "", fmt.Errorf("cannot resolve ~ in the Sliver operator config path: operator home directory is unavailable")
 		}
 		if p == "~" {

@@ -20,6 +20,7 @@ import (
 	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/query"
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/types"
 )
 
@@ -899,7 +900,7 @@ func (a *App) deployCloudHub(ctx context.Context, spec CloudDeploySpec) (string,
 	}
 	if key := strings.TrimSpace(spec.SSHKeyPath); key != "" {
 		if strings.HasPrefix(key, "~/") {
-			if home, herr := os.UserHomeDir(); herr == nil {
+			if home := storage.UserHomeDir(); home != "" {
 				key = filepath.Join(home, strings.TrimPrefix(key, "~/"))
 			}
 		}
