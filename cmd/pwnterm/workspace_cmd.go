@@ -170,6 +170,17 @@ var findingListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if jsonFlag {
+			if findings == nil {
+				findings = []platform.Finding{}
+			}
+			raw, err := json.MarshalIndent(findings, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
 		if len(findings) == 0 {
 			fmt.Println("No findings.")
 			return nil
