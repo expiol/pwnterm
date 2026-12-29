@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.9.2] - 2026-12-29
+
+### Added & Improved
+
+- **Full Run-Tree Trajectory Recording & Eval Observability (P0)**:
+  - **Durable Sub-Agent & DAG Scheduler Run Trees**: Delegated `Agent` sub-agents and autonomous Hypothesis DAG passes (`planner`, `challenger`, `worker`) now create linked durable `runs` rows (`parent_run_id`) and persist complete append-only `run_<id>.events.jsonl` trajectories (including reasoning/thinking blocks, tool calls/results, checkpoints, cold raw-output artifacts, and terminal `run_finished` summaries) with strict cross-task rollout and taint-signal isolation.
+  - **Mid-Run Unbound-to-Bound Rollout Adoption**: Runs starting unbound at Turn 0 automatically adopt their `runs.task_id` and migrate `GlobalRunsDir()` JSONL rollouts into `engagements/<PWN-N>/sessions/` on `configure_engagement` (`Store.BindRunToTask`), while keeping `Store.LatestRun` pinned to `main` session runs first for `--resume` and closing/re-allocating runs cleanly across task switches.
+  - **Tree Token Usage & Cost Roll-Up**: Sub-agent token usage, prompt-cache hits, API latency, and USD/CNY spend now fold thread-safely into parent `QueryEngine` totals and headless `--json` `ResultMessage` (`usage` / `total_cost_usd` plus `own_usage`, `children_usage`, `own_cost_usd`, `children_cost_usd`, `child_runs`, and `run_id`).
+  - **Correlated `TraceEvent` & Structured `RunEvent.DecisionContext`**: `PWNTERM_TRACE_FILE` request/response pairs now stamp `trace_call_id`, `run_id`, `parent_run_id`, `session_id`, `task_id`, `agent_role`, `hypothesis_id`, `turn_index`, `active_skills`, `sticky_skill`, `cache_hit_rate`, `cost_usd`, and `tool_use_names`; `RunEvent.DecisionContext` records per-turn model/cache/skill provenance and per-tool truncation byte ratios, `ToolSearch` unlocked tools/misses, explicit `Skill` loads, and skipped/denied tool classifications while preserving 1:1 `tool_result` pairing for `FoldSurface` crash recovery.
+
 ## [3.9.1] - 2026-12-28
 
 ### Changed & Fixed
