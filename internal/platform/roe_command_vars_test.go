@@ -41,3 +41,11 @@ func TestClassifyShellCommandIgnoresHeaderIPAndFunctionWrapper(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyShellCommandKeepsQuotedSemicolon(t *testing.T) {
+	cmd := `curl -sS -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" "https://file-psa.seres.cn/$p"`
+	cls := ClassifyShellCommand(cmd)
+	if len(cls.Targets) != 1 || cls.Targets[0] != "file-psa.seres.cn" {
+		t.Fatalf("quoted semicolon broke URL target extraction: targets=%v", cls.Targets)
+	}
+}

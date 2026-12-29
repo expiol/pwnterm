@@ -132,7 +132,6 @@ var inlineInterpreterBinaries = map[string]bool{
 	"zsh":        true,
 }
 
-var shellSegmentSplitter = regexp.MustCompile(`(?m)[;&|\n]+`)
 var urlInArgRE = regexp.MustCompile(`https?://[^\s'"<>]+`)
 var hostPortInArgRE = regexp.MustCompile(`^([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$`)
 
@@ -394,7 +393,7 @@ func ClassifyShellCommand(cmd string) ActionClassification {
 		}
 	}
 
-	segments := shellSegmentSplitter.Split(cmd, -1)
+	segments := splitShellSegments(cmd)
 	bestTech := TechniqueNonTarget
 	bestRank := 0
 	bypassesProxy := false
@@ -536,6 +535,52 @@ func stripLeadingEnvAndWrappers(tokens []string) []string {
 	return tokens[i:]
 }
 
+// splitShellSegments splits on unquoted ; & | and newlines. A regexp split
+// would incorrectly break User-Agent values such as "Windows NT 10.0; Win64".
+func splitShellSegments(cmd string) []string {
+	var segments []string
+	var b strings.Builder
+	var quote rune
+	escaped := false
+	flush := func() {
+		if s := strings.TrimSpace(b.String()); s != "" {
+			segments = append(segments, s)
+		}
+		b.Reset()
+	}
+	for _, r := range cmd {
+		if escaped {
+			b.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			b.WriteRune(r)
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			b.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			b.WriteRune(r)
+			continue
+		}
+		if r == ';' || r == '&' || r == '|' || r == '\n' {
+			flush()
+			continue
+		}
+		b.WriteRune(r)
+	}
+	flush()
+	return segments
+}
+
 func hasInlineCodeExecution(bin string, args []string) bool {
 	for _, a := range args {
 		switch bin {
@@ -601,6 +646,9 @@ func extractTargetsFromCommandTokens(tokens []string) ([]string, []int) {
 						break
 					}
 					i++
+				}
+				if i < len(tokens) {
+					i-- // let the outer loop process the next flag or URL
 				}
 			}
 			continue
