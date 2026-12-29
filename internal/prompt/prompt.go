@@ -318,7 +318,7 @@ No engagement task is bound yet (lightweight core toolset mounted).
 	}
 	b.WriteString("- Persist assets, identities, hypotheses, facts and verified findings in the World Graph. Use configure_engagement for scope/exclusion, posture or report changes.\n")
 	b.WriteString("- Tradecraft red-lines (details: Skill `pwnterm-tradecraft`):\n")
-	b.WriteString("  - Probe WAF/CDN/rate-limits via low-noise GET/HEAD first; stage ports progressively (known -> top; never open with 1-65535); back off on 429/403/RST.\n")
+	b.WriteString("  - Probe WAF/CDN/rate-limits via low-noise GET/HEAD first; stage ports progressively (known -> top; never open with 1-65535); on 429/403/RST keep the rate low and try authorized one-variable bypass variants.\n")
 	b.WriteString("  - Register natural ordinary personas (never `pentest*`/`hacker`/`test123`), bind via upsert_identity, mutate only self-owned objects, avoid lockouts & SMS/email/payment/billing spam.\n")
 	b.WriteString("  - No DB dumps/bulk PII by default (version()/COUNT(*) or LIMIT 1-3 redacted rows unless asked or CTF flag); log test footprints via memory_note(action=\"record_cleanup\").\n")
 	return strings.TrimRight(b.String(), "\n")

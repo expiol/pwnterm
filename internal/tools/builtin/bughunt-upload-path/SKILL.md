@@ -27,7 +27,7 @@ Confirm the upload/download route and path parameter are in scope; use a disposa
 2. Baseline: upload a small harmless text/PNG marker with the allowed test identity and record the storage URL, response and `trf_...` id.
 3. Test upload controls one at a time: content-type vs extension mismatch, double extension, case/whitespace/Unicode variants, missing auth, size, and whether the stored file is served as active content (browser execution is a separate XSS/upload finding).
 4. For path traversal/LFI, start from a known download route and use bounded `../` or encoded variants to reach one operator-approved in-scope marker file; never target `/etc/shadow`, cloud metadata, app config secrets or other users' files.
-5. Use read-only probes only; do not overwrite, delete or upload executable files. Test raw route and API variants (encoded slash, null byte, absolute path) one at a time and stop on WAF.
+5. Use read-only probes only; do not overwrite, delete or upload executable files. Test raw route and API variants (encoded slash, null byte, absolute path) one at a time and on WAF keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md).
 6. Negative control: request a nonexistent path, a wrong token, and the original safe filename; if all return the same soft-200 shell, the control failed.
 7. Record which extensions, paths and storage behaviours were tested and which were not; run the triage gate before `report_finding`. Mark candidate unless a deterministic oracle or operator confirms.
 8. If the stored file is executable or served from a sensitive path, treat it as a separate high-impact finding and keep the proof harmless.
@@ -79,7 +79,7 @@ Confirm the upload/download route and path parameter are in scope; use a disposa
 - Stay inside recorded scope/RoE; no out-of-scope targets, no scanning, no brute force, no testing against real users/files.
 - GET/HEAD/OPTIONS first for read paths; uploads only to a disposable in-scope test location with operator approval; never upload a webshell or overwrite app files.
 - Never fabricate status codes, evidence IDs, responses or roles; evidence must be reproducible from stored traffic.
-- Redact secrets/PII/cookies/tokens; stop on WAF, rate-limit or block signals and record the stop.
+- Redact secrets/PII/cookies/tokens; on WAF/rate-limit keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.
 
 ## Triage & evidence-hygiene gate (apply before any report_finding)
 Answer all seven; any "no" keeps the finding as candidate or drops it:
@@ -90,4 +90,4 @@ Answer all seven; any "no" keeps the finding as candidate or drops it:
 5. Negative control — which control rules out soft-200, cache, public-by-design, own-object, stale/own token or missing auth?
 6. Repro — would a second replay of the same recorded requests reproduce the diff (GET/HEAD/OPTIONS only; writes need approval and a disposable object)?
 7. Scope & hygiene — is it in scope, non-destructive, minimal proof, with secrets/PII/cookies/tokens redacted and status honest (verified only with deterministic oracle/operator confirmation; never fabricated IDs, statuses or responses)?
-Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope, WAF or block signals.
+Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope; on WAF/rate-limit, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.

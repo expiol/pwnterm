@@ -28,7 +28,7 @@ Confirm the exact parameter and HTTP method are in scope; prefer a GET/read-only
 3. Probe with read-only boolean pairs (`1=1` vs `1=2`, or `' AND 1=1--` vs `' AND 1=2--` only where the quote context is known). Compare status, length, JSON shape and stable fields, not just 200.
 4. Use a bounded time-based check only if boolean signals are inconclusive: compare baseline and a known delay (for example 2s) across repeated runs; allow for server jitter and verify with a second equivalent expression.
 5. Try one error-based diagnostic only to confirm DBMS family (syntax error strings vs generic 500). Do not use `UNION SELECT` to extract real rows unless the operator explicitly asks and data is synthetic; never use `INTO OUTFILE`, stacked writes or destructive statements.
-6. Vary one dimension at a time: parameter position, quote/context, numeric vs string, URL encoding and case. Stop on 429/WAF/block signals and record the stop.
+6. Vary one dimension at a time: parameter position, quote/context, numeric vs string, URL encoding and case. On 429/WAF/block signals, keep the rate low, try authorized one-variable WAF-aware bypass (waf-bypass.md), then record the dead-end only if the bypass variants fail.
 7. Save the minimal positive and negative traffic/evidence; if confirming with an oracle, bind the exact finding URL and evidence. Run the triage gate before `report_finding`.
 8. Mark candidate unless a deterministic oracle or operator verification confirms the finding; state which probes were inconclusive.
 
@@ -59,7 +59,7 @@ Confirm the exact parameter and HTTP method are in scope; prefer a GET/read-only
 - Real `trf_...` traffic IDs (or `evd_...` evidence IDs) for the baseline, the positive pair and the negative control; never invent IDs or responses.
 - Exact parameter, request line, status, length, stable field diff and repeated timing values; include the minimal payload only.
 - Role matrix: record which identity role(s) sent baseline/positive/negative requests (and the expected auth level); unauth vs authenticated rows must be labelled.
-- DBMS-family hint and probe count; list probes not run and any WAF/rate-limit stop.
+- DBMS-family hint and probe count; list probes not run and any WAF/rate-limit backoff and bypass attempts.
 - If using an oracle, bind the verified URL and receipt; otherwise the finding stays candidate.
 
 ## Mapping
@@ -78,7 +78,7 @@ Confirm the exact parameter and HTTP method are in scope; prefer a GET/read-only
 - Stay inside recorded scope/RoE; no out-of-scope targets, no scanning, no brute force or large payload dictionaries.
 - GET/HEAD/OPTIONS first; do not write via SQL, do not run stacked queries, `INTO OUTFILE`, `DROP`/`SLEEP` bombs or data extraction beyond synthetic proof.
 - Never fabricate status codes, evidence IDs, responses or roles; evidence must be reproducible from stored traffic.
-- Redact secrets/PII/cookies/tokens; stop on WAF, rate-limit or block signals and record the stop.
+- Redact secrets/PII/cookies/tokens; on WAF/rate-limit keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.
 
 ## Triage & evidence-hygiene gate (apply before any report_finding)
 Answer all seven; any "no" keeps the finding as candidate or drops it:
@@ -89,4 +89,4 @@ Answer all seven; any "no" keeps the finding as candidate or drops it:
 5. Negative control — which control rules out soft-200, cache, public-by-design, own-object, stale/own token or missing auth?
 6. Repro — would a second replay of the same recorded requests reproduce the diff (GET/HEAD/OPTIONS only; writes need approval and a disposable object)?
 7. Scope & hygiene — is it in scope, non-destructive, minimal proof, with secrets/PII/cookies/tokens redacted and status honest (verified only with deterministic oracle/operator confirmation; never fabricated IDs, statuses or responses)?
-Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope, WAF or block signals.
+Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope; on WAF/rate-limit, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.

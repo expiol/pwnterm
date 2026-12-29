@@ -30,9 +30,9 @@ Change one dimension per request:
 2. For the confirmed vulnerable endpoint, capture a passing baseline and the blocked payload.
 3. Try 5-10 targeted variants, low rate (≤2 rps unless RoE allows more), one variable at a time.
 4. Compare response status, length, content-type, body diff and execution evidence (oracle/control). Keep only variants where the app really processed the input.
-5. If a rule blocks a whole family, back off and switch to an alternate in-scope endpoint or encoding layer; do not loop or increase concurrency.
+5. If a rule blocks a whole family, switch to an alternate in-scope endpoint or encoding layer; do not loop the identical blocked payload or increase concurrency.
 6. Report the *application vulnerability* and include the successful bypass as reproduction detail; do not submit "WAF bypass" or fingerprint-only issues as standalone bounty findings.
-7. Stop immediately for 429/challenge/RST spikes; reduce rate, wait for Retry-After, and resume only after a benign baseline succeeds.
+7. On 429/challenge/RST spikes, lower concurrency/rate and wait for Retry-After; continue with alternate in-scope bypass variants once a benign baseline succeeds.
 
 ## 4. Guardrails
 

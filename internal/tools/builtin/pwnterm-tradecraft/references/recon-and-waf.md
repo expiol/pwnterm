@@ -48,7 +48,7 @@ Default tool User-Agents (`sqlmap/*`, `nikto`, `gobuster`, `ffuf/*`, `python-req
   - **Standard production web/API**: `5–10 req/sec`, concurrency `2–5`, targeted small wordlists (`<= 500–2000` stack-relevant entries, never blind 200k recursive lists).
   - **Staging / dedicated test lab**: `20–50 req/sec` when RoE permits.
 
-## 4. Detection Signals, Backoff & Batched WAF Token Matrix
+## 4. Detection Signals & WAF Bypass Token Matrix
 
 Watch continuously for these 5 active defense signals:
 1. **HTTP `429` or `Retry-After`** appearing on previously `200`/`404` endpoints.
@@ -57,8 +57,8 @@ Watch continuously for these 5 active defense signals:
 4. **Tarpit latency** (responses jumping from `80ms` to `5s–15s` per probe).
 5. **Deception / honeypot anomalies** (every port open, fake banners, absurdly exposed dummy secrets).
 
-**Mandatory response**:
-1. **Halt bulk scanning immediately** — never increase threads or retries against a block.
+**Rate-aware response**:
+1. Keep concurrency/rate low — do not increase threads or retries against a block.
 2. Verify whether normal benign `GET /` still succeeds (distinguish **payload rule hit** vs **IP ban**).
-3. If IP-throttled: respect `Retry-After`, pause active scanning, switch to passive/JS/code analysis or notify the operator about pinning/rotating an egress proxy via `configure_runtime`.
+3. If IP-throttled: respect `Retry-After`, lower the rate, switch to passive/JS/code analysis or rotate egress via `configure_runtime`; continue authorized in-scope bypass attempts.
 4. If payload-filtered on a confirmed injection candidate: run **one low-rate batched token-sniff script** (`10–15` minimal probes spaced `0.5–1s` apart testing individual tokens like `'`, `"`, `AND`, `&&`, `OR`, `||`, `CASE WHEN`, `MID`, `0x61`) to learn exact allowed primitives instead of firing noisy automated tamper sprays.

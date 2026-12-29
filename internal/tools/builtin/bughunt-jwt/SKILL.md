@@ -30,7 +30,7 @@ Confirm the API, token type and test accounts are in scope; use only your own te
 5. Verify claim trust: can a low-privilege token change `role`/`tenant`/`sub` and access another object? If the signature is valid but authorization trusts a client-controlled claim, that is a separate authz finding.
 6. Check expiry/revocation/replay: expired token after logout, token from a disabled test account, cross-audience token; record what the server accepts.
 7. Negative control: valid baseline token, expired token, tampered token and missing token in the same request; compare the exact error/status and protected data. Run the triage gate before `report_finding`.
-8. Format the evidence as a minimal request + decoded header/claim (redacted) + status/body; list unaffected algorithms/claims and any WAF/rate-limit stop.
+8. Format the evidence as a minimal request + decoded header/claim (redacted) + status/body; list unaffected algorithms/claims and any WAF/rate-limit backoff and bypass attempts.
 
 ## Request / payload patterns (minimal, non-destructive)
 - Decode a captured test token (header/payload only; redact signature/secret) and record issuer/audience/expiry/role claims.
@@ -79,7 +79,7 @@ Confirm the API, token type and test accounts are in scope; use only your own te
 - Stay inside recorded scope/RoE; no out-of-scope targets, no scanning, no brute force of real secrets, no takeover of real accounts.
 - GET/HEAD/OPTIONS first; token-minting and key tests only on your own test accounts and operator-approved scope.
 - Never fabricate status codes, evidence IDs, responses or roles; evidence must be reproducible from stored traffic.
-- Redact secrets/PII/tokens/signatures; stop on WAF, rate-limit or block signals and record the stop.
+- Redact secrets/PII/tokens/signatures; on WAF/rate-limit keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.
 
 ## Triage & evidence-hygiene gate (apply before any report_finding)
 Answer all seven; any "no" keeps the finding as candidate or drops it:
@@ -90,4 +90,4 @@ Answer all seven; any "no" keeps the finding as candidate or drops it:
 5. Negative control — which control rules out soft-200, cache, public-by-design, own-object, stale/own token or missing auth?
 6. Repro — would a second replay of the same recorded requests reproduce the diff (GET/HEAD/OPTIONS only; writes need approval and a disposable object)?
 7. Scope & hygiene — is it in scope, non-destructive, minimal proof, with secrets/PII/cookies/tokens redacted and status honest (verified only with deterministic oracle/operator confirmation; never fabricated IDs, statuses or responses)?
-Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope, WAF or block signals.
+Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope; on WAF/rate-limit, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.

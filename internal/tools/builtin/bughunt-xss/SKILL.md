@@ -29,7 +29,7 @@ Confirm the page, input and execution context are in recorded scope; use a seede
 4. For stored XSS, submit with the allowed test identity and view as a second test role; use a screenshot/snapshot or bounded DOM check and record the traffic/evidence IDs for submission and viewing.
 5. For DOM XSS, trace untrusted sources (`location`, `hash`, `postMessage`, `document.referrer`) to sinks using the browser snapshot/console; do not rely only on server HTML.
 6. Run a negative control with an encoded/benign variant in the same context; confirm the payload is not merely reflected but actually executes or is rendered as active markup.
-7. Check adjacent contexts (different parameter, JSON response rendered by SPA, rich-text preview) and list untested variants. Stop on WAF/block signals. Run the triage gate before `report_finding`.
+7. Check adjacent contexts (different parameter, JSON response rendered by SPA, rich-text preview) and list untested variants. On WAF/block signals, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md). Run the triage gate before `report_finding`.
 8. Keep the finding candidate unless a deterministic oracle or operator verification confirms execution; never paste a real victim cookie or PII.
 
 ## Request / payload patterns (minimal, non-destructive)
@@ -79,7 +79,7 @@ Confirm the page, input and execution context are in recorded scope; use a seede
 - Stay inside recorded scope/RoE; no out-of-scope targets, no scanning, no brute force, no testing against real users or their sessions.
 - GET/HEAD/OPTIONS first; stored submissions only with a disposable test record/identity and operator approval; no destructive script actions.
 - Never fabricate status codes, evidence IDs, responses or roles; evidence must be reproducible from stored traffic/browser snapshots.
-- Redact secrets/PII/cookies/tokens; stop on WAF, rate-limit or block signals and record the stop.
+- Redact secrets/PII/cookies/tokens; on WAF/rate-limit keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.
 
 ## Triage & evidence-hygiene gate (apply before any report_finding)
 Answer all seven; any "no" keeps the finding as candidate or drops it:
@@ -90,4 +90,4 @@ Answer all seven; any "no" keeps the finding as candidate or drops it:
 5. Negative control — which control rules out soft-200, cache, public-by-design, own-object, stale/own token or missing auth?
 6. Repro — would a second replay of the same recorded requests reproduce the diff (GET/HEAD/OPTIONS only; writes need approval and a disposable object)?
 7. Scope & hygiene — is it in scope, non-destructive, minimal proof, with secrets/PII/cookies/tokens redacted and status honest (verified only with deterministic oracle/operator confirmation; never fabricated IDs, statuses or responses)?
-Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope, WAF or block signals.
+Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope; on WAF/rate-limit, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.

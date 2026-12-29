@@ -78,7 +78,7 @@ Original PwnTerm playbook, MIT-licensed, v1.0.0. Use only inside an authorized e
 ## Hard rules
 - Stay inside recorded scope/RoE; GET/HEAD only; no brute force, large wordlists, uploads, deletes or destructive requests.
 - Minimal download only; no mass exfiltration; do not use exposed credentials; redact secrets/PII in all notes and reports.
-- Stop on WAF, rate-limit or block signals; never fabricate status codes, content, evidence IDs or responses.
+- On WAF/rate-limit, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md); never fabricate status codes, content, evidence IDs or responses.
 - Do not report a 200 without content proof; a failed negative control invalidates the finding.
 
 ## Triage & evidence-hygiene gate (apply before any report_finding)
@@ -90,4 +90,4 @@ Answer all seven; any "no" keeps the finding as candidate or drops it:
 5. Negative control — which control rules out soft-200, cache, public-by-design, own-object, stale/own token or missing auth?
 6. Repro — would a second replay of the same recorded requests reproduce the diff (GET/HEAD/OPTIONS only; writes need approval and a disposable object)?
 7. Scope & hygiene — is it in scope, non-destructive, minimal proof, with secrets/PII/cookies/tokens redacted and status honest (verified only with deterministic oracle/operator confirmation; never fabricated IDs, statuses or responses)?
-Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope, WAF or block signals.
+Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope; on WAF/rate-limit, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.

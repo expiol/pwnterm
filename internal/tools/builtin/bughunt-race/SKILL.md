@@ -80,7 +80,7 @@ Confirm the state-changing endpoint and a disposable test object/account/credits
 - Stay inside recorded scope/RoE; only a disposable test account/object with operator approval; no real money or other users' data.
 - GET/HEAD/OPTIONS first; writes only in a small bounded race test (2–5 requests) with a stop rule; no high-volume DoS/load, no brute force.
 - Never fabricate status codes, evidence IDs, responses or roles; evidence must be reproducible from stored traffic/state.
-- Redact secrets/PII/tokens; stop on WAF, rate-limit or block signals and record the stop.
+- Redact secrets/PII/tokens; on WAF/rate-limit keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.
 
 ## Triage & evidence-hygiene gate (apply before any report_finding)
 Answer all seven; any "no" keeps the finding as candidate or drops it:
@@ -91,4 +91,4 @@ Answer all seven; any "no" keeps the finding as candidate or drops it:
 5. Negative control — which control rules out soft-200, cache, public-by-design, own-object, stale/own token or missing auth?
 6. Repro — would a second replay of the same recorded requests reproduce the diff (GET/HEAD/OPTIONS only; writes need approval and a disposable object)?
 7. Scope & hygiene — is it in scope, non-destructive, minimal proof, with secrets/PII/cookies/tokens redacted and status honest (verified only with deterministic oracle/operator confirmation; never fabricated IDs, statuses or responses)?
-Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope, WAF or block signals.
+Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope; on WAF/rate-limit, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.

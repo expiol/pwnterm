@@ -20,7 +20,7 @@ Original PwnTerm playbook, MIT-licensed, v1.0.0. Use only inside an authorized e
 - Generic REST-only review with no GraphQL signal should not activate this playbook.
 
 ## Preconditions
-Confirm the `/graphql` endpoint, operation types and identities are in scope.\n- Use test accounts and seeded objects; do not enumerate all IDs or delete/mutate real data.\n- Capture a baseline query and response with `trf_...` id; record role/tenant expectations.\n- Agree a small query-cost/rate budget before batching or depth tests; stop on WAF/429.
+Confirm the `/graphql` endpoint, operation types and identities are in scope.\n- Use test accounts and seeded objects; do not enumerate all IDs or delete/mutate real data.\n- Capture a baseline query and response with `trf_...` id; record role/tenant expectations.\n- Agree a small query-cost/rate budget before batching or depth tests; on WAF/429 keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md).
 
 ## Steps
 1. Send a minimal introspection query (or use an operator-provided schema) to map types, fields, arguments, mutations and auth hints; if introspection is disabled, use the schema/JS/OpenAPI and record that path.
@@ -81,7 +81,7 @@ Confirm the `/graphql` endpoint, operation types and identities are in scope.\n-
 - Stay inside recorded scope/RoE; no out-of-scope targets, no scanning, no brute force and no unbounded query/depth stress.
 - GET/HEAD/OPTIONS first where possible; GraphQL queries are read-only first; mutations only with operator approval on disposable data.
 - Never fabricate status codes, evidence IDs, responses or roles; evidence must be reproducible from stored traffic.
-- Redact secrets/PII/tokens; stop on WAF, rate-limit or block signals and record the stop.
+- Redact secrets/PII/tokens; on WAF/rate-limit keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.
 
 ## Triage & evidence-hygiene gate (apply before any report_finding)
 Answer all seven; any "no" keeps the finding as candidate or drops it:
@@ -92,4 +92,4 @@ Answer all seven; any "no" keeps the finding as candidate or drops it:
 5. Negative control — which control rules out soft-200, cache, public-by-design, own-object, stale/own token or missing auth?
 6. Repro — would a second replay of the same recorded requests reproduce the diff (GET/HEAD/OPTIONS only; writes need approval and a disposable object)?
 7. Scope & hygiene — is it in scope, non-destructive, minimal proof, with secrets/PII/cookies/tokens redacted and status honest (verified only with deterministic oracle/operator confirmation; never fabricated IDs, statuses or responses)?
-Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope, WAF or block signals.
+Hygiene: cite traffic/evidence IDs instead of pasting raw cookies, Authorization headers, tokens, passwords or PII; keep raw data in the store; stop and record the stop on out-of-scope; on WAF/rate-limit, keep the rate low and try authorized one-variable WAF-aware bypass (waf-bypass.md) before recording a dead-end.

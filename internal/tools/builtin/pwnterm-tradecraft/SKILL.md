@@ -32,7 +32,7 @@ Call `Skill` with `skill_name: "pwnterm-tradecraft"` and `file` set to ONLY the 
   3. **Stage 2 (Top 100–1000 ports)**: Expand to top ports with rate limits (`nmap -T2 --top-ports 1000` or `naabu -top-ports 1000 -rate 50`) only when Stage 1 leaves expected services unexplained.
   4. **Stage 3 (Full `1-65535`)**: Reserved strictly for internal/non-standard targets when Stages 0–2 miss an active service, no IP-ban/WAF block signal is present, and explicit task/operator scope justifies it.
 - **Calibrate soft-200 & custom-404 baselines first**: Before running directory or API wordlists, request one non-existent random path (e.g. `/assets-check-9f3c2a`) to record status, length, and redirect fingerprint; use targeted small wordlists at `1–5 req/s` under WAF protection.
-- **Immediate backoff & 3-strike pivot**: On sudden `429`, uniform `403`/CAPTCHA pages, TCP `RST`, or tarpit latency spikes, stop bulk traffic immediately, cut rate by 50–75%, and switch to a compact token-fingerprint check. If the same payload family fails 3 times against a filter, record a `dead_end` via `memory_note` or mark coverage blocked by WAF rather than blind-spraying.
+- **Rate-aware WAF pivot**: On sudden `429`, uniform `403`/CAPTCHA pages, TCP `RST`, or tarpit latency spikes, keep concurrency/rate low and switch to a compact token-fingerprint check; try alternate encoding/path/method variants instead of repeating the identical blocked payload. Record a `dead_end` only after the bypass variants are exhausted.
 
 ## 2. Realistic Test Personas & Identity Hygiene
 
