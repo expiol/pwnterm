@@ -1140,6 +1140,7 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 		e.emitInterrupted(output, turnCount)
 		return true
 	}
+	_, _ = e.ensureDurableRunID(ctx, true)
 	if stop, msg := e.costBudgetStop(); stop {
 		e.emitErrorResult(output, turnCount, "cost_budget_reached", msg)
 		return true
@@ -2571,6 +2572,13 @@ func (e *QueryEngine) ensureDurableRunID(ctx context.Context, seedExistingSurfac
 	e.mu.Unlock()
 	if allocated && seedExistingSurface && e.config.Recorder != nil {
 		if msgs := e.snapshotMessages(); len(msgs) > 0 {
+			_, _ = e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+				RunID:     rid,
+				Type:      "compaction_start",
+				Trust:     "system",
+				SurfaceOp: "meta_only",
+				Data:      string(mustMarshalJSON(map[string]any{"reason": "task_switch_surface_seed", "before_messages": len(msgs)})),
+			})
 			_, _ = e.config.Recorder.AppendEvent(ctx, EventEnvelope{
 				RunID:     rid,
 				Type:      "compaction_summary",

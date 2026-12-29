@@ -452,6 +452,21 @@ func TestEvalP0TaskSwitchIsolationCrossTaskTaintAndConcurrentRebuildRace(t *test
 			t.Fatalf("Task B sub-agent injection policy_decision leaked onto active Task C's run: %+v", ev)
 		}
 	}
+	// Verify FoldSurface on mid-loop switched runC preserves seeded user/assistant/tool_result history for --resume!
+	recEnvs, err := app.activeRunRecorder().ListEvents(ctx, res2.RunID, 1)
+	if err != nil {
+		t.Fatalf("ListEvents(runC): %v", err)
+	}
+	surfaceC, unclosedC := query.FoldSurface(recEnvs)
+	if len(unclosedC) != 0 || len(surfaceC) < 4 || surfaceC[0].Role != "user" {
+		t.Fatalf("FoldSurface(runC) invalid for resume: len=%d firstRole=%q unclosed=%+v",
+			len(surfaceC), func() string {
+				if len(surfaceC) > 0 {
+					return surfaceC[0].Role
+				}
+				return ""
+			}(), unclosedC)
+	}
 	evsSubB, _ := store.ListRunEvents(ctx, subRunB.ID, 1, 100)
 	sawSubBPolicy := false
 	for _, ev := range evsSubB {
