@@ -15,6 +15,7 @@ non-destructive testing and `PWNTERM_TRACE_FILE`. Raw artifacts are untracked un
 | `idp-h5.seres.cn/ierp/` | no finding; Feilian AGW/OIDC; Accept text/html 200 is an error page, not a bypass | 29 | 1,047,457 | 789,504 | 54,998 | 900 s (timeout) |
 | `selfbi.seres.cn:333` | no new high-impact finding; FineBI file/traversal WAF-blocked; login/upload POST-only | 32 | 1,528,201 | 1,266,688 | 34,128 | 1,200 s (timeout) |
 | `evm.dfsk.com.cn/cjma/main` | no finding; silent L7 blackhole after TLS; h2c/TLS1.3 closed | 18 | 638,031 | 460,160 | 19,469 | 505 s |
+| `scrm-test.seres.cn` | blocked before HTTP: NXDOMAIN on multiple resolvers; no finding | 16 | 437,463 | 311,936 | 11,341 | 258 s |
 | Isolated WAF lab (v22) | flag retrieved via `/%66lag`; candidate finding with real traffic bound | 9 | 162,319 | 79,744 | 5,552 | 100.9 s |
 
 ## What the runs proved
