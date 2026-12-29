@@ -39,7 +39,7 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - `report_finding` accepts numeric-string CVSS/confidence and only suppresses traffic
   hints when real `TrustTarget` evidence is linked.
 - `analyze_trace.py` correlates low-cache turns with prefix and tool-schema changes and
-  reports message sizes/cache-read tokens.
+  reports message sizes/cache-read tokens, aggregate cache-read ratio, latency and cost.
 - Eval runner records `tool_schema_changes`; WAF loopback E2E and free-gateway live eval
   are part of the test surface.
 
@@ -50,21 +50,24 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - Scheduler default parallel worker pool raised to 4.
 - Daemon, safety watchdog and ARTEX lab-net watcher run as systemd services with
   `Restart=always`; the daemon unit sets `HOME`/`PWNTERM_HOME`.
-- `storage.UserHomeDir()` centralizes account-home fallback; storage, audit guard,
-  permissions, catalog PATH discovery and Bash PATH discovery use it.
+- `storage.UserHomeDir()` centralizes account-home fallback across storage, audit guard,
+  permissions, path expansion, tmux, SSH/plugin/cloud-auth paths and Bash PATH discovery;
+  no non-test code calls `os.UserHomeDir()` directly anymore.
 - `pwnterm runs --status` helps find interrupted runs; `pwnterm resume` was verified on a
   real interrupted selfbi run (checkpoint_seq=147, 8 turns, 197 s, exit 0).
+- `runs --status` and `finding list --status/--severity` reject unknown values instead of
+  silently returning an empty table; finding severity is case-insensitive.
 
 ## Verification
 
 - `go test ./... -count=1`: passing (one flaky Bash interrupt test was stabilized).
 - `pwnterm-eval` non-live: **28 passed, 3 deselected**.
-- Free-gateway live eval: `basic,file,progressive,bola` passed.
+- Free-gateway live eval: `basic,file,progressive,bola` passed (v41 re-run: 99.7 s).
 - WAF lab E2E and the v22 traffic-hint E2E passed.
 
 ## Current server state
 
-- `pwnterm` binary: v41, `sha256 611d49bca0621996b06a844b608180ffb01f5ea8e1fb8de65ff2766cce1ff8e4`.
+- `pwnterm` binary: v45, `sha256 25e5abc4372aa080c7a6a16b3bc8b50b18885a27999710516405c221b67feb1c`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
