@@ -482,6 +482,17 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	if len(skippedRefs) > 0 {
 		output += fmt.Sprintf(" [ignored non-evidence refs: %s]", strings.Join(skippedRefs, ", "))
 	}
+	if !truth.Verified && len(resolvedEvidenceIDs) == 0 && target != "" {
+		// Surface existing same-task traffic without linking it automatically.
+		// The model can bind a real exchange explicitly with record_evidence,
+		// which is the same trust path used after a separate traffic_search.
+		if rows, terr := graph.ListTraffic(ctx, platform.TrafficFilter{TaskID: taskID, Host: target, Limit: 5}); terr == nil && len(rows) > 0 {
+			output += "\nRecorded traffic that may support this finding (bind explicitly with record_evidence evidence_ref=trf_...):"
+			for _, tr := range rows {
+				output += fmt.Sprintf("\n- %s %s %s -> %d", tr.ID, tr.Method, tr.URL, tr.StatusCode)
+			}
+		}
+	}
 	if similar, serr := t.set.service.Store().FindSimilarFindings(ctx, finding.ID, 5); serr == nil && len(similar) > 0 {
 		output += "\nPossible duplicates (ask the operator to merge if confirmed):"
 		for _, item := range similar {
