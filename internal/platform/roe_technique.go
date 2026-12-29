@@ -409,7 +409,7 @@ func ClassifyShellCommand(cmd string) ActionClassification {
 	}
 
 	for _, seg := range segments {
-		tokens := stripLeadingEnvAndWrappers(strings.Fields(strings.TrimSpace(seg)))
+		tokens := stripLeadingEnvAndWrappers(splitShellWords(strings.TrimSpace(seg)))
 		if len(tokens) == 0 {
 			continue
 		}
@@ -581,6 +581,59 @@ func splitShellSegments(cmd string) []string {
 	return segments
 }
 
+// splitShellWords tokenizes one shell segment while preserving quoted values
+// as a single argument (so a header like "Origin: https://x" is one token and
+// can be skipped as the value of -H instead of being mistaken for a target).
+func splitShellWords(s string) []string {
+	var words []string
+	var b strings.Builder
+	var quote rune
+	escaped := false
+	inWord := false
+	flush := func() {
+		if inWord {
+			words = append(words, b.String())
+			b.Reset()
+			inWord = false
+		}
+	}
+	for _, r := range s {
+		if escaped {
+			b.WriteRune(r)
+			inWord = true
+			escaped = false
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			inWord = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				b.WriteRune(r)
+			}
+			inWord = true
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			inWord = true
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\n' {
+			flush()
+			continue
+		}
+		b.WriteRune(r)
+		inWord = true
+	}
+	flush()
+	return words
+}
+
 func hasInlineCodeExecution(bin string, args []string) bool {
 	for _, a := range args {
 		switch bin {
@@ -637,19 +690,7 @@ func extractTargetsFromCommandTokens(tokens []string) ([]string, []int) {
 		}
 		if strings.HasPrefix(tok, "-") {
 			if commandFlagTakesValue(tok) {
-				// Skip the flag's value tokens (headers/user-agent/body) until the
-				// next flag or URL argument. Quoted values are split by Fields().
 				i++
-				for i < len(tokens) {
-					next := strings.Trim(tokens[i], `"'`)
-					if strings.HasPrefix(next, "-") || strings.Contains(next, "://") {
-						break
-					}
-					i++
-				}
-				if i < len(tokens) {
-					i-- // let the outer loop process the next flag or URL
-				}
 			}
 			continue
 		}

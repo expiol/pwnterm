@@ -49,3 +49,11 @@ func TestClassifyShellCommandKeepsQuotedSemicolon(t *testing.T) {
 		t.Fatalf("quoted semicolon broke URL target extraction: targets=%v", cls.Targets)
 	}
 }
+
+func TestClassifyShellCommandIgnoresOriginHeaderURL(t *testing.T) {
+	cmd := `curl -sS -H "Origin: https://evil.example" "https://auto.seres.cn/api/"`
+	cls := ClassifyShellCommand(cmd)
+	if len(cls.Targets) != 1 || cls.Targets[0] != "auto.seres.cn" {
+		t.Fatalf("Origin header URL leaked into targets: %v", cls.Targets)
+	}
+}
