@@ -81,3 +81,8 @@ turns / 197 s (exit 0) and recorded a medium information-disclosure finding that
 duplicated an earlier finding; it was marked `duplicate` with `merged_into` set to the
 existing finding. This confirms that resume continues the checkpointed state instead of
 replaying the whole assessment.
+
+The resumed trace showed low cache-hit rates on its first turns (2.3–11.8%) while
+`tools_sha256` stayed stable. That is consistent with the provider cache expiring during
+the 40-minute gap, not with a tool-schema regression; `analyze_trace.py` now reports both
+per-turn and aggregate cache-read metrics to make this distinction visible.

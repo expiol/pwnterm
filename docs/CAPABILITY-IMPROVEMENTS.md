@@ -90,6 +90,7 @@ The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-
 | WAF bypass loopback E2E | Deterministic proof that encoded raw path reaches a blocked endpoint | `pwnterm-eval/tests/test_waf_bypass_e2e.py` |
 | Trace analyzer correlates low-cache turns with request prefix and `tools_sha256` | Real SRC traces showed cache drops exactly when `ToolSearch` changed the tool schema | `pwnterm-eval/scripts/analyze_trace.py`, `tests/test_analyze_trace.py` |
 | Low-cache diagnostics include cache-read tokens, message count/chars, prompt hash and a summary count | Needed to separate tool-loading misses from provider cache-boundary behavior | same files |
+| Trace analyzer reports aggregate cache-read ratio, latency min/median/max and total cost | Resumed selfbi run had 2.3% cache on its first turn after a 40-minute gap; aggregate metrics make provider-cache expiry visible without inspecting every turn | `pwnterm-eval/scripts/analyze_trace.py`, `tests/test_analyze_trace.py` |
 | Live free-gateway E2E | The eval harness can now run `basic/file/progressive/bola` through an OpenAI-compatible gateway, not only the DeepSeek official key | `pwnterm-eval/tests/test_live_gateway.py` |
 
 ## 5. Verification snapshot
