@@ -63,6 +63,9 @@ func TestReportFindingSuggestsMatchingTrafficWithoutAutoBinding(t *testing.T) {
 	if !strings.Contains(out, "Recorded traffic that may support this finding") || !strings.Contains(out, tr.ID) {
 		t.Fatalf("candidate response missing matching traffic hint: %s", out)
 	}
+	if !strings.Contains(out, "record_evidence traffic_id=trf_...") {
+		t.Fatalf("traffic hint names the wrong record_evidence field: %s", out)
+	}
 
 	// A model-authored evidence item is not real target evidence; it must not
 	// suppress the traffic hint.

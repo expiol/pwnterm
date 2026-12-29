@@ -502,7 +502,7 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		// The model can bind a real exchange explicitly with record_evidence,
 		// which is the same trust path used after a separate traffic_search.
 		if rows, terr := graph.ListTraffic(ctx, platform.TrafficFilter{TaskID: taskID, Host: target, Limit: 5}); terr == nil && len(rows) > 0 {
-			output += "\nRecorded traffic that may support this finding (bind explicitly with record_evidence evidence_ref=trf_...):"
+			output += "\nRecorded traffic that may support this finding (bind explicitly with record_evidence traffic_id=trf_...):"
 			for _, tr := range rows {
 				output += fmt.Sprintf("\n- %s %s %s -> %d", tr.ID, tr.Method, tr.URL, tr.StatusCode)
 			}
