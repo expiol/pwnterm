@@ -556,11 +556,9 @@ func agentRunRuntimeID(req tools.AgentRunRequest) string {
 	return strings.TrimSpace(req.Node)
 }
 
-// maxTurnsForSubAgent bounds delegated runs. A global MaxTurns of 0 means
-// "unlimited" for the interactive main loop, but letting a sub-agent run
-// unbounded turns in the background can consume unlimited budget; default to
-// constants.DefaultSubAgentMaxTurns unless the operator configured a positive
-// cap (or PWNTERM_SUBAGENT_MAX_TURNS).
+// maxTurnsForSubAgent resolves delegated-run turns. 0 means unlimited, matching
+// the main loop default. The operator can still cap it explicitly with a
+// positive global MaxTurns or PWNTERM_SUBAGENT_MAX_TURNS.
 func (a *App) maxTurnsForSubAgent() int {
 	if raw := strings.TrimSpace(os.Getenv("PWNTERM_SUBAGENT_MAX_TURNS")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {

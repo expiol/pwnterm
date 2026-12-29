@@ -3,16 +3,15 @@ package cli
 import (
 	"testing"
 
-	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/settings"
 )
 
-func TestMaxTurnsForSubAgentIsBounded(t *testing.T) {
+func TestMaxTurnsForSubAgentDefaultsToUnlimited(t *testing.T) {
 	t.Setenv("PWNTERM_SUBAGENT_MAX_TURNS", "")
 	app := &App{settings: settings.Default()}
 	app.settings.MaxTurns = 0
-	if got := app.maxTurnsForSubAgent(); got != constants.DefaultSubAgentMaxTurns {
-		t.Fatalf("default sub-agent max turns = %d, want %d", got, constants.DefaultSubAgentMaxTurns)
+	if got := app.maxTurnsForSubAgent(); got != 0 {
+		t.Fatalf("default sub-agent max turns = %d, want 0 (unlimited)", got)
 	}
 	app.settings.MaxTurns = 7
 	if got := app.maxTurnsForSubAgent(); got != 7 {

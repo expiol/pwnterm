@@ -177,7 +177,9 @@ const (
 	DefaultBackgroundAgentTimeoutMs     = 1800000 // 30 minutes
 	MaxBackgroundAgentTimeoutMs         = 7200000 // 2 hours
 	DefaultBackgroundAgentMaxConcurrent = 4
-	DefaultSubAgentMaxTurns             = 50
+	// 0 means unlimited. The operator can still set a positive global MaxTurns
+	// or PWNTERM_SUBAGENT_MAX_TURNS when a budget cap is explicitly wanted.
+	DefaultSubAgentMaxTurns = 0
 
 	// Maximum wait for TaskGet's wait_ms (10 minutes), matching Claude Code
 	// TaskOutput / Grok get_task_output wait semantics.
