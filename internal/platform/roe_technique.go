@@ -676,11 +676,33 @@ func extractURLTarget(rawURL string) ([]string, []int) {
 	if rawURL == "" {
 		return nil, nil
 	}
+	// Strip shell-variable suffixes from the authority before url.Parse, since
+	// a literal "${path}" makes net/url reject the whole URL.
+	if scheme := strings.Index(rawURL, "://"); scheme >= 0 {
+		start := scheme + 3
+		end := len(rawURL)
+		if rel := strings.IndexAny(rawURL[start:], "/?#"); rel >= 0 {
+			end = start + rel
+		}
+		authority := rawURL[start:end]
+		if cut := strings.IndexAny(authority, "$\\{}"); cut >= 0 {
+			rawURL = rawURL[:start] + authority[:cut] + rawURL[end:]
+		}
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
 		return nil, nil
 	}
 	host := u.Hostname()
+	if host == "" {
+		return nil, nil
+	}
+	// Models commonly build URLs in shell loops as https://host$p or
+	// https://host${path}. The literal token is not a real hostname; the
+	// egress proxy still enforces the actual socket target at request time.
+	if i := strings.IndexAny(host, "$\\{}"); i >= 0 {
+		host = host[:i]
+	}
 	if host == "" {
 		return nil, nil
 	}
