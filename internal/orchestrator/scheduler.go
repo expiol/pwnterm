@@ -468,7 +468,9 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 	maxTotalTurns := task.Budget.MaxTotalTurns
 	maxParallel := task.Budget.MaxParallelWorkers
 	if maxParallel <= 0 {
-		maxParallel = 2
+		// Multi-agent assessments benefit from a wider default worker pool;
+		// task.Budget.MaxParallelWorkers remains the explicit per-task override.
+		maxParallel = 4
 	}
 	maxBranchTurns := task.Budget.MaxBranchTurns
 	maxStagnant := task.Budget.MaxStagnantTurns
