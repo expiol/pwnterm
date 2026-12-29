@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -501,7 +502,12 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		// Surface existing same-task traffic without linking it automatically.
 		// The model can bind a real exchange explicitly with record_evidence,
 		// which is the same trust path used after a separate traffic_search.
-		if rows, terr := graph.ListTraffic(ctx, platform.TrafficFilter{TaskID: taskID, Host: target, Limit: 5}); terr == nil && len(rows) > 0 {
+		hintHost := target
+		if u, uerr := url.Parse(target); uerr == nil && u.Host != "" {
+			hintHost = u.Host
+		}
+		if rows, terr := graph.ListTraffic(ctx, platform.TrafficFilter{TaskID: taskID, Host: hintHost, Limit: 50}); terr == nil && len(rows) > 0 {
+			rows = rankTrafficHints(rows, finding.URL, 5)
 			output += "\nRecorded traffic that may support this finding (bind explicitly with record_evidence traffic_id=trf_...):"
 			for _, tr := range rows {
 				output += fmt.Sprintf("\n- %s %s %s -> %d", tr.ID, tr.Method, tr.URL, tr.StatusCode)
@@ -515,6 +521,39 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		}
 	}
 	return &types.ToolResult{Output: output, ToolUseID: toolCtx.ToolUseId}, nil
+}
+
+// rankTrafficHints puts exchanges most likely to prove the finding first:
+// exact URL, then the same path, then any 2xx/3xx, then everything else.
+// The original order (newest first) is preserved inside each rank.
+func rankTrafficHints(rows []platform.Traffic, findingURL string, limit int) []platform.Traffic {
+	wantURL := strings.TrimSpace(findingURL)
+	wantPath := ""
+	if wantURL != "" {
+		if u, err := url.Parse(wantURL); err == nil {
+			wantPath = u.RawPath
+			if wantPath == "" {
+				wantPath = u.Path
+			}
+		}
+	}
+	rank := func(tr platform.Traffic) int {
+		if wantURL != "" && strings.EqualFold(strings.TrimSpace(tr.URL), wantURL) {
+			return 0
+		}
+		if wantPath != "" && tr.Path == wantPath {
+			return 1
+		}
+		if tr.StatusCode >= 200 && tr.StatusCode < 400 {
+			return 2
+		}
+		return 3
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rank(rows[i]) < rank(rows[j]) })
+	if limit > 0 && len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows
 }
 
 func decodeFlexibleNotesField(raw json.RawMessage) (string, error) {

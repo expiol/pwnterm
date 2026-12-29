@@ -38,6 +38,15 @@ func TestReportFindingSuggestsMatchingTrafficWithoutAutoBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tr404, err := store.AddTraffic(ctx, platform.Traffic{
+		TaskID:     task.ID,
+		Method:     "GET",
+		URL:        "http://lab-target:8080/missing",
+		StatusCode: 404,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var rf types.Tool
 	for _, tl := range NewPlatformToolsForTask(svc, "ses_test", task.ID) {
@@ -65,6 +74,9 @@ func TestReportFindingSuggestsMatchingTrafficWithoutAutoBinding(t *testing.T) {
 	}
 	if !strings.Contains(out, "record_evidence traffic_id=trf_...") {
 		t.Fatalf("traffic hint names the wrong record_evidence field: %s", out)
+	}
+	if strings.Index(out, tr.ID) > strings.Index(out, tr404.ID) {
+		t.Fatalf("successful traffic should rank before a newer 404: %s", out)
 	}
 
 	// A model-authored evidence item is not real target evidence; it must not

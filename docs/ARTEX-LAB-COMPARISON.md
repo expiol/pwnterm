@@ -110,9 +110,10 @@ is the clean end-to-end comparison.
    File: `internal/tools/platform_tools.go`; test: `internal/tools/report_finding_flex_test.go`.
 3. **Candidate finding traffic hint.** When a candidate finding has no linked `TrustTarget`
    evidence (model-authored `evd_...` text does not count), `report_finding` now lists up to
-   five recorded traffic exchanges matching its target, with their `trf_...` IDs. It only
-   suggests them; the model still has to bind an exchange explicitly through
-   `record_evidence`, so the trust gate is unchanged.
+   five recorded traffic exchanges matching its target, with their `trf_...` IDs. Matching
+   URL/path and 2xx/3xx exchanges are ranked before unrelated 4xx traffic. It only suggests
+   them; the model still has to bind an exchange explicitly through `record_evidence`, so the
+   trust gate is unchanged.
    File: `internal/tools/platform_tools.go`; test: `internal/tools/report_finding_traffic_hint_test.go`.
 
    Validated in a fresh v22 lab E2E: 8 turns, 100.9 s, exit 0, $0.01498, 9 LLM calls,
