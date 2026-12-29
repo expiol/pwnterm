@@ -212,3 +212,12 @@ but it was not an auth bypass. Forged client-IP headers, fake cookies and single
 encoded path traversal were all rejected with 405/401, and the `state` JSON reflection escaped
 quotes correctly. The WAF playbook now also warns that `Accept`-header content negotiation
 can turn a 401 into a 200 HTML shell without granting access.
+
+A trace-enabled re-run on `selfbi.seres.cn:333` (32 calls, 1,528,201 input tokens,
+1,266,688 cache-read tokens, 34,128 output tokens, 31 turns, 1,200 s timeout) produced no
+new high-impact finding. The FineBI file endpoints `/decision/file` and
+`/decision/resources` serve normal assets, but `WEB-INF`, traversal and expression/SQLi
+payloads were blocked by the edge WAF with 405/502; 200 empty bodies were not treated as file
+reads. `/decision/view/ReportServer` exists but its payloads were WAF-blocked, and the
+`/login/usernames` and `/v10/attach/upload` routes are POST-only/auth-gated. The WAF playbook
+now records these FineBI/FineReport product notes.

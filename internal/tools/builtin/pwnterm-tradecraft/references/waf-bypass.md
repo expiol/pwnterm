@@ -64,3 +64,14 @@ Some managed WAFs answer a blocked path with `200` and a JavaScript/CAPTCHA chal
 - Some WAFs also bind the challenge to the browser's TLS/JS fingerprint. A solved cookie replayed from a non-browser HTTP client may be re-challenged even though it works in the browser. If that happens, run low-rate same-origin `fetch` calls inside the browser session (for example `browser evaluate`) for the API probes; do not disable TLS verification or fall back to a raw client that bypasses the egress proxy.
 - A different `Accept` header can turn a `401` JSON response into a `200` HTML login/error page. Compare the body and behavior before calling it a bypass; a 200 HTML shell with no application data or action is still a denial.
 - Crawler user-agents are commonly still challenged. Do not spend the run cycling UA strings without a baseline differential.
+
+## 6. Product notes from live runs
+
+### FineBI / FineReport
+
+- `/decision/system/info` and the login page can expose the FineBI version, LDAP/auth mode and module list; treat that as recon, not a high-impact finding by itself.
+- `/decision/login` and its JS bundles expose `/login/*` routes and generator endpoints such as `/decision/file?path=...&type=class`. Generator responses may contain JS constants/i18n, not secrets.
+- `/decision/file?path=` and `/decision/resources?path=` serve normal assets, but the edge WAF blocked `WEB-INF`, `..`, encoded traversal and expression/SQLi payloads with `405`/`502` in the tested deployment. A `200` with `Content-Length: 0` is not proof of file read; require real file content.
+- `/decision/view/ReportServer` can exist (bare request may redirect to `/decision/view/report?null`) while its LFI/SQLi payloads are WAF-blocked. Confirm a handler-level differential before claiming access.
+- `/decision/login/usernames` and `/decision/v10/attach/upload` are POST-only and auth-gated in the tested deployment; a GET `400` is not an unauth write.
+- High-value follow-up is the login/encryption flow, captcha behavior and product-specific CVEs adapted to the WAF's normalization, not more fingerprint enumeration.
