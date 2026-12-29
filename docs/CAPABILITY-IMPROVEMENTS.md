@@ -76,6 +76,8 @@ The resolution is centralized in `storage.UserHomeDir()` and reused by storage,
 `audit_path_guard`, `PermissionManager.ValidatePath`, `utils.GetHomeDir` and the tool
 catalog's PATH discovery, plus the Bash command environment's PATH supplementation.
 
+The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-RECOVERY.md).
+
 ## 4. Evaluation and trace tooling
 
 | Change | Why | Files / tests |
