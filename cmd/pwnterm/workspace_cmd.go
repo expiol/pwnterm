@@ -115,6 +115,14 @@ var taskShowCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if jsonFlag {
+			raw, err := json.MarshalIndent(task, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
 		fmt.Printf("%s  %s\n", task.Name, task.ID)
 		fmt.Printf("status: %s  category: %s  updated: %s\n", task.Status, task.Category, task.UpdatedAt.Format(time.RFC3339))
 		fmt.Printf("goal: %s\n", task.Goal)
@@ -428,6 +436,14 @@ var statsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if jsonFlag {
+			raw, err := json.MarshalIndent(stats, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
 		fmt.Printf("tasks: %d (active %d, done %d)\n", stats.Tasks, stats.ActiveTasks, stats.Completed)
 		fmt.Printf("assets: %d\n", stats.Assets)
 		fmt.Printf("verified findings: %d (critical %d, high %d, medium %d, low %d, info %d)\n",
@@ -465,6 +481,23 @@ var targetListCmd = &cobra.Command{
 		rows, err := svc.Store().ListTargetApprovals(ctx, task.ID)
 		if err != nil {
 			return err
+		}
+		if jsonFlag {
+			if rows == nil {
+				rows = []platform.TargetApproval{}
+			}
+			payload := struct {
+				TaskID            string                    `json:"taskId"`
+				IssueKey          string                    `json:"issueKey"`
+				TargetGateEnabled bool                      `json:"targetGateEnabled"`
+				Targets           []platform.TargetApproval `json:"targets"`
+			}{TaskID: task.ID, IssueKey: task.IssueKey, TargetGateEnabled: task.TargetGateEnabled, Targets: rows}
+			raw, err := json.MarshalIndent(payload, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
 		}
 		gate := "ON"
 		if !task.TargetGateEnabled {

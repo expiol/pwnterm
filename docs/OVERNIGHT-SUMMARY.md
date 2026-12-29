@@ -59,8 +59,8 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   real interrupted selfbi run (checkpoint_seq=147, 8 turns, 197 s, exit 0).
 - `runs --status` and `finding list --status/--severity` reject unknown values instead of
   silently returning an empty table; finding severity is case-insensitive.
-- `finding/task/asset list --json` now emit machine-readable JSON instead of ignoring the
-  global flag.
+- Workspace `finding/task/asset list`, `task show`, `stats` and `target list` now honor
+  `--json` instead of ignoring the global flag.
 
 ## Verification
 

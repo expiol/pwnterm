@@ -704,6 +704,18 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 	if res.exitCode != 0 || !strings.Contains(res.stdout, `"value": "example.com"`) {
 		t.Fatalf("asset list --json: %+v", res)
 	}
+	res = runCLI(t, home, nil, "task", "show", taskID, "--json")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, `"id": "`+taskID+`"`) || !strings.Contains(res.stdout, `"stats"`) {
+		t.Fatalf("task show --json: %+v", res)
+	}
+	res = runCLI(t, home, nil, "stats", "--json")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, `"tasks"`) || !strings.Contains(res.stdout, `"findings"`) {
+		t.Fatalf("stats --json: %+v", res)
+	}
+	res = runCLI(t, home, nil, "target", "list", "--task", taskID, "--json")
+	if res.exitCode != 0 || !strings.Contains(res.stdout, `"targets"`) {
+		t.Fatalf("target list --json: %+v", res)
+	}
 	res = runCLI(t, home, nil, "asset", "list", "--task", taskID)
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "example.com") || !strings.Contains(res.stdout, target.URL) {
 		t.Fatalf("asset list: %+v", res)
