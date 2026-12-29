@@ -11,6 +11,16 @@ Load this reference when an in-scope request is filtered by a WAF (403/405/406/4
 
 Use `http_request` first. Use `raw_http_request` when the exact request-target, duplicate headers, transfer framing or body bytes matter. Use `request_mutator` when repeating controlled transformations and comparing responses.
 
+## Built-in WAF mutation (`request_mutator`)
+
+Register a task-scoped `waf_bypass` mutator, then reference it by `mutator_id` in `raw_http_request` or `http_race_probe`:
+
+```json
+{"action":"upsert","name":"waf-path","kind":"waf_bypass","waf_target":"path","waf_transforms":["url_encode","case_toggle"]}
+```
+
+Supported `waf_target`: `path`, `query`, `body`, `all`. Supported ordered transforms: `url_encode`, `double_url_encode`, `path_normalize`, `json_unicode`, `case_toggle`. Prefer this built-in for reproducible, scope-checked variants; use `sandbox_js`/`sandbox_python` only for custom transformations.
+
 ## 2. One-Variable Parser Differentials
 
 Change one dimension per request:
