@@ -68,6 +68,10 @@ The offline audit path guard uses the same account-home fallback, so `.ssh`, `.a
 `.kube`, `.pwnterm` and the other protected operator paths remain blocked when `HOME` is
 missing. Test: `internal/tools/audit_path_guard_home_test.go`.
 
+`PermissionManager.ValidatePath` also resolves the account home when `HOME` is unset, so
+the allowed-directory check behaves consistently in minimal services. Test:
+`internal/utils/permissions_home_test.go`.
+
 ## 4. Evaluation and trace tooling
 
 | Change | Why | Files / tests |

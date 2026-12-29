@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -478,8 +479,15 @@ func (pm *PermissionManager) ValidatePath(path string) error {
 		}
 	}
 
-	// Check common allowed directories
-	if homeDir, err := os.UserHomeDir(); err == nil && pathContainedIn(absPath, homeDir) {
+	// Check common allowed directories. Minimal services may omit HOME; resolve
+	// the account home from the OS in that case.
+	homeDir, homeErr := os.UserHomeDir()
+	if homeErr != nil || strings.TrimSpace(homeDir) == "" {
+		if current, uerr := user.Current(); uerr == nil {
+			homeDir = current.HomeDir
+		}
+	}
+	if strings.TrimSpace(homeDir) != "" && pathContainedIn(absPath, homeDir) {
 		return nil
 	}
 
