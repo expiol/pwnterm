@@ -6,6 +6,7 @@ WAF lab, and authorized SERES SRC assets. Raw experiment artifacts remain untrac
 `reports/`; the experiment narrative is in [ARTEX-LAB-COMPARISON.md](ARTEX-LAB-COMPARISON.md).
 The per-target coverage and token/cache metrics are in
 [SRC-TRACE-SUMMARY.md](SRC-TRACE-SUMMARY.md).
+The top-level overnight summary is [OVERNIGHT-SUMMARY.md](OVERNIGHT-SUMMARY.md).
 
 The goal was not to add defensive prompt text. Each change came from an observed
 model/tool interaction: a wrong field name, a missed search, a browser promise that was
