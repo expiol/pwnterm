@@ -133,3 +133,18 @@ hardening. Neither adds a stop/back-off rule or changes scope enforcement.
 The untracked `reports/artex/` directory holds the ARTEX task 3/task 4 exports and the
 PwnTerm run/trace logs used for this note. They are intentionally not committed because they
 are experiment output and may contain target-specific data.
+
+## 7. Follow-up SRC trace
+
+A trace-enabled, low-noise re-run of `ir.seres.cn` (16 LLM calls, 381,979 input tokens,
+264,832 cache-read tokens, 16,380 output tokens, 358 s, exit 0) produced no high-impact
+finding: every dynamic path sat behind an Aliyun WAF bot challenge. PwnTerm correctly
+blocked the out-of-scope `o.alicdn.com` captcha CDN, and the model recorded only
+`unverified_claim` observations rather than fabricating a finding.
+
+The trace exposed one cache pattern worth keeping in eval tooling: cache hit rate fell to
+36.4% on turn 15 while `prefix_sha256` changed and `tools_sha256` changed as `ToolSearch`
+loaded more tools (schema grew from 34,767 to 40,345 bytes, tool count 15 -> 20). The cache
+recovered to 95.6% on the next turn. `pwnterm-eval/scripts/analyze_trace.py` now reports
+request prefix hashes and a `tool_schema_changed` flag on low-cache turns, so future runs can
+distinguish tool-loading cache misses from prompt regressions.
