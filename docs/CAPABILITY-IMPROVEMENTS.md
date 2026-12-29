@@ -96,6 +96,7 @@ The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-
 | Trace analyzer correlates low-cache turns with request prefix and `tools_sha256` | Real SRC traces showed cache drops exactly when `ToolSearch` changed the tool schema | `pwnterm-eval/scripts/analyze_trace.py`, `tests/test_analyze_trace.py` |
 | Low-cache diagnostics include cache-read tokens, message count/chars, prompt hash and a summary count | Needed to separate tool-loading misses from provider cache-boundary behavior | same files |
 | Trace analyzer reports aggregate cache-read ratio, latency min/median/max and total cost | Resumed selfbi run had 2.3% cache on its first turn after a 40-minute gap; aggregate metrics make provider-cache expiry visible without inspecting every turn | `pwnterm-eval/scripts/analyze_trace.py`, `tests/test_analyze_trace.py` |
+| Loopback WAF live scenario | WAF bypass was only covered by a deterministic mock E2E; the live eval now measures whether the real model can go baseline → 403 → encoded path → flag | `pwnterm-eval/eval/run_e2e.py`, `pwnterm-eval/tests/test_eval_waf_scenario.py` |
 | Live free-gateway E2E | The eval harness can now run `basic/file/progressive/bola` through an OpenAI-compatible gateway, not only the DeepSeek official key | `pwnterm-eval/tests/test_live_gateway.py` |
 
 ## 5. Verification snapshot
@@ -108,6 +109,8 @@ The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-
 - `pwnterm-eval` non-live: **28 passed, 3 deselected** (the deselected tests are opt-in live).
 - Free-gateway live run with `basic,file,progressive,bola`: **passed** (about two minutes;
   trace schema v2 and 1M context on all four scenarios). Re-verified on v45 in 111.7 s.
+- Free-gateway `waf` scenario: **passed** in 45.3 s / 6 turns; baseline 200, literal
+  `/admin` 403, `/%61dmin` 200, flag retrieved and recorded with traffic evidence.
 - A v22 lab E2E validated the candidate-finding traffic hint: 8 turns, 100.9 s, exit 0.
 - A browser test validated async `fetch` in `browser evaluate` returning its resolved value.
 

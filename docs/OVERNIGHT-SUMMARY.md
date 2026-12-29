@@ -40,6 +40,8 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   hints when real `TrustTarget` evidence is linked.
 - `analyze_trace.py` correlates low-cache turns with prefix and tool-schema changes and
   reports message sizes/cache-read tokens, aggregate cache-read ratio, latency and cost.
+- The eval runner now includes a loopback `waf` live scenario: the model must fetch the
+  baseline, observe the 403, and reach `/admin` through an encoded raw path.
 - Eval runner records `tool_schema_changes`; WAF loopback E2E and free-gateway live eval
   are part of the test surface.
 
@@ -63,6 +65,8 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - `go test ./... -count=1`: passing (one flaky Bash interrupt test was stabilized).
 - `pwnterm-eval` non-live: **28 passed, 3 deselected**.
 - Free-gateway live eval: `basic,file,progressive,bola` passed (v45 re-run: 111.7 s).
+- Free-gateway `waf` scenario passed in 45.3 s / 6 turns with a high candidate finding
+  bound to real traffic evidence.
 - WAF lab E2E and the v22 traffic-hint E2E passed.
 
 ## Current server state
