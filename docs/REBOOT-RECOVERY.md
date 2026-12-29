@@ -40,6 +40,10 @@ Statuses include `running`, `interrupted`, `completed` and `failed`. After a har
 rows that still say `running` may be stale; rows marked `interrupted` have a recovery
 checkpoint. Use the run ID and task ID from the table.
 
+Only treat a `running` row as stale after confirming no PwnTerm run process is alive.
+Stale rows can be marked `interrupted` in the workspace database so they stop appearing
+active and remain resumable; never change a row while its process is still running.
+
 ## Resume
 
 ```bash
