@@ -50,3 +50,14 @@ Change one dimension per request:
 - No attacking WAF infrastructure or third-party CDN management endpoints.
 - No out-of-scope redirects/hosts discovered through callback or SSRF tests.
 - Keep evidence bounded and redact secrets/PII; prove impact with minimal read-only or self-owned-object PoCs.
+
+## 5. Managed challenge fingerprints
+
+Some managed WAFs answer a blocked path with `200` and a JavaScript/CAPTCHA challenge instead of `403`. Confirm the page is a challenge (for example Aliyun WAF: `server: Tengine`, `acw_tc` cookie, `aliyun_waf_aa/bb` meta tags, a captcha bootstrap path and a CDN script) and treat it as a filter signal, not an application response.
+
+- Test whether static extensions (`.js`, `.css`, `.png`, `.ico`, `.json`, etc.) skip the challenge. Only treat the variant as progress when the origin returns real application content or a distinct backend response.
+- `HEAD` may return `200` with an empty body while `GET` is challenged; it is not a bypass.
+- Internal-IP or proxy headers (`X-Forwarded-For`, `X-Real-IP`, `Client-IP`) may produce a distinct `405`/small-body response. Inspect the body and verify it reaches application logic before calling it a bypass.
+- Path normalization and extension confusion (`/index.html;.js`, `/index.html/.js`, `%00`, `//`, `/./`) can split the WAF and origin views; keep one variable per request and require an application-level differential.
+- The challenge script may live on a separate CDN host. If that host is outside the task scope, do not fetch it; pivot to in-scope path/method/parser differentials or another endpoint.
+- Crawler user-agents are commonly still challenged. Do not spend the run cycling UA strings without a baseline differential.
