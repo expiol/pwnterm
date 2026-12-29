@@ -21,3 +21,16 @@ func TestExtractURLTargetIgnoresShellVariableSuffix(t *testing.T) {
 		t.Fatalf("fully variable host should not be treated as a static target: %v", targets)
 	}
 }
+
+func TestClassifyShellCommandIgnoresLoopFilenamesAndUserAgentVersion(t *testing.T) {
+	cmd := `for p in favicon.ico app.js.map login.entry.js; do curl -sS -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" "https://file-psa.seres.cn/$p"; done`
+	cls := ClassifyShellCommand(cmd)
+	for _, target := range cls.Targets {
+		if target != "file-psa.seres.cn" {
+			t.Fatalf("shell loop produced false target %q; targets=%v", target, cls.Targets)
+		}
+	}
+	if len(cls.Targets) != 1 || cls.Targets[0] != "file-psa.seres.cn" {
+		t.Fatalf("targets = %v, want [file-psa.seres.cn]", cls.Targets)
+	}
+}

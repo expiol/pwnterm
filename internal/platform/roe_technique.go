@@ -585,6 +585,9 @@ func extractTargetsFromCommandTokens(tokens []string) ([]string, []int) {
 			continue
 		}
 		if strings.HasPrefix(tok, "-") {
+			if commandFlagTakesValue(tok) && i+1 < len(tokens) {
+				i++
+			}
 			continue
 		}
 		if matches := urlInArgRE.FindAllString(tok, -1); len(matches) > 0 {
@@ -624,7 +627,8 @@ func extractTargetsFromCommandTokens(tokens []string) ([]string, []int) {
 		}
 		if m := hostPortInArgRE.FindStringSubmatch(candidate); len(m) == 3 {
 			// Ignore common filenames like hosts.txt, script.py, output.json, report.md
-			if !looksLikeLocalFilename(m[1]) {
+			// and pure numeric versions such as Windows NT 10.0.
+			if strings.ContainsAny(m[1], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") && !looksLikeLocalFilename(m[1]) {
 				targets = appendUniqueString(targets, m[1])
 				if m[2] != "" {
 					if p, err := strconv.Atoi(m[2]); err == nil && p > 0 && p <= 65535 {
@@ -646,6 +650,9 @@ var localNonNetworkBinaries = map[string]bool{
 	"chown": true, "find": true, "stat": true, "file": true, "strings": true,
 	"xxd": true, "hexdump": true, "shasum": true, "sha256sum": true, "md5": true,
 	"base64": true, "tar": true, "unzip": true, "zip": true, "git": true,
+	"for": true, "do": true, "done": true, "if": true, "then": true, "else": true,
+	"elif": true, "fi": true, "while": true, "until": true, "case": true, "esac": true,
+	"select": true, "function": true, "time": true,
 }
 
 func isLoopbackBindAddr(addr string) bool {
@@ -663,12 +670,26 @@ var commonFileExts = map[string]bool{
 	".txt": true, ".json": true, ".jsonl": true, ".xml": true, ".yaml": true, ".yml": true,
 	".md": true, ".html": true, ".csv": true, ".log": true, ".go": true, ".py": true,
 	".js": true, ".ts": true, ".sh": true, ".sql": true, ".db": true, ".zip": true,
-	".tar": true, ".gz": true, ".png": true, ".jpg": true, ".out": true, ".tmp": true,
+	".tar": true, ".gz": true, ".png": true, ".jpg": true, ".jpeg": true, ".webp": true,
+	".svg": true, ".ico": true, ".map": true, ".css": true, ".woff": true, ".woff2": true,
+	".ttf": true, ".pdf": true, ".bak": true, ".old": true, ".out": true, ".tmp": true,
 }
 
 func looksLikeLocalFilename(s string) bool {
 	ext := strings.ToLower(filepath.Ext(s))
-	return commonFileExts[ext] && strings.Count(s, ".") == 1
+	return commonFileExts[ext]
+}
+
+func commandFlagTakesValue(flag string) bool {
+	flag = strings.ToLower(strings.TrimSpace(flag))
+	switch flag {
+	case "-a", "--user-agent", "-h", "--header", "-e", "--referer", "-b", "--cookie",
+		"-d", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+		"-f", "--form", "-u", "--user", "--proxy-user", "-x", "--proxy",
+		"-o", "--output", "-t", "--connect-timeout", "-m", "--max-time":
+		return true
+	}
+	return false
 }
 
 func extractURLTarget(rawURL string) ([]string, []int) {
