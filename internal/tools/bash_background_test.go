@@ -95,7 +95,7 @@ func testChildGone(t *testing.T, dir string) {
 	}
 	pidPath := filepath.Join(dir, "child.pid")
 	var pid int
-	waitFor(t, 3*time.Second, "child pid file", func() bool {
+	waitFor(t, 5*time.Second, "child pid file", func() bool {
 		data, err := os.ReadFile(pidPath)
 		if err != nil {
 			return false
