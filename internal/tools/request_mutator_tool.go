@@ -39,10 +39,16 @@ const (
 	mutatorKindTimestampNonce = "timestamp_nonce"
 	mutatorKindSandboxJS      = "sandbox_js"
 	mutatorKindSandboxPython  = "sandbox_python"
+	mutatorKindWAFBypass      = "waf_bypass"
 
 	mutatorSandboxTimeout     = 8 * time.Second
 	mutatorSandboxMaxOutBytes = 64 * 1024
 	mutatorMaxScriptBytes     = 64 * 1024
+)
+
+var (
+	wafMutatorTransforms = []string{"url_encode", "double_url_encode", "path_normalize", "json_unicode", "case_toggle"}
+	wafMutatorTargets    = []string{"path", "query", "body", "all"}
 )
 
 type mutatorConfig struct {
@@ -55,6 +61,8 @@ type mutatorConfig struct {
 	IncludeBodyKV   bool              `json:"include_body_kv,omitempty"`
 	Script          string            `json:"script,omitempty"`
 	Vars            map[string]string `json:"vars,omitempty"`
+	WAFTransforms   []string          `json:"waf_transforms,omitempty"`
+	WAFTarget       string            `json:"waf_target,omitempty"`
 }
 
 type mutatorRequestInput struct {
@@ -95,6 +103,7 @@ func newRequestMutatorTool(set *platformToolset) *requestMutatorTool {
 					mutatorKindTimestampNonce,
 					mutatorKindSandboxJS,
 					mutatorKindSandboxPython,
+					mutatorKindWAFBypass,
 				},
 				"description": "mutator recipe kind",
 			},
@@ -107,6 +116,16 @@ func newRequestMutatorTool(set *platformToolset) *requestMutatorTool {
 			"include_body_kv":  map[string]any{"type": "boolean", "description": "include form/JSON flat body keys in SORTED_KV canonical string"},
 			"script":           map[string]any{"type": "string", "description": "offline OS-sandboxed transform script for sandbox_js (function mutate(req){...}) or sandbox_python (def mutate(req): ...)"},
 			"vars":             map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "non-secret static parameters passed to sandbox script as req.vars"},
+			"waf_transforms": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string", "enum": wafMutatorTransforms},
+				"description": "ordered WAF bypass transforms for waf_bypass: url_encode, double_url_encode, path_normalize, json_unicode, case_toggle",
+			},
+			"waf_target": map[string]any{
+				"type":        "string",
+				"enum":        wafMutatorTargets,
+				"description": "request component mutated by waf_bypass: path, query, body, or all (default body)",
+			},
 			"sample_request": map[string]any{
 				"type":        "object",
 				"description": "sample request for action=test_run",
@@ -124,7 +143,7 @@ func newRequestMutatorTool(set *platformToolset) *requestMutatorTool {
 	}
 	return &requestMutatorTool{
 		BaseTool: newPlatformBase(toolRequestMutator,
-			"Manage and dry-run task-scoped request signers and offline OS-sandboxed request transformers (hmac_sha256, hmac_sha1, sha256_kv_sorted, md5_kv_join, timestamp_nonce over canonical METHOD\\nPATH\\nSORTED_KV\\nBODY, plus network-isolated sandbox_js / sandbox_python). "+
+			"Manage and dry-run task-scoped request signers and offline OS-sandboxed request transformers (hmac_sha256, hmac_sha1, sha256_kv_sorted, md5_kv_join, timestamp_nonce over canonical METHOD\\nPATH\\nSORTED_KV\\nBODY, plus network-isolated sandbox_js / sandbox_python), and built-in WAF bypass mutation variants (waf_bypass: url_encode, double_url_encode, path_normalize, json_unicode, case_toggle over path, query, body, or all). "+
 				"Reference registered mutators via mutator_id in raw_http_request and http_race_probe.",
 			schema),
 		set: set,
@@ -150,6 +169,8 @@ func (t *requestMutatorTool) Call(ctx context.Context, args json.RawMessage, too
 		IncludeBodyKV   bool                 `json:"include_body_kv"`
 		Script          string               `json:"script"`
 		Vars            map[string]string    `json:"vars"`
+		WAFTransforms   []string             `json:"waf_transforms"`
+		WAFTarget       string               `json:"waf_target"`
 		SampleRequest   *mutatorRequestInput `json:"sample_request"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(args))
@@ -190,7 +211,10 @@ func (t *requestMutatorTool) Call(ctx context.Context, args json.RawMessage, too
 			IncludeBodyKV:   in.IncludeBodyKV,
 			Script:          in.Script,
 			Vars:            in.Vars,
+			WAFTransforms:   in.WAFTransforms,
+			WAFTarget:       in.WAFTarget,
 		}
+		normalizeMutatorConfig(kind, &cfg)
 		if verr := validateMutatorConfig(kind, cfg); verr != nil {
 			return nil, verr
 		}
@@ -319,7 +343,7 @@ func jsonToolResult(toolCtx *types.ToolContext, payload any) (*types.ToolResult,
 
 func redactMutatorSummary(rec platform.RequestMutatorRecord, cfg mutatorConfig) map[string]any {
 	targetHdr := cfg.TargetHeader
-	if targetHdr == "" && rec.Kind != mutatorKindSandboxJS && rec.Kind != mutatorKindSandboxPython {
+	if targetHdr == "" && rec.Kind != mutatorKindSandboxJS && rec.Kind != mutatorKindSandboxPython && rec.Kind != mutatorKindWAFBypass {
 		targetHdr = "X-Signature"
 	}
 	out := map[string]any{
@@ -337,7 +361,46 @@ func redactMutatorSummary(rec platform.RequestMutatorRecord, cfg mutatorConfig) 
 	if cfg.Encoding != "" {
 		out["encoding"] = cfg.Encoding
 	}
+	if rec.Kind == mutatorKindWAFBypass {
+		target := cfg.WAFTarget
+		if target == "" {
+			target = "body"
+		}
+		out["waf_target"] = target
+		out["waf_transforms"] = cfg.WAFTransforms
+	}
 	return out
+}
+
+func normalizeMutatorConfig(kind string, cfg *mutatorConfig) {
+	if cfg == nil || kind != mutatorKindWAFBypass {
+		return
+	}
+	cfg.WAFTarget = strings.ToLower(strings.TrimSpace(cfg.WAFTarget))
+	if cfg.WAFTarget == "" {
+		cfg.WAFTarget = "body"
+	}
+	for i := range cfg.WAFTransforms {
+		cfg.WAFTransforms[i] = strings.ToLower(strings.TrimSpace(cfg.WAFTransforms[i]))
+	}
+}
+
+func isWAFMutatorTransform(v string) bool {
+	for _, allowed := range wafMutatorTransforms {
+		if v == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func isWAFMutatorTarget(v string) bool {
+	for _, allowed := range wafMutatorTargets {
+		if v == allowed {
+			return true
+		}
+	}
+	return false
 }
 
 func validateMutatorConfig(kind string, cfg mutatorConfig) error {
@@ -351,6 +414,9 @@ func validateMutatorConfig(kind string, cfg mutatorConfig) error {
 	}
 	if strings.ContainsAny(cfg.Prefix, "\r\n\x00") {
 		return fmt.Errorf("prefix must not contain CR/LF/NUL")
+	}
+	if kind != mutatorKindWAFBypass && (len(cfg.WAFTransforms) > 0 || cfg.WAFTarget != "") {
+		return fmt.Errorf("waf_transforms/waf_target are only supported for waf_bypass mutators")
 	}
 
 	switch kind {
@@ -371,6 +437,36 @@ func validateMutatorConfig(kind string, cfg mutatorConfig) error {
 		}
 		if len(cfg.Script) > mutatorMaxScriptBytes {
 			return fmt.Errorf("script exceeds %d byte limit", mutatorMaxScriptBytes)
+		}
+	case mutatorKindWAFBypass:
+		if cfg.Script != "" {
+			return fmt.Errorf("script is only supported for sandbox_js or sandbox_python")
+		}
+		if len(cfg.WAFTransforms) == 0 {
+			return fmt.Errorf("waf_transforms is required for %s mutator", kind)
+		}
+		seen := make(map[string]bool, len(cfg.WAFTransforms))
+		for _, transform := range cfg.WAFTransforms {
+			if !isWAFMutatorTransform(transform) {
+				return fmt.Errorf("unsupported waf_transform %q (expected url_encode, double_url_encode, path_normalize, json_unicode, or case_toggle)", transform)
+			}
+			if seen[transform] {
+				return fmt.Errorf("duplicate waf_transform %q", transform)
+			}
+			seen[transform] = true
+		}
+		target := cfg.WAFTarget
+		if target == "" {
+			target = "body"
+		}
+		if !isWAFMutatorTarget(target) {
+			return fmt.Errorf("unsupported waf_target %q (expected path, query, body, or all)", cfg.WAFTarget)
+		}
+		if seen["path_normalize"] && target != "path" && target != "all" {
+			return fmt.Errorf("waf_transform path_normalize requires waf_target path or all")
+		}
+		if seen["json_unicode"] && target != "body" && target != "all" {
+			return fmt.Errorf("waf_transform json_unicode requires waf_target body or all")
 		}
 	default:
 		return fmt.Errorf("unsupported mutator kind %q", kind)
@@ -403,6 +499,15 @@ func executeMutator(ctx context.Context, kind string, cfg mutatorConfig, req mut
 
 	if kind == mutatorKindSandboxJS || kind == mutatorKindSandboxPython {
 		return executeSandboxedMutator(ctx, kind, cfg, mutatorRequestInput{
+			Method:  strings.ToUpper(strings.TrimSpace(req.Method)),
+			URL:     req.URL,
+			Path:    reqPath,
+			Headers: hdrs,
+			Body:    req.Body,
+		})
+	}
+	if kind == mutatorKindWAFBypass {
+		return executeWAFMutator(cfg, mutatorRequestInput{
 			Method:  strings.ToUpper(strings.TrimSpace(req.Method)),
 			URL:     req.URL,
 			Path:    reqPath,
@@ -484,6 +589,221 @@ func executeMutator(ctx context.Context, kind string, cfg mutatorConfig, req mut
 		Body:      req.Body,
 		Canonical: canonical,
 	}, nil
+}
+
+// executeWAFMutator produces a deterministic WAF bypass variant by applying
+// the configured transforms, in order, to the selected request component(s).
+// It only rewrites path/query/body; scheme, authority, and headers are left
+// untouched so existing mutator scope and target-gate checks still apply.
+func executeWAFMutator(cfg mutatorConfig, req mutatorRequestInput) (mutatorRequestOutput, error) {
+	normalizeMutatorConfig(mutatorKindWAFBypass, &cfg)
+	if err := validateMutatorConfig(mutatorKindWAFBypass, cfg); err != nil {
+		return mutatorRequestOutput{}, err
+	}
+	hdrs := make(map[string]string, len(req.Headers))
+	for k, v := range req.Headers {
+		hdrs[k] = v
+	}
+	reqPath := req.Path
+	if strings.TrimSpace(reqPath) == "" {
+		reqPath = "/"
+	}
+
+	rawPath, rawQuery, hasQuery := strings.Cut(reqPath, "?")
+	body := req.Body
+	mutatePath := cfg.WAFTarget == "path" || cfg.WAFTarget == "all"
+	mutateQuery := cfg.WAFTarget == "query" || cfg.WAFTarget == "all"
+	mutateBody := cfg.WAFTarget == "body" || cfg.WAFTarget == "all"
+
+	for _, transform := range cfg.WAFTransforms {
+		switch transform {
+		case "url_encode":
+			if mutatePath {
+				rawPath = wafPercentEncode(rawPath, true)
+			}
+			if mutateQuery {
+				rawQuery = wafPercentEncodeQuery(rawQuery)
+			}
+			if mutateBody {
+				body = wafPercentEncode(body, false)
+			}
+		case "double_url_encode":
+			if mutatePath {
+				rawPath = wafPercentEncode(wafPercentEncode(rawPath, true), true)
+			}
+			if mutateQuery {
+				rawQuery = wafPercentEncodeQuery(wafPercentEncodeQuery(rawQuery))
+			}
+			if mutateBody {
+				body = wafPercentEncode(wafPercentEncode(body, false), false)
+			}
+		case "path_normalize":
+			if mutatePath {
+				rawPath = wafNormalizePath(rawPath)
+			}
+		case "json_unicode":
+			if mutateBody {
+				escaped, err := wafJSONUnicodeEscape(body)
+				if err != nil {
+					return mutatorRequestOutput{}, err
+				}
+				body = escaped
+			}
+		case "case_toggle":
+			if mutatePath {
+				rawPath = wafToggleASCII(rawPath)
+			}
+			if mutateQuery {
+				rawQuery = wafToggleASCII(rawQuery)
+			}
+			if mutateBody {
+				body = wafToggleASCII(body)
+			}
+		}
+	}
+
+	outPath := rawPath
+	if hasQuery {
+		outPath += "?" + rawQuery
+	}
+	if hasControlOrWhitespace(outPath) {
+		return mutatorRequestOutput{}, fmt.Errorf("waf_bypass transform emitted a path containing control/whitespace bytes")
+	}
+	if strings.Contains(outPath, "#") {
+		return mutatorRequestOutput{}, fmt.Errorf("waf_bypass transform emitted a path containing URL fragment '#'")
+	}
+	if outPath != "*" && !strings.HasPrefix(outPath, "/") {
+		return mutatorRequestOutput{}, fmt.Errorf("waf_bypass transform emitted invalid request-target path %q (must start with '/')", truncateForLog(outPath, 80))
+	}
+	return mutatorRequestOutput{
+		Path:    outPath,
+		Headers: hdrs,
+		Body:    body,
+	}, nil
+}
+
+func wafPercentEncode(s string, allowSlash bool) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if wafIsUnreservedByte(c) || (allowSlash && c == '/') {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hexDigits[c>>4])
+		b.WriteByte(hexDigits[c&0x0f])
+	}
+	return b.String()
+}
+
+func wafIsUnreservedByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		c == '-' || c == '.' || c == '_' || c == '~'
+}
+
+// wafPercentEncodeQuery percent-encodes query keys and values while keeping
+// the '&' and '=' separators intact so parameter structure is preserved.
+func wafPercentEncodeQuery(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	parts := strings.Split(raw, "&")
+	for i, part := range parts {
+		key, value, hasValue := strings.Cut(part, "=")
+		encoded := wafPercentEncode(key, false)
+		if hasValue {
+			encoded += "=" + wafPercentEncode(value, false)
+		}
+		parts[i] = encoded
+	}
+	return strings.Join(parts, "&")
+}
+
+func wafNormalizePath(raw string) string {
+	if raw == "" {
+		return "/"
+	}
+	cleaned := path.Clean(raw)
+	if cleaned == "." {
+		return "/"
+	}
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + cleaned
+	}
+	return cleaned
+}
+
+func wafToggleASCII(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			b.WriteByte(c - ('a' - 'A'))
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c + ('a' - 'A'))
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// wafJSONUnicodeEscape rewrites every JSON string literal so each rune is
+// represented as a \uXXXX escape, leaving numbers, booleans, null, and
+// structure intact. The body must already be valid JSON.
+func wafJSONUnicodeEscape(body string) (string, error) {
+	if strings.TrimSpace(body) == "" || !json.Valid([]byte(body)) {
+		return "", fmt.Errorf("waf_transform json_unicode requires a valid JSON body")
+	}
+	var b strings.Builder
+	b.Grow(len(body) * 4)
+	for i := 0; i < len(body); {
+		if body[i] != '"' {
+			b.WriteByte(body[i])
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(body) {
+			if body[j] == '\\' {
+				j += 2
+				continue
+			}
+			if body[j] == '"' {
+				j++
+				break
+			}
+			j++
+		}
+		var literal string
+		if err := json.Unmarshal([]byte(body[i:j]), &literal); err != nil {
+			return "", fmt.Errorf("waf_transform json_unicode: %w", err)
+		}
+		b.WriteString(wafUnicodeJSONString(literal))
+		i = j
+	}
+	return b.String(), nil
+}
+
+func wafUnicodeJSONString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s)*6 + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		if r > 0xFFFF {
+			r -= 0x10000
+			fmt.Fprintf(&b, "\\u%04x\\u%04x", 0xD800+(r>>10), 0xDC00+(r&0x3FF))
+			continue
+		}
+		fmt.Fprintf(&b, "\\u%04x", r)
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // buildCanonicalSigningString produces the deterministic canonical string:
