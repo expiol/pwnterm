@@ -115,6 +115,12 @@ is the clean end-to-end comparison.
    `record_evidence`, so the trust gate is unchanged.
    File: `internal/tools/platform_tools.go`; test: `internal/tools/report_finding_traffic_hint_test.go`.
 
+   Validated in a fresh v22 lab E2E: 8 turns, 100.9 s, exit 0, $0.01498, 9 LLM calls,
+   162,319 input / 79,744 cache-read / 5,552 output tokens. The candidate response listed
+   `trf_... /%66lag -> 200` and `trf_... /flag -> 403`; the model immediately bound both as
+   real evidence. The trace also showed the expected one-turn cache dips when `ToolSearch`
+   expanded the schema (tool count 20 -> 25 -> 27), which the updated analyzer now flags.
+
 Both changes came directly from observed model/tool interactions, not from speculative
 hardening. Neither adds a stop/back-off rule or changes scope enforcement.
 
