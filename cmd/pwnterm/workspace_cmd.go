@@ -151,6 +151,14 @@ var findingListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List findings",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		wsSeverity = strings.ToLower(strings.TrimSpace(wsSeverity))
+		if wsSeverity != "" && !platform.ValidSeverity(wsSeverity) {
+			return fmt.Errorf("invalid severity %q (valid: %s)", wsSeverity, strings.Join(platform.Severities(), ", "))
+		}
+		wsStatus = strings.ToLower(strings.TrimSpace(wsStatus))
+		if wsStatus != "" && !platform.IsValidFindingStatus(wsStatus) {
+			return fmt.Errorf("invalid finding status %q (valid: %s)", wsStatus, strings.Join(platform.FindingStatuses(), ", "))
+		}
 		svc, closeDB, err := openWorkspace()
 		if err != nil {
 			return err

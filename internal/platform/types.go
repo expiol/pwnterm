@@ -63,6 +63,29 @@ const (
 	FindingDuplicate = "duplicate"
 )
 
+// FindingStatuses returns the known finding lifecycle statuses in display order.
+func FindingStatuses() []string {
+	return []string{
+		FindingCandidate,
+		FindingOpen,
+		FindingConfirmed,
+		FindingRetest,
+		FindingFixed,
+		FindingFalsePos,
+		FindingDuplicate,
+	}
+}
+
+// IsValidFindingStatus reports whether status is a known finding lifecycle status.
+func IsValidFindingStatus(status string) bool {
+	for _, known := range FindingStatuses() {
+		if status == known {
+			return true
+		}
+	}
+	return false
+}
+
 // Evidence kinds.
 const (
 	EvidenceCommand    = "command"
@@ -889,6 +912,11 @@ func ValidSeverity(severity string) bool {
 		return true
 	}
 	return false
+}
+
+// Severities returns the known finding severities in display order.
+func Severities() []string {
+	return []string{SeverityCritical, SeverityHigh, SeverityMedium, SeverityLow, SeverityInfo}
 }
 
 // NormalizeSeverity maps common aliases onto canonical severities.
