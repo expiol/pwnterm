@@ -120,6 +120,15 @@ func init() {
 	_ = pf.MarkHidden("context-reserve-tokens")
 	_ = pf.MarkHidden("keep-recent-tokens")
 	_ = pf.MarkHidden("repl")
+	// Everyday UX: keep the main help focused on model selection, safety gates
+	// and scriptable I/O. These advanced knobs remain functional and are normally
+	// configured by the agent or via `pwnterm config set`.
+	for _, name := range []string{
+		"provider", "api-key", "base-url", "context-window", "workflow",
+		"max-turns", "proxy", "proxy-llm", "disallow-tools",
+	} {
+		_ = pf.MarkHidden(name)
+	}
 
 	rootCmd.AddCommand(versionCmd)
 	rootCmd.AddCommand(updateCmd)

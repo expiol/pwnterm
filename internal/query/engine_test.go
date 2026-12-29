@@ -157,7 +157,7 @@ func TestQueryEngineSystemPromptIncludesManagedScratchpadAndBoundedOutputGuidanc
 	engine := NewQueryEngine(QueryEngineConfig{Cwd: t.TempDir()})
 	got := engine.buildSystemPrompt()
 	for _, want := range []string{
-		filepath.Join(home, "scratchpad"),
+		filepath.Join(filepath.Dir(home), filepath.Base(home)+"-scratchpad"),
 		"instead of /tmp",
 		"do not suppress stderr",
 		"head -c",

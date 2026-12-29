@@ -34,7 +34,7 @@ func TestSlashPaletteTopLevelAndArgumentOptions(t *testing.T) {
 	if !foundModel {
 		t.Fatal("top-level palette missing /model")
 	}
-	for _, want := range []string{"/context", "/goal", "/finding", "/copy", "/prompt", "/mode", "/stats"} {
+	for _, want := range []string{"/finding", "/copy", "/task", "/report", "/remote", "/permissions", "/roe"} {
 		found := false
 		for _, item := range top {
 			if item.Label == want {
@@ -44,6 +44,13 @@ func TestSlashPaletteTopLevelAndArgumentOptions(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("top-level palette missing %s: %+v", want, top)
+		}
+	}
+	for _, hidden := range []string{"/prompt", "/mode", "/proxy", "/context", "/goal", "/stats"} {
+		for _, item := range top {
+			if item.Label == hidden {
+				t.Fatalf("advanced %s should not clutter the everyday palette", hidden)
+			}
 		}
 	}
 	filtered := app.slashMenu("/pro")
@@ -321,7 +328,7 @@ func TestLineEditorRendersInlineSlashPalette(t *testing.T) {
 	ed.render()
 	out := buf.String()
 	menuCount := len(app.slashMenu("/"))
-	for _, want := range []string{"/model", "/proxy", "connect or switch model", "❯ ", "↑↓ select", "Tab complete", fmt.Sprintf("1/%d", menuCount)} {
+	for _, want := range []string{"/model", "/remote", "connect or switch model", "❯ ", "↑↓ select", "Tab complete", fmt.Sprintf("1/%d", menuCount)} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("palette render missing %q:\n%q", want, out)
 		}

@@ -145,17 +145,21 @@ func TestStartupAnimationFramesAndDisableGates(t *testing.T) {
 	}
 }
 
-func TestHelpListsAllSlashCommands(t *testing.T) {
+func TestHelpListsCoreSlashCommands(t *testing.T) {
 	app := newSlashTestApp(t)
 	help := app.helpText()
 	for _, cmd := range []string{
-		"/model", "/provider", "/profile", "/prompt", "/mode", "/permissions",
-		"/context", "/compact", "/task", "/finding", "/goal", "/board", "/report",
-		"/copy", "/open", "/tools", "/proxy", "/remote", "/status", "/stats",
-		"/doctor", "/clear", "/help", "/exit",
+		"/model", "/permissions", "/compact", "/task", "/finding", "/board", "/report",
+		"/copy", "/open", "/tools", "/remote", "/status", "/roe", "/resume",
+		"/clear", "/help", "/exit",
 	} {
 		if !strings.Contains(help, cmd) {
 			t.Fatalf("/help missing %s:\n%s", cmd, help)
+		}
+	}
+	for _, hidden := range []string{"/prompt", "/mode", "/proxy", "/context", "/goal", "/stats"} {
+		if strings.Contains(help, "  "+hidden+" ") {
+			t.Fatalf("advanced %s should not clutter /help:\n%s", hidden, help)
 		}
 	}
 	if !strings.Contains(help, "cache <hit-rate>%") {

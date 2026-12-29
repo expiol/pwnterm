@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -667,7 +668,12 @@ func (a *App) newAPIClient(eff settings.Effective) *api.Client {
 		APIKey:     eff.APIKey,
 		BaseURL:    eff.BaseURL,
 		MaxRetries: eff.Retry.ProviderMaxRetries,
-		Debug:      a.config != nil && a.config.Debug,
+		Timeout:    apiTimeoutFromEnv("PWNTERM_API_TIMEOUT"),
+		// Streaming requests otherwise wait up to the 10-minute default before
+		// surfacing a stalled provider. Env override lets long-running agent
+		// tasks bound a hung stream and let retry/fallback take over.
+		StreamTimeout: apiTimeoutFromEnv("PWNTERM_STREAM_TIMEOUT"),
+		Debug:         a.config != nil && a.config.Debug,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if a.egressGateway != nil {
 				st := a.egressGateway.UpstreamStatus()
@@ -679,6 +685,22 @@ func (a *App) newAPIClient(eff settings.Effective) *api.Client {
 			return d.DialContext(ctx, network, addr)
 		},
 	})
+}
+
+// apiTimeoutFromEnv parses a positive Go duration (90s, 2m) or integer
+// seconds from an environment variable. Zero means use the api package default.
+func apiTimeoutFromEnv(name string) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	return 0
 }
 
 func (a *App) retryPolicy() query.RetryPolicy {

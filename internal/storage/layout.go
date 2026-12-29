@@ -122,18 +122,53 @@ func New(home string) Layout {
 		PluginPackagesDir:   filepath.Join(home, "plugins", "packages"),
 		PluginArchivesDir:   filepath.Join(home, "plugins", "archives"),
 		PluginLockFile:      filepath.Join(home, "plugin-lock.json"),
-		ScratchpadDir:       filepath.Join(home, "scratchpad"),
-		EngagementsDir:      filepath.Join(home, "engagements"),
-		ConfigDir:           filepath.Join(home, "config"),
-		LogsDir:             filepath.Join(home, "logs"),
-		RunsDir:             filepath.Join(home, "runs"),
-		SessionsDir:         filepath.Join(home, "sessions"),
-		TasksDir:            filepath.Join(home, "tasks"),
-		RulesDir:            filepath.Join(home, "rules"),
-		GlobalRulesFile:     filepath.Join(home, "rules", "global.md"),
-		ProjectsDir:         filepath.Join(home, "projects"),
-		WorktreesDir:        filepath.Join(home, "worktrees"),
+		// Keep the agent-writable scratchpad outside PWNTERM_HOME: the host
+		// guard intentionally blocks the whole PwnTerm home (credentials,
+		// proxy profiles, platform.db) from Read/Write/Bash. A scratchpad
+		// inside it would make the prompt advertise an unusable path.
+		ScratchpadDir:   scratchpadDirFor(home),
+		EngagementsDir:  filepath.Join(home, "engagements"),
+		ConfigDir:       filepath.Join(home, "config"),
+		LogsDir:         filepath.Join(home, "logs"),
+		RunsDir:         filepath.Join(home, "runs"),
+		SessionsDir:     filepath.Join(home, "sessions"),
+		TasksDir:        filepath.Join(home, "tasks"),
+		RulesDir:        filepath.Join(home, "rules"),
+		GlobalRulesFile: filepath.Join(home, "rules", "global.md"),
+		ProjectsDir:     filepath.Join(home, "projects"),
+		WorktreesDir:    filepath.Join(home, "worktrees"),
 	}
+}
+
+func scratchpadDirFor(home string) string {
+	base := strings.TrimPrefix(filepath.Base(filepath.Clean(home)), ".")
+	if base == "" {
+		base = "pwnterm"
+	}
+	return filepath.Join(filepath.Dir(filepath.Clean(home)), base+"-scratchpad")
+}
+
+// ScratchpadDirFor returns an isolated scratchpad subdirectory for a task or
+// session. Keeping concurrent runs out of one shared directory prevents one
+// task from seeing or deleting another task's temporary artifacts.
+func (l Layout) ScratchpadDirFor(scope string) string {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return l.ScratchpadDir
+	}
+	var b strings.Builder
+	for _, r := range scope {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return l.ScratchpadDir
+	}
+	return filepath.Join(l.ScratchpadDir, b.String())
 }
 
 // Ensure creates the global home with private permissions.

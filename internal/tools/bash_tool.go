@@ -14,6 +14,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/fleet"
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/types"
 )
@@ -269,7 +270,8 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 		dir = cwd
 	}
 	cmd.Dir = dir
-	cmd.Env = commandEnvironment(os.Environ())
+	scratchpad := storage.Current().ScratchpadDirFor(taskID)
+	cmd.Env = commandEnvironmentWithScratchpad(os.Environ(), scratchpad)
 	if haveProxyRoute && !proxyRoute.IsDefault() {
 		env, perr := currentProxyRouteResolver().ProxyRouteEnv(ctx, proxyRoute, cmd.Env)
 		if perr != nil {

@@ -227,16 +227,10 @@ func (a *App) helpText() string {
 
 Slash commands:
   /model       connect or switch model, provider, API key & custom gateways
-  /provider    provider catalog / switch provider (also aliased under /model)
-  /profile     list, use, or create saved profiles
-  /prompt      switch prompt template: auto, aggressive, relaxed, guarded
-  /mode        switch workflow mode: attack, recon, audit, analysis, report
   /permissions switch approval mode (default, acceptEdits, bypassPermissions, plan)
-  /context     show token/cache budget or set window (e.g. /context set 300k)
   /compact     compact conversation context into a summary (token budget)
   /task        switch between saved engagement tasks
   /finding     list or inspect findings
-  /goal        manage the keyword/evaluator goal stop hook
   /board       live attack-graph situation board and egress scope stats
   /report      export Markdown, HTML, or ZIP evidence bundle (zip/bundle); templates: standard, executive, technical
                e.g. /report markdown executive · /report html --template technical
@@ -245,24 +239,20 @@ Slash commands:
   /jobs        list background commands/agents; output <id> · kill <id> (Ctrl+B backgrounds)
   /tools       browse or install embedded red-team tool adapters
   /plugin      operator-only plugin registry: list/show/verify/install/enable/disable/remove/task allow|deny/render
-               e.g. /plugin install ./pack --sha256 <hex> · /plugin task allow <id> PWN-1 · /plugin render <id> --task PWN-1
-  /proxy       hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch
   /targets     list target-approval gate hosts (pending/approved/denied) for the task
   /target      approve|deny a discovered target host (operator-only; never widens scope)
   /remote      optional browser dashboard or mobile TLS 1.3 QR pairing
   /status      active model, scope, tools, adapters, context and cache usage
-  /stats       session statistics
-  /doctor      environment diagnostics
   /update      check for and install the latest release (asks first; restart after updating)
+  /doctor      environment diagnostics
   /roe         inspect active Rules of Engagement, history, explain <host>, or stop
-  /runs        list durable 2.0 agent runs and checkpoints
   /resume      recover and continue an interrupted run (e.g. /resume last)
-  /why         explain recent RoE/policy/taint/refusal decisions
-  /timeline    chronological engagement progress, criteria gate & detections
-  /cleanup     inspect target cleanup manifest & operational footprints
   /clear       clear screen
   /help        show this guide
-  /exit        quit`
+  /exit        quit
+
+Advanced settings (prompt/workflow/context/proxy/plugin/goal) are configured by
+the agent from natural language; type the command directly if you need to override.`
 }
 
 func (a *App) statusText() string {

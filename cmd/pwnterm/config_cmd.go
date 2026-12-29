@@ -382,6 +382,17 @@ func initConfigCmd() {
 	f.IntVar(&cfgRetryBase, "retry-base-ms", -1, "initial retry backoff in ms")
 	f.IntVar(&cfgRetryDelay, "retry-max-delay-ms", -1, "max retry delay in ms")
 	f.IntVar(&cfgProvRetries, "provider-retries", -1, "provider-level HTTP retries")
+	// Keep `config set --help` focused on the provider/profile essentials. The
+	// advanced posture, budget and retry knobs remain supported for automation
+	// and agent-driven configuration.
+	for _, name := range []string{
+		"prompt-style", "workflow", "permission-mode", "max-turns",
+		"context-window", "context-reserve-tokens", "keep-recent-tokens",
+		"fallbacks", "no-retry", "retry-max", "retry-base-ms",
+		"retry-max-delay-ms", "provider-retries",
+	} {
+		_ = f.MarkHidden(name)
+	}
 	_ = os.Stdout
 }
 

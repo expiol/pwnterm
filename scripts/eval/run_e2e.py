@@ -119,6 +119,17 @@ def _extract_metrics(events, stdout: str, stderr: str, exit_code: int, wall_ms: 
                 "first_system_chars": first.get("system_chars"),
                 "max_tool_count": max((int(r.get("tool_count") or 0) for r in reqs), default=0),
                 "prefix_hashes": sorted({r.get("prefix_sha256") for r in reqs if r.get("prefix_sha256")}),
+                "schema_versions": sorted({int(r.get("schema_version") or 0) for r in reqs + resps if r.get("schema_version")}),
+                "prompt_styles": sorted({r.get("prompt_style") for r in reqs if r.get("prompt_style")}),
+                "prompt_profiles": sorted({r.get("prompt_profile") for r in reqs if r.get("prompt_profile")}),
+                "workflows": sorted({r.get("workflow") for r in reqs if r.get("workflow")}),
+                "prompt_hashes": sorted({r.get("prompt_hash") for r in reqs if r.get("prompt_hash")}),
+                "message_prefix_hashes": sorted({r.get("message_prefix_sha256") for r in reqs if r.get("message_prefix_sha256")}),
+                "attempt_counts": [r.get("attempt_count") for r in resps],
+                "retry_counts": [r.get("retry_count") for r in resps],
+                "fallback_counts": [r.get("fallback_count") for r in resps],
+                "backoff_ms": [r.get("backoff_ms") for r in resps],
+                "error_types": sorted({r.get("error_type") for r in resps if r.get("error_type")}),
                 # Token-native context accounting (pi-style hybrid):
                 # model-aware estimates for requests, real prompt/context tokens
                 # for responses, plus the effective window and tokenizer profile.

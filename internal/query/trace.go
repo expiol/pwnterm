@@ -1,12 +1,16 @@
 package query
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +34,14 @@ type TraceContext struct {
 	ConcludeTurn bool
 	ActiveSkills []string
 	StickySkill  bool
+
+	// Prompt/run metadata used to compare prompt versions and model profiles.
+	PromptStyle     string
+	PromptProfile   string
+	Workflow        string
+	Provider        string
+	PromptHash      string
+	CompactionCount int
 }
 
 // TraceEvent is a privacy-preserving, structured record of one model request
@@ -39,6 +51,9 @@ type TraceContext struct {
 type TraceEvent struct {
 	Phase string `json:"phase"`
 	Time  int64  `json:"time_ms"`
+	// SchemaVersion is the TraceEvent schema revision. v2 adds prompt-version,
+	// cache-prefix, retry/fallback and sanitized error fields.
+	SchemaVersion int `json:"schema_version,omitempty"`
 
 	TraceCallID  string   `json:"trace_call_id,omitempty"`
 	RunID        string   `json:"run_id,omitempty"`
@@ -52,7 +67,16 @@ type TraceEvent struct {
 	ActiveSkills []string `json:"active_skills,omitempty"`
 	StickySkill  bool     `json:"sticky_skill,omitempty"`
 
+	PromptStyle     string `json:"prompt_style,omitempty"`
+	PromptProfile   string `json:"prompt_profile,omitempty"`
+	Workflow        string `json:"workflow,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	PromptHash      string `json:"prompt_hash,omitempty"`
+	CompactionCount int    `json:"compaction_count,omitempty"`
+
 	Model           string   `json:"model,omitempty"`
+	RequestedModel  string   `json:"requested_model,omitempty"`
+	RespondingModel string   `json:"responding_model,omitempty"`
 	Stream          bool     `json:"stream,omitempty"`
 	SystemChars     int      `json:"system_chars,omitempty"`
 	SystemSHA256    string   `json:"system_sha256,omitempty"`
@@ -63,6 +87,10 @@ type TraceEvent struct {
 	MessageCount    int      `json:"message_count,omitempty"`
 	MessageChars    int      `json:"message_chars,omitempty"`
 	PrefixSHA256    string   `json:"prefix_sha256,omitempty"`
+	// MessagePrefixSHA256 hashes the first up to four messages. It stays stable
+	// across append-only tool loops but changes when compaction or a history
+	// rewrite replaces the conversation prefix.
+	MessagePrefixSHA256 string `json:"message_prefix_sha256,omitempty"`
 
 	// Token-native accounting (pi-style). Request events carry model-aware
 	// estimates and the effective window; response events carry real provider
@@ -90,6 +118,11 @@ type TraceEvent struct {
 	CostCNY                  float64  `json:"cost_cny,omitempty"`
 	ToolUseCount             int      `json:"tool_use_count,omitempty"`
 	ToolUseNames             []string `json:"tool_use_names,omitempty"`
+	AttemptCount             int      `json:"attempt_count,omitempty"`
+	RetryCount               int      `json:"retry_count,omitempty"`
+	FallbackCount            int      `json:"fallback_count,omitempty"`
+	BackoffMs                int64    `json:"backoff_ms,omitempty"`
+	ErrorType                string   `json:"error_type,omitempty"`
 	Error                    string   `json:"error,omitempty"`
 }
 
@@ -113,6 +146,12 @@ func applyTraceContext(ev *TraceEvent, tc TraceContext) {
 		ev.ActiveSkills = append([]string(nil), tc.ActiveSkills...)
 	}
 	ev.StickySkill = tc.StickySkill
+	ev.PromptStyle = tc.PromptStyle
+	ev.PromptProfile = tc.PromptProfile
+	ev.Workflow = tc.Workflow
+	ev.Provider = tc.Provider
+	ev.PromptHash = tc.PromptHash
+	ev.CompactionCount = tc.CompactionCount
 }
 
 func traceRequest(req api.MessageRequest, systemPrompt string, streaming bool, tokens traceTokenInfo, tc ...TraceContext) TraceEvent {
@@ -123,18 +162,21 @@ func traceRequest(req api.MessageRequest, systemPrompt string, streaming bool, t
 		names = append(names, tool.Name)
 	}
 	ev := TraceEvent{
-		Phase:           "request",
-		Time:            time.Now().UnixMilli(),
-		Model:           req.Model,
-		Stream:          streaming,
-		SystemChars:     len(systemPrompt),
-		SystemSHA256:    shortSHA256([]byte(systemPrompt)),
-		ToolCount:       len(req.Tools),
-		ToolNames:       names,
-		ToolSchemaBytes: len(toolJSON),
-		ToolsSHA256:     shortSHA256(toolJSON),
-		MessageCount:    len(req.Messages),
-		MessageChars:    len(msgJSON),
+		Phase:               "request",
+		Time:                time.Now().UnixMilli(),
+		SchemaVersion:       2,
+		Model:               req.Model,
+		RequestedModel:      req.Model,
+		Stream:              streaming,
+		SystemChars:         len(systemPrompt),
+		SystemSHA256:        shortSHA256([]byte(systemPrompt)),
+		ToolCount:           len(req.Tools),
+		ToolNames:           names,
+		ToolSchemaBytes:     len(toolJSON),
+		ToolsSHA256:         shortSHA256(toolJSON),
+		MessageCount:        len(req.Messages),
+		MessageChars:        len(msgJSON),
+		MessagePrefixSHA256: messagePrefixSHA256(req.Messages),
 
 		SystemTokens:          tokens.Estimate.SystemTokens,
 		ToolTokens:            tokens.Estimate.ToolTokens,
@@ -155,21 +197,25 @@ func traceRequest(req api.MessageRequest, systemPrompt string, streaming bool, t
 func traceResponse(req api.MessageRequest, resp *api.MessageResponse, duration time.Duration, callErr error, tc ...TraceContext) TraceEvent {
 	now := time.Now()
 	ev := TraceEvent{
-		Phase:      "response",
-		Time:       now.UnixMilli(),
-		DurationMs: duration.Milliseconds(),
+		Phase:          "response",
+		Time:           now.UnixMilli(),
+		SchemaVersion:  2,
+		DurationMs:     duration.Milliseconds(),
+		RequestedModel: req.Model,
 	}
 	if len(tc) > 0 {
 		applyTraceContext(&ev, tc[0])
 	}
 	if callErr != nil {
-		ev.Error = callErr.Error()
+		ev.ErrorType = traceErrorType(callErr)
+		ev.Error = sanitizeTraceError(callErr)
 	}
 	if resp != nil {
 		ev.Model = resp.Model
 		if ev.Model == "" {
 			ev.Model = req.Model
 		}
+		ev.RespondingModel = ev.Model
 		ev.StopReason = resp.StopReason
 		ev.InputTokens = resp.Usage.InputTokens
 		ev.OutputTokens = resp.Usage.OutputTokens
@@ -210,8 +256,86 @@ func traceResponse(req api.MessageRequest, resp *api.MessageResponse, duration t
 		ev.ToolUseCount = len(ev.ToolUseNames)
 	} else {
 		ev.Model = req.Model
+		ev.RespondingModel = req.Model
 	}
 	return ev
+}
+
+func applyTraceStats(ev *TraceEvent, stats modelTurnStats) {
+	if ev == nil {
+		return
+	}
+	ev.AttemptCount = stats.AttemptCount
+	ev.RetryCount = stats.RetryCount
+	ev.FallbackCount = stats.FallbackCount
+	ev.BackoffMs = stats.BackoffMs
+	if stats.RequestedModel != "" {
+		ev.RequestedModel = stats.RequestedModel
+	}
+	if stats.RespondingModel != "" {
+		ev.RespondingModel = stats.RespondingModel
+	}
+	if stats.ErrorType != "" {
+		ev.ErrorType = stats.ErrorType
+	}
+}
+
+func messagePrefixSHA256(messages []api.Message) string {
+	if len(messages) == 0 {
+		return ""
+	}
+	n := len(messages)
+	if n > 4 {
+		n = 4
+	}
+	b, err := json.Marshal(messages[:n])
+	if err != nil {
+		return ""
+	}
+	return shortSHA256(b)
+}
+
+func traceErrorType(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case api.IsContextOverflowError(err):
+		return "context_overflow"
+	case api.IsRetryableError(err):
+		return "retryable"
+	case api.IsFallbackEligibleError(err):
+		return "fallback"
+	default:
+		return "other"
+	}
+}
+
+var traceSecretPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{4,}`),
+	regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?token|token|secret|password|passwd|authorization|cookie|set-cookie)\s*[:=]\s*)[^\s,;]+`),
+	regexp.MustCompile(`sk-[A-Za-z0-9_-]{6,}`),
+	regexp.MustCompile(`([a-z][a-z0-9+.-]*://)[^/@\s]+@`),
+}
+
+// sanitizeTraceError keeps provider errors useful for debugging without
+// persisting credential-looking material or unbounded response snippets.
+func sanitizeTraceError(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := strings.Join(strings.Fields(err.Error()), " ")
+	for _, re := range traceSecretPatterns {
+		s = re.ReplaceAllString(s, "$1[REDACTED]")
+	}
+	if len(s) > 512 {
+		s = s[:512] + "…"
+	}
+	return s
 }
 
 var traceFileMu sync.Mutex
@@ -237,7 +361,17 @@ func WriteTraceEventFile(path string, ev TraceEvent) error {
 	if err != nil {
 		return err
 	}
-	_, werr := f.Write(append(line, '\n'))
+	// O_CREATE's mode only applies when the file is created; an existing trace
+	// file must not keep broader permissions.
+	if cerr := f.Chmod(0o600); cerr != nil {
+		_ = f.Close()
+		return fmt.Errorf("set trace file permissions: %w", cerr)
+	}
+	buf := append(line, '\n')
+	n, werr := f.Write(buf)
+	if werr == nil && n != len(buf) {
+		werr = io.ErrShortWrite
+	}
 	cerr := f.Close()
 	if werr != nil {
 		return werr

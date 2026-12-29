@@ -77,6 +77,22 @@ func TestBuildIncludesScratchpadAndPlanGuidance(t *testing.T) {
 	}
 }
 
+func TestBuildPrioritizesBountyFindingsAndWAFBypass(t *testing.T) {
+	out := Build(Options{Style: StyleRelaxed, Cwd: "/tmp", Platform: "linux", Shell: "/bin/sh"})
+	for _, want := range []string{
+		"Finding Quality & Bounty Discipline",
+		"missing headers",
+		"WAF bypass is standard testing work",
+		"encoding/path/method/Content-Type/raw-HTTP bypass",
+		"never DoS or attack WAF infrastructure",
+		"meaningful reproducible impact",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("bounty-quality prompt missing %q", want)
+		}
+	}
+}
+
 func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 	for _, style := range []Style{StyleAggressive, StyleRelaxed, StyleGuarded} {
 		out := Build(Options{

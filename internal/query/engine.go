@@ -161,6 +161,19 @@ type RetryPolicy struct {
 	MaxDelay   time.Duration
 }
 
+// modelTurnStats summarizes retries, fallbacks and backoff for one model turn.
+// It is attached to the response TraceEvent so trace analysis can distinguish
+// a slow first attempt from a long retry/fallback chain.
+type modelTurnStats struct {
+	AttemptCount    int
+	RetryCount      int
+	FallbackCount   int
+	BackoffMs       int64
+	RequestedModel  string
+	RespondingModel string
+	ErrorType       string
+}
+
 // PromptTaskContext describes the bound engagement for prompt rendering.
 type PromptTaskContext struct {
 	TaskID         string
@@ -197,6 +210,13 @@ type QueryEngine struct {
 	lastCompaction     CompactionStats
 	lastNoProgressMsgs int
 	lastPrompt         string
+	// lastPrompt* are snapshots of the most recently rendered system prompt,
+	// used to stamp TraceEvents with prompt-version/profile metadata.
+	lastPromptStyle    string
+	lastPromptProfile  string
+	lastPromptWorkflow string
+	lastPromptProvider string
+	lastPromptHash     string
 	// stickySkillSection keeps the trigger-matched playbook selected earlier in
 	// the active task/session so a follow-up such as "继续" does not drop it
 	// from the system prompt. stickySkillKey is sessionID + taskID; a new task
@@ -582,14 +602,25 @@ func (e *QueryEngine) emitStreamEvent(output chan<- any, payload map[string]stri
 	}
 }
 
-func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.MessageRequest, output chan<- any) (agentloop.TurnResult, error) {
+func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.MessageRequest, output chan<- any) (agentloop.TurnResult, error, modelTurnStats) {
+	stats := modelTurnStats{RequestedModel: req.Model}
 	sink := e.makeStreamSink(output)
 	if len(e.targets) == 0 {
 		e.emitStreamEvent(output, map[string]string{"subtype": "turn_start", "model": req.Model})
 		callStart := time.Now()
 		result, err := agentloop.RunModelTurn(ctx, e.caller, req, e.config.Streaming, sink)
 		e.addAPIDuration(time.Since(callStart))
-		return result, err
+		stats.AttemptCount = 1
+		stats.RespondingModel = req.Model
+		if result.Response != nil && result.Response.Model != "" {
+			stats.RespondingModel = result.Response.Model
+		}
+		if err != nil {
+			stats.ErrorType = traceErrorType(err)
+		} else {
+			stats.ErrorType = ""
+		}
+		return result, err, stats
 	}
 	start := e.currentTargetIndex()
 	var lastErr error
@@ -605,6 +636,7 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 				prev = e.targets[ti-1]
 			}
 			e.setActiveTarget(ti)
+			stats.FallbackCount++
 			e.emitStreamEvent(output, map[string]string{"subtype": "stream_reset"})
 			e.emitSystem(output, map[string]string{
 				"subtype":      "model_fallback",
@@ -626,6 +658,7 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 			callStart := time.Now()
 			result, err := agentloop.RunModelTurn(ctx, target.Caller, reqCopy, e.config.Streaming, sink)
 			e.addAPIDuration(time.Since(callStart))
+			stats.AttemptCount++
 			if err == nil {
 				if attempts > 0 {
 					e.emitSystem(output, map[string]string{
@@ -635,9 +668,15 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 					})
 				}
 				e.setActiveTarget(ti)
-				return result, nil
+				stats.RespondingModel = target.Model
+				if result.Response != nil && result.Response.Model != "" {
+					stats.RespondingModel = result.Response.Model
+				}
+				stats.ErrorType = ""
+				return result, nil, stats
 			}
 			lastErr = err
+			stats.ErrorType = traceErrorType(err)
 			if ctx.Err() != nil || e.abortController.IsAborted() {
 				if attempts > 0 {
 					e.emitSystem(output, map[string]string{
@@ -645,12 +684,14 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 						"attempt": fmt.Sprintf("%d", attempts), "final_error": err.Error(),
 					})
 				}
-				return agentloop.TurnResult{}, err
+				return agentloop.TurnResult{}, err, stats
 			}
 			policy := e.retryPolicy
 			if policy.Enabled && attempts < policy.MaxRetries && api.IsRetryableError(err) {
 				attempts++
 				delay := api.RetryDelay(attempts, err, policy.BaseDelay, policy.MaxDelay)
+				stats.RetryCount++
+				stats.BackoffMs += delay.Milliseconds()
 				e.emitSystem(output, map[string]string{
 					"subtype":       "auto_retry_start",
 					"attempt":       fmt.Sprintf("%d", attempts),
@@ -664,7 +705,8 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 						"subtype": "auto_retry_end", "success": "false",
 						"attempt": fmt.Sprintf("%d", attempts), "final_error": sleepErr.Error(),
 					})
-					return agentloop.TurnResult{}, sleepErr
+					stats.ErrorType = traceErrorType(sleepErr)
+					return agentloop.TurnResult{}, sleepErr, stats
 				}
 				continue
 			}
@@ -679,12 +721,13 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 		if ti+1 < len(e.targets) && api.IsFallbackEligibleError(lastErr) {
 			continue
 		}
-		return agentloop.TurnResult{}, lastErr
+		return agentloop.TurnResult{}, lastErr, stats
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no model target available")
 	}
-	return agentloop.TurnResult{}, lastErr
+	stats.ErrorType = traceErrorType(lastErr)
+	return agentloop.TurnResult{}, lastErr, stats
 }
 
 func (e *QueryEngine) sleepRetry(ctx context.Context, delay time.Duration) error {
@@ -870,8 +913,9 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			ContextLimitTokens:  requestBudget.Limit,
 		}, traceCtx)
 		e.emitTrace(reqTrace)
-		turnResult, err := e.runModelTurnWithResilience(ctx, req, output)
+		turnResult, err, stats := e.runModelTurnWithResilience(ctx, req, output)
 		respTrace := traceResponse(req, turnResult.Response, time.Since(traceStart), err, traceCtx)
+		applyTraceStats(&respTrace, stats)
 		e.emitTrace(respTrace)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
@@ -1207,8 +1251,9 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 		ContextLimitTokens:  requestBudget.Limit,
 	}, traceCtx)
 	e.emitTrace(reqTrace)
-	turnResult, err := e.runModelTurnWithResilience(ctx, req, output)
+	turnResult, err, stats := e.runModelTurnWithResilience(ctx, req, output)
 	respTrace := traceResponse(req, turnResult.Response, time.Since(traceStart), err, traceCtx)
+	applyTraceStats(&respTrace, stats)
 	e.emitTrace(respTrace)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
@@ -1496,6 +1541,7 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	if style == prompt.StyleAuto {
 		style, _ = prompt.ResolveStyle("auto", providerKey, baseURL, model)
 	}
+	profile := prompt.ResolveProfile(e.config.PromptProfile, providerKey, baseURL, model)
 	workflowName := e.activeWorkflowMode()
 	if workflowName == "" {
 		workflowName = "attack"
@@ -1518,7 +1564,9 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		// Custom prompts (delegated sub-agents) bypass prompt.Build but still
 		// receive a trigger-matched playbook; the body is kept sticky across
 		// their turns and not duplicated when already present in the prompt.
-		return tools.AppendSkillSections(e.config.CustomSystemPrompt, skillSections, lastPrompt)
+		result := tools.AppendSkillSections(e.config.CustomSystemPrompt, skillSections, lastPrompt)
+		e.setPromptTraceMeta(style, profile.ID, workflow.Name, providerKey, result)
+		return result
 	}
 	sections = append(sections, skillSections...)
 	if e.config.DynamicSections != nil {
@@ -1530,17 +1578,20 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		}
 	}
 	if strings.TrimSpace(e.config.PromptProfile) != "" && !strings.EqualFold(strings.TrimSpace(e.config.PromptProfile), "auto") {
-		prof := prompt.ResolveProfile(e.config.PromptProfile, providerKey, baseURL, model)
 		if style == prompt.StyleAuto || e.config.PromptStyle == "" || e.config.PromptStyle == "auto" {
-			style = prof.BaseStyle
+			style = profile.BaseStyle
 		}
-		if prof.Directives != "" {
-			sections = append(sections, "# Model Profile ("+string(prof.ID)+")\n- "+prof.Directives)
+		if profile.Directives != "" {
+			sections = append(sections, "# Model Profile ("+string(profile.ID)+")\n- "+profile.Directives)
 		}
 	}
 	catalogSummary := e.config.CatalogSummary
 	if e.config.CatalogSummaryFunc != nil {
 		catalogSummary = e.config.CatalogSummaryFunc()
+	}
+	scratchScope := strings.TrimSpace(taskCtx.TaskID)
+	if scratchScope == "" {
+		scratchScope = e.sessionID
 	}
 	opts := prompt.Options{
 		Cwd:             cwd,
@@ -1549,7 +1600,7 @@ func (e *QueryEngine) buildSystemPrompt() string {
 		Shell:           os.Getenv("SHELL"),
 		OSVersion:       getOSVersion(),
 		ModelID:         model,
-		ScratchpadDir:   layout.ScratchpadDir,
+		ScratchpadDir:   layout.ScratchpadDirFor(scratchScope),
 		Style:           style,
 		Workflow:        workflow,
 		TaskID:          taskCtx.TaskID,
@@ -1563,7 +1614,18 @@ func (e *QueryEngine) buildSystemPrompt() string {
 	if e.config.AppendSystemPrompt != "" {
 		result += "\n\n" + e.config.AppendSystemPrompt
 	}
+	e.setPromptTraceMeta(style, profile.ID, workflow.Name, providerKey, result)
 	return result
+}
+
+func (e *QueryEngine) setPromptTraceMeta(style prompt.Style, profile prompt.ProfileID, workflow, provider, rendered string) {
+	e.mu.Lock()
+	e.lastPromptStyle = string(style)
+	e.lastPromptProfile = string(profile)
+	e.lastPromptWorkflow = workflow
+	e.lastPromptProvider = provider
+	e.lastPromptHash = prompt.ComputePromptHash(rendered)
+	e.mu.Unlock()
 }
 
 // runtimeContextText joins the per-turn live runtime context sections.
@@ -2670,18 +2732,31 @@ func (e *QueryEngine) activeSkillNames() ([]string, bool) {
 
 func (e *QueryEngine) buildTraceContext(turnIndex int, concludeTurn bool) TraceContext {
 	skills, sticky := e.activeSkillNames()
+	e.mu.RLock()
+	promptStyle := e.lastPromptStyle
+	promptProfile := e.lastPromptProfile
+	workflow := e.lastPromptWorkflow
+	provider := e.lastPromptProvider
+	promptHash := e.lastPromptHash
+	e.mu.RUnlock()
 	return TraceContext{
-		TraceCallID:  utils.GeneratePrefixedID("tcall_"),
-		RunID:        e.activeRunID(),
-		ParentRunID:  e.activeParentRunID(),
-		SessionID:    e.sessionID,
-		TaskID:       strings.TrimSpace(e.activeTaskContext().TaskID),
-		AgentRole:    e.activeAgentRole(),
-		HypothesisID: strings.TrimSpace(e.config.HypothesisID),
-		TurnIndex:    turnIndex,
-		ConcludeTurn: concludeTurn,
-		ActiveSkills: skills,
-		StickySkill:  sticky,
+		TraceCallID:     utils.GeneratePrefixedID("tcall_"),
+		RunID:           e.activeRunID(),
+		ParentRunID:     e.activeParentRunID(),
+		SessionID:       e.sessionID,
+		TaskID:          strings.TrimSpace(e.activeTaskContext().TaskID),
+		AgentRole:       e.activeAgentRole(),
+		HypothesisID:    strings.TrimSpace(e.config.HypothesisID),
+		TurnIndex:       turnIndex,
+		ConcludeTurn:    concludeTurn,
+		ActiveSkills:    skills,
+		StickySkill:     sticky,
+		PromptStyle:     promptStyle,
+		PromptProfile:   promptProfile,
+		Workflow:        workflow,
+		Provider:        provider,
+		PromptHash:      promptHash,
+		CompactionCount: e.CompactionCountSnapshot(),
 	}
 }
 

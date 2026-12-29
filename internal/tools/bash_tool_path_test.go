@@ -76,7 +76,7 @@ func TestCommandEnvironmentUsesManagedScratchpad(t *testing.T) {
 		"TMP=/tmp",
 		"TEMP=/tmp",
 	})
-	want := filepath.Join(appHome, "scratchpad")
+	want := filepath.Join(filepath.Dir(appHome), "pwnterm-home-scratchpad")
 	for _, name := range []string{"PWNTERM_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
 		if got := environmentValue(env, name); got != want {
 			t.Fatalf("%s = %q, want %q", name, got, want)

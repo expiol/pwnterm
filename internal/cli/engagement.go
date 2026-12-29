@@ -460,6 +460,17 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		}
 	}
 
+	// Operator exclusions are a safety boundary, not model-owned state. A
+	// replace_scope call that drops an existing exclusion must be ratified by a
+	// live operator and is never allowed to piggyback on --yes.
+	if action == "replace_scope" && len(existing.ScopePolicy.Exclude) > 0 {
+		if scopeReplacementDropsExclusion(existing.ScopePolicy.Exclude, req.ExcludeScope) {
+			if !a.confirmInteractiveOnly(ctx, "configure_engagement", "replace_scope would remove an operator-defined exclude_scope entry", "Remove operator-defined exclude_scope") {
+				return "", fmt.Errorf("replace_scope removing operator-defined exclusions requires interactive operator approval")
+			}
+		}
+	}
+
 	var nextScope []string
 	if action == "replace_scope" {
 		nextScope = combinedNew
@@ -588,6 +599,23 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		})
 	}
 	return a.formatEngagementStatus("Engagement updated", &updated, notes), nil
+}
+
+func scopeReplacementDropsExclusion(existing, requested []string) bool {
+	if len(existing) == 0 {
+		return false
+	}
+	kept := make(map[string]bool, len(requested))
+	for _, e := range requested {
+		kept[strings.TrimPrefix(strings.TrimSpace(e), "!")] = true
+	}
+	for _, e := range existing {
+		key := strings.TrimPrefix(strings.TrimSpace(e), "!")
+		if key != "" && !kept[key] {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) rememberApprovedScopes(entries []string) {

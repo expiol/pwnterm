@@ -25,40 +25,46 @@ type slashCommandDef struct {
 	// HasArgs marks commands that open a dedicated argument picker when
 	// selected from the top-level palette.
 	HasArgs bool
+	// Hidden keeps an advanced command available by typing it while removing it
+	// from the everyday palette. Advanced posture/proxy/context settings are
+	// normally configured by the agent from natural language.
+	Hidden bool
 }
 
 var slashCommandDefs = []slashCommandDef{
-	{"model", "connect or switch model, provider, API key & custom gateways", true},
-	{"prompt", "switch prompt template: auto, aggressive, relaxed, guarded", true},
-	{"mode", "switch workflow mode: attack, recon, audit, analysis, report", true},
-	{"proxy", "hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch", true},
-	{"remote", "open local dashboard or mobile TLS 1.3 QR pairing", true},
-	{"board", "show live attack-graph situation board and egress stats", false},
-	{"permissions", "switch tool approval mode", true},
-	{"task", "view or switch saved engagement tasks (auto-created via chat)", true},
-	{"finding", "list or inspect findings", false},
-	{"goal", "manage the keyword/evaluator goal stop hook", true},
-	{"tools", "browse or install embedded red-team tool adapters", true},
-	{"plugin", "operator-only plugin UX: catalog/add/setup/secret/use/inspect/doctor, install/verify/enable/task/render", true},
-	{"report", "export markdown or html report (or ask in chat)", true},
-	{"copy", "copy the latest code block or URL", false},
-	{"open", "open a recent URL or report in browser (Ctrl+O)", true},
-	{"jobs", "list background commands/agents; output/kill by id (Ctrl+B backgrounds)", false},
-	{"context", "show token/cache budget or set window (e.g. /context set 300k)", false},
-	{"compact", "compact earlier context into a summary now", false},
-	{"status", "show model, scope, tools, context and cache usage", false},
-	{"roe", "inspect active Rules of Engagement, history, explain, or kill-switch", true},
-	{"runs", "list durable 2.0 runs and recovery status", false},
-	{"resume", "recover and continue an interrupted run", true},
-	{"why", "inspect policy, taint, RoE and refusal audit trail", false},
-	{"timeline", "show chronological task activity, criteria gate and detections", false},
-	{"cleanup", "show target cleanup manifest items", false},
-	{"stats", "show session statistics", false},
-	{"clear", "clear the screen", false},
-	{"doctor", "environment diagnostics", false},
-	{"update", "check for and install the latest PwnTerm release", false},
-	{"help", "show quick guide and shortcuts", false},
-	{"exit", "quit", false},
+	{Name: "model", Summary: "connect or switch model, provider, API key & custom gateways", HasArgs: true},
+	{Name: "remote", Summary: "open local dashboard or mobile TLS 1.3 QR pairing", HasArgs: true},
+	{Name: "board", Summary: "show live attack-graph situation board and egress stats"},
+	{Name: "permissions", Summary: "switch tool approval mode", HasArgs: true},
+	{Name: "task", Summary: "view or switch saved engagement tasks (auto-created via chat)", HasArgs: true},
+	{Name: "finding", Summary: "list or inspect findings"},
+	{Name: "tools", Summary: "browse or install embedded red-team tool adapters", HasArgs: true},
+	{Name: "report", Summary: "export markdown or html report (or ask in chat)", HasArgs: true},
+	{Name: "copy", Summary: "copy the latest code block or URL"},
+	{Name: "open", Summary: "open a recent URL or report in browser (Ctrl+O)", HasArgs: true},
+	{Name: "jobs", Summary: "list background commands/agents; output/kill by id (Ctrl+B backgrounds)"},
+	{Name: "compact", Summary: "compact earlier context into a summary now"},
+	{Name: "status", Summary: "show model, scope, tools, context and cache usage"},
+	{Name: "roe", Summary: "inspect active Rules of Engagement, history, explain, or kill-switch", HasArgs: true},
+	{Name: "resume", Summary: "recover and continue an interrupted run", HasArgs: true},
+	{Name: "clear", Summary: "clear the screen"},
+	{Name: "help", Summary: "show quick guide and shortcuts"},
+	{Name: "exit", Summary: "quit"},
+	// Advanced settings remain typeable but are configured by the agent from
+	// natural language; keep them out of the everyday palette.
+	{Name: "prompt", Summary: "switch prompt template: auto, aggressive, relaxed, guarded", HasArgs: true, Hidden: true},
+	{Name: "mode", Summary: "switch workflow mode: attack, recon, audit, analysis, report", HasArgs: true, Hidden: true},
+	{Name: "proxy", Summary: "hard-pin outbound SOCKS5/HTTP proxy with fail-closed kill-switch", HasArgs: true, Hidden: true},
+	{Name: "goal", Summary: "manage the keyword/evaluator goal stop hook", HasArgs: true, Hidden: true},
+	{Name: "plugin", Summary: "operator-only plugin UX: catalog/add/setup/secret/use/inspect/doctor, install/verify/enable/task/render", HasArgs: true},
+	{Name: "context", Summary: "show token/cache budget or set window (e.g. /context set 300k)", Hidden: true},
+	{Name: "runs", Summary: "list durable 2.0 runs and recovery status", Hidden: true},
+	{Name: "why", Summary: "inspect policy, taint, RoE and refusal audit trail", Hidden: true},
+	{Name: "timeline", Summary: "show chronological task activity, criteria gate and detections", Hidden: true},
+	{Name: "cleanup", Summary: "show target cleanup manifest items", Hidden: true},
+	{Name: "stats", Summary: "show session statistics", Hidden: true},
+	{Name: "doctor", Summary: "environment diagnostics"},
+	{Name: "update", Summary: "check for and install the latest PwnTerm release"},
 }
 
 // slashMenu returns context-aware palette entries for the current input line.
@@ -131,6 +137,9 @@ func (a *App) taskArgItems(action, prefix string) []slashMenuItem {
 func slashTopItems(prefix string) []slashMenuItem {
 	out := make([]slashMenuItem, 0, len(slashCommandDefs))
 	for _, def := range slashCommandDefs {
+		if def.Hidden {
+			continue
+		}
 		if prefix != "" && !strings.HasPrefix(def.Name, prefix) {
 			continue
 		}

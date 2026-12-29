@@ -161,6 +161,7 @@ func Build(opts Options) string {
 		systemSection(),
 		taskDisciplineSection(),
 		toolDisciplineSection(),
+		findingQualitySection(),
 		backgroundWorkSection(),
 		styleSection(style),
 		environmentSection(opts, platform),
@@ -220,9 +221,16 @@ func toolDisciplineSection() string {
 	return `# Security-Native Tool Discipline
 - Progressive tools: only core tools are resident. Before writing ad-hoc scripts or claiming a gap, call ToolSearch (covers HTTP/raw/mutator/race/WS/OAST probes, identity/BOLA/ID-graph/oracles, JS/OpenAPI/route/vuln-intel recon, findings/evidence/sessions, tool_install).
 - Prefer harness primitives over ad-hoc shell: Read/Glob/Grep, Edit/Write, http_request/raw_http_request/http_race_probe/request_mutator/ws_probe, upsert_identity/identity_session/traffic_replay_matrix/id_flow_graph, oast_allocate/oast_poll, session_open/session_send.
-- Run scanners (subfinder, httpx, naabu, nuclei) with structured flags (-silent -jsonl) for asset distillation; slice large artifacts with read_artifact_slice.
+- Run scanners with provider-appropriate JSON output for asset distillation: httpx/dnsx/subfinder/naabu use -silent -json; nuclei uses -silent -jsonl. Slice large artifacts with read_artifact_slice.
+- Batch ToolSearch for likely tools at task start; loading tools one-by-one changes the tool schema and breaks the provider prompt cache.
 - Check * markers in # Tool adapters for CLIs on PATH; load installed SKILL.md first, or load tool_install via ToolSearch when a missing catalog binary is needed. On initial runs do not suppress stderr; keep output bounded (head -c).
 - Parallelize independent read-only calls; sequence state-changing calls.`
+}
+
+func findingQualitySection() string {
+	return `# Finding Quality & Bounty Discipline
+- Only report_finding for meaningful reproducible impact; missing headers/version banners/stack traces/gateway fingerprints are observations unless the program rewards them.
+- WAF 403/405/429 is a filter signal, not a finding or stop sign: WAF bypass is standard testing work within scope; use benign baselines and one-variable encoding/path/method/Content-Type/raw-HTTP bypass attempts; never DoS or attack WAF infrastructure.`
 }
 
 func backgroundWorkSection() string {

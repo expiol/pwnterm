@@ -163,6 +163,10 @@ func CommandEnvironment(base []string) []string {
 // its existing precedence; only the system-only desktop PATH gets user tool
 // directories prepended so security CLIs remain discoverable.
 func commandEnvironment(base []string) []string {
+	return commandEnvironmentWithScratchpad(base, storage.Current().ScratchpadDir)
+}
+
+func commandEnvironmentWithScratchpad(base []string, scratchpad string) []string {
 	pathKey := "PATH"
 	currentPath := ""
 	env := make([]string, 0, len(base)+1)
@@ -222,8 +226,14 @@ func commandEnvironment(base []string) []string {
 	env = append(env, pathKey+"="+strings.Join(paths, string(os.PathListSeparator)))
 	layout := storage.Current()
 	if err := layout.Ensure(); err == nil {
+		if strings.TrimSpace(scratchpad) == "" {
+			scratchpad = layout.ScratchpadDir
+		}
+		if err := os.MkdirAll(scratchpad, 0700); err != nil {
+			scratchpad = layout.ScratchpadDir
+		}
 		for _, name := range []string{"PWNTERM_SCRATCHPAD", "TMPDIR", "TMP", "TEMP"} {
-			env = replaceEnvironmentValue(env, name, layout.ScratchpadDir)
+			env = replaceEnvironmentValue(env, name, scratchpad)
 		}
 	}
 	// Suppress out-of-scope telemetry/update checks from ProjectDiscovery CLIs

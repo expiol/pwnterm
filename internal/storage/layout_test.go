@@ -25,7 +25,7 @@ func TestCurrentUsesUnifiedHome(t *testing.T) {
 	if layout.SkillsDir != filepath.Join(layout.Home, "skills") {
 		t.Fatalf("SkillsDir = %q", layout.SkillsDir)
 	}
-	if layout.ScratchpadDir != filepath.Join(layout.Home, "scratchpad") {
+	if layout.ScratchpadDir != filepath.Join(filepath.Dir(layout.Home), "pwnterm-scratchpad") {
 		t.Fatalf("ScratchpadDir = %q", layout.ScratchpadDir)
 	}
 }
@@ -50,6 +50,24 @@ func TestLayoutEnsureCreatesManagedScratchpad(t *testing.T) {
 	}
 	if !info.IsDir() {
 		t.Fatalf("scratchpad %q is not a directory", layout.ScratchpadDir)
+	}
+}
+
+func TestScratchpadDirForIsolatesTaskAndSessionScopes(t *testing.T) {
+	layout := New(filepath.Join(t.TempDir(), "home"))
+	taskA := layout.ScratchpadDirFor("tsk_a")
+	taskB := layout.ScratchpadDirFor("tsk_b")
+	if taskA == taskB {
+		t.Fatalf("task scratchpads are not isolated: %q", taskA)
+	}
+	if !strings.HasPrefix(taskA, layout.ScratchpadDir+string(os.PathSeparator)) {
+		t.Fatalf("task scratchpad %q is outside root %q", taskA, layout.ScratchpadDir)
+	}
+	if strings.Contains(taskA, "..") {
+		t.Fatalf("scratchpad scope allowed path traversal: %q", taskA)
+	}
+	if got := layout.ScratchpadDirFor("../../escape"); strings.Contains(got, "..") || !strings.HasPrefix(got, layout.ScratchpadDir+string(os.PathSeparator)) {
+		t.Fatalf("unsafe scope produced %q", got)
 	}
 }
 

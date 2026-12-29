@@ -294,10 +294,10 @@ func TestCLIEndToEndConfigPromptDoctorAndVersion(t *testing.T) {
 	if res.exitCode != 0 || !strings.Contains(res.stdout, "--model") || !strings.Contains(res.stdout, "--task") || !strings.Contains(res.stdout, "red-team automation") {
 		t.Fatalf("help: exit=%d out=%q err=%q", res.exitCode, res.stdout, res.stderr)
 	}
-	if !strings.Contains(res.stdout, "--context-window") {
-		t.Fatalf("--help should expose --context-window:\n%s", res.stdout)
+	if strings.Contains(res.stdout, "--context-window") {
+		t.Fatalf("--help should hide advanced --context-window:\n%s", res.stdout)
 	}
-	for _, hiddenOrRemoved := range []string{"--retry-base-ms", "--provider-retries", "--session-id", "--repl", "--context-chars", "--context-reserve-tokens", "--keep-recent-tokens"} {
+	for _, hiddenOrRemoved := range []string{"--retry-base-ms", "--provider-retries", "--session-id", "--repl", "--context-chars", "--context-window", "--context-reserve-tokens", "--keep-recent-tokens"} {
 		if strings.Contains(res.stdout, hiddenOrRemoved) {
 			t.Fatalf("--help should not expose low-level flag %s:\n%s", hiddenOrRemoved, res.stdout)
 		}

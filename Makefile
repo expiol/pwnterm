@@ -53,6 +53,7 @@ test: ## Run the test suite.
 eval: ## Run the deterministic eval suite (mock provider, no API key needed).
 	$(GO) test ./internal/cli -run 'TestEval' -count=1
 	$(GO) test ./cmd/pwnterm -run 'TestCLIEndToEnd' -count=1
+	$(GO) test ./internal/query -run 'TestTraceV2' -count=1
 
 .PHONY: eval-real
 eval-real: cli ## Run the real-provider E2E eval (consumes API tokens; uses ~/.pwnterm/config.json).
