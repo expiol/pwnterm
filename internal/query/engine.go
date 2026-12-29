@@ -2610,22 +2610,22 @@ func (e *QueryEngine) buildTraceContext(turnIndex int, concludeTurn bool) TraceC
 
 func (e *QueryEngine) assistantDecisionContextJSON(reqTrace, respTrace TraceEvent) string {
 	payload := map[string]any{
-		"turn_index":      respTrace.TurnIndex,
-		"agent_role":      respTrace.AgentRole,
-		"trace_call_id":   respTrace.TraceCallID,
-		"model":           respTrace.Model,
-		"duration_ms":     respTrace.DurationMs,
-		"prefix_sha256":   reqTrace.PrefixSHA256,
-		"system_sha256":   reqTrace.SystemSHA256,
-		"tools_sha256":    reqTrace.ToolsSHA256,
-		"system_chars":    reqTrace.SystemChars,
-		"tool_count":      reqTrace.ToolCount,
-		"prompt_tokens":   respTrace.PromptTokens,
-		"input_tokens":    respTrace.InputTokens,
-		"output_tokens":   respTrace.OutputTokens,
-		"cache_hit_rate":  respTrace.CacheHitRate,
-		"cost_usd":        respTrace.CostUSD,
-		"tool_use_count":  respTrace.ToolUseCount,
+		"turn_index":     respTrace.TurnIndex,
+		"agent_role":     respTrace.AgentRole,
+		"trace_call_id":  respTrace.TraceCallID,
+		"model":          respTrace.Model,
+		"duration_ms":    respTrace.DurationMs,
+		"prefix_sha256":  reqTrace.PrefixSHA256,
+		"system_sha256":  reqTrace.SystemSHA256,
+		"tools_sha256":   reqTrace.ToolsSHA256,
+		"system_chars":   reqTrace.SystemChars,
+		"tool_count":     reqTrace.ToolCount,
+		"prompt_tokens":  respTrace.PromptTokens,
+		"input_tokens":   respTrace.InputTokens,
+		"output_tokens":  respTrace.OutputTokens,
+		"cache_hit_rate": respTrace.CacheHitRate,
+		"cost_usd":       respTrace.CostUSD,
+		"tool_use_count": respTrace.ToolUseCount,
 	}
 	if respTrace.CacheReadInputTokens > 0 {
 		payload["cache_read_input_tokens"] = respTrace.CacheReadInputTokens

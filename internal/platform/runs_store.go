@@ -289,7 +289,7 @@ func (s *Store) ListChildRuns(ctx context.Context, parentRunID string) ([]Run, e
 	return out, rows.Err()
 }
 
-// BindRunToTask attaches an initially unbound durable run (`task_id = ''`) to
+// BindRunToTask attaches an initially unbound durable run (`task_id = ”`) to
 // taskID when an engagement is created or bound mid-run (e.g. Turn-1
 // `configure_engagement`), and migrates any pre-existing GlobalRunsDir() JSONL
 // rollout files into the engagement's `sessions/` directory. Runs already bound
