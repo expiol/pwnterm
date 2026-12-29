@@ -172,3 +172,11 @@ returned the SPA, but every tested `/api` route still returned `401 未经授权
 high-impact data/auth bypass and should not be submitted as one; the trace is useful because
 the model distinguished "trust gate bypass" from "authenticated data access" and kept the
 finding at medium.
+
+The other previously untested public-scope host, `glms.seres.cn` (16 calls, 420,672 input
+tokens, 341,120 cache-read tokens, 14,022 output tokens, 283 s, exit 1 / max_turns), reached
+the real Vue 3 application after solving an Aliyun JS challenge with a headless browser, but
+did not confirm an exploit. The model spent several turns manually deobfuscating the
+challenge before switching to Chromium; the WAF playbook now recommends trying a real
+browser early for cookie-setting JS challenges and replaying the resulting cookie through
+the egress proxy.
