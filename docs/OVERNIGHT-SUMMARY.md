@@ -67,6 +67,7 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - Free-gateway live eval: `basic,file,progressive,bola` passed (v45 re-run: 111.7 s).
 - Free-gateway `waf` scenario passed in 45.3 s / 6 turns with a high candidate finding
   bound to real traffic evidence.
+- Combined `basic,file,progressive,bola,waf` run passed in 100.8 s.
 - WAF lab E2E and the v22 traffic-hint E2E passed.
 
 ## Current server state

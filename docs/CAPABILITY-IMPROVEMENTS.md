@@ -111,6 +111,7 @@ The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-
   trace schema v2 and 1M context on all four scenarios). Re-verified on v45 in 111.7 s.
 - Free-gateway `waf` scenario: **passed** in 45.3 s / 6 turns; baseline 200, literal
   `/admin` 403, `/%61dmin` 200, flag retrieved and recorded with traffic evidence.
+- Combined free-gateway run `basic,file,progressive,bola,waf`: **passed** in 100.8 s.
 - A v22 lab E2E validated the candidate-finding traffic hint: 8 turns, 100.9 s, exit 0.
 - A browser test validated async `fetch` in `browser evaluate` returning its resolved value.
 
