@@ -329,15 +329,29 @@ func (s *Store) BindRunToTask(ctx context.Context, runID, taskID string) (bool, 
 }
 
 func (s *Store) ListRuns(ctx context.Context, taskID string, limit int) ([]Run, error) {
+	return s.ListRunsFiltered(ctx, taskID, "", limit)
+}
+
+// ListRunsFiltered lists durable runs, optionally narrowed to one task and one
+// lifecycle status. Empty filters keep the previous ListRuns behavior.
+func (s *Store) ListRunsFiltered(ctx context.Context, taskID, status string, limit int) ([]Run, error) {
 	limit = clampLimit(limit, 100)
 	query := `SELECT id, task_id, parent_run_id, forked_from_seq, kind, status,
 		result_subtype, model_id, prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after,
 		world_rev, budget_json, usage_json, error_text, created_at, updated_at, ended_at
 		FROM runs`
 	var args []any
+	var clauses []string
 	if t := strings.TrimSpace(taskID); t != "" {
-		query += ` WHERE task_id = ?`
+		clauses = append(clauses, "task_id = ?")
 		args = append(args, t)
+	}
+	if st := strings.TrimSpace(status); st != "" {
+		clauses = append(clauses, "status = ?")
+		args = append(args, st)
+	}
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, ` AND `)
 	}
 	query += ` ORDER BY updated_at DESC, created_at DESC LIMIT ?`
 	args = append(args, limit)

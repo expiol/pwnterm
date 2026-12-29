@@ -16,6 +16,7 @@ import (
 
 var (
 	v2RunsTask   string
+	v2RunsStatus string
 	v2RunsLimit  int
 	v2RunsJSON   bool
 	v2ResumeLast bool
@@ -31,7 +32,7 @@ var runsCmd = &cobra.Command{
 			return err
 		}
 		defer closeDB()
-		runs, err := svc.Store().ListRuns(context.Background(), v2RunsTask, v2RunsLimit)
+		runs, err := svc.Store().ListRunsFiltered(context.Background(), v2RunsTask, v2RunsStatus, v2RunsLimit)
 		if err != nil {
 			return err
 		}
@@ -130,6 +131,7 @@ func initV2Cmds() {
 	rootCmd.AddCommand(runsCmd, resumeCmd, verifyBundleCmd)
 
 	runsCmd.Flags().StringVar(&v2RunsTask, "task", "", "filter runs by task id")
+	runsCmd.Flags().StringVar(&v2RunsStatus, "status", "", "filter runs by status (running, interrupted, completed, failed)")
 	runsCmd.Flags().IntVar(&v2RunsLimit, "limit", 25, "max runs to list")
 	runsCmd.Flags().BoolVar(&v2RunsJSON, "json", false, "output JSON")
 

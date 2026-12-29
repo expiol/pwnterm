@@ -34,6 +34,7 @@ external traffic. Start a queue only after checking the safety log and scope.
 ```bash
 pwnterm runs --limit 20
 pwnterm runs --json --limit 20
+pwnterm runs --status interrupted --limit 20
 ```
 
 Statuses include `running`, `interrupted`, `completed` and `failed`. After a hard reboot,
