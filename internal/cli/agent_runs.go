@@ -195,6 +195,8 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		subModel = subTargets[0].Model
 	}
 
+	launchActiveTaskID := a.activeTaskID()
+	launchActiveRunID := a.currentRunID()
 	parentRunID := a.parentRunIDForSubAgent(runCtx, traceTaskID)
 	durableSubRunID := a.createSubAgentDurableRun(runCtx, run, traceTaskID, parentRunID, subModel)
 	if durableSubRunID != "" {
@@ -284,7 +286,7 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 	if err == nil {
 		result, err = tools.ValidateAgentOutput(result)
 	}
-	a.rollupAndFinalizeSubAgentRun(runID, durableSubRunID, parentRunID, traceTaskID, subModel, engine, resMsg, result, err, ctx)
+	a.rollupAndFinalizeSubAgentRun(runID, durableSubRunID, parentRunID, traceTaskID, launchActiveTaskID, launchActiveRunID, subModel, engine, resMsg, result, err, ctx)
 	a.finishAgentRun(runID, result, err, ctx)
 	return result, err
 }
@@ -306,15 +308,20 @@ func (a *App) parentRunIDForSubAgent(ctx context.Context, traceTaskID string) st
 	}
 	cur := a.currentRunID()
 	if a.platform == nil || a.platform.Store() == nil {
-		return cur
+		if traceTaskID == a.activeTaskID() {
+			return cur
+		}
+		return ""
 	}
 	store := a.platform.Store()
 	if cur != "" {
-		if traceTaskID == "" || traceTaskID == a.activeTaskID() {
-			return cur
-		}
-		if run, err := store.GetRun(ctx, cur); err == nil && (run.TaskID == "" || run.TaskID == traceTaskID) {
-			return cur
+		if run, err := store.GetRun(ctx, cur); err == nil {
+			if traceTaskID == "" && run.TaskID == "" && a.activeTaskID() == "" {
+				return cur
+			}
+			if traceTaskID != "" && run.TaskID == traceTaskID {
+				return cur
+			}
 		}
 	}
 	if traceTaskID != "" {
@@ -371,7 +378,7 @@ func (a *App) createSubAgentDurableRun(ctx context.Context, agentRun types.Agent
 }
 
 func (a *App) rollupAndFinalizeSubAgentRun(
-	agentRunID, durableRunID, parentRunID, taskID, subModel string,
+	agentRunID, durableRunID, parentRunID, taskID, launchActiveTaskID, launchActiveRunID, subModel string,
 	childEngine *query.QueryEngine,
 	resMsg query.ResultMessage,
 	_ string,
@@ -407,8 +414,13 @@ func (a *App) rollupAndFinalizeSubAgentRun(
 	// Roll child usage and cost into the parent session engine when the sub-agent
 	// executed for the active session/task (never fold an explicit cross-task
 	// sub-agent run into an unrelated active task's run totals).
-	if a.queryEngine != nil && (taskID == "" || taskID == a.activeTaskID()) {
-		a.queryEngine.RecordChildRunUsage(subUsage, subCost, apiDur)
+	// Fold child usage and cost into the session engine ONLY when the sub-agent
+	// ran for the same session task that is still active and under the same main
+	// run (never fold a cross-task or pre-switch background sub-agent into an
+	// unrelated active task's engine).
+	if taskID == launchActiveTaskID && a.activeTaskID() == launchActiveTaskID &&
+		(launchActiveRunID == "" || a.currentRunID() == launchActiveRunID) {
+		a.recordChildUsageOnActiveEngine(subUsage, subCost, apiDur)
 	}
 
 	if a.platform == nil || a.platform.Store() == nil || strings.TrimSpace(durableRunID) == "" {

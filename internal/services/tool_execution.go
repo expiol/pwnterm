@@ -51,6 +51,7 @@ type ToolUseBlock struct {
 // It allows write-ahead intent logging, idempotent replay short-circuiting, or
 // policy denial at the single shared execution chokepoint.
 type ToolBeforeOutcome struct {
+	RunID          string
 	DenyMessage    string
 	CachedResult   *ToolExecutionResult
 	IntentEventSeq int64

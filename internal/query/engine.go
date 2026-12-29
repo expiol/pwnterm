@@ -493,18 +493,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 		}()
 
 		// Lazily allocate a durable 2.0 Run row on first prompt submission.
-		e.mu.Lock()
-		needRun := e.config.RunID == "" && e.config.EnsureRunID != nil
-		e.mu.Unlock()
-		if needRun {
-			if rid, rerr := e.config.EnsureRunID(runCtx); rerr == nil && rid != "" {
-				e.mu.Lock()
-				if e.config.RunID == "" {
-					e.config.RunID = rid
-				}
-				e.mu.Unlock()
-			}
-		}
+		_, _ = e.ensureDurableRunID(runCtx, false)
 
 		// Process user input and get messages
 		userMessages := e.processUserInput(prompt)
@@ -778,6 +767,10 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			e.emitInterrupted(output, turnCount)
 			return
 		}
+		// If an earlier tool call (e.g. configure_engagement switch) closed out the
+		// previous task's run mid-loop and cleared e.config.RunID, allocate a fresh
+		// durable run for the newly bound task and seed the visible message surface.
+		_, _ = e.ensureDurableRunID(ctx, true)
 		if stop, msg := e.costBudgetStop(); stop {
 			e.emitErrorResult(output, turnCount, "cost_budget_reached", msg)
 			return
@@ -1756,8 +1749,10 @@ func (e *QueryEngine) runToolUseBatchWithHooks(ctx context.Context, blocks []api
 		AfterToolExecute: func(tCtx context.Context, b services.ToolUseBlock, tool types.Tool, before *services.ToolBeforeOutcome, rawOut string, res services.ToolExecutionResult) services.ToolExecutionResult {
 			updated := e.afterToolExecuteHook(tCtx, b, tool, before, rawOut, res)
 			inHash := ""
-			if before != nil {
+			if before != nil && before.InputHash != "" {
 				inHash = before.InputHash
+			} else {
+				_, inHash = ComputeToolIdempotencyKey(e.activeRunID(), b.ID, b.Name, b.Input)
 			}
 			driftMu.Lock()
 			act, dmsg := e.drift.ObserveToolOutcome(b.Name, inHash, updated.IsError)
@@ -2526,6 +2521,80 @@ func (e *QueryEngine) activeRunID() string {
 	return e.sessionID
 }
 
+// SetRunID updates or clears the engine's bound durable RunID (used when the
+// host switches or unbinds the active engagement task without resetting the
+// engine). Clearing RunID causes the next prompt or turn step to allocate a
+// fresh durable run via EnsureRunID.
+func (e *QueryEngine) SetRunID(runID string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.config.RunID = strings.TrimSpace(runID)
+	if e.config.RunID == "" {
+		e.lastEventSeq = 0
+	}
+	e.mu.Unlock()
+}
+
+func (e *QueryEngine) hasExplicitRunID() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return strings.TrimSpace(e.config.RunID) != ""
+}
+
+func (e *QueryEngine) ensureDurableRunID(ctx context.Context, seedExistingSurface bool) (string, bool) {
+	e.mu.RLock()
+	cur := strings.TrimSpace(e.config.RunID)
+	ensureFn := e.config.EnsureRunID
+	e.mu.RUnlock()
+	if cur != "" || ensureFn == nil {
+		return cur, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rid, err := ensureFn(ctx)
+	if err != nil || strings.TrimSpace(rid) == "" {
+		return "", false
+	}
+	rid = strings.TrimSpace(rid)
+	allocated := false
+	e.mu.Lock()
+	if strings.TrimSpace(e.config.RunID) == "" {
+		e.config.RunID = rid
+		e.lastEventSeq = 0
+		allocated = true
+	} else {
+		rid = strings.TrimSpace(e.config.RunID)
+	}
+	e.mu.Unlock()
+	if allocated && seedExistingSurface && e.config.Recorder != nil {
+		if msgs := e.snapshotMessages(); len(msgs) > 0 {
+			_, _ = e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+				RunID:     rid,
+				Type:      "compaction_summary",
+				Trust:     "system",
+				SurfaceOp: "compact_replace",
+				Data:      string(mustMarshalJSON(loggedCompactionPayload{ReplacementMessages: msgs})),
+			})
+			endEv, cerr := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+				RunID:     rid,
+				Type:      "compaction_end",
+				Trust:     "system",
+				SurfaceOp: "meta_only",
+				Data:      string(mustMarshalJSON(map[string]any{"reason": "task_switch_surface_seed", "messages": len(msgs)})),
+			})
+			if cerr == nil {
+				e.mu.Lock()
+				e.lastEventSeq = endEv.Seq
+				e.mu.Unlock()
+			}
+		}
+	}
+	return rid, allocated
+}
+
 func (e *QueryEngine) activeParentRunID() string {
 	if e.config.ParentRunIDFunc != nil {
 		if pid := strings.TrimSpace(e.config.ParentRunIDFunc()); pid != "" {
@@ -2793,6 +2862,9 @@ func (e *QueryEngine) saveSafePointCheckpoint(ctx context.Context, prefixHash st
 	if e.config.Recorder == nil {
 		return
 	}
+	if e.config.EnsureRunID != nil && !e.hasExplicitRunID() {
+		return
+	}
 	e.mu.RLock()
 	seq := e.lastEventSeq
 	usage := e.totalUsage
@@ -2816,6 +2888,7 @@ func (e *QueryEngine) beforeToolExecuteHook(ctx context.Context, block services.
 	sideEffect := ClassifyToolSideEffect(tool, block.Input)
 	idempKey, inHash := ComputeToolIdempotencyKey(runID, block.ID, block.Name, block.Input)
 	outcome := &services.ToolBeforeOutcome{
+		RunID:          runID,
 		IdempotencyKey: idempKey,
 		InputHash:      inHash,
 	}
@@ -2951,13 +3024,29 @@ func (e *QueryEngine) afterToolExecuteHook(ctx context.Context, block services.T
 		return result
 	}
 	runID := e.activeRunID()
+	switchedMidCall := false
 	attemptID := ""
 	idempKey := ""
 	inHash := ""
 	if before != nil {
+		if strings.TrimSpace(before.RunID) != "" {
+			if before.RunID != runID {
+				switchedMidCall = true
+			}
+			runID = strings.TrimSpace(before.RunID)
+		}
 		attemptID = before.AttemptID
 		idempKey = before.IdempotencyKey
 		inHash = before.InputHash
+	}
+	if idempKey == "" || inHash == "" {
+		computedKey, computedHash := ComputeToolIdempotencyKey(runID, block.ID, block.Name, block.Input)
+		if idempKey == "" {
+			idempKey = computedKey
+		}
+		if inHash == "" {
+			inHash = computedHash
+		}
 	}
 
 	modelSeenBytes := len(result.Content)
@@ -3074,7 +3163,7 @@ func (e *QueryEngine) afterToolExecuteHook(ctx context.Context, block services.T
 			Block:     mustMarshalJSON(blockMap),
 		})),
 	})
-	if err == nil {
+	if err == nil && !switchedMidCall {
 		e.mu.Lock()
 		e.lastEventSeq = ev.Seq
 		e.mu.Unlock()

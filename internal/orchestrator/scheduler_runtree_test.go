@@ -153,10 +153,14 @@ func TestSchedulerPersistsDurablePlannerAndWorkerRunTreesAndTraceFile(t *testing
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		tk, err := store.GetTask(ctx, task.ID)
-		if err == nil && tk.Status == platform.TaskDone {
+		if err == nil && tk.Status == platform.TaskDone && !sched.IsRunning(task.ID) {
 			break
 		}
-		time.Sleep(40 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
+	}
+	if sched.IsRunning(task.ID) {
+		sched.StopTask(task.ID)
+		t.Fatalf("scheduler task %s did not exit cleanly within deadline", task.ID)
 	}
 
 	runs, err := store.ListRuns(ctx, task.ID, 20)

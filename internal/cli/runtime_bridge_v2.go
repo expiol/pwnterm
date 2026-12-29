@@ -345,6 +345,19 @@ func (r *storeRunRecorder) FindIdempotentResult(ctx context.Context, runID, idem
 }
 
 func (r *storeRunRecorder) taskIDForRun(ctx context.Context, runID string) string {
+	scope := tools.ProxyRunScopeFrom(ctx)
+	if scope.Delegated {
+		if scoped := strings.TrimSpace(scope.TaskID); scoped != "" {
+			return scoped
+		}
+		if r != nil && r.store != nil && strings.TrimSpace(runID) != "" {
+			if run, err := r.store.GetRun(ctx, runID); err == nil {
+				return strings.TrimSpace(run.TaskID)
+			}
+		}
+		// Never fall back to r.app.activeTaskID() for an unbound delegated sub-agent!
+		return ""
+	}
 	if r != nil && r.store != nil && strings.TrimSpace(runID) != "" {
 		if run, err := r.store.GetRun(ctx, runID); err == nil && strings.TrimSpace(run.TaskID) != "" {
 			return strings.TrimSpace(run.TaskID)
@@ -403,12 +416,14 @@ func (r *storeRunRecorder) OnToolCompleted(ctx context.Context, runID, attemptID
 	var capOut query.CapturedToolSideEffect
 	capOut.AttemptID = attemptID
 
-	// Track untrusted target data taint & scan for prompt-injection payloads (TRUST-03 / TRUST-04).
+	taskID := r.taskIDForRun(ctx, runID)
+
+	// Track untrusted target data taint & scan for prompt-injection payloads (TRUST-03 / TRUST-04),
+	// attributing detection signals and policy decisions strictly to (runID, taskID).
 	if r.app != nil {
-		r.app.observeToolOutputForTaint(ctx, toolName, rawOutput)
+		r.app.observeToolOutputForTaintScoped(ctx, runID, taskID, toolName, rawOutput)
 	}
 
-	taskID := r.taskIDForRun(ctx, runID)
 	if taskID != "" && len(rawOutput) > coldArtifactThreshold {
 		if art, aerr := r.store.SaveArtifact(ctx, platform.Artifact{
 			TaskID:           taskID,
@@ -576,15 +591,18 @@ func (a *App) finalizeRunResult(res *query.ResultMessage) {
 	var apiDur int64
 	var activeSkills []string
 	var stickySkill bool
-	if a.queryEngine != nil {
-		usage = a.queryEngine.UsageSnapshot()
-		ownUsage = a.queryEngine.OwnUsageSnapshot()
-		childUsage, childCost, childRuns, _ = a.queryEngine.ChildrenUsageSnapshot()
-		cost = a.queryEngine.CostSnapshot()
-		apiDur = a.queryEngine.APIDurationMsSnapshot()
-		numTurns = a.queryEngine.NumTurnsSnapshot()
-		compactions = a.queryEngine.CompactionCountSnapshot()
-		activeSkills, stickySkill = a.queryEngine.ActiveSkillsSnapshot()
+	a.engineMu.RLock()
+	eng := a.queryEngine
+	a.engineMu.RUnlock()
+	if eng != nil {
+		usage = eng.UsageSnapshot()
+		ownUsage = eng.OwnUsageSnapshot()
+		childUsage, childCost, childRuns, _ = eng.ChildrenUsageSnapshot()
+		cost = eng.CostSnapshot()
+		apiDur = eng.APIDurationMsSnapshot()
+		numTurns = eng.NumTurnsSnapshot()
+		compactions = eng.CompactionCountSnapshot()
+		activeSkills, stickySkill = eng.ActiveSkillsSnapshot()
 	}
 	var durationMs int64
 	if res != nil {
@@ -646,6 +664,56 @@ func (a *App) finalizeRunResult(res *query.ResultMessage) {
 	if a.config != nil && a.config.PrintMode {
 		a.releaseRunLease()
 	}
+}
+
+func (a *App) closeActiveRunOnTaskChange(reason string) {
+	if a == nil {
+		return
+	}
+	a.runMu.Lock()
+	oldRunID := a.activeRunID
+	owner := a.leaseOwner
+	if a.leaseCancel != nil {
+		a.leaseCancel()
+		a.leaseCancel = nil
+	}
+	a.activeRunID = ""
+	a.leaseOwner = ""
+	a.runMu.Unlock()
+
+	a.setQueryEngineRunID("")
+
+	if a.platform == nil || a.platform.Store() == nil || oldRunID == "" {
+		return
+	}
+	store := a.platform.Store()
+	if owner != "" {
+		_ = store.ReleaseLease(context.Background(), "run:"+oldRunID, owner)
+	}
+	var usage query.Usage
+	var cost query.CostState
+	if eng := a.QueryEngine(); eng != nil {
+		usage = eng.UsageSnapshot()
+		cost = eng.CostSnapshot()
+	}
+	summary := mustJSONString(map[string]any{
+		"agent_role":     "main",
+		"status":         platform.RunStatusCompleted,
+		"subtype":        reason,
+		"total_cost_usd": cost.TotalUSD,
+		"total_cost_cny": cost.TotalCNY,
+		"usage":          usage,
+	})
+	_, _ = store.AppendRunEvent(context.Background(), platform.RunEvent{
+		RunID:           oldRunID,
+		Type:            platform.RunEventFinished,
+		Trust:           platform.TrustSystem,
+		StopReason:      reason,
+		SurfaceOp:       platform.SurfaceOpMetaOnly,
+		DecisionContext: summary,
+		Data:            summary,
+	})
+	_ = store.UpdateRunStatus(context.Background(), oldRunID, platform.RunStatusCompleted, reason, "", summary, nil)
 }
 
 func (a *App) releaseRunLease() {
@@ -1044,6 +1112,14 @@ var targetDataProducingTools = map[string]bool{
 }
 
 func (a *App) observeToolOutputForTaint(ctx context.Context, toolName, rawOutput string) {
+	taskID := ""
+	if a != nil {
+		taskID = a.activeTaskID()
+	}
+	a.observeToolOutputForTaintScoped(ctx, "", taskID, toolName, rawOutput)
+}
+
+func (a *App) observeToolOutputForTaintScoped(ctx context.Context, runID, taskID, toolName, rawOutput string) {
 	if a == nil || strings.TrimSpace(rawOutput) == "" {
 		return
 	}
@@ -1081,21 +1157,35 @@ func (a *App) observeToolOutputForTaint(ctx context.Context, toolName, rawOutput
 		a.taintSource = fmt.Sprintf("%s (%s)", toolName, catJoined)
 		a.taintMu.Unlock()
 
-		if a.platform != nil {
-			if tid := a.activeTaskID(); tid != "" {
-				_, _ = a.platform.Store().RecordDetectionSignal(ctx, platform.DetectionSignal{
-					TaskID:     tid,
-					Source:     "injection_guard",
-					Signal:     "prompt_injection_pattern:" + catJoined,
-					Target:     toolName,
-					Confidence: 0.9,
-					NoiseLevel: "high",
-				})
+		resolvedTaskID := strings.TrimSpace(taskID)
+		scope := tools.ProxyRunScopeFrom(ctx)
+		if resolvedTaskID == "" && !scope.Delegated {
+			resolvedTaskID = a.activeTaskID()
+		}
+		if a.platform != nil && resolvedTaskID != "" {
+			_, _ = a.platform.Store().RecordDetectionSignal(ctx, platform.DetectionSignal{
+				TaskID:     resolvedTaskID,
+				Source:     "injection_guard",
+				Signal:     "prompt_injection_pattern:" + catJoined,
+				Target:     toolName,
+				Confidence: 0.9,
+				NoiseLevel: "high",
+			})
+		}
+		reason := fmt.Sprintf("detected prompt-injection signal (%s) in %s output; cross-boundary host taint guard elevated", catJoined, toolName)
+		if trimmedRun := strings.TrimSpace(runID); trimmedRun != "" && a.platform != nil && a.platform.Store() != nil {
+			if _, gerr := a.platform.Store().GetRun(ctx, trimmedRun); gerr == nil {
+				a.appendPolicyDecisionAuditToRun(trimmedRun, resolvedTaskID, "allow_fenced", "trust.injection_signal_detected", reason, toolName, "")
+				return
 			}
 		}
-		a.appendPolicyDecisionAudit("allow_fenced", "trust.injection_signal_detected",
-			fmt.Sprintf("detected prompt-injection signal (%s) in %s output; cross-boundary host taint guard elevated", catJoined, toolName),
-			toolName, "")
+		if scope.Delegated {
+			if resolvedTaskID != "" {
+				a.appendPolicyDecisionAuditForTask(ctx, resolvedTaskID, "allow_fenced", "trust.injection_signal_detected", reason, toolName, "")
+			}
+			return
+		}
+		a.appendPolicyDecisionAudit("allow_fenced", "trust.injection_signal_detected", reason, toolName, "")
 	}
 }
 
