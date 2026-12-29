@@ -74,7 +74,7 @@ the allowed-directory check behaves consistently in minimal services. Test:
 
 The resolution is centralized in `storage.UserHomeDir()` and reused by storage,
 `audit_path_guard`, `PermissionManager.ValidatePath`, `utils.GetHomeDir` and the tool
-catalog's PATH discovery.
+catalog's PATH discovery, plus the Bash command environment's PATH supplementation.
 
 ## 4. Evaluation and trace tooling
 

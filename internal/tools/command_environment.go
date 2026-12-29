@@ -193,7 +193,7 @@ func commandEnvironmentWithScratchpad(base []string, scratchpad string) []string
 	}
 	home := environmentValue(base, "HOME")
 	if home == "" {
-		home, _ = os.UserHomeDir()
+		home = storage.UserHomeDir()
 	}
 	if home != "" {
 		supplementalPaths = appendExecutablePath(supplementalPaths, filepath.Join(home, "go", "bin"))
