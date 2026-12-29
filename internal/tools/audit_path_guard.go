@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 )
@@ -125,7 +126,13 @@ func checkBlockedOperatorPath(candidate string) error {
 			addRoot(abs)
 		}
 	}
-	if home, herr := os.UserHomeDir(); herr == nil && strings.TrimSpace(home) != "" {
+	home, herr := os.UserHomeDir()
+	if herr != nil || strings.TrimSpace(home) == "" {
+		if current, uerr := user.Current(); uerr == nil {
+			home = current.HomeDir
+		}
+	}
+	if strings.TrimSpace(home) != "" {
 		for _, rel := range []string{
 			".pwnterm",
 			".ssh",

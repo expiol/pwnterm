@@ -64,6 +64,10 @@ As a code-level guard, `storage.Current()` now falls back to `os/user.Current().
 when both `PWNTERM_HOME` and `HOME` are unset, instead of silently using a relative
 `.pwnterm` directory. Test: `internal/storage/layout_test.go`.
 
+The offline audit path guard uses the same account-home fallback, so `.ssh`, `.aws`,
+`.kube`, `.pwnterm` and the other protected operator paths remain blocked when `HOME` is
+missing. Test: `internal/tools/audit_path_guard_home_test.go`.
+
 ## 4. Evaluation and trace tooling
 
 | Change | Why | Files / tests |
