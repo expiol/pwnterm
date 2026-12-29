@@ -94,6 +94,8 @@ The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-
 ## 5. Verification snapshot
 
 - `go test ./...` in the main repository: passing.
+- `go vet ./...` clean; `go test -race ./internal/browser ./internal/tools
+  ./internal/storage ./internal/utils -count=1` passed.
 - `pwnterm-eval` non-live: **28 passed, 3 deselected** (the deselected tests are opt-in live).
 - Free-gateway live run with `basic,file,progressive,bola`: **passed** (about two minutes;
   trace schema v2 and 1M context on all four scenarios).
