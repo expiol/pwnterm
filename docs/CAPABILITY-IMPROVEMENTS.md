@@ -46,6 +46,20 @@ explanation.
 Explicit limits remain available (`PWNTERM_SUBAGENT_MAX_TURNS`, `MaxTurns`, task budgets) for
 operators who want them.
 
+### Operational resilience
+
+The server reboot during a long run exposed two operational gaps. The daemon and safety
+watchdog are now systemd services (`pwnterm-daemon.service`,
+`pwnterm-safety-watchdog.service`, `pwnterm-artex-labnet.service`) with
+`Restart=always`, so they recover after a reboot without a manual tmux restart. The SRC
+queue is deliberately not auto-started.
+
+The systemd daemon service must set `HOME=/root` and
+`PWNTERM_HOME=/root/.pwnterm`. Without them, the daemon resolved its home relative to its
+working directory (`/root/pwnterm-runs/daemon/.pwnterm`), generated a new TLS certificate
+and opened an empty workspace database. The unit now sets both variables; the original
+certificate fingerprint and task database are visible again.
+
 ## 4. Evaluation and trace tooling
 
 | Change | Why | Files / tests |
