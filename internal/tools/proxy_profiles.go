@@ -108,6 +108,7 @@ func currentProxyRouteResolver() ProxyRouteResolver {
 // Child tool calls can override with an explicitly allowed profile.
 type ProxyRunScope struct {
 	TaskID           string
+	RunID            string
 	InheritedProfile string
 	// RemotePinned is true when this run is pinned to a Fleet node or relay
 	// (via): local task-default proxy profiles must not be applied to its tool

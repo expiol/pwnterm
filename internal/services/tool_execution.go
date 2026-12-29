@@ -51,6 +51,7 @@ type ToolUseBlock struct {
 // It allows write-ahead intent logging, idempotent replay short-circuiting, or
 // policy denial at the single shared execution chokepoint.
 type ToolBeforeOutcome struct {
+	RunID          string
 	DenyMessage    string
 	CachedResult   *ToolExecutionResult
 	IntentEventSeq int64
@@ -418,6 +419,9 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 	if prepared.failure != nil {
 		result = *prepared.failure
 		result.DurationMs = time.Since(start).Milliseconds()
+		if options.AfterToolExecute != nil {
+			result = options.AfterToolExecute(ctx, block, prepared.tool, nil, result.Error, result)
+		}
 		return result
 	}
 	tool := prepared.tool
@@ -431,6 +435,9 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 			result.Decision = "skipped"
 			result.Error = berr.Error()
 			result.DurationMs = time.Since(start).Milliseconds()
+			if options.AfterToolExecute != nil {
+				result = options.AfterToolExecute(ctx, block, tool, bo, result.Error, result)
+			}
 			return result
 		}
 		beforeOutcome = bo
@@ -441,6 +448,9 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 				result.Decision = "skipped"
 				result.Error = bo.DenyMessage
 				result.DurationMs = time.Since(start).Milliseconds()
+				if options.AfterToolExecute != nil {
+					result = options.AfterToolExecute(ctx, block, tool, bo, result.Error, result)
+				}
 				return result
 			}
 			if bo.CachedResult != nil {
@@ -450,6 +460,9 @@ func (s *ToolExecutionService) executePreparedToolUse(ctx context.Context, prepa
 				cached.ToolInput = block.Input
 				if cached.Decision == "" {
 					cached.Decision = "cached_idempotent"
+				}
+				if options.AfterToolExecute != nil {
+					cached = options.AfterToolExecute(ctx, block, tool, bo, cached.Content, cached)
 				}
 				return cached
 			}

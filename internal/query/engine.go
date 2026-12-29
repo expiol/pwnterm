@@ -125,6 +125,13 @@ type QueryEngineConfig struct {
 	RunID       string
 	EnsureRunID func(ctx context.Context) (string, error)
 	Recorder    RunRecorder
+	// ParentRunID / ParentRunIDFunc, AgentRole, and HypothesisID attribute child
+	// runs (sub-agents, planner/challenger/worker passes) in TraceEvents and
+	// RunEvent.DecisionContext across the run tree.
+	ParentRunID     string
+	ParentRunIDFunc func() string
+	AgentRole       string
+	HypothesisID    string
 	// PromptProfile selects an explicit L2 per-model prompt profile ("auto", "deepseek", "claude", "openai", "gemini", "local").
 	PromptProfile string
 	// ActiveRoESummaryFunc returns whether an operator-ratified RoE is active for
@@ -171,8 +178,17 @@ type QueryEngine struct {
 	mutableMessages    []types.Message
 	abortController    *types.AbortController
 	totalUsage         Usage
+	ownUsage           Usage
+	childrenUsage      Usage
 	cost               CostState
+	ownCost            CostState
+	childrenCost       CostState
+	childRuns          int
 	apiDurationMs      int64
+	ownAPIDurationMs   int64
+	childAPIDurationMs int64
+	lastNumTurns       int
+	currentTurnIndex   int
 	readFileState      types.FileStateCache
 	mu                 sync.RWMutex
 	sessionID          string
@@ -187,6 +203,9 @@ type QueryEngine struct {
 	// or session resets it. Only one playbook is ever kept.
 	stickySkillSection string
 	stickySkillKey     string
+	turnAutoSkill      string
+	turnStickySkill    bool
+	manualLoadedSkills []string
 	// Context-meter anchor for pi-style token accounting: the newest real
 	// provider usage, the assistant message it belongs to, and the estimated
 	// system+tools prefix of that request.
@@ -270,7 +289,12 @@ func (u Usage) CacheHitRate() float64 {
 type EngineState struct {
 	Messages        []types.Message
 	Usage           Usage
+	OwnUsage        Usage
+	ChildrenUsage   Usage
 	Cost            CostState
+	OwnCost         CostState
+	ChildrenCost    CostState
+	ChildRuns       int
 	CompactionCount int
 	LastCompaction  CompactionStats
 	ReadFileState   types.FileStateCache
@@ -281,6 +305,7 @@ type EngineState struct {
 	// change; a different task or session clears it.
 	StickySkillSection string
 	StickySkillKey     string
+	ManualLoadedSkills []string
 }
 
 // CostState is the per-response estimated-cost accumulator. It lives beside
@@ -345,24 +370,31 @@ type SDKMessage struct {
 
 // ResultMessage represents the final result of a query.
 type ResultMessage struct {
-	Type          string  `json:"type"`
-	Subtype       string  `json:"subtype"`
-	IsError       bool    `json:"is_error"`
-	DurationMs    int64   `json:"duration_ms"`
-	DurationApiMs int64   `json:"duration_api_ms"`
-	NumTurns      int     `json:"num_turns"`
-	Result        string  `json:"result"`
-	StopReason    string  `json:"stop_reason"`
-	SessionID     string  `json:"session_id"`
-	TotalCostUsd  float64 `json:"total_cost_usd"`
-	TotalCostCny  float64 `json:"total_cost_cny,omitempty"`
-	CostCurrency  string  `json:"cost_currency,omitempty"`
-	CostPeriod    string  `json:"cost_period,omitempty"`
-	CostSourceURL string  `json:"cost_price_source,omitempty"`
-	CostEffective string  `json:"cost_price_effective_at,omitempty"`
-	Usage         Usage   `json:"usage"`
-	FastModeState string  `json:"fast_mode_state"`
-	UUID          string  `json:"uuid"`
+	Type            string  `json:"type"`
+	Subtype         string  `json:"subtype"`
+	IsError         bool    `json:"is_error"`
+	DurationMs      int64   `json:"duration_ms"`
+	DurationApiMs   int64   `json:"duration_api_ms"`
+	NumTurns        int     `json:"num_turns"`
+	Result          string  `json:"result"`
+	StopReason      string  `json:"stop_reason"`
+	SessionID       string  `json:"session_id"`
+	RunID           string  `json:"run_id,omitempty"`
+	TotalCostUsd    float64 `json:"total_cost_usd"`
+	TotalCostCny    float64 `json:"total_cost_cny,omitempty"`
+	OwnCostUsd      float64 `json:"own_cost_usd,omitempty"`
+	ChildrenCostUsd float64 `json:"children_cost_usd,omitempty"`
+	ChildrenCostCny float64 `json:"children_cost_cny,omitempty"`
+	CostCurrency    string  `json:"cost_currency,omitempty"`
+	CostPeriod      string  `json:"cost_period,omitempty"`
+	CostSourceURL   string  `json:"cost_price_source,omitempty"`
+	CostEffective   string  `json:"cost_price_effective_at,omitempty"`
+	Usage           Usage   `json:"usage"`
+	OwnUsage        *Usage  `json:"own_usage,omitempty"`
+	ChildrenUsage   *Usage  `json:"children_usage,omitempty"`
+	ChildRuns       int     `json:"child_runs,omitempty"`
+	FastModeState   string  `json:"fast_mode_state"`
+	UUID            string  `json:"uuid"`
 }
 
 // ToolCallEvent captures an executed or skipped tool call for audit consumers.
@@ -422,6 +454,9 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 	e.costWarningEmitted = false
 	e.startTime = time.Now()
 	e.apiDurationMs = 0
+	e.ownAPIDurationMs = 0
+	e.childAPIDurationMs = 0
+	e.currentTurnIndex = 0
 	e.lastPrompt = prompt
 	runCtx, cancel := context.WithCancel(ctx)
 	e.abortController.Reset(cancel)
@@ -458,18 +493,7 @@ func (e *QueryEngine) SubmitMessage(ctx context.Context, prompt string) (<-chan 
 		}()
 
 		// Lazily allocate a durable 2.0 Run row on first prompt submission.
-		e.mu.Lock()
-		needRun := e.config.RunID == "" && e.config.EnsureRunID != nil
-		e.mu.Unlock()
-		if needRun {
-			if rid, rerr := e.config.EnsureRunID(runCtx); rerr == nil && rid != "" {
-				e.mu.Lock()
-				if e.config.RunID == "" {
-					e.config.RunID = rid
-				}
-				e.mu.Unlock()
-			}
-		}
+		_, _ = e.ensureDurableRunID(runCtx, false)
 
 		// Process user input and get messages
 		userMessages := e.processUserInput(prompt)
@@ -743,6 +767,10 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			e.emitInterrupted(output, turnCount)
 			return
 		}
+		// If an earlier tool call (e.g. configure_engagement switch) closed out the
+		// previous task's run mid-loop and cleared e.config.RunID, allocate a fresh
+		// durable run for the newly bound task and seed the visible message surface.
+		_, _ = e.ensureDurableRunID(ctx, true)
 		if stop, msg := e.costBudgetStop(); stop {
 			e.emitErrorResult(output, turnCount, "cost_budget_reached", msg)
 			return
@@ -833,14 +861,18 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			e.emitErrorResult(output, turnCount, "error", msg)
 			return
 		}
+		e.setCurrentTurnIndex(turnCount + 1)
 		traceStart := time.Now()
-		e.emitTrace(traceRequest(req, systemPrompt, e.config.Streaming, traceTokenInfo{
+		traceCtx := e.buildTraceContext(turnCount+1, false)
+		reqTrace := traceRequest(req, systemPrompt, e.config.Streaming, traceTokenInfo{
 			Estimate:            requestEstimate,
 			ContextWindowTokens: requestBudget.Window,
 			ContextLimitTokens:  requestBudget.Limit,
-		}))
+		}, traceCtx)
+		e.emitTrace(reqTrace)
 		turnResult, err := e.runModelTurnWithResilience(ctx, req, output)
-		e.emitTrace(traceResponse(req, turnResult.Response, time.Since(traceStart), err))
+		respTrace := traceResponse(req, turnResult.Response, time.Since(traceStart), err, traceCtx)
+		e.emitTrace(respTrace)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
 				e.emitInterrupted(output, turnCount)
@@ -928,7 +960,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		}
 		assistantIndex := len(e.snapshotMessages())
 		e.appendMessages(assistantMsg)
-		e.recordAssistantMessageEvent(ctx, assistantMsg, response.StopReason)
+		e.recordAssistantMessageEvent(ctx, assistantMsg, response.StopReason, e.assistantDecisionContextJSON(reqTrace, respTrace))
 		// A fallback during runModelTurnWithResilience may have switched the
 		// active target; response usage belongs to the responding model. Calibrate
 		// that model's heuristic estimator against the real prompt-token count,
@@ -1108,6 +1140,7 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 		e.emitInterrupted(output, turnCount)
 		return true
 	}
+	_, _ = e.ensureDurableRunID(ctx, true)
 	if stop, msg := e.costBudgetStop(); stop {
 		e.emitErrorResult(output, turnCount, "cost_budget_reached", msg)
 		return true
@@ -1165,14 +1198,18 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 	requestEstimate := e.tokenEstimator().EstimateRequest(systemPrompt, nil, estimateMessages)
 	requestBudget := e.budget()
 
+	e.setCurrentTurnIndex(turnCount + 1)
 	traceStart := time.Now()
-	e.emitTrace(traceRequest(req, systemPrompt, e.config.Streaming, traceTokenInfo{
+	traceCtx := e.buildTraceContext(turnCount+1, true)
+	reqTrace := traceRequest(req, systemPrompt, e.config.Streaming, traceTokenInfo{
 		Estimate:            requestEstimate,
 		ContextWindowTokens: requestBudget.Window,
 		ContextLimitTokens:  requestBudget.Limit,
-	}))
+	}, traceCtx)
+	e.emitTrace(reqTrace)
 	turnResult, err := e.runModelTurnWithResilience(ctx, req, output)
-	e.emitTrace(traceResponse(req, turnResult.Response, time.Since(traceStart), err))
+	respTrace := traceResponse(req, turnResult.Response, time.Since(traceStart), err, traceCtx)
+	e.emitTrace(respTrace)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
 			e.emitInterrupted(output, turnCount)
@@ -1210,7 +1247,7 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 		Content: mustMarshalJSON(response.Content),
 	}
 	e.appendMessages(assistantMsg)
-	e.recordAssistantMessageEvent(ctx, assistantMsg, response.StopReason)
+	e.recordAssistantMessageEvent(ctx, assistantMsg, response.StopReason, e.assistantDecisionContextJSON(reqTrace, respTrace))
 	e.saveSafePointCheckpoint(ctx, prompt.ComputePromptHash(systemPrompt))
 
 	output <- SDKMessage{
@@ -1405,15 +1442,20 @@ func (e *QueryEngine) skillSectionsForTurn(lastPrompt, taskID string) []string {
 		catalog = append(catalog, section)
 	}
 	if active != "" {
+		skillName := tools.AutoLoadedSkillName(active)
 		e.mu.Lock()
 		e.stickySkillSection = active
 		e.stickySkillKey = key
+		e.turnAutoSkill = skillName
+		e.turnStickySkill = false
 		e.mu.Unlock()
 		return append(catalog, active)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.stickySkillKey == key && e.stickySkillSection != "" {
+		e.turnAutoSkill = tools.AutoLoadedSkillName(e.stickySkillSection)
+		e.turnStickySkill = e.turnAutoSkill != ""
 		return append(catalog, e.stickySkillSection)
 	}
 	if e.stickySkillKey != key {
@@ -1421,6 +1463,8 @@ func (e *QueryEngine) skillSectionsForTurn(lastPrompt, taskID string) []string {
 		e.stickySkillSection = ""
 		e.stickySkillKey = ""
 	}
+	e.turnAutoSkill = ""
+	e.turnStickySkill = false
 	return catalog
 }
 
@@ -1706,8 +1750,10 @@ func (e *QueryEngine) runToolUseBatchWithHooks(ctx context.Context, blocks []api
 		AfterToolExecute: func(tCtx context.Context, b services.ToolUseBlock, tool types.Tool, before *services.ToolBeforeOutcome, rawOut string, res services.ToolExecutionResult) services.ToolExecutionResult {
 			updated := e.afterToolExecuteHook(tCtx, b, tool, before, rawOut, res)
 			inHash := ""
-			if before != nil {
+			if before != nil && before.InputHash != "" {
 				inHash = before.InputHash
+			} else {
+				_, inHash = ComputeToolIdempotencyKey(e.activeRunID(), b.ID, b.Name, b.Input)
 			}
 			driftMu.Lock()
 			act, dmsg := e.drift.ObserveToolOutcome(b.Name, inHash, updated.IsError)
@@ -1973,25 +2019,61 @@ func (e *QueryEngine) addCost(model string, usage Usage, at time.Time) {
 	)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.cost.Tracked = true
+	var delta CostState
+	delta.Tracked = true
 	switch est.Currency {
 	case "CNY":
-		e.cost.HasCNY = true
-		e.cost.TotalCNY += est.Amount
-		e.cost.TotalUSD += est.USDApprox
+		delta.HasCNY = true
+		delta.TotalCNY = est.Amount
+		delta.TotalUSD = est.USDApprox
 		if est.Period == "peak" {
-			e.cost.SawPeak = true
+			delta.SawPeak = true
 		} else {
-			e.cost.SawOffPeak = true
+			delta.SawOffPeak = true
 		}
 		if est.SourceURL != "" {
-			e.cost.SourceURL = est.SourceURL
-			e.cost.EffectiveAt = est.EffectiveAt
+			delta.SourceURL = est.SourceURL
+			delta.EffectiveAt = est.EffectiveAt
 		}
 	case "USD":
-		e.cost.HasUSD = true
-		e.cost.TotalUSD += est.Amount
+		delta.HasUSD = true
+		delta.TotalUSD = est.Amount
 	}
+	e.ownCost = mergeCostState(e.ownCost, delta)
+	e.cost = mergeCostState(e.cost, delta)
+}
+
+func mergeUsage(a, b Usage) Usage {
+	out := Usage{
+		InputTokens:              a.InputTokens + b.InputTokens,
+		OutputTokens:             a.OutputTokens + b.OutputTokens,
+		CacheCreationInputTokens: a.CacheCreationInputTokens + b.CacheCreationInputTokens,
+		CacheReadInputTokens:     a.CacheReadInputTokens + b.CacheReadInputTokens,
+		ReasoningTokens:          a.ReasoningTokens + b.ReasoningTokens,
+	}
+	if a.PromptTokens > 0 || b.PromptTokens > 0 {
+		out.PromptTokens = a.PromptTokenCount() + b.PromptTokenCount()
+	}
+	return out
+}
+
+func mergeCostState(a, b CostState) CostState {
+	if !b.Tracked {
+		return a
+	}
+	out := a
+	out.Tracked = true
+	out.TotalUSD += b.TotalUSD
+	out.TotalCNY += b.TotalCNY
+	out.HasCNY = out.HasCNY || b.HasCNY
+	out.HasUSD = out.HasUSD || b.HasUSD
+	out.SawPeak = out.SawPeak || b.SawPeak
+	out.SawOffPeak = out.SawOffPeak || b.SawOffPeak
+	if b.SourceURL != "" {
+		out.SourceURL = b.SourceURL
+		out.EffectiveAt = b.EffectiveAt
+	}
+	return out
 }
 
 // applyCost fills the backwards-compatible total_cost_usd plus the native
@@ -2008,6 +2090,33 @@ func (e *QueryEngine) applyCost(m *ResultMessage) {
 
 func (e *QueryEngine) finalizeResult(m ResultMessage) ResultMessage {
 	e.applyCost(&m)
+	e.mu.Lock()
+	e.lastNumTurns = m.NumTurns
+	runID := strings.TrimSpace(e.config.RunID)
+	childRuns := e.childRuns
+	ownUsage := e.ownUsage
+	childUsage := e.childrenUsage
+	ownCost := e.ownCost
+	childCost := e.childrenCost
+	totalUsage := e.totalUsage
+	totalAPIDur := e.apiDurationMs
+	e.mu.Unlock()
+
+	if m.RunID == "" && runID != "" {
+		m.RunID = runID
+	}
+	if childRuns > 0 {
+		m.Usage = totalUsage
+		if m.DurationApiMs < totalAPIDur {
+			m.DurationApiMs = totalAPIDur
+		}
+		m.OwnUsage = &ownUsage
+		m.ChildrenUsage = &childUsage
+		m.OwnCostUsd = ownCost.TotalUSD
+		m.ChildrenCostUsd = childCost.TotalUSD
+		m.ChildrenCostCny = childCost.TotalCNY
+		m.ChildRuns = childRuns
+	}
 	return m
 }
 
@@ -2039,12 +2148,22 @@ func (e *QueryEngine) CanBackground() bool {
 // sub-agents, where only the consolidated result matters. A system "error"
 // message or an errored ResultMessage is surfaced as an error.
 func (e *QueryEngine) RunToCompletion(ctx context.Context, prompt string) (string, error) {
+	text, _, err := e.RunToCompletionResult(ctx, prompt)
+	return text, err
+}
+
+// RunToCompletionResult drains the query loop like RunToCompletion and also
+// returns the terminal ResultMessage (when emitted) so sub-agents and scheduler
+// passes can persist structured status, turn count, usage, and cost provenance.
+func (e *QueryEngine) RunToCompletionResult(ctx context.Context, prompt string) (string, ResultMessage, error) {
 	output, err := e.SubmitMessage(ctx, prompt)
 	if err != nil {
-		return "", err
+		return "", ResultMessage{}, err
 	}
 
 	var finalText string
+	var finalResult ResultMessage
+	var sysErr error
 	for event := range output {
 		switch msg := event.(type) {
 		case SDKMessage:
@@ -2055,21 +2174,23 @@ func (e *QueryEngine) RunToCompletion(ctx context.Context, prompt string) (strin
 					}
 				}
 			}
-			if msg.Type == "system" {
+			if msg.Type == "system" && sysErr == nil {
 				if systemErr := sdkSystemErrorText(msg.Message); systemErr != "" {
-					return finalText, fmt.Errorf("%s", systemErr)
+					sysErr = fmt.Errorf("%s", systemErr)
 				}
 			}
 		case ResultMessage:
-			if msg.IsError {
+			finalResult = msg
+			if msg.IsError && sysErr == nil {
 				if strings.TrimSpace(msg.Result) != "" {
-					return finalText, fmt.Errorf("%s", msg.Result)
+					sysErr = fmt.Errorf("%s", msg.Result)
+				} else {
+					sysErr = fmt.Errorf("sub-agent stopped before completion (%s)", msg.Subtype)
 				}
-				return finalText, fmt.Errorf("sub-agent stopped before completion (%s)", msg.Subtype)
 			}
 		}
 	}
-	return finalText, nil
+	return finalText, finalResult, sysErr
 }
 
 // assistantText extracts the concatenated text blocks from a response.
@@ -2126,16 +2247,46 @@ func (e *QueryEngine) snapshotMessages() []types.Message {
 }
 
 func (e *QueryEngine) addUsage(inputTokens, outputTokens, cacheCreation, cacheRead, promptTokens int, reasoningTokens ...int) {
-	e.mu.Lock()
-	e.totalUsage.InputTokens += inputTokens
-	e.totalUsage.OutputTokens += outputTokens
-	e.totalUsage.CacheCreationInputTokens += cacheCreation
-	e.totalUsage.CacheReadInputTokens += cacheRead
+	var rTok int
 	for _, reasoning := range reasoningTokens {
-		e.totalUsage.ReasoningTokens += reasoning
+		rTok += reasoning
 	}
-	e.totalUsage.PromptTokens += promptTokens
+	delta := Usage{
+		InputTokens:              inputTokens,
+		OutputTokens:             outputTokens,
+		CacheCreationInputTokens: cacheCreation,
+		CacheReadInputTokens:     cacheRead,
+		PromptTokens:             promptTokens,
+		ReasoningTokens:          rTok,
+	}
+	e.mu.Lock()
+	e.ownUsage = mergeUsage(e.ownUsage, delta)
+	e.totalUsage = mergeUsage(e.totalUsage, delta)
 	e.mu.Unlock()
+}
+
+// RecordChildRunUsage folds a finished child engine's token usage, estimated
+// cost, and API duration into this parent engine's session totals while keeping
+// the parent's own usage and context-window meter distinct.
+func (e *QueryEngine) RecordChildRunUsage(childUsage Usage, childCost CostState, apiDurationMs int64) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.childRuns++
+	e.childrenUsage = mergeUsage(e.childrenUsage, childUsage)
+	e.totalUsage = mergeUsage(e.totalUsage, childUsage)
+	e.childrenCost = mergeCostState(e.childrenCost, childCost)
+	e.cost = mergeCostState(e.cost, childCost)
+	if apiDurationMs > 0 {
+		e.childAPIDurationMs += apiDurationMs
+		e.apiDurationMs += apiDurationMs
+	}
+	total := e.totalUsage
+	e.mu.Unlock()
+	if e.config.OnUsage != nil {
+		e.config.OnUsage(total)
+	}
 }
 
 func (e *QueryEngine) getUsage() Usage {
@@ -2145,9 +2296,94 @@ func (e *QueryEngine) getUsage() Usage {
 }
 
 // UsageSnapshot returns cumulative session usage (prompt, output, cache) for
-// CLI status/footer rendering.
+// CLI status/footer rendering, including rolled-up child runs.
 func (e *QueryEngine) UsageSnapshot() Usage {
 	return e.getUsage()
+}
+
+// OwnUsageSnapshot returns token usage spent directly by this engine's model calls.
+func (e *QueryEngine) OwnUsageSnapshot() Usage {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.ownUsage
+}
+
+// ChildrenUsageSnapshot returns aggregated child-run usage, cost, run count, and API duration.
+func (e *QueryEngine) ChildrenUsageSnapshot() (Usage, CostState, int, int64) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.childrenUsage, e.childrenCost, e.childRuns, e.childAPIDurationMs
+}
+
+// CostSnapshot returns cumulative CostState (including rolled-up child runs).
+func (e *QueryEngine) CostSnapshot() CostState {
+	usd, cny, currency, period, source, effective := e.costTotals()
+	e.mu.RLock()
+	state := e.cost
+	e.mu.RUnlock()
+	if state.Tracked {
+		return state
+	}
+	if usd == 0 && cny == 0 {
+		return CostState{}
+	}
+	out := CostState{
+		TotalUSD:    usd,
+		TotalCNY:    cny,
+		Tracked:     true,
+		SourceURL:   source,
+		EffectiveAt: effective,
+	}
+	switch currency {
+	case "CNY":
+		out.HasCNY = true
+		if period == "peak" {
+			out.SawPeak = true
+		} else {
+			out.SawOffPeak = true
+		}
+	case "USD":
+		out.HasUSD = true
+	case "MIXED":
+		out.HasCNY = true
+		out.HasUSD = true
+	}
+	return out
+}
+
+// OwnCostSnapshot returns CostState spent directly by this engine's own model calls.
+func (e *QueryEngine) OwnCostSnapshot() CostState {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.ownCost
+}
+
+// APIDurationMsSnapshot returns cumulative provider API latency in ms.
+func (e *QueryEngine) APIDurationMsSnapshot() int64 {
+	return e.apiDurationMsSnapshot()
+}
+
+// NumTurnsSnapshot returns the number of turns executed in the latest run.
+func (e *QueryEngine) NumTurnsSnapshot() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.lastNumTurns > 0 {
+		return e.lastNumTurns
+	}
+	return e.currentTurnIndex
+}
+
+// CompactionCountSnapshot returns how many context compactions occurred on this engine.
+func (e *QueryEngine) CompactionCountSnapshot() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.compactionCount
+}
+
+// ActiveSkillsSnapshot returns deduplicated skill names activated on this engine
+// (auto-loaded/sticky trigger skill plus any explicit Skill tool loads).
+func (e *QueryEngine) ActiveSkillsSnapshot() ([]string, bool) {
+	return e.activeSkillNames()
 }
 
 func (e *QueryEngine) elapsedSinceStart() time.Duration {
@@ -2160,8 +2396,10 @@ func (e *QueryEngine) addAPIDuration(d time.Duration) {
 	if d <= 0 {
 		return
 	}
+	ms := d.Milliseconds()
 	e.mu.Lock()
-	e.apiDurationMs += d.Milliseconds()
+	e.ownAPIDurationMs += ms
+	e.apiDurationMs += ms
 	e.mu.Unlock()
 }
 
@@ -2184,15 +2422,22 @@ func (e *QueryEngine) ExportState() EngineState {
 	defer e.mu.RUnlock()
 	messages := make([]types.Message, len(e.mutableMessages))
 	copy(messages, e.mutableMessages)
+	manualSkills := append([]string(nil), e.manualLoadedSkills...)
 	return EngineState{
 		Messages:           messages,
 		Usage:              e.totalUsage,
+		OwnUsage:           e.ownUsage,
+		ChildrenUsage:      e.childrenUsage,
 		Cost:               e.cost,
+		OwnCost:            e.ownCost,
+		ChildrenCost:       e.childrenCost,
+		ChildRuns:          e.childRuns,
 		CompactionCount:    e.compactionCount,
 		LastCompaction:     e.lastCompaction,
 		ReadFileState:      e.readFileState,
 		StickySkillSection: e.stickySkillSection,
 		StickySkillKey:     e.stickySkillKey,
+		ManualLoadedSkills: manualSkills,
 	}
 }
 
@@ -2205,7 +2450,20 @@ func (e *QueryEngine) ImportState(state EngineState) {
 		copy(e.mutableMessages, state.Messages)
 	}
 	e.totalUsage = state.Usage
+	if state.ChildRuns == 0 && state.OwnUsage == (Usage{}) {
+		e.ownUsage = state.Usage
+	} else {
+		e.ownUsage = state.OwnUsage
+	}
+	e.childrenUsage = state.ChildrenUsage
 	e.cost = state.Cost
+	if state.ChildRuns == 0 && !state.OwnCost.Tracked {
+		e.ownCost = state.Cost
+	} else {
+		e.ownCost = state.OwnCost
+	}
+	e.childrenCost = state.ChildrenCost
+	e.childRuns = state.ChildRuns
 	e.runStartCostUSD = state.Cost.TotalUSD
 	e.costWarningEmitted = false
 	if len(state.Messages) > 0 || state.Cost.Tracked {
@@ -2221,6 +2479,7 @@ func (e *QueryEngine) ImportState(state EngineState) {
 	}
 	e.stickySkillSection = state.StickySkillSection
 	e.stickySkillKey = state.StickySkillKey
+	e.manualLoadedSkills = append([]string(nil), state.ManualLoadedSkills...)
 }
 
 // GetMessages returns a copy of the current messages so callers never hold a
@@ -2254,10 +2513,231 @@ func mustMarshalJSON(v any) json.RawMessage {
 // =============================================================================
 
 func (e *QueryEngine) activeRunID() string {
-	if strings.TrimSpace(e.config.RunID) != "" {
-		return strings.TrimSpace(e.config.RunID)
+	e.mu.RLock()
+	rid := strings.TrimSpace(e.config.RunID)
+	e.mu.RUnlock()
+	if rid != "" {
+		return rid
 	}
 	return e.sessionID
+}
+
+// SetRunID updates or clears the engine's bound durable RunID (used when the
+// host switches or unbinds the active engagement task without resetting the
+// engine). Clearing RunID causes the next prompt or turn step to allocate a
+// fresh durable run via EnsureRunID.
+func (e *QueryEngine) SetRunID(runID string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.config.RunID = strings.TrimSpace(runID)
+	if e.config.RunID == "" {
+		e.lastEventSeq = 0
+	}
+	e.mu.Unlock()
+}
+
+func (e *QueryEngine) hasExplicitRunID() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return strings.TrimSpace(e.config.RunID) != ""
+}
+
+func (e *QueryEngine) ensureDurableRunID(ctx context.Context, seedExistingSurface bool) (string, bool) {
+	e.mu.RLock()
+	cur := strings.TrimSpace(e.config.RunID)
+	ensureFn := e.config.EnsureRunID
+	e.mu.RUnlock()
+	if cur != "" || ensureFn == nil {
+		return cur, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rid, err := ensureFn(ctx)
+	if err != nil || strings.TrimSpace(rid) == "" {
+		return "", false
+	}
+	rid = strings.TrimSpace(rid)
+	allocated := false
+	e.mu.Lock()
+	if strings.TrimSpace(e.config.RunID) == "" {
+		e.config.RunID = rid
+		e.lastEventSeq = 0
+		allocated = true
+	} else {
+		rid = strings.TrimSpace(e.config.RunID)
+	}
+	e.mu.Unlock()
+	if allocated && seedExistingSurface && e.config.Recorder != nil {
+		if msgs := e.snapshotMessages(); len(msgs) > 0 {
+			_, _ = e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+				RunID:     rid,
+				Type:      "compaction_start",
+				Trust:     "system",
+				SurfaceOp: "meta_only",
+				Data:      string(mustMarshalJSON(map[string]any{"reason": "task_switch_surface_seed", "before_messages": len(msgs)})),
+			})
+			_, _ = e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+				RunID:     rid,
+				Type:      "compaction_summary",
+				Trust:     "system",
+				SurfaceOp: "compact_replace",
+				Data:      string(mustMarshalJSON(loggedCompactionPayload{ReplacementMessages: msgs})),
+			})
+			endEv, cerr := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
+				RunID:     rid,
+				Type:      "compaction_end",
+				Trust:     "system",
+				SurfaceOp: "meta_only",
+				Data:      string(mustMarshalJSON(map[string]any{"reason": "task_switch_surface_seed", "messages": len(msgs)})),
+			})
+			if cerr == nil {
+				e.mu.Lock()
+				e.lastEventSeq = endEv.Seq
+				e.mu.Unlock()
+			}
+		}
+	}
+	return rid, allocated
+}
+
+func (e *QueryEngine) activeParentRunID() string {
+	if e.config.ParentRunIDFunc != nil {
+		if pid := strings.TrimSpace(e.config.ParentRunIDFunc()); pid != "" {
+			return pid
+		}
+	}
+	return strings.TrimSpace(e.config.ParentRunID)
+}
+
+func (e *QueryEngine) activeAgentRole() string {
+	if role := strings.TrimSpace(e.config.AgentRole); role != "" {
+		return role
+	}
+	return "main"
+}
+
+func (e *QueryEngine) setCurrentTurnIndex(turn int) {
+	e.mu.Lock()
+	e.currentTurnIndex = turn
+	e.mu.Unlock()
+}
+
+func (e *QueryEngine) getCurrentTurnIndex() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.currentTurnIndex
+}
+
+func (e *QueryEngine) recordManualSkillLoad(skillName string) {
+	skillName = strings.TrimSpace(skillName)
+	if skillName == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, existing := range e.manualLoadedSkills {
+		if existing == skillName {
+			return
+		}
+	}
+	e.manualLoadedSkills = append(e.manualLoadedSkills, skillName)
+}
+
+func (e *QueryEngine) activeSkillNames() ([]string, bool) {
+	e.mu.RLock()
+	autoSkill := strings.TrimSpace(e.turnAutoSkill)
+	sticky := e.turnStickySkill
+	manual := append([]string(nil), e.manualLoadedSkills...)
+	e.mu.RUnlock()
+
+	seen := make(map[string]bool, len(manual)+1)
+	var out []string
+	if autoSkill != "" {
+		seen[autoSkill] = true
+		out = append(out, autoSkill)
+	}
+	for _, name := range manual {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out, sticky
+}
+
+func (e *QueryEngine) buildTraceContext(turnIndex int, concludeTurn bool) TraceContext {
+	skills, sticky := e.activeSkillNames()
+	return TraceContext{
+		TraceCallID:  utils.GeneratePrefixedID("tcall_"),
+		RunID:        e.activeRunID(),
+		ParentRunID:  e.activeParentRunID(),
+		SessionID:    e.sessionID,
+		TaskID:       strings.TrimSpace(e.activeTaskContext().TaskID),
+		AgentRole:    e.activeAgentRole(),
+		HypothesisID: strings.TrimSpace(e.config.HypothesisID),
+		TurnIndex:    turnIndex,
+		ConcludeTurn: concludeTurn,
+		ActiveSkills: skills,
+		StickySkill:  sticky,
+	}
+}
+
+func (e *QueryEngine) assistantDecisionContextJSON(reqTrace, respTrace TraceEvent) string {
+	payload := map[string]any{
+		"turn_index":     respTrace.TurnIndex,
+		"agent_role":     respTrace.AgentRole,
+		"trace_call_id":  respTrace.TraceCallID,
+		"model":          respTrace.Model,
+		"duration_ms":    respTrace.DurationMs,
+		"prefix_sha256":  reqTrace.PrefixSHA256,
+		"system_sha256":  reqTrace.SystemSHA256,
+		"tools_sha256":   reqTrace.ToolsSHA256,
+		"system_chars":   reqTrace.SystemChars,
+		"tool_count":     reqTrace.ToolCount,
+		"prompt_tokens":  respTrace.PromptTokens,
+		"input_tokens":   respTrace.InputTokens,
+		"output_tokens":  respTrace.OutputTokens,
+		"cache_hit_rate": respTrace.CacheHitRate,
+		"cost_usd":       respTrace.CostUSD,
+		"tool_use_count": respTrace.ToolUseCount,
+	}
+	if respTrace.CacheReadInputTokens > 0 {
+		payload["cache_read_input_tokens"] = respTrace.CacheReadInputTokens
+	}
+	if respTrace.CacheCreationInputTokens > 0 {
+		payload["cache_creation_input_tokens"] = respTrace.CacheCreationInputTokens
+	}
+	if respTrace.ReasoningTokens > 0 {
+		payload["reasoning_tokens"] = respTrace.ReasoningTokens
+	}
+	if respTrace.CostCNY > 0 {
+		payload["cost_cny"] = respTrace.CostCNY
+	}
+	if respTrace.HypothesisID != "" {
+		payload["hypothesis_id"] = respTrace.HypothesisID
+	}
+	if respTrace.ParentRunID != "" {
+		payload["parent_run_id"] = respTrace.ParentRunID
+	}
+	if respTrace.TaskID != "" {
+		payload["task_id"] = respTrace.TaskID
+	}
+	if len(respTrace.ActiveSkills) > 0 {
+		payload["active_skills"] = respTrace.ActiveSkills
+	}
+	if respTrace.StickySkill {
+		payload["sticky_skill"] = true
+	}
+	if respTrace.ConcludeTurn {
+		payload["conclude_turn"] = true
+	}
+	if len(respTrace.ToolUseNames) > 0 {
+		payload["tool_use_names"] = respTrace.ToolUseNames
+	}
+	return string(mustMarshalJSON(payload))
 }
 
 func (e *QueryEngine) activeRoESummary() (bool, prompt.RoEPromptSummary) {
@@ -2285,17 +2765,18 @@ func (e *QueryEngine) recordUserMessageEvent(ctx context.Context, msg types.Mess
 	}
 }
 
-func (e *QueryEngine) recordAssistantMessageEvent(ctx context.Context, msg types.Message, stopReason string) {
+func (e *QueryEngine) recordAssistantMessageEvent(ctx context.Context, msg types.Message, stopReason, decisionContext string) {
 	if e.config.Recorder == nil {
 		return
 	}
 	ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
-		RunID:      e.activeRunID(),
-		Type:       "assistant_message",
-		Trust:      "system",
-		StopReason: stopReason,
-		SurfaceOp:  "append",
-		Data:       string(mustMarshalJSON(loggedMessagePayload{Message: msg})),
+		RunID:           e.activeRunID(),
+		Type:            "assistant_message",
+		Trust:           "system",
+		StopReason:      stopReason,
+		SurfaceOp:       "append",
+		DecisionContext: decisionContext,
+		Data:            string(mustMarshalJSON(loggedMessagePayload{Message: msg})),
 	})
 	if err == nil {
 		e.mu.Lock()
@@ -2389,6 +2870,9 @@ func (e *QueryEngine) saveSafePointCheckpoint(ctx context.Context, prefixHash st
 	if e.config.Recorder == nil {
 		return
 	}
+	if e.config.EnsureRunID != nil && !e.hasExplicitRunID() {
+		return
+	}
 	e.mu.RLock()
 	seq := e.lastEventSeq
 	usage := e.totalUsage
@@ -2412,6 +2896,7 @@ func (e *QueryEngine) beforeToolExecuteHook(ctx context.Context, block services.
 	sideEffect := ClassifyToolSideEffect(tool, block.Input)
 	idempKey, inHash := ComputeToolIdempotencyKey(runID, block.ID, block.Name, block.Input)
 	outcome := &services.ToolBeforeOutcome{
+		RunID:          runID,
 		IdempotencyKey: idempKey,
 		InputHash:      inHash,
 	}
@@ -2435,14 +2920,23 @@ func (e *QueryEngine) beforeToolExecuteHook(ctx context.Context, block services.
 	}
 
 	// Write-Ahead Intent BEFORE invoking tool.Call!
+	intentDecisionCtx := map[string]any{
+		"turn_index":       e.getCurrentTurnIndex(),
+		"agent_role":       e.activeAgentRole(),
+		"side_effect_kind": sideEffect,
+	}
+	if hypID := strings.TrimSpace(e.config.HypothesisID); hypID != "" {
+		intentDecisionCtx["hypothesis_id"] = hypID
+	}
 	ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
-		RunID:          runID,
-		Type:           "tool_call",
-		Trust:          "system",
-		Tool:           block.Name,
-		IdempotencyKey: idempKey,
-		InputHash:      inHash,
-		SurfaceOp:      "meta_only",
+		RunID:           runID,
+		Type:            "tool_call",
+		Trust:           "system",
+		Tool:            block.Name,
+		IdempotencyKey:  idempKey,
+		InputHash:       inHash,
+		SurfaceOp:       "meta_only",
+		DecisionContext: string(mustMarshalJSON(intentDecisionCtx)),
 		Data: string(mustMarshalJSON(loggedToolIntentPayload{
 			ToolUseID:      block.ID,
 			ToolName:       block.Name,
@@ -2474,34 +2968,111 @@ func isTargetFacingTool(name string) bool {
 	return strings.HasPrefix(name, "mcp__")
 }
 
+func classifySkippedToolDeny(block services.ToolUseBlock, errText string) string {
+	if strings.HasPrefix(errText, "Unknown tool:") {
+		return "unknown_tool"
+	}
+	if strings.TrimSpace(block.InputError) != "" {
+		return "input_schema_error"
+	}
+	lower := strings.ToLower(errText)
+	switch {
+	case strings.Contains(lower, "awaiting operator approval") || strings.Contains(lower, "branch frozen"):
+		return "approval_frozen"
+	case strings.Contains(lower, "roe") || strings.Contains(lower, "scope") || strings.Contains(lower, "out of scope"):
+		return "roe_or_scope_denied"
+	case strings.Contains(lower, "sensitive host") || strings.Contains(lower, "credential") || strings.Contains(lower, "taint"):
+		return "host_boundary_denied"
+	default:
+		return "permission_denied"
+	}
+}
+
+func parseCommaToolListLine(line, prefix string) []string {
+	if !strings.HasPrefix(line, prefix) {
+		return nil
+	}
+	rest := strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(line, prefix)), ".")
+	if idx := strings.Index(rest, ": "); idx >= 0 && strings.HasPrefix(prefix, "Loaded ") {
+		rest = rest[idx+2:]
+	}
+	parts := strings.Split(rest, ",")
+	var out []string
+	for _, p := range parts {
+		if item := strings.TrimSpace(p); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 func (e *QueryEngine) afterToolExecuteHook(ctx context.Context, block services.ToolUseBlock, _ types.Tool, before *services.ToolBeforeOutcome, rawOut string, result services.ToolExecutionResult) services.ToolExecutionResult {
 	// Always sanitize dangerous ANSI/OSC-52 sequences from target/external outputs.
-	if len(result.Images) == 0 && isTargetFacingTool(block.Name) && result.Content != "" {
+	if result.Decision == "executed" && len(result.Images) == 0 && isTargetFacingTool(block.Name) && result.Content != "" {
 		result.Content = sanitize.StripTerminalControls([]byte(result.Content))
+	}
+
+	// Track explicit Skill loads in engine telemetry even when no RunRecorder is attached.
+	var loadedSkill, loadedFile string
+	if block.Name == constants.ToolSkill {
+		var skillInput struct {
+			SkillName string `json:"skill_name"`
+			File      string `json:"file"`
+		}
+		if json.Unmarshal(block.Input, &skillInput) == nil {
+			loadedSkill = strings.TrimSpace(skillInput.SkillName)
+			loadedFile = strings.TrimSpace(skillInput.File)
+			if !result.IsError && loadedSkill != "" {
+				e.recordManualSkillLoad(loadedSkill)
+			}
+		}
 	}
 
 	if e.config.Recorder == nil {
 		return result
 	}
 	runID := e.activeRunID()
+	switchedMidCall := false
 	attemptID := ""
 	idempKey := ""
 	inHash := ""
 	if before != nil {
+		if strings.TrimSpace(before.RunID) != "" {
+			if before.RunID != runID {
+				switchedMidCall = true
+			}
+			runID = strings.TrimSpace(before.RunID)
+		}
 		attemptID = before.AttemptID
 		idempKey = before.IdempotencyKey
 		inHash = before.InputHash
 	}
+	if idempKey == "" || inHash == "" {
+		computedKey, computedHash := ComputeToolIdempotencyKey(runID, block.ID, block.Name, block.Input)
+		if idempKey == "" {
+			idempKey = computedKey
+		}
+		if inHash == "" {
+			inHash = computedHash
+		}
+	}
 
+	modelSeenBytes := len(result.Content)
+	rawBytes := len(rawOut)
+	wasTruncated := len(result.Images) == 0 && rawBytes > 0 && modelSeenBytes < rawBytes
+
+	var artifactID string
 	var refs []string
-	if isTargetFacingTool(block.Name) {
+	if result.Decision == "executed" && isTargetFacingTool(block.Name) {
 		if capOut, cerr := e.config.Recorder.OnToolCompleted(ctx, runID, attemptID, block.Name, rawOut, result.IsError); cerr == nil {
 			var parts []string
 			if capOut.AttemptID != "" {
+				attemptID = capOut.AttemptID
 				parts = append(parts, "attempt="+capOut.AttemptID)
 				refs = append(refs, capOut.AttemptID)
 			}
 			if capOut.ArtifactID != "" {
+				artifactID = capOut.ArtifactID
 				parts = append(parts, "artifact="+capOut.ArtifactID)
 				refs = append(refs, capOut.ArtifactID)
 			}
@@ -2509,6 +3080,63 @@ func (e *QueryEngine) afterToolExecuteHook(ctx context.Context, block services.T
 				header := "[ref: " + strings.Join(parts, " ") + "]"
 				if !strings.HasPrefix(result.Content, "[ref: ") {
 					result.Content = header + "\n" + result.Content
+				}
+			}
+		}
+	}
+
+	decision := result.Decision
+	if decision == "" {
+		decision = "executed"
+	}
+	decisionCtx := map[string]any{
+		"turn_index":       e.getCurrentTurnIndex(),
+		"agent_role":       e.activeAgentRole(),
+		"duration_ms":      result.DurationMs,
+		"decision":         decision,
+		"is_error":         result.IsError,
+		"raw_bytes":        rawBytes,
+		"model_seen_bytes": modelSeenBytes,
+		"was_truncated":    wasTruncated,
+	}
+	if hypID := strings.TrimSpace(e.config.HypothesisID); hypID != "" {
+		decisionCtx["hypothesis_id"] = hypID
+	}
+	if decision == "skipped" {
+		decisionCtx["deny_category"] = classifySkippedToolDeny(block, result.Error)
+	}
+	if attemptID != "" {
+		decisionCtx["attempt_id"] = attemptID
+	}
+	if artifactID != "" {
+		decisionCtx["artifact_id"] = artifactID
+	}
+	if loadedSkill != "" {
+		decisionCtx["loaded_skill"] = loadedSkill
+		if loadedFile != "" {
+			decisionCtx["loaded_file"] = loadedFile
+		}
+	}
+	if block.Name == tools.ToolSearchName {
+		var tsIn struct {
+			Query string `json:"query"`
+		}
+		if json.Unmarshal(block.Input, &tsIn) == nil && strings.TrimSpace(tsIn.Query) != "" {
+			decisionCtx["search_query"] = strings.TrimSpace(tsIn.Query)
+		}
+		if strings.HasPrefix(rawOut, "No deferred tools matched ") {
+			decisionCtx["tool_search_miss"] = true
+		} else {
+			for _, line := range strings.Split(rawOut, "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "Loaded ") {
+					if unlocked := parseCommaToolListLine(line, "Loaded "); len(unlocked) > 0 {
+						decisionCtx["unlocked_tools"] = unlocked
+					}
+				} else if strings.HasPrefix(line, "Already loaded: ") {
+					if already := parseCommaToolListLine(line, "Already loaded: "); len(already) > 0 {
+						decisionCtx["already_loaded_tools"] = already
+					}
 				}
 			}
 		}
@@ -2522,15 +3150,20 @@ func (e *QueryEngine) afterToolExecuteHook(ctx context.Context, block services.T
 	if result.IsError {
 		blockMap["is_error"] = true
 	}
+	trust := "target"
+	if decision == "skipped" {
+		trust = "system"
+	}
 	ev, err := e.config.Recorder.AppendEvent(ctx, EventEnvelope{
-		RunID:          runID,
-		Type:           "tool_result",
-		Trust:          "target",
-		Tool:           block.Name,
-		IdempotencyKey: idempKey,
-		InputHash:      inHash,
-		ResultRefs:     refs,
-		SurfaceOp:      "append",
+		RunID:           runID,
+		Type:            "tool_result",
+		Trust:           trust,
+		Tool:            block.Name,
+		IdempotencyKey:  idempKey,
+		InputHash:       inHash,
+		ResultRefs:      refs,
+		SurfaceOp:       "append",
+		DecisionContext: string(mustMarshalJSON(decisionCtx)),
 		Data: string(mustMarshalJSON(loggedToolResultPayload{
 			ToolUseID: block.ID,
 			ToolName:  block.Name,
@@ -2538,7 +3171,7 @@ func (e *QueryEngine) afterToolExecuteHook(ctx context.Context, block services.T
 			Block:     mustMarshalJSON(blockMap),
 		})),
 	})
-	if err == nil {
+	if err == nil && !switchedMidCall {
 		e.mu.Lock()
 		e.lastEventSeq = ev.Seq
 		e.mu.Unlock()
@@ -2572,10 +3205,12 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 		usage, cost, ok := decodeCheckpointBudget(cp.BudgetUsageJSON)
 		if ok {
 			e.totalUsage = usage
+			e.ownUsage = usage
 			// Only restore the accumulator when the checkpoint carried one;
 			// legacy checkpoints fall back to aggregate-usage pricing.
 			if cost.Tracked {
 				e.cost = cost
+				e.ownCost = cost
 			}
 		}
 	}

@@ -175,6 +175,7 @@ type App struct {
 	traceMu   sync.Mutex
 	tracePath string
 
+	engineMu    sync.RWMutex
 	runMu       sync.Mutex
 	activeRunID string
 	runRecorder *storeRunRecorder
@@ -531,24 +532,23 @@ func (a *App) configureTrace(layout storage.Layout) {
 
 func (a *App) recordTrace(ev query.TraceEvent) {
 	a.traceMu.Lock()
-	defer a.traceMu.Unlock()
-	if a.tracePath == "" {
+	path := a.tracePath
+	a.traceMu.Unlock()
+	if path == "" {
 		return
 	}
-	line, err := json.Marshal(ev)
-	if err != nil {
+	if err := query.WriteTraceEventFile(path, ev); err != nil {
+		fmt.Fprintf(os.Stderr, "[trace] trace write failed: %v\n", err)
+	}
+}
+
+// RecordTrace appends a privacy-preserving model request/response TraceEvent
+// when PWNTERM_TRACE_FILE or --debug request tracing is active.
+func (a *App) RecordTrace(ev query.TraceEvent) {
+	if a == nil {
 		return
 	}
-	f, err := os.OpenFile(a.tracePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[trace] cannot append trace: %v\n", err)
-		return
-	}
-	_, werr := f.Write(append(line, '\n'))
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		fmt.Fprintf(os.Stderr, "[trace] trace write failed: %v %v\n", werr, cerr)
-	}
+	a.recordTrace(ev)
 }
 
 // reloadRuntime resolves effective provider/model/prompt settings and rebuilds
@@ -758,11 +758,13 @@ func (a *App) buildModelTargetsWithPrimary(primary settings.Effective) []query.M
 // rebuildEngine re-registers tools and creates a fresh query engine from the
 // current runtime settings.
 func (a *App) rebuildEngine() error {
-	var priorState query.EngineState
-	hasPriorState := a.queryEngine != nil
-	if hasPriorState {
-		priorState = a.queryEngine.ExportState()
-	}
+	return a.rebuildEngineInternal(true)
+}
+
+func (a *App) rebuildEngineInternal(preserveState bool) error {
+	a.engineMu.Lock()
+	defer a.engineMu.Unlock()
+
 	a.toolRegistry = tools.NewToolRegistry()
 	tools.RegisterHostTools(a.toolRegistry, a.hostTools())
 	for _, mcpTool := range tools.NewMCPTools(a.mcpManager) {
@@ -778,11 +780,13 @@ func (a *App) rebuildEngine() error {
 		maxTurns = 0
 	}
 	taskCtx := query.PromptTaskContext{InstalledTools: a.installedTools()}
+	a.taskMu.RLock()
 	if a.task != nil {
 		taskCtx.TaskID = a.task.ID
 		taskCtx.Goal = a.task.Goal
 		taskCtx.Scope = append([]string(nil), a.task.Scope...)
 	}
+	a.taskMu.RUnlock()
 	catalogSummary := a.catalogSummary()
 	activeTools := a.visibleSessionTools()
 	buildTaskCtx := func() query.PromptTaskContext {
@@ -794,7 +798,7 @@ func (a *App) rebuildEngine() error {
 			InstalledTools: installed,
 		}
 	}
-	a.queryEngine = query.NewQueryEngine(query.QueryEngineConfig{
+	nextEngine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                   a.config.Cwd,
 		Tools:                 activeTools,
 		ToolsFunc:             a.visibleSessionTools,
@@ -841,9 +845,10 @@ func (a *App) rebuildEngine() error {
 			return appState
 		},
 	})
-	if hasPriorState {
-		a.queryEngine.ImportState(priorState)
+	if preserveState && a.queryEngine != nil {
+		nextEngine.ImportState(a.queryEngine.ExportState())
 	}
+	a.queryEngine = nextEngine
 	return nil
 }
 
@@ -869,8 +874,30 @@ func ifZeroAuto(n int) string {
 // resetEngine rebuilds the engine with fresh conversation state; used when
 // switching to a different engagement task.
 func (a *App) resetEngine() error {
-	a.queryEngine = nil
-	return a.rebuildEngine()
+	return a.rebuildEngineInternal(false)
+}
+
+func (a *App) setQueryEngineRunID(runID string) {
+	if a == nil {
+		return
+	}
+	a.engineMu.RLock()
+	eng := a.queryEngine
+	a.engineMu.RUnlock()
+	if eng != nil {
+		eng.SetRunID(runID)
+	}
+}
+
+func (a *App) recordChildUsageOnActiveEngine(childUsage query.Usage, childCost query.CostState, apiDur int64) {
+	if a == nil {
+		return
+	}
+	a.engineMu.RLock()
+	defer a.engineMu.RUnlock()
+	if a.queryEngine != nil {
+		a.queryEngine.RecordChildRunUsage(childUsage, childCost, apiDur)
+	}
 }
 
 func (a *App) catalogSummary() string {
@@ -1013,6 +1040,9 @@ func (a *App) bindTask(taskID string) error {
 		if a.config != nil {
 			a.config.TaskID = ""
 		}
+		if prev != nil {
+			a.closeActiveRunOnTaskChange("task_unbound")
+		}
 		// No bound task: every pending one-shot C2/plugin/tool approval ticket is stale.
 		if a.c2Broker != nil {
 			a.c2Broker.DropApprovalsForTask("")
@@ -1054,6 +1084,16 @@ func (a *App) bindTask(taskID string) error {
 	a.task = &task
 	a.taskMu.Unlock()
 	a.config.TaskID = task.ID
+	if prev != nil && prev.ID != task.ID {
+		// Switching to a different engagement task closes out the previous task's
+		// durable run and clears QueryEngine.RunID so subsequent turns/prompts
+		// allocate a fresh run owned by task.ID without cross-task rollout leaks.
+		a.closeActiveRunOnTaskChange("task_switched")
+	} else if curRunID := a.currentRunID(); curRunID != "" && a.platform != nil && a.platform.Store() != nil {
+		// If the active run started unbound (Turn-0) and bound an engagement mid-run
+		// via configure_engagement, adopt the run and its JSONL rollout onto task.ID.
+		_, _ = a.platform.Store().BindRunToTask(context.Background(), curRunID, task.ID)
+	}
 	// Task binding changed: kill adapter sessions no longer authorized for the
 	// newly bound task. Re-authorization launches lazily on the next turn.
 	a.reconcilePluginMCP()
@@ -1262,10 +1302,14 @@ func (a *App) visibleSessionTools() []types.Tool {
 	}
 	return out
 }
-func (a *App) Platform() *platform.Service     { return a.platform }
-func (a *App) QueryEngine() *query.QueryEngine { return a.queryEngine }
-func (a *App) SessionID() string               { return a.sessionID }
-func (a *App) Task() *platform.Task            { return a.task }
+func (a *App) Platform() *platform.Service { return a.platform }
+func (a *App) QueryEngine() *query.QueryEngine {
+	a.engineMu.RLock()
+	defer a.engineMu.RUnlock()
+	return a.queryEngine
+}
+func (a *App) SessionID() string    { return a.sessionID }
+func (a *App) Task() *platform.Task { return a.task }
 
 // costBudgetUSD reads the live task-level max_cost_usd budget. The query engine
 // calls it before each model request so budget updates via configure_engagement

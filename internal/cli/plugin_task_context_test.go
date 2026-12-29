@@ -768,8 +768,13 @@ func TestRunSubAgentExplicitTaskBPluginMCPAndC2(t *testing.T) {
 	if err != nil || len(evsB) != 1 || evsB[0].TaskID != taskB.ID {
 		t.Fatalf("evidence for B = %+v err=%v, want exactly 1 on B", evsB, err)
 	}
-	if evsB[0].RunID != runB.ID {
-		t.Fatalf("evidence RunID = %q, want task B's run %q (not active task A's run %q)", evsB[0].RunID, runB.ID, runA.ID)
+	subRunID := evsB[0].RunID
+	if subRunID == "" || subRunID == runA.ID || subRunID == runB.ID {
+		t.Fatalf("evidence RunID = %q, want dedicated sub-agent durable run for task B (neither active task A's %q nor pre-existing %q)", subRunID, runA.ID, runB.ID)
+	}
+	subRunRow, err := store.GetRun(ctx, subRunID)
+	if err != nil || subRunRow.TaskID != taskB.ID || subRunRow.Kind != platform.RunKindSubagent {
+		t.Fatalf("sub-agent durable run = %+v err=%v, want task=%s kind=%s", subRunRow, err, taskB.ID, platform.RunKindSubagent)
 	}
 	if evsA, _ := store.ListEvidence(ctx, taskA.ID, "", 100); len(evsA) != 0 {
 		t.Fatalf("sub-agent evidence leaked onto task A: %+v", evsA)
@@ -792,20 +797,25 @@ func TestRunSubAgentExplicitTaskBPluginMCPAndC2(t *testing.T) {
 		}
 	}
 
-	// RunEvents for the C2 action + policy decisions go to task B's run, never
-	// to the active task A's run (even though A's run is the app active run).
-	evsRunB, err := store.ListRunEvents(ctx, runB.ID, 0, 1000)
+	// RunEvents for the sub-agent trajectory + C2 action + policy decisions go to
+	// task B's dedicated sub-agent run, never to active task A's run.
+	evsRunB, err := store.ListRunEvents(ctx, subRunID, 0, 1000)
 	if err != nil {
-		t.Fatalf("ListRunEvents(B): %v", err)
+		t.Fatalf("ListRunEvents(B subRun): %v", err)
 	}
-	foundC2RunEvent := false
+	var foundC2RunEvent, foundAssistantEvent, foundFinishedEvent bool
 	for _, ev := range evsRunB {
-		if ev.Type == "c2_action" {
+		switch ev.Type {
+		case "c2_action":
 			foundC2RunEvent = true
+		case platform.RunEventAssistantMessage:
+			foundAssistantEvent = true
+		case platform.RunEventFinished:
+			foundFinishedEvent = true
 		}
 	}
-	if !foundC2RunEvent {
-		t.Fatalf("no c2_action RunEvent on task B's run %s", runB.ID)
+	if !foundC2RunEvent || !foundAssistantEvent || !foundFinishedEvent {
+		t.Fatalf("task B sub-agent run %s missing expected events (c2=%v assistant=%v finished=%v)", subRunID, foundC2RunEvent, foundAssistantEvent, foundFinishedEvent)
 	}
 	evsRunA, err := store.ListRunEvents(ctx, runA.ID, 0, 1000)
 	if err != nil {
