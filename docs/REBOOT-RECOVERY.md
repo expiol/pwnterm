@@ -68,3 +68,12 @@ pwnterm runs --limit 10
 Confirm the task is bound to the expected scope and the daemon is using the intended
 home. The TLS certificate under `<PWNTERM_HOME>/tls/daemon.crt` should remain stable
 across service restarts.
+
+### Verified resume example
+
+After the 1,200 s selfbi timeout, `run_f4d785e7e6f9` was resumed from checkpoint
+`checkpoint_seq=147` with `checkpoint_fallback=false`. The resumed run completed in 8
+turns / 197 s (exit 0) and recorded a medium information-disclosure finding that
+duplicated an earlier finding; it was marked `duplicate` with `merged_into` set to the
+existing finding. This confirms that resume continues the checkpointed state instead of
+replaying the whole assessment.
