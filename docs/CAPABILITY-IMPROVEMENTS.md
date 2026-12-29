@@ -107,7 +107,7 @@ The operational recovery commands are documented in [REBOOT-RECOVERY.md](REBOOT-
   ./internal/cli ./internal/daemon -count=1`.
 - `pwnterm-eval` non-live: **28 passed, 3 deselected** (the deselected tests are opt-in live).
 - Free-gateway live run with `basic,file,progressive,bola`: **passed** (about two minutes;
-  trace schema v2 and 1M context on all four scenarios). Re-verified on v41 in 99.7 s.
+  trace schema v2 and 1M context on all four scenarios). Re-verified on v45 in 111.7 s.
 - A v22 lab E2E validated the candidate-finding traffic hint: 8 turns, 100.9 s, exit 0.
 - A browser test validated async `fetch` in `browser evaluate` returning its resolved value.
 

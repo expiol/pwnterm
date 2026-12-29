@@ -62,7 +62,7 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 
 - `go test ./... -count=1`: passing (one flaky Bash interrupt test was stabilized).
 - `pwnterm-eval` non-live: **28 passed, 3 deselected**.
-- Free-gateway live eval: `basic,file,progressive,bola` passed (v41 re-run: 99.7 s).
+- Free-gateway live eval: `basic,file,progressive,bola` passed (v45 re-run: 111.7 s).
 - WAF lab E2E and the v22 traffic-hint E2E passed.
 
 ## Current server state
