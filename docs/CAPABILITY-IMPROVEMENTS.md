@@ -72,6 +72,10 @@ missing. Test: `internal/tools/audit_path_guard_home_test.go`.
 the allowed-directory check behaves consistently in minimal services. Test:
 `internal/utils/permissions_home_test.go`.
 
+The resolution is centralized in `storage.UserHomeDir()` and reused by storage,
+`audit_path_guard`, `PermissionManager.ValidatePath`, `utils.GetHomeDir` and the tool
+catalog's PATH discovery.
+
 ## 4. Evaluation and trace tooling
 
 | Change | Why | Files / tests |

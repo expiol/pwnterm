@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // ========================================
@@ -110,11 +112,7 @@ func GetEnv(key, defaultValue string) string {
 
 // GetHomeDir returns the user's home directory.
 func GetHomeDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return home
+	return storage.UserHomeDir()
 }
 
 // GetCwd returns the current working directory.

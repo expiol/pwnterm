@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 //go:embed catalog.json
@@ -229,10 +231,7 @@ func supplementalToolBinDirs() []string {
 			add(filepath.Join(gp, "bin"))
 		}
 	}
-	home := strings.TrimSpace(os.Getenv("HOME"))
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
+	home := storage.UserHomeDir()
 	if home != "" {
 		add(filepath.Join(home, "go", "bin"))
 		add(filepath.Join(home, ".local", "bin"))

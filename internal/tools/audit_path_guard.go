@@ -4,9 +4,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
+
+	"github.com/expiol/pwnterm/internal/storage"
 )
 
 // resolveSafeAuditPath canonicalizes a local file or directory path for
@@ -126,12 +127,7 @@ func checkBlockedOperatorPath(candidate string) error {
 			addRoot(abs)
 		}
 	}
-	home, herr := os.UserHomeDir()
-	if herr != nil || strings.TrimSpace(home) == "" {
-		if current, uerr := user.Current(); uerr == nil {
-			home = current.HomeDir
-		}
-	}
+	home := storage.UserHomeDir()
 	if strings.TrimSpace(home) != "" {
 		for _, rel := range []string{
 			".pwnterm",

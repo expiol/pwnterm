@@ -80,24 +80,26 @@ func Current() Layout {
 	if home := strings.TrimSpace(os.Getenv(HomeEnv)); home != "" {
 		return New(home)
 	}
-	home := strings.TrimSpace(os.Getenv("HOME"))
-	if home == "" {
-		if resolved, err := os.UserHomeDir(); err == nil {
-			home = resolved
-		}
-	}
-	if home == "" {
-		// os.UserHomeDir only reads $HOME on Unix. Services and minimal
-		// containers may omit it; resolve the account home from the OS instead
-		// of silently creating a relative .pwnterm directory in the cwd.
-		if current, err := user.Current(); err == nil {
-			home = strings.TrimSpace(current.HomeDir)
-		}
-	}
+	home := UserHomeDir()
 	if home == "" {
 		return New(defaultHomeName)
 	}
 	return New(filepath.Join(home, defaultHomeName))
+}
+
+// UserHomeDir resolves the operator account home. os.UserHomeDir only reads
+// $HOME on Unix; services and minimal containers may omit it, so fall back to
+// the OS account record instead of treating the cwd as home.
+func UserHomeDir() string {
+	if resolved, err := os.UserHomeDir(); err == nil {
+		if resolved = strings.TrimSpace(resolved); resolved != "" {
+			return resolved
+		}
+	}
+	if current, err := user.Current(); err == nil {
+		return strings.TrimSpace(current.HomeDir)
+	}
+	return ""
 }
 
 // New builds a layout rooted at home.

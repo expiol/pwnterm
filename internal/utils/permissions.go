@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 
 	"github.com/expiol/pwnterm/internal/constants"
+	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/types"
 )
 
@@ -479,15 +479,9 @@ func (pm *PermissionManager) ValidatePath(path string) error {
 		}
 	}
 
-	// Check common allowed directories. Minimal services may omit HOME; resolve
-	// the account home from the OS in that case.
-	homeDir, homeErr := os.UserHomeDir()
-	if homeErr != nil || strings.TrimSpace(homeDir) == "" {
-		if current, uerr := user.Current(); uerr == nil {
-			homeDir = current.HomeDir
-		}
-	}
-	if strings.TrimSpace(homeDir) != "" && pathContainedIn(absPath, homeDir) {
+	// Check common allowed directories. Minimal services may omit HOME;
+	// storage.UserHomeDir resolves the account home from the OS in that case.
+	if homeDir := storage.UserHomeDir(); homeDir != "" && pathContainedIn(absPath, homeDir) {
 		return nil
 	}
 
